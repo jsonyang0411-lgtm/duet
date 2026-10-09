@@ -11,12 +11,15 @@ import {
     sortedColumns, thresholdFieldsSent, windowOf,
 } from '../src/commands/compass/product-list.mjs';
 import { last7Days } from '../src/commands/compass/market-common.mjs';
+import { beijingDate } from '../src/read.mjs';
 import { run as runHttp, fakeFetch, sessionAt } from './http-helpers.mjs';
+import { configAnswer, withRange } from './compass-product-list-fixtures.mjs';
 
 const COMMANDS = { compass: { 'product-list': productList } };
 // 2026-09-29 10:00 Beijing time: yesterday is 2026-09-28.
 const NOW = () => Date.parse('2026-09-29T10:00:00+08:00');
 const LIST = '/compass_api/shop/product/product/product_list';
+const RANGE = '/compass_api/config_center/data_range_v2';
 const TREE = '/compass_api/shop/product/category_overview/product_category';
 const THRESHOLDS = '/compass_api/shop/product_card/common/get_abnormal_threshold';
 const BASE = ['compass', 'product-list'];
@@ -88,15 +91,17 @@ const CAPTURED_KEYS = ['date_type', 'begin_date', 'end_date', 'is_activity', 'ac
     'abnormal_threshold_gmv', 'abnormal_threshold_product_show', 'new_version', 'page_no', 'page_size'];
 
 /**
- * A recording platform for the three endpoints. `list(page, size, query, n)` answers the list (default: a list of `total` rows paged as asked),
- * `tree` / `thresholds` the other two. `sent` holds every request; `box` counts transports made and closed.
+ * A recording platform for the four endpoints. `list(page, size, query, n)` answers the list (default: a list of `total` rows paged as asked),
+ * `tree` / `thresholds` the other two, `config` the date configuration every run reads first (default: the last day with data is the day before NOW).
+ * `sent` holds every request; `box` counts transports made and closed.
  */
-function platform({ total = 25, list = null, tree = TREE_ANSWER, thresholds = THRESHOLD_ANSWER } = {}) {
+function platform({ total = 25, list = null, tree = TREE_ANSWER, thresholds = THRESHOLD_ANSWER, config = configAnswer() } = {}) {
     const sent = [];
     const box = { made: 0, closed: 0 };
     const handle = (req) => {
         const url = new URL(req.url);
         const q = Object.fromEntries(url.searchParams);
+        if (url.pathname === RANGE) return config;
         if (url.pathname === TREE) return tree;
         if (url.pathname === THRESHOLDS) return thresholds;
         if (url.pathname !== LIST) throw new Error(`unexpected path ${url.pathname}`);
@@ -402,14 +407,14 @@ test('--window: 7d is the default request; 1d and 30d send their date_type and d
     const seven = platform({ total: 3 });
     const s = await run([...BASE, '--window', '7d'], seven);
     assert.deepEqual(q(seven.lists()[0]), q(dflt.lists()[0]), '--window 7d is the default request');
-    assert.deepEqual([s.json().dateType, s.json().dateTypeName, s.json().window], ['21', '近7天', { begin: '2026-09-22', end: '2026-09-28' }]);
+    assert.deepEqual([s.json().dateType, s.json().dateTypeName, s.json().window], ['21', '近7天', { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date − 6 days' }]);
     const one = platform({ total: 3 });
     const o = await run([...BASE, '--window', '1d'], one);
     assert.equal(o.code, 0, o.err);
     const oq = q(one.lists()[0]);
     assert.deepEqual([oq.date_type, oq.begin_date, oq.end_date], ['20', '2026/09/28 00:00:00', '2026/09/28 00:00:00']);
     assert.deepEqual(SIX.map((k) => oq[k]), ['false', 'false', 'false', 'false', '0', '0'], '近1天 carries the six fields as 近7天 does');
-    assert.deepEqual([o.json().dateTypeName, o.json().window], ['近1天', { begin: '2026-09-28', end: '2026-09-28' }]);
+    assert.deepEqual([o.json().dateTypeName, o.json().window], ['近1天', { begin: '2026-09-28', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date' }]);
     const thirty = platform({ total: 3 });
     const t = await run([...BASE, '--window', '30d'], thirty);
     assert.equal(t.code, 0, t.err);
@@ -418,27 +423,32 @@ test('--window: 7d is the default request; 1d and 30d send their date_type and d
     for (const k of SIX) assert.equal(k in tq, false, `近30天 leaves ${k} out`);
     assert.deepEqual({ ...tq, date_type: '21', begin_date: q(dflt.lists()[0]).begin_date }, Object.fromEntries(Object.entries(q(dflt.lists()[0])).filter(([k]) => !SIX.includes(k))),
         'otherwise the default request');
-    assert.deepEqual([t.json().dateTypeName, t.json().window], ['近30天', { begin: '2026-08-30', end: '2026-09-28' }]);
+    assert.deepEqual([t.json().dateTypeName, t.json().window], ['近30天', { begin: '2026-08-30', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date − 29 days' }]);
     const none = platform({ list: () => { throw new Error('must not send'); } });
     for (const w of ['7', '90d', 'week', '']) assert.equal((await run([...BASE, '--window', w], none)).code, 2, w);
     assert.equal(none.sent.length, 0);
 });
 
-test('windows are Beijing days ending yesterday: across a month, a year, a leap day and the hours around midnight', async () => {
-    assert.deepEqual(windowOf('7d', '2026-09-29'), { kind: '7d', dateType: '21', name: '近7天', ...last7Days('2026-09-29') }, '7d is the window the other 罗盘 lists send');
+test('windows are Beijing days ending the configuration\'s last day with data (here: yesterday): across a month, a year, a leap day, and the clock\'s Beijing day', async () => {
+    // the last day with data is the day before the old "today": the Beijing-day arithmetic of the windows is what it was
+    const ending = (kind, today) => windowOf(kind, configAnswer({ latest: beijingDate(-1, Date.parse(`${today}T12:00:00+08:00`)) }));
+    assert.deepEqual(ending('7d', '2026-09-29'), { kind: '7d', dateType: '21', name: '近7天', ...last7Days('2026-09-29'), latestDate: '2026-09-28', from: 'max_date − 6 days' }, '7d is the window the other 罗盘 lists send');
     for (const today of ['2026-01-01', '2026-03-01', '2028-03-01', '2026-10-31', '2027-01-07']) {
-        assert.deepEqual({ begin: windowOf('7d', today).begin, end: windowOf('7d', today).end }, { begin: last7Days(today).begin, end: last7Days(today).end }, today);
+        assert.deepEqual({ begin: ending('7d', today).begin, end: ending('7d', today).end }, { begin: last7Days(today).begin, end: last7Days(today).end }, today);
     }
-    assert.deepEqual([windowOf('1d', '2028-03-01').begin, windowOf('1d', '2028-03-01').end], ['2028-02-29', '2028-02-29']);
-    assert.deepEqual([windowOf('30d', '2026-03-01').begin, windowOf('30d', '2026-03-01').end], ['2026-01-30', '2026-02-28']);
-    assert.deepEqual([windowOf('30d', '2026-01-01').begin, windowOf('30d', '2026-01-01').end], ['2025-12-02', '2025-12-31']);
-    assert.throws(() => windowOf('toString', '2026-09-29'), /unknown window/);
+    assert.deepEqual([ending('1d', '2028-03-01').begin, ending('1d', '2028-03-01').end], ['2028-02-29', '2028-02-29']);
+    assert.deepEqual([ending('30d', '2026-03-01').begin, ending('30d', '2026-03-01').end], ['2026-01-30', '2026-02-28']);
+    assert.deepEqual([ending('30d', '2026-01-01').begin, ending('30d', '2026-01-01').end], ['2025-12-02', '2025-12-31']);
+    assert.throws(() => windowOf('toString', configAnswer()), /unknown window/);
+    // the window is the configuration's, whatever the clock says; the clock\'s day (Beijing\'s) only decides whether it ends yesterday
     const early = platform({ total: 1 });
-    await run([...BASE, '--window', '1d'], early, { now: () => Date.parse('2026-09-29T00:30:00+08:00') });
-    assert.equal(q(early.lists()[0]).end_date, '2026/09/28 00:00:00', 'half past midnight in Beijing is already the 29th there');
+    const e = await run([...BASE, '--window', '1d'], early, { now: () => Date.parse('2026-09-29T00:30:00+08:00') });
+    assert.equal(q(early.lists()[0]).end_date, '2026/09/28 00:00:00');
+    assert.equal(e.json().window.endsYesterday, true, 'half past midnight in Beijing is already the 29th there');
     const late = platform({ total: 1 });
-    await run([...BASE, '--window', '1d'], late, { now: () => Date.parse('2026-09-28T23:30:00+08:00') });
-    assert.equal(q(late.lists()[0]).end_date, '2026/09/27 00:00:00');
+    const l = await run([...BASE, '--window', '1d'], late, { now: () => Date.parse('2026-09-28T23:30:00+08:00') });
+    assert.equal(q(late.lists()[0]).end_date, '2026/09/28 00:00:00', 'the window is the configuration\'s, whatever the clock says');
+    assert.equal(l.json().window.endsYesterday, false, 'at 23:30 on the 28th yesterday is the 27th');
 });
 
 // ---- filters -----------------------------------------------------------------------------------------------------------------------
@@ -514,8 +524,8 @@ test('--only-drop-gmv / --only-drop-flow: the thresholds are read first and sent
     const p = platform({ total: 2 });
     const r = await run([...BASE, '--only-drop-gmv'], p);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(p.sent.map((x) => new URL(x.url).pathname), [THRESHOLDS, LIST], 'one thresholds read, then the list');
-    assert.deepEqual(p.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']], 'the headers of the captured thresholds request');
+    assert.deepEqual(p.sent.map((x) => new URL(x.url).pathname), [RANGE, THRESHOLDS, LIST], 'the date configuration first, one thresholds read, then the list');
+    assert.deepEqual(p.sent[1].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']], 'the headers of the captured thresholds request');
     const lq = q(p.lists()[0]);
     assert.deepEqual(SIX.map((k) => lq[k]), ['true', 'false', 'true', 'true', '30', '20'], 'each of the six from the answer read: the flags, the 7-day numbers');
     assert.deepEqual(r.json().thresholds, { source: 'shop', pay: { customized: true, oneDay: 12.5, sevenDays: 30 }, flow: { customized: true, oneDay: 7.5, sevenDays: 20 } });
@@ -527,7 +537,7 @@ test('--only-drop-gmv / --only-drop-flow: the thresholds are read first and sent
     assert.equal(o.json().thresholds.source, 'shop');
     const plain = platform({ total: 2 });
     const pl = await run(BASE, plain);
-    assert.deepEqual(plain.sent.map((x) => new URL(x.url).pathname), [LIST], 'no drop filter: no thresholds read, the captured values');
+    assert.deepEqual(plain.sent.map((x) => new URL(x.url).pathname), [RANGE, LIST], 'no drop filter: no thresholds read, the captured values (the date configuration is read first, as always)');
     assert.deepEqual(SIX.map((k) => q(plain.lists()[0])[k]), ['false', 'false', 'false', 'false', '0', '0']);
     assert.deepEqual(pl.json().thresholds, { source: 'captured', ...CAPTURED }, 'the result says the default sent the captured values, not the shop\'s');
     const thirty = platform({ total: 2 });
@@ -552,7 +562,7 @@ test('--only-drop-gmv / --only-drop-flow: the thresholds are read first and sent
 
 // ---- the category tree -----------------------------------------------------------------------------------------------------------
 
-test('--category: the tree is read first (as the page does), the path is checked in it, cate_ids is the path less a trailing number 0', async () => {
+test('--category: the tree is read after the date configuration and before the list, the path is checked in it, cate_ids is the path less a trailing number 0', async () => {
     const at = async (path) => {
         const p = platform({ total: 2 });
         const r = await run([...BASE, '--category', path], p);
@@ -560,9 +570,9 @@ test('--category: the tree is read first (as the page does), the path is checked
         return { p, query: q(p.lists()[0]), res: r.json() };
     };
     const two = await at('100,110');
-    assert.deepEqual(two.p.sent.map((x) => new URL(x.url).pathname), [TREE, LIST]);
-    assert.deepEqual(q(two.p.sent[0]), {}, 'the tree request carries no query');
-    assert.deepEqual(two.p.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.deepEqual(two.p.sent.map((x) => new URL(x.url).pathname), [RANGE, TREE, LIST], 'the date configuration first, then the tree, then the list');
+    assert.deepEqual(q(two.p.sent[1]), {}, 'the tree request carries no query');
+    assert.deepEqual(two.p.sent[1].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
     assert.deepEqual([two.query.cate_ids, two.query.cate_ids_original], ['100,110', '100,110']);
     assert.deepEqual(two.res.filters.category, { path: ['100', '110'], names: ['测试一级', '测试二级'] });
     assert.deepEqual([(await at('100,110,111')).query.cate_ids, (await at('100')).query.cate_ids], ['100,110,111', '100']);
@@ -576,13 +586,13 @@ test('--category: the tree is read first (as the page does), the path is checked
     assert.deepEqual([q(textZero.lists()[0]).cate_ids, q(textZero.lists()[0]).cate_ids_original], ['0', '0'], 'the page drops the NUMBER 0 only (0 === id)');
 });
 
-test('--category: an id the tree does not have is CATEGORY_NOT_FOUND after the tree read alone; a bad path sends nothing', async () => {
+test('--category: an id the tree does not have is CATEGORY_NOT_FOUND after the date configuration and the tree, no list; a bad path sends nothing', async () => {
     const p = platform({ total: 2 });
     const r = await run([...BASE, '--category', '100,999'], p);
     assert.equal(r.code, 1);
     assert.match(r.err, /\[CATEGORY_NOT_FOUND\] --category: 999 is not a category under 100 of the 商品类目 picker; the list was not read/);
     assert.match(r.err, /hint: List the ids with --list-categories/);
-    assert.deepEqual(p.sent.map((x) => new URL(x.url).pathname), [TREE]);
+    assert.deepEqual(p.sent.map((x) => new URL(x.url).pathname), [RANGE, TREE], 'the date configuration and the tree: the list is not read');
     assert.equal(r.out, '');
     const first = platform({ total: 2 });
     assert.match((await run([...BASE, '--category', '110'], first)).err, /110 is not a first-level category/, 'a path starts at the first level');
@@ -725,7 +735,7 @@ test('sort.sortable: the page sorts a column only when page 1\'s head for it car
 // ---- the query, field by field -----------------------------------------------------------------------------------------------------
 
 test('productListQuery: the default is the captured request, its keys in the capture\'s order (the page\'s date state first: date_type, begin_date, end_date)', () => {
-    const window = windowOf('7d', '2026-09-29');
+    const window = windowOf('7d', configAnswer()); // the last day with data is 2026-09-28
     const query = productListQuery({ window, page: 1 });
     assert.deepEqual(Object.keys(query), CAPTURED_KEYS);
     assert.deepEqual(query, {
@@ -734,7 +744,7 @@ test('productListQuery: the default is the captured request, its keys in the cap
         only_drop_gmv: 'false', only_drop_product_show: 'false', use_customize_gmv: 'false', use_customize_product_show: 'false', abnormal_threshold_gmv: '0',
         abnormal_threshold_product_show: '0', new_version: 'true', page_no: '1', page_size: '10',
     });
-    const thirty = productListQuery({ window: windowOf('30d', '2026-09-29'), page: 2, pageSize: 5 });
+    const thirty = productListQuery({ window: windowOf('30d', configAnswer()), page: 2, pageSize: 5 });
     assert.equal('only_drop_gmv' in thirty, false, 'the window sent decides the rule, whatever the filters\' own window');
     assert.deepEqual([thirty.page_no, thirty.page_size], ['2', '5']);
 });
@@ -774,8 +784,8 @@ test('help: says what the list covers and how to get the whole catalogue, the ev
     assert.doesNotMatch(h, /1d \/ 30d, the filters, the tabs/);
     // the paging words: pages, not requests; the extra reads counted
     assert.match(h, /--max-pages <n> stop after this many pages/);
-    assert.match(h, /at most 502 requests a run/);
-    // the window rule: the config's range overrides the days ending max_date; the command reads no config
+    assert.match(h, /at most 503 requests a run/);
+    // the window rule: the config's range overrides the days ending max_date; the command reads the config first (compass-product-list-window.test.mjs has the rest)
     assert.match(h, /min_date … max_date/);
     assert.match(h, /compass date-windows --biz shop_product_list --path \/shop\/commodity\/product-list/);
     // the thresholds the default sends
@@ -790,13 +800,13 @@ test('help: says what the list covers and how to get the whole catalogue, the ev
 
 test('over HTTP: --all pages through fetch the same way, one request a page', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch(({ url }) => {
+    const ok = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         return answer(slice((page - 1) * 10 + 1, page * 10, 12), 12, page, 10);
-    });
+    }));
     const r = await runHttp([...BASE, '--all', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 0, r.err);
-    assert.equal(ok.calls.length, 2);
-    assert.deepEqual(ok.calls.map((c) => new URL(c.url).searchParams.get('page_no')), ['1', '2']);
+    assert.equal(ok.calls.length, 3, 'the date configuration, then one request a page');
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).searchParams.get('page_no')), [null, '1', '2']);
     assert.deepEqual([r.json().returned, r.json().complete, r.json().transport.kind], [12, true, 'http']);
 });

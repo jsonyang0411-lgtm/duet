@@ -1,9 +1,11 @@
 // `qianchuan plan-roi`: change the ROI goal (综合营销ROI目标) of ONE 千川 控成本 plan — the inline ROI cell of the 全域推广 plan table (QC-08).
 //
-// CURRENT VERIFICATION (2026-09-30): registered; offline regression plus an authorized real test independently verified
-// one paused 控成本 推商品 plan: ROI 2.5 to 2.6. Other variants remain unverified.
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 33 and 44, each on test plans this tool had made itself and each read back
+// (the first real test, 2026-09-30, changed one paused 控成本 推商品 plan from 2.5 to 2.6): one future-scheduled 控成本 test plan 2.5 → 2.6 (sections 21, 33) and one 乘方 test plan 2.5 → 2.6 with the React
+// table's body ({ ID, value, DeepExternalAction, OverallROICostItems }; section 44). NOT run for real: lowering a goal (every real change was a raise), a plan with spend, 推直播间 plans, the batch bar's
+// 修改ROI目标 request (this command does not send it), a Vue 乘方 table.
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
-// The historical implementation evidence follows. See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
+// The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
 // THE REQUEST, as the plan table's own code builds it (bundle store qianchuan, app `qc/uni-pmc`, gfversion 1.0.1.1169, read 2026-09-29;
 // the request layer is described in plan-common.mjs — the account is in the query only, the request is signed):
@@ -60,6 +62,12 @@
 // code: its own live edit form reads `adDetailInfo.overallRoiCostItems` (uni-pmc index~153.b3221610.js @61767, `OverallRoiCostItemsEditForOverallLive`), which is why the detail is the source used. A live
 // detail without the list is UNKNOWN, not empty: the plan is BLOCKED (blockReasons) — sending [] could clear a scope this tool cannot see, and the read-back could not tell. The scope is also a watched
 // field (`costItems`, costItemsText): the request carries it, so a read-back that shows another scope is CHANGED_WITH_SIDE_EFFECT (for every plan, not only a live one).
+//
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's cell and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
+// the page redirects the 乘方 list and detail to it), whose row ROI cell (qc-pmc 266.ba446374c3.js module 82464 `d` @194166) sends { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } —
+// ID first, a capital D, the cost items ascending (`[...items].sort((a, b) => a - b)`), no AdlabScene. A run on a 乘方 plan reads the whitelist once and builds that body when the flag is true (reactRoiBody);
+// the type of `value` the page's editor emits is not decided offline (the endpoint takes numbers and text; this command sends a number, and the platform accepted that on a 乘方 plan on 2026-10-10:
+// docs/VALIDATION.md section 44). A run on a 全域 plan reads nothing extra and builds what it always built.
 
 import { usageError } from '../../errors.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
@@ -69,16 +77,27 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
 import {
     ID_HINT, OUTCOMES_HELP, RESTORE_HELP, ROI_PATH, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, parseOperationAnswer, planWriteParts,
 } from './plan-common.mjs';
-import { MAR_GOAL_LIVE, addSceneNotes, lockReason, readPlanState } from './plan-state.mjs';
+import { MAR_GOAL_LIVE, addSceneNotes, isOverallPlan, lockReason, readPlanState } from './plan-state.mjs';
 
-/** What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page has this write as a row cell there, and nothing of this tool has met such a plan yet. */
-export const SCENE_ENTRY = 'the 乘方 table has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds the inline ROI cell (index~32 @41992, saved by `eF` @36087) that sends '
-    + '{ UpdateRoi2Infos: [{ value, ID, deepExternalAction, OverallROICostItems }] } — the body this command sends, and the one the 全域 table\'s twin cell sends too (index~26.0ea00338.js `oo` @51948); '
-    + 'the row cell passes no saveApi (the batch dialog does: index~22.46419a59.js @33363), so its save is this request; its batch bar 修改ROI目标 (OptType 28) opens a dialog that is React under '
-    + 'pmc_batch_overall_roi_upgrade (index~22 @16413) — read the account\'s flags first (qianchuan account-features); no write of this tool has been run against a 乘方 plan yet';
+/**
+ * What the note of a run says of its 商品乘方 plans (plan-state.mjs sceneNotes): the page-code place of THIS write in the table the account works in (overall-table.mjs), and what has been run for real
+ * on such a plan (OVERALL_RUN). `info` is chooseOverallBody's answer for the run.
+ */
+export function sceneEntry(info) {
+    if (info?.table === 'react') {
+        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row ROI cell (qc-pmc 266.ba446374c3.js module 82464 \`d\` @194166) posts { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } `
+            + '— ID first, a capital D, the cost items ascending: the body this command builds for a 乘方 plan on this table (the Vue cell sends value, ID, deepExternalAction); the type of `value` the page\'s editor emits is not decided offline '
+            + `(this command sends a number; the endpoint has been seen to take numbers and text, and took a number on a 乘方 plan); the batch bar's 修改ROI目标 (OptType 28) is another request this command does not send; what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.roi}`;
+    }
+    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds the inline ROI cell '
+        + '(index~32 @41992, saved by `eF` @36087) that sends { UpdateRoi2Infos: [{ value, ID, deepExternalAction, OverallROICostItems }] } — the body this command sends, and the one the 全域 table\'s twin cell sends too '
+        + '(index~26.0ea00338.js `oo` @51948); the row cell passes no saveApi (the batch dialog does: index~22.46419a59.js @33363), so its save is this request; its batch bar 修改ROI目标 (OptType 28) is another request '
+        + `this command does not send; ${VUE_UNRUN}`;
+}
 
 /** smartBidType of a 控成本 plan (the page's `lO2.CUSTOM`, campaign-detail SMART_BID_TYPES): the only kind with an ROI goal. */
 const CUSTOM = 0;
@@ -117,11 +136,13 @@ ROI cell is not editable for it and its batch dialog filters it out, so this too
 write must not change (name, budget, budget mode, bid type, deepExternalAction, the on/off switch, the cost scope) is compared before and after; the delivery state
 and modifyTime are expected to change. The page's other rules — the upper bound the platform suggests, its validators — are not enforced here; the
 platform decides and answers in its own words. If the platform says the change is processed asynchronously (isAsync), nothing is acknowledged by that
-alone and the read-back may still show the old goal: read the plan again later. Not seen: a 控成本 plan's detail, the answer of this endpoint. The endpoint is
+alone and the read-back may still show the old goal: read the plan again later. Seen: accepted writes read back as VERIFIED_SUCCESS (docs/VALIDATION.md sections 21, 33, 44) and a 控成本 plan's detail; not recorded: an asynchronous answer, a refusal's words. The endpoint is
 the 全域推广 table's (/uni-promotion/): for a 标准推广 plan the request of its own table (another app) was not read, and the platform decides. Whether the ROI cell appears for every kind of plan
 that has a goal was not checked kind by kind: this command does not refuse a 推直播间 plan; the platform decides. (For 推直播间 plans that sentence was overtaken by the check recorded in the last
 paragraph below; it still holds for every other kind of plan.)
-${SCOPE_HELP}${availability('grade B at the level of the inline cell\'s save handler (page code; one 控成本 tool write and detail read-back verified; no native UI capture)', 'one paused 控成本 推商品 plan: ROI 2.5 to 2.6')}${OUTCOMES_HELP}${RESTORE_HELP}A goal that read with more than two decimals before the write has no restore entry
+${SCOPE_HELP}${overallHelp('{ UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } — ID first, a capital D, the cost items ascending — the row ROI cell of qc-pmc 266.ba446374c3.js, module 82464 `d` @194166', OVERALL_RUN.roi)}${availability('grade B at the level of the inline cell\'s save handler (page code; 控成本 and 乘方 tool writes accepted and read back; no native UI capture)',
+    'changing the ROI goal of one future-scheduled 控成本 test plan, 2.5 → 2.6 (sections 21, 33), and of one 乘方 test plan with the React table\'s body, 2.5 → 2.6 (section 44)',
+    'lowering a goal (every real change was a raise), a plan with spend, a 推直播间 plan, the batch bar\'s 修改ROI目标 request (this command does not send it), a Vue 乘方 table')}${OUTCOMES_HELP}${RESTORE_HELP}A goal that read with more than two decimals before the write has no restore entry
 (this command writes two decimals, like the page's input); the result says so.
 Live plans (推直播间), checked afterwards (this overtakes the sentence above about the kinds of plan, for them): the ROI cell is one component for every kind of plan, gated by the platform's roi2GoalOperation
 flag, and on a live row it appears only in the 控成本 view (a live 放量 row carries the 每日投放时长 cell instead), so a live 控成本 plan is edited with the request above. For a live plan the
@@ -218,6 +239,18 @@ export function roiBody({ id, value, deepExternalAction, costItems }) {
 }
 
 /**
+ * The request body for this plan as the React 乘方 table's ROI cell builds it (qc-pmc 266.ba446374c3.js module 82464 `d` @194166, overall-table.mjs): one element with ID first, then value,
+ * DeepExternalAction (a capital D) and OverallROICostItems ascending — the same four fields as roiBody, in another order and with one capital letter. `costItems` is sorted ascending here
+ * as the cell does (`[...items].sort((a, b) => a - b)`), whatever order it is given in.
+ */
+export function reactRoiBody({ id, value, deepExternalAction, costItems }) {
+    if (typeof id !== 'string' || typeof value !== 'number' || !Number.isFinite(value) || !Number.isSafeInteger(deepExternalAction) || !Array.isArray(costItems)) {
+        throw new TypeError('reactRoiBody: a plan id, a goal, an integer deepExternalAction and a list of cost items are needed');
+    }
+    return { UpdateRoi2Infos: [{ ID: id, value, DeepExternalAction: deepExternalAction, OverallROICostItems: [...costItems].sort((a, b) => a - b) }] };
+}
+
+/**
  * Why the plan has no ROI goal to COMPARE with the requested one — a deleted plan, a plan that is not a 控成本 plan (a 放量 plan has none, whatever its
  * ecpRoi2Goal carries), a 控成本 plan whose detail carries no goal. Such a block wins over "already at the requested value" (run() below).
  */
@@ -244,6 +277,12 @@ export function blockReasons(state, what) {
     // The request carries the plan's own cost scope. Every captured 推商品 detail carries the list (an absent one reads as none), but no 推直播间 plan's detail was ever captured: where a live
     // plan keeps its scope is a reading of the page's code, so a live detail without the list is UNKNOWN, not empty — sending [] could clear a scope this tool cannot see (and the
     // read-back would not notice: it compares what the detail carries).
+    // A 商品乘方 plan: it always has a cost scope (the upgrade writes one and refuses to write none; every 乘方 detail read carried it, two items on the account's 72 plans), so a 乘方 detail with NO list
+    // is an unseen read — the same rule: the missing list is unknown, not empty. A list that is stated, empty or not, is the plan's own and is sent back as the page's cell sends the row's.
+    if (isOverallPlan(state) && state.overallRoiCostItems === null) {
+        reasons.push('the plan is a 商品乘方 plan and its detail carries no overallRoiCostItems: a 乘方 plan always has a cost scope (every captured 乘方 detail carried it), so a missing list is not read as empty — '
+            + 'OverallROICostItems: [] could clear a scope this tool cannot see (and the read-back would not notice: it compares what the detail carries); read the plan again (qianchuan campaign-detail --id <id> --raw), or change the goal in the page');
+    }
     if (state.marGoal === MAR_GOAL_LIVE && state.overallRoiCostItems === null) {
         reasons.push('the plan is a 推直播间 plan and its detail carries no overallRoiCostItems: the request sends the plan\'s own cost scope, as the page\'s ROI cell does, and where a live plan carries it '
             + 'has not been seen (no live plan\'s detail was ever captured), so a missing list is not read as empty — OverallROICostItems: [] could clear a scope this tool cannot see; change the goal in the page, '
@@ -263,6 +302,8 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const states = await mapLimit(targets, (target) => readPlanState(t, account, target.id));
+        // A 乘方 plan is written with the body of the table the account works in (overall-table.mjs); one plan to a run, so the groups cannot mix.
+        const overall = await chooseOverallBody(t, account, states, { command: 'plan-roi', difference: 'its ROI cell sends the ID first and DeepExternalAction, which the 全域 table\'s cell does not' });
         const stateOf = new Map(states.map((s) => [s.id, s]));
         const wanted = new Map(targets.map((target) => [target.id, target.to]));
         const what = (s) => `计划 ${s.id} 的ROI目标`;
@@ -287,9 +328,8 @@ export async function run(opts, ctx) {
             describedIds = accepted.map((p) => p.id);
             const [p] = accepted;
             const state = stateOf.get(p.id);
-            return planWriteParts(account, ROI_PATH, roiBody({
-                id: p.id, value: wanted.get(p.id).number, deepExternalAction: state.deepExternalAction, costItems: sortedCostItems(state),
-            }));
+            const parts = { id: p.id, value: wanted.get(p.id).number, deepExternalAction: state.deepExternalAction, costItems: sortedCostItems(state) };
+            return planWriteParts(account, ROI_PATH, overall?.style === 'react' ? reactRoiBody(parts) : roiBody(parts));
         };
         let answered = null;
         const outcome = await runWritePlan({
@@ -320,7 +360,7 @@ export async function run(opts, ctx) {
             outcome.restore = outcome.restore.filter((r) => !droppedRestores.includes(r.targetId));
             outcome.notes = [...(outcome.notes ?? []), `no restore entry for ${droppedRestores.join(', ')}: the ROI goal it read before has more than two decimals, which this command does not write (the page's input takes two); currentValue says what it was`];
         }
-        addSceneNotes(outcome, states, SCENE_ENTRY);
+        addSceneNotes(outcome, states, sceneEntry(overall));
         const answer = answered === null ? null : {
             isAsync: typeof answered.isAsync === 'boolean' ? answered.isAsync : null,
             taskId: (typeof answered.taskId === 'string' && /^\d+$/.test(answered.taskId)) || Number.isSafeInteger(answered.taskId) ? String(answered.taskId) : null,
@@ -334,14 +374,18 @@ export async function run(opts, ctx) {
             extra: {
                 evidence: describedIds.length ? {
                     grade: 'B', seenOnTheWire: false, dataSeen: true,
-                    basis: 'the plan table\'s inline ROI cell builds exactly this request (uni-pmc index~32 @36087 `eF`, endpoint wrapper index~162 @76336); one 控成本 tool write was accepted and independently read back on 2026-09-30; no native UI request capture',
+                    basis: overall?.style === 'react'
+                        ? 'the React 乘方 table\'s ROI cell builds this request (qc-pmc 266.ba446374c3.js module 82464 `d` @194166, endpoint wrapper async-main.7592535af6.js @236307 `f`); '
+                            + `what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.roi}; no native UI request capture of it exists (the 全域 table's cell, with the other key order, was accepted on 全域 plans from 2026-09-30 on)`
+                        : 'the plan table\'s inline ROI cell builds exactly this request (uni-pmc index~32 @36087 `eF`, endpoint wrapper index~162 @76336); one 控成本 tool write was accepted and independently read back on 2026-09-30; no native UI request capture',
                 } : null,
                 requested: describedIds.map((id) => ({ id, roi: wanted.get(id).text, value: wanted.get(id).number })),
+                ...(overall === null ? {} : { overallTable: overallTableBlock(overall) }),
                 ...(answer ? { answer } : {}),
                 state: states.map((s) => ({
                     id: s.id, roi: roiText(s, what(s)), smartBidType: s.smartBidType, deepExternalAction: s.deepExternalAction,
-                    // a live plan whose detail has no list has an UNKNOWN scope (null), not an empty one
-                    costItems: s.marGoal === MAR_GOAL_LIVE && s.overallRoiCostItems === null ? null : sortedCostItems(s),
+                    // a live plan or a 乘方 plan whose detail has no list has an UNKNOWN scope (null), not an empty one
+                    costItems: (s.marGoal === MAR_GOAL_LIVE || isOverallPlan(s)) && s.overallRoiCostItems === null ? null : sortedCostItems(s),
                     delivery: s.adDeliveryName, deleted: s.deleted, roiEditable: s.roiEditable, roiLockedBecause: s.roiLockedBecause, kind: s.kind, adlabScene: s.adlabScene, scene: s.scene,
                 })),
             },

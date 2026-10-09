@@ -350,7 +350,12 @@ const LIFECYCLE = [
 ];
 const commandOf = (c) => c.command ?? c.name;
 
-test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for a plan whose detail says nothing about the scene, says 全域 (0), or says 乘方 (1, nested or top-level) — and it is the request the command always sent', async () => {
+// The whitelist read a run makes when it holds a 乘方 plan (overall-table.mjs): the account's table decides the body. The fake platform's default whitelist lacks pmc_overall_list_v2, so the
+// table is the Vue one and the body is the one the command always built; the 乘方 runs differ from the others by this one read and nothing else.
+const isWhitelistRead = (s) => s.path === P.WHITELIST_PATH;
+const withoutWhitelistRead = (requests) => requests.filter((s) => !isWhitelistRead(s));
+
+test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for a plan whose detail says nothing about the scene, says 全域 (0), or says 乘方 (1, nested or top-level) — and it is the request the command always sent; a 乘方 run reads the account\'s whitelist once more', async () => {
     for (const c of LIFECYCLE) {
         const go = P.makeGo(c.module, commandOf(c));
         const sentBy = {};
@@ -364,10 +369,14 @@ test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for 
             assert.deepEqual(JSON.parse(writes[0].body), c.body, `${c.name} ${variant}: the body the command always built`);
             assert.deepEqual(writes[0].query, { aavid: P.AAVID, gfversion: P.GFVERSION });
             sentBy[variant] = writeAndRequests(r);
+            // the whitelist is read once by a run that holds a 乘方 plan and by no other; rename never reads it (its body is the same in every table)
+            const reads = sentBy[variant].filter(isWhitelistRead).length;
+            const expected = ['overall', 'overallTop'].includes(variant) && commandOf(c) !== 'plan-rename' ? 1 : 0;
+            assert.equal(reads, expected, `${c.name} ${variant}: ${expected} whitelist read(s)`);
         }
         for (const variant of ['uni', 'overall', 'overallTop']) {
-            // everything that left — the detail reads, the write — is the same, byte for byte, except the signature headers' values (not compared: time and a random key)
-            assert.deepEqual(sentBy[variant].map((s) => [s.method, s.path, s.query, s.body, s.headers]), sentBy.none.map((s) => [s.method, s.path, s.query, s.body, s.headers]), `${c.name} ${variant}: the same requests as for no scene`);
+            // everything that left — the detail reads, the write — is the same, byte for byte, except the signature headers' values (not compared: time and a random key) and the whitelist read
+            assert.deepEqual(withoutWhitelistRead(sentBy[variant]).map((s) => [s.method, s.path, s.query, s.body, s.headers]), sentBy.none.map((s) => [s.method, s.path, s.query, s.body, s.headers]), `${c.name} ${variant}: the same requests as for no scene`);
         }
     }
 });
@@ -381,7 +390,7 @@ test('a preview sends no write for any scene and reads the same plans', async ()
             assert.equal(r.code, 0, `${c.name} ${variant}: ${r.err}`);
             assert.equal(r.json().executed, false);
             assert.equal(onlyWrites(r, P.WRITE_PATHS).length, 0, `${c.name} ${variant}`);
-            reads.push(r.factory.sent.map((s) => `${s.method} ${s.path}?${new URLSearchParams(s.query)}`));
+            reads.push(withoutWhitelistRead(r.factory.sent).map((s) => `${s.method} ${s.path}?${new URLSearchParams(s.query)}`));
         }
         assert.ok(reads.every((x) => JSON.stringify(x) === JSON.stringify(reads[0])), `${c.name}: the same reads`);
     }
@@ -414,18 +423,20 @@ test('the result of every lifecycle command says the plan\'s scene in its state 
     }
 });
 
-test('each command\'s note says what the page has for ITS write, with the page-code place, and that no write of this tool has met a 乘方 plan yet; rename says it found no entry in either table', async () => {
+test('each command\'s note says what the page has for ITS write on the account\'s 乘方 table (the fake platform\'s whitelist lacks pmc_overall_list_v2: the Vue table), with the page-code place, and what has been run for real on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10: nothing recorded on a Vue table; plan-switch never; rename: one plan); rename names the entry it found', async () => {
     const entry = async (c) => {
         const go = P.makeGo(c.module, commandOf(c));
         const r = await go(c.argv, sceneState('overall'));
         return r.json().notes.find((n) => /乘方 plans?\b/.test(n)).split(/\(read (?:it|them) with --scene overall\); /)[1];
     };
     const by = Object.fromEntries(await Promise.all(LIFECYCLE.map(async (c) => [c.name, await entry(c)])));
-    assert.match(by['plan-switch'], /^the start \/ pause this command sends has a page entry there: the 乘方 table's 计划 cell \(uni-pmc index~29\.0833b515\.js @57053\) hosts the same row switch cell the request is read from \(index~32\.cacf31fe\.js @47761\), and its batch bar 开启 \/ 暂停 \(index~34\.8bde2756\.js @35977 `e6`, in the 全店托管 tab too\) goes through the confirm dialog PauseAndDeleteBatchModal \(index~29 @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\) — so the one-plan form this command sends and the form for two or more are the page's own for a 乘方 plan as for a 全域 plan; no write of this tool has been run against a 乘方 plan yet$/);
-    assert.match(by['plan-budget'], /^the 乘方 table has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds UniBudgetCell \(index~31\.06859b53\.js @73124\), whose edit panel \(index~31 @69940\) calls VV \(index~161\.faf99eb4\.js @21786\), the function the 全域 table's panel calls too — so the request of this command is the page's own for a 乘方 plan on an account whose whitelist lacks pmc_overall_edit_budget_upgrade; with that flag the page opens OverallEditBudget instead \(a React component of another package, not in the code store: its request is unknown\), and the dialog of its batch bar 预算 \(index~34\.8bde2756\.js @35977 `e6`\) is React as well under pmc_batch_budget_upgrade \(index~22\.46419a59\.js @16291\) — read the account's flags first \(qianchuan account-features\); no write of this tool has been run against a 乘方 plan yet$/);
-    assert.match(by['plan-roi'], /^the 乘方 table has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds the inline ROI cell \(index~32 @41992, saved by `eF` @36087\) that sends \{ UpdateRoi2Infos: \[\{ value, ID, deepExternalAction, OverallROICostItems \}\] \} — the body this command sends, and the one the 全域 table's twin cell sends too \(index~26\.0ea00338\.js `oo` @51948\); the row cell passes no saveApi \(the batch dialog does: index~22\.46419a59\.js @33363\), so its save is this request; its batch bar 修改ROI目标 \(OptType 28\) opens a dialog that is React under pmc_batch_overall_roi_upgrade \(index~22 @16413\) — read the account's flags first \(qianchuan account-features\); no write of this tool has been run against a 乘方 plan yet$/);
-    assert.match(by['plan-delete'], /^the delete this command sends has a page entry there: the 乘方 table's 操作 cell \(UniOperation, uni-pmc index~31\.06859b53\.js @61762\) lists 删除 for a 推商品 row and opens AdDeleteModal \(index~31 @60087\), whose confirm posts exactly the one-plan body of this command \(\{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}\); its batch bar 删除 \(index~34\.8bde2756\.js @35977 `e6`\) goes through PauseAndDeleteBatchModal \(index~29\.0833b515\.js @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\), the request this command sends for two or more plans; no write of this tool has been run against a 乘方 plan yet — a delete cannot be undone$/);
-    assert.match(by['plan-rename'], /^no page entry for this write was found in either plan table \(the table app's rename wrapper, uni-pmc index~162\.7d74bb51\.js @80567, has no caller; the page renames through the plan's edit form, for a 乘方 plan the overall-product page, which is not built here\), and this command's rename was verified live on 全域 plans only: whether the platform applies it to a 乘方 plan has not been seen$/);
+    const VUE = /^this account's 乘方 table is the Vue page \(pmc_overall_list_v2 is false or absent\): /;
+    for (const name of ['plan-switch', 'plan-budget', 'plan-roi', 'plan-delete']) assert.match(by[name], VUE, name);
+    assert.match(by['plan-switch'], /the start \/ pause this command sends has a page entry there: the 乘方 table's 计划 cell \(uni-pmc index~29\.0833b515\.js @57053\) hosts the same row switch cell the request is read from \(index~32\.cacf31fe\.js @47761\), and its batch bar 开启 \/ 暂停 \(index~34\.8bde2756\.js @35977 `e6`, in the 全店托管 tab too\) goes through the confirm dialog PauseAndDeleteBatchModal \(index~29 @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\) — so the one-plan form this command sends and the form for two or more are the page's own for a 乘方 plan as for a 全域 plan; what has been run for real on a 乘方 plan \(docs\/VALIDATION\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\): nothing — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product$/);
+    assert.match(by['plan-budget'], /it has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds UniBudgetCell \(index~31\.06859b53\.js @73124\), whose edit panel \(index~31 @69940\) calls VV \(index~161\.faf99eb4\.js @21786\), the function the 全域 table's panel calls too — so the request of this command is the page's own for a 乘方 plan there \(with pmc_overall_edit_budget_upgrade the row opens the React editor instead: its writer is the React one\); no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page$/);
+    assert.match(by['plan-roi'], /it has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds the inline ROI cell \(index~32 @41992, saved by `eF` @36087\) that sends \{ UpdateRoi2Infos: \[\{ value, ID, deepExternalAction, OverallROICostItems \}\] \} — the body this command sends, and the one the 全域 table's twin cell sends too \(index~26\.0ea00338\.js `oo` @51948\); the row cell passes no saveApi \(the batch dialog does: index~22\.46419a59\.js @33363\), so its save is this request; its batch bar 修改ROI目标 \(OptType 28\) is another request this command does not send; no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page$/);
+    assert.match(by['plan-delete'], /the delete this command sends has a page entry there: the 乘方 table's 操作 cell \(UniOperation, uni-pmc index~31\.06859b53\.js @61762\) lists 删除 for a 推商品 row and opens AdDeleteModal \(index~31 @60087\), whose confirm posts exactly the one-plan body of this command \(\{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}\); its batch bar 删除 \(index~34\.8bde2756\.js @35977 `e6`\) goes through PauseAndDeleteBatchModal \(index~29\.0833b515\.js @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\), the request this command sends for two or more plans; no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page — a delete cannot be undone$/);
+    assert.match(by['plan-rename'], /^neither plan TABLE has a rename entry; the page renames in the plan DETAIL's header, in both builds of that page — Vue detail: AdDetailTabs~16\.f832b241\.js module 787579 `edit-name` @26803 → index~162 @80567 \(the wrapper `Y`: POST \/ad\/api\/pmc\/v1\/ad\/name\/update \{ ad_id, text \}\); React detail: qc-pmc 601\.72eee48d6d\.js `es` @21711, which posts \{ ad_id, text \} \(K\$t @21961, the same endpoint\) — so the body of this command is the page's own for a 乘方 plan on either table; the page checks the name \(its length, emoji, isOrderNameExist\) before it posts, which this command does not do \(the platform decides\); what has been run for real on a 乘方 plan \(docs\/VALIDATION\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\): one plan renamed \(VERIFIED_SUCCESS\)$/);
     // (the entry is the same sentence for one plan and for two; only the lead of the note differs)
     assert.equal(by['plan-switch (two plans)'], by['plan-switch']);
 });
@@ -581,7 +592,8 @@ test('plan-edit-aigc REFUSES a 乘方 plan: nothing is written, the plan FAILS w
         const it = r.json().items[0];
         assert.equal(it.outcome, 'FAILED');
         assert.equal(it.blocked, true);
-        assert.match(it.detail, /^blocked \(the plan is a 乘方 plan \(adlabScene 1\): the page builds this request only from the cards of two banners whose card lists are requested for AdlabScene Default \(0\) \(uni-pmc index~39\.697ffb4c\.js @47592 for the 推商品 全店托管 banner, index~38\.5d245cbc\.js @41745 for the 推直播间 banner\), and the 商品乘方 plan table \(index~34\.8bde2756\.js\) never calls the card's wrapper — nothing is sent, so this tool does not send a request the page never builds for it\); nothing was sent for it$/);
+        assert.match(it.detail, /^blocked \(the plan is a 乘方 plan \(adlabScene 1\): the two banners this request is copied from request their card lists for AdlabScene Default \(0\) \(uni-pmc index~39\.697ffb4c\.js @47592 for the 推商品 全店托管 banner, index~38\.5d245cbc\.js @41745 for the 推直播间 banner\), and the 商品乘方 plan table \(index~34\.8bde2756\.js\) never calls the card's wrapper; the plan drawer calls the same endpoint twice more \(AdDetailTabs~5\.20b825ea\.js @5791 \/ @6297 the info-bar switch of a 全店托管 控成本 plan, AdDetailTabs~9\.e2e72fc3\.js @39830 the 素材-tab tip\), and the saved page code does not decide whether the page offers AIGC ON for a 乘方 商品自选 plan — nothing is sent: this is this tool's caution, not a recorded rule of the page or the platform\); nothing was sent for it$/);
+        assert.doesNotMatch(it.detail, /the page never builds|only from the cards of two banners/, 'the wrapper has four call sites: the old reason was not shown');
         assert.deepEqual(r.json().state.map((s) => [s.id, s.adlabScene, s.scene]), [[E.A, 1, 'overall']]);
     }
     const preview = await run(aigcGo, ['--id', E.A, '--to', 'on'], editSceneState('overall'));
@@ -641,7 +653,11 @@ test('plan-edit-aigc\'s unit blockReasons: the scene overall, a scene that canno
     assert.match(h, /The plan's scene is read from its detail \(state\.scene: uni \| overall\): only a plan whose detail places it in the 全域 table \(scene uni: adlabScene 0, which a 全域 plan's detail carries\) is written; a detail that says no scene, one that says a number that is neither 0 nor 1 and one whose adlabScene is not a whole number cannot place the plan and BLOCK it \(a plan whose AIGC already reads on is NO_CHANGE_NEEDED all the same\)/);
     const src = fs.readFileSync(new URL('../src/commands/qianchuan/plan-edit-aigc.mjs', import.meta.url), 'utf8');
     assert.match(src, /A 乘方 PLAN \(adlabScene 1, plan-state\.mjs `scene` 'overall'\) has NO such card/);
-    assert.match(src, /`open_aigc`\n\/\/ occurs in index~38 and index~39 only, and the wrapper `aB` \(module 64406\) has exactly their two call sites \(index~38 @43685, index~39 @49099\)/);
+    assert.match(src, /`open_aigc`\n\/\/ occurs in index~38 and index~39 only, and in the plan table's own code the wrapper `aB` \(module 64406\) has exactly their two call sites \(index~38 @43685, index~39 @49099\)\. The wrapper has TWO MORE call sites in the\n\/\/ plan DRAWER/);
+    assert.match(src, /AdDetailTabs~5\.20b825ea\.js @5791 \/ @6297/);
+    assert.match(src, /AdDetailTabs~9\.e2e72fc3\.js @39830/);
+    assert.match(src, /The saved code therefore does\n\/\/ not decide whether the page offers AIGC ON for a 乘方 商品自选 plan: a 乘方 plan is BLOCKED here \(nothing sent\), whatever its AIGC state reads, out of CAUTION/);
+    assert.doesNotMatch(src, /has exactly their two call sites \(index~38 @43685, index~39 @49099\)\. So a 乘方 plan is BLOCKED|the page has no request of its own to turn it off|The page itself never reads that flag/, 'the old header sentences are gone');
 });
 
 // ---- the writes the page offers ONLY in the 全域 table (修改投放时间, the AIGC card, the daily hours): a plan whose detail places it NOWHERE is not written either
@@ -672,7 +688,7 @@ function editStateWith(change, plans = { [E.A]: E.editPlan(), [E.B]: E.editPlan(
 }
 const SCENE_ONLY_WRITES = [
     { name: 'plan-edit-schedule', go: scheduleGo, argv: ['--id', E.A, '--to', SCHEDULE_TO, '--execute'], path: E.SCHEDULE_PATH, plan: () => E.editPlan(), editor: /the 修改投放时间 editor exists only in that table \(the 更多 menu of its batch bar, uni-pmc index~39\.697ffb4c\.js @69793\)/, noChange: { argv: ['--id', E.A, '--to', '2026-10-20', '--execute'], plan: () => E.editPlan() } },
-    { name: 'plan-edit-aigc', go: aigcGo, argv: ['--id', E.A, '--to', 'on', '--execute'], path: E.AIGC_PATH, plan: () => E.editPlan(), editor: /the page builds this request only from the cards of that table's two banners \(uni-pmc index~39\.697ffb4c\.js @47592, index~38\.5d245cbc\.js @41745\)/, noChange: { argv: ['--id', E.A, '--to', 'on', '--execute'], plan: () => E.editPlan({ enableAigc: true }) } },
+    { name: 'plan-edit-aigc', go: aigcGo, argv: ['--id', E.A, '--to', 'on', '--execute'], path: E.AIGC_PATH, plan: () => E.editPlan(), editor: /the page builds this request from the cards of that table's two banners \(uni-pmc index~39\.697ffb4c\.js @47592, index~38\.5d245cbc\.js @41745\)/, noChange: { argv: ['--id', E.A, '--to', 'on', '--execute'], plan: () => E.editPlan({ enableAigc: true }) } },
     { name: 'plan-edit-hours', go: hoursGo, argv: ['--id', E.A, '--to', '6', '--execute'], path: E.HOURS_PATH, plan: () => livePlan(), editor: /the 每日投放时长 editor is a cell of that table's 投放设置 column \(uni-pmc index~37\.c33bfa16\.js @8841\)/, noChange: { argv: ['--id', E.A, '--to', '8', '--execute'], plan: () => livePlan() } },
 ];
 
@@ -858,7 +874,8 @@ test('the asynchronous pause and delete: the plans are written exactly as before
             assert.equal(lines.length, variant === 'overall' ? 1 : 0, `${name} ${variant}: notes`);
             if (variant === 'overall') {
                 assert.match(lines[0], new RegExp(`^plan ${ids[2]} is a 乘方 plan \\(adlabScene 1\\): `));
-                assert.match(lines[0], /the asynchronous task for more than ten plans has a page entry there too \(the 乘方 table's batch bar, uni-pmc index~34\.8bde2756\.js @35977 `e6`, runs the same helper as the 全域 table's: index~141\.620e630c\.js @61722, `p` @62712 → `c` @62300\); no write of this tool has been run against a 乘方 plan yet/);
+                assert.match(lines[0], /the asynchronous task for more than ten plans has a page entry in both builds of the 乘方 table: the Vue table's batch bar \(uni-pmc index~34\.8bde2756\.js @35977 `e6`\) runs the same helper as the 全域 table's \(index~141\.620e630c\.js @61722, `p` @62712 → `c` @62300\), and the React table's batch bar \(overall-prom\/page\.eec1419495\.js `iC` @103612\) calls `iI` @103241 for more than ten rows, which posts \{ forceAsync: true, adsData \} to the same two endpoints — the body this command sends; this command has not been run against a 乘方 plan \(the 乘方 writes of 2026-10-10, docs\/VALIDATION\.md section 44, were other commands\)/);
+                assert.doesNotMatch(lines[0], /no write of this tool has been run/);
             }
         }
         assert.deepEqual(sentBy.uni, sentBy.none, `${name}: scene 0 sends what no scene sends`);

@@ -47,6 +47,7 @@ import { budgetUnits } from './plan-budget.mjs';
 import {
     ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts,
 } from './plan-common.mjs';
+import { COMMAND_UNRUN } from './overall-table.mjs';
 import { MAR_GOAL_PRODUCT, addSceneNotes, isOverallPlan } from './plan-state.mjs';
 
 export const options = {
@@ -247,7 +248,7 @@ export async function run(opts, ctx) {
             readValue: (o) => o.value,
             restorable: false, maxTargets: 1,
         });
-        addSceneNotes(outcome, [state], `${BOOST_SCENE_ENTRY}; the row lookup of the create flag was not made (it reads the four 全域 views); no write of this tool has been run against a 乘方 plan yet — this spends money`);
+        addSceneNotes(outcome, [state], `${BOOST_SCENE_ENTRY}; the row lookup of the create flag was not made (it reads the four 全域 views); ${COMMAND_UNRUN} — this spends money`);
         const item = outcome.items[0];
         const wrote = outcome.platformWrites > 0;
         const taskId = observed?.task?.id ?? null;

@@ -51,11 +51,11 @@ test('HANDOFF: the lagging-list bullet and the known limits of section 2, the co
     includesAll(line('docs/HANDOFF.md', '2. **第二批之后的复验与缺口**'), [`更长的等待（已加：最多 ${TOTAL}，离线）有没有用，未知，由下一次真实运行的 \`tagsSeen\` 来量`], 'item 2 of HANDOFF section 4');
 });
 
-test('QIANCHUAN-CRUD, MODULE-MAP (sections 9 and 12), README and FEATURE-MAP say the same of the command', () => {
+test('QIANCHUAN-CRUD, MODULE-MAP (sections 9 and 12), the reference (docs/REFERENCE.md, the README until 2026-10-10) and FEATURE-MAP say the same of the command', () => {
     const later = TAGS_READ_BACK_WAITS_MS.slice(READ_BACK_WAITS_MS.length).map(seconds).join('、');
     includesAll(line('docs/QIANCHUAN-CRUD.md', '确认对象及变化后'), [`等 ${READ_BACK_WAITS_MS.map(seconds).join('、')} 秒再读（\`material-tags-set\` 再加 ${later} 秒，${READS}、共 ${TOTAL}，只有离线测试；`], 'the read-back sentence of QIANCHUAN-CRUD');
     includesAll(line('docs/MODULE-MAP.md', '| `qianchuan material-tags-set` | QC-10 |'), [`此后这条命令有了自己更长的等待（最多 ${TOTAL}、${TAGS_READ_BACK_WAITS_MS.length + 1} 次读，结果有 \`tagsSeen\`），只有离线测试`], 'the row of MODULE-MAP section 9');
     includesAll(line('docs/MODULE-MAP.md', '| `qianchuan material-tags-set` | 是 |'), [LIST, '`tagsSeen`'], 'the row of MODULE-MAP section 12');
-    includesAll(line('README.md', '| `qianchuan material-tags-set` |'), [`耐心读回用自己的等待（${LIST}，${READS}、${TOTAL}`, '结果有 `tagsSeen`', '此后加的更长等待没有真实跑过', '包住它的脚本的超时要留够'], 'the README row');
+    includesAll(line('docs/REFERENCE.md', '| `qianchuan material-tags-set` |'), [`耐心读回用自己的等待（${LIST}，${READS}、${TOTAL}`, '结果有 `tagsSeen`', '此后加的更长等待没有真实跑过', '包住它的脚本的超时要留够'], 'the row of docs/REFERENCE.md');
     includesAll(line('docs/FEATURE-MAP.md', '**这一批造成的命令改动**'), [`打标签此后改为自己的更长等待（${READS}、共 ${TOTAL}，只有离线测试）`], 'the changes of that batch in FEATURE-MAP');
 });

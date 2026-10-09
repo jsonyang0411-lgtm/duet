@@ -179,3 +179,29 @@ node bin/dy.mjs qianchuan plan-delete --id "$PLAN_ID" --from "$OLD_NAME"
 6. 素材、标签、报表的写走升级 / 工具接口（`/ad/api/…`），不需要 Tools 的 CSRF 页；这份记录没有写明这些运行用的是哪个标签页。
 
 **没有做，以及没有重验的**：第二批里仍没有真实执行：`plan-create-shop`（本账号已有全店托管计划，跑不了）、工具域的其他计划 / 自动规则 / 定向包修改 / 关联 / 解除关联命令、`material-delete` 删视频、`report-download-regenerate`，以及千川其余和抖店、罗盘、百应的写命令。修复之后没有在真实平台上重验：图片删除（解析按抓包改对，之后只有测试）、`material-rename` 带耐心读回的版本；`material-tags-set` 的标签在列表里出现得比等待覆盖的 12.5 秒更晚。`audience-package-copy` 被拒绝的原因未知，`plan-edit-aigc` 与 `audience-package-create` 的请求细节没有归档。整批的逐次记录见 [VALIDATION 第二十三节](VALIDATION.md)。
+
+## 商品乘方计划的原地升级与切回，以及现有写命令对乘方计划（2026-10-09 登记，离线；2026-10-10 真实执行，第四十四节）
+
+账户里除了全域计划还有商品乘方计划（`adlabScene` 1，另一张表；`uni-campaigns --scene overall|all` 读）。此前工具对乘方计划只会读。这一节记两件事，登记时**都只有离线验证**；2026-10-10 凌晨在两条工具自建的测试计划上真实执行过，见本节最后的「真实执行」。
+
+**原地升级与切回（两条新写命令）**。页面有「升级乘方」（全域 · 控成本计划，计划 ID 不变）和反向的「切换为全域投放」，各是**一个请求**，打在同一个端点 `POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi`，元素里带 `AdlabScene`：
+
+- `qianchuan plan-upgrade-overall --id <计划ID> [--roi <目标>] [--from uni]`：`{"UpdateRoi2Infos":[{"ID":"<id>","value":<目标>,"AdlabScene":1,"DeepExternalAction":576,"OverallROICostItems":[<费用项>]}]}`。费用项**只**取自升级对话框自己的读 `GET /ad/api/pmc/v1/ad/get_overall_marketing_upgrade_ad?MarGoal=1&AdID=<id>`（从不取自详情，从不用默认值；乘方计划读到的是空映射，条目没有费用项也是平台在说「不能升级」，命令阻断）。目标默认是计划自己的（账户有 `hitCommissionFreeUpgrade` 时页面也这样），`--roi` 可改。页面的前提逐条是阻断（账户白名单 `inOverallMarketingWhiteList`、控成本推商品计划、详情没点名店铺（`uniPromShopId`，全店托管）、没有乘方兄弟计划、平台没锁编辑——详情没有声明编辑权限也算锁，页面按 `!get(…editable)` 读——、没有 AnchorForbid 限制、目标不为空或 0、升级信息有这条计划和费用项、费用项都在页面的枚举 1–4 里），原因写在结果里；命令说到的白名单开关在发请求之前全部检查，不是真/假就停下，不会等写发出去之后才失败。**它不启动计划**（页面升级后会另发一个启动请求，命令不发）：暂停着的计划升级后仍是暂停；读回发现计划升级后变成开着是 `CHANGED_WITH_SIDE_EFFECT`，结果给出暂停它的命令，命令不会自己再发第二个写（理由和没有做 `--pause-if-started` 的取舍在命令源码的文件头）。
+- `qianchuan plan-downgrade-uni --id <计划ID> --roi <净成交 ROI 目标> [--from overall]`：`{"UpdateRoi2Infos":[{"ID":"<id>","value":<目标>,"AdlabScene":0,"DeepExternalAction":576,"OverallROICostItems":[]}]}`。`--roi` 必填（页面切回时清空目标让操作者重输）。阻断：不是乘方计划、多个抖音号在投（页面按 `createMultiProductsCreative` 里 `awemeUid` 的个数判；计划详情的创意没有该字段时再读编辑表单的 `adDetail`，两处都判不了就阻断，结果只说读了哪个、几个，从不印号）、平台锁了编辑（详情没有声明也算）。页面说切回后千川星选素材会被删除，乘方数据积累同步继承，计划开关不变。
+- 判词是「回执 + 读回」：回执 `results[0].flag === true`，并且耐心的读回（读回里详情可能滞后，2.5 / 4 / 6 秒各再读一次，只读、从不重发）见到 `adlabScene`（升级 1，切回 0）、费用项（升级非空，切回为空）、目标按所发，名称、预算、预算模式、出价方式、开关、起止日**没变**，计划不读作已删除；回执缺 `results` 或条数不对是异常，至多 `OBSERVED_DESIRED_STATE`；回执具名 `flag false` 的读回仍等 2.5 / 4 / 6 秒（只有错误状态的拒绝不等）。`restorable: false`，`wayBack` 写另一条命令。
+- 升级的后果（页面自己的确认框）：平台会暂停同商品上互斥的计划（放量 · 全域、标准推广），并终止小店随心推订单，终止后不可恢复；工具读不到这些，也不能撤销。
+
+**现有写命令对乘方计划**。乘方计划表有两套实现（Vue 与 React 页），页面自己的跳转测六个白名单开关（`pmc_overall_list_v2`、`isHitPreventAccountStop`、`isHitOverallProductView`、`Hit24PurPayROI`、`create_ad_migrate_product`、`create_ad_migrate_live`）和一个白名单里没有的 A/B 变量，任一为真选 React（A/B 变量工具读不到）；两套对四条命令发的体不同（React：2–10 个计划的开关 / 删除每个对象 `objectID` 在前、没有 `isBatch`，预算没有 `AdsData`，ROI 是 `{ID, value, DeepExternalAction, OverallROICostItems}` 且费用项升序）。`plan-switch` / `plan-budget` / `plan-roi` / `plan-delete` 现在在运行里有乘方计划时读一次 `get-whitelist`，按账户的乘方表建体；全域计划的体一个字节没变（差分测试 184 个场景）。React 表下一次运行里既有乘方计划又有别的计划是用法错误（读之后、发之前）：两张表的体不同，一个请求不可能同时是两边页面自己的；分开跑。`plan-rename` 的体两张表相同（入口在计划详情的头部），不读开关表。结果的 `overallTable` 说明哪张表、哪些开关（`via`）、请求体是不是 React 的。`plan-roi` 对详情里没有费用项列表的乘方计划拦下。
+
+**真实执行（2026-10-10 00:56–01:01，[VALIDATION 第四十四节](VALIDATION.md)）**。对象：两条工具自建的全域 · 商品自选 · 控成本测试计划（ROI 目标 2.5、日预算 300、开始 2026-10-20、结束 2026-10-21、智能优惠券与 AIGC 关，建后立即暂停），账户的乘方表是 React 页；页面传输，身份每次 `MATCH`；每个写先预览、再执行一次、不重试。12 个业务写（新建 2、暂停 2、升级 3、预算 1、ROI 1、改名 1、切回 1、删除 1），全部 `VERIFIED_SUCCESS`，两条计划全程读作关，原有 98 条计划（全域 26 加乘方 72）逐条没变。
+
+| 步骤 | 命令 | 结果 |
+|---|---|---|
+| 升级 | `plan-upgrade-overall` 三次：计划自己的目标；第二条计划带 `--roi 2.5`；第一条计划切回之后再升一次 | 体 `{"UpdateRoi2Infos":[{"ID":…,"value":2.5,"AdlabScene":1,"DeepExternalAction":576,"OverallROICostItems":[3,4]}]}`；应答不异步、`taskId` "0"、一条结果；读回乘方场景、费用项 [3, 4]、目标按所发、名称 / 预算 / 出价方式 / 日程不变、开关仍是关 |
+| 乘方计划上的写 | `plan-budget` 300→400；`plan-roi` 2.5→2.6；`plan-rename` | React 表的体：预算 `{"UpdateBudgetInfos":[…],"ForceAsync":false}` 没有 `AdsData`；ROI `{"UpdateRoi2Infos":[{"ID":…,"value":2.6,"DeepExternalAction":576,"OverallROICostItems":[3,4]}]}`（`ID` 在前、D 大写）；改名同一个体；平台都受理并生效 |
+| 切回 | `plan-downgrade-uni --roi 2.5` | 多个抖音号的判断从第一次读（`ad-detail-plus`：一个创意、一个抖音号）就判得出，没有读第二个；读回场景变回全域、费用项为空、目标按所发、开关仍是关 |
+| 删除 | `plan-delete`（两条乘方计划，各带名称守卫） | 一个请求，React 批量体 `{"objects":[{"objectID":…,"type":1},{"objectID":…,"type":1}],"optType":3}`（`objectID` 在前、没有 `isBatch`）；两行都 `VERIFIED_SUCCESS` |
+
+另看到：升级不会让平台自己启动计划（页面的对话框是另发一个启动请求，工具不发）；升级后计划离开全域四个视图、进入乘方表（73 行；全域商品自选 · 控成本视图 25 行），切回后回到全域视图，切回过的计划可以再升；在一条原有的全域 · 控成本计划上只预览升级，页面的各道门在真实数据上都过（升级信息一个条目、费用项 [3, 4]）；一次运行里既有乘方计划又有全域计划的删除预览被拒（退出 2，什么都没发）。
+
+**没有做 / 不知道**：`plan-switch` 在乘方计划上（约定里故意不做：开着的乘方计划可能投放，启动还会让平台暂停同商品上互斥的计划）；升级对别的对象的影响（暂停同商品上互斥的全域 / 标准计划、终止小店随心推订单：这两个商品上没有这样的对象，没有观察到，工具读不到订单）；开着的计划的升级；放量、全店托管、推直播间计划的升级；一次 2–10 个乘方计划的预算 / 开关，一条乘方计划单独的删除，超过 10 个；Vue 乘方表；乘方计划的整表编辑（日期、商品、智能优惠券、AIGC、费用项）和直接新建乘方计划——这些还没有命令；只有一个账户、每个动作一到三次。

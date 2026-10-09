@@ -151,6 +151,8 @@ export const MUTANTS = [
     N('N113', 'a version suffix (V2, V10) is not set apart: a versioned endpoint name becomes <id>', `const body = text.replace(/V\\d{1,2}$/, '');`, `const body = text;`),
     N('N114', 'a UUID is judged word by word (its letters printed, its last group an <id>)', `if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) return '<id>'; // a UUID: one id, not five words\n`, ``),
     N('N115', 'nobody listens for an error on stdout: a reader that goes away ends the tool with a stack and exit 1', `if (deps.stdout === undefined) process.stdout.on('error', () => {});\n    if (deps.stderr === undefined) process.stderr.on('error', () => {});\n    const usage`, `const usage`),
+    N('N116', 'the reason "failed by this run" of a notSent request (a --block text failed its preflight) is not recognised', `    [/^its CORS preflight was failed by this run \\(net::ERR_[A-Z0-9_]{1,60}(?:\\.[A-Za-z]{1,30})?\\)$/, 'preflight failed by the run'],\n`, ``),
+    N('N117', 'the notSent line does not say that the file is not re-checked', `; not re-checked here)`, `)`),
 
     // ---- tools/with-identity.mjs: the command line
     W('W01', '--help after -- is taken for the tool\'s', `if (own.some((arg) => arg === '-h' || arg === '--help')) return { help: true };`, `if (argv.some((arg) => arg === '-h' || arg === '--help')) return { help: true };`),

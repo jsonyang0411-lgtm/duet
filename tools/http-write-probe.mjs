@@ -4,7 +4,7 @@
 // Every 千川 write of this project goes through the page (the write base refuses --transport http: HTTP writes had never been verified when this tool was written). Reads over HTTP work for most endpoints,
 // and the three per-request headers the front end's request layer computes (qc-date, qc-key, qc-auth) are computed locally by this project already (plan-common.mjs). What had not
 // been tested when it was written is whether the platform answers an UNSIGNED write (no a_bogus / verifyFp / fp: no page runs) as it answers the page's, or the way it answers the unsigned reads of some
-// endpoints (HTTP 200 and 0 bytes: docs/ARCHITECTURE.md, README "HTTP 直连"). This tool sends ONE business write to find out. It is a tool, not a `dy` command; the write base and every command
+// endpoints (HTTP 200 and 0 bytes: docs/ARCHITECTURE.md, docs/REFERENCE.md "HTTP 直连"). This tool sends ONE business write to find out. It is a tool, not a `dy` command; the write base and every command
 // are untouched, and nothing in src/ is changed for it.
 //
 //   node tools/http-write-probe.mjs --plan-id <id> --from <yuan> --to <yuan> --identity-from <baseline file>                       print what would be sent; contact nothing

@@ -5,6 +5,7 @@ import * as unfollowProduct from '../src/commands/compass/unfollow-product.mjs';
 import { APP_HEADERS } from '../src/commands/compass/write-common.mjs';
 import { followStateOf, trackingQuery } from '../src/commands/compass/product-tracking.mjs';
 import { last7Days } from '../src/commands/compass/market-common.mjs';
+import { RANGE, configAnswer } from './compass-product-list-fixtures.mjs';
 import {
     ADD_PATH, COMMANDS, DELETE_PATH, IDENTITY_PATH, LIST_PATH, OTHER_SHOP, P1, P2, P3, SHOP, agreement, followPlatform, followRun, freshFollow, item,
     listAnswer, listRow, noSecrets, ok, run, seen, stage, throughRealPage, unfollowRun,
@@ -69,10 +70,12 @@ test('follow / unfollow: the two commands drive DIFFERENT endpoints with the SAM
 });
 
 both('the read is the page\'s product-list request with the id as key_word — every other field is what `compass product-list` sends', async (command, d) => {
-    const asked = stage(() => listAnswer([]));
+    // `compass product-list` reads the page's date configuration first (the last day with data is yesterday here, so the window is the 7 days ending yesterday, as this command sends it)
+    const asked = stage((entry) => (entry.url.pathname === RANGE ? configAnswer() : listAnswer([])));
     const plain = await run(['compass', 'product-list'], asked);
     assert.equal(plain.code, 0, plain.err);
-    const pageQuery = Object.fromEntries(asked.sent[0].url.searchParams);
+    assert.deepEqual(asked.sent.map((s) => s.url.pathname), [RANGE, LIST_PATH]);
+    const pageQuery = Object.fromEntries(asked.sent[1].url.searchParams);
     const mine = Object.fromEntries(new URLSearchParams(trackingQuery({ window: last7Days('2026-09-29'), keyword: d.target })));
     assert.deepEqual({ ...mine, key_word: '' }, pageQuery, 'only key_word differs');
     assert.equal(mine.key_word, d.target);

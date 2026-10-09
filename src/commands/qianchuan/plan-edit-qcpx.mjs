@@ -14,8 +14,9 @@
 // orderInfo.adUpdateInfo.QCPXMode — the only key path where the body differs from the unchanged form. The switch's own default (`Y`, onMounted) turns QCPX ON BY
 // ITSELF every time an operator opens the edit form of a plan whose QCPX is off, under the configuration qcpx_default_open.version 1 and without the whitelist
 // flag qcpx_default_open_offline, until the operator gives it up in the page's confirmation with 本计划不再默认开启 ticked (and subject to the page's global popup queue):
-// a suggestion this tool never applies — and a plan switched off here shows as ON again in the page's form, and is saved so unless the operator switches it back. The platform's flag operation.qcpxOperation.allowQcpx is not read by the page (no
-// reference in its front-end code); a flag that reads exactly false blocks this command out of caution. A qcpxMode other than 1 or 2 (UNSUPPORTTED 0, or a code
+// a suggestion this tool never applies — and a plan switched off here shows as ON again in the page's form, and is saved so unless the operator switches it back. The platform's flag operation.qcpxOperation.allowQcpx is read by the page only in the plan drawer's
+// info-bar `qcpx-mode` switch, which exists for 全店托管 plans (AdDetailTabs~5.20b825ea.js module 303585, @31311), and not by the edit form's switch, the path this command takes; a flag that reads exactly false blocks
+// this command out of caution. A qcpxMode other than 1 or 2 (UNSUPPORTTED 0, or a code
 // nobody knows) cannot be classified and blocks.
 // RESTORE: --to <the state it read before>. QCPX coupons are platform-funded (the switch's hint: "智能优惠券由平台出资发放，帮助计划获得额外补贴。"); which coupons the
 // platform issued while it was on is not read.
@@ -46,7 +47,7 @@ Platform function: the 智能优惠券 switch of a 全域推广 推商品 plan's
 「确定放弃智能优惠券专属的平台补贴吗？」 for; running with --execute is that confirmation. The coupons are platform-funded ("智能优惠券由平台出资发放"). The body differs from
 the unchanged form only at orderInfo.adUpdateInfo.QCPXMode. The page's switch turns QCPX on by itself every time an operator opens the form of a plan whose QCPX
 is off (configuration qcpx_default_open version 1, until the operator gives it up in the page's confirmation): this tool never does that, and a plan switched off here shows
-as on again in the page's form. operation.qcpxOperation.allowQcpx false blocks the plan out of caution (the page never reads that flag); a qcpxMode other than 1 or 2
+as on again in the page's form. operation.qcpxOperation.allowQcpx false blocks the plan out of caution (the page reads that flag only in the plan drawer's info-bar switch for 全店托管 plans, not in the edit form's switch); a qcpxMode other than 1 or 2
 cannot be classified and blocks.
 ${SCOPE_HELP}${FORM_HELP}${OUTCOMES_HELP}${RESTORE_HELP}`;
 
@@ -82,7 +83,7 @@ const spec = {
     blockReasons: (target, c) => {
         const flag = c.facts.operations?.qcpxOperation;
         return flag && flag.allowed === false
-            ? [`the platform says 智能优惠券 is not allowed for this plan (operation.qcpxOperation.allowQcpx false${flag.reason ? `: ${flag.reason}` : ''}); the page never reads that flag, this tool treats false as a lock out of caution`]
+            ? [`the platform says 智能优惠券 is not allowed for this plan (operation.qcpxOperation.allowQcpx false${flag.reason ? `: ${flag.reason}` : ''}); the edit form's switch does not read that flag (the plan drawer's info-bar switch does, for 全店托管 plans), this tool treats false as a lock out of caution`]
             : [];
     },
     apply: (model, target) => ({ ...model, qcpxMode: target.change.to === 'on' ? QCPX.ACTIVATED : QCPX.DISABLED }),

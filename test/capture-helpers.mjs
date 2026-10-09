@@ -17,7 +17,8 @@
 //     Fetch.enable with a resource type Chrome does not know is an error ("Unknown resource type in fetch filter"; Chrome 154 accepts twelve names, KNOWN_TYPES),
 //     so a typo in the list of types fails here instead of only in a real browser;
 //   - Network.setBypassServiceWorker {bypass} needs Network.enable on the session (measured); with bypass on, a request a service worker controls is paused in the
-//     page's own session like any other, with it off the page's request goes to the worker and is not paused there (`pageSends(..., { viaServiceWorker })`);
+//     page's own session like any other, with it off the page's request goes to the worker and is not paused there (`pageSends(..., { viaServiceWorker })`); what decides is the
+//     bypass of the session that makes the request — a dedicated worker's own (measured: the page's does not reach it); `attachChild({ bypassFails })` makes it fail in one session;
 //   - Target.setDiscoverTargets {discover: true} reports the windows the tab opens (`openWindow`, `closeWindow`) as targetCreated / targetInfoChanged / targetDestroyed,
 //     also ones that close again;
 //   - closing the connection releases what is paused (measured), and Target.setAutoAttach {autoAttach: false} detaches only the direct children (a child with
@@ -33,6 +34,13 @@
 //     (measured, Chrome 154: `attachChild({ holdsCommands: true })`), so a tool that waits for that answer before it lets the worker run waits for ever;
 //   - Emulation.setScriptExecutionDisabled is accepted on a page's and a frame's session (`scriptsOffError` makes it fail; the model does not police what a page sends after it —
 //     measured: the pagehide and unload handlers of a page whose scripts were switched off still ran when it was navigated away);
+//   - a cross-origin request that needs a CORS preflight: the preflight is a request of its own (an OPTIONS of type Other whose initiator names the request), paused as XHR by a
+//     write-type pattern and let go on by the tool (a read), and Chrome runs it BEFORE the request reaches the interception; a request whose preflight does not succeed is neither
+//     paused nor sent, and the network layer says why (Network.loadingFailed: a Preflight… CORS error, the preflight's own network error, or canceled) — `pageSends(..., { preflight })`,
+//     measured in Chrome 154; a request that is not paused is sent, and the network stack says so (`sentInfo`: requestWillBeSentExtraInfo; `answer`: responseReceived). The two are not
+//     reported in the same session for a DEDICATED WORKER's request (measured, headless Chrome 154.0.8037.99, a probe of 2026-10-10 and the e2e row worker-preflight-across-arming: the
+//     worker's own session reports the request, its answer (responseReceived) and its failure, but requestWillBeSentExtraInfo — and responseReceivedExtraInfo — come in the session of the
+//     frame that made the worker, under the worker's request id, as its preflight and the pause do): `networkSends` and `sentInfo` route it so;
 //   - Page.navigate is answered at once and cancels what the page has paused and not answered yet (measured: the answer then fails with "Invalid InterceptionId"; nothing of it is
 //     released). What the page's handlers send as it goes is the test's business (hooks.afterProcessed on 'Page.navigate' and pageSends). `hang: ['Page.navigate']` is a navigation that
 //     is never answered — a prompt for leaving the page that nobody answers (measured: beforeunload after a click); 'Page.navigate@S1' only in the session S1; `navigateErrorText` answers
@@ -112,8 +120,11 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
     const emitEvent = (event, params, sessionId, sameChunk = false, front = false) => { (front ? outbox.unshift.bind(outbox) : outbox.push.bind(outbox))({ kind: 'event', sameChunk, event, params, ...(sessionId ? { sessionId } : {}) }); pump(); };
     const label = (sid, id) => (sid ? `${sid}/${id}` : id);
     const letGo = (st, sid) => {
-        for (const [id, info] of st.paused) { chrome.released.push(label(sid, id)); if (!READ.includes(info.method)) chrome.leftBrowser.push(label(sid, id)); }
+        const goes = [];
+        for (const [id, info] of st.paused) { chrome.released.push(label(sid, id)); if (!READ.includes(info.method)) chrome.leftBrowser.push(label(sid, id)); if (info.onContinue) goes.push(info.onContinue); }
         st.paused.clear();
+        // (a preflight that is let go reaches the server: what becomes of the request behind it follows)
+        for (const go of goes) go();
     };
     /** A child target goes away (its frame navigated or was removed): what it had paused is released (measured for a navigation). */
     function detachChild(sid) {
@@ -135,6 +146,7 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
             const st = sid ? chrome.children.get(sid) : chrome;
             let value = {};
             let error = null;
+            let after = null; // what follows the answer on the wire (the request behind a preflight that was answered)
             if (method === 'Target.detachFromTarget') {
                 if (chrome.children.has(params.sessionId)) { chrome.children.get(params.sessionId).detachedByTool = true; detachChild(params.sessionId); }
             } else if (!st) error = new Error(`${method}: Session with given id not found.`);
@@ -149,7 +161,7 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
                     case 'Network.enable': st.networkEnabled = true; break;
                     case 'Network.disable': st.networkEnabled = false; break;
                     case 'Network.setBypassServiceWorker':
-                        if (bypassError) { error = new Error(`Network.setBypassServiceWorker: ${bypassError}`); break; }
+                        if (bypassError || st.bypassFails) { error = new Error(`Network.setBypassServiceWorker: ${bypassError ?? st.bypassFails}`); break; }
                         if (!st.networkEnabled) { error = new Error('[CDP_ERROR] Network.setBypassServiceWorker: Network agent is not enabled on this session'); break; }
                         st.bypassSw = Boolean(params.bypass); break;
                     case 'Fetch.failRequest': case 'Fetch.fulfillRequest': case 'Fetch.continueRequest':
@@ -159,8 +171,11 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
                             if (st.disabled) chrome.answeredAfterDisable.push(label(sid, params.requestId));
                         } else {
                             // a continued write is a write that left the browser
-                            if (method === 'Fetch.continueRequest' && !READ.includes(st.paused.get(params.requestId).method)) chrome.leftBrowser.push(label(sid, params.requestId));
+                            const info = st.paused.get(params.requestId);
+                            if (method === 'Fetch.continueRequest' && !READ.includes(info.method)) chrome.leftBrowser.push(label(sid, params.requestId));
                             st.paused.delete(params.requestId);
+                            // a CORS preflight that was let go reaches the server, and the request behind it goes on or not by what the server answers; one that was failed keeps that request from ever being sent
+                            if (method === 'Fetch.continueRequest') after = info.onContinue ?? null; else if (method === 'Fetch.failRequest') after = info.onFail ?? null;
                         }
                         break;
                     case 'Target.getTargets': {
@@ -210,6 +225,7 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
             else if (st?.slow.has(rid) && /^Fetch\.(fail|fulfill|continue)Request$/.test(method)) p = new Promise((resolve, reject) => { setTimeout(() => (error ? reject(error) : resolve(value)), st.slow.get(rid)); });
             else p = new Promise((resolve, reject) => { outbox.push({ kind: 'response', settle: () => (error ? reject(error) : resolve(value)) }); });
             // what the page does once Chrome has processed the command goes on the wire after the answer, or in front of it with `front`
+            after?.();
             hooks.afterProcessed?.(method, params, sid);
             pump();
             return p;
@@ -224,8 +240,23 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
      * the worker's own session but paused in the session of the frame that made the worker (measured), so `{ session: 'W1', pauseIn: null }`; default: the same session.
      * `viaServiceWorker`: a service worker controls the page: unless the session bypasses service workers the request goes to the worker (reported, not paused, not yet
      * out of the browser). `forcePause`: Chrome paused it before it applied a narrowing — paused whatever the patterns are now (its event still follows what is queued).
+     * `preflight`: a cross-origin request that needs a CORS preflight (a JSON content type, a custom header). Measured, Chrome 154: the preflight is a request of its own — an
+     * OPTIONS the network layer reports as type Other with initiator { type: 'preflight', requestId: <the request's id> }, in the session that pauses the request (a dedicated
+     * worker's preflight is reported in its frame's session); a pattern that matches it pauses it as resourceType XHR — with the headers Access-Control-Request-Method (and -Headers) and
+     * Origin, and no body — and Chrome runs it BEFORE the request reaches the interception. What the tool does with the paused preflight decides: let go on, it reaches the server and
+     * what the server answers decides the request; failed (a --block text matches it), it fails with ERR_BLOCKED_BY_CLIENT (blockedReason inspector) and the request behind it fails
+     * with ERR_BLOCKED_BY_CLIENT (blockedReason other) without ever being paused or sent. The server's answer: 'ok': 204 (finished), the request then goes on to the interception like any
+     * other; 'refused': 403 without CORS headers (finished, not failed), the request fails with a Preflight… CORS error; 'header-refused': 204 that does not allow a header of the
+     * request (finished, not failed), the request fails with HeaderDisallowedByPreflightResponse; 'unreachable': the preflight FAILS at the network level, the request fails with the same
+     * error and no CORS status; 'redirected': the preflight FAILS (ERR_INVALID_REDIRECT), the request fails with PreflightDisallowedRedirect; 'abandoned': the page gives the request up
+     * while its preflight waits for an answer (the request fails, canceled; the preflight reports nothing more). In all but 'ok' the request is neither paused nor sent.
+     * `preflightHeaders: false`: the paused preflight carries none of those headers (a preflight the tool cannot recognise by them). `preflightFirst`: the paused event of the preflight comes
+     * BEFORE its Network.requestWillBeSent (measured: it does, now and then). `preflightSession`: the session that reports the preflight (default: the one that pauses the request).
+     * `preflightSilent`: when the tool fails the preflight, the network layer does not report the preflight's failure (the request's own is still reported).
+     * `sentInfo` / `answer`: a request that is NOT paused leaves the browser, and the network stack says so in the session that reported it (measured: Network.requestWillBeSentExtraInfo
+     * when it sends it, Network.responseReceived with the status of the answer). `held`: the request is reported and waits (for its preflight, say): it is neither paused nor sent until `networkSends`.
      */
-    function pageSends(id, method, url, { type = 'XHR', fetchType = type, extra = {}, sameChunk = false, redirectResponse, noPause = false, session, pauseIn, front = false, viaServiceWorker = false, forcePause = false, bodySize = 0 } = {}) {
+    function pageSends(id, method, url, { type = 'XHR', fetchType = type, extra = {}, sameChunk = false, redirectResponse, noPause = false, session, pauseIn, front = false, viaServiceWorker = false, forcePause = false, bodySize = 0, preflight = null, preflightHeaders = true, preflightFirst = false, preflightSession, preflightSilent = false, sentInfo = false, answer = null, held = false } = {}) {
         const st = session ? chrome.children.get(session) : chrome;
         if (!st) throw new Error(`no such session ${session}`);
         if (session && st.waiting && !st.resumed) throw new Error(`the child ${session} is still waiting for the debugger: it cannot send anything`);
@@ -233,16 +264,86 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
         const pst = pauseSession ? chrome.children.get(pauseSession) : chrome;
         if (!pst) throw new Error(`no such session ${pauseSession}`);
         emitEvent('Network.requestWillBeSent', { requestId: id, type, ...(redirectResponse ? { redirectResponse } : {}), request: { method, url, headers: {}, ...extra } }, session, sameChunk, front);
-        if (viaServiceWorker && !pst.bypassSw) return; // the worker's fetch handler has it now
-        if (bodySize * (7 / 3) > CHROME_MAX_MESSAGE) { // Chrome drops the event: the request is held (as if paused, nobody told) and goes when the interception ends (see the header)
-            pst.paused.set(`fetch-${id}`, { method });
+        // what happens to the request once its preflight (if any) allows it: the part of the model that was always here
+        const proceed = () => {
+            if (held) return; // (reported, and waiting for something the test says later — networkSends: it is neither paused nor sent yet)
+            // (the session that MAKES the request decides: a dedicated worker's own bypass, not its frame's — measured, Chrome 154: the page's bypass does not reach a worker's requests)
+            if (viaServiceWorker && !st.bypassSw) return; // the worker's fetch handler has it now
+            if (bodySize * (7 / 3) > CHROME_MAX_MESSAGE) { // Chrome drops the event: the request is held (as if paused, nobody told) and goes when the interception ends (see the header)
+                pst.paused.set(`fetch-${id}`, { method });
+                return;
+            }
+            const notPausable = pst.ignoresFetch === true; // (measured, see the header)
+            if (forcePause || (!noPause && !notPausable && matches(pst, fetchType, url))) {
+                pst.paused.set(`fetch-${id}`, { method });
+                emitEvent('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: id, resourceType: fetchType, request: { method, url, headers: { Cookie: 'SECRET-COOKIE' }, ...extra } }, pauseSession, sameChunk);
+            } else {
+                chrome.leftBrowser.push(label(pauseSession, id));
+                if (sentInfo) emitEvent('Network.requestWillBeSentExtraInfo', { requestId: id, headers: {}, associatedCookies: [] }, sentInfoSession(st, session, pauseSession));
+                if (answer !== null) emitEvent('Network.responseReceived', { requestId: id, type, response: { status: answer, url } }, session);
+            }
+        };
+        if (!preflight) { proceed(); return; }
+        const pfId = `pf-${id}`;
+        const pfSession = preflightSession === undefined ? pauseSession : (preflightSession ?? undefined);
+        const pfRequest = { method: 'OPTIONS', url, headers: preflightHeaders ? { 'Access-Control-Request-Method': method, 'Access-Control-Request-Headers': 'content-type,x-mcs-appkey', Origin: 'https://fxg.jinritemai.com' } : {} };
+        const announce = () => emitEvent('Network.requestWillBeSent', { requestId: pfId, type: 'Other', initiator: { type: 'preflight', requestId: id }, request: pfRequest }, pfSession);
+        const fail = (errorText, more = {}) => emitEvent('Network.loadingFailed', { requestId: id, type, errorText, canceled: false, ...more }, session);
+        const answered = (status) => {
+            emitEvent('Network.requestWillBeSentExtraInfo', { requestId: pfId, headers: {}, associatedCookies: [] }, pfSession);
+            emitEvent('Network.responseReceived', { requestId: pfId, type: 'Preflight', response: { status, url } }, pfSession);
+            emitEvent('Network.loadingFinished', { requestId: pfId }, pfSession);
+        };
+        // the preflight reached the server (or never needed to be let go): what it answers decides the request
+        const reachesServer = () => {
+            if (preflight === 'refused') { answered(403); fail('net::ERR_FAILED', { corsErrorStatus: { corsError: 'PreflightMissingAllowOriginHeader', failedParameter: '' } }); return; }
+            if (preflight === 'header-refused') { answered(204); fail('net::ERR_FAILED', { corsErrorStatus: { corsError: 'HeaderDisallowedByPreflightResponse', failedParameter: 'x-mcs-appkey' } }); return; }
+            if (preflight === 'unreachable') {
+                emitEvent('Network.loadingFailed', { requestId: pfId, type: 'Preflight', errorText: 'net::ERR_CONNECTION_REFUSED', canceled: false }, pfSession);
+                fail('net::ERR_CONNECTION_REFUSED');
+                return;
+            }
+            if (preflight === 'redirected') {
+                emitEvent('Network.loadingFailed', { requestId: pfId, type: 'Preflight', errorText: 'net::ERR_INVALID_REDIRECT', canceled: false }, pfSession);
+                fail('net::ERR_FAILED', { corsErrorStatus: { corsError: 'PreflightDisallowedRedirect', failedParameter: '' } });
+                return;
+            }
+            if (preflight === 'abandoned') { fail('net::ERR_ABORTED', { canceled: true }); return; }
+            answered(204);
+            proceed();
+        };
+        // the tool failed the paused preflight: it never reaches the server, and the request behind it is neither paused nor sent
+        const blockedByTool = () => {
+            if (!preflightSilent) emitEvent('Network.loadingFailed', { requestId: pfId, type: 'Preflight', errorText: 'net::ERR_BLOCKED_BY_CLIENT', canceled: false, blockedReason: 'inspector' }, pfSession);
+            fail('net::ERR_BLOCKED_BY_CLIENT', { blockedReason: 'other' });
+        };
+        const pausedEvent = () => emitEvent('Fetch.requestPaused', { requestId: `fetch-${pfId}`, networkId: pfId, resourceType: fetchType, request: pfRequest }, pauseSession);
+        if (matches(pst, fetchType, url)) {
+            // (measured: the order of the two events varies)
+            pst.paused.set(`fetch-${pfId}`, { method: 'OPTIONS', onContinue: reachesServer, onFail: blockedByTool });
+            if (preflightFirst) { pausedEvent(); announce(); } else { announce(); pausedEvent(); }
             return;
         }
-        const notPausable = pst.ignoresFetch === true; // (measured, see the header)
-        if (forcePause || (!noPause && !notPausable && matches(pst, fetchType, url))) {
-            pst.paused.set(`fetch-${id}`, { method });
-            emitEvent('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: id, resourceType: fetchType, request: { method, url, headers: { Cookie: 'SECRET-COOKIE' }, ...extra } }, pauseSession, sameChunk);
-        } else chrome.leftBrowser.push(label(pauseSession, id));
+        announce();
+        reachesServer();
+    }
+    /**
+     * The session in which requestWillBeSentExtraInfo (the network stack says it SENDS the request) is reported: the session that reported the request — except for a dedicated worker's
+     * request, whose ExtraInfo comes in the session of the frame that made the worker (`pauseSession`, the one that pauses it), under the worker's own request id. Measured, headless Chrome 154.0.8037.99.
+     */
+    const sentInfoSession = (st, session, pauseSession) => (st.kind === 'worker' ? pauseSession : session);
+    /**
+     * The network stack sends a request that was reported earlier and had not been sent yet — one that waited for its CORS preflight, which was answered only now. It leaves the browser
+     * unpaused (the interception was not on when the page started it, or did not see it), and the network stack says so: requestWillBeSentExtraInfo (see sentInfoSession) and, with `answer`,
+     * responseReceived with that status in the session that reported the request. `session` / `pauseIn` as in pageSends.
+     */
+    function networkSends(id, { session, pauseIn, answer = null, type = 'XHR', url = '' } = {}) {
+        const st = session ? chrome.children.get(session) : chrome;
+        if (!st) throw new Error(`no such session ${session}`);
+        const pauseSession = pauseIn === undefined ? session : (pauseIn ?? undefined);
+        chrome.leftBrowser.push(label(pauseSession, id));
+        emitEvent('Network.requestWillBeSentExtraInfo', { requestId: id, headers: {}, associatedCookies: [] }, sentInfoSession(st, session, pauseSession));
+        if (answer !== null) emitEvent('Network.responseReceived', { requestId: id, type, response: { status: answer, url } }, session);
     }
     /** The tab opens a window (a popup): a target of its own; with Target.setDiscoverTargets on, the tool is told. */
     function openWindow({ targetId, url = 'about:blank', openerId = tab?.targetId ?? TAB } = {}) {
@@ -265,9 +366,9 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
      * A child target appears (only when the tool turned auto-attach on): the tool gets Target.attachedToTarget and, with `waiting`, the child
      * does not run until Runtime.runIfWaitingForDebugger. Returns { sessionId, pageSends } for what the child sends afterwards.
      */
-    function attachChild({ sessionId, kind = 'iframe', url = 'https://other.example.com/frame', targetId = `T-${sessionId}`, waiting = true, enableFails = false, nestedIn, ignoresFetch = false, holdsCommands = false } = {}) {
+    function attachChild({ sessionId, kind = 'iframe', url = 'https://other.example.com/frame', targetId = `T-${sessionId}`, waiting = true, enableFails = false, nestedIn, ignoresFetch = false, holdsCommands = false, bypassFails = null } = {}) {
         if (!chrome.autoAttach) return null;
-        chrome.children.set(sessionId, Object.assign(newState(), { kind, url, targetId, waiting, resumed: !waiting, enableFails, nestedIn, ignoresFetch, holdsCommands }));
+        chrome.children.set(sessionId, Object.assign(newState(), { kind, url, targetId, waiting, resumed: !waiting, enableFails, nestedIn, ignoresFetch, holdsCommands, bypassFails }));
         // (measured: a child that waits for the debugger reports an empty url — it has not navigated yet; one that already existed reports its own)
         emitEvent('Target.attachedToTarget', { sessionId, targetInfo: { targetId, type: kind, url: waiting ? '' : url }, waitingForDebugger: waiting }, nestedIn);
         const st = chrome.children.get(sessionId);
@@ -285,7 +386,7 @@ export function miniChrome({ latencyMs = 3, targetInfos = [], tab = null, contro
         ...(tab?.origin ? { origin: tab.origin } : {}),
     };
     return {
-        transport, conn, chrome, sent, hooks, pageSends, attachChild, detachChild, emitEvent, openWindow, navigateWindow, closeWindow,
+        transport, conn, chrome, sent, hooks, pageSends, networkSends, attachChild, detachChild, emitEvent, openWindow, navigateWindow, closeWindow,
         calls: (m, sid) => sent.filter((s) => s.method === m && (sid === undefined || s.sessionId === sid)),
         closeWs: () => conn.close(),
         // "give the tool time to react": at least `ms`, and until the model has nothing left to deliver — so a machine under load cannot make a test look at half a reaction.

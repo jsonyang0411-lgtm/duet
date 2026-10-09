@@ -5,7 +5,7 @@
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { run as runHttp, fakeFetch, sessionAt, serve, get, transport, cookie, json } from './http-helpers.mjs';
-import { BASE, COMMANDS, NOW, answer, slice } from './compass-product-list-fixtures.mjs';
+import { BASE, COMMANDS, NOW, answer, slice, withRange } from './compass-product-list-fixtures.mjs';
 import { AAVID, AWEME, GFV, PATHS, answerFor, range } from './overview-helpers.mjs';
 
 // A test that waits for an answer nobody will give fails after 60 s instead of hanging the run.
@@ -19,11 +19,11 @@ const interval = { DY_HTTP_MIN_INTERVAL_MS: '60' };
 test('compass product-list --all over HTTP: a wall on page 3 — pages 4, 5 and 6 were started before it was seen and wait in the pacing queue; none of them is sent', async () => {
     const file = sessionAt(['compass']);
     const asked = [];
-    const f = fakeFetch(({ url }) => {
+    const f = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         asked.push(page);
         return page === 3 ? wall() : answer(slice((page - 1) * 10 + 1, page * 10, 200), 200, page, 10);
-    });
+    }));
     const r = await runHttp([...BASE, '--all', '--concurrency', '4', '--transport', 'http', '--session-file', file], { fetch: f, env: interval, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 76, r.err);
     assert.deepEqual(asked, [1, 2, 3], 'nothing reaches the platform after the wall answered');
@@ -33,11 +33,11 @@ test('compass product-list --all over HTTP: a wall on page 3 — pages 4, 5 and 
 test('compass product-list --all over HTTP: a platform refusal on page 2 stops the queued requests as well, and the error is page 2\'s', async () => {
     const file = sessionAt(['compass']);
     const asked = [];
-    const f = fakeFetch(({ url }) => {
+    const f = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         asked.push(page);
         return page === 2 ? { st: 7, msg: 'refused' } : answer(slice((page - 1) * 10 + 1, page * 10, 200), 200, page, 10);
-    });
+    }));
     const r = await runHttp([...BASE, '--all', '--concurrency', '4', '--transport', 'http', '--session-file', file], { fetch: f, env: interval, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 1, r.err);
     assert.match(r.err, /PLATFORM_ERROR.* page 2/);
@@ -47,11 +47,11 @@ test('compass product-list --all over HTTP: a platform refusal on page 2 stops t
 test('without a failure the pacing queue is untouched: every page is sent, in page order', async () => {
     const file = sessionAt(['compass']);
     const asked = [];
-    const f = fakeFetch(({ url }) => {
+    const f = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         asked.push(page);
         return answer(slice((page - 1) * 10 + 1, page * 10, 60), 60, page, 10);
-    });
+    }));
     const r = await runHttp([...BASE, '--all', '--concurrency', '4', '--transport', 'http', '--session-file', file], { fetch: f, env: { DY_HTTP_MIN_INTERVAL_MS: '20' }, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(asked, [1, 2, 3, 4, 5, 6]);
@@ -60,11 +60,11 @@ test('without a failure the pacing queue is untouched: every page is sent, in pa
 test('compass product-list --all over HTTP: a page that repeats the first row of page 1 ends the run, and the requests waiting in the pacing queue are not sent either', async () => {
     const file = sessionAt(['compass']);
     const asked = [];
-    const f = fakeFetch(({ url }) => {
+    const f = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         asked.push(page);
         return answer(slice(page === 2 ? 1 : (page - 1) * 10 + 1, page === 2 ? 10 : page * 10, 200), 200, page, 10);
-    });
+    }));
     const r = await runHttp([...BASE, '--all', '--concurrency', '4', '--transport', 'http', '--session-file', file], { fetch: f, env: interval, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 1, r.err);
     assert.match(r.err, /opens with the same first row as page 1/);
@@ -74,11 +74,11 @@ test('compass product-list --all over HTTP: a page that repeats the first row of
 test('compass product-list --all --format ndjson over HTTP, the reader of stdout slow: a wall on page 3 stops the queued requests AT ONCE — not when the reader has taken the lines of page 2', async () => {
     const file = sessionAt(['compass']);
     const asked = [];
-    const f = fakeFetch(({ url }) => {
+    const f = fakeFetch(withRange(({ url }) => {
         const page = Number(url.searchParams.get('page_no'));
         asked.push(page);
         return page === 3 ? wall() : answer(slice((page - 1) * 10 + 1, page * 10, 200), 200, page, 10);
-    });
+    }));
     const written = [];
     const held = [];
     // a pipe whose reader takes the lines of page 1 and then sits on the lines of page 2

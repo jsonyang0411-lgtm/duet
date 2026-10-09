@@ -1381,6 +1381,7 @@ dy capture --site qianchuan --url /tools/audience-package/package-manage/pkg-man
 | `[UNCOVERED]` 点名共享 / service worker、新窗口、他站 iframe | 这类请求既拦不到也看不见 | 记入声明；这个页面上的写捕获不能指望 `complete: true`，只能靠读回；run 0 本身不点任何东西，所以出现这些项不停，但要记入声明；以后在这个页面上的任何写窗口出现同样的项，按第二节 22 停，除非你对该窗口明确同意 |
 | 只有 open WebSocket（`[WEBSOCKET]`） | 页面的常开连接 | 记帧数；`complete` 因此为 false；不阻止动手，但写进声明 |
 | `[ESCAPED]`（退出 1） | 武装后有非 GET 没被拦 | 停；看名字：页面自己的埋点，还是业务路径；业务路径则停整个战役并读回 |
+| `[NOT_SENT]`、顶层 `notSent` 非空 | 浏览器在发出之前拒绝了的非 GET（四个信号都成立：自己的预检失败、它自己失败且没有应答、从没被暂停）；按 Chrome 先预检后发请求的次序，它没有离开浏览器，不是漏出，不改退出码与 `complete` | 记名字与 `why`；`why` 说的只会是「预检被拒 / 失败 / 回了非 2xx / 被本次运行自己拦掉」，别的原因的没发出的请求仍在 `[ESCAPED]`；业务路径出现在这里也要读回确认 |
 | `[RELEASED]`、`blockWrites.notFailed` 非空 | 截下了、没能确认让它失败 | 按「可能已写」处理，同上 |
 | `[CONNECTION_LOST]`、`[NOT_COMPLETE]` 点名了业务请求 | 窗口没被完整覆盖 | 停 |
 | `beforeArming` 的清单 | 武装之前页面自发的非 GET，已到平台。这一页按 2026-09-28 的抓包预期是（名字级）：POST `check_adv_pop_up`、`get-repair-pack-info`、`list-summary`、`batch-get-activity-hit-info`、`send-self-customer-award`，外加每页都有的外壳非 GET（选了办法 (2)，`send-self-customer-award` 不在这里而在 `blockedRaw`）。stderr 的 `[NOT_BLOCKED]` 只列前 6 组，完整清单要读结果文件里 `blockWrites.beforeArming` 的一小段（见下面「读名字清单」） | 逐个归为读 / 埋点 / 不认识；不认识的名字单独记下；`send-self-customer-award` 点名记进清单 |

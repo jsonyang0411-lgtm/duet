@@ -15,8 +15,8 @@
 // or 合作达人单视频 抖音号 ("合作达人抖音号不支持启用AIGC动态创意"), a 官方 抖音号 that is not the "authorised and creates aweme" kind ("政媒号暂不支持启用AIGC动态创意"),
 // an alliance talent that is neither 官方 nor 自运营 ("联盟达人抖音号不支持启用AIGC动态创意") and a 放量 plan without enable-nobid-aigc (放量 is not supported
 // here anyway); each blocks this command with the page's words. The update transformer (@64931) sends orderInfo.adUpdateInfo.enableAigcCreative — the only
-// key path where the body differs from the unchanged form. The platform's own flag operation.aigcCreativeEditOperation.editable is not read by the page (no
-// reference in its front-end code); a flag that reads exactly false blocks this command out of caution, as it does plan-edit-aigc.
+// key path where the body differs from the unchanged form. The platform's own flag operation.aigcCreativeEditOperation.editable is not read by the edit form (the
+// plan drawer's info-bar switch reads it, for 全店托管 plans: AdDetailTabs~5.20b825ea.js @5865); a flag that reads exactly false blocks this command out of caution, as it does plan-edit-aigc.
 // The page's own default (index~12 @47117, module 41090 `L`, on mount): for a plan whose AIGC is off, on an account whose A/B parameter shows the switch and with the
 // switch not locked, the form turns AIGC ON BY ITSELF every time an operator opens it, until the operator gives it up in the page's confirmation with 近30天本计划不再开启
 // ticked (and subject to the page's global popup queue): this tool never applies that, and a plan switched off here shows as ON again in the page's form and is saved
@@ -52,7 +52,7 @@ orderInfo.adUpdateInfo.enableAigcCreative. The page shows the switch only on an 
 elsewhere this command is refused (the form would send nothing about AIGC). The switch is locked for a 合作达人 / 合作达人单视频 抖音号, a 官方 抖音号 that is not the
 "authorised and creates aweme" kind (政媒号) and an alliance talent that is neither 官方 nor 自运营: refused with the page's words. A plan whose AIGC the form would
 switch off by itself on load (the pre-check says the 抖音号's authorization type changed) is refused too. operation.aigcCreativeEditOperation.editable false blocks it
-out of caution (the page never reads that flag). The page's own switch turns AIGC on by itself every time an operator opens the form of a plan whose AIGC is off (until
+out of caution (the edit form does not read that flag; the plan drawer's info-bar switch does, for 全店托管 plans). The page's own switch turns AIGC on by itself every time an operator opens the form of a plan whose AIGC is off (until
 the operator gives it up in the page's confirmation): this tool never does that, and a plan switched off here shows as on again in the page's form. What the platform does to the
 plan's creatives when AIGC changes is not read back beyond adDetail.
 ${SCOPE_HELP}${FORM_HELP}${OUTCOMES_HELP}${RESTORE_HELP}`;
@@ -94,7 +94,7 @@ const spec = {
         if (lock) reasons.push(`${lock} (the form locks its AIGC switch for this 抖音号, index~96 @62137)`);
         const flag = c.facts.operations?.aigcCreativeEditOperation;
         if (flag && flag.allowed === false) {
-            reasons.push(`the platform says changing the AIGC dynamic creative is not allowed for this plan (operation.aigcCreativeEditOperation.editable false${flag.reason ? `: ${flag.reason}` : ''}); the page never reads that flag, this tool treats false as a lock out of caution`);
+            reasons.push(`the platform says changing the AIGC dynamic creative is not allowed for this plan (operation.aigcCreativeEditOperation.editable false${flag.reason ? `: ${flag.reason}` : ''}); the edit form does not read that flag (the plan drawer's info-bar switch does, for 全店托管 plans), this tool treats false as a lock out of caution`);
         }
         return reasons;
     },

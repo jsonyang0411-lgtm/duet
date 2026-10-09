@@ -57,7 +57,7 @@ test('every command example of the README and docs/*.md that names a script file
         }
     }
     assert.deepEqual(problems, [], 'a command of the documents that capture refuses');
-    assert.ok(checked.includes('README.md:58') || checked.some((x) => x.startsWith('README.md:')), `the README's own example is among the ${checked.length} that were checked: ${checked.join(', ')}`);
+    assert.ok(checked.some((x) => x.startsWith('docs/REFERENCE.md:')), `the reference's own example (docs/REFERENCE.md) is among the ${checked.length} that were checked: ${checked.join(', ')}`);
     assert.ok(placeholders.length >= 1, 'the spans that carry a placeholder are told apart from the examples');
 });
 

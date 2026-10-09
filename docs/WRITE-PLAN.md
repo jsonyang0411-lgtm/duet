@@ -57,7 +57,7 @@
 
 ## 三、HTTP 传输与写入
 
-2026-09-29 起有 `--transport http`（[README](../README.md)、[VALIDATION 第九节](VALIDATION.md)），但**只有读请求在上面验证过**。写入要另议：
+2026-09-29 起有 `--transport http`（[参考](REFERENCE.md)、[VALIDATION 第九节](VALIDATION.md)），但**只有读请求在上面验证过**。写入要另议：
 
 **2026-10-09 补记（[VALIDATION 第三十八节](VALIDATION.md)）**：下面「没有任何证据」「从没做过」的句子，读作「除这一次外」——一个探针工具（`tools/http-write-probe.mjs`，不是 `dy` 命令）对千川计划表的改计划日预算这一个写（`plan-budget` 的那个请求）发过**一次** HTTP 请求，不带页面签名、不带防伪令牌（令牌那一步答 200、没有发令牌），平台答 200、`status_code 0`，读到新预算，页面传输的独立读回证实。它只说明这一个端点、这个账户、那一刻；别的写接口、别的账户、以后是否照旧、反复不带签名地写会不会招来验证墙，都没有说明。写入底座照旧拒绝 `--transport http`，没有任何命令有 HTTP 写入形态。
 

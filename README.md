@@ -1,660 +1,113 @@
-# Douyin Engineering · 抖音系平台工具层
+# Douyin Engineering · 抖音系后台命令行工具
 
-千川 · 抖音电商罗盘 · 抖店 · 巨量百应 · 抖音好货。调用方给定参数，工具发送请求并如实返回结果；选品、预算、出价等决策、审批与调度放在调用方。淘系（生意参谋、万相台）在另一个项目 `campaign-engineering`，两边不共用代码。
+把千川、电商罗盘、抖店、巨量百应后台里的「读数据」和「改设置」做成命令：`node bin/dy.mjs <站点> <命令>`。
+调用方给参数，工具照页面自己的请求发出去，把平台的回答如实带回来；选品、预算、出价这些决定不在工具里。
 
-**2026-10-09 状态**：现有 **380 条业务命令（261 读、119 写）**：千川 105（61 / 44）、罗盘 114（107 / 7）、抖店 66（42 / 24）、百应 95（51 / 44）。**在一台新电脑上从零做完「识别全部商品和销售数据 → 找出能上计划的商品 → 建千川推广计划 → 逐项调整数值 → 看结果 → 删除」，命令的顺序在 [新电脑上手手册](docs/PLAYBOOK.md)**（每条命令标了真实跑过没有、在 [VALIDATION](docs/VALIDATION.md) 哪一节；`tools/start-debug-chrome.sh` 起调试用的 Chrome）。**真实执行过的写命令都在千川，对象都是工具自己新建的测试对象，已清理，每次结束时 `uni-campaigns` 列得出的现有计划的指纹与基线逐条相同**：2026-09-30（[第二十一节](docs/VALIDATION.md)：测试计划、标签、基础定向包）；2026-10-01 第二批（[第二十三节](docs/VALIDATION.md)：`plan-edit-aigc`（第一次真实发出）、定向包创建 / 复制（被平台拒绝）/ 删除、素材上传 / 改名 / 打标签 / 删除、图文、标签、导出任务提交 / 删除；24 个业务写请求，约定是 22 个，多出的 3 个是 Claude 续跑时的失误，对象在批准范围内、已删除）；2026-10-08（[第三十三节](docs/VALIDATION.md)：一条控成本测试计划从新建到逐项调整——开关、改名、预算、ROI、结束日、改成长期、开 AIGC——再删除；第一条放量测试计划：创建、暂停、预算、删除；13 个业务写）；2026-10-09（[第三十五节](docs/VALIDATION.md)：`--pause-after-create`、整计划更新的智能优惠券开 / 关、关 AIGC、改开始日、加 / 减商品，和 `report-export` 一条命令导出；11 个业务写）；2026-10-09 下午（[第三十七节](docs/VALIDATION.md)：一条放量测试计划开着投了三小时，读作「投放中」、消耗始终是 0，再暂停、删除；创建前读选品器和整计划更新读回改进的线上核对；9 个业务写）；2026-10-09 傍晚（[第三十八节](docs/VALIDATION.md)：`plan-create-batch` 一批三条测试计划逐个建成并暂停，`plan-delete --agreement` 一个请求删三条，和一次千川计划日预算的 HTTP 写探针（`tools/http-write-probe.mjs`，不是 `dy` 命令）；8 个业务写）。判词不全是 `VERIFIED_SUCCESS`（`material-rename`、`material-tags-set` 只到 `ACCEPTED_UNVERIFIED`，图片删除只到 `OBSERVED_DESIRED_STATE`，改成长期和两次整计划更新是 `CHANGED_WITH_SIDE_EFFECT`，复制定向包被平台拒绝），看各命令的行。**真实只读**：罗盘商品列表（近 7 天和近 30 天整表，近 1 天只读了第一页，「投放商品」页签整表）、抖店全部 / 已下架 / 封禁中三个页签（第三十一节）、千川选品器 `plan-product-candidates`（第三十四节）；`shop-plan-excluded` 在线上读到 `SCHEMA_MISMATCH`（全店托管的排除名单读不出，第三十四节）；身份不符退出 79 在四个站点各见过一次（第三十五节）。其余写命令仍只有离线验证，已登记不等于验收完成（2026-10-09 傍晚登记的千川十条——最低预算、兄弟计划、ROI 记录、审核进度与建议、AI 一键过审的状态 / 记录 / 开关、素材预审、账户日预算，八读两写——也只有离线验证）；没有观察到工具建的计划产生过消耗（第三十七节：一条放量测试计划开着投了三小时，读作「投放中」，消耗始终是 0；别的测试计划建后即暂停，没有读过它们的消耗）。**`uni-campaigns` 默认只列全域计划表里的四个视图；账户里的商品乘方计划（另一张表）用 `--scene overall` 或 `--scene all` 读**（第三十九节：页面与 HTTP 都读过，每行带 `adlabScene` 与 `scene`）；**没有任何写命令在乘方计划上真实执行过**（只做过预览，第三十九节），`plan-budget` 对乘方计划发的是不是页面自己的请求不知道（账户的开关 `pmc_overall_edit_budget_upgrade` 为真）；占用商品仍以 `plan-product-candidates --include-delivered` 为准（第三十六节）。**所有列表命令都有 `--fields`（只留指定的列）和 `--format ndjson`（边读边写，一页写一页，最后一行是汇总）**（一处实现 `src/list-output.mjs`；第三十九节在三个站点各读过一条，Ctrl-C 的收尾只有离线测试；行放在 `tasks` 里的 `ai-repair-tasks`、`pre-audit-tasks` 不提供）。**正在开发、还没并入**：读命令的并发翻页与一条跨抖店 / 罗盘 / 千川的商品总表（`read-fast`）、`capture` 拦截漏出的修复（`capture-escape-fix`）；还只是页面代码调查、没有建任何东西的：账户默认的乘方新建表单（多抖音号页）和把全域控成本计划原地升级成乘方。新窗口接手请先看 [交接](docs/HANDOFF.md)；千川交付与未完成子项见 [千川交付](docs/QIANCHUAN-CRUD.md)，Codex 那一轮的现场见 [HANDOFF-2026-09-30](docs/HANDOFF-2026-09-30.md)。
+- **382 条平台命令**（261 读、121 写）：千川 107、罗盘 114、抖店 66、百应 95，另有一条跨站的 `overview products`。多数命令只有离线测试，真实验证到哪一步见下文。
+- Node.js 22 以上，没有第三方依赖，不需要 `npm install`。
+- 默认在你已经登录的后台标签页里发请求：签名由页面补，登录态不离开浏览器。
 
-## 准备
+## 能做什么
 
-- Node.js 22+（推荐 24），无第三方依赖；
-- 以调试端口启动的 Chrome（本机是 Chrome-Debug）。可以用 `tools/start-debug-chrome.sh`（`--print` 先看会启动什么；它用单独的用户数据目录，不碰别的 Chrome，端口已被占用时拒绝并说是谁占着；离线测试有 `--print`、各种拒绝，和用替身程序走真实启动路径的，没有启动过真实的 Chrome），也可以手写：
+| 想做的事 | 用哪条命令 |
+|---|---|
+| 一份结果看全部商品：抖店状态 × 罗盘销售数据（默认近 7 天，截至平台有数据的最后一天）× 千川能不能建计划 | `overview products` |
+| 看「推商品」计划（全域与商品乘方）：开关、预算、ROI 目标、当天消耗；不含推直播间和标准推广 | `qianchuan uni-campaigns --scene all` |
+| 查某个抖音号下哪些商品能建计划；加 `--include-delivered` 连已被占用的商品和占着它的计划一起列出 | `qianchuan plan-product-candidates` |
+| 给商品建计划：单条，或每个商品一条。**建成就是开着的**，加 `--pause-after-create` 才接着暂停 | `qianchuan plan-create-uni-product`、`plan-create-batch` |
+| 调整计划：启停、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
+| 全域 · 控成本计划原地升级成商品乘方计划（页面的「升级乘方」），或乘方计划切回全域（「切换为全域投放」）：计划 ID 不变，升级不启动计划；页面说升级会让平台暂停同商品上互斥的计划、终止小店随心推订单（不可恢复） | `qianchuan plan-upgrade-overall`、`plan-downgrade-uni` |
+| 导出报表并解析成行 | `qianchuan report-export` |
+| 删除计划（不可恢复） | `qianchuan plan-delete` |
+| 其余读数与操作：商品、订单、库存、退款、达人、联盟计划…… | `node bin/dy.mjs <站点> --help` 列出该站点的全部命令 |
 
-  ```bash
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-    --remote-debugging-port=9222 --remote-allow-origins=* \
-    --user-data-dir="$HOME/Library/Application Support/Google/Chrome-Debug"
-  ```
+站点名是 `qianchuan`（千川）、`compass`（罗盘）、`fxg`（抖店）、`buyin`（百应）。每条命令都有 `--help`（英文），写明选项、发出的请求、判定方式和已知限制。
 
-- 在这个 Chrome 里登录要操作的后台（千川、罗盘、抖店、百应）；好货的商品页不需要登录。在新电脑上从头做一遍的顺序见 [新电脑上手手册](docs/PLAYBOOK.md)。
+## 上手
 
-调试端口不是默认值时设 `DY_CDP_ENDPOINT`（如 `http://127.0.0.1:9333`）。
-
-默认传输（页面内请求）随时需要这个 Chrome。`--transport http` 用一份会话文件发请求，导出会话文件那一步需要它，之后的运行不需要，见下面「HTTP 直连」。
-
-## 为什么请求在页面里发
-
-抖音系页面加载了字节的安全 SDK，它改写页面的 fetch/XHR，给请求补上 `a_bogus` 等签名，这个签名在页面外复现不了。所以默认传输是：通过调试端口在站点标签页里用页面自己的 XMLHttpRequest 发请求，签名由页面补，登录态不离开浏览器，工具也不读 Cookie 库。证据与取舍见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
-不是每个接口都强制签名。2026-09-29 起有第二种传输 `--transport http`：本地进程带会话 Cookie 直接请求平台，没有页面签名，适用于不强制签名的接口（逐命令结果见下）；需要页面签名的保留页面传输。两者不互相回退。
-
-站点没有打开的标签页时，工具在后台打开一个（留着复用）；已有的标签页只读取、不导航、不关闭。
-
-## 命令
+克隆仓库后，在仓库根目录：
 
 ```bash
-node bin/dy.mjs sites                      # 覆盖的站点（本地）
-node bin/dy.mjs doctor                     # 调试端口、各站点标签页、是否停在登录页、页面 SDK
-node bin/dy.mjs api --help
-
-# 预览：不发请求、不连浏览器
-node bin/dy.mjs api --site compass --path /compass_api/... --query '{"date_type":1}'
-# 发送
-node bin/dy.mjs api --site compass --path /compass_api/... --query '{"date_type":1}' --execute
-
-# 不带签名时平台是否照样应答（只读接口；POST 形状的读要加 --read-only；PUT / PATCH / DELETE 不接受：不是读）
-# 已签名的那次若撞上墙或登录问题（76 / 77），不再发第二次
-node bin/dy.mjs sign-check --site compass --path /compass_api/... --execute
-
-# 抓包：记录页面在 N 秒内发的请求（默认只记名字）
-node bin/dy.mjs capture --site qianchuan --reload --seconds 20
-node bin/dy.mjs capture --site qianchuan --seconds 60 --with-values --out ~/Desktop/douyin-engineering-evidence/x.json
-# 在后台新开一个标签打开某页（先开监听再打开），录完关闭（加 --keep-tab 则留着，用法见逐命令表里 audience-package-delete 一行）
-node bin/dy.mjs capture --site fxg --url /ffa/g/list --seconds 10 --with-values --out ~/Desktop/douyin-engineering-evidence/goods.json
-# 学写请求的格式：拦截这个标签页里 URL 含该文本的请求，完整记录后让它失败（只限这些请求、这个标签页、运行期间）
-node bin/dy.mjs capture --site fxg --block modifySku --block updateStock --seconds 120 --out ~/Desktop/douyin-engineering-evidence/modifySku.json
-# 路径不知道时：拦下这个标签页的全部非 GET（--arm-after 秒之后、[ARMED] 那一行起；文件放仓库外）——页面里的点击由人做，等 [ARMED] 之后
-node bin/dy.mjs capture --site fxg --url /ffa/g/list --block-writes --seconds 60 --arm-after 10 --out ~/Desktop/douyin-engineering-evidence/writes.json
-# 同上，但点击由页面驱动做（--script：只在工具自己用 --url 开的后台标签页里点；每个脚本——也包括只看不点的——都要 --block-writes 与 --out、不能 --keep-tab；脚本先用 node tools/driver-check.mjs 检查；docs/examples/capture-script-survey.json 的步骤只看不点、capture-script-delete-row.json 点一行的删除，都只是写法的示例，也都要 --block-writes 与 --out；后者的总时限是 20 秒，所以窗口要放得下，下面的命令是 --seconds 40 --arm-after 8；没有对真实站点跑过）
-node bin/dy.mjs capture --site fxg --url /ffa/g/list --block-writes --seconds 40 --arm-after 8 --script docs/examples/capture-script-delete-row.json --out ~/Desktop/douyin-engineering-evidence/writes.json
-
-# 会话：把 Chrome-Debug 里各站点标签页的登录态存成会话文件，供 --transport http 用（不发平台请求）
-node bin/dy.mjs session export                   # 千川、罗盘、抖店、百应；文件 ~/.douyin-engineering/session.json（0600）
-node bin/dy.mjs session status                   # 文件里有什么：条数、年龄、到期时间，不含任何值
-node bin/dy.mjs session identity --expect-shop-id <店铺ID>   # 各站点说这份会话是谁（只读，ID 只显示末三位；2026-09-29 四站各跑过一次，见 docs/IDENTITY-PLAN.md）
-# 前置身份核对：任何发请求的命令（具名命令、api --execute、sign-check --execute）带 --expect-* 时，先问平台「这份会话是谁」（一个只读 GET），
-# 不符退出 79、问不出来退出 1，命令自己的请求都不发；不带就什么都不问。千川要连 --expect-shop-id 一起给（aavid 是平台回显）
-node bin/dy.mjs fxg products --expect-shop-id <店铺ID>
-node bin/dy.mjs api --site qianchuan --path <路径> --query '{"aavid":"<aavid>"}' --execute --expect-shop-id <店铺ID>
-
-# 具名只读命令（node bin/dy.mjs <站点> --help 看各站点的命令）
-node bin/dy.mjs qianchuan uni-campaigns          # 全域推广 · 推商品，按页面视图（商品自选/全店托管 × 控成本/放量），带启停与投放状态（默认只读全域表，adlabScene 0）
-node bin/dy.mjs qianchuan uni-campaigns --scene overall   # 商品乘方表（adlabScene 1）：另一张表，上面四个视图不含；--scene all 两张表都读（第三十九节：页面与 HTTP 都读过）
-node bin/dy.mjs qianchuan campaigns              # 标准推广计划
-node bin/dy.mjs qianchuan materials --type image # 素材库图片（video 为视频）
-node bin/dy.mjs qianchuan audience-packages      # 定向包
-node bin/dy.mjs qianchuan material-atlases                                            # 素材库图文列表（请求来自页面代码；2026-10-01 在真实账户读到过带图片列表的行）
-node bin/dy.mjs qianchuan material-detail --type atlas --id <materialId>              # 按 materialId 找一个视频 / 图片 / 图文
-node bin/dy.mjs qianchuan material-rename --type video --id <materialId> --to <新名字>              # 预览；加 --execute 才写
-node bin/dy.mjs qianchuan material-tag-create --name <标签名>                                        # 预览；加 --execute 才写
-node bin/dy.mjs qianchuan material-tag-delete --name <标签名>[,<标签名>…]                           # 预览；加 --execute 才写；不可恢复
-node bin/dy.mjs qianchuan material-tags-set --type video --id <materialId> --add <标签名>           # 预览；--remove / --set / --clear / --from / --agreement 见帮助
-node bin/dy.mjs qianchuan material-delete --type video --id <materialId>[,…]                          # 预览；加 --execute 才写；不可恢复
-node bin/dy.mjs qianchuan plan-edit-schedule --id <adId>[,…] --to <YYYY-MM-DD|long-term>      # 预览；加 --execute 才写；只改结束日（请求不带开始日期；全店托管计划命令分不出来）；改成长期会把还没开始的计划的开始日改成写入当天（2026-10-08 真实跑过一次，第三十三节），开着的话会立刻投放
-node bin/dy.mjs qianchuan plan-edit-hours --id <adId> --to <小时>                              # 预览；加 --execute 才写；推直播间放量计划，0.5–24，步长 0.5；当前小时数只读详情的 dailyDeliverySeconds
-node bin/dy.mjs qianchuan plan-edit-aigc --id <adId> --to on                                   # 预览；加 --execute 才写；只开不关，无复原；只对控成本计划
-node bin/dy.mjs qianchuan plan-create-shop --budget <元>|suggested --roi <目标>|suggested      # 预览；加 --execute 才写；新建 1 个全店托管计划（按平台规则开始投放；不可反向写，后路见结果的 wayBack）
-node bin/dy.mjs qianchuan plan-create-uni-product … --pause-after-create        # 预览；加 --execute 才写；建后暂停：创建应答一点名新计划，就在任何读回之前发一次暂停（plan-switch --to off 的那个请求），共两个写（未来开始的控成本计划上 2026-10-09 真实跑过五次：第三十五、三十七节各一次，第三十八节经 `plan-create-batch` 三次）；结果的 pauseAfterCreate 有两个写各自的判词与毫秒数；暂停不成会大声说「计划在开 / 可能在开」并给出确切命令；plan-create-uni-live、plan-create-shop 同样带这个选项
-node bin/dy.mjs qianchuan plan-product-candidates --aweme <抖音号 userId> [--include-delivered] [--keyword <名称或商品ID>]   # 推商品全域创建页的选品抽屉：每个商品能不能选、页面写在行下的原因（全店托管接管、同抖音号已有计划、店铺授权、灰置；B 级，2026-10-09 线上读过，第三十四节）
-node bin/dy.mjs qianchuan shop-plan-excluded [--id <adId>[,…]]                               # 全店托管计划的排除商品（每个计划的 ID 与条数）；键 blockedProductIds 只来自页面代码（B 级），详情与两种计划行都缺是 SCHEMA_MISMATCH（2026-10-09 线上读到的就是这个结果，第三十四节）；只走页面
-node bin/dy.mjs qianchuan plan-edit-detail --id <adId>                                      # 一条计划在编辑表单里的样子：设置、商品与创意个数、16 个权限标志、整表命令能否重建（编辑页自己的 adDetail；只读；2026-10-09 线上读过一条测试计划，第三十五节）
-node bin/dy.mjs qianchuan plan-edit-products --id <adId> --add <商品ID>[,…]                  # 预览；加 --execute 才写；经编辑表单的整计划请求增删商品（--remove 删、--to 整张表）；只对推商品控成本智能优选计划；2026-10-09 在测试计划上加一个商品又移除过（第三十五节）
-node bin/dy.mjs qianchuan plan-edit-form-aigc --id <adId> --to off                           # 预览；加 --execute 才写；经编辑表单关（或开）AIGC动态创意，可复原；要 A/B 参数版本 1 的账户；2026-10-09 关过一次，开没跑过（第三十五节）
-node bin/dy.mjs qianchuan plan-edit-qcpx --id <adId> --to off                                # 预览；加 --execute 才写；经编辑表单开关智能优惠券（关＝放弃平台补贴）；2026-10-09 开、关各跑过一次（第三十五节）
-node bin/dy.mjs qianchuan plan-edit-start --id <adId> --to <YYYY-MM-DD>                      # 预览；加 --execute 才写；经编辑表单改起止计划的开始日期；要白名单 uni_modify_delivery_date；2026-10-09 在测试计划上跑过（第三十五节）
-node bin/dy.mjs qianchuan report-download-fetch --id <downloadId> --to <文件>        # 读；取回已完成导出任务的文件：一次普通 GET，不带 Cookie；存成 0600 文件，目标必须在任何 git 工作树之外；B 级；2026-10-09 作为 report-export 链的一步在线上跑过，单独运行没有
-node bin/dy.mjs qianchuan report-file-parse --file <文件> [--out <文件>]             # 本地读；.xlsx / CSV / ZIP：终端只给表头名（每个至多 80 个字符）与计数，行进 --out（0600）或 --print
-node bin/dy.mjs qianchuan report-export --type overall --grain day --goal live --start <日期> --end <日期> --to <文件>   # 预览；加 --execute 才写：提交 → 等 → 取回 → 读 → 删任务；整条链的参数先查；不可复原；2026-10-09 在线上跑过一整条链（第三十五节）
-node bin/dy.mjs qianchuan plan-create-batch --products-each <商品 ID,…> --name-template "<名称{n}>" --aweme <抖音号> --budget <元> --roi <目标> --qcpx off --pause-after-create   # 预览；加 --execute 才写：把 plan-create-uni-product 对每个目标各跑一次——先预览全部，全都能建才开始，逐个建（间隔 2.5 秒），遇到第一个没成功的就停，其余 NOT_ATTEMPTED；至多 20 个目标；也可用 --agreement 给 N 个目标的计划文件；不自动清理，后路见结果的 wayBack；2026-10-09 在线上跑过一批三个目标（第三十八节）
-node bin/dy.mjs qianchuan budget-min-limits                                         # 平台给本账户的最低计划预算（libraMinLimit、searchMinBudget，元；线上见过的请求）
-node bin/dy.mjs qianchuan plan-brothers --id <adId>[,…]                              # 全域计划的兄弟计划（控成本 ↔ 放量），一个计划一个请求
-node bin/dy.mjs qianchuan plan-roi-log --id <adId>                                   # 一条全域计划的 ROI 目标修改记录（请求来自页面代码，B 级）
-node bin/dy.mjs qianchuan audit-progress --id <adId>                                 # 计划的审核进度：商品资质与信息审核、计划信息审核（B 级）
-node bin/dy.mjs qianchuan audit-suggestions --id <adId> [--material <id>|--product <id>]  # 计划为什么被拒：每条理由（拒审理由、违规详情、修改建议、级别）、AI 修复任务（B 级）
-node bin/dy.mjs qianchuan ai-repair-status                                          # AI一键过审：自动采纳开没开、待修复的拒审视频与计划数
-node bin/dy.mjs qianchuan ai-repair-tasks [--only tasks,counts]                     # 近7日修复记录：AI 修了哪些拒审视频、改了什么、进了哪条计划、采纳成败（B 级）
-node bin/dy.mjs qianchuan pre-audit-tasks [--status auditing,done] [--start <日期>]   # 素材预审任务与每日预审额度（B 级）
-node bin/dy.mjs qianchuan account-budget-set --to <元|unlimited> [--from <元|unlimited>]   # 预览；加 --execute 才写；账户日预算（卡住所有计划的日消耗），只走页面，「次日生效」不提供
-node bin/dy.mjs qianchuan ai-repair-auto-approve --to on --original keep|delete           # 预览；加 --execute 才写；开 / 关 AI 修复自动采纳；开时必须选保留或删除原素材（页面默认删除）
-node bin/dy.mjs compass core-index --date 2026-09-27   # 首页核心指标；今天按实时，过去某天按「日」
-node bin/dy.mjs compass refund --days 7          # 退款分析：退款阶段与退款原因
-node bin/dy.mjs compass account-list                                                   # 自营抖音号列表（账号交易分析）
-node bin/dy.mjs compass account-trade --author-id <authorId>                          # 某账号近 30 天的 16 张交易卡片
-node bin/dy.mjs compass live-accounts                                                  # 直播复盘的账号列表
-node bin/dy.mjs compass live-review --author-id <authorId> --part overview            # 直播复盘八个部分之一（--part 可省，省了读全部八个请求）
-node bin/dy.mjs compass logistics-overview                                             # 物流时效概览（POST 读，只读）
-node bin/dy.mjs compass logistics-breakdown --by site                                 # 物流时效明细：product | site | route
-node bin/dy.mjs compass video-top                                                      # 短视频概览页的行业带货视频榜前 3 行
-node bin/dy.mjs compass category-price-bands --industry-id <n> --category-id <一级,二级>   # 类目价格带分布（类目必给，rank-categories 列有效组合）
-node bin/dy.mjs compass category-dig-cards --industry-id <n> --first-cate-id <一级类目ID>  # 商机 › 商品机会：挖掘类目卡片
-node bin/dy.mjs compass card-traffic-core                                              # 商品卡流量核心指标（两个请求：场景码、指标）
-node bin/dy.mjs compass index-config --scene <scene_identity>                          # 某页「指标配置」抽屉当前选中与可选的指标；2026-10-08 线上读过一个场景（第二十九、三十节）
-node bin/dy.mjs compass homepage-modules-set --indexes <a,b,c>                         # 预览；加 --execute 才写；整张模块清单按显示顺序，先用 homepage-modules 读当前的
-node bin/dy.mjs compass product-thresholds-set --kind pay --mode default               # 预览；加 --execute 才写；商品列表的成交 / 流量下降异常阈值（自定义用 --mode custom --drop-1d … --drop-7d …）
-node bin/dy.mjs compass follow-product --id <productId>                                # 预览；加 --execute 才写；关注商品，反方向 unfollow-product
-node bin/dy.mjs compass card-traffic-sources                                           # 商品卡流量来源树（按投放时段拆分，近 7 天）
-node bin/dy.mjs compass home-rank                                                      # 首页店铺排行：本店行业名次、变化、四个载体名次
-node bin/dy.mjs compass home-experience                                                # 首页体验分：总分、阶段、子分、三个比率、趋势
-node bin/dy.mjs compass search-effect                                                  # 搜索数据周报与近 7 天优化效果（--part weekly | effect）
-node bin/dy.mjs compass search-diagnosis                                               # 搜索诊断卡片（先查权限与诊断日期配置）
-node bin/dy.mjs compass date-windows --biz shop_traffic_analysis --path /shop/traffic-analysis   # 某页日期选择器的配置：可选窗口、数据最后一天、大促
-node bin/dy.mjs compass refund-compose-chart                                           # 退款构成图：按载体的退款金额、退款率与同行基准
-node bin/dy.mjs compass ad-material-rank --card live-room                              # 行业素材洞察：跑量榜（lead-video | video | live-room，省了读三张）
-node bin/dy.mjs compass rank-shop-benchmark                                            # 店铺榜：本店名次与行业标杆 / 基准名次
-node bin/dy.mjs fxg products --limit 100         # 在售商品
-node bin/dy.mjs fxg orders --limit 50            # 订单，新的在前；不输出买家信息
-node bin/dy.mjs fxg stock                        # 库存管理：商品与 SKU 库存
-node bin/dy.mjs buyin promotions                 # 精选联盟推广计划（普通）
-node bin/dy.mjs buyin home-overview --window 30d                               # 首页看数据：近30天精选联盟成交与变化、每日趋势（yesterday | 7d | 30d）
-node bin/dy.mjs buyin home-products                                            # 首页商品卡：在 / 不在联盟的商品数、缺货爆品、待改价、近7天商品榜
-node bin/dy.mjs buyin data-advertising --page double --window 30d             # 数据：双佣金数据（--page flow 投流数据）的卡片与每日趋势
-node bin/dy.mjs buyin settle-refunds --start 2026-09-01 --end 2026-09-30         # 财务：结算后退款订单（--view service-fees 看服务费页的）
-node bin/dy.mjs buyin service-fees --tab multi-settle                           # 财务：服务费（all 全部订单 | multi-settle 分次结算订单）
-node bin/dy.mjs buyin distribution-orders --settle-type member                  # 财务：分销订单（抖客）与推广费支出
-node bin/dy.mjs buyin author-filters --scene square                             # 找达人的筛选字典：达人榜行业（rank）或达人广场快捷筛选（square）
-node bin/dy.mjs buyin author-square-conf                                        # 达人广场字典：主推类目、内容类型、黑马类目、达人地区、本店人群
-node bin/dy.mjs buyin peer-favorites                                            # 同行参考 › 我的收藏
-node bin/dy.mjs buyin peer-favorite-set --sec-shop-id <token> --to favorited    # 收藏一家同行店铺（默认预览；--execute 才写）
-node bin/dy.mjs overview products --aweme <抖音号ID> --out ~/overview.json                 # 抖店目录 + 罗盘数字 + 千川选品抽屉，三站同时读，按商品 ID 全外连接；行写进文件（0600），终端只有计数（--print 才印行）
-# 列表命令共用：--page-size、--limit、--max-pages、--raw（保留平台返回的全部字段）、--fields（只留指定的列）、--format ndjson（边读边写，一行一个对象）
-node bin/dy.mjs compass product-list --all --fields productId,name,metrics.pay_amt.value,metrics.pay_cnt.value --format ndjson --out products.ndjson   # 只留 4 列，读完一页写一页，最后一行是汇总
-node bin/dy.mjs fxg products-tab --tab all --page-size 100 --fields productId,statusName,stockNum --format ndjson | head -50                          # 管道另一端关掉，读取就停
-node bin/dy.mjs qianchuan uni-campaigns --format ndjson --fields id,status.switch                                                                       # 多个列表：每行带 listing
-node bin/dy.mjs compass product-list --all --out products.json                 # 罗盘商品列表读完整表：页面传输上默认 4 个页面请求并行（2026-10-09 实测 9.4 秒；一个接一个约 39 秒）；--concurrency 1 退回一个接一个；--transport http 下默认就是一个接一个（HTTP 下并行没量过）
-# --concurrency <n>（页面请求并行数）：只有 compass product-list（1…8，--all 在页面传输上默认 4、HTTP 下默认 1）、qianchuan plan-product-candidates、fxg products、fxg products-tab（1…4，默认 1，这三条的并行没有量过）提供；与 --format ndjson 同用时行仍按页码顺序、一页一页写，一页的行在路上时不再请求新的页
-# 每个具名命令与 api 都有 --transport page|http（默认 page）
-node bin/dy.mjs fxg products --page-size 50 --max-pages 3 --transport http     # 用会话文件，浏览器可以不在
-node bin/dy.mjs fxg orders --limit 20 --transport http --session-from chrome   # 这次运行从 Chrome-Debug 现取 Cookie（浏览器要在）
-node bin/dy.mjs fxg sku-list --product-id <商品ID>                        # 商品的 SKU 与库存（「批量改库存」弹窗读的那个列表）
-node bin/dy.mjs fxg stock-set --product-id <商品ID> --sku-id <SKU ID> --to 10   # 默认预览；加 --execute 才写（先读 SKU、写后读回）
-node bin/dy.mjs fxg stock-alarms --product-id <商品ID>                    # 自定义库存预警规则
-node bin/dy.mjs fxg stock-hot-alarms                                      # 热卖预警：全局开关与数值、逐商品数值
-node bin/dy.mjs fxg category-search --key 女装 --limit 10
-node bin/dy.mjs fxg category-detail --leaf-id 1000000001
-node bin/dy.mjs fxg product-schema --category-id 1000000001 --template
-node bin/dy.mjs fxg product-image-upload --file docs/examples/fxg-image-example.png
-node bin/dy.mjs fxg product-create --agreement docs/examples/fxg-product-create-agreement.json
-node bin/dy.mjs fxg product-edit --agreement docs/examples/fxg-product-edit-agreement.json
-node bin/dy.mjs fxg product-draft-delete --product-id 3000000000000000601
-node bin/dy.mjs fxg moneyoff-activities --status active                 # 满减活动逐行：名称、阶梯（满2件打9.5折）、起止、状态（行来自页面代码，B 级）
-node bin/dy.mjs fxg moneyoff-detail --id <活动ID>                        # 一个满减活动：阶梯、起止、是否叠加店铺券、活动商品（B 级）
-node bin/dy.mjs fxg moneyoff-disable --id <活动ID> --from active         # 预览；加 --execute 才写：「设为失效」，不可复原
-node bin/dy.mjs fxg limitsales-activities --status active                # 单品直降 / 限时限量购活动逐行（B 级）
-node bin/dy.mjs fxg limitsales-disable --id <活动ID> --from active       # 预览；加 --execute 才写：「作废」（status 2），不可复原；旧版活动不发
-node bin/dy.mjs fxg coupons --status active                              # 店铺优惠券逐行：券种、面额文字、领取 / 使用时间、状态、自动续期（B 级）；exceed 为 true 时不算读完
-node bin/dy.mjs fxg coupon-detail --id <优惠券ID>                         # 一张优惠券：面额、时间、发放量与限领、商品（不输出 kol_uid / adv_id）
-node bin/dy.mjs fxg coupon-disable --id <优惠券ID> --from active          # 预览；加 --execute 才写：「作废」，停止发放、已领取的仍可用，不可复原
-node bin/dy.mjs fxg products-tab --tab offline                           # 商品管理的其他页签：all（全部）、offline（已下架）、forbidden（封禁中）；2026-10-08 三个页签都线上读过（第三十一节）
-node bin/dy.mjs fxg warehouses                                           # 库存管理页仓库筛选的仓库列表（抓到过的请求，应答为空）
-
-# 对比两次结果（例如同一命令的 page 与 http），只报路径、行数、ID，不输出任何值
-node tools/compare-outputs.mjs page.json http.json
-
-# 真实抽样：新命令逐条页面一次、HTTP 一次，串行、每步之间停顿、遇 76 / 77 / 79 立即停，只报退出码与请求数、不输出任何值。
-# 默认只打印计划、什么都不联系；加 --go 才发请求（只读）。结果与请求账本写到仓库外的证据目录
-node tools/live-sample.mjs --site fxg            # 计划
-node tools/live-sample.mjs --site fxg --go       # 执行
-
-# 把多个 --url 抓包汇总成只含名字的页面清单
-node tools/summarize-captures.mjs fxg "抖店页面抓包" ~/Desktop/douyin-engineering-evidence/fxg-*.json > docs/captures/fxg.md
+node bin/dy.mjs --help               # 命令清单；能打印出来就说明项目拿对了
+tools/start-debug-chrome.sh          # macOS / Linux：起一个带调试端口的 Chrome，用单独的用户数据目录，不碰你日常用的
 ```
 
-使用规则：
+在这个新开的 Chrome 里登录**同一家店**的千川（要进到广告账户页，地址里带 `aavid=`）、罗盘、抖店。调试端口能完整操作这个 Chrome 里已登录的账号，所以只用它登录这几个后台；不要在里面打开抖店的「订单报备」页，打开即登出。
 
-- 输出是 JSON（stdout），`--out` 写文件。提示与警告在 stderr。`--out` 写不了（盘满、文件没了……）时：**写命令的执行结果和 `api --execute` 的结果**改打到 stdout、原因写 stderr、命令自己的退出码不变（写已经发出，结果不能丢；写命令在发任何请求之前就检查 `--out`，目录不存在或不可写是用法错误，退出 2）；**写命令（预览也是）和 `api --execute` 拒绝一个已经存在的 `--out` 文件**（用法错误，退出 2，什么都没发：它可能是上一次写的结果，里面是那次写的复原数据），写命令还拒绝与 `--agreement` 同一个文件；写结果用「只创建不覆盖」的方式写，检查之后才出现的文件不会被盖掉，结果改打到 stdout；管道的另一端被关掉（EPIPE，`| head`、被杀掉的日志转发）不再把退出码改成 1，写过的运行的结果改打到 stderr；**其他所有命令**（读、预览、本地命令、`capture`）不打印结果，原因写 stderr，退出 1——`capture --with-values` 的值从不上终端。
-- **`--fields` 与 `--format`（所有列表命令共用，一处实现：`src/list-output.mjs`）**：`--fields a,b.c` 把每一行切成这些点路径（对象按自己的字段读；列表上写数字取一个元素，写别的名字逐个元素读；没有的是 `null`；ID 仍是文字），结果里 `fields` 写出要了哪些列；没有任何一行有的顶层名字只在 stderr 提示一行，不是错误。`--format ndjson`：每读完一页就把这页的行一行一个 JSON 写出去（stdout，或 `--out`——文件 0600、第一行写出时才创建、已有的先改成 0600），最后一行 `{"_summary": {…}}` 是结果里除 `rows` 以外的全部（`total`、`returned`、`complete`、`incomplete`、`window`、`transport` ……）；出错时已写的行留着，最后一行摘要写 `complete: false`、`returned`、`error { code, message, exitCode }`，stderr 与退出码照旧（用法错误在读任何东西之前，不写摘要、不碰 `--out`；一行都没写进 `--out` 就失败的运行也不碰那个文件，上次的内容原样留着）；Ctrl-C / kill 同样以一行 `INTERRUPTED`（130）摘要收尾，并等已写的行离开进程；一次运行读多个列表的命令（`uni-campaigns`——`--scene overall|all` 的乘方列表也一样——、`uni-live-campaigns`、`boost-plans`）每行带 `listing`，摘要里 `listings[i]` 同名。不带这两个选项时输出与以前逐字节相同（有对旧提交的逐字节基线测试）。一页的行离开进程之后才请求下一页（读者慢，读取就慢）；stdout 的读者走了（`| head`），读取在它拒收的那一页停（`OUTPUT_CLOSED`，退出 1）。`--fields` 里名字是整数的键 JSON 总排在最前面（`fields` 数组保持给定顺序）；`uni-campaigns`、`uni-live-campaigns`、`boost-plans` 在 `--format ndjson` 下不能要名叫 `listing` 的字段（用法错误）。 与 `--concurrency`（几个翻页请求同时在途；`compass product-list --all` 在页面传输上默认就是 4 个）同用时：行仍按页码顺序、一页一页写（读取器把每个被接受的页按页码顺序、一次一页交给流，被丢弃的页——它们排在结束读取的那一页之后——一行也不写），一页的行在路上时不再请求新的页（已经在途的等着、答案留着），读者走了就在它拒收的那一页停（之后不再请求页），Ctrl-C 同样以 `INTERRUPTED` 摘要收尾；离线测试覆盖三条有 `--concurrency` 的命令各一遍（`test/list-output-concurrency.test.mjs`），线上没有同时用过两者。**不提供的**：写命令；单次请求的表和不经共用列表读取器的读命令（如 `compass trade`）；行不在 `rows` 里的 `ai-repair-tasks`、`pre-audit-tasks`（行在 `tasks` 里，输出层找不到）。**线上**：第三十九节在三个站点各读过一条（罗盘商品列表 `--all --fields … --format ndjson --out`、抖店 `products-tab … --format ndjson | head -n 1`、千川 `uni-campaigns --format ndjson`）；Ctrl-C 的收尾只有离线测试。
-- 退出 1 **不等于可以重试**：写命令里它同时盖着「肯定失败」（平台明确拒绝、没发出）和「可能已经写了」（`INDETERMINATE`、`ACCEPTED_UNVERIFIED`），先看结果里逐目标的判词和 `platformWrites`（命令在写之后崩溃时 stderr 会说「可能已经到达平台」；结果里 `stop.writeSent` 说这次运行可能已经发出过写），再独立读回，不按退出码重发（没有单独的退出码，是一个已知的限制）。
-- 退出码：0 成功（`api` 表示平台有应答，业务成败看 `envelope.ok`，HTTP 200 不等于成功），1 失败或请求已交出但没拿到应答，2 参数错误或发送前本地拒绝，**76 验证码 / 限流墙（停下，不要重试）**，77 登录问题（标签页停在登录页、重定向到登录页，或平台明确说未登录），**79 身份不符（`session identity`，或带 `--expect-*` 的命令的前置核对：会话有效，但不是期望的店铺 / 账户；命令自己的请求没有发出）**，130 中断（Ctrl-C、SIGTERM、SIGHUP、SIGQUIT 都走这条路，先说一句 `[INTERRUPTED]` 再退出：`capture` 先回答已暂停的请求、存盘、关掉自己开的标签页；**写命令在写请求在途时被打断（请求已交给传输、答案还没到手），在这一句之后多说一行快照**：端点、这一批的目标（最多 20 个加总数，计划 ID 原样印出）、「可能已被平台应用也可能没有」、「本工具没有重试」、读回之前不要重发，以及读回之后隔几秒再读一次、仍没变就过一阵再读（平台的列表会滞后，有的超过十秒，立刻读到没变化不能证明没生效；这一行只在离线测试里见过，**从未在真实平台或真实 Chrome 上见过**），见 [docs/WRITE-PLAN.md](docs/WRITE-PLAN.md) 第四节；其余命令（包括不经过写入底座的 `api --execute`）只有那一句。**130 不区分「写之前停下」和「写在途中停下」，答案到手之后的读回和出结果期间被打断也只有那一句：没看到快照这一行不等于没有发出**，写过的命令在把对象读回之前不要重发，更不要重发创建 / 上传类的写）。
-- 选项解析是严格的：未知选项、同一个选项给两次且值不同（`--id A --id B`、`--execute --execute=false`）、值是这个命令自己的另一个选项（`--out --execute`）都是用法错误（退出 2，什么都没发）；要给一个长得像选项的值写 `--名字=值`；同值重复等于一次，列表选项（如 `--header`）可以重复。
-- `api` 不带 `--execute` 只打印将要发的请求，不连浏览器、不联网。没有接口白名单，也不自动重试。
-- 请求交给页面之后没拿到应答时报 `[OUTCOME_UNKNOWN]`：请求可能已经到达平台，先读回对象再决定，不要直接重发。
-- `capture --with-values` 的完整 URL、请求体、应答只写进 `--out` 文件，不上终端；文件放在仓库外。`Cookie`、`Authorization` 与各类 CSRF 令牌头的值在记录前丢掉。
-- `capture` 发现页面调用了任何 `logout` 接口时报 `[LOGOUT_CALLED]`、退出 77；已知会登出的页面（抖店「订单报备」）`--url` 默认拒绝打开。
-- `capture --block` 只拦三样的交集：它连着的那个标签页、URL 含指定文本的请求、命令运行期间。保存时调了别的路径、在别的标签页操作或命令结束后才发的请求，照常到达平台；所以只能说「被拦下的请求没有到达平台」，不能说「点保存必然零写入」。输出里的 `notBlocked` 列出窗口内这个标签页发出、没被拦的全部非 GET 请求（多数是读与埋点），对象有没有变要独立读回。见 [docs/WRITE-PLAN.md](docs/WRITE-PLAN.md)。
-- `capture --block-writes`（写路径未知时用，`--out` 必填）：先等 `--arm-after` 秒（默认 10，计时器，不检查页面是否加载完），从 `[ARMED]` 那一行起，这个标签页及其同站框架、专用 worker、（自动附着的）其他站点 iframe 发出的非 GET 请求在离开浏览器前被截下、完整记录、让它失败（表单提交答 204，页面不动）；`--arm-after` 之前和命令结束之后发的不拦。**拦不到的**会说出来：`blockWrites.uncovered` 与 `[UNCOVERED]` 列出共享 worker 与 service worker（包括在窗口内启动又结束的：靠浏览器的发现事件逐个记下，只记来源 origin 与起止时间；算这个标签页的 worker 的是：origin 是标签页的（运行期间到过的每个页面都算）、它的框架的，或与它们**同站**（主机名的后两段，不看端口和协议）——同站另一个 origin 的框架在页面自己的进程里、不是独立 target，没有任何事件告诉它的 origin，所以按站点判；其他站点的 worker 不算，这依赖 Chrome 默认开着的站点隔离，关掉的话页面进程里的跨站框架看不到、它的 worker 也不会被点名）、它打开的窗口、别的标签页、iframe 关掉前最后发出的请求；`[ESCAPED]` 是确实漏过去的请求（退出 1）；`[NOT_COMPLETE]` 与 `blockWrites.complete: false` 表示窗口没有被完整覆盖，只写在 JSON 与 stderr 里，**退出码仍可以是 0；`complete: true` 也只表示没有发现上面这些，不是保证**。不能和 `--reload` 同用（会把标签页正显示着结果的表单 POST 原样再发一次，直接拒绝）。`--url` 在工具自己开的后台标签页里抓，结束（包括 Ctrl-C）时关掉这个标签页——关标签页会跑页面的 pagehide / unload 处理函数，它们发的信标和 keepalive 请求原先在拦截结束之后才发出去（实测每次都到服务器、结果里什么也没有），现在先关掉这个标签页的脚本（其他站点的 iframe 也关），再让每个其他站点的 iframe 用它自己的会话先去 about:blank（跨站 iframe 随页面一起走时，它的处理函数发的请求被浏览器放行、工具一个也看不到，实测），最后带着拦截让页面离开去 about:blank（离开时发的请求照样被截下、记录、让它失败，在 `blockedRaw` 里标 `leaving: true`，`blockWrites.leftPage` 说明结果，`[LEAVING]` 一行），然后才结束拦截、关标签页；页面用 `fetchLater()` 排队的请求由浏览器自己发、不会被暂停（实测），看到时列为 escaped（退出 1）；页面在期限内离不开（比如一个没人应答的离开确认框）时照样关标签页，并说明，`complete: false`；同一个标签页上第二个拦截的 `capture` 被拒绝（每标签页一个锁，锁文件在 `~/.douyin-engineering/locks`，`DY_LOCK_DIR` 可改）。输出文件 0600，含完整请求体，第一个键 `sensitive` 这样说，放在仓库外。用真实浏览器复核用 `node tools/capture-e2e.mjs`（自己起一个一次性的无头 Chrome，不碰 9222；整张表现在 108 行；103 行时整表约 41 分钟（`--slow 1.5`，2026-10-01 在这台机器上量的），并入 main 时对 108 行整表跑过一遍（108 / 108 符合预期，用时 42 分 50 秒，VALIDATION 第二十四节第 10 点；第三轮只把 `script-*` 的二十一行逐行跑过，第 9 点）；用 `--case` 只跑几行；不在 `npm test` 里）。完整说明见 `dy capture --help`。
-- `capture --script <文件>`（页面驱动 `src/page-driver.mjs` 接进 `capture`，分支 `driver-wiring`，已并入 main，总图编号 [LOCAL-04](docs/MODULE-MAP.md)）：在工具自己用 `--url` 开的后台标签页里按脚本点击，让 `--block-writes` 拦下被点的按钮发出的写请求，**学写请求的格式而不让写到达平台**。**`--url` 必填**——驱动只在这个标签页里点，不在操作者正在用的标签页里点，不导航、不关标签页（标签页由 `capture` 自己照旧在结束时关）。文件（JSON，至多 256 KB，步骤见 `src/page-driver.mjs`，离线检查用 `node tools/driver-check.mjs <文件> [--window-seconds n]`）在碰浏览器之前整个解析：不合法是用法错误（退出 2，写明第几步，什么都没打开）。**每个脚本——不论步骤只看（`survey` / `waitFor` / `waitIdle` / `count` / `exists` / `wait`）还是点——都必须有 `--block-writes` 与 `--out`、不能 `--keep-tab`**，缺哪样都是用法错误（退出 2，什么都没打开，错误里写明原因）。原因：驱动替页面自己弹出的每个原生对话框作答（`stop`（默认）与 `fail` 答「否」并结束运行，`dismiss` 答「否」继续，`accept` 答「确定」继续），页面随后做它自己要做的事——「否」那一支里的写、`alert()` 之后的写——这只有拦截拦得住（第二轮审查的 SW-01 只堵了 `accept` 与 `dismiss`，独立核对 S2-01 发现 `stop` 与 `fail` 一样：不带拦截时，一个自己弹确认框、「取消」那一支写的页面，在默认策略下、`fail` 下、`alert()` 之后、`prompt()` 取消之后都写了，核对者量到 4 / 4；这一轮的四行真实浏览器 `script-dialog-stop-look`、`script-dialog-fail-look`、`script-alert-look`、`script-prompt-look` 的基线运行里写各到了服务器一个，旧代码上这四行红——退出 1、拒绝没有说、1 个写到服务器——现在退出 2、什么都没打开；见 [VALIDATION 第二十四节](docs/VALIDATION.md)）。`--out` 不能是脚本文件本身（记录会覆盖它；同一路径、另一种写法、符号链接、硬链接都认）。带 `reveal: true` 的 `survey`（要页面自己的词）在 `capture` 里被拒绝。脚本的总时限（脚本里的 `totalTimeoutMs`，没写是驱动的 120 秒）加两秒尾巴（给页面延后发出的请求）要放得进武装之后的窗口（`--seconds` 减 `--arm-after`），放不进是用法错误（上面的示例脚本总时限 20 秒，所以命令是 `--seconds 40 --arm-after 8`；README 与 docs 里每条带脚本文件的命令由 `test/docs-capture-script.test.mjs` 过一遍 `prepareScript`）。**脚本只在 `[ARMED]` 之后、拦截已武装并确认、标签页不在登录页、除打开的 WebSocket 外没有未覆盖项（`[UNCOVERED]`）时运行**，这些条件**只在武装的那一刻检查一次**：脚本运行期间才出现的东西（共享 worker、别的标签页、页面自己的脚本开出的窗口）在结束时点名（`[UNCOVERED]`、`[NOT_COMPLETE]`、`complete: false`），不会让脚本停下；脚本运行期间标签页走到登录页也不会被发觉（对导航，驱动只在页面离开自己的源、或到了登出地址时停）；打开的 WebSocket 不拦脚本，脚本点击引起的 WebSocket 消息拦不到，记在 `websocketFrames` 里、不改退出码。**武装之前页面自己调用过的登出**（`[LOGOUT_CALLED]`，结束时退出 77）不在开始条件里，不会让脚本不运行。条件不满足时 `[SCRIPT_NOT_RUN] <原因>`，运行按没有脚本的 `capture` 结束（退出码不因此改变：要看结果里的 `driver.ran`）；`--script-despite-uncovered`（要和 `--script`、`--block-writes` 一起用）只放开未覆盖项这一条（它们发的请求到达平台，与脚本做什么无关；站点还开着别的标签页时，运行就得靠它）。**登出**：脚本运行起到拦截结束，任何方法、路径含 `logout`（子串，有意如此：`/api/dialogOutput` 也算）的请求和对本次运行 `--site` 的 `LOGOUT_PAGES` 页面（抖店「订单报备」）的导航在离开浏览器前失败（导航答 204、页面不动）——驱动防不住一个按钮自己的脚本把标签页送去登出地址，而 `--block-writes` 放行 GET；这条规则只覆盖被暂停的请求类型（XHR、fetch、ping、other、导航），从登出地址以别的类型加载的东西（图片、脚本、样式表、字体、媒体、EventSource、prefetch）不在内（图片真实浏览器里量过：到达服务器、运行不报告）；`LOGOUT_PAGES` 的页面只认浏览器写出来的路径，转义、大小写不同、双斜杠的写法认不出，换了 `--site` 也认不出。每步一行 `[DRIVER] …`（按构造不含页面文字）；结果多出顶层 `driver`（`ok`、`stopReason`、`stoppedAt`、`notRun`、`error`、`steps { i, do, ok, ms, detail }`、`page`、`requests`、`dialogs`、`cleanup`：驱动自己的字段，逐项过白名单，页面的 URL、输入值、文字都不进去；没跑时是 `{ ran: false, reason }`；被打断或失败时写下的记录里，还没返回的驱动是 `{ ran: true, finished: false }`）与 `blockWrites.logoutGuard`；驱动没成功（`ok: false`）退出 1，录像照常写出，被打断的走 130。**叫停**：每条出路——正常结束、出错、中断钩子（它做的第一件事）、finally——都在拆拦截**之前**叫停驱动（`AbortSignal`）并等它返回，按下去的一定抬起、叫停之后不再发输入；等不到的在 `blockWrites.notCovered` 点名（`complete: false`）。**中断钩子的钟**（带脚本的运行）：`bin/dy.mjs` 给所有钩子合计 4 秒、之后退出；钩子里「等驱动、离开页面、结束拦截」各自的等待都被「关标签页的命令必须发出的时刻（钩子开始后 2.7 秒）还剩多少」封顶——驱动停不下来、页面又什么都不答（一个占满渲染进程的点击处理函数）时，关标签页的命令也在 4 秒之内发出（第二轮审查 SW-02：原来 1.5、0.7、2.5 秒一个接一个地等，最坏 4.7 秒，进程带着开着的标签页和已撤的拦截退出，页面的写在退出之后到了服务器，最后一行还说「已离开」）；页面没有离开（`Page.navigate` 答了，但浏览器仍把标签页列在原页面上或列成空地址）时，**先关标签页、拦截仍开着**——页面还在，先撤拦截它就能把要发的发出去，关标签页则连同被暂停的请求一起取消；带脚本的运行只有在浏览器把标签页列在 `about:blank`（或已不列出）时才说「已离开」，否则 `[LEAVING]` 说没能离开、记录 `blockWrites.leftPage.navigated: false`、`complete: false`；离开页面时等答复的那一步也被钟封顶（S2-03：原来一个浏览器永远不确认的答复，能让关标签页的命令一直发不出去），运行出错的路径也先关（S2-04）。**命令发出不等于窗口关上**（独立核对 S2-02）：渲染进程忙着（点击处理函数还没返回）的页面，在 `Target.closeTarget` 之后还会再活浏览器的卸载超时那么久（约半秒），没有任何东西在拦它，这段时间它发的——处理函数的保存、pagehide / unload 处理函数的信标与 keepalive——既没被拦也没被看见（真实浏览器量到：处理函数在关闭之后 0.1–0.45 秒返回的，发了；关闭之前返回的，被拦下；关闭之后 0.7 秒才返回的，什么都没发），被告知去 `about:blank` 的那个标签页事后**留在那里**（关闭已被浏览器确认）；一个要由忙着的旧文档自己提交的导航（同站点）也有同样的半秒；页面的脚本没能关掉时（`leftPage.scriptsOff.in` 小于 `of`），关标签页让它的 pagehide / unload 处理函数照跑，`[INTERRUPTED]` 与 `[LEAVING]` 的先关那一行会说。真实浏览器的行 `script-interrupt-unload-window` 量这一条。不带 `--script` 的运行一行没变，只有一处例外：`script` 与 `script-despite-uncovered` 现在是选项名，所以 `--out`、`--block`、`--filter` 后面紧跟它们是用法错误（原来被当成值），单独的 `--script-despite-uncovered` 说它要和 `--script` 一起用（`test/capture-script-options.test.mjs` 的 F-04 一条钉住）。**限制**：驱动防不住页面自己的脚本导航、开窗口、下载（只能事后发现并停下）；页面自己的脚本开出的窗口在运行结束后还留着（点名为未覆盖：自己去关）；用 GET 做写的接口既不拦也不点名；被拒绝的脚本（`[SCRIPT_NOT_RUN]`）的运行退出码不变；驱动进不了 iframe、闭合 shadow root，点不了原生 `<select>`；**这不是零写入的保证**——上面 `--block-writes` 的限制与措辞照旧适用，对象有没有变要独立读回。**没有在有头的 Chrome-Debug 或任何真实站点上跑过**；真实浏览器二十一行见 `tools/capture-e2e.mjs`（`script-*`；其中五行是第二轮加的：`script-dialog-accept-look`、`script-dialog-accept-held`、`script-interrupt-busy`、`script-interrupt-wedged`、`script-end-wedged`，五行是第三轮加的：四行不带拦截的脚本被拒绝的（`script-dialog-stop-look`、`script-dialog-fail-look`、`script-alert-look`、`script-prompt-look`）和量限制的 `script-interrupt-unload-window`；量限制的有三行：按钮自己的脚本打开的窗口——驱动看到后停下、运行退出 1，窗口是另一个标签页，它的请求不在拦截内、到达服务器、被点名为未覆盖——、上面那张从登出地址加载的图片、和忙着的页面在关闭之后半秒内发出的东西；再一行是页面自己弹出的确认框：驱动应答并停下，记录里只有它的字数），结果与变异检查（`tools/capture-script-mutation.mjs`）见 [VALIDATION 第二十四节](docs/VALIDATION.md)。
-- 列表命令按各接口已观察到的应答结构检查：列表字段缺失或类型不对、行缺 ID、应有的总数缺失时报 `[SCHEMA_MISMATCH]`（退出 1），不当成空列表。空结果只表示「这个账户、这组筛选下平台答了空列表」。
+```bash
+node bin/dy.mjs doctor --site qianchuan,compass,fxg      # 三个站点都应是 on-site（开着该站点、不在登录页）
+mkdir -p ~/dy-work && chmod 700 ~/dy-work                # 结果文件放这里：里面有商品与销售数据，不要放进仓库
 
-## HTTP 直连（`--transport http`）
+export DY_EXPECT_SHOP_ID=<店铺ID>                         # 建议设：每条命令先核对「这份登录是谁」，不符就不发请求（退出 79）
+export DY_EXPECT_AAVID=<千川广告账户号>                    # 千川地址里 aavid= 后面的数字；店铺 ID 用你自己核对过的记录
 
-`--transport page`（默认）与 `--transport http` 二选一，**没有隐式回退**：HTTP 失败就按原样报错，不会改用页面重试；也不自动重试。`DY_TRANSPORT=http` 只改具名读命令的默认值，`api` 要在命令行上写；写命令（第二波起的暂存命令）一律忽略它，`--transport http` 在没有显式 `allowHttp` 的写命令上是用法错误（没有一条命令有 HTTP 写入形态；[VALIDATION 第三十八节](docs/VALIDATION.md)用 `tools/http-write-probe.mjs`（不是 `dy` 命令）对千川计划日预算（`plan-budget` 的请求）这一个写发过一次 HTTP 请求，平台受理并生效，只说明那一个端点）。
+node bin/dy.mjs qianchuan aweme-accounts --out ~/dy-work/awemes.json                     # 其中的 userId 就是下面的 <抖音号userId>
+node bin/dy.mjs overview products --aweme <抖音号userId> --out ~/dy-work/overview.json   # 全部商品 × 销售数据 × 可否建计划
+node bin/dy.mjs qianchuan uni-campaigns --scene all --out ~/dy-work/plans.json           # 全域与商品乘方计划
+```
 
-### 会话从哪来
+建一条测试计划再调整。**写命令不加 `--execute` 只是预览**：会读平台，什么都不写；看过预览，再在同一条命令末尾加上它。新计划一建成就是开着的，所以开始日放在将来、带上 `--pause-after-create`；第一次练习请选一个没有任何计划的商品，因为建全域计划会让平台暂停与它互斥的标准推广计划、终止小店随心推订单（不可恢复）。
 
-| 来源 | 怎么给 | 之后的运行 |
+```bash
+node bin/dy.mjs qianchuan plan-create-uni-product \
+  --name "<测试计划名>" --aweme <抖音号userId> --product <商品ID> \
+  --bid custom --budget 300 --roi <ROI目标> --start <开始日，将来> --end <结束日> \
+  --qcpx off --aigc off --pause-after-create          # 加 --execute 后，结果里的 created.adId 就是 <计划ID>
+node bin/dy.mjs qianchuan plan-budget --id <计划ID> --from 300 --to 400
+node bin/dy.mjs qianchuan plan-roi --id <计划ID> --from <现ROI> --to <新ROI>
+node bin/dy.mjs qianchuan plan-rename --id <计划ID> --from "<测试计划名>" --to "<新名>"
+node bin/dy.mjs qianchuan plan-delete --id <计划ID> --from "<新名>"           # 删除不可恢复
+```
+
+完整的顺序——每一步的命令、期望输出、停止条件、真实跑过没有——在 [新电脑上手手册](docs/PLAYBOOK.md)。
+Windows 上请手动带参数启动 Chrome，写法在 [参考](docs/REFERENCE.md) 的「准备」一节。启动脚本在 macOS 上真实启动过一次（另一个端口、一次性的用户数据目录，没有在它起的 Chrome 里登录过）；真实验收用的是手动启动的 Chrome（参数相同）。
+
+## 写入的规则
+
+- **先预览**：不加 `--execute` 的写命令只读不写，打印将要写入什么；预览结果里的 `platformEffects` 写着这次写入会连带影响什么，先读它。
+- **只发一次，不自动重试**。写完读回，每个对象各有结论（`VERIFIED_SUCCESS` 是写了且读回确认；其余结论怎么办见 [手册](docs/PLAYBOOK.md) 第 9 节）。结果不确定或命令被打断时，先读、不重发。
+- **`--from` 写明你认可的现状**：现状变了就不写。
+- 工具不替你设预算或 ROI 的上限，也不另外确认；只有页面自己的规则（最低预算、重名、ROI 上限……）会拦下。
+
+| 退出码 | 意思 | 怎么办 |
 |---|---|---|
-| 会话文件 | `dy session export` 从 Chrome-Debug 的站点标签页导出；或自己提供的文件（`--session-file`、`DY_SESSION_FILE`，默认 `~/.douyin-engineering/session.json`） | **不需要浏览器**：调试端口不可达时照常运行（2026-09-29 用 `DY_CDP_ENDPOINT=http://127.0.0.1:9` 验证过） |
-| 现取 | `--session-from chrome`：这一次运行从 Chrome-Debug 取 Cookie，只放内存 | 浏览器要在 |
+| `0` | 跑完。预览也是 `0` | 写命令看每个对象的结论；读命令看 `complete` |
+| `1` | 失败，或结果未知 | 先读平台上现在是什么，不按退出码重发 |
+| `2` | 参数错误或发送前被拒绝，什么都没发 | 照提示改命令 |
+| `76` | 验证码或限流 | 立刻停止对该平台的请求，到浏览器里处理，不要重试 |
+| `77` | 登录失效 | 回调试 Chrome 重新登录，`doctor` 显示 `on-site` 再继续 |
+| `79` | 登录的不是你指定的账号，命令自己的请求没发 | 换成对的登录，不要改期望去「让它通过」 |
+| `130` | 被打断，写命令可能已经发出 | 先读，不要重跑 |
 
-- 导出只经调试端口，用 `Network.getCookies` 按各站点自己的地址取「浏览器会发给这个站点的 Cookie」；不读浏览器的整库 Cookie，不读磁盘上的 Cookie 数据库，别的站点的 Cookie 不进进程。同时取标签页的 User-Agent，千川另取账户号 `aavid` 和页面版本 `gfversion`。
-- 文件 `0600`、目录 `0700`；不是自己的、别人可读、符号链接的文件一律拒绝读；原子写入（临时文件再改名），不跟随符号链接。放在仓库外，不入库。Cookie 值不出现在终端、错误信息、结果和日志里；`session status` 只列条数、年龄、到期时间。
-- 除了自己的格式，也读 Cookie 数组（`[{name, value, domain, …}]`）和 `{"cookies": […]}`（浏览器扩展导出、Playwright 存储状态）：按域名分给各站点，这两种没有 User-Agent 和千川账户号。
-- 运行中平台的 `Set-Cookie` 只更新本次运行的内存，不写回文件，也不写回浏览器。
-- 会话文件里的到期时间不是判决：只有平台的应答能说明登录还有没有效。超过 24 小时的会话运行时会提醒一句。
+## 真实验收到哪一步
 
-### 请求怎么发、怎么判
+| 范围 | 状态 |
+|---|---|
+| 四个站点的读命令 | 约一半在线上跑通过（商品、销售数据、计划、选品、报表、身份等；应答符合结构检查，多数没有与页面逐字段对账）；其余只有离线测试 |
+| 千川「推商品 · 商品自选 · 控成本」全域计划：新建、批量新建、暂停、改名、预算、ROI、结束日与长期、开始日、增删商品、智能优惠券、AIGC、删除 | 真实执行并读回；改动只落在工具自己新建的测试计划上（开始日都在将来），用后删除 |
+| 千川「放量」全域计划 | 新建、暂停、改预算、删除真实执行过；日期、商品、智能优惠券、AIGC 的命令不接受放量计划 |
+| 千川「商品乘方」计划 | 能读（`--scene overall`）；升级 / 切回、日预算、ROI 目标、改名、删除在工具自建的测试计划上真实执行并读回过（升级前是全域 · 控成本计划，全程暂停着，开始日在将来）；启停没有在乘方计划上执行过；日期、商品、智能优惠券、AIGC 的命令不接受乘方计划；也没有直接新建商品自选乘方计划的命令 |
+| 千川的报表导出、定向包、素材、标签、图文 | 一部分真实执行过，结论不全是读回确认；逐条见验证记录 |
+| 抖店、罗盘、百应的写命令，千川其余写命令 | 只有离线测试，没有对真实平台执行过：第一次用请先预览，拿一个改坏了也无妨的对象 |
 
-- 只发往该站点自己的源，Cookie 按域名、路径、Secure 逐个匹配（长得像的域名不收）；不跟随重定向（跳到登录页判 77，其他重定向报出）；不发页面签名（`a_bogus`、`verifyFp`、`fp`）。
-- 非 GET 请求先向站点要一次防伪令牌（`HEAD /getSecsdkCsrfToken`，页面 SDK 同样这么做）；站点不发令牌时不带令牌照发，运行结果的 `transport.notes` 写明。**令牌步骤把请求拦下时，请求本身没有发出**：结果 `sent: false, stage: 'csrf-handshake'`，令牌请求自己的状态、重定向单列在 `handshake` 里，不当作业务请求的状态（`api` 的 `httpStatus` 为 null）；令牌请求计入 `platformRequests`，同时单计 `csrfHandshakes`，账本里 `purpose` 为 `csrf-handshake`。
-- **发送状态按事实判，不按错误的形状猜**：拿到 Response 就说明请求已送达，此后响应体读不完（连接被断、读体超时、解码失败、超过大小上限）是 `ANSWER_INCOMPLETE`（退出 1）：`sent: true`，计数并记账本，不返回读了一半的内容；`api` 报 `[OUTCOME_UNKNOWN]`，先读回再决定是否重发。响应头一到就已计数并记入账本（`answered: true`），体读不完再追加一条 `event: "body-incomplete"` 的说明行——它不是另一个请求，数请求就数没有 `event` 的行。「未发出」只用于发送前被本地拒绝（非法头、GET 带体，以及照 `fetch` 的做法先构造一次 `Request` 被它拒绝），或连接没建成（`ECONNREFUSED`、`ENOTFOUND`、证书错误）；`fetch` 之后抛的其他错误一律按「可能已发出，结果未知」。墙（429、验证头）从状态和头判，体读坏了也照样停（76）。
-- 一次运行内相邻两个请求至少隔 300 毫秒（用单调时钟、每次睡眠后重新检查，定时器提前触发也不会把两个请求挤在一起；`DY_HTTP_MIN_INTERVAL_MS` 可改，取 0–60000 的整数毫秒，0 关闭，超出范围或不是整数是用法错误、发任何请求之前退出 2）；运行之间不做节流，调用方自己控制节奏。
-- 应答判定沿用页面传输那一套：应答契约检查、分页完整性与跨页查重、登录判定（登录页、平台原话）、平台错误原样透传。**HTTP 200、空正文、缺字段都不算成功，也不算「没有数据」**。裸 HTTP 401 / 403 不判登录失效，报 `HTTP_STATUS`（附平台短文本）。
-- **风控停止（76）**：HTTP 429、字节的验证头 `x-vc-bdturing-*`、跳到验证域名（HTTP 传输看它保留的 `Location`；页面传输的 XHR 会自己跟随重定向，只看最终地址 `responseURL`：路径与请求不同且指向验证路径 / 域名时同样判墙）、或信封 message 里的请求级限流 / 验证话术（业务码非 0）。只看这些结构，不扫业务内容，也不按 HTML 里的字判。命中即停，本次运行不再发任何请求，调用方也应停止对该平台的探测。这些平台至今没有应答过这类内容，标记来自字节验证组件的已知形态。
-- 每次运行的结果里有 `transport` 块：怎么发的、会话来源（这次怎么加载 `source`、内容最初怎么得到 `origin`）与年龄、Cookie 条数、平台请求数（含令牌请求数 `csrfHandshakes`），没有任何值；没给期望时 `identity` 写 `NOT_CHECKED`：这次运行没有问过平台这份会话是谁，保存的 `aavid` 只是声称；给了期望且前置核对通过时写 `{ verdict: MATCH, checked: [字段名], endpoint, via }`（不写值）。
-- `DY_REQUEST_LOG=<文件>`：每个平台请求追加一行 JSON（时间、命令、传输、站点、方法、路径不含查询串、状态），用于计数与审计；`sign-check` 的两个请求也在里面，未签名的那个的 `purpose` 是 `unsigned-request`。
+以上都来自同一个账号、每项只有少数几次观察，你的账号可能不同（例如放量要账户在平台白名单里）。没有观察到工具建的计划产生过消耗，「真的投出量」没有被验证。
+**凌晨的已知问题**：平台在凌晨有一段时间还没有昨天的数据（2026-10-10 凌晨见到）。`overview products` 和 `compass product-list` 已改成先读页面的日期配置、取平台有数据的最后一天；其余默认窗口算到「昨天」的罗盘读命令这段时间会被平台拒绝（多数是 `st 100008 日期校验失败`），白天正常，修复在做（验证记录第四十六节）。
+每一条的证据在 [验证记录](docs/VALIDATION.md)，逐命令的状态在 [功能总图](docs/MODULE-MAP.md) 第九、十二节。
 
-### 逐命令
+## 文档
 
-「独立」= 有效会话文件即可完全独立运行；「依赖浏览器」= HTTP 发送但会话（`--session-from chrome`）、签名或页面上下文仍靠浏览器；「不支持」= 尚无 HTTP 形态（`--transport http` 发送前拒绝）。核对方法：同账号、同日期、同筛选，页面链路与 HTTP 链路各取一次，用 `tools/compare-outputs.mjs` 对账。**这只是抽样**：「真实验证范围」列写了读过的页数、日期和筛选，没写的都没验；空列表只说明请求被接受；千川诊断标签和百应推广计划不在 HTTP 的范围内。详细过程与数字见 [docs/VALIDATION.md 第九节](docs/VALIDATION.md)。
-
-| 命令 | 页面传输 | HTTP | 会话来源（HTTP） | 仍依赖浏览器？ | 真实验证范围（2026-09-29） | 未验证 |
-|---|---|---|---|---|---|---|
-| `fxg products` | 是 | 独立 | 文件；`--session-from chrome` | 否 | 3 页 × 50，总数 702，150 行 ID、顺序、14 个字段全同；`--raw` 一页 20 行 × 192 字段只在 3 个易变字段上不同（页面对页面也不同）；页大小上限 100 是命令自己的上限（2026-10-09 用 fxg products-tab --tab all 线上答了 100 行，第三十六、四十一节；售卖中页签本身和更大的页没问过）；--concurrency <1…4>（默认 1，这个接口上没量过并行） | 第 4 页起；其他页签；用 HTTP 读满 702；并行读取线上没见过 |
-| `fxg orders` | 是 | 独立 | 同上 | 否 | 1 页 × 20（总数 280）全同 | 第 2 页起 |
-| `fxg stock` | 是 | 独立 | 同上 | 否（POST，先取防伪令牌，抖店会发令牌） | 1 页 × 50（总数 730）全同 | 第 2 页起；令牌是否必需 |
-| `fxg categories` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；`--cid` 非 0 的形式 |
-| `fxg chance-cards` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；空卡片列表 |
-| `fxg chance-peer-goods` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；成功码 200 的读法（SCR-1） |
-| `fxg chance-rank` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；空榜单；第 2 页起；令牌步骤 |
-| `fxg chance-statistics` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；金额单位 |
-| `fxg chance-user-select` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；空列表；第 2 页起 |
-| `fxg freight-templates` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；三个编码与价格单位 |
-| `fxg marketing-data` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级（只用了默认来源 `home`，`--source moneyoff` / `coupon` 没有抽样）：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；金额单位；对比方向 |
-| `fxg marketing-moneyoff` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；非空行的结构 |
-| `fxg marketing-multi-deduction` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；功能名称与行结构 |
-| `fxg marketing-precision-templates` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；空分组 |
-| `fxg marketing-product-activities` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；非空行的结构 |
-| `fxg marketing-tools` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没有真实样本；空目录；令牌步骤 |
-| `fxg menu` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；`status` 含义 |
-| `fxg order-counts` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；除 `all` 外各计数的页签名称 |
-| `fxg product-counts` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；`onsale` 之外的计数含义 |
-| `fxg stock-diagnose` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 都没读过；`is_alarming: true` 的样子与含义 |
-| `fxg order-remark` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）（另含单订单只给旗帜或备注、批量同状态、还原协议往返、备注 500 / 501 字与 20 / 21 个订单的边界）；订单行自带 `action_map` 没有备注入口则不发、写回部分（旗帜 0..5、备注 500 字）页面表单发不出的不发、单订单只改一半时发送前重读并对期间的改动报 STATE_CONFLICT、批量且各订单原状态不同时结果给 `restoreByState`（每个原状态一个协议，各跑一次，含往返）；请求逐字取自页面代码（B 级）；旗帜没有独立接口（页面所有入口都是同一个备注弹窗）；真实平台没有运行过 | 请求在线上没见过（路径、表单体、编码、批量时 overwrite 是否被接受）；order_id 过滤器线上没见过；`action_map` 的备注项只见过对象形（3/3 行），别的形状没见过；手工单备注（另一个请求）与售后单备注未覆盖；被覆盖的原备注超过 500 字时没有工具内的回头路；真实执行未授权 |
-| `fxg order-remarks` | 未抽样 | 未验证 | — | 未知 | 离线：订单行 `remark` / `star` 3 行抓包结构回放通过（截断应答恢复）；请求与抓包只差 order_id | 页面与 HTTP 都没读过；`order_id` 过滤器在线上没见过；非空备注与非 0 旗帜的样子 |
-| `fxg product-delete` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）；请求逐字取自页面代码（B 级）；回收站读回请求与抓到的在售列表请求相比只有 tab / 状态 / 空值 / 商品过滤等有意差别；真实平台没有运行过 | 请求在线上没见过；回收站列表（tab=deleted）的请求与行在线上没见过，空回收站的应答形状未知；奖品商品由同一请求彻底删除（页面确认文案），而本命令读不到 `is_prize`（库存列表行没有它）：结果里 `deletion.permanent` 是 `null`（不知道），两个列表读回都没有它时是 ACCEPTED_UNVERIFIED；门店子商品同步未发；真实执行未授权；没有复原（`product-recover` 只回草稿箱，不回原状态；奖品无路可回） |
-| `fxg product-offline` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）；请求逐字取自页面代码（B 级）；真实平台没有运行过 | 请求在线上没见过（路径、表单体、编码）；读回依赖 product_id_name_list 过滤器（线上没见过）；真实执行未授权；反向 `product-online` 的请求带页面令牌，本工具不产生，是否被接受未验证 |
-| `fxg product-online` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）；平台自己的上架校验 canOnline 先问，任何 limit_reason 都拦下整批；请求逐字取自页面代码（B 级），默认不含页面的 request_extra（`--with-request-extra` 才带，带法取自页面例程、没在线上见过）；真实平台没有运行过 | 请求在线上没见过；页面的 request_extra 令牌默认不产生（`--with-request-extra` 才按页面例程产生，线上没见过），平台是否接受没有它的上架完全未知；canOnline 的请求与应答没见过；读回依赖 product_id_name_list；真实执行未授权 |
-| `fxg product-purge` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）；只发回收站里的商品，行自带的 operations 标为不可用则拦下；请求只有 product_ids（页面同款）；真实平台没有运行过 | 请求在线上没见过；回收站列表请求与行在线上没见过；页面从不读这个应答，形状未知；**不可复原**（页面原话：删除后商品无法恢复且审核记录同步删除）；真实执行未授权 |
-| `fxg product-recover` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、协议批量、用法错误在传输之前、读取一次最多 4 个并发）；只发回收站里的商品；请求只有 product_ids（页面同款）；读回只看回收站，草稿箱不读；真实平台没有运行过 | 请求在线上没见过；回收站列表请求与行在线上没见过；商品去了草稿箱是平台的说法，本命令没有观察到；真实执行未授权；没有复原 |
-| `fxg product-recycle-bin` | 未抽样 | 未验证 | — | 未知（GET；页面补签名，HTTP 未验证） | 离线：请求逐键来自页面代码，与抓到的在售列表请求相比只有 5 项差别（tab / status / check_status / is_online 四个取值，和 7 个不发的键：4 个空表单默认值、2 个功能开关、回收站页签不设的 from_mng）；抓包在售列表 18 行（截断应答恢复）全部通过行契约，7/7 坏变体报 SCHEMA_MISMATCH；带 `--product-id` 时应答里有别的商品的行也报 SCHEMA_MISMATCH（过滤器没被认）；回收站页签本身没有抓包 | 页面与 HTTP 都没读过；回收站页签的请求与行在线上没见过；空回收站的应答形状（`fxg products` 越界页曾答 500）；`product_id[]` 过滤器；HTTP |
-| `fxg product-status` | 未抽样 | 未验证 | — | 未知（POST，先取防伪令牌） | 离线：库存列表整答抓包（10 行含 37 个 SKU 行）回放通过；请求与抓包只差 product_id_name_list；10 行全是 status 1 / check_status 7（页面枚举：下线 / 可直接上架） | 页面与 HTTP 都没读过；`product_id_name_list` 过滤器在线上没见过；status 0 / check_status 3 的行；空结果的应答 |
-| `fxg ship-delay-rule` | 未抽样 | 未验证 | — | 未知 | 离线：抓包结构回放通过（`shop_mode` 0、`rule.enable` false、时间全 0）；请求与抓包零差别 | 页面与 HTTP 都没读过；任何非 0 的时间、`shop_mode` 非 0、`rule.enable` 为 true 的样子 |
-| `fxg sku-list` | 未抽样 | 未验证 | — | 未验证（GET 商品列表：页面的在售列表不带签名照答；「批量改库存」场景没试过） | 离线：请求逐键与页面代码一致（无抓包可比；抓包里这个接口唯一的应答被截断、不是 JSON，没有应答可回放）；应答形状只来自页面代码，契约检查与坏变体（全部 SCHEMA_MISMATCH）靠假平台 | 这个场景的真实应答（SKU 行、sell_properties、id 的类型）；被场景隐藏的商品；HTTP |
-| `fxg sku-prices` | 未抽样 | 未验证 | — | 未验证 | 离线：默认请求 = 库存管理 SKU 选择器的（订单应用公共字段），`--online-data` = 商品管理页的（商品应用公共字段），两条都逐键取自页面代码，从不混用；应答形状来自页面渲染，编造应答的契约检查通过 | 真实应答（price 的类型与单位、spec_prices 是否在售版本、online_data 的作用）；HTTP |
-| `fxg stock-set` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名与防伪令牌；HTTP 不开放） | 离线：write-reference 全矩阵与请求逐字断言；请求体的 SKU 条目构造与页面自己的 Jh 及条目构造器曾在一次性 scratch 脚本里对 400 组编造输入逐字相同（脚本不在仓库里，无法从仓库复现，不当作仓库内证据）；无抓包可比 | 线上请求形态（req_token、体、头、是否需要 __token）；应答形状；req_token 依赖传输层给出 x-tt-logid（共享改动 S1，没有它真实运行什么都不发；令牌按页面的取法截到第一个 "-" 之前）；从未真实执行 |
-| `fxg price-set` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：预览、单位换算（分↔元）、批准价守卫、身份核对、--execute 拒绝；没有执行路径 | 改价请求（SKU 编辑抽屉的 modifySku，C 级：调用方脚本 goods-list-sku-edit 不在脚本库）；读的真实应答；从未真实执行 |
-| `fxg stock-refill` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵与请求逐字断言；请求公共字段与同一应用抓到的 GET /stock/increase/exclude、POST /stock/manage/list 逐键一致；无抓包可比 | 线上请求形态与应答形状；开关的其他取值；从未真实执行 |
-| `fxg stock-refill-exchange` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵与请求逐字断言（体键是大写 S 的 Switch）；读取按页面的方式先 Switch 后 switch，两个键都没有、类型不对或互相矛盾判 SCHEMA_MISMATCH；请求公共字段与同一应用抓到的请求逐键一致；无抓包可比 | 线上请求形态与应答形状；平台对从未设置过的店铺答什么（页面会显示回补库存）；从未真实执行 |
-| `fxg stock-refill-flow` | 未抽样 | 未验证 | — | 未验证 | 离线：请求与页面代码一致（无抓包）；行形状来自页面列定义，契约检查与坏变体通过；分页（页从 0，页大小 20 / 50）、整行身份去重、时间范围按北京时间换成 unix 秒；`--order-id` / `--product-id` 对照返回的行（不属于的记进 unmatchedRows、complete 为 false；时间范围不复核） | 真实应答（increase_type 与 increase_time 的取值与类型）；一个订单是否会出现多行；HTTP |
-| `fxg stock-alarms` | 未抽样 | 未验证 | — | 未验证 | 离线：请求与页面代码一致（无抓包）；应答形状来自页面渲染，契约检查与坏变体通过；分页与去重；`--product-id` / `--sku-id` 对照返回的行（平台没按它过滤时，不属于的行记进 unmatchedRows、complete 为 false、stderr 有说明；`--name` 是平台自己的匹配，不复核） | 真实应答（信封键、id 与阈值的类型、类型 2 的规则）；HTTP |
-| `fxg stock-alarm-set` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵、请求逐字断言、其他预警类型不动的检查；请求公共字段与同应用抓包逐键一致；无抓包可比 | 线上请求形态（阈值文本形式）；应答形状；平台对未提交类型的处理；从未真实执行 |
-| `fxg stock-alarm-delete` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵（含不存在读回、restorable false）、请求逐字断言；无抓包可比 | 线上请求形态与应答形状；规则删除后预警记录的去向；从未真实执行 |
-| `fxg stock-alarm-switch` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵、请求逐字断言（GET 带 setting_types，POST 体键序）；请求公共字段与同一应用抓到的 GET /stock/increase/exclude 逐键一致；无抓包可比 | 线上请求形态与应答形状（stock_setting_list 的条目、setting_status 的类型与取值）；没有 custom_alarm 条目的含义；从未真实执行 |
-| `fxg stock-alarm-records` | 未抽样 | 未验证 | — | 未验证 | 离线：请求与页面代码一致（无抓包）；应答形状来自页面渲染，契约检查与坏变体通过；时间窗与页面的 eH 一致；分页与去重；预警类型与规则来源 / 命中原因同时给的组合页面不发，命令拒绝；状态、预警类型、命中原因、规则来源和「不展示已忽略」对照返回的行（不属于的记进 unmatchedRows、complete 为 false；时间窗不复核） | 真实应答（信封键、id 类型、各字段类型、被忽略的记录在列表里的状态）；30 天以外的窗口；HTTP |
-| `fxg stock-hot-alarms` | 未抽样 | 未验证 | — | 未验证 | 离线：请求与页面代码一致（无抓包）；应答形状来自页面渲染（order_setting 与热卖预警商品行），契约检查与坏变体通过（含同一商品或同一预警 id 出现两次） | 真实应答（页面对开关与 operate_type 调用 Number()，文本数字按数字读，各数字的真实类型未见）；operate_type 除 1 以外的含义；HTTP |
-| `fxg stock-hot-alarm-set` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵（新增与修改两种效果、身份核对 79、STATE_CONFLICT、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、用法错误在传输之前）与请求逐字断言（表单体由页面自己的编码器、键序、公共字段）；边界（新增至少 1000——页面添加框的下限，新增的 1000000 上限是本工具自有的、页面添加框没有上限；修改 1 到 1000000——页面「编辑」的上限；只有新增受全局开关限制）已测；修改时比较行自己的开关 operate_type，动了报 CHANGED_WITH_SIDE_EFFECT；无抓包可比 | 线上请求形态（表单体、内容类型）与应答形状；非在售商品是否被拒（页面的选择器只给在售商品）；读回是否立刻可见；从未真实执行 |
-| `fxg stock-hot-alarm-delete` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵（含读回「行不在了」才算成功、restorable false、复原为空）与请求逐字断言（id 与 operate_type "3" 的表单体）；无抓包可比 | 线上请求形态与应答形状；operate_type "3" 是真删除还是只做标记（读回决定）；从未真实执行 |
-| `fxg stock-hot-alarm-global` | 未抽样 | 未验证 | — | 未验证（写命令只走页面；HTTP 不开放） | 离线：write-reference 全矩阵（翻开关与改数值两个动作、页面发送前的检查：数值 1 到 1000000、翻开关重发当前值、开着才能改值）与请求逐字断言（JSON 体键序）；无抓包可比 | 线上请求形态与应答形状；「关」之后数值的去向；从未真实执行 |
-| `fxg stock-alarm-products` | 未抽样 | 未验证 | — | 未验证 | 离线：请求与页面代码一致（无抓包；场景、`need_sku`、商品应用公共字段、页从 0、页大小 10 / 20）；行形状来自页面的表格列与补货构造器，契约检查与坏变体通过（含同一 SKU 或同一预警重复、总数矛盾）；分页与去重 | 真实应答（信封键、id 类型、`alarm_tips` 与 `can_update_stock` 的样子）；这里的 `sku_id` 与 `sku-list` 的 SKU ID 是否相同；姊妹卡「无库存 SKU 补货」与「忽略」没做；HTTP |
-| `fxg product-publish-cancel` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（单目标版：预览只读、身份核对 79、STATE_CONFLICT 含发送前重读、平台点名失败、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、用法错误在传输之前）；请求逐字取自页面代码（B 级：`cancelPublish`，表单 `product_id` 与 `publish_id`，后者取行里的精确文本 `publish_id_str`）；目标读取是商品列表「全部」页签按商品编号（与抓到的在售列表请求相比只有 tab、check_status / status、pageSize 与商品过滤的有意差别；抓包在售列表 18 行全部通过行契约，10 个坏变体全部 SCHEMA_MISMATCH）；真实平台没有运行过 | 请求在线上没见过；商品列表「全部」页签与 `product_id[]` 过滤器线上没见过（页面的大搜索框是另一个字段 `id_name_code`）；撤回后 `draft_status` 读作几未知，只判「不再是 2」；首次提交被撤回的商品可能离开列表（读回停在 ACCEPTED_UNVERIFIED）；总店与 `canRevoke:false`（页面隐藏按钮）的含义未知；不可复原（撤回的提审要在页面重新发布）；真实执行未授权 |
-| `fxg can-create-good` | 未抽样 | 未验证 | — | 未知（GET；页面补签名，HTTP 未验证） | 离线：请求逐键来自页面代码（is_create、copyid、entrance、appid、_bid），应答必须带整数 can_create（在 data.data 或 data 里，两处都有且不同、或都没有则 SCHEMA_MISMATCH），只有 0 判「不允许」并原样带出平台给的话；HTTP 下 200 空体是 SCHEMA_MISMATCH 且只发一次；真实平台没有运行过 | 请求与应答在线上没见过（没有抓包）；can_create 在 data 里还是更深一层没有定论；0 以外取值的含义；HTTP 未验 |
-| `fxg category-detail` | 未抽样 | 未验证 | — | 未知（GET；页面补签名，HTTP 未验证） | 离线：请求（getCategoryDetail?category_leaf_ids=a,b,…&appid=1&_bid=ffa_goods）与行字段（first 到 fourth 的 cid 与 cname）读自页面前端代码（B 级，引用在命令头注）；应答 data 必须是行列表，行必须有精确整数的 id 路径与第一级名称，出现没被要求的类目或同一类目两次都是 SCHEMA_MISMATCH；没有行的 ID 列进 notFound（不说明它不存在）；HTTP 下 200 空体是 SCHEMA_MISMATCH 且只发一次 | 请求与应答在线上没见过（没有抓包）；页面只传一个叶子 ID 或一个类目的整条路径，一次多个互不相干的叶子 ID 与 notFound 的含义是本工具自己的用法；非叶子 ID 是没有行还是答出较短的路径；HTTP 未验 |
-| `fxg category-search` | 未抽样 | 未验证 | — | 未知（GET；页面补签名，HTTP 未验证） | 离线：请求（searchCategoryN?key=关键词&appid=1&_bid=ffa_goods）与行字段（first 到 fourth 的 cid 与 name、enable、industry_status）读自页面前端代码（B 级，引用在命令头注；证据是商品列表 / 库存页的类目筛选框的搜索）；行形状逐项检查（id 路径为精确整数、名字为文本、enable 与 industry_status 为整数），不符报 SCHEMA_MISMATCH；selectable 是页面自己的过滤（enable 为真且 industry_status 不是 2）；平台拒绝照原话报出（页面自己会显示空结果）；HTTP 下 200 空体是 SCHEMA_MISMATCH 且只发一次 | 请求与应答在线上没见过（没有抓包；相邻的 categoryOptionsN 抓过，行里 enable 与 industry_status 是整数）；搜索行是否都带 enable；发布页自己的类目选择器是否用这个搜索端点（证据只有商品列表 / 库存页的筛选框）；leafId 只是路径的最后一个 id，没有证据说搜索行是叶子；HTTP 未验 |
-| `fxg product-create` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、单次发送不重试、丢答、空 200、未生效、验证挑战 400012 与其他墙判 76、登录 77、令牌步骤、用法错误在传输之前、无凭据泄漏、`--out` 预检）；页面规则逐条判定（必填、min / max / precision / max_length / min_length / reg_exp / array_min_length 等，汉字按两个字符计）、页面自己的类型声明提示、request_extra 只在 `--with-request-extra` 时带（测试里独立解码核对）、书面约定文件（`--agreement`，未知键与重复键拒绝）、按返回的商品 ID 读回并逐项比对所设的值、类目与其余已发送节点；预览里 `create.requestBody` 是与发送逐字相同的体（只隐藏店铺 ID——无论在文字、键还是数字里——、签名、session 值）；答复名了被复制的商品自己的 ID 时不读回、判 INDETERMINATE、`create.created` 为 null；创建后给出 `fxg product-status` 的读法与页面的 check_status 名字；请求与应答形状全部取自页面代码（B 级；类目入口是类目选择器自己的调用，带残余解读），真实平台没有运行过 | 请求与应答在线上没见过（getSchema、addWithSchema 都没有抓包）；平台是否要求 request_extra 未知（带与不带都可试）；提交体缺页面展开的 getExtraParams()（内容未知）；类目入口的残余解读（model 里 pic 的形状、URL 带进 context 的键、拍卖型店铺）；body 里 appid 的类型（数字 1，邻近应用的抓包支持，发布页自己的体没见过）；保存草稿 / 发布商品两个按钮各发哪个 check_status（按 saveGoods / publishGoods 的函数名与枚举推断，没有抓过点击）；页面动作引擎只列出不执行；装修生成、尺码表保存不驱动；图片另用 `fxg product-image-upload`（需共享改动 SC-1）；页面「反模拟点击」检查（publishClickStat）与 X-TT-From-* 请求头没有，从命令行发出的创建是否被平台另眼相看未知；创建不可撤销（草稿用 `product-draft-delete`，审核中用 `product-publish-cancel`——fx-shelf 环的命令，须与它同批或先于它注册，已发布且通过审核的先下架再删）；审核状态不读回；真实执行未授权 |
-| `fxg product-draft-delete` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读、身份核对 79、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、用法错误在传输之前、`--out` 预检）；删前删后都用发布表单读，读到平台原话「商品不存在」才算已删；请求（表单 product_ids）逐字取自页面代码（B 级），真实平台没有运行过 | 请求与应答在线上没见过；草稿箱列表的请求不在脚本库（E4），页面自己的应答形状未知；读不出草稿与在售商品的区别，对非草稿会怎样由平台决定并如实回报；不可复原，没有任何复原承诺；真实执行未授权 |
-| `fxg product-edit` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览只读并排显示当前值与目标值、身份核对 79、`--from` 比较后写入 STATE_CONFLICT、编辑提交整张表单所以发送前再读一次并逐节点比对、NO_CHANGE_NEEDED、丢答、空 200、未生效、墙 76、登录 77、令牌步骤、用法错误在传输之前、`--out` 预检）；部分可复原：`undo.spec` 约定文件只把所设路径的表单值写回（只在写可能改动了表单时给出；平台的版本 / 审核状态不还原，publish 模式写回是又一次提交）；请求是创建请求加 product_id，取自页面代码（B 级），真实平台没有运行过 | 请求与应答在线上没见过（editWithSchema 没有抓包）；应答是否带 product_id 未知；提交体缺页面展开的 getExtraParams()；对在售商品，存草稿与发布会怎样（新版本 / 审核）由平台决定，命令读的是表单不是商品状态；页面动作引擎只列出不执行；真实执行未授权 |
-| `fxg product-image-upload` | 未抽样 | 未验证 | — | 是（写命令只走页面：页面补签名与防伪令牌；发文件体用页面传输的共享改动 SC-1（`supportsMultipart`，已并入；千川的 `asset-upload-image` 在真实平台上用它发过文件，抖店这条命令没有跑过）；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 离线：整套写入矩阵通过（预览不读不发、身份核对 79、单次发送不重试、拒绝、丢答、空 200、非 JSON、应答形状异常逐条判 INDETERMINATE、按位置归因、墙 76、登录 77、令牌步骤、用法错误在传输之前、`--out` 预检；没有多部分文件体支持（SC-1）的传输上每个文件 BLOCKED、什么都不发，SC-1 已并入页面传输）；请求（multipart：image[i] 与 extra，URL 只带 _bid=ffa_goods）与应答（data 是每个文件一条的 URL 列表）读自页面前端代码（B 级，引用在命令头注）；文件体的发送路径用带真实 PageTransport 的测试验证（对着假 DevTools 端点），真实页面里还没发过 | 请求与应答在线上没见过（没有抓包）；没有独立读回（素材库列表请求没有抓包），所以成功也只到 ACCEPTED_UNVERIFIED、退出 1；返回的 URL 是否就是图片字段要的值未验；批内被拒文件时 data 的样子未见过；素材库管理（列表、重命名、移动、删除）不在本命令；图片限制（尺寸、大小、类型）是字段自己的配置，命令不套用；真实执行未授权 |
-| `fxg product-schema` | 未抽样 | 未验证 | — | 未知（POST，HTTP 下先取防伪令牌；是否强制页面签名未验证） | 离线：假平台整套通过（三种来源：类目 / 复制商品 / 已有商品；节点、规则、动作、全局校验信息的投影；`--template` 与 `--node` 的 config；页面规则逐条判定；应答形状不符报 SCHEMA_MISMATCH，HTTP 下 200 空体也是 SCHEMA_MISMATCH 且只发一个 POST）；请求与应答形状来自页面前端代码（B 级；类目入口是类目选择器自己的调用，context 与首次取表单的 model，带残余解读）；真实平台没有运行过 | 请求与应答在线上没见过（getSchema 没有抓包）；类目入口的残余解读（model 里 pic 的形状、URL 带进 context 的键、拍卖型店铺、选择器的预取）；发布会话 ID（session_publish_id）不带店铺前缀而页面的带（平台是否在意未知，E1a）；页面 UI 分块缺失，动作规则（js_handler / refetch）只列出不执行；HTTP 未验 |
-| `fxg moneyoff-activities` | 未抽样（同一默认请求经 `marketing-moneyoff` 在 2026-09-29 抽样过，应答为空；本命令没有运行过） | 未验证 | — | 未知 | 未在真实平台运行过（离线：默认请求与 2026-09-28 满减页抓包逐键一致；行 `data.data`、阶梯文字、状态名、筛选来自页面前端代码（B 级），假平台按页面读法作答，约 25 种形状破坏全判 SCHEMA_MISMATCH；变异 11 个全杀） | 任何活动行；activity_status 0 以外的筛选、名称搜索；第 2 页起；单位（分、十分之一折）未与页面显示对照；HTTP |
-| `fxg moneyoff-detail` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（离线：请求与应答形状来自页面前端代码（活动数据页的 GetFullDiscountActivity，B 级）；另一个活动的答案与 12 种形状破坏判 SCHEMA_MISMATCH；变异 4 个全杀） | 请求与应答线上从未见过；单位与商品价格单位；不是本店或不存在的 id 的答法；HTTP |
-| `fxg moneyoff-disable` | 未抽样 | 未验证 | — | 是（写命令只走页面；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 未在真实平台运行过（离线：整套写入矩阵——预览只读（数字 ID 的行预览显示数字）、身份核对 79、单发不重试、STATE_CONFLICT（含发送前再读）、挡下状态、未找到（整表 / 只读了前几页）、拒绝、丢答、空 200、服务端 500、受理未生效、处理中、墙 76、登录 77、令牌步骤、读回形状不符、用法错误在传输之前、最坏请求数；请求逐字取自页面前端代码（B 级）；变异 11 个全杀） | 写请求与应答线上从未见过；不带页面的 `_` / `s`、X-Price-Warning-UUID 请求头与页面 SDK 签名，平台是否要求未知；列表行的形状；已失效多快出现在列表里；最坏 3 × --max-pages 个列表请求；不可复原；从未真实执行 |
-| `fxg limitsales-activities` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（离线：请求、行字段与五个筛选来自页面前端代码（B 级；限时限量购页抓过，本店显示新商家引导、没发列表请求）；24 种形状破坏判 SCHEMA_MISMATCH，含既没有 flash_list 也没有 total 的应答；变异 12 个全杀） | 一切线上内容；begin_time / end_time 的格式；第 2 页起；空店铺的应答形状（页面对新商家不发列表请求）；HTTP |
-| `fxg limitsales-disable` | 未抽样 | 未验证 | — | 是（写命令只走页面；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 未在真实平台运行过（离线：整套写入矩阵，另含旧版活动与 campaign_id 挡下（已失效的也挡下）、失效中、行里是数字的活动 ID、读回一次 1.5 秒的耐心再读（只读、被拒不等）、最坏请求数；请求逐字取自页面前端代码（B 级）；变异 13 个全杀） | 写请求与应答线上从未见过；不带页面的 `_` / `s`、X-Price-Warning-UUID 请求头与页面 SDK 签名，平台是否要求未知；页面在超时时自己重试两次，本工具不重试；失效中持续多久；最坏 4 × --max-pages 个列表请求；不可复原；从未真实执行 |
-| `fxg coupons` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（离线：请求（含 qs 键序）、行字段、面额文字（惊喜券为 null）、自动续期、exceed 与筛选来自页面前端代码（B 级；优惠券页抓包里没有这个列表请求）；约 21 种形状破坏判 SCHEMA_MISMATCH；exceed 为 true 时不算读完；--raw 也不输出 kol_uid / adv_id；变异 23 个全杀） | 一切线上内容；单位（分、十分之一折）未与页面显示对照；惊喜券的面额文字（页面另一个函数）；exceed 为 true 时 total 是否封顶；第 2 页起；HTTP |
-| `fxg coupon-detail` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（离线：请求来自优惠券详情页代码（B 级），应答按页面读法校验；kol_uid / adv_id 连 `--raw` 也不输出；变异 5 个全杀） | 一切线上内容；goods 项的形状；单位；HTTP |
-| `fxg coupon-disable` | 未抽样 | 未验证 | — | 是（写命令只走页面；`--transport http` 是用法错误，DY_TRANSPORT 对写不生效） | 未在真实平台运行过（离线：整套写入矩阵，另含 disable_business_edit / 创建中 / 惊喜券 / 平台活动挡下、按优惠券ID搜索读回（答案里有别的券判 SCHEMA_MISMATCH；exceed 时说明更早的券找不到）、读回一次 1.5 秒的耐心再读、已续期的券；请求逐字取自页面前端代码（B 级）；变异 13 个全杀） | 写请求与应答线上从未见过；不带页面的 `_` / `s`、X-Price-Warning-UUID 请求头与页面 SDK 签名，平台是否要求未知；templateIds 过滤器线上没见过；页面在超时时自己重试两次，本工具不重试；不可复原；从未真实执行 |
-| `fxg products-tab` | 页面已读（2026-10-08，三个页签，第三十一节） | 未验证 | — | 未知 | 2026-10-08 页面传输读过三个页签（全部 / 已下架 / 封禁中），都读完整、没有重复，与计数接口逐项一致（[第三十一节](docs/VALIDATION.md)）；离线：接口与行形状是抓到的在售请求（A 级，`fxg products` 页面与 HTTP 都验过）；全部 / 已下架 / 封禁中 的过滤参数来自页面前端代码（B 级）；已下架 / 封禁中里的「售卖中」行判 SCHEMA_MISMATCH；变异 7 个全杀）；页大小上限 100 是命令自己的上限（2026-10-09 用 fxg products-tab --tab all 线上答了 100 行，第三十六、四十一节；售卖中页签本身和更大的页没问过）；--concurrency <1…4>（默认 1，这个接口上没量过并行） | 空页签（封禁中的计数是 0、读完整，第三十一节，记录没写它的行数）；已售罄 / 仓库中 / 草稿箱 / 审核记录页签；HTTP；并行读取线上没见过 |
-| `fxg warehouses` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（离线：请求与 2026-09-28 库存管理页抓包逐键一致（A 级，应答为空列表）；行字段与名称搜索来自页面前端代码（B 级）；变异 6 个全杀） | 任何仓库行；名称搜索；是否分页；HTTP |
-| `compass core-index` | 是 | 独立 | 同上 | 否 | 2026-09-28（`date_type` 2）16 个指标全同；`--raw` 整个应答 385 个节点全同 | 今天（实时，值会漂移，没对账）；其他日期 |
-| `compass refund` | 是 | 独立 | 同上 | 否 | 2026-09-28（原因表为空）和近 7 天（原因表 5 行）各一次，全同 | 近 1 / 30 天 |
-| `compass card-list` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、其他渠道 / 状态、HTTP |
-| `compass card-rank` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、其他排序、HTTP |
-| `compass content` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass product-flow-conversion` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、HTTP |
-| `compass product-flow-funnel` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面对账、HTTP |
-| `compass product-flow-overview` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面对账、`ahead` / `benchmark` 含义、HTTP |
-| `compass product-flow-sources` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、无数字的来源行、HTTP |
-| `compass product-list` | 已抽样（2026-09-29，1 次，合约检查通过）；整表 67 页读完（2026-10-08，第三十一节）；`--window 30d --all`、`--window 1d`、`--tab advertised --all` 读过（2026-10-09，第三十四节） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照；2026-10-08 页面传输读完 67 页，不同商品 ID 数等于 total、`complete` true；2026-10-09（第三十六节，页面传输）：page_size 20 / 50 / 100 / 200 都被平台拒绝（st 602「分页参数错误」），只有 10 能用；同一份列表第 1 页单独读、其余页 4 个并行 9.4 秒、8 个并行 6.4 秒读完（每次 complete、商品 ID 各一次、一个总数、没有短页），一个接一个约 39 秒；并入后的命令本身（第四十一节）：`--all` 默认 4 个在途读完整表，与 `--concurrency 1` 一个接一个读出同样的行、同样的顺序、逐行逐字节相同；离线：--concurrency <1…8>（--all 或 --max-pages 0 在页面传输上默认 4，否则、以及 HTTP 下，1），页按页码顺序合并，complete 与 incomplete 的每条规则与一页接一页相同（21 种列表在并行度 1 / 2 / 4 / 8 下结果 JSON 与 stderr 逐字节相同），出错时不再起新请求（HTTP 下传输队列里等着发的也不发）、等在途的、报最紧急的错（墙 > 另一个登录 > 登录失效 > 其余，同级取页码最小的那一页）；与 --format ndjson 同用的规则离线测过 | 罗盘列表不是全部商品（2026-10-08 近7天 664 个，抖店「全部」729 个，75 个不在罗盘列表，第三十一节）：全部商品用 `fxg products-tab --tab all` 按 `productId` 合并；`--all` 的近 30 天窗口、近 1 天窗口（第一页）与「投放商品」页签 2026-10-09 页面传输读过（[第三十四节](docs/VALIDATION.md)）；类目、关键词、售卖类型、载体、异常筛选、其余页签、排序、类目树与阈值的读取（B 级，线上未见）；HTTP 下的多页读取；并行读取在 HTTP 下没量过（所以 HTTP 下默认一个接一个；HTTP 传输自己的请求间隔仍起作用）；读取期间总数变小时并行读取可能多问最多 2n − 1 页（丢弃），丢弃页的失败仍使整次运行失败 |
-| `compass rank-categories` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 多行业店铺、HTTP |
-| `compass rank-live` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、`live_status` 名字、HTTP |
-| `compass rank-product` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、价格带其他选项、HTTP |
-| `compass rank-shop` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起（自己的行是否重复）、别的类目、HTTP |
-| `compass rank-talent` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、隐藏格的含义、HTTP |
-| `compass rank-video` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起、`duration` / `sale_price` 单位、HTTP |
-| `compass refund-breakdown` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-carriers` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-compose` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-direction` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-products` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-rank` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-realtime` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass refund-trend` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass search-overview` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面对账、HTTP 对账、其他窗口 |
-| `compass search-shop-rank` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面对账、HTTP |
-| `compass search-terms` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 默认类目在真实平台上的推导、第 2 页起、HTTP |
-| `compass search-trend` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面对账、HTTP、其他指标 |
-| `compass settlement-ad-items` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement-ads` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement-breakdown` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement-overview` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement-summary` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement-trend` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass settlement` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trade-breakdown` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trade-content` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trade-terminals` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trade-trend` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trade` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass trend` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实读取 |
-| `compass account-list` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空列表、多个账号、HTTP |
-| `compass account-trade` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、金额标度、其他账号与窗口、HTTP |
-| `compass account-trade-trend` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他账号与窗口、其他长度的序列、HTTP |
-| `compass activity-list` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；`--raw` 也逐行读（读不了的行是 SCHEMA_MISMATCH） | 第 2 页起、空列表、状态码含义、HTTP |
-| `compass promotion-coupons` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；每行必须带齐抓包里 22 个指标名（缺一个是 SCHEMA_MISMATCH） | 页面显示对照、第 2 页起、空列表、各状态码含义、别的状态 / 券种的行是否也带齐 22 个指标名、HTTP |
-| `compass promotion-data` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；汇总与趋势必须带齐该来源的指标名（all 14、coupon 22），趋势里每个指标必须有序列 0、2、3（1 可缺） | 页面显示对照、各指标含义、其他来源与窗口、别的店铺是否也带齐这些指标名、HTTP |
-| `compass promotion-review` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空列表、非空商品列表、HTTP |
-| `compass promotion-tools` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空推荐列表、HTTP |
-| `compass aftersales-core` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他窗口、空应答、HTTP |
-| `compass aftersales-handling` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空应答、其他窗口、HTTP |
-| `compass aftersales-operators` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、HTTP |
-| `compass aftersales-products` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、其他页签、HTTP |
-| `compass aftersales-tips` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、平台句子的来源、空列表、HTTP |
-| `compass customer-core` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他窗口、空应答、HTTP |
-| `compass customer-intent` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他客户类型与窗口、空列表、HTTP |
-| `compass customer-intent-detail` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、其他意图与层级、HTTP |
-| `compass customer-staff` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、时长单位、HTTP |
-| `compass customer-tips` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、平台句子的来源、空列表、HTTP |
-| `compass experience-metrics` | 未抽样 | 未验证 | — | 未知（governance 接口页面本来不签名，无签名是否照答未测） | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、各枚举码含义、has_data 为 false、HTTP |
-| `compass experience-rights` | 未抽样 | 未验证 | — | 未知（governance 接口页面本来不签名，无签名是否照答未测） | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空异常列表、多个命中、HTTP |
-| `compass experience-score` | 未抽样 | 未验证 | — | 未知（governance 接口页面本来不签名，无签名是否照答未测） | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、各枚举码含义、其他版本、HTTP |
-| `compass logistics-overview` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、m2m 的算法、其他窗口、HTTP |
-| `compass logistics-trend` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、momRatio 的含义、其他窗口、HTTP |
-| `compass logistics-breakdown` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空明细、其他环节与排序、HTTP |
-| `compass logistics-timeout` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、没有超时订单的账号、标志的含义、HTTP |
-| `compass card-traffic-core` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、金额标度、评级含义、其他窗口、HTTP |
-| `compass product-thresholds` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、自定义阈值、小数阈值、HTTP |
-| `compass product-flow-trend` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他窗口与指标、其他长度的序列、HTTP |
-| `compass product-flow-loss-card` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他窗口、值为 0、HTTP |
-| `compass product-flow-loss` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、类目筛选、空列表、HTTP |
-| `compass category-price-bands` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、其他类目、空列表、HTTP |
-| `compass category-price-products` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他价格带与类目、空列表、HTTP |
-| `compass index-config` | 页面已读（2026-10-08，两次，第二十九、三十节） | 未验证 | — | 未知 | 2026-10-08 页面传输读过两次（`--scene shop_product_list_index_with_ad` 一个场景，空闲窗口前后各一次，成功、前后相同，[第二十九、三十节](docs/VALIDATION.md)）；另有离线测试与页面抓包回放 | 页面显示对照、定制过的场景、每场景个数上下限、HTTP |
-| `compass homepage-modules` | 页面已读（2026-10-08，两次，第二十九、三十节） | 未验证 | — | 未知 | 2026-10-08 页面传输读过两次（空闲窗口前后各一次，成功、前后相同，[第二十九、三十节](docs/VALIDATION.md)）；另有离线测试与页面抓包回放 | 页面显示对照、定制过的首页、v4 场景、HTTP |
-| `compass competitor-mine` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；9 个指标必须齐全（缺一个是 SCHEMA_MISMATCH） | 页面显示对照、指标与名次的算法、别的指标集（例如没有成交的店铺）、HTTP |
-| `compass competitors` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放；开关读有 39 份相同抓包，两张列表在抓包里是空的） | 非空列表的行结构、修改计数与 is_show 含义、HTTP |
-| `compass category-dig-cards` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他类目与行业、标签与比率的含义、HTTP |
-| `compass core-crowd` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、begin_date 与 date_type 23 的关系、空分布、HTTP |
-| `compass crowd-compare` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、竞对人群、访问人群、HTTP |
-| `compass talent-audience` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空卡片列表、其他选择、HTTP |
-| `compass talent-list` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、HTTP |
-| `compass talent-overview` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空卡片列表、其他选择、HTTP |
-| `compass talent-search` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空卡片列表、关键词数字的含义、HTTP |
-| `compass live-accounts` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空列表、多个账号、type 的含义、HTTP |
-| `compass live-review` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、任何直播场次的行、其他账号、HTTP |
-| `compass video-trend` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他指标与窗口、HTTP |
-| `compass video-core` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、其他指标列表与账号类型、HTTP |
-| `compass video-authors` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、子金额的含义、HTTP |
-| `compass video-list` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、四个子金额的含义、HTTP |
-| `compass video-products` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、各比率的分母、HTTP |
-| `compass video-flow-source` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空表、其他渠道码、HTTP |
-| `compass video-distribution` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空表、无子行的行、HTTP |
-| `compass video-supply` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、空表、其他 operate_type、HTTP |
-| `compass video-top` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；默认类目的 cate_list 查找带页面那两个请求头 | 页面显示对照、第 2 页起、其他类目、自己的行、HTTP |
-| `compass video-hotspot` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放）；默认类目的 cate_list 查找带页面那两个请求头 | 页面显示对照、第 2 页起、其他类目、hot_value 与等级的含义、HTTP |
-| `compass video-after-watch` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、第 2 页起、空列表、source 与 canOptimize 的含义、HTTP |
-| `compass video-after-watch-counts` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试与页面抓包回放） | 页面显示对照、缺状态、其他窗口、HTTP |
-| `compass follow-product` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过（预览只读、身份核对 79、STATE_CONFLICT、逐商品归因、丢答、空 200、未生效、墙 76、登录 77、协议批量、用法错误在传输之前）；请求逐字对照页面「关注商品」星的点击处理；读回用商品列表的 is_tracked_value） | 写请求本身、成功应答的形状、已关注 / 非本店商品 / 上限时的回答、按 ID 搜索的行为 |
-| `compass unfollow-product` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：同 follow-product 的整套写入矩阵；请求逐字对照同一点击处理的另一分支（delete_focus_product，请求体与关注相同）；它是「取消关注」，不是删除商品） | 写请求本身、成功应答的形状、对未关注商品的回答 |
-| `compass track-competitor` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过；请求逐字对照店铺榜「加入追踪」与商品榜「加入竞对」两个按钮（set_competition_item_status，competition_type 1 / 2，status 1）；只做店铺与商品两类，账号与直播间没有可读回的列表；读回用竞对列表（行结构来自页面代码，抓包里两张列表是空的）；目标读作 expired 时照发同一请求并在结果 `read.caution` 与 stderr 警示：页面原话指向竞店管理页，按钮请求能否复活失效竞对无证据） | 写请求本身与成功应答、被拒绝时的回答、名额消耗、竞对列表的非空行、失效（expired）目标被该请求重新加入是否生效 |
-| `compass competitor-feature` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过；请求逐字对照竞争对比功能开关与「立即开启」按钮（modify_shop_status，shop_status 1 / 2，不带应用层请求头）；--to off 的页面原话（关闭后 7 天内无法重新开启）写在帮助与每个结果里；读回用 shop_status（39 份相同抓包）） | 写请求本身与成功应答、未解锁与锁定期内的回答、打开是否开始锁定期 |
-| `compass product-thresholds-set` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过；请求逐字对照商品列表「成交下降异常设置 / 流量下降异常设置」对话框确定按钮的六个字段（自己那一半来自对话框，另一半来自读到的页面状态）；发送前再读一次六个字段，任何一个变了就拒发；变异检查全部杀死；读回用 get_abnormal_threshold（两份抓包）；复原：原为 custom 的精确，原为 default 的写回 default 后旁边存的数字是本次写入的——结果的 `restoreNote` 说明，`wayBackExact` 给出两次写才能连数字一起复原） | 写请求本身与请求头、是否保留小数、自定义阈值的读回、标志为 false 时旁边存的数字的作用 |
-| `compass index-config-set` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过；请求逐字对照「指标配置」抽屉确定按钮的 complete 函数（modify_index，只带 Agw-Js-Conv）；页面自己的规则照做（代码必须是场景提供的、选中的固定指标必须留下、列表不空）；读回用 index_config（22 份抓包 18 个场景）；变异检查全部杀死） | 写请求本身与请求头、个数上下限、is_default 的变化 |
-| `compass homepage-modules-set` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：整套写入矩阵通过；请求逐字对照「定制首页」对话框确定按钮（modify_module_list，带 x-e2e-platform 与 Agw-Js-Conv）；只接受对话框第一组提供的模块，并比对话框更严：读里标固定的模块不许删；读回用 module_list（1 份抓包）；变异检查全部杀死） | 写请求本身、固定模块被去掉时的回答、v4 场景 |
-| `compass card-traffic-sources` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：请求的方法、路径、查询键与键序、请求头与抓包逐项对照，查询值来自页面代码；应答夹具按抓包形状编写，没有重放原始应答） | 页面显示对照（金额分 → 元）、较上周期的单位词（changeUnitCode，本接口的词读不到）、渠道拆分视图、其他窗口、作者节点、抽屉里的其余子来源、超过 10 个的顶层来源（只报 topLevelFull）、HTTP |
-| `compass home-rank` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：请求键与请求头与两份抓包逐项对照（首页与交易 app 的 business-part 页），值来自页面代码；应答夹具按抓包形状编写） | 页面显示对照、大促模式、不在榜上的店、两个类目 ID 的格式、HTTP（首页其他读有三条被拒） |
-| `compass home-experience` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：请求键与请求头与抓包逐项对照，值来自页面代码；应答夹具按抓包形状编写） | 页面显示对照、其他阶段、tag / diagnosis 字段、HTTP（首页其他读有三条被拒） |
-| `compass search-effect` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：两个请求的键与请求头与抓包逐项对照，action_type 来自页面代码并与抓包应答形状相符；应答夹具按抓包形状编写） | 页面显示对照、is_hide 为 true、空周报、其他 action_type、HTTP |
-| `compass search-diagnosis` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：三个请求的键、键序与请求头与抓包逐项对照，值、窗口算法与估算值单位规则来自页面代码；应答夹具按抓包形状编写） | 页面显示对照、无权限的店、页面的实验分组闸（另一个 POST，本命令不发：permitted 只表示权限接口答 true）、空卡片、其他卡片种类、没有窗口的日期配置、推荐优化商品列表（未读）、HTTP |
-| `compass date-windows` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：请求键与请求头与 31 份页面抓包里的 48 个请求对照（46 个带 data_type 与 path，2 个只带 data_type；47 个只带 Agw-Js-Conv，1 个另带 x-e2e-platform），本命令照日期选择器的形式发，选择器名与路径由调用方给，页面代码列了名字；应答夹具按抓包形状编写） | 每页实际用的选择器名、current_date 的含义、结算页的 date_range_v3、HTTP |
-| `compass refund-compose-chart` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：请求键与键序、请求头与抓包逐项对照，值与本页已登记的退款命令相同；应答夹具按抓包形状编写） | 页面显示对照、其他窗口 / 时间口径 / 阶段、HTTP |
-| `compass ad-material-rank` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：类目与三张卡的请求键、键序、请求头与抓包逐项对照，值来自页面代码并与同区块已登记命令相同；应答夹具按抓包形状编写；total 不当行数） | 页面显示对照、效果榜、商品卡与图文卡、其他类目（含选择器记住的类目）、HTTP |
-| `compass rank-shop-benchmark` | 未抽样 | 未验证 | — | 未知 | 未在真实平台运行过（只有离线测试：类目与基准请求的键、键序、请求头与抓包逐项对照，值与店铺榜请求同一表单状态；应答夹具按抓包形状编写） | 页面显示对照、飙升榜与搜索榜、其他筛选与类目、不在榜上的店、HTTP |
-| `qianchuan custom-crowds` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 已接入、离线验证：固定及自定义人群包读取；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | [范围与缺口](docs/QIANCHUAN-CRUD.md) |
-| `qianchuan districts` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 已接入、离线验证：地域字典读取；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | [范围与缺口](docs/QIANCHUAN-CRUD.md) |
-| `qianchuan industry-tags` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 已接入、离线验证：行业类目字典读取；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | [范围与缺口](docs/QIANCHUAN-CRUD.md) |
-| `qianchuan plan-create-uni-product` | 已真实写后读回（2026-09-30 起，多次） | 不支持写入 | — | 页面需要 | 商品控成本、未来开始的创建（2026-09-30 三条，各读回；之后 2026-10-01、10-08、10-09 各一条）；放量：两条（2026-10-08，[第三十三节](docs/VALIDATION.md)：创建、暂停、预算、删除都 `VERIFIED_SUCCESS`，账户在放量白名单里；2026-10-09，[第三十七节](docs/VALIDATION.md)：开始日当天、开着三小时读作「投放中」、消耗 0，再暂停、删除）；创建前先读选品器（`ce47f4f`，预览也读；被乘方计划占用的商品被挡下，第三十七节）；`--pause-after-create`（建后暂停，第二个写）：2026-10-09 在未来开始的控成本计划上跑过五次（[第三十五节](docs/VALIDATION.md)：创建与暂停都 `VERIFIED_SUCCESS`，创建应答到暂停被平台应答 343 毫秒；[第三十七节](docs/VALIDATION.md)：524 毫秒；[第三十八节](docs/VALIDATION.md)经 `plan-create-batch` 三次：385 / 477 / 527 毫秒），放量 / 直播 / 全店托管上只有离线验证；不给开始日和结束日（「从现在起」，建成即投放）的创建没有跑过 | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan plan-create-uni-live` | 未抽样 | 不支持写入 | — | 页面需要 | 已接入、离线验证：直播控成本创建；`--pause-after-create`：离线；`plan-switch` 的暂停对直播间计划没真实执行过 | [范围与缺口](docs/QIANCHUAN-CRUD.md) |
-| `qianchuan plan-switch` | 已真实写后读回（2026-09-30） | 不支持写入 | — | 页面需要 | 测试计划：单条暂停、批量暂停两条、单条启动（平台预检通过）均已读回；有消耗的在投计划与其他计划类型未验（[第三十七节](docs/VALIDATION.md)暂停过一条开了三小时、读作「投放中」、消耗 0 的放量测试计划） | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan plan-budget` | 已真实写后读回（2026-09-30） | 不支持写入 | — | 页面需要 | 暂停计划日预算 300→400、批量两条→500 各读回；1 元调整被拒 | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan plan-roi` | 已真实写后读回（2026-09-30） | 不支持写入 | — | 页面需要 | 暂停计划 ROI 2.5→2.6（两次运行各一次） | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan plan-rename` | 已真实写后读回（2026-09-30） | 不支持写入 | — | 页面需要 | 暂停计划改名（两次运行各一次）；原生 UI 调用点仍无证据 | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan plan-delete` | 已真实写后读回（2026-09-30） | 不支持写入 | — | 页面需要 | 推商品删除（单条、批量两条）读回已删除 | [验收与清理](docs/QIANCHUAN-EVIDENCE-2026-09-30.md) |
-| `qianchuan uni-campaigns` | 是 | **独立（计划行、启停、投放状态、预算、商品）；诊断标签不支持** | 文件（账户号取自导出时的标签页；`--aavid` 可覆盖）；`--session-from chrome` | 否；诊断标签（`list-optional`）需要页面签名，HTTP 下**不发**这个请求，结果里 `optional` 写明 | 四个视图 24 / 1 / 0 / 1 共 26 个计划，ID 与所有列全同，只有页面才有的诊断标签在 HTTP 下为「未知」；`gfversion` 省略或写错，在全店托管 › 放量视图上都照常应答；`--scene overall --view product` 在 HTTP 下（会话文件，调试端口指向关闭的端口）不带页面签名也答，行与页面读到的逐行相同（成绩格子没比；4 个平台请求，其中 1 个是令牌步骤，[第三十九节](docs/VALIDATION.md)）；--page-size 最大 100：全域表的 list-required 在 2026-10-09 线上答了 50 与 100（第三十六节），乘方表答了 100（一页读完它的全部行）；每个视图仍是一页接一页，没有 --concurrency | 推直播间（命令本身不提供）；商品乘方计划（`adlabScene` 1，另一张表）默认不读，`--scene overall|all` 读它（[第三十九节](docs/VALIDATION.md)：页面与 HTTP 各读过；乘方表的 `list-optional` 与它默认的指标集没抓过，每行只有一个成绩 `stat_cost_for_roi2`；`complete` 对乘方表是对 `list-summary` 的总数而言，表里比总数多、而总数恰为页大小整数倍时发现不了；占用商品仍以选品器为准）；每行的 `stats`（`cdaab42` 起，计划表里按计划的成绩）页面传输在第三十七节读过（24 行、每行 28 个指标，消耗格子的 `value` 是元），HTTP 没读过；页面版本大改后 |
-| `qianchuan campaigns` | 是 | 独立（证据弱） | 同上 | 否 | 默认目标下空列表全同 | 非空行的字段与分页 |
-| `qianchuan materials` | 是 | 独立 | 同上 | 否 | 图片 1 页 × 50、视频（1 条）全同 | 图片第 2 页起 |
-| `qianchuan auto-rule-availability` | 页面已抽样 | 未抽样 | — | 页面 | 原生规则新建开放状态，当前账号已关闭 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-targets` | 页面已抽样（空） | 不支持 | — | 页面 | 计划/计划组搜索；POST 只读 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-records` | 页面已抽样（空） | 未抽样 | — | 页面 | 账户/单规则运行记录；按页面记录表投影字段并给页面的两句文字（用记录表自己的标签，如「支付 ROI」；从未见过非空行） | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-detail` | 新增，未真实写验收 | 未抽样 | — | 页面 | 规则定义、状态与完整绑定读取；解码；`--as-spec` 给出原样保存的 spec（更新起点） | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-create` | 新增，未真实写验收 | 写入不支持 | — | 页面 | 规则创建（页面表单规则全套：预算数值与上限下限、条件取值（无上限的指标不接受 0）、各对象类型的动作集合、页面隐藏的通知字段、转化目标必填、每指标一条、至多 100 对象、名称按页面计数；规则数量上限）与绑定读回，读回逐字段列出差异；按目标的灰显只报告不强制；本账号原生禁止新建：仅离线 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-update` | 新增，未真实写验收 | 写入不支持 | — | 页面 | 完整规则定义更新（同上的页面规则；对象类型不可改；预览列出将变的字段）；仅离线 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-switch` | 新增，未真实写验收 | 写入不支持 | — | 页面 | 规则启停及定义不变检查 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan auto-rule-delete` | 新增，未真实写验收 | 写入不支持 | — | 页面 | 规则删除与完整列表确认 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-detail` | 基础独立包真实验收 | 未抽样 | — | 页面 | 定向包详情与关联快照；`--as-spec` 给出原样保存的 spec（更新起点；页面转换器往返并与已存比较） | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-ads` | 基础独立包真实验收 | 未抽样 | — | 页面 | 定向包完整关联计划列表 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-create` | 基础独立包真实验收（2026-09-30）；2026-10-01 又一次 VERIFIED_SUCCESS | 写入不支持 | — | 页面 | 基础定向包创建（两个独立包真实新建并清理；2026-10-01 第二批验收的第 1 次运行又建一个基础包（`--spec` 文件），VERIFIED_SUCCESS，随后删除，请求与应答的细节没有存档）；复杂字段（B）；包数量上限；读回差异；结果的证据按规格的键与取值判（与真实验收相同取值的规格为 A+B，其余为 B）；描述与名称都拒绝 emoji | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-update` | 基础独立包真实验收 | 写入不支持 | — | 页面 | 基础定向包完整定义更新（两个独立基础包真实读回，2026-09-30） | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-delete` | 基础独立包真实验收（2026-09-30）；2026-10-01 又一次 VERIFIED_SUCCESS | 写入不支持 | — | 页面 | 定向包删除与完整列表确认（两个独立基础包真实删除并读回，2026-09-30）；2026-10-01 第二批验收（第 2 次运行）又删除一个基础包：VERIFIED_SUCCESS，1 个写请求（`POST /ad/ecom/marketing/api/v1/audience/del`，体键 `pkgId`、`aavid`）；页面传输的标签页没有加载原生 Tools 页（定向包管理或自动规则；第 1 次运行里是千川首页）时命令在本地以 STATE_CONFLICT 拒绝、没有写请求发出（0 个写请求；检查之前的读已经发出）；工具自己在后台打开原生页（`dy capture --site qianchuan --url /tools/audience-package/package-manage/pkg-manage --keep-tab`）并让它成为调试 Chrome 里的第一个千川页面之后成功——标签页顺序跟着最近的活动、不稳定，这类写入之前现查；第一次被拒的原因当时没有记录，「缺工具应用 SDK 的标签页」与证据一致、但没有被证明 | [工具范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-packages` | 是 | 独立（证据弱） | 同上 | 否 | 空列表全同 | 非空行 |
-| `qianchuan auto-rules` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；非空行字段；规则状态 |
-| `qianchuan aweme-accounts` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；第 2 页起；空应答；页大小 > 1 |
-| `qianchuan balance` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 下是否需要页面签名；余额单位；非空 balanceDetails |
-| `qianchuan batch-tasks` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；非空行字段；任务状态 |
-| `qianchuan boost` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；非空行字段；状态码表 |
-| `qianchuan budget` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 下是否需要页面签名；预算单位；非零预算 / 非空共享预算详情 |
-| `qianchuan campaign-detail` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | HTTP 下是否需要页面签名；控成本 / 标准推广计划的详情 |
-| `qianchuan diagnosis` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 下是否需要页面签名；非零计数 |
-| `qianchuan guide-products` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；空应答；`Budget` 含义与单位；列表上限 |
-| `qianchuan quota` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP 形态；空 / 错误状态；金额单位 |
-| `qianchuan report` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 13 个视图都没用 HTTP 发过；`qc-auth` 是否被强制；`refer` 是否必需 |
-| `qianchuan async-task-status` | 未抽样 | 未验证 | — | 未验证（读命令；同组的 `batch-tasks` 在 HTTP 下无页面签名照答，1 次观察，本命令没有抽样） | 离线：请求对页面代码（批量操作通知的轮询：uni-pmc index~9 @44068 与 tools index~104 @87653 两份相同；计划表的 `getTaskByIds` 包装 index~162 @78318 返回应答的 `data`）；应答契约只来自页面代码，线上没抓到过 get-task-by-ids 的应答（B 级）；假平台上：`--id` 最多 50 个、未知的任务键与缺失的任务 id（标 `found: false`）、计数取整数或数字串、枚举表外的代码保留数字（对象类型 3 按共享类型库命名为 AwemeUid，页面无文字）、拆坏的变体全是 SCHEMA_MISMATCH、平台错误透传、登录 77、墙 76、`--raw`、HTTP 恰好一次请求 | 真实应答；任务行的其他字段；`get-task-detail`（页面里没有调用点，未实现） |
-| `qianchuan async-inefficient-plans` | 未抽样 | 未验证 | — | 未验证（读命令；同一接口族的 `uni-campaigns` 在 HTTP 下按页面的扁平体答过，本命令的请求体没有抽样） | 离线：请求体逐字对「一键删除低效计划」弹窗的页面代码（uni-pmc index~11 @62848，B 级；请求层：账号在查询串、体内没有 aavid 和 `_origin_ajax_`）；应答族与 list-required 的抓包一致（3 个抓包应答回放通过：1 个有行带统计格、2 个空形且没有 totalNum），拆坏的变体全是 SCHEMA_MISMATCH；按弹窗的读法只取前 100 条；线上没见过这个请求体的应答 | 真实应答（这组过滤 `dataSetKey` / `CustomFilterType` / `ad_cost_status: 2` 从未抓到过）；「低效」的平台定义；超过 100 条的部分；HTTP |
-| `qianchuan async-plan-pause` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；路径在 `/ad/ecom/marketing/api/` 族下，已知该族的工具页写入要带页面自己的 SDK 令牌；结果里的 `sdk` 字段（预览里也有）说明当前标签页的页面安全 SDK 是否保护该路径，不拦截，必须从哪个标签页发未见，见交接 E1） | 离线：B 级（全域推广计划表批量栏的异步分支，uni-pmc index~141 @62122-62712）；请求体 `{ forceAsync: true, adsData: [{ adId, isPause: true }] }` 逐字对页面代码；假平台上：11–50 个计划（10 个及以下被拒并指向 `plan-switch`）、被挡的 / 已暂停的不发、剩下不足 11 个则整体不发、预览、真写 + 身份预检、单任务号应答、逐计划读回（读到已暂停 = VERIFIED，仍在投 = ACCEPTED_UNVERIFIED，无任务号 = INDETERMINATE）、部分执行、拒绝、丢答、空答、副作用、墙、登录全过；同步端点从不使用；请求与应答线上未见；真实执行未授权、未做 | 异步端点从未真实使用；`data.taskId` / `isAsync` 的应答形状线上未见；标准推广表的计划；异步启动（本命令不提供，启动要逐计划预检，用 `plan-switch`，一次最多 10 个） |
-| `qianchuan async-plan-delete` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；路径在 `/ad/ecom/marketing/api/` 族下，已知该族的工具页写入要带页面自己的 SDK 令牌；结果里的 `sdk` 字段（预览里也有）说明当前标签页的页面安全 SDK 是否保护该路径，不拦截，必须从哪个标签页发未见，见交接 E1） | 离线：B 级（同上，批量栏的 `batch_delete_ad`）；请求体 `{ forceAsync: true, adsData: [{ adId }] }` 逐字对页面代码；假平台上：11–50 个计划、只删推商品计划（其他类型被挡）、`--agreement` 的名字校验、读回（读到已删除 = VERIFIED，仍是计划 = ACCEPTED_UNVERIFIED，无任务号 = INDETERMINATE）、拒绝、丢答、空答、墙、登录全过；不可复原（`restorable: false`）；请求与应答线上未见；真实执行未授权、未做 | 异步端点从未真实使用；应答形状线上未见；商品自选计划被删后商品与素材进入全店托管探索范围（页面提示，未读回）；标准推广表；直播计划 |
-| `qianchuan async-plan-delete-inefficient` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；路径在 `/ad/api/pmc/agw/` 下，不在 `/ad/ecom/marketing/api/` 族；与已真实验证的 `plan-switch` 同一请求层；结果里的 `sdk` 字段说明当前标签页的页面安全 SDK 是否保护该路径，不拦截） | 离线：B 级（计划表「一键删除低效计划」弹窗，uni-pmc index~11 @65396-65544，`ek` / `eN`）；请求体 `{ TargetAidList: [...] }`，永不发送页面的空体「全部低效计划」形式；只发平台低效计划列表（前 100 条，读取用弹窗自己的请求，发送前再读一次）里有的计划，其余被挡；只删推商品；任务号读自 `data.TaskId`；假平台上：预览、真写 + 身份预检、逐计划读回（已删除 = VERIFIED，仍是计划 = ACCEPTED_UNVERIFIED，无任务号或 "0" = INDETERMINATE）、协议名字校验、列表在发送前掉出、拒绝、丢答、空答、墙、登录全过；不可复原；请求与应答线上未见；真实执行未授权、未做 | 应答形状（`data.TaskId`）；平台对显式 ID 列表是否仍校验「低效」；超过 100 条的部分；删除后页面的「一键迁移」（本命令不创建） |
-| `qianchuan report-downloads` | 已真实读取（2026-10-01，验收脚本的基线（第 1、11 次运行）和最终对账（第 11 次运行）读过，都是空列表；读取总次数没有汇总） | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求逐项对页面代码（下载任务页 index~100 @54806；B 级，线上没抓到过这个接口的应答）；假平台上：分页、窗口规则（今天−29 … 今天）、状态表 1–4、`--tag` / `--status` / `--order`、链接默认不出（`hasUrl`）、缺行表只在总数为 0 时当空、行数多于总数是 SCHEMA_MISMATCH、拆坏的变体、平台错误透传、登录 77、墙 76、`--raw`、HTTP 恰好一次请求；真实（2026-10-01）：第二批验收脚本在基线和最终对账里读过（读取总次数没有汇总），账户里 0 个导出任务，答的是空列表 | 非空行的字段（这条命令本身只在真实账户读到过空列表，行字段没有记录）；第 2 页起；`--page-size` 大于页面的 10（最多 50）的效果；优化师角色（页面不发请求，本工具照发）的应答 |
-| `qianchuan report-download-tags` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求逐项对页面代码（index~100 @55679，B 级，线上没抓到过应答）；`data` 是 JSON 文本、键为数字串、条目带 `label` 的读法；拆坏的变体（非 JSON、键不是数字、缺 `label`）全是 SCHEMA_MISMATCH；空字典是「没有场景」 | 真实应答；字典的全部条目（页面代码只命名 6 个场景） |
-| `qianchuan report-download-status` | 已真实读取（2026-10-01，1 次，读取成功） | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求逐项对下载按钮的页面代码（GET `get_download_url`，`--form plan` 是计划表的 POST 变体；index~104 @99312-100597；B 级，线上没抓到过应答）；状态 1–4、模式 0 / 1、`ready`（成功且有链接）、链接默认不出；拆坏的变体全是 SCHEMA_MISMATCH；三个字段都没有的应答标 `informative: false`，不当成状态；真实（2026-10-01，第二批验收的第 11 次运行）：对工具自己提交的导出任务读过一次，读取成功，应答内容的逐项核对未记录 | 应答字段的逐项核对（未记录）；计划表变体（`--form plan`）；链接过期后的应答 |
-| `qianchuan report-download-delete` | 已真实写后读回（2026-10-01） | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；结果里的 `sdk` 字段（预览里也有）说明当前标签页的页面安全 SDK 是否保护该请求，不拦截；同一 `statQuery` 接口的 `report` 读取在页面传输下不带令牌照答，写入是否同样未见，见交接 E1） | 离线：B 级（下载任务页行按钮「删除」：GET `download/update?operateType=3`，index~18 @19428，包装 index~100 @39561）；请求逐字对页面代码并按工具应用的算法签名；成功判定照页面（status_code 0 且 data 为真值，否则 INDETERMINATE）；假平台上：预览、真写 + 身份预检、`--from` 文件名校验、任务找不到不发、读回只在创建当天的列表读完且没有该任务时才算已删除、拒绝、丢答、空答、无 data、接受未生效、墙、登录全过；不可复原（`restorable: false`）；真实（2026-10-01，第 11 次运行）：删除自己提交的导出任务，VERIFIED_SUCCESS，读回 1 次、任务第一次读回就已不在列表里（没见到延迟）；请求 `GET /ad/api/tool/v1/task/download/update?downloadId=…&operateType=…` | 删除请求的应答形状；「已终止」「已过期」任务的删除 |
-| `qianchuan report-download-regenerate` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；结果里的 `sdk` 字段（预览里也有）说明当前标签页的页面安全 SDK 是否保护该请求，不拦截；同一 `statQuery` 接口的 `report` 读取在页面传输下不带令牌照答，写入是否同样未见，见交接 E1） | 离线：B 级（行按钮「重新生成」：GET `download/update?operateType=1`，index~18 @18341）；成功判定照页面（data 为真值）；假平台上：预览、真写、生成中的任务被挡（页面同样禁用按钮）、`--from` 状态校验、读回读到「生成中」才算成功（读到「生成完成」只是 ACCEPTED_UNVERIFIED）、拒绝、丢答、空答、无 data、墙、登录全过；不可复原；请求与应答线上未见；真实执行未授权、未做 | 应答形状；「已过期」「已终止」任务重新生成后的状态；重新生成是否会重复扣配额或产生新任务（未知） |
-| `qianchuan report-export-config` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求体对新建任务弹窗的页面代码（index~100 @32421 与 @56963，B 级）；模块配置的推导（数据集标识 + 有 `MetricItemInfo` 的条目名）在 83 个抓包应答（数据页的其他模块）上重现；这两个下载任务模块自己的应答没抓到；给出 `--grain` 等选择时把将发送的导出请求一并显示（不发送，`extra` 与线上同形）；拆坏的变体全是 SCHEMA_MISMATCH | 两个下载任务模块（全域 / 标准）的真实配置应答；导出请求的 `Metrics` 与页面实际发送的是否逐项相同 |
-| `qianchuan report-export-submit` | 已真实写后读回（2026-10-01） | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，页面 Cookie 读得到时带 X-CSRFToken（不进预览、结果与账本），不带 qc-sid；平台是否要求这些未见；结果里的 `sdk` 字段（预览里也有）说明当前标签页的页面安全 SDK 是否保护该请求，不拦截；同一 `statQuery` 接口的 `report` 读取在页面传输下不带令牌照答，写入是否同样未见，见交接 E1） | 离线：B 级（新建任务弹窗的前端代码，`createNewTask` index~100 @57875，构造器 index~28 @53900-58900）；请求体键序（含 `Extra` 的键序）与维度 / 过滤 / 排序按「投放类型 × 维度 × 营销目标」逐字对页面代码；日期三条页面规则（结束不晚于昨天、开始不早于两年前的同月同日、区间不超过 180 天）；发送前读模块配置与该场景最新 10 个任务；假平台上：预览、真写 + 身份预检、读回（前后相差恰好一个新任务）、拒绝、丢答、空答、接受未生效、并发新增任务、墙、登录、未发出全过；真实（2026-10-01，第 11 次运行）：一个小导出（全域投放 · 分天 · 推直播间，两天的区间、止于 9 天前），VERIFIED_SUCCESS，5 个平台请求、其中 1 个写；请求 `POST /ad/api/data/v1/common/statQuery`（查询 `reqFrom`；体 `DataSetKey`、`Metrics`、`Dimensions`、`refer`、`StartTime`、`EndTime`、`Filters`、`IsDownload`、`Extra`、`OrderBy`），创建的任务文件名形如「近两年数据下载-全域推广-开始日-结束日-任务号.xlsx」；任务随后由 `report-download-delete` 删除 | 应答形状（任务号读自列表）；`Extra` 各键的含义；导出文件的内容（取回 `report-download-fetch`、读取 `report-file-parse`、整条链 `report-export` 已有，都只有离线验证）；撤销只有 `report-download-delete` 删任务记录，文件本身不可复原 |
-| `qianchuan report-detail` | 未抽样 | 未验证 | — | 未验证（同一 statQuery 接口下 `report` 的 HTTP 读取无页面签名照答，1 次观察；本命令没有抽样） | 离线：三个视图的请求体与数据概览页的抓包一致（人群画像八大人群 9 行、分类 43 行，素材视频只有空形），有意不带 `refer` 与 `CruxHints`；抓包应答回放通过，拆坏的变体全是 SCHEMA_MISMATCH；指标格（Value 与 ValueStr 必须一致）的规则与 `report` 相同 | 素材视频有行的应答；`refer` 是否必需；无曝光账号的人群应答；素材分析 / 搜索词页面（账号的页面导航里没有，数据集名只在共享类型库的枚举里）；HTTP |
-| `qianchuan account-info` | 未抽样 | 未验证 | — | 未验证（同一接口的 `session identity` 在 HTTP 下无页面签名照答，1 次观察；本命令没有抽样） | 离线：请求与页面启动时的 `user/info` 抓包一致（162 个抓包请求逐一比对，除去页面自带的 gfversion 零差异）；162 条抓包里 160 条带应答，全部回放通过，拆坏的变体（缺字段、类型改变、JSON 文本 `null`）全是 SCHEMA_MISMATCH；账号 / 店铺 / 用户 ID 只显示末三位；34 个权限位按名原样给出 | 真实运行（页面与 HTTP）；其他角色与账户类型的应答；权限位的含义；`askedAccountReturned` 只是请求的回显，不是身份证据（核对身份用 `--expect-shop-id`） |
-| `qianchuan account-features` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求与 57 条抓包一致（零差异，除去 gfversion）；622 个开关的抓包应答回放通过；空表、非布尔也非整数的值等拆坏的变体全是 SCHEMA_MISMATCH；开关以 `{ name, value }` 列表给出（不做以键名为索引的表），支持 `--name` / `--enabled` / `--disabled` / `--limit` | 真实运行；开关的含义（只有名字）；其他账号的开关表 |
-| `qianchuan account-admission` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：五个请求（账户类型、店铺限制、风控决定、全域推广闸门、抖音号授权提醒）与抓包一致（30 个抓包请求零差异，除去 gfversion）；五种抓包应答回放通过，拆坏的变体全是 SCHEMA_MISMATCH；`--only` 选段；每段一个请求 | 真实运行；被限制的店铺、风控拒绝、提醒计数非零、objectType 不是 4 的应答；风控读取是否在平台留痕（未知） |
-| `qianchuan account-ad-groups` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：请求与创建页的 `search-ad-group` 抓包一致（零差异，除去 gfversion；只提供抓到的 marGoal 2 / campaignType 1 / campaignScene 0 这一组）；抓包应答是空表（该账号没有计划组），回放通过，拆坏的变体（含空对象行）全是 SCHEMA_MISMATCH | 有行的应答（行字段未知，结果标 `rowShape: "unverified"`）；第 2 页；其他筛选组合；「计划组」与创建弹窗「预算组」是否同一对象；计划组的新建 / 启停 / 删除（见交接的计划组评估） |
-| `qianchuan account-list` | 未抽样 | 未验证 | — | 未验证（读命令；HTTP 形态未抽样） | 离线：B 级（页眉账号切换器，`qc_vmok_module/js/770.4cd5186a.js` @32520 与 @37583-37983）：请求键序 page、limit、keyword；应答按页面的读法（`userAccountInfos`、`totalPages`、`totalCount`、`currentPage`；行的 `id` / `advid` / `name` / `advertiserRole` | `clueRole`）；线上没抓到过这两个请求的应答；页面里选中账户不发请求（只是带 `?aavid=` 重载），所以本工具里切换账户就是 `--aavid` | 真实应答与行字段；`id` 与 `advid` 同时出现时各是什么；代理商登录的账户数量与分页；`user-list` 在创建应用里的另一种用法 |
-| `qianchuan material-detail` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 离线：视频 / 图片列表请求与抓包一致（只差 gfversion 与相对日期），1 个视频行 / 20 个图片行的抓包应答回放通过、拆坏的变体全是 SCHEMA_MISMATCH；图文按页面代码（`metrics` 抄自视频 / 图片库，未验证）；列表把同一行读了两遍时不算读到底（`repeatedRows`）；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | 视频 / 图文的带标签行；图文行的其余字段（图文列表无原生页面抓包；2026-10-01 别的命令的读回读到过带 `images` 列表与 `webUri` 的行，带标签的图片行是 `tags: [名字]`）；HTTP 形态 |
-| `qianchuan material-tags` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 离线：请求与 4 个抓包一致（只差 gfversion），4 个空库应答回放通过、拆坏的变体全是 SCHEMA_MISMATCH；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | 非空行的其余字段与 tagId 的类型（2026-10-01 删除命令的读回读到过含一个测试标签的库，按 `tagName` 找到该行并发出它的 `tagId`，其余字段没有记录）；HTTP 形态 |
-| `qianchuan material-atlases` | 已抽样（2026-09-30，1 次，合约检查通过） | 独立运行成功（2026-09-30，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 离线：请求的键逐项对页面代码（工具包 index~17 @52679 / @55423；**`metrics` 的值抄自视频 / 图片库，图文库页面用自己模块的指标选择器，未验证**），应答形状对页面读法（personalCarousels、total、hasMore），坏形状全是 SCHEMA_MISMATCH；结构级：2026-09-30 页面与 HTTP 各 1 次退出 0、合约检查通过，没有逐字段对账 | 请求（含 metrics）从未被原生页面的抓包确认（E1）；应答 2026-10-01 在真实账户上答过（图文新建与删除的读回、验收脚本的基线；不是原生页面的抓包）：行带 `images` 列表与每项的 `webUri`；imageCount / aigc / createTime 未记录；HTTP 形态 |
-| `qianchuan material-rename` | 已真实执行（2026-10-01）；读回当时只到 ACCEPTED_UNVERIFIED | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，X-CSRFToken 与 qc-sid 不带；平台是否要求未见） | 离线：视频 / 图片 / 图文三种改名请求逐字对照页面代码；假平台上预览、真写 + 身份预检、冲突、拒绝、丢答、空答、接受未生效、页面延迟、墙 76、登录 77、未发出、协议与恢复往返、副作用（标签被清）全过；行无 tags 键时预览与执行都说明（请求不带标签）；读回没读到头时结果写明（`readBack.cut`）；真实（2026-10-01，第 4 次运行，一张图片）：写已生效（1 个写请求），立即读回还是旧名字，判 ACCEPTED_UNVERIFIED，之后独立读取看到新名字；因此读回改成耐心的（对象还没显示就隔 2.5、4、6 秒再读，只读、不重发，被平台拒绝的写不等），这个改动之后没有再对真实平台运行；请求 `POST /ad/api/tool/v1/material/update-image-info`（体 `images_update_list: [{image_uri, file_name, skip_empty_tags}]`，应答 `data.results` 一个元素：`materialId`、`statusCode`） | 视频与图文的改名没有真实运行；耐心读回没有对真实平台运行过；图文列表的行只确认了 `images` 列表与 `webUri`；带标签的行；平台拒绝某个名字的应答；HTTP 不开放 |
-| `qianchuan material-tag-create` | 已真实写后读回（2026-09-30、2026-10-01） | 未验证 | — | 同上 | 离线：请求逐字对照页面代码；名字三条页面规则（含 emoji 等价物）；假平台上预览、真写、已存在、满 500、读不全或页与页重复行、拒绝、丢答、空答、接受未生效、墙、登录、未发出全过；撤销提示只在这次运行创建了标签时才给（撤销用 material-tag-delete，不可恢复）；真实：2026-09-30 夜在标签库为空时新建一个空标签，读回通过（[VALIDATION 第二十一节](docs/VALIDATION.md)）；2026-10-01 第二批验收（第 5 次运行）又建了 `dy-验收-1001`：VERIFIED_SUCCESS，读回 1 次（没见到延迟）；请求体 `tagName`，应答 `data` 有一个键放标签对象（`tagId`、`tagName`），另有布尔 `existed` | 标签行字段；平台拒绝名字的应答；素材库弹窗会删空白而本命令不删；HTTP 不开放 |
-| `qianchuan material-tag-delete` | 已真实写后读回（2026-09-30、2026-10-01） | 未验证 | — | 同上 | 离线：请求逐字对照页面代码（tagIDs 是 tagId 的列表，类型原样带回）；名字精确匹配；假平台上预览、真写、批量、比较复读（一次库复读供整批）、库读不全或页与页重复行（读回不算已删，`readBack.cut`）、拒绝、丢答、空答、data 非空（不可归属）、接受未生效、墙、登录、未发出全过；真实：删除了刚新建的空测试标签，读回标签库为空（[VALIDATION 第二十一节](docs/VALIDATION.md)）；2026-10-01 第二批验收（第 11 次运行）又删除了 `dy-验收-1001`：VERIFIED_SUCCESS（验收脚本建的图片这时都已删除）；请求体 `tagIDs`，应答 `data` 为 `{}` | tagId 的类型与标签行；失败应答的形状；标签挂在素材上时素材行的变化；HTTP 不开放 |
-| `qianchuan material-tags-set` | 已真实执行（2026-10-01）；读回当时只到 ACCEPTED_UNVERIFIED，再发同一条命令得 NO_CHANGE_NEEDED（0 个写请求） | 未验证 | — | 同上 | 离线：三种类型的更新请求逐字对照页面弹窗代码（tags 是整张新列表，键与顺序）；加 / 去 / 设 / 清、库校验、10 个上限、批量（视频 / 图片纯加；批量的恢复一次一条）、比较复读（集合比较）、名字副作用、行无 tags 键时 --remove / --clear 被拒（除非 --from 声明）而 --add / --set 说明风险（预览也说）、拒绝、丢答、空答、接受未生效、页面延迟、墙、登录、未发出、协议与恢复往返全过；耐心读回用自己的等待（2.5、4、6、10、15、20、30、30 秒，最多读 9 次、117.5 秒；开始第 4 次等待时在 stderr 说一次），结果有 `tagsSeen`（每次读在写后几秒、每个素材第几次读见到标签）；真实（2026-10-01，第 5 次运行，一张图片 `--add`）：1 个写请求（`POST /ad/api/tool/v1/material/update-image-info`，与改名同一个请求，体 `images_update_list: [{image_uri, file_name, skip_empty_tags}]`，应答 `data.results` 一个元素：`materialId`、`statusCode`）；读回 4 次、三次等待（共 12.5 秒）用完，列表仍没显示标签，判 ACCEPTED_UNVERIFIED，之后独立读原始行：`tags: ["<标签名>"]`；第 6 次运行再发同一条命令：NO_CHANGE_NEEDED、0 个写请求（已有标签，就是独立确认）；没有标签的行根本没有 `tags` 键，有标签的行是标签名的列表（名字，不是 ID） | 图片行的 `tags` 键比三次等待共 12.5 秒出现得更晚（几分钟之后才显示），所以这一次的读回到不了 VERIFIED_SUCCESS，要独立再读；此后加的更长等待没有真实跑过，有没有用未知；写之后读回最长约 2 分钟（117.5 秒的等待加 9 次列表读，每次最多 `--max-pages` 页），包住它的脚本的超时要留够；视频与图文的打标签、`--remove` / `--set` / `--clear` 没有真实运行；平台拒绝的应答；HTTP 不开放 |
-| `qianchuan material-delete` | 已真实写后读回（2026-10-01）：图文 VERIFIED_SUCCESS，图片 OBSERVED_DESIRED_STATE（3 次） | 未验证 | — | 同上 | 离线：三种删除请求逐字对照页面代码（视频 / 图片 GET 的 video_id_list / image_id_list，图文 POST materialIds）；假平台上预览、真写、批量、逐目标失败（failList / failUris / statusCode）、不可归属的应答、读回只在列表读到底且没有重复行时才算已不存在（`readBack.cut` 与说明）、拒绝、丢答、空答、接受未生效、页面延迟、墙、登录、未发出、协议（含 from 名字）全过；不可恢复；真实（2026-10-01）：图文删除（第 6 次运行，`POST /ad/api/tool/agw/bff/delete-image-aggregate`，体 `materialIds`，应答 `data.updateResults` 一个元素：`statusCode`、一个 `carousel` 对象、另一个列表）VERIFIED_SUCCESS，读回 3 次；图片删除 3 次（第 6、8、10 次运行，各 1 个写请求，`GET /ad/api/creation/material/unbind-image?image_id_list=<uri>`）都是 OBSERVED_DESIRED_STATE——当时的解析把应答读错、没法归属到那张图片，之后的读回显示它已不在；真实应答是 `data: { successUris: { "<广告主 ID>": ["<uri>"] }, failUris: {} }`，键是广告主（图片所有者）的 ID、列表里才是 uri（第 10 次运行里同一标签页上被动的 `capture --with-values` 记下），解析已据此改正（`80c3aa9` 里按 materialId 当键的中间猜测也不对，`5a52049` 改对），改正之后只有离线测试，没有再对真实平台运行 | 视频删除没有真实运行（应答形状没见过）；图片删除的新解析没有再对真实平台运行；失败条目（`failUris`、非 0 的 `statusCode`）从未见过；被在投计划使用的素材；HTTP 不开放 |
-| `qianchuan uni-live-campaigns` | 已抽样（2026-09-30，默认参数 1 次，两个视图各一页，均为空列表） | 独立运行成功（2026-09-30，页大小 10 / 50 / 100 各 1 次，均为空列表、完整） | 文件；`--session-from chrome` | 否（无页面签名照答，4 次观察；推直播间的非空行没有观察） | 离线：请求与页面代码逐字对照（键序含 `_origin_ajax_` 与 `aavid`）；已抓的 has-delivery 应答回放通过（7 个，另 2 个 0 字节空应答按 SCHEMA_MISMATCH 处理）；已抓的推商品行（内存里把 `marGoal` 改成 2）通过合约；51 种坏应答一律 SCHEMA_MISMATCH；结构级：账户没有推直播间计划，页面与 HTTP 的读取都被平台接受（两个视图 total 0、完整，has-delivery 的三个标志都是 false）；`--page-size 5` 被平台以 3001「pageSize is invalid」拒绝，命令现在只发页面的分页器提供的 10 / 20 / 50 / 100（10、50、100 与默认 20 都被平台接受） | 没有抓到过推直播间的列表请求与应答（请求 B 级）；**空列表只证明请求被接受，直播行的房间映射与各字段仍只来自页面代码、没有真实行验证**；`hasPcDelivery` 的含义；乘方（adlabScene 1）直播表；list-optional 未请求；这四个页大小之外的值平台怎么答只试过 5 |
-| `qianchuan plan-edit-schedule` | 未抽样 | 未验证 | — | 写命令只走页面（`--transport http` 是用法错误）；请求带按页面公式自己算的 qc-date / qc-key / qc-auth，不带 X-CSRFToken；平台是否要求它们未知 | 离线：假平台按页面代码的应答形状（results[{status,objId,error}]）跑完写命令矩阵（预览 / 真写 / 冲突 / 拒绝 / 丢答 / 空答 / 接受未生效 / 墙 / 登录 / 部分失败 / 协议批量 / 复原往返）；请求逐字对照页面「修改投放时间」批量对话框的构造（endTime = 当天 23:59:59 北京时间的 Unix 秒，长期投放带今日 23:59:59，scheduleType 1 / 2）；页面自己的过滤与校验（已删除 / 冻结 / 整体支付ROI / 固定时长 / 7 日周期 / 结束不晚于开始 / 只对推商品控成本）逐条测试；结束日按北京日期比较，结果给出时分秒；读回请求与已抓 ad-detail-plus 只差 gfversion，三份抓包应答回放通过、拆坏的变体全是 SCHEMA_MISMATCH；修复轮的新增逻辑另有先红后绿的测试与针对性的变异检查；真实：测试计划的结束日 2026-10-08→2026-10-09 已读回（[VALIDATION 第二十一节](docs/VALIDATION.md)）；2026-10-08 又改结束日一次、第一次改成长期（[第三十三节](docs/VALIDATION.md)：长期生效，还没开始的计划的开始日被平台改成写入当天，`CHANGED_WITH_SIDE_EFFECT`） | 请求与应答没在线上抓到过（等级 B）；**页面的全店托管页签批量栏没有这个入口，而计划详情和列表行都没有标志区分两个页签，命令挡不住全店托管计划（结果 notes 与帮助说明，范围未验证）**；改成长期时对已经开始的计划平台做什么没见过（对还没开始的计划见过一次：开始日被改成写入当天，开着的话会立刻投放——推断，那条计划当时是暂停的；结果警告，复原不恢复被挪动的开始日）；整体支付ROI 的标志读自详情而页面的过滤在列表行上跑（来源未验证）；对话框列表步骤的 get_custom_ad_info 应答没见过；页面日期选择器只给明天以后（校验器允许今天，只作建议）；放量与推直播间计划的时间只能走编辑表单（未做）；开始日期用 `plan-edit-start` 改（整表命令，要账户白名单）；>10 个的异步任务未做；标准推广计划不在范围内；HTTP 不开放；乘方计划（`adlabScene` 1）被命令挡下（商品乘方表没有这个入口，页面代码位置在命令的 help 里），详情没有给出场景（没有 `adlabScene`，或不是 0 / 1）的计划也被挡下，不发请求（[第三十九节](docs/VALIDATION.md)：预览对一条乘方计划挡下；一条工具新建的计划，详情读作 `adlabScene` 0，真实执行 `VERIFIED_SUCCESS`；乘方计划上没有真实执行过） |
-| `qianchuan plan-edit-hours` | 未抽样 | 未验证 | — | 同 plan-edit-schedule（只走页面；自己算的 qc-* 头；不带 X-CSRFToken） | 离线：同一写命令矩阵；小时 → 秒的精确换算在边界上测过（0.5 / 24 / 0.25 / 24.5 / 0 / 符号 / 指数 / 空格）；请求逐字对照行内编辑器的构造（一个计划、adsData 一个元素、秒是整数）；只对推直播间放量计划，平台权限标志为 false 的被挡；读回字段只读详情的 dailyDeliverySeconds（deliverySeconds 是固定时长，从不当小时数）；详情没有它则小时数「未知」：不判 NO_CHANGE_NEEDED、--from 不匹配（STATE_CONFLICT）、无复原条目、最多 ACCEPTED_UNVERIFIED，结果 notes 说明；应答行指名别的计划时不归给本计划；修复轮的新增逻辑另有先红后绿的测试与针对性的变异检查 | 请求与应答没在线上抓到过（等级 B）；推直播间放量计划的详情里有没有 dailyDeliverySeconds 没见过（已抓的详情没有，读回字段 C 级；没有则每次真实运行都只能到 ACCEPTED_UNVERIFIED）；账号没有推直播间计划，从未遇见真实计划；推商品放量计划的每日时长只在编辑表单（未做）；未真实执行；HTTP 不开放；乘方计划（`adlabScene` 1）与详情没有给出场景的计划同样被挡下，不发请求（商品乘方表没有这个入口；离线，账户没有推直播间计划） |
-| `qianchuan plan-edit-aigc` | 已真实写后读回（2026-10-01） | 未验证 | — | 同 plan-edit-schedule（只走页面；自己算的 qc-* 头；不带 X-CSRFToken） | 离线：同一写命令矩阵（无复原：restorable false）；请求逐字对照建议卡片「开启AIGC动态创意」的构造（一个计划、EnableAigcCreative true）；只对控成本的推商品 / 推直播间计划（页面对放量计划发兄弟计划的 id，命令挡掉；其他 marGoal 也挡）；平台权限标志 aigcCreativeEditOperation.editable 为 false 的被挡（页面自己不读这个标志）；--to off 是用法错误；autoManageCmd.enableAigcCreative 缺失或非布尔是 SCHEMA_MISMATCH；应答行指名别的计划时不归给本计划；修复轮的新增逻辑另有先红后绿的测试与针对性的变异检查；真实（2026-10-01，第二批验收的第 1 次运行）：对工具自己新建、`--aigc off` 的控成本测试计划（未来开始、已暂停）`--to on`，VERIFIED_SUCCESS，随后计划已删除；这是这个写请求第一次真实发出（2026-09-30 的运行里新建计划的 AIGC 本来就开着，命令答无需写入）；命令关不回去 | 请求与应答的细节没有存档（第一次真实发出时验收脚本还没保存完整应答；等级 B）；卡片只在推直播间横幅和推商品全店托管横幅里，商品自选页签的计划页面没有这个动作而命令分不出页签（结果 notes 说明，范围未验证）；工具新建的计划的权限标志为 true 且 AIGC 本来就开着（2026-09-30 命令答无需写入；用 `--aigc off` 新建的计划才验得了，2026-10-01 验过）；现有 26 条计划的 AIGC 全关、其中 24 条可编辑，不应拿它们验；权限标志缺失时不拦（写不可复原，结果 notes 说明）；本命令没有关闭的请求（推商品控成本智能优选计划可用 `plan-edit-form-aigc --to off` 关：编辑表单的整计划请求，B 级、离线），所以本命令没有复原；写请求只发过 2026-10-01 的这一次（工具自己建的测试计划，已删除）；HTTP 不开放；乘方计划（`adlabScene` 1）与详情没有给出场景的计划同样被挡下，不发请求（商品乘方表没有 AIGC 卡片；[第三十九节](docs/VALIDATION.md)：对一条工具新建的计划 `--to on` 的预览读作 `NO_CHANGE_NEEDED`，没有被场景挡下，写路径这次没有走到） |
-| `qianchuan plan-create-shop` | 未抽样 | 未验证 | — | 写命令只走页面（`--transport http` 是用法错误）；请求带按页面公式自己算的 qc-date / qc-key / qc-auth，不带 X-CSRFToken；平台是否要求它们未知 | 离线：创建体与计划页「全店托管」表单的转换器逐字对照（键序、类型、字面 wire 文本，第二份独立转写的合并逐字相等）；6 种读请求的 8 份抓包与命令的请求只差 gfversion；16 次抓包应答回放通过、83 个拆坏 / 问错对象的变体全是 SCHEMA_MISMATCH；写命令矩阵通过；账户 ROI 上限与平台日预算区间在预览和发送前各检查一次（建议图标志账号按页面的基线 + 两输入方式问）；删除过计划的店铺按白名单放行（应答要明说 hasUndeletedAd 为 false、没有 availableAdInfo、提示条 hint 为 1、createInfo 可建、非大促期间；大促标志 IsAdvHitGrandPromotion 只在这个状态下读，请求与两个布尔有 5 份抓包）；创建→暂停→重新开启（先问预检）、创建→暂停→删除→再创建在同一个假平台上走通；143 条测试，变异检查（上一版 252 处 + 评审修复轮对新增路径的 30 处）除 3 处等价的都被杀 | 创建请求没有在线上抓到过（B 级）；createInfo 形状、两个建议应答、incentiveInfo（单位按页面的 ÷100000 换成元，也只有页面代码）只有页面代码（C 级）；当前账号已有全店托管计划，页面不给创建入口，命令按页面规则拦下，从未见过可创建的店铺，也从未见过删除过计划的店铺的应答；多抖音号 / 运费险 / 分期免息 / 无号 / 全域代表单未建模；计划名由页面生成、日预算下限 300、新计划按平台规则开始投放；未真实执行；HTTP 不开放；`--pause-after-create`：离线；`plan-switch` 的暂停对全店托管计划没真实执行过。全店托管计划是建成就自己投放的那一类，选项主要为它而设 |
-| `qianchuan audience-package-bind` | 未抽样 | 写入不支持 | — | 页面 | 已接入、离线验证：关联计划（batchBindPkg，单次 ≤50、包内 ≤1500）；请求逐字对照页面代码；预览读取包、完整关联、可关联计划与失效人群；逐计划读回；含抖音号粉丝排除的包给页面的警告 | 应答与对计划自身定向的影响未见；真实执行 0 次；本账号无标准计划；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-unbind` | 未抽样 | 写入不支持 | — | 页面 | 已接入、离线验证：解除关联（adUnBindPkg，一次一个计划）；逐计划读回；不是关联的逆操作 | 应答未见；真实执行 0 次；本账号无标准计划；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-copy` | 已真实发出一次（2026-10-01）：平台拒绝，FAILED（1 个写请求） | 写入不支持 | — | 页面 | 已接入、离线验证：复制定向包（页面转换器往返，转换后与源包比较，不一致则拒绝；`--source-from` 钉住预览时的源包指纹，源包变了即拒绝、不发送）；走与创建相同的读回、包数量上限与清理；结果的证据永远是 B 级；真实（2026-10-01，第二批验收的第 1 次运行）：对刚建的基础包发出复制，平台拒绝，结果 FAILED（1 个写请求，什么都没创建，验收脚本事先声明过的已知结果）；平台的原话没有保存（当时验收脚本还没保存完整应答），拒绝原因未知 | 复杂字段未真实读回；这次拒绝的原因未知（命令预料过「定向与已有包相同」的 4037，原话没保存，是不是它没有记录）；复制没有成功过；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-bindable-ads` | 未抽样 | 未抽样 | — | 页面 | 已接入、离线验证：可关联计划（getPkgAdList，CampaignScene 0）分页读取；含 HTTP 形式的同一请求与 0 字节 200 | 应答形状线上未见；本账号无标准计划；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-inactive-crowds` | 未抽样 | 未抽样 | — | 页面 | 已接入、离线验证：包的失效人群检查（升级/旧版各自路径与参数）；没有 data 的应答按页面的读法是「没有失效人群」（显式空结果并标注），`existInActiveCrowd` 必须是布尔、`inActiveRetargetingTags` 必须是对象列表 | 应答形状线上未见；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-districts-reverse` | 未抽样 | 未抽样 | — | 页面 | 已接入、离线验证：平台的地域反选（get-districts-reverse）；答非区域码列表即报错，没有本地回退 | 应答形状线上未见；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan audience-package-name-check` | 未抽样 | 未抽样 | — | 页面 | 已接入、离线验证：页面自己的重名检查（isExisted 必须是布尔） | 应答形状线上未见；[范围](docs/QIANCHUAN-TOOLS.md) |
-| `qianchuan asset-upload-image` | 已真实执行（2026-10-01，第 3、4、7 次运行）：立即读回 ACCEPTED_UNVERIFIED，耐心读回一次 VERIFIED_SUCCESS、一次 ACCEPTED_UNVERIFIED | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，X-CSRFToken 取自标签页 cookie；文件体要页面传输支持 multipart（共享改动 SC-1），未应用时目标被阻挡、什么都不发；平台是否要求这些未见） | 离线：上传与入库两个请求逐字对照页面代码（字段、顺序、头、签名）；假平台上预览、真写 + 身份预检、五种图片模式各绑自己的变体、页面规则拒绝（无匹配比例 / 尺寸或大小超限 / 无变体）、应答形状不对、拒绝、丢答、空答、墙 76、登录 77、入库读回（新行 / 名字 / 尺寸）、已在库不重复入库（上传已发出：头部计 1 次写、整体 UNCERTAIN、退出 1，不再说无变化）、结果头部合计上传与入库两次写（`items` 为 new-upload 与 new-image，`platformWrites` 为真正发出的 POST 数）、中途读库失败不丢上传结果全过；抓包的 20 行图片列表回放通过；真实（2026-10-01）：每次运行 2 个写请求（`upload-image-by-mode`、`bind-image-to-owner`），多部分文件体经真实页面传输（SC-1）发出，平台接受；第 3 次运行立即读回，上传与入库两个条目都是 ACCEPTED_UNVERIFIED（新行还没显示，图片其实已在库里），读回随后改成耐心的（新行没出现就隔 2.5、4、6 秒再读，只读、写不重发）；第 4 次运行两个条目都是 VERIFIED_SUCCESS（读 2 次、等 1 次 2.5 秒）；第 7 次运行（重新入库的同一张图片）读了 4 次、12.5 秒内仍没显示，两个条目都是 ACCEPTED_UNVERIFIED，图片之后在库里——ACCEPTED_UNVERIFIED 时先独立读素材库再决定，不要先重跑；800×800 的 PNG 落在图片模式 155（商品卡方图）；同样的 PNG 在删除之后重传，平台还回旧的 materialId，素材库的行带新的创建时间重新出现；两个请求的字段与应答形状见 [FEATURE-MAP 的 2026-10-01 一节](docs/FEATURE-MAP.md) | 视频 / 音频上传；裁剪；其他尺寸与图片模式（只记录过 800×800 落在模式 155）；HTTP 不开放 |
-| `qianchuan asset-create-atlas` | 已真实写后读回（2026-10-01） | 未验证 | — | 同上（无文件体） | 离线：bind-carousel-to-owners 请求逐字对照页面代码；选图过滤（比例 / 宽 / 大小）、2–35 张、名称 / 描述上限；假平台上预览、真写、拒绝、丢答、空答、接受未生效、墙、登录、读回（按应答的 materialId 找行，名字 / 张数 / 图片 uri 及顺序三样都比过才 VERIFIED；行上没有图片列表或图片没有 web uri 只能 ACCEPTED_UNVERIFIED）全过；真实（2026-10-01，第 6 次运行）：用两张工具自己上传的图片新建一个图文，VERIFIED_SUCCESS，读了 3 次（新行没出现就隔 2.5、4、6 秒再读，只读、写不重发），比过名字、图片张数与图片 uri 的顺序（音频没比）；随后用 `material-delete --type atlas` 删除；请求 `POST /ad/api/creation/v1/material/bind-carousel-to-owners`（体 `fileName`、`description`、`images:[{uri}]`），应答 `data.carousel`；图文列表的行带 `images` 列表、每项有 `webUri` | 只做过 2 张图的图文；音频；图文列表行的其余字段（未记录）；HTTP 不开放 |
-| `qianchuan boost-start` | 未抽样 | 未验证 | — | 未验证（写命令只走页面：页面 SDK 补签名参数；请求层的 qc-date / qc-key / qc-auth 按页面算法带上，与已真实执行过的计划写命令一致；X-CSRFToken 不带；平台是否要求未见） | 离线：创建请求逐字对照页面代码（体的六个键与键序；不可见字段缺席）；页面校验（预算 / 时长 / 名称）；抓包的计划详情（3 个）与 list-required 行回放通过、请求对抓包只差 gfversion / 页大小 / 日期；假平台上预览、真写 + 身份预检、名称重复 / 敏感词 / 推直播间 / 已删除 / 预算超过计划日预算的拦截、创建标志与开关为关的警告、拒绝、丢答、空答、接受未生效、墙 76、登录 77、两个读回来源（起量任务列表只在写前基线读成功时才能证明新任务：基线读不了，一个老条目、一个真新条目都不算数，ACCEPTED_UNVERIFIED）、应答带 errorCount / errorDetails 不算干净确认、读回读不了不丢写的结果全过 | 真实运行；创建与详情 `assistTaskInfoMap`、`get-ad-lab-interfere-list`、两个名称检查的应答线上从未见过；创建标志与页面单元格的对应是推断；任务 id 由详情列出也是推断（页面的单元格从计划表行读任务）；推直播间；HTTP 不开放 |
-| `qianchuan boost-stop` | 未抽样 | 未验证 | — | 同上 | 离线：结束请求逐字对照页面对话框代码（任务 id、type 1、optType 6）；假平台上预览、真写 + 身份预检、`--from` 保护与重读冲突、无任务 → 只有与任务列表互证（列表为空，或最新条目的窗口不含此刻）才「无需改动」，列表显示正在跑（读数矛盾）、条目时间格式读不了、列表读不了都拦（读不到就不说没有，什么都不发）、结束标志警告、读回（条目消失 / 结束不再提供 / 仍提供 / 不说）、按任务 id 归属应答、拒绝、丢答、空答、墙、登录全过 | 真实运行；optType 6 与把任务 id 当对象的请求线上未见（同一请求族的暂停与删除已在真实测试计划上验证，启动未验）；任务 id 是否由详情列出（推断；若只在计划表行上，本命令找不到任务、什么都不发）；起量任务列表的时间格式（只认「YYYY-MM-DD HH:mm:ss」，其他形式读不了即拦）；结束后任务的样子；推直播间的一键调速；HTTP 不开放 |
-| `qianchuan boost-tasks` | 未抽样 | 未验证 | — | 未验证（读请求不带应用头；新接口 get-ad-lab-interfere-list 要不要页面签名未见） | 离线：请求逐键对页面代码（PageSize 1 取最新，再取当天）；应答契约（缺列表 / 页数矛盾 / 非对象条目全是 SCHEMA_MISMATCH）；分页、重复行、`--raw`；一个 HTTP 形态测试（空 200 = SCHEMA_MISMATCH，只发一个请求） | 请求与应答线上从未见过；非空行与时间格式；HTTP 形态 |
-| `qianchuan boost-plans` | 未抽样 | 未验证 | — | 否（与 uni-campaigns 同请求，list-required 无页面签名照答；list-optional HTTP 下不发） | 离线：抓包的一个推商品放量计划（list-required 行、list-optional 项）回放通过；状态码用计划表单元格自己的枚举名（未知码无名）；拆坏的变体全是 SCHEMA_MISMATCH | 推直播间行；有运行中任务的行；状态映射表；HTTP 形态 |
-| `qianchuan dict-audience-estimate` | 未抽样 | 未验证 | — | 未验证（请求层 qc-* 按页面算法带上；页面签名参数由页面补） | 离线：请求与抓包逐项一致（只差 gfversion）；抓包应答回放通过，拆坏的变体全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 只见过一个组合（MarGoal 2、ExternalAction 167、默认受众）；单位未验证；HTTP 形态 |
-| `qianchuan dict-fan-targets` | 未抽样 | 未验证 | — | 未验证（同上） | 离线：五个视图的请求逐字对照页面代码（路径、键序、前端枚举码）；行原样带回；缺列表是 null 不是空；拆坏的变体全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；类目 id 的类型；HTTP 形态 |
-| `qianchuan plan-product-candidates` | 页面已读（2026-10-09，一个抖音号，第三十四节） | 未验证 | — | 未验证（页面给这个 GET 加签名 a_bogus 等，强制与否不知道；HTTP 下空 200 报 SCHEMA_MISMATCH，不重试、不回退） | 离线：list-products 的请求逐键对照页面代码（88089 `pv` 与 28165 的首个请求，键序一致，aavid / gfversion 在末尾）；user/info 与 get-whitelist 只带 aavid，抖音号行按 get-aweme-list-v2 的抓包契约全检；可选规则（83501）与原因文字（65380 的顺序、39349、94401 与表 `pe`）逐条对照页面表达式，含页面自己的怪处；搜索原因只在页面会显示时标 pageShowsReasons（17334）；按 totalNum 分页（页大小收页面的 10 / 20 / 30 和 50：2026-10-09 线上 50 答了 50 行，100 与 200 被平台拒绝（status_code 90001），不发）、跨页查重、首行重复拒绝；43 种行破坏（带不带 --raw）与 13 种列表破坏全是 SCHEMA_MISMATCH；抖音号 ID、昵称、店铺名不进结果与报错（--raw 除外：平台的行原样带回，店铺名在里面；平台若把选中行的 userId 发成数字，共享的抖音号行检查会引用它，从未见过）；一个 HTTP 形态测试；--concurrency <1…4>（默认 1，这个接口上没量过并行；第 1 页单独读，其余页按页码顺序合并，规则同罗盘）；线上（第三十四、三十六、四十一节）：一个抖音号的前三页、按商品 ID 搜索、`--include-delivered --page-size 50` 整库读完 | 请求 B 级（页面代码），2026-10-09 页面传输读过一个抖音号的前三页和两次按 ID 搜索（[第三十四节](docs/VALIDATION.md)），平台照此应答；「只看未投放商品」滤掉什么仍是推断；平台没发的标志按页面读作不受限；达人账户与只是联盟达人的抖音号（另一个请求）、推荐页签、其他排序未做；小店随心推订单、受互斥暂停的标准投放计划与全店托管排除商品不读；HTTP 形态；并行读取线上没见过 |
-| `qianchuan shop-plan-excluded` | 页面已读一次（2026-10-09，结果 `SCHEMA_MISMATCH`，第三十四节） | 不支持（命令自己在发送前拒绝 `--transport http`：详情 ad-detail-plus 在 campaign-detail 上、list-optional 在 uni-campaigns 上无页面签名时都答空 200；另见 `src/transports.mjs` 的 `HTTP_UNSUPPORTED`） | — | 是（只走页面传输） | 离线：请求逐键对照抓包（全店托管视图两个出价方式的 list-required 体即 uni-campaigns --view shop 的体；每个有行的页之后问 list-optional，带该页应答的 sessionId 与出价方式的模块；ad-detail-plus 只带 adid、aavid、gfversion）；只投影 blockedProductIds（B 级：三处页面读者，线上从未见过），从详情、list-required 行、list-optional 行（计划表在 list-optional 答后用它重建行）三处读：[] 是「没有排除」，两份列表不同是不一致（不完整），读到的都缺是 SCHEMA_MISMATCH，list-optional 没答好时那一行记为未读（不完整）；分页、页内与跨视图重复、超过 10 个计划、拒绝、登录、墙、身份前置、金丝雀不外泄；85 个手写变异全杀 | blockedProductIds 在哪个应答里、空列表是否被省略（2026-10-09 在该账号上真实读了一次：全店托管计划的详情、list-required 行、list-optional 行都没有这个键，命令答 SCHEMA_MISMATCH，排除名单现在读不出，[第三十四节](docs/VALIDATION.md)） |
-| `qianchuan plan-edit-detail` | 页面已读（2026-10-09，一条测试计划，第三十五节） | 未验证 | — | 未验证（页面给这个 GET 加签名，强制与否不知道；HTTP 下空 200 报 SCHEMA_MISMATCH，不重试、不回退） | 离线：请求逐键对照编辑页的 initialFn（deliveryScene 2、adId、checkUniPromAuthDowngrade 1、needCanDeliveryVerticalImage 1，aavid / gfversion 在末尾）；应答按唯一一份真实应答的结构（A，只有名字与类型）逐键校验，表单与读回要用的键缺了或类型不对都是 SCHEMA_MISMATCH（另一个计划、创意不是列表、预算带小数、时间读不成日期等；长期计划的开始 / 结束页面不读，可缺）；投影含全部 16 个权限标志（原话里别的 ID 打码）与 editForm 判断（含页面自己会拒的：全店托管 uniPromShopId、名称 / 日预算 / ROI 的页面校验）；抖音号 ID 不打印、商品渠道只印键名；一个 HTTP 形态测试 | 2026-10-09 只读过一条控成本、商品自选、单抖音号的测试计划（可重建，[第三十五节](docs/VALIDATION.md)）；放量、推直播间、有自选素材、权限标志为假的计划的应答没见过；HTTP 形态 |
-| `qianchuan plan-edit-products` | 已真实写后读回（2026-10-09，第三十五节） | 未验证 | — | 写命令只走页面（--transport http 是用法错误）；请求带按页面公式算的 qc-date / qc-key / qc-auth，页面传输读得到 csrftoken 时带 X-CSRFToken | 离线：假平台只按页面代码读的形状回答；写入全矩阵（预览只读、身份 79、单发、发送前再读 adDetail 与排除素材各一次（给 --from 时 adDetail 两次）、读回比 adDetail 的每个字段、拒绝、丢答、空答、无 data、应答指名别的计划、墙、登录、复原往返）；请求体逐字对照编辑表单的 update 构造（字面夹具：不改动的表单与计划一致，改动后只在所加 / 所删商品的创意、标签表、渠道表键路径上不同）；渠道按页面是对象（整数也收）；1–30 个、商品详情找不到、平台标为不可投放的不加；兄弟计划照页面问（加与删都问）；不支持的计划（含全店托管 uniPromShopId）、页面校验器会拒的名称 / 预算 / ROI、权限标志为假、预检不通过、往返漂移都挡下不发；账户不留在 uni-creation 只说明不拦；加商品时 platformEffects 与真写前的 stderr 说明可能从全店托管计划接管该商品（不读标志、不读回）；一张拒绝矩阵测试覆盖四条写命令；手写变异全杀 | update 的请求体没有被抓到过（B 级，只有 2026-10-09 命令自己的记录）；只在一条控成本测试计划上加一个商品又移除过（都 `VERIFIED_SUCCESS`，[第三十五节](docs/VALIDATION.md)）；写后 adDetail 多久可见；兄弟计划不读回；选品抽屉的不可选标志不读；加商品可能把该商品从店铺的全店托管计划接管过来（该标志不读，全店托管计划不读回；先用 plan-product-candidates 挑 available:true、inShopPlan:false 的商品）；运营点「编辑」走的是另一个应用（不在代码库里）；页面校验器的上下限只用页面默认值 |
-| `qianchuan plan-edit-form-aigc` | 已真实写后读回（2026-10-09，关，第三十五节） | 未验证 | — | 同 plan-edit-products（只走页面；自己算的 qc-* 头；X-CSRFToken 同上） | 离线：同一写入矩阵；请求体与不改动的表单只在 orderInfo.adUpdateInfo.enableAigcCreative 不同；开关只在 A/B 参数 qianchuan-product-roi2-aigc-default-open 为版本 1 时显示（否则挡下）；合作达人 / 政媒号 / 联盟达人按页面原话挡下；预检说授权类型变了（表单会自己关 AIGC）时挡下；aigcCreativeEditOperation.editable 为假挡下；页面自己每次打开把关着的 AIGC 打开的默认不做，关掉后的 platformEffects 说明；关 → 开往返 | update 的请求体没有被抓到过（B 级）；2026-10-09 在测试计划上关过一次（`CHANGED_WITH_SIDE_EFFECT`：写后那一次读回里多出四个键、约 20 秒后另读已不在，[第三十五节](docs/VALIDATION.md)；读回改进之后 [第三十七节](docs/VALIDATION.md)又关一次是 `VERIFIED_SUCCESS`），`--to on` 没跑过；AIGC 变化后平台对创意做了什么只按 adDetail 读回 |
-| `qianchuan plan-edit-qcpx` | 已真实写后读回（2026-10-09，开、关，第三十五节） | 未验证 | — | 同 plan-edit-products | 离线：同一写入矩阵；请求体与不改动的表单只在 orderInfo.adUpdateInfo.QCPXMode 不同（开 2、关 1）；页面每次打开把关着的 QCPX 打开的默认不做（别的命令的结果 notes、关掉后的 platformEffects 说明）；qcpxOperation.allowQcpx 为假、qcpxMode 不是 1 或 2 都挡下；关的确认话术写进 platformEffects | update 的请求体没有被抓到过（B 级）；2026-10-09 在测试计划上开、再关（开是整计划更新请求第一次真实发出，`CHANGED_WITH_SIDE_EFFECT`；关 `VERIFIED_SUCCESS`，[第三十五节](docs/VALIDATION.md)；读回改进之后 [第三十七节](docs/VALIDATION.md)在另一条计划上开、关各一次，开也是 `VERIFIED_SUCCESS`，`readBack.derived` 列出两个派生键）；开着期间平台发的券不读 |
-| `qianchuan plan-edit-start` | 已真实写后读回（2026-10-09，第三十五节） | 未验证 | — | 同 plan-edit-products | 离线：同一写入矩阵；请求体与不改动的表单只在 orderInfo.adUpdateInfo.startTime 不同（北京时间当天 0 点的 Unix 秒）；读回把开始时间比到秒（读到这一天但不是 0 点整：ACCEPTED_UNVERIFIED，不判通过）；只对起止排期计划；白名单没有 uni_modify_delivery_date 时挡下（页面锁住开始日期）；晚于结束挡下，早于今天、晚于 2038-01-01 是用法错误；原日期已过去时不给复原条目（原日期是今天时给） | update 的请求体没有被抓到过（B 级）；2026-10-09 在有这个白名单的账户的测试计划上把开始日后移一天（`VERIFIED_SUCCESS`，[第三十五节](docs/VALIDATION.md)）；没有这个白名单的账户没见过 |
-| `qianchuan report-download-fetch` | 作为 `report-export` 链的一步线上跑过（2026-10-09，第三十五节） | 未验证 | — | 未验证（读命令；平台请求只有一个：任务列表，`--source poll` 时是 `get_download_url`，HTTP 形态未抽样；取文件的那一次 GET 不经传输层，由本进程直接发，不带 Cookie、不带会话） | 离线：页面怎么下载读自前端代码（B 级，线上没抓到过链接与文件）：所有下载按钮都把平台给的 `downloadUrl` 换成 https 放进 `<a href>` 点击，是浏览器的一次导航，页面不发 XHR、不加头、不加签名（下载任务页行按钮 index~18 @18479，数据页按钮 index~104 @99492-100595，计划表 index~8 @43043）；假平台与假文件主机上：任务必须已完成（列表状态 2 或轮询 SUCCESS；生成中、已终止、已过期、找不到、没有链接各有 `[CODE]`，都不碰文件主机）；一次普通 GET，不带 Cookie 与 Authorization，重定向手工跟随、每一跳先查（https、443、不是 IP、主机在名单里），登录页重定向与墙（76）各有自己的失败；大小按声明与实际计，正文必须收齐，Content-Type 与魔数都看（HTML、JSON、空、截断的归档、没有工作表的 Office 包都不存；用 deflate 空流写目录项的归档，如 JDK 的 ZipOutputStream，照读）；存成 0600，目标在任何 git 工作树与本工具目录之外，不覆盖（`--force` 才换），符号链接不碰；链接从不进结果、信息、账本（金丝雀测试）；HTTP 传输下会话 Cookie 不到文件主机；变异检查 | 2026-10-09 作为 `report-export` 链的一步取回过一个 .xlsx：一次不带登录态的普通 GET 就取到了，主机在默认名单的 `oceanengine.com` 之下，没用 `--download-host`（[第三十五节](docs/VALIDATION.md)）；链接的查询、是否重定向、过期时间、是否 gzip 没有记录；`.xlsx` 以外的种类；默认主机名单是依据页面代码里出现过的域名定的；`get_download_url` 与列表行的 `downloadUrl` 在真实账户上是否一致；单独运行这条命令；HTTP 形态 |
-| `qianchuan report-file-parse` | 未抽样（本地命令，不发任何平台请求） | 不适用（不发请求） | — | 否（读一个本地文件：不开浏览器、不读会话） | 离线：xlsx（包关系、共享 / 内联 / 富文本字符串、注音不要、数字原样当文字、公式只取缓存、布尔 / 错误 / 日期原样、稀疏单元格、没有值的字符串单元格读作空、命名空间前缀、DOCTYPE 与实体拒绝、行列顺序）、CSV（UTF-8 / UTF-16 / GBK、BOM、引号、换行、分隔符探测、`sep=` 行）、ZIP（路径守卫、同名、两份目录不一致、重叠、加密、zip64、炸弹、CRC、目录项的空 deflate 流）；文件都由测试自己生成；终端默认只给表头名（每个至多 80 个字符）与计数，行进 `--out`（0600、git 之外、不覆盖、不覆盖报表本身，只差大小写的名字也算本身）或 `--print`；变异检查 | 真实的导出文件只读过一个（作为 `report-export` 链的一步：一张表、14 列，[第三十五节](docs/VALIDATION.md)）；数字格式与日期不解释（日期是序列号）；`.xls`、zip64、加密归档不读；ZIP 里的 ZIP 不开 |
-| `qianchuan report-export` | 已真实写后读回（2026-10-09，一整条链，第三十五节） | 未验证 | — | 未验证（写命令只走页面；`--transport http` 是用法错误，发送前拒绝） | 离线：只由已有命令拼成（提交、任务列表、取回、读取器、删除），各步守卫照旧；预览 = 提交的预览加后续说明；整条链的参数（含目标文件）在建任务之前查完，目标放不下就不建任务；真写：提交、等（只读，2 / 3 / 4 / 5 秒的停顿，至多 `--wait` 秒）、取回、读、删任务，遇到第一个没成功的步骤就停并给出 `remaining`（等待 / 取回 / 读取里的意外错误也是一次停，`INTERNAL`，结果照出；删除只被观察到、任务已不在列表时 `remaining` 只让人看列表，不再列删除命令）；取回在任务创建那天的列表里找；只在提交是 VERIFIED_SUCCESS 且文件已取回时才删任务，带着列表此刻给的文件名作 `--from`；只被观察到的任务取回但不删（退出 1）；墙 76、登录 77、身份 79、其余 1，全做完才是 0；建出任务后被中断时 stderr 点名任务；假平台上全过；变异检查 | 整条链 2026-10-09 对真实平台跑过一次（全域 · 分天 · 推商品、7 天，57 秒：提交、等 49 秒、取回、解析 14 列、删任务都成功，[第三十五节](docs/VALIDATION.md)）；别的导出种类没跑过；等待上限 120 秒的默认值仍是猜的；同时再提交第二个导出会怎样；真实运行需要逐项书面约定 |
-| `qianchuan plan-create-batch` | 已真实写后读回（2026-10-09，一批三个目标，第三十八节） | 不支持写入 | — | 页面需要 | 离线：把 `plan-create-uni-product` 对每个目标各跑一次——输入是 N 个目标的计划文件和 / 或 `--products-each` + `--name-template` 的紧凑形式（至多 20 个目标，名称不重复，一个商品只在一个目标里）；先预览全部目标（什么都不发），全都能建且配额不拦才开始，否则什么都不发、说清每个原因（`[BATCH_REFUSED]`，退出 1）；逐个建（间隔 `--wait-between`，默认 2.5 秒），每个目标是单条命令的整个运行（发送前守卫各自再查、只发一次、不重试、读回；带 `--pause-after-create` 则每个目标紧接着暂停并读回）；遇到第一个不是已验证成功的目标（含运行报告了异常、发出的请求与预览不同的目标）就停，其余 NOT_ATTEMPTED（不再有任何请求），结果说清已有的计划、后路命令（暂停 / 删除）和续跑要带的目标，不自动清理；墙 76、登录 77、身份 79 立刻停；广告账户开始时解析一次、所有目标用它；中断时打一行批量到现在建成了什么；每个目标块里的结果与单条命令对同一目标的结果完全相等（测试逐个比较）；配额只在读数无歧义时拦；假平台 + 真页面传输 + 真调度器 + 真 `bin/dy.mjs` 的信号；变异检查：140 个手写变异（复审之前 95 个，删掉 1 个成了等价的，修复一轮新增 46 个），最终代码上 0 个存活 | 真实只跑过一批（2026-10-09，三个目标，控成本、开始日在将来、带 `--pause-after-create`，57 秒，6 个写全是 VERIFIED_SUCCESS，随后 `plan-delete --agreement` 一个请求删三条，[第三十八节](docs/VALIDATION.md)）；中途停下的路径、放量的批量、`plan-create-batch --agreement` 的目标文件、更大的批量没跑过；配额是否约束全域计划不明；连续创建更多个计划时平台的反应；一次运行 2N + 1 个页面传输；`--help` 末尾仍写着 "never run on the real platform"，那是跑之前写的 |
-| `qianchuan budget-min-limits` | 未抽样 | 未验证 | — | 未验证（读请求不带应用头；抓包里这个 GET 带页面签名，没有它被强制的证据） | 离线：请求逐键对抓包（只有 aavid / gfversion）；应答形状来自 19 份抓包、49 个有记录的应答（两个整数）；11 种形状破坏全是 SCHEMA_MISMATCH；页面的 300 / 100 回退只写在 pageWouldUse、不套用；一个 HTTP 形态测试（空 200 = SCHEMA_MISMATCH，只发一个请求） | 真实运行；单位（元）没与页面显示对照；0 或缺字段的应答没见过；HTTP 形态 |
-| `qianchuan plan-brothers` | 未抽样 | 未验证 | — | 未验证（同上） | 离线：请求逐键对抓包（ids、aavid、gfversion 的顺序）；只见过空的 brotherAdIdMap；条目只读页面代码从这个应答读的 adId（B，计划表全店托管的 store），其余键只在 otherFields 里点名、不解释（adName / smartBidType / adlabScene 是创建应用从另一个接口读的）；17 种破坏全是 SCHEMA_MISMATCH；每个计划一个请求、遇墙立停；一个 HTTP 形态测试 | 非空条目（连 adId 也只来自页面代码）；一个请求问多个 id 的写法；HTTP 形态 |
-| `qianchuan plan-roi-log` | 未抽样 | 未验证 | — | 未验证（同上） | 离线：请求逐键对页面代码（AggAID）；应答按 ROI 编辑器与编辑表单回退提醒的读法校验（modifyTs 是 Unix 秒、类型码整数、目标是数字），18 种破坏全是 SCHEMA_MISMATCH；缺列表按页面读作空并写明；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；列表是全量还是有窗口、顺序；POST 形态未做；HTTP 形态 |
-| `qianchuan audit-progress` | 未抽样 | 未验证 | — | 未验证（同上） | 离线：请求逐键对页面代码（adId）；两步的码、前端名与页面文字逐一对照；缺码是「暂无审核进度」不是通过；11 种破坏全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；审核中的计划；startAuditTime / avgWaitTime 的格式与单位；HTTP 形态 |
-| `qianchuan audit-suggestions` | 未抽样 | 未验证 | — | 未验证（POST 读不带应用头） | 离线：三个场景的请求体逐字对照页面代码（键序、Type、Filter）；记录按单元格的读法投影，级别按每条理由读（SuggestionItem）、URL 不出；分页到 totalNum、首行重复拒绝；可修复数按共用的计数读法（整数或至多 15 位的数字文字，更大的文字不四舍五入而是拒绝）；54 种破坏（带不带 --raw）全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；素材 / 商品 id 发文字还是数字；记录无已知稳定 id；移除素材与采纳修复的写未做；HTTP 形态 |
-| `qianchuan ai-repair-status` | 未抽样 | 未验证 | — | 未验证（POST 读不带应用头；15 个抓包请求都带，这个接口要不要没试过） | 离线：请求逐字对抓包里计划表页头的形式（体 {"NeedShowData":true}、体内无 aavid，查询键序 gfversion、aavid）；status 0 时三个 inactive 计数必填（抓包形状），别的 status 照页面按状态读块（关时读 inactiveData、开时读 activeData，缺块当空），不是抓包形状时 cardShape 写明；24 种破坏全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | status 1 与 activeData（只来自页面代码）；HTTP 形态 |
-| `qianchuan ai-repair-tasks` | 未抽样 | 未验证 | — | 未验证（工具应用的 POST 读，不带应用头） | 离线：两个请求体逐字对照页面代码（写死的状态 1 / 2 / 6、近 7 个北京日、aavid 在体末）；行按单元格的读法投影（状态的页面文字、失败原因、AI 改动、所属计划），封面与头像 URL 不出；分页按 taskId 查重、首行重复拒绝；37 种列表破坏（带不带 --raw）与 5 种计数破坏全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；自动采纳开着的账户的真实行；采纳失败行的「一键过审」未做；HTTP 形态 |
-| `qianchuan pre-audit-tasks` | 未抽样 | 未验证 | — | 未验证（工具应用的读，不带应用头） | 离线：列表体逐字对照页面代码（搜索、状态 0 / 1、类型 3 / 13 / 16、创建时间窗口、aavid 在体末）与额度 GET；窗口照日期选择器的范围（今天−179 … 今天）；行按单元格的读法投影；21 种列表破坏（带不带 --raw）与 4 种额度破坏全是 SCHEMA_MISMATCH；一个 HTTP 形态测试 | 请求与应答线上从未见过（B 级）；没开素材预审白名单的账户会怎样答；任务详情 / 素材 / 日志与新建未做；HTTP 形态 |
-| `qianchuan account-budget-set` | 未抽样 | 未验证 | — | 写命令只走页面（--transport http 是用法错误）；请求带按页面公式算的 qc-date / qc-key / qc-auth，页面传输读得到 csrftoken 时带 X-CSRFToken | 离线：假平台写入全矩阵（预览只读、身份 79、单发、读回、耐心读回、拒绝、丢答、空答、无 data、受理未生效、墙、登录、发不出、其他模式挡下、复原往返）；请求逐字对照页头代码（元×100000 的整数 / 不限预算发 ""）；页面最低 1000 元与 100 元幅度只作建议；变异检查 | 写请求与应答线上从未见过（B 级）；已设日预算的账户的读回形状；拒绝（最低、幅度、次数）的原话；React 预算组件的请求；次日生效未做；未真实执行 |
-| `qianchuan ai-repair-auto-approve` | 未抽样 | 未验证 | — | 同 account-budget-set（只走页面；自己算的 qc-* 头；X-CSRFToken 同上） | 离线：同一写入矩阵；请求逐字对照卡片开关与开启确认框（开 {Status:1,KeepOriginalMaterial}、关 {Status:0}）；开时必须明说 --original keep 或 delete（页面默认勾「删除原素材」）；状态与读回只比卡片的 status（A），计数不读——开着的卡片没有 inactiveData 也能复原（开 → 关往返测试）；预览和改动过（或可能改动过）开关的运行，结果带 restoreNote 写明复原只复原开关（被拒的写、--from 不成立、什么都不改的运行不带）；变异检查 | 写请求与应答线上从未见过（B 级）；status 1 没见过；保留 / 删除的选择没有任何读能看到；开着期间已采纳的修复与被删的原素材复原不了；未真实执行 |
-| `buyin promotions` | 是（页面签名） | **不支持** | — | 是（签名） | 一次 HTTP 请求：200、`application/json`、**0 字节**，与浏览器内无签名请求相同 | 「页面出签名、本地发送」的混合方式没做 |
-| `buyin authors-live` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线回放：1 个应答 20 行，其中只有 5 个字段有值） | 推荐副作用；翻页；其他字段何时有值；HTTP |
-| `buyin authors-rank` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起；其他榜单类型、日期类型、行业筛选（没见过请求，不提供）；HTTP 与页面对账 |
-| `buyin authors-search` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线回放：1 个应答 20 行） | 推荐 / 搜索副作用；关键词、翻页；HTTP |
-| `buyin authors-square` | 未抽样 | 未验证 | — | 未验证（POST：HTTP 会先发防伪令牌；百应签名按接口） | 无（离线回放：1 个应答 20 行） | 推荐副作用；筛选、翻页；HTTP |
-| `buyin crm-authors` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起；状态页签与筛选；更大的 page_size；HTTP |
-| `buyin data-content` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样；内容明细、商品明细 |
-| `buyin data-financial-orders` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样；其他时间类型；多次结算；已结算订单 |
-| `buyin data-operating` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样；其他窗口 / 媒体类型 / 商品榜 |
-| `buyin data-selection` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样；搜索曝光榜；book 第 1 页以后 |
-| `buyin data-user` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样 |
-| `buyin delivered-products` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 页面与 HTTP 的真实抽样；第 1 页以后的分页；其他状态码与筛选 |
-| `buyin institutions` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 广场第 2 页起；金额单位；筛选常量的其他取值；交易榜只能取前 20（无翻页参数）；HTTP |
-| `buyin peer-categories` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | HTTP；其他账号的本店类目 |
-| `buyin peer-shops` | 已抽样（2026-09-29，1 次，合约检查通过） | 不支持（平台拒绝无页面签名的请求；`HTTP_UNSUPPORTED`） | — | 是（HTTP 被拒，页面照答） | 页面 1 次退出 0、合约检查通过；HTTP 1 次被拒；没有做逐字段对账，单位没有与页面显示对照 | 第 2 页起与 `has_more` false 的终止；非空 `--query` / `--first-cate`；其他排序；`sec_shop_id` 是否稳定；HTTP |
-| `buyin sample-orders` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 任何非空行（默认只出字段形状）；`order_type` 3 的含义；其他页签；HTTP |
-| `buyin sample-status-counts` | 已抽样（2026-09-29，1 次，合约检查通过） | 独立运行成功（2026-09-29，1 次，合约检查通过） | 文件；`--session-from chrome` | 否（无页面签名照答，1 次观察） | 结构级：页面与 HTTP 各 1 次退出 0、合约检查通过；没有做逐字段对账，单位没有与页面显示对照 | 状态码 20、21 的名字；枚举与计数键的对应；其他订单类型；HTTP |
-| `buyin promotion-cos-ratio` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：前读请求与抓包逐项一致，5 个抓包应答回放通过；写请求由页面代码推出，逐字断言；所列变异集全部杀死或为等价变异（第 10 节）；73 个抓包行的 `cos_info.edit_cos` 全是空串、无 `edit_cos_ad` 键，待生效标记与「种类」要求已加） | 写请求本身；双佣金的读回字段 `cos_info.cos_ratio_ad`（无抓包行）；下调次日生效在行里的表现；待生效标记的非空形态（要在一次真实下调之后读行）；`product_info` 过滤 |
-| `buyin promotion-close` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；待生效关闭的行长什么样；关闭生效后是什么状态 |
-| `buyin promotion-recover` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；待生效关闭的行 |
-| `buyin promotion-open` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 单个 / 批量两个写请求；状态 3 / 5 / 6 的行与 `remove_reason`（本店抓包没有） |
-| `buyin promotion-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；读回是「行消失」，只在应答完整时成立） | 写请求本身；删除后行是否消失（页面说移入未推广商品）；`product_info` 过滤 |
-| `buyin promotion-create` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身与应答（`succ_product_ids`）；新推广的行；哪些商品可推广 |
-| `buyin promotion-strategy-create` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；体是完整创建页的提交构造器，不是弹窗的；应答按创建页自己的读法：只有空的 `error_strategy` 列表也算确认） | 写请求本身；应答；状态 3 的行；`strategy_source` 是否出现；主表的 `strategy_id` 与抽屉的是否同一个（结果的 `createdStrategies` 是主表读到的，抽屉的号用 `promotion-strategy-state` 读） |
-| `buyin promotion-auto-launch` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包一致，1 个抓包应答回放通过） | 写请求本身；关闭后设置的 `status`（页面渲染读法是 2）；关闭前记录的 `raw` 能否重填页面表单 |
-| `buyin promotion-auto-recover` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：门的请求与抓包一致；写与配置读只由页面代码推出） | 全部三个请求（本店不提供这个开关：`is_auto_recover` false） |
-| `buyin promotion-strategy-close` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：请求由页面代码推出，逐字断言 `strategy_ids` 是逗号连接的文本；假平台按页面代码的行契约作答；所列变异集全部杀死；指定达人策略拒发） | 写请求本身；抽屉列表应答（从未见过）；关闭后的行（读回判据：不再提供「关闭」且提供「恢复推广」；已结束不算证明）；生效时点 |
-| `buyin promotion-strategy-recover` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；指定达人策略拒发） | 写请求本身；已关闭的行；恢复后的行（读回判据：不再提供「恢复推广」且策略重新生效：状态 1 / 4 或提供「关闭」） |
-| `buyin promotion-strategy-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；读回是完整列表里的缺席；指定达人策略拒发） | 写请求本身；列表应答；立即还是次日生效（页面有「次日0点移除」） |
-| `buyin promotion-risk-shield` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：请求是改状态的 GET，query 由页面构造器逐字断言；读回列 `open_status` 有抓包（每行 2）；所列变异集全部杀死） | 写请求本身与应答 `data.is_success`；2 以外的 `open_status`；平台是否因屏蔽设置改动佣金 |
-| `buyin promotion-highlights` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：form 体（`qs.stringify`）逐字断言；读回列有抓包（每行空串）；所列变异集全部杀死；另一半不写时按行原样带过去，必须已满足页面规则（≤100 字、链接空或含前缀、无首尾空白），否则拦下；写不回的旧值列在 `restoreNotWritable`） | 写请求本身（content-type 是 axios 对字符串体的默认）；非空亮点的行；平台自己的限制与敏感词检查 |
-| `buyin promotion-strategy-cos-ratio` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：单个策略的 `strategy/edit` 与批量的 `edit_all` 请求由页面代码推出，逐字断言键序与类型；策略抽屉列表应答从未见过，行契约严格检查，新加的读取部分宽松；假平台全矩阵；所列变异集全部杀死或为等价变异；指定达人策略拒发） | 写请求本身（待抓包对照：单个的 `edit` 与批量的 `edit_all`）；抽屉列表应答；待生效调整标记的非空形态（要在一次真实下调之后读行）；双佣金第二值作读回字段；下调次日生效在行里的表现 |
-| `buyin promotion-low-cos-edit` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：`batchEditStrategyCosRatio` 请求由页面代码推出，逐字断言条目顺序、`product_id` 为文本、固定行的第二值有无；低佣金抽屉列表与商品策略列表的应答都从未见过，行契约严格检查；假平台全矩阵；所列变异集全部杀死或为等价变异；指定达人策略（`kol_type` 2）拒发；打印的请求里 `product_id` 被写基础库遮成 `<digits>`，结果的 `requestMasking` 与 `strategies` 给真实配对） | 写请求本身（待抓包对照；本店目前没有低于门槛的策略）；两个列表的应答（低佣金抽屉列表与商品策略列表，都从未见过）；平台处理时延与低于门槛值的反应；本店目前没有目标 |
-| `buyin promotion-features` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包逐项一致，抓包应答回放通过，一个键一个键的改型变体都判不符） | 其他店铺；HTTP |
-| `buyin promotion-overview` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包逐项一致，抓包应答回放通过，改型变体全判不符） | `good_products` 的行（抓包为空）；各计数的含义；其他店铺；HTTP |
-| `buyin promotion-tips` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上） | 其他提示种类；非空的 `product_ids`；HTTP |
-| `buyin promotion-low-cos-notice` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上） | 非空 `items` 的行；`shop_view_low_cos_limit` 的单位；HTTP |
-| `buyin promotion-risk-creators` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上） | `num_map` 里键 2 的含义；HTTP |
-| `buyin promotion-low-cos-strategies` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面代码推出，从未抓到；应答从未见过；行只出形状，`--raw` 出原行；大于 2^53 的整数判不符；写侧 `promotion-low-cos-edit` 用同一个列表找目标） | 整个应答；抽屉默认筛选；HTTP |
-| `buyin promotion-migration-products` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上；抓包应答为空，行只出形状） | 迁移商品行；HTTP |
-| `buyin promotion-migration-result` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上） | 有迁移任务的店铺；`error_product` 的行；HTTP |
-| `buyin promotion-circle-suggestions` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：同上；抓包 10 行，`--max-pages 1` 回放） | 为什么建议某商品；其他页大小；HTTP |
-| `buyin promotion-strategy-state` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面代码推出，应答从未见过；行契约严格检查，`strategy_id` / `status` / `operations` 必需；默认输出只含策略自己的配置字段，不含达人信息；有待生效调整标记的行多 `pendingAdjustment`） | 整个应答（行的字段都是页面代码的读法）；抽屉默认筛选；待生效标记的非空形态；HTTP |
-| `buyin promotion-strategies` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面代码推出，应答从未见过；默认行只出形状，键名里的 ID 脱敏） | 整个应答；抽屉默认筛选；HTTP |
-| `buyin promotion-unpromoted` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面代码推出，同接口两个抓包应答为空；默认行只出形状） | 非空应答；页签是否还带别的键；HTTP |
-| `buyin auto-launch-conf` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包一致，1 个抓包应答回放通过，5 个改型变体全被拒） | 其他 status；从未开启的店铺；HTTP |
-| `buyin cos-ratio-limits` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包一致，2 个抓包应答回放通过） | 带 `product_ids` 的形式与逐商品的范围（打开行的佣金表单时页面才发这个请求，未抓到）；HTTP |
-| `buyin exclusive-plans` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包一致；抓包应答为空；默认行只出形状，`--raw` 出原行；大于 2^53 的整数判不符；键名里的 ID 脱敏） | 任何非空应答；HTTP |
-| `buyin targeting-plans` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（同上） | 任何非空应答；HTTP |
-| `buyin stepped-plans` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（同上） | 任何非空应答；HTTP |
-| `buyin ladder-plans` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（同上） | 任何非空应答；HTTP |
-| `buyin sample-free-rule` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：读请求与抓包逐项一致，抓包主表应答回放通过，改型变体全判不符；写请求由页面代码推出，逐字断言） | 写请求本身与应答；`product_info` 过滤；`operate_free_type` 为 1 的行 |
-| `buyin sample-buy-rule` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；买样返款门槛在平台侧的其他限制；批量设置对 `can_buy_style` 为 false 的商品页面是否另有入口（单行按钮是禁用的，命令照单行拦） |
-| `buyin sample-auto-free-close` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；本店抓包没有目标行） | 写请求本身与应答；关闭后行的 `operate_free_type` 变成什么 |
-| `buyin sample-audit-approve` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包只差页面自己的 `order_id` 搜索字段，空应答回放通过；写请求由页面代码推出） | 非空订单行；写请求本身与应答；`order_id` 过滤 |
-| `buyin sample-audit-reject` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上；拒绝理由与备注在平台侧的其他限制 |
-| `buyin plan-targeting-stop` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包逐项一致，空应答回放通过；写请求由页面代码推出） | 非空计划行；写请求本身与 `data.failed_plan_id`；停止生效后的行 |
-| `buyin plan-targeting-resume` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上；待停止的行长什么样（`close_left_time`） |
-| `buyin plan-targeting-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；读回是「计划消失」，只在整表读完时成立） | 同上；删除后计划是否消失 |
-| `buyin plan-targeting-end-time` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；日期格式与最早时间 |
-| `buyin plan-stepped-settings` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包逐项一致，空应答回放通过；写请求与 `checkPromotion` 由页面代码推出） | 非空计划行；写请求本身；`checkPromotion` 应答形状 |
-| `buyin plan-stepped-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 非空计划行；写请求本身；删除后计划是否消失 |
-| `buyin plan-exclusive-create` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包主表请求一致（`product_info` 是页面自己的搜索字段），主表应答回放通过；写请求由页面代码推出） | 写请求本身与应答（`self_manage_failed`、`failed_ids_new`）；专属计划是否出现在主表；每个商品的佣金范围；选品器的行（`is_pass` / `must_buy_sample` / `can_buy_style` / `can_apply_style` / `is_cross_border`，从未抓过、不读）；买样返款关时平台存的 `buy_volume_limit` |
-| `buyin coop-exclusive-author-status` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读与写都只由页面代码推出；达人列表从未抓过） | 达人列表的请求与行；写请求本身（表单）；读回是否立刻显示新状态 |
-| `buyin coop-exclusive-author-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上；删除后达人是否从列表消失 |
-| `buyin coop-crm-auto-enter` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：门与设置两个读请求与抓包逐项一致，两个抓包应答回放通过，改型变体全判不符；写请求由页面代码推出） | 写请求本身与应答；读回是否立刻反映；`set_status` 的含义 |
-| `buyin coop-crm-tag-create` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包逐项一致，空应答回放通过；写请求由页面代码推出） | 写请求本身与 `tag_ids`；非空标签行；平台对名字的其他限制 |
-| `buyin coop-crm-tag-rename` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；子账号是否可改；改名的延迟 |
-| `buyin coop-crm-tag-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 写请求本身；子账号是否可删；标签 id 的类型 |
-| `buyin crm-tags` | 未抽样 | 未验证 | — | 未验证（百应签名按接口；同服务的 `crm-authors` 被拒） | 无（离线：请求与抓包逐项一致，空应答回放通过，改型变体全判不符） | 非空应答；HTTP |
-| `buyin coop-crm-author-add` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：读库列表的请求与抓包逐项一致，抓包应答回放通过，改型变体全判不符；创作者搜索与写请求由页面代码推出，逐字断言） | 写请求与应答；按抖音号搜索的应答；带标签 / 跟进人的库行；平台收到新条目后是否通知达人；列表行是否带 `is_focus` |
-| `buyin coop-crm-author-remove` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包逐项一致，回放通过；写请求由页面代码推出） | 写请求本身与应答；移除后库列表是否立刻不再显示；`pair_id` 稳定性 |
-| `buyin coop-crm-author-follower` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：库列表读与抓包一致；跟进人列表与写请求只由页面代码推出） | 跟进人列表的应答；写请求与应答；带跟进人的库行（`follower` / `follower_list`） |
-| `buyin coop-crm-author-tags-add` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；标签行整行原样回送） | 写请求与应答；带标签的库行（`tags`）；`is_cover_tag` 的语义 |
-| `buyin coop-crm-author-tags-set` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上 |
-| `buyin crm-followers` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与页面代码一致；应答形状只由页面代码推出，改型变体全判不符；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 应答的真实形状；HTTP |
-| `buyin coop-shop-orien-status` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：列表与写请求都只由页面代码推出，表单体逐字断言；**整个家族从未抓过**） | 列表的请求与应答、行键、`id` 类型；写请求（表单）与应答 |
-| `buyin coop-shop-orien-delete` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上；删除后行是否消失 |
-| `buyin coop-shop-orien-cos-ratio` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上） | 同上；编辑器允许的佣金范围；`low_cos_limit` 是否硬下限 |
-| `buyin shop-orien-plans` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与页面代码一致；应答形状只由页面代码推出，改型变体全判不符；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 应答的真实形状；HTTP |
-| `buyin plan-targeting-edit` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：计划列表读请求与抓包逐项一致，抓包空应答回放通过；`shopab` 读请求与抓包逐项一致、抓包应答回放通过、改型变体 5 个全判不符；写请求与 `checkPromotion` 由页面代码推出，逐字断言） | 写请求本身与应答（code 0 / 40005）；`checkPromotion` 与计划行（含待生效佣金 `new_cos_ratio`）的真实形状；页面不显示的控件发什么；商品自己的佣金上限 |
-| `buyin exclusive-authors` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面代码推出、逐项断言；应答形状只由页面代码推出，改型变体 29 个全判不符；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 应答的真实形状；平台是否遵守 app_id / status 过滤与每页 20 行；HTTP |
-| `buyin plan-targeting-list` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包逐项一致，抓包空应答回放通过，改型变体 7 个全判不符；行字段由页面代码推出，改型变体 21 个全判不符；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 任何非空行的真实字段；「加载更多」的展开；HTTP |
-| `buyin plan-stepped-list` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包逐项一致，抓包空应答回放通过，改型变体 5 个全判不符；行字段由页面代码推出；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 任何非空行的真实字段；HTTP |
-| `buyin sample-audit-list` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求与抓包逐项一致，抓包空应答回放通过，改型变体 5 个全判不符；行字段由页面代码推出，改型变体 17 个全判不符；HTTP 一次请求、空 200 判 SCHEMA_MISMATCH 已测） | 任何非空订单行；其他页签；HTTP |
-| `buyin settle-refunds` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求、应答与行都由页面自己的代码推出，B 级，这个页签从未抓包；假平台只答页面代码读的形状；改型变体全判 SCHEMA_MISMATCH） | 任何真实应答；服务费视图（order_type 2）；筛选；第 2 页起；金额与页面显示对照；HTTP |
-| `buyin service-fees` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求由页面的共用表格与搜索表单代码推出，应答与行也是页面代码，B 级，从未抓包；页面的 90 天与一年限制在发送前拒绝） | 任何真实应答；筛选与 20 以外的页大小；第 2 页起；金额对照；HTTP |
-| `buyin distribution-orders` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：请求、应答与行都由分销订单页自己的代码推出，B 级，从未抓包） | 任何真实应答；筛选；第 2 页起（页面自己的第 2 页请求没有证据）；金额与费率对照；HTTP |
-| `buyin home-overview` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：近7天的请求与应答在首页抓到两次，键与形状逐项对照；昨日 / 近30天 是页面开关的另两个值，没抓过） | 昨日、近30天 的应答；每张卡片名字之外的含义；HTTP |
-| `buyin home-products` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：首页抓到一次，请求与应答形状逐项对照；计数的含义是页面自己的标签；页签只有页面代码） | 非空页签；payAmount 与页签商品价格的单位；HTTP |
-| `buyin data-advertising` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：卡片与趋势的请求和读法都由数据页自己的代码推出，B 级，两页从未抓包） | 任何真实应答；本店有没有这两页；各窗口；HTTP |
-| `buyin author-filters` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：两个页面的请求都抓到；达人榜的应答整份抓到，达人广场的应答被抓包截断，只按快捷筛选的代码读） | 达人广场应答的真实形状；其他内容类型与场景；HTTP |
-| `buyin author-square-conf` | 未抽样 | 未验证 | — | 未验证（百应签名按接口） | 无（离线：首页抓到一次（type 键、非空应答），请求与形状逐项对照；type 2 与各部分对应哪个筛选来自页面代码） | type 1 / 3 的应答；人群数与页面显示对照；HTTP |
-| `buyin peer-favorites` | 未抽样 | 未验证 | — | 未验证（同族的同行店铺列表经 HTTP 被拒） | 无（离线：请求由页面代码推出，B 级，这个页签从未抓包；行按已抓包的同行店铺形状与检查读，页面用同一个函数读两个页签） | 任何真实应答；第 2 页起；其他排序；sec_shop_id 是否稳定；HTTP |
-| `buyin peer-favorite-set` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：写请求与列表请求都由页面代码推出，B 级，整个家族从未抓包；读回读整份我的收藏，删除要读回里既无令牌也无同名店铺才判已核实；真实分发入口加假平台全矩阵，所列变异全部杀死） | 写请求本身与应答；列表的真实应答；sec_shop_id 是否稳定（复原用同一个令牌）；被收藏的店铺是否收到通知 |
-| `overview products` | 页面已读（2026-10-09，分支头的干净导出，抖店 + 罗盘 + 千川三站同时读，[第四十一节](docs/VALIDATION.md)；不给 `--aweme` 的两站版也读过） | 未验证 | 文件；`--session-from chrome` | 否（三个读各自的页面签名，见各自的命令） | 线上（第四十一节，页面传输，身份期望来自基线文件，三站 `MATCH`）：每个来源的 `total` / `returned` / 页数与各自单命令相同，每个来源的每一块与单命令对同一商品的那一行逐字段相同，ID 集合相同，读的时间是最慢那个来源的；离线：三个来源同时读；准备阶段点名没有标签页 / 登录页 / 不是期望的登录，身份每站只问一次且先于任何列表；墙 / 登录失效即刻停整个运行、没有结果（墙压过登录失效，不论哪个站、哪一页先遇到；HTTP 下各站传输队列里等着发的请求也不发）；全外连接按商品 ID 文本对齐；变异 107 个全杀 | `--transport http`（三站 HTTP 下的整套没有跑过）；墙 / 登录失效的停止行为只有离线证据（线上没法也不该按需触发）；抖店列表与选品抽屉的并行没量过（默认一个接一个）；选品抽屉按 `--aweme` 只覆盖一个抖音号；行是经营数字，只进 `--out` 文件（0600）或 `--print` |
-| `api` | 是 | 可用（调用方负责发什么） | 同上 | 否 | 用它做了百应那一次 | 写入没有在 HTTP 上做过 |
-| `sign-check`、`capture`、`doctor` | 是 | 无（比较页面签名、记录页面、看浏览器，只属于页面 / 调试端口） | — | — | — | — |
-| `session export`、`session status` | — | — | export 读 Chrome-Debug（不发平台请求）；status 只读文件 | export 需要 | export 四个站点各一次；status 用真实文件 | — |
-| `session identity` | 是（只读） | 独立（四个身份接口无页面签名照答，各 1 次观察） | 同上 | 否 | 2026-09-29 四个站点各用页面和 HTTP 问一次（共 8 个 GET，全 200）：页面与 HTTP 返回的完整 ID 逐字段相同（内存比较，布尔）；没有给期望，全部 `OBSERVED`；离线测试 26 条 | `session identity` 本身带期望的 `MATCH` / `MISMATCH`（前置核对的 `MATCH` 在 2026-10-01 千川第二批验收里跑过，见下节；`MISMATCH` 的退出 79 在 2026-10-09 见过，见下节）；自然过期、多店铺；每个接口只有 1 次观察；出口网络路径是否相同 |
-
-### 账号 / 店铺身份（前置核对已实现并做过独立审查；四个接口在页面与 HTTP 下各验证了一次；`MATCH` 在四个站点的命令上都出现过，`MISMATCH`（退出 79）2026-10-09 在四个站点各见过一次）
-
-会话文件里存着 Cookie、UA 和千川的 `aavid`，但工具**不知道这份会话属于谁**。要区分四件事：**会话来源**（登录态怎么到手的）、**声称**（会话里保存的 `aavid`——只是声称，不代表核对过）、**平台返回**（对一个只读身份请求的应答）、**用户期望**（`--expect-shop-id` 等，由调用方给，不从会话文件读）。只有「平台返回」对照「用户期望」才叫核对过。
-
-- `dy session identity`：每个站点一个只读 GET（抖店 `shopInfo`、罗盘 `get_account_info`、千川 `user/info`、百应 `getUser`，来自 2026-09-28 的页面抓包；同一个店铺 ID 在四站应答里同值），出对照报告。`MISMATCH`（期望不符、各站互相不一致、平台返回的广告账户不是声称的）退出 **79**（不占用 77，会话本身是有效的）；`UNVERIFIABLE`（没有可用应答或读不到期望的字段）退出 1，**绝不当通过**；平台说登录失效 / 风控墙照旧立即停，已经问到的站点照常输出；会话里没有某个站点的 Cookie（什么都没发）只记该站 `UNVERIFIABLE`，不拖累其他站点；退出码取最紧急的：76 > 79 > 77 > 1。千川的身份请求带着声称的 `aavid`，平台答「同一个」不算独立证据（详见方案）。
-- 2026-09-29 对这四个接口在页面与 HTTP 下各问了一次（[验证记录第十一节](docs/VALIDATION.md)）：都答，HTTP 不带页面签名也答（包括页面会给它加签名的三个；百应的签名强制是按接口的：`getUser` 不强制，`getList` 强制），页面与 HTTP 返回的 ID 逐字段相同。这是一个账户、每个接口一次的观察；那一次没有给期望，所以只有 `OBSERVED`，当时 `MATCH` / `MISMATCH` 没有在真实平台上跑过（之后的情况见下一条的末尾）。方案、证据、后续方案（导出时记录身份，只有方案）见 [docs/IDENTITY-PLAN.md](docs/IDENTITY-PLAN.md)。
-- **前置核对（`--expect-shop-id`、`--expect-user-id`、`--expect-aavid`，或 `DY_EXPECT_*`；`src/identity-guard.mjs`）**：具名命令、`api --execute`、`sign-check --execute` 给了该站点能核对的期望时，在命令自己的请求之前先发一个只读身份 GET（每次运行每个传输一个，分页循环共用；账本里 `purpose: identity-precheck`，计入请求数），对照期望：`MATCH` 才继续；不符退出 **79**，问不出来（身份请求没答、答案里读不到期望的字段）退出 1，**两种情况命令自己的请求都不发**，76 / 77 照旧。没给期望：什么都不问，一切照旧。旗标给了该站点核对不了的字段是用法错误，环境变量里的则略过并明说；环境变量设了但为空或不是数字，在能核对它的站点是用法错误。千川：身份请求带的是**命令实际操作的 `aavid`**（`--aavid`、标签页 / 会话里的，`api` 则取请求自己的 `aavid`），平台回的广告账户是回显，所以要连 `--expect-shop-id` 一起给才有独立证据。核对和后面的请求是两个请求，不是原子的：写入之后仍要读回。`capture` 不发自己的请求，核对不适用。**2026-10-01 千川第二批验收**：02:01 之前的运行（01:20、01:34）是 `identity: NOT_CHECKED`（当时没有独立的店铺 ID）；从 02:01 的运行起每条命令都带着期望（`DY_EXPECT_SHOP_ID` 与 `DY_EXPECT_AAVID`，只在子进程的环境里、不进日志），期望是店铺 ID 与广告账户号，取自项目自己 2026-09-28 原生抓包里的历史基线（不是你手给的，也没有拿刚读到的应答当期望），每条命令的结果都是 `MATCH`；当时 `MISMATCH` 没有在真实平台上见过（2026-10-09 见到了，见下一条的末尾）。
-- **2026-10-09，`MISMATCH` 第一次在真实平台上见到**（[VALIDATION 第三十五节](docs/VALIDATION.md)）：四个站点各跑一条读命令，`--expect-shop-id` 给一个编造的数字，四次都退出 **79**（`[IDENTITY_MISMATCH] … the request itself was not sent`），请求账本里各只有那一个只读身份 GET，没有回显任何 ID。`MATCH` 此前在千川（2026-10-01 第二批验收起，期望是历史基线）和抖店、罗盘、百应的空闲窗口前后读数（第二十九至三十一节，期望来自仓库外有出处的基线文件；第二十七、三十一节经 `tools/with-identity.mjs` 只进子进程的环境）里出现过。
-- 没有做：`session export --record-identity`（方案 A，导出时记录身份）；期望值仍然只能来自有出处的基线文件或你自己的记录，从不来自当前应答。
-
-会话失效时（乱码会话实测）：抖店答 `code 10008 「登录信息已失效，请重新登录~」`，判 77；罗盘答 `st 100704 「服务器错误」`，不是登录话术，如实报 `PLATFORM_ERROR`（退出 1）；千川答 HTTP 403 `Forbidden`，报 `HTTP_STATUS`（退出 1）。所以 HTTP 模式下这两个站的失效会话不会自动得到 77——看到这类报错先 `session status`、重新导出，再对比页面传输。
-
-## 覆盖范围与进度
-
-开发总入口见 [功能模块总图与开发清单](docs/MODULE-MAP.md)：五个平台、公共底座、本地/第三方能力、稳定功能编号、逐命令验收和待归类范围。接续开发先按总图确认范围，再查下面的接口地图与验证记录。
-
-换窗口接手先读 [docs/HANDOFF.md](docs/HANDOFF.md)：当前提交、真实验收范围、页面与 HTTP 的支持范围和限制、待办、可并行的分包和必须遵守的约定。
-
-五个模块的范围及历史接口见 [总图](docs/MODULE-MAP.md) 和 [接口地图](docs/FEATURE-MAP.md)。当前共 380 条注册业务命令（261 读、119 写），千川 105 条。已有读取抽样不代表整个模块完成；千川的计划、素材与标签、定向包（基础规格；复制被平台拒绝）、图文、导出任务的写命令已在工具自己新建的测试对象上真实执行并清理（2026-09-30、2026-10-01 两批；`plan-edit-aigc` 的写请求 2026-10-01 才第一次发出；素材改名与打标签的读回当时只到 ACCEPTED_UNVERIFIED，图片删除是 OBSERVED_DESIRED_STATE，各命令的判词看对应的行），2026-10-08 与 10-09 又在测试计划上跑了放量计划的创建与删除、控成本计划的逐项调整（含改成长期）、建后立即暂停、整计划更新的几个值、一条命令导出和批量建三条计划（[第三十三节](docs/VALIDATION.md)、[第三十五节](docs/VALIDATION.md)、[第三十八节](docs/VALIDATION.md)），其余写命令只有离线验证；规则新建已被当前账号的平台升级策略禁用，规则写入仍未验收。新电脑上的命令顺序见 [新电脑上手手册](docs/PLAYBOOK.md)；最新进度见 [交接](docs/HANDOFF.md)、[千川交付](docs/QIANCHUAN-CRUD.md) 与 [验证记录](docs/VALIDATION.md)，Codex 那一轮见 [接手记录](docs/HANDOFF-2026-09-30.md)。
+| 文档 | 内容 |
+|---|---|
+| [docs/PLAYBOOK.md](docs/PLAYBOOK.md) | 新电脑上手手册：从启动浏览器到建计划、调整、删除，一步一条命令 |
+| [docs/REFERENCE.md](docs/REFERENCE.md) | 完整参考：准备、常用命令的示例、会话文件直连（HTTP）、全部命令的逐命令表 |
+| [docs/HANDOFF.md](docs/HANDOFF.md) | 当前状态、缺口、约定——接手开发先读这一份 |
+| [docs/VALIDATION.md](docs/VALIDATION.md) | 验证记录：每次真实读写做了什么、结论与边界 |
+| [docs/MODULE-MAP.md](docs/MODULE-MAP.md)、[docs/FEATURE-MAP.md](docs/FEATURE-MAP.md) | 功能总图与接口进度 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/WRITE-PLAN.md](docs/WRITE-PLAN.md)、[CLAUDE.md](CLAUDE.md) | 两种传输的取舍与证据；写命令的契约；开发约定与历次进展 |
 
 ## 开发
 
-```bash
-npm test                     # 离线测试，不连浏览器
-npm run extract:aming        # 从阿明参数表重新生成接口目录
-```
-
-| 路径 | 内容 |
-|---|---|
-| `bin/dy.mjs` | 入口 |
-| `src/` | CDP 客户端、页面传输、HTTP 传输（`http-transport.mjs`）、Cookie 罐（`cookies.mjs`）、会话文件（`session.mjs`、`session-chrome.mjs`）、传输选择（`transports.mjs`）、风控判定（`risk.mjs`）、身份模型与前置核对（`identity.mjs`、`identity-guard.mjs`）、请求账本、站点表、请求构造、应答信封、判定词、分页、页面驱动（`page-driver.mjs` 校验 / 运行脚本，`page-driver-page.mjs` 页内引擎，`page-driver-labels.mjs` 结果里可以说的词）及它接进 `capture` 的部分（`capture-script.mjs`：脚本文件与窗口的检查、登出规则、`driver` 记录）、抓包自己的模块（`interrupt.mjs`、`out-file.mjs`、`redact.mjs`、`tab-lock.mjs`、`ws-client.mjs`）、命令 |
-| `tools/` | 接口目录抽取、抓包汇总、两次结果对账（`compare-outputs.mjs`）、抓包的真实浏览器表（`capture-e2e.mjs`，含 `script-*` 二十一行）与不带 `--script` 的运行的差分（`capture-differential.mjs`）、页面驱动的脚本离线检查（`driver-check.mjs`）、页面驱动的真实浏览器表（`driver-e2e.mjs`）、隐藏标签页 6 分钟实验（`driver-hidden-long.mjs`）、变异检查（`driver-mutation.mjs`、`driver-mutants.mjs`；`capture --script` 的是 `capture-script-mutation.mjs`、`capture-script-mutants.mjs`）、证据战役阶段 0 的两个小工具（`capture-names.mjs`：读 `capture --block-writes` 的结果文件，只印名字与形状；`with-identity.mjs`：把身份基线文件里的值只放进子进程 `dy` 的环境；它们的变异检查是 `w0-tools-mutants.mjs`；都不是 `dy` 的命令，总图 [LOCAL-05](docs/MODULE-MAP.md)、[LOCAL-06](docs/MODULE-MAP.md)；2026-10-08 起在真实的窗口结果与读命令上用过，[VALIDATION 第二十七节](docs/VALIDATION.md)）、`start-debug-chrome.sh`（在新电脑上起带调试端口、单独用户数据目录的 Chrome；`--print` 排练；不碰别的 Chrome；总图 [LOCAL-07](docs/MODULE-MAP.md)，离线测试有 `--print`、拒绝情形，和用替身程序走真实启动路径的，没有启动过真实的 Chrome）、`http-write-probe.mjs`（千川计划日预算的 HTTP 写探针：对一条已暂停的测试计划发一个改计划日预算的写（`plan-budget` 的那个请求，不涉及账户日预算 `account-budget-set`），问千川强不强制页面签名；不是 `dy` 的命令，写入底座仍拒绝 HTTP 写；总图 [LOCAL-08](docs/MODULE-MAP.md)；2026-10-09 在线上跑过一次，[VALIDATION 第三十八节](docs/VALIDATION.md)） |
-| `reference/` | 由阿明参数表抽出的接口清单（JSON） |
-| `docs/` | 架构、功能地图、功能模块总图、接口目录、探针计划（历史）、写入准备、身份方案、验证记录、交接（[HANDOFF](docs/HANDOFF.md)）、新电脑上手手册（[PLAYBOOK](docs/PLAYBOOK.md)） |
+- `npm test`：全部离线，不连浏览器、不碰平台，几分钟内跑完。
+- 账号标识、店铺名、商品标题、经营数字不进仓库；抓包和结果文件放在仓库之外。
+- 提交前的检查与合并流程见 [tools/dev/README.md](tools/dev/README.md)。
+- 这个仓库是一份不带开发历史的快照。

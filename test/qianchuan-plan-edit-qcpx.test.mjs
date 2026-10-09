@@ -42,6 +42,8 @@ test('a code that is neither 1 nor 2 cannot be classified (blocked even when "on
     assert.deepEqual(odd.seen, [DETAIL]);
     const flag = await go(['--id', PLAN, '--to', 'off', '--execute'], fresh({ plans: { [PLAN]: formPlan({ qcpxAllowed: false }) } }));
     assert.match(item(flag).detail, /operation\.qcpxOperation\.allowQcpx false: 暂不支持智能优惠券.*out of caution/);
+    assert.match(item(flag).detail, /the edit form's switch does not read that flag \(the plan drawer's info-bar switch does, for 全店托管 plans\), this tool treats false as a lock out of caution/);
+    assert.doesNotMatch(item(flag).detail, /the page never reads that flag/, 'the drawer reads the flag (AdDetailTabs~5 module 303585 @31311): the old sentence was false');
     assert.deepEqual(updatesOf(flag), []);
     const already = await go(['--id', PLAN, '--to', 'on', '--execute'], fresh());
     assert.equal(item(already).outcome, 'NO_CHANGE_NEEDED');
@@ -77,6 +79,8 @@ test('help: the switch is not locked in edit mode, the confirmation, the platfor
     assert.match(flat, /not locked in edit mode/);
     assert.match(flat, /「确定放弃智能优惠券专属的平台补贴吗？」/);
     assert.match(flat, /this tool never does that/);
+    assert.match(flat, /operation\.qcpxOperation\.allowQcpx false blocks the plan out of caution \(the page reads that flag only in the plan drawer's info-bar switch for 全店托管 plans, not in the edit form's switch\)/);
+    assert.doesNotMatch(flat, /the page never reads that flag/);
     assert.match(flat, /turns QCPX on by itself every time an operator opens the form of a plan whose QCPX is off \(configuration qcpx_default_open version 1, until the operator gives it up in the page's confirmation\)/);
     assert.doesNotMatch(flat, /first time/);
 });

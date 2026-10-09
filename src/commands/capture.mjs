@@ -74,7 +74,11 @@ export const help = `dy capture — record what a site page requests while it is
                      204 (it used to be failed, which replaced the page with an error page and lost its state); the values of
                      credential-named query parameters and headers are dropped from the recording (rule below); the exit code is 1 when a
                      matching request was not paused, could not be failed or the connection was lost (it used to stay 0); every entry of
-                     blockedRaw has answered and reason (and postDataBytes when the body came as bytes). Read the object back afterwards before concluding that nothing changed.
+                     blockedRaw has answered and reason (and postDataBytes when the body came as bytes). A matching request that needs a CORS preflight (a request to another origin with a JSON content type or a custom header)
+                     reaches the interception only after its preflight succeeded. The preflight is a request of its own — an OPTIONS to the same address — so it matches the text too and is failed: the request behind it is then
+                     never sent, and never recorded, because the interception never sees it (its body stays unknown: --block-writes lets the preflight, a read, go on and pauses and records the request after it — but a text given
+                     with it still fails the matching preflight). The run lists a request like that in notSent, not as an escape, with the reason that it failed the preflight, only when all four signals of --block-writes hold
+                     (below); anything else of it that was not paused is an escape. Read the object back afterwards before concluding that nothing changed.
   --block-writes     for learning what a write sends when its path is NOT known. Nothing is intercepted until --arm-after seconds have
                      passed (a timer: it does not check that the page has loaded) and the [ARMED] line is printed: change nothing in the page
                      before that line (the first line says so too), and load everything the form needs before it, because from then on the
@@ -85,7 +89,9 @@ export const help = `dy capture — record what a site page requests while it is
                      were not measured): XHR, fetch (also keepalive), sendBeacon, <a ping>, CSP violation reports and form posts of the page,
                      its same-site frames and its dedicated workers and — attached automatically — of its frames of other sites (sandboxed
                      ones too). While armed the page's own requests bypass service workers (Network.setBypassServiceWorker), so a page a
-                     service worker controls is intercepted in the page. The bypass is a setting of the tab (whoever else is connected to it
+                     service worker controls is intercepted in the page. So do the requests of its dedicated workers, each told in its own session: the page's
+                     bypass does not reach them (measured: a worker's POST went to the service worker, and what that forwards is not reliably stopped); a worker
+                     whose session refuses it is named ([UNCOVERED]). The bypass is a setting of the tab (whoever else is connected to it
                      gets it too, and the page uses the network instead of its worker's cache while armed); it is switched off when the
                      window ends and is gone when the connection closes (measured).
                      NOT intercepted, and what the tool says about it:
@@ -115,6 +121,21 @@ export const help = `dy capture — record what a site page requests while it is
                          other channels than HTTP requests and WebSockets (WebTransport, WebRTC data channels) are not looked for.
                        - a request the page queued with fetchLater(): the browser sends it itself when its delay is over or the page goes away, and does
                          not pause it (measured, Chrome 154): it reaches the platform, and is listed as escaped ([ESCAPED], exit 1) when the run sees it go.
+                       - a cross-origin request that needs a CORS preflight (a JSON content type, a custom header) reaches the interception only after its
+                         preflight succeeded: Chrome sends the preflight (an OPTIONS, a read: it passes) BEFORE the interception sees the request, and then pauses the request like any other.
+                         One whose preflight did not succeed is neither paused nor sent (measured, Chrome 154: a refused preflight, a closed port, a refused redirect — the server received the
+                         preflight at most, never the request). The run says so — lists it in notSent ([NOT_SENT]) with the reason, not as an escape — ONLY when all four signals hold, each seen by
+                         this run: (1) the network layer reported ONE request with the initiator "preflight" that names this request, in the request's own session (a dedicated worker's: in the
+                         session of the frame that made the worker, where its requests are paused); (2) that preflight failed: Network.loadingFailed for it (and no 2xx answer), or an answer with a
+                         status outside 2xx, or this run failed it; (3) the request itself ended in Network.loadingFailed, with no answer (responseReceived) and no sending
+                         (requestWillBeSentExtraInfo) reported; (4) no Fetch.requestPaused ever carried its network id (nor, without one, its method and address). Anything else that was not
+                         paused stays what it was — an escape ([ESCAPED], exit 1, complete false) when it was seen while armed; beforeArming or afterWindow (listed apart, exit 0) when it was seen before
+                         arming or after the window: a CORS error of the preflight family alone, a request without a preflight of its own on record (one that used
+                         a cached preflight, one whose preflight was reported in another session), a preflight answered 2xx (also one that does not allow a header of the request: the request's
+                         CORS error is its only word), a preflight that never reported a failure (the page gave the request up while it waited), a redirected request. The four signals are judged
+                         for a request seen before arming too: it is notSent when they show it, and otherwise stays in beforeArming, assumed to have gone out.
+                         A request the page started BEFORE arming and the browser sent while armed (one that waited for a slow preflight: startedBeforeArming; the next hop of a redirect answered
+                         after arming) is not paused either: it is listed as escaped.
                        - anything sent before arming (beforeArming) or after the window; and, when this command dies (SIGKILL, a crash) or the
                          connection to the tab drops, a request that is paused at that moment: Chrome lets it go.
                      blockWrites.complete is false whenever something of that list was found inside the window (items in uncovered, WebSocket
@@ -227,6 +248,10 @@ export function fetchPatterns({ blocks = [], armed = false } = {}) {
 /**
  * What to do with a request the browser paused: fail it (it matched a --block text, it is a write after arming, or — while a --script runs — it is a request that would end the
  * session: `logoutGuard`, see logoutRequest) or let it go on (a read). A paused request must always be answered one way or the other, or the page hangs. Exported for tests.
+ * A --block text fails whatever the method, an OPTIONS too — also the CORS preflight of a request that matches: it is a request of its own, to the same address, and failing it is what keeps the
+ * request behind it from ever being sent (the run then says that it was this run that failed its preflight: notSent, see notSentReason). The first fix of this branch let such a preflight go
+ * on, so that the request behind it would be paused and recorded; the two reviews of 2026-10-09 measured that the request is then held only as far as the pause holds — a window that ends, a
+ * connection that drops, a huge body — and it reached the target. Nothing exempts a preflight from a text.
  */
 export function pauseAction({ method, url, type, blocks = [], writesArmed = false, logoutGuard = false, siteId = null }) {
     const pattern = blockedBy(url ?? '', blocks);
@@ -239,18 +264,69 @@ export function pauseAction({ method, url, type, blocks = [], writesArmed = fals
 
 /**
  * The non-GET requests the tab sent (seen by the network layer) that were never paused by the interception layer — they left the
- * browser. `seen`: [{ requestId, method, url, phase, pattern }] (`phase`: before | arming | armed | after; an `armed` boolean is read
- * as armed / before), `interceptedIds`: the ids of the paused ones. Split by when they were sent: before arming or while it was
- * happening (expected: the page's own tracking), after the window was closed, or during it (an escape). Exported for tests.
+ * browser, unless the browser itself refused them before they left (`notSent`, see notSentReason). `seen`: [{ requestId, method, url, phase, pattern, notSent, sentPhase }]
+ * (`phase`: before | arming | armed | after — when the network layer reported the request; an `armed` boolean is read as armed / before; `sentPhase`: when the network stack
+ * last reported SENDING it — later than `phase` for a request that waited for its CORS preflight), `interceptedIds`: the ids of the paused ones. Split by when they were sent:
+ * before arming or while it was happening (expected: the page's own tracking), after the window was closed, or during it (an escape — also one the page started before arming
+ * and the browser sent while armed). Exported for tests.
  */
 export function reconcileWrites(seen, interceptedIds) {
     const left = seen.filter((w) => !interceptedIds.has(w.requestId));
     const phaseOf = (w) => w.phase ?? (w.armed ? 'armed' : 'before');
+    const early = (w) => ['before', 'arming'].includes(phaseOf(w));
+    const went = left.filter((w) => !w.notSent);
+    // (a request the page started before arming went out when the browser sent it: while armed — an escape —, or after the window)
+    const sentLater = (w, phase) => early(w) && w.sentPhase === phase;
     return {
-        beforeArming: left.filter((w) => ['before', 'arming'].includes(phaseOf(w)) && !w.pattern),
-        afterWindow: left.filter((w) => phaseOf(w) === 'after'),
-        escaped: left.filter((w) => phaseOf(w) === 'armed' || (w.pattern && phaseOf(w) !== 'after')),
+        beforeArming: went.filter((w) => early(w) && !w.pattern && !sentLater(w, 'armed') && !sentLater(w, 'after')),
+        afterWindow: went.filter((w) => phaseOf(w) === 'after' || (sentLater(w, 'after') && !w.pattern)),
+        escaped: went.filter((w) => phaseOf(w) === 'armed' || (w.pattern && phaseOf(w) !== 'after') || sentLater(w, 'armed')),
+        notSent: left.filter((w) => w.notSent),
     };
+}
+
+/**
+ * Was a request that the network layer reported, and the interception never paused, refused by the browser before it left? Chrome sends a cross-origin request that needs a CORS preflight
+ * only after the preflight succeeded, and runs the preflight BEFORE the interception sees the request (measured, Chrome 154) — so a request whose preflight did not succeed is neither
+ * paused nor sent. The run says so (the reason, a text) ONLY when all FOUR signals hold, each seen by the run; with fewer, null: the request stays what it was (escaped, beforeArming,
+ * afterWindow) — a real escape is never relabelled, and in doubt it is an escape.
+ *   1. `preflights`: the reports of the network layer of a request with initiator "preflight" that names this request, in its session (a dedicated worker's: in the session of the frame that
+ *      made it) — one per requestWillBeSent, so a preflight that was redirected counts twice. Exactly ONE; and the request is not a redirected one either (`hops` 1: an earlier hop was sent, and
+ *      the preflight on record is not known to be this hop's). Each: { status: the HTTP status of its answer or null, failure: what Network.loadingFailed said of it or null, stopped: this run failed
+ *      it and the browser confirmed }.
+ *   2. that preflight failed: it ended in Network.loadingFailed without a 2xx answer, or it was answered with a status outside 2xx, or this run failed it. A preflight answered 2xx — also one that
+ *      does not allow a header of the request —, one that reported nothing (the page gave the request up while it waited) and one answered 2xx that failed afterwards are NOT such a preflight.
+ *   3. `failed`: the request itself ended in Network.loadingFailed ({ errorText, corsError }), with no answer (`responded`) and no sending (`sent`: requestWillBeSentExtraInfo) reported.
+ *   4. `paused`: no Fetch.requestPaused ever carried its network id (nor, without one, its method and address): a paused request is the interception's.
+ * A CORS error of the preflight family on the request is consistent with all this and proves nothing by itself: it is only quoted. Exported for tests.
+ */
+export function notSentReason({ preflights = [], failed = null, responded = false, sent = false, paused = false, hops = 1 } = {}) {
+    if (hops !== 1) return null;
+    if (preflights.length !== 1) return null;
+    const pf = preflights[0];
+    const ok = Number.isInteger(pf.status) && pf.status >= 200 && pf.status < 300;
+    const refused = Number.isInteger(pf.status) && !ok;
+    const failedItself = pf.failure !== null && pf.failure !== undefined && !ok;
+    const byThisRun = pf.stopped === true && !ok;
+    if (!refused && !failedItself && !byThisRun) return null;
+    if (!failed || responded || sent) return null;
+    if (paused) return null;
+    if (refused) {
+        return typeof failed.corsError === 'string' && failed.corsError.includes('Preflight')
+            ? `its CORS preflight was refused (${failed.corsError})`
+            : `its CORS preflight was answered ${pf.status} (${failed.errorText ?? 'failed'})`;
+    }
+    // (a preflight this run failed — a --block text matched its address, or the logout guard of a script did — is said to be the run's doing: that is how it failed, and what the operator must be told;
+    // the network layer's words for it are quoted when it reported the failure, and a failure it did not report says what the run did)
+    if (byThisRun) return `its CORS preflight was failed by this run (${pf.failure ? (pf.failure.errorText ?? 'failed') : 'net::ERR_BLOCKED_BY_CLIENT'})`;
+    // (the preflight's own failure, in Chrome's words)
+    return `its CORS preflight failed (${pf.failure.errorText ?? 'failed'})`;
+}
+
+/** What Network.loadingFailed said, as one short text: Chrome's error, and its CORS error when it gave one. Exported for tests. */
+export function failureText(failed) {
+    if (!failed) return null;
+    return `${failed.errorText ?? 'failed'}${failed.corsError ? ` (${failed.corsError})` : ''}`;
 }
 
 // Credential values (headers, URL query values) are dropped before anything is kept; see src/redact.mjs. The body is kept as Chrome handed it over.
@@ -455,6 +531,26 @@ export async function run(opts, ctx) {
     const interceptedIds = new Set(); // the same keys, of the paused requests this command answered
     const stoppedKeys = new Set(); // "<session>|<network request id>" of the requests whose failing (or 204) the browser confirmed: they did not reach the platform
     const netHops = new Map(); // "<session>|<network request id>" -> how many events (hops) of it the network layer has reported
+    // What the network layer said about a request after it reported it (measured, Chrome 154; only while intercepting): the network stack reports what it SENDS
+    // (Network.requestWillBeSentExtraInfo), the answer (responseReceived) or the failure (loadingFailed: Chrome's error, and the CORS error when it is one). A cross-origin request that
+    // needs a CORS preflight is sent only after its preflight — a request of its own, whose initiator names the request — succeeded, and the preflight comes BEFORE the interception:
+    // one whose preflight did not succeed is reported, never paused, never sent (see notSentReason). The same keys as netHops; the preflights by the id of the request they are for
+    // (a dedicated worker's preflight is reported in its frame's session). The outcomes are judged at the end of the run, from what the network layer said by then — not as it stood when the request failed.
+    // (what the network stack says it SENDS — requestWillBeSentExtraInfo — is kept by the request's id alone, not by session: a dedicated worker's request is reported in the worker's own session, but
+    // its ExtraInfo comes in the session of the frame that made the worker, under the worker's request id — measured, Chrome 154. Looked up by the worker's key it was never found: the cross-check of
+    // signal 3 was blind for a worker's request, and a worker's request that the page started before arming and the browser sent while armed was called beforeArming. Chrome's request ids were
+    // measured as `<process id>.<counter>` (a worker's two requests: 59746.6, 59746.7), so an id seen in two sessions is taken for one request; were an id ever reused for two, keeping the
+    // sending by the id alone can only make a request look SENT — the safe direction.)
+    const sentAt = new Map(); // network request id -> the phase in which the network stack last reported sending it
+    const answers = new Map(); // key -> the HTTP status of the answer to it
+    const responded = new Set(); // keys of the requests for which the network layer reported an answer, whatever its status
+    const failures = new Map(); // key -> { errorText, corsError } (Network.loadingFailed)
+    const preflightsFor = new Map(); // network request id of a request -> [{ key, sid }]: the requests the network layer reported with initiator "preflight" that name it, and where (see notSentReason)
+    const pausedIds = new Set(); // the network ids that a Fetch.requestPaused carried, whatever was done with the request
+    const pausedAnon = new Set(); // "<method> <url without fragment>" of the paused requests that carried no network id (see writeKey)
+    const writeKey = (method, url) => `${method} ${String(url ?? '').split('#')[0]}`; // (the address a request is reported with and the one it is paused with may differ in the fragment)
+    const workerHops = new Map(); // network request id of a dedicated worker's request -> how many hops of it its own session has reported (it is paused in its frame's session under that id)
+    const interceptedRaw = new Set(); // "<network request id>#<hop>" of the paused requests this command answered: a dedicated worker's request is recognised by its id alone
     const pending = new Set(); // answers sent to the browser and not yet confirmed
     const sockets = new Map(); // "<session>|<request id>" -> { url } of the WebSocket connections that are open
     const socketFrames = new Map(); // "<session>|<request id>" -> { url, frames, bytes } sent after arming (a message is not a request: nothing can stop it here)
@@ -510,7 +606,8 @@ export async function run(opts, ctx) {
 
     // ---- sessions: the tab itself, and — with --block-writes — the child targets Chrome attaches to it (frames of other sites, service workers, dedicated workers)
     // Each gets the same interception: same patterns for the phase, same pause decision, same recording, same fail / 204, same end of the window.
-    // A dedicated worker's session is kept only for its WebSocket messages (`noFetch`): its requests are paused in the session of the frame that made it.
+    // A dedicated worker's session (`noFetch`) has no Fetch interception: its requests are paused in the session of the frame that made it (under the same id — measured), and the
+    // session is kept for what the network layer says of them, its WebSocket messages and its own bypass of service workers (the page's does not reach a worker: see applyFetch).
     const tabSession = { id: undefined, kind: 'page', url: null, targetId: t.tab?.targetId ?? null, chain: Promise.resolve() };
     const children = new Map(); // sessionId -> session (a detached one leaves the map)
     const attachedLog = []; // every child session this run held, for the result (they are all detached when the interception ends)
@@ -523,9 +620,21 @@ export async function run(opts, ctx) {
      * page's (and a frame's) own requests are also told to bypass service workers while armed: a request a service worker answers or forwards is not stopped by
      * the page's Fetch interception (measured), and a worker that a page navigation started ignores the interception of its own requests too — bypassing
      * makes the page's requests go to the network stack, where they are paused. Turned off again when the interception is narrowed.
+     * A dedicated worker's own requests are told the same in ITS session (it has no Fetch interception of its own): the page's bypass does not reach them — measured, Chrome 154, on
+     * a page a service worker controls: a worker's POST went to the service worker, and the first one it forwarded after arming reached the server with a service worker a navigation started (6 runs of 6, probes and the e2e row, with --url and on an open tab); told in its own
+     * session, the worker's requests were paused in its frame's session (12 of 12).
      */
     const applyFetch = (s) => {
-        if (s.noFetch) return Promise.resolve();
+        if (s.noFetch) {
+            if (!blockWrites) return Promise.resolve();
+            s.chain = s.chain.then(async () => {
+                const bypass = state.armed && !state.ending;
+                if (bypass !== (s.bypass ?? false)) {
+                    await inSession(s, 'Network.setBypassServiceWorker', { bypass }).then(() => { s.bypass = bypass; s.bypassError = null; }, (err) => { s.bypassError = err; });
+                }
+            }).catch(() => {});
+            return s.chain;
+        }
         s.chain = s.chain.then(async () => {
             const want = patternsNow();
             const key = JSON.stringify(want);
@@ -551,11 +660,11 @@ export async function run(opts, ctx) {
     const DETECT_TIMEOUT_MS = 3000;
     const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
     /** A child target appeared: give it the same interception, then let it start (it waits for us). */
-    const onAttached = async ({ sessionId, targetInfo: ti, waitingForDebugger }) => {
+    const onAttached = async ({ sessionId, targetInfo: ti, waitingForDebugger }, parentSid) => {
         attachedIds.add(ti.targetId);
         // A frame this run attaches to is this tab's whatever its parent is: a frame of another site nested in a frame of this tab's own site has a parent that is no target, and discovery alone cannot say whose it is.
         if (ti.type === 'iframe') { ourFrames.add(ti.targetId); noteFrameOrigin(ti.url || iframeUrls.get(ti.targetId)); }
-        const s = { id: sessionId, kind: ti.type, url: ti.url ?? '', targetId: ti.targetId, chain: Promise.resolve() };
+        const s = { id: sessionId, kind: ti.type, url: ti.url ?? '', targetId: ti.targetId, parentSid: parentSid ?? null, chain: Promise.resolve() };
         // A service worker that STARTS while we are attached (it waits for the debugger) is only watched: its requests are seen, so what leaves is reported, and
         // nothing is claimed for it. Measured for a page write that such a worker forwards from its fetch handler: Fetch.enable before it starts, right after, after a
         // pre-start and 1.2 s, after it idled — none of the 12 tries stopped it (a fetch the worker makes by itself on a message IS paused once Fetch is on). One that
@@ -579,7 +688,7 @@ export async function run(opts, ctx) {
                 children.set(sessionId, s);
                 if (cover) attachedLog.push(s);
                 await inSession(s, 'Network.enable', socketsOnly ? {} : { maxPostDataSize: 65536 });
-                if (cover) await applyFetch(s);
+                if (cover || socketsOnly) await applyFetch(s); // (a dedicated worker: its own bypass of service workers, before it is let run)
                 if ((cover && ti.type === 'iframe') || socketsOnly) await inSession(s, 'Target.setAutoAttach', AUTO_ATTACH).catch(() => {}); // frames / workers inside it
             }
         } catch (err) {
@@ -589,6 +698,16 @@ export async function run(opts, ctx) {
             if (waitingForDebugger && !letRun) await inSession(s, 'Runtime.runIfWaitingForDebugger', {}).catch(() => {});
             if (!cover && !watch && !socketsOnly) await liveConn.send('Target.detachFromTarget', { sessionId }).catch(() => {});
         }
+    };
+    /**
+     * The sessions in which the CORS preflight of a request made in session `sid` may be reported: its own, and — for a dedicated worker's request — that of the frame that made the worker
+     * (measured, Chrome 154: the worker's request in its own session, its preflight and the pause of both in the frame's), through the workers in between. null: the tab's own session.
+     * Taken when the request is reported: the sessions of workers and frames are gone from `children` by the end of the run.
+     */
+    const preflightSessions = (sid) => {
+        const out = [sid ?? null];
+        for (let c = sid ? children.get(sid) : null; c?.kind === 'worker'; c = c.parentSid ? children.get(c.parentSid) : null) out.push(c.parentSid ?? null);
+        return out;
     };
     /** What this run holds a working interception session for (a service worker never counts: what it sends itself is not reliably stopped). */
     const coveredTargets = () => new Set([...children.values()].filter((s) => s.kind !== 'service_worker' && s.fetchKey !== undefined && !s.fetchError && !s.bypassError).map((s) => s.targetId));
@@ -647,6 +766,9 @@ export async function run(opts, ctx) {
         }
         if (discover && !discover.on) found.push(unchecked('windows this tab opened, and workers, that came and went again (Target.setDiscoverTargets)', discover.error));
         if (tabSession.bypassError) found.push({ kind: 'service workers are not bypassed', reason: `Network.setBypassServiceWorker failed (${String(tabSession.bypassError?.message ?? tabSession.bypassError)}): a service worker may answer the page's requests without the interception seeing them`, targetId: null, url: '' });
+        for (const w of [...children.values()].filter((c) => c.kind === 'worker' && c.bypassError)) {
+            found.push({ kind: 'dedicated worker not bypassing service workers', reason: `Network.setBypassServiceWorker failed in its session (${String(w.bypassError?.message ?? w.bypassError)}): a service worker that controls it may take its requests, and what that forwards is not reliably stopped`, targetId: w.targetId ?? null, url: w.url ? pathOnly(w.url) : '' });
+        }
         let listed = [];
         try {
             const { targetInfos } = await conn.send('Target.getTargets', {}, { timeoutMs: DETECT_TIMEOUT_MS });
@@ -744,10 +866,13 @@ export async function run(opts, ctx) {
         lastPausedAt = Date.now();
         const s = (sid ? children.get(sid) : tabSession) ?? { id: sid };
         const rq = p.request ?? {};
+        // (signal 4 of notSentReason: whatever is done with the request, a paused event that carried its network id — or, without one, its method and address — is remembered)
+        if (p.networkId) pausedIds.add(p.networkId); else pausedAnon.add(writeKey(rq.method, rq.url));
         const nkey = p.networkId ? keyOf(sid, p.networkId) : null;
         // The hop of this paused request is the latest one the network layer has reported for its id (its event comes first: measured); an earlier hop that was not paused
         // (sent before arming, or not matching a --block text) stays what it was. A paused event that is first to arrive counts as hop 0.
-        const hop = nkey ? Math.max((netHops.get(nkey) ?? 1) - 1, 0) : 0;
+        // (a dedicated worker's request is paused in its frame's session under the id the worker's own session reported it with: its hops are counted there)
+        const hop = nkey ? Math.max((netHops.get(nkey) ?? workerHops.get(p.networkId) ?? 1) - 1, 0) : 0;
         const decision = pauseAction({ method: rq.method, url: rq.url, type: p.resourceType, blocks, writesArmed: state.armed, logoutGuard: state.logoutGuard, siteId: site.id });
         if (decision.action === 'continue') {
             inSession(s, 'Fetch.continueRequest', { requestId: p.requestId })
@@ -760,7 +885,7 @@ export async function run(opts, ctx) {
         };
         blocked.push(entry);
         if (s.kind === 'service_worker') swBlocked.set(`${rq.method} ${rq.url}`, (swBlocked.get(`${rq.method} ${rq.url}`) ?? 0) + 1);
-        if (nkey) interceptedIds.add(`${nkey}#${hop}`);
+        if (nkey) { interceptedIds.add(`${nkey}#${hop}`); interceptedRaw.add(`${p.networkId}#${hop}`); }
         // A navigation (a form post) is answered 204 No Content: nothing is sent and the page stays where it is. Failing it would
         // replace the page by an error page (chrome-error://chromewebdata/) and lose its state.
         const navigation = p.resourceType === 'Document';
@@ -821,12 +946,20 @@ export async function run(opts, ctx) {
             if (blocks.length > 0) await applyTabFetch();
         }
         conn.on('Network.requestWillBeSent', (p, sid) => {
-            // A dedicated worker's requests are seen here too, but they are paused in the session of the frame that made the worker (under another id):
-            // counting them would call every intercepted worker request an escape.
-            if (sid && children.get(sid)?.kind === 'worker') return;
+            // (the CORS preflight of a request is reported as a request of its own whose initiator names the request it is for: what becomes of it decides whether that request is sent — signal 1 of notSentReason;
+            // the session is kept: a preflight reported in another session than the request's is not known to be its own)
+            if (intercepting && p.initiator?.type === 'preflight' && typeof p.initiator.requestId === 'string') {
+                const list = preflightsFor.get(p.initiator.requestId) ?? [];
+                list.push({ key: keyOf(sid, p.requestId), sid: sid ?? null }); // (a preflight that is reported twice — it was redirected — is two records, and two are not ONE: see notSentReason)
+                preflightsFor.set(p.initiator.requestId, list);
+            }
+            // A dedicated worker's requests are reported in its own session, and paused in the session of the frame that made the worker, under the same id (measured): they are
+            // tracked here like the page's, and one paused there is recognised by that id (see onPaused). They used to be dropped — a worker's write that was not paused was not even seen.
+            const ofWorker = Boolean(sid) && children.get(sid)?.kind === 'worker';
             const nkey = keyOf(sid, p.requestId);
             const hop = netHops.get(nkey) ?? 0;
             netHops.set(nkey, hop + 1);
+            if (ofWorker) workerHops.set(p.requestId, hop + 1);
             // With --block or --block-writes, every non-GET request the tab sends is tracked: the ones the interception layer
             // never paused are the ones that left the browser.
             if (intercepting && p.request && !READ_METHODS.has(p.request.method)) {
@@ -834,9 +967,12 @@ export async function run(opts, ctx) {
                 const key = `${nkey}#${hop}`;
                 seenWrites.set(key, {
                     requestId: key, type: p.type ?? null, method: p.request.method, url: p.request.url, via: sid ? (children.get(sid)?.kind ?? 'child') : 'page',
-                    phase: state.phase, pattern: blockedBy(p.request.url ?? '', blocks),
+                    phase: state.phase, pattern: blockedBy(p.request.url ?? '', blocks), nkey, hop, raw: p.requestId, sessions: preflightSessions(sid),
+                    // (a dedicated worker whose own session bypassed service workers when it made the request: no service worker had it — see the credit in buildResult)
+                    bypassing: ofWorker && children.get(sid)?.bypass === true,
                 });
             }
+            if (ofWorker) return; // (the recording of names keeps the page's requests and its frames', as it did)
             if (!opts['all-types'] && p.type !== 'XHR' && p.type !== 'Fetch') return;
             const url = p.request?.url;
             if (typeof url !== 'string' || (opts.filter && !url.includes(opts.filter))) return;
@@ -849,13 +985,25 @@ export async function run(opts, ctx) {
         conn.on('Network.responseReceived', (p, sid) => {
             const r = reqs.get(keyOf(sid, p.requestId));
             if (r) { r.status = p.response?.status; r.mimeType = p.response?.mimeType; }
+            if (intercepting) {
+                responded.add(keyOf(sid, p.requestId));
+                if (Number.isInteger(p.response?.status)) answers.set(keyOf(sid, p.requestId), p.response.status);
+            }
         });
         conn.on('Network.loadingFinished', (p, sid) => {
             const r = reqs.get(keyOf(sid, p.requestId));
             if (r) r.finished = true;
         });
+        if (intercepting) {
+            // (what the network stack sends is reported here, also for a request that waited for its CORS preflight: one the page started before arming and the browser sent while armed went out unpaused)
+            conn.on('Network.requestWillBeSentExtraInfo', (p) => { sentAt.set(p.requestId, state.phase); });
+            // (the failure of a request and of its preflight are both kept as they are reported; which of them came first is of no matter — see notSentReason)
+            conn.on('Network.loadingFailed', (p, sid) => {
+                failures.set(keyOf(sid, p.requestId), { errorText: typeof p.errorText === 'string' ? p.errorText : null, corsError: typeof p.corsErrorStatus?.corsError === 'string' ? p.corsErrorStatus.corsError : null });
+            });
+        }
         if (blockWrites) {
-            conn.on('Target.attachedToTarget', (p) => { onAttached(p).catch(() => {}); });
+            conn.on('Target.attachedToTarget', (p, parent) => { onAttached(p, parent).catch(() => {}); });
             conn.on('Target.detachedFromTarget', (p) => {
                 const c = children.get(p.sessionId);
                 // a frame of another site that goes away while armed: what it sent in its last moments may have been released, or never seen
@@ -929,11 +1077,17 @@ export async function run(opts, ctx) {
     let landing = null;
     let captured = [];
     const hostPath = (href) => { try { const u = new URL(href); return { host: u.host, path: u.pathname }; } catch { return { host: null, path: String(href) }; } };
-    const grouped = (list) => groupCaptured(list.map((w) => ({ type: w.type, method: w.method, url: w.url })));
-    /** The same groups, each with where the requests came from (`via`: page, iframe, service_worker, …): what a worker sends on its own — its analytics, mostly — is told apart from what the page sent. */
-    const groupedVia = (list) => grouped(list).map((g) => ({
-        ...g, via: [...new Set(list.filter((w) => { const hp = hostPath(w.url); return w.method === g.method && hp.host === g.host && hp.path === g.path; }).map((w) => w.via ?? 'page'))].sort(),
-    }));
+    // (statuses: the answers the network layer reported for them — an answer means that the request left the browser)
+    const grouped = (list) => groupCaptured(list.map((w) => ({ type: w.type, method: w.method, url: w.url, status: w.status })));
+    const membersOf = (list, g) => list.filter((w) => { const hp = hostPath(w.url); return w.method === g.method && hp.host === g.host && hp.path === g.path; });
+    /**
+     * The same groups, each with where the requests came from (`via`: page, iframe, service_worker, …): what a worker sends on its own — its analytics, mostly — is told apart from what the page sent;
+     * and `failures`: what the network layer said of the ones that failed (Chrome's error, and its CORS error) — a failure alone does not say that a request did not leave.
+     */
+    const groupedVia = (list) => grouped(list).map((g) => {
+        const members = membersOf(list, g);
+        return { ...g, via: [...new Set(members.map((w) => w.via ?? 'page'))].sort(), failures: [...new Set(members.map((w) => w.failure).filter(Boolean))].sort() };
+    });
     /**
      * What the record says about the script (a run with --script only): refused — { ran: false, reason } —, the driver's own account of how it went (driverRecord: a closed list of fields), or, when
      * the file is written while the script is still under way (Ctrl-C, a failure) or the driver has not returned, only that: { ran: true, finished: false }.
@@ -964,17 +1118,41 @@ export async function run(opts, ctx) {
         // (a logout request that this run failed logged nobody out: only what left the browser counts)
         const logoutCalls = logoutCallsIn(captured.filter((r) => !stoppedKeys.has(keyOf(r.sid, r.requestId))));
         if (logoutCalls.length > 0) result.logoutCalls = logoutCalls;
-        const facts = { beforeArming: [], afterWindow: [], escaped: [], released: [], takenOver: [], left: [], answered: 0, frames: [], notCovered: [], logoutCalls };
+        const facts = { beforeArming: [], afterWindow: [], escaped: [], released: [], takenOver: [], left: [], notSent: [], answered: 0, frames: [], notCovered: [], logoutCalls };
         if (intercepting) {
-            const reconciled = reconcileWrites([...seenWrites.values()], interceptedIds);
-            const { beforeArming, afterWindow } = reconciled;
+            // What the network layer said about each request after it reported it — of its last hop only (an earlier hop was answered with a redirect): its answer, its failure, whether the
+            // browser refused it before it left (notSentReason: judged here, at the end, from all that was reported — the four signals), whether the network stack sent it while armed although the page
+            // had started it before.
+            const preflightFacts = (key) => ({ status: answers.get(key) ?? null, failure: failures.get(key) ?? null, stopped: stoppedKeys.has(key) });
+            for (const w of seenWrites.values()) {
+                const hops = netHops.get(w.nkey) ?? 1;
+                const last = w.hop === hops - 1;
+                const failed = last ? failures.get(w.nkey) ?? null : null;
+                const answered = last ? answers.get(w.nkey) ?? null : null;
+                w.status = answered ?? undefined;
+                w.failure = failureText(failed);
+                w.notSent = last ? notSentReason({
+                    hops, failed, responded: responded.has(w.nkey), sent: sentAt.has(w.raw),
+                    paused: pausedIds.has(w.raw) || pausedAnon.has(writeKey(w.method, w.url)),
+                    preflights: (preflightsFor.get(w.raw) ?? []).filter((pf) => w.sessions.includes(pf.sid)).map((pf) => preflightFacts(pf.key)),
+                }) : null;
+                w.sentPhase = last ? sentAt.get(w.raw) : undefined;
+            }
+            // (a dedicated worker's request that was paused, in its frame's session, is known by its id there)
+            const intercepted = new Set(interceptedIds);
+            for (const w of seenWrites.values()) if (w.via === 'worker' && interceptedRaw.has(`${w.raw}#${w.hop}`)) intercepted.add(w.requestId);
+            const reconciled = reconcileWrites([...seenWrites.values()], intercepted);
+            const { beforeArming, afterWindow, notSent } = reconciled;
             // A page request that a service worker took over is seen by the page (not paused: it goes to the worker), and the worker then makes its
             // own request, which is intercepted in the worker's session. When that same write was intercepted there, it did not leave — one intercepted
             // worker request explains ONE page request (a second identical write is not explained by the first).
             const credit = new Map(swBlocked);
             const takenOver = [];
             for (const w of reconciled.escaped) {
-                if (w.via !== 'page') continue;
+                if (w.via !== 'page' && w.via !== 'worker') continue; // (a dedicated worker's request goes to the service worker that controls it just as the page's does)
+                // ... unless the worker's own session was told to bypass service workers when it made the request (it is, while armed: the page's bypass does not reach it): no service worker had it, so a write of
+                // the same address that a service worker session stopped is another request, and this one went out. Only a worker whose bypass failed, or that was not bypassing yet, can have been taken over.
+                if (w.via === 'worker' && w.bypassing) continue;
                 const k = `${w.method} ${w.url}`;
                 if ((credit.get(k) ?? 0) > 0) { credit.set(k, credit.get(k) - 1); takenOver.push(w); }
             }
@@ -986,11 +1164,13 @@ export async function run(opts, ctx) {
             const notFailed = blocked.filter((b) => b.answered !== true);
             const released = notFailed.map((b) => ({ type: b.type, method: b.method, url: b.url, via: b.context?.kind ?? 'page' }));
             const frames = [...socketFrames.values()].map((w) => ({ url: w.url ? pathOnly(w.url) : null, frames: w.frames, bytes: w.bytes }));
-            Object.assign(facts, { beforeArming, afterWindow, escaped, released, takenOver, left: [...beforeArming, ...afterWindow, ...escaped, ...released], answered: blocked.length - notFailed.length, frames });
+            Object.assign(facts, { beforeArming, afterWindow, escaped, released, takenOver, left: [...beforeArming, ...afterWindow, ...escaped, ...released], notSent, answered: blocked.length - notFailed.length, frames });
             result.blocked = groupCaptured(blocked);
             result.blockedRaw = blocked;
             // Every non-GET request the tab sent that was not intercepted: it left the browser.
             result.notBlocked = grouped(facts.left);
+            // The ones the network layer reported that the browser refused before they left (their CORS preflight did not succeed: why says how) — neither paused nor sent, not escapes.
+            result.notSent = groupedVia(notSent).map((g) => ({ ...g, why: [...new Set(membersOf(notSent, g).map((w) => w.notSent))].sort() }));
             if (blocks.length > 0) result.block = blocks;
             if (blockWrites) {
                 // What the interception did NOT cover in this run, in words: the kinds found, and what the run itself saw go wrong.
@@ -1022,13 +1202,20 @@ export async function run(opts, ctx) {
                     ...(leftPage ? { leftPage: { navigated: leftPage.navigated, scriptsOff: leftPage.scriptsOff, frames: leftPage.frames, intercepted: blocked.filter((b) => b.leaving && b.answered === true).length, error: leftPage.error } } : {}),
                     ...(prepared ? { logoutGuard: { active: state.logoutGuard, intercepted: blocked.filter((b) => b.reason === 'logout' && b.answered === true).length } } : {}),
                     beforeArming: groupedVia(beforeArming),
-                    escaped: groupedVia([...escaped, ...released]),
+                    escaped: groupedVia([...escaped, ...released]).map((g) => ({ ...g, startedBeforeArming: membersOf(escaped, g).filter((w) => w.sentPhase === 'armed' && w.phase !== 'armed').length })),
                     servedByServiceWorker: grouped(takenOver),
                     afterWindow: groupedVia(afterWindow),
                     websocketFrames: frames,
                     note: 'complete is false whenever notCovered is not empty: the interception did not cover it, and exit code 0 does not mean that nothing left the browser. '
-                        + 'interceptedWrites counts the non-GET requests whose failing (or, for a form post, answering 204) the browser confirmed. beforeArming went out before the window was armed (page tracking and reads-by-POST, mostly). '
-                        + 'escaped is a non-GET request the browser sent after arming and this run did not stop — it was not paused, or it was paused and could not be failed (notFailed); a few may have been sent in the milliseconds around arming. '
+                        + 'interceptedWrites counts the non-GET requests whose failing (or, for a form post, answering 204) the browser confirmed. beforeArming went out before the window was armed (page tracking and reads-by-POST, mostly): '
+                        + 'it is assumed so of any request seen before arming that this run could not show to have been refused before it left (one the four signals of notSent show was never sent is in notSent, not here). '
+                        + 'escaped is a non-GET request the browser sent after arming and this run did not stop — it was not paused, or it was paused and could not be failed (notFailed); a few may have been sent in the milliseconds around arming; '
+                        + 'startedBeforeArming counts the ones the page started before arming that the browser sent while armed (a request that waited for its CORS preflight). '
+                        + 'statuses and failures (in beforeArming, escaped and afterWindow) are what the network layer said of the requests afterwards: an answer means a request left the browser; a failure alone does not say that it did not. '
+                        + 'notSent (top level) lists the non-GET requests the network layer reported that the browser refused before they left, whenever they were seen (before arming too): Chrome sends a cross-origin request that needs a CORS preflight only after the preflight succeeded, and runs the preflight before the interception sees the request. '
+                        + 'A request is there ONLY when all four signals hold, each seen by this run — (1) one request with initiator "preflight" naming it, in its own session (a dedicated worker\'s: that of the frame that made the worker), (2) that preflight failed (loadingFailed without a 2xx answer, an answer outside 2xx, or failed by this run), '
+                        + '(3) the request itself ended in loadingFailed with no answer and nothing reported sent, (4) no Fetch.requestPaused ever carried its network id — and why says how its preflight did not succeed (refused, answered with a status, failed, or failed by this run: a --block text matched it); they are neither paused nor sent, are not escapes, and change neither complete nor the exit code. '
+                        + 'Anything else that was not paused stays what it was — escaped when it was seen while armed (a CORS error of the preflight family alone, no preflight of its own on record, a preflight answered 2xx, a preflight that never reported a failure, a redirected request), beforeArming or afterWindow when it was seen then. '
                         + 'attached lists the frames of other sites this run intercepts as it does the page, and the service workers it attached to (their own requests are not reliably stopped); '
                         + 'servedByServiceWorker lists page requests a service worker took over whose own request was intercepted there (one intercepted request explains one page request). '
                         + 'via (in beforeArming, escaped and afterWindow) says where the requests came from: page, iframe, service_worker, … — what a worker sends on its own (analytics, mostly) is told apart from what the page sent. '
@@ -1471,10 +1658,21 @@ export async function run(opts, ctx) {
                 ctx.note(`[RELEASED] ${facts.released.length} intercepted request(s) could not be failed and may have reached the platform (see blockWrites.notFailed)`);
             }
             if (facts.escaped.length > 0) {
-                // the names (method, host and path only) and where they came from: a worker's own analytics is told from a write of the page at a glance
+                // the names (method, host and path only) and where they came from: a worker's own analytics is told from a write of the page at a glance; and what the network layer said of them
                 const names = groupedVia(facts.escaped);
+                const said = (g) => {
+                    const early = membersOf(facts.escaped, g).filter((w) => w.sentPhase === 'armed' && w.phase !== 'armed').length;
+                    return `${g.statuses.length > 0 ? `; answered ${g.statuses.join('/')}` : ''}${g.failures.length > 0 ? `; failed ${g.failures.join(', ')}` : ''}${early > 0 ? `; ${early} started before arming and sent while armed` : ''}`;
+                };
                 ctx.note(`[ESCAPED] ${facts.escaped.length} non-GET request(s) were sent by the browser after arming / matching and NOT stopped by this run (a few may have been sent in the milliseconds around arming): assume they reached the platform (see blockWrites.escaped): `
-                    + `${names.slice(0, 6).map((g) => `${g.method} ${g.host}${g.path}${g.count > 1 ? ` x${g.count}` : ''} (${g.via.join('/')})`).join(', ')}${names.length > 6 ? ', …' : ''}`);
+                    + `${names.slice(0, 6).map((g) => `${g.method} ${g.host}${g.path}${g.count > 1 ? ` x${g.count}` : ''} (${g.via.join('/')}${said(g)})`).join(', ')}${names.length > 6 ? ', …' : ''}`);
+            }
+            if (facts.notSent.length > 0) {
+                // (not an escape: the browser refused them before they left — and the run says so, by name, so that one is not taken for the other)
+                const names = groupedVia(facts.notSent);
+                ctx.note(`[NOT_SENT] ${facts.notSent.length} non-GET request(s) were reported by the network layer but neither paused nor sent: Chrome sends a cross-origin request that needs a CORS preflight only after the preflight succeeded, `
+                    + 'and runs the preflight before the interception sees the request — the preflight of each of these failed, was refused or was failed by this run (its own, seen by this run), the request itself failed with no answer and nothing was reported sent, and nothing paused it (the four signals; see notSent), so by that order they did not leave the browser: '
+                    + `${names.slice(0, 6).map((g) => `${g.method} ${g.host}${g.path}${g.count > 1 ? ` x${g.count}` : ''} (${g.via.join('/')}${g.failures.length > 0 ? `; ${g.failures.join(', ')}` : ''})`).join(', ')}${names.length > 6 ? ', …' : ''}`);
             }
             if (facts.frames.length > 0) {
                 ctx.note(`[WEBSOCKET] ${facts.frames.reduce((n, w) => n + w.frames, 0)} message(s) were sent after arming over ${facts.frames.length} WebSocket connection(s); they cannot be stopped and do not change the exit code (see blockWrites.websocketFrames)`);

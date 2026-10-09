@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // tools/paging-mutants.mjs — hand-written mutants of the concurrent paging (src/paging.mjs, src/read.mjs, the order of urgency in src/errors.mjs, the halt of
 // src/http-transport.mjs and the four commands that read pages a few at a time) and of the hand-over of the pages to onPage, which is how --format ndjson writes them (the O
-// mutants), and the runner that applies them one at a time to scratch copies.
+// mutants), the window `compass product-list` takes from the page's date configuration (the W mutants: src/commands/compass/product-list.mjs and date-windows.mjs), and the runner that
+// applies them one at a time to scratch copies.
 //
 //   nice -n 15 node tools/paging-mutants.mjs                    run every mutant (3 at a time)
 //   nice -n 15 node tools/paging-mutants.mjs --only P01,C03     some of them
@@ -24,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const TREE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const TESTS = [
     'test/paging-concurrency.test.mjs', 'test/paging.test.mjs', 'test/contracts.test.mjs', 'test/paging-http-halt.test.mjs',
-    'test/compass-product-list-concurrency.test.mjs', 'test/compass-product-list-all.test.mjs',
+    'test/compass-product-list-concurrency.test.mjs', 'test/compass-product-list-all.test.mjs', 'test/compass-product-list-window.test.mjs', 'test/compass-date-windows.test.mjs',
     'test/qianchuan-plan-product-candidates.test.mjs', 'test/fxg-products-concurrency.test.mjs', 'test/fxg-products-tab.test.mjs', 'test/read-commands.test.mjs',
     'test/qianchuan-uni-campaigns-page-size.test.mjs', 'test/concurrency-option-guard.test.mjs',
     'test/paging-on-page.test.mjs', 'test/list-output-concurrency.test.mjs', 'test/list-output-reader.test.mjs', 'test/list-output-cli.test.mjs',
@@ -35,6 +36,7 @@ const ERRORS = 'src/errors.mjs';
 const HTTP = 'src/http-transport.mjs';
 const READ = 'src/read.mjs';
 const COMPASS = 'src/commands/compass/product-list.mjs';
+const DATE = 'src/commands/compass/date-windows.mjs';
 const PICKER = 'src/commands/qianchuan/plan-product-candidates.mjs';
 const PRODUCTS = 'src/commands/fxg/products.mjs';
 const TAB = 'src/commands/fxg/products-tab.mjs';
@@ -151,6 +153,33 @@ export const MUTANTS = [
     M('C08', COMPASS, 'the reader is not given the concurrency', 'firstPage: 1, concurrency: paging.concurrency,', 'firstPage: 1,'),
     M('C09', COMPASS, 'the limit of --concurrency is 4', 'concurrencyOption(opts, { max: MAX_CONCURRENCY, fallback', 'concurrencyOption(opts, { max: 4, fallback'),
     M('C10', COMPASS, 'the timing sentence of the help is wrong', 'with 4 in\n  flight 9.4 s', 'with 4 in\n  flight 9.5 s'),
+    // ---- the window of compass product-list: the date configuration is read first, once, and the window is the page's picker's (src/commands/compass/date-windows.mjs quickWindowOf)
+    M('W01', COMPASS, 'the configuration is not read: the window is the days ending yesterday by the clock again', "        const window = await readWindow(t, site, filters.window.name);\n        const yesterday = beijingDate(-1, nowOf(ctx));\n        noteWindow(window, yesterday, ctx);", "        const yesterday = beijingDate(-1, nowOf(ctx));\n        const window = { kind: filters.window.name, dateType: filters.window.dateType, name: filters.window.label, begin: beijingDate(-filters.window.days, nowOf(ctx)), end: yesterday, latestDate: yesterday, from: 'clock' };\n        noteWindow(window, yesterday, ctx);"),
+    M('W02', COMPASS, 'a configuration that cannot be read falls back to the days ending yesterday', "const window = await readWindow(t, site, filters.window.name);", "const window = await readWindow(t, site, filters.window.name).catch(() => ({ kind: filters.window.name, dateType: filters.window.dateType, name: filters.window.label, begin: beijingDate(-filters.window.days, nowOf(ctx)), end: beijingDate(-1, nowOf(ctx)), latestDate: null, from: 'fallback' }));"),
+    M('W03', COMPASS, 'the configuration is read after the category tree and the thresholds, not first', "        const window = await readWindow(t, site, filters.window.name);\n        const yesterday = beijingDate(-1, nowOf(ctx));\n        noteWindow(window, yesterday, ctx);\n        let category = null;\n        if (filters.categoryPath) {\n            const found = await readCategoryTree(t, site);\n            category = resolveCategoryPath(found.json, filters.categoryPath, found.what);\n        }\n        const thresholds = filters.onlyDropGmv || filters.onlyDropFlow ? await readThresholds(t) : null;", "        let category = null;\n        if (filters.categoryPath) {\n            const found = await readCategoryTree(t, site);\n            category = resolveCategoryPath(found.json, filters.categoryPath, found.what);\n        }\n        const thresholds = filters.onlyDropGmv || filters.onlyDropFlow ? await readThresholds(t) : null;\n        const window = await readWindow(t, site, filters.window.name);\n        const yesterday = beijingDate(-1, nowOf(ctx));\n        noteWindow(window, yesterday, ctx);"),
+    M('W04', COMPASS, 'the configuration is read again for every page', "            const request = buildRequest({ site, path: PATH, query: productListQuery({ window, filters, category, thresholds, page, pageSize }) });", "            const request = buildRequest({ site, path: PATH, query: productListQuery({ window: await readWindow(t, site, filters.window.name), filters, category, thresholds, page, pageSize }) });"),
+    M('W05', COMPASS, 'the note is written for a window that ends yesterday and not for one that does not', "    if (window.end === yesterday) return;", "    if (window.end !== yesterday) return;"),
+    M('W06', COMPASS, 'a window that ends after yesterday is said to wait for data, and one that ends before it is not', "    const why = window.end < yesterday ? ", "    const why = window.end > yesterday ? "),
+    M('W07', COMPASS, 'the result says the window ends yesterday whatever it is', "endsYesterday: window.end === yesterday,", "endsYesterday: true,"),
+    M('W08', COMPASS, 'the result\'s window block leaves the last day with data out', "window: { begin: window.begin, end: window.end, latestDate: window.latestDate, endsYesterday:", "window: { begin: window.begin, end: window.end, endsYesterday:"),
+    M('W09', COMPASS, 'a configuration with no last day with data and no range of its own is not refused', "    if (picked === null) {\n        throw mismatch(what, ", "    if (false) {\n        throw mismatch(what, "),
+    M('W10', COMPASS, 'the picker is another page\'s', "export const PICKER = 'shop_product_list';", "export const PICKER = 'shop_product_card_list';"),
+    M('W11', COMPASS, 'the page path is left out of the configuration request', "configRequest(site, { biz: PICKER, path: PAGE_PATH })", "configRequest(site, { biz: PICKER, path: null })"),
+    M('W12', COMPASS, 'the page path is another page\'s', "export const PAGE_PATH = '/shop/commodity/product-list';", "export const PAGE_PATH = '/shop/commodity/traffic-analysis';"),
+    M('W13', DATE, 'the 7 and 30 days start one day too early', "return { begin: beijingDate(-(days - 1), Date.parse(`${latestDate}T12:00:00+08:00`)),", "return { begin: beijingDate(-days, Date.parse(`${latestDate}T12:00:00+08:00`)),"),
+    M('W14', DATE, 'the type\'s own range is never used', "if (isObject(entry) && entry.min_date && entry.max_date) {", "if (false) {"),
+    M('W15', DATE, 'the type\'s own range is used when only one of its bounds is set', "if (isObject(entry) && entry.min_date && entry.max_date) {", "if (isObject(entry) && (entry.min_date || entry.max_date)) {"),
+    M('W16', DATE, 'the range of 近7天 is looked up for every type', "const entry = json.data.data_range_map[String(code)];", "const entry = json.data.data_range_map['21'];"),
+    M('W17', DATE, 'a range that ends before it starts is taken', "if (begin > end) throw mismatch(w, ", "if (false) throw mismatch(w, "),
+    M('W18', DATE, 'a configuration with no max_date and no range gives a window in 1970', "    if (latestDate === null) return null;", "    if (latestDate === null) return { begin: '1970-01-01', end: '1970-01-01', latestDate, from: 'none' };"),
+    M('W19', DATE, 'the last day with data of a window from the type\'s own range is that range\'s end', "return { begin, end, latestDate, from: `data_range_map ${code}` };", "return { begin, end, latestDate: end, from: `data_range_map ${code}` };"),
+    M('W20', DATE, 'the configuration request leaves the Agw-Js-Conv header out', "return buildRequest({ site, path: PATH, query: pickerQuery(picker), headers: CONV_HEADERS });", "return buildRequest({ site, path: PATH, query: pickerQuery(picker), headers: [] });"),
+    M('W21', DATE, 'the configuration request has its path before its data_type', "{ data_type: picker.biz, path: picker.path }", "{ path: picker.path, data_type: picker.biz }"),
+    M('W22', COMPASS, 'a window kind that is not in the table is accepted', "    if (!Object.hasOwn(WINDOWS, kind)) throw new TypeError(", "    if (false) throw new TypeError("),
+    M('W23', COMPASS, 'every window is looked up under the date type of 近7天', "const picked = quickWindowOf(config, Number(w.dateType), w.days, what);", "const picked = quickWindowOf(config, 21, w.days, what);"),
+    M('W24', COMPASS, 'the read of the configuration is not told from the list in the errors', "const DATE_CONFIG = `${LABEL} date configuration (data_range_v2)`;", "const DATE_CONFIG = `${LABEL} page 1`;"),
+    M('W25', COMPASS, '--list-categories reads the date configuration as well', "        const { tree } = await readCategoryTree(t, site);\n        return { result: { site: site.id, command: 'product-list', categories: tree } };", "        await readWindow(t, site, '7d');\n        const { tree } = await readCategoryTree(t, site);\n        return { result: { site: site.id, command: 'product-list', categories: tree } };"),
+    M('W26', COMPASS, 'the help still says the command reads no config', "The command reads the picker's date configuration first", "This command reads no config; the picker's date configuration is"),
     // ---- qianchuan plan-product-candidates
     M('K01', PICKER, '50 is not a page size', 'const PAGE_SIZES = Object.freeze([10, 20, 30, 50]);', 'const PAGE_SIZES = Object.freeze([10, 20, 30]);'),
     M('K02', PICKER, '100 is a page size', 'const PAGE_SIZES = Object.freeze([10, 20, 30, 50]);', 'const PAGE_SIZES = Object.freeze([10, 20, 30, 50, 100]);'),

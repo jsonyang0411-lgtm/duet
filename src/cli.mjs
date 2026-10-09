@@ -374,6 +374,8 @@ import * as qcAiRepairTasks from './commands/qianchuan/ai-repair-tasks.mjs';
 import * as qcPreAuditTasks from './commands/qianchuan/pre-audit-tasks.mjs';
 import * as qcAccountBudgetSet from './commands/qianchuan/account-budget-set.mjs';
 import * as qcAiRepairAutoApprove from './commands/qianchuan/ai-repair-auto-approve.mjs';
+import * as qcPlanUpgradeOverall from './commands/qianchuan/plan-upgrade-overall.mjs';
+import * as qcPlanDowngradeUni from './commands/qianchuan/plan-downgrade-uni.mjs';
 import * as sessionExport from './commands/session/export.mjs';
 import * as sessionIdentity from './commands/session/identity.mjs';
 import * as sessionStatus from './commands/session/status.mjs';
@@ -429,6 +431,7 @@ export const SITE_COMMANDS = {
         'audit-progress': qcAuditProgress, 'audit-suggestions': qcAuditSuggestions, 'ai-repair-status': qcAiRepairStatus,
         'ai-repair-tasks': qcAiRepairTasks, 'pre-audit-tasks': qcPreAuditTasks, 'account-budget-set': qcAccountBudgetSet,
         'ai-repair-auto-approve': qcAiRepairAutoApprove,
+        'plan-upgrade-overall': qcPlanUpgradeOverall, 'plan-downgrade-uni': qcPlanDowngradeUni,
     },
     compass: {
         'core-index': compassCoreIndex, refund: compassRefund, 'card-list': compassCardList, 'card-rank': compassCardRank,

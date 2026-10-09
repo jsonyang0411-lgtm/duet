@@ -24,10 +24,12 @@
 // Chinese label have none in the page code).
 //
 // Not seen in a way this reader can check: which data_type each captured request carried, an empty activity list's meaning, a date type outside the enum (kept, no name). HTTP
-// form: not yet checked.
+// form: answered once without the page signature (2026-10-10 02:56, a session file, picker shop_product_list with its page path: the same configuration as the page transport gave that night;
+// docs/VALIDATION.md section 46); other pickers were not asked over HTTP.
 
 import { usageError } from '../../errors.mjs';
-import { rowsField } from '../../read.mjs';
+import { beijingDate, rowsField } from '../../read.mjs';
+import { buildRequest } from '../../request.mjs';
 import { CONV_HEADERS, READ_HELP, READ_OPTIONS, isObject, mismatch, needInteger, needObject, needString, runRead } from './analysis-common.mjs';
 
 export const PATH = '/compass_api/config_center/data_range_v2';
@@ -58,6 +60,20 @@ export function pickerOf(opts) {
 
 export const options = { biz: { type: 'string' }, path: { type: 'string' }, ...READ_OPTIONS };
 
+/** The query the picker sends: data_type (its bizType), then path (window.location.pathname) when the caller gives one; `picker` is { biz, path } as pickerOf gives it. */
+export function pickerQuery(picker) {
+    return picker.path === null ? { data_type: picker.biz } : { data_type: picker.biz, path: picker.path };
+}
+
+/**
+ * The picker's request, built: GET data_range_v2 with that query and the one header the captured requests carry (Agw-Js-Conv). `run` below sends it for the caller's picker; a command that
+ * needs the window its page's picker would take (compass product-list) sends it for its own picker (src/commands/compass/product-list.mjs) and reads the answer with dateWindowsOf /
+ * quickWindowOf — so the request and the contract are this file's, not copies of them.
+ */
+export function configRequest(site, picker) {
+    return buildRequest({ site, path: PATH, query: pickerQuery(picker), headers: CONV_HEADERS });
+}
+
 export const help = `dy compass date-windows — 罗盘 date picker configuration: the windows a page offers, the bounds of each and the last day with data (read only)
 
   --biz <name>         the page's date picker name, sent as data_type (required). Names in the page code include shop_traffic_analysis (商品卡流量分析),
@@ -74,7 +90,7 @@ quickTypes and moreTypes (the picker's quick options and the rest, each { dateTy
 from, to (Beijing dates of min_date / max_date; a 0 is shown as 1970-01-01 — for 近1天 / 近7天 / 近30天 the picker then takes the 1 / 7 / 30 days ending latestDate as
 the window instead), maxRange (the longest custom span: days, months for 自定义月) }] and activities [{ id (project_id: what a page sends as
 activity_id with date_type 100), name, from, to }] (大促). A date type outside the page's enum keeps its number with code and name null.
-Not verified: which picker name each page uses on the platform (the capture's values are not readable here), the meaning of current_date, the HTTP form.
+Not verified: which picker name each page uses on the platform (the capture's values are not readable here), the meaning of current_date, the HTTP form of pickers other than shop_product_list (that one answered over HTTP once, 2026-10-10, without the page signature).
 `;
 
 /** Epoch seconds as a Beijing date (YYYY-MM-DD); a value that is not a whole number of 0 or more is a changed answer. Exported for search-diagnosis.mjs. */
@@ -123,11 +139,37 @@ export function dateWindowsOf(json, what = WHAT) {
     };
 }
 
+/**
+ * The window the picker takes for one of its quick options — 近1天 / 近7天 / 近30天, date types 20 / 21 / 23, `days` 1 / 7 / 30 — from a configuration `json` (a data_range_v2 answer, checked
+ * by dateWindowsOf; `what` leads its messages). The picker's own rule (k in merchandise/static/js/async/452.50e6b389.js @6226, applied @12596; the same function as Y in compass_cooperation
+ * 444.cf893708.js @794): the date type's data_range_map entry, min_date … max_date, when BOTH are set (not 0); otherwise the `days` days ending max_date, the last day with data (the picker
+ * takes the day `days - 1` days before it as the first); and with no max_date either (0) the picker has no window — null: the page asks for no list. Resolves { begin, end, latestDate, from }:
+ * Beijing days; latestDate is the configuration's max_date as a day (null when it is 0); `from` says which part of the configuration gave the window ("data_range_map 21", "max_date − 6 days",
+ * "max_date" for the one day), the words search-diagnosis.mjs uses for its 近7天. An entry whose range ends before it starts is SCHEMA_MISMATCH (no page was seen to send one). The clock plays
+ * no part: "yesterday" is whatever the platform says its last day with data is.
+ */
+export function quickWindowOf(json, code, days, what = WHAT) {
+    const config = dateWindowsOf(json, what);
+    const latestDate = config.latestTimestamp ? config.latestDate : null;
+    // the picker looks the entry up as data_range_map[code] and takes it only when min_date and max_date are both truthy (`t.max_date && t.min_date`); dateWindowsOf has checked both as whole
+    // numbers of 0 or more, so 0 is the one value that sends the picker to its fallback
+    const entry = json.data.data_range_map[String(code)];
+    if (isObject(entry) && entry.min_date && entry.max_date) {
+        const w = `${what} data_range_map.${code}`;
+        const begin = day(entry.min_date, w, 'min_date');
+        const end = day(entry.max_date, w, 'max_date');
+        if (begin > end) throw mismatch(w, `the range starts (${begin}) after it ends (${end})`);
+        return { begin, end, latestDate, from: `data_range_map ${code}` };
+    }
+    if (latestDate === null) return null;
+    return { begin: beijingDate(-(days - 1), Date.parse(`${latestDate}T12:00:00+08:00`)), end: latestDate, latestDate, from: days === 1 ? 'max_date' : `max_date − ${days - 1} days` };
+}
+
 export async function run(opts, ctx) {
     return runRead(opts, ctx, {
         command: 'date-windows', label: WHAT, path: PATH, window: null, headers: CONV_HEADERS,
         check: (o) => { pickerOf(o); },
-        query: (_w, o) => { const p = pickerOf(o); return p.path === null ? { data_type: p.biz } : { data_type: p.biz, path: p.path }; },
+        query: (_w, o) => pickerQuery(pickerOf(o)),
         extra: (o) => { const p = pickerOf(o); return { biz: p.biz, path: p.path }; },
         read: (json) => dateWindowsOf(json),
     });

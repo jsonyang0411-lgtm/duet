@@ -20,6 +20,12 @@ export const BUDGET_PATH = '/ad/api/data/v1/creation/batch_update_budget';
 export const NAME_PATH = '/ad/api/pmc/v1/ad/name/update';
 export const ROI_PATH = '/ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi';
 export const WRITE_PATHS = [OP_PATH, BUDGET_PATH, NAME_PATH, ROI_PATH];
+export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
+/**
+ * The flags the fake platform's whitelist holds unless a test gives its own (`state.whitelist`): none of the ones that choose the 乘方 table (pmc_overall_list_v2 is absent), so a 乘方 plan is
+ * written with the bodies the commands always built. `state.whitelistMode` 'error' / 'wall' / 'empty' / 'garbled' breaks the answer; `state.whitelistReads` counts the reads.
+ */
+export const DEFAULT_WHITELIST = Object.freeze({ hitProductNobidAllowList: true, inOverallMarketingWhiteList: true, hitCommissionFreeUpgrade: true });
 
 // The switch and the delivery state it leads to. Every field of a plan has ITS OWN value where the fixture can afford it (small codes
 // such as adOptType / budgetMode are covered by the truth-table rows of the tests instead).
@@ -68,6 +74,7 @@ const okResults = (ids, objectId = (id) => id) => ({ status_code: 0, message: 's
  *   'async' applies nothing yet, answers { isAsync: true, taskId } with no results     'asynctext' answers an isAsync that is not a boolean
  * `state.nameData` is the `data` the rename answers with (default {}).
  * `state.precheck[id]` is what the pre-check answers for a plan (default: Pass); `state.precheckMode` 'error' / 'wall' / 'garbled' breaks it.
+ * `state.whitelist` is the flag map the account's get-whitelist answers (DEFAULT_WHITELIST when none is given), `state.whitelistMode` breaks that answer, `state.whitelistReads` counts the reads.
  * `state.readBroken(id)` replaces the detail answer; `state.deletedDetail = 'error'` makes the detail of a deleted plan (adDeliveryType 4) a
  * business error ("the plan does not exist") instead of the plan. `state.bodies` collects every write body, `state.checks` every pre-check body.
  */
@@ -122,6 +129,15 @@ export function platform(state) {
     return ({ url, body }) => {
         const p = url.pathname;
         if (p === '/ad/api/v1/account/user/info') return identityAnswer({ shop: state.shop ?? SHOP, aavid: url.searchParams.get('aavid') });
+        if (p === WHITELIST_PATH) {
+            state.whitelistReads = (state.whitelistReads ?? 0) + 1;
+            state.whitelistQueries = [...(state.whitelistQueries ?? []), Object.fromEntries(url.searchParams)];
+            if (state.whitelistMode === 'error') return { status_code: 40003, message: '服务繁忙，请稍后再试' };
+            if (state.whitelistMode === 'wall') return raw({ sent: true, status: 429, text: '{}', headerNames: [] });
+            if (state.whitelistMode === 'empty') return { status_code: 0, message: 'success', data: {} };
+            if (state.whitelistMode === 'garbled') return { status_code: 0, message: 'success', data: { ...(state.whitelist ?? DEFAULT_WHITELIST), pmc_overall_list_v2: 'yes' } };
+            return { status_code: 0, message: 'success', data: state.whitelist ?? DEFAULT_WHITELIST };
+        }
         if (p === DETAIL_PATH) {
             const id = url.searchParams.get('adid');
             state.reads.push(id);

@@ -348,10 +348,30 @@ test('notCoveredLabel: a sentence the writer writes is said in its own words wit
     assert.equal(say('x'.repeat(500000)), '<unrecognised: >=1e5 chars>');
 });
 
+test('failureWord and whyWord: a failure only in Chrome\'s words (net::ERR_… and a CORS error), a reason of notSent only in fixed words; anything else, a run of three digits, a canary — not said', () => {
+    assert.equal(tool.failureWord('net::ERR_FAILED (PreflightMissingAllowOriginHeader)'), 'net::ERR_FAILED (PreflightMissingAllowOriginHeader)');
+    assert.equal(tool.failureWord('net::ERR_BLOCKED_BY_CLIENT.Inspector'), 'net::ERR_BLOCKED_BY_CLIENT.Inspector');
+    assert.equal(tool.failureWord('net::ERR_HTTP2_PROTOCOL_ERROR'), 'net::ERR_HTTP2_PROTOCOL_ERROR');
+    for (const bad of ['net::ERR_7788990011', 'net::ERR_FAILED (aavid=7788990011)', 'net::ERR_FAILED (Preflight 1)', 'ERR_FAILED', 'net::ERR_failed', 'boom', '', `net::ERR_${'A'.repeat(61)}`]) assert.equal(tool.failureWord(bad), '<other failure>', bad);
+    assert.equal(tool.failureWord(5), '<not a string>');
+    assert.equal(tool.whyWord('its CORS preflight was refused (HeaderDisallowedByPreflightResponse)'), 'preflight refused');
+    assert.equal(tool.whyWord('its CORS preflight failed (net::ERR_CONNECTION_REFUSED)'), 'preflight failed');
+    assert.equal(tool.whyWord('its CORS preflight was failed by this run (net::ERR_BLOCKED_BY_CLIENT.Inspector)'), 'preflight failed by the run');
+    assert.equal(tool.whyWord('it was given up while its CORS preflight still waited for an answer (net::ERR_ABORTED)'), 'given up while the preflight waited');
+    assert.equal(tool.whyWord('its CORS preflight was answered 500 (net::ERR_FAILED)'), 'preflight answered without 2xx');
+    for (const bad of ['its CORS preflight was refused (7788990011)', 'its CORS preflight failed (QABC-123)', 'its CORS preflight was failed by this run (7788990011)', 'its CORS preflight was failed by this run (QABC-123)', 'anything', '']) assert.equal(tool.whyWord(bad), '<other reason>', bad);
+    assert.equal(tool.whyWord(null), '<not a string>');
+    // a status is an HTTP status (100 to 599): anything else in the list is not printed
+    const r = minimal();
+    r.blockWrites.escaped = [{ method: 'POST', host: 'a.example.test', path: '/p', type: 'XHR', count: 1, statuses: [99, 600, 7788, 1.5, -1, '200', null, 204], failures: [], via: ['page'] }];
+    const line = tool.summarize(r).split('\n').find((l) => l.startsWith('POST /p x1'));
+    assert.equal(line, 'POST /p x1 | host a.example.test | type XHR | via page | answered 204');
+});
+
 test('the vocabulary of uncovered kinds holds every kind the writer names: the literals of src/commands/capture.mjs, the worker kinds built from their parts, and the kinds of a real run', async () => {
     const source = fs.readFileSync(path.join(ROOT, 'src/commands/capture.mjs'), 'utf8');
     const parts = new Set(['shared worker', 'service worker', 'dedicated worker']); // (the names the worker kinds are built from: not kinds by themselves)
-    const literals = [...source.matchAll(/'((?:service worker|shared worker|out-of-process|window opened|new window|other tab|frame closed|frames of other|open WebSocket)[^'\\$]*)'/g)].map((m) => m[1]).filter((k) => !parts.has(k) && !/[ ,]$/.test(k)); // (a fragment of a sentence ends in a space or a comma: it is no kind)
+    const literals = [...source.matchAll(/'((?:service worker|shared worker|dedicated worker|out-of-process|window opened|new window|other tab|frame closed|frames of other|open WebSocket)[^'\\$]*)'/g)].map((m) => m[1]).filter((k) => !parts.has(k) && !/[ ,]$/.test(k)); // (a fragment of a sentence ends in a space or a comma: it is no kind)
     assert.ok(literals.length >= 12, `the writer's kinds were found (${literals.length})`);
     const unchecked = [...source.matchAll(/unchecked\('([^']+)'/g)].map((m) => m[1]);
     assert.equal(unchecked.length, 3);
@@ -633,6 +653,7 @@ function goldenResult() {
             { type: 'XHR', method: 'POST', url: 'https://qianchuan.example.test/ad/api/upload', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, postData: '--x\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\nPNG\r\n--x--\r\n', postDataMissing: true, postDataPartsMissing: 1, pattern: null, reason: 'write', answered: true },
         ],
         notBlocked: [group({ path: '/ad/api/track', count: 2, queryKeys: ['b', 'a'], bodyKinds: ['json'], bodyKeys: ['k2', 'k1'] }), group({ method: 'PUT', path: '/ad/api/x', host: 'ec.example.test', type: 'Ping' })],
+        notSent: [group({ path: '/list', host: 'mcs.example.test', count: 3, queryKeys: ['aid'], via: ['page'], failures: ['net::ERR_FAILED (PreflightMissingAllowOriginHeader)', 'net::ERR_CONNECTION_REFUSED'], why: ['its CORS preflight failed (net::ERR_CONNECTION_REFUSED)', 'its CORS preflight was refused (PreflightMissingAllowOriginHeader)'] })],
         block: ['send-self-customer-award'],
         blockWrites: {
             armAfterSeconds: 20, armed: true, complete: false, notCovered: ['open WebSocket', '1 request(s) that escaped'], bypassServiceWorker: true, interceptedWrites: 4,
@@ -640,7 +661,7 @@ function goldenResult() {
             uncovered: [{ kind: 'open WebSocket', reason: 'r', targetId: null, url: 'wss://qianchuan.example.test/ws' }, { kind: 'other tab of the site', reason: 'r', targetId: 'T1', url: 'https://qianchuan.example.test/tools/other' }],
             leftPage: { navigated: true, scriptsOff: { in: 2, of: 2 }, frames: { navigated: 1, of: 1 }, intercepted: 0, error: null },
             beforeArming: [group({ path: '/ad/api/track', count: 2, queryKeys: ['b', 'a'], bodyKinds: ['json'], bodyKeys: ['k2', 'k1'], via: ['page'] })],
-            escaped: [group({ method: 'PUT', path: '/ad/api/x', host: 'ec.example.test', type: 'Ping', via: ['service_worker'], count: 2 })],
+            escaped: [group({ method: 'PUT', path: '/ad/api/x', host: 'ec.example.test', type: 'Ping', via: ['service_worker'], count: 2, statuses: [500, 200], failures: ['net::ERR_BLOCKED_BY_CLIENT'] })],
             servedByServiceWorker: [], afterWindow: [], websocketFrames: [{ url: 'wss://qianchuan.example.test/ws', frames: 12, bytes: 800 }], note: 'n',
         },
     };
@@ -657,6 +678,7 @@ const GOLDEN = [
     'blockWrites: armed yes (after 20 s) | complete no | interceptedWrites 4',
     'blockWrites: bypassServiceWorker yes | connectionLost no | autoAttach on | attached 1 (iframe x1)',
     'blockWrites: escaped 1 group(s) / 2 request(s) | notFailed 1 | afterWindow 0 group(s) / 0 request(s) | servedByServiceWorker 0 group(s) / 0 request(s)',
+    'notSent 1 group(s) / 3 request(s) (the file lists them as refused by the browser before they left, on four signals of the run: their CORS preflight did not succeed; not re-checked here)',
     'blockWrites: websocketFrames 1 connection(s) / 12 frame(s)',
     'blockWrites: leftPage navigated yes | scriptsOff in 2 of 2 | frames navigated 1 of 1 | intercepted 0 | error no',
     'blockWrites: logoutGuard -',
@@ -674,7 +696,10 @@ const GOLDEN = [
     'POST /ad/api/track x2 | host qianchuan.example.test | type XHR | query a, b | body json: k1, k2',
     'PUT /ad/api/x x1 | host ec.example.test | type Ping',
     '== escaped: 1 group(s) / 2 request(s)',
-    'PUT /ad/api/x x2 | host ec.example.test | type Ping | via service_worker',
+    'PUT /ad/api/x x2 | host ec.example.test | type Ping | via service_worker | answered 200,500 | failed net::ERR_BLOCKED_BY_CLIENT',
+    '== notSent: 1 group(s) / 3 request(s)',
+    'POST /list x3 | host mcs.example.test | type XHR | via page | query aid | failed net::ERR_CONNECTION_REFUSED, net::ERR_FAILED (PreflightMissingAllowOriginHeader)',
+    '    why: preflight failed x1, preflight refused x1',
     '== blockedRaw: 5 request(s) in 4 group(s)',
     'POST /ad/api/pkg/save x2 | host qianchuan.example.test | type XHR x2 | reason write x2 | answered yes x2 | leaving 0 | context page x2',
     '    query x2: aavid:digits',
@@ -693,7 +718,7 @@ const GOLDEN = [
     '    query x1: (none)',
     '    body x1: none',
     '    headers: -',
-    'recap: complete no | interceptedWrites 4 | blockedRaw 5 | escaped 2 | notFailed 1 | afterWindow 0 | connectionLost no | uncovered 2 | websocketFrames 12',
+    'recap: complete no | interceptedWrites 4 | blockedRaw 5 | escaped 2 | notFailed 1 | afterWindow 0 | connectionLost no | uncovered 2 | websocketFrames 12 | notSent 3',
     NOTE,
     '',
 ].join('\n');
@@ -704,6 +729,7 @@ const GOLDEN_EMPTY = [
     'blockWrites: armed yes (after 1 s) | complete yes | interceptedWrites 0',
     'blockWrites: bypassServiceWorker no | connectionLost no | autoAttach on | attached 0',
     'blockWrites: escaped 0 group(s) / 0 request(s) | notFailed 0 | afterWindow 0 group(s) / 0 request(s) | servedByServiceWorker 0 group(s) / 0 request(s)',
+    'notSent 0 group(s) / 0 request(s) (the file lists them as refused by the browser before they left, on four signals of the run: their CORS preflight did not succeed; not re-checked here)',
     'blockWrites: websocketFrames 0 connection(s) / 0 frame(s)',
     'blockWrites: leftPage -',
     'blockWrites: logoutGuard -',
@@ -712,7 +738,7 @@ const GOLDEN_EMPTY = [
     '== uncovered: 0 item(s)',
     '== notBlocked: 0 group(s) / 0 request(s)',
     '== blockedRaw: 0 request(s) in 0 group(s)',
-    'recap: complete yes | interceptedWrites 0 | blockedRaw 0 | escaped 0 | notFailed 0 | afterWindow 0 | connectionLost no | uncovered 0 | websocketFrames 0',
+    'recap: complete yes | interceptedWrites 0 | blockedRaw 0 | escaped 0 | notFailed 0 | afterWindow 0 | connectionLost no | uncovered 0 | websocketFrames 0 | notSent 0',
     NOTE,
     '',
 ].join('\n');
@@ -939,8 +965,9 @@ test('canary matrix: wrong types in every slot — null, a number, a negative, a
         attached: [{ kind: 'iframe', url: 'https://b.example.test/f' }], websocketFrames: [{ url: 'wss://a.example.test/w', frames: 3, bytes: 9 }], leftPage: { navigated: true, scriptsOff: { in: 1, of: 1 }, frames: { navigated: 0, of: 0 }, intercepted: 0, error: null },
         logoutGuard: { active: true, intercepted: 0 },
     });
-    base.blockWrites.beforeArming = [{ ...base.notBlocked[0], via: ['page'] }];
+    base.blockWrites.beforeArming = [{ ...base.notBlocked[0], via: ['page'], statuses: [200], failures: ['net::ERR_FAILED'] }];
     base.blockWrites.escaped = base.blockWrites.afterWindow = base.blockWrites.beforeArming;
+    base.notSent = [{ ...base.notBlocked[0], via: ['page'], failures: ['net::ERR_FAILED (PreflightInvalidStatus)'], why: ['its CORS preflight was refused (PreflightInvalidStatus)'] }];
     const paths = [];
     const walk = (node, at) => {
         paths.push(at);

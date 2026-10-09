@@ -154,7 +154,8 @@ test('I8: a capture without --script never touches the page driver — not its f
     assert.equal(Object.hasOwn(r.result, 'driver'), false);
     assert.equal(Object.hasOwn(r.result.blockWrites, 'logoutGuard'), false);
     assert.deepEqual(Object.keys(r.result.blockWrites), ['armAfterSeconds', 'armed', 'complete', 'notCovered', 'bypassServiceWorker', 'interceptedWrites', 'notFailed', 'connectionLost', 'autoAttach', 'attached', 'uncovered', 'beforeArming', 'escaped', 'servedByServiceWorker', 'afterWindow', 'websocketFrames', 'note']);
-    assert.deepEqual(Object.keys(r.result), ['sensitive', 'site', 'seconds', 'filter', 'requests', 'endpoints', 'logoutCalls', 'blocked', 'blockedRaw', 'notBlocked', 'blockWrites']);
+    // (notSent came with QP-E01 — the requests the browser refused before they left — for every run that intercepts, with a script or without: it is no part of the script's)
+    assert.deepEqual(Object.keys(r.result), ['sensitive', 'site', 'seconds', 'filter', 'requests', 'endpoints', 'logoutCalls', 'blocked', 'blockedRaw', 'notBlocked', 'notSent', 'blockWrites']);
     assert.deepEqual(answered(page, 'Fetch.continueRequest'), ['fetch-l1'], 'a GET that says logout goes on: the guard belongs to a script');
     assert.deepEqual(answered(page, 'Fetch.failRequest'), ['fetch-w1']);
     assert.equal(r.result.blockedRaw[0].reason, 'write');

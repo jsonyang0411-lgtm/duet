@@ -15,6 +15,11 @@
 // 千川 the advertiser account is looked up. A site that cannot be prepared (no tab, a login page, another login than expected, no account) is named and NOTHING is read from
 // any site: the run does not start with two sources and let the third fail after they are done. (3) READ, the three sources at the same time. (4) Join, write.
 //
+// THE 罗盘 WINDOW. `compass product-list` reads the page's date configuration (GET data_range_v2) before its list and takes the window the page's picker takes: the 7 / 1 / 30 days ending the last day the
+// platform has data for — yesterday, except in the early hours, when the platform has not got yesterday's data yet and the window ends the day before. That read is the 罗盘 source's first request on its own
+// transport, one for the run, counted in the source's requests; its failure is a failure of the 罗盘 source like any other (a wall or a login that is gone stops the whole run, below). The source's note
+// (WINDOW_NOT_YESTERDAY) reaches the terminal as the single command writes it, and the header's window says it too (latestDate, endsYesterday).
+//
 // FAILURES. A source that fails is marked failed in the header (its error said) and the other sources' rows are still returned; the exit code is 1. A wall (76) or a login that
 // is gone (77) on any site is another matter: it stops the WHOLE run. No site starts another request (a request already in flight cannot be taken back and is waited for; over HTTP
 // the requests that wait for their turn in a transport's pacing queue are not sent either: every transport is halted), nothing is retried, and the run ends with that error — a wall
@@ -76,7 +81,9 @@ named more existing 全域 plans holding products than \`qianchuan uni-campaigns
 Example — the rows go to a private file outside the repository, the terminal gets the counts:
   node bin/dy.mjs overview products --aweme <the 抖音号's userId> --expect-shop-id <the shop's id> --out ~/overview.json
 
-  --window <w>               the 罗盘 window: ${WINDOW_KINDS.join(' | ')} (default ${DEFAULT_WINDOW}), as \`compass product-list\`
+  --window <w>               the 罗盘 window: ${WINDOW_KINDS.join(' | ')} (default ${DEFAULT_WINDOW}), as \`compass product-list\`: the 7 / 1 / 30 days ending the last day the platform has data for — usually yesterday, in the
+                             early hours the day before — as the page's date picker takes it from its date configuration, which the 罗盘 source reads first (one request); when the window does not end yesterday one
+                             note says so on stderr
   --aweme <id>               the 抖音号 (its user id: the "userId" of \`qianchuan aweme-accounts\`) the picker is asked about; reads the 千川 source. Used in the requests
                              only: neither the result nor a message of this command repeats it
   --aavid <id>               the 千川 advertiser account (default: the aavid in the open 千川 tab's URL; with --transport http, the one saved in the session). Only with --aweme
@@ -96,12 +103,13 @@ ${TRANSPORT_HELP}  --out <file>               write the whole result — the hea
   --force                    replace --out when it already exists as a regular file
   --print                    put the rows in the printed result too (the shop's business figures: they are on the terminal then). Not with --out
 
-Output. Without --out and --print only the header is printed — never a row. The header: complete (every source that was read is complete), window, sources (per source: command,
+Output. Without --out and --print only the header is printed — never a row. The header: complete (every source that was read is complete), window (kind, label, dateType and, when 罗盘 was read, the
+dates its list was asked for: begin, end, and window.latestDate and window.endsYesterday — the platform's last day with data and whether the window ends yesterday), sources (per source: command,
 status ok | incomplete | failed, total, returned, pages, complete, incomplete reasons, requests, ms, concurrency, error, detail; "requested": false for a source that
 was not read), join (products, inAll, pairs, onlyIn, bySources, and duplicateIds when a source carried an id twice), identity (per site), requests and ms. A source's own
 detail is what its single command says that the rows need to be read right (the 罗盘 thresholds, the 千川 account facts, summary and caveats).
 
-Requests of one run: fxg ⌈total / ${FXG_PAGE_SIZE}⌉, at least one (pages from 0); compass ⌈total / ${COMPASS_PAGE_SIZE}⌉, at least one; qianchuan 2 start-up reads (user/info, get-whitelist), the
+Requests of one run: fxg ⌈total / ${FXG_PAGE_SIZE}⌉, at least one (pages from 0); compass 1 for the page's date configuration, then ⌈total / ${COMPASS_PAGE_SIZE}⌉, at least one; qianchuan 2 start-up reads (user/info, get-whitelist), the
 抖音号 list (10 a page, until the 抖音号 is found: one page when it is among the first 10) and ⌈total / ${QIANCHUAN_PAGE_SIZE}⌉ pages; and, with --expect-shop-id, one identity GET per site before any
 list is read. At most ${FXG_MAX_PAGES} pages are read of the 抖店 list, ${QIANCHUAN_MAX_PAGES} of the picker and ${COMPASS_MAX_PAGES} of the 罗盘 list; a longer list is reported incomplete (reason
 page-cap for the 抖店 list and the picker, ceiling for the 罗盘 list), never cut silently.
@@ -362,11 +370,17 @@ function describeRead(r, plan) {
     };
 }
 
-/** The window of the run as the header gives it: the table's own words, and the dates the 罗盘 command answered with when it did. */
+/**
+ * The window of the run as the header gives it: the table's own words, and — when the 罗盘 command answered — the dates it asked its list for, the last day with data its date configuration named and
+ * whether the window ends yesterday (its own block, `window`, unchanged).
+ */
 function windowOf(plan, compass) {
     const w = WINDOWS[plan.window];
     const dates = compass?.ok ? compass.result.window : undefined;
-    return { kind: plan.window, label: w.label, dateType: w.dateType, ...(dates ? { begin: dates.begin, end: dates.end } : {}) };
+    return {
+        kind: plan.window, label: w.label, dateType: w.dateType,
+        ...(dates ? { begin: dates.begin, end: dates.end, latestDate: dates.latestDate, endsYesterday: dates.endsYesterday } : {}),
+    };
 }
 
 /** The lines the terminal gets when the result goes to a file: the header's counts, in words. */

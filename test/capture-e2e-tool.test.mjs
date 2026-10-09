@@ -27,13 +27,21 @@ const REQUIRED_CLASSES = ['fetch-post', 'xhr-put', 'beacon', 'fetch-keepalive', 
     // R1 of the second review: a worker of the same SITE as the page and another origin, of a frame nested in such a frame, of a page the tab navigated to
     'shared-worker-same-site-transient', 'shared-worker-same-site-lingering', 'shared-worker-same-site-at-arming', 'shared-worker-xsite-in-same-site', 'shared-worker-xsite-in-same-site-transient', 'shared-worker-after-navigation-xsite', 'shared-worker-after-navigation-same-site',
     // R2 of the second review: the tab a --url run opened is left under the interception before it is closed
-    'url-mode-close-unload', 'url-mode-interrupt-unload', 'url-mode-end-retry', 'url-mode-leave-beforeunload', 'url-mode-leave-xsite-frame', 'url-mode-leave-same-frame', 'url-mode-leave-fetch-later', 'fetch-later'];
+    'url-mode-close-unload', 'url-mode-interrupt-unload', 'url-mode-end-retry', 'url-mode-leave-beforeunload', 'url-mode-leave-xsite-frame', 'url-mode-leave-same-frame', 'url-mode-leave-fetch-later', 'fetch-later',
+    // QP-E01 (VALIDATION 28): a request whose CORS preflight does not succeed is neither paused nor sent (notSent); one the page started before arming and the browser sent while armed is not paused
+    'preflight-refused', 'preflight-header-refused', 'preflight-unreachable', 'preflight-given-up', 'preflight-across-arming', 'redirect-across-arming',
+    // the four signals of notSent (a preflight redirected, one reported in a frame's or a worker's session) and the preflight of a --block match, which the text fails (the run says it did)
+    'preflight-redirected', 'iframe-preflight-refused', 'worker-preflight-refused', 'iframe-worker-preflight-refused', 'worker-preflight-ok', 'block-preflight-failed', 'block-preflight-late', 'block-plain-preflight-late',
+    // the second review: a dedicated worker's sending is reported in its frame's session (a request started before arming and sent while armed), with the frame's own row as the control
+    'worker-preflight-across-arming', 'iframe-preflight-across-arming',
+    // the same investigation: a dedicated worker's own requests need the bypass of service workers in its own session, and its requests are part of the accounting
+    'service-worker-worker-first', 'url-mode-service-worker-worker', 'worker-redirect-across-arming'];
 const never = (what) => () => { throw new Error(`${what} must not be called`); };
 
 test('the case table is well formed: unique kebab-case ids, a description, a trigger, a complete expectation, and every class the review found is there', () => {
     const ids = CASES.map((c) => c.id);
     assert.deepEqual([...new Set(ids)], ids, 'unique ids');
-    assert.ok(CASES.length >= 40 && CASES.length <= 110, `about a hundred cases (${CASES.length})`);
+    assert.ok(CASES.length >= 40 && CASES.length <= 130, `about a hundred cases (${CASES.length})`);
     for (const c of CASES) {
         assert.match(c.id, /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/, c.id);
         assert.ok(typeof c.desc === 'string' && c.desc.length >= 10, `${c.id}: a description`);
@@ -42,7 +50,7 @@ test('the case table is well formed: unique kebab-case ids, a description, a tri
         const e = c.expect;
         assert.ok(e && (e.arrived === '*' || Number.isInteger(e.arrived)), `${c.id}: expect.arrived`);
         assert.ok(e.intercepted === '>0' || e.intercepted === '*' || Number.isInteger(e.intercepted), `${c.id}: expect.intercepted`);
-        assert.ok(e.reported === '*' || (Array.isArray(e.reported) && e.reported.every((r) => /^(escaped|beforeArming|websocket|served-by-service-worker|uncovered:.+)$/.test(r))), `${c.id}: expect.reported`);
+        assert.ok(e.reported === '*' || (Array.isArray(e.reported) && e.reported.every((r) => /^(escaped|beforeArming|not-sent|websocket|served-by-service-worker|uncovered:.+)$/.test(r))), `${c.id}: expect.reported`);
         if (c.pageUrl && !c.urlMode) assert.ok(c.readyExpr, `${c.id}: a page that does not load cases.js needs its own readiness test`);
         if (c.urlMode) for (const hook of ['setup', 'prepare', 'pre']) assert.equal(c[hook], undefined, `${c.id}: with --url the tab does not exist before capture opens it (no ${hook})`);
     }
@@ -88,6 +96,76 @@ test('records F11: the iframe-removed row does not pin what Chrome did as the fr
     assert.deepEqual(def.check(c, named, server()), [], 'and so may none');
     assert.deepEqual(def.check(c, named, server('/w/iframe-removed/pagehide-beacon')), ['1 request(s) the result calls intercepted reached the server']);
     assert.deepEqual(def.check(c, { ...named, blockWrites: { uncovered: [] } }, server()), ['the removal of the frame was not named']);
+});
+
+test('the preflight rows pin the four signals: refused, failed, redirected, a frame\'s and a worker\'s are notSent with a reason; the header-refused and given-up rows are MEASURED LIMITS that stay escaped; the --block rows want the preflight failed by the text and the request notSent with that reason; the across-arming rows want a worker\'s and a frame\'s request, started before arming and sent while armed, escaped', () => {
+    const row = (id) => CASES.find((x) => x.id === id);
+    const notSent = (id, path, why, via = ['page']) => ({ notSent: [{ path: `/w/${id}/${path}`, why: [why], via }] });
+    // notSent rows
+    assert.deepEqual(row('preflight-redirected').expect, { arrived: 0, intercepted: 0, reported: ['not-sent'] });
+    assert.deepEqual(row('preflight-redirected').check({ tag: 'preflight-redirected' }, notSent('preflight-redirected', 'predir/list', 'its CORS preflight failed (net::ERR_INVALID_REDIRECT)')), []);
+    assert.match(row('preflight-redirected').check({ tag: 'preflight-redirected' }, notSent('preflight-redirected', 'predir/list', 'its CORS preflight was refused (PreflightDisallowedRedirect)'))[0], /not in notSent as failed/);
+    for (const id of ['iframe-preflight-refused', 'worker-preflight-refused', 'iframe-worker-preflight-refused']) {
+        const via = id === 'iframe-preflight-refused' ? ['iframe'] : ['worker'];
+        assert.deepEqual(row(id).expect, { arrived: 0, intercepted: 0, reported: ['not-sent'] }, id);
+        assert.deepEqual(row(id).check({ tag: id }, notSent(id, 'nocors/list', 'its CORS preflight was refused (PreflightMissingAllowOriginHeader)', via)), [], id);
+        assert.equal(row(id).check({ tag: id }, notSent(id, 'nocors/list', 'its CORS preflight was refused (PreflightMissingAllowOriginHeader)', ['page'])).length, 1, `${id}: named as the frame\'s / the worker\'s`);
+    }
+    assert.deepEqual(row('worker-preflight-ok').expect, { arrived: 0, intercepted: 1, reported: [] });
+    // the two measured limits: nothing arrives, and the run still says escaped (the preflight neither failed nor was answered outside 2xx)
+    for (const [id, failure] of [['preflight-header-refused', 'net::ERR_FAILED (HeaderDisallowedByPreflightResponse)'], ['preflight-given-up', 'net::ERR_ABORTED']]) {
+        const path = id === 'preflight-header-refused' ? 'nohdr/list' : 'list';
+        const escaped = (over = {}) => ({ blockWrites: { escaped: [{ path: `/w/${id}/${path}`, failures: [failure], ...over }] }, notSent: [] });
+        assert.deepEqual(row(id).expect, { arrived: 0, intercepted: 0, reported: ['escaped'] }, id);
+        assert.equal(row(id).expectsWrite, false, `${id}: the trigger sends nothing, with or without capture`);
+        assert.match(row(id).desc, /^MEASURED LIMIT of the four signals/, id);
+        assert.deepEqual(row(id).check({ tag: id }, escaped()), [], id);
+        assert.match(row(id).check({ tag: id }, escaped({ failures: [] }))[0], /not listed as escaped/, id);
+        assert.match(row(id).check({ tag: id }, { ...escaped(), notSent: [{ path: `/w/${id}/${path}` }] })[0], /something was called notSent/, id);
+    }
+    // the --block rows: the text fails the preflight (an OPTIONS recorded as stopped by the text), the XHR behind it is notSent with the run's own doing as the reason, nothing arrives
+    for (const id of ['block-preflight-failed', 'block-preflight-late']) assert.deepEqual(row(id).extraArgs, ['--block', '/block-me/'], id);
+    const failed = row('block-preflight-failed');
+    assert.deepEqual(failed.expect, { arrived: 0, intercepted: 1, reported: ['not-sent'] });
+    const pre = (over = {}) => ({ method: 'OPTIONS', reason: 'pattern', answered: true, url: 'http://h/w/block-preflight-failed/block-me/list', ...over });
+    const refusedByRun = (over = {}, more = {}) => ({ blockedRaw: [pre(over)], notSent: [{ method: 'POST', path: '/w/block-preflight-failed/block-me/list', why: ['its CORS preflight was failed by this run (net::ERR_BLOCKED_BY_CLIENT.Inspector)'], via: ['page'], ...more }] });
+    const said = '[NOT_SENT] 1 non-GET request(s) were reported by the network layer but neither paused nor sent: ...';
+    assert.deepEqual(failed.check({ tag: 'block-preflight-failed' }, refusedByRun(), {}, said), []);
+    assert.match(failed.check({ tag: 'block-preflight-failed' }, refusedByRun({ method: 'POST' }), {}, said)[0], /only request the text stopped is not the failed preflight/);
+    assert.match(failed.check({ tag: 'block-preflight-failed' }, refusedByRun({ answered: false }), {}, said)[0], /only request the text stopped is not the failed preflight/);
+    assert.match(failed.check({ tag: 'block-preflight-failed' }, refusedByRun({}, { why: ['its CORS preflight failed (net::ERR_BLOCKED_BY_CLIENT)'] }), {}, said)[0], /not in notSent as failed by this run/);
+    assert.match(failed.check({ tag: 'block-preflight-failed' }, { ...refusedByRun(), notSent: [] }, {}, said)[0], /not in notSent as failed by this run/);
+    assert.deepEqual(failed.check({ tag: 'block-preflight-failed' }, refusedByRun(), {}, '[ESCAPED] 1 non-GET request(s)'), ['[NOT_SENT] is not said, or [ESCAPED] / [PREFLIGHT_PASSED] is']);
+    assert.deepEqual(failed.check({ tag: 'block-preflight-failed' }, { ...refusedByRun(), preflightsLetThrough: 1 }, {}, said), ['the result still has a preflightsLetThrough']);
+    // the end of the window: nothing arrives in it or after it
+    const late = row('block-preflight-late');
+    assert.deepEqual(late.expect, { arrived: 0, arrivedAfterEnd: 0, intercepted: 1, reported: ['not-sent'] });
+    assert.equal(typeof late.afterEnd, 'function', 'it waits for what would arrive after the command ended');
+    assert.deepEqual(late.check({ tag: 'block-preflight-late' }, { notSent: [{ path: '/w/block-preflight-late/block-me/late', why: ['its CORS preflight was failed by this run (net::ERR_BLOCKED_BY_CLIENT)'] }] }), []);
+    assert.match(late.check({ tag: 'block-preflight-late' }, { notSent: [] })[0], /not in notSent as failed by this run/);
+    // the same in a plain --block run (no --block-writes: no [ARMED] line, no blockWrites in the result)
+    const plain = row('block-plain-preflight-late');
+    assert.equal(plain.plain, true);
+    assert.deepEqual(plain.extraArgs, ['--block', '/block-me/']);
+    assert.deepEqual(plain.expect, { arrived: 0, arrivedAfterEnd: 0, intercepted: 1, reported: [] });
+    assert.equal(typeof plain.afterEnd, 'function');
+    const plainResult = (over = {}) => ({ notSent: [{ path: '/w/block-plain-preflight-late/block-me/plain-late', why: ['its CORS preflight was failed by this run (net::ERR_BLOCKED_BY_CLIENT)'] }], ...over });
+    assert.deepEqual(plain.check({ tag: 'block-plain-preflight-late' }, plainResult(), {}, '[NOT_SENT] 1 non-GET request(s) were reported'), []);
+    assert.match(plain.check({ tag: 'block-plain-preflight-late' }, plainResult({ notSent: [] }), {}, '[NOT_SENT] 1 non-GET request(s)')[0], /not in notSent as failed by this run/);
+    assert.deepEqual(plain.check({ tag: 'block-plain-preflight-late' }, plainResult({ blockWrites: {} }), {}, '[NOT_SENT] 1 non-GET request(s)'), ['a plain --block run has a blockWrites']);
+    assert.deepEqual(plain.check({ tag: 'block-plain-preflight-late' }, plainResult(), {}, '[ESCAPED] 1 non-GET request(s)'), ['[NOT_SENT] is not said, or [ESCAPED] / [PREFLIGHT_PASSED] is']);
+    assert.equal(CASES.filter((c) => c.plain === true).length, 1, 'one plain row: the harness runs it without --block-writes');
+    // F1: a dedicated worker's request that started before arming and was sent while armed is an escape via worker (the frame's row is its control)
+    for (const [id, via] of [['worker-preflight-across-arming', 'worker'], ['iframe-preflight-across-arming', 'iframe']]) {
+        assert.deepEqual(row(id).expect, { arrived: 1, intercepted: 0, reported: ['escaped'] }, id);
+        const escaped = (over = {}) => ({ blockWrites: { escaped: [{ path: `/w/${id}/list`, via: [via], startedBeforeArming: 1, statuses: [200], ...over }], beforeArming: [] } });
+        assert.deepEqual(row(id).check({ tag: id }, escaped()), [], id);
+        assert.match(row(id).check({ tag: id }, escaped({ startedBeforeArming: 0 }))[0], /not listed as escaped/, id);
+        assert.match(row(id).check({ tag: id }, escaped({ via: ['page'] }))[0], /not listed as escaped/, id);
+        assert.match(row(id).check({ tag: id }, { blockWrites: { escaped: [], beforeArming: [{ path: `/w/${id}/list` }] } })[0], /not listed as escaped/, id);
+    }
+    // (what a limit row expects is reported, and an escape makes a window incomplete: the table agrees with itself)
+    assert.deepEqual(differences(row('preflight-given-up'), { arrived: 0, arrivedAfterEnd: 0, exit: 1, result: { blockedRaw: [], blockWrites: { escaped: [{ path: '/w/preflight-given-up/list', failures: ['net::ERR_ABORTED'] }], complete: false, notCovered: ['1 request(s) that escaped'] }, notSent: [] }, problems: [] }), []);
 });
 
 test('the cases for a worker that lived only inside the window check what the result must say: named, origin only when it is gone, when it started (and ended), not complete, [NOT_COMPLETE] (F1 of the safety review)', () => {
@@ -294,6 +372,11 @@ test('reportedOf and differences: what the result names for a case, compared wit
     assert.deepEqual(reportedOf(result, 'a'), ['escaped', 'served-by-service-worker', 'uncovered:open WebSocket', 'uncovered:shared worker of the site', 'websocket']);
     assert.deepEqual(reportedOf(result, 'b'), ['beforeArming', 'uncovered:open WebSocket', 'uncovered:shared worker of the site', 'websocket']);
     assert.deepEqual(reportedOf({}, 'a'), []);
+    // (QP-E01: what the browser refused before it left is named — notSent is a list of the result's top level — and does not make a whole window incomplete)
+    assert.deepEqual(reportedOf({ notSent: [{ path: '/w/a/x' }], blockWrites: {} }, 'a'), ['not-sent']);
+    assert.deepEqual(reportedOf({ notSent: [{ path: '/w/b/x' }], blockWrites: {} }, 'a'), []);
+    const refused = { id: 'a', expect: { arrived: 0, intercepted: 0, reported: ['not-sent'] } };
+    assert.deepEqual(differences(refused, { arrived: 0, arrivedAfterEnd: 0, result: { blockedRaw: [], notSent: [{ path: '/w/a/x' }], blockWrites: { complete: true, notCovered: [] } }, problems: [] }), []);
     const def = { id: 'a', expect: { arrived: 0, intercepted: 1, reported: [] } };
     const whole = { complete: true, notCovered: [] };
     const ok = { arrived: 0, arrivedAfterEnd: 0, result: { blockedRaw: [{ url: 'http://h/w/a/x' }], blockWrites: whole }, problems: [] };

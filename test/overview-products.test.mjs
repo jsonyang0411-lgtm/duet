@@ -17,6 +17,7 @@ import * as candidates from '../src/commands/qianchuan/plan-product-candidates.m
 import { PageTransport } from '../src/transport.mjs';
 import { fakeFetch, sessionAt } from './http-helpers.mjs';
 import { flush } from './paging-helpers.mjs';
+import { configAnswer } from './compass-product-list-fixtures.mjs';
 import {
     AAVID, AWEME, COMMANDS, GFV, IDENTITY_PATH, NOW, OTHER_SHOP, PATHS, SHOP, SHOP_NAME, USER, answerFor, drain, fxgRow, httpSites, idsOf, loginTab, noTab, pid, platform, range, runHeld,
     runOnce, runOverviewHttp, single, start,
@@ -45,7 +46,7 @@ async function withLane(id, lane, fn) {
 }
 
 /** What a stand-in 罗盘 lane returns when it read nothing wrong: the shape of the real command's result, empty. */
-const EMPTY_COMPASS = { result: { rows: [], total: 0, returned: 0, pages: 1, complete: true, window: { begin: '2026-09-22', end: '2026-09-28' } } };
+const EMPTY_COMPASS = { result: { rows: [], total: 0, returned: 0, pages: 1, complete: true, window: { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date − 6 days' } } };
 const compassListRequest = (page) => ({ method: 'GET', url: `https://compass.jinritemai.com${PATHS.compassList}?page_no=${page}&page_size=10`, headers: [] });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -92,7 +93,7 @@ test('the three sources are read and joined: one row per product id seen anywher
         assert.equal(res.sources[s].status, 'ok');
         assert.deepEqual(res.sources[s].incomplete, []);
     }
-    assert.deepEqual([res.sources.fxg.requests, res.sources.compass.requests, res.sources.qianchuan.requests], [1, 3, 4]);
+    assert.deepEqual([res.sources.fxg.requests, res.sources.compass.requests, res.sources.qianchuan.requests], [1, 4, 4], '罗盘: its date configuration and three pages');
     assert.deepEqual(Object.values(res.sources).map((s) => s.command), [
         'fxg products-tab --tab all --page-size 100', 'compass product-list --all --window 7d',
         'qianchuan plan-product-candidates --include-delivered --page-size 50 --aweme <given>',
@@ -103,9 +104,9 @@ test('the three sources are read and joined: one row per product id seen anywher
     assert.deepEqual(asked('compass', PATHS.compassList).map((x) => [x.page_no, x.page_size, x.date_type]), [['1', '10', '21'], ['2', '10', '21'], ['3', '10', '21']]);
     assert.deepEqual(asked('qianchuan', PATHS.pickerList).map((x) => [x.page, x.pageSize, x.createRoi2LimitProduct, x.tab]), [['1', '50', 'false', '1']]);
     assert.ok(asked('qianchuan', PATHS.pickerList).every((x) => x.awemeId === AWEME), 'the picker is asked about the 抖音号 given');
-    assert.deepEqual(res.requests, { reads: 8, identity: 0 });
+    assert.deepEqual(res.requests, { reads: 9, identity: 0 });
     assert.deepEqual(res.identity, { fxg: 'NOT_CHECKED', compass: 'NOT_CHECKED', qianchuan: 'NOT_CHECKED' });
-    assert.deepEqual(res.window, { kind: '7d', label: '近7天', dateType: '21', begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { kind: '7d', label: '近7天', dateType: '21', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true });
     assert.equal(r.err, '');
 });
 
@@ -183,7 +184,7 @@ test('the three sources start together: before any of them has answered, all thr
     assert.deepEqual(first.map((x) => x.site).sort(), ['compass', 'fxg', 'qianchuan'], 'one request in flight on each site before anything was answered');
     assert.equal(p.inFlight.mostSites, 3);
     assert.deepEqual(first.find((x) => x.site === 'fxg').page, '0');
-    assert.deepEqual(first.find((x) => x.site === 'compass').page, '1');
+    assert.equal(first.find((x) => x.site === 'compass').path, PATHS.compassRange, '罗盘 begins with its date configuration, alone: no page is asked before it has answered');
     assert.equal(first.find((x) => x.site === 'qianchuan').path, PATHS.userInfo);
     const r = await drain(p, running);
     assert.equal(r.code, 0, r.err);
@@ -198,7 +199,7 @@ test('sources do not wait for each other: while 抖店 is held, 罗盘 and 千�
     const running = start(['--aweme', AWEME], p);
     await flush();
     assert.deepEqual(p.pending().map((x) => x.site), ['fxg']);
-    assert.equal(p.business('compass').length, 3, '罗盘 read all three pages meanwhile');
+    assert.equal(p.business('compass').length, 4, '罗盘 read its date configuration and all three pages meanwhile');
     assert.equal(p.business('qianchuan').length, 4);
     const r = await drain(p, running);
     assert.equal(r.code, 0, r.err);
@@ -287,13 +288,121 @@ test('--window picks the 罗盘 window and passes it on; the header names it', a
     for (const [w, label, dateType, days] of [['1d', '近1天', '20', 1], ['30d', '近30天', '23', 30]]) {
         const r = await runOnce(['--window', w], SPEC);
         assert.equal(r.code, 0, r.err);
-        const list = r.p.business('compass')[0].query;
+        const list = r.p.business('compass').find((x) => x.path === PATHS.compassList).query;
         assert.equal(list.date_type, dateType);
-        assert.equal(list.end_date, '2026/09/28 00:00:00', 'ending yesterday');
+        assert.equal(list.end_date, '2026/09/28 00:00:00', 'ending the last day with data, which is yesterday here');
         assert.equal(list.begin_date, days === 1 ? '2026/09/28 00:00:00' : '2026/08/30 00:00:00');
-        assert.deepEqual(r.json().window, { kind: w, label, dateType, begin: list.begin_date.slice(0, 10).replace(/\//g, '-'), end: '2026-09-28' });
+        assert.deepEqual(r.json().window, { kind: w, label, dateType, begin: list.begin_date.slice(0, 10).replace(/\//g, '-'), end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true });
         assert.equal(r.json().sources.compass.command, `compass product-list --all --window ${w}`);
     }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The 罗盘 lane reads the page's date configuration first (compass product-list): the window is the last day with data, not "yesterday"
+
+/** 02:04 on 2026-10-10 in Beijing: yesterday is 2026-10-09. */
+const EARLY = () => Date.parse('2026-10-10T02:04:00+08:00');
+/** What the real platform did at that hour: a 罗盘 window that ends after the last day with data is refused (st 100008 「日期校验失败」). */
+const refusingAfter = (last) => (info) => (info.site === 'compass' && info.path === PATHS.compassList && info.query.end_date.slice(0, 10).replace(/\//g, '-') > last
+    ? { body: { st: 100008, msg: '日期校验失败' } } : undefined);
+
+test('the 罗盘 lane reads the date configuration once, first and alone, on the transport it was prepared with: counted in the source\'s requests and in the run\'s reads, and the same count as the single command\'s', async () => {
+    const r = await runOnce(['--aweme', AWEME], SPEC);
+    assert.equal(r.code, 0, r.err);
+    const compass = r.p.business('compass');
+    assert.deepEqual(compass.map((x) => x.path), [PATHS.compassRange, PATHS.compassList, PATHS.compassList, PATHS.compassList], 'the configuration, then the three pages');
+    assert.deepEqual(compass[0].query, { data_type: 'shop_product_list', path: '/shop/commodity/product-list' });
+    assert.equal(r.p.sent.filter((x) => x.path === PATHS.compassRange).length, 1, 'once in the whole run');
+    assert.ok(r.p.of('fxg').concat(r.p.of('qianchuan')).every((x) => x.path !== PATHS.compassRange), 'and asked of 罗盘 only');
+    assert.equal(r.p.made.filter((t) => t.site.id === 'compass').length, 1, 'on the one 罗盘 transport the run made');
+    const res = r.json();
+    assert.equal(res.sources.compass.requests, 4);
+    assert.equal(res.requests.reads, res.sources.fxg.requests + res.sources.compass.requests + res.sources.qianchuan.requests);
+    const one = await single(['compass', 'product-list', '--all'], SPEC);
+    assert.equal(res.sources.compass.requests, one.p.sent.length, 'the single command\'s own count');
+    assert.equal(r.p.of('compass').filter((x) => x.purpose === 'identity-precheck').length, 0);
+    assert.equal(r.err, '');
+});
+
+test('in the early hours the 罗盘 window ends the last day with data, as the single command\'s does: every page carries it, the header says it does not end yesterday, and one note says so', async () => {
+    const config = configAnswer({ latest: '2026-10-08', today: '2026-10-10' });
+    const r = await runOnce(['--aweme', AWEME], { ...SPEC, config, respond: refusingAfter('2026-10-08') }, { extra: { now: EARLY } });
+    assert.equal(r.code, 0, r.err);
+    const lists = r.p.business('compass').filter((x) => x.path === PATHS.compassList);
+    assert.deepEqual(lists.map((x) => [x.query.date_type, x.query.begin_date, x.query.end_date]), Array(3).fill(['21', '2026/10/02 00:00:00', '2026/10/08 00:00:00']));
+    const res = r.json();
+    assert.deepEqual(res.window, { kind: '7d', label: '近7天', dateType: '21', begin: '2026-10-02', end: '2026-10-08', latestDate: '2026-10-08', endsYesterday: false });
+    assert.deepEqual([res.sources.compass.status, res.sources.compass.complete, res.complete], ['ok', true, true]);
+    assert.equal((r.err.match(/\[WINDOW_NOT_YESTERDAY\]/g) ?? []).length, 1, 'one note for the run');
+    assert.match(r.err, /^\[WINDOW_NOT_YESTERDAY\] 商品列表: the platform has data up to 2026-10-08; the 近7天 window is 2026-10-02 … 2026-10-08 — yesterday's data \(2026-10-09\) is not ready yet$/m);
+    for (const [w, begin] of [['1d', '2026-10-08'], ['30d', '2026-09-09']]) {
+        const x = await runOnce(['--window', w], { ...SPEC, config, respond: refusingAfter('2026-10-08') }, { extra: { now: EARLY } });
+        assert.equal(x.code, 0, `${w}: ${x.err}`);
+        assert.deepEqual([x.json().window.begin, x.json().window.end, x.json().window.endsYesterday], [begin, '2026-10-08', false], w);
+    }
+    // the rows are the single command's, read on the same configuration
+    const one = await single(['compass', 'product-list', '--all'], { ...SPEC, config, respond: refusingAfter('2026-10-08') });
+    assert.equal(one.code, 0, one.err);
+    assert.deepEqual(res.sources.compass.requests, one.p.sent.length);
+});
+
+test('a date configuration the 罗盘 lane cannot read fails ONLY the 罗盘 source: no list is asked of 罗盘, the other two are read and joined, exit 1', async () => {
+    for (const [name, config, code, said] of [
+        ['a platform refusal', { st: 7, msg: '测试拒绝' }, 'PLATFORM_ERROR', /商品列表 date configuration \(data_range_v2\): st 7 — 测试拒绝/],
+        ['another shape', { st: 0, msg: '', data: { max_date: 1 } }, 'SCHEMA_MISMATCH', /商品列表 date configuration \(data_range_v2\)/],
+        ['no last day with data and no range of its own', configAnswer({ latest: 0 }), 'SCHEMA_MISMATCH', /no last day with data \(max_date is 0\) and no range of its own for 近7天/],
+    ]) {
+        const r = await runOnce(['--aweme', AWEME, '--print'], { ...SPEC, config });
+        assert.equal(r.code, 1, `${name}: ${r.err}`);
+        const res = r.json();
+        assert.equal(res.sources.compass.status, 'failed', name);
+        assert.equal(res.sources.compass.error.code, code, name);
+        assert.match(res.sources.compass.error.message, said, name);
+        assert.deepEqual([res.sources.compass.requests, res.sources.compass.returned, res.sources.compass.pages], [1, 0, 0], `${name}: the configuration, and nothing after it`);
+        assert.deepEqual(r.p.business('compass').map((x) => x.path), [PATHS.compassRange], name);
+        assert.equal(res.sources.fxg.status, 'ok', name);
+        assert.equal(res.sources.qianchuan.status, 'ok', name);
+        assert.deepEqual(res.join.sources, ['fxg', 'qianchuan'], name);
+        assert.equal(res.join.products, 45, `${name}: 抖店 1..30 and 千川 21..45 joined, without 罗盘`);
+        assert.equal(res.complete, false, name);
+        assert.deepEqual(res.window, { kind: '7d', label: '近7天', dateType: '21' }, `${name}: 罗盘 gave no dates`);
+        assert.match(r.err, /\[SOURCE_FAILED\] compass: \[\w+\] 商品列表 date configuration/, name);
+        assert.doesNotMatch(r.err, /yesterday/, `${name}: no window, no note about it`);
+    }
+});
+
+test('a wall or a login that is gone on the date configuration stops the whole run like one on a page: 76 / 77, no result, and no request started on any site after it', async () => {
+    const wallSpec = { ...SPEC, respond: (info) => (info.site === 'compass' && info.path === PATHS.compassRange ? { status: 429, body: '' } : undefined) };
+    const wall = await runHeld(['--aweme', AWEME, '--print'], wallSpec);
+    assert.equal(wall.code, 76, wall.err);
+    assert.equal(wall.out, '', 'no result: not a header, not a row');
+    const wallAt = wall.p.events.find((e) => e.what === 'answer' && e.site === 'compass' && e.status === 429).n;
+    assert.deepEqual(wall.p.events.filter((e) => e.what === 'start' && e.n > wallAt), [], 'after the wall was answered no request was started on any site');
+    assert.match(wall.err, /\[OVERVIEW_STOPPED\] the run stopped when compass answered with a verification or rate-limit wall/);
+    assert.match(wall.err, /\[RISK_CONTROL\] 商品列表 date configuration \(data_range_v2\)/, 'the error is the command\'s own, naming the read');
+    assert.match(wall.err, /^ {2}compass {3}failed — RISK_CONTROL, 1 requests$/m);
+    assert.deepEqual(wall.p.business('compass').map((x) => x.path), [PATHS.compassRange], 'no page of the list');
+    const loginSpec = { ...SPEC, respond: (info) => (info.site === 'compass' && info.path === PATHS.compassRange ? { body: { code: 10008, msg: '登录信息已失效，请重新登录~' } } : undefined) };
+    const login = await runHeld(['--aweme', AWEME, '--print'], loginSpec);
+    assert.equal(login.code, 77, login.err);
+    assert.equal(login.out, '');
+    assert.match(login.err, /\[SESSION_EXPIRED\] 商品列表 date configuration \(data_range_v2\): the platform said: 登录信息已失效/);
+    assert.match(login.err, /\[OVERVIEW_STOPPED\] the run stopped when compass answered with a login that is gone/);
+    assert.match(login.err, /^ {2}compass {3}failed — SESSION_EXPIRED, 1 requests$/m);
+    const loginAt = login.p.events.find((e) => e.what === 'answer' && e.site === 'compass' && e.path === PATHS.compassRange).n;
+    assert.deepEqual(login.p.events.filter((e) => e.what === 'start' && e.n > loginAt), []);
+    assert.deepEqual(login.p.business('compass').map((x) => x.path), [PATHS.compassRange]);
+});
+
+test('over HTTP the 罗盘 lane reads its date configuration through the 罗盘 session as well, once, first; it is counted among the source\'s requests', async () => {
+    const spec = { ...SPEC, config: configAnswer({ latest: '2026-10-08', today: '2026-10-10' }) };
+    const r = await runOverviewHttp(['--aweme', AWEME], spec, { extra: { now: EARLY } });
+    assert.equal(r.code, 0, r.err);
+    const compass = r.sites.calls.filter((c) => c.site === 'compass');
+    assert.deepEqual(compass.map((c) => c.path), [PATHS.compassRange, PATHS.compassList, PATHS.compassList, PATHS.compassList]);
+    assert.equal(r.json().sources.compass.requests, compass.length);
+    assert.equal(r.json().requests.reads, r.sites.calls.length);
+    assert.deepEqual(r.json().window, { kind: '7d', label: '近7天', dateType: '21', begin: '2026-10-02', end: '2026-10-08', latestDate: '2026-10-08', endsYesterday: false });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -318,7 +427,7 @@ test('--expect-shop-id asks each site once, and no list is read on any site befo
     assert.ok(lastIdentity < firstRead, 'every identity answer comes before the first read');
     const res = r.json();
     assert.deepEqual(res.identity, { fxg: 'MATCH', compass: 'MATCH', qianchuan: 'MATCH' });
-    assert.deepEqual(res.requests, { reads: 8, identity: 3 });
+    assert.deepEqual(res.requests, { reads: 9, identity: 3 });
     assert.ok(!(r.out + r.err).includes(SHOP), 'the shop id is not echoed');
 });
 
@@ -587,7 +696,8 @@ test('the 罗盘 list is cut at its ceiling and says so in this command\'s words
 });
 
 test('a wall on one site stops the whole run at once: no site starts another request, what was in flight is waited for, the run ends with the wall and has no result — exit 76', async () => {
-    const spec = { fxg: range(1, 350), compass: range(1, 45), qianchuan: range(1, 160), respond: WALL('compass', 2) };
+    // (fxg is long enough to be in the middle of its list when the wall comes: 罗盘 asks its date configuration first, so its page 2 is its third request)
+    const spec = { fxg: range(1, 950), compass: range(1, 45), qianchuan: range(1, 160), respond: WALL('compass', 2) };
     const r = await runHeld(['--aweme', AWEME, '--print'], spec);
     assert.equal(r.code, 76, r.err);
     assert.equal(r.out, '', 'no result: not a header, not a row');
@@ -642,7 +752,8 @@ test('a wall beats a login that is gone beats a plain failure, whichever came fi
     const both = {
         fxg: range(1, 20), compass: range(1, 45), qianchuan: range(1, 20),
         respond: (info) => {
-            if (info.site === 'compass' && info.path === PATHS.compassList) return { status: 429, body: '' };
+            // 罗盘's first request is its date configuration: the wall answers it, as the login answers 抖店's first page
+            if (info.site === 'compass' && info.path !== IDENTITY_PATH.compass) return { status: 429, body: '' };
             if (info.site === 'fxg' && info.path === PATHS.fxgList) return { body: { code: 10008, msg: '登录信息已失效，请重新登录~' } };
             return undefined;
         },
@@ -792,7 +903,7 @@ test('without --out and --print only the header is printed: the counts, never a 
     assert.doesNotMatch(r.out + r.err, new RegExp([AWEME, AAVID, SHOP_NAME].join('|')), 'no account, no 抖音号, no shop name');
     assert.ok(r.out.length < 12000, `the header is small (${r.out.length} characters)`);
     assert.ok(Array.isArray(res.transport) && res.transport.length === 3, 'the transports, in the order of the sources');
-    assert.deepEqual(res.transport.map((t) => t.platformRequests), [1, 3, 4]);
+    assert.deepEqual(res.transport.map((t) => t.platformRequests), [1, 4, 4], '罗盘: its date configuration and three pages');
 });
 
 test('--print puts the rows in the printed result; nothing else changes', async () => {
@@ -825,7 +936,7 @@ test('--out writes the header and the rows to a private file and prints the coun
         assert.deepEqual(saved.rows, print.json().rows, 'the file has the rows --print prints');
         assert.match(r.err, /^overview products: 45 products from fxg, compass, qianchuan — complete$/m);
         assert.match(r.err, /^ {2}fxg {7}ok — 30 of 30 rows, 1 requests, \d+ ms$/m);
-        assert.match(r.err, /^ {2}compass {3}ok — 30 of 30 rows, 3 requests, \d+ ms$/m);
+        assert.match(r.err, /^ {2}compass {3}ok — 30 of 30 rows, 4 requests, \d+ ms$/m);
         assert.match(r.err, /^ {2}qianchuan ok — 25 of 25 rows, 4 requests, \d+ ms$/m);
         assert.match(r.err, /^ {2}in all: 10; in both of two: fxg\+compass 20, fxg\+qianchuan 10, compass\+qianchuan 20; only in one: fxg 10, compass 0, qianchuan 5$/m);
         assert.match(r.err, new RegExp(`45 row\\(s\\) written to .*overview\\.json \\(mode 0600, \\d+ bytes\\)`));
@@ -983,7 +1094,7 @@ test('a wall stops every transport: each is told to send no more (HttpTransport.
     for (const h of runStops(r.p)) assert.match(h.reason, /the run was stopped when compass answered with a verification or rate-limit wall/);
     assert.deepEqual(r.p.halts.filter((h) => h.reason === 'a page of this read failed').map((h) => h.site), ['compass'], 'and the reader of the list that failed told its own transport');
     // a second wall or a login after the first changes nothing: they are told once
-    const both = await runHeld(['--aweme', AWEME], { ...spec, respond: (info) => (info.site === 'compass' && info.path === PATHS.compassList ? { status: 429, body: '' } : info.site === 'fxg' && info.path === PATHS.fxgList ? { body: { code: 10008, msg: '登录信息已失效，请重新登录~' } } : undefined) });
+    const both = await runHeld(['--aweme', AWEME], { ...spec, respond: (info) => (info.site === 'compass' && info.path !== IDENTITY_PATH.compass ? { status: 429, body: '' } : info.site === 'fxg' && info.path === PATHS.fxgList ? { body: { code: 10008, msg: '登录信息已失效，请重新登录~' } } : undefined) });
     assert.equal(both.code, 76, both.err);
     assert.equal(runStops(both.p).length, 3);
 });
@@ -1064,9 +1175,9 @@ test('with the real page transport on all three sites (a stand-in for the debugg
     const res = JSON.parse(ok.out);
     assert.equal(res.rows.length, 45);
     assert.deepEqual(res.identity, { fxg: 'MATCH', compass: 'MATCH', qianchuan: 'MATCH' });
-    assert.deepEqual(res.requests, { reads: 8, identity: 3 });
-    assert.deepEqual(res.transport.map((x) => x.platformRequests), [2, 4, 5], 'the transports\' own counts: the identity request and the reads of each');
-    assert.deepEqual(made.map((t) => t.asked.length), [2, 4, 5]);
+    assert.deepEqual(res.requests, { reads: 9, identity: 3 });
+    assert.deepEqual(res.transport.map((x) => x.platformRequests), [2, 5, 5], 'the transports\' own counts: the identity request and the reads of each (罗盘: and its date configuration)');
+    assert.deepEqual(made.map((t) => t.asked.length), [2, 5, 5]);
     assert.ok(made.every((t) => t.closedConn === true), 'every connection is closed');
     // the same read as with the stand-in transports
     const fake = await runOnce(['--aweme', AWEME, '--print', '--expect-shop-id', SHOP], SPEC);
@@ -1119,7 +1230,8 @@ test('--help says what it reads, that it selects nothing, that the plan list can
         'It selects nothing: no filter, no ranking, no recommendation, and no product is dropped',
         'Which 千川 plan holds a product is the PICKER\'s word', 'not a plan list\'s', 'than `qianchuan uni-campaigns` lists',
         '4 in flight 9.4 s, 8 in flight 6.4 s, against about 39 s one after another',
-        'so that list cannot tell which product is held', 'one identity GET per site before any list is read', 'fxg ⌈total / 100⌉, at least one', 'compass ⌈total / 10⌉, at least one', '⌈total / 50⌉ pages',
+        'so that list cannot tell which product is held', 'one identity GET per site before any list is read', 'fxg ⌈total / 100⌉, at least one', 'compass 1 for the page\'s date configuration, then ⌈total / 10⌉, at least one', '⌈total / 50⌉ pages',
+        'the 7 / 1 / 30 days ending the last day the platform has data for — usually yesterday, in the early hours the day before', 'window.latestDate and window.endsYesterday',
         'null in that source\'s place (never 0)', 'has no key in the rows at all', 'a full outer join', 'as TEXT',
         '--expect-shop-id', '--transport http', '(76)', 'exit 79',
     ]) assert.ok(flat.includes(needle), `the help says: ${needle}`);

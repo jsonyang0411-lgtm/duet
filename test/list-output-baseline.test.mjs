@@ -18,6 +18,13 @@ import { SCENARIOS, record } from './list-output-baseline-scenarios.mjs';
 // pages at a time on the page transport since then — page 1 alone, then pages 2 to 5 together — so on a list of three pages whose page 2 fails, page 3 has been asked for before the failure is
 // known. Its exit code, stdout and stderr are the same (the error of the lowest failed page is the one reported), and the new digest of its requests is the one of `product-list-all` (pages 1, 2
 // and 3, in that order). Nothing else moved: the other twelve runs give the digests recorded before, `--all` on a list that reads fine among them (the same requests in the same order, the same bytes).
+//
+// Five digests were recorded again when `compass product-list` began to read the page's date configuration first (2026-10-10, branch cp-product-list-window; the scenarios' stand-in platform
+// answers that read with a configuration whose last day with data is the day before the fixed clock, so the window is the one it always was). `product-list-all`, `-limit-raw`, `-max-pages` and
+// `-out-file` ask the platform ONE request more (the date configuration, before the list): their requests digest and their request count move (3 → 4, 1 → 2, 2 → 3, 1 → 2), and their result
+// gained the three keys of the window block (latestDate, endsYesterday, from), so the stdout of the three that print and the --out file of the fourth move. `product-list-error-page-2` asks one
+// request more as well (3 → 4) and its requests are again the ones of `product-list-all`; its exit code, stdout and stderr are the same. `product-list-usage-error` (nothing is asked, nothing
+// printed) and the seven runs of the three other commands give the digests recorded before, byte for byte: checked on this tree with the new scenarios before the five were replaced.
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'list-output-baseline.fixture.json'), 'utf8'));
 const EMPTY = crypto.createHash('sha256').update('').digest('hex');

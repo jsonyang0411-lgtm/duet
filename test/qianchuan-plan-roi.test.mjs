@@ -568,7 +568,8 @@ test('--help says what the command is: one 控成本 plan, the platform function
     const flat = r.out.replace(/\s+/g, ' ');
     assert.match(flat, /Platform function: the ROI cell of a 控成本 plan row in the 全域推广 plan table \(its inline editor\)/);
     assert.match(flat, /One plan per run: the batch dialog's request needs an OptType for the kind of goal, which this command cannot choose/);
-    assert.match(flat, /Not seen: a 控成本 plan's detail, the answer of this endpoint/);
+    assert.match(flat, /Seen: accepted writes read back as VERIFIED_SUCCESS \(docs\/VALIDATION\.md sections 21, 33, 44\) and a 控成本 plan's detail; not recorded: an asynchronous answer, a refusal's words/);
+    assert.doesNotMatch(flat, /Not seen: a 控成本 plan's detail, the answer of this endpoint/, 'both have been seen: sections 21, 33, 44');
     assert.match(flat, /at least 0\.01 and below 10000/);
     // the platform's own lock is a block (the page's ROI cell is not editable for such a plan and its batch dialog filters it out)
     assert.match(flat, /The platform's own lock on the goal \(operation\.roi2GoalOperation\.editable false, with its reason\) BLOCKS the plan: the plan table's ROI cell is not editable for it/);
@@ -579,7 +580,8 @@ test('--help says what the command is: one 控成本 plan, the platform function
     assert.match(flat, /A blocked plan whose goal number equals the request is still blocked \(FAILED\), never NO_CHANGE_NEEDED: a 放量 plan has no ROI goal to be at/);
     // which kinds of plan have the cell was not checked kind by kind
     assert.match(flat, /Whether the ROI cell appears for every kind of plan that has a goal was not checked kind by kind: this command does not refuse a 推直播间 plan; the platform decides/);
-    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* An authorized real test on 2026-09-30 independently verified .* Other variants remain unverified/);
+    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* Run for real \(authorized runs, each on test objects this tool had made itself and each read back; the section of docs\/VALIDATION\.md that records an item is named after it\): changing the ROI goal of one future-scheduled 控成本 test plan, 2\.5 → 2\.6 \(sections 21, 33\), and of one 乘方 test plan with the React table's body, 2\.5 → 2\.6 \(section 44\)\. Not run for real: lowering a goal \(every real change was a raise\), a plan with spend, a 推直播间 plan, the batch bar's 修改ROI目标 request \(this command does not send it\), a Vue 乘方 table\. See docs\/QIANCHUAN-CRUD\.md\./);
+    assert.doesNotMatch(flat, /Other variants remain unverified|An authorized real test on 2026-09-30 independently verified/, 'the 2026-09-30 sentence was overtaken by the runs of sections 21 to 44');
     assert.match(flat, /Request-source evidence: the request is grade B/);
     assert.match(flat, /HTTP writes have never been verified/);
     assert.match(flat, /--transport <t> page \(the only one a write has\)/);

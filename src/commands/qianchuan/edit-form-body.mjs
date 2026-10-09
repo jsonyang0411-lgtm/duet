@@ -97,8 +97,9 @@
 // reject: formValidatorReasons); schedule type 1 or 2; no 综合营销 cost items (BASIC); no self-selected materials
 // (no videoMaterial / imageMaterial / titleMaterial in any creative — the self-selected branch of module 9741 converts materials through module 89841 `K8` and the
 // load through module 8726 `Sk` with per-video reads, neither copied); no excluded materials (the conversions of module 14037 `zZ` / `PP` and 10972 `E6`, not
-// copied); exactly one bound 抖音号. 放量 is refused: its estimate field (get-suggested-estimate, a platform estimate made at edit time) goes into the body,
-// and the first acceptance run found the platform does not allow 放量 plans to be edited (plan-edit-aigc header).
+// copied); exactly one bound 抖音号. 放量 is refused: its estimate field (get-suggested-estimate, a platform estimate made at edit time) and orderInfo.deliveryExtra go into the body,
+// and that form path was never built. The refusal is this tool's gap, not a recorded rule of the platform: the page offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read
+// operation.editOperation as allowed. (The sentence that "the platform does not allow 放量 plans to be edited" was an inference from the AIGC permission flag of the two 放量 plans, docs/VALIDATION.md section 22.)
 //
 // GRADE OF THE EVIDENCE: the request is grade B — built from the page's own code, cited above; no update request has ever been captured. The adDetail answer's
 // STRUCTURE is grade A (one real answer for a 商品自选 控成本 plan, seen as names and types only); the values the body copies from it are the page's reading (B).
@@ -345,7 +346,7 @@ export function supportReasons(facts, reads) {
     const reasons = [];
     if (facts.marGoal !== MAR_GOAL_PRODUCT) reasons.push(`the plan is not a 推商品 plan (marGoal ${facts.marGoal}): this is the 推商品 edit form (/uni-creation/product); a 推直播间 plan has another form, which is not copied`);
     if (facts.smartBidType !== BID_CUSTOM) {
-        reasons.push(`the plan is not 控成本 (smartBidType ${facts.smartBidType}): for 放量 the form sends the 权益预估 the platform estimates at edit time (module 38227 \`EstimateUpdateForUniPromProduct\`, get-suggested-estimate), which is not built here, and the first acceptance run found that the platform does not allow 放量 plans to be edited`);
+        reasons.push(`the plan is not 控成本 (smartBidType ${facts.smartBidType}): for 放量 the form sends the 权益预估 the platform estimates at edit time (module 38227 \`EstimateUpdateForUniPromProduct\`, get-suggested-estimate) and orderInfo.deliveryExtra, which are not built here — the page itself offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read operation.editOperation as allowed, so this refusal is a gap of this tool (that form path was never built), not a recorded rule of the platform`);
     }
     if (facts.adlabScene === 1) reasons.push('the plan is a 乘方 plan (adlabScene 1): the plan table edits it on the overall-product page (uni-pmc index~144 @13786 `_`), whose form is not copied');
     if (facts.isUniPromShop) reasons.push('the plan is a 全店托管 plan (autoManageCmd.isUniPromShop true): its form is the whole-shop form, not the 推商品 one copied here');

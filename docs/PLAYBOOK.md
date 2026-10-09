@@ -2,7 +2,7 @@
 
 写给在一台**新电脑**上拿到这个项目、要按顺序做完下面这件事的操作者：**识别全部商品和销售数据 → 找出能上计划的商品 → 给选定的商品建千川推广计划 → 逐项调整计划的数值 → 看结果 → 删除**。
 
-写于 2026-10-09，对应代码基线：并入 `read-fast` 之后（380 条平台命令，另有跨站的 `dy overview products`，见 3.0；以 `git log` 为准；`read-fast` 起 `compass product-list --all` 在页面传输上默认 4 个页面请求同时在途、新命令 `dy overview products`，见 3.0、3.2；`cdaab42` 起 `qianchuan uni-campaigns` 的每一行带 `stats`，见 4.2、7.1；`ce47f4f` 起建计划和 `plan-edit-products --add` 先读选品器、整计划更新的读回把平台自补的键分开，见 4.3、6.8、6.9；`889f500` 起 `qianchuan plan-create-batch` 给很多个商品一个接一个建计划，见 5.5；`ac67a33` 起 `qianchuan uni-campaigns --scene overall|all` 读商品乘方计划表、列表命令有 `--fields` 与 `--format ndjson`，见 3.1、3.2、4.2），读到 VALIDATION 第四十二节为止。命令行和选项都取自各命令的 `--help`（离线跑的）；「真实跑过」只取自 [VALIDATION](VALIDATION.md)，每条标节号。本文不写店铺的经营数字：商品数、计划数、金额都在你自己的结果文件里，不入库。
+写于 2026-10-09，2026-10-10 按第四十三、四十四节补了 6.10 与第 11 节（商品乘方的升级 / 切回和乘方计划上的写，现在 382 条平台命令）。对应代码基线：并入 `read-fast` 之后（当时 380 条平台命令，另有跨站的 `dy overview products`，见 3.0；以 `git log` 为准；`read-fast` 起 `compass product-list --all` 在页面传输上默认 4 个页面请求同时在途、新命令 `dy overview products`，见 3.0、3.2；`cdaab42` 起 `qianchuan uni-campaigns` 的每一行带 `stats`，见 4.2、7.1；`ce47f4f` 起建计划和 `plan-edit-products --add` 先读选品器、整计划更新的读回把平台自补的键分开，见 4.3、6.8、6.9；`889f500` 起 `qianchuan plan-create-batch` 给很多个商品一个接一个建计划，见 5.5；`ac67a33` 起 `qianchuan uni-campaigns --scene overall|all` 读商品乘方计划表、列表命令有 `--fields` 与 `--format ndjson`，见 3.1、3.2、4.2），读到 VALIDATION 第四十二节为止（6.10 与第 11 节读到第四十四节）。命令行和选项都取自各命令的 `--help`（离线跑的）；「真实跑过」只取自 [VALIDATION](VALIDATION.md)，每条标节号。本文不写店铺的经营数字：商品数、计划数、金额都在你自己的结果文件里，不入库。
 
 ## 0. 先读这一节
 
@@ -14,7 +14,7 @@
 
 - 「线上跑过」是在真实平台上跑过并有记录，后面跟 VALIDATION 的节号。「只离线」是只有离线测试（假平台），没有对真实平台发过。
 - 所有线上观察来自**同一个账号**（2026-09-28 至 10-09，登录态中途重新登过几次），每个只是一次观察，不是保证；你的店铺可能不同（例如 放量 要账户在平台的白名单里，改开始日要账户有 `uni_modify_delivery_date`）。
-- 所有真实写入的对象都是**工具自己新建的测试对象**：测试计划（名称带「测试」或「DY验收」，用完删除；除第三十七节的一条外，开始日都在将来、建后立即暂停），以及定向包、图片、图文、标签、导出任务（用完也都删了，[第二十三节](VALIDATION.md)）。对象之外：`uni-campaigns` 列得出的 26 条现有计划前后的指纹字段（见 4.2）逐条相同，素材库、标签、图文、定向包、导出任务的总数回到基线；标准推广计划、随心推订单没有做过前后对照，**不能说它们没动**；商品乘方计划只在第三十七、三十八节比过前后的 ID 清单（都是同一组），第三十九节用 `--scene all` 又读了一次（乘方计划同一组 ID，没有多、没有少）。**一条工具建的放量测试计划开着投了三小时，读作「投放中」、消耗始终是 0，之后暂停、删除（[第三十七节](VALIDATION.md)）；没有观察到工具建的计划产生过消耗**（那条放量计划是唯一开着被量过的；别的测试计划建后即暂停，没有读过它们的消耗），所以「真的投出量」没有被观察到。
+- 所有真实写入的对象都是**工具自己新建的测试对象**：测试计划（名称带「测试」或「DY验收」，用完删除；除第三十七节的一条外，开始日都在将来、建后立即暂停），以及定向包、图片、图文、标签、导出任务（用完也都删了，[第二十三节](VALIDATION.md)）。对象之外：`uni-campaigns` 列得出的 26 条现有计划前后的指纹字段（见 4.2）逐条相同，素材库、标签、图文、定向包、导出任务的总数回到基线；标准推广计划、随心推订单没有做过前后对照，**不能说它们没动**；商品乘方计划只在第三十七、三十八节比过前后的 ID 清单（都是同一组），第三十九节用 `--scene all` 又读了一次（乘方计划同一组 ID，没有多、没有少）；第四十四节（2026-10-10，两条测试计划升级成乘方又删除）前后各读了一遍 `--scene all`：98 条（全域 24 / 1 / 0 / 1 加乘方 72 / 0）逐条相同（成绩格子不比），没有多、没有少。**一条工具建的放量测试计划开着投了三小时，读作「投放中」、消耗始终是 0，之后暂停、删除（[第三十七节](VALIDATION.md)）；没有观察到工具建的计划产生过消耗**（那条放量计划是唯一开着被量过的；别的测试计划建后即暂停，没有读过它们的消耗），所以「真的投出量」没有被观察到。
 - 有几条命令的 `--help` 曾在末尾写着「线上没验过」「从未真实运行」，写的是写帮助时的状态；之后跑过的，帮助现在照 VALIDATION 改过了：`fxg products-tab`（三个页签，第三十一节；页大小 100 在「全部」页签，第三十六、四十一节）、`fxg products`（页大小 100 经 `products-tab --tab all` 量到）、`compass product-list` 的窗口与页签（近 30 天整表和投放商品页签读完整、近 1 天读了第一页，第三十四节；`--all` 四个在途，第四十一节）、`qianchuan plan-product-candidates`（平台照请求应答，第三十四、三十六、四十一节）、`qianchuan uni-campaigns` 帮助里 `stats` 的单位那一段（第三十七节：有消耗的计划上消耗格子的 `value` 与 `valueStr` 之比是 1.000，是元；别的指标没比）、`report-export`（一条命令走完一次，第三十五节）、`report-download-fetch`（取文件的那一步在 `report-export` 里真实跑过一次，单独运行没有）、`tools/with-identity.mjs`（第二十七、三十一、三十四节）、`dy overview products`（页面传输下读过，第四十一节）；这一轮是在并入 `read-fast` 时改的（[VALIDATION 第四十二节](VALIDATION.md)）。`qianchuan plan-create-batch` 与 `tools/http-write-probe.mjs` 里同类的说明在 `ac67a33` 改过。帮助与本文冲突时，以本文和 VALIDATION 为准。
 
 **写命令的共同规则**（源自 [CLAUDE.md](../CLAUDE.md) 和 [WRITE-PLAN](WRITE-PLAN.md) 第四节）
@@ -52,7 +52,7 @@ node bin/dy.mjs --help         # 打印命令清单，说明项目拿对了
 ```
 
 - 没有第三方依赖，**不需要 `npm install`**。
-- 项目没有远端（全部在原电脑的本地仓库里，没有推送过）。把它带到新电脑：在原电脑的仓库里 `git archive HEAD | tar -x -C <目标目录>`，再拷过去。这样不带 Git 历史（历史里有一个账号标识，见 [HANDOFF](HANDOFF.md) 第一节 1），第三十一节的「新电脑模拟」就是这样做的。**不要把原电脑的 `~/.douyin-engineering/`（会话文件）拷过来**：新电脑重新登录。
+- 项目的本地仓库没有远端，开发历史没有推送过。把它带到新电脑有两条路，都不带 Git 历史（历史里有一个账号标识，见 [HANDOFF](HANDOFF.md) 第一节 1）：① 2026-10-09 起，私有 GitHub 仓库 `doupi-org/Douyin-engineering` 里有一份**不带历史的快照**（一次快照是主线某个提交的完整文件树，对应哪个主线提交写在快照提交的说明里）；有权限就直接 `git clone` 它，但它可能比原电脑上的主线旧。② 要原电脑上最新的内容：在原电脑的仓库里 `git archive HEAD | tar -x -C <目标目录>`，再拷过去，第三十一节的「新电脑模拟」就是这样做的。**不要把原电脑的 `~/.douyin-engineering/`（会话文件）拷过来**：新电脑重新登录。
 - 想先确认项目本身没问题：`npm test`（纯离线，不连浏览器，有防护挡住对 9222 端口和外网的连接；整套八千八百多条测试在这台机器上跑了三分钟上下，别的运行同时在跑时会慢）。
 - 期望：`--help` 列出 `sites`、`doctor`、`api`、`sign-check`、`capture`、`session` 和各站点的具名命令，退出 0。
 - 真实跑过：第三十一节（`git archive` 出的副本，配空的 HOME，`doctor`、`compass product-list`、`qianchuan aweme-accounts`、`fxg product-counts` 都成功，跑完 HOME 仍是空的）。
@@ -69,7 +69,7 @@ tools/start-debug-chrome.sh                # 真的启动（后台，不占终�
 - 期望（`--print`）：退出 0，印出 Chrome 路径、`port : 9222 (free)`、用户数据目录（macOS 默认 `~/Library/Application Support/Google/Chrome-Debug`，不存在就写「will be created, mode 0700」）、等端口的时间（`wait : 20 s`）和完整命令行（`--remote-debugging-port=9222 --remote-allow-origins='*' --user-data-dir=… --no-first-run --no-default-browser-check`），最后一行是下一步 `doctor`。真启动后印出 pid，并等端口有人监听才返回（默认最多等 20 秒，`--wait <秒数>` 可改，1 到 600）。
 - 它**不会**关掉、停止或碰任何别的 Chrome，不拷贝任何配置目录，不读 Cookie，只创建它被要求的那个空目录（权限 0700；它上面缺的上级目录也会一并建出来）。可用 `--port <n>`、`--user-data-dir <绝对路径>`、`--chrome <可执行文件>`、`--wait <秒数>` 改（端口不是 9222 时，另外 `export DY_CDP_ENDPOINT=http://127.0.0.1:<n>`，脚本会提醒）。
 - 停止条件：退出 1＝端口已有监听（输出写明是谁占着：进程名、pid、用户——如果那就是你的调试 Chrome，直接用，不用再启动）或这个目录已被一个在运行的 Chrome 打开；退出 2＝参数错、找不到 Chrome，或目录是 Chrome 自己的默认数据目录（或把它包在里面；符号链接和还不存在的路径都照磁盘解析，**字母大小写不分**：macOS 的磁盘默认不分大小写，`library/application support/google/chrome` 也是 Chrome 自己的目录；Linux 上同样不分，所以一个叫 `Google-Chrome` 的目录也会被拒绝，换个名字即可）；退出 3＝启动了但 `--wait`（默认 20）秒内端口没起来（Chrome 留着），或者 Chrome 一启动就结束了（输出两种情况不同；都给了手动运行的完整命令）。
-- 真实跑过：**脚本本身没有启动过真实的 Chrome**。离线测试（`test/start-debug-chrome.test.mjs`）有三类：`--print` 排练、各种拒绝，和用**替身程序**（几行 node：记下收到的参数，然后开端口、不开端口或立刻结束，不是浏览器）走一遍真实启动路径——验的是脚本自己的启动参数、文件夹权限、等待与退出码，不说明真实的 Chrome 怎么处理这些参数。它启动的参数和 README「准备」一节的手写命令相同（加了 `--no-first-run --no-default-browser-check`，让新目录不停在 Chrome 的首次运行页）；VALIDATION 里的真实运行是在按那条手写命令启动的 Chrome-Debug（调试端口 9222、单独的用户数据目录）上做的。脚本只在 macOS 上排练过；Linux 的路径写了，没在 Linux 上试过（测试里用假的 `uname` 跑过 Linux 那一支的路径判断）；Windows 不支持。
+- 真实跑过：**真实启动过一次**（2026-10-10 02:03，macOS，`--port 9333 --user-data-dir <临时目录>`：退出 0，端口应答（Chrome 154.0.8037.99），用户数据目录建成 0700，随后按进程号结束；同一时刻不带参数的排练因 9222 上已有调试 Chrome 被拒绝——应有的行为；[验证记录第四十六节](VALIDATION.md)）。那个 Chrome 里没有登录，也没有对它跑过 `dy` 命令。离线测试（`test/start-debug-chrome.test.mjs`）有三类：`--print` 排练、各种拒绝，和用**替身程序**（几行 node：记下收到的参数，然后开端口、不开端口或立刻结束，不是浏览器）走一遍真实启动路径——验的是脚本自己的启动参数、文件夹权限、等待与退出码，不说明真实的 Chrome 怎么处理这些参数。它启动的参数和 [参考](REFERENCE.md)「准备」一节的手写命令相同（加了 `--no-first-run --no-default-browser-check`，让新目录不停在 Chrome 的首次运行页）；VALIDATION 里的真实运行是在按那条手写命令启动的 Chrome-Debug（调试端口 9222、单独的用户数据目录）上做的。脚本只在 macOS 上启动过（就上面那一次）；Linux 的路径写了，没在 Linux 上试过（测试里用假的 `uname` 跑过 Linux 那一支的路径判断）；Windows 不支持。
 
 ### 1.3 在这个 Chrome 里登录
 
@@ -135,8 +135,8 @@ node bin/dy.mjs overview products --aweme <抖音号userId> --out ~/dy-work/over
 node bin/dy.mjs overview products --window 30d --out ~/dy-work/overview-two-sources-30d.json     # 不给 --aweme：只读抖店和罗盘两个来源，罗盘取近 30 天
 ```
 
-- 它做什么：三个站点**同时**读——抖店全部商品（`fxg products-tab --tab all`，页大小 100）、罗盘商品列表（`compass product-list --all`，页面传输上 4 个页面请求在途；`--window 7d|1d|30d`，默认 7d）、千川选品器（`qianchuan plan-product-candidates --include-delivered`，页大小 50，**只有给了 `--aweme` 才读**）——在内存里按商品 ID（19 位数字，当文本比）做全外连接。每个来源的块就是那条单命令的行，原样；某个来源读过、没有这个商品，那一块是 `null`（**不是 0**）；没读的来源在行里整个没有这个键。不筛选、不排名、不丢商品。所以一行就回答「这个商品在抖店目录里吗（状态）、罗盘给了它什么销售数字（没有罗盘行不能当销售为 0）、千川选品器说它能不能选、被哪条计划占着」（4.3 的选品器行就在 `qianchuan` 块里）。
-- 期望：行是经营数字，所以默认只在终端印表头，行写进 `--out` 文件（0600，仓库外，已有文件不覆盖，`--force` 才覆盖），或加 `--print` 印到终端。表头：`complete`（每个被要求读的来源都 `complete`）、`sources.<站>`（`status` ok / incomplete / failed，`total`、`returned`、`pages`、`ms`、`incomplete` 的原因；千川来源的 `detail.summary` 有 `available`、`unavailable`、`unavailableBecause`、`inShopPlan` 的计数）、`join`（`products`、`inAll`、`pairs`、`onlyIn`、`bySources`，以及同一来源里重复的 ID：`duplicateIds`）、`identity`、`requests`、`ms`。
+- 它做什么：三个站点**同时**读——抖店全部商品（`fxg products-tab --tab all`，页大小 100）、罗盘商品列表（`compass product-list --all`，页面传输上 4 个页面请求在途；`--window 7d|1d|30d`，默认 7d；窗口是页面日期选择器给的：截至平台有数据的最后一天，通常是昨天，凌晨平台还没有昨天的数据时是前天；列表先读一次页面的日期配置，这一次读也算在罗盘来源的 `requests` 里）、千川选品器（`qianchuan plan-product-candidates --include-delivered`，页大小 50，**只有给了 `--aweme` 才读**）——在内存里按商品 ID（19 位数字，当文本比）做全外连接。每个来源的块就是那条单命令的行，原样；某个来源读过、没有这个商品，那一块是 `null`（**不是 0**）；没读的来源在行里整个没有这个键。不筛选、不排名、不丢商品。所以一行就回答「这个商品在抖店目录里吗（状态）、罗盘给了它什么销售数字（没有罗盘行不能当销售为 0）、千川选品器说它能不能选、被哪条计划占着」（4.3 的选品器行就在 `qianchuan` 块里）。
+- 期望：行是经营数字，所以默认只在终端印表头，行写进 `--out` 文件（0600，仓库外，已有文件不覆盖，`--force` 才覆盖），或加 `--print` 印到终端。表头：`complete`（每个被要求读的来源都 `complete`）、`window`（`kind`、`label`、`dateType`，读了罗盘之后还有罗盘列表实际发的 `begin`、`end`、`latestDate`（平台有数据的最后一天）、`endsYesterday`）、`sources.<站>`（`status` ok / incomplete / failed，`total`、`returned`、`pages`、`ms`、`incomplete` 的原因；千川来源的 `detail.summary` 有 `available`、`unavailable`、`unavailableBecause`、`inShopPlan` 的计数）、`join`（`products`、`inAll`、`pairs`、`onlyIn`、`bySources`，以及同一来源里重复的 ID：`duplicateIds`）、`identity`、`requests`、`ms`。
 - 停止条件：墙（76）或登录失效（77）在任何一个站点出现，整个运行立刻停下、**没有结果**（不写 `--out`，已读完的来源也不给；HTTP 下各站传输队列里等着发的请求也不发）；准备阶段先点名没有标签页、停在登录页、`--expect-*` 的身份不符（79），读任何一个列表之前；一个来源普通失败，别的来源的行照给，退出 1；某个来源 `incomplete` 退出 0，看它的原因。加 `--expect-shop-id <店铺ID>`（来自你自己的基线）才核对三个登录是不是同一家店。
 - 选项：`--fxg-concurrency`、`--qianchuan-concurrency`（1…4，默认 1，线上没量过）和 `--compass-concurrency`（1…8，页面传输上默认 4，`--transport http` 下默认 1）；`--transport page|http`、`--no-open`；`--out`、`--print`（二者不能同用）。
 - 真实跑过：**线上跑过，[第四十一节](VALIDATION.md)**（页面传输，只读，期望来自基线文件，三站身份 `MATCH`）：三个站同时读，一次运行读完并连接，用时是最慢那个来源的（选品器一页接一页约 17 秒，罗盘 8 秒，抖店 10 秒）；每个来源的 `total` / `returned` / 页数与各自单命令相同，**每一块与单命令对同一商品的那一行逐字段相同**；不给 `--aweme` 的两站版也读过。边界：`--transport http` 没跑过（约一百五十个不带页面签名的罗盘列表请求，留到收尾时再定）；墙 / 登录失效的停止行为只有离线证据（线上不能也不该按需触发）；抖店列表与选品器的并行没量过。
@@ -153,7 +153,7 @@ node bin/dy.mjs fxg products-tab --tab all --page-size 100 --fields productId,st
 ```
 
 - 页大小：上面用 50（`fxg products` 在第九节用 50 页大小读过）；`--page-size 100` 在「全部」页签线上读过整个页签（第三十六、四十一节；命令的上限就是 100，另外两个页签用 100 和更大的页没问过）。`--concurrency <1…4>`（默认 1：一页接一页）让几个翻页请求同时在途，线上没量过，所以默认不开。
-- 长列表的 `--format ndjson`（所有列表命令都有；实现、规则在 README「命令」一节）：每读完一页就把这页的行一行一个 JSON 写出去（stdout，或 `--out`——文件 0600），最后一行 `{"_summary": …}` 是结果里除 `rows` 以外的全部（`total`、`returned`、`complete` ……）；读的一方走了（`| head`）读取就停，出错时已写的行留着、最后一行写明失败。不带它时输出和以前逐字节相同。线上：第三十九节读过 `fxg products-tab --tab all --page-size 100 --fields productId,statusName,stockNum --format ndjson | head -n 1`——读的一方收下一行就走，账本里 2 个列表请求，stderr `[OUTPUT_CLOSED]`，退出 1；Ctrl-C 的收尾只有离线测试。
+- 长列表的 `--format ndjson`（所有列表命令都有；实现、规则在 [参考](REFERENCE.md)「命令」一节）：每读完一页就把这页的行一行一个 JSON 写出去（stdout，或 `--out`——文件 0600），最后一行 `{"_summary": …}` 是结果里除 `rows` 以外的全部（`total`、`returned`、`complete` ……）；读的一方走了（`| head`）读取就停，出错时已写的行留着、最后一行写明失败。不带它时输出和以前逐字节相同。线上：第三十九节读过 `fxg products-tab --tab all --page-size 100 --fields productId,statusName,stockNum --format ndjson | head -n 1`——读的一方收下一行就走，账本里 2 个列表请求，stderr `[OUTPUT_CLOSED]`，退出 1；Ctrl-C 的收尾只有离线测试。
 - 期望（`product-counts`）：商品管理页各页签的计数器，用平台自己的名字；`onsale` 是「在售中」页签的数；缺的计数器是 `null` 并列在 `missing`。（其余计数器的含义和单位没有核实，名字原样给出。）
 - 期望（`products-tab`）：`tab`、`total`（平台的总数）、`returned`、`pages`、**`complete`**（读完了才是真）、`rows`；每行 `productId`、`name`、`status` / `statusName`（0 在线、1 下线、2 删除）、`checkStatus` / `checkStatusName`（3 审核通过、5 封禁、7 可直接上架……）、价格（平台原值，不换算）、库存、销量。能被选品器选的商品，要求是 `status` 0 且 `checkStatus` 3（在线且审核通过）。
 - 停止条件：`complete` 不是真（看 `incomplete` 写的原因，常见的是页数不够：加 `--max-pages`）；`[SCHEMA_MISMATCH]`（已下架 / 封禁中页签里读到「售卖中」的行：页签过滤可能没生效，如实报）；76 / 77 / 79。每页之间不重试。默认每次最多 50 页（`--max-pages`）。
@@ -162,9 +162,9 @@ node bin/dy.mjs fxg products-tab --tab all --page-size 100 --fields productId,st
 ### 3.2 罗盘：商品列表与销售数据
 
 ```bash
-node bin/dy.mjs compass product-list --all --out ~/dy-work/sales-7d.json                    # 近 7 天（默认窗口，截至昨天）
+node bin/dy.mjs compass product-list --all --out ~/dy-work/sales-7d.json                    # 近 7 天（默认窗口，截至平台有数据的最后一天：通常是昨天，凌晨是前天）
 node bin/dy.mjs compass product-list --all --window 30d --out ~/dy-work/sales-30d.json      # 近 30 天
-node bin/dy.mjs compass product-list --all --window 1d --out ~/dy-work/sales-1d.json        # 昨天
+node bin/dy.mjs compass product-list --all --window 1d --out ~/dy-work/sales-1d.json        # 那最后一天（通常是昨天）
 node bin/dy.mjs compass product-list --all --tab advertised --out ~/dy-work/sales-advertised-7d.json   # 罗盘页面的「投放商品」页签
 node bin/dy.mjs compass product-list --all --fields productId,name,metrics.pay_amt.value,metrics.pay_cnt.value --out ~/dy-work/sales-7d-columns.json   # 只留这 4 列（整表每行有 14 个指标，各带单位、上期值和变化）
 ```
@@ -172,9 +172,9 @@ node bin/dy.mjs compass product-list --all --fields productId,name,metrics.pay_a
 - 期望：`total`（平台的数）、`returned`、`pages`、**`complete`**、`rows`，另有 `thresholds`（读取时发的异常阈值是抓包值 `captured` 还是店铺值 `shop`）和 `sortedBy`。每行：`productId`、`name`、`tags`、`abnormalStatus`、`tracked`、`fluctuationAnalysis`，和 `metrics`：每个指标 `{ unit, unitCode, value, lastValue, changeRatio }`。**单位**：`fen`＝分（页面显示元，`value / 100`）、`count`、`ratio`＝小数（页面显示 ×100 %）；`changeRatio` 是较上周期的变化（小数），没有时为 `null`；没有数时 `value` 是 `null`（不是 0）。主要指标：`pay_amt_exclude_refund`（退款后用户支付金额，默认排序）、`pay_amt`、`trans_amt`、`pay_cnt`（成交订单数）、`ad_costed_amt`（投放消耗，店铺被投）、`qc_ad_cost`（投放消耗，推商品）、`product_show_ucnt` / `product_click_ucnt`（曝光 / 点击人数）等 14 个。
 - 只要几列：`--fields a,b.c` 把每一行切成这些点路径（上面的 `metrics.pay_amt.value` 是指标的值；ID 仍是文字；没有的是 `null`），结果里 `fields` 写出要了哪些列；JSON 输出和 `--format ndjson` 都可以。线上：第三十九节读过 `compass product-list --all --fields productId,name,metrics.pay_amt.value,metrics.pay_cnt.value --format ndjson --out <文件>`——整表一行一个商品，最后一行汇总（`complete` 真），每行恰好这四个键（平铺的名字），文件权限 0600。
 - 页大小与并发翻页：罗盘的列表只能 10 一页（第三十六节：20、50、100、200 都被平台拒绝，`st 602`「分页参数错误」），所以整表靠并发翻页变快：**`--all` 在页面传输上默认让 4 个页面请求同时在途**（先读第 1 页拿总数，其余页按页码顺序合并，结果与一个接一个读出的相同）——第三十六节用临时脚本量过 4 个在途 9.4 秒、8 个在途 6.4 秒，逐页串行约 39 秒；并入后的命令本身第四十一节线上读过：整表读完整（`--concurrency 1` 一个接一个读出同样的行、同样的顺序，逐行逐字节相同）。`--concurrency <1…8>` 改并行数；`--transport http` 下默认一个接一个（HTTP 下并行没量过，传输自己的请求间隔仍起作用）。某一页出错时不再起新请求（HTTP 传输队列里等着发的也不发），在途的等完，报最紧急的错（墙 > 另一个登录 > 登录失效 > 其余）。
-- 窗口：`7d`＝近 7 天（`date_type` 21，截至昨天，默认）、`1d`＝昨天（20）、`30d`＝近 30 天（23）；都按「截至昨天」算。不加 `--all` 只读第 1 页（10 个商品）。`--all` 一页接一页读到平台的总数，**一次运行最多 500 页**（5000 行）；读不全时 `complete` 为假，`incomplete` 写明原因，并在 stderr 打一行 `[INCOMPLETE]`。任何一页出错（拒绝、墙、登录、结构变了）整次运行以无行结束，不重试。
+- 窗口：`7d`＝近 7 天（`date_type` 21，默认）、`1d`＝最后一天（20）、`30d`＝近 30 天（23）；都**截至平台有数据的最后一天**（通常是昨天；凌晨平台还没有昨天的数据时是前天）。命令先读一次页面日期选择器的配置（`GET /compass_api/config_center/data_range_v2`，`data_type shop_product_list`，路径 `/shop/commodity/product-list`；一个请求，先于任何别的请求），窗口按选择器自己的规则取：配置给了该类型的区间（`min_date` … `max_date`，两头都有且不是 0）就用它，否则就是截至配置的 `max_date` 的 1 / 7 / 30 天。结果的 `window` 写 `begin`、`end`、`latestDate`、`endsYesterday`、`from`；窗口不在昨天结束时 stderr 多一行 `[WINDOW_NOT_YESTERDAY]`，这不是故障，是平台还没有昨天的数据。（2026-10-10 凌晨 02:04 一次真实运行暴露了旧版的假设：旧版把窗口一律算到昨天、不读配置，平台答 `st 100008`「日期校验失败」；现在的读法同一个凌晨 02:34 在线上跑过一次：近 7 天整表，窗口 2026-10-02 … 2026-10-08，完整，[第四十六节](VALIDATION.md)。）日期配置读不出来（错误、墙、登录失效、结构变了）时整次运行在发任何列表请求之前结束，带它自己的错误，**不会退回「昨天」**，也不重试。不加 `--all` 只读第 1 页（10 个商品）。`--all` 一页接一页读到平台的总数，**一次运行最多 500 页**（5000 行）；读不全时 `complete` 为假，`incomplete` 写明原因，并在 stderr 打一行 `[INCOMPLETE]`。任何一页出错（拒绝、墙、登录、结构变了）整次运行以无行结束，不重试。
 - 「投放商品」页签（`--tab advertised`，罗盘页面上的页签名）：它列出的商品和千川计划占用的商品不是一回事（第三十四节一次对照：这个页签的商品里只有一部分在现有千川计划里），见第 4 节。
-- 停止条件：`complete` 不是真；`[SCHEMA_MISMATCH]`；76 / 77 / 79。整表读完需要的时间随商品数而定：4 个在途时第三十六、四十一节观察是十秒上下，一个接一个是半分钟量级（第三十一节约 39 秒，第四十一节约 31 秒）。
+- 停止条件：`complete` 不是真；`[SCHEMA_MISMATCH]`（包括日期配置既没有 `max_date` 也没有该类型自己的区间：页面那时没有日期可问，命令也不问）；76 / 77 / 79（日期配置的读上也可能是它们）。整表读完需要的时间随商品数而定：4 个在途时第三十六、四十一节观察是十秒上下，一个接一个是半分钟量级（第三十一节约 39 秒，第四十一节约 31 秒）。
 - 真实跑过：**线上跑过**。默认近 7 天整表 `--max-pages` 读完（不同商品 ID 数等于总数、`complete` 真）：[第三十一节](VALIDATION.md)；`--window 30d --all`、`--window 1d`、`--tab advertised --all`：[第三十四节](VALIDATION.md)。边界：罗盘其余页签（全店成交 TOP20、商品卡 TOP20、近 7 天上架、关注商品……）、其余筛选（类目、关键词、售卖类型、载体、异常筛选）、排序、HTTP 形态都没有在线上跑过。
 
 ### 3.3 合并
@@ -206,7 +206,7 @@ node bin/dy.mjs qianchuan uni-campaigns --scene overall --out ~/dy-work/plans-ov
 - 期望：四个视图各一个 `listings` 项——商品自选 × 控成本、商品自选 × 放量、全店托管 × 控成本、全店托管 × 放量，每项有 `total`、`returned`、`complete`、`rows`。每行一个计划：`id`、`name`、`marGoal`、`smartBidType`（7＝放量）、`status`（`switch` 是计划自己的开关，`delivery` 是平台的投放状态，`diagnosis` 是投放诊断）、`budget` / `budgetYuan`、`budgetMode`、`roi2Goal`（放量没有）、`startTime` / `endTime`、`products`（`id`、`name`），和从 `cdaab42` 起的 `stats`（计划表里按计划的消耗、成交等数字，见 7.1）。把它存下来：它是你的**基线**，建、改、删之后用它对账。
 - **对账比的是指纹字段，不是整行**：`name`、`marGoal`、`smartBidType`、`budget`、`budgetMode`、`roi2Goal`、`startTime`、`endTime`、`products`（只比商品 ID）和 `status.switch`——验收运行器（`tools/acceptance-qc-run1.mjs` 的 `fingerprint`，第二十一节）比的就是这些，即名称、类型、出价方式、预算、预算模式、ROI、起止日期、商品、开关（后几节的记录列字段时有的少列了预算模式，以运行器为准）。`stats` 随消耗变化，`modifyTime`、`status.delivery`、`status.diagnosis` 平台自己会变，**都不比**。下文说「与基线逐条相同」，指的就是这些字段。
 - 要点：同一个抖音号下，同一个商品不能同时在两个同类的全域推商品计划里；全店托管计划里的商品，新计划会把它**接管**过来。
-- **`uni-campaigns` 默认只列全域计划表里的计划（上面四个视图）。** 账户里可能还有「商品乘方」计划（页面叫「综合营销」，`adlabScene` 为 1，在另一张表、另一个页面里）：`--scene overall` 读那张表，`--scene all` 两张表都读（先全域的四个、再乘方的两个）。第三十九节在线上读过：页面与 HTTP 都答；每行 `adlabScene` 读作 1、`scene` 是 `overall`；乘方表只有控成本计划（`--bid nobid` 与乘方是用法错误）、每页最多 100 行；`list-optional` 不问，所以 `status.diagnosis` 是空，`stats` 只有一个成绩 `stat_cost_for_roi2`；`complete` 是对那张表 `list-summary` 的总数而言（结果的 `completeMeans` 写明）。乘方计划照样占着商品（`existingPlans.overall`，[第三十六节](VALIDATION.md)），所以对账分两种：默认的四个视图只覆盖「列得出的全域计划」；要把乘方计划也比，基线用 `--scene all`。**哪个商品被占用了，仍以 4.3 的选品器为准。** 乘方计划上**没有任何写命令真实执行过**：`plan-switch`、`plan-roi`、`plan-rename`、`plan-delete`、`boost-start` / `boost-stop` 对乘方计划发的是同一个请求并多一条说明（页面入口对到了页面代码）；`plan-edit-schedule`、`plan-edit-aigc`、`plan-edit-hours` 挡下乘方计划（乘方表没有这些入口）；**`plan-budget` 对乘方计划发的是不是页面自己的请求不知道**（账户的开关 `pmc_overall_edit_budget_upgrade` 为真：页面用另一个包里的编辑器，第三十九节），在查清之前不要对乘方计划做真实的改预算。
+- **`uni-campaigns` 默认只列全域计划表里的计划（上面四个视图）。** 账户里可能还有「商品乘方」计划（页面叫「综合营销」，`adlabScene` 为 1，在另一张表、另一个页面里）：`--scene overall` 读那张表，`--scene all` 两张表都读（先全域的四个、再乘方的两个）。第三十九节在线上读过：页面与 HTTP 都答；每行 `adlabScene` 读作 1、`scene` 是 `overall`；乘方表只有控成本计划（`--bid nobid` 与乘方是用法错误）、每页最多 100 行；`list-optional` 不问，所以 `status.diagnosis` 是空，`stats` 只有一个成绩 `stat_cost_for_roi2`；`complete` 是对那张表 `list-summary` 的总数而言（结果的 `completeMeans` 写明）。乘方计划照样占着商品（`existingPlans.overall`，[第三十六节](VALIDATION.md)），所以对账分两种：默认的四个视图只覆盖「列得出的全域计划」；要把乘方计划也比，基线用 `--scene all`。**哪个商品被占用了，仍以 4.3 的选品器为准。** 乘方计划上真实执行过的写，只有第四十四节那一次（2026-10-10，在两条工具自建、升级成乘方的测试计划上；账户的乘方表是 React 页）：`plan-budget`（300→400）、`plan-roi`（2.5→2.6）、`plan-rename` 各在一条乘方计划上一次，`plan-delete` 一个请求删两条乘方计划，都是 `VERIFIED_SUCCESS`；**`plan-switch` 没有在乘方计划上执行过**（约定里故意不做）。`plan-switch`、`plan-budget`、`plan-roi`、`plan-delete` 对乘方计划按**账户的乘方表**发请求体（6.10：这个账户的 `pmc_overall_list_v2` 为真，发的是 React 乘方表的体，包括 `plan-budget` 没有 `AdsData` 的体——账户的开关 `pmc_overall_edit_budget_upgrade` 为真时页面用的另一个包里的编辑器，它的请求在 React 远程的代码里找到了），`plan-rename` 发同一个体并多一条说明，`boost-start` / `boost-stop` 发同一个请求并多一条说明（页面入口对到了页面代码）；`plan-edit-schedule`、`plan-edit-aigc`、`plan-edit-hours` 挡下乘方计划（乘方表没有这些入口）。**除第四十四节那几条外，这些都只有离线验证**（`boost-start` / `boost-stop`、2–10 个乘方计划的预算 / 开关、一条乘方计划单独的删除都没跑过），第一次真实写入先对一条工具自建的乘方测试计划做（6.10）；把一条全域 · 控成本计划升级成乘方、再切回的两条命令也在 6.10，第四十四节真实执行过。
 - 页大小：`--page-size` 是每个请求的行数，默认 20（页面自己的），命令最多收 100；第三十六节试过 50 和 100，平台都答了（各是一个只读请求）。
 - 停止条件：`complete` 为假；`[SCHEMA_MISMATCH]`；76 / 77 / 79。
 - 真实跑过：线上跑过，四个视图的页面传输：[第七、八节](VALIDATION.md)，之后几乎每次真实写入前后都读（[第二十三、二十八、三十一、三十三、三十五节](VALIDATION.md)）；`--scene overall|all`（页面与 HTTP）：[第三十九节](VALIDATION.md)。`--transport http` 下诊断标签读不到（`list-optional` 要页面签名）。
@@ -355,7 +355,7 @@ node bin/dy.mjs qianchuan plan-create-batch \
 | 商品增删 | `plan-edit-products --add` / `--remove` | 有 | **没有命令**（被挡） | 第三十五节 |
 | 删除 | `plan-delete` | 有 | 有 | 第二十一、二十三、三十三、三十五节 |
 
-放量计划因此只有：开关、名称（没验过）、预算、删除。结束日、长期、AIGC、智能优惠券、开始日、商品增删，放量计划都没有命令路径（[第三十三节](VALIDATION.md) 2026-10-09 更正过原来把两种计划写成同样范围的句子）：第一次验收时发现平台不允许编辑放量计划（出处：[VALIDATION](VALIDATION.md) 里的两句——第二十二节读 26 条现有计划的详情时「2 条放量计划不可编辑」，第二十三节第 5 点的表里 `plan-edit-aigc` 一行「平台又不让放量计划被编辑」；另见 [QIANCHUAN-CRUD](QIANCHUAN-CRUD.md) 第二批的表、[HANDOFF](HANDOFF.md) 第四节第 2 项和 `plan-edit-aigc` 的文件头；没有单独的一节记它），编辑表单类的命令照此挡下；预算这类行内编辑可以（第三十三节在放量计划上改过预算）。全店托管计划、推直播间计划、乘方计划也不在这些命令的范围里。
+放量计划因此只有：开关、名称（没验过）、预算、删除。结束日、长期、AIGC、智能优惠券、开始日、商品增删，放量计划都没有命令路径（[第三十三节](VALIDATION.md) 2026-10-09 更正过原来把两种计划写成同样范围的句子）：第一次验收时读 26 条现有计划的详情，2 条放量计划的 AIGC 权限标志读作不可编辑（[VALIDATION](VALIDATION.md) 第二十二节；第二十三节第 5 点的表里 `plan-edit-aigc` 一行写成了「平台又不让放量计划被编辑」，另见 [QIANCHUAN-CRUD](QIANCHUAN-CRUD.md) 第二批的表和 [HANDOFF](HANDOFF.md) 第四节第 2 项）——**那是从 AIGC 这一个标志推出来的，不是平台对放量计划的规则**：页面对放量商品自选计划是开着编辑表单的，2026-10-09 读到账户的放量计划 `operation.editOperation` 允许编辑（只有会话笔记，VALIDATION 没有单独记）；编辑表单类的命令照旧挡下放量计划，原因是这个工具没有造放量那条表单路径（权益预估、`deliveryExtra`），不是平台不让；预算这类行内编辑可以（第三十三节在放量计划上改过预算）。全店托管计划、推直播间计划、乘方计划也不在这些命令的范围里。
 
 每条写命令都先不加 `--execute` 预览；`--from` 写上你批准的现状，现状变了就不写。下面每条只写加 `--execute` 之前的命令行，预览读成「将要写入」再加。几个计划要各自不同的值时，用 `--agreement <文件>`（格式在每条写命令的 `--help` 里）。
 
@@ -453,6 +453,23 @@ node bin/dy.mjs qianchuan plan-edit-products --id <计划ID> --remove <商品ID>
 
 - 第三十五节的两次 `CHANGED_WITH_SIDE_EFFECT` 都不是计划被多改了：一次是**平台自己补进详情的派生字段**（`audienceCoverageCount`、空的 `creativeSetting.creativeKeywords`），一次是**写后那一瞬间应答里的临时字段**（`audience.*` 四个键）。读回改进（`qc-edit-readback`，`ce47f4f`）之后命令自己分开它们：已知的两个派生键进 `readBack.derived`（带理由）；只有别的新键时，计划隔 2.5、4、6、10 秒最多再读几次（只读，写不重发，拒绝之后不等），后来消失的是 `readBack.transient`，不算副作用；值变了、键没了、或键出现了并且到最后一次读还在，仍是 `CHANGED_WITH_SIDE_EFFECT`，`readBack.unexpected` 点名是哪些路径。`readBack.reads` 和 `readBack.readsAfterSeconds` 写读了几次、什么时候读的。所以第三十五节那两次现在应当是 `VERIFIED_SUCCESS`（第三十七节在另一条计划上见到了其中的一次：派生键进了 `derived`；临时键那一次没有再出现）。拿到 `CHANGED_WITH_SIDE_EFFECT`，**隔几秒再读一次**（`plan-edit-detail` / `campaign-detail`），对照基线：`unexpected` 里的才是真的变了的路径，到页面里看。读回等待期间按 Ctrl-C：写已经发出，结果不会印出，先读计划（`plan-edit-detail`）再决定。
 - `ACCEPTED_UNVERIFIED` 见第 9 节。
+
+### 6.10 如果你的计划是商品乘方计划（`adlabScene` 1）：读它们、升级与切回，以及现有写命令对它们发什么
+
+账户里除了全域计划，可能还有「商品乘方」计划（页面叫「综合营销」，在另一张表、另一个页面里；4.2 说怎么读）。这一节说工具对它们能做什么。**这一节里的写入，升级、切回，和乘方计划上的日预算 / ROI 目标 / 改名 / 删除，2026-10-10 在两条工具自建的测试计划上真实执行并读回过（[第四十四节](VALIDATION.md)，12 个业务写，全部 `VERIFIED_SUCCESS`）；启停（`plan-switch`）没有在乘方计划上执行过。** 你的第一次仍要先约定对象——一条工具自己新建、暂停着、开始日在将来、商品不在任何计划里的测试计划——预览读成「将要写入」再加 `--execute`。
+
+```bash
+node bin/dy.mjs qianchuan uni-campaigns --scene all --out ~/dy-work/plans-all.json                                              # 先看清哪些是乘方计划（行里的 scene 是 overall、adlabScene 是 1）
+node bin/dy.mjs qianchuan plan-upgrade-overall --id <计划ID> --from uni --out ~/dy-work/upgrade-1.json                          # 预览：把一条全域 · 控成本计划原地升级成乘方计划（页面的「升级乘方」）
+node bin/dy.mjs qianchuan plan-downgrade-uni --id <计划ID> --roi <净成交 ROI 目标> --from overall --out ~/dy-work/downgrade-1.json   # 预览：把一条乘方计划原地切回全域（页面的「切换为全域投放」）
+```
+
+- **`plan-switch` / `plan-budget` / `plan-roi` / `plan-delete` 对乘方计划**：命令多读一次账户的开关表（`get-whitelist`，一次运行只读一次，而且只有运行里有乘方计划才读），按**账户的乘方表**发请求体——页面自己的跳转测六个开关（`pmc_overall_list_v2`、`isHitPreventAccountStop`、`isHitOverallProductView`、`Hit24PurPayROI`、`create_ad_migrate_product`、`create_ad_migrate_live`），任一为真（这个账户是 `pmc_overall_list_v2` 为真）是 React 乘方表发的，六个都为假或没有是 Vue 表发的（也就是命令一直发的那个；页面还测一个白名单里没有的 A/B 变量，工具读不到）。全域计划的请求体一个字节都没变（差分测试对 184 个场景逐字节比过）。预览和结果里的 `overallTable` 说是哪张表、哪些开关（`via`）、为什么、请求体是不是 React 的。`plan-roi` 对详情里没有费用项列表的乘方计划拦下（乘方计划总有一个费用范围，缺失不当作空，免得 `[]` 清掉它）。两张表对 2–10 个计划发的批量体不同（React 表：每个对象 `objectID` 在前、没有 `isBatch`；预算没有 `AdsData`；ROI 的键名大小写不同），所以**一次运行里既有乘方计划又有别的计划，在 React 表下被拒绝（用法错误，什么都没发，预览也一样）：分开跑**。开关表读不出来、或这六个开关里有不是真/假的，运行在任何写之前停下。线上（第四十四节，账户的乘方表是 React 页）：`plan-budget` 在一条乘方计划上 300→400（体 `{"UpdateBudgetInfos":[…],"ForceAsync":false}`，没有 `AdsData`）、`plan-roi` 2.5→2.6（React 表的形状）、`plan-rename` 各一次，`plan-delete` 一个请求删两条乘方计划（`objectID` 在前、没有 `isBatch`），平台都受理并生效；`plan-switch` 没有在乘方计划上执行过，2–10 个乘方计划的预算 / 开关、一条乘方计划单独的删除也没跑过。
+- **`plan-upgrade-overall`**：一个请求（`update_uni_promotion_roi`，`AdlabScene: 1`），`OverallROICostItems` 取自平台自己的「升级信息」读（`get_overall_marketing_upgrade_ad`），从不取自详情、从不用默认值；目标默认是计划自己的，`--roi` 可改。页面的前提——账户白名单、控成本推商品计划、详情没点名店铺（`uniPromShopId`：全店托管）、没有乘方兄弟计划、平台没有锁编辑（详情**没有声明**编辑权限也算锁：页面按 `!get(…editable)` 读，缺了按钮就是灰的）、目标不是空或 0、升级信息有这条计划和费用项、费用项都在页面的枚举 1–4 里——一条一条是阻断，原因写在结果里；命令说到的白名单开关在发请求之前全部检查，不是真/假就停下。**它不启动计划**：页面升级后会另发一个启动请求，这条命令不发，暂停着的计划升级后仍然暂停；读回发现计划升级后变成开着，判词是 `CHANGED_WITH_SIDE_EFFECT`，结果里有暂停它的命令，命令不会自己再发第二个写；读回发现计划读作已删除也不算成功（`ACCEPTED_UNVERIFIED`）。预览和执行是两次运行：不给 `--roi` 时目标、还有费用项都在执行时重读，要钉住目标就给 `--roi`。**页面自己的确认框说：升级会让平台暂停同商品上互斥的计划，并终止小店随心推订单，终止后不可恢复**——工具读不到这些，所以第一次只对一条商品不在任何计划里的测试计划做。
+- **`plan-downgrade-uni`**：`--roi`（净成交 ROI 目标）必填，因为页面切回时清空目标让你重输；多个抖音号在投的计划、平台锁了编辑的计划（详情没有声明编辑权限也算）被拦；页面说切回后千川星选素材会被删除、乘方数据积累同步继承、计划开关不变。线上（第四十四节）一次：`--roi 2.5`，读回乘方场景变回全域、费用项为空、目标按所发、开关仍是关；乘方计划的 `ad-detail-plus` 创意带抖音号，多抖音号的判断从第一次读就判得出（一个创意、一个抖音号），第二个读（编辑表单的详情）只是兜底。
+- 两条都不自动复原任何东西：`restore` 是空的，结果里的 `wayBack` 写另一条命令；判词要等读回（详情里的 `adlabScene`、费用项、目标、名称、预算、开关、起止日），回执不算。
+- **第四十四节真实跑过的**（2026-10-10 00:56–01:01，一个账户，页面传输，身份每次 `MATCH`；对象是两条工具自建的全域 · 商品自选 · 控成本测试计划：ROI 2.5、日预算 300、开始 2026-10-20、建后立即暂停）：`plan-upgrade-overall` 三次（第一条计划按计划自己的目标；第二条计划带 `--roi 2.5`；第一条计划切回之后再升一次）、`plan-downgrade-uni --roi 2.5` 一次、乘方计划上的 `plan-budget`、`plan-roi`、`plan-rename` 各一次、`plan-delete` 一个请求删两条乘方计划，全是 `VERIFIED_SUCCESS`。看到的：升级的应答不异步、`taskId` 是 "0"、一条结果；**平台没有自己启动计划**（两条全程读作关）；升级后计划离开全域视图、进入乘方表，切回后回到全域视图，切回过的计划可以再升级；在一条原有的全域计划上只预览升级，页面的各道门在真实数据上都过；一次运行里既有乘方计划又有全域计划的删除预览被拒（退出 2，什么都没发）。
+- **第四十四节没有说明的**：`plan-switch` 在乘方计划上（约定里故意不做：开着的乘方计划可能投放，启动还会让平台暂停同商品上互斥的计划）；开着的计划的升级；放量、全店托管、推直播间计划的升级；一次 2–10 个乘方计划的预算 / 开关，一条乘方计划单独的删除，超过 10 个；升级对互斥计划与小店随心推订单的影响（这两个商品上没有这样的对象，工具也读不到订单）；乘方计划的整表编辑（日期、商品、智能优惠券、AIGC）和直接新建乘方计划——这些还没有命令；只有一个账户、每个动作一到三次。
 
 ## 7. 看结果
 
@@ -625,7 +642,7 @@ node bin/dy.mjs qianchuan uni-campaigns --out ~/dy-work/plans-after.json
 
 | 命令 | 读 / 写 | 线上？ | 边界 |
 |---|---|---|---|
-| `tools/start-debug-chrome.sh` | 本地 | 只离线（`--print`、拒绝，和用替身程序走真实启动路径的测试） | 没启动过真实 Chrome；只在 macOS 上排练过 |
+| `tools/start-debug-chrome.sh` | 本地 | 真实启动过一次（2026-10-10，另一个端口、一次性的用户数据目录，第四十六节）；其余是离线（`--print`、拒绝，和用替身程序走真实启动路径的测试） | 没有在它起的 Chrome 里登录过、跑过命令；只在 macOS 上启动过 |
 | `dy doctor` | 本地读 | 是：二、三、二十七、二十九至三十一 | 不发平台请求 |
 | `dy session identity` | 读 | 是：十一（`OBSERVED`）；79：三十五 | 每站每接口一次观察 |
 | `--expect-*` / `DY_EXPECT_*` | 前置核对 | 是：`MATCH` 二十三起；79 三十五 | 79 在四个站点各一次 |
@@ -642,25 +659,29 @@ node bin/dy.mjs qianchuan uni-campaigns --out ~/dy-work/plans-after.json
 | `plan-create-uni-product` 放量 | 写 | 是：三十三、三十七（各一条；三十七的开着三小时，消耗 0） | 账户在放量白名单里 |
 | `--pause-after-create` | 写 | 是：三十五、三十七（各一次）、三十八（批量里的三次），都是控成本、开始日在将来 | 放量 / 直播 / 全店托管 / 「从现在起」的计划没跑过 |
 | `qianchuan plan-create-batch` | 写 | 是：三十八（一次，三个目标） | 控成本、开始日在将来、带 `--pause-after-create` 的一批三个；停下的路径（`NOT_ATTEMPTED`、`goOn`）、放量的批量、`plan-create-batch --agreement` 的目标文件没跑过 |
-| `plan-switch` | 写 | 是：二十一、二十三、三十三、三十七 | 启动只对未来开始的测试计划跑过；暂停跑过一条开着的（消耗 0） |
-| `plan-rename` | 写 | 是：二十一、三十三（控成本） | 放量上没跑过 |
-| `plan-budget` / `plan-roi` | 写 | 是：二十一、三十三 | ROI 只有控成本 |
+| `plan-switch` | 写 | 是：二十一、二十三、三十三、三十七 | 启动只对未来开始的测试计划跑过；暂停跑过一条开着的（消耗 0）；**没有在乘方计划上执行过**（第四十四节故意不做） |
+| `plan-rename` | 写 | 是：二十一、三十三（控成本）、四十四（一条乘方计划） | 放量上没跑过 |
+| `plan-budget` / `plan-roi` | 写 | 是：二十一、三十三；四十四（一条乘方计划上各一次，React 表的体） | ROI 只有控成本和乘方（放量没有 ROI 目标）；2–10 个乘方计划的预算没跑过 |
 | `plan-edit-schedule` | 写 | 是：二十一（结束日）、三十三（结束日与长期） | 仅控成本 |
 | `plan-edit-aigc` | 写 | 是：二十三、三十三 | 只开不关 |
 | `plan-edit-detail` | 读 | 是：三十五 | 一条控成本计划 |
 | `plan-edit-qcpx` / `plan-edit-start` / `plan-edit-products` | 写 | 是：三十五（`plan-edit-qcpx` 另有三十七） | 一条控成本、商品自选计划 |
 | `plan-edit-form-aigc` | 写 | 是：三十五、三十七（关） | `--to on` 没跑过 |
-| `plan-delete` | 写 | 是：二十一、二十三、三十三、三十五、三十七、三十八 | 单条；`--id` 给两个的批量（二十一）；`--agreement` 三个目标一个请求（三十八） |
+| `plan-delete` | 写 | 是：二十一、二十三、三十三、三十五、三十七、三十八、四十四 | 单条；`--id` 给两个的批量（二十一）；`--agreement` 三个目标一个请求（三十八）；两条乘方计划一个请求（四十四，React 批量体）；一条乘方计划单独的删除、3–10 条乘方计划没跑过 |
+| `plan-upgrade-overall` | 写 | 是：四十四（三次，都是 `VERIFIED_SUCCESS`） | 一条全域 · 控成本计划原地升级成商品乘方计划（6.10）；在两条工具自建、暂停着、开始日在将来的测试计划上：计划自己的目标、`--roi 2.5`、切回之后再升；应答不异步、`taskId` "0"、一条结果；平台没有自己启动计划；计划离开全域视图、进入乘方表。请求体仍是页面代码里读出来的（B 级，没有原生抓包）。没有跑过：开着的计划、放量 / 全店托管 / 推直播间计划的升级；平台会暂停同商品上互斥的计划、终止小店随心推订单（页面的话），这两个商品上没有这样的对象，工具也读不到 |
+| `plan-downgrade-uni` | 写 | 是：四十四（一次，`VERIFIED_SUCCESS`） | 一条商品乘方计划原地切回全域（6.10）；`--roi` 必填，跑的是 `--roi 2.5`；读回场景变回全域、费用项为空、开关仍是关；乘方计划的 `ad-detail-plus` 创意带抖音号，第一次读就判得出。没有跑过：开着的计划、多个抖音号的计划（被拦）、全店托管计划；千川星选素材与别的计划受到的影响没有观察 |
+| `plan-budget` / `plan-roi` / `plan-rename` / `plan-delete` 对商品乘方计划 | 写 | 是：四十四 | 按账户的乘方表建请求体（6.10，账户的乘方表是 React 页）：预算 300→400（没有 `AdsData`）、ROI 2.5→2.6（React 表的形状）、改名各一条乘方计划一次，两条乘方计划一个请求删除（`objectID` 在前、没有 `isBatch`），都是 `VERIFIED_SUCCESS`。没有跑过：2–10 个乘方计划的预算、一条乘方计划单独的删除、Vue 乘方表 |
+| `plan-switch` 对商品乘方计划 | 写 | 只离线（预览读过，第三十九节） | 第四十四节故意不做：开着的乘方计划可能投放，启动还会让平台暂停同商品上互斥的计划 |
 | `qianchuan report` | 读 | 是：十六（抽样） | 单位没与页面对照 |
 | `qianchuan report-export` | 写 | 是：三十五（一次） | 只有全域 · 分天 · 推商品 |
 | `qianchuan report-downloads` / `report-download-status` / `report-download-delete` | 读 / 读 / 写 | 是：二十三 | — |
 
-**这份手册没有覆盖、也没有线上验证过的**：全店托管计划的新建（`plan-create-shop`，账户已有一个，在这个账号上跑不了）、推直播间计划、超过 10 个计划的异步批量（`async-plan-pause`、`async-plan-delete`）、放量计划的结束日 / 长期 / AIGC / 智能优惠券 / 开始日 / 商品增删（没有命令）、对商品乘方计划的写（读：`uni-campaigns --scene overall|all`，第三十九节；预览读过）、随心推和一键起量、让一条工具建的计划真的投出量并观察成绩（第三十七节开了三小时，消耗 0）。
+**这份手册没有覆盖、也没有线上验证过的**：全店托管计划的新建（`plan-create-shop`，账户已有一个，在这个账号上跑不了）、推直播间计划、超过 10 个计划的异步批量（`async-plan-pause`、`async-plan-delete`）、放量计划的结束日 / 长期 / AIGC / 智能优惠券 / 开始日 / 商品增删（没有命令）、对商品乘方计划的写中第四十四节没有跑的（`plan-switch`、2–10 个乘方计划的预算 / 开关、一条乘方计划单独的删除、开着的计划与放量 / 全店托管 / 推直播间计划的升级；日期、商品、智能优惠券、AIGC 和直接新建乘方计划还没有命令）、随心推和一键起量、让一条工具建的计划真的投出量并观察成绩（第三十七节开了三小时，消耗 0）。
 
 **同样不在这条主线上、也没有对真实平台运行过的**：2026-10-09 登记的十条千川命令——读 `budget-min-limits`（平台给本账户的最低计划预算）、`plan-brothers`（全域计划的兄弟计划）、`plan-roi-log`（ROI 目标的修改记录）、`audit-progress` 与 `audit-suggestions`（计划的审核进度、计划为什么被拒）、`ai-repair-status` 与 `ai-repair-tasks`（AI一键过审卡片、近 7 日修复记录）、`pre-audit-tasks`（素材预审任务与每日额度），写 `account-budget-set`（账户日预算，卡住账户里所有计划的日消耗；改动和复原各用掉当日 20 次修改次数中的一次）与 `ai-repair-auto-approve`（开 / 关 AI 修复的自动采纳；开着期间平台自己采纳进计划的修复和 `--original delete` 删掉的原素材都复原不了）。请求证据多数是页面前端代码（B 级）；`budget-min-limits` 的请求与应答形状、`plan-brothers` 的请求、`ai-repair-status` 的请求与 status 0 在抓包里见过（A 级）；这十条命令自己都没有对真实平台运行过，两条写只有进程内的假平台测试；真要用，先书面约定对象、允许的变化和复原（第 0 节第 3 条），并读 MODULE-MAP 第九、十二节里它们的行。
 
 **写命令走 HTTP**：写入底座照旧拒绝 `--transport http`（用法错误）。第三十八节用一个单独的探针工具（`tools/http-write-probe.mjs`，不是 `dy` 命令）对一条已暂停的测试计划发过**一次**改计划日预算的写（`plan-budget` 的那个请求；不涉及账户日预算 `account-budget-set`），不带页面签名、不带防伪令牌：千川答 200、`status_code 0`，随后的读和页面传输的独立读回都证实了新预算。这只说明千川对计划表的改预算这一个写、在那个账户、那个时刻不强制页面签名和防伪令牌；别的写接口、别的账户、以后是否照旧、反复不带签名地写会不会招来验证墙，都没有说明。
 
-**正在开发、还没并入（不要当作已有）**：`capture` 拦截漏出的修复（`capture-escape-fix`）。（读命令的并发翻页和跨站商品总表 `dy overview products` 已经并入，见 3.0、3.2。）还只是页面代码调查、什么都没建的：账户默认的乘方新建表单（多抖音号页）和把全域控成本计划原地升级成乘方。
+**正在开发、还没并入（不要当作已有）**：其余罗盘读命令按页面的日期配置取窗口——**凌晨平台还没出昨天的数据时，默认窗口算到「昨天」的罗盘读命令会被平台拒绝**（2026-10-10 02:38 对 107 条罗盘读命令的普查：48 条 `st 100008 日期校验失败`、17 条别的失败、34 条成功、8 条需要参数，[第四十六节](VALIDATION.md)）；`compass product-list` 与 `dy overview products` 已修（3.0、3.2），白天都不受影响。（`capture` 拦截漏出的修复 `capture-escape-fix` 已并入，第四十五节；读命令的并发翻页和跨站商品总表 `dy overview products` 已经并入，见 3.0、3.2。）还只是页面代码调查、什么都没建的：账户默认的乘方新建表单（多抖音号页）、乘方计划的整表编辑（日期、商品、智能优惠券、AIGC、费用项）、乘方页的营销服务按钮、超过 10 个乘方计划的预算 / ROI、乘方计划的一键起量创建。（把全域控成本计划原地升级成乘方、再切回的两条命令已并入，第四十四节真实执行过，见 6.10。）
 
 **下次接着做之前**：读 [HANDOFF](HANDOFF.md) 页首（当前合并了什么、下一步），再读 [MODULE-MAP](MODULE-MAP.md) 第九、十二节（逐命令的证据与可用程度）。

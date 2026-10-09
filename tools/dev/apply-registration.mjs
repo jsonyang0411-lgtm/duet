@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Registers the commands of wave-3 handoffs in a repository directory: imports and SITE_COMMANDS entries (src/cli.mjs), MIN_ARGS
-// (test/identity-guard.test.mjs), README per-command rows (7 cells), MODULE-MAP section 9 rows (5 cells), README example lines.
+// (test/identity-guard.test.mjs), the per-command rows (7 cells) and example lines of docs/REFERENCE.md (the README until 2026-10-10; the
+// handoffs and this tool still call them "README rows"), MODULE-MAP section 9 rows (5 cells).
 // The material is taken from the handoffs' own paste blocks, classified by CONTENT (not by heading).
 //
 //   node apply-registration.mjs <repoDir> <handoff.md>[,<handoff.md>…] [--dry] [--only cmd1,cmd2]
@@ -140,7 +141,7 @@ function insertRows(text, rows, isRow) {
     }
     return ls.join('\n');
 }
-const readmePath = path.join(repo, 'README.md');
+const readmePath = path.join(repo, 'docs/REFERENCE.md'); // the per-command table and the example lines live in the reference (the README until 2026-10-10)
 let readme = fs.readFileSync(readmePath, 'utf8');
 const rmRows = found.readme.filter((r) => wanted.some((c) => c.cmd === cmdOf(r)));
 readme = insertRows(readme, rmRows, (l) => /^\| `(qianchuan|compass|fxg|buyin) [\w-]+` \|/.test(l) && cells(l).length === 7);

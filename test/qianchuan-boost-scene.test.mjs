@@ -65,7 +65,7 @@ test('boost-start on a 乘方 plan: the create is the request it always is, the 
     }
 });
 
-test('boost-start: ONE note for a 乘方 plan — where it lives, what the page has for 一键起量 there (the 调控工具 column of the 乘方 table, dropped in its 全店托管 tab), that the tab is not told apart, that nothing of this tool has met such a plan — and none for any other plan', async () => {
+test('boost-start: ONE note for a 乘方 plan — where it lives, what the page has for 一键起量 there (the 调控工具 column of the 乘方 table, dropped in its 全店托管 tab), that the tab is not told apart, that this command has not met such a plan (the 乘方 writes of 2026-10-10 were other commands) — and none for any other plan', async () => {
     for (const [variant, expectedNotes] of [['overall', 1], ['overallTop', 1], ['uni', 0], ['none', 0]]) {
         const r = await startGo([...START, ...EXEC], sceneBoost(variant));
         assert.equal(r.code, 0, `${variant}: ${r.err}`);
@@ -78,9 +78,12 @@ test('boost-start: ONE note for a 乘方 plan — where it lives, what the page 
         }
         assert.match(lines[0], new RegExp(`^plan ${A} is a 乘方 plan \\(adlabScene 1\\): it lives in the 商品乘方 plan table \\(page /uni-prom/overall\\), not in the four 全域 views of qianchuan uni-campaigns \\(read it with --scene overall\\); `));
         assert.match(lines[0], /the page offers 一键起量 on the rows of that table too: its column builder \(uni-pmc index~158\.c8810c57\.js @5341, used by the 乘方 table alone\) puts the 调控工具 column \(InterfereTool, index~31\.06859b53\.js @48235\) in the 商品自选 tab and drops it in the 全店托管 tab \(`t!==g\.interfereTool\|\|!b` @7970\)/);
+        assert.match(lines[0], /so on the Vue table the request is the page's own for a plan of the 商品自选 tab; the React 乘方 table, which the account of 2026-10-09 works in, has the column in its 商品自选 tab too \(overall-prom\/page\.eec1419495\.js @189495-@201164\): finishing a task there posts \{ objects: \[\{ objectID: <task id>, type: 1 \}\], optType: 6 \} with the task read from the ROW's assistTaskInfoMap \(`nI` @198218; boost-stop sends that body with the task of the plan's detail, and the two sources were not compared\), and creating a task for these plans is the remote Vue component `UniAssistTask` \(@183064, @184325\), whose code is not in the saved page code, so the create body of boost-start is not shown to be the page's own on that table; /);
+        assert.doesNotMatch(lines[0], /, so the request is the page's own for a plan of the 商品自选 tab; /, 'that was the Vue table\'s only: this account works in the React table');
         assert.match(lines[0], /the plan's detail does not say which tab a plan is in, so a plan of the 全店托管 tab is not kept out/);
         assert.match(lines[0], /the row lookup of the create flag was not made \(it reads the four 全域 views\)/);
-        assert.match(lines[0], /no write of this tool has been run against a 乘方 plan yet — this spends money$/);
+        assert.match(lines[0], /this command has not been run against a 乘方 plan \(the 乘方 writes of 2026-10-10, docs\/VALIDATION\.md section 44, were other commands\) — this spends money$/);
+        assert.doesNotMatch(lines[0], /no write of this tool has been run/, 'writes of this tool have met 乘方 plans since 2026-10-10: only this command is said not to have');
         assert.match(r.err, new RegExp(`note: plan ${A} is a 乘方 plan`), `${variant}: also on stderr`);
     }
 });
@@ -127,7 +130,8 @@ test('boost-stop on a 乘方 plan: the request is the one it always is (the task
         assert.match(lines[0], new RegExp(`^plan ${A} is a 乘方 plan \\(adlabScene 1\\): it lives in the 商品乘方 plan table`));
         assert.match(lines[0], /the page offers 一键起量 on the rows of that table too: its column builder \(uni-pmc index~158\.c8810c57\.js @5341, used by the 乘方 table alone\)/);
         assert.doesNotMatch(lines[0], /row lookup of the create flag/, 'boost-stop looks up no create flag');
-        assert.match(lines[0], /no write of this tool has been run against a 乘方 plan yet — this command promises no way back$/);
+        assert.match(lines[0], /this command has not been run against a 乘方 plan \(the 乘方 writes of 2026-10-10, docs\/VALIDATION\.md section 44, were other commands\) — this command promises no way back$/);
+        assert.doesNotMatch(lines[0], /no write of this tool has been run/);
         assert.equal(r.json().summary.overall, 'VERIFIED', variant);
     }
 });

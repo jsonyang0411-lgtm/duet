@@ -39,12 +39,14 @@ import {
     ID_HINT, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts,
 } from './plan-common.mjs';
 import { PAUSE_RESTORE_NOTE, blockReasons, platformEffects, unsoundReasons } from './plan-switch.mjs';
+import { COMMAND_UNRUN } from './overall-table.mjs';
 import { addSceneNotes, readPlanState } from './plan-state.mjs';
 import { SDK_HELP, checkOutOption, readSdkProtection } from './report-common.mjs';
 
-/** What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes): the asynchronous branch of the batch bar the 乘方 table runs too, and nothing of this tool has met such a plan yet. */
-const SCENE_ENTRY = 'the asynchronous task for more than ten plans has a page entry there too (the 乘方 table\'s batch bar, uni-pmc index~34.8bde2756.js @35977 `e6`, runs the same helper as the 全域 table\'s: '
-    + 'index~141.620e630c.js @61722, `p` @62712 → `c` @62300); no write of this tool has been run against a 乘方 plan yet';
+/** What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes): the asynchronous branch of the batch bar the 乘方 table runs too, and that this command has not met such a plan (overall-table.mjs COMMAND_UNRUN). */
+const SCENE_ENTRY = 'the asynchronous task for more than ten plans has a page entry in both builds of the 乘方 table: the Vue table\'s batch bar (uni-pmc index~34.8bde2756.js @35977 `e6`) runs the same helper as the 全域 table\'s '
+    + '(index~141.620e630c.js @61722, `p` @62712 → `c` @62300), and the React table\'s batch bar (overall-prom/page.eec1419495.js `iC` @103612) calls `iI` @103241 for more than ten rows, which posts '
+    + `{ forceAsync: true, adsData } to the same two endpoints — the body this command sends; ${COMMAND_UNRUN}`;
 
 /** Fields a pause must leave alone (a change is CHANGED_WITH_SIDE_EFFECT), and fields whose change is the expected effect — plan-switch's own lists. */
 const WATCH_FIELDS = ['name', 'budget', 'budgetMode', 'smartBidType', 'ecpRoi2Goal'];

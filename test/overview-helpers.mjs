@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { main } from '../src/cli.mjs';
 import { DyError, EXIT } from '../src/errors.mjs';
 import * as products from '../src/commands/overview/products.mjs';
-import { answer as compassAnswer, LIST as COMPASS_LIST, row as compassRow } from './compass-product-list-fixtures.mjs';
+import { answer as compassAnswer, configAnswer, LIST as COMPASS_LIST, RANGE as COMPASS_RANGE, row as compassRow } from './compass-product-list-fixtures.mjs';
 import { sessionAt } from './http-helpers.mjs';
 import { flush } from './paging-helpers.mjs';
 
@@ -32,6 +32,7 @@ export const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) 
 export const PATHS = {
     fxgList: '/product/tproduct/list',
     compassList: COMPASS_LIST,
+    compassRange: COMPASS_RANGE,
     userInfo: '/ad/api/v1/account/user/info',
     whitelist: '/ad/api/v1/account/user/get-whitelist',
     aweme: '/ad/api/creation/v1/aweme/get-aweme-list-v2',
@@ -75,6 +76,7 @@ const slice = (list, from, size) => list.slice(from, from + size);
  *   pickerInfo(n)             changes of the picker's product n (an existing plan, a gray-out …)
  *   shop, user, aavid         what the identity endpoints answer (default SHOP, USER, AAVID)
  *   total                     { fxg, compass, qianchuan }: the total a site reports instead of the number of its products
+ *   config                    the answer to the 罗盘 date configuration the list reads first (default: configAnswer(), whose last day with data is the day before NOW)
  */
 export function answerFor(site, req, spec) {
     const path = new URL(req.url).pathname;
@@ -91,6 +93,7 @@ export function answerFor(site, req, spec) {
     }
     if (site === 'compass') {
         if (path === IDENTITY_PATH.compass) return { st: 0, msg: '', code: 0, data: { account_id: shop, uid: spec.user ?? USER, account_name: 'x' } };
+        if (path === PATHS.compassRange) return spec.config ?? configAnswer();
         if (path === PATHS.compassList) {
             const list = spec.compass ?? [];
             const page = Number(query.page_no);

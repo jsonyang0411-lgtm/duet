@@ -75,6 +75,8 @@ test('already off needs no write and reads only the plan; the form\'s AIGC switc
     assert.deepEqual(updatesOf(cooperator), []);
     const flag = await go(['--id', PLAN, '--to', 'off', '--execute'], fresh({ plans: { [PLAN]: formPlan({ aigcEditable: false }) } }));
     assert.match(item(flag).detail, /operation\.aigcCreativeEditOperation\.editable false: 暂不支持AIGC.*out of caution/);
+    assert.match(item(flag).detail, /the edit form does not read that flag \(the plan drawer's info-bar switch does, for 全店托管 plans\), this tool treats false as a lock out of caution/);
+    assert.doesNotMatch(item(flag).detail, /the page never reads that flag/, 'the drawer reads the flag (AdDetailTabs~5 @5865): the old sentence was false');
     assert.deepEqual(updatesOf(flag), []);
 });
 
@@ -111,6 +113,8 @@ test('usage errors before anything is opened; the agreement; help', async () => 
     assert.match(flat, /only at orderInfo\.adUpdateInfo\.enableAigcCreative/);
     assert.match(flat, /qianchuan-product-roi2-aigc-default-open is version 1/);
     assert.match(flat, /plan-edit-aigc, the banner card's request, only turns it on/);
+    assert.match(flat, /operation\.aigcCreativeEditOperation\.editable false blocks it out of caution \(the edit form does not read that flag; the plan drawer's info-bar switch does, for 全店托管 plans\)/);
+    assert.doesNotMatch(flat, /the page never reads that flag/);
     assert.match(flat, /turns AIGC on by itself every time an operator opens the form of a plan whose AIGC is off \(until the operator gives it up in the page's confirmation\)/);
     assert.ok(updatesOf(agreed)[0].path === P.update);
 });

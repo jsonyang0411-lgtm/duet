@@ -1,16 +1,17 @@
 // `qianchuan plan-rename`: rename ONE 千川 plan (QC-07). It changes the plan's name and nothing else.
 //
-// CURRENT VERIFICATION (2026-09-30): registered; offline regression plus an authorized real test independently verified
-// renaming one paused 控成本 推商品 plan. Other variants remain unverified.
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 33 and 44, each on test plans this tool had made itself and each read back as
+// VERIFIED_SUCCESS (the first real test, 2026-09-30, renamed one paused 控成本 推商品 plan): a rename of one future-scheduled 控成本 test plan (sections 21, 33) and of one 乘方 test plan (section 44). NOT run for
+// real: a 放量 plan, a duplicate name or a name with dangerous words (the platform's refusals have not been seen), a plan with spend; a 推直播间 plan is refused by this command.
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
-// The historical implementation evidence follows. See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
+// The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
 // THE REQUEST, as the plan table app's own code builds it (bundle store qianchuan, app `qc/uni-pmc`, gfversion 1.0.1.1169, read
 // 2026-09-29; the request layer is described in plan-common.mjs — the account is in the query only):
 //   POST /ad/api/pmc/v1/ad/name/update?aavid&gfversion      Content-Type: application/json      { ad_id: <plan id>, text: <the new name> }
 // Citation: index~162.7d74bb51.js @80567 (module 952289) `function Y(e,t){return ZP(d.updateNamePmc,"POST",{ad_id:e,text:t}).then(e=>{let{status_code:t,
 // message:a,data:i}=e||{};return 0===t||(a&&bZ(a),!1)})}` with `updateNamePmc: \`${r.bL}/ad/name/update\`` (@70498; `updateName` is the same
-// path spelled out) — re-exported as `sK1` by the aggregator module 819440 (index~142 @11561), which nothing in the store calls. There is
+// path spelled out) — re-exported as `sK1` by the aggregator module 819440 (index~142 @11561), which nothing in the store calls except the detail header (the update below). There is
 // also a mobile variant at /ad/api/mobile/pmc/v1/ad/name/update (index~142 @30737), not used here. The answer as that wrapper reads it:
 // status_code 0 is success and nothing else is read (`data` is not); so an accepted rename acknowledges nobody by itself — the read-back
 // decides. An answer whose data.result.flag is false (the shape the historical tool documented for this endpoint, grade C; not seen for
@@ -42,6 +43,14 @@
 // endpoint does the same for a live plan and nothing in the page builds that request, so it is not invented. The evidence request that would settle it is in the qc-live
 // handoff (open a live plan's edit page read-only and look for a name field).
 
+//
+// UPDATE 2026-10-09 (page code saved after the reading above): the wrapper DOES have call sites — in the plan DETAIL's header, in both builds of the detail page. Vue: the info-bar item `e_` (AdDetailTabs~5.20b825ea.js
+// @18960) opens module 787579 `edit-name` (AdDetailTabs~16.f832b241.js @26803), which calls `sK1(id, name)` @27539 = index~142 @11561 → the wrapper `Y` of index~162 @80567; React: `es` (qc-pmc 601.72eee48d6d.js
+// @21711) posts { ad_id, text } through `K$t` (@21964; async-main.7592535af6.js @237737 = POST /ad/api/pmc/v1/ad/name/update). Both check the name first (its weighted length, emoji, and isOrderNameExist) and post the body
+// this command sends, so the request is the page's own for a plan of either table; neither plan TABLE has a rename entry. So the evidence block and the help were corrected the same day: grade B,
+// callSiteInStore true, the call sites named (the sentences of the readings above — "which nothing in the store calls", "the table's own rename UI is not in the store" — are as they were written
+// before and are overtaken by this paragraph; the differential test of the 乘方 work holds every other byte of a rename's result and normalises the evidence block, see its header).
+
 import { usageError } from '../../errors.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { SITES } from '../../sites.mjs';
@@ -50,15 +59,18 @@ import {
 } from '../../write-command.mjs';
 import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD } from './overall-table.mjs';
 import { ID_HINT, NAME_PATH, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { MAR_GOAL_LIVE, addSceneNotes, readPlanState } from './plan-state.mjs';
 
 /**
- * What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes). Unlike the other plan writes, this one has no page entry in either table to point at: the table app\'s rename wrapper has no caller
- * (the header, grade C), the page\'s own rename path is the plan edit form, and for a 乘方 plan that is the overall-product edit page (uni-pmc index~144.5409ecb1.js @13786 `_`), which is not built here.
+ * What the note of a run says of its 商品乘方 plans (plan-state.mjs sceneNotes). Unlike the other plan writes this one has no entry in either plan TABLE; the page renames in the plan DETAIL's header
+ * (read in the page code of both builds of the detail, 2026-10-09), and the body is the same in every table, so the note does not depend on the account's 乘方 table and nothing is read for it.
  */
-export const SCENE_ENTRY = 'no page entry for this write was found in either plan table (the table app\'s rename wrapper, uni-pmc index~162.7d74bb51.js @80567, has no caller; the page renames through the plan\'s edit form, '
-    + 'for a 乘方 plan the overall-product page, which is not built here), and this command\'s rename was verified live on 全域 plans only: whether the platform applies it to a 乘方 plan has not been seen';
+export const SCENE_ENTRY = 'neither plan TABLE has a rename entry; the page renames in the plan DETAIL\'s header, in both builds of that page — Vue detail: AdDetailTabs~16.f832b241.js module 787579 `edit-name` @26803 → '
+    + 'index~162 @80567 (the wrapper `Y`: POST /ad/api/pmc/v1/ad/name/update { ad_id, text }); React detail: qc-pmc 601.72eee48d6d.js `es` @21711, which posts { ad_id, text } (K$t @21961, the same endpoint) — so the body of this '
+    + 'command is the page\'s own for a 乘方 plan on either table; the page checks the name (its length, emoji, isOrderNameExist) before it posts, which this command does not do (the platform decides); '
+    + `what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.rename}`;
 
 /** The page's limit on the weighted length of a plan name (`nI(name) > 100` is refused). */
 export const MAX_NAME_WEIGHT = 100;
@@ -88,18 +100,20 @@ export const help = `dy qianchuan plan-rename — rename ONE plan (WRITE: a prev
 ${AGREEMENT_HELP}${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Platform function: the name of a plan in the 全域推广 plan table (an API wrapper in the table app that nothing in the store calls). It changes the plan's name
-and nothing else. One request per run: POST /ad/api/pmc/v1/ad/name/update { ad_id, text }. Its native request-source evidence is grade C: the page code uses the full plan edit form. The tool
-verified this endpoint with one authorized rename and independent detail read on 2026-09-30; that does not establish a native UI call site. The page's own wrapper reads only status_code from the answer, so an accepted rename is confirmed by reading the plan back (the request qianchuan
+Platform function: the name of a plan, edited in the plan DETAIL's header (an info-bar item of the Vue detail page, a pencil of the React one; the plan tables have no rename entry). It changes the plan's name
+and nothing else. One request per run: POST /ad/api/pmc/v1/ad/name/update { ad_id, text }. Its native request-source evidence is grade B: the header's rename posts it (read in the saved page code, 2026-10-09), no native UI
+request capture of it exists. The tool verified this endpoint with authorized renames and independent detail reads: test plans on 2026-09-30 and 2026-10-08 (全域 控成本), and a 乘方 test plan on 2026-10-10 (docs/VALIDATION.md sections 21, 33, 44). The page's own wrapper reads only status_code from the answer, so an accepted rename is confirmed by reading the plan back (the request qianchuan
 campaign-detail sends): VERIFIED_SUCCESS only when the name reads as requested. The platform decides duplicates and dangerous words and answers in its own
-words; this command asks neither question first (the page's create form does). The table's own rename UI is NOT in the bundle store: its validation and its
-follow-ups have not been seen, the tool has verified one accepted rename, but duplicate-name and dangerous-word refusals remain unverified. A plan that reads as deleted is blocked (FAILED, nothing sent). What this write must
+words; this command asks neither question first (the page's create form and the header's rename do). The header's rename checks the name first (its weighted length, emoji, isOrderNameExist); the tool has verified
+accepted renames (sections 21, 33, 44), but duplicate-name and dangerous-word refusals remain unverified. A plan that reads as deleted is blocked (FAILED, nothing sent). What this write must
 not change (budget, budget mode, bid type, ROI goal, the on/off switch) is compared before and after; modifyTime and the delivery state are only reported.
 A plan that reads as deleted is blocked even when its name already is the requested one (FAILED, not "already at the requested value").
 The printed request hides a run of six or more digits inside the name (shown as <digits>); the result's "requested" carries the exact name.
 The emoji check is an approximation that errs on the side of refusing: it also refuses the text-presentation symbols such as ©, ® and ™, which the page's own emoji check may accept;
 a previous name holding one has no restore entry (a note says so), like any previous name this command would refuse.
-${SCOPE_HELP}${availability('grade C (an API wrapper of the table app that nothing in the store calls; no native UI call-site capture)', 'renaming one paused 控成本 推商品 plan')}${OUTCOMES_HELP}${RESTORE_HELP}A name that starts with "(" and ends with ")" has
+${SCOPE_HELP}${availability('grade B (the plan detail\'s header builds exactly this request in both builds of the page: Vue AdDetailTabs~16 `edit-name` → the table app\'s wrapper `Y` (uni-pmc index~162 @80567), React qc-pmc 601 `es` @21711; no native UI request capture)',
+    'renaming one future-scheduled 控成本 test plan (sections 21, 33) and one 乘方 test plan (section 44), each VERIFIED_SUCCESS',
+    'a 放量 plan, a duplicate name or a name with dangerous words (the platform\'s refusals have not been seen), a plan with spend; a 推直播间 plan is refused by this command')}${OUTCOMES_HELP}${RESTORE_HELP}A name that starts with "(" and ends with ")" has
 no restore entry (the write base takes such a text for "no value"); the result's currentValue says what the name was. A previous name this command would itself
 refuse (leading or trailing spaces, an emoji, a control character, a weighted length over 100) has no restore entry either, and a note says so: running it would be a
 usage error.
@@ -234,10 +248,11 @@ export async function run(opts, ctx) {
             site, command: 'plan-rename', execute: opts.execute, run: outcome, ctx,
             extra: {
                 evidence: describedIds.length ? {
-                    grade: 'C', seenOnTheWire: false, callSiteInStore: false,
-                    basis: 'the table app\'s API wrapper builds exactly this request (uni-pmc index~162 @80567 `Y`), but nothing in the store calls that wrapper; '
-                        + 'the page\'s own rename path is the plan edit form: the name rides on the whole-plan update (uni-creation index~95 @19404 OrderNameUpdateOrder / UpdateSubmitFn, { adName }); '
-                        + 'one authorized tool rename was accepted and independently read back on 2026-09-30; native UI call-site evidence remains absent',
+                    grade: 'B', seenOnTheWire: false, callSiteInStore: true,
+                    basis: 'the plan DETAIL header\'s rename builds exactly this request in both builds of the page (Vue: AdDetailTabs~16.f832b241.js module 787579 `edit-name` @26803 → uni-pmc index~162 @80567 `Y`; '
+                        + 'React: qc-pmc 601.72eee48d6d.js `es` @21711 → K$t @21961), read in the saved page code on 2026-10-09; the plan TABLES have no rename entry; '
+                        + 'the page\'s other rename path is the plan edit form: the name rides on the whole-plan update (uni-creation index~95 @19404 OrderNameUpdateOrder / UpdateSubmitFn, { adName }); '
+                        + 'tool renames were accepted and independently read back on 2026-09-30 and 2026-10-08 (全域 控成本 test plans) and on 2026-10-10 (a 乘方 test plan; docs/VALIDATION.md sections 21, 33, 44); no native UI request capture of the header\'s rename exists',
                 } : null,
                 requested: describedIds.map((id) => ({ id, name: wanted.get(id), weight: nameWeight(wanted.get(id)) })),
                 state: states.map((s) => ({

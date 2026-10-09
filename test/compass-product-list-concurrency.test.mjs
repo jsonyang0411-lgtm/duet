@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { ALL_CONCURRENCY, CEILING_PAGES, help, pagingOf } from '../src/commands/compass/product-list.mjs';
 import { MAX_CONCURRENCY } from '../src/paging.mjs';
 import { run as runHttp, fakeFetch, sessionAt } from './http-helpers.mjs';
-import { BASE, COMMANDS, NOW, answer, pageOfList, pid, platform, q, row, slice, start } from './compass-product-list-fixtures.mjs';
+import { BASE, COMMANDS, LIST, NOW, RANGE, answer, configAnswer, pageOfList, pid, platform, q, row, slice, start, withRange } from './compass-product-list-fixtures.mjs';
 import { drive, flush, gateRequests } from './paging-helpers.mjs';
 
 // A test that waits for an answer nobody will give (a reader that misbehaves) fails after 60 s instead of hanging the run.
@@ -190,7 +190,7 @@ test('the same read at any concurrency: the result JSON and stderr are the ones 
     }
 });
 
-test('the default for --all (4 in flight) gives the same result as --concurrency 1 on every list, with no request that is not a page of the list', async () => {
+test('the default for --all (4 in flight) gives the same result as --concurrency 1 on every list, with no request that is not a page of the list but the date configuration read first', async () => {
     for (const [label, f] of Object.entries(FIXTURES)) {
         if (!f.argv.includes('--all') || f.heavy) continue;
         const serial = await start([...BASE, ...f.argv, '--concurrency', '1'], platform({ total: f.total, list: f.list }));
@@ -199,7 +199,8 @@ test('the default for --all (4 in flight) gives the same result as --concurrency
         assert.equal(r.code, serial.code, label);
         assert.equal(r.out, serial.out, label);
         assert.equal(r.err, serial.err, label);
-        assert.ok(p.sent.every((x) => new URL(x.url).pathname.endsWith('/product_list')), label);
+        assert.deepEqual(p.sent.map((x) => new URL(x.url).pathname).filter((path) => path !== LIST), [RANGE], `${label}: the one date configuration read, and nothing but pages besides`);
+        assert.equal(new URL(p.sent[0].url).pathname, RANGE, `${label}: first`);
         assert.equal(new Set(p.lists().map((x) => q(x).page_no)).size, p.lists().length, `${label}: no page twice`);
     }
 });
@@ -312,12 +313,12 @@ test('a changed answer on one page is SCHEMA_MISMATCH naming the page; the first
 test('over HTTP: --all with the default of 4 sends the same requests, page 1 first; the answer is the one a read one page after another gives', async () => {
     const file = sessionAt(['compass']);
     const body = (url) => { const page = Number(url.searchParams.get('page_no')); return answer(slice((page - 1) * 10 + 1, page * 10, 45), 45, page, 10); };
-    const serialFetch = fakeFetch(({ url }) => body(url));
+    const serialFetch = fakeFetch(withRange(({ url }) => body(url)));
     const serial = await runHttp([...BASE, '--all', '--concurrency', '1', '--transport', 'http', '--session-file', file], { fetch: serialFetch, extra: { commands: COMMANDS, now: NOW } });
-    const ok = fakeFetch(({ url }) => body(url));
+    const ok = fakeFetch(withRange(({ url }) => body(url)));
     const r = await runHttp([...BASE, '--all', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(ok.calls.map((c) => new URL(c.url).searchParams.get('page_no')), ['1', '2', '3', '4', '5']);
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).searchParams.get('page_no')), [null, '1', '2', '3', '4', '5'], 'the date configuration first, then page 1, then the rest');
     assert.deepEqual(ok.calls.map((c) => c.url), serialFetch.calls.map((c) => c.url), 'the same URLs in the same order');
     const strip = (s) => { const j = JSON.parse(s); delete j.transport; return j; };
     assert.deepEqual(strip(r.out), strip(serial.out));
@@ -332,6 +333,7 @@ function slowFetch(total) {
         f.most = Math.max(f.most, f.flying);
         await new Promise((resolve) => setTimeout(resolve, 8));
         f.flying -= 1;
+        if (new URL(url).pathname === RANGE) return new Response(JSON.stringify(configAnswer()), { status: 200, headers: { 'content-type': 'application/json' } });
         const page = Number(new URL(url).searchParams.get('page_no'));
         return new Response(JSON.stringify(answer(slice((page - 1) * 10 + 1, page * 10, total), total, page, 10)), { status: 200, headers: { 'content-type': 'application/json' } });
     };
@@ -350,7 +352,7 @@ test('over HTTP --all reads one page after another by default (4 in flight was m
         const r = await runHttp([...BASE, '--all', ...flags], { fetch: byDefault, env, extra: { commands: COMMANDS, now: NOW } });
         assert.equal(r.code, 0, `${label}: ${r.err}`);
         assert.equal(r.json().transport.kind, 'http', label);
-        assert.equal(byDefault.calls.length, 8, label);
+        assert.equal(byDefault.calls.length, 9, `${label}: the date configuration and the eight pages`);
         assert.equal(byDefault.most, 1, `${label}: one request after another`);
         const asked = slowFetch(80);
         const more = await runHttp([...BASE, '--all', '--concurrency', '4', ...flags], { fetch: asked, env, extra: { commands: COMMANDS, now: NOW } });
@@ -370,17 +372,18 @@ test('over HTTP the transport\'s own pause between requests still spaces them ou
     const times = [];
     const f = fakeFetch(({ url }) => {
         times.push(performance.now());
+        if (url.pathname === RANGE) return configAnswer();
         const page = Number(url.searchParams.get('page_no'));
         return answer(slice((page - 1) * 10 + 1, page * 10, 60), 60, page, 10);
     });
     const r = await runHttp([...BASE, '--all', '--concurrency', '4', '--transport', 'http', '--session-file', file], { fetch: f, env: { DY_HTTP_MIN_INTERVAL_MS: '40' }, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(r.code, 0, r.err);
-    assert.equal(times.length, 6);
+    assert.equal(times.length, 7, 'the date configuration and the six pages');
     // The transport stamps a turn and then sends: a process that is descheduled for a few milliseconds between the two (a busy machine) makes one gap shorter than the pause and the next longer,
-    // so the gaps are not compared one by one (that failed at 24.9 ms of 40 once, under a heavy load). What the pause does is to make the whole read take five of them: without it the six requests
-    // leave within a few milliseconds of each other, with it the first and the last are about 200 ms apart (and the bound leaves 50 ms for a descheduled process).
+    // so the gaps are not compared one by one (that failed at 24.9 ms of 40 once, under a heavy load). What the pause does is to make the whole read take six of them: without it the seven requests
+    // leave within a few milliseconds of each other, with it the first and the last are about 240 ms apart (and the bound leaves 50 ms for a descheduled process).
     const span = times.at(-1) - times[0];
-    assert.ok(span >= 5 * 40 - 50, `the six requests spread over ${span.toFixed(1)} ms: five pauses of 40 ms`);
+    assert.ok(span >= 6 * 40 - 50, `the seven requests spread over ${span.toFixed(1)} ms: six pauses of 40 ms`);
 });
 
 // ---- the help ----------------------------------------------------------------------------------------------------------------------------------
@@ -399,5 +402,5 @@ test('help: --concurrency with its defaults and rules, the measured timings, and
     // the timing sentence
     assert.match(h, /67 pages one after another took about 39 s; with 4 in flight 9\.4 s \(a request's median 545 ms\), with 8 in flight 6\.4 s/);
     assert.doesNotMatch(h, /One request a page, one after another, with no pause between them/);
-    assert.match(h, /at most 502 requests a run/, 'the bound on the requests of one run is unchanged');
+    assert.match(h, /at most 503 requests a run/, 'the date configuration read is one request more than the 502 the category tree and the thresholds left');
 });

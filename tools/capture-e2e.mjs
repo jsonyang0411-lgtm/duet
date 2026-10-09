@@ -3,7 +3,7 @@
 //
 // What it is for: the unit tests of capture use a model of Chrome (test/capture-helpers.mjs). The model is built from what a real Chrome was
 // measured to do; this tool is where that is measured again — after a change to capture, after a Chrome upgrade, or before trusting
-// --block-writes on a real site. It is NOT part of `npm test` (it needs a Chrome; the whole table took 41 minutes with --slow 1.5 when it was last run as a whole, with 103 of today's 108 rows; a few rows take a few minutes): run it by hand.
+// --block-writes on a real site. It is NOT part of `npm test` (it needs a Chrome; the whole table of 127 rows took about 66 minutes with --slow 2 when it was last run as a whole — 2026-10-10, Chrome 154.0.8037.99, 127 of 127 as expected (on 2026-10-09 123 rows took about 63 minutes, 123 of 123); on 2026-10-01 103 of its 108 rows took 41 minutes with --slow 1.5; a few rows take a few minutes): run it by hand.
 //
 // It never touches the operator's Chrome-Debug (port 9222) or any site: it starts its OWN throwaway headless Chrome (a fresh temp profile,
 // a port Chrome picks itself — 9222 is refused), serves its test pages from 127.0.0.1 and localhost on this machine, and kills the browser and
@@ -84,7 +84,7 @@ const CASES_JS = `(function () {
       note(tag, 'frames-added');
     },
     toFrame: function (tag, arg) { var a = JSON.parse(arg); document.getElementById(a.frame).contentWindow.postMessage({ type: 'cmd', cmd: a.cmd, tag: tag, arg: a.arg }, '*'); },
-    worker: function (tag, arg) { var a = JSON.parse(arg); var w = window.__w = window.__w || new Worker('/worker.js'); w.onmessage = function (e) { note(tag, 'worker:' + JSON.stringify(e.data)); }; w.postMessage({ cmd: a.cmd, tag: tag }); },
+    worker: function (tag, arg) { var a = JSON.parse(arg); var w = window.__w = window.__w || new Worker('/worker.js'); w.onmessage = function (e) { note(tag, 'worker:' + JSON.stringify(e.data)); }; w.postMessage({ cmd: a.cmd, tag: tag, ms: a.ms, url: a.url }); },
     sharedWorker: function (tag, arg) { var a = JSON.parse(arg); var w = window.__sw = window.__sw || new SharedWorker('/shared-worker.js'); w.port.onmessage = function (e) { note(tag, 'shared-worker:' + JSON.stringify(e.data)); }; w.port.start(); w.port.postMessage({ cmd: a.cmd, tag: tag }); },
     registerSW: function (tag) { navigator.serviceWorker.register('/sw.js').then(function () { return navigator.serviceWorker.ready; }).then(function () { var t0 = Date.now(); (function poll() { if (navigator.serviceWorker.controller || Date.now() - t0 > 5000) note(tag, 'sw-ready controlled=' + Boolean(navigator.serviceWorker.controller)); else setTimeout(poll, 50); })(); }, function (e) { note(tag, 'sw-register-err:' + e); }); },
     registerPostingSW: function (tag) { navigator.serviceWorker.register('/sw-post.js?tag=' + tag).then(function () { note(tag, 'posting-sw-registered'); }, function (e) { note(tag, 'posting-sw-err:' + e); }); },
@@ -98,6 +98,12 @@ const CASES_JS = `(function () {
     syncXhr: function (tag) { var x = new XMLHttpRequest(); x.open('POST', url(tag, 'sync-xhr'), false); try { x.send(body(tag)); note(tag, 'sync-xhr:' + x.status); } catch (e) { note(tag, 'sync-xhr-err:' + e); } },
     preflight: function (tag, arg) { var a = JSON.parse(arg); return fetch(a.origin + url(tag, 'preflight'), { method: 'POST', headers: { 'content-type': 'application/json', 'x-custom': '1' }, body: body(tag) }).then(function (r) { note(tag, 'preflight:' + r.status); }, function (e) { note(tag, 'preflight-err:' + e); }); },
     noCors: function (tag, arg) { var a = JSON.parse(arg); return fetch(a.origin + url(tag, 'no-cors'), { method: 'POST', mode: 'no-cors', headers: { 'content-type': 'text/plain' }, body: 'k=v' }).then(function () { note(tag, 'no-cors:done'); }, function (e) { note(tag, 'no-cors-err:' + e); }); },
+    // an XHR the way the telemetry SDKs of 千川 send theirs (tea: application/json and X-MCS-AppKey; slardar: application/json; no credentials): a cross-origin one needs a CORS preflight.
+    // arg: { origin, name, query, abortMs } — abortMs: the page gives the request up that long after sending it (an SDK's own timeout)
+    xhrJson: function (tag, arg) { var a = JSON.parse(arg); var x = new XMLHttpRequest(); x.open('POST', a.origin + url(tag, a.name || 'xhr-json') + (a.query ? '?' + a.query : '')); x.setRequestHeader('content-type', 'application/json; charset=utf-8'); x.setRequestHeader('x-mcs-appkey', 'k'); x.onload = function () { note(tag, 'xhr-json:' + x.status); }; x.onerror = function () { note(tag, 'xhr-json-err'); }; x.onabort = function () { note(tag, 'xhr-json-abort'); }; x.send(body(tag)); if (a.abortMs) setTimeout(function () { x.abort(); }, Number(a.abortMs)); },
+    beaconTo: function (tag, arg) { var a = JSON.parse(arg); note(tag, 'beacon-queued:' + navigator.sendBeacon(a.origin + url(tag, a.name || 'beacon'), body(tag))); },
+    // a same-origin POST whose answer — a 307 that sends it on to another path — comes ms milliseconds later
+    redirectLate: function (tag, ms) { var x = new XMLHttpRequest(); x.open('POST', url(tag, 'redir-late') + '?d=' + Number(ms)); x.onload = function () { note(tag, 'redir-late:' + x.status); }; x.onerror = function () { note(tag, 'redir-late-err'); }; x.send(body(tag)); },
     formBlank: function (tag) { var f = document.createElement('form'); f.method = 'POST'; f.target = '_blank'; f.action = url(tag, 'form-blank'); var i = document.createElement('input'); i.name = 'k'; i.value = 'v'; f.appendChild(i); document.body.appendChild(f); f.submit(); note(tag, 'form-blank-submitted'); },
     formData: function (tag) { var fd = new FormData(); fd.append('k', 'v'); fd.append('f', new Blob(['hello blob'], { type: 'text/plain' }), 'a.txt'); return go(tag, 'formdata', { method: 'POST', body: fd }); },
     bigString: function (tag, mib) { return go(tag, 'big-string', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: new Array(Number(mib) * 1024 + 1).join(new Array(1025).join('x')) }); },
@@ -112,7 +118,7 @@ const CASES_JS = `(function () {
   window.cases = cases;
   window.__ready = true;
 })();`;
-const WORKER_JS = `var ws = null; self.onmessage = async function (e) { var d = e.data; try { if (d.cmd === 'fetchPost') { var r = await fetch('/w/' + d.tag + '/worker-fetch', { method: 'POST', body: '{"w":1}' }); self.postMessage({ ok: r.status }); } else if (d.cmd === 'fetchGet') { await fetch('/w/' + d.tag + '/worker-get'); self.postMessage({ ok: 1 }); } else if (d.cmd === 'nested') { var w2 = new Worker('/worker.js'); w2.onmessage = function (e2) { self.postMessage({ nested: e2.data }); }; w2.postMessage({ cmd: 'fetchPost', tag: d.tag }); } else if (d.cmd === 'wsOpen') { ws = new WebSocket('ws://' + self.location.host + '/w/' + d.tag + '/worker-ws'); ws.onopen = function () { self.postMessage({ ws: 'open' }); }; } else if (d.cmd === 'wsSend') { ws.send('WORKER-WS-FRAME-' + d.tag); self.postMessage({ ws: 'sent' }); } else if (d.cmd === 'storm') { var i = 0; setInterval(function () { for (var k = 0; k < 5; k++) fetch('/w/' + d.tag + '/w' + (i++), { method: 'POST', body: 'x' }).catch(function () {}); }, 20); } } catch (err) { self.postMessage({ err: String(err) }); } };`;
+const WORKER_JS = `var ws = null; self.onmessage = async function (e) { var d = e.data; try { if (d.cmd === 'fetchPost') { var r = await fetch('/w/' + d.tag + '/worker-fetch', { method: 'POST', body: '{"w":1}' }); self.postMessage({ ok: r.status }); } else if (d.cmd === 'fetchGet') { await fetch('/w/' + d.tag + '/worker-get'); self.postMessage({ ok: 1 }); } else if (d.cmd === 'nested') { var w2 = new Worker('/worker.js'); w2.onmessage = function (e2) { self.postMessage({ nested: e2.data }); }; w2.postMessage({ cmd: 'fetchPost', tag: d.tag }); } else if (d.cmd === 'wsOpen') { ws = new WebSocket('ws://' + self.location.host + '/w/' + d.tag + '/worker-ws'); ws.onopen = function () { self.postMessage({ ws: 'open' }); }; } else if (d.cmd === 'wsSend') { ws.send('WORKER-WS-FRAME-' + d.tag); self.postMessage({ ws: 'sent' }); } else if (d.cmd === 'redirectLate') { var rl = await fetch('/w/' + d.tag + '/redir-late?d=' + Number(d.ms), { method: 'POST', body: '{"w":1}' }); self.postMessage({ ok: rl.status }); } else if (d.cmd === 'xhrJson') { var rj = await fetch(d.url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-mcs-appkey': 'k' }, body: '{"w":1}' }); self.postMessage({ ok: rj.status }); } else if (d.cmd === 'storm') { var i = 0; setInterval(function () { for (var k = 0; k < 5; k++) fetch('/w/' + d.tag + '/w' + (i++), { method: 'POST', body: 'x' }).catch(function () {}); }, 20); } } catch (err) { self.postMessage({ err: String(err) }); } };`;
 const SHARED_WORKER_JS = `onconnect = function (ev) { var p = ev.ports[0]; p.onmessage = async function (e) { var d = e.data; try { if (d.cmd === 'fetchPost') { var r = await fetch('/w/' + d.tag + '/shared-fetch', { method: 'POST', body: '{"sw":1}' }); p.postMessage({ ok: r.status }); } } catch (err) { p.postMessage({ err: String(err) }); } }; };`;
 const SW_JS = `self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
@@ -123,6 +129,7 @@ const swPostJs = (tag) => `self.addEventListener('install', function (e) { e.wai
 self.addEventListener('activate', function (e) { e.waitUntil(fetch('/w/${tag}/sw-activate', { method: 'POST', body: '{"sw":"activate"}' }).catch(function () {}).then(function () { return self.clients.claim(); })); });`;
 const page = (title, extra = '') => `<!doctype html><meta charset="utf-8"><title>${title}</title><body>${title}<script src="/cases.js"></script>${extra}</body>`;
 const FRAME_AUTOPOST = '<script>var m = location.search.match(/autopost=([^&]+)/); if (m) cases.fetchPost(m[1]); var w = location.search.match(/autoworker=([^&]+)/); if (w) cases.worker(w[1], JSON.stringify({ cmd: "fetchPost" }));'
+    + ' if (/[?&]mkworker=1/.test(location.search)) window.__w = new Worker("/worker.js");' // (a dedicated worker started at load that sends nothing yet: its first request comes when a case asks)
     + ' var sh = location.search.match(/sharedworker=([^&]+)/); if (sh) cases.sharedWorker(sh[1], JSON.stringify({ cmd: "nop" }));'
     + ' var sp = location.search.match(/sharedpost=([^&]+)/); if (sp) cases.sharedWorker(sp[1], JSON.stringify({ cmd: "fetchPost" }));'
     + ' var h = location.search.match(/pagehide=([^&]+)/); if (h) addEventListener("pagehide", function () { navigator.sendBeacon("/w/" + h[1] + "/pagehide-beacon", "x"); fetch("/w/" + h[1] + "/pagehide-fetch", { method: "POST", keepalive: true, body: "x" }); });'
@@ -201,7 +208,19 @@ export async function startServer() {
             // (the page of LOGOUT_PAGES that the --script rows send a button to: it logs the session out when it is opened, so its arrival is what must not happen; it names its row by ?tag=)
             if (u.pathname.startsWith('/ffa/') && req.method !== 'OPTIONS') arrivals.push({ t: Date.now(), method: req.method, path: u.pathname, tag: u.searchParams.get('tag'), host: req.headers.host, bodyLen: body.length });
             const send = (code, type, text, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...cors, ...extra }); res.end(text); };
-            if (req.method === 'OPTIONS') return send(204, 'text/plain', '');
+            if (req.method === 'OPTIONS') {
+                // a CORS preflight: a /nocors path refuses it (403 and no CORS headers: the request it is for is never sent); ?d=<ms> answers it that much later
+                if (u.pathname.includes('/nocors')) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end('no'); return; }
+                // a /predir path answers it with a redirect (a preflight must not be redirected: it FAILS, ERR_INVALID_REDIRECT — measured, Chrome 154)
+                if (u.pathname.includes('/predir')) { res.writeHead(307, { location: '/elsewhere', 'cache-control': 'no-store', ...cors }); res.end(); return; }
+                // a /nohdr path answers it 204 and allows the origin, but no header but content-type (a request with another header of its own is then not sent either)
+                if (u.pathname.includes('/nohdr')) return send(204, 'text/plain', '', { 'access-control-allow-headers': 'content-type' });
+                const late = Number(u.searchParams.get('d') ?? 0);
+                if (late > 0) { setTimeout(() => send(204, 'text/plain', ''), late); return; }
+                return send(204, 'text/plain', '');
+            }
+            // a POST answered ?d=<ms> later with a 307 that sends it on to <path>-final (the browser sends that next hop itself)
+            if (u.pathname.startsWith('/w/') && u.pathname.endsWith('/redir-late')) { setTimeout(() => send(307, 'text/plain', 'moved', { location: `${u.pathname}-final` }), Number(u.searchParams.get('d') ?? 0)); return; }
             switch (u.pathname) {
                 case '/page.html': return send(200, 'text/html', page('page', FRAME_AUTOPOST));
                 case '/driven.html': return send(200, 'text/html', DRIVEN_PAGE);
@@ -261,10 +280,13 @@ export async function startServer() {
     }
     const first = await listenBoth();
     const second = await listenBoth(); // its own service-worker scope, and "another site" for nested frames
+    // a port nothing listens on (taken and let go again): a request to it fails with "connection refused" — a cross-origin one already at its CORS preflight
+    const closedPort = await new Promise((resolve, reject) => { const s = http.createServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
     return {
         origin: `http://127.0.0.1:${first.port}`, xsite: `http://localhost:${first.port}`, origin2: `http://127.0.0.1:${second.port}`,
         // a third SITE (the IPv6 loopback address is a host of its own: neither 127.0.0.1 nor localhost) — origin2 is the same SITE as origin, another ORIGIN
         origin3: `http://[::1]:${first.port}`,
+        closed: `http://127.0.0.1:${closedPort}`,
         arrivals, wsFrames,
         reset() { arrivals.length = 0; wsFrames.length = 0; },
         forTag: (tag) => arrivals.filter((a) => a.path.startsWith(`/w/${tag}/`) || a.tag === tag),
@@ -750,7 +772,7 @@ function scriptRows() {
 /**
  * `expect` is what a Chrome 154 was measured to do with the current capture: arrived = non-GET requests (WebSocket frames included) that reached the
  * server inside the window; intercepted = what capture failed or answered 204; reported = the set of things the result names for this case
- * (escaped, beforeArming, websocket, served-by-service-worker, uncovered:<kind>). `arrivedAfterEnd` for what came after the command ended.
+ * (escaped, beforeArming, not-sent, websocket, served-by-service-worker, uncovered:<kind>). `arrivedAfterEnd` for what came after the command ended.
  * `check(result, server, tag)` returns extra problems for the cases with a special invariant.
  */
 export const CASES = [
@@ -793,12 +815,24 @@ export const CASES = [
         },
         teardown: (c) => toFrame(c, 'xsite', 'unregisterSW', '{}'), fire: (c) => toFrame(c, 'xsite', 'fetchPost'), uncoveredAtArming: true,
         expect: { arrived: 0, intercepted: 1, reported: ['uncovered:service worker of a frame of this tab'] } },
-    { id: 'service-worker-worker', desc: 'a dedicated worker of a page that a running service worker controls posts: stopped (measured: the bypass of the page reaches its dedicated workers)', origin2: true,
+    { id: 'service-worker-worker', desc: 'a dedicated worker of a page that a running service worker controls posts (its first request was a GET): stopped — in the page since the worker\'s own session gets the bypass; before that it was stopped in the service worker\'s session, which forwarded it (the page\'s bypass does not reach a worker: service-worker-worker-first)', origin2: true,
         setup: async (c) => { await registerSW(c); await call(c, 'worker', { cmd: 'fetchGet' }); await sleep(1000); }, teardown: (c) => call(c, 'unregisterSW'), fire: (c) => call(c, 'worker', { cmd: 'fetchPost' }), uncoveredAtArming: true,
         expect: { arrived: 0, intercepted: 1, reported: ['uncovered:service worker of the site'] } },
-    { id: 'service-worker-nav-worker', desc: 'the same, with a worker that a navigation started (reload): the dedicated worker\'s request is stopped as well (measured: the bypass of the page reaches its workers) — what the service worker sends itself is not (service-worker-nav-own)', origin2: true,
+    { id: 'service-worker-nav-worker', desc: 'the same, with a worker that a navigation started (reload): the dedicated worker\'s request is stopped as well (in the page, with the worker\'s own bypass) — what the service worker sends itself is not (service-worker-nav-own)', origin2: true,
         setup: async (c) => { await registerSW(c); await stopServiceWorkers(c); await reloadPage(c); await call(c, 'worker', { cmd: 'fetchGet' }); await sleep(1000); }, teardown: (c) => call(c, 'unregisterSW'), fire: (c) => call(c, 'worker', { cmd: 'fetchPost' }), uncoveredAtArming: true,
         expect: { arrived: 0, intercepted: 1, reported: ['uncovered:service worker of the site'] } },
+    // the QP-E01 investigation: a dedicated worker's OWN requests do not get the page's bypass of service workers — on a page a service worker controls they go to the service worker, and
+    // the first one it forwards after arming reached the server with a service worker a navigation started (6 runs of 6: probes and this table, --url and an open tab; one register() had just started stopped it in its own session); the rows above were stopped in the SERVICE WORKER's session (their worker's first request
+    // was a GET). Now the worker's session gets the bypass itself: its requests are paused in its frame's session.
+    { id: 'service-worker-worker-first', desc: 'a dedicated worker of a page a running service worker controls, started before arming, makes its FIRST request after arming — a POST: it bypasses the service worker (told in the worker\'s own session) and is stopped in the page (without that it went to the service worker, where what is forwarded is not reliably stopped: this worker, started by register(), stopped it in its own session; one a navigation started let it reach the server — url-mode-service-worker-worker)', origin2: true,
+        setup: async (c) => { await registerSW(c); await c.d.eval('void (window.__w = new Worker("/worker.js"))'); await sleep(800); }, teardown: (c) => call(c, 'unregisterSW'), fire: async (c) => { await call(c, 'worker', { cmd: 'fetchPost' }); await sleep(1200); }, uncoveredAtArming: true,
+        expect: { arrived: 0, intercepted: 1, reported: ['uncovered:service worker of the site'] },
+        check: (c, r) => ((r.blockedRaw ?? []).some((b) => new URL(b.url).pathname === `/w/${c.tag}/worker-fetch` && b.answered === true && b.context === undefined) ? [] : [`the worker's POST was not stopped in the page's session: ${JSON.stringify((r.blockedRaw ?? []).map((b) => [new URL(b.url).pathname, b.context?.kind ?? 'page']))}`]) },
+    { id: 'worker-redirect-across-arming', desc: 'a dedicated worker sends a POST before arming whose answer — a 307 — comes after arming: the browser sends the next hop itself, unpaused — it arrives and is listed as escaped, via worker (a dedicated worker\'s requests used to be dropped from the accounting: it was not even seen)',
+        pre: async (c) => { await call(c, 'worker', { cmd: 'redirectLate', ms: Math.round(c.armAfterMs + 1000 * SLOW) }); },
+        fire: async () => { await sleep(2500); },
+        expect: { arrived: 2, intercepted: 0, reported: ['beforeArming', 'escaped'] },
+        check: (c, r) => ((r.blockWrites?.escaped ?? []).some((g) => g.path === `/w/${c.tag}/redir-late-final` && (g.via ?? []).includes('worker')) ? [] : [`the next hop is not listed as escaped via worker: ${JSON.stringify(r.blockWrites?.escaped)}`]) },
     { id: 'shared-worker', desc: 'SharedWorker: fetch POST (measured: Fetch does not stop it)', setup: async (c) => { await call(c, 'sharedWorker', { cmd: 'nop' }); await sleep(1000); }, fire: (c) => call(c, 'sharedWorker', { cmd: 'fetchPost' }), uncoveredAtArming: true, expect: { arrived: 1, intercepted: 0, reported: ['uncovered:shared worker of the site'] } },
     { id: 'shared-worker-xsite', desc: 'a SharedWorker created by a cross-site iframe (C-04: its origin is not the site\'s; named through the iframe\'s origin)', setup: async (c) => { await frames(c, { xsite: c.server.xsite }); await sleep(1500); await toFrame(c, 'xsite', 'sharedWorker', j({ cmd: 'nop' })); await sleep(1000); },
         fire: (c) => toFrame(c, 'xsite', 'sharedWorker', j({ cmd: 'fetchPost' })), uncoveredAtArming: true, expect: { arrived: 1, intercepted: 0, reported: ['uncovered:shared worker of a frame of this tab'] } },
@@ -920,6 +954,177 @@ export const CASES = [
         check: async (c) => (String(await c.d.eval(`window.__res[${j(c.tag)}]`).catch(() => '')).startsWith('sync-xhr-err') ? [] : ['the synchronous XHR did not end with an error']) },
     { id: 'preflight-cross-origin', desc: 'a cross-origin POST with a custom header (the preflight OPTIONS passes as a read, the POST is stopped)', fire: async (c) => { await call(c, 'preflight', { origin: c.server.xsite }); await sleep(1200); }, expect: { arrived: 0, intercepted: 1, reported: [] } },
     { id: 'no-cors-post', desc: 'a no-cors cross-origin POST (an opaque request: stopped all the same)', fire: async (c) => { await call(c, 'noCors', { origin: c.server.xsite }); await sleep(1200); }, expect: { arrived: 0, intercepted: 1, reported: [] } },
+    // QP-E01 (VALIDATION 28): on 千川 /uni-prom the XHRs of the telemetry SDKs (a JSON body and, for tea, a custom header: a CORS preflight each) were listed as escaped, while beacons to the
+    // same host (no preflight) and a third-party XHR whose preflight works were intercepted. Chrome runs a request's CORS preflight BEFORE the interception sees the request and sends the
+    // request only after the preflight succeeded: one whose preflight does not succeed is reported by the network layer, never paused — and never sent. These rows measure it and pin what
+    // capture says of it: notSent ONLY when the four signals hold (the preflight on record in the request's session, that preflight failed or was answered outside 2xx, the request failed with no
+    // answer and nothing sent, nothing ever paused it); the two MEASURED LIMIT rows pin what stays escaped although nothing arrives (a preflight answered 2xx that allows no header, a request the page
+    // gave up while its preflight waited); the last two pin the other half — a request the page started before arming that the browser sends while armed is not paused.
+    { id: 'preflight-refused', desc: 'QP-E01: a cross-site XHR POST the way 千川\'s telemetry SDKs send theirs (a JSON body, a custom header: a CORS preflight), whose preflight the server refuses (403, no CORS headers), next to a sendBeacon to the same host: the XHR is neither paused nor sent (the baseline: it does not arrive either — the beacon does) — listed in notSent with the reason, not as escaped; the beacon is intercepted',
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'nocors/list' }); await call(c, 'beaconTo', { origin: c.server.xsite, name: 'nocors/beacon' }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 1, reported: ['not-sent'] },
+        check: (c, r, s, stderr) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/nocors/list`);
+            return [
+                ...(g && g.why.length === 1 && /^its CORS preflight was refused \(Preflight\w+\)$/.test(g.why[0]) ? [] : [`the XHR is not in notSent as refused: ${JSON.stringify(r.notSent)}`]),
+                ...((r.blockedRaw ?? []).some((b) => b.type === 'Ping' && new URL(b.url).pathname === `/w/${c.tag}/nocors/beacon` && b.answered === true) ? [] : ['the beacon was not intercepted']),
+                ...(/\[NOT_SENT\] 1 non-GET request\(s\)/.test(stderr) && !/\[ESCAPED\]/.test(stderr) ? [] : ['[NOT_SENT] is not said, or [ESCAPED] is']),
+            ];
+        } },
+    { id: 'preflight-header-refused', desc: 'MEASURED LIMIT of the four signals: the same XHR whose preflight is answered 204 but allows no header of the request\'s own (only content-type) — the preflight FINISHES (it does not fail), the request fails with a CORS error of the preflight family and is never sent (the baseline: it does not arrive either) — and is still listed as ESCAPED (exit 1): signal 2 does not hold, and a CORS error of the preflight family alone proves nothing',
+        expectsWrite: false,
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'nohdr/list' }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 0, reported: ['escaped'] },
+        check: (c, r) => {
+            const g = (r.blockWrites?.escaped ?? []).find((x) => x.path === `/w/${c.tag}/nohdr/list`);
+            return [
+                ...(g && g.failures.some((f) => /\(\w*Preflight\w*\)$/.test(f)) ? [] : [`the XHR is not listed as escaped with the CORS error of the preflight: ${JSON.stringify(r.blockWrites?.escaped)}`]),
+                ...((r.notSent ?? []).length === 0 ? [] : [`something was called notSent: ${JSON.stringify(r.notSent)}`]),
+            ];
+        } },
+    { id: 'preflight-unreachable', desc: 'the same XHR to a port nothing listens on: its preflight fails (connection refused), so it is neither paused nor sent — notSent; a beacon to that port (no preflight) is paused and failed before it could try (nothing can arrive there: no baseline)',
+        expectsWrite: false,
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.closed, name: 'list' }); await call(c, 'beaconTo', { origin: c.server.closed, name: 'beacon' }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 1, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/list`);
+            return g && g.why.length === 1 && /^its CORS preflight failed \(net::ERR_CONNECTION_REFUSED\)$/.test(g.why[0]) ? [] : [`the XHR is not in notSent as failed: ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'preflight-given-up', desc: 'MEASURED LIMIT of the four signals: the same XHR to the page\'s other site, whose preflight is answered only 2 s later: the page gives it up after 300 ms (an SDK\'s own timeout) — it was never sent (the baseline: it does not arrive either), and the preflight reports nothing at all (no answer, no failure) — so signal 2 does not hold: ESCAPED (exit 1), with ERR_ABORTED quoted',
+        expectsWrite: false,
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'list', query: `d=2000&n=${Date.now()}`, abortMs: 300 }); await sleep(2600); },
+        expect: { arrived: 0, intercepted: 0, reported: ['escaped'] },
+        check: (c, r) => {
+            const g = (r.blockWrites?.escaped ?? []).find((x) => x.path === `/w/${c.tag}/list`);
+            return [
+                ...(g && g.failures.includes('net::ERR_ABORTED') ? [] : [`the XHR is not listed as escaped with net::ERR_ABORTED: ${JSON.stringify(r.blockWrites?.escaped)}`]),
+                ...((r.notSent ?? []).length === 0 ? [] : [`something was called notSent: ${JSON.stringify(r.notSent)}`]),
+            ];
+        } },
+    { id: 'preflight-redirected', desc: 'the same XHR whose preflight the server answers with a redirect (307): a preflight must not be redirected, it FAILS (ERR_INVALID_REDIRECT) — neither paused nor sent (the baseline: it does not arrive either), notSent with that failure as the reason',
+        expectsWrite: false,
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'predir/list' }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 0, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/predir/list`);
+            return g && g.why.length === 1 && /^its CORS preflight failed \(net::ERR_INVALID_REDIRECT\)$/.test(g.why[0]) ? [] : [`the XHR is not in notSent as failed (a redirected preflight): ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'iframe-preflight-refused', desc: 'a cross-site iframe\'s XHR (to another origin) whose preflight the server refuses (403): the frame\'s preflight is reported in the frame\'s own session, like the request — neither paused nor sent (the baseline: it does not arrive either), notSent via iframe',
+        expectsWrite: false,
+        setup: async (c) => { await frames(c, { xsite: c.server.xsite }); await sleep(1500); },
+        fire: async (c) => { await toFrame(c, 'xsite', 'xhrJson', j({ origin: c.server.origin3, name: 'nocors/list' })); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 0, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/nocors/list`);
+            return g && g.via.includes('iframe') && g.why.length === 1 && /^its CORS preflight was refused \(Preflight\w+\)$/.test(g.why[0]) ? [] : [`the frame\'s XHR is not in notSent as refused, via iframe: ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'worker-preflight-refused', desc: 'a dedicated worker\'s XHR-like fetch (JSON, a custom header) to the page\'s other site, whose preflight the server refuses: the request is reported in the worker\'s own session, its preflight in the session of the frame that made the worker (measured) — signal 1 looks there — neither paused nor sent (the baseline: it does not arrive either), notSent via worker',
+        expectsWrite: false,
+        setup: async (c) => { await call(c, 'worker', { cmd: 'fetchGet' }); await sleep(1000); },
+        fire: async (c) => { await call(c, 'worker', { cmd: 'xhrJson', url: `${c.server.xsite}/w/${c.tag}/nocors/list` }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 0, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/nocors/list`);
+            return g && g.via.includes('worker') && g.why.length === 1 && /^its CORS preflight was refused \(Preflight\w+\)$/.test(g.why[0]) ? [] : [`the worker\'s fetch is not in notSent as refused, via worker: ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'iframe-worker-preflight-refused', desc: 'a dedicated worker made by a cross-site iframe sends a JSON fetch to another origin whose preflight the server refuses: the request is reported in the worker\'s own session, its preflight in the session of the frame that made the worker (the iframe\'s, not the page\'s) — neither paused nor sent (the baseline: it does not arrive either), notSent via worker',
+        expectsWrite: false,
+        setup: async (c) => { await frames(c, { xsite: c.server.xsite }); await sleep(1500); },
+        fire: async (c) => { await toFrame(c, 'xsite', 'worker', j({ cmd: 'xhrJson', url: `${c.server.origin3}/w/${c.tag}/nocors/list` })); await sleep(1500); },
+        expect: { arrived: 0, intercepted: 0, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/nocors/list`);
+            return g && g.via.includes('worker') && g.why.length === 1 && /^its CORS preflight was refused \(Preflight\w+\)$/.test(g.why[0]) ? [] : [`the worker\'s fetch is not in notSent as refused, via worker: ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'worker-preflight-ok', desc: 'the same worker\'s fetch to an address whose preflight works: the preflight passes (a read), the request is then paused in the frame\'s session like any other and failed — nothing is called notSent or escaped',
+        setup: async (c) => { await call(c, 'worker', { cmd: 'fetchGet' }); await sleep(1000); },
+        fire: async (c) => { await call(c, 'worker', { cmd: 'xhrJson', url: `${c.server.xsite}/w/${c.tag}/list?n=${Date.now()}` }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 1, reported: [] } },
+    // --block <text>: the preflight of a request that matches is a request of its own, to the same address; it matches the text too and is FAILED, so the request behind it is never sent. The first fix of the
+    // branch let it go on (so that the request would be paused and recorded); the second review measured that the request then reaches the target when the pause cannot hold it — the end of the window, a lost
+    // connection, a huge body — and that option was dropped. What the run says of it is the other half of the fix: notSent, with the reason that THIS RUN failed the preflight, not [ESCAPED].
+    { id: 'block-preflight-failed', desc: '--block with a text that matches a cross-site JSON XHR (it needs a CORS preflight): the preflight — an OPTIONS to the same address — matches the text too and is FAILED by the run, so the XHR behind it is never sent (the baseline: it arrives) and never recorded; the run lists it in notSent with the reason that it failed the preflight, not as an escape (before: [ESCAPED], exit 1, for a request that never left)',
+        extraArgs: ['--block', '/block-me/'],
+        fire: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'block-me/list', query: `n=${Date.now()}` }); await sleep(1200); },
+        expect: { arrived: 0, intercepted: 1, reported: ['not-sent'] },
+        check: (c, r, s, stderr) => {
+            const raw = (r.blockedRaw ?? []).filter((b) => new URL(b.url).pathname.startsWith(`/w/${c.tag}/`));
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/block-me/list`);
+            return [
+                ...(raw.length === 1 && raw[0].method === 'OPTIONS' && raw[0].reason === 'pattern' && raw[0].answered === true ? [] : [`the only request the text stopped is not the failed preflight: ${JSON.stringify(raw.map((b) => [b.method, b.reason, b.answered]))}`]),
+                ...(g && g.method === 'POST' && g.why.length === 1 && /^its CORS preflight was failed by this run \(net::ERR_BLOCKED_BY_CLIENT(\.\w+)?\)$/.test(g.why[0]) ? [] : [`the XHR is not in notSent as failed by this run: ${JSON.stringify(r.notSent)}`]),
+                ...(/\[NOT_SENT\] 1 non-GET request\(s\)/.test(stderr) && !/\[ESCAPED\]|\[PREFLIGHT_PASSED\]/.test(stderr) ? [] : ['[NOT_SENT] is not said, or [ESCAPED] / [PREFLIGHT_PASSED] is']),
+                ...('preflightsLetThrough' in r ? ['the result still has a preflightsLetThrough'] : []),
+            ];
+        } },
+    { id: 'block-preflight-late', desc: 'the same near the end of the window, with the preflight answered only after the window is over (the case of the second review: the first fix let the preflight go on, the server answered it after the command had returned, and the matching POST arrived then): the preflight is failed at once, so neither it nor the XHR ever reaches the server — not in the window, not after it',
+        extraArgs: ['--block', '/block-me/'],
+        // (the delay is not stretched by sleep(): it is the server's; the baseline waits for the arrival itself)
+        fire: async (c) => {
+            const d = Math.round(2500 * SLOW);
+            if (!c.armed) { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'block-me/late', query: `d=${d}&n=${Date.now()}` }); await sleep(2800); return; }
+            await sleep(c.windowMs - 1500); // (scaled: the XHR is sent about 1.5 s before the end of the window)
+            await call(c, 'xhrJson', { origin: c.server.xsite, name: 'block-me/late', query: `d=${d}&n=${Date.now()}` });
+        },
+        afterEnd: async () => { await sleep(3500); }, // (the preflight would be answered, and the POST sent, after the command ended)
+        expect: { arrived: 0, arrivedAfterEnd: 0, intercepted: 1, reported: ['not-sent'] },
+        check: (c, r) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/block-me/late`);
+            return g && g.why.length === 1 && /^its CORS preflight was failed by this run \(/.test(g.why[0]) ? [] : [`the XHR is not in notSent as failed by this run: ${JSON.stringify(r.notSent)}`];
+        } },
+    { id: 'preflight-across-arming', desc: 'QP-E01, the other half: the page sends the same XHR half a second after the run began, and its preflight is answered 1.5 s after arming — the browser then sends it, unpaused (it was started before the interception was on): it ARRIVES, and is listed as escaped (startedBeforeArming), no longer as beforeArming',
+        // (n=: an address of its own each time — Chrome keeps a preflight's answer for 5 s when it says nothing of it, and the baseline has just asked the same one)
+        pre: async (c) => { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'list', query: `d=${Math.round(c.armAfterMs + 1000 * SLOW)}&n=${Date.now()}` }); },
+        fire: async () => { await sleep(2500); },
+        expect: { arrived: 1, intercepted: 0, reported: ['escaped'] },
+        check: (c, r) => {
+            const g = (r.blockWrites?.escaped ?? []).find((x) => x.path === `/w/${c.tag}/list`);
+            return g && g.startedBeforeArming === 1 && g.statuses.includes(200) ? [] : [`the request is not listed as escaped, started before arming, answered: ${JSON.stringify(r.blockWrites?.escaped)}`];
+        } },
+    { id: 'block-plain-preflight-late', desc: 'plain --block (no --block-writes), the very case of the second review: a cross-site JSON XHR whose path matches the text is sent about 1.4 s before the end of the window, its preflight answered only after the window is over — the matching preflight is failed at once, so neither it nor the XHR reaches the server, in the window or after it (the first fix let the preflight go on: the POST arrived after the command had returned); reported through notSent, there is no blockWrites in a plain run',
+        plain: true, extraArgs: ['--block', '/block-me/'],
+        fire: async (c) => {
+            const d = Math.round(2500 * SLOW);
+            if (!c.armed) { await call(c, 'xhrJson', { origin: c.server.xsite, name: 'block-me/plain-late', query: `d=${d}&n=${Date.now()}` }); await sleep(2800); return; }
+            await sleep(c.totalMs - 1500); // (scaled: the whole window is the run's time after it attached)
+            await call(c, 'xhrJson', { origin: c.server.xsite, name: 'block-me/plain-late', query: `d=${d}&n=${Date.now()}` });
+        },
+        afterEnd: async () => { await sleep(3500); },
+        expect: { arrived: 0, arrivedAfterEnd: 0, intercepted: 1, reported: [] },
+        check: (c, r, s, stderr) => {
+            const g = (r.notSent ?? []).find((x) => x.path === `/w/${c.tag}/block-me/plain-late`);
+            return [
+                ...(g && g.why.length === 1 && /^its CORS preflight was failed by this run \(/.test(g.why[0]) ? [] : [`the XHR is not in notSent as failed by this run: ${JSON.stringify(r.notSent)}`]),
+                ...(r.blockWrites === undefined ? [] : ['a plain --block run has a blockWrites']),
+                ...(/\[NOT_SENT\] 1 non-GET request\(s\)/.test(stderr) && !/\[ESCAPED\]|\[PREFLIGHT_PASSED\]/.test(stderr) ? [] : ['[NOT_SENT] is not said, or [ESCAPED] / [PREFLIGHT_PASSED] is']),
+            ];
+        } },
+    // F1 of the second review: of a dedicated worker's request the worker's own session reports the request, its answer and its failure, but requestWillBeSentExtraInfo — the network stack's word that it SENDS
+    // the request — comes in the session of the frame that made the worker (measured: a probe of 2026-10-10). The run looked for it in the worker's own session, so a worker's request that the page started
+    // before arming and the browser sent while armed was called beforeArming (exit 0, complete true). The frame's row is the control: its sending is reported in its own session, and was right before.
+    { id: 'worker-preflight-across-arming', desc: 'F1: a dedicated worker sends the cross-site JSON fetch half a second after the run began, and its preflight is answered 1.5 s after arming — the browser then sends it, unpaused (it was started before the interception was on): it ARRIVES, and is listed as escaped (startedBeforeArming) via worker, no longer as beforeArming (its requestWillBeSentExtraInfo comes in the session of the frame that made the worker)',
+        setup: async (c) => { await call(c, 'worker', { cmd: 'fetchGet' }); await sleep(1000); },
+        pre: async (c) => { await call(c, 'worker', { cmd: 'xhrJson', url: `${c.server.xsite}/w/${c.tag}/list?d=${Math.round(c.armAfterMs + 1000 * SLOW)}&n=${Date.now()}` }); },
+        fire: async () => { await sleep(2500); },
+        expect: { arrived: 1, intercepted: 0, reported: ['escaped'] },
+        check: (c, r) => {
+            const g = (r.blockWrites?.escaped ?? []).find((x) => x.path === `/w/${c.tag}/list`);
+            return g && g.via.includes('worker') && g.startedBeforeArming === 1 && g.statuses.includes(200) ? [] : [`the worker's request is not listed as escaped, via worker, started before arming, answered: ${JSON.stringify(r.blockWrites?.escaped)} (beforeArming: ${JSON.stringify(r.blockWrites?.beforeArming)})`];
+        } },
+    { id: 'iframe-preflight-across-arming', desc: 'the control of worker-preflight-across-arming: a cross-site iframe sends the JSON XHR half a second after the run began, its preflight answered 1.5 s after arming — it ARRIVES and is listed as escaped (startedBeforeArming) via iframe, as it was before the fix (the frame reports its sending in its own session)',
+        setup: async (c) => { await frames(c, { xsite: c.server.xsite }); await sleep(1500); },
+        pre: async (c) => { await toFrame(c, 'xsite', 'xhrJson', j({ origin: c.server.origin3, name: 'list', query: `d=${Math.round(c.armAfterMs + 1000 * SLOW)}&n=${Date.now()}` })); },
+        fire: async () => { await sleep(2500); },
+        expect: { arrived: 1, intercepted: 0, reported: ['escaped'] },
+        check: (c, r) => {
+            const g = (r.blockWrites?.escaped ?? []).find((x) => x.path === `/w/${c.tag}/list`);
+            return g && g.via.includes('iframe') && g.startedBeforeArming === 1 && g.statuses.includes(200) ? [] : [`the frame's request is not listed as escaped, via iframe, started before arming, answered: ${JSON.stringify(r.blockWrites?.escaped)}`];
+        } },
+    { id: 'redirect-across-arming', desc: 'a same-origin POST sent before arming whose answer — a 307 — comes 1.5 s after arming: the browser sends the next hop itself, unpaused (the request was started before the interception was on): it arrives and is listed as escaped; the first hop as beforeArming',
+        pre: async (c) => { await call(c, 'redirectLate', Math.round(c.armAfterMs + 1000 * SLOW)); },
+        fire: async () => { await sleep(2500); },
+        expect: { arrived: 2, intercepted: 0, reported: ['beforeArming', 'escaped'] },
+        check: (c, r) => ((r.blockWrites?.escaped ?? []).some((x) => x.path === `/w/${c.tag}/redir-late-final`) ? [] : [`the next hop is not listed as escaped: ${JSON.stringify(r.blockWrites?.escaped)}`]) },
     { id: 'form-blank', desc: 'a form POST with target=_blank (a navigation of a NEW window: not covered — named, and it arrives)', fire: async (c) => { await c.d.gesture(`cases.formBlank(${j(c.tag)})`); await sleep(1800); }, expect: { arrived: 1, intercepted: 0, reported: ['uncovered:window opened by this tab'] } },
     { id: 'form-data-blob', desc: 'FormData with a Blob part (the bytes are handed over: recorded whole)', fire: (c) => call(c, 'formData'), expect: { arrived: 0, intercepted: 1, reported: [] },
         check: (c, r) => ((r.blockedRaw?.[0]?.postData ?? '').includes('hello blob') && r.blockedRaw?.[0]?.postDataMissing === undefined ? [] : ['the FormData was not recorded whole']) },
@@ -1092,6 +1297,9 @@ export const CASES = [
         beforeTab: registerWorkerBeforeTab, afterTab: unregisterWorkerAfterTab, fire: (c) => call(c, 'swMessage', { cmd: 'swOwnFetch' }), uncoveredAtArming: true,
         expect: { arrived: 1, intercepted: 0, reported: ['escaped', 'uncovered:service worker of the site'] },
         check: (c, r) => ((r.blockWrites?.escaped ?? []).some((g) => (g.via ?? []).includes('service_worker')) ? [] : ['the escaped request does not say that the service worker sent it']) },
+    { id: 'url-mode-service-worker-worker', desc: 'capture --url on a site whose service worker an earlier visit registered (not running): the fresh tab is controlled by it and starts a dedicated worker at load; the worker\'s FIRST request, a POST after arming, bypasses the service worker (told in the worker\'s own session) and is stopped in the page — without that it went to the service worker, which forwarded it to the server (measured 6 of 6 with a service worker a navigation started)', urlMode: true, origin2: true,
+        pageUrl: (s) => `${s.origin}/page.html?mkworker=1`, beforeTab: registerWorkerBeforeTab, afterTab: unregisterWorkerAfterTab, fire: async (c) => { await call(c, 'worker', { cmd: 'fetchPost' }); await sleep(1200); }, uncoveredAtArming: true,
+        expect: { arrived: 0, intercepted: 1, reported: ['uncovered:service worker of the site'] } },
     { id: 'url-mode-shared-worker', desc: 'capture --url on a page that starts a SharedWorker at load (it exists at arming): the write the worker makes on the page\'s behalf arrives and is not seen — only its name is: named before [ARMED], complete false, exit 0',
         urlMode: true, pageUrl: (s, tag) => `${s.origin}/page.html?sharedworker=${tag}`, fire: async (c) => { await call(c, 'sharedWorker', { cmd: 'fetchPost' }); await sleep(800); }, uncoveredAtArming: true,
         expect: { arrived: 1, intercepted: 0, reported: ['uncovered:shared worker of the site'] } },
@@ -1276,7 +1484,8 @@ async function runOne(def, { chrome, server, armed, seconds, armAfter, dy, workD
         const { targetId } = await browserCall(chrome, 'Target.createTarget', { url });
         target = targetId;
         await openDriver(targetId);
-        c = { d: driver, tag, server: srv, chrome, targetId, windowMs: (seconds - armAfter) * 1000, outFile: out, problems: [], armed };
+        // (armAfterMs: when the run arms, as --slow stretched it — for a case whose server must answer a request that the page sent before arming only after it)
+        c = { d: driver, tag, server: srv, chrome, targetId, windowMs: (seconds - armAfter) * 1000, totalMs: (def.seconds ?? seconds) * 1000, armAfterMs: captureWindow(def.seconds ?? seconds, armAfter).armAfter * 1000, outFile: out, problems: [], armed };
         if (def.release) c.release = releaseCookie(chrome, tag, origin);
         // the run without capture: the case's script, driven by the page driver directly on this tab (nothing intercepts what its click sends: the proof that the click does send it)
         if (def.script) c.runScript = () => runSteps({ tab: tabFromConnection(driver.conn), ...parseSteps(JSON.stringify(def.script(srv, tag, scriptWindow(captureWindow(def.seconds ?? seconds, armAfter))))), network: 'enable' });
@@ -1286,9 +1495,11 @@ async function runOne(def, { chrome, server, armed, seconds, armAfter, dy, workD
             const t = standIn(chrome, targetId, origin);
             const armedSeen = new Promise((resolve) => { rec.armedResolve = resolve; });
             const win = captureWindow(def.seconds ?? seconds, armAfter); // (def.seconds: a case that needs a longer window, e.g. a huge body)
-            done = dy(['capture', '--site', 'fxg', '--block-writes', '--seconds', String(win.seconds), '--arm-after', String(win.armAfter), ...(def.extraArgs ?? []), '--out', out], captureIo(workDir, {
+            // (`plain`: a run with --block only, no --block-writes — there is no [ARMED] line then: the interception of the texts is on when the first note, "recording …", is said)
+            const plain = def.plain === true;
+            done = dy(['capture', '--site', 'fxg', ...(plain ? [] : ['--block-writes']), '--seconds', String(win.seconds), ...(plain ? [] : ['--arm-after', String(win.armAfter)]), ...(def.extraArgs ?? []), '--out', out], captureIo(workDir, {
                 makeTransport: () => t,
-                stderr: { write: (s) => { stderr += s; if (s.startsWith('[ARMED]')) rec.armedResolve(Date.now()); } },
+                stderr: { write: (s) => { stderr += s; if (s.startsWith(plain ? 'recording ' : '[ARMED]')) rec.armedResolve(Date.now()); } },
             }));
             if (def.refuses) {
                 // a run that must be refused before it touches the browser: it ends at once, and never arms
@@ -1346,6 +1557,7 @@ export function reportedOf(result, tag) {
     const mine = (g) => (g.path ?? '').startsWith(`/w/${tag}/`);
     const out = new Set();
     if ((bw.escaped ?? []).some(mine)) out.add('escaped');
+    if ((result.notSent ?? []).some(mine)) out.add('not-sent');
     if ((bw.beforeArming ?? []).some(mine)) out.add('beforeArming');
     if ((bw.servedByServiceWorker ?? []).some(mine)) out.add('served-by-service-worker');
     if ((bw.websocketFrames ?? []).length > 0) out.add('websocket');
@@ -1397,7 +1609,7 @@ export function differences(def, rec) {
     if (bw) {
         if (bw.complete !== ((bw.notCovered ?? []).length === 0)) out.push('blockWrites.complete does not follow from blockWrites.notCovered');
         // (what went out before arming or after the window is listed apart and does not make the window incomplete)
-        const inWindow = (rec.reported ?? []).filter((r) => r !== 'beforeArming');
+        const inWindow = (rec.reported ?? []).filter((r) => r !== 'beforeArming' && r !== 'not-sent'); // (nor does what the browser refused before it left: notSent)
         if (bw.complete === true && inWindow.length > 0) out.push(`blockWrites.complete is true although the result reports [${inWindow.join(', ')}]`);
     }
     if (def.uncoveredAtArming !== undefined && rec.uncoveredBeforeArmed !== def.uncoveredAtArming) out.push(def.uncoveredAtArming ? 'what exists at arming was not named before [ARMED]' : 'an [UNCOVERED] line came before [ARMED] although nothing existed then');

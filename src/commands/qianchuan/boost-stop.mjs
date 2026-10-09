@@ -42,6 +42,7 @@ import {
 } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
+import { COMMAND_UNRUN } from './overall-table.mjs';
 import { addSceneNotes } from './plan-state.mjs';
 
 export const NO_TASK = '(no boost task)';
@@ -178,7 +179,7 @@ export async function run(opts, ctx) {
             readValue: (o) => o.value,
             restorable: false, maxTargets: 1,
         });
-        addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; no write of this tool has been run against a 乘方 plan yet — this command promises no way back`);
+        addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; ${COMMAND_UNRUN} — this command promises no way back`);
         const item = outcome.items[0];
         const wrote = outcome.platformWrites > 0;
         return finishWrite({

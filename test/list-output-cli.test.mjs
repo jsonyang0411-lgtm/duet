@@ -9,6 +9,7 @@ import { DyError } from '../src/errors.mjs';
 import { LIST_HELP, LIST_OPTIONS, listOptions, readList } from '../src/read.mjs';
 import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
 import { pageFactory } from './qianchuan-write-helpers.mjs';
+import { RANGE, configAnswer } from './compass-product-list-fixtures.mjs';
 
 // --fields and --format ndjson through the real dispatch, on real commands (compass product-list, fxg products-tab, qianchuan plan-product-candidates and uni-campaigns) and on
 // small commands of their own. The platform is a stand-in; every id, name and figure is made up.
@@ -90,9 +91,13 @@ const plMeta = () => [
     { index_name: 'product_info', index_display: '商品信息', children: [] },
     ...INDEXES.map((m) => ({ index_name: m, index_display: m, children: [], sorted: m === 'pay_amt_exclude_refund' ? -1 : 0 })),
 ];
-/** The list of `total` products, paged as asked; `failFrom(page)` (when given) makes that page and the ones after it answer a platform error. */
+const isRange = (req) => new URL(req.url).pathname === RANGE;
+/** What the log of a run says of a product-list request: 'config' for the date configuration read before the list, else the page asked for. */
+const plEvent = (req) => ['request', isRange(req) ? 'config' : Number(new URL(req.url).searchParams.get('page_no'))];
+/** The list of `total` products, paged as asked; `failFrom(page)` (when given) makes that page and the ones after it answer a platform error. The date configuration every run reads first is answered (the last day with data is yesterday). */
 function productList({ total = 25, failFrom = null } = {}) {
     return platform((req) => {
+        if (isRange(req)) return configAnswer();
         const q = Object.fromEntries(new URL(req.url).searchParams);
         const page = Number(q.page_no);
         const size = Number(q.page_size);
@@ -100,7 +105,7 @@ function productList({ total = 25, failFrom = null } = {}) {
         const rows = [];
         for (let n = (page - 1) * size + 1; n <= Math.min(page * size, total); n += 1) rows.push(plRow(n));
         return { st: 0, msg: '', data: rows, meta: plMeta(), page_result: { page_no: page, page_size: size, total } };
-    }, { eventOf: (req) => ['request', Number(new URL(req.url).searchParams.get('page_no'))] });
+    }, { eventOf: plEvent });
 }
 const PL = ['compass', 'product-list'];
 // `--all` reads four pages at a time on the page transport (read-fast). The tests below that describe the read ONE PAGE AFTER ANOTHER — a page's lines out before the next page is asked for, the
@@ -112,9 +117,9 @@ test('product-list --all --format ndjson: the rows of a page are written before 
     const fake = productList();
     const r = await run([...PL, '--all', ...ONE, '--format', 'ndjson'], fake);
     assert.equal(r.code, 0, r.err);
-    assert.equal(kinds(r), 'request write request write request write write', 'request, its rows, request, its rows … and the summary last');
+    assert.equal(kinds(r), 'request request write request write request write write', 'the date configuration, then: request, its rows, request, its rows … and the summary last');
     assert.deepEqual(r.events.filter((e) => e[0] === 'write').map((e) => linesIn(e[1])), [10, 10, 5, 1]);
-    assert.deepEqual(r.events.filter((e) => e[0] === 'request').map((e) => e[1]), [1, 2, 3]);
+    assert.deepEqual(r.events.filter((e) => e[0] === 'request').map((e) => e[1]), ['config', 1, 2, 3]);
     const rows = r.rows();
     assert.equal(rows.length, 25);
     assert.deepEqual(rows.map((x) => x.productId), Array.from({ length: 25 }, (_, i) => pid(i + 1)), 'in page order');
@@ -123,7 +128,7 @@ test('product-list --all --format ndjson: the rows of a page are written before 
     assert.deepEqual(Object.keys(lines.at(-1)), ['_summary']);
     const summary = r.summary();
     assert.deepEqual([summary.total, summary.returned, summary.complete, summary.pages], [25, 25, true, 3]);
-    assert.deepEqual(summary.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(summary.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date − 6 days' }, 'the summary carries the window block whole');
     assert.equal('rows' in summary, false);
     assert.equal(r.err, '');
 });
@@ -177,7 +182,7 @@ test('product-list --limit and --max-pages with ndjson: exactly the rows the JSO
     const capped = await run([...PL, '--max-pages', '2', '--format', 'ndjson'], productList());
     assert.equal(capped.rows().length, 20);
     assert.equal(capped.summary().complete, false);
-    assert.equal(capped.events.filter((e) => e[0] === 'request').length, 2);
+    assert.equal(capped.events.filter((e) => e[0] === 'request').length, 3, 'the date configuration and two pages');
     const first = await run([...PL, '--format', 'ndjson'], productList());
     assert.equal(first.rows().length, 10, 'the default is page 1');
 });
@@ -198,7 +203,7 @@ test('product-list: an error on page 3 — the rows of pages 1 and 2 are already
     assert.equal(r.code, 1);
     assert.match(r.err, /\[PLATFORM_ERROR\].*商品列表 page 3.*测试错误/);
     assert.equal(r.rows().length, 20, 'what was read is not lost');
-    assert.equal(kinds(r), 'request write request write request write');
+    assert.equal(kinds(r), 'request request write request write request write', 'the configuration, page 1 and its rows, page 2 and its rows, page 3 (the error), and the summary that says so');
     const summary = r.summary();
     assert.deepEqual([summary.site, summary.command, summary.complete, summary.returned], ['compass', 'product-list', false, 20]);
     assert.equal(summary.error.code, 'PLATFORM_ERROR');
@@ -210,18 +215,20 @@ test('product-list: an error on page 3 — the rows of pages 1 and 2 are already
 });
 
 test('product-list: an error on the first page still ends with a summary line; a login (77) and a wall (76) carry their exit codes in it', async () => {
-    const first = await run([...PL, '--format', 'ndjson'], platform(() => ({ st: 500, code: 500, msg: '测试错误' })));
+    const first = await run([...PL, '--format', 'ndjson'], platform((req) => (isRange(req) ? configAnswer() : { st: 500, code: 500, msg: '测试错误' })));
     assert.equal(first.code, 1);
     assert.deepEqual(first.lines().length, 1);
     assert.deepEqual([first.summary().returned, first.summary().complete, first.summary().error.code], [0, false, 'PLATFORM_ERROR']);
-    const login = await run([...PL, '--format', 'ndjson'], platform(() => ({ code: 10008, msg: '登录信息已失效，请重新登录~' })));
+    assert.match(first.summary().error.message, /^商品列表 page 1: /);
+    const login = await run([...PL, '--format', 'ndjson'], platform((req) => (isRange(req) ? configAnswer() : { code: 10008, msg: '登录信息已失效，请重新登录~' })));
     assert.equal(login.code, 77);
     assert.equal(login.summary().error.exitCode, 77);
     assert.equal(login.summary().error.code, 'SESSION_EXPIRED');
     const wall = await run([...PL, '--all', ...ONE, '--format', 'ndjson'], (() => {
         const f = productList();
         const make = f.make;
-        f.make = () => { const t = make(); const req = t.request; t.request = async (r) => { const out = await req(r); return f.sent.length === 2 ? { ...out, status: 429 } : out; }; return t; };
+        // the third request is page 2 (the date configuration was the first, page 1 the second)
+        f.make = () => { const t = make(); const req = t.request; t.request = async (r) => { const out = await req(r); return f.sent.length === 3 ? { ...out, status: 429 } : out; }; return t; };
         return f;
     })());
     assert.equal(wall.code, 76);
@@ -230,11 +237,32 @@ test('product-list: an error on the first page still ends with a summary line; a
     assert.equal(wall.summary().error.code, 'RISK_CONTROL');
 });
 
+test('product-list: an error on the date configuration, read before page 1, ends with a summary line as well (no row, no list request); a login (77) and a wall (76) carry their exit codes', async () => {
+    const refused = platform((req) => (isRange(req) ? { st: 500, code: 500, msg: '测试错误' } : { st: 0, msg: '', data: [], meta: [], page_result: { page_no: 1, page_size: 10, total: 0 } }), { eventOf: plEvent });
+    const first = await run([...PL, '--all', '--format', 'ndjson'], refused);
+    assert.equal(first.code, 1);
+    assert.deepEqual(first.lines().length, 1);
+    assert.deepEqual([first.summary().returned, first.summary().complete, first.summary().error.code], [0, false, 'PLATFORM_ERROR']);
+    assert.match(first.summary().error.message, /^商品列表 date configuration \(data_range_v2\): .*测试错误/);
+    assert.equal(kinds(first), 'request write', 'the configuration was asked, nothing else; then the summary');
+    const login = await run([...PL, '--format', 'ndjson'], platform((req) => (isRange(req) ? { code: 10008, msg: '登录信息已失效，请重新登录~' } : { st: 0, msg: '', data: [], meta: [], page_result: { page_no: 1, page_size: 10, total: 0 } })));
+    assert.equal(login.code, 77);
+    assert.equal(login.summary().error.code, 'SESSION_EXPIRED');
+    const wall = productList();
+    const make = wall.make;
+    wall.make = () => { const t = make(); const req = t.request; t.request = async (r) => { const out = await req(r); return { ...out, status: 429 }; }; return t; };
+    const w = await run([...PL, '--all', '--format', 'ndjson'], wall);
+    assert.equal(w.code, 76);
+    assert.equal(wall.sent.length, 1, 'the wall on the configuration: nothing is asked after it');
+    assert.deepEqual([w.summary().error.exitCode, w.summary().error.code, w.summary().returned], [76, 'RISK_CONTROL', 0]);
+});
+
 test('product-list: a page that opens with the first row of an earlier page is refused (SCHEMA_MISMATCH) and its rows are not written', async () => {
     const same = platform((req) => {
+        if (isRange(req)) return configAnswer();
         const q = Object.fromEntries(new URL(req.url).searchParams);
         return { st: 0, msg: '', data: [plRow(1), plRow(2)], meta: plMeta(), page_result: { page_no: Number(q.page_no), page_size: 10, total: 40 } };
-    }, { eventOf: (req) => ['request', Number(new URL(req.url).searchParams.get('page_no'))] });
+    }, { eventOf: plEvent });
     const r = await run([...PL, '--max-pages', '3', '--page-size', '2', '--format', 'ndjson'], same);
     assert.equal(r.code, 1);
     assert.match(r.err, /\[SCHEMA_MISMATCH\].*page 2 opens with the same first row as page 1/);
@@ -244,9 +272,10 @@ test('product-list: a page that opens with the first row of an earlier page is r
 
 test('a run that stops on an error after pages were written says so on stderr, after the hint: those rows were returned — "Nothing was returned" is true of a JSON result only', async () => {
     const repeated = () => platform((req) => {
+        if (isRange(req)) return configAnswer();
         const q = Object.fromEntries(new URL(req.url).searchParams);
         return { st: 0, msg: '', data: [plRow(1), plRow(2)], meta: plMeta(), page_result: { page_no: Number(q.page_no), page_size: 10, total: 40 } };
-    }, { eventOf: (req) => ['request', Number(new URL(req.url).searchParams.get('page_no'))] });
+    }, { eventOf: plEvent });
     const argv = [...PL, '--max-pages', '3', '--page-size', '2'];
     const nd = await run([...argv, '--format', 'ndjson'], repeated());
     assert.equal(nd.code, 1);
@@ -259,7 +288,7 @@ test('a run that stops on an error after pages were written says so on stderr, a
     assert.equal(json.code, 1);
     assert.match(json.err, /Nothing was returned\./);
     assert.doesNotMatch(json.err, /--format ndjson/, 'a JSON run wrote no rows: the hint is true as it stands');
-    const first = await run([...argv, '--format', 'ndjson'], platform(() => ({ st: 500, code: 500, msg: '测试错误' })));
+    const first = await run([...argv, '--format', 'ndjson'], platform((req) => (isRange(req) ? configAnswer() : { st: 500, code: 500, msg: '测试错误' })));
     assert.doesNotMatch(first.err, /already returned/, 'an error on the first page: no row was written, nothing to add');
     const d = dir();
     const file = path.join(d, 'rows.ndjson');
@@ -866,7 +895,7 @@ test('a stdout whose reader went away ends the read at the page whose lines it r
     const r = await run([...PL, '--all', ...ONE, '--format', 'ndjson'], fake, { stdout });
     assert.equal(r.code, 1);
     assert.match(r.err, /\[OUTPUT_CLOSED\] stdout was closed by its reader \(EPIPE\); the read stopped after 10 rows/);
-    assert.equal(fake.sent.length, 2, 'page 2 was asked for — its lines are the ones the pipe refused — and page 3 was not');
+    assert.equal(fake.sent.length, 3, 'the date configuration, page 1 and page 2 were asked for — page 2\'s lines are the ones the pipe refused — and page 3 was not');
     assert.equal(writes, 2, 'the summary was not even tried: the reader is gone');
     assert.doesNotMatch(r.err, /already returned/, 'the error says how many rows in its own words: nothing to add');
 });
@@ -879,15 +908,15 @@ test('the next page is asked for only when the lines of the page before it have 
     const running = run([...PL, '--all', ...ONE, '--format', 'ndjson'], fake, { stdout }).then((r) => { done = true; return r; });
     const turns = async (n) => { for (let i = 0; i < n; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
     await turns(20);
-    assert.equal(fake.sent.length, 1, 'page 1 is in, its lines are on their way, and nothing more is asked for');
+    assert.equal(fake.sent.length, 2, 'the date configuration and page 1 are in, the lines of page 1 are on their way, and nothing more is asked for');
     assert.equal(held.length, 1);
     held.shift()(null);
     await turns(20);
-    assert.equal(fake.sent.length, 2, 'they left: page 2');
+    assert.equal(fake.sent.length, 3, 'they left: page 2');
     while (!done) { while (held.length) held.shift()(null); await turns(1); }
     const r = await running;
     assert.equal(r.code, 0, r.err);
-    assert.equal(fake.sent.length, 4);
+    assert.equal(fake.sent.length, 5, 'the date configuration and the four pages');
 });
 
 test('a file that cannot be written once the run is going: OUT_WRITE_FAILED (exit 1), nothing printed on stdout, the read stops', async () => {
@@ -907,7 +936,7 @@ test('a file that cannot be written once the run is going: OUT_WRITE_FAILED (exi
     assert.equal(r.code, 1);
     assert.match(r.err, /\[OUT_WRITE_FAILED\] could not write --out .*p\.ndjson \(ENOENT\)/);
     assert.equal(r.out, '');
-    assert.equal(fake.sent.length, 1);
+    assert.equal(fake.sent.length, 2, 'the date configuration and page 1, whose lines could not be written: no page 2');
 });
 
 // ---- --out and a run that fails before its first line --------------------------------------------------------------------------------------------
@@ -923,8 +952,11 @@ test('--out with ndjson and a run that fails before its first line (the first pa
     assert.equal(refused.out, '');
     assert.equal(fs.readFileSync(file, 'utf8'), 'yesterday\'s lines\n');
     assert.equal(mode(file), 0o640);
-    const login = await run([...PL, '--format', 'ndjson', '--out', file], platform(() => ({ code: 10008, msg: '登录信息已失效，请重新登录~' })));
+    const login = await run([...PL, '--format', 'ndjson', '--out', file], platform((req) => (isRange(req) ? configAnswer() : { code: 10008, msg: '登录信息已失效，请重新登录~' })));
     assert.equal(login.code, 77);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'yesterday\'s lines\n');
+    const gone = await run([...PL, '--format', 'ndjson', '--out', file], platform(() => ({ code: 10008, msg: '登录信息已失效，请重新登录~' })));
+    assert.equal(gone.code, 77, 'the login gone at the date configuration, before page 1: the same');
     assert.equal(fs.readFileSync(file, 'utf8'), 'yesterday\'s lines\n');
     const missing = path.join(d, 'never.ndjson');
     await run([...PL, '--all', '--format', 'ndjson', '--out', missing], productList({ failFrom: 1 }));
@@ -998,7 +1030,7 @@ test('a signal in the middle of a --format ndjson run: the hook closes the lines
     assert.deepEqual([lines.at(-1)._summary.site, lines.at(-1)._summary.command], ['compass', 'product-list'], 'the summary of a signal says which command it was, like any other');
     assert.deepEqual(lines.at(-1)._summary.transport, { kind: 'page', stand: 'in' }, 'and how its requests travelled');
     assert.equal(lines.filter((l) => '_summary' in l).length, 1, 'one summary, however the run ended');
-    assert.equal(fake.sent.length, 2, 'page 3 was not asked for after the signal');
+    assert.equal(fake.sent.length, 3, 'page 3 was not asked for after the signal (the date configuration, page 1, page 2)');
     assert.equal(reg.entries[0].off, true);
 });
 
@@ -1015,5 +1047,5 @@ test('a signal during a run that writes --out and has written no line yet: the e
     const r = await running;
     assert.equal(r.code, 130);
     assert.equal(fs.readFileSync(file, 'utf8'), 'yesterday\'s lines\n');
-    assert.equal(fake.sent.length, 1);
+    assert.equal(fake.sent.length, 2, 'the date configuration and page 1');
 });

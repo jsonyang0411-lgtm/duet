@@ -11,6 +11,7 @@ import * as flowSources from '../src/commands/compass/product-flow-sources.mjs';
 import * as flowConversion from '../src/commands/compass/product-flow-conversion.mjs';
 import { groupNumber, nestedMetric } from '../src/commands/compass/market-common.mjs';
 import { run as runHttp, fakeFetch, sessionAt } from './http-helpers.mjs';
+import { RANGE as RANGE_PATH, configAnswer, withRange } from './compass-product-list-fixtures.mjs';
 
 // The platform is a stand-in. Every id, name and figure below is made up; the shapes are the ones the 2026-09-28 page
 // captures showed (page 1 of each list only).
@@ -76,7 +77,10 @@ const q = (req) => Object.fromEntries(new URL(req.url).searchParams);
  */
 function listSuite(cfg) {
     const base = ['compass', cfg.name];
-    const transport = (total) => fakeTransport((req) => {
+    // a command that reads the page's date configuration first (cfg.dateConfig: product-list) gets it answered; the list's own requests are told apart from it
+    const ft = (handler) => fakeTransport(cfg.dateConfig ? (req, n) => (new URL(req.url).pathname === RANGE_PATH ? configAnswer() : handler(req, n)) : handler);
+    const listed = (fake) => fake.sent.filter((x) => new URL(x.url).pathname !== RANGE_PATH);
+    const transport = (total) => ft((req) => {
         const query = q(req);
         const size = Number(query.page_size);
         const page = Number(query.page_no);
@@ -86,7 +90,7 @@ function listSuite(cfg) {
     });
 
     test(`${cfg.name}: a legit empty list is complete and empty`, async () => {
-        const r = await run(base, fakeTransport(() => cfg.answer([], 0)));
+        const r = await run(base, ft(() => cfg.answer([], 0)));
         assert.equal(r.code, 0, r.err);
         assert.deepEqual(r.json().rows, []);
         assert.equal(r.json().total, 0);
@@ -97,7 +101,7 @@ function listSuite(cfg) {
         for (const [name, damage] of Object.entries(cfg.damage)) {
             const a = JSON.parse(JSON.stringify(cfg.answer([cfg.rowOf(1)], 1)));
             damage(a);
-            const r = await run(base, fakeTransport(() => a));
+            const r = await run(base, ft(() => a));
             assert.equal(r.code, 1, name);
             assert.match(r.err, /SCHEMA_MISMATCH/, name);
             assert.equal(r.out, '', `${name}: nothing is printed as a result`);
@@ -115,7 +119,7 @@ function listSuite(cfg) {
             })) {
                 const a = JSON.parse(JSON.stringify(cfg.answer([cfg.rowOf(1), cfg.rowOf(2)], 2)));
                 damage(a.data[1].cell_info);
-                const r = await run(base, fakeTransport(() => a));
+                const r = await run(base, ft(() => a));
                 assert.equal(r.code, 1, `${m} ${form}`);
                 assert.match(r.err, new RegExp(`SCHEMA_MISMATCH.*row 1 of "data" has no "${m}" cell`), `${m} ${form}`);
                 assert.equal(r.out, '', `${m} ${form}: nothing is printed as a result`);
@@ -124,11 +128,11 @@ function listSuite(cfg) {
     });
 
     test(`${cfg.name}: a first page with no rows while the platform counts some is SCHEMA_MISMATCH, not an empty list; a later empty page ends the read incomplete`, async () => {
-        const r = await run(base, fakeTransport(() => cfg.answer([], 4711)));
+        const r = await run(base, ft(() => cfg.answer([], 4711)));
         assert.equal(r.code, 1);
         assert.match(r.err, /SCHEMA_MISMATCH.*page 1 carries no rows although "total" counts 4711/);
         assert.equal(r.out, '');
-        const dry = fakeTransport((req) => cfg.answer(Number(q(req).page_no) === 1 ? [cfg.rowOf(1), cfg.rowOf(2)] : [], 99));
+        const dry = ft((req) => cfg.answer(Number(q(req).page_no) === 1 ? [cfg.rowOf(1), cfg.rowOf(2)] : [], 99));
         const e = await run([...base, '--page-size', '2', '--max-pages', '9'], dry);
         assert.equal(e.code, 0, e.err);
         assert.equal(e.json().returned, 2);
@@ -137,17 +141,17 @@ function listSuite(cfg) {
     });
 
     test(`${cfg.name}: refusals and a login answer pass through, usage errors send nothing, --raw keeps the rows`, async () => {
-        const refused = await run(base, fakeTransport(() => ({ st: 100704, msg: '服务器错误' })));
+        const refused = await run(base, ft(() => ({ st: 100704, msg: '服务器错误' })));
         assert.equal(refused.code, 1);
         assert.match(refused.err, /PLATFORM_ERROR.*st 100704 — 服务器错误/);
-        assert.equal((await run(base, fakeTransport(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
-        const none = fakeTransport(() => { throw new Error('must not send'); });
+        assert.equal((await run(base, ft(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
+        const none = ft(() => { throw new Error('must not send'); });
         for (const argv of [['--page-size', String(cfg.pageSize + 1)], ['--page-size', '0'], ['--date', '2026-09-27'], ['--limit', 'x'], ['--key-word', 'x'], ['--category-id', '1'], ['--transport', 'nope']]) {
             assert.equal((await run([...base, ...argv], none)).code, 2, argv.join(' '));
         }
         assert.equal(none.sent.length, 0);
         const row = cfg.rowOf(1);
-        const raw = await run([...base, '--raw'], fakeTransport(() => cfg.answer([row], 1)));
+        const raw = await run([...base, '--raw'], ft(() => cfg.answer([row], 1)));
         assert.equal(raw.code, 0, raw.err);
         assert.deepEqual(raw.json().rows, [row]);
     });
@@ -156,7 +160,7 @@ function listSuite(cfg) {
         const all = transport(5);
         const r = await run([...base, '--page-size', '2', '--max-pages', '9'], all);
         assert.equal(r.code, 0, r.err);
-        assert.deepEqual(all.sent.map((x) => q(x).page_no), ['1', '2', '3']);
+        assert.deepEqual(listed(all).map((x) => q(x).page_no), ['1', '2', '3']);
         assert.equal(r.json().returned, 5);
         assert.equal(r.json().complete, true);
         const capped = transport(5);
@@ -165,18 +169,18 @@ function listSuite(cfg) {
         assert.equal(c.json().complete, false);
         const dflt = transport(500);
         const d = await run(base, dflt);
-        assert.equal(dflt.sent.length, 1, 'conservative default: the first page only');
+        assert.equal(listed(dflt).length, 1, 'conservative default: the first page only');
         assert.equal(d.json().returned, cfg.pageSize);
         assert.equal(d.json().complete, false);
         const limited = transport(500);
         const l = await run([...base, '--page-size', '2', '--limit', '3'], limited);
-        assert.equal(limited.sent.length, 2);
+        assert.equal(listed(limited).length, 2);
         assert.equal(l.json().returned, 3);
-        const again = fakeTransport(() => cfg.answer([cfg.rowOf(1), cfg.rowOf(2)], 9));
+        const again = ft(() => cfg.answer([cfg.rowOf(1), cfg.rowOf(2)], 9));
         const rep = await run([...base, '--page-size', '2', '--max-pages', '3'], again);
         assert.equal(rep.code, 1);
         assert.match(rep.err, /SCHEMA_MISMATCH.*same first row as page 1/);
-        const shifted = fakeTransport((req) => cfg.answer(Number(q(req).page_no) === 1 ? [cfg.rowOf(1), cfg.rowOf(2)] : [{ ...cfg.rowOf(2), marker: 1 }, cfg.rowOf(4)], 4));
+        const shifted = ft((req) => cfg.answer(Number(q(req).page_no) === 1 ? [cfg.rowOf(1), cfg.rowOf(2)] : [{ ...cfg.rowOf(2), marker: 1 }, cfg.rowOf(4)], 4));
         const s = await run([...base, '--page-size', '2', '--max-pages', '2'], shifted);
         assert.equal(s.code, 0, s.err);
         assert.equal(s.json().complete, false);
@@ -222,16 +226,19 @@ function productRowFixture(n, over = {}) {
     };
 }
 const PRODUCT_PATH = '/compass_api/shop/product/product/product_list';
+/** Answers the date configuration the product list reads first (the last day with data is the day before NOW) and leaves the rest to `handler`. */
+const withConfig = (handler) => (req, n) => (new URL(req.url).pathname === RANGE_PATH ? configAnswer() : handler(req, n));
 
 test('product-list: the page\'s request (近7天, every filter at its default), rows with exact figures, units and texts', async () => {
-    const fake = fakeTransport(() => answerOf([productRowFixture(1), productRowFixture(2, { abnormal: true, tracked: '测试关注' })], 2, 1, 10));
+    const fake = fakeTransport(withConfig(() => answerOf([productRowFixture(1), productRowFixture(2, { abnormal: true, tracked: '测试关注' })], 2, 1, 10)));
     const r = await run(['compass', 'product-list'], fake);
     assert.equal(r.code, 0, r.err);
-    assert.equal(fake.sent.length, 1);
-    assert.equal(fake.sent[0].method, 'GET');
-    assert.equal(fake.sent[0].body, null);
-    assert.equal(new URL(fake.sent[0].url).pathname, PRODUCT_PATH);
-    assert.deepEqual(q(fake.sent[0]), {
+    assert.equal(fake.sent.length, 2, 'the page\'s date configuration, then the list');
+    assert.equal(new URL(fake.sent[0].url).pathname, RANGE_PATH);
+    assert.equal(fake.sent[1].method, 'GET');
+    assert.equal(fake.sent[1].body, null);
+    assert.equal(new URL(fake.sent[1].url).pathname, PRODUCT_PATH);
+    assert.deepEqual(q(fake.sent[1]), {
         begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21', is_activity: 'false', activity_id: '', key_word: '',
         index_selected: P_INDEXES.join(','), sale_type: '1', content_type: '1', cate_ids: '', cate_ids_original: '0', product_tab: '0',
         only_abnormal: 'false', only_drop_gmv: 'false', only_drop_product_show: 'false', use_customize_gmv: 'false', use_customize_product_show: 'false',
@@ -240,7 +247,7 @@ test('product-list: the page\'s request (近7天, every filter at its default), 
     const res = r.json();
     assert.equal(res.command, 'product-list');
     assert.equal(res.dateTypeName, '近7天');
-    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date − 6 days' });
     assert.equal(res.total, 2);
     assert.equal(res.complete, true);
     assert.equal(res.rows[0].productId, productId(1));
@@ -294,7 +301,7 @@ test('nested cells: a cell whose unit is 6 carries no number even when the platf
 
 const pd = (a) => a.data;
 listSuite({
-    name: 'product-list', pageSize: 10, indexes: P_INDEXES, answer: answerOf, rowOf: (n, over) => productRowFixture(n, over),
+    name: 'product-list', dateConfig: true, pageSize: 10, indexes: P_INDEXES, answer: answerOf, rowOf: (n, over) => productRowFixture(n, over),
     damage: {
         'data missing': (a) => { delete a.data; },
         'data is an object': (a) => { a.data = {}; },
@@ -310,14 +317,15 @@ listSuite({
     },
 });
 
-test('product-list over HTTP: the same request through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request', async () => {
+test('product-list over HTTP: the same requests through fetch, the date configuration first; an empty 200 is SCHEMA_MISMATCH after exactly one request (the configuration\'s) or two (the list\'s)', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch(() => answerOf([productRowFixture(1)], 1, 1, 10));
+    const ok = fakeFetch(withRange(() => answerOf([productRowFixture(1)], 1, 1, 10)));
     const a = await runHttp(['compass', 'product-list', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(a.code, 0, a.err);
-    assert.equal(ok.calls.length, 1);
-    const url = new URL(ok.calls[0].url);
-    assert.equal(ok.calls[0].method, 'GET');
+    assert.equal(ok.calls.length, 2);
+    assert.equal(new URL(ok.calls[0].url).pathname, RANGE_PATH);
+    const url = new URL(ok.calls[1].url);
+    assert.equal(ok.calls[1].method, 'GET');
     assert.equal(url.origin + url.pathname, `https://compass.jinritemai.com${PRODUCT_PATH}`);
     assert.equal(url.searchParams.get('index_selected'), P_INDEXES.join(','));
     assert.equal(url.searchParams.get('date_type'), '21');
@@ -326,8 +334,14 @@ test('product-list over HTTP: the same request through fetch; an empty 200 is SC
     const b = await runHttp(['compass', 'product-list', '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-    assert.equal(empty.calls.length, 1, 'no retry');
+    assert.equal(empty.calls.length, 1, 'no retry, and the list is not asked when the date configuration is not an answer');
     assert.equal(b.out, '');
+    const emptyList = fakeFetch(withRange(() => new Response('', { status: 200 })));
+    const c = await runHttp(['compass', 'product-list', '--transport', 'http', '--session-file', file], { fetch: emptyList, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(c.code, 1);
+    assert.match(c.err, /SCHEMA_MISMATCH.*商品列表 page 1: the answer is not JSON \(HTTP 200, 0 bytes\)/);
+    assert.equal(emptyList.calls.length, 2, 'the configuration, then the one list request: no retry');
+    assert.equal(c.out, '');
 });
 
 // ---- card-list -------------------------------------------------------------------------------------------------------------

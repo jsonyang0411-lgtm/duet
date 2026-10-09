@@ -125,6 +125,18 @@ export function operationBody(ids, optType) {
     return { objects: ids.map((id) => ({ type: OBJECT_TYPE_AD, objectID: id })), optType, isBatch: true };
 }
 
+/**
+ * The body of batch_update_operation for 1 to 10 plans as the React 商品乘方 table builds it (overall-table.mjs says which accounts work in that table): the row switch `S` (qc-pmc
+ * 601.72eee48d6d.js @126640) and the row delete `n3` (overall-prom/page.eec1419495.js @208412) post { objects: [{ objectID, type: 1 }], optType } for one plan — the body operationBody
+ * builds too — and the batch bar `iC` (overall-prom/page @103612) posts the same list for every count up to ten: objectID before type and NO isBatch, where the 全域 table's batch bar
+ * (and the Vue 乘方 table's) sends { type, objectID } and isBatch: true. `optType` is one of OPT_TYPES' values.
+ */
+export function reactOperationBody(ids, optType) {
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_PLANS) throw new RangeError(`reactOperationBody takes 1 to ${MAX_PLANS} plan ids`);
+    if (!Object.values(OPT_TYPES).includes(optType)) throw new TypeError(`reactOperationBody: ${String(optType).slice(0, 40)} is not an optType this tool knows`);
+    return { objects: ids.map((id) => ({ objectID: id, type: OBJECT_TYPE_AD })), optType };
+}
+
 /** Which of the page's two callers a request with this many plans copies, for the result's `evidence`. */
 export function operationCaller(count) {
     return count === 1 ? 'row' : 'batch-bar';
@@ -214,8 +226,11 @@ is { targetId, to, from }, and an agreement names the target "id": write { "targ
 to a file and give it with --agreement (the list as it is printed is not an agreement file).
 `;
 
-/** The availability of a command, in the four levels the ledger keeps apart. Same words in every help. */
-export const availability = (evidence, verifiedScope) => `Availability: registered and previewable; execution path implemented and verified OFFLINE against a fake platform.
-An authorized real test on 2026-09-30 independently verified ${verifiedScope}. Other variants remain unverified. See docs/QIANCHUAN-CRUD.md.
+/**
+ * The availability of a command, in the four levels the ledger keeps apart. Same words in every help. `ran` says what has been run for real (every item names the section of docs/VALIDATION.md that
+ * records it), `notRun` what has not; the first real test was on 2026-09-30, the latest on a 乘方 plan on 2026-10-10 (section 44).
+ */
+export const availability = (evidence, ran, notRun) => `Availability: registered and previewable; execution path implemented and verified OFFLINE against a fake platform.
+Run for real (authorized runs, each on test objects this tool had made itself and each read back; the section of docs/VALIDATION.md that records an item is named after it): ${ran}. Not run for real: ${notRun}. See docs/QIANCHUAN-CRUD.md.
 Request-source evidence: the request is ${evidence}; seenOnTheWire refers to a native-UI request capture, not the tool's real execution.
 `;

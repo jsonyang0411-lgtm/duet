@@ -1,10 +1,12 @@
 // `qianchuan plan-switch`: start or pause 千川 plans by turning each plan's own on/off switch (adOptType 0 on, 1 off) — the switch of the
 // 全域推广 plan table (QC-07). PAUSE is a pause: nothing here deletes a plan (that is `plan-delete`, another operation).
 //
-// CURRENT VERIFICATION (2026-09-30): registered; offline regression plus an authorized real test independently verified
-// pausing one future-scheduled 控成本 推商品 plan (not starting or batch operations). Other variants remain unverified.
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33 and 37, each on test plans this tool had made itself and each read back
+// (the first real test, 2026-09-30, paused one future-scheduled 控成本 推商品 plan): a pause of one test plan (控成本 and 放量), a pause of two plans in one request, a start of one future-scheduled 控成本 test plan
+// (the platform's pre-check passed and the plan read on), a pause of a 放量 test plan that had been on for three hours without spend. NOT run for real: a start or pause of a plan with spend, a start of a
+// 放量 plan, 推直播间 plans, more than two plans in one request, and any 商品乘方 plan (docs/VALIDATION.md section 44, 2026-10-10, left it out on purpose).
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
-// The historical implementation evidence follows. See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
+// The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
 // THE REQUEST, as the plan table's own code builds it (bundle store qianchuan, app `qc/uni-pmc`, gfversion 1.0.1.1169, read 2026-09-29;
 // the request layer and the answer are described in plan-common.mjs):
@@ -74,6 +76,12 @@
 // qc-live handoff). A live plan's `optStatusOperation.hasUniPromInvalidMaterial` true blocks a START (the page's dialog warns that starting deletes materials). The way back from a live PAUSE is
 // such a start, so it passes the same stricter pre-check (and the start's effects on other plans): the pause's restore entry is conditional for a live plan — it may not be sent, and the plan then
 // stays paused until it is started in the page (tested: a live pause's restore entry as an agreement, with a Pass, a Fail, a PartialPass and a garbled pre-check answer).
+//
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
+// the page redirects the 乘方 list and detail to it), whose row switch (qc-pmc 601.72eee48d6d.js module 96551 `S` @126640) sends the one-plan body above and whose batch bar `iC` (overall-prom/page.eec1419495.js
+// @103612) sends { objects: [{ objectID, type: 1 }, …], optType } for two to ten plans — objectID first, NO isBatch (more than ten go to the asynchronous task endpoints). A run that holds a 乘方 plan reads
+// the whitelist once and builds that body when the flag is true (plan-common.mjs reactOperationBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the two
+// tables' batch bodies differ). A run of 全域 plans reads nothing extra and builds what it always built.
 
 import { usageError } from '../../errors.mjs';
 import { objectField, readJson } from '../../read.mjs';
@@ -84,17 +92,28 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
 import {
     ID_HINT, MAX_PLANS, OPERATION_PATH, OPT_TYPES, OUTCOMES_HELP, PRECHECK_PATH, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite,
-    operationBody, operationCaller, parseOperationAnswer, planWriteParts,
+    operationBody, operationCaller, parseOperationAnswer, planWriteParts, reactOperationBody,
 } from './plan-common.mjs';
 import { MAR_GOAL_LIVE, SWITCH_VALUES, addSceneNotes, lockReason, readPlanState, unclassifiedReason } from './plan-state.mjs';
 
-/** What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page has this entry there, and nothing of this tool has met such a plan yet. */
-export const SCENE_ENTRY = 'the start / pause this command sends has a page entry there: the 乘方 table\'s 计划 cell (uni-pmc index~29.0833b515.js @57053) hosts the same row switch cell the request is read from '
-    + '(index~32.cacf31fe.js @47761), and its batch bar 开启 / 暂停 (index~34.8bde2756.js @35977 `e6`, in the 全店托管 tab too) goes through the confirm dialog PauseAndDeleteBatchModal (index~29 @55669) '
-    + 'to the helper the 全域 table\'s batch bar calls (index~141.620e630c.js @61722, `p` @62712) — so the one-plan form this command sends and the form for two or more are the page\'s own for a 乘方 plan '
-    + 'as for a 全域 plan; no write of this tool has been run against a 乘方 plan yet';
+/**
+ * What the note of a run says of its 商品乘方 plans (plan-state.mjs sceneNotes): the page-code place of THIS write in the table the account works in (overall-table.mjs), and what has been run for real on
+ * such a plan (OVERALL_RUN: for this command, nothing). `info` is chooseOverallBody's answer for the run.
+ */
+export function sceneEntry(info) {
+    if (info?.table === 'react') {
+        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row switch (qc-pmc 601.72eee48d6d.js module 96551 \`S\` @126640) posts { objects: [{ objectID, type: 1 }], optType } — the body this command `
+            + 'sends for one plan — and its batch bar (overall-prom/page.eec1419495.js `iC` @103612) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type: the body this command builds for them '
+            + `on this table (more than ten plans go to the asynchronous task endpoints, which this command does not offer); what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}`;
+    }
+    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): the start / pause this command sends has a page entry there: the 乘方 table\'s 计划 cell (uni-pmc index~29.0833b515.js @57053) '
+        + 'hosts the same row switch cell the request is read from (index~32.cacf31fe.js @47761), and its batch bar 开启 / 暂停 (index~34.8bde2756.js @35977 `e6`, in the 全店托管 tab too) goes through the confirm dialog '
+        + 'PauseAndDeleteBatchModal (index~29 @55669) to the helper the 全域 table\'s batch bar calls (index~141.620e630c.js @61722, `p` @62712) — so the one-plan form this command sends and the form for two or more are '
+        + `the page's own for a 乘方 plan as for a 全域 plan; what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}`;
+}
 
 /** The pre-check's own optType for "start" (its enum: TransMode 1, Enable 2, Update 3) and its availableType enum (Pass 1, Fail 2, PartialPass 3). */
 export const PRECHECK_OPT_ENABLE = 2;
@@ -121,7 +140,7 @@ Platform function: the switch of a plan row in the 全域推广 plan table (one 
 start or a pause; a plan is NOT deleted (qianchuan plan-delete deletes). One request per run: POST /ad/api/pmc/v1/batch_update_operation
 { objects: [{ objectID, type: 1 }], optType } — for two or more plans the batch bar's shape { objects: [{ type: 1, objectID }, …], optType,
 isBatch: true }. More than ${MAX_PLANS} plans are the page's asynchronous task and are not offered.
-${SCOPE_HELP}Before a START the platform's own pre-check is asked for every plan the start would write — 推商品 and 推直播间 plans alike (a run, not a preview): a plan
+${SCOPE_HELP}${overallHelp('for one plan the body above (the row switch\'s), for two to ten { objects: [{ objectID, type: 1 }, …], optType } — objectID before type and NO isBatch — the batch bar `iC` of overall-prom/page.eec1419495.js @103612', OVERALL_RUN.switch)}Before a START the platform's own pre-check is asked for every plan the start would write — 推商品 and 推直播间 plans alike (a run, not a preview): a plan
 that is not "Pass" is not started (STATE_CONFLICT with the platform's words), because the page asks the operator to confirm what starting it would change (it can
 delete products and materials — or a live plan's videos and titles — from the plan); confirm and start it in the page. The page asks this question for 推商品
 plans always; for 推直播间 plans it asks it only on the plan detail header and only where its whitelist flag is set (a flag this tool cannot read), and the plan
@@ -143,7 +162,9 @@ the same 抖音号 in the other bid mode (控成本 or 放量; "乘方投放时�
 "关闭后，该抖音号下同商品的其他推商品计划投放需手动恢复（包括：全域投放、标准投放），小店随心推订单终止后不可恢复" and, for a 推直播间 plan,
 "关闭后，该抖音号下其他直播推广需手动恢复(包括:全域投放、标准投放)，小店随心推订单终止后不可恢复": pausing does not resume the plans a start paused. The result's platformEffects says the same. A real start prints its warning once on stderr right before the
 request goes out (a record, not a gate: this tool asks nobody; read platformEffects in the preview before you run with --execute).
-${availability('grade B (the plan table\'s own code: the row switch for one plan, the batch bar for two to ten)', 'pausing one future-scheduled 控成本 推商品 plan (not starting or batch operations)')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
+${availability('grade B (the plan table\'s own code: the row switch for one plan, the batch bar for two to ten)',
+    'pausing one future-scheduled test plan (控成本 and 放量: sections 21, 23, 33), pausing two plans in one request (section 21), starting one future-scheduled 控成本 test plan (the platform\'s pre-check passed and the plan read on: section 21), pausing a 放量 test plan that had been on for three hours without spend (section 37)',
+    'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and any 商品乘方 plan (docs/VALIDATION.md section 44 left it out on purpose)')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
 any other — the platform's pre-check is asked again (it can refuse the plan, or need the page's confirmation) and the start's effects on other plans apply — so it
 is not a clean undo; the result says so in a note.
 Live plans (推直播间): the row switch and the batch bar's 开启 / 暂停 are offered for them like for 推商品 plans and this command sends the same request. The page's own row
@@ -175,10 +196,14 @@ export function targetsOf(opts) {
     return parseIdList(opts.id, { name: 'id', max: MAX_PLANS }).map((id) => ({ id, to: opts.to, from: opts.from ?? null }));
 }
 
-/** The request body for these plan ids and this direction: the row switch's for one plan, the batch bar's for more (plan-common.mjs). */
-export function bodyFor(ids, to) {
+/**
+ * The request body for these plan ids and this direction: the row switch's for one plan, the batch bar's for more (plan-common.mjs). `style` 'react' is the React 乘方 table's body
+ * (overall-table.mjs): the same list for every count, objectID before type, no isBatch.
+ */
+export function bodyFor(ids, to, style = 'today') {
     if (!Object.hasOwn({ on: 1, off: 1 }, to)) throw new TypeError(`plan-switch: no optType for "${String(to).slice(0, 40)}"`);
-    return operationBody(ids, to === 'on' ? OPT_TYPES.enable : OPT_TYPES.pause);
+    const optType = to === 'on' ? OPT_TYPES.enable : OPT_TYPES.pause;
+    return style === 'react' ? reactOperationBody(ids, optType) : operationBody(ids, optType);
 }
 
 const kindOf = (v) => (v === undefined ? 'missing' : v === null ? 'null' : Array.isArray(v) ? 'a list' : typeof v === 'object' ? 'an object' : `a ${typeof v}`);
@@ -276,8 +301,17 @@ export function blockReasons(state, to) {
  * How the request of a run is evidenced, in the ledger's grades: B for both directions and any count up to ten — the plan table's own
  * code builds each shape (one plan: the row switch; two or more: the batch bar).
  */
-export function evidenceOf(to, objects) {
+export function evidenceOf(to, objects, style = 'today') {
     const caller = operationCaller(objects);
+    if (style === 'react') {
+        return {
+            grade: 'B', request: caller,
+            basis: caller === 'row'
+                ? `one plan: the React 乘方 table's row switch builds exactly this (qc-pmc 601.72eee48d6d.js module 96551 \`S\` @126640, optType ${to === 'on' ? 1 : 2}); what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}; no native UI request capture of it exists`
+                : `${objects} plans: the React 乘方 table's batch bar builds this shape — objectID before type, no isBatch (overall-prom/page.eec1419495.js \`iC\` @103612); what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}; no native UI request capture of it exists`,
+            seenOnTheWire: false,
+        };
+    }
     return {
         grade: 'B', request: caller,
         basis: caller === 'row'
@@ -299,6 +333,8 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const states = await mapLimit(targets, (target) => readPlanState(t, account, target.id));
+        // A 乘方 plan is written with the body of the table the account works in (overall-table.mjs); a run that mixes 乘方 plans and others is refused under the React table.
+        const overall = await chooseOverallBody(t, account, states, { command: 'plan-switch', difference: 'its batch bar lists objectID before type and sends no isBatch, which the 全域 table\'s batch bar does not' });
         const stateOf = new Map(states.map((s) => [s.id, s]));
         const preChecks = new Map(); // plan id -> what the platform's pre-check said (a run that started plans)
         const plans = targets.map((target, i) => {
@@ -320,7 +356,7 @@ export async function run(opts, ctx) {
         let described = 0; // how many objects the request this run described (and, with --execute, sent) carries
         const request = (accepted) => {
             described = accepted.length;
-            return planWriteParts(account, OPERATION_PATH, bodyFor(accepted.map((p) => p.id), to));
+            return planWriteParts(account, OPERATION_PATH, bodyFor(accepted.map((p) => p.id), to, overall?.style));
         };
         // A START is asked of the platform first, plan by plan, whatever the plan's kind (推商品 as the page does; 推直播间 too, see the header); only a
         // run asks. The plans it refuses are not sent, the others are.
@@ -351,14 +387,15 @@ export async function run(opts, ctx) {
             watchFields: WATCH_FIELDS, expectFields: EXPECT_FIELDS,
             restorable: true, maxTargets: MAX_PLANS,
         });
-        const evidence = described > 0 ? evidenceOf(to, described) : null;
+        const evidence = described > 0 ? evidenceOf(to, described, overall?.style) : null;
         // Something was paused: the way back is a start, which is not a clean undo (its own pre-check, its effects on other plans).
         if (to === 'off' && outcome.restore.length > 0) outcome.notes = [...(outcome.notes ?? []), PAUSE_RESTORE_NOTE];
-        addSceneNotes(outcome, states, SCENE_ENTRY);
+        addSceneNotes(outcome, states, sceneEntry(overall));
         return finishWrite({
             site, command: 'plan-switch', execute: opts.execute, run: outcome, ctx,
             extra: {
                 to, optType: to === 'on' ? OPT_TYPES.enable : OPT_TYPES.pause, evidence, platformEffects: platformEffects(to),
+                ...(overall === null ? {} : { overallTable: overallTableBlock(overall) }),
                 ...(preChecks.size ? { preChecks: [...preChecks].map(([id, c]) => ({ id, ...c })) } : {}),
                 state: states.map((s) => ({
                     id: s.id, switch: s.switch, adOptType: s.adOptType, marGoal: s.marGoal, name: s.name, delivery: s.adDeliveryName, deleted: s.deleted,

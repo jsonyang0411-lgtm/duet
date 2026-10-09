@@ -124,8 +124,9 @@ test('budget: a live 控成本 plan is written with the table\'s budget request 
     assert.equal(state.plans[A].budget, '40000000');
     const [s] = r.json().state;
     assert.deepEqual([s.kind, s.smartBidType, s.budgetYuan], ['live', 0, '300']);
-    // the evidence the run prints says the request is the inline editor's and names the whitelist editor whose request was not read
-    assert.match(r.json().evidence.basis, /inline budget editor builds exactly this request.*pmc_overall_edit_budget_upgrade the cell opens the component OverallEditBudget instead, whose save request was not read/);
+    // the evidence the run prints says the request is the inline editor's, that the 全域 table's cell has no whitelist variant, and where the 乘方 table's whitelist editor's request was found (it was not read at first; found 2026-10-09, accepted on a 乘方 plan 2026-10-10)
+    assert.match(r.json().evidence.basis, /inline budget editor builds exactly this request.*the 全域 table's cell has no whitelist variant of the editor — on an account whose page whitelist has pmc_overall_edit_budget_upgrade the 乘方 table's cell opens the React component OverallEditBudget instead, whose save request was found in the saved page code \(module 97886 of the React remote; this command builds it for a 乘方 plan on the React table, and the platform accepted it on 2026-10-10: docs\/VALIDATION\.md section 44\); budget writes with this request were accepted on 全域 plans from 2026-09-30 on \(sections 21, 33, 38\)/);
+    assert.doesNotMatch(r.json().evidence.basis, /whose save request was not read/, 'the request was found (2026-10-09) and accepted (2026-10-10)');
     assert.deepEqual(s.pageRules, { kind: 'other than 放量', minYuan: 300, minChangeYuan: 100, belowMinimum: false, changeBelowMinimum: false });
 });
 
@@ -380,8 +381,8 @@ test('the help of every plan command says what the plan table offers for a live 
     assert.match(budgetHelp, /Whether the plan table offers this editor for every kind of plan was not checked kind by kind: the batch bar offers no budget change for 推直播间 plans \(its actions are start and pause only\), and this command does not refuse a 推直播间 plan; the platform decides\. \(For 推直播间 plans that sentence was overtaken by the check recorded in the last paragraph below; it still holds for every other kind of plan\.\)/);
     assert.match(budgetHelp, /Live plans \(推直播间\), checked afterwards \(this overtakes the sentence above about the kinds of plan, for them\)/);
     assert.doesNotMatch(budgetHelp, /predates it/);
-    // the whitelist variant of the budget editor: another component whose request was not read
-    assert.match(budgetHelp, /On an account whose page whitelist has pmc_overall_edit_budget_upgrade the same cell opens another editor instead \(a component loaded from a separate package, for every kind of plan\): its save request was not read, so the request above is the inline editor's, and whether that component sends the same request is not known/);
+    // the whitelist variant of the budget editor: the React component of the 乘方 table's cell, whose request was not read at first and was found afterwards (2026-10-09, module 97886); the 全域 table's cell has no such swap
+    assert.match(budgetHelp, /On an account whose page whitelist has pmc_overall_edit_budget_upgrade the 乘方 table's budget cell opens another editor instead \(the React component `OverallEditBudget` of the separate package `@qianchuan-vmok\/pmc-react`\); its save request was found afterwards \(module 97886 of the React remote/);
     const roiHelp = await text(planRoi, 'plan-roi');
     assert.match(roiHelp, /Whether the ROI cell appears for every kind of plan that has a goal was not checked kind by kind: this command does not refuse a 推直播间 plan; the platform decides\. \(For 推直播间 plans that sentence was overtaken by the check recorded in the last paragraph below; it still holds for every other kind of plan\.\)/);
     assert.match(roiHelp, /Live plans \(推直播间\), checked afterwards \(this overtakes the sentence above about the kinds of plan, for them\): .* on a live row it appears only in the 控成本 view/);

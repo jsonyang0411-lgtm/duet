@@ -279,12 +279,19 @@ export function createFlagWarning(create) {
 }
 
 /**
- * What the notes of boost-start and boost-stop say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page offers 一键起量 there, in the 商品自选 tab only. The 乘方 table's column builder (uni-pmc
+ * What the notes of boost-start and boost-stop say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page offers 一键起量 there, in the 商品自选 tab only. The Vue 乘方 table's column builder (uni-pmc
  * index~158.c8810c57.js module 987951 @5341, imported by index~34.8bde2756.js alone) lists the column `interfereTool` → module 190645 (index~42) → 535782 (index~46) → InterfereTool (index~31.06859b53.js module
- * 838100 @48235, the container the header above cites for the 全域 table), and skips it when the table is the 全店托管 tab: `if(t!==g.interfereTool||!b)` @7970 (`b` is isUniPromShop).
+ * 838100 @48235, the container the header above cites for the 全域 table), and skips it when the table is the 全店托管 tab: `if(t!==g.interfereTool||!b)` @7970 (`b` is isUniPromShop). The account of 2026-10-09
+ * works in the React 乘方 table (overall-table.mjs), which has the column in its 商品自选 tab too (qc-pmc overall-prom/page.eec1419495.js @189495-@201164): finishing a task there is `nI(String(assistTaskInfo.id), 6)`
+ * (@198218) = batch_update_operation { objects: [{ objectID: <task id>, type: 1 }], optType: 6 } with the task read from the ROW's `assistTaskInfoMap` (boost-stop sends that body with the task of the plan's
+ * DETAIL: the two sources were not compared on a 乘方 plan), while creating a task for these plans is the remote Vue component `UniAssistTask` (props `isOverallMarketing`, `overallRoiCostItems`; @183064, @184325),
+ * whose code is not in the saved page code: boost-start's create body is NOT shown to be the page's own for a 乘方 plan on that account. (Read in the saved page code; none of it has been run.)
  */
 export const BOOST_SCENE_ENTRY = 'the page offers 一键起量 on the rows of that table too: its column builder (uni-pmc index~158.c8810c57.js @5341, used by the 乘方 table alone) puts the 调控工具 column '
-    + '(InterfereTool, index~31.06859b53.js @48235) in the 商品自选 tab and drops it in the 全店托管 tab (`t!==g.interfereTool||!b` @7970), so the request is the page\'s own for a plan of the 商品自选 tab; '
+    + '(InterfereTool, index~31.06859b53.js @48235) in the 商品自选 tab and drops it in the 全店托管 tab (`t!==g.interfereTool||!b` @7970), so on the Vue table the request is the page\'s own for a plan of the 商品自选 tab; '
+    + 'the React 乘方 table, which the account of 2026-10-09 works in, has the column in its 商品自选 tab too (overall-prom/page.eec1419495.js @189495-@201164): finishing a task there posts { objects: [{ objectID: <task id>, type: 1 }], optType: 6 } '
+    + 'with the task read from the ROW\'s assistTaskInfoMap (`nI` @198218; boost-stop sends that body with the task of the plan\'s detail, and the two sources were not compared), and creating a task for these plans is the remote Vue component '
+    + '`UniAssistTask` (@183064, @184325), whose code is not in the saved page code, so the create body of boost-start is not shown to be the page\'s own on that table; '
     + 'the plan\'s detail does not say which tab a plan is in, so a plan of the 全店托管 tab is not kept out';
 
 // ---------------------------------------------------------------------------------------------------------------------------------

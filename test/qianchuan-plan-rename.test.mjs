@@ -69,8 +69,8 @@ test('a preview reads the plan and writes nothing: one GET, the current name and
         method: 'POST', path: NAME_PATH, query: { aavid: '<digits>', gfversion: GFVERSION }, body: { ad_id: A, text: '测试<digits>' },
     }, 'the printed request hides the digits of the name (they look like an account id); requested carries the name');
     assert.deepEqual(res.requested, [{ id: A, name: '测试20260929', weight: 12 }]);
-    assert.equal(res.evidence.grade, 'C', 'an API wrapper nothing in the store calls is a code-derived shape, not a page-proven request');
-    assert.equal(res.evidence.callSiteInStore, false);
+    assert.equal(res.evidence.grade, 'B', 'the plan detail\'s header builds exactly this request in both builds of the page (read in the saved page code, 2026-10-09): a request the page\'s code builds, no native capture');
+    assert.equal(res.evidence.callSiteInStore, true);
     assert.equal(res.evidence.seenOnTheWire, false);
     assert.deepEqual(res.state.map((s) => [s.id, s.name, s.switch, s.delivery, s.deleted]), [[A, '测试计划A', 'on', '投放中', false]]);
     assert.doesNotMatch(r.err, /no identity check was requested/);
@@ -358,15 +358,19 @@ test('the emoji check is an approximation that refuses MORE than the page\'s emo
     assert.match(help.out.replace(/\s+/g, ' '), /it also refuses the text-presentation symbols such as ©, ® and ™/);
 });
 
-test('the grade says how weak the evidence is: C — the API wrapper the request is built from has no call site in the store (the page\'s own rename path is the plan edit form\'s whole-plan update), while one tool rename now has independent real read-back evidence', async () => {
+test('the grade says how strong the evidence is: B — the plan detail\'s header (both builds of the detail page) builds exactly this request through the table app\'s wrapper, no native UI request capture; the plan TABLES have no rename entry; tool renames have independent real read-back evidence (2026-09-30, 2026-10-08, 2026-10-10)', async () => {
     const r = await go(['--id', A, '--to', NEW], fresh());
     const evidence = r.json().evidence;
-    assert.deepEqual([evidence.grade, evidence.seenOnTheWire, evidence.callSiteInStore], ['C', false, false]);
-    assert.match(evidence.basis, /the table app's API wrapper builds exactly this request \(uni-pmc index~162 @80567 `Y`\), but nothing in the store calls that wrapper/);
-    assert.match(evidence.basis, /the page's own rename path is the plan edit form: the name rides on the whole-plan update \(uni-creation index~95 @19404 OrderNameUpdateOrder \/ UpdateSubmitFn, \{ adName \}\)/);
-    assert.match(evidence.basis, /one authorized tool rename was accepted and independently read back on 2026-09-30/);
+    assert.deepEqual([evidence.grade, evidence.seenOnTheWire, evidence.callSiteInStore], ['B', false, true]);
+    assert.match(evidence.basis, /the plan DETAIL header's rename builds exactly this request in both builds of the page \(Vue: AdDetailTabs~16\.f832b241\.js module 787579 `edit-name` @26803 → uni-pmc index~162 @80567 `Y`; React: qc-pmc 601\.72eee48d6d\.js `es` @21711 → K\$t @21961\), read in the saved page code on 2026-10-09/);
+    assert.match(evidence.basis, /the plan TABLES have no rename entry/);
+    assert.match(evidence.basis, /the page's other rename path is the plan edit form: the name rides on the whole-plan update \(uni-creation index~95 @19404 OrderNameUpdateOrder \/ UpdateSubmitFn, \{ adName \}\)/);
+    assert.match(evidence.basis, /tool renames were accepted and independently read back on 2026-09-30 and 2026-10-08 \(全域 控成本 test plans\) and on 2026-10-10 \(a 乘方 test plan; docs\/VALIDATION\.md sections 21, 33, 44\)/);
+    assert.doesNotMatch(evidence.basis, /one authorized tool rename/);
+    assert.match(evidence.basis, /no native UI request capture of the header's rename exists/);
+    assert.doesNotMatch(evidence.basis, /nothing in the store calls that wrapper|native UI call-site evidence remains absent/);
     const real = await go(['--id', A, '--to', NEW, '--execute'], fresh());
-    assert.equal(real.json().evidence.grade, 'C');
+    assert.equal(real.json().evidence.grade, 'B');
     // nothing described, nothing graded
     const same = await go(['--id', A, '--to', '测试计划A'], fresh());
     assert.equal(same.json().evidence, null);
@@ -466,14 +470,15 @@ test('--help says what the command is: one plan, the platform function and the r
     assert.match(r.out, /^dy qianchuan plan-rename — rename ONE plan \(WRITE: a preview unless --execute\)/);
     assert.match(r.out, /POST \/ad\/api\/pmc\/v1\/ad\/name\/update \{ ad_id, text \}/);
     const flat = r.out.replace(/\s+/g, ' ');
-    assert.match(flat, /Platform function: the name of a plan in the 全域推广 plan table/);
-    assert.match(flat, /The table's own rename UI is NOT in the bundle store: its validation and its follow-ups have not been seen, the tool has verified one accepted rename/);
+    assert.match(flat, /Platform function: the name of a plan, edited in the plan DETAIL's header \(an info-bar item of the Vue detail page, a pencil of the React one; the plan tables have no rename entry\)/);
+    assert.match(flat, /The header's rename checks the name first \(its weighted length, emoji, isOrderNameExist\); the tool has verified accepted renames \(sections 21, 33, 44\), but duplicate-name and dangerous-word refusals remain unverified/);
+    assert.doesNotMatch(flat, /The table's own rename UI is NOT in the bundle store/);
     assert.match(flat, /at most 100 in weighted length \(a Chinese character or full-width punctuation counts 2/);
-    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* An authorized real test on 2026-09-30 independently verified .* Other variants remain unverified/);
-    assert.match(flat, /Request-source evidence: the request is grade C/);
-    assert.match(flat, /\(an API wrapper in the table app that nothing in the store calls\)/);
-    assert.doesNotMatch(flat, /the API wrapper the table app uses to rename a plan/, 'nothing in the store calls that wrapper');
-    assert.match(flat, /the page code uses the full plan edit form/);
+    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* Run for real \(authorized runs, each on test objects this tool had made itself and each read back; the section of docs\/VALIDATION\.md that records an item is named after it\): renaming one future-scheduled 控成本 test plan \(sections 21, 33\) and one 乘方 test plan \(section 44\), each VERIFIED_SUCCESS\. Not run for real: a 放量 plan, a duplicate name or a name with dangerous words \(the platform's refusals have not been seen\), a plan with spend; a 推直播间 plan is refused by this command\. See docs\/QIANCHUAN-CRUD\.md\./);
+    assert.doesNotMatch(flat, /Other variants remain unverified|An authorized real test on 2026-09-30 independently verified/, 'the 2026-09-30 sentence was overtaken by the runs of sections 21 to 44');
+    assert.match(flat, /Request-source evidence: the request is grade B \(the plan detail's header builds exactly this request in both builds of the page: Vue AdDetailTabs~16 `edit-name` → the table app's wrapper `Y` \(uni-pmc index~162 @80567\), React qc-pmc 601 `es` @21711; no native UI request capture\)/);
+    assert.doesNotMatch(flat, /an API wrapper in the table app that nothing in the store calls|grade C/);
+    assert.match(flat, /Its native request-source evidence is grade B: the header's rename posts it/);
     assert.match(flat, /A name that starts with "\(" and ends with "\)" has no restore entry/);
     assert.match(flat, /A previous name this command would itself refuse .* has no restore entry either/);
     // the emoji check is an approximation that refuses more than the page's own library may: it says so

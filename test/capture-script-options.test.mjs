@@ -480,7 +480,7 @@ test('the example scripts the docs ship (docs/examples/capture-script-*.json) ar
         assert.match(note, /^Every script needs --block-writes and --out, whatever its steps/, name);
         assert.match(note, /the window after arming must be at least 22 s/, name);
     }
-    assert.match(JSON.parse(fs.readFileSync(new URL('capture-script-delete-row.json', dir), 'utf8')).note, /--seconds 40 --arm-after 8 is what the README uses/);
+    assert.match(JSON.parse(fs.readFileSync(new URL('capture-script-delete-row.json', dir), 'utf8')).note, /--seconds 40 --arm-after 8 is what docs\/REFERENCE\.md uses/);
     assert.deepEqual(survey.steps.map((s) => s.do), ['waitFor', 'survey', 'count']);
     assert.deepEqual(del.steps.map((s) => s.do), ['waitFor', 'click', 'click', 'waitIdle']);
 });

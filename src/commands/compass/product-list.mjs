@@ -2,7 +2,7 @@
 // (page /shop/commodity/product-list; CP-07). Read only.
 //
 // SEEN LIVE — the request the page sends by default (captured 2026-09-28, page 1, twice): GET /compass_api/shop/product/product/product_list
-//   with, in this order, date_type 21, begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), is_activity false,
+//   with, in this order, date_type 21, begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday — then the last day the platform had data for), is_activity false,
 //   activity_id "", key_word "", index_selected = receive_amt,pay_amt_exclude_refund,trans_amt,pay_amt,pay_cnt,ad_costed_amt,
 //   ad_cost_ratio,qc_ad_cost,pay_refund_success_amt,product_show_ucnt,product_click_ucnt,pay_ucnt,net_trans_amt,
 //   product_show_pay_converse_uv_rate (the page's column set), sale_type 1, content_type 1, cate_ids "", cate_ids_original "0",
@@ -47,17 +47,18 @@
 //   hook keeps it (from meta's sorted, @3246) as the table's controlled sortOrder (@3892), and handleTableChange builds sort_field / is_asc from
 //   the sorter on every page change (@6162) — not captured. This command sends page 1's form on every page (no sort field unless --sort), and
 //   that was seen to work without them (section 31 above: all 67 pages, as many distinct ids as the total).
-// - windows: the date picker is configured per page by GET /compass_api/config_center/data_range_v2 (data_type shop_product_list,
-//   async/452.50e6b389.js @8940): it offers only the date types that answer lists in common_use_type (@13782; the capture lists 8, their values
-//   were not looked at). For the quick types 近1天 (20), 近7天 (21) and 近30天 (23) the range is the config's own data_range_map[type] min_date …
-//   max_date when it sets both (not 0), and only otherwise [max_date − 0 / 6 / 29 days, max_date] (the picker's k(e, n, t, i), @6226, applied
-//   @12596), sent as date_type with begin_date / end_date "YYYY/MM/DD 00:00:00" (@13928). This command reads no config: it takes max_date as
-//   yesterday in Beijing time and assumes no data_range_map entry for 20 / 21 / 23 — what the 近7天 capture and the live reads were consistent
-//   with (the captured config has one data_range_map entry, for a type this project's capture reader does not show). `compass date-windows
-//   --biz shop_product_list --path /shop/commodity/product-list` reads what the page reads. 近1天 is coded into this page (the threshold rule
-//   above names it); 近30天 is the shared picker's (other 罗盘 endpoints were seen live with 23 = the 30 days ending yesterday). 实时 (1) shows
-//   another table with other requests (@104282), not this endpoint; natural day / week / month, 大促 and 自定义 depend on values of the date
-//   config this command does not read: none is offered.
+// - windows (the rule CHANGED on 2026-10-10, see below): the date picker is configured per page by GET /compass_api/config_center/data_range_v2, which it sends as { data_type: <its bizType>,
+//   path: window.location.pathname } (async/452.50e6b389.js @8940, the request built @9468). The list page gives the picker bizType "shop_product_list", showMore false, controlled, defaultType 近7天
+//   (shop_product_list.7c16de40.js @153813 and @155476), and the page's route is /shop/commodity/product-list (merchandise main.720ba9db.js @3585; docs/captures/compass-2026-09-28.md names it as the page
+//   of the capture, whose data_range_v2 request has the keys data_type and path and the one header Agw-Js-Conv — values are not readable by the capture reader) — that request is what this command sends
+//   FIRST. The picker offers only the date types that answer lists in common_use_type (@13782). For the quick types 近1天 (20), 近7天 (21) and 近30天 (23) the range is the config's own
+//   data_range_map[type] min_date … max_date when it sets both (not 0), and only otherwise [max_date − 0 / 6 / 29 days, max_date], max_date being the last day the platform has data for (the picker's
+//   k(e, n, t, i), @6226, applied @12596), sent as date_type with begin_date / end_date "YYYY/MM/DD 00:00:00" (@13928). This command takes the window the same way (date-windows.mjs quickWindowOf): its
+//   window does not depend on the clock. It used to read no config, take max_date for yesterday in Beijing time and assume no data_range_map entry for 20 / 21 / 23 — true whenever the platform has
+//   yesterday's data (the 近7天 capture and every live read of 2026-09-28 … 10-09 were consistent with it), false in the early hours: at 02:04 on 2026-10-10 the configuration's max_date was
+//   2026-10-08 and the platform answered a window ending 2026-10-09 with { st: 100008, msg: 日期校验失败 } (found live, read only, page transport). 近1天 is coded into this page (the threshold rule
+//   above names it); 近30天 is the shared picker's (other 罗盘 endpoints were seen live with 23 = the 30 days ending yesterday). 实时 (1) shows another table with other requests (@104282), not this
+//   endpoint; natural day / week / month, 大促 and 自定义 depend on values of the date config this command does not take: none is offered.
 // - filters (@40382 … @46324): the search box 可搜索商品名称/ID → key_word, as typed; 商品类目, a cascader over data.tree.children of GET
 //   /compass_api/shop/product/category_overview/product_category (@34674; the default value [0] when the tree has children) → cate_ids = the
 //   picked path of category_ids joined by "," less a trailing number 0, cate_ids_original = the whole path; 售卖类型 全部 1 / 自营 2 / 合作 3
@@ -92,7 +93,7 @@
 // Every row must carry all 14 metric cells (each with its index_values; all 20 captured rows did, unit 6 inside for "no number"),
 // or it is SCHEMA_MISMATCH.
 //
-// Reading every page (--all): page 1 is read alone (its answer gives the total), then the other pages with up to --concurrency requests in flight (4 with --all on the page transport,
+// Reading every page (--all): the date configuration is read first and alone (the window is not known before it), then page 1 alone (its answer gives the total), then the other pages with up to --concurrency requests in flight (4 with --all on the page transport,
 // 1 — one after another — without --all and over HTTP, where 4 was not measured), until the rows reach the platform's total, an empty page, or the page cap (the hard ceiling: CEILING_PAGES).
 // The pages are put together in PAGE order, whatever order they answer in, and the read ends where a read one after another would have ended it (paging.mjs readConcurrently;
 // a page asked for ahead of that point is dropped, and so is what it said — see readPages). The read is complete only when nothing went wrong on the way; otherwise `complete` is false
@@ -103,9 +104,14 @@
 // What the list carries is the platform's: on 2026-10-08 (近7天) it carried 664 products where 抖店's 全部 tab had 729 — 654 in both, 75 of the
 // catalogue not in the list, 10 of the list not in 全部 (section 31). The help points to `fxg products-tab --tab all` for the catalogue.
 //
-// Not seen: the filters, the sorts, the tabs other than 投放商品 and the windows other than 近7天, 近30天 and (page 1 of) 近1天 (evidence B above), an incomplete report of a real list,
-// an empty list, rows without a product id, a row whose fluctuation_analysis is empty, the category tree's values (only its shape), the HTTP form of every page after the first, of the
-// category tree and of the thresholds; the ceiling (never reached).
+// Seen live with the date configuration read first (2026-10-10 02:34, read only, page transport, a clean export of this change, while the platform's last day with data was 2026-10-08): --all with the
+// default 近7天 — the configuration had an entry of its own for 21 (window.from "data_range_map 21"), the window sent was 2026-10-02 … 2026-10-08, 66 pages, complete, [WINDOW_NOT_YESTERDAY] on stderr
+// (docs/VALIDATION.md section 46; the old command had been refused at 02:04 under the same configuration).
+// Not seen: a window that does not end yesterday sent for 近1天 or 近30天, a configuration with no entry of its own for 21 / 23 (every configuration read that night had one, and none had one for 20)
+// or with no max_date, the filters, the sorts, the tabs other than 投放商品 and the windows other than 近7天, 近30天 and (page 1 of) 近1天 (evidence B above), an incomplete report of a real list,
+// an empty list, rows without a product id, a row whose fluctuation_analysis is empty, the category tree's values (only its shape), the HTTP form of every page after the first, of the category tree
+// and of the thresholds; the ceiling (never reached). The HTTP form of the date configuration read WAS seen, once: 2026-10-10 02:56, a session file, no page signature — the configuration answered
+// (also alone, through `compass date-windows --transport http`) and page 1 after it (window 2026-10-02 … 2026-10-08, 10 of 658 rows; docs/VALIDATION.md section 46).
 
 import { usageError, DyError } from '../../errors.mjs';
 import { positiveInt } from '../../args.mjs';
@@ -117,6 +123,7 @@ import { SITES } from '../../sites.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS, chooseTransport } from '../../transports.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { APP_HEADERS } from './common.mjs';
+import { configRequest, quickWindowOf } from './date-windows.mjs';
 import {
     firstPageHasRows, flatListPage, groupText, idText, isObject, mismatch, nestedIndexText, nestedMetric, nowOf, windowQuery,
 } from './market-common.mjs';
@@ -135,17 +142,20 @@ const PAGE_SIZE = 10;
  */
 export const ALL_CONCURRENCY = 4;
 const LABEL = '商品列表';
+/** The picker's name (data_type) and the page's path (window.location.pathname) the date configuration is asked with: the product list page's (see the header). */
+export const PICKER = 'shop_product_list';
+export const PAGE_PATH = '/shop/commodity/product-list';
+const DATE_CONFIG = `${LABEL} date configuration (data_range_v2)`;
 
 /**
- * The most pages one run reads (--all, --limit, --max-pages): 500 list requests, 5,000 rows at the page's 10 a page — with the category tree
- * (--category) and the thresholds (--only-drop-*) read first, at most 502 requests a run (and an --expect-* identity check's one GET before them).
+ * The most pages one run reads (--all, --limit, --max-pages): 500 list requests, 5,000 rows at the page's 10 a page — with the date configuration (always), the category tree
+ * (--category) and the thresholds (--only-drop-*) read first, at most 503 requests a run (and an --expect-* identity check's one GET before them).
  */
 export const CEILING_PAGES = 500;
 
 /**
- * The quick windows the page's date picker builds when its date config sets no range of its own for them (see the header): the page's date_type,
- * its label, the days ending yesterday. Only 7d was seen sent to this endpoint; 1d and 30d are the same rule with the picker's other offsets
- * (evidence B).
+ * The quick windows the page's date picker builds (see the header): the page's date_type, its label, the days — the config's own range for the type when it sets one, else this many days
+ * ending the config's max_date (the last day with data). 7d, 1d and 30d were seen sent to this endpoint; the offsets are the picker's (evidence B).
  */
 export const WINDOWS = Object.freeze({
     '7d': Object.freeze({ dateType: '21', label: '近7天', days: 7 }),
@@ -201,9 +211,9 @@ const names = (table) => Object.keys(table).join(' | ');
 
 export const help = `dy compass product-list — 罗盘 商品列表: the shop's own products with their sales and traffic figures (read only)
 
-Every product the 罗盘 list carries for the window, with its 罗盘 figures — the last 7 days (近7天, ending yesterday, Beijing time):
+Every product the 罗盘 list carries for the window, with its 罗盘 figures — the last 7 days (近7天, ending the last day the platform has data for: usually yesterday, in the early hours the day before):
   node bin/dy.mjs compass product-list --all --out products.json        (in the project folder; dy … the same once linked)
-The last 30 days: add --window 30d; yesterday only: --window 1d. Without --all only page 1 (10 products) is read.
+The last 30 days: add --window 30d; that last day only: --window 1d. Without --all only page 1 (10 products) is read.
 The list is not the catalogue: which products it carries is the platform's choice. On 2026-10-08 (近7天) it listed 664 products where
 抖店's 全部 tab had 729 — 75 of the catalogue were not in the list, and 10 of its products not in 全部 (docs/VALIDATION.md, section 31).
 For every product read the catalogue too — node bin/dy.mjs fxg products-tab --tab all (its own complete says whether it read every
@@ -226,14 +236,19 @@ Paging:
                        the run has no rows.
   --raw                keep every field the platform returned instead of the projected columns
   Over --transport http the transport's own pause between requests (DY_HTTP_MIN_INTERVAL_MS) spaces the requests out; the page transport adds no pause. Timing (2026-10-08 / 10-09, the page transport, the whole list each time, complete): 67 pages one after another took about 39 s; with 4 in
-  flight 9.4 s (a request's median 545 ms), with 8 in flight 6.4 s. --category and the thresholds read add one request each before them: at most ${CEILING_PAGES + 2}
+  flight 9.4 s (a request's median 545 ms), with 8 in flight 6.4 s. The date configuration (every run), --category and the thresholds read add one request each before the pages: at most ${CEILING_PAGES + 3}
   requests a run (one more with an --expect-* identity check).
 Window:
-  --window <w>         7d (default) — 近7天, date_type 21, the 7 days ending yesterday (seen live)
-                       1d — 近1天, date_type 20, yesterday; 30d — 近30天, date_type 23, the 30 days ending yesterday
-                       The page's picker takes these from its date config: the range the config sets for the type (min_date … max_date)
-                       when it sets one, otherwise the days ending the config's max_date (the last day with data); it offers only the
-                       types the config lists. This command reads no config — it assumes no range is set and max_date is yesterday;
+  --window <w>         7d (default) — 近7天, date_type 21: the 7 days ending the last day the platform has data for — usually yesterday, in the early hours the day before
+                       1d — 近1天, date_type 20: that last day; 30d — 近30天, date_type 23: the 30 days ending it
+                       The window is what the page's date picker takes. The command reads the picker's date configuration first (GET /compass_api/config_center/data_range_v2,
+                       data_type shop_product_list, path /shop/commodity/product-list; one request, before any other, alone) and takes, for the type, the configuration's own range
+                       (min_date … max_date) when it sets both (not 0), otherwise the days ending its max_date (the last day with data); the picker offers only the types the
+                       configuration lists. The clock does not decide: found live at 02:04 on 2026-10-10, the configuration's last day with data was 2026-10-08, and a window
+                       ending yesterday (2026-10-09) was refused by the platform (st 100008 「日期校验失败」). When the window does not end yesterday (Beijing) one note says so
+                       on stderr — [WINDOW_NOT_YESTERDAY], before any list is asked — and the result's window says it too (endsYesterday false). A configuration that cannot
+                       be read (an error, a verification wall, a login that is gone, another shape) ends the run before any list request, with its own error: nothing falls back to "yesterday"
+                       and nothing is retried. Over --transport http the same read goes first (answered once without the page signature, 2026-10-10: the configuration, then page 1).
                        compass date-windows --biz shop_product_list --path /shop/commodity/product-list shows what the page reads.
 Filters — the page's own controls; each default is the page's default (all products):
   --keyword <text>     the search box 可搜索商品名称/ID (key_word, sent as given)
@@ -260,7 +275,8 @@ Transport and output:
 ${LIST_OUTPUT_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 罗盘 tab is open
   --out <file>         write the JSON result to a file
 
-Result: total (the platform's own count), returned, pages, complete, and rows. complete is true only when every page was read and nothing
+Result: window { begin, end, latestDate, endsYesterday, from } — the dates sent (Beijing days), the configuration's last day with data, whether the window ends yesterday, and which part of the
+configuration gave it (data_range_map <type> or max_date − N days) — dateType, dateTypeName, then total (the platform's own count), returned, pages, complete, and rows. complete is true only when every page was read and nothing
 went wrong; otherwise incomplete lists each reason: the page cap or --limit, the ceiling, a page with fewer rows than its page number and
 the total leave for it (short or empty), more rows than the page size, a total that changed between pages, a product id on two rows, more
 rows than the total. An error on any page (a refusal, a verification wall, a login answer, a changed answer) ends the run with no rows
@@ -278,8 +294,10 @@ Evidence: the default request was seen live (page 1: 2026-09-28 / 29), and every
 each in page 1's form with only page_no changed and no sort field, complete, as many distinct ids as the total) — the fields and values
 --all sends. Seen live since (2026-10-09, docs/VALIDATION.md section 34): --window 30d --all and --tab advertised --all, each read to its end and complete, and --window 1d (page 1
 only); with four pages in flight the whole list was read complete and gave the same rows in the same order as one page after another (section 41). The filters, the other tabs, the
-sort and the category and thresholds reads come from the page's own code and were NOT seen sent live; neither was a real list's incomplete report. Not verified: the page's display,
-the category tree's values, the HTTP form of every page after the first and of the extra reads.
+sort and the category and thresholds reads come from the page's own code and were NOT seen sent live; neither was a real list's incomplete report. The date configuration read first (2026-10-10) is the
+picker's own request; this command reading it first and taking the window from it was seen live once (2026-10-10 02:34, 近7天 with --all: the window sent was 2026-10-02 … 2026-10-08 while the
+platform's last day with data was 2026-10-08, complete; section 46) — 近1天 and 近30天 were not run that way. Not verified: the page's display,
+the category tree's values, the HTTP form of every page after the first and of the other extra reads (the date configuration read and page 1 answered over HTTP once, 2026-10-10).
 `;
 
 /** One page of the product list, checked against the contract above. Exported for tests. */
@@ -301,13 +319,40 @@ export function productRow(row) {
 
 // ---- the window ----------------------------------------------------------------------------------------------------------
 
-/** A quick window from "today" (a Beijing date, YYYY-MM-DD): { kind, dateType, name, begin, end } — `days` days ending yesterday. */
-export function windowOf(kind, today = beijingDate(0)) {
+/**
+ * The quick window the page's date picker takes for a window kind, from the date configuration it read (`config`: the data_range_v2 answer; date-windows.mjs checks it and quickWindowOf
+ * is the picker's rule): { kind, dateType, name, begin, end, latestDate, from } — the type's own range when the configuration sets one, else the days ending its last day with data;
+ * `latestDate` is that last day (null when the configuration names none) and `from` says which part of the configuration gave the window. A configuration with no last day with data
+ * and no range of its own for the type gives no window — the page would have no date to ask the list with — and is SCHEMA_MISMATCH: nothing falls back to "yesterday".
+ */
+export function windowOf(kind, config, what = DATE_CONFIG) {
     if (!Object.hasOwn(WINDOWS, kind)) throw new TypeError(`unknown window ${kind}`);
     const w = WINDOWS[kind];
-    const noon = (d) => Date.parse(`${d}T12:00:00+08:00`);
-    const end = beijingDate(-1, noon(today));
-    return { kind, dateType: w.dateType, name: w.label, begin: beijingDate(-(w.days - 1), noon(end)), end };
+    const picked = quickWindowOf(config, Number(w.dateType), w.days, what);
+    if (picked === null) {
+        throw mismatch(what, `the configuration has no last day with data (max_date is 0) and no range of its own for ${w.label}, so the page would have no date to ask the list with`);
+    }
+    return { kind, dateType: w.dateType, name: w.label, begin: picked.begin, end: picked.end, latestDate: picked.latestDate, from: picked.from };
+}
+
+/**
+ * The date configuration read once, on the picker's own request (date-windows.mjs configRequest: data_type, path, Agw-Js-Conv), and the window taken from it. Any failure — an error of the
+ * platform, a wall (76), a login that is gone (77), an answer of another shape — ends the run with that error before anything else is asked; there is no fallback and no retry.
+ */
+async function readWindow(t, site, kind) {
+    const json = await readJson(t, site, configRequest(site, { biz: PICKER, path: PAGE_PATH }), { what: DATE_CONFIG });
+    return windowOf(kind, json, DATE_CONFIG);
+}
+
+/**
+ * The window does not end yesterday (Beijing): one note on stderr, before any list is asked — most often because the platform has not got yesterday's data yet (the early hours), which is
+ * the platform's last day with data and not a fault; the window is what the page's picker takes.
+ */
+function noteWindow(window, yesterday, ctx) {
+    if (window.end === yesterday) return;
+    const has = window.latestDate === null ? 'the date configuration names no last day with data' : `the platform has data up to ${window.latestDate}`;
+    const why = window.end < yesterday ? `yesterday's data (${yesterday}) is not ready yet` : `it ends after yesterday (${yesterday})`;
+    ctx.note?.(`[WINDOW_NOT_YESTERDAY] ${LABEL}: ${has}; the ${window.name} window is ${window.begin} … ${window.end} — ${why}`);
 }
 
 // ---- options ---------------------------------------------------------------------------------------------------------------
@@ -608,9 +653,12 @@ export async function run(opts, ctx, { transport = null } = {}) {
     // Every option is checked before the transport exists: a usage error sends nothing and opens nothing. How the requests travel decides how many are in flight by default.
     const paging = pagingOf(opts, transport?.kind ?? chooseTransport(opts, ctx));
     const filters = filtersOf(opts);
-    const window = windowOf(filters.window.name, beijingDate(0, nowOf(ctx)));
     const t = transport ?? await makeTransport(site, opts, ctx);
     try {
+        // The page's date picker reads its configuration first and the list waits for the window it gives: so does this command — one read, alone, before every other request.
+        const window = await readWindow(t, site, filters.window.name);
+        const yesterday = beijingDate(-1, nowOf(ctx));
+        noteWindow(window, yesterday, ctx);
         let category = null;
         if (filters.categoryPath) {
             const found = await readCategoryTree(t, site);
@@ -640,7 +688,7 @@ export async function run(opts, ctx, { transport = null } = {}) {
         return {
             result: {
                 site: site.id, command: 'product-list', dateType: window.dateType, dateTypeName: window.name,
-                window: { begin: window.begin, end: window.end },
+                window: { begin: window.begin, end: window.end, latestDate: window.latestDate, endsYesterday: window.end === yesterday, from: window.from },
                 filters: {
                     keyword: filters.keyword, category: category ? { path: category.path, names: category.names } : null,
                     saleType: filters.saleType.name, contentType: CARD_TABS.has(filters.tab.code) ? 'card' : filters.contentType.name, tab: filters.tab.name,

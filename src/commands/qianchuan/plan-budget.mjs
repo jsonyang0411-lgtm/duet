@@ -1,9 +1,12 @@
 // `qianchuan plan-budget`: change the DAILY budget (每日预算) of 千川 plans — the inline budget editor of the 全域推广 plan table (QC-08).
 //
-// CURRENT VERIFICATION (2026-09-30): registered; offline regression plus an authorized real test independently verified
-// one paused 控成本 推商品 plan: 300 to 400 yuan; a 1-yuan change was refused. Other variants remain unverified.
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 33, 38 and 44, each on test plans this tool had made itself and each read back
+// (the first real test, 2026-09-30, raised one paused 控成本 推商品 plan from 300 to 400 yuan; a 1-yuan change was refused): one future-scheduled test plan 300 → 400 (控成本 and 放量), two plans in one request → 500,
+// one 乘方 test plan 300 → 400 with the React table's body (no AdsData; section 44), and once the same request without the page's signature or the CSRF token, sent by tools/http-write-probe.mjs (section 38; `dy`
+// writes stay page-only). NOT run for real: lowering a budget (every real change was a raise), a plan with spend, 推直播间 plans, more than two plans in one request, two to ten 乘方 plans in one request, the
+// asynchronous path for more than ten plans, a Vue 乘方 table.
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
-// The historical implementation evidence follows. See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
+// The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
 // THE REQUEST, as the plan table's own code builds it (bundle store qianchuan, app `qc/uni-pmc`, gfversion 1.0.1.1169, read 2026-09-29;
 // the request layer is described in plan-common.mjs — the account is in the query only):
@@ -64,10 +67,16 @@
 // 商品乘方 table's (index~31.06859b53.js module 374377 @73124, hosted by that table's 投放设置 cell, index~32.cacf31fe.js @19078; its edit panel, module 645548 @69940, calls the same `VV` @71533). Neither
 // tests the plan's marGoal. THE WHITELIST VARIANT OF THE EDITOR belongs to the 乘方 cell ONLY: it swaps its inline editor for a React component, `OverallEditBudget`, when the page's whitelist has
 // `pmc_overall_edit_budget_upgrade` (module 374377: the component is loaded from the separate package `@qianchuan-vmok/pmc-react/components` @74031, the flag is read @74280, `showEditIcon: !x`
-// @76125, the component sits in the `icon` slot when the flag is set @76534); the 全域 cell has no such swap. That component's save request and rules are NOT in the code store (the name occurs only in that
-// cell), so the request above is the inline editor's — the non-whitelist path of both cells — and whether the component sends the same request was not read: for a 乘方 plan on an account whose whitelist
-// has the flag the page's own request is unknown (qianchuan account-features shows the flag). The one verified tool budget write (a paused 控成本 推商品 plan of the 全域 table) shows the platform accepts this request;
-// it does not show that the whitelist component builds it.
+// @76125, the component sits in the `icon` slot when the flag is set @76534); the 全域 cell has no such swap. (When this was first read, that component's save request and rules were NOT in the code store and
+// the request above was only the inline editor's — the non-whitelist path of both cells; the component's writer was found afterwards, 2026-10-09: the next paragraph.) The tool's budget writes on 全域 plans
+// (paused test plans, 控成本 and 放量: docs/VALIDATION.md sections 21, 33) showed that the platform accepts the request above; the React editor's request (next paragraph) was accepted too, on a 乘方 plan, on 2026-10-10 (section 44).
+//
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's writer and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
+// the page redirects the 乘方 list and detail to it), whose row budget cell (overall-prom/page.eec1419495.js `iW` @122916 → `iH` @122844 → module 97886 `u` of the React remote, async-main.7592535af6.js @526285) sends
+// { UpdateBudgetInfos: [el, …], ForceAsync } — the same element, NO AdsData (the module 97886 that the earlier reading of the page code could not find in the store is defined there). A run that holds a 乘方 plan
+// reads the whitelist once and builds that body when the flag is true (reactBudgetBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the 全域 plans'
+// body has the AdsData key). On the Vue table with pmc_overall_edit_budget_upgrade true the page opens the React editor for a row: not modeled (the body stays the one above; a note says so). A run of
+// 全域 plans reads nothing extra and builds what it always built.
 
 import { usageError } from '../../errors.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
@@ -77,17 +86,32 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, BUDGET_MODES, checkAccountOption, enumName, mismatch, qianchuanContext } from './common.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
 import {
     BUDGET_PATH, ID_HINT, MAX_PLANS, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, parseOperationAnswer, planWriteParts,
 } from './plan-common.mjs';
 import { addSceneNotes, lockReason, readPlanState } from './plan-state.mjs';
 
-/** What the notes say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page has this write as a row cell there, and nothing of this tool has met such a plan yet. */
-export const SCENE_ENTRY = 'the 乘方 table has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds UniBudgetCell (index~31.06859b53.js @73124), whose edit panel (index~31 @69940) '
-    + 'calls VV (index~161.faf99eb4.js @21786), the function the 全域 table\'s panel calls too — so the request of this command is the page\'s own for a 乘方 plan on an account whose whitelist lacks '
-    + 'pmc_overall_edit_budget_upgrade; with that flag the page opens OverallEditBudget instead (a React component of another package, not in the code store: its request is unknown), and the dialog of its '
-    + 'batch bar 预算 (index~34.8bde2756.js @35977 `e6`) is React as well under pmc_batch_budget_upgrade (index~22.46419a59.js @16291) — read the account\'s flags first (qianchuan account-features); '
-    + 'no write of this tool has been run against a 乘方 plan yet';
+/**
+ * What the note of a run says of its 商品乘方 plans (plan-state.mjs sceneNotes): the page-code place of THIS write in the table the account works in (overall-table.mjs), and what has been run for real
+ * on such a plan (OVERALL_RUN). `info` is chooseOverallBody's answer for the run.
+ */
+export function sceneEntry(info) {
+    if (info?.table === 'react') {
+        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row budget cell (overall-prom/page.eec1419495.js \`iW\` @122916 → \`iH\` @122844 → module 97886 \`u\` of the React remote, `
+            + 'async-main.7592535af6.js @526285) posts { UpdateBudgetInfos: [{ ID, AdId, Value, AdBudget, DeliveryExtra }], ForceAsync } and NO AdsData: the body this command builds for a 乘方 plan on this table '
+            + '(Value is yuan × 100000; the page\'s minimum is 300 yuan and its smallest change 100, shown as pageRules); the batch bar\'s 预算 action (`eU` @275990 of the same page → the dialog module 5471, '
+            + '27.e82f7d4770.js @122777, whose submit is the builder `by` of module 97886) posts the list of its rows the same way, so a run of two to ten 乘方 plans is that action\'s request; '
+            + `what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.budget}`;
+    }
+    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds UniBudgetCell '
+        + '(index~31.06859b53.js @73124), whose edit panel (index~31 @69940) calls VV (index~161.faf99eb4.js @21786), the function the 全域 table\'s panel calls too — so the request of this command is the page\'s own '
+        + `for a 乘方 plan there (with pmc_overall_edit_budget_upgrade the row opens the React editor instead: its writer is the React one); ${VUE_UNRUN}`;
+}
+
+/** The note of a run on the Vue table whose account also has pmc_overall_edit_budget_upgrade: the one combination of the two bodies this command does not model (overall-table.mjs). */
+export const EDITOR_FLAG_NOTE = 'pmc_overall_edit_budget_upgrade is true on this account: on the Vue 乘方 table the page opens the React budget editor for a row, which posts no AdsData; this command still sends the body '
+    + 'it always sent (with AdsData) there — which body the page sends for that combination (the Vue table with the React editor) is not modeled, and it is not the combination of the account the React table was read on';
 
 /** The page's absolute maximum for a typed budget, in yuan (`WpK` = 999999999.99, uni-pmc index~142 module 510301) and in units of 1/100000 yuan. */
 export const MAX_UNITS = 99999999999000;
@@ -120,7 +144,7 @@ Platform function: the inline 每日预算 editor of a plan row in the 全域推
 plan and nothing else. One request per run: POST /ad/api/data/v1/creation/batch_update_budget { UpdateBudgetInfos: [el], AdsData: [el],
 ForceAsync: false } with el = { ID, AdId, Value, AdBudget, DeliveryExtra: null } — Value and AdBudget are the budget in 1/100000 yuan (yuan × 100000,
 an exact integer), the page's own conversion. More than ${MAX_PLANS} plans are the page's asynchronous task and are not offered.
-${SCOPE_HELP}A plan's state is read with the request qianchuan campaign-detail sends. A plan whose budgetMode is not 0 (daily; -1 unlimited, 1 total) or
+${SCOPE_HELP}${overallHelp('{ UpdateBudgetInfos: [el, …], ForceAsync } with the same elements and NO AdsData — the row budget cell of overall-prom/page.eec1419495.js, module 97886 `u` of the React remote @526285, and the batch bar\'s 预算 action for two to ten plans (`eU` @275990 → the dialog module 5471 of 27.e82f7d4770.js, which submits through the same builder)', OVERALL_RUN.budget)}A plan's state is read with the request qianchuan campaign-detail sends. A plan whose budgetMode is not 0 (daily; -1 unlimited, 1 total) or
 whose budgetModeView is not 0 (1001 is a 7-day package) is BLOCKED (FAILED, nothing sent): this command sets the daily budget and never a mode;
 so is a plan that reads as deleted. A plan that is blocked is not read for its budget (an unlimited plan may carry none), so it never stops the other plans of the run;
 a plan that would be written must carry its budget as a string of digits, else the run stops with SCHEMA_MISMATCH and nothing is sent. A blocked plan whose budget number equals the request
@@ -136,14 +160,16 @@ The page's own rules for a typed budget are shown as "pageRules" per plan and ar
 推直播间 plans (its actions are start and pause only), and this command does not refuse a 推直播间 plan; the platform decides. (For 推直播间 plans that sentence was overtaken by the check recorded in the
 last paragraph below; it still holds for every other kind of plan.) If the platform says the change is processed asynchronously (isAsync), nothing
 is acknowledged by that alone and the read-back may still show the old budget: read the plan again later.
-${availability('grade B (the plan table\'s own code)', 'one paused 控成本 推商品 plan: 300 to 400 yuan; a 1-yuan change was refused')}${OUTCOMES_HELP}${RESTORE_HELP}A budget that read with more than two decimals before the write has no restore entry
+${availability('grade B (the plan table\'s own code)',
+    'raising the daily budget of one future-scheduled test plan, 300 → 400 yuan (控成本: sections 21, 33; 放量: section 33), of two plans in one request, → 500 (section 21), and of one 乘方 test plan with the React table\'s body, 300 → 400 (section 44); a 1-yuan change was refused (2026-09-30); the same request without the page\'s signature or the CSRF token once, sent by tools/http-write-probe.mjs, not by a `dy` write (section 38)',
+    'lowering a budget (every real change was a raise), a plan with spend, a 推直播间 plan, more than two plans in one request, two to ten 乘方 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table')}${OUTCOMES_HELP}${RESTORE_HELP}A budget that read with more than two decimals before the write has no restore entry
 (this command writes two decimals, like the page's input); the result says so.
 Live plans (推直播间), checked afterwards (this overtakes the sentence above about the kinds of plan, for them): the row's budget cell is the same component for every kind of plan, gated by the platform's
 budgetEditOperation flag, and its save is the same call, so this command sends the row's request for a live plan, in the same units; only the batch bar of the live table has no budget
 change. The page adds a warning (not a refusal) for a 控成本 live plan whose budget is below the platform's suggested budget; this command reads no suggestion.
-On an account whose page whitelist has pmc_overall_edit_budget_upgrade the same cell opens another editor instead (a component loaded from a separate package, for every kind of plan): its save request was
-not read, so the request above is the inline editor's, and whether that component sends the same request is not known (the one verified budget write shows the platform accepts this request, not that the
-whitelist component builds it).
+On an account whose page whitelist has pmc_overall_edit_budget_upgrade the 乘方 table's budget cell opens another editor instead (the React component \`OverallEditBudget\` of the separate package \`@qianchuan-vmok/pmc-react\`);
+its save request was found afterwards (module 97886 of the React remote: { UpdateBudgetInfos, ForceAsync }, no AdsData) and a run on a 乘方 plan builds it when the account's 乘方 table is the React page (see the 商品乘方 paragraph
+above; the platform accepted it on a 乘方 plan on 2026-10-10, docs/VALIDATION.md section 44); the 全域 table's cell has no such swap and keeps the inline editor and the request above (budget writes on 全域 plans, sections 21, 33, show the platform accepts that request).
 `;
 
 const kindOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'a list' : typeof v);
@@ -202,14 +228,27 @@ export function targetsOf(opts) {
     return parseIdList(opts.id, { name: 'id', max: MAX_PLANS }).map((id) => ({ id, to, from }));
 }
 
-/** The request body for these budgets: the page's `h` — the same element list as UpdateBudgetInfos and AdsData, ForceAsync from the count. */
-export function budgetBody(entries) {
-    if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_PLANS) throw new RangeError(`budgetBody takes 1 to ${MAX_PLANS} plans`);
-    const list = entries.map(({ id, units }) => {
-        if (typeof id !== 'string' || !Number.isSafeInteger(units) || units <= 0 || units > MAX_UNITS) throw new TypeError('budgetBody: an entry needs a plan id and a budget in units');
+/** The elements of the budget request, one per plan: the page's `{ ID, AdId, Value, AdBudget, DeliveryExtra }` (both tables' writers build this element). */
+function budgetElements(entries, name) {
+    if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_PLANS) throw new RangeError(`${name} takes 1 to ${MAX_PLANS} plans`);
+    return entries.map(({ id, units }) => {
+        if (typeof id !== 'string' || !Number.isSafeInteger(units) || units <= 0 || units > MAX_UNITS) throw new TypeError(`${name}: an entry needs a plan id and a budget in units`);
         return { ID: id, AdId: id, Value: units, AdBudget: units, DeliveryExtra: null };
     });
+}
+
+/** The request body for these budgets: the page's `h` — the same element list as UpdateBudgetInfos and AdsData, ForceAsync from the count. */
+export function budgetBody(entries) {
+    const list = budgetElements(entries, 'budgetBody');
     return { UpdateBudgetInfos: list, AdsData: list, ForceAsync: entries.length > 10 };
+}
+
+/**
+ * The request body as the React 乘方 table's row budget cell builds it (module 97886 `u` of the React remote, qc-pmc async-main.7592535af6.js @526285 / @526920, overall-table.mjs): the same
+ * elements as UpdateBudgetInfos and ForceAsync from the count — and no AdsData.
+ */
+export function reactBudgetBody(entries) {
+    return { UpdateBudgetInfos: budgetElements(entries, 'reactBudgetBody'), ForceAsync: entries.length > 10 };
 }
 
 /** Why a plan is blocked for a daily-budget change, as a list (empty: not blocked). */
@@ -256,6 +295,8 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const states = await mapLimit(targets, (target) => readPlanState(t, account, target.id));
+        // A 乘方 plan is written with the body of the table the account works in (overall-table.mjs); a run that mixes 乘方 plans and others is refused under the React table.
+        const overall = await chooseOverallBody(t, account, states, { command: 'plan-budget', difference: 'its row budget editor sends no AdsData, which the 全域 table\'s does' });
         const wanted = new Map(targets.map((target) => [target.id, target.to]));
         const read = (state) => budgetUnits(state, `计划 ${state.id} 的日预算`);
         // A blocked plan is never written, so its budget is not needed: shown when the detail carries a string of digits, null (and "(no budget)") when it does not.
@@ -285,7 +326,8 @@ export async function run(opts, ctx) {
         let describedIds = [];
         const request = (accepted) => {
             describedIds = accepted.map((p) => p.id);
-            return planWriteParts(account, BUDGET_PATH, budgetBody(accepted.map((p) => ({ id: p.id, units: wanted.get(p.id).units }))));
+            const entries = accepted.map((p) => ({ id: p.id, units: wanted.get(p.id).units }));
+            return planWriteParts(account, BUDGET_PATH, overall?.style === 'react' ? reactBudgetBody(entries) : budgetBody(entries));
         };
         let answered = null;
         const outcome = await runWritePlan({
@@ -312,7 +354,8 @@ export async function run(opts, ctx) {
             outcome.restore = outcome.restore.filter((r) => !droppedRestores.includes(r.targetId));
             outcome.notes = [...(outcome.notes ?? []), `no restore entry for ${droppedRestores.join(', ')}: the budget it read before has more than two decimals, which this command does not write (the page's input takes two); currentValue says what it was`];
         }
-        addSceneNotes(outcome, states, SCENE_ENTRY);
+        addSceneNotes(outcome, states, sceneEntry(overall));
+        if (overall?.table === 'vue' && overall.budgetEditorFlag === true) outcome.notes = [...(outcome.notes ?? []), EDITOR_FLAG_NOTE];
         const answer = answered === null ? null : {
             isAsync: typeof answered.isAsync === 'boolean' ? answered.isAsync : null,
             taskId: (typeof answered.taskId === 'string' && /^\d+$/.test(answered.taskId)) || Number.isSafeInteger(answered.taskId) ? String(answered.taskId) : null,
@@ -326,9 +369,17 @@ export async function run(opts, ctx) {
             extra: {
                 evidence: describedIds.length ? {
                     grade: 'B', seenOnTheWire: false,
-                    basis: 'the plan table\'s inline budget editor builds exactly this request (uni-pmc index~36 @60615 → module 692226 `VV` @21785 → `pG` @81631); on an account whose page whitelist has '
-                        + 'pmc_overall_edit_budget_upgrade the cell opens the component OverallEditBudget instead, whose save request was not read',
+                    basis: overall?.style === 'react'
+                        ? 'the React 乘方 table\'s row budget cell builds this request (overall-prom/page.eec1419495.js `iW` @122916 → `iH` @122844 → module 97886 `u`, async-main.7592535af6.js @526285; endpoint wrapper @234123); for two to ten plans the batch bar\'s 预算 action builds the list through the same builder (`eU` @275990 → the dialog module 5471 of 27.e82f7d4770.js @122777); '
+                            + `what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.budget}; no native UI request capture of it exists (the 全域 table's editor, with AdsData in the body, was accepted on 全域 plans from 2026-09-30 on)`
+                        : overall !== null
+                            ? 'the Vue 乘方 table\'s row budget cell builds this request (uni-pmc index~31 @73124 UniBudgetCell → module 692226 `VV` @21785 → `pG` @81631, the 全域 table\'s writer); '
+                                + `${VUE_UNRUN}; no native UI request capture of it exists; with pmc_overall_edit_budget_upgrade the page opens the React editor for a row instead, which posts no AdsData (not modeled: a note says so)`
+                            : 'the plan table\'s inline budget editor builds exactly this request (uni-pmc index~36 @60615 → module 692226 `VV` @21785 → `pG` @81631); the 全域 table\'s cell has no whitelist variant of the editor — on an account whose page '
+                                + 'whitelist has pmc_overall_edit_budget_upgrade the 乘方 table\'s cell opens the React component OverallEditBudget instead, whose save request was found in the saved page code (module 97886 of the React remote; this command '
+                                + 'builds it for a 乘方 plan on the React table, and the platform accepted it on 2026-10-10: docs/VALIDATION.md section 44); budget writes with this request were accepted on 全域 plans from 2026-09-30 on (sections 21, 33, 38)',
                 } : null,
+                ...(overall === null ? {} : { overallTable: overallTableBlock(overall) }),
                 requestedValues: describedIds.map((id) => ({ id, yuan: wanted.get(id).text, value: wanted.get(id).units })),
                 ...(answer ? { answer } : {}),
                 state: states.map((s, i) => {

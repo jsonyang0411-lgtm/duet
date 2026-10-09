@@ -41,9 +41,9 @@ test('REG-05: no document calls the write base\'s interrupt snapshot pending, un
     assert.deepEqual(found, []);
 });
 
-test('REG-05: the README says what an interrupt prints for a write in flight, and that the missing line proves nothing; WRITE-PLAN section 4 says the hook is merged and was never seen on a real platform', () => {
-    const exitCodes = read('README.md').split('\n').find((l) => l.startsWith('- 退出码：'));
-    assert.ok(exitCodes !== undefined, 'the README has its exit-code line');
+test('REG-05: the reference (docs/REFERENCE.md, the README until 2026-10-10) says what an interrupt prints for a write in flight, and that the missing line proves nothing; WRITE-PLAN section 4 says the hook is merged and was never seen on a real platform', () => {
+    const exitCodes = read('docs/REFERENCE.md').split('\n').find((l) => l.startsWith('- 退出码：'));
+    assert.ok(exitCodes !== undefined, 'the reference (docs/REFERENCE.md) has its exit-code line');
     const interrupt = exitCodes.slice(exitCodes.indexOf('130 中断'));
     assert.match(interrupt, /写请求在途/, 'the exit-code line says a write in flight is named on an interrupt');
     assert.match(interrupt, /快照/);
@@ -81,7 +81,7 @@ test('REG-06: VALIDATION section 25 lists every commit of the work (5d24fc4 amon
 
 test('checker: what the documents promise about the snapshot is tied to the code or to a check — the number of targets, the api --execute exception, the limit the code does not guarantee, the convention for a missing line, the next step, the never-seen statement', () => {
     const targets = Number(/const SNAPSHOT_TARGETS = (\d+);/.exec(read('src/write-plan.mjs'))[1]);
-    const exitCodes = read('README.md').split('\n').find((l) => l.startsWith('- 退出码：'));
+    const exitCodes = read('docs/REFERENCE.md').split('\n').find((l) => l.startsWith('- 退出码：'));
     assert.match(exitCodes, new RegExp(`最多 ${targets} 个加总数`));
     assert.match(exitCodes, /不经过写入底座的 `api --execute`/);
     const limits = read('docs/WRITE-PLAN.md').split('\n').find((l) => l.startsWith('**已知限制**'));

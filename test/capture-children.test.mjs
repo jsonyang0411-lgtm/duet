@@ -433,7 +433,10 @@ test('C-01: when the bypass could not be switched on the run says so — [ARMED]
     assert.equal(r.code, 1);
 });
 
-test('C-01: the bypass is asked of the page and of frames of other sites, never of a service worker or a dedicated worker', async () => {
+// (a dedicated worker too, since the QP-E01 investigation: the page's bypass does not reach a worker's own requests — measured, Chrome 154: on a page a service worker controls, a worker's
+// POST went to the service worker, and the first one it forwarded after arming reached the server in 6 runs of 6 with a service worker a navigation started; tools/capture-e2e.mjs url-mode-service-worker-worker. The rows
+// service-worker-worker and -nav-worker were stopped in the SERVICE WORKER's session, not in the page's: their worker's first request was a GET.)
+test('C-01: the bypass is asked of the page, of frames of other sites and of dedicated workers, never of a service worker', async () => {
     let frame;
     const r = await runCapture(ARGV, [async (page) => {
         frame = page.attachChild({ sessionId: 'S1', url: FRAME, waiting: false });
@@ -442,7 +445,8 @@ test('C-01: the bypass is asked of the page and of frames of other sites, never 
         await frame.ready(); await settle(page);
     }, async () => {}], { tab: { targetId: TAB, href: URL_('/a') } });
     assert.deepEqual(r.page.calls('Network.setBypassServiceWorker', 'S1').map((c) => c.params.bypass), [true, false]);
-    for (const sid of ['SW1', 'W1']) assert.equal(r.page.calls('Network.setBypassServiceWorker', sid).length, 0, sid);
+    assert.deepEqual(r.page.calls('Network.setBypassServiceWorker', 'W1').map((c) => c.params.bypass), [true, false]);
+    assert.equal(r.page.calls('Network.setBypassServiceWorker', 'SW1').length, 0, 'SW1');
     assert.equal(r.page.calls('Network.setBypassServiceWorker', undefined).filter((c) => !c.sessionId).length, 2);
 });
 

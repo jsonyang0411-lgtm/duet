@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as mod from '../src/commands/compass/date-windows.mjs';
-import { DATE_TYPES, PATH, dateWindowsOf, pickerOf } from '../src/commands/compass/date-windows.mjs';
+import { DATE_TYPES, PATH, configRequest, dateWindowsOf, pickerOf, quickWindowOf } from '../src/commands/compass/date-windows.mjs';
+import { diagnosisWindow } from '../src/commands/compass/search-diagnosis.mjs';
+import { SITES } from '../src/sites.mjs';
 import { fakeTransport, query, readMatrix, run } from './compass-analysis-harness.mjs';
 
 // 罗盘 date picker configuration (data_range_v2). Every date, id and name is made up; the shape is the one all 48 captured answers (in the 31 page captures of 2026-09-28)
@@ -142,5 +144,80 @@ test('date-windows: help names the request, both options, the page\'s reading of
     assert.match(mod.help, /--path <path>/);
     assert.match(mod.help, /activity_id with date_type 100/);
     assert.match(mod.help, /a 0 is shown as 1970-01-01 — for 近1天 \/ 近7天 \/ 近30天 the picker then takes the 1 \/ 7 \/ 30 days ending latestDate/);
-    assert.match(mod.help, /Not verified: .*HTTP form/);
+    assert.match(mod.help, /Not verified: .*the HTTP form of pickers other than shop_product_list \(that one answered over HTTP once, 2026-10-10, without the page signature\)/);
+});
+
+// ---- the picker's request and its quick windows, which other commands read the configuration for (product-list) -------------------------------------------------------------
+
+test('configRequest: the picker\'s request — GET data_range_v2, data_type then path, the one header Agw-Js-Conv; the path left out when none is given', () => {
+    const r = configRequest(SITES.compass, { biz: 'shop_product_list', path: '/shop/commodity/product-list' });
+    assert.equal(r.method, 'GET');
+    assert.equal(r.body, null);
+    const url = new URL(r.url);
+    assert.equal(url.origin + url.pathname, `https://compass.jinritemai.com${PATH}`);
+    assert.deepEqual([...url.searchParams], [['data_type', 'shop_product_list'], ['path', '/shop/commodity/product-list']], 'the captured key order');
+    assert.deepEqual(r.headers, [['Agw-Js-Conv', 'str']]);
+    assert.deepEqual([...new URL(configRequest(SITES.compass, pickerOf({ biz: 'video_rebuild' })).url).searchParams], [['data_type', 'video_rebuild']]);
+});
+
+/** A configuration answer with the given last day, and entries { type: [min, max] } of the data_range_map (days, or 0). */
+const config = (latest, entries = {}) => {
+    const a = answer();
+    a.data.max_date = typeof latest === 'number' ? latest : BJ(latest);
+    a.data.data_range_map = Object.fromEntries(Object.entries(entries).map(([type, [min, max]]) => [type, { min_date: typeof min === 'number' ? min : BJ(min), max_date: typeof max === 'number' ? max : BJ(max), max_range: 31 }]));
+    return a;
+};
+
+test('quickWindowOf: the picker\'s rule — the date type\'s own range when it sets both bounds, else the days ending max_date (the last day with data), else none', () => {
+    // the entry of the type, both bounds set: that range, whatever max_date is
+    assert.deepEqual(quickWindowOf(answer(), 21, 7), { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', from: 'data_range_map 21' });
+    assert.deepEqual(quickWindowOf(config('2026-10-08', { 21: ['2026-10-01', '2026-10-05'] }), 21, 7), { begin: '2026-10-01', end: '2026-10-05', latestDate: '2026-10-08', from: 'data_range_map 21' },
+        'latestDate is the configuration\'s, the window the entry\'s');
+    // no entry for the type: the 1 / 7 / 30 days ending max_date — an entry of ANOTHER type changes nothing
+    const noEntry = config('2026-10-08', { 21: ['2026-10-01', '2026-10-05'], 999: ['2025-10-09', '2026-10-08'] });
+    assert.deepEqual(quickWindowOf(noEntry, 20, 1), { begin: '2026-10-08', end: '2026-10-08', latestDate: '2026-10-08', from: 'max_date' });
+    assert.deepEqual(quickWindowOf(noEntry, 23, 30), { begin: '2026-09-09', end: '2026-10-08', latestDate: '2026-10-08', from: 'max_date − 29 days' });
+    assert.deepEqual(quickWindowOf(config('2026-10-08'), 21, 7), { begin: '2026-10-02', end: '2026-10-08', latestDate: '2026-10-08', from: 'max_date − 6 days' });
+    // an entry with a bound that is 0 is not set: the picker falls back (e.max_date && e.min_date)
+    assert.deepEqual(quickWindowOf(config('2026-10-08', { 21: [0, '2026-10-05'] }), 21, 7), { begin: '2026-10-02', end: '2026-10-08', latestDate: '2026-10-08', from: 'max_date − 6 days' });
+    assert.deepEqual(quickWindowOf(config('2026-10-08', { 21: ['2026-10-01', 0] }), 21, 7), { begin: '2026-10-02', end: '2026-10-08', latestDate: '2026-10-08', from: 'max_date − 6 days' });
+    assert.deepEqual(quickWindowOf(config('2026-10-08', { 21: [0, 0] }), 21, 7).from, 'max_date − 6 days');
+    // no max_date and no entry: the picker has no window, and the page asks for no list
+    assert.equal(quickWindowOf(config(0), 21, 7), null);
+    assert.equal(quickWindowOf(config(0, { 21: [0, '2026-10-05'] }), 21, 7), null);
+    assert.deepEqual(quickWindowOf(config(0, { 21: ['2026-10-01', '2026-10-05'] }), 21, 7), { begin: '2026-10-01', end: '2026-10-05', latestDate: null, from: 'data_range_map 21' },
+        'an entry is a window without max_date, and then there is no last day with data to name');
+});
+
+test('quickWindowOf: across a month, a year and a leap day; the Beijing day of the epoch second, whatever the hour', () => {
+    const at = (latest, days) => { const w = quickWindowOf(config(latest), days === 1 ? 20 : days === 7 ? 21 : 23, days); return [w.begin, w.end]; };
+    assert.deepEqual(at('2026-01-03', 7), ['2025-12-28', '2026-01-03']);
+    assert.deepEqual(at('2026-01-03', 30), ['2025-12-05', '2026-01-03']);
+    assert.deepEqual(at('2028-03-01', 7), ['2028-02-24', '2028-03-01'], 'a leap year has a 29th of February');
+    assert.deepEqual(at('2026-03-01', 30), ['2026-01-31', '2026-03-01']);
+    assert.deepEqual(at('2028-03-01', 1), ['2028-03-01', '2028-03-01']);
+    // the last second of a Beijing day, and the first second of the next one (16:00:00 UTC)
+    assert.equal(quickWindowOf(config(BJ('2026-10-08') + 86399), 21, 7).end, '2026-10-08');
+    assert.equal(quickWindowOf(config(BJ('2026-10-08') + 86400), 21, 7).end, '2026-10-09');
+});
+
+test('quickWindowOf: an entry whose range ends before it starts is SCHEMA_MISMATCH, and the contract of the answer is date-windows\' own', () => {
+    assert.throws(() => quickWindowOf(config('2026-10-08', { 21: ['2026-10-05', '2026-10-01'] }), 21, 7), (e) => e.code === 'SCHEMA_MISMATCH' && /data_range_map\.21: the range starts \(2026-10-05\) after it ends \(2026-10-01\)/.test(e.message));
+    const broken = config('2026-10-08');
+    delete broken.data.activity_info;
+    assert.throws(() => quickWindowOf(broken, 21, 7), (e) => e.code === 'SCHEMA_MISMATCH' && /activity_info/.test(e.message), 'the same contract check, not a copy of it');
+    const label = config('2026-10-08');
+    delete label.data.data_range_map;
+    assert.throws(() => quickWindowOf(label, 21, 7, '商品列表 date configuration'), (e) => e.code === 'SCHEMA_MISMATCH' && /^\[SCHEMA_MISMATCH\] 商品列表 date configuration: "data_range_map" is missing/.test(e.message), 'the caller\'s label leads the message');
+});
+
+test('quickWindowOf is the rule search-diagnosis reads for 近7天 (the picker\'s, one rule): the same window and the same words for where it came from', () => {
+    const configs = [answer(), config('2026-10-08'), config('2026-10-08', { 21: ['2026-10-01', '2026-10-05'] }), config('2026-10-08', { 21: [0, '2026-10-05'] }), config('2026-10-08', { 21: ['2026-10-01', 0] }),
+        config('2026-10-08', { 23: ['2026-09-01', '2026-10-05'] }), config(0), config(0, { 21: ['2026-10-01', '2026-10-05'] })];
+    for (const c of configs) {
+        const picked = quickWindowOf(c, 21, 7);
+        const diagnosis = diagnosisWindow(c);
+        if (picked === null) assert.equal(diagnosis, null);
+        else assert.deepEqual([picked.begin, picked.end, picked.from], [diagnosis.begin, diagnosis.end, diagnosis.from]);
+    }
 });

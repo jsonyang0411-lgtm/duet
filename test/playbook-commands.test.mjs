@@ -184,3 +184,71 @@ test('section 3 leads with `dy overview products` (the catalogue, the figures an
     assert.match(note, /overview products/, '3.3 points to the command');
     assert.match(note, /不能当作销售为 0/, 'and keeps the rule a join must not break');
 });
+
+// ---- the front page. README.md has been the repository's front page since 2026-10-10 (what the project is, a quick start, the rules of a write, what was verified live, an
+// index of the documents); the long reference it used to be is docs/REFERENCE.md. A front page rots the same way the PLAYBOOK would: its command lines, the commands it names and
+// its command counts are checked against the code, and it may not grow back into a reference.
+const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+const PLATFORM_SITES = ['qianchuan', 'compass', 'fxg', 'buyin'];
+
+test('every command line of the README front page is accepted by the command it names: its arguments get as far as asking for the transport (nothing is sent)', async () => {
+    const lines = commandLines(README);
+    assert.ok(lines.length >= 8, `the README's command lines were found (${lines.length})`);
+    const problems = [];
+    let reachedTransport = 0;
+    for (const { line, text } of lines) {
+        const tokens = words(text);
+        assert.ok(!tokens.includes('…'), `line ${line}: the front page has no abbreviated command line`);
+        const args = tokens.slice(2);
+        const command = [...PLATFORM_SITES, 'session', 'overview'].includes(args[0]) ? args[1] : args[0];
+        if (args.includes('--help') || args[0] === 'doctor') continue;
+        const r = await dispatch(filled(command, args));
+        if (r.err.includes(STUB)) reachedTransport += 1;
+        else problems.push(`line ${line}: ${text.slice(0, 110)} -> exit ${r.code}: ${r.err.replace(/\s+/g, ' ').slice(0, 260)}`);
+    }
+    assert.deepEqual(problems, []);
+    assert.ok(reachedTransport >= 5, `the lines were run (${reachedTransport})`);
+    // the front page shows PREVIEWS: a newcomer who copies a block must not write to the platform by doing so (the text says: look at the preview, then add --execute)
+    assert.deepEqual(lines.filter(({ text }) => words(text).includes('--execute')).map(({ line }) => line), [], 'no command line of the front page carries --execute');
+    assert.match(README, /不加 `--execute` 只是预览/, 'and it says so');
+    assert.match(README, /建成就是开着的/, 'and it says that a new plan is ON unless --pause-after-create follows');
+});
+
+test('the commands the README names in its tables and command lines exist', () => {
+    const everyName = new Set(Object.entries(SITE_COMMANDS).filter(([site]) => site !== 'session').flatMap(([, commands]) => Object.keys(commands)));
+    const problems = [];
+    let seen = 0;
+    for (const [, token] of README.matchAll(/`([^`\n]+)`/g)) {
+        const parts = token.split(' ');
+        if (Object.hasOwn(SITE_COMMANDS, parts[0]) && parts.length >= 2 && /^[a-z][a-z0-9-]*$/.test(parts[1])) {
+            seen += 1;
+            if (!Object.hasOwn(SITE_COMMANDS[parts[0]], parts[1])) problems.push(`${parts[0]} ${parts[1]} is not a command`);
+            continue;
+        }
+        // a bare command name of the form plan-budget, report-export …
+        if (/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/.test(token) && /^(plan|report|uni|overview)-/.test(token)) { seen += 1; if (!everyName.has(token)) problems.push(`${token} is not the name of a command of any site`); }
+    }
+    assert.deepEqual(problems, []);
+    assert.ok(seen >= 12, `command names were found (${seen})`);
+});
+
+test('the README\'s command counts are the registry\'s: the total, reads and writes, and each platform site', () => {
+    const count = (site) => Object.keys(SITE_COMMANDS[site]).length;
+    const isWrite = (module) => Object.hasOwn(module.options ?? {}, 'execute');
+    const all = PLATFORM_SITES.flatMap((site) => Object.values(SITE_COMMANDS[site]));
+    const writes = all.filter(isWrite).length;
+    const said = README.match(/\*\*(\d+) 条平台命令\*\*（(\d+) 读、(\d+) 写）：千川 (\d+)、罗盘 (\d+)、抖店 (\d+)、百应 (\d+)/);
+    assert.ok(said, 'the README states the counts in the one sentence this test reads');
+    assert.deepEqual(said.slice(1).map(Number), [all.length, all.length - writes, writes, count('qianchuan'), count('compass'), count('fxg'), count('buyin')]);
+    assert.ok(Object.hasOwn(SITE_COMMANDS, 'overview') && Object.hasOwn(SITE_COMMANDS.overview, 'products'), 'the cross-site command the README names beside them exists');
+});
+
+test('the README stays a front page: short, with the links a newcomer needs, and without the per-command table (that is docs/REFERENCE.md)', () => {
+    const lines = README.split('\n');
+    assert.ok(lines.length <= 150, `at most 150 lines (${lines.length})`);
+    assert.ok(README.length <= 20000, `at most 20 000 characters (${README.length})`);
+    assert.ok(Math.max(...lines.map((l) => l.length)) <= 400, 'no line is a wall of text');
+    for (const target of ['docs/PLAYBOOK.md', 'docs/REFERENCE.md', 'docs/HANDOFF.md', 'docs/VALIDATION.md', 'docs/MODULE-MAP.md']) assert.ok(README.includes(`](${target})`), `links to ${target}`);
+    assert.equal([...README.matchAll(/^\| `(?:overview|fxg|compass|qianchuan|buyin) [a-z][a-z-]*` \|/gm)].length, 0, 'no row of a per-command table: tools/dev/apply-registration.mjs and test/docs.test.mjs keep that table in docs/REFERENCE.md');
+    assert.match(fs.readFileSync(path.join(ROOT, 'docs', 'REFERENCE.md'), 'utf8'), /\]\(\.\.\/README\.md\)/, 'and the reference points back at the front page');
+});

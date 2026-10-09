@@ -156,7 +156,7 @@ const WORKER_OWNERS = ['of the site', 'of unknown origin', 'of a frame of this t
 const WORKER_STATES = ['started while armed', 'already gone', 'not attached, started while armed', 'not attached, already gone'];
 const CHECKS = ['windows this tab opened, and workers, that came and went again (Target.setDiscoverTargets)', 'the targets of this tab and site (Target.getTargets)', 'the service worker that controls this page'];
 export const UNCOVERED_KINDS = new Set([
-    'frames of other sites and service workers', 'service workers are not bypassed', 'service worker controlling this page',
+    'frames of other sites and service workers', 'service workers are not bypassed', 'service worker controlling this page', 'dedicated worker not bypassing service workers',
     'window opened by this tab', 'window opened by this tab (already closed)', 'new window while armed (opener not known)', 'new window while armed (opener not known, already closed)',
     'frame closed while armed', 'frame closed when the run left the page', 'open WebSocket', 'other tab of the site', 'out-of-process iframe',
     'service worker of the site', 'service worker of a frame of this tab', 'service worker of a related origin',
@@ -422,7 +422,32 @@ const pairs = (map) => [...map].sort(([a, x], [b, y]) => cmp(a, b) || x - y);
 const tally = (map) => pairs(map).map(([key, n]) => `${key} x${num(n)}`).join(', ');
 const names = (items) => `${items.slice(0, LIST_CAP).join(', ')}${items.length > LIST_CAP ? `, …+${num(items.length - LIST_CAP)}` : ''}`;
 
-/** A group written by the writer (method, host, path, count, queryKeys, bodyKinds, bodyKeys, via): grouped by (method, path), names masked. */
+// What the writer says the network layer reported of a request: the status of its answer (a number), or a failure in Chrome's words — its error (net::ERR_…) and, in parentheses, its
+// CORS error. Anything else, or a failure with a run of three digits in it, is not said.
+const statusOf = (value) => (Number.isSafeInteger(value) && value >= 100 && value <= 599 ? value : null);
+const FAILURE = /^net::ERR_[A-Z0-9_]{1,60}(?:\.[A-Za-z]{1,30})?(?: \([A-Za-z]{1,60}\))?$/;
+/** A failure the writer recorded, as Chrome's words or not at all. Exported for tests. */
+export function failureWord(value) {
+    if (typeof value !== 'string') return '<not a string>';
+    return FAILURE.test(value) && !/\d{3}/.test(value) ? value : '<other failure>';
+}
+// Why the writer lists a request as refused by the browser before it left (notSent): its sentences, said in fixed words (the Chrome words inside them are not repeated). One of them says that the RUN failed the
+// preflight (a --block text matched it).
+const WHY = [
+    [/^its CORS preflight was refused \([A-Za-z]{1,60}\)$/, 'preflight refused'],
+    [/^its CORS preflight failed \(net::ERR_[A-Z0-9_.]{1,60}\)$/, 'preflight failed'],
+    [/^its CORS preflight was failed by this run \(net::ERR_[A-Z0-9_]{1,60}(?:\.[A-Za-z]{1,30})?\)$/, 'preflight failed by the run'],
+    [/^it was given up while its CORS preflight still waited for an answer \(net::ERR_[A-Z0-9_.]{1,60}\)$/, 'given up while the preflight waited'],
+    [/^its CORS preflight was answered \d{3} \(net::ERR_[A-Z0-9_.]{1,60}\)$/, 'preflight answered without 2xx'],
+];
+/** A reason of notSent, in fixed words. Exported for tests. */
+export function whyWord(value) {
+    if (typeof value !== 'string') return '<not a string>';
+    const hit = WHY.find(([re]) => re.test(value));
+    return hit ? hit[1] : '<other reason>';
+}
+
+/** A group written by the writer (method, host, path, count, queryKeys, bodyKinds, bodyKeys, via; statuses and failures; why for notSent): grouped by (method, path), names masked. */
 function digestGrouped(value) {
     const by = new Map();
     let requests = 0;
@@ -433,7 +458,7 @@ function digestGrouped(value) {
         const pathText = maskPath(g.path);
         const key = `${method}\u0000${pathText}`;
         let e = by.get(key);
-        if (e === undefined) { e = { method, path: pathText, count: 0, hosts: new Set(), types: new Set(), vias: new Set(), query: new Set(), bodyKinds: new Set(), bodyKeys: new Set() }; by.set(key, e); }
+        if (e === undefined) { e = { method, path: pathText, count: 0, hosts: new Set(), types: new Set(), vias: new Set(), query: new Set(), bodyKinds: new Set(), bodyKeys: new Set(), statuses: new Set(), failures: new Set(), why: new Map() }; by.set(key, e); }
         let count = 1;
         if (Number.isSafeInteger(g.count) && g.count >= 0) count = Math.min(g.count, 1e9); else unreadable += 1;
         e.count += count;
@@ -444,9 +469,13 @@ function digestGrouped(value) {
         for (const k of list(g.queryKeys).slice(0, SCAN_CAP)) e.query.add(maskName(k, 'key'));
         for (const k of list(g.bodyKinds).slice(0, SCAN_CAP)) e.bodyKinds.add(word(k, BODY_KINDS));
         for (const k of list(g.bodyKeys).slice(0, SCAN_CAP)) e.bodyKeys.add(maskName(k, 'key'));
+        for (const v of list(g.statuses).slice(0, SCAN_CAP)) { const status = statusOf(v); if (status !== null) e.statuses.add(status); }
+        for (const f of list(g.failures).slice(0, SCAN_CAP)) e.failures.add(failureWord(f));
+        for (const w of list(g.why).slice(0, SCAN_CAP)) bump(e.why, whyWord(w));
     }
     const groups = [...by.values()].sort((a, b) => cmp(a.path, b.path) || cmp(a.method, b.method))
-        .map((e) => ({ method: e.method, path: e.path, count: e.count, hosts: sorted(e.hosts), types: sorted(e.types), vias: sorted(e.vias), query: sorted(e.query), bodyKinds: sorted(e.bodyKinds), bodyKeys: sorted(e.bodyKeys) }));
+        .map((e) => ({ method: e.method, path: e.path, count: e.count, hosts: sorted(e.hosts), types: sorted(e.types), vias: sorted(e.vias), query: sorted(e.query), bodyKinds: sorted(e.bodyKinds), bodyKeys: sorted(e.bodyKeys),
+            statuses: [...e.statuses].sort((a, b) => a - b).map((v) => num(v)), failures: sorted(e.failures), why: pairs(e.why) }));
     return { groups, requests, unreadable };
 }
 
@@ -531,7 +560,7 @@ const pairText = (value) => {
 export function digest(result) {
     const r = isObject(result) ? result : {};
     const bw = isObject(r.blockWrites) ? r.blockWrites : {};
-    const grouped = { beforeArming: digestGrouped(bw.beforeArming), notBlocked: digestGrouped(r.notBlocked), escaped: digestGrouped(bw.escaped), afterWindow: digestGrouped(bw.afterWindow), servedByServiceWorker: digestGrouped(bw.servedByServiceWorker) };
+    const grouped = { beforeArming: digestGrouped(bw.beforeArming), notBlocked: digestGrouped(r.notBlocked), escaped: digestGrouped(bw.escaped), afterWindow: digestGrouped(bw.afterWindow), servedByServiceWorker: digestGrouped(bw.servedByServiceWorker), notSent: digestGrouped(r.notSent) };
     const uncovered = digestUncovered(bw.uncovered);
     const raw = digestRaw(r.blockedRaw);
     const notCovered = new Map();
@@ -573,6 +602,8 @@ const groupLine = (g) => {
     if (g.vias.length > 0) parts.push(`via ${g.vias.join(',')}`);
     if (g.query.length > 0) parts.push(`query ${names(g.query)}`);
     if (g.bodyKinds.length > 0 || g.bodyKeys.length > 0) parts.push(`body ${g.bodyKinds.join(',') || '-'}: ${names(g.bodyKeys) || '-'}`);
+    if (g.statuses.length > 0) parts.push(`answered ${g.statuses.join(',')}`);
+    if (g.failures.length > 0) parts.push(`failed ${names(g.failures)}`);
     return parts.join(' | ');
 };
 
@@ -613,6 +644,7 @@ export function render(d) {
     lines.push(`blockWrites: armed ${s.armed} (after ${s.armAfter} s) | complete ${s.complete} | interceptedWrites ${s.interceptedWrites}`);
     lines.push(`blockWrites: bypassServiceWorker ${s.bypassServiceWorker} | connectionLost ${s.connectionLost} | autoAttach ${s.autoAttach} | attached ${s.attached}`);
     lines.push(`blockWrites: escaped ${count(gl.escaped)} | notFailed ${s.notFailed} | afterWindow ${count(gl.afterWindow)} | servedByServiceWorker ${count(gl.servedByServiceWorker)}`);
+    lines.push(`notSent ${count(gl.notSent)} (the file lists them as refused by the browser before they left, on four signals of the run: their CORS preflight did not succeed; not re-checked here)`);
     lines.push(`blockWrites: websocketFrames ${s.websocket}`);
     lines.push(`blockWrites: leftPage ${s.leftPage}`);
     lines.push(`blockWrites: logoutGuard ${s.logoutGuard}`);
@@ -625,8 +657,8 @@ export function render(d) {
     section(lines, `== beforeArming: ${count(gl.beforeArming)}`, gl.beforeArming.groups, (g) => lines.push(groupLine(g)));
     section(lines, `== uncovered: ${num(gl.uncovered.total)} item(s)`, gl.uncovered.items, (i) => lines.push(`${i.kind} x${num(i.count)} | ${i.where}`), { key: 'kind', noun: 'item', more: 'line' });
     section(lines, `== notBlocked: ${count(gl.notBlocked)}`, gl.notBlocked.groups, (g) => lines.push(groupLine(g)));
-    for (const [name, g] of [['escaped', gl.escaped], ['afterWindow', gl.afterWindow], ['servedByServiceWorker', gl.servedByServiceWorker]]) {
-        if (g.groups.length > 0) section(lines, `== ${name}: ${count(g)}`, g.groups, (e) => lines.push(groupLine(e)));
+    for (const [name, g] of [['escaped', gl.escaped], ['afterWindow', gl.afterWindow], ['servedByServiceWorker', gl.servedByServiceWorker], ['notSent', gl.notSent]]) {
+        if (g.groups.length > 0) section(lines, `== ${name}: ${count(g)}`, g.groups, (e) => { lines.push(groupLine(e)); if (e.why.length > 0) lines.push(`    why: ${tally(e.why)}`); });
     }
     const raw = gl.blockedRaw;
     section(lines, `== blockedRaw: ${num(raw.total)} request(s) in ${num(raw.groups.length)} group(s)`, raw.groups, (g) => {
@@ -639,7 +671,7 @@ export function render(d) {
     });
     if (d.unreadable > 0) lines.push(`entries not read (not objects, or a count that is no count): ${num(d.unreadable)}`);
     // (the last screen of a long output: the numbers that decide a stop, and what the lists do not say)
-    lines.push(`recap: complete ${s.complete} | interceptedWrites ${s.interceptedWrites} | blockedRaw ${num(raw.total)} | escaped ${num(gl.escaped.requests)} | notFailed ${s.notFailed} | afterWindow ${num(gl.afterWindow.requests)} | connectionLost ${s.connectionLost} | uncovered ${num(gl.uncovered.total)} | websocketFrames ${s.websocketFrames}`);
+    lines.push(`recap: complete ${s.complete} | interceptedWrites ${s.interceptedWrites} | blockedRaw ${num(raw.total)} | escaped ${num(gl.escaped.requests)} | notFailed ${s.notFailed} | afterWindow ${num(gl.afterWindow.requests)} | connectionLost ${s.connectionLost} | uncovered ${num(gl.uncovered.total)} | websocketFrames ${s.websocketFrames} | notSent ${num(gl.notSent.requests)}`);
     lines.push(NOTE);
     return `${lines.join('\n')}\n`;
 }
@@ -658,7 +690,8 @@ W0-1 (the minimal version) of docs/EVIDENCE-CAMPAIGN.md section 7. Reads the res
 Printed
   summary      the numbers, yes / no and fixed words of the blockWrites block (armed, complete, interceptedWrites, escaped, notFailed, afterWindow, websocketFrames, leftPage, ...) and, in the words
                of the writer, the reasons for complete: no (notCovered)
-  lists        blockWrites.beforeArming, uncovered, escaped, afterWindow and notBlocked: method, host, path, how many, type, where it came from, the NAMES of the query keys and body keys
+  lists        blockWrites.beforeArming, uncovered, escaped, afterWindow, notBlocked and notSent: method, host, path, how many, type, where it came from, the NAMES of the query keys and body keys;
+               the statuses of the answers the network layer reported and its failures in Chrome's words (net::ERR_… and the CORS error); for notSent why, in fixed words
   blockedRaw   the requests the interception stopped, grouped by method and path: how many, type, reason, answered, leaving, context, the matched --block text; the query keys in order with the TYPE
                of each value; the body (json: the shape with keys in order; form and multipart: the keys in order with the type of each value; text and binary: a size); the header names
 Never printed: any value of the file — a query string, a header value, a cookie, a body value, an answer, a page text, a title, an identifier, the text of an error. A name that comes from the file is

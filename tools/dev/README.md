@@ -4,7 +4,7 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `apply-registration.mjs <repoDir> <handoff.md>[,…] [--dry] [--only a,b]` | 按交接文件里的粘贴块登记命令：`src/cli.mjs` 的 `import` 行与 `SITE_COMMANDS` 条目（只追加）、`test/identity-guard.test.mjs` 的 `MIN_ARGS`、README 逐命令表行（7 格）、MODULE-MAP 第九节行（5 格）、README 示例行。幂等，不碰 `<repoDir>` 以外的东西。永远先 `--dry`。 |
+| `apply-registration.mjs <repoDir> <handoff.md>[,…] [--dry] [--only a,b]` | 按交接文件里的粘贴块登记命令：`src/cli.mjs` 的 `import` 行与 `SITE_COMMANDS` 条目（只追加）、`test/identity-guard.test.mjs` 的 `MIN_ARGS`、`docs/REFERENCE.md` 的逐命令表行（7 格；2026-10-10 之前在 README，交接文件里仍叫「README 行」）、MODULE-MAP 第九节行（5 格）、README 示例行。幂等，不碰 `<repoDir>` 以外的东西。永远先 `--dry`。**登记之后手动改一处**：首页 `README.md` 里那句命令数（「N 条平台命令（R 读、W 写）：千川 …」）——`test/playbook-commands.test.mjs` 拿它和注册表对数，登记了新命令而没改它，这条测试就红。 |
 | `closure.mjs "<正则>,<正则>"` | 一组文件在**未跟踪文件**上的 import 闭包：哪些没提交的文件必须和这组文件一起提交（在仓库根目录运行）。 |
 | `gate.sh <目录> <测试文件…>` | 用隔离加载器跑测试文件；只有运行报 `fail 0` **并且** Node 退出 0 才退出 0。按 `gate.sh … && git commit` 的方式用。用 `grep … \| head` 当闸门会放过红测试（2026-10-01 发生过，提交 918bdea）。zsh 下文件清单要用 `${=清单}` 拆词。 |
 | `fake-now.mjs` | `--import` 预加载：把时钟设到环境变量 `DY_FAKE_NOW`（ISO 文本）并从那里继续走（`Date.now()` 与无参 `new Date()`）。 |

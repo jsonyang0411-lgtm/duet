@@ -176,6 +176,10 @@ export function plantExtras(result, canaries) {
     result.blockedRaw[1].postData = c.plant('post data that is plain text');
     result.blockedRaw[2].postDataBytes = Number(c.plant('postDataBytes that is an id', 'id'));
     result.blockedRaw[3].context = { kind: 'iframe', url: `https://x.example.test/${c.plant('context path id', 'id')}?t=${c.plant('context query value')}` };
+    // what the network layer said of a request (statuses, failures) and why one was not sent: a status that is an id, failure and reason texts that are no words of Chrome or of the writer
+    result.notSent = [{ method: 'POST', host: 'mcs.example.test', path: '/list', type: 'XHR', count: 1, statuses: [Number(c.plant('notSent status that is an id', 'id'))], queryKeys: [], bodyKinds: [], bodyKeys: [], headerNames: [], via: ['page'],
+        failures: [c.plant('notSent failure text'), `net::ERR_FAILED (${c.plant('notSent CORS error that is an id', 'id')})`], why: [c.plant('notSent reason text'), `its CORS preflight was refused (${c.plant('notSent reason that is an id', 'id')})`] }];
+    if (bw.escaped?.[0]) bw.escaped[0].failures = [c.plant('escaped failure text')];
     return result;
 }
 

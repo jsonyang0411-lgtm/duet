@@ -240,10 +240,11 @@ test('F1: the page sends the plan\'s OWN id only for a 控成本 plan (for any o
     assert.match(item(gone).detail, /reads as deleted/);
 });
 
-test('EV-3: the result says where the page builds this request from (two banners, not a row action), that the tab cannot be read from the detail, and — when the flag is absent — that the page never reads the permission flag; a flag that reads true adds nothing', async () => {
+test('EV-3: the result says where the page builds this request from (two banners, not a row action), that the tab cannot be read from the detail, and — when the flag is absent — that the page reads the permission flag only in the plan drawer\'s info-bar switch, not in the banner cards the request is copied from; a flag that reads true adds nothing', async () => {
     const r = await go(['--id', A, '--to', 'on'], fresh('ok', plans()));
     const notes = r.json().notes.join('\n');
     assert.match(notes, /from two places only.*推直播间 banner.*推商品 全店托管 banner/s);
+    assert.match(notes, /the plan drawer calls it from two more: its info-bar switch and its 素材-tab tip/, 'the wrapper has four call sites: the note says the drawer has the other two');
     assert.match(notes, /商品自选/);
     assert.match(notes, /neither the detail nor the list row says which tab a plan is in/);
     assert.doesNotMatch(notes, /is absent from the detail/, 'the flag is there: no note about it');
@@ -252,7 +253,8 @@ test('EV-3: the result says where the page builds this request from (two banners
     assert.equal(hidden.code, 0, hidden.err);
     assert.equal(writesOf(hidden).length, 1, 'an absent flag is unknown, not a lock: the write goes out, as it always did');
     assert.equal(hidden.json().state[0].aigcEditable, null);
-    assert.match(hidden.json().notes.join('\n'), new RegExp(`aigcCreativeEditOperation.editable is absent from the detail of plan ${A}.*never reads this flag.*cannot be undone`, 's'));
+    assert.match(hidden.json().notes.join('\n'), new RegExp(`aigcCreativeEditOperation.editable is absent from the detail of plan ${A}.*the page reads this flag only in the plan drawer's info-bar switch, not in the banner cards this request is copied from.*cannot be undone`, 's'));
+    assert.doesNotMatch(hidden.json().notes.join('\n'), /never reads this flag|no reference to it in its front-end code/, 'the drawer reads the flag: the old sentence was false');
     // nothing described (a blocked plan, a plan already on): no note about a request that is not made
     const blocked = await go(['--id', A, '--to', 'on'], fresh('ok', { [A]: off({ aigcEditable: false }) }));
     assert.equal(blocked.json().notes, undefined);
@@ -382,8 +384,10 @@ test('help: the first line names what it changes, the page function and the grad
     assert.match(flat, /It is not a row action of the table/);
     assert.match(flat, /sends ID = the plan's own id only for a 控成本 plan; for a plan whose smartBidType is not 控成本 the card sends the id of the brother plan \(AvailableBrotherAdID\)/);
     // EV-2-like scope and EV-3(b): the tab is not readable, the flag is not the page's
-    assert.match(flat, /NOT CHECKED: the table calls this request from those two banners only; for a plan of the 推商品 商品自选 tab it has no such action/);
-    assert.match(flat, /the page never reads operation\.aigcCreativeEditOperation/);
+    assert.match(flat, /NOT CHECKED: the table calls this request from those two banners only \(the plan drawer calls it from two more places: see above\); for a plan of the 推商品 商品自选 tab the table has no such action \(that setting is in the plan's edit form; the drawer's 素材-tab tip is the page's other entry\)/);
+    assert.match(flat, /the page reads operation\.aigcCreativeEditOperation only in the plan drawer's info-bar switch \(for a 全店托管 控成本 plan\), not in the banner cards this request is copied from \(this tool treats false as a lock out of caution\)/);
+    assert.doesNotMatch(flat, /the page never reads operation\.aigcCreativeEditOperation|it has no request to turn it off|the page has no request of its own to turn it off/, 'the page does read the flag (the drawer) and does have turn-OFF requests (the drawer\'s info-bar switch, the edit form)');
+    assert.match(flat, /--to on the only value: the banner cards this request is copied from offer ON only \(the page's own turn-OFF requests are not sent by this command: see "No way back"\)/);
     assert.match(flat, /--transport <t> page \(the only one a write has\)/);
     assert.doesNotMatch(r.out, /--session-file|--session-from|sent by this process with the cookies|with --transport http/);
     assert.doesNotMatch(flat, /Restore: the same command/);

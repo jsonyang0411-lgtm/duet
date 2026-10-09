@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
     MATERIAL, PLATFORM_DERIVED, SELF_CHANGING, UPDATE_PATH, asSent, bodyDifference, budgetTextOf, budgetYuanOf, buildUpdateBody, changedPaths, compactTop, currency, dayjsUnix, derivedDeclaration,
     derivedWhy, flattenPaths, formModel, fragmentsOf, judgeDetailChange, keyChange, materialTypesOf, multiProductsCreativeOf, onlyNewKeys, roundTripDrift, selfChangingWhy, settingsFingerprint,
@@ -145,6 +146,10 @@ test('supportReasons: every kind of plan whose builder branch is not copied is r
     const why = (over, mutate, r = reads()) => supportReasons(factsOf(over, mutate), r).join(' | ');
     assert.match(why({ marGoal: 2 }), /not a 推商品 plan \(marGoal 2\)/);
     assert.match(why({ smartBidType: 7 }), /not 控成本 \(smartBidType 7\).*get-suggested-estimate/);
+    // the refusal stays, its reason is corrected: the page offers the edit form for a 放量 商品自选 plan and the account's 放量 plan read editOperation allowed (2026-10-09); "the platform does not allow 放量 plans to be edited" was an inference
+    assert.match(why({ smartBidType: 7 }), /get-suggested-estimate\) and orderInfo\.deliveryExtra, which are not built here — the page itself offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read operation\.editOperation as allowed, so this refusal is a gap of this tool \(that form path was never built\), not a recorded rule of the platform$/);
+    assert.doesNotMatch(why({ smartBidType: 7 }), /does not allow 放量|first acceptance run found/, 'the old reason was an inference');
+    assert.match(fs.readFileSync(new URL('../src/commands/qianchuan/edit-form-body.mjs', import.meta.url), 'utf8'), /The refusal is this tool's gap, not a recorded rule of the platform: the page offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read\n\/\/ operation\.editOperation as allowed/);
     assert.match(why({ smartBidType: 3 }), /not 控成本 \(smartBidType 3\)/, 'any bid type but 控成本, not only 放量');
     assert.match(why({ adlabScene: 1 }), /乘方 plan \(adlabScene 1\)/);
     assert.match(why({ adlabScene: 0, extraInfo: { adlabScene: 1 } }), /乘方 plan/, 'the plan table\'s test takes the first non-zero of the two places');

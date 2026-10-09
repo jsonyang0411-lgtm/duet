@@ -39,6 +39,11 @@ const PICKER = 'src/commands/qianchuan/plan-product-candidates.mjs';
 const M = (id, file, what, find, replace, explained) => ({ id, file, what, find, replace, explained });
 
 export const MUTANTS = [
+    // ---- the 罗盘 window the header reports (the single command reads the page's date configuration first; test/overview-products.test.mjs)
+    M('W01', MAIN, 'the header\'s window leaves out the last day with data and whether the window ends yesterday', "...(dates ? { begin: dates.begin, end: dates.end, latestDate: dates.latestDate, endsYesterday: dates.endsYesterday } : {}),", "...(dates ? { begin: dates.begin, end: dates.end } : {}),"),
+    M('W02', MAIN, 'the header says the window ends yesterday whatever the 罗盘 command said', "latestDate: dates.latestDate, endsYesterday: dates.endsYesterday }", "latestDate: dates.latestDate, endsYesterday: true }"),
+    M('W03', MAIN, 'the help does not count the date configuration among the 罗盘 requests', "compass 1 for the page's date configuration, then ⌈total / ${COMPASS_PAGE_SIZE}⌉, at least one;", "compass ⌈total / ${COMPASS_PAGE_SIZE}⌉, at least one;"),
+    M('W04', COMPASS, 'compass product-list reads its date configuration on a transport of its own when it is given one', "        const window = await readWindow(t, site, filters.window.name);\n        const yesterday", "        const window = await readWindow(transport === null ? t : await makeTransport(site, opts, ctx), site, filters.window.name);\n        const yesterday"),
     // ---- the join
     M('J01', JOIN, 'a number past 2^53 is taken for an id', "if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? String(value) : null;", "if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? String(value) : null;"),
     M('J02', JOIN, 'the join is on the number of the id, not its text', '            const key = keys[i];\n            let entry = byId.get(key);', '            const key = String(Number(keys[i]));\n            let entry = byId.get(key);'),

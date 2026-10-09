@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { COMMANDS, SITE_COMMANDS, usage } from '../src/cli.mjs';
 
-// docs/MODULE-MAP.md section 10 ("每轮结束的核对"): the module map, the README and the code must tell the same story.
+// docs/MODULE-MAP.md section 10 ("每轮结束的核对"): the module map, the reference (docs/REFERENCE.md, the README until 2026-10-10) and the code must tell the same story.
 // These checks read the documents and the command tables only; nothing here is a platform value or a platform request.
 const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -22,23 +22,23 @@ const named = () => Object.entries(SITE_COMMANDS)
 /** The first-column command names of the markdown table rows in `text` ("| `fxg products` | …"). */
 const tableCommands = (text) => [...text.matchAll(/^\| `((?:overview|fxg|compass|qianchuan|buyin) [a-z][a-z-]*)` \|/gm)].map((m) => m[1]);
 
-test('every named command is in MODULE-MAP section 9, in the README per-command table and in the help text — and nothing else is', () => {
+test('every named command is in MODULE-MAP section 9, in the per-command table of docs/REFERENCE.md and in the help text — and nothing else is', () => {
     const map = read('docs/MODULE-MAP.md');
     const start = map.indexOf('## 九、逐命令验收索引');
     const end = map.indexOf('## 十、防遗漏的维护办法');
     assert.ok(start >= 0 && end > start, 'MODULE-MAP has the section 9 heading and the section 10 heading after it');
     const inMap = tableCommands(map.slice(start, end));
-    const inReadme = tableCommands(read('README.md'));
+    const inReadme = tableCommands(read('docs/REFERENCE.md'));
     const help = usage();
     const commands = named();
     const problems = [];
     for (const c of commands) {
         if (!inMap.includes(c)) problems.push(`${c} is in the code but not in MODULE-MAP section 9`);
-        if (!inReadme.includes(c)) problems.push(`${c} is in the code but not in the README per-command table`);
+        if (!inReadme.includes(c)) problems.push(`${c} is in the code but not in the per-command table of docs/REFERENCE.md`);
         if (!help.includes(c)) problems.push(`${c} is missing from the usage text of src/cli.mjs`);
     }
     for (const c of inMap) if (!commands.includes(c)) problems.push(`MODULE-MAP section 9 lists ${c}, which is not in the code`);
-    for (const c of inReadme) if (!commands.includes(c)) problems.push(`the README table lists ${c}, which is not in the code`);
+    for (const c of inReadme) if (!commands.includes(c)) problems.push(`the table of docs/REFERENCE.md lists ${c}, which is not in the code`);
     for (const list of [inMap, inReadme]) {
         const dup = list.filter((c, i) => list.indexOf(c) !== i);
         if (dup.length) problems.push(`duplicate table rows: ${[...new Set(dup)].join(', ')}`);

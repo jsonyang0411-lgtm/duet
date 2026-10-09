@@ -1,8 +1,9 @@
 // The scenarios of test/list-output-baseline.test.mjs: runs of list commands WITHOUT --fields and --format, against stand-in platforms, with the clock fixed. Not a test file (no ".test." in
 // the name). Every scenario records the exit code, stdout, stderr and every request (method, URL, headers, body) as one SHA-256, so that `--fields` / `--format` can be shown not to
 // have changed a byte of what the commands did before them. The fixture (list-output-baseline.fixture.json) was recorded on main 5dcba61, the commit before these options (the stdout of the
-// two uni-campaigns runs again on e428e81, and the requests of `product-list-error-page-2` once more when read-fast was merged — test/list-output-baseline.test.mjs says why); to record it again, or to see which scenario differs: node test/list-output-baseline-scenarios.mjs
-// <directory of a working tree> (prints the digests).
+// two uni-campaigns runs again on e428e81, and the requests of `product-list-error-page-2` once more when read-fast was merged; the five `compass product-list` runs that ask the platform
+// once more, on the branch cp-product-list-window, when `compass product-list` began to read the page's date configuration first — test/list-output-baseline.test.mjs says why); to record it again,
+// or to see which scenario differs: node test/list-output-baseline-scenarios.mjs <directory of a working tree> (prints the digests).
 //
 // The module imports nothing of the tree under test: `main` is handed to run(), so the same scenarios can be played against an older tree. Every id, name and figure is made up.
 
@@ -54,7 +55,19 @@ const listMeta = () => [
     { index_name: 'product_info', index_display: '商品信息', children: [] },
     ...INDEXES.map((m) => ({ index_name: m, index_display: m, children: [], sorted: m === 'pay_amt_exclude_refund' ? -1 : 0 })),
 ];
+// The date configuration `compass product-list` reads before its list (GET data_range_v2): the last day with data is the day before NOW (2026-09-28); only the dates and the shape matter here.
+const RANGE = '/compass_api/config_center/data_range_v2';
+const epoch = (day) => Math.round(Date.parse(`${day}T00:00:00+08:00`) / 1000);
+const dateConfig = () => ({
+    st: 0, msg: '',
+    data: {
+        activity_info: [], common_use_type: [1, 20, 21, 23, 2], no_common_use_type: [3, 4, 999],
+        data_range_map: { 999: { min_date: epoch('2025-09-29'), max_date: epoch('2026-09-28'), max_range: 31 } },
+        max_date: epoch('2026-09-28'), current_date: epoch('2026-09-29') + 36000,
+    },
+});
 const productList = ({ total = 25, failFrom = null } = {}) => platform((req) => {
+    if (new URL(req.url).pathname === RANGE) return dateConfig();
     const q = Object.fromEntries(new URL(req.url).searchParams);
     const page = Number(q.page_no);
     const size = Number(q.page_size);

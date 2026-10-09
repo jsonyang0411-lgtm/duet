@@ -292,7 +292,10 @@ test('every plan command marked registered in its current verification header ex
     for (const [name] of MODULES) {
         const head = fs.readFileSync(new URL(`../src/commands/qianchuan/${name}.mjs`, import.meta.url), 'utf8').split('\n').slice(0, 12).join('\n');
         assert.ok(Object.hasOwn(SITE_COMMANDS.qianchuan, name), `${name}: the header says it is registered, and src/cli.mjs does not register it`);
-        assert.match(head, /CURRENT VERIFICATION \(2026-09-30\): registered/, name);
+        assert.match(head, /CURRENT VERIFICATION \(2026-10-10\): registered; offline regression plus the authorized real runs of docs\/VALIDATION\.md sections \d/, name);
+        const flat = head.replace(/\n\/\/ ?/g, ' '); // the header's lines run on: "NOT run for\n// real:" is one phrase
+        assert.match(flat, /NOT run for real: /, `${name}: the header says what was not run for real`);
+        assert.doesNotMatch(flat, /Other variants remain unverified/, `${name}: the 2026-09-30 sentence was overtaken by the runs of sections 21 to 44`);
     }
 });
 

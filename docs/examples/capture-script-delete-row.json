@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Every script needs --block-writes and --out, whatever its steps (dy capture --help says why). The steps of this one act on the page: a row's delete and its confirmation. Its total time limit is 20 s and 2 s are kept back for late requests, so the window after arming must be at least 22 s: --seconds 40 --arm-after 8 is what the README uses.",
+  "note": "Every script needs --block-writes and --out, whatever its steps (dy capture --help says why). The steps of this one act on the page: a row's delete and its confirmation. Its total time limit is 20 s and 2 s are kept back for late requests, so the window after arming must be at least 22 s: --seconds 40 --arm-after 8 is what docs/REFERENCE.md uses.",
   "totalTimeoutMs": 20000,
   "steps": [
     { "do": "waitFor", "text": "商品管理", "note": "the page has loaded" },
