@@ -1,0 +1,359 @@
+{
+  "date": "2026-09-30",
+  "authorization": "User explicitly authorized continuing development, real testing and capture.",
+  "commands": {
+    "qianchuan": 46,
+    "qianchuanReads": 27,
+    "qianchuanWrites": 19,
+    "projectBusiness": 134
+  },
+  "packages": [
+    {
+      "id": "7690897338142933032",
+      "deleted": true,
+      "linkedPlans": 0,
+      "creationInitialOutcome": "ACCEPTED_UNVERIFIED",
+      "notes": "Observed normalization fixed; update and final delete verified."
+    },
+    {
+      "id": "7690937413564284954",
+      "deleted": true,
+      "linkedPlans": 0,
+      "createUpdateDelete": "VERIFIED_SUCCESS"
+    }
+  ],
+  "writeAccounting": {
+    "cliNonInterceptedPosts": 9,
+    "cli403EmptyResponses": 3,
+    "cliVerifiedSuccessResults": 5,
+    "cliAcceptedUnverifiedResults": 1,
+    "cliPostInterceptedBeforeNetwork": 1,
+    "nativePostObservedAndBlocked": 1,
+    "firstNativeCapture": "HEAD blocked; temporary capture script exited unexpectedly. A subsequent native POST cannot be excluded. Do not claim an exact total native write count."
+  },
+  "rules": {
+    "creationAllowed": false,
+    "businessWrites": 0,
+    "availabilitySource": "/ad/api/v1/account/getForbidRoi1AdInfo",
+    "nativeButtonDisabled": true,
+    "adSearchRows": 0,
+    "campaignSearchRows": 0,
+    "accountRecordRows": 0,
+    "perRuleRecordsLiveVerified": false,
+    "nonemptyRowsLiveVerified": false
+  },
+  "identity": "NOT_CHECKED",
+  "rawEvidenceDirectory": "~/Desktop/douyin-engineering-evidence/codex-tools-20260930/",
+  "rawResults": [
+    {
+      "file": "audience-cli-blocked-result.json",
+      "sha256": "81e81861d55bf0436331f2486dcac8155a56e9e87c6f3a8c47e80993f800d65c",
+      "command": "audience-package-delete",
+      "overall": "UNCERTAIN",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "INDETERMINATE"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-create-result.json",
+      "sha256": "457916cf0b1d3fe3f17c2418b38618f6dd2ead7583918bbdda1957d44c0836bf",
+      "command": "audience-package-create",
+      "overall": "UNCERTAIN",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "ACCEPTED_UNVERIFIED"
+      ],
+      "createdId": "7690897338142933032",
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-delete-body-result.json",
+      "sha256": "d25e9f1b6d821c48f1e330d3113bf897d8c47c895ee0610e1853aff9eb7a0766",
+      "command": "audience-package-delete",
+      "overall": "UNCERTAIN",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "INDETERMINATE"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-delete-csrf-result.json",
+      "sha256": "836a6fb27e57de40a4d8834eff36aab1a7ac38ec9e726aa932f846a15b754384",
+      "command": "audience-package-delete",
+      "overall": "UNCERTAIN",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "INDETERMINATE"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-delete-final-result.json",
+      "sha256": "70930f5356e21d85f1615f69fc88cbebe3a4623d877334b3cac1a1badb7aa125",
+      "command": "audience-package-delete",
+      "overall": "VERIFIED",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "VERIFIED_SUCCESS"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": true
+    },
+    {
+      "file": "audience-delete-result.json",
+      "sha256": "836a6fb27e57de40a4d8834eff36aab1a7ac38ec9e726aa932f846a15b754384",
+      "command": "audience-package-delete",
+      "overall": "UNCERTAIN",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "INDETERMINATE"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-fixed-create-result.json",
+      "sha256": "ef2da4d55cde8b0f033d8fd6e6c972af4bf3149f93f7e23aa28cabd05ca93927",
+      "command": "audience-package-create",
+      "overall": "VERIFIED",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "VERIFIED_SUCCESS"
+      ],
+      "createdId": "7690937413564284954",
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-fixed-delete-result.json",
+      "sha256": "14759cf9b603a49f5c378ee9c02af07303eb0a367637defe719f5d81ca2d536d",
+      "command": "audience-package-delete",
+      "overall": "VERIFIED",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "VERIFIED_SUCCESS"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": true
+    },
+    {
+      "file": "audience-fixed-update-result.json",
+      "sha256": "4851f980825b17b360c180191d7458d95a2bf7059b1198ba3dcdc199a5d570b1",
+      "command": "audience-package-update",
+      "overall": "VERIFIED",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "VERIFIED_SUCCESS"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "audience-update-result.json",
+      "sha256": "847bccca49924aabb5b80fd811e77e75f57908d1e0576c33f144b1e21162bce3",
+      "command": "audience-package-update",
+      "overall": "VERIFIED",
+      "platformWritesReported": 1,
+      "outcomes": [
+        "VERIFIED_SUCCESS"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "rule-availability-result.json",
+      "sha256": "c2e537ee3bdf5594c0ec09e02d197a6066a21f1d207957afdb557925bf131c47",
+      "command": "auto-rule-availability",
+      "overall": null,
+      "platformWritesReported": null,
+      "outcomes": [],
+      "createdId": null,
+      "returned": null,
+      "canCreate": false,
+      "afterAbsent": false
+    },
+    {
+      "file": "rule-create-blocked-preview-result.json",
+      "sha256": "8c645a78e1dccfc338853e2334948d1f4be395daf96d205e1073de3d801f8e3b",
+      "command": "auto-rule-create",
+      "overall": "PREVIEW_ONLY",
+      "platformWritesReported": 0,
+      "outcomes": [
+        "PREVIEW"
+      ],
+      "createdId": null,
+      "returned": null,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "rule-records-result.json",
+      "sha256": "c3d9ce3ef757665e942fb6e1d5e6ef497e44b52fd7a7db115363d022f5645aa0",
+      "command": "auto-rule-records",
+      "overall": null,
+      "platformWritesReported": null,
+      "outcomes": [],
+      "createdId": null,
+      "returned": 0,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "rule-targets-ad-result.json",
+      "sha256": "0339a58221f062fa40ca62aa2884cb190b4c2217691ab8ab44c1eb1e8407e793",
+      "command": "auto-rule-targets",
+      "overall": null,
+      "platformWritesReported": null,
+      "outcomes": [],
+      "createdId": null,
+      "returned": 0,
+      "canCreate": null,
+      "afterAbsent": false
+    },
+    {
+      "file": "rule-targets-campaign-result.json",
+      "sha256": "d2b12b07f8eb164a72b0326c213f4cb670f734a05226f288645ff2623130f4b1",
+      "command": "auto-rule-targets",
+      "overall": null,
+      "platformWritesReported": null,
+      "outcomes": [],
+      "createdId": null,
+      "returned": 0,
+      "canCreate": null,
+      "afterAbsent": false
+    }
+  ],
+  "nativeSources": [
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/8145.471ddc12.js",
+      "sha256": "1aa1d55980e7b5fc0211e34b26cc4a1a1a877742602c26f44d0e1867b43f53fd"
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/index.8e997325.js",
+      "sha256": "28486ea4f4dbcdf7a2c7590d82befab0c44e3c247c6c4d15e5b29d80ef4b992b"
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async/RuleDetail.f55d90a8.js",
+      "sha256": "ec301e23916e7de6623bad0497afc3a52847f3c2624aa9a931cba13d6ae00afc"
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async/RuleRunRecord.d012d753.js",
+      "sha256": "b3bacf85a35000b9dcfcf1f8f71a40f2e6fbb5206ff72eaec0363a69493aa70c"
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async/RunRecord.cb601838.js",
+      "sha256": "d8bc61e23027b99083f68eeb51355ec56b09834ffddcd83b762e302f3832fd70"
+    }
+  ],
+  "validation": {
+    "scoped": {
+      "tests": 818,
+      "pass": 818,
+      "fail": 0,
+      "log": "/tmp/douyin-qc-round3-scoped.log"
+    },
+    "full": {
+      "tests": 3421,
+      "pass": 3396,
+      "fail": 25,
+      "knownBuyin": 9,
+      "knownFxg": 16,
+      "failureNamesUnchanged": true,
+      "log": "/tmp/douyin-qc-round3-full.log"
+    },
+    "outsideModuleSourceAndTestsUnchanged": true,
+    "baselineFiles": 484,
+    "gitDiffCheck": "passed"
+  },
+  "changedSourceHashes": [
+    {
+      "path": "src/commands/qianchuan/plan-common.mjs",
+      "sha256": "a251d8de2a4187187ecc85c2be0172d595217b1f7f52f6a6041decf8f64af20b"
+    },
+    {
+      "path": "src/commands/qianchuan/rule-availability.mjs",
+      "sha256": "a8d5663e16318fd7dd9bc6fbe073a863d1ee0ae26e11c27e89e9246b83116b6a"
+    },
+    {
+      "path": "src/commands/qianchuan/rule-queries.mjs",
+      "sha256": "274e86c5debcf72264fab3d86fb05e249b8fcc245893ee79fa068466a0603912"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-commands.mjs",
+      "sha256": "64163ddd7bd32df458f3fbaaf70102ab6f6e7b7649238dccee03b5b76e024f6d"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-crud.mjs",
+      "sha256": "c93e5a145d562574e4fb96e61e06e0a7ffc1e423cb247833f2c69d99132d6e28"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-options.mjs",
+      "sha256": "700b8eaf6d39439811821ac145b0445dfb2227302c42468db2b8cf31578caab7"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-read.mjs",
+      "sha256": "54e2009c37eb3cf75ab6595556e2542f279dd9e4212e62ed848b2cde9f1dbdb1"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-state.mjs",
+      "sha256": "590c683eebafcb493992b2a845c1f8c753b47b2fdb95a3c9a536249a8524f8ec"
+    },
+    {
+      "path": "src/qianchuan-account.mjs",
+      "sha256": "31bbe01e01324a1a2797d518599398d6abf858f7bbd13c898ca619616df5a8ff"
+    },
+    {
+      "path": "src/transports.mjs",
+      "sha256": "abd3a8016af1b7622ad7a2c684fd287d15fba50750b74be656532265f6e6355a"
+    },
+    {
+      "path": "test/identity-guard.test.mjs",
+      "sha256": "d26b4887cf15620e3f66ff79caddf822bd9cfe268ca8083132579844697757b3"
+    },
+    {
+      "path": "test/qianchuan-account-write.test.mjs",
+      "sha256": "690cbd2f9de35f1b4628fe8c82240ead65896d5aedbe3854301e62562889eeb5"
+    },
+    {
+      "path": "test/qianchuan-rule-queries.test.mjs",
+      "sha256": "21b01219fa21f218d9a4d8873074575f499c490db52a9e9088161f57b2bdcaa9"
+    },
+    {
+      "path": "test/qianchuan-tools-crud.test.mjs",
+      "sha256": "6c7730b7ed8cf1b9a99944e2c92559d7091ef7784ccf2619b835a70a96c57c88"
+    },
+    {
+      "path": "test/qianchuan-write-helpers.mjs",
+      "sha256": "cbb7578fbd5d884a4c2b3e7a83971b26d2dae49994413f0b79bb3e9cca63e5ca"
+    },
+    {
+      "path": "tools/live-sample.mjs",
+      "sha256": "1ba7327689606207dae926aac4bce37de5a9f400dec5f97b3bf9d916f835133c"
+    }
+  ]
+}

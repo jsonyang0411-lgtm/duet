@@ -1,0 +1,470 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as talentOverview from '../src/commands/compass/talent-overview.mjs';
+import * as talentAudience from '../src/commands/compass/talent-audience.mjs';
+import * as talentSearch from '../src/commands/compass/talent-search.mjs';
+import * as talentList from '../src/commands/compass/talent-list.mjs';
+import { fakeTransport, listMatrix, query, readMatrix, run } from './compass-analysis-harness.mjs';
+
+// `compass talent-overview | talent-audience | talent-search | talent-list` (CP-09) against a stand-in platform. Every id, name and number here is made up; the shapes are the
+// ones the 2026-09-28 page captures showed. The sections are tested as one request per part (readMatrix with --part), then together; the list with the listing matrix.
+//
+// The test clock is 2026-09-29 10:00 Beijing time: the last 7 days are 2026-09-22 … 2026-09-28, the requests carry date_type 21 and end_date "2026/09/28 00:00:00".
+
+const COMMANDS = { compass: { 'talent-overview': talentOverview, 'talent-audience': talentAudience, 'talent-search': talentSearch, 'talent-list': talentList } };
+const DAYS = ['09/22', '09/23', '09/24', '09/25', '09/26', '09/27', '09/28'];
+const WINDOW = { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' };
+const WINDOW_QUERY = { date_type: '21', end_date: '2026/09/28 00:00:00' };
+const CONV = [['Agw-Js-Conv', 'str']];
+const base = (data) => ({ BaseResp: { StatusCode: 0, StatusMessage: '' }, st: 0, msg: '', data });
+const unitName = { price: 'fen', number: 'count', ratio: 'ratio' };
+
+// ---- cards of the overview and user sections ----------------------------------------------------------------------------------------
+
+const CHANNELS = [['product_card', '测试商品卡'], ['video', '测试短视频'], ['live', '测试直播'], ['other_content', '测试其他']];
+const CHILDREN = [['live', 1], ['video', 2], ['product_card', 3]];
+const points = (name, display, values) => values.map((v, i) => ({ date_time: 0, display_name: display, horizontal: DAYS[i], point_name: name, vertical: v }));
+const BENCH = [0.25, 0.375, 0.5, 0.125];
+
+const cardOf = ({ name, unit, k }) => ({
+    benchmark: { unit: 'ratio', value: BENCH[k] },
+    channel_trend: CHANNELS.flatMap(([ch, display], c) => points(ch, display, DAYS.map((_, d) => (k + 1) * 1000 + c * 100 + d))),
+    child_cards: CHILDREN.map(([ch, n]) => ({
+        benchmark: { unit: 'ratio', value: 0.0625 * n }, hover_tip: '', index_display: `测试${name}${ch}`, ...(n === 1 ? { index_level: 1 } : {}), index_name: name, index_type: ch,
+        value: { unit, value: (k + 1) * 100 + n },
+    })),
+    hover_tip: `说明${name}`, index_display: `标签${name}`, index_name: name, index_type: '',
+    trend: points(name, `标签${name}`, DAYS.map((_, d) => (k + 1) * 10 + d)),
+    value: { unit, value: (k + 1) * 777 },
+});
+
+const expectedCard = ({ name, unit, k }) => ({
+    indicator: name, label: `标签${name}`, tip: `说明${name}`,
+    value: { value: (k + 1) * 777, unit: unitName[unit], unitCode: unit }, benchmark: { value: BENCH[k], unit: 'ratio', unitCode: 'ratio' },
+    trend: DAYS.map((label, d) => ({ label, value: (k + 1) * 10 + d })),
+    channels: CHANNELS.map(([channel, label], c) => ({ channel, label, points: DAYS.map((l, d) => ({ label: l, value: (k + 1) * 1000 + c * 100 + d })) })),
+    children: CHILDREN.map(([channel, n]) => ({
+        channel, label: `测试${name}${channel}`, tip: null, level: n === 1 ? 1 : null, value: { value: (k + 1) * 100 + n, unit: unitName[unit], unitCode: unit },
+        benchmark: { value: 0.0625 * n, unit: 'ratio', unitCode: 'ratio' },
+    })),
+});
+
+const OVERVIEW_CARDS = [
+    { name: 'coop_author_pay_amt', unit: 'price', k: 0 }, { name: 'coop_author_refund_amt', unit: 'price', k: 1 },
+    { name: 'coop_author_pay_ucnt', unit: 'number', k: 2 }, { name: 'coop_author_intent_pay_ucnt', unit: 'number', k: 3 },
+];
+const AUDIENCE_CARDS = [{ name: 'author_potential_ucnt', unit: 'number', k: 0 }, { name: 'author_new_ucnt', unit: 'number', k: 1 }, { name: 'author_old_ucnt', unit: 'number', k: 2 }];
+const cardsAnswer = (specs) => () => base(specs.map(cardOf));
+const at = (i, fn) => (a) => fn(a.data[i], a);
+
+/** The contract violations of a card list, as the matrix names them; `n` cards in the answer. */
+const cardBreakers = () => ({
+    'BaseResp missing': (a) => { delete a.BaseResp; },
+    'BaseResp code 5': (a) => { a.BaseResp.StatusCode = 5; },
+    'data an object': (a) => { a.data = {}; },
+    'a card that is a string': (a) => { a.data[0] = 'x'; },
+    'a card that is null': (a) => { a.data[0] = null; },
+    'index_name missing': at(0, (c) => { delete c.index_name; }),
+    'index_name empty': at(0, (c) => { c.index_name = ''; }),
+    'index_display missing': at(0, (c) => { delete c.index_display; }),
+    'hover_tip missing': at(0, (c) => { delete c.hover_tip; }),
+    'value missing': at(0, (c) => { delete c.value; }),
+    'value without a unit': at(0, (c) => { delete c.value.unit; }),
+    'value in text': at(0, (c) => { c.value.value = '5'; }),
+    'value with a numeric unit': at(0, (c) => { c.value.unit = 3; }),
+    'benchmark missing': at(0, (c) => { delete c.benchmark; }),
+    'benchmark in text': at(0, (c) => { c.benchmark.value = '0.1'; }),
+    'trend missing': at(0, (c) => { delete c.trend; }),
+    'trend an object': at(0, (c) => { c.trend = {}; }),
+    'trend with six days': at(0, (c) => { c.trend.pop(); }),
+    'trend with eight days': at(0, (c) => { c.trend.push({ ...c.trend[0] }); }),
+    'a trend day off by one': at(0, (c) => { c.trend[3].horizontal = '09/26'; }),
+    'a trend day out of order': at(0, (c) => { [c.trend[0], c.trend[1]] = [c.trend[1], c.trend[0]]; }),
+    'a trend label that is not MM/DD': at(0, (c) => { c.trend[0].horizontal = '2026-09-22'; }),
+    'a trend point that is null': at(0, (c) => { c.trend[0] = null; }),
+    'a trend point named after another indicator': at(0, (c) => { c.trend[2].point_name = 'other_indicator'; }),
+    'a trend value in text': at(0, (c) => { c.trend[0].vertical = '5'; }),
+    'a trend value missing': at(0, (c) => { delete c.trend[0].vertical; }),
+    'channel_trend missing': at(0, (c) => { delete c.channel_trend; }),
+    'channel_trend an object': at(0, (c) => { c.channel_trend = {}; }),
+    'a channel point that is null': at(0, (c) => { c.channel_trend[0] = null; }),
+    'a channel point without point_name': at(0, (c) => { delete c.channel_trend[0].point_name; }),
+    'a channel that misses a day': at(0, (c) => { c.channel_trend.splice(3, 1); }),
+    'a channel with two display_names': at(0, (c) => { c.channel_trend[2].display_name = '另一个名字'; }),
+    'a channel day off by one': at(0, (c) => { c.channel_trend[9].horizontal = '09/30'; }),
+    'a channel value in text': at(0, (c) => { c.channel_trend[0].vertical = '5'; }),
+    'child_cards missing': at(0, (c) => { delete c.child_cards; }),
+    'child_cards an object': at(0, (c) => { c.child_cards = {}; }),
+    'a child that is a string': at(0, (c) => { c.child_cards[0] = 'x'; }),
+    'a child of another indicator': at(0, (c) => { c.child_cards[1].index_name = 'other_indicator'; }),
+    'a child without index_type': at(0, (c) => { delete c.child_cards[0].index_type; }),
+    // an empty name is a missing name, never a quiet null (talent-common needName; finding F4)
+    'a child whose index_type is empty': at(0, (c) => { c.child_cards[0].index_type = ''; }),
+    'a channel point whose point_name is empty': at(0, (c) => { c.channel_trend[0].point_name = ''; }),
+    'a child without index_display': at(0, (c) => { delete c.child_cards[0].index_display; }),
+    'a child without value': at(0, (c) => { delete c.child_cards[0].value; }),
+    'a child without benchmark': at(0, (c) => { delete c.child_cards[0].benchmark; }),
+    'a child index_level that is fractional': at(0, (c) => { c.child_cards[0].index_level = 1.5; }),
+    'a child index_level in text': at(0, (c) => { c.child_cards[0].index_level = '1'; }),
+});
+
+// ---- top lists ---------------------------------------------------------------------------------------------------------------------
+
+const AUTHORS = [['7000000000001', 9000, 0.5], ['7000000000002', 4500, 0.25], ['7000000000003', 2250, 0.125]];
+const topAnswer = (unit) => () => base({
+    data_head: ['rank', 'author_item', 'val', 'ratio', 'opt'].map((n) => ({ index_display: `头${n}`, index_name: n })),
+    data_result: AUTHORS.map(([id, v, r], i) => ({
+        author_item: { cover_url: `https://example.invalid/c${i}.png`, id, name: `测试达人${i + 1}`, short_id: `test_${i + 1}` }, rank: i + 1, ratio: { unit: 'ratio', value: r }, val: { unit, value: v },
+    })),
+});
+const expectedTop = (indicator, unit) => ({
+    indicator,
+    heads: ['rank', 'author_item', 'val', 'ratio', 'opt'].map((n) => ({ indicator: n, label: `头${n}` })),
+    rows: AUTHORS.map(([id, v, r], i) => ({
+        rank: i + 1, authorId: id, name: `测试达人${i + 1}`, shortId: `test_${i + 1}`, value: { value: v, unit: unitName[unit], unitCode: unit }, share: r,
+    })),
+});
+const row = (i, fn) => (a) => fn(a.data.data_result[i], a.data);
+const topBreakers = () => ({
+    'BaseResp missing': (a) => { delete a.BaseResp; },
+    'data_head missing': (a) => { delete a.data.data_head; },
+    'data_head an object': (a) => { a.data.data_head = {}; },
+    'a head that is a string': (a) => { a.data.data_head[0] = 'x'; },
+    'a head without index_name': (a) => { delete a.data.data_head[0].index_name; },
+    'a head whose index_name is empty': (a) => { a.data.data_head[0].index_name = ''; },
+    'a head without index_display': (a) => { delete a.data.data_head[0].index_display; },
+    'data_result missing': (a) => { delete a.data.data_result; },
+    'data_result an object': (a) => { a.data.data_result = {}; },
+    'a row that is null': row(0, (r, d) => { d.data_result[0] = null; }),
+    'author_item missing': row(0, (r) => { delete r.author_item; }),
+    'an author id missing': row(0, (r) => { delete r.author_item.id; }),
+    'an author id that is not digits': row(0, (r) => { r.author_item.id = 'abc'; }),
+    'an author id above 2^53': row(0, (r) => { r.author_item.id = 7000000000000000001; }),
+    'an author name missing': row(0, (r) => { delete r.author_item.name; }),
+    'a short_id missing': row(0, (r) => { delete r.author_item.short_id; }),
+    'rank missing': row(0, (r) => { delete r.rank; }),
+    'rank in text': row(0, (r) => { r.rank = '1'; }),
+    'ranks not ascending': row(1, (r) => { r.rank = 1; }),
+    'the same author twice': row(1, (r) => { r.author_item.id = AUTHORS[0][0]; }),
+    'a share above 1': row(0, (r) => { r.ratio.value = 1.5; }),
+    'a negative share': row(0, (r) => { r.ratio.value = -0.5; }),
+    'a share in another unit': row(0, (r) => { r.ratio.unit = 'number'; }),
+    'ratio missing': row(0, (r) => { delete r.ratio; }),
+    'val missing': row(0, (r) => { delete r.val; }),
+    'val in text': row(0, (r) => { r.val.value = '9000'; }),
+    'values in two units': row(1, (r) => { r.val.unit = 'ratio'; }),
+});
+
+const usageParts = [['--part', 'other'], ['--part', 'constructor'], ['--part', ''], ['--window', '30'], ['--index-name', 'x'], ['--channel-type', 'video']];
+
+const expectWindow = (res) => assert.deepEqual(res.window, WINDOW);
+
+// ---- talent-overview ------------------------------------------------------------------------------------------------------------------
+
+readMatrix({
+    command: 'talent-overview', label: '--part cards', argv: ['--part', 'cards'], mod: talentOverview, path: talentOverview.PATHS.cards,
+    expectedQuery: () => WINDOW_QUERY, answer: cardsAnswer(OVERVIEW_CARDS), rawOf: (a) => ({ cards: a }),
+    emptyAnswer: () => base([]), expectEmpty: (res) => assert.deepEqual(res.cards, []),
+    expectResult: (res) => {
+        assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['window', 'cards'], 'only the part asked for');
+        expectWindow(res);
+        assert.deepEqual(res.cards, OVERVIEW_CARDS.map(expectedCard));
+        assert.equal(new Set(res.cards.map((c) => c.value.value)).size, 4, 'the fixture tells its cards apart');
+    },
+    breakers: cardBreakers(), extraUsage: usageParts,
+});
+
+readMatrix({
+    command: 'talent-overview', label: '--part top', argv: ['--part', 'top'], mod: talentOverview, path: talentOverview.PATHS.top,
+    expectedQuery: () => ({ ...WINDOW_QUERY, index_name: 'coop_author_pay_amt', channel_type: 'live', content_type: 'author' }),
+    answer: topAnswer('price'), rawOf: (a) => ({ top: a }),
+    emptyAnswer: () => base({ data_head: [], data_result: [] }), expectEmpty: (res) => assert.deepEqual(res.top, { indicator: 'coop_author_pay_amt', heads: [], rows: [] }),
+    expectResult: (res) => {
+        assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['window', 'top']);
+        expectWindow(res);
+        assert.deepEqual(res.top, expectedTop('coop_author_pay_amt', 'price'));
+    },
+    breakers: topBreakers(), extraUsage: usageParts,
+});
+
+// ---- talent-audience ------------------------------------------------------------------------------------------------------------------
+
+readMatrix({
+    command: 'talent-audience', label: '--part cards', argv: ['--part', 'cards'], mod: talentAudience, path: talentAudience.PATHS.cards,
+    expectedQuery: () => WINDOW_QUERY, answer: cardsAnswer(AUDIENCE_CARDS), rawOf: (a) => ({ cards: a }),
+    emptyAnswer: () => base([]), expectEmpty: (res) => assert.deepEqual(res.cards, []),
+    expectResult: (res) => {
+        expectWindow(res);
+        assert.deepEqual(res.cards, AUDIENCE_CARDS.map(expectedCard));
+        assert.deepEqual(res.cards.map((c) => c.value.unit), ['count', 'count', 'count']);
+    },
+    breakers: cardBreakers(), extraUsage: usageParts,
+});
+
+readMatrix({
+    command: 'talent-audience', label: '--part top', argv: ['--part', 'top'], mod: talentAudience, path: talentAudience.PATHS.top,
+    expectedQuery: () => ({ ...WINDOW_QUERY, index_name: 'author_potential_ucnt', channel_type: 'live', content_type: 'author' }),
+    answer: topAnswer('number'), rawOf: (a) => ({ top: a }),
+    expectResult: (res) => {
+        expectWindow(res);
+        assert.deepEqual(res.top, expectedTop('author_potential_ucnt', 'number'));
+    },
+    breakers: topBreakers(), extraUsage: usageParts,
+});
+
+// ---- talent-search --------------------------------------------------------------------------------------------------------------------
+
+const SEARCH = [['search_pay_amt', 'price', 5000], ['search_exp_ucnt', 'number', 300], ['search_pay_exp_rate', 'ratio', 0.0625]];
+const SHARES = [['live', 0.5], ['video', 0.375], ['product_card', 0.125]];
+const searchAnswer = () => base(SEARCH.map(([name, unit, value], k) => ({
+    benchmark: { unit: 'ratio', value: BENCH[k] }, hover_tip: k === 2 ? '' : `说明${name}`, index_display: `标签${name}`, index_level: 1,
+    index_list: SHARES.map(([ch, share]) => ({ display: `测试${ch}${k}`, name: ch, value: { unit: 'ratio', value: share } })),
+    index_name: name, index_type: '', value: { unit, value },
+})));
+const keywordsAnswer = () => base([
+    { hover_tip: '', index_display: '测试词一', index_name: '', index_type: '', value: { unit: 'ratio', value: 0.25 } },
+    { hover_tip: '说明二', index_display: '测试词二', index_name: '', index_type: '', value: { unit: 'ratio', value: 0.125 } },
+]);
+const searchBreakers = () => ({
+    'BaseResp missing': (a) => { delete a.BaseResp; },
+    'data an object': (a) => { a.data = {}; },
+    'a card that is a string': (a) => { a.data[0] = 'x'; },
+    'index_name missing': at(0, (c) => { delete c.index_name; }),
+    'index_display missing': at(0, (c) => { delete c.index_display; }),
+    'hover_tip missing': at(0, (c) => { delete c.hover_tip; }),
+    'value missing': at(0, (c) => { delete c.value; }),
+    'value in text': at(0, (c) => { c.value.value = '5'; }),
+    'benchmark missing': at(0, (c) => { delete c.benchmark; }),
+    'index_level fractional': at(0, (c) => { c.index_level = 0.5; }),
+    'index_list missing': at(0, (c) => { delete c.index_list; }),
+    'index_list an object': at(0, (c) => { c.index_list = {}; }),
+    'an index_list entry that is a string': at(0, (c) => { c.index_list[0] = 'x'; }),
+    'an index_list entry without name': at(0, (c) => { delete c.index_list[0].name; }),
+    'an index_list entry without display': at(0, (c) => { delete c.index_list[0].display; }),
+    'an index_list entry without value': at(0, (c) => { delete c.index_list[0].value; }),
+    'an index_list value in text': at(0, (c) => { c.index_list[0].value.value = '0.5'; }),
+});
+
+readMatrix({
+    command: 'talent-search', label: '--part cards', argv: ['--part', 'cards'], mod: talentSearch, path: talentSearch.PATHS.cards,
+    expectedQuery: () => WINDOW_QUERY, answer: searchAnswer, rawOf: (a) => ({ cards: a }),
+    emptyAnswer: () => base([]), expectEmpty: (res) => assert.deepEqual(res.cards, []),
+    expectResult: (res) => {
+        assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['window', 'cards']);
+        expectWindow(res);
+        assert.deepEqual(res.cards, SEARCH.map(([name, unit, value], k) => ({
+            indicator: name, label: `标签${name}`, tip: k === 2 ? null : `说明${name}`, level: 1,
+            value: { value, unit: unitName[unit], unitCode: unit }, benchmark: { value: BENCH[k], unit: 'ratio', unitCode: 'ratio' },
+            breakdown: SHARES.map(([channel, share]) => ({ channel, label: `测试${channel}${k}`, value: { value: share, unit: 'ratio', unitCode: 'ratio' } })),
+        })));
+    },
+    breakers: searchBreakers(), extraUsage: usageParts,
+});
+
+readMatrix({
+    command: 'talent-search', label: '--part keywords', argv: ['--part', 'keywords'], mod: talentSearch, path: talentSearch.PATHS.keywords,
+    expectedQuery: () => WINDOW_QUERY, answer: keywordsAnswer, rawOf: (a) => ({ keywords: a }),
+    emptyAnswer: () => base([]), expectEmpty: (res) => assert.deepEqual(res.keywords, []),
+    expectResult: (res) => {
+        assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['window', 'keywords']);
+        expectWindow(res);
+        assert.deepEqual(res.keywords, [
+            { label: '测试词一', tip: null, value: { value: 0.25, unit: 'ratio', unitCode: 'ratio' } },
+            { label: '测试词二', tip: '说明二', value: { value: 0.125, unit: 'ratio', unitCode: 'ratio' } },
+        ]);
+    },
+    breakers: {
+        'BaseResp missing': (a) => { delete a.BaseResp; },
+        'data an object': (a) => { a.data = {}; },
+        'a card that is a string': (a) => { a.data[0] = 'x'; },
+        'index_display missing': at(0, (c) => { delete c.index_display; }),
+        'hover_tip missing': at(0, (c) => { delete c.hover_tip; }),
+        'value missing': at(0, (c) => { delete c.value; }),
+        'value without a unit': at(0, (c) => { delete c.value.unit; }),
+        'value in text': at(0, (c) => { c.value.value = '0.25'; }),
+    },
+    extraUsage: usageParts,
+});
+
+// ---- the sections together -----------------------------------------------------------------------------------------------------
+
+const together = [
+    { command: 'talent-overview', mod: talentOverview, second: 'top', secondKey: 'top', answers: () => ({ cards: cardsAnswer(OVERVIEW_CARDS)(), top: topAnswer('price')() }) },
+    { command: 'talent-audience', mod: talentAudience, second: 'top', secondKey: 'top', answers: () => ({ cards: cardsAnswer(AUDIENCE_CARDS)(), top: topAnswer('number')() }) },
+    { command: 'talent-search', mod: talentSearch, second: 'keywords', secondKey: 'keywords', answers: () => ({ cards: searchAnswer(), keywords: keywordsAnswer() }) },
+];
+
+for (const cfg of together) {
+    const byPath = (answers) => ({ [cfg.mod.PATHS.cards]: answers.cards, [cfg.mod.PATHS[cfg.second]]: answers[cfg.second] });
+
+    test(`${cfg.command}: without --part the two requests are made in order over one transport, each with the page's one header, and both parts are in the result; --raw returns the two answers by part`, async () => {
+        const answers = cfg.answers();
+        const map = byPath(answers);
+        const fake = fakeTransport((req) => map[new URL(req.url).pathname]);
+        const r = await run(['compass', cfg.command], fake, COMMANDS);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(fake.sent.map((q) => new URL(q.url).pathname), [cfg.mod.PATHS.cards, cfg.mod.PATHS[cfg.second]]);
+        assert.deepEqual(fake.sent.map((q) => q.method), ['GET', 'GET']);
+        assert.deepEqual(fake.sent.map((q) => q.body), [null, null]);
+        assert.deepEqual(fake.sent.map((q) => q.headers), [CONV, CONV], 'Agw-Js-Conv: str alone (no x-e2e-platform), as the captured requests carry it');
+        assert.deepEqual(fake.sent.map((q) => query(q).end_date), ['2026/09/28 00:00:00', '2026/09/28 00:00:00']);
+        assert.deepEqual(fake.sent.map((q) => Object.hasOwn(query(q), 'begin_date')), [false, false], 'end_date only: the page sends no begin_date');
+        assert.deepEqual(Object.keys(r.json()).filter((k) => !['site', 'command', 'transport'].includes(k)), ['window', 'cards', cfg.secondKey]);
+        assert.equal(fake.box.made, 1, 'one transport for the two requests');
+        const raw = await run(['compass', cfg.command, '--raw'], fakeTransport((req) => map[new URL(req.url).pathname]), COMMANDS);
+        assert.deepEqual(raw.json().response, { cards: answers.cards, [cfg.secondKey]: answers[cfg.second] });
+    });
+
+    test(`${cfg.command}: a part that breaks stops the run and prints nothing; a login answer is 77 and the second request is not sent`, async () => {
+        const answers = cfg.answers();
+        const broken = { ...byPath(answers), [cfg.mod.PATHS[cfg.second]]: { ...answers[cfg.second], data: 'x' } };
+        const fake = fakeTransport((req) => broken[new URL(req.url).pathname]);
+        const r = await run(['compass', cfg.command], fake, COMMANDS);
+        assert.equal(r.code, 1);
+        assert.match(r.err, /SCHEMA_MISMATCH/);
+        assert.equal(r.out, '');
+        assert.equal(fake.sent.length, 2);
+        const first = fakeTransport(() => ({ st: 10008, msg: '账号未登录' }));
+        const login = await run(['compass', cfg.command], first, COMMANDS);
+        assert.equal(login.code, 77);
+        assert.equal(first.sent.length, 1);
+    });
+
+    test(`${cfg.command}: help is a read command's; it says what the window is, what was not verified and offers no selection`, () => {
+        const h = cfg.mod.help;
+        assert.match(h.split('\n')[0], new RegExp(`^dy compass ${cfg.command} — .* \\(read only\\)$`));
+        assert.match(h, /date_type 21/);
+        assert.match(h, /Not verified/);
+        assert.match(h, /--part <p>/);
+        assert.doesNotMatch(h, /--execute/);
+        for (const o of ['execute', 'index-name', 'channel-type', 'content-type', 'window', 'date', 'begin-date', 'end-date']) assert.equal(Object.hasOwn(cfg.mod.options, o), false, `no --${o}`);
+    });
+}
+
+// ---- talent-list ------------------------------------------------------------------------------------------------------------------------
+
+const HEADS = [['author', 'zz', undefined], ['pay_product_nums', 'aa', undefined], ['pay_gmv', 'bb', -1], ['pay_user_nums', 'cc', undefined], ['pay_combo_nums', 'dd', undefined],
+    ['purchase_ucnt', 'ee', undefined], ['refund_success_gmv', 'ff', undefined], ['operation', 'gg', undefined]];
+const GMV = ['¥12,345.60', '¥7.05', '¥9', '¥1,000,000.00', '¥0.50'];
+const REFUND = ['¥1,234.50', '¥0', '¥3.10', '¥12.34', '¥99'];
+const USERS = ['1,204', '12', '7', '345', '1'];
+const listRow = (i) => ({
+    author_id: String(5000000000001 + i), avatar: `https://example.invalid/a${i}.png`, aweme_id: `test_id_${i}`, nickname: `测试达人${i + 1}`, operation: '查看',
+    pay_combo_nums: String(10 + i), pay_gmv: GMV[i], pay_product_nums: String(3 + i), pay_user_nums: USERS[i], purchase_ucnt: String(100 + i * 7), rec_self_support: 'false', refund_success_gmv: REFUND[i],
+});
+const listAnswer = (rows, total = rows.length, page = 1) => ({
+    st: 0, msg: '',
+    data: {
+        data_head: HEADS.map(([n, d, sorted]) => ({ index_display: `头${d}`, index_name: n, ...(sorted === undefined ? {} : { sorted }) })),
+        data_result: rows,
+        index_groups: [{ group_display: '测试组', group_name: 'trade_index', list: [{ index_display: '测试列', index_name: 'pay_gmv' }] }],
+        index_selected: ['pay_gmv', 'pay_user_nums', 'pay_combo_nums', 'purchase_ucnt', 'refund_success_gmv'],
+        page_result: { page_no: page, page_size: 10, total },
+    },
+});
+const listRows = (a) => a.data.data_result;
+
+listMatrix({
+    command: 'talent-list', mod: talentList, path: talentList.PATH, pageSize: 10, window: 'last7', plainRows: true,
+    listHolder: (a) => a.data, listKey: 'data_result', totalHolder: (a, parent) => (parent ? a.data : a.data.page_result),
+    expectedQuery: (page, size) => ({ is_asc: 'false', page_no: String(page), page_size: String(size), ...WINDOW_QUERY, index_selected: '' }),
+    row: listRow, answer: (rows, total, page) => listAnswer(rows, total, page),
+    expectRows: (rows) => {
+        assert.equal(rows.length, 2);
+        assert.deepEqual(rows[0], {
+            authorId: '5000000000001', awemeId: 'test_id_0', name: '测试达人1', recSelfSupport: false,
+            metrics: {
+                pay_product_nums: { text: '3', value: 3, unit: 'count' }, pay_gmv: { text: '¥12,345.60', value: 1234560, unit: 'fen' }, pay_user_nums: { text: '1,204', value: 1204, unit: 'count' },
+                pay_combo_nums: { text: '10', value: 10, unit: 'count' }, purchase_ucnt: { text: '100', value: 100, unit: 'count' }, refund_success_gmv: { text: '¥1,234.50', value: 123450, unit: 'fen' },
+            },
+        });
+        assert.deepEqual(rows[1].metrics.pay_gmv, { text: '¥7.05', value: 705, unit: 'fen' });
+        assert.deepEqual(rows[1].metrics.refund_success_gmv, { text: '¥0', value: 0, unit: 'fen' });
+        assert.deepEqual(rows[1].metrics.pay_user_nums, { text: '12', value: 12, unit: 'count' });
+        assert.deepEqual(Object.keys(rows[0]), ['authorId', 'awemeId', 'name', 'recSelfSupport', 'metrics'], 'no avatar, no operation label');
+    },
+    breakers: {
+        'data_head missing': (a) => { delete a.data.data_head; },
+        'data_head an object': (a) => { a.data.data_head = {}; },
+        'a head that is a string': (a) => { a.data.data_head[0] = 'x'; },
+        'a head without index_name': (a) => { delete a.data.data_head[1].index_name; },
+        'a head whose index_name is empty': (a) => { a.data.data_head[1].index_name = ''; },
+        'a head without index_display': (a) => { delete a.data.data_head[1].index_display; },
+        'a head sorted in text': (a) => { a.data.data_head[2].sorted = '-1'; },
+        'a column listed twice': (a) => { a.data.data_head[3].index_name = a.data.data_head[1].index_name; },
+        'author_id missing': (a) => { delete listRows(a)[0].author_id; },
+        'author_id not digits': (a) => { listRows(a)[0].author_id = 'abc'; },
+        'author_id a number above 2^53': (a) => { listRows(a)[0].author_id = 5000000000000000001; },
+        'aweme_id missing': (a) => { delete listRows(a)[0].aweme_id; },
+        'nickname missing': (a) => { delete listRows(a)[0].nickname; },
+        'rec_self_support missing': (a) => { delete listRows(a)[0].rec_self_support; },
+        'rec_self_support a boolean': (a) => { listRows(a)[0].rec_self_support = false; },
+        'rec_self_support another text': (a) => { listRows(a)[0].rec_self_support = 'maybe'; },
+        'a metric the head lists but the row lacks': (a) => { delete listRows(a)[0].pay_gmv; },
+        'a metric that is a number': (a) => { listRows(a)[1].pay_user_nums = 12; },
+        'a metric that is null': (a) => { listRows(a)[1].purchase_ucnt = null; },
+    },
+});
+
+test('talent-list: the request carries the page\'s one header, and the result names the columns (the sorted one marked) and the window', async () => {
+    const fake = fakeTransport(() => listAnswer([listRow(0), listRow(1)]));
+    const r = await run(['compass', 'talent-list'], fake, COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(fake.sent.map((q) => q.headers), [CONV]);
+    assert.deepEqual(r.json().window, WINDOW);
+    assert.deepEqual(r.json().columns, HEADS.map(([indicator, d, sorted]) => ({ indicator, label: `头${d}`, sorted: sorted ?? null })));
+    assert.equal(r.json().rows.length, 2);
+});
+
+test('talent-list: a figure in a format the code does not know keeps its text and has no value (never a guess); true / false text becomes a boolean', async () => {
+    const rows = [listRow(0), listRow(1)];
+    rows[0].pay_gmv = '1.2万';
+    rows[0].pay_user_nums = '-';
+    rows[0].rec_self_support = 'true';
+    rows[1].refund_success_gmv = '¥1.234';
+    const r = await run(['compass', 'talent-list'], fakeTransport(() => listAnswer(rows)), COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    const [a, b] = r.json().rows;
+    assert.deepEqual(a.metrics.pay_gmv, { text: '1.2万', value: null, unit: null });
+    assert.deepEqual(a.metrics.pay_user_nums, { text: '-', value: null, unit: null });
+    assert.equal(a.recSelfSupport, true);
+    assert.deepEqual(b.metrics.refund_success_gmv, { text: '¥1.234', value: null, unit: null });
+    assert.deepEqual(b.metrics.pay_gmv, { text: '¥7.05', value: 705, unit: 'fen' });
+});
+
+test('talent-list: formatted() reads exactly two patterns — money in yuan with two decimals at most, and plain or comma-grouped digits', () => {
+    const f = (s) => talentList.formatted(s, 'x');
+    assert.deepEqual(f('¥9'), { text: '¥9', value: 900, unit: 'fen' });
+    assert.deepEqual(f('¥0.50'), { text: '¥0.50', value: 50, unit: 'fen' });
+    assert.deepEqual(f('¥0.5'), { text: '¥0.5', value: 50, unit: 'fen' });
+    assert.deepEqual(f('¥12,345.60'), { text: '¥12,345.60', value: 1234560, unit: 'fen' });
+    assert.deepEqual(f('¥1,000,000.00'), { text: '¥1,000,000.00', value: 100000000, unit: 'fen' });
+    assert.deepEqual(f('¥12345'), { text: '¥12345', value: 1234500, unit: 'fen' });
+    assert.deepEqual(f('0'), { text: '0', value: 0, unit: 'count' });
+    assert.deepEqual(f('1,204'), { text: '1,204', value: 1204, unit: 'count' });
+    assert.deepEqual(f('345'), { text: '345', value: 345, unit: 'count' });
+    for (const s of ['', '-', '1.2万', '¥1.234', '¥,123', '¥1,23', '1,23', '12,3456', '¥', '-¥5.00', '¥5.00元', '5%', ' 5', '5 ', '１２', '¥99999999999999999999', '99999999999999999999']) {
+        assert.deepEqual(f(s), { text: s, value: null, unit: null }, JSON.stringify(s));
+    }
+    assert.throws(() => f(5), /SCHEMA_MISMATCH|not a text/);
+    assert.throws(() => f(null), /SCHEMA_MISMATCH|not a text/);
+});
+
+test('talent-list: a column the head lists but a row lacks is named in the refusal', async () => {
+    const rows = [listRow(0), listRow(1)];
+    delete rows[1].pay_gmv;
+    const r = await run(['compass', 'talent-list'], fakeTransport(() => listAnswer(rows)), COMMANDS);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /SCHEMA_MISMATCH.*row 1 has no "pay_gmv" text although the head lists it/);
+    assert.equal(r.out, '');
+});
+
+test('talent-list: no personal or outward data — the projection carries no avatar, no operation label and no delivery field, and the command sends only the list GET', async () => {
+    const fake = fakeTransport(() => listAnswer([listRow(0)]));
+    const r = await run(['compass', 'talent-list'], fake, COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(JSON.stringify(r.json().rows).includes('example.invalid'), false);
+    assert.equal(fake.sent.length, 1);
+    assert.equal(new URL(fake.sent[0].url).pathname, talentList.PATH);
+    assert.doesNotMatch(talentList.help, /--execute/);
+});

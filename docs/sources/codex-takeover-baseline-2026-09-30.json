@@ -1,0 +1,950 @@
+[
+  {
+    "path": "src/commands/compass/common.mjs",
+    "sha256": "c4e2eebade33069ead67dbc54e64976fbe5e941dfe506584745a5ea46ddd5166"
+  },
+  {
+    "path": "src/commands/fxg/product-delete-bin.mjs",
+    "sha256": "233c75b90de67e90482e48a917a1699051e81f7a8f1ff2b7921def00cacd4a44"
+  },
+  {
+    "path": "src/commands/fxg/product-delete-purge.mjs",
+    "sha256": "ba712a847bddb5d32b7f6ffd7a6aaca0db92d2f5507e3359cafe38f0bf014f75"
+  },
+  {
+    "path": "src/commands/fxg/product-delete-recover.mjs",
+    "sha256": "5aa4a30e6ca1b356b52e4a1eba2d4f2ffa016aa321192891db7a0f6c0e2ae41b"
+  },
+  {
+    "path": "src/commands/fxg/product-delete.mjs",
+    "sha256": "411feb39c45118aa49aabb67370c63d4bd23594419afb57a4f08e9c3e10af88a"
+  },
+  {
+    "path": "src/commands/fxg/product-offline.mjs",
+    "sha256": "2d7ed7b9babd4ac5472b2fbcdc9f2397f5e8edf700a9a9096fff4b21d4c05617"
+  },
+  {
+    "path": "src/commands/fxg/product-shelf-common.mjs",
+    "sha256": "27358cc53cde111cb72e5e1ef015dea84fb68f49f976ccb049a15ec7adf79e81"
+  },
+  {
+    "path": "src/commands/fxg/product-shelf-online.mjs",
+    "sha256": "890699ac9890d60caae0b15afe76c739090fc0726525d616f8fea0fa1ee94a18"
+  },
+  {
+    "path": "src/commands/qianchuan/material-delete.mjs",
+    "sha256": "1419e67ab1fbbb06425cd45e88c02301d3f0c27e870c3f1e7059458aee14f51a"
+  },
+  {
+    "path": "src/commands/qianchuan/material-state.mjs",
+    "sha256": "7b7d8bcaeaf05f19652712eeb06295de62d03f0c4b31dd6587018f7612fca1dd"
+  },
+  {
+    "path": "src/commands/qianchuan/material-tag-create.mjs",
+    "sha256": "8fac15706b24f4247925d5375f878417ef96c1ec3d23a62d6afa70e1f551bb2c"
+  },
+  {
+    "path": "src/commands/qianchuan/material-tag-delete.mjs",
+    "sha256": "64053c58864e9dda63b7e7d8dd55c4e0d0bb0325b94d41f512cdd0ca1e1310ed"
+  },
+  {
+    "path": "src/commands/qianchuan/material-tags-set.mjs",
+    "sha256": "68787631bc6cf1872a5f1cc4affdbfeae37d92f2ae63af24d13de833073032b8"
+  },
+  {
+    "path": "test/fxg-remark-order.test.mjs",
+    "sha256": "109732f2c759dd37aa90ebd382323462437c1a979e556ca321b697bf4a8031da"
+  },
+  {
+    "path": "test/fxg-shelf-bin.test.mjs",
+    "sha256": "d388b671029fbc9c7bf7f878547ad70223c2e2da15bd98b043daf7706d7c6bfa"
+  },
+  {
+    "path": "test/fxg-shelf-common.test.mjs",
+    "sha256": "67520f2c548543153a314b6f5f1a19c4e303af1661a793d448eaeccb2c4e7318"
+  },
+  {
+    "path": "test/fxg-shelf-matrix.mjs",
+    "sha256": "35cb3f009b9dcc3b8f4c8ece47234a696c8b8f7404555aa07bf8e1bd82121635"
+  },
+  {
+    "path": "test/fxg-shelf-purge.test.mjs",
+    "sha256": "70bb9a9de22f4fe89a3e618956f834b4e802777fde9c0b2746a72910701e8ff1"
+  },
+  {
+    "path": "test/fxg-shelf-recover.test.mjs",
+    "sha256": "7c586aa943f72f7c6ceec411ecc02e3d9f297009e161169a808deb5efc91a28b"
+  },
+  {
+    "path": "test/qianchuan-material-atlas.test.mjs",
+    "sha256": "1bb8d4406fca8a2f3aa9f69ecad641fb204d172fa425c8bfe1271da387a1e3cc"
+  },
+  {
+    "path": "test/qianchuan-material-delete.test.mjs",
+    "sha256": "5453cd25403de96cfa681c05ce2990418eaa885cfa378d8edf8ba42571a9224b"
+  },
+  {
+    "path": "test/qianchuan-material-tag-create.test.mjs",
+    "sha256": "4f8285b1c6548f3cad70ee5b2d312fc71066d9b28e0c0e99bef52ba4d75687fe"
+  },
+  {
+    "path": "test/qianchuan-material-tag-delete.test.mjs",
+    "sha256": "f9c56f559e6b22bb41a7b1858955a9affc0b67b6fe5123b82529ce41dc76661f"
+  },
+  {
+    "path": "test/qianchuan-material-tags-set.test.mjs",
+    "sha256": "802fb137ed0ae328709d32cf15ca78350e8f1b2e716d1343033899e8b8c175b7"
+  },
+  {
+    "path": "src/commands/buyin/auto-launch-conf.mjs",
+    "sha256": "940e114a50f56494dfaf0e7095fc293d54e9212be95b06a3578a74301ab7fd01"
+  },
+  {
+    "path": "src/commands/buyin/coop-common.mjs",
+    "sha256": "b998ddfd271e61ebac6f1b2c1dbf186cdf8dd2494fd5a56a3b1a4f691d003c72"
+  },
+  {
+    "path": "src/commands/buyin/coop-crm-auto-enter.mjs",
+    "sha256": "ca20fe790c2a589b9858d05d7a2ddd7d5d4d6e191c5f2e12ae9aa2cfb73eeadc"
+  },
+  {
+    "path": "src/commands/buyin/coop-crm-common.mjs",
+    "sha256": "13bb3992cdc0ff7f66687c44faa84422721a4c9f7965a8fec0d6afc4662258a4"
+  },
+  {
+    "path": "src/commands/buyin/coop-crm-tag-create.mjs",
+    "sha256": "569d44fb1ed345055f0c664e779c2db27bb39c0087d164869046e0d87e8d5665"
+  },
+  {
+    "path": "src/commands/buyin/coop-crm-tag-delete.mjs",
+    "sha256": "22cd027c6c3f392bd2e4c9b370024feb1ef3bd4724357d25ee0e109f43ad9c63"
+  },
+  {
+    "path": "src/commands/buyin/coop-crm-tag-rename.mjs",
+    "sha256": "7fbda077e23d589db982f24ce44cd1064e4df22d60a119580fd9af39185823dc"
+  },
+  {
+    "path": "src/commands/buyin/coop-exclusive-author-delete.mjs",
+    "sha256": "5b38ce6fcbcef273ec121b2833ac96058b79b7d6cc8577f5b500c1525c0f0cf7"
+  },
+  {
+    "path": "src/commands/buyin/coop-exclusive-author-status.mjs",
+    "sha256": "dfc775ed91b6a96b687270e8660c9bfefe50206355ffcff2229254df0ff00f04"
+  },
+  {
+    "path": "src/commands/buyin/coop-exclusive-common.mjs",
+    "sha256": "0a226da11d0b58fca83a86d535864006cc9eb2ab494238e1dceaceddc76fea3f"
+  },
+  {
+    "path": "src/commands/buyin/cos-ratio-limits.mjs",
+    "sha256": "7140add618011c1422d5362a8a618c54911b927b0a6b89475db69ebd5bd6d0d3"
+  },
+  {
+    "path": "src/commands/buyin/crm-tags.mjs",
+    "sha256": "9e38eaa95da09c5cf25185ba932e1948ee86835804eb3f7092461270a0b0cb7b"
+  },
+  {
+    "path": "src/commands/buyin/exclusive-plans.mjs",
+    "sha256": "eefa475621e58c1da0c7d530b127215b5eda16ba325d200fc56768f4035a66ab"
+  },
+  {
+    "path": "src/commands/buyin/ladder-plans.mjs",
+    "sha256": "0166124686b5210e2a4d74a8fbaee150e6e5ed68adaffbe046b472af56d7d8be"
+  },
+  {
+    "path": "src/commands/buyin/plan-exclusive-create.mjs",
+    "sha256": "1e7d6fc707d967d27703abe5ef1f13a623e3bbaa9e41d1029fc8c28400c0d3ae"
+  },
+  {
+    "path": "src/commands/buyin/plan-lists.mjs",
+    "sha256": "05e6b7fe5c33b732e1251c80aa27c8bb751ec9e0b0c46c3e8a800ba3b076e6ec"
+  },
+  {
+    "path": "src/commands/buyin/plan-stepped-common.mjs",
+    "sha256": "a59c22fdcc90be23e5448881285d1cbd8706f50ce0f23d5e76ed9f7053f0f038"
+  },
+  {
+    "path": "src/commands/buyin/plan-stepped-delete.mjs",
+    "sha256": "b344083bca265fb0bc8881261ae5a75b5f8ab7bbf7a65f9e44ffb9b6e0a8fca7"
+  },
+  {
+    "path": "src/commands/buyin/plan-stepped-settings.mjs",
+    "sha256": "4d013d3566e9eedde3b5a59811253fd029edd9057a003636da04bb6f4fcc0dc1"
+  },
+  {
+    "path": "src/commands/buyin/plan-targeting-common.mjs",
+    "sha256": "c5e0ca1cf9c655b3150e57fdcd800a0c683d3236aa952bb9b28dea2e5f80c17d"
+  },
+  {
+    "path": "src/commands/buyin/plan-targeting-delete.mjs",
+    "sha256": "9dd8c4aafa70f47ed7a7cd9c96752547e81d6fa36f20fcb631aaf44c2efb32d5"
+  },
+  {
+    "path": "src/commands/buyin/plan-targeting-end-time.mjs",
+    "sha256": "30564bebb1ed7dbd3ff97d8399f93528ed8a0c53a06678002787b6620644ece6"
+  },
+  {
+    "path": "src/commands/buyin/plan-targeting-resume.mjs",
+    "sha256": "26529a5df9d0e17f0ed7895c262af8161f6a709e5b0fcfbca5fbb67468226037"
+  },
+  {
+    "path": "src/commands/buyin/plan-targeting-stop.mjs",
+    "sha256": "c2f3ab2f869d074b85beff6fc91a7638fde408420a864613abcf5cab02ddfea5"
+  },
+  {
+    "path": "src/commands/buyin/plans-common.mjs",
+    "sha256": "70b90f048e9b49c6113d935ac6a858774793a3500f88a86e9b9d36573a879eb7"
+  },
+  {
+    "path": "src/commands/buyin/promotion-auto-launch.mjs",
+    "sha256": "13cd15fc83c3116e9a753b69ce67cd041767b6161a5f3359e6cc3258b9a3ac37"
+  },
+  {
+    "path": "src/commands/buyin/promotion-auto-recover.mjs",
+    "sha256": "823685eb327c5d205b258a959548425884717cb562a51da27525e1cd1cfdc5bf"
+  },
+  {
+    "path": "src/commands/buyin/promotion-close.mjs",
+    "sha256": "e385c575a94c6df055c8c89e8f4d56a3e246cc902bb92f27b91a78a2a7646ddd"
+  },
+  {
+    "path": "src/commands/buyin/promotion-cos-ratio.mjs",
+    "sha256": "0cb2064b588e962ca46b778db8e53d9df87af1d1b0df4a186d110bc1d74ab398"
+  },
+  {
+    "path": "src/commands/buyin/promotion-create.mjs",
+    "sha256": "c8886ebffb756b04580907c4b8f3c9b2c97e4b652f995a8c45de15aea6621a20"
+  },
+  {
+    "path": "src/commands/buyin/promotion-delete.mjs",
+    "sha256": "d9456f409d0e6dcc3423dea9fe5759df51f1e9d8e03e5785baf170fdcbbba5ac"
+  },
+  {
+    "path": "src/commands/buyin/promotion-features.mjs",
+    "sha256": "f8c436d78e75d2738e272ffaf090190a05af552d10dadc84a33c29033741811b"
+  },
+  {
+    "path": "src/commands/buyin/promotion-open.mjs",
+    "sha256": "b4a17dc82434ac977459a34c3eba0d9e6047199fd4a306f02a5911ca9f0c0394"
+  },
+  {
+    "path": "src/commands/buyin/promotion-recover.mjs",
+    "sha256": "12cdabd67da04e5b62b7513deab8ec1e5a1bbc932047dc894be813d9c0771244"
+  },
+  {
+    "path": "src/commands/buyin/promotion-strategies.mjs",
+    "sha256": "6957b9e205cc9d7fa2a559752b47d37b2d6b94c3c334d65cc51a7dc7b0d367bb"
+  },
+  {
+    "path": "src/commands/buyin/promotion-strategy-create.mjs",
+    "sha256": "1a46bc80d313ba4e6c2a43501094f6ae095633ec27a0d65c4c623b36faf60a88"
+  },
+  {
+    "path": "src/commands/buyin/promotion-unpromoted.mjs",
+    "sha256": "d3810c71ac59a06d71df92c0cb18b9330022a701b07eedb0fd3bad63db7af190"
+  },
+  {
+    "path": "src/commands/buyin/promotion-write-common.mjs",
+    "sha256": "5f5403965bbb056a6e2bf9930c4e03b1d137a3fc215604c9b3cbfe5d0a553ea5"
+  },
+  {
+    "path": "src/commands/buyin/sample-audit-approve.mjs",
+    "sha256": "8ff2abf259329d8884a7c2b48f6130ade80771e53417c7d9c55bb71b2cb1833f"
+  },
+  {
+    "path": "src/commands/buyin/sample-audit-common.mjs",
+    "sha256": "831a3a481940918ce0b87fd8931f6b35e22aa20cfce70380274d0db1c6a23b84"
+  },
+  {
+    "path": "src/commands/buyin/sample-audit-reject.mjs",
+    "sha256": "1f343db995c212a5a8c7dd3dc2d27830d8489af082e957103d751e4b0e5e970e"
+  },
+  {
+    "path": "src/commands/buyin/sample-auto-free-close.mjs",
+    "sha256": "520f5cc22068d6eb158ac4e110678c0931ddc49b8ec9044912bbca721d7dfe4f"
+  },
+  {
+    "path": "src/commands/buyin/sample-buy-rule.mjs",
+    "sha256": "4c136cab79cacaf9377eaac07ddb9bd21f441d2dabb43edde306c480b08b7288"
+  },
+  {
+    "path": "src/commands/buyin/sample-free-rule.mjs",
+    "sha256": "17837be6e9d5ab01e1636433a248811708ac260e2c2d2931b9c88c4e7fa82667"
+  },
+  {
+    "path": "src/commands/buyin/sample-rules-common.mjs",
+    "sha256": "d1a82de0145e80a7ad2867e71235ecd81b886df2070deae5a6c7577923a598f1"
+  },
+  {
+    "path": "src/commands/buyin/stepped-plans.mjs",
+    "sha256": "ef4e5e9fbfe5c97a34938f19bf84df8c1d1421196877dc0e868192c4d58ce0e5"
+  },
+  {
+    "path": "src/commands/buyin/targeting-plans.mjs",
+    "sha256": "8310665c84008418e1a422416338e8d990e20ad6fe5bbea5de057f9384eb9d20"
+  },
+  {
+    "path": "src/commands/compass/activity-list.mjs",
+    "sha256": "761f2ea00812609a197be86db52e287ae5b4c26437a7bd1e06d3ab893c5b8885"
+  },
+  {
+    "path": "src/commands/compass/aftersales-core.mjs",
+    "sha256": "5f3281b9e901471dc247a0d8ff9d10fee8d0a819f728ce24e56ed43c60cd07be"
+  },
+  {
+    "path": "src/commands/compass/aftersales-handling.mjs",
+    "sha256": "516f7bc0e0cda13f1b824ccb7863d366dbeb075683b31a018956f04375135a6e"
+  },
+  {
+    "path": "src/commands/compass/aftersales-operators.mjs",
+    "sha256": "6f044c67320c69dfb5a7e57ddba89282bbfcf1127f141b606f3d4b2afcf13db9"
+  },
+  {
+    "path": "src/commands/compass/aftersales-products.mjs",
+    "sha256": "7186b33b5aef1dee0e14134591bf2cdc481df225f400500feb51997a77818be6"
+  },
+  {
+    "path": "src/commands/compass/aftersales-tips.mjs",
+    "sha256": "0fba993c63289a5d93b39f2d2acea7f1f759a0b8729d0e167ca4f375534dcba5"
+  },
+  {
+    "path": "src/commands/compass/analysis-common.mjs",
+    "sha256": "c6bf4ca30fee661dbdecc82225571809fc329a0cdf45f25c37e78aa03d8e0f36"
+  },
+  {
+    "path": "src/commands/compass/competitor-feature.mjs",
+    "sha256": "3fbe5e05365134814781e2293a063d59d292eb90ac1b9433407630d2561fb503"
+  },
+  {
+    "path": "src/commands/compass/competitor-mine.mjs",
+    "sha256": "4567ac74b76b6b1f987100125233a4f7be80bb230f8a8df6bd8403dd31408163"
+  },
+  {
+    "path": "src/commands/compass/competitors.mjs",
+    "sha256": "53ec7f1195fabfce75175fd1537797e35aa9c246878fbd9339bf3a9456c4b2bc"
+  },
+  {
+    "path": "src/commands/compass/core-crowd.mjs",
+    "sha256": "4b6b77477dec14171ff89c2c6335d4c5b22955c58490e68819042bfe23b90c9d"
+  },
+  {
+    "path": "src/commands/compass/customer-core.mjs",
+    "sha256": "b733da76f119db364afd75b4b75a2b557cc1c168307f4148d667658de03ccee8"
+  },
+  {
+    "path": "src/commands/compass/customer-intent-detail.mjs",
+    "sha256": "eba2c169aa9c2dee2d939503e4aaa84908cf4b07d04d5ea03ea072bd22d9a327"
+  },
+  {
+    "path": "src/commands/compass/customer-intent.mjs",
+    "sha256": "31886b87d9f8458ae196780ada967fb8c5b5ee9f04aff33ef230064f02bdfc43"
+  },
+  {
+    "path": "src/commands/compass/customer-staff.mjs",
+    "sha256": "2e2be0fd9314272c2aeeba5b2ebe04e4ecaa26a1482a366f81568b1091719442"
+  },
+  {
+    "path": "src/commands/compass/customer-tips.mjs",
+    "sha256": "6a8346f2a55adf1bfc0224c8507229b30ff1b9cb5ba183f5b4de02eb07112056"
+  },
+  {
+    "path": "src/commands/compass/experience-metrics.mjs",
+    "sha256": "a83331cd65ef24bdb46c00a67ac77bd7197c2c9b190b2b2ae5a03db0c7adfba7"
+  },
+  {
+    "path": "src/commands/compass/experience-rights.mjs",
+    "sha256": "79a0d10363a12c528cf4dde45391cd8edefa036869b62d6e12970dcc6b8a0057"
+  },
+  {
+    "path": "src/commands/compass/experience-score.mjs",
+    "sha256": "2228e2d65de97ed6bed83d95d4d812beb6c128f5b0d5bae5cd629dda746e9bc0"
+  },
+  {
+    "path": "src/commands/compass/follow-common.mjs",
+    "sha256": "40f4a35485fa53164d1f9a2b28dc23970fb450f84e10a310d9ca30d206b3b4ea"
+  },
+  {
+    "path": "src/commands/compass/follow-product.mjs",
+    "sha256": "e8c6f5f59b90413446af4056fcfc516ac359ed64af0fee08fc48f1c451e7a077"
+  },
+  {
+    "path": "src/commands/compass/product-tracking.mjs",
+    "sha256": "a8a1aa2bd67979a7f3f5746300a8edf21eadd98a362375b03aab694c9aec746f"
+  },
+  {
+    "path": "src/commands/compass/promise-common.mjs",
+    "sha256": "e176354d8f179a543d01fd9480e4a95e6109dd1c4bd7464c568198a5c559e5a0"
+  },
+  {
+    "path": "src/commands/compass/promotion-common.mjs",
+    "sha256": "4dfd05ab6b5f99847dbda77d5b115cf5a993f5df212a5e43f0bb68d51de62498"
+  },
+  {
+    "path": "src/commands/compass/promotion-coupons.mjs",
+    "sha256": "f663f8ce75b2800eaef58cdfeba4d28d9e734b3bd601515bf3f5b9ce719216cc"
+  },
+  {
+    "path": "src/commands/compass/promotion-data.mjs",
+    "sha256": "3da5ec20f469473054be5f8e2d4770e138d533959ad4742186784ddd440bb665"
+  },
+  {
+    "path": "src/commands/compass/promotion-review.mjs",
+    "sha256": "9556a6fc1ff0a5815e528d9e1a193d0eff22f01065f93f3b1ebb9302d50c9c42"
+  },
+  {
+    "path": "src/commands/compass/talent-audience.mjs",
+    "sha256": "63405f2b05321e23421129f177a2f8da1942abb0a879ef3426547ec668f7f5ed"
+  },
+  {
+    "path": "src/commands/compass/talent-common.mjs",
+    "sha256": "92930f9c255bbd80d571a6b2f6011d36600ebcca41988683a9512a812f8e3e12"
+  },
+  {
+    "path": "src/commands/compass/talent-list.mjs",
+    "sha256": "098d830e9842c81d0ad5af7e083c596bdd4eaf590f9f5d3f29e5ee9b551d13eb"
+  },
+  {
+    "path": "src/commands/compass/talent-overview.mjs",
+    "sha256": "a8ecf7e2f353b8182a6dc58c0a1d14afa4a5077a5a29504c2626e4d3ba2cc303"
+  },
+  {
+    "path": "src/commands/compass/talent-search.mjs",
+    "sha256": "df95e2644e680e56f0bc510ff256d3e9ccf4fd6e320fec478ebb572b0832ab84"
+  },
+  {
+    "path": "src/commands/compass/tips-common.mjs",
+    "sha256": "929cd64480fcaab1191bb3bc0cb68544834f85d4c1d3fbde434f6b2205add0fa"
+  },
+  {
+    "path": "src/commands/compass/track-competitor.mjs",
+    "sha256": "050b27c57c2f994155f07ab41a4e7d183b8c5de1edef9e30f110f4b32dd672c7"
+  },
+  {
+    "path": "src/commands/compass/unfollow-product.mjs",
+    "sha256": "07da677aed874842693dad0413da2a82f6047530079ce045cf879ae46cbc6409"
+  },
+  {
+    "path": "src/commands/compass/video-authors.mjs",
+    "sha256": "66ab8c414a9f3e85322a9e2688bf5e88ee990e9afb043bd5f21b7be7c708249e"
+  },
+  {
+    "path": "src/commands/compass/video-common.mjs",
+    "sha256": "d24704eac89dd2d56e72e6fbbb55d568b9b5a5b1fe13b4912c5911d9436ef571"
+  },
+  {
+    "path": "src/commands/compass/video-core.mjs",
+    "sha256": "6c3519c8d3b25d9207cd289b5c2ac2e0beef19cd4095e02345a8f39cdd50fcd5"
+  },
+  {
+    "path": "src/commands/compass/video-distribution.mjs",
+    "sha256": "6671de554e58f44c037eb641ece1d169a5c82aa39e3e2a0647c32755e13cacc2"
+  },
+  {
+    "path": "src/commands/compass/video-flow-source.mjs",
+    "sha256": "a95f13d0c43ed04e362a9b15cd54dd14e1c66333cacd188a67f6b1954db567e5"
+  },
+  {
+    "path": "src/commands/compass/video-list.mjs",
+    "sha256": "8b6148abcf6ca12ae0a7310ab5d4ecf7cf9bc47e0753b96f871767561dbb83ef"
+  },
+  {
+    "path": "src/commands/compass/video-products.mjs",
+    "sha256": "9e2abf76e9ab2472d777aaf092b23429b87cb98043e62d85fc6fbfa75bb24d42"
+  },
+  {
+    "path": "src/commands/compass/video-supply.mjs",
+    "sha256": "fd5963a829c661345cfcca8e9fdbb4383c359abd7d988f98d44507d47a372cd7"
+  },
+  {
+    "path": "src/commands/compass/video-trend.mjs",
+    "sha256": "11477b711e60c6c811573aaa068410aa6fd12d9fad0882f6c4d931f24fdeb290"
+  },
+  {
+    "path": "src/commands/compass/write-common.mjs",
+    "sha256": "102a422725bc3c35f7d75d8061395f9cfe85f671038521ab355355efcfb992d8"
+  },
+  {
+    "path": "src/commands/fxg/create-can-create-good.mjs",
+    "sha256": "d4ecfcf069b04bceaaa07c9cd577dbbbfeb4b541d40c131677748f9c38790af5"
+  },
+  {
+    "path": "src/commands/fxg/create-draft-delete.mjs",
+    "sha256": "ef02a2da2d5240dba4738337cc43c84b9b6d51adb4294107ae98d67c7ce0272c"
+  },
+  {
+    "path": "src/commands/fxg/create-edit-product.mjs",
+    "sha256": "5ddfff3127fc4e188356ea47c4be9dc835dcab7ecccbf13ffaaddb16f8012775"
+  },
+  {
+    "path": "src/commands/fxg/create-schema.mjs",
+    "sha256": "428d87a1927d836225a12358eacb45b3237aa4c0942d3e02443a3f5075e2fffd"
+  },
+  {
+    "path": "src/commands/fxg/create-signature.mjs",
+    "sha256": "d2ecdb9fc5fcd467e40a0b2f9b32bf2e1fe88ed03285a3d36e825c020cbf02c4"
+  },
+  {
+    "path": "src/commands/fxg/create-spec.mjs",
+    "sha256": "7047d6b15afe45178ab0860ec3264b5d0190ee4efd168c2195dffb008c35df18"
+  },
+  {
+    "path": "src/commands/fxg/create-submission.mjs",
+    "sha256": "8f6f76dc7afdc596fdb646700fa5ec88eb23cb6acfe358dd37d9d2107c148f56"
+  },
+  {
+    "path": "src/commands/fxg/create-types.mjs",
+    "sha256": "4ae98fba25f1b01ff90339efb7c795d654d445370936f4f8a99688ed4d64f5cf"
+  },
+  {
+    "path": "src/commands/fxg/price-set.mjs",
+    "sha256": "84e7b377212f1aa1685336cbd17b4487766f02a23256c97118c05d9c44991ada"
+  },
+  {
+    "path": "src/commands/fxg/price-units.mjs",
+    "sha256": "59021e607ade0af6920f4af21c2f594530848404ea67d50ca36e975bce9254b1"
+  },
+  {
+    "path": "src/commands/fxg/product-create-schema.mjs",
+    "sha256": "f55020e32d4bca9e070dfca5b34dea942e3d84f1600ac779b850ce81cdc3f8d5"
+  },
+  {
+    "path": "src/commands/fxg/product-create.mjs",
+    "sha256": "dab37f1ba4e573523829b795ec46feeb002bf36c49d617b6203c0bf099d1f087"
+  },
+  {
+    "path": "src/commands/fxg/sku-list.mjs",
+    "sha256": "5485aa1d0b096990fcfaa12ba551d7858546d95b6dbea6158dc13b1d86167882"
+  },
+  {
+    "path": "src/commands/fxg/sku-prices.mjs",
+    "sha256": "31fe4971c74a809342aff031d6a3e7700edf891380a7eb4e1778a8a4186af33b"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarm-common.mjs",
+    "sha256": "acd23dc18b430f2a333dd47fbb98d73fe882cd1722626067a73218b5207130ad"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarm-delete.mjs",
+    "sha256": "27d3735d785b5be7049aae0a6e1e7649f5d7af8cbc985a1676e428f488525b45"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarm-records.mjs",
+    "sha256": "b640afea8338c508804e4882bf7d4c3007b461d330845828a836ae9b7e546cff"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarm-set.mjs",
+    "sha256": "aab0a19b3c5335eab9bb812ad2d62a252022fce70d41e1fa8225b712575234aa"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarm-switch.mjs",
+    "sha256": "4c61b273ec1ed1a0e06df39af817f299bd296adb122a72359fb2be3e2244aaca"
+  },
+  {
+    "path": "src/commands/fxg/stock-alarms.mjs",
+    "sha256": "9658206dced3379729634babacf5e2c8dcea9cb471de10466bf55dd8c5b04988"
+  },
+  {
+    "path": "src/commands/fxg/stock-refill.mjs",
+    "sha256": "65d77e3b090174b9f7ac615929e42a96ac644ffb1a8bff8e85f61db65f6c1843"
+  },
+  {
+    "path": "src/commands/fxg/stock-set.mjs",
+    "sha256": "55efb5809b435c04ebeda494cee0f41cdd8e2292183b3e8f0d02ab34f33dacf6"
+  },
+  {
+    "path": "src/commands/fxg/write-common.mjs",
+    "sha256": "29086d9bf20bf65137c30820cac5dcd31debeed7624eaa220b6e2c38130c6940"
+  },
+  {
+    "path": "src/commands/qianchuan/create-body-live.mjs",
+    "sha256": "02cdb65d501d4dbc32a92b48451c2847983da53e9fe56e605730e3d78265102b"
+  },
+  {
+    "path": "src/commands/qianchuan/create-body.mjs",
+    "sha256": "da3d38acc00acf3e77bd4c5c986bdbe93dee5dfc0ade537d9b9e4c61df421efb"
+  },
+  {
+    "path": "src/commands/qianchuan/create-plan-file.mjs",
+    "sha256": "d6cdc22b71a0cdeb89cd81fe947f4fdc79425f73557fdfd305d1bacaaf7b2bd7"
+  },
+  {
+    "path": "src/commands/qianchuan/create-reads.mjs",
+    "sha256": "b54fb4860f9df9fa2a1b2a10c8603df11b004b7fb12475f5b02f25e0cea99502"
+  },
+  {
+    "path": "src/commands/qianchuan/create-signing.mjs",
+    "sha256": "6f7b3b94808b829b1eaee42bd128a9e7b68db496adc8af5b8263df7474316db8"
+  },
+  {
+    "path": "src/commands/qianchuan/custom-crowds.mjs",
+    "sha256": "3be19e72b6637ebe259c946a7baa1e312a838ef626c37b904ac5516c2c733d05"
+  },
+  {
+    "path": "src/commands/qianchuan/districts.mjs",
+    "sha256": "59337844571a4d2a47407b3e6825578db9cd55d35167b3abf07c5fd2164374c4"
+  },
+  {
+    "path": "src/commands/qianchuan/industry-tags.mjs",
+    "sha256": "6d35665edcb0bb3b3c6506dd3633c8a8e32662123d6f6206f11fb2f07fb598fc"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-budget.mjs",
+    "sha256": "b464f6df9858f109c2d847615f57f4beece3479bd79debed4c0399c904ccbc5c"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-common.mjs",
+    "sha256": "6c0111ee1f4f8b6bc8958d42cb926a3669715d560d9f9d62fe2c669db11a9e6e"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-create-uni-live.mjs",
+    "sha256": "83c229b9fa2a9bdb1792f7892ff2898554b56769c651c011a5545dcfd453394a"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-create-uni-product.mjs",
+    "sha256": "a891f85194c7162d5a9a6a6a1516ec6d46f51fa3ff355252d26179cf71a8fd73"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-delete.mjs",
+    "sha256": "0fe454064ea96fd34c0d378dbadedfddf8d4f1768b81df1666aaebe4eb43e044"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-rename.mjs",
+    "sha256": "eff1ba3faa542426c92ef52acff4f4a213e3b15eaed30992520e858f10e23aaf"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-roi.mjs",
+    "sha256": "18a025681c8ad3d3ba17de019e4cc473c41aceaf9f0946ff15cb435c54327078"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-state.mjs",
+    "sha256": "13cf396ad6845f88566b20a755872302f681ade0e160f694d56f9c469ad9d0c6"
+  },
+  {
+    "path": "src/commands/qianchuan/plan-switch.mjs",
+    "sha256": "05b2e28173a725b1eacdc290de32c86a29b9247976780d05c3e7ecacc8a0a854"
+  },
+  {
+    "path": "src/commands/qianchuan/write-common.mjs",
+    "sha256": "a02792d7f263c7097a56271f656f7abefdab8eba6d8cfa763a470cf34a6f9330"
+  },
+  {
+    "path": "test/buyin-coop-create-fake.mjs",
+    "sha256": "2322ec4178a7ddef6f3e81bdb4bfd196c1057217a210a1a168ee13093f398e4d"
+  },
+  {
+    "path": "test/buyin-coop-crm-auto-enter.test.mjs",
+    "sha256": "151e57a2c6c74352083ef25a4de2e65b79b8cc66e927a12181ae80c8548d32bf"
+  },
+  {
+    "path": "test/buyin-coop-crm-fake.mjs",
+    "sha256": "846e473cba834f890db9044d04afbd31c5a73561b9e32908c596d0463c5b4a9e"
+  },
+  {
+    "path": "test/buyin-coop-crm-tag-edit.test.mjs",
+    "sha256": "312c24a4358627258fd048b9bf4f1d6a7096828dda96ef31fce8e58b7e4bc61f"
+  },
+  {
+    "path": "test/buyin-coop-crm-tags.test.mjs",
+    "sha256": "abb5ffa2be4021b05c474036d76818d3de9f12d3a921e66dac61b6f16b9124ec"
+  },
+  {
+    "path": "test/buyin-coop-exclusive-create.test.mjs",
+    "sha256": "4087a84be1c6b07ca681a4f5fdc2df4a3109100468c27f5beb15e3a4c4032c81"
+  },
+  {
+    "path": "test/buyin-coop-exclusive-fake.mjs",
+    "sha256": "006d568cb9d671db14f777fbb0abd3af6356e5c0374fe687cb93a20217751829"
+  },
+  {
+    "path": "test/buyin-coop-exclusive.test.mjs",
+    "sha256": "002e08194b19bd32cc28f0648bf0c80878750567329860533f58f28fdbe9dcf9"
+  },
+  {
+    "path": "test/buyin-coop-harness.mjs",
+    "sha256": "5b87bd59b26f0134deb3b31cb5fe25f78e9b130cb5d66e4bfb9147a732ef3c97"
+  },
+  {
+    "path": "test/buyin-coop-plan-fake.mjs",
+    "sha256": "258d847b4a5361ad45706495a561dd8d43573da5b5767736b94af2979ac63656"
+  },
+  {
+    "path": "test/buyin-coop-sample-audit-fake.mjs",
+    "sha256": "857600c72ed001945afcff647384e8a13004d50349bbb83afe20ca727395e087"
+  },
+  {
+    "path": "test/buyin-coop-sample-audit.test.mjs",
+    "sha256": "bd61b9e3b87bc155842dd5e55a30139174f5e83e668ec38a17b51a686c799e66"
+  },
+  {
+    "path": "test/buyin-coop-sample-close.test.mjs",
+    "sha256": "939a71523de280cb4f3a82c246e0527dff2fe02939260580cc6204c4f56bc949"
+  },
+  {
+    "path": "test/buyin-coop-sample-rules.test.mjs",
+    "sha256": "fa92209732077a8016c0e65edc68c61d28beb603337475a441f59d43c02dfac5"
+  },
+  {
+    "path": "test/buyin-coop-stepped.test.mjs",
+    "sha256": "e27049a98a5421bff5db601418a7e18ab07d1a1b827a0086be87eb0f7176a312"
+  },
+  {
+    "path": "test/buyin-coop-targeting.test.mjs",
+    "sha256": "8014cba4c17a6fbb6464bee087adbd924b65d04fd0e5c61fc85b9a14ec8d9020"
+  },
+  {
+    "path": "test/buyin-plans.test.mjs",
+    "sha256": "ef082e40bd1f4a9aa4897723831571ba194594c2f56900664bc16a6f31899532"
+  },
+  {
+    "path": "test/buyin-promo-auto.test.mjs",
+    "sha256": "5cc75b872823586b99103b6a1f57fdc29c0790800950335fb01a25ba57c81e54"
+  },
+  {
+    "path": "test/buyin-promo-common.test.mjs",
+    "sha256": "784f4cd2c6b33d6cd76d48a63e019ea0c01f4d5a85a07321a5e2f909f7a2b852"
+  },
+  {
+    "path": "test/buyin-promo-features.test.mjs",
+    "sha256": "3b3972bcb02b03b67c5b612abc7ca3cbd345a261ea3dab0a03b5d858352b9fe4"
+  },
+  {
+    "path": "test/buyin-promo-new.test.mjs",
+    "sha256": "90e977b6ab09ead868903be4a67ee425776ae47d3a4af7e717c374c8e6ec3811"
+  },
+  {
+    "path": "test/buyin-promo-reads.test.mjs",
+    "sha256": "9185c00ce6ac5a05156d7d68bf50a5a8817bd7aced46531cdb2c6d026e03bb7c"
+  },
+  {
+    "path": "test/buyin-promotion-config.test.mjs",
+    "sha256": "e9d0274ac6429277472349bf204905d751c47ccce4cdb1399e5b5891c66bc8fa"
+  },
+  {
+    "path": "test/buyin-write-harness.mjs",
+    "sha256": "5ffd8618c4353174f39a7a8358e04c6eaaeeac325d4975a52a5cd923b3ab7d8f"
+  },
+  {
+    "path": "test/buyin-write-promotion.test.mjs",
+    "sha256": "18c9e81e56509d1626b1f8b898f7d7ebbc3346b2c636bbece3d2973e0fef3777"
+  },
+  {
+    "path": "test/compass-activity.test.mjs",
+    "sha256": "2a72196e4743f3b09cf2f5130a47c9438376ff971441274c5a7b5c81612b4110"
+  },
+  {
+    "path": "test/compass-analysis-harness.mjs",
+    "sha256": "e472ce383da5c213fd2eddd7e5b115e5e7df4c2ccc9b808720ff3ae6573a2e7b"
+  },
+  {
+    "path": "test/compass-competitor-mine.test.mjs",
+    "sha256": "1d313be3f4749cb6fa6f52f96b757f21ffaf56d24deb813a0251191555226974"
+  },
+  {
+    "path": "test/compass-competitor.test.mjs",
+    "sha256": "3c0098b08cd48d3892c2e7bba054b947ce51a4ab8af64fa6f5e3598861c99a99"
+  },
+  {
+    "path": "test/compass-competitors.test.mjs",
+    "sha256": "33b1f38a3ba74040205ccb9ac31f664854b008538ae7a49a4b87cde564a2540f"
+  },
+  {
+    "path": "test/compass-crowd.test.mjs",
+    "sha256": "31947bad2ec0fa9b5f979ec4154d1185e19c9932bdc90e42bca2ab79c76ecdb0"
+  },
+  {
+    "path": "test/compass-experience-metrics.test.mjs",
+    "sha256": "a503addeb04dafcaa9e0d6e1dd8527ec2dcfc5a78b7ec5cb4ac4b947b7f38814"
+  },
+  {
+    "path": "test/compass-experience.test.mjs",
+    "sha256": "008c81d9e5bedfd27bd00b991f0eb575ac03993040bbc4054e74510d213e5198"
+  },
+  {
+    "path": "test/compass-follow.test.mjs",
+    "sha256": "ef5095585d6626740e757c87c62760faa0d8f3287811e344ed43b9e83c775c89"
+  },
+  {
+    "path": "test/compass-headers.test.mjs",
+    "sha256": "7c4ec6444886b6457ff031b4c027bd82eb9633b4f637c6d6883143b45d598c34"
+  },
+  {
+    "path": "test/compass-marketing.test.mjs",
+    "sha256": "5be1bed32da42eaa64095d7aa97b7b8fe37f35f58674c54b7e09dcc03e870d47"
+  },
+  {
+    "path": "test/compass-promotion.test.mjs",
+    "sha256": "951b359bef556d74be739806aac9ed308b84b380e1d3a5cb311c7b2d5a746f86"
+  },
+  {
+    "path": "test/compass-service-detail.test.mjs",
+    "sha256": "9880eb2ffc773cc46212f23e2987c02e83f6a4fee3232218dbd6091237526f00"
+  },
+  {
+    "path": "test/compass-service.test.mjs",
+    "sha256": "df717d8b7fa189e47021b093dbd41a182a21513528fa9e9ce4cbd5020e8e81e1"
+  },
+  {
+    "path": "test/compass-talent.test.mjs",
+    "sha256": "6f4111fa773cc5773c535955e3f6e6959431d40e71e22ad30c8c41599680c053"
+  },
+  {
+    "path": "test/compass-tips.test.mjs",
+    "sha256": "315e097cde74f4419edecf51cf123a219b38307783e95a0ebd5972a168f66ab8"
+  },
+  {
+    "path": "test/compass-video-analysis.test.mjs",
+    "sha256": "b0b815ab18d52974a293a57b8db50ef70ed8e6af1a38b1884f6c0981ade636ed"
+  },
+  {
+    "path": "test/compass-video.test.mjs",
+    "sha256": "f648571819d724bf1734e258b402373320b320b54e437fb4e455a47298126c7b"
+  },
+  {
+    "path": "test/compass-write-harness.mjs",
+    "sha256": "bc82364d57bbbbaf7eb6e663c1482211c34744322d577cfd32f6519eeb98c3eb"
+  },
+  {
+    "path": "test/compass-write.test.mjs",
+    "sha256": "04e0cab55a6c9c3f0291fbe91023ee21ac25b96ba0a2cf2b20c188b655b9f61b"
+  },
+  {
+    "path": "test/fxg-create-can-create.test.mjs",
+    "sha256": "76fd9ecf267510d3e6da6b7460581d39b8e25966d2211ee12b67583dda5e8e21"
+  },
+  {
+    "path": "test/fxg-create-draft-delete.test.mjs",
+    "sha256": "12cb07c24d2d39ae9bf64b8a8b00568406b27ae87485085cccacb3c99efc0dfe"
+  },
+  {
+    "path": "test/fxg-create-edit-product.test.mjs",
+    "sha256": "12973cfd19e63c14c09df7ae6fadb67ba77dfe2f606332c40be96a9ccf8e3b0a"
+  },
+  {
+    "path": "test/fxg-create-helpers.mjs",
+    "sha256": "85ceb8a5831131690be3550ce93bc538a55f101f7e0602650f743fcd87172276"
+  },
+  {
+    "path": "test/fxg-create-product-create.test.mjs",
+    "sha256": "ae2d336b5e6bf00c617431be56fdd1c7c716807596eb815296860211c736b3b4"
+  },
+  {
+    "path": "test/fxg-create-product-schema.test.mjs",
+    "sha256": "8415b024dadd95da3a50f4417d7d8897f9070fc6ad3dbe7965ff5f9acb3d3c02"
+  },
+  {
+    "path": "test/fxg-create-schema.test.mjs",
+    "sha256": "56b8a53abae654786f0c66e78199e945981ae14f1982c03f242a3f35ae783351"
+  },
+  {
+    "path": "test/fxg-create-submission.test.mjs",
+    "sha256": "c6fe90bba28564292d27dee7066d6031b6753c747c4d506907cf87581e21642f"
+  },
+  {
+    "path": "test/fxg-price-sku-prices.test.mjs",
+    "sha256": "dcbcc12b85adcf1004ccea08fa678638dd7f2e61f53d458b739671c009cdaf3f"
+  },
+  {
+    "path": "test/fxg-price-units.test.mjs",
+    "sha256": "2f3d75526e1db1999bbe2a3c2ba6b34a53828195ba6903b8edda88603208f583"
+  },
+  {
+    "path": "test/fxg-price-write-set.test.mjs",
+    "sha256": "0f5aa1bdc36b8dea657ca7f40cdeef754554865cf087ab48f1c61bd0b3c17c52"
+  },
+  {
+    "path": "test/fxg-stock-alarm-delete.test.mjs",
+    "sha256": "42675e2f98ee98f4e0fa4d347b0f4031b6048027b1420007f5b6be4b205b8d3a"
+  },
+  {
+    "path": "test/fxg-stock-alarm-platform.mjs",
+    "sha256": "f397662af33945863a14d2d7d7059ee4a4185f061ded36611887706a1c3598c9"
+  },
+  {
+    "path": "test/fxg-stock-alarm-records.test.mjs",
+    "sha256": "b7dcdf048cda133e2cd837f937ee62c27572d2263a9542c4c4a9e88868c3edbb"
+  },
+  {
+    "path": "test/fxg-stock-alarm-set.test.mjs",
+    "sha256": "8029d938eebe0adf51dd6ef0857db132b216f266ade6fb1066961e4c9ea3768f"
+  },
+  {
+    "path": "test/fxg-stock-alarms.test.mjs",
+    "sha256": "b01f6ce360512e24ee9f4584a9e5877dc734889b3634433a92080bb1cd1cd425"
+  },
+  {
+    "path": "test/fxg-stock-sku-list.test.mjs",
+    "sha256": "80e525641b8f12b1b57df79a4b0d1e2fb39365e17a57ce9f7c02e52b2751403e"
+  },
+  {
+    "path": "test/fxg-stock-write-alarm-switch.test.mjs",
+    "sha256": "a38a944b293a766729fcf4032d3d7bbe8428d61b08c6a2441adecd2d92328d3a"
+  },
+  {
+    "path": "test/fxg-stock-write-refill.test.mjs",
+    "sha256": "8cb80cf9517ad6b09852d005878923a793b6d2d184c3ce733b6ad183f6f48d9c"
+  },
+  {
+    "path": "test/fxg-stock-write-set.test.mjs",
+    "sha256": "dde0908241c9ad06080dfef36d0fc545239a64bff8adbc8f708f3b354ef0bd16"
+  },
+  {
+    "path": "test/qianchuan-create-body.test.mjs",
+    "sha256": "93c413320523bae06d74a9ec82e1f5cb1ea237e33d96a24805b9e8bbc4271afa"
+  },
+  {
+    "path": "test/qianchuan-create-helpers.mjs",
+    "sha256": "927a5bcde63b0e7153bd051ac5d47d09a161790ab2c547d3ccb6e7dd225f10d3"
+  },
+  {
+    "path": "test/qianchuan-create-live.test.mjs",
+    "sha256": "2472f68f4fc9209c862b4ecee8fb0aeafe30e75a51d34a9164029715636717da"
+  },
+  {
+    "path": "test/qianchuan-create-reads.test.mjs",
+    "sha256": "dc8ace57a5ebafc46dfbb5fe65af58f519394530d3eac5e2f35a8cdc829f546d"
+  },
+  {
+    "path": "test/qianchuan-create-signing.test.mjs",
+    "sha256": "5a75807627fc5f3ee96385d3c091795e5aef5488367dd4ebf620aa52f38f8406"
+  },
+  {
+    "path": "test/qianchuan-create-uni-product.test.mjs",
+    "sha256": "646fcbbfe81c55a8b5bb0e8f4e7a92b9f54cb0a080822af87aa12ad00a9ad1d2"
+  },
+  {
+    "path": "test/qianchuan-option-tables.test.mjs",
+    "sha256": "92ddeb6cb3ee03b60d3b48d0a91c316b1967678d26329316aeb3971ac8ce404d"
+  },
+  {
+    "path": "test/qianchuan-plan-budget.test.mjs",
+    "sha256": "38a7d7b919e958950db00f73f52c6f36a0f61e950d8298bb1c166bf3663ee9e9"
+  },
+  {
+    "path": "test/qianchuan-plan-delete.test.mjs",
+    "sha256": "98f4eece2c8984c7a8107ae94168b5f8072925f61b5fb697e7846b9e36909711"
+  },
+  {
+    "path": "test/qianchuan-plan-helpers.mjs",
+    "sha256": "a17e354faa3b0135e6b7a761250767fe9c0165d901f3a2d2df089eebb0f2c469"
+  },
+  {
+    "path": "test/qianchuan-plan-rename.test.mjs",
+    "sha256": "a09c0be390846f1fe68ebf15a4c3b7ce6d67c0fc65431b47e17a9ae258b6ecc7"
+  },
+  {
+    "path": "test/qianchuan-plan-roi.test.mjs",
+    "sha256": "f68a9cfeb8d3293006965f977886146e7fba6c1c7e8a660654444d10c2a29e0b"
+  },
+  {
+    "path": "test/qianchuan-plan-state.test.mjs",
+    "sha256": "c8a087458188b1ee7b3d1c4668d962145a01fb64e764040d42a9adeed17c3327"
+  },
+  {
+    "path": "test/qianchuan-plan-switch.test.mjs",
+    "sha256": "9772021c67f0b6f303a2852d5c87c0c87103d7ac7ba5d67705d62f6fccc5ad71"
+  },
+  {
+    "path": "test/qianchuan-targeting-reads.test.mjs",
+    "sha256": "41c2c0435f03b40dd3a2ca902289578a02b434d570fb4e74785eedefc241fe3b"
+  }
+]

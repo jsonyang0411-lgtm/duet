@@ -1,0 +1,11 @@
+{
+  "Name": "Example-low-efficiency",
+  "ObjectType": 1,
+  "ExecuteLogic": 1,
+  "Conditions": [{"Subject": 15, "TimeScope": 1, "ConditionType": 1, "Value": "1", "ValueType": 0}],
+  "actions": [{"Subject": 4, "ActionType": 4}],
+  "ExecuteTime": {"ExecuteTimeType": 3, "ExecuteWeek": [0, 1, 2, 3, 4, 5, 6], "FixedTime": ["10:00"]},
+  "NoticeType": 0,
+  "NoticeTerminals": [],
+  "NoticeFrequencyRule": 0
+}

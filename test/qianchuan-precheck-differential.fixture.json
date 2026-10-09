@@ -1,0 +1,226 @@
+{
+  "product/preview": {
+    "code": 0,
+    "overall": "PREVIEW_ONLY",
+    "writes": 0,
+    "writesDigest": "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+    "others": 9,
+    "othersDigest": "gJw7ymuculq-Pk31tXTrej_lQAfNxSLWFaVESwx5NqU"
+  },
+  "product/ok": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 14,
+    "othersDigest": "Pj0rhReYBsz1RFv6o5Fc6dV4y79Ez1FK3Xl9O627aqM"
+  },
+  "product/one-product": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "qshlDlYohjrpUaNDk3w7z0vb6I03Hh6rVrwaFf0ldMQ",
+    "others": 14,
+    "othersDigest": "DAxKhpjMwU6k2kPgx-4Lz4HPiBZQdh3qQODHh3J0JD0"
+  },
+  "product/dates-switches": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "-Dq0E3lexUimK4s5pIpH19Rt7WyJzidFr63SDBdxOxg",
+    "others": 14,
+    "othersDigest": "3GCoRUor0thziHB2w1S8LUfWwycFyk1wVGv1deDntAY"
+  },
+  "product/identity": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 15,
+    "othersDigest": "xrPuFRhubf548pewm2ERMXrjTYh59fd6n2Wz3zNilYA"
+  },
+  "product/nobid": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "VMegZpAFuBSFIec-0m8VdrysW-hbPB2DYKtUPfha_Mw",
+    "others": 15,
+    "othersDigest": "ac4JI5BMD2dVwD3DkgnQO-qAMJJJYwL8KjSoY-nAT60"
+  },
+  "product/nobid-preview": {
+    "code": 0,
+    "overall": "PREVIEW_ONLY",
+    "writes": 0,
+    "writesDigest": "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+    "others": 11,
+    "othersDigest": "XW6ncPOywyEBHSRlQMmHeR8THylcxCWXZ8xT2wzgiP0"
+  },
+  "product/ok-pause": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 2,
+    "writesDigest": "7KWBg2R_EQeRW_MIvq9dEAG0v_uzuaG6P_yTPYWHtFs",
+    "others": 16,
+    "othersDigest": "8cPwTUJyvsYAGe4XK72C5lVOD6ixd4PHlg16EcJcwLU"
+  },
+  "product/nobid-pause": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 2,
+    "writesDigest": "Soh7_WNs2C0V4gtf-7SZQmRgCpnxvYA7Oz658oego6w",
+    "others": 17,
+    "othersDigest": "QBNr95TEoifYlKb1j16smd_R1EDhBe7w57NbtfrnAfE"
+  },
+  "product/preview-pause": {
+    "code": 0,
+    "overall": "PREVIEW_ONLY",
+    "writes": 0,
+    "writesDigest": "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+    "others": 9,
+    "othersDigest": "gJw7ymuculq-Pk31tXTrej_lQAfNxSLWFaVESwx5NqU"
+  },
+  "product/refuse": {
+    "code": 1,
+    "overall": "FAILED",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 14,
+    "othersDigest": "5uRWXRy2k32O5kuFwYiDg7RQz-uSlk54OLRNF-TkJU8"
+  },
+  "product/lost": {
+    "code": 1,
+    "overall": "UNCERTAIN",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 15,
+    "othersDigest": "umppF8eysH40n9HzMA7YF3K-h9z5tHnRrcXNImEZH-U"
+  },
+  "product/noid": {
+    "code": 1,
+    "overall": "UNCERTAIN",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 15,
+    "othersDigest": "umppF8eysH40n9HzMA7YF3K-h9z5tHnRrcXNImEZH-U"
+  },
+  "product/held": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 14,
+    "othersDigest": "Pj0rhReYBsz1RFv6o5Fc6dV4y79Ez1FK3Xl9O627aqM"
+  },
+  "product/held-pause": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 2,
+    "writesDigest": "7KWBg2R_EQeRW_MIvq9dEAG0v_uzuaG6P_yTPYWHtFs",
+    "others": 16,
+    "othersDigest": "8cPwTUJyvsYAGe4XK72C5lVOD6ixd4PHlg16EcJcwLU"
+  },
+  "product/sentence": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "oFyowphzIVhJEBvCLDbN-UMj3DIF8hHc0oKyn_GKGN4",
+    "others": 14,
+    "othersDigest": "Pj0rhReYBsz1RFv6o5Fc6dV4y79Ez1FK3Xl9O627aqM"
+  },
+  "product/held-nobid": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "VMegZpAFuBSFIec-0m8VdrysW-hbPB2DYKtUPfha_Mw",
+    "others": 15,
+    "othersDigest": "ac4JI5BMD2dVwD3DkgnQO-qAMJJJYwL8KjSoY-nAT60"
+  },
+  "edit/add-preview": {
+    "code": 0,
+    "overall": "PREVIEW_ONLY",
+    "writes": 0,
+    "writesDigest": "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+    "others": 10,
+    "othersDigest": "VYvgtjOMwhePBSoBdn8-39gudaAGvGkHInNuGa6gc0E"
+  },
+  "edit/add": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "l5zix2bCuWVjqpFushBBviP2likiWjreyBVfyvCvpdc",
+    "others": 14,
+    "othersDigest": "lD1njjj8H4CSuJht_QrskpuD5i3ChVcnLEBsbhzSag8"
+  },
+  "edit/add-two": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "hxsYh0o_0oiqdm4Tteq7I19nuQdfSVSC1NdyCYVrds4",
+    "others": 14,
+    "othersDigest": "94cMjqe3SZcOv-U5H4cRAjqYPPKiaTdW-KgxYPud6NQ"
+  },
+  "edit/add-nochannel": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "9IPIN_WFBhMDciLqWyzWS0UTnZYdvPxV8o8LhJWaYMc",
+    "others": 14,
+    "othersDigest": "sxG6G9C2o__v4DtAx2i11p196wy63Cju60TKVVUUru8"
+  },
+  "edit/to": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "zXR5rQLbyID6qIM84ijKJNDnV6MAuLXrmR49Nkjaljs",
+    "others": 15,
+    "othersDigest": "p9OTazpN8hwma8NchBbvzRYa_WFLIRnj4ptD13cGgig"
+  },
+  "edit/remove": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "ZNED4p7irRXbi2D8UiJq3WNr9wjs32XG5J2_hNcqw6k",
+    "others": 13,
+    "othersDigest": "iVU2VQ9IFyeLVeIhrGd5tMhMVBZPWZlyjBuZHNSB3o0"
+  },
+  "edit/remove-preview": {
+    "code": 0,
+    "overall": "PREVIEW_ONLY",
+    "writes": 0,
+    "writesDigest": "T1PNoYwrqgwDVLtfmj7L5e0Sq02OEbqHPC8RFhICuUU",
+    "others": 9,
+    "othersDigest": "_n10rrznlI0wljhwv810qUqJXvGZUoKVRRyWtAd01nA"
+  },
+  "edit/add-brother": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "2zpp7XH3IemXT_dKs8RF4Vhp-WodN9B6c0GGb8BGG0E",
+    "others": 15,
+    "othersDigest": "Abk64fnxofpThWztoAdhJop4nSp54EoJcbqJHCPHjN0"
+  },
+  "edit/add-held": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "l5zix2bCuWVjqpFushBBviP2likiWjreyBVfyvCvpdc",
+    "others": 14,
+    "othersDigest": "lD1njjj8H4CSuJht_QrskpuD5i3ChVcnLEBsbhzSag8"
+  },
+  "edit/add-sentence": {
+    "code": 0,
+    "overall": "VERIFIED",
+    "writes": 1,
+    "writesDigest": "l5zix2bCuWVjqpFushBBviP2likiWjreyBVfyvCvpdc",
+    "others": 14,
+    "othersDigest": "lD1njjj8H4CSuJht_QrskpuD5i3ChVcnLEBsbhzSag8"
+  },
+  "edit/refuse": {
+    "code": 1,
+    "overall": "FAILED",
+    "writes": 1,
+    "writesDigest": "l5zix2bCuWVjqpFushBBviP2likiWjreyBVfyvCvpdc",
+    "others": 14,
+    "othersDigest": "lD1njjj8H4CSuJht_QrskpuD5i3ChVcnLEBsbhzSag8"
+  }
+}

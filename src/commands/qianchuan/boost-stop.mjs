@@ -1,0 +1,204 @@
+// `qianchuan boost-stop` (WRITE: a preview unless --execute): END the 一键起量 task of ONE 全域推广 · 推商品 plan — the plan table's 调控工具 → 一键起量 「结束调控」 (QC-16). It is the page's
+// FINISH, not a pause and not a delete: the page's confirm dialog says 「确定要结束调控吗？」 and sends optType Frozen; pausing (「确定暂停所选的任务吗？」, optType Pause), resuming (Start / Enable) and
+// deleting (「确定删除所选的任务吗？删除后不可恢复」) are other operations of the same dialog and are NOT offered here. What a finished task can still do is not known, so this command promises no way back:
+// `restorable: false`.
+//
+// AVAILABILITY, in the four levels: (1) registered and previewable — yes once registered; (2) the execution path is implemented and verified OFFLINE against a fake platform that answers only in
+// shapes the page's front-end code reads; (3) real execution authorized — NO; (4) really executed and read back — NO. EVIDENCE GRADE B for the request: the plan table's own dialog code (cited in
+// boost-common.mjs: module 117122 @51538, module 203714 @6040, the batch_update_operation wrapper); no request of this command has been seen on the wire, no answer has been captured, and no
+// account of the operator has ever had an 一键起量 task, so what the plan's detail shows for a running and a finished task is a reading of the page's code.
+//
+// THE REQUEST: POST /ad/api/pmc/v1/batch_update_operation?aavid&gfversion, JSON { objects: [{ objectID: "<task id>", type: 1 }], optType: 6 } — the task id is the `id` of the plan detail's
+// `assistTaskInfoMap[1]` entry (the page passes `assistTaskInfo.id`; a task is operated as an ad, object type 1), optType 6 is the page's OperationType.Frozen (what 「结束调控」 sends). The answer is
+// read as every batch_update_operation answer is (plan-common.mjs parseOperationAnswer: data.results[{ flag, object: { objectId }, error: { errorMessage } }]), the page's own reading.
+//
+// STATE: the plan's detail (qianchuan campaign-detail's request) and its `adDetailInfo.assistTaskInfoMap[1]`: an entry that carries an `id` is the plan's task. That the detail lists the task this way
+// is an INFERENCE: the plan table's own cell reads the task (its id, times, operations) from the plan-table ROW, and the page reads the detail's map for truthiness only (boost-common.mjs, point 3 and
+// WHAT IS NOT KNOWN); no capture shows either carrying a task. If the platform lists the task only on the row, this command finds no task and SENDS NOTHING — end the task in the page.
+// A plan with NO task listed needs nothing (NO_CHANGE_NEEDED) — but because of that, the claim is made ONLY when the page's 起量任务 list (newest entry) corroborates it: the list was read and is empty, or
+// its newest entry's time window does not contain the present moment. FAIL CLOSED: the plan is BLOCKED (nothing sent) rather than called finished when (1) the entry's window contains the present moment
+// while the detail lists no task — a DISAGREEMENT of the two reads; (2) the entry's times are not in the plain form this code reads (boost-common.mjs parseListTime: the format was never seen), so it cannot be
+// placed against the present moment — `queue.windowContainsNow` is null; (3) the list could not be read (`queue.unavailable`): nothing corroborates "no task". A task whose own flag `operation.finish`
+// reads visible false or editable false is WARNED of (stderr, `warnings`, the preview's detail) — not a block: the platform decides. The optional guard --from is the task id the operator expects: a plan whose task is another one (or none)
+// is not written (STATE_CONFLICT).
+//
+// THE READ-BACK: the plan's detail again. The task is "finished" when the detail no longer lists a task with that id, or lists it with `operation.finish.visible` false — unless its finish was not
+// offered before the write either (then that read shows nothing new); it is "still listed" when its entry still offers the finish (`visible` not false); an entry that carries no `operation` says nothing, so
+// the target is then ACCEPTED_UNVERIFIED — never VERIFIED_SUCCESS on a guess.
+//
+// The plan's kind is not tested: the finish dialog does not depend on it (module 117122 reads only the scene, the operation and the task), so a task that a 推直播间 plan's detail lists under scene 1 is finished
+// by the same request. Not covered: a live plan's 一键调速 that runs through its own tool (set-roi2-raise / set_roi2_budget_slow with interfereOptType Stop: index~31 @52973 — no detail field that shows it
+// was ever seen), pause / resume / delete of a task, HTTP (a write never goes over it).
+
+import { usageError } from '../../errors.mjs';
+import { OUTCOME } from '../../outcome.mjs';
+import { qianchuanContext } from '../../qianchuan-account.mjs';
+import { SITES } from '../../sites.mjs';
+import { TRANSPORT_OPTIONS } from '../../transports.mjs';
+import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
+import { runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
+import {
+    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, readBoostState, readLatestInterfere, unitsYuan, windowContains,
+} from './boost-common.mjs';
+import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
+import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
+import { addSceneNotes } from './plan-state.mjs';
+
+export const NO_TASK = '(no boost task)';
+export const FINISHED = 'finished';
+
+export const options = {
+    id: { type: 'string' }, from: { type: 'string' },
+    ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+};
+
+export const help = `dy qianchuan boost-stop — END the 一键起量 task of a 推商品 plan (结束调控) (WRITE: a preview unless --execute)
+
+  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-campaigns (全域推广 · 推商品); its task is the one its detail lists
+  --from <task id>     (optional) the id of the task you expect the plan to have NOW (digits): a plan whose task is another one, or has none, is not written
+${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
+${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
+
+Platform function: the plan table's 调控工具 → 一键起量 「结束调控」 (the confirm dialog 「确定要结束调控吗？」). It is the page's FINISH — neither a pause nor a delete (those are other operations of the
+same dialog and are not offered here) — and this command promises no way back (restorable false): what a finished task can still do is not known. One request per run: POST ${PATHS.operation}
+{ objects: [{ objectID: <the plan's task id>, type: 1 }], optType: ${OPT_FINISH} } (${OPT_FINISH} is the page's OperationType.Frozen).
+The task is the entry of scene 1 of the plan detail's assistTaskInfoMap that carries an id. That the detail lists the task so is an inference: the plan table's own cell reads the task from the
+plan table's row, and no capture shows either carrying a task — if the platform lists it only on the row, this command finds no task and sends nothing (end it in the page). A plan with no task listed needs
+nothing (NO_CHANGE_NEEDED) only when the plan's 起量任务 list (its newest entry) corroborates it (empty, or the entry's window does not contain the present moment). An entry that shows a task running right now while
+the detail lists none: the two reads disagree, and the plan is BLOCKED (nothing sent) instead of being called finished — and so it is when the entry's times are not in the plain "YYYY-MM-DD HH:mm:ss" form (the
+format was never seen, so the entry cannot be placed against the present moment) and when the list cannot be read at all: no corroboration, no "nothing to stop". A task whose own finish flag
+(operation.finish) reads false is WARNED of (stderr, "warnings", the preview's detail), not blocked: the platform decides. The read-back is the plan's detail again: finished = no task with that id is listed any more, or its finish is not
+offered (visible false) although it was offered before; an entry that says nothing about it leaves the target ACCEPTED_UNVERIFIED.
+The plan's kind is not tested (the finish dialog does not depend on it): a task that a 推直播间 plan's detail lists under scene 1 is finished the same way; a live plan's 一键调速 that runs through its own tool
+(set-roi2-raise / set_roi2_budget_slow) is another operation and is NOT covered.
+A 乘方 plan (adlabScene 1) has the same 调控工具 column in its own table: the command runs as for a 全域 plan and says the scene (plan.adlabScene, plan.scene and one note).
+${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
+
+const summaryOf = (task) => (task === null ? null : { id: task.id, name: task.name, budgetYuan: task.budgetUnits === null ? null : unitsYuan(task.budgetUnits), startTime: task.startTime, endTime: task.endTime, showStatus: task.showStatus });
+
+/** A platform text shortened for a message (the platform's own words, never more than 40 characters of them). */
+const clip = (text) => (typeof text === 'string' && text.length > 40 ? `${text.slice(0, 40)}…` : text);
+
+/**
+ * What a read-back shows about the task: 'finished', 'still listed (finish offered)' or 'still listed (…cannot be told)'. An entry whose finish was NOT offered before the write either (`before`, the
+ * state read first) shows nothing new by not offering it now, so it is never called finished on that alone.
+ */
+export function stopValue(after, taskId, before = null) {
+    const task = after.assist.raise;
+    if (task === null) return FINISHED;
+    if (task.id !== taskId) return FINISHED;
+    const op = Object.hasOwn(task.operation, 'finish') ? task.operation.finish : null;
+    if (op !== null && op.visible === false) {
+        const was = before?.assist.raise?.id === taskId && before.assist.raise.operation.finish?.visible === false;
+        return was ? 'still listed (its finish was not offered before the write either: this read shows nothing new)' : FINISHED;
+    }
+    if (op !== null && op.visible === true) return 'still listed (finish offered)';
+    return 'still listed (its entry does not say whether the finish is still offered)';
+}
+
+export async function run(opts, ctx) {
+    const site = SITES.qianchuan;
+    // Every check of the arguments comes before a transport exists: nothing is opened, nothing is asked. The account option is the first of them.
+    checkAccountOption(opts);
+    if (opts.id === undefined || opts.id === '') throw usageError('--id is required: the plan whose 一键起量 task is to be ended', ID_HINT);
+    const [id] = parseIdList(opts.id, { name: 'id', max: 1 });
+    const from = opts.from === undefined ? null : parseIdList(opts.from, { name: 'from', max: 1 })[0];
+    const t = await makeWriteTransport(site, opts, ctx);
+    try {
+        identityAdvice(opts, ctx, t);
+        const account = await qianchuanContext(t, opts);
+        const before = await readBoostState(t, account, id);
+        const task = before.assist.raise;
+        const blocked = [];
+        const warnings = [];
+        let corroboration = null;
+        if (task === null) {
+            // "Nothing to stop" rests on a reading of the detail nobody has seen answer with a task (and the page's own cell reads the task from the plan-table row: boost-common.mjs, point 3), so it is
+            // claimed ONLY when the plan's own 起量任务 list corroborates it — the list is empty, or its newest entry's window does not contain the present moment. Everything else BLOCKS the plan
+            // (nothing is sent): an entry running now (the two reads disagree), an entry whose times cannot be placed against the present moment (a form that was never seen) and a list that cannot be read.
+            try {
+                const { latest } = await readLatestInterfere(t, account, id);
+                if (latest !== null) {
+                    const running = windowContains(latest, beijingNowText());
+                    corroboration = { newest: { startTime: latest.startTime, endTime: latest.endTime, budgetYuan: unitsYuan(latest.budgetUnits) }, windowContainsNow: running };
+                    if (running === true) {
+                        blocked.push('the plan\'s 起量任务 list shows a task whose window contains the present moment, but the plan\'s detail lists no task: the two reads disagree, so this tool cannot tell what to finish '
+                            + '(nothing is sent; read the plan in the page, or qianchuan boost-tasks, and end a running task there — this tool ends only a task the plan\'s detail lists; give its id with --from once the detail lists it)');
+                    } else if (running === null) {
+                        blocked.push(`the plan's detail lists no 一键起量 task, and the newest entry of the plan's 起量任务 list (start ${JSON.stringify(clip(latest.startTime))}, end ${JSON.stringify(clip(latest.endTime))}) has times in a form this tool `
+                            + 'does not read (only the plain "YYYY-MM-DD HH:mm:ss" is compared; the format of that list was never seen), so whether a task is running now cannot be told — and the detail\'s map was never seen with a task either, '
+                            + 'so "nothing to stop" is not claimed. Nothing is sent: read the plan in the page, or qianchuan boost-tasks, and end a running task there (this tool ends only a task the plan\'s detail lists)');
+                    }
+                } else corroboration = { newest: null };
+            } catch (err) {
+                if (stopOf(err) !== null) throw err;
+                const said = String(err?.message ?? err).replace(/\d{6,}/g, '<digits>');
+                corroboration = { unavailable: said };
+                blocked.push(`the plan's detail lists no 一键起量 task, and the plan's 起量任务 list could not be read (${said}), so nothing corroborates "no task is running" (the detail's map was never seen with a task) and this tool `
+                    + 'does not claim it. Nothing is sent: read the plan in the page, or qianchuan boost-tasks, and end a running task there (this tool ends only a task the plan\'s detail lists)');
+                ctx.note?.(`note: the plan's 起量任务 list could not be read (${said}), so "no task is running" cannot be confirmed: the plan is blocked, nothing is sent`);
+            }
+        } else {
+            const warning = finishFlagWarning(task);
+            if (warning !== null) {
+                warnings.push(warning);
+                ctx.note?.(`note: ${warning}`);
+            }
+        }
+        // An expectation (--from) that the plan does not meet is a conflict, not "nothing to do".
+        const noChange = task === null && blocked.length === 0 && from === null;
+        const plan = {
+            id, current: task === null ? NO_TASK : task.id, desired: FINISHED, noChange,
+            ...(blocked.length ? { blocked } : {
+                previewDetail: task === null ? 'no 一键起量 task is listed on the plan'
+                    : `will end the plan's 一键起量 task ${task.id} (结束调控)${warnings.length ? ' — WARNING: the platform\'s own finish flag for this task reads false (see warnings); it will most likely refuse' : ''}`,
+            }),
+            approvedCurrent: from ?? undefined,
+            conflictCheck: async () => (await readBoostState(t, account, id)).assist.raise?.id ?? NO_TASK,
+        };
+        let answered = null;
+        let parts = null;
+        let observed = null;
+        const request = () => { parts = planWriteParts(account, PATHS.operation, finishBody(task.id)); return parts; };
+        const outcome = await runWritePlan({
+            execute: opts.execute, plans: [plan], idKind: 'adId', endpointName: 'batch_update_operation', attempts: () => writeAttempts(t),
+            platformIdOf: () => (task === null ? id : task.id),
+            describeRequest: request,
+            send: async () => {
+                const sent = await sendWrite(t, site, buildPlanWrite(request()));
+                answered = boostShape(sent.envelope);
+                return sent;
+            },
+            parse: parseOperationAnswer,
+            verify: async () => {
+                const after = await readBoostState(t, account, id);
+                observed = { value: stopValue(after, task.id, before), shape: assistShape(after.assist), task: summaryOf(after.assist.raise) };
+                return new Map([[id, observed]]);
+            },
+            readValue: (o) => o.value,
+            restorable: false, maxTargets: 1,
+        });
+        addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; no write of this tool has been run against a 乘方 plan yet — this command promises no way back`);
+        const item = outcome.items[0];
+        const wrote = outcome.platformWrites > 0;
+        return finishWrite({
+            site, command: 'boost-stop', execute: opts.execute, run: outcome, ctx,
+            extra: {
+                to: FINISHED, optType: OPT_FINISH, restorable: false,
+                plan: { id, marGoal: before.state.marGoal, kind: before.state.kind, adlabScene: before.state.adlabScene, scene: before.state.scene, deleted: before.state.deleted },
+                task: summaryOf(task), detailShape: assistShape(before.assist), ...(warnings.length ? { warnings } : {}),
+                ...(corroboration === null ? {} : { queue: corroboration }),
+                ...(answered === null ? {} : { answerShape: answered }),
+                ...(observed === null ? {} : { readBack: { detailShape: observed.shape, task: observed.task } }),
+                evidence: parts === null ? null : {
+                    grade: 'B', seenOnTheWire: false,
+                    basis: 'the plan table\'s 「结束调控」 dialog builds exactly this request (uni-pmc index~28 module 117122 @51538 → module 203714 @6040 → batch_update_operation)',
+                },
+                ...(wrote && item.outcome !== OUTCOME.VERIFIED_SUCCESS && item.outcome !== OUTCOME.FAILED
+                    ? { next: 'read the plan\'s detail (qianchuan campaign-detail) before anything else: the task may or may not be finished. Nothing was retried' } : {}),
+            },
+        });
+    } finally {
+        t.close();
+    }
+}

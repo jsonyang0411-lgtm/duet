@@ -1,0 +1,83 @@
+{
+  "date": "2026-09-30",
+  "scope": "公共前端静态代码；不含 Cookie 或业务应答；字符偏移见 QIANCHUAN-EVIDENCE-2026-09-30.md。",
+  "scripts": [
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/index.8e997325.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/index.full.js",
+      "bytes": 597333,
+      "sha256": "28486ea4f4dbcdf7a2c7590d82befab0c44e3c247c6c4d15e5b29d80ef4b992b",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/8145.471ddc12.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/8145.471ddc12.js.full.js",
+      "bytes": 1102037,
+      "sha256": "1aa1d55980e7b5fc0211e34b26cc4a1a1a877742602c26f44d0e1867b43f53fd",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async_RuleDetail.f55d90a8.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/async_RuleDetail.f55d90a8.js.full.js",
+      "bytes": 174112,
+      "sha256": "ec301e23916e7de6623bad0497afc3a52847f3c2624aa9a931cba13d6ae00afc",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async_Create.e50fa825.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/async_Create.e50fa825.js.full.js",
+      "bytes": 292104,
+      "sha256": "1c126985b0190de6128af2f73c5b34b21c83269cd248ad99f91caf0d677bc0e0",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async_PkgManage.7452e3a3.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/async_PkgManage.7452e3a3.js.full.js",
+      "bytes": 46592,
+      "sha256": "675982f83194a9bd24146f3f7fab04e3c81c34cebbd6a807cca719ab22ea6b58",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async_PkgDetail.4c7b2566.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/async_PkgDetail.4c7b2566.js.full.js",
+      "bytes": 31250,
+      "sha256": "18ac48e6febd4cc835f7fd9039058abadccef42677a601a2b02309fee228f1df",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/7860.54a0d702.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/7860.54a0d702.js.full.js",
+      "bytes": 19443,
+      "sha256": "2df08b4dd46c239af4faf9ebe38593007fe60a3eef128a848599464343880fd3",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/5808.1031394b.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/5808.1031394b.js.full.js",
+      "bytes": 17251,
+      "sha256": "351a3b82d9a1f7ab815cd26b6602f89450d3914a104a88f9561ac480b5dfca6b",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/async_RuleManage.08a53029.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/_obj_ad-platform_ad_ecom_marketing_fe_cn_async_RuleManage.08a53029.js",
+      "bytes": 51643,
+      "sha256": "dc8b5fb2a493eb773dcce379dfcbe46ad314c92e2a60d01940c30ffaa6feda9e",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/8928.6955771d.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/_obj_ad-platform_ad_ecom_marketing_fe_cn_8928.6955771d.js",
+      "bytes": 17203,
+      "sha256": "59fde3e6ebb86c796e3b243490d225771252addf52dc87dcfddea15100bc29ee",
+      "truncated": false
+    },
+    {
+      "url": "https://lf3-ad-platform.byteadverts.com/obj/ad-platform/ad/ecom_marketing_fe/cn/3427.f4e14bce.js",
+      "localFile": "/tmp/douyin-qc-rules-scripts/_obj_ad-platform_ad_ecom_marketing_fe_cn_3427.f4e14bce.js",
+      "bytes": 22394,
+      "sha256": "1583ae19397cc7963c57d2a78f7bd32f0b158acea47658cc8adc8a0e68158067",
+      "truncated": false
+    }
+  ]
+}

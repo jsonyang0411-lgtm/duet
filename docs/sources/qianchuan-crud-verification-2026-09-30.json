@@ -1,0 +1,243 @@
+{
+  "date": "2026-09-30",
+  "purpose": "用户授权创建一条未来开始的测试计划，立即暂停，验证修改后删除。无持续投放授权。",
+  "testAdId": "1877723005380652",
+  "requestSourceGrades": "保留前端来源 B / C；本表单列工具真实写入与独立读回，不声称获得了原生 UI 写请求抓包。",
+  "identity": "NOT_CHECKED：用户未独立给出期望身份；没有把刚读取的身份作为期望。",
+  "runs": [
+    {
+      "step": "create-preview",
+      "sourceFile": "/tmp/douyin-qc-test-create-preview.json",
+      "sha256": "6bf4ff430b9837ea04fdaf342a9f81d5698b7aa7719b865d92e2eaa5d723040a",
+      "command": "plan-create-uni-product",
+      "executed": false,
+      "overall": "PREVIEW_ONLY",
+      "platformWrites": 0,
+      "platformRequests": 8,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "new-1",
+          "outcome": "PREVIEW",
+          "currentValue": "(not created yet)",
+          "desiredValue": "Codex-CRUD-测试-20260930",
+          "detail": "would create the plan \"Codex-CRUD-测试-<digits>\""
+        }
+      ]
+    },
+    {
+      "step": "create-executed",
+      "sourceFile": "/tmp/douyin-qc-test-create-executed.json",
+      "sha256": "b497619b61eba3fe98a2a6b58d04a6c4f27e692cd383f7265c32b45cdb9ca24a",
+      "command": "plan-create-uni-product",
+      "executed": true,
+      "overall": "FAILED",
+      "platformWrites": 1,
+      "platformRequests": 13,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "new-1",
+          "outcome": "FAILED",
+          "currentValue": "(not created yet)",
+          "desiredValue": "Codex-CRUD-测试-20260930",
+          "detail": "the platform refused this write and said why: status_code 3001 — 所选商品ID：<digits>在所选抖音号下正在使用商品全域投放，当前计划受互斥影响，暂不支持创建. Nothing was retried. — re-read did not return this target"
+        }
+      ]
+    },
+    {
+      "step": "create-preview-v2",
+      "sourceFile": "/tmp/douyin-qc-test-create-preview-v2.json",
+      "sha256": "44c1552605c42ddf5f9364ab172aeeb034ca526918c6728f1ff9fee483f69ea4",
+      "command": "plan-create-uni-product",
+      "executed": false,
+      "overall": "PREVIEW_ONLY",
+      "platformWrites": 0,
+      "platformRequests": 8,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "new-1",
+          "outcome": "PREVIEW",
+          "currentValue": "(not created yet)",
+          "desiredValue": "Codex-CRUD-测试-20260930",
+          "detail": "would create the plan \"Codex-CRUD-测试-<digits>\""
+        }
+      ]
+    },
+    {
+      "step": "create-executed-v2",
+      "sourceFile": "/tmp/douyin-qc-test-create-executed-v2.json",
+      "sha256": "0bd48698beb68bf7c0f2b253308e0b084e08c96e7eede4a27d342cdbe93e05da",
+      "command": "plan-create-uni-product",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 12,
+      "createdAdId": "1877723005380652",
+      "items": [
+        {
+          "targetId": "new-1",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "(not created yet)",
+          "desiredValue": "Codex-CRUD-测试-20260930",
+          "observedValue": "Codex-CRUD-测试-20260930",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value"
+        }
+      ]
+    },
+    {
+      "step": "pause",
+      "sourceFile": "/tmp/douyin-qc-test-pause.json",
+      "sha256": "c5ba15e3f3ad4dc9b9cdc706b54d70135861507cf16b9ef29b29e470442faa93",
+      "command": "plan-switch",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "on",
+          "desiredValue": "off",
+          "observedValue": "off",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value. Checked unchanged: name, budget, budgetMode, smartBidType, ecpRoi2Goal (these fields only — other fields were not read and no claim is made about them). Expected change also observed: adDeliveryType: 13 -> 5; adDeliveryName: 不在投放时段 -> 已暂停; modifyTime: 1790736206 -> 1790736255"
+        }
+      ]
+    },
+    {
+      "step": "rename",
+      "sourceFile": "/tmp/douyin-qc-test-rename.json",
+      "sha256": "5f24031532f07b86a273742ad8a0646c9bd55ad09fa0a6085aa950a4c013524a",
+      "command": "plan-rename",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "Codex-CRUD-测试-20260930",
+          "desiredValue": "Codex-CRUD-验收-20260930",
+          "observedValue": "Codex-CRUD-验收-20260930",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value. Checked unchanged: budget, budgetMode, budgetModeView, smartBidType, ecpRoi2Goal, adOptType (these fields only — other fields were not read and no claim is made about them). Expected change also observed: modifyTime: 1790736255 -> 1790736327"
+        }
+      ]
+    },
+    {
+      "step": "budget",
+      "sourceFile": "/tmp/douyin-qc-test-budget.json",
+      "sha256": "71e81ecbb363bd40361d74ba5ec94339562fd8ba071cbae81851fa4f5734716b",
+      "command": "plan-budget",
+      "executed": true,
+      "overall": "FAILED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "FAILED",
+          "currentValue": "300",
+          "desiredValue": "301",
+          "observedValue": "300",
+          "detail": "单次修改预算幅度不能低于100.00元. A later read confirms the value did not change."
+        }
+      ]
+    },
+    {
+      "step": "budget-v2",
+      "sourceFile": "/tmp/douyin-qc-test-budget-v2.json",
+      "sha256": "e216c527e92d4d245266599050f09a97840b6be64a08b32c222659048159c8af",
+      "command": "plan-budget",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "300",
+          "desiredValue": "400",
+          "observedValue": "400",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value. Checked unchanged: name, budgetMode, budgetModeView, smartBidType, ecpRoi2Goal, adOptType (these fields only — other fields were not read and no claim is made about them). Expected change also observed: modifyTime: 1790736327 -> 1790736414"
+        }
+      ]
+    },
+    {
+      "step": "roi",
+      "sourceFile": "/tmp/douyin-qc-test-roi.json",
+      "sha256": "740f9eeacf4182a3ebabe510e3d80f0b1d42b5b8b57dae22fc55dde35f7947aa",
+      "command": "plan-roi",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "2.5",
+          "desiredValue": "2.6",
+          "observedValue": "2.6",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value. Checked unchanged: name, budget, budgetMode, budgetModeView, smartBidType, deepExternalAction, adOptType (these fields only — other fields were not read and no claim is made about them). Expected change also observed: modifyTime: 1790736414 -> 1790736440"
+        }
+      ]
+    },
+    {
+      "step": "delete",
+      "sourceFile": "/tmp/douyin-qc-test-delete.json",
+      "sha256": "39d2cc41d18684805b6f9f34997586cb251ff6e0f713b93a0caf5d72dd0c00df",
+      "command": "plan-delete",
+      "executed": true,
+      "overall": "VERIFIED",
+      "platformWrites": 1,
+      "platformRequests": 4,
+      "createdAdId": null,
+      "items": [
+        {
+          "targetId": "1877723005380652",
+          "outcome": "VERIFIED_SUCCESS",
+          "currentValue": "Codex-CRUD-验收-20260930",
+          "desiredValue": "deleted",
+          "observedValue": "deleted",
+          "detail": "the platform acknowledged this target with no reported error, and a re-read shows the requested value"
+        }
+      ]
+    }
+  ],
+  "cleanup": {
+    "beforeComplete": true,
+    "afterComplete": true,
+    "existingPlansCompared": 26,
+    "afterCount": 26,
+    "testPlanListed": false,
+    "changes": [],
+    "scope": [
+      "name",
+      "marGoal",
+      "smartBidType",
+      "status",
+      "budget",
+      "budgetMode",
+      "roi2Goal",
+      "startTime",
+      "endTime",
+      "products"
+    ],
+    "limitation": "仅比较这些全域推商品列表字段；未核对标准推广、随心推或所有关联对象。"
+  },
+  "limits": [
+    "列表对比不覆盖标准推广、随心推与所有关联对象",
+    "单个商品控成本样本不覆盖放量、直播、启动、批量或 HTTP 写入",
+    "首次商品详情形状不符的预览未列入 runs（未输出命令结果，无业务写）",
+    "页面加载自动请求与 scratch 只读采样不计入 runs 的命令请求总数"
+  ]
+}

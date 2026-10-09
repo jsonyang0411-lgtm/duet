@@ -1,0 +1,17 @@
+{
+  "name": "douyin-engineering",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Douyin-family platform tool layer: 千川, 罗盘, 抖店, 百应, 好货",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "dy": "bin/dy.mjs"
+  },
+  "scripts": {
+    "test": "node --import ./test/hermetic.mjs --test test/*.test.mjs",
+    "extract:aming": "node tools/extract-aming.mjs"
+  }
+}

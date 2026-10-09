@@ -1,0 +1,78 @@
+// `qianchuan plan-edit-detail --id <adId>`: one plan as its EDIT form reads it — the settings the whole-form write commands rebuild, the products and their
+// creatives, the 抖音号, and the platform's permission flags (QC-02 plan detail, QC-09 / QC-11 the edit form's input). Read only.
+//
+// THE REQUEST is the edit page's own (edit-form-detail.mjs): GET /ad/api/creation/v1/ad/adDetail?deliveryScene=2&adId=<plan>&checkUniPromAuthDowngrade=1
+// &needCanDeliveryVerticalImage=1&aavid&gfversion — the initialFn `initialFnLoad` of the uni-creation form (index~95 @48151, module 43531), grade B. It is not the
+// detail `qianchuan campaign-detail` sends (ad-detail-plus, the plan table's): the edit form reads this one, and its answer carries the creatives
+// (createMultiProductsCreative) the form rebuilds.
+// THE ANSWER is checked against the structure of the one real answer seen (grade A, names and types only, a 商品自选 控成本 plan): every key the edit form or the
+// read-back needs is REQUIRED (missing or of another type is SCHEMA_MISMATCH, never a null) — see edit-form-detail.mjs formFacts. A business error is the
+// platform's own words (PLATFORM_ERROR); an answer for another plan, or without a plan, is SCHEMA_MISMATCH.
+// THE PROJECTION: plan (the settings, budget in 1/100000 yuan with budgetYuan, times in Beijing time), products (id, name, tag count, channel), creatives (per
+// product: isUserEdit, creativeType, hideInAweme and the NUMBER of self-selected videos / images / titles), aweme (the bound 抖音号 ids), operations (every
+// operation.* flag with the platform's reason, digits of other ids masked), editable (operation.editOperation), and editForm: whether the whole-form write
+// commands can rebuild this plan's form from the detail alone (edit-form-body.mjs supportReasons without the other reads; the write commands make those too) —
+// that includes what the edit page itself would refuse: a 全店托管 plan (adDetailInfo.uniPromShopId set) and a name, day budget or ROI goal its own validators reject.
+// A product's channel binding (an integer or an object on the page's side) is shown as its keys, never its values.
+// --raw keeps the platform's whole answer instead.
+// Not seen: the answer for a plan the platform does not know, a 放量 or 推直播间 plan's answer, a plan with self-selected materials, a false permission flag.
+
+import { usageError } from '../../errors.mjs';
+import { SITES } from '../../sites.mjs';
+import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
+import { makeTransport } from '../request-options.mjs';
+import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
+import { supportReasons } from './edit-form-body.mjs';
+import { ADDETAIL_PATH, formGaps, projectFacts, readAdDetail } from './edit-form-detail.mjs';
+
+export const options = {
+    ...ACCOUNT_OPTIONS, id: { type: 'string' }, raw: { type: 'boolean' },
+    ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+};
+
+export const help = `dy qianchuan plan-edit-detail — one plan as its edit form reads it: settings, products, creatives, 抖音号, permission flags (read only)
+
+  --id <adId>          the plan's id (digits; required) — the id the list commands print as "id"
+${ACCOUNT_HELP}  --raw                keep the platform's whole answer instead of the projection
+  --no-open            do not open a background tab when no 千川 tab is open
+${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
+
+The request is the edit page's own: GET ${ADDETAIL_PATH} with deliveryScene=2 (editing), adId, checkUniPromAuthDowngrade=1 and
+needCanDeliveryVerticalImage=1 (the uni-creation form's initialFn; grade B). Its answer is checked against the structure of the one real answer seen (grade A,
+a 商品自选 控成本 plan): a key the edit form needs that is missing or of another type is SCHEMA_MISMATCH. plan has the settings (budget in 1/100000 yuan with
+budgetYuan, times in Beijing time), products the plan's products, creatives per product how many self-selected videos / images / titles it holds (counts only),
+operations every permission flag with the platform's reason, editable operation.editOperation (false: the page disables 保存), and editForm whether the
+whole-form write commands (plan-edit-products, plan-edit-form-aigc, plan-edit-qcpx, plan-edit-start) can rebuild this plan's form, judged from this detail
+alone (those commands also read the account's flags, the pre-check, the 抖音号 and the excluded materials before they decide). The judgement includes what the edit
+page itself would refuse: a 全店托管 plan (adDetailInfo.uniPromShopId set: "请求失败，管理全店托管请前往投放管理页面") and a name, a day budget or an ROI goal its own
+validators reject (against the page's default bounds; the bounds the platform's suggestion would set instead are not read). A product's channel binding is shown as the
+names of its keys, never its values.
+`;
+
+export async function run(opts, ctx) {
+    const site = SITES.qianchuan;
+    // the account first (every 千川 command refuses a malformed --aavid before anything else), then the plan id; nothing is opened before
+    checkAccountOption(opts);
+    if (opts.id === undefined || opts.id === '') throw usageError('--id is required', 'The plan id is the "id" of a row of qianchuan uni-campaigns.');
+    if (!/^[1-9]\d{0,31}$/.test(opts.id)) throw usageError('--id must be digits (no leading zero)');
+    const t = await makeTransport(site, opts, ctx);
+    try {
+        const account = await qianchuanContext(t, opts);
+        const { json, facts } = await readAdDetail(t, account, opts.id);
+        if (opts.raw) return { result: { site: site.id, command: 'plan-edit-detail', id: opts.id, raw: json } };
+        const reasons = [...formGaps(facts), ...supportReasons(facts, null)];
+        if (facts.editable.allowed === false) reasons.push(`the platform says this plan cannot be edited (operation.editOperation.editable false${facts.editable.reason ? `: ${facts.editable.reason}` : ''})`);
+        return {
+            result: {
+                site: site.id, command: 'plan-edit-detail', id: opts.id,
+                ...projectFacts(facts),
+                editForm: {
+                    rebuildable: reasons.length === 0, reasons,
+                    note: 'judged from this detail alone: the write commands also read the account\'s whitelist and A/B parameters, the pre-check, the 抖音号 and the excluded materials before they decide',
+                },
+            },
+        };
+    } finally {
+        t.close();
+    }
+}

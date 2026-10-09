@@ -1,0 +1,176 @@
+// Shared reader of the 罗盘 体验 (promise) indicator cards — CP-12: 售后分析 core_data and 客服分析 core_data. One GET each, the page's
+// 近30天 window, no filter. See aftersales-core.mjs and customer-core.mjs for the requests.
+//
+// The answer shape (captured 2026-09-28, one answer per endpoint):
+//   { st: 0, msg: "", data: [ { cell_info: { <name>: { <name>_chart: { cell_type, chart: { axis_config: [{ index_display, index_name }],
+//       axis_data: { <name>: [ 30 points ] }, chart_type, item_type, unit_type: { <name>: code } } },
+//     <name>_index_values: { cell_type, index_values: { value: { unit, value }, out_period_ratio, ahead?, benchmark?, value_ratio?,
+//       extra_value: {…} } } } } } … ], meta: [ { index_name, index_display, index_tip, attribute } … ], extra: {…} }
+// 售后 answered SIX rows of ONE indicator each (data: list(6)), 客服 ONE row of THREE (data: list(1)): the reader takes every entry
+// of every row's cell_info as one indicator, and meta must name exactly the indicators the rows carry, once each (both captures
+// did: 6 = 6 and 3 = 3) — anything else is a changed answer. An answer with no row, or a row with no indicator, is one too: an
+// empty card is not "no data" (no empty answer was seen, so what a shop without after-sales gets is unknown).
+//
+// Units are the cells' own (common.mjs: 1 text, 3 fen, 4 fraction, 5 count, 6 none) plus 2 = TIME, which the page's front-end
+// enum names (STR 1, TIME 2, PRICE 3, RATIO 4, NUMBER 5, NAN 6; compass_cooperation/static/js/main.df5f7b4c.js @3232). For a duration
+// indicator the page's shared formatter reads a TIME number as SECONDS (`p.time`: hours = value / 3600 when that is at least 1,
+// else minutes = value / 60; @2623); on the activity list the same code carries 10-digit epoch seconds. So `unit: "time"` and the
+// platform's number are given, never a converted figure — what is compared with the page's display is nothing (no display was read).
+// A cell whose unit is 6 has NO value even when a number sits next to it ({ unit: 6, value: 0 } is "-"), like everywhere else.
+//
+// Every indicator must carry its chart: exactly 30 points (one per window day), labelled "MM/DD", distinct — all 9 indicators captured did, and
+// their labels were the window's 30 days in order (the projection's `date` maps a label to its window day, null when none matches). A missing
+// chart, an empty or short series or another label kind is SCHEMA_MISMATCH, never a silent "no trend".
+//
+// What the projection leaves out (--raw keeps it): index_tip (the page's help text), the chart's config, item / chart types, extra
+// (hit_grey, hover_index). `extra` on an indicator is its index_values.extra_value: the cells the platform sends there under their own
+// names — 售后: influence_interval, peer_ratio_avg, refund_amt; 客服: twelve excellent_service_* / level / warning cells that carried
+// only a unit in the capture. Their meanings are NOT established (only their names are known); they are passed on as cells.
+
+import { objectField, readJson, rowsField } from '../../read.mjs';
+import { buildRequest } from '../../request.mjs';
+import { SITES } from '../../sites.mjs';
+import { makeTransport } from '../request-options.mjs';
+import { APP_HEADERS, chartOf, mismatch, pageWindow, todayOf, windowQuery, windowResult } from './common.mjs';
+import { cellValue } from './market-common.mjs';
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** The unit names of the cells here; own keys only. 2 is the front-end enum's TIME (see the header): a name, not a conversion. */
+export const CARD_UNITS = Object.freeze({ 1: 'text', 2: 'time', 3: 'fen', 4: 'ratio', 5: 'count', 6: 'none' });
+const unitLabel = (code) => (Object.hasOwn(CARD_UNITS, code) ? CARD_UNITS[code] : null);
+
+/**
+ * One value cell as { value, unit, unitCode }: absent or null is none of it; a cell must be an object with a numeric unit; a numeric
+ * cell's `value`, when present, must be a finite number; unit 1 is text (value_str); unit 6 never carries a number.
+ */
+export function readCell(x, what) {
+    if (x === undefined || x === null) return { value: null, unit: null, unitCode: null };
+    if (!isObject(x)) throw mismatch(what, 'a value cell is not an object');
+    if (typeof x.unit !== 'number' || !Number.isFinite(x.unit)) throw mismatch(what, 'a value cell has no numeric unit');
+    if (x.unit === 1) {
+        if (x.value_str !== undefined && typeof x.value_str !== 'string') throw mismatch(what, 'a text cell has a value_str that is not a string');
+        return { value: typeof x.value_str === 'string' && x.value_str !== '' ? x.value_str : null, unit: 'text', unitCode: 1 };
+    }
+    if (x.value !== undefined && (typeof x.value !== 'number' || !Number.isFinite(x.value))) {
+        throw mismatch(what, `a numeric cell (unit ${x.unit}) has a value that is not a number`);
+    }
+    return { value: cellValue(x), unit: unitLabel(x.unit), unitCode: x.unit };
+}
+
+/** The cells of an index_values.extra_value as { name: { value, unit, unitCode } } (an object of cells; any non-object entry is a changed answer). */
+function extraCells(extra, what) {
+    if (extra === undefined || extra === null) return {};
+    if (!isObject(extra)) throw mismatch(what, '"extra_value" is not an object');
+    return Object.fromEntries(Object.entries(extra).map(([k, x]) => {
+        if (!isObject(x)) throw mismatch(what, `extra_value.${k} is not a cell`);
+        return [k, readCell(x, `${what} extra_value.${k}`)];
+    }));
+}
+
+/** One indicator's index_values as the projection: the value, the change against the last period, the peer lines and the extra cells. */
+function indicatorOf(iv, what) {
+    if (!isObject(iv)) throw mismatch(what, '"index_values" is not an object');
+    if (!isObject(iv.value)) throw mismatch(what, 'the indicator has no value cell');
+    const v = readCell(iv.value, what);
+    const cell = (key) => (iv[key] === undefined || iv[key] === null ? null : readCell(iv[key], `${what} ${key}`));
+    const ratio = cell('out_period_ratio');
+    const share = cell('value_ratio');
+    return {
+        value: v.value, unit: v.unit, unitCode: v.unitCode,
+        changeRatio: ratio === null ? null : ratio.value, ahead: cell('ahead'), benchmark: cell('benchmark'), valueRatio: share === null ? null : share.value,
+        extra: extraCells(iv.extra_value, what),
+    };
+}
+
+/** The days a card's chart covers: the 近30天 window (all 9 indicators captured carried exactly 30 points, one per window day). */
+export const CARD_DAYS = 30;
+
+const mmdd = (date) => `${date.slice(5, 7)}/${date.slice(8, 10)}`;
+
+/**
+ * The points of an indicator's chart as [{ date, label, value }] — the chart's one series named like the indicator. Every one of the 9
+ * indicators captured (6 after-sales, 3 customer) carried its chart with exactly CARD_DAYS points labelled "MM/DD", distinct, and equal to the
+ * window's days in order; a missing chart, a series of another length, or labels of another kind are a changed answer (SCHEMA_MISMATCH), never
+ * "no trend" or a short one. `date` is the window day whose MM/DD is the label, null when none (a label outside `window`, or no window given).
+ */
+function trendOf(node, name, what, window) {
+    const holder = node[`${name}_chart`];
+    if (holder === undefined || holder === null) throw mismatch(what, `${name} has no "${name}_chart" (every indicator seen carried its ${CARD_DAYS}-point chart)`);
+    if (!isObject(holder) || !isObject(holder.chart)) throw mismatch(what, `${name}_chart has no chart object`);
+    const chart = chartOf({ unify_chart_info: holder.chart }, `${what} chart`);
+    const series = chart.series.find((s) => s.name === name);
+    if (!series) throw mismatch(what, `the chart of ${name} has no series named ${name}`);
+    if (series.points.length !== CARD_DAYS) throw mismatch(what, `the chart of ${name} has ${series.points.length} points for a ${CARD_DAYS}-day window`);
+    const labels = series.points.map((p) => p.label);
+    if (!labels.every((l) => /^\d{2}\/\d{2}$/.test(l))) throw mismatch(what, `the chart of ${name} has a point label that is not MM/DD`);
+    if (new Set(labels).size !== labels.length) throw mismatch(what, `the chart of ${name} repeats a day`);
+    const days = new Map();
+    if (window) for (let d = Date.parse(`${window.begin}T00:00:00Z`); d <= Date.parse(`${window.end}T00:00:00Z`); d += 86400e3) {
+        const day = new Date(d).toISOString().slice(0, 10);
+        days.set(mmdd(day), day);
+    }
+    return {
+        unit: series.unitCode === null ? null : unitLabel(series.unitCode), unitCode: series.unitCode,
+        points: series.points.map((p) => ({ date: days.get(p.label) ?? null, label: p.label, value: p.value })),
+    };
+}
+
+/**
+ * The indicators of one card answer, in meta's order (the page's own): { indicators: [{ indicator, label, value, unit, unitCode,
+ * changeRatio, ahead, benchmark, valueRatio, extra, trend }] }. `window` (pageWindow('last30')) only names the day of each chart label.
+ * `charts: false` is for the cards that carry no chart at all (the promotion review's participation cards): trend is then null for every
+ * indicator and no chart is looked for or required.
+ */
+export function promiseCards(json, what, window = null, { charts = true } = {}) {
+    const rows = rowsField(json, 'data', what);
+    if (rows.length === 0) throw mismatch(what, '"data" holds no row (an empty card is not "no data")');
+    const meta = rowsField(json, 'meta', what, { id: 'index_name' });
+    const entries = new Map();
+    rows.forEach((row, i) => {
+        if (!isObject(row) || !isObject(row.cell_info)) throw mismatch(what, `row ${i} of "data" has no cell_info`);
+        const names = Object.keys(row.cell_info);
+        if (names.length === 0) throw mismatch(what, `row ${i} of "data" carries no indicator`);
+        for (const name of names) {
+            if (entries.has(name)) throw mismatch(what, `the indicator ${name} occurs in more than one row`);
+            entries.set(name, row.cell_info[name]);
+        }
+    });
+    const named = meta.map((m) => m.index_name);
+    if (new Set(named).size !== named.length) throw mismatch(what, '"meta" names an indicator twice');
+    const unlisted = [...entries.keys()].filter((k) => !named.includes(k));
+    const dropped = named.filter((n) => !entries.has(n));
+    if (unlisted.length || dropped.length) {
+        throw mismatch(what, `meta and the rows disagree (${dropped.length ? `named but not in the rows: ${dropped.slice(0, 3).join(', ')}` : ''}${dropped.length && unlisted.length ? '; ' : ''}${unlisted.length ? `in the rows but not named: ${unlisted.slice(0, 3).join(', ')}` : ''})`);
+    }
+    const indicators = meta.map((m) => {
+        const name = m.index_name;
+        const w = `${what} ${name}`;
+        const node = entries.get(name);
+        if (!isObject(node)) throw mismatch(w, 'the indicator entry is not an object');
+        const cellNode = objectField(node, `${name}_index_values`, w);
+        const iv = objectField(cellNode, 'index_values', w);
+        const label = typeof m.index_display === 'string' && m.index_display !== '' ? m.index_display : null;
+        return { indicator: name, label, ...indicatorOf(iv, w), trend: charts ? trendOf(node, name, w, window) : null };
+    });
+    return { indicators };
+}
+
+/**
+ * One card command, end to end: the page's request (近30天 = date_type 23, the 30 days ending yesterday in Beijing time, activity_id ""),
+ * checked and projected. `spec`: command, label, path. Options are validated before the transport exists (there are none beyond
+ * the transport's and --raw, which the dispatcher has already parsed).
+ */
+export async function runPromiseCard(opts, ctx, spec) {
+    const site = SITES.compass;
+    const window = pageWindow('last30', todayOf(ctx));
+    const t = await makeTransport(site, opts, ctx);
+    try {
+        const request = buildRequest({ site, path: spec.path, query: { ...windowQuery(window), activity_id: '' }, headers: APP_HEADERS });
+        const json = await readJson(t, site, request, { what: spec.label });
+        const shaped = promiseCards(json, spec.label, window);
+        return { result: { site: site.id, command: spec.command, window: windowResult(window), ...(opts.raw ? { response: json } : shaped) } };
+    } finally {
+        t.close();
+    }
+}

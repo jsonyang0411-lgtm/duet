@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "note": "Every script needs --block-writes and --out, whatever its steps (dy capture --help says why): the steps of this one only look at the page, but the driver answers a native dialog the page opens by itself and the page then goes on with its own code. Its total time limit is 20 s, so the window after arming must be at least 22 s.",
+  "totalTimeoutMs": 20000,
+  "steps": [
+    { "do": "waitFor", "text": "商品管理", "note": "the page has loaded" },
+    { "do": "survey", "max": 120 },
+    { "do": "count", "selector": "[role=\"row\"]", "expect": { "min": 1 } }
+  ]
+}

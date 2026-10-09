@@ -1,0 +1,285 @@
+// `qianchuan boost-start` (WRITE: a preview unless --execute): create a 一键起量 task on ONE 全域推广 · 推商品 plan — the plan table's 调控工具 → 一键起量 「创建」 (QC-16). The budget of a boost is an
+// EXTRA, independent budget that the platform spends within the duration you give; a boost is ended with `qianchuan boost-stop` (「结束调控」), which cannot be undone: this command's own
+// `restore` is empty on purpose (`restorable: false`).
+//
+// AVAILABILITY, in the four levels: (1) registered and previewable — yes once registered; (2) the execution path is implemented and verified OFFLINE against a fake platform that answers only
+// in shapes the page's front-end code reads; (3) real execution authorized — NO; (4) really executed and read back — NO. EVIDENCE GRADE B for the request: the plan table's own code (cited in
+// boost-common.mjs: the modal, its field components, its validators, the request wrapper); no request of this command has been seen on the wire, no answer has been captured, and no account of
+// the operator has ever had an 一键起量 task, so the answer of the create and the detail's `assistTaskInfoMap` after it are unknown.
+//
+// THE REQUEST: POST /ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task?aavid&gfversion, JSON
+//   { MarGoal: 1, PrimaryAID: "<plan id>", Scene: 1, Budget: <yuan × 100000>, Duration: <hours × 3600>, Name: "<text>" }
+// — exactly the keys the page sends for scene ROI2Raise on a 推商品 plan (every other field of the form is invisible there, the SmartBidType choice included; see boost-common.mjs for each one). The account is in the query only.
+//
+// BEFORE THE WRITE (reads, made by the preview as well): the plan's detail (qianchuan campaign-detail's request: kind, budget, whether it reads as deleted, and `assistTaskInfoMap` — a task
+// already listed is shown, not refused); the plan's row in the plan table's own lists (商品自选 / 全店托管 of its bid type, at most five pages of 20 each — the four 全域 views; a 乘方 plan, adlabScene 1,
+// is in none of them and is not looked for: its create flag is then not read, and the run says so) for the platform's create flag
+// `assistTaskAggInfo.create` — a flag that reads exactly false is WARNED of (stderr, `warnings`, the preview's detail), not a block, because that the plan table's control is built from that field was not seen;
+// a row that is not found leaves the flag unknown; either way the platform decides; and the page's two name checks: isOrderNameExist (a name that exists is refused: 「任务名称重复，请修改」) and check-text (words the platform flags are refused). The page's
+// own validators are applied before anything is made: budget at most two decimals and at least 100 yuan, duration 0.5 to 24 hours in steps of 0.5, a name of weight at most 100, no emoji; a plan whose
+// daily budget is below the requested 调控预算 is BLOCKED (「不得超出全域投放预算」).
+//
+// THE READ-BACK (after the one send): the plan's detail again — a task of scene 1 that was not listed before, compared with the request where the entry carries the fields (name, budget in
+// units, start and end time in Unix seconds → duration) — and the page's own 起量任务 list (POST get-ad-lab-interfere-list, latest entry first): a NEW latest entry whose Budget and (End − Start)
+// equal the request confirms the same. The newest entry before the write is read first, only for a run that is about to write, and it is the BASELINE that makes an entry "new": a list that could
+// not be read before the write has no baseline, and then the list confirms NOTHING (an entry that was there all along reads the same as the one this write made) — the run ends ACCEPTED_UNVERIFIED
+// unless the plan's detail shows the task (`readBack.baseline: "unavailable"` says so). An answer the platform accepted with neither read showing the
+// task is ACCEPTED_UNVERIFIED (the platform may take a while: read `qianchuan boost-tasks` and the plan's detail before anything else; do NOT run this command again first — a second run creates
+// a second task); an answer lost or unreadable whose read-back shows the task is OBSERVED_DESIRED_STATE. The 起量任务 list is asked for the latest entry only, so a task that starts much later than
+// its creation (the page advises creating it 10 minutes ahead) may not show yet.
+//
+// Not covered: a 推直播间 plan, the other tool cards, editing / pausing / resuming / deleting a task, HTTP (a write never goes over it).
+
+import { usageError } from '../../errors.mjs';
+import { OUTCOME } from '../../outcome.mjs';
+import { qianchuanContext } from '../../qianchuan-account.mjs';
+import { SITES } from '../../sites.mjs';
+import { TRANSPORT_OPTIONS } from '../../transports.mjs';
+import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
+import { parseWriteResponse, runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
+import {
+    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, BUDGET_MIN_UNITS, PATHS, assistShape, boostShape, checkTaskName, createBody, createFlagWarning, findBoostRow, parseBoostBudget, parseBoostDuration,
+    readBoostState, readDangerWords, readLatestInterfere, readNameExists, secondsBetween, unitsYuan,
+} from './boost-common.mjs';
+import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
+import { maskingNote } from './material-write-common.mjs';
+import { budgetUnits } from './plan-budget.mjs';
+import {
+    ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts,
+} from './plan-common.mjs';
+import { MAR_GOAL_PRODUCT, addSceneNotes, isOverallPlan } from './plan-state.mjs';
+
+export const options = {
+    id: { type: 'string' }, budget: { type: 'string' }, duration: { type: 'string' }, name: { type: 'string' },
+    ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+};
+
+export const help = `dy qianchuan boost-start — create a 一键起量 task on a 推商品 plan (WRITE: a preview unless --execute)
+
+  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-campaigns (全域推广 · 推商品)
+  --budget <yuan>      the 调控预算: an EXTRA budget, independent of the plan's own (total = base + boost); plain digits, at most two decimals, at least 100 and
+                       not above the plan's own daily budget
+  --duration <hours>   the 调控时长: 0.5 to 24 hours in steps of 0.5 (0.5, 1, 1.5 … 24); the platform spends the budget about evenly within it
+  --name <text>        the task's name (required): not empty, no leading or trailing spaces, at most 50 Chinese characters (a Chinese character counts 2; 100 in all), no
+                       emoji, no word the platform's text check flags, and a name the platform does not already know
+${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
+${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
+
+Platform function: the plan table's 调控工具 → 一键起量 「创建」 of a 推商品 plan (scene ROI2Raise). One request per run: POST ${PATHS.create}
+{ MarGoal, PrimaryAID, Scene: 1, Budget (yuan × 100000), Duration (hours × 3600), Name }. This SPENDS MONEY: the boost budget is additional to the plan's budget. The page advises
+creating a boost about 10 minutes before it is needed.
+Before the write the plan's detail, its row's create flag (assistTaskAggInfo.create: a flag that reads false is WARNED of — on stderr, in "warnings" and in the preview's detail — and does not block:
+that the plan table's control is built from that field was not seen, so the platform decides and will most likely refuse; a row not found in the first five pages of the plan table's lists leaves the flag
+unknown; a 乘方 plan (adlabScene 1) is not looked for in them: its row is in the other table, so its create flag is not read (the run says so) and the platform decides) and the page's two name checks (name exists, words flagged) are read; a 推直播间 plan and a deleted plan are BLOCKED, so is a budget above the plan's own daily budget, a name that exists and
+words the text check flags. A task already listed on the plan is shown (existingTask), not refused: the platform decides whether a second one may exist.
+That the plan's detail lists a task at all is an inference: the plan table's own cell reads the task from the plan table's row, and no capture shows either carrying one — so the 起量任务 list may be the only read that shows it.
+The write is read back by the plan's detail (a task that was not listed before, compared with the request where the entry carries the fields) and by the page's 起量任务 list (a new newest entry with the
+requested budget and duration; "new" is judged against the newest entry read just before the write, so when that list could not be read before the write it confirms nothing and the run ends
+ACCEPTED_UNVERIFIED unless the plan's detail shows the task). A create the read-back does not show is ACCEPTED_UNVERIFIED: read qianchuan boost-tasks and the plan's detail, and
+do NOT run this command again first — a second run creates a second task. The way back is qianchuan boost-stop (结束调控, which cannot be undone); this command's own restore is empty on purpose.
+${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
+
+/**
+ * The create's answer as runWritePlan attributes from it: status_code 0 acknowledges the one target (what the page reads — the answer itself has never been seen); the base's own failure
+ * vocabulary that the answer's `data` may carry, `errorCount` and `errorDetails`, is passed on as it is (an answer that says something failed without saying which is not an acknowledgement:
+ * the target is INDETERMINATE, and one that names the plan fails it), and a `failedReason` the page reads only on a failed create of another tool is an anomaly here.
+ */
+export function parseCreateAnswer(data, parseOptions) {
+    const failures = {};
+    for (const key of ['errorCount', 'errorDetails']) if (data?.[key] !== undefined && data[key] !== null) failures[key] = data[key];
+    const parsed = parseWriteResponse({ list: [{ id: parseOptions.expectedIds[0] }], ...failures }, { ...parseOptions, idKind: 'id' });
+    const failed = data?.failedReason;
+    if (failed === undefined || failed === null || (typeof failed === 'object' && Object.keys(failed).length === 0)) return parsed;
+    return { ...parsed, anomalies: [...parsed.anomalies, 'the answer carries a failedReason although its status_code says success (the page reads it only for a failed create of another tool)'], trustworthy: false };
+}
+
+const summaryOf = (task) => (task === null ? null : { id: task.id, name: task.name, budgetYuan: task.budgetUnits === null ? null : unitsYuan(task.budgetUnits), startTime: task.startTime, endTime: task.endTime, showStatus: task.showStatus });
+
+/**
+ * What the read-back shows about the requested task, as the value the plan compares ('boost:<name>' is the requested state; anything else says what was seen). A new task of the detail's map is
+ * compared with the request field by field (only the fields the entry carries); else a NEW newest entry of the 起量任务 list is compared by budget and duration. "New" needs a BASELINE: the newest
+ * entry read before the write (`latestBefore.latest`, which may be null when the list was empty). A list that could not be read before the write (`latestBefore` unavailable, null or absent) has
+ * no baseline, and without one an entry that was there all along cannot be told from the one this write made — so it confirms nothing: the result is "cannot be told apart" (ACCEPTED_UNVERIFIED).
+ */
+export function observeStart({ before, after, latestBefore, latestAfter, budgetUnits: units, durationSeconds, name }) {
+    const want = `boost:${name}`;
+    const task = after.assist.raise;
+    const isNew = task !== null && (before.assist.raise === null || before.assist.raise.id !== task.id);
+    if (isNew) {
+        const compared = [];
+        const problems = [];
+        if (task.name !== null) { compared.push('name'); if (task.name !== name) problems.push('its name is not the requested one'); }
+        if (task.budgetUnits !== null) { compared.push('budget'); if (task.budgetUnits !== String(units)) problems.push('its budget is not the requested one'); }
+        if (task.startTime !== null && task.endTime !== null) {
+            compared.push('duration');
+            if (BigInt(task.endTime) - BigInt(task.startTime) !== BigInt(durationSeconds)) problems.push('its duration is not the requested one');
+        }
+        if (compared.length === 0) return { value: `(a new task ${task.id} is listed, but its entry carries none of the requested fields to compare)`, source: 'detail', task: summaryOf(task), compared, problems };
+        return { value: problems.length ? `${want} (but ${problems.join(' and ')})` : want, source: 'detail', task: summaryOf(task), compared, problems };
+    }
+    const listed = latestAfter?.latest ?? null;
+    const baselineRead = latestBefore !== undefined && latestBefore !== null && latestBefore.unavailable === undefined;
+    const was = baselineRead ? (latestBefore.latest ?? null) : null;
+    const freshEntry = baselineRead && listed !== null && (was === null || was.startTime !== listed.startTime || was.endTime !== listed.endTime || was.budgetUnits !== listed.budgetUnits);
+    if (freshEntry) {
+        const seconds = secondsBetween(listed.startTime, listed.endTime);
+        const problems = [];
+        if (listed.budgetUnits !== String(units)) problems.push('its budget is not the requested one');
+        if (seconds === null) problems.push('its start and end times are not in a form that gives a duration');
+        else if (seconds !== durationSeconds) problems.push('its duration is not the requested one');
+        return {
+            value: problems.length ? `${want} (but the new 起量任务 entry: ${problems.join(' and ')})` : want, source: 'interfere-list',
+            entry: { startTime: listed.startTime, endTime: listed.endTime, budgetYuan: unitsYuan(listed.budgetUnits), raiseTarget: listed.raiseTarget }, compared: ['budget', 'duration'], problems,
+        };
+    }
+    if (!baselineRead) {
+        // Not "no new entry": the list may well show one. It is not used, because nothing was read to compare it with.
+        const shows = latestAfter === undefined || latestAfter === null ? 'nothing (it could not be read after the write either)' : listed === null ? 'no entry' : 'an entry';
+        return {
+            value: `(no new task in the plan's detail; the plan's 起量任务 list could not be read before the write, so a new entry cannot be told apart from one that was there already — it shows ${shows} now)`,
+            source: null, compared: [], problems: [], baseline: 'unavailable',
+        };
+    }
+    return { value: '(no new task in the plan\'s detail and no new entry in the plan\'s 起量任务 list)', source: null, compared: [], problems: [] };
+}
+
+export async function run(opts, ctx) {
+    const site = SITES.qianchuan;
+    // Every check of the arguments comes before a transport exists: nothing is opened, nothing is asked. The account option is the first of them.
+    checkAccountOption(opts);
+    if (opts.id === undefined || opts.id === '') throw usageError('--id is required: the plan to boost', ID_HINT);
+    const [id] = parseIdList(opts.id, { name: 'id', max: 1 });
+    const budget = parseBoostBudget(opts.budget);
+    const duration = parseBoostDuration(opts.duration);
+    const name = checkTaskName(opts.name);
+    const t = await makeWriteTransport(site, opts, ctx);
+    try {
+        identityAdvice(opts, ctx, t);
+        const account = await qianchuanContext(t, opts);
+        const before = await readBoostState(t, account, id);
+        const { state } = before;
+        const blocked = [];
+        if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan has no 一键起量`);
+        if (state.marGoal !== MAR_GOAL_PRODUCT) {
+            blocked.push(`the plan is ${state.kind === 'live' ? 'a 推直播间 plan' : 'a plan of another kind'} (marGoal ${state.marGoal}); this command builds the 推商品 form of 一键起量 only `
+                + '(the 推直播间 tool is named 一键调速, has more fields and a second mode with another request: not covered)');
+        }
+        let planBudget = null;
+        if (typeof state.budget === 'string' && /^\d+$/.test(state.budget)) planBudget = budgetUnits(state, `计划 ${id} 的日预算`);
+        if (planBudget !== null && BigInt(budget.unitsText) > BigInt(planBudget)) {
+            blocked.push(`the 调控预算 ${budget.text} yuan is above the plan's own daily budget ${unitsYuan(planBudget)} yuan (the page: 不得超出全域投放预算，请正确填写)`);
+        }
+        const warnings = [];
+        const checks = { nameExists: 'skipped', dangerWords: 'skipped', createFlag: 'skipped' };
+        let row = null;
+        if (blocked.length === 0) {
+            // The page's own words for a plan that is not delivering (the assist cell's disabled text, index~30 @62520: 「仅在投放中状态下支持开启」): the plan's own switch is what this tool can read of it.
+            if (state.switch !== 'on') {
+                const off = `the plan's own switch reads ${state.switch} (adOptType ${state.adOptType}); the page's words for a plan that is not delivering are 「仅在投放中状态下支持开启一键起量」 — the platform will most likely refuse. This is a warning, not a block`;
+                warnings.push(off);
+                ctx.note?.(`note: ${off}`);
+            }
+            const exists = await readNameExists(t, account, name);
+            checks.nameExists = exists.exists;
+            if (exists.exists === true) blocked.push('the name already exists (the platform\'s isOrderNameExist says so; the page: 任务名称重复，请修改)');
+            const danger = await readDangerWords(t, account, name);
+            checks.dangerWords = danger.words === null ? null : danger.words.length;
+            if (danger.words !== null && danger.words.length > 0) blocked.push(`the platform's text check flags ${danger.words.length} word(s) of the name (the page: 请修改“…”，否则无法进行下一步); they are in checks.flaggedWords`);
+            if (danger.words !== null && danger.words.length > 0) checks.flaggedWords = danger.words;
+            if (isOverallPlan(state)) {
+                // The plan is in the 商品乘方 table: findBoostRow lists the four 全域 views, where it is never found — and would then blame the pages ("not found in the first five pages"), not the table.
+                checks.createFlag = 'not read: the plan is a 乘方 plan, in the 商品乘方 table, which the lookup of the create flag (the four 全域 views) does not list';
+                ctx.note?.('note: the create flag was not read: the plan is a 乘方 plan, in the 商品乘方 table, which the lookup of the create flag does not list (it reads the four 全域 views); the platform decides.');
+            } else {
+                row = await findBoostRow(t, account, id, typeof state.smartBidType === 'number' ? state.smartBidType : null);
+                const warning = createFlagWarning(row.create);
+                checks.createFlag = row.found ? (row.create === null ? 'the row carries no assistTaskAggInfo.create' : { visible: row.create.visible, editable: row.create.editable, reason: row.create.reason, view: row.view }) : 'the plan was not found in the first pages of the plan table\'s lists';
+                if (warning !== null) {
+                    warnings.push(warning);
+                    ctx.note?.(`note: ${warning}`);
+                } else if (!row.found) ctx.note?.('note: the plan was not found in the first five pages of the plan table\'s lists, so the platform\'s create flag could not be read; the platform decides.');
+            }
+        }
+        const body = blocked.length ? null : createBody({ planId: id, marGoal: state.marGoal, budgetUnits: budget.units, durationSeconds: duration.seconds, name });
+        const desired = `boost:${name}`;
+        const plan = {
+            id, current: before.assist.raise === null ? '(no boost task)' : `task ${before.assist.raise.id}`, desired,
+            ...(blocked.length ? { blocked } : {
+                previewDetail: `will create a 一键起量 task on plan ${id}: extra budget ${budget.text} yuan, ${duration.text} hour(s), named as given`
+                    + (warnings.length ? ' — WARNING: see warnings (the platform will most likely refuse)' : ''),
+            }),
+        };
+        // The newest 起量任务 before the write — only for a run that is about to write (the preview reads what it needs to show, nothing more). A failed read is said, not fatal (a wall or a login problem is).
+        let latestBefore = null;
+        if (opts.execute && blocked.length === 0) {
+            try {
+                latestBefore = await readLatestInterfere(t, account, id);
+            } catch (err) {
+                if (stopOf(err) !== null) throw err;
+                latestBefore = { unavailable: String(err?.message ?? err).replace(/\d{6,}/g, '<digits>') };
+            }
+        }
+        const answers = [];
+        let observed = null;
+        let parts = null;
+        const request = () => { parts = planWriteParts(account, PATHS.create, body); return parts; };
+        const outcome = await runWritePlan({
+            execute: opts.execute, plans: [plan], idKind: 'id', endpointName: 'create-uni-prom-assist-task', attempts: () => writeAttempts(t),
+            describeRequest: request,
+            send: async () => {
+                const sent = await sendWrite(t, site, buildPlanWrite(request()));
+                answers.push(boostShape(sent.envelope));
+                return sent;
+            },
+            parse: parseCreateAnswer,
+            verify: async () => {
+                const after = await readBoostState(t, account, id);
+                let latestAfter = null;
+                try {
+                    latestAfter = await readLatestInterfere(t, account, id);
+                } catch (err) {
+                    if (stopOf(err) !== null) throw err;
+                }
+                observed = observeStart({ before, after, latestBefore, latestAfter, budgetUnits: budget.units, durationSeconds: duration.seconds, name });
+                observed.detailShape = assistShape(after.assist);
+                return new Map([[id, observed]]);
+            },
+            readValue: (o) => o.value,
+            restorable: false, maxTargets: 1,
+        });
+        addSceneNotes(outcome, [state], `${BOOST_SCENE_ENTRY}; the row lookup of the create flag was not made (it reads the four 全域 views); no write of this tool has been run against a 乘方 plan yet — this spends money`);
+        const item = outcome.items[0];
+        const wrote = outcome.platformWrites > 0;
+        const taskId = observed?.task?.id ?? null;
+        // The way back is named only where a task may exist: never for a create the platform refused (and the read-back confirmed nothing moved) or that was never sent.
+        const undo = !wrote || item.outcome === OUTCOME.FAILED ? undefined
+            : taskId !== null ? `qianchuan boost-stop --id ${id} --from ${taskId} (结束调控 of this task; a separate command, and it cannot be undone)`
+                : `qianchuan boost-stop --id ${id} (结束调控 of the plan's task once the detail lists it; a separate command, and it cannot be undone)`;
+        return finishWrite({
+            site, command: 'boost-start', execute: opts.execute, run: outcome, ctx,
+            extra: {
+                plan: { id, marGoal: state.marGoal, kind: state.kind, adlabScene: state.adlabScene, scene: state.scene, name: state.name, dailyBudgetYuan: planBudget === null ? null : unitsYuan(planBudget), deleted: state.deleted },
+                requestedValues: { budgetYuan: budget.text, budgetUnits: budget.units, durationHours: duration.text, durationSeconds: duration.seconds, minBudgetYuan: unitsYuan(String(BUDGET_MIN_UNITS)) },
+                existingTask: summaryOf(before.assist.raise), detailShape: assistShape(before.assist), checks, ...(warnings.length ? { warnings } : {}),
+                ...(latestBefore === null ? {} : { newestBoostEntryBefore: latestBefore.unavailable !== undefined ? { unavailable: latestBefore.unavailable } : latestBefore.latest }),
+                ...(answers.length ? { answerShape: answers[0] } : {}),
+                ...(observed === null ? {} : {
+                    readBack: {
+                        source: observed.source, compared: observed.compared, problems: observed.problems, ...(observed.baseline ? { baseline: observed.baseline } : {}),
+                        ...(observed.task ? { task: observed.task } : {}), ...(observed.entry ? { entry: observed.entry } : {}), detailShape: observed.detailShape,
+                    },
+                }),
+                evidence: parts === null ? null : {
+                    grade: 'B', seenOnTheWire: false,
+                    basis: 'the plan table\'s 一键起量 「创建」 modal builds exactly this request (uni-pmc index~157 @19502-22500 → wrapper index~142 @29803)',
+                },
+                ...(undo === undefined ? {} : { undo }),
+                ...(wrote && item.outcome !== OUTCOME.VERIFIED_SUCCESS && item.outcome !== OUTCOME.FAILED
+                    ? { next: 'read the plan\'s detail (qianchuan campaign-detail) and qianchuan boost-tasks before anything else. Do NOT run this command again first: a second run creates a second task' } : {}),
+                ...(maskingNote(name) === undefined ? {} : { requestMasking: maskingNote(name) }),
+            },
+        });
+    } finally {
+        t.close();
+    }
+}

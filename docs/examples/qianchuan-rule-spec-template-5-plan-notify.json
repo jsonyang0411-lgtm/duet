@@ -1,0 +1,47 @@
+{
+  "Name": "Example-template-5",
+  "ObjectType": 3,
+  "ExecuteLogic": 1,
+  "Conditions": [
+    {
+      "Subject": 1,
+      "TimeScope": 1,
+      "ConditionType": 1,
+      "Value": "300",
+      "Options": 2,
+      "ValueType": 0
+    }
+  ],
+  "actions": [
+    {
+      "Subject": 5,
+      "ActionType": 0
+    }
+  ],
+  "ExecuteTime": {
+    "ExecuteTimeType": 1,
+    "ExecuteWeek": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      0
+    ],
+    "PeriodTime": [
+      "00:00",
+      "23:59"
+    ]
+  },
+  "NoticeType": 0,
+  "NoticeTerminals": [
+    1,
+    2
+  ],
+  "NoticeFrequencyRule": 0,
+  "ObjectIds": [
+    "9300000000000101",
+    "9300000000000102"
+  ]
+}

@@ -1,0 +1,106 @@
+{
+ "product-list-all": {
+  "code": 0,
+  "stdout": "49dce35ddfcfa98768d15e09c2a4305eeb68e67c1473ec98cf188cd79a0ae168",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "942084015b0d852766bde7c7551409107207b5360a0193140e40ca428715e685",
+  "requestCount": 3,
+  "file": null
+ },
+ "product-list-limit-raw": {
+  "code": 0,
+  "stdout": "30b2ddd9ab6bd87ae25c0b2397034cca417939476bf6eb1fd020750d809e4385",
+  "stderr": "884697fb6ea696b707ebd269f2fcb076f4b57f132b214d7480fba450d300375e",
+  "requests": "a9c0534622da629f1323b8f4493d74ced407258365b724a4871ca0096af973e3",
+  "requestCount": 1,
+  "file": null
+ },
+ "product-list-max-pages": {
+  "code": 0,
+  "stdout": "7baa354fdfda99a79594650d75b188ad0ce6f9aaf7a82ad38a9cefabf3a958fc",
+  "stderr": "630d33b7094b72eed44ebee4d1b59e412a2da3e3471ce8d2a639275875736b2a",
+  "requests": "613b388693d4532d9233aa080aa0cbf7183ac44ab72d6ac2ed8b7667e4bdc9d2",
+  "requestCount": 2,
+  "file": null
+ },
+ "product-list-error-page-2": {
+  "code": 1,
+  "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr": "d22b1165fe77c387d25bc2f6044518f595ebad99c4b21a999365886964a2e8bf",
+  "requests": "942084015b0d852766bde7c7551409107207b5360a0193140e40ca428715e685",
+  "requestCount": 3,
+  "file": null
+ },
+ "product-list-usage-error": {
+  "code": 2,
+  "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr": "81a5b42fac2af926ce063d1d1ea46d62ba9bb6bc748aa4ba5d84be361fd35830",
+  "requests": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "requestCount": 0,
+  "file": null
+ },
+ "products-tab-offline": {
+  "code": 0,
+  "stdout": "f2026faa6b5168197aca4fe37e661adfabed67877e6858bc1ad7b4a104993122",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "c1a92c01675cedc4aba1e7cd9eb2277db5a5d2550fa2413a8472805d1aa0fdf2",
+  "requestCount": 3,
+  "file": null
+ },
+ "products-tab-all-raw-limit": {
+  "code": 0,
+  "stdout": "59b1112df6704d0b567141e9c5c15d5aee53dafb3a17047557d5e687f15c2a36",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "d592a48a91c829c5ef3fb6368bb38c5b1f1670f75ca4d0e569ff3e86d7566a0a",
+  "requestCount": 1,
+  "file": null
+ },
+ "candidates": {
+  "code": 0,
+  "stdout": "beb77ebff9ab3afcf3a533b6fd450f270d233d78cf7569b9a635414f587bec91",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "9c323715af3021f798fcff6193105fccd7a2178c48e6a395deaa966b361d1b8b",
+  "requestCount": 6,
+  "file": null
+ },
+ "candidates-raw-limit": {
+  "code": 0,
+  "stdout": "d1e9bc9c7db324fb67369ee85a8ca45776ebbef92d489a3f9512c6958e56c467",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "6c99fafcaf5e4fe469a2906c8571ee6efb6c0418464029e11fc8688b4b53213c",
+  "requestCount": 5,
+  "file": null
+ },
+ "candidates-empty": {
+  "code": 0,
+  "stdout": "1b172e7724bfd3cb94337c150e1c151c8bd327ac46a2d036de1cc7b81eaed231",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "3c8fad22a7175aea2a4d2737cd20739abb8e373d04ca2292da77a662d572d2cc",
+  "requestCount": 4,
+  "file": null
+ },
+ "uni-campaigns": {
+  "code": 0,
+  "stdout": "b07a8290c9d3a14353b43ae1546ab666b4b5d202be73437c0358101b2450cccf",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "f016ab5855f8e10ab231b6fa6a7e85b037b541ba098e9f773987d9f60b0ec605",
+  "requestCount": 4,
+  "file": null
+ },
+ "uni-campaigns-one-raw": {
+  "code": 0,
+  "stdout": "df7c4279c5eaac8687902f03f69e482487a1ca2c32dced3f7efcc471df689b1c",
+  "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "requests": "75b0f804492912a576c8f38595aa911c0354657c88b0e6f28ee64fb79e771ddd",
+  "requestCount": 1,
+  "file": null
+ },
+ "product-list-out-file": {
+  "code": 0,
+  "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr": "affe5378e11e8cb1292b59f0e14a5344dbfe59a35f4ad56af1774e4da3389f7e",
+  "requests": "a9c0534622da629f1323b8f4493d74ced407258365b724a4871ca0096af973e3",
+  "requestCount": 1,
+  "file": "462f59cbb96a96ed42393eca31b407bd297e489b5a6d854ab178dd6ce0c400f9"
+ }
+}

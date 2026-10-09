@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.DS_Store
+# captures with values never go into the repository
+/captures/
+*.capture.json
+*.local.json

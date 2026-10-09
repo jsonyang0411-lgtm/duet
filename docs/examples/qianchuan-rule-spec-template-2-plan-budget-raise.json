@@ -1,0 +1,68 @@
+{
+  "Name": "Example-template-2",
+  "ObjectType": 3,
+  "ExecuteLogic": 1,
+  "Conditions": [
+    {
+      "Subject": 1,
+      "TimeScope": 1,
+      "ConditionType": 1,
+      "Value": "80",
+      "Options": 1,
+      "ValueType": 1
+    },
+    {
+      "Subject": 11,
+      "TimeScope": 2,
+      "ConditionType": 1,
+      "Value": "2.5",
+      "ValueType": 0
+    }
+  ],
+  "actions": [
+    {
+      "Subject": 1,
+      "ActionType": 1,
+      "Value": "10",
+      "ValueType": 1,
+      "LimitType": 0,
+      "FrequencyScope": 1,
+      "FrequencyCount": 5
+    },
+    {
+      "Subject": 2,
+      "ActionType": 1,
+      "Value": "10",
+      "ValueType": 1,
+      "LimitType": 0,
+      "FrequencyScope": 1,
+      "FrequencyCount": 5
+    }
+  ],
+  "ExecuteTime": {
+    "ExecuteTimeType": 1,
+    "ExecuteWeek": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      0
+    ],
+    "PeriodTime": [
+      "00:00",
+      "23:59"
+    ]
+  },
+  "NoticeType": 1,
+  "NoticeTerminals": [
+    1,
+    2
+  ],
+  "NoticeFrequencyRule": 0,
+  "ObjectIds": [
+    "9300000000000101",
+    "9300000000000102"
+  ]
+}

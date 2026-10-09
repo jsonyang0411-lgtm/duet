@@ -1,0 +1,10 @@
+{
+  "source": { "copy": "3000000000000000001" },
+  "mode": "draft",
+  "set": {
+    "title": "测试商品标题（示例）",
+    "sku_detail[0].price": "19.90",
+    "sku_detail[0].stock": 10
+  },
+  "note": "示例：复制一个已有商品，改标题与第一个规格的价格、库存，存为草稿；值的单位与成员名以 product-schema 读到的表单为准；图片用 product-image-upload 返回的 URL，写成 \"pic\": [{ \"url\": \"<返回的 URL>\" }]"
+}

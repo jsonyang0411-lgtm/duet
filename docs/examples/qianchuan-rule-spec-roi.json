@@ -1,0 +1,17 @@
+{
+  "Name": "Example-roi-rule",
+  "ObjectType": 3,
+  "ObjectIds": ["9300000000000101", "9300000000000102"],
+  "ExecuteLogic": 1,
+  "Conditions": [
+    {"Subject": 6, "TimeScope": 2, "ConditionType": 2, "Value": "5", "ValueType": 0, "ExternalAction": 169, "DeepExternalAction": 326},
+    {"Subject": 1, "Options": 2, "TimeScope": 1, "ConditionType": 1, "Value": "300", "ValueType": 0}
+  ],
+  "actions": [
+    {"Subject": 1, "ActionType": 2, "Value": "100", "ValueType": 0, "LimitType": 2, "LimitValue": "1000", "FrequencyScope": 1, "FrequencyCount": 3}
+  ],
+  "ExecuteTime": {"ExecuteTimeType": 2, "ExecuteWeek": [1, 2, 3, 4, 5], "PeriodTime": ["09:00", "21:00"]},
+  "NoticeType": 1,
+  "NoticeTerminals": [1, 2],
+  "NoticeFrequencyRule": 1
+}

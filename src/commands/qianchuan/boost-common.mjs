@@ -1,0 +1,477 @@
+// What the 千川 一键起量 commands share (boost-start, boost-stop, boost-tasks): the requests of the plan table's 调控工具 → 一键起量 (assist task, scene ROI2Raise) and the reads around
+// them. Not a command: it exports no `run`.
+//
+// EVIDENCE GRADE B throughout: everything below is read from the plan table app's own front-end code (bundle store qianchuan, `qc/uni-pmc/static/js/`, app version 1.0.1.1169, read
+// 2026-09-30). No request of this file has been seen on the wire and no answer of these endpoints has been captured (no account of the operator ever had an 一键起量 task); the answers
+// are what the page's code reads. Citations are `<file> @<offset>` of that store.
+//
+// WHICH PAGE FUNCTION. The plan table's column 调控工具 (container `InterfereTool`, index~31.06859b53.js module 838100 @48235) shows, for a 推商品 plan (marGoal 1), the assist-task cell
+// `UniAssistTaskCell` (index~30.997c778d.js module 592352 @61117, component @61526) with `taskType` ROI2Raise (AssistTaskScene 1): its name is 「一键起量」 (for a 推直播间 plan the same cell is named
+// 「一键调速」 and its modal has more fields: not covered). The cell lists the operations the platform allows for the plan — `assistTaskInfoMap[1].operation.{statistics,start,pause,finish,create}`
+// each `{ visible, editable, reason }` — and a click on an editable one does:
+//   create  → the 「创建」 modal (index~157.0b50d0af.js module 572330 @7709, field components index~27.8a6becfc.js / index~28.d4df6cf3.js) and its submit → POST create-uni-prom-assist-task;
+//   finish  → the confirm dialog 「确定要结束调控吗？」 (index~28.d4df6cf3.js module 117122 @51538, texts @52072, for ROI2Raise it shows the 调控预算 and 调控时间 of the task) → batch_update_operation;
+//   pause / start / delete → the same dialog with other texts and optTypes (not covered here).
+// The front end's own enums: AssistTaskScene ROI2Raise 1, MaterialHeat 2, GrabFirstScreen 3, SearchAfterFeed 6 (index~144.5409ecb1.js @4829); AssistTaskShowStatus Normal 0, Can 1, CanNot 2
+// (same place); the operation keys "create" "edit" "start" "finish" "statistics" "pause" "delete" (same file @4613); OperationType Enable 1, Pause 2, Delete 3, UniPromDisable 4, SystemDisable 5,
+// Frozen 6, UniPromPrimaryDisable 7, Create 8 (index~101.244f3338.js @73681).
+//
+// 1. CREATE — POST /ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task (index~142.36946386.js @29803-29990, wrapper `t6`, exported `eiz`; the call site index~157 @22317), the plan table's request layer (plan-common.mjs: the
+//    account in the QUERY only, JSON body, the layer's qc-date / qc-key / qc-auth). The body is built by the modal's submit `eX` (index~157 @19502-22500): `{ MarGoal, PrimaryAID }` from the plan row
+//    (`primaryAdInfo.marGoal`, `primaryAdInfo.adId`), then the `format` of every VISIBLE field, in the order of the form's own object (AssistTaskScene, SmartBidType, MaterialState,
+//    SafMaterialState, InterfereType, ExternalAction, EcpRoi2Goal, Budget, Bid, Duration, Name, Audience):
+//      Scene ← 1 (the scene field, visible always)
+//      Budget ← yuan × 1e5             (field `budget`, index~27.8a6becfc.js @65300-67800, label @65914: visible always; label 「调控预算(元)」 for a 推商品 plan)
+//      Duration ← hours × 3600         (field `duration`, same file @68800-70000, component @69135: visible for scene ROI2Raise on a 推商品 plan; min 0.5, max 24, step 0.5)
+//      Name ← the text                 (field `name`, index~28 @49594: visible unless the plan is live and the mode is 一键控量)
+//    and NOT sent for a 推商品 ROI2Raise — the submit keeps only the fields whose mounted component does not answer `visible()` with false (index~157 @19529-19700: `Object.keys(ez.value).filter(e=>{…let r=eO.value[e]?.visible?.();
+//    return void 0===r||r})`; every field component is mounted, index~29.0833b515.js @19830-22300): SmartBidType (component `SmartBidType`, module 434410, index~29 @12383, `expose({visible:()=>marGoal===Live&&scene===MaterialHeat})` @14289:
+//    the 追投方式 choice of a live 素材追投; the modal's own STATE value is 7 — `P` @10119: scene ROI2Raise → NO_BID — and that state is only what switches the ROI goal field off, below), MaterialState (visible for scene MaterialHeat only, index~28 @37397), SafMaterialState (SearchAfterFeed only, index~29 @10269), InterfereType (live ROI2Raise
+//    only, index~28 @26701), ExternalAction (visible for a live plan only — live ROI2Raise in raise mode, or live material heat on a 控成本 task — index~28 @23131-25035), EcpRoi2Goal (visible when the modal's smartBidType STATE is CUSTOM; for ROI2Raise that state is NO_BID, index~28 @10462),
+//    Bid (live material heat only, index~27 @62900), Audience (live material heat only, index~8 @7202). So the body is
+//      { MarGoal: 1, PrimaryAID: "<plan id>", Scene: 1, Budget: <units>, Duration: <seconds>, Name: "<text>" }.
+//    The page's validators (`Y` budget @12933, `$` duration @13266, `U` name @15281; index~157) stop the submit, and this code applies the same: budget at most two decimals (`ifP`, index~144 @24560:
+//    「仅支持输入数字」、「不能以0开头」、「仅支持最多2位小数」), at least 100 yuan (the check is `budget - 100 < 0`; its text says 「预算需大于100元」), and — for a 推商品 plan — not above the plan's own daily budget
+//    (`N`: 「不得超出全域投放预算，请正确填写」, `primaryAdInfo.budget`); duration 0.5 to 24 hours in steps of 0.5 (「调控时长范围0.5-24小时」、「调控时长需为0.5的整数倍」); the name trimmed and not empty
+//    (「请输入任务名称」), its weighted length at most 100 (`E_3`: a Chinese character or a full-width ！，。；：（）？ counts 2; 「任务名称不超过50个字」), no emoji (「禁止输入emoji表情」), no word the platform's text check
+//    flags (GET /ad/api/creation/v1/material/check-text?text=, `checkCreativeTitle` index~162 @57694; the page reads `data.dangerWords`) and not a name that exists (POST /ad/api/creation/v1/ad/isOrderNameExist
+//    { name }, index~162 @70115; the page reads `data.isExisted`: 「任务名称重复，请修改」). The budget is an EXTRA, independent budget (the page: 「调控预算为额外追加的独立预算，即全域投放总预算=基础预算+调控预算」); the
+//    duration hint says 「建议根据实际需求设置时长，系统将在该时段内近似匀速地消耗预算」 and 「有起量需求时，建议提前10分钟创建任务」. The page's default name is `YYYYMMDD_一键起量_HH:mm:ss` (module 264963); this tool
+//    requires the name to be given. The page takes a success from status_code 0 (toast 「操作成功」) and reads NOTHING else of the answer for this scene (`data.failedReason` is for material heat).
+//    Whether the create control is offered is the platform's own flag: the list row's `assistTaskAggInfo.create` = { visible, editable, reason } (captured shape; the cell builds its `create` operation
+//    from the same three keys, `showStatus` CanNot → a disabled create with the platform's reason). That the cell is built from THIS field of the list row is an inference (the page's code never names
+//    `assistTaskAggInfo`; it reads `assistTaskInfoMap[scene]`, and no capture shows the mapping), so a flag that reads false is a WARNING with the platform's own reason, not a block: the platform decides.
+// 2. FINISH — POST /ad/api/pmc/v1/batch_update_operation { objects: [{ objectID: <task id>, type: 1 }], optType: 6 } (dialog index~28 module 117122 @51538: `e={[Finish]:Frozen,[Pause]:Pause,
+//    [Delete]:Delete,[Start]:Enable}`, `(0,u.x)(assistTaskInfo.id, e[optType])`, module 203714 @6040 `rcU({objects:[{objectID:e,type:1}],optType:t})`; `rcU` is the plan table's batch_update_operation
+//    wrapper, module 952289). The task id is `assistTaskInfoMap[1].id` of the plan (a task is operated as an ad). Answer: plan-common.mjs parseOperationAnswer (data.results[{ flag, object: { objectId },
+//    error: { errorMessage } }]), the page's own reading.
+// 3. STATE — and where the page sees a task (the source of the task's id is an INFERENCE here; see WHAT IS NOT KNOWN). The page's own cell reads the task from the plan-table ROW, not from the plan
+//    detail: the cell (index~30.997c778d.js @62384-63769, its twin index~35.c8ea0f5e.js @42393) takes `assistTaskInfoMap.${scene}` of the ROW (`_.value`) for its operations
+//    `{statistics,start,pause,finish,create}`, its `showStatus` and — handed to the 结束调控 dialog as `assistTaskInfo` (`R`, @63769) — the task's `id`, `name`, `budget`, `startTime`, `endTime`
+//    (index~157 @6000-7200: budget in 1/100000 yuan, startTime / endTime in Unix seconds — the finish dialog formats them with `dayjs.unix`); the row's `primaryAdInfo` of origin adList carries
+//    `assistTaskInfoMap` (index~161.faf99eb4.js @72365), the `primaryAdInfo` of origin adDetail (same file, @72300 on) carries none. The plan DETAIL's `adDetailInfo.assistTaskInfoMap[ROI2Raise]`
+//    is read by the page for TRUTHINESS only — 「本计划投放中的一键起量计划将手动关停」 (index~153.b3221610.js @28376; uni-creation index~101 @69036) — so that the detail lists the task's id, times and
+//    operations the way the row does is an inference. This code reads the DETAIL (`qianchuan campaign-detail`'s request, the one per-plan read a capture shows the shape of) and takes an entry of it
+//    as a TASK only when it carries an `id`; an entry without one is the tool's state. No captured detail carries the key and the captured rows (list-required, list-optional) carry
+//    `assistTaskAggInfo`, not `assistTaskInfoMap` (no plan ever had a task). A second read, the page's own 起量任务 list: POST /ad/api/data/agw/uni/prom/get-ad-lab-interfere-list { AdID,
+//    InterfereType: 1, OrderBy: { Field: "start_time", Type: 2 }, PageParams: { Page, PageSize }, StartTimeRange?: { StartTime, EndTime } } → data.InterfereInfos[{ StartTime, EndTime, Budget
+//    (1/100000 yuan), RaiseTarget }] and data.Pagination.TotalPage (index~30 @69519 and index~31 @10520; without the range and with PageSize 1 it asks for the latest task only). The page itself
+//    decides "running now" from that list with `dayjs(StartTime).isBefore(now) && now.isBefore(dayjs(EndTime))` (index~30 @69216, the panel's `el`).
+//
+// UNITS: budget yuan × 100000 (an exact integer: parseYuan), duration hours × 3600 (exact: halves of an hour).
+// WHAT IS NOT KNOWN: every answer above (none was seen), whether the platform answers the create with the task's id, what the detail shows after a task finished (an entry that stays or one that goes),
+// the format of StartTime / EndTime of the 起量任务 list (text; only the plain "YYYY-MM-DD HH:mm:ss" — with a `T` for the space or a fraction of a second — is compared, see parseListTime: any other form
+// is "cannot be compared", never "not running" and never "a duration"), what the list row's `assistTaskAggInfo` means beyond its `create` flags, and WHERE THE TASK'S ID AND OPERATIONS ARE SEEN: the
+// page reads them from the plan-table row (point 3), this code from the plan detail (the inference above). If the platform lists a task only on the row, the detail never shows one: `boost-stop` then
+// finds no task to end and SENDS NOTHING (a task running now is caught through the 起量任务 list and BLOCKS the plan — it is never called finished; end it in the page), and `boost-start` confirms
+// only by the 起量任务 list. Reading the row's own `assistTaskInfoMap` as a second source (and blocking on a disagreement of row and detail) is not done.
+
+import { usageError } from '../../errors.mjs';
+import { readJson } from '../../read.mjs';
+import { buildRequest } from '../../request.mjs';
+import { SITES } from '../../sites.mjs';
+import { accountGet, accountQuery, mismatch, planPage } from './common.mjs';
+import { assistInfo } from './boost-plans.mjs';
+import { OBJECT_TYPE_AD, OPERATION_PATH } from './plan-common.mjs';
+import { parseYuan } from './plan-budget.mjs';
+import { nameWeight } from './plan-rename.mjs';
+import { PLAN_DETAIL_PATH, planStateFrom } from './plan-state.mjs';
+import { BIDS, VIEWS, uniBody } from './uni-campaigns.mjs';
+import { beijingDate } from '../../read.mjs';
+
+export const PATHS = Object.freeze({
+    create: '/ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task',
+    operation: OPERATION_PATH,
+    nameExists: '/ad/api/creation/v1/ad/isOrderNameExist',
+    checkText: '/ad/api/creation/v1/material/check-text',
+    interfereList: '/ad/api/data/agw/uni/prom/get-ad-lab-interfere-list',
+    listRequired: '/ad/api/pmc/v1/uni-promotion/ad/list-required',
+});
+
+/** The page's AssistTaskScene: the tool cards of the 调控工具 column. Only ROI2Raise (「一键起量」) is offered here. */
+export const ASSIST_SCENES = Object.freeze({ ROI2Raise: 1, MaterialHeat: 2, GrabFirstScreen: 3, SearchAfterFeed: 6 });
+export const SCENE_RAISE = ASSIST_SCENES.ROI2Raise;
+/** The page's OperationType.Frozen: what 「结束调控」 sends as optType. */
+export const OPT_FINISH = 6;
+export const UNITS_PER_YUAN = 100000;
+export const BUDGET_MIN_UNITS = 100 * UNITS_PER_YUAN;
+/** The page's weighted name limit (`E_3(name.trim()) > 50`, i.e. a weight above 100). */
+export const NAME_MAX_WEIGHT = 100;
+export const DURATION_MIN_HALF_HOURS = 1;
+export const DURATION_MAX_HALF_HOURS = 48;
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// What the operator gives
+
+/** --budget in yuan: plain digits with at most two decimals (the page's `ifP(e, 2)`), at least 100 (`O`) and at most the page's absolute maximum; exact units. */
+export function parseBoostBudget(value, label = '--budget') {
+    if (value === undefined || value === '') throw usageError(`${label} is required: the 调控预算 in yuan (an extra budget; at least 100)`);
+    const b = parseYuan(value, { label, maxDecimals: 2 });
+    if (b.units < BUDGET_MIN_UNITS) throw usageError(`${label} is below 100 yuan: the page refuses a 调控预算 under 100 ("预算需大于100元")`);
+    return b;
+}
+
+/** --duration in hours: 0.5 to 24 in steps of 0.5 (the page's `$`); returns { halfHours, seconds, text } with the canonical text. */
+export function parseBoostDuration(value, label = '--duration') {
+    if (value === undefined || value === '') throw usageError(`${label} is required: the 调控时长 in hours (0.5 to 24, in steps of 0.5)`);
+    if (typeof value !== 'string' && typeof value !== 'number') throw usageError(`${label} must be hours as a number`);
+    const raw = typeof value === 'number' ? (Number.isFinite(value) ? String(value) : 'not a finite number') : value;
+    const m = /^(0|[1-9]\d?)(?:\.(0|5))?$/.exec(raw);
+    if (m === null) throw usageError(`${label} must be whole or half hours as plain digits: 0.5, 1, 1.5 … 24 (got ${JSON.stringify(raw.length > 20 ? `${raw.slice(0, 20)}…` : raw)})`,
+        'The page: "调控时长范围0.5-24小时" and "调控时长需为0.5的整数倍".');
+    const halfHours = Number(m[1]) * 2 + (m[2] === '5' ? 1 : 0);
+    if (halfHours < DURATION_MIN_HALF_HOURS || halfHours > DURATION_MAX_HALF_HOURS) throw usageError(`${label} must be between 0.5 and 24 hours (the page: "调控时长范围0.5-24小时，请正确填写")`);
+    return { halfHours, seconds: halfHours * 1800, text: halfHours % 2 === 0 ? String(halfHours / 2) : `${Math.floor(halfHours / 2)}.5` };
+}
+
+/** --name: the task's name as the page's `U` judges it, without the two server-side checks (those are reads, made later): not empty, trimmed, no control character, weight at most 100, no emoji. */
+export function checkTaskName(value, label = '--name') {
+    if (value === undefined) throw usageError(`${label} is required: the task's name (the page pre-fills 「<date>_一键起量_<time>」; this tool wants it given)`);
+    if (typeof value !== 'string') throw usageError(`${label} must be text`);
+    if (value.trim() === '') throw usageError(`${label} is empty (the page: "请输入任务名称")`);
+    if (value !== value.trim()) throw usageError(`${label} has leading or trailing spaces: the page judges the trimmed name, so this tool does not send a name as typed with them`);
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(value)) throw usageError(`${label} holds a control character (a line break, a tab …), which a name typed in the page cannot`);
+    if (nameWeight(value) > NAME_MAX_WEIGHT) throw usageError(`${label} is too long: weighted length ${nameWeight(value)} > ${NAME_MAX_WEIGHT} (a Chinese character counts 2; the page: "任务名称不超过50个字")`);
+    if (EMOJI.test(value)) throw usageError(`${label} holds an emoji: the page refuses it ("禁止输入emoji表情")`);
+    return value;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The requests
+
+/** The body of create-uni-prom-assist-task for a 推商品 plan, scene ROI2Raise: the page's keys in the page's order (see the header). */
+export function createBody({ planId, marGoal, budgetUnits, durationSeconds, name }) {
+    if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('createBody: planId must be an id as text');
+    if (!Number.isSafeInteger(marGoal) || !Number.isSafeInteger(budgetUnits) || budgetUnits <= 0 || !Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) {
+        throw new TypeError('createBody: marGoal, budgetUnits and durationSeconds must be whole numbers (the last two above 0)');
+    }
+    if (typeof name !== 'string' || name === '') throw new TypeError('createBody: name must be text');
+    return { MarGoal: marGoal, PrimaryAID: planId, Scene: SCENE_RAISE, Budget: budgetUnits, Duration: durationSeconds, Name: name };
+}
+
+/** The body of 「结束调控」: the task's id as an Ad object (the page's module 203714) and the OperationType Frozen. */
+export function finishBody(taskId) {
+    if (typeof taskId !== 'string' || !/^[1-9]\d{0,31}$/.test(taskId)) throw new TypeError('finishBody: taskId must be an id as text');
+    return { objects: [{ objectID: taskId, type: OBJECT_TYPE_AD }], optType: OPT_FINISH };
+}
+
+/** A READ of the plan table's family: POST with the account in the query only (the page's request layer), no write headers. */
+export function readPost(account, path, body) {
+    return buildRequest({ site: SITES.qianchuan, method: 'POST', path, query: accountQuery(account), body });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The plan's state
+
+const idText = (v) => (typeof v === 'string' && /^[1-9]\d{0,31}$/.test(v) ? v : Number.isSafeInteger(v) && v > 0 ? String(v) : null);
+const digitsText = (v) => (typeof v === 'string' && /^\d{1,32}$/.test(v) ? v.replace(/^0+(?=\d)/, '') : Number.isSafeInteger(v) && v >= 0 ? String(v) : null);
+
+/** One operation of a task entry ({ visible, editable, reason }): each flag true / false or absent (null), the reason text or absent. */
+function operationOf(op, key, what) {
+    if (op === undefined || op === null) return null;
+    if (!isObject(op)) throw mismatch(what, `"operation.${key}" is not an object`);
+    for (const f of ['visible', 'editable']) if (op[f] !== undefined && op[f] !== null && typeof op[f] !== 'boolean') throw mismatch(what, `"operation.${key}.${f}" is not true/false`);
+    if (op.reason !== undefined && op.reason !== null && typeof op.reason !== 'string') throw mismatch(what, `"operation.${key}.reason" is not text`);
+    return { visible: op.visible ?? null, editable: op.editable ?? null, reason: typeof op.reason === 'string' && op.reason !== '' ? op.reason : null };
+}
+
+/**
+ * One scene's entry of `assistTaskInfoMap` as the page reads it. A TASK is an entry that carries an `id`; its other fields are checked only when present (none was ever seen): `name` text,
+ * `budget` digits or a whole number (1/100000 yuan), `startTime` / `endTime` digits or a whole number (Unix seconds), `showStatus` a whole number, `operation` an object of the operations.
+ * @returns {{ isTask: boolean, id: string|null, name: string|null, budgetUnits: string|null, startTime: string|null, endTime: string|null, showStatus: number|null, operation: object }}
+ */
+export function taskOf(entry, what) {
+    if (!isObject(entry)) throw mismatch(what, '"assistTaskInfoMap" holds an entry that is not an object');
+    let id = null;
+    if (entry.id !== undefined && entry.id !== null && entry.id !== '') {
+        id = idText(entry.id);
+        if (id === null) throw mismatch(what, `the task's "id" is ${typeof entry.id === 'number' ? 'a number that is not a safe whole number' : typeof entry.id === 'string' ? 'text that is not an id' : `a ${typeof entry.id}`}`);
+    }
+    const numeric = (field) => {
+        const v = entry[field];
+        if (v === undefined || v === null || v === '') return null;
+        const t = digitsText(v);
+        if (t === null) throw mismatch(what, `the task's "${field}" is not digits or a whole number`);
+        return t;
+    };
+    if (entry.name !== undefined && entry.name !== null && typeof entry.name !== 'string') throw mismatch(what, 'the task\'s "name" is not text');
+    if (entry.showStatus !== undefined && entry.showStatus !== null && !Number.isSafeInteger(entry.showStatus)) throw mismatch(what, 'the task\'s "showStatus" is not a whole number');
+    const ops = entry.operation;
+    if (ops !== undefined && ops !== null && !isObject(ops)) throw mismatch(what, 'the task\'s "operation" is not an object');
+    const operation = {};
+    for (const key of ['create', 'edit', 'start', 'pause', 'finish', 'delete', 'statistics']) {
+        if (isObject(ops) && Object.hasOwn(ops, key)) operation[key] = operationOf(ops[key], key, what);
+    }
+    return {
+        isTask: id !== null, id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : null, budgetUnits: numeric('budget'),
+        startTime: numeric('startTime'), endTime: numeric('endTime'), showStatus: entry.showStatus ?? null, operation,
+    };
+}
+
+/**
+ * The 一键起量 of the plan detail (`adDetailInfo.assistTaskInfoMap`): absent / null is "no map" (raise null, `mapSeen` false); a map that is not an object is SCHEMA_MISMATCH; the entry of scene 1 is
+ * read by taskOf, and `raise` is it only when it is a TASK (it carries an id) — an entry without one is the tool's state (`raiseState`). `scenes` lists the scene keys the map holds.
+ */
+export function assistOf(info, what) {
+    const map = info?.assistTaskInfoMap;
+    if (map === undefined || map === null) return { mapSeen: false, raise: null, raiseState: null, scenes: [] };
+    if (!isObject(map)) throw mismatch(what, '"adDetailInfo.assistTaskInfoMap" is not an object');
+    const scenes = Object.keys(map).filter((k) => /^\d{1,3}$/.test(k)).sort();
+    const raiseEntry = Object.hasOwn(map, String(SCENE_RAISE)) ? taskOf(map[String(SCENE_RAISE)], what) : null;
+    return { mapSeen: true, raise: raiseEntry !== null && raiseEntry.isTask ? raiseEntry : null, raiseState: raiseEntry !== null && !raiseEntry.isTask ? raiseEntry : null, scenes };
+}
+
+/** The plan's state (plan-state.mjs planStateFrom) and its 一键起量 (assistOf) from ONE read of the detail. */
+export async function readBoostState(t, account, id) {
+    const site = SITES.qianchuan;
+    const what = `计划 ${id} 的状态`;
+    const json = await readJson(t, site, accountGet(site, account, PLAN_DETAIL_PATH, { adid: id }), { what });
+    const state = planStateFrom(json, id, what);
+    return { state, assist: assistOf(json.data.adDetailInfo, `${what} 的一键起量`) };
+}
+
+/**
+ * The plan's row in the plan table (the page's own lists: 商品自选 / 全店托管 of the plan's bid type), for the create flag the row carries: `assistTaskAggInfo.create`. The first `maxPages` pages of
+ * 20 rows (the default of qianchuan uni-campaigns, the page size real runs used; the page itself asks 10) of each view are read, newest first; nothing more is asked once the row is found. `found: false` only says the row was not in the pages read.
+ * These lists are the four 全域 views ONLY — a 乘方 plan (adlabScene 1) is in none of them (boost-start does not look for one: its row is in the 商品乘方 table, whose rows this tool does not read for `assistTaskAggInfo`).
+ * @returns {Promise<{found: boolean, view: string|null, create: {visible: boolean|null, editable: boolean|null, reason: string|null}|null, showStatusMap: object|null, pages: number}>}
+ */
+export async function findBoostRow(t, account, planId, smartBidType, { maxPages = 5, pageSize = 20 } = {}) {
+    const site = SITES.qianchuan;
+    const bids = smartBidType === 7 ? ['nobid'] : smartBidType === 0 ? ['custom'] : ['custom', 'nobid'];
+    const day = beijingDate(0);
+    let pages = 0;
+    for (const view of Object.keys(VIEWS)) {
+        for (const bid of bids) {
+            for (let page = 1; page <= maxPages; page += 1) {
+                const what = `推商品 › ${VIEWS[view].label} › ${BIDS[bid].label} page ${page}`;
+                const request = buildRequest({
+                    site, path: PATHS.listRequired, method: 'POST', query: accountQuery(account),
+                    body: uniBody({ aavid: account.aavid, view, bid, start: day, end: day, page, pageSize }),
+                });
+                const answer = planPage(await readJson(t, site, request, { what }), what, { totalRequired: true });
+                pages += 1;
+                const ad = answer.list.find((row) => String(row.id) === planId);
+                if (ad !== undefined) {
+                    const info = assistInfo(ad.assistTaskAggInfo, `${what} plan ${planId}`);
+                    return { found: true, view, create: info === null ? null : info.canCreate, showStatusMap: info === null ? null : info.showStatusMap, pages };
+                }
+                if (answer.list.length < pageSize || page * pageSize >= answer.total) break;
+            }
+        }
+    }
+    return { found: false, view: null, create: null, showStatusMap: null, pages };
+}
+
+/**
+ * A warning from the row's create flag (null: nothing to warn of, or the flag is not stated): it must read exactly false. Not a block — see the header: that the page's control is built from
+ * this field was not seen — so the words say what the platform states and that it will probably refuse.
+ */
+export function createFlagWarning(create) {
+    if (create === null) return null;
+    if (create.editable !== false && create.visible !== false) return null;
+    return `the plan table's 一键起量 create control reads ${create.visible === false ? 'hidden' : 'disabled'} for this plan (assistTaskAggInfo.create: visible ${create.visible}, editable ${create.editable}${create.reason === null ? ', no reason given' : `, the platform's reason: ${create.reason}`}); `
+        + 'the platform will most likely refuse the create. This is a warning, not a block: the page\'s own use of that flag was not seen';
+}
+
+/**
+ * What the notes of boost-start and boost-stop say of a 商品乘方 plan (plan-state.mjs sceneNotes): the page offers 一键起量 there, in the 商品自选 tab only. The 乘方 table's column builder (uni-pmc
+ * index~158.c8810c57.js module 987951 @5341, imported by index~34.8bde2756.js alone) lists the column `interfereTool` → module 190645 (index~42) → 535782 (index~46) → InterfereTool (index~31.06859b53.js module
+ * 838100 @48235, the container the header above cites for the 全域 table), and skips it when the table is the 全店托管 tab: `if(t!==g.interfereTool||!b)` @7970 (`b` is isUniPromShop).
+ */
+export const BOOST_SCENE_ENTRY = 'the page offers 一键起量 on the rows of that table too: its column builder (uni-pmc index~158.c8810c57.js @5341, used by the 乘方 table alone) puts the 调控工具 column '
+    + '(InterfereTool, index~31.06859b53.js @48235) in the 商品自选 tab and drops it in the 全店托管 tab (`t!==g.interfereTool||!b` @7970), so the request is the page\'s own for a plan of the 商品自选 tab; '
+    + 'the plan\'s detail does not say which tab a plan is in, so a plan of the 全店托管 tab is not kept out';
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The two checks the page's name validator makes (reads)
+
+/** POST isOrderNameExist { name } → `data.isExisted` (the page reads exactly that): true, false, or null when the answer does not carry it. */
+export async function readNameExists(t, account, name) {
+    const site = SITES.qianchuan;
+    const what = '任务名称重复检查 isOrderNameExist';
+    const json = await readJson(t, site, readPost(account, PATHS.nameExists, { name }), { what });
+    if (!isObject(json.data)) throw mismatch(what, '"data" is missing or not an object');
+    const v = json.data.isExisted;
+    if (v !== undefined && v !== null && typeof v !== 'boolean') throw mismatch(what, '"isExisted" is not true/false');
+    return { exists: v ?? null };
+}
+
+/** GET check-text?text= → `data.dangerWords` (the page reads exactly that): the list of words (maybe empty), or null when the answer does not carry it. */
+export async function readDangerWords(t, account, text) {
+    const site = SITES.qianchuan;
+    const what = '任务名称敏感词检查 check-text';
+    const json = await readJson(t, site, accountGet(site, account, PATHS.checkText, { text }), { what });
+    if (!isObject(json.data)) throw mismatch(what, '"data" is missing or not an object');
+    const v = json.data.dangerWords;
+    if (v === undefined || v === null) return { words: null };
+    if (!Array.isArray(v) || v.some((w) => typeof w !== 'string')) throw mismatch(what, '"dangerWords" is not a list of text');
+    return { words: v };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The plan's 起量任务 list (get-ad-lab-interfere-list)
+
+/** One entry of InterfereInfos as the page reads it: StartTime / EndTime text, Budget digits or a number (1/100000 yuan), RaiseTarget a whole number or absent. */
+export function interfereEntry(e, what) {
+    if (!isObject(e)) throw mismatch(what, 'an entry of InterfereInfos is not an object');
+    for (const f of ['StartTime', 'EndTime']) if (typeof e[f] !== 'string' || e[f] === '') throw mismatch(what, `an entry's "${f}" is missing or not text`);
+    const budget = digitsText(e.Budget);
+    if (budget === null) throw mismatch(what, 'an entry\'s "Budget" is missing or not digits / a whole number');
+    if (e.RaiseTarget !== undefined && e.RaiseTarget !== null && !Number.isSafeInteger(e.RaiseTarget)) throw mismatch(what, 'an entry\'s "RaiseTarget" is not a whole number');
+    return { startTime: e.StartTime, endTime: e.EndTime, budgetUnits: budget, raiseTarget: e.RaiseTarget ?? null };
+}
+
+/** The answer of get-ad-lab-interfere-list: the entries and the platform's page count. `InterfereInfos` may be absent only when the platform reports no page (the page treats it so). */
+export function interfereAnswer(json, what) {
+    if (!isObject(json.data)) throw mismatch(what, '"data" is missing or not an object');
+    const { Pagination: pagination, InterfereInfos: list } = json.data;
+    if (!isObject(pagination)) throw mismatch(what, '"Pagination" is missing or not an object');
+    const totalPage = pagination.TotalPage === undefined || pagination.TotalPage === null ? 0 : pagination.TotalPage;
+    if (!Number.isSafeInteger(totalPage) || totalPage < 0) throw mismatch(what, '"Pagination.TotalPage" is not a whole number');
+    if (list === undefined || list === null) {
+        if (totalPage > 0) throw mismatch(what, `"InterfereInfos" is missing although the platform reports ${totalPage} page(s)`);
+        return { entries: [], totalPage };
+    }
+    if (!Array.isArray(list)) throw mismatch(what, '"InterfereInfos" is not a list');
+    return { entries: list.map((e, i) => interfereEntry(e, `${what} entry ${i}`)), totalPage };
+}
+
+/** The body of the page's request: the plan, the raise type (InterfereType 1), the order (start time, newest first) and the paging; `day` adds the page's one-day range. */
+export function interfereBody(planId, { page = 1, pageSize = 100, day = null } = {}) {
+    return {
+        AdID: planId, InterfereType: 1, OrderBy: { Field: 'start_time', Type: 2 }, PageParams: { Page: page, PageSize: pageSize },
+        ...(day === null ? {} : { StartTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` } }),
+    };
+}
+
+/** The newest 起量任务 of a plan (the page's own first request: PageSize 1, no range): the entry or null when the platform lists none. */
+export async function readLatestInterfere(t, account, planId) {
+    const site = SITES.qianchuan;
+    const what = `计划 ${planId} 最近一次起量任务`;
+    const answer = interfereAnswer(await readJson(t, site, readPost(account, PATHS.interfereList, interfereBody(planId, { pageSize: 1 })), { what }), what);
+    return { latest: answer.entries.length ? answer.entries[0] : null, totalPage: answer.totalPage };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Units and time, for comparisons and results
+
+/** 1/100000 yuan as canonical yuan text, exact (digits in, digits out). */
+export function unitsYuan(unitsText) {
+    if (typeof unitsText !== 'string' || !/^\d+$/.test(unitsText)) throw new TypeError('unitsYuan takes a string of digits');
+    const digits = unitsText.replace(/^0+(?=\d)/, '').padStart(6, '0');
+    const whole = digits.slice(0, -5).replace(/^0+(?=\d)/, '');
+    const frac = digits.slice(-5).replace(/0+$/, '');
+    return frac === '' ? whole : `${whole}.${frac}`;
+}
+
+/**
+ * One time of the 起量任务 list as a number you can compare, or null when it is not in a form this code reads. The ONE parser of the list's times: secondsBetween (boost-start's duration) and
+ * windowContains (boost-stop's "is it running now") both go through it, so they read exactly the same forms. What is read is the plain "YYYY-MM-DD HH:mm:ss" — the form the page sends in its own
+ * range and shows — also with a `T` in place of the space and with a fraction of a second (dropped): a wall-clock time of the platform's zone, Beijing (UTC+8), which is how `dayjs(StartTime)`
+ * reads it in the page's own "running now" test in a browser in China. Every other form — a `Z` or an offset, a Unix number in seconds or milliseconds, slashes, a date alone, the zero time of
+ * an unset field — is NOT guessed at: the format of this list was never seen, and a time read in the wrong zone or form is worse than a time not read. A date that does not exist, or a year
+ * outside 2000 to 2200, is not a time. The number is the milliseconds of that wall-clock time taken as if it were UTC: only comparisons and differences between two such numbers mean anything.
+ */
+export function parseListTime(text) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?$/.exec(typeof text === 'string' ? text : '');
+    if (m === null) return null;
+    const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
+    if (year < 2000 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+    const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+    return new Date(ms).getUTCDate() === day ? ms : null;
+}
+
+/** Seconds between two times of the 起量任务 list (parseListTime), or null when either is not in a form it reads or the end is before the start. */
+export function secondsBetween(start, end) {
+    const a = parseListTime(start);
+    const b = parseListTime(end);
+    if (a === null || b === null) return null;
+    const diff = (b - a) / 1000;
+    return Number.isSafeInteger(diff) && diff >= 0 ? diff : null;
+}
+
+/** The answer's STRUCTURE for a result (key names from a fixed list, types, list lengths — never a value). */
+export const BOOST_SHAPE_KEYS = new Set([
+    'status_code', 'statusCode', 'message', 'msg', 'data', 'logId', 'log_id', 'results', 'flag', 'object', 'objectId', 'error', 'errorMessage', 'isAsync', 'taskId',
+    'failedReason', 'id', 'name', 'assistTaskId', 'AssistTaskID', 'taskID', 'adId',
+]);
+
+export function boostShape(value, depth = 0) {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) {
+        if (value.length === 0) return 'list(0)';
+        if (depth >= 4) return `list(${value.length})`;
+        const kinds = [...new Set(value.slice(0, 5).map((x) => JSON.stringify(boostShape(x, depth + 1))))].map((k) => JSON.parse(k));
+        return { list: value.length, of: kinds.length === 1 ? kinds[0] : kinds };
+    }
+    if (typeof value === 'object') {
+        const entries = Object.entries(value);
+        if (depth >= 4) return `object(${entries.length} keys)`;
+        const out = Object.fromEntries(entries.slice(0, 12).map(([k, v]) => [BOOST_SHAPE_KEYS.has(k) ? k : '<key>', boostShape(v, depth + 1)]));
+        if (entries.length > 12) out['…'] = `${entries.length - 12} more keys`;
+        return out;
+    }
+    if (typeof value === 'string') return `text(${value.length})`;
+    if (typeof value === 'number') return Number.isInteger(value) ? 'int' : 'number';
+    return typeof value;
+}
+
+/** What the 一键起量 map of a detail looks like, for a result: the scene keys, whether scene 1 holds a task, and its field names (never values). */
+export function assistShape(assist) {
+    return {
+        mapSeen: assist.mapSeen, scenes: assist.scenes,
+        raise: assist.raise === null ? null : {
+            id: assist.raise.id !== null, name: assist.raise.name !== null, budget: assist.raise.budgetUnits !== null, startTime: assist.raise.startTime !== null,
+            endTime: assist.raise.endTime !== null, showStatus: assist.raise.showStatus, operations: Object.keys(assist.raise.operation),
+        },
+        raiseState: assist.raiseState === null ? null : { showStatus: assist.raiseState.showStatus, operations: Object.keys(assist.raiseState.operation) },
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Help paragraphs
+
+/** What every 一键起量 command's help says about evidence and availability (the four levels; see the handoff). */
+export const BOOST_AVAILABILITY_HELP = `
+Availability: registered and previewable; the execution path is implemented and verified OFFLINE against a fake platform that answers only in the shapes the plan table's front-end
+code reads; NOT authorized for real execution and never run against the real platform. Evidence grade B (the plan table's own code, cited in the source): no request of this command
+has been seen on the wire, no answer of its endpoints has been captured, and no account of the operator has ever had an 一键起量 task, so what the platform answers to the create, to the
+finish, and what a plan's detail shows afterwards are unknown. A result that cannot be confirmed by a read-back is ACCEPTED_UNVERIFIED or INDETERMINATE, never VERIFIED_SUCCESS.
+Scope: 一键起量 (assist task scene ROI2Raise) of a 全域推广 · 推商品 plan (marGoal 1). Not covered: the same tool on a 推直播间 plan (「一键调速」: more fields, and a second mode 一键控量 with another
+request), the other tool cards (素材追投, 搜索抢首屏, 看后搜一键投), pausing / resuming / deleting / editing a task, and the account-level 账户起量 (its create request is not in the front-end code store).
+`;
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Times and the finish gate
+
+/** "YYYY-MM-DD HH:mm:ss" in Beijing time (UTC+8), the form the page shows and the 起量任务 list is read in. */
+export function beijingNowText(now = Date.now()) {
+    return new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/**
+ * Whether a 起量任务 entry's window (both ends included) contains `nowText` (a time in the form beijingNowText gives): true or false — and NULL when the entry's times, or `nowText`, are not in a
+ * form parseListTime reads (the platform's format was never seen). Null is "cannot be placed against the present moment", which is NOT "not running": a caller that is about to call a plan finished
+ * must treat it as unconfirmed (boost-stop blocks on it).
+ */
+export function windowContains(entry, nowText) {
+    const start = parseListTime(entry.startTime);
+    const end = parseListTime(entry.endTime);
+    const now = parseListTime(nowText);
+    if (start === null || end === null || now === null) return null;
+    return start <= now && now <= end;
+}
+
+/** A warning from the task's own `operation.finish` flags (null: nothing to warn of, or not stated): a flag that reads exactly false. Not a block: the platform decides. */
+export function finishFlagWarning(task) {
+    const op = Object.hasOwn(task.operation, 'finish') ? task.operation.finish : null;
+    if (op === null) return null;
+    if (op.visible !== false && op.editable !== false) return null;
+    return `the plan table's 结束调控 control reads ${op.visible === false ? 'hidden' : 'disabled'} for this task (operation.finish: visible ${op.visible}, editable ${op.editable}${op.reason === null ? ', no reason given' : `, the platform's reason: ${op.reason}`}); `
+        + 'the platform will most likely refuse the finish (or has nothing left to finish). This is a warning, not a block: the platform decides';
+}

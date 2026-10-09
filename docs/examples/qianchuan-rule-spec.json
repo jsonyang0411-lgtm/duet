@@ -1,0 +1,12 @@
+{
+  "Name": "Example-rule",
+  "ObjectType": 3,
+  "ObjectIds": ["9300000000000101"],
+  "ExecuteLogic": 1,
+  "Conditions": [{"Subject": 1, "Options": 2, "TimeScope": 1, "ConditionType": 1, "Value": "300", "ValueType": 0}],
+  "actions": [{"Subject": 3, "ActionType": 4}],
+  "ExecuteTime": {"ExecuteTimeType": 1, "ExecuteWeek": [1, 2, 3, 4, 5, 6, 0], "PeriodTime": ["00:00", "23:59"]},
+  "NoticeType": 0,
+  "NoticeTerminals": [],
+  "NoticeFrequencyRule": 0
+}

@@ -1,0 +1,42 @@
+{
+  "Name": "Example-template-6",
+  "ObjectType": 1,
+  "ExecuteLogic": 1,
+  "Conditions": [
+    {
+      "Subject": 16,
+      "ConditionType": 2,
+      "Value": "500",
+      "ValueType": 0,
+      "TimeScope": 1
+    }
+  ],
+  "actions": [
+    {
+      "Subject": 5,
+      "ActionType": 0
+    }
+  ],
+  "ExecuteTime": {
+    "ExecuteTimeType": 1,
+    "ExecuteWeek": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      0
+    ],
+    "PeriodTime": [
+      "00:00",
+      "23:59"
+    ]
+  },
+  "NoticeType": 0,
+  "NoticeTerminals": [
+    1,
+    2
+  ],
+  "NoticeFrequencyRule": 0
+}

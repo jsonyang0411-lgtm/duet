@@ -1,0 +1,5 @@
+{
+  "name": "Example-audience",
+  "desc": "Synthetic example",
+  "audience": {"audienceType": 0, "district": "all", "qcLimitedRegion": 1, "gender": 2, "age": [3, 4], "autoExtendEnabled": 0}
+}

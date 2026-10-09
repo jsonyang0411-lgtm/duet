@@ -1,0 +1,15 @@
+{
+  "name": "Example-reversed",
+  "desc": "Synthetic example: the region list is the platform's complement of what was ticked",
+  "audience": {
+    "audienceType": 0,
+    "locationType": 4,
+    "city": ["110000", "120000", "130000"],
+    "cityDivide": 0,
+    "district": "select",
+    "areaReverse": true,
+    "qcLimitedRegion": 1,
+    "regionVer": "example-ver",
+    "autoExtendEnabled": 0
+  }
+}

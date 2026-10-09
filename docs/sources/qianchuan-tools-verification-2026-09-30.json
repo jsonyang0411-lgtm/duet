@@ -1,0 +1,101 @@
+{
+  "date": "2026-09-30",
+  "scope": "QC-12 / QC-17 基础规格；本文件不含真实账户、店铺或业务对象值。",
+  "registered": {
+    "qianchuan": {
+      "commands": 43,
+      "reads": 24,
+      "writes": 19
+    },
+    "project": {
+      "commands": 131,
+      "reads": 106,
+      "writes": 25
+    }
+  },
+  "newCommands": 10,
+  "newTests": 34,
+  "offline": {
+    "scoped": {
+      "results": 800,
+      "pass": 800,
+      "fail": 0,
+      "log": "/tmp/douyin-qc-tools-scoped-final.log",
+      "sha256": "f375c007964140953020779a090770277b05004430e20d0f8b76e0ef3353100c"
+    },
+    "full": {
+      "results": 3403,
+      "pass": 3378,
+      "fail": 25,
+      "knownFailureModules": {
+        "buyin": 9,
+        "fxg": 16
+      },
+      "log": "/tmp/douyin-qc-tools-full-final.log",
+      "sha256": "2ac6854d53afad83abee50681dbf57ec8235ec95f27f44cc46beeeae57263b18"
+    }
+  },
+  "liveRuns": [
+    {
+      "command": "audience-package-create",
+      "transport": "page",
+      "platformRequests": 1,
+      "platformWrites": 0,
+      "executed": false,
+      "identityVerdict": "NOT_CHECKED",
+      "overall": "PREVIEW_ONLY",
+      "returned": null,
+      "rawFile": "/tmp/douyin-qc-audience-preview-20260930.json",
+      "rawSha256": "9c421f1be0579b6e98dc5c1d201d51c65e1246177d74381e83c7e940bf9cf51f"
+    },
+    {
+      "command": "auto-rules",
+      "transport": "page",
+      "platformRequests": 1,
+      "platformWrites": 0,
+      "executed": false,
+      "identityVerdict": "NOT_CHECKED",
+      "overall": null,
+      "returned": 0,
+      "rawFile": "/tmp/douyin-qc-rules-read-20260930.json",
+      "rawSha256": "1211660988a294bc62426c5bd435dfcc719dfc022e23f0e5e1189036e3543c24"
+    }
+  ],
+  "liveWriteAcceptance": false,
+  "realObjectsCreated": 0,
+  "newSourceFingerprints": [
+    {
+      "path": "src/commands/qianchuan/tools-commands.mjs",
+      "sha256": "e4ec6f8dedf96394c469e31e160993aa728b909123f8c9997b221c77babedbba"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-crud.mjs",
+      "sha256": "5fbc9b224fd2bc1e741c30a2f1a03cfe98f63d61b7968a4c417a8cc4c4a506a1"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-read.mjs",
+      "sha256": "11a9169db8fc5b715f13d65346f6f1d74db6f0417338c8c1bd27388676cded00"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-options.mjs",
+      "sha256": "7627d5bb28efc0889d25da408208d9ba73104e9df234891dddecf4b8093dc6fe"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-state.mjs",
+      "sha256": "077482fb2f1c513080dd267c601ab5b4e5583e6ae88c0c6238013f863fc742e1"
+    },
+    {
+      "path": "src/commands/qianchuan/tools-spec.mjs",
+      "sha256": "310682ac84894520d72b0e0fd685e83eab29ea100c571d50e2af3df438c7f3b0"
+    },
+    {
+      "path": "test/qianchuan-tools-crud.test.mjs",
+      "sha256": "f7fd9b4f4a19dd8b75918aa15694eebecfaafc9c9fd864186ef4e21d54fe7f89"
+    }
+  ],
+  "limits": [
+    "定向包复杂字段及逐计划同步验证未完成",
+    "规则复杂 ROI、运行记录与非空真实写样本未完成",
+    "工具写命令无新增真实执行；先前计划授权已结束"
+  ]
+}
