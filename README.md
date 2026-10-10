@@ -33,6 +33,18 @@ node bin/dy.mjs --help               # 命令清单；能打印出来就说明�
 tools/start-debug-chrome.sh          # macOS / Linux：起一个带调试端口的 Chrome，用单独的用户数据目录，不碰你日常用的
 ```
 
+**也可以不另开浏览器，用你已经开着的日常 Chrome**：在它的 `chrome://inspect/#remote-debugging` 打开远程调试（Chrome 144 起），跳过上面的启动脚本。
+这种 Chrome **每来一个新连接都要你点一次「允许」**（Chrome 的设计，没有「总是允许」），所以先起一个常驻中继：它只连一次，你只点一次。
+
+```bash
+nohup node tools/cdp-relay.mjs >> ~/dy-work/relay.log 2>&1 &   # Chrome 弹「允许远程调试」时点允许；Chrome 或中继重启后再点一次
+node tools/cdp-relay.mjs --status                               # "connected": true
+export DY_CDP_ENDPOINT=ws://127.0.0.1:9223/devtools/browser     # 之后每条命令经中继走，不再弹窗
+```
+
+这样 dy 能操作那个 Chrome 里的全部标签页和登录（它只用这几个后台的标签页，缺的会在后台新开一个）。
+2026-10-10 在 Chrome 154 上真实跑过 `doctor`、`uni-campaigns`、素材库与一个千川只读身份请求，并在测试计划上真实写入过（[验证记录第五十二、五十三节](docs/VALIDATION.md)），其余命令在这种方式下只有离线测试。
+
 在这个新开的 Chrome 里登录**同一家店**的千川（要进到广告账户页，地址里带 `aavid=`）、罗盘、抖店。调试端口能完整操作这个 Chrome 里已登录的账号，所以只用它登录这几个后台；不要在里面打开抖店的「订单报备」页，打开即登出。
 
 ```bash

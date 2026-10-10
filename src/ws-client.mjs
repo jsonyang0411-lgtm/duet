@@ -8,7 +8,8 @@
 // more than that (MAX_MESSAGE_BYTES), because a message has to fit in memory as a string and the limit of the client must not be the one that decides.
 //
 // Only what a DevTools connection needs: text messages (fragmented or not), ping / pong, close, masked frames from the client; no extensions, no TLS, no subprotocols. The surface is
-// the part of the WebSocket API that src/cdp.mjs uses: addEventListener('open' | 'message' | 'close' | 'error'), send(text), close(), readyState.
+// the part of the WebSocket API that src/cdp.mjs uses: addEventListener('open' | 'message' | 'close' | 'error'), send(text), close(), readyState — and ref() / unref(), which the
+// built-in client does not have.
 
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -167,6 +168,11 @@ export class RawWebSocket extends EventTarget {
         for (let i = 0; i < body.length; i += 1) body[i] ^= mask[i & 3];
         this.socket.write(Buffer.concat([head, mask, body]));
     }
+
+    /** An open connection that nobody uses keeps the process alive (ref, the default) or not (unref): the shared browser socket of src/cdp.mjs between its users. */
+    ref() { this.socket?.ref(); }
+
+    unref() { this.socket?.unref(); }
 
     send(text) {
         if (this.readyState !== 1) throw new Error('the WebSocket is not open');
