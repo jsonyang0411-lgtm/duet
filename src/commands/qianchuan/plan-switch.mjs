@@ -4,7 +4,8 @@
 // CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33 and 37, each on test plans this tool had made itself and each read back
 // (the first real test, 2026-09-30, paused one future-scheduled 控成本 推商品 plan): a pause of one test plan (控成本 and 放量), a pause of two plans in one request, a start of one future-scheduled 控成本 test plan
 // (the platform's pre-check passed and the plan read on), a pause of a 放量 test plan that had been on for three hours without spend. NOT run for real: a start or pause of a plan with spend, a start of a
-// 放量 plan, 推直播间 plans, more than two plans in one request, and any 商品乘方 plan (docs/VALIDATION.md section 44, 2026-10-10, left it out on purpose).
+// 放量 plan, 推直播间 plans, more than two plans in one request, and any 商品乘方 plan with this command (docs/VALIDATION.md section 44, 2026-10-10, left it out on purpose; its --to off request for ONE plan was sent once for a
+// 乘方 plan, by the pause after a 乘方 create — section 49, VERIFIED_SUCCESS — and a start never).
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
 // The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
@@ -77,10 +78,10 @@
 // such a start, so it passes the same stricter pre-check (and the start's effects on other plans): the pause's restore entry is conditional for a live plan — it may not be sent, and the plan then
 // stays paused until it is started in the page (tested: a live pause's restore entry as an agreement, with a Pass, a Fail, a PartialPass and a garbled pre-check answer).
 //
-// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
-// the page redirects the 乘方 list and detail to it), whose row switch (qc-pmc 601.72eee48d6d.js module 96551 `S` @126640) sends the one-plan body above and whose batch bar `iC` (overall-prom/page.eec1419495.js
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (one of the page's seven redirect tests is true: a whitelist flag such as
+// pmc_overall_list_v2, or the A/B variable on version 1; the page redirects the 乘方 list and detail to it), whose row switch (qc-pmc 601.72eee48d6d.js module 96551 `S` @126640) sends the one-plan body above and whose batch bar `iC` (overall-prom/page.eec1419495.js
 // @103612) sends { objects: [{ objectID, type: 1 }, …], optType } for two to ten plans — objectID first, NO isBatch (more than ten go to the asynchronous task endpoints). A run that holds a 乘方 plan reads
-// the whitelist once and builds that body when the flag is true (plan-common.mjs reactOperationBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the two
+// the table once (overall-table.mjs readOverallTable: the whitelist, and user/info when no flag decides) and builds that body when it is the React page (plan-common.mjs reactOperationBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the two
 // tables' batch bodies differ). A run of 全域 plans reads nothing extra and builds what it always built.
 
 import { usageError } from '../../errors.mjs';
@@ -92,7 +93,7 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
-import { OVERALL_RUN, OVERALL_RUN_LEAD, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_TABLE_WHY, chooseOverallBody, overallHelp, overallTableBlock, unseenWords, viaWords } from './overall-table.mjs';
 import {
     ID_HINT, MAX_PLANS, OPERATION_PATH, OPT_TYPES, OUTCOMES_HELP, PRECHECK_PATH, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite,
     operationBody, operationCaller, parseOperationAnswer, planWriteParts, reactOperationBody,
@@ -105,11 +106,11 @@ import { MAR_GOAL_LIVE, SWITCH_VALUES, addSceneNotes, lockReason, readPlanState,
  */
 export function sceneEntry(info) {
     if (info?.table === 'react') {
-        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row switch (qc-pmc 601.72eee48d6d.js module 96551 \`S\` @126640) posts { objects: [{ objectID, type: 1 }], optType } — the body this command `
+        return `this account's 乘方 table is the React page (${viaWords(info)})${unseenWords(info)}: its row switch (qc-pmc 601.72eee48d6d.js module 96551 \`S\` @126640) posts { objects: [{ objectID, type: 1 }], optType } — the body this command `
             + 'sends for one plan — and its batch bar (overall-prom/page.eec1419495.js `iC` @103612) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type: the body this command builds for them '
             + `on this table (more than ten plans go to the asynchronous task endpoints, which this command does not offer); what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}`;
     }
-    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): the start / pause this command sends has a page entry there: the 乘方 table\'s 计划 cell (uni-pmc index~29.0833b515.js @57053) '
+    return `this account's 乘方 table is the Vue page (${VUE_TABLE_WHY}): the start / pause this command sends has a page entry there: the 乘方 table\'s 计划 cell (uni-pmc index~29.0833b515.js @57053) `
         + 'hosts the same row switch cell the request is read from (index~32.cacf31fe.js @47761), and its batch bar 开启 / 暂停 (index~34.8bde2756.js @35977 `e6`, in the 全店托管 tab too) goes through the confirm dialog '
         + 'PauseAndDeleteBatchModal (index~29 @55669) to the helper the 全域 table\'s batch bar calls (index~141.620e630c.js @61722, `p` @62712) — so the one-plan form this command sends and the form for two or more are '
         + `the page's own for a 乘方 plan as for a 全域 plan; what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.switch}`;
@@ -164,7 +165,7 @@ the same 抖音号 in the other bid mode (控成本 or 放量; "乘方投放时�
 request goes out (a record, not a gate: this tool asks nobody; read platformEffects in the preview before you run with --execute).
 ${availability('grade B (the plan table\'s own code: the row switch for one plan, the batch bar for two to ten)',
     'pausing one future-scheduled test plan (控成本 and 放量: sections 21, 23, 33), pausing two plans in one request (section 21), starting one future-scheduled 控成本 test plan (the platform\'s pre-check passed and the plan read on: section 21), pausing a 放量 test plan that had been on for three hours without spend (section 37)',
-    'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and any 商品乘方 plan (docs/VALIDATION.md section 44 left it out on purpose)')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
+    'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and any 商品乘方 plan with this command (docs/VALIDATION.md section 44 left it out on purpose; its --to off request for ONE plan was sent once for a 乘方 plan, by the pause after a 乘方 create — section 49, VERIFIED_SUCCESS — and a start never)')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
 any other — the platform's pre-check is asked again (it can refuse the plan, or need the page's confirmation) and the start's effects on other plans apply — so it
 is not a clean undo; the result says so in a note.
 Live plans (推直播间): the row switch and the batch bar's 开启 / 暂停 are offered for them like for 推商品 plans and this command sends the same request. The page's own row

@@ -26,6 +26,7 @@
 // THE READ (pre-read, conflict re-read, read-back): product-tracking.mjs — the product-list request with key_word = the id, the row's
 // is_tracked_value ("1" followed; "" / "0" not followed). Its evidence is weaker than the write's: the answer shape is the captured
 // product list, the search-by-id behaviour and the value "1" come from the page's code and were never seen in an answer.
+// The WINDOW of those reads is the 商品列表 page's date picker's since 2026-10-10 (follow-common.mjs: the configuration is read first, once per run, and the reads share the window it gives; the write is untouched).
 //
 // WHAT IS NOT KNOWN (each is a line of the evidence request): the Content-Type on the wire; the answer's exact shape (success answers were
 // never seen); what the platform says for a product that is already followed or that is not the shop's; whether the list shows the change
@@ -34,7 +35,7 @@
 // RESTORE: reversible — `unfollow-product` with { id, to: not-followed, from: followed }, which is exactly the restore entry of this run.
 // HTTP: never allowed for this command (unverified for writes).
 
-import { runFollow, ADD_PATH, FOLLOW_OPTIONS } from './follow-common.mjs';
+import { runFollow, ADD_PATH, FOLLOW_OPTIONS, WINDOW_HELP } from './follow-common.mjs';
 import { AGREEMENT_HELP, WRITE_HELP } from '../../write-command.mjs';
 import { TRANSPORT_HELP } from '../../transports.mjs';
 
@@ -59,6 +60,7 @@ NO_CHANGE_NEEDED (already followed), STATE_CONFLICT (not in the state you approv
 detail; or nothing was sent), ACCEPTED_UNVERIFIED (acknowledged, the read-back does not show it), OBSERVED_DESIRED_STATE / INDETERMINATE
 (the answer was lost or unreadable — read the product before acting). A product the list does not show is "not found" and is never sent.
 A write is sent once and never retried.
+${WINDOW_HELP}
 Restore: reversible — dy compass unfollow-product takes this run's restore entry as its agreement ({ id, to: not-followed, from: followed }).
 Transport: the page transport is the way this write was designed for (the page adds its signature and anti-forgery header); over HTTP
 the write is unverified, so --transport http is refused for it.

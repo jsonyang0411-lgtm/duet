@@ -107,7 +107,10 @@
 // Seen live with the date configuration read first (2026-10-10 02:34, read only, page transport, a clean export of this change, while the platform's last day with data was 2026-10-08): --all with the
 // default 近7天 — the configuration had an entry of its own for 21 (window.from "data_range_map 21"), the window sent was 2026-10-02 … 2026-10-08, 66 pages, complete, [WINDOW_NOT_YESTERDAY] on stderr
 // (docs/VALIDATION.md section 46; the old command had been refused at 02:04 under the same configuration).
-// Not seen: a window that does not end yesterday sent for 近1天 or 近30天, a configuration with no entry of its own for 21 / 23 (every configuration read that night had one, and none had one for 20)
+// SEEN LIVE again, twice in the daytime: this command with the date configuration read first, default arguments (so page 1 of the default 近7天), in the sweeps of the 罗盘 read commands that began
+// at 07:47 and at 09:14 on 2026-10-10 (page transport, read only; docs/VALIDATION.md sections 49 and 50): both times the configuration's last day with data was 2026-10-09, and the command exited 0
+// with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// Not seen: other days (every run with the configuration read first was made on 2026-10-10), a window that does not end yesterday sent for 近1天 or 近30天, a configuration with no entry of its own for 21 / 23 (every configuration read that night had one, and none had one for 20)
 // or with no max_date, the filters, the sorts, the tabs other than 投放商品 and the windows other than 近7天, 近30天 and (page 1 of) 近1天 (evidence B above), an incomplete report of a real list,
 // an empty list, rows without a product id, a row whose fluctuation_analysis is empty, the category tree's values (only its shape), the HTTP form of every page after the first, of the category tree
 // and of the thresholds; the ceiling (never reached). The HTTP form of the date configuration read WAS seen, once: 2026-10-10 02:56, a session file, no page signature — the configuration answered
@@ -295,8 +298,12 @@ each in page 1's form with only page_no changed and no sort field, complete, as 
 --all sends. Seen live since (2026-10-09, docs/VALIDATION.md section 34): --window 30d --all and --tab advertised --all, each read to its end and complete, and --window 1d (page 1
 only); with four pages in flight the whole list was read complete and gave the same rows in the same order as one page after another (section 41). The filters, the other tabs, the
 sort and the category and thresholds reads come from the page's own code and were NOT seen sent live; neither was a real list's incomplete report. The date configuration read first (2026-10-10) is the
-picker's own request; this command reading it first and taking the window from it was seen live once (2026-10-10 02:34, 近7天 with --all: the window sent was 2026-10-02 … 2026-10-08 while the
-platform's last day with data was 2026-10-08, complete; section 46) — 近1天 and 近30天 were not run that way. Not verified: the page's display,
+picker's own request; this command reading it first and taking the window from it was seen live (2026-10-10 02:34, 近7天 with --all: the window sent was 2026-10-02 … 2026-10-08 while the
+platform's last day with data was 2026-10-08, complete; section 46) — 近1天 and 近30天 were not run that way.
+Seen live again, twice in the daytime (the sweeps of the 罗盘 read commands that began at 07:47 and at 09:14 on 2026-10-10; page transport, read only, default arguments: page 1 of the default 近7天;
+docs/VALIDATION.md sections 49 and 50): both times the configuration's last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no
+[WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, other days than those runs,
 the category tree's values, the HTTP form of every page after the first and of the other extra reads (the date configuration read and page 1 answered over HTTP once, 2026-10-10).
 `;
 

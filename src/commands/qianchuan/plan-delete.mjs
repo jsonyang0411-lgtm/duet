@@ -1,10 +1,10 @@
 // `qianchuan plan-delete`: DELETE 千川 plans — the delete of a plan row in the 全域推广 plan table (QC-07), for 推商品 plans (marGoal 1): the only kind the
 // page's own code offers a delete for. A delete is a delete: it is not a pause (that is `plan-switch --to off`) and it CANNOT BE UNDONE.
 //
-// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33, 35, 37, 38, 39 and 44, each on test plans this tool had made itself and each
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33, 35, 37, 38, 39, 44 and 49, each on test plans this tool had made itself and each
 // read back as deleted (adDeliveryType 4; the first real test, 2026-09-30, deleted one paused 控成本 推商品 plan): one test plan (控成本 and 放量), two plans in one request (section 21), three in one request (section 38),
-// and two 乘方 test plans in one request with the React table's batch body (section 44). NOT run for real: a plan with spend, 推直播间 plans (refused by this command), one 乘方 plan on its own, three to ten 乘方
-// plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table.
+// two 乘方 test plans in one request with the React table's batch body (section 44), and one 乘方 test plan on its own (section 49, 2026-10-10: the plan a 乘方 create had made, VERIFIED_SUCCESS).
+// NOT run for real: a plan with spend, 推直播间 plans (refused by this command), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table.
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
 // The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
@@ -55,10 +55,10 @@
 // `…/batch-update-system-disable-zombie-ad` and the operation call) — it lists plans the SYSTEM has disabled (zombie plans); which marGoals its list holds is not known (no capture of
 // its answer), and it is another request family (Tools API: body account, its own CSRF). It is not built here; the qc-live handoff carries the read-only evidence request.
 //
-// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
-// the page redirects the 乘方 list and detail to it), whose row delete `n3` (overall-prom/page.eec1419495.js @208412) sends the one-plan body above and whose batch bar `iC` (@103612) sends
-// { objects: [{ objectID, type: 1 }, …], optType: 3 } for two to ten plans — objectID first, NO isBatch (more than ten go to batch_delete_ad with forceAsync). A run that holds a 乘方 plan reads the whitelist
-// once and builds that body when the flag is true (plan-common.mjs reactOperationBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write). A run of 全域 plans
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (one of the page's seven redirect tests is true: a whitelist flag such as
+// pmc_overall_list_v2, or the A/B variable on version 1; the page redirects the 乘方 list and detail to it), whose row delete `n3` (overall-prom/page.eec1419495.js @208412) sends the one-plan body above and whose batch bar `iC` (@103612) sends
+// { objects: [{ objectID, type: 1 }, …], optType: 3 } for two to ten plans — objectID first, NO isBatch (more than ten go to batch_delete_ad with forceAsync). A run that holds a 乘方 plan reads the table
+// once (overall-table.mjs readOverallTable: the whitelist, and user/info when no flag decides) and builds that body when it is the React page (plan-common.mjs reactOperationBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write). A run of 全域 plans
 // reads nothing extra and builds what it always built.
 
 import { usageError } from '../../errors.mjs';
@@ -69,7 +69,7 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
-import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_TABLE_WHY, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock, unseenWords, viaWords } from './overall-table.mjs';
 import {
     ID_HINT, MAX_PLANS, OPERATION_PATH, OPT_TYPES, OUTCOMES_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, operationBody, operationCaller,
     parseOperationAnswer, planWriteParts, reactOperationBody,
@@ -82,11 +82,11 @@ import { MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, addSceneNotes, readPlanState } from '.
  */
 export function sceneEntry(info) {
     if (info?.table === 'react') {
-        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row delete \`n3\` (overall-prom/page.eec1419495.js @208412) posts { objects: [{ objectID, type: 1 }], optType: 3 } — the body this command `
+        return `this account's 乘方 table is the React page (${viaWords(info)})${unseenWords(info)}: its row delete \`n3\` (overall-prom/page.eec1419495.js @208412) posts { objects: [{ objectID, type: 1 }], optType: 3 } — the body this command `
             + 'sends for one plan — and its batch bar `iC` (@103612) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type: the body this command builds for them on this table (more than ten '
             + `plans go to batch_delete_ad with forceAsync, which this command does not offer); a delete cannot be undone; what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.delete}`;
     }
-    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): the delete this command sends has a page entry there: the 乘方 table\'s 操作 cell (UniOperation, uni-pmc '
+    return `this account's 乘方 table is the Vue page (${VUE_TABLE_WHY}): the delete this command sends has a page entry there: the 乘方 table\'s 操作 cell (UniOperation, uni-pmc `
         + 'index~31.06859b53.js @61762) lists 删除 for a 推商品 row and opens AdDeleteModal (index~31 @60087), whose confirm posts exactly the one-plan body of this command ({ objects: [{ objectID, type: 1 }], optType: 3 }); '
         + 'its batch bar 删除 (index~34.8bde2756.js @35977 `e6`) goes through PauseAndDeleteBatchModal (index~29.0833b515.js @55669) to the helper the 全域 table\'s batch bar calls (index~141.620e630c.js @61722, '
         + `\`p\` @62712), the request this command sends for two or more plans; ${VUE_UNRUN} — a delete cannot be undone`;
@@ -123,8 +123,8 @@ added under them go into the 全店托管 plan's exploration scope unless exclud
 Read-back: the plan's detail is read again (the request qianchuan campaign-detail sends). A plan that reads adDeliveryType 4 — the page's
 Delete state — is deleted; a plan that already reads so needs nothing (NO_CHANGE_NEEDED). One real deleted test plan returned adDeliveryType 4 on 2026-09-30. If another deleted plan answers an error instead, the plan is ACCEPTED_UNVERIFIED with the platform's words — the absence is never assumed.
 ${availability('grade B (the plan table\'s own code: the row delete and the batch bar, for 推商品 plans)',
-    'deleting one test plan (控成本 and 放量: sections 21, 23, 33, 35, 37, 39), two plans in one request (section 21), three in one request (section 38), and two 乘方 test plans in one request with the React table\'s batch body (section 44); each read back as deleted, adDeliveryType 4',
-    'a plan with spend, a 推直播间 plan (refused by this command), one 乘方 plan on its own, three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table')}${OUTCOMES_HELP}
+    'deleting one test plan (控成本 and 放量: sections 21, 23, 33, 35, 37, 39), two plans in one request (section 21), three in one request (section 38), two 乘方 test plans in one request with the React table\'s batch body (section 44), and one 乘方 test plan on its own (section 49: the plan a 乘方 create had made); each read back as deleted, adDeliveryType 4',
+    'a plan with spend, a 推直播间 plan (refused by this command), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table')}${OUTCOMES_HELP}
 Live plans (推直播间): the platform's plan table offers no delete for a live plan — its row menu (控成本: edit / log / overall / effect diagnoses; 放量: edit / log / overall), its plan detail (edit / log) and
 its batch bar (start / pause) list none — so this command has none for it either: the block above is the assessment, not a gap to fill by guessing. The page's code does hold delete branches for live
 plans — the row handler (local key uni_prom_live_single_delete) and the batch bar's (uni_prom_live_delete) — but no action list of the live table reaches either, and whether the delete endpoint would accept a

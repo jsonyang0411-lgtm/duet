@@ -10,6 +10,8 @@ import * as refundRealtime from '../src/commands/compass/refund-realtime.mjs';
 import * as refundDirection from '../src/commands/compass/refund-direction.mjs';
 import * as refundCompose from '../src/commands/compass/refund-compose.mjs';
 import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, RANGE, dataCalls, pathsOf, pickerConfig, withPickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
+import { expectedNote, windowSuite } from './compass-window-suite.mjs';
 
 // The 罗盘 退款分析 table commands (`compass refund-products`, `refund-carriers`, `refund-breakdown`, `refund-rank`,
 // `refund-trend`, `refund-realtime`, `refund-direction`, `refund-compose`), offline. Every value is made up. The modules run
@@ -24,10 +26,15 @@ const COMMANDS = {
 // 2026-09-29 10:00 in Beijing: the 近7天 window is then 2026-09-22 .. 2026-09-28, yesterday 2026-09-28.
 const NOW = () => Date.parse('2026-09-29T02:00:00Z');
 const WINDOW = { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' };
+// ... and as the result of a command that took it from its page's date picker (the configuration the stand-in answers by default ends yesterday, with an entry of its own for 近7天)
+const PICKED_WINDOW = { ...WINDOW, latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' };
 const PAGE_WINDOW = { begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21' };
 const FIVE = 'refund_amt_rate,refund_amt,pay_amt,refund_cnt,pay_cnt';
 
-function fakeTransport(handler) {
+// Every command of this file reads its page's date picker first (src/commands/compass/picker-window.mjs): this stand-in answers that read itself (`config`: what withPickerConfig takes - by default the
+// usual configuration, whose last day with data is yesterday of NOW). The configuration's requests do not reach box.sent, which keeps the commands' own requests, so the older tests keep their
+// indexes; box.order lists every request, configuration first, and box.configs the configuration's.
+function fakeTransport(handler, config = {}) {
     const box = { sent: [], made: 0, closed: 0 };
     box.make = () => {
         box.made += 1;
@@ -41,12 +48,13 @@ function fakeTransport(handler) {
             close() { box.closed += 1; },
         };
     };
-    return box;
+    return withPickerConfig(box, config);
 }
 
 async function run(argv, box) {
     const out = [];
     const err = [];
+    if (box) box.stderrNow = () => err.join(''); // what the run has written to stderr so far, for a handler that is asked a question
     const code = await main(argv, {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: {}, now: NOW,
         makeTransport: box?.make, commands: COMMANDS,
@@ -161,7 +169,7 @@ test('compass refund-products: the request is the page\'s; rows carry ids, named
         content_type: '0', refund_stage_type: '-1', index_selected: FIVE,
     });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW, 'the window the page\'s picker gave: the four fields and the three that say where it came from');
     assert.deepEqual(res.filters, { refundTimeType: 0, refundTimeTypeName: 'Pay', saleType: 0, contentType: 0, refundStageType: -1, refundStageTypeName: 'All' });
     assert.equal(res.note, '以下商品占全店退款金额80%+');
     assert.deepEqual([res.total, res.returned, res.complete, res.pages], [2, 2, true, 1]);
@@ -347,7 +355,7 @@ test('compass refund-breakdown: the request is the page\'s; keys are split, the 
     assert.equal(new URL(box.sent[0].url).pathname, '/compass_api/shop/trade/refund_analyse_v2/carrier_index');
     assert.deepEqual(query(box.sent[0]), { ...PAGE_WINDOW, activity_id: '', is_activity: 'false', refund_time_type: '0', prod_id: '', refund_stage_type: '-1' });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW, 'the window the page\'s picker gave: the four fields and the three that say where it came from');
     const by = Object.fromEntries(res.rows.map((x) => [x.key, x]));
     assert.deepEqual([by['total#all#refund_amt'].operateName, by['total#all#refund_amt'].contentName, by['total#all#refund_amt'].indicator], ['合计', '不限', 'refund_amt']);
     assert.deepEqual([by['total#all#refund_amt'].value, by['total#all#refund_amt'].share, by['total#all#refund_amt'].changeRatio], [900, 1, -0.1]);
@@ -575,7 +583,7 @@ test('compass refund-trend: the request is the page\'s; the daily trend and the 
         ...PAGE_WINDOW, activity_id: '', is_activity: 'false', refund_time_type: '0', trend_index_name: 'refund_amt', refund_stage_type: '-1', content_type: '0', sale_type: '0',
     });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW, 'the window the page\'s picker gave: the four fields and the three that say where it came from');
     assert.equal(res.index, 'refund_amt');
     assert.deepEqual(res.trend.map((s) => [s.name, s.role, s.unit, s.points.length, s.points[0].label, s.points[6].label]),
         [['refund_amt', 'value', 'fen', 7, '09/22', '09/28'], ['refund_amt_last_value', 'lastValue', 'fen', 7, '09/22', '09/28']]);
@@ -630,7 +638,7 @@ test('compass refund-realtime: the request is the page\'s (yesterday, date_type 
     assert.equal(new URL(box.sent[0].url).pathname, '/compass_api/shop/trade/refund_analyse_v2/real_time_overview');
     assert.deepEqual(query(box.sent[0]), { begin_date: '2026/09/28 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '20', activity_id: '' });
     const res = r.json();
-    assert.deepEqual(res.window, { dateType: '20', dateTypeName: '近1天', begin: '2026-09-28', end: '2026-09-28' });
+    assert.deepEqual(res.window, { dateType: '20', dateTypeName: '近1天', begin: '2026-09-28', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'max_date' }, 'one day: the picker\'s last day with data (the configuration has no entry for 近1天)');
     assert.deepEqual([res.applyRefund.indicator, res.applyRefund.value, res.applyRefund.unit, res.applyRefund.changeRatio], ['refund_amt', 1200, 'fen', 0.5]);
     assert.deepEqual([res.realRefund.value, res.realRefund.unit, res.realRefund.changeRatio], [null, 'none', -0.2]);
 });
@@ -913,28 +921,147 @@ test('the refund table commands over HTTP: the same requests through fetch; an e
         rank_list: rankAnswer([rankRow(1)], 1), analyse_overview: trendAnswer(), real_time_overview: realtimeAnswer(), list: directionAnswer([directionRow('-1', 1)]),
         compose_list: composeAnswer([composeRow(1)]),
     };
-    const fetch = fakeFetch(({ url }) => answers[url.pathname.split('/').pop()]);
+    // every command reads its page's date configuration first (withPickerFetch answers it)
+    const fetch = fakeFetch(withPickerFetch(({ url }) => answers[url.pathname.split('/').pop()]));
     const extra = { commands: COMMANDS, now: NOW };
     for (const name of names) {
         const r = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch, extra });
         assert.equal(r.code, 0, `${name}: ${r.err}`);
         assert.equal(r.json().transport.kind, 'http');
+        assert.equal(r.json().transport.platformRequests, 2, `${name}: the configuration read is one request more than the data request alone`);
         assert.doesNotMatch(r.out + r.err, /FAKE-SESSION-VALUE/);
     }
-    assert.deepEqual(fetch.calls.map((c) => `${c.method} ${new URL(c.url).pathname.replace('/compass_api/shop/trade/refund_analyse_v2/', '')}`), [
-        'GET product_rank_list', 'GET carrier_list', 'GET carrier_index', 'GET rank_list', 'GET analyse_overview', 'GET real_time_overview',
-        'GET refund_direction/list', 'GET compose_list',
-    ]);
-    assert.equal(new URL(fetch.calls[0].url).searchParams.get('index_selected'), FIVE);
-    assert.equal(new URL(fetch.calls[3].url).searchParams.get('price_bin'), '不限');
-    assert.match(fetch.calls[0].headers.cookie, /sessionid=FAKE-SESSION-VALUE/);
-    assert.equal(new URL(fetch.calls[0].url).origin, 'https://compass.jinritemai.com');
+    assert.deepEqual(fetch.calls.map((c) => `${c.method} ${new URL(c.url).pathname.replace('/compass_api/shop/trade/refund_analyse_v2/', '').replace('/compass_api/config_center/', '')}`), [
+        'GET data_range_v2', 'GET product_rank_list', 'GET data_range_v2', 'GET carrier_list', 'GET data_range_v2', 'GET carrier_index', 'GET data_range_v2', 'GET rank_list',
+        'GET data_range_v2', 'GET analyse_overview', 'GET data_range_v2', 'GET real_time_overview', 'GET data_range_v2', 'GET refund_direction/list', 'GET data_range_v2', 'GET compose_list',
+    ], 'each command\'s configuration first, then its request');
+    const calls = dataCalls(fetch);
+    assert.equal(new URL(calls[0].url).searchParams.get('index_selected'), FIVE);
+    assert.equal(new URL(calls[3].url).searchParams.get('price_bin'), '不限');
+    assert.match(calls[0].headers.cookie, /sessionid=FAKE-SESSION-VALUE/);
+    assert.equal(new URL(calls[0].url).origin, 'https://compass.jinritemai.com');
     for (const name of names) {
-        const empty = fakeFetch(() => new Response('', { status: 200 }));
+        const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
         const r = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch: empty, extra });
         assert.equal(r.code, 1, name);
         assert.match(r.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/, name);
-        assert.equal(empty.calls.length, 1, `${name}: exactly one request, no retry`);
+        assert.equal(dataCalls(empty).length, 1, `${name}: the configuration, then exactly one data request, no retry`);
         assert.equal(r.out, '', `${name}: nothing is printed as a result`);
+    }
+});
+
+// --- every table command reads its page's date picker first ---------------------------------------------------------------------------------------------------------
+// The 退款分析 page (/shop/refund-analysis) asks GET /compass_api/config_center/data_range_v2 ONCE, with data_type shop_trade_refund_analysis_v2 and NO path, and with the headers x-e2e-platform: compass
+// and Agw-Js-Conv: str (capture refund.json, 2026-09-28, record 76; the header NAMES of that request were checked in the capture), before any of its data requests: analyse 95, analyse_overview 96,
+// carrier_index 97, compose_graphic 98, refund_direction/graphic 99, reason_compose_list 111, carrier_list 112, rank_list 113, product_rank_list 114, compose_list 115, refund_direction/list 116 - all
+// with date_type 21 and the same window - and real_time_overview at 90 with date_type 20 and one day. The page code builds every module's query from the picker's value (shop_refund-analysis.4cee9838.js:
+// the picker bizType shop_trade_refund_analysis_v2 @292258, `Y(deps)` @13149 spreading date_value, the modules at @96180 (carrier_index), @254034 (carrier_list), @246309 (rank_list), @265487 (compose_list),
+// @279128 (analyse_overview), @294568 (product_rank_list), @139682 (refund_direction/list), and the real-time card @270496, which takes the one day max_date of the picker's configuration for 近1天).
+
+const REFUND_PICKER = { biz: 'shop_trade_refund_analysis_v2', path: null, headers: [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']] };
+/** The first request of each command as it was sent before the configuration was read (captured from the unconverted commands with the tests' clock, 2026-09-29 10:00 Beijing). */
+const URL_BEFORE = {
+    'refund-products': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/product_rank_list?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&sale_type=0&page_no=1&page_size=5&content_type=0&refund_stage_type=-1&index_selected=refund_amt_rate%2Crefund_amt%2Cpay_amt%2Crefund_cnt%2Cpay_cnt',
+    'refund-carriers': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/carrier_list?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&refund_stage_type=-1&content_type=0&sale_type=0&sort_field=&is_asc=false&page_no=1&page_size=10',
+    'refund-breakdown': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/carrier_index?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&prod_id=&refund_stage_type=-1',
+    'refund-rank': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/rank_list?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&rank_type=2&sort_field=&is_asc=false&page_no=1&page_size=5&price_bin=%E4%B8%8D%E9%99%90',
+    'refund-trend': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/analyse_overview?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&trend_index_name=refund_amt&refund_stage_type=-1&content_type=0&sale_type=0',
+    'refund-realtime': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/real_time_overview?begin_date=2026%2F09%2F28+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=20&activity_id=',
+    'refund-direction': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/refund_direction/list?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&refund_stage_type=-1&page_size=10&page_no=1&sort_field=refund_ucnt&is_asc=false',
+    'refund-compose': 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/compose_list?refund_time_type=0&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&page_no=1&page_size=5&refund_stage_type=-1&sale_type=0&content_type=1&dimension=0&search_param=&index_selected=refund_amt_rate%2Crefund_amt%2Cpay_amt%2Crefund_cnt%2Cpay_cnt&sort_field=&is_asc=false&needShowV1ExtraCol=true',
+};
+const TABLES = [
+    { name: 'refund-products', mod: refundProducts, label: '罗盘退款商品', answer: () => productAnswer([productRow(1), productRow(2)]) },
+    { name: 'refund-carriers', mod: refundCarriers, label: '罗盘退款载体', answer: () => carrierAnswer([carrierRow('直播', 700), carrierRow('商品卡', 200)]) },
+    { name: 'refund-breakdown', mod: refundBreakdown, label: '罗盘退款构成', answer: () => carrierIndexAnswer(CARRIER_INDEX) },
+    { name: 'refund-rank', mod: refundRank, label: '罗盘低退款商品', answer: () => rankAnswer([rankRow(1), rankRow(2)], 200) },
+    { name: 'refund-trend', mod: refundTrend, label: '罗盘退款趋势', answer: () => trendAnswer() },
+    { name: 'refund-realtime', mod: refundRealtime, label: '罗盘退款概览', kind: 'yesterday', answer: () => realtimeAnswer() },
+    { name: 'refund-direction', mod: refundDirection, label: '罗盘退款去向', answer: () => directionAnswer([directionRow('-1', 30), directionRow('5', 3)]) },
+    { name: 'refund-compose', mod: refundCompose, label: '罗盘退款构成', answer: () => composeAnswer([composeRow(1), composeRow(2)]) },
+];
+
+for (const c of TABLES) {
+    windowSuite({
+        name: `compass ${c.name}`, label: c.label, picker: REFUND_PICKER, kind: c.kind ?? 'last7', urlBefore: URL_BEFORE[c.name],
+        go: (argv, fake) => run(['compass', c.name, ...argv], fake), fakeOf: (handler, opts) => fakeTransport(handler, opts), ok: c.answer, shape: productAnswer([productRow(1)]),
+    });
+
+    test(`compass ${c.name}: names its page's date picker (data_type alone, with the two headers the page's request carried), and the help says what the window is, what was seen live and what was not`, () => {
+        assert.deepEqual(c.mod.PICKER, { biz: 'shop_trade_refund_analysis_v2', path: null, headers: [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']] });
+        assert.equal(Object.isFrozen(c.mod.PICKER), true);
+        const h = c.mod.help;
+        assert.match(h, /shop_trade_refund_analysis_v2/);
+        assert.match(h, /data_range_v2/);
+        assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+        assert.match(h, /latestDate/);
+        assert.match(h, /endsYesterday/);
+        assert.match(h, /compass date-windows --biz shop_trade_refund_analysis_v2/);
+        assert.match(h, /Seen live \(no arguments, page transport, read only\): .*03:48 and again at 04:06 on 2026-10-10/s);
+        assert.match(h, /Not verified: .*other days than those runs/s);
+        if (c.name !== 'refund-realtime') assert.doesNotMatch(h, /the 7 days ending yesterday \(Beijing time\)/, 'no longer says the window is the clock\'s yesterday');
+        else assert.doesNotMatch(h, /yesterday \(Beijing time\) — the page asks for yesterday/, 'no longer says the day is the clock\'s yesterday');
+    });
+
+    test(`compass ${c.name}: a usage error reads nothing - not even the configuration; --raw reads the configuration once and keeps the answer as sent`, async () => {
+        const none = fakeTransport(noSend);
+        const usage = await run(['compass', c.name, '--date', '2026-09-27'], none);
+        assert.equal(usage.code, 2);
+        assert.deepEqual([none.order.length, none.made], [0, 0]);
+        const answer = c.answer();
+        const raw = fakeTransport(() => answer, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await run(['compass', c.name, '--raw'], raw);
+        assert.equal(r.code, 0, r.err);
+        assert.equal(raw.configs.length, 1);
+        assert.equal(pathsOf(raw.order)[0], RANGE);
+        if (c.name === 'refund-breakdown' || c.name === 'refund-realtime' || c.name === 'refund-trend') assert.deepEqual(r.json().response, answer);
+        else assert.ok(Array.isArray(r.json().rows));
+        assert.equal(r.json().window.end, LATEST_EARLY);
+        assert.equal(r.err, expectedNote(c.label, c.kind ?? 'last7'));
+    });
+
+    test(`compass ${c.name} over HTTP: the configuration is read first through fetch in the picker's form (data_type alone, with x-e2e-platform and Agw-Js-Conv), then the request with the picker's window; a wall on the configuration ends the run after that one request`, async () => {
+        const file = sessionAt(['compass']);
+        const extra = { commands: COMMANDS, now: NOW };
+        const early = fakeFetch(withPickerFetch(() => c.answer(), () => pickerConfig({ latest: LATEST_EARLY })));
+        const r = await runHttp(['compass', c.name, '--transport', 'http', '--session-file', file], { fetch: early, extra });
+        assert.equal(r.code, 0, r.err);
+        const [first, second] = early.calls;
+        assert.equal(new URL(first.url).pathname, RANGE);
+        assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'shop_trade_refund_analysis_v2']], 'data_type alone');
+        const sent = Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]));
+        assert.deepEqual([sent['agw-js-conv'], sent['x-e2e-platform']], ['str', 'compass']);
+        assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+        assert.equal(r.json().window.endsYesterday, false);
+        assert.equal(r.json().transport.platformRequests, 2);
+        const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+        const w = await runHttp(['compass', c.name, '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+        assert.equal(w.code, 76, w.err);
+        assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+    });
+}
+
+test('every refund table command that pages reads the configuration ONCE for the whole table, then every page carries the same window, and the note is one', async () => {
+    const seven = (make) => Array.from({ length: 7 }, (_, i) => make(i + 1));
+    const kinds = {
+        'refund-carriers': { rows: seven((n) => carrierRow(`载体${n}`, 100 - n)), answer: (rows) => carrierAnswer(rows), label: '罗盘退款载体' },
+        'refund-rank': { rows: seven((n) => rankRow(n)), answer: (rows) => rankAnswer(rows, 7), label: '罗盘低退款商品' },
+        'refund-direction': { rows: seven((n) => directionRow(`c${n}`, 10 - n)), answer: (rows) => directionAnswer(rows, 7), label: '罗盘退款去向' },
+        'refund-compose': { rows: seven((n) => composeRow(n)), answer: (rows) => composeAnswer(rows, 7), label: '罗盘退款构成' },
+        'refund-products': { rows: seven((n) => productRow(n)), answer: (rows) => productAnswer(rows, 7), label: '罗盘退款商品' },
+    };
+    for (const [name, kind] of Object.entries(kinds)) {
+        const box = fakeTransport((req) => {
+            const p = Number(query(req).page_no);
+            const size = Number(query(req).page_size);
+            return kind.answer(kind.rows.slice((p - 1) * size, p * size));
+        }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await run(['compass', name, '--page-size', '3', '--max-pages', '10'], box);
+        assert.equal(r.code, 0, `${name}: ${r.err}`);
+        assert.equal(box.configs.length, 1, `${name}: one read of the configuration for the whole table`);
+        assert.equal(pathsOf(box.order)[0], RANGE, name);
+        assert.equal(box.sent.length, 3, name);
+        assert.deepEqual([...new Set(box.sent.map((q) => `${query(q).begin_date}..${query(q).end_date}`))], ['2026/09/21 00:00:00..2026/09/27 00:00:00'], `${name}: every page carries the same window`);
+        assert.equal(r.err, expectedNote(kind.label, 'last7'), `${name}: the note is one, not one per page`);
     }
 });

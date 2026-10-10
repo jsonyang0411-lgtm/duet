@@ -3,7 +3,9 @@
 // change. A read-back that shows NOTHING new yet is therefore repeated after these waits (ms). READS ONLY: the write it proves is never repeated; a read-back that shows the change, or
 // shows something else than the state before the write, ends it at once; a write the platform REFUSED (nothing applied) is not waited for.
 // One command waits longer, on its own schedule (patientVerify's `waits`): material-tags-set — the one real tag write was not shown by the listing within these waits (2026-10-01,
-// 4 reads, 12.5 s), though a raw read minutes later showed it. Every other command waits exactly these.
+// 4 reads, 12.5 s), though a raw read minutes later showed it. Every other command waits exactly these — two more wait longer on a schedule of their own, for a lag that was seen: edit-form-write.mjs
+// (APPEARED_KEYS_WAITS_MS) and the 商品乘方 create's read of the plan listings after the create (create-listings-overall.mjs LISTING_LAG_WAITS_MS: the platform's TOTAL lagged behind its rows for
+// longer than these waits on the first real create, 2026-10-10); announcingPause says so once when a run waits past the shared ones.
 import { sleep } from '../../cdp.mjs';
 
 export const READ_BACK_WAITS_MS = Object.freeze([2500, 4000, 6000]);
@@ -23,6 +25,31 @@ export async function readPatiently(read, settled, { waits = READ_BACK_WAITS_MS,
         if (settled(result) || reads > waits.length) return { result, reads };
         await pause(waits[reads - 1]);
     }
+}
+
+/**
+ * The pause of a read-back that waits PAST the shared waits (a command with a longer schedule of its own: `waits` of readPatiently / patientVerify): ctx.sleep where a test gives one, else a real
+ * wait (cdp.mjs; a real run has no ctx.sleep). As the first wait past the shared ones begins (the fourth) `note` is said once through ctx.note — before that wait, so a run that is stopped in the
+ * minutes that follow has said what it was doing and what to read. `note` is the text, or a function that gives it WHEN it is said (what the run knows by then: where the plan id comes from, which
+ * listings are still open); a function that throws does not stop the read — the generic line is said instead.
+ * @param {{ sleep?: function, note?: function }} ctx
+ * @param {string|function(): string} note
+ */
+export function announcingPause(ctx, note) {
+    let begun = 0;
+    return (ms) => {
+        begun += 1;
+        if (begun === READ_BACK_WAITS_MS.length + 1) {
+            let text;
+            try {
+                text = typeof note === 'function' ? note() : note;
+            } catch {
+                text = 'the read-back of the plan listings is going on past the shared waits: reads only, the create is not sent again; read qianchuan uni-campaigns --scene all before doing anything, and do NOT create again.';
+            }
+            ctx.note?.(`note: ${text}`);
+        }
+        return (ctx.sleep ?? sleep)(ms);
+    };
 }
 
 /**

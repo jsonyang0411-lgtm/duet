@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as coreCrowd from '../src/commands/compass/core-crowd.mjs';
-import { fakeTransport, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { NOW, fakeTransport, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import { pathsOf } from './compass-picker-fixtures.mjs';
+import { withExtraConfig } from './compass-market-picker-tests.mjs';
 
 // `compass core-crowd` (CP-10) against a stand-in platform. Every id, name and number here is made up; the shapes are the ones the 2026-09-28
 // page captures showed. The two parts are tested as two requests (readMatrix with --part), then together.
@@ -9,9 +12,18 @@ import { fakeTransport, query, readMatrix, run } from './compass-analysis-harnes
 // The test clock is 2026-09-29 10:00 Beijing time: "yesterday" is 2026-09-28, begin_date 1790553600 (that date at 00:00 UTC) and
 // begin_date_format the same instant in +08:00.
 
-const COMMANDS = { compass: { 'core-crowd': coreCrowd } };
 const PATHS = coreCrowd.PATHS;
 const BEGIN = { date: '2026-09-28', timestamp: 1790553600, format: '2026-09-28T08:00:00+08:00' };
+// `core-crowd` reads its page's 「数据时间」 picker first (src/commands/compass/core-crowd.mjs): GET /business_api/common/data_range?data_type=106, whose answer { data: { min_date, max_date } } is the last
+// day with data at 00:00 UTC. The command module is wrapped so that read is answered by the test (withExtraConfig): the generic matrices below only know data_range_v2. By default the last day with data
+// is yesterday of the test clock, so every test written before the conversion keeps its requests and its indexes (the configuration's request never reaches fake.sent).
+const CROWD_RANGE = '/business_api/common/data_range';
+const rangeAnswer = (timestamp = BEGIN.timestamp) => ({ st: 0, msg: '', data: { min_date: timestamp - 120 * 86400, max_date: timestamp } });
+const withRange = (answer = () => rangeAnswer(), extra = {}) => withExtraConfig(coreCrowd, { path: CROWD_RANGE, answer, ...extra });
+const crowdMod = withRange();
+const COMMANDS = { compass: { 'core-crowd': crowdMod } };
+// what the page's data range says on top of the begin_date: the last day with data, whether it is yesterday, and where the date came from
+const BEGIN_FIELDS = { latestDate: BEGIN.date, endsYesterday: true, from: 'data_range max_date' };
 
 // ---- overview -----------------------------------------------------------------------------------------------------------------------
 
@@ -42,14 +54,14 @@ const inner = (fn) => (a) => fn(a.data.data, a.data);
 const head = (i, fn) => (a) => fn(a.data.data_head[i]);
 
 readMatrix({
-    command: 'core-crowd', label: '--part overview', argv: ['--part', 'overview'], mod: coreCrowd, path: PATHS.overview,
+    command: 'core-crowd', label: '--part overview', argv: ['--part', 'overview'], mod: crowdMod, path: PATHS.overview,
     expectedQuery: () => ({
         pay_account_type: 'all', fans_account_type: 'official', index_selected: 'product_show', date_type: '23', begin_date: String(BEGIN.timestamp), begin_date_format: BEGIN.format,
     }),
     answer: overviewAnswer, rawOf: (a) => ({ overview: a }),
     expectResult: (res) => {
         assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['begin', 'overview'], 'only the part asked for');
-        assert.deepEqual(res.begin, { date: BEGIN.date, timestamp: BEGIN.timestamp });
+        assert.deepEqual(res.begin, { date: BEGIN.date, timestamp: BEGIN.timestamp, ...BEGIN_FIELDS });
         const o = res.overview;
         assert.deepEqual(o.heads.map((h) => h.indicator), STAGES.map(([n]) => n), 'in the platform\'s order');
         assert.deepEqual(o.heads[0], {
@@ -167,7 +179,7 @@ const featuresAnswer = () => ({
 const shares = (list) => list.map((x) => [x.name, x.share]);
 
 readMatrix({
-    command: 'core-crowd', label: '--part features', argv: ['--part', 'features'], mod: coreCrowd, path: PATHS.features,
+    command: 'core-crowd', label: '--part features', argv: ['--part', 'features'], mod: crowdMod, path: PATHS.features,
     expectedQuery: () => ({ user_scope: 'pay', user_type: 'product_show', account_type: 'all', date_type: '23', begin_date: String(BEGIN.timestamp) }),
     answer: featuresAnswer, rawOf: (a) => ({ features: a }),
     emptyAnswer: () => ({ st: 0, msg: '', data: Object.fromEntries([['feature_overview', []], ...KEYS.map((k) => [k, []])]) }),
@@ -176,7 +188,7 @@ readMatrix({
     },
     expectResult: (res) => {
         assert.deepEqual(Object.keys(res).filter((k) => !['site', 'command', 'transport'].includes(k)), ['begin', 'features'], 'only the part asked for');
-        assert.deepEqual(res.begin, { date: BEGIN.date, timestamp: BEGIN.timestamp });
+        assert.deepEqual(res.begin, { date: BEGIN.date, timestamp: BEGIN.timestamp, ...BEGIN_FIELDS });
         const f = res.features;
         assert.deepEqual(f.features.map((x) => [x.category, x.name, x.rate]), [0, 1, 2, 3, 4].map((i) => [`类别${i + 1}`, `特征${i + 1}`, FEATURE_RATES[i]]));
         assert.deepEqual(shares(f.sex), [['测试性别1', 0.25], ['测试性别2', 0.75]]);
@@ -273,21 +285,159 @@ test('crowdBegin: yesterday as a BEIJING date, as epoch seconds at 00:00 UTC of 
     for (const iso of ['2026-09-29T10:00:00+08:00', '2027-03-01T23:59:00+08:00', '2028-02-29T12:00:00+08:00']) assert.equal(at(iso).seconds % 86400, 0, 'always a UTC midnight');
 });
 
-test('core-crowd: the request date is the clock\'s — at another time both requests carry the other begin_date', async () => {
-    const commands = COMMANDS;
+test('core-crowd: the request date is the page\'s data range\'s last day with data, not the clock\'s - the clock only says whether it is yesterday', async () => {
     const answers = { [PATHS.overview]: overviewAnswer(), [PATHS.features]: featuresAnswer() };
-    const out = [];
     const { main } = await import('../src/cli.mjs');
-    const fake = fakeTransport((req) => answers[new URL(req.url).pathname]);
-    const code = await main(['compass', 'core-crowd'], {
-        stdout: { write: (s) => out.push(s) }, stderr: { write: () => {} }, env: {}, makeTransport: fake.make, commands, now: () => Date.parse('2027-01-01T00:10:00+08:00'),
-    });
-    assert.equal(code, 0);
     const day = String(Date.parse('2026-12-31T00:00:00Z') / 1000);
-    assert.deepEqual(fake.sent.map((q) => query(q).begin_date), [day, day]);
-    assert.equal(query(fake.sent[0]).begin_date_format, '2026-12-31T08:00:00+08:00');
-    assert.equal(query(fake.sent[1]).begin_date_format, undefined, 'the features request has no begin_date_format (as the page sends it)');
-    assert.deepEqual(JSON.parse(out.join('')).begin, { date: '2026-12-31', timestamp: Number(day) });
+    for (const [clock, latest, endsYesterday] of [['2027-01-01T00:10:00+08:00', '2026-12-31', true], ['2027-01-02T10:00:00+08:00', '2026-12-31', false]]) {
+        const out = [];
+        const fake = fakeTransport((req) => answers[new URL(req.url).pathname]);
+        const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(Number(day))) } };
+        const code = await main(['compass', 'core-crowd'], {
+            stdout: { write: (s) => out.push(s) }, stderr: { write: () => {} }, env: {}, makeTransport: fake.make, commands, now: () => Date.parse(clock),
+        });
+        assert.equal(code, 0);
+        assert.deepEqual(fake.sent.map((q) => query(q).begin_date), [day, day], clock);
+        assert.equal(query(fake.sent[0]).begin_date_format, '2026-12-31T08:00:00+08:00');
+        assert.equal(query(fake.sent[1]).begin_date_format, undefined, 'the features request has no begin_date_format (as the page sends it)');
+        assert.deepEqual(JSON.parse(out.join('')).begin, { date: '2026-12-31', timestamp: Number(day), latestDate: latest, endsYesterday, from: 'data_range max_date' }, clock);
+    }
+});
+
+// ---- core-crowd reads its page's data range first -----------------------------------------------------------------------------------------
+// The 核心人群 page (/shop/core-users) asks GET /business_api/common/data_range with data_type 106 once on load (capture core-users.json, 2026-09-28: record 81, then core_crowd 85 and feature 88). It is not
+// the data_range_v2 picker of the other pages: the page's date control is labelled 「数据时间」, tabType YESTERDAY, and gets its range from getTimeRange = () => data_range({ data_type: 106 }) (shop_crowd/static/js/
+// async/shop_core_users.e61774c1.js); the control (async/6389.ba45a89f.js) reads { start: data.min_date, end: data.max_date } and the begin_date both requests send IS the max_date: in the capture both begin_dates equal
+// the configuration's max_date (a check made against the capture, no value printed), which is 00:00 UTC, and begin_date_format is that instant written in +08:00. The page's own tooltip: 「如果数据时间早于选中的日期范围，
+// 说明最新数据仍在努力产出中」. At 02:38 on 2026-10-10 `dy compass core-crowd` with no arguments was ACCEPTED (exit 0) with begin_date = 2026-10-09 (the clock's yesterday), a day after the platform's other last days
+// with data (2026-10-08, read from the data_range_v2 pickers at 02:44; THIS page's own range, read at 03:46, said max_date 2026-10-08 too): accepted, not shown to be what the page asks.
+
+const OVERVIEW_URL_BEFORE = 'https://compass.jinritemai.com/business_api/shop/user_ans/core_crowd?pay_account_type=all&fans_account_type=official&index_selected=product_show&date_type=23&begin_date=1790553600&begin_date_format=2026-09-28T08%3A00%3A00%2B08%3A00';
+const FEATURES_URL_BEFORE = 'https://compass.jinritemai.com/business_api/shop/crowd/analysis/feature?user_scope=pay&user_type=product_show&account_type=all&date_type=23&begin_date=1790553600';
+const EARLY = { date: '2026-09-27', timestamp: 1790553600 - 86400, format: '2026-09-27T08:00:00+08:00' };
+const answersOf = () => ({ [PATHS.overview]: overviewAnswer(), [PATHS.features]: featuresAnswer() });
+const dataOf = (answers) => (req) => answers[new URL(req.url).pathname];
+
+test('core-crowd: the first request is the page\'s data range (GET data_range, data_type 106, Agw-Js-Conv alone), asked once for both parts; with the last day with data usual the two requests are byte-for-byte what they were', async () => {
+    const seen = [];
+    const fake = fakeTransport(dataOf(answersOf()));
+    const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(), { seen }) } };
+    const r = await run(['compass', 'core-crowd'], fake, commands);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(seen), [CROWD_RANGE, PATHS.overview, PATHS.features], 'the data range alone first, then the two parts');
+    assert.equal(seen[0].url, 'https://compass.jinritemai.com/business_api/common/data_range?data_type=106');
+    assert.equal(seen[0].method, 'GET');
+    assert.equal(seen[0].body, null);
+    assert.deepEqual(seen[0].headers, [['Agw-Js-Conv', 'str']]);
+    assert.deepEqual(fake.sent.map((q) => q.url), [OVERVIEW_URL_BEFORE, FEATURES_URL_BEFORE]);
+    assert.deepEqual(fake.sent.map((q) => q.headers), [[['Agw-Js-Conv', 'str']], [['Agw-Js-Conv', 'str']]]);
+    assert.equal(r.err, '');
+    const one = [];
+    const only = await run(['compass', 'core-crowd', '--part', 'features'], fakeTransport(dataOf(answersOf())), { compass: { 'core-crowd': withRange(() => rangeAnswer(), { seen: one }) } });
+    assert.equal(only.code, 0, only.err);
+    assert.deepEqual(pathsOf(one), [CROWD_RANGE, PATHS.features]);
+});
+
+test('core-crowd: a last day with data two days before today is the begin_date of both requests (and its +08:00 form), says so once on stderr and in the result', async () => {
+    const fake = fakeTransport(dataOf(answersOf()));
+    const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(EARLY.timestamp)) } };
+    const r = await run(['compass', 'core-crowd'], fake, commands);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(fake.sent.map((q) => query(q).begin_date), [String(EARLY.timestamp), String(EARLY.timestamp)]);
+    assert.equal(query(fake.sent[0]).begin_date_format, EARLY.format);
+    assert.deepEqual(r.json().begin, { date: EARLY.date, timestamp: EARLY.timestamp, latestDate: EARLY.date, endsYesterday: false, from: 'data_range max_date' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘核心人群: the platform has data up to 2026-09-27; begin_date is 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('core-crowd: the note is on stderr BEFORE every part is asked - the overview and the features - not after the parts, not after the first - and it is the only note when a part is refused', async () => {
+    const note = '[WINDOW_NOT_YESTERDAY] 罗盘核心人群: the platform has data up to 2026-09-27; begin_date is 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n';
+    // [argv, the part the platform refuses, how many parts are asked before the run ends]
+    for (const [argv, refused, asked] of [[[], PATHS.features, 2], [[], PATHS.overview, 1], [['--part', 'overview'], PATHS.overview, 1], [['--part', 'features'], PATHS.features, 1]]) {
+        const atRequest = [];
+        const fake = fakeTransport((req) => {
+            atRequest.push(fake.stderrNow());
+            const path = new URL(req.url).pathname;
+            return path === refused ? { st: 100704, msg: '测试：服务器错误' } : answersOf()[path];
+        });
+        const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(EARLY.timestamp)) } };
+        const r = await run(['compass', 'core-crowd', ...argv], fake, commands);
+        const label = `${argv.join(' ') || 'both parts'}, ${refused.split('/').at(-1)} refused`;
+        assert.equal(r.code, 1, `${label}: ${r.err}`);
+        assert.match(r.err, /\[PLATFORM_ERROR\] .*st 100704 — 测试：服务器错误/, label);
+        assert.deepEqual(atRequest, Array(asked).fill(note), `${label}: the note was already on stderr, alone, when each part was asked`);
+        assert.equal(r.err.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length, 1, `${label}: the only note`);
+        assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), `${label}: before the refusal`);
+        assert.equal(r.out, '', label);
+    }
+});
+
+test('core-crowd --raw: the platform\'s answers by part and the begin the data range gave (date, timestamp, latestDate, endsYesterday, from) - the picker\'s fields are in every output form', async () => {
+    const fake = fakeTransport(dataOf(answersOf()));
+    const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(EARLY.timestamp)) } };
+    const r = await run(['compass', 'core-crowd', '--raw'], fake, commands);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().begin, { date: EARLY.date, timestamp: EARLY.timestamp, latestDate: EARLY.date, endsYesterday: false, from: 'data_range max_date' });
+    assert.deepEqual(r.json().response, { overview: answersOf()[PATHS.overview], features: answersOf()[PATHS.features] });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘核心人群: the platform has data up to 2026-09-27; begin_date is 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('core-crowd: a data range that cannot be read ends the run with its own error before any part - no yesterday as a fallback, nothing sent twice, nothing printed as a result', async () => {
+    const what = '罗盘核心人群 date range \\(data_range, data_type 106\\)';
+    const range = (patch) => { const a = rangeAnswer(); patch(a); return a; };
+    const cases = {
+        'a platform refusal': { answer: { st: 7, msg: '测试拒绝' }, code: 1, error: new RegExp(`\\[PLATFORM_ERROR\\] ${what}: st 7 — 测试拒绝`) },
+        'a login answer (the platform\'s words)': { answer: { st: 1, msg: '请重新登录' }, code: 77, error: new RegExp(`\\[SESSION_EXPIRED\\] ${what}`) },
+        'a wall (HTTP 429)': { answer: { st: 1, msg: 'too many requests' }, status: 429, code: 76, error: new RegExp(`\\[RISK_CONTROL\\] ${what}`) },
+        'an empty body': { answer: '', code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}: the answer is not JSON`) },
+        'a body that is not JSON': { answer: 'not json', code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*not JSON`) },
+        'an answer in the parts\' shape': { answer: overviewAnswer(), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*max_date`) },
+        'no data': { answer: { st: 0, msg: '' }, code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*"data" is missing`) },
+        'no max_date': { answer: range((a) => { delete a.data.max_date; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*max_date`) },
+        'a max_date as text': { answer: range((a) => { a.data.max_date = '1790553600'; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*max_date`) },
+        'a max_date of 0 (no last day with data)': { answer: range((a) => { a.data.max_date = 0; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}: .*no last day with data \\(max_date is 0\\)`) },
+        'a negative max_date': { answer: range((a) => { a.data.max_date = -86400; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*max_date`) },
+        'a max_date that is not at 00:00 UTC': { answer: range((a) => { a.data.max_date += 3600; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*00:00 UTC`) },
+        'a min_date as text': { answer: range((a) => { a.data.min_date = 'x'; }), code: 1, error: new RegExp(`\\[SCHEMA_MISMATCH\\] ${what}.*min_date`) },
+    };
+    for (const [name, c] of Object.entries(cases)) {
+        for (const part of [[], ['--part', 'overview']]) {
+            const seen = [];
+            const fake = fakeTransport(() => { throw new Error('must not send'); });
+            const commands = { compass: { 'core-crowd': withRange(() => c.answer, { status: c.status ?? 200, seen }) } };
+            const r = await run(['compass', 'core-crowd', ...part], fake, commands);
+            assert.equal(r.code, c.code, `${name}: ${r.err}`);
+            assert.match(r.err, c.error, name);
+            assert.equal(r.out, '', `${name}: no result`);
+            assert.deepEqual(pathsOf(seen), [CROWD_RANGE], `${name}: the data range was asked once and nothing after it`);
+            assert.equal(fake.sent.length, 0, name);
+            assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, name);
+        }
+    }
+});
+
+test('core-crowd: a usage error is raised before the transport exists - not even the data range is read', async () => {
+    const seen = [];
+    const fake = fakeTransport(() => { throw new Error('must not send'); });
+    const r = await run(['compass', 'core-crowd', '--part', 'other'], fake, { compass: { 'core-crowd': withRange(() => rangeAnswer(), { seen }) } });
+    assert.equal(r.code, 2);
+    assert.deepEqual([seen.length, fake.box.made], [0, 0]);
+});
+
+test('core-crowd over HTTP (the HTTP form of the data range was not checked live): the data range first through fetch, then the two parts with its date; the read is one request more', async () => {
+    const file = sessionAt(['compass']);
+    const seen = [];
+    const f = fakeFetch(({ url }) => (url.pathname === PATHS.overview ? overviewAnswer() : featuresAnswer()));
+    const commands = { compass: { 'core-crowd': withRange(() => rangeAnswer(EARLY.timestamp), { seen }) } };
+    const r = await runHttp(['compass', 'core-crowd', '--transport', 'http', '--session-file', file], { fetch: f, extra: { commands, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(seen), [CROWD_RANGE, PATHS.overview, PATHS.features]);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).searchParams.get('begin_date')), [String(EARLY.timestamp), String(EARLY.timestamp)]);
+    assert.equal(r.json().transport.platformRequests, 3, 'the data range read is one request more than the two parts alone');
+    assert.match(r.err, /\[WINDOW_NOT_YESTERDAY\]/);
+    const wall = await runHttp(['compass', 'core-crowd', '--transport', 'http', '--session-file', file], {
+        fetch: fakeFetch(() => { throw new Error('must not send'); }), extra: { commands: { compass: { 'core-crowd': withRange(() => ({ st: 1, msg: 'too many requests' }), { status: 429 }) } }, now: NOW },
+    });
+    assert.equal(wall.code, 76, wall.err);
 });
 
 // ---- what the command is -----------------------------------------------------------------------------------------------------------

@@ -376,6 +376,7 @@ import * as qcAccountBudgetSet from './commands/qianchuan/account-budget-set.mjs
 import * as qcAiRepairAutoApprove from './commands/qianchuan/ai-repair-auto-approve.mjs';
 import * as qcPlanUpgradeOverall from './commands/qianchuan/plan-upgrade-overall.mjs';
 import * as qcPlanDowngradeUni from './commands/qianchuan/plan-downgrade-uni.mjs';
+import * as qcPlanCreateOverallProduct from './commands/qianchuan/plan-create-overall-product.mjs';
 import * as sessionExport from './commands/session/export.mjs';
 import * as sessionIdentity from './commands/session/identity.mjs';
 import * as sessionStatus from './commands/session/status.mjs';
@@ -432,6 +433,7 @@ export const SITE_COMMANDS = {
         'ai-repair-tasks': qcAiRepairTasks, 'pre-audit-tasks': qcPreAuditTasks, 'account-budget-set': qcAccountBudgetSet,
         'ai-repair-auto-approve': qcAiRepairAutoApprove,
         'plan-upgrade-overall': qcPlanUpgradeOverall, 'plan-downgrade-uni': qcPlanDowngradeUni,
+        'plan-create-overall-product': qcPlanCreateOverallProduct,
     },
     compass: {
         'core-index': compassCoreIndex, refund: compassRefund, 'card-list': compassCardList, 'card-rank': compassCardRank,
@@ -627,6 +629,20 @@ retry), 77 login problem, 79 the session is not the login expected (--expect-*),
 }
 
 /**
+ * Writes the JSON result to --out as a PRIVATE file (0600, whatever the umask): a result holds the account's data — product, plan and order rows, account identifiers, a write's request and its
+ * way back. A file that is already there keeps its mode when it is opened for writing, so the mode is made private BEFORE anything is written (what out-file.mjs writePrivate does for a capture
+ * and list-output.mjs openPrivate for the ndjson lines). `create`: the file is created, never written over (flag 'wx': EEXIST when it is there). Found 2026-10-10 on a fresh checkout: a list's
+ * JSON result was 0644 where the ndjson form of the same list and `overview products` were 0600.
+ */
+function writeResultFile(file, text, { create = false } = {}) {
+    const fd = fs.openSync(file, create ? 'wx' : 'w', 0o600);
+    try {
+        try { fs.fchmodSync(fd, 0o600); } catch { /* a file system that has no modes: nothing to make private */ }
+        fs.writeFileSync(fd, text);
+    } finally { fs.closeSync(fd); }
+}
+
+/**
  * Prints the result, or writes it to --out; says where it went: 'stdout' (no --out), 'file', 'stdout-instead' or 'lost'.
  *
  * A result that cannot be written to --out is printed instead ONLY for a command that says it may have changed the platform
@@ -647,7 +663,7 @@ function emit(result, outFile, io, { printIfOutFails = false } = {}) {
         try {
             // The result of a run that may have written is CREATED, never written over (flag 'wx'): a file that appeared since the command checked --out is an earlier
             // result — for a write, where its way back lives — and this result is printed instead (below). Every other command's --out is overwritten as it always was.
-            fs.writeFileSync(outFile, text, printIfOutFails ? { flag: 'wx' } : undefined);
+            writeResultFile(outFile, text, { create: printIfOutFails });
             io.stderr.write(`wrote ${outFile}\n`);
             return 'file';
         } catch (err) {

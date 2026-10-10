@@ -67,3 +67,27 @@ test('a followed redirect to a verification page (a page\'s XMLHttpRequest follo
     const login = await fails(answer('<html></html>', { responseURL: 'https://fxg-sso.example.test/login' }), {}, /SESSION_EXPIRED/);
     assert.equal(login.exitCode, 77);
 });
+
+test('罗盘 refusing the dates of a request (st 100008) carries a hint that names the cause seen live and where the last day with data can be read; another code, or another site with the same code, carries none', async () => {
+    const COMPASS = { id: 'compass', label: '抖音电商罗盘' };
+    const refused = async (site, text) => {
+        let err = null;
+        try { await readJson(answer(text), site, REQ, { what: '商品卡列表 page 1' }); } catch (e) { err = e; }
+        assert.ok(err, 'must throw');
+        return err;
+    };
+    const e = await refused(COMPASS, '{"st":100008,"msg":"日期校验失败","data":null}');
+    assert.match(e.message, /PLATFORM_ERROR\] 商品卡列表 page 1: st 100008 — 日期校验失败/);
+    assert.equal(e.exitCode, 1);
+    assert.equal(e.platformCode, 100008);
+    assert.match(e.hint, /The platform refused the dates of this request/);
+    assert.match(e.hint, /In the early hours it has no data for yesterday yet/);
+    assert.match(e.hint, /dy compass date-windows --biz <the page's date picker>/);
+    assert.match(e.hint, /Nothing was retried/);
+    // the code as text (a gateway that answers numbers as strings) is the same refusal
+    assert.match((await refused(COMPASS, '{"st":"100008","msg":"日期校验失败"}')).hint, /refused the dates/);
+    // another 罗盘 refusal says nothing about dates
+    assert.equal((await refused(COMPASS, '{"st":602,"msg":"分页参数错误"}')).hint, '');
+    // the same number from another site is that site's own code
+    assert.equal((await refused(SITE, '{"code":100008,"msg":"别的意思"}')).hint, '');
+});

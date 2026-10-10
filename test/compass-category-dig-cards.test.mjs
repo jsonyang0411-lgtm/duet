@@ -1,12 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as dig from '../src/commands/compass/category-dig-cards.mjs';
 import { COLUMNS, digCardsOf, requiredIds } from '../src/commands/compass/category-dig-cards.mjs';
-import { damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { damaged, fakeTransport as baseFakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, NOW, RANGE, assertConfigRequest, pathsOf, pickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
 
 // 罗盘 商机 › 商品机会 (category-dig-cards). Every id, name and number is made up; the shapes are the ones the 2026-09-28 capture of dig_cate_cards (3 rows, 10 products each, one absent tag) showed.
 // The clock is the harness's (2026-09-29 10:00 Beijing): the 近7天 window is 2026-09-22 … 2026-09-28.
 
+// The command reads its page's date picker first (picker-window.mjs): the stand-in answers the configuration (compass-picker-fixtures.mjs; the last day with data is yesterday of the harness's clock unless a
+// test says otherwise), `fake.sent` keeps the command's own request and `fake.order` lists every request.
+const fakeTransport = (handler, picker = true) => baseFakeTransport(handler, { picker });
 const PATH = '/compass_api/shop/product/product_chance_market/dig_cate_cards';
 const T = 'data.module_data.core_data_0.compass_general_table_value';
 const INDUSTRY = '9';
@@ -61,12 +67,13 @@ test('category-dig-cards: the nine columns are pinned here by hand — not taken
 });
 
 readMatrix({
+    picker: { biz: 'product_chance_market_cate_dig', path: '/shop/chance/product-chance' }, pickerLabel: '罗盘挖掘类目卡片',
     command: 'category-dig-cards', mod: dig, path: PATH, argv: GIVEN,
     expectedQuery: () => ({ ...WINDOW, activity_id: '', industry_id: INDUSTRY, first_cate_id: FIRST, content_type: '1' }),
     expectedHeaders: { 'x-e2e-platform': 'compass', 'Agw-Js-Conv': 'str' },
     answer,
     expectResult: (j) => {
-        assert.deepEqual(j.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+        assert.deepEqual(j.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
         assert.equal(j.industryId, INDUSTRY);
         assert.equal(j.firstCateId, FIRST);
         assert.equal(j.count, 3);
@@ -207,4 +214,85 @@ test('category-dig-cards: digCardsOf is strict on its own — the exported reade
     assert.throws(() => digCardsOf(damaged(answer(), (a) => { cellsOf(a, 0).pay_amt.index_values.extra_value.lower.value = 9e9; })), /lower bound is above the upper/);
     assert.throws(() => digCardsOf(damaged(answer(), (a) => { cellsOf(a, 0).pay_amt_tag.index_values = { extra_value: {} }; })), /not the empty "no tag" object/);
     assert.throws(() => digCardsOf(damaged(answer(), (a) => { cellsOf(a, 0).top_product_list.product_list[1].product_id = cellsOf(a, 0).top_product_list.product_list[0].product_id; })), /listed twice in one row/);
+});
+
+// ---- the command reads its page's date picker first ---------------------------------------------------------------------------------------
+// The 商品机会 page (/shop/chance/product-chance) asks GET data_range_v2 once, with data_type product_chance_market_cate_dig and that path (capture product-chance.json, 2026-09-28: record 73, before dig_cate_list at 93 and
+// dig_cate_cards at 98). The page's code (shop_market/static/js/async/6808.6283e986.js) says why that one: the page's picker is made with bizType product_chance_market_cate_dig when the tab is 潜力类目挖掘 -
+// the default (useState(G.POTENTIAL_CATE_DIG), @3229) - and product_chance_market_cate_insight on the other tab (@168955); its onChange writes the shared date value (@170686) that the 潜力类目挖掘 content spreads into the
+// dig_cate_cards request (@143731, @129432). At 02:38 on 2026-10-10 this command could not be run without ids, so its own refusal is from a later run (03:18, with ids from rank-categories): st 100008 「日期校验失败」.
+
+const DIG_PICKER = { biz: 'product_chance_market_cate_dig', path: '/shop/chance/product-chance' };
+/** The request this command sent before it read the configuration, with the test clock and --industry-id 9 --first-cate-id 2000000011 (captured from the parent commit): the usual case must still send exactly this. */
+const DIG_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/product/product_chance_market/dig_cate_cards?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&industry_id=9&first_cate_id=2000000011&content_type=1';
+
+test('category-dig-cards: the first request is the page\'s date configuration (product_chance_market_cate_dig, /shop/chance/product-chance); the cards are asked second with the dates it gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = fakeTransport(() => answer(), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go(GIVEN, fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH], 'the configuration alone first, then the cards');
+    assertConfigRequest(fake.order[0], DIG_PICKER);
+    assert.deepEqual(dig.PICKER, DIG_PICKER);
+    assert.deepEqual(query(fake.sent[0]), { begin_date: '2026/09/21 00:00:00', end_date: '2026/09/27 00:00:00', date_type: '21', activity_id: '', industry_id: INDUSTRY, first_cate_id: FIRST, content_type: '1' });
+    assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘挖掘类目卡片: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('category-dig-cards: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read (the app\'s two headers included), and the run is silent', async () => {
+    const fake = fakeTransport(() => answer());
+    const r = await go(['--industry-id', INDUSTRY, '--first-cate-id', FIRST], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH]);
+    assert.equal(fake.sent[0].url, DIG_URL_BEFORE);
+    assert.equal(fake.sent[0].method, 'GET');
+    assert.equal(fake.sent[0].body, null);
+    assert.deepEqual(fake.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.equal(r.err, '');
+    const bare = fakeTransport(() => answer(), { config: pickerConfig({ without: [21] }) });
+    const b = await go(GIVEN, bare);
+    assert.equal(bare.sent[0].url, DIG_URL_BEFORE, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('category-dig-cards over HTTP: the configuration read is a platform request of the same transport - the calls are the configuration, then the cards, and platformRequests is 2', async () => {
+    const f = fakeFetch(withPickerFetch(() => answer()));
+    const r = await runHttp(['compass', 'category-dig-cards', ...GIVEN, '--transport', 'http', '--session-file', sessionAt(['compass'])], { fetch: f, extra: { commands: cmds, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), [RANGE, PATH]);
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 2, 'one transport carried both requests, and counted both');
+});
+
+test('category-dig-cards: --raw changes nothing about the window; a missing id is still a usage error that reads not even the configuration', async () => {
+    const fake = fakeTransport(() => answer(), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go([...GIVEN, '--raw'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH]);
+    assert.equal(r.json().window.endsYesterday, false);
+    const none = fakeTransport(() => { throw new Error('nothing may be sent'); });
+    assert.equal((await go(['--industry-id', INDUSTRY], none)).code, 2);
+    assert.deepEqual([none.order.length, none.box.made], [0, 0]);
+});
+
+test('category-dig-cards: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen', () => {
+    const h = dig.help;
+    assert.match(h, /data_type\s+product_chance_market_cate_dig,\s+path\s+\/shop\/chance\/product-chance/, 'the picker\'s data_type and path');
+    assert.match(h, /data_range_map|min_date/);
+    assert.match(h, /found\s+live\s+at\s+03:18\s+on\s+2026-10-10/i, 'seen at 03:18 with ids: the sweep of 02:38 could not run it');
+    assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+    assert.match(h, /latestDate/);
+    assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+    assert.match(h, /compass date-windows --biz product_chance_market_cate_dig --path \/shop\/chance\/product-chance/);
+    assert.match(h, /Not verified: .*other\s+days\s+than\s+that\s+run/s);
+});
+
+test('category-dig-cards: the page-code offset of the picker\'s tab state is cited the same way in the header and in the comment of this file (3229: the enum name in the bundle), and this file has no trailing whitespace and a blank line between its tests', () => {
+    const own = readFileSync(new URL(import.meta.url), 'utf8');
+    const header = readFileSync(new URL('../src/commands/compass/category-dig-cards.mjs', import.meta.url), 'utf8');
+    const cited = (text) => [...text.matchAll(/useState\(G\.POTENTIAL_CATE_DIG\)\S*\s+@(\d+)/g)].map((m) => m[1]);
+    assert.deepEqual(cited(header), ['3229'], 'the header cites the offset of POTENTIAL_CATE_DIG in the bundle');
+    assert.deepEqual(cited(own), ['3229'], 'the comment above the picker tests cites the same offset');
+    assert.doesNotMatch(own, /[ \t]+$/m, 'no line of this file ends in whitespace');
+    assert.doesNotMatch(own, /^\}\);\ntest\(/m, 'a test is followed by a blank line');
 });

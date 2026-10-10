@@ -6,17 +6,26 @@ import { indicatorRows } from '../src/commands/compass/search-overview.mjs';
 import * as searchTrend from '../src/commands/compass/search-trend.mjs';
 import * as searchShopRank from '../src/commands/compass/search-shop-rank.mjs';
 import { run as runHttp, fakeFetch, sessionAt } from './http-helpers.mjs';
+import {
+    LATEST_EARLY, RANGE, addDays, dataCalls, pathsOf, pickerConfig, withPickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
+import { pickerCommandTests } from './compass-market-picker-tests.mjs';
 
 // The platform is a stand-in. Every value below is made up; the shapes are the ones the 2026-09-28 page captures showed.
 const COMMANDS = { compass: { 'search-overview': searchOverview, 'search-trend': searchTrend, 'search-shop-rank': searchShopRank } };
 // 2026-09-29 10:00 Beijing time: the page's 近7天 window is then 2026-09-22 … 2026-09-28.
 const NOW = () => Date.parse('2026-09-29T10:00:00+08:00');
 
-/** A recording transport: `sent` holds the requests, `box` counts the transports opened (made) and closed. */
-function fakeTransport(handler) {
+/**
+ * A recording transport: `sent` holds the requests, `box` counts the transports opened (made) and closed. `search-overview`, `search-trend` and `search-terms` read their page's date picker
+ * first (src/commands/compass/picker-window.mjs): this stand-in answers that read itself (`config`: what withPickerConfig takes - by default the usual configuration, whose last day with data is
+ * yesterday of NOW). The configuration's requests do not reach `sent`, which keeps the commands' own requests, so every test written before the conversion keeps its indexes; fake.order lists
+ * every request, configuration first, and fake.configs the configuration requests. (`search-shop-rank` never asks for it, and nothing here changes for it.)
+ */
+function fakeTransport(handler, config = {}) {
     const sent = [];
     const box = { made: 0, closed: 0 };
-    return {
+    return withPickerConfig({
         sent, box,
         make: () => {
             box.made += 1;
@@ -31,7 +40,7 @@ function fakeTransport(handler) {
                 close() { box.closed += 1; },
             };
         },
-    };
+    }, config);
 }
 
 /**
@@ -42,6 +51,7 @@ function fakeTransport(handler) {
 async function run(argv, fake) {
     const out = [];
     const err = [];
+    if (fake) fake.stderrNow = () => err.join(''); // what the run has written to stderr so far, for a handler that is asked a question
     const madeBefore = fake?.box.made ?? 0;
     const code = await main(argv, {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: {}, makeTransport: fake?.make,
@@ -95,7 +105,7 @@ test('search-overview: the page request (近7天 ending yesterday), rows with un
     assert.equal(res.command, 'search-overview');
     assert.equal(res.dateType, '21');
     assert.equal(res.dateTypeName, '近7天');
-    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' }, 'the window the picker gave');
     assert.deepEqual(res.missing, ['pay_amt_ratio']);
     assert.deepEqual(res.rows.map((x) => x.indicator), NAMED);
     assert.deepEqual(res.rows[0], { indicator: 'pay_amt', label: '搜索用户支付金额', present: true, unit: 'fen', unitCode: 3, value: 120000, lastValue: 100000, changeRatio: 0.2 });
@@ -196,27 +206,60 @@ test('search-overview: usage errors send nothing (no other window is offered, so
     assert.equal(fake.sent.length, 0);
 });
 
-test('search-overview over HTTP: the same request through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request', async () => {
+test('search-overview over HTTP: the date configuration, then the same request through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one data request', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch(() => overviewAnswer(OVERVIEW_VALUES, NAMED));
+    const ok = fakeFetch(withPickerFetch(() => overviewAnswer(OVERVIEW_VALUES, NAMED)));
     const a = await runHttp(['compass', 'search-overview', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(a.code, 0, a.err);
-    assert.equal(ok.calls.length, 1);
-    const url = new URL(ok.calls[0].url);
-    assert.equal(ok.calls[0].method, 'GET');
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [RANGE, '/compass_api/shop/mall/search_analysis/overview_data'], 'the configuration first, then the page\'s request');
+    assert.deepEqual([...new URL(ok.calls[0].url).searchParams], [['data_type', 'compass_search_core_data'], ['path', '/shop/search/traffic-analysis']]);
+    assert.equal(Object.fromEntries(Object.entries(ok.calls[0].headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+    assert.equal(dataCalls(ok).length, 1);
+    const url = new URL(dataCalls(ok)[0].url);
+    assert.equal(dataCalls(ok)[0].method, 'GET');
     assert.equal(url.origin + url.pathname, 'https://compass.jinritemai.com/compass_api/shop/mall/search_analysis/overview_data');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
         begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21', operate_type: '0', content_type: '0',
     });
     assert.equal(a.json().transport.kind, 'http');
+    assert.equal(a.json().transport.platformRequests, 2, 'the configuration read is one request more than the page\'s request alone');
     assert.equal(a.json().rows.length, 6);
 
-    const empty = fakeFetch(() => new Response('', { status: 200 }));
+    const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
     const b = await runHttp(['compass', 'search-overview', '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands: COMMANDS, now: NOW } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-    assert.equal(empty.calls.length, 1, 'no retry');
+    assert.equal(dataCalls(empty).length, 1, 'no retry');
     assert.equal(b.out, '');
+
+    // an early-hours configuration over HTTP: the data request carries the picker's last day, and the note is there
+    const early = fakeFetch(withPickerFetch(() => overviewAnswer(OVERVIEW_VALUES, NAMED), () => pickerConfig({ latest: LATEST_EARLY })));
+    const c = await runHttp(['compass', 'search-overview', '--transport', 'http', '--session-file', file], { fetch: early, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(c.code, 0, c.err);
+    assert.equal(new URL(dataCalls(early)[0].url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+    assert.match(c.err, /\[WINDOW_NOT_YESTERDAY\]/);
+
+    // a wall on the configuration: nothing is asked after it, nothing is retried
+    const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+    const w = await runHttp(['compass', 'search-overview', '--transport', 'http', '--session-file', file], { fetch: wall, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(w.code, 76, w.err);
+    assert.equal(wall.calls.length, 1);
+});
+
+// --- compass search-overview reads its page's date picker first --------------------------------------------------------
+// The 搜索 › 流量分析 page (/shop/search/traffic-analysis) asks GET data_range_v2 three times on load (capture search-overview.json, 2026-09-28: records 163 and 165 with data_type search_operation_diagnosis,
+// 166 with compass_search_core_data) and then overview_data (170) and overview_data_trend (171). The page code says which picker the core data follows: the context provider of the page builds
+// its picker with bizType "compass_search_core_data" (search_traffic_analysis.ad0bff86.js @17731), the picker's onChange writes its dateValue into the page's core-data store (@193612), and
+// the store's getCoreData / getDetailData send overview_data / overview_data_trend with that dateValue (@132568); the diagnosis section has its own picker, search_operation_diagnosis (@126431).
+// At 02:38 on 2026-10-10 `dy compass search-overview` answered [PLATFORM_ERROR] st 621100702 「系统内部异常，请稍后重试」 (not the date refusal st 100008).
+
+const OVERVIEW_PATH = '/compass_api/shop/mall/search_analysis/overview_data';
+const OVERVIEW_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/mall/search_analysis/overview_data?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&operate_type=0&content_type=0';
+
+pickerCommandTests({
+    name: 'compass search-overview', run, fakeOf: fakeTransport, argv: ['compass', 'search-overview'], ok: () => overviewAnswer(OVERVIEW_VALUES, NAMED),
+    picker: { biz: 'compass_search_core_data', path: '/shop/search/traffic-analysis' }, mod: searchOverview, label: '罗盘搜索概况', windowName: '近7天',
+    dataPaths: [OVERVIEW_PATH], before: { url: OVERVIEW_URL_BEFORE, headers: [] }, result: 'market', otherShape: overviewAnswer(OVERVIEW_VALUES, NAMED),
 });
 
 // ---- search-terms ----------------------------------------------------------------------------------------------------
@@ -297,7 +340,7 @@ test('search-terms: reads the default category first, then sends the page\'s req
     });
     const res = r.json();
     assert.equal(res.command, 'search-terms');
-    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' }, 'the window the picker gave');
     assert.deepEqual(res.category, {
         industryId: '9', categoryId: `${FIRST},${SECOND}`, source: 'default (cate_list scene 9)', industryName: '测试行业', categoryName: '测试类目',
     });
@@ -545,11 +588,67 @@ test('search-terms: --raw returns the rows as the platform sent them', async () 
 });
 
 
+// --- compass search-terms reads its page's date picker first -----------------------------------------------------------
+// Both pages that show this list (搜索 › 搜索词, /shop/search/drainage-terms, and 市场 › 搜索榜, /shop/chance/rank-search) ask GET data_range_v2 with data_type search_operation_word_rank (and their
+// own path) once, then cate_list, then compass_rank_v3 (captures search-terms.json: records 194, 215, 225; rank-search.json: 65, 85, 86). The list is one component embedded in both pages
+// (shop_market/static/js/8222.cd6290d2.js @76888): its picker has bizType "search_operation_word_rank" and its request takes date_value from that picker. The command takes the 搜索词 page's path.
+// At 02:38 on 2026-10-10 `dy compass search-terms` answered [PLATFORM_ERROR] st 100008 「日期校验失败」 on page 1. The command has no HTTP form (HTTP_UNSUPPORTED).
+
+const TERMS_ARGV = ['compass', 'search-terms', '--industry-id', '9', '--category-id', `${FIRST},${SECOND}`];
+const TERMS_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/mall/search_analysis/industry_words/compass_rank_v3?page_no=1&page_size=10&rank_type=1&search_intent=0&sort_field=&is_asc=false&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&industry_id=9&cate_id=2000000022&category_id=2000000022&total_cate_id=2000000011%2C2000000022&index_selected=search_show_ucnt%2Csearch_ucnt%2Cpay_amt%2Cproduct_show_ucnt%2Cprod_show_click_ratio%2Cprod_click_pay_ratio';
+const termsOk = (req) => (pathOf(req) === CATE_PATH ? cateList() : termsAnswer([termRowFixture(1, '词1'), termRowFixture(2, '词2')], 2, 1, 10));
+
+pickerCommandTests({
+    name: 'compass search-terms', run, fakeOf: fakeTransport, argv: TERMS_ARGV, ok: termsOk,
+    picker: { biz: 'search_operation_word_rank', path: '/shop/search/drainage-terms' }, mod: searchTerms, label: '搜索词榜', windowName: '近7天',
+    dataPaths: [TERMS_PATH], before: { url: TERMS_URL_BEFORE, headers: [] }, result: 'market', rawKey: 'rows', otherShape: termsAnswer([termRowFixture(1, '词1')], 1, 1, 10),
+});
+
+test('compass search-terms: the date configuration comes before the default-category lookup, and both before the list', async () => {
+    const early = fakeTransport(termsOk, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'search-terms'], early);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(early.order), [RANGE, CATE_PATH, TERMS_PATH]);
+    assert.deepEqual(q(early.sent[0]), { level: '4', scene: '9', default_cate_to_level: '2' });
+    assert.deepEqual([q(early.sent[1]).begin_date, q(early.sent[1]).end_date], ['2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+    // a configuration that cannot be read ends the run before the category is looked up
+    const refused = fakeTransport(() => { throw new Error('must not send'); }, { config: { st: 7, msg: '测试拒绝' } });
+    const f = await run(['compass', 'search-terms'], refused);
+    assert.equal(f.code, 1);
+    assert.match(f.err, /\[PLATFORM_ERROR\] 搜索词榜 date configuration \(data_range_v2\): st 7 — 测试拒绝/);
+    assert.deepEqual(pathsOf(refused.order), [RANGE]);
+});
+
+test('compass search-terms: paging reads the configuration once - every page carries the same window, one note', async () => {
+    const fake = termsTransport({ total: 25 });
+    const withEarly = withPickerConfig(fake, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run([...TERMS_ARGV, '--max-pages', '3'], withEarly);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(withEarly.configs.length, 1);
+    assert.deepEqual(withEarly.sent.map((x) => q(x).page_no), ['1', '2', '3']);
+    for (const req of withEarly.sent) assert.deepEqual([q(req).begin_date, q(req).end_date], ['2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+    assert.equal(r.json().pages, 3);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1, 'one note, not one per page');
+});
+
+test('compass search-terms over HTTP (the command has none in the field - HTTP_UNSUPPORTED - but the form is exercised): the configuration first through fetch, then the list with its window', async () => {
+    const file = sessionAt(['compass']);
+    const f = fakeFetch(withPickerFetch(({ url }) => (url.pathname === CATE_PATH ? cateList() : termsAnswer([termRowFixture(1, '词1')], 1, 1, 10)), () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttp(['compass', 'search-terms', '--transport', 'http', '--session-file', file, '--industry-id', '9', '--category-id', `${FIRST},${SECOND}`], { fetch: f, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), [RANGE, TERMS_PATH]);
+    assert.deepEqual([...new URL(f.calls[0].url).searchParams], [['data_type', 'search_operation_word_rank'], ['path', '/shop/search/drainage-terms']]);
+    assert.equal(new URL(f.calls[1].url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+    assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more');
+    assert.equal(r.json().window.endsYesterday, false);
+});
+
 // ---- search-trend ----------------------------------------------------------------------------------------------------
 
 const DAYS = ['09/22', '09/23', '09/24', '09/25', '09/26', '09/27', '09/28'];
-const trendPoints = (name, ys) => ys.map((y, i) => ({ index_name: name, x_str: DAYS[i], y }));
-const trendAnswer = (over = {}) => ({
+const trendPoints = (name, ys, days = DAYS) => ys.map((y, i) => ({ index_name: name, x_str: days[i], y }));
+const trendAnswer = (over = {}, days = DAYS) => ({
     st: 0, msg: '',
     data: { module_data: {
         mall_search_core_data: { compass_general_multi_index_card_value: {
@@ -563,10 +662,10 @@ const trendAnswer = (over = {}) => ({
                 { index_name: 'pay_amt_top_benchmark', index_display: '同行顶尖', index_tip: '说明' },
             ],
             axis_data: {
-                pay_amt: trendPoints('pay_amt', [100, 0, 300, 400, 500, 600, 700]),
-                pay_amt_good_benchmark: trendPoints('pay_amt_good_benchmark', [2000, 2000, 2100, 2100, 2200, 2200, 2300]),
-                pay_amt_medium_benchmark: trendPoints('pay_amt_medium_benchmark', [1000, 1000, 1100, 1100, 1200, 1200, 1300]),
-                pay_amt_top_benchmark: trendPoints('pay_amt_top_benchmark', [3000, 3000, 3100, 3100, 3200, 3200, 3300]),
+                pay_amt: trendPoints('pay_amt', [100, 0, 300, 400, 500, 600, 700], days),
+                pay_amt_good_benchmark: trendPoints('pay_amt_good_benchmark', [2000, 2000, 2100, 2100, 2200, 2200, 2300], days),
+                pay_amt_medium_benchmark: trendPoints('pay_amt_medium_benchmark', [1000, 1000, 1100, 1100, 1200, 1200, 1300], days),
+                pay_amt_top_benchmark: trendPoints('pay_amt_top_benchmark', [3000, 3000, 3100, 3100, 3200, 3200, 3300], days),
             },
             chart_type: 1, item_type: 0, unit_type: { pay_amt: 3, pay_amt_good_benchmark: 3, pay_amt_medium_benchmark: 3, pay_amt_top_benchmark: 3 },
             extra: { diagnosis: '测试诊断', pay_amt_self: '2800' },
@@ -591,7 +690,7 @@ test('search-trend: the page request (pay_amt only, 近7天), four series with t
     const res = r.json();
     assert.equal(res.command, 'search-trend');
     assert.equal(res.indicator, 'pay_amt');
-    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' }, 'the window the picker gave');
     assert.deepEqual(res.series.map((x) => x.name), ['pay_amt', 'pay_amt_good_benchmark', 'pay_amt_medium_benchmark', 'pay_amt_top_benchmark']);
     assert.deepEqual(res.series.map((x) => x.label), ['本店搜索用户支付金额', '同行标杆', '同行基准', '同行顶尖']);
     assert.deepEqual(res.series[0], {
@@ -681,6 +780,43 @@ test('search-trend: refusals and a login answer pass through, --raw keeps the wh
     assert.equal(none.sent.length, 0);
 });
 
+
+// --- compass search-trend reads its page's date picker first -----------------------------------------------------------
+// The same picker as search-overview (compass_search_core_data, /shop/search/traffic-analysis): the page's core-data store sends overview_data_trend with the dateValue it holds
+// (search_traffic_analysis.ad0bff86.js @132568, getDetailData), the capture has it right after overview_data (search-overview.json: records 170, 171).
+// At 02:38 on 2026-10-10 `dy compass search-trend` answered [PLATFORM_ERROR] st 621100702 「系统内部异常，请稍后重试」 (not the date refusal st 100008).
+
+const TREND_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/mall/search_analysis/overview_data_trend?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&operate_type=0&content_type=0&index_name=pay_amt&version=1&trend_type=pay_amt';
+/** The chart for the window the request asked for: seven points, labelled with the window's days (MM/DD), as the page's chart is. */
+const trendFor = (req) => {
+    const end = q(req).end_date.slice(0, 10).replace(/\//g, '-');
+    return trendAnswer({}, Array.from({ length: 7 }, (_, i) => addDays(end, i - 6).slice(5).replace('-', '/')));
+};
+
+pickerCommandTests({
+    name: 'compass search-trend', run, fakeOf: fakeTransport, argv: ['compass', 'search-trend'], ok: trendFor,
+    picker: { biz: 'compass_search_core_data', path: '/shop/search/traffic-analysis' }, mod: searchTrend, label: '罗盘搜索概况趋势', windowName: '近7天',
+    dataPaths: [TREND_PATH], before: { url: TREND_URL_BEFORE, headers: [] }, result: 'market', otherShape: trendAnswer(),
+});
+
+test('compass search-trend: the chart\'s points are labelled with the picker\'s days - a window ending two days before today has its own seven days', async () => {
+    const fake = fakeTransport(trendFor, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'search-trend'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().series[0].points.map((p) => p.date), ['2026-09-21', '2026-09-22', '2026-09-23', '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27']);
+    assert.equal(r.json().series[0].points.every((p) => p.date !== null), true);
+});
+
+test('compass search-trend over HTTP: the configuration first through fetch, then the trend with its window', async () => {
+    const file = sessionAt(['compass']);
+    const f = fakeFetch(withPickerFetch(({ url }) => trendFor({ url: url.href }), () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttp(['compass', 'search-trend', '--transport', 'http', '--session-file', file], { fetch: f, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), [RANGE, TREND_PATH]);
+    assert.deepEqual([...new URL(f.calls[0].url).searchParams], [['data_type', 'compass_search_core_data'], ['path', '/shop/search/traffic-analysis']]);
+    assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more');
+    assert.equal(r.json().window.end, '2026-09-27');
+});
 
 // ---- search-shop-rank ------------------------------------------------------------------------------------------------------
 

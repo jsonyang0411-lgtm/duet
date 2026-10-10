@@ -1,14 +1,30 @@
 // `compass trade`: the 罗盘 交易分析 page's core indicators for the last 7 days (全店, 不限载体, 不限投放时段).
 //
 // Same request the page (/shop/business-part, captured 2026-09-28) sends: GET /compass_api/shop/common/trade/core_index_v3
-// with date_type 21 (近7天), begin_date = 6 days before yesterday, end_date = yesterday ("YYYY/MM/DD 00:00:00"),
+// with date_type 21 (近7天), begin_date = 6 days before the window's last day, end_date = that day (the page's date picker gives it: usually yesterday - see "Date rule"; "YYYY/MM/DD 00:00:00"),
 // activity_id "", is_activity false, operate_type 0, content_type 0, traffic_channel 1 and the page's 31 indicators in
 // index_selected. The page's pickers give the numbers their names (front-end bundle text, captured 2026-09-28): operate_type
 // 0 全店 / 1 自营 / 2 合作; content_type 0 不限 / 1 直播 / 2 短视频 / 3 商品卡 / 4 其他 / 5 图文; traffic_channel 1 不限 / 2 全域+乘方
 // 投放时段 / 3 标准+品牌投放 / 4 非投放时段. Only 0 / 0 / 1 have been seen in a request for this endpoint, so no filter is offered.
 //
-// Date rule: date_type 21 with a window ending yesterday is the only window seen for THIS endpoint; no --date is offered.
-// (core_index_v3 of the home page is another endpoint: core-index.mjs.)
+// Date rule: date_type 21 is the only window seen for THIS endpoint; no --date is offered. (core_index_v3 of the home page is another endpoint: core-index.mjs.)
+// CHANGED 2026-10-10 - the window's dates are the page's date picker's, not the clock's. The 交易分析 page (全店成交分析) asks GET /compass_api/config_center/data_range_v2 with data_type
+// shop_transaction_overview_v3 and path /shop/business-part before it asks this card (capture business-part.json, 2026-09-28: the configuration at record 94, the card at 139), and the picker ends its
+// 近7天 window at the last day the platform has data for - usually yesterday, in the early hours the day before. This command used to send what the capture showed in the daytime, the 7 days ending
+// yesterday by the clock; at 02:38 on 2026-10-10 that was refused: `dy compass trade` with no arguments answered [PLATFORM_ERROR] st 100008 「日期校验失败」 (found live, read only, in the main window's
+// sweep of the 107 罗盘 read commands - 48 of them answered so; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the day). It now reads the configuration first and alone
+// (src/commands/compass/picker-window.mjs: one GET, the picker's own request) and takes the window from it: the configuration's range for 近7天 (data_range_map 21) when it sets both dates, else the 7 days ending its
+// max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot
+// be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the card is asked, with its own error: nothing falls back to "yesterday" and nothing is retried.
+// SEEN LIVE, once: this command with the configuration read first, at 03:11 on 2026-10-10 (page transport, read only; the main window's facts file of that night, compass-night-windows-facts.md, kept outside the repository,
+// section 4): exit 0, the window 2026-10-02 … 2026-10-08 - the configuration's entry for 近7天 (data_range_map 21), ending at its max_date, 2026-10-08, the platform's last day with data - and the one
+// [WINDOW_NOT_YESTERDAY] note. The platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 50):
+// the configuration's last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration
+// read first was made on 2026-10-10). HTTP: this command has none (HTTP_UNSUPPORTED: the platform refused the card request without the page's signature, 2026-09-29), so --transport http is refused before
+// anything is sent and the configuration read changes nothing about that; the offline tests still run the command's HTTP form (their fetch stand-in answers the configuration first) so the day the card is
+// answered over HTTP the order is known to be right.
 //
 // Answer (seen 2026-09-28): data.module_data.homepage_core_index.compass_general_multi_index_card_value, the same card the
 // home page's core_index_v3 answers: basic_meta [{ index_name }] and data[0], a map from each asked indicator to
@@ -29,7 +45,12 @@ import { SITES } from '../../sites.mjs';
 import { usageError } from '../../errors.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
-import { CONTENT_TYPES, OPERATE_TYPES, PROJECTION_NOTE, TRAFFIC_CHANNELS, cardOf, indicatorRows, moduleOf, pageWindow, todayOf, windowQuery, windowResult } from './common.mjs';
+import { CONTENT_TYPES, OPERATE_TYPES, PROJECTION_NOTE, TRAFFIC_CHANNELS, cardOf, indicatorRows, moduleOf, windowQuery, windowResult } from './common.mjs';
+import { pickerWindow } from './picker-window.mjs';
+
+/** The date picker of the page this card belongs to (交易分析 / 全店成交分析, /shop/business-part): its configuration is read first, and the window follows from it (see "Date rule" above). */
+export const PICKER = Object.freeze({ biz: 'shop_transaction_overview_v3', path: '/shop/business-part' });
+const LABEL = '罗盘交易核心指标';
 
 /** The 31 indicators the page asks for, in its order; --indicators may pick from them, nothing else has been seen. */
 export const TRADE_INDICATORS = Object.freeze([
@@ -52,15 +73,27 @@ export const help = `dy compass trade — 罗盘 交易分析: the core indicato
   --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Reads the page's default window: 近7天, date_type 21, the 7 days ending yesterday (Beijing time), 全店 · 不限载体 · 不限投放时段.
-No other window or filter has been seen for this endpoint, so none is offered; the result says which window it read.
+Reads the page's default window: 近7天, date_type 21 — the 7 days the page's date picker gives, ending the last day the platform has data for (usually yesterday, Beijing time; in the early hours the day
+before) — 全店 · 不限载体 · 不限投放时段. The command reads the picker's date configuration first (GET /compass_api/config_center/data_range_v2, data_type ${PICKER.biz}, path ${PICKER.path}; one request, before any
+other, alone) and takes the configuration's own range for 近7天 (min_date … max_date) when it sets both (not 0), otherwise the 7 days ending its max_date (the last day with data). The clock does not decide: found
+live at 02:38 on 2026-10-10 this command, which sent the 7 days ending yesterday (2026-10-09), was refused — st 100008 「日期校验失败」; the configurations read at 02:44 said the platform's last day with data was 2026-10-08. When the window does not end
+yesterday (Beijing) one note says so on stderr — [WINDOW_NOT_YESTERDAY], before the card is asked — and the result's window says it too. A configuration that cannot be read (an error, a verification wall, a
+login that is gone, another shape) ends the run before the card request, with its own error: nothing falls back to "yesterday" and nothing is retried. (--transport http is refused for this command before
+anything is sent - HTTP_UNSUPPORTED: the platform refused the card request without the page's signature; the configuration read changes nothing about that.)
+compass date-windows --biz ${PICKER.biz} --path ${PICKER.path} shows what the page reads.
+No other window or filter has been seen for this endpoint, so none is offered; the result's window says which one was read: { dateType, dateTypeName, begin, end, latestDate (the configuration's last day with
+data), endsYesterday, from (data_range_map 21, or max_date − 6 days) }.
 Each row: value and lastValue (the 7 days before) with their unit (fen = 分, the page shows 元 = value / 100; ratio = a
 fraction; count; none = the platform sent no value, not 0), change = value − lastValue, changeRatio = 较上周期, and the peer
 figure benchmark with benchmarkType / benchmarkName. An indicator the answer does not carry is listed in missing.
 There is no empty result: an answer without its card, or an entry without its values, is an error ([SCHEMA_MISMATCH], exit 1);
 an indicator with nothing to report shows unit none and value null.
 ${PROJECTION_NOTE}
-Not verified: other windows and filters, HTTP.
+Seen live once (03:11 on 2026-10-10, page transport, read only): exit 0 with the window the configuration gave, 2026-10-02 … 2026-10-08 (data_range_map 21, ending the platform's last day with data) and the one
+note - the platform accepted it on this endpoint, which had refused the old command's clock window at 02:38 (st 100008).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 50): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: other windows and filters; other days than that run; HTTP (none: see above).
 `;
 
 export function tradeIndicators(opts) {
@@ -78,7 +111,7 @@ export function tradeIndicators(opts) {
 
 /** Rows of one core_index_v3 answer for the asked indicators, checked against the contract above. Exported for tests. */
 export function tradeRows(json, names) {
-    const what = '罗盘交易核心指标';
+    const what = LABEL;
     const { values } = cardOf(moduleOf(json, 'homepage_core_index', what), what);
     return indicatorRows(values, names, what);
 }
@@ -86,9 +119,10 @@ export function tradeRows(json, names) {
 export async function run(opts, ctx) {
     const site = SITES.compass;
     const names = tradeIndicators(opts);
-    const w = pageWindow('last7', todayOf(ctx));
     const t = await makeTransport(site, opts, ctx);
     try {
+        // the page's date picker reads its configuration first and the card waits for the window it gives: so does this command - one read, alone, before the card's request
+        const w = await pickerWindow(t, site, ctx, PICKER, 'last7', LABEL);
         const request = buildRequest({
             site, path: '/compass_api/shop/common/trade/core_index_v3',
             query: {
@@ -96,7 +130,7 @@ export async function run(opts, ctx) {
                 content_type: String(FILTERS.content_type), index_selected: names.join(','), traffic_channel: String(FILTERS.traffic_channel),
             },
         });
-        const json = await readJson(t, site, request, { what: '罗盘交易核心指标' });
+        const json = await readJson(t, site, request, { what: LABEL });
         const shaped = opts.raw ? null : tradeRows(json, names);
         return {
             result: {

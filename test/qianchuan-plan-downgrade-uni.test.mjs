@@ -497,3 +497,12 @@ test('--help says what the command is: the platform function, the request, why -
     assert.match(h, /That approval covered that run only: a new real run needs a new written agreement/);
     assert.match(h, /--transport <t> page \(the only one a write has\)/);
 });
+
+test('the detail page the button is on is chosen by the same seven tests as the list (the A/B variable and the six flags), not by pmc_overall_list_v2 alone — in the help and in the header', () => {
+    const h = planDowngrade.help.replace(/\s+/g, ' ');
+    assert.doesNotMatch(h, /whose whitelist flag pmc_overall_list_v2 is true, the Vue one otherwise/);
+    assert.ok(h.includes('the React detail page when any of the seven tests of the page\'s redirect is true (the A/B variable qianchuan-chengfang-education-survey on version 1, or one of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live), the Vue one otherwise'), h);
+    const head = fs.readFileSync(new URL('../src/commands/qianchuan/plan-downgrade-uni.mjs', import.meta.url), 'utf8').split('\n').slice(0, 30).join('\n').replace(/\n\/\/ ?/g, ' ');
+    assert.ok(head.includes('are shown in the React detail page (pmc_overall_list_v2 is true on this account, and it is one of the seven tests that redirect /uni-prom/detail of a 乘方 plan'), 'the header');
+    assert.doesNotMatch(head, /the flag pmc_overall_list_v2 true redirects/);
+});

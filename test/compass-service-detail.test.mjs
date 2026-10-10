@@ -10,6 +10,11 @@ import * as experienceRights from '../src/commands/compass/experience-rights.mjs
 import {
     cell, fakeTransport, flatAnswer, flatCell, flatHolders, flatMetricCell, flatTextCell, listMatrix, query, readMatrix, run,
 } from './compass-analysis-harness.mjs';
+import { LATEST_EARLY, RANGE, assertConfigRequest, pathsOf, pickerConfig } from './compass-picker-fixtures.mjs';
+import { windowCaseTests } from './compass-window-cases.mjs';
+import { NOW } from './compass-analysis-harness.mjs';
+import { dataCalls, withPickerFetch } from './compass-picker-fixtures.mjs';
+import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
 
 // The 罗盘 体验 detail commands (CP-12: after-sales, customer service, experience rights) against a stand-in platform. Every id, name and number
 // here is made up; the shapes are the ones the 2026-09-28 page captures showed. Window with the test clock: 近30天 = 2026-08-30 … 2026-09-28.
@@ -38,11 +43,15 @@ const handlingAnswer = () => cardAnswer(HANDLING.map((n, i) => ({ cell_info: { [
 }) } })), HANDLING);
 const editHandling = (fn) => (a) => fn(a.data[0].cell_info[HANDLING[0]][`${HANDLING[0]}_index_values`].index_values, a);
 
+// aftersales-handling reads its page's date picker first (cfg.picker): the matrix answers that read and adds the tests every such command gets
+const AFTERSALES_PICKER = { biz: 'shop_promise_after_sale_analysis', path: '/shop/service/aftersales-analysis' };
+const CUSTOMER_PICKER = { biz: 'shop_promise_customer_analysis', path: '/shop/service/customer-analysis' };
 readMatrix({
     command: 'aftersales-handling', mod: aftersalesHandling, path: aftersalesHandling.PATH,
+    window: 'last30', picker: AFTERSALES_PICKER, pickerLabel: '罗盘售后处理分布',
     expectedQuery: () => ({ ...WINDOW30, activity_id: '' }), answer: handlingAnswer,
     expectResult: (res) => {
-        assert.deepEqual(res.window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-30', end: '2026-09-28' });
+        assert.deepEqual(res.window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-30', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 23' });
         assert.deepEqual(res.indicators.map((i) => i.indicator), HANDLING, 'in meta\'s order');
         const [a, b, , , , , , , , last] = res.indicators;
         assert.deepEqual([a.label, a.value, a.unit, a.changeRatio, a.valueRatio], ['标签plat_agree_only_refund_aftsale_cnt', 40, 'count', 0.375, 0.25]);
@@ -73,6 +82,66 @@ readMatrix({
     },
 });
 
+// The 售后分析 page (/shop/service/aftersales-analysis) asks GET data_range_v2 with data_type shop_promise_after_sale_analysis and that path before it asks the card (re-read in the capture
+// aftersales.json: record 70, the card at 90). At 02:38 on 2026-10-10 this command, which sent the 30 days ending "yesterday" by the clock, was refused: st 100008 「日期校验失败」.
+const HANDLING_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/promise/after_sale_analysis/core_data_scale_refund_v2?begin_date=2026%2F08%2F30+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=23&activity_id=';
+const goHandling = (argv, fake) => run(['compass', 'aftersales-handling', ...argv], fake, { compass: { 'aftersales-handling': aftersalesHandling } });
+
+test('aftersales-handling: the first request is the page\'s date configuration (shop_promise_after_sale_analysis, /shop/service/aftersales-analysis); the card is asked second with the 30 days the configuration gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = fakeTransport(handlingAnswer, { picker: { config: pickerConfig({ latest: LATEST_EARLY }) } });
+    const r = await goHandling([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, aftersalesHandling.PATH], 'the configuration alone first, then the card');
+    assertConfigRequest(fake.order[0], { biz: 'shop_promise_after_sale_analysis', path: '/shop/service/aftersales-analysis' });
+    assert.deepEqual(aftersalesHandling.PICKER, { biz: 'shop_promise_after_sale_analysis', path: '/shop/service/aftersales-analysis' });
+    assert.deepEqual(query(fake.sent[0]), { begin_date: '2026/08/29 00:00:00', end_date: '2026/09/27 00:00:00', date_type: '23', activity_id: '' });
+    assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-29', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 23' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘售后处理分布: the platform has data up to 2026-09-27; the 近30天 window is 2026-08-29 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('aftersales-handling: with a last day with data of yesterday the card request is byte-for-byte the one sent before the configuration was read - the same URL and the same two app headers - and the run is silent', async () => {
+    const fake = fakeTransport(handlingAnswer, { picker: true });
+    const r = await goHandling([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, aftersalesHandling.PATH]);
+    assert.equal(fake.sent[0].url, HANDLING_URL_BEFORE);
+    assert.deepEqual(fake.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']], 'the card keeps the app headers; the configuration read carries Agw-Js-Conv alone, as the captured one did');
+    assert.equal(r.err, '');
+    // the picker's own rule when the configuration has no entry for 近30天: the 30 days ending the last day with data - the same window
+    const bare = fakeTransport(handlingAnswer, { picker: { config: pickerConfig({ without: [23] }) } });
+    const b = await goHandling([], bare);
+    assert.equal(bare.sent[0].url, HANDLING_URL_BEFORE);
+    assert.equal(b.json().window.from, 'max_date − 29 days');
+});
+
+test('aftersales-handling over HTTP: the configuration is read first through fetch, then the card with its window - the run counts both (platformRequests 2: one request more than the card alone) and says the window once', async () => {
+    const file = sessionAt(['compass']);
+    const extra = { commands: { compass: { 'aftersales-handling': aftersalesHandling } }, now: NOW };
+    const early = fakeFetch(withPickerFetch(() => handlingAnswer(), () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttp(['compass', 'aftersales-handling', '--transport', 'http', '--session-file', file], { fetch: early, extra });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(early.calls.map((c) => new URL(c.url).pathname), [RANGE, aftersalesHandling.PATH], 'the configuration, then the card');
+    assert.equal(new URL(early.calls[1].url).searchParams.get('end_date'), '2026/09/27 00:00:00', 'the card carries the configuration\'s last day');
+    assert.equal(r.json().transport.kind, 'http', 'one transport carried both requests');
+    assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one platform request more than the card alone');
+    assert.equal(r.json().window.endsYesterday, false);
+    assert.deepEqual(r.err.split('\n').filter(Boolean), ['[WINDOW_NOT_YESTERDAY] 罗盘售后处理分布: the platform has data up to 2026-09-27; the 近30天 window is 2026-08-29 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet']);
+    // the usual case: the same two requests, the same count, a silent run
+    const usual = fakeFetch(withPickerFetch(() => handlingAnswer()));
+    const u = await runHttp(['compass', 'aftersales-handling', '--transport', 'http', '--session-file', file], { fetch: usual, extra });
+    assert.equal(u.code, 0, u.err);
+    assert.equal(u.json().transport.platformRequests, 2);
+    assert.equal(u.err, '');
+    // a configuration the platform refuses ends the run after that one request (the count says so), and nothing is retried
+    const refused = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => ({ st: 7, msg: '测试拒绝' })));
+    const f = await runHttp(['compass', 'aftersales-handling', '--transport', 'http', '--session-file', file], { fetch: refused, extra });
+    assert.equal(f.code, 1);
+    assert.match(f.err, /\[PLATFORM_ERROR\] 罗盘售后处理分布 date configuration \(data_range_v2\): st 7 — 测试拒绝/);
+    assert.equal(refused.calls.length, 1);
+    assert.equal(dataCalls(refused).length, 0);
+});
+
 const INTENT = ['manual_conv_cnt', 'intent_product', 'intent_after_sale', 'intent_logistics', 'intent_shop_or_activity', 'intent_deal', 'intent_order', 'intent_no_classify', 'intent_other'];
 const intentValue = (n) => 500 + 11 * INTENT.indexOf(n);
 const intentAnswer = () => cardAnswer([{ cell_info: Object.fromEntries(INTENT.map((n) => [n, node(n, {
@@ -80,7 +149,7 @@ const intentAnswer = () => cardAnswer([{ cell_info: Object.fromEntries(INTENT.ma
 })])) }], INTENT);
 
 readMatrix({
-    command: 'customer-intent', mod: customerIntent, path: customerIntent.PATH,
+    command: 'customer-intent', mod: customerIntent, path: customerIntent.PATH, window: 'last30', picker: CUSTOMER_PICKER, pickerLabel: '罗盘客服意图分布',
     expectedQuery: () => ({ ...WINDOW30, activity_id: '', customer_type: '1' }), answer: intentAnswer,
     expectResult: (res) => {
         assert.deepEqual(res.indicators.map((i) => i.indicator), INTENT);
@@ -109,7 +178,7 @@ const opAnswer = (rows, total, page) => flatAnswer(rows, ['operator_name', ...OP
 const editOp = (fn) => (a) => fn(a.data[0].cell_info);
 
 listMatrix({
-    command: 'aftersales-operators', mod: aftersalesOperators, path: aftersalesOperators.PATH, pageSize: 5, window: 'last30',
+    command: 'aftersales-operators', mod: aftersalesOperators, path: aftersalesOperators.PATH, pageSize: 5, window: 'last30', picker: AFTERSALES_PICKER, pickerLabel: '罗盘售后处理人明细',
     expectedQuery: (page, size) => ({ ...WINDOW30, activity_id: '', is_asc: 'false', page_no: String(page), page_size: String(size) }),
     row: operatorRow, answer: opAnswer, ...flatHolders,
     expectRows: (rows) => {
@@ -145,7 +214,7 @@ const productListRow = (i) => ({ cell_info: {
 const SELECTORS = { after_sale_cnt_type: '3', detail_type: '2', refund_type: '2', refund_only_type: '1' };
 const editProduct = (fn) => (a) => fn(a.data[0].cell_info);
 listMatrix({
-    command: 'aftersales-products', label: 'product list', mod: aftersalesProducts, path: aftersalesProducts.PATHS.products, pageSize: 10, window: 'last30',
+    command: 'aftersales-products', label: 'product list', mod: aftersalesProducts, path: aftersalesProducts.PATHS.products, pageSize: 10, window: 'last30', picker: AFTERSALES_PICKER, pickerLabel: '罗盘售后商品维度',
     expectedQuery: (page, size) => ({ ...WINDOW30, activity_id: '', ...SELECTORS, page_no: String(page), page_size: String(size) }),
     row: productListRow, answer: (rows, total, page) => flatAnswer(rows, ['product_info', 'after_sale_cnt', 'out_period_ratio', 'ratio', 'operation'], { total, page }), ...flatHolders,
     expectRows: (rows) => {
@@ -172,6 +241,7 @@ const reasonRow = (i) => ({ cell_info: {
 } });
 listMatrix({
     command: 'aftersales-products', label: 'reasons (--product-id)', argv: ['--product-id', '3200000000000000009'], mod: aftersalesProducts, path: aftersalesProducts.PATHS.reasons, pageSize: 10, window: 'last30',
+    picker: AFTERSALES_PICKER, pickerLabel: '罗盘售后商品原因',
     expectedQuery: (page, size) => ({ ...WINDOW30, activity_id: '', ...SELECTORS, product_id: '3200000000000000009', page_no: String(page), page_size: String(size) }),
     row: reasonRow, answer: (rows, total, page) => flatAnswer(rows, ['after_sale_reason', 'after_sale_cnt', 'out_period_ratio', 'ratio'], { total, page }), ...flatHolders,
     expectRows: (rows) => {
@@ -189,11 +259,12 @@ listMatrix({
 });
 
 test('aftersales-products: --product-id names the product in the result; a product id is checked before anything is opened', async () => {
-    const fake = fakeTransport(() => flatAnswer([reasonRow(0)], ['after_sale_reason', 'after_sale_cnt', 'out_period_ratio', 'ratio']));
+    // the command reads its page's date picker first: the fake answers that read
+    const fake = fakeTransport(() => flatAnswer([reasonRow(0)], ['after_sale_reason', 'after_sale_cnt', 'out_period_ratio', 'ratio']), { picker: true });
     const r = await run(['compass', 'aftersales-products', '--product-id', '3200000000000000009'], fake, { compass: { 'aftersales-products': aftersalesProducts } });
     assert.equal(r.json().productId, '3200000000000000009');
     assert.equal(query(fake.sent[0]).product_id, '3200000000000000009');
-    const list = await run(['compass', 'aftersales-products'], fakeTransport(() => flatAnswer([productListRow(0)], ['product_info'])), { compass: { 'aftersales-products': aftersalesProducts } });
+    const list = await run(['compass', 'aftersales-products'], fakeTransport(() => flatAnswer([productListRow(0)], ['product_info']), { picker: true }), { compass: { 'aftersales-products': aftersalesProducts } });
     assert.equal(list.json().productId, undefined);
 });
 
@@ -208,7 +279,7 @@ const detailRow = (i) => intentDetailRow(`测试意图${i + 1}`, 20 + 3 * i, 0.5
 const SUMMARY = () => intentDetailRow('全部', 100, 1, 1);
 const detailAnswer = (rows, total, page) => flatAnswer(page === 1 && rows.length > 0 ? [SUMMARY(), ...rows] : rows, ['intent_name', 'manual_conv_cnt', 'manual_conv_cnt_value_ratio'], { total, page });
 listMatrix({
-    command: 'customer-intent-detail', mod: customerIntentDetail, path: customerIntentDetail.PATH, pageSize: 10, window: 'last30',
+    command: 'customer-intent-detail', mod: customerIntentDetail, path: customerIntentDetail.PATH, pageSize: 10, window: 'last30', picker: CUSTOMER_PICKER, pickerLabel: '罗盘客服意图明细',
     expectedQuery: (page, size) => ({ ...WINDOW30, activity_id: '', customer_type: '1', first_intent_name: '人工会话量', intent_type: '2', page_no: String(page), page_size: String(size) }),
     row: detailRow, answer: detailAnswer, ...flatHolders,
     rawRows: (a) => a.data.filter((r) => r.cell_info.intent_name.intent_name_value.value.value_str !== '全部'),
@@ -230,14 +301,14 @@ listMatrix({
 
 test('customer-intent-detail: the pinned 「全部」 row is `summary` (first page), the total counts the OTHER rows, and a listing without the row has summary null', async () => {
     const rows = [detailRow(0), detailRow(1), detailRow(2)];
-    const fake = fakeTransport(() => detailAnswer(rows, 3, 1));
+    const fake = fakeTransport(() => detailAnswer(rows, 3, 1), { picker: true }); // the command reads its page's date picker first: the fake answers that read
     const r = await run(['compass', 'customer-intent-detail'], fake, { compass: { 'customer-intent-detail': customerIntentDetail } });
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().rows.length, 3);
     assert.equal(r.json().total, 3);
     assert.equal(r.json().complete, true);
     assert.deepEqual([r.json().summary.intentName, r.json().summary.manualConvCnt.value, r.json().summary.share], ['全部', 100, 1]);
-    const bare = await run(['compass', 'customer-intent-detail'], fakeTransport(() => flatAnswer(rows, ['intent_name', 'manual_conv_cnt', 'manual_conv_cnt_value_ratio'], { total: 3 })), { compass: { 'customer-intent-detail': customerIntentDetail } });
+    const bare = await run(['compass', 'customer-intent-detail'], fakeTransport(() => flatAnswer(rows, ['intent_name', 'manual_conv_cnt', 'manual_conv_cnt_value_ratio'], { total: 3 }), { picker: true }), { compass: { 'customer-intent-detail': customerIntentDetail } });
     assert.equal(bare.json().summary, null);
     assert.equal(bare.json().rows.length, 3);
     // the summary row of the first page is kept when a later page repeats it
@@ -245,7 +316,7 @@ test('customer-intent-detail: the pinned 「全部」 row is `summary` (first pa
     const paged = await run(['compass', 'customer-intent-detail', '--page-size', '2', '--max-pages', '4'], fakeTransport((req) => {
         const page = Number(query(req).page_no);
         return flatAnswer([SUMMARY(), ...pool.slice((page - 1) * 2, page * 2)], ['intent_name', 'manual_conv_cnt', 'manual_conv_cnt_value_ratio'], { total: 4, page });
-    }), { compass: { 'customer-intent-detail': customerIntentDetail } });
+    }, { picker: true }), { compass: { 'customer-intent-detail': customerIntentDetail } });
     assert.equal(paged.json().rows.length, 4);
     assert.equal(paged.json().complete, true);
     assert.equal(paged.json().summary.intentName, '全部');
@@ -261,7 +332,7 @@ const staffRow = (i) => ({ cell_info: {
 } });
 const staffAnswer = (rows, total, page) => flatAnswer(rows, ['customer_id', 'customer_name', ...STAFF_COLS], { total, page });
 listMatrix({
-    command: 'customer-staff', mod: customerStaff, path: customerStaff.PATH, pageSize: 10, window: 'last30',
+    command: 'customer-staff', mod: customerStaff, path: customerStaff.PATH, pageSize: 10, window: 'last30', picker: CUSTOMER_PICKER, pickerLabel: '罗盘客服明细',
     expectedQuery: (page, size) => ({ ...WINDOW30, activity_id: '', is_asc: 'false', page_no: String(page), page_size: String(size) }),
     row: staffRow, answer: staffAnswer, ...flatHolders,
     expectRows: (rows) => {
@@ -351,3 +422,51 @@ test('experience-rights: an empty abnormal list is an empty list; the order coun
     assert.deepEqual(r.json().orders.abnormal, []);
     assert.equal(r.json().orders.payOrderCount > r.json().orders.orderCount, true, 'payOrderCount above orderCount is not refused: the capture had that too');
 });
+
+// ---- the 体验 detail commands read their page's date picker first (aftersales-operators, aftersales-products, customer-intent, customer-intent-detail, customer-staff) -----------------------------------------------------
+// Both pages have exactly one date picker, which asks data_range_v2 once before the page's first data request (captures aftersales.json: the configuration at record 70, detail_operator 85 and 87,
+// comment_scale_refund_left 91, comment_scale_refund_right 100; customer.json: the configuration at 77, get_tips_and_tools 86, customer_detail_list 91, core_data_intent 94, detail_intent 97 and 110), and
+// every section reads the picker's window from the page context (promise-common.mjs has the page-code evidence). At 02:38 on 2026-10-10 each of these commands, which sent the 30 days ending
+// "yesterday" by the clock, was refused: st 100008 「日期校验失败」. The matrices above give every command with a picker the generic tests (the configuration first, alone and once; the early window; the
+// failures of the configuration; paging); what they cannot say by themselves is below: the picker's literal names, the request byte-for-byte as before, the note word for word, the HTTP accounting.
+
+const CONV_HEADERS = [['Agw-Js-Conv', 'str']];
+const BOTH_HEADERS = [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']];
+const AFTER_BASE = 'https://compass.jinritemai.com/compass_api/shop/promise/after_sale_analysis/';
+const CUSTOMER_BASE = 'https://compass.jinritemai.com/compass_api/shop/promise/customer_analysis/';
+const DATES_BEFORE = 'begin_date=2026%2F08%2F30+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=23&activity_id=';
+/**
+ * The cases: each command's request as it was sent BEFORE it read the configuration (printed by the unconverted command with the test clock, nothing sent), its headers, the label that leads its
+ * messages and a good answer. `argv` selects the variant of a command that has two requests.
+ */
+const WINDOW_CASES = [
+    {
+        command: 'aftersales-operators', mod: aftersalesOperators, argv: [], picker: AFTERSALES_PICKER, label: '罗盘售后处理人明细', headers: CONV_HEADERS, path: aftersalesOperators.PATH,
+        before: `${AFTER_BASE}detail_operator?${DATES_BEFORE}&is_asc=false&page_no=1&page_size=5`, answer: () => opAnswer([operatorRow(0)], 1, 1),
+    },
+    {
+        command: 'aftersales-products', mod: aftersalesProducts, argv: [], picker: AFTERSALES_PICKER, label: '罗盘售后商品维度', headers: BOTH_HEADERS, path: aftersalesProducts.PATHS.products,
+        before: `${AFTER_BASE}comment_scale_refund_left?${DATES_BEFORE}&after_sale_cnt_type=3&detail_type=2&refund_type=2&refund_only_type=1&page_no=1&page_size=10`,
+        answer: () => flatAnswer([productListRow(0)], ['product_info', 'after_sale_cnt', 'out_period_ratio', 'ratio', 'operation'], { total: 1, page: 1 }),
+    },
+    {
+        command: 'aftersales-products', mod: aftersalesProducts, argv: ['--product-id', '3200000000000000009'], picker: AFTERSALES_PICKER, label: '罗盘售后商品原因', headers: BOTH_HEADERS, path: aftersalesProducts.PATHS.reasons,
+        before: `${AFTER_BASE}comment_scale_refund_right?${DATES_BEFORE}&after_sale_cnt_type=3&detail_type=2&refund_type=2&refund_only_type=1&product_id=3200000000000000009&page_no=1&page_size=10`,
+        answer: () => flatAnswer([reasonRow(0)], ['after_sale_reason', 'after_sale_cnt', 'out_period_ratio', 'ratio'], { total: 1, page: 1 }),
+    },
+    {
+        command: 'customer-intent', mod: customerIntent, argv: [], picker: CUSTOMER_PICKER, label: '罗盘客服意图分布', headers: BOTH_HEADERS, path: customerIntent.PATH,
+        before: `${CUSTOMER_BASE}core_data_intent?${DATES_BEFORE}&customer_type=1`, answer: intentAnswer,
+    },
+    {
+        command: 'customer-intent-detail', mod: customerIntentDetail, argv: [], picker: CUSTOMER_PICKER, label: '罗盘客服意图明细', headers: BOTH_HEADERS, path: customerIntentDetail.PATH,
+        before: `${CUSTOMER_BASE}detail_intent?${DATES_BEFORE}&customer_type=1&first_intent_name=%E4%BA%BA%E5%B7%A5%E4%BC%9A%E8%AF%9D%E9%87%8F&intent_type=2&page_no=1&page_size=10`,
+        answer: () => detailAnswer([detailRow(0)], 1, 1),
+    },
+    {
+        command: 'customer-staff', mod: customerStaff, argv: [], picker: CUSTOMER_PICKER, label: '罗盘客服明细', headers: BOTH_HEADERS, path: customerStaff.PATH,
+        before: `${CUSTOMER_BASE}customer_detail_list?${DATES_BEFORE}&is_asc=false&page_no=1&page_size=10`, answer: () => staffAnswer([staffRow(0)], 1, 1),
+    },
+];
+
+windowCaseTests(WINDOW_CASES);

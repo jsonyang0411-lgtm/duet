@@ -3,7 +3,7 @@
 // sales come as ranges, never a point). The full board with paging and more columns is `compass rank-video`; this is the overview page's own 3-row request to its own endpoint.
 //
 // The request the page sends (captured 2026-09-28): GET /compass_api/shop/video/overview/top_videos
-//   page_no, page_size 3, is_asc false, date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), activity_id "", industry_id,
+//   page_no, page_size 3, is_asc false, date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the page's 近7天 window), activity_id "", industry_id,
 //   category_id = "<first-level id>,<second-level id>", ranking_type 1 — with both app headers (x-e2e-platform: compass and Agw-Js-Conv: str, both on the captured request).
 //   The default category is the one the page itself reads first: cate_list scene 4 (level 4, default_cate_to_level 2 — the page's own request, the same as the video board's),
 //   whose default second-level category under the default industry gives industry_id and the two-part category_id. The lookup carries the same two app headers as the board request
@@ -18,6 +18,20 @@
 //   and pay_amt (cell_type 2, RANGES only: index_values.extra_value { lower, upper } with units 5 and 3 (fen), lower < upper on all 3). Units are the front end's (market-common.mjs): pay_amt
 //   fen, watch_cnt count. duration reads as seconds by the same inference rank-video makes (fractional, tens to hundreds): passed on unchanged, unit unverified.
 //
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 概览 page (/shop/video/overview) asks GET /compass_api/config_center/data_range_v2 with data_type video_rebuild and path /shop/video/overview before it asks the category list and this board
+// (capture video-overview.json, 2026-09-28: the configuration at record 84, the category lookups at 128 and 129, top_videos at 138), and the picker ends its 近7天 window at the last day the platform has data for - usually yesterday, in the early hours the day before.
+// The board's block (content/static/js/async/1827.045a72d5.js @41053: the tabs 视频销量榜 / 引流直播榜 / 看后搜榜 with ranking_type 1 / 2 / 4, GetTopVideos) takes date_type, begin_date and end_date from the page
+// store's dateValue, the value the page-level picker writes (the picker: 168.1f1c3057.js module 99117; see video-common.mjs VIDEO_PICKERS). The configuration is read BEFORE the category lookup, as the page does.
+// This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass video-top` with no arguments answered [PLATFORM_ERROR] st 20002 罗盘短视频概览榜 page 1: 服务器错误
+// (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the day). The platform's words do not name the dates.
+// It now reads the configuration first and alone (picker-window.mjs, through runRankBoard's spec.picker: one GET, the picker's own request) and takes the window from it: the configuration's range for 近7天 (data_range_map 21) when
+// it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate,
+// endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the category lookup and the board, with its own error: nothing falls back to
+// "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the default category; the main window's runs of that night, kept outside the repository):
+// exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered st 20002 「服务器错误」 to the clock's at 02:38.
+// NOT SEEN: other categories; pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration
+// read included).
+//
 // Every row must carry its rank, its id and both metric cells, and a video with every field listed above, or the answer is SCHEMA_MISMATCH (nothing is shown as "no data").
 // Not seen: a page after the first, another category, an own row (is_my_rank 1), an empty board, a video_status other than 1. HTTP form: not yet checked.
 
@@ -26,10 +40,13 @@ import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { epochSeconds, mismatch, needBoolean, needId, needInteger, needNumber, needObject, needString, maybeString } from './analysis-common.mjs';
 import { APP_HEADERS } from './common.mjs';
 import {
-    CATEGORY_OPTIONS, RANK_DATE_TYPE_NAME, VIDEO_STATUS, categoryHelp, cellOf, cellValue, flagOf, isObject, metric, nameOf, numberOf, rankListHelp, rankOf, runRankBoard, tablePage, textOf, windowQuery,
+    CATEGORY_OPTIONS, VIDEO_STATUS, categoryHelp, cellOf, cellValue, flagOf, isObject, metric, nameOf, numberOf, rankListHelp, rankOf, runRankBoard, tablePage, textOf, windowQuery,
 } from './market-common.mjs';
+import { VIDEO_PICKERS, pickerWindowHelp, seenWithPicker } from './video-common.mjs';
 
 export const PATH = '/compass_api/shop/video/overview/top_videos';
+/** The 概览 page's date picker (video-common.mjs VIDEO_PICKERS). */
+export const PICKER = VIDEO_PICKERS.overview;
 export const PAGE_SIZE = 3;
 const SCENE = 4;
 const WHAT = '罗盘短视频概览榜';
@@ -42,14 +59,15 @@ export const help = `dy compass video-top — 罗盘 短视频概览: the top vi
 ${categoryHelp(2, SCENE)}${rankListHelp(PAGE_SIZE)}  --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Market data of one category (other shops' videos); the shop's own video is marked when it is on the board. Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21, the 7 days ending
-yesterday, Beijing time); ranking_type 1 is the only value seen sent, so no other is offered. The full board (paging, more columns, tags, products) is dy compass rank-video.
+Market data of one category (other shops' videos); the shop's own video is marked when it is on the board.
+${pickerWindowHelp(PICKER, `${seenWithPicker('answered st 20002 「服务器错误」 (the words do not name the dates)')} The configuration is read before the category lookup (the default category costs one more request).`,
+    'ranking_type 1 is the only value seen sent, so no other is offered. The full board (paging, more columns, tags, products) is dy compass rank-video.')}
 Each row: rank, lastRank (null when the video had none), rankChange (= lastRank − rank, positive = moved up), newInRank (the platform's label for a video new on the board), position (the
 page's index column), isMyRank (true for the shop's own video), shopId, viewable (the platform's is_viewable) and notViewableReason, video { videoId, title, publishTime (Beijing time; also
 publishTimestamp, the platform's epoch seconds), duration (the platform's number, unit not stated: fractional values of tens to hundreds read as seconds — an inference, not a comparison
 with the page's display), status / statusName (the front end's video enum: PUBLIC …), isEcom, author { authorId, name, shortId, fansCnt } } and metrics watch_cnt / pay_amt, both RANGES
 ({ unit, unitCode, value: null, lower, upper }; unit count / fen = 分, the page shows 元 = / 100). total is the platform's own count of the board (the page shows its top 3).
-Not verified: the page's display, pages after the first, other categories, an own row, an empty board, the HTTP form.
+Not verified: the page's display, pages after the first, other categories, an own row, an empty board, other hours and days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => {
@@ -106,7 +124,7 @@ export function topRow(row) {
 
 export function run(opts, ctx) {
     return runRankBoard(opts, ctx, {
-        command: 'video-top', label: WHAT, path: PATH, pageSize: PAGE_SIZE, categoryParts: 2, scene: SCENE, headers: APP_HEADERS, categoryHeaders: APP_HEADERS,
+        command: 'video-top', label: WHAT, path: PATH, pageSize: PAGE_SIZE, categoryParts: 2, scene: SCENE, picker: PICKER, headers: APP_HEADERS, categoryHeaders: APP_HEADERS,
         query: ({ page, pageSize, window, category }) => ({
             page_no: String(page), page_size: String(pageSize), is_asc: 'false', ...windowQuery(window), activity_id: '', industry_id: category.industryId, category_id: category.categoryId, ranking_type: '1',
         }),

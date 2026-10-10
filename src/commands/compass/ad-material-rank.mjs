@@ -15,8 +15,28 @@
 //      (eA @27168, the section's shared parameters @47558). The page shows the cards three at a time; the first three — the ones the capture holds (two with material_type, one
 //      without) — are 引流短视频 (content_type 1, material_type 2 LeadToLiveVideo), 带货短视频 (content_type 2) and 直播间画面 (content_type 1, material_type 1 LiveDirect) (eB
 //      @28655). The next two, 商品卡 (content_type 3) and 图文 (5), are page code only and are not offered.
-//   The window is the section's 近7天 (date_type 21, the 7 days ending yesterday, activity_id "", is_activity false; the date picker remembers an operator's choice — its storageKey —
-//   and only the default is offered).
+//   The window is the section's 近7天 (date_type 21, activity_id "", is_activity false; the date picker remembers an operator's choice — its storageKey — and only the default is offered).
+//
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The page's picker is NOT the data_range_v2 one: the 结算分析 page uses the settlement app's unified picker (transaction/static/js/
+// 7897.3717e506.js @444870), which asks GET /compass_api/config_center/date_range_v3 with scene_key = the scene's name (@530418; with its api switch off it asks data_range_v2 with data_type = the scene's name instead, a
+// state the capture did not show), and reads the answer into the data_range_v2 fields (max_date, current_date, data_range_map, activity_info, common_use_type, no_common_use_type). The scene of the 投放分析 section,
+// which holds these boards, is "trade_income_expense_ad_analysis" (shop_settlement_analysis.b85ea8fd.js, the section's sceneKey; its boards take their date_info from the section's picker, @45710), and the capture asks
+// exactly that once, before the section's requests (settlement.json, 2026-09-28: record 68, then index_card 99, cate_list 100, item_rank 106-108; the page's other scene, trade_shop_trade_income_expense_overview, at record
+// 62), both with the headers x-e2e-platform and Agw-Js-Conv. Both captured answers hold the data_range_v2 contract (checked against date-windows.mjs dateWindowsOf) and, unlike the data_range_v2 answers, carry a range of
+// their own for 近1天 too; the picker's rule for 近7天 is the data_range_v2 one (the entry's min_date … max_date when both are set, else the 7 days ending max_date: @443886). It ends the 近7天 window at the last day the
+// platform has data for - usually yesterday, in the early hours the day before. This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass ad-material-rank` with no arguments
+// answered [PLATFORM_ERROR] st 100008 :: 罗盘行业素材洞察 lead-video: st <digits> — 日期校验失败 (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 were
+// data_range_v2 ones and said the last day with data was 2026-10-08, two days before the day; this page's scene was read at 03:46, below). The command now reads the configuration first and alone - before the category lookup
+// (src/commands/compass/picker-window.mjs: one GET, the picker's own request, through the picker's endpoint date_range_v3 - date-windows.mjs PICKER_ENDPOINTS: scene_key alone, both app headers) - and takes the window from it: the configuration's range for 近7天 (data_range_map 21) when
+// it sets both dates, else the 7 days ending its max_date; the category request and the boards carry it as before. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]),
+// and the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the
+// category and the boards, with its own error (worded "date configuration (date_range_v3)", the endpoint this page's read goes to): nothing falls back to "yesterday" and nothing is retried.
+//
+// SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): this page's scene was read at 03:46 for both scene keys of the settlement page (GET date_range_v3, one request each, the header
+// Agw-Js-Conv alone, st 0): data_range_v2's answer shape, max_date 2026-10-08, a range of its own for 近1天 (2026-10-08 … 2026-10-08), 近7天 = 2026-10-02 … 2026-10-08 and 近30天 = 2026-09-09 … 2026-10-08. The
+// command: st 100008 at 02:38 (above) and at 03:52 (not converted yet then: its picker needed the foundation's date_range_v3 endpoint); with the configuration read first it exited 0 at 04:08, answered with the
+// window of its date_range_v3 picker, both app headers as captured (the configuration request it sent then is the one it sends now, byte for byte): the platform accepts the window the picker gives on THIS
+// endpoint. NOT SEEN: the rows against the page's display; whether the page's api switch is still on (the endpoint answers; the page itself was not watched); the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (three answers): data.module_data.ad_analysis_item_rank.compass_general_table_value = { basic_meta, data: [row × 20], meta, page_result: { page_no, page_size, total } }.
 // A row: cell_info { rank { value }, entity_info { cell_type, video { video_id, video_title, publish_time, duration, is_ecom, video_status, tags, author { author_id, nick_name, short_id,
@@ -33,14 +53,22 @@ import { buildRequest } from '../../request.mjs';
 import { usageError } from '../../errors.mjs';
 import { SITES } from '../../sites.mjs';
 import { makeTransport } from '../request-options.mjs';
-import { APP_HEADERS, moduleOf, pageWindow, rangeColumn, todayOf, windowQuery, windowResult } from './common.mjs';
+import { APP_HEADERS, moduleOf, rangeColumn, windowQuery, windowResult } from './common.mjs';
 import { READ_HELP, READ_OPTIONS, isObject, mismatch, needId, needObject } from './analysis-common.mjs';
 import { CATEGORY_OPTIONS, categoryHelp, defaultCategory, givenCategory } from './market-common.mjs';
+import { PICKER_ENDPOINTS } from './date-windows.mjs';
+import { pickerWindow } from './picker-window.mjs';
 
 export const CATE_PATH = '/compass_api/config_center/category/cate_list';
 export const PATH = '/compass_api/shop/common/trade/income_expense/ad_analysis/item_rank';
 export const SCENE = '4';
 const WHAT = '罗盘行业素材洞察';
+/**
+ * The date picker of the page's 投放分析 section (the settlement app's unified picker): GET date_range_v3 with scene_key (no path) and both app headers, as captured - the foundation's endpoint of that name
+ * (date-windows.mjs PICKER_ENDPOINTS); the configuration is read first, and the window follows from it (see the header).
+ */
+export const PICKER = Object.freeze({ endpoint: 'date_range_v3', sceneKey: 'trade_income_expense_ad_analysis' });
+const CONFIG_PATH = PICKER_ENDPOINTS[PICKER.endpoint].path;
 /** The page's first three cards (eB): key, title, content_type, material_type (null: not sent), the entity each row carries. */
 export const CARDS = Object.freeze({
     'lead-video': Object.freeze({ title: '引流短视频', contentType: '1', materialType: '2', entity: 'video' }),
@@ -56,16 +84,22 @@ export const help = `dy compass ad-material-rank — 罗盘 结算分析 行业�
 
   --card <c>           lead-video (引流短视频) | video (带货短视频) | live-room (直播间画面); default: all three, the page's first view (one request each)
 ${categoryHelp(2, 4)}${READ_HELP}
-Requests: the category (GET ${CATE_PATH}, scene 4, level 4, default_cate_to_level 2 and the window; skipped when you give one) and, per card, GET ${PATH}
-with the page's 跑量榜 (rank_type 1, sorted by ad_costed_amt), the section's 近7天 (date_type 21, the 7 days ending yesterday), no account (author_id "", operate_type 0),
-ad_view 2, page 1 of 20. No other board (效果榜), window, account or carrier (商品卡, 图文) has been seen sent, so none is offered.
-Result: category (the ids used and where they came from), window, boards [{ card, title, contentType, materialType, reportedTotal (page_result.total as sent: 0 on every
+Requests: the page's date configuration (GET ${CONFIG_PATH}?scene_key=${PICKER.sceneKey}; first and alone, before anything else), the category (GET ${CATE_PATH}, scene 4, level 4, default_cate_to_level 2 and the
+window; skipped when you give one) and, per card, GET ${PATH} with the page's 跑量榜 (rank_type 1, sorted by ad_costed_amt), the section's 近7天 (date_type 21), no account (author_id "", operate_type 0), ad_view 2, page 1
+of 20. Window: the 7 days the section's date picker gives, ending the last day the platform has data for (usually yesterday, Beijing time; in the early hours the day before): the configuration's own range for 近7天
+(min_date … max_date) when it sets both (not 0), otherwise the 7 days ending its max_date. The clock does not decide: found live at 02:38 on 2026-10-10 this command, which sent the 7 days ending yesterday (2026-10-09),
+was refused — st 100008 「日期校验失败」. This page's date_range_v3, read at 03:46 for both scene keys, said max_date 2026-10-08, and with the picker's window the command exited 0 at 04:08 (read only, page transport, default
+arguments): the platform accepts the window the picker gives on this endpoint. When the window does not end yesterday (Beijing) one note says so on stderr — [WINDOW_NOT_YESTERDAY], before the category lookup — and the result's window says it too. A
+configuration that cannot be read (an error, a verification wall, a login that is gone, another shape) ends the run before the category lookup, with its own error: nothing falls back to "yesterday" and nothing is
+retried. No other board (效果榜), window, account or carrier (商品卡, 图文) has been seen sent, so none is offered.
+Result: category (the ids used and where they came from), window { dateType, dateTypeName, begin, end, latestDate (the configuration's last day with data), endsYesterday, from (data_range_map 21, or max_date − 6 days) }, boards [{ card, title, contentType, materialType, reportedTotal (page_result.total as sent: 0 on every
 capture although 20 rows came back, so it is not a row count), rows [{ rank, entity { kind video | room, id, title, author { authorId, nickName, shortId, fansCount,
 operateType }, publishedAt / duration / isEcom / status / tags (video) or startAt / endAt / duration / status / accountType / shopId (room; null when the row
 carries none or the platform's "no value", unit 6) }, figures { ad_costed_amt
 (投放消耗), ad_receive_amt (投放贡献成交金额), ad_watch_cnt (投放贡献观看次数): { lower, upper, unit, unitCode } }, viewable, notViewableReason }] }]. These are OTHER
 shops' materials: the platform gives their figures as ranges (unit fen = 分 for the amounts: the page shows 元 = / 100; count for views); there is no exact value.
-Not verified: the page's display, the 效果榜, other carriers and categories, the category the picker restores from an earlier choice, the HTTP form.
+Not verified: the page's display (no row was compared with it), the 效果榜, other carriers and categories, the category the picker restores from an earlier choice, the HTTP form (the configuration read included),
+whether the page's api switch is still on.
 `;
 
 /** --card: one of the three captured cards, or all. Exported for tests. */
@@ -177,10 +211,11 @@ export async function run(opts, ctx) {
     const site = SITES.compass;
     const wanted = cardsOf(opts);
     const given = givenCategory(opts, 2);
-    const w = pageWindow('last7', todayOf(ctx));
-    const dateValue = { date_type: w.dateType, end_date: windowQuery(w).end_date, begin_date: windowQuery(w).begin_date, activity_id: '', is_activity: 'false' };
     const t = await makeTransport(site, opts, ctx);
     try {
+        // the section's date picker reads its configuration first, before the category and the boards: so does this command - one read, alone, before every other request
+        const w = await pickerWindow(t, site, ctx, PICKER, 'last7', WHAT);
+        const dateValue = { date_type: w.dateType, end_date: windowQuery(w).end_date, begin_date: windowQuery(w).begin_date, activity_id: '', is_activity: 'false' };
         const raw = {};
         let category = given;
         if (!category) {

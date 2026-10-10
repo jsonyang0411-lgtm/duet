@@ -71,10 +71,10 @@
 // the request above was only the inline editor's — the non-whitelist path of both cells; the component's writer was found afterwards, 2026-10-09: the next paragraph.) The tool's budget writes on 全域 plans
 // (paused test plans, 控成本 and 放量: docs/VALIDATION.md sections 21, 33) showed that the platform accepts the request above; the React editor's request (next paragraph) was accepted too, on a 乘方 plan, on 2026-10-10 (section 44).
 //
-// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's writer and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
-// the page redirects the 乘方 list and detail to it), whose row budget cell (overall-prom/page.eec1419495.js `iW` @122916 → `iH` @122844 → module 97886 `u` of the React remote, async-main.7592535af6.js @526285) sends
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's writer and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (one of the page's seven redirect tests is true: a whitelist flag such as
+// pmc_overall_list_v2, or the A/B variable on version 1; the page redirects the 乘方 list and detail to it), whose row budget cell (overall-prom/page.eec1419495.js `iW` @122916 → `iH` @122844 → module 97886 `u` of the React remote, async-main.7592535af6.js @526285) sends
 // { UpdateBudgetInfos: [el, …], ForceAsync } — the same element, NO AdsData (the module 97886 that the earlier reading of the page code could not find in the store is defined there). A run that holds a 乘方 plan
-// reads the whitelist once and builds that body when the flag is true (reactBudgetBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the 全域 plans'
+// reads the table once (overall-table.mjs readOverallTable: the whitelist, and user/info when no flag decides) and builds that body when it is the React page (reactBudgetBody); a run that also names plans that are not 乘方 plans is then refused (a usage error before any write: the 全域 plans'
 // body has the AdsData key). On the Vue table with pmc_overall_edit_budget_upgrade true the page opens the React editor for a row: not modeled (the body stays the one above; a note says so). A run of
 // 全域 plans reads nothing extra and builds what it always built.
 
@@ -86,7 +86,7 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, BUDGET_MODES, checkAccountOption, enumName, mismatch, qianchuanContext } from './common.mjs';
-import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_TABLE_WHY, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock, unseenWords, viaWords } from './overall-table.mjs';
 import {
     BUDGET_PATH, ID_HINT, MAX_PLANS, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, parseOperationAnswer, planWriteParts,
 } from './plan-common.mjs';
@@ -98,13 +98,13 @@ import { addSceneNotes, lockReason, readPlanState } from './plan-state.mjs';
  */
 export function sceneEntry(info) {
     if (info?.table === 'react') {
-        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row budget cell (overall-prom/page.eec1419495.js \`iW\` @122916 → \`iH\` @122844 → module 97886 \`u\` of the React remote, `
+        return `this account's 乘方 table is the React page (${viaWords(info)})${unseenWords(info)}: its row budget cell (overall-prom/page.eec1419495.js \`iW\` @122916 → \`iH\` @122844 → module 97886 \`u\` of the React remote, `
             + 'async-main.7592535af6.js @526285) posts { UpdateBudgetInfos: [{ ID, AdId, Value, AdBudget, DeliveryExtra }], ForceAsync } and NO AdsData: the body this command builds for a 乘方 plan on this table '
             + '(Value is yuan × 100000; the page\'s minimum is 300 yuan and its smallest change 100, shown as pageRules); the batch bar\'s 预算 action (`eU` @275990 of the same page → the dialog module 5471, '
             + '27.e82f7d4770.js @122777, whose submit is the builder `by` of module 97886) posts the list of its rows the same way, so a run of two to ten 乘方 plans is that action\'s request; '
             + `what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.budget}`;
     }
-    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds UniBudgetCell '
+    return `this account's 乘方 table is the Vue page (${VUE_TABLE_WHY}): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds UniBudgetCell `
         + '(index~31.06859b53.js @73124), whose edit panel (index~31 @69940) calls VV (index~161.faf99eb4.js @21786), the function the 全域 table\'s panel calls too — so the request of this command is the page\'s own '
         + `for a 乘方 plan there (with pmc_overall_edit_budget_upgrade the row opens the React editor instead: its writer is the React one); ${VUE_UNRUN}`;
 }

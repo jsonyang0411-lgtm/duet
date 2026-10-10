@@ -81,6 +81,18 @@ function flagOf(obj, name, what) {
 export const AIGC_PARAMETER = 'qianchuan-product-roi2-aigc-default-open';
 
 /**
+ * GET user/info: the creation app's start-up request (the account alone in the query, no gfversion; see the header; the plan-table app sends aavid + gfversion for it, and the platform answers both forms
+ * with the same abInfo text — captures of 2026-09-28: uni-prom-overall.json and create-uni-product.json hold both forms, and the abInfo.parameters of the readable answers are one text) — the `data` object.
+ * The form asked here is a choice of this tool, not something the decision depends on. The creation reads it for the account's facts (readAccountFacts)
+ * and the plan writes read it, when a 乘方 plan is involved and none of the six whitelist flags decides the table, for the A/B variable the page's redirect also tests (overall-table.mjs).
+ * @returns {Promise<object>}
+ */
+export async function readUserInfo(t, account) {
+    const what = '千川账号信息 user/info';
+    return objectField(await readJson(t, site, accountGet(site, { aavid: account.aavid }, PATHS.userInfo), { what }), 'data', what);
+}
+
+/**
  * user/info + get-whitelist: what the page knows about the account before it builds a request. Both are the page's own START-UP requests, captured with the account in the
  * query and no gfversion (see the header), and are asked so.
  * `dualCommissionCreationDeliveryLogic` is a whitelist flag the page reads for its ROI-goal check (index~103.c9aeb40a.js @58800: on an account with it, the page holds the ROI goal below a
@@ -95,7 +107,7 @@ export const AIGC_PARAMETER = 'qianchuan-product-roi2-aigc-default-open';
 export async function readAccountFacts(t, account, keep = null) {
     const startUp = { aavid: account.aavid };
     const infoWhat = '千川账号信息 user/info';
-    const info = objectField(await readJson(t, site, accountGet(site, startUp, PATHS.userInfo), { what: infoWhat }), 'data', infoWhat);
+    const info = await readUserInfo(t, account);
     if (keep !== null) keep.info = info;
     let advertiserRole = null;
     let isDouyinRetail = null;

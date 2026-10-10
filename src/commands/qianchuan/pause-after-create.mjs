@@ -92,12 +92,35 @@ export const PAUSE_KINDS = Object.freeze({
     }),
 });
 
+/**
+ * The plan kinds of the create commands that came after the first three (kept apart from PAUSE_KINDS, which the tests and the help of those three pin): a 商品乘方 plan
+ * (plan-create-overall-product). The pause request is the same plan-switch sends for ONE plan — the 乘方 table's row switch (the React page's module 96551 `S`) sends exactly that body for one plan —
+ * what differs is where the plan is found without an id (the 乘方 table: none of the four 全域 views lists it) and what has been run.
+ */
+export const EXTRA_PAUSE_KINDS = Object.freeze({
+    overall: Object.freeze({
+        label: '商品乘方 · 商品自选', marGoal: 1, readsByName: true,
+        // The shape of this create's answer was seen ONCE (the real run of 2026-10-10, docs/VALIDATION.md section 49: adId and orderId in data), and the pause is sent for the adId it names before anything can
+        // tell whether that is the plan this run made: the read after the pause therefore compares the plan's name with the name this run sent (`checksName`), and says loudly when they differ. The first three
+        // kinds' answers have been seen many times; they do not compare.
+        checksName: true,
+        evidence: 'the 乘方 table\'s row switch is the request qianchuan plan-switch --to off sends for one plan (the React table\'s module 96551 `S`, overall-investigation.md V15; the Vue table\'s sends the same body); '
+            + 'it was sent for a 乘方 plan ONCE, as the pause after the one real run of plan-create-overall-product (2026-10-10 07:43-07:47, docs/VALIDATION.md section 49): handed to the transport 4 ms after the create\'s answer, answered at +338 ms (VERIFIED_SUCCESS), the plan read OFF at +1560 ms; '
+            + 'the command plan-switch itself has not been run on a 乘方 plan (the real runs of 2026-10-10, section 44, left the switch out on purpose) and a start (--to on) never; '
+            + 'the read after the pause (plan-switch\'s readPlanState) needs adOptType and marGoal in the plan\'s detail, which the ad-detail-plus of a 乘方 plan carries (section 44: the conversion commands read it)',
+        lookup: 'qianchuan uni-campaigns --scene overall --view product (the 商品乘方 table: a 乘方 plan is in none of the four 全域 views)',
+    }),
+});
+
+/** The words of a plan kind: PAUSE_KINDS' or EXTRA_PAUSE_KINDS'; undefined for a kind nobody knows. */
+const supportOf = (kind) => (Object.hasOwn(PAUSE_KINDS, kind) ? PAUSE_KINDS[kind] : Object.hasOwn(EXTRA_PAUSE_KINDS, kind) ? EXTRA_PAUSE_KINDS[kind] : undefined);
+
 /** Whether the option is on for this run; a usage error (nothing made, nothing sent) when it is on for a plan kind plan-switch has no pause for, or the option was given a value. */
 export function pauseRequested(opts, kind) {
     const given = opts?.[PAUSE_OPTION];
     if (given === undefined || given === false) return false;
     if (given !== true) throw usageError(`--${PAUSE_OPTION} is a flag (it takes no value)`);
-    if (!Object.hasOwn(PAUSE_KINDS, kind)) {
+    if (supportOf(kind) === undefined) {
         throw usageError(`--${PAUSE_OPTION} is not offered for this kind of plan (${String(kind).slice(0, 40)}): the pause it sends is qianchuan plan-switch's, and plan-switch pauses only ${Object.keys(PAUSE_KINDS).join(', ')} plans of the 全域推广 plan table`,
             'Nothing was made or sent. Run the create without the option and pause the plan with its own command.');
     }
@@ -106,6 +129,7 @@ export function pauseRequested(opts, kind) {
 
 /** The two commands that matter when a plan may be ON: pause it, and read it. They are the ones the create commands print as their way back. */
 export const switchOff = (id) => `qianchuan plan-switch --id ${id} --to off`;
+export const switchOn = (id) => `qianchuan plan-switch --id ${id} --to on`;
 export const readPlan = (id) => `qianchuan campaign-detail --id ${id}`;
 
 export const PAUSE_OPTION_HELP = `  --${PAUSE_OPTION}  the plan is ON the moment the platform makes it. With this option the run sends a SECOND write at once when the create's answer names the new
@@ -210,7 +234,7 @@ const requestsOf = (t) => (Number.isInteger(t?.requests) && t.requests >= 0 ? t.
  * @param {string} p.name     the name the plan was asked to have (for the advice when the answer names no id)
  */
 export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, created, idsOf, planKey, name }) {
-    const support = PAUSE_KINDS[kind];
+    const support = supportOf(kind);
     if (support === undefined) throw new TypeError(`makePauseAfterCreate: no plan kind ${String(kind).slice(0, 40)}`);
     const clock = typeof ctx?.now === 'function' ? ctx.now : Date.now;
     // what is said on stderr cannot be allowed to cost a result: a terminal that is gone does not throw out of a write that has been made
@@ -228,7 +252,7 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
     let pauseRun = null;      // the write base's result of the pause run
     let pauseFailure = null;  // how the pause's send failed: { kind, sent, stop, message } (the platform's own words for a refusal); null when it did not
     let pauseError = null;    // an error that ended the pause step without a result
-    let observed = null;      // what the pause's read-back saw: { switch, adOptType }
+    let observed = null;      // what the pause's read-back saw: { switch, adOptType, name } (the name only a kind with `checksName` looks at)
     let readsMade = 0;        // how many reads of the plan the pause's read-back completed (a read that still shows the switch on is repeated: reads only)
     let refusedByName = false; // the pause's answer was a success as a whole but named the plan as refused
     /** The platform said no to the pause (a refusal, or a refusal by name inside a good answer): nothing was applied, and a read-back is not waited for. */
@@ -330,7 +354,7 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
         verify: patientVerify(async () => {
             const state = await readPlanState(t, account, id);
             readsMade += 1;
-            observed = { switch: state.switch, adOptType: state.adOptType };
+            observed = { switch: state.switch, adOptType: state.adOptType, name: state.name };
             if (state.switch === 'off') marks.shownOffAt = clock();
             else if (state.switch === 'on' && readsMade === 1 && !pauseRefused()) {
                 // the reads that follow take up to twelve seconds: said now, as a note, so that nobody sits in silence with a plan that may be ON (the loud line comes when the reads are used up)
@@ -341,6 +365,9 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
         readValue: (row) => row.switch,
         restorable: true, maxTargets: 1,
     });
+
+    /** Whether the plan the pause went to carries another name than the one this run sent — asked only for a kind that checks names, and only when the detail carries a name. */
+    const namedOther = () => support.checksName === true && typeof observed?.name === 'string' && observed.name !== name;
 
     /** Why the answer gave no plan id this run can use, in words. */
     const noIdWhy = () => {
@@ -437,7 +464,18 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
                 pauseError = err;
             }
             assessed = assess(id);
-            if (assessed.planState === 'off') closeWindow();
+            if (namedOther()) {
+                // the plan the pause went to is not called what this run named its plan: the answer pointed at an existing plan (see EXTRA_PAUSE_KINDS.overall)
+                assessed = {
+                    planState: 'unknown', status: 'paused-other',
+                    loud: {
+                        tag: 'PAUSED_OTHER_PLAN',
+                        text: `the create's answer named plan ${id}, the pause went to it, and the read made after the pause shows that plan is called ${JSON.stringify(wordsOf(observed.name, [id], 80))} — not ${JSON.stringify(oneLine(name, 80))}, the name this run sent: it is an EXISTING plan, not the one this run made. `
+                            + `It reads ${observed.switch} now; if it was on before this run, turn it on again: ${switchOn(id)}. The plan this run made (if the platform made one) was NOT paused: THE NEW PLAN MAY BE ON. ${findAdvice()}. Nothing was retried; do NOT create again before looking.`,
+                    },
+                };
+            }
+            if (assessed.planState === 'off' || assessed.status === 'paused-other') closeWindow();
             if (assessed.loud !== null) {
                 loud(assessed.loud.tag, assessed.loud.text);
                 said = true;
@@ -643,7 +681,8 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
             run: combine(createRun, pauseRun, [createItem, row]),
             extra: {
                 pauseAfterCreate: {
-                    ...BASE, status: assessed.status === 'paused' ? 'PAUSED' : assessed.status === 'paused-observed' ? 'PAUSED_OBSERVED' : 'PAUSE_NOT_CONFIRMED', planState: assessed.planState, ok: both, planId: id,
+                    ...BASE, status: assessed.status === 'paused' ? 'PAUSED' : assessed.status === 'paused-observed' ? 'PAUSED_OBSERVED' : assessed.status === 'paused-other' ? 'PAUSED_OTHER_PLAN' : 'PAUSE_NOT_CONFIRMED',
+                    planState: assessed.planState, ok: both && assessed.status !== 'paused-other', planId: id,
                     createAnswerNamedPlanId: true,
                     create: { outcome: createItem.outcome, requestToAnswerMs: span(marks.createSentAt, marks.createAnsweredAt) },
                     pause: {
@@ -654,7 +693,8 @@ export function makePauseAfterCreate({ t, site, account, ctx, execute, kind, cre
                         readBackShowsOffAfterCreateAnswerMs: span(marks.createAnsweredAt, marks.shownOffAt),
                     },
                     ...(readSkipped ? { createReadBack: 'not made: the pause met a wall or a login problem, and nothing more is asked of the platform' } : {}),
-                    ...(assessed.planState === 'off' ? {} : { ifOn: { read: readPlan(id), pause: switchOff(id) } }),
+                    ...(assessed.status === 'paused-other' ? { pausedOtherPlan: { planId: id, name: wordsOf(observed.name, [id], 80), restore: switchOn(id) } }
+                        : assessed.planState === 'off' ? {} : { ifOn: { read: readPlan(id), pause: switchOff(id) } }),
                     timings: timings(), warnings,
                 },
             },

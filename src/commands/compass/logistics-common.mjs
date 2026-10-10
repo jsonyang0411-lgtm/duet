@@ -7,8 +7,13 @@
 // and answer figures); the captured requests carry Content-Type application/json (no charset) and `Agw-Js-Conv: str`, and NOT `x-e2e-platform` (the page's app layer for
 // this gateway is another one), so a command sends exactly those two headers (LOGISTICS_POST_HEADERS). The anti-forgery header of a POST is the page's / the transport's.
 //
-// Window: every captured request carries dateType "7d" and endDate = yesterday as YYYYMMDD (Beijing time; the 7 points of the trend end on it), judgeMode true and
-// industryCompareLevel "base". No other value has been seen, so no window, level or judge-mode option is offered (windowBody).
+// Window: every captured request carries dateType "7d" and endDate = yesterday as YYYYMMDD (Beijing time; the 7 points of the trend ended on it), judgeMode true and
+// industryCompareLevel "base". No other value has been seen, so no window, level or judge-mode option is offered (windowBody). This page has NO date picker: the captured page asked no date
+// configuration (logistics.json: no data_range_v2; none in the logistics app's code) and sends yesterday by the browser's clock, so the window stays the clock's here - and the platform
+// may answer other days than the ones asked for: at 02:38 on 2026-10-10 the trend's first point was a day before the first day asked for, and at 03:48 on 2026-10-10 the trend, asked for
+// 2026-10-03 … 2026-10-09, answered the seven days 2026-10-02 … 2026-10-08 (the main window's live findings, kept outside the repository; see trendOf). The page labels its chart with the points'
+// own dates (async/5838.203845d4.js @40000), and so does the trend command: it reports the days it was answered. The overview and the breakdown answers name no day: their window is the days
+// asked for (logistics-overview.mjs).
 //
 // Figures: every number the answers carry sits in a { value, unit } pair whose unit is a WORD the platform names — "percentage", "hour", "cnt" are the three seen; another
 // word is kept as it is. `m2m` is the platform's own name for the change of a figure against the previous period (unit "percentage" on every captured one; how it is
@@ -125,11 +130,18 @@ export const TREND_STAGES = Object.freeze({
     arriveStage: ['signRate', 'collectToSignDuration', 'shipTransTimeoutOrderCount', 'transTimeoutOrderCount', 'dispatchTimeoutOrderCount'],
 });
 
-/** One point { date, value, momRatio?, promotionLabel? }: date and value required, the two others null when absent. `day` is the window day it must sit on. */
-function pointOf(p, what, day) {
+/** A calendar day written YYYY-MM-DD (the one form the answers carried) as a number of days since the epoch, or null for anything else - 2026-02-30 is not a day, nor is 2026/09/22. */
+function dayNumber(v) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+    const t = Date.parse(`${v}T00:00:00Z`);
+    return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== v ? null : t / 86400e3;
+}
+
+/** One point { date, value, momRatio?, promotionLabel? }: date (a calendar day, YYYY-MM-DD) and value required, the two others null when absent. Which day it must be is the series' business (trendOf). */
+function pointOf(p, what) {
     if (!isObject(p)) throw mismatch(what, 'a point is not an object');
-    if (p.date !== day) throw mismatch(what, `a point is dated ${JSON.stringify(String(p.date).slice(0, 12))} where the window's day is ${day}`);
-    const out = { date: day, value: needNumber(p, 'value', what), momRatio: null, promotionLabel: null };
+    if (dayNumber(p.date) === null) throw mismatch(what, `a point is dated ${JSON.stringify(String(p.date).slice(0, 12))}, which is not a YYYY-MM-DD calendar day`);
+    const out = { date: p.date, value: needNumber(p, 'value', what), momRatio: null, promotionLabel: null };
     if (p.momRatio !== undefined && p.momRatio !== null) out.momRatio = needNumber(p, 'momRatio', what);
     if (p.promotionLabel !== undefined && p.promotionLabel !== null) {
         if (typeof p.promotionLabel !== 'string') throw mismatch(what, '"promotionLabel" is not a string');
@@ -140,14 +152,19 @@ function pointOf(p, what, day) {
 
 /**
  * getTimelinessTrend's answer: data = { shipStage, collectStage, arriveStage: { metrics: [{ metricKey, metricName, unit, positiveTrendGood, series: [{ groupKey,
- * groupType, points: [{ date, value, momRatio?, promotionLabel? }] }] }] }, dataUpdateTime }. `days` are the window's days (YYYY-MM-DD, begin to end): every series is
- * exactly those days, in order (7 in the capture), and each metric carries a "shop" and an "industry" series once. Every captured metric is required; another metric of
- * the same shape is read like the others.
+ * groupType, points: [{ date, value, momRatio?, promotionLabel? }] }] }] }, dataUpdateTime }. `days` are the days of the window ASKED FOR (YYYY-MM-DD, begin to end): every series
+ * has exactly that many points (7 in the capture), and they are the days the platform ANSWERED - the days asked for when the platform has data up to the day asked for, and
+ * at 02:38 on 2026-10-10 an earlier series (its first point was a day before the first day asked for; the gateway did not refuse the date; the page draws its chart from the points'
+ * own dates, so this does too). What is accepted: seven consecutive calendar days (YYYY-MM-DD, ascending), the same in every series of every metric of every stage, the last of them no later than the last
+ * day asked for; anything else is SCHEMA_MISMATCH. Each metric carries a "shop" and an "industry" series once. Every captured metric is required; another metric of the same shape is read
+ * like the others. Returns { updatedAt, updatedTimestamp, stages, answerWindow: { begin, end, sameAsWindow } } - answerWindow is the days the series cover, sameAsWindow whether they are
+ * exactly `days`.
  */
 export function trendOf(json, what, days) {
     const data = objectField(json, 'data', what);
     const upd = updateTime(data.dataUpdateTime, what, '"dataUpdateTime"');
     for (const stage of Object.keys(TREND_STAGES)) if (!isObject(data[stage])) throw mismatch(what, `"${stage}" is ${data[stage] === undefined ? 'missing' : 'not an object'}`);
+    let answered = null; // the days the first series covers: every other series must cover the same ones
     const stages = Object.entries(data).filter(([k]) => k !== 'dataUpdateTime').map(([stage, sv]) => {
         if (!isObject(sv)) throw mismatch(what, `"${stage}" is not an object`);
         const list = rowsField(sv, 'metrics', `${what} ${stage}`);
@@ -160,7 +177,18 @@ export function trendOf(json, what, days) {
                 if (!isObject(s)) throw mismatch(what, `${key} series[${j}] is not an object`);
                 const points = rowsField(s, 'points', sw);
                 if (points.length !== days.length) throw mismatch(sw, `carries ${points.length} points for a window of ${days.length} days`);
-                return { group: needWord(s, 'groupKey', sw), groupType: needWord(s, 'groupType', sw), points: points.map((p, k) => pointOf(p, sw, days[k])) };
+                const shaped = points.map((p) => pointOf(p, sw));
+                const dates = shaped.map((p) => p.date);
+                dates.forEach((d, k) => {
+                    if (k > 0 && dayNumber(d) !== dayNumber(dates[k - 1]) + 1) throw mismatch(sw, `the points are not ${days.length} consecutive days: ${dates[k - 1]} is followed by ${d}`);
+                });
+                if (answered === null) {
+                    if (dates.at(-1) > days.at(-1)) throw mismatch(sw, `the series ends ${dates.at(-1)}, after the last day asked for (${days.at(-1)})`);
+                    answered = dates;
+                } else if (dates.some((d, k) => d !== answered[k])) {
+                    throw mismatch(sw, `covers ${dates[0]} … ${dates.at(-1)} where the first series covers ${answered[0]} … ${answered.at(-1)}`);
+                }
+                return { group: needWord(s, 'groupKey', sw), groupType: needWord(s, 'groupType', sw), points: shaped };
             });
             const groups = series.map((s) => s.group);
             if (new Set(groups).size !== groups.length) throw mismatch(w, `"${key}" lists a series twice`);
@@ -173,7 +201,11 @@ export function trendOf(json, what, days) {
         if (metrics.length === 0) throw mismatch(what, `"${stage}" carries no metric`);
         return { stage, metrics };
     });
-    return { updatedAt: upd.at, updatedTimestamp: upd.timestamp, stages };
+    if (answered === null) throw mismatch(what, 'the answer carries no series');
+    return {
+        updatedAt: upd.at, updatedTimestamp: upd.timestamp, stages,
+        answerWindow: { begin: answered[0], end: answered.at(-1), sameAsWindow: answered.every((d, k) => d === days[k]) },
+    };
 }
 
 // ---- the breakdown -----------------------------------------------------------------------------------------------------------------

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import * as mod from '../src/commands/compass/refund-compose-chart.mjs';
 import { PATH, composeChartOf } from '../src/commands/compass/refund-compose-chart.mjs';
 import { damaged, fakeTransport, readMatrix, run } from './compass-analysis-harness.mjs';
+import { LATEST_EARLY, RANGE, assertConfigRequest, pathsOf, pickerConfig } from './compass-picker-fixtures.mjs';
+import { expectedNote } from './compass-window-suite.mjs';
 
 // 罗盘 退款分析 退款构成 chart (compose_graphic). Every number and label is made up; the shape is the one the refund page capture of 2026-09-28 showed: eight series of five points
 // on a carrier axis, some points without y, units per series in axis_config and unit_type. Harness clock 2026-09-29 10:00 Beijing: 近7天 = 09-22 … 09-28.
@@ -40,13 +42,19 @@ const answer = () => ({
 });
 const chart = (a) => a.data.module_data.core_data.unify_chart_info;
 
+// The 退款分析 page asks its date picker's configuration first (data_type shop_trade_refund_analysis_v2, no path, with x-e2e-platform and Agw-Js-Conv: capture refund.json, record 76) and then
+// compose_graphic (98) with the picker's window (shop_refund-analysis.4cee9838.js @102328): the matrix gives the command the configuration answered by its stand-in platform and its generic tests.
+const PICKER = { biz: 'shop_trade_refund_analysis_v2', path: null, headers: [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']] };
+/** The request this command sent before it read the configuration, with the harness clock (captured from the parent commit): the usual case must still send exactly this. */
+const URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/trade/refund_analyse_v2/compose_graphic?refund_time_type=0&date_type=21&end_date=2026%2F09%2F28+00%3A00%3A00&begin_date=2026%2F09%2F22+00%3A00%3A00&activity_id=&is_activity=false';
+
 readMatrix({
-    command: 'refund-compose-chart', mod, path: PATH,
+    command: 'refund-compose-chart', mod, path: PATH, window: 'last7', picker: PICKER, pickerLabel: '罗盘退款构成图',
     expectedQuery: () => ({ refund_time_type: '0', date_type: '21', end_date: '2026/09/28 00:00:00', begin_date: '2026/09/22 00:00:00', activity_id: '', is_activity: 'false' }),
     expectedHeaders: { 'x-e2e-platform': 'compass', 'Agw-Js-Conv': 'str' },
     answer,
     expectResult: (r) => {
-        assert.deepEqual(r.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+        assert.deepEqual(r.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
         assert.deepEqual(r.series.map((s) => [s.name, s.display, s.unit, s.unitCode]), SERIES.map(([n, u], i) => [n, `测试序列${i}`, { 3: 'fen', 4: 'ratio', 5: 'count' }[u], u]));
         assert.deepEqual(r.carriers.map((c) => c.carrier), CARRIERS, 'the platform\'s order');
         assert.deepEqual(r.carriers.map((c) => c.needFocus), [false, true, false, null, false]);
@@ -75,7 +83,7 @@ readMatrix({
 });
 
 test('refund-compose-chart: the query keys go out in the captured order (refund_time_type, then the page\'s date value)', async () => {
-    const fake = fakeTransport(answer);
+    const fake = fakeTransport(answer, { picker: true });
     const r = await go([], fake);
     assert.equal(r.code, 0, r.err);
     assert.deepEqual([...new URL(fake.sent[0].url).searchParams.keys()], ['refund_time_type', 'date_type', 'end_date', 'begin_date', 'activity_id', 'is_activity']);
@@ -107,4 +115,30 @@ test('refund-compose-chart: help names the request, the window, the page\'s word
     assert.match(mod.help, /refund_time_type 0/);
     assert.match(mod.help, /需重点关注/);
     assert.match(mod.help, /Not verified: .*HTTP form/);
+});
+
+test('refund-compose-chart: names its page\'s date picker, and the configuration goes out as the page\'s own request (data_type alone, x-e2e-platform and Agw-Js-Conv)', async () => {
+    assert.deepEqual(mod.PICKER, PICKER);
+    const fake = fakeTransport(answer, { picker: true });
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assertConfigRequest(fake.order[0], PICKER);
+});
+
+test('refund-compose-chart: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read; with a last day two days before today it carries that day and one note says so', async () => {
+    const usual = fakeTransport(answer, { picker: true });
+    const u = await go([], usual);
+    assert.equal(u.code, 0, u.err);
+    assert.deepEqual(pathsOf(usual.order), [RANGE, PATH]);
+    assert.equal(usual.sent[0].url, URL_BEFORE);
+    assert.deepEqual(usual.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.equal(usual.sent[0].body, null);
+    assert.equal(u.err, '');
+    const early = fakeTransport(answer, { picker: { config: pickerConfig({ latest: LATEST_EARLY }) } });
+    const e = await go([], early);
+    assert.equal(e.code, 0, e.err);
+    const q = new URL(early.sent[0].url).searchParams;
+    assert.deepEqual([q.get('begin_date'), q.get('end_date'), q.get('date_type')], ['2026/09/21 00:00:00', '2026/09/27 00:00:00', '21']);
+    assert.deepEqual(e.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(e.err, expectedNote('罗盘退款构成图', 'last7'));
 });

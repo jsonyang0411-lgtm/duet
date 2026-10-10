@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as mod from '../src/commands/compass/ad-material-rank.mjs';
 import { CARDS, CATE_PATH, PATH, boardOf, cardsOf } from '../src/commands/compass/ad-material-rank.mjs';
-import { damaged, fakeTransport, headerOf, query, run } from './compass-analysis-harness.mjs';
+import { NOW, damaged, fakeTransport as harnessTransport, headerOf, query, run } from './compass-analysis-harness.mjs';
 import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, RANGE_V3, pathsOf, pickerConfig, withPickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
+import { pickerCommandTests } from './compass-market-picker-tests.mjs';
 
 // 罗盘 结算分析 行业素材洞察 (item_rank) and its category request. Every id, name and number is made up; the shapes are the ones the settlement page capture of 2026-09-28 showed:
 // one cate_list (industry → first → second level), three boards of 20 rows — two of short videos, one of live rooms with a shop_id cell — whose page_result.total was 0.
@@ -11,6 +13,10 @@ import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
 
 const cmds = { compass: { 'ad-material-rank': mod } };
 const go = (argv, fake) => run(['compass', 'ad-material-rank', ...argv], fake, cmds);
+// `ad-material-rank` reads its page's date picker first (src/commands/compass/picker-window.mjs): the settlement app's picker asks GET /compass_api/config_center/date_range_v3?scene_key=... (not data_range_v2).
+// Every fake here answers that read itself (the usual configuration, whose last day with data is yesterday of NOW; `{ config, status }` gives another). The configuration's request does not reach fake.sent,
+// which keeps the command's own requests, so the tests written before the conversion keep their indexes; fake.order lists every request, configuration first.
+const fakeTransport = (handler, opts = {}) => withPickerConfig(harnessTransport(handler), opts);
 const FIRST = '10000001';
 const SECOND = '20000002';
 const DATE = { date_type: '21', end_date: '2026/09/28 00:00:00', begin_date: '2026/09/22 00:00:00', activity_id: '', is_activity: 'false' };
@@ -92,7 +98,7 @@ test('ad-material-rank: the category request, then the three cards in the page\'
     }
     const j = r.json();
     assert.deepEqual(j.category, { industryId: '7', categoryId: `${FIRST},${SECOND}`, source: 'default (cate_list scene 4)', industryName: '测试行业', categoryName: '测试二级' });
-    assert.deepEqual(j.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(j.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' }, 'the window the picker gave');
     assert.deepEqual(j.board, { rankType: 1, name: '跑量榜', sortField: 'ad_costed_amt' });
     assert.deepEqual(j.boards.map((b) => [b.card, b.title, b.contentType, b.materialType, b.rows.length]), [
         ['lead-video', '引流短视频', 1, 2, 2], ['video', '带货短视频', 2, null, 3], ['live-room', '直播间画面', 1, 1, 1],
@@ -220,15 +226,17 @@ test('ad-material-rank: the platform\'s refusal and a login answer pass through 
     assert.equal(login.code, 77);
     const file = sessionAt(['compass']);
     const answer = (c) => platform()({ url: c.url.href });
-    const ok = fakeFetch(answer);
+    const ok = fakeFetch(withPickerFetch(answer));
     const a = await runHttpMain(['compass', 'ad-material-rank', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: cmds, now: () => Date.parse('2026-09-29T10:00:00+08:00') } });
     assert.equal(a.code, 0, a.err);
-    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [CATE_PATH, PATH, PATH, PATH]);
-    const half = fakeFetch((c) => (c.url.pathname === PATH ? new Response('', { status: 200 }) : answer(c)));
-    const b = await runHttpMain(['compass', 'ad-material-rank', '--transport', 'http', '--session-file', file], { fetch: half, extra: { commands: cmds } });
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [RANGE_V3, CATE_PATH, PATH, PATH, PATH], 'the date configuration first, then the category, then the three boards');
+    assert.deepEqual([...new URL(ok.calls[0].url).searchParams], [['scene_key', 'trade_income_expense_ad_analysis']]);
+    assert.equal(a.json().transport.platformRequests, 5, 'the configuration read is one request more');
+    const half = fakeFetch(withPickerFetch((c) => (c.url.pathname === PATH ? new Response('', { status: 200 }) : answer(c))));
+    const b = await runHttpMain(['compass', 'ad-material-rank', '--transport', 'http', '--session-file', file], { fetch: half, extra: { commands: cmds, now: NOW } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON/);
-    assert.equal(half.calls.length, 2);
+    assert.equal(half.calls.length, 3, 'the configuration, the category, one board - no retry');
 });
 
 test('ad-material-rank: help is a read command\'s — the requests, the board, the cards offered and not offered, the total, and what was not verified', () => {
@@ -241,4 +249,46 @@ test('ad-material-rank: help is a read command\'s — the requests, the board, t
     assert.match(h, /reportedTotal/);
     assert.match(h, /Not verified: .*HTTP form/);
     assert.equal(Object.hasOwn(mod.options, 'execute'), false);
+});
+
+// --- compass ad-material-rank reads its page's date picker first ------------------------------------------------------------
+// The 结算分析 page (/shop/settlement-analysis) does not use the data_range_v2 picker: its date control is the settlement app's unified picker (transaction/static/js/7897.3717e506.js @444870), which asks
+// GET /compass_api/config_center/date_range_v3 with scene_key = the scene's name (@530418; with its api switch off it would ask data_range_v2 with data_type = the scene's name). The scene of the 投放分析 section,
+// which holds the 行业素材洞察 boards, is "trade_income_expense_ad_analysis" (shop_settlement_analysis.b85ea8fd.js, sceneKey; the section's boards take their date_info from the section's picker, @45710 …), and the
+// capture asks exactly that once, before the section's requests (settlement.json, 2026-09-28: record 68, then index_card 99, cate_list 100, item_rank 106 - 108; the other scene of the page,
+// trade_shop_trade_income_expense_overview, at record 62). Both answers hold the data_range_v2 contract (checked against date-windows.mjs dateWindowsOf, with their own range for 近1天 too) and both requests
+// carried x-e2e-platform and Agw-Js-Conv. The picker's rule is the data_range_v2 one (the entry's min_date .. max_date when both are set, else the days ending max_date: @443886). At 02:38 on 2026-10-10
+// `dy compass ad-material-rank` answered [PLATFORM_ERROR] st 100008 「日期校验失败」 on the first board (lead-video); the category request before it carried the same window and was not refused.
+
+const AD_PICKER = { endpoint: 'date_range_v3', sceneKey: 'trade_income_expense_ad_analysis' };
+// the configuration request as this command has always sent it (the bytes of the capture, settlement.json record 68: scene_key alone, x-e2e-platform then Agw-Js-Conv)
+const AD_CONFIG_BEFORE = 'https://compass.jinritemai.com/compass_api/config_center/date_range_v3?scene_key=trade_income_expense_ad_analysis';
+const CATE_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/config_center/category/cate_list?scene=4&level=4&default_cate_to_level=2&date_type=21&end_date=2026%2F09%2F28+00%3A00%3A00&begin_date=2026%2F09%2F22+00%3A00%3A00&activity_id=&is_activity=false';
+const BOARD_URL = (content, material) => `https://compass.jinritemai.com/compass_api/shop/common/trade/income_expense/ad_analysis/item_rank?rank_type=1&industry_id=9&category_id=2000000011%2C2000000022&content_type=${content}${material ? `&material_type=${material}` : ''}&sort_field=ad_costed_amt&is_asc=false&date_type=21&end_date=2026%2F09%2F28+00%3A00%3A00&begin_date=2026%2F09%2F22+00%3A00%3A00&activity_id=&is_activity=false&author_id=&operate_type=0&ad_view=2&data_key=trade_income_expense_ad_analysis&page_no=1&page_size=20`;
+
+pickerCommandTests({
+    name: 'compass ad-material-rank', run: (argv, fake) => run(argv, fake, cmds), fakeOf: (handler, config) => fakeTransport(handler, config), argv: ['compass', 'ad-material-rank'], ok: platform(),
+    picker: AD_PICKER, configBefore: { url: AD_CONFIG_BEFORE, headers: [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']] },
+    mod, label: '罗盘行业素材洞察', windowName: '近7天', dataPaths: [CATE_PATH, PATH, PATH, PATH], before: { url: CATE_URL_BEFORE, headers: [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']] },
+    result: 'analysis', otherShape: boardAnswer([videoRow(0, 1)]),
+});
+
+test('ad-material-rank: with a last day with data of yesterday the three board requests are byte-for-byte what they were; a given category skips the category request but not the configuration', async () => {
+    const fake = fakeTransport(platform());
+    const r = await go(['--industry-id', '9', '--category-id', '2000000011,2000000022'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE_V3, PATH, PATH, PATH]);
+    assert.deepEqual(fake.sent.map((q) => q.url), [BOARD_URL('1', '2'), BOARD_URL('2', null), BOARD_URL('1', '1')]);
+    for (const q of fake.sent) assert.deepEqual(q.headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.equal(r.err, '');
+});
+
+test('ad-material-rank: a last day with data two days before today puts that day in the category request and in all three boards, once on stderr', async () => {
+    const fake = fakeTransport(platform(), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(fake.configs.length, 1, 'one read of the configuration for the category and the three boards');
+    for (const req of fake.sent) assert.deepEqual([query(req).begin_date, query(req).end_date, query(req).date_type], ['2026/09/21 00:00:00', '2026/09/27 00:00:00', '21']);
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘行业素材洞察: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
 });

@@ -93,7 +93,8 @@ const TABLE = [
 
 for (const [command, mod, argv, expected] of TABLE) {
     test(`${command} ${argv.join(' ')}`.trim() + `: the request carries ${expected.length === 0 ? 'no app header' : expected.map(([k]) => k).join(' + ')}, as the page's own request for that endpoint does`, async () => {
-        const fake = fakeTransport(() => ({ st: 0, msg: '', code: 0, data: {} }));
+        // a command that reads its page's date picker first (aftersales-handling …) has that read answered; the junk answer is for its own request
+        const fake = fakeTransport(() => ({ st: 0, msg: '', code: 0, data: {} }), { picker: true });
         const r = await run(['compass', command, ...argv], fake, { compass: { [command]: mod } });
         assert.equal(r.code, 1, `${r.err}`);
         assert.match(r.err, /SCHEMA_MISMATCH/, 'the junk answer is refused after the request was made');
@@ -108,7 +109,8 @@ for (const [command, mod, argv, expected] of TABLE) {
 // headers, and not this loop's — keep sending none; that difference stays the integrator's decision (the note at the top of this file). The junk answer ends each run after the lookup.
 for (const [command, mod, expected] of [['video-top', videoTop, APP], ['video-hotspot', videoHotspot, APP], ['rank-shop', rankShop, NONE], ['rank-video', rankVideo, NONE]]) {
     test(`${command}: the default-category lookup (cate_list) carries ${expected.length === 0 ? 'no app header (the wave-1 request, unchanged)' : 'both app headers, as all 18 captured cate_list requests do'}`, async () => {
-        const fake = fakeTransport(() => ({ st: 0, msg: '', code: 0, data: {} }));
+        // a board that reads its page's date picker first (runRankBoard's spec.picker) has that read answered; the junk answer ends the run at the category lookup
+        const fake = fakeTransport(() => ({ st: 0, msg: '', code: 0, data: {} }), { picker: true });
         const r = await run(['compass', command], fake, { compass: { [command]: mod } });
         assert.equal(r.code, 1, r.err);
         assert.match(r.err, /SCHEMA_MISMATCH/);

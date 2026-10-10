@@ -12,6 +12,9 @@ import * as flowConversion from '../src/commands/compass/product-flow-conversion
 import { groupNumber, nestedMetric } from '../src/commands/compass/market-common.mjs';
 import { run as runHttp, fakeFetch, sessionAt } from './http-helpers.mjs';
 import { RANGE as RANGE_PATH, configAnswer, withRange } from './compass-product-list-fixtures.mjs';
+import {
+    LATEST_EARLY, LATEST_YESTERDAY, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
 
 // The platform is a stand-in. Every id, name and figure below is made up; the shapes are the ones the 2026-09-28 page
 // captures showed (page 1 of each list only).
@@ -54,6 +57,7 @@ function fakeTransport(handler) {
 async function run(argv, fake) {
     const out = [];
     const err = [];
+    if (fake) fake.stderrNow = () => err.join(''); // what the run has written to stderr so far, for a handler that is asked a question
     const madeBefore = fake?.box.made ?? 0;
     const code = await main(argv, {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: {}, makeTransport: fake?.make,
@@ -77,8 +81,11 @@ const q = (req) => Object.fromEntries(new URL(req.url).searchParams);
  */
 function listSuite(cfg) {
     const base = ['compass', cfg.name];
-    // a command that reads the page's date configuration first (cfg.dateConfig: product-list) gets it answered; the list's own requests are told apart from it
-    const ft = (handler) => fakeTransport(cfg.dateConfig ? (req, n) => (new URL(req.url).pathname === RANGE_PATH ? configAnswer() : handler(req, n)) : handler);
+    // a command that reads the page's date configuration first gets it answered; the list's own requests are told apart from it. cfg.dateConfig (product-list, which came first): the handler answers it
+    // and it stays in `sent`; cfg.picker (card-list, the picker-window.mjs way): the stand-in answers it, `sent` keeps the list's own requests and `order` lists every request.
+    const ft = (handler) => (cfg.picker
+        ? withPickerConfig(fakeTransport(handler))
+        : fakeTransport(cfg.dateConfig ? (req, n) => (new URL(req.url).pathname === RANGE_PATH ? configAnswer() : handler(req, n)) : handler));
     const listed = (fake) => fake.sent.filter((x) => new URL(x.url).pathname !== RANGE_PATH);
     const transport = (total) => ft((req) => {
         const query = q(req);
@@ -373,10 +380,10 @@ function cardRowFixture(n, over = {}) {
 const CARD_LIST_PATH = '/compass_api/shop/product_card/channel_product/channel_product_card_list';
 
 test('card-list: the page\'s request (近7天, all channels, every filter at its default), rows with exact figures, price in fen', async () => {
-    const fake = fakeTransport(() => answerOf([cardRowFixture(1), cardRowFixture(2)], 2, 1, 10));
+    const fake = withPickerConfig(fakeTransport(() => answerOf([cardRowFixture(1), cardRowFixture(2)], 2, 1, 10)));
     const r = await run(['compass', 'card-list'], fake);
     assert.equal(r.code, 0, r.err);
-    assert.equal(fake.sent.length, 1);
+    assert.equal(fake.sent.length, 1, 'the card list\'s own request; the date configuration read before it is answered by the stand-in and kept in fake.order');
     assert.equal(fake.sent[0].method, 'GET');
     assert.equal(new URL(fake.sent[0].url).pathname, CARD_LIST_PATH);
     assert.deepEqual(q(fake.sent[0]), {
@@ -421,7 +428,7 @@ test('card-list: cells the row lacks are null; a real zero stays 0', () => {
 
 const cd = (a) => a.data;
 listSuite({
-    name: 'card-list', pageSize: 10, indexes: C_INDEXES, answer: answerOf, rowOf: (n, over) => cardRowFixture(n, over),
+    name: 'card-list', picker: true, pageSize: 10, indexes: C_INDEXES, answer: answerOf, rowOf: (n, over) => cardRowFixture(n, over),
     damage: {
         'data missing': (a) => { delete a.data; },
         'data is an object': (a) => { a.data = {}; },
@@ -434,7 +441,123 @@ listSuite({
 });
 
 
+// ---- card-list reads its page's date picker first ------------------------------------------------------------------------------
+// The 商品卡列表 page (/shop/merchandise-traffic) asks GET data_range_v2 with data_type shop_product_card_list and that path before it asks the list (re-read in the capture card-list.json: record
+// 93, the first list request at 102). At 02:38 on 2026-10-10 this command, which sent the 7 days ending "yesterday" by the clock, was refused: st 100008 「日期校验失败」 on page 1.
+
+const CARD_PICKER = { biz: 'shop_product_card_list', path: '/shop/merchandise-traffic' };
+/** The first page's request this command sent before it read the configuration, with the test clock (captured from the parent commit): the usual case must still send exactly this. */
+const CARD_LIST_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/product_card/channel_product/channel_product_card_list?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&category_code=&product_status=0&is_asc=false&channel=all&product_tab=0&only_abnormal=false&page_no=1&page_size=10';
+const cardOk = () => answerOf([cardRowFixture(1), cardRowFixture(2)], 2, 1, 10);
+
+test('card-list: the first request is the page\'s date configuration (shop_product_card_list, /shop/merchandise-traffic); the list is asked second with the 7 days the configuration gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = withPickerConfig(fakeTransport(cardOk), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'card-list'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, CARD_LIST_PATH], 'the configuration alone first, then page 1');
+    assertConfigRequest(fake.order[0], CARD_PICKER);
+    assert.deepEqual(cardList.PICKER, CARD_PICKER);
+    assert.deepEqual([q(fake.sent[0]).date_type, q(fake.sent[0]).begin_date, q(fake.sent[0]).end_date], ['21', '2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+    assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.deepEqual([r.json().dateType, r.json().dateTypeName], ['21', '近7天']);
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 商品卡列表: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('card-list: the note is on stderr BEFORE page 1 is asked - not after it, not when the transport closes - and it stays the only note when page 1 is refused', async () => {
+    const atRequest = [];
+    const fake = withPickerConfig(fakeTransport(() => { atRequest.push(fake.stderrNow()); return { st: 100704, msg: '测试：服务器错误' }; }), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'card-list'], fake);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /\[PLATFORM_ERROR\] 商品卡列表 page 1: st 100704 — 测试：服务器错误/);
+    assert.deepEqual(atRequest, ['[WINDOW_NOT_YESTERDAY] 商品卡列表: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n'],
+        'one list request, and the note was already written when it was made');
+    assert.equal(r.err.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length, 1, 'the only note');
+    assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+    assert.equal(r.out, '');
+});
+
+test('card-list: with a last day with data of yesterday page 1 is byte-for-byte the request sent before the configuration was read, the result says the window ends yesterday, and the run is silent', async () => {
+    const fake = withPickerConfig(fakeTransport(cardOk));
+    const r = await run(['compass', 'card-list'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, CARD_LIST_PATH]);
+    assert.equal(fake.sent[0].url, CARD_LIST_URL_BEFORE);
+    assert.equal(fake.sent[0].method, 'GET');
+    assert.equal(fake.sent[0].body, null);
+    assert.deepEqual(fake.sent[0].headers, []);
+    assert.deepEqual(r.json().window, { begin: '2026-09-22', end: '2026-09-28', latestDate: LATEST_YESTERDAY, endsYesterday: true, from: 'data_range_map 21' });
+    assert.equal(r.err, '');
+    const bare = withPickerConfig(fakeTransport(cardOk), { config: pickerConfig({ without: [21] }) });
+    const b = await run(['compass', 'card-list'], bare);
+    assert.equal(bare.sent[0].url, CARD_LIST_URL_BEFORE, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('card-list: a configuration that cannot be read ends the run with its own error before page 1 - nothing falls back to yesterday, nothing is sent twice', async () => {
+    for (const [what, c] of Object.entries(configFailures('商品卡列表', { otherShape: cardOk() }))) {
+        const fake = withPickerConfig(fakeTransport(() => { throw new Error('must not send'); }), { config: c.config, status: c.status ?? 200 });
+        for (const argv of [[], ['--max-pages', '3']]) {
+            const r = await run(['compass', 'card-list', ...argv], fake);
+            assert.equal(r.code, c.code, `${what} ${argv.join(' ')}: ${r.err}`);
+            assert.match(r.err, c.error, what);
+            assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+        }
+        assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, RANGE_PATH], `${what}: one read of the configuration per run and nothing after it`);
+        assert.equal(fake.sent.length, 0, what);
+    }
+});
+
+test('card-list: several pages read the configuration once, then page 1, then the rest - every page with the same window, one note; --raw keeps the rows', async () => {
+    const pool = [1, 2, 3, 4, 5].map((n) => cardRowFixture(n));
+    const fake = withPickerConfig(fakeTransport((req) => {
+        const page = Number(q(req).page_no);
+        return answerOf(pool.slice((page - 1) * 2, page * 2), pool.length, page, 2);
+    }), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'card-list', '--page-size', '2', '--max-pages', '9'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, CARD_LIST_PATH, CARD_LIST_PATH, CARD_LIST_PATH]);
+    assert.deepEqual(fake.sent.map((x) => [q(x).page_no, q(x).begin_date, q(x).end_date]), [
+        ['1', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['2', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['3', '2026/09/21 00:00:00', '2026/09/27 00:00:00'],
+    ]);
+    assert.deepEqual([r.json().returned, r.json().complete], [5, true]);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1, 'one note, not one per page');
+    const raw = withPickerConfig(fakeTransport(() => answerOf([pool[0]], 1, 1, 10)), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const w = await run(['compass', 'card-list', '--raw'], raw);
+    assert.equal(w.code, 0, w.err);
+    assert.deepEqual(w.json().rows, [pool[0]]);
+    assert.equal(w.json().window.endsYesterday, false);
+});
+
+test('card-list over HTTP: the configuration is read first through fetch in the picker\'s form, then the list with its window; a wall on the configuration ends the run after that one request', async () => {
+    const file = sessionAt(['compass']);
+    const extra = { commands: COMMANDS, now: NOW };
+    const early = fakeFetch(withPickerFetch(() => cardOk(), () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttp(['compass', 'card-list', '--transport', 'http', '--session-file', file], { fetch: early, extra });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(early.calls.map((c) => new URL(c.url).pathname), [RANGE_PATH, CARD_LIST_PATH]);
+    const [first, second] = early.calls;
+    assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'shop_product_card_list'], ['path', '/shop/merchandise-traffic']]);
+    assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+    assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more than the list alone');
+    const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+    const w = await runHttp(['compass', 'card-list', '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+    assert.equal(w.code, 76, w.err);
+    assert.equal(wall.calls.length, 1, 'nothing is asked after the wall, nothing is retried');
+    const emptyList = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
+    const e = await runHttp(['compass', 'card-list', '--transport', 'http', '--session-file', file], { fetch: emptyList, extra });
+    assert.equal(e.code, 1);
+    assert.match(e.err, /SCHEMA_MISMATCH.*商品卡列表 page 1: the answer is not JSON \(HTTP 200, 0 bytes\)/);
+    assert.equal(dataCalls(emptyList).length, 1, 'the configuration, then one list request: no retry');
+});
+
+
 // ---- product traffic: overview / funnel cards, sources and conversion tables ------------------------------------------------
+
+/** A stand-in that also answers the date configuration the four product-flow commands read first (compass-picker-fixtures.mjs): `sent` keeps their own requests, `order` every request. */
+const picked = (handler, config = null) => withPickerConfig(fakeTransport(handler), config === null ? {} : { config });
 
 // The traffic pages send each metric cell twice, under <name>_index_value and <name>_index_values, with the same content.
 const flowCell = (name, iv, type = 2) => ({ [name]: { [`${name}_index_value`]: { cell_type: type, index_values: iv }, [`${name}_index_values`]: { cell_type: type, index_values: iv } } });
@@ -456,7 +579,7 @@ const overviewAnswer = () => flowAnswer(OVERVIEW.map(([n, l]) => [n, l]), overvi
 const FLOW_PATH = '/compass_api/shop/product/product_flow_analysis';
 
 test('product-flow-overview: the page\'s request (12 cards), rows with labels, units, ahead and benchmark; a real zero stays 0', async () => {
-    const fake = fakeTransport(() => overviewAnswer());
+    const fake = picked(() => overviewAnswer());
     const r = await run(['compass', 'product-flow-overview'], fake);
     assert.equal(r.code, 0, r.err);
     assert.equal(fake.sent.length, 1);
@@ -468,7 +591,7 @@ test('product-flow-overview: the page\'s request (12 cards), rows with labels, u
     });
     const res = r.json();
     assert.equal(res.command, 'product-flow-overview');
-    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
     assert.equal(res.updateTime, '2026-09-29 03:00:00');
     assert.equal(res.missing, undefined);
     assert.deepEqual(res.rows.map((x) => x.indicator), OVERVIEW.map(([n]) => n));
@@ -486,7 +609,7 @@ test('product-flow-overview: a named indicator the row lacks is listed absent an
     delete a.data[0].cell_info.gmv_per_user;
     a.data[0].cell_info.pay_ucnt = flowCell('pay_ucnt', { value: { unit: 6 } }).pay_ucnt;
     a.data[0].cell_info.per_user_price = flowCell('per_user_price', { value: { unit: 99, value: 5 } }).per_user_price;
-    const r = await run(['compass', 'product-flow-overview'], fakeTransport(() => a));
+    const r = await run(['compass', 'product-flow-overview'], picked(() => a));
     assert.equal(r.code, 0, r.err);
     const res = r.json();
     assert.deepEqual(res.missing, ['gmv_per_user']);
@@ -500,7 +623,7 @@ test('product-flow-overview: a card cell of unit 6 has no number even when the p
     const none = { unit: 6, value: 0 };
     const a = overviewAnswer();
     a.data[0].cell_info.pay_ucnt = flowCell('pay_ucnt', { value: none, out_period_ratio: none, ahead: none, benchmark: none }).pay_ucnt;
-    const r = await run(['compass', 'product-flow-overview'], fakeTransport(() => a));
+    const r = await run(['compass', 'product-flow-overview'], picked(() => a));
     assert.equal(r.code, 0, r.err);
     const by = Object.fromEntries(r.json().rows.map((x) => [x.indicator, x]));
     assert.deepEqual(by.pay_ucnt, { indicator: 'pay_ucnt', label: '商品成交人数', present: true, unit: 'none', unitCode: 6, value: null, changeRatio: null, ahead: null, benchmark: null });
@@ -511,21 +634,21 @@ test('product-flow-overview / -funnel: a meta that names no indicator, or fewer 
     for (const [name, answer] of [['product-flow-overview', overviewAnswer], ['product-flow-funnel', () => funnelAnswer()]]) {
         const empty = answer();
         empty.meta = [];
-        const e = await run(['compass', name], fakeTransport(() => empty));
+        const e = await run(['compass', name], picked(() => empty));
         assert.equal(e.code, 1, name);
         assert.match(e.err, /SCHEMA_MISMATCH.*"meta" names no indicator/, name);
         // whichever single indicator meta leaves out, the missing one is named
         for (let i = 0; i < answer().meta.length; i += 1) {
             const short = answer();
             const dropped = short.meta.splice(i, 1)[0].index_name;
-            const s = await run(['compass', name], fakeTransport(() => short));
+            const s = await run(['compass', name], picked(() => short));
             assert.equal(s.code, 1, `${name} without ${dropped}`);
             assert.match(s.err, new RegExp(`SCHEMA_MISMATCH.*"meta" does not name ${dropped}`), `${name} without ${dropped}`);
         }
         // a meta that names MORE than expected is listed in full (the extra indicator follows)
         const more = answer();
         more.meta.push({ index_name: 'extra_metric', index_display: '额外指标', index_tip: '' });
-        const m = await run(['compass', name], fakeTransport(() => more));
+        const m = await run(['compass', name], picked(() => more));
         assert.equal(m.code, 0, m.err);
         assert.equal(m.json().rows.at(-1).indicator, 'extra_metric');
         assert.deepEqual([m.json().rows.at(-1).present, m.json().missing], [false, ['extra_metric']]);
@@ -547,23 +670,23 @@ test('product-flow-overview: a changed answer is SCHEMA_MISMATCH; refusals and a
     for (const [name, apply] of Object.entries(damage)) {
         const a = overviewAnswer();
         apply(a);
-        const r = await run(['compass', 'product-flow-overview'], fakeTransport(() => a));
+        const r = await run(['compass', 'product-flow-overview'], picked(() => a));
         assert.equal(r.code, 1, name);
         assert.match(r.err, /SCHEMA_MISMATCH/, name);
         assert.equal(r.out, '', name);
     }
-    const refused = await run(['compass', 'product-flow-overview'], fakeTransport(() => ({ st: 100704, msg: '服务器错误' })));
+    const refused = await run(['compass', 'product-flow-overview'], picked(() => ({ st: 100704, msg: '服务器错误' })));
     assert.equal(refused.code, 1);
     assert.match(refused.err, /PLATFORM_ERROR.*st 100704 — 服务器错误/);
-    assert.equal((await run(['compass', 'product-flow-overview'], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
+    assert.equal((await run(['compass', 'product-flow-overview'], picked(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
     const answer = overviewAnswer();
-    const raw = await run(['compass', 'product-flow-overview', '--raw'], fakeTransport(() => answer));
+    const raw = await run(['compass', 'product-flow-overview', '--raw'], picked(() => answer));
     assert.deepEqual(raw.json().response, answer);
     assert.equal(raw.json().rows, undefined);
     const bad = overviewAnswer();
     bad.data = [];
-    assert.equal((await run(['compass', 'product-flow-overview', '--raw'], fakeTransport(() => bad))).code, 1);
-    const none = fakeTransport(() => { throw new Error('must not send'); });
+    assert.equal((await run(['compass', 'product-flow-overview', '--raw'], picked(() => bad))).code, 1);
+    const none = picked(() => { throw new Error('must not send'); });
     for (const argv of [['--date', '2026-09-27'], ['--index', 'pay_ucnt'], ['--transport', 'nope'], ['x']]) {
         assert.equal((await run(['compass', 'product-flow-overview', ...argv], none)).code, 2, argv.join(' '));
     }
@@ -579,7 +702,7 @@ const funnelAnswer = () => flowAnswer(FUNNEL.map(([n, l]) => [n, l]), Object.ass
 }))));
 
 test('product-flow-funnel: the page\'s request (content_type 1), six rows with units and no ahead / benchmark; refusals and damage', async () => {
-    const fake = fakeTransport(() => funnelAnswer());
+    const fake = picked(() => funnelAnswer());
     const r = await run(['compass', 'product-flow-funnel'], fake);
     assert.equal(r.code, 0, r.err);
     assert.equal(new URL(fake.sent[0].url).pathname, `${FLOW_PATH}/flow_source_funnel`);
@@ -597,26 +720,26 @@ test('product-flow-funnel: the page\'s request (content_type 1), six rows with u
     })) {
         const a = funnelAnswer();
         apply(a);
-        const bad = await run(['compass', 'product-flow-funnel'], fakeTransport(() => a));
+        const bad = await run(['compass', 'product-flow-funnel'], picked(() => a));
         assert.equal(bad.code, 1, name);
         assert.match(bad.err, /SCHEMA_MISMATCH/, name);
     }
-    assert.equal((await run(['compass', 'product-flow-funnel'], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
-    const none = fakeTransport(() => { throw new Error('must not send'); });
+    assert.equal((await run(['compass', 'product-flow-funnel'], picked(() => ({ st: 10008, msg: '账号未登录' })))).code, 77);
+    const none = picked(() => { throw new Error('must not send'); });
     assert.equal((await run(['compass', 'product-flow-funnel', '--content-type', '2'], none)).code, 2);
     assert.equal(none.sent.length, 0);
 });
 
 test('product-flow-funnel: --raw keeps (and checks) the whole answer; a platform refusal passes through with its words', async () => {
     const answer = funnelAnswer();
-    const raw = await run(['compass', 'product-flow-funnel', '--raw'], fakeTransport(() => answer));
+    const raw = await run(['compass', 'product-flow-funnel', '--raw'], picked(() => answer));
     assert.equal(raw.code, 0, raw.err);
     assert.deepEqual(raw.json().response, answer);
     assert.equal(raw.json().rows, undefined);
     const bad = funnelAnswer();
     bad.meta = [];
-    assert.equal((await run(['compass', 'product-flow-funnel', '--raw'], fakeTransport(() => bad))).code, 1, 'a changed answer is not returned as the page\'s, --raw or not');
-    const refused = await run(['compass', 'product-flow-funnel'], fakeTransport(() => ({ st: 100704, msg: '服务器错误' })));
+    assert.equal((await run(['compass', 'product-flow-funnel', '--raw'], picked(() => bad))).code, 1, 'a changed answer is not returned as the page\'s, --raw or not');
+    const refused = await run(['compass', 'product-flow-funnel'], picked(() => ({ st: 100704, msg: '服务器错误' })));
     assert.equal(refused.code, 1);
     assert.match(refused.err, /PLATFORM_ERROR.*st 100704 — 服务器错误/);
 });
@@ -632,7 +755,7 @@ function sourceRowFixture(n, over = {}) {
 const SOURCES_PATH = `${FLOW_PATH}/flow_source_detail_v2`;
 
 test('product-flow-sources: the page\'s request (sorted by exposure, page size 5), rows with a source name and six metrics; empty rows keep null', async () => {
-    const fake = fakeTransport(() => answerOf([sourceRowFixture(1), sourceRowFixture(2, { empty: true })], 2, 1, 5));
+    const fake = picked(() => answerOf([sourceRowFixture(1), sourceRowFixture(2, { empty: true })], 2, 1, 5));
     const r = await run(['compass', 'product-flow-sources'], fake);
     assert.equal(r.code, 0, r.err);
     assert.equal(new URL(fake.sent[0].url).pathname, SOURCES_PATH);
@@ -652,7 +775,7 @@ test('product-flow-sources: the page\'s request (sorted by exposure, page size 5
 
 const sd = (a) => a.data;
 listSuite({
-    name: 'product-flow-sources', pageSize: 5, indexes: M6, answer: answerOf, rowOf: (n, over) => sourceRowFixture(n, over),
+    name: 'product-flow-sources', picker: true, pageSize: 5, indexes: M6, answer: answerOf, rowOf: (n, over) => sourceRowFixture(n, over),
     damage: {
         'data missing': (a) => { delete a.data; },
         'data is an object': (a) => { a.data = {}; },
@@ -678,7 +801,7 @@ function conversionRowFixture(n, over = {}) {
 const CONVERSION_PATH = `${FLOW_PATH}/flow_conversion_product_list_v2`;
 
 test('product-flow-conversion: the page\'s request (page size 5, content_type 1, ad_delivery_type all), rows with product, price text and six metrics', async () => {
-    const fake = fakeTransport(() => answerOf([conversionRowFixture(1), conversionRowFixture(2)], 2, 1, 5));
+    const fake = picked(() => answerOf([conversionRowFixture(1), conversionRowFixture(2)], 2, 1, 5));
     const r = await run(['compass', 'product-flow-conversion'], fake);
     assert.equal(r.code, 0, r.err);
     assert.equal(new URL(fake.sent[0].url).pathname, CONVERSION_PATH);
@@ -695,7 +818,7 @@ test('product-flow-conversion: the page\'s request (page size 5, content_type 1,
 
 const cvd = (a) => a.data;
 listSuite({
-    name: 'product-flow-conversion', pageSize: 5, indexes: M6, answer: answerOf, rowOf: (n, over) => conversionRowFixture(n, over),
+    name: 'product-flow-conversion', picker: true, pageSize: 5, indexes: M6, answer: answerOf, rowOf: (n, over) => conversionRowFixture(n, over),
     damage: {
         'data missing': (a) => { delete a.data; },
         'data is null': (a) => { a.data = null; },
@@ -707,6 +830,163 @@ listSuite({
     },
 });
 
+
+// ---- the four product-flow commands read their page's date picker first ------------------------------------------------------------
+// The 商品流量分析 page (/shop/commodity/traffic-analysis) has ONE date picker, bizType product_flow_analysis (shop_product_flow_analysis.6ece8382.js @12847, controlled), and puts its value in a React context (@13355)
+// that every section reads (useContext(...).dateValue) and spreads into its request: the overview card (@7005) and trend (@6518) in that chunk, the conversion list (268.c83dc042.js @6505, called with `{...dateValue, …}` @9235),
+// the funnel (32.67cb1fdb.js @10188) and the source detail (@14279), the loss card (989.e16992a1.js @12174) and the loss list (@12782). The capture product-traffic.json (2026-09-28) has ONE data_range_v2 request
+// (data_type product_flow_analysis, path /shop/commodity/traffic-analysis) at record 58, before every data request (70 … 81). At 02:38 on 2026-10-10 these four commands, which sent a window ending "yesterday" by the
+// clock, were refused: st 100008 「日期校验失败」.
+
+const FLOW_PICKER = { biz: 'product_flow_analysis', path: '/shop/commodity/traffic-analysis' };
+const FLOW_COMMANDS = {
+    'product-flow-overview': {
+        mod: flowOverview, label: '商品流量概览', path: `${FLOW_PATH}/flow_overview_card`, list: false, ok: () => overviewAnswer(),
+        // the request this command sent before it read the configuration, with the test clock (captured from the parent commit)
+        before: 'https://compass.jinritemai.com/compass_api/shop/product/product_flow_analysis/flow_overview_card?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&index_selected=product_show_cnt%2Cproduct_show_ucnt%2Cproduct_click_cnt%2Cproduct_click_ucnt%2Cproduct_new_cus_click_ucnt_rate%2Cproduct_old_cus_click_ucnt_rate%2Cpay_ucnt%2Cproduct_show_click_converse_uv_rate%2Cproduct_click_pay_converse_uv_rate%2Cproduct_show_pay_converse_uv_rate%2Cper_user_price%2Cgmv_per_user',
+    },
+    'product-flow-funnel': {
+        mod: flowFunnel, label: '商品流量漏斗', path: `${FLOW_PATH}/flow_source_funnel`, list: false, ok: () => funnelAnswer(),
+        before: 'https://compass.jinritemai.com/compass_api/shop/product/product_flow_analysis/flow_source_funnel?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&content_type=1',
+    },
+    'product-flow-sources': {
+        mod: flowSources, label: '商品流量来源', path: SOURCES_PATH, list: true, ok: () => answerOf([sourceRowFixture(1), sourceRowFixture(2)], 2, 1, 5), row: (n) => sourceRowFixture(n),
+        before: 'https://compass.jinritemai.com/compass_api/shop/product/product_flow_analysis/flow_source_detail_v2?sort_field=product_show_ucnt&is_asc=false&page_no=1&page_size=5&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&content_type=1&index_selected=product_show_ucnt%2Cproduct_click_ucnt%2Cpay_ucnt%2Cproduct_show_click_converse_uv_rate%2Cproduct_click_pay_converse_uv_rate%2Cproduct_show_pay_converse_uv_rate',
+    },
+    'product-flow-conversion': {
+        mod: flowConversion, label: '商品流量转化', path: CONVERSION_PATH, list: true, ok: () => answerOf([conversionRowFixture(1), conversionRowFixture(2)], 2, 1, 5), row: (n) => conversionRowFixture(n),
+        before: 'https://compass.jinritemai.com/compass_api/shop/product/product_flow_analysis/flow_conversion_product_list_v2?page_no=1&page_size=5&is_asc=false&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&index_selected=product_show_ucnt%2Cproduct_click_ucnt%2Cpay_ucnt%2Cproduct_show_click_converse_uv_rate%2Cproduct_click_pay_converse_uv_rate%2Cproduct_show_pay_converse_uv_rate&content_type=1&ad_delivery_type=all',
+    },
+};
+
+for (const [name, c] of Object.entries(FLOW_COMMANDS)) {
+    test(`${name}: the first request is the page's date configuration (product_flow_analysis, /shop/commodity/traffic-analysis); the data request is second, with the dates the configuration gives - a last day with data two days before today, and the request does not carry yesterday`, async () => {
+        const fake = picked(c.ok, pickerConfig({ latest: LATEST_EARLY }));
+        const r = await run(['compass', name], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, c.path], 'the configuration alone first, then the data request');
+        assertConfigRequest(fake.order[0], FLOW_PICKER);
+        assert.deepEqual(c.mod.PICKER, FLOW_PICKER);
+        assert.deepEqual(fake.sent.map((x) => new URL(x.url).pathname), [c.path], 'the configuration is answered by the stand-in and is not in `sent`');
+        assert.deepEqual([q(fake.sent[0]).date_type, q(fake.sent[0]).begin_date, q(fake.sent[0]).end_date], ['21', '2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+        assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+        const res = r.json();
+        assert.deepEqual([res.dateType, res.dateTypeName], ['21', '近7天']);
+        assert.deepEqual(res.window, { begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+        assert.equal(r.err, `[WINDOW_NOT_YESTERDAY] ${c.label}: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday's data (2026-09-28) is not ready yet\n`);
+    });
+
+    test(`${name}: the note is on stderr BEFORE the data request is made - not after it, not when the transport closes - and it stays the only note when that request is refused`, async () => {
+        const atRequest = [];
+        const fake = picked(() => { atRequest.push(fake.stderrNow()); return { st: 100704, msg: '测试：服务器错误' }; }, pickerConfig({ latest: LATEST_EARLY }));
+        const r = await run(['compass', name], fake);
+        assert.equal(r.code, 1, r.err);
+        assert.match(r.err, new RegExp(`\\[PLATFORM_ERROR\\] ${c.label}${c.list ? ' page 1' : ''}: st 100704 — 测试：服务器错误`));
+        assert.equal(atRequest.length, 1, 'the first data request ends the run');
+        const notes = (text) => text.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length;
+        assert.equal(notes(atRequest[0]), 1, `the note was already written when the request was made: ${JSON.stringify(atRequest[0])}`);
+        assert.equal(notes(r.err), 1, 'and it is the only one');
+        assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+        assert.equal(r.out, '');
+    });
+
+    test(`${name}: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read, the result says the window ends yesterday, and the run is silent`, async () => {
+        const fake = picked(c.ok);
+        const r = await run(['compass', name], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, c.path]);
+        assert.equal(fake.sent[0].url, c.before);
+        assert.equal(fake.sent[0].method, 'GET');
+        assert.equal(fake.sent[0].body, null);
+        assert.deepEqual(fake.sent[0].headers, []);
+        assert.deepEqual(r.json().window, { begin: '2026-09-22', end: '2026-09-28', latestDate: LATEST_YESTERDAY, endsYesterday: true, from: 'data_range_map 21' });
+        assert.equal(r.err, '');
+        const bare = picked(c.ok, pickerConfig({ without: [21] }));
+        const b = await run(['compass', name], bare);
+        assert.equal(bare.sent[0].url, c.before, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+        assert.equal(b.json().window.from, 'max_date − 6 days');
+    });
+
+    test(`${name}: a configuration that cannot be read ends the run with its own error before the data request - nothing falls back to yesterday, nothing is sent twice`, async () => {
+        for (const [what, cf] of Object.entries(configFailures(c.label, { otherShape: c.ok() }))) {
+            const fake = picked(() => { throw new Error('must not send'); }, cf.config);
+            if (cf.status) fake.configAnswer.code = cf.status;
+            for (const argv of c.list ? [[], ['--max-pages', '3']] : [[]]) {
+                const r = await run(['compass', name, ...argv], fake);
+                assert.equal(r.code, cf.code, `${what} ${argv.join(' ')}: ${r.err}`);
+                assert.match(r.err, cf.error, what);
+                assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+            }
+            assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, RANGE_PATH].slice(0, c.list ? 2 : 1), `${what}: one read of the configuration per run and nothing after it`);
+            assert.equal(fake.sent.length, 0, what);
+        }
+    });
+
+    test(`${name}: --raw changes nothing about the window; the configuration is read once and the note is one`, async () => {
+        const fake = picked(c.ok, pickerConfig({ latest: LATEST_EARLY }));
+        const r = await run(['compass', name, '--raw'], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, c.path]);
+        assert.equal(r.json().window.endsYesterday, false);
+        assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+    });
+
+    test(`${name} over HTTP: the configuration is read first through fetch in the picker's form, then the data request with its window; a wall on the configuration ends the run after that one request`, async () => {
+        const file = sessionAt(['compass']);
+        const extra = { commands: COMMANDS, now: NOW };
+        const early = fakeFetch(withPickerFetch(c.ok, () => pickerConfig({ latest: LATEST_EARLY })));
+        const r = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch: early, extra });
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(early.calls.map((x) => new URL(x.url).pathname), [RANGE_PATH, c.path]);
+        const [first, second] = early.calls;
+        assert.equal(first.method, 'GET');
+        assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'product_flow_analysis'], ['path', '/shop/commodity/traffic-analysis']]);
+        assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+        assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+        assert.equal(r.json().window.endsYesterday, false);
+        assert.equal(r.json().transport.kind, 'http');
+        assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more than the data request alone');
+        const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+        const w = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+        assert.equal(w.code, 76, w.err);
+        assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+        const emptyData = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
+        const e = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch: emptyData, extra });
+        assert.equal(e.code, 1);
+        assert.match(e.err, new RegExp(`SCHEMA_MISMATCH.*${c.label}${c.list ? ' page 1' : ''}: the answer is not JSON \\(HTTP 200, 0 bytes\\)`));
+        assert.equal(dataCalls(emptyData).length, 1, 'the configuration, then one data request: no retry');
+    });
+
+    test(`${name}: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen`, () => {
+        const h = c.mod.help;
+        assert.match(h, /data_type\s+product_flow_analysis,\s+path\s+\/shop\/commodity\/traffic-analysis/, 'the picker\'s data_type and path');
+        assert.match(h, /data_range_map|min_date/);
+        assert.match(h, /found\s+live\s+at\s+02:38\s+on\s+2026-10-10/i);
+        assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+        assert.match(h, /latestDate/);
+        assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+        assert.match(h, /compass date-windows --biz product_flow_analysis --path \/shop\/commodity\/traffic-analysis/);
+        assert.match(h, /Not verified: .*other\s+days\s+than\s+those\s+runs/s);
+    });
+}
+
+for (const [name, c] of Object.entries(FLOW_COMMANDS).filter(([, x]) => x.list)) {
+    test(`${name}: several pages read the configuration once, then page 1 and the rest - every page with the same window, one note`, async () => {
+        const pool = [1, 2, 3, 4, 5].map((n) => c.row(n));
+        const fake = picked((req) => {
+            const page = Number(q(req).page_no);
+            return answerOf(pool.slice((page - 1) * 2, page * 2), pool.length, page, 2);
+        }, pickerConfig({ latest: LATEST_EARLY }));
+        const r = await run(['compass', name, '--page-size', '2', '--max-pages', '9'], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE_PATH, c.path, c.path, c.path]);
+        assert.deepEqual(fake.sent.map((x) => [q(x).page_no, q(x).begin_date, q(x).end_date]), [
+            ['1', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['2', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['3', '2026/09/21 00:00:00', '2026/09/27 00:00:00'],
+        ]);
+        assert.deepEqual([r.json().returned, r.json().complete], [5, true]);
+        assert.equal(r.err.split('\n').filter(Boolean).length, 1, 'one note, not one per page');
+    });
+}
 
 test('every command here has help that names it, says read only and carries the transport help, and takes the shared options', async () => {
     for (const [name, mod] of Object.entries(COMMANDS.compass)) {

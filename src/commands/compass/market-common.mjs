@@ -4,6 +4,9 @@
 // - the window is the page's 近7天: date_type 21, begin_date / end_date "YYYY/MM/DD 00:00:00" = the 7 days ending
 //   yesterday (Beijing time). No other date_type / window was ever sent to these endpoints, so no other window is offered
 //   (see last7Days). The window a caller cannot choose is the price of not guessing what 1 / 2 / 20 / 23 / 3 / 4 would do.
+//   "Ending yesterday" is what the capture showed in the daytime; the page's date picker ends its windows at the last day the platform has data for, which in the early hours is the day before
+//   (found live 2026-10-10 02:38: windows ending yesterday were refused, st 100008 「日期校验失败」). A spec that names its page's picker (`picker: { biz, path }`, or a sibling endpoint's - date-windows.mjs PICKER_ENDPOINTS -, runRankBoard / runWindowList) has
+//   the runner read the picker's configuration first and alone and take the 近7天 window from it (picker-window.mjs); the result's window then carries latestDate, endsYesterday and from too.
 // - the rank lists take an industry and a category. The page reads them from GET /compass_api/config_center/category/
 //   cate_list?level=4&scene=<n>&default_cate_to_level=2 and sends the answer's default: data.industry_id, and data.cate_id
 //   (a second-level category). Some lists send the category alone, most send "<first-level id>,<second-level id>" where
@@ -59,7 +62,7 @@ import { beijingDate, listOptions, objectField, readJson, readList, rowsField, t
 import { buildRequest } from '../../request.mjs';
 import { SITES } from '../../sites.mjs';
 import { makeTransport } from '../request-options.mjs';
-import { UNITS, cellNumber } from './common.mjs';
+import { UNITS, cellNumber, pickerFields, windowViaPicker } from './common.mjs';
 
 export const RANK_DATE_TYPE = '21';
 export const RANK_DATE_TYPE_NAME = '近7天';
@@ -549,6 +552,8 @@ export function firstPageHasRows(got, page, what) {
  *   categoryParts        1 or 2 (see givenCategory)
  *   scene                cate_list scene the page reads its default category with
  *   categoryHeaders      optional: the headers the page's cate_list request carries (none by default; see readCategories)
+ *   picker               optional: { biz, path } (or a sibling endpoint's: PICKER_ENDPOINTS) the page's date picker; the window then comes from its configuration, read first and alone (before the category lookup), and the result's
+ *                        window carries latestDate, endsYesterday and from (without it: the 7 days ending yesterday by the clock, as before)
  *   query({ page, pageSize, window, category })   the page's query fields (sans what the page SDK adds)
  *   readPage(json, what, kept)   → { list, total, carried? }, checked; `kept` is an object it may store side rows in (`carried`:
  *                        see firstPageHasRows)
@@ -560,9 +565,10 @@ export async function runRankBoard(opts, ctx, spec) {
     const site = SITES.compass;
     const given = givenCategory(opts, spec.categoryParts);
     const paging = rankPaging(opts, { pageSize: spec.pageSize });
-    const window = last7Days(beijingDate(0, nowOf(ctx)));
+    const clock = last7Days(beijingDate(0, nowOf(ctx)));
     const t = await makeTransport(site, opts, ctx);
     try {
+        const window = spec.picker ? await windowViaPicker(t, site, ctx, spec.picker, 'last7', spec.windowLabel ?? spec.label) : clock;
         const category = given ?? await readDefaultCategory(t, site, { scene: spec.scene, parts: spec.categoryParts, label: spec.label, level: spec.categoryLevel ?? '4', depth: spec.categoryDepth ?? 3, headers: spec.categoryHeaders ?? [] });
         const kept = {};
         const list = await readList({
@@ -578,7 +584,7 @@ export async function runRankBoard(opts, ctx, spec) {
         return {
             result: {
                 site: site.id, command: spec.command, dateType: window.dateType, dateTypeName: RANK_DATE_TYPE_NAME,
-                window: { begin: window.begin, end: window.end }, category,
+                window: { begin: window.begin, end: window.end, ...pickerFields(window) }, category,
                 ...(spec.extra ? spec.extra(kept, opts) : {}),
                 ...list,
             },
@@ -590,15 +596,16 @@ export async function runRankBoard(opts, ctx, spec) {
 
 /**
  * A paged list of the 近7天 window with no category (the shop's own product / card lists), end to end, like runRankBoard.
- * `spec`: command, label, path, pageSize, query({ page, pageSize, window }), readPage(json, what) → { list, total },
+ * `spec`: command, label, path, pageSize, picker optional ({ biz, path }: the page's date picker, as runRankBoard's), query({ page, pageSize, window }), readPage(json, what) → { list, total },
  * rowKey(row), project(row), extra(opts) optional result keys.
  */
 export async function runWindowList(opts, ctx, spec) {
     const site = SITES.compass;
     const paging = rankPaging(opts, { pageSize: spec.pageSize });
-    const window = last7Days(beijingDate(0, nowOf(ctx)));
+    const clock = last7Days(beijingDate(0, nowOf(ctx)));
     const t = await makeTransport(site, opts, ctx);
     try {
+        const window = spec.picker ? await windowViaPicker(t, site, ctx, spec.picker, 'last7', spec.windowLabel ?? spec.label) : clock;
         const list = await readList({
             name: spec.label, ...paging, firstPage: 1,
             readPage: async (page, pageSize) => {
@@ -612,7 +619,7 @@ export async function runWindowList(opts, ctx, spec) {
         return {
             result: {
                 site: site.id, command: spec.command, dateType: window.dateType, dateTypeName: RANK_DATE_TYPE_NAME,
-                window: { begin: window.begin, end: window.end }, ...(spec.extra ? spec.extra(opts) : {}), ...list,
+                window: { begin: window.begin, end: window.end, ...pickerFields(window) }, ...(spec.extra ? spec.extra(opts) : {}), ...list,
             },
         };
     } finally {

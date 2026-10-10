@@ -3,14 +3,25 @@ import assert from 'node:assert/strict';
 import * as liveAccounts from '../src/commands/compass/live-accounts.mjs';
 import * as liveReview from '../src/commands/compass/live-review.mjs';
 import { BOARDS } from '../src/commands/compass/live-common.mjs';
-import { damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { NOW, damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import {
+    LATEST_EARLY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
 import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
 
 // 罗盘 直播复盘 (live-accounts, live-review). Every id, name and number here is made up. Five parts of live-review use the answer shapes the 2026-09-28 captures showed; the trend, the
 // table and the product boards were EMPTY in the capture (the account had no live session), so their rows here follow the page's own front-end code (evidence grade B) and say so in
 // the test names. The clock is the harness's (2026-09-29 10:00 Beijing): the window is 2026-09-22 … 2026-09-28, p_date the epoch of 2026-09-28 00:00 Beijing.
+//
+// live-review reads its page's date picker first (src/commands/compass/picker-window.mjs): the 直播复盘 page (/shop/live-review) has one picker, shop_live_review. The stand-in platform answers
+// its configuration (the usual one: the last day with data is yesterday of the clock, so the windows below are the usual ones); the section at the end of the file runs the command with a last
+// day with data two days before today. live-accounts has no window and reads no configuration.
 
 const COMMANDS = { compass: { 'live-accounts': liveAccounts, 'live-review': liveReview } };
+/** A stand-in platform that also answers the 直播复盘 page's date configuration (the usual one unless `picker` gives another): live-review reads it first; its requests do not reach `sent`. */
+const liveFake = (handler, picker = true) => fakeTransport(handler, { picker });
+// the picker, as a literal: the page asks GET data_range_v2 with these two values (capture live-review.json, record 77)
+const LIVE_PICKER = { biz: 'shop_live_review', path: '/shop/live-review' };
 const AUTHOR = '71234567890123';
 const P_DATE = String(Date.parse('2026-09-28T00:00:00+08:00') / 1000);
 const BASE = `/compass_api/content_live/shop/live_review`;
@@ -126,7 +137,7 @@ readMatrix({
 // ---- live-review: the requests ------------------------------------------------------------------------------------------------------------------------
 
 test('live-review: eight GETs in the page\'s order, each with the base query in the captured key order and the headers of ITS endpoint (only account_overview carries x-e2e-platform)', async () => {
-    const fake = fakeTransport(answerFor());
+    const fake = liveFake(answerFor());
     const r = await go(['--author-id', AUTHOR], fake);
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(fake.sent.map((q) => new URL(q.url).pathname), ORDER.map((p) => PATHS[p]));
@@ -145,13 +156,13 @@ test('live-review: eight GETs in the page\'s order, each with the base query in 
         assert.equal(headerOf(fake.sent[i], 'x-e2e-platform'), undefined, ORDER[i]);
         assert.equal(headerOf(fake.sent[i], 'agw-js-conv'), 'str', ORDER[i]);
     }
-    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
     assert.equal(r.json().authorId, AUTHOR);
 });
 
 test('live-review: --part sends that one request only; --index changes only the trend\'s index_code', async () => {
     for (const part of ORDER) {
-        const fake = fakeTransport(answerFor());
+        const fake = liveFake(answerFor());
         const r = await go(['--author-id', AUTHOR, '--part', part], fake);
         assert.equal(r.code, 0, `${part}: ${r.err}`);
         assert.equal(fake.sent.length, 1, part);
@@ -159,20 +170,20 @@ test('live-review: --part sends that one request only; --index changes only the 
         assert.deepEqual(Object.keys(r.json()).filter((k) => ORDER.includes(k)), [part]);
     }
     for (const code of ['pay_ucnt', 'pay_amt', 'live_duration', 'watch_ucnt_per_hour', 'pay_amt_per_hour']) {
-        const fake = fakeTransport(answerFor({ trend: env({ index_trend: { unit: { [code]: 'number' }, trends: [] } }) }));
+        const fake = liveFake(answerFor({ trend: env({ index_trend: { unit: { [code]: 'number' }, trends: [] } }) }));
         const r = await go(['--author-id', AUTHOR, '--part', 'trend', '--index', code], fake);
         assert.equal(r.code, 0, r.err);
         assert.equal(query(fake.sent[0]).index_code, code);
         assert.equal(r.json().trend.index, code);
     }
-    const other = await go(['--author-id', AUTHOR, '--part', 'cards', '--index', 'pay_amt'], fakeTransport(answerFor()));
+    const other = await go(['--author-id', AUTHOR, '--part', 'cards', '--index', 'pay_amt'], liveFake(answerFor()));
     assert.equal(other.code, 0, 'the index option is only read by the trend');
 });
 
 // ---- live-review: projections ------------------------------------------------------------------------------------------------------------------------
 
 test('live-review overview: the account and the four indexes, each figure read as itself — a unit of nan carries no number (value null) even with one beside it, total_value {} is null', async () => {
-    const r = await go(['--author-id', AUTHOR, '--part', 'overview'], fakeTransport(answerFor()));
+    const r = await go(['--author-id', AUTHOR, '--part', 'overview'], liveFake(answerFor()));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().overview.author, { appId: 1128, authorId: AUTHOR, name: '测试直播账号', type: 3, awemeId: '58123456789', level: 7, industry: '测试行业' });
     assert.deepEqual(r.json().overview.indexes, [
@@ -185,7 +196,7 @@ test('live-review overview: the account and the four indexes, each figure read a
 
 test('live-review cards: the five core figures against the excellent line; price is fen, time keeps the platform\'s number, a real 0 stays 0', async () => {
     const zero = damaged(FIX.cards, (a) => { a.data.card_list[2].index_value = fig('number', 0); });
-    const r = await go(['--author-id', AUTHOR, '--part', 'cards'], fakeTransport(answerFor({ cards: zero })));
+    const r = await go(['--author-id', AUTHOR, '--part', 'cards'], liveFake(answerFor({ cards: zero })));
     assert.equal(r.code, 0, r.err);
     const cards = r.json().cards.cards;
     assert.deepEqual(cards.map((c) => c.index), ['pay_amt', 'live_duration', 'avg_hour_live_show_cnt', 'watch_live_show_cnt_ratio', 'gpm']);
@@ -197,7 +208,7 @@ test('live-review cards: the five core figures against the excellent line; price
 
 test('live-review: abnormal, indexes and roi are read as themselves; a flagged room_info object is passed on as the platform sent it', async () => {
     const flagged = damaged(FIX.abnormal, (a) => { a.data.room_info = { room_id: '7100000000000000009', whatever: 1 }; });
-    const r = await go(['--author-id', AUTHOR], fakeTransport(answerFor({ abnormal: flagged })));
+    const r = await go(['--author-id', AUTHOR], liveFake(answerFor({ abnormal: flagged })));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().abnormal, { days: '近7天', flowFluctuateCount: 3, flowLowCount: 1, roiVersion: 2, roomInfo: { room_id: '7100000000000000009', whatever: 1 } });
     assert.deepEqual(r.json().indexes.indexes, [['watch_ucnt', '观看人数'], ['pay_ucnt', '成交人数'], ['pay_amt', '成交金额'], ['live_duration', '开播时长'], ['watch_ucnt_per_hour', '小时观看'], ['pay_amt_per_hour', '小时成交']].map(([code, name]) => ({ code, name })));
@@ -205,7 +216,7 @@ test('live-review: abnormal, indexes and roi are read as themselves; a flagged r
 });
 
 test('live-review trend (rows per the page\'s code, grade B): points, the flagged point\'s problem room, optional fields null', async () => {
-    const r = await go(['--author-id', AUTHOR, '--part', 'trend'], fakeTransport(answerFor()));
+    const r = await go(['--author-id', AUTHOR, '--part', 'trend'], liveFake(answerFor()));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().trend, {
         index: 'watch_ucnt', unit: { word: 'number', name: 'count' },
@@ -215,13 +226,13 @@ test('live-review trend (rows per the page\'s code, grade B): points, the flagge
         ],
     });
     const bare = damaged(FIX.trend, (a) => { a.data.index_trend.trends = [{ horizontal: 7, vertical: 0, point_name: 1 }]; });
-    const b = await go(['--author-id', AUTHOR, '--part', 'trend'], fakeTransport(answerFor({ trend: bare })));
+    const b = await go(['--author-id', AUTHOR, '--part', 'trend'], liveFake(answerFor({ trend: bare })));
     assert.equal(b.code, 0, b.err);
     assert.deepEqual(b.json().trend.points, [{ label: 7, value: 0, series: 1, timestamp: null, name: null, problemRoom: null }], 'a number label is kept, a real 0 stays 0');
 });
 
 test('live-review table (rows per the page\'s code, grade B): the columns, the groups, the rows with their figures — a nan figure is null, a missing one null, live_start_ts is not a metric column', async () => {
-    const r = await go(['--author-id', AUTHOR, '--part', 'table'], fakeTransport(answerFor()));
+    const r = await go(['--author-id', AUTHOR, '--part', 'table'], liveFake(answerFor()));
     assert.equal(r.code, 0, r.err);
     const t = r.json().table;
     assert.deepEqual(t.columns, [{ indicator: 'live_show_cnt', label: '曝光次数' }, { indicator: 'watch_cnt', label: '观看次数' }, { indicator: 'pay_amt', label: '成交金额' }, { indicator: 'live_start_ts', label: '开播时间' }]);
@@ -241,7 +252,7 @@ test('live-review table (rows per the page\'s code, grade B): the columns, the g
 });
 
 test('live-review products (rows per the page\'s code, grade B): each board\'s amount is read from ITS key — pay_amt, gpm (price: fen) and new_pay_ucnt (a count) — and never from another board\'s', async () => {
-    const r = await go(['--author-id', AUTHOR, '--part', 'products'], fakeTransport(answerFor()));
+    const r = await go(['--author-id', AUTHOR, '--part', 'products'], liveFake(answerFor()));
     assert.equal(r.code, 0, r.err);
     const b = r.json().products.boards;
     assert.deepEqual(Object.keys(b), ['pay_amt_board', 'gpm_board', 'new_pay_ucnt_board']);
@@ -253,13 +264,13 @@ test('live-review products (rows per the page\'s code, grade B): each board\'s a
 });
 
 test('live-review: an account with no live session answers empty trend, table and boards — a result, not an error; the page-level lists themselves must still be there', async () => {
-    const r = await go(['--author-id', AUTHOR], fakeTransport(answerFor(EMPTY)));
+    const r = await go(['--author-id', AUTHOR], liveFake(answerFor(EMPTY)));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().trend.points, []);
     assert.deepEqual(r.json().table.rows, []);
     assert.deepEqual(Object.values(r.json().products.boards).map((b) => b.rows), [[], [], []]);
     for (const [part, fn] of [['trend', (a) => { delete a.data.index_trend.trends; }], ['table', (a) => { delete a.data.data_result; }], ['products', (a) => { delete a.data.gpm_board; }]]) {
-        const bad = await go(['--author-id', AUTHOR, '--part', part], fakeTransport(answerFor({ [part]: damaged(EMPTY[part], fn) })));
+        const bad = await go(['--author-id', AUTHOR, '--part', part], liveFake(answerFor({ [part]: damaged(EMPTY[part], fn) })));
         assert.equal(bad.code, 1, part);
         assert.match(bad.err, /SCHEMA_MISMATCH/, part);
     }
@@ -378,7 +389,7 @@ test('live-review: a changed answer is SCHEMA_MISMATCH (exit 1, nothing printed)
     let n = 0;
     for (const [part, cases] of Object.entries(BREAKERS)) {
         for (const [what, fn] of Object.entries(cases)) {
-            const r = await go(['--author-id', AUTHOR, '--part', part], fakeTransport(answerFor({ [part]: damaged(FIX[part], fn) })));
+            const r = await go(['--author-id', AUTHOR, '--part', part], liveFake(answerFor({ [part]: damaged(FIX[part], fn) })));
             assert.equal(r.code, 1, `${part}: ${what}`);
             assert.match(r.err, /SCHEMA_MISMATCH/, `${part}: ${what}`);
             assert.equal(r.out, '', `${part}: ${what}: nothing is printed`);
@@ -390,7 +401,7 @@ test('live-review: a changed answer is SCHEMA_MISMATCH (exit 1, nothing printed)
 });
 
 test('live-review: the first part that breaks ends the run and nothing of the parts before it is printed as if it were the whole', async () => {
-    const r = await go(['--author-id', AUTHOR], fakeTransport(answerFor({ roi: damaged(FIX.roi, (a) => { delete a.data.ad_roi_info; }) })));
+    const r = await go(['--author-id', AUTHOR], liveFake(answerFor({ roi: damaged(FIX.roi, (a) => { delete a.data.ad_roi_info; }) })));
     assert.equal(r.code, 1);
     assert.match(r.err, /SCHEMA_MISMATCH/);
     assert.equal(r.out, '');
@@ -398,29 +409,29 @@ test('live-review: the first part that breaks ends the run and nothing of the pa
 
 test('live-review: the platform\'s own refusal passes through with its code and words; a login answer is 77 — each stops the run at that request', async () => {
     const seen = [];
-    const refuse = fakeTransport((req) => { seen.push(new URL(req.url).pathname); return new URL(req.url).pathname === PATHS.cards ? { st: 100704, msg: '测试：服务器错误' } : FIX.overview; });
+    const refuse = liveFake((req) => { seen.push(new URL(req.url).pathname); return new URL(req.url).pathname === PATHS.cards ? { st: 100704, msg: '测试：服务器错误' } : FIX.overview; });
     const a = await go(['--author-id', AUTHOR], refuse);
     assert.equal(a.code, 1);
     assert.match(a.err, /PLATFORM_ERROR.*st 100704 — 测试：服务器错误/);
     assert.deepEqual(seen, [PATHS.overview, PATHS.cards], 'the run stopped at the request that got the refusal');
-    const login = await go(['--author-id', AUTHOR], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })));
+    const login = await go(['--author-id', AUTHOR], liveFake(() => ({ st: 10008, msg: '账号未登录' })));
     assert.equal(login.code, 77);
     assert.match(login.err, /SESSION_EXPIRED/);
 });
 
 test('live-review: --raw keeps every platform answer by part name (and still checks them)', async () => {
-    const r = await go(['--author-id', AUTHOR, '--raw'], fakeTransport(answerFor()));
+    const r = await go(['--author-id', AUTHOR, '--raw'], liveFake(answerFor()));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(Object.keys(r.json().response), ORDER);
     assert.deepEqual(r.json().response.trend, FIX.trend);
     assert.equal(r.json().overview, undefined);
-    const broken = await go(['--author-id', AUTHOR, '--raw'], fakeTransport(answerFor({ roi: damaged(FIX.roi, (a) => { delete a.data; }) })));
+    const broken = await go(['--author-id', AUTHOR, '--raw'], liveFake(answerFor({ roi: damaged(FIX.roi, (a) => { delete a.data; }) })));
     assert.equal(broken.code, 1);
     assert.match(broken.err, /SCHEMA_MISMATCH/);
 });
 
 test('live-review: usage errors send nothing and open no transport — the account is required and digits, --part and --index are own keys only', async () => {
-    const fake = fakeTransport(() => { throw new Error('nothing may be sent'); });
+    const fake = liveFake(() => { throw new Error('nothing may be sent'); });
     const argvs = [
         [], ['--author-id'], ['--author-id', 'abc'], ['--author-id', '0123'], ['--author-id', '-5'], ['--author-id', '1.5'], ['--author-id', '7123456789012345678901234567890123'], ['--author-id', ''],
         ['--author-id', AUTHOR, '--part', 'constructor'], ['--author-id', AUTHOR, '--part', '__proto__'], ['--author-id', AUTHOR, '--part', 'toString'], ['--author-id', AUTHOR, '--part', 'all'], ['--author-id', AUTHOR, '--part', ''],
@@ -437,16 +448,16 @@ test('live-review: usage errors send nothing and open no transport — the accou
 
 test('live-review over HTTP: the same eight GETs through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request (the first part), never "no live session"', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch(({ url }) => { const name = ORDER.find((p) => PATHS[p] === url.pathname); return JSON.parse(JSON.stringify(FIX[name])); });
+    const ok = fakeFetch(withPickerFetch(({ url }) => { const name = ORDER.find((p) => PATHS[p] === url.pathname); return JSON.parse(JSON.stringify(FIX[name])); }));
     const a = await runHttpMain(['compass', 'live-review', '--author-id', AUTHOR, '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: COMMANDS, now: () => Date.parse('2026-09-29T10:00:00+08:00') } });
     assert.equal(a.code, 0, a.err);
-    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), ORDER.map((p) => PATHS[p]));
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [RANGE, ...ORDER.map((p) => PATHS[p])], 'the page\'s date configuration first, then the eight parts');
     assert.equal(a.json().transport.kind, 'http');
-    const empty = fakeFetch(() => new Response('', { status: 200 }));
+    const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
     const b = await runHttpMain(['compass', 'live-review', '--author-id', AUTHOR, '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands: COMMANDS, now: () => Date.parse('2026-09-29T10:00:00+08:00') } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-    assert.equal(empty.calls.length, 1, 'no retry, and the run stopped at the first part');
+    assert.equal(dataCalls(empty).length, 1, 'no retry, and the run stopped at the first part (after the one configuration read)');
     assert.equal(b.out, '');
 });
 
@@ -473,4 +484,165 @@ test('live-review and live-accounts: help says what they read, the window, which
     assert.match(liveReview.help, /grade B/);
     assert.match(liveReview.help, /--author-id <id>/);
     assert.match(liveReview.help, /nan = no value/);
+});
+
+// ---- live-review reads its page's date picker first --------------------------------------------------------------------------------------------
+// The 直播复盘 page (/shop/live-review) asks GET data_range_v2 with data_type shop_live_review and that path before it asks for the account list or any review part (capture live-review.json: the
+// configuration at record 77, account_list at 78, the review parts at 92 … 109), and every part is asked with the picker's value (page code shop_live_review.543fad5a.js: the picker @3795, its onChange
+// @4778 puts { date_type, begin_date, end_date, is_activity, p_date } into the page's common parameters, p_date being the configuration's own max_date). `compass live-review` needs --author-id, so the
+// 02:38 sweep on 2026-10-10 did not run it (exit 2); run at 03:18 the same night with an author id from live-accounts, with the 7 days ending "yesterday" by the clock (2026-10-09), it was accepted (exit 0, 8 requests).
+
+const LIVE_BASE = 'https://compass.jinritemai.com/compass_api/content_live/shop/live_review';
+/** What the command sent with the test clock BEFORE it read the configuration (printed from the parent commit, author 71234567890123): the usual case must still send exactly this. */
+const BASE_BEFORE = 'data_range=0&date_type=21&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&is_activity=false&p_date=1790524800&app_id=1128&author_id=71234567890123';
+const URLS_BEFORE = [
+    `${LIVE_BASE}/account_overview?${BASE_BEFORE}`,
+    `${LIVE_BASE}/formula_info?${BASE_BEFORE}`,
+    `${LIVE_BASE}/abnormal_overview?${BASE_BEFORE}`,
+    `${LIVE_BASE}/query_index?${BASE_BEFORE}`,
+    `${LIVE_BASE}/roi_info?${BASE_BEFORE}`,
+    `${LIVE_BASE}/live_trend?${BASE_BEFORE}&index_code=watch_ucnt`,
+    `${LIVE_BASE}/trend_analysis_table?${BASE_BEFORE}&index_selected=&sort_field=&is_asc=false`,
+    `${LIVE_BASE}/product_board_v2?${BASE_BEFORE}`,
+];
+const HEADERS_BEFORE = [[['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']], ...Array.from({ length: 7 }, () => [['Agw-Js-Conv', 'str']])];
+const epochDay = (day) => String(Date.parse(`${day}T00:00:00+08:00`) / 1000);
+const earlyFake = (answers = answerFor()) => liveFake(answers, { config: pickerConfig({ latest: LATEST_EARLY }) });
+const WINDOW_EARLY = { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' };
+
+test('live-review: the first request is the page\'s date configuration (shop_live_review, /shop/live-review); the eight parts follow with the dates the configuration gives - a last day with data two days before today, no request carries yesterday - and the result and ONE note say so', async () => {
+    const fake = earlyFake();
+    const r = await go(['--author-id', AUTHOR], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, ...ORDER.map((p) => PATHS[p])], 'the configuration alone first, once, then the eight parts in the page\'s order');
+    assertConfigRequest(fake.order[0], LIVE_PICKER);
+    assert.deepEqual(liveReview.PICKER, LIVE_PICKER);
+    for (const req of fake.sent) {
+        const q = query(req);
+        assert.deepEqual([q.date_type, q.begin_date, q.end_date, q.p_date], ['21', '2026/09/21 00:00:00', '2026/09/27 00:00:00', epochDay('2026-09-27')], new URL(req.url).pathname);
+    }
+    assert.doesNotMatch(fake.sent.map((x) => x.url).join('\n'), /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, WINDOW_EARLY);
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘直播复盘: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('live-review: the note is on stderr BEFORE the first part is asked - not after the parts, not after the first one, not when the transport closes - and it stays the only note whichever part the platform refuses', async () => {
+    // At night the case the note explains is a part being refused (st 100008 for the clock's window): the note must already be there when the part request is made, and be the only one. live-review is the one
+    // command of its family that calls pickerWindow itself, so the shared runners' ordering tests (compass-picker-runners.test.mjs) do not cover it.
+    const note = '[WINDOW_NOT_YESTERDAY] 罗盘直播复盘: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n';
+    const notes = (text) => text.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length;
+    for (const refused of ORDER) {
+        for (const argv of [['--author-id', AUTHOR], ['--author-id', AUTHOR, '--part', refused]]) {
+            const atRequest = [];
+            const ok = answerFor();
+            const fake = earlyFake((req) => {
+                atRequest.push(fake.stderrNow());
+                return new URL(req.url).pathname === PATHS[refused] ? { st: 100704, msg: '测试：服务器错误' } : ok(req);
+            });
+            const at = `${argv.slice(2).join(' ') || 'all parts'}, ${refused} refused`;
+            const r = await go(argv, fake);
+            assert.equal(r.code, 1, `${at}: ${r.err}`);
+            assert.match(r.err, /\[PLATFORM_ERROR\] 罗盘直播复盘.+: st 100704 — 测试：服务器错误/, at);
+            const asked = argv.includes('--part') ? 1 : ORDER.indexOf(refused) + 1;
+            assert.deepEqual(atRequest, Array.from({ length: asked }, () => note), `${at}: the run ended at the refused part, and the note was already written when each part request was made`);
+            assert.equal(notes(r.err), 1, `${at}: the only note`);
+            assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), `${at}: before the refusal`);
+            assert.equal(r.out, '', `${at}: no result`);
+        }
+    }
+});
+
+test('live-review: with a last day with data of yesterday every request is byte-for-byte the one sent before the configuration was read - the same URLs, the same per-endpoint headers, p_date included - and the run is silent', async () => {
+    const fake = liveFake(answerFor());
+    const r = await go(['--author-id', AUTHOR], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, ...ORDER.map((p) => PATHS[p])]);
+    assert.deepEqual(fake.sent.map((x) => x.url), URLS_BEFORE);
+    assert.deepEqual(fake.sent.map((x) => x.headers), HEADERS_BEFORE, 'only account_overview carries x-e2e-platform; the configuration read carries Agw-Js-Conv alone');
+    for (const x of fake.sent) { assert.equal(x.method, 'GET'); assert.equal(x.body, null); }
+    assert.equal(r.err, '');
+    assert.equal(r.json().window.endsYesterday, true);
+    // the picker's own rule when the configuration has no entry for 近7天: the 7 days ending the last day with data - the same window
+    const bare = liveFake(answerFor(), { config: pickerConfig({ without: [21] }) });
+    const b = await go(['--author-id', AUTHOR], bare);
+    assert.equal(b.code, 0, b.err);
+    assert.deepEqual(bare.sent.map((x) => x.url), URLS_BEFORE);
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('live-review: p_date is the epoch of the configuration\'s own max_date, as the page sends it (its onChange: p_date = the picker configuration\'s max_date) - not recomputed from the clock', async () => {
+    // the usual case and the early case: the window ends on the configuration's max_date, so p_date is the epoch of the window's last day
+    const early = earlyFake();
+    await go(['--author-id', AUTHOR, '--part', 'cards'], early);
+    assert.equal(query(early.sent[0]).p_date, '1790438400', '2026-09-27 00:00 Beijing');
+    // a configuration whose entry for 近7天 ends one day BEFORE its max_date (not seen on the platform): the window ends where the entry ends, p_date stays the configuration's max_date
+    const own = liveFake(answerFor(), { config: pickerConfig({ own: { 21: { from: '2026-09-21', to: '2026-09-27' } } }) });
+    const o = await go(['--author-id', AUTHOR, '--part', 'cards'], own);
+    assert.equal(o.code, 0, o.err);
+    assert.deepEqual([query(own.sent[0]).end_date, query(own.sent[0]).p_date], ['2026/09/27 00:00:00', epochDay('2026-09-28')]);
+    assert.deepEqual([o.json().window.end, o.json().window.latestDate], ['2026-09-27', '2026-09-28']);
+    // a configuration with no max_date (0) but a range of its own for 近7天 (not seen either): the page would send p_date 0; the command keeps the one value it has always sent, the window's last day
+    const none = liveFake(answerFor(), { config: pickerConfig({ latest: 0, own: { 21: { from: '2026-09-22', to: '2026-09-28' } } }) });
+    const n = await go(['--author-id', AUTHOR, '--part', 'cards'], none);
+    assert.equal(n.code, 0, n.err);
+    assert.deepEqual([query(none.sent[0]).end_date, query(none.sent[0]).p_date], ['2026/09/28 00:00:00', epochDay('2026-09-28')]);
+    assert.equal(n.json().window.latestDate, null);
+});
+
+test('live-review: a configuration that cannot be read ends the run with its own error before any part is asked - nothing falls back to yesterday, nothing is sent twice', async () => {
+    for (const [what, f] of Object.entries(configFailures('罗盘直播复盘', { otherShape: FIX.overview }))) {
+        for (const argv of [['--author-id', AUTHOR], ['--author-id', AUTHOR, '--part', 'trend']]) {
+            const fake = liveFake(() => { throw new Error('must not send'); }, { config: f.config, status: f.status ?? 200 });
+            const r = await go(argv, fake);
+            assert.equal(r.code, f.code, `${what} ${argv.join(' ')}: ${r.err}`);
+            assert.match(r.err, f.error, what);
+            assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+            assert.deepEqual(pathsOf(fake.order), [RANGE], `${what}: the configuration was asked once and nothing after it`);
+            assert.equal(fake.sent.length, 0, what);
+            assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, what);
+        }
+    }
+});
+
+test('live-review: --part and --raw change nothing about the window - the configuration is read once, whatever the parts; a usage error is raised before the transport exists', async () => {
+    for (const part of ORDER) {
+        const one = earlyFake();
+        const r = await go(['--author-id', AUTHOR, '--part', part], one);
+        assert.equal(r.code, 0, `${part}: ${r.err}`);
+        assert.deepEqual(pathsOf(one.order), [RANGE, PATHS[part]], `--part ${part}: one configuration read, then that part`);
+        assert.deepEqual([query(one.sent[0]).end_date, query(one.sent[0]).p_date], ['2026/09/27 00:00:00', epochDay('2026-09-27')], part);
+        assert.equal(r.err.split('\n').filter(Boolean).length, 1, `${part}: and one note`);
+    }
+    const raw = earlyFake();
+    const w = await go(['--author-id', AUTHOR, '--raw'], raw);
+    assert.equal(w.code, 0, w.err);
+    assert.deepEqual(pathsOf(raw.order), [RANGE, ...ORDER.map((p) => PATHS[p])]);
+    assert.deepEqual(Object.keys(w.json().response), ORDER);
+    assert.deepEqual(w.json().window, WINDOW_EARLY);
+    const none = liveFake(() => { throw new Error('must not send'); });
+    for (const argv of [[], ['--author-id', 'abc'], ['--author-id', AUTHOR, '--part', 'all']]) assert.equal((await go(argv, none)).code, 2, argv.join(' '));
+    assert.deepEqual([none.order.length, none.box.made], [0, 0], 'not even the configuration is read');
+});
+
+test('live-review over HTTP: the configuration is read first through fetch in the picker\'s form, then the eight parts with its window; a wall on the configuration ends the run after that one request', async () => {
+    const file = sessionAt(['compass']);
+    const extra = { commands: COMMANDS, now: NOW };
+    const args = ['compass', 'live-review', '--author-id', AUTHOR, '--transport', 'http', '--session-file', file];
+    const early = fakeFetch(withPickerFetch(({ url }) => { const name = ORDER.find((p) => PATHS[p] === url.pathname); return JSON.parse(JSON.stringify(FIX[name])); }, () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttpMain(args, { fetch: early, extra });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(early.calls.map((x) => new URL(x.url).pathname), [RANGE, ...ORDER.map((p) => PATHS[p])]);
+    const [first, ...rest] = early.calls;
+    assert.equal(first.method, 'GET');
+    assert.deepEqual([...new URL(first.url).searchParams], [['data_type', LIVE_PICKER.biz], ['path', LIVE_PICKER.path]]);
+    assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+    assert.deepEqual(rest.map((x) => new URL(x.url).searchParams.get('end_date')), ORDER.map(() => '2026/09/27 00:00:00'));
+    assert.deepEqual(rest.map((x) => new URL(x.url).searchParams.get('p_date')), ORDER.map(() => epochDay('2026-09-27')));
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 9, 'the configuration read is one request more than the eight parts');
+    assert.match(r.err, /\[WINDOW_NOT_YESTERDAY\]/);
+    const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+    const w = await runHttpMain(args, { fetch: wall, extra });
+    assert.equal(w.code, 76, w.err);
+    assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
 });

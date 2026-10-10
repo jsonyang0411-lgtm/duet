@@ -21,6 +21,7 @@ export const NAME_PATH = '/ad/api/pmc/v1/ad/name/update';
 export const ROI_PATH = '/ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi';
 export const WRITE_PATHS = [OP_PATH, BUDGET_PATH, NAME_PATH, ROI_PATH];
 export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
+export const USER_INFO_PATH = '/ad/api/v1/account/user/info';
 /**
  * The flags the fake platform's whitelist holds unless a test gives its own (`state.whitelist`): none of the ones that choose the 乘方 table (pmc_overall_list_v2 is absent), so a 乘方 plan is
  * written with the bodies the commands always built. `state.whitelistMode` 'error' / 'wall' / 'empty' / 'garbled' breaks the answer; `state.whitelistReads` counts the reads.
@@ -75,6 +76,8 @@ const okResults = (ids, objectId = (id) => id) => ({ status_code: 0, message: 's
  * `state.nameData` is the `data` the rename answers with (default {}).
  * `state.precheck[id]` is what the pre-check answers for a plan (default: Pass); `state.precheckMode` 'error' / 'wall' / 'garbled' breaks it.
  * `state.whitelist` is the flag map the account's get-whitelist answers (DEFAULT_WHITELIST when none is given), `state.whitelistMode` breaks that answer, `state.whitelistReads` counts the reads.
+ * `state.abParams` is the account's A/B parameters in user/info's abInfo.parameters (an object, or a text for a broken one; none: user/info has no abInfo), `state.userInfoMode` 'error' / 'wall'
+ * breaks that answer, `state.userInfoReads` counts the reads of user/info (the identity check's own too) and `state.userInfoQueries` keeps their queries.
  * `state.readBroken(id)` replaces the detail answer; `state.deletedDetail = 'error'` makes the detail of a deleted plan (adDeliveryType 4) a
  * business error ("the plan does not exist") instead of the plan. `state.bodies` collects every write body, `state.checks` every pre-check body.
  */
@@ -128,7 +131,19 @@ export function platform(state) {
     };
     return ({ url, body }) => {
         const p = url.pathname;
-        if (p === '/ad/api/v1/account/user/info') return identityAnswer({ shop: state.shop ?? SHOP, aavid: url.searchParams.get('aavid') });
+        if (p === USER_INFO_PATH) {
+            state.userInfoReads = (state.userInfoReads ?? 0) + 1;
+            state.userInfoQueries = [...(state.userInfoQueries ?? []), Object.fromEntries(url.searchParams)];
+            if (state.userInfoMode === 'error') return { status_code: 40003, message: '服务繁忙，请稍后再试' };
+            if (state.userInfoMode === 'wall') return raw({ sent: true, status: 429, text: '{}', headerNames: [] });
+            if (state.userInfoMode === 'login') return { status_code: 40101, message: '登录信息已失效，请重新登录' };
+            if (state.userInfoMode === 'lost') throw lostConnection();
+            if (state.userInfoMode === 'nodata') return { status_code: 0, message: 'success' };
+            const answer = identityAnswer({ shop: state.shop ?? SHOP, aavid: url.searchParams.get('aavid') });
+            // `state.abParams` (an object, or a text for a broken one) is the account's A/B parameters, as user/info carries them in abInfo.parameters (a JSON text); without it the answer has no abInfo
+            if (state.abParams === undefined) return answer;
+            return { ...answer, data: { ...answer.data, abInfo: { parameters: typeof state.abParams === 'string' ? state.abParams : JSON.stringify(state.abParams), rspType: 1 } } };
+        }
         if (p === WHITELIST_PATH) {
             state.whitelistReads = (state.whitelistReads ?? 0) + 1;
             state.whitelistQueries = [...(state.whitelistQueries ?? []), Object.fromEntries(url.searchParams)];

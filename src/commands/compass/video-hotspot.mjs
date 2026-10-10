@@ -16,6 +16,14 @@
 //   author { author_id, nick_name } }), self_related_product_list (cell_type 70 with NO product_list key: the shop has none on these words). What hot_value measures and what the levels mean are
 //   the page's (not established here); hot_level 1 in the request is the platform's filter value (the rows came in three levels).
 //
+//
+// NO WINDOW (checked 2026-10-10, not converted to a date picker's window with the other 短视频 commands). The request carries NO date: its query keys are page_no, page_size, is_asc, industry_id, cate_ids, sort_field,
+// hot_level, rank_type (capture video-overview.json, record 137, between the category lookups at 128 / 129 and top_videos at 138), and the page code agrees - the block (content/static/js/async/1827.045a72d5.js
+// @62930) reads the page store's dateValue but uses only its own industry and category ids as the request's parameters. So there is no window to take from the date picker (video_rebuild) and this command reads no
+// date configuration. What the result calls dateType 21 / 近7天 / window is runRankBoard's default (the 7 days ending yesterday by the clock) and is NOT SENT to the platform - the board's own date is its
+// updatedAt. At 02:38 on 2026-10-10 `dy compass video-hotspot` with no arguments worked (two requests) and was accepted; no date was in its request, which is probably why the clock's window did not matter to it (an inference - the platform said
+// nothing about it). It exited 0 again at 03:49 and at 04:07 that night (page transport, read only, default arguments; the main window's runs, kept outside the repository).
+//
 // Not seen: a page after the first, another category, another sort / level / rank type, an empty board, a self-related product. HTTP form: not yet checked.
 
 import { LIST_OPTIONS, rowsField } from '../../read.mjs';
@@ -41,7 +49,8 @@ export const help = `dy compass video-hotspot — 罗盘 热点榜: the hot word
 ${categoryHelp(1, SCENE, { level: 1, shape: '<first-level category id>' })}${rankListHelp(PAGE_SIZE)}  --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Market data of one category, not the shop's own figures. The filters are the page's own and the only ones seen sent (sort_field hot_value, hot_level 1, rank_type 1): none is offered.
+Market data of one category, not the shop's own figures. The filters are the page's own and the only ones seen sent (sort_field hot_value, hot_level 1, rank_type 1): none is offered. The request carries no date
+(the page sends none): the result's dateType 21 / 近7天 / window is the shared board runner's default, the 7 days ending yesterday by the clock, and is not sent; the board's own date is updatedAt.
 Each row: rank, word (the hot word), wordCode (the platform's code for it), hotValue (the platform's number), hotLevel (the platform's text: S级 / A级 / B级 in the capture), relatedProductCount /
 relatedVideoCount / selfRelatedProductCount (the platform's counts, above the few items listed), relatedProducts [{ productId, name, status / statusName (the front end's product enum),
 auditStatus (code) }], relatedVideos [{ videoId, title, publishTime (Beijing time; also publishTimestamp), duration (the platform's number, unit not stated), status / statusName, isEcom,

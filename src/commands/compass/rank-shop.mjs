@@ -1,7 +1,7 @@
 // `compass rank-shop`: the 罗盘 市场 › 店铺榜 — the shops of one category, ranked (page /shop/chance/rank-shop).
 //
 // Same request the page sends (captured 2026-09-28): GET /compass_api/shop/mall/market/shop_rank
-//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), activity_id "",
+//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the window the page's date picker gives; as captured, the 7 days ending the capture day's yesterday), activity_id "",
 //   is_activity false, rank_type 0, content_type 0, brand_type 0, pay_amt_lower -1, pay_amt_upper -1, sort_field pay_amt,
 //   page_no, page_size 20, industry_id, category_id = ONE second-level category id (this list sends the id alone; the
 //   other lists send "<first-level>,<second-level>"), and index_selected = pay_amt,pay_cnt,product_show_ucnt,
@@ -20,6 +20,21 @@
 // as active. No option changes any of them.
 // The window and the category are described in market-common.mjs: 近7天 only; the category is the page's default (read from
 // cate_list scene 6) unless --industry-id / --category-id give another.
+//
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 店铺榜 page asks GET /compass_api/config_center/data_range_v2 with data_type market_shop_rank_abnormal_gmv and path
+// /shop/chance/rank-shop once on load, before the board and the benchmark (capture rank-shop.json, 2026-09-28: the configuration at record 79, cate_list at 98, shop_benchmark_list at 99, shop_rank at 101), and the
+// picker ends its 近7天 window at the last day the platform has data for - usually yesterday, in the early hours the day before. The page has this one picker only, so the order of the captured requests is not
+// ambiguous; the page code agrees: the 总榜 tab's picker is built with bizType "market_shop_rank_abnormal_gmv" (the default of the picker component; the 搜索榜 tab has market_shop_rank_search_abnormal_gmv, another
+// board), its dateValue goes into the page's store, and the board request is built from that dateValue first, before index_selected, rank_type and the category (shop_market/static/js/shop_rank_shop.17d5d2f6.js
+// @155742, @161777). This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass rank-shop` with no arguments answered [PLATFORM_ERROR] st 100008 :: 店铺榜 page 1:
+// st <digits> — 日期校验失败 (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the
+// day). It now reads the configuration first and alone - before the category lookup (src/commands/compass/picker-window.mjs, through runRankBoard's spec.picker: one GET, the picker's own request) - and takes the
+// window from it: the configuration's range for 近7天 (data_range_map 21) when it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr
+// ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another
+// shape) ends the run before the category and the board, with its own error: nothing falls back to "yesterday" and nothing is retried.
+// SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
+// configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38 the clock's window had been refused (st 100008, above): the
+// platform accepts the window the picker gives on THIS endpoint. NOT SEEN: the rows against the page's display; pages after the first; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (seen 2026-09-28, page 1 only): { st: 0, msg: "", data: { module_data: { search_shop_rank: {
 //   compass_general_table_value: { basic_meta, data: [{ cell_info, extra }…], data_key_list, meta: [], page_result:
@@ -58,6 +73,8 @@ import {
 export const METRICS = ['pay_amt', 'pay_cnt', 'product_show_ucnt', 'pay_user_unit_price', 'product_click_ucnt', 'pay_ucnt'];
 const PAGE_SIZE = 20;
 const SCENE = 6;
+/** The date picker of the page (店铺榜, /shop/chance/rank-shop; the 总榜 tab's): its configuration is read first, and the window follows from it (see the header). rank-shop-benchmark reads the same picker. */
+export const PICKER = Object.freeze({ biz: 'market_shop_rank_abnormal_gmv', path: '/shop/chance/rank-shop' });
 
 export const options = { ...LIST_OPTIONS, ...CATEGORY_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' } };
 
@@ -66,8 +83,14 @@ export const help = `dy compass rank-shop — 罗盘 店铺榜: the shops of one
 ${categoryHelp(1, SCENE)}${rankListHelp(PAGE_SIZE)}  --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21, the 7 days ending yesterday, Beijing time); no other window has been seen
-sent to this endpoint, so none is offered. Sorted by pay_amt, as the page: the 总榜 (overall) tab in its TOP200 mode
+Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21) — the 7 days the page's date picker gives, ending the last day the platform has data for (usually yesterday, Beijing time; in the early hours the day before).
+The command reads the picker's date configuration first (GET /compass_api/config_center/data_range_v2, data_type ${PICKER.biz}, path ${PICKER.path}; one request, before the category lookup and the board, alone) and
+takes the configuration's own range for 近7天 (min_date … max_date) when it sets both (not 0), otherwise the 7 days ending its max_date (the last day with data). The clock does not decide: found live at 02:38 on
+2026-10-10 this command, which sent the 7 days ending yesterday (2026-10-09), was refused — st 100008 「日期校验失败」; the configurations read at 02:44 said the platform's last day with data was 2026-10-08. With the picker's window (2026-10-02 … 2026-10-08) the command exited 0 at 03:52 and again at 04:08 (read only, page transport, default arguments): the platform accepts the window the picker gives on this endpoint. When the
+window does not end yesterday (Beijing) one note says so on stderr — [WINDOW_NOT_YESTERDAY], before the board is asked — and the result's window says it too: { begin, end, latestDate (the configuration's last day with
+data), endsYesterday, from (data_range_map 21, or max_date − 6 days) }. A configuration that cannot be read (an error, a verification wall, a login that is gone, another shape) ends the run before the category lookup,
+with its own error: nothing falls back to "yesterday" and nothing is retried. compass date-windows --biz ${PICKER.biz} --path ${PICKER.path} shows what the page reads. No other window has been seen sent to this
+endpoint, so none is offered. Sorted by pay_amt, as the page: the 总榜 (overall) tab in its TOP200 mode
 (rank_type 0, no pay-amount filter); the 飙升榜 tab and the three ROUND10 positions were never requested here.
 The platform puts YOUR OWN shop's row first on page 1 (is_self, exact values, your own rank). It is returned apart, as
 "self"; "rows" are the board's shops only. Each row: rank, lastRank (null when the shop had none), rankChange (= lastRank −
@@ -76,8 +99,9 @@ metrics and products (up to 3: productId, name, status / statusName (the front e
 metrics (labels from the page's own indicator config): pay_amt 用户支付金额, pay_cnt 成交订单数, product_show_ucnt 商品曝光人数,
 pay_user_unit_price 客单价, product_click_ucnt 商品点击人数, pay_ucnt 商品成交人数. Each metric is { unit, unitCode, value,
 lower, upper }: OTHER shops' figures are RANGES (lower / upper, value null); only "self" has exact values. unit fen = 分 (the
-page shows 元 = / 100), count. total is the platform's own count of the board. Not verified: the page's display, pages
-after the first, other categories, the caller's own shop being among the board rows.
+page shows 元 = / 100), count. total is the platform's own count of the board. Not verified: the page's display (no row
+was compared with it), pages after the first, other categories, the caller's own shop being among the board rows; the HTTP form of the configuration read (over HTTP only the
+shop_product_list picker's was read, at 02:56).
 `;
 
 /**
@@ -118,7 +142,7 @@ export function shopRow(row) {
 export function run(opts, ctx) {
     return runRankBoard(opts, ctx, {
         command: 'rank-shop', label: '店铺榜', path: '/compass_api/shop/mall/market/shop_rank',
-        pageSize: PAGE_SIZE, categoryParts: 1, scene: SCENE,
+        pageSize: PAGE_SIZE, categoryParts: 1, scene: SCENE, picker: PICKER,
         query: ({ page, pageSize, window, category }) => ({
             ...windowQuery(window), activity_id: '', is_activity: 'false', index_selected: METRICS.join(','), rank_type: '0',
             industry_id: category.industryId, category_id: category.categoryId, content_type: '0', brand_type: '0',

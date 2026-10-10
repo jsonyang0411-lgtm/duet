@@ -33,6 +33,43 @@ import { SITES } from '../../sites.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { APP_HEADERS, chartOf, mismatch, pageWindow, todayOf, windowQuery, windowResult } from './common.mjs';
 import { cellValue } from './market-common.mjs';
+import { pickerWindow } from './picker-window.mjs';
+
+// THE WINDOW OF THESE PAGES IS THEIR DATE PICKER'S, NOT THE CLOCK'S (CHANGED 2026-10-10). Every command of the 售后分析 page (/shop/service/aftersales-analysis) and of the 客服分析 page
+// (/shop/service/customer-analysis) used to send the 30 days ending yesterday by the clock; at 02:38 on 2026-10-10 the platform refused that on all of them whose line the main window's sweep recorded
+// (st 100008 「日期校验失败」: its last day with data was then the day before yesterday - the facts file compass-night-windows-facts.md, kept outside the repository, sections 1 and 2). The pages
+// do not use the clock: each has ONE date picker, which asks the platform for its date configuration first and ends its window at the last day the platform has data for. The evidence, per command
+// in its own header, once here for both pages (picker names, paths, record numbers and offsets of page code only - no value of an account):
+//  - the raw page captures of 2026-09-28 (read with the order-only helper, nothing printed but picker names, paths and dates): aftersales.json has GET data_range_v2 with data_type
+//    shop_promise_after_sale_analysis and path /shop/service/aftersales-analysis at record 70, BEFORE every data request of the page - core_data 83, detail_operator 85 and 87,
+//    core_data_scale_refund_v2 90, comment_scale_refund_left 91, get_tips_and_tools 92, comment_scale_refund_right 100 - all of them date_type 23 with one and the same 30 days; customer.json has data_type
+//    shop_promise_customer_analysis and path /shop/service/customer-analysis at record 77, before get_tips_and_tools 86, core_data 88, customer_detail_list 91, core_data_intent 94 and detail_intent 97
+//    and 110 (date_type 23, one and the same 30 days). There is no second data_range_v2 request on either page.
+//  - the page code (the compass_promise app: bundles/compass/lf3-fe.ecombdstatic.com/obj/ecom-cdn-default/cmp/ecom/compass_promise/static/js/): the app has exactly TWO pickers - bizType
+//    "shop_promise_after_sale_analysis" (async/shop_aftersalesAnalysis.52cc8409.js @49240) and "shop_promise_customer_analysis" (async/shop_customerServiceAnalysis.6afd64f1.js @80528), and no other bizType
+//    anywhere in it. Each page's picker hands every window it takes to the page context (setCommonParams({ date_type, end_date, begin_date, activity_id }), @49634 / @80906) and every section of the page
+//    reads its window from that context's commonParams, so a request of the page follows the page's one picker: 售后分析 - the core cards (core_data: shop_aftersalesAnalysis @47204), the scale card
+//    (core_data_scale_refund_v2: async/1283.23005a51.js @17886), the operator table (async/7861.03e08dfd.js @1460: apiParams = commonParams, getData = the `vi` of module 52756, which is GET detail_operator - async/606.cbd892b2.js @4975), the product / reason tables
+//    (comment_scale_refund_left / _right: async/1283 @22626 and @28938, apiParams = commonParams + the tab's selectors) and the tips (get_tips_and_tools: async/6186.119a7388.js @886,
+//    commonParams + biz_id 21410 + the selectors); 客服分析 (all in async/shop_customerServiceAnalysis.6afd64f1.js) - core_data @76260, customer_detail_list @16142, core_data_intent @54785 and @57547,
+//    detail_intent @43081 and get_tips_and_tools @80102 (biz_id 21210 + commonParams).
+//  - the rule: the picker's hook is module 22338 of async/3691.a0394e99.js (@30365; each page imports it by that number: async/shop_aftersalesAnalysis @42722, async/shop_customerServiceAnalysis @6056). It asks GET data_range_v2 with { data_type: bizType, path: window.location.pathname }
+//    (@33869) and, for 近1天 / 近7天 / 近30天, takes k(…, aX[type], data_range_map[type], max_date) (k @30627, the override @37074; aX = { 近1天 0, 近7天 6, 近30天 29 } in module 36736 @39595): the
+//    configuration's entry min_date … max_date when both are set, else the N days ending max_date - date-windows.mjs quickWindowOf, the same picker code that compass_cooperation and merchandise carry. The
+//    default window of both pages is 近30天 (defaultType falls back to it when the URL names no date_type).
+// So a command of these two pages names its page's picker (AFTERSALES_PICKER / CUSTOMER_PICKER below), reads the configuration first and alone (picker-window.mjs), and sends the window it
+// gives: the 30 days ending the last day the platform has data for. One [WINDOW_NOT_YESTERDAY] note on stderr when that is not yesterday (Beijing), and the result's window says it too
+// (latestDate, endsYesterday, from). SEEN LIVE: all ten commands of the two pages with the configuration read first - at 03:48 on 2026-10-10 (page transport, read only, default arguments;
+// the main window's live findings of that night, cpw-live-findings.md, kept outside the repository, the service section), aftersales-handling also at 03:11 (the facts file
+// compass-night-windows-facts.md, section 4): each exit 0, two requests, 近30天 2026-09-09 … 2026-10-08 (the platform's last day with data was 2026-10-08) and the one [WINDOW_NOT_YESTERDAY]
+// note. All ten had answered st 100008 with the clock's window at 02:38, so the platform accepted the picker's window on the endpoint each of the ten reads in a default run. NOT SEEN: other
+// hours or days (those runs were made while the last day with data was still two days before the day); a page after the first of the four lists (aftersales-operators, aftersales-products,
+// customer-intent-detail, customer-staff: the default run reads page 1); the --product-id form of aftersales-products (it needs an id); the HTTP form of the read.
+
+/** The date picker of the 售后分析 page (async/shop_aftersalesAnalysis.52cc8409.js @49240; captured at record 70 of aftersales.json) - see the paragraph above for what makes it the picker of each command of the page. */
+export const AFTERSALES_PICKER = Object.freeze({ biz: 'shop_promise_after_sale_analysis', path: '/shop/service/aftersales-analysis' });
+/** The date picker of the 客服分析 page (async/shop_customerServiceAnalysis.6afd64f1.js @80528; captured at record 77 of customer.json). */
+export const CUSTOMER_PICKER = Object.freeze({ biz: 'shop_promise_customer_analysis', path: '/shop/service/customer-analysis' });
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -157,15 +194,16 @@ export function promiseCards(json, what, window = null, { charts = true } = {}) 
 }
 
 /**
- * One card command, end to end: the page's request (近30天 = date_type 23, the 30 days ending yesterday in Beijing time, activity_id ""),
- * checked and projected. `spec`: command, label, path. Options are validated before the transport exists (there are none beyond
- * the transport's and --raw, which the dispatcher has already parsed).
+ * One card command, end to end: the page's request (近30天 = date_type 23, activity_id ""), checked and projected. `spec`: command, label, path, picker - the date picker of the card's page
+ * ({ biz, path }; AFTERSALES_PICKER / CUSTOMER_PICKER): the window is then the 30 days the picker's configuration gives, which is read FIRST and ALONE on the card's own transport
+ * (picker-window.mjs) and reported on stderr when it does not end yesterday; a spec with no picker keeps the 30 days ending yesterday by the clock and the four window fields it always had (no
+ * command is left that does this). Options are validated before the transport exists (there are none beyond the transport's and --raw, which the dispatcher has already parsed).
  */
 export async function runPromiseCard(opts, ctx, spec) {
     const site = SITES.compass;
-    const window = pageWindow('last30', todayOf(ctx));
     const t = await makeTransport(site, opts, ctx);
     try {
+        const window = spec.picker ? await pickerWindow(t, site, ctx, spec.picker, 'last30', spec.label) : pageWindow('last30', todayOf(ctx));
         const request = buildRequest({ site, path: spec.path, query: { ...windowQuery(window), activity_id: '' }, headers: APP_HEADERS });
         const json = await readJson(t, site, request, { what: spec.label });
         const shaped = promiseCards(json, spec.label, window);

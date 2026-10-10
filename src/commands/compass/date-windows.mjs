@@ -31,6 +31,7 @@ import { usageError } from '../../errors.mjs';
 import { beijingDate, rowsField } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
 import { CONV_HEADERS, READ_HELP, READ_OPTIONS, isObject, mismatch, needInteger, needObject, needString, runRead } from './analysis-common.mjs';
+import { APP_HEADERS } from './common.mjs';
 
 export const PATH = '/compass_api/config_center/data_range_v2';
 const WHAT = '罗盘日期配置';
@@ -60,18 +61,71 @@ export function pickerOf(opts) {
 
 export const options = { biz: { type: 'string' }, path: { type: 'string' }, ...READ_OPTIONS };
 
-/** The query the picker sends: data_type (its bizType), then path (window.location.pathname) when the caller gives one; `picker` is { biz, path } as pickerOf gives it. */
+/**
+ * The endpoints a 罗盘 page's date picker reads its configuration from, by the name a picker gives (`picker.endpoint`; none: data_range_v2, the one 31 of the 37 captured pages ask - see above). Three are known, all
+ * from the page captures of 2026-09-28 (grade A for the request: method, path, query keys and their order, headers), and all three answer the one shape dateWindowsOf / quickWindowOf read: the captured answers of
+ * date_range_v3 and of live_rank/data_range were read through them unchanged, and the answers read live at 03:46 on 2026-10-10 had the same keys (the main window's facts file of that night, kept outside the repository, section 5).
+ *   data_range_v2         GET /compass_api/config_center/data_range_v2?data_type=<biz>[&path=<path>]   header Agw-Js-Conv                  picker { biz, path } - path null: data_type alone (see above)
+ *   date_range_v3         GET /compass_api/config_center/date_range_v3?scene_key=<sceneKey>             headers x-e2e-platform, Agw-Js-Conv  picker { endpoint, sceneKey } - the 结算 page's two pickers (settlement.json,
+ *                         records 62 and 68: scene_key trade_shop_trade_income_expense_overview and trade_income_expense_ad_analysis); its answer has an entry of its own for 近1天 (date type 20)
+ *   live_rank/data_range  GET /compass_api/shop/live/live_rank/data_range?data_type=<biz>&path=<path>  header Agw-Js-Conv                  picker { endpoint, biz, path } - the live rank board (rank-video.json, record 68:
+ *                         data_type content_rank, path /shop/chance/rank-video); its answer has an entry for date type 1 and none for 20
+ * `query` lists the request's query in the captured key order: the query key, the picker field it is read from, and whether the field is optional (it may then be null, and the key is left out). The captured URLs also
+ * carry _lid, verifyFp, fp and a_bogus after these keys (the page's request layer and SDK add them); they are not part of the request built here. Not covered: GET /business_api/common/data_range?data_type=<n> (core-users.json, record 81),
+ * whose answer is another shape ({ min_date, max_date } only).
+ */
+const queryKey = (key, from, optional = false) => Object.freeze({ key, from, optional });
+export const PICKER_ENDPOINTS = Object.freeze({
+    data_range_v2: Object.freeze({ path: PATH, headers: CONV_HEADERS, query: Object.freeze([queryKey('data_type', 'biz'), queryKey('path', 'path', true)]) }),
+    date_range_v3: Object.freeze({ path: '/compass_api/config_center/date_range_v3', headers: APP_HEADERS, query: Object.freeze([queryKey('scene_key', 'sceneKey')]) }),
+    'live_rank/data_range': Object.freeze({ path: '/compass_api/shop/live/live_rank/data_range', headers: CONV_HEADERS, query: Object.freeze([queryKey('data_type', 'biz'), queryKey('path', 'path')]) }),
+});
+/** The endpoint a picker that names none reads. */
+export const DEFAULT_PICKER_ENDPOINT = 'data_range_v2';
+const PICKER_FIELDS = Object.freeze({ biz: 'the name of the page\'s date picker, data_type', path: 'the page\'s pathname', sceneKey: 'the picker\'s scene, scene_key' });
+
+/**
+ * A picker as a command names it - { biz, path } (data_range_v2), { endpoint: 'date_range_v3', sceneKey } or { endpoint: 'live_rank/data_range', biz, path }, with optional `headers` ([[name, value]]: the headers of a
+ * captured request that carried others than its endpoint's usual ones) - checked against its endpoint (PICKER_ENDPOINTS). Every field the endpoint's query is read from must be non-empty text; only an optional one
+ * (data_range_v2's path) may be null instead, for a request that carries data_type alone - an OMITTED path is not null and is not guessed - and a field the endpoint's request does not carry must not be there. Anything else is
+ * a TypeError: the command's bug, raised before anything is sent, not a request the page never made. Answers the endpoint's table entry with its `name`.
+ */
+export function checkPicker(picker) {
+    if (picker === null || typeof picker !== 'object') {
+        throw new TypeError('a picker is an object: { biz, path } (or { endpoint, sceneKey } / { endpoint, biz, path } for a sibling of data_range_v2): biz is the name of the page\'s date picker (data_type), path its pathname');
+    }
+    const name = picker.endpoint === undefined ? DEFAULT_PICKER_ENDPOINT : picker.endpoint;
+    if (typeof name !== 'string' || !Object.hasOwn(PICKER_ENDPOINTS, name)) {
+        throw new TypeError(`unknown date configuration endpoint ${typeof name === 'string' ? `"${name.slice(0, 40)}"` : String(name)}: a picker's endpoint is one of ${Object.keys(PICKER_ENDPOINTS).join(', ')} (none: ${DEFAULT_PICKER_ENDPOINT})`);
+    }
+    const endpoint = PICKER_ENDPOINTS[name];
+    for (const [field, words] of Object.entries(PICKER_FIELDS)) {
+        const value = picker[field];
+        const q = endpoint.query.find((x) => x.from === field);
+        if (q === undefined) {
+            if (value !== undefined) throw new TypeError(`a ${name} picker has no ${field}: its request does not carry ${words}`);
+        } else if (!(typeof value === 'string' && value !== '') && !(q.optional && value === null)) {
+            throw new TypeError(`a ${name} picker needs ${field}, ${words}${q.optional ? ', or null for a request that carries data_type alone (an omitted one is not guessed)' : ''}`);
+        }
+    }
+    return { name, ...endpoint };
+}
+
+/** The query the picker sends, in the captured key order (checkPicker says what a picker is): for data_range_v2 data_type (its bizType), then path (window.location.pathname) unless the picker's path is null; scene_key alone for date_range_v3. */
 export function pickerQuery(picker) {
-    return picker.path === null ? { data_type: picker.biz } : { data_type: picker.biz, path: picker.path };
+    const { query } = checkPicker(picker);
+    return Object.fromEntries(query.filter((q) => picker[q.from] !== null).map((q) => [q.key, picker[q.from]]));
 }
 
 /**
- * The picker's request, built: GET data_range_v2 with that query and the one header the captured requests carry (Agw-Js-Conv). `run` below sends it for the caller's picker; a command that
- * needs the window its page's picker would take (compass product-list) sends it for its own picker (src/commands/compass/product-list.mjs) and reads the answer with dateWindowsOf /
- * quickWindowOf — so the request and the contract are this file's, not copies of them.
+ * The picker's request, built: GET the picker's endpoint (data_range_v2 unless it names another: PICKER_ENDPOINTS) with that query and the headers the captured requests of that endpoint carry (Agw-Js-Conv; the 结算
+ * page's date_range_v3 also x-e2e-platform) - or the `headers` ([[name, value]]) the picker names, for a request that carried others (the 退款 page's data_type-only data_range_v2 request also sent x-e2e-platform). `run` below
+ * sends it for the caller's picker; a command that needs the window its page's picker would take sends it for its own picker (compass product-list: src/commands/compass/product-list.mjs; the others:
+ * picker-window.mjs) and reads the answer with dateWindowsOf / quickWindowOf - so the request and the contract are this file's, not copies of them. A picker that does not fit its endpoint is a TypeError (checkPicker).
  */
 export function configRequest(site, picker) {
-    return buildRequest({ site, path: PATH, query: pickerQuery(picker), headers: CONV_HEADERS });
+    const endpoint = checkPicker(picker);
+    return buildRequest({ site, path: endpoint.path, query: pickerQuery(picker), headers: picker.headers ?? endpoint.headers });
 }
 
 export const help = `dy compass date-windows — 罗盘 date picker configuration: the windows a page offers, the bounds of each and the last day with data (read only)

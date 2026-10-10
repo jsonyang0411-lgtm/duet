@@ -3,7 +3,7 @@
 //
 // The requests (captured 2026-09-28; GET /marketing/marketing_data/v1/query_promotion_data_compass | …_trend_compass | …_list_compass — NOT under /compass_api): the summary and the trend carry
 //   date_type 2, date_range (a JSON TEXT: {"end_time_str":"YYYY/MM/DD 00:00:00","start_time_str":"YYYY/MM/DD 00:00:00","start_time":<epoch seconds>,"end_time":<epoch seconds>} in that key
-//   order, both times at Beijing midnight, the 7 days ending yesterday) and source_type; the list carries source_type 7, status 0, page, page_size 10, DownloadExcel false, coupon_type 1.
+//   order, both times at Beijing midnight; as captured, the 7 days ending the capture day's yesterday) and source_type; the list carries source_type 7, status 0, page, page_size 10, DownloadExcel false, coupon_type 1.
 //   Headers: `X-Ecom-Platform-Source: helpdesk|compass` and `Agw-Js-Conv: str` on all five captured requests (the first is a constant the page's own code sets on the summary call).
 //   The page's enums (compass/marketing/static/js/async/shop_business_part.70b3db70.js @635–@1282, public front-end code): date_type LAST_DAY 1, LAST_7_DAYS 2, LAST_30_DAYS 3,
 //   ACTIVITY_DATS 4, CUSTOM 5 — only 2 was seen sent; source_type UnKnown 0, ALL 1, SingleReduction 2 (单品直降), ShopDeduction 3 (新人礼金), Gift 4 (赠品), MultiDiscount 5 (多件优惠),
@@ -18,10 +18,15 @@
 //   compare_data.val x 1e-4 as a signed trend), rate_data (the page's 「占比全店」), data_val_list ([] in every capture), industry_data (null, or { level 1..3, industry_name, data: figure }) }.
 //   The summary and the list carry 14 metrics for source 1 and 22 for source 7; the trend the same names (METRIC_NAMES). Every one of those names is REQUIRED in each answer of its
 //   source — a missing metric is SCHEMA_MISMATCH, not "no data" — and a name the captures never carried is read and passed on.
-// The trend: data.<metric> = { data_trend: { "0": [7 points], "1", "2", "3" }, data_source_list: [], field_name } — a point { timestamp (epoch seconds, Beijing midnight), data: figure }; the four
-//   keys are the page's series enum MARKET 0 (本店铺), TOP 1 (同行顶尖), BENCHMARK 2 (同行标杆), BASELINE 3 (同行基准) (@635, @66865); every series had the 7 window days. Series 0, 2 and 3 were
+// The trend: data.<metric> = { data_trend: { "0": [points], "1", "2", "3" }, data_source_list: [], field_name } — a point { timestamp (epoch seconds, Beijing midnight), data: figure }; the four
+//   keys are the page's series enum MARKET 0 (本店铺), TOP 1 (同行顶尖), BENCHMARK 2 (同行标杆), BASELINE 3 (同行基准) (@635, @66865); in the captures every series had the 7 window days. Series 0, 2 and 3 were
 //   on every captured metric (REQUIRED_SERIES); series 1 was absent on market_pay_amount_per_user in both sources' captures, so it is the one that may be absent. data_source_list would
 //   hold the composition by tool ({ source_type, data: figure }: the page's chart 「营销工具构成」) — [] in both captures, so its entries are read as the page's code reads them and never seen.
+//   A series need not hold every day of the window. Read live on 2026-10-10 at 03:52 (the main window, read only, page transport; key names and days only), for the window 2026-10-02 … 2026-10-08: series 1, 2 and 3
+//   held the seven days and series 0 (the shop's own) held SIX, 2026-10-02 … 2026-10-07, for every indicator looked at (coupon_apply_cnt, coupon_use_cnt, market_discount_amt, market_exposure_conversion_rate),
+//   each point carrying its own timestamp. So a point is dated by ITS timestamp, never by its position, and a series is accepted when its days are consecutive days of the window (trendMetricOf); a day
+//   outside the window, a gap, a repeated day, a day out of order and a time that is not Beijing midnight are still a changed answer. A series that holds fewer days than the window is reported (shortSeriesOf,
+//   shortSeriesNote); a series with no point at all is empty, as it always was accepted.
 //
 // Not seen: another date_type, source_type, status or coupon_type, a non-empty data_val_list or data_source_list, a metric without industry_data on a summary, a val_type above 4 with a value. HTTP form:
 // not yet checked.
@@ -136,7 +141,11 @@ const isoDay = (seconds) => new Date(seconds * 1000 + 8 * 3600e3).toISOString().
 /** The series every captured trend metric carried: 0 (本店铺, the shop's own), 2 (同行标杆), 3 (同行基准). Series 1 (同行顶尖) was absent on market_pay_amount_per_user in both sources' captures, so it may be absent. */
 export const REQUIRED_SERIES = Object.freeze(['0', '2', '3']);
 
-/** One metric of the trend answer: { metric, label, series: [{ key, name, points: [{ date, timestamp, value }] }], sources }. `days` are the window's days (YYYY-MM-DD). Exported for tests. */
+/**
+ * One metric of the trend answer: { metric, label, series: [{ key, name, points: [{ date, timestamp, value }] }], sources }. `days` are the window's days (YYYY-MM-DD). Every point is dated by its OWN timestamp
+ * (it must be a Beijing midnight); a series is accepted when its days are consecutive days of the window, in order - so it may hold fewer days than the window (the night of 2026-10-10: the shop's own series ended
+ * a day before the window did) - and a point on a day outside the window, a gap, a repeated day or a day out of order is SCHEMA_MISMATCH. A series with no point is empty. Exported for tests.
+ */
 export function trendMetricOf(name, m, what, days) {
     const w = `${what} ${name}`;
     if (!isObject(m)) throw mismatch(what, `metric "${name}" is not an object`);
@@ -148,13 +157,17 @@ export function trendMetricOf(name, m, what, days) {
         if (!/^[0-3]$/.test(key)) throw mismatch(w, `"data_trend" has a series "${key.slice(0, 12)}" the page's enum does not name (0 … 3)`);
         const sw = `${w} series ${key}`;
         const list = rowsField(trend, key, w);
-        if (list.length !== 0 && list.length !== days.length) throw mismatch(sw, `has ${list.length} points, not the ${days.length} days of the window`);
+        let before = -1; // the index in `days` of the previous point
         const points = list.map((p, i) => {
             const pw = `${sw} point ${i}`;
             if (!isObject(p)) throw mismatch(sw, `point ${i} is not an object`);
             const timestamp = needInteger(p, 'timestamp', pw);
+            if ((timestamp + 8 * 3600) % 86400 !== 0) throw mismatch(w, `series ${key} point ${i} is not at Beijing midnight (a trend point is a day)`);
             const date = isoDay(timestamp);
-            if (date !== days[i] || (timestamp + 8 * 3600) % 86400 !== 0) throw mismatch(pw, `is not the window's day ${days[i]} at Beijing midnight`);
+            const at = days.indexOf(date);
+            if (at < 0) throw mismatch(w, `series ${key} point ${i} is the day ${date}, which is not a day of the window (${days[0]} … ${days.at(-1)})`);
+            if (i > 0 && at !== before + 1) throw mismatch(w, `series ${key} point ${i} is the day ${date}, not the day after point ${i - 1} (${days[before]}): the days of a series are consecutive`);
+            before = at;
             return { date, timestamp, value: figure(p.data, `${pw} data`) };
         });
         return { key: Number(key), name: SERIES_NAMES[key], points };
@@ -166,4 +179,30 @@ export function trendMetricOf(name, m, what, days) {
         return { sourceType, name: Object.hasOwn(TOOL_NAMES, sourceType) ? TOOL_NAMES[sourceType] : null, value: figure(s.data, `${sw} data`) };
     });
     return { metric: name, label: needString(m, 'field_name', w), series, sources };
+}
+
+/**
+ * The series of a trend that hold fewer days than the window: one entry for each series key and run of days held - { key, name, from, to, days, metrics } with the metrics (in the answer's order) whose series
+ * holds exactly that run - ordered by series, then by the days held. A series with no point at all is empty, not short, and is not listed. `metrics` are trendMetricOf's results, `days` the window's days.
+ */
+export function shortSeriesOf(metrics, days) {
+    const groups = new Map();
+    for (const m of metrics) {
+        for (const s of m.series) {
+            if (s.points.length === 0 || s.points.length >= days.length) continue;
+            const from = s.points[0].date;
+            const to = s.points.at(-1).date;
+            const id = `${s.key} ${from} ${to}`;
+            if (!groups.has(id)) groups.set(id, { key: s.key, name: s.name, from, to, days: s.points.length, metrics: [] });
+            groups.get(id).metrics.push(m.metric);
+        }
+    }
+    return [...groups.values()].sort((a, b) => a.key - b.key || (a.from < b.from ? -1 : a.from > b.from ? 1 : 0) || (a.to < b.to ? -1 : a.to > b.to ? 1 : 0));
+}
+
+/** The one stderr note for the short series of a trend (shortSeriesOf): the window, and for each group the days its series holds and on how many of the `total` metrics. */
+export function shortSeriesNote(label, days, short, total) {
+    const count = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+    const groups = short.map((g) => `series ${g.key} (${g.name}) holds ${g.from} … ${g.to} (${count(g.days)}) on ${g.metrics.length} of ${total} metrics`);
+    return `[TREND_SERIES_SHORT] ${label}: the window is ${days[0]} … ${days.at(-1)} (${count(days.length)}), but ${groups.join('; ')} — every point is labelled by its own timestamp, trend.shortSeries lists the short series`;
 }

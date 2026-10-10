@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as followProduct from '../src/commands/compass/follow-product.mjs';
 import * as unfollowProduct from '../src/commands/compass/unfollow-product.mjs';
+import * as followCommon from '../src/commands/compass/follow-common.mjs';
+import * as productListMod from '../src/commands/compass/product-list.mjs';
 import { APP_HEADERS } from '../src/commands/compass/write-common.mjs';
 import { followStateOf, trackingQuery } from '../src/commands/compass/product-tracking.mjs';
 import { last7Days } from '../src/commands/compass/market-common.mjs';
 import { RANGE, configAnswer } from './compass-product-list-fixtures.mjs';
+import { LATEST_EARLY, configFailures, pickerConfig } from './compass-picker-fixtures.mjs';
 import {
     ADD_PATH, COMMANDS, DELETE_PATH, IDENTITY_PATH, LIST_PATH, OTHER_SHOP, P1, P2, P3, SHOP, agreement, followPlatform, followRun, freshFollow, item,
     listAnswer, listRow, noSecrets, ok, run, seen, stage, throughRealPage, unfollowRun,
@@ -80,7 +83,8 @@ both('the read is the page\'s product-list request with the id as key_word — e
     assert.deepEqual({ ...mine, key_word: '' }, pageQuery, 'only key_word differs');
     assert.equal(mine.key_word, d.target);
     const r = await d.run(['--id', d.target], fresh());
-    const [read] = r.platform.sent;
+    const [config, read] = r.platform.sent;
+    assert.equal(config.url.pathname, RANGE, 'the page\'s date configuration is read first (compass-follow.test.mjs, further down)');
     assert.equal(read.method, 'GET');
     assert.equal(read.body, null);
     assert.equal(read.url.pathname, LIST_PATH);
@@ -93,7 +97,7 @@ both('a preview reads the product and writes nothing; it shows the state now, th
     const state = fresh();
     const r = await d.run(['--id', d.target], state);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(seen(r.platform), [`GET ${LIST_PATH}`]);
+    assert.deepEqual(seen(r.platform), [`GET ${RANGE}`, `GET ${LIST_PATH}`]);
     assert.equal(state.products[d.target], d.start);
     assert.deepEqual(state.bodies, []);
     const res = r.json();
@@ -104,7 +108,7 @@ both('a preview reads the product and writes nothing; it shows the state now, th
     assert.deepEqual([item(r).targetKind, item(r).targetId, item(r).currentValue, item(r).desiredValue, item(r).outcome], ['product_id', d.target, d.now, d.want, 'PREVIEW']);
     assert.deepEqual(res.request, { method: 'POST', path: d.path, body: { product_id: d.target } });
     assert.match(res.note, /nothing was written; add --execute/);
-    assert.deepEqual(res.read.window, { dateType: '21', begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(res.read.window, { dateType: '21', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
     assert.doesNotMatch(r.err, /no identity check was requested/, 'a preview says nothing about identity');
 });
 
@@ -113,7 +117,7 @@ both('a real write — identity first, the read, the conflict re-read, ONE write
     const r = await d.run(['--id', d.target, '--from', d.now, '--execute', '--expect-shop-id', SHOP], state);
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(seen(r.platform), [
-        `GET ${IDENTITY_PATH} [identity-precheck]`, `GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`,
+        `GET ${IDENTITY_PATH} [identity-precheck]`, `GET ${RANGE}`, `GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`,
     ]);
     assert.equal(state.products[d.target], d.applied);
     const res = r.json();
@@ -132,7 +136,7 @@ both('a real write — identity first, the read, the conflict re-read, ONE write
 both('without --from there is no conflict re-read; without --expect-* a real write says so once and still goes out', async (command, d) => {
     const r = await d.run(['--id', d.target, '--execute'], fresh());
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(seen(r.platform), [`GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`]);
+    assert.deepEqual(seen(r.platform), [`GET ${RANGE}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`]);
     assert.match(r.err, /no identity check was requested for this write/);
 });
 
@@ -148,7 +152,7 @@ both('another login — exit 79 and NOTHING else is sent, not the read, not the 
 both('already in the state asked for is NO_CHANGE_NEEDED — nothing is written, no request is shown', async (command, d) => {
     const r = await d.run(['--id', d.done, '--execute'], fresh());
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(seen(r.platform), [`GET ${LIST_PATH}`]);
+    assert.deepEqual(seen(r.platform), [`GET ${RANGE}`, `GET ${LIST_PATH}`]);
     assert.equal(item(r).outcome, 'NO_CHANGE_NEEDED');
     assert.equal(item(r).currentValue, d.want);
     assert.equal(r.json().overall, 'NO_CHANGE');
@@ -175,7 +179,7 @@ both('the approved state no longer holds — STATE_CONFLICT, and only the read w
     assert.equal(r.code, 1);
     assert.equal(item(r).outcome, 'STATE_CONFLICT');
     assert.match(item(r).detail, new RegExp(`approved baseline was ${d.want}, but this target currently reads ${d.now}`));
-    assert.deepEqual(seen(r.platform), [`GET ${LIST_PATH}`]);
+    assert.deepEqual(seen(r.platform), [`GET ${RANGE}`, `GET ${LIST_PATH}`]);
     assert.equal(r.json().overall, 'REFUSED');
     const preview = await d.run(['--id', d.target, '--from', d.want], fresh());
     assert.equal(preview.code, 0, preview.err);
@@ -284,7 +288,7 @@ both('the read before the write meets a changed answer, a platform error or a lo
         'a login answer': { answer: () => ({ st: 10008, msg: '账号未登录' }), code: 77, match: /SESSION_EXPIRED/ },
     };
     for (const [name, c] of Object.entries(cases)) {
-        const platform = stage((e) => (e.url.pathname === LIST_PATH ? c.answer() : ok({ success: true })));
+        const platform = stage((e) => (e.url.pathname === RANGE ? pickerConfig() : e.url.pathname === LIST_PATH ? c.answer() : ok({ success: true })));
         const r = await run(['compass', command, '--id', d.target, '--execute'], platform);
         assert.equal(r.code, c.code, name);
         assert.match(r.err, c.match, name);
@@ -311,7 +315,7 @@ both('a written agreement — one target with its approved state; the one that n
     const good = await d.run(['--agreement', agreement([{ id: d.target, to: d.want, from: d.now }]), '--execute'], fresh());
     assert.equal(good.code, 0, good.err);
     assert.equal(item(good).outcome, 'VERIFIED_SUCCESS');
-    assert.deepEqual(seen(good.platform), [`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`]);
+    assert.deepEqual(seen(good.platform), [`GET ${RANGE}`, `GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`]);
     const stale = await d.run(['--agreement', agreement([{ id: d.target, to: d.want, from: d.want }]), '--execute'], fresh());
     assert.equal(stale.code, 1);
     assert.equal(item(stale).outcome, 'STATE_CONFLICT');
@@ -445,7 +449,7 @@ test('the follow flag must be a text cell — a missing cell, a number cell, a n
     for (const command of ['follow-product', 'unfollow-product']) {
         for (const [name, mut] of Object.entries(cases)) {
             assert.throws(() => followStateOf(withCell(mut), 'x'), /SCHEMA_MISMATCH/, name);
-            const platform = stage((e) => (e.url.pathname === LIST_PATH ? listAnswer([withCell(mut)]) : ok({ success: true })));
+            const platform = stage((e) => (e.url.pathname === RANGE ? pickerConfig() : e.url.pathname === LIST_PATH ? listAnswer([withCell(mut)]) : ok({ success: true })));
             const r = await run(['compass', command, '--id', P1, '--execute'], platform);
             assert.equal(r.code, 1, `${command} ${name}`);
             assert.match(r.err, /SCHEMA_MISMATCH/, `${command} ${name}`);
@@ -467,15 +471,15 @@ for (const [command, d] of Object.entries(DIRS)) {
         assert.equal(r.code, 0, r.err);
         assert.equal(r.json().items[0].outcome, 'VERIFIED_SUCCESS');
         assert.deepEqual(r.t.asked.map((p) => `${p.method} ${new URL(p.url).pathname}`), [
-            `GET ${IDENTITY_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path}`, `GET ${LIST_PATH}`,
+            `GET ${IDENTITY_PATH}`, `GET ${RANGE}`, `GET ${LIST_PATH}`, `POST ${d.path}`, `GET ${LIST_PATH}`,
         ]);
-        const write = r.t.asked[2];
+        const write = r.t.asked[3];
         assert.equal(write.url, `https://compass.jinritemai.com${d.path}`, 'no query field of ours');
         assert.equal(write.body, JSON.stringify({ product_id: d.target }));
         assert.deepEqual(write.headers.map(([k, v]) => `${k}: ${v}`), ['Content-Type: application/json', 'x-e2e-platform: compass', 'Agw-Js-Conv: str']);
         assert.equal(write.withCredentials, false);
-        assert.deepEqual(lines.map((l) => [l.method, l.purpose, l.answered]), [['GET', 'identity-precheck', true], ['GET', 'request', true], ['POST', 'write', true], ['GET', 'request', true]]);
-        assert.equal(r.t.requests, 4);
+        assert.deepEqual(lines.map((l) => [l.method, l.purpose, l.answered]), [['GET', 'identity-precheck', true], ['GET', 'request', true], ['GET', 'request', true], ['POST', 'write', true], ['GET', 'request', true]]);
+        assert.equal(r.t.requests, 5);
         assert.equal(r.t.closedConn, 1, 'the connection is closed when the run ends');
         assert.equal(r.json().transport.identity.verdict, 'MATCH');
         assert.equal(r.json().transport.kind, 'page');
@@ -488,4 +492,122 @@ test('the two commands are separate modules: their own help and endpoints, the s
     assert.equal(followProduct.ADD_PATH, ADD_PATH);
     assert.equal(unfollowProduct.DELETE_PATH, DELETE_PATH);
     assert.deepEqual(Object.keys(COMMANDS.compass).filter((c) => c.endsWith('follow-product')), ['follow-product', 'unfollow-product']);
+});
+
+// ---- the read before the write takes its window from the page's date picker ---------------------------------------------------------------
+// The follow star sits on the 商品列表 page (/shop/commodity/product-list), and the read this command stands on is that page's list request. The page asks GET data_range_v2 with data_type shop_product_list and that path
+// before it asks the list (the picker `compass product-list` names: product-list.mjs PICKER / PAGE_PATH; the page code merchandise shop_product_list.7c16de40.js @153813 and @155476), and its window ends at the last day the platform
+// has data for. The old read sent the 7 days ending yesterday by the clock: at night (the main window's sweep, 02:38 on 2026-10-10, `compass product-list` with no arguments) that window was refused with st 100008 「日期校验失败」,
+// and a run of this command ends at its first read, so the write would never go out. The read is now converted (follow-common.mjs); the write is untouched.
+
+const LIST_PICKER = { biz: 'shop_product_list', path: '/shop/commodity/product-list' };
+const RANGE_URL = (req) => [...req.url.searchParams];
+/** The first read of a run before the configuration was read, with the test clock and the fixture\'s first product (captured from the parent commit): the usual case must still send exactly this. */
+const READ_URL_BEFORE = (id) => `https://compass.jinritemai.com/compass_api/shop/product/product/product_list?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&is_activity=false&activity_id=&key_word=${id}&index_selected=receive_amt%2Cpay_amt_exclude_refund%2Ctrans_amt%2Cpay_amt%2Cpay_cnt%2Cad_costed_amt%2Cad_cost_ratio%2Cqc_ad_cost%2Cpay_refund_success_amt%2Cproduct_show_ucnt%2Cproduct_click_ucnt%2Cpay_ucnt%2Cnet_trans_amt%2Cproduct_show_pay_converse_uv_rate&sale_type=1&content_type=1&cate_ids=&cate_ids_original=0&product_tab=0&only_abnormal=false&only_drop_gmv=false&only_drop_product_show=false&use_customize_gmv=false&use_customize_product_show=false&abnormal_threshold_gmv=0&abnormal_threshold_product_show=0&new_version=true&page_no=1&page_size=10`;
+
+both('the first read is the page\'s date configuration (shop_product_list, /shop/commodity/product-list), after the identity check and before the product list - the window of every list read of the run is the one it gives: a last day with data two days before today, and no request carries yesterday', async (command, d) => {
+    const state = fresh('ok', { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await d.run(['--id', d.target, '--from', d.now, '--execute', '--expect-shop-id', SHOP], state);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(seen(r.platform), [
+        `GET ${IDENTITY_PATH} [identity-precheck]`, `GET ${RANGE}`, `GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `POST ${d.path} [write]`, `GET ${LIST_PATH}`,
+    ]);
+    assert.equal(state.configReads, 1, 'one read of the configuration for the whole run: the pre-read, the conflict re-read and the read-back share the window');
+    const config = r.platform.sent[1];
+    assert.equal(config.method, 'GET');
+    assert.equal(config.body, null);
+    assert.deepEqual(RANGE_URL(config), [['data_type', LIST_PICKER.biz], ['path', LIST_PICKER.path]]);
+    assert.deepEqual(config.headers, { 'Agw-Js-Conv': 'str' });
+    assert.deepEqual(followCommon.PICKER, LIST_PICKER);
+    for (const read of r.platform.sent.filter((s) => s.url.pathname === LIST_PATH)) {
+        assert.deepEqual([read.url.searchParams.get('date_type'), read.url.searchParams.get('begin_date'), read.url.searchParams.get('end_date')], ['21', '2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+        assert.doesNotMatch(read.url.href, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    }
+    assert.equal(r.json().overall, 'VERIFIED');
+    assert.deepEqual(r.json().read.window, { dateType: '21', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 商品列表: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n', 'one note, not one per read');
+});
+
+both('the note is on stderr BEFORE the product list is read - not after it, not when the transport closes - and it stays the only note when that read is refused; nothing is written', async (command, d) => {
+    const state = fresh('ok', { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const handle = followPlatform(state);
+    const atRead = [];
+    const platform = stage((e, n, t) => {
+        if (e.url.pathname !== LIST_PATH) return handle(e, n, t);
+        atRead.push(platform.stderrNow());
+        return { st: 100704, msg: '测试：服务器错误' };
+    });
+    const r = await run(['compass', command, '--id', d.target, '--from', d.now, '--execute', '--expect-shop-id', SHOP], platform);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /\[PLATFORM_ERROR\] .*st 100704 — 测试：服务器错误/);
+    assert.equal(atRead.length, 1, 'the first read of the list ends the run');
+    const notes = (text) => text.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length;
+    assert.equal(notes(atRead[0]), 1, `the note was already written when the product list was read: ${JSON.stringify(atRead[0])}`);
+    assert.equal(notes(r.err), 1, 'and it is the only one');
+    assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+    assert.equal(r.out, '');
+    assert.deepEqual(platform.writes(), [], 'no write was sent');
+    assert.deepEqual(state.bodies, []);
+    assert.equal(state.configReads, 1);
+});
+
+both('with a last day with data of yesterday the product-list read is byte-for-byte the one sent before the configuration was read, the run is silent, and a preview reads the configuration too', async (command, d) => {
+    const r = await d.run(['--id', d.target], fresh());
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.platform.sent[1].url.href, READ_URL_BEFORE(d.target));
+    assert.deepEqual(r.platform.sent[1].headers, {});
+    assert.equal(r.err, '');
+    assert.equal(r.json().read.window.endsYesterday, true);
+    const bare = await d.run(['--id', d.target], fresh('ok', { config: pickerConfig({ without: [21] }) }));
+    assert.equal(bare.platform.sent[1].url.href, READ_URL_BEFORE(d.target), 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(bare.json().read.window.from, 'max_date − 6 days');
+});
+
+both('a configuration that cannot be read ends the run before the product list is asked and before the write - the write is never sent, nothing falls back to yesterday, nothing is sent twice', async (command, d) => {
+    for (const [what, c] of Object.entries(configFailures('商品列表', { otherShape: listAnswer([]) }))) {
+        for (const argv of [['--id', d.target], ['--id', d.target, '--from', d.now, '--execute']]) {
+            const state = fresh('ok', { config: c.status ? { __result: { sent: true, status: c.status, text: JSON.stringify(c.config), responseURL: 'https://compass.jinritemai.com/x', headerNames: [], signing: {} } } : c.config });
+            const r = await d.run(argv, state);
+            assert.equal(r.code, c.code, `${what} ${argv.join(' ')}: ${r.err}`);
+            assert.match(r.err, c.error, what);
+            assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+            assert.deepEqual(seen(r.platform), [`GET ${RANGE}`], `${what}: the configuration was asked once and nothing after it`);
+            assert.deepEqual(r.platform.writes(), [], what);
+            assert.deepEqual(state.bodies, [], what);
+            assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, what);
+        }
+    }
+});
+
+both('the configuration is read once per run, also for an agreement; a usage error reads nothing, not even the configuration', async (command, d) => {
+    const state = fresh('ok', { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await d.run(['--agreement', agreement([{ id: d.target, to: d.want, from: d.now }]), '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(state.configReads, 1);
+    assert.equal(seen(r.platform).filter((s) => s.includes(RANGE)).length, 1);
+    assert.equal(r.err.split('\n').filter((l) => l.startsWith('[WINDOW_NOT_YESTERDAY]')).length, 1, 'one note (the identity advice is a line of its own)');
+    const lines = r.err.split('\n').filter(Boolean);
+    assert.match(lines[0], /no identity check was requested for this write/, 'the identity advice comes first: the configuration is read after it');
+    assert.match(lines[1], /^\[WINDOW_NOT_YESTERDAY\] 商品列表: /);
+    const none = fresh();
+    const u = await d.run(['--id', 'abc'], none);
+    assert.equal(u.code, 2);
+    assert.equal(none.configReads, undefined);
+});
+
+both('the help says the read of the window comes from the page\'s date picker, the live refusal of the list read, the note, and that the write itself is unchanged', (command, d) => {
+    const h = d.mod.help;
+    assert.match(h, /data_type\s+shop_product_list,\s+path\s+\/shop\/commodity\/product-list/);
+    assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+    assert.match(h, /latestDate/);
+    assert.match(h, /found\s+live\s+at\s+02:38\s+on\s+2026-10-10/i);
+    assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+    assert.match(h, /compass date-windows --biz shop_product_list --path \/shop\/commodity\/product-list/);
+    assert.match(h, /Not\s+verified:.*other\s+hours\s+and\s+days/s);
+});
+
+test('follow-common names the picker of the 商品列表 page the way compass product-list does: its constants', () => {
+    assert.deepEqual(followCommon.PICKER, LIST_PICKER);
+    assert.equal(followCommon.PICKER.biz, productListMod.PICKER);
+    assert.equal(followCommon.PICKER.path, productListMod.PAGE_PATH);
 });

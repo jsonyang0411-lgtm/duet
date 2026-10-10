@@ -2,7 +2,7 @@
 // (The page route /shop/chance/rank-video is the LIVE board, rank-live; the two route names are crossed with what they show.)
 //
 // Same request the page sends (captured 2026-09-28): GET /compass_api/shop/video/video_rank/bring_good_flow_hot_v2
-//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), activity_id "",
+//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the page's 近7天 window), activity_id "",
 //   ranking_type 1, search_type 1, account_type 1, page_no, page_size 20, industry_id,
 //   category_id = "<first-level id>,<second-level id>".
 // ranking_type 1, search_type 1 and account_type 1 are the only values seen; no option changes them. The page's own code
@@ -47,17 +47,39 @@
 //
 // Every row must carry its five metric cells (index_values; all 20 captured rows did), or it is SCHEMA_MISMATCH.
 //
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 短视频榜 page (/shop/chance/video-rank) asks GET /compass_api/config_center/data_range_v2 with data_type video_rank and path /shop/chance/video-rank before it asks the category list and this board
+// (capture video-rank.json, 2026-09-28: the configuration at record 76, the category lookup at 83, bring_good_flow_hot_v2 at 89), and the picker ends its 近7天 window at the last day the platform has data for - usually yesterday, in the early hours the day before.
+// The page has three boards (ranking_type 1 带货视频榜, 2 引流直播榜, 3 热点视频榜) and a date picker for each, all with bizType "video_rank" (shop_market/static/js/7849.bc915db2.js @3031, @5564 and @8750: the
+// components T, R and G, each writing its own date state - flow, hot, sales); this command's ranking_type 1 is the 带货视频榜, but the bizType is the same for all three, so the configuration request is the same. The default
+// type of each is 近7天 unless the URL gives one. The configuration is read BEFORE the category lookup, as the page does. NOT the capture rank-video.json: that one is the LIVE board (the route names are crossed, see
+// above), whose picker is content_rank asked from /compass_api/shop/live/live_rank/data_range.
+// This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass rank-video` with no arguments answered [PLATFORM_ERROR] st 100008 短视频榜 page 1: 日期校验失败
+// (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the day). The platform's own cause is stated: it refuses a window that ends after its last day with data.
+// It now reads the configuration first and alone (picker-window.mjs, through runRankBoard's spec.picker: one GET, the picker's own request) and takes the window from it: the configuration's range for 近7天 (data_range_map 21) when
+// it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate,
+// endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the category lookup and the board, with its own error: nothing falls back to
+// "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the default category; the main window's runs of that night, kept outside the repository):
+// exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered st 100008 「日期校验失败」 to the clock's at 02:38.
+// NOT SEEN: other categories; pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration
+// read included).
+//
+// HTTP: none - the CLI refuses --transport http for this command before anything is sent (HTTP_UNSUPPORTED in src/transports.mjs: 罗盘, the platform's risk control); the configuration read changes nothing about that,
+// and the offline tests still run the command's HTTP form (their fetch stand-in answers the configuration first) so the day the board is answered over HTTP the order is known to be right.
+//
 // Not seen: any page after the first, another category, other ranking_type / search_type / account_type values, an empty
 // board, is_my_rank 1, tags of another type than "classification", a video_status other than 1. HTTP form: not yet checked.
 
 import { beijingTime, LIST_OPTIONS } from '../../read.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import {
-    CATEGORY_OPTIONS, PRODUCT_STATUS, RANK_DATE_TYPE_NAME, VIDEO_STATUS, categoryHelp, cellOf, flagOf, idOf, metric, nameOf, numberOf,
+    CATEGORY_OPTIONS, PRODUCT_STATUS, VIDEO_STATUS, categoryHelp, cellOf, flagOf, idOf, metric, nameOf, numberOf,
     rankListHelp, rankOf, runRankBoard, tablePage, textOf, windowQuery,
 } from './market-common.mjs';
+import { pickerWindowHelp, seenWithPicker } from './video-common.mjs';
 
 export const METRICS = ['watch_cnt', 'pay_amt', 'like_cnt', 'comment_cnt', 'share_video_cnt'];
+/** The 短视频榜 page's date picker (data_type video_rank, asked with the page's path; see the header). */
+export const PICKER = Object.freeze({ biz: 'video_rank', path: '/shop/chance/video-rank' });
 const PAGE_SIZE = 20;
 const SCENE = 4;
 
@@ -68,8 +90,8 @@ export const help = `dy compass rank-video — 罗盘 短视频榜: the videos t
 ${categoryHelp(2, SCENE)}${rankListHelp(PAGE_SIZE)}  --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21, the 7 days ending yesterday, Beijing time); no other window has been seen
-sent to this endpoint, so none is offered (nor other ranking / account kinds: only the page's default was captured).
+${pickerWindowHelp(PICKER, `${seenWithPicker('was refused - st 100008 「日期校验失败」, the platform\'s own words for a window that ends after its last day with data')} The configuration is read before the category lookup (the default category costs one more request).`,
+    'No other window has been seen sent to this endpoint, so none is offered (nor other ranking / account kinds: only the page\'s default was captured).')}
 Each row: rank, lastRank (null when the video had none), rankChange (= lastRank − rank, positive = moved up), firstOnRank,
 newInRank (the platform's label for a video new on the board), isMyRank, shopId, viewable (the platform's is_viewable) and
 notViewableReason, video { videoId, title, publishTime (Beijing time), duration (the platform's number, unit not stated: on the
@@ -80,7 +102,7 @@ page's formatter treats it; null when the platform sent 0, which the page shows 
 video (the page tags it; it is probably pinned as the first row). metrics (platform names; labels not captured): watch_cnt and
 pay_amt are RANGES ({ unit, unitCode, value: null, lower, upper }), like_cnt, comment_cnt, share_video_cnt exact. unit fen = 分
 (the page shows 元 = / 100), count. total is the platform's own count of the board. Not verified: the page's display, pages after
-the first, other categories, duration's unit (an inference from the values), the meaning of the metrics beyond their names.
+the first, other categories, duration's unit (an inference from the values), the meaning of the metrics beyond their names, other hours and days than those runs, HTTP (none: --transport http is refused for this command before anything is sent - HTTP_UNSUPPORTED).
 `;
 
 /** One page of the video board, checked against the contract above. Exported for tests. */
@@ -128,7 +150,7 @@ export function videoRow(row) {
 export function run(opts, ctx) {
     return runRankBoard(opts, ctx, {
         command: 'rank-video', label: '短视频榜', path: '/compass_api/shop/video/video_rank/bring_good_flow_hot_v2',
-        pageSize: PAGE_SIZE, categoryParts: 2, scene: SCENE,
+        pageSize: PAGE_SIZE, categoryParts: 2, scene: SCENE, picker: PICKER,
         query: ({ page, pageSize, window, category }) => ({
             page_no: String(page), page_size: String(pageSize), ...windowQuery(window), activity_id: '', ranking_type: '1',
             search_type: '1', account_type: '1', industry_id: category.industryId, category_id: category.categoryId,

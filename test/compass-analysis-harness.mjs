@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { main } from '../src/cli.mjs';
 import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
+import {
+    LATEST_EARLY, LATEST_YESTERDAY, assertConfigRequest, configFailures, datesOfQuery, dataCalls, expectedConfigRequest, isConfig, pickerConfig, withPickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
 
 // The stand-in platform and the shared test matrix of the 罗盘 analysis read commands (compass-video, compass-marketing, compass-service-detail,
 // compass-crowd, compass-talent …). Not a test file (no ".test." in the name), so node --test test/*.test.mjs does not run it. Every number and
@@ -12,14 +15,21 @@ import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
 // SCHEMA_MISMATCH (never "no data"), the platform's own error and a login answer, paging, usage errors that send nothing, --raw, and one run
 // over HTTP (the same request through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request). Every run also checks the
 // lifecycle: what a run opens it closes, and a usage error opens nothing.
+//
+// A command that reads its page's date picker first (cfg.picker: { biz, path }, or { endpoint: 'date_range_v3', sceneKey } / { endpoint: 'live_rank/data_range', biz, path } for a page whose picker asks
+// a sibling of data_range_v2; the spec's `picker`; src/commands/compass/picker-window.mjs) gets the configuration answered by the stand-in platform
+// (compass-picker-fixtures.mjs): the configuration requests do not reach `fake.sent`, which keeps the command's own requests, so the tests written before the conversion keep their indexes;
+// `fake.order` lists every request, configuration first, and `fake.configs` the configuration requests. The matrices then add the tests every such command gets: the configuration is read first,
+// alone and once; with a last day with data two days before today the window, the requests, the result and ONE note follow it; with yesterday it is the usual window and silent; and every
+// configuration that cannot be read ends the run before any data request. A fake made by fakeTransport(handler, { picker: true }) outside a matrix does the same.
 
 /** 2026-09-29 10:00 Beijing time: the 近7天 window is 2026-09-22 … 2026-09-28, the 近30天 window 2026-08-30 … 2026-09-28. */
 export const NOW = () => Date.parse('2026-09-29T10:00:00+08:00');
 
-export function fakeTransport(handler) {
+export function fakeTransport(handler, { picker = false } = {}) {
     const sent = [];
     const box = { made: 0, closed: 0 };
-    return {
+    const fake = {
         sent, box,
         make: () => {
             box.made += 1;
@@ -34,12 +44,16 @@ export function fakeTransport(handler) {
             };
         },
     };
+    // picker: true answers the date configuration a converted command reads first (the usual one: its last day with data is yesterday of NOW); { config, status } answers another
+    return picker ? withPickerConfig(fake, picker === true ? {} : picker) : fake;
 }
 
 /** Runs one command through the real dispatch (the `commands` test hook), checking the lifecycle every time. */
 export async function run(argv, fake, commands) {
     const out = [];
     const err = [];
+    // a handler of the stand-in can read what the run has written to stderr so far - the point of fake.stderrNow(): "the note is there when the data request is made"
+    if (fake) fake.stderrNow = () => err.join('');
     const madeBefore = fake?.box.made ?? 0;
     const code = await main(argv, { stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: {}, makeTransport: fake?.make, commands, now: NOW });
     if (fake) {
@@ -125,12 +139,122 @@ export function damaged(answer, fn) {
     return copy;
 }
 
+// ---- commands that read their page's date picker first (cfg.picker) ----------------------------------------------------------------
+
+/** The fetch handler of a matrix run over HTTP: the POST reads' anti-forgery token step and, for a command with a picker, its page's date configuration. */
+function httpWrap(cfg) {
+    return (handler) => {
+        const h = cfg.post ? withToken(handler) : handler;
+        return cfg.picker ? withPickerFetch(h) : h;
+    };
+}
+
+/** The calls of a fakeFetch that the command's own requests made: for a command with a picker the configuration's are set apart. */
+const dataOnly = (cfg, f) => (cfg.picker ? dataCalls(f) : f.calls);
+
+/** Over HTTP the configuration is read once and first, as a GET in the picker's form - its endpoint's path and query, and the headers that endpoint's captured request carried (over HTTP only the shop_product_list picker's read was seen live, once: 02:56 on 2026-10-10). */
+function assertConfigCall(f, picker) {
+    const configs = f.calls.filter(isConfig);
+    assert.equal(configs.length, 1, 'the configuration is read once');
+    assert.equal(isConfig(f.calls[0]), true, 'and first');
+    const want = expectedConfigRequest(picker);
+    assert.equal(configs[0].method, 'GET');
+    const url = new URL(configs[0].url);
+    assert.equal(url.pathname, want.path);
+    assert.deepEqual([...url.searchParams], want.query);
+    const sent = Object.fromEntries(Object.entries(configs[0].headers).map(([k, v]) => [k.toLowerCase(), v]));
+    for (const [name, value] of want.headers) assert.equal(sent[name.toLowerCase()], value, `the header ${name}`);
+}
+
+const WINDOW_NAMES = { last7: '近7天', last30: '近30天', yesterday: '近1天' };
+
+/**
+ * The tests every command with cfg.picker gets (the matrices call this): the date configuration is read first, alone and once, in the picker's form; with a last day with data two days before
+ * today the window, the requests, the result and ONE note follow it (not yesterday); with yesterday the window is the usual one and the run is silent; every configuration that cannot be read
+ * ends the run before any data request. `cfg.picker` is { biz, path } (or names another endpoint: see the header); `cfg.pickerLabel` the words that lead the data request's errors (optional: any); `cfg.window` the kind ('last7' by default);
+ * `cfg.datesOf(req)` → { begin, end } as Beijing days — where the command's request carries its dates (default: the query's begin_date / end_date; a POST body or a command that sends a time
+ * has to say). `go(argv, fake)` runs the command, `fakeOf(handler, picker)` makes a fake that answers the configuration, `ok` answers the command's own request(s) well.
+ */
+function pickerTests(cfg, name, { go, fakeOf, ok }) {
+    const datesOf = cfg.datesOf ?? datesOfQuery;
+    const windowName = WINDOW_NAMES[cfg.window ?? 'last7'];
+
+    test(`${name}: the date configuration is the first request of a run, read alone and once, in the picker's form; the page's own request follows`, async () => {
+        const fake = fakeOf(ok);
+        const r = await go([], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.equal(fake.configs.length, 1, 'one read of the configuration');
+        assert.equal(isConfig(fake.order[0]), true, 'and it is the first request');
+        assertConfigRequest(fake.order[0], cfg.picker);
+        assert.ok(fake.order.length >= 2 && fake.order.slice(1).every((req) => !isConfig(req)), 'the configuration, then the command\'s own requests');
+        assert.equal(fake.sent.length, fake.order.length - 1);
+    });
+
+    test(`${name}: a last day with data two days before today ends the window there — the requests carry it (not yesterday), the result and ONE note say so`, async () => {
+        const fake = fakeOf(ok, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await go([], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.equal(isConfig(fake.order[0]), true);
+        const w = r.json().window;
+        assert.deepEqual([w.end, w.latestDate, w.endsYesterday], [LATEST_EARLY, LATEST_EARLY, false]);
+        assert.match(w.from, /^(data_range_map \d+|max_date( − \d+ days)?)$/);
+        assert.ok(fake.sent.length >= 1);
+        for (const req of fake.sent) {
+            const d = datesOf(req);
+            assert.ok(d.end !== null || d.begin !== null, 'cfg.datesOf must say where this command\'s request carries its dates');
+            assert.equal(d.end, w.end, 'the request carries the picker\'s last day, not yesterday');
+            if (d.begin !== null) assert.equal(d.begin, w.begin);
+        }
+        const notes = r.err.split('\n').filter(Boolean);
+        assert.equal(notes.length, 1, `one note, not one per request: ${r.err}`);
+        assert.match(notes[0], new RegExp(`^\\[WINDOW_NOT_YESTERDAY\\] .+: the platform has data up to ${LATEST_EARLY}; the ${windowName} window is \\d{4}-\\d\\d-\\d\\d … ${LATEST_EARLY} — yesterday's data \\(${LATEST_YESTERDAY}\\) is not ready yet$`));
+    });
+
+    test(`${name}: the note is on stderr BEFORE the first data request is made - not after it, not when the transport closes - and it stays the only note when that request is refused`, async () => {
+        const atRequest = [];
+        const fake = fakeOf(() => { atRequest.push(fake.stderrNow()); return { st: 100704, msg: '测试：服务器错误' }; }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await go([], fake);
+        assert.equal(r.code, 1, r.err);
+        assert.match(r.err, /PLATFORM_ERROR.*st 100704 — 测试：服务器错误/);
+        const notes = (text) => text.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length;
+        assert.ok(atRequest.length >= 1, 'a data request was made');
+        // a command that sends several requests at once has several here: the note was there before every one of them
+        for (const written of atRequest) assert.equal(notes(written), 1, `the note was already written when a data request was made: ${JSON.stringify(written)}`);
+        assert.equal(notes(r.err), 1, 'and it is the only one');
+        assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('PLATFORM_ERROR'), 'before the refusal');
+        assert.equal(r.out, '', 'no result');
+    });
+
+    test(`${name}: once yesterday's data is there the window ends yesterday: endsYesterday true, nothing on stderr`, async () => {
+        const fake = fakeOf(ok);
+        const r = await go([], fake);
+        assert.equal(r.code, 0, r.err);
+        const w = r.json().window;
+        assert.deepEqual([w.end, w.latestDate, w.endsYesterday], [LATEST_YESTERDAY, LATEST_YESTERDAY, true]);
+        assert.equal(r.err, '', 'a window that ends yesterday says nothing on stderr');
+        for (const req of fake.sent) assert.equal(datesOf(req).end, LATEST_YESTERDAY);
+    });
+
+    test(`${name}: a configuration that cannot be read ends the run with its own error before any data request — no yesterday as a fallback, nothing sent twice, nothing printed as a result`, async () => {
+        for (const [what, c] of Object.entries(configFailures(cfg.pickerLabel ?? null, { windowName, endpoint: cfg.picker.endpoint }))) {
+            const fake = fakeOf(() => { throw new Error('must not send'); }, { config: c.config, status: c.status ?? 200 });
+            const r = await go([], fake);
+            assert.equal(r.code, c.code, `${what}: ${r.err}`);
+            assert.match(r.err, c.error, what);
+            assert.equal(r.out, '', `${what}: no result`);
+            assert.equal(fake.order.length, 1, `${what}: the configuration was asked once, nothing after it`);
+            assert.equal(fake.sent.length, 0, what);
+        }
+    });
+}
+
 // ---- the matrix of a listing command -------------------------------------------------------------------------------------------
 
 /**
  * The tests every numbered-listing command gets. `cfg`:
  *   command, mod, path, pageSize   the command name, its module, its endpoint, the page's own page size
- *   window                        'last7' | 'last30' | null — what the result's `window` must say
+ *   window                        'last7' | 'last30' | 'yesterday' | null — what the result's `window` must say
+ *   picker, pickerLabel, datesOf  optional: the command reads its page's date picker first (see the header): { biz, path }, the label that leads its data request's errors, and where its request carries its dates
  *   expectedQuery(page, size)     the page's query fields for a request (an object of strings)
  *   row(i)                        the i-th made-up platform row (every field of it distinct from the others')
  *   answer(rows, total, page)     the platform's answer for those rows (the checked shape)
@@ -150,6 +274,8 @@ export function damaged(answer, fn) {
  */
 export function listMatrix(cfg) {
     const commands = { compass: { [cfg.command]: cfg.mod } };
+    // a command with cfg.picker gets the configuration of its page's date picker answered (see the header); `picker` here is the answer to give instead of the usual one
+    const fakeOf = (handler, picker = true) => fakeTransport(handler, { picker: cfg.picker ? picker : false });
     // the answer for `rows` on `page` when the request asked for `size` rows (a page reader that checks the platform's echo of the page size needs it)
     const answerOf = (rows, total, page, size = cfg.pageSize) => cfg.answer(rows, total, page, size);
     const name = cfg.label ? `${cfg.command} ${cfg.label}` : cfg.command;
@@ -160,7 +286,7 @@ export function listMatrix(cfg) {
     const sizeParam = cfg.sizeParam ?? 'page_size';
     const pageOf = (req) => (cfg.post ? bodyOf(req)[pageParam] : query(req)[pageParam]);
     const sizeOf = (req) => (cfg.post ? bodyOf(req)[sizeParam] : query(req)[sizeParam]);
-    const okFake = (n = 2) => fakeTransport(() => answerOf(rowsOf(n), n, 1));
+    const okFake = (n = 2) => fakeOf(() => answerOf(rowsOf(n), n, 1));
 
     test(`${name}: the page's request — one GET with exactly the fields the page sends`, async () => {
         const fake = okFake();
@@ -190,7 +316,7 @@ export function listMatrix(cfg) {
     });
 
     test(`${name}: a legitimately empty listing is empty and complete, not an error`, async () => {
-        const r = await go([], fakeTransport(() => answerOf([], 0, 1)));
+        const r = await go([], fakeOf(() => answerOf([], 0, 1)));
         assert.equal(r.code, 0, r.err);
         assert.deepEqual(r.json().rows, []);
         assert.equal(r.json().complete, true);
@@ -218,22 +344,22 @@ export function listMatrix(cfg) {
             ...(cfg.breakers ?? {}),
         };
         for (const [what, fn] of Object.entries(cases)) {
-            const r = await go([], fakeTransport(() => damaged(good, fn)));
+            const r = await go([], fakeOf(() => damaged(good, fn)));
             assert.equal(r.code, 1, what);
             assert.match(r.err, /SCHEMA_MISMATCH/, what);
             assert.equal(r.out, '', `${what}: nothing is printed as a result`);
         }
         // a first page with no rows while the total counts some is a contradiction, not an empty list
-        const none = await go([], fakeTransport(() => damaged(answerOf(rowsOf(2), 2, 1), (a) => { cfg.listHolder(a)[cfg.listKey] = []; cfg.totalHolder(a).total = 7; })));
+        const none = await go([], fakeOf(() => damaged(answerOf(rowsOf(2), 2, 1), (a) => { cfg.listHolder(a)[cfg.listKey] = []; cfg.totalHolder(a).total = 7; })));
         assert.equal(none.code, 1);
         assert.match(none.err, /SCHEMA_MISMATCH.*carries no rows although "total" counts 7/);
     });
 
     test(`${name}: the platform's own refusal passes through with its code and words; a login answer is 77`, async () => {
-        const refused = await go([], fakeTransport(() => ({ st: 100704, msg: '测试：服务器错误' })));
+        const refused = await go([], fakeOf(() => ({ st: 100704, msg: '测试：服务器错误' })));
         assert.equal(refused.code, 1);
         assert.match(refused.err, /PLATFORM_ERROR.*st 100704 — 测试：服务器错误/);
-        const login = await go([], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })));
+        const login = await go([], fakeOf(() => ({ st: 10008, msg: '账号未登录' })));
         assert.equal(login.code, 77);
         assert.match(login.err, /SESSION_EXPIRED/);
     });
@@ -241,7 +367,7 @@ export function listMatrix(cfg) {
     test(`${name}: paging — several pages, a short page ends the read, --limit, --max-pages, a page that repeats its first row is refused`, async () => {
         const size = 2;
         const pool = Array.from({ length: 5 }, (_, i) => cfg.row(i));
-        const pager = () => fakeTransport((req) => {
+        const pager = () => fakeOf((req) => {
             const page = Number(pageOf(req));
             return answerOf(pool.slice((page - 1) * size, page * size), pool.length, page, size);
         });
@@ -263,11 +389,11 @@ export function listMatrix(cfg) {
         assert.equal(c.json().rows.length, 4);
         assert.equal(c.json().complete, false);
         assert.equal(capped.sent.length, 2);
-        const repeat = await go(['--page-size', String(size), '--max-pages', '3'], fakeTransport(() => answerOf(pool.slice(0, size), pool.length, 1, size)));
+        const repeat = await go(['--page-size', String(size), '--max-pages', '3'], fakeOf(() => answerOf(pool.slice(0, size), pool.length, 1, size)));
         assert.equal(repeat.code, 1);
         assert.match(repeat.err, cfg.repeatMessage ?? /opens with the same first row as page 1/);
         // a row that appears on two pages (the listing shifted while it was read): listed, and the read is not complete
-        const shifted = await go(['--page-size', String(size), '--max-pages', '2'], fakeTransport((req) => {
+        const shifted = await go(['--page-size', String(size), '--max-pages', '2'], fakeOf((req) => {
             const page = Number(pageOf(req));
             const rows = page === 1 ? [pool[0], pool[1]] : [pool[1], pool[2]];
             return answerOf(rows, 4, page, size);
@@ -278,7 +404,7 @@ export function listMatrix(cfg) {
     });
 
     test(`${name}: usage errors send nothing and open no transport`, async () => {
-        const fake = fakeTransport(() => { throw new Error('nothing may be sent'); });
+        const fake = fakeOf(() => { throw new Error('nothing may be sent'); });
         const argvs = [
             ['--page-size', '0'], ['--page-size', String(cfg.pageSize + 1)], ['--page-size', 'x'], ['--limit', '0'], ['--limit', 'x'], ['--max-pages', '0'], ['--max-pages', '-1'],
             ['--date', '2026-09-27'], ['--sort', 'pay_amt'], ['--transport', 'browser'], ['--transport', 'page', '--session-file', 'x'], ['extra'],
@@ -294,23 +420,24 @@ export function listMatrix(cfg) {
 
     test(`${name}: --raw returns the platform's rows untouched (and the answer is still checked)`, async () => {
         const answer = answerOf(rowsOf(2), 2, 1);
-        const r = await go(['--raw'], fakeTransport(() => answer));
+        const r = await go(['--raw'], fakeOf(() => answer));
         assert.equal(r.code, 0, r.err);
         assert.deepEqual(r.json().rows, cfg.rawRows ? cfg.rawRows(answer) : cfg.listHolder(answer)[cfg.listKey]);
-        const broken = await go(['--raw'], fakeTransport(() => damaged(answer, (a) => { cfg.listHolder(a)[cfg.listKey][1] = 'x'; })));
+        const broken = await go(['--raw'], fakeOf(() => damaged(answer, (a) => { cfg.listHolder(a)[cfg.listKey][1] = 'x'; })));
         assert.equal(broken.code, 1);
         assert.match(broken.err, /SCHEMA_MISMATCH/);
     });
 
     test(`${name}: over HTTP the same request goes through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request`, async () => {
         const file = sessionAt(['compass']);
-        const wrap = cfg.post ? withToken : (h) => h;
+        const wrap = httpWrap(cfg);
         const ok = fakeFetch(wrap(() => answerOf(rowsOf(2), 2, 1)));
         const a = await runHttpMain(['compass', cfg.command, ...base, '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands, now: NOW } });
         assert.equal(a.code, 0, a.err);
-        const sentCalls = ok.calls.filter((c) => c.method !== 'HEAD');
+        if (cfg.picker) assertConfigCall(ok, cfg.picker);
+        const sentCalls = dataOnly(cfg, ok).filter((c) => c.method !== 'HEAD');
         assert.equal(sentCalls.length, 1);
-        if (cfg.post) assert.deepEqual(ok.calls.map((c) => c.method), ['HEAD', 'POST'], 'a POST read is preceded by the anti-forgery token step, once');
+        if (cfg.post) assert.deepEqual(dataOnly(cfg, ok).map((c) => c.method), ['HEAD', 'POST'], 'a POST read is preceded by the anti-forgery token step, once');
         const url = new URL(sentCalls[0].url);
         assert.equal(sentCalls[0].method, cfg.post ? 'POST' : 'GET');
         assert.equal(url.origin + url.pathname, `https://compass.jinritemai.com${cfg.path}`);
@@ -321,9 +448,29 @@ export function listMatrix(cfg) {
         const b = await runHttpMain(['compass', cfg.command, ...base, '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands, now: NOW } });
         assert.equal(b.code, 1);
         assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-        assert.equal(empty.calls.filter((c) => c.method !== 'HEAD').length, 1, 'no retry');
+        assert.equal(dataOnly(cfg, empty).filter((c) => c.method !== 'HEAD').length, 1, 'no retry');
         assert.equal(b.out, '');
     });
+
+    if (cfg.picker) {
+        pickerTests(cfg, name, { go, fakeOf, ok: () => answerOf(rowsOf(2), 2, 1) });
+        test(`${name}: paging with a picker — the configuration once, then page 1, then the rest, every page with the same window`, async () => {
+            const pool = Array.from({ length: 5 }, (_, i) => cfg.row(i));
+            const fake = fakeOf((req) => {
+                const page = Number(pageOf(req));
+                return answerOf(pool.slice((page - 1) * 2, page * 2), pool.length, page, 2);
+            }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+            const r = await go(['--page-size', '2', '--max-pages', '9'], fake);
+            assert.equal(r.code, 0, r.err);
+            assert.equal(fake.configs.length, 1, 'one read of the configuration for the whole listing');
+            assert.equal(isConfig(fake.order[0]), true);
+            assert.equal(fake.order.length, 4, 'the configuration, then pages of 2, 2 and 1 rows');
+            assert.equal(r.json().rows.length, 5);
+            const datesOf = cfg.datesOf ?? datesOfQuery;
+            assert.equal(new Set(fake.sent.map((req) => JSON.stringify(datesOf(req)))).size, 1, 'every page carries the same window');
+            assert.equal(r.err.split('\n').filter(Boolean).length, 1, 'and the note is one, not one per page');
+        });
+    }
 
     test(`${name}: help is a read command's — first line, transport options, the window and what was not verified`, () => {
         const h = cfg.mod.help;
@@ -341,6 +488,7 @@ export function listMatrix(cfg) {
 /**
  * The tests every single-request command gets. `cfg`:
  *   command, mod, path
+ *   window, picker, pickerLabel, datesOf   as in listMatrix (a command with a picker names its kind: 'last7' by default)
  *   expectedQuery()               the page's query fields (an object of strings), for the test clock
  *   answer()                      the platform's answer (the checked shape)
  *   expectResult(result)          asserts the projection of answer()
@@ -349,18 +497,21 @@ export function listMatrix(cfg) {
  *   argv                          optional extra argv for every run (an option the command requires)
  *   label                         optional suffix for the test names (a scope, a part)
  *   rawOf(answer)                 optional: what --raw puts under `response` for that answer (default: the answer itself)
+ *   answerFor(req)                optional, with picker: the answer to give a request when the answer carries the days of the window the request asked for (a trend chart whose points are checked against the
+ *                                 window): the picker tests run the command with a last day with data other than yesterday, and a fixed answer() would carry the wrong days (default: answer())
  *   extraUsage                    optional argv lists that must be usage errors
  *   noData, rawBreak(answer)      an answer without a `data` object (its content sits beside st): the two generic `data` cases are skipped and rawBreak damages it for the --raw check
  *   post, expectedBody(), expectedHeaders   a POST read / the exact headers the captures carry
  */
 export function readMatrix(cfg) {
     const commands = { compass: { [cfg.command]: cfg.mod } };
+    const fakeOf = (handler, picker = true) => fakeTransport(handler, { picker: cfg.picker ? picker : false });
     const name = cfg.label ? `${cfg.command} ${cfg.label}` : cfg.command;
     const base = cfg.argv ?? [];
     const go = (argv, fake) => run(['compass', cfg.command, ...base, ...argv], fake, commands);
 
     test(`${name}: the page's request — one GET with exactly the fields the page sends`, async () => {
-        const fake = fakeTransport(() => cfg.answer());
+        const fake = fakeOf(() => cfg.answer());
         const r = await go([], fake);
         assert.equal(r.code, 0, r.err);
         assert.equal(fake.sent.length, 1);
@@ -379,14 +530,14 @@ export function readMatrix(cfg) {
     });
 
     test(`${name}: the projection — every field is read as itself`, async () => {
-        const r = await go([], fakeTransport(() => cfg.answer()));
+        const r = await go([], fakeOf(() => cfg.answer()));
         assert.equal(r.code, 0, r.err);
         cfg.expectResult(r.json());
     });
 
     if (cfg.emptyAnswer) {
         test(`${name}: a legitimately empty answer is empty, not an error`, async () => {
-            const r = await go([], fakeTransport(() => cfg.emptyAnswer()));
+            const r = await go([], fakeOf(() => cfg.emptyAnswer()));
             assert.equal(r.code, 0, r.err);
             cfg.expectEmpty(r.json());
         });
@@ -399,7 +550,7 @@ export function readMatrix(cfg) {
             ...(cfg.breakers ?? {}),
         };
         for (const [what, fn] of Object.entries(cases)) {
-            const r = await go([], fakeTransport(() => damaged(base0, fn)));
+            const r = await go([], fakeOf(() => damaged(base0, fn)));
             assert.equal(r.code, 1, what);
             assert.match(r.err, /SCHEMA_MISMATCH/, what);
             assert.equal(r.out, '', `${what}: nothing is printed as a result`);
@@ -407,16 +558,16 @@ export function readMatrix(cfg) {
     });
 
     test(`${name}: the platform's own refusal passes through with its code and words; a login answer is 77`, async () => {
-        const refused = await go([], fakeTransport(() => ({ st: 100704, msg: '测试：服务器错误' })));
+        const refused = await go([], fakeOf(() => ({ st: 100704, msg: '测试：服务器错误' })));
         assert.equal(refused.code, 1);
         assert.match(refused.err, /PLATFORM_ERROR.*st 100704 — 测试：服务器错误/);
-        const login = await go([], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })));
+        const login = await go([], fakeOf(() => ({ st: 10008, msg: '账号未登录' })));
         assert.equal(login.code, 77);
         assert.match(login.err, /SESSION_EXPIRED/);
     });
 
     test(`${name}: usage errors send nothing and open no transport`, async () => {
-        const fake = fakeTransport(() => { throw new Error('nothing may be sent'); });
+        const fake = fakeOf(() => { throw new Error('nothing may be sent'); });
         const argvs = [['--date', '2026-09-27'], ['--days', '7'], ['--limit', '1'], ['--transport', 'browser'], ['--transport', 'page', '--session-file', 'x'], ['extra'], ...(cfg.extraUsage ?? [])];
         for (const argv of argvs) {
             const r = await go(argv, fake);
@@ -428,23 +579,24 @@ export function readMatrix(cfg) {
 
     test(`${name}: --raw keeps the platform's whole answer (and the answer is still checked)`, async () => {
         const answer = cfg.answer();
-        const r = await go(['--raw'], fakeTransport(() => answer));
+        const r = await go(['--raw'], fakeOf(() => answer));
         assert.equal(r.code, 0, r.err);
         assert.deepEqual(r.json().response, cfg.rawOf ? cfg.rawOf(answer) : answer);
-        const broken = await go(['--raw'], fakeTransport(() => damaged(answer, cfg.rawBreak ?? ((a) => { delete a.data; }))));
+        const broken = await go(['--raw'], fakeOf(() => damaged(answer, cfg.rawBreak ?? ((a) => { delete a.data; }))));
         assert.equal(broken.code, 1);
         assert.match(broken.err, /SCHEMA_MISMATCH/);
     });
 
     test(`${name}: over HTTP the same request goes through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request`, async () => {
         const file = sessionAt(['compass']);
-        const wrap = cfg.post ? withToken : (h) => h;
+        const wrap = httpWrap(cfg);
         const ok = fakeFetch(wrap(() => cfg.answer()));
         const a = await runHttpMain(['compass', cfg.command, ...base, '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands, now: NOW } });
         assert.equal(a.code, 0, a.err);
-        const sentCalls = ok.calls.filter((c) => c.method !== 'HEAD');
+        if (cfg.picker) assertConfigCall(ok, cfg.picker);
+        const sentCalls = dataOnly(cfg, ok).filter((c) => c.method !== 'HEAD');
         assert.equal(sentCalls.length, 1);
-        if (cfg.post) assert.deepEqual(ok.calls.map((c) => c.method), ['HEAD', 'POST'], 'a POST read is preceded by the anti-forgery token step, once');
+        if (cfg.post) assert.deepEqual(dataOnly(cfg, ok).map((c) => c.method), ['HEAD', 'POST'], 'a POST read is preceded by the anti-forgery token step, once');
         const url = new URL(sentCalls[0].url);
         assert.equal(sentCalls[0].method, cfg.post ? 'POST' : 'GET');
         assert.equal(url.origin + url.pathname, `https://compass.jinritemai.com${cfg.path}`);
@@ -454,9 +606,11 @@ export function readMatrix(cfg) {
         const b = await runHttpMain(['compass', cfg.command, ...base, '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands, now: NOW } });
         assert.equal(b.code, 1);
         assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-        assert.equal(empty.calls.filter((c) => c.method !== 'HEAD').length, 1, 'no retry');
+        assert.equal(dataOnly(cfg, empty).filter((c) => c.method !== 'HEAD').length, 1, 'no retry');
         assert.equal(b.out, '');
     });
+
+    if (cfg.picker) pickerTests(cfg, name, { go, fakeOf, ok: (req) => (cfg.answerFor ? cfg.answerFor(req) : cfg.answer()) });
 
     test(`${name}: help is a read command's — first line, transport options and what was not verified`, () => {
         const h = cfg.mod.help;

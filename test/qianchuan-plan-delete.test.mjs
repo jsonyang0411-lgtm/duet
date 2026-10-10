@@ -463,6 +463,14 @@ test('the scope is said where the ids are asked for: the 全域推广 table\'s i
     assert.doesNotMatch(hint.err, /uni-campaigns \/ campaigns/);
 });
 
+test('the header says what ran for real on a 乘方 plan: two plans in one request (section 44) and one plan on its own (section 49, 2026-10-10: the plan a 乘方 create had made) — and no longer lists one 乘方 plan on its own as not run', () => {
+    const head = fs.readFileSync(new URL('../src/commands/qianchuan/plan-delete.mjs', import.meta.url), 'utf8').split('\n').slice(0, 12).join('\n').replace(/\n\/\/ ?/g, ' ');
+    assert.match(head, /sections 21, 23, 33, 35, 37, 38, 39, 44 and 49, each on test plans this tool had made itself/);
+    assert.match(head, /two 乘方 test plans in one request with the React table's batch body \(section 44\), and one 乘方 test plan on its own \(section 49, 2026-10-10: the plan a 乘方 create had made, VERIFIED_SUCCESS\)\./);
+    assert.match(head, /NOT run for real: a plan with spend, 推直播间 plans \(refused by this command\), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table\./);
+    assert.doesNotMatch(head, /one 乘方 plan on its own, three to ten/);
+});
+
 test('--help says what the command is: a DELETE that cannot be undone and is not a pause, the platform function, the request and its grade, no restore, what the read-back can and cannot show, the availability levels', async () => {
     const r = await go(['--help'], fresh(), { expectMade: 0 });
     assert.equal(r.code, 0);
@@ -472,7 +480,7 @@ test('--help says what the command is: a DELETE that cannot be undone and is not
     assert.match(flat, /Platform function: the 删除 of a plan row in the 全域推广 plan table \(one plan\) or its batch bar 删除 \(two to ten plans\)\. It DELETES the plan; it is not a pause \(qianchuan plan-switch --to off pauses\) and the page says it cannot be undone/);
     assert.match(flat, /This command has no restore: restorable is false, "restore" is empty and says so/);
     assert.match(flat, /One real deleted test plan returned adDeliveryType 4 on 2026-09-30. If another deleted plan answers an error instead, the plan is ACCEPTED_UNVERIFIED with the platform's words — the absence is never assumed/);
-    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* Run for real \(authorized runs, each on test objects this tool had made itself and each read back; the section of docs\/VALIDATION\.md that records an item is named after it\): deleting one test plan \(控成本 and 放量: sections 21, 23, 33, 35, 37, 39\), two plans in one request \(section 21\), three in one request \(section 38\), and two 乘方 test plans in one request with the React table's batch body \(section 44\); each read back as deleted, adDeliveryType 4\. Not run for real: a plan with spend, a 推直播间 plan \(refused by this command\), one 乘方 plan on its own, three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table\. See docs\/QIANCHUAN-CRUD\.md\./);
+    assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* Run for real \(authorized runs, each on test objects this tool had made itself and each read back; the section of docs\/VALIDATION\.md that records an item is named after it\): deleting one test plan \(控成本 and 放量: sections 21, 23, 33, 35, 37, 39\), two plans in one request \(section 21\), three in one request \(section 38\), two 乘方 test plans in one request with the React table's batch body \(section 44\), and one 乘方 test plan on its own \(section 49: the plan a 乘方 create had made\); each read back as deleted, adDeliveryType 4\. Not run for real: a plan with spend, a 推直播间 plan \(refused by this command\), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table\. See docs\/QIANCHUAN-CRUD\.md\./);
     assert.doesNotMatch(flat, /Other variants remain unverified|An authorized real test on 2026-09-30 independently verified/, 'the 2026-09-30 sentence was overtaken by the runs of sections 21 to 44');
     assert.match(flat, /Request-source evidence: the request is grade B/);
     assert.match(flat, /HTTP writes have never been verified/);

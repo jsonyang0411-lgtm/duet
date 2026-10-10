@@ -19,9 +19,25 @@
 // The entries of the fixture that these two normalisations touch (every plan-rename entry whose output parses; the plan-budget entries that print an evidence basis) were recorded again from the same
 // main source tree (6f9a35c) with them; every other entry is the one first recorded.
 //
+// A SECOND SET OF SCENARIOS, ids `overall-react/…` and `overall-vue/…`, holds the same commands against 乘方 plans (adlabScene 1) and was recorded from main da27c70, BEFORE the commands decided the table by
+// the page's SEVEN redirect tests (the six whitelist flags AND the A/B variable qianchuan-chengfang-education-survey on version 1, read from user/info): the proof that the change moved nothing else.
+//   - `overall-react/…`: an account where one of the six flags is true (each of the six alone; pmc_overall_list_v2, the live account's, with every command, count and way the platform can answer). The
+//     table is decided by the flag, user/info is not asked, so every request that left, the exit code, the verdict and what was said on stderr are byte-identical; the stdout is too, except for the
+//     two keys the `overallTable` block gained (`decidedBy`, `abVariable`), which are taken out before it is digested.
+//   - `overall-vue/…`: an account whose six flags are false or absent and whose user/info says nothing of the variable (the fake platform's default). The table is the Vue one, as before, but the run reads
+//     user/info ONCE more: `userInfoReads` is one more than at da27c70 and the digest of the requests leaves that read out; the stdout is digested without the two new keys, the reason's words (they now say the
+//     variable was read and is off) and the count of platform requests.
+//   - SET_ASIDE holds six literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue), in the stdout and the stderr, the words of da27c70 and the new ones alike: the two
+//     sentences of what has been run for real on a 乘方 plan that changed on 2026-10-10 after the first real 乘方 create (docs/VALIDATION.md section 49) — plan-switch's (the command was left out of the runs of
+//     section 44; its --to off request for one plan was sent once, by the pause after that create) and plan-delete's (one plan on its own was deleted) — and the reason the note of the Vue branch gives for the table
+//     being the Vue one ("pmc_overall_list_v2 is false or absent" at da27c70; "none of the seven tests of the page's redirect is true: …" now, because the table is decided by the seven), which only the overall-vue
+//     entries print: those 47 entries were recorded again from da27c70 with it, and only their outDigest and errDigest moved. Every other word is held.
+// The one new behaviour — the variable on version 1 on an account whose six flags are false makes the table the React page — has no old behaviour to be compared with: qianchuan-overall-table-survey.test.mjs.
+//
 // To record again (after a change that legitimately alters what these commands do for a plan that is not a 乘方 plan): check out the source to compare with into a scratch tree, put this
 // directory's `test/` over its `test/`, and run
 //   node --import ./test/hermetic.mjs test/qianchuan-overall-upgrade-differential.mjs > test/qianchuan-overall-upgrade-differential.fixture.json
+// (with an id prefix as the argument — `overall-` — only the scenarios whose ids start with it are run, for the second set)
 // What makes a run reproducible: the clock (Date.now: the request signature's qc-date) and Math.random (the signature's qc-key) are fixed for the length of a scenario; everything else on the
 // fake platform is made up and deterministic. Every id, name and number here is made up.
 import crypto from 'node:crypto';
@@ -69,10 +85,11 @@ export const MODES = [
     'notlist', 'nullrow', 'flagtext', 'flagerror', 'async', 'asynctext',
 ];
 
-/** Where the scene of a plan's detail is put: nowhere (the platform said nothing), or autoManageCmd.adlabScene 0 (a live 全域 plan's detail). */
+/** Where the scene of a plan's detail is put: nowhere (the platform said nothing), or autoManageCmd.adlabScene 0 (a live 全域 plan's detail) or 1 (a 乘方 plan's). */
 const SCENES = {
     none: null,
     uni: (info) => ({ ...info, autoManageCmd: { ...(info.autoManageCmd ?? {}), adlabScene: 0 } }),
+    overall: (info) => ({ ...info, autoManageCmd: { ...(info.autoManageCmd ?? {}), adlabScene: 1 } }),
 };
 function withScene(scene, state) {
     if (SCENES[scene] === null) return state;
@@ -84,12 +101,22 @@ function withScene(scene, state) {
     return state;
 }
 
-/** The scenarios: id -> { command, run() }. Each run() makes a fresh fake platform and goes through the real dispatch. */
+/** The scenarios: id -> { command, group, run() }. Each run() makes a fresh fake platform and goes through the real dispatch. `group` is null for the plans that are not 乘方 plans, 'react' / 'vue' for the second set. */
 export const SCENARIOS = {};
-const add = (id, command, argv, state, options = {}) => {
-    SCENARIOS[id] = { command, run: () => GO[command](argv, state(), options) };
+const add = (id, command, argv, state, options = {}, group = null) => {
+    SCENARIOS[id] = { command, group, run: () => GO[command](argv, state(), options) };
 };
 const custom = (over = {}) => P.plan({ smartBidType: 0, ...over });
+/** A run that mixes the two kinds: plan A reads 乘方 (adlabScene 1), plan B 全域 (adlabScene 0). */
+function mixedState(whitelist) {
+    const state = P.fresh('ok', two(), { whitelist });
+    state.readBroken = (id) => {
+        const d = P.detailOf(id, state.plans[id]);
+        d.data.adDetailInfo.autoManageCmd = { adlabScene: id === A ? 1 : 0 };
+        return d;
+    };
+    return state;
+}
 const two = (make = custom) => ({ [A]: make(), [B]: make({ name: '测试计划B', budget: '5500000' }) });
 const EXPECT = ['--expect-shop-id', P.SHOP, '--expect-aavid', P.AAVID];
 
@@ -210,14 +237,127 @@ for (const mode of ['ok', 'refuse', 'lost', 'empty', 'wall', 'login', 'ignored',
 }
 add('rename/uni', 'plan-rename', ['--id', A, '--to', '改名后的测试计划', '--execute'], () => withScene('uni', P.fresh('ok', two())));
 
+// ---- the second set: 乘方 plans (adlabScene 1) -----------------------------------------------------------------------------------------------------------------------------------------------
+// The six flags of the page's redirect, in the page's order, and a whitelist that has exactly the ones given true (the fake's default has none of them).
+const SIX = ['pmc_overall_list_v2', 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'];
+const whitelistWith = (...flags) => ({ ...P.DEFAULT_WHITELIST, ...Object.fromEntries(flags.map((name) => [name, true])) });
+const overallState = (mode, plans, whitelist, extra = {}) => withScene('overall', P.fresh(mode, plans, { whitelist, ...extra }));
+const ten = () => Array.from({ length: 10 }, (_, i) => `10000000000000001${String(i).padStart(2, '0')}`);
+const tenPlans = () => Object.fromEntries(ten().map((id, i) => [id, custom({ name: `测试计划${i}` })]));
+const react = (id, command, argv, state, options) => add(`overall-react/${id}`, command, argv, state, options, 'react');
+const vue = (id, command, argv, state, options) => add(`overall-vue/${id}`, command, argv, state, options, 'vue');
+
+// each of the six flags alone: every command, one run (switch and delete with two plans, where the two tables' bodies differ)
+for (const flag of SIX) {
+    const wl = () => whitelistWith(flag);
+    react(`${flag}/switch`, 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => overallState('ok', two(), wl()));
+    react(`${flag}/delete`, 'plan-delete', ['--id', `${A},${B}`, '--execute'], () => overallState('ok', two(), wl()));
+    react(`${flag}/budget`, 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState('ok', two(), wl()));
+    react(`${flag}/roi`, 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', roiTwo(), wl()));
+}
+// pmc_overall_list_v2, the live account's flag: every command, preview and run, the counts, the guards, the identity check, every way the platform can answer a write
+const LIST = () => whitelistWith('pmc_overall_list_v2');
+react('list/switch-off-preview', 'plan-switch', ['--id', A, '--to', 'off'], () => overallState('ok', two(), LIST()));
+react('list/switch-off', 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/switch-off-two', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/switch-off-two-preview', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off'], () => overallState('ok', two(), LIST()));
+react('list/switch-off-ten', 'plan-switch', ['--id', ten().join(','), '--to', 'off', '--execute'], () => overallState('ok', tenPlans(), LIST()));
+react('list/switch-on', 'plan-switch', ['--id', A, '--to', 'on', '--execute'], () => overallState('ok', { [A]: custom(P.OFF) }, LIST()));
+react('list/switch-on-precheck-fail', 'plan-switch', ['--id', A, '--to', 'on', '--execute'], () => overallState('ok', { [A]: custom(P.OFF) }, LIST(), { precheck: { [A]: { availableType: 2, optUnavailableReason: '商品已下架' } } }));
+react('list/switch-from-ok', 'plan-switch', ['--id', A, '--to', 'off', '--from', 'on', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/switch-from-drift', 'plan-switch', ['--id', A, '--to', 'off', '--from', 'off', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/switch-identity', 'plan-switch', ['--id', A, '--to', 'off', '--execute', ...EXPECT], () => overallState('ok', two(), LIST()));
+react('list/switch-identity-other', 'plan-switch', ['--id', A, '--to', 'off', '--execute', ...EXPECT], () => overallState('ok', two(), LIST(), { shop: P.OTHER_SHOP }));
+react('list/switch-locked', 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState('ok', { [A]: custom({ editable: false, lockMessage: '计划审核中' }) }, LIST()));
+react('list/switch-noop', 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState('ok', { [A]: custom(P.OFF) }, LIST()));
+react('list/switch-mixed', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => mixedState(LIST()), { expectMade: 1 });
+react('list/budget-preview', 'plan-budget', ['--id', A, '--to', '321'], () => overallState('ok', two(), LIST()));
+react('list/budget-ok', 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/budget-two', 'plan-budget', ['--id', `${A},${B}`, '--to', '400', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/budget-ten', 'plan-budget', ['--id', ten().join(','), '--to', '400', '--execute'], () => overallState('ok', tenPlans(), LIST()));
+react('list/budget-from-ok', 'plan-budget', ['--id', A, '--to', '321', '--from', '99', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/budget-identity', 'plan-budget', ['--id', A, '--to', '321', '--execute', ...EXPECT], () => overallState('ok', two(), LIST()));
+react('list/budget-locked', 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState('ok', { [A]: custom({ budgetEditable: false, budgetLockMessage: '预算锁定' }) }, LIST()));
+react('list/budget-noop', 'plan-budget', ['--id', A, '--to', '99', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/budget-mixed', 'plan-budget', ['--id', `${A},${B}`, '--to', '400', '--execute'], () => mixedState(LIST()), { expectMade: 1 });
+react('list/roi-preview', 'plan-roi', ['--id', A, '--to', '2.6'], () => overallState('ok', roiTwo(), LIST()));
+react('list/roi-ok', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', roiTwo(), LIST()));
+react('list/roi-items', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', { [A]: roiPlan({ overallRoiCostItems: [30, 5, 12], deepExternalAction: 6 }) }, LIST()));
+react('list/roi-items-34', 'plan-roi', ['--id', A, '--to', '3.25', '--execute'], () => overallState('ok', { [A]: roiPlan({ overallRoiCostItems: [4, 3] }) }, LIST()));
+react('list/roi-identity', 'plan-roi', ['--id', A, '--to', '2.6', '--execute', ...EXPECT], () => overallState('ok', roiTwo(), LIST()));
+react('list/roi-no-goal', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', { [A]: roiPlan({ ecpRoi2Goal: null }) }, LIST()));
+react('list/roi-locked', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', { [A]: roiPlan({ roiEditable: false, roiLockMessage: '目标锁定' }) }, LIST()));
+react('list/roi-noop', 'plan-roi', ['--id', A, '--to', '2.50', '--execute'], () => overallState('ok', roiTwo(), LIST()));
+react('list/roi-no-items', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => {
+    const state = overallState('ok', { [A]: roiPlan() }, LIST());
+    const base = state.readBroken;
+    state.readBroken = (id) => { const d = base(id); delete d.data.adDetailInfo.overallRoiCostItems; return d; };
+    return state;
+});
+react('list/delete-preview', 'plan-delete', ['--id', A], () => overallState('ok', two(), LIST()));
+react('list/delete-ok', 'plan-delete', ['--id', A, '--execute'], () => overallState('ok', two(), LIST()));
+react('list/delete-two', 'plan-delete', ['--id', `${A},${B}`, '--execute'], () => overallState('ok', two(), LIST()));
+react('list/delete-ten', 'plan-delete', ['--id', ten().join(','), '--execute'], () => overallState('ok', tenPlans(), LIST()));
+react('list/delete-name-ok', 'plan-delete', ['--id', A, '--from', '测试计划A', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/delete-name-drift', 'plan-delete', ['--id', A, '--from', '另一个名字', '--execute'], () => overallState('ok', two(), LIST()));
+react('list/delete-identity', 'plan-delete', ['--id', A, '--execute', ...EXPECT], () => overallState('ok', two(), LIST()));
+react('list/delete-mixed', 'plan-delete', ['--id', `${A},${B}`, '--execute'], () => mixedState(LIST()), { expectMade: 1 });
+for (const mode of MODES) {
+    react(`list/switch-mode/${mode}`, 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState(mode, two(), LIST()));
+    react(`list/budget-mode/${mode}`, 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState(mode, two(), LIST()));
+    react(`list/roi-mode/${mode}`, 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState(mode, roiTwo(), LIST()));
+    react(`list/delete-mode/${mode}`, 'plan-delete', ['--id', A, '--execute'], () => overallState(mode, two(), LIST()));
+}
+// the Vue table: six flags false or absent (the fake's default whitelist has none) and a user/info that says nothing of the variable
+const NONE = () => P.DEFAULT_WHITELIST;
+vue('switch-off-preview', 'plan-switch', ['--id', A, '--to', 'off'], () => overallState('ok', two(), NONE()));
+vue('switch-off', 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState('ok', two(), NONE()));
+vue('switch-off-two', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => overallState('ok', two(), NONE()));
+vue('switch-off-ten', 'plan-switch', ['--id', ten().join(','), '--to', 'off', '--execute'], () => overallState('ok', tenPlans(), NONE()));
+vue('switch-on', 'plan-switch', ['--id', A, '--to', 'on', '--execute'], () => overallState('ok', { [A]: custom(P.OFF) }, NONE()));
+vue('switch-mixed', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => mixedState(NONE()));
+vue('switch-all-false', 'plan-switch', ['--id', `${A},${B}`, '--to', 'off', '--execute'], () => overallState('ok', two(), { ...NONE(), ...Object.fromEntries(SIX.map((name) => [name, false])) }));
+vue('budget-preview', 'plan-budget', ['--id', A, '--to', '321'], () => overallState('ok', two(), NONE()));
+vue('budget-ok', 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState('ok', two(), NONE()));
+vue('budget-two', 'plan-budget', ['--id', `${A},${B}`, '--to', '400', '--execute'], () => overallState('ok', two(), NONE()));
+vue('budget-mixed', 'plan-budget', ['--id', `${A},${B}`, '--to', '400', '--execute'], () => mixedState(NONE()));
+vue('budget-editor-flag', 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState('ok', two(), { ...NONE(), pmc_overall_edit_budget_upgrade: true }));
+vue('roi-preview', 'plan-roi', ['--id', A, '--to', '2.6'], () => overallState('ok', roiTwo(), NONE()));
+vue('roi-ok', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', roiTwo(), NONE()));
+vue('roi-items', 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState('ok', { [A]: roiPlan({ overallRoiCostItems: [30, 5, 12], deepExternalAction: 6 }) }, NONE()));
+vue('delete-preview', 'plan-delete', ['--id', A], () => overallState('ok', two(), NONE()));
+vue('delete-ok', 'plan-delete', ['--id', A, '--execute'], () => overallState('ok', two(), NONE()));
+vue('delete-two', 'plan-delete', ['--id', `${A},${B}`, '--execute'], () => overallState('ok', two(), NONE()));
+vue('delete-mixed', 'plan-delete', ['--id', `${A},${B}`, '--execute'], () => mixedState(NONE()));
+for (const mode of ['refuse', 'lost', 'empty', 'wall', 'login', 'ignored', 'sideeffect']) {
+    vue(`switch-mode/${mode}`, 'plan-switch', ['--id', A, '--to', 'off', '--execute'], () => overallState(mode, two(), NONE()));
+    vue(`budget-mode/${mode}`, 'plan-budget', ['--id', A, '--to', '321', '--execute'], () => overallState(mode, two(), NONE()));
+    vue(`roi-mode/${mode}`, 'plan-roi', ['--id', A, '--to', '2.6', '--execute'], () => overallState(mode, roiTwo(), NONE()));
+    vue(`delete-mode/${mode}`, 'plan-delete', ['--id', A, '--execute'], () => overallState(mode, two(), NONE()));
+}
+
 /** The digest of exact bytes: the method, the URL with its query, the headers and the body of each request, in order. */
 export const bytesOf = (list) => sha(JSON.stringify(list.map((s) => ({ method: s.method, url: s.url, headers: s.headers, body: s.body }))));
 
 /**
  * The stdout of a run as it is digested: the bytes as they are — except for plan-rename (see the header), whose evidence block is replaced by a marker before the result is digested, and
- * plan-budget, whose evidence `basis` text is (both as parsed JSON, so the rest is held field by field).
+ * plan-budget, whose evidence `basis` text is (both as parsed JSON, so the rest is held field by field). The second set of scenarios (`group` 'react' / 'vue', the header says what it holds) is
+ * digested as parsed JSON without what the seven-test change added: the two keys of the `overallTable` block (`decidedBy`, `abVariable`) and, for the Vue group, whose run reads user/info once more, the
+ * reason's words (`overallTable.why`) and the count of platform requests (`transport.platformRequests`).
  */
-export function outDigestOf(command, out) {
+export function outDigestOf(command, out, group = null) {
+    if (group !== null) {
+        let parsed;
+        try { parsed = JSON.parse(out); } catch { return sha(out); /* a usage error prints no result */ }
+        const block = parsed?.overallTable;
+        if (block !== null && typeof block === 'object') {
+            delete block.decidedBy;
+            delete block.abVariable;
+            if (group === 'vue') block.why = '<why>';
+        }
+        if (group === 'vue' && parsed?.transport !== null && typeof parsed?.transport === 'object') delete parsed.transport.platformRequests;
+        return sha(JSON.stringify(parsed));
+    }
     if (command !== 'plan-rename' && command !== 'plan-budget') return sha(out);
     let parsed;
     try { parsed = JSON.parse(out); } catch { return sha(out); /* a usage error prints no result */ }
@@ -233,29 +373,55 @@ export function outDigestOf(command, out) {
     return sha(out);
 }
 
-/** The digest record of one scenario run: the readable parts and the digests of the exact bytes — of every request that left, and of what the run printed on stdout and on stderr. */
-export function digestOf(r, command) {
+const USER_INFO_PATH = '/ad/api/v1/account/user/info';
+
+/**
+ * The sentences of overall-table.mjs OVERALL_RUN that changed on 2026-10-10 after the first real 乘方 create (the header says why), as they were at da27c70 and as they are: the second set digests the
+ * stdout and the stderr of a run with them replaced by a marker (the longer, new words first).
+ */
+export const SET_ASIDE = Object.freeze([
+    'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off), and a start (--to on) has never been sent for one',
+    'nothing — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product',
+    'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS), and later that day one plan on its own (docs/VALIDATION.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS); three to ten in one request have not been run',
+    'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS); a delete of one 乘方 plan, and of three to ten in one request, have not been run',
+    // (the reason the Vue branch's note gives for being the Vue table: it said "pmc_overall_list_v2 is false or absent", and says none of the seven tests of the page's redirect is true — the independent review of the seven-test change)
+    'pmc_overall_list_v2 is false or absent',
+    'none of the seven tests of the page\'s redirect is true: qianchuan-chengfang-education-survey is not on version 1 and none of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is true',
+]);
+export const setAside = (text) => SET_ASIDE.reduce((t, words) => t.split(words).join('<what has been run>'), text);
+
+/**
+ * The digest record of one scenario run: the readable parts and the digests of the exact bytes — of every request that left, and of what the run printed on stdout and on stderr. For the second set
+ * (`group`) the record also holds `userInfoReads`, the number of reads of user/info that left; and for the Vue group, whose run reads user/info once more than it did before the seven-test change, the
+ * requests are digested (and counted) without the reads of user/info.
+ */
+export function digestOf(r, command, group = null) {
     let overall = null;
     try { overall = JSON.parse(r.out).overall ?? null; } catch { /* a usage error prints no result */ }
-    const writes = r.factory.sent.filter((s) => P.WRITE_PATHS.includes(s.path));
+    const userInfoReads = r.factory.sent.filter((s) => s.path === USER_INFO_PATH).length;
+    const sent = group === 'vue' ? r.factory.sent.filter((s) => s.path !== USER_INFO_PATH) : r.factory.sent;
+    const writes = sent.filter((s) => P.WRITE_PATHS.includes(s.path));
     return {
-        code: r.code, overall, requests: r.factory.sent.length, writes: writes.length,
-        requestsDigest: bytesOf(r.factory.sent), outDigest: outDigestOf(command, r.out), errDigest: sha(r.err),
+        code: r.code, overall, requests: sent.length, writes: writes.length,
+        requestsDigest: bytesOf(sent), outDigest: outDigestOf(command, group === null ? r.out : setAside(r.out), group), errDigest: sha(group === null ? r.err : setAside(r.err)),
+        ...(group === null ? {} : { userInfoReads }),
     };
 }
 
-/** Runs every scenario (or the ones named) and returns { id: record }; with `withRuns`, { id: { record, run } } so a test can look at the run itself. */
-export async function recordAll(only = null, { withRuns = false } = {}) {
+/** Runs every scenario (or the ones named; or the ones whose id starts with `prefix`) and returns { id: record }; with `withRuns`, { id: { record, run } } so a test can look at the run itself. */
+export async function recordAll(only = null, { withRuns = false, prefix = null } = {}) {
     const out = {};
     for (const [id, scenario] of Object.entries(SCENARIOS)) {
         if (only !== null && !only.includes(id)) continue;
+        if (prefix !== null && !id.startsWith(prefix)) continue;
         const r = await reproducibly(() => scenario.run());
-        out[id] = withRuns ? { record: digestOf(r, scenario.command), run: r } : digestOf(r, scenario.command);
+        const record = digestOf(r, scenario.command, scenario.group);
+        out[id] = withRuns ? { record, run: r } : record;
     }
     return out;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const recorded = await recordAll();
+    const recorded = await recordAll(null, { prefix: process.argv[2] ?? null });
     process.stdout.write(`${JSON.stringify(recorded, null, 2)}\n`);
 }

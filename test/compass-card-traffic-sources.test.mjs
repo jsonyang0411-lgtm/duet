@@ -2,11 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as mod from '../src/commands/compass/card-traffic-sources.mjs';
 import { MAX_DEPTH, PAGE_SIZE, PATH, SCENE, figure, sourcesOf } from '../src/commands/compass/card-traffic-sources.mjs';
-import { damaged, fakeTransport, readMatrix, run } from './compass-analysis-harness.mjs';
+import { damaged, fakeTransport as baseFakeTransport, readMatrix, run } from './compass-analysis-harness.mjs';
+import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, NOW, RANGE, assertConfigRequest, pathsOf, pickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
 
 // 罗盘 商品卡流量分析 — the 流量来源 tree (enter_source_v2). Every number, code and name is made up; the answer's shape is the one the 2026-09-28 capture of the page showed
 // (two top-level sources, sub-sources four levels deep, 15 indicators per node, 6 columns in data_head). The harness clock is 2026-09-29 10:00 Beijing: 近7天 = 09-22 … 09-28.
 
+// The command reads its page's date picker first (picker-window.mjs): the stand-in answers the configuration (compass-picker-fixtures.mjs; the last day with data is yesterday of the harness's clock unless
+// a test says otherwise), `fake.sent` keeps the command's own requests and `fake.order` lists every request.
+const fakeTransport = (handler, picker = true) => baseFakeTransport(handler, { picker });
 const cmds = { compass: { 'card-traffic-sources': mod } };
 const go = (argv, fake) => run(['compass', 'card-traffic-sources', ...argv], fake, cmds);
 const WINDOW = { date_type: '21', end_date: '2026/09/28 00:00:00', begin_date: '2026/09/22 00:00:00' };
@@ -50,13 +55,14 @@ const first = (a) => a.data.card_list[0];
 
 readMatrix({
     command: 'card-traffic-sources', mod, path: PATH,
+    picker: { biz: 'shop_traffic_analysis', path: '/shop/traffic-analysis' }, pickerLabel: '罗盘商品卡流量来源',
     expectedQuery: () => QUERY,
     expectedHeaders: { 'x-e2e-platform': 'compass', 'Agw-Js-Conv': 'str' },
     answer,
     expectResult: (r) => {
         assert.equal(r.splitBy, 'promote');
         assert.equal(r.scene, SCENE);
-        assert.deepEqual(r.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+        assert.deepEqual(r.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
         assert.deepEqual(r.columns.map((c) => c.indicator), COLUMNS);
         assert.deepEqual(r.columns[0], { indicator: 'prod_show_cnt', label: '测试列0', uuid: 7000 });
         assert.equal(r.topLevel, 2);
@@ -230,4 +236,74 @@ test('card-traffic-sources: help names the request, the window, the split and it
     assert.match(mod.help, new RegExp(SCENE));
     assert.match(mod.help, /drawer/);
     assert.match(mod.help, /Not verified: .*HTTP form/);
+});
+
+// ---- the command reads its page's date picker first ---------------------------------------------------------------------------------------
+// The 商品卡流量分析 page (/shop/traffic-analysis) asks GET data_range_v2 for three pickers when it loads - shop_product_list, shop_traffic_analysis and shop_traffic_analysis_portrait, all with that path (capture
+// card-traffic.json, records 82, 84, 85; core_data at 91 and enter_source_v2 at 92). The page's code says which one the flow tab's requests follow: shop_traffic_analysis (shop_traffic_analysis.283f2b3c.js @114765) is the flow
+// tab's picker, whose onChange writes the store's `date` (@3400, @116163) that both core_data (@12129) and enter_source_v2 (@81274, @91741) are asked with; shop_traffic_analysis_portrait (@114822) is the 人群画像 tab's and
+// shop_product_list (@46848) the source-detail drawer's. At 02:38 on 2026-10-10 this command, which sent a window ending "yesterday" by the clock, was refused: st 100008 「日期校验失败」.
+
+const SOURCES_PICKER = { biz: 'shop_traffic_analysis', path: '/shop/traffic-analysis' };
+/** The request this command sent before it read the configuration, with the test clock (captured from the parent commit): the usual case must still send exactly this. */
+const SOURCES_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/product_card/shelves_analysis/enter_source_v2?date_type=21&end_date=2026%2F09%2F28+00%3A00%3A00&begin_date=2026%2F09%2F22+00%3A00%3A00&is_activity=false&activity_id=&page_no=1&page_size=10&is_asc=false&flow_split=promote&scene_identity=shop_traffic_analysis_enter_source_promote';
+
+test('card-traffic-sources: the first request is the page\'s date configuration (shop_traffic_analysis, /shop/traffic-analysis); the tree is asked second with the dates it gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = fakeTransport(answer, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH], 'the configuration alone first, then the tree');
+    assertConfigRequest(fake.order[0], SOURCES_PICKER);
+    assert.deepEqual(mod.PICKER, SOURCES_PICKER);
+    assert.deepEqual(Object.fromEntries(new URL(fake.sent[0].url).searchParams), { ...QUERY, date_type: '21', end_date: '2026/09/27 00:00:00', begin_date: '2026/09/21 00:00:00' });
+    assert.deepEqual([...new URL(fake.sent[0].url).searchParams.keys()], KEY_ORDER, 'the captured key order is kept');
+    assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘商品卡流量来源: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('card-traffic-sources: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read (the app\'s two headers included), and the run is silent', async () => {
+    const fake = fakeTransport(answer);
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH]);
+    assert.equal(fake.sent[0].url, SOURCES_URL_BEFORE);
+    assert.equal(fake.sent[0].method, 'GET');
+    assert.equal(fake.sent[0].body, null);
+    assert.deepEqual(fake.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.equal(r.err, '');
+    const bare = fakeTransport(answer, { config: pickerConfig({ without: [21] }) });
+    const b = await go([], bare);
+    assert.equal(bare.sent[0].url, SOURCES_URL_BEFORE, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('card-traffic-sources over HTTP: the configuration read is a platform request of the same transport - the calls are the configuration, then the tree, and platformRequests is 2', async () => {
+    const f = fakeFetch(withPickerFetch(answer));
+    const r = await runHttp(['compass', 'card-traffic-sources', '--transport', 'http', '--session-file', sessionAt(['compass'])], { fetch: f, extra: { commands: cmds, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), [RANGE, PATH]);
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 2, 'one transport carried both requests, and counted both');
+});
+
+test('card-traffic-sources: --raw changes nothing about the window; the configuration is read once and the note is one', async () => {
+    const fake = fakeTransport(answer, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go(['--raw'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH]);
+    assert.equal(r.json().window.endsYesterday, false);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+});
+
+test('card-traffic-sources: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen', () => {
+    const h = mod.help;
+    assert.match(h, /data_type\s+shop_traffic_analysis,\s+path\s+\/shop\/traffic-analysis/, 'the picker\'s data_type and path');
+    assert.match(h, /data_range_map|min_date/);
+    assert.match(h, /found\s+live\s+at\s+02:38\s+on\s+2026-10-10/i);
+    assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+    assert.match(h, /latestDate/);
+    assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+    assert.match(h, /compass date-windows --biz shop_traffic_analysis --path \/shop\/traffic-analysis/);
+    assert.match(h, /Not verified: .*other\s+days\s+than\s+those\s+runs/s);
 });

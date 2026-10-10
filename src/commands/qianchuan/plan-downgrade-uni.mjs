@@ -12,8 +12,8 @@
 // THE REQUEST (page code, bundle store qianchuan, read 2026-10-09; plan-convert-common.mjs has the full account):
 //   POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi?aavid&gfversion
 //   { UpdateRoi2Infos: [{ ID: "<planId>", value: <the goal>, AdlabScene: 0, DeepExternalAction: 576, OverallROICostItems: [] }] }
-// The page has this dialog twice. THIS account's 乘方 plans are shown in the React detail page (the flag pmc_overall_list_v2 true redirects /uni-prom/detail of a 乘方 plan to /overall-prom/detail:
-// uni-pmc index~21.106ecf94.js @36650 / @35563): qc-pmc 601.72eee48d6d.js, the button "切换为全域投放" @83300 region (shown when `autoManageCmd.adlabScene === 1` and not a 乘方 全店托管 plan with several 抖音号), the
+// The page has this dialog twice. THIS account's 乘方 plans are shown in the React detail page (pmc_overall_list_v2 is true on this account, and it is one of the seven tests that redirect /uni-prom/detail of a 乘方 plan
+// to /overall-prom/detail — the A/B variable qianchuan-chengfang-education-survey on version 1 and the six whitelist flags, the same seven as the list's redirect: uni-pmc index~21.106ecf94.js @36650 / @35563): qc-pmc 601.72eee48d6d.js, the button "切换为全域投放" @83300 region (shown when `autoManageCmd.adlabScene === 1` and not a 乘方 全店托管 plan with several 抖音号), the
 // request `ax(id, goal)` @50560 (body @50653: `ID: String(e), value: a`; the caller passes `Number(v)`); success needs `results[0].flag === true`, else Error(errorMessage || "切换失败，请稍后再试"). The Vue detail
 // (AdDetailTabs~5.20b825ea.js `ey` @17887 → `UM`, the modal PMC index~25 module 455493, its call `W6m` @11179, keys @11398) sends the same body; failure toast 升级失败, 请稍后再试.
 // The goal: the dialog empties `ecpRoi2Goal` when it opens (@13146) and the button is disabled until one is typed (请填写ROI目标): so `--roi` is REQUIRED here and has no default.
@@ -86,7 +86,7 @@ export const help = `dy qianchuan plan-downgrade-uni — switch ONE 商品乘方
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Platform function: 切换为全域投放 — the button of the 乘方 plan's detail page (the React detail page on an account whose whitelist flag pmc_overall_list_v2 is true, the Vue one otherwise). The plan keeps its id;
+Platform function: 切换为全域投放 — the button of the 乘方 plan's detail page (the React detail page when any of the seven tests of the page's redirect is true (the A/B variable qianchuan-chengfang-education-survey on version 1, or one of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live), the Vue one otherwise). The plan keeps its id;
 the platform sets its scene back to 全域 (adlabScene 0), empties its cost scope and takes the goal you typed. Reads (GETs): the plan (the request qianchuan campaign-detail sends) and, only when its creatives do
 not all name their 抖音号 and nothing else blocks it, the edit form's detail (GET adDetail) for the rule below. One request per run: POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi
 { UpdateRoi2Infos: [{ ID, value, AdlabScene: 0, DeepExternalAction: 576, OverallROICostItems: [] }] } — ID is the plan's id as text, value the goal as a number, the cost items empty, as the page's dialog sends

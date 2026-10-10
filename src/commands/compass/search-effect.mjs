@@ -17,7 +17,16 @@
 //
 // Answer contracts (one capture each; the weekly report three): weekly { st: 0, msg, data: { is_hide: bool, pay_amt_incr: { value { unit, value }, out_period_ratio { unit, value } }, show_ucnt_incr: { same } } };
 // effect { st: 0, msg, data: { product_effect_data: { order_cnt_incr: int, product_cnt: int } } }. Unit codes are 罗盘's (common.mjs UNITS: 3 fen, 4 ratio, 5 count, 6 no value — null).
-// Not seen: is_hide true, an empty weekly report, the other action types. HTTP form: not yet checked.
+//
+// The effect answer can be EMPTY (SEEN LIVE, 2026-10-10 03:52, the main window, read only, page transport; key names only): { st: 0, msg, data: {} } - no product_effect_data, while the weekly report beside it
+// had its three fields. This command refused that answer ("product_effect_data" is missing) at 02:38 - the answer's shape was not looked at then -, at 03:52 and at 04:08. The page does not call it a changed
+// shape, it shows nothing for it: its hook asks optimize_effect_agg with action_type 1 (search_traffic_analysis.ad0bff86.js @4677, the request @4791) and sets the message 「近7天优化了 N 个商品，搜索成交订单 M」
+// only when BOTH data.product_effect_data.order_cnt_incr and .product_cnt are there (lodash isNil, module 94127, is false for each), reading them with optional chaining; the block (@5495, class effectAnnounce)
+// renders the message only when it is set (@5687) and nothing in its place otherwise, keeping its link; the generic hook of module 2662 in 3780.7f9b4a75.js (@97234 - @97863) is the same for action type 1.
+// (The hook has no error branch: an answer without the two numbers, whatever its st, sets no message. This command still reports a platform refusal as the error it is.) So an empty data object is an answer,
+// "nothing to show": effect { productCnt: null, orderCntIncr: null, nothingToShow: true } - null, never 0, as for a value of unit 6. Only the EMPTY object is that: a data object with other fields but no
+// product_effect_data, a product_effect_data that is null, empty or has only one of the two numbers is not what the page's line was built on and stays SCHEMA_MISMATCH.
+// Not seen: is_hide true, an empty weekly report, the other action types, the effect answer with a product_effect_data of 0 / 0 (read as figures, not as nothing to show). HTTP form: not yet checked.
 
 import { UNITS } from './common.mjs';
 import { CONV_HEADERS, READ_HELP, READ_OPTIONS, isObject, mismatch, needBoolean, needInteger, needObject, runParts } from './analysis-common.mjs';
@@ -39,6 +48,9 @@ Result: weekly { hidden (the platform's is_hide; the page does not read it), pay
 changeRatio }, showUcntIncr { value, unit, unitCode, changeRatio } (the page does not show it; what it counts is not established) } and effect { productCnt (products
 optimised in the last 7 days), orderCntIncr (the search orders the page credits to that: 「近7天优化了 N 个商品，搜索成交订单 M」) }. unit fen = 分 (the page shows 元 = / 100),
 ratio = a fraction; a value with unit 6 (no value) is null, never 0. A missing or changed field is SCHEMA_MISMATCH (exit 1).
+An empty data object in the 优化效果 answer ({ "st": 0, "data": {} }, seen on 2026-10-10) is the platform's "nothing to show": the page then shows no 「近7天优化了 N 个商品…」 line, and this command answers
+effect { productCnt: null, orderCntIncr: null, nothingToShow: true } - no figure, never 0 - and exits 0. Only the empty object is that: a data object with other fields, a product_effect_data that is null, empty or has
+one of the two numbers only is SCHEMA_MISMATCH.
 Not verified: the page's display, is_hide true, an empty report, the other action types, the HTTP form.
 `;
 
@@ -70,9 +82,18 @@ export function weeklyOf(json, what = '罗盘搜索数据周报') {
     };
 }
 
-/** The optimisation effect of one optimize_effect_agg answer (action_type 1). Exported for tests. */
+/**
+ * The optimisation effect of one optimize_effect_agg answer (action_type 1). An EMPTY data object is "nothing to show" (the page renders no line for it): no figure, null - never 0 - and `nothingToShow`.
+ * A data object that carries other fields but no product_effect_data is a changed answer, and so is anything short of both numbers. Exported for tests.
+ */
 export function effectOf(json, what = '罗盘搜索优化效果') {
-    const d = needObject(needObject(json, 'data', what), 'product_effect_data', what);
+    const data = needObject(json, 'data', what);
+    if (Object.keys(data).length === 0) return { productCnt: null, orderCntIncr: null, nothingToShow: true };
+    if (!Object.hasOwn(data, 'product_effect_data')) {
+        const keys = Object.keys(data).slice(0, 4).map((k) => k.slice(0, 40));
+        throw mismatch(what, `"product_effect_data" is missing, although "data" is not empty (it carries ${keys.join(', ')}${Object.keys(data).length > 4 ? ', …' : ''})`);
+    }
+    const d = needObject(data, 'product_effect_data', what);
     const productCnt = needInteger(d, 'product_cnt', what);
     if (productCnt < 0) throw mismatch(what, '"product_cnt" is negative');
     return { productCnt, orderCntIncr: needInteger(d, 'order_cnt_incr', what) };

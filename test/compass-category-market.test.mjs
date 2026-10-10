@@ -4,12 +4,19 @@ import * as bands from '../src/commands/compass/category-price-bands.mjs';
 import * as products from '../src/commands/compass/category-price-products.mjs';
 import { COLUMNS, METRICS } from '../src/commands/compass/category-price-bands.mjs';
 import { priceBandOption, requiredCategory } from '../src/commands/compass/category-market-common.mjs';
-import { damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { damaged, fakeTransport as baseFakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
 import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
+import {
+    LATEST_EARLY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
 
 // 罗盘 类目概览 › 价格带分析 (category-price-bands, category-price-products). Every id, name and number is made up; the shapes are the ones the 2026-09-28 captures of
 // category_overview_price_band_distribution (5 bands) and category_overview_price_analysis_product (15 products) showed. The clock is the harness's (2026-09-29 10:00 Beijing).
 
+// Both commands read their page's date picker first (picker-window.mjs): the stand-in answers the configuration (compass-picker-fixtures.mjs; the last day with data is yesterday of the harness's clock unless a
+// test says otherwise), `fake.sent` keeps the command's own requests and `fake.order` lists every request.
+const fakeTransport = (handler, picker = true) => baseFakeTransport(handler, { picker });
+const CATEGORY_PICKER = { biz: 'shop_market_category_overview', path: '/shop/chance/category-overview' };
 const INDUSTRY = '9';
 const CATEGORY = '2000000011,2000000021';
 const GIVEN = ['--industry-id', INDUSTRY, '--category-id', CATEGORY];
@@ -179,18 +186,19 @@ test('category-price-bands: usage errors send nothing and open no transport — 
 
 test('category-price-bands over HTTP: the same request goes through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch(() => bandsAnswer([bandRow(0)]));
+    const ok = fakeFetch(withPickerFetch(() => bandsAnswer([bandRow(0)])));
     const a = await runHttpMain(['compass', 'category-price-bands', ...GIVEN, '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: cmds, now: () => Date.parse('2026-09-29T10:00:00+08:00') } });
     assert.equal(a.code, 0, a.err);
-    assert.equal(ok.calls.length, 1);
-    const url = new URL(ok.calls[0].url);
+    assert.equal(dataCalls(ok).length, 1);
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [RANGE, '/compass_api/shop/product/product_chance_market/category_overview_price_band_distribution'], 'the configuration first');
+    const url = new URL(dataCalls(ok)[0].url);
     assert.equal(url.origin + url.pathname, 'https://compass.jinritemai.com/compass_api/shop/product/product_chance_market/category_overview_price_band_distribution');
     assert.deepEqual(Object.fromEntries(url.searchParams), { sort_field: 'cate_pay_amt', is_asc: 'false', page_no: '1', page_size: '5', industry_id: INDUSTRY, category_id: CATEGORY, price_band_type: '1', ...WINDOW, activity_id: '' });
-    const empty = fakeFetch(() => new Response('', { status: 200 }));
+    const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
     const b = await runHttpMain(['compass', 'category-price-bands', ...GIVEN, '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands: cmds, now: () => Date.parse('2026-09-29T10:00:00+08:00') } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-    assert.equal(empty.calls.length, 1, 'no retry');
+    assert.equal(dataCalls(empty).length, 1, 'no retry');
 });
 
 // ---- category-price-products -----------------------------------------------------------------------------------------------------
@@ -215,6 +223,7 @@ const pe = (fn) => (a) => fn(a.data[0].cell_info);
 const BAND = '40以上';
 
 readMatrix({
+    picker: CATEGORY_PICKER, pickerLabel: '罗盘价格带商品',
     command: 'category-price-products', mod: products, path: '/compass_api/shop/product/product_chance_market/category_overview_price_analysis_product', argv: [...GIVEN, '--price-band', BAND],
     expectedQuery: () => ({ ...WINDOW, activity_id: '', industry_id: INDUSTRY, category_id: CATEGORY, price_band: BAND }), expectedHeaders: APP,
     answer: () => productsAnswer([productRow(0), productRow(1, { addable: false })]), noData: true, rawBreak: (a) => { delete a.data; },
@@ -291,4 +300,131 @@ test('the two category helps are read commands\' — they name the page\'s reque
     assert.equal((bands.help.match(/--raw/g) ?? []).length, 1, 'the --raw line is listed once');
     assert.match(products.help, /defaultSelectedPriceBand/);
     assert.match(products.help, /加入竞对/);
+});
+
+// ---- both commands read their page's date picker first -----------------------------------------------------------------------------------
+// The 类目概览 page (/shop/chance/category-overview) asks GET data_range_v2 once, with data_type shop_market_category_overview and that path (capture category.json, 2026-09-28: record 75, before the price-band requests at
+// 99 and 101 and the product request at 102). The page's code (shop_market/static/js/async/shop_category_mining.3e7d4002.js) says the same: the picker is made with bizType shop_market_category_overview (@48471, @105284),
+// its onChange writes the store's date_value (@105999 / @106097), and both the price-band request (@36121) and the product request (@37516) are asked with that date_value spread in. At 03:18 on 2026-10-10
+// category-price-bands (with a category from rank-categories) answered st 100008 「日期校验失败」; category-price-products was not run (it needs a band from category-price-bands).
+
+const BANDS_PATH = '/compass_api/shop/product/product_chance_market/category_overview_price_band_distribution';
+const PRODUCTS_PATH = '/compass_api/shop/product/product_chance_market/category_overview_price_analysis_product';
+/** The first request of each command before it read the configuration, with the test clock, --industry-id 9 --category-id 2000000011,2000000021 (and --price-band 40以上) (captured from the parent commit): the usual case must still send exactly this. */
+const CATEGORY_BEFORE = {
+    'category-price-bands': 'https://compass.jinritemai.com/compass_api/shop/product/product_chance_market/category_overview_price_band_distribution?sort_field=cate_pay_amt&is_asc=false&page_no=1&page_size=5&industry_id=9&category_id=2000000011%2C2000000021&price_band_type=1&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=',
+    'category-price-products': 'https://compass.jinritemai.com/compass_api/shop/product/product_chance_market/category_overview_price_analysis_product?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&industry_id=9&category_id=2000000011%2C2000000021&price_band=40%E4%BB%A5%E4%B8%8A',
+};
+const CATEGORY_COMMANDS = {
+    'category-price-bands': { mod: bands, label: '罗盘类目价格带', path: BANDS_PATH, argv: GIVEN, ok: () => bandsAnswer([bandRow(0), bandRow(1)]) },
+    'category-price-products': { mod: products, label: '罗盘价格带商品', path: PRODUCTS_PATH, argv: [...GIVEN, '--price-band', BAND], ok: () => productsAnswer([productRow(0), productRow(1)]) },
+};
+
+for (const [name, c] of Object.entries(CATEGORY_COMMANDS)) {
+    const go = (argv, fake) => run(['compass', name, ...argv], fake, { compass: { [name]: c.mod } });
+
+    test(`${name}: the first request is the page's date configuration (shop_market_category_overview, /shop/chance/category-overview); the data request is second - a last day with data two days before today, the request does not carry yesterday, the note is exact`, async () => {
+        const fake = fakeTransport(c.ok, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await go(c.argv, fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE, c.path], 'the configuration alone first, then the data request');
+        assertConfigRequest(fake.order[0], CATEGORY_PICKER);
+        assert.deepEqual(c.mod.PICKER, CATEGORY_PICKER);
+        assert.deepEqual([query(fake.sent[0]).date_type, query(fake.sent[0]).begin_date, query(fake.sent[0]).end_date], ['21', '2026/09/21 00:00:00', '2026/09/27 00:00:00']);
+        assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+        assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+        assert.equal(r.err, `[WINDOW_NOT_YESTERDAY] ${c.label}: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday's data (2026-09-28) is not ready yet\n`);
+    });
+
+    test(`${name}: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read (the app's two headers included), and the run is silent`, async () => {
+        const fake = fakeTransport(c.ok);
+        const r = await go(c.argv, fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE, c.path]);
+        assert.equal(fake.sent[0].url, CATEGORY_BEFORE[name]);
+        assert.equal(fake.sent[0].method, 'GET');
+        assert.equal(fake.sent[0].body, null);
+        assert.deepEqual(fake.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+        assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
+        assert.equal(r.err, '');
+        const bare = fakeTransport(c.ok, { config: pickerConfig({ without: [21] }) });
+        const b = await go(c.argv, bare);
+        assert.equal(bare.sent[0].url, CATEGORY_BEFORE[name], 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+        assert.equal(b.json().window.from, 'max_date − 6 days');
+    });
+
+    test(`${name}: a configuration that cannot be read ends the run with its own error before the data request - nothing falls back to yesterday, nothing is sent twice; a usage error reads not even the configuration`, async () => {
+        for (const [what, cf] of Object.entries(configFailures(c.label, { otherShape: c.ok() }))) {
+            const fake = fakeTransport(() => { throw new Error('must not send'); }, { config: cf.config, status: cf.status ?? 200 });
+            const r = await go(c.argv, fake);
+            assert.equal(r.code, cf.code, `${what}: ${r.err}`);
+            assert.match(r.err, cf.error, what);
+            assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+            assert.deepEqual(pathsOf(fake.order), [RANGE], `${what}: the configuration was asked once and nothing after it`);
+            assert.equal(fake.sent.length, 0, what);
+        }
+        const none = fakeTransport(() => { throw new Error('nothing may be sent'); });
+        assert.equal((await go([], none)).code, 2);
+        assert.deepEqual([none.order.length, none.box.made], [0, 0]);
+    });
+
+    test(`${name}: --raw changes nothing about the window; the configuration is read once and the note is one`, async () => {
+        const fake = fakeTransport(c.ok, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await go([...c.argv, '--raw'], fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE, c.path]);
+        assert.equal(r.json().window.endsYesterday, false);
+        assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+    });
+
+    test(`${name}: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen`, () => {
+        const h = c.mod.help;
+        assert.match(h, /data_type\s+shop_market_category_overview,\s+path\s+\/shop\/chance\/category-overview/, 'the picker\'s data_type and path');
+        assert.match(h, /data_range_map|min_date/);
+        if (name === 'category-price-bands') assert.match(h, /found\s+live\s+at\s+03:18\s+on\s+2026-10-10/i, 'seen at 03:18 with a category: the sweep of 02:38 could not run it');
+        else assert.match(h, /was\s+not\s+run\s+at\s+night/, 'the old category-price-products (the clock\'s window) was not run at night: its own refusal is not seen');
+        assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+        assert.match(h, /latestDate/);
+        assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+        assert.match(h, /compass date-windows --biz shop_market_category_overview --path \/shop\/chance\/category-overview/);
+        assert.match(h, /Not verified: .*other\s+days\s+than\s+th(at|ose)\s+runs?/s);
+    });
+}
+
+test('category-price-bands: several pages read the configuration once, then page 1 and the rest - every page with the same window, one note', async () => {
+    const pool = [0, 1, 2, 3, 4].map(bandRow);
+    const fake = fakeTransport((req) => {
+        const p = Number(query(req).page_no);
+        const size = Number(query(req).page_size);
+        return bandsAnswer(pool.slice((p - 1) * size, p * size), p, size);
+    }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await goB([...GIVEN, '--page-size', '2', '--max-pages', '9'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, BANDS_PATH, BANDS_PATH, BANDS_PATH]);
+    assert.deepEqual(fake.sent.map((x) => [query(x).page_no, query(x).begin_date, query(x).end_date]), [
+        ['1', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['2', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['3', '2026/09/21 00:00:00', '2026/09/27 00:00:00'],
+    ]);
+    assert.deepEqual([r.json().returned, r.json().complete], [5, true]);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1, 'one note, not one per page');
+});
+
+test('category-price-bands and category-price-products over HTTP: the configuration is read first through fetch in the picker\'s form, then the data request with its window; a wall on the configuration ends the run after that one request', async () => {
+    const file = sessionAt(['compass']);
+    for (const [name, c] of Object.entries(CATEGORY_COMMANDS)) {
+        const extra = { commands: { compass: { [name]: c.mod } }, now: () => Date.parse('2026-09-29T10:00:00+08:00') };
+        const early = fakeFetch(withPickerFetch(c.ok, () => pickerConfig({ latest: LATEST_EARLY })));
+        const r = await runHttpMain(['compass', name, ...c.argv, '--transport', 'http', '--session-file', file], { fetch: early, extra });
+        assert.equal(r.code, 0, `${name}: ${r.err}`);
+        assert.deepEqual(early.calls.map((x) => new URL(x.url).pathname), [RANGE, c.path], name);
+        const [first, second] = early.calls;
+        assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'shop_market_category_overview'], ['path', '/shop/chance/category-overview']], name);
+        assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+        assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00', name);
+        assert.equal(r.json().window.endsYesterday, false, name);
+        assert.equal(r.json().transport.platformRequests, 2, `${name}: the configuration read is one request more than the data request alone`);
+        const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+        const w = await runHttpMain(['compass', name, ...c.argv, '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+        assert.equal(w.code, 76, w.err);
+        assert.equal(wall.calls.length, 1, `${name}: a wall on the configuration: nothing is asked after it, nothing is retried`);
+    }
 });

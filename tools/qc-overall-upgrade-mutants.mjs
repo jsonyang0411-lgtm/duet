@@ -32,6 +32,8 @@ const BUDGET = 'test/qianchuan-plan-budget.test.mjs';
 const ROI = 'test/qianchuan-plan-roi.test.mjs';
 const DELETE = 'test/qianchuan-plan-delete.test.mjs';
 const RENAME = 'test/qianchuan-plan-rename.test.mjs';
+const SURVEY = 'test/qianchuan-overall-table-survey.test.mjs';
+const CREATE_READS = 'test/qianchuan-create-overall-reads.test.mjs';
 
 /** [file, tests, id, what the change does, find, replace, explained?] */
 const M = (file, tests) => (id, what, find, replace, explained) => ({ id, file: `${Q}${file}`, tests, what, find, replace, explained });
@@ -42,13 +44,17 @@ const CC = M('plan-convert-common.mjs', [COMMON, UP, DOWN]);
 const U = M('plan-upgrade-overall.mjs', [UP]);
 const D = M('plan-downgrade-uni.mjs', [DOWN]);
 const TV = M('overall-table.mjs', [TABLE, DIFF, SCENE]);
+const T7 = M('overall-table.mjs', [TABLE, DIFF, SURVEY]);
+const TA = M('overall-table.mjs', [SURVEY, CREATE_READS, TABLE]);
+const TC = M('create-reads-overall.mjs', [SURVEY, CREATE_READS, 'test/qianchuan-create-overall-command.test.mjs']);
+const Y = M('create-reads.mjs', [SURVEY, CREATE_READS, 'test/qianchuan-create-overall-command.test.mjs']);
 const PV = M('plan-common.mjs', [SWITCH, BUDGET, ROI, DELETE, RENAME]);
 
 export const MUTANTS = [
     // ---- overall-table.mjs: the flag, the table, the guard, the block of the result
     T('T01', 'the flag read is another flag', `export const OVERALL_LIST_FLAG = 'pmc_overall_list_v2';`, `export const OVERALL_LIST_FLAG = 'pmc_overall_list_v1';`),
-    T('T02', 'an absent flag reads as the React table', `const via = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const via = REDIRECT_FLAGS.filter((name) => redirectFlags[name] !== false);`),
-    T('T03', 'a false flag reads as the React table', `const via = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const via = REDIRECT_FLAGS.filter((name) => redirectFlags[name] !== null);`),
+    T('T02', 'an absent flag reads as the React table', `const flagsTrue = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const flagsTrue = REDIRECT_FLAGS.filter((name) => redirectFlags[name] !== false);`),
+    T('T03', 'a false flag reads as the React table', `const flagsTrue = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const flagsTrue = REDIRECT_FLAGS.filter((name) => redirectFlags[name] !== null);`),
     T('T04', 'an absent flag is reported as false (the value is not kept)', `if (!flags.has(name)) return null;`, `if (!flags.has(name)) return false;`),
     T('T05', 'an empty whitelist is accepted', `if (entries.length === 0) throw mismatch(what, '"data" holds no flag, but every captured account had hundreds');`, `if (entries.length === 0) return new Map();`),
     T('T06', 'a flag that is text is accepted', `if (typeof value !== 'boolean' && !(typeof value === 'number' && Number.isSafeInteger(value))) {`, `if (false) {`),
@@ -63,9 +69,9 @@ export const MUTANTS = [
     T('T15', 'the reason for an absent flag is worded as for a false one', `\${info.flagValue === false ? 'false on this account' : 'not in this account\\'s whitelist (read as false)'}`, `\${info.flagValue === false ? 'false on this account' : 'false on this account'}`),
     T('T16', 'the whitelist read carries gfversion too', `accountGet(site, { aavid: account.aavid }, WHITELIST_PATH)`, `accountGet(site, account, WHITELIST_PATH)`),
     T('T17', 'the whitelist path is another path', `export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';`, `export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist-v2';`),
-    T('T18', 'the budget editor flag is not kept in the table', `budgetEditorFlag: flagValue(flags, OVERALL_BUDGET_EDITOR_FLAG),\n    };`, `budgetEditorFlag: null,\n    };`),
+    T('T18', 'the budget editor flag is not kept in the table', `budgetEditorFlag: flagValue(flags, OVERALL_BUDGET_EDITOR_FLAG), abVariable:`, `budgetEditorFlag: null, abVariable:`),
     T('T19', 'the result block leaves the plans out', `plans: info.ids, body:`, `plans: [], body:`),
-    T('T20', 'the table is chosen before the whitelist is read for the run (the read is made twice)', `    const table = overallTableFrom(await readWhitelist(t, account));`, `    await readWhitelist(t, account);\n    const table = overallTableFrom(await readWhitelist(t, account));`),
+    T('T20', 'the table is chosen before the whitelist is read for the run (the read is made twice)', `    const table = await readOverallTable(t, account);`, `    await readOverallTable(t, account);\n    const table = await readOverallTable(t, account);`),
     T('T21', 'the React reason does not name the redirect', `the page redirects /uni-prom/overall and the detail of a 乘方 plan to its React app`, `the page shows a 乘方 plan`),
     T('T22', 'overallIds takes the plans whose adlabScene is a number', `export const overallIds = (states) => states.filter(isOverallPlan).map((s) => s.id);`, `export const overallIds = (states) => states.filter((s) => s.adlabScene !== null).map((s) => s.id);`),
 
@@ -315,25 +321,87 @@ export const MUTANTS = [
     D('G50', 'a change of endSeconds is not watched', `const WATCH_FIELDS = ['name', 'budget', 'budgetMode', 'budgetModeView', 'smartBidType', 'adOptType', 'scheduleType', 'startSeconds', 'endSeconds'];`, `const WATCH_FIELDS = ['name', 'budget', 'budgetMode', 'budgetModeView', 'smartBidType', 'adOptType', 'scheduleType', 'startSeconds'];`),
 
     // ---- after the two reviews (2026-10-10): the page's whole redirect rule, flags read before the write, the locks a detail does not state, the enumeration of the cost items, the shop test, a plan read as deleted, the words
-    T('T23', 'only pmc_overall_list_v2 decides the table (the other five flags of the page\'s redirect are ignored)', `const via = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const via = [OVERALL_LIST_FLAG].filter((name) => redirectFlags[name] === true);`),
+    T('T23', 'only pmc_overall_list_v2 decides the table (the other five flags of the page\'s redirect are ignored)', `const flagsTrue = REDIRECT_FLAGS.filter((name) => redirectFlags[name] === true);`, `const flagsTrue = [OVERALL_LIST_FLAG].filter((name) => redirectFlags[name] === true);`),
     T('T24', 'the redirect flag isHitPreventAccountStop is not tested', `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`, `Object.freeze([OVERALL_LIST_FLAG, 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`),
     T('T25', 'the redirect flag isHitOverallProductView is not tested', `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`, `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`),
     T('T26', 'the redirect flag Hit24PurPayROI is not tested', `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`, `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'create_ad_migrate_product', 'create_ad_migrate_live'])`),
     T('T27', 'the redirect flag create_ad_migrate_product is not tested', `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`, `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_live'])`),
     T('T28', 'the redirect flag create_ad_migrate_live is not tested', `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live'])`, `Object.freeze([OVERALL_LIST_FLAG, 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product'])`),
     T('T29', 'a redirect flag that is a number is read as not true (the changed answer is not noticed)', `const redirectFlags = Object.fromEntries(REDIRECT_FLAGS.map((name) => [name, flagValue(flags, name)]));`, `const redirectFlags = Object.fromEntries(REDIRECT_FLAGS.map((name) => [name, flags.has(name) ? flags.get(name) === true : null]));`),
-    T('T30', 'the result block leaves out the flags that decided', `flagValue: info.flagValue, via: info.via, plans: info.ids,`, `flagValue: info.flagValue, plans: info.ids,`),
-    T('T31', 'the refusal of a mixed run names pmc_overall_list_v2 whatever flag decided', `the React page (\${table.via.join(' and ')} true) and \${difference}: \``, `the React page (\${table.flag} true) and \${difference}: \``),
+    T('T30', 'the result block leaves out the flags that decided', `flagValue: info.flagValue, via: info.via, decidedBy: info.via[0] ?? null,`, `flagValue: info.flagValue, decidedBy: info.via[0] ?? null,`),
+    T('T31', 'the refusal of a mixed run names pmc_overall_list_v2 whatever flag decided', `the React page (\${viaWords(table)}) and \${difference}: \``, `the React page (\${table.flag} true) and \${difference}: \``),
     T('T32', 'the reason for another flag says the list flag is false when it is absent and the reverse', `(\${info.flag} is \${info.flagValue === false ? 'false' : 'not in the whitelist'})`, `(\${info.flag} is \${info.flagValue === false ? 'not in the whitelist' : 'false'})`),
-    T('T33', 'the Vue reason does not say the A/B variable cannot be read', `+ \`and the page tests one more thing the whitelist does not hold — the A/B variable \${REDIRECT_AB_VARIABLE} (its version 1 sends the page to the React app all the same) — which this tool cannot read\`;`, `+ 'and nothing else is tested';`),
-    T('T34', 'the help does not say the A/B variable cannot be read', ` — and the page also tests an A/B variable \${REDIRECT_AB_VARIABLE}, which the whitelist does not hold and this tool cannot read):`, `):`),
+    T('T33', 'the Vue reason does not say the A/B variable was read and is off', `: \`and the A/B variable \${REDIRECT_AB_VARIABLE}, the seventh test, which user/info holds, is not on version 1 on this account (read once for this run)\`);`, `: 'and nothing else is tested');`),
+    T7('T34', 'the help does not say that user/info is read for the variable', `and when none of those six flags is true the run reads user/info once more (the account alone in the query, as the creation reads it) for the variable:`, `and when none of those six flags is true the run reads nothing more for the variable:`),
     T('T35', 'the help says the list flag alone chooses the React page', `true on any of \${REDIRECT_FLAGS.join(', ')} is the React page`, `true on \${OVERALL_LIST_FLAG} is the React page`),
     T('T36', 'the Vue reason does not list the other flags', `none of the other flags the page's redirect tests is true either (\${REDIRECT_FLAGS.slice(1).join(', ')}), `, `none of the other flags the page's redirect tests is true either, `),
     T('T37', 'the React reason for several flags says "is" for them all', `\${info.via.length > 1 ? 'are' : 'is'} true on this account\${listSaid}`, `is true on this account\${listSaid}`),
-    W('plan-switch.mjs', [SWITCH, SCENE])('S13', 'the React note of plan-switch names pmc_overall_list_v2 whatever flag decided', `React page (\${info.via.join(' and ')} true)`, `React page (pmc_overall_list_v2 true)`),
-    W('plan-delete.mjs', [DELETE, SCENE])('D11', 'the React note of plan-delete names pmc_overall_list_v2 whatever flag decided', `React page (\${info.via.join(' and ')} true)`, `React page (pmc_overall_list_v2 true)`),
-    W('plan-budget.mjs', [BUDGET, SCENE])('B18', 'the React note of plan-budget names pmc_overall_list_v2 whatever flag decided', `React page (\${info.via.join(' and ')} true)`, `React page (pmc_overall_list_v2 true)`),
-    W('plan-roi.mjs', [ROI, SCENE])('R14', 'the React note of plan-roi names pmc_overall_list_v2 whatever flag decided', `React page (\${info.via.join(' and ')} true)`, `React page (pmc_overall_list_v2 true)`),
+
+    // ---- overall-table.mjs: the SEVENTH test of the page's redirect, the A/B variable qianchuan-chengfang-education-survey on version 1 (user/info's abInfo.parameters)
+    T7('T40', 'the variable is never asked: the six flags alone decide, as before', `return overallTableFrom(flags, abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1));`, `return byFlags;`),
+    T7('T41', 'user/info is read although a flag already decides', `    if (byFlags.via.length > 0) return byFlags;`, `    if (byFlags.via.length > 0) { await readUserInfo(t, account); return byFlags; }`),
+    T7('T42', 'user/info is read twice for a run', `abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1)`, `abVariableIs((await readUserInfo(t, account), await readUserInfo(t, account)), REDIRECT_AB_VARIABLE, 1)`),
+    T7('T43', 'the variable is asked for another version', `abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1)`, `abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 2)`),
+    T7('T44', 'the variable is read as off whatever user/info says', `abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1)`, `(await readUserInfo(t, account), false)`),
+    T7('T45', 'the table does not use the reading of the variable', `table: tableOfTests(flagsTrue.length > 0, surveyOn),`, `table: tableOfTests(flagsTrue.length > 0, null),`),
+    T7('T46', 'a reading of the variable that is off is taken for on', `(flagTrue || surveyOn === true ? 'react' : 'vue')`, `(flagTrue || surveyOn !== null ? 'react' : 'vue')`),
+    T7('T47', 'the variable is not one of the tests of the shared decision', `(flagTrue || surveyOn === true ? 'react' : 'vue')`, `(flagTrue ? 'react' : 'vue')`),
+    T7('T48', '`via` leaves the variable out', `via: [...(surveyOn === true ? [REDIRECT_AB_VARIABLE] : []), ...flagsTrue],`, `via: [...flagsTrue],`),
+    T7('T49', '`via` names the variable after the flags (the page tests it first)', `via: [...(surveyOn === true ? [REDIRECT_AB_VARIABLE] : []), ...flagsTrue],`, `via: [...flagsTrue, ...(surveyOn === true ? [REDIRECT_AB_VARIABLE] : [])],`),
+    T7('T50', 'the block does not keep what was read of the variable', `abVariable: surveyOn === null ? null : { name: REDIRECT_AB_VARIABLE, version1: surveyOn },`, `abVariable: null,`),
+    T7('T51', 'the block says the variable was on whatever was read', `{ name: REDIRECT_AB_VARIABLE, version1: surveyOn }`, `{ name: REDIRECT_AB_VARIABLE, version1: true }`),
+    T7('T52', 'the block never says which test decided', `decidedBy: info.via[0] ?? null,`, `decidedBy: null,`),
+    T7('T53', 'the block names the last of the tests that were true as the one that decided', `decidedBy: info.via[0] ?? null,`, `decidedBy: info.via.at(-1) ?? null,`),
+    T7('T54', 'the block leaves out what was read of the variable', `decidedBy: info.via[0] ?? null, abVariable: info.abVariable,`, `decidedBy: info.via[0] ?? null,`),
+    T7('T55', 'a mixed run is not refused when the variable decides', `if (style === 'react' && others.length > 0) {`, `if (style === 'react' && others.length > 0 && !table.via.includes(REDIRECT_AB_VARIABLE)) {`),
+    T7('T56', 'the words of the tests say the variable is true like a flag', `parts.push(`+"`${REDIRECT_AB_VARIABLE} is on version 1`"+`);`, `parts.push(`+"`${REDIRECT_AB_VARIABLE} true`"+`);`),
+    T7('T57', 'the words of the tests leave the flags out when the variable is named', `if (flagNames.length > 0) parts.push(`, `if (flagNames.length > 0 && parts.length === 0) parts.push(`),
+    T7('T58', 'the reason of the variable is the flag\'s', `if (info.via.length === 1 && info.via[0] === REDIRECT_AB_VARIABLE) {`, `if (false) {`),
+    T7('T59', 'the Vue reason says the variable was not asked although it was', `+ (info.abVariable === null`, `+ (true`),
+    T7('T60', 'the help says nothing of the variable', `(version 1), which the whitelist does not hold but user/info does (abInfo.parameters)):`, `):`),
+    // the A/B variable's test (abVariableIs, shared with the creation: its own tests are the creation's reads and the seven-test file)
+    TA('T61', 'any version of the variable sends the page to the React table', `&& !Array.isArray(entry) && entry.version === version;`, `&& !Array.isArray(entry);`),
+    TA('T62', 'the variable is the first parameter, whatever its name', `const entry = Object.hasOwn(parsed, name) ? parsed[name] : undefined;`, `const entry = Object.values(parsed)[0];`),
+    TA('T63', 'an abInfo of another shape is taken for none', `if (typeof ab !== 'object' || Array.isArray(ab)) throw mismatch(what,`, `if (false) throw mismatch(what,`),
+    TA('T64', 'a parameters text that is not text is read as JSON all the same', `if (typeof text !== 'string') throw mismatch(what,`, `if (false) throw mismatch(what,`),
+    TA('T65', 'parameters that are not JSON mean no variable', `throw mismatch(what, '"abInfo.parameters" is not valid JSON');`, `return false;`),
+    TA('T66', 'parameters that are not a JSON object mean no variable', `throw mismatch(what, '"abInfo.parameters" is not a JSON object');`, `return false;`),
+    TA('T67', 'the plan writes decide by the six flags alone again (the table is read from the whitelist only)', `    const table = await readOverallTable(t, account);`, `    const table = overallTableFrom(await readWhitelist(t, account));`),
+    TC('T68', 'the creation decides by the six flags alone again', `flags.table = tableOfTests(REDIRECT_FLAGS.some((name) => flags[name]), flags.educationSurvey);`, `flags.table = REDIRECT_FLAGS.some((name) => flags[name]) ? 'react' : 'vue';`),
+    // the read of user/info (create-reads.mjs readUserInfo, the creation's own start-up request)
+    Y('Y01', 'user/info is asked in the plan-table app\'s form, with the gfversion as well as the account (a choice of this tool, pinned so that a change is a decision — the answer is the same text)', `accountGet(site, { aavid: account.aavid }, PATHS.userInfo)`, `accountGet(site, account, PATHS.userInfo)`),
+    Y('Y02', 'the creation\'s account facts do not keep user/info for the picker and the flags', `if (keep !== null) keep.info = info;`, `if (keep !== null) keep.info = {};`),
+    // ---- user/info that fails is never swallowed (the independent review of f586adc, fidelity S1: the login gone, a lost connection, an answer without data)
+    T7('T69', 'a login that is gone, met reading user/info, falls back to the Vue bodies', `return overallTableFrom(flags, abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1));`, `try { return overallTableFrom(flags, abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1)); } catch (err) { if (err?.code === 'SESSION_EXPIRED') return overallTableFrom(flags, false); throw err; }`),
+    T7('T70', 'a lost connection, met reading user/info, falls back to the Vue bodies', `return overallTableFrom(flags, abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1));`, `try { return overallTableFrom(flags, abVariableIs(await readUserInfo(t, account), REDIRECT_AB_VARIABLE, 1)); } catch (err) { if (err?.code === 'CDP_CLOSED') return overallTableFrom(flags, false); throw err; }`),
+    Y('Y03', 'an answer of user/info without data is read as an empty object', `return objectField(await readJson(t, site, accountGet(site, { aavid: account.aavid }, PATHS.userInfo), { what }), 'data', what);`, `return (await readJson(t, site, accountGet(site, { aavid: account.aavid }, PATHS.userInfo), { what })).data ?? {};`),
+    // ---- the words of the decision (the independent review of f586adc, fidelity S2-S5): what is known and what is not
+    T7('T71', 'the header cites another place for the third test of the same seven', `qc-pmc async-main.7592535af6.js @211254`, `qc-pmc async-main.7592535af6.js @211255`),
+    T7('T72', 'the header says the variable-only path was seen on a live account', `has never been seen on a live account: the account of 2026-10-09 / 10 has the flag AND the variable`, `has been seen on a live account: the account of 2026-10-09 / 10 has the flag AND the variable`),
+    T7('T73', 'the help leaves the strictness about abInfo.parameters out', `An abInfo.parameters that the page would read as an empty table`, `An abInfo.parameters`),
+    T7('T74', 'the help does not say the strictness is on purpose', `stricter than the page, on purpose, because the table is then not known`, `as the page does`),
+    T('T75', 'the Vue branch says six tests, not seven', `none of the seven tests of the page\'s redirect is true:`, `none of the six flags of the page\'s redirect is true:`),
+    T('T76', 'the Vue branch leaves the variable out', `is not on version 1 and none of \${REDIRECT_FLAGS.join(', ')} is true\`;`, `is not on version 1\`;`),
+    Y('Y04', 'the JSDoc of readUserInfo calls user/info the page\'s own start-up request again', `GET user/info: the creation app\'s start-up request`, `GET user/info: the page\'s own START-UP request`),
+    D('D12', 'the help names the one flag again for the detail page', `the React detail page when any of the seven tests of the page\'s redirect is true`, `the React detail page on an account whose whitelist flag pmc_overall_list_v2 is true`),
+    D('D13', 'the header names the one flag again for the detail page', `pmc_overall_list_v2 is true on this account, and it is one of the seven tests that redirect`, `the flag pmc_overall_list_v2 true redirects`),
+    // ---- the second look at the words (the verification review of caba128, V2-V5)
+    T7('T77', 'the reason of the variable-only table leaves the unseen clause out', `, whose requests this run builds\${unseenWords(info)}\`;`, `, whose requests this run builds\`;`),
+    T7('T78', 'the unseen clause is said of a table a flag decided', `(info.table === 'react' && info.via.length === 1 && info.via[0] === REDIRECT_AB_VARIABLE ? \` \${VARIABLE_ONLY_UNSEEN}\` : '')`, `(info.table === 'react' ? \` \${VARIABLE_ONLY_UNSEEN}\` : '')`),
+    T7('T79', 'the unseen clause says less', `(from the saved page code; this path has not been seen on a live account)'`, `(from the saved page code)'`),
+    M('plan-switch.mjs', [SURVEY])('T80', 'the React note of plan-switch leaves the unseen clause out', `React page (\${viaWords(info)})\${unseenWords(info)}: `, `React page (\${viaWords(info)}): `),
+    M('plan-delete.mjs', [SURVEY])('T81', 'the React note of plan-delete leaves the unseen clause out', `React page (\${viaWords(info)})\${unseenWords(info)}: `, `React page (\${viaWords(info)}): `),
+    M('plan-budget.mjs', [SURVEY])('T82', 'the React note of plan-budget leaves the unseen clause out', `React page (\${viaWords(info)})\${unseenWords(info)}: `, `React page (\${viaWords(info)}): `),
+    M('plan-roi.mjs', [SURVEY])('T83', 'the React note of plan-roi leaves the unseen clause out', `React page (\${viaWords(info)})\${unseenWords(info)}: `, `React page (\${viaWords(info)}): `),
+    T7('T84', 'the header says the React remote tests the six flags in the Vue host\'s order', `the same six flags in another order`, `the six flags in this order`),
+    T7('T85', 'the header says all three installs of $getVarSync carry the guard', `and the React remote WITHOUT the guard`, `and the React remote`),
+    T7('T86', 'the comment of WHITELIST_PATH calls the account alone the page\'s form', `The account alone in the query is the creation app\'s start-up form; the plan-table app sends aavid + gfversion and gets the same answer (captures of 2026-09-28).`, `The page sends the account alone.`),
+    T7('T87', 'the comment of readWhitelist calls the account alone the page\'s own form', `One get-whitelist request, the creation app\'s start-up form`, `One get-whitelist request, the page\'s own start-up form`),
+    T7('T88', 'the help leaves the values that are not a text out of the strictness', `, and so does a value that is not a text at all (a number, or an object, which the page would use as its table as it is)`, ``),
+    W('plan-switch.mjs', [SWITCH, SCENE])('S13', 'the React note of plan-switch names pmc_overall_list_v2 whatever flag decided', `React page (\${viaWords(info)})`, `React page (pmc_overall_list_v2 true)`),
+    W('plan-delete.mjs', [DELETE, SCENE])('D11', 'the React note of plan-delete names pmc_overall_list_v2 whatever flag decided', `React page (\${viaWords(info)})`, `React page (pmc_overall_list_v2 true)`),
+    W('plan-budget.mjs', [BUDGET, SCENE])('B18', 'the React note of plan-budget names pmc_overall_list_v2 whatever flag decided', `React page (\${viaWords(info)})`, `React page (pmc_overall_list_v2 true)`),
+    W('plan-roi.mjs', [ROI, SCENE])('R14', 'the React note of plan-roi names pmc_overall_list_v2 whatever flag decided', `React page (\${viaWords(info)})`, `React page (pmc_overall_list_v2 true)`),
     W('plan-roi.mjs', [ROI, SCENE])('R15', 'a 乘方 plan whose detail has no list is not blocked', `if (isOverallPlan(state) && state.overallRoiCostItems === null) {`, `if (false) {`),
     W('plan-roi.mjs', [ROI, SCENE])('R16', 'every plan whose detail has no list is blocked (a 全域 plan too)', `if (isOverallPlan(state) && state.overallRoiCostItems === null) {`, `if (state.overallRoiCostItems === null) {`),
     W('plan-roi.mjs', [ROI, SCENE])('R17', 'the state block shows an empty scope for a 乘方 plan whose detail has no list', `(s.marGoal === MAR_GOAL_LIVE || isOverallPlan(s)) && s.overallRoiCostItems === null ? null : sortedCostItems(s)`, `s.marGoal === MAR_GOAL_LIVE && s.overallRoiCostItems === null ? null : sortedCostItems(s)`),
@@ -369,9 +437,9 @@ export const MUTANTS = [
     M('async-plan-delete.mjs', [SCENE, 'test/qianchuan-async-delete.test.mjs'])('A02', 'the note of async-plan-delete does not name the React batch bar\'s asynchronous call', `calls \`iI\` @103241 for more than ten rows, which posts `, `calls the same helper, which posts `),
     // ---- the statements of what the live run of 2026-10-10 (docs/VALIDATION.md section 44) covered and did not (series V): each weakens ONE such statement back to what the text said before, or past the record
     TV('V01', 'the lead of every live-run statement names an offline section', `run for real on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10:`, `run for real on a 乘方 plan (docs/VALIDATION.md section 43, 2026-10-09:`),
-    TV('V02', 'plan-switch is said to have been run on a 乘方 plan', `switch: 'nothing — this command was left out on purpose,`, `switch: 'one plan paused (VERIFIED_SUCCESS) — this command was not left out,`),
+    TV('V02', 'plan-switch is said to have been run on a 乘方 plan', `switch: 'nothing in those runs — this command was left out on purpose,`, `switch: 'one plan paused (VERIFIED_SUCCESS) — this command was not left out,`),
     TV('V03', 'the budget statement says two to ten plans were run too', `two to ten 乘方 plans in one request have not been run',`, `two to ten 乘方 plans in one request were run too',`),
-    TV('V04', 'the delete statement says one plan on its own was run too', `a delete of one 乘方 plan, and of three to ten in one request, have not been run',`, `a delete of one 乘方 plan was run too',`),
+    TV('V04', 'the delete statement says three to ten plans in one request were run too', `three to ten in one request have not been run',`, `three to ten in one request were run too',`),
     TV('V05', 'the ROI statement does not say the platform took the goal as a JSON number', `(VERIFIED_SUCCESS; the platform took the goal as a JSON number)`, `(VERIFIED_SUCCESS)`),
     TV('V06', 'the Vue statement says a run on a Vue table is recorded', `no run of this command on a Vue 乘方 table is recorded:`, `a run of this command on a Vue 乘方 table is recorded:`),
     M('overall-table.mjs', [TABLE, SCENE, 'test/qianchuan-boost-scene.test.mjs'])('V07', 'the async pair and the 一键起量 pair are said to have been run on a 乘方 plan', `'this command has not been run against a 乘方 plan (the 乘方 writes`, `'this command has been run against a 乘方 plan (the 乘方 writes`),
@@ -393,6 +461,16 @@ export const MUTANTS = [
     M('plan-edit-form-aigc.mjs', ['test/qianchuan-plan-edit-form-aigc.test.mjs'])('V22', 'the form-AIGC block reason says again that the page never reads the permission flag', `; the edit form does not read that flag (the plan drawer's info-bar switch does, for 全店托管 plans), this tool treats false as a lock out of caution\`);`, `; the page never reads that flag, this tool treats false as a lock out of caution\`);`),
     M('edit-form-body.mjs', ['test/qianchuan-edit-form-body.test.mjs'])('V23', 'the 放量 refusal says again that the platform does not allow editing 放量 plans', `so this refusal is a gap of this tool (that form path was never built), not a recorded rule of the platform\``, `and the first acceptance run found that the platform does not allow 放量 plans to be edited\``),
     M('boost-common.mjs', ['test/qianchuan-boost-scene.test.mjs'])('V24', 'the 一键起量 note says again that the request is the page\'s own for a plan of the 商品自选 tab on this account', `so on the Vue table the request is the page\\'s own for a plan of the 商品自选 tab; '`, `so the request is the page\\'s own for a plan of the 商品自选 tab; '`),
+    // what the first real 乘方 create of 2026-10-10 (docs/VALIDATION.md section 49) made true of plan-switch's and plan-delete's statements
+    TV('V25', 'the delete statement leaves out the one plan on its own', `, and later that day one plan on its own (docs/VALIDATION.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS)`, ``),
+    TV('V26', 'the switch statement leaves out the pause after a create', `; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off)`, ``),
+    TV('V27', 'the switch statement says a start was sent for a 乘方 plan too', `and a start (--to on) has never been sent for one'`, `and a start (--to on) was sent for one too'`),
+    TV('V28', 'the switch statement says the command itself was run on a 乘方 plan', `nothing in those runs — this command was left out on purpose`, `this command was run on a 乘方 plan in those runs, not left out`),
+    M('plan-delete.mjs', [DELETE, 'test/qianchuan-plan-state.test.mjs'])('V29', 'the delete help lists one 乘方 plan on its own as not run', `'a plan with spend, a 推直播间 plan (refused by this command), three to ten 乘方 plans in one request,`, `'a plan with spend, a 推直播间 plan (refused by this command), one 乘方 plan on its own, three to ten 乘方 plans in one request,`),
+    M('plan-delete.mjs', [DELETE])('V30', 'the delete help leaves the one 乘方 plan on its own out of what ran', `and one 乘方 test plan on its own (section 49: the plan a 乘方 create had made); each read back`, `; each read back`),
+    M('plan-delete.mjs', [DELETE])('V31', 'the delete header lists one 乘方 plan on its own as not run', `NOT run for real: a plan with spend, 推直播间 plans (refused by this command), three to ten 乘方 plans in one request,`, `NOT run for real: a plan with spend, 推直播间 plans (refused by this command), one 乘方 plan on its own, three to ten 乘方 plans in one request,`),
+    M('plan-switch.mjs', [SWITCH])('V32', 'the switch help leaves out that its --to off request was sent for a 乘方 plan once', `; its --to off request for ONE plan was sent once for a 乘方 plan, by the pause after a 乘方 create — section 49, VERIFIED_SUCCESS — and a start never)')}`, `)')}`),
+    M('plan-switch.mjs', [SWITCH])('V33', 'the switch header leaves out that its --to off request was sent for a 乘方 plan once', `; its --to off request for ONE plan was sent once for a\n// 乘方 plan, by the pause after a 乘方 create — section 49, VERIFIED_SUCCESS — and a start never).`, `).`),
 ];
 
 // ---- the runner (tools/qc-overall-scene-mutants.mjs, tools/w0-tools-mutants.mjs)

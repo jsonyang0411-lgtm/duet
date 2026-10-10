@@ -212,3 +212,18 @@ test('video-hotspot: help says what the board is, names the filters that are not
     assert.match(h, /Not verified/);
     assert.equal(Object.hasOwn(hotspot.options, 'execute'), false);
 });
+
+test('video-hotspot: the board\'s request carries no date, and the help and the result say so - the reported window is the clock\'s 近7天 by the shared board runner, not a window the platform was asked for', async () => {
+    const h = hotspot.help;
+    assert.match(h, /carries no date/);
+    assert.match(h, /not sent/);
+    assert.match(h, /updatedAt/);
+    const fake = fakeTransport((req) => (new URL(req.url).pathname === CATE_PATH ? tree() : answer([row(0)], 1)));
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    for (const req of fake.sent) {
+        const keys = [...new URL(req.url).searchParams.keys()];
+        assert.ok(!keys.some((k) => /date/.test(k)), `no date key in ${new URL(req.url).pathname}`);
+    }
+    assert.equal(fake.sent.length, 2, 'no date configuration is read: there is no window to take from one');
+});

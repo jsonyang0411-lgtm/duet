@@ -63,9 +63,9 @@
 // detail without the list is UNKNOWN, not empty: the plan is BLOCKED (blockReasons) — sending [] could clear a scope this tool cannot see, and the read-back could not tell. The scope is also a watched
 // field (`costItems`, costItemsText): the request carries it, so a read-back that shows another scope is CHANGED_WITH_SIDE_EFFECT (for every plan, not only a live one).
 //
-// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's cell and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (whitelist flag pmc_overall_list_v2 true;
-// the page redirects the 乘方 list and detail to it), whose row ROI cell (qc-pmc 266.ba446374c3.js module 82464 `d` @194166) sends { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } —
-// ID first, a capital D, the cost items ascending (`[...items].sort((a, b) => a - b)`), no AdlabScene. A run on a 乘方 plan reads the whitelist once and builds that body when the flag is true (reactRoiBody);
+// A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the body above is the 全域 table's cell and the Vue 乘方 cell's. THIS account's 乘方 table is the React page (one of the page's seven redirect tests is true: a whitelist flag such as
+// pmc_overall_list_v2, or the A/B variable on version 1; the page redirects the 乘方 list and detail to it), whose row ROI cell (qc-pmc 266.ba446374c3.js module 82464 `d` @194166) sends { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } —
+// ID first, a capital D, the cost items ascending (`[...items].sort((a, b) => a - b)`), no AdlabScene. A run on a 乘方 plan reads the table once (overall-table.mjs readOverallTable: the whitelist, and user/info when no flag decides) and builds that body when it is the React page (reactRoiBody);
 // the type of `value` the page's editor emits is not decided offline (the endpoint takes numbers and text; this command sends a number, and the platform accepted that on a 乘方 plan on 2026-10-10:
 // docs/VALIDATION.md section 44). A run on a 全域 plan reads nothing extra and builds what it always built.
 
@@ -77,7 +77,7 @@ import {
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
-import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock } from './overall-table.mjs';
+import { OVERALL_RUN, OVERALL_RUN_LEAD, VUE_TABLE_WHY, VUE_UNRUN, chooseOverallBody, overallHelp, overallTableBlock, unseenWords, viaWords } from './overall-table.mjs';
 import {
     ID_HINT, OUTCOMES_HELP, RESTORE_HELP, ROI_PATH, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite, parseOperationAnswer, planWriteParts,
 } from './plan-common.mjs';
@@ -89,11 +89,11 @@ import { MAR_GOAL_LIVE, addSceneNotes, isOverallPlan, lockReason, readPlanState 
  */
 export function sceneEntry(info) {
     if (info?.table === 'react') {
-        return `this account's 乘方 table is the React page (${info.via.join(' and ')} true): its row ROI cell (qc-pmc 266.ba446374c3.js module 82464 \`d\` @194166) posts { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } `
+        return `this account's 乘方 table is the React page (${viaWords(info)})${unseenWords(info)}: its row ROI cell (qc-pmc 266.ba446374c3.js module 82464 \`d\` @194166) posts { UpdateRoi2Infos: [{ ID, value, DeepExternalAction, OverallROICostItems }] } `
             + '— ID first, a capital D, the cost items ascending: the body this command builds for a 乘方 plan on this table (the Vue cell sends value, ID, deepExternalAction); the type of `value` the page\'s editor emits is not decided offline '
             + `(this command sends a number; the endpoint has been seen to take numbers and text, and took a number on a 乘方 plan); the batch bar's 修改ROI目标 (OptType 28) is another request this command does not send; what has been ${OVERALL_RUN_LEAD}: ${OVERALL_RUN.roi}`;
     }
-    return 'this account\'s 乘方 table is the Vue page (pmc_overall_list_v2 is false or absent): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds the inline ROI cell '
+    return `this account's 乘方 table is the Vue page (${VUE_TABLE_WHY}): it has this write as a row cell: its 投放设置 cell (uni-pmc index~32.cacf31fe.js @19078) holds the inline ROI cell `
         + '(index~32 @41992, saved by `eF` @36087) that sends { UpdateRoi2Infos: [{ value, ID, deepExternalAction, OverallROICostItems }] } — the body this command sends, and the one the 全域 table\'s twin cell sends too '
         + '(index~26.0ea00338.js `oo` @51948); the row cell passes no saveApi (the batch dialog does: index~22.46419a59.js @33363), so its save is this request; its batch bar 修改ROI目标 (OptType 28) is another request '
         + `this command does not send; ${VUE_UNRUN}`;

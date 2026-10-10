@@ -17,6 +17,7 @@ import * as homepageModules from '../src/commands/compass/homepage-modules.mjs';
 import * as homepageModulesSet from '../src/commands/compass/homepage-modules-set.mjs';
 import { SITES } from '../src/sites.mjs';
 import { PageTransport } from '../src/transport.mjs';
+import { RANGE, pickerConfig } from './compass-picker-fixtures.mjs';
 
 // The stand-in platform of the 罗盘 write tests (compass-follow, compass-competitor, compass-write): a fake transport that counts what it is asked,
 // what it is asked to close and what the platform saw, and the stand-ins for the platform's follow / competitor / switch endpoints. Not a test
@@ -99,6 +100,7 @@ export function stage(handle) {
 export async function run(argv, platform, { env = {} } = {}) {
     const out = [];
     const err = [];
+    if (platform) platform.stderrNow = () => err.join(''); // what the run has written to stderr so far, for a handler that is asked a question
     const madeBefore = platform?.box.made ?? 0;
     const code = await main(argv, {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env, makeTransport: platform?.make, commands: COMMANDS, now: NOW,
@@ -156,6 +158,8 @@ export const listAnswer = (rows, total = rows.length) => ({ st: 0, msg: '', data
  *   'wall'     answers 429                                         'no-flag'   applies it, answers data {} (no success flag)
  *   'text-flag' applies it, answers { success: "true" }            'token-login' the anti-forgery token step ends at a login page
  * `state.hook(n)` may change `state.products` before the n-th product-list read (someone else acting meanwhile).
+ * The date configuration both commands read first (GET data_range_v2, before the product list is asked) is answered with the usual one - its last day with data is yesterday of NOW - or with `state.config`
+ * (an answer object, a text, or { __result } for a transport result of its own shape: a wall); `state.configReads` counts the reads.
  */
 export function followPlatform(state) {
     let lists = 0;
@@ -178,6 +182,10 @@ export function followPlatform(state) {
     return (e) => {
         const p = e.url.pathname;
         if (p === IDENTITY_PATH) return ok({ account_id: state.shop ?? SHOP, uid: USER });
+        if (p === RANGE) {
+            state.configReads = (state.configReads ?? 0) + 1;
+            return state.config ?? pickerConfig();
+        }
         if (p === LIST_PATH) {
             lists += 1;
             state.hook?.(lists);

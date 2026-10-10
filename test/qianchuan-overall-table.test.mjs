@@ -87,10 +87,11 @@ test('whitelistFrom: a map of booleans and whole numbers, kept as a Map (a key s
 const NO_FLAGS = Object.fromEntries(REDIRECT_FLAGS.map((name) => [name, null]));
 test('overallTableFrom: the page redirects to the React 乘方 pages when ANY of six whitelist flags is true — pmc_overall_list_v2 first — so any one that is true is the React table (and `via` says which); all six false or absent is the Vue table; the values are kept (null for absent); anything but a boolean is SCHEMA_MISMATCH', () => {
     const from = (entries) => overallTableFrom(new Map(entries));
-    assert.deepEqual(from([[OVERALL_LIST_FLAG, true]]), { table: 'react', flag: OVERALL_LIST_FLAG, flagValue: true, via: [OVERALL_LIST_FLAG], redirectFlags: { ...NO_FLAGS, [OVERALL_LIST_FLAG]: true }, budgetEditorFlag: null });
-    assert.deepEqual(from([[OVERALL_LIST_FLAG, false]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: false, via: [], redirectFlags: { ...NO_FLAGS, [OVERALL_LIST_FLAG]: false }, budgetEditorFlag: null });
-    assert.deepEqual(from([['other', true]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: null, via: [], redirectFlags: NO_FLAGS, budgetEditorFlag: null });
-    assert.deepEqual(from([[OVERALL_BUDGET_EDITOR_FLAG, true]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: null, via: [], redirectFlags: NO_FLAGS, budgetEditorFlag: true });
+    // (`abVariable` is null: the A/B variable, the seventh test, is not part of these calls — the table is decided by the six flags alone; qianchuan-overall-table-survey.test.mjs holds the variable)
+    assert.deepEqual(from([[OVERALL_LIST_FLAG, true]]), { table: 'react', flag: OVERALL_LIST_FLAG, flagValue: true, via: [OVERALL_LIST_FLAG], redirectFlags: { ...NO_FLAGS, [OVERALL_LIST_FLAG]: true }, budgetEditorFlag: null, abVariable: null });
+    assert.deepEqual(from([[OVERALL_LIST_FLAG, false]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: false, via: [], redirectFlags: { ...NO_FLAGS, [OVERALL_LIST_FLAG]: false }, budgetEditorFlag: null, abVariable: null });
+    assert.deepEqual(from([['other', true]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: null, via: [], redirectFlags: NO_FLAGS, budgetEditorFlag: null, abVariable: null });
+    assert.deepEqual(from([[OVERALL_BUDGET_EDITOR_FLAG, true]]), { table: 'vue', flag: OVERALL_LIST_FLAG, flagValue: null, via: [], redirectFlags: NO_FLAGS, budgetEditorFlag: true, abVariable: null });
     // every other flag of the redirect makes the React table on its own, whatever pmc_overall_list_v2 says (false, or not in the whitelist)
     for (const name of REDIRECT_FLAGS.slice(1)) {
         for (const list of [false, undefined]) {
@@ -302,17 +303,17 @@ test('the preview and the result name the table, the flag and its value, the pla
     assert.deepEqual(Object.keys(mixedFlag.json().request.body), ['UpdateBudgetInfos', 'ForceAsync']);
 });
 
-// What a command has and has not been run for on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10), pinned as text; the notes below and the evidence test use them.
+// What a command has and has not been run for on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10, and — for the switch and the delete — section 49, the one real 乘方 create of the same day), pinned as text; the notes below and the evidence test use them.
 /** The opening every such statement has, and the per-command rest. */
 const LIVE_LEAD = 'what has been run for real on a 乘方 plan \\(docs/VALIDATION\\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\\): ';
 const liveEnd = (rest) => new RegExp(`${LIVE_LEAD}${rest}$`);
 /** Per command, what follows the opening (as regular-expression text). */
 const LIVE_REST = {
-    switch: 'nothing — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product',
+    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create \\(docs/VALIDATION\\.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off\\), and a start \\(--to on\\) has never been sent for one',
     budget: 'one plan, 300 → 400 yuan, with this body \\(VERIFIED_SUCCESS\\); two to ten 乘方 plans in one request have not been run',
     roi: "one plan, goal 2\\.5 → 2\\.6, with this body \\(VERIFIED_SUCCESS; the platform took the goal as a JSON number\\); the batch bar's request is not sent by this command",
     rename: 'one plan renamed \\(VERIFIED_SUCCESS\\)',
-    delete: 'two plans deleted in one request with this batch body \\(both VERIFIED_SUCCESS\\); a delete of one 乘方 plan, and of three to ten in one request, have not been run',
+    delete: 'two plans deleted in one request with this batch body \\(both VERIFIED_SUCCESS\\), and later that day one plan on its own \\(docs/VALIDATION\\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\\); three to ten in one request have not been run',
 };
 const LIVE = Object.fromEntries(Object.entries(LIVE_REST).map(([key, rest]) => [key, liveEnd(rest)]));
 const VUE_NOT_RUN = /no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page/;
@@ -331,14 +332,19 @@ test('the evidence of a run on a 乘方 plan says whose code the body is (the Re
     assert.doesNotMatch(budget.json().evidence.basis, OLD_CLAIM);
     const sw = await goSwitch(['--id', A, '--to', 'off'], world({ scenes: { [A]: 'overall' }, plans: { [A]: custom() }, flag: true }));
     assert.match(sw.json().evidence.basis, /React 乘方 table's row switch/);
-    assert.match(sw.json().evidence.basis, new RegExp(`${LIVE_LEAD}nothing — this command was left out on purpose`));
+    assert.match(sw.json().evidence.basis, new RegExp(`${LIVE_LEAD}nothing in those runs — this command was left out on purpose`));
     const sw2 = await goSwitch(['--id', `${A},${B}`, '--to', 'off'], world({ scenes: { [A]: 'overall', [B]: 'overall' }, plans: { [A]: custom(), [B]: custom({ name: '测试计划B' }) }, flag: true }));
     assert.match(sw2.json().evidence.basis, /React 乘方 table's batch bar/);
-    assert.match(sw2.json().evidence.basis, new RegExp(`${LIVE_LEAD}nothing — this command was left out on purpose`));
+    assert.match(sw2.json().evidence.basis, new RegExp(`${LIVE_LEAD}nothing in those runs — this command was left out on purpose`));
     const del = await goDelete(['--id', A], world({ scenes: { [A]: 'overall' }, plans: { [A]: custom() }, flag: true }));
     assert.match(del.json().evidence.basis, /React 乘方 table's row delete/);
-    assert.match(del.json().evidence.basis, new RegExp(`${LIVE_LEAD}two plans deleted in one request with this batch body \\(both VERIFIED_SUCCESS\\); a delete of one 乘方 plan, and of three to ten in one request, have not been run; no native UI request capture of it exists`));
+    assert.match(del.json().evidence.basis, new RegExp(`${LIVE_LEAD}${LIVE_REST.delete}; no native UI request capture of it exists`));
     for (const r of [sw, sw2, del]) assert.doesNotMatch(r.json().evidence.basis, OLD_CLAIM);
+    // the one real 乘方 create of 2026-10-10 (docs/VALIDATION.md section 49) sent plan-switch's --to off body for ONE 乘方 plan (the pause after the create) and the delete of one 乘方 plan on its own: the statements no longer say they were not
+    assert.doesNotMatch(sw.json().evidence.basis, /nothing — this command was left out/);
+    assert.doesNotMatch(del.json().evidence.basis, /a delete of one 乘方 plan, and of three to ten in one request, have not been run/);
+    assert.match(sw.json().evidence.basis, /its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create \(docs\/VALIDATION\.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off\), and a start \(--to on\) has never been sent for one/);
+    assert.match(del.json().evidence.basis, /and later that day one plan on its own \(docs\/VALIDATION\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\); three to ten in one request have not been run/);
     // a 全域 plan\'s evidence is what it was
     const uni = await goRoi(['--id', A, '--to', '2.6'], world({ scenes: { [A]: 'uni' }, plans: { [A]: roiPlan() }, flag: true }));
     assert.doesNotMatch(uni.json().evidence.basis, /React/);
@@ -404,16 +410,17 @@ test('an account whose pmc_overall_list_v2 is false (or not in the whitelist) bu
     }
 });
 
-test('the Vue table is chosen only when NONE of the six flags is true, and the reason says so — and that the page also tests an A/B variable the whitelist does not hold (qianchuan-chengfang-education-survey, version 1), which this tool cannot read', async () => {
+test('the Vue table is chosen only when NONE of the seven tests is true — the six flags are false or absent AND the A/B variable (qianchuan-chengfang-education-survey, version 1) is not on, read from user/info — and the reason says so', async () => {
     const whitelist = { ...P.DEFAULT_WHITELIST, ...Object.fromEntries(REDIRECT_FLAGS.map((name) => [name, false])) };
     const r = await goRoi(['--id', A, '--to', '2.6', '--execute'], world({ scenes: { [A]: 'overall' }, plans: { [A]: roiPlan() }, flag: false, extra: { whitelist } }));
     assert.equal(r.code, 0, r.err);
     assert.equal(bodyOf(r, P.ROI_PATH), `{"UpdateRoi2Infos":[{"value":2.6,"ID":"${A}","deepExternalAction":576,"OverallROICostItems":[3,4]}]}`);
     const block = r.json().overallTable;
     assert.deepEqual([block.table, block.flagValue, block.via, block.body], ['vue', false, [], 'unchanged']);
-    assert.match(block.why, /^pmc_overall_list_v2 is false on this account: the 乘方 table is the Vue page \(uni-pmc index~31 \/ 32 \/ 34\), whose cells and batch bar send the bodies this command always sent; none of the other flags the page's redirect tests is true either \(isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live\), and the page tests one more thing the whitelist does not hold — the A\/B variable qianchuan-chengfang-education-survey \(its version 1 sends the page to the React app all the same\) — which this tool cannot read$/);
+    assert.match(block.why, /^pmc_overall_list_v2 is false on this account: the 乘方 table is the Vue page \(uni-pmc index~31 \/ 32 \/ 34\), whose cells and batch bar send the bodies this command always sent; none of the other flags the page's redirect tests is true either \(isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live\), and the A\/B variable qianchuan-chengfang-education-survey, the seventh test, which user\/info holds, is not on version 1 on this account \(read once for this run\)$/);
+    assert.equal(r.seen.filter((x) => x === `GET ${P.USER_INFO_PATH}`).length, 1, 'the variable is asked of user/info: the six flags leave the table open');
     const absent = await goRoi(['--id', A, '--to', '2.6'], world({ scenes: { [A]: 'overall' }, plans: { [A]: roiPlan() }, flag: undefined }));
-    assert.match(absent.json().overallTable.why, /^pmc_overall_list_v2 is not in this account's whitelist \(read as false\): the 乘方 table is the Vue page.*cannot read$/s);
+    assert.match(absent.json().overallTable.why, /^pmc_overall_list_v2 is not in this account's whitelist \(read as false\): the 乘方 table is the Vue page.*read once for this run\)$/s);
     const help = planRoi.help.replace(/\s+/g, ' ');
     assert.match(help, /true on any of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is the React page/);
     assert.match(help, /A\/B variable qianchuan-chengfang-education-survey/);
@@ -540,11 +547,11 @@ test('each command\'s note for a 乘方 plan on the React table says the page-co
     assert.match(sw, /row switch \(qc-pmc 601\.72eee48d6d\.js module 96551 `S` @126640\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType \}/);
     assert.match(sw, /batch bar \(overall-prom\/page\.eec1419495\.js `iC` @103612\) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type/);
     assert.match(sw, /more than ten plans go to the asynchronous task endpoints/);
-    assert.match(sw, LIVE.switch, 'plan-switch has never been run against a 乘方 plan: the 2026-10-10 runs left it out on purpose');
+    assert.match(sw, LIVE.switch, 'the command plan-switch has not been run against a 乘方 plan (left out on purpose); its --to off request was sent once, by the pause after a create, and a start never');
     const del = await note(goDelete, ['--id', A], { [A]: custom() });
     assert.match(del, /row delete `n3` \(overall-prom\/page\.eec1419495\.js @208412\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}/);
     assert.match(del, /a delete cannot be undone/);
-    assert.match(del, LIVE.delete, 'two plans in one request ran; one plan on its own and three to ten did not');
+    assert.match(del, LIVE.delete, 'two plans in one request ran, and one plan on its own (section 49); three to ten did not');
     const roi = await note(goRoi, ['--id', A, '--to', '2.6'], { [A]: roiPlan() });
     assert.match(roi, /row ROI cell \(qc-pmc 266\.ba446374c3\.js module 82464 `d` @194166\) posts \{ UpdateRoi2Infos: \[\{ ID, value, DeepExternalAction, OverallROICostItems \}\] \}/);
     assert.match(roi, /the type of `value` the page's editor emits is not decided offline/);
@@ -580,9 +587,9 @@ test('the notes on the Vue table keep the page-code place of the Vue cells, and 
     };
     for (const flag of [false, undefined]) {
         const sw = await note(goSwitch, ['--id', A, '--to', 'off'], { [A]: custom() }, flag);
-        assert.match(sw, /this account's 乘方 table is the Vue page \(pmc_overall_list_v2 is false or absent\)/);
+        assert.ok(sw.includes("this account's 乘方 table is the Vue page (none of the seven tests of the page's redirect is true: qianchuan-chengfang-education-survey is not on version 1 and none of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is true): "), sw);
         assert.match(sw, /计划 cell \(uni-pmc index~29\.0833b515\.js @57053\) hosts the same row switch cell the request is read from \(index~32\.cacf31fe\.js @47761\)/);
-        assert.match(sw, LIVE.switch, 'plan-switch was left out of the runs of 2026-10-10 on both tables');
+        assert.match(sw, LIVE.switch, 'the command plan-switch was left out of the runs of 2026-10-10 on both tables');
         const roi = await note(goRoi, ['--id', A, '--to', '2.6'], { [A]: roiPlan() }, flag);
         assert.match(roi, /saved by `eF` @36087/);
         assert.match(roi, new RegExp(`${VUE_NOT_RUN.source}$`), 'nothing is recorded on a Vue 乘方 table: the runs were on the React table');

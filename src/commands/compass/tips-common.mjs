@@ -2,8 +2,9 @@
 // last 30 days, each with a tag, a sentence and the tool it suggests. Read only. The findings are the platform's words about the shop's numbers, not figures; nothing is computed here.
 //
 // The request (captured 2026-09-28): GET /compass_api/shop/promise/{after_sale_analysis|customer_analysis}/get_tips_and_tools — date_type 23, end_date / begin_date "YYYY/MM/DD 00:00:00" (the 30
-//   days ending yesterday), activity_id "", biz_id (the page's own slot: 21410 on 售后分析, 21210 on 客服分析) and, on 售后分析 only, refund_type 2 and refund_only_type 1 (the same selectors the
-//   page's other requests of that view carry); with the app's two headers (x-e2e-platform: compass, Agw-Js-Conv: str; both carried by the captured requests).
+//   days ending the last day the platform has data for - yesterday on the capture's day; the window is the page's date picker's, which aftersales-tips.mjs and customer-tips.mjs read first),
+//   activity_id "", biz_id (the page's own slot: 21410 on 售后分析, 21210 on 客服分析) and, on 售后分析 only, refund_type 2 and refund_only_type 1 (the same selectors the page's other requests
+//   of that view carry); with the app's two headers (x-e2e-platform: compass, Agw-Js-Conv: str; both carried by the captured requests).
 //
 // The answer (2026-09-28): { st: 0, msg: "", data: [item…] } — a bare list, 6 items on 售后分析 and 4 on 客服分析. An item { body, tracing_data }; body { title, tags, desc, action }, each block
 //   with an element_type / element_code and its own `buttons` list (empty except in `action`):

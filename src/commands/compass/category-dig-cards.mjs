@@ -3,10 +3,29 @@
 // RANGE, never a point, and the products listed are other shops' too.
 //
 // The request the page sends (captured 2026-09-28, once): GET /compass_api/shop/product/product_chance_market/dig_cate_cards
-//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), activity_id "", industry_id, first_cate_id (a first-level category id), content_type 1 —
+//   date_type 21 with begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending the last day the platform has data for - on the capture's day, yesterday), activity_id "", industry_id, first_cate_id (a first-level category id), content_type 1 —
 //   with both app headers (x-e2e-platform: compass and Agw-Js-Conv: str, both on the captured request). The page picks industry_id and first_cate_id itself (the category chooser above the
 //   cards); the list it chooses them from (dig_cate_list) was captured truncated, so neither has a default here and both are REQUIRED: `dy compass rank-categories` lists the ids of
 //   the same category tree. content_type 1 is the only value seen; no option changes it, and no option changes the window.
+//
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 商品机会 page (/shop/chance/product-chance) asks GET /compass_api/config_center/data_range_v2 ONCE, with
+// data_type product_chance_market_cate_dig and that path (capture product-chance.json, 2026-09-28: record 73, before dig_cate_list at 93 and 94 and dig_cate_cards at 98). The page's code
+// (shop_market/static/js/async/6808.6283e986.js; evidence B) ties the request to it: the page's picker is made with bizType product_chance_market_cate_dig when the open tab is 潜力类目挖掘 - the default,
+// useState(G.POTENTIAL_CATE_DIG) @3229 - and product_chance_market_cate_insight on the other tab (@168955), its onChange writes the shared date value (@170686), and the 潜力类目挖掘 content (@142931, rendered
+// @170952) spreads that date value into the dig_cate_cards request (@143731; the call is @129432). The picker ends its 近7天 window at the last day the platform has data for - usually yesterday, in the
+// early hours the day before. This command used to send the 7 days ending yesterday by the clock. The main window's sweep of the 107 罗盘 read commands at 02:38 on 2026-10-10 could not run it (it needs
+// --industry-id and --first-cate-id: exit 2, no request); run at 03:18 with ids taken from rank-categories it answered st 100008 「日期校验失败」, as category-price-bands did (the facts file of that night,
+// section 4). It now reads the configuration first and alone (picker-window.mjs, through runRead's spec.picker: one GET, the picker's own request, before the cards) and takes the window from it: the
+// configuration's range for 近7天 (data_range_map 21) when it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr
+// ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77,
+// another shape) ends the run before the cards, with its own error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, once: this command with the configuration read first, at 04:07 on 2026-10-10
+// (page transport, read only, with ids taken from `compass rank-categories`; the main window's run of that night, kept outside the repository): exit 0, with the window 2026-10-02 … 2026-10-08 - the configuration's entry
+// for 近7天 (data_range_map 21), ending at its max_date, 2026-10-08, the platform's last day with data - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused
+// the clock's at 03:18 (st 100008).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10 (page transport, read only, the industry and category ids taken from that
+// sweep's own outputs; docs/VALIDATION.md section 50): the configuration's last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday,
+// and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the HTTP form (the configuration read included).
 //
 // Answer contract (seen 2026-09-28, 3 rows): { st: 0, msg: "", data: { module_data: { core_data_0: { compass_general_table_value: { basic_meta (9 columns, in the order below), data: [ { cell_info } × 3 ],
 //   meta: [] }, data_type 600 } } } } — no page_result, no total: the cards are the platform's top few. A row's cells (every one seen on all 3 rows): rank (cell_type 2, value unit 5, 1 2 3),
@@ -20,7 +39,7 @@
 //
 // Every row must carry all nine cells in the shapes above, ranks 1, 2, 3 … in row order, a category id not seen on an earlier row, a range with lower ≤ upper and a product list whose items
 // carry an id and a name, or the answer is SCHEMA_MISMATCH. basic_meta must name the nine columns in that order. Not seen: another first-level category, another industry, another
-// content_type, fewer or more than 3 rows, a product list other than 10 items, a zero growth rate. HTTP form: not yet checked.
+// content_type, fewer or more than 3 rows, a product list other than 10 items, a zero growth rate. HTTP form: not yet checked (the configuration read included).
 
 import { usageError } from '../../errors.mjs';
 import { rowsField } from '../../read.mjs';
@@ -29,6 +48,8 @@ import { APP_HEADERS, windowQuery } from './common.mjs';
 
 export const PATH = '/compass_api/shop/product/product_chance_market/dig_cate_cards';
 const WHAT = '罗盘挖掘类目卡片';
+/** The date picker of the page this command reads (商品机会, tab 潜力类目挖掘): its configuration is read first, and the window follows from it (see the header). */
+export const PICKER = Object.freeze({ biz: 'product_chance_market_cate_dig', path: '/shop/chance/product-chance' });
 const MODULE = 'core_data_0';
 /** The nine columns in the order the answer's basic_meta names them. */
 export const COLUMNS = Object.freeze(['cate_info', 'rank', 'pay_amt', 'pay_amt_incr_rate', 'demand_supply_rate', 'pay_amt_tag', 'pay_amt_incr_rate_tag', 'demand_supply_rate_tag', 'top_product_list']);
@@ -41,13 +62,26 @@ export const help = `dy compass category-dig-cards — 罗盘 商机 › 商品�
   --industry-id <n>     industry, as the page sends it (required)
   --first-cate-id <n>   first-level category id, as the page sends it (required; dy compass rank-categories lists the ids of the category tree)
 ${READ_HELP}
-Market data of other shops: the payment figure is a RANGE, the products are other shops'. Window: the page's own 近7天 (date_type 21, the 7 days ending yesterday, Beijing time); content_type 1
-is the only value seen sent, so no other is offered. The page chooses industry and first-level category itself (from a list that was captured truncated), so neither has a default.
+Market data of other shops: the payment figure is a RANGE, the products are other shops'.
+Window: the page's own 近7天 (date_type 21): the 7 days the page's date picker gives, ending the last day the platform has data for — usually yesterday (Beijing time), in the early hours the
+day before. The command reads the picker's date configuration first (GET /compass_api/config_center/data_range_v2, data_type ${PICKER.biz}, path ${PICKER.path}; one request, before any
+other, alone — before the cards) and takes the configuration's own range for 近7天 (min_date … max_date) when it sets both (not 0), otherwise the 7 days ending its max_date (the last day with
+data). The clock does not decide: found live at 03:18 on 2026-10-10 (a later run than the sweep of 02:38, which could not run it without ids; the ids taken from rank-categories) the old
+command, which sent the 7 days ending yesterday (2026-10-09), was refused — st 100008 「日期校验失败」; the configurations read at 02:44 said the platform's last day with data was 2026-10-08. When
+the window does not end yesterday (Beijing) one note says so on stderr — [WINDOW_NOT_YESTERDAY], before the cards — and the result's window says it too: window { dateType, dateTypeName,
+begin, end, latestDate (the configuration's last day with data), endsYesterday, from (data_range_map 21, or max_date − 6 days) }. A configuration that cannot be read (an error, a
+verification wall, a login that is gone, another shape) ends the run before the cards, with its own error: nothing falls back to "yesterday" and nothing is retried. Over --transport http the
+same read goes first. compass date-windows --biz ${PICKER.biz} --path ${PICKER.path} shows what the page reads.
+content_type 1 is the only value seen sent, so no other is offered. The page chooses industry and first-level category itself (from a list that was captured truncated), so neither has a default.
 Each row: rank, category { categoryId, name }, payAmount — a RANGE { unit, unitCode, lower, upper } (unit fen = 分; the page shows 元 = / 100) with payAmountTag (the platform's standing
 words, for example a rank among categories; null when it sends none), growth { ratio (pay_amt_incr_rate, a fraction), tag }, demandSupply { value (the platform's number, unit count), tag } and
 topProducts [{ productId, name, salePrice }] (the platform's integer: fen by the reading rank-video's product popup uses; not compared with this page's display; images, links and QR codes
 are left out, --raw has them). The result carries the platform's Chinese column names and hover texts (columns) and the industry and category asked for.
-Not verified: the page's display, what the tags and the two rates are computed from, other categories or industries, a different number of rows or products, the HTTP form.
+Seen live once with the configuration read first (04:07 on 2026-10-10, page transport, read only, with ids taken from rank-categories): exit 0 with the window the configuration gave, 2026-10-02 … 2026-10-08 (data_range_map 21,
+ending the platform's last day with data) and the one note - the platform accepted it on this endpoint, which had refused the old command's clock window at 03:18 (st 100008).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10; page transport, read only, the industry and category ids taken from that sweep's own outputs;
+docs/VALIDATION.md section 50): the configuration's last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, what the tags and the two rates are computed from, other categories or industries, a different number of rows or products, other days than that run, the HTTP form (the configuration read included).
 `;
 
 /** --industry-id and --first-cate-id, required, validated before anything is made. */
@@ -155,7 +189,7 @@ export function digCardsOf(json, what = WHAT) {
 
 export function run(opts, ctx) {
     return runRead(opts, ctx, {
-        command: 'category-dig-cards', label: WHAT, path: PATH, window: 'last7', headers: APP_HEADERS,
+        command: 'category-dig-cards', label: WHAT, path: PATH, window: 'last7', picker: PICKER, headers: APP_HEADERS,
         check: (o) => { requiredIds(o); },
         query: (w, o) => {
             const c = requiredIds(o);

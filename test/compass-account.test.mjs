@@ -6,17 +6,30 @@ import * as accountTrend from '../src/commands/compass/account-trade-trend.mjs';
 import { authorIdOption } from '../src/commands/compass/account-common.mjs';
 import { CARDS } from '../src/commands/compass/account-trade.mjs';
 import { MAX_DAYS, MIN_DAYS, chartDays, checkLabels, daysEndingAt, mmdd } from '../src/commands/compass/day-chart-common.mjs';
-import { damaged, fakeTransport, headerOf, readMatrix, run } from './compass-analysis-harness.mjs';
+import { NOW, damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { pickerAnswered } from './compass-picker-answered.mjs';
+import {
+    LATEST_EARLY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
+import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
 
 // 罗盘 账号交易分析 (account-list, account-trade, account-trade-trend) and the shared day-chart checks. Every id, name and number is made up; the shapes are the ones the 2026-09-28 captures
 // of account_list (1 account), transaction_overview and its /trend (119 points) showed. The clock is the harness's (2026-09-29 10:00 Beijing): the 近30天 window is 2026-08-30 … 2026-09-28.
+//
+// The three commands read their page's date picker first (src/commands/compass/picker-window.mjs): the 账号交易分析 page (/shop/account-analysis) has one picker, shop_account_transaction_analysis. The
+// usual configuration the stand-in platform answers has its last day with data on yesterday of the clock, so the windows below are the usual ones; the section at the end of the file runs the
+// commands with a last day with data two days before today.
 
 const A = '8100000000000001';
 const WINDOW = { begin_date: '2026/08/30 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '23' };
+// what the commands report as their window with the usual configuration (data_range_map 23: the 30 days ending yesterday)
+const WINDOW_RESULT = { dateType: '23', dateTypeName: '近30天', begin: '2026-08-30', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 23' };
+// the picker, as a literal: the page asks GET data_range_v2 with these two values (capture account.json, record 79)
+const ACCOUNT_PICKER = { biz: 'shop_account_transaction_analysis', path: '/shop/account-analysis' };
 const DAY = 86400e3;
 const LAST = Date.UTC(2026, 8, 28);
-const dayList = (n) => Array.from({ length: n }, (_, i) => new Date(LAST - (n - 1 - i) * DAY));
-const labelsOf = (n) => dayList(n).map((d) => `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`);
+const dayList = (n, last = LAST) => Array.from({ length: n }, (_, i) => new Date(last - (n - 1 - i) * DAY));
+const labelsOf = (n, last = LAST) => dayList(n, last).map((d) => `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`);
 
 // ---- account-list ----------------------------------------------------------------------------------------------------------------
 
@@ -26,6 +39,7 @@ const info = (a, i = 0) => a.data[i].base_info.author_base_info;
 
 readMatrix({
     command: 'account-list', mod: accountList, path: '/compass_api/shop/mall/account_transaction/account_list',
+    window: 'last30', picker: ACCOUNT_PICKER, pickerLabel: '罗盘账号列表',
     expectedQuery: () => ({ date_type: '23', begin_date: WINDOW.begin_date, end_date: WINDOW.end_date }),
     expectedHeaders: { 'Agw-Js-Conv': 'str' },
     answer: () => listAnswer(2), noData: true, rawBreak: (a) => { delete a.data; },
@@ -35,7 +49,7 @@ readMatrix({
         assert.equal(r.count, 2);
         assert.deepEqual(r.accounts[0], { authorId: '8100000000000001', name: '测试账号1', awemeId: '20000000001', fansCount: 107 });
         assert.deepEqual(r.accounts[1], { authorId: '8100000000000002', name: '测试账号2', awemeId: '20000000002', fansCount: 207 });
-        assert.deepEqual(r.window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-30', end: '2026-09-28' });
+        assert.deepEqual(r.window, WINDOW_RESULT);
         assert.equal(JSON.stringify(r).includes('example.invalid'), false, 'the logo is not in the default projection');
     },
     breakers: {
@@ -77,6 +91,7 @@ const cardQuery = () => ({
 
 readMatrix({
     command: 'account-trade', mod: accountTrade, path: '/compass_api/shop/mall/account_transaction/transaction_overview', argv: ['--author-id', A],
+    window: 'last30', picker: ACCOUNT_PICKER, pickerLabel: '罗盘账号交易概览',
     expectedQuery: cardQuery, expectedHeaders: { 'x-e2e-platform': 'compass', 'Agw-Js-Conv': 'str' },
     answer: cardsAnswer, noData: true, rawBreak: (a) => { delete a.data; },
     extraUsage: [['--author-id', ''], ['--author-id', '0'], ['--author-id', '012'], ['--author-id', 'abc'], ['--author-id', '1,2'], ['--author-id', ' 5'], ['--author-id', '9'.repeat(40)]],
@@ -88,7 +103,7 @@ readMatrix({
         assert.deepEqual(r.metrics[4], { indicator: 'pay_cnt', label: '测试指标4', definition: '测试提示4', unit: 'count', unitCode: 'number', value: 1052, changeRatio: null });
         assert.deepEqual(r.metrics[3], { indicator: 'refund_amt_ratio', label: '测试指标3', definition: '测试提示3', unit: 'ratio', unitCode: 'ratio', value: 0.08, changeRatio: null });
         assert.equal(r.metrics.every((m) => m.changeRatio === null), true, '"nan" is no value, not a change of 0');
-        assert.deepEqual(r.window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-30', end: '2026-09-28' });
+        assert.deepEqual(r.window, WINDOW_RESULT);
     },
     breakers: {
         'data empty': (a) => { a.data = []; },
@@ -126,7 +141,7 @@ test('account-trade: a change ratio the platform does send is passed on; a real 
         x.data[0].metrics.pay_cnt.value.value = 0;
         x.data[0].metrics.gpm.out_period_ratio = { unit: 'ratio', value: 0 };
     });
-    const fake = fakeTransport(() => a);
+    const fake = fakeTransport(() => a, { picker: true });
     const r = await run(['compass', 'account-trade', '--author-id', '8100000000000002'], fake, { compass: { 'account-trade': accountTrade } });
     assert.equal(r.code, 0, r.err);
     const m = Object.fromEntries(r.json().metrics.map((x) => [x.indicator, x]));
@@ -150,8 +165,8 @@ test('account-trade: the fixture tells its fields apart — 16 different values,
 // ---- account-trade-trend ----------------------------------------------------------------------------------------------------------
 
 const N = 119;
-const trendAnswer = (n = N, windowDays = 30) => {
-    const labels = labelsOf(n);
+const trendAnswer = (n = N, windowDays = 30, last = LAST) => {
+    const labels = labelsOf(n, last);
     const line = (base) => ({ display: '', trends: labels.map((x, i) => ({ x, y: base + i * 7 })), type: 1, unit: 2 });
     return {
         st: 0, msg: '',
@@ -161,8 +176,10 @@ const trendAnswer = (n = N, windowDays = 30) => {
 };
 const tr = (a) => a.data[0].multi_trends;
 
+// the series is labelled with the window's days, so this matrix cannot hand the picker to the harness (see compass-picker-answered.mjs): it runs on a copy of the command that answers its date
+// configuration itself, and the tests a picker command gets are written below with answers built for the window the request carries
 readMatrix({
-    command: 'account-trade-trend', mod: accountTrend, path: '/compass_api/shop/mall/account_transaction/transaction_overview/trend', argv: ['--author-id', A],
+    command: 'account-trade-trend', mod: pickerAnswered(accountTrend), path: '/compass_api/shop/mall/account_transaction/transaction_overview/trend', argv: ['--author-id', A],
     expectedQuery: () => ({ ...WINDOW, activity_id: '', selected_index: 'pay_amt,refund_amt', author_id: A }), expectedHeaders: { 'x-e2e-platform': 'compass', 'Agw-Js-Conv': 'str' },
     answer: () => trendAnswer(), noData: true, rawBreak: (a) => { delete a.data; },
     extraUsage: [['--author-id', ''], ['--author-id', '0'], ['--author-id', 'x']],
@@ -221,7 +238,7 @@ readMatrix({
 
 test('account-trade-trend: the series is not assumed to be 119 days — another length that puts the window where extra says and labels every day right is read, one that does not is refused', async () => {
     for (const n of [60, 119, 120, 200]) {
-        const r = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => trendAnswer(n)), { compass: { 'account-trade-trend': accountTrend } });
+        const r = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => trendAnswer(n), { picker: true }), { compass: { 'account-trade-trend': accountTrend } });
         assert.equal(r.code, 0, `${n}: ${r.err}`);
         assert.equal(r.json().days, n);
         assert.equal(r.json().indicators[0].points.length, n);
@@ -230,14 +247,14 @@ test('account-trade-trend: the series is not assumed to be 119 days — another 
     }
     // extra of one length on a series of another: the window would sit at other days
     const off = damaged(trendAnswer(119), (a) => { a.extra.begin_date = '59'; a.extra.end_date = '88'; a.extra.focused_end_date = '88'; });
-    const bad = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => off), { compass: { 'account-trade-trend': accountTrend } });
+    const bad = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => off, { picker: true }), { compass: { 'account-trade-trend': accountTrend } });
     assert.equal(bad.code, 1);
     assert.match(bad.err, /SCHEMA_MISMATCH.*point at/);
 });
 
 test('account-trade-trend: a real 0 is a point of 0; the window flag marks exactly positions 89 … 118; the fixture tells its fields apart', async () => {
     const a = damaged(trendAnswer(), (x) => { tr(x).refund_amt.trends[118].y = 0; });
-    const r = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => a), { compass: { 'account-trade-trend': accountTrend } });
+    const r = await run(['compass', 'account-trade-trend', '--author-id', A], fakeTransport(() => a, { picker: true }), { compass: { 'account-trade-trend': accountTrend } });
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().indicators[1].points[118].value, 0);
     const idx = r.json().indicators[0].points.map((p, i) => (p.inWindow ? i : null)).filter((x) => x !== null);
@@ -297,4 +314,139 @@ test('day-chart-common: days counted back from the window\'s last day, labels ch
         ['a focus starting after the window', extra({ focused_begin_date: '24' }), 30, /focused range/],
     ]) assert.throws(() => chartDays(e, n, w, 'x'), re, what);
     for (const bad of [undefined, null, 'x', []]) assert.throws(() => chartDays(bad, 30, w, 'x'), /"extra" is missing/, String(bad));
+});
+
+// ---- the commands read their page's date picker first ---------------------------------------------------------------------------------------
+// The 账号交易分析 page (/shop/account-analysis) asks GET data_range_v2 with data_type shop_account_transaction_analysis and that path before it asks for anything (capture account.json: the
+// configuration at record 79, account_list at 84, the trend at 95, the cards at 96), and its header component hands the picker's value to the account list and, through the page's state, to the
+// cards and the trend (the page code, shop_business_analysis.b151fc57.js, offsets in the commands' headers). account-list was ACCEPTED at 02:38 on 2026-10-10 with the 30 days ending
+// "yesterday" by the clock (2026-09-10 … 2026-10-09); account-trade and account-trade-trend, run at 03:18 with an author id from account-list, answered st 100003 「参数校验失败」.
+
+/** The day a request's end_date names, as YYYY-MM-DD. */
+const endOfRequest = (req) => new URL(req.url).searchParams.get('end_date').slice(0, 10).replace(/\//g, '-');
+const ACCOUNT_URL = 'https://compass.jinritemai.com/compass_api/shop/mall/account_transaction';
+const CONV_HEADERS_LIST = [['Agw-Js-Conv', 'str']];
+const APP_HEADERS_LIST = [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']];
+const ACCOUNT_COMMANDS = [
+    {
+        command: 'account-list', mod: accountList, label: '罗盘账号列表', argv: [], headers: CONV_HEADERS_LIST,
+        // what each command sent with the test clock BEFORE it read the configuration (printed from the parent commit): the usual case must still send exactly this
+        urlBefore: `${ACCOUNT_URL}/account_list?begin_date=2026%2F08%2F30+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=23`,
+        answer: () => listAnswer(2),
+    },
+    {
+        command: 'account-trade', mod: accountTrade, label: '罗盘账号交易概览', argv: ['--author-id', A], headers: APP_HEADERS_LIST,
+        urlBefore: `${ACCOUNT_URL}/transaction_overview?begin_date=2026%2F08%2F30+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=23&activity_id=&visual=all&selected_index=pay_amt%2Csameday_pay_refund_amt%2Csettle_amt%2Crefund_amt_ratio%2Cpay_cnt%2Creal_refund_cnt%2Crefund_amt%2Cpay_ucnt%2Cavg_pay_user_amt%2Cgpm%2Cproduct_show_ucnt%2Cproduct_click_ucnt%2Cproduct_show_cnt%2Cproduct_click_cnt%2Cproduct_show_click_pv_ratio%2Cproduct_click_pay_pv_ratio&version=1&author_id=${A}`,
+        answer: () => cardsAnswer(),
+    },
+    {
+        command: 'account-trade-trend', mod: accountTrend, label: '罗盘账号交易趋势', argv: ['--author-id', A], headers: APP_HEADERS_LIST,
+        urlBefore: `${ACCOUNT_URL}/transaction_overview/trend?begin_date=2026%2F08%2F30+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=23&activity_id=&selected_index=pay_amt%2Crefund_amt&author_id=${A}`,
+        // the series ends at the window's last day, so the answer is built for the day the request carries
+        answer: (end) => trendAnswer(N, 30, Date.parse(`${end}T00:00:00Z`)),
+    },
+];
+
+for (const c of ACCOUNT_COMMANDS) {
+    const commands = { compass: { [c.command]: c.mod } };
+    const go = (fake, extra = []) => run(['compass', c.command, ...c.argv, ...extra], fake, commands);
+    const early = () => fakeTransport((req) => c.answer(endOfRequest(req)), { picker: { config: pickerConfig({ latest: LATEST_EARLY }) } });
+
+    test(`${c.command}: the first request is the page's date configuration (${ACCOUNT_PICKER.biz}, ${ACCOUNT_PICKER.path}); the page's request follows with the 30 days the configuration gives - a last day with data two days before today, and the request does not carry yesterday`, async () => {
+        const fake = early();
+        const r = await go(fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE, c.mod.PATH], 'the configuration alone first, then the request');
+        assertConfigRequest(fake.order[0], ACCOUNT_PICKER);
+        assert.deepEqual(c.mod.PICKER, ACCOUNT_PICKER);
+        assert.deepEqual([query(fake.sent[0]).date_type, query(fake.sent[0]).begin_date, query(fake.sent[0]).end_date], ['23', '2026/08/29 00:00:00', '2026/09/27 00:00:00']);
+        assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+        assert.deepEqual(r.json().window, { dateType: '23', dateTypeName: '近30天', begin: '2026-08-29', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 23' });
+        assert.equal(r.err, `[WINDOW_NOT_YESTERDAY] ${c.label}: the platform has data up to 2026-09-27; the 近30天 window is 2026-08-29 … 2026-09-27 — yesterday's data (2026-09-28) is not ready yet\n`);
+        if (c.command === 'account-trade-trend') {
+            assert.deepEqual([r.json().days, r.json().from, r.json().to], [119, '2026-06-01', '2026-09-27'], 'the series ends at the picker\'s last day');
+            assert.equal(r.json().indicators[0].points.filter((p) => p.inWindow).length, 30);
+        }
+    });
+
+    test(`${c.command}: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read - the same URL, the same headers - and the run is silent`, async () => {
+        const fake = fakeTransport((req) => c.answer(endOfRequest(req)), { picker: true });
+        const r = await go(fake);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(pathsOf(fake.order), [RANGE, c.mod.PATH]);
+        assert.equal(fake.sent[0].url, c.urlBefore);
+        assert.equal(fake.sent[0].method, 'GET');
+        assert.equal(fake.sent[0].body, null);
+        assert.deepEqual(fake.sent[0].headers, c.headers, 'the data request keeps its headers; the configuration read carries Agw-Js-Conv alone, as the captured one did');
+        assert.deepEqual(r.json().window, WINDOW_RESULT);
+        assert.equal(r.err, '');
+        // the picker's own rule when the configuration has no entry for 近30天: the 30 days ending the last day with data - the same window
+        const bare = fakeTransport((req) => c.answer(endOfRequest(req)), { picker: { config: pickerConfig({ without: [23] }) } });
+        const b = await go(bare);
+        assert.equal(b.code, 0, b.err);
+        assert.equal(bare.sent[0].url, c.urlBefore);
+        assert.equal(b.json().window.from, 'max_date − 29 days');
+    });
+
+    test(`${c.command}: a configuration that cannot be read ends the run with its own error before the request - nothing falls back to yesterday, nothing is sent twice`, async () => {
+        for (const [what, f] of Object.entries(configFailures(c.label, { windowName: '近30天', otherShape: c.answer('2026-09-28') }))) {
+            const fake = fakeTransport(() => { throw new Error('must not send'); }, { picker: { config: f.config, status: f.status ?? 200 } });
+            const r = await go(fake);
+            assert.equal(r.code, f.code, `${what}: ${r.err}`);
+            assert.match(r.err, f.error, what);
+            assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+            assert.deepEqual(pathsOf(fake.order), [RANGE], `${what}: the configuration was asked once and nothing after it`);
+            assert.equal(fake.sent.length, 0, what);
+            assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, what);
+        }
+    });
+
+    test(`${c.command}: --raw keeps the answer and the window; a usage error is raised before the transport exists - not even the configuration is read`, async () => {
+        const raw = early();
+        const w = await go(raw, ['--raw']);
+        assert.equal(w.code, 0, w.err);
+        assert.deepEqual(pathsOf(raw.order), [RANGE, c.mod.PATH]);
+        assert.deepEqual([w.json().window.end, w.json().window.endsYesterday], ['2026-09-27', false]);
+        assert.deepEqual(w.json().response, c.answer('2026-09-27'));
+        const none = fakeTransport(() => { throw new Error('must not send'); }, { picker: true });
+        for (const argv of [['--date', '2026-09-27'], ...(c.argv.length > 0 ? [[]] : [])]) {
+            assert.equal((await run(['compass', c.command, ...argv], none, commands)).code, 2, argv.join(' '));
+        }
+        assert.deepEqual([none.order.length, none.box.made], [0, 0]);
+    });
+
+    test(`${c.command} over HTTP: the configuration is read first through fetch in the picker's form, then the request with its window; a wall on the configuration ends the run after that one request`, async () => {
+        const file = sessionAt(['compass']);
+        const extra = { commands, now: NOW };
+        const args = ['compass', c.command, ...c.argv, '--transport', 'http', '--session-file', file];
+        const fetchEarly = fakeFetch(withPickerFetch(({ url }) => c.answer(url.searchParams.get('end_date').slice(0, 10).replace(/\//g, '-')), () => pickerConfig({ latest: LATEST_EARLY })));
+        const r = await runHttpMain(args, { fetch: fetchEarly, extra });
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(fetchEarly.calls.map((x) => new URL(x.url).pathname), [RANGE, c.mod.PATH]);
+        const [first, second] = fetchEarly.calls;
+        assert.equal(first.method, 'GET');
+        assert.deepEqual([...new URL(first.url).searchParams], [['data_type', ACCOUNT_PICKER.biz], ['path', ACCOUNT_PICKER.path]]);
+        assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+        assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+        assert.equal(r.json().transport.kind, 'http');
+        assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more than the request alone');
+        assert.match(r.err, /\[WINDOW_NOT_YESTERDAY\]/);
+        const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+        const w = await runHttpMain(args, { fetch: wall, extra });
+        assert.equal(w.code, 76, w.err);
+        assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+        const emptyData = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
+        const e = await runHttpMain(args, { fetch: emptyData, extra });
+        assert.equal(e.code, 1);
+        assert.match(e.err, /SCHEMA_MISMATCH.*the answer is not JSON \(HTTP 200, 0 bytes\)/);
+        assert.equal(dataCalls(emptyData).length, 1, 'the configuration, then the request: no retry');
+    });
+}
+
+test('account-trade-trend: with the picker\'s last day two days before today the series is labelled and positioned for THAT window - an answer built for yesterday\'s window is refused, not read as the picker\'s', async () => {
+    const stale = fakeTransport(() => trendAnswer(), { picker: { config: pickerConfig({ latest: LATEST_EARLY }) } });
+    const r = await run(['compass', 'account-trade-trend', '--author-id', A], stale, { compass: { 'account-trade-trend': accountTrend } });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /SCHEMA_MISMATCH/);
+    assert.equal(r.out, '');
 });

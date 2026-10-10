@@ -7,6 +7,11 @@ import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
 
 // 罗盘 搜索 数据周报 (weekly_report_summary) and 优化效果 (optimize_effect_agg, action_type 1). Every number is made up; the shapes are the ones the 2026-09-28 capture of the
 // 搜索 › 流量分析 page showed. Each part is one request (readMatrix with --part), then both together.
+//
+// The 优化效果 answer can also be { st: 0, msg, data: {} } - an EMPTY data object (the main window read its shape on 2026-10-10 at 03:52, key names only, read only, page transport; the weekly report beside it had
+// its three fields; this command refused the answer for the missing key at 02:38 - the shape was not looked at then -, at 03:52 and at 04:08). The page treats that as
+// nothing to show: its hook sets the 「近7天优化了 N 个商品，搜索成交订单 M」 line only when order_cnt_incr and product_cnt are both present (lodash isNil on each; search_traffic_analysis.ad0bff86.js
+// @4677 - @4791 the request, @5687 the line rendered only when it is set), and renders no line otherwise. So an empty data object is an answer, not a changed shape.
 
 const cmds = { compass: { 'search-effect': mod } };
 const go = (argv, fake) => run(['compass', 'search-effect', ...argv], fake, cmds);
@@ -59,7 +64,10 @@ readMatrix({
         assert.equal(r.weekly, undefined);
     },
     breakers: {
-        'product_effect_data missing': (a) => { delete a.data.product_effect_data; },
+        'product_effect_data missing while data carries other fields': (a) => { delete a.data.product_effect_data; a.data.operation_action_effect = { action_cnt: 3 }; },
+        'product_effect_data null': (a) => { a.data.product_effect_data = null; },
+        'product_effect_data empty': (a) => { a.data.product_effect_data = {}; },
+        'product_effect_data a list': (a) => { a.data.product_effect_data = [1, 2]; },
         'product_cnt missing': (a) => { delete a.data.product_effect_data.product_cnt; },
         'product_cnt as text': (a) => { a.data.product_effect_data.product_cnt = '12'; },
         'product_cnt negative': (a) => { a.data.product_effect_data.product_cnt = -1; },
@@ -68,7 +76,55 @@ readMatrix({
         'order_cnt_incr as text': (a) => { a.data.product_effect_data.order_cnt_incr = '37'; },
         'order_cnt_incr fractional': (a) => { a.data.product_effect_data.order_cnt_incr = 3.5; },
     },
-    rawBreak: (a) => { delete a.data.product_effect_data; },
+    rawBreak: (a) => { delete a.data.product_effect_data.product_cnt; },
+});
+
+test('search-effect: an empty data object is the platform\'s "nothing to show" - an answer: effect carries no figure (null, never 0) and says so; the weekly report beside it is read as usual', async () => {
+    const empty = { st: 0, msg: '', data: {} };
+    assert.deepEqual(effectOf(empty), { productCnt: null, orderCntIncr: null, nothingToShow: true });
+    const fake = fakeTransport((req) => (new URL(req.url).pathname === WEEKLY_PATH ? weekly() : empty));
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().effect, { productCnt: null, orderCntIncr: null, nothingToShow: true });
+    assert.equal(r.json().weekly.payAmtIncr.value, 1234500, 'the other part is unaffected');
+    assert.equal(r.err, '');
+    const one = await go(['--part', 'effect'], fakeTransport(() => empty));
+    assert.equal(one.code, 0, one.err);
+    assert.deepEqual(Object.keys(one.json()).filter((k) => k === 'weekly' || k === 'effect'), ['effect']);
+    assert.deepEqual(one.json().effect, { productCnt: null, orderCntIncr: null, nothingToShow: true });
+    const raw = await go(['--part', 'effect', '--raw'], fakeTransport(() => empty));
+    assert.equal(raw.code, 0, raw.err);
+    assert.deepEqual(raw.json().response, { effect: empty }, '--raw keeps the answer as sent');
+    // a figure of 0 is a figure: the page shows 「近7天优化了0个商品」 for it
+    const zero = { st: 0, msg: '', data: { product_effect_data: { order_cnt_incr: 0, product_cnt: 0 } } };
+    assert.deepEqual(effectOf(zero), { productCnt: 0, orderCntIncr: 0 });
+});
+
+test('search-effect: only the EMPTY data object is nothing to show - a data object that carries other fields, a product_effect_data that is null, empty or half there, or a data that is not an object stay a changed answer (SCHEMA_MISMATCH), with words that say what was there', async () => {
+    const cases = {
+        'other fields, no product_effect_data': [{ operation_action_effect: { action_cnt: 3 } }, /"product_effect_data" is missing, although "data" is not empty \(it carries operation_action_effect\)/],
+        'product_effect_data null': [{ product_effect_data: null }, /"product_effect_data" is not an object/],
+        'product_effect_data empty': [{ product_effect_data: {} }, /"product_cnt" is missing/],
+        'only product_cnt': [{ product_effect_data: { product_cnt: 3 } }, /"order_cnt_incr" is missing/],
+        'only order_cnt_incr': [{ product_effect_data: { order_cnt_incr: 3 } }, /"product_cnt" is missing/],
+        'data a list': [[], /"data" is not an object/],
+        'data null': [null, /"data" is not an object/],
+        'data text': ['{}', /"data" is not an object/],
+    };
+    for (const [name, [data, error]] of Object.entries(cases)) {
+        const r = await go(['--part', 'effect'], fakeTransport(() => ({ st: 0, msg: '', data })));
+        assert.equal(r.code, 1, name);
+        assert.match(r.err, /\[SCHEMA_MISMATCH\] 罗盘搜索优化效果/, name);
+        assert.match(r.err, error, name);
+        assert.equal(r.out, '', name);
+    }
+    const missing = await go(['--part', 'effect'], fakeTransport(() => ({ st: 0, msg: '' })));
+    assert.equal(missing.code, 1);
+    assert.match(missing.err, /"data" is missing/);
+    // a platform refusal is an error, not "nothing to show"
+    const refused = await go(['--part', 'effect'], fakeTransport(() => ({ st: 100704, msg: '测试：服务器错误', data: {} })));
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /PLATFORM_ERROR.*st 100704/);
 });
 
 test('search-effect: a bare run makes both requests in order — the weekly report, then the effect — each with Agw-Js-Conv only, over one transport', async () => {
@@ -127,8 +183,11 @@ test('search-effect: an unknown --part is a usage error before any transport exi
     assert.deepEqual([fake.sent.length, fake.box.made], [0, 0]);
 });
 
-test('search-effect: help names both requests, action_type 1, the page\'s words and what was not verified', () => {
+test('search-effect: help names both requests, action_type 1, the page\'s words, what an empty data object means and what was not verified', () => {
     assert.match(mod.help, /weekly_report_summary/);
+    assert.match(mod.help, /empty data object/);
+    assert.match(mod.help, /nothingToShow/);
+    assert.match(mod.help, /nothing to show/);
     assert.match(mod.help, /optimize_effect_agg\?action_type=1/);
     assert.match(mod.help, /上周搜索用户支付金额/);
     assert.match(mod.help, /Not verified: .*HTTP form/);

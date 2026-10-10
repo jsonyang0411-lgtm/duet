@@ -29,7 +29,7 @@ export const PRODUCT_LIST_PATH = '/compass_api/shop/product/product/product_list
 /** The follow states a read can report; `not-found` (not in the list) is a different thing and is reported as `located: false`. */
 export const FOLLOW_STATES = Object.freeze({ followed: 'followed', notFollowed: 'not-followed' });
 
-/** The query of the page's product-list request for a keyword search, page 1 of 10 rows. `window` is last7Days(). */
+/** The query of the page's product-list request for a keyword search, page 1 of 10 rows. `window` is the 近7天 window of the 商品列表 page's date picker (follow-common.mjs reads its configuration first; last7Days() until 2026-10-10). */
 export function trackingQuery({ window, keyword }) {
     return {
         ...windowQuery(window), is_activity: 'false', activity_id: '', key_word: keyword, index_selected: INDEXES.join(','),

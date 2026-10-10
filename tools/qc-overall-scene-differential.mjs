@@ -11,7 +11,8 @@
 // `uni-campaigns` run, the requests are the same and the results are the same once the added keys are taken out (`adlabScene`, `scene` and `sceneProblem` anywhere; `scenes` and `completeMeans` at the
 // top; the notes about 乘方 plans) — and stderr too, except for the 乘方 notes. The lifecycle writes (switch, budget, ROI, rename, delete) of a plan that reads as 乘方 or says nothing send the same
 // requests (with a note and the scene in their state, which the comparison takes out). Since the 乘方 work on the plan writes (overall-table.mjs) a lifecycle run that holds a 乘方 plan makes ONE more
-// read, of the account's whitelist, to know the table whose body it builds — the comparison takes that read out of what was sent, and the `overallTable` block, the evidence text (`basis`) and the count of
+// read, of the account's whitelist, to know the table whose body it builds, and — since the seven tests of the page's redirect (the A/B variable is the seventh) — a second one, of user/info, when no flag of the
+// whitelist decides the table (the fake platform's has none) — the comparison takes those reads out of what was sent, and the `overallTable` block, the evidence text (`basis`) and the count of
 // requests (`platformRequests`: what was sent is compared itself) out of the result; the
 // bodies are the same on the fake platform's whitelist, which lacks pmc_overall_list_v2 (the Vue table: the bodies the commands always sent). The scenarios that are DIFFERENT on purpose are plan-edit-schedule, plan-edit-aigc and plan-edit-hours on a plan
 // that reads as 乘方 or whose detail places it nowhere: they send no write. Exit 0 when every scenario that should be identical is.
@@ -120,7 +121,9 @@ export async function record(root) {
 const DROP_TOP = new Set(['scenes', 'completeMeans', 'overallTable']);
 /** The read a run makes once it holds a 乘方 plan (overall-table.mjs): not a request of the scene work, and not of the base. */
 const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
-const withoutWhitelistRead = (sent) => sent.filter((s) => s.path !== WHITELIST_PATH);
+/** (and, when none of the six flags of the page's redirect is true — the fake platform's whitelist has none — user/info, for the A/B variable that is the seventh test: readOverallTable) */
+const USER_INFO_PATH = '/ad/api/v1/account/user/info';
+const withoutWhitelistRead = (sent) => sent.filter((s) => s.path !== WHITELIST_PATH && s.path !== USER_INFO_PATH);
 /** The keys the scene work added to a plan's state or row, wherever they are — and, since the 乘方 work on the plan writes, the evidence text of a write and the count of requests (a 乘方 run reads the whitelist once more). */
 const DROP_ANYWHERE = new Set(['adlabScene', 'scene', 'sceneProblem', 'platformRequests', 'basis']);
 const SCENE_NOTE = /^plans? [\d, ]+ (?:is a|are) 乘方 plans?\b/;

@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../src/commands/compass/card-traffic-core.mjs';
 import { INDICATORS, coreOf, sceneCodeOf } from '../src/commands/compass/card-traffic-core.mjs';
-import { damaged, fakeTransport, headerOf, query, run } from './compass-analysis-harness.mjs';
+import { damaged, fakeTransport as baseFakeTransport, headerOf, query, run } from './compass-analysis-harness.mjs';
 import { fakeFetch, run as runHttpMain, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, LATEST_YESTERDAY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
 
 // 罗盘 商品卡流量分析 core figures (card-traffic-core): the scene code, then core_data for that scene. Every number is made up; the shapes are the ones the 2026-09-28 captures of
 // core_data_scene_code and core_data (9 indicators, 5 graded) showed. The clock is the harness's (2026-09-29 10:00 Beijing): the 近7天 window is 2026-09-22 … 2026-09-28.
@@ -14,6 +15,9 @@ const SCENE = 'shop_product_card_core_data_offline_real_free';
 const NOW_MS = Date.parse('2026-09-29T10:00:00+08:00');
 const UPDATE = Date.parse('2026-09-28T20:30:00Z') / 1000; // 04:30 on the 29th in Beijing: the +8 hours cross midnight
 const WINDOW = { begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21' };
+// The command reads its page's date picker first (picker-window.mjs): the stand-in answers the configuration (compass-picker-fixtures.mjs; the last day with data is yesterday of the harness's clock unless a
+// test says otherwise), `fake.sent` keeps the command's own two requests and `fake.order` lists every request.
+const fakeTransport = (handler, picker = true) => baseFakeTransport(handler, { picker });
 const cmds = { compass: { 'card-traffic-core': core } };
 const go = (argv, fake) => run(['compass', 'card-traffic-core', ...argv], fake, cmds);
 const GRADED = new Set([0, 1, 5, 6, 8]);
@@ -59,7 +63,7 @@ test('card-traffic-core: the page\'s two requests in the page\'s order — the s
         assert.equal(headerOf(req, 'agw-js-conv'), 'str');
     }
     assert.equal(r.json().scene, SCENE);
-    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
     // the scene the platform names is what core_data is asked with, whatever it is
     const other = fakeTransport((req) => (new URL(req.url).pathname === SCENE_PATH ? sceneAnswer('another_scene_v2') : coreAnswer()));
     await go([], other);
@@ -192,22 +196,29 @@ test('card-traffic-core: every run closes what it opens (two requests, one trans
     assert.equal(f.box.made, 0);
 });
 
-test('card-traffic-core over HTTP: the same two requests go through fetch; an empty 200 in either step is SCHEMA_MISMATCH with no retry', async () => {
+test('card-traffic-core over HTTP: the configuration, then the same two requests go through fetch; an empty 200 in either step is SCHEMA_MISMATCH with no retry', async () => {
     const file = sessionAt(['compass']);
-    const ok = fakeFetch((c) => (c.url.pathname === SCENE_PATH ? sceneAnswer() : coreAnswer()));
+    const ok = fakeFetch(withPickerFetch((c) => (c.url.pathname === SCENE_PATH ? sceneAnswer() : coreAnswer())));
     const a = await runHttpMain(['compass', 'card-traffic-core', '--transport', 'http', '--session-file', file], { fetch: ok, extra: { commands: cmds, now: () => NOW_MS } });
     assert.equal(a.code, 0, a.err);
-    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [SCENE_PATH, CORE_PATH]);
-    assert.deepEqual(Object.fromEntries(new URL(ok.calls[1].url).searchParams), { ...WINDOW, is_activity: 'false', activity_id: '', scene_identity: SCENE });
-    const empty = fakeFetch(() => new Response('', { status: 200 }));
+    assert.deepEqual(ok.calls.map((c) => new URL(c.url).pathname), [RANGE, SCENE_PATH, CORE_PATH]);
+    assert.deepEqual([...new URL(ok.calls[0].url).searchParams], [['data_type', 'shop_traffic_analysis'], ['path', '/shop/traffic-analysis']]);
+    assert.equal(Object.fromEntries(Object.entries(ok.calls[0].headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+    assert.deepEqual(Object.fromEntries(new URL(ok.calls[2].url).searchParams), { ...WINDOW, is_activity: 'false', activity_id: '', scene_identity: SCENE });
+    assert.equal(a.json().transport.platformRequests, 3, 'the configuration read is one request more than the scene and the figures');
+    const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
     const b = await runHttpMain(['compass', 'card-traffic-core', '--transport', 'http', '--session-file', file], { fetch: empty, extra: { commands: cmds, now: () => NOW_MS } });
     assert.equal(b.code, 1);
     assert.match(b.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/);
-    assert.equal(empty.calls.length, 1, 'no retry, and the second request is not made');
-    const half = fakeFetch((c) => (c.url.pathname === SCENE_PATH ? sceneAnswer() : new Response('', { status: 200 })));
+    assert.equal(dataCalls(empty).length, 1, 'no retry, and the second request is not made');
+    const half = fakeFetch(withPickerFetch((c) => (c.url.pathname === SCENE_PATH ? sceneAnswer() : new Response('', { status: 200 }))));
     const c = await runHttpMain(['compass', 'card-traffic-core', '--transport', 'http', '--session-file', file], { fetch: half, extra: { commands: cmds, now: () => NOW_MS } });
     assert.equal(c.code, 1);
-    assert.equal(half.calls.length, 2);
+    assert.equal(dataCalls(half).length, 2);
+    const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+    const w = await runHttpMain(['compass', 'card-traffic-core', '--transport', 'http', '--session-file', file], { fetch: wall, extra: { commands: cmds, now: () => NOW_MS } });
+    assert.equal(w.code, 76, w.err);
+    assert.equal(wall.calls.length, 1, 'a wall on the configuration: not even the scene is asked, nothing is retried');
 });
 
 test('card-traffic-core: help is a read command\'s — it names both requests, the window, the grade fields and what was not verified', () => {
@@ -220,4 +231,118 @@ test('card-traffic-core: help is a read command\'s — it names both requests, t
     assert.equal(Object.hasOwn(core.options, 'execute'), false);
     assert.equal(core.INDICATORS.length, 9);
     assert.deepEqual(coreOf(coreAnswer()).indicators.length, 9);
+});
+
+// ---- the command reads its page's date picker first ---------------------------------------------------------------------------------------
+// The 商品卡流量分析 page (/shop/traffic-analysis) asks GET data_range_v2 for three pickers when it loads - shop_product_list, shop_traffic_analysis and shop_traffic_analysis_portrait, all with that path (capture
+// card-traffic.json, records 82, 84, 85; the scene code at 80, core_data at 91 and enter_source_v2 at 92). The page's code says which one the flow tab's requests follow: shop_traffic_analysis (shop_traffic_analysis.283f2b3c.js
+// @114765) is the flow tab's picker, whose onChange writes the store's `date` (@3400, @116163) that core_data is asked with (`{...date, scene_identity}`, @12129); shop_traffic_analysis_portrait (@114822) is the 人群画像
+// tab's and shop_product_list (@46848) the source-detail drawer's. At 02:38 on 2026-10-10 this command, which sent a window ending "yesterday" by the clock, was refused: st 100008 「日期校验失败」.
+
+const CORE_PICKER = { biz: 'shop_traffic_analysis', path: '/shop/traffic-analysis' };
+/** The core_data request this command sent before it read the configuration, with the test clock (captured from the parent commit): the usual case must still send exactly this. */
+const CORE_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/product_card/shelves_analysis/core_data?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&is_activity=false&activity_id=&scene_identity=shop_product_card_core_data_offline_real_free';
+
+test('card-traffic-core: the first request is the page\'s date configuration (shop_traffic_analysis, /shop/traffic-analysis); the scene code is asked second and core_data third, with the dates the configuration gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = fakeTransport(both, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, SCENE_PATH, CORE_PATH], 'the configuration alone first, then the scene code, then the figures');
+    assertConfigRequest(fake.order[0], CORE_PICKER);
+    assert.deepEqual(core.PICKER, CORE_PICKER);
+    assert.deepEqual(fake.sent.map((x) => new URL(x.url).pathname), [SCENE_PATH, CORE_PATH], 'the configuration is answered by the stand-in and is not in `sent`');
+    assert.deepEqual(query(fake.sent[1]), { begin_date: '2026/09/21 00:00:00', end_date: '2026/09/27 00:00:00', date_type: '21', is_activity: 'false', activity_id: '', scene_identity: SCENE });
+    assert.doesNotMatch(fake.sent[1].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘商品卡核心指标: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+    // the scene code request carries no window and is the same as before
+    assert.equal(fake.sent[0].url, 'https://compass.jinritemai.com' + SCENE_PATH);
+});
+
+test('card-traffic-core: with a last day with data of yesterday both requests are byte-for-byte the ones sent before the configuration was read (the app\'s two headers included), and the run is silent', async () => {
+    const fake = fakeTransport(both);
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, SCENE_PATH, CORE_PATH]);
+    assert.equal(fake.sent[0].url, 'https://compass.jinritemai.com' + SCENE_PATH);
+    assert.equal(fake.sent[1].url, CORE_URL_BEFORE);
+    for (const req of fake.sent) {
+        assert.equal(req.method, 'GET');
+        assert.equal(req.body, null);
+        assert.deepEqual(req.headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    }
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: LATEST_YESTERDAY, endsYesterday: true, from: 'data_range_map 21' });
+    assert.equal(r.err, '');
+    const bare = fakeTransport(both, { config: pickerConfig({ without: [21] }) });
+    const b = await go([], bare);
+    assert.equal(bare.sent[1].url, CORE_URL_BEFORE, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('card-traffic-core: a configuration that cannot be read ends the run with its own error before the scene code and the figures are asked - nothing falls back to yesterday, nothing is sent twice', async () => {
+    for (const [what, c] of Object.entries(configFailures('罗盘商品卡核心指标', { otherShape: coreAnswer() }))) {
+        const fake = fakeTransport(() => { throw new Error('must not send'); }, { config: c.config, status: c.status ?? 200 });
+        const r = await go([], fake);
+        assert.equal(r.code, c.code, `${what}: ${r.err}`);
+        assert.match(r.err, c.error, what);
+        assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+        assert.deepEqual(pathsOf(fake.order), [RANGE], `${what}: the configuration was asked once and nothing after it, not even the scene code`);
+        assert.equal(fake.sent.length, 0, what);
+        assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, what);
+    }
+});
+
+test('card-traffic-core: --raw changes nothing about the window; the configuration is read once and the note is one', async () => {
+    const fake = fakeTransport(both, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await go(['--raw'], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, SCENE_PATH, CORE_PATH]);
+    assert.equal(r.json().window.endsYesterday, false);
+    assert.deepEqual(r.json().response, { scene: sceneAnswer(), core: coreAnswer() });
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+    // a scene answer that is not a scene still stops the run after the scene request: the configuration, the scene, nothing more
+    const noScene = fakeTransport(() => ({ st: 0, msg: '', data: {} }), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const n = await go([], noScene);
+    assert.equal(n.code, 1);
+    assert.deepEqual(pathsOf(noScene.order), [RANGE, SCENE_PATH]);
+});
+
+test('card-traffic-core: the note is on stderr BEFORE the scene code is asked (the first data request) and before core_data - not after core_data, not when the transport closes - and it stays the only note when either request is refused', async () => {
+    const notes = (text) => text.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length;
+    const atScene = [];
+    const first = fakeTransport(() => { atScene.push(first.stderrNow()); return { st: 100704, msg: '测试：服务器错误' }; }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const a = await go([], first);
+    assert.equal(a.code, 1, a.err);
+    assert.match(a.err, /\[PLATFORM_ERROR\] 罗盘商品卡核心指标 scene: st 100704 — 测试：服务器错误/);
+    assert.equal(atScene.length, 1, 'the scene code, the first data request, ends the run');
+    assert.equal(notes(atScene[0]), 1, `the note was already written when the scene code was asked: ${JSON.stringify(atScene[0])}`);
+    assert.equal(notes(a.err), 1, 'and it is the only one');
+    assert.ok(a.err.indexOf('[WINDOW_NOT_YESTERDAY]') < a.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+    assert.equal(a.out, '');
+    const atCore = [];
+    const second = fakeTransport((req) => {
+        if (new URL(req.url).pathname === SCENE_PATH) return sceneAnswer();
+        atCore.push(second.stderrNow());
+        return { st: 100704, msg: '测试：服务器错误' };
+    }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const b = await go([], second);
+    assert.equal(b.code, 1, b.err);
+    assert.match(b.err, /\[PLATFORM_ERROR\] 罗盘商品卡核心指标: st 100704 — 测试：服务器错误/);
+    assert.equal(atCore.length, 1, 'core_data ends the run');
+    assert.equal(notes(atCore[0]), 1, `the note was already written when core_data was asked: ${JSON.stringify(atCore[0])}`);
+    assert.equal(notes(b.err), 1, 'and it is the only one');
+    assert.ok(b.err.indexOf('[WINDOW_NOT_YESTERDAY]') < b.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+    assert.equal(b.out, '');
+});
+
+test('card-traffic-core: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen', () => {
+    const h = core.help;
+    assert.match(h, /data_type\s+shop_traffic_analysis,\s+path\s+\/shop\/traffic-analysis/, 'the picker\'s data_type and path');
+    assert.match(h, /data_range_map|min_date/);
+    assert.match(h, /found\s+live\s+at\s+02:38\s+on\s+2026-10-10/i);
+    assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+    assert.match(h, /latestDate/);
+    assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+    assert.match(h, /compass date-windows --biz shop_traffic_analysis --path \/shop\/traffic-analysis/);
+    assert.match(h, /Not verified: .*other\s+days\s+than\s+those\s+runs/s);
 });

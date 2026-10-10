@@ -350,12 +350,14 @@ const LIFECYCLE = [
 ];
 const commandOf = (c) => c.command ?? c.name;
 
-// The whitelist read a run makes when it holds a 乘方 plan (overall-table.mjs): the account's table decides the body. The fake platform's default whitelist lacks pmc_overall_list_v2, so the
-// table is the Vue one and the body is the one the command always built; the 乘方 runs differ from the others by this one read and nothing else.
+// The reads a run makes when it holds a 乘方 plan (overall-table.mjs readOverallTable): the account's table decides the body — the whitelist and, because none of the six flags of the page's redirect is true
+// in the fake platform's default whitelist, user/info for the A/B variable that is the seventh test. The table is the Vue one (the variable is not on in the fake's user/info) and the body is the one the
+// command always built; the 乘方 runs differ from the others by these two reads and nothing else.
 const isWhitelistRead = (s) => s.path === P.WHITELIST_PATH;
-const withoutWhitelistRead = (requests) => requests.filter((s) => !isWhitelistRead(s));
+const isUserInfoRead = (s) => s.path === P.USER_INFO_PATH;
+const withoutTableReads = (requests) => requests.filter((s) => !isWhitelistRead(s) && !isUserInfoRead(s));
 
-test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for a plan whose detail says nothing about the scene, says 全域 (0), or says 乘方 (1, nested or top-level) — and it is the request the command always sent; a 乘方 run reads the account\'s whitelist once more', async () => {
+test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for a plan whose detail says nothing about the scene, says 全域 (0), or says 乘方 (1, nested or top-level) — and it is the request the command always sent; a 乘方 run reads the account\'s whitelist and user/info once more', async () => {
     for (const c of LIFECYCLE) {
         const go = P.makeGo(c.module, commandOf(c));
         const sentBy = {};
@@ -369,14 +371,15 @@ test('THE DIFFERENTIAL: each lifecycle write sends exactly the same request for 
             assert.deepEqual(JSON.parse(writes[0].body), c.body, `${c.name} ${variant}: the body the command always built`);
             assert.deepEqual(writes[0].query, { aavid: P.AAVID, gfversion: P.GFVERSION });
             sentBy[variant] = writeAndRequests(r);
-            // the whitelist is read once by a run that holds a 乘方 plan and by no other; rename never reads it (its body is the same in every table)
-            const reads = sentBy[variant].filter(isWhitelistRead).length;
+            // the whitelist is read once by a run that holds a 乘方 plan and by no other, and user/info once after it (the default whitelist of the fake has none of the six flags); rename reads neither
+            // (its body is the same in every table)
             const expected = ['overall', 'overallTop'].includes(variant) && commandOf(c) !== 'plan-rename' ? 1 : 0;
-            assert.equal(reads, expected, `${c.name} ${variant}: ${expected} whitelist read(s)`);
+            assert.equal(sentBy[variant].filter(isWhitelistRead).length, expected, `${c.name} ${variant}: ${expected} whitelist read(s)`);
+            assert.equal(sentBy[variant].filter(isUserInfoRead).length, expected, `${c.name} ${variant}: ${expected} user/info read(s)`);
         }
         for (const variant of ['uni', 'overall', 'overallTop']) {
-            // everything that left — the detail reads, the write — is the same, byte for byte, except the signature headers' values (not compared: time and a random key) and the whitelist read
-            assert.deepEqual(withoutWhitelistRead(sentBy[variant]).map((s) => [s.method, s.path, s.query, s.body, s.headers]), sentBy.none.map((s) => [s.method, s.path, s.query, s.body, s.headers]), `${c.name} ${variant}: the same requests as for no scene`);
+            // everything that left — the detail reads, the write — is the same, byte for byte, except the signature headers' values (not compared: time and a random key) and the table reads
+            assert.deepEqual(withoutTableReads(sentBy[variant]).map((s) => [s.method, s.path, s.query, s.body, s.headers]), sentBy.none.map((s) => [s.method, s.path, s.query, s.body, s.headers]), `${c.name} ${variant}: the same requests as for no scene`);
         }
     }
 });
@@ -390,7 +393,7 @@ test('a preview sends no write for any scene and reads the same plans', async ()
             assert.equal(r.code, 0, `${c.name} ${variant}: ${r.err}`);
             assert.equal(r.json().executed, false);
             assert.equal(onlyWrites(r, P.WRITE_PATHS).length, 0, `${c.name} ${variant}`);
-            reads.push(withoutWhitelistRead(r.factory.sent).map((s) => `${s.method} ${s.path}?${new URLSearchParams(s.query)}`));
+            reads.push(withoutTableReads(r.factory.sent).map((s) => `${s.method} ${s.path}?${new URLSearchParams(s.query)}`));
         }
         assert.ok(reads.every((x) => JSON.stringify(x) === JSON.stringify(reads[0])), `${c.name}: the same reads`);
     }
@@ -430,9 +433,9 @@ test('each command\'s note says what the page has for ITS write on the account\'
         return r.json().notes.find((n) => /乘方 plans?\b/.test(n)).split(/\(read (?:it|them) with --scene overall\); /)[1];
     };
     const by = Object.fromEntries(await Promise.all(LIFECYCLE.map(async (c) => [c.name, await entry(c)])));
-    const VUE = /^this account's 乘方 table is the Vue page \(pmc_overall_list_v2 is false or absent\): /;
-    for (const name of ['plan-switch', 'plan-budget', 'plan-roi', 'plan-delete']) assert.match(by[name], VUE, name);
-    assert.match(by['plan-switch'], /the start \/ pause this command sends has a page entry there: the 乘方 table's 计划 cell \(uni-pmc index~29\.0833b515\.js @57053\) hosts the same row switch cell the request is read from \(index~32\.cacf31fe\.js @47761\), and its batch bar 开启 \/ 暂停 \(index~34\.8bde2756\.js @35977 `e6`, in the 全店托管 tab too\) goes through the confirm dialog PauseAndDeleteBatchModal \(index~29 @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\) — so the one-plan form this command sends and the form for two or more are the page's own for a 乘方 plan as for a 全域 plan; what has been run for real on a 乘方 plan \(docs\/VALIDATION\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\): nothing — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product$/);
+    const VUE = "this account's 乘方 table is the Vue page (none of the seven tests of the page's redirect is true: qianchuan-chengfang-education-survey is not on version 1 and none of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is true): ";
+    for (const name of ['plan-switch', 'plan-budget', 'plan-roi', 'plan-delete']) assert.ok(by[name].startsWith(VUE), `${name}: ${by[name].slice(0, 200)}`);
+    assert.match(by['plan-switch'], /the start \/ pause this command sends has a page entry there: the 乘方 table's 计划 cell \(uni-pmc index~29\.0833b515\.js @57053\) hosts the same row switch cell the request is read from \(index~32\.cacf31fe\.js @47761\), and its batch bar 开启 \/ 暂停 \(index~34\.8bde2756\.js @35977 `e6`, in the 全店托管 tab too\) goes through the confirm dialog PauseAndDeleteBatchModal \(index~29 @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\) — so the one-plan form this command sends and the form for two or more are the page's own for a 乘方 plan as for a 全域 plan; what has been run for real on a 乘方 plan \(docs\/VALIDATION\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\): nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create \(docs\/VALIDATION\.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off\), and a start \(--to on\) has never been sent for one$/);
     assert.match(by['plan-budget'], /it has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds UniBudgetCell \(index~31\.06859b53\.js @73124\), whose edit panel \(index~31 @69940\) calls VV \(index~161\.faf99eb4\.js @21786\), the function the 全域 table's panel calls too — so the request of this command is the page's own for a 乘方 plan there \(with pmc_overall_edit_budget_upgrade the row opens the React editor instead: its writer is the React one\); no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page$/);
     assert.match(by['plan-roi'], /it has this write as a row cell: its 投放设置 cell \(uni-pmc index~32\.cacf31fe\.js @19078\) holds the inline ROI cell \(index~32 @41992, saved by `eF` @36087\) that sends \{ UpdateRoi2Infos: \[\{ value, ID, deepExternalAction, OverallROICostItems \}\] \} — the body this command sends, and the one the 全域 table's twin cell sends too \(index~26\.0ea00338\.js `oo` @51948\); the row cell passes no saveApi \(the batch dialog does: index~22\.46419a59\.js @33363\), so its save is this request; its batch bar 修改ROI目标 \(OptType 28\) is another request this command does not send; no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page$/);
     assert.match(by['plan-delete'], /the delete this command sends has a page entry there: the 乘方 table's 操作 cell \(UniOperation, uni-pmc index~31\.06859b53\.js @61762\) lists 删除 for a 推商品 row and opens AdDeleteModal \(index~31 @60087\), whose confirm posts exactly the one-plan body of this command \(\{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}\); its batch bar 删除 \(index~34\.8bde2756\.js @35977 `e6`\) goes through PauseAndDeleteBatchModal \(index~29\.0833b515\.js @55669\) to the helper the 全域 table's batch bar calls \(index~141\.620e630c\.js @61722, `p` @62712\), the request this command sends for two or more plans; no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page — a delete cannot be undone$/);

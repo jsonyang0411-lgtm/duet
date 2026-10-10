@@ -7,6 +7,10 @@ import * as tradeBreakdown from '../src/commands/compass/trade-breakdown.mjs';
 import * as tradeTerminals from '../src/commands/compass/trade-terminals.mjs';
 import * as tradeContent from '../src/commands/compass/trade-content.mjs';
 import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import {
+    LATEST_EARLY, LATEST_YESTERDAY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerConfig, withPickerFetch,
+} from './compass-picker-fixtures.mjs';
+import { expectedNote, windowSuite } from './compass-window-suite.mjs';
 
 // The 罗盘 交易分析 commands `compass trade`, `trade-trend`, `trade-breakdown`, `trade-terminals` and `trade-content`, offline. Every value is
 // made up. The modules run through the real dispatch with io.commands (a test hook of main()) because the CLI does not list them yet.
@@ -17,6 +21,8 @@ const COMMANDS = {
 // 2026-09-29 10:00 in Beijing: the 近7天 window is then 2026-09-22 .. 2026-09-28.
 const NOW = () => Date.parse('2026-09-29T02:00:00Z');
 const WINDOW = { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' };
+// ... and as the result of a command that took it from its page's date picker (the configuration the stand-in answers by default ends yesterday, with an entry of its own for 近7天)
+const PICKED_WINDOW = { ...WINDOW, latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' };
 
 // What the page sends in index_selected (copied from the 2026-09-28 capture; metric names only).
 const PAGE_INDEXES = 'income_amt,pay_amt,pay_cnt,pay_ucnt,per_usr_pay_amt,ship_amt,payin3d_pay_ship_amt_rate,net_income_amt,'
@@ -28,7 +34,10 @@ const PAGE_INDEXES = 'income_amt,pay_amt,pay_cnt,pay_ucnt,per_usr_pay_amt,ship_a
 const TERMINAL_INDEXES = 'income_amt,pay_amt,settlement_amt_pay_time,pay_cnt,refund_amt_pay_time,refund_amt_rate,product_show_cnt,'
     + 'product_click_cnt,product_show_click_cnt_ratio,product_click_pay_cnt_ratio';
 
-function fakeTransport(handler) {
+// `compass trade` reads its page's date picker first (src/commands/compass/picker-window.mjs): this stand-in answers that read itself (`config`: what withPickerConfig takes — by default the usual
+// configuration, whose last day with data is yesterday of NOW). The configuration's requests do not reach box.sent, which keeps the commands' own requests, so the tests of the other four commands
+// and the older tests of `trade` keep their indexes; box.order lists every request, configuration first.
+function fakeTransport(handler, config = {}) {
     const box = { sent: [], made: 0, closed: 0 };
     box.make = () => {
         box.made += 1;
@@ -42,12 +51,13 @@ function fakeTransport(handler) {
             close() { box.closed += 1; },
         };
     };
-    return box;
+    return withPickerConfig(box, config);
 }
 
 async function run(argv, box) {
     const out = [];
     const err = [];
+    if (box) box.stderrNow = () => err.join(''); // what the run has written to stderr so far, for a handler that is asked a question
     const code = await main(argv, {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: {}, now: NOW,
         makeTransport: box?.make, commands: COMMANDS,
@@ -122,7 +132,7 @@ test('compass trade: the request is the page\'s (近7天, 全店, 31 indicators)
     });
     assert.equal(req.body, null);
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, { ...WINDOW, latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' }, 'the window the picker gave: the four fields and the three that say where it came from');
     assert.deepEqual(res.filters, { operateType: 0, operateName: '全店', contentType: 0, contentName: '不限', trafficChannel: 1, trafficChannelName: '不限' });
     assert.equal(res.rows.length, 31);
     assert.deepEqual(res.rows[0], {
@@ -195,6 +205,133 @@ test('compass trade: a platform refusal keeps its words; the login answer is 77;
     assert.equal(raw.json().rows, undefined);
 });
 
+// --- compass trade reads its page's date picker first ---------------------------------------------------------------
+// The 交易分析 page (全店成交分析, /shop/business-part) asks GET data_range_v2 with data_type shop_transaction_overview_v3 and path /shop/business-part before it asks the card (re-read in the capture
+// business-part.json: record 94, the card at 139). At 02:38 on 2026-10-10 this command, which sent a window ending "yesterday" by the clock, was refused: st 100008 「日期校验失败」.
+
+const TRADE_PATH = '/compass_api/shop/common/trade/core_index_v3';
+/** The request this command sent before it read the configuration, with the test clock (captured from the parent commit): the usual case must still send exactly this. */
+const TRADE_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/common/trade/core_index_v3?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&operate_type=0&content_type=0&index_selected=income_amt%2Cpay_amt%2Cpay_cnt%2Cpay_ucnt%2Cper_usr_pay_amt%2Cship_amt%2Cpayin3d_pay_ship_amt_rate%2Cnet_income_amt%2Csettlement_amt_pay_time%2Csettlement_amt%2Crefunded_pay_amt_pay_time%2Crefund_pay_qc_plat_coupon_amt_pay_time%2Crefund_pay_plat_cost_amt_pay_time%2Crefund_amt_pay_time%2Crfndsuc_amt_pay_time%2Crefund_order_cnt_pay_time%2Crefund_amt_rate%2Crefund_amt%2Crfndsuc_amt%2Crefund_order_cnt%2Cproduct_show_ucnt%2Cproduct_click_ucnt%2Cproduct_show_click_ucnt_ratio%2Cproduct_click_pay_ucnt_ratio%2Cproduct_show_pay_ucnt_ratio%2Cgpm%2Cproduct_show_cnt%2Cproduct_click_cnt%2Cproduct_show_click_cnt_ratio%2Cproduct_click_pay_cnt_ratio%2Cproduct_show_pay_cnt_ratio&traffic_channel=1';
+const TRADE_PICKER = { biz: 'shop_transaction_overview_v3', path: '/shop/business-part' };
+const tradeCard = () => cardAnswer('homepage_core_index', TRADE_ITEMS);
+
+test('compass trade: the first request is the page\'s date configuration (shop_transaction_overview_v3, /shop/business-part); the card is asked second, with the dates the configuration gives - and a last day with data two days before today means the request does not carry yesterday', async () => {
+    const box = fakeTransport(tradeCard, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'trade'], box);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(box.order), [RANGE, TRADE_PATH], 'the configuration alone first, then the card');
+    assertConfigRequest(box.order[0], TRADE_PICKER);
+    assert.deepEqual(trade.PICKER, TRADE_PICKER);
+    assert.equal(box.sent.length, 1);
+    assert.deepEqual(query(box.sent[0]), {
+        begin_date: '2026/09/21 00:00:00', end_date: '2026/09/27 00:00:00', date_type: '21', activity_id: '', is_activity: 'false',
+        operate_type: '0', content_type: '0', index_selected: PAGE_INDEXES, traffic_channel: '1',
+    });
+    assert.doesNotMatch(box.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+});
+
+test('compass trade: the window not ending yesterday is said once on stderr, before the card is asked; a window ending yesterday says nothing', async () => {
+    const early = fakeTransport(tradeCard, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const e = await run(['compass', 'trade'], early);
+    assert.equal(e.code, 0, e.err);
+    assert.equal(e.err, '[WINDOW_NOT_YESTERDAY] 罗盘交易核心指标: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+    const usual = fakeTransport(tradeCard);
+    const u = await run(['compass', 'trade'], usual);
+    assert.equal(u.code, 0, u.err);
+    assert.equal(u.err, '');
+    assert.equal(u.json().window.endsYesterday, true);
+});
+
+test('compass trade: the note is on stderr BEFORE the card is asked - not after it, not when the transport closes - and it stays the only note when the card is refused', async () => {
+    const atRequest = [];
+    const box = fakeTransport(() => { atRequest.push(box.stderrNow()); return { st: 100704, msg: '测试：服务器错误' }; }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'trade'], box);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /\[PLATFORM_ERROR\] 罗盘交易核心指标: st 100704 — 测试：服务器错误/);
+    assert.deepEqual(atRequest, ['[WINDOW_NOT_YESTERDAY] 罗盘交易核心指标: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n'],
+        'one card request, and the note was already written when it was made');
+    assert.equal(r.err.split('\n').filter((line) => line.startsWith('[WINDOW_NOT_YESTERDAY]')).length, 1, 'the only note');
+    assert.ok(r.err.indexOf('[WINDOW_NOT_YESTERDAY]') < r.err.indexOf('[PLATFORM_ERROR]'), 'before the refusal');
+    assert.equal(r.out, '');
+});
+
+test('compass trade: with a last day with data of yesterday the card request is byte-for-byte the one sent before the configuration was read (but for the read itself, one request earlier)', async () => {
+    const box = fakeTransport(tradeCard);
+    const r = await run(['compass', 'trade'], box);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(box.order), [RANGE, TRADE_PATH]);
+    assert.equal(box.sent[0].url, TRADE_URL_BEFORE);
+    assert.equal(box.sent[0].method, 'GET');
+    assert.equal(box.sent[0].body, null);
+    assert.deepEqual(box.sent[0].headers, []);
+    assert.deepEqual(r.json().window, { ...WINDOW, latestDate: LATEST_YESTERDAY, endsYesterday: true, from: 'data_range_map 21' });
+    // the picker's own rule when its configuration has no entry for 近7天: the 7 days ending the last day with data - the same window
+    const bare = fakeTransport(tradeCard, { config: pickerConfig({ without: [21] }) });
+    const b = await run(['compass', 'trade'], bare);
+    assert.equal(bare.sent[0].url, TRADE_URL_BEFORE);
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('compass trade: a configuration that cannot be read ends the run with its own error before the card is asked - nothing falls back to yesterday, nothing is sent twice', async () => {
+    for (const [what, c] of Object.entries(configFailures('罗盘交易核心指标', { otherShape: tradeCard() }))) {
+        const box = fakeTransport(() => { throw new Error('must not send'); }, { config: c.config, status: c.status ?? 200 });
+        const r = await run(['compass', 'trade'], box);
+        assert.equal(r.code, c.code, `${what}: ${r.err}`);
+        assert.match(r.err, c.error, what);
+        assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+        assert.deepEqual(pathsOf(box.order), [RANGE], `${what}: the configuration was asked once and nothing after it`);
+        assert.equal(box.sent.length, 0, what);
+        assert.doesNotMatch(r.err, /WINDOW_NOT_YESTERDAY/, what);
+    }
+});
+
+test('compass trade: --raw and --indicators change nothing about the window; the configuration is read once either way', async () => {
+    const answer = tradeCard();
+    const raw = fakeTransport(() => answer, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'trade', '--raw'], raw);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().response, answer);
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.deepEqual(pathsOf(raw.order), [RANGE, TRADE_PATH]);
+    const some = fakeTransport(tradeCard, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const s = await run(['compass', 'trade', '--indicators', 'pay_cnt, income_amt'], some);
+    assert.equal(s.code, 0, s.err);
+    assert.deepEqual(pathsOf(some.order), [RANGE, TRADE_PATH]);
+    assert.deepEqual([query(some.sent[0]).index_selected, query(some.sent[0]).end_date], ['pay_cnt,income_amt', '2026/09/27 00:00:00']);
+    // a usage error is raised before the transport exists: not even the configuration is read
+    const none = fakeTransport(() => { throw new Error('must not send'); });
+    assert.equal((await run(['compass', 'trade', '--indicators', 'made_up'], none)).code, 2);
+    assert.deepEqual([none.order.length, none.made], [0, 0]);
+});
+
+test('compass trade over HTTP: the configuration is read first through fetch in the picker\'s form, then the card with its window; a refusal of the configuration ends the run after that one request', async () => {
+    const file = sessionAt(['compass']);
+    const extra = { commands: COMMANDS, now: NOW };
+    const early = fakeFetch(withPickerFetch(() => tradeCard(), () => pickerConfig({ latest: LATEST_EARLY })));
+    const r = await runHttp(['compass', 'trade', '--transport', 'http', '--session-file', file], { fetch: early, extra });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(early.calls.map((c) => new URL(c.url).pathname), [RANGE, TRADE_PATH]);
+    const [first, second] = early.calls;
+    assert.equal(first.method, 'GET');
+    assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'shop_transaction_overview_v3'], ['path', '/shop/business-part']]);
+    assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+    assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+    assert.equal(r.json().window.endsYesterday, false);
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 2, 'the configuration read is one request more than the card alone');
+    assert.match(r.err, /\[WINDOW_NOT_YESTERDAY\]/);
+    const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+    const w = await runHttp(['compass', 'trade', '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+    assert.equal(w.code, 76, w.err);
+    assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+    const emptyCard = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
+    const e = await runHttp(['compass', 'trade', '--transport', 'http', '--session-file', file], { fetch: emptyCard, extra });
+    assert.equal(e.code, 1);
+    assert.match(e.err, /SCHEMA_MISMATCH.*罗盘交易核心指标: the answer is not JSON \(HTTP 200, 0 bytes\)/);
+    assert.equal(dataCalls(emptyCard).length, 1, 'the configuration, then one card request: no retry');
+});
+
 // --- compass trade-trend --------------------------------------------------------------------------------------
 
 test('compass trade-trend: the request is the page\'s; the series keep both periods, the peer series and the window\'s positions', async () => {
@@ -208,9 +345,9 @@ test('compass trade-trend: the request is the page\'s; the series keep both peri
         operate_type: '0', content_type: '0', traffic_channel: '1', index_selected: 'income_amt', trend_type: '1', trend_benchmark_type: '2',
     });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW, 'the window the page\'s picker gave: the four fields and the three that say where it came from');
     assert.equal(res.index, 'income_amt');
-    assert.deepEqual(res.filters, { trendType: 1, trendBenchmarkType: 2 }, 'what was sent, as a filter: the page takes the type from the indicator\'s card, this command does not read it');
+    assert.deepEqual(res.filters, { trendType: 1, trendBenchmarkType: 2 },'what was sent, as a filter: the page takes the type from the indicator\'s card, this command does not read it');
     assert.deepEqual([res.benchmarkType, res.benchmarkName], [undefined, undefined], 'no peer label is claimed from a constant; the peer series carries the platform\'s own label as display');
     assert.deepEqual(res.windowPoints, { first: 7, last: 13 });
     assert.deepEqual(res.series.map((s) => [s.name, s.role, s.display, s.unit, s.points.length]),
@@ -402,7 +539,7 @@ test('compass trade-terminals: the request is the page\'s (POST-less GET, page 1
         is_asc: 'false', operate_type: '0', page_no: '1', page_size: '20', sort_field: 'income_amt', data_key: 'trade_shop_transaction_terminal',
     });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW);
     assert.equal(res.total, null, 'a table without page_result has no total (not 0)');
     assert.equal(res.returned, 5);
     assert.equal(res.complete, true);
@@ -559,7 +696,7 @@ test('compass trade-content: the request is the page\'s; each entry carries its 
         select_transaction_index: 'income_amt', view_dim_order: '1', data_key: 'trade_shop_transaction_analysis',
     });
     const res = r.json();
-    assert.deepEqual(res.window, WINDOW);
+    assert.deepEqual(res.window, PICKED_WINDOW);
     const by = Object.fromEntries(res.rows.map((x) => [x.key, x]));
     const all = by['all#all#income_amt'];
     assert.deepEqual([all.operateName, all.contentName, all.indicator, all.value, all.changeRatio, all.benchmarkName], ['全店', '不限', 'income_amt', 1200, 0.1, '同行标杆']);
@@ -603,38 +740,141 @@ test('compass trade-content: changed answers, refusals, usage errors and --raw',
 
 test('the trade commands over HTTP: the same requests through fetch; an empty 200 is SCHEMA_MISMATCH after exactly one request', async () => {
     const file = sessionAt(['compass']);
-    const fetch = fakeFetch(({ url }) => {
+    // every one of the five reads its page's date configuration first (withPickerFetch answers it)
+    const fetch = fakeFetch(withPickerFetch(({ url }) => {
         const p = url.pathname;
         if (p.endsWith('/core_index_v3')) return cardAnswer('homepage_core_index', TRADE_ITEMS);
         if (p.endsWith('/core_trend_v3')) return trendAnswer();
         if (p.endsWith('/pie_chart_v3')) return cardAnswer('trade_core_index_pie_and_bar', PIE_ITEMS);
         if (p.endsWith('/index_card_v3')) return entriesAnswer('get_trade_content_account_analysis_index_card_v3', CONTENT_CARD);
         return terminalAnswer(TERMINALS.map((c) => terminalRow(c)));
-    });
+    }));
     const extra = { commands: COMMANDS, now: NOW };
     const names = ['trade', 'trade-trend', 'trade-breakdown', 'trade-terminals', 'trade-content'];
     for (const name of names) {
         const r = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch, extra });
         assert.equal(r.code, 0, `${name}: ${r.err}`);
         assert.equal(r.json().transport.kind, 'http');
+        assert.equal(r.json().transport.platformRequests, 2, `${name}: the configuration read is one request more than the data request alone`);
         assert.doesNotMatch(r.out + r.err, /FAKE-SESSION-VALUE/);
     }
     assert.deepEqual(fetch.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`), [
-        'GET /compass_api/shop/common/trade/core_index_v3', 'GET /compass_api/shop/common/trade/core_trend_v3',
-        'GET /compass_api/shop/common/trade/pie_chart_v3', 'GET /compass_api/shop/common/trade/terminal_list_v2',
-        'GET /compass_api/shop/common/trade/content_account_analysis/index_card_v3',
-    ]);
-    assert.equal(new URL(fetch.calls[0].url).searchParams.get('index_selected'), PAGE_INDEXES);
-    assert.equal(new URL(fetch.calls[3].url).searchParams.get('data_key'), 'trade_shop_transaction_terminal');
-    assert.match(fetch.calls[0].headers.cookie, /sessionid=FAKE-SESSION-VALUE/);
-    assert.equal(new URL(fetch.calls[0].url).origin, 'https://compass.jinritemai.com');
+        `GET ${RANGE}`, 'GET /compass_api/shop/common/trade/core_index_v3', `GET ${RANGE}`, 'GET /compass_api/shop/common/trade/core_trend_v3',
+        `GET ${RANGE}`, 'GET /compass_api/shop/common/trade/pie_chart_v3', `GET ${RANGE}`, 'GET /compass_api/shop/common/trade/terminal_list_v2',
+        `GET ${RANGE}`, 'GET /compass_api/shop/common/trade/content_account_analysis/index_card_v3',
+    ], 'each command\'s configuration first, then its request');
+    const calls = dataCalls(fetch);
+    assert.equal(new URL(calls[0].url).searchParams.get('index_selected'), PAGE_INDEXES);
+    assert.equal(new URL(calls[3].url).searchParams.get('data_key'), 'trade_shop_transaction_terminal');
+    assert.match(calls[0].headers.cookie, /sessionid=FAKE-SESSION-VALUE/);
+    assert.equal(new URL(calls[0].url).origin, 'https://compass.jinritemai.com');
 
     for (const name of names) {
-        const empty = fakeFetch(() => new Response('', { status: 200 }));
+        // the configuration is answered (withPickerFetch), so the empty 200 is the DATA answer's: it is read once and the run ends with its error, whatever the command does after the configuration
+        const empty = fakeFetch(withPickerFetch(() => new Response('', { status: 200 })));
         const r = await runHttp(['compass', name, '--transport', 'http', '--session-file', file], { fetch: empty, extra });
         assert.equal(r.code, 1, name);
         assert.match(r.err, /SCHEMA_MISMATCH.*not JSON \(HTTP 200, 0 bytes\)/, name);
-        assert.equal(empty.calls.length, 1, `${name}: exactly one request, no retry`);
+        assert.doesNotMatch(r.err, /date configuration/, `${name}: it is the data request's answer that was empty, not the configuration's`);
+        assert.equal(dataCalls(empty).length, 1, `${name}: the configuration, then exactly one data request, no retry`);
         assert.equal(r.out, '', `${name}: nothing is printed as a result`);
     }
+});
+
+// --- trade-trend, trade-breakdown, trade-terminals and trade-content read their page's date picker first, like `compass trade` -------------------------------------------
+// The four are cards and tables of the same page as `compass trade` (/shop/business-part) and the same date: in the capture business-part.json (2026-09-28) the page asked GET data_range_v2 ONCE
+// (record 94: data_type shop_transaction_overview_v3, path /shop/business-part) and then asked core_index_v3 (139), content_account_analysis/index_card_v3 (168), core_trend_v3 (171), pie_chart_v3 (172) and
+// terminal_list_v2 (175), all with date_type 21 and the same window; the page code keeps ONE date for the whole page (the picker's value goes to the page's store through changeDate, and every module reads it).
+// At 02:38 on 2026-10-10 all four answered st 100008 「日期校验失败」 with the window ending yesterday by the clock.
+
+const SHOP_PICKER = { biz: 'shop_transaction_overview_v3', path: '/shop/business-part' };
+/** The first request of each command as it was sent before the configuration was read (captured from the unconverted commands with the tests' clock, 2026-09-29 10:00 Beijing). */
+const URL_BEFORE = {
+    'trade-trend': 'https://compass.jinritemai.com/compass_api/shop/common/trade/core_trend_v3?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&operate_type=0&content_type=0&traffic_channel=1&index_selected=income_amt&trend_type=1&trend_benchmark_type=2',
+    'trade-breakdown': 'https://compass.jinritemai.com/compass_api/shop/common/trade/pie_chart_v3?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&is_activity=false&index_name=income_amt&operate_type=0&content_type=0&traffic_channel=1&first_dim=operate_type&second_dim=content_type',
+    'trade-terminals': 'https://compass.jinritemai.com/compass_api/shop/common/trade/terminal_list_v2?activity_id=&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&index_selected=income_amt%2Cpay_amt%2Csettlement_amt_pay_time%2Cpay_cnt%2Crefund_amt_pay_time%2Crefund_amt_rate%2Cproduct_show_cnt%2Cproduct_click_cnt%2Cproduct_show_click_cnt_ratio%2Cproduct_click_pay_cnt_ratio&is_asc=false&operate_type=0&page_no=1&page_size=20&sort_field=income_amt&data_key=trade_shop_transaction_terminal',
+    'trade-content': 'https://compass.jinritemai.com/compass_api/shop/common/trade/content_account_analysis/index_card_v3?activity_id=&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&select_ad_cost=ad_costed_amt&select_transaction_index=income_amt&view_dim_order=1&data_key=trade_shop_transaction_analysis',
+};
+const SIBLINGS = [
+    { name: 'trade-trend', mod: tradeTrend, label: '罗盘交易趋势', answer: () => trendAnswer() },
+    { name: 'trade-breakdown', mod: tradeBreakdown, label: '罗盘交易构成', answer: () => cardAnswer('trade_core_index_pie_and_bar', PIE_ITEMS) },
+    { name: 'trade-terminals', mod: tradeTerminals, label: '罗盘终端', answer: () => terminalAnswer(TERMINALS.map((c) => terminalRow(c))) },
+    { name: 'trade-content', mod: tradeContent, label: '罗盘交易内容分析', answer: () => entriesAnswer('get_trade_content_account_analysis_index_card_v3', CONTENT_CARD) },
+];
+
+for (const c of SIBLINGS) {
+    windowSuite({
+        name: `compass ${c.name}`, label: c.label, picker: SHOP_PICKER, kind: 'last7', urlBefore: URL_BEFORE[c.name],
+        go: (argv, fake) => run(['compass', c.name, ...argv], fake), fakeOf: (handler, opts) => fakeTransport(handler, opts), ok: c.answer, shape: tradeCard(),
+    });
+
+    test(`compass ${c.name}: names its page's date picker (the same as compass trade's), and the help says what the window is, what was seen live and what was not`, () => {
+        assert.deepEqual(c.mod.PICKER, SHOP_PICKER);
+        assert.equal(Object.isFrozen(c.mod.PICKER), true);
+        const h = c.mod.help;
+        assert.match(h, /shop_transaction_overview_v3/);
+        assert.match(h, /\/shop\/business-part/);
+        assert.match(h, /data_range_v2/);
+        assert.match(h, /st 100008/, 'the live refusal of the old window is named');
+        assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+        assert.match(h, /latestDate/);
+        assert.match(h, /endsYesterday/);
+        assert.match(h, /compass date-windows --biz shop_transaction_overview_v3 --path \/shop\/business-part/);
+        assert.match(h, /Seen live \(no arguments, page transport, read only\): .*03:48 and again at 04:06 on 2026-10-10/s);
+        assert.match(h, /Not verified: .*other days than those runs/s);
+        assert.doesNotMatch(h, /the 7 days ending yesterday \(Beijing time\)/, 'no longer says the window is the clock\'s yesterday');
+    });
+
+    test(`compass ${c.name}: --raw keeps the platform's whole answer; the configuration is read once and first either way; a usage error reads nothing`, async () => {
+        const answer = c.answer();
+        const raw = fakeTransport(() => answer, { config: pickerConfig({ latest: LATEST_EARLY }) });
+        const r = await run(['compass', c.name, '--raw'], raw);
+        assert.equal(r.code, 0, r.err);
+        if (c.name === 'trade-terminals') assert.deepEqual(r.json().rows, answer.data.module_data.trade_terminal_list_v2.compass_general_table_value.data, 'the table\'s rows as sent');
+        else assert.deepEqual(r.json().response, answer);
+        assert.equal(r.json().window.end, LATEST_EARLY);
+        assert.deepEqual(pathsOf(raw.order)[0], RANGE);
+        assert.equal(raw.configs.length, 1);
+        const none = fakeTransport(() => { throw new Error('must not send'); });
+        const usage = await run(['compass', c.name, '--date', '2026-09-27'], none);
+        assert.equal(usage.code, 2);
+        assert.deepEqual([none.order.length, none.made], [0, 0], 'a usage error is raised before the transport exists: not even the configuration is read');
+    });
+
+    test(`compass ${c.name} over HTTP: the configuration is read first through fetch in the picker's form, then the request with the picker's window; a wall on the configuration ends the run after that one request; platformRequests counts both`, async () => {
+        const file = sessionAt(['compass']);
+        const extra = { commands: COMMANDS, now: NOW };
+        const early = fakeFetch(withPickerFetch(() => c.answer(), () => pickerConfig({ latest: LATEST_EARLY })));
+        const r = await runHttp(['compass', c.name, '--transport', 'http', '--session-file', file], { fetch: early, extra });
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(early.calls.map((x) => new URL(x.url).pathname).slice(0, 1), [RANGE]);
+        const [first, second] = early.calls;
+        assert.deepEqual([...new URL(first.url).searchParams], [['data_type', 'shop_transaction_overview_v3'], ['path', '/shop/business-part']]);
+        assert.equal(Object.fromEntries(Object.entries(first.headers).map(([k, v]) => [k.toLowerCase(), v]))['agw-js-conv'], 'str');
+        assert.equal(new URL(second.url).searchParams.get('end_date'), '2026/09/27 00:00:00');
+        assert.equal(r.json().window.endsYesterday, false);
+        assert.equal(r.json().transport.platformRequests, 2);
+        assert.equal(r.err, expectedNote(c.label, 'last7'));
+        const wall = fakeFetch(withPickerFetch(() => { throw new Error('must not send'); }, () => new Response(JSON.stringify({ st: 1, msg: 'too many requests' }), { status: 429, headers: { 'content-type': 'application/json' } })));
+        const w = await runHttp(['compass', c.name, '--transport', 'http', '--session-file', file], { fetch: wall, extra });
+        assert.equal(w.code, 76, w.err);
+        assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+    });
+}
+
+test('compass trade-terminals: paging reads the configuration once, then page 1, 2, 3 with the same window, and writes one note', async () => {
+    const box = fakeTransport((req) => {
+        const page = Number(query(req).page_no);
+        const size = Number(query(req).page_size);
+        return terminalAnswer(TERMINALS.slice((page - 1) * size, page * size).map((c) => terminalRow(c)));
+    }, { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'trade-terminals', '--page-size', '2', '--max-pages', '10'], box);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(box.configs.length, 1, 'one read of the configuration for the whole table');
+    assert.deepEqual(pathsOf(box.order).map((p) => p.split('/').pop()), ['data_range_v2', 'terminal_list_v2', 'terminal_list_v2', 'terminal_list_v2']);
+    assert.deepEqual(box.sent.map((q) => [query(q).page_no, query(q).begin_date, query(q).end_date]), [
+        ['1', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['2', '2026/09/21 00:00:00', '2026/09/27 00:00:00'], ['3', '2026/09/21 00:00:00', '2026/09/27 00:00:00'],
+    ]);
+    assert.deepEqual(r.json().rows.map((x) => x.terminalCode), TERMINALS);
+    assert.equal(r.err, expectedNote('罗盘终端', 'last7'), 'the note is one, not one per page');
 });

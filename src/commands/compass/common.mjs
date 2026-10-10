@@ -57,6 +57,11 @@ export function at(obj, path) {
 // A command therefore sends only the window its own endpoint has been seen to carry in a page request, chosen here by
 // kind: today (1 实时, both dates today), yesterday (20 近1天), last7 (21 近7天, ending yesterday) or last30
 // (23 近30天, ending yesterday). No range type is offered by inference from another endpoint.
+//
+// pageWindow computes "ending yesterday" from the CLOCK. The pages do not: each page's date picker first asks the platform for its date configuration (GET data_range_v2) and ends
+// its windows at the last day the platform has data for — usually yesterday, in the early hours the day before; at 02:38 on 2026-10-10 the platform refused a window ending yesterday on
+// 48 of the 107 罗盘 read commands (st 100008 「日期校验失败」). A command that has found its page's picker takes its window from the configuration instead (picker-window.mjs); a command that
+// has not, calls pageWindow as it always did, and its result carries the four window fields it always carried (windowResult).
 
 const WINDOWS = Object.freeze({
     today: { dateType: '1', name: '实时', days: 1 },
@@ -64,6 +69,9 @@ const WINDOWS = Object.freeze({
     last7: { dateType: '21', name: '近7天', days: 7 },
     last30: { dateType: '23', name: '近30天', days: 30 },
 });
+
+/** The same table, for picker-window.mjs: the page's date_type of each kind (a string, as a query sends it), its label and its days. */
+export const PAGE_WINDOWS = WINDOWS;
 
 /** The window for a kind, from "today" as a Beijing date (YYYY-MM-DD). */
 export function pageWindow(kind, today = beijingDate(0)) {
@@ -87,14 +95,44 @@ export function windowQuery(w) {
     return { begin_date: dayStamp(w.begin), end_date: dayStamp(w.end), date_type: w.dateType };
 }
 
-/** The window as a result field. */
+/**
+ * The window as a result field: { dateType, dateTypeName, begin, end }, and — for a window taken from the page's date picker (picker-window.mjs) — latestDate (the last day the platform
+ * has data for, per the picker's configuration), endsYesterday (whether the window ends on yesterday, Beijing) and from (which part of the configuration gave the window: "data_range_map 21",
+ * "max_date − 6 days", "max_date"). A window computed from the clock has none of the three, so the result of a command that has not been converted does not change.
+ */
 export function windowResult(w) {
-    return { dateType: w.dateType, dateTypeName: w.dateTypeName, begin: w.begin, end: w.end };
+    return { dateType: w.dateType, dateTypeName: w.dateTypeName, begin: w.begin, end: w.end, ...pickerFields(w) };
+}
+
+/**
+ * The three fields a window taken from a picker adds to its result — { latestDate, endsYesterday, from } — and nothing for a window computed from the clock. For a command that builds its own
+ * window output (a runner spec's windowOut): spread it into that output. A picker window that did not pass through notePickerWindow (no endsYesterday) is a programming error, not a result
+ * with a field missing.
+ */
+export function pickerFields(w) {
+    if (!Object.hasOwn(w, 'from')) return {};
+    if (typeof w.endsYesterday !== 'boolean') throw new TypeError('a window taken from a date picker must pass through notePickerWindow (picker-window.mjs) before it is reported: endsYesterday is not set');
+    return { latestDate: w.latestDate, endsYesterday: w.endsYesterday, from: w.from };
 }
 
 /** "Today" for a command: the injected clock of a test (ctx.now), else the real one, as a Beijing date. */
 export function todayOf(ctx) {
     return beijingDate(0, (typeof ctx?.now === 'function' ? ctx.now : Date.now)());
+}
+
+/** "Yesterday" for a command: the Beijing day before todayOf(ctx). */
+export function yesterdayOf(ctx) {
+    return beijingDate(-1, Date.parse(`${todayOf(ctx)}T12:00:00+08:00`));
+}
+
+/**
+ * pickerWindow (picker-window.mjs) for the shared runners: the window of a run whose spec names its page's date picker, `kind` yesterday | last7 | last30 (today asks nothing). The module is
+ * loaded when it is first needed: picker-window.mjs reads date-windows.mjs, which imports analysis-common.mjs (its options and help text, at load time), which imports this file — a static import
+ * of picker-window.mjs from the runners' files would close that circle, and whichever of the files a process happened to load first would decide whether it loaded at all.
+ */
+export async function windowViaPicker(t, site, ctx, picker, kind, label) {
+    const { pickerWindow } = await import('./picker-window.mjs');
+    return pickerWindow(t, site, ctx, picker, kind, label);
 }
 
 // --- Names the front end gives to codes ------------------------------------------------------------------------

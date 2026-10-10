@@ -13,6 +13,11 @@
 //   converted), 3 fen, 4 ratio (a fraction), 5 count, 6 none. Some answers name units by string (price, number, ratio, nan): their readers say so.
 // - Requests copy the page's own request (method, path, query keys and the values the captures show) minus what the page SDK adds; the
 //   window is one the captured request shows for THAT endpoint (pageWindow kinds last7 = date_type 21, last30 = 23).
+// - The window is the page's own too: the page's date picker takes it from its configuration (GET data_range_v2), whose last day with data is usually yesterday and, in the early hours, the day
+//   before (picker-window.mjs). A spec that names its page's picker — `picker: { biz, path }`, or `{ endpoint, sceneKey }` / `{ endpoint, biz, path }` when the page's picker asks date_range_v3 / live_rank/data_range instead of data_range_v2
+//   (date-windows.mjs PICKER_ENDPOINTS) — has the runner read the configuration FIRST and ALONE, take the window from it (the kind
+//   `spec.window`: yesterday | last7 | last30), note on stderr when it does not end yesterday, and only then build and send the command's own request(s); the result's window carries latestDate,
+//   endsYesterday and from. A spec without a picker takes its window from the clock (pageWindow) as it always did, and its result is unchanged.
 
 import { usageError } from '../../errors.mjs';
 import { LIST_OPTIONS, beijingDate, objectField, readJson, readList, rowsField, totalField } from '../../read.mjs';
@@ -20,7 +25,7 @@ import { buildRequest } from '../../request.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { makeTransport } from '../request-options.mjs';
-import { mismatch, pageWindow, todayOf, windowResult } from './common.mjs';
+import { mismatch, pageWindow, todayOf, windowResult, windowViaPicker } from './common.mjs';
 import { RANGE_UNITS, cellValue, firstPageHasRows, isObject, nameOf, rankListHelp, rankPaging } from './market-common.mjs';
 
 export { LIST_OPTIONS, TRANSPORT_HELP, TRANSPORT_OPTIONS, isObject, mismatch };
@@ -141,11 +146,16 @@ export function ownMetric(cell, what) {
     return ownIndexValue(iv, what);
 }
 
-/** The metric of an index_values-shaped object ({ value, last_value?, out_period_ratio?, value_ratio?, benchmark? }); see ownMetric. */
-export function ownIndexValue(iv, what) {
+/**
+ * The metric of an index_values-shaped object ({ value, last_value?, out_period_ratio?, value_ratio?, benchmark? }); see ownMetric. `valueOptional` (off by default, so every caller that does not
+ * ask for it is unchanged): the object may carry no `value` key at all - the platform's second way of saying "no figure", beside a value cell of unit 6 - and is then read like that cell (value null,
+ * unit 'none', unitCode 6; the other cells are checked as ever). A `value` that is there but is not a value cell (null, text, a list, a cell without a unit …) is refused either way.
+ */
+export function ownIndexValue(iv, what, { valueOptional = false } = {}) {
     if (!isObject(iv)) throw mismatch(what, 'the metric block is not an object');
-    if (!isObject(iv.value)) throw mismatch(what, 'the metric block has no value cell');
-    const v = readCell(iv.value, what);
+    const noCell = valueOptional && iv.value === undefined;
+    if (!noCell && !isObject(iv.value)) throw mismatch(what, 'the metric block has no value cell');
+    const v = noCell ? { value: null, unit: unitLabel(6), unitCode: 6 } : readCell(iv.value, what);
     if (v.unit === 'text') throw mismatch(what, 'a metric cell holds text');
     const last = iv.last_value === undefined || iv.last_value === null ? null : readCell(iv.last_value, `${what} last_value`);
     if (last !== null && last.unitCode !== 6 && v.unitCode !== 6 && last.unitCode !== v.unitCode) throw mismatch(what, `last_value is in unit ${last.unitCode}, the value in unit ${v.unitCode}`);
@@ -319,8 +329,9 @@ export function flatIn(json, what, { id = null, idName = 'id', paged = false, me
  * meta: [ { data_key, index_value: { index_display, index_name }, meta_code } ] }. Checked: exactly ONE data item; meta a list whose data_key is a
  * non-empty text, listed once each, and whose set equals the item's keys (all 18 + 8 indicators of the two captures did: an indicator dropped from
  * either side is a changed answer, not "no such indicator"). Returns { items } in meta's order (the page's own), each { indicator, label, ...ownMetric }.
+ * `valueOptional` is ownIndexValue's: an indicator whose index_value has no value cell is read as no figure instead of refused (the 短视频 core card, seen so live on 2026-10-10).
  */
-export function metaCardIn(json, moduleKey, what) {
+export function metaCardIn(json, moduleKey, what, { valueOptional = false } = {}) {
     const data = objectField(json, 'data', what);
     const module = objectField(objectField(data, 'module_data', what), moduleKey, what);
     const card = objectField(module, 'compass_general_multi_index_card_value', what);
@@ -345,7 +356,7 @@ export function metaCardIn(json, moduleKey, what) {
         if (!isObject(node)) throw mismatch(w, 'the indicator entry is not an object');
         const label = m.index_value?.index_display;
         if (label !== undefined && typeof label !== 'string') throw mismatch(w, `meta[${i}] has an index_display that is not text`);
-        return { indicator: name, label: label === undefined || label === '' ? null : label, ...ownIndexValue(node.index_value, w) };
+        return { indicator: name, label: label === undefined || label === '' ? null : label, ...ownIndexValue(node.index_value, w, { valueOptional }) };
     });
     return { items };
 }
@@ -377,17 +388,40 @@ export function specRequest(site, spec, { path, query, body }) {
 }
 
 /**
- * One request, checked and projected, end to end. `spec`: { command, label, path, window ('last7' | 'last30' | null), query(window) → the page's
- * query fields, read(json, window) → the projection (throws SCHEMA_MISMATCH), check(opts) optional: option validation that runs BEFORE the
- * transport exists, headers optional: [[name, value]] the page's request carries (CONV_HEADERS) }. With --raw the platform's whole (checked)
- * answer is returned instead of the projection.
+ * The window of a run, once its transport exists. A spec with `window` (yesterday | last7 | last30) and `picker` ({ biz, path }, or a sibling endpoint's: date-windows.mjs PICKER_ENDPOINTS; the date picker of the page the command reads) takes it the way the
+ * page does: the picker's configuration is read FIRST and ALONE on `t`, the window follows from the last day the platform has data for, and one note on stderr says so when it does not end yesterday
+ * (picker-window.mjs). A spec with no picker keeps `clock`, the window computed from the clock (pageWindow). The configuration is labelled by `spec.windowLabel`, else `spec.label`, else `spec.command`.
+ */
+async function runWindow(t, site, ctx, spec, clock) {
+    if (!spec.picker) return clock;
+    return windowViaPicker(t, site, ctx, spec.picker, spec.window, spec.windowLabel ?? spec.label ?? spec.command);
+}
+
+/**
+ * A spec that names a picker must name the kind of window it takes from it — yesterday | last7 | last30. The real-time window (today) has no date picker, and a spec with a picker and no
+ * window would read a configuration for nothing: either is the command's bug, raised before anything is opened or sent, not a run that quietly ignores the picker.
+ */
+function checkPickerSpec(spec) {
+    if (!spec.picker) return;
+    if (!['yesterday', 'last7', 'last30'].includes(spec.window)) {
+        throw new TypeError(`${spec.command}: spec.picker needs spec.window yesterday, last7 or last30 (got ${spec.window === undefined || spec.window === null ? String(spec.window) : `"${spec.window}"`}): the real-time window has no date picker`);
+    }
+}
+
+/**
+ * One request, checked and projected, end to end. `spec`: { command, label, path, window ('last7' | 'last30' | 'yesterday' | null), picker optional: { biz, path } (or a sibling endpoint's: PICKER_ENDPOINTS) the page's date picker (the window
+ * then comes from its configuration, read first), windowLabel optional, query(window) → the page's query fields, read(json, window) → the projection (throws SCHEMA_MISMATCH), check(opts) optional:
+ * option validation that runs BEFORE the transport exists, headers optional: [[name, value]] the page's request carries (CONV_HEADERS), windowOut(window) optional: the result's `window` (spread
+ * pickerFields(window) into it) }. With --raw the platform's whole (checked) answer is returned instead of the projection.
  */
 export async function runRead(opts, ctx, spec) {
     const site = SITES.compass;
+    checkPickerSpec(spec);
     spec.check?.(opts);
-    const w = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
+    const clock = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
     const t = await makeTransport(site, opts, ctx);
     try {
+        const w = await runWindow(t, site, ctx, spec, clock);
         const request = specRequest(site, spec, { path: spec.path, query: spec.query(w, opts), body: spec.body?.(w, opts) });
         const json = await readJson(t, site, request, { what: spec.label });
         const shaped = spec.read(json, w, opts);
@@ -402,17 +436,20 @@ export const listHelp = (size) => rankListHelp(size);
 
 /**
  * One numbered listing, end to end: the page's own page size (never larger), ONE request unless --max-pages / --limit asks for more, the
- * window `spec.window` (last7 | last30 | null). `spec`: { command, label, path, pageSize, window, query(page, pageSize, window, opts), readPage(json,
+ * window `spec.window` (last7 | last30 | yesterday | null; from the page's date picker when `spec.picker` names it: the configuration is read first, then page 1, then the rest). `spec`: { command,
+ * label, path, pageSize, window, picker, windowLabel, query(page, pageSize, window, opts), readPage(json,
  * what, kept, { page, pageSize }) → { list, total }, rowKey, project(row), check(opts), extra(opts, kept), headers, method + body(page, pageSize, w, opts) for a POST read }.
  * `kept` is an object a page reader may store a set-aside row in; `headers` ([[name, value]], optional) is what the page's request carries beyond the query (CONV_HEADERS).
  */
 export async function runList(opts, ctx, spec) {
     const site = SITES.compass;
+    checkPickerSpec(spec);
     spec.check?.(opts);
     const paging = rankPaging(opts, { pageSize: spec.pageSize });
-    const w = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
+    const clock = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
     const t = await makeTransport(site, opts, ctx);
     try {
+        const w = await runWindow(t, site, ctx, spec, clock);
         const kept = {}; // what a page reader sets aside for the result (a pinned summary row): kept[key] from the FIRST page that carries it
         const list = await readList({
             name: spec.label, ...paging, firstPage: 1,
@@ -434,22 +471,25 @@ export async function runList(opts, ctx, spec) {
 }
 
 /**
- * Several requests of one page section, read together (--part picks one), end to end. `spec`: { command, window ('last7' | 'last30' | null), windowOut(window) optional: the
- * result's `window` when the endpoints' own date_type is not 罗盘's (the marketing ones), extra optional: fields the result carries in every mode, headers, parts: { <name>: {
+ * Several requests of one page section, read together (--part picks one), end to end. `spec`: { command, window ('last7' | 'last30' | 'yesterday' | null), picker optional: { biz, path } (or a sibling endpoint's: PICKER_ENDPOINTS) the page's date
+ * picker (the configuration is read once, before the first part), label / windowLabel optional: the words that lead the configuration's messages (default: the command), windowOut(window) optional: the
+ * result's `window` when the endpoints' own date_type is not 罗盘's (the marketing ones; spread pickerFields(window) into it), extra optional: fields the result carries in every mode, headers, parts: { <name>: {
  * label, path, query(window) → the page's query fields, read(json, window, label) → the projection (throws SCHEMA_MISMATCH) } } }. An unknown --part is a usage error BEFORE any
  * transport is made. The parts are read in the order `parts` names them, over ONE transport; the first that breaks ends the run and prints nothing (a part read before it is
  * not shown as if it were the whole). With --raw the result's `response` holds the platform's whole (checked) answers by part name.
  */
 export async function runParts(opts, ctx, spec) {
+    checkPickerSpec(spec);
     const names = Object.keys(spec.parts);
     if (opts.part !== undefined && !(typeof opts.part === 'string' && Object.hasOwn(spec.parts, opts.part))) {
         throw usageError(`--part must be one of: ${names.join(', ')} (got "${String(opts.part).slice(0, 40)}")`);
     }
     const site = SITES.compass;
     const wanted = names.filter((p) => opts.part === undefined || opts.part === p);
-    const w = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
+    const clock = spec.window ? pageWindow(spec.window, todayOf(ctx)) : null;
     const t = await makeTransport(site, opts, ctx);
     try {
+        const w = await runWindow(t, site, ctx, spec, clock);
         const got = {};
         const raw = {};
         for (const name of wanted) {

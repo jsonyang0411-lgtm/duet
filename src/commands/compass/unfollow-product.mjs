@@ -24,6 +24,7 @@
 //
 // THE READ (pre-read, conflict re-read, read-back): product-tracking.mjs, exactly as for follow-product: the product-list request with
 // key_word = the id, the row's is_tracked_value; after a successful unfollow it must read "" or "0" (not-followed).
+// The WINDOW of those reads is the 商品列表 page's date picker's since 2026-10-10 (follow-common.mjs: the configuration is read first, once per run, and the reads share the window it gives; the write is untouched).
 //
 // WHAT IS NOT KNOWN: the Content-Type on the wire; the answer's shape (never seen); what the platform says for a product that is not
 // followed; whether the list shows the change immediately; the search by id and the value "1" of is_tracked_value were never seen in an
@@ -32,7 +33,7 @@
 // RESTORE: reversible — `follow-product` with { id, to: followed, from: not-followed }, which is exactly the restore entry of this run.
 // HTTP: never allowed for this command (unverified for writes).
 
-import { runFollow, DELETE_PATH, FOLLOW_OPTIONS } from './follow-common.mjs';
+import { runFollow, DELETE_PATH, FOLLOW_OPTIONS, WINDOW_HELP } from './follow-common.mjs';
 import { AGREEMENT_HELP, WRITE_HELP } from '../../write-command.mjs';
 import { TRANSPORT_HELP } from '../../transports.mjs';
 
@@ -56,6 +57,7 @@ is_tracked_value), and after the write it reads it again; the outcome is decided
 acknowledgement alone: VERIFIED_SUCCESS (acknowledged and read back as not followed), NO_CHANGE_NEEDED (already not followed),
 STATE_CONFLICT, FAILED, ACCEPTED_UNVERIFIED, OBSERVED_DESIRED_STATE / INDETERMINATE (as for follow-product). A product the list does not
 show is "not found" and is never sent. A write is sent once and never retried.
+${WINDOW_HELP}
 Restore: reversible — dy compass follow-product takes this run's restore entry as its agreement ({ id, to: followed, from: not-followed }).
 Transport: page transport only; --transport http is refused (HTTP writes are unverified).
 Status: registration-ready, previewable, the execution path verified offline against a stand-in platform; real execution not authorized and

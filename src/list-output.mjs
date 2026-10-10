@@ -260,8 +260,8 @@ export function jsonLine(value, safe = (v) => v) {
 
 /**
  * Opens the --out file of an ndjson run for writing, empty, with mode 0600: the lines are the account's data. A file that is already there keeps its mode when it is opened for
- * writing, so the mode is made private before the first line is written (as out-file.mjs writePrivate does for what `capture` saves). The JSON output's --out is not changed by
- * this: it is created with the default mode, as before.
+ * writing, so the mode is made private before the first line is written (as out-file.mjs writePrivate does for what `capture` saves, and cli.mjs writeResultFile for the JSON
+ * output's --out since 2026-10-10: before that the JSON form was created with the default mode).
  */
 function openPrivate(file) {
     const fd = fs.openSync(file, 'w', 0o600);

@@ -8,11 +8,30 @@
 //   Values, from the page's code (search/static/js/async/shop_traffic_analysis.283f2b3c.js @81239 calls `(0,Y.Unz)(…)`; Unz is enter_source_v2 in
 //   search/static/js/7251.0a717ee5.js): the date part is the page's date state — the same object the page's core_data
 //   request is made from (@3779: { date_type, end_date, begin_date, is_activity, activity_id }, the captured key order), whose captured value is 近7天 (date_type 21, the 7
-//   days ending yesterday, is_activity false, activity_id "": card-traffic-core.mjs); then page_no 1, page_size 10, is_asc false (no sort chosen: sort_field is left out, as
+//   days ending the last day the platform has data for - on the capture's day, yesterday, is_activity false, activity_id "": card-traffic-core.mjs); then page_no 1, page_size 10, is_asc false (no sort chosen: sort_field is left out, as
 //   on the capture), flow_split = the page's split (state default "promote", 按投放时段拆分; "channel", 按渠道拆分, is the other choice and the only one in real time, @3007,
 //   @100138) and scene_identity = the 指标配置 scene of that split (@98060: promote → shop_traffic_analysis_enter_source_promote, channel →
 //   shop_traffic_analysis_enter_source_ad). The promote scene is one of the 18 scene identities captured on the page's index_config requests (index-config.mjs), the channel
 //   one is not: only the default split has been seen loaded, so only it is offered.
+//
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 商品卡流量分析 page (/shop/traffic-analysis) asks GET /compass_api/config_center/data_range_v2 for THREE date pickers when it loads -
+// data_type shop_product_list, shop_traffic_analysis and shop_traffic_analysis_portrait, all with path /shop/traffic-analysis (capture card-traffic.json, 2026-09-28: records 82, 84 and 85; core_data at 91 and enter_source_v2 at 92) - so the
+// ORDER of the captured requests does not say which one this request follows; the page's code does (evidence B; the same file as above): the flow tab (the page's default) renders the picker of shop_traffic_analysis (bizType @114765, the
+// tab test @115635), whose onChange writes the store's `date` (changeData @3400), and both enter_source_v2 callers (@81274 and @91741, reading `date` at @80877 and @91272) spread that `date` into the request. shop_traffic_analysis_portrait
+// (@114822) is the 人群画像 tab's picker and shop_product_list (@46848) the source-detail drawer's - the drawer whose own request this command does not make. The picker ends its 近7天 window at the last day the platform has data for -
+// usually yesterday, in the early hours the day before.
+// This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 that was refused: `dy compass card-traffic-sources` with no arguments answered [PLATFORM_ERROR] st 100008 「日期校验失败」
+// (the line "card-traffic-sources [PLATFORM_ERROR] st 100008 :: 罗盘商品卡流量来源: st <digits> — 日期校验失败" of the main window's sweep of the 107 罗盘 read commands - 48 answered so; the configurations read at 02:44 said the
+// last day with data was 2026-10-08, two days before the day). It now reads the configuration first and alone (picker-window.mjs, through runRead's spec.picker: one GET, the picker's own request, before the tree) and takes the window
+// from it: the configuration's range for 近7天 (data_range_map 21) when it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and
+// the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the tree is asked, with its
+// own error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, twice: this command with the configuration read first, at 03:52 and again at 04:07 on 2026-10-10 (page transport, read only; the main window's
+// runs of that night, kept outside the repository): exit 0 both times, with the window 2026-10-02 … 2026-10-08 - the configuration's entry for 近7天 (data_range_map 21), ending at its max_date, 2026-10-08, the platform's last
+// day with data - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 50):
+// the configuration's last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration
+// read first was made on 2026-10-10); the HTTP form (the configuration read included).
 //
 // Answer contract (the capture: one answer, a tree four levels deep): { st: 0, msg, data: { card_list: [node…], data_head: [{ index_name, index_display, index_uuid }…] } }.
 //   data_head names the table's columns (6 on the capture: the indicators chosen in the 指标配置 drawer of the scene). A node: { head: { enter_source_info: {
@@ -28,7 +47,7 @@
 //
 // Not seen: the channel split, a real-time window, another window, an author node, a top-level list as long as the page size (the top level carries no total: a full page is
 // reported as topLevelFull and complete false, since more rows may exist), the drawer's request.
-// HTTP form: not yet checked (the same page's card-traffic-core is not in HTTP_UNSUPPORTED either; neither has been run over HTTP).
+// HTTP form: not yet checked (the same page's card-traffic-core is not in HTTP_UNSUPPORTED either; neither has been run over HTTP), the configuration read included.
 
 import { APP_HEADERS, windowQuery } from './common.mjs';
 import {
@@ -44,15 +63,24 @@ export const PAGE_SIZE = 10;
 /** How deep a tree is read before it is called a changed answer (the capture was four levels deep). */
 export const MAX_DEPTH = 8;
 const WHAT = '罗盘商品卡流量来源';
+/** The date picker of the page's flow tab (商品卡流量分析, /shop/traffic-analysis): its configuration is read first, and the window follows from it (see the header). */
+export const PICKER = Object.freeze({ biz: 'shop_traffic_analysis', path: '/shop/traffic-analysis' });
 
 export const options = { ...READ_OPTIONS };
 
 export const help = `dy compass card-traffic-sources — 罗盘 商品卡流量分析: where the product-card traffic came from, as the page's source tree with figures (read only)
 
 ${READ_HELP}
-One request, the page's first view: GET ${PATH} with the page's own window (近7天, date_type 21, the 7 days ending yesterday, Beijing time), split 按投放时段拆分
+One request, the page's first view: GET ${PATH} with the page's own window (近7天, date_type 21), split 按投放时段拆分
 (flow_split promote) and that split's indicator scene (${SCENE}), page 1 of 10 top-level rows, no sort. No other window or split has been seen sent, so none
 is offered (the page's other split, 按渠道拆分, is not offered: never captured).
+Window: the 7 days the page's date picker gives, ending the last day the platform has data for — usually yesterday (Beijing time), in the early hours the day before. The command reads the picker's date configuration first
+(GET /compass_api/config_center/data_range_v2, data_type ${PICKER.biz}, path ${PICKER.path}; one request, before any other, alone — before the tree) and takes the configuration's own range for 近7天 (min_date … max_date)
+when it sets both (not 0), otherwise the 7 days ending its max_date (the last day with data). The clock does not decide: found live at 02:38 on 2026-10-10 this command, which sent the 7 days ending yesterday (2026-10-09),
+was refused — st 100008 「日期校验失败」; the configurations read at 02:44 said the platform's last day with data was 2026-10-08. When the window does not end yesterday (Beijing) one note says so on stderr —
+[WINDOW_NOT_YESTERDAY], before the tree is asked — and the result's window says it too: window { dateType, dateTypeName, begin, end, latestDate (the configuration's last day with data), endsYesterday, from
+(data_range_map 21, or max_date − 6 days) }. A configuration that cannot be read (an error, a verification wall, a login that is gone, another shape) ends the run before the tree is asked, with its own error: nothing falls
+back to "yesterday" and nothing is retried. Over --transport http the same read goes first. compass date-windows --biz ${PICKER.biz} --path ${PICKER.path} shows what the page reads.
 Result: columns (the table's columns as the platform names them: indicator, label, uuid — the indicators chosen in the page's 指标配置 drawer), indicators (every indicator the
 nodes carry: indicator, label, definition = the platform's hover text) and sources: the tree, each node { source (the platform's code), name (its display name), authorId (only
 on a node that is a cooperating author: page code, never seen), level, path (the source codes from the top), metrics { <indicator>: { value, unit, unitCode, changeRatio,
@@ -63,7 +91,11 @@ which the page formats it (the same page's core_data sends "ratio" there, a frac
 complete is false when a node counts more sub-sources than it carries: the page shows the first ones and opens a drawer for the rest with another request, which this
 command does not make; moreSources lists those nodes (path, shown, total). The top level carries no total: topLevel says how many rows came back, and when they fill the
 page's 10 rows (topLevelFull) there may be more top-level sources than came back, so complete is false then too (the page itself asks for these 10 only).
-Not verified: the page's display (amounts in yuan), the channel split, other windows, author nodes, the drawer's request, the HTTP form.
+Seen live twice with the configuration read first (03:52 and 04:07 on 2026-10-10, page transport, read only): exit 0 with the window the configuration gave, 2026-10-02 … 2026-10-08 (data_range_map 21, ending the platform's
+last day with data) and the one note - the platform accepted it on this endpoint, which had refused the old command's clock window at 02:38 (st 100008).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 09:14 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 50): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (amounts in yuan), the channel split, other windows, author nodes, the drawer's request, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -166,7 +198,7 @@ export function sourcesOf(json, what = WHAT) {
 
 export async function run(opts, ctx) {
     return runRead(opts, ctx, {
-        command: 'card-traffic-sources', label: WHAT, path: PATH, window: 'last7', headers: APP_HEADERS,
+        command: 'card-traffic-sources', label: WHAT, path: PATH, window: 'last7', picker: PICKER, headers: APP_HEADERS,
         // the captured key order: the page's date state object first (date_type, end_date, begin_date, is_activity, activity_id), then the table's own fields
         query: (w) => {
             const d = windowQuery(w);

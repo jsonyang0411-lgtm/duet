@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { MODES, SCENARIOS, outDigestOf, recordAll } from './qianchuan-overall-upgrade-differential.mjs';
+import {
+    MODES, SCENARIOS, SET_ASIDE, outDigestOf, recordAll, setAside,
+} from './qianchuan-overall-upgrade-differential.mjs';
 
 // THE DIFFERENTIAL of the 乘方 work on the plan writes: for every plan that is NOT a 乘方 plan — one whose detail says nothing about the scene, or says 全域 (adlabScene 0) —
 // `qianchuan plan-switch`, `plan-budget`, `plan-roi`, `plan-delete` and `plan-rename` are what they were at main 6f9a35c, before the work: every request that left (method, URL with its
@@ -13,7 +15,11 @@ import { MODES, SCENARIOS, outDigestOf, recordAll } from './qianchuan-overall-up
 // the same on every run. TWO normalisations, both for a sentence that was false (see the harness header): the evidence block of a plan-rename result is digested as a marker (its grade and words were corrected
 // on 2026-10-10), and the one text `evidence.basis` of a plan-budget result is (it called the component OverallEditBudget's save request unread; corrected on 2026-10-10 — the 34 plan-budget entries that print
 // a basis were recorded again from main 6f9a35c with it: only their outDigest moved, every request, stderr, exit code and verdict is the one first recorded).
-// Every id, name and number here is made up.
+// A SECOND SET of 195 scenarios (ids `overall-react/…`, `overall-vue/…`) holds the same commands against 乘方 plans (adlabScene 1), recorded from main da27c70 — BEFORE plan-switch, plan-budget, plan-roi
+// and plan-delete decided the table by the page's SEVEN redirect tests (the six whitelist flags and the A/B variable qianchuan-chengfang-education-survey on version 1, from user/info): on an account where one of the six
+// flags is true nothing moved, request for request (the table is decided by the flag, user/info is not asked); on an account whose six flags are false or absent the Vue bodies are the same and the run reads
+// user/info once more. The harness header says what is normalised — among it, in the second set, the two sentences of what has been run for real on a 乘方 plan that the first real 乘方 create of 2026-10-10
+// (docs/VALIDATION.md section 49) changed (plan-switch's and plan-delete's): they are set aside, the old words and the new alike, so that nothing else of those runs can hide behind them. Every id, name and number here is made up.
 
 const FIXTURE = JSON.parse(fs.readFileSync(new URL('./qianchuan-overall-upgrade-differential.fixture.json', import.meta.url), 'utf8'));
 
@@ -43,6 +49,7 @@ test('for plans that are not 乘方 plans every command sends and prints exactly
     const now = await recordAll();
     const different = [];
     for (const [id, want] of Object.entries(FIXTURE)) {
+        if (SCENARIOS[id].group !== null) continue; // (the second set, below, has its own claim and its own base)
         const got = now[id];
         assert.ok(got !== undefined, `${id} ran`);
         const parts = ['code', 'overall', 'requests', 'writes', 'requestsDigest', 'outDigest', 'errDigest'].filter((k) => got[k] !== want[k]);
@@ -98,3 +105,118 @@ test('the two normalisations: the evidence block of a plan-rename result, and th
     assert.equal(outDigestOf('plan-rename', 'no json here'), outDigestOf('plan-budget', 'no json here'), 'a usage error prints no result: the bytes are digested as they are');
 });
 
+
+// ---- the second set: 乘方 plans ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const SECOND = Object.keys(SCENARIOS).filter((id) => SCENARIOS[id].group !== null);
+const FIELDS = ['code', 'overall', 'requests', 'writes', 'requestsDigest', 'outDigest', 'errDigest'];
+
+test('the second set is what the header says: 乘方 plans, each of the six flags with every command, the live flag with every count, guard and way the platform can answer, and the Vue table with six flags false', () => {
+    assert.equal(SECOND.length, 195);
+    assert.deepEqual(SECOND.filter((id) => id.startsWith('overall-react/')).length + SECOND.filter((id) => id.startsWith('overall-vue/')).length, 195);
+    for (const flag of ['pmc_overall_list_v2', 'isHitPreventAccountStop', 'isHitOverallProductView', 'Hit24PurPayROI', 'create_ad_migrate_product', 'create_ad_migrate_live']) {
+        for (const command of ['switch', 'delete', 'budget', 'roi']) assert.ok(`overall-react/${flag}/${command}` in FIXTURE, `${flag} ${command}`);
+    }
+    for (const command of ['switch', 'budget', 'roi', 'delete']) {
+        for (const mode of MODES) assert.ok(`overall-react/list/${command}-mode/${mode}` in FIXTURE, `${command} ${mode}`);
+    }
+    for (const mode of ['refuse', 'lost', 'empty', 'wall', 'login', 'ignored', 'sideeffect']) {
+        for (const command of ['switch', 'budget', 'roi', 'delete']) assert.ok(`overall-vue/${command}-mode/${mode}` in FIXTURE, `vue ${command} ${mode}`);
+    }
+    // what the recorded runs were: good ones with one write, previews with none, blocks, the refusal of a mixed run under the React table, another login
+    for (const id of ['overall-react/list/switch-off', 'overall-react/list/switch-off-two', 'overall-react/list/switch-off-ten', 'overall-react/list/budget-ok', 'overall-react/list/budget-ten', 'overall-react/list/roi-ok',
+        'overall-react/list/delete-ok', 'overall-react/list/delete-ten', 'overall-react/isHitPreventAccountStop/switch', 'overall-react/create_ad_migrate_product/roi', 'overall-vue/switch-off-two', 'overall-vue/budget-two', 'overall-vue/roi-ok', 'overall-vue/delete-two']) {
+        assert.deepEqual([FIXTURE[id].code, FIXTURE[id].overall, FIXTURE[id].writes], [0, 'VERIFIED', 1], `${id}: the recorded run was a good one with one write`);
+    }
+    for (const id of ['overall-react/list/switch-off-preview', 'overall-react/list/budget-preview', 'overall-react/list/roi-preview', 'overall-react/list/delete-preview', 'overall-vue/budget-preview', 'overall-vue/roi-preview']) {
+        assert.deepEqual([FIXTURE[id].overall, FIXTURE[id].writes], ['PREVIEW_ONLY', 0], `${id}: a preview writes nothing`);
+    }
+    for (const id of ['overall-react/list/switch-mixed', 'overall-react/list/budget-mixed', 'overall-react/list/delete-mixed']) {
+        assert.deepEqual([FIXTURE[id].code, FIXTURE[id].writes], [2, 0], `${id}: a mixed run is refused under the React table, nothing sent`);
+    }
+    for (const id of ['overall-vue/switch-mixed', 'overall-vue/budget-mixed', 'overall-vue/delete-mixed']) assert.deepEqual([FIXTURE[id].code, FIXTURE[id].overall, FIXTURE[id].writes], [0, 'VERIFIED', 1], `${id}: under the Vue table it is one request, as always`);
+    for (const id of ['overall-react/list/switch-identity-other']) assert.deepEqual([FIXTURE[id].code, FIXTURE[id].requests], [79, 1], `${id}: another login stops at the identity request`);
+    for (const id of ['overall-react/list/switch-locked', 'overall-react/list/budget-locked', 'overall-react/list/roi-no-goal', 'overall-react/list/roi-locked', 'overall-react/list/roi-no-items']) assert.deepEqual([FIXTURE[id].overall, FIXTURE[id].writes], ['FAILED', 0], `${id}: a block sends nothing`);
+    // user/info: only the identity check reads it at da27c70 (one read), a run with a flag true never did; the Vue runs read none
+    for (const id of SECOND) {
+        const identity = /identity/.test(id) ? 1 : 0;
+        assert.equal(FIXTURE[id].userInfoReads, identity, `${id}: user/info reads at da27c70`);
+    }
+    assert.deepEqual([FIXTURE['overall-react/list/switch-mixed'].requests, FIXTURE['overall-vue/switch-mixed'].requests], [3, 6], 'the React table refuses after the reads, the Vue table sends one request');
+});
+
+test('for 乘方 plans on an account where one of the six flags is true, every command sends and prints exactly what it sent and printed at main da27c70 — request for request (user/info is not asked: a flag decides) — and on an account whose six flags are false or absent it sends the same requests but reads user/info ONCE more', async () => {
+    const now = await recordAll(null, { prefix: 'overall-' });
+    const different = [];
+    for (const id of SECOND) {
+        const want = FIXTURE[id];
+        const got = now[id];
+        const parts = FIELDS.filter((k) => got[k] !== want[k]);
+        const more = SCENARIOS[id].group === 'vue' ? 1 : 0;
+        if (got.userInfoReads !== want.userInfoReads + more) parts.push(`userInfoReads ${want.userInfoReads} → ${got.userInfoReads} (expected +${more})`);
+        if (parts.length) different.push(`${id}: ${parts.join(', ')}`);
+    }
+    assert.deepEqual(different, []);
+});
+
+test('the second set is not vacuous: the two tables, the counts, the commands and the answers have their own digests, and a changed byte is seen', async () => {
+    const digests = (key) => SECOND.map((id) => FIXTURE[id][key]);
+    assert.ok(new Set(digests('requestsDigest')).size >= 30, 'many different request sequences (the write modes differ in the answer, not in what is asked)');
+    assert.ok(new Set(digests('outDigest')).size >= 150, 'many different results');
+    assert.ok(new Set(digests('errDigest')).size >= 100, 'many different things said on stderr');
+    assert.notEqual(FIXTURE['overall-react/list/switch-off-two'].requestsDigest, FIXTURE['overall-vue/switch-off-two'].requestsDigest, 'the React batch body is not the Vue one');
+    assert.notEqual(FIXTURE['overall-react/list/budget-ok'].requestsDigest, FIXTURE['overall-vue/budget-ok'].requestsDigest, 'no AdsData under the React table');
+    assert.notEqual(FIXTURE['overall-react/list/roi-ok'].requestsDigest, FIXTURE['overall-vue/roi-ok'].requestsDigest, 'ID first under the React table');
+    assert.notEqual(FIXTURE['overall-react/list/delete-two'].requestsDigest, FIXTURE['overall-vue/delete-two'].requestsDigest);
+    assert.equal(FIXTURE['overall-react/list/switch-off'].requestsDigest !== FIXTURE['overall-vue/switch-off'].requestsDigest, false, 'one plan is the same body in both tables (the Vue run\'s extra read is left out of its digest)');
+    // each of the six flags gives the same requests as the live flag for the same input, and a different one from a 全域 plan\'s run
+    assert.equal(FIXTURE['overall-react/isHitOverallProductView/switch'].requestsDigest, FIXTURE['overall-react/pmc_overall_list_v2/switch'].requestsDigest);
+    assert.notEqual(FIXTURE['overall-react/list/switch-off-two'].requestsDigest, FIXTURE['switch/uni-off-two'].requestsDigest, 'a 乘方 run reads the whitelist and a 全域 run does not');
+    const base = (await recordAll(['overall-react/list/budget-ok']))['overall-react/list/budget-ok'];
+    assert.equal(base.requestsDigest, FIXTURE['overall-react/list/budget-ok'].requestsDigest);
+    const other = (await recordAll(['overall-react/list/budget-two']))['overall-react/list/budget-two'];
+    assert.notEqual(other.requestsDigest, base.requestsDigest);
+});
+
+test('the normalisation of the second set: the two keys the overallTable block gained are taken out — and for the Vue group its reason and the count of platform requests — nothing else; a usage error prints no result', () => {
+    const base = { overall: 'VERIFIED', items: [1], overallTable: { table: 'react', via: ['pmc_overall_list_v2'], plans: ['1'], why: 'x' }, transport: { kind: 'page', platformRequests: 4 } };
+    const d = (group, result) => outDigestOf('plan-roi', `${JSON.stringify(result, null, 2)}\n`, group);
+    const withNew = { ...base, overallTable: { ...base.overallTable, decidedBy: 'pmc_overall_list_v2', abVariable: null } };
+    assert.equal(d('react', base), d('react', withNew), 'the two new keys are not part of the digest');
+    assert.equal(d('vue', base), d('vue', withNew));
+    assert.notEqual(d('react', base), d('react', { ...base, overallTable: { ...base.overallTable, table: 'vue' } }), 'any other key of the block is held');
+    assert.notEqual(d('react', base), d('react', { ...base, items: [2] }), 'so is any other field');
+    assert.notEqual(d('react', base), d('react', { ...base, overallTable: { ...base.overallTable, why: 'y' } }), 'the reason is held for the React group');
+    assert.notEqual(d('react', base), d('react', { ...base, transport: { kind: 'page', platformRequests: 5 } }), 'and so is the count of requests');
+    assert.equal(d('vue', base), d('vue', { ...base, overallTable: { ...base.overallTable, why: 'y' }, transport: { kind: 'page', platformRequests: 5 } }), 'the Vue group sets the reason and the count aside');
+    assert.notEqual(d('vue', base), d('vue', { ...base, overall: 'FAILED' }), 'and holds everything else');
+    assert.notEqual(d('vue', base), d('vue', { ...base, transport: { kind: 'http', platformRequests: 4 } }), 'the transport block is held but for the count');
+    assert.equal(outDigestOf('plan-roi', 'no json here', 'react'), outDigestOf('plan-roi', 'no json here', null), 'a usage error prints no result: the bytes are digested as they are');
+    // a group of null digests the bytes as they are
+    assert.notEqual(outDigestOf('plan-roi', `${JSON.stringify(withNew, null, 2)}\n`, null), outDigestOf('plan-roi', `${JSON.stringify(base, null, 2)}\n`, null));
+});
+
+test('the set-aside of the second set: the two sentences the first real 乘方 create changed and the reason of the Vue branch are replaced by a marker — the old words and the new alike — and nothing else is; the first set\'s digests are of the bytes as they are', () => {
+    assert.equal(SET_ASIDE.length, 6);
+    const [newSwitch, oldSwitch, newDelete, oldDelete, oldVueWhy, newVueWhy] = SET_ASIDE;
+    assert.equal(oldVueWhy, 'pmc_overall_list_v2 is false or absent');
+    assert.ok(newVueWhy.startsWith('none of the seven tests of the page\'s redirect is true: ') && newVueWhy.endsWith('create_ad_migrate_live is true'), 'the Vue branch\'s reason, as it says it now');
+    assert.ok(newSwitch.startsWith('nothing in those runs — this command was left out on purpose') && oldSwitch.startsWith('nothing — this command was left out on purpose'));
+    assert.ok(newDelete.includes('and later that day one plan on its own') && oldDelete.includes('a delete of one 乘方 plan, and of three to ten in one request, have not been run'));
+    const around = (words) => `what has been run for real on a 乘方 plan (…): ${words}; no native UI request capture of it exists`;
+    for (const words of SET_ASIDE) assert.equal(setAside(around(words)), around('<what has been run>'), 'each sentence is replaced');
+    assert.equal(setAside(around(newSwitch)), setAside(around(oldSwitch)), 'the old and the new words digest alike');
+    assert.equal(setAside(around(newVueWhy)), setAside(around(oldVueWhy)), 'the Vue reason: the old and the new words digest alike');
+    assert.notEqual(setAside(around(`${newSwitch} and more`)), setAside(around(newSwitch)), 'a word added after the sentence is held');
+    assert.notEqual(setAside(around(newSwitch.replace('ONE plan', 'TWO plans'))), setAside(around(newSwitch)), 'a word changed inside the sentence is not set aside');
+    assert.equal(setAside('nothing of it here'), 'nothing of it here');
+    // a run of the first set is digested as it is: the sentences are not set aside there (a 全域 run does not print them)
+    assert.notEqual(FIXTURE['switch/uni-off'].errDigest, undefined);
+});
+
+test('the harness header says that the six set-aside literals are applied to BOTH groups of the second set (overall-react and overall-vue), not to the vue group alone', () => {
+    const head = fs.readFileSync(new URL('./qianchuan-overall-upgrade-differential.mjs', import.meta.url), 'utf8').split('\n').slice(0, 45).join('\n').replace(/\n\/\/\s*/g, ' ');
+    assert.ok(head.includes('SET_ASIDE holds six literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue)'), 'the header');
+    assert.doesNotMatch(head, /the `overall-vue\/…` set also sets aside/);
+    assert.equal(SET_ASIDE.length, 6);
+});

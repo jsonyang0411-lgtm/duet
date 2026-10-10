@@ -213,3 +213,34 @@ test('api --execute prints its result when --out cannot be written (a request ma
     assert.equal(g.calls.length, 0);
     fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('the JSON result written to --out is a private file (0600) whatever the umask — a read, a preview, an executed write — and a file that is already there is made private before the result is written', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-cli-out-mode-'));
+    const mode = (file) => fs.statSync(file).mode & 0o777;
+    const read = { options: { out: { type: 'string' } }, help: 'x', run: async () => ({ result: { site: 'fxg', command: 'read', rows: [{ id: 'made-up-1' }] }, exitCode: 0 }) };
+    const wrote = { options: { out: { type: 'string' } }, help: 'x', run: async () => ({ result: { executed: true, overall: 'VERIFIED' }, exitCode: 0, printIfOutFails: true }) };
+    const before = process.umask(0o000); // a umask that would make a new file readable and writable by everybody
+    try {
+        const fresh = path.join(dir, 'read.json');
+        const r = await run(['fxg', 'read', '--out', fresh], { fxg: { read } });
+        assert.equal(r.code, 0, r.err);
+        assert.equal(r.out, '');
+        assert.equal(mode(fresh), 0o600, 'a new result file is 0600');
+        assert.equal(JSON.parse(fs.readFileSync(fresh, 'utf8')).rows[0].id, 'made-up-1');
+        // a file that is already there with a wide mode: private BEFORE the result is in it, and the old content is gone
+        const old = path.join(dir, 'old.json');
+        fs.writeFileSync(old, 'an earlier result, longer than the new one '.repeat(20));
+        fs.chmodSync(old, 0o644);
+        const o = await run(['fxg', 'read', '--out', old], { fxg: { read } });
+        assert.equal(o.code, 0, o.err);
+        assert.equal(mode(old), 0o600, 'an existing file is made private');
+        assert.deepEqual(JSON.parse(fs.readFileSync(old, 'utf8')), { site: 'fxg', command: 'read', rows: [{ id: 'made-up-1' }] });
+        // the result of a run that may have written: created (never written over), and private
+        const w = path.join(dir, 'write.json');
+        const x = await run(['fxg', 'write', '--out', w], { fxg: { write: wrote } });
+        assert.equal(x.code, 0, x.err);
+        assert.equal(mode(w), 0o600, 'a write\'s result file is 0600');
+        assert.equal(JSON.parse(fs.readFileSync(w, 'utf8')).overall, 'VERIFIED');
+    } finally { process.umask(before); }
+    fs.rmSync(dir, { recursive: true, force: true });
+});

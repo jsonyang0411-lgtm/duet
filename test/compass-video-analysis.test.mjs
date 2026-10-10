@@ -8,14 +8,27 @@ import * as videoDistribution from '../src/commands/compass/video-distribution.m
 import * as videoFlowSource from '../src/commands/compass/video-flow-source.mjs';
 import * as videoCore from '../src/commands/compass/video-core.mjs';
 import { videoRow } from '../src/commands/compass/video-list.mjs';
+import { metaCardIn, ownIndexValue } from '../src/commands/compass/analysis-common.mjs';
 import {
     NOW, cell, damaged, fakeTransport, listMatrix, metricCell, numberCell, query, readMatrix, run, tableAnswer, tableHolders, textCell,
 } from './compass-analysis-harness.mjs';
+import { withPickerFetch } from './compass-picker-fixtures.mjs';
+import { run as runHttpMain, fakeFetch, sessionAt } from './http-helpers.mjs';
 
 // The 罗盘 短视频 commands (CP-05) against a stand-in platform. Every id, name and number here is made up; the answer shapes are the ones the
 // 2026-09-28 page captures showed (see each command's header). Window with the test clock: 近7天 = 2026-09-22 … 2026-09-28.
 
 const WINDOW = { begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21' };
+
+// These commands read their page's date picker first (CP-05, cfg.picker; src/commands/compass/picker-window.mjs): the matrices answer that read and add the tests every such command gets. The two
+// pickers are the 短视频 pages' (video_rebuild, asked with the page's path): the 概览 page and the 账号分析 page; the literals are the raw captures' (video-overview.json record 84, video-self.json 91).
+const OVERVIEW_PICKER = { biz: 'video_rebuild', path: '/shop/video/overview' };
+const SELF_PICKER = { biz: 'video_rebuild', path: '/shop/video/self' };
+/** The picker of a scope: the 概览 page for the default, the 账号分析 page for --scope account. */
+const pickerOf = (scope) => (scope === 'overview' ? OVERVIEW_PICKER : SELF_PICKER);
+/** The matrix configurations of this file, for the one test that runs every command over HTTP and counts its requests. */
+const MATRICES = [];
+const matrix = (kind, cfg) => { MATRICES.push({ kind, cfg }); return (kind === 'list' ? listMatrix : readMatrix)(cfg); };
 const id19 = (base, i) => String(BigInt(base) + BigInt(i));
 
 // ---- video-list ---------------------------------------------------------------------------------------------------------------------
@@ -62,8 +75,8 @@ const metricBreakers = (names) => Object.fromEntries(names.flatMap((n) => [
     [`${n} out_period_ratio text`, editVideo((c) => { c[n].index_values.out_period_ratio = { unit: 4, value: 'x' }; })],
 ]));
 
-listMatrix({
-    command: 'video-list', mod: videoList, path: videoList.PATH, pageSize: 10, window: 'last7',
+matrix('list', {
+    command: 'video-list', mod: videoList, path: videoList.PATH, pageSize: 10, window: 'last7', picker: OVERVIEW_PICKER, pickerLabel: '罗盘短视频列表',
     expectedQuery: (page, size) => ({
         page_no: String(page), page_size: String(size), ...WINDOW, activity_id: '', account_type: '1', author_id: '', range_type: '0', cart_type: '1', ad_type: '0',
         index_selected: 'watch_cnt,pay_amt,refund_amt,live_pay_amt,search_pay_amt,lead_shop_pay_amt', sort_field: '',
@@ -137,7 +150,7 @@ test('video-list: the platform\'s own order is kept, and a listing spread over p
     const fake = fakeTransport((req) => {
         const page = Number(query(req).page_no);
         return videoListAnswer(pool.slice((page - 1) * 2, page * 2), 5, page);
-    });
+    }, { picker: true });
     const r = await run(['compass', 'video-list', '--page-size', '2', '--max-pages', '9'], fake, { compass: { 'video-list': videoList } });
     assert.deepEqual(r.json().rows.map((x) => x.video.title), ['测试视频1', '测试视频2', '测试视频3', '测试视频4', '测试视频5']);
     assert.equal(NOW().constructor, Number);
@@ -156,8 +169,8 @@ function authorRow(i) {
 }
 const editAuthor = (fn) => (a) => fn(a.data.module_data.video_author_rank.compass_general_table_value.data[0].cell_info);
 
-listMatrix({
-    command: 'video-authors', mod: videoAuthors, path: videoAuthors.PATH, pageSize: 5, window: 'last7',
+matrix('list', {
+    command: 'video-authors', mod: videoAuthors, path: videoAuthors.PATH, pageSize: 5, window: 'last7', picker: OVERVIEW_PICKER, pickerLabel: '罗盘短视频作者榜',
     expectedQuery: (page, size) => ({ ...WINDOW, activity_id: '', account_type: '1', page_no: String(page), page_size: String(size), sort_field: 'pay_amt', is_asc: 'false' }),
     row: authorRow, answer: (rows, total, page) => tableAnswer('video_author_rank', rows, { total, page, pageSize: 5 }), ...tableHolders('video_author_rank'),
     expectRows: (rows) => {
@@ -201,8 +214,9 @@ const SCOPES = {
 };
 for (const [scope, s] of Object.entries(SCOPES)) {
     const editProduct = (fn) => (a) => fn(a.data.module_data[s.module].compass_general_table_value.data[0].cell_info);
-    listMatrix({
+    matrix('list', {
         command: 'video-products', label: `--scope ${scope}`, argv: scope === 'overview' ? [] : ['--scope', 'account'], mod: videoProducts, path: s.path, pageSize: 5, window: 'last7',
+        picker: pickerOf(scope), pickerLabel: '罗盘短视频商品榜',
         expectedQuery: (page, size) => ({
             ...WINDOW, activity_id: '', account_type: s.accountType, index_selected: PRODUCT_METRICS.join(','), ...s.extra, page_no: String(page), page_size: String(size),
             sort_field: 'pay_amt', is_asc: 'false',
@@ -231,7 +245,7 @@ for (const [scope, s] of Object.entries(SCOPES)) {
 
 test('video-products: the scope is named in the result, and the overview answer may hold more rows than its page size', async () => {
     const rows = Array.from({ length: 4 }, (_, i) => productRow(i));
-    const fake = fakeTransport(() => tableAnswer('video_product_rank', rows, { total: 4, pageSize: 2 }));
+    const fake = fakeTransport(() => tableAnswer('video_product_rank', rows, { total: 4, pageSize: 2 }), { picker: true });
     const r = await run(['compass', 'video-products', '--page-size', '2'], fake, { compass: { 'video-products': videoProducts } });
     assert.equal(r.code, 0, r.err);
     assert.equal(r.json().scope, 'overview');
@@ -262,15 +276,16 @@ for (const [scope, s] of Object.entries(SUPPLY_SCOPES)) {
         ? [supplyRow('self_employed', 1, 1, s.metrics), supplyRow('self_employed', 0, 2, s.metrics), supplyRow('bring_goods', 1, 3, s.metrics), supplyRow('bring_goods', 0, 4, s.metrics)]
         : [supplyRow('self_employed', 1, 1, s.metrics), supplyRow('self_employed', 0, 2, s.metrics)]);
     const edit = (fn) => (a) => fn(a.data.module_data.core_data_0.compass_general_table_value.data[0].cell_info, a.data.module_data.core_data_0.compass_general_table_value.data);
-    readMatrix({
+    matrix('read', {
         command: 'video-supply', label: `--scope ${scope}`, argv: scope === 'overview' ? [] : ['--scope', 'account'], mod: videoSupply, path: s.path,
+        window: 'last7', picker: pickerOf(scope), pickerLabel: '罗盘短视频供给数据',
         expectedQuery: () => ({ ...WINDOW, activity_id: '', account_type: s.accountType }),
         answer: () => tableAnswer('core_data_0', rowsFor(), { pageResult: false }),
         emptyAnswer: () => tableAnswer('core_data_0', [], { pageResult: false }),
         expectEmpty: (res) => assert.deepEqual(res.rows, []),
         expectResult: (res) => {
             assert.equal(res.scope, scope);
-            assert.deepEqual(res.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+            assert.deepEqual(res.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
             assert.equal(res.rows.length, scope === 'overview' ? 4 : 2);
             const [a, b] = res.rows;
             assert.deepEqual([a.operateType, a.operateName, a.isBind], ['self_employed', '自营', true]);
@@ -309,7 +324,7 @@ for (const [scope, s] of Object.entries(SUPPLY_SCOPES)) {
 test('video-supply: a metric of unit none never carries a number, and an unknown operate type keeps its code with no name', async () => {
     const rows = [supplyRow('self_employed', 1, 1, SUPPLY_SCOPES.account.metrics), supplyRow('brand_new_kind', 0, 2, SUPPLY_SCOPES.account.metrics)];
     rows[0].cell_info.watch_cnt = metricCell({ unit: 6, value: 0 }, { last: { unit: 6, value: 5 } });
-    const fake = fakeTransport(() => tableAnswer('core_data_0', rows, { pageResult: false }));
+    const fake = fakeTransport(() => tableAnswer('core_data_0', rows, { pageResult: false }), { picker: true });
     const r = await run(['compass', 'video-supply', '--scope', 'account'], fake, { compass: { 'video-supply': videoSupply } });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual([r.json().rows[0].metrics.watch_cnt.value, r.json().rows[0].metrics.watch_cnt.lastValue, r.json().rows[0].metrics.watch_cnt.unit], [null, null, 'none']);
@@ -335,8 +350,9 @@ const DIST = {
 };
 for (const [scope, d] of Object.entries(DIST)) {
     const edit = (fn) => (a) => fn(a.data.module_data.core_data_0.compass_general_table_value.data[0], a.data.module_data.core_data_0.compass_general_table_value.data);
-    readMatrix({
+    matrix('read', {
         command: 'video-distribution', label: `--scope ${scope}`, argv: scope === 'overview' ? [] : ['--scope', 'account'], mod: videoDistribution, path: d.path,
+        window: 'last7', picker: pickerOf(scope), pickerLabel: '罗盘短视频成交分布',
         expectedQuery: () => ({ ...WINDOW, activity_id: '', index_selected: 'pay_amt', range_type: '0', with_channel: 'true', account_type: d.accountType }),
         answer: () => tableAnswer('core_data_0', d.rows(), { pageResult: false }),
         emptyAnswer: () => tableAnswer('core_data_0', [], { pageResult: false }),
@@ -378,7 +394,7 @@ test('video-distribution: a row without children has none (the page draws no spl
     const rows = DIST.overview.rows();
     delete rows[1].children;
     rows[0].cell_info.pay_amt = metricCell({ unit: 6, value: 0 }, { share: { unit: 6, value: 0 } });
-    const fake = fakeTransport(() => tableAnswer('core_data_0', rows, { pageResult: false }));
+    const fake = fakeTransport(() => tableAnswer('core_data_0', rows, { pageResult: false }), { picker: true });
     const r = await run(['compass', 'video-distribution'], fake, { compass: { 'video-distribution': videoDistribution } });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().rows[1].children, []);
@@ -409,8 +425,8 @@ const flowRows = () => [
 ];
 const editFlow = (fn) => (a) => fn(a.data.module_data.table.compass_general_table_value.data[0], a.data.module_data.table.compass_general_table_value.data);
 
-readMatrix({
-    command: 'video-flow-source', mod: videoFlowSource, path: videoFlowSource.PATH,
+matrix('read', {
+    command: 'video-flow-source', mod: videoFlowSource, path: videoFlowSource.PATH, window: 'last7', picker: SELF_PICKER, pickerLabel: '罗盘短视频流量来源',
     expectedQuery: () => ({
         ...WINDOW, activity_id: '', account_type: '1', range_type: '0', author_id: '', page_no: '1', page_size: '20', index_selected: FLOW_METRICS.join(','),
         sort_field: 'product_show_cnt', with_channel: 'true', is_asc: 'false', cart_type: '1',
@@ -455,12 +471,12 @@ test('video-flow-source: a full page (20 rows) is reported as not complete; a fe
     const base = flowRows()[1];
     const rows = Array.from({ length: 20 }, (_, i) => { const r = JSON.parse(JSON.stringify(base)); r.cell_info.is_ad = numberCell(5, i % 2); return r; });
     // a page of 20 needs 20 different keys to be a valid answer: only two exist, so it is refused as a repeated flag — the completeness rule is asserted on a valid 2-row page instead
-    const full = await run(['compass', 'video-flow-source'], fakeTransport(() => tableAnswer('table', rows, { pageResult: false })), { compass: { 'video-flow-source': videoFlowSource } });
+    const full = await run(['compass', 'video-flow-source'], fakeTransport(() => tableAnswer('table', rows, { pageResult: false }), { picker: true }), { compass: { 'video-flow-source': videoFlowSource } });
     assert.equal(full.code, 1);
     assert.match(full.err, /two top rows carry the same ad flag/);
     const answer = tableAnswer('table', flowRows(), { pageResult: false });
     answer.data.module_data.table.compass_general_table_value.data[0].children[0].cell_info.gpm = metricCell({ unit: 3 });
-    const r = await run(['compass', 'video-flow-source'], fakeTransport(() => answer), { compass: { 'video-flow-source': videoFlowSource } });
+    const r = await run(['compass', 'video-flow-source'], fakeTransport(() => answer, { picker: true }), { compass: { 'video-flow-source': videoFlowSource } });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual([r.json().rows[0].children[0].metrics.gpm.value, r.json().rows[0].children[0].metrics.gpm.unit], [null, 'fen']);
     assert.equal(r.json().rows[0].children[1].metrics.gpm.value, flowValue('gpm', 3));
@@ -486,8 +502,9 @@ const CORE_SCOPES = {
 };
 for (const [scope, s] of Object.entries(CORE_SCOPES)) {
     const card = (a) => a.data.module_data.core_data_0.compass_general_multi_index_card_value;
-    readMatrix({
+    matrix('read', {
         command: 'video-core', label: `--scope ${scope}`, argv: scope === 'overview' ? [] : ['--scope', 'account'], mod: videoCore, path: videoCore.PATH,
+        window: 'last7', picker: pickerOf(scope), pickerLabel: '罗盘短视频核心指标',
         expectedQuery: () => ({ ...WINDOW, activity_id: '', range_type: '0', index_selected: s.indexSelected, account_type: s.accountType }),
         answer: () => coreAnswer(s.names),
         expectResult: (res) => {
@@ -519,7 +536,16 @@ for (const [scope, s] of Object.entries(CORE_SCOPES)) {
             'the item carries an indicator meta does not name': (a) => { card(a).meta.pop(); },
             'an indicator entry that is a string': (a) => { card(a).data[0][s.names[0]] = 'x'; },
             'an indicator without index_value': (a) => { delete card(a).data[0][s.names[0]].index_value; },
-            'an indicator without its value cell': (a) => { delete card(a).data[0][s.names[0]].index_value.value; },
+            // an index_value WITHOUT a value key is the platform's second way of saying "no figure" and is read (see the test below); what is refused is anything else that is not a value cell
+            'an indicator whose value is null': (a) => { card(a).data[0][s.names[0]].index_value.value = null; },
+            'an indicator whose value is text': (a) => { card(a).data[0][s.names[0]].index_value.value = 'x'; },
+            'an indicator whose value is a list': (a) => { card(a).data[0][s.names[0]].index_value.value = []; },
+            'an indicator whose index_value is a list': (a) => { card(a).data[0][s.names[0]].index_value = []; },
+            'a value cell without a unit': (a) => { card(a).data[0][s.names[0]].index_value.value = { value: 5 }; },
+            'a value-less indicator whose last_value is not a cell': (a) => { const iv = card(a).data[0][s.names[0]].index_value; delete iv.value; iv.last_value = 5; },
+            'a value-less indicator whose benchmark has no unit': (a) => { const iv = card(a).data[0][s.names[0]].index_value; delete iv.value; iv.benchmark = { value: 5 }; },
+            'a value-less indicator whose out_period_ratio has a text value': (a) => { const iv = card(a).data[0][s.names[0]].index_value; delete iv.value; iv.out_period_ratio = { unit: 4, value: 'x' }; },
+            'a last_value in another unit than the value': (a) => { card(a).data[0][s.names[0]].index_value.last_value = { unit: 5, value: 1 }; },
             'a value in text': (a) => { card(a).data[0][s.names[0]].index_value.value = { unit: 3, value: '1' }; },
             'a benchmark that is not a cell': (a) => { card(a).data[0][s.names[0]].index_value.benchmark = 5; },
             'an index_display that is a number': (a) => { card(a).meta[0].index_value.index_display = 7; },
@@ -527,6 +553,101 @@ for (const [scope, s] of Object.entries(CORE_SCOPES)) {
         extraUsage: [['--scope', 'other'], ['--scope', '__proto__']],
     });
 }
+
+// ---- video-core: the two forms of "no figure" ------------------------------------------------------------------------------------------
+// The main window's live read of 2026-10-10 (key names only; data.module_data.core_data_0.compass_general_multi_index_card_value.data[0]): for 14 of the 18 indicators index_value.value is there - { unit, value } for most,
+// { unit } alone for ad_costed_efficiency, ad_costed_roi and live_ad_costed_efficiency - and for ad_costed, ad_receive_pay_refund_amt, live_ad_costed and trans_refund_amt index_value has NO `value` key at all:
+// benchmark { unit, value }, last_value { unit } and out_period_ratio { unit } only. Every number below is made up.
+const NO_VALUE_CELL = ['ad_costed', 'ad_receive_pay_refund_amt', 'live_ad_costed', 'trans_refund_amt'];
+const benchmarkOf = (n) => 6000 + 13 * CORE_ORDER.indexOf(n);
+function coreWithoutValueCells(names, scopeNames = CORE_ORDER) {
+    const a = coreAnswer(scopeNames);
+    const item = a.data.module_data.core_data_0.compass_general_multi_index_card_value.data[0];
+    for (const n of names) item[n] = { index_value: { benchmark: cell(3, benchmarkOf(n)), last_value: { unit: 3 }, out_period_ratio: { unit: 4 } } };
+    return a;
+}
+
+test('video-core: an indicator whose index_value has no value cell at all is read like one whose value cell has a unit and no value - value null (never 0), unit none - and its other cells are read as they are', async () => {
+    // the live composition of the 18: 11 with a figure, 3 with a unit and no value ({ unit } alone), 4 with no value cell
+    const live = coreWithoutValueCells(NO_VALUE_CELL);
+    const liveItem = live.data.module_data.core_data_0.compass_general_multi_index_card_value.data[0];
+    for (const n of ['ad_costed_efficiency', 'ad_costed_roi']) liveItem[n].index_value.value = { unit: CORE_UNIT(n) };
+    assert.deepEqual(CORE_ORDER.filter((n) => !('value' in liveItem[n].index_value)).sort(), [...NO_VALUE_CELL].sort(), 'the fixture has the four indicators without a value cell');
+    assert.deepEqual(CORE_ORDER.filter((n) => 'value' in liveItem[n].index_value && !('value' in liveItem[n].index_value.value)).sort(), ['ad_costed_efficiency', 'ad_costed_roi', 'live_ad_costed_efficiency'], 'and the three with a unit and no value');
+    const fake = fakeTransport(() => live, { picker: true });
+    const r = await run(['compass', 'video-core'], fake, { compass: { 'video-core': videoCore } });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.err, '', 'no note, no warning: an answer the platform sends is read');
+    const byName = Object.fromEntries(r.json().indicators.map((i) => [i.indicator, i]));
+    assert.deepEqual(r.json().indicators.map((i) => i.indicator), CORE_ORDER, 'all 18, in the page\'s order');
+    assert.deepEqual(['ad_costed_efficiency', 'ad_costed_roi', 'live_ad_costed_efficiency'].map((n) => [byName[n].value, byName[n].unit]), [[null, 'count'], [null, 'ratio'], [null, 'none']], 'a unit and no value: no figure, the unit the platform gave');
+    for (const n of NO_VALUE_CELL) {
+        const i = byName[n];
+        assert.deepEqual([i.value, i.unit, i.unitCode, i.lastValue, i.changeRatio, i.share], [null, 'none', 6, null, null, null], `${n}: no figure, never 0`);
+        assert.deepEqual(i.benchmark, { value: benchmarkOf(n), unit: 'fen', unitCode: 3 }, `${n}: the benchmark cell beside it is read as it is`);
+        assert.equal(i.label, `指标${n}`, `${n}: the label comes from meta`);
+    }
+    // the indicators that have their value cell are read as before
+    for (const n of CORE_ORDER.filter((x) => !NO_VALUE_CELL.includes(x) && CORE_UNIT(x) !== 6 && !['ad_costed_efficiency', 'ad_costed_roi'].includes(x))) assert.deepEqual([byName[n].value, byName[n].lastValue], [coreValue(n), coreValue(n) - 2], n);
+    // and the form that was already read - a value cell with a unit and no value - gives the same figure fields as the new one
+    const same = (x, y) => assert.deepEqual([x.value, x.unit, x.unitCode], [y.value, y.unit, y.unitCode]);
+    same(byName.ad_costed, byName.live_ad_costed_efficiency);
+    assert.equal(fake.sent.length, 1, 'one request after the configuration');
+});
+
+test('video-core: every form of "no figure" is a null value in unit none, never 0 - no value cell (a count and a ratio too), a unit and no value, unit none with a number beside it', async () => {
+    const a = coreWithoutValueCells(['pay_cnt', 'ad_costed_roi']);
+    const item = a.data.module_data.core_data_0.compass_general_multi_index_card_value.data[0];
+    item.ad_costed = { index_value: { value: { unit: 6, value: 0 }, last_value: { unit: 6, value: 0 }, out_period_ratio: { unit: 6, value: 0 } } };
+    item.pay_amt.index_value.value = { unit: 3 };
+    const r = await run(['compass', 'video-core'], fakeTransport(() => a, { picker: true }), { compass: { 'video-core': videoCore } });
+    assert.equal(r.code, 0, r.err);
+    for (const n of ['pay_cnt', 'ad_costed_roi', 'ad_costed']) {
+        const i = r.json().indicators.find((x) => x.indicator === n);
+        assert.deepEqual([i.value, i.unit, i.changeRatio], [null, 'none', null], n);
+    }
+    const pay = r.json().indicators.find((x) => x.indicator === 'pay_amt');
+    assert.deepEqual([pay.value, pay.unit, pay.unitCode], [null, 'fen', 3], 'a unit and no value: no figure, and the unit the platform gave');
+});
+
+test('video-core --scope account: the same reading - the account page\'s default 8 indicators may have no value cell either', async () => {
+    const names = CORE_SCOPES.account.names;
+    const r = await run(['compass', 'video-core', '--scope', 'account'], fakeTransport(() => coreWithoutValueCells(['pay_cnt', 'live_pay_amt'], names), { picker: true }), { compass: { 'video-core': videoCore } });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().scope, 'account');
+    const byName = Object.fromEntries(r.json().indicators.map((i) => [i.indicator, i]));
+    assert.deepEqual([byName.pay_cnt.value, byName.pay_cnt.unit, byName.live_pay_amt.value, byName.live_pay_amt.unit], [null, 'none', null, 'none']);
+    assert.equal(byName.pay_amt.value, coreValue('pay_amt'));
+});
+
+test('video-core --raw keeps the whole answer with the indicators that have no value cell, and checks it', async () => {
+    const answer = coreWithoutValueCells(NO_VALUE_CELL);
+    const r = await run(['compass', 'video-core', '--raw'], fakeTransport(() => answer, { picker: true }), { compass: { 'video-core': videoCore } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().response, answer);
+    const broken = damaged(answer, (a) => { a.data.module_data.core_data_0.compass_general_multi_index_card_value.data[0].ad_costed.index_value.benchmark = 5; });
+    const b = await run(['compass', 'video-core', '--raw'], fakeTransport(() => broken, { picker: true }), { compass: { 'video-core': videoCore } });
+    assert.equal(b.code, 1);
+    assert.match(b.err, /SCHEMA_MISMATCH.*ad_costed/);
+});
+
+test('the shared reader is strict unless it is told otherwise: ownIndexValue and metaCardIn refuse an index_value without a value cell by default; only valueOptional reads it (as unit none), and nothing else is relaxed by it', () => {
+    const iv = { benchmark: cell(3, 5), last_value: { unit: 3 }, out_period_ratio: { unit: 4 } };
+    assert.throws(() => ownIndexValue(iv, 'x'), /SCHEMA_MISMATCH.*the metric block has no value cell/, 'the default: refused');
+    assert.throws(() => ownIndexValue(iv, 'x', {}), /SCHEMA_MISMATCH.*no value cell/, 'an empty options object changes nothing');
+    assert.throws(() => ownIndexValue(iv, 'x', { valueOptional: false }), /SCHEMA_MISMATCH.*no value cell/);
+    assert.deepEqual(ownIndexValue(iv, 'x', { valueOptional: true }), {
+        value: null, unit: 'none', unitCode: 6, lastValue: null, changeRatio: null, share: null, benchmark: { value: 5, unit: 'fen', unitCode: 3 },
+    });
+    for (const [what, bad] of Object.entries({ null: null, text: 'x', list: [], number: 5, 'a cell without a unit': { value: 5 } })) {
+        assert.throws(() => ownIndexValue({ ...iv, value: bad }, 'x', { valueOptional: true }), /SCHEMA_MISMATCH/, `a value that is ${what} is refused even when the key may be absent`);
+    }
+    assert.throws(() => ownIndexValue(null, 'x', { valueOptional: true }), /SCHEMA_MISMATCH.*not an object/);
+    assert.throws(() => ownIndexValue([], 'x', { valueOptional: true }), /SCHEMA_MISMATCH.*not an object/);
+    const card = coreWithoutValueCells(['pay_amt']);
+    assert.throws(() => metaCardIn(card, 'core_data_0', 'x'), /SCHEMA_MISMATCH.*pay_amt: the metric block has no value cell/, 'metaCardIn: strict by default');
+    assert.equal(metaCardIn(card, 'core_data_0', 'x', { valueOptional: true }).items.find((i) => i.indicator === 'pay_amt').value, null);
+});
 
 // ---- video-trend --scope ---------------------------------------------------------------------------------------------------------
 
@@ -538,15 +659,17 @@ test('video-trend --scope account: the 账号分析 page\'s request (account_typ
     } } } } };
     const videoTrend = await import('../src/commands/compass/video-trend.mjs');
     const commands = { compass: { 'video-trend': videoTrend } };
-    const acc = fakeTransport(() => answer);
+    const acc = fakeTransport(() => answer, { picker: true });
     const r = await run(['compass', 'video-trend', '--scope', 'account'], acc, commands);
     assert.equal(r.code, 0, r.err);
     assert.equal(new URL(acc.sent[0].url).pathname, '/compass_api/shop/video/account_analysis/core_index_trend');
     assert.deepEqual(query(acc.sent[0]), { ...WINDOW, activity_id: '', index_selected: 'pay_amt', range_type: '0', account_type: '1' });
     assert.equal(r.json().scope, 'account');
     assert.equal(r.json().series[0].points[0].value, 100);
-    const plain = fakeTransport(() => answer);
+    const plain = fakeTransport(() => answer, { picker: true });
     const p = await run(['compass', 'video-trend'], plain, commands);
+    assert.deepEqual(acc.configs.map((req) => [...new URL(req.url).searchParams]), [[['data_type', 'video_rebuild'], ['path', '/shop/video/self']]], 'the account scope asks the 账号分析 page\'s picker');
+    assert.deepEqual(plain.configs.map((req) => [...new URL(req.url).searchParams]), [[['data_type', 'video_rebuild'], ['path', '/shop/video/overview']]], 'the default scope asks the 概览 page\'s picker');
     assert.equal(new URL(plain.sent[0].url).pathname, '/compass_api/shop/video/overview/core_index_trend');
     assert.deepEqual(query(plain.sent[0]), { ...WINDOW, activity_id: '', index_selected: 'pay_amt', range_type: '0' });
     assert.equal(p.json().scope, 'overview');
@@ -557,4 +680,20 @@ test('video-trend --scope account: the 账号分析 page\'s request (account_typ
         assert.equal(none.sent.length, 0);
     }
     assert.equal(damaged(answer, (a) => { a.st = 0; }).st, 0);
+});
+
+// ---- over HTTP: the configuration read is one more platform request ------------------------------------------------------------------------
+
+test('every command of this file over HTTP: the date configuration is read first (a GET, once) and counted — platformRequests is the data request(s) plus one', async () => {
+    assert.equal(MATRICES.length, 11, 'the matrices of video-list, -authors, -products x2, -supply x2, -distribution x2, -flow-source, -core x2 are collected');
+    const file = sessionAt(['compass']);
+    for (const { kind, cfg } of MATRICES) {
+        const name = cfg.label ? `${cfg.command} ${cfg.label}` : cfg.command;
+        const answer = kind === 'list' ? cfg.answer([cfg.row(0), cfg.row(1)], 2, 1, cfg.pageSize) : cfg.answer();
+        const f = fakeFetch(withPickerFetch(() => answer));
+        const r = await runHttpMain(['compass', cfg.command, ...(cfg.argv ?? []), '--transport', 'http', '--session-file', file], { fetch: f, extra: { commands: { compass: { [cfg.command]: cfg.mod } }, now: NOW } });
+        assert.equal(r.code, 0, `${name}: ${r.err}`);
+        assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), ['/compass_api/config_center/data_range_v2', cfg.path], `${name}: the configuration, then the page's request`);
+        assert.equal(r.json().transport.platformRequests, 2, `${name}: the configuration read is one request more than the data request alone`);
+    }
 });

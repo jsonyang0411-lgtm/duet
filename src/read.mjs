@@ -132,11 +132,26 @@ export async function readJson(t, site, request, { what, timeoutMs = 30000, nest
         throw new DyError('HTTP_STATUS', `${what}: HTTP ${r.status}${env.ok === true ? `, although the body says ${env.codeField} ${env.code}` : ' with no business code in the body'}`);
     }
     if (env.ok !== true) {
+        const hint = refusedDatesHint(site, env);
         throw new DyError('PLATFORM_ERROR',
             `${what}: ${env.codeField ?? 'code'} ${env.code ?? '(none)'}${env.message ? ` — ${env.message}` : ''}`,
-            { platformCode: env.code });
+            { platformCode: env.code, ...(hint ? { hint } : {}) });
     }
     return env.json;
+}
+
+/**
+ * 罗盘 answers st 100008 「日期校验失败」 to a window it has no data for. Seen live (2026-10-10 02:38, read only, page transport): in the early hours the platform's last day with data was the
+ * day before yesterday, and 48 of the 107 罗盘 read commands, each asking for a window ending yesterday, got this answer; the same requests are answered in the daytime, and a command that
+ * takes its window from its page's date picker (compass/picker-window.mjs) was answered the same night. The hint says so and where that last day can be read. It changes nothing about the
+ * error (code, exit code, the platform's own words) and is given for this site and this code only: the same number from another site is that site's own code.
+ */
+const COMPASS_DATES_REFUSED = '100008';
+function refusedDatesHint(site, env) {
+    if (site?.id !== 'compass' || String(env.code) !== COMPASS_DATES_REFUSED) return '';
+    return 'The platform refused the dates of this request. In the early hours it has no data for yesterday yet, and a window that ends after its last day with data is refused '
+        + '(seen 2026-10-10): `dy compass date-windows --biz <the page\'s date picker>` shows that last day. Try again later in the day, or give an earlier day where the command takes one. '
+        + 'Nothing was retried.';
 }
 
 // Answer contracts. Each list command checks its answer against the shape the endpoint has been seen to send,

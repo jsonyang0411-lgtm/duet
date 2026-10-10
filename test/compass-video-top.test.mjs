@@ -2,10 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as videoTop from '../src/commands/compass/video-top.mjs';
 import { damaged, fakeTransport, headerOf, listMatrix, query, run, tableAnswer, tableHolders } from './compass-analysis-harness.mjs';
+import { LATEST_EARLY, RANGE, assertConfigRequest, pathsOf, pickerConfig } from './compass-picker-fixtures.mjs';
 
 // 罗盘 短视频概览榜 (video-top): the top of the industry's 带货视频榜 as the 短视频 overview page asks for it. Every id, name and number is made up; the shapes are the ones the
 // 2026-09-28 capture of top_videos (3 of 200 rows) and of the level 4 category tree showed. The clock is the harness's (2026-09-29 10:00 Beijing).
 
+// The command reads the 概览 page's date picker first (video_rebuild, /shop/video/overview: video-overview.json record 84, the category lookup at 128, the board at 138): the matrix and every run
+// below answer that configuration (fakeTransport's { picker: true }); it does not reach `fake.sent`, which keeps the command's own requests (the category lookup, the board).
+const OVERVIEW_PICKER = { biz: 'video_rebuild', path: '/shop/video/overview' };
 const COMMANDS = { compass: { 'video-top': videoTop } };
 const PATH = '/compass_api/shop/video/overview/top_videos';
 const CATE_PATH = '/compass_api/config_center/category/cate_list';
@@ -42,7 +46,7 @@ const answer = (rows, total = rows.length, page = 1) => tableAnswer('video_bring
 const edit = (fn) => (a) => fn(a.data.module_data.video_bring_goods_rank.compass_general_table_value.data[0]);
 
 listMatrix({
-    command: 'video-top', argv: GIVEN, mod: videoTop, path: PATH, pageSize: 3, window: 'last7', row: (i) => row(i, { mine: i === 1, isNew: i === 0 }), answer, ...tableHolders('video_bring_goods_rank'),
+    command: 'video-top', argv: GIVEN, mod: videoTop, path: PATH, pageSize: 3, window: 'last7', picker: OVERVIEW_PICKER, pickerLabel: '罗盘短视频概览榜', row: (i) => row(i, { mine: i === 1, isNew: i === 0 }), answer, ...tableHolders('video_bring_goods_rank'),
     expectedQuery: (page, size) => ({
         page_no: String(page), page_size: String(size), is_asc: 'false', begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21', activity_id: '',
         industry_id: INDUSTRY, category_id: `${FIRST},${SECOND}`, ranking_type: '1',
@@ -130,9 +134,10 @@ const tree = (over = {}) => ({
 const go = (argv, fake) => run(['compass', 'video-top', ...argv], fake, COMMANDS);
 
 test('video-top: without a category the default is read first — cate_list level 4, scene 4, default_cate_to_level 2 — and its industry and "first,second" pair are what the board is asked with', async () => {
-    const fake = fakeTransport((req) => (new URL(req.url).pathname === CATE_PATH ? tree() : answer([row(0)], 200)));
+    const fake = fakeTransport((req) => (new URL(req.url).pathname === CATE_PATH ? tree() : answer([row(0)], 200)), { picker: true });
     const r = await go([], fake);
     assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, CATE_PATH, PATH], 'the date configuration first (the page asks its picker before the category: video-overview.json 84 against 128), then the category, then the board');
     assert.equal(fake.sent.length, 2);
     assert.equal(new URL(fake.sent[0].url).pathname, CATE_PATH);
     assert.deepEqual(query(fake.sent[0]), { level: '4', scene: '4', default_cate_to_level: '2' });
@@ -157,7 +162,7 @@ test('video-top: a category tree that is not the one this was built on is SCHEMA
         'cate_list an object': tree({ cate_list: {} }),
     };
     for (const [what, a] of Object.entries(cases)) {
-        const fake = fakeTransport(() => a);
+        const fake = fakeTransport(() => a, { picker: true });
         const r = await go([], fake);
         assert.equal(r.code, 1, what);
         assert.match(r.err, /SCHEMA_MISMATCH/, what);
@@ -173,21 +178,23 @@ test('video-top: the industry and the category are given together or not at all;
         assert.equal(r.code, 2, argv.join(' '));
         assert.equal(fake.box.made, 0);
     }
-    const fake = fakeTransport(() => answer([row(0)], 1));
+    const fake = fakeTransport(() => answer([row(0)], 1), { picker: true });
     const r = await go(GIVEN, fake);
     assert.equal(r.code, 0, r.err);
     assert.equal(fake.sent.length, 1);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, PATH], 'a category given by hand skips the category lookup, not the date configuration');
     assert.deepEqual(r.json().category, { industryId: INDUSTRY, categoryId: `${FIRST},${SECOND}`, source: 'given' });
-    const refused = await go([], fakeTransport(() => ({ st: 100704, msg: '测试：服务器错误' })));
+    const refused = await go([], fakeTransport(() => ({ st: 100704, msg: '测试：服务器错误' }), { picker: true }));
     assert.equal(refused.code, 1);
     assert.match(refused.err, /PLATFORM_ERROR.*st 100704/);
-    const login = await go([], fakeTransport(() => ({ st: 10008, msg: '账号未登录' })));
+    assert.doesNotMatch(refused.err, /date configuration/, 'it is the category read that was refused, not the date configuration');
+    const login = await go([], fakeTransport(() => ({ st: 10008, msg: '账号未登录' }), { picker: true }));
     assert.equal(login.code, 77);
 });
 
 test('video-top: each violation says what is wrong — a video cell without its video is named as a missing id, not reported as a missing author', async () => {
     const say = async (mut, re) => {
-        const r = await go(GIVEN, fakeTransport(() => damaged(answer([row(0)], 1), mut)));
+        const r = await go(GIVEN, fakeTransport(() => damaged(answer([row(0)], 1), mut), { picker: true }));
         assert.equal(r.code, 1, String(re));
         assert.match(r.err, re);
     };
@@ -202,7 +209,7 @@ test('video-top: the flags and the ranges are read as themselves — an own row,
     const a = damaged(answer([row(0, { isNew: true }), row(1, { mine: true }), row(2)], 200), (x) => {
         x.data.module_data.video_bring_goods_rank.compass_general_table_value.data[2].cell_info.watch_cnt = metricRange(5, 0, 9);
     });
-    const r = await go(GIVEN, fakeTransport(() => a));
+    const r = await go(GIVEN, fakeTransport(() => a, { picker: true }));
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().rows.map((x) => x.isMyRank), [false, true, false]);
     assert.deepEqual(r.json().rows.map((x) => x.newInRank), ['新上榜', null, null]);
@@ -222,4 +229,31 @@ test('video-top: help is a read command\'s — it names the page\'s endpoint, th
     assert.match(h, /Not verified/);
     assert.equal(Object.hasOwn(videoTop.options, 'execute'), false);
     assert.equal(videoTop.PATH, PATH);
+});
+
+// ---- the window is the page's date picker's, not the clock's (CHANGED 2026-10-10) --------------------------------------------------------------------
+// At 02:38 on 2026-10-10 this command, which sent the 7 days ending "yesterday" by the clock, answered [PLATFORM_ERROR] 罗盘短视频概览榜 page 1: st 20002 — 服务器错误 (the words do not name the dates);
+// at 03:49 the same night, with the picker's window (2026-10-02 … 2026-10-08), the command exited 0. The board's block reads the page's date from the page store the picker writes to (content/static/js/async/1827.045a72d5.js: date_type, begin_date, end_date of dateValue).
+
+test('video-top: the first request is the page\'s date configuration (video_rebuild, /shop/video/overview); the board is asked with the 7 days it gives - a last day with data two days before today - after the category lookup, and the result and ONE note say so', async () => {
+    const fake = fakeTransport((req) => (new URL(req.url).pathname === CATE_PATH ? tree() : answer([row(0)], 200)), { picker: { config: pickerConfig({ latest: LATEST_EARLY }) } });
+    const r = await go([], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, CATE_PATH, PATH]);
+    assertConfigRequest(fake.order[0], { biz: 'video_rebuild', path: '/shop/video/overview' });
+    assert.deepEqual(videoTop.PICKER, { biz: 'video_rebuild', path: '/shop/video/overview' });
+    assert.deepEqual([query(fake.sent[1]).begin_date, query(fake.sent[1]).end_date, query(fake.sent[1]).date_type], ['2026/09/21 00:00:00', '2026/09/27 00:00:00', '21']);
+    assert.deepEqual(r.json().window, { begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.json().dateType, '21');
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘短视频概览榜: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('video-top: with a last day with data of yesterday the board request is byte for byte the one sent before the configuration was read, the result says the window ends yesterday, and the run is silent', async () => {
+    const fake = fakeTransport(() => answer([row(0)], 1), { picker: true });
+    const r = await go(GIVEN, fake);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(fake.sent[0].url, 'https://compass.jinritemai.com/compass_api/shop/video/overview/top_videos?page_no=1&page_size=3&is_asc=false&begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=&industry_id=9&category_id=2000000011%2C2000000021&ranking_type=1');
+    assert.deepEqual(fake.sent[0].headers, [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']]);
+    assert.deepEqual(r.json().window, { begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
+    assert.equal(r.err, '');
 });

@@ -2,11 +2,17 @@
 // projections of the answers of 直播复盘 (page /shop/live-review; captured 2026-09-28 from a shop that had no live session in the window: several answers were legitimately EMPTY).
 //
 // The review page asks about ONE account (author_id, taken from its account list) and sends the same base query to every endpoint, in this order: data_range 0 (商品数据范围: the
-// page's option 0 is 「本店的商品」, 1 「不限」 — only 0 is offered to a non-official account), date_type 21 (近7天), begin_date / end_date ("YYYY/MM/DD 00:00:00", the 7 days ending
-// yesterday), is_activity false, p_date (the epoch seconds of the window's last day at 00:00 Beijing time — on every captured request it equalled the end_date's own epoch: the page takes it
-// from the date picker's max_date, which is yesterday at that hour; a platform whose latest data day lags behind yesterday would make it differ, not checked), app_id 1128 (the Douyin
-// app id: author_info.app_id of the answer) and author_id. Which of the endpoints carry x-e2e-platform is per endpoint (account_overview does; the other seven do not); all carry
-// Agw-Js-Conv: str.
+// page's option 0 is 「本店的商品」, 1 「不限」 — only 0 is offered to a non-official account), date_type 21 (近7天), begin_date / end_date ("YYYY/MM/DD 00:00:00", the 7 days the page's date picker
+// gives, ending the last day with data - yesterday in the daytime), is_activity false, p_date (the epoch seconds of the picker configuration's max_date, the last day with data, at 00:00 Beijing
+// time — on every captured request it equalled the end_date's own epoch), app_id 1128 (the Douyin app id: author_info.app_id of the answer) and author_id. Which of the endpoints carry
+// x-e2e-platform is per endpoint (account_overview does; the other seven do not); all carry Agw-Js-Conv: str.
+//
+// p_date, as the page code sends it (CHANGED 2026-10-10; compass/content/static/js/async/shop_live_review.543fad5a.js, the page's date picker component): the picker is built with bizType
+// "shop_live_review" (@3795) and its onChange puts { date_type, begin_date, end_date, is_activity, p_date: <the picker configuration>.max_date, activity_id } into the page's common parameters (@4778) —
+// the configuration's own top-level max_date (data_range_v2 data.max_date: the last day the platform has data for), not the window's last day and not the clock. The two agree whenever the picker's
+// window ends on the last day with data - on every configuration read on 2026-10-10 (the main window's facts file of that night) and on every captured request. live-review.mjs sends the epoch of
+// the configuration's max_date, and the window's last day for a configuration that names none (max_date 0 with a range of its own for 近7天: not seen; the page would send 0). The window itself is the
+// picker's (live-review.mjs: the configuration is read first and alone).
 //
 // Figures: these answers name a unit by a WORD — nan (the platform's "no value": the page prints "-"), number, price, ratio, time — never by the numeric codes of the table answers.
 // A figure whose unit is nan carries no number here, even when the answer puts one next to it (live_cnt was { unit: "nan", value: n } in the capture: "-"); a missing or non-number

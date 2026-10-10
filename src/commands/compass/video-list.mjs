@@ -2,7 +2,7 @@
 // /shop/video/overview and 账号分析 page /shop/video/self; CP-05). Read only.
 //
 // Same request both pages send (captured 2026-09-28, the two captures identical): GET /compass_api/shop/video/overview/video_list
-//   page_no, page_size 10, begin_date / end_date "YYYY/MM/DD 00:00:00" (the 7 days ending yesterday), date_type 21, activity_id "",
+//   page_no, page_size 10, begin_date / end_date "YYYY/MM/DD 00:00:00" (the page's 近7天 window), date_type 21, activity_id "",
 //   account_type 1, author_id "", range_type 0, cart_type 1, ad_type 0, index_selected watch_cnt,pay_amt,refund_amt,live_pay_amt,
 //   search_pay_amt,lead_shop_pay_amt, sort_field "".
 // The front end's enumerations (video-common.mjs): account_type 1 = 自营账号 (the shop's own accounts), cart_type 1 = IS_CART (videos with a cart),
@@ -23,14 +23,34 @@
 //
 // Units: 3 = fen (the front end's PRICE: value × 0.01 as 元), 5 = count, 2 = TIME (epoch seconds here). Not compared with the page's display.
 //
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 概览 page (/shop/video/overview) asks GET /compass_api/config_center/data_range_v2 with data_type video_rebuild and path /shop/video/overview before it asks this request
+// (capture video-overview.json, 2026-09-28: the configuration at record 84, video_list at 136), and the picker ends its 近7天 window at the last day the platform has data for - usually yesterday, in the early hours the day before.
+// The block reads the picker's value from the page store (content/static/js/async/3085.7fbcc48d.js @8260: the 概览 store's dateValue -> deps -> the video_list service; the picker: 168.1f1c3057.js module 99117; see
+// video-common.mjs VIDEO_PICKERS). The 账号分析 page (/shop/video/self) sends the same request after ITS configuration (capture video-self.json: video_rebuild with path /shop/video/self at record 91, video_list at 123),
+// and the two requests are the same: compared key by key in the raw captures (booleans only), they have the same keys in the same order and, apart from the page's own signature and log parameters, the same value for every
+// key - account_type 1 and cart_type 1 included (ad_type 0 too), equal to what this command sends - and the two captured configuration answers (records 84 and 91) are identical as whole answers. So the filters do not tell
+// the pages apart, and which page's picker this command takes is NOT decided by evidence: the 概览 page's is named because the endpoint is under /overview/ (a choice by name). The two pickers share the bizType and had the same
+// last day with data at 02:44 (the facts file: all 38 pairs read that night had max_date 2026-10-08, the live list's aside); `dy compass date-windows --biz video_rebuild --path /shop/video/overview` and the same with
+// `--path /shop/video/self` show whether they ever differ.
+// This command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass video-list` with no arguments answered [SCHEMA_MISMATCH] 罗盘短视频列表 page 1: "data" is missing, not a list
+// (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the day; the platform's st was 0 and it gave no reason).
+// It now reads the configuration first and alone (picker-window.mjs, through runList's spec.picker: one GET, the picker's own request) and takes the window from it: the configuration's range for 近7天 (data_range_map 21) when
+// it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate,
+// endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the list is asked, with its own error: nothing falls back to
+// "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments; the main window's runs of that night, kept outside the repository): exit 0 at 03:49 on
+// 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered "data" is missing to the clock's at 02:38. NOT SEEN: pages after
+// the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration read included).
+//
 // Not seen: a page after the first, an empty list, a video with a status other than 1 (PUBLIC), an is_ad false video, another sort, account type or
 // cart type. HTTP form: not yet checked.
 
 import { LIST_OPTIONS, READ_HELP, READ_OPTIONS, entityCol, listHelp, metricCol, needId, runList, tableIn } from './analysis-common.mjs';
 import { APP_HEADERS, windowQuery } from './common.mjs';
-import { productOf, videoOf } from './video-common.mjs';
+import { VIDEO_PICKERS, pickerWindowHelp, productOf, seenWithPicker, videoOf } from './video-common.mjs';
 
 export const PATH = '/compass_api/shop/video/overview/video_list';
+/** The 概览 page's date picker (video-common.mjs VIDEO_PICKERS; the header says why this one of the two pages'). */
+export const PICKER = VIDEO_PICKERS.overview;
 export const PAGE_SIZE = 10;
 export const METRICS = Object.freeze(['watch_cnt', 'pay_amt', 'refund_amt', 'live_pay_amt', 'search_pay_amt', 'lead_shop_pay_amt']);
 const WHAT = '罗盘短视频列表';
@@ -40,15 +60,14 @@ export const options = { ...LIST_OPTIONS, ...READ_OPTIONS };
 export const help = `dy compass video-list — 罗盘 短视频: the shop's own short videos and their sales, last 7 days (read only)
 
 ${listHelp(PAGE_SIZE)}${READ_HELP}
-Window: the page's own 近7天 (date_type 21, the 7 days ending yesterday, Beijing time); the page's other filters are fixed to what its request
-carries: 自营账号 (account_type 1), 挂车 (cart_type 1), all ad types, all accounts (author_id ""), ordered by pay_amt, largest first. No
-other value has been seen sent to this endpoint, so none is offered.
+${pickerWindowHelp(PICKER, seenWithPicker('answered "data" is missing (st 0, no reason given)'),
+    'The page\'s other filters are fixed to what its request carries: 自营账号 (account_type 1), 挂车 (cart_type 1), all ad types, all accounts (author_id ""), ordered by pay_amt, largest first. No other value has been seen sent to this endpoint, so none is offered.')}
 Each row: video { videoId, title, publishTime (Beijing time; also publishTimestamp, the platform's epoch seconds), duration (the platform's
 number, unit not stated), status / statusName (the front end's video enum: PUBLIC …), isEcom, isAd, author { authorId, name, shortId, fansCnt } },
 product { productId, name, salePrice (the platform's number; unit not established for this cell) } and metrics — { value, unit, unitCode,
 lastValue (the 7 days before), changeRatio, share, benchmark } for watch_cnt (count), pay_amt, refund_amt, live_pay_amt, search_pay_amt and
 lead_shop_pay_amt (fen = 分, the page shows 元 = / 100). A metric of unit none has no figure (null, never 0). total is the platform's own count.
-Not verified: the page's display, pages after the first, an empty list, what the four sub-amounts count beyond their names, the HTTP form.
+Not verified: the page's display, pages after the first, an empty list, what the four sub-amounts count beyond their names, other hours and days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => row?.cell_info?.video?.video?.video_id;
@@ -69,7 +88,7 @@ export function videoRow(row) {
 
 export function run(opts, ctx) {
     return runList(opts, ctx, {
-        command: 'video-list', label: '罗盘短视频列表', path: PATH, pageSize: PAGE_SIZE, window: 'last7', headers: APP_HEADERS,
+        command: 'video-list', label: WHAT, path: PATH, pageSize: PAGE_SIZE, window: 'last7', picker: PICKER, headers: APP_HEADERS,
         query: (page, pageSize, w) => ({
             page_no: String(page), page_size: String(pageSize), ...windowQuery(w), activity_id: '', account_type: '1', author_id: '', range_type: '0',
             cart_type: '1', ad_type: '0', index_selected: METRICS.join(','), sort_field: '',

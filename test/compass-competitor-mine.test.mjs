@@ -1,11 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as competitorMine from '../src/commands/compass/competitor-mine.mjs';
-import { fakeTransport, readMatrix, run } from './compass-analysis-harness.mjs';
+import { fakeTransport as baseFakeTransport, readMatrix, run } from './compass-analysis-harness.mjs';
+import { fakeFetch, run as runHttp, sessionAt } from './http-helpers.mjs';
+import { LATEST_EARLY, NOW, RANGE, assertConfigRequest, pathsOf, pickerConfig, withPickerFetch } from './compass-picker-fixtures.mjs';
 
 // `compass competitor-mine` (CP-14, the own side only) against a stand-in platform. Every number and text here is made up; the shape is the one the 2026-09-28 page capture
 // showed. The test clock is 2026-09-29 10:00 Beijing time: the last 7 days are 2026-09-22 … 2026-09-28.
 
+// The command reads its page's date picker first (picker-window.mjs): the stand-in answers the configuration (compass-picker-fixtures.mjs; the last day with data is yesterday of the harness's clock unless a
+// test says otherwise), `fake.sent` keeps the command's own request and `fake.order` lists every request.
+const fakeTransport = (handler, picker = true) => baseFakeTransport(handler, { picker });
 const COMMANDS = { compass: { 'competitor-mine': competitorMine } };
 const APP = [['x-e2e-platform', 'compass'], ['Agw-Js-Conv', 'str']];
 
@@ -26,10 +31,11 @@ const at = (key, fn) => (a) => fn(a.data[key]);
 const unitName = { price: 'fen', number: 'count', ratio: 'ratio' };
 
 readMatrix({
+    picker: { biz: 'shop_competitor_analysis', path: '/shop/race-contrast' }, pickerLabel: '罗盘竞店分析我的店铺',
     command: 'competitor-mine', mod: competitorMine, path: competitorMine.PATH,
     expectedQuery: () => ({ begin_date: '2026/09/22 00:00:00', end_date: '2026/09/28 00:00:00', date_type: '21', activity_id: '' }), answer,
     expectResult: (res) => {
-        assert.deepEqual(res.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+        assert.deepEqual(res.window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28', latestDate: '2026-09-28', endsYesterday: true, from: 'data_range_map 21' });
         assert.deepEqual(res.indicators.map((i) => i.indicator), ROWS.map(([k]) => k), 'in the platform\'s order');
         assert.deepEqual(res.indicators, ROWS.map(([key, u, v, cu, c], i) => ({
             indicator: key, label: `标签${key}`, tip: i % 2 === 0 ? `说明${key}` : null,
@@ -112,4 +118,73 @@ test('competitor-mine: help says the competitors are not read and what identity 
     assert.match(h, /Not verified/);
     assert.equal(Object.hasOwn(competitorMine.options, 'execute'), false);
     assert.equal(Object.hasOwn(competitorMine.options, 'compare-ids'), false);
+});
+
+// ---- the command reads its page's date picker first ---------------------------------------------------------------------------------------
+// The 竞店分析 page (/shop/race-contrast) asks GET data_range_v2 once, with data_type shop_competitor_analysis and that path (capture race-contrast.json, 2026-09-28: record 69, before my_shop_data at 72). The page's code
+// (shop_market/static/js/6179.e53cece4.js) says the same: the page component makes the picker with bizType shop_competitor_analysis (@59592), whose onChange is the store's changeData (@59528), and the own-shop header
+// component, rendered inside it, asks my_shop_data with `{...date}` (@31648, `date` read from the store @31123). At 02:38 on 2026-10-10 this command, which sent a window ending "yesterday" by the clock, was refused:
+// st 100008 「日期校验失败」.
+
+const MINE_PICKER = { biz: 'shop_competitor_analysis', path: '/shop/race-contrast' };
+/** The request this command sent before it read the configuration, with the test clock (captured from the parent commit): the usual case must still send exactly this. */
+const MINE_URL_BEFORE = 'https://compass.jinritemai.com/compass_api/shop/mall/competitor_analysis/my_shop_data?begin_date=2026%2F09%2F22+00%3A00%3A00&end_date=2026%2F09%2F28+00%3A00%3A00&date_type=21&activity_id=';
+
+test('competitor-mine: the first request is the page\'s date configuration (shop_competitor_analysis, /shop/race-contrast); my_shop_data is asked second with the dates it gives - a last day with data two days before today, and the request does not carry yesterday', async () => {
+    const fake = fakeTransport(() => answer(), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'competitor-mine'], fake, COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, competitorMine.PATH], 'the configuration alone first, then the own-shop request');
+    assertConfigRequest(fake.order[0], MINE_PICKER);
+    assert.deepEqual(competitorMine.PICKER, MINE_PICKER);
+    assert.deepEqual(Object.fromEntries(new URL(fake.sent[0].url).searchParams), { begin_date: '2026/09/21 00:00:00', end_date: '2026/09/27 00:00:00', date_type: '21', activity_id: '' });
+    assert.doesNotMatch(fake.sent[0].url, /2026%2F09%2F28/, 'yesterday (2026-09-28) is not asked for');
+    assert.deepEqual(r.json().window, { dateType: '21', dateTypeName: '近7天', begin: '2026-09-21', end: '2026-09-27', latestDate: '2026-09-27', endsYesterday: false, from: 'data_range_map 21' });
+    assert.equal(r.err, '[WINDOW_NOT_YESTERDAY] 罗盘竞店分析我的店铺: the platform has data up to 2026-09-27; the 近7天 window is 2026-09-21 … 2026-09-27 — yesterday\'s data (2026-09-28) is not ready yet\n');
+});
+
+test('competitor-mine: with a last day with data of yesterday the request is byte-for-byte the one sent before the configuration was read (the app\'s two headers included), and the run is silent', async () => {
+    const fake = fakeTransport(() => answer());
+    const r = await run(['compass', 'competitor-mine'], fake, COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, competitorMine.PATH]);
+    assert.equal(fake.sent[0].url, MINE_URL_BEFORE);
+    assert.equal(fake.sent[0].method, 'GET');
+    assert.equal(fake.sent[0].body, null);
+    assert.deepEqual(fake.sent[0].headers, APP);
+    assert.equal(r.err, '');
+    const bare = fakeTransport(() => answer(), { config: pickerConfig({ without: [21] }) });
+    const b = await run(['compass', 'competitor-mine'], bare, COMMANDS);
+    assert.equal(bare.sent[0].url, MINE_URL_BEFORE, 'the picker\'s own rule without an entry for 近7天: the 7 days ending the last day with data - the same window');
+    assert.equal(b.json().window.from, 'max_date − 6 days');
+});
+
+test('competitor-mine over HTTP: the configuration read is a platform request of the same transport - the calls are the configuration, then my_shop_data, and platformRequests is 2', async () => {
+    const f = fakeFetch(withPickerFetch(() => answer()));
+    const r = await runHttp(['compass', 'competitor-mine', '--transport', 'http', '--session-file', sessionAt(['compass'])], { fetch: f, extra: { commands: COMMANDS, now: NOW } });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).pathname), [RANGE, competitorMine.PATH]);
+    assert.equal(r.json().transport.kind, 'http');
+    assert.equal(r.json().transport.platformRequests, 2, 'one transport carried both requests, and counted both');
+});
+
+test('competitor-mine: --raw changes nothing about the window; the configuration is read once and the note is one', async () => {
+    const fake = fakeTransport(() => answer(), { config: pickerConfig({ latest: LATEST_EARLY }) });
+    const r = await run(['compass', 'competitor-mine', '--raw'], fake, COMMANDS);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pathsOf(fake.order), [RANGE, competitorMine.PATH]);
+    assert.equal(r.json().window.endsYesterday, false);
+    assert.equal(r.err.split('\n').filter(Boolean).length, 1);
+});
+
+test('competitor-mine: help says where the window comes from - the picker, the live refusal, the note, a configuration that cannot be read - and what was not seen', () => {
+    const h = competitorMine.help;
+    assert.match(h, /data_type\s+shop_competitor_analysis,\s+path\s+\/shop\/race-contrast/, 'the picker\'s data_type and path');
+    assert.match(h, /data_range_map|min_date/);
+    assert.match(h, /found\s+live\s+at\s+02:38\s+on\s+2026-10-10/i);
+    assert.match(h, /\[WINDOW_NOT_YESTERDAY\]/);
+    assert.match(h, /latestDate/);
+    assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
+    assert.match(h, /compass date-windows --biz shop_competitor_analysis --path \/shop\/race-contrast/);
+    assert.match(h, /Not verified: .*other\s+hours\s+and\s+days/s);
 });

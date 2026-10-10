@@ -6,8 +6,24 @@
 //   version 1, trend_type pay_amt.
 // index_name / trend_type pay_amt is the only indicator this trend was ever requested for (the page draws it for the first
 // card); other values are not offered. The page's own code shows the other trend_type it can send: a radio with 「按金额」
-// (pay_amt, the one requested here) and 「按占比」 (pay_amt_ratio, by share) — never requested, so not offered. Nor is any other window: date_type 21 (近7天, the 7 days ending yesterday, Beijing
-// time) is the only one ever sent to this endpoint.
+// (pay_amt, the one requested here) and 「按占比」 (pay_amt_ratio, by share) — never requested, so not offered. Nor is any other window: date_type 21 (近7天) is the only one ever sent to this endpoint.
+//
+// The window's dates are the page's date picker's, not the clock's (CHANGED 2026-10-10). The 搜索 › 流量分析 page asks GET /compass_api/config_center/data_range_v2 with data_type compass_search_core_data and
+// path /shop/search/traffic-analysis before it asks this request (capture search-overview.json, 2026-09-28: the configuration at record 166, overview_data_trend at 171), and the picker ends its 近7天 window at the
+// last day the platform has data for - usually yesterday, in the early hours the day before. The page asks the configuration of three pickers on load (records 163 and 165: search_operation_diagnosis; 166:
+// compass_search_core_data), so which one this request follows is established from the page code, not from the order: the page's core-data store sends overview_data_trend (getDetailData) with the same
+// dateValue as overview_data, and that dateValue is written by the picker built with bizType "compass_search_core_data" (search/static/js/async/search_traffic_analysis.ad0bff86.js @17731, @193612, @132568). This
+// command used to send the 7 days ending yesterday by the clock; at 02:38 on 2026-10-10 `dy compass search-trend` with no arguments answered [PLATFORM_ERROR] st 621100702 :: 罗盘搜索概况趋势: st <digits> —
+// 系统内部异常，请稍后重试 (found live, read only, in the main window's sweep of the 107 罗盘 read commands; the configurations read at 02:44 said the last day with data was 2026-10-08, two days before the
+// day). That is NOT the date refusal (st 100008) that 48 of those commands got, so it is not known that the window was the cause: the same defaults had worked in the daytime (2026-09-29, the 7 days 09-22 … 09-28).
+// The command now reads the configuration first and alone (src/commands/compass/picker-window.mjs: one GET, the picker's own request) and takes the window from it: the configuration's range for 近7天
+// (data_range_map 21) when it sets both dates, else the 7 days ending its max_date; the chart's points are then checked against that window's days (seven, labelled MM/DD). When the window does not end
+// yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a
+// verification wall 76, a login that is gone 77, another shape) ends the run before the request, with its own error: nothing falls back to "yesterday" and nothing is retried.
+// SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
+// configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38, with the clock's window (ending 2026-10-09), it had answered
+// st 621100702 (above): with the picker's window it answered, and no run of the clock's window after 02:38 is recorded, so the window and the later hour are not told apart. NOT SEEN: the rows against the page's
+// display; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (seen 2026-09-28): { st: 0, msg: "", data: { module_data: { mall_search_core_data: { … },
 //   mall_search_core_data_trend: { unify_chart_info: { axis_config: [{ index_name, index_display, index_tip }…], axis_data:
@@ -29,14 +45,19 @@
 // Not seen: another indicator, another window, an empty trend (refused, see above), a shop with fewer benchmark lines. HTTP form:
 // not yet checked.
 
-import { beijingDate, objectField, readJson, rowsField } from '../../read.mjs';
+import { objectField, readJson, rowsField } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
 import { SITES } from '../../sites.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
-import { RANK_DATE_TYPE_NAME, cellValue, isObject, last7Days, mismatch, nowOf, unitName, windowQuery } from './market-common.mjs';
+import { pickerFields } from './common.mjs';
+import { RANK_DATE_TYPE_NAME, cellValue, isObject, mismatch, unitName, windowQuery } from './market-common.mjs';
+import { pickerWindow } from './picker-window.mjs';
 
 export const INDICATOR = 'pay_amt';
+/** The date picker of the page this chart belongs to (搜索 › 流量分析, /shop/search/traffic-analysis; the core-data section's): its configuration is read first, and the window follows from it (see the header). */
+export const PICKER = Object.freeze({ biz: 'compass_search_core_data', path: '/shop/search/traffic-analysis' });
+const LABEL = '罗盘搜索概况趋势';
 
 export const options = { raw: { type: 'boolean' }, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' } };
 
@@ -46,15 +67,23 @@ export const help = `dy compass search-trend — 罗盘 搜索分析: the daily 
   --no-open            do not open a background tab when no 罗盘 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21, the 7 days ending yesterday, Beijing time); no other window has been seen
-sent to this endpoint, so none is offered. Only the ${INDICATOR} trend has been requested (the page's first card).
+Window: the page's own ${RANK_DATE_TYPE_NAME} (date_type 21) — the 7 days the page's date picker gives, ending the last day the platform has data for (usually yesterday, Beijing time; in the early hours the day
+before). The command reads the picker's date configuration first (GET /compass_api/config_center/data_range_v2, data_type ${PICKER.biz}, path ${PICKER.path}; one request, before any other, alone) and takes the
+configuration's own range for 近7天 (min_date … max_date) when it sets both (not 0), otherwise the 7 days ending its max_date (the last day with data). The clock does not decide: found live at 02:38 on 2026-10-10
+this command, which sent the 7 days ending yesterday (2026-10-09), answered st 621100702 「系统内部异常，请稍后重试」 (not the date refusal st 100008); the configurations
+read at 02:44 said the platform's last day with data was 2026-10-08, and with the picker's window (2026-10-02 … 2026-10-08) the command exited 0 at 03:52 and again at 04:08
+(read only, page transport, default arguments) - no run of the clock's window after 02:38 is recorded, so the window and the later hour are not told apart. When the window does not end yesterday (Beijing) one note says so on stderr — [WINDOW_NOT_YESTERDAY], before the page's request — and the
+result's window says it too: { begin, end, latestDate (the configuration's last day with data), endsYesterday, from (data_range_map 21, or max_date − 6 days) }. A configuration that cannot be read (an error, a
+verification wall, a login that is gone, another shape) ends the run before the page's request, with its own error: nothing falls back to "yesterday" and nothing is retried. compass date-windows --biz ${PICKER.biz}
+--path ${PICKER.path} shows what the page reads. No other window has been seen sent to this endpoint, so none is offered. Only the ${INDICATOR} trend has been requested (the page's first card).
 "series": one entry per line of the chart — pay_amt (the page's label 本店搜索用户支付金额: the shop's own search-user pay
 amount) and the three peer lines the page labels 同行基准, 同行标杆 and 同行顶尖 (pay_amt_medium_benchmark, pay_amt_good_benchmark,
 pay_amt_top_benchmark; what peers they are computed from is not stated) — each with unit (fen = 分, the page shows
 元 = / 100), unitCode and "points": [{ date, label, value }] (date = the window day whose MM/DD is the point's label, null
 if none; value in the series' unit). Every line has one point per window day (seven); another count of points for the requested
-pay_amt line, or a partial peer line (only an empty one passes), is SCHEMA_MISMATCH. Not verified: the page's display, other
-indicators and windows.
+pay_amt line, or a partial peer line (only an empty one passes), is SCHEMA_MISMATCH. Not verified: the page's display (no row
+was compared with it), other indicators and windows; the HTTP form (the configuration read included: over HTTP only the shop_product_list
+picker's was read, at 02:56).
 `;
 
 /** The chart's series from one overview_data_trend answer, checked against the contract above. Exported for tests. */
@@ -91,20 +120,21 @@ export function trendSeries(json, window, what = 'search-trend') {
 
 export async function run(opts, ctx) {
     const site = SITES.compass;
-    const window = last7Days(beijingDate(0, nowOf(ctx)));
     const t = await makeTransport(site, opts, ctx);
     try {
+        // the page's date picker reads its configuration first and the chart waits for the window it gives: so does this command - one read, alone, before the request
+        const window = await pickerWindow(t, site, ctx, PICKER, 'last7', LABEL);
         const request = buildRequest({
             site, path: '/compass_api/shop/mall/search_analysis/overview_data_trend',
             query: { ...windowQuery(window), operate_type: '0', content_type: '0', index_name: INDICATOR, version: '1', trend_type: INDICATOR },
         });
-        const json = await readJson(t, site, request, { what: '罗盘搜索概况趋势' });
+        const json = await readJson(t, site, request, { what: LABEL });
         // The answer is checked with --raw too: a changed answer is never returned as if it were the page's.
         const series = trendSeries(json, window);
         return {
             result: {
                 site: site.id, command: 'search-trend', dateType: window.dateType, dateTypeName: RANK_DATE_TYPE_NAME,
-                window: { begin: window.begin, end: window.end }, indicator: INDICATOR,
+                window: { begin: window.begin, end: window.end, ...pickerFields(window) }, indicator: INDICATOR,
                 ...(opts.raw ? { response: json } : { series }),
             },
         };

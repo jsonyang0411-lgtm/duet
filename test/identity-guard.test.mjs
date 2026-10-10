@@ -660,6 +660,7 @@ const MIN_ARGS = {
     'qianchuan ai-repair-auto-approve': ['--to', 'off'],
     'qianchuan plan-upgrade-overall': ['--id', '1000000000000000001'],
     'qianchuan plan-downgrade-uni': ['--id', '1000000000000000001', '--roi', '2.5'],
+    'qianchuan plan-create-overall-product': ['--name', 'test', '--product', '1000000000000000011', '--aweme', '9200000000000011', '--budget', '300', '--roi', '2.5', '--qcpx', 'off'],
 };
 
 test('EVERY named command runs the precheck: given an expectation and another login it sends the identity request and nothing else (79)', async () => {

@@ -7,6 +7,7 @@ import * as timeout from '../src/commands/compass/logistics-timeout.mjs';
 import * as trend from '../src/commands/compass/logistics-trend.mjs';
 import { BREAKDOWN_METRICS, DIMENSIONS, OVERVIEW_STAGES, TREND_STAGES } from '../src/commands/compass/logistics-common.mjs';
 import { NOW, bodyOf, damaged, fakeTransport, headerOf, listMatrix, query, readMatrix, run } from './compass-analysis-harness.mjs';
+import { addDays } from './compass-picker-fixtures.mjs';
 
 // 罗盘 物流 (logistics timeliness) reads: overview, trend, breakdown (product / site / route) and the timeout counts. Every number and text here is made up; the answer
 // shapes are the ones the 2026-09-28 capture of getTimelinessOverview / getTimelinessTrend / getTimelinessDimList / getTimeoutOrderCount showed. The clock is the
@@ -210,6 +211,7 @@ readMatrix({
     answer: trendAnswer,
     expectResult: (r) => {
         assert.deepEqual(r.window, { dateType: '7d', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+        assert.deepEqual(r.answerWindow, { begin: '2026-09-22', end: '2026-09-28', sameAsWindow: true }, 'the days the platform answered: here the days asked for');
         assert.equal(r.updatedTimestamp, UPDATE);
         assert.deepEqual(r.stages.map((s) => [s.stage, s.metrics.length]), [['shipStage', 5], ['collectStage', 3], ['arriveStage', 5]]);
         for (const s of r.stages) {
@@ -295,6 +297,141 @@ test('logistics-trend: the request is the overview\'s body with the captured hea
     assert.equal(ship[0].series[0].points[0].value, 0);
     assert.equal(ship[0].series[0].points[2].promotionLabel, null);
     assert.equal(ship.at(-1).key, 'newRate');
+});
+
+// ---- trend: the days the platform answered --------------------------------------------------------------------------------------
+// At 02:38 on 2026-10-10 `compass logistics-trend` (its POST asks for the 7 days ending yesterday by the clock, 2026-10-09) was refused by its own answer check: SCHEMA_MISMATCH, "a point is dated
+// 2026-10-02 where the window's day is 2026-10-03" (the main window's sweep, facts file compass-night-windows-facts.md section 2) - the 物流 gateway did not refuse the date as the compass_api endpoints do
+// (st 100008), it answered the series of its own last day. The 物流 page has no date picker and asks no date configuration (capture logistics.json: no data_range_v2; the page code of the logistics app: none);
+// it sends yesterday by the browser's clock and draws the chart from the points' OWN dates: it merges the series by each point's date, sorts them and labels the axis MM/DD from the date it found there
+// (async/5838.203845d4.js @40000, function iD), whatever day it asked for. So the command reports the days the platform answered, as the page does - but it accepts nothing it cannot account for: exactly
+// the seven days of the window in number, consecutive, the same in every series, ending no later than the day asked for. The days it asked for stay the result's `window`.
+
+/** The trend answer with every point dated by `days` (by position), on every series of every metric - or, with `fn(stage, metric, series)`, a day list of its own for a series. */
+function trendOn(days, fn = null) {
+    return damaged(trendAnswer(), (a) => {
+        for (const stage of ['shipStage', 'collectStage', 'arriveStage']) {
+            for (const m of a.data[stage].metrics) {
+                for (const line of m.series) {
+                    const own = fn ? fn(stage, m, line) ?? days : days;
+                    line.points.forEach((p, i) => { p.date = own[i]; });
+                }
+            }
+        }
+    });
+}
+const shifted = (n) => DAYS.map((d) => addDays(d, n));
+const goTrend = (answer, argv = []) => {
+    const fake = fakeTransport(() => answer);
+    return run(['compass', 'logistics-trend', ...argv], fake, COMMANDS).then((r) => ({ ...r, fake }));
+};
+
+test('logistics-trend: when the platform answers the seven days ending the day before the day asked for, the result reports the days it answered - the points carry their own dates, answerWindow says so, window stays the days asked for - and one line on stderr says it', async () => {
+    const r = await goTrend(trendOn(shifted(-1)));
+    assert.equal(r.code, 0, r.err);
+    const res = r.json();
+    assert.deepEqual(res.window, { dateType: '7d', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' }, 'the days asked for');
+    assert.deepEqual(res.answerWindow, { begin: '2026-09-21', end: '2026-09-27', sameAsWindow: false }, 'the days the platform answered');
+    for (const stage of res.stages) for (const m of stage.metrics) for (const line of m.series) assert.deepEqual(line.points.map((p) => p.date), shifted(-1), `${stage.stage} ${m.key} ${line.group}`);
+    assert.deepEqual(bodyOf(r.fake.sent[0]), overviewBody(), 'what was asked is what it always was: the 7 days ending yesterday by the clock');
+    assert.equal(r.err, '[ANSWER_WINDOW_DIFFERS] 罗盘物流时效趋势: the platform answered the 7 days 2026-09-21 … 2026-09-27, not the 7 days 2026-09-22 … 2026-09-28 that were asked for; the points carry the platform\'s own dates\n');
+    assert.equal(r.fake.sent.length, 1);
+    // the values are the platform's, read as themselves, on whatever days they are
+    assert.deepEqual(res.stages[0].metrics[0].series[0].points.map((p) => p.value), TREND_DATA.shipStage.metrics[0].series[0].points.map((p) => p.value));
+});
+
+test('logistics-trend: an answer on the days asked for says answerWindow.sameAsWindow true and nothing on stderr; the days answered several days before are reported the same way as one day before', async () => {
+    const same = await goTrend(trendAnswer());
+    assert.equal(same.code, 0, same.err);
+    assert.deepEqual(same.json().answerWindow, { begin: '2026-09-22', end: '2026-09-28', sameAsWindow: true });
+    assert.equal(same.err, '');
+    const older = await goTrend(trendOn(shifted(-3)));
+    assert.equal(older.code, 0, older.err);
+    assert.deepEqual(older.json().answerWindow, { begin: '2026-09-19', end: '2026-09-25', sameAsWindow: false });
+    assert.match(older.err, /^\[ANSWER_WINDOW_DIFFERS\] 罗盘物流时效趋势: the platform answered the 7 days 2026-09-19 … 2026-09-25, not the 7 days 2026-09-22 … 2026-09-28 that were asked for/);
+    assert.equal(older.err.split('\n').filter(Boolean).length, 1, 'one line, not one per series');
+});
+
+test('logistics-trend: consecutive days are consecutive on the calendar, not by digits - across a month boundary the answered days are reported, and a day that only looks like the next one is refused', async () => {
+    // 2026-10-03 10:00 Beijing: the days asked for are 2026-09-26 … 2026-10-02; the platform answers the seven days ending 2026-10-01
+    const at = async (answer) => {
+        const fake = fakeTransport(() => answer);
+        const out = [];
+        const err = [];
+        const code = await main(['compass', 'logistics-trend'], { stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => err.push(x) }, env: {}, makeTransport: fake.make, commands: COMMANDS, now: () => Date.parse('2026-10-03T10:00:00+08:00') });
+        return { code, out: out.join(''), err: err.join(''), fake };
+    };
+    const crossing = ['2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28', '2026-09-29', '2026-09-30', '2026-10-01'];
+    const ok = await at(trendOn(crossing));
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(bodyOf(ok.fake.sent[0]).endDate, '20261002');
+    assert.deepEqual(JSON.parse(ok.out).window, { dateType: '7d', dateTypeName: '近7天', begin: '2026-09-26', end: '2026-10-02' });
+    assert.deepEqual(JSON.parse(ok.out).answerWindow, { begin: '2026-09-25', end: '2026-10-01', sameAsWindow: false });
+    const exact = await at(trendOn(['2026-09-26', '2026-09-27', '2026-09-28', '2026-09-29', '2026-09-30', '2026-10-01', '2026-10-02']));
+    assert.equal(exact.code, 0, exact.err);
+    assert.deepEqual(JSON.parse(exact.out).answerWindow, { begin: '2026-09-26', end: '2026-10-02', sameAsWindow: true });
+    assert.equal(exact.err, '');
+    // 09-30 followed by 10-02 is a gap, 09-30 followed by 10-01 is not; the digits alone would call 10-01 after 09-30 "not +1"
+    const gap = await at(trendOn(['2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28', '2026-09-29', '2026-09-30', '2026-10-02']));
+    assert.equal(gap.code, 1);
+    assert.match(gap.err, /SCHEMA_MISMATCH/);
+});
+
+test('logistics-trend: --raw keeps the platform\'s whole answer and still says which days it covers', async () => {
+    const answer = trendOn(shifted(-1));
+    const r = await goTrend(answer, ['--raw']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().response, answer);
+    assert.deepEqual(r.json().answerWindow, { begin: '2026-09-21', end: '2026-09-27', sameAsWindow: false });
+    assert.deepEqual(r.json().window, { dateType: '7d', dateTypeName: '近7天', begin: '2026-09-22', end: '2026-09-28' });
+    assert.equal(r.json().stages, undefined);
+    assert.match(r.err, /^\[ANSWER_WINDOW_DIFFERS\]/);
+});
+
+test('logistics-trend: what the check does not accept stays SCHEMA_MISMATCH - a series that ends after the day asked for, days with a gap, out of order, repeated, not calendar days, series that disagree - and nothing is printed, not even the note', async () => {
+    const gap = DAYS.map((d, i) => (i < 3 ? d : addDays(d, 1))).slice(0, 7); // 09-22, 09-23, 09-24, 09-26 … 09-29: a day missing, and it ends after the day asked for
+    const cases = {
+        'the series end one day after the day asked for': trendOn(shifted(1)),
+        'the series end a week after the day asked for': trendOn(shifted(7)),
+        'seven days with a day missing, ending on the day asked for': trendOn(['2026-09-21', '2026-09-22', '2026-09-23', '2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28']),
+        'a gap inside seven days that end before the day asked for': trendOn(['2026-09-20', '2026-09-21', '2026-09-22', '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27']),
+        'a gap that moves the end past the day asked for': trendOn(gap),
+        'seven days in descending order': trendOn([...DAYS].reverse()),
+        'seven days out of order': trendOn(['2026-09-23', '2026-09-22', '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28']),
+        'a day twice': trendOn(['2026-09-22', '2026-09-22', '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28']),
+        'a date that is not a calendar day': trendOn(['2026-09-22', '2026-09-23', '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27', '2026-02-30']),
+        // JavaScript's Date takes 2026-02-29 for March 1st: here the digits "go on" as consecutive days only if that day is believed - nothing else is wrong with the series
+        'a date that does not exist, where the days go on as if it did': trendOn(['2026-02-27', '2026-02-28', '2026-02-29', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05']),
+        'a date in another form': trendOn(DAYS.map((d) => d.replace(/-/g, '/'))),
+        'a date without leading zeros': trendOn(DAYS.map((d) => d.replace('-09-2', '-9-2'))),
+        'a date that is a number': trendOn(DAYS.map((d) => Number(d.replace(/-/g, '')))),
+        'the industry line on other days than the shop line': trendOn(DAYS, (stage, m, line) => (line.groupKey === 'industry' ? shifted(-1) : null)),
+        'one metric on other days than the others': trendOn(DAYS, (stage, m) => (stage === 'collectStage' && m.metricKey === 'collectRate' ? shifted(-1) : null)),
+        'one stage on other days than the others': trendOn(DAYS, (stage) => (stage === 'arriveStage' ? shifted(-2) : null)),
+        'six points on days that would end before the day asked for': damaged(trendOn(shifted(-1)), (a) => { a.data.shipStage.metrics[0].series[0].points.pop(); }),
+        'six points in every series (a shorter window than the seven asked for)': damaged(trendOn(shifted(-1)), (a) => {
+            for (const stage of ['shipStage', 'collectStage', 'arriveStage']) for (const m of a.data[stage].metrics) for (const line of m.series) line.points.pop();
+        }),
+        'eight points': damaged(trendAnswer(), (a) => { const p = a.data.shipStage.metrics[0].series[0].points; p.push({ ...p[6], date: '2026-09-29' }); }),
+    };
+    for (const [what, answer] of Object.entries(cases)) {
+        const r = await goTrend(answer);
+        assert.equal(r.code, 1, `${what}: ${r.err}`);
+        assert.match(r.err, /SCHEMA_MISMATCH/, what);
+        assert.equal(r.out, '', `${what}: nothing is printed as a result`);
+        assert.doesNotMatch(r.err, /ANSWER_WINDOW_DIFFERS/, `${what}: a refused answer is not described as a window`);
+    }
+});
+
+test('logistics-trend: the help says that the platform may answer other days than the ones asked for, what is accepted and what the result reports', () => {
+    const h = trend.help;
+    assert.match(h, /answerWindow/);
+    assert.match(h, /sameAsWindow/);
+    assert.match(h, /\[ANSWER_WINDOW_DIFFERS\]/);
+    assert.match(h, /consecutive/);
+    assert.match(h, /no later than the day/);
+    assert.match(h, /02:38 on 2026-10-10/);
+    assert.match(h, /has no date picker/);
 });
 
 // ---- timeout counts ---------------------------------------------------------------------------------------------------------------
