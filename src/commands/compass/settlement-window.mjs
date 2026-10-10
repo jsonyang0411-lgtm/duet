@@ -34,10 +34,9 @@
 // (`dy api --execute`, one GET each, the header Agw-Js-Conv: str alone): st 0, the fields of a data_range_v2 answer, max_date 2026-10-08, data_range_map keys 2-8, 20, 21, 22, 23, 24 and 29 - an entry of its own for 近1天 (20), 2026-10-08 … 2026-10-08, which the
 // data_range_v2 answers of 02:44 did not have -, 21 = 2026-10-02 … 2026-10-08 and 23 = 2026-09-09 … 2026-10-08, max_range 0. The six commands were then run once each with the configuration read first, at 04:06 the same night (no arguments): exit 0, with the window
 // of their picker, accepted by the platform on their endpoints, which had answered the clock's window with st 100008 at 02:38 and still at 03:48 (before they were converted).
-// Every run of the six with the configuration read first was made on 2026-10-10. The daytime sweeps of that day (07:47 and 09:14, docs/VALIDATION.md sections 49 and 50) did not show the six alike, so what they showed is
-// told in each command's own header, not here: at 09:14 the picker of settlement, settlement-overview, settlement-trend and settlement-breakdown had yesterday's data (a window that ends yesterday, no note); the picker of
-// settlement-ads and settlement-ad-items still ended the day before. NOT SEEN: for settlement-ads and settlement-ad-items the daytime form (a window that ends yesterday); for all six, other days and the HTTP form of the
-// configuration read.
+// Every run of the six with the configuration read first was made on 2026-10-10. The daytime sweeps of that day (07:47, 09:14 and 15:34, docs/VALIDATION.md sections 49, 50 and 51) showed the six at different hours, so
+// what each showed is told in each command's own header, not here: at 09:14 the picker of settlement, settlement-overview, settlement-trend and settlement-breakdown had yesterday's data (a window that ends yesterday, no
+// note); the picker of settlement-ads and settlement-ad-items still ended the day before, and had yesterday's data at 15:34. NOT SEEN (all six): other days; the HTTP form of the configuration read.
 
 /** The 收支概览 section's picker (the page's income / expense overview: the 收支指标 cards, the trend and the structure chart): GET date_range_v3 with this scene_key. */
 export const OVERVIEW_PICKER = Object.freeze({ endpoint: 'date_range_v3', sceneKey: 'trade_shop_trade_income_expense_overview' });

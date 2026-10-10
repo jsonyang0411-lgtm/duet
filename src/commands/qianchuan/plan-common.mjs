@@ -228,7 +228,7 @@ to a file and give it with --agreement (the list as it is printed is not an agre
 
 /**
  * The availability of a command, in the four levels the ledger keeps apart. Same words in every help. `ran` says what has been run for real (every item names the section of docs/VALIDATION.md that
- * records it), `notRun` what has not; the first real test was on 2026-09-30, the latest on a 乘方 plan on 2026-10-10 (section 44).
+ * records it), `notRun` what has not; the first real test was on 2026-09-30, the latest on a 乘方 plan on 2026-10-10 (section 51; sections 44 and 49 before it).
  */
 export const availability = (evidence, ran, notRun) => `Availability: registered and previewable; execution path implemented and verified OFFLINE against a fake platform.
 Run for real (authorized runs, each on test objects this tool had made itself and each read back; the section of docs/VALIDATION.md that records an item is named after it): ${ran}. Not run for real: ${notRun}. See docs/QIANCHUAN-CRUD.md.

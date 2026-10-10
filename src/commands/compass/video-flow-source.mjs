@@ -31,8 +31,10 @@
 // it sets both dates, else the 7 days ending its max_date. When the window does not end yesterday (Beijing) one note says so on stderr ([WINDOW_NOT_YESTERDAY]), and the result's window says it too (latestDate,
 // endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the table is asked, with its own error: nothing falls back to
 // "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments; the main window's runs of that night, kept outside the repository): exit 0 at 03:49 on
-// 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, as it had the clock's at 02:38. NOT SEEN: other hours or days than those runs (at 03:49 the
-// platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration read included).
+// 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, as it had the clock's at 02:38.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days than those runs; the HTTP form (the configuration read included).
 //
 // Not seen: an empty table, more than two top rows, a grandchild, another channel code. HTTP form: not yet checked.
 
@@ -59,7 +61,9 @@ changeRatio, share, benchmark } for watch_cnt, product_show_cnt, product_click_c
 = 分, the page shows 元 = / 100) — and children, one per traffic channel: { channelCode, channelName, metrics }. A metric of unit none, or a fen cell with no number
 (no exposures), has value null (never 0). complete is false when the page came back full (20 rows: there may be more). What the live_* columns count is not
 established beyond their names.
-Not verified: the page's display, an empty table, more than two top rows, other channel codes, other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, an empty table, more than two top rows, other channel codes, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 /** The rows of one answer, checked against the contract above. Exported for tests. */

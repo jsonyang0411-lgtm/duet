@@ -20,8 +20,10 @@
 // error, a verification wall 76, a login that is gone 77, another shape) ends the run before the request, with its own error: nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
 // configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38, with the clock's window (ending 2026-10-09), it had answered
-// st 621100702 (above): with the picker's window it answered, and no run of the clock's window after 02:38 is recorded, so the window and the later hour are not told apart. NOT SEEN: the rows against the page's
-// display; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
+// st 621100702 (above): with the picker's window it answered, and no run of the clock's window after 02:38 is recorded, so the window and the later hour are not told apart.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (seen 2026-09-28): { st: 0, msg: "", data: { module_data: { mall_search_core_data: {
 //   compass_general_multi_index_card_value: { basic_meta: [{ index_name }…], data: [ { <index>: { index_value: { value,
@@ -88,8 +90,11 @@ search_show_ucnt 搜索曝光人数, search_click_ratio 搜索点击率, search_
 name), value and lastValue (the previous period) with their unit (fen = 分, the page shows 元 = value / 100; ratio = a
 fraction, the page shows × 100 %; count; none = no value), changeRatio = the page's 较上周期 (value / lastValue − 1).
 An indicator the answer names but does not carry is listed with present: false and null numbers, and in "missing" —
-pay_amt_ratio is such a one: it belongs to the trend's 按占比 switch, not to the cards. Not verified: the page's display
-(no row was compared with it), other windows, a shop without search traffic; the HTTP form (the configuration read included: over HTTP only the
+pay_amt_ratio is such a one: it belongs to the trend's 按占比 switch, not to the cards.
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display
+(no row was compared with it), other windows, a shop without search traffic; other days than those runs; the HTTP form (the configuration read included: over HTTP only the
 shop_product_list picker's was read, at 02:56).
 `;
 

@@ -13,8 +13,9 @@ import * as talentSearch from '../src/commands/compass/talent-search.mjs';
 // What the 达人 / 账号 / 直播 commands (talent-list, talent-overview, talent-search, talent-audience, account-list, account-trade, account-trade-trend, live-review) say about their window and about
 // what was seen of them live. The statements must match the main window's live results of the night of 2026-10-10 (cpw-live-findings.md, kept outside the repository; the commands' headers name it),
 // nothing more: every command of the family was run once, read only, page transport, with the arguments it needs and nothing else (an id taken from a saved output of account-list / live-accounts
-// where the command needs one), at 03:49 on 2026-10-10 while the platform's last day with data was still 2026-10-08, and all of them answered (exit 0). The daytime of that day (the sweeps of 07:47 and 09:14) is pinned in
-// test/compass-daytime-statements.test.mjs: account-list, account-trade, account-trade-trend and live-review saw it (their texts keep "other days", not "other hours or days", as not seen), the four talent commands did not:
+// where the command needs one), at 03:49 on 2026-10-10 while the platform's last day with data was still 2026-10-08, and all of them answered (exit 0). The daytime of that day (the sweeps of 07:47, 09:14 and 15:34) is pinned in
+// test/compass-daytime-statements.test.mjs: all eight saw it (account-list, account-trade, account-trade-trend and live-review at 09:14 - live-review at 07:47 too -, the four talent commands at 15:34), so their texts keep
+// "other days", not "other hours or days", as not seen:
 //   account-list                                      the 近30天 window 2026-09-09 … 2026-10-08
 //   talent-list                                       (st 621000601 at 02:38 with the clock's window)       the 近7天 window 2026-10-02 … 2026-10-08
 //   talent-overview, talent-search, talent-audience   (accepted at 02:38 with the clock's window)           the 近7天 window 2026-10-02 … 2026-10-08
@@ -43,16 +44,15 @@ const STALE = [
 
 const WINDOW_7 = '2026-10-02 … 2026-10-08';
 const refused = (code, at) => ({ code, at, sentence: new RegExp(`where the old command, sending the clock's window, had been refused with ${code} at ${at}`) });
-// (`daytime`: the command saw the daytime of 2026-10-10, so its texts say "other days", not "other hours or days", were not seen)
 const CASES = [
-    { name: 'talent-list', file: 'talent-list.mjs', mod: talentList, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: refused('st 621000601', '02:38'), daytime: false },
-    { name: 'talent-overview', file: 'talent-overview.mjs', mod: talentOverview, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' }, daytime: false },
-    { name: 'talent-search', file: 'talent-search.mjs', mod: talentSearch, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' }, daytime: false },
-    { name: 'talent-audience', file: 'talent-audience.mjs', mod: talentAudience, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' }, daytime: false },
-    { name: 'account-list', file: 'account-list.mjs', mod: accountList, window: '2026-09-09 … 2026-10-08', kind: '近30天', args: 'no arguments', before: { accepted: '02:38' }, daytime: true },
-    { name: 'account-trade', file: 'account-trade.mjs', mod: accountTrade, window: 'ending 2026-10-08', kind: '近30天', args: 'an author id taken from a saved output of account-list', before: refused('st 100003', '03:18'), daytime: true },
-    { name: 'account-trade-trend', file: 'account-trade-trend.mjs', mod: accountTradeTrend, window: 'ending 2026-10-08', kind: '近30天', args: 'an author id taken from a saved output of account-list', before: refused('st 100003', '03:18'), daytime: true },
-    { name: 'live-review', file: 'live-review.mjs', mod: liveReview, window: WINDOW_7, kind: '近7天', args: 'an author id taken from a saved output of live-accounts', before: { accepted: '03:18' }, daytime: true },
+    { name: 'talent-list', file: 'talent-list.mjs', mod: talentList, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: refused('st 621000601', '02:38') },
+    { name: 'talent-overview', file: 'talent-overview.mjs', mod: talentOverview, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' } },
+    { name: 'talent-search', file: 'talent-search.mjs', mod: talentSearch, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' } },
+    { name: 'talent-audience', file: 'talent-audience.mjs', mod: talentAudience, window: WINDOW_7, kind: '近7天', args: 'no arguments', before: { accepted: '02:38' } },
+    { name: 'account-list', file: 'account-list.mjs', mod: accountList, window: '2026-09-09 … 2026-10-08', kind: '近30天', args: 'no arguments', before: { accepted: '02:38' } },
+    { name: 'account-trade', file: 'account-trade.mjs', mod: accountTrade, window: 'ending 2026-10-08', kind: '近30天', args: 'an author id taken from a saved output of account-list', before: refused('st 100003', '03:18') },
+    { name: 'account-trade-trend', file: 'account-trade-trend.mjs', mod: accountTradeTrend, window: 'ending 2026-10-08', kind: '近30天', args: 'an author id taken from a saved output of account-list', before: refused('st 100003', '03:18') },
+    { name: 'live-review', file: 'live-review.mjs', mod: liveReview, window: WINDOW_7, kind: '近7天', args: 'an author id taken from a saved output of live-accounts', before: { accepted: '03:18' } },
 ];
 
 for (const c of CASES) {
@@ -68,10 +68,8 @@ for (const c of CASES) {
             assert.match(run, /exit 0/, `${at}: it answered`);
             assert.ok(run.includes(c.window), `${at}: the window it read (${c.window})`);
             assert.ok(run.includes(c.kind), `${at}: the window's kind (${c.kind})`);
-            if (c.daytime) {
-                assert.match(run, /other days/, `${at}: what was not seen`);
-                assert.doesNotMatch(run, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
-            } else assert.match(run, /other hours (and|or) days/, `${at}: what was not seen`);
+            assert.match(run, /other days/, `${at}: what was not seen`);
+            assert.doesNotMatch(run, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
             assert.match(run, /the HTTP form/, `${at}: the HTTP form was not seen`);
             if (c.before.code) {
                 assert.match(run, c.before.sentence, `${at}: the pair - the clock's window refused, the picker's answered`);
@@ -86,7 +84,7 @@ for (const c of CASES) {
         assert.match(header, /cpw-live-findings\.md, kept outside the repository/, `${c.name} header: where the record is`);
         const help = flat(c.mod.help);
         assert.match(help, /Not verified: [^]*the HTTP form \(the configuration read included\)/, `${c.name}: the HTTP form of the configuration read is still not verified`);
-        assert.match(help, c.daytime ? /Not verified: [^]*other days than that run/ : /Not verified: [^]*other hours and days than that run/, `${c.name}: and ${c.daytime ? 'other days' : 'other hours and days'}`);
+        assert.match(help, /Not verified: [^]*other days than that run/, `${c.name}: and other days`);
     });
 }
 

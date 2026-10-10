@@ -19,8 +19,10 @@
 // window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the
 // own-shop request, with its own error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, once: this command with the configuration read first, at 04:07 on 2026-10-10 (page transport, read only; the main
 // window's run of that night, kept outside the repository): exit 0, with the window 2026-10-02 … 2026-10-08 - the configuration's entry for 近7天 (data_range_map 21), ending at its max_date, 2026-10-08, the platform's
-// last day with data - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008). NOT SEEN: other hours or days (that run was made
-// while the last day with data was still two days before the day); the HTTP form (the configuration read included).
+// last day with data - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the HTTP form (the configuration read included).
 //
 // Answer contract (seen 2026-09-28): { st: 0, msg: "", data: { <indicator>: { index_name (= its key), index_display, index_tip, value { unit, value }, change_value { unit, value } } …,
 //   shop_info } } — nine indicators: flow_index, cvr_index, pay_index (unit "number": the platform's indexes), flow_index_rank, cvr_index_rank, pay_index_rank (unit "number": a rank, a
@@ -71,7 +73,9 @@ The shop's own identity block (shop_info: id, name, logo, category, brand flag, 
 Units: the platform's strings price / number / ratio, named fen / count / ratio. Not compared with the page's display.
 Seen live once with the configuration read first (04:07 on 2026-10-10, page transport, read only): exit 0 with the window the configuration gave, 2026-10-02 … 2026-10-08 (data_range_map 21, ending the platform's
 last day with data) and the one note - the platform accepted it on this endpoint, which had refused the old command's clock window at 02:38 (st 100008).
-Not verified: the page's display, what the indexes and ranks are computed from, another indicator set, other hours and days than that run, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, what the indexes and ranks are computed from, another indicator set, other days than that run, the HTTP form (the configuration read included).
 `;
 
 /** The own-side indicators of one answer, checked against the contract above. Exported for tests. */

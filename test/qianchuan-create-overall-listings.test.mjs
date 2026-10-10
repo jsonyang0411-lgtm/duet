@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { DyError } from '../src/errors.mjs';
 import { SITES } from '../src/sites.mjs';
 import {
@@ -281,4 +282,14 @@ test('plansHolding: for each product asked about, the plans of the snapshot that
     // a plan in two tables is counted once
     const twice = snap([listing('overall:product', [{ ...A, goods: [{ id: PA }] }]), listing('uni:product:custom', [{ ...A, goods: [{ id: PA }] }])]);
     assert.deepEqual(plansHolding(twice, [PA]), { [PA]: [{ id: A.id, listing: LISTINGS[0].label }] });
+});
+
+// ---- where the platform's lag was seen -----------------------------------------------------------------------------------------------------------------------------------
+
+test('the sources say where the platform\'s lag was seen: on both real creates (2026-10-10, docs/VALIDATION.md sections 49 and 51), and that the waits cover the second — not the first alone', () => {
+    const src = fs.readFileSync(new URL('../src/commands/qianchuan/create-listings-overall.mjs', import.meta.url), 'utf8');
+    const flat = src.replace(/\n\/\/ ?/g, ' ').replace(/\n\s*\*\s?/g, ' ').replace(/\s+/g, ' ');
+    assert.match(flat, /\(it counts a plan the rows already show; seen on both real creates of 2026-10-10, docs\/VALIDATION\.md sections 49 and 51\)/);
+    assert.match(flat, /on the first real create \(2026-10-10, docs\/VALIDATION\.md section 49\) the 商品乘方 table returned the rows with the new plan and a total that did not count it yet \(73 rows against a total of 72\), and an independent read 16 s later still disagreed while one 60 s after the create agreed — the platform's total lagged for longer than 12\.5 s\. The second real create \(section 51\) lagged the same way \(73 rows against a total of 72 in the first six reads\) and the total caught up between 37\.5 s and 57\.5 s of waiting after the first read, in the seventh read \(7 reads, 57\.5 s of waiting\), which these waits cover \(87\.5 s\); a lag that outlasts them \(the waits used up\) has never been seen on the real platform\./);
+    assert.doesNotMatch(flat, /seen on the first real create, 2026-10-10|on the first real create \(2026-10-10\) the/);
 });

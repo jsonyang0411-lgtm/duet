@@ -19,7 +19,7 @@
 // enableSmartSelectMaterial / enableSelfSelectMaterial; no aavid in the body — the request layer puts aavid and gfversion in the QUERY; no status key anywhere: a new plan is ON, a pause is a second
 // write.)
 //
-// GRADE OF THE EVIDENCE: B — page code; no native request of the page was captured. This tool sent a 乘方 create ONCE (2026-10-10, docs/VALIDATION.md section 49: one pair, 控成本, a start ten days ahead, --aigc off) and the platform accepted the body; what it accepts beyond that run is not known from this file.
+// GRADE OF THE EVIDENCE: B — page code; no native request of the page was captured. This tool sent a 乘方 create TWICE (2026-10-10, docs/VALIDATION.md sections 49 and 51: one pair, 控成本, a start ten days ahead, --aigc off, both times) and the platform accepted the body both times; what it accepts beyond those runs is not known from this file.
 //
 // WHAT IS DECIDED BY THE RUN'S OWN READS, not assumed (the conditional keys; create-reads-overall.mjs reads them, the command passes them in):
 //   enableAigcCreative                  present only when the A/B parameter qianchuan-product-roi2-aigc-default-open is on version 1 (index~96 @66863 `JX`), true or false by `aigcDecision`

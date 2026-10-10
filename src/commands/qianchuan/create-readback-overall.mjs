@@ -14,16 +14,18 @@
 // can see that an OLD one went away. The placement read therefore reads all six plan listings (the 商品乘方 table's two views and the 全域 table's four) and keeps them as the `snapshot` the command
 // compares with the one it took as the last read before the send; the result of that comparison, `otherPlans`, is an expectation of its own (a plan gone or changed is ACCEPTED_UNVERIFIED, never VERIFIED).
 // The loud line for a plan gone or changed (otherPlansAlarm) is said when the patient read has ended or failed, not per round, and a run stopped before that holds the baseline only in its process.
-// A snapshot is compared only once it is COMPLETE or the patience has ended: the first real create (2026-10-10) had its 乘方 listing returned with the new plan and a total that did not count it yet
-// (rows N+1, total N), which is "not read to its end", and a comparison made on it could not say that nothing was missing. The reads (how many, the seconds waited, which listing was incomplete on which
+// A snapshot is compared only once it is COMPLETE or the patience has ended: both real creates (2026-10-10, docs/VALIDATION.md sections 49 and 51) had their 乘方 listing returned with the new plan and a total that did not count it yet
+// (rows N+1, total N), which is "not read to its end", and a comparison made on it could not say that nothing was missing. The patient read ran for real once (the second real create, section 51): the total caught up in the seventh read
+// (7 reads, 57.5 s of waiting), the closing pass read the other five listings, the comparison was complete and the verdict VERIFIED_SUCCESS. NOT SEEN for real: the waits used up (a listing still not complete after 87.5 s: ACCEPTED_UNVERIFIED),
+// a listing read that fails after a real create, a closing pass that finds a change, a plan listed in two tables of one snapshot. The reads (how many, the seconds waited, which listing was incomplete on which
 // read) are in `placement.listingReads`.
 //
 // WHAT A DEVIATION IS. Every expectation is an `alsoRequested` entry of the write base: a plan that reads differently is ACCEPTED_UNVERIFIED with the field named ("requested X, read Y"), never a
 // success; `readBackAdvice` adds, per deviation, the sentence that says what to read next (a detail that still reads scene 0, a pair missing from the creatives, a plan the 乘方 table does not
 // list yet or lists in a 全域 view, a platform that switched 自动拉取抖音号 on).
 //
-// SEEN ONCE: the detail of a plan this create made (2026-10-10, one pair, docs/VALIDATION.md section 49: the read-back matched in every field); NEVER SEEN: the detail of a plan with two or more pairs. The shape above
-// is the one of the 72 existing 乘方 plans, of the two plans the upgrade made on 2026-10-10 (section 44) and, for one pair, of the plan this create made. A key the detail does not carry is read as nothing (null),
+// SEEN TWICE: the detail of a plan this create made (2026-10-10, one pair each time, docs/VALIDATION.md sections 49 and 51: the read-back matched in every field); NEVER SEEN: the detail of a plan with two or more pairs. The shape above
+// is the one of the 72 existing 乘方 plans, of the two plans the upgrade made on 2026-10-10 (section 44) and, for one pair, of the two plans this create made. A key the detail does not carry is read as nothing (null),
 // and nothing is "equal to" nothing: the expectation on it is unmet and says "read null".
 
 import { readJson } from '../../read.mjs';
@@ -122,7 +124,7 @@ export async function readOverallPlan(t, account, id) {
 /**
  * Where plan `id` is listed: in the 商品乘方 table and in which of the four 全域 views, and the six listings as the snapshot the command compares with the one it read before the send. ALL SIX are read
  * PATIENTLY (create-listings-overall.mjs readListingsPatiently, `waits` LISTING_LAG_WAITS_MS unless given): a listing that is not complete — its rows and its total disagree, as the 商品乘方 table's did
- * on the first real create, rows N+1 against a total N — or, for the 商品乘方 table, does not list the plan yet, is read again, alone, after the wait, until every listing is complete or the waits are
+ * on both real creates, rows N+1 against a total N — or, for the 商品乘方 table, does not list the plan yet, is read again, alone, after the wait, until every listing is complete or the waits are
  * used up (reads only); when the rounds were more than one, one closing pass reads again, at once, every listing the final round did not read. `complete` flags say whether a listing was read to its end
  * at its LAST read: a plan is "not in" a listing only when it was. `listingReads` is the record of the reads (how many patient rounds, the waits, per round which listings were read and which of them
  * came back incomplete — rows and total — and whether the 乘方 table listed the plan, and the closing pass as an entry of its own: `closing`). `overallReads` counts the reads of the 商品乘方 product listing,

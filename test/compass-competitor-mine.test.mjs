@@ -186,5 +186,5 @@ test('competitor-mine: help says where the window comes from - the picker, the l
     assert.match(h, /latestDate/);
     assert.match(h, /nothing\s+falls\s+back\s+to\s+"yesterday"/);
     assert.match(h, /compass date-windows --biz shop_competitor_analysis --path \/shop\/race-contrast/);
-    assert.match(h, /Not verified: .*other\s+hours\s+and\s+days/s);
+    assert.match(h, /Not verified: .*other\s+days\s+than\s+that\s+run/s);
 });

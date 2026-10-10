@@ -41,8 +41,11 @@
 // configuration read first (page transport, read only, default arguments; the main window's runs of that night, kept outside the repository): at 03:49 on 2026-10-10, and again at 04:07, page 1 was ANSWERED (st 0) with
 // the figures' window from the picker and the 发布时间 window the page builds from the clock, ending 2026-10-09 - the same 发布时间 window as at 02:38, so only the figures' window had changed, and a 发布时间 window ending
 // yesterday was accepted with it - and the command then refused a video without video_title ([SCHEMA_MISMATCH] 罗盘短视频看后搜列表 video: "video_title" is missing). A video without a title is read with the title null now.
-// NOT SEEN: this command reading that list since the change (offline tests only); pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days
-// before the day); the HTTP form (the configuration read included).
+// SEEN LIVE, the reading since the change: in the sweeps of the 罗盘 read commands that began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 (page transport, read only, default arguments;
+// docs/VALIDATION.md sections 48, 49, 50 and 51; key names, nulls and counts only), exit 0 each time: page 1 returned 5 rows, one of them with title null - a video without a title, read with the title null.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: pages after the first; the rows against the page's display; other days than those runs; the HTTP form (the configuration read included).
 //
 // Not seen: a page after the first, an empty list, any other audit_status or content type, a row with a status other than 6. HTTP form: not yet checked.
 
@@ -78,7 +81,12 @@ Each row: video { videoId, title (the platform's text; null when the video has n
 metrics — { value, unit, unitCode, lastValue, changeRatio, share, benchmark } for watch_cnt, prod_show_ucnt, pay_ucnt, pay_amt (fen = 分), all_prod_show_ucnt, prod_show_ucnt_rate, pay_show_rate
 (what the rates are the ratio of is the page's; not established here) — and auditStatus { code, name }, contentType { code, name }, source and canOptimize (the platform's codes; the names are the page's
 filter names, not compared with the row values). The estimates, optimisation texts and recommended products are not projected (--raw). total is the platform's own count.
-Not verified: the page's display, pages after the first, an empty list, other filters, what source and canOptimize mean, this command reading a list since the change that accepts a video without a title (offline tests only), other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Seen live, the reading since the change: in the sweeps of the 罗盘 read commands that began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 (page transport, read only, default arguments;
+docs/VALIDATION.md sections 48, 49, 50 and 51; key names, nulls and counts only), exit 0 each time: page 1 returned 5 rows, one of them with title null - a video without a title, read
+with the title null.
+Not verified: the page's display, pages after the first, an empty list, other filters, what source and canOptimize mean, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => row?.cell_info?.video?.video?.video_id;

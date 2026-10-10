@@ -77,27 +77,30 @@ test('the preview says what the form is, what it does to other plans, what it re
     assert.equal(res.account.flags.inMultiAwemeWhiteList, true);
     assert.equal(res.evidence.grade, 'B');
     assert.equal(res.evidence.seenOnTheWire, false);
-    // grade B stays (no native capture of the page's own request); the platform accepted this tool's body ONCE, 2026-10-10 (docs/VALIDATION.md section 49): what the result says on every run must be true now
-    assert.match(res.evidence.basis, /no native request of the page was captured \(seenOnTheWire is false for that\), and the platform ACCEPTED this tool's body once, 2026-10-10 \(docs\/VALIDATION\.md section 49, plan 1878617689090128: one pair, 控成本, a start ten days ahead, --aigc off\), so what it accepts beyond that run is not known/);
-    assert.doesNotMatch(res.evidence.basis, /has ever been captured or sent|none has been sent/, 'a create was sent: once, for real');
+    // grade B stays (no native capture of the page's own request); the platform accepted this tool's body TWICE, 2026-10-10 (docs/VALIDATION.md sections 49 and 51): what the result says on every run must be true now
+    assert.match(res.evidence.basis, /no native request of the page was captured \(seenOnTheWire is false for that\), and the platform ACCEPTED this tool's body twice, 2026-10-10 \(docs\/VALIDATION\.md sections 49 and 51, plans 1878617689090128 and 1878647548477636: one pair, 控成本, a start ten days ahead, --aigc off, both times\), so what it accepts beyond those runs is not known/);
+    assert.doesNotMatch(res.evidence.basis, /has ever been captured or sent|none has been sent|body once|beyond that run is not known/, 'a create was sent: twice, for real');
     const effects = res.platformEffects.join(' ');
     assert.match(effects, /can DELETE mutually exclusive 全域 plans of the same product and 抖音号 and ends 小店随心推 orders: irreversible/);
     assert.match(effects, /this command refuses a pair another plan holds, which is why/);
     assert.match(effects, /created ON/);
     assert.match(effects, /--pause-after-create/);
     const notKnown = res.notKnown.join(' | ');
-    for (const word of [/beyond the one real create of 2026-10-10/, /enableAigcCreative/, /ON or paused|created ON/, /deletes or pauses/, /channelInfo/, /plan limit/]) assert.match(notKnown, word);
-    // what the first real run (2026-10-10, docs/VALIDATION.md section 49) settled is no longer listed as unknown, and what it left open stays listed
+    for (const word of [/beyond the two real creates of 2026-10-10/, /enableAigcCreative/, /ON or paused|created ON/, /deletes or pauses/, /channelInfo/, /plan limit/]) assert.match(notKnown, word);
+    // what the two real runs (2026-10-10, docs/VALIDATION.md sections 49 and 51) settled is no longer listed as unknown, and what they left open stays listed
     assert.doesNotMatch(notKnown, /never been seen on the wire|ever captured or sent|the first real run is the proof|The first real create settles it|none has been seen|none was ever made/);
-    assert.equal(res.notKnown[0], 'What the platform accepts beyond the one real create of 2026-10-10 is not known: it accepted the body of one pair (控成本, a start ten days ahead, 智能优惠券 off, --aigc off, --pause-after-create; docs/VALIDATION.md section 49); two or more pairs, --aigc on / auto / omit, --agreement and a start of today were never sent.');
-    assert.match(notKnown, /--aigc off ran once for real \(2026-10-10, accepted\) and --aigc on, auto and omit never, so which value a prefilled form sends is not known/);
-    assert.match(notKnown, /Whether a new 乘方 plan is created ON or paused: the form has no status key \(inferred: ON\); the one real create \(2026-10-10\) was paused 4 ms after its answer, before any read, so the plan was never seen ON\. A create without --pause-after-create settles it/);
-    assert.match(notKnown, /The one real create, on a pair no plan held, took and changed no other plan \(every plan listed before the send was listed after it, unchanged\)\./);
-    assert.match(notKnown, /The detail of a plan made by this create was read once \(2026-10-10, one pair: the read-back matched in every field, docs\/VALIDATION\.md section 49\); the detail of a plan with two or more pairs was never read/);
+    assert.doesNotMatch(notKnown, /beyond the one real create|ran once for real|The one real create|the one real create|was read once \(|WAS sent on the real run/, 'the sentences of the first real run alone are gone');
+    assert.equal(res.notKnown[0], 'What the platform accepts beyond the two real creates of 2026-10-10 is not known: it accepted the body of one pair both times (控成本, a start ten days ahead, 智能优惠券 off, --aigc off, --pause-after-create; docs/VALIDATION.md sections 49 and 51); two or more pairs, --aigc on / auto / omit, --agreement and a start of today were never sent.');
+    assert.match(notKnown, /--aigc off ran twice for real \(2026-10-10, accepted both times\) and --aigc on, auto and omit never, so which value a prefilled form sends is not known/);
+    assert.match(notKnown, /Whether a new 乘方 plan is created ON or paused: the form has no status key \(inferred: ON\); the two real creates \(2026-10-10\) were paused 4 ms and 3 ms after their answers, before any read, so a new plan was never seen ON\. A create without --pause-after-create settles it/);
+    assert.match(notKnown, /The two real creates, each on a pair no plan held, took and changed no other plan \(every plan listed before the send was listed after it, unchanged\)\./);
+    assert.match(notKnown, /The detail of a plan made by this create was read twice \(2026-10-10, one pair each time: the read-back matched in every field, docs\/VALIDATION\.md sections 49 and 51\); the detail of a plan with two or more pairs was never read/);
+    // the patient read of the listings after a create ran for real once (the second real create): what it did and what it did not meet
+    assert.match(notKnown, /The patient read of the listings after a create ran for real once \(docs\/VALIDATION\.md section 51, the second real create: 7 reads, 57\.5 seconds of waiting, then the closing read of the other five listings, VERIFIED_SUCCESS\); what it did not meet on the real platform: the waits used up with a listing still not complete \(ACCEPTED_UNVERIFIED after 87\.5 seconds\), a listing read that fails after a real create, a closing read that finds a change, a plan listed in two tables of one snapshot\./);
     assert.doesNotMatch(notKnown, /cannot read the variable|this command cannot read/, 'the A/B variable of the redirect is read from user/info: nothing to confess');
     assert.match(notKnown, /What the comparison of the six plan listings can not see: the 小店随心推 orders and the 标准推广 plans are in no listing/);
-    // the graph flow's second POST WAS sent on the real run of 2026-10-10 (the account's graph flag was true): what is not known is what was not captured
-    assert.match(notKnown, /The second ROI-suggestion POST with the typed goal \(the graph flow, the inputs graphGoalOverrides builds from the baseline's answer\) WAS sent on the real run of 2026-10-10 \(the account's graph flag was true: the two previews and the execution each sent it, the execution once more right before the create; every answer passed this command's check and carried a cap\), where the live read of 2026-10-09 \(R5\) had sent the baseline input twice\./);
+    // the graph flow's second POST WAS sent on the first real run of 2026-10-10 (section 49; the account's graph flag was true): what is not known is what was not captured — the sentence says nothing of the second run's ROI reads
+    assert.match(notKnown, /The second ROI-suggestion POST with the typed goal \(the graph flow, the inputs graphGoalOverrides builds from the baseline's answer\) WAS sent on the first real run of 2026-10-10 \(docs\/VALIDATION\.md section 49; the account's graph flag was true: the two previews and the execution each sent it, the execution once more right before the create; every answer passed this command's check and carried a cap\), where the live read of 2026-10-09 \(R5\) had sent the baseline input twice\./);
     assert.match(notKnown, /What is not known: the bytes of those requests were not captured and the page's own request was never compared with them on the wire, so that the page sends the same inputs rests on its code alone\./);
     assert.match(notKnown, /If the platform refuses the read, the run goes on as the page does, without a cap \(said in the caveats\), and the platform's own check at the create decides\./);
     assert.doesNotMatch(notKnown, /was never sent to the platform|never sent to the platform/, 'the graph flow\'s second POST is no longer called unsent');
@@ -834,7 +837,7 @@ test('enableAigcCreative is decided by the account\'s A/B parameter (user/info) 
     // the result says what was decided and from which reads
     const res = (await run({}, fresh())).json();
     assert.deepEqual([res.decisions.enableAigcCreative.requested, res.decisions.enableAigcCreative.sent, res.decisions.enableAigcCreative.feature, res.decisions.enableAigcCreative.officialOrSelf], ['auto', true, true, true]);
-    assert.equal(res.decisions.enableAigcCreative.neverSeen, 'no native request of the page was captured: both true and false are requests the page can send; --aigc off ran once for real (2026-10-10, accepted), true / auto / omit never, so which value a prefilled form sends is not known');
+    assert.equal(res.decisions.enableAigcCreative.neverSeen, 'no native request of the page was captured: both true and false are requests the page can send; --aigc off ran twice for real (2026-10-10, accepted both times), true / auto / omit never, so which value a prefilled form sends is not known');
 });
 
 test('autoAwemeMaterial / blockAwemeUidList are in the body exactly when the account\'s whitelist has inAutoAwemeMaterial — explicit false, whatever isAutoPullAwemeDefaultOn says the page does by itself', async () => {
@@ -975,14 +978,14 @@ test('the products\' tags go into productTagList as the platform\'s detail has t
 
 // ---- what is said before the write ------------------------------------------------------------------------------------------------------------------------------------------
 
-test('what a person reading a run live needs comes BEFORE the create reaches the platform: the evidence grade, what publishing does to other plans, what could not be honoured, and what the platform has accepted so far (one real create) and what it has not been sent', async () => {
+test('what a person reading a run live needs comes BEFORE the create reaches the platform: the evidence grade, what publishing does to other plans, what could not be honoured, and what the platform has accepted so far (two real creates) and what it has not been sent', async () => {
     const r = await go([...flags({ '--aigc': 'omit' }), ...REAL], fresh());
     const atWrite = r.stderrAt.find(([what]) => what === `POST ${P.create}`)[1];
     assert.match(atWrite, /evidence grade B for this request/);
     assert.match(atWrite, /can DELETE mutually exclusive 全域 plans of the same product and 抖音号/);
     assert.match(atWrite, /--aigc omit leaves enableAigcCreative out/);
-    assert.match(atWrite, /note: not known: What the platform accepts beyond the one real create of 2026-10-10 is not known: it accepted the body of one pair/);
-    assert.doesNotMatch(atWrite, /never been seen on the wire/, 'the body was sent once, for real, and accepted');
+    assert.match(atWrite, /note: not known: What the platform accepts beyond the two real creates of 2026-10-10 is not known: it accepted the body of one pair both times/);
+    assert.doesNotMatch(atWrite, /never been seen on the wire|beyond the one real create/, 'the body was sent twice, for real, and accepted');
     assert.match(atWrite, /created ON/);
     // a preview says none of it: there is no send
     const preview = await go(flags(), fresh());
@@ -1015,23 +1018,25 @@ test('the help says what the command is: the usage line, every option, the guard
         'smartShippingInsuranceMode', 'channelInfo', 'SelfCreateAdTrace', 'both true and false are requests the page can send', 'created ON', '--pause-after-create',
         'plan-switch --id <adId> --to off', 'qianchuan uni-campaigns --scene overall', 'none of the four 全域 views', 'plan-delete', 'cannot be undone', 'one create request, never retried', '--transport http is refused',
         'grade B', 'plan-create-batch',
-        // what the one real create of 2026-10-10 (docs/VALIDATION.md section 49) made true
-        "the platform ACCEPTED this tool's body once, 2026-10-10 (docs/VALIDATION.md section 49: one pair, 控成本, a start ten days ahead, --aigc off",
-        'ran for real ONCE (2026-10-10 07:43-07:47, docs/VALIDATION.md section 49): one pair on the approved test product and 抖音号, 控成本, a start ten days ahead',
+        // what the two real creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51) made true
+        "the platform ACCEPTED this tool's body twice, 2026-10-10 (docs/VALIDATION.md sections 49 and 51: one pair, 控成本, a start ten days ahead, --aigc off, both times — the first answer's data held adId and orderId); what it accepts beyond those runs is not known",
+        'ran for real TWICE (2026-10-10, docs/VALIDATION.md section 49, 07:43-07:47, and section 51, 15:38-15:42): each time one pair on the approved test product and 抖音号, 控成本, a start ten days ahead',
+        "the create's own verdict was ACCEPTED_UNVERIFIED the first time, for the lagging total alone, and VERIFIED_SUCCESS the second time — the first run of the patient read of the listings (7 reads, 57.5 seconds of waiting, then the closing read of the other five listings, all complete)",
+        'both real creates read the 商品乘方 table with the new plan among its rows and a total that did not count it yet — 73 rows against a total of 72 — and on the second the total caught up between 37.5 and 57.5 seconds of waiting after the first read',
         'A live run uses a product no plan holds, in the picker and in the listings (the plans that already list a product of the create are recorded in reads.planListings.productHolds and said on stderr before the send)',
-        'Not run for real: whether a new plan is ON at the instant it is created (the pause landed before any read), two or more pairs, --aigc on / auto / omit, --agreement, a start of today, a create without --pause-after-create',
-        '--aigc off ran for real once (2026-10-10, accepted), --aigc on, auto and omit never',
+        'Not run for real: whether a new plan is ON at the instant it is created (the pause landed before any read, both times), two or more pairs, --aigc on / auto / omit, --agreement, a start of today, a create without --pause-after-create; of the patient read, the waits used up (ACCEPTED_UNVERIFIED after 87.5 seconds), a listing read that fails after a real create, a closing read that finds a change, a plan listed in two tables of one snapshot; an account whose 乘方 table is the Vue page; the variable-only path of the table decision.',
+        '--aigc off ran for real twice (2026-10-10, accepted both times), --aigc on, auto and omit never',
         'enter_from_inside', 'from the Vue 乘方 table and', 'from the React one', 'decisions.entryTag',
         // the other plans: the six listings, the comparison, the alarm, what it does not see
         'six plan listings', 'as its last read before the send', 'STOP the send', 'readBack.otherPlans', '[OTHER_PLANS_CHANGED]', 'unconfirmed', 'no longer listed', '小店随心推 orders and the 标准推广 plans are in no listing',
         '[PLAN_MAY_BE_ON]', 'patiently', 'a product no plan holds', 'two POSTs — the baseline, then with the graph flag the inputs built from its answer and the goal, else the baseline again',
         // the pause of a 乘方 plan: what the shared text above it does not say
-        'For a 商品乘方 plan the pause', 'It ran for real ONCE on a 乘方 plan, as the pause after the one real create of 2026-10-10 (docs/VALIDATION.md section 49)', 'the command plan-switch itself was left out of the real runs of 2026-10-10 (section 44) on purpose and has not been run on a 乘方 plan, and a start (--to on) never',
-        'The shape of this create\'s answer was seen once (the data held adId and orderId)', 'compares the name of the plan the pause went to', '[PAUSED_OTHER_PLAN]', 'plan-switch --id <that plan> --to on',
+        'For a 商品乘方 plan the pause', "It ran for real TWICE on a 乘方 plan, as the pause after each of the two real creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51): handed to the transport 4 ms and 3 ms after the create's answer, VERIFIED_SUCCESS both times, the plan read OFF", 'the command plan-switch itself was left out of the real runs of 2026-10-10 (section 44) on purpose and has not been run on a 乘方 plan, and a start (--to on) never',
+        "The shape of this create's answer was seen twice (the first answer's data held adId and orderId; the second answer named the plan's adId too, the pause was sent for it)", 'compares the name of the plan the pause went to', '[PAUSED_OTHER_PLAN]', 'plan-switch --id <that plan> --to on',
         'ROI suggestion read right before the send',
     ]) assert.ok(text.includes(must), `the help says ${must}`);
-    // what the first real create made false is gone from the help
-    for (const gone of ['Not run for real: any create', 'the handoff of this work has the plan', 'this create has never been run either', 'it has never been seen on the wire for a 乘方 plan', 'none of them has ever been seen on the wire', 'The first live run uses a product no plan holds', 'one pair on a free test product (picker available,', 'has never been run on a 乘方 plan', 'Because the shape of this create\'s answer has never been seen']) {
+    // what the first real create made false, and what the second made false in its turn, is gone from the help
+    for (const gone of ['Not run for real: any create', 'the handoff of this work has the plan', 'this create has never been run either', 'it has never been seen on the wire for a 乘方 plan', 'none of them has ever been seen on the wire', 'The first live run uses a product no plan holds', 'one pair on a free test product (picker available,', 'has never been run on a 乘方 plan', 'Because the shape of this create\'s answer has never been seen', 'ran for real ONCE', 'ACCEPTED this tool\'s body once', 'It ran for real ONCE on a 乘方 plan', 'the one real create of 2026-10-10', 'was seen once (the data held adId and orderId)', 'the first real create read the 商品乘方 table', '--aigc off ran for real once']) {
         assert.ok(!text.includes(gone), `the help no longer says ${gone}`);
     }
     const r = await go(['--help'], fresh());
@@ -1040,15 +1045,19 @@ test('the help says what the command is: the usage line, every option, the guard
     assert.match(r.out, /plan-create-overall-product/);
 });
 
-test('the header of the command says what is true of it now: offline regression plus ONE real run (2026-10-10, docs/VALIDATION.md section 49) that the platform accepted, grade B with no native capture, and what has not been run', () => {
+test('the header of the command says what is true of it now: offline regression plus TWO real runs (2026-10-10, docs/VALIDATION.md sections 49 and 51) that the platform accepted, grade B with no native capture, and what has not been run', () => {
     const head = fs.readFileSync(new URL('../src/commands/qianchuan/plan-create-overall-product.mjs', import.meta.url), 'utf8').split('\n').slice(0, 14).join('\n').replace(/\n\/\/ ?/g, ' ');
-    assert.match(head, /CURRENT VERIFICATION \(2026-10-10\): registered by the integrator \(not by this file\); offline regression — a fake 千川 platform behind the real page transport and the real dispatcher — plus ONE real run \(docs\/VALIDATION\.md section 49, 2026-10-10 07:43-07:47, main da27c70, page transport\): one pair/);
-    assert.match(head, /The platform ACCEPTED the body \(the answer's data held adId and orderId: plan 1878617689090128\)/);
-    assert.match(head, /the pause was handed to the transport 4 ms after the create's answer and was VERIFIED_SUCCESS/);
-    assert.match(head, /the create's own verdict was ACCEPTED_UNVERIFIED, for the lagging total of the 乘方 listing alone/);
-    assert.match(head, /The body is the page code's, grade B: no native capture of the page's own request, accepted by the platform once, 2026-10-10\./);
-    assert.match(head, /NOT run for real: whether the plan is ON at the instant it is created \(the pause landed before any read\), two or more pairs, --aigc on \/ auto \/ omit, --agreement, a start of today, a create without --pause-after-create\./);
-    assert.doesNotMatch(head, /offline regression only|no 商品乘方 create has ever been sent|the live acceptance plan of the handoff/);
+    assert.match(head, /CURRENT VERIFICATION \(2026-10-10\): registered by the integrator \(not by this file\); offline regression — a fake 千川 platform behind the real page transport and the real dispatcher — plus TWO real runs of 2026-10-10 \(docs\/VALIDATION\.md sections 49 and 51, page transport\), both on the same shape: one pair/);
+    // the first run (section 49)
+    assert.match(head, /FIRST RUN \(section 49, 07:43-07:47, main da27c70\): the platform ACCEPTED the body \(the answer's data held adId and orderId: plan 1878617689090128\)/);
+    assert.match(head, /the pause was handed to the transport 4 ms after the create's answer and was VERIFIED_SUCCESS \(answered at \+338 ms, the plan read OFF at \+1560 ms\)/);
+    assert.match(head, /the create's own verdict was ACCEPTED_UNVERIFIED, for the lagging total of the 乘方 listing alone \(73 rows against a total of 72; create-listings-overall\.mjs LISTING_LAG_WAITS_MS answers that\)/);
+    // the second run (section 51): the first run of the patient read
+    assert.match(head, /SECOND RUN \(section 51, 15:38-15:42, main 80feaf4, plan 1878647548477636\), the first run of the patient read: the platform accepted the body again; the pause was handed to the transport 3 ms after the create's answer and was VERIFIED_SUCCESS \(answered at \+467 ms, the plan read OFF at \+1699 ms\)/);
+    assert.match(head, /the 乘方 商品自选 listing read 73 rows against a total of 72 in rounds 1-6 and 73 against 73 in round 7 \(7 reads, 57\.5 s of waiting\), then the closing read of the other five listings, all complete; no other plan was missing, unconfirmed, changed or added \(98 plans before the send, 99 after\); the long-wait note was said once; the create's own verdict was VERIFIED_SUCCESS\./);
+    assert.match(head, /The body is the page code's, grade B: no native capture of the page's own request, accepted by the platform twice, 2026-10-10\./);
+    assert.match(head, /NOT run for real: whether the plan is ON at the instant it is created \(the pause landed before any read, both times\), two or more pairs, --aigc on \/ auto \/ omit, --agreement, a start of today, a create without --pause-after-create, a lag longer than the waits \(the ACCEPTED_UNVERIFIED end of the patient read\), a read that fails after a real create, a closing read that finds a change, a plan in two tables of one snapshot, an account whose 乘方 table is the Vue page, the variable-only path of the table decision, plan-switch as a command on a 乘方 plan and a start \(--to on\)\. Every further real run needs a written agreement\./);
+    assert.doesNotMatch(head, /offline regression only|no 商品乘方 create has ever been sent|the live acceptance plan of the handoff|plus ONE real run|accepted by the platform once|NOT run for real: whether the plan is ON at the instant it is created \(the pause landed before any read\), two/);
 });
 
 test('the options table is the command\'s: the pair is a list, the rest strings and flags; the write options and the pause option are the shared ones', () => {

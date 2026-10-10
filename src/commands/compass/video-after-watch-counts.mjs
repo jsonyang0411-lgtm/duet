@@ -29,8 +29,11 @@
 // last day with data), endsYesterday, from "permission_v2 date_info (item_type 1)". A permission read that fails (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run
 // before the counters, with its own error; nothing falls back to "yesterday" and nothing is retried. SEEN LIVE (page transport, read only, default arguments; the main window's runs of that night, kept outside the repository):
 // at 03:49 on 2026-10-10 a build that still asked yesterday by the clock was refused again, st 100008; at 04:07 this command, with the permission read first, ANSWERED - exit 0. The window its date_info gave in that
-// run is not recorded in the notes this branch was given. NOT SEEN: what date_info says at other hours or days than that run (that night the platform's last day with data was 2026-10-08, two days before the day); date_info for an
-// account without the block; the HTTP form (the permission read included).
+// run is not recorded in the notes this branch was given.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the permission answer's
+// date_info gave the one day 2026-10-09 … 2026-10-09, which ends yesterday, and the command exited 0 with no [WINDOW_NOT_YESTERDAY] note. The sweeps of 05:22, 07:47 and 09:14 had date_info at
+// the one day 2026-10-08 … 2026-10-08, with the note.
+// NOT SEEN: what date_info says on other days than 2026-10-10 (every run with the permission answer read first was made on 2026-10-10); date_info for an account without the block; the HTTP form (the permission read included).
 //
 // Not seen: a status missing from the counts, a count for another status, a window other than a one-day 近1天. HTTP form: not yet checked.
 
@@ -66,7 +69,10 @@ ends the run before the counters, with its own error: nothing falls back to "yes
 Result: window and counts — [{ code (the platform's audit_status code, 0..6), name (the page's 配置状态 name: 全部, 待优化, 已优化, 审核中, 审核不通过, 权益失效, 待配置), count }] in code order;
 code 0 is the page's 全部. In the capture code 0 equalled the sum of the other six (not asserted here: only that no status count is above the 全部 count is). The counts use a different
 window from the list (video-after-watch), so the list's total is not comparable with them.
-Not verified: the page's display, a status missing from the answer, other windows, what date_info says at other hours and days than that run (and what it said in it: not recorded here), the HTTP form (the permission read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the permission
+answer's date_info gave the one day 2026-10-09 … 2026-10-09, which ends yesterday; exit 0 and no [WINDOW_NOT_YESTERDAY] note. The sweeps of 05:22, 07:47 and 09:14 had date_info at
+the one day 2026-10-08 … 2026-10-08, with the note.
+Not verified: the page's display, a status missing from the answer, other windows, what date_info says on other days than 2026-10-10 (and what it said at 04:07: not recorded here), the HTTP form (the permission read included).
 `;
 
 /** The answer, checked: { counts }. The seven keys are required, each a whole number of 0 or more, none above key 0. Exported for tests. */

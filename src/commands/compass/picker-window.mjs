@@ -35,17 +35,20 @@
 // docs/VALIDATION.md section 48): each command that reads a picker's configuration in its default form answered, exit 0, with the window the configuration gave (ending 2026-10-08) and its one note - the 结算 commands and
 // ad-material-rank on date_range_v3 and rank-live on live_rank/data_range among them. Not run that way: a use that is not the default (core-index --date-type 20, refund --days 1 or 30, any filter or option) and the
 // list read follow-product / unfollow-product make before their write.
-// SEEN LIVE in the daytime (2026-10-10, read only, page transport, default arguments, the six that need an id with one taken from the sweep's own outputs; docs/VALIDATION.md sections 49 and 50): the 罗盘 read commands were
-// run again, each once, in two sweeps that began at 07:47 and at 09:14 (category-price-products not in the first: the script gave it no price band, a local usage error, nothing sent), and every command that was run exited
-// 0. The pickers did not publish yesterday's data at the same time. Of the 79 commands that take their window from a page's date picker, 11 had a window that ends yesterday (2026-10-09) and no note at 07:47: card-list,
-// live-review, product-flow-conversion, product-flow-funnel, product-flow-loss, product-flow-loss-card, product-flow-overview, product-flow-sources, product-flow-trend, product-list, rank-live; 42 had at 09:14 (those 11
-// among them); the other 37 still had a window ending 2026-10-08 (the day before yesterday) and the one note: ad-material-rank, aftersales-core, aftersales-handling, aftersales-operators, aftersales-products,
-// aftersales-tips, competitor-mine, core-crowd, crowd-compare, customer-core, customer-intent-detail, customer-intent, customer-staff, customer-tips, rank-shop-benchmark, rank-shop, rank-video, search-overview,
-// search-terms, search-trend, settlement-ad-items, settlement-ads, talent-audience, talent-list, talent-overview, talent-search, video-after-watch-counts, video-after-watch, video-authors, video-core, video-distribution,
-// video-flow-source, video-list, video-products, video-supply, video-top, video-trend. So the daytime form (the window ends yesterday and no note is written) was seen for 42 of the 79 commands, for 11 of them twice; for
-// the other 37 it is offline tests only. The header and the help of each of those 42 commands name their daytime sweeps.
-// NOT SEEN: the daytime form of those 37 commands, other days than 2026-10-10, pages after the first of a list, what the answers held against the page's display, and the HTTP form of any other picker's read. Which picker
-// belongs to which request on a page with several (the pages for 商品卡流量, the 商品榜 pages, 搜索, 短视频 › 自营) is each command's own evidence.
+// SEEN LIVE in the daytime (2026-10-10, read only, page transport, default arguments, the six that need an id with one taken from the sweep's own outputs; docs/VALIDATION.md sections 49, 50 and 51): the 罗盘 read commands
+// were run again, each once, in three sweeps that began at 07:47, at 09:14 and at 15:34 (category-price-products not in the first: the script gave it no price band, a local usage error, nothing sent; the third ran the 37
+// commands whose picker had not published yesterday's data at 09:14), and every command that was run exited 0. The pickers published yesterday's data at very different hours: the 商品列表 picker's (shop_product_list) between
+// 07:36 and 07:46, the 交易 pickers' between 08:21 and 09:02; the 售后 (shop_promise_after_sale_analysis) and 搜索 (compass_search_core_data) pickers still named 2026-10-08 when read every 15 minutes from 09:18 until 11:03:53,
+// and named 2026-10-09 at 15:34 (they were not read between those two). Of the 79 commands that take their window from a page's date picker, 11 had a window that ends yesterday (2026-10-09) and no note at 07:47:
+// card-list, live-review, product-flow-conversion, product-flow-funnel, product-flow-loss, product-flow-loss-card, product-flow-overview, product-flow-sources, product-flow-trend, product-list, rank-live; 42 had at 09:14
+// (those 11 among them); the other 37 still had a window ending 2026-10-08 (the day before yesterday) and the one note at 07:47 and at 09:14, and a window that ends yesterday and no note at 15:34: ad-material-rank,
+// aftersales-core, aftersales-handling, aftersales-operators, aftersales-products, aftersales-tips, competitor-mine, core-crowd, crowd-compare, customer-core, customer-intent-detail, customer-intent, customer-staff,
+// customer-tips, rank-shop-benchmark, rank-shop, rank-video, search-overview, search-terms, search-trend, settlement-ad-items, settlement-ads, talent-audience, talent-list, talent-overview, talent-search,
+// video-after-watch-counts, video-after-watch, video-authors, video-core, video-distribution, video-flow-source, video-list, video-products, video-supply, video-top, video-trend. So the daytime form (the window ends
+// yesterday and no note is written) was seen for all 79 commands on 2026-10-10: for 11 at 07:47 and again at 09:14, for the other 31 of the 42 at 09:14, for the other 37 at 15:34. The header and the help of each of the 79
+// commands name their daytime sweeps.
+// NOT SEEN: other days than 2026-10-10, pages after the first of a list, what the answers held against the page's display, and the HTTP form of any other picker's read. Which picker belongs to which request on a page with
+// several (the pages for 商品卡流量, the 商品榜 pages, 搜索, 短视频 › 自营) is each command's own evidence.
 
 import { readJson } from '../../read.mjs';
 import { PAGE_WINDOWS, mismatch, pageWindow, todayOf, yesterdayOf } from './common.mjs';

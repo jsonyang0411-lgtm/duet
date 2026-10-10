@@ -293,8 +293,8 @@ test('the builder does not change what it is given, and the same inputs give the
     assert.equal(given.pairs[0].channelInfo.channelType, 1);
 });
 
-test('the header of the body builder grades its evidence as it stands: B, page code with no native capture, and the platform accepted this tool\'s body once (2026-10-10, docs/VALIDATION.md section 49) — not that none was ever sent', () => {
+test('the header of the body builder grades its evidence as it stands: B, page code with no native capture, and the platform accepted this tool\'s body twice (2026-10-10, docs/VALIDATION.md sections 49 and 51) — not that none was ever sent', () => {
     const head = fs.readFileSync(new URL('../src/commands/qianchuan/create-body-overall.mjs', import.meta.url), 'utf8').split('\n').slice(0, 40).join('\n').replace(/\n\/\/ ?/g, ' ');
-    assert.match(head, /GRADE OF THE EVIDENCE: B — page code; no native request of the page was captured\. This tool sent a 乘方 create ONCE \(2026-10-10, docs\/VALIDATION\.md section 49: one pair, 控成本, a start ten days ahead, --aigc off\) and the platform accepted the body; what it accepts beyond that run is not known from this file\./);
-    assert.doesNotMatch(head, /none has been sent by this tool|never seen on the wire: no 乘方 create request has been captured/);
+    assert.match(head, /GRADE OF THE EVIDENCE: B — page code; no native request of the page was captured\. This tool sent a 乘方 create TWICE \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51: one pair, 控成本, a start ten days ahead, --aigc off, both times\) and the platform accepted the body both times; what it accepts beyond those runs is not known from this file\./);
+    assert.doesNotMatch(head, /none has been sent by this tool|never seen on the wire: no 乘方 create request has been captured|create ONCE|beyond that run is not known/);
 });

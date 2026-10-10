@@ -5,7 +5,7 @@
 // One command waits longer, on its own schedule (patientVerify's `waits`): material-tags-set — the one real tag write was not shown by the listing within these waits (2026-10-01,
 // 4 reads, 12.5 s), though a raw read minutes later showed it. Every other command waits exactly these — two more wait longer on a schedule of their own, for a lag that was seen: edit-form-write.mjs
 // (APPEARED_KEYS_WAITS_MS) and the 商品乘方 create's read of the plan listings after the create (create-listings-overall.mjs LISTING_LAG_WAITS_MS: the platform's TOTAL lagged behind its rows for
-// longer than these waits on the first real create, 2026-10-10); announcingPause says so once when a run waits past the shared ones.
+// longer than these waits on both real creates, 2026-10-10: docs/VALIDATION.md sections 49 and 51); announcingPause says so once when a run waits past the shared ones.
 import { sleep } from '../../cdp.mjs';
 
 export const READ_BACK_WAITS_MS = Object.freeze([2500, 4000, 6000]);

@@ -27,8 +27,8 @@ import * as unfollowProduct from '../src/commands/compass/unfollow-product.mjs';
 //   - not run at any of those hours: category-price-products (it needs a price band, which comes from category-price-bands; it was run later, at 05:25 and 09:15) and follow-product / unfollow-product (writes; only their read,
 //     the list request that `compass product-list` also makes, was run, by product-list itself: 02:34, 03:52, 04:07).
 // Before the conversion the platform had refused the clock's window of these commands at 02:38 (st 100008; rank-product: st 621000704, whose cause is not known; category-dig-cards and category-price-bands: at 03:18, with ids).
-// The daytime of the same day (the sweeps of 07:47 and 09:14, and category-price-products at 05:25 and 09:15) is pinned in test/compass-daytime-statements.test.mjs: since then these texts keep "other days", not "other hours or days",
-// as not seen - competitor-mine, whose picker still named 2026-10-08 at 09:14, still says "other hours or days".
+// The daytime of the same day (the sweeps of 07:47, 09:14 and 15:34, and category-price-products at 05:25 and 09:15) is pinned in test/compass-daytime-statements.test.mjs: since then these texts keep "other days", not "other
+// hours or days", as not seen.
 
 /** A text on one line: the line breaks of a wrapped comment (and its leading //) or help paragraph are single spaces, so a sentence is found wherever it was wrapped. */
 const flat = (text) => text.replace(/\n\/\/\s*/g, ' ').replace(/\s+/g, ' ');
@@ -45,22 +45,18 @@ const TWICE = [
     ['product-flow-trend', flowTrend], ['product-flow-loss', flowLoss], ['product-flow-loss-card', flowLossCard],
 ];
 // the three seen at 04:07 only, with the hour at which the clock's window of the old command was refused
-// (the last: whether the text still says "other hours or days" - only competitor-mine's does, its picker still named 2026-10-08 at 09:14)
-const ONCE = [['competitor-mine', competitorMine, '02:38', true], ['category-dig-cards', digCards, '03:18', false], ['category-price-bands', priceBands, '03:18', false]];
+const ONCE = [['competitor-mine', competitorMine, '02:38'], ['category-dig-cards', digCards, '03:18'], ['category-price-bands', priceBands, '03:18']];
 
 /** What every text of a command seen live says, whichever run it names; `refusal` is the old command's answer the text names. */
-function assertSeenLive(text, at, { refusal, window = WINDOW, from = FROM, hoursOrDays = false }) {
+function assertSeenLive(text, at, { refusal, window = WINDOW, from = FROM }) {
     assert.match(text, /page transport, read only/, `${at}: how it was run`);
     assert.match(text, /exit 0/, `${at}: the run answered`);
     assert.ok(text.includes(window), `${at}: the window it read`);
     assert.ok(text.includes(from), `${at}: where the window came from`);
     assert.match(text, /accepted/, `${at}: the platform accepted the window`);
     assert.match(text, refusal, `${at}: the refusal of the old command it replaces`);
-    if (hoursOrDays) assert.match(text, /other hours (and|or) days/, `${at}: what was not seen`);
-    else {
-        assert.match(text, /other days/, `${at}: what was not seen`);
-        assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
-    }
+    assert.match(text, /other days/, `${at}: what was not seen`);
+    assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
     assert.doesNotMatch(text, /offline tests only/, `${at}: it was not offline only`);
     assert.doesNotMatch(text, /only `compass product-list`/, `${at}: product-list was not the only one run that way`);
     assert.doesNotMatch(text, /was not\)/, `${at}: no "the platform accepting the window ... was not" any more`);
@@ -89,23 +85,23 @@ for (const [name, mod] of TWICE) {
     });
 }
 
-for (const [name, mod, refusedAt, hoursOrDays] of ONCE) {
+for (const [name, mod, refusedAt] of ONCE) {
     test(`${name}: the header and the help say what was seen live - exit 0 at 04:07 on 2026-10-10 (page transport, read only), the window the configuration gave, accepted by the platform - and what was not`, () => {
         const header = headerOf(`${name}.mjs`);
         const help = flat(mod.help);
         for (const [where, text] of [['header', header], ['help', help]]) {
             const at = `${name} ${where}`;
-            assertSeenLive(text, at, { refusal: /st 100008/, hoursOrDays });
+            assertSeenLive(text, at, { refusal: /st 100008/ });
             assert.match(text, /04:07 on 2026-10-10/, `${at}: the live run`);
             assert.doesNotMatch(text, /03:52/, `${at}: it was not converted at 03:52, it was not run then`);
             assert.ok(text.includes(refusedAt), `${at}: the hour at which the old command was refused`);
             if (name !== 'competitor-mine') assert.match(text, /rank-categories/, `${at}: the ids the run took`);
         }
         assert.match(header, /SEEN LIVE, once/, 'header: one run');
-        assert.match(header, hoursOrDays ? /NOT SEEN: [^]*other hours or days/ : /NOT SEEN: [^]*other days/, 'header: what was not seen');
+        assert.match(header, /NOT SEEN: [^]*other days/, 'header: what was not seen');
         assert.match(header, /NOT SEEN: [^]*the HTTP form \(the configuration read included\)/, 'header: the HTTP form was not seen');
         assert.match(help, /Seen live once/, 'help: one run');
-        assert.match(help, hoursOrDays ? /Not verified: .*other hours and days/ : /Not verified: .*other days than that run/, 'help: what was not verified');
+        assert.match(help, /Not verified: .*other days than that run/, 'help: what was not verified');
         assert.match(help, /Not verified: .*the HTTP form \(the configuration read included\)/, 'help: the HTTP form was not seen');
     });
 }

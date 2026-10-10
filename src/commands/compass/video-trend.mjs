@@ -31,8 +31,10 @@
 // window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the chart is asked, with its own
 // error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the overview scope; the main window's runs of that night, kept
 // outside the repository): exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered "series pay_amt_benchmark:
-// 6 points for a 7-day window" to the clock's at 02:38. NOT SEEN: the account scope; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP
-// form (the configuration read included).
+// 6 points for a 7-day window" to the clock's at 02:38.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: the account scope; other days than those runs; the HTTP form (the configuration read included).
 //
 // Not seen: another indicator or range_type, another window, an empty trend (refused), a series other than the two above. HTTP form: not yet
 // checked.
@@ -69,7 +71,9 @@ ${pickerWindowHelp(PICKERS.overview, `${seenWithPicker('answered "series pay_amt
 (display), unit (fen = 分, the page shows 元 = / 100), unitCode and "points": [{ date, label, value }] (date = the window day whose MM/DD is
 the point's label, null if none; value in the series' unit; null when the platform sent no number for that day — not 0). The pay_amt line has
 one point per window day (seven), a peer line seven or none; another count is SCHEMA_MISMATCH.
-Not verified: the page's display, the account scope, other indicators and windows, other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, the account scope, other indicators and windows, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const mmdd = (date) => `${date.slice(5, 7)}/${date.slice(8, 10)}`;

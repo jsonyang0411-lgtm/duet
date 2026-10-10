@@ -26,7 +26,10 @@
 // another shape) ends the run before the category and the benchmark, with its own error: nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
 // configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38 the clock's window had been refused (st 100008, above): the
-// platform accepts the window the picker gives on THIS endpoint. NOT SEEN: the rows against the page's display; the 飙升榜 / 搜索榜 tabs; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
+// platform accepts the window the picker gives on THIS endpoint.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display; the 飙升榜 / 搜索榜 tabs; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Not seen: the 飙升榜 / 搜索榜 tabs, other brand or content types, a category other than the default, a shop that is not on the board. HTTP form: not yet checked (rank-shop
 // answered over HTTP on 2026-09-29).
@@ -64,7 +67,9 @@ the page reads. No other tab, window or filter has been seen sent, so none is of
 Result: category, window { begin, end, latestDate (the configuration's last day with data), endsYesterday, from (data_range_map 21, or max_date − 6 days) } and ranks { self, good, medium }: each { rank, unit, unitCode, view (the page's name for the view centred on it: 本店前后10名 / 行业标杆前后10名 /
 行业基准前后10名) }. self is the shop's own rank on the board; good and medium are the board's reference ranks the page calls 行业标杆 and 行业基准. A rank the platform
 sends without a value (unit 6) is null, never a number. A missing rank or rank_map is SCHEMA_MISMATCH (exit 1).
-Not verified: the page's display (no row was compared with it), other tabs and filters, other categories, a shop that is not on the board, the HTTP form (the configuration read included: over HTTP only the
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (no row was compared with it), other tabs and filters, other categories, a shop that is not on the board, other days than those runs, the HTTP form (the configuration read included: over HTTP only the
 shop_product_list picker's was read, at 02:56).
 `;
 

@@ -27,10 +27,18 @@ const facts = (detail = overallDetail(PLAN_ID)) => overallPlanFacts(ok(detail), 
 const DAY = '2026-10-10';
 const LISTING_KEYS = LISTINGS.map((l) => l.key);
 
-test('the header of the read-back says what was seen of a tool-made 乘方 plan\'s detail: once (2026-10-10, one pair, docs/VALIDATION.md section 49), never with two or more pairs — not that none was ever made', () => {
-    const head = fs.readFileSync(new URL('../src/commands/qianchuan/create-readback-overall.mjs', import.meta.url), 'utf8').split('\n').slice(0, 32).join('\n').replace(/\n\/\/ ?/g, ' ');
-    assert.match(head, /SEEN ONCE: the detail of a plan this create made \(2026-10-10, one pair, docs\/VALIDATION\.md section 49: the read-back matched in every field\); NEVER SEEN: the detail of a plan with two or more pairs\./);
-    assert.doesNotMatch(head, /none was ever made|NOT SEEN: the detail of a tool-made/);
+test('the header of the read-back says what was seen of a tool-made 乘方 plan\'s detail: twice (2026-10-10, one pair each time, docs/VALIDATION.md sections 49 and 51), never with two or more pairs — and what the patient read met on the real platform', () => {
+    const src = fs.readFileSync(new URL('../src/commands/qianchuan/create-readback-overall.mjs', import.meta.url), 'utf8');
+    const head = src.split('\n').slice(0, 36).join('\n').replace(/\n\/\/ ?/g, ' ');
+    assert.match(head, /SEEN TWICE: the detail of a plan this create made \(2026-10-10, one pair each time, docs\/VALIDATION\.md sections 49 and 51: the read-back matched in every field\); NEVER SEEN: the detail of a plan with two or more pairs\./);
+    assert.match(head, /and, for one pair, of the two plans this create made\./);
+    assert.match(head, /both real creates \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51\) had their 乘方 listing returned with the new plan and a total that did not count it yet \(rows N\+1, total N\)/);
+    assert.match(head, /The patient read ran for real once \(the second real create, section 51\): the total caught up in the seventh read \(7 reads, 57\.5 s of waiting\), the closing pass read the other five listings, the comparison was complete and the verdict VERIFIED_SUCCESS\. NOT SEEN for real: the waits used up \(a listing still not complete after 87\.5 s: ACCEPTED_UNVERIFIED\), a listing read that fails after a real create, a closing pass that finds a change, a plan listed in two tables of one snapshot\./);
+    assert.doesNotMatch(head, /none was ever made|NOT SEEN: the detail of a tool-made|SEEN ONCE|the first real create \(2026-10-10\)/);
+    // the comment of readPlacement says the same of the lag
+    const flat = src.replace(/\n\s*\*\s?/g, ' ');
+    assert.match(flat, /as the 商品乘方 table's did on both real creates, rows N\+1 against a total N/);
+    assert.doesNotMatch(flat, /on the first real create, rows N\+1/);
 });
 
 // ---- the detail in the 乘方 shape ---------------------------------------------------------------------------------------------------------------------------------

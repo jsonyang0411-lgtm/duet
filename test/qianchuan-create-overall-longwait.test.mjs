@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as cmd from '../src/commands/qianchuan/plan-create-overall-product.mjs';
 import * as listings from '../src/commands/qianchuan/create-listings-overall.mjs';
 import * as readback from '../src/commands/qianchuan/create-readback-overall.mjs';
@@ -193,4 +194,10 @@ test('announcingPause: a note given as a function is asked when it is SAID (the 
     const text = announcingPause({ note: (t) => plain.push(t), sleep: async () => {} }, 'a plain note');
     for (const ms of [1, 2, 3, 4, 5]) await text(ms);
     assert.deepEqual(plain, ['note: a plain note']);
+});
+
+test('the header of read-back.mjs says that the platform\'s total outlasted the shared waits on both real creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51), not on the first alone', () => {
+    const head = fs.readFileSync(new URL('../src/commands/qianchuan/read-back.mjs', import.meta.url), 'utf8').split('\n').slice(0, 10).join('\n').replace(/\n\/\/ ?/g, ' ');
+    assert.match(head, /\(create-listings-overall\.mjs LISTING_LAG_WAITS_MS: the platform's TOTAL lagged behind its rows for longer than these waits on both real creates, 2026-10-10: docs\/VALIDATION\.md sections 49 and 51\); announcingPause says so once when a run waits past the shared ones\./);
+    assert.doesNotMatch(head, /on the first real create/);
 });

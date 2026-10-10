@@ -37,7 +37,7 @@ test('a preview with the option shows BOTH requests (the create, then the pause 
     assert.deepEqual(pac.pause.request, {
         method: 'POST', path: OP_PATH, query: { aavid: '<digits>', gfversion: GFVERSION }, body: { objects: [{ objectID: '<the adId the create answers with>', type: 1 }], optType: 2 },
     });
-    assert.match(pac.evidence, /it was sent for a 乘方 plan ONCE, as the pause after the one real run of plan-create-overall-product/);
+    assert.match(pac.evidence, /it was sent for a 乘方 plan TWICE, each time as the pause after a real run of plan-create-overall-product/);
     assert.match(pac.evidence, /the command plan-switch itself has not been run on a 乘方 plan/);
     assert.doesNotMatch(pac.evidence, /has never been run on a 乘方 plan|neither has plan-create-overall-product/);
     assert.match(res.note, /add --execute to write TWO requests: the create \(request\), then/);

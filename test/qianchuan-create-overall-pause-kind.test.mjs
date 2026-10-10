@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as productCmd from '../src/commands/qianchuan/plan-create-uni-product.mjs';
 import {
     EXTRA_PAUSE_KINDS, PAUSE_KINDS, PAUSE_OPTION, interruptLine, makePauseAfterCreate, pauseRequested,
@@ -21,14 +22,14 @@ test('PAUSE_KINDS is what it was (three kinds, frozen); the 乘方 kind is in EX
     assert.match(k.label, /商品乘方/);
     assert.match(k.lookup, /qianchuan uni-campaigns --scene overall/);
     assert.match(k.lookup, /none of the four 全域 views/, 'a 乘方 plan is not where the 全域 kinds look');
-    // the evidence says what the one real create of 2026-10-10 (docs/VALIDATION.md section 49) made true: the request WAS sent for a 乘方 plan once, by the pause after that create; the command plan-switch was not run on one, a start never
-    assert.match(k.evidence, /it was sent for a 乘方 plan ONCE, as the pause after the one real run of plan-create-overall-product \(2026-10-10 07:43-07:47, docs\/VALIDATION\.md section 49\): handed to the transport 4 ms after the create's answer, answered at \+338 ms \(VERIFIED_SUCCESS\), the plan read OFF at \+1560 ms; /);
-    assert.match(k.evidence, /the command plan-switch itself has not been run on a 乘方 plan \(the real runs of 2026-10-10, section 44, left the switch out on purpose\) and a start \(--to on\) never; /);
-    assert.doesNotMatch(k.evidence, /has never been run on a 乘方 plan|neither has plan-create-overall-product/);
+    // the evidence says what the two real creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51) made true: the request WAS sent for a 乘方 plan twice, each time by the pause after a create; the command plan-switch was not run on one, a start never
+    assert.match(k.evidence, /it was sent for a 乘方 plan TWICE, each time as the pause after a real run of plan-create-overall-product \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51\): the first \(07:43-07:47\) was handed to the transport 4 ms after the create's answer, answered at \+338 ms \(VERIFIED_SUCCESS\), the plan read OFF at \+1560 ms; the second \(15:38-15:42\) 3 ms after the answer, answered at \+467 ms \(VERIFIED_SUCCESS\), the plan read OFF at \+1699 ms; /);
+    assert.match(k.evidence, /the command plan-switch itself has not been run on a 乘方 plan \(the real runs of 2026-10-10, section 44, left the switch out on purpose; sections 49 and 51 sent its request only as the pause after a create\) and a start \(--to on\) never; /);
+    assert.doesNotMatch(k.evidence, /has never been run on a 乘方 plan|neither has plan-create-overall-product|ONCE|the one real run/);
     assert.match(k.evidence, /plan-create-overall-product/);
     assert.match(k.evidence, /needs adOptType and marGoal in the plan's detail/);
     assert.match(k.evidence, /sends for one plan/);
-    // the plan the pause went to is compared with the name this run sent: only for the kind whose create answer has been seen once (the first three kinds' answers have been seen many times)
+    // the plan the pause went to is compared with the name this run sent: only for the kind whose create answer has been seen twice (the first three kinds' answers have been seen many times)
     assert.equal(k.checksName, true);
     for (const [name, kind] of Object.entries(PAUSE_KINDS)) assert.equal(Object.hasOwn(kind, 'checksName'), false, `${name}: the first three create commands do not compare names (their answers have been seen)`);
 });
@@ -57,4 +58,10 @@ test('the first three kinds compare no names: a 全域 create whose stored plan 
     assert.equal(Object.hasOwn(r.json().pauseAfterCreate, 'pausedOtherPlan'), false);
     assert.equal(r.json().pauseAfterCreate.status, 'PAUSED', 'the pause itself worked on the plan the answer named');
     assert.equal(r.json().pauseAfterCreate.planState, 'off');
+});
+
+test('the comment of the 乘方 kind says the shape of the create\'s answer was seen twice (docs/VALIDATION.md sections 49 and 51), not once', () => {
+    const src = fs.readFileSync(new URL('../src/commands/qianchuan/pause-after-create.mjs', import.meta.url), 'utf8').replace(/\n\s*\/\/ ?/g, ' ').replace(/\s+/g, ' ');
+    assert.match(src, /The shape of this create's answer was seen TWICE \(the real runs of 2026-10-10, docs\/VALIDATION\.md sections 49 and 51: the first answer's data held adId and orderId, the second named the plan's adId too\), and the pause is sent for the adId it names/);
+    assert.doesNotMatch(src, /seen ONCE|the real run of 2026-10-10, docs\/VALIDATION\.md section 49: adId and orderId/);
 });

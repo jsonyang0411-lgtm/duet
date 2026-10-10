@@ -28,7 +28,10 @@
 // and nothing is retried.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
 // configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. The clock's window had been accepted at 02:38 (above), a day after the
-// last day with data. NOT SEEN: the rows against the page's display, or against the rows the clock's window returned at 02:38 (the two were not compared); the HTTP form of the configuration read (over HTTP only the
+// last day with data.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display, or against the rows the clock's window returned at 02:38 (the two were not compared); the HTTP form of the configuration read (over HTTP only the
 // shop_product_list picker's was read, at 02:56).
 //
 // Not seen: a competitor in compare_ids (more than one series per category), the visiting crowd, another window, an empty distribution, a crowd too small to show. HTTP form: not yet checked.
@@ -68,7 +71,9 @@ Result: window { dateType, dateTypeName, begin, end, latestDate (the configurati
 category), share (a fraction between 0 and 1), count (the platform's origin_value), tgi (the platform's number), point (the platform's code for the series), name (display_name,
 null when empty) }] } in the platform's order. The shares summed to 1 in the capture; that is not asserted. What the TGI is measured against and what count counts were not
 established.
-Not verified: the page's display, a competitor's crowd, the visiting crowd, another window, an empty distribution, the HTTP form (the configuration read included: over HTTP only the shop_product_list picker's was read, at 02:56);
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, a competitor's crowd, the visiting crowd, another window, an empty distribution, other days than those runs, the HTTP form (the configuration read included: over HTTP only the shop_product_list picker's was read, at 02:56);
 no row was compared with the page's.
 `;
 

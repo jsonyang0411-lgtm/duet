@@ -62,8 +62,10 @@ import { pickerWindow } from './picker-window.mjs';
 // (latestDate, endsYesterday, from). SEEN LIVE: all ten commands of the two pages with the configuration read first - at 03:48 on 2026-10-10 (page transport, read only, default arguments;
 // the main window's live findings of that night, cpw-live-findings.md, kept outside the repository, the service section), aftersales-handling also at 03:11 (the facts file
 // compass-night-windows-facts.md, section 4): each exit 0, two requests, 近30天 2026-09-09 … 2026-10-08 (the platform's last day with data was 2026-10-08) and the one [WINDOW_NOT_YESTERDAY]
-// note. All ten had answered st 100008 with the clock's window at 02:38, so the platform accepted the picker's window on the endpoint each of the ten reads in a default run. NOT SEEN: other
-// hours or days (those runs were made while the last day with data was still two days before the day); a page after the first of the four lists (aftersales-operators, aftersales-products,
+// note. All ten had answered st 100008 with the clock's window at 02:38, so the platform accepted the picker's window on the endpoint each of the ten reads in a default run.
+// SEEN LIVE again, in the daytime: all ten commands in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): each exit 0, two
+// requests, 近30天 2026-09-10 … 2026-10-09 (the pickers' last day with data was 2026-10-09) and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); a page after the first of the four lists (aftersales-operators, aftersales-products,
 // customer-intent-detail, customer-staff: the default run reads page 1); the --product-id form of aftersales-products (it needs an id); the HTTP form of the read.
 
 /** The date picker of the 售后分析 page (async/shop_aftersalesAnalysis.52cc8409.js @49240; captured at record 70 of aftersales.json) - see the paragraph above for what makes it the picker of each command of the page. */

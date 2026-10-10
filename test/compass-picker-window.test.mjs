@@ -368,13 +368,13 @@ const flat = (text) => text.replace(/\n\/\/\s*/g, ' ').replace(/\s+/g, ' ');
 const headerOf = (file) => { const text = readFileSync(new URL(`../src/commands/compass/${file}`, import.meta.url), 'utf8'); return flat(text.slice(0, text.indexOf('\nimport '))); };
 
 test('trade, aftersales-handling and card-list say what was seen live - their one run at 03:11 on 2026-10-10 (page transport, read only: exit 0, the window the configuration gave, accepted by the platform which had refused the clock\'s at 02:38) - and what was not, in the help and in the header', () => {
-    // (the last: the command saw the daytime of 2026-10-10 - test/compass-daytime-statements.test.mjs - so its texts keep "other days", not "other hours or days", as not seen)
+    // (all three saw the daytime of 2026-10-10 - test/compass-daytime-statements.test.mjs - so their texts keep "other days", not "other hours or days", as not seen)
     const cases = [
-        ['trade.mjs', trade.help, '2026-10-02 … 2026-10-08', 'data_range_map 21', true],
-        ['aftersales-handling.mjs', aftersalesHandling.help, '2026-09-09 … 2026-10-08', 'data_range_map 23', false],
-        ['card-list.mjs', cardList.help, '2026-10-02 … 2026-10-08', 'data_range_map 21', true],
+        ['trade.mjs', trade.help, '2026-10-02 … 2026-10-08', 'data_range_map 21'],
+        ['aftersales-handling.mjs', aftersalesHandling.help, '2026-09-09 … 2026-10-08', 'data_range_map 23'],
+        ['card-list.mjs', cardList.help, '2026-10-02 … 2026-10-08', 'data_range_map 21'],
     ];
-    for (const [file, help, window, from, daytime] of cases) {
+    for (const [file, help, window, from] of cases) {
         for (const [where, text] of [['help', flat(help)], ['header', headerOf(file)]]) {
             const at = `${file} ${where}`;
             assert.match(text, /03:11 on 2026-10-10/, `${at}: the live run is named`);
@@ -383,8 +383,8 @@ test('trade, aftersales-handling and card-list say what was seen live - their on
             assert.ok(text.includes(from), `${at}: where the window came from`);
             assert.match(text, /st 100008/, `${at}: the refusal of the clock's window at 02:38`);
             assert.match(text, /accepted/, `${at}: the platform accepted the window`);
-            assert.match(text, daytime ? /other days/ : /other hours (and|or) days/, `${at}: what was not seen`);
-            if (daytime) assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
+            assert.match(text, /other days/, `${at}: what was not seen`);
+            assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
             assert.doesNotMatch(text, /offline tests only/, `${at}: it was not offline only`);
             assert.doesNotMatch(text, /only `compass product-list`/, `${at}: product-list was not the only one run that way`);
             assert.doesNotMatch(text, /was not\)/, `${at}: no "the platform accepting the window ... was not" any more`);
@@ -397,7 +397,7 @@ test('trade, aftersales-handling and card-list say what was seen live - their on
     }
 });
 
-test('picker-window.mjs says what was seen live - product-list (02:34), the three worked examples (03:11), the HTTP read of the shop_product_list picker only (02:56), the sibling configurations (03:46), every converted read command in its default form (05:22), the daytime sweeps (07:47, 09:14) - and what was not: the daytime form of 37 commands, the non-default uses, the read before the two writes', () => {
+test('picker-window.mjs says what was seen live - product-list (02:34), the three worked examples (03:11), the HTTP read of the shop_product_list picker only (02:56), the sibling configurations (03:46), every converted read command in its default form (05:22), the daytime sweeps (07:47, 09:14, 15:34: all 79 commands) - and what was not: other days, the non-default uses, the read before the two writes', () => {
     const text = headerOf('picker-window.mjs');
     assert.match(text, /02:34/, 'product-list');
     assert.match(text, /03:11[^]*compass trade[^]*aftersales-handling[^]*card-list/, 'the three worked examples');
@@ -405,9 +405,9 @@ test('picker-window.mjs says what was seen live - product-list (02:34), the thre
     assert.match(text, /configurations of date_range_v3 \(both scene keys\) and of live_rank\/data_range were read at 03:46/, 'the sibling configurations');
     assert.match(text, /At 05:22 the same night[^]*each command that reads a picker's configuration in its default form answered, exit 0/, 'the sweep of the merged tree');
     assert.match(text, /Not run that way: a use that is not the default \(core-index --date-type 20, refund --days 1 or 30, any filter or option\) and the list read follow-product \/ unfollow-product make before their write/, 'what the sweep did not run');
-    assert.match(text, /SEEN LIVE in the daytime \(2026-10-10[^]*seen for 42 of the 79 commands, for 11 of them twice; for the other 37 it is offline tests only/, 'the daytime form is seen for 42 commands, offline only for 37 (test/compass-daytime-statements.test.mjs pins the lists)');
-    assert.doesNotMatch(text, /the daytime run of any of them/, 'the daytime run of some of them was seen');
-    assert.match(text, /NOT SEEN: the daytime form of those 37 commands, other days than 2026-10-10, pages after the first of a list/, 'what is still not seen');
+    assert.match(text, /SEEN LIVE in the daytime \(2026-10-10[^]*was seen for all 79 commands on 2026-10-10: for 11 at 07:47 and again at 09:14, for the other 31 of the 42 at 09:14, for the other 37 at 15:34/, 'the daytime form is seen for all 79 commands (test/compass-daytime-statements.test.mjs pins the lists)');
+    assert.doesNotMatch(text, /the daytime run of any of them|offline tests only|the daytime form of those 37/, 'the daytime run of every one of them was seen');
+    assert.match(text, /NOT SEEN: other days than 2026-10-10, pages after the first of a list/, 'what is still not seen');
     assert.doesNotMatch(text, /no command that uses them was run/, 'the 结算 commands, ad-material-rank and rank-live were run at 05:22');
     assert.doesNotMatch(text, /NOT SEEN: every other command/, 'the other commands were run at 05:22');
     assert.match(text, /HTTP form of any other picker/, 'the HTTP read of other pickers was not seen');

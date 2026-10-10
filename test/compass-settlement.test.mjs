@@ -796,8 +796,8 @@ for (const c of SETTLEMENT_COMMANDS) {
         assert.match(h, /endsYesterday/);
         assert.match(h, /dy api --site compass --path \/compass_api\/config_center\/date_range_v3 --query/, 'the help says how to look at what the page reads');
         assert.match(h, /Seen live \(page transport, read only\): .*03:46 on 2026-10-10.*04:06/s);
-        // the four whose picker had yesterday's data at 09:14 say "other days"; settlement-ads and settlement-ad-items (their picker still named 2026-10-08) still say "other hours and days"
-        assert.match(h, ['settlement-ads', 'settlement-ad-items'].includes(c.name) ? /Not verified: .*other hours and days than those runs/s : /Not verified: .*other days than those runs/s);
+        // all six saw the daytime of 2026-10-10 (four at 09:14, settlement-ads and settlement-ad-items at 15:34): "other days", not "other hours and days"
+        assert.match(h, /Not verified: .*other days than those runs/s);
         assert.doesNotMatch(h, /was not read live/, 'the endpoint was read live: both scenes at 03:46, and the command itself at 04:06');
         assert.doesNotMatch(h, /the 7 days ending yesterday \(Beijing time\)/, 'no longer says the window is the clock\'s yesterday');
     });

@@ -29,8 +29,9 @@
 // endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the category lookup and the board, with its own error: nothing falls back to
 // "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the default category; the main window's runs of that night, kept outside the repository):
 // exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered st 20002 「服务器错误」 to the clock's at 02:38.
-// NOT SEEN: other categories; pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration
-// read included).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other categories; pages after the first; other days than those runs; the HTTP form (the configuration read included).
 //
 // Every row must carry its rank, its id and both metric cells, and a video with every field listed above, or the answer is SCHEMA_MISMATCH (nothing is shown as "no data").
 // Not seen: a page after the first, another category, an own row (is_my_rank 1), an empty board, a video_status other than 1. HTTP form: not yet checked.
@@ -67,7 +68,9 @@ page's index column), isMyRank (true for the shop's own video), shopId, viewable
 publishTimestamp, the platform's epoch seconds), duration (the platform's number, unit not stated: fractional values of tens to hundreds read as seconds — an inference, not a comparison
 with the page's display), status / statusName (the front end's video enum: PUBLIC …), isEcom, author { authorId, name, shortId, fansCnt } } and metrics watch_cnt / pay_amt, both RANGES
 ({ unit, unitCode, value: null, lower, upper }; unit count / fen = 分, the page shows 元 = / 100). total is the platform's own count of the board (the page shows its top 3).
-Not verified: the page's display, pages after the first, other categories, an own row, an empty board, other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, pages after the first, other categories, an own row, an empty board, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => {

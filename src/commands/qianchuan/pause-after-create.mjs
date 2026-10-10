@@ -100,13 +100,14 @@ export const PAUSE_KINDS = Object.freeze({
 export const EXTRA_PAUSE_KINDS = Object.freeze({
     overall: Object.freeze({
         label: '商品乘方 · 商品自选', marGoal: 1, readsByName: true,
-        // The shape of this create's answer was seen ONCE (the real run of 2026-10-10, docs/VALIDATION.md section 49: adId and orderId in data), and the pause is sent for the adId it names before anything can
+        // The shape of this create's answer was seen TWICE (the real runs of 2026-10-10, docs/VALIDATION.md sections 49 and 51: the first answer's data held adId and orderId, the second named the plan's adId too), and the pause is sent for the adId it names before anything can
         // tell whether that is the plan this run made: the read after the pause therefore compares the plan's name with the name this run sent (`checksName`), and says loudly when they differ. The first three
         // kinds' answers have been seen many times; they do not compare.
         checksName: true,
         evidence: 'the 乘方 table\'s row switch is the request qianchuan plan-switch --to off sends for one plan (the React table\'s module 96551 `S`, overall-investigation.md V15; the Vue table\'s sends the same body); '
-            + 'it was sent for a 乘方 plan ONCE, as the pause after the one real run of plan-create-overall-product (2026-10-10 07:43-07:47, docs/VALIDATION.md section 49): handed to the transport 4 ms after the create\'s answer, answered at +338 ms (VERIFIED_SUCCESS), the plan read OFF at +1560 ms; '
-            + 'the command plan-switch itself has not been run on a 乘方 plan (the real runs of 2026-10-10, section 44, left the switch out on purpose) and a start (--to on) never; '
+            + 'it was sent for a 乘方 plan TWICE, each time as the pause after a real run of plan-create-overall-product (2026-10-10, docs/VALIDATION.md sections 49 and 51): '
+            + 'the first (07:43-07:47) was handed to the transport 4 ms after the create\'s answer, answered at +338 ms (VERIFIED_SUCCESS), the plan read OFF at +1560 ms; the second (15:38-15:42) 3 ms after the answer, answered at +467 ms (VERIFIED_SUCCESS), the plan read OFF at +1699 ms; '
+            + 'the command plan-switch itself has not been run on a 乘方 plan (the real runs of 2026-10-10, section 44, left the switch out on purpose; sections 49 and 51 sent its request only as the pause after a create) and a start (--to on) never; '
             + 'the read after the pause (plan-switch\'s readPlanState) needs adOptType and marGoal in the plan\'s detail, which the ad-detail-plus of a 乘方 plan carries (section 44: the conversion commands read it)',
         lookup: 'qianchuan uni-campaigns --scene overall --view product (the 商品乘方 table: a 乘方 plan is in none of the four 全域 views)',
     }),

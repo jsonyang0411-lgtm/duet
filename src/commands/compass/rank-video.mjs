@@ -60,8 +60,9 @@
 // endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the category lookup and the board, with its own error: nothing falls back to
 // "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the default category; the main window's runs of that night, kept outside the repository):
 // exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered st 100008 「日期校验失败」 to the clock's at 02:38.
-// NOT SEEN: other categories; pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration
-// read included).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other categories; pages after the first; other days than those runs; the HTTP form (the configuration read included).
 //
 // HTTP: none - the CLI refuses --transport http for this command before anything is sent (HTTP_UNSUPPORTED in src/transports.mjs: 罗盘, the platform's risk control); the configuration read changes nothing about that,
 // and the offline tests still run the command's HTTP form (their fetch stand-in answers the configuration first) so the day the board is answered over HTTP the order is known to be right.
@@ -101,8 +102,11 @@ fansCnt } }, metrics and products (productId, name, status / statusName, auditSt
 page's formatter treats it; null when the platform sent 0, which the page shows as no price). isMyRank: 1 is the caller's own
 video (the page tags it; it is probably pinned as the first row). metrics (platform names; labels not captured): watch_cnt and
 pay_amt are RANGES ({ unit, unitCode, value: null, lower, upper }), like_cnt, comment_cnt, share_video_cnt exact. unit fen = 分
-(the page shows 元 = / 100), count. total is the platform's own count of the board. Not verified: the page's display, pages after
-the first, other categories, duration's unit (an inference from the values), the meaning of the metrics beyond their names, other hours and days than those runs, HTTP (none: --transport http is refused for this command before anything is sent - HTTP_UNSUPPORTED).
+(the page shows 元 = / 100), count. total is the platform's own count of the board.
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, pages after
+the first, other categories, duration's unit (an inference from the values), the meaning of the metrics beyond their names, other days than those runs, HTTP (none: --transport http is refused for this command before anything is sent - HTTP_UNSUPPORTED).
 `;
 
 /** One page of the video board, checked against the contract above. Exported for tests. */

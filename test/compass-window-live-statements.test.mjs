@@ -30,8 +30,8 @@ import * as settlementAdItems from '../src/commands/compass/settlement-ad-items.
 //     (`refund-realtime`: 近1天 2026-10-08 … 2026-10-08), `refund` 4 requests; the six 结算 commands still answered st 100008 then (not converted yet);
 //   - its report of the run on the final code at 04:06 (page transport, read only, no arguments): 21 of 21 exit 0 - the six 结算 commands with the window of their date_range_v3 picker, `trade` x5 and the
 //     ten `refund` commands as at 03:48.
-// What was NOT seen stays said: other days (other hours too for settlement-ads and settlement-ad-items, whose pickers still named 2026-10-08 at 09:14; the daytime of 2026-10-10, which all 14 commands and the other four
-// 结算 commands saw, is pinned in test/compass-daytime-statements.test.mjs), the HTTP form of any configuration read, `refund --days 1` / `--days 30`.
+// What was NOT seen stays said: other days (the daytime of 2026-10-10, which all 14 commands and all six 结算 commands saw, is pinned in test/compass-daytime-statements.test.mjs), the HTTP form of any configuration read,
+// `refund --days 1` / `--days 30`.
 
 /** A text on one line: the line breaks of a wrapped comment (and its leading //) or help paragraph are single spaces, so a sentence is found wherever it was wrapped. */
 const flat = (text) => text.replace(/\n\/\/\s*/g, ' ').replace(/\s+/g, ' ');
@@ -128,20 +128,15 @@ test('settlement-window.mjs and the six 结算 commands say what was seen live -
     }
 });
 
-// settlement-ads and settlement-ad-items: their pickers still named 2026-10-08 at 09:14, so they still say that other hours were not seen
-const DAYTIME = new Set(['settlement.mjs', 'settlement-overview.mjs', 'settlement-trend.mjs', 'settlement-breakdown.mjs']);
-
-test('the six 结算 commands say they were run once with the configuration read first (04:06), exit 0, with the window of their picker, accepted on the endpoint which refused the clock\'s window at 02:38 (st 100008), and that the HTTP form and other days were not seen (other hours too, for the two whose picker had no yesterday at 09:14)', () => {
+test('the six 结算 commands say they were run once with the configuration read first (04:06), exit 0, with the window of their picker, accepted on the endpoint which refused the clock\'s window at 02:38 (st 100008), and that the HTTP form and other days were not seen', () => {
     for (const [file, mod] of SIX) {
         for (const [where, text] of [['header', headerOf(file)], ['help', flat(mod.help)]]) {
             const at = `${file} ${where}`;
             assert.match(text, /exit 0/, `${at}: what the run gave`);
             assert.match(text, /st 100008/, `${at}: the refusal of the old window at 02:38`);
             assert.match(text, /accepted/, `${at}: the platform accepted the window`);
-            if (DAYTIME.has(file)) {
-                assert.match(text, /other days/, `${at}: what was not seen`);
-                assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
-            } else assert.match(text, /other hours (and|or) days/, `${at}: what was not seen`);
+            assert.match(text, /other days/, `${at}: what was not seen`);
+            assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
             assert.match(text, /HTTP/, `${at}: the HTTP form is still said not to be seen`);
         }
     }

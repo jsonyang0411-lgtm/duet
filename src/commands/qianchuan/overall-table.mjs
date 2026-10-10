@@ -44,11 +44,12 @@
 // If the whitelist or user/info cannot be read or says something this tool does not understand (one of the six flags, or the budget editor's, that is not true or false; abInfo that is not what the page
 // parses), the table is unknown and the run stops before any write: it is the platform's error, a wall (76), a login (77) or SCHEMA_MISMATCH, as for any other read.
 //
-// WHAT HAS BEEN RUN FOR REAL on a 乘方 plan (OVERALL_RUN below says it per command; the record is docs/VALIDATION.md section 44, 2026-10-10, and section 49 for the later items): two 全域 · 控成本 test plans this tool had made itself (paused,
+// WHAT HAS BEEN RUN FOR REAL on a 乘方 plan (OVERALL_RUN below says it per command; the record is docs/VALIDATION.md section 44, 2026-10-10, and sections 49 and 51 for the later items): two 全域 · 控成本 test plans this tool had made itself (paused,
 // with a future start) were upgraded with plan-upgrade-overall; on an account whose 乘方 table is the React page, plan-budget (one plan, 300 → 400, the React body: no AdsData), plan-roi (one plan, 2.5 → 2.6,
 // the React shape) and plan-rename (one plan) ran on one of them while it was a 乘方 plan, and plan-delete deleted BOTH as 乘方 plans in one request (the React batch body); every one of these ended
 // VERIFIED_SUCCESS. Later the same day (section 49, 07:43-07:47) the first real plan-create-overall-product made a 乘方 plan: the pause after it sent plan-switch's --to off request for that ONE plan (VERIFIED_SUCCESS, the plan
-// read back off), and plan-budget, plan-roi, plan-rename and plan-delete then ran on it — the delete of ONE 乘方 plan on its own, VERIFIED_SUCCESS. NOT run: the command plan-switch on a 乘方 plan (left out on purpose) and
+// read back off), and plan-budget, plan-roi, plan-rename and plan-delete then ran on it — the delete of ONE 乘方 plan on its own, VERIFIED_SUCCESS. The second real plan-create-overall-product (section 51, 15:38-15:42) made another
+// 乘方 plan: its pause sent the same request again (VERIFIED_SUCCESS, the plan read back off) and plan-delete then deleted that ONE plan on its own again, VERIFIED_SUCCESS; no budget, ROI or name change was made on it. NOT run: the command plan-switch on a 乘方 plan (left out on purpose) and
 // a start (--to on) of one, a delete of three to ten 乘方 plans in one request, budget / switch for other counts of 乘方 plans in one request, and anything on a Vue 乘方 table (the one account works in the React table).
 
 import { usageError } from '../../errors.mjs';
@@ -81,11 +82,11 @@ export const COMMISSION_FREE_FLAG = 'hitCommissionFreeUpgrade';
  */
 export const OVERALL_RUN_LEAD = 'run for real on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page)';
 export const OVERALL_RUN = Object.freeze({
-    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off), and a start (--to on) has never been sent for one',
+    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off), and a start (--to on) has never been sent for one',
     budget: 'one plan, 300 → 400 yuan, with this body (VERIFIED_SUCCESS); two to ten 乘方 plans in one request have not been run',
     roi: 'one plan, goal 2.5 → 2.6, with this body (VERIFIED_SUCCESS; the platform took the goal as a JSON number); the batch bar\'s request is not sent by this command',
     rename: 'one plan renamed (VERIFIED_SUCCESS)',
-    delete: 'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS), and later that day one plan on its own (docs/VALIDATION.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS); three to ten in one request have not been run',
+    delete: 'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS), and later that day one plan on its own, twice (docs/VALIDATION.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times); three to ten in one request have not been run',
 });
 /** What the notes of the commands that were not among the runs of 2026-10-10 say (the async batch commands, the 一键起量 pair): they have not met a 乘方 plan; the 乘方 writes that ran were other commands. */
 export const COMMAND_UNRUN = 'this command has not been run against a 乘方 plan (the 乘方 writes of 2026-10-10, docs/VALIDATION.md section 44, were other commands)';

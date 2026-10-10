@@ -36,7 +36,10 @@
 // Agw-Js-Conv alone, st 0): data_range_v2's answer shape, max_date 2026-10-08, a range of its own for 近1天 (2026-10-08 … 2026-10-08), 近7天 = 2026-10-02 … 2026-10-08 and 近30天 = 2026-09-09 … 2026-10-08. The
 // command: st 100008 at 02:38 (above) and at 03:52 (not converted yet then: its picker needed the foundation's date_range_v3 endpoint); with the configuration read first it exited 0 at 04:08, answered with the
 // window of its date_range_v3 picker, both app headers as captured (the configuration request it sent then is the one it sends now, byte for byte): the platform accepts the window the picker gives on THIS
-// endpoint. NOT SEEN: the rows against the page's display; whether the page's api switch is still on (the endpoint answers; the page itself was not watched); the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
+// endpoint.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display; whether the page's api switch is still on (the endpoint answers; the page itself was not watched); the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (three answers): data.module_data.ad_analysis_item_rank.compass_general_table_value = { basic_meta, data: [row × 20], meta, page_result: { page_no, page_size, total } }.
 // A row: cell_info { rank { value }, entity_info { cell_type, video { video_id, video_title, publish_time, duration, is_ecom, video_status, tags, author { author_id, nick_name, short_id,
@@ -98,7 +101,9 @@ operateType }, publishedAt / duration / isEcom / status / tags (video) or startA
 carries none or the platform's "no value", unit 6) }, figures { ad_costed_amt
 (投放消耗), ad_receive_amt (投放贡献成交金额), ad_watch_cnt (投放贡献观看次数): { lower, upper, unit, unitCode } }, viewable, notViewableReason }] }]. These are OTHER
 shops' materials: the platform gives their figures as ranges (unit fen = 分 for the amounts: the page shows 元 = / 100; count for views); there is no exact value.
-Not verified: the page's display (no row was compared with it), the 效果榜, other carriers and categories, the category the picker restores from an earlier choice, the HTTP form (the configuration read included),
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (no row was compared with it), the 效果榜, other carriers and categories, the category the picker restores from an earlier choice, other days than those runs, the HTTP form (the configuration read included),
 whether the page's api switch is still on.
 `;
 

@@ -1,9 +1,9 @@
 // `qianchuan plan-delete`: DELETE 千川 plans — the delete of a plan row in the 全域推广 plan table (QC-07), for 推商品 plans (marGoal 1): the only kind the
 // page's own code offers a delete for. A delete is a delete: it is not a pause (that is `plan-switch --to off`) and it CANNOT BE UNDONE.
 //
-// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33, 35, 37, 38, 39, 44 and 49, each on test plans this tool had made itself and each
+// CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33, 35, 37, 38, 39, 44, 49 and 51, each on test plans this tool had made itself and each
 // read back as deleted (adDeliveryType 4; the first real test, 2026-09-30, deleted one paused 控成本 推商品 plan): one test plan (控成本 and 放量), two plans in one request (section 21), three in one request (section 38),
-// two 乘方 test plans in one request with the React table's batch body (section 44), and one 乘方 test plan on its own (section 49, 2026-10-10: the plan a 乘方 create had made, VERIFIED_SUCCESS).
+// two 乘方 test plans in one request with the React table's batch body (section 44), and one 乘方 test plan on its own, twice (sections 49 and 51, 2026-10-10: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times).
 // NOT run for real: a plan with spend, 推直播间 plans (refused by this command), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table.
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
 // The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
@@ -123,7 +123,7 @@ added under them go into the 全店托管 plan's exploration scope unless exclud
 Read-back: the plan's detail is read again (the request qianchuan campaign-detail sends). A plan that reads adDeliveryType 4 — the page's
 Delete state — is deleted; a plan that already reads so needs nothing (NO_CHANGE_NEEDED). One real deleted test plan returned adDeliveryType 4 on 2026-09-30. If another deleted plan answers an error instead, the plan is ACCEPTED_UNVERIFIED with the platform's words — the absence is never assumed.
 ${availability('grade B (the plan table\'s own code: the row delete and the batch bar, for 推商品 plans)',
-    'deleting one test plan (控成本 and 放量: sections 21, 23, 33, 35, 37, 39), two plans in one request (section 21), three in one request (section 38), two 乘方 test plans in one request with the React table\'s batch body (section 44), and one 乘方 test plan on its own (section 49: the plan a 乘方 create had made); each read back as deleted, adDeliveryType 4',
+    'deleting one test plan (控成本 and 放量: sections 21, 23, 33, 35, 37, 39), two plans in one request (section 21), three in one request (section 38), two 乘方 test plans in one request with the React table\'s batch body (section 44), and one 乘方 test plan on its own, twice (sections 49 and 51: the plan a 乘方 create had made each time); each read back as deleted, adDeliveryType 4',
     'a plan with spend, a 推直播间 plan (refused by this command), three to ten 乘方 plans in one request, four to ten 全域 plans in one request, the asynchronous path for more than ten plans, a Vue 乘方 table')}${OUTCOMES_HELP}
 Live plans (推直播间): the platform's plan table offers no delete for a live plan — its row menu (控成本: edit / log / overall / effect diagnoses; 放量: edit / log / overall), its plan detail (edit / log) and
 its batch bar (start / pause) list none — so this command has none for it either: the block above is the assessment, not a gap to fill by guessing. The page's code does hold delete branches for live

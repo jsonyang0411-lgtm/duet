@@ -18,8 +18,9 @@ import {
 // A SECOND SET of 195 scenarios (ids `overall-react/…`, `overall-vue/…`) holds the same commands against 乘方 plans (adlabScene 1), recorded from main da27c70 — BEFORE plan-switch, plan-budget, plan-roi
 // and plan-delete decided the table by the page's SEVEN redirect tests (the six whitelist flags and the A/B variable qianchuan-chengfang-education-survey on version 1, from user/info): on an account where one of the six
 // flags is true nothing moved, request for request (the table is decided by the flag, user/info is not asked); on an account whose six flags are false or absent the Vue bodies are the same and the run reads
-// user/info once more. The harness header says what is normalised — among it, in the second set, the two sentences of what has been run for real on a 乘方 plan that the first real 乘方 create of 2026-10-10
-// (docs/VALIDATION.md section 49) changed (plan-switch's and plan-delete's): they are set aside, the old words and the new alike, so that nothing else of those runs can hide behind them. Every id, name and number here is made up.
+// user/info once more. The harness header says what is normalised — among it, in the second set, the two sentences of what has been run for real on a 乘方 plan that the real 乘方 creates of 2026-10-10
+// (docs/VALIDATION.md sections 49 and 51) changed (plan-switch's and plan-delete's): they are set aside, the old words and the new alike (da27c70's, the ones after the first real create and the ones after the second), so that nothing
+// else of those runs can hide behind them. Every id, name and number here is made up.
 
 const FIXTURE = JSON.parse(fs.readFileSync(new URL('./qianchuan-overall-upgrade-differential.fixture.json', import.meta.url), 'utf8'));
 
@@ -196,27 +197,36 @@ test('the normalisation of the second set: the two keys the overallTable block g
     assert.notEqual(outDigestOf('plan-roi', `${JSON.stringify(withNew, null, 2)}\n`, null), outDigestOf('plan-roi', `${JSON.stringify(base, null, 2)}\n`, null));
 });
 
-test('the set-aside of the second set: the two sentences the first real 乘方 create changed and the reason of the Vue branch are replaced by a marker — the old words and the new alike — and nothing else is; the first set\'s digests are of the bytes as they are', () => {
-    assert.equal(SET_ASIDE.length, 6);
-    const [newSwitch, oldSwitch, newDelete, oldDelete, oldVueWhy, newVueWhy] = SET_ASIDE;
+test('the set-aside of the second set: the two sentences the real 乘方 creates changed (three versions of each: da27c70\'s, the ones after the first real create, the ones after the second) and the reason of the Vue branch are replaced by a marker — the old words and the new alike — and nothing else is; the first set\'s digests are of the bytes as they are', () => {
+    assert.equal(SET_ASIDE.length, 8);
+    const [twiceSwitch, onceSwitch, oldSwitch, twiceDelete, onceDelete, oldDelete, oldVueWhy, newVueWhy] = SET_ASIDE;
     assert.equal(oldVueWhy, 'pmc_overall_list_v2 is false or absent');
     assert.ok(newVueWhy.startsWith('none of the seven tests of the page\'s redirect is true: ') && newVueWhy.endsWith('create_ad_migrate_live is true'), 'the Vue branch\'s reason, as it says it now');
-    assert.ok(newSwitch.startsWith('nothing in those runs — this command was left out on purpose') && oldSwitch.startsWith('nothing — this command was left out on purpose'));
-    assert.ok(newDelete.includes('and later that day one plan on its own') && oldDelete.includes('a delete of one 乘方 plan, and of three to ten in one request, have not been run'));
+    assert.ok(twiceSwitch.startsWith('nothing in those runs — this command was left out on purpose') && onceSwitch.startsWith('nothing in those runs — this command was left out on purpose') && oldSwitch.startsWith('nothing — this command was left out on purpose'));
+    assert.ok(twiceSwitch.includes('its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off)'), 'the switch sentence as it says it now (sections 49 and 51)');
+    assert.ok(onceSwitch.includes('its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off)'), 'the switch sentence after the first real create (80feaf4)');
+    assert.ok(twiceDelete.includes('and later that day one plan on its own, twice (docs/VALIDATION.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times)'), 'the delete sentence as it says it now');
+    assert.ok(onceDelete.includes('and later that day one plan on its own (docs/VALIDATION.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS)'), 'the delete sentence after the first real create (80feaf4)');
+    assert.ok(oldDelete.includes('a delete of one 乘方 plan, and of three to ten in one request, have not been run'));
+    // the literals are applied one after the other: none may contain another, or the order would matter
+    for (const a of SET_ASIDE) for (const b of SET_ASIDE) if (a !== b) assert.ok(!a.includes(b), `one literal contains another: ${b.slice(0, 40)}`);
     const around = (words) => `what has been run for real on a 乘方 plan (…): ${words}; no native UI request capture of it exists`;
     for (const words of SET_ASIDE) assert.equal(setAside(around(words)), around('<what has been run>'), 'each sentence is replaced');
-    assert.equal(setAside(around(newSwitch)), setAside(around(oldSwitch)), 'the old and the new words digest alike');
+    for (const [now, then] of [[twiceSwitch, oldSwitch], [onceSwitch, oldSwitch], [twiceSwitch, onceSwitch], [twiceDelete, oldDelete], [onceDelete, oldDelete], [twiceDelete, onceDelete]]) assert.equal(setAside(around(now)), setAside(around(then)), 'the old and the new words digest alike');
     assert.equal(setAside(around(newVueWhy)), setAside(around(oldVueWhy)), 'the Vue reason: the old and the new words digest alike');
-    assert.notEqual(setAside(around(`${newSwitch} and more`)), setAside(around(newSwitch)), 'a word added after the sentence is held');
-    assert.notEqual(setAside(around(newSwitch.replace('ONE plan', 'TWO plans'))), setAside(around(newSwitch)), 'a word changed inside the sentence is not set aside');
+    assert.notEqual(setAside(around(`${twiceSwitch} and more`)), setAside(around(twiceSwitch)), 'a word added after the sentence is held');
+    assert.notEqual(setAside(around(twiceSwitch.replace('ONE plan', 'TWO plans'))), setAside(around(twiceSwitch)), 'a word changed inside the sentence is not set aside');
+    assert.notEqual(setAside(around(twiceDelete.replace('twice', 'three times'))), setAside(around(twiceDelete)), 'a word changed inside the delete sentence is not set aside');
     assert.equal(setAside('nothing of it here'), 'nothing of it here');
     // a run of the first set is digested as it is: the sentences are not set aside there (a 全域 run does not print them)
     assert.notEqual(FIXTURE['switch/uni-off'].errDigest, undefined);
 });
 
-test('the harness header says that the six set-aside literals are applied to BOTH groups of the second set (overall-react and overall-vue), not to the vue group alone', () => {
+test('the harness header says that the eight set-aside literals are applied to BOTH groups of the second set (overall-react and overall-vue), not to the vue group alone', () => {
     const head = fs.readFileSync(new URL('./qianchuan-overall-upgrade-differential.mjs', import.meta.url), 'utf8').split('\n').slice(0, 45).join('\n').replace(/\n\/\/\s*/g, ' ');
-    assert.ok(head.includes('SET_ASIDE holds six literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue)'), 'the header');
+    assert.ok(head.includes('SET_ASIDE holds eight literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue)'), 'the header');
     assert.doesNotMatch(head, /the `overall-vue\/…` set also sets aside/);
-    assert.equal(SET_ASIDE.length, 6);
+    assert.equal(SET_ASIDE.length, 8);
+    // what the extension for the second real create (docs/VALIDATION.md section 51) did to the fixture, as the header says it
+    assert.ok(head.includes('after the second real create (docs/VALIDATION.md section 51) the words of that create were added to SET_ASIDE and no entry of the fixture was recorded again: none moved'), 'the header says that no entry moved');
 });

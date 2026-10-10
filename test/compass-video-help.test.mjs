@@ -35,7 +35,7 @@ const headerOf = (file) => {
 const from = (text, marker) => (text.includes(marker) ? text.slice(text.indexOf(marker)) : '');
 
 // ---- the nine commands the main window saw answered with the picker's window ----------------------------------------------------------------------------------------------------------------
-// file, module, the clause about what the OLD command answered at 02:38, what is still not seen (besides other hours or days and the HTTP form)
+// file, module, the clause about what the OLD command answered at 02:38, what is still not seen (besides other days and the HTTP form)
 
 const NINE = [
     { file: 'video-authors.mjs', mod: videoAuthors, old: /"data" is missing/, unseen: ['pages after the first'] },
@@ -66,16 +66,17 @@ for (const c of NINE) {
             assert.doesNotMatch(text, /window caused/, `${at}: no "the window caused it is NOT known" - the refusal did not recur with the picker's window and nothing more is claimed`);
             const rest = from(text, marker);
             assert.notEqual(rest, '', `${at}: has a ${marker} part`);
-            assert.match(rest, /other hours (and|or) days than those runs/, `${at}: what was not seen: other hours and days`);
+            assert.match(rest, /other days than those runs/, `${at}: what was not seen: other days`);
+            assert.doesNotMatch(rest, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10: test/compass-daytime-statements.test.mjs)`);
             assert.match(rest, /the HTTP form|HTTP \(none/, `${at}: what was not seen: HTTP`);
             for (const u of c.unseen) assert.ok(rest.includes(u), `${at}: what was not seen: ${u}`);
         }
     });
 }
 
-// ---- video-core and video-after-watch: the window was accepted, the answer's shape was refused (and is read now, offline only) -----------------------------------------------------
+// ---- video-core and video-after-watch: the window was accepted, the answer's shape was refused (and is read now: four sweeps of 2026-10-10 read it live, exit 0) -----------------
 
-test('video-core: header and help say what was seen live - at 02:38 pay_amt had no value cell, at 03:49 and 04:07 the first indicator without one was ad_costed (four of them) - and that reading them as no figure was not run live since', () => {
+test('video-core: header and help say what was seen live - at 02:38 pay_amt had no value cell, at 03:49 and 04:07 the first indicator without one was ad_costed (four of them) - and that the command has read the answer live since the change (05:22, 07:47, 09:14, 15:34: exit 0, seven of 18 indicators with no figure), without claiming which form of "no figure" each had', () => {
     for (const [where, text, marker] of [['header', headerOf('video-core.mjs'), 'NOT SEEN'], ['help', flat(videoCore.help), 'Not verified']]) {
         const at = `video-core ${where}`;
         assert.match(text, /pay_amt: the metric block has no value cell/, `${at}: the 02:38 refusal`);
@@ -88,10 +89,20 @@ test('video-core: header and help say what was seen live - at 02:38 pay_amt had 
         assert.doesNotMatch(text, /window caused/, `${at}: no "the window caused it is NOT known"`);
         assert.doesNotMatch(text, /only `compass product-list`/, `${at}: product-list was not the only command run that way`);
         assert.doesNotMatch(text, /this command with the configuration read first,? against the platform \(offline tests only\)/, `${at}: it was run with the configuration read first`);
+        // the reading since the change: four sweeps of 2026-10-10, exit 0 each (key names, nulls and counts only; the result does not keep which platform form of "no figure" an indicator had)
+        const reading = text.match(/(SEEN LIVE|Seen live), the reading since the change: ([^]*?the four read as no figure each time\.)/);
+        assert.ok(reading, `${at}: the reading since the change is told`);
+        assert.match(reading[2], /began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 \(page transport, read only, default arguments - the overview scope; docs\/VALIDATION\.md sections 48, 49, 50 and 51; key names, nulls and counts only\), exit 0 each time/, `${at}: the four sweeps`);
+        assert.match(reading[2], /the result held 18 indicators, seven of them with no figure \(value null, unit code 6\)/, `${at}: 18 indicators, seven without a figure`);
+        assert.match(reading[2], /\(ad_costed, ad_receive_pay_refund_amt, live_ad_costed and trans_refund_amt\) and ad_costed_efficiency, ad_costed_roi and live_ad_costed_efficiency/, `${at}: the seven`);
+        assert.match(reading[2], /does not keep which of the platform's two forms of "no figure" an indicator had in those runs, so the form is not claimed/, `${at}: the form is not claimed`);
+        assert.doesNotMatch(text, /offline tests only/, `${at}: reading the four indicators as no figure was run live (four sweeps of 2026-10-10)`);
         const rest = from(text, marker);
-        assert.match(rest, /offline tests only/, `${at}: reading the four indicators as no figure was not run live`);
+        assert.match(rest, /which of the two forms of "no figure" each of the seven indicators had in (those|the live) runs \(the result does not keep it\)/, `${at}: which form each had is not known`);
+        assert.match(rest, marker === 'NOT SEEN' ? /the figures against the page/ : /the page's display of any figure/, `${at}: the figures against the page were not compared`);
         assert.match(rest, /the account scope/, `${at}: the account scope was not run`);
-        assert.match(rest, /other hours (and|or) days than those runs/, `${at}: other hours and days`);
+        assert.match(rest, /other days than those runs/, `${at}: other days`);
+        assert.doesNotMatch(rest, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
         assert.match(rest, /the HTTP form/, `${at}: HTTP`);
     }
     assert.match(flat(videoCore.help), /an index_value with no value cell/, 'the help names the second form of "no figure"');
@@ -112,10 +123,17 @@ test('video-after-watch: header and help say what was seen live - st 621100601 a
         assert.doesNotMatch(text, /window caused/, `${at}: no "the window caused it is NOT known"`);
         assert.doesNotMatch(text, /only `compass product-list`/, `${at}: product-list was not the only command run that way`);
         assert.doesNotMatch(text, /this command with the configuration read first,? against the platform \(offline tests only\)/, `${at}: it was run with the configuration read first`);
+        // the reading since the change: four sweeps of 2026-10-10, exit 0 each; page 1 returned 5 rows, one of them with title null (key names, nulls and counts only)
+        const reading = text.match(/(SEEN LIVE|Seen live), the reading since the change: ([^]*?read with the title null\.)/);
+        assert.ok(reading, `${at}: the reading since the change is told`);
+        assert.match(reading[2], /began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 \(page transport, read only, default arguments; docs\/VALIDATION\.md sections 48, 49, 50 and 51; key names, nulls and counts only\), exit 0 each time/, `${at}: the four sweeps`);
+        assert.match(reading[2], /page 1 returned 5 rows, one of them with title null - a video without a title, read with the title null\./, `${at}: a video without a title was read`);
+        assert.doesNotMatch(text, /offline tests only/, `${at}: reading a video without a title was run live (four sweeps of 2026-10-10)`);
         const rest = from(text, marker);
         assert.doesNotMatch(rest, /publish window ending yesterday/, `${at}: a publish window ending yesterday was accepted - it is not an open question`);
-        assert.match(rest, /offline tests only/, `${at}: reading a video without a title was not run live`);
-        assert.match(rest, /other hours (and|or) days than those runs/, `${at}: other hours and days`);
+        assert.match(rest, marker === 'NOT SEEN' ? /pages after the first; the rows against the page's display/ : /the page's display, pages after the first/, `${at}: the rows against the page and the pages after the first were not seen`);
+        assert.match(rest, /other days than those runs/, `${at}: other days`);
+        assert.doesNotMatch(rest, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10)`);
         assert.match(rest, /the HTTP form/, `${at}: HTTP`);
     }
 });
@@ -133,7 +151,8 @@ test('video-after-watch-counts: header and help say what was seen live - st 1000
         assert.doesNotMatch(text, /this command with the permission read first,? against the platform \(offline tests only/, `${at}: it was run with the permission read first`);
         assert.doesNotMatch(text, /not read from the capture/, `${at}: the capture shows the permission read's headers`);
         const rest = from(text, marker);
-        assert.match(rest, /other hours (and|or) days/, `${at}: other hours and days`);
+        assert.match(rest, /what date_info says on other days than 2026-10-10/, `${at}: other days (the daytime of 2026-10-10 is pinned in test/compass-daytime-statements.test.mjs)`);
+        assert.doesNotMatch(rest, /other hours/, `${at}: other hours were seen`);
         assert.match(rest, /the HTTP form/, `${at}: HTTP`);
     }
     const header = headerOf('video-after-watch-counts.mjs');

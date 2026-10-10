@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as accountFeatures from '../src/commands/qianchuan/account-features.mjs';
 import { PATHS as CREATE_PATHS } from '../src/commands/qianchuan/create-reads.mjs';
 import * as planBudget from '../src/commands/qianchuan/plan-budget.mjs';
@@ -303,17 +304,17 @@ test('the preview and the result name the table, the flag and its value, the pla
     assert.deepEqual(Object.keys(mixedFlag.json().request.body), ['UpdateBudgetInfos', 'ForceAsync']);
 });
 
-// What a command has and has not been run for on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10, and — for the switch and the delete — section 49, the one real 乘方 create of the same day), pinned as text; the notes below and the evidence test use them.
+// What a command has and has not been run for on a 乘方 plan (docs/VALIDATION.md section 44, 2026-10-10, and — for the switch and the delete — sections 49 and 51, the two real 乘方 creates of the same day), pinned as text; the notes below and the evidence test use them.
 /** The opening every such statement has, and the per-command rest. */
 const LIVE_LEAD = 'what has been run for real on a 乘方 plan \\(docs/VALIDATION\\.md section 44, 2026-10-10: test plans this tool had made, paused, with a future start, on an account whose 乘方 table is the React page\\): ';
 const liveEnd = (rest) => new RegExp(`${LIVE_LEAD}${rest}$`);
 /** Per command, what follows the opening (as regular-expression text). */
 const LIVE_REST = {
-    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create \\(docs/VALIDATION\\.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off\\), and a start \\(--to on\\) has never been sent for one',
+    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create \\(docs/VALIDATION\\.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off\\), and a start \\(--to on\\) has never been sent for one',
     budget: 'one plan, 300 → 400 yuan, with this body \\(VERIFIED_SUCCESS\\); two to ten 乘方 plans in one request have not been run',
     roi: "one plan, goal 2\\.5 → 2\\.6, with this body \\(VERIFIED_SUCCESS; the platform took the goal as a JSON number\\); the batch bar's request is not sent by this command",
     rename: 'one plan renamed \\(VERIFIED_SUCCESS\\)',
-    delete: 'two plans deleted in one request with this batch body \\(both VERIFIED_SUCCESS\\), and later that day one plan on its own \\(docs/VALIDATION\\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\\); three to ten in one request have not been run',
+    delete: 'two plans deleted in one request with this batch body \\(both VERIFIED_SUCCESS\\), and later that day one plan on its own, twice \\(docs/VALIDATION\\.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times\\); three to ten in one request have not been run',
 };
 const LIVE = Object.fromEntries(Object.entries(LIVE_REST).map(([key, rest]) => [key, liveEnd(rest)]));
 const VUE_NOT_RUN = /no run of this command on a Vue 乘方 table is recorded: the runs of 2026-10-10 \(docs\/VALIDATION\.md section 44\) were on an account whose 乘方 table is the React page/;
@@ -340,11 +341,13 @@ test('the evidence of a run on a 乘方 plan says whose code the body is (the Re
     assert.match(del.json().evidence.basis, /React 乘方 table's row delete/);
     assert.match(del.json().evidence.basis, new RegExp(`${LIVE_LEAD}${LIVE_REST.delete}; no native UI request capture of it exists`));
     for (const r of [sw, sw2, del]) assert.doesNotMatch(r.json().evidence.basis, OLD_CLAIM);
-    // the one real 乘方 create of 2026-10-10 (docs/VALIDATION.md section 49) sent plan-switch's --to off body for ONE 乘方 plan (the pause after the create) and the delete of one 乘方 plan on its own: the statements no longer say they were not
+    // the two real 乘方 creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51) each sent plan-switch's --to off body for ONE 乘方 plan (the pause after the create) and each had the delete of one 乘方 plan on its own: the statements no longer say they were not, nor that it happened once
     assert.doesNotMatch(sw.json().evidence.basis, /nothing — this command was left out/);
     assert.doesNotMatch(del.json().evidence.basis, /a delete of one 乘方 plan, and of three to ten in one request, have not been run/);
-    assert.match(sw.json().evidence.basis, /its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create \(docs\/VALIDATION\.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off\), and a start \(--to on\) has never been sent for one/);
-    assert.match(del.json().evidence.basis, /and later that day one plan on its own \(docs\/VALIDATION\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\); three to ten in one request have not been run/);
+    assert.match(sw.json().evidence.basis, /its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create \(docs\/VALIDATION\.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off\), and a start \(--to on\) has never been sent for one/);
+    assert.match(del.json().evidence.basis, /and later that day one plan on its own, twice \(docs\/VALIDATION\.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times\); three to ten in one request have not been run/);
+    assert.doesNotMatch(sw.json().evidence.basis, /was sent once for a 乘方 plan|section 49: VERIFIED_SUCCESS/);
+    assert.doesNotMatch(del.json().evidence.basis, /one plan on its own \(docs\/VALIDATION\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\)/);
     // a 全域 plan\'s evidence is what it was
     const uni = await goRoi(['--id', A, '--to', '2.6'], world({ scenes: { [A]: 'uni' }, plans: { [A]: roiPlan() }, flag: true }));
     assert.doesNotMatch(uni.json().evidence.basis, /React/);
@@ -547,11 +550,11 @@ test('each command\'s note for a 乘方 plan on the React table says the page-co
     assert.match(sw, /row switch \(qc-pmc 601\.72eee48d6d\.js module 96551 `S` @126640\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType \}/);
     assert.match(sw, /batch bar \(overall-prom\/page\.eec1419495\.js `iC` @103612\) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type/);
     assert.match(sw, /more than ten plans go to the asynchronous task endpoints/);
-    assert.match(sw, LIVE.switch, 'the command plan-switch has not been run against a 乘方 plan (left out on purpose); its --to off request was sent once, by the pause after a create, and a start never');
+    assert.match(sw, LIVE.switch, 'the command plan-switch has not been run against a 乘方 plan (left out on purpose); its --to off request was sent twice, each time by the pause after a create, and a start never');
     const del = await note(goDelete, ['--id', A], { [A]: custom() });
     assert.match(del, /row delete `n3` \(overall-prom\/page\.eec1419495\.js @208412\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}/);
     assert.match(del, /a delete cannot be undone/);
-    assert.match(del, LIVE.delete, 'two plans in one request ran, and one plan on its own (section 49); three to ten did not');
+    assert.match(del, LIVE.delete, 'two plans in one request ran, and one plan on its own twice (sections 49 and 51); three to ten did not');
     const roi = await note(goRoi, ['--id', A, '--to', '2.6'], { [A]: roiPlan() });
     assert.match(roi, /row ROI cell \(qc-pmc 266\.ba446374c3\.js module 82464 `d` @194166\) posts \{ UpdateRoi2Infos: \[\{ ID, value, DeepExternalAction, OverallROICostItems \}\] \}/);
     assert.match(roi, /the type of `value` the page's editor emits is not decided offline/);
@@ -668,4 +671,11 @@ test('more than ten plans are still a usage error before anything is made (the a
         assert.equal(r.code, 2);
         assert.deepEqual(r.factory.sent, []);
     }
+});
+
+test('the header of overall-table.mjs says what has been run for real on a 乘方 plan, the second real plan-create-overall-product (section 51) included', () => {
+    const head = fs.readFileSync(new URL('../src/commands/qianchuan/overall-table.mjs', import.meta.url), 'utf8').split('\n').slice(0, 60).join('\n').replace(/\n\/\/ ?/g, ' ');
+    assert.match(head, /the record is docs\/VALIDATION\.md section 44, 2026-10-10, and sections 49 and 51 for the later items/);
+    assert.match(head, /Later the same day \(section 49, 07:43-07:47\) the first real plan-create-overall-product made a 乘方 plan: the pause after it sent plan-switch's --to off request for that ONE plan \(VERIFIED_SUCCESS, the plan read back off\), and plan-budget, plan-roi, plan-rename and plan-delete then ran on it — the delete of ONE 乘方 plan on its own, VERIFIED_SUCCESS\. The second real plan-create-overall-product \(section 51, 15:38-15:42\) made another 乘方 plan: its pause sent the same request again \(VERIFIED_SUCCESS, the plan read back off\) and plan-delete then deleted that ONE plan on its own again, VERIFIED_SUCCESS; no budget, ROI or name change was made on it\. NOT run: /);
+    assert.doesNotMatch(head, /and section 49 for the later items|the first real plan-create-overall-product made a 乘方 plan: the pause after it sent plan-switch's --to off request for that ONE plan \(VERIFIED_SUCCESS, the plan read back off\), and plan-budget, plan-roi, plan-rename and plan-delete then ran on it — the delete of ONE 乘方 plan on its own, VERIFIED_SUCCESS\. NOT run/);
 });

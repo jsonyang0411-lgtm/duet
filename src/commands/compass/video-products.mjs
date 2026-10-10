@@ -32,8 +32,10 @@
 // window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the list is asked, with its own
 // error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the overview scope; the main window's runs of that night, kept
 // outside the repository): exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered "data" is missing to the
-// clock's at 02:38. NOT SEEN: the account scope; pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the
-// configuration read included).
+// clock's at 02:38.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: the account scope; pages after the first; other days than those runs; the HTTP form (the configuration read included).
 //
 // Not seen: a page after the first, an empty list, a row with a last_value or benchmark. HTTP form: not yet checked.
 
@@ -69,7 +71,9 @@ Each row: product { productId, name } and metrics — { value, unit, unitCode, l
 product_click_cnt, pay_cnt, pay_ucnt, refund_order_cnt (count), pay_amt, refund_amt, gpm (fen = 分, the page shows 元 = / 100) and show_click_cnt_rate,
 click_pay_cnt_rate, show_pay_cnt_rate (a fraction). A metric of unit none has no figure (null, never 0). total is the platform's own count; the overview
 answer held more rows than its page size (10 for 5), so the rows are returned as sent and only checked against the total.
-Not verified: the page's display, the account scope, pages after the first, an empty list, what the rates are the ratio of beyond their names, other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, the account scope, pages after the first, an empty list, what the rates are the ratio of beyond their names, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => row?.cell_info?.product?.product?.product_id;

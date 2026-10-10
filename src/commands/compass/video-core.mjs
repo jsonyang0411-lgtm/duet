@@ -37,8 +37,14 @@
 // error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments - the overview scope; the main window's runs of that night, kept
 // outside the repository): at 03:49 on 2026-10-10, and again at 04:07, the platform answered (st 0) and this command refused the answer - [SCHEMA_MISMATCH] 罗盘短视频核心指标 ad_costed: the metric block has no value cell. The
 // first indicator without a value cell was no longer pay_amt (it was at 02:38) but ad_costed: four indicators (ad_costed, ad_receive_pay_refund_amt, live_ad_costed and trans_refund_amt) had an index_value with no value cell, the second
-// form of "no figure" described above. That shape is read as no figure now. NOT SEEN: this command reading that answer since the change (offline tests only); the account scope; other hours or days than those runs (at 03:49 the
-// platform's last day with data was still 2026-10-08, two days before the day); the HTTP form (the configuration read included).
+// form of "no figure" described above. That shape is read as no figure now.
+// SEEN LIVE, the reading since the change: in the sweeps of the 罗盘 read commands that began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 (page transport, read only, default arguments - the overview scope;
+// docs/VALIDATION.md sections 48, 49, 50 and 51; key names, nulls and counts only), exit 0 each time: the result held 18 indicators, seven of them with no figure (value null, unit code 6) - the four that had an
+// index_value with no value cell at 03:49 and 04:07 (ad_costed, ad_receive_pay_refund_amt, live_ad_costed and trans_refund_amt) and ad_costed_efficiency, ad_costed_roi and live_ad_costed_efficiency. The result does not
+// keep which of the platform's two forms of "no figure" an indicator had in those runs, so the form is not claimed: the four read as no figure each time.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: which of the two forms of "no figure" each of the seven indicators had in those runs (the result does not keep it); the account scope; the figures against the page; other days than those runs; the HTTP form (the configuration read included).
 //
 // Not seen: an indicator missing from meta, a second data item, another account type or index list. HTTP form: not yet checked.
 
@@ -73,7 +79,14 @@ also answers for an indicator with no figure), so value is null, never 0 — las
 (较上周期), share and benchmark (the peer figure as a cell { value, unit, unitCode }; what peers it is computed from is not stated). Indicators whose meaning the page
 labels but this project has not compared with its display — the ad columns and the two "lead" amounts — are passed on as the platform sends them.
 There is no empty result: an answer without its card, with a second card item, or whose meta and item disagree is an error ([SCHEMA_MISMATCH], exit 1).
-Not verified: the page's display of any figure, other indicator lists or account types, the account scope, this command reading the four indicators without a value cell since the change (offline tests only), other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Seen live, the reading since the change: in the sweeps of the 罗盘 read commands that began at 05:22, at 07:47, at 09:14 and at 15:34 on 2026-10-10 (page transport, read only, default arguments - the
+overview scope; docs/VALIDATION.md sections 48, 49, 50 and 51; key names, nulls and counts only), exit 0 each time: the result held 18 indicators, seven of them with no figure
+(value null, unit code 6) - the four that had an index_value with no value cell at 03:49 and 04:07 (ad_costed, ad_receive_pay_refund_amt, live_ad_costed and trans_refund_amt) and ad_costed_efficiency,
+ad_costed_roi and live_ad_costed_efficiency. The result does not keep which of the platform's two forms of "no figure" an indicator had in those runs, so the form is not claimed: the four
+read as no figure each time.
+Not verified: the page's display of any figure, other indicator lists or account types, the account scope, which of the two forms of "no figure" each of the seven indicators had in the live runs (the result does not keep it), other days than those runs, the HTTP form (the configuration read included).
 `;
 
 /** The indicators of one answer, checked against the contract above. Exported for tests. */

@@ -72,7 +72,7 @@ export function fresh(over = {}) {
     state.overallLag ??= 0; // the number of reads of the 乘方 table (its 商品自选 view, after the create) that do not show the plan yet
     state.lagReads = 0;
     state.listAnswer ??= undefined; // (kind: 'overall' | 'uni', body) => a whole answer
-    // The platform's TOTAL lagging behind its rows (seen on the first real create, 2026-10-10: the 乘方 table returned the rows with the new plan and a total that did not count it yet, for a while):
+    // The platform's TOTAL lagging behind its rows (seen on both real creates, 2026-10-10, docs/VALIDATION.md sections 49 and 51: the 乘方 table returned the rows with the new plan and a total that did not count it yet, for a while):
     state.summaryTotal ??= undefined; // (rows, state) => the totalNum list-summary reports for the 乘方 table's 商品自选 view, `rows` being the number of rows its list then returns (undefined: rows)
     state.uniTotal ??= undefined; // (rows, state) => the totalNum the 全域 商品自选 · 控成本 view reports in its own answer (undefined: rows)
     // The total of ANY of the six listings (the hooks above are for two of them): (key, rows, state, page) => the total it reports, key being 'overall:product' | 'overall:shop' | 'uni:<product|shop>:<custom|nobid>',

@@ -34,7 +34,10 @@
 // shape) ends the run before the category and the board, with its own error: nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
 // configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38 the clock's window had been refused (st 100008, above): the
-// platform accepts the window the picker gives on THIS endpoint. NOT SEEN: the rows against the page's display; pages after the first; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
+// platform accepts the window the picker gives on THIS endpoint.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display; pages after the first; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's was read, at 02:56).
 //
 // Answer contract (seen 2026-09-28, page 1 only): { st: 0, msg: "", data: { module_data: { search_shop_rank: {
 //   compass_general_table_value: { basic_meta, data: [{ cell_info, extra }…], data_key_list, meta: [], page_result:
@@ -99,8 +102,11 @@ metrics and products (up to 3: productId, name, status / statusName (the front e
 metrics (labels from the page's own indicator config): pay_amt 用户支付金额, pay_cnt 成交订单数, product_show_ucnt 商品曝光人数,
 pay_user_unit_price 客单价, product_click_ucnt 商品点击人数, pay_ucnt 商品成交人数. Each metric is { unit, unitCode, value,
 lower, upper }: OTHER shops' figures are RANGES (lower / upper, value null); only "self" has exact values. unit fen = 分 (the
-page shows 元 = / 100), count. total is the platform's own count of the board. Not verified: the page's display (no row
-was compared with it), pages after the first, other categories, the caller's own shop being among the board rows; the HTTP form of the configuration read (over HTTP only the
+page shows 元 = / 100), count. total is the platform's own count of the board.
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (no row
+was compared with it), pages after the first, other categories, the caller's own shop being among the board rows; other days than those runs; the HTTP form of the configuration read (over HTTP only the
 shop_product_list picker's was read, at 02:56).
 `;
 

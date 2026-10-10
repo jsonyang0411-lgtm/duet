@@ -27,11 +27,13 @@
 //   - `overall-vue/…`: an account whose six flags are false or absent and whose user/info says nothing of the variable (the fake platform's default). The table is the Vue one, as before, but the run reads
 //     user/info ONCE more: `userInfoReads` is one more than at da27c70 and the digest of the requests leaves that read out; the stdout is digested without the two new keys, the reason's words (they now say the
 //     variable was read and is off) and the count of platform requests.
-//   - SET_ASIDE holds six literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue), in the stdout and the stderr, the words of da27c70 and the new ones alike: the two
-//     sentences of what has been run for real on a 乘方 plan that changed on 2026-10-10 after the first real 乘方 create (docs/VALIDATION.md section 49) — plan-switch's (the command was left out of the runs of
-//     section 44; its --to off request for one plan was sent once, by the pause after that create) and plan-delete's (one plan on its own was deleted) — and the reason the note of the Vue branch gives for the table
-//     being the Vue one ("pmc_overall_list_v2 is false or absent" at da27c70; "none of the seven tests of the page's redirect is true: …" now, because the table is decided by the seven), which only the overall-vue
-//     entries print: those 47 entries were recorded again from da27c70 with it, and only their outDigest and errDigest moved. Every other word is held.
+//   - SET_ASIDE holds eight literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue), in the stdout and the stderr, the words of da27c70 and the new ones alike: the two
+//     sentences of what has been run for real on a 乘方 plan that changed on 2026-10-10 after the first real 乘方 create (docs/VALIDATION.md section 49) and again after the second (section 51), in three versions each
+//     (da27c70's, the one after the first create, the one after the second) — plan-switch's (the command was left out of the runs of section 44; its --to off request for one plan was sent once, by the pause after the first
+//     create, and twice after the second) and plan-delete's (one plan on its own was deleted: once, then twice) — and the reason the note of the Vue branch gives for the table being the Vue one ("pmc_overall_list_v2 is
+//     false or absent" at da27c70; "none of the seven tests of the page's redirect is true: …" now, because the table is decided by the seven), which only the overall-vue entries print: those 47 entries were recorded
+//     again from da27c70 with the first change (the sentences of the first real create and the Vue reason), and only their outDigest and errDigest moved; after the second real create (docs/VALIDATION.md section 51) the
+//     words of that create were added to SET_ASIDE and no entry of the fixture was recorded again: none moved. Every other word is held.
 // The one new behaviour — the variable on version 1 on an account whose six flags are false makes the table the React page — has no old behaviour to be compared with: qianchuan-overall-table-survey.test.mjs.
 //
 // To record again (after a change that legitimately alters what these commands do for a plan that is not a 乘方 plan): check out the source to compare with into a scratch tree, put this
@@ -376,12 +378,15 @@ export function outDigestOf(command, out, group = null) {
 const USER_INFO_PATH = '/ad/api/v1/account/user/info';
 
 /**
- * The sentences of overall-table.mjs OVERALL_RUN that changed on 2026-10-10 after the first real 乘方 create (the header says why), as they were at da27c70 and as they are: the second set digests the
- * stdout and the stderr of a run with them replaced by a marker (the longer, new words first).
+ * The sentences of overall-table.mjs OVERALL_RUN that changed on 2026-10-10 after the first real 乘方 create and again after the second (the header says why), as they were at da27c70, as they were after the first create
+ * (main 80feaf4) and as they are: the second set digests the stdout and the stderr of a run with them replaced by a marker. No literal contains another (they are applied one after the other, so the order would matter
+ * if one did: the test of the set-aside holds that).
  */
 export const SET_ASIDE = Object.freeze([
+    'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off), and a start (--to on) has never been sent for one',
     'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent once for a 乘方 plan later that day, by the pause after a 乘方 create (docs/VALIDATION.md section 49, 07:43-07:47: VERIFIED_SUCCESS, the plan read back off), and a start (--to on) has never been sent for one',
     'nothing — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product',
+    'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS), and later that day one plan on its own, twice (docs/VALIDATION.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times); three to ten in one request have not been run',
     'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS), and later that day one plan on its own (docs/VALIDATION.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS); three to ten in one request have not been run',
     'two plans deleted in one request with this batch body (both VERIFIED_SUCCESS); a delete of one 乘方 plan, and of three to ten in one request, have not been run',
     // (the reason the Vue branch's note gives for being the Vue table: it said "pmc_overall_list_v2 is false or absent", and says none of the seven tests of the page's redirect is true — the independent review of the seven-test change)

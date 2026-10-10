@@ -31,8 +31,10 @@
 // nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE, once: this command with the configuration read first, at 03:49 on 2026-10-10 (page transport, read only, no arguments; the main window's live results of that night, cpw-live-findings.md, kept
 // outside the repository): exit 0, the 近7天 window 2026-10-02 … 2026-10-08, ending the platform's last day with data, where the old command, sending the clock's window, had been refused with st 621000601
-// at 02:38. That pair is all that was seen of the cause: the refusal did not name the window. NOT SEEN: other hours or days (that run was made while the last day with data was still two days before the
-// day); a page after the first; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's configuration was read, at 02:56).
+// at 02:38. That pair is all that was seen of the cause: the refusal did not name the window.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); a page after the first; the HTTP form of the configuration read (over HTTP only the shop_product_list picker's configuration was read, at 02:56).
 //
 // Not seen: a page after the first, an empty list, a figure in 万 or a dash, a rec_self_support that is true, other selected columns. HTTP form: not yet checked.
 
@@ -72,7 +74,9 @@ metrics: { <indicator>: { text (exactly as the platform wrote it), value, unit }
 [{ indicator, label, sorted }] (sorted is the platform's mark on the column the list is ordered by). total is the platform's own count.
 Seen live once (03:49 on 2026-10-10, page transport, read only): exit 0 with the picker's window, 近7天 2026-10-02 … 2026-10-08, ending the platform's last day with data, where the old command, sending the
 clock's window, had been refused with st 621000601 at 02:38. That pair is all that was seen of the cause: the refusal did not name the window.
-Not verified: the page's display, pages after the first, an empty list, other formats of the text (万, a dash), other hours and days than that run, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, pages after the first, an empty list, other formats of the text (万, a dash), other days than that run, the HTTP form (the configuration read included).
 `;
 
 /** The page's formatted figure as { text, value, unit }: "¥1,234.56" → fen, "1,234" → count; any other text keeps its text and has no value. Exported for tests. */

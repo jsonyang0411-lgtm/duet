@@ -26,7 +26,10 @@
 // another shape) ends the run before the category and the list, with its own error: nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): with the configuration read first this command exited 0 at 03:52 - the window 近7天 2026-10-02 … 2026-10-08, which is the
 // configuration's range and the platform's last day with data, and one [WINDOW_NOT_YESTERDAY] note - and exited 0 again at 04:08 on this code. At 02:38 the clock's window had been refused (st 100008, above): the
-// platform accepts the window the picker gives on THIS endpoint. NOT SEEN: the rows against the page's display; a page after the first; the HTTP form of the configuration read (the command is HTTP_UNSUPPORTED: --transport http is refused before anything is sent, with or without the
+// platform accepts the window the picker gives on THIS endpoint.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); the rows against the page's display; a page after the first; the HTTP form of the configuration read (the command is HTTP_UNSUPPORTED: --transport http is refused before anything is sent, with or without the
 // configuration read).
 // rank_type 1, search_intent 0 and the ascending / sort fields are the only values seen; no option changes them.
 //
@@ -86,8 +89,11 @@ metrics (labels from the page's own indicator config): search_ucnt 搜索人数,
 product_show_ucnt 商品曝光人数, prod_show_click_ratio 商品点击率（人数）, pay_amt 搜索用户支付金额,
 prod_click_pay_ratio 商品点击-成交转化率（人数）. Each metric is { unit, unitCode, value, lower, upper, changeRatio }: the
 market figures are RANGES (lower / upper, value null), unit fen = 分 (the page shows 元 = / 100), count, ratio = a fraction;
-changeRatio = 较上周期. total is the platform's own count of the list. Not verified: the page's display (no row
-was compared with it), pages after the first, other categories, other rank_type / search_intent values; the HTTP form (none: see above).
+changeRatio = 较上周期. total is the platform's own count of the list.
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (no row
+was compared with it), pages after the first, other categories, other rank_type / search_intent values; other days than those runs; the HTTP form (none: see above).
 `;
 
 /** One page of the word list, checked against the contract above. Exported for tests. */

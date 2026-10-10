@@ -13,7 +13,7 @@
 //
 // WHAT IT CAN NOT SAY. A listing is "complete" when the rows read equal the total the platform gave (read.mjs readList); a comparison over listings that were not all complete proves nothing about a plan
 // that is missing, and says so (`complete` false). NEVER conclude "nothing is missing" from an incomplete listing, not even when every plan that was listed before is among the rows that came back: a total
-// that is SMALLER than the rows returned is the platform's lag (it counts a plan the rows already show; seen on the first real create, 2026-10-10), but this tool does not guess which side is right —
+// that is SMALLER than the rows returned is the platform's lag (it counts a plan the rows already show; seen on both real creates of 2026-10-10, docs/VALIDATION.md sections 49 and 51), but this tool does not guess which side is right —
 // the rows may be the whole list and the total late, or the total may be right and the rows a shifted page. The baseline before the send is read once and a listing that is not complete STOPS the send;
 // the listings after the create are read PATIENTLY (readListingsPatiently below: the ones that are not complete are read again after LISTING_LAG_WAITS_MS, reads only; and when that took more than one
 // round, ONE CLOSING PASS follows at once that reads again every listing the final round did not read, so that no read in the comparison is older than the final round), and the comparison is made on
@@ -145,8 +145,9 @@ export async function readPlanListings(t, account, { day }) {
 
 /**
  * The waits of the read after a create, in ms: the shared READ_BACK_WAITS_MS (2.5, 4 and 6 s) and four of this read-back's own (10, 15, 20 and 30 s) — 87.5 s of waiting in all, at most 8 reads.
- * WHY LONGER than the shared waits: on the first real create (2026-10-10) the 商品乘方 table returned the rows with the new plan and a total that did not count it yet, and an independent read 16 s later
- * still disagreed while one 60 s after the create agreed — the platform's total lagged for longer than 12.5 s. The waits are spent only when a listing is not complete (a read that is complete at once is
+ * WHY LONGER than the shared waits: on the first real create (2026-10-10, docs/VALIDATION.md section 49) the 商品乘方 table returned the rows with the new plan and a total that did not count it yet (73 rows against a total of 72), and an independent read 16 s later
+ * still disagreed while one 60 s after the create agreed — the platform's total lagged for longer than 12.5 s. The second real create (section 51) lagged the same way (73 rows against a total of 72 in the first six reads) and the total caught up between 37.5 s and 57.5 s of waiting after the first read,
+ * in the seventh read (7 reads, 57.5 s of waiting), which these waits cover (87.5 s); a lag that outlasts them (the waits used up) has never been seen on the real platform. The waits are spent only when a listing is not complete (a read that is complete at once is
  * read once, and a run that settles at its first read makes no closing pass); a plan the 商品乘方 table does not list while every listing is complete is waited for as before (READ_BACK_WAITS_MS, four reads).
  * Reads only: the create is never repeated.
  */

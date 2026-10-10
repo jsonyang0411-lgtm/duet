@@ -130,7 +130,8 @@ test('the ten commands of the two 体验 pages say what was seen live - one run 
             assert.match(text, /exit 0/, `${at}: it answered`);
             assert.match(text, /st 100008/, `${at}: the refusal of the clock's window at 02:38`);
             assert.match(text, /accepted/, `${at}: the platform accepted the window`);
-            assert.match(text, /other hours (and|or) days/, `${at}: what was not seen`);
+            assert.match(text, /other days/, `${at}: what was not seen`);
+            assert.doesNotMatch(text, /other hours/, `${at}: other hours were seen (the daytime of 2026-10-10: test/compass-daytime-statements.test.mjs)`);
             assert.doesNotMatch(text, /offline tests only/, `${at}: it was not offline only`);
             assert.doesNotMatch(text, /no command of the 客服分析 page was run/, `${at}: a command of the 客服分析 page was run that way`);
             assert.doesNotMatch(text, /was not\)/, `${at}: no "the platform accepting the window ... was not" any more`);
@@ -157,7 +158,8 @@ test('promise-common.mjs says what was seen live - the ten commands of the two p
     assert.match(text, /SEEN LIVE[^]*03:48 on 2026-10-10/, 'the live run is named');
     assert.ok(text.includes('2026-09-09 … 2026-10-08'), 'the window it read');
     assert.match(text, /all ten[^.]*st 100008/i, 'all ten were refused at 02:38');
-    assert.match(text, /NOT SEEN: other hours or days/, 'what was not seen');
+    assert.match(text, /NOT SEEN: other days/, 'what was not seen');
+    assert.doesNotMatch(text, /other hours/, 'other hours were seen (the daytime of 2026-10-10: test/compass-daytime-statements.test.mjs)');
     assert.match(text, /--product-id/, 'the id form of aftersales-products was not run');
     assert.doesNotMatch(text, /offline tests only/);
     assert.doesNotMatch(text, /the others were not run/);

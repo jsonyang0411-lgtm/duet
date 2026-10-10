@@ -16,8 +16,10 @@
 // window says it too (latestDate, endsYesterday, from). A configuration that cannot be read (a platform error, a verification wall 76, a login that is gone 77, another shape) ends the run before the list is
 // asked, with its own error: nothing falls back to "yesterday" and nothing is retried. SEEN LIVE, with the configuration read first (page transport, read only, default arguments; the main window's runs of that night,
 // kept outside the repository): exit 0 at 03:49 on 2026-10-10 with the window 2026-10-02 … 2026-10-08, and again at 04:07 (exit 0) - the platform accepted that window on this endpoint, which had answered "data" is
-// missing to the clock's at 02:38. NOT SEEN: pages after the first; other hours or days than those runs (at 03:49 the platform's last day with data was still 2026-10-08, two days before the day); the HTTP form
-// (the configuration read included).
+// missing to the clock's at 02:38.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: pages after the first; other days than those runs; the HTTP form (the configuration read included).
 //
 // Answer contract (seen 2026-09-28, page 1 holding every row: total 1, page size 5): { st: 0, msg: "", data: { module_data: { video_author_rank: {
 //   compass_general_table_value: { basic_meta, data: [{ cell_info }…], data_key_list, meta: [], page_result: { page_no, page_size, total } }, data_type } } } }.
@@ -50,7 +52,9 @@ Each row: author { authorId, name, shortId, fansCnt, authorType (the platform's 
 changeRatio, share, benchmark } for pay_amt, lead_shop_pay_amt, live_pay_amt, search_pay_amt, lead_to_other_pay_amt (fen = 分, the page shows 元 =
 / 100) and pay_cnt, product_click_cnt (count). A metric of unit none has no figure (null, never 0). What the four sub-amounts count is not
 established beyond their names. total is the platform's own count.
-Not verified: the page's display, pages after the first, an empty list, the sub-amounts' meaning, other hours and days than those runs, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-10-03 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, pages after the first, an empty list, the sub-amounts' meaning, other days than those runs, the HTTP form (the configuration read included).
 `;
 
 const idOfRow = (row) => row?.cell_info?.author?.author?.author_id;

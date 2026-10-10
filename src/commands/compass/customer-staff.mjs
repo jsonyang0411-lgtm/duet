@@ -18,8 +18,10 @@
 // before page 1 is asked, with its own error: nothing falls back to "yesterday" and nothing is retried.
 // SEEN LIVE: this command with the configuration read first, at 03:48 on 2026-10-10 (page transport, read only; the main window's live findings of that night, cpw-live-findings.md, kept
 // outside the repository, the service section): exit 0, two requests (the configuration, page 1 - the default run reads page 1 only), 近30天 2026-09-09 … 2026-10-08 - the platform's last day
-// with data was then 2026-10-08 - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008). NOT SEEN:
-// other hours or days (that run was made while the last day with data was still two days before the day); a page after the first; the HTTP form of the configuration read.
+// with data was then 2026-10-08 - and the one [WINDOW_NOT_YESTERDAY] note; the platform accepted that window on this endpoint, which had refused the clock's at 02:38 (st 100008).
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+// last day with data was 2026-10-09, and the command exited 0 with the window 2026-09-10 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the configuration read first was made on 2026-10-10); a page after the first; the HTTP form of the configuration read.
 //
 // Answer contract (seen 2026-09-28, page 1 holding the only row): { st: 0, msg: "", data: [ { cell_info } … ], meta: [ { index_name, … } … ], page_result: { page_no, page_size, total } } —
 //   FLAT value cells, cell_info.<name>.<name>_value = { cell_type, value: { unit, value | value_str } }: customer_id and customer_name (text: the staff member's id and name — these are the
@@ -64,7 +66,9 @@ it with its code) and unsatisfied_convcmnt_rate (a fraction). A cell of unit non
 answer's meta; --raw keeps them). total is the platform's own count.
 Seen live (03:48 on 2026-10-10, page transport, read only): exit 0 with the window the configuration gave, 2026-09-09 … 2026-10-08 (ending the platform's last day with data), two requests (the configuration,
 page 1 - page 1 only, as the default run reads) and the one note - the platform accepted it on this endpoint, which had refused the old command's clock window at 02:38 (st 100008).
-Not verified: the page's display, pages after the first, an empty list, the durations' unit, other hours and days than that run, the HTTP form (the configuration read included).
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the configuration's
+last day with data was 2026-10-09; exit 0 with the window 2026-09-10 … 2026-10-09, which ends yesterday, and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display, pages after the first, an empty list, the durations' unit, other days than that run, the HTTP form (the configuration read included).
 `;
 
 const idOf = (row) => row?.cell_info?.customer_id?.customer_id_value?.value?.value_str;

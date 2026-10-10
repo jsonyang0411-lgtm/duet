@@ -39,8 +39,10 @@
 // below, with their own contract check): nothing of it is in a shared file.
 // SEEN LIVE (2026-10-10, the main window, read only, page transport, default arguments): this page's data range was read at 03:46 (GET data_range with data_type 106, one request, the header
 // Agw-Js-Conv alone, st 0): the answer was { min_date, max_date } only - another shape than the data_range_v2 contract - with max_date 2026-10-08. At 03:52 the command was still the one that sent yesterday by the clock
-// (begin_date 2026-10-09, accepted, as at 02:38); with the data range read first it exited 0 at 04:08. NOT SEEN: what date_type 23 does with that begin_date (still not established); the rows against the page's
-// display; the HTTP form of the data range read.
+// (begin_date 2026-10-09, accepted, as at 02:38); with the data range read first it exited 0 at 04:08.
+// SEEN LIVE again, in the daytime: this command in the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10 (page transport, read only, default arguments; docs/VALIDATION.md section 51): the data range's last
+// day with data (max_date) was 2026-10-09 - the day the command sends as begin_date - and the command exited 0 with endsYesterday true and no [WINDOW_NOT_YESTERDAY] note.
+// NOT SEEN: other days (every run with the data range read first was made on 2026-10-10); what date_type 23 does with that begin_date (still not established); the rows against the page's display; the HTTP form of the data range read.
 //
 // Not seen: an empty distribution, another stage, account type or date type, a crowd too small for the platform to show. HTTP form: not yet checked.
 
@@ -87,7 +89,9 @@ Result (only the parts read):
   features  { features: [{ category, name, rate }], sex, age, time, consumer, categoryPrefer, firstPrefer ([{ name, share }]), province ([{ name, share, amount }]) } — a share is a
               fraction between 0 and 1 (they summed to 1 in the capture; the sum is not asserted)
 Units: the platform's strings price / number / ratio, named fen / count / ratio (price = 分, the page shows 元 = / 100). Not compared with the page's display.
-Not verified: the page's display (no row was compared with it), the meaning of begin_date with date_type 23, empty distributions, other selections, the HTTP form of the data range read.
+Seen live again, in the daytime (the sweep of the 罗盘 read commands that began at 15:34 on 2026-10-10; page transport, read only, default arguments; docs/VALIDATION.md section 51): the data range's
+last day with data (max_date) was 2026-10-09 - the day the command sends as begin_date -; exit 0 with endsYesterday true and no [WINDOW_NOT_YESTERDAY] note.
+Not verified: the page's display (no row was compared with it), the meaning of begin_date with date_type 23, empty distributions, other selections, other days than those runs, the HTTP form of the data range read.
 `;
 
 /** The Beijing date of yesterday for a run's clock, as the page's begin_date: the date, epoch seconds at 00:00 UTC of that date, and the same instant in +08:00. */
