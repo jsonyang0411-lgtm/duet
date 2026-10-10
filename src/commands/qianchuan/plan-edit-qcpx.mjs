@@ -27,6 +27,8 @@ import { AGREEMENT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, parseIdList } from '../..
 import { ACCOUNT_OPTIONS } from './common.mjs';
 import { QCPX } from './edit-form-body.mjs';
 import { FORM_HELP, QCPX_DEFAULT_WORDS, agreementTarget, qcpxDefaultApplies, runFormEdit } from './edit-form-write.mjs';
+import { withQcpx } from './edit-overall-body.mjs';
+import { OVERALL_HELP, withOverall } from './edit-overall-write.mjs';
 import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP } from './plan-common.mjs';
 
 export const options = {
@@ -49,7 +51,8 @@ the unchanged form only at orderInfo.adUpdateInfo.QCPXMode. The page's switch tu
 is off (configuration qcpx_default_open version 1, until the operator gives it up in the page's confirmation): this tool never does that, and a plan switched off here shows
 as on again in the page's form. operation.qcpxOperation.allowQcpx false blocks the plan out of caution (the page reads that flag only in the plan drawer's info-bar switch for 全店托管 plans, not in the edit form's switch); a qcpxMode other than 1 or 2
 cannot be classified and blocks.
-${SCOPE_HELP}${FORM_HELP}${OUTCOMES_HELP}${RESTORE_HELP}`;
+${SCOPE_HELP}${FORM_HELP}${OVERALL_HELP}On a 乘方 plan the switch is the multi page's (the same module 86302, not locked in edit mode): the same one key path, orderInfo.adUpdateInfo.QCPXMode.
+${OUTCOMES_HELP}${RESTORE_HELP}`;
 
 const VALUES = ['on', 'off'];
 const check = (v, label) => {
@@ -72,7 +75,7 @@ export function targetsOf(opts) {
 /** 'on' / 'off' for qcpxMode ACTIVATED 2 / DISABLED 1; any other code stays a code no state can be "at". */
 export const qcpxText = (mode) => (mode === QCPX.ACTIVATED ? 'on' : mode === QCPX.DISABLED ? 'off' : `(unknown: qcpxMode ${mode})`);
 
-const spec = {
+const baseSpec = {
     command: 'plan-edit-qcpx',
     changesQcpx: true,
     targetOf: (opts) => targetsOf(opts),
@@ -93,6 +96,15 @@ const spec = {
             ...(qcpxDefaultApplies(c.accountFacts) ? [`the page's QCPX switch turns 智能优惠券 ON by itself ${QCPX_DEFAULT_WORDS}; so a plan switched off here shows as ON again whenever an operator opens its edit form in the page, and is saved so unless they switch it back`] : [])]
         : ['switching 智能优惠券 on lets the platform issue its own (platform-funded) coupons for the plan\'s products; which coupons it issues is not read']),
 };
+
+// THE 乘方 BRANCH (built from the saved page code of the multi-抖音号 edit form; run for real on 2026-10-11, docs/VALIDATION.md section 52): the same switch, the same one key path (orderInfo.adUpdateInfo.QCPXMode), the same locks
+// out of caution; the body is the multi form's (edit-overall-body.mjs), the run edit-overall-write.mjs's.
+const spec = withOverall(baseSpec, {
+    blockReasons: baseSpec.blockReasons,
+    effects: baseSpec.effects,
+    apply: (model, target) => withQcpx(model, target.change.to === 'on' ? QCPX.ACTIVATED : QCPX.DISABLED),
+    intended: () => ({ body: ['orderInfo.adUpdateInfo.QCPXMode'], required: ['orderInfo.adUpdateInfo.QCPXMode'], detail: ['adDetailInfo.qcpxMode'] }),
+});
 
 export async function run(opts, ctx) {
     return runFormEdit(opts, ctx, spec);

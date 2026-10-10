@@ -348,7 +348,7 @@ export function supportReasons(facts, reads) {
     if (facts.smartBidType !== BID_CUSTOM) {
         reasons.push(`the plan is not 控成本 (smartBidType ${facts.smartBidType}): for 放量 the form sends the 权益预估 the platform estimates at edit time (module 38227 \`EstimateUpdateForUniPromProduct\`, get-suggested-estimate) and orderInfo.deliveryExtra, which are not built here — the page itself offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read operation.editOperation as allowed, so this refusal is a gap of this tool (that form path was never built), not a recorded rule of the platform`);
     }
-    if (facts.adlabScene === 1) reasons.push('the plan is a 乘方 plan (adlabScene 1): the plan table edits it on the overall-product page (uni-pmc index~144 @13786 `_`), whose form is not copied');
+    if (facts.adlabScene === 1) reasons.push('the plan is a 乘方 plan (adlabScene 1): the plan table edits it on the overall-product page (uni-pmc index~144 @13786 `_`), whose form this 全域 builder does not copy (a 乘方 plan takes the 乘方 branch, edit-overall-write.mjs, before it gets here)');
     if (facts.isUniPromShop) reasons.push('the plan is a 全店托管 plan (autoManageCmd.isUniPromShop true): its form is the whole-shop form, not the 推商品 one copied here');
     if (facts.uniPromShopId !== null) {
         reasons.push('the plan is a 全店托管 plan (adDetailInfo.uniPromShopId is set): the edit page answers it with the dialog 系统提示 "请求失败，管理全店托管请前往投放管理页面" and sends the operator to the 投放管理 page instead of letting the form be saved (index~105 @33195, module 42275); this tool does not rebuild a form the page does not let anybody save');

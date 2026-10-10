@@ -64,7 +64,7 @@ const blocks = (over) => () => fresh({ blocks: { blockVideoMaterial: [], blockIm
 const SHARED_REFUSALS = [
     ['deleted', planWith({ adDeliveryType: 4, adDeliveryName: '已删除' }), 1],
     ['放量', planWith({ smartBidType: 7 }), 1],
-    ['乘方', planWith({ adlabScene: 1 }), 1],
+    // (a plan whose first read says 乘方, adlabScene 1, is no longer refused here: it takes the multi 乘方 edit form's own read and run — test/qianchuan-edit-overall-*.test.mjs hold its refusals)
     ['推直播间', planWith({ marGoal: 2 }), 1],
     ['全店托管 (autoManageCmd.isUniPromShop)', brokenDetail((d) => { d.adDetailInfo.autoManageCmd.isUniPromShop = true; }), 1],
     ['全店托管 (adDetailInfo.uniPromShopId)', brokenDetail((d) => { d.adDetailInfo.uniPromShopId = '7000000000000000001'; }), 1],

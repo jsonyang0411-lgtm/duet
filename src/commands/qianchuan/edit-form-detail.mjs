@@ -266,3 +266,11 @@ export function projectFacts(facts, { names = true } = {}) {
         editable: facts.editable,
     };
 }
+
+/**
+ * The small readers above, for the 乘方 branch of the edit form (edit-overall-detail.mjs), which reads its own answer (POST adDetailSectional) with the same checks and the same words: an id, text of digits,
+ * a time a date can show, a long-term plan's lax time, a set shop id, a channel, an integer, a boolean, text, a list, an object, an optional value, a material list, and the name of a value's kind.
+ */
+export const READERS = Object.freeze({
+    idOf, digitsOf, timeOf, laxTimeOf, shopIdOf, channelOf, intOf, boolOf, textOf, listOf, objOf, optional, materialList, kind,
+});

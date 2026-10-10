@@ -483,19 +483,15 @@ const scheduleGo = E.makeGo(planEditSchedule, 'plan-edit-schedule');
 const scheduleBody = (id) => JSON.stringify({ forceAsync: false, adsData: [{ adId: id, schedule: { scheduleType: 2, endTime: E.bj(SCHEDULE_TO, '23:59:59') } }] });
 const run = (go, argv, state) => go(argv, state);
 
-test('plan-edit-schedule REFUSES a 乘方 plan: nothing is written (only the detail is read), the plan FAILS with the page-code reason, exit 1 — whichever place carries the scene', async () => {
+test('plan-edit-schedule NEVER sends the plan table\'s batch request for a 乘方 plan: alone in a run it takes the edit form\'s route (the sectional detail is its next request), whichever place carries the scene, in a preview and in a run — the route\'s own tests are test/qianchuan-edit-overall-schedule.test.mjs', async () => {
     for (const variant of ['overall', 'overallTop']) {
-        const r = await run(scheduleGo, ['--id', E.A, '--to', SCHEDULE_TO, '--execute'], editSceneState(variant));
-        assert.equal(r.code, 1, `${variant}: ${r.err}`);
-        assert.deepEqual(onlyWrites(r, [E.SCHEDULE_PATH]), [], `${variant}: no schedule request`);
-        assert.ok(r.factory.sent.length > 0 && r.factory.sent.every((s) => s.method === 'GET' && s.path === E.DETAIL_PATH), `${variant}: only the detail was read`);
-        assert.equal(r.json().platformWrites, 0);
-        const it = r.json().items[0];
-        assert.equal(it.outcome, 'FAILED');
-        assert.equal(it.blocked, true);
-        assert.match(it.detail, /^blocked \(the plan is a 乘方 plan \(adlabScene 1\): the 商品乘方 plan table has no 修改投放时间 — its batch bar offers 开启 \/ 暂停 \/ 删除 \/ 预算 \/ 修改ROI目标 and nothing for the delivery time \(uni-pmc index~34\.8bde2756\.js @35977 `e6`\), and the editor exists only in the 全域 table's 更多 menu of 控成本 plans \(index~39\.697ffb4c\.js @69793\), so this tool does not send a request the page never builds for it; the plan's own edit page \(\/uni-creation\/overall-product\) is not built here\); nothing was sent for it$/);
-        assert.deepEqual(r.json().state.map((s) => [s.id, s.adlabScene, s.scene]), [[E.A, 1, 'overall']]);
-        assert.deepEqual(r.json().restore, []);
+        for (const argv of [['--id', E.A, '--to', SCHEDULE_TO, '--execute'], ['--id', E.A, '--to', SCHEDULE_TO], ['--id', E.A, '--to', 'long-term', '--execute']]) {
+            const r = await run(scheduleGo, argv, editSceneState(variant));
+            // this fake platform has no sectional endpoint: the route stops at it with the platform\'s answer, and nothing is written
+            assert.equal(r.code, 1, `${variant} ${argv.join(' ')}: ${r.err}`);
+            assert.deepEqual(onlyWrites(r, [E.SCHEDULE_PATH]), [], `${variant}: no schedule request`);
+            assert.deepEqual(r.factory.sent.map((s) => `${s.method} ${s.path}`), [`GET ${E.DETAIL_PATH}`, 'POST /ad/api/creation/v1/ad/adDetailSectional'], `${variant}: the plan table\'s detail, then the sectional detail`);
+        }
     }
 });
 
@@ -512,35 +508,14 @@ test('plan-edit-schedule BLOCKS a plan whose scene it cannot read (an adlabScene
     assert.ok(!r.out.includes('secret-31') && !r.err.includes('secret-31'));
 });
 
-test('plan-edit-schedule previews a 乘方 plan as blocked (nothing would be sent), and a long-term request is refused the same way', async () => {
-    const preview = await run(scheduleGo, ['--id', E.A, '--to', SCHEDULE_TO], editSceneState('overall'));
-    assert.equal(preview.code, 0, preview.err);
-    assert.equal(preview.json().items[0].blocked, true);
-    assert.match(preview.json().items[0].detail, /乘方 plan \(adlabScene 1\)/);
-    assert.equal(preview.json().request, undefined, 'no request is described for a run that would send nothing');
-    const longTerm = await run(scheduleGo, ['--id', E.A, '--to', 'long-term', '--execute'], editSceneState('overall'));
-    assert.equal(longTerm.code, 1);
-    assert.deepEqual(onlyWrites(longTerm, [E.SCHEDULE_PATH]), []);
-});
-
-test('plan-edit-schedule: a 乘方 plan that already reads the requested end needs no write (NO_CHANGE_NEEDED, nothing sent), as every write-only block does', async () => {
-    const r = await run(scheduleGo, ['--id', E.A, '--to', '2026-10-20', '--execute'], editSceneState('overall'));
-    assert.equal(r.code, 0, r.err);
-    assert.equal(r.json().items[0].outcome, 'NO_CHANGE_NEEDED');
-    assert.deepEqual(onlyWrites(r, [E.SCHEDULE_PATH]), []);
-});
-
-test('plan-edit-schedule in a run of two: the 乘方 plan fails, the 全域 plan is written as usual', async () => {
+test('plan-edit-schedule in a run that names a 乘方 plan with a 全域 plan is a USAGE ERROR once the details are read: nothing is written, the 全域 plan is not written either (one request cannot be the page\'s own for both)', async () => {
     const state = editSceneState('uni');
     state.readBroken = (id) => withScene(id === E.B ? 'overall' : 'uni', E.editDetailOf(id, state.plans[id]));
     const r = await run(scheduleGo, ['--id', `${E.A},${E.B}`, '--to', SCHEDULE_TO, '--execute'], state);
-    assert.equal(r.code, 1, r.err);
-    const byId = Object.fromEntries(r.json().items.map((it) => [it.targetId, it.outcome]));
-    assert.equal(byId[E.A], 'VERIFIED_SUCCESS');
-    assert.equal(byId[E.B], 'FAILED');
-    const writes = onlyWrites(r, [E.SCHEDULE_PATH]);
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0].body, scheduleBody(E.A), 'the request names the 全域 plan only');
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, /this run names the 乘方 plan \d+ and plans that are not \(\d+\)/);
+    assert.deepEqual(r.factory.sent.map((s) => s.method), ['GET', 'GET'], 'only the details were read');
+    assert.deepEqual(onlyWrites(r, [E.SCHEDULE_PATH]), []);
 });
 
 test('plan-edit-schedule THE DIFFERENTIAL: a plan whose detail says scene 0 — the fixture\'s default and the explicit variant alike — sends the request the command always built', async () => {
@@ -575,8 +550,8 @@ test('plan-edit-schedule\'s unit blockReasons: the scene overall is blocked with
 
 test('plan-edit-schedule\'s help and header say it', () => {
     const h = planEditSchedule.help.replace(/\s+/g, ' ');
-    assert.match(h, /So is a 乘方 plan \(adlabScene 1, the plans of `qianchuan uni-campaigns --scene overall`\): the 商品乘方 plan table has no 修改投放时间/);
-    assert.match(h, /a 乘方 plan that already reads the requested end is NO_CHANGE_NEEDED, any other is FAILED with that reason/);
+    assert.match(h, /A 乘方 plan \(adlabScene 1, the plans of `qianchuan uni-campaigns --scene overall`\) is not written with this request: the 商品乘方 plan table has no 修改投放时间/);
+    assert.match(h, /乘方 plans: run on its own — ONE 乘方 plan per run; a run that names a 乘方 plan with other plans, or two 乘方 plans, is a usage error/);
     assert.match(h, /The plan's scene is read from its detail \(state\.scene: uni \| overall\): only a plan whose detail places it in the 全域 table \(scene uni: adlabScene 0, which a 全域 plan's detail carries\) is written; a detail that says no scene, one that says a number that is neither 0 nor 1 and one whose adlabScene is not a whole number cannot place the plan and BLOCK it \(a plan that already reads the requested end is NO_CHANGE_NEEDED all the same\)/);
     const src = fs.readFileSync(new URL('../src/commands/qianchuan/plan-edit-schedule.mjs', import.meta.url), 'utf8');
     assert.match(src, /A 乘方 PLAN \(adlabScene 1, plan-state\.mjs `scene` 'overall'\) has NO such entry/);

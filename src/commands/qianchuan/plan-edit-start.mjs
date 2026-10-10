@@ -28,6 +28,8 @@ import { AGREEMENT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, parseIdList } from '../..
 import { ACCOUNT_OPTIONS } from './common.mjs';
 import { SCHEDULE } from './edit-form-body.mjs';
 import { FORM_HELP, agreementTarget, runFormEdit } from './edit-form-write.mjs';
+import { withSchedule } from './edit-overall-body.mjs';
+import { OVERALL_HELP, withOverall } from './edit-overall-write.mjs';
 import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP } from './plan-common.mjs';
 
 /** The page's latest selectable date (56549 `tv`: maxSelectDate "2038-01-01"). */
@@ -52,7 +54,9 @@ edit mode unless the account's whitelist has uni_modify_delivery_date: on any ot
 a start after the plan's end is refused (the page's picker would move the end as well); a long-term plan has no start date in its form and is refused. The body differs
 from the unchanged form only at orderInfo.adUpdateInfo.startTime; the end is sent as the plan has it. The read-back holds the start to the second: a plan that reads the
 requested day but another time of it is not called verified (ACCEPTED_UNVERIFIED; nothing is sent again). The end date is changed with qianchuan plan-edit-schedule.
-${SCOPE_HELP}${FORM_HELP}${OUTCOMES_HELP}${RESTORE_HELP}A start date before today has no restore entry (the page's picker does not offer it); the time of day of an old start is not restored.
+${SCOPE_HELP}${FORM_HELP}${OVERALL_HELP}On a 乘方 plan the start date is the multi page's schedule field (index~104 @7462, @9258): unlocked in edit by the same whitelist flag (uni_modify_delivery_date, index~106 @71133) — without it
+the page's field is disabled and this command is refused — and sent as orderInfo.adUpdateInfo.startTime, the only key path that differs from the unchanged form.
+${OUTCOMES_HELP}${RESTORE_HELP}A start date before today has no restore entry (the page's picker does not offer it); the time of day of an old start is not restored.
 `;
 
 const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
@@ -90,7 +94,7 @@ export function startText(facts) {
     return beijingDate(0, Number(facts.startTime) * 1000);
 }
 
-const spec = {
+const baseSpec = {
     command: 'plan-edit-start',
     targetOf: (opts, { today }) => targetsOf(opts, { today }),
     currentOf: (facts) => startText(facts),
@@ -119,6 +123,25 @@ const spec = {
     restoreNote: 'the start date it read before is earlier than today, which the page\'s date picker does not offer (it disables days before today); currentValue says what it was',
     effects: () => ['the platform starts delivering the plan on the new start date by its own rules (a later start holds delivery back until then; an earlier one may start it today)'],
 };
+
+// THE 乘方 BRANCH (built from the saved page code of the multi-抖音号 edit form; run for real on 2026-10-11, docs/VALIDATION.md section 52): the multi page's schedule field is the same module (1071) and the same lock (`t = isEdit &&
+// !whiteList.uni_modify_delivery_date`, index~106 @71133: the radios and the START picker are disabled without the flag, the end picker is not), its update transformer the same (@9258).
+const spec = withOverall(baseSpec, {
+    blockReasons: (target, c) => {
+        const reasons = [];
+        if (!c.accountFacts.uniModifyDeliveryDate) {
+            reasons.push('the edit form locks the start date on this account: its whitelist has no uni_modify_delivery_date (index~106 @71133: radioDisabled and the start picker are disabled in edit mode without it)');
+        }
+        if (startOfDayUnix(target.change.to) > Number(c.facts.endTime)) {
+            reasons.push(`the start ${target.change.to} would be after the plan's end (${beijingDate(0, Number(c.facts.endTime) * 1000)}): the page's picker would then move the end date too (index~60 module 12054 \`T\`); change the end first (qianchuan plan-edit-schedule)`);
+        }
+        return reasons;
+    },
+    apply: (model, target) => withSchedule(model, { ...model.schedule, startDate: startOfDayUnix(target.change.to) }),
+    intended: () => ({ body: ['orderInfo.adUpdateInfo.startTime'], required: ['orderInfo.adUpdateInfo.startTime'], detail: ['adDetailInfo.startTime'] }),
+    alsoRequested: baseSpec.alsoRequested,
+    effects: baseSpec.effects,
+});
 
 export async function run(opts, ctx) {
     return runFormEdit(opts, ctx, spec);

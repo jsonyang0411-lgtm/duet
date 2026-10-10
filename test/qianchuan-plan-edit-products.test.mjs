@@ -295,12 +295,11 @@ test('the approved current list and a plan that moves before the send: STATE_CON
     assert.match(item(l).detail, /now says this plan cannot be edited/);
 });
 
-test('plans the form is not rebuilt for are BLOCKED before anything but the plan is read: 放量, 乘方, 推直播间, another schedule type, cost items, self-selected materials, two 抖音号 — in a run and in a preview', async () => {
+test('plans the form is not rebuilt for are BLOCKED before anything but the plan is read: 放量, 推直播间, another schedule type, cost items, self-selected materials, two 抖音号 — in a run and in a preview', async () => {
     const withVideo = creative(P1);
     withVideo.createCreativeInfo.proceduralCreative = { videoMaterial: [{ videoId: 'v1' }] };
     for (const [label, over, words] of [
         ['放量', { smartBidType: 7 }, /not 控成本 \(smartBidType 7\)/],
-        ['乘方', { adlabScene: 1 }, /乘方 plan/],
         ['推直播间', { marGoal: 2 }, /not a 推商品 plan/],
         ['weekly', { scheduleType: 4 }, /schedule type is 4/],
         ['cost items', { costItems: [1, 3] }, /综合营销 cost items/],

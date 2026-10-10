@@ -31,6 +31,8 @@ import { ACCOUNT_OPTIONS } from './common.mjs';
 import { aigcSwitchLock } from './edit-form-body.mjs';
 import { onOff } from './edit-form-detail.mjs';
 import { AIGC_DEFAULT_WORDS, FORM_HELP, agreementTarget, aigcDefaultApplies, runFormEdit } from './edit-form-write.mjs';
+import { withAigc } from './edit-overall-body.mjs';
+import { OVERALL_AIGC_DEFAULT_WORDS, OVERALL_HELP, withOverall } from './edit-overall-write.mjs';
 import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP } from './plan-common.mjs';
 
 export const options = {
@@ -55,7 +57,10 @@ switch off by itself on load (the pre-check says the 抖音号's authorization t
 out of caution (the edit form does not read that flag; the plan drawer's info-bar switch does, for 全店托管 plans). The page's own switch turns AIGC on by itself every time an operator opens the form of a plan whose AIGC is off (until
 the operator gives it up in the page's confirmation): this tool never does that, and a plan switched off here shows as on again in the page's form. What the platform does to the
 plan's creatives when AIGC changes is not read back beyond adDetail.
-${SCOPE_HELP}${FORM_HELP}${OUTCOMES_HELP}${RESTORE_HELP}`;
+${SCOPE_HELP}${FORM_HELP}${OVERALL_HELP}On a 乘方 plan the lock is the multi page's: the switch is editable only when a chosen 抖音号 is 官方 or 自运营 (authTypes 1 or 2) or the auto-pull is open — otherwise "未选择官方或自运营抖音号，AIGC能力无法开启" and the
+switch is disabled, on and off alike (index~96 @58949-59933) — and the key is in the body only on an account whose A/B parameter qianchuan-product-roi2-aigc-default-open is version 1. The 全域 page's lock (合作达人, 政媒号, 联盟达人)
+is not this page's.
+${OUTCOMES_HELP}${RESTORE_HELP}`;
 
 const VALUES = ['on', 'off'];
 const check = (v, label) => {
@@ -78,7 +83,7 @@ export function targetsOf(opts) {
 // The page's lock rule lives with the form model (edit-form-body.mjs); it is exported from here too, where this command's tests have always imported it.
 export { aigcSwitchLock };
 
-const spec = {
+const baseSpec = {
     command: 'plan-edit-form-aigc',
     changesAigc: true,
     targetOf: (opts) => targetsOf(opts),
@@ -108,6 +113,35 @@ const spec = {
             ...(aigcDefaultApplies(c.accountFacts, c.aweme) ? [`the page's AIGC switch turns AIGC动态创意 ON by itself ${AIGC_DEFAULT_WORDS}; so a plan switched off here shows as ON again whenever an operator opens its edit form in the page, and is saved so unless they switch it back`] : [])]
         : ['turning AIGC动态创意 on lets the platform generate AIGC creatives for the plan\'s products; what it generates is not read back']),
 };
+
+// THE 乘方 BRANCH (built from the saved page code of the multi-抖音号 edit form; run for real on 2026-10-11, docs/VALIDATION.md section 52). The multi page's AIGC field (module 93653, index~96): shown only on an account whose A/B parameter is
+// version 1 (`JX`, @66863; else display "none" and no key); editable when a chosen 抖音号 is 官方 or 自运营 or the auto-pull is open (`go`, @67004; LoadStatus @58949, SynchronizeAwemeAutoPullStatus @59329,
+// the product / 抖音号 reaction @58023), else the value is false and the switch disabled with 「未选择官方或自运营抖音号，AIGC能力无法开启」. The 全域 page's lock (EnableAigcCreativeDisabledForUniPromProduct,
+// @62137: 合作达人, 政媒号, 联盟达人) is NOT this page's. The platform's own flag operation.aigcCreativeEditOperation is read by neither page's form; false blocks out of caution here too.
+const spec = withOverall(baseSpec, {
+    blockReasons: (target, c) => {
+        const reasons = [];
+        if (!c.accountFacts.aigcFeature) {
+            reasons.push('the edit form shows no AIGC switch on this account (its A/B parameter qianchuan-product-roi2-aigc-default-open is not version 1: the field is display "none" and the form sends nothing about AIGC, index~96 @66863 / @64037)');
+        } else if (!c.model.aigc.editable) {
+            reasons.push('未选择官方或自运营抖音号，AIGC能力无法开启 (the multi form locks its AIGC switch when no chosen 抖音号 is 官方 or 自运营 — authTypes containing 1 or 2 — and the auto-pull is closed, index~96 @58949-59933: none of this plan\'s 抖音号 is)');
+        }
+        const flag = c.facts.operations?.aigcCreativeEditOperation;
+        if (flag && flag.allowed === false) {
+            reasons.push(`the platform says changing the AIGC dynamic creative is not allowed for this plan (operation.aigcCreativeEditOperation.editable false${flag.reason ? `: ${flag.reason}` : ''}); the edit form does not read that flag, this tool treats false as a lock out of caution`);
+        }
+        return reasons;
+    },
+    apply: (model, target) => withAigc(model, target.change.to === 'on'),
+    intended: () => ({
+        body: ['orderInfo.adUpdateInfo.enableAigcCreative'], required: ['orderInfo.adUpdateInfo.enableAigcCreative'],
+        detail: ['adDetailInfo.autoManageCmd.enableAigcCreative'],
+    }),
+    effects: (target, c) => (target.change.to === 'off'
+        ? ['turning AIGC动态创意 off stops the platform from generating AIGC creatives for the plan; what it does with the AIGC creatives it already made is not known and is not read back',
+            ...(c.model.aigc.shown && c.model.aigc.editable ? [`the page's AIGC switch turns AIGC动态创意 ON by itself ${OVERALL_AIGC_DEFAULT_WORDS}; so a plan switched off here shows as ON again whenever an operator opens its edit form in the page, and is saved so unless they switch it back`] : [])]
+        : ['turning AIGC动态创意 on lets the platform generate AIGC creatives for the plan\'s products; what it generates is not read back']),
+});
 
 export async function run(opts, ctx) {
     return runFormEdit(opts, ctx, spec);

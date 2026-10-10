@@ -38,12 +38,16 @@
 //   - validators: the end date must not be before today ("投放结束时间需>=当天", `Nb` index~141 @59034, text @59250) and not on or before the start date ("结束时间不能小于等于开始时间",
 //     index~92 @31769 `X`). The page's date picker offers no date before tomorrow (its `disabled-date` is tomorrow, index~22 @50848; the picker disables dates up to it,
 //     index~92 @33161): today passes the validator but the picker never sends it — shown as pageRules, not enforced.
-// A plan the page would not offer this for (a 放量 or 推直播间 plan, a 乘方 plan, or any other block above) is BLOCKED here: FAILED, nothing sent, the reason in the detail; the
+// A plan the page would not offer this for (a 放量 or 推直播间 plan, or any other block above; a 乘方 plan only in a run of its own, below) is BLOCKED here: FAILED, nothing sent, the reason in the detail; the
 // other plans of the run are written as usual.
 // A 乘方 PLAN (adlabScene 1, plan-state.mjs `scene` 'overall') has NO such entry: it lives in the 商品乘方 plan table (uni-pmc index~34.8bde2756.js, component OverallAdList), whose batch bar is
 // 开启 / 暂停 / 删除 / 预算 / 修改ROI目标 (plus 开启智能运费险 on a whitelisted account; `e6` @35977 — no 更多 menu, no `schedule`), while `key:"schedule"` occurs in the 全域 table's batch-bar builder `eQ`
 // alone (index~39.697ffb4c.js: `eQ` @69591, the key @69793 inside it; the only file of the app with it) and the request's wrapper `batchUpdateScheduleTypeOc` is defined in index~162 and named in no other file. The plan's own edit is another page (/uni-creation/overall-product…, index~144.5409ecb1.js @13786
-// `_`), whose form this tool does not build. So a 乘方 plan is BLOCKED (nothing sent), whatever its end date; a plan that already reads the requested end needs no write (NO_CHANGE_NEEDED).
+// `_`), whose form is built by the 乘方 branch below. So the plan table's batch request is never sent for a 乘方 plan: a run that names a 乘方 plan with other plans is a usage error and ONE 乘方 plan alone takes its edit form (below); a plan that already reads the requested end needs no write (NO_CHANGE_NEEDED).
+// A 乘方 PLAN ALONE IS NOW CHANGED THROUGH ITS EDIT FORM (built from the saved page code of the multi-抖音号 edit form; run for real on 2026-10-11, docs/VALIDATION.md section 52): the form's schedule field (index~104 @7462, @9258) is the
+// one entry the page has for a 乘方 plan's delivery time, so a run that names exactly ONE plan and that plan is a 乘方 plan takes edit-overall-write.mjs's run with the schedule spec below (the end date, or
+// long-term; the body is the whole form with only scheduleType / startTime / endTime changed); a run that names a 乘方 plan together with others, or two 乘方 plans, is a USAGE error once the plans' details
+// are read and before anything is written (the form edits one plan per run, and one request cannot be the page's own for both). The plan table's batch request below is the 全域 plans' way, untouched.
 // A plan whose detail places it NOWHERE — it carries no adlabScene at all, or one that is neither 0 nor 1 — is BLOCKED the same way (plan-state.mjs unplacedReason): this editor exists in the 全域
 // table only, and a 全域 plan's detail carries autoManageCmd.adlabScene 0 (seen live, docs/VALIDATION.md section 36). The page itself reads a row without the field as 全域, because the table it is shown
 // in decides; a tool that is given a plan ID has no table to ask, so a detail that does not say 0 leaves open that the plan is one this editor was never built for — and nothing is sent on an open question.
@@ -71,13 +75,14 @@
 // the time of day of an old end date is not restored.
 
 import { usageError } from '../../errors.mjs';
-import { beijingDate } from '../../read.mjs';
+import { beijingDate, beijingTime } from '../../read.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { SITES } from '../../sites.mjs';
 import {
     AGREEMENT_HELP, AGREEMENT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, mapLimit, parseIdList, readAgreement,
 } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
+import { qianchuanWriteContext } from '../../qianchuan-account.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption, enumName, mismatch, qianchuanContext } from './common.mjs';
 import { SCHEDULE_TYPES } from './campaign-detail.mjs';
 import {
@@ -87,6 +92,10 @@ import {
     BID_CUSTOM, DEEP_LIVE_ROI, DELIVERY_FROZEN, SCHEDULE_PATH, SCHEDULE_TYPE, VIEW_7DAY, answerFlags, parseScheduleAnswer, readEditState,
 } from './plan-edit-common.mjs';
 import { DELIVERY_DELETED, isOverallPlan, unplacedReason } from './plan-state.mjs';
+import { dayjsUnix } from './edit-form-body.mjs';
+import { withSchedule } from './edit-overall-body.mjs';
+import { readSectional } from './edit-overall-detail.mjs';
+import { runOverallEdit, withOverall } from './edit-overall-write.mjs';
 
 /** The word for "no end date". */
 export const LONG_TERM = 'long-term';
@@ -129,9 +138,14 @@ CHANGED_WITH_SIDE_EFFECT, which is what that run reported) and is not restored. 
 Unix seconds of 23:59:59 of that day (Beijing), or scheduleType 1 (long-term); for long-term the page also sends endTime = the end of TODAY and so does this
 command (the request is the page's own). More than ${MAX_PLANS} plans are the page's asynchronous task and are not offered.
 ${SCOPE_HELP}The page offers this only for 全域推广 推商品 plans with 控成本 投放, in the 商品自选 tab of the 推商品 table: a 放量 plan or a 推直播间 plan is BLOCKED (FAILED, nothing sent; their
-schedule is changed in the plan's edit form, whose request this tool does not build). So is a 乘方 plan (adlabScene 1, the plans of \`qianchuan uni-campaigns --scene overall\`): the 商品乘方 plan
-table has no 修改投放时间 (its batch bar is 开启 / 暂停 / 删除 / 预算 / 修改ROI目标, and 开启智能运费险 on a whitelisted account; uni-pmc index~34.8bde2756.js @35977 \`e6\`), so the request would be one the page never builds for it — a 乘方 plan
-that already reads the requested end is NO_CHANGE_NEEDED, any other is FAILED with that reason. The plan's scene is read from its detail (state.scene: uni | overall): only a plan whose detail places it in the 全域 table (scene uni: adlabScene 0, which a 全域 plan's detail carries) is written; a detail that says no scene, one that says a number that is neither 0 nor 1 and one whose adlabScene is not a whole number cannot place the plan and BLOCK it (a plan that already reads the requested end is NO_CHANGE_NEEDED all the same). NOT CHECKED: a plan of the 全店托管 tab — its batch bar has no 修改投放时间 (uni-pmc index~39 @68330 'ej',
+schedule is changed in the plan's edit form, whose request this tool does not build). A 乘方 plan (adlabScene 1, the plans of \`qianchuan uni-campaigns --scene overall\`) is not written with this request: the 商品乘方 plan
+table has no 修改投放时间 (its batch bar is 开启 / 暂停 / 删除 / 预算 / 修改ROI目标, and 开启智能运费险 on a whitelisted account; uni-pmc index~34.8bde2756.js @35977 \`e6\`), so the request would be one the page never builds for it.
+乘方 plans: run on its own — ONE 乘方 plan per run; a run that names a 乘方 plan with other plans, or two 乘方 plans, is a usage error once the plans' details are read and before anything is written — the command
+changes its end date, or makes it long-term, through the plan's edit FORM instead: the multi 乘方 edit page's whole-plan request (POST /ad/api/creation/v1/ad/update; the whole form, only scheduleType, startTime and endTime
+changed; after the form's own reads and refusals — plan-edit-detail shows editForm.reasons). Without the whitelist flag uni_modify_delivery_date the page disables the long-term / dates choice and the start date: only a new end
+date of a plan with dates is offered then. From long-term to a date the plan's own start is kept (the page would send today's 00:00 for a plan that remembers no dates). That branch is built from the saved page code (none of the page's own requests was captured)
+and ran for real on 2026-10-11 on a tool-made paused test plan (docs/VALIDATION.md section 52): a new end date read back exactly; long-term applied, and the platform moved the start of that plan, which had not
+started, to today — the command names adDetailInfo.startTime and ends CHANGED_WITH_SIDE_EFFECT (exit 1) for it, so pause such a plan first. Long-term back to a date was not run for real. The plan's scene is read from its detail (state.scene: uni | overall): only a plan whose detail places it in the 全域 table (scene uni: adlabScene 0, which a 全域 plan's detail carries) is written; a detail that says no scene, one that says a number that is neither 0 nor 1 and one whose adlabScene is not a whole number cannot place the plan and BLOCK it (a plan that already reads the requested end is NO_CHANGE_NEEDED all the same). NOT CHECKED: a plan of the 全店托管 tab — its batch bar has no 修改投放时间 (uni-pmc index~39 @68330 'ej',
 returned by the builder 'eQ' @69591 when the tab is the shop tab) — cannot be told from a 商品自选 plan: neither the plan's detail nor its list row carries a flag (the page knows the tab from
 its own list filter), so this tool cannot keep it out; for such a plan the request is not one the page builds, what the platform does with it was not seen, and it is the caller's
 responsibility not to name one. Also blocked, as the page's dialog blocks them: a plan that reads deleted or frozen, a 整体支付ROI plan
@@ -310,6 +324,83 @@ const LONG_TERM_NOTE = 'long-term: the request carries no start date; the one re
     + 'what the platform does with the start of a plan that has started was not seen — '
     + 'the start is read before and after and a move is reported as CHANGED_WITH_SIDE_EFFECT, but it is not restored (plan-edit-start can set a start date again, on an account the platform allows it for)';
 
+// ---------------------------------------------------------------------------------------------------------------------
+// ONE 乘方 PLAN, THROUGH ITS EDIT FORM (edit-overall-write.mjs). The end the plan\'s facts show, as this command spells it: long-term, or the Beijing date of endTime.
+
+const END_KEY = 'orderInfo.adUpdateInfo.endTime';
+const START_KEY = 'orderInfo.adUpdateInfo.startTime';
+const TYPE_KEY = 'orderInfo.adUpdateInfo.scheduleType';
+
+function overallEndText(facts) {
+    if (facts.scheduleType === SCHEDULE_TYPE.FROMTIME) return LONG_TERM;
+    if (facts.scheduleType === SCHEDULE_TYPE.STARTEND) return beijingDate(0, Number(facts.endTime) * 1000);
+    return `(unknown: scheduleType ${facts.scheduleType})`;
+}
+
+/** The plan\'s own start in Unix seconds, from the detail the form reads (dayjs.unix round trip), or null when it holds none the form can read (not a positive time). */
+const ownStartOf = (facts) => (Number(facts.startTime) > 0 ? dayjsUnix(Number(facts.startTime)) : null);
+
+/** What the result says when a 乘方 plan is made long-term: the request is the form\'s, and what the one real long-term run saw. */
+const LONG_TERM_FORM_NOTE = 'long-term: the request is the form\'s (scheduleType 1, no start or end — how the page says 长期); the one real long-term run (2026-10-08, docs/VALIDATION.md section 33; a 全域 plan, the plan table\'s batch request) '
+    + 'gave a plan that had not started the day of the write as its start (the create page calls long-term 从今天起长期投放), so one whose switch is on would start delivering at once; whether the form\'s request does the same '
+    + 'for a 乘方 plan, and what happens to a plan that has started, was not seen — the start is read before and after and a move is reported as CHANGED_WITH_SIDE_EFFECT, but it is not restored '
+    + '(plan-edit-start can set a start date again, on an account the platform allows it for)';
+
+const scheduleFormSpec = withOverall({
+    command: 'plan-edit-schedule',
+    currentOf: overallEndText,
+    unsound: () => [],
+    desiredOf: (target) => target.change.to.text,
+    restoreAllowed: (entry, { today }) => entry.to === LONG_TERM || (typeof entry.to === 'string' && entry.to >= today),
+    restoreNote: 'the end date it read before is earlier than today, which this command does not write (the page\'s validator refuses it); currentValue says what it was',
+}, {
+    blockReasons: (target, c) => {
+        const reasons = [];
+        const to = target.change.to;
+        const long = c.facts.scheduleType === SCHEDULE_TYPE.FROMTIME;
+        if (!c.accountFacts.uniModifyDeliveryDate && long !== (to.kind === 'long-term')) {
+            reasons.push('the edit form locks the long-term / dates choice on this account: its whitelist has no uni_modify_delivery_date (index~106 @71133: the radios and the start picker are disabled in edit mode without it; only the end picker is live)');
+        }
+        if (to.kind === 'date') {
+            const start = ownStartOf(c.facts);
+            if (long && start === null) {
+                reasons.push('the plan is long-term and its detail carries no start the form can read (startTime is not a positive time): going to a date keeps the plan\'s own start, and there is none to keep — this tool does not choose one (the page would send today\'s 00:00 for a plan that remembers no dates)');
+            }
+            const startDay = start === null ? null : beijingDate(0, start * 1000);
+            if (startDay !== null && to.date <= startDay) reasons.push(`结束时间不能小于等于开始时间: the requested end ${to.date} is not after the plan\'s start date ${startDay}`);
+            if (to.date > '2038-01-01') reasons.push(`the requested end ${to.date} is after 2038-01-01, the latest day the multi edit page\'s end picker offers (its maxSelectDate): a later day is a value the page cannot send`);
+        }
+        return reasons;
+    },
+    apply: (model, target, c) => {
+        const to = target.change.to;
+        if (to.kind === 'long-term') return withSchedule(model, { scheduleType: SCHEDULE_TYPE.FROMTIME, startDate: null, endDate: null });
+        return withSchedule(model, { scheduleType: SCHEDULE_TYPE.STARTEND, startDate: model.schedule.startDate ?? ownStartOf(c.facts), endDate: endOfDayUnix(to.date) });
+    },
+    intended: (target, c) => {
+        const long = c.facts.scheduleType === SCHEDULE_TYPE.FROMTIME;
+        if (target.change.to.kind === 'long-term') return { body: [TYPE_KEY, START_KEY, END_KEY], required: [TYPE_KEY], detail: ['adDetailInfo.scheduleType', 'adDetailInfo.endTime'] };
+        if (long) return { body: [TYPE_KEY, START_KEY, END_KEY], required: [TYPE_KEY, START_KEY, END_KEY], detail: ['adDetailInfo.scheduleType', 'adDetailInfo.endTime'] };
+        return { body: [END_KEY], required: [END_KEY], detail: ['adDetailInfo.endTime'] };
+    },
+    // the read-back holds the platform to the second: the day alone is the main check (currentOf), the request carries 23:59:59 of it, and a start kept from the plan must read as it was sent
+    alsoRequested: (target, c) => {
+        const to = target.change.to;
+        if (to.kind === 'long-term') return [{ field: 'scheduleType', desired: 'long-term (1)', matches: (row) => row.scheduleType === SCHEDULE_TYPE.FROMTIME, observed: (row) => `scheduleType ${row.scheduleType}` }];
+        const end = endOfDayUnix(to.date);
+        const out = [{ field: 'endTime', desired: beijingTime(end), matches: (row) => row.scheduleType === SCHEDULE_TYPE.STARTEND && Number(row.endTime) === end, observed: (row) => beijingTime(row.endTime) }];
+        if (c.facts.scheduleType === SCHEDULE_TYPE.FROMTIME) {
+            const start = ownStartOf(c.facts);
+            out.push({ field: 'startTime', desired: beijingTime(start), matches: (row) => Number(row.startTime) === start, observed: (row) => beijingTime(row.startTime) });
+        }
+        return out;
+    },
+    effects: (target) => (target.change.to.kind === 'long-term'
+        ? ['making the plan long-term removes its end date; the platform may start delivery on a different day than the plan\'s start (see the note)']
+        : ['the platform ends the plan\'s delivery window on the end date by its own rules (23:59:59 Beijing time of the day)']),
+    notes: (target) => (target.change.to.kind === 'long-term' ? [LONG_TERM_FORM_NOTE] : []),
+});
+
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
     // Every check of the arguments comes before a transport exists: nothing is opened, nothing is asked. The account first.
@@ -322,6 +413,27 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const states = await mapLimit(targets, (target) => readEditState(t, account, target.id, ['schedule']));
+        // A 乘方 plan has no entry in the plan table's 修改投放时间: ONE of them, alone in the run, is changed through its edit form (above); a run that names it with others, or two of them, is refused here —
+        // the plans' details have been read, nothing has been written.
+        const overallIds = states.filter(isOverallPlan).map((s) => s.id);
+        if (overallIds.length > 0) {
+            if (targets.length > 1) {
+                const others = states.filter((s) => !isOverallPlan(s)).map((s) => s.id);
+                throw usageError(
+                    `plan-edit-schedule: this run names ${overallIds.length === 1 ? `the 乘方 plan ${overallIds[0]}` : `${overallIds.length} 乘方 plans (${overallIds.join(', ')})`}${others.length ? ` and plans that are not (${others.join(', ')})` : ''}: `
+                    + 'a 乘方 plan has no entry in the plan table\'s 修改投放时间 (the 商品乘方 table\'s batch bar offers 开启 / 暂停 / 删除 / 预算 / 修改ROI目标: uni-pmc index~34.8bde2756.js @35977 `e6`), so its schedule is changed through the plan\'s edit form, '
+                    + 'which edits one plan per run: give the 乘方 plan on its own, one plan per run; nothing was sent',
+                    'Run the command once for each 乘方 plan and once for the others.',
+                );
+            }
+            const [only] = targets;
+            const writeAccount = await qianchuanWriteContext(t, opts);
+            const before = await readSectional(t, writeAccount, only.id);
+            return await runOverallEdit({
+                opts, ctx, t, account: writeAccount, today, spec: scheduleFormSpec, before,
+                target: { id: only.id, change: { to: only.to }, from: only.from === null ? null : only.from.text },
+            });
+        }
         const wanted = new Map(targets.map((target) => [target.id, target.to]));
         const what = (state) => `计划 ${state.id} 的投放结束`;
         const plans = targets.map((target, i) => {

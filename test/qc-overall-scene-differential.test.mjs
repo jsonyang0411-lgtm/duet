@@ -66,7 +66,8 @@ test('the repository against itself: nothing differs but plan-edit-schedule, pla
     assert.ok(different.every((k) => /^plan-edit-(schedule|aigc|hours) /.test(k) && / \| (none|auto1|top1) \| /.test(k)));
     assert.equal(identical.length, 64);
     // a refused run sends no write; its twin for a plan whose detail says scene 0 does
-    const writes = (key) => recording[key].sent.filter((s) => s.method === 'POST').length;
+    // (a POST can be a READ: the sectional detail the 乘方 plan\'s edit-form route starts with)
+    const writes = (key) => recording[key].sent.filter((s) => s.method === 'POST' && s.path !== '/ad/api/creation/v1/ad/adDetailSectional').length;
     for (const [name, argv] of [['plan-edit-schedule', '--id 1000000000000000001 --to 2026-11-03'], ['plan-edit-aigc', '--id 1000000000000000001 --to on'], ['plan-edit-hours', '--id 1000000000000000001 --to 6']]) {
         assert.equal(writes(`${name} ${argv} | auto0 | execute`), 1, `${name}: a 全域 plan (scene 0) is written`);
         assert.equal(writes(`${name} ${argv} | none | execute`), 0, `${name}: a plan whose detail says nothing is not`);

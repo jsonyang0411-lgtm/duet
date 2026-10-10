@@ -23,7 +23,9 @@ import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
 import { supportReasons } from './edit-form-body.mjs';
-import { ADDETAIL_PATH, formGaps, projectFacts, readAdDetail } from './edit-form-detail.mjs';
+import { ADDETAIL_PATH, formGaps, projectFacts } from './edit-form-detail.mjs';
+import { foreignCreativeSourceReasons, overallSupportReasons } from './edit-overall-body.mjs';
+import { projectOverallFacts, readPlanForEdit } from './edit-overall-detail.mjs';
 
 export const options = {
     ...ACCOUNT_OPTIONS, id: { type: 'string' }, raw: { type: 'boolean' },
@@ -47,6 +49,12 @@ alone (those commands also read the account's flags, the pre-check, the 抖音�
 page itself would refuse: a 全店托管 plan (adDetailInfo.uniPromShopId set: "请求失败，管理全店托管请前往投放管理页面") and a name, a day budget or an ROI goal its own
 validators reject (against the page's default bounds; the bounds the platform's suggestion would set instead are not read). A product's channel binding is shown as the
 names of its keys, never its values.
+乘方 plans: a plan whose first GET (adDetail) says adlabScene 1 is read once more with the multi edit page's own request (POST /ad/api/creation/v1/ad/adDetailSectional) and printed as scene: overall, with
+pairs (one per product and 抖音号, with the 抖音号's user id — the id plan-edit-products --pair takes; a write command's result prints an index instead), aweme (bound, distinct, multi, noAweme, autoPull,
+brother) and the same plan / products / operations / editable blocks; editForm.reasons is what the 乘方 branch of the write commands refuses, judged from this detail alone (a 仅投商城 plan, an open
+auto-pull, self-selected materials, a brother plan, a stored creativeSource that is not the name of its 抖音号, …). A detail that names a scene neither 0 nor 1 is a reason of its own (the whole-form
+commands refuse it). That read is built from the saved page code and ran for real on 2026-10-11 (read-only: each of the account's 72 乘方 plans once — all one product and one 抖音号 — and the tool's test plan between its edits;
+docs/VALIDATION.md section 52); --raw keeps both answers.
 `;
 
 export async function run(opts, ctx) {
@@ -58,9 +66,23 @@ export async function run(opts, ctx) {
     const t = await makeTransport(site, opts, ctx);
     try {
         const account = await qianchuanContext(t, opts);
-        const { json, facts } = await readAdDetail(t, account, opts.id);
-        if (opts.raw) return { result: { site: site.id, command: 'plan-edit-detail', id: opts.id, raw: json } };
-        const reasons = [...formGaps(facts), ...supportReasons(facts, null)];
+        const read = await readPlanForEdit(t, account, opts.id);
+        const { json, facts } = read;
+        if (opts.raw) return { result: { site: site.id, command: 'plan-edit-detail', id: opts.id, raw: json, ...(read.kind === 'overall' ? { first: read.first } : {}) } };
+        if (read.kind === 'overall') {
+            const reasons = [...formGaps(facts), ...overallSupportReasons(facts, null), ...foreignCreativeSourceReasons(facts)];
+            return {
+                result: {
+                    site: site.id, command: 'plan-edit-detail', id: opts.id,
+                    ...projectOverallFacts(facts),
+                    editForm: {
+                        rebuildable: reasons.length === 0, reasons,
+                        note: 'judged from this detail alone: the write commands also read the account\'s whitelist and A/B parameters, the pre-check, the 抖音号 and the excluded materials before they decide',
+                    },
+                },
+            };
+        }
+        const reasons = [...formGaps(facts), ...(read.sceneReason ? [read.sceneReason] : []), ...supportReasons(facts, null)];
         if (facts.editable.allowed === false) reasons.push(`the platform says this plan cannot be edited (operation.editOperation.editable false${facts.editable.reason ? `: ${facts.editable.reason}` : ''})`);
         return {
             result: {

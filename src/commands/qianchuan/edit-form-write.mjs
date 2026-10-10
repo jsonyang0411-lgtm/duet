@@ -55,6 +55,7 @@ import {
     supportReasons, under,
 } from './edit-form-body.mjs';
 import { formGaps, projectFacts, readAdDetail } from './edit-form-detail.mjs';
+import { readPlanForEdit } from './edit-overall-detail.mjs';
 import { readAwemeById, readBlockMaterials, readEditAccountFacts, readEditPreCheck } from './edit-form-reads.mjs';
 import { READ_BACK_WAITS_MS, readPatiently, watchRefusal } from './read-back.mjs';
 
@@ -142,8 +143,8 @@ export const FORM_EVIDENCE = Object.freeze({
 export const FORM_HELP = `How the request is made: the plan's edit form is rebuilt as the page builds it — GET /ad/api/creation/v1/ad/adDetail (the edit page's own read) and the page's
 other reads that reach the form (user/info, get-whitelist, preCheckOperation, the shop-limit and risk gates, the 抖音号 by id, the excluded materials, the name check) —
 first UNCHANGED, then with the change asked for. The run is refused (FAILED, nothing sent) when the plan is not a 推商品 控成本 plan the form can be rebuilt for
-(放量, 乘方, 全店托管 — the edit page itself answers "请求失败，管理全店托管请前往投放管理页面" —, self-selected materials or titles, excluded materials, 综合营销 cost items,
-another schedule type), when a field the form reads is missing or of another type (SCHEMA_MISMATCH), when the platform says the plan cannot be edited
+(放量, 全店托管 — the edit page itself answers "请求失败，管理全店托管请前往投放管理页面" —, self-selected materials or titles, excluded materials, 综合营销 cost items,
+another schedule type; a 乘方 plan is not one of these refusals: it takes the 乘方 branch described below), when a field the form reads is missing or of another type (SCHEMA_MISMATCH), when the platform says the plan cannot be edited
 (operation.editOperation.editable false) or its pre-check does not pass, when the page's own validators would refuse to save the unchanged form (an empty, over-long or
 emoji name; a day budget or an ROI goal outside the page's number rules and DEFAULT bounds — the bounds the platform's suggestion would set instead are not read), when the
 unchanged form would itself change something the plan holds, or when the two bodies differ anywhere but the intended key paths (shown as bodyDiff: paths, no
@@ -301,7 +302,13 @@ export async function runFormEdit(opts, ctx, spec) {
         identityAdvice(opts, ctx, t);
         // the write context: the account and, from the tab, the csrftoken cookie the page's request layer copies into X-CSRFToken on every POST (module 71176)
         const account = await qianchuanWriteContext(t, opts);
-        const before = await readAdDetail(t, account, target.id);
+        // The first read is the 全域 GET adDetail, as ever; a plan whose answer says 乘方 (adlabScene 1) goes on to the multi 乘方 edit form's own read and run (edit-overall-write.mjs), which the
+        // command's spec carries (`withOverall`); every other plan is what it was.
+        const before = await readPlanForEdit(t, account, target.id);
+        if (before.kind === 'overall') {
+            if (typeof spec.runOverall !== 'function') throw new Error(`${spec.command}: the plan is a 乘方 plan and this command has no 乘方 branch`);
+            return await spec.runOverall({ opts, ctx, t, account, target, today, spec, before });
+        }
         const { facts } = before;
         // what the result will show of the plan, computed now: nothing that can throw is left for after the send
         const shownState = projectFacts(facts, { names: false });
@@ -318,7 +325,7 @@ export async function runFormEdit(opts, ctx, spec) {
         let want = null;
         if (!noChange) {
             blocked.push(...unsound, ...formGaps(facts));
-            const kindReasons = supportReasons(facts, null);
+            const kindReasons = [...(before.sceneReason ? [before.sceneReason] : []), ...supportReasons(facts, null)];
             blocked.push(...kindReasons);
             if (facts.editable.allowed === false) {
                 blocked.push(`the platform says this plan cannot be edited (operation.editOperation.editable false${facts.editable.reason ? `: ${facts.editable.reason}` : ', no reason given'}): the edit page shows it as 创编异常提示 and disables 保存 (index~105 @49115, module 69043)`);
