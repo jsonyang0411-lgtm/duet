@@ -136,7 +136,7 @@ test('help: the 乘方 branch of plan-edit-form-aigc and plan-edit-start says it
     for (const [module, name, words] of [
         [planEditFormAigc, 'plan-edit-form-aigc', [/乘方 plan/, /未选择官方或自运营抖音号/, /for real on 2026-10-11/]],
         [planEditStart, 'plan-edit-start', [/乘方 plan/, /uni_modify_delivery_date/, /for real on 2026-10-11/]],
-        [planEditQcpx, 'plan-edit-qcpx', [/乘方 plan/, /for real on 2026-10-11/]],
+        [planEditQcpx, 'plan-edit-qcpx', [/乘方 plan/, /for real on 2026-10-11/, /a plan that already was long-term was edited \(智能优惠券 on\) and made dated again .*section 56/]],
     ]) {
         const r = await runAt(['--help'], module, name, pageFactory(() => ({})));
         const flat = r.out.replace(/\s+/g, ' ');

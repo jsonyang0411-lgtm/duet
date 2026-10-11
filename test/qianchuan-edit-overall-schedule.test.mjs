@@ -169,5 +169,6 @@ test('help says it: a 乘方 plan is changed through its edit form, one plan per
     assert.match(flat, /A 乘方 plan \(adlabScene 1, the plans of `qianchuan uni-campaigns --scene overall`\) is not written with this request: the 商品乘方 plan table has no 修改投放时间/);
     assert.match(flat, /ONE 乘方 plan per run/);
     assert.match(flat, /for real on 2026-10-11/);
+    assert.match(flat, /Long-term back to a date ran for real the same evening \(section 56\)/);
     assert.match(flat, /uni_modify_delivery_date/);
 });

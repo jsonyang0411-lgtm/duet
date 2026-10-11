@@ -111,8 +111,9 @@ pairs, which prints the ids — stands for it in a path or a note; the pair list
 offline from the saved page code (two independent readers; their sketches give byte-identical bodies); none of the page's own update requests was captured. It ran for real on 2026-10-11 on a
 tool-made paused test plan (docs/VALIDATION.md section 52): the platform accepted the end date, the start date, 智能优惠券 on / off, AIGC on / off, a product added / removed and long-term, each read back.
 A plan's FIRST save through the form makes the platform add adDetailInfo.goodsPaymentQcpxMode to its detail (set aside as a derived key), and making a plan that has not started long-term moves its
-start to today (the command names adDetailInfo.startTime: CHANGED_WITH_SIDE_EFFECT, exit 1). Never run for real: an edit of a plan that already is long-term, long-term back to a date, a plan with
-two or more pairs before the edit, --pair, --to, and a plan that stores a 抖音号's nickname as creativeSource (the plans made in the page do; the tool-made test plan stored an empty text). A 全域 plan takes the 全域 form, untouched.
+start to today (the command names adDetailInfo.startTime: CHANGED_WITH_SIDE_EFFECT, exit 1). The same evening a plan that already was long-term was edited (智能优惠券 on) and made dated again (the plan's own start
+kept), both read back exactly (docs/VALIDATION.md section 56). Never run for real: a plan with two or more pairs before the edit, --pair, --to, and a plan that stores a 抖音号's nickname as
+creativeSource (the plans made in the page do; the tool-made test plans stored an empty text). A 全域 plan takes the 全域 form, untouched.
 `;
 
 /** The spec of a command with its 乘方 branch: `overall` holds the hooks of the branch, and the run is this file\'s. */
