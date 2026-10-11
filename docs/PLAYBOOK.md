@@ -71,6 +71,20 @@ tools/start-debug-chrome.sh                # 真的启动（后台，不占终�
 - 停止条件：退出 1＝端口已有监听（输出写明是谁占着：进程名、pid、用户——如果那就是你的调试 Chrome，直接用，不用再启动）或这个目录已被一个在运行的 Chrome 打开；退出 2＝参数错、找不到 Chrome，或目录是 Chrome 自己的默认数据目录（或把它包在里面；符号链接和还不存在的路径都照磁盘解析，**字母大小写不分**：macOS 的磁盘默认不分大小写，`library/application support/google/chrome` 也是 Chrome 自己的目录；Linux 上同样不分，所以一个叫 `Google-Chrome` 的目录也会被拒绝，换个名字即可）；退出 3＝启动了但 `--wait`（默认 20）秒内端口没起来（Chrome 留着），或者 Chrome 一启动就结束了（输出两种情况不同；都给了手动运行的完整命令）。
 - 真实跑过：**真实启动过一次**（2026-10-10 02:03，macOS，`--port 9333 --user-data-dir <临时目录>`：退出 0，端口应答（Chrome 154.0.8037.99），用户数据目录建成 0700，随后按进程号结束；同一时刻不带参数的排练因 9222 上已有调试 Chrome 被拒绝——应有的行为；[验证记录第四十六节](VALIDATION.md)）。那个 Chrome 里没有登录，也没有对它跑过 `dy` 命令。离线测试（`test/start-debug-chrome.test.mjs`）有三类：`--print` 排练、各种拒绝，和用**替身程序**（几行 node：记下收到的参数，然后开端口、不开端口或立刻结束，不是浏览器）走一遍真实启动路径——验的是脚本自己的启动参数、文件夹权限、等待与退出码，不说明真实的 Chrome 怎么处理这些参数。它启动的参数和 [参考](REFERENCE.md)「准备」一节的手写命令相同（加了 `--no-first-run --no-default-browser-check`，让新目录不停在 Chrome 的首次运行页）；VALIDATION 里的真实运行是在按那条手写命令启动的 Chrome-Debug（调试端口 9222、单独的用户数据目录）上做的。脚本只在 macOS 上启动过（就上面那一次）；Linux 的路径写了，没在 Linux 上试过（测试里用假的 `uname` 跑过 Linux 那一支的路径判断）；Windows 不支持。
 
+**或者：不另开浏览器，用已经开着的日常 Chrome**（2026-10-10 起）。在它的地址栏打开 `chrome://inspect/#remote-debugging`，打开远程调试（Chrome 144 起有这个开关；Chrome 问是否允许连接时点允许），然后：
+
+```bash
+nohup node tools/cdp-relay.mjs >> ~/dy-work/relay.log 2>&1 &   # 常驻中继：它连 Chrome 时 Chrome 弹一次「允许远程调试」，点允许
+node tools/cdp-relay.mjs --status                               # "connected": true 就是连上了
+export DY_CDP_ENDPOINT=ws://127.0.0.1:9223/devtools/browser     # 之后每条命令经中继走，Chrome 不再弹窗
+node bin/dy.mjs doctor --site qianchuan,compass,fxg
+```
+
+- **为什么要中继**：这种 Chrome 对**每一条新连接**都弹窗要你点「允许」（Chrome 的设计，没有「总是允许」），而每条 dy 命令都是一条新连接。中继只连一次 Chrome，命令都连中继。Chrome 重启、中继重启（或你在弹窗里点了拒绝）之后，中继会再连一次，你再点一次；`--status` 里 `waitingForChrome: true` 就是在等你点。中继没连上时命令报 `[CDP_UNREACHABLE]`，提示里写着先看 `--status`。
+- 也可以不用中继、直接 `export DY_CDP_ENDPOINT=ws://127.0.0.1:9222/devtools/browser`：每条命令弹一次窗。这种 Chrome 不答 `/json/*`（HTTP 404）、不让单独连标签页，所以要用 `ws://…/devtools/browser` 这个写法；还写 `http://127.0.0.1:9222` 时 `doctor` 报 `[CDP_UNREACHABLE] … HTTP 404`，提示里写着该设什么。
+- 代价：dy 能操作这个 Chrome 里的**全部**标签页和登录（它只用千川、罗盘、抖店、百应的标签页；缺的站点会在这个窗口里后台新开一个并留着）。不愿意这样，就用上面的启动脚本另开一个。 中继开着时，本机上的其他程序也都能经它连这个 Chrome（Chrome 的弹窗原本挡的就是它们）；网页发起的连接（握手带 `Origin`）和非本机 `Host` 的请求中继会拒绝（[第五十五节](VALIDATION.md)）。**不用时停掉中继。**
+- 真实跑过：2026-10-10 在 Chrome 154（macOS）上，直连：`doctor`、`session identity --site qianchuan`（1 个只读请求）、`uni-campaigns --scene all`；经中继：`doctor`、改计划的四条写命令（[第五十三、五十四节](VALIDATION.md)）。手册里其余命令在这种方式下只有离线测试。
+
 ### 1.3 在这个 Chrome 里登录
 
 在刚打开的 Chrome 窗口里，登录你要用的后台：**千川**（`https://qianchuan.jinritemai.com/`）、**罗盘**（`https://compass.jinritemai.com/shop`）、**抖店**（`https://fxg.jinritemai.com/ffa/mshop/homepage/index`）。本手册用不到百应。登录一次即可，这个用户数据目录会记住（会话过期时再登）。千川要登进你的**广告账户页**：地址里带 `aavid=…`（广告账户号），千川命令默认用它（见第 0 节第 7 条）；也不要在这个窗口里打开抖店「订单报备」。

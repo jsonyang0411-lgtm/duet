@@ -23,6 +23,8 @@
 
 调试端口不是默认值时设 `DY_CDP_ENDPOINT`（如 `http://127.0.0.1:9333`）。
 
+**浏览器入口模式**（2026-10-10 起，`src/cdp.mjs`）：日常用的 Chrome 在 `chrome://inspect/#remote-debugging` 打开远程调试后，只开放浏览器自己的 DevTools 连接——`/json/version`、`/json/list` 答 404，标签页自己的连接（`/devtools/page/<id>`）被拒绝（Chrome 154 上量到）。设 `DY_CDP_ENDPOINT=ws://127.0.0.1:9222/devtools/browser`（`/devtools/browser` 之下任何路径都能连，不需要 id）就用这个 Chrome：标签页列表来自 `Target.getTargets`，每个标签页是同一条浏览器连接上的一个附着会话（`Target.attachToTarget`，flatten），一次运行只开一条连接，空闲时不拖住进程退出。其余命令与选项不变。**这种 Chrome 对每一条新连接都弹窗问操作者「允许远程调试？」**（Chrome 的设计，没有「总是允许」：chrome-devtools-mcp 的 issue #825 以「不计划做」关闭），而每条 dy 命令是一个新进程、一条新连接——所以用常驻中继 `tools/cdp-relay.mjs`（`src/cdp-relay.mjs`）：它向 Chrome 只开一条连接（操作者点一次允许），在 `127.0.0.1:9223` 上给每次运行一条「自己的」浏览器连接（命令 id 各自独立；会话属于附着它的那次运行，别人的命令被拒、事件只给它；运行结束或进程直接退出时它的会话被分离；与 Chrome 的连接断了就关掉所有运行、新的拒绝（503），一次只重连一次——不会叠出一堆弹窗），dy 设 `DY_CDP_ENDPOINT=ws://127.0.0.1:9223/devtools/browser`。`node tools/cdp-relay.mjs --status` 看状态；Chrome 或中继重启后要再点一次允许。限制：dy 能操作那个 Chrome 里的全部标签页和登录；`Target.getTargets` 的顺序与 `/json/list`（按最近活动）是否相同没有量过，开着几个千川广告账户的标签页时用 `--aavid`；线上跑过 `doctor`、`session identity`、`uni-campaigns`、素材库读取，和在一条测试计划上的建计划、改预算、改 ROI、删除（[验证记录第五十三、五十四节](VALIDATION.md)），`capture`（拦截与页面驱动）在这种模式下只有离线的会话测试。
+
 默认传输（页面内请求）随时需要这个 Chrome。`--transport http` 用一份会话文件发请求，导出会话文件那一步需要它，之后的运行不需要，见下面「HTTP 直连」。
 
 ## 为什么请求在页面里发

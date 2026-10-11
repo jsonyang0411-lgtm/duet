@@ -2190,3 +2190,45 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 ### 6. 测试与推送
 
 整套离线测试在这一轮集成的干净导出上 10542 条（10541 通过、0 失败、1 跳过，464 个测试文件）。平台请求：业务写 15 个，其余都是读（72 条计划的普查 216 个，别的没有逐个计数）。这一节连同它所在的提交，按用户「做完这一项就推送」的话作为下一个快照推到 GitHub（之后有没有再推，看 GitHub 上最新提交的说明）。
+## 五十三、新电脑（第二台 Mac）从 GitHub 快照克隆；浏览器入口模式：用操作者已开着的日常 Chrome（2026-10-10 下午，真实平台只读；平台请求 1、业务写 0）
+
+> 节号说明：这一节和下一节是同事在分支 `cdp-relay-on-latest`（PR #1，基于快照 `49f1c8c`）里写的，在分支里是第五十二、五十三节；2026-10-11 并入 main 时主线已有第五十二节，顺延为五十三、五十四。时间上它们（2026-10-10 下午）早于第五十二节。并入时的改动见第五十五节。
+
+**起因**。用户在另一台 Mac 上从 GitHub 克隆快照（`1ffbf30` ＝ 本地 main `80feaf4`）开始抖音开发，不愿意再为 dy 另开一个调试 Chrome（这台机器上已有两个 Chrome：日常用的，和淘宝店铺二的独立配置），要用已有的、已登录千川的那个。
+
+**这台机器的事实**。只有 Node v22.23.2（原开发机是 v24）。整套离线测试 10424 条：10331 通过、1 失败、91 被取消，逐文件单独重跑结果相同（稳定，不是负载）。被取消的全在 `capture-interrupt`、`capture-leave-page`、`capture-lifecycle`、`capture-script-budget`、`capture-script-stop`、`capture-truth`、`file-download`、`write-interrupt`，失败的一条是 `w0-tools-mutants` 的「挂住的测试运行按超时杀死」（`S1 KILLED` 后面少了 `timeout`）。最小复现：Node 22 的测试运行器里，一个测试等的若只剩定时器（ref 与 unref 都一样），测试被取消（`Promise resolution is still pending but the event loop has already resolved`），同文件其后的测试跟着取消。所以 README 的「Node 22 以上」对运行命令成立，对整套测试不成立；这一轮没有改它（要么让这些测试在 22 上也成立，要么把要求写成 24，待定）。
+
+**日常 Chrome 的调试方式**。它在 `chrome://inspect/#remote-debugging` 打开了远程调试，监听 9222，但：`/json/version` 答 HTTP 404（`dy doctor` 报 `CDP_UNREACHABLE`）；浏览器连接 `ws://127.0.0.1:9222/devtools/browser` 能开，`/devtools/browser` 后面不带 id、带一个编造的 id 都能开；标签页自己的连接 `/devtools/page/<id>` 握手被拒；经浏览器连接 `Target.attachToTarget`（flatten）附着一个标签页后 `Runtime.evaluate` 答复正常。连续开三次浏览器连接各用 2797、1514、2164 毫秒（没有人点确认，看着是 Chrome 自己的延迟）。探针只印了计数与站点分类（6 个标签页，其中 1 个千川），没有印网址。
+
+**改动（分支 `cdp-browser-socket`）**。`src/cdp.mjs`：`DY_CDP_ENDPOINT` 是 `ws://…` 时进入浏览器入口模式——`listPages` 用 `Target.getTargets`（只取 page），`browserInfo` 用 `Browser.getVersion`，它们给出的地址带一个片段（`#dy-shared`、`#dy-shared-target=<id>`），`CdpConnection.open` 见到它就返回共享连接上的一个句柄：浏览器本身（`SharedBrowser`）或一个标签页的会话（`TargetSession`：命令带会话 id，会话的事件以「没有会话 id」交给处理函数、它自动附着的子目标的事件带子目标 id，别的会话与浏览器自己的事件不交；`close()` 发 `Target.detachFromTarget`、Chrome 收回会话（标签页被关）或浏览器连接断开时，在途命令按「连接已关」结束（`CDP_CLOSED`），`ws` 发 `close`）。一次运行只开一条浏览器连接（`RawWebSocket`），没人用时 `unref()`，运行做完照旧自然退出；`src/ws-client.mjs` 为此加了 `ref()` / `unref()`。`/json/*` 答 404 时提示里写明该设的 `ws://…/devtools/browser`。`http://` 端点的行为一行没变。上层（`transport.mjs`、`doctor`、`session-chrome`、`capture`）没有改。新测试 `test/cdp-browser-socket.test.mjs`（9 条）对着 `test/fake-browser-socket.mjs`（只答浏览器连接、`/json/*` 404、拒绝标签页连接的假 Chrome）：列表与地址、一次运行一条连接、会话的命令与事件分流（含子目标）、`close()`、标签页被关、浏览器连接断开、附着不存在的标签页、404 的提示、子进程用完共享连接后自己退出、`PageTransport` 用已开的标签页并为没有标签页的站点后台新开一个且两者共用一条连接。整套 10433 条：10340 通过，失败与取消的仍是上面那 92 条（Node 22），没有新的。
+
+**真实运行**（日常 Chrome，Chrome 154.0.8037.57，`DY_CDP_ENDPOINT=ws://127.0.0.1:9222/devtools/browser`）：`dy doctor --site qianchuan,compass,fxg`——千川 `on-site`（全域推广页，`bdms`、`glue`、`fetchPatched` 都真），罗盘、抖店 `none`；没有开标签页，没有平台请求，进程自己退出，用时 5.9 秒。`dy session identity --site qianchuan`——1 个只读 GET（`/ad/api/v1/account/user/info`），`pageSignature: true`，平台答了店铺、广告账户、用户三个 ID（判词 `OBSERVED`：没有给期望），广告账户与标签页地址里的相同；ID 不入库。
+
+**没有验的**：别的读命令、任何写命令、`capture`（拦截与页面驱动）在这种模式下的真实运行；`Target.getTargets` 的顺序与 `/json/list` 是否相同；dy 在这个窗口里后台新开标签页（罗盘、抖店还没有标签页，这一轮没有让它开）；Chrome 会不会对某些连接弹出确认。
+
+**更正与续（同日 16:44–17:08）**。上面「没有人点确认，看着是 Chrome 自己的延迟」是**错的**：每开一条浏览器连接，Chrome 都弹窗问操作者「允许远程调试？」，那 1.5–2.8 秒是用户在点允许（用户 17 点前说「为什么每次都要我点击 allow」）。16:53 三条只读命令各在 10 秒内没开成连接、一个请求都没发出（`CDP_UNREACHABLE`），就是弹窗没人点。这是 Chrome 的设计：每个新连接都问，没有「总是允许」（chrome-devtools-mcp 的 issue #825 请求过，以「不计划做」关闭；#1794 是同时多条连接叠出多个弹窗）。每条 dy 命令是一个新进程，所以每条命令一个弹窗。
+
+**常驻中继**（`src/cdp-relay.mjs`、`tools/cdp-relay.mjs`）：只向 Chrome 开一条连接（点一次允许），在 `127.0.0.1:9223` 上给每次运行一条「自己的」浏览器连接，dy 设 `DY_CDP_ENDPOINT=ws://127.0.0.1:9223/devtools/browser`（浏览器入口模式不用改）。命令 id 按客户端各自独立；会话属于附着它的客户端（别的客户端对它的命令在 Chrome 看到之前就被拒，它和它的子目标的事件只给它，浏览器自己的事件给所有客户端）；客户端走了（含进程直接退出、没有关闭帧）就分离它的会话；与 Chrome 的连接断了就关掉所有客户端、新的答 503，一次只重连一次（不叠弹窗），Chrome 不在时每 30 秒再试。离线测试 `test/cdp-relay.test.mjs` 7 条。**线上**：17:03 起中继（用户点一次允许），经中继 `doctor` 两次各 0.28、0.16 秒，没有弹窗；随后发现中继在两条命令结束后仍记着 2 个客户端——`http.Server` 对端结束时把套接字留在半关闭，dy 进程退出只发 FIN、不发关闭帧，`close` 不触发；改成收到 `end` 就算客户端走了（新测试在去掉修复时是红的），17:06 重启中继（用户又点一次允许）。经中继只读：`plan-edit-detail`（一条全域控成本计划：一个商品，自选视频 / 图片 / 标题都是 0，只开智能优选，AIGC 关）、`materials --type video`（素材库 1 条视频）、`--type image`（227 张），14 个请求，跑完中继的客户端与会话都回到 0。上午直连读了 `uni-campaigns --scene all` 两次（当天、近 7 天，22 个请求）。这一节全部是只读，业务写 0。
+
+## 五十四、新电脑上的第一次真实写入：一条测试计划从新建、暂停、改预算、改 ROI 到删除（2026-10-10 17:3x，经中继；业务写 5 个，全在一条工具自建的测试计划上）
+
+**约定**（仓库外 `~/dy-work/agreement-newmachine-20261010.md`，用户当轮确认）：新建「DY测试-新电脑-1010」——aweme-accounts 的第 1 个抖音号（长期授权、能投商城），商品 3843024105465053623（没有任何计划占用、不在全店托管计划里、30 天销量 0），控成本、日预算 300、净成交 ROI 8、投放 2026-10-25 至 10-26、智能优惠券关、AIGC 关、建后立即暂停；然后日预算 300→400、ROI 8→8.2、删除。其余计划不动。身份期望来自用户截图（千川「千川ID」、抖店「店铺ID」），每条命令前核对，全部 `MATCH`。
+
+**权限**：Claude Code 的自动审批把建计划命令（连同不带 `--execute` 的预览）判成「真实交易」拒绝；用户同意后在 `~/.claude/settings.json` 永久加了 4 条放行规则（`node <克隆目录的绝对路径>/bin/dy.mjs qianchuan plan-create-uni-product|plan-budget|plan-roi|plan-delete:*`，绝对路径）。规则放在用户级设置里，因为会话是从主目录起的，项目目录下的设置这次会话读不到。
+
+**结果**（每条写命令先预览、预览没有阻断才执行）：`plan-create-uni-product --pause-after-create` 两个写都是 `VERIFIED_SUCCESS`，新计划 `1878654666025763`；暂停在建成应答后 383 毫秒被平台答复，1440 毫秒时读到计划是关（建成到暂停之间计划是开的，这段时间有没有投放不能排除，开始日在 15 天后）。`plan-budget` 300→400、`plan-roi` 8→8.2、`plan-delete` 各 `VERIFIED_SUCCESS`。执行前后各读一遍 `uni-campaigns --scene all`：前后都是 98 条、完整，按场景 / 视图 / 名称 / 开关 / 投放状态 / 预算 / ROI / 起止日 / 商品逐条比较，变 0、少 0、多 0，测试计划之后不在表里。整轮 71 个平台请求（含 5 个写）。
+
+**意义与边界**：原开发机上验证过的写入链路在这台机器（日常 Chrome + 浏览器入口模式 + 常驻中继）上同样走通。没有验的：这台机器上的其余写命令（开关、日期、商品增删、乘方、批量建）；开着的计划上的写；工具建的计划真的投出量。
+## 五十五、并入同事的分支：日常 Chrome 的浏览器入口模式与常驻中继；中继补上对网页连接的拒绝（2026-10-11 晚；离线，平台请求 0）
+
+用户 2026-10-11 20:35 前后：「同事修改了并推了个分支，你看看会不会冲突，合并下main」。分支 `cdp-relay-on-latest`（PR #1）是一个提交 `4481cef`，基于快照 `49f1c8c`（＝本地 main `e26b090`），内容是第五十三、五十四节。
+
+**冲突**：只有 `docs/VALIDATION.md` 一处——两边都在文末加了「第五十二节」。README、PLAYBOOK、REFERENCE 自动合上；它改的代码文件（`src/cdp.mjs`、`src/ws-client.mjs`）主线在这期间没有动过。处理：两边都留，同事的两节顺延为五十三、五十四，三处引用跟着改；一处本机用户目录的绝对路径换成占位。同事的提交按原作者进了本地 main。
+
+**读了什么**：`src/cdp.mjs` 的新行为都在 `DY_CDP_ENDPOINT` 是 `ws://…` 时才走；`http://` 端点（单独开的调试 Chrome，默认）只多了一句 `/json/*` 答 404 时的提示。
+
+**补的一处（要紧）**：中继在 `127.0.0.1:9223` 上把日常 Chrome 的浏览器连接**不经弹窗**交给来连的人，握手时不看 `Origin`、不看 `Host`。网页里的脚本可以向本机端口开 WebSocket（同源策略不拦），所以中继开着时，**这台机器上任何浏览器里打开的任何网页都能经它操纵日常 Chrome 的全部标签页和登录**。Chrome 自己的调试端口拒绝带 `Origin` 的握手，这种模式下每条新连接还弹窗；中继把弹窗省了，这道拒绝没有补上。改成：带 `Origin` 头的握手、`Host` 不是本机的请求一律 403（dy 自己的连接不带 `Origin`），`/relay/status` 也只答本机 `Host`。四条新测试，其中三条在分支原来的代码上是红的。**挡不住的**：本机上的其他程序（任何本机用户的）照样能连 9223——Chrome 的弹窗原本挡的是它们，中继替它们都点了「允许」；所以不用时停掉中继。**第二台 Mac 上正在跑的中继是分支的旧版，要换成这一版。**
+
+**测试**：整套离线测试在这一轮集成的干净导出上 10562 条（10561 通过、0 失败、1 跳过，467 个测试文件）（Node 24；同事在 Node 22 上记的 91 条取消、1 条失败在这里没有）。
+
+**推送**：按用户「合并下main」，这一节所在的文件树作为一个合并提交（第二个父提交是 `4481cef`，PR #1 因此显示为已合并）推到 GitHub main（之后有没有再推，看 GitHub 上最新提交的说明）。
