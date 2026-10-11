@@ -198,7 +198,7 @@ test('the normalisation of the second set: the two keys the overallTable block g
 });
 
 test('the set-aside of the second set: the two sentences the real 乘方 creates changed (three versions of each: da27c70\'s, the ones after the first real create, the ones after the second) and the reason of the Vue branch are replaced by a marker — the old words and the new alike — and nothing else is; the first set\'s digests are of the bytes as they are', () => {
-    assert.equal(SET_ASIDE.length, 8);
+    assert.equal(SET_ASIDE.length, 9);
     const [twiceSwitch, onceSwitch, oldSwitch, twiceDelete, onceDelete, oldDelete, oldVueWhy, newVueWhy] = SET_ASIDE;
     assert.equal(oldVueWhy, 'pmc_overall_list_v2 is false or absent');
     assert.ok(newVueWhy.startsWith('none of the seven tests of the page\'s redirect is true: ') && newVueWhy.endsWith('create_ad_migrate_live is true'), 'the Vue branch\'s reason, as it says it now');
@@ -222,11 +222,11 @@ test('the set-aside of the second set: the two sentences the real 乘方 creates
     assert.notEqual(FIXTURE['switch/uni-off'].errDigest, undefined);
 });
 
-test('the harness header says that the eight set-aside literals are applied to BOTH groups of the second set (overall-react and overall-vue), not to the vue group alone', () => {
+test('the harness header says that the nine set-aside literals are applied to BOTH groups of the second set (overall-react and overall-vue), not to the vue group alone', () => {
     const head = fs.readFileSync(new URL('./qianchuan-overall-upgrade-differential.mjs', import.meta.url), 'utf8').split('\n').slice(0, 45).join('\n').replace(/\n\/\/\s*/g, ' ');
-    assert.ok(head.includes('SET_ASIDE holds eight literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue)'), 'the header');
+    assert.ok(head.includes('SET_ASIDE holds nine literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue)'), 'the header');
     assert.doesNotMatch(head, /the `overall-vue\/…` set also sets aside/);
-    assert.equal(SET_ASIDE.length, 8);
+    assert.equal(SET_ASIDE.length, 9);
     // what the extension for the second real create (docs/VALIDATION.md section 51) did to the fixture, as the header says it
     assert.ok(head.includes('after the second real create (docs/VALIDATION.md section 51) the words of that create were added to SET_ASIDE and no entry of the fixture was recorded again: none moved'), 'the header says that no entry moved');
 });

@@ -27,7 +27,7 @@
 //   - `overall-vue/…`: an account whose six flags are false or absent and whose user/info says nothing of the variable (the fake platform's default). The table is the Vue one, as before, but the run reads
 //     user/info ONCE more: `userInfoReads` is one more than at da27c70 and the digest of the requests leaves that read out; the stdout is digested without the two new keys, the reason's words (they now say the
 //     variable was read and is off) and the count of platform requests.
-//   - SET_ASIDE holds eight literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue), in the stdout and the stderr, the words of da27c70 and the new ones alike: the two
+//   - SET_ASIDE holds nine literals and every one is applied to BOTH groups of the second set (overall-react and overall-vue), in the stdout and the stderr, the words of da27c70 and the new ones alike: the two
 //     sentences of what has been run for real on a 乘方 plan that changed on 2026-10-10 after the first real 乘方 create (docs/VALIDATION.md section 49) and again after the second (section 51), in three versions each
 //     (da27c70's, the one after the first create, the one after the second) — plan-switch's (the command was left out of the runs of section 44; its --to off request for one plan was sent once, by the pause after the first
 //     create, and twice after the second) and plan-delete's (one plan on its own was deleted: once, then twice) — and the reason the note of the Vue branch gives for the table being the Vue one ("pmc_overall_list_v2 is
@@ -392,6 +392,8 @@ export const SET_ASIDE = Object.freeze([
     // (the reason the Vue branch's note gives for being the Vue table: it said "pmc_overall_list_v2 is false or absent", and says none of the seven tests of the page's redirect is true — the independent review of the seven-test change)
     'pmc_overall_list_v2 is false or absent',
     'none of the seven tests of the page\'s redirect is true: qianchuan-chengfang-education-survey is not on version 1 and none of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is true',
+    // (ninth: plan-switch's sentence after the first real start of a 乘方 plan, 2026-10-11, docs/VALIDATION.md section 57)
+    'nothing in those runs — this command was left out on purpose then, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; it ran for real on ONE 乘方 plan on 2026-10-11 (docs/VALIDATION.md section 57: a tool-made test plan whose start lay two weeks ahead and whose product no other plan held): --to on, VERIFIED_SUCCESS — the platform\'s pre-check passed, the plan read on and 不在投放时段, no other plan changed — and --to off, VERIFIED_SUCCESS; before that only its --to off request had gone out for a 乘方 plan, as the pause after a 乘方 create; a start or a pause of two to ten 乘方 plans in one request has not been run',
 ]);
 export const setAside = (text) => SET_ASIDE.reduce((t, words) => t.split(words).join('<what has been run>'), text);
 

@@ -4,8 +4,8 @@
 // CURRENT VERIFICATION (2026-10-10): registered; offline regression plus the authorized real runs of docs/VALIDATION.md sections 21, 23, 33 and 37, each on test plans this tool had made itself and each read back
 // (the first real test, 2026-09-30, paused one future-scheduled 控成本 推商品 plan): a pause of one test plan (控成本 and 放量), a pause of two plans in one request, a start of one future-scheduled 控成本 test plan
 // (the platform's pre-check passed and the plan read on), a pause of a 放量 test plan that had been on for three hours without spend. NOT run for real: a start or pause of a plan with spend, a start of a
-// 放量 plan, 推直播间 plans, more than two plans in one request, and any 商品乘方 plan with this command (docs/VALIDATION.md section 44, 2026-10-10, left it out on purpose; its --to off request for ONE plan was sent twice for a
-// 乘方 plan, each time by the pause after a 乘方 create — sections 49 and 51, VERIFIED_SUCCESS both times — and a start never).
+// 放量 plan, 推直播间 plans, more than two plans in one request, and two or more 商品乘方 plans in one request. On ONE 商品乘方 plan it ran for real on 2026-10-11 (docs/VALIDATION.md section 57): --to on and --to off, each
+// VERIFIED_SUCCESS, on a tool-made test plan whose start lay two weeks ahead (on, it read 不在投放时段; no other plan changed). Before that its --to off request had gone out for a 乘方 plan only as the pause after a 乘方 create (first in sections 49 and 51).
 // The request-source grade below concerns the native front-end evidence; a successful tool call does not prove a current native UI call site.
 // The historical implementation evidence follows (written before any real run: its "not seen" lists are as of 2026-09-29, and the paragraph above is the current state). See docs/QIANCHUAN-CRUD.md for the real execution and cleanup record.
 //
@@ -164,8 +164,8 @@ the same 抖音号 in the other bid mode (控成本 or 放量; "乘方投放时�
 "关闭后，该抖音号下其他直播推广需手动恢复(包括:全域投放、标准投放)，小店随心推订单终止后不可恢复": pausing does not resume the plans a start paused. The result's platformEffects says the same. A real start prints its warning once on stderr right before the
 request goes out (a record, not a gate: this tool asks nobody; read platformEffects in the preview before you run with --execute).
 ${availability('grade B (the plan table\'s own code: the row switch for one plan, the batch bar for two to ten)',
-    'pausing one future-scheduled test plan (控成本 and 放量: sections 21, 23, 33), pausing two plans in one request (section 21), starting one future-scheduled 控成本 test plan (the platform\'s pre-check passed and the plan read on: section 21), pausing a 放量 test plan that had been on for three hours without spend (section 37)',
-    'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and any 商品乘方 plan with this command (docs/VALIDATION.md section 44 left it out on purpose; its --to off request for ONE plan was sent twice for a 乘方 plan, each time by the pause after a 乘方 create — sections 49 and 51, VERIFIED_SUCCESS both times — and a start never)')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
+    'pausing one future-scheduled test plan (控成本 and 放量: sections 21, 23, 33), pausing two plans in one request (section 21), starting one future-scheduled 控成本 test plan (the platform\'s pre-check passed and the plan read on: section 21), pausing a 放量 test plan that had been on for three hours without spend (section 37), starting and pausing one future-scheduled 商品乘方 test plan (the pre-check passed, the plan read on and 不在投放时段, no other plan changed: section 57)',
+    'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and two or more 商品乘方 plans in one request')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
 any other — the platform's pre-check is asked again (it can refuse the plan, or need the page's confirmation) and the start's effects on other plans apply — so it
 is not a clean undo; the result says so in a note.
 Live plans (推直播间): the row switch and the batch bar's 开启 / 暂停 are offered for them like for 推商品 plans and this command sends the same request. The page's own row

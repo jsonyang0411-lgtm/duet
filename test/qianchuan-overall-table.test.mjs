@@ -310,7 +310,7 @@ const LIVE_LEAD = 'what has been run for real on a 乘方 plan \\(docs/VALIDATIO
 const liveEnd = (rest) => new RegExp(`${LIVE_LEAD}${rest}$`);
 /** Per command, what follows the opening (as regular-expression text). */
 const LIVE_REST = {
-    switch: 'nothing in those runs — this command was left out on purpose, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create \\(docs/VALIDATION\\.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off\\), and a start \\(--to on\\) has never been sent for one',
+    switch: 'nothing in those runs — this command was left out on purpose then, because a started 乘方 plan can deliver and a start also makes the platform pause the mutually exclusive plans of the same product; it ran for real on ONE 乘方 plan on 2026-10-11 \\(docs/VALIDATION\\.md section 57: a tool-made test plan whose start lay two weeks ahead and whose product no other plan held\\): --to on, VERIFIED_SUCCESS — the platform\'s pre-check passed, the plan read on and 不在投放时段, no other plan changed — and --to off, VERIFIED_SUCCESS; before that only its --to off request had gone out for a 乘方 plan, as the pause after a 乘方 create; a start or a pause of two to ten 乘方 plans in one request has not been run',
     budget: 'one plan, 300 → 400 yuan, with this body \\(VERIFIED_SUCCESS\\); two to ten 乘方 plans in one request have not been run',
     roi: "one plan, goal 2\\.5 → 2\\.6, with this body \\(VERIFIED_SUCCESS; the platform took the goal as a JSON number\\); the batch bar's request is not sent by this command",
     rename: 'one plan renamed \\(VERIFIED_SUCCESS\\)',
@@ -344,7 +344,8 @@ test('the evidence of a run on a 乘方 plan says whose code the body is (the Re
     // the two real 乘方 creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51) each sent plan-switch's --to off body for ONE 乘方 plan (the pause after the create) and each had the delete of one 乘方 plan on its own: the statements no longer say they were not, nor that it happened once
     assert.doesNotMatch(sw.json().evidence.basis, /nothing — this command was left out/);
     assert.doesNotMatch(del.json().evidence.basis, /a delete of one 乘方 plan, and of three to ten in one request, have not been run/);
-    assert.match(sw.json().evidence.basis, /its --to off request for ONE plan was sent twice for a 乘方 plan later that day, each time by the pause after a 乘方 create \(docs\/VALIDATION\.md section 49, 07:43-07:47, and section 51, 15:38-15:42: VERIFIED_SUCCESS both times, the plan read back off\), and a start \(--to on\) has never been sent for one/);
+    assert.match(sw.json().evidence.basis, /it ran for real on ONE 乘方 plan on 2026-10-11 \(docs\/VALIDATION\.md section 57/);
+    assert.doesNotMatch(sw.json().evidence.basis, /has never been sent for one/);
     assert.match(del.json().evidence.basis, /and later that day one plan on its own, twice \(docs\/VALIDATION\.md sections 49 and 51: the plan a 乘方 create had made each time, VERIFIED_SUCCESS both times\); three to ten in one request have not been run/);
     assert.doesNotMatch(sw.json().evidence.basis, /was sent once for a 乘方 plan|section 49: VERIFIED_SUCCESS/);
     assert.doesNotMatch(del.json().evidence.basis, /one plan on its own \(docs\/VALIDATION\.md section 49: the plan a 乘方 create had made, VERIFIED_SUCCESS\)/);
@@ -550,7 +551,7 @@ test('each command\'s note for a 乘方 plan on the React table says the page-co
     assert.match(sw, /row switch \(qc-pmc 601\.72eee48d6d\.js module 96551 `S` @126640\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType \}/);
     assert.match(sw, /batch bar \(overall-prom\/page\.eec1419495\.js `iC` @103612\) posts the same list for two to ten plans WITHOUT isBatch and with objectID before type/);
     assert.match(sw, /more than ten plans go to the asynchronous task endpoints/);
-    assert.match(sw, LIVE.switch, 'the command plan-switch has not been run against a 乘方 plan (left out on purpose); its --to off request was sent twice, each time by the pause after a create, and a start never');
+    assert.match(sw, LIVE.switch, 'plan-switch ran for real on ONE 乘方 plan (section 57: --to on and --to off); two to ten in one request have not been run');
     const del = await note(goDelete, ['--id', A], { [A]: custom() });
     assert.match(del, /row delete `n3` \(overall-prom\/page\.eec1419495\.js @208412\) posts \{ objects: \[\{ objectID, type: 1 \}\], optType: 3 \}/);
     assert.match(del, /a delete cannot be undone/);
