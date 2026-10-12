@@ -47,9 +47,10 @@ export const ceilingProblem = (count) => usageError(`the batch has ${count} targ
 
 /**
  * The targets of a plan file, as written (raw objects, in file order). Strict like the single command's reader: a problem is a usage error that says where, never what the file held.
- * Accepts { "targets": [ … ] } (and a top-level "note") or a JSON array of targets; between 1 and BATCH_CEILING targets.
+ * Accepts { "targets": [ … ] } (and a top-level "note") or a JSON array of targets; between 1 and BATCH_CEILING targets. `check(target, n)` is the scene's check of ONE target (the keys and the types
+ * of a target of the single command it runs: this module's checkFileTarget for the 全域 · 推商品 command, create-batch-overall-plan.mjs's for the 乘方 command); it returns the target.
  */
-export function readBatchFile(file) {
+export function readBatchFile(file, { check = checkFileTarget } = {}) {
     let source;
     try {
         const stat = fs.statSync(file);
@@ -79,7 +80,7 @@ export function readBatchFile(file) {
         const extra = Object.keys(data).filter((k) => k !== 'targets' && k !== 'note');
         if (extra.length) throw usageError(`the plan file has unknown top-level key(s): ${extra.slice(0, 3).map((k) => k.slice(0, 40)).join(', ')}`);
     }
-    return targets.map((target, i) => checkFileTarget(target, i + 1));
+    return targets.map((target, i) => check(target, i + 1));
 }
 
 /** One target of the plan file: an object, known keys only, text where text is meant, ids as a list of text. Returns it as written. */
@@ -168,14 +169,10 @@ export function startsAtOnce(schedule, nowMs) {
 }
 
 /**
- * The targets of this run, validated: { targets: [{ n, source, index, raw, note, req, startsAtOnce }], counts: { agreement, productsEach } }.
- *   n       the position in the batch (1 …), the order the results come in
- *   source  'agreement' (the plan file; `index` is the position in the file) or 'products-each' (`index` is {n} of the template)
- *   raw     the target as written / expanded (agreementTarget() writes it again)
- *   req     the single command's validated request (requestOf): name, aweme, products, bid, budget, roi, schedule, qcpx, aigc
- * Every problem is a usage error and nothing has been made, read or sent yet.
+ * Where the targets of a run come from, checked: the compact form's flags without --products-each would be ignored (a usage error naming them), and a run needs a plan file, the compact form, or
+ * both. The same for every scene. Returns which sources the run has.
  */
-export function planTargets(opts, { nowMs = Date.now() } = {}) {
+export function targetSources(opts) {
     const wantsFile = opts.agreement !== undefined;
     const wantsCompact = opts['products-each'] !== undefined;
     if (!wantsCompact) {
@@ -189,6 +186,23 @@ export function planTargets(opts, { nowMs = Date.now() } = {}) {
         throw usageError('no targets: give --agreement <file> (a plan file with the targets), --products-each <ids> (one target per product), or both',
             'Run the command with --help for the two forms.');
     }
+    return { wantsFile, wantsCompact };
+}
+
+/** Two targets with the same plan name: a usage error naming both (the platform refuses a name that is taken, so such a batch can only fail half way). The same for every scene. */
+export const sameNameProblem = (first, second, name) => usageError(`targets ${first} and ${second} have the same plan name ("${name.slice(0, 40)}"): the names of a batch must be distinct`,
+    'Nothing was made, read or sent. The platform refuses a name that is taken, so a batch whose names repeat can only fail half way.');
+
+/**
+ * The targets of this run, validated: { targets: [{ n, source, index, raw, note, req, startsAtOnce }], counts: { agreement, productsEach } }.
+ *   n       the position in the batch (1 …), the order the results come in
+ *   source  'agreement' (the plan file; `index` is the position in the file) or 'products-each' (`index` is {n} of the template)
+ *   raw     the target as written / expanded (agreementTarget() writes it again)
+ *   req     the single command's validated request (requestOf): name, aweme, products, bid, budget, roi, schedule, qcpx, aigc
+ * Every problem is a usage error and nothing has been made, read or sent yet.
+ */
+export function planTargets(opts, { nowMs = Date.now() } = {}) {
+    const { wantsFile, wantsCompact } = targetSources(opts);
     const fromFile = wantsFile ? readBatchFile(opts.agreement) : [];
     const fromCompact = wantsCompact ? expandCompact(opts) : [];
     const total = fromFile.length + fromCompact.length;
@@ -211,10 +225,7 @@ export function planTargets(opts, { nowMs = Date.now() } = {}) {
     const names = new Map();
     const owners = new Map();
     for (const target of targets) {
-        if (names.has(target.req.name)) {
-            throw usageError(`targets ${names.get(target.req.name)} and ${target.n} have the same plan name ("${target.req.name.slice(0, 40)}"): the names of a batch must be distinct`,
-                'Nothing was made, read or sent. The platform refuses a name that is taken, so a batch whose names repeat can only fail half way.');
-        }
+        if (names.has(target.req.name)) throw sameNameProblem(names.get(target.req.name), target.n, target.req.name);
         names.set(target.req.name, target.n);
         for (const id of target.req.products) {
             if (owners.has(id)) {

@@ -113,15 +113,51 @@ test('readPlacement: listings that are complete at the first read are read once,
     });
 });
 
-test('readPlacement: a plan the 乘方 table does not list is still waited for as before — four reads, 2.5, 4 and 6 s — when every listing is complete: the longer schedule is for listings that are not', async () => {
+// A plan that the 乘方 table does not list yet is waited for with the SAME full schedule as a listing that is not complete (2.5, 4, 6, 10, 15, 20 and 30 s: 8 reads, 87.5 s). It was waited for with the shared three waits
+// only (four reads, 12.5 s) while every listing was complete, until the third real create (2026-10-12, docs/VALIDATION.md section 58: the first real batch of 乘方 plans, target 1): the create was accepted, the 乘方
+// 商品自选 listing was read four times over 12.5 s, complete each time (72 rows of 72), without the new plan in any read, so the row ended ACCEPTED_UNVERIFIED and the batch stopped at target 1; an independent
+// read about half a minute after the create still did not list the plan, one about a minute after it did (73 rows against a total of 72 — the lag of the total, as in sections 49 and 51). The ROW can come later than 12.5 s.
+
+test('readPlacement: a plan the 乘方 table does not list is waited for with the WHOLE schedule — 2.5, 4, 6, 10, 15, 20 and 30 s, 8 reads — when every listing is complete: the waits used up, the plan not listed, the read stays unsettled', async () => {
     const { waits, pause } = waitsOf();
-    const { t } = setup(made(fresh({ overallLag: 99 })));
+    const { t, factory } = setup(made(fresh({ overallLag: 99 })));
     const placement = await readPlacement(t, ACCOUNT, PLAN_ID, { day: DAY, pause });
-    assert.deepEqual(waits, [2500, 4000, 6000]);
-    assert.deepEqual([placement.inOverall, placement.overallComplete, placement.overallReads], [false, true, 4]);
+    assert.deepEqual(waits, LONG_WAITS);
+    assert.deepEqual([placement.inOverall, placement.overallComplete, placement.overallReads], [false, true, 8]);
+    assert.equal(sentOf(factory).length, SIX_LISTINGS.length + 7 * 2 + 6, 'seven more reads of the 乘方 listing alone, then the closing read of the other five, nothing else');
     const record = placement.listingReads;
-    assert.deepEqual([record.reads, record.settled, record.stillIncomplete], [4, false, []]);
-    assert.deepEqual(record.rounds.map((r) => [r.listings.length, r.planListed]), [[6, false], [1, false], [1, false], [1, false]]);
+    assert.deepEqual([record.reads, record.waitsMs, record.waitedSeconds, record.settled, record.stillIncomplete], [8, LONG_WAITS, 87.5, false, []]);
+    assert.deepEqual(record.closing, { listings: ALL_LABELS.slice(1), incomplete: [], planListed: false });
+    assert.deepEqual(record.rounds.map((r) => [r.listings.length, r.incomplete.length, r.planListed]), [[6, 0, false], ...Array.from({ length: 7 }, () => [1, 0, false])]);
+});
+
+test('readPlacement: a plan the 乘方 table lists only from its SIXTH read on, every listing complete all along (the real create of 2026-10-12: the row came between 30 and 60 s) — five waits, then settled, then the closing read of the other five listings', async () => {
+    const { waits, pause } = waitsOf();
+    const { t, factory } = setup(made(fresh({ overallLag: 5 })));
+    const placement = await readPlacement(t, ACCOUNT, PLAN_ID, { day: DAY, pause });
+    assert.deepEqual(waits, LONG_WAITS.slice(0, 5));
+    assert.deepEqual([placement.inOverall, placement.overallComplete, placement.overallReads, placement.snapshot.complete], [true, true, 6, true]);
+    assert.deepEqual(sentOf(factory), [...SIX_LISTINGS, ...Array.from({ length: 5 }, () => [SUMMARY, LIST]).flat(), ...SIX_LISTINGS.slice(2)], 'the six listings, the 乘方 listing alone five more times, the closing read of the other five');
+    assert.deepEqual(placement.listingReads, {
+        reads: 6, waitsMs: LONG_WAITS.slice(0, 5), waitedSeconds: 37.5, settled: true,
+        rounds: [
+            { read: 1, listings: ALL_LABELS, incomplete: [], planListed: false },
+            ...[2, 3, 4, 5].map((read) => ({ read, listings: [PRODUCT], incomplete: [], planListed: false })),
+            { read: 6, listings: [PRODUCT], incomplete: [], planListed: true },
+        ],
+        closing: { listings: ALL_LABELS.slice(1), incomplete: [], planListed: true },
+        stillIncomplete: [],
+    });
+});
+
+test('readPlacement: a plan the 乘方 table lists from its FOURTH read on is waited for too (it was the last read of the old rule: three waits) — and one it lists at the fifth read ends the waiting there', async () => {
+    for (const [lag, reads] of [[3, 4], [4, 5]]) {
+        const { waits, pause } = waitsOf();
+        const { t } = setup(made(fresh({ overallLag: lag })));
+        const placement = await readPlacement(t, ACCOUNT, PLAN_ID, { day: DAY, pause });
+        assert.deepEqual(waits, LONG_WAITS.slice(0, reads - 1), `listed at read ${reads}`);
+        assert.deepEqual([placement.inOverall, placement.listingReads.reads, placement.listingReads.settled], [true, reads, true], `listed at read ${reads}`);
+    }
 });
 
 test('readPlacement: a plan that is not listed yet AND a total that lags are both waited for — past the fourth read, until the listing is complete and lists the plan', async () => {
@@ -286,6 +322,72 @@ test('a total that never catches up: ACCEPTED_UNVERIFIED, exit 1, never a succes
     closedAll(r);
 });
 
+test('THE THIRD REAL CREATE (2026-10-12, section 58): every listing complete, the new plan in none of the first five reads of the 乘方 table — it is waited for (2.5, 4, 6, 10 and 15 s), then listed: VERIFIED_SUCCESS, the reads recorded, ONE create and no other write; the long wait is announced once and says what it waits for', async () => {
+    const r = await go([...flags(), ...REAL], fresh({ overallLag: 5 }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(r.waits, LONG_WAITS.slice(0, 5));
+    assert.equal(createsOf(r).length, 1, 'the create is never repeated while the table is read again');
+    assert.equal(writesOf(r).length, 1, 'no write but the create');
+    const readBack = r.json().readBack;
+    assert.deepEqual(
+        [readBack.listingReads.reads, readBack.listingReads.waitsMs, readBack.listingReads.waitedSeconds, readBack.listingReads.settled, readBack.listingReads.stillIncomplete],
+        [6, LONG_WAITS.slice(0, 5), 37.5, true, []],
+    );
+    assert.deepEqual(readBack.listingReads.rounds.map((x) => [x.listings.length, x.planListed]), [[6, false], [1, false], [1, false], [1, false], [1, false], [1, true]]);
+    assert.deepEqual(readBack.listingReads.closing, { listings: ALL_LABELS.slice(1), incomplete: [], planListed: true });
+    assert.deepEqual([readBack.placement.inOverall, readBack.placement.overallComplete, readBack.placement.overallReads], [true, true, 6]);
+    assert.deepEqual(readBack.otherPlans, {
+        compared: true, complete: true, missing: [], unconfirmed: [], changed: [], added: [], before: { planCount: 3, complete: true }, after: { planCount: 4, complete: true },
+    });
+    assert.deepEqual(readBack.advice, []);
+    const after = r.seen.slice(r.seen.lastIndexOf(CREATE) + 1);
+    assert.deepEqual(after, [DETAIL, ...SIX_LISTINGS, ...Array.from({ length: 5 }, () => [SUMMARY, LIST]).flat(), ...SIX_LISTINGS.slice(2)], 'the detail, the six listings, the 乘方 listing five more times, the closing read of the other five');
+    assert.equal(r.err.split('its read-back is going on').length - 1, 1, 'the long wait is announced once');
+    assert.match(r.err, new RegExp(`its read-back is going on: after 4 reads \\(12\\.5 seconds of waiting\\) the 商品乘方 table still does not list plan ${PLAN_ID}, although every plan listing was read to its end`));
+    closedAll(r);
+});
+
+test('a plan that no read of the 乘方 table ever lists, every listing complete: the waits are used up — ACCEPTED_UNVERIFIED after 8 reads and 87.5 seconds (the record says so), exit 1, ONE create and no other write, the advice to read the table again', async () => {
+    const r = await go([...flags(), ...REAL], fresh({ overallLag: 99 }));
+    assert.equal(r.code, 1);
+    assert.equal(item(r).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(r.waits, LONG_WAITS, 'every wait of the schedule went through the run\'s sleep');
+    assert.equal(createsOf(r).length, 1, 'the create POST is counted once');
+    assert.equal(writesOf(r).length, 1);
+    const readBack = r.json().readBack;
+    assert.deepEqual(
+        [readBack.listingReads.reads, readBack.listingReads.waitsMs, readBack.listingReads.waitedSeconds, readBack.listingReads.settled, readBack.listingReads.stillIncomplete],
+        [8, LONG_WAITS, 87.5, false, []],
+    );
+    assert.deepEqual(readBack.listingReads.rounds.map((x) => [x.listings.length, x.planListed]), [[6, false], ...Array.from({ length: 7 }, () => [1, false])]);
+    assert.deepEqual(readBack.listingReads.closing, { listings: ALL_LABELS.slice(1), incomplete: [], planListed: false });
+    assert.deepEqual([readBack.placement.inOverall, readBack.placement.overallComplete, readBack.placement.overallReads], [false, true, 8]);
+    assert.match(item(r).detail, /placement: requested .*, read not listed in the 商品乘方 table \(the listing was read to its end\); in none of the four 全域 views/);
+    assert.match(readBack.advice.join(' '), new RegExp(`does not list plan ${PLAN_ID}.*uni-campaigns --scene overall --view product again`));
+    assert.deepEqual(
+        [readBack.otherPlans.compared, readBack.otherPlans.complete, readBack.otherPlans.missing, readBack.otherPlans.changed],
+        [true, true, [], []],
+        'the other plans were compared on complete reads: none is gone',
+    );
+    assert.equal(r.err.split('its read-back is going on').length - 1, 1, 'the long wait is announced once');
+    closedAll(r);
+});
+
+test('a plan the 乘方 table lists at the FIRST read changes nothing: one round, no wait, no closing read, no announcement — VERIFIED_SUCCESS, one create', async () => {
+    const r = await go([...flags(), ...REAL], fresh());
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(r.waits, []);
+    assert.deepEqual(r.seen.slice(r.seen.lastIndexOf(CREATE) + 1), [DETAIL, ...SIX_LISTINGS]);
+    assert.deepEqual(r.json().readBack.listingReads, {
+        reads: 1, waitsMs: [], waitedSeconds: 0, settled: true, rounds: [{ read: 1, listings: ALL_LABELS, incomplete: [], planListed: true }], closing: null, stillIncomplete: [],
+    });
+    assert.equal(createsOf(r).length, 1);
+    assert.doesNotMatch(r.err, /its read-back is going on/);
+    closedAll(r);
+});
+
 test('NEVER conclude "nothing missing" from an incomplete listing: a plan that went away is claimed gone only on a COMPLETE read — the first read (incomplete) names nobody, the read that completes names the plan, one alarm, not a success', async () => {
     const afterCreate = (st) => { st.overallListed = st.overallListed.filter((row) => row.id !== EXISTING_OVERALL); };
     const r = await go([...flags(), ...REAL], fresh({ summaryTotal: lagFor(1), afterCreate }));
@@ -325,4 +427,14 @@ test('the help says the listings after the create are read again while one is no
     for (const must of [
         'readBack.listingReads', '2.5, 4, 6, 10, 15, 20 and 30 seconds', 'not read to its end', 'its total', 'a total smaller than the rows read', 'only the listings that are not complete',
     ]) assert.ok(text.includes(must), `the help says ${must}`);
+});
+
+test('the help says a plan the 乘方 table does not list is waited for with the SAME schedule as a listing that is not complete — and the real create of 2026-10-12 (section 58) that showed the row itself can be late — not "as before"', () => {
+    const text = cmd.help.replace(/\s+/g, ' ');
+    for (const must of [
+        'a plan that the 乘方 table does not list is waited for with the same schedule as a listing that is not complete', 'and the row itself can be late too', 'docs/VALIDATION.md section 58',
+        'and says what is being waited for: the plan that is not listed yet, a total that lags, or both', 'until every listing is complete and the 乘方 table lists the plan',
+        "and the 乘方 table's 商品自选 listing while it does not list the plan", '28 when only the 乘方 listing lags or does not list the plan (the six listings, seven more reads of that one',
+    ]) assert.ok(text.includes(must), `the help says ${must}`);
+    for (const gone of ['is waited for as before', 'for as before (2.5, 4 and 6 seconds)']) assert.ok(!text.includes(gone), `the help no longer says ${gone}`);
 });

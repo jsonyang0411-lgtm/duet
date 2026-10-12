@@ -17,7 +17,9 @@
 // A snapshot is compared only once it is COMPLETE or the patience has ended: both real creates (2026-10-10, docs/VALIDATION.md sections 49 and 51) had their 乘方 listing returned with the new plan and a total that did not count it yet
 // (rows N+1, total N), which is "not read to its end", and a comparison made on it could not say that nothing was missing. The patient read ran for real once (the second real create, section 51): the total caught up in the seventh read
 // (7 reads, 57.5 s of waiting), the closing pass read the other five listings, the comparison was complete and the verdict VERIFIED_SUCCESS. NOT SEEN for real: the waits used up (a listing still not complete after 87.5 s: ACCEPTED_UNVERIFIED),
-// a listing read that fails after a real create, a closing pass that finds a change, a plan listed in two tables of one snapshot. The reads (how many, the seconds waited, which listing was incomplete on which
+// a listing read that fails after a real create, a closing pass that finds a change, a plan listed in two tables of one snapshot. The third real create (2026-10-12, section 58) lagged the other way: the plan itself was not listed in the
+// four reads of the shared waits (12.5 s) although every listing was complete, and was listed by a read about a minute after the create; a plan that the 乘方 table does not list yet is therefore waited for with the same waits as a listing that is
+// not complete (the waits used up with the plan still not listed: not seen for real either). The reads (how many, the seconds waited, which listing was incomplete on which
 // read) are in `placement.listingReads`.
 //
 // WHAT A DEVIATION IS. Every expectation is an `alsoRequested` entry of the write base: a plan that reads differently is ACCEPTED_UNVERIFIED with the field named ("requested X, read Y"), never a
@@ -167,6 +169,25 @@ function placementOf(patient, id) {
 const secondsOf = (waits) => waits.reduce((a, b) => a + b, 0) / 1000;
 
 /**
+ * What the patient read of the listings is WAITING FOR when the long-wait note is said, in words, from the record of its reads so far: the plan that the 商品乘方 table does not list yet (the LAST round's
+ * `planListed` is false), the listings that are not read to their end (`stillIncomplete`, the cause by what each returned: causeWords), or both. A record that can not tell (none, no round yet, or a last
+ * round that lacks no plan and leaves no listing open) says both as possible. The plan is waited for with the same schedule as a listing that is not complete (create-listings-overall.mjs
+ * LISTING_LAG_WAITS_MS), so the note has to say which of the two it is: the case that made it so is the third real create (2026-10-12, docs/VALIDATION.md section 58), where the plan was not listed
+ * and every listing was complete.
+ */
+function waitingWords(record, id) {
+    const rounds = Array.isArray(record?.rounds) ? record.rounds : [];
+    const unlisted = rounds.length > 0 && rounds.at(-1).planListed === false;
+    const open = Array.isArray(record?.stillIncomplete) && record.stillIncomplete.length > 0;
+    const cause = causeWords(record);
+    const late = 'the platform can list a new plan late after a create';
+    if (unlisted && open) return `the 商品乘方 table still does not list plan ${id} and the plan listings are still not all read to their end — ${late}${cause === null ? '' : `; ${cause}`}`;
+    if (unlisted) return `the 商品乘方 table still does not list plan ${id}, although every plan listing was read to its end — ${late}`;
+    if (open) return `the plan listings are still not all read to their end${cause === null ? '' : ` — ${cause}`}`;
+    return `the plan listings are not settled yet: a listing is not read to its end, or the 商品乘方 table does not list plan ${id} yet`;
+}
+
+/**
  * What a run says ONCE on stderr when the patient read of the listings after the create goes on past the shared waits — as the first wait of its own (the fourth) begins: up to then it waited what
  * every patient read-back waits (12.5 s), from then on up to 75 s more may follow in which nothing else is said, and a run stopped in them (Ctrl-C, a wrapper's timeout) ends with no verdict.
  * A hint, not a hook: it is said before the wait, nothing is registered, and the result does not carry it (listingReads tells the reads). It says only what the run KNOWS at that moment (`known`):
@@ -176,14 +197,17 @@ const secondsOf = (waits) => waits.reduce((a, b) => a + b, 0) / 1000;
  *   pauseOption --pause-after-create was given               baselineCount  the plans listed just before the send (a count, no names), or null
  *   planSwitch  what the run's own detail read of the plan (the first read of the read-back) showed of its switch: 'on', 'off', or anything else / nothing (not told)
  *   record      the record of the reads so far (readListingsPatiently's), or null
- * so it does not call a looked-up id "answered" (no plan id came back from the create), does not send the operator to read a stranger plan, names the cause by what the open listings returned (causeWords: rows
- * more than the total is the platform's lag, rows fewer is a list that stopped short), says what the detail read at the start of the read-back showed of the plan (ON, OFF, not told), whether this run sent a
- * pause and — only for a plan that reads ON — how to pause it, how often each listing was read and how many plans the comparison will be made against.
+ * so it does not call a looked-up id "answered" (no plan id came back from the create), does not send the operator to read a stranger plan, says WHAT THE READ IS WAITING FOR by the record's last round
+ * (waitingWords: the plan the 商品乘方 table does not list yet, a listing that is not read to its end — its cause by what the open listings returned, causeWords: rows more than the total is the platform's lag, rows
+ * fewer is a list that stopped short —, or both), says what the detail read at the start of the read-back showed of the plan (ON, OFF, not told), whether this run sent a pause and — only for a plan that
+ * reads ON — how to pause it, how often each listing was read and how many plans the comparison will be made against.
+ * The note is said whichever of the two it waits for. A plan that the table does not list yet while every listing is complete is waited for with the whole schedule since the third real create (2026-10-12,
+ * docs/VALIDATION.md section 58, where the row came between 30 and 60 s after the create); the rule before gave such a plan up after the shared waits, so no note was ever said for it, and a note that only
+ * knew the lagging totals would be silent or wrong about it.
  */
 export function listingsLongWaitNote(known) {
     const { id, name, fromAnswer, otherName, pauseOption, planSwitch, baselineCount, record } = known;
     const q = JSON.stringify;
-    const cause = causeWords(record);
     const findIt = 'qianchuan uni-campaigns --scene overall --view product';
     const plan = fromAnswer
         ? (otherName === null ? `the create was answered (the answer names plan ${id})`
@@ -204,7 +228,7 @@ export function listingsLongWaitNote(known) {
     const baseline = baselineCount === null || baselineCount === undefined ? ''
         : ` ${baselineCount === 1 ? '1 plan was' : `${baselineCount} plans were`} listed just before the send; the comparison with the listings after the create is made when this read has ended (the alarm for a plan that went away or changed is said then), and only this process holds those plans.`;
     const toRead = otherName !== null ? `${findIt} for the plan ${q(name)}` : `qianchuan campaign-detail --id ${id}`;
-    return `${plan} and its read-back is going on: after ${READ_BACK_WAITS_MS.length + 1} reads (${secondsOf(READ_BACK_WAITS_MS)} seconds of waiting) the plan listings are still not all read to their end${cause === null ? '' : ` — ${cause}`}. `
+    return `${plan} and its read-back is going on: after ${READ_BACK_WAITS_MS.length + 1} reads (${secondsOf(READ_BACK_WAITS_MS)} seconds of waiting) ${waitingWords(record, id)}. `
         + `Reading on — reads only, the create is not sent again: at most ${LISTING_LAG_WAITS_MS.length - READ_BACK_WAITS_MS.length} more reads and ${secondsOf(LISTING_LAG_WAITS_MS) - secondsOf(READ_BACK_WAITS_MS)} seconds more of waiting, ${secondsOf(LISTING_LAG_WAITS_MS)} seconds in all;`
         + `${record === null || record === undefined ? '' : ` so far ${readCountsWords(record)};`} then one closing read of every listing the last round did not read. `
         + `${state}${baseline} Stopped now (Ctrl-C), the run ends with no verdict: read ${toRead} and qianchuan uni-campaigns --scene all before doing anything, and do NOT create again.`;

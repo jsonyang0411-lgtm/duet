@@ -350,6 +350,8 @@ node bin/dy.mjs qianchuan plan-create-batch \
 - 停止条件：同 5.1；`[BATCH_REFUSED]`＝整批没开始；停在中间的批量按 `exists` / `wayBack` / `goOn` 处理，先读已有的计划，**不要把整批原样再跑一遍**。
 - 真实跑过：**线上跑过一次，[第三十八节](VALIDATION.md)**：三个目标（两个批准过的测试商品和一个选品器确认可选、没有任何已有计划的商品），控成本、开始日在将来、`--qcpx off --aigc off --pause-after-create`。预览：三个目标都是 `WOULD_CREATE`，选品器读数都是可选，身份 `MATCH`，配额读数只作说明、没有拦。执行 57 秒，写 6 个：三条计划逐个建成并暂停，三个目标都是 `CREATED_AND_PAUSED`，6 行全是 `VERIFIED_SUCCESS`；创建应答到暂停被应答 385 / 477 / 527 毫秒；七次身份核对全是 `MATCH`。清理：`plan-delete --agreement`（三个目标、各带名称守卫）**一个请求删了三条**，三行都是 `VERIFIED_SUCCESS`（`--id` 给两个 ID 的批量删除在第二十一节做过）。对账：列得出的现有计划的指纹逐条相同，商品乘方计划是同一组 ID，没有残留的测试计划。边界：只跑过这一批三个目标，全是控成本、开始日在将来、带 `--pause-after-create`；**中途停下的路径（`NOT_ATTEMPTED`、`goOn`）、放量的批量、没有开始日的目标、`plan-create-batch --agreement` 的目标文件、超过三个目标的批量，都只有离线验证**。`--help` 末尾和文件头原来写着从没在真实平台上运行过，`ac67a33` 已改成这一条里的边界。
 
+
+- **乘方计划的批量（`qianchuan plan-create-batch --scene overall`，[第五十九节](VALIDATION.md)）**：和上面同一个命令、同一套规则（先预览全部、逐个建、遇到第一个没成功的就停、不自动清理、至多 20 个），每个目标是 `plan-create-overall-product` 原样跑一遍。紧凑形式：`node bin/dy.mjs qianchuan plan-create-batch --scene overall --products-each <商品,商品> --aweme <抖音号> --name-template '<名称{n}>' --budget 300 --roi 2.5 --qcpx off --aigc off --start <日期> --end <日期> --pause-after-create`（先不带 `--execute` 看预览）；计划文件形式 `--agreement plans.json`，每个目标 `{ "name", "pairs": ["<商品>:<抖音号>", …] 或 "product"＋"aweme", "budget", "roi", "qcpx", "aigc", "start", "end" }`。**不读配额**。每个目标的读回要等新计划出现在乘方表里、总数追上来，一个目标可能要一两分钟，N 个目标就是 N 倍。**真实跑过**：两个目标、各一个组合、建后暂停，四行 `VERIFIED_SUCCESS`；**没跑过**：计划文件形式、两个以上目标、一个目标多个组合、中途被平台拒绝、中断。批量停下时看结果里的 `exists` 和 `wayBack`：可能在开着的计划会写明「可能开着」和怎么找、怎么暂停。
 ## 6. 调整每一个数值
 
 一条计划的各项数值，各有各的命令。下表一次看全；「放量」一列说放量计划有没有这个值的命令。

@@ -293,3 +293,13 @@ test('the sources say where the platform\'s lag was seen: on both real creates (
     assert.match(flat, /on the first real create \(2026-10-10, docs\/VALIDATION\.md section 49\) the 商品乘方 table returned the rows with the new plan and a total that did not count it yet \(73 rows against a total of 72\), and an independent read 16 s later still disagreed while one 60 s after the create agreed — the platform's total lagged for longer than 12\.5 s\. The second real create \(section 51\) lagged the same way \(73 rows against a total of 72 in the first six reads\) and the total caught up between 37\.5 s and 57\.5 s of waiting after the first read, in the seventh read \(7 reads, 57\.5 s of waiting\), which these waits cover \(87\.5 s\); a lag that outlasts them \(the waits used up\) has never been seen on the real platform\./);
     assert.doesNotMatch(flat, /seen on the first real create, 2026-10-10|on the first real create \(2026-10-10\) the/);
 });
+
+test('the sources say that the ROW can be late too (the third real create, 2026-10-12, section 58) and that a plan the 乘方 table does not list yet is waited for with the whole schedule — not "as before", not four reads', () => {
+    const src = fs.readFileSync(new URL('../src/commands/qianchuan/create-listings-overall.mjs', import.meta.url), 'utf8');
+    const flat = src.replace(/\n\/\/ ?/g, ' ').replace(/\n\s*\*\s?/g, ' ').replace(/\s+/g, ' ');
+    assert.match(flat, /The third real create \(2026-10-12, section 58, the first real batch of 乘方 plans, target 1\) lagged the OTHER way: the 乘方 listing was read four times over 12\.5 s, complete each time \(72 rows of 72\) and without the new plan in any read, so the create row ended ACCEPTED_UNVERIFIED and the batch stopped at target 1; an independent read about 30 s after the create still did not list the plan, one about 60 s after it did \(73 rows against a total of 72, the lag of the total again\) — the ROW can come later than 12\.5 s too, between about 30 and 60 s after the create\./);
+    assert.match(flat, /These waits are therefore spent on a plan that the 商品乘方 table does not list yet exactly as on a listing that is not complete/);
+    assert.match(flat, /A plan the 乘方 table does not list yet is waited for with the same waits as a listing that is not complete, whether or not every listing is complete/);
+    assert.match(flat, /the ones that are not complete, and the 乘方 table's 商品自选 listing while it does not list the new plan, are read again after LISTING_LAG_WAITS_MS/);
+    assert.doesNotMatch(flat, /waited for as before|READ_BACK_WAITS_MS, four reads|after the shared number of reads \(four\)|as it always did/);
+});

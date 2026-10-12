@@ -209,7 +209,7 @@ test('PAIRS: a pair missing from the creatives (the platform stored one of two) 
     assert.match(item(s).detail, new RegExp(`pairs: requested ${PA}:${U1}, read ${PA}:${U2}`));
 });
 
-test('PLACEMENT, patiently: a 乘方 table that does not list the plan yet is read again after 2.5 s and 4 s (reads only) — then VERIFIED, one create; never listed: ACCEPTED_UNVERIFIED with the advice to read the table again', async () => {
+test('PLACEMENT, patiently: a 乘方 table that does not list the plan yet is read again after 2.5 s and 4 s (reads only) — then VERIFIED, one create; never listed: the whole schedule is waited (87.5 s), then ACCEPTED_UNVERIFIED with the advice to read the table again', async () => {
     const lag = await runWith('ok', [], { overallLag: 2 });
     assert.equal(lag.code, 0, lag.err);
     assert.equal(item(lag).outcome, 'VERIFIED_SUCCESS');
@@ -219,7 +219,8 @@ test('PLACEMENT, patiently: a 乘方 table that does not list the plan yet is re
     assert.equal(lag.seen.filter((s) => s === DETAIL).length, 1, 'the detail by id is read once');
     const never = await runWith('ok', [], { placement: 'none' });
     assert.equal(never.code, 1);
-    assert.deepEqual(never.waits, [2500, 4000, 6000]);
+    assert.deepEqual(never.waits, [2500, 4000, 6000, 10000, 15000, 20000, 30000], 'the row can come late (section 58): a plan the table does not list is waited for with the whole schedule, 8 reads');
+    assert.equal(never.json().readBack.listingReads.reads, 8);
     assert.equal(item(never).outcome, 'ACCEPTED_UNVERIFIED');
     assert.match(item(never).detail, /placement: requested .*, read not listed in the 商品乘方 table \(the listing was read to its end\); in none of the four 全域 views/);
     assert.match(never.json().readBack.advice.join(' '), /does not list plan 1000000000000000099.*uni-campaigns --scene overall --view product again/);

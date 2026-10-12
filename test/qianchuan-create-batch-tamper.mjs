@@ -8,6 +8,8 @@
 // and then hands its result to the function the test has set (`tamperWith`). Nothing else of the batch is different: it is the real `run`, the real report, the real stop rule.
 // The wrapper's function is called with (done, opts) — `done` is { exitCode, result } as the single command returned it, `opts` what the batch gave it (opts.execute tells a preview from a run);
 // what it returns (when it returns something) is what the batch gets instead.
+// Which single command is wrapped is the scene's: `tamperedBatch()` wraps plan-create-uni-product (the 全域 batch), `tamperedBatch('overall')` plan-create-overall-product (`--scene overall`); each is a
+// copy of the batch module of its own, made once.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,16 +19,20 @@ const SRC = path.resolve(import.meta.dirname, '../src/commands/qianchuan');
 const SLOT_NAME = 'dy.test.qianchuan-create-batch.tamper';
 const SLOT = Symbol.for(SLOT_NAME);
 
-let loaded = null;
+/** The single command each scene's batch runs, by the specifier the batch module imports it with. */
+const SINGLES = Object.freeze({ uni: './plan-create-uni-product.mjs', overall: './plan-create-overall-product.mjs' });
+const loaded = {};
 
-/** The batch command with its single command wrapped (the module namespace, to give to `makeGoBatch`). Made once per process. */
-export function tamperedBatch() {
-    loaded ??= (async () => {
+/** The batch command with its single command wrapped (the module namespace, to give to `makeGoBatch`). Made once per process and scene. */
+export function tamperedBatch(scene = 'uni') {
+    const single = SINGLES[scene];
+    if (single === undefined) throw new Error(`no scene ${String(scene)}: ${Object.keys(SINGLES).join(', ')}`);
+    loaded[scene] ??= (async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-qcb-tamper-'));
         const urlOf = (relative) => pathToFileURL(path.resolve(SRC, relative)).href;
         const wrapper = path.join(dir, 'single.mjs');
         fs.writeFileSync(wrapper, [
-            `import * as real from ${JSON.stringify(urlOf('./plan-create-uni-product.mjs'))};`,
+            `import * as real from ${JSON.stringify(urlOf(single))};`,
             `export async function run(opts, ctx) {`,
             `    const done = await real.run(opts, ctx);`,
             `    const alter = globalThis[Symbol.for(${JSON.stringify(SLOT_NAME)})];`,
@@ -37,15 +43,15 @@ export function tamperedBatch() {
         const original = fs.readFileSync(path.join(SRC, 'plan-create-batch.mjs'), 'utf8');
         let swapped = 0;
         const source = original.replace(/(\bfrom\s+)'(\.{1,2}\/[^']+)'/g, (_whole, from, specifier) => {
-            if (specifier === './plan-create-uni-product.mjs') swapped += 1;
-            return `${from}${JSON.stringify(specifier === './plan-create-uni-product.mjs' ? pathToFileURL(wrapper).href : urlOf(specifier))}`;
+            if (specifier === single) swapped += 1;
+            return `${from}${JSON.stringify(specifier === single ? pathToFileURL(wrapper).href : urlOf(specifier))}`;
         });
         if (swapped !== 1) throw new Error(`the batch module is expected to import the single command exactly once (found ${swapped})`);
         const copy = path.join(dir, 'plan-create-batch.mjs');
         fs.writeFileSync(copy, source);
         return import(pathToFileURL(copy).href);
     })();
-    return loaded;
+    return loaded[scene];
 }
 
 /**

@@ -107,7 +107,7 @@ export const EXTRA_PAUSE_KINDS = Object.freeze({
         evidence: 'the 乘方 table\'s row switch is the request qianchuan plan-switch --to off sends for one plan (the React table\'s module 96551 `S`, overall-investigation.md V15; the Vue table\'s sends the same body); '
             + 'it was sent for a 乘方 plan TWICE, each time as the pause after a real run of plan-create-overall-product (2026-10-10, docs/VALIDATION.md sections 49 and 51): '
             + 'the first (07:43-07:47) was handed to the transport 4 ms after the create\'s answer, answered at +338 ms (VERIFIED_SUCCESS), the plan read OFF at +1560 ms; the second (15:38-15:42) 3 ms after the answer, answered at +467 ms (VERIFIED_SUCCESS), the plan read OFF at +1699 ms; '
-            + 'the command plan-switch itself has not been run on a 乘方 plan (the real runs of 2026-10-10, section 44, left the switch out on purpose; sections 49 and 51 sent its request only as the pause after a create) and a start (--to on) never; '
+            + 'the command plan-switch itself ran for real on a 乘方 plan on 2026-10-11 (section 57: --to on and --to off on a test plan whose start lay two weeks ahead, both VERIFIED_SUCCESS; before that its request had gone out only as the pause after a create, sections 49 and 51); '
             + 'the read after the pause (plan-switch\'s readPlanState) needs adOptType and marGoal in the plan\'s detail, which the ad-detail-plus of a 乘方 plan carries (section 44: the conversion commands read it)',
         lookup: 'qianchuan uni-campaigns --scene overall --view product (the 商品乘方 table: a 乘方 plan is in none of the four 全域 views)',
     }),

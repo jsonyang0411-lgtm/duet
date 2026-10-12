@@ -14,7 +14,7 @@
 | 一份结果看全部商品：抖店状态 × 罗盘销售数据（默认近 7 天，截至平台有数据的最后一天）× 千川能不能建计划 | `overview products` |
 | 看「推商品」计划（全域与商品乘方）：开关、预算、ROI 目标、当天消耗；不含推直播间和标准推广 | `qianchuan uni-campaigns --scene all` |
 | 查某个抖音号下哪些商品能建计划；加 `--include-delivered` 连已被占用的商品和占着它的计划一起列出 | `qianchuan plan-product-candidates` |
-| 给商品建计划：单条，或每个商品一条。**建成就是开着的**，加 `--pause-after-create` 才接着暂停 | `qianchuan plan-create-uni-product`、`plan-create-batch` |
+| 给商品建计划：单条，或每个商品一条。**建成就是开着的**，加 `--pause-after-create` 才接着暂停 | `qianchuan plan-create-uni-product`、`plan-create-batch`（乘方计划加 `--scene overall`，也是每个商品一条） |
 | 调整计划：启停、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
 | 全域 · 控成本计划原地升级成商品乘方计划（页面的「升级乘方」），或乘方计划切回全域（「切换为全域投放」）：计划 ID 不变，升级不启动计划；页面说升级会让平台暂停同商品上互斥的计划、终止小店随心推订单（不可恢复） | `qianchuan plan-upgrade-overall`、`plan-downgrade-uni` |
 | 新建一条商品乘方 · 商品自选 · 控成本计划（一条计划一个或多个「商品 + 抖音号」组合）。加 `--pause-after-create` 建完立刻暂停。页面说发布乘方计划会让平台删除同商品同抖音号上互斥的全域计划、终止小店随心推订单（不可恢复），所以命令拒绝已被任何计划占用的组合（已有全域 · 控成本计划的用上一行的升级），并在发送前后对比全部计划列表，别的计划少了或变了就不算成功 | `qianchuan plan-create-overall-product` |

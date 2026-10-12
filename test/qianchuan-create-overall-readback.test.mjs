@@ -34,6 +34,7 @@ test('the header of the read-back says what was seen of a tool-made 乘方 plan\
     assert.match(head, /and, for one pair, of the two plans this create made\./);
     assert.match(head, /both real creates \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51\) had their 乘方 listing returned with the new plan and a total that did not count it yet \(rows N\+1, total N\)/);
     assert.match(head, /The patient read ran for real once \(the second real create, section 51\): the total caught up in the seventh read \(7 reads, 57\.5 s of waiting\), the closing pass read the other five listings, the comparison was complete and the verdict VERIFIED_SUCCESS\. NOT SEEN for real: the waits used up \(a listing still not complete after 87\.5 s: ACCEPTED_UNVERIFIED\), a listing read that fails after a real create, a closing pass that finds a change, a plan listed in two tables of one snapshot\./);
+    assert.match(head, /The third real create \(2026-10-12, section 58\) lagged the other way: the plan itself was not listed in the four reads of the shared waits \(12\.5 s\) although every listing was complete, and was listed by a read about a minute after the create; a plan that the 乘方 table does not list yet is therefore waited for with the same waits as a listing that is not complete/);
     assert.doesNotMatch(head, /none was ever made|NOT SEEN: the detail of a tool-made|SEEN ONCE|the first real create \(2026-10-10\)/);
     // the comment of readPlacement says the same of the lag
     const flat = src.replace(/\n\s*\*\s?/g, ' ');
@@ -151,7 +152,7 @@ test('readPlacement: the 乘方 table (its total, then its page), its 全店托�
     assert.equal(placement.snapshot.planCount, 4);
 });
 
-test('readPlacement: a plan the 乘方 table does not list YET is read again after the platform\'s lag — reads only, 2.5, 4 and 6 seconds — and a plan that shows up ends the waiting', async () => {
+test('readPlacement: a plan the 乘方 table does not list YET is read again after the platform\'s lag — reads only, 2.5, 4, 6, 10, 15, 20 and 30 seconds at most — and a plan that shows up ends the waiting', async () => {
     const waits = [];
     const state = made(fresh({ overallLag: 2 }));
     const { t, factory } = setup(state);
@@ -161,10 +162,12 @@ test('readPlacement: a plan the 乘方 table does not list YET is read again aft
     assert.deepEqual(waits, [2500, 4000]);
     assert.equal(factory.sent.filter((s) => s.path.endsWith('list-summary')).length, 5, 'the summary is read with every round of the 商品自选 view (three), once more for the 全店托管 view, and once more for the 全店托管 view in the closing read');
     assert.equal(placement.snapshot.listings[1].key, 'overall:shop');
-    // never shown: the last read is the answer, complete, and says "not listed"
+    // never shown: the whole schedule is waited (the row can come late, section 58), then the last read is the answer, complete, and says "not listed"
+    const longWaits = [];
     const lagging = setup(made(fresh({ overallLag: 99 })));
-    const shown = await readPlacement(lagging.t, ACCOUNT, PLAN_ID, { day: DAY, pause: async (ms) => { waits.push(ms); } });
-    assert.deepEqual([shown.inOverall, shown.overallComplete, shown.overallReads], [false, true, 4]);
+    const shown = await readPlacement(lagging.t, ACCOUNT, PLAN_ID, { day: DAY, pause: async (ms) => { longWaits.push(ms); } });
+    assert.deepEqual([shown.inOverall, shown.overallComplete, shown.overallReads], [false, true, 8]);
+    assert.deepEqual(longWaits, [2500, 4000, 6000, 10000, 15000, 20000, 30000]);
 });
 
 test('readPlacement: a plan listed in a 全域 view instead is found there, by the view\'s name (the platform placed it in the other table)', async () => {

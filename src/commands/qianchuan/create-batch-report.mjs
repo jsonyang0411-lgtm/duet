@@ -3,11 +3,17 @@
 //
 // WHAT THE BATCH TAKES FROM A TARGET. The batch runs `qianchuan plan-create-uni-product` once per target and keeps its WHOLE result as the target's block. It reads four things in it and
 // believes nothing else: the exit code, `overall` (VERIFIED only when every row is VERIFIED_SUCCESS — with --pause-after-create the create's row AND the pause's row), the ids and rows the
-// result names (`created.adId`, `items`, `pauseAfterCreate`), and what the run says it could not account for (`sentAsDescribed`, `anomalies`). A target is VERIFIED when all of these hold
+// result names (`created.adId`, `items`, `pauseAfterCreate`), and what the run says it could not account for (`sentAsDescribed`, `anomalies`) — and, beside an id, `wayBack` null, which is how
+// plan-create-overall-product says that the plan the answer named is not the plan it made (readExecuted: namedAnother). A target is VERIFIED when all of these hold
 // together (readExecuted): exit 0, an executed run, overall VERIFIED, a plan id, the create's row VERIFIED_SUCCESS, the writes the run was asked for, — with --pause-after-create — the pause's
 // row VERIFIED_SUCCESS with THAT plan (the one the create named) read as off, the request that left is the one that was previewed (`sentAsDescribed` is not false) and the run lists no anomaly.
 // Anything less stops the batch. (The single command exits 0 for a verified run that lists an anomaly and leaves the anomaly to the reader of stderr; between two targets of a batch there is no
 // reader, and the next target would repeat what the anomaly is about.) The batch's verdict never reads kinder than its stop: see rollUpOf.
+//
+// TWO SCENES. The same functions serve the batch of 全域 · 推商品 plans and the batch of 商品乘方 plans (`--scene overall`). What reads the single command's result is the same (a result of
+// plan-create-overall-product has the same rows, `created`, `pauseAfterCreate`, `sentAsDescribed` and `anomalies`). What differs is a few words and one entry: what a block shows of its target (the
+// target carries it: `target.subject` is the 乘方 target's pairs, products and bid type; a target without one is a 全域 target and shows its 抖音号, products and bid type), the command that finds a
+// plan, the plan file entry of a target and the way to go on — UNI_WORDS and OVERALL_WORDS below, the 全域 ones being the default of every function that takes them.
 //
 // THE STATUSES of a target:
 //   preview / before the first send   WOULD_CREATE · BLOCKED (a page rule or the quota says no; the reasons are in `blocked`) · PREVIEW_ERROR (its preview raised an error)
@@ -19,6 +25,7 @@ import { DyError, EXIT, authRequired, riskStop } from '../../errors.mjs';
 import { OUTCOME, summarize } from '../../outcome.mjs';
 import { safeText } from '../../write-plan.mjs';
 import { agreementTarget } from './create-batch-plan.mjs';
+import { overallAgreementTarget } from './create-batch-overall-plan.mjs';
 
 export const STATUS = Object.freeze({
     WOULD_CREATE: 'WOULD_CREATE', BLOCKED: 'BLOCKED', PREVIEW_ERROR: 'PREVIEW_ERROR',
@@ -35,11 +42,30 @@ export const oneLine = (value, max = 160) => {
     return chars.length > max ? `${chars.slice(0, max).join('')}…` : flat;
 };
 
+/**
+ * oneLine, but a cut never falls inside a number: an id is a run of digits, and an id cut short names another plan (or none). A cut that would fall inside a run of digits moves on to its end (at most
+ * 40 characters on: a longer run is not an id and is cut as oneLine cuts it). Text that has no digit at the cut is cut exactly as oneLine cuts it.
+ */
+const oneLineWhole = (value, max = 160) => {
+    const flat = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+    const chars = [...flat];
+    if (chars.length <= max) return flat;
+    let end = max;
+    while (end < chars.length && end - max < 40 && /\d/.test(chars[end - 1]) && /\d/.test(chars[end])) end += 1;
+    return end >= chars.length ? flat : `${chars.slice(0, end).join('')}…`;
+};
+
 const isId = (v) => typeof v === 'string' && /^[1-9]\d*$/.test(v);
 
 /** The commands that find, read, pause and delete a plan. */
 export const FIND_PLAN = 'qianchuan uni-campaigns --view product';
+/**
+ * The command that finds the plan a 乘方 create may have made: in the 乘方 table, and in none of the four 全域 views — but the single command's own lookup by name looks in the 乘方 table and then in
+ * the 全域 商品自选 view (a platform that made a 全域 plan from this body is found too), so the command that lists both tables is the one to name.
+ */
+const FIND_PLAN_OVERALL = 'qianchuan uni-campaigns --scene all --view product';
 export const switchOff = (adId) => `qianchuan plan-switch --id ${adId} --to off`;
+export const switchOn = (adId) => `qianchuan plan-switch --id ${adId} --to on`;
 export const readPlan = (adId) => `qianchuan campaign-detail --id ${adId}`;
 /**
  * A text as ONE word for a POSIX shell: in single quotes nothing is special, and a single quote inside the text is closed, escaped and opened again. (The delete command is pasted into a
@@ -58,7 +84,7 @@ export const deletePlan = (adId, name) => `qianchuan plan-delete --id ${adId} --
  * its stop (rollUpOf), and the reader is told why.
  * @returns {{ exitCode: number, adId: string|null, orderId: string|null, platformWrites: number, overall: string|null, createOutcome: string|null, pauseOutcome: string|null,
  *            planExists: true|false|'unknown', planState: 'off'|'on'|'unknown', planStateBasis: string, createVerified: boolean, pauseVerified: boolean, verified: boolean,
- *            contradicted: boolean, unmet: string[], stop: object|null, words: string }}
+ *            contradicted: boolean, unmet: string[], stop: object|null, words: string, namedAnother: string|null, pausedAnotherPlan: { adId: string, switchOn: string }|null }}
  */
 export function readExecuted(done, { pauses }) {
     const result = done?.result !== null && typeof done?.result === 'object' ? done.result : {};
@@ -66,10 +92,20 @@ export function readExecuted(done, { pauses }) {
     const rows = Array.isArray(result.items) ? result.items : [];
     const createRow = rows[0] ?? null;
     const pauseRow = pauses ? (rows[1] ?? null) : null;
-    const adId = isId(result.created?.adId) ? result.created.adId : null;
+    const named = isId(result.created?.adId) ? result.created.adId : null;
+    const pa = result.pauseAfterCreate !== null && typeof result.pauseAfterCreate === 'object' ? result.pauseAfterCreate : null;
+    // plan-create-overall-product prints no way back (`wayBack` null) for a plan the create's answer named when a read shows that plan is called something else than the name the run sent: the id is then an
+    // existing plan's, or the plan this run made stored differently — the command cannot tell which, and says no command for it. And with --pause-after-create it has ALREADY paused that plan (the pause is
+    // sent for the id the answer names, before anything can tell): its pauseAfterCreate.status is PAUSED_OTHER_PLAN, with the plan (pausedOtherPlan.planId; planId) it went to. The batch does not call the
+    // named plan the target's plan either: no id, the plan MAY exist (to be found by its name), no pause or delete for the other plan — and the plan that WAS paused is named, with the command that switches
+    // it on again. (The 全域 command always prints a way back for an id its answer named and has no such status: this is inert for it.)
+    const pausedOtherStatus = pa !== null && pa.status === 'PAUSED_OTHER_PLAN';
+    const pausedOtherId = pausedOtherStatus ? ([pa.pausedOtherPlan?.planId, pa.planId].find(isId) ?? null) : null;
+    const pausedAnotherPlan = pausedOtherId === null ? null : { adId: pausedOtherId, switchOn: switchOn(pausedOtherId) };
+    const namedAnother = named !== null && (result.wayBack === null || pausedOtherStatus) ? named : null;
+    const adId = namedAnother === null ? named : null;
     const orderId = isId(result.created?.orderId) ? result.created.orderId : null;
     const platformWrites = Number.isInteger(result.platformWrites) && result.platformWrites >= 0 ? result.platformWrites : 0;
-    const pa = result.pauseAfterCreate !== null && typeof result.pauseAfterCreate === 'object' ? result.pauseAfterCreate : null;
     const createVerified = createRow?.outcome === OUTCOME.VERIFIED_SUCCESS;
     const pauseVerified = pauses && pauseRow?.outcome === OUTCOME.VERIFIED_SUCCESS && pa?.planState === 'off' && pa?.ok === true && adId !== null && pa?.planId === adId;
     // what the run says it could not account for: absent (the single command lists nothing when there is nothing) or an empty list is clean; a list with entries, or anything that is not a list, is not
@@ -79,7 +115,7 @@ export function readExecuted(done, { pauses }) {
     if (exitCode !== 0) unmet.push(`the run exited ${exitCode}`);
     if (result.executed !== true) unmet.push('it was not an executed run');
     if (result.overall !== 'VERIFIED') unmet.push(`its overall is ${result.overall ?? 'missing'}, not VERIFIED`);
-    if (adId === null) unmet.push('it names no plan id');
+    if (adId === null) unmet.push(namedAnother === null ? 'it names no plan id' : `the plan the create's answer named (${namedAnother}) is not the plan this run made: the single command prints no way back for it`);
     if (!createVerified) unmet.push('the row of the create is not VERIFIED_SUCCESS');
     if (platformWrites < wantWrites) unmet.push(`it counts ${platformWrites} write(s), ${wantWrites} expected`);
     if (pauses && !pauseVerified) unmet.push('the pause is not verified (its row VERIFIED_SUCCESS, naming the plan the create named, and the plan read as off)');
@@ -94,7 +130,11 @@ export function readExecuted(done, { pauses }) {
     else if (createRow?.outcome === OUTCOME.FAILED) planExists = false; // the platform said no and said why: by its word no plan was made
     let planState = 'unknown';
     let planStateBasis;
-    if (pauses) {
+    if (pausedAnotherPlan !== null) {
+        planStateBasis = `the pause went to plan ${pausedAnotherPlan.adId}, which is not this target's plan; this target's own plan, if the platform made one, was NOT paused and may be ON`;
+    } else if (namedAnother !== null) {
+        planStateBasis = `the plan the create's answer named (${namedAnother}) is not known to be this target's plan, so whether this target's own plan exists, and whether it is ON, is not known`;
+    } else if (pauses) {
         planState = pa?.planState === 'off' || pa?.planState === 'on' ? pa.planState : 'unknown';
         planStateBasis = planState === 'off' ? 'the pause was sent and a read shows the switch off'
             : planState === 'on' ? 'the pause did not take or a read still shows the switch on'
@@ -106,10 +146,10 @@ export function readExecuted(done, { pauses }) {
     const firstUnverified = rows.find((row) => row?.outcome !== OUTCOME.VERIFIED_SUCCESS);
     const stop = result.stop !== null && typeof result.stop === 'object' ? { kind: result.stop.kind, requestSent: result.stop.requestSent === true, message: String(result.stop.message ?? '') } : null;
     const unexplained = contradicted ? `the run reads as VERIFIED (exit 0), but this batch does not count the target as a verified success: ${unmet.join('; ')}` : `the run ended ${result.overall ?? 'without a verdict'} (exit ${exitCode})`;
-    const words = verified ? '' : oneLine(stop?.message ?? firstUnverified?.detail ?? pa?.reason ?? unexplained, contradicted ? 400 : 240);
+    const words = verified ? '' : oneLineWhole(stop?.message ?? firstUnverified?.detail ?? pa?.reason ?? unexplained, contradicted ? 400 : 240);
     return {
         exitCode, adId, orderId, platformWrites, overall: typeof result.overall === 'string' ? result.overall : null, createOutcome: createRow?.outcome ?? null, pauseOutcome: pauseRow?.outcome ?? null,
-        planExists, planState, planStateBasis, createVerified, pauseVerified, verified, contradicted, unmet, stop, words,
+        planExists, planState, planStateBasis, createVerified, pauseVerified, verified, contradicted, unmet, stop, words, namedAnother, pausedAnotherPlan,
     };
 }
 
@@ -149,10 +189,18 @@ export function previewStop(done) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The block of a target
 
+/**
+ * What a block shows of its target's subject: a 全域 target's 抖音号, products and bid type; a 乘方 target's pairs, products and bid type (the planner of that scene gave it a `subject`).
+ * (The 抖音号 of a 乘方 target is inside its pairs: a plan may hold several.)
+ */
+const subjectOf = (target) => (target.subject === undefined
+    ? { aweme: target.req.aweme, products: [...target.req.products], bid: target.req.bid }
+    : { pairs: target.subject.pairs.map((pair) => ({ ...pair })), products: [...target.subject.products], bid: target.subject.bid });
+
 /** The fields every block has, whatever happened to it. */
 function blockBase(target, status) {
     return {
-        n: target.n, name: target.req.name, source: target.source, index: target.index, aweme: target.req.aweme, products: [...target.req.products], bid: target.req.bid,
+        n: target.n, name: target.req.name, source: target.source, index: target.index, ...subjectOf(target),
         note: target.note, startsAtOnce: target.startsAtOnce, status,
     };
 }
@@ -164,7 +212,7 @@ function blockBase(target, status) {
  */
 export function previewBlock(target, done, { pauses }) {
     const read = readPreview(done, { pauses });
-    const blocked = read.blocked.map((words) => safeText(words, target.req.products));
+    const blocked = read.blocked.map((words) => safeText(words, subjectOf(target).products));
     return { ...blockBase(target, read.would ? STATUS.WOULD_CREATE : STATUS.BLOCKED), blocked, exitCode: read.exitCode, result: done?.result ?? null };
 }
 
@@ -183,7 +231,8 @@ export function sentBlock(target, done, { pauses }) {
     return {
         ...blockBase(target, status), exitCode: read.exitCode, overall: read.overall, adId: read.adId, orderId: read.orderId, planExists: read.planExists, planState: read.planState,
         planStateBasis: read.planStateBasis, createVerified: read.createVerified, pauseVerified: read.pauseVerified, platformWrites: read.platformWrites,
-        ...(read.verified ? {} : { why: read.words }), ...(read.contradicted ? { contradicted: true } : {}), ...(read.stop ? { stop: read.stop } : {}), result: done?.result ?? null,
+        ...(read.verified ? {} : { why: read.words }), ...(read.contradicted ? { contradicted: true } : {}), ...(read.stop ? { stop: read.stop } : {}),
+        ...(read.namedAnother === null ? {} : { answerNamedAnotherPlan: read.namedAnother }), ...(read.pausedAnotherPlan === null ? {} : { pausedAnotherPlan: read.pausedAnotherPlan }), result: done?.result ?? null,
     };
 }
 
@@ -197,7 +246,7 @@ export function failedBlock(target, error, { mayHaveLeft, mask = (text) => text 
         planExists: mayHaveLeft ? 'unknown' : false, planState: 'unknown',
         planStateBasis: mayHaveLeft ? 'the run raised an error after a write request had been handed to the platform' : 'the run raised an error before any write request was handed over', createVerified: false,
         pauseVerified: false, platformWrites: mayHaveLeft ? 1 : 0,
-        why: oneLine(mask(String(error?.message ?? error)), 300),
+        why: oneLineWhole(mask(String(error?.message ?? error)), 300),
         error: { code: typeof error?.code === 'string' ? error.code : null, message: oneLine(mask(String(error?.message ?? error)), 400), mayHaveLeft }, result: null,
     };
 }
@@ -225,7 +274,13 @@ export function itemsOf(blocks, { executed }) {
         const unsent = (detail) => add({
             outcome: OUTCOME.FAILED, notSent: true, unlocated: false, blocked: block.status === STATUS.BLOCKED, currentValue: '(not created yet)', desiredValue: block.name, detail,
         }, '');
-        const own = () => (Array.isArray(block.result?.items) ? block.result.items : []).forEach((row, i) => add(row, i === 0 ? '' : ':pause'));
+        // the pause row of a target whose --pause-after-create went to ANOTHER plan is the single command's own row (VERIFIED_SUCCESS: that plan was paused and read off), kept — but it is not this target's
+        // pause: it is keyed apart, carries the plan it was about, and says so in its detail
+        const other = (row) => rows.push({
+            ...row, targetKind: 'adId', targetId: `target-${block.n}:pause-of-another-plan`, batchTarget: block.n, name: block.name, adId: null, pausedPlanId: block.pausedAnotherPlan.adId,
+            detail: `THIS IS THE PAUSE OF PLAN ${block.pausedAnotherPlan.adId}, WHICH IS NOT THIS TARGET'S PLAN (the create's answer named it and a read shows it under another name); this target's own plan was NOT paused. ${row.detail ?? ''}`.trimEnd(),
+        });
+        const own = () => (Array.isArray(block.result?.items) ? block.result.items : []).forEach((row, i) => (i === 1 && block.pausedAnotherPlan !== undefined ? other(row) : add(row, i === 0 ? '' : ':pause')));
         if (block.status === STATUS.NOT_ATTEMPTED) unsent(`NOT_ATTEMPTED: ${block.why}; nothing was sent for it`);
         else if (block.status === STATUS.PREVIEW_ERROR) unsent(`the preview of this target raised an error: ${block.error.message}; nothing was sent for it`);
         else if (block.status === STATUS.BLOCKED && executed) unsent(`blocked: ${block.blocked.join('; ')}; nothing was sent for it`);
@@ -277,13 +332,53 @@ export function rollUpOf(rows, { stopped }) {
 const MAX_ANOMALIES = 50;
 
 /**
+ * The anomaly of a target whose --pause-after-create paused ANOTHER plan: which plan, that it is not the target's, and the exact command that switches it on again — only for a plan that was on
+ * before this run, which the batch cannot know. (The single command says the same on stderr, [PAUSED_OTHER_PLAN]; this is the same in the result.)
+ */
+const pausedAnotherAnomaly = (b) => `target ${b.n}: --pause-after-create paused plan ${b.pausedAnotherPlan.adId}, which is NOT this target's plan (the create's answer named it, and a read shows it under another name); `
+    + `this target's own plan, if the platform made one, was not paused and may be ON. If plan ${b.pausedAnotherPlan.adId} was on before this run, switch it on again: ${b.pausedAnotherPlan.switchOn}`;
+
+/** The most plans of one kind an anomaly names (the single command's own alarm names ten, too); the rest are counted. */
+const MAX_NAMED_PLANS = 10;
+const namedPlans = (ids) => (ids.length > MAX_NAMED_PLANS ? `${ids.slice(0, MAX_NAMED_PLANS).join(', ')} and ${ids.length - MAX_NAMED_PLANS} more` : ids.join(', '));
+
+/**
+ * The anomaly of a target whose create deleted or changed OTHER plans of the account — what plan-create-overall-product finds by comparing the six plan listings from just before the send with those
+ * after the create (readBack.otherPlans): the ids of the plans that are no longer listed and of the plans that changed (with the fields that moved), and the plans that cannot be confirmed either way.
+ * The single command says it on stderr ([OTHER_PLANS_CHANGED]); the batch's own result names the plans too. A comparison that was not made, or that found nothing, adds nothing.
+ */
+function otherPlansAnomalies(b) {
+    const o = b.result?.readBack?.otherPlans;
+    if (o === null || typeof o !== 'object' || o.compared !== true) return [];
+    const idsOf = (list) => (Array.isArray(list) ? list.map((x) => x?.id).filter(isId) : []);
+    const missing = idsOf(o.missing);
+    const changed = Array.isArray(o.changed) ? o.changed.filter((c) => isId(c?.id)) : [];
+    const unconfirmed = idsOf(o.unconfirmed);
+    if (missing.length === 0 && changed.length === 0) return [];
+    const parts = [];
+    if (missing.length > 0) parts.push(`no longer listed: ${namedPlans(missing)}`);
+    if (changed.length > 0) {
+        const named = changed.map((c) => `${c.id}${Array.isArray(c.fields) && c.fields.length > 0 ? ` (${c.fields.slice(0, 6).map((f) => oneLine(f, 30)).join(', ')})` : ''}`);
+        parts.push(`changed: ${namedPlans(named)}`);
+    }
+    if (unconfirmed.length > 0) parts.push(`not confirmed either way (not among the rows of a listing that did not end): ${namedPlans(unconfirmed)}`);
+    return [`target ${b.n}: the create deleted or changed OTHER plans of the account (the single command compared the six plan listings before and after): ${parts.join('; ')}. `
+        + 'The platform may have deleted or paused plans that exclude the new one, or someone changed them meanwhile; this tool cannot undo it. Read each with qianchuan campaign-detail --id <id> and qianchuan uni-campaigns --scene all before doing anything.'];
+}
+
+/**
  * What the batch's targets could not account for, each entry with its target named: the anomalies the single command's result lists (the request that left was not the one previewed, the page
  * may have sent a write twice …) and, for a target the run calls verified and the batch does not count, why — so that an `overall` that is not VERIFIED has its reason in the same list.
  */
 export function anomaliesOf(blocks) {
     const all = blocks.flatMap((b) => {
         const own = Array.isArray(b.result?.anomalies) ? b.result.anomalies.map((a) => `target ${b.n}: ${oneLine(a, 600)}`) : [];
-        return b.contradicted === true ? [...own, `target ${b.n}: ${b.why}`] : own;
+        return [
+            ...own,
+            ...(b.contradicted === true ? [`target ${b.n}: ${b.why}`] : []),
+            ...(b.pausedAnotherPlan === undefined ? [] : [pausedAnotherAnomaly(b)]),
+            ...otherPlansAnomalies(b),
+        ];
     });
     return all.length > MAX_ANOMALIES ? [...all.slice(0, MAX_ANOMALIES), `(and ${all.length - MAX_ANOMALIES} more anomalies of the targets, not listed here: they are in each target's result)`] : all;
 }
@@ -291,12 +386,20 @@ export function anomaliesOf(blocks) {
 // ---------------------------------------------------------------------------------------------------------------------
 // What exists, the way back, the way on
 
-/** The plans that exist or may exist after a real run, in target order: those with a plan id, and those a write may have made without one. */
-export function existsOf(blocks) {
-    return blocks.filter((b) => b.planExists === true || b.planExists === 'unknown').filter((b) => b.status !== STATUS.NOT_ATTEMPTED).map((b) => ({
+/**
+ * What is said beside the find-by-name of a target whose create's answer named an id that the batch does not record as the target's plan: where that id may lead, and the read that finds out
+ * (a read changes nothing). The plan may be somebody else's, or this target's own stored under another name — in which case the name the run sent finds nothing.
+ */
+const namedPlanWords = (id) => ` The id the create's answer named (${id}) is NOT recorded as this target's plan: it may be somebody else's plan, or this target's plan stored under another name; reading it changes nothing: ${readPlan(id)}.`;
+
+/** The plans that exist or may exist after a real run, in target order: those with a plan id, and those a write may have made without one (`findPlan`: the command that lists the plans of the scene). */
+export function existsOf(blocks, { findPlan = FIND_PLAN, findMore = '' } = {}) {
+    return blocks.filter((b) => b.planExists === true || b.planExists === 'unknown' || b.pausedAnotherPlan !== undefined).filter((b) => b.status !== STATUS.NOT_ATTEMPTED).map((b) => ({
         n: b.n, name: b.name, adId: b.adId ?? null, exists: b.planExists, planState: b.planState ?? 'unknown', planStateBasis: b.planStateBasis ?? null,
         createVerified: b.createVerified === true, paused: b.pauseVerified === true,
-        ...(b.adId ? {} : { find: `${FIND_PLAN} — the plan that carries the exact name ${JSON.stringify(oneLine(b.name, 100))}` }),
+        ...(b.adId ? {} : { find: `${findPlan} — the plan that carries the exact name ${JSON.stringify(oneLine(b.name, 100))}${findMore}${b.answerNamedAnotherPlan === undefined ? '' : namedPlanWords(b.answerNamedAnotherPlan)}` }),
+        ...(b.answerNamedAnotherPlan === undefined ? {} : { answerNamedAnotherPlan: b.answerNamedAnotherPlan }),
+        ...(b.pausedAnotherPlan === undefined ? {} : { pausedAnotherPlan: { ...b.pausedAnotherPlan } }),
     }));
 }
 
@@ -306,43 +409,79 @@ export function existsOf(blocks) {
  */
 export function wayBackOf(exists) {
     const withId = exists.filter((e) => isId(e.adId));
+    const pausedOthers = exists.filter((e) => e.pausedAnotherPlan !== undefined);
     const chunks = [];
     for (let i = 0; i < withId.length; i += 10) chunks.push({ targets: withId.slice(i, i + 10).map((e) => ({ id: e.adId, to: 'deleted', from: e.name })) });
     return {
         pause: withId.filter((e) => e.planState !== 'off').map((e) => switchOff(e.adId)),
-        read: withId.map((e) => readPlan(e.adId)),
+        // (the id a create's answer named that is not recorded as the target's plan is a read too: reading changes nothing, and it may be this target's plan under another name)
+        read: exists.flatMap((e) => (isId(e.adId) ? [readPlan(e.adId)] : isId(e.answerNamedAnotherPlan) ? [readPlan(e.answerNamedAnotherPlan)] : [])),
         delete: withId.map((e) => deletePlan(e.adId, e.name)),
         deleteAgreements: chunks,
         find: exists.filter((e) => !isId(e.adId)).map((e) => e.find),
+        // a plan a target's --pause-after-create paused although it is not that target's plan: the command that switches it on again, and what it is for
+        ...(pausedOthers.length === 0 ? {} : {
+            switchOn: pausedOthers.map((e) => e.pausedAnotherPlan.switchOn),
+            switchOnNote: 'plan-switch --to on switches a plan on: use it only for a plan that was on before this run (this tool cannot know); the --pause-after-create of the target(s) named here went to a plan that is not theirs; nothing here was run',
+        }),
         note: 'a delete cannot be undone and needs --execute; the agreements are for qianchuan plan-delete --agreement (10 plans at most each, each plan\'s name is its guard); nothing here was run',
     };
 }
 
 /**
+ * The words of the result's goOn.how: the plan file written again goes back into this command with the options that are not about the targets — for a batch of 商品乘方 plans with
+ * `--scene overall` among them, because the same file read as a 全域 plan file is a file of unknown keys.
+ */
+function goOnHowOf({ overall }) {
+    return `save goOn.agreement as a plan file and run this command again with ${overall ? '--scene overall --agreement' : '--agreement'} <that file> and the options that are not about the targets (--execute, --pause-after-create, --wait-between, --aavid, `
+        + 'the --expect-* checks …); NOT with --products-each, --name-template or the value flags of the compact form (--aweme --bid --budget --roi --start --end --qcpx --aigc): the file holds the values of '
+        + 'each target, those flags are a usage error without --products-each, and with it the products would be expanded again beside the file\'s targets '
+        + `(a ${overall ? 'pair' : 'product'} or a name that is in both is a usage error); `
+        + 'never the original targets again (the first plan file, or --products-each): the names of the plans that exist are taken';
+}
+
+/**
+ * The words and the plan file entry that are the scene's: the command that finds a plan, a target written again as a plan file (a target's `raw` and `note` in the plan file's keys), and the
+ * way to go on. The batch of 全域 · 推商品 plans is the default of every function that takes them.
+ */
+export const UNI_WORDS = Object.freeze({
+    findPlan: FIND_PLAN, agreementTarget, goOnHow: goOnHowOf({ overall: false }),
+    findMore: '', adviceMore: '', stoppedUnknown: ' ITS PLAN MAY EXIST — find it by its exact name before creating anything again.',
+});
+// What a batch of 乘方 plans adds for a plan that may exist and has no id: a new 乘方 plan is created ON (the form has no paused option), so it MAY BE ON and spending — and the way to stop it once found.
+const MAY_BE_ON = 'a new plan is created ON, and nothing is known to have paused it): once found, pause it with qianchuan plan-switch --id <its id> --to off';
+export const OVERALL_WORDS = Object.freeze({
+    findPlan: FIND_PLAN_OVERALL, agreementTarget: overallAgreementTarget, goOnHow: goOnHowOf({ overall: true }),
+    findMore: `. It MAY BE ON and spending (${MAY_BE_ON}. The lists lag: look again after a minute before concluding there is none.`,
+    adviceMore: `It may be ON (${MAY_BE_ON}`,
+    stoppedUnknown: ' ITS PLAN MAY EXIST AND BE ON — find it by its exact name before creating anything again, and pause it once found (qianchuan plan-switch --id <its id> --to off).',
+});
+
+/**
  * How to go on after a batch that stopped: the targets nothing was sent for, written again as a plan file for this command, and what to do about the target that stopped it. The file is the
  * result's own text — nothing is written anywhere.
  */
-export function goOnOf(blocks, targets) {
+export function goOnOf(blocks, targets, { agreementTarget: toPlanFile = UNI_WORDS.agreementTarget, goOnHow = UNI_WORDS.goOnHow, adviceMore = UNI_WORDS.adviceMore } = {}) {
     const rest = blocks.filter((b) => b.status === STATUS.NOT_ATTEMPTED);
     const stopped = blocks.find((b) => b.status === STATUS.NOT_VERIFIED) ?? null;
     if (rest.length === 0 && stopped === null) return null;
     const byN = new Map(targets.map((t) => [t.n, t]));
     return {
         notAttempted: rest.map((b) => ({ n: b.n, name: b.name })),
-        agreement: { targets: rest.map((b) => agreementTarget(byN.get(b.n))) },
+        agreement: { targets: rest.map((b) => toPlanFile(byN.get(b.n))) },
         stoppedTarget: stopped === null ? null : {
             n: stopped.n, name: stopped.name, planExists: stopped.planExists, adId: stopped.adId ?? null,
-            agreement: agreementTarget(byN.get(stopped.n)),
-            advice: stopped.planExists === false
+            agreement: toPlanFile(byN.get(stopped.n)),
+            advice: (stopped.planExists === false
                 ? 'the platform made no plan for it (by its word, or nothing left): after the cause is dealt with it may go back into a plan file as it is'
-                : 'a plan of this target exists or may exist: read it (the commands in wayBack) and do NOT create it again before looking; once it is dealt with the target may go back into a plan file',
+                : 'a plan of this target exists or may exist: read it (the commands in wayBack) and do NOT create it again before looking; once it is dealt with the target may go back into a plan file')
+                + (stopped.planExists === 'unknown' && adviceMore !== '' ? `. ${adviceMore}` : '')
+                + (stopped.pausedAnotherPlan === undefined ? '' : `. Its --pause-after-create paused plan ${stopped.pausedAnotherPlan.adId}, which is not its plan: switch plan ${stopped.pausedAnotherPlan.adId} on again if it was on before this run (${stopped.pausedAnotherPlan.switchOn}).`),
         },
-        // (the rules this sentence states are create-batch-plan.mjs planTargets': a compact-form flag without --products-each is a usage error, and --products-each beside --agreement expands its
-        // targets beside the file's, where a name or a product that is in both is a usage error too; the plan file written again holds the values of each target)
-        how: 'save goOn.agreement as a plan file and run this command again with --agreement <that file> and the options that are not about the targets (--execute, --pause-after-create, --wait-between, --aavid, '
-            + 'the --expect-* checks …); NOT with --products-each, --name-template or the value flags of the compact form (--aweme --bid --budget --roi --start --end --qcpx --aigc): the file holds the values of '
-            + 'each target, those flags are a usage error without --products-each, and with it the products would be expanded again beside the file\'s targets (a product or a name that is in both is a usage error); '
-            + 'never the original targets again (the first plan file, or --products-each): the names of the plans that exist are taken',
+        // (the rules this sentence states are create-batch-plan.mjs planTargets' — and create-batch-overall-plan.mjs planOverallTargets', which has a pair where this has a product: a compact-form flag
+        // without --products-each is a usage error, and --products-each beside --agreement expands its targets beside the file's, where a name or a product (a pair) that is in both is a usage error
+        // too; the plan file written again holds the values of each target)
+        how: goOnHow,
     };
 }
 
@@ -356,9 +495,9 @@ const targetList = (list) => list.map((t) => `${t.n} ${JSON.stringify(oneLine(t.
  * The line an interrupt prints while a batch is running: where it stopped, what the batch has made so far (ids and states), what it did not attempt, that nothing is retried or cleaned up, and
  * the commands. One line (its only line break the last character); only fixed words, the caller's own names, plan ids and commands — no request, header, cookie, token or page text.
  *   phase  'between' (a target is done, the next has not started) · 'preparing' (the target is being read: nothing sent for it) · 'in-flight' (a write request of the target was handed to the platform)
- * @param {{ phase: string, n: number, total: number, name: string|null, made: {n:number,name:string,adId:string|null,planState:string}[], notAttempted: {n:number,name:string}[] }} state
+ * @param {{ phase: string, n: number, total: number, name: string|null, made: {n:number,name:string,adId:string|null,planState:string}[], notAttempted: {n:number,name:string}[], findPlan?: string }} state
  */
-export function interruptLine({ phase, n, total, name, made, notAttempted }) {
+export function interruptLine({ phase, n, total, name, made, notAttempted, findPlan = FIND_PLAN }) {
     const where = phase === 'between' ? `stopped between targets (target ${n} of ${total} is done; the next has not started)`
         : phase === 'preparing' ? `stopped while target ${n} of ${total} (${JSON.stringify(oneLine(name, 60))}) was being read: nothing had been sent for it`
             : `stopped while target ${n} of ${total} (${JSON.stringify(oneLine(name, 60))}) was in flight: a write request of it (the create, or its pause) was handed to the platform, so its plan MAY EXIST and be ON`;
@@ -367,7 +506,7 @@ export function interruptLine({ phase, n, total, name, made, notAttempted }) {
     // (what the lines above say is not promised: the write base's window closes with the create's answer, --pause-after-create's exists only when asked for, and the id of a plan whose create
     // was answered and is being read back is in the single command's memory — the batch has no way to print it)
     const inFlight = phase === 'in-flight'
-        ? ` There may be no line above this one: the write base prints its line only while a write request is on its way, --pause-after-create prints its own only when that option was asked for, and the id of a plan whose create has already been answered (it is being read back) is held by the single command, not by the batch; find target ${n}'s plan by its exact name (${FIND_PLAN}) BEFORE creating anything again — a 千川 list can show a write only after more than ten seconds, so if the name is not there yet, look again a few seconds later and do not create it again.` : '';
+        ? ` There may be no line above this one: the write base prints its line only while a write request is on its way, --pause-after-create prints its own only when that option was asked for, and the id of a plan whose create has already been answered (it is being read back) is held by the single command, not by the batch; find target ${n}'s plan by its exact name (${findPlan}) BEFORE creating anything again — a 千川 list can show a write only after more than ten seconds, so if the name is not there yet, look again a few seconds later and do not create it again.` : '';
     return `[INTERRUPTED] plan-create-batch: ${where}.${inFlight} Made by this batch before that (${made.length}): ${madeText}. Not attempted, nothing sent for them (${notAttempted.length}): ${restText}. `
         + 'This tool made no retry and cleans nothing up: every plan listed exists until you pause or delete it ('
         + 'qianchuan plan-switch --id <adId> --to off pauses; qianchuan plan-delete --id <adId> --from "<its name>" --execute deletes, and a delete cannot be undone). '
@@ -378,15 +517,16 @@ export function interruptLine({ phase, n, total, name, made, notAttempted }) {
 const sentence = (text) => (/[.!?。！？…]\s*$/.test(text) ? text.trimEnd() : `${text.trimEnd()}.`);
 
 /** The loud line of a batch that stopped at a target (a real run). `blocks` is the whole batch. */
-export function stoppedLine(blocks, summary) {
+export function stoppedLine(blocks, summary, { stoppedUnknown = UNI_WORDS.stoppedUnknown } = {}) {
     const stopped = blocks.find((b) => b.status === STATUS.NOT_VERIFIED);
     const made = blocks.filter((b) => b.createVerified === true);
     const rest = blocks.filter((b) => b.status === STATUS.NOT_ATTEMPTED);
     const paused = summary.paused > 0 ? ` (${summary.paused} read as paused)` : '';
-    const planWords = stopped === undefined ? ''
+    const planWords = (stopped === undefined ? ''
         : stopped.planExists === true ? ` ITS PLAN EXISTS${stopped.adId ? ` (${stopped.adId})` : ''}.`
-            : stopped.planExists === 'unknown' ? ' ITS PLAN MAY EXIST — find it by its exact name before creating anything again.'
-                : ' The platform made no plan for it.';
+            : stopped.planExists === 'unknown' ? stoppedUnknown
+                : ' The platform made no plan for it.')
+        + (stopped?.pausedAnotherPlan === undefined ? '' : ` THE PAUSE WENT TO PLAN ${stopped.pausedAnotherPlan.adId}, NOT TO ITS PLAN: switch plan ${stopped.pausedAnotherPlan.adId} on again if it was on before this run (${stopped.pausedAnotherPlan.switchOn}).`);
     const where = stopped === undefined ? '' : `Stopped at target ${stopped.n} of ${blocks.length} (${JSON.stringify(oneLine(stopped.name, 60))}): ${sentence(stopped.why || 'it is not a verified success')}${planWords} `;
     return `[BATCH_STOPPED] ${where}Created and read back: ${made.length}${paused}. Not attempted, nothing sent for them (${rest.length})${rest.length ? `: ${targetList(rest)}` : ''}. `
         + 'Nothing was retried or cleaned up; the result\'s exists, wayBack and goOn say what is there and the commands.';

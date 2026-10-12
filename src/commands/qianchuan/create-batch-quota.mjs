@@ -79,3 +79,18 @@ export function quotaVerdict({ figures, failure = null, needed }) {
     }
     return { ...shown, remaining, verdict: VERDICT.FITS, blocks: false, note: `${needed} target(s) against ${remaining} left (${usedQuota} of ${totalQuota} used). ${QUOTA_BASIS}` };
 }
+
+/**
+ * The batch of 商品乘方 plans asks for NO quota (`--scene overall`): the figures above are the 标准推广 (feed, CampaignType 1) plan quota, which is not shown to cover a 全域 plan (see the top of this
+ * file) and so not a 商品乘方 plan either, and plan-create-overall-product reads no plan limit (the 乘方 table's 新建 button is gated by one — ListRoi2ProductNotDeleted, NotDeletedParentGray — that the
+ * command does not read): a read the single command does not make is not added by the batch. The result says so in the shape of a verdict, so that a reader of batch.quota finds the same keys.
+ */
+export const QUOTA_NOT_ASKED = 'NOT_ASKED';
+export function quotaNotAsked({ needed }) {
+    return {
+        asked: false, read: false, verdict: QUOTA_NOT_ASKED, blocks: false, needed,
+        basis: 'a batch of 商品乘方 plans asks for no quota: the 标准推广 (feed, CampaignType 1) quota the 全域 batch reads is not shown to cover a 全域 plan, let alone a 商品乘方 plan, and plan-create-overall-product makes no such read',
+        note: 'not read for --scene overall: the quota the 全域 batch reads is the 标准推广 (feed) plan quota, which is not shown to cover a 商品乘方 plan, and plan-create-overall-product reads no plan limit either '
+            + '(its own notes say the 乘方 table\'s 新建 button is gated by one); the platform decides, target by target, and a refusal stops the batch where it happens',
+    };
+}

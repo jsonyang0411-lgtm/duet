@@ -274,15 +274,17 @@ test('--wait-between takes seconds as a plain decimal from 0 to 60; the default 
     assert.equal(cmd.WAIT_BETWEEN_DEFAULT_SECONDS, 2.5);
 });
 
-test('the options of the command: the compact flags and the batch\'s own, the shared write, pause, account and transport options — and none of the single command\'s --name and --product', () => {
+test('the options of the command: the compact flags and the batch\'s own (--scene among them), the shared write, pause, account and transport options — and none of the single command\'s --name, --product and --pair', () => {
     const names = Object.keys(cmd.options).sort();
     for (const name of ['agreement', 'products-each', 'name-template', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'wait-between', 'aavid', 'execute', 'pause-after-create', 'transport',
-        'session-file', 'session-from', 'expect-shop-id', 'expect-user-id', 'expect-aavid', 'no-open', 'out']) {
+        'session-file', 'session-from', 'expect-shop-id', 'expect-user-id', 'expect-aavid', 'no-open', 'out', 'scene']) {
         assert.ok(names.includes(name), name);
     }
     assert.equal(names.includes('name'), false);
     assert.equal(names.includes('product'), false);
-    assert.equal(names.length, 23, names.join(' '));
+    assert.equal(names.includes('pair'), false, 'the pair of plan-create-overall-product is not a batch option either: its compact form is --products-each with --aweme');
+    assert.equal(names.length, 24, names.join(' '));
+    assert.equal(cmd.options.scene.type, 'string');
     assert.equal(cmd.options.execute.type, 'boolean');
 });
 

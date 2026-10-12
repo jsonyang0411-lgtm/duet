@@ -58,6 +58,68 @@ test('the plan id comes from the ANSWER and no pause was asked for: the note say
     closedAll(r);
 });
 
+// ---- the note says WHAT the read is waiting for: a plan the 乘方 table does not list yet, a total that lags, or both (the third real create, 2026-10-12, docs/VALIDATION.md section 58: the row itself came late) ----
+
+/** What the note says after "what is waited for", for a plan found by the answer, ON, with no pause asked for and 3 plans in the baseline: from "so far" on. */
+const COUNTS_AND_TAIL = (counts) => ` so far ${counts}; then one closing read of every listing the last round did not read.`
+    + ` The detail read at the start of the read-back shows plan ${PLAN_ID} ON; this run sent no pause (--pause-after-create was not given) — qianchuan plan-switch --id ${PLAN_ID} --to off pauses it.`
+    + ' 3 plans were listed just before the send; the comparison with the listings after the create is made when this read has ended (the alarm for a plan that went away or changed is said then), and only this process holds those plans.'
+    + ` Stopped now (Ctrl-C), the run ends with no verdict: read qianchuan campaign-detail --id ${PLAN_ID} and qianchuan uni-campaigns --scene all before doing anything, and do NOT create again.`;
+const ANSWERED = `note: the create was answered (the answer names plan ${PLAN_ID}) and its read-back is going on: after 4 reads (12.5 seconds of waiting) `;
+const READING_ON = ' Reading on — reads only, the create is not sent again: at most 4 more reads and 75 seconds more of waiting, 87.5 seconds in all;';
+
+test('a plan the 乘方 table does not list yet while EVERY listing is complete is waited for past the shared waits - and the note says that, not "the plan listings are still not all read to their end"', async () => {
+    const r = await go([...flags(), ...REAL], fresh({ overallLag: 99 }));
+    assert.equal(r.code, 1);
+    assert.equal(item(r).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.equal(noteOf(r), `${ANSWERED}the 商品乘方 table still does not list plan ${PLAN_ID}, although every plan listing was read to its end`
+        + ` — the platform can list a new plan late after a create.${READING_ON}${COUNTS_AND_TAIL(`${PRODUCT} 4 times, the other 5 listings once`)}`);
+    assert.ok(!noteOf(r).includes('not all read to their end') && !noteOf(r).includes('totals lag'), 'no listing is open: no total lags');
+    assert.equal(createsOf(r).length, 1);
+    closedAll(r);
+});
+
+test('a plan that is not listed yet AND a total that lags: the note names both, the plan first', async () => {
+    const r = await go([...flags(), ...REAL], fresh({ overallLag: 99, summaryTotal: lagFor(99) }));
+    assert.equal(r.code, 1);
+    assert.equal(noteOf(r), `${ANSWERED}the 商品乘方 table still does not list plan ${PLAN_ID} and the plan listings are still not all read to their end`
+        + ` — the platform can list a new plan late after a create; the platform's totals lag behind its rows after a create.${READING_ON}${COUNTS_AND_TAIL(`${PRODUCT} 4 times, the other 5 listings once`)}`);
+});
+
+test('a plan that is listed from the start and a total that lags: the note is as it was - the listings are not all read to their end, nothing about the plan', async () => {
+    const r = await go([...flags(), ...REAL], fresh({ summaryTotal: lagFor(99) }));
+    const note = noteOf(r);
+    assert.ok(note.startsWith(`${ANSWERED}the plan listings are still not all read to their end — the platform's totals lag behind its rows after a create.${READING_ON}`), note);
+    assert.ok(!note.includes('does not list plan'), note);
+});
+
+test('listingsLongWaitNote says what is waited for by the LAST round of the record: the plan not listed, the open listings, both, neither known (no record, or a round that did not look for a plan)', () => {
+    const ALL = listings.LISTINGS.map((l) => l.label);
+    const known = { id: PLAN_ID, name: NAME, fromAnswer: true, otherName: null, pauseOption: false, planSwitch: 'on', baselineCount: 3 };
+    const round = (read, planListed, incomplete = []) => ({ read, listings: read === 1 ? ALL : [ALL[0]], incomplete, planListed });
+    const rounds = (planListed) => [round(1, false), round(2, false), round(3, false), round(4, planListed)];
+    const open = [{ listing: ALL[0], rows: 3, total: 2 }];
+    const said = (record) => readback.listingsLongWaitNote({ ...known, record }).split(' Reading on')[0].split('(12.5 seconds of waiting) ')[1];
+    // not listed, nothing open
+    assert.equal(said({ rounds: rounds(false), closing: null, stillIncomplete: [] }),
+        `the 商品乘方 table still does not list plan ${PLAN_ID}, although every plan listing was read to its end — the platform can list a new plan late after a create.`);
+    // not listed and open
+    assert.equal(said({ rounds: rounds(false), closing: null, stillIncomplete: open }),
+        `the 商品乘方 table still does not list plan ${PLAN_ID} and the plan listings are still not all read to their end — the platform can list a new plan late after a create; the platform's totals lag behind its rows after a create.`);
+    // listed (in the last round, though it was not before), open
+    assert.equal(said({ rounds: rounds(true), closing: null, stillIncomplete: open }),
+        'the plan listings are still not all read to their end — the platform\'s totals lag behind its rows after a create.');
+    // listed in the last round and nothing open: nothing to wait for - what the older rounds said does not count
+    assert.equal(said({ rounds: rounds(true), closing: null, stillIncomplete: [] }), 'the plan listings are not settled yet: a listing is not read to its end, or the 商品乘方 table does not list plan ' + `${PLAN_ID} yet.`);
+    // the last round did not look for a plan (planListed null): only the open listings can be said
+    assert.equal(said({ rounds: [round(1, null, open), round(2, null, open), round(3, null, open), round(4, null, open)], closing: null, stillIncomplete: open }),
+        'the plan listings are still not all read to their end — the platform\'s totals lag behind its rows after a create.');
+    // no record, or a record without rounds: both are said as possible
+    for (const record of [null, undefined, { rounds: [], closing: null, stillIncomplete: [] }]) {
+        assert.equal(said(record), `the plan listings are not settled yet: a listing is not read to its end, or the 商品乘方 table does not list plan ${PLAN_ID} yet.`, JSON.stringify(record));
+    }
+});
+
 test('with --pause-after-create and the id from the answer: the note says what the detail read showed (OFF: the pause landed), that the pause was sent before the read-back and that its row tells whether it landed - not that the plan is ON', async () => {
     const r = await go([...flags(), ...REAL, PAUSE], fresh({ summaryTotal: lagFor(99) }));
     const note = noteOf(r);
@@ -147,7 +209,7 @@ test('the counts of the reads are said by listing: the open listing 8 times, the
 
 test('the help says when [OTHER_PLANS_CHANGED] is said and that a stopped run holds the baseline only in its process', () => {
     const text = cmd.help.replace(/\s+/g, ' ');
-    for (const must of ['is said once the patient read of the listings has ended', 'not round by round', 'exists only in its process', 'the long-wait note says how many plans it held']) {
+    for (const must of ['is said once the patient read of the listings has ended', 'not round by round', 'exists only in its process', 'the long-wait note says how many plans it held', 'and also says what is being waited for, where the plan id comes from']) {
         assert.ok(text.includes(must), `the help says: ${must}`);
     }
 });
@@ -157,7 +219,7 @@ test('listingsLongWaitNote: one plan is "1 plan was"; no baseline and no record 
     const one = readback.listingsLongWaitNote(known);
     assert.ok(one.includes(' 1 plan was listed just before the send; the comparison with the listings after the create is made when this read has ended'), one);
     assert.ok(!one.includes('so far'), 'no record: no counts');
-    assert.ok(one.includes('the plan listings are still not all read to their end. Reading on'), 'no record: no cause');
+    assert.ok(one.includes(`the plan listings are not settled yet: a listing is not read to its end, or the 商品乘方 table does not list plan ${PLAN_ID} yet. Reading on`), 'no record: neither is known, both are said as possible');
     const none = readback.listingsLongWaitNote({ ...known, baselineCount: null });
     assert.ok(!none.includes('listed just before the send'), 'no baseline: no sentence about it');
     const ALL = listings.LISTINGS.map((l) => l.label);

@@ -24,7 +24,8 @@ test('PAUSE_KINDS is what it was (three kinds, frozen); the 乘方 kind is in EX
     assert.match(k.lookup, /none of the four 全域 views/, 'a 乘方 plan is not where the 全域 kinds look');
     // the evidence says what the two real creates of 2026-10-10 (docs/VALIDATION.md sections 49 and 51) made true: the request WAS sent for a 乘方 plan twice, each time by the pause after a create; the command plan-switch was not run on one, a start never
     assert.match(k.evidence, /it was sent for a 乘方 plan TWICE, each time as the pause after a real run of plan-create-overall-product \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51\): the first \(07:43-07:47\) was handed to the transport 4 ms after the create's answer, answered at \+338 ms \(VERIFIED_SUCCESS\), the plan read OFF at \+1560 ms; the second \(15:38-15:42\) 3 ms after the answer, answered at \+467 ms \(VERIFIED_SUCCESS\), the plan read OFF at \+1699 ms; /);
-    assert.match(k.evidence, /the command plan-switch itself has not been run on a 乘方 plan \(the real runs of 2026-10-10, section 44, left the switch out on purpose; sections 49 and 51 sent its request only as the pause after a create\) and a start \(--to on\) never; /);
+    assert.match(k.evidence, /the command plan-switch itself ran for real on a 乘方 plan on 2026-10-11 \(section 57: --to on and --to off on a test plan whose start lay two weeks ahead, both VERIFIED_SUCCESS; before that its request had gone out only as the pause after a create, sections 49 and 51\); /);
+    assert.doesNotMatch(k.evidence, /and a start \(--to on\) never/);
     assert.doesNotMatch(k.evidence, /has never been run on a 乘方 plan|neither has plan-create-overall-product|ONCE|the one real run/);
     assert.match(k.evidence, /plan-create-overall-product/);
     assert.match(k.evidence, /needs adOptType and marGoal in the plan's detail/);

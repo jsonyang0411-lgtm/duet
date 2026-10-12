@@ -15,8 +15,8 @@
 // that is missing, and says so (`complete` false). NEVER conclude "nothing is missing" from an incomplete listing, not even when every plan that was listed before is among the rows that came back: a total
 // that is SMALLER than the rows returned is the platform's lag (it counts a plan the rows already show; seen on both real creates of 2026-10-10, docs/VALIDATION.md sections 49 and 51), but this tool does not guess which side is right —
 // the rows may be the whole list and the total late, or the total may be right and the rows a shifted page. The baseline before the send is read once and a listing that is not complete STOPS the send;
-// the listings after the create are read PATIENTLY (readListingsPatiently below: the ones that are not complete are read again after LISTING_LAG_WAITS_MS, reads only; and when that took more than one
-// round, ONE CLOSING PASS follows at once that reads again every listing the final round did not read, so that no read in the comparison is older than the final round), and the comparison is made on
+// the listings after the create are read PATIENTLY (readListingsPatiently below: the ones that are not complete, and the 乘方 table's 商品自选 listing while it does not list the new plan, are read again after
+// LISTING_LAG_WAITS_MS, reads only; and when that took more than one round, ONE CLOSING PASS follows at once that reads again every listing the final round did not read, so that no read in the comparison is older than the final round), and the comparison is made on
 // the last read of each. The snapshot of the send is the last read before it, but the platform's own work between that read and the request is not seen, and a plan that
 // the operator changes or deletes in the page in those seconds looks the same as one the platform did: the advice says to read the plan and decide. The 小店随心推 orders and the 标准推广 plans are in no
 // listing here: whether they were touched stays unread (the acceptance plan reads the 标准推广 list, qianchuan campaigns, before and after).
@@ -147,8 +147,11 @@ export async function readPlanListings(t, account, { day }) {
  * The waits of the read after a create, in ms: the shared READ_BACK_WAITS_MS (2.5, 4 and 6 s) and four of this read-back's own (10, 15, 20 and 30 s) — 87.5 s of waiting in all, at most 8 reads.
  * WHY LONGER than the shared waits: on the first real create (2026-10-10, docs/VALIDATION.md section 49) the 商品乘方 table returned the rows with the new plan and a total that did not count it yet (73 rows against a total of 72), and an independent read 16 s later
  * still disagreed while one 60 s after the create agreed — the platform's total lagged for longer than 12.5 s. The second real create (section 51) lagged the same way (73 rows against a total of 72 in the first six reads) and the total caught up between 37.5 s and 57.5 s of waiting after the first read,
- * in the seventh read (7 reads, 57.5 s of waiting), which these waits cover (87.5 s); a lag that outlasts them (the waits used up) has never been seen on the real platform. The waits are spent only when a listing is not complete (a read that is complete at once is
- * read once, and a run that settles at its first read makes no closing pass); a plan the 商品乘方 table does not list while every listing is complete is waited for as before (READ_BACK_WAITS_MS, four reads).
+ * in the seventh read (7 reads, 57.5 s of waiting), which these waits cover (87.5 s); a lag that outlasts them (the waits used up) has never been seen on the real platform. The third real create (2026-10-12, section 58, the first real batch of 乘方 plans, target 1)
+ * lagged the OTHER way: the 乘方 listing was read four times over 12.5 s, complete each time (72 rows of 72) and without the new plan in any read, so the create row ended ACCEPTED_UNVERIFIED and the batch stopped at target 1; an independent read about
+ * 30 s after the create still did not list the plan, one about 60 s after it did (73 rows against a total of 72, the lag of the total again) — the ROW can come later than 12.5 s too, between about 30 and 60 s after the create. These waits are therefore spent on a
+ * plan that the 商品乘方 table does not list yet exactly as on a listing that is not complete (until 2026-10-12 that plan was given up after the shared waits, four reads, because a plan the table does not list was not known to be a lag that more waiting cures).
+ * The waits are spent only while the read is not settled (a read that is settled at once is read once, and a run that settles at its first read makes no closing pass).
  * Reads only: the create is never repeated.
  */
 export const LISTING_LAG_WAITS_MS = Object.freeze([...READ_BACK_WAITS_MS, 10000, 15000, 20000, 30000]);
@@ -162,8 +165,9 @@ const codeOf = (err) => (typeof err?.code === 'string' && err.code !== '' ? err.
 /**
  * All six listings, read PATIENTLY for the read after a create (the lists lag behind a write, and so do their totals: read-back.mjs readPatiently — reads only). A round reads the listings that are
  * not settled yet — all six in the first round, then only the ones that were not complete (and, for the 商品乘方 table's 商品自选 view, the one that does not list `planId` yet) — and waits
- * `waits[n]` before the next, until every listing is complete and lists the plan (SETTLED) or the waits are used up. When every listing is complete and only the plan is not listed, the waiting ends
- * after the shared number of reads (four), as it always did: a plan the table does not list is not a lag that more waiting is known to cure.
+ * `waits[n]` before the next, until every listing is complete and lists the plan (SETTLED) or the waits are used up (at most `waits.length + 1` reads). A plan the 乘方 table does not list yet is waited for with the same waits as a listing that is not
+ * complete, whether or not every listing is complete (the third real create, 2026-10-12, section 58: the row itself came between 30 and 60 s after the create, with every listing complete all along); when the waits are used up and
+ * the plan is still not listed, the read ends unsettled (`record.settled` false) and the caller's verdict is ACCEPTED_UNVERIFIED.
  * THE CLOSING PASS. A listing that was complete is not read again in the rounds, so after several rounds (up to 87.5 s) its last read is old, and the platform's own effects on other plans — a plan deleted,
  * paused or moved by the create, the new plan filed in a 全域 view — may have landed since: a snapshot made of such reads would be a composite in time, and a comparison on it could end VERIFIED_SUCCESS
  * after a plan went away. So when the rounds were MORE THAN ONE, one closing pass follows at once (no wait, reads only): every listing whose last read is from an earlier round than the final one is read
@@ -196,7 +200,6 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
     const lists = (read) => planId === null || read.rows.some((r) => String(r.id) === planId);
     const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));
     const allSettled = () => LISTINGS.every((l) => settledRead(latest.get(l.key)));
-    const allComplete = () => LISTINGS.every((l) => latest.get(l.key).complete === true);
     // one listing, read; where it failed is kept for the record, the error passes on as it is
     const readAt = async (l, where) => {
         try {
@@ -240,7 +243,7 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
         };
     };
     hold.read = resultOf;
-    await readPatiently(round, () => allSettled() || (allComplete() && rounds.length > READ_BACK_WAITS_MS.length), { waits, pause });
+    await readPatiently(round, allSettled, { waits, pause });
     // the closing pass (see above): what the final round did not read is read again, at once
     const stale = rounds.length > 1 ? LISTINGS.filter((l) => readIn.get(l.key) < rounds.length) : [];
     if (stale.length > 0) {
