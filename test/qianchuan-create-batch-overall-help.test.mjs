@@ -72,8 +72,8 @@ test('the paragraph says that no plan quota is read and why; that a 乘方 plan 
 test('the paragraph is honest about what was done: built and tested offline and run for real ONCE (two targets of one pair each, section 59); what was not run is listed; what plan-create-overall-product ran for real is in its own help — and it claims nothing more', () => {
     const text = paragraph().replace(/\s+/g, ' ');
     assert.match(text, /Availability: previewable; built and tested offline against a fake platform/);
-    assert.match(text, /The batch of 商品乘方 plans ran for real ONCE \(2026-10-12, VALIDATION section 59\): the compact form, two targets of one pair each, --pause-after-create/);
-    assert.match(text, /NOT run for real: a plan file, more than two targets, a pair list of more than one pair, a batch that stops on a platform refusal, an interrupt/);
+    assert.match(text, /The batch of 商品乘方 plans ran for real \(2026-10-12, VALIDATION sections 59 and 60\): the compact form, two targets of one pair each, --pause-after-create; a plan file \(--agreement\) of two targets; a plan file with one target of two pairs/);
+    assert.match(text, /NOT run for real: more than two targets, a batch that stops on a platform refusal, an interrupt while a create is in flight/);
     assert.doesNotMatch(text, /has NOT been run on the real platform: not one target/);
     assert.match(text, /What plan-create-overall-product has run for real is in its own help \(the batch runs that command once per target and adds nothing to it\)/);
     // nothing in it borrows the 全域 batch's real run (docs/VALIDATION.md section 38) as evidence for this one
@@ -95,8 +95,8 @@ test('the file header of the batch says it serves two scenes and what the 乘方
     const header = fs.readFileSync(new URL('../src/commands/qianchuan/plan-create-batch.mjs', import.meta.url), 'utf8').split('\n').slice(0, 60).join('\n');
     assert.match(header, /TWO SCENES/);
     assert.match(header, /--scene overall/);
-    assert.match(header, /ONE real batch \(docs\/VALIDATION\.md section 59\): the compact form, two targets, one pair each, --pause-after-create/);
-    assert.match(header, /NOT run on the real platform: a plan file \(--agreement\), a batch of more than two targets/);
+    assert.match(header, /REAL batches \(docs\/VALIDATION\.md sections 59 and 60\): the compact form, two targets, one pair each, --pause-after-create/);
+    assert.match(header, /NOT run on the real platform: a batch of more than two targets/);
     assert.doesNotMatch(header, /NOT run on the real platform: the batch of 商品乘方 plans/);
     assert.match(header, /ONCE on the real platform, the evening of the same day \(VALIDATION section 38\)/, 'the 全域 sentences are still there');
 });
@@ -111,7 +111,7 @@ test('BR-4: the Availability paragraph at the end of the help is scoped to --sce
     const tail = batch.help.slice(batch.help.lastIndexOf('Availability of --scene uni'));
     assert.ok(tail.startsWith('Availability of --scene uni (the default): previewable; the execution path is verified offline against a fake platform and was run once on the real platform (2026-10-09, VALIDATION section 38)'), tail.slice(0, 120));
     const flatTail = tail.replace(/\s+/g, ' ').trimEnd();
-    assert.match(flatTail, /What each target does is what plan-create-uni-product does, which was run for real\. Availability of --scene overall: previewable; built and tested offline and run for real once \(2026-10-12, VALIDATION section 59: two targets of one pair each with --pause-after-create, both VERIFIED_SUCCESS, then deleted\) — the real run of 2026-10-09 above was a batch of 全域 plans and says nothing about it; not run for real: a plan file, more than two targets, a pair list of more than one pair, a stop on a platform refusal, an interrupt; what plan-create-overall-product has run for real is in its own help\.$/);
+        assert.match(flatTail, /What each target does is what plan-create-uni-product does, which was run for real\. Availability of --scene overall: previewable; built and tested offline and run for real \(2026-10-12, VALIDATION sections 59 and 60: two targets of one pair each with --pause-after-create, a plan file of two targets, a target of two pairs — all VERIFIED_SUCCESS, then deleted — and an interrupt between two targets\) — the real run of 2026-10-09 above was a batch of 全域 plans and says nothing about it; not run for real: more than two targets, a stop on a platform refusal, an interrupt while a create is in flight; what plan-create-overall-product has run for real is in its own help\.$/);
     assert.equal((batch.help.match(/^Availability: /gm) ?? []).length, 0, 'no paragraph is headed with the unscoped word any more');
     assert.equal((batch.help.match(/Availability of --scene /g) ?? []).length, 2, 'the two at the end; the --scene overall paragraph has its own, scoped by where it stands');
     assert.match(paragraph(), /\n {2}Availability: previewable; built and tested offline against a fake platform/);

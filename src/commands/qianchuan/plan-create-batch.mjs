@@ -40,10 +40,11 @@
 // holds what differs — the single command, the kind of plan --pause-after-create is offered for, the planner of the targets (create-batch-plan.mjs; create-batch-overall-plan.mjs), the words of the
 // report (create-batch-report.mjs UNI_WORDS / OVERALL_WORDS), the notes said once (SAID_ONCE / SAID_ONCE_OVERALL) and whether the plan quota is read (a batch of 乘方 plans reads none: create-batch-quota.mjs
 // quotaNotAsked, and why). The stop, the order, the pace, the interrupt and --out are the one implementation. CURRENT VERIFICATION OF THE 乘方 BATCH (2026-10-12): offline (a fake 千川 platform behind
-// the real page transport and the real dispatcher, also in a child process with real signals) and ONE real batch (docs/VALIDATION.md section 59): the compact form, two targets, one pair each, --pause-after-create —
-// each created, paused and read back VERIFIED_SUCCESS, then deleted with plan-delete. An earlier real attempt the same day stopped at target 1 by the batch's own rule (the create's read-back waited 12.5 s for the new plan to be
-// listed and the row came later; repaired, section 59). NOT run on the real platform: a plan file (--agreement), a batch of more than two targets, a pair list of more than one pair, a batch that stops on a refusal of
-// the platform, an interrupt. What plan-create-overall-product ran for real is in its own header (docs/VALIDATION.md sections 49, 51 and 59).
+// the real page transport and the real dispatcher, also in a child process with real signals) and REAL batches (docs/VALIDATION.md sections 59 and 60): the compact form, two targets, one pair each, --pause-after-create —
+// each created, paused and read back VERIFIED_SUCCESS, then deleted with plan-delete; a plan file (--agreement) of two targets in both spellings (pairs; product + aweme), the same; a plan file with one target of TWO pairs, the same;
+// and a SIGINT while the run waited between two targets (exit 130, the batch's line says target 1 is done and target 2 was not started, no second plan). An earlier real attempt stopped at target 1 by the batch's own rule (the
+// create's read-back waited 12.5 s for the new plan to be listed and the row came later; repaired, section 59). NOT run on the real platform: a batch of more than two targets, a batch that stops on a refusal of
+// the platform, an interrupt while a create is in flight. What plan-create-overall-product ran for real is in its own header (docs/VALIDATION.md sections 49, 51 and 59).
 
 import { sleep } from '../../cdp.mjs';
 import { DyError, EXIT, usageError } from '../../errors.mjs';
@@ -134,8 +135,9 @@ than expected (79); nothing is retried or cleaned up; at most ${BATCH_CEILING} t
   create) stops the batch at that target, and anomalies name the plans (their ids and the fields that moved).
   goOn.agreement is a plan file of this scene: run it again with --scene overall --agreement <file> and the options that are not about the targets. batch.scene says overall.
   Availability: previewable; built and tested offline against a fake platform (a preview, a run of several targets with and without --pause-after-create, every way a create and a pause can end, every stop,
-  an interrupt). The batch of 商品乘方 plans ran for real ONCE (2026-10-12, VALIDATION section 59): the compact form, two targets of one pair each, --pause-after-create — both created, paused and read back
-  VERIFIED_SUCCESS, then deleted. NOT run for real: a plan file, more than two targets, a pair list of more than one pair, a batch that stops on a platform refusal, an interrupt. What
+  an interrupt). The batch of 商品乘方 plans ran for real (2026-10-12, VALIDATION sections 59 and 60): the compact form, two targets of one pair each, --pause-after-create; a plan file (--agreement) of two targets;
+  a plan file with one target of two pairs — each created, paused and read back VERIFIED_SUCCESS, then deleted; and an interrupt (SIGINT) between two targets. NOT run for real: more than two
+  targets, a batch that stops on a platform refusal, an interrupt while a create is in flight. What
   plan-create-overall-product has run for real is in its own help (the batch runs that command once per target and adds nothing to it).
 
 What a run does, in order: (1) every argument is checked first — a problem is a usage error and nothing is made, read or sent; (2) the advertiser account is resolved once (--aavid, else the open 千川 tab;
@@ -160,7 +162,7 @@ writing the other way; wayBack lists the pause and delete commands of the plans 
 Availability of --scene uni (the default): previewable; the execution path is verified offline against a fake platform and was run once on the real platform (2026-10-09, VALIDATION section 38): three targets of the compact form, 控成本, with
 --pause-after-create — each created, paused and read back, then deleted with one plan-delete. Never run on the real platform: a plan file (--agreement), a batch of 放量 targets, a batch that stops (NOT_ATTEMPTED, goOn),
 an interrupt. What each target does is what plan-create-uni-product does, which was run for real.
-Availability of --scene overall: previewable; built and tested offline and run for real once (2026-10-12, VALIDATION section 59: two targets of one pair each with --pause-after-create, both VERIFIED_SUCCESS, then deleted) — the real run of 2026-10-09 above was a batch of 全域 plans and says nothing about it; not run for real: a plan file, more than two targets, a pair list of more than one pair, a stop on a platform refusal, an interrupt; what plan-create-overall-product has run for real is in its own help.
+Availability of --scene overall: previewable; built and tested offline and run for real (2026-10-12, VALIDATION sections 59 and 60: two targets of one pair each with --pause-after-create, a plan file of two targets, a target of two pairs — all VERIFIED_SUCCESS, then deleted — and an interrupt between two targets) — the real run of 2026-10-09 above was a batch of 全域 plans and says nothing about it; not run for real: more than two targets, a stop on a platform refusal, an interrupt while a create is in flight; what plan-create-overall-product has run for real is in its own help.
 `;
 
 // ---------------------------------------------------------------------------------------------------------------------

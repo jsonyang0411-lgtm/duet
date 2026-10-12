@@ -26,7 +26,7 @@
 // success; `readBackAdvice` adds, per deviation, the sentence that says what to read next (a detail that still reads scene 0, a pair missing from the creatives, a plan the 乘方 table does not
 // list yet or lists in a 全域 view, a platform that switched 自动拉取抖音号 on).
 //
-// SEEN TWICE: the detail of a plan this create made (2026-10-10, one pair each time, docs/VALIDATION.md sections 49 and 51: the read-back matched in every field); NEVER SEEN: the detail of a plan with two or more pairs. The shape above
+// SEEN TWICE: the detail of a plan this create made (2026-10-10, one pair each time, docs/VALIDATION.md sections 49 and 51: the read-back matched in every field); SEEN with TWO pairs, in one run (2026-10-12, docs/VALIDATION.md section 60: the read-back matched in every field); NEVER SEEN: the detail of a plan with more than two pairs. The shape above
 // is the one of the 72 existing 乘方 plans, of the two plans the upgrade made on 2026-10-10 (section 44) and, for one pair, of the two plans this create made. A key the detail does not carry is read as nothing (null),
 // and nothing is "equal to" nothing: the expectation on it is unmet and says "read null".
 
