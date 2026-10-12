@@ -35,7 +35,7 @@ import { SITES } from '../../sites.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, accountQuery, planPage, planRow, qianchuanContext } from './common.mjs';
-import { OVERALL_DEFAULT_PAGE_SIZE, OVERALL_MAX_PAGE_SIZE, OVERALL_METRICS, readOverallListing } from './overall-campaigns.mjs';
+import { OVERALL_COLUMNS, OVERALL_DEFAULT_PAGE_SIZE, OVERALL_MAX_PAGE_SIZE, OVERALL_PAGE_VIEWS, readOverallListing } from './overall-campaigns.mjs';
 
 const PRODUCT_METRICS = [
     'stat_cost_for_roi2', 'stat_cost_for_roi2_primary', 'total_pay_order_count_for_roi2', 'total_pay_order_count_for_roi2_primary',
@@ -72,7 +72,7 @@ export const BIDS = Object.freeze({
 
 export const options = {
     ...LIST_OPTIONS, ...ACCOUNT_OPTIONS,
-    goal: { type: 'string' }, scene: { type: 'string' }, view: { type: 'string' }, bid: { type: 'string' },
+    goal: { type: 'string' }, scene: { type: 'string' }, 'overall-columns': { type: 'string' }, view: { type: 'string' }, bid: { type: 'string' },
     start: { type: 'string' }, end: { type: 'string' }, 'no-optional': { type: 'boolean' },
     ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
@@ -85,6 +85,8 @@ export const help = `dy qianchuan uni-campaigns — 全域推广 · 推商品 pl
   --scene <s>          uni (the 全域推广 table, adlabScene 0 — the default and what this command always read) | overall (the 商品乘方 table, adlabScene 1) | all (both, one after the other)
   --view <v>           product (商品自选) | shop (全店托管) | all (default: both)
   --bid <b>            custom (控成本投放) | nobid (放量投放) | all (default: both); the 商品乘方 table has custom only (nobid with --scene overall or all is a usage error)
+  --overall-columns <c>  page (default) | cost — the columns of the 商品乘方 table's rows (--scene overall or all): page = the 乘方 page's own dataset and columns for the view (商品自选 30, 全店托管 14:
+                       综合营销ROI, 综合成本, 净成交金额, 成交笔数, …), cost = the one-metric request of earlier versions (stat_cost_for_roi2 only)
   --start <date>       data window start, YYYY-MM-DD (default: the --end date — today, Beijing time, as the page, when neither is given); the window of every stats figure
   --end <date>         data window end (default: today)
   --no-optional        skip list-optional (then the diagnosis column is unknown; over --transport http it is always skipped,
@@ -105,8 +107,13 @@ requests, taken from the page code and answered by the platform on 2026-10-09: P
 (SophonxDataSetKey overall_roi_promotion_list_for_product, SmartBidType 0, the window --start..--end, newest first), page after page until the total is reached; the list answer carries no total of its
 own. The page size defaults to 100 here (20 for uni; at most 100 for both). Only 控成本 plans exist in that table, so --bid nobid with --scene overall or all is a usage error; the views are the same two,
 商品自选 and 全店托管. Every row of an overall listing must read adlabScene 1: a row of another scene means the platform ignored the scene, and the command fails (SCHEMA_MISMATCH) instead of mixing two tables.
-list-optional is not asked for the 商品乘方 table (its request was never captured), so status.diagnosis is null there (the result's optional says so). A 乘方 row's stats hold ONE figure,
-stat_cost_for_roi2 (the one metric the request asks for), read like the figures below; what the text below says of the 全域 request's 28 / 16 metrics does not apply to it. Whether the
+list-optional is not asked for the 商品乘方 table (its request was never captured), so status.diagnosis is null there (the result's optional says so). A 乘方 row's stats hold the columns of
+--overall-columns: page (the default) is the request the 乘方 page itself sends on an account whose 乘方 table is that React page (/overall-prom; captured 2026-10-12): SophonxDataSetKey
+overall_roi_promotion_list_for_product_v2 with 30 metrics for 商品自选 (15 columns, each beside its _primary) and overall_roi_unishop_promotion_list_for_product_v2 with 14 for 全店托管, AdFilter.IsOverallRoi 1,
+NeedRequestOptional true, Dimensions ["dynamic_external_action"]; the figures are cells { value, valueStr, controlType } as in the 全域 table. 综合营销ROI is total_prepay_and_pay_settle_overall_roi2_1h and equals
+净成交金额 (total_order_settle_amount_for_roi2_1h) ÷ 综合成本 (stat_cost_for_overall_roi2): a 乘方 plan's goal (roi2Goal) is compared with THAT figure. On the account it was tried on IsOverallRoi 1 hid no plan (every row of the
+list-summary total came back; the summary is asked without it — a table it did cut would read as an incomplete listing); on an account whose 乘方 table is not that page the platform may refuse the v2 datasets: then
+--overall-columns cost asks for stat_cost_for_roi2 alone, as earlier versions did. What the text below says of the 全域 request's 28 / 16 metrics does not apply to the 乘方 rows. Whether the
 platform answers the two requests over --transport http has not been tried. Every row says its scene: adlabScene (the platform's number, read by the page's own kind test) and scene
 (uni | overall; null when the platform gave none).
 complete is PER LISTING — one view of ONE scene read to its end — and the result's complete means "every listing was". It is not a statement about the account: the plans of the scene you did not ask
@@ -233,6 +240,8 @@ export async function run(opts, ctx) {
     if (start > end) throw usageError('--start is after --end');
     const paging = listOptions(opts, { defaultPageSize: 20, maxPageSize: 100 });
     // the 商品乘方 table is read a page of up to 100 rows at a time (100 is what answered); every option error is raised here, before any transport exists
+    const overallColumns = opts['overall-columns'] ?? 'page';
+    if (!OVERALL_COLUMNS.includes(overallColumns)) throw usageError(`--overall-columns must be page or cost (got ${JSON.stringify(String(overallColumns).slice(0, 40))})`);
     const overallPaging = scenes.includes('overall')
         ? listOptions(opts, { defaultPageSize: OVERALL_DEFAULT_PAGE_SIZE, maxPageSize: OVERALL_MAX_PAGE_SIZE }) : null;
     // A malformed --aavid is refused before any transport exists (qianchuanContext checks it again, but only afterwards).
@@ -294,14 +303,15 @@ export async function run(opts, ctx) {
         if (scenes.includes('overall')) {
             // The 商品乘方 table (overall-campaigns.mjs): 控成本 only, the total from list-summary, list-optional never asked.
             for (const view of views) {
-                const { list, notes } = await readOverallListing({
+                const { list, notes, metrics } = await readOverallListing({
                     t, site, account, label: `乘方 推商品 › ${VIEWS[view].label} › ${BIDS.custom.label}`, uniPromShopView: VIEWS[view].uniPromShopView,
-                    start, end, paging: overallPaging, raw: Boolean(opts.raw),
+                    start, end, paging: overallPaging, raw: Boolean(opts.raw), columns: overallColumns,
                 });
                 listings.push({
                     scene: 'overall', view: VIEWS[view].label, bid: BIDS.custom.label,
                     request: { mar_goal: 1, adlabScene: 1, uniPromShopView: VIEWS[view].uniPromShopView, smartBidType: BIDS.custom.smartBidType },
-                    statsWindow: { start, end }, statsMetrics: [...OVERALL_METRICS],
+                    statsWindow: { start, end }, statsMetrics: metrics,
+                    ...(overallColumns === 'page' ? { statsDataset: OVERALL_PAGE_VIEWS[VIEWS[view].uniPromShopView].dataset } : {}),
                     ...list, ...(notes.length ? { notes } : {}),
                 });
             }

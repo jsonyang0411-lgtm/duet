@@ -2271,3 +2271,29 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 **没验过的**：商品上有互斥计划（同商品同抖音号的全域放量 / 标准计划）时启动乘方计划——页面说它们会被暂停，这一点没见过；开始日已到、会真的投放的计划的启动（用户说先不做）；一次开 / 关两条以上乘方计划。
 
 `plan-switch` 和乘方表说明里「对乘方计划从没发过开」的几句已改，有测试钉着。整套离线测试在这一轮集成的干净导出上 10562 条（10561 通过、0 失败、1 跳过，467 个测试文件）。这一节写下时还没有推到 GitHub（推要用户当轮说；之后有没有推，看 GitHub 上最新提交的说明）。
+
+## 五十八、乘方表带上页面自己的列（成交、ROI）；`plan-edit-detail` 读得了全店托管的放量计划（2026-10-12，真实平台只读；业务写 0）
+
+用户 2026-10-12 把第二台 Mac 上真实读平台时发现的两个小问题交来：「修复这个问题并推送」。第二台 Mac 的读都是只读的；这里的核对也全是只读的（没有一个业务写）。
+
+### 1. `uni-campaigns --scene overall|all` 读不到乘方计划的成交和 ROI
+
+**原因**：乘方表的读请求（第三十六节从页面代码取来的）用数据集 `overall_roi_promotion_list_for_product`，`Metrics` 只有 `stat_cost_for_roi2` 一个，所以每行 `stats` 只有消耗。**用页面自己的请求核对**：用 `capture --with-values --block-writes` 在后台标签页里打开乘方页 `/overall-prom`（要带 `?aavid=`，不带的话页面回到首页），录下它自己发的列表请求（结果文件在仓库外）：页面不用这个数据集，而是 `overall_roi_promotion_list_for_product_v2`（商品自选，30 个 metric＝15 列各带一个 `_primary`）和 `overall_roi_unishop_promotion_list_for_product_v2`（全店托管，14 个 metric）；`AdFilter` 多一个 `IsOverallRoi: 1`，`Params` 多 `NeedRequestOptional: true` 和 `Dimensions: ["dynamic_external_action"]`；键的顺序也记下了。两份 metric 清单与第二台 Mac 的同事报告一致，已逐项、连顺序一起对过。
+
+**改动**：`overallBody` / `readOverallListing` 多一个参数 `columns`（`'cost'` 是原来的一个 metric 的请求，`'page'` 是页面自己的那一份）；`uni-campaigns` 多一个选项 `--overall-columns page|cost`，**默认 `page`**；每个乘方列表在结果里写明它要的 metric（`statsMetrics`）和数据集（`statsDataset`）。**别处读乘方表的代码**（新建乘方计划的读回、写命令）仍用原来的请求，一个字节没变——`IsOverallRoi` 这个页面自己的数据范围选择曾被怀疑会藏计划，所以安全相关的读回不跟着变。口径：`total_prepay_and_pay_settle_overall_roi2_1h`＝综合营销ROI，`stat_cost_for_overall_roi2`＝综合成本，`total_order_settle_amount_for_roi2_1h`＝净成交金额（平台列配置里的中文名）；乘方计划的目标（成本项 [3, 4]、`deepExternalAction` 576）是和综合营销ROI 比的。
+
+**线上只读核对**（本机，页面传输，用这一版的代码）：近 3 天与近 30 天两个窗口，商品自选 72 行（＝`list-summary` 的总数，`complete` 真）、全店托管 0 行；新旧两种请求的 72 个计划 ID 相同，除 `stats` 外每一行每个字段相同，消耗数逐行相同，没有空格子。30 天窗口里 15 个计划有消耗、3 个有净成交：**综合营销ROI ＝ 净成交金额 ÷ 综合成本，三个相对差都是 0**（与同事报告一致）。`IsOverallRoi: 1` 在这个账户上没有藏计划（`list-summary` 不带它，藏了就会读成「不完整」）。
+
+**没验过**：乘方表不是这个 React 页的账户上，平台是否答 v2 数据集（答不了时读会报错，`--overall-columns cost` 是退路）；HTTP 传输下的这个请求；`NeedRequestOptional: true` 之后页面接着发的 `list-optional`（工具不问，诊断标签仍是空）。
+
+### 2. `plan-edit-detail` 读全店托管 › 放量计划报 SCHEMA_MISMATCH
+
+**原因**：读表单详情的读取器（`formFacts`）要求每个创意条目的 `isUserEdit` 是布尔值；这条计划的 14 个条目（只读，一次 `adDetail` GET）只有 `productId` 和 `createCreativeInfo`，没有 `isUserEdit`。`--raw` 也失败，因为它先读出再校验才输出。（同事说的）
+
+**改动**：读命令 `plan-edit-detail` 容忍**缺失**的 `isUserEdit`（读作 null＝不知道）并在 `editForm.reasons` 里写明「N 个条目里有 M 个缺 `isUserEdit`，这个答案不是表单重建所依据的形状」，加上本来就有的放量、全店托管两条理由；存在但不是布尔值的仍是 SCHEMA_MISMATCH。`--raw` 改成不校验就输出平台的答案（乘方计划两个答案都在），读取器读不了时在旁边多一个 `formReader { rebuildable: false, problem }`（只有字段名和类型）。**写命令一个字没变**：它们照旧严格读，这个计划上 `plan-edit-qcpx` 等仍是 SCHEMA_MISMATCH、什么都不发（测试钉着）。线上只读：这条计划不带 `--raw` 读得出（放量、14 个商品、14 个条目 `isUserEdit` 为 null、三条理由），带 `--raw` 返回全部 67 个键。
+
+### 3. 记一笔、没修
+
+同一天连续读了大约 50 个计划详情之后，`uni-campaigns` 读「全店托管 › 放量投放」第 1 页报过一次 `status_code 2001 获取绑定抖音号信息失败`，紧接着重跑就正常了。这里没有复现（本机的普查是 72 个详情，没有碰到）；工具不重试，按平台原话报错。
+
+整套离线测试在这一轮集成的干净导出上 10579 条（10578 通过、0 失败、1 跳过，469 个测试文件）；变异表 `tools/qc-overall-scene-mutants.mjs` 一份 193 条（新加 10 条），受影响的 7 条原有条目改指新的行，全被杀死。这一节连同它所在的提交，按用户「修复这个问题并推送」的话作为下一个快照推到 GitHub（之后有没有再推，看 GitHub 上最新提交的说明）。

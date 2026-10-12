@@ -25,7 +25,7 @@ import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } f
 import { supportReasons } from './edit-form-body.mjs';
 import { ADDETAIL_PATH, formGaps, projectFacts } from './edit-form-detail.mjs';
 import { foreignCreativeSourceReasons, overallSupportReasons } from './edit-overall-body.mjs';
-import { projectOverallFacts, readPlanForEdit } from './edit-overall-detail.mjs';
+import { projectOverallFacts, readPlanForEdit, readPlanRaw } from './edit-overall-detail.mjs';
 
 export const options = {
     ...ACCOUNT_OPTIONS, id: { type: 'string' }, raw: { type: 'boolean' },
@@ -55,6 +55,11 @@ brother) and the same plan / products / operations / editable blocks; editForm.r
 auto-pull, self-selected materials, a brother plan, a stored creativeSource that is not the name of its 抖音号, …). A detail that names a scene neither 0 nor 1 is a reason of its own (the whole-form
 commands refuse it). That read is built from the saved page code and ran for real on 2026-10-11 (read-only: each of the account's 72 乘方 plans once — all one product and one 抖音号 — and the tool's test plan between its edits;
 docs/VALIDATION.md section 52); --raw keeps both answers.
+Plans the form is not rebuilt for: a 全店托管 or 放量 plan's creative entries are { productId, createCreativeInfo } with no isUserEdit (read live 2026-10-12). The read reads such an answer —
+creatives[].isUserEdit is null (unknown) and editForm.reasons says that the key is missing, beside the 放量 / 全店托管 reasons — while the write commands, which rebuild the form from that key, still
+refuse the answer as SCHEMA_MISMATCH (nothing is sent). A key that is there and is not true/false, or any other change of the answer's shape, is SCHEMA_MISMATCH here as before.
+--raw is the platform's answer whatever the form reader thinks of it: when the reader cannot read it, formReader { rebuildable: false, problem } stands beside raw with the reader's words (field names
+and kinds, never a value); a platform refusal (a plan that does not exist, a wall) is still the command's failure.
 `;
 
 export async function run(opts, ctx) {
@@ -66,9 +71,13 @@ export async function run(opts, ctx) {
     const t = await makeTransport(site, opts, ctx);
     try {
         const account = await qianchuanContext(t, opts);
-        const read = await readPlanForEdit(t, account, opts.id);
+        if (opts.raw) {
+            // the platform's own answer, whatever the form reader makes of it (a 全店托管 放量 plan's entries lack isUserEdit): the reader's verdict, if it has one, stands beside it
+            const rawRead = await readPlanRaw(t, account, opts.id);
+            return { result: { site: site.id, command: 'plan-edit-detail', id: opts.id, raw: rawRead.json, ...(rawRead.kind === 'overall' ? { first: rawRead.first } : {}), ...(rawRead.problem === null ? {} : { formReader: { rebuildable: false, problem: rawRead.problem } }) } };
+        }
+        const read = await readPlanForEdit(t, account, opts.id, { lenient: true });
         const { json, facts } = read;
-        if (opts.raw) return { result: { site: site.id, command: 'plan-edit-detail', id: opts.id, raw: json, ...(read.kind === 'overall' ? { first: read.first } : {}) } };
         if (read.kind === 'overall') {
             const reasons = [...formGaps(facts), ...overallSupportReasons(facts, null), ...foreignCreativeSourceReasons(facts)];
             return {

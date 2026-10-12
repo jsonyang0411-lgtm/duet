@@ -223,9 +223,10 @@ export async function readSectional(t, account, id) {
 
 /**
  * The first read of a whole-form command: the 全域 GET adDetail, exactly as ever, and — only when its answer says the plan is a 乘方 plan (sceneOfFirstRead) — the sectional read.
+ * `lenient` (the READ command only): the creative entries may lack isUserEdit (edit-form-detail.mjs formFacts); a write command never passes it.
  * @returns {Promise<{ kind: 'uni', json: object, facts: object, sceneReason: string|null } | { kind: 'overall', first: object, json: object, facts: object }>}  sceneReason: unplacedSceneReason of the answer
  */
-export async function readPlanForEdit(t, account, id) {
+export async function readPlanForEdit(t, account, id, { lenient = false } = {}) {
     const site = SITES.qianchuan;
     const what = `编辑表单 adDetail ${id}`;
     const first = await readJson(t, site, accountGet(site, account, ADDETAIL_PATH, adDetailQuery(id)), { what });
@@ -233,7 +234,26 @@ export async function readPlanForEdit(t, account, id) {
         const { json, facts } = await readSectional(t, account, id);
         return { kind: 'overall', first, json, facts };
     }
-    return { kind: 'uni', json: first, facts: formFacts(first, id, what), sceneReason: unplacedSceneReason(first) };
+    return { kind: 'uni', json: first, facts: formFacts(first, id, what, { lenient }), sceneReason: unplacedSceneReason(first) };
+}
+
+/**
+ * The same reads as readPlanForEdit, kept as the platform sent them and NEVER judged: the first GET and — only when it names a 乘方 plan — the sectional POST. For `plan-edit-detail --raw`, whose
+ * contract is the platform's own answer: a shape the form reader does not know must not stop it. `problem` is what the form reader would have said about the answer (its SCHEMA_MISMATCH words, a
+ * message of field names and kinds, never a value), or null when it reads the answer.
+ * @returns {Promise<{ kind: 'uni'|'overall', json: object, first: object, problem: string|null }>}
+ */
+export async function readPlanRaw(t, account, id) {
+    const site = SITES.qianchuan;
+    const what = `编辑表单 adDetail ${id}`;
+    const first = await readJson(t, site, accountGet(site, account, ADDETAIL_PATH, adDetailQuery(id)), { what });
+    const judge = (fn) => { try { fn(); return null; } catch (e) { if (e?.code === 'SCHEMA_MISMATCH') return String(e.message).slice(0, 600); throw e; } };
+    if (sceneOfFirstRead(first) === 'overall') {
+        const sectionalWhat = `乘方编辑表单 adDetailSectional ${id}`;
+        const json = await readJson(t, site, sectionalRequest(account, id), { what: sectionalWhat });
+        return { kind: 'overall', json, first, problem: judge(() => overallFacts(json, id, sectionalWhat)) };
+    }
+    return { kind: 'uni', json: first, first, problem: judge(() => formFacts(first, id, what)) };
 }
 
 /**

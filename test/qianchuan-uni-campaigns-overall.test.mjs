@@ -81,7 +81,8 @@ const summaries = (r) => bodies(r, SUMMARY);
 const overallLists = (r) => bodies(r, REQUIRED).filter((b) => b.Params);
 const uniLists = (r) => bodies(r, REQUIRED).filter((b) => !b.Params);
 const seen = (r) => r.factory.sent.map((s) => `${s.method} ${s.path}`);
-const OVERALL = ['--scene', 'overall'];
+// (the tests of this file pin the one-metric request of earlier versions, so they ask for it by name: --overall-columns cost; the page's own columns, the default, have their own file)
+const OVERALL = ['--scene', 'overall', '--overall-columns', 'cost'];
 
 // ---- the two requests, as the page builds them ---------------------------------------------------------------------------------------
 
@@ -762,7 +763,8 @@ test('the help names the option, the two tables, the requests, the one figure, t
     assert.match(h, /The page size defaults to 100 here \(20 for uni; at most 100 for both\)/);
     assert.match(h, /Every row of an overall listing must read adlabScene 1: a row of another scene means the platform ignored the scene, and the command fails \(SCHEMA_MISMATCH\)/);
     assert.match(h, /list-optional is not asked for the 商品乘方 table \(its request was never captured\), so status\.diagnosis is null there/);
-    assert.match(h, /A 乘方 row's stats hold ONE figure, stat_cost_for_roi2/);
+    assert.match(h, /A 乘方 row's stats hold the columns of --overall-columns: page \(the default\)/);
+    assert.match(h, /--overall-columns cost asks for stat_cost_for_roi2 alone, as earlier versions did/);
     assert.match(h, /Every row says its scene: adlabScene \(the platform's number, read by the page's own kind test\) and scene \(uni \| overall; null when the platform gave none\)/);
     assert.match(h, /complete is PER LISTING — one view of ONE scene read to its end — and the result's complete means "every listing was"\. It is not a statement about the account/);
     assert.match(h, /completeMeans in the result says so for the run/);
@@ -776,9 +778,10 @@ test('the help gives no live count of the account (no plan number, no figure)', 
     assert.doesNotMatch(uni.help, /\b9\d{9,}\b/);
 });
 
-test('the option table lists --scene (a string option) and nothing else new — besides the two options every list command shares (--fields, --format: src/list-output.mjs)', () => {
+test('the option table lists --scene and --overall-columns (string options) and nothing else new — besides the two options every list command shares (--fields, --format: src/list-output.mjs)', () => {
     assert.deepEqual(uni.options.scene, { type: 'string' });
-    assert.deepEqual(Object.keys(uni.options).sort(), ['aavid', 'bid', 'end', 'expect-aavid', 'expect-shop-id', 'expect-user-id', 'fields', 'format', 'goal', 'limit', 'max-pages', 'no-open', 'no-optional', 'out', 'page-size', 'raw', 'scene', 'session-file', 'session-from', 'start', 'transport', 'view']);
+    assert.deepEqual(uni.options['overall-columns'], { type: 'string' });
+    assert.deepEqual(Object.keys(uni.options).sort(), ['aavid', 'bid', 'end', 'expect-aavid', 'expect-shop-id', 'expect-user-id', 'fields', 'format', 'goal', 'limit', 'max-pages', 'no-open', 'no-optional', 'out', 'overall-columns', 'page-size', 'raw', 'scene', 'session-file', 'session-from', 'start', 'transport', 'view']);
 });
 
 test('the 乘方 reader names its listing for readList (`listing: label` — the line-by-line output of the list commands, --format ndjson, fails at the second listing without it) and reads the summary before the first page', async () => {

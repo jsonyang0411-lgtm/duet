@@ -134,7 +134,7 @@ const materialList = (v, what, where) => (v === undefined || v === null ? [] : l
  *   enableStarCreative, overallRoiCostItems, creatives, goods (channel: null, an integer or an object), boundUserIds, planCreativeUserId, adOptType, adDeliveryType,
  *   adDeliveryName, modifyTime, operations, editable: { allowed, reason } }
  */
-export function formFacts(json, id, what) {
+export function formFacts(json, id, what, { lenient = false } = {}) {
     const data = objectField(json, 'data', what);
     const info = data.adDetailInfo;
     if (!isObject(info) || Object.keys(info).length === 0) {
@@ -163,7 +163,8 @@ export function formFacts(json, id, what) {
         const proc = cci.proceduralCreative === undefined || cci.proceduralCreative === null ? {} : objOf(cci.proceduralCreative, what, `${where}.createCreativeInfo.proceduralCreative`);
         return {
             productId: idOf(c.productId, what, `${where}.productId`),
-            isUserEdit: boolOf(c.isUserEdit, what, `${where}.isUserEdit`),
+            // (lenient — the READ command only: a 全店托管 or 放量 plan's entries are { productId, createCreativeInfo } with no isUserEdit; the write commands read the key strictly, as ever, and the gap is a reason, see formGaps)
+            isUserEdit: lenient && (c.isUserEdit === undefined || c.isUserEdit === null) ? null : boolOf(c.isUserEdit, what, `${where}.isUserEdit`),
             creativeType: intOf(cci.creativeType, what, `${where}.createCreativeInfo.creativeType`),
             hideInAweme: boolOf(setting.hideInAweme, what, `${where}.createCreativeInfo.creativeSetting.hideInAweme`),
             iesCoreUserId: idOf(setting.iesCoreUserId, what, `${where}.createCreativeInfo.creativeSetting.iesCoreUserId`),
@@ -222,9 +223,14 @@ export function formFacts(json, id, what) {
 
 /** The form cannot be built for a 控成本 plan without its ROI goal (the ROI field's edit initializer reads Number(ecpRoi2Goal); Number(undefined) is NaN, which JSON sends as null). */
 export function formGaps(facts) {
-    return facts.smartBidType === 0 && facts.ecpRoi2Goal === null
+    const gaps = facts.smartBidType === 0 && facts.ecpRoi2Goal === null
         ? ['adDetailInfo.ecpRoi2Goal is missing for a 控成本 plan: the ROI field\'s edit initializer reads Number(ecpRoi2Goal), and the form would send null']
         : [];
+    const noEdit = facts.creatives.map((c, i) => (c.isUserEdit === null ? i : -1)).filter((i) => i >= 0);
+    if (noEdit.length > 0) {
+        gaps.push(`adDetailInfo.createMultiProductsCreative[${noEdit.slice(0, 3).join(', ')}${noEdit.length > 3 ? ', …' : ''}].isUserEdit is missing (${noEdit.length} of ${facts.creatives.length} creative entries): the form's update copies that key into every entry it sends, and a 全店托管 or 放量 plan's entries carry only productId and createCreativeInfo — this answer is not the shape the form is rebuilt from`);
+    }
+    return gaps;
 }
 
 /** Ask the platform for plan `id` the way the edit page does, and check the answer. One GET. Returns { json, facts }. */

@@ -23,6 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const Q = 'src/commands/qianchuan/';
 const SCENE = 'test/qianchuan-plan-scene.test.mjs';
 const OVERALL = 'test/qianchuan-uni-campaigns-overall.test.mjs';
+const OVERALL_PAGE = 'test/qianchuan-uni-campaigns-overall-page.test.mjs';
 const STATS = 'test/qianchuan-uni-campaigns-stats.test.mjs';
 const LIVE = 'test/qianchuan-live-lifecycle.test.mjs';
 const SHARED = [SCENE, OVERALL, STATS, 'test/qianchuan-plan-state.test.mjs'];
@@ -31,8 +32,8 @@ const SHARED = [SCENE, OVERALL, STATS, 'test/qianchuan-plan-state.test.mjs'];
 const M = (file, tests) => (id, what, find, replace, explained) => ({ id, file: `${Q}${file}`, tests, what, find, replace, explained });
 const C = M('common.mjs', SHARED);
 const S = M('plan-state.mjs', [SCENE, 'test/qianchuan-plan-state.test.mjs']);
-const O = M('overall-campaigns.mjs', [OVERALL, STATS]);
-const U = M('uni-campaigns.mjs', [OVERALL, STATS, SCENE]);
+const O = M('overall-campaigns.mjs', [OVERALL, OVERALL_PAGE, STATS]);
+const U = M('uni-campaigns.mjs', [OVERALL, OVERALL_PAGE, STATS, SCENE]);
 const E = M('plan-edit-schedule.mjs', [SCENE, 'test/qianchuan-plan-edit-schedule.test.mjs']);
 const A = M('plan-edit-aigc.mjs', [SCENE, 'test/qianchuan-plan-edit-aigc.test.mjs']);
 const L = (file, tests = []) => M(file, [SCENE, ...tests]);
@@ -105,16 +106,16 @@ export const MUTANTS = [
     O('O05', 'the list body asks for the total', `Params: {\n            DiscardTotalNum: true,`, `Params: {\n            DiscardTotalNum: false,`),
     O('O06', 'the list body asks for no metric', `Metrics: [...OVERALL_METRICS], ListAdsModules`, `Metrics: [], ListAdsModules`),
     O('O07', 'the list body asks for one more module', `export const OVERALL_MODULES = Object.freeze([10, 4, 20]);`, `export const OVERALL_MODULES = Object.freeze([10, 4, 20, 25]);`),
-    O('O08', 'the list is sorted oldest first', `OrderBy: { Field: 'create_time', Type: 2 }`, `OrderBy: { Field: 'create_time', Type: 1 }`),
+    O('O08', 'the list is sorted oldest first', `            OrderBy: { Field: 'create_time', Type: 2 }, PageParams: { Page: page, PageSize: pageSize },\n            Metrics: [...OVERALL_METRICS]`, `            OrderBy: { Field: 'create_time', Type: 1 }, PageParams: { Page: page, PageSize: pageSize },\n            Metrics: [...OVERALL_METRICS]`),
     O('O09', 'the summary body has no AdlabMode', `MarGoal: 1, AdlabMode: 1, AdlabScene: ADLAB_SCENE_OVERALL, SmartBidType: OVERALL_BID,\n            UniPromShopFilter`, `MarGoal: 1, AdlabScene: ADLAB_SCENE_OVERALL, SmartBidType: OVERALL_BID,\n            UniPromShopFilter`),
     O('O10', 'the summary window starts at the end date', `StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\`,\n        },\n        Metrics: [], aavid,`, `StartTime: \`\${end} 00:00:00\`, EndTime: \`\${end} 23:59:59\`,\n        },\n        Metrics: [], aavid,`),
-    O('O11', 'the list window ends on the start date', `DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },`, `DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${start} 23:59:59\` },`),
+    O('O11', 'the list window ends on the start date', `                DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },\n                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`, `                DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${start} 23:59:59\` },\n                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`),
     O('O12', 'the list always asks for the first view', `UniPromShopFilter: { UniPromShopView: uniPromShopView },\n            },\n            OrderBy`, `UniPromShopFilter: { UniPromShopView: 1 },\n            },\n            OrderBy`),
     O('O13', 'the summary is read from another field', `'totalNum', what);\n}`, `'total', what);\n}`),
     O('O15', 'a row of another scene is accepted', `if (adlabScene !== ADLAB_SCENE_OVERALL) {\n            throw mismatch`, `if (false) {\n            throw mismatch`),
     O('O16', 'the scene of a row is read leniently', `const { adlabScene } = sceneOf(ad, { what });`, `const { adlabScene } = sceneOf(ad);`),
     O('O17', 'an empty page may not leave out adGoodsMap', `adGoodsMap: data.adGoodsMap ?? {}, pagination`, `adGoodsMap: data.adGoodsMap, pagination`),
-    O('O19', 'the pagination must carry a total', `{ totalRequired: false, stats: { metrics: OVERALL_METRICS, raw } }`, `{ totalRequired: true, stats: { metrics: OVERALL_METRICS, raw } }`),
+    O('O19', 'the pagination must carry a total', `{ totalRequired: false, stats: { metrics, raw } }`, `{ totalRequired: true, stats: { metrics, raw } }`),
     O('O20', 'a list that ran out before the total says nothing', `if (answer.list.length === 0 && rowsSoFar < summaryTotal) {`, `if (false) {`),
     O('O21', 'the rows read so far are not counted', `            rowsSoFar += answer.list.length;\n`, ``),
     O('O22', 'the page reader reports no total (the short-page rule decides)', `return { list: answer.list, total: summaryTotal };`, `return { list: answer.list, total: null };`),
@@ -146,8 +147,8 @@ export const MUTANTS = [
     U('U11', 'a 乘方 listing says adlabScene 0', `request: { mar_goal: 1, adlabScene: 1, uniPromShopView`, `request: { mar_goal: 1, adlabScene: 0, uniPromShopView`),
     U('U12', 'a 全域 listing is not marked', `                    scene: 'uni', view: VIEWS[view].label, bid: BIDS[bid].label,`, `                    view: VIEWS[view].label, bid: BIDS[bid].label,`),
     U('U13', 'the result does not list the scenes it read', `goal: 'product', scenes, window: { start, end },`, `goal: 'product', window: { start, end },`),
-    U('U14', 'the 乘方 scene reads every view whatever --view says', `            for (const view of views) {\n                const { list, notes } = await readOverallListing({`, `            for (const view of Object.keys(VIEWS)) {\n                const { list, notes } = await readOverallListing({`),
-    U('U15', 'a 乘方 listing does not say its figures', `statsWindow: { start, end }, statsMetrics: [...OVERALL_METRICS],`, `statsWindow: { start, end },`),
+    U('U14', 'the 乘方 scene reads every view whatever --view says', `            for (const view of views) {\n                const { list, notes, metrics } = await readOverallListing({`, `            for (const view of Object.keys(VIEWS)) {\n                const { list, notes, metrics } = await readOverallListing({`),
+    U('U15', 'a 乘方 listing does not say its figures', `statsWindow: { start, end }, statsMetrics: metrics,`, `statsWindow: { start, end },`),
     U('U16', 'a bad --scene is not a usage error', `if (!Object.hasOwn(SCENE_CHOICES, v)) throw usageError(`, `if (false) throw usageError(`),
     U('U17', 'SCENE_CHOICES is read through the prototype', `if (!Object.hasOwn(SCENE_CHOICES, v)) throw`, `if (!(v in SCENE_CHOICES)) throw`),
     U('U18', 'the 全域 scene is skipped when both are asked for', `for (const view of scenes.includes('uni') ? views : []) {`, `for (const view of scenes.length === 1 && scenes[0] === 'uni' ? views : []) {`),
@@ -193,12 +194,24 @@ export const MUTANTS = [
     L('async-plan-delete-inefficient.mjs', ['test/qianchuan-async-inefficient.test.mjs'])('L18', 'async-plan-delete-inefficient\'s state has no scene', `offered: offered.has(s.id), adlabScene: s.adlabScene, scene: s.scene })),`, `offered: offered.has(s.id) })),`),
     M('campaign-detail.mjs', [SCENE, 'test/qianchuan-detail.test.mjs'])('D01', 'campaign-detail\'s help does not mention the scene', `Beijing time, products, and the scene: adlabScene — the platform's number, by the page's own kind test — and scene, uni | overall, null when the\ndetail says none; a 商品乘方 plan reads overall and is listed by \\\`uni-campaigns --scene overall\\\`); detail adds`, `Beijing time, products); detail adds`),
 
+    // ---- the page's own columns (--overall-columns page, 2026-10-12)
+    O('O60', 'the page columns use the dataset of the other view', `1: Object.freeze({ dataset: 'overall_roi_promotion_list_for_product_v2',`, `1: Object.freeze({ dataset: 'overall_roi_unishop_promotion_list_for_product_v2',`),
+    O('O61', 'the page body does not say IsOverallRoi', `                    IsOverallRoi: 1, UniPromShopFilter: { UniPromShopView: uniPromShopView },`, `                    UniPromShopFilter: { UniPromShopView: uniPromShopView },`),
+    O('O62', 'the page body does not ask for the dimension', `SophonxDataSetKey: view.dataset, Dimensions: ['dynamic_external_action'],`, `SophonxDataSetKey: view.dataset,`),
+    O('O63', 'the page body does not ask for the optional part', `DiscardTotalNum: true, NeedRequestOptional: true, ListAdsModules: [...OVERALL_MODULES], OrderBy`, `DiscardTotalNum: true, NeedRequestOptional: false, ListAdsModules: [...OVERALL_MODULES], OrderBy`),
+    O('O64', 'the 全店托管 columns keep the _primary twins', `2: Object.freeze({ dataset: 'overall_roi_unishop_promotion_list_for_product_v2', metrics: Object.freeze([...PAGE_UNISHOP]) }),`, `2: Object.freeze({ dataset: 'overall_roi_unishop_promotion_list_for_product_v2', metrics: Object.freeze(PAGE_UNISHOP.flatMap((m) => [m, \`\${m}_primary\`])) }),`),
+    O('O65', 'the 商品自选 columns leave the commission column out', `const PAGE_UNISHOP = PAGE_BASE.filter((m) => m !== 'shop_estimated_comission_cost');`, `const PAGE_UNISHOP = PAGE_BASE.filter((m) => m !== 'shop_estimated_comission_cost'); PAGE_BASE.splice(PAGE_BASE.indexOf('shop_estimated_comission_cost'), 1);`),
+    O('O66', 'the page columns are asked in the other mode when none is given', `export const overallMetricsOf = ({ uniPromShopView, columns = 'cost' }) => (columns === 'page'`, `export const overallMetricsOf = ({ uniPromShopView, columns = 'page' }) => (columns === 'page'`),
+    O('O67', 'the listing reader ignores the columns', `body: overallBody({ aavid: account.aavid, uniPromShopView, start, end, page, pageSize, columns }),`, `body: overallBody({ aavid: account.aavid, uniPromShopView, start, end, page, pageSize }),`),
+    U('U60', 'uni-campaigns ignores --overall-columns', `columns: overallColumns,`, `columns: 'cost',`),
+    U('U61', 'uni-campaigns defaults to the one-metric request', `const overallColumns = opts['overall-columns'] ?? 'page';`, `const overallColumns = opts['overall-columns'] ?? 'cost';`),
+    U('U62', 'a listing does not say its dataset', `...(overallColumns === 'page' ? { statsDataset: OVERALL_PAGE_VIEWS[VIEWS[view].uniPromShopView].dataset } : {}),`, ``),
     // ---- the review round: the 乘方 reader (empty view, the bodies as text, the listing name, what complete means)
     O('O36', 'the list AdFilter lists UniPromShopFilter before DataTimeRange (a key order no deepEqual sees)',
         `                DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },\n                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`,
         `                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n                DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },\n`),
     O('O37', 'the list DataTimeRange lists EndTime before StartTime',
-        `DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },`, `DataTimeRange: { EndTime: \`\${end} 23:59:59\`, StartTime: \`\${start} 00:00:00\` },`),
+        `                DataTimeRange: { StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\` },\n                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`, `                DataTimeRange: { EndTime: \`\${end} 23:59:59\`, StartTime: \`\${start} 00:00:00\` },\n                UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`),
     O('O38', 'the summary AdFilter lists the window before UniPromShopFilter',
         `            UniPromShopFilter: { UniPromShopView: uniPromShopView },\n            StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\`,\n`,
         `            StartTime: \`\${start} 00:00:00\`, EndTime: \`\${end} 23:59:59\`,\n            UniPromShopFilter: { UniPromShopView: uniPromShopView },\n`),
@@ -212,7 +225,7 @@ export const MUTANTS = [
     O('O46', 'every page is "expected empty"', `exhausted: rowsSoFar >= summaryTotal`, `exhausted: true`),
     O('O47', 'the listing is not named for readList (the line-by-line output fails at the second listing)', `name: label, listing: label, ...paging, firstPage: 1,`, `name: label, ...paging, firstPage: 1,`),
     O('O48', 'an empty page that left adInfos out is not given the empty list planPage checks', `? { ...json, data: { ...data, adInfos: rows, adGoodsMap:`, `? { ...json, data: { ...data, adGoodsMap:`),
-    O('O49', 'the page reader does not say the rows read reach the total', `what, { raw, exhausted: rowsSoFar >= summaryTotal }`, `what, { raw }`),
+    O('O49', 'the page reader does not say the rows read reach the total', `what, { raw, exhausted: rowsSoFar >= summaryTotal, metrics }`, `what, { raw, metrics }`),
     O('O14', 'the summary is asked again for every page',
         `            const what = \`\${label} page \${page}\`;\n            const request = buildRequest({\n                site, path: OVERALL_LIST_PATH,`,
         `            const what = \`\${label} page \${page}\`;\n            await readSummaryTotal(t, site, account, { label, uniPromShopView, start, end });\n            const request = buildRequest({\n                site, path: OVERALL_LIST_PATH,`),
