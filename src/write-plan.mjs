@@ -291,6 +291,12 @@ const WRITE_LEFT = new WeakSet();
  */
 export const writeMayHaveLeft = (t) => WRITE_LEFT.has(t);
 
+/**
+ * Marks `t` as a transport a write request may have left through, for a write that is made around sendWrite: the POSTs of the media upload (PageTransport.requestMedia — the VOD stages of
+ * the video and audio uploads are not one write request of a plan, but each POST of them is a write all the same). Called the moment the request is handed to the page, as sendWrite does.
+ */
+export const markWriteMayHaveLeft = (t) => { WRITE_LEFT.add(t); };
+
 /** The answer objects sendWrite gave, each with the entry of the request that got it: what send() hands back must be one of them, itself. */
 const ANSWERS = new WeakMap();
 

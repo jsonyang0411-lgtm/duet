@@ -347,6 +347,8 @@ import * as qcPlanCreateShop from './commands/qianchuan/plan-create-shop.mjs';
 import { tools2Commands as qcTools2Commands } from './commands/qianchuan/tools2-commands.mjs';
 import * as qcAssetCreateAtlas from './commands/qianchuan/asset-create-atlas.mjs';
 import * as qcAssetUploadImage from './commands/qianchuan/asset-upload-image.mjs';
+import * as qcAssetUploadVideo from './commands/qianchuan/asset-upload-video.mjs';
+import * as qcAssetUploadAudio from './commands/qianchuan/asset-upload-audio.mjs';
 import * as qcBoostPlans from './commands/qianchuan/boost-plans.mjs';
 import * as qcBoostStart from './commands/qianchuan/boost-start.mjs';
 import * as qcBoostStop from './commands/qianchuan/boost-stop.mjs';
@@ -418,7 +420,8 @@ export const SITE_COMMANDS = {
         'uni-live-campaigns': qcUniLiveCampaigns, 'plan-edit-schedule': qcPlanEditSchedule,
         'plan-edit-hours': qcPlanEditHours, 'plan-edit-aigc': qcPlanEditAigc,
         'plan-create-shop': qcPlanCreateShop,
-        'asset-create-atlas': qcAssetCreateAtlas, 'asset-upload-image': qcAssetUploadImage, 'boost-plans': qcBoostPlans,
+        'asset-create-atlas': qcAssetCreateAtlas, 'asset-upload-image': qcAssetUploadImage, 'asset-upload-video': qcAssetUploadVideo, 'asset-upload-audio': qcAssetUploadAudio,
+        'boost-plans': qcBoostPlans,
         'boost-start': qcBoostStart, 'boost-stop': qcBoostStop, 'boost-tasks': qcBoostTasks,
         'dict-audience-estimate': qcDictAudienceEstimate, 'dict-fan-targets': qcDictFanTargets,
         'plan-product-candidates': qcPlanProductCandidates,

@@ -43,13 +43,14 @@
 // refreshes its list ("2s 后将自动刷新", "为避免数据延迟"), so a read-back made at once may still show the material: the read-back of this command is patient (STATE and READ-BACK, below).
 //
 // PARSE (what is attributed to a material from the answer): only what names the material by its request id. video: `failList` must be a list; an element that is a text is that id, and
-// is a failure; `successList` texts are acknowledgements. image: `failUris` / `successUris` are objects keyed by the ADVERTISER id whose values are LISTS of the uris (the first real answer, 2026-10-01:
+// is a failure; the ids in `successList` are acknowledgements (an element is an id text, or an object holding lists of id texts, the real answer's form: see videoDoneIds). image: `failUris` / `successUris` are objects keyed by the ADVERTISER id whose values are LISTS of the uris (the first real answer, 2026-10-01:
 // successUris { "<advertiser id>": ["<uri>"] }, failUris {}; the page's code reads only the keys of failUris): the uris in the lists are the ids, the keys are not (a failure has not been seen). 图文: an element of
 // `updateResults` is about the material named by its own `materialId` (or, when the run has ONE target and the answer ONE element, about that target): statusCode 0 acknowledges, any other
 // number fails it. Anything else — an element that is not an id text, a list that is not a list, an EMPTY `updateResults` (it names no material, and the page's own row-level reading,
 // `updateResults[0].statusCode`, calls it a failed delete), an id that was not a target, a target that appears nowhere in an enumerating list — makes the
 // whole answer untrustworthy (every target INDETERMINATE) and the read-back speaks: gone = OBSERVED_DESIRED_STATE. The real answers of an image delete and of an atlas delete are described above (the atlas element of 2026-10-01 carried a statusCode, a `carousel` object and one more list; with ONE target and ONE element it is
-// the target's); that of a video delete has not been seen.
+// the target's); that of a video delete (2026-10-14) was `failList` an empty list and `successList` a LIST OF ONE OBJECT with one key holding a list of one element (kinds only were recorded; the first run read the element
+// as an id text, found none, and ended OBSERVED_DESIRED_STATE with the read-back showing the row gone).
 //
 // STATE and READ-BACK: the materials are found by reading the listing pages (material-state.mjs; a material that is not in the pages read is not sent: "not found" in a listing read to its end,
 // blocked in one read only in part); the print shows each one's name before anything is sent. After the write the listing is read again (at most --max-pages pages): a material is GONE
@@ -73,7 +74,8 @@
 // single read-back would have judged it; that is the price of the reads that come after it, and it is never kinder than the evidence. `readBack` still describes the last read that COMPLETED; the
 // items' own words ("verification read stopped / failed") say that the read-back did not finish (their "not yet re-read" is the base's wording: no read-back result is used for them). Keeping the
 // last completed result needs verify() to hand it back together with the stop — a change of write-plan.mjs / read-back.mjs, shared by every write command, and not made here.
-// Not seen: the answer of a video delete (failList / successList), a failure in any answer (failUris, updateResults), a material used by a running plan, a video deleted, the HTTP form.
+// Not seen: what the key and the list element of a video delete's successList hold (read as the image answer's owner → ids; the first real run recorded kinds only), a failure in any answer (failList, failUris, updateResults), a material used by a running plan, the HTTP form.
+// Seen: a video row deleted (2026-10-14; the row this tool's upload had made; the read-back showed it gone).
 
 import { positiveInt } from '../../args.mjs';
 import { usageError } from '../../errors.mjs';
@@ -85,6 +87,7 @@ import {
 import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
 import { MATERIAL_TYPES, MAX_PAGE_SIZE, absentFromListing, findMaterials, materialFacts, readBackReport } from './material-state.mjs';
+import { audioTypeRefusal } from './audio-library.mjs';
 import { WRITE_TAIL_HELP, WRITE_TRANSPORT_HELP, buildCall, checkOutOption, getParts, postParts, shapeOf } from './material-write-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
 
@@ -136,8 +139,8 @@ gave it, also one that an earlier read had shown gone: no earlier read is kept, 
 In a large library raise --max-pages so that the read-back can reach the end: a read-back that was cut before it found the material (readBack.cut in the result, with a note) does
 not show the material gone, and "re-read did not return this target" then says nothing about the delete; a listing that repeats rows has not reached its end either.
 The platform's answers were seen for two of the three requests (2026-10-01): an image delete answers data { successUris: { "<advertiser id>": [uri, …] }, failUris: {} } — keyed by the advertiser's id, the uris in the
-lists (a failure entry has never been seen); an atlas delete answers data.updateResults, a list of 1 (statusCode, a carousel object, one more list). The video delete's answer (failList / successList) has never been
-seen: only elements that are the id itself are attributed to a material; anything else leaves the answer untrustworthy and the read-back decides. The 图文 listing this reads answered on the real account on 2026-10-01
+lists (a failure entry has never been seen); an atlas delete answers data.updateResults, a list of 1 (statusCode, a carousel object, one more list). The video delete's answer (failList / successList) was seen once
+(2026-10-14): failList an empty list, successList a list of one object holding a list of one element; an element is attributed to a material when it is the id itself or an object whose lists hold the id; anything else leaves the answer untrustworthy and the read-back decides. The 图文 listing this reads answered on the real account on 2026-10-01
 (rows with an images list of webUri entries); an answer of another shape ends the run before any write.
 Really run on 2026-10-01, in the second acceptance batch, on materials that batch had made: an atlas — VERIFIED_SUCCESS after 3 reads; images, three deletes (one image twice, by the resume mistake of the agent that drove the batch (Claude)) —
 OBSERVED_DESIRED_STATE each, because the image answer was then read wrongly (the keys of successUris were taken for ids) and could not be attributed; the parser was corrected from a capture of the real answer and has not been
@@ -146,6 +149,8 @@ ${WRITE_TAIL_HELP}`;
 
 /** { type, targets: [{ id, from }] }: the materials this run deletes. Every problem is a usage error raised before anything is made. */
 export function targetsOf(opts) {
+    // the saved page code has no request to read, rename, tag or delete one audio: refused first, in words (audio-library.mjs)
+    if (opts.type === 'audio') throw audioTypeRefusal('material-delete');
     if (opts.type === undefined || !MATERIAL_TYPES.includes(opts.type)) throw usageError('--type must be video, image or atlas');
     if (opts.agreement !== undefined) {
         if (opts.id !== undefined || opts.from !== undefined) throw usageError('give --agreement or --id/--from, not both');
@@ -199,16 +204,35 @@ function idKeys(value, label, anomalies) {
  * list of texts, or a text that is not an id, is an anomaly — a failure entry that names no uri still counts as a failure the answer cannot tie to a material.
  * @returns {string[]} the uris listed (empty when the object is absent)
  */
-function ownerUris(value, label, anomalies) {
+function ownerUris(value, label, anomalies, noun = 'uri') {
     const owners = idKeys(value, label, anomalies);
     const out = [];
     for (const owner of owners) {
         const uris = value[owner];
-        if (!Array.isArray(uris)) { anomalies.push(`${label} has an entry that is not a list of uris, so it cannot be tied to a material`); continue; }
+        if (!Array.isArray(uris)) { anomalies.push(`${label} has an entry that is not a list of ${noun}s, so it cannot be tied to a material`); continue; }
         for (const x of uris) {
             if (typeof x === 'string' && x !== '') out.push(x);
-            else anomalies.push(`${label} carries an element that is not a uri text, so it cannot be tied to a material`);
+            else anomalies.push(`${label} carries an element that is not a ${noun} text, so it cannot be tied to a material`);
         }
+    }
+    return out;
+}
+
+/**
+ * The ids a video answer's `successList` names. The page's code reads only the length of `failList`; `successList` was taken to be a list of id texts, and the first real answer (2026-10-14, the unbind of a
+ * row this tool's upload had made) was a LIST OF ONE OBJECT with ONE key holding a list of one element (only the kinds were recorded, no id): the form of the image answer, owner → ids, wrapped in a list. So an
+ * element is read as an id text, or as an object whose values are lists of id texts (read like the image answer: the texts in the lists are the ids, the keys are not). Anything else — an element that is neither,
+ * an entry that is not a list, a list element that is not an id text — is an anomaly: it cannot be tied to a material, and the read-back speaks.
+ * @returns {string[]|null} null when the list is absent or not a list
+ */
+function videoDoneIds(value, label, anomalies) {
+    if (value === undefined || value === null) return null;
+    if (!Array.isArray(value)) { anomalies.push(`${label} is present but is not a list`); return null; }
+    const out = [];
+    for (const x of value) {
+        if (typeof x === 'string' && x !== '') out.push(x);
+        else if (x !== null && typeof x === 'object' && !Array.isArray(x)) out.push(...ownerUris(x, `${label} element`, anomalies, 'id'));
+        else anomalies.push(`${label} carries an element that is not an id text, so it cannot be tied to a material`);
     }
     return out;
 }
@@ -233,7 +257,7 @@ export function parseDeleteAnswer(type) {
         const anomalies = [];
         if (type === 'video') {
             const failList = idTexts(data.failList, 'failList', anomalies, { required: true }) ?? [];
-            const done = idTexts(data.successList, 'successList', anomalies, { required: false });
+            const done = videoDoneIds(data.successList, 'successList', anomalies);
             return built({ failed: failList.map((id) => ({ id, msg: listed(id, 'failList') })), done }, parseOptions, anomalies);
         }
         if (type === 'image') {

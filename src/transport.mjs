@@ -11,7 +11,10 @@
 import { CdpConnection, browserInfo, cdpEndpoint, evaluate, listPages, pageWsUrl, sleep } from './cdp.mjs';
 import { DyError, authRequired } from './errors.mjs';
 import { unverifiedIdentity } from './identity.mjs';
+import { mediaRequestProblem } from './media-hosts.mjs';
 import { isLoginUrl, pathOnly, pickTab, readyTabs, tabSummary } from './sites.mjs';
+import { markWriteMayHaveLeft } from './write-plan.mjs';
+import { writeBrandOf } from './write-transports.mjs';
 
 const defaultNote = (m) => process.stderr.write(`${m}\n`);
 
@@ -120,6 +123,80 @@ export function pageRequest(p) {
                 payload = form;
             }
             x.send(payload);
+        } catch (e) {
+            done({ sent: false, error: String((e && e.message) || e) });
+        }
+    });
+}
+
+/**
+ * Runs inside the page. Sends ONE media request — the upload of a file to the VOD API hosts or to the store host their answer names (see media-hosts.mjs for what such a request may be) —
+ * with the native XMLHttpRequest of a fresh same-origin about:blank iframe, which the page's security SDK has not rewritten, and resolves with what came back; never rejects. The
+ * request is made without credentials, always: there is no payload field that could ask for them. The body is built before anything is opened, so a body that cannot be built is a request
+ * that never started (`sent: false`). The answer's text is cut at 256 KiB (`truncated` says so). Must stay self-contained: it is sent as source text.
+ * The payload: { method, url, headers: [[name, value]], timeoutMs, text, base64, emptyForm } — at most one of the three body fields is given.
+ */
+export function mediaRequest(p) {
+    return new Promise((resolve) => {
+        const isNative = (f) => {
+            try { return Function.prototype.toString.call(f).includes('[native code]'); } catch (e) { return false; }
+        };
+        let frame = null;
+        let iframeXhrNative = null;
+        let settled = false;
+        const done = (r) => {
+            if (settled) return;
+            settled = true;
+            if (frame) frame.remove();
+            r.iframeXhrNative = iframeXhrNative;
+            resolve(r);
+        };
+        let body = null;
+        try {
+            if ((p.text !== null && typeof p.text !== 'string') || (p.base64 !== null && typeof p.base64 !== 'string')) throw new Error('the body is not text');
+            if ([p.text !== null, p.base64 !== null, p.emptyForm === true].filter(Boolean).length > 1) throw new Error('more than one body');
+            if (p.base64 !== null) {
+                const bin = atob(p.base64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+                body = bytes;
+            } else if (p.emptyForm === true) {
+                body = new FormData();
+            } else if (p.text !== null) {
+                body = p.text;
+            }
+        } catch (e) {
+            done({ sent: false, error: 'could not build the body: ' + ((e && e.message) || e) });
+            return;
+        }
+        let x;
+        try {
+            frame = document.createElement('iframe');
+            frame.style.display = 'none';
+            document.documentElement.appendChild(frame);
+            const XHR = frame.contentWindow.XMLHttpRequest;
+            iframeXhrNative = isNative(XHR.prototype.open) && isNative(XHR.prototype.send);
+            x = new XHR();
+            x.open(p.method, p.url, true);
+            x.withCredentials = false;
+            x.timeout = p.timeoutMs;
+            for (const [k, v] of p.headers) x.setRequestHeader(k, v);
+        } catch (e) {
+            done({ sent: false, error: String((e && e.message) || e) });
+            return;
+        }
+        x.onload = () => {
+            const text = x.responseText;
+            done({
+                sent: true, status: x.status, responseURL: x.responseURL, contentType: x.getResponseHeader('content-type'), text: text.slice(0, 262144), truncated: text.length > 262144,
+                headerNames: x.getAllResponseHeaders().split(/\r?\n/).map((l) => l.split(':')[0].trim().toLowerCase()).filter(Boolean),
+            });
+        };
+        x.onerror = () => done({ sent: true, networkError: true, status: x.status });
+        x.ontimeout = () => done({ sent: true, timedOut: true });
+        x.onabort = () => done({ sent: true, aborted: true });
+        try {
+            x.send(body);
         } catch (e) {
             done({ sent: false, error: String((e && e.message) || e) });
         }
@@ -520,6 +597,73 @@ export class PageTransport {
      */
     get supportsMultipart() {
         return true;
+    }
+
+    /**
+     * True: requestMedia() can send a media request — a raw-bytes, text or empty-form body to the VOD hosts or the store host their answer names. A command that uploads video or audio checks
+     * this before it sends; a transport without it (HTTP) makes the target BLOCKED and nothing is sent.
+     */
+    get supportsBinary() {
+        return true;
+    }
+
+    /**
+     * The second way this transport sends (decision D1/D5 of the media-upload build): ONE media request, cookie-less, from the native XMLHttpRequest of a fresh iframe of the tab, with no
+     * network capture. It is held to media-hosts.mjs BEFORE anything is handed to the page: https only, the two VOD hosts or the store host the caller names (`uploadHost`, which must pass the
+     * host pattern), headers that are neither the browser's nor the 千川 page's own, a body of a known kind up to 20 MiB, GET or POST. It sends only through a write transport made for a run
+     * started with --execute (makeWriteTransport): a read command's transport refuses it. request() is not widened — a VOD origin is still not an origin the 千川 page calls.
+     * Counted and recorded once it was handed over, as request() does; a failure after that is `outcomeUnknown`.
+     * @param {{method: 'GET'|'POST', url: string, headers: Array<[string, string]>, body: {kind: 'none'|'empty-form'|'text'|'bytes', text?: string, bytes?: Uint8Array}}} req
+     * @param {{timeoutMs?: number, purpose?: string, uploadHost?: string|null}} [options]
+     */
+    async requestMedia(req, { timeoutMs = 30000, purpose = 'media', uploadHost = null } = {}) {
+        const refuse = (why, hint = '') => new DyError('USAGE', `${why}; nothing was sent`, { exitCode: 2, ...(hint ? { hint } : {}) });
+        if (writeBrandOf(this)?.execute !== true) {
+            throw refuse('a media request is sent only through a write transport made for a run started with --execute (a command takes it from makeWriteTransport)');
+        }
+        const problem = mediaRequestProblem(req, { uploadHost });
+        if (problem !== null) throw refuse(problem, 'A media request goes to the VOD API hosts or to the store host the apply answer named, over https, and nowhere else.');
+        if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1 - 5000) {
+            throw refuse(`the timeout is a whole number of milliseconds from 1 to ${2 ** 31 - 1 - 5000} (what a timer can hold, less the 5 seconds the page transport adds)`);
+        }
+        await this.connect();
+        if (this.conn.closed) {
+            throw new DyError('CDP_CLOSED', 'the DevTools connection to the tab was closed before the request was handed over; nothing was sent',
+                { hint: 'The tab was closed or DevTools was detached; re-run.' });
+        }
+        const record = (r) => {
+            if (r !== null && r.sent === false) return;
+            this.requests += 1;
+            this.ledger?.({
+                transport: 'page', site: this.site.id, method: req.method, url: new URL(req.url).href, status: r?.status ?? null,
+                answered: Boolean(r?.sent && !r.networkError && !r.timedOut && !r.aborted), purpose,
+            });
+        };
+        const { body } = req;
+        // what was validated is what is sent: the normalised href of the URL that passed, not the caller's string (a host in capitals, a character the parser would rewrite)
+        const href = new URL(req.url).href;
+        const payload = {
+            method: req.method, url: href, headers: req.headers.map(([k, v]) => [k, v]), timeoutMs,
+            text: body.kind === 'text' ? body.text : null,
+            base64: body.kind === 'bytes' ? Buffer.from(body.bytes.buffer, body.bytes.byteOffset, body.bytes.byteLength).toString('base64') : null,
+            emptyForm: body.kind === 'empty-form',
+        };
+        let result;
+        // a POST that is handed to the page may leave, whether or not its answer ever comes back: a crash after it must still say that a write may have reached the platform (review finding S-03)
+        if (req.method === 'POST') markWriteMayHaveLeft(this);
+        try {
+            result = await evaluate(this.conn, `(${mediaRequest.toString()})(${JSON.stringify(payload)})`, { timeoutMs: timeoutMs + 5000 });
+        } catch (err) {
+            record(null);
+            err.outcomeUnknown = true;
+            throw err;
+        }
+        if (result === null || typeof result !== 'object') {
+            record(null);
+            throw Object.assign(new DyError('PAGE_NO_RESULT', 'the page returned no result for the request; whether it reached the platform is unknown'), { outcomeUnknown: true });
+        }
+        record(result);
+        return result;
     }
 
     /** For results: which transport answered and how many requests it sent (page loads the tab made itself are not counted). */

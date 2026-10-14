@@ -1,0 +1,2573 @@
+{
+ "sources": {
+  "pageRequest": "QBAZ5kUqaKe_T-LidaCFN7Yp1k2dv5dfuFKOxLuVNRc",
+  "pageRequestLength": 3928,
+  "pageStateProbe": "yj01r05mv0VWtaWdWQtHUMu1mtaxdJbw-1Xbonybhsw",
+  "describeSigning": "0P8xRtskuvKzSlghiUrKdPloflqGoJlbMDW2hMyiIms",
+  "methods": {
+   "connect": "NYeQ8ApL24PEWOcu_QCMXoF8-Ktl4Fjlfx1PszwfLx0",
+   "openFresh": "BgQZ0s_UuNtMdRm5sJIBN7cGAzFy1aPzHbYmxq66ZX8",
+   "closeCreatedTab": "HQXjxs8eYE7NDQMX73IYlUGLNKFG51M-gJq6lhf7CO4",
+   "pageState": "tKMydk3Pjy1CxcYT2i_nBcStf0o3Ic5_yHmZMKJZbvA",
+   "evaluate": "HYXiTzNJdrKTpBbLEmfeVgM5w7X_3hgwqsPPN5Q7QjE",
+   "request": "vfP84nI5wbUVWtcj4cGKqF1I-IxEMb90FpRScZy-5sI",
+   "supportsMultipart": "VkCnz1fDPS04tBWBOM6av8uzXd5ZRULndVhbSonn6pA",
+   "describe": "XGn77REK2SiutJnqq3bt7r7P58AGQL6Vc8EQY6y3U3Q",
+   "close": "FU36s355RD1A7SsYfgcYu0uulWa_IpSAyn-2TVC6qEQ"
+  }
+ },
+ "get/plain": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "lB1OTqMhb31JtRbQ_rJukG75-J2KO0XCiCPyuta7H8g",
+    "evalLength": 4112,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x?a=1&b=two&c=%7B%22d%22%3A1%7D",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x?a=1&b=two&c=%7B%22d%22%3A1%7D",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x?a=1&b=two&c=%7B%22d%22%3A1%7D",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "get/with-headers": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "I156ewot6-eMQ3pBTqSP5bTAm92nuGrsnX-96cFzo4o",
+    "evalLength": 4128,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "qc-date",
+       "1"
+      ],
+      [
+       "qc-key",
+       "k"
+      ],
+      [
+       "qc-auth",
+       "a"
+      ]
+     ],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "post/json": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "wmTpWVnaly0xY_Bli5cPrDnkTc5Ovs5YMC9w5f05_Vk",
+    "evalLength": 4202,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/y",
+     "headers": [
+      [
+       "X-CSRFToken",
+       "c"
+      ],
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1,\"b\":[1,2],\"aavid\":\"9300000000000001\"}",
+     "timeoutMs": 45000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/y",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/y",
+    "status": 200,
+    "answered": true,
+    "purpose": "write"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "post/form": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "TkFulbimPqu3A9cISBerLYKqrUfohI4jNKo2bkvr60s",
+    "evalLength": 4156,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/y",
+     "headers": [
+      [
+       "Content-Type",
+       "application/x-www-form-urlencoded;charset=UTF-8"
+      ]
+     ],
+     "body": "a=1&b=x+y",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/y",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/y",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "post/raw": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "rQN__YKMlkyVlbutILCSSPTBrh-KxZQal_6knxM5apU",
+    "evalLength": 4095,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/y",
+     "headers": [],
+     "body": "{\"raw\":true}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/y",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/y",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "post/multipart": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "LVE819zlKHaQlmph888lwmH0D8JjxtuqkloxZEoj_cA",
+    "evalLength": 4900,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001",
+     "headers": [
+      [
+       "App",
+       "a"
+      ],
+      [
+       "X-CSRFToken",
+       "c"
+      ],
+      [
+       "qc-date",
+       "1760320800000"
+      ],
+      [
+       "qc-key",
+       "abcdefgh"
+      ],
+      [
+       "qc-auth",
+       "ffffffffffffffffffffffffffffffff"
+      ]
+     ],
+     "body": null,
+     "timeoutMs": 120000,
+     "unsigned": false,
+     "withCredentials": false,
+     "multipart": {
+      "parts": [
+       {
+        "name": "fileName",
+        "value": "图.png"
+       },
+       {
+        "name": "imageMode",
+        "value": "3,16,2,155,216"
+       },
+       {
+        "name": "Filedata",
+        "file": {
+         "name": "图.png",
+         "type": "image/png",
+         "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSor"
+        }
+       },
+       {
+        "name": "aavid",
+        "value": "9300000000000001"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001",
+    "status": 200,
+    "answered": true,
+    "purpose": "write"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "request/unsigned": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "XlYDcuSTg2xABFXHcngN730k1AbgDj2UZY3uwfENVGE",
+    "evalLength": 4081,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": true,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": true,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 200,
+    "answered": true,
+    "purpose": "unsigned-request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "request/credentials-include": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "NCAjHNQBf-TVDzdRk4fhciBe40Dw_1qSMz_2rCzuYXw",
+    "evalLength": 4081,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": true
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "request/credentials-same-origin": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "lSSukyIu2RkibiySh2zRFUwPPsSg8pZ6vosoDhBqe3s",
+    "evalLength": 4081,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 1000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "result/network-error": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "pbCgMkYA2BotnIzGHB0b7xGp0DnYhx9BJVs0SszlYTA",
+    "evalLength": 4082,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "networkError": true,
+    "status": 0,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 0,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "result/timed-out": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "pbCgMkYA2BotnIzGHB0b7xGp0DnYhx9BJVs0SszlYTA",
+    "evalLength": 4082,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "timedOut": true,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": null,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "result/aborted": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "pbCgMkYA2BotnIzGHB0b7xGp0DnYhx9BJVs0SszlYTA",
+    "evalLength": 4082,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "aborted": true,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": null,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "result/not-sent": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "kiPNHB3jRNb80nE-nICDh3LY8jalQvYJEXTRrilLUR8",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": false,
+    "error": "could not start",
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 0,
+  "ledger": [],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 0,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "result/null": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "kiPNHB3jRNb80nE-nICDh3LY8jalQvYJEXTRrilLUR8",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "error": {
+    "name": "DyError",
+    "code": "PAGE_NO_RESULT",
+    "message": "[PAGE_NO_RESULT] the page returned no result for the request; whether it reached the platform is unknown",
+    "exitCode": 1,
+    "outcomeUnknown": true,
+    "hint": ""
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": null,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "evaluate/throws": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "kiPNHB3jRNb80nE-nICDh3LY8jalQvYJEXTRrilLUR8",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "error": {
+    "name": "Error",
+    "code": "CDP_CLOSED",
+    "message": "the connection dropped",
+    "exitCode": null,
+    "outcomeUnknown": true,
+    "hint": null
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": null,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "events/signing-observed": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "HHwudSZgnxTSbl2Fst0l6JQ49STz4csHI2a6ir74O_c",
+    "evalLength": 4086,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x?k=v",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://qianchuan.jinritemai.com/ad/api/x?k=v",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": true,
+     "ambiguous": false,
+     "addedParams": [
+      "a_bogus"
+     ],
+     "aBogus": true,
+     "headerNames": [
+      "Accept",
+      "X-Extra"
+     ],
+     "requestId": "7"
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x?k=v",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "events/loading-failed": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "kiPNHB3jRNb80nE-nICDh3LY8jalQvYJEXTRrilLUR8",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "networkError": true,
+    "status": 0,
+    "signing": {
+     "observed": true,
+     "ambiguous": false,
+     "addedParams": [],
+     "aBogus": false,
+     "headerNames": [],
+     "requestId": "9"
+    },
+    "networkFailure": {
+     "errorText": "net::ERR_FAILED",
+     "corsError": "PreflightMissingAllowOriginHeader"
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": 0,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "events/not-sent-contradicted": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "kiPNHB3jRNb80nE-nICDh3LY8jalQvYJEXTRrilLUR8",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/x",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "error": "threw after dispatch",
+    "signing": {
+     "observed": true,
+     "ambiguous": false,
+     "addedParams": [],
+     "aBogus": false,
+     "headerNames": [],
+     "requestId": "3"
+    },
+    "networkError": true,
+    "contradictedNotSent": "the page reported sent:false, but the DevTools network events show the request"
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/x",
+    "status": null,
+    "answered": false,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "refused/foreign-origin": {
+  "calls": [],
+  "outcome": {
+   "error": {
+    "name": "DyError",
+    "code": "USAGE",
+    "message": "[USAGE] https://example.com is not an origin the qianchuan page calls; nothing was sent",
+    "exitCode": 2,
+    "outcomeUnknown": false,
+    "hint": "Allowed for qianchuan: https://qianchuan.jinritemai.com."
+   }
+  },
+  "requests": 0,
+  "ledger": [],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 0,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "refused/closed-connection": {
+  "calls": [],
+  "outcome": {
+   "error": {
+    "name": "DyError",
+    "code": "CDP_CLOSED",
+    "message": "[CDP_CLOSED] the DevTools connection to the tab was closed before the request was handed over; nothing was sent",
+    "exitCode": 1,
+    "outcomeUnknown": false,
+    "hint": "The tab was closed or DevTools was detached; re-run."
+   }
+  },
+  "requests": 0,
+  "ledger": [],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 0,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "site/extra-origin": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "qZgHQPasa9foerEM8o_rFcTs0P-d9sPSVyY-EZFTniE",
+    "evalLength": 4072,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://ec.snssdk.com/api/x?a=1",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": {
+    "sent": true,
+    "status": 200,
+    "responseURL": "https://ec.snssdk.com/api/x?a=1",
+    "contentType": "application/json",
+    "text": "{\"status_code\":0,\"data\":{}}",
+    "headerNames": [
+     "content-type"
+    ],
+    "iframeXhrNative": null,
+    "signing": {
+     "observed": false,
+     "candidates": 0
+    }
+   }
+  },
+  "requests": 1,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "haohuo",
+    "method": "GET",
+    "url": "https://ec.snssdk.com/api/x?a=1",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 1,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "evaluate/context": {
+  "calls": [
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "Me2gNmUmDtAINAvzgy4gFqmPwidSbjdlL-2rQzQEOXo",
+    "evalLength": 133,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": null
+   }
+  ],
+  "outcome": {
+   "value": {
+    "aavid": "1",
+    "gfversion": "2"
+   }
+  },
+  "requests": 0,
+  "ledger": [],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 0,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "sequence/three": {
+  "calls": [
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "9HzJh-jRy9LUfn4uj3-NbZ-KDiwTn7S8Kt8Y75aZsqs",
+    "evalLength": 4082,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "GET",
+     "url": "https://qianchuan.jinritemai.com/ad/api/a",
+     "headers": [],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   },
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "XRcilHy07UK8Ue5Eut7zeyqWrvQ0Gc_7qukbuha64YM",
+    "evalLength": 4139,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/b",
+     "headers": [
+      [
+       "Content-Type",
+       "application/json;charset=UTF-8"
+      ]
+     ],
+     "body": "{\"a\":1}",
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   },
+   {
+    "method": "Network.enable",
+    "params": {}
+   },
+   {
+    "method": "Runtime.evaluate",
+    "evalDigest": "vg9jcgz5ZADZWuyOEDMfJvM9sn-dvshhriTCJanqpIE",
+    "evalLength": 4899,
+    "awaitPromise": true,
+    "returnByValue": true,
+    "payload": {
+     "method": "POST",
+     "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001",
+     "headers": [
+      [
+       "App",
+       "a"
+      ],
+      [
+       "X-CSRFToken",
+       "c"
+      ],
+      [
+       "qc-date",
+       "1760320800000"
+      ],
+      [
+       "qc-key",
+       "abcdefgh"
+      ],
+      [
+       "qc-auth",
+       "ffffffffffffffffffffffffffffffff"
+      ]
+     ],
+     "body": null,
+     "timeoutMs": 30000,
+     "unsigned": false,
+     "withCredentials": false,
+     "multipart": {
+      "parts": [
+       {
+        "name": "fileName",
+        "value": "图.png"
+       },
+       {
+        "name": "imageMode",
+        "value": "3,16,2,155,216"
+       },
+       {
+        "name": "Filedata",
+        "file": {
+         "name": "图.png",
+         "type": "image/png",
+         "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSor"
+        }
+       },
+       {
+        "name": "aavid",
+        "value": "9300000000000001"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "method": "Network.disable",
+    "params": {}
+   }
+  ],
+  "outcome": {
+   "value": [
+    200,
+    200,
+    200
+   ]
+  },
+  "requests": 3,
+  "ledger": [
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/a",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   },
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/b",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   },
+   {
+    "transport": "page",
+    "site": "qianchuan",
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001",
+    "status": 200,
+    "answered": true,
+    "purpose": "request"
+   }
+  ],
+  "describe": {
+   "kind": "page",
+   "pageSignature": true,
+   "platformRequests": 3,
+   "identity": {
+    "verdict": "NOT_CHECKED",
+    "sessionSource": {
+     "kind": "page tab",
+     "exportedAt": null,
+     "ageMinutes": null
+    },
+    "claimed": {},
+    "note": "No identity request was made in this run. A saved aavid or a session file is not identity; run: node bin/dy.mjs session identity"
+   }
+  },
+  "supportsMultipart": true
+ },
+ "page/post-text": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    "{\"a\":1}"
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "status": 200,
+   "responseURL": "https://qianchuan.jinritemai.com/x",
+   "contentType": "application/json",
+   "text": "{\"code\":0}",
+   "headerNames": [
+    "content-type",
+    "x-vc-bdturing-parameters"
+   ],
+   "iframeXhrNative": null
+  }
+ },
+ "page/get-no-body": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "GET",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [],
+   "sent": [
+    null
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "status": 200,
+   "responseURL": "https://qianchuan.jinritemai.com/x",
+   "contentType": "application/json",
+   "text": "{\"code\":0}",
+   "headerNames": [
+    "content-type",
+    "x-vc-bdturing-parameters"
+   ],
+   "iframeXhrNative": null
+  }
+ },
+ "page/credentials-include": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    null
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": true,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "status": 200,
+   "responseURL": "https://qianchuan.jinritemai.com/x",
+   "contentType": "application/json",
+   "text": "{\"code\":0}",
+   "headerNames": [
+    "content-type",
+    "x-vc-bdturing-parameters"
+   ],
+   "iframeXhrNative": null
+  }
+ },
+ "page/multipart": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "App",
+     "a"
+    ],
+    [
+     "X-CSRFToken",
+     "c"
+    ]
+   ],
+   "sent": [
+    {
+     "kind": "FakeFormData",
+     "entries": [
+      [
+       "fileName",
+       "a.png"
+      ],
+      [
+       "Filedata",
+       {
+        "file": "a.png",
+        "type": "image/png",
+        "bytes": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanE="
+       }
+      ],
+      [
+       "aavid",
+       "1"
+      ]
+     ],
+     "view": null
+    }
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "status": 200,
+   "responseURL": "https://qianchuan.jinritemai.com/x",
+   "contentType": "application/json",
+   "text": "{\"code\":0}",
+   "headerNames": [
+    "content-type",
+    "x-vc-bdturing-parameters"
+   ],
+   "iframeXhrNative": null
+  }
+ },
+ "page/multipart-broken": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": false,
+   "error": "p.multipart.parts is not iterable",
+   "iframeXhrNative": null
+  }
+ },
+ "page/unsigned": {
+  "events": {
+   "opened": [
+    [
+     "frame",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    "{\"a\":1}"
+   ],
+   "instances": 1,
+   "frames": 1,
+   "removed": 1,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "status": 200,
+   "responseURL": "https://qianchuan.jinritemai.com/x",
+   "contentType": "application/json",
+   "text": "{\"code\":0}",
+   "headerNames": [
+    "content-type",
+    "x-vc-bdturing-parameters"
+   ],
+   "iframeXhrNative": false
+  }
+ },
+ "page/error": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    "{\"a\":1}"
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "networkError": true,
+   "status": 0,
+   "iframeXhrNative": null
+  }
+ },
+ "page/timeout": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    "{\"a\":1}"
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "timedOut": true,
+   "iframeXhrNative": null
+  }
+ },
+ "page/abort": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [
+    "{\"a\":1}"
+   ],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": true,
+   "aborted": true,
+   "iframeXhrNative": null
+  }
+ },
+ "page/open-throws": {
+  "events": {
+   "opened": [],
+   "headers": [],
+   "sent": [],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0
+  },
+  "result": {
+   "sent": false,
+   "error": "open failed",
+   "iframeXhrNative": null
+  }
+ },
+ "page/header-throws": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [],
+   "sent": [],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": false,
+   "error": "header failed",
+   "iframeXhrNative": null
+  }
+ },
+ "page/send-throws": {
+  "events": {
+   "opened": [
+    [
+     "page",
+     "POST",
+     "https://qianchuan.jinritemai.com/ad/api/x",
+     true
+    ]
+   ],
+   "headers": [
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "X-A",
+     "1"
+    ]
+   ],
+   "sent": [],
+   "instances": 1,
+   "frames": 0,
+   "removed": 0,
+   "withCredentials": false,
+   "timeout": 1234
+  },
+  "result": {
+   "sent": false,
+   "error": "send failed",
+   "iframeXhrNative": null
+  }
+ },
+ "page/unsigned-open-throws": {
+  "events": {
+   "opened": [],
+   "headers": [],
+   "sent": [],
+   "instances": 1,
+   "frames": 1,
+   "removed": 1
+  },
+  "result": {
+   "sent": false,
+   "error": "open failed",
+   "iframeXhrNative": false
+  }
+ },
+ "cmd/materials-image": {
+  "code": 0,
+  "stdout": "VUcIw-MAA7ydslp50qTaFTvQXF8SHAJKdUoLz2UUJvM",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 1679,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=20&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/materials-image-page-size": {
+  "code": 0,
+  "stdout": "QKsHHh2brF4EDaLxw3mwalzIaER7HJ3LKqSYUyMQ9R4",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 1679,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=2&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=2&pageSize=2&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/materials-video": {
+  "code": 0,
+  "stdout": "P84E0LSwieNjKW4uuF155xHbsSoHs-9JxIFeAkyrrdc",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 1745,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/video-list?page=1&pageSize=20&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&analysisType=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/materials-default-type": {
+  "code": 0,
+  "stdout": "P84E0LSwieNjKW4uuF155xHbsSoHs-9JxIFeAkyrrdc",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 1745,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/video-list?page=1&pageSize=20&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&analysisType=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/materials-bad-type": {
+  "code": 2,
+  "stdout": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stderr": "yXOMoxzmaoiUnyS01EdKrn9JdCMAbhWhUi7YL2_P-3c",
+  "stdoutLength": 0,
+  "waits": [],
+  "requests": [],
+  "made": 0,
+  "closed": 0
+ },
+ "cmd/material-detail-image": {
+  "code": 0,
+  "stdout": "Ub2zg2DL98kMsSxwIL8jfaaQf-E0tzccSdONz6kON-4",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 1059,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/material-detail-bad-type": {
+  "code": 2,
+  "stdout": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stderr": "NBwLpyhT8toBNz5MMef8Ws6m_IMbpfTy410DQTrVkng",
+  "stdoutLength": 0,
+  "waits": [],
+  "requests": [],
+  "made": 0,
+  "closed": 0
+ },
+ "cmd/material-delete-preview-video": {
+  "code": 0,
+  "stdout": "qhTtgJ3MVs-KcIffVylC5WUoXljQw6ELRW8b_dvBcIM",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 2080,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/video-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&analysisType=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/material-rename-preview-image": {
+  "code": 0,
+  "stdout": "J4CHem42nz87ejkuGZUvF8UxW2PZdF8qQh5qOjQ8p_0",
+  "stderr": "QLLyhZ2NdJYWWqrd8Li3yDNozjhVR05_7mSTW4fopnA",
+  "stdoutLength": 2455,
+  "waits": [],
+  "requests": [
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/material-tags-set-bad-type": {
+  "code": 2,
+  "stdout": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stderr": "NBwLpyhT8toBNz5MMef8Ws6m_IMbpfTy410DQTrVkng",
+  "stdoutLength": 0,
+  "waits": [],
+  "requests": [],
+  "made": 0,
+  "closed": 0
+ },
+ "cmd/upload-image-preview": {
+  "code": 0,
+  "stdout": "cqv0kqyrMN1e4lXN-iuXZhKFgc91Zko5v2uRkavHbNc",
+  "stderr": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+  "stdoutLength": 2655,
+  "waits": [],
+  "requests": [],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/upload-image-run": {
+  "code": 0,
+  "stdout": "emtMTyLQ77ycD_ZoGeFbHeU876GsrjXIX8vDmiSrgO8",
+  "stderr": "7CkqlJMfl_b2QTH0PMljzw5zTCDYOAdiQlOTsEprErI",
+  "stdoutLength": 6609,
+  "waits": [],
+  "requests": [
+   {
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [
+     [
+      "App",
+      "ef06410935c24ec387a926f34b3a70f3"
+     ],
+     [
+      "X-CSRFToken",
+      "FAKE-CSRF-COOKIE-VALUE"
+     ],
+     [
+      "qc-date",
+      "1791856800000"
+     ],
+     [
+      "qc-key",
+      "m8yzrxra"
+     ],
+     [
+      "qc-auth",
+      "ee78f3501de1641d897d149f3dc86d6f"
+     ]
+    ],
+    "body": null,
+    "multipart": {
+     "parts": [
+      {
+       "name": "fileName",
+       "value": "a.png"
+      },
+      {
+       "name": "imageMode",
+       "value": "3,16,2,155,216"
+      },
+      {
+       "name": "Filedata",
+       "file": {
+        "name": "a.png",
+        "type": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAyAAAAMgCAIAAABUEpE/AAAAAElFTkSuQmCCBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw=="
+       }
+      },
+      {
+       "name": "aavid",
+       "value": "9300000000000001"
+      }
+     ]
+    }
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   },
+   {
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/bind-image-to-owner?aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [
+     [
+      "Content-Type",
+      "application/json"
+     ],
+     [
+      "X-CSRFToken",
+      "FAKE-CSRF-COOKIE-VALUE"
+     ],
+     [
+      "qc-date",
+      "1791856800000"
+     ],
+     [
+      "qc-key",
+      "8hxzjvil"
+     ],
+     [
+      "qc-auth",
+      "c53a936bd8b62a22d4c9801c1f738347"
+     ]
+    ],
+    "body": "{\"vids\":[{\"file_name\":\"a.png\",\"web_uri\":\"tos-cn-i-test/a19a54a4-u1-m155\",\"original_image_uri\":\"https://example.invalid/sig/a19a54a4-u1-m155?x-signature=SECRET-SIGNATURE-VALUE\"}],\"aavid\":\"9300000000000001\"}",
+    "multipart": null
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ },
+ "cmd/upload-image-run-lag": {
+  "code": 0,
+  "stdout": "3V98QZj7jlNXbpf2pd2vzFE5AVlpygDnQ4VDjVaezCg",
+  "stderr": "7CkqlJMfl_b2QTH0PMljzw5zTCDYOAdiQlOTsEprErI",
+  "stdoutLength": 6627,
+  "waits": [
+   2500
+  ],
+  "requests": [
+   {
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/v1/material/upload-image-by-mode?aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [
+     [
+      "App",
+      "ef06410935c24ec387a926f34b3a70f3"
+     ],
+     [
+      "X-CSRFToken",
+      "FAKE-CSRF-COOKIE-VALUE"
+     ],
+     [
+      "qc-date",
+      "1791856800000"
+     ],
+     [
+      "qc-key",
+      "m8yzrxra"
+     ],
+     [
+      "qc-auth",
+      "ee78f3501de1641d897d149f3dc86d6f"
+     ]
+    ],
+    "body": null,
+    "multipart": {
+     "parts": [
+      {
+       "name": "fileName",
+       "value": "a.png"
+      },
+      {
+       "name": "imageMode",
+       "value": "3,16,2,155,216"
+      },
+      {
+       "name": "Filedata",
+       "file": {
+        "name": "a.png",
+        "type": "image/png",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAyAAAAMgCAIAAABUEpE/AAAAAElFTkSuQmCCBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw=="
+       }
+      },
+      {
+       "name": "aavid",
+       "value": "9300000000000001"
+      }
+     ]
+    }
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   },
+   {
+    "method": "POST",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/bind-image-to-owner?aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [
+     [
+      "Content-Type",
+      "application/json"
+     ],
+     [
+      "X-CSRFToken",
+      "FAKE-CSRF-COOKIE-VALUE"
+     ],
+     [
+      "qc-date",
+      "1791856800000"
+     ],
+     [
+      "qc-key",
+      "8hxzjvil"
+     ],
+     [
+      "qc-auth",
+      "c53a936bd8b62a22d4c9801c1f738347"
+     ]
+    ],
+    "body": "{\"vids\":[{\"file_name\":\"a.png\",\"web_uri\":\"tos-cn-i-test/a19a54a4-u1-m155\",\"original_image_uri\":\"https://example.invalid/sig/a19a54a4-u1-m155?x-signature=SECRET-SIGNATURE-VALUE\"}],\"aavid\":\"9300000000000001\"}",
+    "multipart": null
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   },
+   {
+    "method": "GET",
+    "url": "https://qianchuan.jinritemai.com/ad/api/creation/material/image-list?page=1&pageSize=50&orderBy=2&field=create_time&queryString=&source=&tags=&imageModes=&from=2&metrics=stat_cost%2Ctotal_prepay_and_pay_order_roi2%2Ctotal_cvr_rate_for_roi2%2Ctotal_convert_rate_for_roi2%2Cprepay_and_pay_order_roi%2Cctr%2Cecp_convert_rate&metricsStartTime=2026-10-06+00%3A00%3A00&metricsEndTime=2026-10-12+23%3A59%3A59&auditStatuses=&materialDeliveryStatus=&aavid=9300000000000001&gfversion=1.0.0.1",
+    "headers": [],
+    "body": null,
+    "multipart": null
+   }
+  ],
+  "made": 1,
+  "closed": 1
+ }
+}

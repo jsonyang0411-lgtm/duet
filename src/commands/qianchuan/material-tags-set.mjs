@@ -110,6 +110,7 @@ import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../.
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
 import { WRITES } from './material-rename.mjs';
 import { MATERIAL_TYPES, MAX_PAGE_SIZE, absentFromListing, findMaterials, materialFacts, materialTagNames, readBackReport } from './material-state.mjs';
+import { audioTypeRefusal } from './audio-library.mjs';
 import { MAX_PAGE_SIZE as TAG_PAGE_SIZE } from './material-tags.mjs';
 import { AGREEMENT_RESTORE_HELP, WRITE_TAIL_HELP, WRITE_TRANSPORT_HELP, buildCall, checkOutOption, maskingNote, postParts, readTagLibrary, shapeOf } from './material-write-common.mjs';
 import { READ_BACK_WAITS_MS, patientVerify, watchRefusal } from './read-back.mjs';
@@ -223,6 +224,8 @@ function parseTagList(text, name, { allowEmpty = false, max = MAX_TAGS_PER_MATER
  * error raised before anything is made.
  */
 export function specOf(opts) {
+    // the saved page code has no request to read, rename, tag or delete one audio: refused first, in words (audio-library.mjs)
+    if (opts.type === 'audio') throw audioTypeRefusal('material-tags-set');
     if (opts.type === undefined || !MATERIAL_TYPES.includes(opts.type)) throw usageError('--type must be video, image or atlas');
     const flags = ['id', 'add', 'remove', 'set', 'clear', 'from'].filter((k) => (k === 'clear' ? opts.clear === true : opts[k] !== undefined));
     if (opts.agreement !== undefined) {

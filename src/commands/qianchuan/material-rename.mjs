@@ -73,6 +73,7 @@ import {
 import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
 import { MATERIAL_TYPES, MAX_PAGE_SIZE, absentFromListing, findMaterial, materialFacts, readBackReport } from './material-state.mjs';
+import { audioTypeRefusal } from './audio-library.mjs';
 import { RESTORE_HELP, WRITE_TAIL_HELP, WRITE_TRANSPORT_HELP, buildCall, checkOutOption, maskingNote, postParts, shapeOf } from './material-write-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
 
@@ -139,6 +140,8 @@ const TAGS_KEY_NOTE = 'the listing row carries no "tags" key (an image row with 
  * nameless material, which needs the approved current name beside it), must be writable, and the platform decides.
  */
 export function targetOf(opts) {
+    // the saved page code has no request to read, rename, tag or delete one audio: refused first, in words (audio-library.mjs)
+    if (opts.type === 'audio') throw audioTypeRefusal('material-rename');
     if (opts.type === undefined || !MATERIAL_TYPES.includes(opts.type)) throw usageError('--type must be video, image or atlas');
     const text = (value, what) => {
         if (typeof value !== 'string') throw usageError(`${what} must be text (a name)`);

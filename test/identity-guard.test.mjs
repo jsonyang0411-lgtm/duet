@@ -485,6 +485,13 @@ test('sign-check: its two requests go out only after the identity check; another
     assert.deepEqual(plain.sent.map((s) => s.path), ['/product/tproduct/list', '/product/tproduct/list']);
 });
 
+// a file for the two upload commands: they check the argument (it must exist and not be empty) before a transport exists; the page's rules about its content come after the identity precheck
+const MEDIA_FIXTURES = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-identity-media-'));
+const mediaFixture = (name) => {
+    const file = path.join(MEDIA_FIXTURES, name);
+    fs.writeFileSync(file, 'made up: the content of this file is never read before the identity precheck');
+    return file;
+};
 const daysAgo = (n) => new Date(Date.now() + 8 * 3600e3 - n * 86400e3).toISOString().slice(0, 10); // Beijing date, as the command computes it
 /** Arguments a command needs to get past its own option checks (those run before the transport is made). */
 const MIN_ARGS = {
@@ -563,6 +570,8 @@ const MIN_ARGS = {
     'qianchuan audience-districts-reverse': ['--codes', '310000', '--region-ver', 'v1'],
     'qianchuan audience-package-name-check': ['--name', 'Example'],
     'qianchuan asset-upload-image': ['--file', 'test/qianchuan-asset-fixture.png'],
+    'qianchuan asset-upload-video': ['--file', mediaFixture('identity.mp4')],
+    'qianchuan asset-upload-audio': ['--file', mediaFixture('identity.mp3')],
     'qianchuan asset-create-atlas': ['--name', 'x', '--images', '1000000000000000001,1000000000000000002'],
     'qianchuan boost-start': ['--id', '1000000000000000001', '--budget', '100', '--duration', '1', '--name', 'x'],
     'qianchuan boost-stop': ['--id', '1000000000000000001'],

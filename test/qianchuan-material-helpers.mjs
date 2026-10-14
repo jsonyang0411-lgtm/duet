@@ -164,12 +164,13 @@ export function materialPlatform(state) {
             const ok = ids.filter((id) => !failing.includes(id));
             if (state.write === 'unnamed') return finish({ status_code: 0, message: 'success', data: unbindType === 'video' ? { failList: [{ reason: 'x' }], successList: [] } : { failUris: [], successUris: {} } });
             // An image answer as the platform really gives it (the wire, 2026-10-01): successUris is keyed by the ADVERTISER id (the owner) and holds the LIST of the uris it unbound (failUris is {} when nothing failed;
-            // a failure has never been seen, the same shape is assumed for it).
+            // a failure has never been seen, the same shape is assumed for it). A video answer as the platform really gave it (2026-10-14): failList an empty list and successList a LIST OF ONE OBJECT with one key
+            // holding a list of one element — only the kinds were recorded, so what the key and the element were is ASSUMED here to be what the image answer has (the advertiser id and the ids unbound).
             const owner = url.searchParams.get('aavid');
             return finish({
                 status_code: 0, message: 'success',
                 data: unbindType === 'video'
-                    ? { failList: failing, successList: ok }
+                    ? { failList: failing, successList: ok.length ? [{ [owner]: ok }] : [] }
                     : { failUris: failing.length ? { [owner]: failing } : {}, successUris: ok.length ? { [owner]: ok } : {} },
             });
         }

@@ -19,7 +19,7 @@ async function refuse(argv) {
 
 test('a prototype key is not a table entry: --type / --view / --bid / --goal refuse it as a usage error, no transport made', async () => {
     const cases = [
-        [['materials', '--type'], '--type must be video or image'],
+        [['materials', '--type'], '--type must be video, image or audio'],
         [['uni-campaigns', '--view'], '--view must be product, shop or all'],
         [['uni-campaigns', '--bid'], '--bid must be custom, nobid or all'],
         [['campaigns', '--goal'], '--goal must be live or product'],

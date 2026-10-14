@@ -126,7 +126,8 @@ test('a real delete with the identity check first: identity, listing, ONE write,
     assert.deepEqual(r.waits, []);
     assert.deepEqual(res.readBack, { complete: true, pagesRead: 1, rowsRead: 2, maxPages: 10, notReturned: 0, cut: false });
     // what the first real answer looked like, as structure only: key names, types and list lengths — no id, no name
-    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: { failList: 'list(0)', successList: { list: 1, of: `text(${video(1).itemId.length})` } } });
+    // (the shape the real platform's answer had on 2026-10-14: successList a list of one object holding a list of one element — the key is the advertiser id, a number as text, shown as <key>)
+    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: { failList: 'list(0)', successList: { list: 1, of: { '<key>': 'list(1)' } } } });
     assert.doesNotMatch(JSON.stringify(res.answerShape), new RegExp(video(1).itemId));
     noSecrets(r);
 });
@@ -667,6 +668,28 @@ test('parseDeleteAnswer: what is attributed from each library\'s answer, and wha
     assert.match(p.failuresById.get('a'), /listed a in failList/);
     assert.equal(p.trustworthy, true);
     assert.equal(parse('video', { failList: [] }, ['a']).acknowledgedIds.size, 0, 'no list of successes: only acceptance (the read-back decides)');
+    // the real answer's form (2026-10-14): successList is a LIST OF OBJECTS, each keyed (the advertiser id) and holding a list; the ids in the lists are the acknowledgements, the keys are not
+    p = parse('video', { failList: [], successList: [{ acct: ['a'] }] }, ['a']);
+    assert.deepEqual([...p.acknowledgedIds], ['a']);
+    assert.deepEqual([p.trustworthy, p.hasExplicitFailure, p.anomalies], [true, false, []]);
+    p = parse('video', { failList: [], successList: [{ acct: ['a', 'b'] }, { other: ['c'] }] }, ['a', 'b', 'c']);
+    assert.deepEqual([...p.acknowledgedIds].sort(), ['a', 'b', 'c'], 'every entry of every element is read');
+    p = parse('video', { failList: [], successList: ['a', { acct: ['b'] }] }, ['a', 'b']);
+    assert.deepEqual([...p.acknowledgedIds].sort(), ['a', 'b'], 'the two forms may be mixed');
+    p = parse('video', { failList: ['a'], successList: [{ acct: ['b'] }] }, ['a', 'b']);
+    assert.deepEqual([...p.acknowledgedIds], ['b']);
+    assert.ok(p.failuresById.has('a'));
+    assert.equal(parse('video', { failList: [], successList: [{}] }, ['a']).acknowledgedIds.size, 0, 'an element that holds nothing acknowledges nobody');
+    assert.equal(parse('video', { failList: [], successList: [{ acct: ['a'] }] }, ['a']).acknowledgedIds.has('acct'), false, 'the key is not an id');
+    for (const bad of [{ acct: 'a' }, { acct: [7] }, { acct: [''] }, { acct: [null] }, { acct: [['a']] }, { acct: { a: 1 } }, [['a']]]) {
+        const q = parse('video', { failList: [], successList: [bad] }, ['a']);
+        assert.equal(q.trustworthy, false, JSON.stringify(bad));
+        assert.match(q.anomalies.join(' '), /cannot be tied to a material/, JSON.stringify(bad));
+    }
+    assert.match(parse('video', { failList: [], successList: [{ acct: 'a' }] }, ['a']).anomalies.join(' '), /not a list of ids/, 'the words say ids, not uris');
+    assert.equal(parse('video', { failList: [], successList: [{ acct: ['a', 'stranger'] }] }, ['a']).trustworthy, false, 'an id that was not a target, inside the keyed form');
+    assert.equal(parse('video', { failList: [], successList: [{ acct: ['a'] }, { acct: ['a'] }] }, ['a']).trustworthy, false, 'the same id twice, inside the keyed form');
+    assert.equal(parse('video', { failList: [], successList: [{ acct: ['a'] }] }, ['a', 'b']).trustworthy, false, 'an enumerating list that never mentions a target, inside the keyed form');
     for (const bad of [{}, { failList: null }, { failList: {} }, { failList: 'a' }, { failList: [], successList: {} }, { failList: [3] }, { failList: [{ id: 'a' }] }, { failList: [''] }, { failList: [], successList: [null] }]) {
         assert.equal(parse('video', bad, ['a']).trustworthy, false, JSON.stringify(bad));
     }

@@ -28,6 +28,7 @@ import { makeTransport } from '../request-options.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
 import { atlasRow } from './material-atlases.mjs';
 import { MATERIAL_TYPES, MAX_PAGE_SIZE, findMaterial, materialFacts } from './material-state.mjs';
+import { audioTypeRefusal } from './audio-library.mjs';
 import { materialRow } from './materials.mjs';
 
 export const options = {
@@ -72,6 +73,8 @@ export async function run(opts, ctx) {
     const site = SITES.qianchuan;
     // The account option first (like every 千川 command), then the rest; nothing is made before all of them pass.
     checkAccountOption(opts);
+    // the saved page code has no request to read, rename, tag or delete one audio: refused first, in words (audio-library.mjs)
+    if (opts.type === 'audio') throw audioTypeRefusal('material-detail');
     if (opts.type === undefined || !MATERIAL_TYPES.includes(opts.type)) throw usageError(`--type must be video, image or atlas`);
     if (opts.id === undefined || opts.id === '') throw usageError('--id is required', 'The material id is the "materialId" of a row of qianchuan materials / material-atlases.');
     if (!/^\d{1,32}$/.test(opts.id)) throw usageError('--id must be digits');
