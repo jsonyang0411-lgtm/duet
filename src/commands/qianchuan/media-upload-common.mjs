@@ -82,7 +82,7 @@ export const EVIDENCE = 'EVIDENCE GRADE B, RUN FOR REAL ON 2026-10-14 (docs/VALI
     + 'tools app\'s bundles and of an OLD copy of the VOD SDK, version 2.1.5; the copy the Vue pages really load was not saved). The VIDEO flow ran in full — the token, the apply, the data, the commit, set-public, '
     + 'the play info, the bind and the library read-back were accepted in the shapes of the spec, and the video row was then renamed, tagged and removed; the AUDIO flow ran only up to the commit, so its set-public, '
     + 'its bind and the read after a bind have NEVER run (and the bind cannot be undone). Beyond the spec the real runs showed one thing: the store host the apply names changes from one apply to the next '
-    + '(names under snssdk.com, douyin.com and bytedancevod.com were seen). Not run for real: a file above 5 MiB (the multipart path), a mov file, a new token after error 100026. A new kind of run is still '
+    + '(names under snssdk.com, douyin.com and bytedancevod.com were seen). The multipart path ran for real on 2026-10-15 (a 20 MB portrait video, init, three parts, finish: accepted). Not run for real: a mov file, more than three parts, a new token after error 100026. A new kind of run is still '
     + '--until commit first, compared with the `requests` block of its result (names and sizes, no value).';
 
 /** Why a target is blocked when the transport cannot send raw bytes (the shared change of the media upload, supportsBinary). */

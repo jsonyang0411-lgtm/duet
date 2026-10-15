@@ -7,8 +7,8 @@
 // real platform could be expected to; (3) real execution authorized — YES, for the runs agreed in writing before them on 2026-10-14 (docs/VALIDATION.md section 61: the file, the name, the way back);
 // any further real run needs its own written agreement; (4) really executed — YES, 2026-10-14: `--until commit` (a VOD video made, in no library), then the full run (a library row made, then
 // renamed, tagged, untagged and removed with the commands of the material family). Every request matched the spec and was accepted, with one finding: the store host the apply names changes from one
-// apply to the next (names under snssdk.com, douyin.com and bytedancevod.com were seen, and media-hosts.mjs lists all three). NOT run: a file above 5 MiB (the multipart path: init, parts, finish), a mov
-// container, a portrait file (previewed only), the token's error 100026 and a new token, an account other than the one agreed. The copy of the VOD SDK the pages really load was not saved; what was
+// apply to the next (names under snssdk.com, douyin.com and bytedancevod.com were seen, and media-hosts.mjs lists all three). RUN on 2026-10-15 (docs/VALIDATION.md section 62): a 20 MB portrait file (720x1280, 20 s) went up by the multipart path (init, three parts, finish): every request
+// was accepted and the platform's measure matched the file. NOT run: a mov container, more than three parts, the token's error 100026 and a new token, an account other than the one agreed. The copy of the VOD SDK the pages really load was not saved; what was
 // read is an OLD copy (version 2.1.5), and the real runs did not contradict it where they went.
 //
 // THE WAY BACK is `qianchuan material-delete --type video --id <materialId>` (a separate command): it unbinds the library row; the stored file stays on the platform (the page's own words:

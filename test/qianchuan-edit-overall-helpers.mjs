@@ -128,7 +128,7 @@ export function sectionalOf(id, plan, cat = catalog()) {
                     enableAutoManage: true, enableFollowMaterial: false, enableAutoPause: false, primaryAid: '0', enableAigcCreative: plan.aigc, enableStarCreative: plan.star,
                     isMultiAwemeUid: plan.multi ?? true, noAwemeUid: plan.noAweme ?? false, enableCrossMargoalCreative: false, autoManageStrategyCmd: 0, adlabMode: 1, adlabScene: plan.adlabScene,
                 },
-                highlightCheckbox: 0, creativeCombineType: 0,
+                highlightCheckbox: 0, creativeCombineType: plan.creativeCombineType ?? 0,
                 createMultiProductsCreative: entries.concat(plan.extraEntries ?? []),
                 operation: {
                     ecpRoiGoalEdit: true,
@@ -229,11 +229,13 @@ export function applyOverallUpdate(plan, body) {
     const old = plan.pairs;
     plan.pairs = body.orderInfo.createMultiProductsCreative.map((c) => {
         const had = old.find((p) => p.productId === c.productId && p.awemeUid === c.awemeUID);
-        return had ? { ...had, hideInAweme: c.createCreativeInfo.creativeSetting.hideInAweme } : {
-            productId: c.productId, awemeUid: c.awemeUID, awemeSource: 0, hideInAweme: c.createCreativeInfo.creativeSetting.hideInAweme, creativeSource: '',
+        const proceduralCreative = base.savedProceduralOf(c.createCreativeInfo.proceduralCreative, had?.proceduralCreative);
+        return had ? { ...had, hideInAweme: c.createCreativeInfo.creativeSetting.hideInAweme, proceduralCreative } : {
+            productId: c.productId, awemeUid: c.awemeUID, awemeSource: 0, hideInAweme: c.createCreativeInfo.creativeSetting.hideInAweme, creativeSource: '', proceduralCreative,
             ...(c.channelInfo === undefined ? {} : { channelInfo: c.channelInfo }),
         };
     });
+    plan.creativeCombineType = plan.pairs.some((x) => base.holdsMaterials(x.proceduralCreative)) ? 2 : 0;
     delete plan.products;
     plan.boundUsers = [...(body.boundUserID ?? [])];
     plan.modifyTime = '1789500999';

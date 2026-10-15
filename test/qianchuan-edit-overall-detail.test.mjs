@@ -48,7 +48,7 @@ test('overallFacts reads the sectional answer of a 乘方 plan into the facts th
     assert.deepEqual(f.pairs, [{ productId: P1, awemeUid: AWEME }, { productId: P1, awemeUid: AWEME2 }, { productId: P2, awemeUid: AWEME }]);
     assert.deepEqual(f.creatives[0], {
         productId: P1, awemeUid: AWEME, awemeSource: 0, hideInAweme: true, iesCoreUserId: AWEME, creativeSource: NICK, creativeType: 2, channelInfo: { channelType: '0', channelId: '0' },
-        videoMaterial: [], imageMaterial: [], titleMaterial: [],
+        videoMaterial: [], imageMaterial: [], titleMaterial: [], proceduralOther: [],
     });
     assert.deepEqual(f.goods.map((g) => [g.id, g.tags, g.hasRelatedStarTask]), [[P1, [101, 102], false], [P2, [103], false]]);
     assert.deepEqual(f.boundUserIds, [AWEME, AWEME2]);

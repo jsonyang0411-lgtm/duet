@@ -6,7 +6,7 @@
 // 435.5802a3a8a0.js`, module 74182, called C435 below) and the 千川 tools app's pages (T96/T100/T101 …). The copy of the SDK that the tools and uni-creation Vue apps really load (chunk 7210 /
 // 3146) was NOT saved, so a real run may differ — most likely by what the page's option `enableDuplicationStrategy: true` makes the unsaved build add to the apply or commit request, which the
 // old copy does not know. RUN AGAINST THE PLATFORM ON 2026-10-14 (docs/VALIDATION.md section 61): the token, the apply, the data as ONE POST, the commit, set-public, the play info, the bind and the library reads
-// were each sent and accepted in the shapes of this module, for a video (in full) and for an audio (up to the commit); NOT run: the multipart upload (a file above 5 MiB), a new token after error 100026. A real
+// were each sent and accepted in the shapes of this module, for a video (in full) and for an audio (up to the commit); the MULTIPART upload (init, three parts, finish) of a 20 MB portrait video on 2026-10-15 (section 62), accepted in the shapes of this module; NOT run: more than three parts, a new token after error 100026. A real
 // run still compares the requests it sends (the command's masked `requests` block) with this module.
 //
 // THE FLOW (A§3.12): 1. GET the STS credentials (QC_PATHS.token, a 千川 API call); 2. ApplyUploadInner (GET on the VOD host, SigV4 signed) -> the store host, the storage URI, an opaque `Auth`,

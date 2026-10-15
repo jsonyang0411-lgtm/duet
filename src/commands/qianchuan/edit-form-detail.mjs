@@ -123,6 +123,11 @@ const objOf = (v, what, where) => {
 /** Absent or null is null; otherwise the checker's verdict. */
 const optional = (v, check, what, where) => (v === undefined || v === null ? null : check(v, what, where));
 
+/** The keys of a creative's proceduralCreative that carry something and are not the lists the forms handle (the kinds of material this tool does not know: a promotion card, an atlas …): names, never values. */
+const PROCEDURAL_KNOWN = new Set(['videoMaterial', 'imageMaterial', 'titleMaterial', 'blockVideoMaterial', 'blockImageMaterials']);
+const proceduralOther = (proc) => Object.entries(proc).filter(([k, v]) => !PROCEDURAL_KNOWN.has(k) && v !== undefined && v !== null && v !== '' && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0)
+    && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0)).map(([k]) => k).sort();
+
 /** A material list of a creative's proceduralCreative: absent or null is an empty list (the page's `a=[]` defaults), a list as it is, anything else SCHEMA_MISMATCH. */
 const materialList = (v, what, where) => (v === undefined || v === null ? [] : listOf(v, what, where));
 
@@ -172,6 +177,7 @@ export function formFacts(json, id, what, { lenient = false } = {}) {
             videoMaterial: materialList(proc.videoMaterial, what, `${where}.createCreativeInfo.proceduralCreative.videoMaterial`),
             imageMaterial: materialList(proc.imageMaterial, what, `${where}.createCreativeInfo.proceduralCreative.imageMaterial`),
             titleMaterial: materialList(proc.titleMaterial, what, `${where}.createCreativeInfo.proceduralCreative.titleMaterial`),
+            proceduralOther: proceduralOther(proc),
         };
     });
     const goods = listOf(data.goodsInfos, what, 'goodsInfos').map((g, i) => {
@@ -278,5 +284,5 @@ export function projectFacts(facts, { names = true } = {}) {
  * a time a date can show, a long-term plan's lax time, a set shop id, a channel, an integer, a boolean, text, a list, an object, an optional value, a material list, and the name of a value's kind.
  */
 export const READERS = Object.freeze({
-    idOf, digitsOf, timeOf, laxTimeOf, shopIdOf, channelOf, intOf, boolOf, textOf, listOf, objOf, optional, materialList, kind,
+    idOf, digitsOf, timeOf, laxTimeOf, shopIdOf, channelOf, intOf, boolOf, textOf, listOf, objOf, optional, materialList, proceduralOther, kind,
 });

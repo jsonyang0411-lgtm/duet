@@ -112,9 +112,9 @@ test('the page\'s helpers: cA drops undefined top-level keys only; TS reads awem
     assert.deepEqual(materialTypesOf([{ imageMaterial: [{}] }]), [MATERIAL.SmartSelect, MATERIAL.SelfSelect]);
 });
 
-test('the creatives builder copies only the 智能优选 stub branch of module 9741: the self-selected branch and excluded videos are refused, never guessed', () => {
+test('the creatives builder copies the 智能优选 stub branch of module 9741, and the self-selected branch only for the command that asks for it (plan-edit-materials): otherwise it is refused, and excluded videos always are, never guessed', () => {
     const model = formModel(factsOf(), reads());
-    assert.throws(() => multiProductsCreativeOf({ ...model, materialTypes: [2, 3] }), /self-selected branch needs module 89841 `K8`/);
+    assert.throws(() => multiProductsCreativeOf({ ...model, materialTypes: [2, 3] }), /the self-selected branch is carried only by a command that asks for it \(reads\.selfSelect\): plan-edit-materials/);
     assert.throws(() => multiProductsCreativeOf({ ...model, blocks: { videos: [{ productId: P1 }], atlases: [] } }), /excluded videos need module 89841 `vk`/);
     const atlas = multiProductsCreativeOf({ ...model, blocks: { videos: [], atlases: [{ productId: P1, awemeItemId: '77', imageMode: 4, other: 'x' }] } });
     assert.deepEqual(atlas[0].createCreativeInfo.proceduralCreative.blockImageMaterials, [{ awemeItemId: '77', imageMode: 4 }], 'an excluded image set keeps the two keys the page keeps');
@@ -286,6 +286,15 @@ test('the read-back judgement: intended paths, paths that change by themselves (
     assert.match(selfChangingWhy('roomInfos[0].anchor.name'), /live room/);
     assert.equal(selfChangingWhy('roomInfos[0].anchor.id'), null);
     assert.match(selfChangingWhy('adDetailInfo.hitPureOrderPayActivity'), /activity enrolment/);
+    // the signed addresses of a saved self-selected video (seen live 2026-10-15), on a 全域 entry and on a 乘方 pair; the ids, the Vid, the cover's webUri and the titles are settings
+    const saved = (entry) => `adDetailInfo.createMultiProductsCreative[${entry}].createCreativeInfo.proceduralCreative`;
+    for (const entry of [`productId=${P1}`, `pair=${P1}:7700000000000000001`]) {
+        assert.match(selfChangingWhy(`${saved(entry)}.videoMaterial[0].coverImage.webUrl`), /signed address/);
+        assert.match(selfChangingWhy(`${saved(entry)}.videoMaterial[2].playResource.urlList[0]`), /signed address/);
+        for (const setting of ['videoMaterial[0].coverImage.webUri', 'videoMaterial[0].videoId', 'videoMaterial[0].materialId', 'videoMaterial[0].legoMid', 'videoMaterial[0].playResource.uri', 'videoMaterial[0].coverImage.width', 'titleMaterial[0].title']) {
+            assert.equal(selfChangingWhy(`${saved(entry)}.${setting}`), null, setting);
+        }
+    }
     assert.match(selfChangingWhy('adDetailInfo.authorPureBlockHitGray'), /gray-release/);
     assert.match(selfChangingWhy('adDetailInfo.campaignInfo.campaignStatusType'), /ad group/);
     for (const setting of ['adDetailInfo.qcpxMode', 'adDetailInfo.startTime', 'adDetailInfo.weekSchedule[0]', 'adDetailInfo.autoManageCmd.enableAigcCreative', 'adDetailInfo.campaignInfo.name',

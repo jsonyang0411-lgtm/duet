@@ -141,19 +141,22 @@ export const SHAPE_KEYS = new Set([
  * whose shape only the page's code has described, without carrying anything from the account into a result. A key that is not in SHAPE_KEYS (an object keyed by
  * ids or uris or tag names, or a name nobody expected) is shown as <key>. Depth is limited to four, a list shows the kinds of its first five elements, an object its first twelve keys.
  */
-export function shapeOf(value, depth = 0) {
+export function shapeOf(value, depth = 0, opts = {}) {
     if (value === null) return 'null';
     if (Array.isArray(value)) {
         if (value.length === 0) return 'list(0)';
-        if (depth >= 4) return `list(${value.length})`;
-        const kinds = [...new Set(value.slice(0, 5).map((x) => JSON.stringify(shapeOf(x, depth + 1))))].map((k) => JSON.parse(k));
+        if (depth >= (opts.maxDepth ?? 4)) return `list(${value.length})`;
+        const kinds = [...new Set(value.slice(0, 5).map((x) => JSON.stringify(shapeOf(x, depth + 1, opts))))].map((k) => JSON.parse(k));
         return { list: value.length, of: kinds.length === 1 ? kinds[0] : kinds };
     }
     if (typeof value === 'object') {
         const entries = Object.entries(value);
-        if (depth >= 4) return `object(${entries.length} keys)`;
+        if (depth >= (opts.maxDepth ?? 4)) return `object(${entries.length} keys)`;
         // fromEntries defines own properties: a key called "__proto__" is a key here, not the object's prototype (it is hidden anyway: it is not a name in SHAPE_KEYS)
-        const out = Object.fromEntries(entries.slice(0, 12).map(([k, v]) => [SHAPE_KEYS.has(k) ? k : '<key>', shapeOf(v, depth + 1)]));
+        // opts.maxDepth: how deep the shape goes (default 4: the answer of a library delete has an entry six levels down). opts.plainKeys: a key that is an ordinary field name (letters, digits and underscores, starting with a letter: never an id, a uri or a text) is shown too — for an answer whose keys are field names
+        // or ids (the library deletes: a list element whose several keys all read <key> hid the second one from the first real run)
+        const named = (k) => SHAPE_KEYS.has(k) || (opts.plainKeys === true && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(k));
+        const out = Object.fromEntries(entries.slice(0, 12).map(([k, v]) => [named(k) ? k : '<key>', shapeOf(v, depth + 1, opts)]));
         if (entries.length > 12) out['…'] = `${entries.length - 12} more keys`;
         return out;
     }

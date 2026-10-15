@@ -106,6 +106,7 @@
 
 import crypto from 'node:crypto';
 import { BUDGET_LIMITS, EMOJI, ROI_LIMITS, lodashMerge, nameWeight } from './create-body.mjs';
+import { savedMaterialsOf, selfSelectedOf } from './plan-materials-body.mjs';
 
 /** The update endpoint (index~95 @50798, module 88641 `updateSubmitFn`). */
 export const UPDATE_PATH = '/ad/api/creation/v1/ad/update';
@@ -237,9 +238,17 @@ export function formModel(facts, reads) {
         roi: Number(facts.ecpRoi2Goal),
         schedule,
         qcpxMode: facts.qcpxMode,
-        materialTypes: materialTypesOf(facts.creatives),
-        // the materials' value (module 8726 `Sk`): only its KEYS are read by the stub branch of module 9741; a supported plan never takes the other branch
-        multiProductsCreative: Object.fromEntries(facts.creatives.map((c) => [c.productId, {}])),
+        // (carry mode: a product that holds a title but no video keeps the self-selected type too — the page's own load would derive 智能优选 only and drop the title)
+        materialTypes: reads.selfSelect === true && facts.creatives.some((c) => [c.videoMaterial, c.imageMaterial, c.titleMaterial].some((l) => Array.isArray(l) && l.length > 0)) ? [MATERIAL.SmartSelect, MATERIAL.SelfSelect] : materialTypesOf(facts.creatives),
+        // the materials' value (module 8726 `Sk`): for a plan the stub branch of module 9741 handles (no self-selected material) only its KEYS are read. With `reads.selfSelect` (plan-edit-materials: the
+        // command that carries self-selected library videos and ordinary titles — plan-materials-body.mjs) each product's value is what `Sk` makes of the saved creative: its videos and titles as models,
+        // isUserEdit and hideInAweme as saved; a command may replace them through `withMaterials` (the form's own editing of the materials field)
+        multiProductsCreative: Object.fromEntries(facts.creatives.map((c) => {
+            if (reads.selfSelect !== true) return [c.productId, {}];
+            const s = savedMaterialsOf(c);
+            return [c.productId, { videos: s.videos, titles: s.titles, isUserEdit: c.isUserEdit, hideInAweme: c.hideInAweme }];
+        })),
+        selfSelectCarried: reads.selfSelect === true,
         blocks: { videos: reads.blocks.videos, atlases: reads.blocks.atlases },
         // grayBlockVideoMaterial / grayBlockImageMaterial of the materials' value: the load (`Sk`) sets neither, so module 52809 reads its defaults []
         grayBlock: { video: [], image: [] },
@@ -269,7 +278,11 @@ export function multiProductsCreativeOf(model) {
         if (!keys.includes(d) || !selfSelect) {
             return { createCreativeInfo: { blockVideoMaterial: p, blockImageMaterials: g, creativeSetting: { hideInAweme: true } }, productId: e.productId, isUserEdit: false, deleteProductMaterials: true };
         }
-        throw new Error('multiProductsCreativeOf: the self-selected branch needs module 89841 `K8`, which is not copied (the plan is not supported)');
+        // the self-selected branch (module 9741): `K8` of the product's materials, the creative setting the state holds, deleteProductMaterials isEmpty(K8's result) — an object with its three lists is never empty
+        if (model.selfSelectCarried !== true) throw new Error('multiProductsCreativeOf: the self-selected branch is carried only by a command that asks for it (reads.selfSelect): plan-edit-materials');
+        const state = model.multiProductsCreative[d] ?? {};
+        const material = selfSelectedOf({ videos: state.videos ?? [], titles: state.titles ?? [] });
+        return { createCreativeInfo: { ...material, blockVideoMaterial: p, blockImageMaterials: g, creativeSetting: { hideInAweme: state.hideInAweme } }, productId: d, isUserEdit: state.isUserEdit, deleteProductMaterials: false };
     }).map((e) => {
         const { videoMaterial, imageMaterial, titleMaterial, creativeSetting, blockVideoMaterial, blockImageMaterials } = e.createCreativeInfo;
         const extra = {};
@@ -342,8 +355,9 @@ export const asSent = (body) => JSON.parse(JSON.stringify(body));
  * Why the plan's form cannot be built here (empty: it can): a kind of plan whose builder branch is not copied, or a value the page's form would handle in a
  * way this file does not reproduce. Each reason names the field and the page's code.
  */
-export function supportReasons(facts, reads) {
+export function supportReasons(facts, reads, { selfSelect = false } = {}) {
     const reasons = [];
+    const carriesSelfSelect = selfSelect === true || reads?.selfSelect === true;
     if (facts.marGoal !== MAR_GOAL_PRODUCT) reasons.push(`the plan is not a 推商品 plan (marGoal ${facts.marGoal}): this is the 推商品 edit form (/uni-creation/product); a 推直播间 plan has another form, which is not copied`);
     if (facts.smartBidType !== BID_CUSTOM) {
         reasons.push(`the plan is not 控成本 (smartBidType ${facts.smartBidType}): for 放量 the form sends the 权益预估 the platform estimates at edit time (module 38227 \`EstimateUpdateForUniPromProduct\`, get-suggested-estimate) and orderInfo.deliveryExtra, which are not built here — the page itself offers its edit form for a 放量 商品自选 plan, and on 2026-10-09 the account's 放量 plan read operation.editOperation as allowed, so this refusal is a gap of this tool (that form path was never built), not a recorded rule of the platform`);
@@ -360,7 +374,13 @@ export function supportReasons(facts, reads) {
         reasons.push(`the plan has 综合营销 cost items (overallRoiCostItems: ${facts.overallRoiCostItems.length}): its 成本优化范围 is OVERALL, for which the form derives the items from whitelist flags (module 60370 \`SetCostItemForUniPromProduct\`) and the star-creative and ROI-suggestion reactions take other branches — not copied`);
     }
     const withMaterials = facts.creatives.filter((c) => [c.videoMaterial, c.imageMaterial, c.titleMaterial].some((l) => Array.isArray(l) && l.length > 0));
-    if (withMaterials.length) {
+    if (carriesSelfSelect) {
+        // plan-edit-materials carries library videos and ordinary titles (plan-materials-body.mjs): the creatives whose saved materials are of another kind are refused, each with what it holds
+        for (const c of facts.creatives) {
+            const held = savedMaterialsOf(c);
+            if (held.unsupported.length) reasons.push(`the creative of product ${c.productId} holds self-selected materials this tool does not carry: ${held.unsupported.join('; ')}`);
+        }
+    } else if (withMaterials.length) {
         reasons.push(`${withMaterials.length} product creative(s) carry self-selected materials or titles (${withMaterials.map((c) => c.productId).join(', ')}): the form loads them through module 8726 \`Sk\` (per-video reads) and sends them through module 89841 \`K8\`, neither copied; a title alone would be DROPPED by the form (its material type is then 智能优选 only and it sends uniPromDeleteAllMaterials true)`);
     }
     const b = reads?.blocks;
@@ -577,6 +597,9 @@ export const SELF_CHANGING = Object.freeze([
     { pattern: /^userInfoMap\.[^.]+\.(?!id$)/, why: 'the 抖音号 profiles (as above)' },
     { pattern: /^roomInfos\[\d+\]\.(?!anchor\.id$)/, why: 'the live room\'s profile, not a setting of the plan; its anchor id is compared' },
     { pattern: /^formatAdDetailInfo(\.|$)/, why: 'display texts derived from the other fields' },
+    // the signed addresses of a saved self-selected video (plan-edit-materials): the platform signs the cover's webUrl and the file's address anew on every read — seen live 2026-10-15: two reads of one plan, minutes
+    // apart, differed in these two paths and nowhere else (the second change of the first real run was refused as "the plan changed after it was read" until they were set aside). The cover's webUri, the Vid and the ids are compared.
+    { pattern: /^adDetailInfo\.createMultiProductsCreative\[[^\]]*\]\.createCreativeInfo\.proceduralCreative\.videoMaterial\[\d+\]\.(coverImage\.webUrl|playResource\.urlList\[\d+\])$/, why: 'the signed address of a saved video\'s cover or file: the platform signs it anew on every read' },
 ]);
 
 /** Why a path changes by itself, or null when it is a setting. */

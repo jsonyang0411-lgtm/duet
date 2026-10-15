@@ -145,7 +145,7 @@ export function adDetailOf(id, plan, cat = catalog()) {
                     enableAutoManage: true, enableFollowMaterial: false, enableAutoPause: false, primaryAid: '0', enableAigcCreative: plan.aigc, enableStarCreative: plan.star,
                     isMultiAwemeUid: false, noAwemeUid: false, enableCrossMargoalCreative: false, autoManageStrategyCmd: 0, adlabMode: 1, adlabScene: plan.adlabScene,
                 },
-                highlightCheckbox: 0, creativeCombineType: 0,
+                highlightCheckbox: 0, creativeCombineType: plan.creativeCombineType ?? 0,
                 createMultiProductsCreative: plan.products.filter((p) => plan.creatives[p]).map((p) => plan.creatives[p]).concat(plan.extraCreatives ?? []),
                 operation: {
                     ecpRoiGoalEdit: true,
@@ -210,6 +210,54 @@ export const pickerRow = (id, { info = {}, row = {} } = {}) => ({
     ...row,
 });
 
+/**
+ * What the platform makes of the self-selected materials an update body carries (plan-edit-materials): the SAVED shape of a creative's proceduralCreative, as SEEN in the first real run (2026-10-15,
+ * one 控成本 test plan, names and kinds): a video is saved as { awemeItemId '0', materialId (a NEW id the platform makes for the plan's reference), videoDuration (text), legoMid (the LIBRARY
+ * materialId that was sent as materialID), videoId, itemSource 0, coverImage { height, width (texts), webUri, webUrl }, imageMode, playResource { imageMode 0, uri '', urlList [address] } }, a title as
+ * { isDynamic false, materialId (a new id), title }; `{}` when the body carries none (what a smart-only creative holds). What it does when a saved material is SENT AGAIN (the round trip: the page sends the
+ * saved materialId as materialID) was not seen: the fake keeps the saved entry as it was (an ASSUMPTION).
+ */
+export const planMaterialId = (libraryId) => String(BigInt(libraryId) + 6000000000000000000n);
+export const titleMaterialId = (text) => String(8000000000000000000n + BigInt([...String(text)].reduce((a, ch) => (a * 31 + ch.codePointAt(0)) % 1000000007, 7)));
+export const savedVideoOf = (sent, held = []) => {
+    const had = held.find((v) => v.materialId === sent.materialID);
+    if (had !== undefined) return JSON.parse(JSON.stringify(had));
+    return {
+        awemeItemId: '0', materialId: planMaterialId(sent.materialID), videoDuration: '20', legoMid: sent.materialID, videoId: sent.videoId, itemSource: 0,
+        coverImage: { height: String(sent.coverImage.height), width: String(sent.coverImage.width), webUri: sent.coverImage.webUri, webUrl: sent.coverImage.webUrl },
+        imageMode: sent.imageMode, playResource: { imageMode: 0, uri: '', urlList: [`https://${sent.teaParams?.uri ?? 'example.invalid/v'}`] },
+        ...(sent.generateMode === undefined ? {} : { generateMode: sent.generateMode }),
+    };
+};
+export const savedTitleOf = (sent) => ({
+    isDynamic: false, materialId: sent.materialID ?? titleMaterialId(sent.title), title: sent.title, ...(sent.generateMode === undefined ? {} : { generateMode: sent.generateMode }),
+});
+export const savedProceduralOf = (p, held = {}) => {
+    const videos = (p?.videoMaterial ?? []).map((v) => savedVideoOf(v, held.videoMaterial ?? []));
+    const titles = (p?.titleMaterial ?? []).map(savedTitleOf);
+    return videos.length || titles.length ? { videoMaterial: videos, titleMaterial: titles } : {};
+};
+/** Whether a saved proceduralCreative holds a self-selected material (the platform sets the plan's adDetailInfo.creativeCombineType to 2 then, 0 when no creative does: 0 -> 2 was seen; 2 -> 0 is an ASSUMPTION). */
+export const holdsMaterials = (proc) => (proc?.videoMaterial?.length ?? 0) + (proc?.titleMaterial?.length ?? 0) > 0;
+
+/** A row of the 视频库 listing as the picker's converter reads it (grade A shape: qianchuan materials --type video --raw), with made-up values. */
+export const libraryRow = (n, over = {}) => ({
+    itemId: `v0200fg10000cabcdefg${n}hijklmnopqrstuv${n}`, materialId: String(1000000000000000100n + BigInt(n)), title: `测试视频${n}.mp4`, imageMode: 15, duration: 12.5, width: 720, height: 1280,
+    ratio: 0.56, size: '1611380', md5: 'c'.repeat(32), source: 45, createTime: '2026-10-14T15:01:18+08:00', auditStatus: 1, materialDeliveryStatus: 2, aigc: false,
+    videoUrl: { uri: '', urlList: [`https://example.invalid/play/${n}.mp4?sign=abc${n}`, `https://example.invalid/play2/${n}.mp4`] },
+    imageUrl: { uri: `tos-cn-p-0000/cover${n}`, imageMode: 15, urlList: [`https://example.invalid/cover/${n}.jpeg`], width: 720, height: 1280 },
+    ...over,
+});
+/** The 视频库 listing (GET video-list) over a handler: `state.library` is the list of rows; every other request goes to the handler. */
+export const withLibrary = (handler, state) => (req) => {
+    if (req.url.pathname !== '/ad/api/creation/material/video-list') return handler(req);
+    const page = Number(req.url.searchParams.get('page'));
+    const size = Number(req.url.searchParams.get('pageSize'));
+    state.libraryReads = (state.libraryReads ?? 0) + 1;
+    const rows = state.library ?? [];
+    return { status_code: 0, message: 'success', data: { personalVideos: rows.slice((page - 1) * size, page * size), total: String(rows.length), hasMore: page * size < rows.length, isHitWhiteList: false } };
+};
+
 /** What a platform that keeps what it is told does with an update body: every setting of the form into the plan, products and creatives from the body. */
 export function applyUpdate(plan, body) {
     const u = body.orderInfo.adUpdateInfo;
@@ -232,6 +280,12 @@ export function applyUpdate(plan, body) {
             },
         });
     }
+    // the self-selected materials the body carries are kept as the platform would save them; a body that carries none leaves a smart-only creative as it was ({})
+    for (const c of body.orderInfo.createMultiProductsCreative) {
+        const held = creatives[c.productId].createCreativeInfo.proceduralCreative;
+        creatives[c.productId].createCreativeInfo.proceduralCreative = savedProceduralOf(c.createCreativeInfo.proceduralCreative, held);
+    }
+    plan.creativeCombineType = Object.values(creatives).some((x) => holdsMaterials(x.createCreativeInfo.proceduralCreative)) ? 2 : 0;
     plan.products = ids;
     plan.creatives = creatives;
     plan.goodsChannel = { ...(body.orderInfo.productChannelMap ?? {}) };

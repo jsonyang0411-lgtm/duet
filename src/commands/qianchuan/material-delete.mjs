@@ -206,16 +206,31 @@ function idKeys(value, label, anomalies) {
  */
 function ownerUris(value, label, anomalies, noun = 'uri') {
     const owners = idKeys(value, label, anomalies);
+    const a = /^[aeiou]/.test(noun) ? 'an' : 'a';
     const out = [];
     for (const owner of owners) {
         const uris = value[owner];
-        if (!Array.isArray(uris)) { anomalies.push(`${label} has an entry that is not a list of ${noun}s, so it cannot be tied to a material`); continue; }
+        if (!Array.isArray(uris)) { anomalies.push(`${label} has an entry that is not a list of ${noun}s (it is ${kindOf(uris)}), so it cannot be tied to a material`); continue; }
         for (const x of uris) {
             if (typeof x === 'string' && x !== '') out.push(x);
-            else anomalies.push(`${label} carries an element that is not a ${noun} text, so it cannot be tied to a material`);
+            else anomalies.push(`${label} carries an element that is not ${a} ${noun} text (it is ${kindOf(x)}), so it cannot be tied to a material`);
         }
     }
     return out;
+}
+
+/** The KIND of a value — never the value — for the words of an anomaly: the first real video delete (2026-10-14) showed its answer's inner list only as list(1), so the next one says what is in it. */
+function kindOf(v) {
+    if (v === null) return 'null';
+    if (typeof v === 'string') return `text(${v.length})`;
+    if (typeof v === 'number') return Number.isInteger(v) ? 'int' : 'number';
+    if (Array.isArray(v)) return `list(${v.length})${v.length > 0 ? ` of ${[...new Set(v.slice(0, 3).map(kindOf))].join(' | ')}` : ''}`;
+    if (typeof v === 'object') {
+        // the NAMES of the keys when they are ordinary field names (never an id or a text): the first real video delete of the library (2026-10-15) had an element with an `object(2 keys)` entry next to a list
+        const keys = Object.keys(v);
+        return `object(${keys.length} keys${keys.length > 0 ? `: ${keys.slice(0, 8).map((k) => (/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(k) ? k : '<key>')).join(', ')}${keys.length > 8 ? ', …' : ''}` : ''})`;
+    }
+    return typeof v;
 }
 
 /**
@@ -350,7 +365,7 @@ export async function run(opts, ctx) {
         const namedFailed = new Set();
         const parseAnswer = parseDeleteAnswer(type);
         // Whether the platform refused the whole write (kind 'refused': nothing was applied), for the read-back to know.
-        const { flag: refusal, send } = watchRefusal(async (accepted) => { const sent = await sendWrite(t, site, buildCall(request(accepted))); answers.push(shapeOf(sent.envelope)); return sent; });
+        const { flag: refusal, send } = watchRefusal(async (accepted) => { const sent = await sendWrite(t, site, buildCall(request(accepted))); answers.push(shapeOf(sent.envelope, 0, { plainKeys: true, maxDepth: 7 })); return sent; });
         // The listing, read again (at most --max-pages pages): a material is GONE only in a listing that ENDED without it; one that is still there reads its name.
         const readBackOnce = async (asked) => {
             const again = await findMaterials(t, account, type, asked.map((p) => p.id), { pageSize, maxPages });

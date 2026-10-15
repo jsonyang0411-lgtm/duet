@@ -116,10 +116,14 @@ export const OUTSIDE_UNI_CREATION = 'this account\'s whitelist has neither inFro
     + 'this request is the uni-creation edit form\'s, and the read-back that compares every adDetail field is the guard';
 
 /** What every whole-form request also sends, as the page's own save does, and the read-back cannot see the effect of. */
-const alwaysSent = (uniMaterialUnlimited) => 'like the page\'s own save, this request also sends uniPromDeleteAllMaterials true and, for every product, a 智能优选 stub creative that carries only iesCoreUserId, creativeSource and hideInAweme '
+const alwaysSent = (uniMaterialUnlimited, selfSelect = false) => (selfSelect
+    ? 'like the page\'s own save with 自选素材 chosen, this request also sends uniPromDeleteAllMaterials false and, for every product, a creative that carries the product\'s self-selected videos and titles (empty lists for a product that has none) with iesCoreUserId, creativeSource and hideInAweme'
+        + `${uniMaterialUnlimited ? ', and deleteProductMaterials false for every product (the account\'s whitelist has uni_material_unlimited)' : ''}; `
+        + 'what the platform does with materials the plan\'s detail does not show (AIGC-generated, auto-pulled and 星选 materials) is not read back'
+    : 'like the page\'s own save, this request also sends uniPromDeleteAllMaterials true and, for every product, a 智能优选 stub creative that carries only iesCoreUserId, creativeSource and hideInAweme '
     + '(not the enableComment, enableCreativeAutoGenerate and creativeCategory the plan\'s creatives show in adDetail: the read-back reports a change of those, but after the write)'
     + `${uniMaterialUnlimited ? ', and deleteProductMaterials true for every product (the account\'s whitelist has uni_material_unlimited)' : ''}; `
-    + 'what the platform does with materials the plan\'s detail does not show (AIGC-generated, auto-pulled and 星选 materials) is not read back';
+    + 'what the platform does with materials the plan\'s detail does not show (AIGC-generated, auto-pulled and 星选 materials) is not read back');
 
 /** How the request of every whole-form command is evidenced, field by field (A seen live, B the page's code, C inferred). */
 export const FORM_EVIDENCE = Object.freeze({
@@ -195,12 +199,26 @@ export function parseUpdateAnswer(data, options) {
     };
 }
 
+/** Every text (and list of texts) under `value` is replaced by a placeholder; numbers and booleans stay. */
+const hideAddresses = (value) => {
+    if (typeof value === 'string') return '<not printed: an address>';
+    if (Array.isArray(value)) return value.map(hideAddresses);
+    if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideAddresses(v)]));
+    return value;
+};
+
 /** The body as the result prints it: the 抖音号's nickname (creativeSource) is a placeholder (the write base then does not compare it); everything else as sent. */
 export function shownBody(body) {
     const copy = structuredClone(body);
     for (const c of copy?.orderInfo?.createMultiProductsCreative ?? []) {
         const s = c?.createCreativeInfo?.creativeSetting;
         if (s && Object.hasOwn(s, 'creativeSource')) s.creativeSource = '<not printed: the 抖音号\'s nickname>';
+        // a self-selected video carries the addresses of its cover and of its file (the file's is signed): they go into the request as the page sends them and into no result
+        for (const v of c?.createCreativeInfo?.proceduralCreative?.videoMaterial ?? []) {
+            // (a SAVED video is sent with its saved coverImage whole: whatever keys the platform kept there — a uri, a url, a list of addresses — is hidden, the numbers (width, height) stay)
+            if (v?.coverImage) v.coverImage = hideAddresses(v.coverImage);
+            if (v?.teaParams) v.teaParams = hideAddresses(v.teaParams);
+        }
     }
     // The maps keyed by product id: the printout masks every digit run, a key's too, so from two entries on they would collapse into ONE `<digits>` key and show a single
     // entry for several. A placeholder says what they are instead (it stands for whatever was sent there; bodyDiff and state.products name the products).
@@ -325,7 +343,7 @@ export async function runFormEdit(opts, ctx, spec) {
         let want = null;
         if (!noChange) {
             blocked.push(...unsound, ...formGaps(facts));
-            const kindReasons = [...(before.sceneReason ? [before.sceneReason] : []), ...supportReasons(facts, null)];
+            const kindReasons = [...(before.sceneReason ? [before.sceneReason] : []), ...supportReasons(facts, null, { selfSelect: spec.selfSelect === true })];
             blocked.push(...kindReasons);
             if (facts.editable.allowed === false) {
                 blocked.push(`the platform says this plan cannot be edited (operation.editOperation.editable false${facts.editable.reason ? `: ${facts.editable.reason}` : ', no reason given'}): the edit page shows it as 创编异常提示 and disables 保存 (index~105 @49115, module 69043)`);
@@ -352,6 +370,7 @@ export async function runFormEdit(opts, ctx, spec) {
                 const formReads = {
                     aweme: c.aweme, blocks: c.blocks, aigcFeature: c.accountFacts.aigcFeature, authTypeChanged: c.preCheck.authTypeChanged,
                     uniMaterialUnlimited: c.accountFacts.uniMaterialUnlimited, pureroiFullCutSwitch: c.accountFacts.pureroiFullCutSwitch,
+                    selfSelect: spec.selfSelect === true,
                 };
                 blocked.push(...supportReasons(facts, formReads).filter((r) => !kindReasons.includes(r)));
                 if (blocked.length === 0 && typeof spec.extraReads === 'function') {
@@ -395,7 +414,7 @@ export async function runFormEdit(opts, ctx, spec) {
             previewDetail: blocked.length ? `blocked: ${blocked.join('; ')}; nothing would be sent` : noChange ? 'already at the requested value'
                 : `would send the whole edit form; it differs from the unchanged form only at ${diff.shown.join(', ')}${outside ? '; this account\'s edit page is probably not the uni-creation form (see platformEffects)' : ''}`,
         };
-        const effects = body === null ? [] : [...(outside ? [OUTSIDE_UNI_CREATION] : []), alwaysSent(c.accountFacts.uniMaterialUnlimited), ...(typeof spec.effects === 'function' ? spec.effects(target, c) : [])];
+        const effects = body === null ? [] : [...(outside ? [OUTSIDE_UNI_CREATION] : []), alwaysSent(c.accountFacts.uniMaterialUnlimited, spec.selfSelect === true && body.orderInfo?.adUpdateInfo?.uniPromDeleteAllMaterials === false), ...(typeof spec.effects === 'function' ? spec.effects(target, c) : [])];
         if (opts.execute && body !== null) {
             ctx.note?.(`note: evidence grade ${FORM_EVIDENCE.grade} for this request (${FORM_EVIDENCE.basis}).`);
             for (const e of effects) ctx.note?.(`note: ${e}`);
@@ -503,7 +522,7 @@ export async function runFormEdit(opts, ctx, spec) {
         return finishWrite({
             site, command: spec.command, execute: opts.execute, run: outcome, ctx,
             extra: {
-                evidence: described ? FORM_EVIDENCE : null,
+                evidence: described ? (spec.evidence ?? FORM_EVIDENCE) : null,
                 bodyDiff: diff === null ? null : { changed: diff.shown, paths: diff.paths.length },
                 roundTripDrift: drift,
                 ...(lastRead === null ? {} : { readBack: readBackSummary(lastRead.judged, detailExclude, detailExact, readBackReads) }),

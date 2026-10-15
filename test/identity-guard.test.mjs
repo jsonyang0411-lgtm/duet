@@ -657,6 +657,7 @@ const MIN_ARGS = {
     'qianchuan plan-edit-products': ['--id', '1000000000000000001', '--add', '1000000000000000011'],
     'qianchuan plan-edit-form-aigc': ['--id', '1000000000000000001', '--to', 'off'],
     'qianchuan plan-edit-qcpx': ['--id', '1000000000000000001', '--to', 'off'],
+    'qianchuan plan-edit-materials': ['--id', '1000000000000000001', '--product', '1000000000000000011', '--add-video', '1000000000000000021', '--title', '测试自选素材标题一二三四五'],
     'qianchuan plan-edit-start': ['--id', '1000000000000000001', '--to', daysAgo(-10)],
     'qianchuan report-download-fetch': ['--id', '7400000000000000011', '--to', '/tmp/dy-min-args-fetch.xlsx'],
     'qianchuan report-export': ['--type', 'overall', '--grain', 'day', '--goal', 'live', '--start', daysAgo(10), '--end', daysAgo(9), '--to', '/tmp/dy-min-args-export.xlsx'],

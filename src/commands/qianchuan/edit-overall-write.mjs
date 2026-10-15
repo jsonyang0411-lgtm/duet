@@ -88,8 +88,8 @@ export const OVERALL_FORM_EVIDENCE = Object.freeze({
 });
 
 /** What every 乘方 whole-form request also sends, as the page\'s own save does, and the read-back cannot see the effect of. */
-const alwaysSent = (materialsFlag) => 'like the page\'s own save, this request also sends, for every pair, an entry that carries only iesCoreUserId, creativeSource "" and hideInAweme (not the enableComment, '
-    + 'enableCreativeAutoGenerate and creativeCategory the plan\'s creatives show in the detail: the read-back reports a change of those, but after the write), isUserEdit false and empty material lists'
+const alwaysSent = (materialsFlag, selfSelect = false) => 'like the page\'s own save, this request also sends, for every pair, an entry that carries only iesCoreUserId, creativeSource "" and hideInAweme (not the enableComment, '
+    + `enableCreativeAutoGenerate and creativeCategory the plan\'s creatives show in the detail: the read-back reports a change of those, but after the write), isUserEdit false and ${selfSelect ? 'the pair\'s self-selected videos and titles (empty lists for a pair that has none)' : 'empty material lists'}`
     + `${materialsFlag ? ', and deleteProductMaterials false (the account\'s whitelist makes the page\'s tH hold)' : ''}; the plan-level creativeSetting is { hideInAweme, iesCoreUserId "1" }; `
     + 'what the platform does with materials the detail does not show (AIGC-generated, auto-pulled and 星选 materials) is not read back';
 
@@ -153,7 +153,8 @@ export async function runOverallEdit({ opts, ctx, t, account, target, today, spe
     let want = null;
     if (!noChange) {
         blocked.push(...unsound, ...formGaps(facts));
-        const detailReasons = overallSupportReasons(facts, null);
+        const selfSelect = spec.selfSelect === true || o.selfSelect === true;
+        const detailReasons = overallSupportReasons(facts, null, { selfSelect });
         blocked.push(...detailReasons);
         if (blocked.length === 0) {
             c.accountFacts = await readEditAccountFacts(t, account, c.startUp);
@@ -182,10 +183,10 @@ export async function runOverallEdit({ opts, ctx, t, account, target, today, spe
             reads.roiCap = { available: c.roi.available, roi2UpperBound: c.roi.roi2UpperBound, suggestedGoal: c.roi.ecpRoi2Goal, graph: c.flags.graph, ...(c.roi.available ? {} : { reason: c.roi.reason }) };
             const cap = roiCapProblem(facts.ecpRoi2Goal, c.roi);
             if (cap) blocked.push(`ROI目标校验失败：${cap} (the ROI validator of the multi form makes a goal above the platform's cap an error whatever the flags, index~103 @48506-49543)`);
-            blocked.push(...overallSupportReasons(facts, { found: c.lookup.found, blocks: c.blocks, flags: c.flags }).filter((r) => !detailReasons.includes(r)));
+            blocked.push(...overallSupportReasons(facts, { found: c.lookup.found, blocks: c.blocks, flags: c.flags, selfSelect }).filter((r) => !detailReasons.includes(r)));
             // the form model as the page's initializers and ready reactions leave it: the commands\' reads and blocks (the AIGC lock, the pairs) are judged on it
             if (blocked.length === 0) {
-                c.model = overallFormModel(facts, { rows: c.lookup.rows, flags: c.flags, aigcFeature: c.accountFacts.aigcFeature, authTypeChanged: c.preCheck.authTypeChanged });
+                c.model = overallFormModel(facts, { rows: c.lookup.rows, flags: c.flags, aigcFeature: c.accountFacts.aigcFeature, authTypeChanged: c.preCheck.authTypeChanged, selfSelect });
             }
             if (blocked.length === 0 && typeof o.extraReads === 'function') {
                 c.extra = (await o.extraReads(t, account, target, c)) ?? {};
@@ -230,7 +231,7 @@ export async function runOverallEdit({ opts, ctx, t, account, target, today, spe
         previewDetail: blocked.length ? `blocked: ${blocked.join('; ')}; nothing would be sent` : noChange ? 'already at the requested value'
             : `would send the whole edit form; it differs from the unchanged form only at ${hide(diff.shown).join(', ')}${outside ? '; this account\'s edit page is probably not the uni-creation form (see platformEffects)' : ''}`,
     };
-    const effects = body === null ? [] : [...(outside ? [OUTSIDE_UNI_CREATION] : []), alwaysSent(c.flags.materialsFlag), ...(typeof o.effects === 'function' ? o.effects(target, c) : [])];
+    const effects = body === null ? [] : [...(outside ? [OUTSIDE_UNI_CREATION] : []), alwaysSent(c.flags.materialsFlag, (spec.selfSelect === true || o.selfSelect === true) && (body.orderInfo?.createMultiProductsCreative ?? []).some((e) => (e?.createCreativeInfo?.proceduralCreative?.videoMaterial?.length ?? 0) + (e?.createCreativeInfo?.proceduralCreative?.titleMaterial?.length ?? 0) > 0)), ...(typeof o.effects === 'function' ? o.effects(target, c) : [])];
     if (opts.execute && body !== null) {
         ctx.note?.(`note: evidence grade ${OVERALL_FORM_EVIDENCE.grade} for this request (${OVERALL_FORM_EVIDENCE.basis}).`);
         for (const e of effects) ctx.note?.(`note: ${hide(e)}`);

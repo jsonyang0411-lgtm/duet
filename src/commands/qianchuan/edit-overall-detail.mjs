@@ -107,7 +107,7 @@ export function unplacedSceneReason(json) {
  */
 export function overallFacts(json, id, what) {
     const {
-        idOf, digitsOf, timeOf, laxTimeOf, shopIdOf, intOf, boolOf, textOf, listOf, objOf, optional, materialList, kind,
+        idOf, digitsOf, timeOf, laxTimeOf, shopIdOf, intOf, boolOf, textOf, listOf, objOf, optional, materialList, proceduralOther, kind,
     } = READERS;
     const data = objectField(json, 'data', what);
     const info = data.adDetailInfo;
@@ -148,6 +148,7 @@ export function overallFacts(json, id, what) {
             videoMaterial: materialList(proc.videoMaterial, what, `${where}.createCreativeInfo.proceduralCreative.videoMaterial`),
             imageMaterial: materialList(proc.imageMaterial, what, `${where}.createCreativeInfo.proceduralCreative.imageMaterial`),
             titleMaterial: materialList(proc.titleMaterial, what, `${where}.createCreativeInfo.proceduralCreative.titleMaterial`),
+            proceduralOther: proceduralOther(proc),
         };
     });
     const goods = listOf(data.goodsInfos, what, 'goodsInfos').map((g, i) => {

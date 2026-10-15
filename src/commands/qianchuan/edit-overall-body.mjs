@@ -34,6 +34,7 @@
 
 import crypto from 'node:crypto';
 import { MAX_AWEME_PER_PRODUCT } from './create-body-overall.mjs';
+import { savedMaterialsOf, selfSelectedOf } from './plan-materials-body.mjs';
 import { lodashMerge } from './create-body.mjs';
 import {
     MAX_PRODUCTS, asSent, budgetTextOf, budgetYuanOf, changedPaths, compactTop, dayjsUnix, derivedDeclaration, derivedWhy, formValidatorReasons, keyChange, selfChangingWhy, under,
@@ -51,8 +52,9 @@ const ids = (list) => [...new Set(list)].join(', ');
  * reads answered: { found: Set of the 抖音号 ids the edit fill's lookup returned, blocks: { videos, atlases, grayVideos, grayImages }, flags: the account's whitelist flags (create-reads-overall.mjs
  * overallFlagsOf) }. Each reason names the field and the page's code. Nothing is changed.
  */
-export function overallSupportReasons(facts, reads) {
+export function overallSupportReasons(facts, reads, { selfSelect = false } = {}) {
     const reasons = [];
+    const carriesSelfSelect = selfSelect === true || reads?.selfSelect === true;
     if (facts.marGoal !== 1) reasons.push(`the plan is not a 推商品 plan (marGoal ${facts.marGoal}): this is the 推商品 乘方 edit form (/uni-creation/overall-product-multi); a 推直播间 plan has another form, which is not copied`);
     if (facts.smartBidType !== 0) {
         reasons.push(`the plan is not 控成本 (smartBidType ${facts.smartBidType}): the 乘方 form has 控成本 only — its bid type field is the constant CUSTOM 0 and sends no smartBidType in edit (index~103 @68215 \`SmartBidTypeEditSectionalForOverallProduct\`, index~106 @71731) — `
@@ -83,7 +85,13 @@ export function overallSupportReasons(facts, reads) {
         reasons.push(`${stubs.length === 1 ? '1 creative entry has' : `${stubs.length} creative entries have`} awemeUid "0" (a product without a 抖音号, held by the auto-pull only): the form builds a stub entry for it (index~98 @28452-28689), not copied here`);
     }
     const withMaterials = facts.creatives.filter((c) => [c.videoMaterial, c.imageMaterial, c.titleMaterial].some((l) => Array.isArray(l) && l.length > 0));
-    if (withMaterials.length) {
+    if (carriesSelfSelect) {
+        // plan-edit-materials carries library videos and ordinary titles (plan-materials-body.mjs): an entry whose saved materials are of another kind is refused, with what it holds
+        for (const c of facts.creatives) {
+            const held = savedMaterialsOf(c);
+            if (held.unsupported.length) reasons.push(`the creative entry of pair ${c.productId}:${c.awemeUid} holds self-selected materials this tool does not carry: ${held.unsupported.join('; ')}`);
+        }
+    } else if (withMaterials.length) {
         reasons.push(`${withMaterials.length} creative entr${withMaterials.length === 1 ? 'y carries' : 'ies carry'} self-selected materials or titles (product ${ids(withMaterials.map((c) => c.productId))}): the form sends them through module 89841 \`K8\` and loads them through module 14866 \`S\` (per-video reads), neither copied`);
     }
     const b = reads?.blocks;
@@ -193,7 +201,8 @@ export function overallFormModel(facts, reads) {
     for (const c of facts.creatives) {
         if (c.awemeUid === '0') continue;
         if (!cells.has(c.productId)) { cells.set(c.productId, new Map()); awemeLists.set(c.productId, []); }
-        cells.get(c.productId).set(c.awemeUid, { hideInAweme: c.hideInAweme, ownChannel: c.channelInfo, rowChannel: rows[c.awemeUid]?.channel });
+        const held = reads.selfSelect === true ? savedMaterialsOf(c) : { videos: [], titles: [] };
+        cells.get(c.productId).set(c.awemeUid, { hideInAweme: c.hideInAweme, ownChannel: c.channelInfo, rowChannel: rows[c.awemeUid]?.channel, videos: held.videos, titles: held.titles });
         const list = awemeLists.get(c.productId);
         if (!list.includes(c.awemeUid)) list.push(c.awemeUid);
     }
@@ -217,6 +226,7 @@ export function overallFormModel(facts, reads) {
         star: false,
         shippingMode: facts.smartShippingInsuranceMode,
         installmentMode: facts.smartInstallmentMode,
+        selfSelectCarried: reads.selfSelect === true,
     };
     // AIGC (index~96 @54755-55303, @58937-59933): the value is the plan's, false when the pre-check says the authorization type changed (the AIGC initializer) and — with the auto-pull field shown, whose mount
     // runs it — false when no chosen 抖音号 is 官方 or 自运营 and the auto-pull is closed; the switch is editable when a 官方 / 自运营 抖音号 is chosen or the auto-pull is open
@@ -234,7 +244,7 @@ const cloneModel = (m) => ({
     ...m,
     products: m.products.map((p) => ({ ...p })),
     awemeLists: new Map([...m.awemeLists].map(([k, v]) => [k, [...v]])),
-    cells: new Map([...m.cells].map(([k, v]) => [k, new Map([...v].map(([u, cell]) => [u, { ...cell }]))])),
+    cells: new Map([...m.cells].map(([k, v]) => [k, new Map([...v].map(([u, cell]) => [u, { ...cell, ...(cell.videos === undefined ? {} : { videos: [...cell.videos] }), ...(cell.titles === undefined ? {} : { titles: [...cell.titles] }) }]))])),
     rows: { ...m.rows },
     schedule: { ...m.schedule },
     costItems: [...m.costItems],
@@ -313,6 +323,20 @@ export function withPairChanges(m, { removedPairs = [], removedProducts = [], ad
     return next;
 }
 
+/**
+ * The self-selected videos and titles of ONE pair after a change (plan-edit-materials; `videos` / `titles` are the models plan-materials-body.mjs makes): the pair's cell holds them and the entry builder
+ * (`W`, module 14866) sends them through `K8`. The model must carry them (reads.selfSelect at overallFormModel).
+ */
+export function withPairMaterials(m, productId, awemeUid, { videos, titles }) {
+    if (m.selfSelectCarried !== true) throw new Error('withPairMaterials: the model does not carry self-selected materials (overallFormModel with reads.selfSelect)');
+    const next = cloneModel(m);
+    const cell = next.cells.get(productId)?.get(awemeUid);
+    if (cell === undefined) throw new Error(`withPairMaterials: the pair ${productId}:${awemeUid} is not in the plan`);
+    cell.videos = [...videos];
+    cell.titles = [...titles];
+    return next;
+}
+
 /** Pairs added (see withPairChanges). */
 export const withPairsAdded = (m, added) => withPairChanges(m, { added });
 /** Products removed with all their pairs. */
@@ -336,13 +360,15 @@ export function overallFragmentsOf(m) {
     for (const [productId, byUid] of m.cells) {
         if (byUid.size === 0) throw new Error(`buildOverallUpdateBody: product ${productId} would be without a 抖音号 (the form refuses to save a product without one when the auto-pull is closed)`);
         for (const [uid, cell] of byUid) {
+            // the page's entry builder `W` runs `K8` over the pair's materials (module 14866): empty lists for a pair with none, its videos and titles otherwise (carry mode only; else the lists are empty)
+            const material = m.selfSelectCarried === true ? selfSelectedOf({ videos: cell.videos ?? [], titles: cell.titles ?? [] }) : { videoMaterial: [], imageMaterial: [], titleMaterial: [] };
             entries.push({
                 productId, awemeUID: uid, channelInfo: cell.rowChannel || cell.ownChannel, isUserEdit: false,
                 ...(m.flags.materialsFlag ? { deleteProductMaterials: false } : {}),
                 createCreativeInfo: {
                     creativeType: 2,
                     creativeSetting: { iesCoreUserId: uid, creativeSource: '', hideInAweme: cell.hideInAweme },
-                    proceduralCreative: { videoMaterial: [], imageMaterial: [], titleMaterial: [], blockVideoMaterial: [], blockImageMaterials: [] },
+                    proceduralCreative: { videoMaterial: material.videoMaterial, imageMaterial: material.imageMaterial, titleMaterial: material.titleMaterial, blockVideoMaterial: [], blockImageMaterials: [] },
                 },
             });
         }

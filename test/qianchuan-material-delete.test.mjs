@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as materialDelete from '../src/commands/qianchuan/material-delete.mjs';
+import { shapeOf } from '../src/commands/qianchuan/material-write-common.mjs';
 import { READ_BACK_WAITS_MS } from '../src/commands/qianchuan/read-back.mjs';
 import {
     AAVID, GFVERSION, OTHER_SHOP, PATHS, SHOP, assertSigned, atlas, freshState, goWith, image, lostConnection, raw, video, writesOf,
@@ -127,7 +128,7 @@ test('a real delete with the identity check first: identity, listing, ONE write,
     assert.deepEqual(res.readBack, { complete: true, pagesRead: 1, rowsRead: 2, maxPages: 10, notReturned: 0, cut: false });
     // what the first real answer looked like, as structure only: key names, types and list lengths — no id, no name
     // (the shape the real platform's answer had on 2026-10-14: successList a list of one object holding a list of one element — the key is the advertiser id, a number as text, shown as <key>)
-    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: { failList: 'list(0)', successList: { list: 1, of: { '<key>': 'list(1)' } } } });
+    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: { failList: 'list(0)', successList: { list: 1, of: { '<key>': { list: 1, of: `text(${video(1).itemId.length})` } } } } });
     assert.doesNotMatch(JSON.stringify(res.answerShape), new RegExp(video(1).itemId));
     noSecrets(r);
 });
@@ -686,7 +687,11 @@ test('parseDeleteAnswer: what is attributed from each library\'s answer, and wha
         assert.equal(q.trustworthy, false, JSON.stringify(bad));
         assert.match(q.anomalies.join(' '), /cannot be tied to a material/, JSON.stringify(bad));
     }
-    assert.match(parse('video', { failList: [], successList: [{ acct: 'a' }] }, ['a']).anomalies.join(' '), /not a list of ids/, 'the words say ids, not uris');
+    assert.match(parse('video', { failList: [], successList: [{ acct: 'a' }] }, ['a']).anomalies.join(' '), /not a list of ids \(it is text\(1\)\)/, 'the words say ids, not uris, and the KIND of what was there');
+    assert.match(parse('video', { failList: [], successList: [{ acct: [7] }] }, ['a']).anomalies.join(' '), /not an id text \(it is int\)/, 'a number in the list: the words say so (and "an id", not "a id")');
+    assert.match(parse('video', { failList: [], successList: [{ acct: [['a', 3]] }] }, ['a']).anomalies.join(' '), /\(it is list\(2\) of text\(1\) \| int\)/, 'a list in the list: its length and the kinds of its first elements');
+    assert.match(parse('video', { failList: [], successList: [{ acct: [{ k: 1 }] }] }, ['a']).anomalies.join(' '), /\(it is object\(1 keys: k\)\)/, 'the NAMES of the keys, when they are ordinary field names');
+    assert.doesNotMatch(parse('video', { failList: [], successList: [{ acct: ['SECRET-ID-TEXT', 5.5] }] }, ['SECRET-ID-TEXT']).anomalies.join(' '), /SECRET-ID-TEXT|5\.5/, 'a kind never carries a value');
     assert.equal(parse('video', { failList: [], successList: [{ acct: ['a', 'stranger'] }] }, ['a']).trustworthy, false, 'an id that was not a target, inside the keyed form');
     assert.equal(parse('video', { failList: [], successList: [{ acct: ['a'] }, { acct: ['a'] }] }, ['a']).trustworthy, false, 'the same id twice, inside the keyed form');
     assert.equal(parse('video', { failList: [], successList: [{ acct: ['a'] }] }, ['a', 'b']).trustworthy, false, 'an enumerating list that never mentions a target, inside the keyed form');
@@ -1128,4 +1133,18 @@ test('--help says what the command is: the platform\'s own wording, the three re
     assert.match(materialDelete.help, /--transport <t>\s+page \(the only one a write has\)/);
     assert.match(materialDelete.help, /http is refused for this command/);
     assert.doesNotMatch(materialDelete.help, /--session-file|--session-from|http — sent by this process/);
+});
+
+test('a library delete\'s answer shape shows the ordinary field names (never an id, a uri or a text), and an untied element says which keys it has — the first real video delete (2026-10-15) had a successList element with an object(2 keys) entry next to a list, and the shape hid its keys behind <key>', () => {
+    const answer = { data: { successList: [{ '1000000000000000001': ['x'], note: { a: 1, b: 'y' } }], failList: [], failUris: {} }, status_code: 0, message: 'success' };
+    assert.deepEqual(shapeOf(answer, 0, { plainKeys: true, maxDepth: 7 }), {
+        data: { failList: 'list(0)', failUris: {}, successList: { list: 1, of: { '<key>': { list: 1, of: 'text(1)' }, note: { a: 'int', b: 'text(1)' } } } }, message: 'text(7)', status_code: 'int',
+    });
+    // by default the shape stops at depth 4, where the real answer's object(2 keys) entry sat
+    assert.equal(shapeOf(answer, 0, { plainKeys: true }).data.successList.of.note, 'object(2 keys)');
+    // a key that is an id, a uri or any text that is not a plain name stays hidden; the default (no option) shows only the names the shared list knows
+    assert.deepEqual(shapeOf({ '1000000000000000001': 1, 'tos-cn-v/abc': 2, 'a b': 3, ok: 4 }, 0, { plainKeys: true }), { '<key>': 'int', ok: 'int' });
+    assert.deepEqual(shapeOf({ ok: 4, status_code: 0 }), { '<key>': 'int', status_code: 'int' });
+    const parse = (data) => materialDelete.parseDeleteAnswer('video')(data, { expectedIds: ['x'], idKind: 'materialId', endpointName: 'x', contract: undefined, knownNotices: [], envelope: null });
+    assert.match(parse(answer.data).anomalies.join(' '), /has an entry that is not a list of ids \(it is object\(2 keys: a, b\)\)/);
 });

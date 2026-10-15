@@ -362,6 +362,7 @@ import * as qcPlanEditProducts from './commands/qianchuan/plan-edit-products.mjs
 import * as qcPlanEditFormAigc from './commands/qianchuan/plan-edit-form-aigc.mjs';
 import * as qcPlanEditQcpx from './commands/qianchuan/plan-edit-qcpx.mjs';
 import * as qcPlanEditStart from './commands/qianchuan/plan-edit-start.mjs';
+import * as qcPlanEditMaterials from './commands/qianchuan/plan-edit-materials.mjs';
 import * as qcReportDownloadFetch from './commands/qianchuan/report-download-fetch.mjs';
 import * as qcReportFileParse from './commands/qianchuan/report-file-parse.mjs';
 import * as qcReportExport from './commands/qianchuan/report-export.mjs';
@@ -428,6 +429,7 @@ export const SITE_COMMANDS = {
         'shop-plan-excluded': qcShopPlanExcluded,
         'plan-edit-detail': qcPlanEditDetail, 'plan-edit-products': qcPlanEditProducts,
         'plan-edit-form-aigc': qcPlanEditFormAigc, 'plan-edit-qcpx': qcPlanEditQcpx, 'plan-edit-start': qcPlanEditStart,
+        'plan-edit-materials': qcPlanEditMaterials,
         'report-download-fetch': qcReportDownloadFetch, 'report-file-parse': qcReportFileParse,
         'report-export': qcReportExport,
         'plan-create-batch': qcPlanCreateBatch,
