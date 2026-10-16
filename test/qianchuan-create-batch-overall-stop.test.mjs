@@ -63,7 +63,7 @@ test('a refusal in the MIDDLE: the second create is refused by the platform — 
     assert.equal(r.err.split('\n').filter((l) => l.startsWith('[BATCH_STOPPED]')).length, 1);
     assert.match(r.err, /^\[BATCH_STOPPED\] Stopped at target 2 of 3 \("DY乘方2"\): the platform refused this write and said why: .*日预算不满足要求/m);
     assert.match(r.err, /The platform made no plan for it\. Created and read back: 1\. Not attempted, nothing sent for them \(1\): 3 "DY乘方3"\./);
-    assert.match(r.err, /Nothing was retried or cleaned up/);
+    assert.match(r.err, /No write was repeated \(a read may have been asked again: see batch\.readRetries\) and nothing was cleaned up/);
     assert.equal(hooksNow(), before, 'the hook is taken away');
     noSecrets(r);
 });
@@ -229,7 +229,8 @@ test('a platform word that carries an account or shop number is masked wherever 
     const canary = (text) => text.includes(SHOP) || text.includes(AAVID);
     let n = 0;
     const r = await go([...overallCompactFlags(), ...RUN], freshOverallBatch(), { override: ({ method, url, body }) => {
-        if (method === 'POST' && url.pathname === P.nameExists && body.name === 'DY乘方2') { n += 1; if (n === 2) return { status_code: 50001, message: `服务异常 ${AAVID} ${SHOP}` }; }
+        // (from the second read on, for good: a one-off answer like this is asked again by the batch's read retries and no longer ends the run)
+        if (method === 'POST' && url.pathname === P.nameExists && body.name === 'DY乘方2') { n += 1; if (n >= 2) return { status_code: 50001, message: `服务异常 ${AAVID} ${SHOP}` }; }
         return undefined;
     } });
     assert.equal(r.code, 1);
@@ -285,9 +286,9 @@ test('an error AFTER a write request had been handed to the platform (the target
 
 // ---- what is the 乘方 create's own: the lists lag, a plan of the account goes away ------------------------------------------------------------------------------------------------------------
 
-test('a create read back as ACCEPTED_UNVERIFIED stops the batch: the 乘方 table\'s total never catches up (the single command\'s patient read uses up its waits), so the target is not a verified success although its plan exists — target 2 is never sent', async () => {
-    // after the create the table's total never counts the new plan (the lag seen on both real creates, for good)
-    const state = freshOverallBatch({ summaryTotal: (rows, s) => (Object.keys(s.plans).length > 0 ? rows - 1 : rows) });
+test('a create read back as ACCEPTED_UNVERIFIED stops the batch: the 乘方 table\'s total stays MORE than its rows (a list that stops short — not the lag, which the batch no longer waits for), the single command\'s patient read uses up its waits, so the target is not a verified success although its plan exists — target 2 is never sent', async () => {
+    // after the create the table's total says one row more than the list holds, for good: the rows are not the rows that were expected, and nothing can settle the read
+    const state = freshOverallBatch({ summaryTotal: (rows, s) => (Object.keys(s.plans).length > 0 ? rows + 1 : rows) });
     const r = await go([...overallCompactFlags(), ...RUN], state);
     assert.equal(r.code, 1, r.err);
     assert.deepEqual(statuses(r), ['NOT_VERIFIED', 'NOT_ATTEMPTED', 'NOT_ATTEMPTED']);

@@ -6,7 +6,7 @@ import { readPlacement } from '../src/commands/qianchuan/create-readback-overall
 import { READ_BACK_WAITS_MS } from '../src/commands/qianchuan/read-back.mjs';
 import { SITES } from '../src/sites.mjs';
 import {
-    AAVID, CREATE, DETAIL, EXISTING_OVERALL, GFVERSION, LIST, OP, OP_PATH, P, PLAN_ID, SIX_LISTINGS, SUMMARY, closedAll, createsOf, fresh, flags, item, makeGo, overallDetail,
+    AAVID, CREATE, DETAIL, EXISTING_OVERALL, EXISTING_OVERALL_2, EXISTING_UNI, GFVERSION, LIST, OP, OP_PATH, P, PLAN_ID, SIX_LISTINGS, SUMMARY, closedAll, createsOf, fresh, flags, item, makeGo, overallDetail,
     pageFactory, platform, writesOf,
 } from './qianchuan-create-overall-helpers.mjs';
 
@@ -437,4 +437,38 @@ test('the help says a plan the 乘方 table does not list is waited for with the
         "and the 乘方 table's 商品自选 listing while it does not list the plan", '28 when only the 乘方 listing lags or does not list the plan (the six listings, seven more reads of that one',
     ]) assert.ok(text.includes(must), `the help says ${must}`);
     for (const gone of ['is waited for as before', 'for as before (2.5, 4 and 6 seconds)']) assert.ok(!text.includes(gone), `the help no longer says ${gone}`);
+});
+
+// ---- the read after the LAST create of a batch of plans, and the rows a batch expects ---------------------------------------------------------------------------------------------------------
+
+test('readListingsPatiently with `planIds` (the one read a batch makes after its last create): it waits until EVERY plan is listed in the 乘方 table — one listed plan is not enough, and the second is not forgotten', async () => {
+    const NEVER = '1000000000000009999';
+    const { waits, pause } = waitsOf();
+    const out = await listings.readListingsPatiently(setup(fresh()).t, ACCOUNT, { day: DAY, pause, waits: [10, 20], planIds: [EXISTING_OVERALL, NEVER] });
+    assert.deepEqual(waits, [10, 20], 'the plan that is never listed is waited for with the whole schedule although the other one is listed at once');
+    assert.equal(out.record.settled, false);
+    assert.deepEqual(out.record.rounds.map((r) => r.planListed), [false, false, false]);
+    assert.equal(out.record.closing.planListed, false);
+    const both = waitsOf();
+    const all = await listings.readListingsPatiently(setup(fresh()).t, ACCOUNT, { day: DAY, pause: both.pause, waits: [10, 20], planIds: [EXISTING_OVERALL, EXISTING_OVERALL_2] });
+    assert.deepEqual([all.record.settled, all.record.reads, both.waits], [true, 1, []], 'every plan listed at the first read: nothing is waited for');
+    const none = await listings.readListingsPatiently(setup(fresh()).t, ACCOUNT, { day: DAY, pause: waitsOf().pause, waits: [10, 20] });
+    assert.deepEqual([none.record.settled, none.record.rounds[0].planListed], [true, null], 'no plan to look for: the rounds say null, not true');
+});
+
+test('a listing taken for complete by the count in the first round and read again, complete by its total, in the closing pass is no longer in the record as settled by the count — the record says what the LAST read of each listing was', async () => {
+    const baseline = await listings.readPlanListings(setup(fresh()).t, ACCOUNT, { day: DAY });
+    const expected = listings.expectedRowsOf(baseline, 1);
+    // the 乘方 total lags for its first read only (3 rows, a total of 2: the rows expected, taken for complete at once); a 全域 listing holds a plan of somebody else (MORE rows than expected) and its total lags for its first read
+    // only, so it is not taken for complete by the count and is read again in round 2
+    const stranger = { id: '1000000000000009901', name: '别人新建的全域计划' };
+    const state = made(fresh({ summaryTotal: lagFor(1), uniTotal: lagFor(1), uniListed: [{ id: EXISTING_UNI, name: '原有全域计划甲' }, stranger] }));
+    const { waits, pause } = waitsOf();
+    const out = await listings.readListingsPatiently(setup(state).t, ACCOUNT, { day: DAY, pause, planId: PLAN_ID, expected });
+    assert.deepEqual(waits, [2500]);
+    assert.deepEqual([out.record.reads, out.record.settled], [2, true]);
+    assert.deepEqual(out.record.rounds[0].incomplete, [{ listing: UNI_PRODUCT, rows: 2, total: 1 }], 'the 乘方 listing is taken for complete by the count in round 1, the 全域 listing is not');
+    assert.ok(out.record.closing.listings.includes(PRODUCT), 'the 乘方 listing was read in round 1: it is read again in the closing pass');
+    assert.equal(Object.hasOwn(out.record, 'settledByCount'), false, 'its last read was complete by its total');
+    assert.equal(out.snapshot.listings[0].total, 3);
 });

@@ -23,8 +23,19 @@ import { parseIdList } from '../../write-command.mjs';
 import { findRepeatedKey } from './create-plan-file.mjs';
 import { requestOf } from './plan-create-uni-product.mjs';
 
-/** The most targets one run takes. */
+/** The most targets one run takes, and the most `--max-targets` may raise that to. */
 export const BATCH_CEILING = 20;
+export const BATCH_CEILING_MAX = 50;
+
+/** The ceiling of THIS run: BATCH_CEILING, or what --max-targets asks (a plain whole number from 1 to BATCH_CEILING_MAX); anything else is a usage error before anything is made, read or sent. */
+export function ceilingOf(opts) {
+    const value = opts['max-targets'];
+    if (value === undefined) return BATCH_CEILING;
+    if (!/^[1-9]\d{0,2}$/.test(String(value)) || Number(value) > BATCH_CEILING_MAX) {
+        throw usageError(`--max-targets is a whole number from 1 to ${BATCH_CEILING_MAX} (got "${String(value).slice(0, 40)}"); without it a run takes at most ${BATCH_CEILING} targets`, 'Nothing was made, read or sent.');
+    }
+    return Number(value);
+}
 
 /** Why it is a ceiling, in words (the help and the error say it). A judgment, not a platform limit: nothing in the platform's answers names 20. */
 export const CEILING_WHY = 'a judgment, not a platform limit: every target is a real create that starts delivering by the platform\'s own rules unless it is paused; the only way back from a create is a delete, '
@@ -39,7 +50,9 @@ const NUMBER_OR_TEXT_KEYS = ['budget', 'roi'];
 /** The flags that describe the targets of the compact form; without --products-each they would be ignored. */
 export const COMPACT_FLAGS = Object.freeze(['name-template', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc']);
 
-export const ceilingProblem = (count) => usageError(`the batch has ${count} targets; at most ${BATCH_CEILING} per run (${CEILING_WHY})`,
+// (the hint is the one the 全域 batch has always printed, byte for byte: test/qianchuan-create-batch-differential.test.mjs holds it; --max-targets is in the help)
+export const ceilingProblem = (count, ceiling = BATCH_CEILING) => usageError(
+    `the batch has ${count} targets; at most ${ceiling} per run (${CEILING_WHY}${ceiling === BATCH_CEILING ? '' : ` The ceiling of this run, ${ceiling}, was set with --max-targets (the default is ${BATCH_CEILING}): whoever raises it takes the judgment above over.`})`,
     'Nothing was made, read or sent. Split the targets into more than one batch.');
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -47,10 +60,10 @@ export const ceilingProblem = (count) => usageError(`the batch has ${count} targ
 
 /**
  * The targets of a plan file, as written (raw objects, in file order). Strict like the single command's reader: a problem is a usage error that says where, never what the file held.
- * Accepts { "targets": [ … ] } (and a top-level "note") or a JSON array of targets; between 1 and BATCH_CEILING targets. `check(target, n)` is the scene's check of ONE target (the keys and the types
+ * Accepts { "targets": [ … ] } (and a top-level "note") or a JSON array of targets; between 1 and the ceiling of the run (BATCH_CEILING, or what --max-targets asks) targets. `check(target, n)` is the scene's check of ONE target (the keys and the types
  * of a target of the single command it runs: this module's checkFileTarget for the 全域 · 推商品 command, create-batch-overall-plan.mjs's for the 乘方 command); it returns the target.
  */
-export function readBatchFile(file, { check = checkFileTarget } = {}) {
+export function readBatchFile(file, { check = checkFileTarget, ceiling = BATCH_CEILING } = {}) {
     let source;
     try {
         const stat = fs.statSync(file);
@@ -75,7 +88,7 @@ export function readBatchFile(file, { check = checkFileTarget } = {}) {
     if (repeated) throw usageError(`--agreement ${file} names the key "${String(repeated.key).slice(0, 40)}" twice (JSON keeps only the last one)`);
     const targets = Array.isArray(data) ? data : data?.targets;
     if (!Array.isArray(targets) || targets.length === 0) throw usageError('the plan file lists no targets ({ "targets": [ { … }, … ] } or a JSON array of targets)');
-    if (targets.length > BATCH_CEILING) throw ceilingProblem(targets.length);
+    if (targets.length > ceiling) throw ceilingProblem(targets.length, ceiling);
     if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
         const extra = Object.keys(data).filter((k) => k !== 'targets' && k !== 'note');
         if (extra.length) throw usageError(`the plan file has unknown top-level key(s): ${extra.slice(0, 3).map((k) => k.slice(0, 40)).join(', ')}`);
@@ -202,11 +215,12 @@ export const sameNameProblem = (first, second, name) => usageError(`targets ${fi
  * Every problem is a usage error and nothing has been made, read or sent yet.
  */
 export function planTargets(opts, { nowMs = Date.now() } = {}) {
+    const ceiling = ceilingOf(opts);
     const { wantsFile, wantsCompact } = targetSources(opts);
-    const fromFile = wantsFile ? readBatchFile(opts.agreement) : [];
+    const fromFile = wantsFile ? readBatchFile(opts.agreement, { ceiling }) : [];
     const fromCompact = wantsCompact ? expandCompact(opts) : [];
     const total = fromFile.length + fromCompact.length;
-    if (total > BATCH_CEILING) throw ceilingProblem(total);
+    if (total > ceiling) throw ceilingProblem(total, ceiling);
     const entries = [
         ...fromFile.map((raw, i) => ({ source: 'agreement', index: i + 1, raw })),
         ...fromCompact.map((raw, i) => ({ source: 'products-each', index: i + 1, raw })),
@@ -235,5 +249,5 @@ export function planTargets(opts, { nowMs = Date.now() } = {}) {
             owners.set(id, target.n);
         }
     }
-    return { targets, counts: { agreement: fromFile.length, productsEach: fromCompact.length } };
+    return { targets, counts: { agreement: fromFile.length, productsEach: fromCompact.length }, ceiling };
 }

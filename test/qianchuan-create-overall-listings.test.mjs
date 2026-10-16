@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { DyError } from '../src/errors.mjs';
 import { SITES } from '../src/sites.mjs';
 import {
-    FINGERPRINT_FIELDS, LISTINGS, comparePlans, duplicateWords, duplicatesIn, fingerprintOf, incompleteWords, listingsReport, plansHolding, readListing, readPlanListings, snapshotOf,
+    FINGERPRINT_FIELDS, LISTINGS, comparePlans, duplicateWords, duplicatesIn, fingerprintOf, incompleteWords, lagOnlyOf, listingsReport, plansHolding, readListing, readPlanListings, rowsOfSnapshot, snapshotOf,
 } from '../src/commands/qianchuan/create-listings-overall.mjs';
 import {
     AAVID, EXISTING_OVERALL, EXISTING_OVERALL_2, EXISTING_UNI, GFVERSION, LIST, P, PA, PB, SUMMARY, fresh, pageFactory, platform,
@@ -87,6 +87,41 @@ test('readPlanListings: a listing that is not read to its end is not complete �
     const snapshot = await readPlanListings(setup(state).t, ACCOUNT, { day: DAY });
     assert.equal(snapshot.complete, false);
     assert.deepEqual(snapshot.listings.map((l) => l.complete), [true, true, false, false, false, false], 'the four 全域 views were read to rows 0 of a total of 5');
+});
+
+test('lagOnlyOf: a listing that is not complete is only the platform\'s lag when it holds MORE rows than its total, no row twice, and its read ended by itself on a short page — anything else is not a lag', () => {
+    const rowsOf = (n) => Array.from({ length: n }, () => ({}));
+    const lag = { complete: false, rows: rowsOf(73), pages: 1, totalExceeded: { reported: 72, returned: 73 } };
+    assert.equal(lagOnlyOf(lag), true);
+    assert.equal(lagOnlyOf({ ...lag, complete: true }), false, 'a complete read has nothing wrong with it: it is not "only a lag"');
+    assert.equal(lagOnlyOf({ ...lag, totalExceeded: undefined }), false, 'rows FEWER than the total: the list stopped short of what the platform counts');
+    assert.equal(lagOnlyOf({ ...lag, duplicateIds: ['1000000000000000701'] }), false, 'a row listed twice: the listing moved while it was read');
+    const full = { ...lag, rows: rowsOf(100), totalExceeded: { reported: 99, returned: 100 } };
+    assert.equal(lagOnlyOf(full), false, 'the read ended on a full page: the cap of the pages, or a page boundary that hides the rows behind it');
+    assert.equal(lagOnlyOf({ ...full, rows: rowsOf(150), pages: 2, totalExceeded: { reported: 149, returned: 150 } }), true, 'a short last page: the read ended by itself');
+});
+
+test('readPlanListings with `expected`: a listing that holds exactly the rows it is expected to hold and whose total merely lags (more rows than the total) is taken for complete and says so — one with other rows, or whose total says MORE than its rows, is not', async () => {
+    const baseline = await readPlanListings(setup().t, ACCOUNT, { day: DAY });
+    const expected = rowsOfSnapshot(baseline);
+    assert.deepEqual([...expected.values()], [2, 0, 1, 0, 0, 0]);
+    const lagging = () => { const s = fresh(); s.summaryTotal = (rows) => rows - 1; return setup(s).t; };
+    const plain = await readPlanListings(lagging(), ACCOUNT, { day: DAY });
+    assert.deepEqual([plain.complete, plain.listings[0].complete], [false, false], 'without an expectation a total that lags is a listing that was not read to its end');
+    const settled = await readPlanListings(lagging(), ACCOUNT, { day: DAY, expected });
+    const [product, shop] = settled.listings;
+    assert.deepEqual([settled.complete, product.complete, product.settledByCount, product.rows, product.total], [true, true, true, 2, 1]);
+    assert.equal(Object.hasOwn(shop, 'settledByCount'), false, 'a listing that was complete by its total says nothing');
+    for (const rows of [1, 3]) {
+        const other = await readPlanListings(lagging(), ACCOUNT, { day: DAY, expected: new Map([...expected, ['overall:product', rows]]) });
+        assert.deepEqual([other.listings[0].complete, other.complete], [false, false], `${rows} rows expected, 2 read: not the whole list`);
+        assert.equal(Object.hasOwn(other.listings[0], 'settledByCount'), false);
+    }
+    const more = fresh();
+    more.summaryTotal = (rows) => rows + 1;
+    const stopped = await readPlanListings(setup(more).t, ACCOUNT, { day: DAY, expected });
+    assert.deepEqual([stopped.listings[0].complete, stopped.listings[0].rows, stopped.listings[0].total], [false, 2, 3], 'a total that says MORE than the rows is not a lag, whatever the rows expected');
+    assert.equal(Object.hasOwn(stopped.listings[0], 'settledByCount'), false);
 });
 
 test('readPlanListings: an answer of another shape is SCHEMA_MISMATCH — a 乘方 row of another scene, a list that is not a list, goods that are not a list of products — never an empty listing', async () => {

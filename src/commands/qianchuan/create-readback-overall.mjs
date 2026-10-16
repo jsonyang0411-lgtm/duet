@@ -133,8 +133,8 @@ export async function readOverallPlan(t, account, id) {
  * the closing read included.
  * @returns {Promise<{ inOverall: boolean, overallComplete: boolean, overallTotal: number|null, overallReads: number, inUni: string[], uniComplete: boolean, uniTotals: (number|null)[], snapshot: object, listingReads: object }>}
  */
-export async function readPlacement(t, account, id, { day, pause, waits, hold } = {}) {
-    const patient = await readListingsPatiently(t, account, { day, pause, planId: id, hold, ...(waits === undefined ? {} : { waits }) });
+export async function readPlacement(t, account, id, { day, pause, waits, hold, expected = null } = {}) {
+    const patient = await readListingsPatiently(t, account, { day, pause, planId: id, hold, expected, ...(waits === undefined ? {} : { waits }) });
     return placementOf(patient, id);
 }
 
@@ -297,11 +297,17 @@ function otherPlansWords(row) {
 }
 
 /**
+ * What the placement and the comparison with the other plans are, in a run whose listings are read by its BATCH (`--compare-listings per-batch` of plan-create-batch: the batch reads the six listings once, before
+ * its first send, and compares them once, after its last create): marked, not read. The row's own expectations on them are not made (expectationsOfOverall's `listings: 'deferred'`) and the advice says nothing of them.
+ */
+export const DEFERRED_TO_BATCH = Object.freeze({ deferred: true });
+
+/**
  * The per-field expectations of the read-back: what the platform must hold for this request (the platform's own field names). `req` is requestOf's answer, `sent` what the body carried that the
  * request does not say ({ aigc: true | false | null (no key), autoAweme: the auto-pull field was in the body, costItems }). AIGC: what was sent is checked; when nothing could be sent but --aigc off
  * was asked, the platform must not hold it on. A list the detail did not carry has read nothing and matches nothing.
  */
-export function expectationsOfOverall(req, sent) {
+export function expectationsOfOverall(req, sent, { listings = 'own' } = {}) {
     const productsWanted = [...new Set(req.pairs.map((p) => p.productId))].sort();
     const awemesWanted = [...new Set(req.pairs.map((p) => p.awemeUid))].sort();
     const pairsWanted = [...new Set(req.pairs.map((p) => `${p.productId}:${p.awemeUid}`))].sort();
@@ -332,6 +338,8 @@ export function expectationsOfOverall(req, sent) {
     if (sent.aigc !== null) list.push({ field: 'enableAigcCreative', desired: sent.aigc, matches: (r) => same(r.enableAigcCreative, sent.aigc), observed: (r) => r.enableAigcCreative });
     else if (req.aigc === 'off') list.push({ field: 'enableAigcCreative', desired: false, matches: (r) => r.enableAigcCreative !== true, observed: (r) => r.enableAigcCreative });
     list.push({ field: 'deleted', desired: false, matches: (r) => r.deleted !== true, observed: (r) => r.deleted });
+    // (a run whose listings are read by its batch holds the platform to neither: the batch's own comparison does, once, after its last create)
+    if (listings === 'deferred') return list;
     list.push({
         field: 'placement', desired: 'listed in the 商品乘方 table, in none of the four 全域 views',
         matches: (r) => r.placement !== undefined && r.placement !== null && r.placement.inOverall === true && r.placement.inUni.length === 0 && r.placement.uniComplete === true,
@@ -347,15 +355,16 @@ export function expectationsOfOverall(req, sent) {
 
 /**
  * The loud line (stderr) for a comparison that found a plan gone or changed, or null when it found none: what happened, what it may come from, and what to read. The plans are the ones listed just
- * before the send; the line is said as soon as the read-back has them, before the verdict.
+ * before the send; the line is said as soon as the read-back has them, before the verdict. `words` says WHEN, for a comparison that is not the single command's own (a batch's one comparison,
+ * create-batch-listings.mjs: the plans listed before its first send, read once after its last create): `after`, `before` and `verdict` (the subject of the last sentence); the defaults are this command's.
  */
-export function otherPlansAlarm(o) {
+export function otherPlansAlarm(o, { after = 'after the create', before = 'just before the send', verdict = 'This run\'s verdict' } = {}) {
     if (o === undefined || o === null || o.compared !== true || (o.missing.length === 0 && o.changed.length === 0)) return null;
     const parts = [];
-    if (o.missing.length > 0) parts.push(`${plans(o.missing.length)} listed just before the send ${o.missing.length === 1 ? 'is' : 'are'} no longer listed (${idsText(o.missing.map((m) => m.id))})`);
+    if (o.missing.length > 0) parts.push(`${plans(o.missing.length)} listed ${before} ${o.missing.length === 1 ? 'is' : 'are'} no longer listed (${idsText(o.missing.map((m) => m.id))})`);
     if (o.changed.length > 0) parts.push(`${plans(o.changed.length)} changed (${o.changed.slice(0, 10).map((c) => `${c.id}: ${changeWords(c)}`).join('; ')}${o.changed.length > 10 ? `; and ${o.changed.length - 10} more` : ''})`);
-    return `[OTHER_PLANS_CHANGED] after the create, ${parts.join(' and ')}. Publishing a 乘方 plan can make the platform delete or pause the plans that exclude it (the page's dialogs), and someone else may have changed them meanwhile; `
-        + 'this tool cannot undo it. Read each plan (qianchuan campaign-detail --id <id>) and qianchuan uni-campaigns --scene all before doing anything. This run\'s verdict is not VERIFIED.';
+    return `[OTHER_PLANS_CHANGED] ${after}, ${parts.join(' and ')}. Publishing a 乘方 plan can make the platform delete or pause the plans that exclude it (the page's dialogs), and someone else may have changed them meanwhile; `
+        + `this tool cannot undo it. Read each plan (qianchuan campaign-detail --id <id>) and qianchuan uni-campaigns --scene all before doing anything. ${verdict} is not VERIFIED.`;
 }
 
 /**
@@ -379,7 +388,7 @@ export function readBackAdvice(row, id, wanted = null, name = null) {
     const p = row.placement;
     // (a read that STOPPED did not wait the lag out, and reads of a listing that were complete are not "not read to their end": the words below say what that run knows)
     const stoppedRead = failedWords(p?.listingReads) !== null;
-    if (p !== undefined && p !== null) {
+    if (p !== undefined && p !== null && p.deferred !== true) {
         if (!p.inOverall) {
             advice.push(p.overallComplete
                 ? `the 商品乘方 table does not list plan ${id} (${stoppedRead ? 'its last read, before the read stopped, was complete; the lag was not waited out' : 'the listing was read to its end, after waiting out the platform\'s lag'}): read qianchuan uni-campaigns --scene overall --view product again in a minute, and ${read}`
@@ -413,6 +422,7 @@ export function readBackAdvice(row, id, wanted = null, name = null) {
     }
     const o = row.otherPlans;
     const stopped = failedWords(row.placement?.listingReads);
+    if (o?.deferred === true) return advice; // (the batch reads the listings: its own result says what it found; nothing below is about them)
     if (stopped !== null) {
         // (the plan the answer named may be another one — an existing plan with another name: it is not read, the plan this run made is looked for by its name)
         const stranger = name !== null && typeof row.name === 'string' && row.name !== name;

@@ -38,7 +38,8 @@ test('the paragraph names what the scene is: plan-create-overall-product once pe
     assert.match(text, /stops at the first target that is not a verified success/);
     assert.match(text, /ACCEPTED_UNVERIFIED/);
     assert.match(text, /a wall \(76\), a lost login \(77\), another login than expected \(79\)/);
-    assert.match(text, /nothing is retried or cleaned up/);
+    assert.match(text, /no write is retried and nothing is cleaned up/);
+    assert.match(text, /nothing is added, changed or relaxed in what a target checks or sends/, 'the claim is about what a target checks or sends: the options may change what a READ does and how the listings are read');
     assert.match(text, /at most 20 targets/);
 });
 
@@ -134,11 +135,30 @@ test('BR-4: the paragraph says that a create that deleted or changed another pla
 
 // ---- BR-5: what a batch of 乘方 plans costs ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
-test('BR-5: the paragraph says what a 乘方 batch costs — every target is the single command\'s whole run (the six plan listings read before the send and again after the create, up to 87.5 seconds of waiting when the 乘方 table\'s total lags), so N targets take N times that; the previews of all targets run first, unpaced', () => {
+test('BR-5: the paragraph says what a 乘方 batch costs — by default every target is the single command\'s whole run (the six plan listings read before the send and again after the create: 2N reads for N targets); the previews of all targets run first, unpaced — and what makes a long batch shorter and more tolerant without touching the write-once rule, and that none of it has run for real', () => {
     const text = paragraph().replace(/\s+/g, ' ');
-    assert.match(text, /Cost: every target is the single command's WHOLE run — its reads of the six plan listings before the send and again after the create, and up to 87\.5 seconds of waiting when the 乘方 table's total lags — so a batch of N targets takes N times that \(the result is large: --out writes it to a file\), and the previews of all targets run first, back to back, unpaced \(--wait-between paces only the creates\)\./);
+    assert.match(text, /Cost: by default every target is the single command's WHOLE run — its reads of the six plan listings before the send and again after the create \(the listings grow with every plan the account holds\), so a batch of N targets reads them 2N times and takes about N times as long as one target \(the result is large: --out writes it to a file\); the previews of all targets run first, back to back, unpaced \(--wait-between paces only the creates\)\./);
+    // what makes it shorter and more tolerant, and that none of it is a repeat of a write
+    assert.match(text, /none of it touching the rule that a write is sent once and never repeated: \(1\) a total that lags behind its rows is NOT waited for when the rows are the rows that were expected/);
+    assert.match(text, /a listing with FEWER rows is the whole list only when its total agrees and its last page was short \(a plan that is gone is then named at once; a read that stopped on a full page — when the rows after a create are a multiple of 100, or one more — is waited for as before, up to 87\.5 s\), one with MORE keeps the old rule \(complete when its total agrees\)/);
+    assert.match(text, /\(2\) --read-retries \(2 by default here\) asks a READ that failed with the platform's own stumble again — an HTTP 5xx, an empty answer, a lost answer, the business codes -1, 1604 and 2001; \(3\) --compare-listings per-batch reads the six listings once for the whole batch instead of twice per target/);
+    assert.match(text, /\(4\) --skip-unpreviewable lets the batch go on without the targets whose preview does not pass \(the quota of the 全域 batch is still read for every target\)\./);
+    assert.match(text, /NOT RUN FOR REAL: none of these \(2026-10-16: offline only/);
     // the numbers it states are the single command's own: its help says the same 87.5 seconds
     assert.match(single.help.replace(/\s+/g, ' '), /at most 8 reads, 87\.5 seconds of waiting/);
+});
+
+test('the help is honest about the reach of each option: what a stop does per target and per batch, the result keys the options add, and that the additions of 2026-10-16 have only been run offline', () => {
+    const text = paragraph().replace(/\s+/g, ' ');
+    assert.match(text, /with --compare-listings per-batch there is no such comparison per target: the one comparison is made after the last create, the batch is then not VERIFIED, and the result's listingCheck and its anomalies name the plans/);
+    assert.match(text, /and none of the additions of 2026-10-16 \(read retries, a listing taken for complete by the count of its rows, --compare-listings per-batch, --skip-unpreviewable, --max-targets\), which have only been built and tested offline \(docs\/VALIDATION\.md section 63\)/);
+    assert.match(flat, /the roll-up rows \(items: target-<n>, target-<n>:pause, and batch-listings with --compare-listings per-batch\), batchSummary \(created, paused, notAttempted, stoppedAt, and skipped with --skip-unpreviewable\)/);
+    assert.match(flat, /goOn \(notAttempted, agreement, and skipped with skippedAgreement\), batch \(the ceiling, the quota, the targets that deliver at once, and readRetries, skipUnpreviewable, compareListings when they apply\), listingCheck/);
+    assert.match(flat, /with --skip-unpreviewable: if at least one would be, the others being left out and listed/);
+    assert.match(flat, /A wall \(76\), a lost login \(77\) and another login than the one expected \(79\) stop it at once — no read is sent after one, the batch's own final read of the listings included/);
+    assert.match(flat, /In a preview batchSummary\.executable is true when a run with --execute would create at least one target, also when it would leave others out/);
+    assert.match(flat, /per-target \(the default\) is what the batch always did: .* \(the read after a create waits up to 87\.5 s while the platform's total lags and the rows are not the rows expected — see Cost —/);
+    assert.doesNotMatch(flat, /each read of up to 87\.5 s of waiting when the platform's total lags, and the listings grow/, 'the per-target read no longer always waits that long');
 });
 
 // ---- BR-6: one product under two 抖音号 ----------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -82,7 +82,7 @@ test('a real SIGINT while the SECOND create is in flight: exit 130, the generic 
     assert.match(line, new RegExp(`Made by this batch before that \\(1\\): 1 plan ${planIdOf(1)} \\("DY乘方1"\\) ON\\.`));
     assert.match(line, /Not attempted, nothing sent for them \(1\): 3 "DY乘方3"\./);
     assert.match(line, new RegExp(`find target 2's plan by its exact name \\(${FIND}\\)`));
-    assert.match(line, /This tool made no retry and cleans nothing up/);
+    assert.match(line, /This tool sent no write twice \(a read may have been asked again: see batch\.readRetries\) and cleans nothing up/);
     assert.equal(lines(r.err).filter((l) => l.startsWith('[INTERRUPTED] plan-create-overall-product:')).length, 1, 'the single command\'s own window speaks too');
     assert.equal(r.out, 'PROBE-HELD create2\n', 'nothing on stdout but the probe\'s marker: no result');
     assert.deepEqual(fs.readdirSync(r.cwd), [], 'no file was written');

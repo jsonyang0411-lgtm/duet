@@ -17,7 +17,8 @@
 // The ids: O the body builder (create-body-overall.mjs), R the reads (create-reads-overall.mjs), K the picker pre-check (create-picker-overall.mjs), L the plan listings and their comparison
 // (create-listings-overall.mjs, the patient read of the listings after the create included), B the read-back (create-readback-overall.mjs), C the
 // command (plan-create-overall-product.mjs), P the pause kind (pause-after-create.mjs), D the 全域 create's own body (create-body.mjs, which this work must not change: the differential test holds it),
-// W the announcement of a wait past the shared ones (read-back.mjs announcingPause).
+// W the announcement of a wait past the shared ones (read-back.mjs announcingPause), T the batch command's own rules about walls, the interrupt and the one comparison (plan-create-batch.mjs), Y the read-retry
+// scope (src/read-retry.mjs).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,12 +42,18 @@ const CLOSING = 'test/qianchuan-create-overall-closing.test.mjs';
 const FAILING = 'test/qianchuan-create-overall-failing-read.test.mjs';
 const LONGWAIT = 'test/qianchuan-create-overall-longwait.test.mjs';
 const PERLISTING = 'test/qianchuan-create-overall-perlisting.test.mjs';
-const PAC = 'test/qianchuan-pause-after-create.test.mjs';
+const SETTLE = 'test/qianchuan-create-batch-overall-settle.test.mjs';
+const PERBATCH = 'test/qianchuan-create-batch-overall-perbatch.test.mjs';
+const WALL = 'test/qianchuan-create-batch-overall-wall.test.mjs';
+const FINAL = 'test/qianchuan-create-batch-overall-final.test.mjs';
+const RETRIES = 'test/qianchuan-create-batch-overall-retries.test.mjs';
+const READRETRY = 'test/read-retry.test.mjs';
+const PAC ='test/qianchuan-pause-after-create.test.mjs';
 const PAC_KINDS = 'test/qianchuan-pause-after-create-kinds.test.mjs';
 const PAC_WORDS = 'test/qianchuan-pause-after-create-words.test.mjs';
 const UNI_BODY = 'test/qianchuan-create-body.test.mjs';
 
-export const TESTS = Object.freeze([BODY, DIFF, READS, PICKER, LISTINGS_TEST, READBACK, PAUSEKIND, COMMAND, WRITES, PAUSE, PATIENCE, CLOSING, FAILING, LONGWAIT, PERLISTING, PAC, PAC_KINDS, PAC_WORDS, UNI_BODY]);
+export const TESTS = Object.freeze([BODY, DIFF, READS, PICKER, LISTINGS_TEST, READBACK, PAUSEKIND, COMMAND, WRITES, PAUSE, PATIENCE, CLOSING, FAILING, LONGWAIT, PERLISTING, SETTLE, PERBATCH, WALL, FINAL, RETRIES, READRETRY, PAC, PAC_KINDS, PAC_WORDS, UNI_BODY]);
 
 /** [file, tests, id, what the change does, find, replace, explained?] */
 const M = (file, tests) => (id, what, find, replace, explained) => ({ id, file: `${Q}${file}`, tests, what, find, replace, explained });
@@ -54,11 +61,16 @@ const O = M('create-body-overall.mjs', [BODY, COMMAND]);
 const R = M('create-reads-overall.mjs', [READS, COMMAND]);
 const K = M('create-picker-overall.mjs', [PICKER, COMMAND]);
 const L = M('create-listings-overall.mjs', [LISTINGS_TEST, READBACK, COMMAND, PATIENCE, CLOSING, FAILING, LONGWAIT, PERLISTING]);
+// the rows a batch of 商品乘方 plans expects (settled by the count of the rows, the comparison made once for the batch): the batch's own tests kill these
+const LS = M('create-listings-overall.mjs', [SETTLE, PERBATCH, LISTINGS_TEST, PATIENCE]);
 const B = M('create-readback-overall.mjs', [READBACK, COMMAND, WRITES, PATIENCE, CLOSING, FAILING, LONGWAIT, PERLISTING]);
 const C = M('plan-create-overall-product.mjs', [COMMAND, WRITES, PAUSE, PATIENCE, CLOSING, FAILING, LONGWAIT]);
 const P = M('pause-after-create.mjs', [PAUSEKIND, PAUSE, PAC, PAC_KINDS, PAC_WORDS]);
 const D = M('create-body.mjs', [DIFF, UNI_BODY]);
 const W = M('read-back.mjs', [PATIENCE, COMMAND, LONGWAIT]);
+// the batch of 商品乘方 plans (2026-10-16): the command that runs the targets and makes the one comparison (T), and the scope that asks a READ again (Y, in src/)
+const T = M('plan-create-batch.mjs', [WALL, FINAL, PERBATCH, RETRIES]);
+const Y = (id, what, find, replace, explained) => ({ id, file: 'src/read-retry.mjs', tests: [READRETRY, RETRIES], what, find, replace, explained });
 
 export const MUTANTS = [
     // ---- create-body-overall.mjs: the constants, the pairs, the decisions
@@ -235,18 +247,18 @@ export const MUTANTS = [
     L('L17', 'goods that are not a list are taken', `if (!Array.isArray(goods)) throw mismatch(`, `if (false) throw mismatch(`),
     L('L18', 'a goods entry that is not an object is taken', `if (!isObject(g)) throw mismatch(what,`, `if (false) throw mismatch(what,`),
     L('L19', 'the snapshot counts a listing that stopped short as complete', `complete: listings.every((l) => l.complete === true),`, `complete: true,`),
-    L('L20', 'the listings are read only as far as the first', `for (const listing of LISTINGS) snapshots.push(`, `for (const listing of LISTINGS.slice(0, 1)) snapshots.push(`),
+    L('L20', 'the listings are read only as far as the first', `for (const listing of LISTINGS) {\n        let read = await readListing(t, account, listing, day);`, `for (const listing of LISTINGS.slice(0, 1)) {\n        let read = await readListing(t, account, listing, day);`),
     L('L21', 'a plan that is gone is never reported', `(after.complete === true ? missing : unconfirmed).push({ id, listing: old.listing });`, `unconfirmed.push({ id, listing: old.listing });`),
     L('L22', 'a plan absent from rows that stopped short is reported as gone', `(after.complete === true ? missing : unconfirmed).push({ id, listing: old.listing });`, `missing.push({ id, listing: old.listing });`),
     L('L23', 'a plan that moved to another table is not noticed', `if (current.listing !== old.listing || twice !== undefined) fields.push('listing');`, `if (twice !== undefined) fields.push('listing');`),
-    L('L24', 'the new plan is reported as added', `.filter((id) => !was.has(id) && id !== exceptId);`, `.filter((id) => !was.has(id));`),
+    L('L24', 'the new plan is reported as added', `.filter((id) => !was.has(id) && !except.has(id));`, `.filter((id) => !was.has(id));`),
     L('L25', 'the comparison is complete although the baseline stopped short', `complete: before.complete === true && after.complete === true, missing,`, `complete: after.complete === true, missing,`),
     L('L26', 'the comparison is complete although the read after the create stopped short', `complete: before.complete === true && after.complete === true, missing,`, `complete: before.complete === true, missing,`),
     L('L27', 'a comparison without a baseline is made', `if (before === null || before === undefined || after === null || after === undefined) {`, `if (false) {`),
     L('L28', 'the products of a plan are compared as plain values', `const same = (field, a, b) => (field === 'products' ? sameProducts(a, b) : sameScalar(a, b));`, `const same = (field, a, b) => sameScalar(a, b);`),
     L('L29', 'a plan found in two tables is looked for in the last', `if (!index.has(plan.id)) index.set(plan.id, { listing: l.label, plan });`, `index.set(plan.id, { listing: l.label, plan });`),
     L('L30', 'the listings that stopped short are not named', `if (open.length === 0) return null;`, `return null;`),
-    L('L31', 'the report carries the plans\' names', `listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete })),`, `listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete, plans: l.plans })),`),
+    L('L31', 'the report carries the plans\' names', `listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete, ...(l.settledByCount === true ? { settledByCount: true } : {}) })),`, `listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete, plans: l.plans, ...(l.settledByCount === true ? { settledByCount: true } : {}) })),`),
     L('L32', 'a listing is read at the 全域 table\'s request for a 乘方 view', `if (listing.scene === 'overall') {`, `if (false) {`),
     L('L33', 'the plans that list a product are found for the first product only', `for (const productId of productIds) if (plan.products.includes(productId)) found[productId].push({ id, listing });`, `for (const productId of productIds.slice(0, 1)) if (plan.products.includes(productId)) found[productId].push({ id, listing });`),
     L('L34', 'a plan with no products read lists every product', `if (plan.products === null) continue;`, `if (plan.products === null) { for (const productId of productIds) found[productId].push({ id, listing }); continue; }`),
@@ -255,11 +267,11 @@ export const MUTANTS = [
     // ---- the patient read of the listings after the create (create-listings-overall.mjs readListingsPatiently): the totals lag behind the rows, the waits, the record, the words
     L('L36', 'the listings after the create are read once, not patiently', `await readPatiently(round, allSettled, { waits, pause });`, `await readPatiently(round, () => true, { waits, pause });`),
     L('L37', 'the patient read does not wait with the run\'s pause', `await readPatiently(round, allSettled, { waits, pause });`, `await readPatiently(round, allSettled, { waits });`),
-    L('L38', 'the patient read waits the shared waits only when none is given', `waits = LISTING_LAG_WAITS_MS, planId = null, hold = {} }) {`, `waits = READ_BACK_WAITS_MS, planId = null, hold = {} }) {`),
+    L('L38', 'the patient read waits the shared waits only when none is given', `waits = LISTING_LAG_WAITS_MS, planId = null, planIds = null, expected = null, hold = {} }) {`, `waits = READ_BACK_WAITS_MS, planId = null, planIds = null, expected = null, hold = {} }) {`),
     L('L39', 'every listing is read again with every round', `const todo = LISTINGS.filter((l) => !latest.has(l.key) || !settledRead(latest.get(l.key)));`, `const todo = LISTINGS;`),
     L('L40', 'only the 乘方 listings are read again when they are not complete', `const todo = LISTINGS.filter((l) => !latest.has(l.key) || !settledRead(latest.get(l.key)));`, `const todo = LISTINGS.filter((l) => !latest.has(l.key) || (l.scene === 'overall' && !settledRead(latest.get(l.key))));`),
-    L('L41', 'a 乘方 listing that lists the plan is settled whatever its total says', `const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => (read.key === planListing.key ? lists(read) : read.complete === true);`),
-    L('L42', 'a complete 乘方 listing is settled although it does not list the plan', `const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => read.complete === true;`),
+    L('L41', 'a 乘方 listing that lists the plan is settled whatever its total says', `const settledRead = (read) => accepts(read) && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => (read.key === planListing.key ? lists(read) : accepts(read));`),
+    L('L42', 'a complete 乘方 listing is settled although it does not list the plan', `const settledRead = (read) => accepts(read) && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => accepts(read);`),
     L('L43', 'a plan the 乘方 table does not list is given up after the shared reads while every listing is complete (the early give-up of the rule before 2026-10-12)', `await readPatiently(round, allSettled, { waits, pause });`, `await readPatiently(round, () => allSettled() || (LISTINGS.every((l) => latest.get(l.key).complete === true) && rounds.length > READ_BACK_WAITS_MS.length), { waits, pause });`),
     L('L44', 'the waiting ends after the shared reads although a listing is not complete', `await readPatiently(round, allSettled, { waits, pause });`, `await readPatiently(round, () => allSettled() || (rounds.length > READ_BACK_WAITS_MS.length), { waits, pause });`),
     L('L45', 'the waiting ends one read early: the last wait of the schedule is not used', `await readPatiently(round, allSettled, { waits, pause });`, `await readPatiently(round, allSettled, { waits: waits.slice(0, -1), pause });`),
@@ -267,10 +279,10 @@ export const MUTANTS = [
     L('L47', 'the record does not add the waits up', `waitedSeconds: waitsMs.reduce((a, b) => a + b, 0) / 1000,`, `waitedSeconds: waitsMs.length / 1000,`),
     L('L48', 'a round does not record which listings came back incomplete', `incomplete: todo.map((l) => latest.get(l.key)).filter((read) => read.complete !== true).map(openOf),`, `incomplete: [],`),
     L('L49', 'the record does not say what is still incomplete', `stillIncomplete: read.map((l) => latest.get(l.key)).filter((r) => r.complete !== true).map(openOf),`, `stillIncomplete: [],`),
-    L('L50', 'a round says the plan is listed whatever the table shows', `.map(openOf),\n            planListed: planId === null ? null : lists(latest.get(planListing.key)),\n        });`, `.map(openOf),\n            planListed: planId === null ? null : true,\n        });`),
+    L('L50', 'a round says the plan is listed whatever the table shows', `.map(openOf),\n            planListed: wanted.length === 0 ? null : lists(latest.get(planListing.key)),\n        });`, `.map(openOf),\n            planListed: wanted.length === 0 ? null : true,\n        });`),
     L('L51', 'the snapshot is the FIRST read of each listing, the later reads are made and thrown away', `            shapes.set(l.key, listingOf(read));\n            latest.set(l.key, read);`, `            if (!latest.has(l.key)) { shapes.set(l.key, listingOf(read)); latest.set(l.key, read); }`),
     L('L52', 'the snapshot of the read after the create leaves the 乘方 table\'s 全店托管 view out', `const whole = snapshotOf(read.map((l) => shapes.get(l.key)));`, `const whole = snapshotOf(read.filter((l) => l.key !== 'overall:shop').map((l) => shapes.get(l.key)));`),
-    L('L53', 'any row of the 乘方 table is taken for the plan (the patient read)', `const lists = (read) => planId === null || read.rows.some((r) => String(r.id) === planId);`, `const lists = (read) => planId === null || read.rows.length > 0;`),
+    L('L53', 'any row of the 乘方 table is taken for the plan (the patient read)', `const lists = (read) => wanted.every((id) => read.rows.some((r) => String(r.id) === id));`, `const lists = (read) => wanted.every(() => read.rows.length > 0);`),
     L('L54', 'the schedule is the shared three waits', `export const LISTING_LAG_WAITS_MS = Object.freeze([...READ_BACK_WAITS_MS, 10000, 15000, 20000, 30000]);`, `export const LISTING_LAG_WAITS_MS = Object.freeze([...READ_BACK_WAITS_MS]);`),
     L('L55', 'the schedule lacks its last wait', `10000, 15000, 20000, 30000]);`, `10000, 15000, 20000]);`),
     L('L56', 'a wait of the schedule is another', `10000, 15000, 20000, 30000]);`, `10000, 16000, 20000, 30000]);`),
@@ -281,7 +293,7 @@ export const MUTANTS = [
     L('L61', 'the words of an open listing leave the lag out', `const lag = stillLagging(record) ? `, `const lag = false ? `),
     L('L62', 'the advice never knows that a total lagged', `export const stillLagging = (record) => Array.isArray(record?.stillIncomplete) && record.stillIncomplete.some(totalLags);`, `export const stillLagging = (record) => Array.isArray(record?.stillIncomplete) && record.stillIncomplete.some(() => false);`),
     L('L63', 'a listing is declared complete in the snapshot whatever its rows and its total say', `total: read.total ?? null, rows: read.rows.length, complete: read.complete === true,`, `total: read.total ?? null, rows: read.rows.length, complete: true,`),
-    L('L64', 'a listing is settled although its rows and its total disagree', `const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => (read.key !== planListing.key || lists(read));`),
+    L('L64', 'a listing is settled although its rows and its total disagree', `const settledRead = (read) => accepts(read) && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => (read.key !== planListing.key || lists(read));`),
     // ---- the closing pass of the patient read (readListingsPatiently): what the last round did not read is read again, at once
     L('L65', 'the closing pass is not made', `    if (stale.length > 0) {`, `    if (false) {`),
     L('L66', 'the closing pass re-reads the 乘方 table only', `LISTINGS.filter((l) => readIn.get(l.key) < rounds.length) : [];`, `LISTINGS.filter((l) => l.scene === 'overall' && readIn.get(l.key) < rounds.length) : [];`),
@@ -291,7 +303,7 @@ export const MUTANTS = [
     L('L70', 'the closing reads are made and thrown away (the comparison rests on the reads before the closing pass)', `        for (const l of stale) await readAt(l, { round: null, closing: true });`, `        for (const l of stale) { const kept = [latest.get(l.key), shapes.get(l.key)]; await readAt(l, { round: null, closing: true }); latest.set(l.key, kept[0]); shapes.set(l.key, kept[1]); }`),
     L('L71', 'a closing re-read that is incomplete is counted complete', `        for (const l of stale) await readAt(l, { round: null, closing: true });`, `        for (const l of stale) { await readAt(l, { round: null, closing: true }); latest.set(l.key, { ...latest.get(l.key), complete: true }); shapes.set(l.key, { ...shapes.get(l.key), complete: true }); }`),
     L('L72', 'the closing record does not say which listings came back incomplete', `incomplete: stale.map((l) => latest.get(l.key)).filter((read) => read.complete !== true).map(openOf),`, `incomplete: [],`),
-    L('L73', 'the closing record says the plan is listed whatever the table shows', `.map(openOf),\n            planListed: planId === null ? null : lists(latest.get(planListing.key)),\n        };`, `.map(openOf),\n            planListed: planId === null ? null : true,\n        };`),
+    L('L73', 'the closing record says the plan is listed whatever the table shows', `.map(openOf),\n            planListed: wanted.length === 0 ? null : lists(latest.get(planListing.key)),\n        };`, `.map(openOf),\n            planListed: wanted.length === 0 ? null : true,\n        };`),
     L('L74', 'the closing record names all six listings, not the ones read again', `            listings: stale.map((l) => l.label),`, `            listings: LISTINGS.map((l) => l.label),`),
     L('L75', 'the record leaves the closing pass out', `allSettled(), rounds, closing,`, `allSettled(), rounds, closing: null,`),
     // ---- a read that fails (readListingsPatiently keeps what it read; failedWords says where it stopped)
@@ -341,8 +353,33 @@ export const MUTANTS = [
     L('L114', 'the comment on a total smaller than its rows says it was seen on the first create alone', `seen on both real creates of 2026-10-10, docs/VALIDATION.md sections 49 and 51`, `seen on the first real create, 2026-10-10`),
     L('L115', 'the JSDoc of the waits leaves the second create out', ` The second real create (section 51) lagged the same way (73 rows against a total of 72 in the first six reads) and the total caught up between 37.5 s and 57.5 s of waiting after the first read,\n * in the seventh read (7 reads, 57.5 s of waiting), which these waits cover (87.5 s); a lag that outlasts them (the waits used up) has never been seen on the real platform.`, ``),
     L('L116', 'the JSDoc of the waits says a lag that outlasts them was seen', `a lag that outlasts them (the waits used up) has never been seen on the real platform`, `a lag that outlasts them (the waits used up) was seen on the real platform`),
-    L('L118', 'the waiting does not ask whether the plan is listed in the 乘方 table at all (a complete read settles it, as before the plan was ever waited for)', `const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => read.complete === true;`),
+    L('L118', 'the waiting does not ask whether the plan is listed in the 乘方 table at all (a complete read settles it, as before the plan was ever waited for)', `const settledRead = (read) => accepts(read) && (read.key !== planListing.key || lists(read));`, `const settledRead = (read) => accepts(read);`),
     L('L117', 'the JSDoc of the waits says the second total caught up within the shared waits', `the total caught up between 37.5 s and 57.5 s of waiting after the first read`, `the total caught up between 3.5 s and 6.5 s of waiting after the first read`),
+    // ---- a listing settled by the count of its rows (the batch of 商品乘方 plans: lagOnlyOf, readPlanListings' and readListingsPatiently's `expected`, expectedRowsOf, rowsOfSnapshot) and the comparison made once for a batch (`exceptIds`, `planIds`)
+    LS('L119', 'a listing that stopped short of its total is taken for a lag', `list.complete !== true && list.totalExceeded !== undefined && list.duplicateIds === undefined`, `list.complete !== true && list.duplicateIds === undefined`),
+    LS('L120', 'a listing that holds one row twice is taken for a lag', `list.totalExceeded !== undefined && list.duplicateIds === undefined && endedShortOf(list)`, `list.totalExceeded !== undefined && endedShortOf(list)`),
+    LS('L121', 'a read that ended at the page cap or at a page boundary is taken for ended by itself', `export const endedShortOf = (list) => list.rows.length < list.pages * PAGE_SIZE;`, `export const endedShortOf = (list) => true;`),
+    LS('L122', 'the baseline takes any incomplete read that holds the rows it expects for complete', `if (read.complete !== true && read.lagOnly === true && exp !== undefined && read.rows.length === exp) read`, `if (read.complete !== true && exp !== undefined && read.rows.length === exp) read`),
+    LS('L123', 'the baseline takes a listing with more rows than it expects for complete', `exp !== undefined && read.rows.length === exp) read`, `exp !== undefined && read.rows.length >= exp) read`),
+    LS('L124', 'the baseline takes a listing with fewer rows than it expects for complete', `exp !== undefined && read.rows.length === exp) read`, `exp !== undefined && read.rows.length <= exp) read`),
+    LS('L125', 'the baseline does not say that it took a listing for complete by the count', `read = { ...read, complete: true, settledByCount: true };`, `read = { ...read, complete: true };`),
+    LS('L126', 'the patient read accepts fewer rows than expected when the total agrees, whatever its last page', `if (n < exp) return read.complete === true && read.endedShort === true;`, `if (n < exp) return read.complete === true;`),
+    LS('L141', 'the patient read never accepts fewer rows than expected (a plan that is gone waits for the whole schedule)', `if (n < exp) return read.complete === true && read.endedShort === true;`, `if (n < exp) return false;`),
+    LS('L142', 'the patient read accepts fewer rows than expected whenever the read ended short, complete or not', `if (n < exp) return read.complete === true && read.endedShort === true;`, `if (n < exp) return read.endedShort === true;`),
+    LS('L127', 'the patient read accepts the expected rows only when the total agrees (the lag is waited for)', `if (n === exp) return read.complete === true || read.lagOnly === true;`, `if (n === exp) return read.complete === true;`),
+    LS('L128', 'the patient read accepts more rows than expected whatever the total says', `        if (n === exp) return read.complete === true || read.lagOnly === true;\n        return read.complete === true;`, `        if (n === exp) return read.complete === true || read.lagOnly === true;\n        return true;`),
+    LS('L129', 'the patient read accepts a listing it has no expectation for whatever its total says', `if (exp === undefined) return read.complete === true;`, `if (exp === undefined) return true;`),
+    LS('L130', 'the patient read never takes a listing for complete by the count', `if (read.complete !== true && accepts(read)) {`, `if (false) {`),
+    LS('L131', 'a listing taken for complete by the count is not in the record', `...(byCount.size === 0 ? {} : { settledByCount: [...byCount.values()] }),`, `...{},`),
+    LS('L132', 'a listing the count settled stays in the record when a later read of it was complete', `byCount.delete(read.label);`, `/* kept */`),
+    LS('L133', 'the rows to expect do not count the new plan', `[l.key, l.rows + (l.key === LISTINGS[0].key ? added : 0)]`, `[l.key, l.rows]`),
+    LS('L134', 'the rows to expect count the new plan in every listing', `[l.key, l.rows + (l.key === LISTINGS[0].key ? added : 0)]`, `[l.key, l.rows + added]`),
+    LS('L135', 'the new plan is expected in the 乘方 table\'s 全店托管 view', `l.key === LISTINGS[0].key ? added : 0`, `l.key === LISTINGS[1].key ? added : 0`),
+    LS('L136', 'the rows the next baseline expects are one more than the target before ended with', `snapshot.listings.map((l) => [l.key, l.rows]));`, `snapshot.listings.map((l) => [l.key, l.rows + 1]));`),
+    LS('L137', 'the plans of a batch are reported as added by its one comparison', `const except = new Set(exceptIds);`, `const except = new Set();`),
+    LS('L138', 'the new plan of one create is reported as added', `if (exceptId !== null) except.add(exceptId);`, ``),
+    LS('L139', 'the final read of a batch waits until ONE of its plans is listed', `const lists = (read) => wanted.every((id) => read.rows.some((r) => String(r.id) === id));`, `const lists = (read) => wanted.some((id) => read.rows.some((r) => String(r.id) === id));`),
+    LS('L140', 'the final read of a batch waits for its first plan only', `const wanted = planIds !== null ? planIds : planId === null ? [] : [planId];`, `const wanted = planIds !== null ? planIds.slice(0, 1) : planId === null ? [] : [planId];`),
 
     // ---- create-readback-overall.mjs: what the platform is held to
     B('B01', 'the multi marker is read from the detail\'s top level only', `const multiAweme = flagOf(info, 'isMultiAwemeUid', what) ?? flagOf(auto, 'isMultiAwemeUid', what);`, `const multiAweme = flagOf(info, 'isMultiAwemeUid', what);`),
@@ -533,8 +570,8 @@ export const MUTANTS = [
     C('C48', 'the plan is looked up by name although the answer named it', `            if (id === null) {\n                if (!watched.flag.refused) sayMayBeOn();`, `            if (true) {\n                if (!watched.flag.refused) sayMayBeOn();`),
     C('C49', 'a name that several plans carry is taken for the plan', `if (found.ids.length !== 1) return new Map();`, `if (found.ids.length === 0) return new Map();`),
     C('C50', 'a plan found by name is not remembered', `              created.adId = id;\n`, ``),
-    C('C51', 'the placement is not read', `placement = await readPlacement(t, account, id, { day: day(), pause: listingsPause(ctx, known), hold });`, `placement = { inOverall: true, overallComplete: true, overallReads: 0, inUni: [], uniComplete: true, uniTotals: [] };`),
-    C('C52', 'the placement read does not wait with the run\'s pause', `{ day: day(), pause: listingsPause(ctx, known), hold }`, `{ day: day(), hold }`),
+    C('C51', 'the placement is not read', `placement = await readPlacement(t, account, id, { day: day(), pause: listingsPause(ctx, known), hold, expected });`, `placement = { inOverall: true, overallComplete: true, overallReads: 0, inUni: [], uniComplete: true, uniTotals: [] };`),
+    C('C52', 'the placement read does not wait with the run\'s pause', `{ day: day(), pause: listingsPause(ctx, known), hold, expected }`, `{ day: day(), hold, expected }`),
     C('C53', 'a create is restorable', `restorable: false, maxTargets: 1,`, `restorable: true, maxTargets: 1,`),
     C('C54', 'a run may create two plans', `restorable: false, maxTargets: 1,`, `restorable: false, maxTargets: 2,`,
         'second layer: this command builds exactly one entry in `plans`, so the write base\'s cap of one target is never reached; it holds only against a later change that adds targets (the base\'s own tests hold the cap itself)'),
@@ -569,13 +606,13 @@ export const MUTANTS = [
     C('C82', 'the preview prints no way back', `(!opts.execute && blocked.length === 0 ? wayBackFor('<adId>') : null)`, `null`),
     C('C83', 'a blocked preview prints a way back although nothing would be created', `(!opts.execute && blocked.length === 0 ? wayBackFor('<adId>') : null)`, `(!opts.execute ? wayBackFor('<adId>') : null)`),
     C('C84', 'a real run that made no plan prints a placeholder way back', `(!opts.execute && blocked.length === 0 ? wayBackFor('<adId>') : null)`, `(blocked.length === 0 ? wayBackFor('<adId>') : null)`),
-    C('C85', 'the plan listings are not read before the send', `beforeSend = await readPlanListings(t, account, { day: day() });`, `beforeSend = null;`),
+    C('C85', 'the plan listings are not read before the send', `beforeSend = await readPlanListings(t, account, { day: day(), expected: opts.settle?.baselineRows ?? null });`, `beforeSend = null;`),
     C('C86', 'the plan listings are read first before the send, not last', `            preSendCheck: async () => {\n                const reason = submitGateRefusal(`, `            preSendCheck: async () => {\n                beforeSend = await readPlanListings(t, account, { day: day() });\n                const reason = submitGateRefusal(`),
-    C('C87', 'listings that stopped short do not stop the send', `if (open !== null) {\n                    const lag = lagWords(beforeSend);`, `if (false) {\n                    const lag = lagWords(beforeSend);`),
+    C('C87', 'listings that stopped short do not stop the send', `if (open !== null) {\n                        const lag = lagWords(beforeSend);`, `if (false) {\n                        const lag = lagWords(beforeSend);`),
     C('C88', 'the plans after the create are not compared with the ones before the send', `const otherPlans = comparePlans(beforeSend, placement.snapshot, { exceptId: id });`, `const otherPlans = { compared: true, complete: true, missing: [], unconfirmed: [], changed: [], added: [], before: { planCount: 0, complete: true }, after: { planCount: 0, complete: true } };`),
     C('C89', 'the new plan is not excepted from the plans added', `const otherPlans = comparePlans(beforeSend, placement.snapshot, { exceptId: id });`, `const otherPlans = comparePlans(beforeSend, placement.snapshot, {});`),
     C('C90', 'the alarm is not said', `            const alarm = otherPlansAlarm(otherPlans);\n            if (alarm !== null) ctx.note?.(alarm);\n            return new Map`, `            const alarm = otherPlansAlarm(otherPlans);\n            return new Map`),
-    C('C91', 'the result does not carry the listings read before the send', `planListings: { beforeSend: listingsReport(beforeSend), productHolds },`, `planListings: { beforeSend: null, productHolds },`),
+    C('C91', 'the result does not carry the listings read before the send', `planListings: { beforeSend: listingsReport(beforeSend), ...(deferred ? { readByBatch: true } : {}), productHolds },`, `planListings: { beforeSend: null, ...(deferred ? { readByBatch: true } : {}), productHolds },`),
     C('C92', 'the result does not carry the comparison', `otherPlans: lastRow.otherPlans,`, ``),
     C('C93', 'the lookup by name waits although the platform refused the create', `refused: () => watched.flag.refused })`, `refused: () => false })`),
     C('C94', 'a refusal of the create is not watched', `const watched = watchRefusal(() => sendWrite(t, site, buildSignedPost(account, PATHS.create, body)));`, `const watched = { flag: { refused: false }, send: () => sendWrite(t, site, buildSignedPost(account, PATHS.create, body)) };`),
@@ -601,14 +638,14 @@ export const MUTANTS = [
     C('C114', 'the result does not carry the ROI cap of the read before the send', `                        ...(roiBeforeSend === null ? {} : { beforeSend: roiBeforeSend }),\n`, ``),
     C('C115', 'the plans that already list the products are not looked for', `productHolds = plansHolding(beforeSend, req.productIds);`, `productHolds = null;`),
     C('C116', 'the plans that already list a product are not said before the send', `                    if (holders.length === 0) continue;\n                    ctx.note?.(`, `                    if (true) continue;\n                    ctx.note?.(`),
-    C('C117', 'the result does not carry the plans that already list the products', `planListings: { beforeSend: listingsReport(beforeSend), productHolds },`, `planListings: { beforeSend: listingsReport(beforeSend), productHolds: null },`),
+    C('C117', 'the result does not carry the plans that already list the products', `planListings: { beforeSend: listingsReport(beforeSend), ...(deferred ? { readByBatch: true } : {}), productHolds },`, `planListings: { beforeSend: listingsReport(beforeSend), ...(deferred ? { readByBatch: true } : {}), productHolds: null },`),
     C('C118', 'a product that other plans list stops the send', `                    if (holders.length === 0) continue;\n                    ctx.note?.(`, `                    if (holders.length === 0) continue;\n                    return { reason: 'held' };\n                    ctx.note?.(`),
     C('C119', 'the way back always quotes the name with the double quotes of JSON', `    return plain ? JSON.stringify(text) : `, `    return true ? JSON.stringify(text) : `),
     C('C120', 'a name with a $ is taken for a plain one', "const plain = !/[\\u0000-\\u001f$`\\\\\"!]/.test(text);", "const plain = !/[\\u0000-\\u001f`\\\\\"!]/.test(text);"),
     C('C121', 'a single quote inside a single-quoted name is not written as \'\\\'\'', "text.replaceAll(\"'\", \"'\\\\''\")", "text.replaceAll(\"'\", \"'\")"),
     C('C122', 'the refusal before the send does not name the platform\'s lag', `\${lag === null ? '' : \` (\${lag})\`}`, `\${''}`),
-    C('C123', 'the result does not carry the reads of the listings', `                    listingReads: lastRow.placement.listingReads,\n`, ``),
-    C('C124', 'the read-back waits with the run\'s sleep and says nothing of a long wait', `pause: listingsPause(ctx, known), hold }`, `pause: ctx.sleep, hold }`),
+    C('C123', 'the result does not carry the reads of the listings', `                    listingReads: lastRow.placement.deferred === true ? null : lastRow.placement.listingReads,\n`, ``),
+    C('C124', 'the read-back waits with the run\'s sleep and says nothing of a long wait', `pause: listingsPause(ctx, known), hold, expected }`, `pause: ctx.sleep, hold, expected }`),
     C('C125', 'the evidence basis says no create was ever sent', `seenOnTheWire is false for that), and the platform ACCEPTED`, `seenOnTheWire is false for that), and no 乘方 create request has ever been captured or sent by this tool, so what the platform ACCEPTED`),
     C('C126', 'notKnown says the body was never seen on the wire', `What the platform accepts beyond the two real creates of 2026-10-10 is not known: `, `The body has never been seen on the wire: `),
     C('C127', 'notKnown says the first real create settles whether a new plan is ON', `so a new plan was never seen ON. A create without --pause-after-create settles it`, `so a new plan was never seen ON. The first real create settles it`),
@@ -647,7 +684,7 @@ export const MUTANTS = [
     C('C160', 'the help gives the wrong most for the short list', `at most 112 requests when all six are like that`, `at most 96 requests when all six are like that`),
     C('C161', 'the help leaves partialListings out', `partialListings: the listings read in the round, or the closing read, that failed, before it failed`, `partialListings: the listings`),
     C('C162', 'the note does not know what the detail read showed of the plan', `planSwitch: planFacts.switch,`, `planSwitch: undefined,`),
-    C('C163', 'a baseline with a plan in two tables does not stop the send', `if (doubled.length > 0) {\n                    return { reason: \`the plan listings just before the send hold a plan in two tables at once`, `if (false) {\n                    return { reason: \`the plan listings just before the send hold a plan in two tables at once`),
+    C('C163', 'a baseline with a plan in two tables does not stop the send', `if (doubled.length > 0) {\n                        return { reason: \`the plan listings just before the send hold a plan in two tables at once`, `if (false) {\n                        return { reason: \`the plan listings just before the send hold a plan in two tables at once`),
     C('C164', 'the help leaves the plan listed in two tables out', `A plan listed in two tables at once in one snapshot (a move between two reads) is a finding of its own`, `A plan listed in two tables at once in one snapshot is nothing`),
     // the statements of the two real runs (docs/VALIDATION.md sections 49 and 51): what each says, and what it must not say more than the second run showed
     C('C165', 'the evidence basis says the platform accepted the body once', `ACCEPTED this tool\\'s body twice`, `ACCEPTED this tool\\'s body once`),
@@ -722,6 +759,26 @@ export const MUTANTS = [
     D('D01', 'the 全域 create loses orderChannel', `campaignType: CAMPAIGN_TYPE_FEED, orderChannel: ORDER_CHANNEL_PC,\n            extra:`, `campaignType: CAMPAIGN_TYPE_FEED,\n            extra:`),
     D('D02', 'the 全域 create\'s merge replaces arrays instead of merging them by index', `if (Array.isArray(src)) next = Array.isArray(obj) ? obj : [];`, `if (Array.isArray(src)) next = [];`),
     D('D03', 'the 全域 create\'s UTM keys come in another order', `UTMParams: { Campaign: '', Medium: '', Source: '', Term: '', Content: '', Id: '' } } };`, `UTMParams: { Medium: '', Campaign: '', Source: '', Term: '', Content: '', Id: '' } } };`),
+    // ---- plan-create-batch.mjs: a wall or a lost login stops EVERYTHING (the batch's own final read of the listings included), the interrupt knows the final read, a read that fails refuses with a result
+    T('T01', 'the final read of the listings is made after a wall or a lost login that a target RETURNED as its stop', `if (baseline !== null && urgent === null && stop === null) {`, `if (baseline !== null && urgent === null) {`),
+    T('T02', 'the final read of the listings is made after another login than expected (79), which has no stop', `if (baseline !== null && urgent === null && stop === null) {`, `if (baseline !== null && stop === null) {`),
+    T('T03', 'the interrupt hook does not know the final read of the listings (it says "being read: nothing had been sent")', `const idle = state.phase === 'between' || state.phase === 'listings';`, `const idle = state.phase === 'between';`),
+    T('T04', 'a wall met by the final read gives the exit code but not the stop (no standard line)', `if (got.urgentExit !== null) urgentFrom(got.urgentError, false);`, `if (got.urgentExit !== null) urgent = got.urgentExit;`),
+    T('T05', 'a wall met by the final read is followed by "batch done"', `    else if (urgent === null) ctx.note?.(\`note: batch done:`, `    else ctx.note?.(\`note: batch done:`),
+    T('T06', 'a baseline read that fails for good escapes as a crash with no result', `            failure = err;`, `            throw err;`),
+    T('T07', 'a wall met by the baseline read becomes a refusal (exit 1) instead of 76', `            if (!(err instanceof DyError) || URGENT_EXITS.includes(err.exitCode) || err.exitCode === EXIT.USAGE) throw err;\n            failure = err;`, `            failure = err;`),
+    T('T08', 'the stop of a wall met by the final read says a write may have left', `if (got.urgentExit !== null) urgentFrom(got.urgentError, false);`, `if (got.urgentExit !== null) urgentFrom(got.urgentError, true);`),
+    T('T09', 'a wall met by a target stops the batch but the batch\'s stop forgets the kind', `stop = { kind: err.exitCode === EXIT.RISK ? 'wall' : 'login', requestSent, message:`, `stop = { kind: 'wall', requestSent, message:`),
+    // ---- src/read-retry.mjs: what is asked again, and what never is
+    Y('Y01', 'the name check\'s -1 is not asked again', `Object.freeze(['-1', '1604', '2001'])`, `Object.freeze(['1604', '2001'])`),
+    Y('Y02', 'every business error of the platform is asked again', `return TRANSIENT_PLATFORM_CODES.includes(String(err.platformCode)) && !LIMIT_WORDS.test(String(err.platformMessage ?? ''));`, `return true;`),
+    Y('Y03', 'a business error worded as a limit or a risk is asked again when its code is one of the hiccups', ` && !LIMIT_WORDS.test(String(err.platformMessage ?? ''));`, `;`),
+    Y('Y04', 'any HTTP status is asked again, a 404 and a 429 too', `return Number.isInteger(err.httpStatus) && err.httpStatus >= 500;`, `return true;`),
+    Y('Y05', 'an empty body is not asked again', `return err.emptyBody === true;`, `return false;`),
+    Y('Y06', 'a wall is asked again', `if (err.exitCode === EXIT.RISK || err.exitCode === EXIT.AUTH || err.exitCode === EXIT.IDENTITY || err.exitCode === EXIT.USAGE) return false;`, `if (err.exitCode === EXIT.AUTH || err.exitCode === EXIT.IDENTITY || err.exitCode === EXIT.USAGE) return false;`),
+    Y('Y07', 'a lost login is asked again', `if (err.exitCode === EXIT.RISK || err.exitCode === EXIT.AUTH || err.exitCode === EXIT.IDENTITY || err.exitCode === EXIT.USAGE) return false;`, `if (err.exitCode === EXIT.RISK || err.exitCode === EXIT.IDENTITY || err.exitCode === EXIT.USAGE) return false;`),
+    Y('Y08', 'a read is asked one time more than the policy allows', `if (n >= policy.retries) {`, `if (n > policy.retries) {`),
+    Y('Y09', 'a read that gave up is not counted', `policy.stats.gaveUp += 1;`, ``),
 ];
 
 // ---- the runner (tools/qc-overall-upgrade-mutants.mjs, tools/qc-overall-scene-mutants.mjs, tools/w0-tools-mutants.mjs)

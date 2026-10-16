@@ -65,12 +65,12 @@ import {
     AIGC_CHOICES, ENTER_FROM_INSIDE, FORM_PATH, MAX_AWEME_PER_PRODUCT, MAX_PRODUCTS, aigcDecision, buildOverallProductBody, entryTagOf, groupPairs, materialsFlag,
 } from './create-body-overall.mjs';
 import {
-    comparePlans, duplicateWords, duplicatesIn, incompleteWords, lagWords, listingsReport, plansHolding, readPlanListings,
+    comparePlans, duplicateWords, duplicatesIn, expectedRowsOf, incompleteWords, lagWords, listingsReport, plansHolding, readPlanListings, rowsOfSnapshot,
 } from './create-listings-overall.mjs';
 import { consultOverallPicker, reconsultOverallPicker } from './create-picker-overall.mjs';
 import { readPlanFile } from './create-plan-file.mjs';
 import {
-    expectationsOfOverall, findPlanByName, listingsPause, otherPlansAlarm, placementSoFar, readBackAdvice, readOverallPlan, readPlacement,
+    DEFERRED_TO_BATCH, expectationsOfOverall, findPlanByName, listingsPause, otherPlansAlarm, placementSoFar, readBackAdvice, readOverallPlan, readPlacement,
 } from './create-readback-overall.mjs';
 import {
     PATHS, readAccountFacts, readDangerWords, readNameExists, readProducts, readSubmitGates, submitGateRefusal,
@@ -428,6 +428,10 @@ export async function run(opts, ctx) {
     checkAccountOption(opts);
     const req = requestOf(opts);
     const pauses = pauseRequested(opts, 'overall');
+    // `opts.listings` ({ baseline }; no flag of this command's own): a run whose six plan listings are read by its BATCH (plan-create-batch --compare-listings per-batch) — once before the batch's first send, which is
+    // the `baseline` this run is given, and once after its last create. Such a run reads and checks the plan's detail and sends the create exactly as before, and neither reads the listings nor holds the platform
+    // to a placement or to the other plans: that is the batch's check, made once. Without it nothing here is different.
+    const deferred = opts.listings !== undefined && opts.listings !== null;
     const t = await makeWriteTransport(site, opts, ctx);
     let pause = null; // --pause-after-create: made once the answer's ids have somewhere to go (below); closed in `finally`
     let unregister = null; // the interrupt window of a run without --pause-after-create (below); closed in `finally`
@@ -519,7 +523,7 @@ export async function run(opts, ctx) {
             id: PLAN_KEY, current: '(not created yet)', desired: req.name, noChange: false,
             ...(blocked.length ? { blocked } : {}),
             previewDetail: blocked.length ? `blocked: ${blocked.join('; ')}; nothing would be sent` : `would create the plan "${req.name}" (${req.pairs.length} pair(s))`,
-            alsoRequested: expectationsOfOverall(req, sent),
+            alsoRequested: expectationsOfOverall(req, sent, { listings: deferred ? 'deferred' : 'own' }),
         }];
         const evidence = body === null ? null : evidenceOf();
         // What the result shows of the request is made BEFORE the send: after a write went out nothing here may throw (hideAccount walks the data, it never re-reads JSON text).
@@ -597,6 +601,10 @@ export async function run(opts, ctx) {
                 created.adId = id;
             }
             const planFacts = await readOverallPlan(t, account, id);
+            if (deferred) {
+                lastRow = { ...planFacts, placement: DEFERRED_TO_BATCH, otherPlans: DEFERRED_TO_BATCH };
+                return new Map([[PLAN_KEY, lastRow]]);
+            }
             // (the listings that are not complete are read again after the waits of LISTING_LAG_WAITS_MS, through the run's own sleep; the first wait past the shared ones is announced on stderr)
             const hold = {};
             // what the long-wait note may say, when it is said (the fourth wait): where the id comes from, whether the plan is another one, the pause, the baseline, the reads so far
@@ -606,11 +614,16 @@ export async function run(opts, ctx) {
             });
             let placement;
             try {
-                placement = await readPlacement(t, account, id, { day: day(), pause: listingsPause(ctx, known), hold });
+                // `settleByCount` (the batch of 商品乘方 plans asks for it; no flag of this command's own): a listing that holds the rows it held before the send plus the plan just made is the whole list although its total
+                // lags — that lag is not waited for (create-listings-overall.mjs readListingsPatiently, `expected`)
+                const expected = opts.settle !== undefined && beforeSend !== null ? expectedRowsOf(beforeSend, 1) : null;
+                placement = await readPlacement(t, account, id, { day: day(), pause: listingsPause(ctx, known), hold, expected });
             } catch (err) {
                 keepWhatWasRead(planFacts, hold, id);
                 throw err;
             }
+            // what each listing holds now is what the next target of a batch expects its own baseline to hold
+            if (opts.settle !== undefined) opts.settle.afterRows = rowsOfSnapshot(placement.snapshot);
             // the plans that were listed just before the send, against the plans listed now: the one irreversible side effect of this create falls on them
             const otherPlans = comparePlans(beforeSend, placement.snapshot, { exceptId: id });
             lastRow = { ...planFacts, placement, otherPlans };
@@ -637,18 +650,25 @@ export async function run(opts, ctx) {
                 if (refused !== null) return { reason: refused };
                 // the six plan listings of the account: the LAST read before the send. A plan this create deletes or changes can only be noticed afterwards by comparing with what was listed now, so a send
                 // that could not have that comparison (a listing not read to its end) is not made.
-                beforeSend = await readPlanListings(t, account, { day: day() });
-                // (read ONCE and not waited for: a send that cannot be compared afterwards is not made — and a total that is smaller than its rows, the platform's lag after a recent write, is said, so that the
-                // run is repeated a minute later instead of the listing being taken for complete)
-                const open = incompleteWords(beforeSend, 'just before the send');
-                if (open !== null) {
-                    const lag = lagWords(beforeSend);
-                    return { reason: `${open}; whether the create deletes or changes another plan could not be seen afterwards, so nothing was sent${lag === null ? '' : ` (${lag})`}` };
-                }
-                // one plan in two tables of the baseline (a move between two of its reads): the listings are no basis for the comparison after the create
-                const doubled = duplicatesIn(beforeSend);
-                if (doubled.length > 0) {
-                    return { reason: `the plan listings just before the send hold a plan in two tables at once: ${duplicateWords(doubled)}; a move between two reads does that, and the listings are then no basis for the comparison after the create, so nothing was sent - run again in a minute` };
+                if (deferred) {
+                    // the batch read the six listings once, complete and without a plan in two tables, before its first send, and compares them once after its last create
+                    beforeSend = opts.listings.baseline;
+                } else {
+                    // (`settle` — the batch of 商品乘方 plans gives one, no flag of this command's own: the rows each listing held when the target before this one was read back; a listing that holds exactly them and whose total
+                    // merely lags is a complete read, as the read after that create took it, so this run does not refuse to send for a lag the batch did not wait out)
+                    beforeSend = await readPlanListings(t, account, { day: day(), expected: opts.settle?.baselineRows ?? null });
+                    // (read ONCE and not waited for: a send that cannot be compared afterwards is not made — and a total that is smaller than its rows, the platform's lag after a recent write, is said, so that the
+                    // run is repeated a minute later instead of the listing being taken for complete)
+                    const open = incompleteWords(beforeSend, 'just before the send');
+                    if (open !== null) {
+                        const lag = lagWords(beforeSend);
+                        return { reason: `${open}; whether the create deletes or changes another plan could not be seen afterwards, so nothing was sent${lag === null ? '' : ` (${lag})`}` };
+                    }
+                    // one plan in two tables of the baseline (a move between two of its reads): the listings are no basis for the comparison after the create
+                    const doubled = duplicatesIn(beforeSend);
+                    if (doubled.length > 0) {
+                        return { reason: `the plan listings just before the send hold a plan in two tables at once: ${duplicateWords(doubled)}; a move between two reads does that, and the listings are then no basis for the comparison after the create, so nothing was sent - run again in a minute` };
+                    }
                 }
                 // The plans that already list a product of this create, whatever their 抖音号 (the picker found the pairs free, so they are plans it does not hold the pair for): not a block — the platform's rule
                 // for them is not known — but recorded, as the evidence of what the platform does to them, and said before the send.
@@ -724,7 +744,7 @@ export async function run(opts, ctx) {
                         };
                     }),
                     picker: picker.report,
-                    planListings: { beforeSend: listingsReport(beforeSend), productHolds },
+                    planListings: { beforeSend: listingsReport(beforeSend), ...(deferred ? { readByBatch: true } : {}), productHolds },
                     nameTaken, dangerWords: dangerWords.length, ...(lookup ? { lookup } : {}),
                     ...(shipping === null ? {} : { shippingSwitch: shipping }),
                 },
@@ -734,8 +754,8 @@ export async function run(opts, ctx) {
                     scene: lastRow.scene, adlabScene: lastRow.adlabScene, multiAweme: lastRow.multiAweme, noAweme: lastRow.noAweme, autoAwemeMaterial: lastRow.autoAwemeMaterial, costItems: lastRow.costItems,
                     pairs: lastRow.pairs, pairsNamed: lastRow.pairsNamed, switch: lastRow.switch,
                     otherPlans: lastRow.otherPlans,
-                    listingReads: lastRow.placement.listingReads,
-                    placement: {
+                    listingReads: lastRow.placement.deferred === true ? null : lastRow.placement.listingReads,
+                    placement: lastRow.placement.deferred === true ? { deferred: true } : {
                         inOverall: lastRow.placement.inOverall, overallComplete: lastRow.placement.overallComplete, overallReads: lastRow.placement.overallReads, inUni: lastRow.placement.inUni,
                         uniComplete: lastRow.placement.uniComplete,
                     },

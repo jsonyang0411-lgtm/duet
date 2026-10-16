@@ -313,16 +313,21 @@ test('without --pause-after-create no pause is ever sent, whatever the plans; wi
     assert.deepEqual(lag.waits, [2500, 4000, 2500, 2500], 'target 1\'s pause read-back (2.5 s, 4 s: made by the target\'s own run), then the two pauses between targets');
 });
 
-test('a lag of the 乘方 table\'s total after a create (the platform\'s, seen on both real creates) that is waited out is the single command\'s patient read, not the batch\'s: the target is still verified, the batch goes on after its own pause', async () => {
+test('a lag of the 乘方 table\'s total after a create (the platform\'s, seen on both real creates) is NOT waited for by the batch: the rows are the rows the table held before the send plus the plan just made, so the read is the whole list at once — the target is verified, nothing waited but the batch\'s own pause, and the result says which listing was taken for complete by the count', async () => {
     // the 乘方 table's total does not count a plan the run made for the first three reads of it
     let reads = 0;
     const state = freshOverallBatch({ summaryTotal: (rows, s) => (Object.keys(s.plans).length > 0 && reads++ < 3 ? rows - 1 : rows) });
     const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS.slice(0, 2).join(',') }), '--execute'], state);
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.json().targets.map((t) => t.status), ['CREATED', 'CREATED']);
-    assert.ok(r.waits.length >= 3, `the single command waited: ${r.waits.join(' ')}`);
-    assert.ok(r.waits.includes(2500) && r.waits.includes(4000), 'its waits are the ones of the patient read');
-    assert.equal(createsOf(r).length, 2, 'the create is never repeated while the lists are read again');
+    assert.deepEqual(r.waits, [2500], 'only the pause between the two targets: no wait for the total to catch up');
+    assert.equal(createsOf(r).length, 2);
+    const reads1 = r.json().targets[0].result.readBack.listingReads;
+    assert.equal(reads1.reads, 1);
+    assert.equal(reads1.settled, true);
+    assert.equal(reads1.settledByCount.length, 1);
+    assert.deepEqual([reads1.settledByCount[0].listing.includes('商品自选'), reads1.settledByCount[0].rows > reads1.settledByCount[0].total], [true, true], 'more rows than its total: the lag');
+    assert.equal(r.json().targets[0].result.readBack.otherPlans.complete, true);
 });
 
 test('the timings of --pause-after-create are each target\'s own (the clock is injected): every target\'s result carries the numbers the single command measures', async () => {

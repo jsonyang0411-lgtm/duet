@@ -23,7 +23,7 @@
 import { usageError } from '../../errors.mjs';
 import { parseIdList } from '../../write-command.mjs';
 import {
-    BATCH_CEILING, ceilingProblem, nameFromTemplate, readBatchFile, sameNameProblem, startsAtOnce, targetSources, templateProblem,
+    BATCH_CEILING, ceilingOf, ceilingProblem, nameFromTemplate, readBatchFile, sameNameProblem, startsAtOnce, targetSources, templateProblem,
 } from './create-batch-plan.mjs';
 import { requestOf } from './plan-create-overall-product.mjs';
 
@@ -62,7 +62,7 @@ export function checkOverallFileTarget(target, n) {
 }
 
 /** The targets of a plan file, as written (raw objects, in file order): create-batch-plan.mjs's reader with this scene's check of a target. */
-export const readOverallBatchFile = (file) => readBatchFile(file, { check: checkOverallFileTarget });
+export const readOverallBatchFile = (file, { ceiling = BATCH_CEILING } = {}) => readBatchFile(file, { check: checkOverallFileTarget, ceiling });
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The compact form
@@ -129,11 +129,12 @@ const pairKey = (pair) => `${pair.productId}:${pair.awemeUid}`;
  * Every problem is a usage error and nothing has been made, read or sent yet.
  */
 export function planOverallTargets(opts, { nowMs = Date.now() } = {}) {
+    const ceiling = ceilingOf(opts);
     const { wantsFile, wantsCompact } = targetSources(opts);
-    const fromFile = wantsFile ? readOverallBatchFile(opts.agreement) : [];
+    const fromFile = wantsFile ? readOverallBatchFile(opts.agreement, { ceiling }) : [];
     const fromCompact = wantsCompact ? expandOverallCompact(opts) : [];
     const total = fromFile.length + fromCompact.length;
-    if (total > BATCH_CEILING) throw ceilingProblem(total);
+    if (total > ceiling) throw ceilingProblem(total, ceiling);
     const entries = [
         ...fromFile.map((raw, i) => ({ source: 'agreement', index: i + 1, raw })),
         ...fromCompact.map((raw, i) => ({ source: 'products-each', index: i + 1, raw })),
@@ -167,5 +168,5 @@ export function planOverallTargets(opts, { nowMs = Date.now() } = {}) {
             owners.set(key, target.n);
         }
     }
-    return { targets, counts: { agreement: fromFile.length, productsEach: fromCompact.length } };
+    return { targets, counts: { agreement: fromFile.length, productsEach: fromCompact.length }, ceiling };
 }

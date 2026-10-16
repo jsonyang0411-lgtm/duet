@@ -13,8 +13,9 @@
 //
 // WHAT IT CAN NOT SAY. A listing is "complete" when the rows read equal the total the platform gave (read.mjs readList); a comparison over listings that were not all complete proves nothing about a plan
 // that is missing, and says so (`complete` false). NEVER conclude "nothing is missing" from an incomplete listing, not even when every plan that was listed before is among the rows that came back: a total
-// that is SMALLER than the rows returned is the platform's lag (it counts a plan the rows already show; seen on both real creates of 2026-10-10, docs/VALIDATION.md sections 49 and 51), but this tool does not guess which side is right —
-// the rows may be the whole list and the total late, or the total may be right and the rows a shifted page. The baseline before the send is read once and a listing that is not complete STOPS the send;
+// that is SMALLER than the rows returned is the platform's lag (it counts a plan the rows already show; seen on both real creates of 2026-10-10, docs/VALIDATION.md sections 49 and 51), but this tool does not guess which side is right from the two numbers alone —
+// the rows may be the whole list and the total late, or the total may be right and the rows a shifted page; only a caller that KNOWS the rows to expect (a batch of 商品乘方 plans: the rows each listing held before, and one more
+// in the 乘方 table for each plan made — `expected`, below) takes a listing that holds exactly those rows, whose total merely lags, for the whole list. The baseline before the send is read once and a listing that is not complete STOPS the send;
 // the listings after the create are read PATIENTLY (readListingsPatiently below: the ones that are not complete, and the 乘方 table's 商品自选 listing while it does not list the new plan, are read again after
 // LISTING_LAG_WAITS_MS, reads only; and when that took more than one round, ONE CLOSING PASS follows at once that reads again every listing the final round did not read, so that no read in the comparison is older than the final round), and the comparison is made on
 // the last read of each. The snapshot of the send is the last read before it, but the platform's own work between that read and the request is not seen, and a plan that
@@ -64,7 +65,7 @@ export async function readListing(t, account, listing, day) {
         const { list } = await readOverallListing({
             t, site, account, label: listing.label, uniPromShopView: VIEWS[listing.view].uniPromShopView, start: day, end: day, paging, raw: true,
         });
-        return { ...listing, rows: list.rows, total: list.total, complete: list.complete };
+        return { ...listing, rows: list.rows, total: list.total, complete: list.complete, lagOnly: lagOnlyOf(list), endedShort: endedShortOf(list) };
     }
     const list = await readList({
         name: listing.label, ...paging, firstPage: 1,
@@ -79,8 +80,20 @@ export async function readListing(t, account, listing, day) {
         },
         rowKey: (ad) => ad.id,
     });
-    return { ...listing, rows: list.rows, total: list.total, complete: list.complete };
+    return { ...listing, rows: list.rows, total: list.total, complete: list.complete, lagOnly: lagOnlyOf(list), endedShort: endedShortOf(list) };
 }
+
+/**
+ * Whether a read ended by itself: its last page was SHORT (fewer rows than a page holds), so the platform had no more rows to give — not the cap of the pages, and not a full page after which a total that lags
+ * has stopped the paging (a total smaller than the rows read ends a read as soon as its rows reach it, which on a full page hides the rows behind it).
+ */
+export const endedShortOf = (list) => list.rows.length < list.pages * PAGE_SIZE;
+
+/**
+ * Whether a listing that was not read to its end is so ONLY because its total lags: more rows than the total (readList's `totalExceeded`), not one row twice, and the read ended by itself (endedShortOf) and not
+ * by the page cap. Nothing else is wrong with such a read; whether its rows are the whole list is for the caller's expectation of the rows to say (readListingsPatiently's `expected`).
+ */
+export const lagOnlyOf = (list) => list.complete !== true && list.totalExceeded !== undefined && list.duplicateIds === undefined && endedShortOf(list);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The fingerprint
@@ -126,6 +139,7 @@ export function fingerprintOf(ad, what = '计划列表') {
 export function listingOf(read) {
     return {
         key: read.key, label: read.label, scene: read.scene, view: read.view, bid: read.bid, total: read.total ?? null, rows: read.rows.length, complete: read.complete === true,
+        ...(read.settledByCount === true ? { settledByCount: true } : {}),
         plans: read.rows.map((ad) => fingerprintOf(ad, read.label)),
     };
 }
@@ -136,11 +150,26 @@ export function snapshotOf(listings) {
     return { complete: listings.every((l) => l.complete === true), planCount: ids.size, listings };
 }
 
-/** All six listings, one read each, one after the other (the 商品乘方 table's first, in LISTINGS' order): the snapshot. */
-export async function readPlanListings(t, account, { day }) {
+/**
+ * All six listings, one read each, one after the other (the 商品乘方 table's first, in LISTINGS' order): the snapshot. `expected` (a Map of listing key → rows, or null): the rows each listing held at the
+ * end of the run before this one's — a listing that holds exactly those rows and whose total merely lags (more rows than the total: lagOnlyOf) is taken for complete (`settledByCount`), as
+ * readListingsPatiently takes it after a create; any other read that is not complete stays not complete. A batch passes it to the target that follows one whose create it did not wait the lag out for.
+ */
+export async function readPlanListings(t, account, { day, expected = null }) {
     const snapshots = [];
-    for (const listing of LISTINGS) snapshots.push(listingOf(await readListing(t, account, listing, day)));
+    for (const listing of LISTINGS) {
+        let read = await readListing(t, account, listing, day);
+        const exp = expected === null ? undefined : expected.get(listing.key);
+        if (read.complete !== true && read.lagOnly === true && exp !== undefined && read.rows.length === exp) read = { ...read, complete: true, settledByCount: true };
+        snapshots.push(listingOf(read));
+    }
     return snapshotOf(snapshots);
+}
+
+/** The rows each listing of a snapshot holds, by listing key (null for a snapshot that is null or not complete): what the next read of the listings is expected to hold (readPlanListings' `expected`). */
+export function rowsOfSnapshot(snapshot) {
+    if (snapshot === null || snapshot === undefined || snapshot.complete !== true) return null;
+    return new Map(snapshot.listings.map((l) => [l.key, l.rows]));
 }
 
 /**
@@ -178,8 +207,10 @@ const codeOf = (err) => (typeof err?.code === 'string' && err.code !== '' ? err.
  * A READ THAT FAILS. The error passes on unchanged (the caller's verdict, exit code and stop come from it), but what was read up to there is not lost: `hold`, an object the caller gives, is filled as the
  * reads go — `hold.read()` answers, at any time, the result of what has been read so far (a read that stopped has `record.failed` and `record.notRead`; the snapshot is null when no listing was read,
  * and never complete when one was not). The plans' fingerprints are built when a listing is read, so that an answer of another shape stops the run in the round it came in, not after the waits.
- * @param {{ day: string, pause?: function, waits?: readonly number[], planId?: string|null, hold?: object }} p  `pause` is the run's own wait (ctx.sleep; a test gives one); `planId` the plan that the
- *        商品乘方 table's 商品自选 view must list (the first listing of LISTINGS)
+ * @param {{ day: string, pause?: function, waits?: readonly number[], planId?: string|null, planIds?: string[]|null, expected?: Map<string, number>|null, hold?: object }} p  `pause` is the run's own wait
+ *        (ctx.sleep; a test gives one); `planId` the plan that the 商品乘方 table's 商品自选 view must list (the first listing of LISTINGS); `planIds` several of them (a batch's one read after its last create: every
+ *        one must be listed); `expected` (listing key → the rows it must hold, expectedRowsOf) lets a listing that holds exactly those rows be taken for the whole list although its total lags (the record then
+ *        says `settledByCount`), see the comment in the body
  * @returns {Promise<{ latest: Map<string, object>, snapshot: object, record: { reads: number, waitsMs: number[], waitedSeconds: number, settled: boolean, rounds: object[], closing: object|null, stillIncomplete: object[] } }>}
  *   `record` is what the result keeps: how many patient rounds (`reads`, 8 at most), the waits between them, whether the end was a complete read that lists the plan (`settled`: after the closing pass), per
  *   round which listings were read, which of them came back incomplete (rows and total) and whether the 商品乘方 table lists the plan, the closing pass as an entry of its own (`closing`: null when there
@@ -188,22 +219,48 @@ const codeOf = (err) => (typeof err?.code === 'string' && err.code !== '' ? err.
  *   error's code), `notRead` (the labels of the listings that were never read) and `partialListings` (the labels of the listings that were read in the round — or the closing pass — that failed, before it
  *   failed: `reads` and `rounds` count the complete rounds only, the counts of what was really read add these).
  */
-export async function readListingsPatiently(t, account, { day, pause, waits = LISTING_LAG_WAITS_MS, planId = null, hold = {} }) {
+export async function readListingsPatiently(t, account, { day, pause, waits = LISTING_LAG_WAITS_MS, planId = null, planIds = null, expected = null, hold = {} }) {
     const [planListing] = LISTINGS;
     const latest = new Map();
     const shapes = new Map(); // listing key → listingOf(its last read), made when the read comes
     const readIn = new Map(); // listing key → the number of the round of its last read
     const rounds = [];
+    const byCount = new Map(); // listing label → { listing, rows, total }: the listings that were taken for complete by the expectation of their rows, not by their total
     let closing = null;
     let failed = null;
     let inPass = []; // the labels of the listings read so far in the round (or the closing pass) that is going on: a read that stops keeps them, for the counts of what was really read
-    const lists = (read) => planId === null || read.rows.some((r) => String(r.id) === planId);
-    const settledRead = (read) => read.complete === true && (read.key !== planListing.key || lists(read));
+    // the plans the 商品乘方 table's 商品自选 view must list: `planIds` (several: a batch's final read), else `planId`
+    const wanted = planIds !== null ? planIds : planId === null ? [] : [planId];
+    const lists = (read) => wanted.every((id) => read.rows.some((r) => String(r.id) === id));
+    // `expected` (a Map of listing key → the number of rows that listing must hold, or null): what the caller knows of the rows — the rows the listing held before the send, and one more for each plan the 商品乘方
+    // table must list now. With an expectation a listing is THE WHOLE LIST when it holds exactly that many rows and either its total agrees or its total merely lags (more rows than the total: lagOnlyOf) — the lag
+    // that was waited out for 87.5 s is no longer waited for; with FEWER rows than expected a plan is gone from it — or a total that lags has ended the read at a page boundary, one row short: it is the whole list
+    // only when its total agrees AND its last page was short (endedShortOf: the platform had no more rows to give), so that a plan that really is gone is named at once, as it always was, and a read that
+    // stopped on a full page is repeated until the waits are used up; with more rows it is the whole list when its total agrees (someone else's plan is among the rows: the comparison says so).
+    // A listing with no expectation is complete by its total alone, as it always was.
+    const expectedRows = (key) => (expected === null ? undefined : expected.get(key));
+    const accepts = (read) => {
+        const exp = expectedRows(read.key);
+        if (exp === undefined) return read.complete === true;
+        const n = read.rows.length;
+        if (n < exp) return read.complete === true && read.endedShort === true;
+        if (n === exp) return read.complete === true || read.lagOnly === true;
+        return read.complete === true;
+    };
+    const settledRead = (read) => accepts(read) && (read.key !== planListing.key || lists(read));
     const allSettled = () => LISTINGS.every((l) => settledRead(latest.get(l.key)));
     // one listing, read; where it failed is kept for the record, the error passes on as it is
     const readAt = async (l, where) => {
         try {
-            const read = await readListing(t, account, l, day);
+            let read = await readListing(t, account, l, day);
+            // taken for complete by the expectation of its rows: its snapshot says complete, and the record says how (settledByCount)
+            if (read.complete !== true && accepts(read)) {
+                byCount.set(read.label, { listing: read.label, rows: read.rows.length, total: read.total ?? null });
+                read = { ...read, complete: true };
+            } else {
+                // (a later read of the same listing — the closing pass — that is complete by its total, or that is not taken for complete at all, replaces the earlier one: the record says what the LAST read was)
+                byCount.delete(read.label);
+            }
             shapes.set(l.key, listingOf(read));
             latest.set(l.key, read);
             inPass.push(l.label);
@@ -223,7 +280,7 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
         rounds.push({
             read: n, listings: todo.map((l) => l.label),
             incomplete: todo.map((l) => latest.get(l.key)).filter((read) => read.complete !== true).map(openOf),
-            planListed: planId === null ? null : lists(latest.get(planListing.key)),
+            planListed: wanted.length === 0 ? null : lists(latest.get(planListing.key)),
         });
     };
     // what has been read so far, as the result: the whole of it when the read ended, a part of it when it stopped
@@ -238,6 +295,7 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
             record: {
                 reads: rounds.length, waitsMs, waitedSeconds: waitsMs.reduce((a, b) => a + b, 0) / 1000, settled: failed === null && unread.length === 0 && allSettled(), rounds, closing,
                 stillIncomplete: read.map((l) => latest.get(l.key)).filter((r) => r.complete !== true).map(openOf),
+                ...(byCount.size === 0 ? {} : { settledByCount: [...byCount.values()] }),
                 ...(failed === null ? {} : { failed, notRead: unread.map((l) => l.label), partialListings: [...inPass] }),
             },
         };
@@ -252,10 +310,19 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
         closing = {
             listings: stale.map((l) => l.label),
             incomplete: stale.map((l) => latest.get(l.key)).filter((read) => read.complete !== true).map(openOf),
-            planListed: planId === null ? null : lists(latest.get(planListing.key)),
+            planListed: wanted.length === 0 ? null : lists(latest.get(planListing.key)),
         };
     }
     return resultOf();
+}
+
+/**
+ * The number of rows each listing must hold after a create, from the snapshot read just before it (`readListingsPatiently`'s `expected`): what it held, and — in the 商品乘方 table's 商品自选 view, the first
+ * listing — one more for each plan that was created (`added`). A snapshot that is null or not complete gives no expectation (null): the rows before the send are then no baseline.
+ */
+export function expectedRowsOf(snapshot, added = 1) {
+    if (snapshot === null || snapshot === undefined || snapshot.complete !== true) return null;
+    return new Map(snapshot.listings.map((l) => [l.key, l.rows + (l.key === LISTINGS[0].key ? added : 0)]));
 }
 
 /** What a result shows of a snapshot: the totals and the counts per listing, the plan count — no plan's name, budget or product. null for no snapshot. */
@@ -263,7 +330,7 @@ export function listingsReport(snapshot) {
     if (snapshot === null || snapshot === undefined) return null;
     return {
         complete: snapshot.complete, planCount: snapshot.planCount,
-        listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete })),
+        listings: snapshot.listings.map((l) => ({ listing: l.label, total: l.total, rows: l.rows, complete: l.complete, ...(l.settledByCount === true ? { settledByCount: true } : {}) })),
     };
 }
 
@@ -403,7 +470,7 @@ export function duplicateWords(doubled) {
 }
 
 /**
- * Plan by plan, what changed between the snapshot of the send and the one after the create. `exceptId` is the new plan (never "added"). Returns
+ * Plan by plan, what changed between the snapshot of the send and the one after the create. `exceptId` is the new plan (never "added"); `exceptIds` the new plans of a batch's one comparison. Returns
  *   compared    whether there was a snapshot from before the send to compare with (false: nothing was compared)
  *   complete    whether both snapshots were read to the end of every listing (without it, "nothing went missing" is not proven)
  *   missing     [{ id, listing }]               listed before, listed nowhere now — said only when the snapshot after was read to the end of every listing: a plan that is absent from rows that
@@ -414,7 +481,7 @@ export function duplicateWords(doubled) {
  *   added       [id]                            listed now, not before, other than `exceptId`
  *   before / after   { planCount, complete } of the two snapshots (before is null when there was none)
  */
-export function comparePlans(before, after, { exceptId = null } = {}) {
+export function comparePlans(before, after, { exceptId = null, exceptIds = [] } = {}) {
     const afterSummary = after === null || after === undefined ? null : { planCount: after.planCount, complete: after.complete };
     if (before === null || before === undefined || after === null || after === undefined) {
         return { compared: false, complete: false, missing: [], unconfirmed: [], changed: [], added: [], before: before ? { planCount: before.planCount, complete: before.complete } : null, after: afterSummary };
@@ -429,7 +496,8 @@ export function comparePlans(before, after, { exceptId = null } = {}) {
         const current = now.get(id);
         if (current === undefined) {
             // A plan is claimed GONE on a complete read alone. Rows that are not the whole list prove nothing of the plans they leave out — and "every plan listed before is among the rows" is no proof either
-            // when the listing is incomplete: a total smaller than the rows is the platform's lag, but the tool does not guess which of the two numbers is right (comparePlans' `complete` stays false).
+            // when the listing is incomplete: a total smaller than the rows is the platform's lag, but comparePlans does not guess which of the two numbers is right (its `complete` stays false) — the caller that
+            // knows the rows to expect has already taken a listing that holds exactly them for complete (readListingsPatiently's `expected`), and says so.
             (after.complete === true ? missing : unconfirmed).push({ id, listing: old.listing });
             continue;
         }
@@ -438,7 +506,9 @@ export function comparePlans(before, after, { exceptId = null } = {}) {
         if (current.listing !== old.listing || twice !== undefined) fields.push('listing');
         if (fields.length > 0) changed.push({ id, listing: old.listing, fields, now: twice === undefined ? current.listing : twice.join(' and '), ...(twice === undefined ? {} : { listedIn: twice }) });
     }
-    const added = [...now.keys()].filter((id) => !was.has(id) && id !== exceptId);
+    const except = new Set(exceptIds);
+    if (exceptId !== null) except.add(exceptId);
+    const added = [...now.keys()].filter((id) => !was.has(id) && !except.has(id));
     return {
         compared: true, complete: before.complete === true && after.complete === true, missing, unconfirmed, changed, added,
         before: { planCount: before.planCount, complete: before.complete }, after: afterSummary,

@@ -26,7 +26,7 @@ test('the table: one id each; every mutant names a source file and test files th
     const ids = MUTANTS.map((x) => x.id);
     assert.equal(new Set(ids).size, ids.length);
     for (const x of MUTANTS) {
-        assert.match(x.id, /^[ORKLBCPDW]\d{2,3}$/);
+        assert.match(x.id, /^[ORKLBCPDWTY]\d{2,3}$/);
         assert.ok(fs.existsSync(path.join(ROOT, x.file)), `${x.id}: ${x.file}`);
         assert.ok(x.tests.length > 0 && x.tests.every((t) => fs.existsSync(path.join(ROOT, t))), `${x.id}: its tests exist`);
         assert.ok(x.tests.every((t) => TESTS.includes(t)), `${x.id}: its tests are in TESTS`);
@@ -35,12 +35,12 @@ test('the table: one id each; every mutant names a source file and test files th
         assert.ok(x.explained === undefined || x.explained.length > 40, `${x.id}: an explanation is a sentence`);
     }
     // the kinds of change: the builder, the reads, the picker, the read-back, the command, the pause kind, the 全域 body the differential holds and the announcement of a long wait
-    for (const prefix of ['O', 'R', 'K', 'L', 'B', 'C', 'P', 'D', 'W']) assert.ok(ids.some((id) => id.startsWith(prefix)), `${prefix}…`);
+    for (const prefix of ['O', 'R', 'K', 'L', 'B', 'C', 'P', 'D', 'W', 'T', 'Y']) assert.ok(ids.some((id) => id.startsWith(prefix)), `${prefix}…`);
     // the files the mutants are for are the files this work added or changed (and create-body.mjs, which it must NOT change: its mutants prove the differential test sees a change)
     const files = [...new Set(MUTANTS.map((x) => x.file.replace('src/commands/qianchuan/', '')))].sort();
     assert.deepEqual(files, [
         'create-body-overall.mjs', 'create-body.mjs', 'create-listings-overall.mjs', 'create-picker-overall.mjs', 'create-readback-overall.mjs', 'create-reads-overall.mjs', 'pause-after-create.mjs',
-        'plan-create-overall-product.mjs', 'read-back.mjs',
+        'plan-create-batch.mjs', 'plan-create-overall-product.mjs', 'read-back.mjs', 'src/read-retry.mjs',
     ]);
 });
 

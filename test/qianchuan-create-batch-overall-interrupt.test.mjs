@@ -50,7 +50,7 @@ test('while the SECOND create is in flight: the batch\'s line says target 2 of 3
     assert.match(line, /Not attempted, nothing sent for them \(1\): 3 "DY乘方3"\./);
     assert.match(line, new RegExp(`find target 2's plan by its exact name \\(${FIND}\\) BEFORE creating anything again`));
     assert.doesNotMatch(line, /\(qianchuan uni-campaigns --view product\)/, 'not the 全域 views');
-    assert.match(line, /This tool made no retry and cleans nothing up/);
+    assert.match(line, /This tool sent no write twice \(a read may have been asked again: see batch\.readRetries\) and cleans nothing up/);
     assert.match(line, /Do NOT run the same plan file again: the names of the plans that exist are taken/);
     assert.equal(pauseOption(lines).length, 0, 'no pause was asked, so that option has no window');
     assert.equal(createWindow(lines).length, 1, 'plan-create-overall-product has its own window while its create may have made a plan and nothing pauses it');

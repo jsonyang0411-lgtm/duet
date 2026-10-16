@@ -19,6 +19,7 @@
 //   preview / before the first send   WOULD_CREATE · BLOCKED (a page rule or the quota says no; the reasons are in `blocked`) · PREVIEW_ERROR (its preview raised an error)
 //   a run that sent                   CREATED (verified, no pause asked) · CREATED_AND_PAUSED (verified create and verified pause) · NOT_VERIFIED (it was sent and is not a verified success: the batch
 //                                     stopped here; the plan exists, may exist or does not — `planExists` says which) · NOT_ATTEMPTED (nothing was sent for it: the batch stopped before its turn)
+// SKIPPED (a run with --skip-unpreviewable): the target's preview did not pass (it was BLOCKED or raised an error) and the run went on without it — nothing was sent for it; its block keeps the preview's reasons.
 // NOT_ATTEMPTED is a status of the batch, not an outcome of the write base (which has none for "never tried"): its row in `items` is the base's own spelling of that — FAILED with notSent.
 
 import { DyError, EXIT, authRequired, riskStop } from '../../errors.mjs';
@@ -29,7 +30,7 @@ import { overallAgreementTarget } from './create-batch-overall-plan.mjs';
 
 export const STATUS = Object.freeze({
     WOULD_CREATE: 'WOULD_CREATE', BLOCKED: 'BLOCKED', PREVIEW_ERROR: 'PREVIEW_ERROR',
-    CREATED: 'CREATED', CREATED_AND_PAUSED: 'CREATED_AND_PAUSED', NOT_VERIFIED: 'NOT_VERIFIED', NOT_ATTEMPTED: 'NOT_ATTEMPTED',
+    CREATED: 'CREATED', CREATED_AND_PAUSED: 'CREATED_AND_PAUSED', NOT_VERIFIED: 'NOT_VERIFIED', NOT_ATTEMPTED: 'NOT_ATTEMPTED', SKIPPED: 'SKIPPED',
 });
 
 /** The exit codes that stop a batch at once: a wall (76), a lost login (77), another login than the one expected (79). */
@@ -256,6 +257,15 @@ export function notAttemptedBlock(target, because) {
     return { ...blockBase(target, STATUS.NOT_ATTEMPTED), planExists: false, platformWrites: 0, why: because };
 }
 
+/**
+ * A target of a run with --skip-unpreviewable whose preview did not pass: the block of that preview (BLOCKED, or PREVIEW_ERROR with the error) kept as it is — its reasons, its error, its result —
+ * with the status SKIPPED, what it was before in `wasStatus`, and the sentence that says it was left out on purpose. Nothing is sent for it.
+ */
+export function skippedBlock(block) {
+    const why = block.status === STATUS.PREVIEW_ERROR ? `its preview raised an error: ${block.error?.message ?? 'unknown'}` : `its preview says it would be refused: ${(block.blocked ?? []).join('; ') || 'no reason given'}`;
+    return { ...block, status: STATUS.SKIPPED, wasStatus: block.status, planExists: false, platformWrites: 0, why: oneLineWhole(`skipped (--skip-unpreviewable): ${why}`, 500) };
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The roll-up
 
@@ -282,6 +292,7 @@ export function itemsOf(blocks, { executed }) {
         });
         const own = () => (Array.isArray(block.result?.items) ? block.result.items : []).forEach((row, i) => (i === 1 && block.pausedAnotherPlan !== undefined ? other(row) : add(row, i === 0 ? '' : ':pause')));
         if (block.status === STATUS.NOT_ATTEMPTED) unsent(`NOT_ATTEMPTED: ${block.why}; nothing was sent for it`);
+        else if (block.status === STATUS.SKIPPED) unsent(`${block.why}; nothing was sent for it`);
         else if (block.status === STATUS.PREVIEW_ERROR) unsent(`the preview of this target raised an error: ${block.error.message}; nothing was sent for it`);
         else if (block.status === STATUS.BLOCKED && executed) unsent(`blocked: ${block.blocked.join('; ')}; nothing was sent for it`);
         else if (block.status === STATUS.NOT_VERIFIED && block.result === null) {
@@ -298,7 +309,7 @@ export function itemsOf(blocks, { executed }) {
 }
 
 /** The batch in numbers: how many targets, how many plans were created (and read back), how many were paused (and read off), how many were not attempted, and where it stopped. */
-export function batchSummaryOf(blocks, { executed }) {
+export function batchSummaryOf(blocks, { executed, skipping = false, listingCheck = null }) {
     const count = (status) => blocks.filter((b) => b.status === status).length;
     const stopped = blocks.find((b) => b.status === STATUS.NOT_VERIFIED) ?? null;
     if (!executed) {
@@ -307,11 +318,13 @@ export function batchSummaryOf(blocks, { executed }) {
             executable: blocks.length > 0 && blocks.every((b) => b.status === STATUS.WOULD_CREATE),
         };
     }
-    const refusedUpFront = blocks.every((b) => [STATUS.BLOCKED, STATUS.PREVIEW_ERROR, STATUS.NOT_ATTEMPTED].includes(b.status));
+    const refusedUpFront = blocks.every((b) => [STATUS.BLOCKED, STATUS.PREVIEW_ERROR, STATUS.NOT_ATTEMPTED, STATUS.SKIPPED].includes(b.status));
     return {
         total: blocks.length, created: blocks.filter((b) => b.createVerified === true).length, paused: blocks.filter((b) => b.pauseVerified === true).length,
-        notAttempted: count(STATUS.NOT_ATTEMPTED), blocked: count(STATUS.BLOCKED), errors: count(STATUS.PREVIEW_ERROR), stoppedAt: stopped?.n ?? null, refusedUpFront,
-        complete: blocks.length > 0 && blocks.every((b) => b.status === STATUS.CREATED || b.status === STATUS.CREATED_AND_PAUSED),
+        notAttempted: count(STATUS.NOT_ATTEMPTED), ...(skipping ? { skipped: count(STATUS.SKIPPED) } : {}), blocked: count(STATUS.BLOCKED), errors: count(STATUS.PREVIEW_ERROR), stoppedAt: stopped?.n ?? null, refusedUpFront,
+        // (`listingCheck`: the batch's one comparison of the plan listings — plan-create-batch --compare-listings per-batch — when there is one: the batch is not complete while it is not verified)
+        complete: blocks.length > 0 && blocks.every((b) => b.status === STATUS.CREATED || b.status === STATUS.CREATED_AND_PAUSED) && (listingCheck === null || listingCheck.verified === true),
+        ...(listingCheck === null ? {} : { listingCheck: listingCheck.verified === true ? 'VERIFIED' : listingCheck.made === false ? 'NOT_MADE' : 'NOT_VERIFIED' }),
     };
 }
 
@@ -447,6 +460,8 @@ function goOnHowOf({ overall }) {
 export const UNI_WORDS = Object.freeze({
     findPlan: FIND_PLAN, agreementTarget, goOnHow: goOnHowOf({ overall: false }),
     findMore: '', adviceMore: '', stoppedUnknown: ' ITS PLAN MAY EXIST — find it by its exact name before creating anything again.',
+    // what the interrupt line and the stop line say of retries: the 全域 batch asks nothing again (--read-retries is 0 unless given), so it says "no retry"
+    interruptRetry: 'This tool made no retry and cleans nothing up', stoppedRetry: 'Nothing was retried or cleaned up',
 });
 // What a batch of 乘方 plans adds for a plan that may exist and has no id: a new 乘方 plan is created ON (the form has no paused option), so it MAY BE ON and spending — and the way to stop it once found.
 const MAY_BE_ON = 'a new plan is created ON, and nothing is known to have paused it): once found, pause it with qianchuan plan-switch --id <its id> --to off';
@@ -455,6 +470,9 @@ export const OVERALL_WORDS = Object.freeze({
     findMore: `. It MAY BE ON and spending (${MAY_BE_ON}. The lists lag: look again after a minute before concluding there is none.`,
     adviceMore: `It may be ON (${MAY_BE_ON}`,
     stoppedUnknown: ' ITS PLAN MAY EXIST AND BE ON — find it by its exact name before creating anything again, and pause it once found (qianchuan plan-switch --id <its id> --to off).',
+    // the 乘方 batch asks a READ again by default (--read-retries 2: batch.readRetries says how often): what is never repeated is a WRITE
+    interruptRetry: 'This tool sent no write twice (a read may have been asked again: see batch.readRetries) and cleans nothing up',
+    stoppedRetry: 'No write was repeated (a read may have been asked again: see batch.readRetries) and nothing was cleaned up',
 });
 
 /**
@@ -463,12 +481,18 @@ export const OVERALL_WORDS = Object.freeze({
  */
 export function goOnOf(blocks, targets, { agreementTarget: toPlanFile = UNI_WORDS.agreementTarget, goOnHow = UNI_WORDS.goOnHow, adviceMore = UNI_WORDS.adviceMore } = {}) {
     const rest = blocks.filter((b) => b.status === STATUS.NOT_ATTEMPTED);
+    const skipped = blocks.filter((b) => b.status === STATUS.SKIPPED);
     const stopped = blocks.find((b) => b.status === STATUS.NOT_VERIFIED) ?? null;
-    if (rest.length === 0 && stopped === null) return null;
+    if (rest.length === 0 && stopped === null && skipped.length === 0) return null;
     const byN = new Map(targets.map((t) => [t.n, t]));
     return {
         notAttempted: rest.map((b) => ({ n: b.n, name: b.name })),
         agreement: { targets: rest.map((b) => toPlanFile(byN.get(b.n))) },
+        // the targets a run with --skip-unpreviewable left out: what each preview said, and the plan file to run again once it is dealt with (their preview again first: the reason may have been a stumble that has passed)
+        ...(skipped.length === 0 ? {} : {
+            skipped: skipped.map((b) => ({ n: b.n, name: b.name, wasStatus: b.wasStatus, why: b.why })),
+            skippedAgreement: { targets: skipped.map((b) => toPlanFile(byN.get(b.n))) },
+        }),
         stoppedTarget: stopped === null ? null : {
             n: stopped.n, name: stopped.name, planExists: stopped.planExists, adId: stopped.adId ?? null,
             agreement: toPlanFile(byN.get(stopped.n)),
@@ -481,7 +505,7 @@ export function goOnOf(blocks, targets, { agreementTarget: toPlanFile = UNI_WORD
         // (the rules this sentence states are create-batch-plan.mjs planTargets' — and create-batch-overall-plan.mjs planOverallTargets', which has a pair where this has a product: a compact-form flag
         // without --products-each is a usage error, and --products-each beside --agreement expands its targets beside the file's, where a name or a product (a pair) that is in both is a usage error
         // too; the plan file written again holds the values of each target)
-        how: goOnHow,
+        how: goOnHow + (skipped.length === 0 ? '' : '; the targets a run with --skip-unpreviewable left out are in goOn.skippedAgreement (and goOn.agreement holds the targets that were not attempted, none after a run that attempted every other target): run the file you need, not both'),
     };
 }
 
@@ -497,8 +521,9 @@ const targetList = (list) => list.map((t) => `${t.n} ${JSON.stringify(oneLine(t.
  *   phase  'between' (a target is done, the next has not started) · 'preparing' (the target is being read: nothing sent for it) · 'in-flight' (a write request of the target was handed to the platform)
  * @param {{ phase: string, n: number, total: number, name: string|null, made: {n:number,name:string,adId:string|null,planState:string}[], notAttempted: {n:number,name:string}[], findPlan?: string }} state
  */
-export function interruptLine({ phase, n, total, name, made, notAttempted, findPlan = FIND_PLAN }) {
+export function interruptLine({ phase, n, total, name, made, notAttempted, findPlan = FIND_PLAN, retryWords = UNI_WORDS.interruptRetry }) {
     const where = phase === 'between' ? `stopped between targets (target ${n} of ${total} is done; the next has not started)`
+        : phase === 'listings' ? `stopped while the plan listings were being read for the batch's one comparison (the batch's creates are over, nothing more is being sent): the comparison with the plans listed before the first send was NOT made`
         : phase === 'preparing' ? `stopped while target ${n} of ${total} (${JSON.stringify(oneLine(name, 60))}) was being read: nothing had been sent for it`
             : `stopped while target ${n} of ${total} (${JSON.stringify(oneLine(name, 60))}) was in flight: a write request of it (the create, or its pause) was handed to the platform, so its plan MAY EXIST and be ON`;
     const madeText = made.length === 0 ? 'none' : made.map((m) => `${m.n} ${m.adId ? `plan ${m.adId}` : 'a plan without an id'} (${JSON.stringify(oneLine(m.name, 50))}) ${m.planState === 'off' ? 'off' : m.planState === 'on' ? 'ON' : 'state unknown'}`).join(', ');
@@ -508,7 +533,7 @@ export function interruptLine({ phase, n, total, name, made, notAttempted, findP
     const inFlight = phase === 'in-flight'
         ? ` There may be no line above this one: the write base prints its line only while a write request is on its way, --pause-after-create prints its own only when that option was asked for, and the id of a plan whose create has already been answered (it is being read back) is held by the single command, not by the batch; find target ${n}'s plan by its exact name (${findPlan}) BEFORE creating anything again — a 千川 list can show a write only after more than ten seconds, so if the name is not there yet, look again a few seconds later and do not create it again.` : '';
     return `[INTERRUPTED] plan-create-batch: ${where}.${inFlight} Made by this batch before that (${made.length}): ${madeText}. Not attempted, nothing sent for them (${notAttempted.length}): ${restText}. `
-        + 'This tool made no retry and cleans nothing up: every plan listed exists until you pause or delete it ('
+        + `${retryWords}: every plan listed exists until you pause or delete it (`
         + 'qianchuan plan-switch --id <adId> --to off pauses; qianchuan plan-delete --id <adId> --from "<its name>" --execute deletes, and a delete cannot be undone). '
         + 'Do NOT run the same plan file again: the names of the plans that exist are taken; to go on, run only the targets that were not attempted.\n';
 }
@@ -517,7 +542,7 @@ export function interruptLine({ phase, n, total, name, made, notAttempted, findP
 const sentence = (text) => (/[.!?。！？…]\s*$/.test(text) ? text.trimEnd() : `${text.trimEnd()}.`);
 
 /** The loud line of a batch that stopped at a target (a real run). `blocks` is the whole batch. */
-export function stoppedLine(blocks, summary, { stoppedUnknown = UNI_WORDS.stoppedUnknown } = {}) {
+export function stoppedLine(blocks, summary, { stoppedUnknown = UNI_WORDS.stoppedUnknown, stoppedRetry = UNI_WORDS.stoppedRetry } = {}) {
     const stopped = blocks.find((b) => b.status === STATUS.NOT_VERIFIED);
     const made = blocks.filter((b) => b.createVerified === true);
     const rest = blocks.filter((b) => b.status === STATUS.NOT_ATTEMPTED);
@@ -529,7 +554,7 @@ export function stoppedLine(blocks, summary, { stoppedUnknown = UNI_WORDS.stoppe
         + (stopped?.pausedAnotherPlan === undefined ? '' : ` THE PAUSE WENT TO PLAN ${stopped.pausedAnotherPlan.adId}, NOT TO ITS PLAN: switch plan ${stopped.pausedAnotherPlan.adId} on again if it was on before this run (${stopped.pausedAnotherPlan.switchOn}).`);
     const where = stopped === undefined ? '' : `Stopped at target ${stopped.n} of ${blocks.length} (${JSON.stringify(oneLine(stopped.name, 60))}): ${sentence(stopped.why || 'it is not a verified success')}${planWords} `;
     return `[BATCH_STOPPED] ${where}Created and read back: ${made.length}${paused}. Not attempted, nothing sent for them (${rest.length})${rest.length ? `: ${targetList(rest)}` : ''}. `
-        + 'Nothing was retried or cleaned up; the result\'s exists, wayBack and goOn say what is there and the commands.';
+        + `${stoppedRetry}; the result's exists, wayBack and goOn say what is there and the commands.`;
 }
 
 /** The loud line of a real run that was refused before it sent anything (a blocked target, an error in a preview, the quota). */
@@ -539,4 +564,12 @@ export function refusedLine(blocks, quota) {
     const quotaText = quota?.blocks === true ? ` The quota refuses the batch: ${oneLine(quota.note, 200)}` : '';
     return `[BATCH_REFUSED] nothing was sent: ${bad.length ? `${bad.length} target(s) cannot be created as they stand — ${reasons.join('; ')}${bad.length > 3 ? `; and ${bad.length - 3} more` : ''}.` : 'the batch cannot be created as it stands.'}${quotaText} `
         + 'A batch is not started when it is already known that one of its targets would be refused; fix the targets (the result names every reason) and run it again.';
+}
+
+/** The loud line of a run with --skip-unpreviewable that leaves targets out: how many, which, why (the first reasons), and that nothing is sent for them. */
+export function skippedLine(blocks) {
+    const skipped = blocks.filter((b) => b.status === STATUS.SKIPPED);
+    const reasons = skipped.slice(0, 3).map((b) => `target ${b.n} (${JSON.stringify(oneLine(b.name, 40))}): ${oneLine(b.wasStatus === STATUS.PREVIEW_ERROR ? b.error?.message : (b.blocked ?? [])[0], 120)}`);
+    return `[BATCH_SKIPS] --skip-unpreviewable: ${skipped.length} target(s) will NOT be created — ${reasons.join('; ')}${skipped.length > 3 ? `; and ${skipped.length - 3} more` : ''}. `
+        + 'Nothing is sent for them; the others are created as usual. The result lists them (batchSummary.skipped, goOn.skipped with a plan file for them) and the batch is never VERIFIED while a target is left out.';
 }

@@ -5,6 +5,7 @@ import { DyError, authRequired, riskStop, usageError } from './errors.mjs';
 import { readEnvelope } from './envelope.mjs';
 import { LIST_OUTPUT, LIST_OUTPUT_HELP, LIST_OUTPUT_OPTIONS } from './list-output.mjs';
 import { MAX_CONCURRENCY, readNumberedPages, reportedTotal } from './paging.mjs';
+import { currentReadRetries, retryRead } from './read-retry.mjs';
 import { redirectedTo, riskSignal } from './risk.mjs';
 import { isLoginUrl, pathOnly } from './sites.mjs';
 
@@ -79,7 +80,13 @@ function tokenStopError(t, site, what, r, request) {
  * A request that stopped at the anti-forgery token step (r.stage 'csrf-handshake') was NOT sent: the token request's own
  * result (r.handshake) is judged by tokenStopKind, and its status is never taken for the request's.
  */
-export async function readJson(t, site, request, { what, timeoutMs = 30000, nested = null, okCodes = [] } = {}) {
+export function readJson(t, site, request, opts = {}) {
+    // inside a read-retry scope (src/read-retry.mjs: a bulk run of creates asks for one) a read that fails with the platform's own stumble is asked again; anywhere else this is exactly one read
+    const policy = currentReadRetries();
+    return policy === null ? readJsonOnce(t, site, request, opts) : retryRead(() => readJsonOnce(t, site, request, opts), policy, opts.what);
+}
+
+async function readJsonOnce(t, site, request, { what, timeoutMs = 30000, nested = null, okCodes = [] } = {}) {
     const r = await t.request(request, { timeoutMs });
     if (r.stage === 'csrf-handshake' && r.handshake) throw tokenStopError(t, site, what, r, request);
     if (!r.sent) throw new DyError('NOT_SENT', `${what}: the request could not be sent (${r.error})`);
@@ -95,7 +102,7 @@ export async function readJson(t, site, request, { what, timeoutMs = 30000, nest
     if (r.incomplete) {
         throw new DyError('ANSWER_INCOMPLETE',
             `${what}: the platform answered HTTP ${r.status} but the answer could not be read completely (${describeIncomplete(r.incomplete)}); the request reached the platform`,
-            { hint: 'Nothing was concluded from this answer and nothing was retried. If the request could have changed anything, read the object back before sending it again.' });
+            { hint: `Nothing was concluded from this answer${currentReadRetries() === null ? ' and nothing was retried' : ' (inside a read-retry scope it was asked again as often as the scope allows, and the last answer is this one)'}. If the request could have changed anything, read the object back before sending it again.` });
     }
     if (r.responseURL && pathOnly(r.responseURL) !== pathOnly(request.url) && isLoginUrl(r.responseURL)) {
         throw authRequired('SESSION_EXPIRED', `${what}: the answer came from a login page (${pathOnly(r.responseURL)})`, reloginHint(t, site));
@@ -114,28 +121,30 @@ export async function readJson(t, site, request, { what, timeoutMs = 30000, nest
         const said = text && text.length <= 120 && !/[<>]/.test(text) ? ` — "${text}"` : '';
         throw new DyError('HTTP_STATUS', `${what}: HTTP ${r.status}${said}; the body is not JSON (${(r.text ?? '').length} bytes)`,
             t?.kind === 'http'
-                ? { hint: 'A refusal like this can mean the session was not accepted. Export a fresh session, or run the same command with --transport page to compare.' }
-                : {});
+                ? { httpStatus: r.status, hint: 'A refusal like this can mean the session was not accepted. Export a fresh session, or run the same command with --transport page to compare.' }
+                : { httpStatus: r.status });
     }
     if (!env.parsed) {
         const n = typeof r.text === 'string' ? r.text.length : 0;
         const empty = site.id === 'buyin'
             ? '; an empty 200 is how 百应 answers a request without the page signature'
             : '; an empty body is not an answer';
+        // (`emptyBody`: what a read-retry scope may repeat — an empty body of a 千川 / 抖店 / 罗盘 answer; the empty 200 of 百应 is its way of saying the page signature is missing, which no repeat cures)
+        const emptyBody = n === 0 && site.id !== 'buyin';
         throw new DyError('SCHEMA_MISMATCH', `${what}: the answer is not JSON (HTTP ${r.status}, ${n} bytes)${n === 0 ? empty : ''}`,
             t?.kind === 'http'
-                ? { hint: 'Over HTTP no page signature is sent. Run the same command with --transport page: if that answers, this endpoint needs the page, or the session was not accepted.' }
-                : {});
+                ? { emptyBody, hint: 'Over HTTP no page signature is sent. Run the same command with --transport page: if that answers, this endpoint needs the page, or the session was not accepted.' }
+                : { emptyBody });
     }
     if (r.status >= 400 && env.ok !== false) {
         // An error status whose JSON body has no failing business code to report (none at all, or a success code).
-        throw new DyError('HTTP_STATUS', `${what}: HTTP ${r.status}${env.ok === true ? `, although the body says ${env.codeField} ${env.code}` : ' with no business code in the body'}`);
+        throw new DyError('HTTP_STATUS', `${what}: HTTP ${r.status}${env.ok === true ? `, although the body says ${env.codeField} ${env.code}` : ' with no business code in the body'}`, { httpStatus: r.status });
     }
     if (env.ok !== true) {
         const hint = refusedDatesHint(site, env);
         throw new DyError('PLATFORM_ERROR',
             `${what}: ${env.codeField ?? 'code'} ${env.code ?? '(none)'}${env.message ? ` — ${env.message}` : ''}`,
-            { platformCode: env.code, ...(hint ? { hint } : {}) });
+            { platformCode: env.code, platformMessage: typeof env.message === 'string' ? env.message : '', ...(hint ? { hint } : {}) });
     }
     return env.json;
 }
