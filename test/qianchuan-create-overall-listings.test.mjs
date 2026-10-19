@@ -124,6 +124,30 @@ test('readPlanListings with `expected`: a listing that holds exactly the rows it
     assert.equal(Object.hasOwn(stopped.listings[0], 'settledByCount'), false);
 });
 
+test('readListing, a plan table whose total lags exactly at a multiple of the page size (201 rows, the total says 200): the page behind the second full page is read, the last row is in the listing, and the read is not complete (more rows than the total) — for the 乘方 table and for a 全域 view', async () => {
+    const rows = Array.from({ length: 201 }, (_, i) => ({ id: String(1000000000000005000n + BigInt(i)), name: `填充计划${i}` }));
+    // the 乘方 table: the row total comes from list-summary
+    const overall = fresh({ overallListed: rows, summaryTotal: () => 200 });
+    const o = await readListing(setup(overall).t, ACCOUNT, LISTINGS[0], DAY);
+    assert.deepEqual([o.rows.length, o.total, o.complete, o.lagOnly, o.endedShort], [201, 200, false, true, true]);
+    assert.equal(o.rows.at(-1).id, rows[200].id, 'the oldest plan, the last row, is in the listing');
+    assert.equal(overall.listCounts.overall, 3, 'three pages of the list');
+    // a 全域 view: the total comes with every page
+    const uni = fresh({ uniListed: rows, listingTotal: (key) => (key === 'uni:product:custom' ? 200 : undefined) });
+    const u = await readListing(setup(uni).t, ACCOUNT, LISTINGS[2], DAY);
+    assert.deepEqual([u.rows.length, u.total, u.complete, u.lagOnly, u.endedShort], [201, 200, false, true, true]);
+    assert.equal(u.rows.at(-1).id, rows[200].id);
+    assert.equal(uni.listCounts.uni, 3);
+});
+
+test('readListing, a plan table of exactly two full pages with a RIGHT total: the third page is asked and is empty — the read is complete, three requests of the list instead of two', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({ id: String(1000000000000005000n + BigInt(i)), name: `填充计划${i}` }));
+    const overall = fresh({ overallListed: rows });
+    const o = await readListing(setup(overall).t, ACCOUNT, LISTINGS[0], DAY);
+    assert.deepEqual([o.rows.length, o.total, o.complete], [200, 200, true]);
+    assert.equal(overall.listCounts.overall, 3);
+});
+
 test('readPlanListings: an answer of another shape is SCHEMA_MISMATCH — a 乘方 row of another scene, a list that is not a list, goods that are not a list of products — never an empty listing', async () => {
     const wrong = fresh();
     wrong.listAnswer = (kind) => (kind === 'overall' ? ok({ adInfos: [{ id: '1', name: 'x', adlabScene: 0 }], adGoodsMap: {}, adStatsMap: {}, pagination: { page: 1, pageSize: 100 }, moduleErrors: {}, sessionId: 's' }) : undefined);

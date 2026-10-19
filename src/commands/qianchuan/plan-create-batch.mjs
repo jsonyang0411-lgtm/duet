@@ -155,8 +155,8 @@ no write is retried and nothing is cleaned up; at most ${BATCH_CEILING} targets 
   batch of N targets reads them 2N times and takes about N times as long as one target (the result is large: --out writes it to a file); the previews of all targets run first, back to back, unpaced (--wait-between
   paces only the creates). What makes a long batch shorter and more tolerant, none of it touching the rule that a write is sent once and never repeated: (1) a total that lags behind its rows is NOT waited for
   when the rows are the rows that were expected — the rows the listing held before the send plus the plan just made (for the target after it: the rows the table ended the target before with); a listing with
-  FEWER rows is the whole list only when its total agrees and its last page was short (a plan that is gone is then named at once; a read that stopped on a full page — when the rows after a create are a multiple
-  of 100, or one more — is waited for as before, up to 87.5 s), one with MORE keeps the old rule (complete when its total agrees); (2) --read-retries (2 by default here) asks a READ that failed with the platform's own
+  FEWER rows is the whole list only when its total agrees and the read ended by itself (a plan that is gone is then named at once; a full page never ends a read — the next page is asked, an empty one
+  confirms the end — so a total that lags exactly at a multiple of 100 no longer hides the last plan), one with MORE keeps the old rule (complete when its total agrees); (2) --read-retries (2 by default here) asks a READ that failed with the platform's own
   stumble again — an HTTP 5xx, an empty answer, a lost answer, the business codes -1, 1604 and 2001; (3) --compare-listings per-batch reads the six listings once for the whole batch instead of twice per target
   (what it costs is in the option's text); (4) --skip-unpreviewable lets the batch go on without the targets whose preview does not pass (the quota of the 全域 batch is still read for every target).
   NOT RUN FOR REAL: none of these (2026-10-16: offline only, against the fake platform that holds the other tests of this command).

@@ -13,7 +13,7 @@ const ad = (id) => ({
     frozenReasonType: 0, operation: { optStatusOperation: { editable: true, code: 0, msg: '' } }, createTime: '1790000000', modifyTime: '1790000000',
 });
 
-async function run(argv, total = 3) {
+async function run(argv, total = 3, reported = total) {
     const sent = [];
     const out = [];
     const err = [];
@@ -28,7 +28,7 @@ async function run(argv, total = 3) {
                     const body = JSON.parse(req.body);
                     const from = (body.page - 1) * body.page_size;
                     const ids = Array.from({ length: Math.max(0, Math.min(body.page_size, total - from)) }, (_, i) => String(from + i + 1));
-                    return { sent: true, status: 200, text: JSON.stringify(answerOf(ids.map(ad), String(total))), responseURL: req.url, signing: {} };
+                    return { sent: true, status: 200, text: JSON.stringify(answerOf(ids.map(ad), String(reported))), responseURL: req.url, signing: {} };
                 },
                 async evaluate() { return { aavid: '777', gfversion: '1.0.0.1' }; },
                 close() {},
@@ -43,9 +43,19 @@ test('--page-size 50 and 100 are sent as page_size (both answered live on 2026-1
         const r = await run(argv, 120);
         assert.equal(r.code, 0, `${argv.join(' ')}: ${r.err}`);
         assert.ok(r.sent.every((req) => JSON.parse(req.body).page_size === size), `page_size ${size}`);
-        assert.equal(r.sent.length, Math.ceil(120 / size), `${Math.ceil(120 / size)} requests of ${size}`);
+        // (120 rows are six FULL pages of 20: the last full page is not the end, so one more page is asked and it is empty — a plan table is read with confirmEnd, paging.mjs rule 5)
+        const requests = Math.ceil(120 / size) + (120 % size === 0 ? 1 : 0);
+        assert.equal(r.sent.length, requests, `${requests} requests of ${size}`);
         assert.deepEqual([r.json().listings[0].returned, r.json().listings[0].complete], [120, true]);
     }
+});
+
+test('a plan table whose total lags at a multiple of the page size (41 plans, the total says 40, pages of 20): the page behind the second full page is read — 41 rows, not complete (more rows than the total), not 40', async () => {
+    const r = await run([], 41, 40);
+    assert.equal(r.code, 0, r.err);
+    const listing = r.json().listings[0];
+    assert.deepEqual([listing.returned, listing.total, listing.complete, listing.totalExceeded], [41, 40, false, { reported: 40, returned: 41 }]);
+    assert.equal(r.sent.length, 3);
 });
 
 test('more than 100 is a usage error before anything is opened', async () => {

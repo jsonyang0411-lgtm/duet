@@ -202,6 +202,8 @@ export async function readOverallListing({ t, site, account, label, uniPromShopV
     // `readList({ name: label, listing: label, ...paging`, in this file too: a 乘方 listing without a name would fail at the second listing of a run, [NDJSON_LISTINGS])
     const list = await readList({
         name: label, listing: label, ...paging, firstPage: 1,
+        // (the summary's total lags behind the rows after a recent create: a full page that brings the rows to it is not the end — the colleague's finding of 2026-10-16, paging.mjs rule 5)
+        confirmEnd: true,
         readPage: async (page, pageSize) => {
             const what = `${label} page ${page}`;
             const request = buildRequest({

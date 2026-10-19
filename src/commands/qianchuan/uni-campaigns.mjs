@@ -261,7 +261,8 @@ export async function run(opts, ctx) {
                 const label = `推商品 › ${VIEWS[view].label} › ${BIDS[bid].label}`;
                 const notes = [];
                 const list = await readList({
-                    name: label, listing: label, ...paging, firstPage: 1,
+                    // (a plan table's total lags behind its rows after a recent create: a full page that brings the rows to it is not the end — paging.mjs rule 5)
+                    name: label, listing: label, ...paging, firstPage: 1, confirmEnd: true,
                     readPage: async (page, pageSize) => {
                         const what = `${label} page ${page}`;
                         const body = uniBody({ aavid: account.aavid, view, bid, start, end, page, pageSize });

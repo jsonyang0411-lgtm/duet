@@ -29,6 +29,8 @@ export const TESTS = [
     'test/qianchuan-plan-product-candidates.test.mjs', 'test/fxg-products-concurrency.test.mjs', 'test/fxg-products-tab.test.mjs', 'test/read-commands.test.mjs',
     'test/qianchuan-uni-campaigns-page-size.test.mjs', 'test/concurrency-option-guard.test.mjs',
     'test/paging-on-page.test.mjs', 'test/list-output-concurrency.test.mjs', 'test/list-output-reader.test.mjs', 'test/list-output-cli.test.mjs',
+    // the plan tables read with confirmEnd (paging.mjs rule 5): the listings, the list command, and a batch that meets a late total at a page boundary
+    'test/qianchuan-create-overall-listings.test.mjs', 'test/qianchuan-create-batch-overall-settle.test.mjs',
 ];
 
 const PAGING = 'src/paging.mjs';
@@ -41,6 +43,8 @@ const PICKER = 'src/commands/qianchuan/plan-product-candidates.mjs';
 const PRODUCTS = 'src/commands/fxg/products.mjs';
 const TAB = 'src/commands/fxg/products-tab.mjs';
 const UNI = 'src/commands/qianchuan/uni-campaigns.mjs';
+const OVERALL = 'src/commands/qianchuan/overall-campaigns.mjs';
+const LISTINGS = 'src/commands/qianchuan/create-listings-overall.mjs';
 const M = (id, file, what, find, replace, explained) => ({ id, file, what, find, replace, explained });
 
 export const MUTANTS = [
@@ -128,8 +132,8 @@ export const MUTANTS = [
     M('V01', PAGING, 'concurrency 0 is accepted', 'concurrency < 1 ||', 'concurrency < 0 ||'),
     M('V02', PAGING, 'concurrency above the reader\'s limit is accepted', 'concurrency > MAX_CONCURRENCY) {', 'concurrency > MAX_CONCURRENCY + 1) {'),
     M('V03', PAGING, 'the reader\'s limit is 9', 'export const MAX_CONCURRENCY = 8;', 'export const MAX_CONCURRENCY = 9;'),
-    M('V04', READ, 'readList does not pass concurrency on', 'firstPage, concurrency, onHalt, readPage: (n) => readPage(n, pageSize),', 'firstPage, onHalt, readPage: (n) => readPage(n, pageSize),'),
-    M('V10', READ, 'readList does not pass the hook on', 'firstPage, concurrency, onHalt, readPage: (n) => readPage(n, pageSize),', 'firstPage, concurrency, readPage: (n) => readPage(n, pageSize),'),
+    M('V04', READ, 'readList does not pass concurrency on', 'firstPage, concurrency, onHalt, confirmEnd, readPage: (n) => readPage(n, pageSize),', 'firstPage, onHalt, confirmEnd, readPage: (n) => readPage(n, pageSize),'),
+    M('V10', READ, 'readList does not pass the hook on', 'firstPage, concurrency, onHalt, confirmEnd, readPage: (n) => readPage(n, pageSize),', 'firstPage, concurrency, confirmEnd, readPage: (n) => readPage(n, pageSize),'),
     M('V11', READ, 'haltOn tells the transport nothing', "export const haltOn = (t) => () => t.halt?.('a page of this read failed');", 'export const haltOn = () => () => {};'),
     M('V05', READ, 'listOptions gives every command a concurrency', 'const sized = concurrency ? { ...paging, concurrency: concurrencyOption(opts, concurrency) } : paging;', 'const sized = { ...paging, concurrency: concurrencyOption(opts, concurrency ?? { max: 8 }) };'),
     M('V06', READ, 'the command\'s maximum is not enforced', "if (n > max) throw usageError(`--concurrency must be at most ${max}`);", ''),
@@ -207,6 +211,22 @@ export const MUTANTS = [
     M('U02', UNI, 'the page size ceiling of uni-campaigns is 50', 'const paging = listOptions(opts, { defaultPageSize: 20, maxPageSize: 100 });', 'const paging = listOptions(opts, { defaultPageSize: 20, maxPageSize: 50 });'),
     M('U03', UNI, 'uni-campaigns is offered --concurrency', "    ...LIST_OPTIONS, ...ACCOUNT_OPTIONS,\n    goal:", "    ...LIST_OPTIONS, concurrency: { type: 'string' }, ...ACCOUNT_OPTIONS,\n    goal:"),
     M('H03', UNI, 'the help of uni-campaigns does not say 50 and 100 answered', 'list-required answered page_size 50 and 100 when they were tried live (2026-10-09, VALIDATION section 36)', 'list-required answered page_size 20 when it was tried live (2026-10-09, VALIDATION section 36)'),
+    // ---- rule 5, `confirmEnd`: with it, a FULL page whose rows reach the total is not the end of a read (the colleague's finding of 2026-10-16: a total that lags exactly at a multiple of the page size hid the last row)
+    M('Z01', PAGING, 'confirmEnd does nothing: the rows reaching the total end the read on a full page', 'if (total !== null) return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);', 'if (total !== null) return readSoFar >= total;'),
+    M('Z02', PAGING, 'only rows EXACTLY at the total ask for one more page: rows over the total on a full page end the read', 'if (total !== null) return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);', 'if (total !== null) return readSoFar > total || (readSoFar === total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize));'),
+    M('Z03', PAGING, 'a short page ends the read whatever the total says (rule 3 gone)', 'if (total !== null) return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);', 'if (total !== null) return !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);'),
+    M('Z04', PAGING, 'a page size that is not a number of at least 1 has a full page (null counts as 0: the read never ends but on an empty page)', 'return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);', 'return readSoFar >= total && !(confirmEnd && list.length >= pageSize);'),
+    M('Z05', PAGING, 'an empty page does not end the read', 'if (!Array.isArray(list) || list.length === 0) return true;', 'if (!Array.isArray(list)) return true;'),
+    M('Z06', PAGING, 'confirmEnd is always on: every list asks for the page behind a full page (the default changed)', 'return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);', 'return readSoFar >= total && !(Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);'),
+    M('Z07', PAGING, 'the book does not hand confirmEnd to the end rule', 'const done = lastPage({ list, pageSize, readSoFar: rows.length, total, confirmEnd });', 'const done = lastPage({ list, pageSize, readSoFar: rows.length, total });'),
+    M('Z08', READ, 'readList does not hand confirmEnd to the pager', 'name, pageSize, maxPages, firstPage, concurrency, onHalt, confirmEnd, readPage: (n) => readPage(n, pageSize),', 'name, pageSize, maxPages, firstPage, concurrency, onHalt, readPage: (n) => readPage(n, pageSize),'),
+    M('Z09', OVERALL, 'the 乘方 table is read without confirmEnd', '        confirmEnd: true,\n        readPage: async (page, pageSize) => {\n            const what = `${label} page ${page}`;', '        readPage: async (page, pageSize) => {\n            const what = `${label} page ${page}`;'),
+    M('Z10', UNI, 'the 全域 views of uni-campaigns are read without confirmEnd', '...paging, firstPage: 1, confirmEnd: true,\n', '...paging, firstPage: 1,\n'),
+    M('Z11', LISTINGS, 'the 全域 views of the six listings are read without confirmEnd', '        name: listing.label, ...paging, firstPage: 1, confirmEnd: true,', '        name: listing.label, ...paging, firstPage: 1,'),
+    M('Z12', PAGING, 'the page that only confirms an end is refused when it repeats an earlier page (a platform that clamps the page number turns a list of whole pages into an error)', 'if (confirming) { answer.list = []; confirming = false; return true; }', 'if (false) { answer.list = []; confirming = false; return true; }'),
+    M('Z13', PAGING, 'every repeated page ends the read quietly, not only the confirming one (rule 2 gone)', 'confirming = confirmEnd && !done && total !== null && rows.length >= total;', 'confirming = true;'),
+    M('Z14', PAGING, 'the rows of a confirming page that repeats an earlier page are handed on', 'if (confirming) { answer.list = []; confirming = false; return true; }', 'if (confirming) { confirming = false; return true; }'),
+    M('Z15', PAGING, 'a page the read has taken after the confirming one is still taken for a confirming page (the flag is never cleared by a page that brings new rows)', 'confirming = confirmEnd && !done && total !== null && rows.length >= total;', 'confirming = confirming || (confirmEnd && !done && total !== null && rows.length >= total);'),
 ];
 
 function parse(argv) {

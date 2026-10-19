@@ -121,7 +121,8 @@ function rowsOf(state, kind, { shop = false } = {}) {
     const made = Object.entries(state.plans)
         .filter(([id, d]) => !before.some((r) => r.id === id) && (state.placement === 'none' ? false : (state.placement === 'overall') === (kind === 'overall')))
         .map(([id, d]) => ({ id, name: d.adDetailInfo.name }));
-    return [...before, ...made].map((r) => rowOf(r, kind, state));
+    // (the real platform lists the NEWEST plan first, so a plan the run made pushes the oldest one towards the end of the table; `madeFirst` says so, for the tests of a table that spans pages)
+    return (state.madeFirst === true ? [...made, ...before] : [...before, ...made]).map((r) => rowOf(r, kind, state));
 }
 const rowOf = (r, kind, state) => ({
     id: r.id, name: r.name, marGoal: 1, smartBidType: 0, adlabScene: kind === 'overall' ? 1 : 0, adOptType: state?.plans[r.id]?.adDetailInfo.adOptType ?? 0, adDeliveryType: 45, adDeliveryName: '投放中', budget: '30000000',

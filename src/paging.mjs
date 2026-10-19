@@ -7,7 +7,13 @@
 //      first row as an earlier page is refused rather than read twice.
 //   3. A short page does not end the read while the answer's own total says more rows exist.
 //   4. Pages may be read a few at a time (`concurrency`), and the read is the same read: the pages go through rules
-//      1 to 3 in PAGE order, one by one, exactly as when they are read one after another (see readConcurrently).
+//      1 to 3 and 5 in PAGE order, one by one, exactly as when they are read one after another (see readConcurrently).
+//   5. OPT-IN (`confirmEnd`, off by default): a FULL page is not the proven end of a read. By default the rows reaching the answer's own total end the read, on a full page too — about sixty tests pin that
+//      (a total that is a whole number of pages "ends without an extra request"), and for a list whose total is right it is the cheapest read. With `confirmEnd` a SHORT or an empty page ends the read once the
+//      rows reach the total, a full page does not: one more page is asked. The plan tables of 千川 read that way: the platform's total lags behind its rows after a recent write (the 乘方 table: 73 rows
+//      against a total of 72, and 201 against 200), and a total that is exactly a multiple of the page size ended the read on a full page with the rows behind it never asked for — the last row cut off, and
+//      a comparison of two reads then called that plan deleted (the colleague's finding of 2026-10-16, docs/VALIDATION.md section 64). An empty page confirms the total; rows on it show the total was late
+//      (readList: more rows than the total is not a complete read, but the last row is in it). The extra page counts against `maxPages` like any other: a read that needs it and has none left is not complete.
 
 import { DyError, urgencyOf } from './errors.mjs';
 
@@ -30,9 +36,10 @@ export function pageKey(list) {
     return Array.isArray(list) && list.length > 0 ? JSON.stringify(list[0]) : null;
 }
 
-export function lastPage({ list, pageSize, readSoFar, total }) {
+export function lastPage({ list, pageSize, readSoFar, total, confirmEnd = false }) {
     if (!Array.isArray(list) || list.length === 0) return true;
-    if (total !== null) return readSoFar >= total;
+    // (rule 5, with `confirmEnd`: the rows reaching the total end the read only on a page that is not full; a page size that is not a number of at least 1 has no full page, so such a listing ends as it did)
+    if (total !== null) return readSoFar >= total && !(confirmEnd && Number.isFinite(pageSize) && pageSize >= 1 && list.length >= pageSize);
     return list.length < pageSize;
 }
 
@@ -50,10 +57,11 @@ export function pageWasTaken(page, { firstPage = 1, pages }) {
  * and says whether the read ends with it. Both ways of reading — one page after another and a few at a time — feed their pages through it in page
  * order, so the rules exist once.
  */
-function makeBook({ name, pageSize }) {
+function makeBook({ name, pageSize, confirmEnd = false }) {
     const rows = [];
     const seen = new Map();
     let total = null;
+    let confirming = false; // `confirmEnd`: the last page was a FULL one that brought the rows to the total, so the page that comes next only confirms the end
     return {
         rows,
         get total() { return total; },
@@ -66,6 +74,9 @@ function makeBook({ name, pageSize }) {
             }
             const key = pageKey(list);
             if (key !== null && seen.has(key)) {
+                // (rule 2 refuses a page that repeats an earlier one — except the page that only CONFIRMS an end: a platform that answers a page beyond its last with a page it has already given has no more rows to give,
+                // so the read ends with the rows it has; the repeated rows are not kept and not handed on — the page's list is emptied — and it is no error. Anywhere else a repeated page is still refused.)
+                if (confirming) { answer.list = []; confirming = false; return true; }
                 throw new DyError('SCHEMA_MISMATCH',
                     `${name} page ${pageNumber} opens with the same first row as page ${seen.get(key)}; the page parameter is not being honoured`,
                     { hint: 'Reading on would repeat rows. Nothing was returned.' });
@@ -74,7 +85,9 @@ function makeBook({ name, pageSize }) {
             rows.push(...list);
             const reported = reportedTotal(count);
             if (reported !== null) total = reported;
-            return lastPage({ list, pageSize, readSoFar: rows.length, total });
+            const done = lastPage({ list, pageSize, readSoFar: rows.length, total, confirmEnd });
+            confirming = confirmEnd && !done && total !== null && rows.length >= total; // not done although the total is reached: only the full-page rule keeps the read going
+            return done;
         },
     };
 }
@@ -93,6 +106,8 @@ function makeBook({ name, pageSize }) {
  * at once, 1 to MAX_CONCURRENCY. With more than 1 the first page is read alone — its total says how many pages there are — and the others
  * follow a few at a time; see readConcurrently for what stays the same (the result) and what does not (how many requests may be sent).
  *
+ * `confirmEnd` (false by default) is rule 5 above: a full page whose rows reach the total is not the end, one more page is asked.
+ *
  * `onHalt` (none by default) is called once, synchronously, as soon as a read that has pages in flight a few at a time has failed — a request failed, or the book refused a page, or
  * `onPage` refused one — and before the requests still in flight are waited for. The reader cannot take back a request it started; a transport that queues the requests it was given
  * (the HTTP transport paces them) can be told here to send no more of them (HttpTransport.halt). Only the concurrent reading calls it: the first page is read alone, and one request
@@ -101,11 +116,11 @@ function makeBook({ name, pageSize }) {
  * @returns {{ rows: any[], total: number|null, complete: boolean, pages: number }}
  *   complete is false when the page cap ended the read.
  */
-export async function readNumberedPages({ name, pageSize, maxPages, readPage, firstPage = 1, concurrency = 1, onHalt = null, onPage = null }) {
+export async function readNumberedPages({ name, pageSize, maxPages, readPage, firstPage = 1, concurrency = 1, onHalt = null, onPage = null, confirmEnd = false }) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
         throw new TypeError(`concurrency must be a whole number from 1 to ${MAX_CONCURRENCY} (got ${String(concurrency)})`);
     }
-    const book = makeBook({ name, pageSize });
+    const book = makeBook({ name, pageSize, confirmEnd });
     if (concurrency > 1 && maxPages > 1) return readConcurrently({ book, pageSize, maxPages, readPage, firstPage, concurrency, onHalt, onPage });
     for (let n = 0; n < maxPages; n += 1) {
         const pageNumber = firstPage + n;

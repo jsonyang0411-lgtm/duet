@@ -290,8 +290,8 @@ test('what complete means is in the result: per listing, one view of ONE scene �
 
 // ---- paging and the total ------------------------------------------------------------------------------------------------------------
 
-test('paging: the pages are asked until the summary\'s total is reached (a total that is an exact multiple of the page size asks no further page); the rows are all there, complete', async () => {
-    for (const [count, size, pages] of [[7, 3, 3], [6, 3, 2], [3, 3, 1], [1, 100, 1], [4, 1, 4]]) {
+test('paging: the pages are asked until the summary\'s total is reached AND a page comes back that is not full (a total that is an exact multiple of the page size asks ONE further page, which is empty: a full page is not the proven end of a table whose total lags — paging.mjs rule 5); the rows are all there, complete', async () => {
+    for (const [count, size, pages] of [[7, 3, 3], [6, 3, 3], [3, 3, 2], [1, 100, 1], [4, 1, 5]]) {
         const ads = Array.from({ length: count }, (_, i) => ad(String(7100 + i)));
         const r = await go([...OVERALL, '--view', 'product', '--page-size', String(size)], platform({ 1: { ads } }));
         assert.equal(r.code, 0, r.err);
@@ -394,10 +394,10 @@ test('a summary that disagrees with the rows: fewer rows than it says → not co
     assert.deepEqual(none.json().listings[0].notes, [{ page: 1, summaryDisagrees: 'list-summary says 4 plans but the list ran out after 0' }]);
     assert.equal(none.json().listings[0].complete, false);
 
-    // (the summary bounds the read: with a page that ends exactly at the total no further page is asked, so a third row the table might hold is not looked for)
+    // (a page that brings the rows exactly to the total is not the end when it is full: the next page is asked, so a third row the table holds is found — the late total of the colleague's finding, 2026-10-16)
     const more = await go([...OVERALL, '--view', 'product', '--page-size', '2'], platform({ 1: { ads: [ad('7001'), ad('7002'), ad('7003')], total: '2' } }));
     const m = more.json().listings[0];
-    assert.deepEqual([m.total, m.returned, m.complete, m.pages], [2, 2, true, 1], 'the read stops where the total is reached');
+    assert.deepEqual([m.total, m.returned, m.complete, m.pages, m.totalExceeded], [2, 3, false, 2, { reported: 2, returned: 3 }], 'the read goes on past a full page that reaches the total, finds the third row, and says the total was late');
     const wide = await go([...OVERALL, '--view', 'product'], platform({ 1: { ads: [ad('7001'), ad('7002'), ad('7003')], total: '2' } }));
     const w = wide.json().listings[0];
     assert.deepEqual([w.returned, w.complete, w.totalExceeded], [3, false, { reported: 2, returned: 3 }]);
@@ -407,7 +407,8 @@ test('a summary that disagrees with the rows: fewer rows than it says → not co
 });
 
 test('a plan id on two pages means the table shifted while it was read: not complete, the ids are listed', async () => {
-    const pages = { 1: answer([ad('7001'), ad('7002')], { page: 1, pageSize: 2 }), 2: answer([ad('7002'), ad('7003')], { page: 2, pageSize: 2 }) };
+    // (page 3 is asked — a full page that reaches the total is not the end — and is empty)
+    const pages = { 1: answer([ad('7001'), ad('7002')], { page: 1, pageSize: 2 }), 2: answer([ad('7002'), ad('7003')], { page: 2, pageSize: 2 }), 3: answer([], { page: 3, pageSize: 2 }) };
     const r = await go([...OVERALL, '--view', 'product', '--page-size', '2'], platform({ 1: { ads: [], total: '4' } }, { list: (b) => pages[b.Params.PageParams.Page] }));
     assert.equal(r.code, 0, r.err);
     const l = r.json().listings[0];

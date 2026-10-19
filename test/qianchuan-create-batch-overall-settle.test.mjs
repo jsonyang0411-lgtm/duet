@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as batch from '../src/commands/qianchuan/plan-create-batch.mjs';
 import { EXISTING_OVERALL, EXISTING_OVERALL_2 } from './qianchuan-create-overall-helpers.mjs';
-import { PRODUCTS, createsOf, freshOverallBatch, makeGoBatchOverall, overallCompactFlags } from './qianchuan-create-batch-overall-helpers.mjs';
+import { P, PRODUCTS, createsOf, freshOverallBatch, makeGoBatchOverall, overallCompactFlags } from './qianchuan-create-batch-overall-helpers.mjs';
 
 // THE LAG OF A TOTAL IS NOT WAITED FOR when the rows are the rows that were expected: the platform's list-summary total of the 商品乘方 table lags behind its rows after a create (seen on every real create:
 // 73 rows against a total of 72), and the patient read used to wait for it — up to 87.5 s per target. A batch of 商品乘方 plans knows what the rows must be: the rows each listing held before the send (the
@@ -86,13 +86,13 @@ test('a plan the create made the platform delete is named AT ONCE, as it always 
     assert.equal(r.json().targets[0].result.readBack.otherPlans.missing.map((m) => m.id)[0], EXISTING_OVERALL);
 });
 
-test('fewer rows than expected on a FULL last page are NOT the whole list (a total that lags can end a read at a page boundary, one row short): the whole schedule of waits as before, then the plan is named all the same', async () => {
-    // 100 rows before the create (a full page), 101 after it, and the platform deletes an old plan: 100 rows, a total of 100, one full page
+test('fewer rows than expected on a table of exactly one full page: the next page is asked and is empty, so the read is the whole list — the deleted plan is named at once (before the third-page rule a read that stopped on a full page was waited for)', async () => {
+    // 100 rows before the create (a full page), 101 after it, and the platform deletes an old plan: 100 rows, a total of 100, one full page and an empty second one
     const state = freshOverallBatch({ overallListed: filler(98).concat([{ id: EXISTING_OVERALL, name: '原有乘方计划甲' }, { id: EXISTING_OVERALL_2, name: '原有乘方计划乙' }]), afterCreate: (s) => { s.overallListed = s.overallListed.filter((row) => row.id !== EXISTING_OVERALL); } });
     const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS[0] }), ...RUN, ...FAST], state);
     assert.equal(r.code, 1, r.err);
-    assert.deepEqual(r.waits, LONG_WAITS);
-    assert.equal(r.json().targets[0].result.readBack.otherPlans.missing.map((m) => m.id)[0], EXISTING_OVERALL, 'the plan is named after the waits');
+    assert.deepEqual(r.waits, []);
+    assert.equal(r.json().targets[0].result.readBack.otherPlans.missing.map((m) => m.id)[0], EXISTING_OVERALL);
 });
 
 test('fewer rows than expected AND a total that lags (not complete): a plan the platform deleted cannot be told from a read that is not done, so the total is waited for as it always was — the whole schedule, and then the plan is told as unconfirmed', async () => {
@@ -116,13 +116,12 @@ test('rows MORE than expected (somebody else\'s plan is listed too) keep the old
 
 // ---- the page boundary and the other guards of "a total that merely lags" ------------------------------------------------------------------------------------------------------------------------------
 
-test('a read that ends on a page boundary may be one row short, so it is NOT taken for the whole list by the count: 99 rows before the create, 100 after (one full page), a total that lags for good — the whole schedule of waits, then the target is not verified', async () => {
+test('a read that fills a page EXACTLY is confirmed by the next page: 99 rows before the create, 100 after (one full page), a total that lags for good (99) — the empty second page shows the end, the rows are the rows expected, and the count settles it at once', async () => {
     const state = freshOverallBatch({ summaryTotal: lagForGood, overallListed: filler(97).concat([{ id: EXISTING_OVERALL, name: '原有乘方计划甲' }, { id: EXISTING_OVERALL_2, name: '原有乘方计划乙' }]) });
     const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS[0] }), ...RUN, ...FAST], state);
-    const block = r.json().targets[0];
-    assert.equal(r.code, 1, r.err);
-    assert.deepEqual(r.waits, LONG_WAITS);
-    assert.equal(block.status, 'NOT_VERIFIED');
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.waits, []);
+    assert.equal(r.json().targets[0].result.readBack.listingReads.settledByCount.length, 1);
 });
 
 test('one row fewer (98 rows before, 99 after: a short last page) and the same lag: the count settles it at once', async () => {
@@ -170,4 +169,40 @@ test('the record says what the LAST read of each listing was: a 乘方 listing t
     assert.ok(still.some((label) => /商品自选/.test(label) && /乘方/.test(label)), 'the 乘方 listing\'s last read was not complete');
     assert.equal(Object.hasOwn(reads, 'settledByCount'), false, 'it is not in the record as settled by the count: its last read says otherwise');
     for (const entry of reads.settledByCount ?? []) assert.ok(!still.includes(entry.listing), `${entry.listing} is both settled by the count and still incomplete`);
+});
+
+// ---- the full last page (the colleague's finding of 2026-10-16) ------------------------------------------------------------------------------------------------------------------------------
+
+/** A 乘方 table of 200 plans (two full pages) in which EXISTING_OVERALL is the OLDEST: the last row. */
+const twoFullPages = () => filler(198).concat([{ id: EXISTING_OVERALL_2, name: '原有乘方计划乙' }, { id: EXISTING_OVERALL, name: '原有乘方计划甲' }]);
+
+test('A FULL LAST PAGE: 200 plans listed (two full pages), the create makes 201 and the total lags at 200 — the reader asks for the THIRD page, finds the oldest plan there, and the batch is verified: no plan is reported as deleted, nothing is waited for', async () => {
+    const state = freshOverallBatch({ madeFirst: true, overallListed: twoFullPages(), summaryTotal: lagForGood });
+    const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS[0] }), ...RUN, ...FAST], state);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.waits, []);
+    const read = r.json().targets[0].result.readBack;
+    assert.deepEqual([read.otherPlans.missing, read.otherPlans.unconfirmed, read.otherPlans.changed, read.otherPlans.complete], [[], [], [], true]);
+    assert.equal(read.listingReads.settledByCount.length, 1, 'the 乘方 listing: 201 rows against a total of 200, the rows that were expected');
+    assert.ok(r.factory.sent.some((s) => s.method === 'POST' && s.path === P.list && JSON.parse(s.body).Params?.PageParams?.Page === 3), 'page 3 of the 乘方 listing was asked for');
+    assert.doesNotMatch(r.err, /\[OTHER_PLANS_CHANGED\]/);
+});
+
+test('the same table with a RIGHT total (200 plans, none made): the baseline asks for the third page too and finds it empty — one request more, nothing else changes', async () => {
+    const state = freshOverallBatch({ madeFirst: true, overallListed: twoFullPages() });
+    const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS[0] }), ...RUN, ...FAST], state);
+    assert.equal(r.code, 0, r.err);
+    const baseline = r.json().targets[0].result.reads.planListings.beforeSend.listings[0];
+    assert.deepEqual([baseline.rows, baseline.total, baseline.complete], [200, 200, true]);
+});
+
+test('a plan the create REALLY deleted from a table of two full pages is still named: the third page is asked, comes back without it, and the comparison says missing', async () => {
+    const state = freshOverallBatch({
+        madeFirst: true, overallListed: twoFullPages(),
+        afterCreate: (s) => { s.overallListed = s.overallListed.filter((row) => row.id !== EXISTING_OVERALL); },
+    });
+    const r = await go([...overallCompactFlags({ '--products-each': PRODUCTS[0] }), ...RUN, ...FAST], state);
+    assert.equal(r.code, 1, r.err);
+    assert.deepEqual(r.json().targets[0].result.readBack.otherPlans.missing.map((m) => m.id), [EXISTING_OVERALL]);
+    assert.match(r.err, /\[OTHER_PLANS_CHANGED\]/);
 });

@@ -275,16 +275,17 @@ export const haltOn = (t) => () => t.halt?.('a page of this read failed');
  * answered, in page order but not in the order the answers come back: it must not depend on the page before it, and what it keeps for itself it keeps per page
  * (pageWasTaken says which pages the read used — `pages` of the result — and which only came back after it was over).
  * `onHalt` (none by default; see readNumberedPages) is called once when a read with requests in flight fails, so that a transport that queues them (the HTTP transport) can drop the queued ones.
+ * `confirmEnd` (false by default; rule 5 of paging.mjs) asks for one more page when a FULL page brings the rows to the total: the plan tables of 千川 are read that way, because their total lags after a write.
  *
  * `--format ndjson` (list-output.mjs): when the paging carries the stream (listOptions), each page's rows are projected and written as soon as the page is accepted, up to `limit`,
  * and the rows returned are those very rows (`project` is called once for each, as Array.map would call it) — the result of the read is the same as without the stream. The pages are
  * handed to the stream in PAGE order, one at a time, whatever `concurrency` is (paging.mjs: `onPage` is awaited, so a reader of stdout that is slow holds the pool back, and a write
  * it refuses ends the read like a refused page). A command that reads several listings in one run names each with `listing`, so their rows can be told apart in the one stream.
  */
-export async function readList({ name, pageSize, limit, maxPages, firstPage = 1, readPage, rowKey = null, project = null, listing = null, concurrency = 1, onHalt = null, [LIST_OUTPUT]: output = null }) {
+export async function readList({ name, pageSize, limit, maxPages, firstPage = 1, readPage, rowKey = null, project = null, listing = null, concurrency = 1, onHalt = null, confirmEnd = false, [LIST_OUTPUT]: output = null }) {
     const stream = output ? output.begin({ name, listing, firstPage, limit, project }) : null;
     const res = await readNumberedPages({
-        name, pageSize, maxPages, firstPage, concurrency, onHalt, readPage: (n) => readPage(n, pageSize),
+        name, pageSize, maxPages, firstPage, concurrency, onHalt, confirmEnd, readPage: (n) => readPage(n, pageSize),
         ...(stream ? { onPage: ({ pageNumber, list }) => stream.page(pageNumber, list) } : {}),
     });
     const seen = new Set();

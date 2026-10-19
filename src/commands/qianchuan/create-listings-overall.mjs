@@ -67,8 +67,9 @@ export async function readListing(t, account, listing, day) {
         });
         return { ...listing, rows: list.rows, total: list.total, complete: list.complete, lagOnly: lagOnlyOf(list), endedShort: endedShortOf(list) };
     }
+    // (a plan table's total lags behind its rows after a recent create: a full page that brings the rows to it is not the end — paging.mjs rule 5)
     const list = await readList({
-        name: listing.label, ...paging, firstPage: 1,
+        name: listing.label, ...paging, firstPage: 1, confirmEnd: true,
         readPage: async (page, pageSize) => {
             const what = `${listing.label} page ${page}`;
             const request = buildRequest({
@@ -84,8 +85,9 @@ export async function readListing(t, account, listing, day) {
 }
 
 /**
- * Whether a read ended by itself: its last page was SHORT (fewer rows than a page holds), so the platform had no more rows to give — not the cap of the pages, and not a full page after which a total that lags
- * has stopped the paging (a total smaller than the rows read ends a read as soon as its rows reach it, which on a full page hides the rows behind it).
+ * Whether a read ended by itself: its last page was SHORT or empty (fewer rows than a page holds), so the platform had no more rows to give — not the cap of the pages. Since rule 5 of src/paging.mjs a full page
+ * is never the end of a read (it used to be one when the rows reached a total that lagged, which hid the rows behind it: the colleague's finding of 2026-10-16), so this is false only when the page cap ended the
+ * read, or when the platform answers pages smaller than asked (a small last page cannot be told from a short one). It stays as the guard it was: a read the cap ended is no read to take for the whole list.
  */
 export const endedShortOf = (list) => list.rows.length < list.pages * PAGE_SIZE;
 
@@ -234,9 +236,9 @@ export async function readListingsPatiently(t, account, { day, pause, waits = LI
     const lists = (read) => wanted.every((id) => read.rows.some((r) => String(r.id) === id));
     // `expected` (a Map of listing key → the number of rows that listing must hold, or null): what the caller knows of the rows — the rows the listing held before the send, and one more for each plan the 商品乘方
     // table must list now. With an expectation a listing is THE WHOLE LIST when it holds exactly that many rows and either its total agrees or its total merely lags (more rows than the total: lagOnlyOf) — the lag
-    // that was waited out for 87.5 s is no longer waited for; with FEWER rows than expected a plan is gone from it — or a total that lags has ended the read at a page boundary, one row short: it is the whole list
-    // only when its total agrees AND its last page was short (endedShortOf: the platform had no more rows to give), so that a plan that really is gone is named at once, as it always was, and a read that
-    // stopped on a full page is repeated until the waits are used up; with more rows it is the whole list when its total agrees (someone else's plan is among the rows: the comparison says so).
+    // that was waited out for 87.5 s is no longer waited for; with FEWER rows than expected a plan is gone from it (or the cap of the pages ended the read): it is the whole list only when its total agrees AND the read
+    // ended by itself (endedShortOf: the last page was short or empty, the platform had no more rows to give), so that a plan that really is gone is named at once, as it always was, and a read the cap ended is
+    // repeated until the waits are used up; with more rows it is the whole list when its total agrees (someone else's plan is among the rows: the comparison says so).
     // A listing with no expectation is complete by its total alone, as it always was.
     const expectedRows = (key) => (expected === null ? undefined : expected.get(key));
     const accepts = (read) => {
