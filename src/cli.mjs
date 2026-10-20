@@ -320,6 +320,7 @@ import * as qcPlanCreateProduct from './commands/qianchuan/plan-create-uni-produ
 import * as qcPlanDelete from './commands/qianchuan/plan-delete.mjs';
 import * as qcPlanRename from './commands/qianchuan/plan-rename.mjs';
 import * as qcPlanRoi from './commands/qianchuan/plan-roi.mjs';
+import * as qcPlanRoiBatch from './commands/qianchuan/plan-roi-batch.mjs';
 import * as qcPlanSwitch from './commands/qianchuan/plan-switch.mjs';
 import * as qcAsyncTaskStatus from './commands/qianchuan/async-task-status.mjs';
 import * as qcAsyncInefficientPlans from './commands/qianchuan/async-inefficient-plans.mjs';
@@ -410,7 +411,7 @@ export const SITE_COMMANDS = {
         'material-tags': qcMaterialTags, 'material-tags-set': qcMaterialTagsSet,
         'custom-crowds': qcCustomCrowds, districts: qcDistricts, 'industry-tags': qcIndustryTags,
         'plan-budget': qcPlanBudget, 'plan-create-uni-live': qcPlanCreateLive, 'plan-create-uni-product': qcPlanCreateProduct,
-        'plan-delete': qcPlanDelete, 'plan-rename': qcPlanRename, 'plan-roi': qcPlanRoi, 'plan-switch': qcPlanSwitch,
+        'plan-delete': qcPlanDelete, 'plan-rename': qcPlanRename, 'plan-roi': qcPlanRoi, 'plan-roi-batch': qcPlanRoiBatch, 'plan-switch': qcPlanSwitch,
         'async-task-status': qcAsyncTaskStatus, 'async-inefficient-plans': qcAsyncInefficientPlans, 'async-plan-pause': qcAsyncPlanPause,
         'async-plan-delete': qcAsyncPlanDelete, 'async-plan-delete-inefficient': qcAsyncPlanDeleteInefficient, 'report-downloads': qcReportDownloads,
         'report-download-tags': qcReportDownloadTags, 'report-download-status': qcReportDownloadStatus,

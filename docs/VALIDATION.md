@@ -2459,3 +2459,31 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 **没验、以及为什么**：真实平台没有跑过——对**第 3 页之后的空页**平台怎么答，只有代码里的容错（`overallPage` 的 `exhausted`：空页可以没有 `adGoodsMap` 和 `pagination`、`adInfos` 可以缺或为 null）和同事「直接要第 3 页它就在」这一条观察；全域视图的空页走原来的 `planPage`。**要留意的**：平台若把页大小压得比请求的小（请求 100、只给 50），满页判断认不出，边界隐患仍在；别的列表命令没改。
 
 **推送**：按用户 2026-10-19 的「推送」，这一节所在的提交作为下一个快照推到 GitHub（快照提交的说明写着它对应的本地提交；之后有没有再推，看 GitHub 上最新提交的说明）；之后的每次推送仍要用户当轮同意。
+
+## 六十五、批量改乘方计划的 ROI 目标：学阿明查查，一个请求 10 条（2026-10-20；只有离线验证，没有向平台发过任何请求）
+
+**起因**（用户 2026-10-20）：批量改乘方计划的 ROI 目标估计要 7 个小时，阿明查查插件一下子就好，要学它的做法优化这一步。
+
+**慢在哪**：`plan-roi` 一次只改一条（页面行内的 ROI 格子），每次运行都要单独连页面、读账户、读账户的乘方表是哪张（白名单，必要时再读 `user/info`）、读计划详情、写、读回；几百条乘方计划就是几百次完整的运行。
+
+**阿明怎么做的**（解混淆的扩展 v2.0.390，`~/Desktop/taobao运营/阿明查查CLI项目/阿明查查源码-解混淆/dy-ztc.js`，仓库外）：「首页-批量修改ROI」对话框 `formConfirm` 把要改的计划按 10 条一组（`arrToDimension(t, 10)`），一组发一个 `POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi`，体 `{ UpdateRoi2Infos: [{ ID, value, deepExternalAction }, …] }`，组与组之间串行（`updateUniPromotionRoiRecursion`），以应答里逐条的 `results[].error.errorMessage` 判成败，不读回；计划的现值、`deepExternalAction`、`roi2GoalOperation.editable` 都取自它已经读到的列表行。
+
+**页面自己也有**：React 乘方表的「为 N 个计划修改综合ROI目标」对话框（保存的页面代码 qc-pmc `27.e82f7d4770.js`，`triggerType` `overall-batch-roi`，保存处理 `ep`）发 `{ ForceAsync: B.length > 10, OptType: 28, UpdateRoi2Infos: B.map(e => ({ value, ID, DeepExternalAction, OverallROICostItems })) }`——同一个接口；10 条以内同步应答、逐条给结果，超过 10 条是异步任务（`taskId`）。对话框只列 `operation.roi2GoalOperation.editable` 为真、`deepExternalAction` 不是 606 的计划。乘方表的列表行（`list-required` 的 `adInfos`）带着 `ecpRoi2Goal`、`deepExternalAction`、`overallRoiCostItems`、`operation.roi2GoalOperation`（证据目录里 2026-10-08 的乘方表应答看过）。
+
+**改了什么**（分支 `qc-roi-batch`）：新写命令 **`qianchuan plan-roi-batch`**（**387 条平台命令：261 读、126 写；千川 112**）：
+- 目标：`--agreement`（每条计划自己的目标和可选的 `from`）或 `--id` 列表加一个 `--to`，至多 1000 条，没有传输、没有请求时检查。
+- 一次传输、一次账户、一次读账户的乘方表；不是 React 乘方表就整批拒绝（Vue 表的批量请求这次没读），什么都不读、不发。
+- 按给定顺序每 10 条一组：组内四个一起读详情（`readPlanState`），每条照 `plan-roi` 的规则判（同样的格式与上下限、同样的阻断、已是目标值＝`NO_CHANGE_NEEDED`、`from` 对不上＝`STATE_CONFLICT`），再加对话框的过滤（不是乘方计划、`roi2GoalOperation.editable` 不是真、`deepExternalAction` 606 都挡下）；剩下的计划用**一个**请求发出（页面对话框的体，`ForceAsync` 恒为假、`OptType 28`、成本项是计划自己的列表），写后四个一起逐条读回详情，判词与 `plan-roi` 相同（`WATCH_FIELDS` / `EXPECT_FIELDS` 原样导入）。和 `plan-roi` 的一处不同：组内的读就是发送前的读，不再对每条计划在发送前再读一次（`conflictCheck`）。
+- 停：一组遇到墙（76）、登录失效（77）、另一个登录（79）、结果不明（`INDETERMINATE`）、平台受理但读回没对上（`ACCEPTED_UNVERIFIED` / `OBSERVED_DESIRED_STATE` / `CHANGED_WITH_SIDE_EFFECT`）、异常、一组里发出的计划全被拒、或组的读取失败，批就停；后面的组不发，计划列在 `batch.notAttempted`；组的运行本身抛错（写入底座本不该如此）时这组的计划列在 `batch.unknown`、不算「没发」。平台按名字拒了其中几条、别的受理了，不停（页面对话框也是列出失败的几条）。不重试、不自动复原。
+- 组与组之间停 `--wait-between`（默认 0.5 秒）；Ctrl-C 打一行，说在第几组、之前发出了几个请求。
+- `plan-roi` 本身没变（只把两个字段表改成导出）。
+
+**快多少**（估算，没有在真实平台上量过）：一组是 10 个详情读 + 1 个写 + 10 个读回，读四个一起；按页面传输一个请求约 0.3 至 0.5 秒算，一组约 3 秒，700 多条计划约 70 多组、四五分钟。阿明不读回、只看应答，约一分钟；这里多出来的是每条计划的读回——项目的规矩是写后读回再判，没有省。
+
+**测试**：`test/qianchuan-plan-roi-batch.test.mjs`（假千川平台 + 真页面传输 + 真调度器）：请求体的键序与内容、目标与分组、预览（23 条三组、只读不写）、执行（三个请求 10 / 10 / 3，读—写—读回的请求顺序，全部 `VERIFIED_SUCCESS`、各有复原条目）、对话框过滤与 `plan-roi` 的阻断 / 不需改 / 冲突、Vue 表整批拒绝、按名字被拒不停、六种停法（整组被拒、墙、登录失效、受理没生效、副作用、后一组读不出）、后一组读到墙退出 76 且结果保留、组间暂停、中断提示行（组间与读回时各一）、发送前读不出目标值的组记为没发；`identity-guard` 的最小参数表加了这条命令。整套离线测试 **11241 条（11239 通过、1 失败、1 跳过，522 个测试文件）**：失败的是 `capture-leave-page` 的 R2（Ctrl-C 离开页面的计时测试），和本改动无关——单独重跑两次都通过，干净的 main 上也通过，是机器负载高时的计时抖动。
+
+**一轮独立审查**（Sonnet 子代理，只读代码、只在假平台上跑，没有向平台发过任何请求）：没有找到会在墙 / 登录失效 / 结果不明 / 副作用之后再发请求的路径，`notAttempted` 从不列可能已写的计划，`platformWrites` 与退出码在各条路上都对，`--expect-shop-id` 不符在读任何计划之前就退出 79，预览零写，请求体与对话框逐键一致。确认的五处都改了：读回时按 Ctrl-C 说「0 个请求已发出」（改成按写入底座的计数，并说明这组的请求已发出、正在读回）；计划的目标值读不出（`SCHEMA_MISMATCH`）时整组被记成「可能已写」（改成判定放在发送前，没交出请求的组记为没发）；停下的批总标题仍读 `VERIFIED`（改成 `PARTIAL`，有不明的计划时 `UNCERTAIN`）；帮助与头注释没说页面对话框会按每条计划的建议上下限校验目标、发的是输入的文字（补上：这里不读建议、发数字，由平台逐条答）；`batch.unknown` 没写进帮助、`--wait-between` 说成「请求之间」（改了）。记在案、没改：`roiEditable` 取自详情里第一个布尔标志，若 `roi2GoalOperation` 没有 `editable` 却有别的布尔值会被读成可编辑（和 `plan-roi` 同一处读法，真实数据里没见过）。
+
+**没验、以及为什么**：没有在真实平台上跑过——批量体（`OptType 28`、一个请求多条乘方计划）这个工具从没发过，平台对多条的应答（`results` 的顺序、`object.objectId` 的写法）只来自页面代码和阿明的读法；单条的形状（`plan-roi`）在乘方计划上真实读回过（第四十四节）。建议先在两三条工具自建、暂停着的乘方测试计划上跑一组，看 `batch.groupsDetail` 和每条的判词，再放开。**要留意的**：一个请求里的 10 条是平台一次处理的，部分成功是正常情况（页面也这么列，这里判 `PARTIAL`、退出 1，不停）。
+
+**并入与推送**：分支 `qc-roi-batch` 已快进并入本地 main；按用户 2026-10-20 的「推送合并」，这一节所在的提交作为下一个快照推到 GitHub（快照提交的说明写着它对应的本地提交；之后有没有再推，看 GitHub 上最新提交的说明）；之后的每次推送仍要用户当轮同意。

@@ -533,6 +533,7 @@ const MIN_ARGS = {
     'qianchuan plan-switch': ['--id', '1000000000000000001', '--to', 'off'],
     'qianchuan plan-budget': ['--id', '1000000000000000001', '--to', '400'],
     'qianchuan plan-roi': ['--id', '1000000000000000001', '--to', '2.6'],
+    'qianchuan plan-roi-batch': ['--id', '1000000000000000001', '--to', '2.6'],
     'qianchuan plan-rename': ['--id', '1000000000000000001', '--to', 'test'],
     'qianchuan plan-delete': ['--id', '1000000000000000001'],
     'qianchuan plan-create-uni-product': ['--name', 'test', '--aweme', '9200000000000011', '--product', '1000000000000000011', '--budget', '300', '--roi', '2.5', '--qcpx', 'off'],

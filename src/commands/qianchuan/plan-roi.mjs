@@ -107,8 +107,8 @@ export const MAX_HUNDREDTHS_EXCLUSIVE = 1000000;
 
 // Fields an ROI change must leave alone (a change is CHANGED_WITH_SIDE_EFFECT), and fields whose change is only reported. `costItems` is the plan's 成本优化范围 as ONE plain
 // value (costItemsText below): the request carries it (OverallROICostItems), so a read-back that shows another scope is a side effect, not a verified success.
-const WATCH_FIELDS = ['name', 'budget', 'budgetMode', 'budgetModeView', 'smartBidType', 'deepExternalAction', 'adOptType', 'costItems'];
-const EXPECT_FIELDS = ['adDeliveryType', 'adDeliveryName', 'modifyTime'];
+export const WATCH_FIELDS = ['name', 'budget', 'budgetMode', 'budgetModeView', 'smartBidType', 'deepExternalAction', 'adOptType', 'costItems'];
+export const EXPECT_FIELDS = ['adDeliveryType', 'adDeliveryName', 'modifyTime'];
 
 export const options = {
     id: { type: 'string' }, to: { type: 'string' }, from: { type: 'string' },

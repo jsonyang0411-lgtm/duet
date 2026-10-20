@@ -3,7 +3,7 @@
 把千川、电商罗盘、抖店、巨量百应后台里的「读数据」和「改设置」做成命令：`node bin/dy.mjs <站点> <命令>`。
 调用方给参数，工具照页面自己的请求发出去，把平台的回答如实带回来；选品、预算、出价这些决定不在工具里。
 
-- **386 条平台命令**（261 读、125 写）：千川 111、罗盘 114、抖店 66、百应 95，另有一条跨站的 `overview products`。多数命令只有离线测试，真实验证到哪一步见下文。
+- **387 条平台命令**（261 读、126 写）：千川 112、罗盘 114、抖店 66、百应 95，另有一条跨站的 `overview products`。多数命令只有离线测试，真实验证到哪一步见下文。
 - Node.js 22 以上，没有第三方依赖，不需要 `npm install`。
 - 默认在你已经登录的后台标签页里发请求：签名由页面补，登录态不离开浏览器。
 
@@ -15,7 +15,7 @@
 | 看「推商品」计划（全域与商品乘方）：开关、预算、ROI 目标、当天消耗；不含推直播间和标准推广 | `qianchuan uni-campaigns --scene all` |
 | 查某个抖音号下哪些商品能建计划；加 `--include-delivered` 连已被占用的商品和占着它的计划一起列出 | `qianchuan plan-product-candidates` |
 | 给商品建计划：单条，或每个商品一条。**建成就是开着的**，加 `--pause-after-create` 才接着暂停 | `qianchuan plan-create-uni-product`、`plan-create-batch`（乘方计划加 `--scene overall`，也是每个商品一条） |
-| 调整计划：启停、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
+| 调整计划：启停、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`（很多条乘方计划一起改 ROI 用 `plan-roi-batch`：一个请求 10 条，只有离线验证）、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
 | 全域 · 控成本计划原地升级成商品乘方计划（页面的「升级乘方」），或乘方计划切回全域（「切换为全域投放」）：计划 ID 不变，升级不启动计划；页面说升级会让平台暂停同商品上互斥的计划、终止小店随心推订单（不可恢复） | `qianchuan plan-upgrade-overall`、`plan-downgrade-uni` |
 | 新建一条商品乘方 · 商品自选 · 控成本计划（一条计划一个或多个「商品 + 抖音号」组合）。加 `--pause-after-create` 建完立刻暂停。页面说发布乘方计划会让平台删除同商品同抖音号上互斥的全域计划、终止小店随心推订单（不可恢复），所以命令拒绝已被任何计划占用的组合（已有全域 · 控成本计划的用上一行的升级），并在发送前后对比全部计划列表，别的计划少了或变了就不算成功 | `qianchuan plan-create-overall-product` |
 | 导出报表并解析成行 | `qianchuan report-export` |
