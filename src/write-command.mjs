@@ -174,7 +174,7 @@ const JSON_STRING = /"(?:[^"\\]|\\.)*"/y;
  * repeated "from" would switch the approved-value guard off. A scanner, not a parser: the text has already been parsed, so it only
  * has to walk strings, objects and arrays; anything nested deeper than an agreement can be throws.
  */
-function findRepeatedKey(text) {
+export function findRepeatedKey(text) {
     let i = 0;
     const space = () => { while (i < text.length && ' \t\n\r'.includes(text[i])) i += 1; };
     const string = () => {

@@ -82,6 +82,7 @@ function listProblem(v, path, itemShape) {
  *   objects   { key: shape }  parts that must be objects of that shape
  *   lists     { key: shape | null }  parts that must be lists; with a shape every element must be an object of that shape
  *   optional  { key: shape }  parts the captures show absent on some rows: absent or null is fine, anything else must be an object of that shape
+ *   optionalLists { key: shape | null }  lists the answers show absent on some rows: absent or null is fine, anything else must be a list (of that shape)
  * `path` names `v` in the message; nested parts read "a.b" and "a[2]". Extra keys are never a problem (--raw keeps them).
  */
 export function shapeProblem(v, shape, path = '') {
@@ -93,6 +94,11 @@ export function shapeProblem(v, shape, path = '') {
         if (p) return p;
     }
     for (const [k, item] of Object.entries(shape.lists ?? {})) {
+        const p = listProblem(v[k], at(k), item);
+        if (p) return p;
+    }
+    for (const [k, item] of Object.entries(shape.optionalLists ?? {})) {
+        if (v[k] === undefined || v[k] === null) continue;
         const p = listProblem(v[k], at(k), item);
         if (p) return p;
     }

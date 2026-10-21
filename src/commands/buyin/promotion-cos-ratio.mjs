@@ -159,6 +159,15 @@ export async function run(opts, ctx) {
             };
         },
         readValue: (s) => (dual ? (s.cosRatioAd === null ? null : `${s.cosRatio}/${s.cosRatioAd}`) : s.cosRatio),
+        // The read-back waits only for a change that shows at once and does not show yet: a raise of the daily value. A decrease is scheduled for 00:00 (the row shows the old value and,
+        // seen on 2026-10-21, a pending marker: cos_info.edit_cos "5%"), a row that shows a pending marker has its answer already, and a change of the second value has no known timing.
+        settled: (s, plan) => {
+            if (s.pendingCos !== null || s.pendingCosAd !== null) return true;
+            const shown = dual ? (s.cosRatioAd === null ? null : `${s.cosRatio}/${s.cosRatioAd}`) : String(s.cosRatio);
+            if (shown === commissionValueText(to)) return true;
+            const before = Number(String(plan.current).split('/')[0]);
+            return !(Number.isFinite(before) && to.daily > before);
+        },
         watchFields: ['status', 'promotionId', 'strategyId', 'cosRatioType', 'isNextDayClose', 'isOneDayClose'],
         request: (strategyIds) => editAllRequest(strategyIds, to.daily, to.ad),
         extra: (read, run, observed) => {

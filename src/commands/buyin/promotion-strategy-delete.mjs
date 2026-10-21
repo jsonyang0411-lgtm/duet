@@ -30,10 +30,10 @@
 import {
     AGREEMENT_HELP, AGREEMENT_OPTIONS, OUTCOME_HELP, TRANSPORT_HELP, TRANSPORT_NOTE, TRANSPORT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, strategyDeleteRequest,
 } from './promotion-write-common.mjs';
-import { KINDS_HELP, OP, STRATEGY_MAX_TARGETS, designatedRefusal, offersWords, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords } from './promotion-strategy-common.mjs';
+import { DESIGNATED_EFFECT, DESIGNATED_FLAG, DESIGNATED_FLAG_HELP, DESIGNATED_OPTION, KINDS_HELP, OP, STRATEGY_MAX_TARGETS, designatedRefusal, offersWords, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords } from './promotion-strategy-common.mjs';
 
 export const options = {
-    product: { type: 'string' }, id: { type: 'string' }, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+    product: { type: 'string' }, id: { type: 'string' }, ...DESIGNATED_OPTION, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
 export const help = `dy buyin promotion-strategy-delete — DELETE commission strategies of one promoted product; it cannot be undone (WRITE: a preview unless --execute)
@@ -41,7 +41,7 @@ export const help = `dy buyin promotion-strategy-delete — DELETE commission st
   --product <id>       the product whose strategies these are (digits), as "buyin delivered-products" prints it (productId)
   --id <ids>           strategy ids (digits, comma separated, at most ${STRATEGY_MAX_TARGETS}), as "buyin promotion-strategy-state --product <id>" prints them (strategyId)
 ${AGREEMENT_HELP.replace('"to": …, "from": …', '"to": "delete", "from": "<the state text a preview printed>"')}  (--product is still given)
-${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
+${DESIGNATED_FLAG_HELP}${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
   --out <file>         write the JSON result to a file (checked before anything is sent: a write is not sent when its result cannot be saved)
 
 Platform function: 推广管理 › 已推广商品 › 查看 › 策略, "删除" of a row / "批量删除" of a selection — the page's StrategyDel. This is a DELETE, not a close: the page's own dialog says
@@ -72,7 +72,7 @@ export async function run(opts, ctx) {
         evaluate(s) {
             const blocked = [];
             // a strategy that names its creators is outside this loop (promotion-strategy-common.mjs says why)
-            const designated = designatedRefusal(s.kind, 'delete it');
+            const designated = designatedRefusal(s.kind, 'delete it', { allowed: opts.designated === true, flag: DESIGNATED_FLAG });
             if (designated !== null) blocked.push(designated);
             if (!s.offered.includes(OP.DELETE)) {
                 blocked.push(s.grey.includes(OP.DELETE)
@@ -82,7 +82,7 @@ export async function run(opts, ctx) {
             return {
                 desired: 'deleted', noChange: false, blocked,
                 previewDetail: blocked.length ? `blocked — ${blocked.join('; ')}; nothing is sent for it (${strategyWords(s)})`
-                    : `${strategyWords(s)} -> DELETE, which cannot be undone. The page says the cooperating creators' information under that commission can no longer be viewed afterwards. State now: ${strategyStateText(s)}`,
+                    : `${strategyWords(s)} -> DELETE, which cannot be undone.${s.kind === 2 ? ` ${DESIGNATED_EFFECT.delete}.` : ''} The page says the cooperating creators' information under that commission can no longer be viewed afterwards. State now: ${strategyStateText(s)}`,
             };
         },
         request: (strategyIds) => strategyDeleteRequest(strategyIds),

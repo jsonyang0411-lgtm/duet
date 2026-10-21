@@ -420,9 +420,11 @@ export async function run(name, module, argv, platform, { env = {}, noHook = fal
     const out = [];
     const err = [];
     const hook = transportHook(platform);
+    // the read-backs that wait (a lagging table) wait through this recorded sleep, never a real one
+    if (platform && typeof platform === 'object') platform.sleeps = platform.sleeps ?? [];
     const code = await main(['buyin', name, ...argv], {
         stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) }, env: runEnv, commands: { buyin: { [name]: module } },
-        ...(noHook ? {} : { makeTransport: hook.make }),
+        ...(noHook ? {} : { makeTransport: hook.make }), sleep: async (ms) => { if (platform && typeof platform === 'object') platform.sleeps.push(ms); },
     });
     const text = out.join('');
     return {

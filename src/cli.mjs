@@ -216,6 +216,11 @@ import * as fxgCouponDetail from './commands/fxg/coupon-detail.mjs';
 import * as fxgCouponDisable from './commands/fxg/coupon-disable.mjs';
 import * as fxgProductsTab from './commands/fxg/products-tab.mjs';
 import * as fxgWarehouses from './commands/fxg/warehouses.mjs';
+import * as fxgChannelGoodsList from './commands/fxg/channel-goods-list.mjs';
+import * as fxgChannelGoodsCreate from './commands/fxg/channel-goods-create.mjs';
+import * as fxgChannelGoodsBind from './commands/fxg/channel-goods-bind.mjs';
+import * as fxgChannelGoodsStatus from './commands/fxg/channel-goods-status.mjs';
+import * as fxgChannelGoodsDelete from './commands/fxg/channel-goods-delete.mjs';
 import * as buyinPromotions from './commands/buyin/promotions.mjs';
 import * as buyinAuthorsLive from './commands/buyin/authors-live.mjs';
 import * as buyinAuthorsRank from './commands/buyin/authors-rank.mjs';
@@ -311,6 +316,8 @@ import * as buyinAuthorFilters from './commands/buyin/author-filters.mjs';
 import * as buyinAuthorSquareConf from './commands/buyin/author-square-conf.mjs';
 import * as buyinPeerFavorites from './commands/buyin/peer-favorites.mjs';
 import * as buyinPeerFavoriteSet from './commands/buyin/peer-favorite-set.mjs';
+import * as buyinPromotionStrategyCreateDesignated from './commands/buyin/promotion-strategy-create-designated.mjs';
+import * as buyinPromotionStrategyEditDesignated from './commands/buyin/promotion-strategy-edit-designated.mjs';
 import * as qcCustomCrowds from './commands/qianchuan/custom-crowds.mjs';
 import * as qcDistricts from './commands/qianchuan/districts.mjs';
 import * as qcIndustryTags from './commands/qianchuan/industry-tags.mjs';
@@ -523,6 +530,9 @@ export const SITE_COMMANDS = {
         'moneyoff-disable': fxgMoneyoffDisable, 'limitsales-activities': fxgLimitsalesActivities,
         'limitsales-disable': fxgLimitsalesDisable, coupons: fxgCoupons, 'coupon-detail': fxgCouponDetail,
         'coupon-disable': fxgCouponDisable, 'products-tab': fxgProductsTab, warehouses: fxgWarehouses,
+        'channel-goods-list': fxgChannelGoodsList, 'channel-goods-create': fxgChannelGoodsCreate,
+        'channel-goods-bind': fxgChannelGoodsBind, 'channel-goods-status': fxgChannelGoodsStatus,
+        'channel-goods-delete': fxgChannelGoodsDelete,
     },
     buyin: {
         promotions: buyinPromotions, 'authors-live': buyinAuthorsLive, 'authors-rank': buyinAuthorsRank,
@@ -574,6 +584,8 @@ export const SITE_COMMANDS = {
         'home-products': buyinHomeProducts, 'data-advertising': buyinDataAdvertising, 'author-filters': buyinAuthorFilters,
         'author-square-conf': buyinAuthorSquareConf, 'peer-favorites': buyinPeerFavorites,
         'peer-favorite-set': buyinPeerFavoriteSet,
+        'promotion-strategy-create-designated': buyinPromotionStrategyCreateDesignated,
+        'promotion-strategy-edit-designated': buyinPromotionStrategyEditDesignated,
     },
 };
 

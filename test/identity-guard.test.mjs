@@ -672,6 +672,12 @@ const MIN_ARGS = {
     'qianchuan plan-upgrade-overall': ['--id', '1000000000000000001'],
     'qianchuan plan-downgrade-uni': ['--id', '1000000000000000001', '--roi', '2.5'],
     'qianchuan plan-create-overall-product': ['--name', 'test', '--product', '1000000000000000011', '--aweme', '9200000000000011', '--budget', '300', '--roi', '2.5', '--qcpx', 'off'],
+    'buyin promotion-strategy-create-designated': ['--id', '1000000000000000001', '--uid', '7100000000000001', '--to', '25'],
+    'fxg channel-goods-create': ['--product-id', '3000000000000000001', '--sale-channel', 'kol'],
+    'fxg channel-goods-bind': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001', '--uid', '5100000000000001'],
+    'fxg channel-goods-status': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001', '--to', 'offline'],
+    'fxg channel-goods-delete': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001'],
+    'buyin promotion-strategy-edit-designated': ['--product', '1000000000000000001', '--id', '4000000000000000001', '--add-uid', '7100000000000001'],
 };
 
 test('EVERY named command runs the precheck: given an expectation and another login it sends the identity request and nothing else (79)', async () => {

@@ -26,10 +26,10 @@
 import {
     AGREEMENT_HELP, AGREEMENT_OPTIONS, OUTCOME_HELP, TRANSPORT_HELP, TRANSPORT_NOTE, TRANSPORT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, strategyRecoverRequest,
 } from './promotion-write-common.mjs';
-import { KINDS_HELP, OP, designatedRefusal, offersWords, parseStrategyStateText, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords } from './promotion-strategy-common.mjs';
+import { DESIGNATED_EFFECT, DESIGNATED_FLAG, DESIGNATED_FLAG_HELP, DESIGNATED_OPTION, KINDS_HELP, OP, designatedRefusal, offersWords, parseStrategyStateText, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords } from './promotion-strategy-common.mjs';
 
 export const options = {
-    product: { type: 'string' }, id: { type: 'string' }, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+    product: { type: 'string' }, id: { type: 'string' }, ...DESIGNATED_OPTION, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
 export const help = `dy buyin promotion-strategy-recover — recover a closed commission strategy of one promoted product (WRITE: a preview unless --execute)
@@ -37,7 +37,7 @@ export const help = `dy buyin promotion-strategy-recover — recover a closed co
   --product <id>       the product whose strategy this is (digits), as "buyin delivered-products" prints it (productId)
   --id <id>            ONE strategy id (digits), as "buyin promotion-strategy-state --product <id>" prints it (strategyId): the drawer has no batch form for 恢复推广
 ${AGREEMENT_HELP.replace('"to": …, "from": …', '"to": "recover", "from": "<the state text a preview printed>"')}  (--product is still given; one target)
-${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
+${DESIGNATED_FLAG_HELP}${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
   --out <file>         write the JSON result to a file (checked before anything is sent: a write is not sent when its result cannot be saved)
 
 Platform function: 推广管理 › 已推广商品 › 查看 › 策略, "恢复推广" of a row — the page's StrategyRecover. It is the way back of "buyin promotion-strategy-close" while the platform offers
@@ -67,7 +67,7 @@ export async function run(opts, ctx) {
             const noChange = s.offered.includes(OP.CLOSE) && !offersRecover;
             const blocked = [];
             // a strategy that names its creators is outside this loop (promotion-strategy-common.mjs says why)
-            const designated = designatedRefusal(s.kind, 'recover it');
+            const designated = designatedRefusal(s.kind, 'recover it', { allowed: opts.designated === true, flag: DESIGNATED_FLAG });
             if (designated !== null) blocked.push(designated);
             if (!noChange && !offersRecover) {
                 blocked.push(s.grey.includes(OP.RECOVER)
@@ -80,7 +80,7 @@ export async function run(opts, ctx) {
                 matches: (v) => { const p = parseStrategyStateText(v); return p !== null && !p.offers.includes(OP.RECOVER) && (p.status === 1 || p.status === 4 || p.offers.includes(OP.CLOSE)); },
                 noChange, blocked,
                 previewDetail: blocked.length ? `blocked — ${blocked.join('; ')}; nothing is sent for it (${strategyWords(s)})`
-                    : `${strategyWords(s)} -> recover (恢复推广). State now: ${strategyStateText(s)}`,
+                    : `${strategyWords(s)} -> recover (恢复推广).${s.kind === 2 ? ` ${DESIGNATED_EFFECT.recover}.` : ''} State now: ${strategyStateText(s)}`,
             };
         },
         request: (strategyIds) => strategyRecoverRequest(strategyIds[0]),

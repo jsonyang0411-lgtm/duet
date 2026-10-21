@@ -75,6 +75,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { sleep } from '../../cdp.mjs';
 import { usageError } from '../../errors.mjs';
 import { readJson } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
@@ -403,6 +404,9 @@ export async function readPromotionRows(t, ids, { what = '推广管理 商品状
     // Every row has passed the row contract above; only the rows of the targets are read for what a write needs (the rest are counted, not used).
     const wanted = new Set(ids);
     const byProduct = new Map();
+    // The row's `apply_sample_conf.match_sample` (the page's 样品规则 gate: every captured row carries it as true / false): kept as a separate map, read leniently — only a true / false
+    // is kept, anything else is absent — so that no write that does not care for it can fail on it (the commands that print a warning for a false one read it from here).
+    const matchSample = new Map();
     let ignored = 0;
     list.forEach((row, i) => {
         if (!isDigits(row.product_id)) throw mismatch(what, `row ${i} has "product_id" as ${kindOf(row.product_id)}, not a text of digits`);
@@ -411,12 +415,29 @@ export async function readPromotionRows(t, ids, { what = '推广管理 商品状
         const rows = byProduct.get(s.productId) ?? [];
         rows.push(s);
         byProduct.set(s.productId, rows);
+        if (isObject(row.apply_sample_conf) && typeof row.apply_sample_conf.match_sample === 'boolean') matchSample.set(s.productId, row.apply_sample_conf.match_sample);
     });
-    return { byProduct, answered: list.length, total, ignored, size, complete: list.length === total };
+    return { byProduct, answered: list.length, total, ignored, size, complete: list.length === total, matchSample };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The answers
+
+/** The page's words for the strategy_type of a failed entry of StrategyCreate (smallShop StrategyType: AllKolStrategy 1, OrientKolStrategy 2, ConditionCircleStrategy 3). */
+export const STRATEGY_TYPE_WORDS = Object.freeze({ 1: '全部达人', 2: '指定达人', 3: '条件圈选达人' });
+
+/**
+ * A reason text the platform sends as HTML (the create page's failure modal renders `pro_error_reason` with dangerouslySetInnerHTML), as plain text: tags removed (a line break
+ * or a block end becomes a space), the entities &nbsp; &lt; &gt; &quot; &#39; &apos; and &amp; decoded (the last one last, so that "&amp;lt;" is "&lt;" and not "<"), runs of
+ * white space made one space. Anything that is not a text is the empty text. Entities are decoded AFTER the tags are removed: an escaped "&lt;b&gt;" is text, not a tag.
+ */
+export function plainReason(value) {
+    if (typeof value !== 'string') return '';
+    return value
+        .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
+        .replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&amp;/gi, '&')
+        .replace(/\s+/g, ' ').trim();
+}
 
 const NON_EMPTY = (v) => v !== undefined && v !== null && v !== false && v !== 0 && v !== '' && !(Array.isArray(v) && v.length === 0)
     && !(isObject(v) && Object.keys(v).length === 0);
@@ -579,7 +600,13 @@ export function parseAnswer(kind, data, { expectedIds, idKind, endpointName, con
         for (const e of Array.isArray(errs) ? errs : []) {
             const id = isObject(e) && isDigits(e.product_id) ? e.product_id : undefined;
             if (id !== undefined) named.add(id);
-            errorDetails.push({ ...(id !== undefined ? { [idKind]: id } : {}), msg: isObject(e) ? firstText(e.error_msg, e.msg, e.message, e.error_reason, e.reason) : typeof e === 'string' ? e : '' });
+            // The create page's failure modal shows `pro_error_reason` (an HTML text, rendered with dangerouslySetInnerHTML) as THE reason and the entry's `strategy_type` as the kind of
+            // strategy that failed (1 全部达人, 2 指定达人, other 按条件选达人): the reason is read with its tags stripped and its entities decoded, and the kind is kept in the text.
+            // CITE 481_ab448a41d8.js @204429 dataIndex:"pro_error_reason",render:(e,i)=>{var t;return(0,o.jsx)("div",{className:v.Z.error_wrapper,children:(0,o.jsx)("div",{dangerouslySetInnerHTML
+            // CITE 481_ab448a41d8.js @203618 dataIndex:"strategy_type",render:e=>1===e?"\u5168\u90E8\u8FBE\u4EBA":2===e?"\u6307\u5B9A\u8FBE\u4EBA":"\u6309\u6761\u4EF6\u9009\u8FBE\u4EBA"
+            const said = isObject(e) ? firstText(plainReason(e.pro_error_reason), e.error_msg, e.msg, e.message, e.error_reason, e.reason) : typeof e === 'string' ? e : '';
+            const kind = isObject(e) && Number.isInteger(e.strategy_type) ? `(strategy_type ${e.strategy_type}${Object.hasOwn(STRATEGY_TYPE_WORDS, e.strategy_type) ? `: ${STRATEGY_TYPE_WORDS[e.strategy_type]}` : ''})` : '';
+            errorDetails.push({ ...(id !== undefined ? { [idKind]: id } : {}), msg: [said, kind].filter((x) => x !== '').join(' ') });
         }
         // How many products got a strategy: data.succ_product_count, which the two popups of this endpoint read. The CREATE PAGE's own submit — the page this command's body comes from —
         // does not read it: it counts an answer as a success when error_strategy is an empty LIST, and reads data.succ_strategy_count (strategies, not products) only to report. So an
@@ -729,6 +756,9 @@ export function oneCommissionValue(targets) {
  * The command's own module keeps its usage checks, its help and the citation of the code its `evaluate` and `request` follow.
  * A read-back that finds NO row is a value only when the answer was complete (see readPromotionRows): then the row is observed as absent (null).
  */
+/** The pauses between the re-reads of rows that do not show a change yet, for a command that says when its change shows (`spec.settled`). */
+export const PROMOTION_READ_BACK_WAITS_MS = Object.freeze([3000, 6000, 10000, 15000]);
+
 export async function runPromotionWrite(spec, opts, ctx) {
     checkOut(opts);
     const t = await makeWriteTransport(SITE, opts, ctx); // the page transport: a write never obeys DY_TRANSPORT and --transport http is refused here
@@ -830,12 +860,26 @@ export async function runPromotionWrite(spec, opts, ctx) {
             send: (accepted) => sendWrite(t, SITE, requestOf(accepted)),
             parse: (data, o) => parseAnswer(spec.answer(o.expectedIds.length), data, { ...o, idKind: spec.answerKey }),
             verify: async (asked) => {
-                const again = await readPromotionRows(t, asked.map((p) => p.id));
                 const observed = new Map();
-                for (const p of asked) {
-                    const rows = again.byProduct.get(p.id) ?? [];
-                    if (rows.length === 1) observed.set(p.id, rows[0]);
-                    else if (rows.length === 0 && again.complete) observed.set(p.id, null); // absent, and the answer holds every row it counts
+                const readInto = async (plans) => {
+                    const again = await readPromotionRows(t, plans.map((p) => p.id));
+                    for (const p of plans) {
+                        const rows = again.byProduct.get(p.id) ?? [];
+                        if (rows.length === 1) observed.set(p.id, rows[0]);
+                        else if (rows.length === 0 && again.complete) observed.set(p.id, null); // absent, and the answer holds every row it counts
+                        else observed.delete(p.id);
+                    }
+                };
+                await readInto(asked);
+                // A command that knows when its change shows (spec.settled) has the rows that do not show it yet read again after a pause: the 已推广商品 table lags a little
+                // after a write (a commission raise of 2026-10-21 read the old value right after the write and the new one twenty seconds later). Reads only; the write is not sent again.
+                if (spec.settled) {
+                    for (const wait of PROMOTION_READ_BACK_WAITS_MS) {
+                        const waiting = asked.filter((p) => observed.has(p.id) && observed.get(p.id) !== null && !spec.settled(observed.get(p.id), p));
+                        if (waiting.length === 0) break;
+                        await (ctx.sleep ?? sleep)(wait);
+                        await readInto(waiting);
+                    }
                 }
                 observedAfter = observed;
                 return observed;

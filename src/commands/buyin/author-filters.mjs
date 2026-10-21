@@ -25,7 +25,12 @@
 // SCHEMA_MISMATCH. The 达人榜's industry ids are the `value`s of its one group (the page passes the chosen one as indus_cate to the ranking; `buyin authors-rank` does
 // not take one yet).
 //
-// The other scenes in the page's enum (similar creators, product-to-creator, crowd packs, the strategy circle's 10007, …) are not offered: their requests were not
+// The scene `strategy` is the one the 推广管理 create page's 公开分层佣金 mode asks for its 圈选达人 conditions (the page's multi_level_strategy_v2, 10007; type 1 again): the request is
+// what the page's code builds, grade B, and its ANSWER HAS NEVER BEEN CAPTURED — the contract below is the square scene's, the same reading of the same endpoint. `buyin
+// promotion-strategy-create` reads it for the circle conditions of its agreement (the field names listed here are the keys a circle's conditions use there).
+// CITE 9124_c283a38c2f.js @5376 GetAuthorSquareFilter({req_scene:o.AuthorSquareReqScene.multi_level_strategy_v2,type:a.ContentType.All})
+// CITE smallShop_14614dd942.js @3615562 multi_level_strategy:10006,multi_level_strategy_v2:10007}
+// The other scenes in the page's enum (similar creators, product-to-creator, crowd packs, …) are not offered: their requests were not
 // captured. HTTP: the square family is mixed (its category lookup answered an unsigned request over HTTP, its ranking and peer lists were refused, 2026-09-29); this
 // endpoint was not tried: an empty 200 is reported as SCHEMA_MISMATCH, never as no data.
 
@@ -38,10 +43,11 @@ import { mismatch } from './data-common.mjs';
 import { choice } from './finance-common.mjs';
 
 export const PATH = '/square_pc_api/square/filter';
-/** The scenes offered, as { type, req_scene } (ContentType All 1; AuthorSquareReqScene kol_rank 8 / find_kol 1). */
+/** The scenes offered, as { type, req_scene } (ContentType All 1; AuthorSquareReqScene kol_rank 8 / find_kol 1 / multi_level_strategy_v2 10007). */
 export const SCENES = Object.freeze({
     rank: { type: '1', req_scene: '8', label: '达人榜 (its 行业 categories)', evidence: 'answer captured (A)' },
     square: { type: '1', req_scene: '1', label: '达人广场 quick filter', evidence: 'request captured, answer read from the page code (B)' },
+    strategy: { type: '1', req_scene: '10007', label: '策略圈选达人 (the circle conditions of 公开分层佣金)', evidence: 'request built from the page code (B); the answer was never captured' },
 });
 /** How deep children may nest before the answer is taken for a changed shape. */
 const MAX_DEPTH = 8;
@@ -50,7 +56,8 @@ export const options = { scene: { type: 'string' }, raw: { type: 'boolean' }, ..
 
 export const help = `dy buyin author-filters — the creator pages' filter dictionary: the 达人榜 industry categories or the 达人广场 filter panel (read only)
 
-  --scene <s>          rank (default: the 达人榜's 行业 categories — req_scene 8) | square (the 达人广场 quick filter — req_scene 1)
+  --scene <s>          rank (default: the 达人榜's 行业 categories — req_scene 8) | square (the 达人广场 quick filter — req_scene 1) | strategy (the circle
+                       conditions of the create page's 公开分层佣金 mode — req_scene 10007: the request is the page's code, the answer was never captured)
   --raw                return the platform's whole answer instead of the projection
   --no-open            do not open a background tab when no 百应 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
@@ -58,7 +65,8 @@ ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 Result: groups [{ name, fields: [{ name (the label), field (field_name: the key a filter sends), type, value, tooltip, childTypes, options: [the same,
 nested] }] }] and counts. For rank the one group's field values are the industry ids the 达人榜 page sends as indus_cate. A field without a text name, a
 list that is not a list or a nesting deeper than ${MAX_DEPTH} is SCHEMA_MISMATCH. Evidence: both requests were captured; the rank answer was captured whole (one
-group of 23 categories), the square answer only as the page's code reads it (the capture had cut it). Not verified: the square answer's real shape, other
+group of 23 categories), the square answer only as the page's code reads it (the capture had cut it), the strategy answer not at all (its request is the page's code;
+the field names it lists are the keys of a circle's conditions in "buyin promotion-strategy-create"). Not verified: the square and strategy answers' real shapes, other
 content types and scenes, and the HTTP form (an empty 200 is reported as SCHEMA_MISMATCH).
 `;
 

@@ -71,10 +71,13 @@ const ROW_SHAPE = Object.freeze({
         'return_ratio', 'seven_day_gmv', 'seven_day_order_num', 'seven_day_kol_num', 'over_limit', 'is_channel_main_product'],
     objects: {
         first_cate_v2: { keys: ['id', 'name'] },
-        cos_info: { keys: ['exist_ladder_cos', 'exist_fixed_cos'], lists: { cos_ratio_types: null } },
+        // cos_ratio_types: absent on the rows of products without any strategy (status 3 策略关闭, kol_type []): 33 of the 917 rows of the whole table read on 2026-10-21 (every captured row
+        // of 2026-09-28 had it); those rows lack all_cos_ratio_data too, and nothing else
+        cos_info: { keys: ['exist_ladder_cos', 'exist_fixed_cos'], optionalLists: { cos_ratio_types: null } },
         strategy_info: { keys: ['all_strategy_id', 'strategy_kol_num'], lists: { kol_type: null, kol_infos: {} } },
     },
-    lists: { all_cos_ratio_data: { keys: ['cos_ratio_type'], lists: { cos_range: null, cos_ratio_range_normal: null, cos_ratio_range_ad: null } } },
+    // absent on the strategy-less rows (status 3, kol_type []), with cos_info.cos_ratio_types: see above
+    optionalLists: { all_cos_ratio_data: { keys: ['cos_ratio_type'], lists: { cos_range: null, cos_ratio_range_normal: null, cos_ratio_range_ad: null } } },
     optional: {
         low_cos_limit_info: { keys: ['has_low_cos_strategy', 'low_cos_limit', 'is_low_cos_all_strategy'] },
         // Live sampling 2026-09-29: the container came on a real row WITHOUT estimate_exposure_kol_num, rights_type and rights_unlock (the

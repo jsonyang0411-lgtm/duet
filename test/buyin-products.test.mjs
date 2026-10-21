@@ -194,6 +194,25 @@ test('delivered-products: a legitimate empty answer is an empty, complete listin
     assert.equal(res.pages, 1);
 });
 
+test('delivered-products: a row of a product without any strategy (status 3, kol_type []) carries neither cos_info.cos_ratio_types nor all_cos_ratio_data (33 of 917 rows of the whole table, 2026-10-21): it is read, both are null; a list of another kind is still refused', async () => {
+    const bare = row(2);
+    delete bare.cos_info.cos_ratio_types;
+    delete bare.all_cos_ratio_data;
+    bare.status = 3;
+    bare.strategy_info.kol_type = [];
+    const r = await run([], fakeTransport(() => answer([row(1), bare], { total: 2 })));
+    assert.equal(r.code, 0, r.err);
+    const res = r.json();
+    assert.equal(res.rows.length, 2);
+    assert.equal(res.rows[1].cos.types, null);
+    assert.equal(res.rows[1].allCosRatio, null);
+    const odd = row(2);
+    odd.cos_info.cos_ratio_types = { a: 1 };
+    const o = await run([], fakeTransport(() => answer([odd], { total: 1 })));
+    assert.equal(o.code, 1);
+    assert.match(o.err, /has "cos_info\.cos_ratio_types" as an object, not a list/);
+});
+
 test('delivered-products: an answer that is not the captured shape is SCHEMA_MISMATCH (exit 1), never an empty list', async () => {
     const good = answer([row(1)]);
     const { data, ...noList } = good;
@@ -247,7 +266,6 @@ const CHANGED_PARTS = [
     ['cos_info is null', (r) => { r.cos_info = null; }, /has "cos_info" as null, not an object/],
     ['cos_info is missing', (r) => { delete r.cos_info; }, /has no "cos_info" object/],
     ['cos_info.cos_ratio_types is an object', (r) => { r.cos_info.cos_ratio_types = { a: 1 }; }, /has "cos_info.cos_ratio_types" as an object, not a list/],
-    ['cos_info.cos_ratio_types is missing', (r) => { delete r.cos_info.cos_ratio_types; }, /has no "cos_info.cos_ratio_types" list/],
     ['cos_info lost exist_fixed_cos', (r) => { delete r.cos_info.exist_fixed_cos; }, /has no "cos_info.exist_fixed_cos"/],
     ['strategy_info is missing while strategy_id stays', (r) => { delete r.strategy_info; }, /has no "strategy_info" object/],
     ['strategy_info is a string', (r) => { r.strategy_info = 'x'; }, /has "strategy_info" as a string, not an object/],
@@ -258,8 +276,8 @@ const CHANGED_PARTS = [
     ['strategy_info.kol_infos holds a text', (r) => { r.strategy_info.kol_infos = ['x']; }, /has "strategy_info.kol_infos\[0\]" as a string, not an object/],
     ['strategy_info lost strategy_kol_num', (r) => { delete r.strategy_info.strategy_kol_num; }, /has no "strategy_info.strategy_kol_num"/],
     ['all_cos_ratio_data is an object', (r) => { r.all_cos_ratio_data = { a: 1 }; }, /has "all_cos_ratio_data" as an object, not a list/],
-    ['all_cos_ratio_data is null', (r) => { r.all_cos_ratio_data = null; }, /has "all_cos_ratio_data" as null, not a list/],
-    ['all_cos_ratio_data is missing', (r) => { delete r.all_cos_ratio_data; }, /has no "all_cos_ratio_data" list/],
+    ['all_cos_ratio_data is a text (it may be absent, never another type)', (r) => { r.all_cos_ratio_data = '[]'; }, /has "all_cos_ratio_data" as a string, not a list/],
+    ['cos_info.cos_ratio_types is a text (it may be absent, never another type)', (r) => { r.cos_info.cos_ratio_types = '1'; }, /has "cos_info.cos_ratio_types" as a string, not a list/],
     ['all_cos_ratio_data holds a null', (r) => { r.all_cos_ratio_data = [null]; }, /has "all_cos_ratio_data\[0\]" as null, not an object/],
     ['all_cos_ratio_data holds a text', (r) => { r.all_cos_ratio_data = ['x']; }, /has "all_cos_ratio_data\[0\]" as a string, not an object/],
     ['an all_cos_ratio_data entry lost cos_range', (r) => { delete r.all_cos_ratio_data[0].cos_range; }, /has no "all_cos_ratio_data\[0\].cos_range" list/],

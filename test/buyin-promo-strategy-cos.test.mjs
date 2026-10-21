@@ -392,7 +392,7 @@ test(`${NAME}: the ONE-strategy edit follows the row edit's own switches, not th
 });
 
 test(`${NAME}: a DESIGNATED-creator strategy (valid_kol_range 2) is refused — it names its creators, so a commission change reaches them; nothing is sent for it (one strategy or a batch, preview or run); the other kinds are acted on; the help says which`, async () => {
-    const reason = /kind 2 \(指定达人\): a designated-creator strategy names its creators, so to change its commission reaches them — outside this loop, which does not model the page's own rules for that kind \(use the page's strategy drawer\)/;
+    const reason = /kind 2 \(指定达人\): a designated-creator strategy names its creators, so to change its commission reaches them — outside this loop, which does not model the page's own rules for that kind \(use the page's strategy drawer, or use "buyin promotion-strategy-edit-designated --product <product id> --id <strategy id> --to <commission>", which changes a designated strategy the way the page's edit page does\)/;
     const DUAL = ['--product', pid(1), '--id', dstrat(1), '--to', '30', '--ad-to', '40'];
     for (const [label, argv, rowOf] of [['a fixed designated strategy', ONE, (over) => fixedRow(1, over)], ['a double designated strategy', DUAL, (over) => dualRow(1, over)]]) {
         for (const execute of [false, true]) {

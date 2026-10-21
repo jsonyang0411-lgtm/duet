@@ -74,15 +74,28 @@
 // <product id>` (the drawer's list; `createdStrategies` in the result and a verified item's detail also show the strategy_id the main table reads after the create), then
 // `buyin promotion-strategy-close --product <product id> --id <strategy id>` closes it (reversible: `buyin promotion-strategy-recover`) or `buyin promotion-strategy-delete` deletes
 // it (cannot be undone). `buyin promotion-delete` removes the whole promotion with its strategies, and only while it is not promoting.
+//
+// THE LAYERED PUBLIC CREATE (公开分层佣金; added 2026-10-20, verified OFFLINE only, never run against the platform, real execution NOT authorized, evidence grade B). Beside the fixed commission
+// above the command takes what the layered create page's 公开分层佣金 mode offers: a DOUBLE commission for the default (其余达人) strategy (--to N/M, with --ad-requirement), and 圈选达人
+// strategies (the agreement's "circles": each { conditions, to, note }, at most four in one create: the page's add button stops there). Such a request is the body of the page's layered builder
+// `v` — one value for every product, the default carries no end_time, the circles carry the long-term constant (the page has no end time in this mode: --end takes "long" only) — and not the
+// body above; every other input (a fixed commission for the all-creator strategy, per product or not) is sent as it always was, byte for byte, and makes none of the reads below. The layered flow reads the shop's switches (is_multi_level must be true), getPromotionData (the page's own rows: which
+// products it offers the mode for — see promotion-layered-common.mjs —, the subsidy agreement, which this tool never signs), allKolCosLimit (the page's bounds) and, for circles, the filter
+// (GET /square_pc_api/square/filter, type 1, req_scene 10007: the circle conditions are named by its field names and converted as the page converts them,
+// promotion-circle-conditions.mjs); then reads each product's strategy drawer before and after the send (the new circle strategies are a set difference). The whole of it is in
+// promotion-public-layered.mjs.
+// CITE 481_ab448a41d8.js @192857 var S=null!==(e=null==j?void 0:j.strategies)&&void 0!==e?e:[],C=(0,M.d4)({strategies:S,publicModeState:Y});if(C){d.ZP.error(C);return}if(!en||(yield B(S,en))){var I=(0,g.O4)(),A=(0,g.fF)(),D=S.some(e=>e.cos_ratio_typ
+// CITE 481_ab448a41d8.js @172490 v=e=>{var{productIds:i,strategyProductCount:t,strategies:o,adRequirement:n,endTime:l,publicModeState:r}=e,d=o.find(e=>e.is_default),a=o.filter(e=>!e.is_default);return{is_check_swap:!0,product_ids:i,all_kol_strategy:
 
 import { usageError } from '../../errors.mjs';
+import { layeredPublicInput, runPublicLayered } from './promotion-public-layered.mjs';
 import {
     COMMISSION_BASIS, MAX_TARGETS, OUTCOME_HELP, TRANSPORT_HELP, TRANSPORT_NOTE, WRITE_HELP, AGREEMENT_OPTIONS, TRANSPORT_OPTIONS, WRITE_OPTIONS,
     commissionOf, readTargetInput, runPromotionWrite, statusWords, strategyCreateRequest,
 } from './promotion-write-common.mjs';
 
 export const options = {
-    id: { type: 'string' }, to: { type: 'string' }, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+    id: { type: 'string' }, to: { type: 'string' }, 'ad-requirement': { type: 'string' }, end: { type: 'string' }, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
 export const help = `dy buyin promotion-strategy-create — CREATE the public (all-creator) commission strategy of promoted products that have none (WRITE: a preview unless --execute)
@@ -92,6 +105,14 @@ export const help = `dy buyin promotion-strategy-create — CREATE the public (a
                        per-product range; the per-product range, allKolCosLimit with the product ids, is not read here and the platform decides); one value for every id
   --agreement <file>   the written agreement as a JSON file: { "targets": [ { "id": "<product id>", "to": <commission>, "note": "…" } ] } — instead of --id/--to; each
                        target may have its own commission; a create has no current value, so "from" is refused
+  --to <n>/<m>         (公开分层佣金) a DOUBLE commission for the default (其余达人) strategy: 日常佣金 n / 投放期佣金 m, whole percents — only on the layered create page (the shop's
+                       is_multi_level) and only where the shop is offered it (is_ad_double_cos); one value for every product
+  --ad-requirement <l> (a double commission only, optional) 投放内容要求: 1 真人出镜, 2 本人口播, 3 必须原创 (the numbers or the words, comma separated); the same for every double strategy of the request
+  --end <e>            (the layered mode) "long" only: the page has no end time for 公开分层佣金 (佣金策略为公开分层佣金时不允许设置结束时间), so every circle is long-term
+                       (3000-01-01 00:00:00, what the page's submit sends) and any other value is refused with the page's sentence
+                       the agreement may also hold, for the layered mode: "circles": [ { "conditions": { "<field_name of the filter>": value | [values] }, "to": 25 | "20/30", "note": "…" } ]
+                       (at most 4 in one create), "end": "long", "adRequirement": [1, 3]; the conditions are named by the fields of "buyin author-filters --scene strategy" and each circle must
+                       narrow at least one of them (请选择达人圈选条件)
 ${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
   --out <file>         write the JSON result to a file (checked before anything is sent: a write is not sent when its result cannot be saved)
 
@@ -111,12 +132,27 @@ verified item's detail also show the strategy_id the main table reads after the 
 (reversible: "buyin promotion-strategy-recover") or "buyin promotion-strategy-delete" (cannot be undone).
 Not enforced here (the platform decides): the product's own commission range, the low-commission minimum. Not verified: the request itself (a capture of the create page's own
 submit would confirm it), what the platform answers, what a status-3 row looks like before and after.
+The LAYERED mode (a double default, circles; verified offline only, never run against the platform, real execution not authorized): the body is the page's layered builder, not the one
+above. It reads the shop's switches (is_multi_level must be true), getPromotionData (the products of the create form: a product that asks for the subsidy agreement is blocked — this tool
+never signs an agreement —, and the page's rule for which products 公开分层佣金 is offered for: no product with circles, and all products with a public commission — then the default is
+READ-ONLY, --to is refused and at least one circle is required — or none — then the default is required and circles are optional; any product with circles or a mixed selection is blocked),
+allKolCosLimit (the page's bounds of its strategy rows: the highest lower_limit to the lowest upper_limit of the products' cos_ratio_limit, or — with none — their low-commission minimum to 80)
+and, for circles, the strategy filter; each product's strategy drawer is read before and after (the read-back: the default through the row as always — and, for a double default with a
+投放内容要求, through its new kind-1 strategy —, the circles as the new kind-3 strategies of the drawer: exactly the requested ones by commission and end, carrying the sent conditions
+(circle_condition.condition_circle_info, compared as numbers / digit texts and lists in any order; a row that does not carry them leaves the circle at ACCEPTED_UNVERIFIED, "conditions not
+compared"), never as a success when the list is not complete). In the shop's low-commission EFFECT period the page refuses a value below the products' highest low_cos_limit and this command
+refuses it too (in the WARNING period the preview only warns). Samples of the 样品规则 are never saved here (a product whose match_sample is false is said in the preview).
+The page adds open_status (the 可屏蔽达人 scope, default 全部) to the layered body for a shop whose scope is editable: this command never sends it, and a shop that needs it may see the
+platform refuse or default it.
 
 ${TRANSPORT_NOTE}
 
 ${OUTCOME_HELP}`;
 
 export async function run(opts, ctx) {
+    // A double default, circles, --end or --ad-requirement ask for the layered public create (promotion-public-layered.mjs); every other input is what this command has always done.
+    const layered = layeredPublicInput(opts);
+    if (layered !== null) return runPublicLayered(layered, opts, ctx);
     const given = readTargetInput(opts, { hasValue: true });
     for (const x of given) if (x.from !== null) throw usageError(`target ${x.id}: a create has no current value to approve: leave "from" out`);
     const targets = given.map((x) => ({ id: x.id, to: commissionOf(x.to, `target ${x.id}: to`, { basis: COMMISSION_BASIS.create }), from: null }));

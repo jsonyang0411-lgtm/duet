@@ -146,7 +146,7 @@ export async function run(opts, ctx) {
             const noChange = s.cosRatioType === (dual ? 3 : 1) && current === desired && (target.from === null || target.from === current) && pending === null;
             const blocked = [];
             // a strategy that names its creators is outside this loop (promotion-strategy-common.mjs says why)
-            const designated = designatedRefusal(s.kind, 'change its commission');
+            const designated = designatedRefusal(s.kind, 'change its commission', { instead: 'use "buyin promotion-strategy-edit-designated --product <product id> --id <strategy id> --to <commission>", which changes a designated strategy the way the page\'s edit page does' });
             if (designated !== null) blocked.push(designated);
             // which commission kind the strategy has (this command does not switch it)
             if (s.cosRatioType === null) blocked.push('the row does not say its commission type (cos_ratio.cos_ratio_type), so it cannot be told what kind of commission it is');

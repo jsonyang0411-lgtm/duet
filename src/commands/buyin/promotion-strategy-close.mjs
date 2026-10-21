@@ -35,11 +35,11 @@ import {
     AGREEMENT_HELP, AGREEMENT_OPTIONS, OUTCOME_HELP, TRANSPORT_HELP, TRANSPORT_NOTE, TRANSPORT_OPTIONS, WRITE_HELP, WRITE_OPTIONS, strategyCloseRequest,
 } from './promotion-write-common.mjs';
 import {
-    KINDS_HELP, OP, STRATEGY_MAX_TARGETS, designatedRefusal, offersWords, parseStrategyStateText, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords,
+    DESIGNATED_EFFECT, DESIGNATED_FLAG, DESIGNATED_FLAG_HELP, DESIGNATED_OPTION, KINDS_HELP, OP, STRATEGY_MAX_TARGETS, designatedRefusal, offersWords, parseStrategyStateText, readStrategyTargets, runStrategyWrite, strategyStateText, strategyWords,
 } from './promotion-strategy-common.mjs';
 
 export const options = {
-    product: { type: 'string' }, id: { type: 'string' }, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
+    product: { type: 'string' }, id: { type: 'string' }, ...DESIGNATED_OPTION, ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
 export const help = `dy buyin promotion-strategy-close — close commission strategies of one promoted product (WRITE: a preview unless --execute)
@@ -47,7 +47,7 @@ export const help = `dy buyin promotion-strategy-close — close commission stra
   --product <id>       the product whose strategies these are (digits), as "buyin delivered-products" prints it (productId)
   --id <ids>           strategy ids (digits, comma separated, at most ${STRATEGY_MAX_TARGETS}), as "buyin promotion-strategy-state --product <id>" prints them (strategyId)
 ${AGREEMENT_HELP.replace('"to": …, "from": …', '"to": "close", "from": "<the state text a preview printed>"')}  (--product is still given)
-${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
+${DESIGNATED_FLAG_HELP}${WRITE_HELP}${TRANSPORT_HELP}  --no-open            do not open a background tab when no 百应 tab is open
   --out <file>         write the JSON result to a file (checked before anything is sent: a write is not sent when its result cannot be saved)
 
 Platform function: 推广管理 › 已推广商品 › 查看 › 策略, "关闭" of a row / "批量关闭" of a selection — the page's StrategyClose. It closes the strategy (关闭展示策略); it deletes nothing
@@ -84,14 +84,14 @@ export async function run(opts, ctx) {
             const noChange = s.offered.includes(OP.RECOVER) && !offersClose;
             const blocked = [];
             // a strategy that names its creators is outside this loop (promotion-strategy-common.mjs says why)
-            const designated = designatedRefusal(s.kind, 'close it');
+            const designated = designatedRefusal(s.kind, 'close it', { allowed: opts.designated === true, flag: DESIGNATED_FLAG });
             if (designated !== null) blocked.push(designated);
             if (!noChange && !offersClose) {
                 blocked.push(s.grey.includes(OP.CLOSE)
                     ? 'the row shows 关闭 greyed out: the platform disables it'
                     : `the row does not offer 关闭 (it offers ${offersWords(s)}): the page enables 关闭 only where the platform offers it`);
             }
-            const notes = [NEXT_DAY, ...(s.kind === 1 ? [ALL_CREATORS] : []), ...(s.source === 6 ? [SECKILL] : [])];
+            const notes = [NEXT_DAY, ...(s.kind === 1 ? [ALL_CREATORS] : []), ...(s.kind === 2 ? [DESIGNATED_EFFECT.close] : []), ...(s.source === 6 ? [SECKILL] : [])];
             return {
                 desired: 'closed: 关闭 no longer offered, and 恢复推广 offered',
                 // the POSITIVE state only: a strategy that has ended (status 2 / 3) offers no 关闭 either, and it may simply have run out, whatever the platform did with the write

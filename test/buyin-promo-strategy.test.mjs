@@ -720,10 +720,35 @@ test('promotion-strategy-delete: IT CANNOT BE UNDONE and says so — irreversibl
     assert.match(deleteCmd.help, /"buyin promotion-strategy-close"\s+is the reversible way to stop a strategy/);
 });
 
+test('--designated (the user\'s decision of 2026-10-20): close, recover and delete act on a designated-creator strategy exactly where its row offers the action, the preview says what the page says it does to the creators it names, and the commission command still refuses it', async () => {
+    const EFFECT = { close: /the page says a close takes effect at 00:00 the next day and that the creators it names are notified then/, recover: /recovering it puts its commission back for the creators it names/, delete: /after a delete the cooperating creators' information under that commission can no longer be viewed/ };
+    for (const kind of KINDS) {
+        const pre = makePlatform({ rows: [], strategies: strategies(kind, 1, 1, 1, { valid_kol_range: 2 }) });
+        const preview = closed(await go(kind, [...argvFor(kind, 1), '--designated'], pre));
+        assert.equal(item(preview, dstrat(1)).blocked, false, kind);
+        assert.match(item(preview, dstrat(1)).detail, EFFECT[kind], kind);
+        assert.equal(pre.writes.length, 0, `${kind}: a preview sends nothing`);
+        const p = makePlatform({ rows: [], strategies: strategies(kind, 1, 1, 1, { valid_kol_range: 2 }) });
+        const r = closed(await go(kind, [...argvFor(kind, 1), '--designated', '--execute'], p));
+        assert.equal(p.writes.length, 1, kind);
+        assert.equal(item(r, dstrat(1)).outcome, 'VERIFIED_SUCCESS', `${kind}: ${item(r, dstrat(1)).detail}`);
+        assert.equal(applied(kind, p, 1), true, kind);
+        assert.match(CMD[kind].help, /--designated\s+act on a designated-creator strategy \(kind 2, 指定达人\) too/, kind);
+    }
+    // the row's own operations still decide: a designated strategy whose row does not offer 关闭 is blocked with --designated too
+    const grey = makePlatform({ rows: [], strategies: strategies('close', 1, 1, 1, { valid_kol_range: 2, operations: [{ type: 3 }, { type: 1, is_grey: true }] }) });
+    const g = closed(await go('close', [...argvFor('close', 1), '--designated', '--execute'], grey));
+    assert.equal(grey.writes.length, 0);
+    assert.match(item(g, dstrat(1)).detail, /the row shows 关闭 greyed out/);
+    // the flag does not exist on the commission command: it is an unknown option there
+    const cos = await import('../src/commands/buyin/promotion-strategy-cos-ratio.mjs');
+    assert.equal(Object.hasOwn(cos.options, 'designated'), false);
+});
+
 test('close, recover and delete REFUSE a designated-creator strategy (valid_kol_range 2) — it names its creators, so the action reaches them; nothing is sent for it (preview and run), the other kinds are acted on, and the help says which instead of "never touched"', async () => {
     const ACTION = { close: 'close it', recover: 'recover it', delete: 'delete it' };
     for (const kind of KINDS) {
-        const reason = new RegExp(`kind 2 \\(指定达人\\): a designated-creator strategy names its creators, so to ${ACTION[kind]} reaches them — outside this loop, which does not model the page's own rules for that kind \\(use the page's strategy drawer\\)`);
+        const reason = new RegExp(`kind 2 \\(指定达人\\): a designated-creator strategy names its creators, so to ${ACTION[kind]} reaches them — outside this loop, which does not model the page's own rules for that kind \\(use the page's strategy drawer, or pass --designated to ${ACTION[kind]} with this command — the platform's own offer on the row still decides\\)`);
         for (const execute of [false, true]) {
             const p = makePlatform({ rows: [], strategies: strategies(kind, 1, 1, 1, { valid_kol_range: 2 }) });
             const r = closed(await go(kind, [...argvFor(kind, 1), ...(execute ? ['--execute'] : [])], p));

@@ -87,11 +87,30 @@ export const KIND = Object.freeze({ ALL: 1, DESIGNATED: 2, CIRCLE: 3 });
  * CITE 1598_ba00bc86b5.js @386622 case w.ON.DELETE_DAREN:if(!(null==i?void 0:i.strategy_id))return;d.ZP.warning({closable:!0,title:"确认移除合作达人？",content:"移除后，达人无法继续享受该佣金率，确认移除？",onOk:(0,n._)(function*(){var e,t,n;yield s.buyin_plan_api_serviceClient.StrategyEdit({strategy_id:i.strategy_id||"",is_check_swap:!0,del_users:[{app
  * CITE 1598_ba00bc86b5.js @387704 "无法直接修改佣金率，请选择变更推广策略？"]}),content:(0,a.jsx)("span",{style:{paddingLeft:"31px",display:"block"},children:"当前指定达人策略包含了多个达人，无法直接修改佣金率，只能对当前达人变更策略"}),onOk:(0,n._)(function*(){(0,N.HK)("click_button",{button_for:"confirm_move_strategy",page_name:"变更推广策略"}),er(i),eo(!0)}),okButtonProps:{type:"de
  */
-export function designatedRefusal(kind, action) {
-    if (kind !== KIND.DESIGNATED) return null;
+export function designatedRefusal(kind, action, { allowed = false, flag = null, instead = null } = {}) {
+    if (kind !== KIND.DESIGNATED || allowed) return null;
     return `kind 2 (指定达人): a designated-creator strategy names its creators, so to ${action} reaches them — outside this loop, which does not model the page's own rules for that kind `
-        + '(use the page\'s strategy drawer)';
+        + `(use the page's strategy drawer${flag === null ? '' : `, or pass ${flag} to ${action} with this command — the platform's own offer on the row still decides`}${instead === null ? '' : `, or ${instead}`})`;
 }
+
+/**
+ * The opt-in of the three drawer actions that may act on a designated-creator strategy (close, recover, delete; the user's decision of 2026-10-20, so that a strategy made by
+ * `promotion-strategy-create-designated` can be stopped or removed with the tools). Without it a kind-2 strategy is refused as before; with it the strategy is acted on exactly where
+ * its row offers the action (the page's own switch), and the preview says what the page says the action does to the named creators. The commission commands take no such flag.
+ */
+export const DESIGNATED_FLAG = '--designated';
+export const DESIGNATED_OPTION = Object.freeze({ designated: { type: 'boolean' } });
+/** What the page says each action does to the creators a designated strategy names (its own dialogs), for the preview of an opted-in run. */
+export const DESIGNATED_EFFECT = Object.freeze({
+    close: 'a designated-creator strategy: the page says a close takes effect at 00:00 the next day and that the creators it names are notified then',
+    recover: 'a designated-creator strategy: recovering it puts its commission back for the creators it names',
+    delete: 'a designated-creator strategy: the page says that after a delete the cooperating creators\' information under that commission can no longer be viewed',
+});
+/** The help line of the opt-in, for close / recover / delete. */
+export const DESIGNATED_FLAG_HELP = `  ${DESIGNATED_FLAG}         act on a designated-creator strategy (kind 2, 指定达人) too — without it such a strategy is refused; with it the row's own operations still decide,
+                       and the preview says what the page says the action does to the creators it names (this is how a strategy made by promotion-strategy-create-designated
+                       is stopped or removed with the tools)
+`;
 
 /** The sentence every strategy command's help carries about the kinds it acts on (one wording, so that the five say the same). */
 export const KINDS_HELP = [
@@ -201,10 +220,10 @@ export const strategyListRequest = (productId, page, pageSize) => buildRequest({
     site: SITE, path: '/pc/api/strategy/getStrategyList', query: { page: String(page), status: '0', product_id: productId, pageSize: String(pageSize) },
 });
 
-/** One page of the list checked: `data` a list of rows that all pass strategyOf, `total` (optional) a count. */
-function strategyPage(json, what, offset) {
+/** One page of the list checked: `data` a list of rows that all pass strategyOf (or the caller's `project`, which starts from it), `total` (optional) a count. */
+function strategyPage(json, what, offset, project = strategyOf) {
     const list = rowsField(json, 'data', what);
-    const rows = list.map((row, i) => strategyOf(row, offset + i, what));
+    const rows = list.map((row, i) => project(row, offset + i, what));
     const total = totalField(json, 'total', what, { required: false });
     return { list: rows, total };
 }
@@ -212,14 +231,15 @@ function strategyPage(json, what, offset) {
 /**
  * ALL the strategies of a product the drawer lists (up to MAX_PAGES pages of 50): { byId: Map<id, row[]>, rows, total, complete, pages, duplicates }. `complete` is true only when
  * the platform said there is no more (a short last page, or the answer's own total reached) and nothing contradicts it (no repeated id, no more rows than the total): only then does
- * a strategy that has no row prove to be absent.
+ * a strategy that has no row prove to be absent. `project(row, i, what)` reads one row (default strategyOf); a caller that needs more of a row than strategyOf keeps (the ladder
+ * threshold, the ad requirement: the create-designated command's read-back) gives one that starts from strategyOf.
  */
-export async function readStrategyRows(t, productId, { what = '推广策略 (strategy drawer)' } = {}) {
+export async function readStrategyRows(t, productId, { what = '推广策略 (strategy drawer)', project = strategyOf } = {}) {
     let offset = 0;
     const listed = await readList({
         name: '百应推广策略', pageSize: PAGE_SIZE, limit: null, maxPages: MAX_PAGES, firstPage: 1, rowKey: (r) => r.strategyId,
         readPage: async (page, pageSize) => {
-            const answer = strategyPage(await readJson(t, SITE, strategyListRequest(productId, page, pageSize), { what: `${what} page ${page}` }), `${what} page ${page}`, offset);
+            const answer = strategyPage(await readJson(t, SITE, strategyListRequest(productId, page, pageSize), { what: `${what} page ${page}` }), `${what} page ${page}`, offset, project);
             offset += answer.list.length;
             return answer;
         },

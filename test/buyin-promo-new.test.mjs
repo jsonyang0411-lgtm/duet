@@ -465,6 +465,44 @@ test('the lookup note says when the answer of the main-table read is not what on
 // ---------------------------------------------------------------------------------------------------------------------
 // The double commission of promotion-cos-ratio
 
+test('promotion-cos-ratio: the table lags after a raise (seen on 2026-10-21: the old value right after the write, the new one twenty seconds later) — the read-back reads it again after a pause and verifies once it shows; a decrease or a row with a pending marker is not waited for; a raise that never shows is ACCEPTED_UNVERIFIED after the four pauses; the write is sent once', async () => {
+    const lagging = (showOnRead) => {
+        let after = 0;
+        return makePlatform({
+            rows: [row(1)], write: 'ignored',
+            drift: (st) => {
+                if (st.writes.length === 0) return;
+                after += 1;
+                if (after === showOnRead) { st.rows[0].cos_ratio = 30; st.rows[0].cos_info.cos_ratio = 30; }
+            },
+        });
+    };
+    const late = lagging(3);
+    const r = closed(await go('promotion-cos-ratio', ['--id', pid(1), '--to', '30', '--execute'], late));
+    assert.equal(item(r, pid(1)).outcome, 'VERIFIED_SUCCESS', item(r, pid(1)).detail);
+    assert.deepEqual(late.sleeps, [3000, 6000]);
+    assert.equal(late.writes.length, 1);
+    const never = lagging(99);
+    const n = closed(await go('promotion-cos-ratio', ['--id', pid(1), '--to', '30', '--execute'], never));
+    assert.equal(item(n, pid(1)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(never.sleeps, [3000, 6000, 10000, 15000]);
+    assert.equal(never.writes.length, 1, 'the write is sent once, whatever the read-back waits');
+    // a decrease is scheduled for 00:00: nothing to wait for
+    const down = makePlatform({ rows: [row(1)], delayDecrease: true });
+    const d = closed(await go('promotion-cos-ratio', ['--id', pid(1), '--to', '10', '--execute'], down));
+    assert.equal(item(d, pid(1)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(down.sleeps, []);
+    // a raise whose row shows a pending marker after the write has its answer: no pause either
+    const marked = makePlatform({ rows: [row(1)], write: 'ignored', drift: (st) => { if (st.writes.length > 0) st.rows[0].cos_info.edit_cos = '30%'; } });
+    closed(await go('promotion-cos-ratio', ['--id', pid(1), '--to', '30', '--execute'], marked));
+    assert.deepEqual(marked.sleeps, []);
+    // a raise that shows at once is verified without a pause
+    const quick = makePlatform({ rows: [row(1)] });
+    const q = closed(await go('promotion-cos-ratio', ['--id', pid(1), '--to', '30', '--execute'], quick));
+    assert.equal(item(q, pid(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(quick.sleeps, []);
+});
+
 test('double commission: --to N --ad-to M is a type-3 edit_all on rows that already carry a double commission; the value is read back as "N/M" and restored the same way', async () => {
     const p = makePlatform({ rows: [dualRow(1, 28), dualRow(2, 26)] });
     const pre = closed(await go('promotion-cos-ratio', ['--id', ids(1, 2), '--to', '25', '--ad-to', '30'], p));
