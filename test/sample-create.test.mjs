@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { main } from '../src/cli.mjs';
 
 process.env.JST_READBACK_GAP_MS = '0';
+process.env.JST_GOODS_GAP_MS = '0';
 const ME = '900001';
 const TOKEN = `x.${Buffer.from(JSON.stringify({ coId: 100001, uid: Number(ME), exp: 4102444800 })).toString('base64url')}.y`;
 const SESSION = async () => ({ token: TOKEN, source: 'test', expiry: null });
@@ -367,4 +368,27 @@ test('logistics 列出快递代码；shop-goods 按标题找、按商品看 SKU'
   assert.equal(s.json.rows[1].productId, PRODUCT);
   assert.deepEqual(s.json.skus[0], { itemCode: 'T100-BLK', shopSkuId: '1700000000000000001', name: '测试贝雷帽 黑色', pic: 'b.jpg', price: 199, properties: '均码黑色', platformStock: 100 });
   assert.equal((await run(['shop-goods', '--platform', 'DY', '--product', PRODUCT], reads())).code, 2);
+});
+
+test('一张单几款商品：每款各搜一次、各取一次 SKU，按款分组进 goodsList', async () => {
+  const OTHER = '3600000000000000002';
+  const spec = { ...SPEC, goods: [...SPEC.goods, { platform: 'DY', shop: SHOP, product: OTHER, title: '测试药盒帽', sku: 'T200-PNK', qty: 1 }] };
+  const list = orderList(NEW_ORDER({ sampleOrderItemVo: { itemInfoVoList: [{ itemCode: 'T100-BLK', itemCount: 1 }, { itemCode: 'T100-WHT', itemCount: 2 }, { itemCode: 'T200-PNK', itemCount: 1 }] } }));
+  const r = await run(['sample-create', '--spec', specFile(spec), '--execute'], reads({
+    'POST /api/goods/shopManage/queryShopItemSpuListForDaren': (body) => ok(body.itemName === '测试药盒帽'
+      ? [{ ...SPU, shopStyleCode: OTHER, itemName: '测试药盒帽 羊毛' }] : [SPU]),
+    'POST /api/goods/shopItemDetail/queryShopItemSkuDetailInfo': (body) => ok({ itemSkuList: body.shopStyleCode === OTHER
+      ? [{ itemCode: 'T200-PNK', shopSkuId: '1700000000000000009', itemName: '测试药盒帽 粉色', salePrice: 300, originColourSpec: '均码粉色' }] : SKUS }),
+    'POST /api/market/daren/sampleOrder/list': list.route,
+    'POST /api/market/daren/sampleOrder/saveV3': () => { list.submit(); return ok({ successCount: 1, failCount: 0 }); },
+    'GET /api/market/daren/sampleOrder/loadBySampleOrderNo': () => LOADED({ goodsList: [
+      { productId: PRODUCT, skuList: [{ itemCode: 'T100-BLK', itemCount: 1 }, { itemCode: 'T100-WHT', itemCount: 2 }] },
+      { productId: OTHER, skuList: [{ itemCode: 'T200-PNK', itemCount: 1 }] }] }),
+  }));
+  assert.equal(r.json.outcome, 'VERIFIED_SUCCESS', r.err + r.out);
+  assert.equal(r.calls.filter((c) => c.key.endsWith('/queryShopItemSkuDetailInfo')).length, 2, '每款只取一次 SKU');
+  assert.equal(r.calls.filter((c) => c.key.endsWith('/queryShopItemSpuListForDaren')).length, 2, '每款只搜一次');
+  const goods = r.calls.find((c) => c.key.endsWith('/saveV3')).body.orders[0].goodsList;
+  assert.deepEqual(goods.map((g) => [g.productId, g.skuList.length]), [[PRODUCT, 2], [OTHER, 1]]);
+  assert.equal(r.json.totalCount, 4);
 });

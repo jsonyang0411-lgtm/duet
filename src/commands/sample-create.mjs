@@ -17,6 +17,8 @@ const SHOP_TYPES = { DY: 'TouTiaoFXG', XHS: 'Xiaohs' };
 const PRODUCT_ID = { DY: /^\d{6,25}$/, XHS: /^[0-9a-f]{24}$/i };
 const READBACK_TRIES = 3;
 const READBACK_GAP_MS = 2000; // 可用环境变量 JST_READBACK_GAP_MS 改（毫秒）
+// 一张单几十款时，每款要搜一次、取一次 SKU：款与款之间等一下，免得被限流（1016）。JST_GOODS_GAP_MS 可改
+const GOODS_GAP_MS = 500;
 const SPEC_KEYS = ['daren', 'logistics', 'receiver', 'goods', 'allowRepeat'];
 const RECEIVER_KEYS = ['name', 'phone', 'state', 'city', 'district', 'address'];
 const GOODS_KEYS = ['platform', 'shop', 'product', 'title', 'sku', 'qty'];
@@ -162,7 +164,9 @@ async function resolveGoods(client, specGoods, blocked) {
     groups.get(key).wanted.push({ sku: g.sku, qty: g.qty });
   }
   const out = [];
+  const gap = Number(process.env.JST_GOODS_GAP_MS ?? GOODS_GAP_MS);
   for (const g of groups.values()) {
+    if (out.length || blocked.length) await sleep(gap);
     const rows = await spuSearch(client, g);
     const spu = rows.find((r) => String(r.shopStyleCode) === g.product);
     if (!spu) {
