@@ -98,6 +98,10 @@ function findBody(args, platform) {
   return body;
 }
 
+// 找达人每页只能 20 条（页面的分页器只有 20）；连续请求会被限流，页与页之间要等
+const FIND_PAGE_SIZE = 20;
+const FIND_PAGE_GAP_MS = 4000; // 可用环境变量 JST_FIND_GAP_MS 改（毫秒）
+
 /** 去平台找达人：聚水潭的达人广场（抖音一千多万人），按销售额等条件筛。 */
 export const find = {
   name: 'find',
@@ -105,7 +109,7 @@ export const find = {
   flags: {
     platform: 'string', query: 'string', 'sales-min': 'string', 'sales-max': 'string',
     'live-avg-min': 'string', 'live-avg-max': 'string', 'fans-min': 'number', 'fans-max': 'number',
-    'not-added': 'boolean', category: 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', 'page-size': 'number',
+    'not-added': 'boolean', category: 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', pages: 'number',
   },
   help: `  --platform DY|XHS|KS|WXSPH          必填
   --query <文字>                      昵称或抖音号 / 小红书号（平台模糊匹配）
@@ -115,20 +119,44 @@ export const find = {
   --not-added                         只看还没加进我的达人的
   --category <类目,类目>              一级带货类目，按页面上的名字：服饰内衣、钟表配饰、鞋靴箱包、美妆……
   --price-min / --price-max <金额>    件单价（达人卖出的货平均每件多少钱），如 80
-  --page <n> --page-size <n>          分页（默认 1、20，每页最多 100）
+  --page <n>                          从第几页开始（默认 1）。平台每页固定 20 条（页面只给 20，传别的会返回空）
+  --pages <n>                         连着读几页（默认 1，最多 5）。页与页之间等 ${FIND_PAGE_GAP_MS / 1000} 秒：
+                                      连续请求会被限流（"请求太频繁"）；中途被限流就停下，交出已读到的
   输出：avgPrice 件单价；recentGoods 近 30 天带货的全部细分品类和占比（如 大衣 38.07%）；
   fans 粉丝画像（性别、年龄、人群、粉丝客单价）。
   筛选按平台的区间计算：比如 --sales-min 25w 会返回区间下限 ≥ 25 万的达人。`,
-  async run({ client, args }) {
+  async run({ client, args, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
     const platform = platformArg(args);
-    const res = await client.post(`${M}/daren/findDarenList`, findBody(args, platform));
-    return { platform, total: res.total, hasNext: res.hasNext, rows: (res.data || []).map(projectDaren) };
+    const first = args.page ?? 1;
+    const pages = args.pages ?? 1;
+    if (first < 1 || pages < 1 || pages > 5) throw usage('--page 从 1 开始，--pages 在 1 到 5 之间');
+    const rows = [];
+    let total = null;
+    let hasNext = false;
+    let stopped = null;
+    for (let i = 0; i < pages; i++) {
+      if (i > 0) await sleep(Number(process.env.JST_FIND_GAP_MS ?? FIND_PAGE_GAP_MS));
+      let res;
+      try {
+        res = await client.post(`${M}/daren/findDarenList`, findBody({ ...args, page: first + i, 'page-size': FIND_PAGE_SIZE }, platform));
+      } catch (e) {
+        // 第一页就失败照常报错；后面的页被限流，交出前面已经读到的
+        if (i === 0 || e.tag !== 'RISK') throw e;
+        stopped = `第 ${first + i} 页被限流，已停下：${e.message}`;
+        break;
+      }
+      total = res.total;
+      hasNext = res.hasNext;
+      rows.push(...(res.data || []).map(projectDaren));
+      if (!res.hasNext) break;
+    }
+    return { platform, total, pagesRead: Math.ceil(rows.length / FIND_PAGE_SIZE), hasNext, stopped, rows };
   },
 };
 
 /** 按号码精确找一位达人：先模糊搜，再只认号码完全相同的那一行。 */
 export async function lookupOne(client, platform, no) {
-  const res = await client.post(`${M}/daren/findDarenList`, findBody({ query: no, 'page-size': 20 }, platform));
+  const res = await client.post(`${M}/daren/findDarenList`, findBody({ query: no, 'page-size': FIND_PAGE_SIZE }, platform));
   const rows = (res.data || []).filter((r) => String(r.platformNo) === no);
   if (rows.length === 0) return { found: false, raw: null };
   if (rows.length > 1) throw new CliError(`号码 ${no} 对上了 ${rows.length} 位达人，不能确定是哪一位`, 1, 'AMBIGUOUS');

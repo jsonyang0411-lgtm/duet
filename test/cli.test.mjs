@@ -81,6 +81,14 @@ test('code 1006 判登录失效，退出码 77', async () => {
   assert.match(r.err, /NOT_LOGGED_IN/);
 });
 
+test('"请求太频繁"判限流，退出码 76', async () => {
+  const r = await run(['quota'], {
+    'GET /api/market/daren/common/monthlyAddQuota': () => ({ success: false, code: '5000', message: '[10001]请求太频繁啦，请稍后再试' }),
+  });
+  assert.equal(r.code, 76);
+  assert.match(r.err, /RISK/);
+});
+
 test('平台拒绝时退出码 1，带平台原话', async () => {
   const r = await run(['quota'], {
     'GET /api/market/daren/common/monthlyAddQuota': () => ({ success: false, code: '5000', message: '系统繁忙' }),
@@ -214,4 +222,23 @@ test('samples 默认不输出收件信息，--raw 才给原样数据', async () 
   assert.equal(raw.json.sensitive, true);
   assert.match(raw.out, /13900000000/);
   assert.equal((await run(['samples', '--status', 'LOST'], route)).code, 2);
+});
+
+test('find --pages：每页 20 条，中途被限流就停下并交出已读到的', async () => {
+  process.env.JST_FIND_GAP_MS = '0';
+  let n = 0;
+  const r = await run(['find', '--platform', 'DY', '--pages', '3'], {
+    'POST /api/market/daren/findDarenList': () => {
+      n += 1;
+      if (n === 2) return { success: false, code: '5000', message: '[10001]请求太频繁啦，请稍后再试' };
+      return ok([ROW], { total: 100, hasNext: true });
+    },
+  });
+  assert.equal(r.code, 0);
+  assert.equal(n, 2);
+  assert.equal(r.json.rows.length, 1);
+  assert.match(r.json.stopped, /第 2 页被限流/);
+  assert.equal(r.calls[0].body.pageSize, 20);
+  assert.equal((await run(['find', '--platform', 'DY', '--pages', '6'], {})).code, 2);
+  delete process.env.JST_FIND_GAP_MS;
 });

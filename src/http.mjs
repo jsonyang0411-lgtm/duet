@@ -45,6 +45,10 @@ export function createClient({ token, fetchImpl = globalThis.fetch, base = BASE 
       throw new CliError(`${url.pathname} 返回的不是 JSON（HTTP ${res.status}）`, 1, write ? 'INDETERMINATE' : 'FAILED');
     }
     if (LOGIN_CODES.has(String(data.code))) throw loginError(`聚水潭登录失效（${data.message}）：到调试版 Chrome 里重新登录`);
+    // 限流：2026-10-26 连续翻页时见到 code 5000 + "[10001]请求太频繁啦，请稍后再试"
+    if (/\[10001\]|请求太频繁|操作频繁/.test(String(data.message ?? ''))) {
+      throw riskError(`${url.pathname} 被限流（${data.message}）：停下，过几分钟再试，不要重试`);
+    }
     if (data.code !== '0000' || data.success === false) {
       const err = new CliError(`${url.pathname} 被平台拒绝：${data.message ?? '(无说明)'}（code ${data.code}）`, 1, 'REFUSED');
       err.platform = { code: data.code, message: data.message };
