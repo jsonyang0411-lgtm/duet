@@ -16,6 +16,7 @@ export const doctor = {
       expiresAt: session.expiry ? new Date(session.expiry).toISOString() : null,
       daysLeft: session.expiry ? +((session.expiry - Date.now()) / 86400000).toFixed(1) : null,
       companyId: payload.coId ?? null,
+      uid: payload.uid === undefined || payload.uid === null ? null : String(payload.uid), // 当前登录的子账号，--expect-uid 用它
       quota: q,
     };
   },

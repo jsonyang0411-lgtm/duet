@@ -3,7 +3,7 @@
 把聚水潭分销版（供应商，`sc.scm121.com`）「达人管理」里的读数据和少量写操作做成命令：`node bin/jst.mjs <命令>`。
 直接发 HTTP，不驱动页面；登录令牌从调试版 Chrome 现取，只在内存里用。Node 22 以上，零依赖。
 
-调用方是达人商务智能体（webot 仓库 `src/influencer/`）和「找达人的 Claude」。寄几样、找什么样的达人这些规则不在这里，只给数据。
+调用方是达人商务智能体（webot 仓库 `src/influencer/`）、webot 达人副驾驶的平台动作（`src/prm/platforms.py` 的 `jst.sample_order`）和「找达人的 Claude」。寄几样、找什么样的达人这些规则不在这里，只给数据。
 
 ## 上手
 
@@ -13,7 +13,7 @@
      --user-data-dir="$HOME/Library/Application Support/Google/Chrome-Debug"
    ```
    打开 https://sc.scm121.com/pages/daren/home 登录。端口不是 9333 时设 `JST_CDP_ENDPOINT`。
-2. `node bin/jst.mjs doctor`：显示令牌什么时候过期、本月添加额度。
+2. `node bin/jst.mjs doctor`：显示令牌什么时候过期、当前登录的子账号（`uid`）、本月添加额度。
 
 没有浏览器的机器：在有浏览器的机器上 `node bin/jst.mjs session-export --out ~/jst.session.json`，拷过去用 `--session-file` 或 `JST_SESSION_FILE`。文件里是登录令牌，权限 600，不进仓库。
 
@@ -21,7 +21,7 @@
 
 | 命令 | 做什么 | 读 / 写 |
 |---|---|---|
-| `doctor` | 令牌来源、过期时间、公司 ID、本月添加额度 | 读 |
+| `doctor` | 令牌来源、过期时间、公司 ID、当前子账号 `uid`、本月添加额度 | 读 |
 | `session-export --out <文件>` | 导出令牌 | 本地写文件 |
 | `quota` | 本月添加达人额度（这个账号每月 800） | 读 |
 | `mine --platform DY\|XHS` | 我的达人列表，带近 30 日销售数据；`--no` 按号码过滤 | 读 |
@@ -33,21 +33,26 @@
 | `goods-detail --style-code <款号>` | 一款的全部 SKU（颜色、尺码、商品编码）和每个 SKU 的库存、虚拟库存、可用库存 | 读 |
 | `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |
+| `logistics` | 寄样能选的快递和代码（顺丰有优惠陆运、到付、特快几种，建单写代码） | 读 |
+| `shop-goods --platform DY\|XHS` | 店铺商品（寄样单选的那种，只有「在售」的）：`--title` 按标题找（不给 `--shop` 时结果里有店铺 ID），`--shop` + `--product` 看一款的 SKU（ERP 商品编码、店铺 SKU ID、规格、售价、平台库存） | 读 |
+| `sample-create --spec <单子.json>` | 建一张寄样单。**默认只预览，`--execute` 才提交**；单子的写法见 `sample-create --help` 和下面「建寄样单」 | 写 |
 
 每个命令 `--help` 看参数。结果是一个 JSON 对象；`--out <文件>` 写进文件（权限 600）。
+几个人各用自己的子账号时，写命令加 `--expect-uid <uid>`（`doctor` 显示 `uid`）：浏览器里登录的不是这个子账号就退出码 79，一个请求都不发。
 手机号、微信号、收件人姓名电话地址默认不输出；`samples` / `sample` 加 `--raw` 才给平台原样的数据（结果里 `sensitive: true`）。
 
 **销售额**：平台给的是区间，单位元，换成 `{min, max, label}`。`-1 ~ -1` 是没数据（`available: false`，页面上的"-"）；上限 `0` 是没有上限（`max: null`，"1000万以上"）；字段整个缺失（`null`）是这个平台不提供这项。抖音看 `sales30d`；小红书没有 `sales30d`，看 `liveAvg`（直播场均销售额）。
 
-**写命令的结论**（`outcome`）：`PREVIEW` 预览；`VERIFIED_SUCCESS` 写了且读回确认；`ACCEPTED_UNVERIFIED` 平台收下、读回还没显示（过一会儿再读，不要重发）；`ALREADY_ADDED` 已经是目标状态，没发；`FAILED` 没写。写请求只发一次、不重试；没拿到应答报 `[INDETERMINATE]`，先读再决定。
+**写命令的结论**（`outcome`）：`PREVIEW` 预览；`VERIFIED_SUCCESS` 写了且读回确认；`ACCEPTED_UNVERIFIED` 平台收下、读回还没显示（过一会儿再读，不要重发）；`ALREADY_ADDED` 已经是目标状态，没发；`FAILED` 没写。写请求只发一次、不重试；没拿到应答报 `[INDETERMINATE]`，先读再决定。`sample-create` 的 `outcome` 还可能是 `INDETERMINATE`（提交没拿到应答、列表里也没找到新单：不要重发，先 `samples` 看），结果里 `done` 列出已经做了的写。
 
 | 退出码 | 意思 |
 |---|---|
 | 0 | 成功（含预览、已是目标状态） |
 | 1 | 失败、平台拒绝、结果不确定 |
 | 2 | 参数错误，什么都没发 |
-| 76 | 限流（平台原话"[10001]请求太频繁"）或验证页：停下，过几分钟再试 |
+| 76 | 限流（平台原话"[10001]请求太频繁"、`code 1016`"操作过于频繁"）、要人机验证（`code 1020…`）或验证页：停下，过几分钟再试，不要设法绕过 |
 | 77 | 登录失效（平台 `code 1006`，或令牌已过期）：到调试版 Chrome 重新登录 |
+| 79 | 登录的不是 `--expect-uid` 指定的子账号：什么都没发 |
 
 ## 接口（2026-10-26 侦察）
 
@@ -61,11 +66,26 @@
 | `POST /api/market/daren/findDarenList` | `find`、`lookup`、`add` 的查与读回 | 是（抖音池 1155 万、小红书 239 万；销售额、号码、未加入筛选） |
 | `POST /api/market/daren/addForFindDaren` | `add --execute`，请求体照页面「去平台找达人 → 加入」：`{platform, exportType: normal\|belong, addScene: "findDaren", darenList: [{platformUid, nickName, platform}]}` | 是：2026-10-26 加了 8 位抖音达人（normal），8 位都 `VERIFIED_SUCCESS`，`mine` 读回公司达人库 8 → 16 位，额度 800 → 792 |
 | `POST /api/goods/erpGoods/queryErpSpuPageForDaren`、`queryErpSpuItemStockInfo`、`queryErpItemDetailInfo`、`queryErpItemStockInfo` | `goods`、`goods-detail`（寄样单「添加商品」用的接口） | 是 |
-| `POST /api/market/daren/sampleOrder/list` | `samples`、`sample` | 是 |
+| `POST /api/market/daren/sampleOrder/list` | `samples`、`sample`、`sample-create` 找新单号 | 是 |
+| `GET /api/market/daren/logistics/querySampleLogisticsScope` | `logistics`、`sample-create` | 运营的建单脚本用过 |
+| `POST /api/goods/shopManage/queryShopItemSpuListForDaren`、`/api/goods/shopItemDetail/queryShopItemSkuDetailInfo` | `shop-goods`、`sample-create`（店铺商品，只返回在售的；只能按标题搜） | 运营的建单脚本用过 |
+| `POST /api/market/daren/simpleDarenListIncludeDict` | `sample-create` 找达人（`platformNoList` 号码 / `platformUidList` UID，精确；回来的行只认完全相同的） | 运营的建单脚本用过 |
+| `POST /api/market/daren/belongTo`、`receive/address/addressDetailList`、`receive/address/saveAddress` | `sample-create`：认领、查已存地址、新增地址 | 运营的建单脚本用过 |
+| `POST /api/market/daren/sampleOrder/checkHasRepeatForCreate`、`saveV3`，`GET loadBySampleOrderNo` | `sample-create`：查重、提交、按单号读回 | 运营的建单脚本用过（几十张单，2026-10） |
 
 寄样单的 ERP 订单号和运单号在 `erpOrderVoList`；2026-10-26 看到的已发货单这几项都是空的，页面上有「同步ERP订单数据」（`/daren/sampleOrder/syncErpOrder`），还没接。
 
-**还没做：建寄样单。** 页面用 `POST /api/market/daren/sampleOrder/saveV3`（`{orders: [...]}`，返回 `createTaskId` 再查任务结果），选商品走 `/api/goods/erpSkuDetail/queryAndFilterErpSkuDetailInfo`。请求体由多步表单组装，要等运营下次在页面上真建一张寄样单时抓下完整请求再做，不在真实账号上建测试单。
+## 建寄样单（sample-create）
+
+请求体照运营用这套接口真实建过几十张单的记录（2026-10，运营自己的建单脚本），**这个命令行还没在真实账号上提交过**：第一次 `--execute` 请挑一张能在寄样管理里审核时直接驳回的单，提交后到页面上核对。
+
+- 一张单 = 一位达人 + 一个收货地址 + 一个快递 + **一个店铺**里的一批 SKU。商品用店铺商品（`productType: SHOP_SPU`），按平台商品 ID 定位，同一个商品的 SKU 合在一项里。店铺 ID 写在单子里，不写死：每个子账号的店铺不一样（`shop-goods --title` 能看到店铺 ID）。
+- 达人只按号码或 UID 找（昵称是模糊搜，不用）。不在达人库就先加入（占本月额度）、没人跟进就认领到当前账号；**已经归别的账号跟进的不建**，请管理员先在页面上分配。
+- 收件人：单子里写了就找达人名下一模一样的地址，没有就新增；没写就要达人名下正好一个地址。电话预览时可以先不给，提交时必填。输出里收件人打码。
+- 寄过同款的（`checkHasRepeatForCreate`）不建，除非单子里写 `"allowRepeat": true`。
+- `saveV3` 的返回里没有单号：提交前记下寄样单列表最新 20 张，提交后找这位达人新多出来的那张，再按单号读回（`loadBySampleOrderNo`）核对达人、店铺、快递、每个 SKU 的数量，一致才是 `VERIFIED_SUCCESS`。
+- 库存：SKU 的 `platformStock` 是平台同步的数（常见虚拟的 100），不是仓库实际库存；有没有货看 `goods-detail`。
+- 还没做：往已有的单里加商品（要读出原单、合并、整单重存）、单里混几个店铺的商品。
 
 其他发现：「找达人」页会跳到 `sc.ttdahuo.com`，接口仍是 `pages.scm121.com`；前端一共引用了约 500 个 `/api/market` 接口，清单在侦察记录里（不进仓库）。
 

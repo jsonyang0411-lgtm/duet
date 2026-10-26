@@ -6,6 +6,8 @@ import { CliError, loginError, riskError } from './errors.mjs';
 
 export const BASE = 'https://pages.scm121.com';
 const LOGIN_CODES = new Set(['1006']);
+// 风控：code 1016「操作过于频繁」、1020xxx 要人机验证（2026-10 建寄样单时见过）
+const RISK_CODES = /^(1016|1020\d*)$/;
 const TIMEOUT_MS = Number(process.env.JST_TIMEOUT_MS) || 30000;
 
 export function createClient({ token, fetchImpl = globalThis.fetch, base = BASE } = {}) {
@@ -46,7 +48,7 @@ export function createClient({ token, fetchImpl = globalThis.fetch, base = BASE 
     }
     if (LOGIN_CODES.has(String(data.code))) throw loginError(`聚水潭登录失效（${data.message}）：到调试版 Chrome 里重新登录`);
     // 限流：2026-10-26 连续翻页时见到 code 5000 + "[10001]请求太频繁啦，请稍后再试"
-    if (/\[10001\]|请求太频繁|操作频繁/.test(String(data.message ?? ''))) {
+    if (RISK_CODES.test(String(data.code ?? '')) || /\[10001\]|请求太频繁|操作频繁|过于频繁|人机验证/.test(String(data.message ?? ''))) {
       throw riskError(`${url.pathname} 被限流（${data.message}）：停下，过几分钟再试，不要重试`);
     }
     if (data.code !== '0000' || data.success === false) {

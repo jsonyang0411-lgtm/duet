@@ -1,0 +1,621 @@
+// 建寄样单（达人管理 → 寄样管理 → 新增寄样单），和它要用的两个只读命令：logistics、shop-goods。
+// 一张单 = 一位达人 + 一个收货地址 + 一个快递 + 一个店铺里的一批 SKU（店铺商品：抖店、小红书店里「在售」的）。
+// 默认只预览，全是读请求；--execute 才写：达人不在达人库就先加入，没认领就认领到当前登录的账号，新地址存到达人名下，
+// 再提交（saveV3），然后从寄样单列表找出新单号、按单号读回核对。写请求都只发一次、不重试。
+// 请求体照运营用这套接口真实建过几十张单的记录（2026-10）。提交后单子进寄样管理，审核后仓库发货；平台没有试运行。
+// 店铺 ID 由调用方给：几个人各用自己的子账号，店铺不一样，这里不写死。
+import { readFileSync } from 'node:fs';
+import { usage, CliError } from '../errors.mjs';
+import { checkPlatform } from '../daren.mjs';
+import { decodeToken } from '../session.mjs';
+import { quota } from './daren.mjs';
+
+const M = '/api/market';
+const G = '/api/goods';
+// 店铺商品的平台：抖店、小红书店（寄样单的 productPlatform 用 DY / XHS）
+const SHOP_TYPES = { DY: 'TouTiaoFXG', XHS: 'Xiaohs' };
+const PRODUCT_ID = { DY: /^\d{6,25}$/, XHS: /^[0-9a-f]{24}$/i };
+const READBACK_TRIES = 3;
+const READBACK_GAP_MS = 2000; // 可用环境变量 JST_READBACK_GAP_MS 改（毫秒）
+const SPEC_KEYS = ['daren', 'logistics', 'receiver', 'goods', 'allowRepeat'];
+const RECEIVER_KEYS = ['name', 'phone', 'state', 'city', 'district', 'address'];
+const GOODS_KEYS = ['platform', 'shop', 'product', 'title', 'sku', 'qty'];
+
+const squeeze = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+const same = (a, b) => squeeze(a) === squeeze(b);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const chars = (s) => [...String(s ?? '')];
+
+// ── 单子（--spec 的 JSON 文件）────────────────────────────────────────────
+
+function text(v, what, { max, optional = false }) {
+  if (v === undefined || v === null || v === '') {
+    if (optional) return '';
+    throw usage(`单子里缺 ${what}`);
+  }
+  if (typeof v !== 'string' && typeof v !== 'number') throw usage(`${what} 要是文字`);
+  const s = squeeze(v);
+  if (!s && !optional) throw usage(`单子里缺 ${what}`);
+  if (chars(s).length > max) throw usage(`${what} 太长（最多 ${max} 个字）`);
+  if (/[\u0000-\u001f\u007f]/.test(s)) throw usage(`${what} 里有控制字符`);
+  return s;
+}
+
+function unknownKeys(obj, keys, where) {
+  const extra = Object.keys(obj).filter((k) => !keys.includes(k));
+  if (extra.length) throw usage(`${where}里有不认识的字段：${extra.join('、')}`);
+}
+
+/** 检查单子，换成统一的样子。不对就报参数错误（退出码 2），什么都不发。 */
+export function checkSpec(raw, { execute }) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw usage('单子要是一个 JSON 对象');
+  if (raw.orderNo !== undefined) throw usage('往已有的寄样单里加商品（orderNo）还没做：在页面上改，或者另建一张');
+  unknownKeys(raw, SPEC_KEYS, '单子');
+
+  const d = raw.daren;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw usage('单子里缺 daren：{platform, account 或 uid}');
+  if (d.nickName !== undefined) throw usage('建单不按昵称找达人（昵称是模糊搜，可能找错人）：用 account（抖音号 / 小红书号）或 uid');
+  unknownKeys(d, ['platform', 'account', 'uid'], 'daren ');
+  const platform = checkPlatform(d.platform);
+  if (!platform) throw usage('daren.platform 要是 DY、XHS、KS 或 WXSPH');
+  const by = ['account', 'uid'].filter((k) => d[k] !== undefined && d[k] !== null && d[k] !== '');
+  if (by.length !== 1) throw usage('daren 里 account（抖音号 / 小红书号）和 uid（达人 UID）给一个');
+  const id = text(d[by[0]], `daren.${by[0]}`, { max: 64 });
+  if (/[\s,]/.test(id)) throw usage(`daren.${by[0]} 里不能有空格或逗号`);
+  const daren = { platform, [by[0]]: id };
+
+  const code = text(raw.logistics, 'logistics（快递代码，如 SF）', { max: 40 });
+  if (!/^[A-Za-z0-9_.-]+$/.test(code)) throw usage('logistics 写快递代码（node bin/jst.mjs logistics 列出全部），不写名称：顺丰就有好几种');
+
+  let receiver = null;
+  if (raw.receiver !== undefined && raw.receiver !== null) {
+    const r = raw.receiver;
+    if (typeof r !== 'object' || Array.isArray(r)) throw usage('receiver 要是对象');
+    unknownKeys(r, RECEIVER_KEYS, 'receiver ');
+    let phone = null;
+    if (r.phone !== undefined && r.phone !== null && r.phone !== '') {
+      phone = String(r.phone).replace(/[\s-]/g, '').replace(/^\+?86(?=1\d{10}$)/, '');
+      if (!/^1[3-9]\d{9}$/.test(phone)) throw usage('receiver.phone 要是 11 位手机号');
+    }
+    if (phone === null && execute) throw usage('真的建单（--execute）时 receiver.phone 必填');
+    receiver = {
+      name: text(r.name, 'receiver.name（收货人）', { max: 30 }),
+      phone,
+      state: text(r.state, 'receiver.state（省）', { max: 20 }),
+      city: text(r.city, 'receiver.city（市）', { max: 20 }),
+      district: text(r.district, 'receiver.district（区县）', { max: 20, optional: true }),
+      address: text(r.address, 'receiver.address（详细地址）', { max: 120 }),
+    };
+  }
+
+  if (!Array.isArray(raw.goods) || raw.goods.length === 0) throw usage('goods 要是非空的列表');
+  if (raw.goods.length > 50) throw usage('一张单最多 50 个 SKU');
+  const goods = [];
+  const seen = new Set();
+  raw.goods.forEach((g, i) => {
+    const at = `goods[${i}]`;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) throw usage(`${at} 要是对象`);
+    unknownKeys(g, GOODS_KEYS, `${at} `);
+    const gp = String(g.platform ?? '').toUpperCase();
+    if (!SHOP_TYPES[gp]) throw usage(`${at}.platform 要是 DY（抖店的商品）或 XHS（小红书店的商品）`);
+    const shop = String(g.shop ?? '').trim();
+    if (!/^\d{1,20}$/.test(shop)) throw usage(`${at}.shop 要是聚水潭的店铺 ID（一串数字，不同子账号的店铺不一样）`);
+    const product = String(g.product ?? '').trim();
+    if (!PRODUCT_ID[gp].test(product)) throw usage(`${at}.product 要是${gp === 'DY' ? '抖店的商品 ID（数字）' : '小红书的商品 ID（24 位）'}`);
+    const title = text(g.title, `${at}.title（店铺商品只能按标题搜：写标题或能搜到它的关键词，shop-goods 可以查）`, { max: 100 });
+    const sku = text(g.sku, `${at}.sku（ERP 商品编码、店铺 SKU ID 或规格文字）`, { max: 64 });
+    const qty = g.qty === undefined ? 1 : g.qty;
+    if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw usage(`${at}.qty 要是 1 到 99 的整数`);
+    const key = `${shop}|${product}|${sku}`;
+    if (seen.has(key)) throw usage(`${at}：同一个 SKU 写了两次，数量写在一处`);
+    seen.add(key);
+    goods.push({ platform: gp, shop, product, title, sku, qty });
+  });
+  if (new Set(goods.map((g) => g.shop)).size > 1) throw usage('一张单只放一个店铺的商品：分成几张单');
+
+  if (raw.allowRepeat !== undefined && typeof raw.allowRepeat !== 'boolean') throw usage('allowRepeat 要是 true 或 false');
+  return { daren, logistics: code, receiver, goods, allowRepeat: raw.allowRepeat === true };
+}
+
+// ── 读：商品、达人、地址、快递、查重 ──────────────────────────────────────
+
+function skuOf(k, qty) {
+  return {
+    itemCode: k.itemCode ?? null, // ERP 商品编码，如 A7260727023A-F
+    shopSkuId: k.shopSkuId ?? k.activitySkuId ?? k.id ?? null, // 店铺（平台）的 SKU ID
+    name: k.itemName ?? null,
+    pic: k.pic ?? null,
+    price: k.salePrice ?? null,
+    properties: k.originColourSpec || [k.spec, k.colour].filter(Boolean).join('') || null, // 规格文字，如 均码白色
+    qty,
+    platformStock: k.stock ?? null, // 平台同步的库存，不是仓库实际库存
+  };
+}
+
+function skuMatches(k, want) {
+  const ids = [k.itemCode, k.shopSkuId, k.activitySkuId, k.id].filter((v) => v !== undefined && v !== null).map(String);
+  if (ids.includes(want)) return true;
+  const spec = k.originColourSpec || [k.spec, k.colour].filter(Boolean).join('');
+  return !!spec && squeeze(spec).replace(/\s/g, '') === want.replace(/\s/g, '');
+}
+
+async function spuSearch(client, { platform, shop, title }) {
+  const res = await client.post(`${G}/shopManage/queryShopItemSpuListForDaren`, {
+    pageNum: 1, pageSize: 20, searchType: 1, createdSort: 'DESC',
+    shopTypeList: [SHOP_TYPES[platform]], shopIds: shop ? [shop] : [],
+    itemName: title, enabledStatus: 'ON_SALE', allianceProductOnly: false,
+  });
+  return Array.isArray(res.data) ? res.data : res.data?.list || [];
+}
+
+async function skuDetail(client, shop, product) {
+  const res = await client.post(`${G}/shopItemDetail/queryShopItemSkuDetailInfo`, { shopId: shop, shopStyleCode: product });
+  return res.data?.itemSkuList || [];
+}
+
+/** 每个商品：按标题搜在售的 SPU、只认商品 ID 完全相同的那条，再取 SKU 明细、选出单子里的 SKU（同一商品只查一次）。 */
+async function resolveGoods(client, specGoods, blocked) {
+  const groups = new Map();
+  for (const g of specGoods) {
+    const key = `${g.platform}|${g.shop}|${g.product}`;
+    if (!groups.has(key)) groups.set(key, { ...g, wanted: [] });
+    groups.get(key).wanted.push({ sku: g.sku, qty: g.qty });
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const rows = await spuSearch(client, g);
+    const spu = rows.find((r) => String(r.shopStyleCode) === g.product);
+    if (!spu) {
+      blocked.push(`店铺 ${g.shop} 里按标题「${g.title}」搜不到在售的商品 ${g.product}：只有「在售」的店铺商品能寄样（新品可能还没同步），或者换个能搜到它的标题关键词`);
+      continue;
+    }
+    const all = await skuDetail(client, g.shop, g.product);
+    const skus = [];
+    for (const w of g.wanted) {
+      const hits = all.filter((k) => skuMatches(k, w.sku));
+      if (hits.length === 1) {
+        skus.push(skuOf(hits[0], w.qty));
+        continue;
+      }
+      const list = all.slice(0, 12).map((k) => `${k.itemCode ?? '?'} ${k.originColourSpec || [k.spec, k.colour].filter(Boolean).join('')}`.trim()).join('；');
+      blocked.push(hits.length === 0
+        ? `商品 ${g.product} 没有 SKU「${w.sku}」（它的 SKU：${list || '读不到'}）`
+        : `商品 ${g.product} 的 SKU「${w.sku}」对上了 ${hits.length} 个，不能确定：写 ERP 商品编码`);
+    }
+    const codes = skus.map((k) => k.itemCode);
+    if (new Set(codes).size !== codes.length) blocked.push(`商品 ${g.product} 里同一个 SKU 被选了两次（写法不同）：数量写在一处`);
+    out.push({
+      platform: g.platform, shopId: g.shop, shopName: spu.shopName ?? null, productId: g.product,
+      title: spu.itemName ?? g.title, pic: spu.image ?? null, link: spu.shopLink ?? null, skus,
+    });
+  }
+  return out;
+}
+
+/** 按号码或 UID 精确找达人（模糊搜回来的只认完全相同的那一行）。 */
+async function findDaren(client, want, me, blocked) {
+  const body = { platform: want.platform, pageNum: 1, pageSize: 20, needCompanyHitTotal: true };
+  if (want.account) body.platformNoList = [want.account];
+  else body.platformUidList = [want.uid]; // 不能写成 referrerIdList：那样会被忽略，返回不相干的人
+  const res = await client.post(`${M}/daren/simpleDarenListIncludeDict`, body);
+  const rows = (Array.isArray(res.data) ? res.data : res.data?.list || []).filter((r) => (want.account
+    ? String(r.platformNo) === want.account
+    : String(r.platformUid ?? r.referrerId) === want.uid));
+  const who = want.account ? `号码 ${want.account}` : `UID ${want.uid}`;
+  if (rows.length === 0) {
+    blocked.push(`聚水潭里找不到${who}的达人：核对号码，或者先在页面上「搜不到达人？点此收录达人」`);
+    return null;
+  }
+  if (rows.length > 1) {
+    blocked.push(`${who}对上了 ${rows.length} 位达人，不能确定是哪一位`);
+    return null;
+  }
+  const r = rows[0];
+  const followers = (r.belongUsers || []).map((u) => ({ uid: String(u.belongUid ?? ''), name: u.belongUserName ?? null }));
+  const daren = {
+    darenId: r.id ?? null, // 聚水潭的达人 ID：只有在达人库里才有
+    platform: want.platform,
+    platformNo: r.platformNo ?? null,
+    platformUid: r.platformUid ?? r.referrerId ?? null,
+    referrerId: r.referrerId ?? r.platformUid ?? null,
+    nickName: r.referrerName ?? r.nickName ?? null,
+    fansNum: r.fansNum ?? null,
+    inLibrary: r.id !== undefined && r.id !== null && r.id !== '',
+    belongs: followers.some((u) => u.uid === me) ? 'mine' : followers.length ? 'others' : 'none',
+    followers: followers.map((u) => u.name || u.uid),
+  };
+  if (daren.belongs === 'others') {
+    blocked.push(`这位达人现在归 ${daren.followers.join('、')} 跟进，不是当前登录的账号：请管理员在页面上分配给这个账号，或者由跟进的人建单`);
+  }
+  return daren;
+}
+
+async function savedAddresses(client, darenId) {
+  const res = await client.post(`${M}/daren/receive/address/addressDetailList`, [darenId]);
+  return (Array.isArray(res.data) ? res.data : []).map((a) => ({
+    id: a.id ?? a.addressId ?? null,
+    name: a.receiverName ?? null,
+    phone: a.receiverPhone ?? a.receiverMobile ?? null,
+    state: a.receiverState ?? null,
+    city: a.receiverCity ?? null,
+    district: a.receiverDistrict ?? '',
+    address: a.receiverAddress ?? null,
+  }));
+}
+
+const samePlace = (a, b) => same(a.name, b.name) && same(a.state, b.state) && same(a.city, b.city)
+  && same(a.district, b.district) && same(a.address, b.address);
+
+/** 用哪个收货地址：单子写了就找一模一样的已存地址（没有就新增）；没写就要达人名下正好有一个。 */
+function chooseReceiver(want, saved, blocked) {
+  if (want) {
+    const hit = saved.find((a) => samePlace(a, want) && (want.phone === null || same(a.phone, want.phone)));
+    if (!hit) return { source: 'new', addressId: null, ...want };
+    return { source: want.phone === null ? 'saved-unconfirmed' : 'saved', addressId: hit.id, ...want };
+  }
+  if (saved.length === 1) return { source: 'saved-only', addressId: saved[0].id, ...saved[0] };
+  blocked.push(saved.length === 0
+    ? '达人名下没有收货地址：单子里要写 receiver'
+    : `达人名下有 ${saved.length} 个收货地址：单子里要写 receiver（和已存的一样就直接用那一条）`);
+  return null;
+}
+
+async function findLogistics(client, code, blocked) {
+  const res = await client.get(`${M}/daren/logistics/querySampleLogisticsScope`);
+  const list = res.data?.logisticsList || [];
+  const hit = list.find((l) => String(l.lcId) === code);
+  if (!hit) {
+    blocked.push(`没有快递代码 ${code}（能选的：${list.slice(0, 20).map((l) => `${l.lcId} ${l.logisticsCompany}`).join('；') || '读不到'}）`);
+    return null;
+  }
+  return { code: String(hit.lcId), name: hit.logisticsCompany ?? null };
+}
+
+async function checkRepeat(client, darenId, goods) {
+  const res = await client.post(`${M}/daren/sampleOrder/checkHasRepeatForCreate`, {
+    batchList: [{ darenIdList: [darenId], productList: goods.map((g) => ({ productId: g.productId, productType: 'SHOP_SPU' })) }],
+  });
+  const hits = Array.isArray(res.data) ? res.data : [];
+  // 只留看得懂的几项，不带平台给的其他字段（可能有收件信息）
+  return hits.slice(0, 10).map((h) => ({
+    productId: h?.productId ?? null,
+    productName: h?.productName ?? null,
+    orderNo: h?.sampleOrderNo ?? h?.orderNo ?? null,
+  }));
+}
+
+/** 预览和提交前都走一遍：全是读请求。拦得住的问题放进 blocked，有一条就不提交。 */
+async function survey(client, spec, me) {
+  const blocked = [];
+  const goods = await resolveGoods(client, spec.goods, blocked);
+  const daren = await findDaren(client, spec.daren, me, blocked);
+  let receiver = null;
+  let quotaInfo = null;
+  let repeat = null;
+  if (daren) {
+    const saved = daren.inLibrary ? await savedAddresses(client, daren.darenId) : [];
+    receiver = chooseReceiver(spec.receiver, saved, blocked);
+    if (!daren.inLibrary) {
+      quotaInfo = await quota.run({ client });
+      if (quotaInfo.remaining !== undefined && quotaInfo.remaining <= 0) blocked.push('达人不在达人库，要先加入，可本月添加达人的额度用完了');
+    }
+  }
+  const logistics = await findLogistics(client, spec.logistics, blocked);
+  if (daren?.inLibrary && goods.length) {
+    repeat = await checkRepeat(client, daren.darenId, goods);
+    if (repeat.length && !spec.allowRepeat) {
+      blocked.push(`这位达人寄过这些商品了（${repeat.map((h) => h.orderNo || h.productId).join('、')}）：确认还要寄，单子里写 "allowRepeat": true`);
+    }
+  }
+  return { goods, daren, receiver, logistics, repeat, quota: quotaInfo, blocked };
+}
+
+// ── 输出：收件人打码 ───────────────────────────────────────────────────────
+
+function maskReceiver(r) {
+  if (!r) return null;
+  const name = chars(r.name);
+  const addr = chars(r.address);
+  return {
+    source: { saved: '用达人名下已存的地址', 'saved-unconfirmed': '和已存的一条一样（电话提交时再核对）', 'saved-only': '用达人名下唯一的地址', new: '新增到达人名下' }[r.source],
+    name: name.length ? `${name[0]}${'*'.repeat(Math.max(1, name.length - 1))}` : null,
+    phone: r.phone ? `${r.phone.slice(0, 3)}****${r.phone.slice(-4)}` : '（预览里没有电话，提交时给）',
+    region: [r.state, r.city, r.district].filter(Boolean).join(' '),
+    address: addr.length ? `${addr.slice(0, 6).join('')}…（${addr.length} 字）` : null,
+  };
+}
+
+function view(spec, s, me) {
+  const will = [];
+  if (s.daren && !s.daren.inLibrary) will.push('加入达人库（占本月添加额度）');
+  if (s.daren && s.daren.belongs === 'none') will.push('认领到当前登录的账号');
+  if (s.receiver?.source === 'new') will.push('新增收货地址');
+  will.push('提交寄样单');
+  return {
+    account: { uid: me },
+    daren: s.daren,
+    receiver: maskReceiver(s.receiver),
+    logistics: s.logistics,
+    goods: s.goods,
+    totalCount: s.goods.reduce((n, g) => n + g.skus.reduce((m, k) => m + k.qty, 0), 0),
+    repeat: s.repeat,
+    quota: s.quota,
+    willDo: will,
+    notes: [
+      'SKU 的 platformStock 是平台同步的库存，不是仓库实际库存：有没有货看 ERP 的商品库存（goods-detail）',
+      '提交后单子在寄样管理里，审核后仓库发货',
+    ],
+  };
+}
+
+// ── 写：加入达人库、认领、新增地址、提交、读回 ─────────────────────────────
+
+function orderNoOf(r) {
+  return String(r?.orderNo ?? r?.sampleOrderNo ?? '');
+}
+
+async function recentOrders(client) {
+  const res = await client.post(`${M}/daren/sampleOrder/list`, {
+    pageNum: 1, pageSize: 20, orderNos: null, orderIds: null, sort: 'apply_time desc', statusList: [],
+  });
+  return res.data || [];
+}
+
+function saveBody({ daren, darenId, receiver, addressId, logistics, goods, me }) {
+  return {
+    orders: [{
+      darenList: [{
+        darenId, platform: daren.platform, subPlatform: null, platformUid: daren.platformUid, referrerId: daren.referrerId,
+        addressId,
+        receiverState: receiver.state, receiverCity: receiver.city, receiverDistrict: receiver.district,
+        receiverName: receiver.name, receiverPhone: receiver.phone, receiverAddress: receiver.address, country: 'CN',
+        shopId: goods[0].shopId, // 一张单挂在一个店铺下：单子只放一个店铺的商品
+        sampleLogisticsVo: { lcId: logistics.code, logisticsCompany: logistics.name },
+        belongUid: me,
+      }],
+      // 同一个商品的多个 SKU 放在同一项的 skuList 里，不拆开
+      goodsList: goods.map((g) => ({
+        productPlatform: g.platform, productType: 'SHOP_SPU', productId: g.productId, shopId: g.shopId,
+        productName: g.title, shopName: g.shopName, productPic: g.pic, productLinkUrl: g.link,
+        skuList: g.skus.map((k) => ({
+          itemCode: k.itemCode, shopSkuId: k.shopSkuId, itemName: k.name, pic: k.pic, price: k.price,
+          properties: k.properties, styleCode: g.productId, itemCount: k.qty,
+        })),
+      })),
+    }],
+  };
+}
+
+function counts(pairs) {
+  const m = new Map();
+  for (const [code, n] of pairs) m.set(String(code), (m.get(String(code)) ?? 0) + Number(n));
+  return m;
+}
+const sameCounts = (a, b) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+const showCounts = (m) => [...m].map(([k, v]) => `${k}×${v}`).join('、') || '（空）';
+
+/** 读回核对：列表里那一行（达人、店铺、商品和数量）和按单号读回的详情（快递、商品和数量）。 */
+function verify({ row, loaded, loadProblem, darenId, s }) {
+  const problems = [];
+  const want = counts(s.goods.flatMap((g) => g.skus.map((k) => [k.itemCode, k.qty])));
+  if (String(row.applyDaren?.darenId ?? '') !== String(darenId)) problems.push('列表里这张单的达人对不上');
+  if (String(row.shopInfo?.shopId ?? '') !== String(s.goods[0].shopId)) problems.push(`列表里的店铺是 ${row.shopInfo?.shopId ?? '（空）'}`);
+  const listed = counts((row.sampleOrderItemVo?.itemInfoVoList || []).map((i) => [i.itemCode, i.itemCount]));
+  if (!sameCounts(want, listed)) problems.push(`列表里的商品是 ${showCounts(listed)}，应该是 ${showCounts(want)}`);
+  if (!loaded) {
+    problems.push(`没能按单号读回详情${loadProblem ? `（${loadProblem}）` : ''}`);
+  } else {
+    const lv = loaded.sampleLogisticsVo || {};
+    const lcOk = lv.lcId !== undefined && lv.lcId !== null ? String(lv.lcId) === s.logistics.code : same(lv.logisticsCompany, s.logistics.name);
+    if (!lcOk) problems.push(`快递读回是 ${lv.logisticsCompany ?? lv.lcId ?? '（空）'}，应该是 ${s.logistics.name}（${s.logistics.code}）`);
+    const loadedGoods = counts((loaded.goodsList || []).flatMap((g) => (g.skuList || []).map((k) => [k.itemCode, k.itemCount])));
+    if (!sameCounts(want, loadedGoods)) problems.push(`详情里的商品是 ${showCounts(loadedGoods)}，应该是 ${showCounts(want)}`);
+  }
+  return problems;
+}
+
+async function submit(client, spec, s, me, shown) {
+  const done = [];
+  const end = (outcome, note, extra = {}) => ({ outcome, ...shown, done, ...extra, note });
+  let step = '';
+  const write = async (label, path, body) => {
+    step = label;
+    const res = await client.post(path, body, { write: true });
+    done.push(label);
+    return res;
+  };
+  const daren = s.daren;
+  try {
+    let darenId = daren.darenId;
+    if (!daren.inLibrary) {
+      const res = await write('加入达人库', `${M}/daren/addForFindDaren`, {
+        platform: daren.platform, exportType: 'normal', addScene: 'manual',
+        darenList: [{ platformUid: daren.platformUid, nickName: daren.nickName, platform: daren.platform, addScene: 'manual' }],
+      });
+      darenId = res.data?.successList?.[0]?.darenId ?? null;
+      const refused = res.data?.failMsgList || [];
+      if (!darenId && refused.length) return end('FAILED', `加入达人库被拒：${refused.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('；').slice(0, 300)}；单子没有建`);
+    }
+    if (daren.belongs === 'none') {
+      await write('认领到当前账号', `${M}/daren/belongTo`, { darenList: [{ platform: daren.platform, platformUid: daren.platformUid }], edit: 'BELONG' });
+    }
+    if (done.length) {
+      step = '复查达人';
+      const again = await findDaren(client, spec.daren, me, []);
+      if (!again?.inLibrary || again.belongs !== 'mine') {
+        return end('FAILED', `达人${daren.inLibrary ? '认领' : '加入达人库'}以后读回还没显示${again?.inLibrary ? '归当前账号' : '在达人库里'}：单子没有建，过一会儿再预览`);
+      }
+      darenId = again.darenId;
+    }
+
+    let addressId = s.receiver.addressId;
+    if (s.receiver.source === 'new') {
+      const r = spec.receiver;
+      const res = await write('新增收货地址', `${M}/daren/receive/address/saveAddress`, {
+        darenId, country: 'CN', receiverName: r.name, receiverPhone: r.phone,
+        receiverState: r.state, receiverCity: r.city, receiverDistrict: r.district, receiverAddress: r.address,
+      });
+      const d = res.data;
+      addressId = d !== null && typeof d === 'object' ? d.id ?? d.addressId ?? null : d ?? null;
+      if (addressId === null || addressId === '') {
+        step = '读回地址';
+        addressId = (await savedAddresses(client, darenId)).find((a) => samePlace(a, r) && same(a.phone, r.phone))?.id ?? null;
+      }
+      if (addressId === null || addressId === '') return end('FAILED', '新增的收货地址读回找不到：单子没有建');
+    }
+
+    step = '记下现有的寄样单';
+    const before = new Set((await recentOrders(client)).map(orderNoOf));
+    const body = saveBody({ daren, darenId, receiver: s.receiver, addressId, logistics: s.logistics, goods: s.goods, me });
+    let answer = null;
+    let unanswered = false;
+    try {
+      answer = (await write('提交寄样单', `${M}/daren/sampleOrder/saveV3`, body)).data;
+    } catch (e) {
+      if (!(e instanceof CliError) || e.tag !== 'INDETERMINATE') throw e;
+      unanswered = true;
+      done.push('提交寄样单（没拿到应答）');
+    }
+    if (answer && typeof answer === 'object') {
+      const failList = answer.failList || [];
+      if (Number(answer.failCount) > 0 || failList.length || (answer.successCount !== undefined && Number(answer.successCount) === 0)) {
+        const why = failList.map((f) => f?.failMsg || f?.message || f?.msg || JSON.stringify(f)).join('；').slice(0, 300);
+        return end('FAILED', `平台没有建成这张单${why ? `：${why}` : ''}`, { platformAnswer: { successCount: answer.successCount ?? null, failCount: answer.failCount ?? null } });
+      }
+    }
+
+    // 返回里没有单号：从寄样单列表找这位达人新多出来的那张
+    step = '找新单号';
+    const gap = Number(process.env.JST_READBACK_GAP_MS ?? READBACK_GAP_MS);
+    let found = [];
+    for (let i = 0; i < READBACK_TRIES && found.length === 0; i++) {
+      if (i > 0) await sleep(gap);
+      found = (await recentOrders(client)).filter((r) => !before.has(orderNoOf(r)) && String(r.applyDaren?.darenId ?? '') === String(darenId));
+    }
+    if (found.length === 0) {
+      return end(unanswered ? 'INDETERMINATE' : 'ACCEPTED_UNVERIFIED',
+        `${unanswered ? '提交没拿到应答，' : '平台收下了，但'}寄样单列表里还没看到这张单：不要重发，过一会儿到寄样管理里看（samples）`);
+    }
+    if (found.length > 1) {
+      const nos = found.map(orderNoOf);
+      return end('ACCEPTED_UNVERIFIED', `这位达人多出了 ${nos.length} 张新单（${nos.join('、')}）：到寄样管理里核对，不要重发`, { orderNos: nos });
+    }
+    const row = found[0];
+    const orderNo = orderNoOf(row);
+    let loaded = null;
+    let loadProblem = null;
+    try {
+      step = '按单号读回';
+      loaded = (await client.get(`${M}/daren/sampleOrder/loadBySampleOrderNo`, { sampleOrderNo: orderNo })).data;
+    } catch (e) {
+      if (!(e instanceof CliError) || e.tag === 'NOT_LOGGED_IN' || e.tag === 'RISK') throw e;
+      loadProblem = e.message;
+    }
+    const problems = verify({ row, loaded, loadProblem, darenId, s });
+    if (problems.length) {
+      return end('ACCEPTED_UNVERIFIED', `建了 ${orderNo}，但读回核对对不上：${problems.join('；')}。到寄样管理里核对，不要重发`, { orderNo, status: row.status ?? null, checks: problems });
+    }
+    return end('VERIFIED_SUCCESS',
+      `已建单 ${orderNo}，读回核对一致${unanswered ? '（提交时没拿到应答，读回找到了这张单）' : ''}；在寄样管理里审核后仓库发货`,
+      { orderNo, status: row.status ?? null, checks: [] });
+  } catch (e) {
+    if (!(e instanceof CliError)) throw e;
+    const did = done.length ? `（已经做了：${done.join('、')}）` : '';
+    if (e.tag === 'REFUSED') return end('FAILED', `${step}被平台拒绝：${e.platform?.message ?? e.message}${did}；单子没有建`);
+    if (e.tag === 'INDETERMINATE') return end('INDETERMINATE', `${e.message}${did}：先在页面上看达人和地址，再重新预览，不要直接重发`);
+    e.message += did ? `${did}，单子没有建` : '';
+    throw e;
+  }
+}
+
+// ── 命令 ───────────────────────────────────────────────────────────────────
+
+function currentUid(session) {
+  const uid = decodeToken(session.token)?.uid;
+  if (uid === undefined || uid === null || uid === '') throw new CliError('登录令牌里看不出当前账号（uid），不能建单：重新登录聚水潭', 1, 'FAILED');
+  return String(uid);
+}
+
+export const sampleCreate = {
+  name: 'sample-create',
+  summary: '建一张寄样单（写；默认只预览，--execute 才提交）',
+  flags: { spec: 'string', execute: 'boolean' },
+  help: `  --spec <文件>   必填，单子（JSON）：
+                    {
+                      "daren": {"platform": "DY", "account": "抖音号"},        // 或 "uid": "达人 UID"；不按昵称找
+                      "logistics": "SF",                                       // 快递代码（logistics 命令列出全部）
+                      "receiver": {"name", "phone", "state", "city", "district", "address"},  // 可不写：用达人名下唯一的地址
+                      "goods": [{"platform": "DY", "shop": "聚水潭店铺 ID", "product": "平台商品 ID",
+                                 "title": "标题或关键词", "sku": "ERP 商品编码 / 店铺 SKU ID / 规格", "qty": 1}],
+                      "allowRepeat": false                                     // 寄过同款的达人，确认还要寄才写 true
+                    }
+                  一张单只放一个店铺的商品；单子里有收件人电话，用完删掉，不要放进仓库。
+  --execute       真的提交。不加只读平台、打印将要做什么（电话可以先不给）
+  提交时：达人不在达人库就先加入（占本月额度），没人跟进就认领到当前登录的账号，已归别人跟进的不建；
+  新地址存到达人名下；寄过同款的不建（除非 allowRepeat）；然后提交、从列表找新单号、按单号读回核对。
+  写请求只发一次、不重试；没拿到应答不要重发，先 samples 看。多人各用子账号时加 --expect-uid。`,
+  async run({ client, args, session }) {
+    if (!args.spec) throw usage('--spec 必填');
+    let raw;
+    try {
+      raw = JSON.parse(readFileSync(args.spec, 'utf8'));
+    } catch (e) {
+      throw usage(`读不了单子 ${args.spec}：${e.message}`);
+    }
+    const spec = checkSpec(raw, { execute: !!args.execute });
+    const uid = currentUid(session);
+    const s = await survey(client, spec, uid);
+    const shown = view(spec, s, uid);
+    if (s.blocked.length) return { outcome: 'FAILED', ...shown, blocked: s.blocked, note: '有问题，什么都没发' };
+    if (!args.execute) return { outcome: 'PREVIEW', ...shown, note: '只是预览，加 --execute 才提交' };
+    return submit(client, spec, s, uid, shown);
+  },
+};
+
+export const logistics = {
+  name: 'logistics',
+  summary: '寄样能选的快递和它们的代码（只读）',
+  flags: {},
+  help: '  建单的 logistics 写代码（code）：顺丰有好几种（优惠陆运、到付、特快），名字容易选错。',
+  async run({ client }) {
+    const res = await client.get(`${M}/daren/logistics/querySampleLogisticsScope`);
+    return { rows: (res.data?.logisticsList || []).map((l) => ({ code: l.lcId, name: l.logisticsCompany })) };
+  },
+};
+
+export const shopGoods = {
+  name: 'shop-goods',
+  summary: '店铺商品（寄样单选的那种，只有在售的）：按标题找商品、看一款的 SKU（只读）',
+  flags: { platform: 'string', shop: 'string', title: 'string', product: 'string' },
+  help: `  --platform DY|XHS        必填：抖店的商品还是小红书店的商品
+  --title <关键词>          按标题找（店铺商品只能按标题搜，不能按 ID 搜）；不给 --shop 时搜这个账号能看到的所有店铺，
+                            结果里有店铺 ID（建单的 goods[].shop 用它）
+  --shop <店铺 ID>          只在这个店铺里找；和 --product 一起用时必填
+  --product <平台商品 ID>   看这一款的全部 SKU：ERP 商品编码、店铺 SKU ID、规格、售价、平台库存
+  platformStock 是平台同步的库存，不是仓库实际库存：有没有货看 goods-detail。`,
+  async run({ client, args }) {
+    const platform = String(args.platform ?? '').toUpperCase();
+    if (!SHOP_TYPES[platform]) throw usage('--platform 要是 DY 或 XHS');
+    const shop = args.shop?.trim();
+    if (shop !== undefined && !/^\d{1,20}$/.test(shop)) throw usage('--shop 要是聚水潭的店铺 ID（数字）');
+    const product = args.product?.trim();
+    if (product !== undefined && !PRODUCT_ID[platform].test(product)) throw usage('--product 要是平台商品 ID');
+    if (!args.title && !product) throw usage('--title 和 --product 至少给一个');
+    if (product && !shop) throw usage('看 SKU（--product）要同时给 --shop');
+    const out = { platform };
+    if (args.title) {
+      const rows = await spuSearch(client, { platform, shop, title: squeeze(args.title) });
+      out.rows = rows.map((r) => ({
+        productId: r.shopStyleCode ?? null, title: r.itemName ?? null, shopId: r.shopId ?? null, shopName: r.shopName ?? null, link: r.shopLink ?? null,
+      }));
+    }
+    if (product) {
+      out.productId = product;
+      out.skus = (await skuDetail(client, shop, product)).map((k) => {
+        const { qty, ...rest } = skuOf(k, 0);
+        return rest;
+      });
+    }
+    return out;
+  },
+};

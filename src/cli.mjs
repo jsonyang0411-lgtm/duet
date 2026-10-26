@@ -2,16 +2,18 @@
 // 成功：stdout 一个 JSON 对象，退出码 0；失败：stderr 一行 [标签] 说明，退出码见 errors.mjs。
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from './args.mjs';
-import { CliError, EXIT } from './errors.mjs';
-import { loadToken } from './session.mjs';
+import { CliError, EXIT, wrongAccount } from './errors.mjs';
+import { loadToken, decodeToken } from './session.mjs';
 import { createClient } from './http.mjs';
 import { quota, mine, find, categories, lookup, add } from './commands/daren.mjs';
 import { samples, sample } from './commands/samples.mjs';
 import { goods, goodsDetail } from './commands/goods.mjs';
 import { doctor, sessionExport } from './commands/session.mjs';
+import { logistics, shopGoods, sampleCreate } from './commands/sample-create.mjs';
 
-export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample];
-const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean' };
+export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample,
+  logistics, shopGoods, sampleCreate];
+const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean', 'expect-uid': 'string' };
 
 function mainHelp() {
   const lines = COMMANDS.map((c) => `  ${c.name.padEnd(15)}${c.summary}`);
@@ -24,10 +26,11 @@ ${lines.join('\n')}
 通用参数：
   --session-file <文件>   用导出的会话文件，不连浏览器（也可设 JST_SESSION_FILE）
   --out <文件>            结果写进文件（权限 600），不打到屏幕
+  --expect-uid <账号 ID>  只在登录的是这个子账号时才跑（doctor 显示 uid）；不是就退出码 79，什么都不发
   --help                  看这个命令的参数
 
 登录：默认从调试版 Chrome（JST_CDP_ENDPOINT，默认 http://127.0.0.1:9333）读聚水潭的登录令牌，只在内存里用。
-退出码：0 成功；1 失败或结果不确定；2 参数错误（什么都没发）；76 风控；77 登录失效。`;
+退出码：0 成功；1 失败或结果不确定；2 参数错误（什么都没发）；76 风控；77 登录失效；79 不是指定的子账号。`;
 }
 
 export async function main(argv, { fetchImpl, loadSession = loadToken, stdout = process.stdout, stderr = process.stderr } = {}) {
@@ -45,6 +48,12 @@ export async function main(argv, { fetchImpl, loadSession = loadToken, stdout = 
       return EXIT.OK;
     }
     const session = await loadSession({ sessionFile: args['session-file'] });
+    if (args['expect-uid'] !== undefined) {
+      // 几个人各用自己的子账号：写之前先确认浏览器里登录的是谁
+      const uid = String(decodeToken(session.token)?.uid ?? '');
+      const want = String(args['expect-uid']).trim();
+      if (!want || uid !== want) throw wrongAccount(`登录的是账号 ${uid || '（令牌里看不出）'}，不是指定的 ${want}：到调试版 Chrome 里换成这个子账号再跑`);
+    }
     const client = cmd.needsClient === false ? null : createClient({ token: session.token, fetchImpl });
     const result = await cmd.run({ client, args, session });
     const text = JSON.stringify({ command: cmd.name, ...result }, null, 2);
