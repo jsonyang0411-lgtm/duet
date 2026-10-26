@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+*.log
+# 会话文件里有登录令牌，不进仓库
+session.json
+*.session.json
+# 抓包和 --out 的结果里有达人和收件信息，不进仓库
+captures/
+*.out.json
+tmp/
+.env
+.env.*

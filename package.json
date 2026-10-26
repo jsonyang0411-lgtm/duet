@@ -1,0 +1,16 @@
+{
+  "name": "jushuitan-engineering",
+  "version": "0.1.0",
+  "private": true,
+  "description": "聚水潭分销版（供应商）命令行：达人管理、找达人、寄样单，直接发 HTTP",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "jst": "bin/jst.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

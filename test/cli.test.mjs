@@ -1,0 +1,209 @@
+// 离线测试：假的平台应答，不连浏览器、不发真实请求。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { main } from '../src/cli.mjs';
+import { band } from '../src/daren.mjs';
+import { parseYuan } from '../src/args.mjs';
+
+const SESSION = async () => ({ token: 't', source: 'test', expiry: Date.now() + 86400000 });
+
+/** routes: { 'POST /api/...': (body, url) => 应答对象 }；记录每次请求。 */
+function fakeFetch(routes) {
+  const calls = [];
+  const impl = async (url, init) => {
+    const u = new URL(url);
+    const key = `${init.method} ${u.pathname}`;
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ key, body, headers: init.headers, query: Object.fromEntries(u.searchParams) });
+    const handler = routes[key];
+    if (!handler) return new Response(JSON.stringify({ success: false, code: '404', message: `no route ${key}` }));
+    return new Response(JSON.stringify(handler(body, u, calls)));
+  };
+  return { impl, calls };
+}
+
+async function run(argv, routes) {
+  const { impl, calls } = fakeFetch(routes);
+  let out = '';
+  let err = '';
+  const code = await main(argv, {
+    fetchImpl: impl,
+    loadSession: SESSION,
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+  });
+  let json = null;
+  try { json = JSON.parse(out); } catch { /* 不是 JSON */ }
+  return { code, out, err, json, calls };
+}
+
+const ok = (data, extra = {}) => ({ success: true, code: '0000', message: null, data, ...extra });
+const ROW = {
+  id: 'X1', platform: 'DY', platformNo: '90298947516', referrerId: '2373204700840714', referrerName: '哈森堡',
+  fansNum: '446000', userLevel: '3', gmvMin30d: 250000, gmvMax30d: 500000, province: '河北省', city: '邯郸市', importFlag: 0,
+  mobile: '13800000000', wxNo: 'wx_secret',
+};
+const QUOTA = ok({ addDate: '2026-10', addLimitNum: 800, addedNum: 0, remainNum: 800, overLimit: false, coVersion: '企业版' });
+
+test('销售额区间换算：无数据、开口区间、普通区间、缺字段', () => {
+  assert.deepEqual(band(-1, -1), { available: false, label: '无数据' });
+  assert.deepEqual(band(10000000, 0), { available: true, min: 10000000, max: null, label: '1000万以上' });
+  assert.deepEqual(band(250000, 500000), { available: true, min: 250000, max: 500000, label: '25万~50万' });
+  assert.equal(band(0, 100).label, '0元~100元');
+  assert.equal(band(null, null), null);
+});
+
+test('金额参数：25w、25万、250000 都是 25 万', () => {
+  assert.equal(parseYuan('25w'), 250000);
+  assert.equal(parseYuan('25万'), 250000);
+  assert.equal(parseYuan('250000'), 250000);
+  assert.throws(() => parseYuan('abc', '--sales-min'));
+});
+
+test('请求头带令牌和两个固定头，不带签名', async () => {
+  const r = await run(['quota'], { 'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA });
+  assert.equal(r.code, 0);
+  assert.equal(r.json.remaining, 800);
+  assert.deepEqual(
+    { a: r.calls[0].headers.Authorization, s: r.calls[0].headers.Source, c: r.calls[0].headers.appCode },
+    { a: 't', s: 'SUPPLIER', c: 'sc.scm121.com' },
+  );
+});
+
+test('code 1006 判登录失效，退出码 77', async () => {
+  const r = await run(['quota'], {
+    'GET /api/market/daren/common/monthlyAddQuota': () => ({ success: false, code: '1006', message: '登录状态已失效，请重新登录。' }),
+  });
+  assert.equal(r.code, 77);
+  assert.match(r.err, /NOT_LOGGED_IN/);
+});
+
+test('平台拒绝时退出码 1，带平台原话', async () => {
+  const r = await run(['quota'], {
+    'GET /api/market/daren/common/monthlyAddQuota': () => ({ success: false, code: '5000', message: '系统繁忙' }),
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /系统繁忙/);
+});
+
+test('find 把筛选条件换成平台的字段，输出里没有手机号和微信号', async () => {
+  const r = await run(['find', '--platform', 'dy', '--sales-min', '25w', '--sales-max', '100万', '--not-added', '--query', ' 哈森 '], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW], { total: 1, hasNext: false }),
+  });
+  assert.equal(r.code, 0);
+  const body = r.calls[0].body;
+  assert.equal(body.platform, 'DY');
+  assert.equal(body.gmvMin30d, 250000);
+  assert.equal(body.gmvMax30d, 1000000);
+  assert.equal(body.unImportFlag, 1);
+  assert.equal(body.fuzzyQuery, '哈森');
+  assert.equal(r.json.rows[0].sales30d.label, '25万~50万');
+  assert.equal(r.json.rows[0].added, false);
+  assert.doesNotMatch(r.out, /13800000000|wx_secret/);
+});
+
+test('参数错误不发请求，退出码 2', async () => {
+  for (const argv of [['find'], ['find', '--platform', 'TB'], ['find', '--platform', 'DY', '--bogus', '1'], ['add', '--platform', 'DY']]) {
+    const r = await run(argv, {});
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(r.calls.length, 0, argv.join(' '));
+  }
+});
+
+test('lookup 只认号码完全相同的那一行', async () => {
+  const r = await run(['lookup', '--platform', 'DY', '--no', '90298947516'], {
+    'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, platformNo: '902989475160' }, ROW]),
+  });
+  assert.equal(r.json.found, true);
+  assert.equal(r.json.daren.platformNo, '90298947516');
+  const none = await run(['lookup', '--platform', 'DY', '--no', '1'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+  });
+  assert.equal(none.json.found, false);
+});
+
+test('add 不加 --execute 只预览，不发写请求', async () => {
+  const r = await run(['add', '--platform', 'DY', '--no', '90298947516'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.json.outcome, 'PREVIEW');
+  assert.ok(!r.calls.some((c) => c.key.endsWith('/addForFindDaren')));
+  assert.deepEqual(r.json.request.body.darenList, [{ platformUid: '2373204700840714', nickName: '哈森堡', platform: 'DY' }]);
+});
+
+test('add --execute 只发一次，读回确认已加入', async () => {
+  let added = false;
+  const r = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+    'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, importFlag: added ? 1 : 0 }]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
+    'POST /api/market/daren/addForFindDaren': () => { added = true; return ok(null); },
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.json.outcome, 'VERIFIED_SUCCESS');
+  assert.equal(r.calls.filter((c) => c.key.endsWith('/addForFindDaren')).length, 1);
+  assert.equal(r.calls.at(-1).key, 'POST /api/market/daren/findDarenList');
+});
+
+test('add 读回没显示已加入：ACCEPTED_UNVERIFIED，退出码 1', async () => {
+  const r = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
+    'POST /api/market/daren/addForFindDaren': () => ok(null),
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.json.outcome, 'ACCEPTED_UNVERIFIED');
+});
+
+test('add：已经加入的、额度用完的，都不发写请求', async () => {
+  const already = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+    'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, importFlag: 1 }]),
+  });
+  assert.equal(already.json.outcome, 'ALREADY_ADDED');
+  assert.equal(already.code, 0);
+  const noQuota = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => ok({ remainNum: 0, addLimitNum: 800, addedNum: 800 }),
+  });
+  assert.equal(noQuota.code, 1);
+  for (const r of [already, noQuota]) assert.ok(!r.calls.some((c) => c.key.endsWith('/addForFindDaren')));
+});
+
+test('add 写请求没拿到应答：INDETERMINATE，不重发', async () => {
+  const { impl, calls } = fakeFetch({
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
+  });
+  const failing = async (url, init) => {
+    if (String(url).endsWith('/addForFindDaren')) { calls.push({ key: 'POST add' }); throw new Error('socket hang up'); }
+    return impl(url, init);
+  };
+  let err = '';
+  const code = await main(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+    fetchImpl: failing, loadSession: SESSION, stdout: { write() {} }, stderr: { write: (s) => { err += s; } },
+  });
+  assert.equal(code, 1);
+  assert.match(err, /INDETERMINATE/);
+  assert.equal(calls.filter((c) => c.key === 'POST add').length, 1);
+});
+
+test('samples 默认不输出收件信息，--raw 才给原样数据', async () => {
+  const SAMPLE = {
+    orderNo: 'YP1', status: 'SENT', platform: 'DY', orderType: 'SALES_APPLY',
+    applyDaren: { darenId: 'D1', platform: 'DY', platformNo: 'season9', nickName: '某达人' },
+    darenReceiveAddressVo: { receiverName: '张三', receiverMobile: '13900000000', address: '某路 1 号' },
+    sampleOrderItemVo: { totalCount: 1, itemInfoVoList: [{ itemCode: 'A1-F', itemName: '帽子', itemSkuStr: '黑色', itemCount: 1, sentCount: 1 }] },
+    erpOrderVoList: [{ orderNo: 'E1', logisticsName: '顺丰', logisticsNo: 'SF1', sendTime: '2026-10-23 21:35:22' }],
+  };
+  const route = { 'POST /api/market/daren/sampleOrder/list': () => ok([SAMPLE], { total: 1 }) };
+  const r = await run(['samples', '--status', 'sent'], route);
+  assert.deepEqual(r.calls[0].body.statusList, ['SENT']);
+  assert.equal(r.json.rows[0].erpOrders[0].logisticsNo, 'SF1');
+  assert.equal(r.json.rows[0].items[0].itemCode, 'A1-F');
+  assert.doesNotMatch(r.out, /张三|13900000000|某路/);
+  const raw = await run(['samples', '--raw'], route);
+  assert.equal(raw.json.sensitive, true);
+  assert.match(raw.out, /13900000000/);
+  assert.equal((await run(['samples', '--status', 'LOST'], route)).code, 2);
+});
