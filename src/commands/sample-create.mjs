@@ -484,13 +484,18 @@ async function submit(client, spec, s, me, shown) {
       }
     }
 
-    // 返回里没有单号：从寄样单列表找这位达人新多出来的那张
+    // 返回里没有单号：从寄样单列表找这位达人新多出来的那张。提交以后不再往外抛错：单子可能已经建了
     step = '找新单号';
     const gap = Number(process.env.JST_READBACK_GAP_MS ?? READBACK_GAP_MS);
     let found = [];
-    for (let i = 0; i < READBACK_TRIES && found.length === 0; i++) {
-      if (i > 0) await sleep(gap);
-      found = (await recentOrders(client)).filter((r) => !before.has(orderNoOf(r)) && String(r.applyDaren?.darenId ?? '') === String(darenId));
+    try {
+      for (let i = 0; i < READBACK_TRIES && found.length === 0; i++) {
+        if (i > 0) await sleep(gap);
+        found = (await recentOrders(client)).filter((r) => !before.has(orderNoOf(r)) && String(r.applyDaren?.darenId ?? '') === String(darenId));
+      }
+    } catch (e) {
+      if (!(e instanceof CliError)) throw e;
+      return end(unanswered ? 'INDETERMINATE' : 'ACCEPTED_UNVERIFIED', `提交了，但读寄样单列表时出错（${e.message}）：不要重发，过一会儿到寄样管理里看`);
     }
     if (found.length === 0) {
       return end(unanswered ? 'INDETERMINATE' : 'ACCEPTED_UNVERIFIED',
@@ -508,7 +513,7 @@ async function submit(client, spec, s, me, shown) {
       step = '按单号读回';
       loaded = (await client.get(`${M}/daren/sampleOrder/loadBySampleOrderNo`, { sampleOrderNo: orderNo })).data;
     } catch (e) {
-      if (!(e instanceof CliError) || e.tag === 'NOT_LOGGED_IN' || e.tag === 'RISK') throw e;
+      if (!(e instanceof CliError)) throw e;
       loadProblem = e.message;
     }
     const problems = verify({ row, loaded, loadProblem, darenId, s });

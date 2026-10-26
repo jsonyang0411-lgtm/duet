@@ -300,6 +300,16 @@ test('前面的写被拒：FAILED，说清已经做了什么；被限流（1016�
   assert.match(stuck.json.note, /认领以后读回还没显示归当前账号：单子没有建/);
   assert.deepEqual(wrote(stuck.calls), ['belongTo']);
 
+  const list = orderList(NEW_ORDER());
+  let lists = 0;
+  const lateWall = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
+    'POST /api/market/daren/sampleOrder/list': (...a) => (++lists > 1 ? { success: false, code: '1016', message: '操作过于频繁' } : list.route(...a)),
+    'POST /api/market/daren/sampleOrder/saveV3': () => { list.submit(); return ok({ successCount: 1, failCount: 0 }); },
+  }));
+  assert.equal(lateWall.code, 1, '提交以后被限流：单子可能已经建了，不能报成风控（什么都没发）');
+  assert.equal(lateWall.json.outcome, 'ACCEPTED_UNVERIFIED');
+  assert.match(lateWall.json.note, /不要重发/);
+
   const busy = await run(['sample-create', '--spec', specFile(SPEC)], reads({
     'POST /api/market/daren/simpleDarenListIncludeDict': () => ({ success: false, code: '1016', message: '操作过于频繁' }),
   }));
