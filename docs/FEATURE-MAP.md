@@ -180,7 +180,7 @@
 
 ## dy-buyin 巨量百应（`buyin`）
 
-百应现有 97 条具名命令（51 读、46 写）。写命令全部离线实现：请求是 B 级证据（页面自己的前端代码推出，线上没抓到），默认预览、`--execute` 才发、只走页面传输，没有一条真实执行过，所以下表没有「写已验证」；读命令里真实运行过的只有 14 条（`promotions` 与 2026-09-29 抽样的 13 条），其余 37 条（含 3 条推荐流与 2026-10-08 登记的第四批 9 条）页面与 HTTP 均未抽样。逐命令证据见 [MODULE-MAP 第九节](MODULE-MAP.md)。
+百应现有 98 条具名命令（51 读、47 写）。写命令全部离线实现：请求是 B 级证据（页面自己的前端代码推出，线上没抓到），默认预览、`--execute` 才发、只走页面传输，没有一条真实执行过，所以下表没有「写已验证」；读命令里真实运行过的只有 14 条（`promotions` 与 2026-09-29 抽样的 13 条），其余 37 条（含 3 条推荐流与 2026-10-08 登记的第四批 9 条）页面与 HTTP 均未抽样。逐命令证据见 [MODULE-MAP 第九节](MODULE-MAP.md)。
 
 | 功能组 | 读/写 | 当前接口 | 状态 |
 |---|---|---|---|
@@ -190,7 +190,8 @@
 | 平台招商活动 | 读 | `/api/buyin/mmc/merchant/get_merchant_activity_list` | 接口已抓到 |
 | 找达人：达人广场、搜索、榜单、同行 | 读 | `POST /square_pc_api/square/search_feed_author`、`/api/authorStatData/seekAuthor`、`/square_pc_api/rank/author/list`、`/square_pc_api/peer/shopPeerList` | 接口已抓到；命令 `buyin authors-rank`、`institutions`、`peer-shops`、`peer-categories`（离线实现；页面已抽样 2026-09-29，每条 1 次，合约检查通过，结构级；HTTP：`peer-categories` 独立运行成功，其余三条不支持）；`authors-search` / `authors-square` / `authors-live` 是推荐流，只发页面自己的首次请求，「已展示」类副作用未证实，首批真实抽样不含 |
 | 达人联系方式 | 读（**按次扣额度**） | 未触发（抓包时拦截 `contact/contact_info`，没有页面自动调用） | 未开始 |
-| 招商邀约、报名招商 | 写（**对外动作**） | 未触发（同样拦截） | 未开始 |
+| 达人广场「邀约带货」（精选联盟 IM 邀约卡片） | 写（**对外动作**） | 页面前端代码推出（B 级，没抓过包）：读 `GET /connection/pc/im/account_check`、`card/sender/msg`、`ab_param`、`promotion/list`、`POST chat/batch/status`，写 `POST /connection/pc/im/invite/card/send`；阿明表里的 `kolSquare/invite/shopApply` 不是这个抽屉发的 | 命令 `buyin author-invite`（2026-10-26，离线实现，一次一位达人；页面的拦截照做；预览与执行用 `--expect-status` / `--expect-popwindow` 绑定；读回是达人的按钮从「邀约带货」变成「继续沟通」；真实平台一次没跑过，[VALIDATION 第七十五节](VALIDATION.md)）；批量邀约未做 |
+| 报名招商活动 | 写（**对外动作**） | 未触发（`bidding/event/promotion/apply` 抓包时拦截） | 未开始 |
 | 我的达人库、样品 | 读 + 写 | `/alliance_crm_api/pc/manage/author_list`、`/apply_sample_pc_api/order/list`；另有读 `/alliance_crm_api/pc/tag/query`、`/alliance_crm_api/pc/follower/list`，写 `/alliance_crm_api/pc/` 下的 `save/pair`、`pair/batch_update`、`remove/pairs`、`tag/save`、`tag/delete`、`conf/auto/save` 与 `POST /apply_sample_pc_api/order/audit`（`tag/query` 有抓包，其余由页面前端代码推出） | 接口已抓到；读：命令 `buyin crm-authors`（备注文本与跟进人姓名不在默认投影）、`sample-status-counts`、`sample-orders`（仅空结果证据）：离线实现，页面已抽样（2026-09-29，每条命令 1 次，合约检查通过，结构级）；HTTP：后两条独立运行成功，`crm-authors` 不支持。新增读 `crm-tags`、`crm-followers`、`sample-audit-list`：离线实现，页面与 HTTP 均未抽样（`crm-tags`、`sample-audit-list` 只见过空应答，`crm-followers` 无抓包）。写：11 条命令（离线实现，B 级，没有真实执行）——达人库按抖音号加入 / 移出、批量变更跟进人、批量加标签、设单个达人标签、标签新建 / 改名 / 删除、四个自动添加开关；样品申请通过 / 拒绝。线下寄样记录与发出、Excel 导入、合作评价不做；百应没有「填物流」请求（「去发货」跳抖店订单页） |
 | 数据：推广概览、内容、达人、订单明细 | 读 | `/pc/api/operation/getOperatingList`、`getContentAssetList`、`getUserAssetList`、`/api/dataBoard/getShopOrderList` | 接口已抓到；命令 `buyin data-operating`、`data-content`、`data-user`、`data-selection`（选品广场 7 个视图）：离线实现，仅页面默认近 7 天；页面已抽样（2026-09-29，每条命令 1 次，合约检查通过，结构级），HTTP 独立运行成功（结构级，1 次，没有逐字段对账） |
 | 财务：订单明细 | 读 | `GET /api/dataBoard/getShopOrderList`、`/api/order/list/filterInfo` | 命令 `buyin data-financial-orders`：离线实现；金额为分、佣金率为 1/10000（页面代码与应答内恒等式确认）；买家昵称与下单 App 不输出；导出不做；页面已抽样（2026-09-29，1 次，合约检查通过，结构级），HTTP 独立运行成功（结构级，1 次，没有逐字段对账） |

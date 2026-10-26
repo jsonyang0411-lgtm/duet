@@ -623,6 +623,7 @@ const MIN_ARGS = {
     'buyin coop-crm-tag-rename': ['--id', '1000000000000000001', '--name', 'x'],
     'buyin coop-crm-tag-delete': ['--id', '1000000000000000001'],
     'buyin coop-crm-author-add': ['--aweme-id', 'dy_test_new'],
+    'buyin author-invite': ['--aweme-id', 'dy_test_new', '--product', '1000000000000000001', '--content', '测试邀约', '--wechat', 'shop_test_wx'],
     'buyin coop-crm-author-remove': ['--id', '1000000000000000001'],
     'buyin coop-crm-author-follower': ['--id', '1000000000000000001', '--follower', '1000000000000000002'],
     'buyin coop-crm-author-tags-add': ['--id', '1000000000000000001', '--tag', '1000000000000000002'],

@@ -86,6 +86,8 @@ export async function run(opts, ctx) {
             };
         },
         request: (strategyIds) => strategyDeleteRequest(strategyIds),
+        // a deleted strategy is gone from a complete list; one still listed may only be the drawer lagging (seen 2026-10-22): wait for it, a few times
+        settled: (state) => state === null,
         extra: () => ({
             irreversible: true,
             restoreHint: 'nothing restores a deleted strategy; "buyin promotion-strategy-create" makes a new public commission for a product that has none, what the deleted one held is gone',

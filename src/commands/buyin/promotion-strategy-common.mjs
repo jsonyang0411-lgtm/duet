@@ -46,6 +46,7 @@
 //
 // TARGETS ARE STRATEGIES OF ONE PRODUCT: `--product <product id>` names the product whose drawer is read, `--id` the strategies (as `buyin promotion-strategy-state` prints them).
 
+import { sleep } from '../../cdp.mjs';
 import { usageError } from '../../errors.mjs';
 import { readJson, readList, rowsField, totalField } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
@@ -384,6 +385,9 @@ export function readStrategyValueTargets(opts, { max = STRATEGY_MAX_TARGETS, ext
  * nothing else differs.
  * A read-back that finds NO row is a value (absent, null) only when the list was complete: then `desired: 'deleted'` is met; any other command finds it a row that is gone.
  */
+/** The pauses between re-reads of the drawer while a strategy does not show its change yet, for a command that says when it shows (`spec.settled`). */
+export const STRATEGY_READ_BACK_WAITS_MS = Object.freeze([3000, 6000, 10000, 15000]);
+
 export async function runStrategyWrite(spec, opts, ctx) {
     checkOut(opts);
     const t = await makeWriteTransport(SITE, opts, ctx); // the page transport: a write never obeys DY_TRANSPORT and --transport http is refused here
@@ -448,12 +452,25 @@ export async function runStrategyWrite(spec, opts, ctx) {
             send: (accepted) => sendWrite(t, SITE, spec.request(accepted.map((p) => p.id))),
             parse: (data, o) => parseAnswer(spec.answer, data, { ...o, idKind: 'strategy_id' }),
             verify: async (asked) => {
-                const again = await readStrategyRows(t, spec.productId);
                 const observed = new Map();
-                for (const p of asked) {
-                    const rows = again.byId.get(p.id) ?? [];
-                    if (rows.length === 1) observed.set(p.id, rows[0]);
-                    else if (rows.length === 0 && again.complete) observed.set(p.id, null); // absent, and the list holds every row it counts
+                const readInto = async () => {
+                    const again = await readStrategyRows(t, spec.productId);
+                    for (const p of asked) {
+                        const rows = again.byId.get(p.id) ?? [];
+                        if (rows.length === 1) observed.set(p.id, rows[0]);
+                        else if (rows.length === 0 && again.complete) observed.set(p.id, null); // absent, and the list holds every row it counts
+                        else observed.delete(p.id);
+                    }
+                };
+                await readInto();
+                // A command that knows when its change shows (spec.settled) has the drawer read again after a pause while a strategy does not show it yet: the drawer lags a little
+                // after a write (the first real delete of a designated strategy, 2026-10-22, still listed it right after the write and no longer fifteen seconds later). Reads only.
+                if (spec.settled) {
+                    for (const wait of STRATEGY_READ_BACK_WAITS_MS) {
+                        if (!asked.some((p) => observed.has(p.id) && !spec.settled(observed.get(p.id), p))) break;
+                        await (ctx.sleep ?? sleep)(wait);
+                        await readInto();
+                    }
                 }
                 observedAfter = observed;
                 return observed;

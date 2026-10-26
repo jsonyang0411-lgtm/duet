@@ -720,6 +720,40 @@ test('promotion-strategy-delete: IT CANNOT BE UNDONE and says so — irreversibl
     assert.match(deleteCmd.help, /"buyin promotion-strategy-close"\s+is the reversible way to stop a strategy/);
 });
 
+test('delete waits for a lagging drawer (the first real delete of a designated strategy, 2026-10-22: still listed right after the write, gone fifteen seconds later) — it reads the drawer again after a pause and verifies once the strategy is gone; one that stays listed is ACCEPTED_UNVERIFIED after the four pauses; the write is sent once', async () => {
+    const lagging = (goneOnRead) => {
+        const list = strategies('delete', 1);
+        const original = structuredClone(list[0]);
+        let after = 0;
+        return makePlatform({
+            rows: [], strategies: list,
+            override: (payload, st) => {
+                if (st.writes.length > 0 && payload.url.includes('getStrategyList')) {
+                    after += 1;
+                    const at = st.strategies.findIndex((x) => x.row.strategy_id === original.row.strategy_id);
+                    if (after < goneOnRead && at < 0) st.strategies.push(structuredClone(original));
+                    if (after >= goneOnRead && at >= 0) st.strategies.splice(at, 1);
+                }
+                return undefined;
+            },
+        });
+    };
+    const late = lagging(3);
+    const r = closed(await go('delete', [...argvFor('delete', 1), '--execute'], late));
+    assert.equal(item(r, dstrat(1)).outcome, 'VERIFIED_SUCCESS', item(r, dstrat(1)).detail);
+    assert.deepEqual(late.sleeps, [3000, 6000]);
+    assert.equal(late.writes.length, 1);
+    const never = lagging(99);
+    const n = closed(await go('delete', [...argvFor('delete', 1), '--execute'], never));
+    assert.equal(item(n, dstrat(1)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(never.sleeps, [3000, 6000, 10000, 15000]);
+    assert.equal(never.writes.length, 1, 'the write is sent once, whatever the read-back waits');
+    // a strategy that is gone at once is verified without a pause
+    const quick = makePlatform({ rows: [], strategies: strategies('delete', 1) });
+    closed(await go('delete', [...argvFor('delete', 1), '--execute'], quick));
+    assert.deepEqual(quick.sleeps, []);
+});
+
 test('--designated (the user\'s decision of 2026-10-20): close, recover and delete act on a designated-creator strategy exactly where its row offers the action, the preview says what the page says it does to the creators it names, and the commission command still refuses it', async () => {
     const EFFECT = { close: /the page says a close takes effect at 00:00 the next day and that the creators it names are notified then/, recover: /recovering it puts its commission back for the creators it names/, delete: /after a delete the cooperating creators' information under that commission can no longer be viewed/ };
     for (const kind of KINDS) {
