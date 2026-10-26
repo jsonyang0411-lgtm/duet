@@ -25,7 +25,7 @@
 | `session-export --out <文件>` | 导出令牌 | 本地写文件 |
 | `quota` | 本月添加达人额度（这个账号每月 800） | 读 |
 | `mine --platform DY\|XHS` | 我的达人列表，带近 30 日销售数据；`--no` 按号码过滤 | 读 |
-| `find --platform DY\|XHS` | 去平台找达人：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--category`（一级类目名）、`--query`、`--not-added`；输出带 `category` 和 `recentGoods`（最近带货的细分品类和占比） | 读 |
+| `find --platform DY\|XHS` | 去平台找达人：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--category`（一级类目名）、`--price-min/--price-max`（件单价）、`--query`、`--not-added`；输出带件单价 `avgPrice`、`category`、`recentGoods`（近 30 天带货的全部细分品类和占比）、粉丝画像 `fans` | 读 |
 | `lookup --platform DY --no <抖音号>` | 按号码精确查一位达人：销售数据、是否已加入 | 读 |
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
 | `samples` | 寄样单列表：`--status`、`--order-no` | 读 |

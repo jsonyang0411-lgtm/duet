@@ -92,6 +92,9 @@ function findBody(args, platform) {
   if (args['fans-max'] !== undefined) body.fansNumMax = args['fans-max'];
   if (args['not-added']) body.unImportFlag = 1;
   if (args.category) body.categorys = args.category.split(',').map((s) => s.trim()).filter(Boolean);
+  const pMin = parseYuan(args['price-min'], '--price-min');
+  const pMax = parseYuan(args['price-max'], '--price-max');
+  if (pMin !== undefined || pMax !== undefined) body.averagePriceList = [{ averagePriceMin: pMin, averagePriceMax: pMax }];
   return body;
 }
 
@@ -102,7 +105,7 @@ export const find = {
   flags: {
     platform: 'string', query: 'string', 'sales-min': 'string', 'sales-max': 'string',
     'live-avg-min': 'string', 'live-avg-max': 'string', 'fans-min': 'number', 'fans-max': 'number',
-    'not-added': 'boolean', category: 'string', page: 'number', 'page-size': 'number',
+    'not-added': 'boolean', category: 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', 'page-size': 'number',
   },
   help: `  --platform DY|XHS|KS|WXSPH          必填
   --query <文字>                      昵称或抖音号 / 小红书号（平台模糊匹配）
@@ -111,8 +114,10 @@ export const find = {
   --fans-min / --fans-max <人数>      粉丝数
   --not-added                         只看还没加进我的达人的
   --category <类目,类目>              一级带货类目，按页面上的名字：服饰内衣、钟表配饰、鞋靴箱包、美妆……
+  --price-min / --price-max <金额>    件单价（达人卖出的货平均每件多少钱），如 80
   --page <n> --page-size <n>          分页（默认 1、20，每页最多 100）
-  输出里的 recentGoods 是达人最近带货的细分品类和占比（如 发箍 91.67%），用来判断对不对口。
+  输出：avgPrice 件单价；recentGoods 近 30 天带货的全部细分品类和占比（如 大衣 38.07%）；
+  fans 粉丝画像（性别、年龄、人群、粉丝客单价）。
   筛选按平台的区间计算：比如 --sales-min 25w 会返回区间下限 ≥ 25 万的达人。`,
   async run({ client, args }) {
     const platform = platformArg(args);
