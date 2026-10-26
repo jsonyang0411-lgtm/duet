@@ -39,8 +39,8 @@ async function run(argv, routes) {
 
 const ok = (data, extra = {}) => ({ success: true, code: '0000', message: null, data, ...extra });
 const ROW = {
-  id: 'X1', platform: 'DY', platformNo: '90298947516', referrerId: '2373204700840714', referrerName: '哈森堡',
-  fansNum: '446000', userLevel: '3', gmvMin30d: 250000, gmvMax30d: 500000, province: '河北省', city: '邯郸市', importFlag: 0,
+  id: 'X1', platform: 'DY', platformNo: '10000000001', referrerId: '1000000000000001', referrerName: '测试达人',
+  fansNum: '446000', userLevel: '3', gmvMin30d: 250000, gmvMax30d: 500000, province: '某省', city: '某市', importFlag: 0,
   category: '钟表配饰', salePrefer: '[{"classname":"发箍","ratio":"91.67%"},{"classname":"帽子","ratio":"5%"}]',
   averagePrice: 262.9927,
   fansPortraits: [{ type: 'SEX', value: '女性', rate: '96.00%' }, { type: 'AGE', value: '50岁以上', rate: '42.47%' }, { type: 'PRICE', value: '客单价50-100元', rate: '28.39%' }],
@@ -98,7 +98,7 @@ test('平台拒绝时退出码 1，带平台原话', async () => {
 });
 
 test('find 把筛选条件换成平台的字段，输出里没有手机号和微信号', async () => {
-  const r = await run(['find', '--platform', 'dy', '--sales-min', '25w', '--sales-max', '100万', '--not-added', '--query', ' 哈森 ', '--category', '服饰内衣, 钟表配饰', '--price-min', '80'], {
+  const r = await run(['find', '--platform', 'dy', '--sales-min', '25w', '--sales-max', '100万', '--not-added', '--query', ' 测试 ', '--category', '服饰内衣, 钟表配饰', '--price-min', '80'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW], { total: 1, hasNext: false }),
   });
   assert.equal(r.code, 0);
@@ -107,7 +107,7 @@ test('find 把筛选条件换成平台的字段，输出里没有手机号和微
   assert.equal(body.gmvMin30d, 250000);
   assert.equal(body.gmvMax30d, 1000000);
   assert.equal(body.unImportFlag, 1);
-  assert.equal(body.fuzzyQuery, '哈森');
+  assert.equal(body.fuzzyQuery, '测试');
   assert.deepEqual(body.categorys, ['服饰内衣', '钟表配饰']);
   assert.deepEqual(r.json.rows[0].recentGoods, [{ name: '发箍', ratio: '91.67%' }, { name: '帽子', ratio: '5%' }]);
   assert.deepEqual(body.averagePriceList, [{ averagePriceMin: 80, averagePriceMax: undefined }].map((o) => JSON.parse(JSON.stringify(o))));
@@ -127,11 +127,11 @@ test('参数错误不发请求，退出码 2', async () => {
 });
 
 test('lookup 只认号码完全相同的那一行', async () => {
-  const r = await run(['lookup', '--platform', 'DY', '--no', '90298947516'], {
-    'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, platformNo: '902989475160' }, ROW]),
+  const r = await run(['lookup', '--platform', 'DY', '--no', '10000000001'], {
+    'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, platformNo: '100000000010' }, ROW]),
   });
   assert.equal(r.json.found, true);
-  assert.equal(r.json.daren.platformNo, '90298947516');
+  assert.equal(r.json.daren.platformNo, '10000000001');
   const none = await run(['lookup', '--platform', 'DY', '--no', '1'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW]),
   });
@@ -139,19 +139,19 @@ test('lookup 只认号码完全相同的那一行', async () => {
 });
 
 test('add 不加 --execute 只预览，不发写请求', async () => {
-  const r = await run(['add', '--platform', 'DY', '--no', '90298947516'], {
+  const r = await run(['add', '--platform', 'DY', '--no', '10000000001'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW]),
     'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
   });
   assert.equal(r.code, 0);
   assert.equal(r.json.outcome, 'PREVIEW');
   assert.ok(!r.calls.some((c) => c.key.endsWith('/addForFindDaren')));
-  assert.deepEqual(r.json.request.body.darenList, [{ platformUid: '2373204700840714', nickName: '哈森堡', platform: 'DY' }]);
+  assert.deepEqual(r.json.request.body.darenList, [{ platformUid: '1000000000000001', nickName: '测试达人', platform: 'DY' }]);
 });
 
 test('add --execute 只发一次，读回确认已加入', async () => {
   let added = false;
-  const r = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+  const r = await run(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
     'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, importFlag: added ? 1 : 0 }]),
     'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
     'POST /api/market/daren/addForFindDaren': () => { added = true; return ok(null); },
@@ -163,7 +163,7 @@ test('add --execute 只发一次，读回确认已加入', async () => {
 });
 
 test('add 读回没显示已加入：ACCEPTED_UNVERIFIED，退出码 1', async () => {
-  const r = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+  const r = await run(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW]),
     'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
     'POST /api/market/daren/addForFindDaren': () => ok(null),
@@ -173,12 +173,12 @@ test('add 读回没显示已加入：ACCEPTED_UNVERIFIED，退出码 1', async (
 });
 
 test('add：已经加入的、额度用完的，都不发写请求', async () => {
-  const already = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+  const already = await run(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
     'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, importFlag: 1 }]),
   });
   assert.equal(already.json.outcome, 'ALREADY_ADDED');
   assert.equal(already.code, 0);
-  const noQuota = await run(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+  const noQuota = await run(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW]),
     'GET /api/market/daren/common/monthlyAddQuota': () => ok({ remainNum: 0, addLimitNum: 800, addedNum: 800 }),
   });
@@ -196,7 +196,7 @@ test('add 写请求没拿到应答：INDETERMINATE，不重发', async () => {
     return impl(url, init);
   };
   let err = '';
-  const code = await main(['add', '--platform', 'DY', '--no', '90298947516', '--execute'], {
+  const code = await main(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
     fetchImpl: failing, loadSession: SESSION, stdout: { write() {} }, stderr: { write: (s) => { err += s; } },
   });
   assert.equal(code, 1);
@@ -207,7 +207,7 @@ test('add 写请求没拿到应答：INDETERMINATE，不重发', async () => {
 test('samples 默认不输出收件信息，--raw 才给原样数据', async () => {
   const SAMPLE = {
     orderNo: 'YP1', status: 'SENT', platform: 'DY', orderType: 'SALES_APPLY',
-    applyDaren: { darenId: 'D1', platform: 'DY', platformNo: 'season9', nickName: '某达人' },
+    applyDaren: { darenId: 'D1', platform: 'DY', platformNo: 'test_daren_02', nickName: '某达人' },
     darenReceiveAddressVo: { receiverName: '张三', receiverMobile: '13900000000', address: '某路 1 号' },
     sampleOrderItemVo: { totalCount: 1, itemInfoVoList: [{ itemCode: 'A1-F', itemName: '帽子', itemSkuStr: '黑色', itemCount: 1, sentCount: 1 }] },
     erpOrderVoList: [{ orderNo: 'E1', logisticsName: '顺丰', logisticsNo: 'SF1', sendTime: '2026-10-23 21:35:22' }],
@@ -278,13 +278,13 @@ test('goods-detail 带公司和用户 ID，列出每个 SKU 的三个库存数',
     'POST /api/goods/erpGoods/queryErpItemDetailInfo': () => ok({ itemSkuList: [{ itemCode: 'A1-F', name: '贝雷帽', colour: '黑色', spec: '均码', supplyPrice: 220 }] }),
     'POST /api/goods/erpGoods/queryErpItemStockInfo': () => ok([{ itemCode: 'A1-F', stock: 100, virtualQty: 100, availableStock: 0 }]),
   });
-  const token = `x.${Buffer.from(JSON.stringify({ coId: 10379238, uid: 23721647 })).toString('base64url')}.y`;
+  const token = `x.${Buffer.from(JSON.stringify({ coId: 100001, uid: 900001 })).toString('base64url')}.y`;
   let out = '';
   const code = await main(['goods-detail', '--style-code', 'S1'], {
     fetchImpl: impl, loadSession: async () => ({ token, source: 'test', expiry: null }),
     stdout: { write: (s) => { out += s; } }, stderr: { write() {} },
   });
   assert.equal(code, 0);
-  assert.deepEqual(calls[0].body, { erpStyleCode: 'S1', supplierCoId: '10379238', uid: '23721647' });
+  assert.deepEqual(calls[0].body, { erpStyleCode: 'S1', supplierCoId: '100001', uid: '900001' });
   assert.deepEqual(JSON.parse(out).skus[0], { itemCode: 'A1-F', name: '贝雷帽', colour: '黑色', spec: '均码', supplyPrice: 220, stock: 100, virtualQty: 100, availableStock: 0 });
 });
