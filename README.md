@@ -29,6 +29,8 @@
 | `categories --name <类目名>` | 按名字查细分类目编号（抖音类目树，只返回叶子类目和路径），给 `find --goods-category` 用。帽子是 `1000003461`（服装 > 服装配饰 > 帽子） | 读 |
 | `lookup --platform DY --no <抖音号>` | 按号码精确查一位达人：销售数据、是否已加入 | 读 |
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
+| `goods` | 商品列表（ERP 的款，2026-10-26 启用的 4166 款）：`--name`、`--style-code`、`--sort hot30\|hot7\|new`，每款带可用库存合计 | 读 |
+| `goods-detail --style-code <款号>` | 一款的全部 SKU（颜色、尺码、商品编码）和每个 SKU 的库存、虚拟库存、可用库存 | 读 |
 | `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |
 
@@ -58,6 +60,7 @@
 | `GET /api/market/daren/queryCategoryTreeBySearch?shopType=TouTiaoFXG&categoryName=` | `categories` | 是 |
 | `POST /api/market/daren/findDarenList` | `find`、`lookup`、`add` 的查与读回 | 是（抖音池 1155 万、小红书 239 万；销售额、号码、未加入筛选） |
 | `POST /api/market/daren/addForFindDaren` | `add --execute`，请求体照页面「去平台找达人 → 加入」：`{platform, exportType: normal\|belong, addScene: "findDaren", darenList: [{platformUid, nickName, platform}]}` | 是：2026-10-26 加了 8 位抖音达人（normal），8 位都 `VERIFIED_SUCCESS`，`mine` 读回公司达人库 8 → 16 位，额度 800 → 792 |
+| `POST /api/goods/erpGoods/queryErpSpuPageForDaren`、`queryErpSpuItemStockInfo`、`queryErpItemDetailInfo`、`queryErpItemStockInfo` | `goods`、`goods-detail`（寄样单「添加商品」用的接口） | 是 |
 | `POST /api/market/daren/sampleOrder/list` | `samples`、`sample` | 是 |
 
 寄样单的 ERP 订单号和运单号在 `erpOrderVoList`；2026-10-26 看到的已发货单这几项都是空的，页面上有「同步ERP订单数据」（`/daren/sampleOrder/syncErpOrder`），还没接。

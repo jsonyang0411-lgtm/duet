@@ -258,3 +258,33 @@ test('categories 只返回叶子类目和完整路径；find --goods-category �
   });
   assert.deepEqual(f.calls[0].body.preferLeafCategoryIds, ['1000003461']);
 });
+
+test('goods 默认只列启用的，按名字搜，并补上每款的可用库存', async () => {
+  const r = await run(['goods', '--name', ' 贝雷帽 ', '--sort', 'hot30'], {
+    'POST /api/goods/erpGoods/queryErpSpuPageForDaren': () => ok([{ styleCode: 'S1', itemName: '法式复古贝雷帽', brand: 'ACE7CN', category: '帽子', supplyPrice: 436, enabled: '1', monthSale: 8 }], { total: 1 }),
+    'POST /api/goods/erpGoods/queryErpSpuItemStockInfo': () => ok([{ styleCode: 'S1', availableStock: 5 }]),
+  });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.calls[0].body.enabledList, ['1']);
+  assert.equal(r.calls[0].body.itemName, '贝雷帽');
+  assert.equal(r.calls[0].body.topQueryParam, 'SALE_THIRTY');
+  assert.deepEqual(r.calls[1].body, { styleCodeList: ['S1'] });
+  assert.equal(r.json.rows[0].availableStock, 5);
+  assert.equal(r.json.rows[0].sale30d, 8);
+});
+
+test('goods-detail 带公司和用户 ID，列出每个 SKU 的三个库存数', async () => {
+  const { impl, calls } = fakeFetch({
+    'POST /api/goods/erpGoods/queryErpItemDetailInfo': () => ok({ itemSkuList: [{ itemCode: 'A1-F', name: '贝雷帽', colour: '黑色', spec: '均码', supplyPrice: 220 }] }),
+    'POST /api/goods/erpGoods/queryErpItemStockInfo': () => ok([{ itemCode: 'A1-F', stock: 100, virtualQty: 100, availableStock: 0 }]),
+  });
+  const token = `x.${Buffer.from(JSON.stringify({ coId: 10379238, uid: 23721647 })).toString('base64url')}.y`;
+  let out = '';
+  const code = await main(['goods-detail', '--style-code', 'S1'], {
+    fetchImpl: impl, loadSession: async () => ({ token, source: 'test', expiry: null }),
+    stdout: { write: (s) => { out += s; } }, stderr: { write() {} },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(calls[0].body, { erpStyleCode: 'S1', supplierCoId: '10379238', uid: '23721647' });
+  assert.deepEqual(JSON.parse(out).skus[0], { itemCode: 'A1-F', name: '贝雷帽', colour: '黑色', spec: '均码', supplyPrice: 220, stock: 100, virtualQty: 100, availableStock: 0 });
+});

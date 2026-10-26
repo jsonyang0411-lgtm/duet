@@ -7,9 +7,10 @@ import { loadToken } from './session.mjs';
 import { createClient } from './http.mjs';
 import { quota, mine, find, categories, lookup, add } from './commands/daren.mjs';
 import { samples, sample } from './commands/samples.mjs';
+import { goods, goodsDetail } from './commands/goods.mjs';
 import { doctor, sessionExport } from './commands/session.mjs';
 
-export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, samples, sample];
+export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample];
 const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean' };
 
 function mainHelp() {
