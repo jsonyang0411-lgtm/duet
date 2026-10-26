@@ -92,6 +92,8 @@ function findBody(args, platform) {
   if (args['fans-max'] !== undefined) body.fansNumMax = args['fans-max'];
   if (args['not-added']) body.unImportFlag = 1;
   if (args.category) body.categorys = args.category.split(',').map((s) => s.trim()).filter(Boolean);
+  // 最近带货类目（细分类目编号，用 categories 命令按名字查）：页面「最近带货类目」，只认叶子类目
+  if (args['goods-category']) body.preferLeafCategoryIds = args['goods-category'].split(',').map((s) => s.trim()).filter(Boolean);
   const pMin = parseYuan(args['price-min'], '--price-min');
   const pMax = parseYuan(args['price-max'], '--price-max');
   if (pMin !== undefined || pMax !== undefined) body.averagePriceList = [{ averagePriceMin: pMin, averagePriceMax: pMax }];
@@ -109,7 +111,7 @@ export const find = {
   flags: {
     platform: 'string', query: 'string', 'sales-min': 'string', 'sales-max': 'string',
     'live-avg-min': 'string', 'live-avg-max': 'string', 'fans-min': 'number', 'fans-max': 'number',
-    'not-added': 'boolean', category: 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', pages: 'number',
+    'not-added': 'boolean', category: 'string', 'goods-category': 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', pages: 'number',
   },
   help: `  --platform DY|XHS|KS|WXSPH          必填
   --query <文字>                      昵称或抖音号 / 小红书号（平台模糊匹配）
@@ -118,6 +120,8 @@ export const find = {
   --fans-min / --fans-max <人数>      粉丝数
   --not-added                         只看还没加进我的达人的
   --category <类目,类目>              一级带货类目，按页面上的名字：服饰内衣、钟表配饰、鞋靴箱包、美妆……
+  --goods-category <编号,编号>        最近带货的细分类目（比 --category 细得多），编号用 categories 命令查。
+                                      例：帽子（服装>服装配饰>帽子）是 1000003461
   --price-min / --price-max <金额>    件单价（达人卖出的货平均每件多少钱），如 80
   --page <n>                          从第几页开始（默认 1）。平台每页固定 20 条（页面只给 20，传别的会返回空）
   --pages <n>                         连着读几页（默认 1，最多 5）。页与页之间等 ${FIND_PAGE_GAP_MS / 1000} 秒：
@@ -151,6 +155,24 @@ export const find = {
       if (!res.hasNext) break;
     }
     return { platform, total, pagesRead: Math.ceil(rows.length / FIND_PAGE_SIZE), hasNext, stopped, rows };
+  },
+};
+
+/** 按名字查细分类目编号，给 find --goods-category 用。目前只查抖音的类目树。 */
+export const categories = {
+  name: 'categories',
+  summary: '按名字查细分类目的编号，给 find --goods-category 用（只读）',
+  flags: { name: 'string' },
+  help: `  --name <类目名>   必填，如 帽子、围巾、贝雷帽
+  只返回叶子类目（能直接筛的）；同名的可能有好几个（比如宠物帽子），看 path 选对的那个。目前是抖音的类目树。`,
+  async run({ client, args }) {
+    if (!args.name) throw usage('--name 必填');
+    const res = await client.get(`${M}/daren/queryCategoryTreeBySearch`, { shopType: 'TouTiaoFXG', categoryName: args.name.trim() });
+    const rows = (res.data || [])
+      .map((g) => g.categoryResultList || [])
+      .filter((list) => list.length && list[list.length - 1].isLeaf)
+      .map((list) => ({ id: list[list.length - 1].categoryId, name: list[list.length - 1].categoryName, path: list.map((c) => c.categoryName).join(' > ') }));
+    return { name: args.name, rows };
   },
 };
 

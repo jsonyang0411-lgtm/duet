@@ -242,3 +242,19 @@ test('find --pages：每页 20 条，中途被限流就停下并交出已读到�
   assert.equal((await run(['find', '--platform', 'DY', '--pages', '6'], {})).code, 2);
   delete process.env.JST_FIND_GAP_MS;
 });
+
+test('categories 只返回叶子类目和完整路径；find --goods-category 传叶子类目编号', async () => {
+  const r = await run(['categories', '--name', '帽子'], {
+    'GET /api/market/daren/queryCategoryTreeBySearch': () => ok([
+      { categoryResultList: [{ categoryId: '1000003282', categoryName: '服装', isLeaf: false }, { categoryId: '1000003289', categoryName: '服装配饰', isLeaf: false }, { categoryId: '1000003461', categoryName: '帽子', isLeaf: true }] },
+      { categoryResultList: [{ categoryId: '9', categoryName: '某类', isLeaf: false }] },
+    ]),
+  });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.calls[0].query, { shopType: 'TouTiaoFXG', categoryName: '帽子' });
+  assert.deepEqual(r.json.rows, [{ id: '1000003461', name: '帽子', path: '服装 > 服装配饰 > 帽子' }]);
+  const f = await run(['find', '--platform', 'DY', '--goods-category', '1000003461'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+  });
+  assert.deepEqual(f.calls[0].body.preferLeafCategoryIds, ['1000003461']);
+});

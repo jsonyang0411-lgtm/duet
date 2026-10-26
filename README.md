@@ -25,7 +25,8 @@
 | `session-export --out <文件>` | 导出令牌 | 本地写文件 |
 | `quota` | 本月添加达人额度（这个账号每月 800） | 读 |
 | `mine --platform DY\|XHS` | 我的达人列表，带近 30 日销售数据；`--no` 按号码过滤 | 读 |
-| `find --platform DY\|XHS` | 去平台找达人（每页固定 20 条；`--pages n` 一次读 n 页、最多 5 页，页间等 4 秒）：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--category`（一级类目名）、`--price-min/--price-max`（件单价）、`--query`、`--not-added`；输出带件单价 `avgPrice`、`category`、`recentGoods`（近 30 天带货的全部细分品类和占比）、粉丝画像 `fans` | 读 |
+| `find --platform DY\|XHS` | 去平台找达人（每页固定 20 条；`--pages n` 一次读 n 页、最多 5 页，页间等 4 秒）：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--category`（一级类目名）、`--goods-category`（最近带货的细分类目编号，页面上的「最近带货类目」）、`--price-min/--price-max`（件单价）、`--query`、`--not-added`；输出带件单价 `avgPrice`、`category`、`recentGoods`（近 30 天带货的全部细分品类和占比）、粉丝画像 `fans` | 读 |
+| `categories --name <类目名>` | 按名字查细分类目编号（抖音类目树，只返回叶子类目和路径），给 `find --goods-category` 用。帽子是 `1000003461`（服装 > 服装配饰 > 帽子） | 读 |
 | `lookup --platform DY --no <抖音号>` | 按号码精确查一位达人：销售数据、是否已加入 | 读 |
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
 | `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
@@ -54,6 +55,7 @@
 |---|---|---|
 | `GET /api/market/daren/common/monthlyAddQuota` | `quota`、`doctor`、`add` | 是 |
 | `POST /api/market/daren/list/platform` | `mine` | 是（抖音、小红书各 8 位） |
+| `GET /api/market/daren/queryCategoryTreeBySearch?shopType=TouTiaoFXG&categoryName=` | `categories` | 是 |
 | `POST /api/market/daren/findDarenList` | `find`、`lookup`、`add` 的查与读回 | 是（抖音池 1155 万、小红书 239 万；销售额、号码、未加入筛选） |
 | `POST /api/market/daren/addForFindDaren` | `add --execute`，请求体照页面「去平台找达人 → 加入」：`{platform, exportType: normal\|belong, addScene: "findDaren", darenList: [{platformUid, nickName, platform}]}` | **没有**：只有离线测试 |
 | `POST /api/market/daren/sampleOrder/list` | `samples`、`sample` | 是 |
