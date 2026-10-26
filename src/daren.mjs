@@ -24,6 +24,17 @@ export function band(min, max) {
   };
 }
 
+/** salePrefer 是 JSON 字符串：[{classname, ratio}]，取前 3 个；解析不了就返回 null。 */
+function recentGoods(salePrefer) {
+  if (!salePrefer) return null;
+  try {
+    const list = typeof salePrefer === 'string' ? JSON.parse(salePrefer) : salePrefer;
+    return Array.isArray(list) ? list.slice(0, 3).map((g) => ({ name: g.classname, ratio: g.ratio })) : null;
+  } catch {
+    return null;
+  }
+}
+
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 /** 我的达人列表（list/platform）和找达人（findDarenList）共用的一行。不含手机号、微信号。 */
@@ -39,6 +50,8 @@ export function projectDaren(r) {
     sales30d: band(r.gmvMin30d, r.gmvMax30d), // 近 30 日销售总额（抖音有，小红书没有）
     liveAvg: band(r.gmvLiveAvgMin, r.gmvLiveAvgMax), // 直播场均销售额（小红书看这个）
     region: [r.province, r.city].filter(Boolean).join(' ') || null,
+    category: r.category ?? null, // 带货类目，如 "服饰内衣/个护家清"
+    recentGoods: recentGoods(r.salePrefer), // 最近带货的细分品类和占比，如 [{name: "发箍", ratio: "91.67%"}]
   };
   if ('importFlag' in r) out.added = r.importFlag === 1 || r.importFlag === '1';
   if ('updated' in r) out.dataUpdated = r.updated ?? null;

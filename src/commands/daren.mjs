@@ -91,6 +91,7 @@ function findBody(args, platform) {
   if (args['fans-min'] !== undefined) body.fansNumMin = args['fans-min'];
   if (args['fans-max'] !== undefined) body.fansNumMax = args['fans-max'];
   if (args['not-added']) body.unImportFlag = 1;
+  if (args.category) body.categorys = args.category.split(',').map((s) => s.trim()).filter(Boolean);
   return body;
 }
 
@@ -101,7 +102,7 @@ export const find = {
   flags: {
     platform: 'string', query: 'string', 'sales-min': 'string', 'sales-max': 'string',
     'live-avg-min': 'string', 'live-avg-max': 'string', 'fans-min': 'number', 'fans-max': 'number',
-    'not-added': 'boolean', page: 'number', 'page-size': 'number',
+    'not-added': 'boolean', category: 'string', page: 'number', 'page-size': 'number',
   },
   help: `  --platform DY|XHS|KS|WXSPH          必填
   --query <文字>                      昵称或抖音号 / 小红书号（平台模糊匹配）
@@ -109,7 +110,9 @@ export const find = {
   --live-avg-min / --live-avg-max     直播场均销售额（小红书看这个）
   --fans-min / --fans-max <人数>      粉丝数
   --not-added                         只看还没加进我的达人的
+  --category <类目,类目>              一级带货类目，按页面上的名字：服饰内衣、钟表配饰、鞋靴箱包、美妆……
   --page <n> --page-size <n>          分页（默认 1、20，每页最多 100）
+  输出里的 recentGoods 是达人最近带货的细分品类和占比（如 发箍 91.67%），用来判断对不对口。
   筛选按平台的区间计算：比如 --sales-min 25w 会返回区间下限 ≥ 25 万的达人。`,
   async run({ client, args }) {
     const platform = platformArg(args);

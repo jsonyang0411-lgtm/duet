@@ -41,6 +41,7 @@ const ok = (data, extra = {}) => ({ success: true, code: '0000', message: null, 
 const ROW = {
   id: 'X1', platform: 'DY', platformNo: '90298947516', referrerId: '2373204700840714', referrerName: '哈森堡',
   fansNum: '446000', userLevel: '3', gmvMin30d: 250000, gmvMax30d: 500000, province: '河北省', city: '邯郸市', importFlag: 0,
+  category: '钟表配饰', salePrefer: '[{"classname":"发箍","ratio":"91.67%"},{"classname":"帽子","ratio":"5%"}]',
   mobile: '13800000000', wxNo: 'wx_secret',
 };
 const QUOTA = ok({ addDate: '2026-10', addLimitNum: 800, addedNum: 0, remainNum: 800, overLimit: false, coVersion: '企业版' });
@@ -87,7 +88,7 @@ test('平台拒绝时退出码 1，带平台原话', async () => {
 });
 
 test('find 把筛选条件换成平台的字段，输出里没有手机号和微信号', async () => {
-  const r = await run(['find', '--platform', 'dy', '--sales-min', '25w', '--sales-max', '100万', '--not-added', '--query', ' 哈森 '], {
+  const r = await run(['find', '--platform', 'dy', '--sales-min', '25w', '--sales-max', '100万', '--not-added', '--query', ' 哈森 ', '--category', '服饰内衣, 钟表配饰'], {
     'POST /api/market/daren/findDarenList': () => ok([ROW], { total: 1, hasNext: false }),
   });
   assert.equal(r.code, 0);
@@ -97,6 +98,8 @@ test('find 把筛选条件换成平台的字段，输出里没有手机号和微
   assert.equal(body.gmvMax30d, 1000000);
   assert.equal(body.unImportFlag, 1);
   assert.equal(body.fuzzyQuery, '哈森');
+  assert.deepEqual(body.categorys, ['服饰内衣', '钟表配饰']);
+  assert.deepEqual(r.json.rows[0].recentGoods, [{ name: '发箍', ratio: '91.67%' }, { name: '帽子', ratio: '5%' }]);
   assert.equal(r.json.rows[0].sales30d.label, '25万~50万');
   assert.equal(r.json.rows[0].added, false);
   assert.doesNotMatch(r.out, /13800000000|wx_secret/);
