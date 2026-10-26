@@ -154,6 +154,12 @@ test('达人归别人跟进、寄过同款、商品不在售、SKU 对不上：�
   }));
   assert.match(offSale.json.blocked.join(), /搜不到在售的商品/);
 
+  const twins = await run(['sample-create', '--spec', specFile({ ...SPEC, goods: [{ ...SPEC.goods[0], sku: '均码黑色' }] }), '--execute'], reads({
+    'POST /api/goods/shopItemDetail/queryShopItemSkuDetailInfo': () => ok({ itemSkuList: [SKUS[0], { ...SKUS[0], itemCode: 'T100-BLK2', shopSkuId: '1700000000000000003' }] }),
+  }));
+  assert.match(twins.json.blocked.join(), /对上了 2 个，不能确定/);
+  assert.deepEqual(wrote(twins.calls), []);
+
   const badSku = await run(['sample-create', '--spec', specFile({ ...SPEC, goods: [{ ...SPEC.goods[0], sku: 'NOPE' }] }), '--execute'], reads());
   assert.match(badSku.json.blocked.join(), /没有 SKU「NOPE」（它的 SKU：T100-BLK 均码黑色；T100-WHT 均码白色）/);
 
@@ -266,6 +272,12 @@ test('平台说没建成：FAILED，带平台原话；读回对不上：ACCEPTED
   assert.equal(refused.code, 1);
   assert.equal(refused.json.outcome, 'FAILED');
   assert.match(refused.json.note, /商品已下架/);
+  const onlyFails = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
+    'POST /api/market/daren/sampleOrder/list': orderList(null).route,
+    'POST /api/market/daren/sampleOrder/saveV3': () => ok({ failCount: 1, failList: [{ message: '地址不可达' }] }),
+  }));
+  assert.equal(onlyFails.json.outcome, 'FAILED');
+  assert.match(onlyFails.json.note, /地址不可达/);
 
   const list = orderList(NEW_ORDER());
   const wrongCourier = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
@@ -277,6 +289,21 @@ test('平台说没建成：FAILED，带平台原话；读回对不上：ACCEPTED
   assert.equal(wrongCourier.json.outcome, 'ACCEPTED_UNVERIFIED');
   assert.equal(wrongCourier.json.orderNo, 'YP2610260000001');
   assert.match(wrongCourier.json.note, /快递读回是 顺丰陆运到付/);
+});
+
+test('读回的商品数量对不上也不算成功；同一个地址换了电话就新增一条', async () => {
+  const list = orderList(NEW_ORDER({ sampleOrderItemVo: { itemInfoVoList: [{ itemCode: 'T100-BLK', itemCount: 1 }] } }));
+  const short = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
+    'POST /api/market/daren/sampleOrder/list': list.route,
+    'POST /api/market/daren/sampleOrder/saveV3': () => { list.submit(); return ok({ successCount: 1, failCount: 0 }); },
+    'GET /api/market/daren/sampleOrder/loadBySampleOrderNo': () => LOADED(),
+  }));
+  assert.equal(short.json.outcome, 'ACCEPTED_UNVERIFIED');
+  assert.match(short.json.note, /列表里的商品是 T100-BLK×1，应该是 T100-BLK×1、T100-WHT×2/);
+
+  const moved = await run(['sample-create', '--spec', specFile({ ...SPEC, receiver: { ...SPEC.receiver, phone: '13900002222' } })], reads());
+  assert.equal(moved.json.receiver.source, '新增到达人名下');
+  assert.deepEqual(moved.json.willDo, ['新增收货地址', '提交寄样单']);
 });
 
 test('前面的写被拒：FAILED，说清已经做了什么；被限流（1016）：退出码 76', async () => {
@@ -315,6 +342,10 @@ test('前面的写被拒：FAILED，说清已经做了什么；被限流（1016�
   }));
   assert.equal(busy.code, 76);
   assert.match(busy.err, /RISK/);
+  for (const answer of [{ success: false, code: '1016', message: '请稍后' }, { success: false, code: '1020005', message: '请先验证' }]) {
+    const r = await run(['sample-create', '--spec', specFile(SPEC)], reads({ 'POST /api/market/daren/simpleDarenListIncludeDict': () => answer }));
+    assert.equal(r.code, 76, answer.code);
+  }
 });
 
 test('--expect-uid：登录的不是这个子账号就退出码 79，一个请求都不发', async () => {
