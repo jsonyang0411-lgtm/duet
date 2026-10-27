@@ -15,21 +15,21 @@
    打开 https://sc.scm121.com/pages/daren/home 登录。端口不是 9333 时设 `JST_CDP_ENDPOINT`。
 2. `node bin/jst.mjs doctor`：显示令牌什么时候过期、当前登录的子账号（`uid`）、本月添加额度。
 
-没有浏览器的机器：在有浏览器的机器上 `node bin/jst.mjs session-export --out ~/jst.session.json`，拷过去用 `--session-file` 或 `JST_SESSION_FILE`。文件里是登录令牌，权限 600，不进仓库。
+没有浏览器的机器：在有浏览器的机器上 `node bin/jst.mjs session-export --file ~/jst.session.json`，拷过去用 `--session-file` 或 `JST_SESSION_FILE`。文件里是登录令牌，权限 600，不进仓库。
 
 ## 命令
 
 | 命令 | 做什么 | 读 / 写 |
 |---|---|---|
 | `doctor` | 令牌来源、过期时间、公司 ID、当前子账号 `uid`、本月添加额度 | 读 |
-| `session-export --out <文件>` | 导出令牌 | 本地写文件 |
+| `session-export --file <文件>` | 导出令牌 | 本地写文件 |
 | `quota` | 本月添加达人额度（这个账号每月 800） | 读 |
-| `mine --platform DY\|XHS` | 我的达人列表，带近 30 日销售数据；`--no` 按号码过滤 | 读 |
-| `find --platform DY\|XHS` | 去平台找达人（每页固定 20 条；`--pages n` 一次读 n 页、最多 5 页，页间等 4 秒）：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--category`（一级类目名）、`--goods-category`（最近带货的细分类目编号，页面上的「最近带货类目」）、`--price-min/--price-max`（件单价）、`--query`、`--not-added`；输出带件单价 `avgPrice`、`category`、`recentGoods`（近 30 天带货的全部细分品类和占比）、粉丝画像 `fans` | 读 |
+| `mine --platform DY\|XHS` | 我的达人列表，带近 30 日销售数据，以及在我们店近 30 天的合作数据 `coop30d`（订单数、成交额、扣掉退款的净额、佣金，单位元）；`--no` 按号码过滤 | 读 |
+| `find --platform DY\|XHS` | 去平台找达人（每页固定 20 条；`--pages n` 一次读 n 页、最多 5 页，页间等 4 秒）：`--sales-min/--sales-max`（近 30 日销售总额，抖音）、`--live-avg-min/--live-avg-max`（直播场均，小红书）、`--fans-min/--fans-max`、`--level-min/--level-max`（达人等级 LV0–LV7）、`--category`（一级类目名）、`--goods-category`（最近带货的细分类目编号，页面上的「最近带货类目」）、`--price-min/--price-max`（件单价）、`--query`、`--not-added`；输出带件单价 `avgPrice`、平台标的主播类型 `mainChannel`、按销售额定的主播类型 `channelBySales`（直播 / 视频，运营定以这个为准）和直播、视频各自的近 30 日销售额 `sales30dLive` / `sales30dVideo`、`category`、`recentGoods`（近 30 天带货的全部细分品类和占比）、粉丝画像 `fans` | 读 |
 | `categories --name <类目名>` | 按名字查细分类目编号（抖音类目树，只返回叶子类目和路径），给 `find --goods-category` 用。帽子是 `1000003461`（服装 > 服装配饰 > 帽子） | 读 |
 | `lookup --platform DY --no <抖音号>` | 按号码精确查一位达人：销售数据、是否已加入 | 读 |
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
-| `goods` | 商品列表（ERP 的款，2026-10-26 启用的 4166 款）：`--name`、`--style-code`、`--sort hot30\|hot7\|new`，每款带可用库存合计 | 读 |
+| `goods` | 商品列表（ERP 的款，2026-10-26 启用的 4166 款）：`--name`、`--sort hot30\|hot7\|new`，每款带可用库存合计。按款号查用 `goods-detail`（列表接口不认 `styleCode` 等参数，10-26 试过会返回全部款） | 读 |
 | `goods-detail --style-code <款号>` | 一款的全部 SKU（颜色、尺码、商品编码）和每个 SKU 的库存、虚拟库存、可用库存 | 读 |
 | `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |

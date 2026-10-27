@@ -25,12 +25,12 @@ export const doctor = {
 export const sessionExport = {
   name: 'session-export',
   summary: '把登录令牌导出成会话文件（权限 600），之后用 --session-file 不需要浏览器',
-  flags: { out: 'string' },
-  help: '  --out <文件>   必填。文件里是登录令牌，不要放进仓库、不要发给别人',
+  flags: { file: 'string' },
+  help: '  --file <文件>  必填。文件里是登录令牌，不要放进仓库、不要发给别人（不用 --out：--out 是写命令结果的）',
   needsClient: false,
   async run({ session, args }) {
-    if (!args.out) throw usage('--out 必填');
-    writeSessionFile(args.out, session.token);
-    return { written: args.out, expiresAt: session.expiry ? new Date(session.expiry).toISOString() : null };
+    if (!args.file) throw usage('--file 必填');
+    writeSessionFile(args.file, session.token);
+    return { written: args.file, expiresAt: session.expiry ? new Date(session.expiry).toISOString() : null };
   },
 };

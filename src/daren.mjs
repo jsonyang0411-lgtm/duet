@@ -55,6 +55,19 @@ function fansPortrait(v) {
   return out;
 }
 
+/** 直播、视频近 30 日销售额比下限，多的一边就是主播类型；两边都没数据或一样多时用平台的标签。 */
+function channelBySales(r) {
+  const lo = (min, max) => {
+    const b = band(min, max);
+    return b && b.available ? b.min : 0;
+  };
+  const live = lo(r.gmvLiveMin30d, r.gmvLiveMax30d);
+  const video = lo(r.gmvVideoMin30d, r.gmvVideoMax30d);
+  if (live > video) return '直播';
+  if (video > live) return '视频';
+  return r.bestSellPart ?? null;
+}
+
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 /** 我的达人列表（list/platform）和找达人（findDarenList）共用的一行。不含手机号、微信号。 */
@@ -69,6 +82,10 @@ export function projectDaren(r) {
     level: num(r.userLevel),
     sales30d: band(r.gmvMin30d, r.gmvMax30d), // 近 30 日销售总额（抖音有，小红书没有）
     liveAvg: band(r.gmvLiveAvgMin, r.gmvLiveAvgMax), // 直播场均销售额（小红书看这个）
+    mainChannel: r.bestSellPart ?? null, // 平台标的主播类型："直播" 或 "视频"（页面上的"直播带货为主 / 视频带货为主"）
+    channelBySales: channelBySales(r), // 按近 30 日直播、视频销售额哪边多定的主播类型（运营 10-26 定：以这个为准）
+    sales30dLive: band(r.gmvLiveMin30d, r.gmvLiveMax30d), // 近 30 日直播销售额
+    sales30dVideo: band(r.gmvVideoMin30d, r.gmvVideoMax30d), // 近 30 日视频销售额
     region: [r.province, r.city].filter(Boolean).join(' ') || null,
     avgPrice: r.averagePrice === null || r.averagePrice === undefined ? null : +Number(r.averagePrice).toFixed(2), // 件单价（元）
     category: r.category ?? null, // 带货类目，如 "服饰内衣/个护家清"
@@ -77,6 +94,15 @@ export function projectDaren(r) {
   };
   if ('importFlag' in r) out.added = r.importFlag === 1 || r.importFlag === '1';
   if ('updated' in r) out.dataUpdated = r.updated ?? null;
+  // 我的达人列表才有：在我们店的合作数据（统计区间是 mine 的近 30 天，金额单位元）
+  if ('distrOrderCnt' in r) {
+    out.coop30d = {
+      orders: num(r.distrOrderCnt) ?? 0, // 订单数（平台给的，含后来退款的）
+      amount: num(r.distrOrderAmt) ?? 0, // 成交额
+      netAmount: num(r.netDistrOrderAmt) ?? 0, // 扣掉退款后的净额
+      commission: num(r.commissionAmt) ?? 0, // 佣金
+    };
+  }
   return out;
 }
 

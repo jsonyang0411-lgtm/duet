@@ -18,13 +18,12 @@ function ids(session) {
 export const goods = {
   name: 'goods',
   summary: '商品列表（ERP 的款），带可用库存（只读）',
-  flags: { name: 'string', 'style-code': 'string', sort: 'string', 'include-disabled': 'boolean', page: 'number', 'page-size': 'number' },
+  flags: { name: 'string', sort: 'string', 'include-disabled': 'boolean', page: 'number', 'page-size': 'number' },
   help: `  --name <文字>            商品名称，如 贝雷帽
-  --style-code <款号>      按款号查
   --sort hot30|hot7|new    近 30 天热卖 / 近 7 天热卖 / 近 30 天上新（平台各给前 50 款）
   --include-disabled       连停用的一起列（默认只列启用的）
   --page <n> --page-size <n>  分页（默认 1、20，每页最多 100）
-  每款的 availableStock 是这一款所有 SKU 的可用库存合计；各 SKU 的库存用 goods-detail 看。`,
+  每款的 availableStock 是这一款所有 SKU 的可用库存合计；按款号查、看各 SKU 的商品编码和库存用 goods-detail。`,
   async run({ client, args }) {
     const pageNum = args.page ?? 1;
     const pageSize = args['page-size'] ?? 20;
@@ -32,7 +31,6 @@ export const goods = {
     if (args.sort && !TOP[args.sort]) throw usage('--sort 只能是 hot30、hot7 或 new');
     const body = { pageNum, pageSize, enabledList: args['include-disabled'] ? ['1', '0'] : ['1'], isBandBrand: true };
     if (args.name) body.itemName = args.name.trim();
-    if (args['style-code']) body.styleCode = args['style-code'].trim();
     if (args.sort) body.topQueryParam = TOP[args.sort];
     const res = await client.post(`${G}/erpGoods/queryErpSpuPageForDaren`, body);
     const rows = res.data || [];

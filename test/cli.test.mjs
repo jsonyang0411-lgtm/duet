@@ -42,7 +42,7 @@ const ROW = {
   id: 'X1', platform: 'DY', platformNo: '10000000001', referrerId: '1000000000000001', referrerName: '测试达人',
   fansNum: '446000', userLevel: '3', gmvMin30d: 250000, gmvMax30d: 500000, province: '某省', city: '某市', importFlag: 0,
   category: '钟表配饰', salePrefer: '[{"classname":"发箍","ratio":"91.67%"},{"classname":"帽子","ratio":"5%"}]',
-  averagePrice: 262.9927,
+  averagePrice: 262.9927, bestSellPart: '直播', gmvLiveMin30d: 250000, gmvLiveMax30d: 500000, gmvVideoMin30d: -1, gmvVideoMax30d: -1,
   fansPortraits: [{ type: 'SEX', value: '女性', rate: '96.00%' }, { type: 'AGE', value: '50岁以上', rate: '42.47%' }, { type: 'PRICE', value: '客单价50-100元', rate: '28.39%' }],
   mobile: '13800000000', wxNo: 'wx_secret',
 };
@@ -112,6 +112,10 @@ test('find 把筛选条件换成平台的字段，输出里没有手机号和微
   assert.deepEqual(r.json.rows[0].recentGoods, [{ name: '发箍', ratio: '91.67%' }, { name: '帽子', ratio: '5%' }]);
   assert.deepEqual(body.averagePriceList, [{ averagePriceMin: 80, averagePriceMax: undefined }].map((o) => JSON.parse(JSON.stringify(o))));
   assert.equal(r.json.rows[0].avgPrice, 262.99);
+  assert.equal(r.json.rows[0].mainChannel, '直播');
+  assert.equal(r.json.rows[0].channelBySales, '直播');
+  assert.equal(r.json.rows[0].sales30dLive.label, '25万~50万');
+  assert.equal(r.json.rows[0].sales30dVideo.available, false);
   assert.deepEqual(r.json.rows[0].fans, { sex: '女性 96.00%', age: '50岁以上 42.47%', price: '客单价50-100元 28.39%' });
   assert.equal(r.json.rows[0].sales30d.label, '25万~50万');
   assert.equal(r.json.rows[0].added, false);
@@ -287,4 +291,64 @@ test('goods-detail 带公司和用户 ID，列出每个 SKU 的三个库存数',
   assert.equal(code, 0);
   assert.deepEqual(calls[0].body, { erpStyleCode: 'S1', supplierCoId: '100001', uid: '900001' });
   assert.deepEqual(JSON.parse(out).skus[0], { itemCode: 'A1-F', name: '贝雷帽', colour: '黑色', spec: '均码', supplyPrice: 220, stock: 100, virtualQty: 100, availableStock: 0 });
+});
+
+test('channelBySales：看直播、视频哪边卖得多，不看平台标签；一样多时用标签', async () => {
+  const route = (row) => ({ 'POST /api/market/daren/findDarenList': () => ok([{ ...ROW, ...row }]) });
+  const live = await run(['find', '--platform', 'DY'], route({ bestSellPart: '视频', gmvLiveMin30d: 10000000, gmvLiveMax30d: 0, gmvVideoMin30d: 2500000, gmvVideoMax30d: 5000000 }));
+  assert.equal(live.json.rows[0].mainChannel, '视频');
+  assert.equal(live.json.rows[0].channelBySales, '直播');
+  const tie = await run(['find', '--platform', 'DY'], route({ bestSellPart: '视频', gmvLiveMin30d: -1, gmvLiveMax30d: -1, gmvVideoMin30d: -1, gmvVideoMax30d: -1 }));
+  assert.equal(tie.json.rows[0].channelBySales, '视频');
+});
+
+test('mine 带出在我们店近 30 天的合作数据；没有成交的记 0', async () => {
+  const r = await run(['mine', '--platform', 'DY'], {
+    'POST /api/market/daren/list/platform': () => ok([
+      { ...ROW, distrOrderCnt: 218, distrOrderAmt: 83177.0, netDistrOrderAmt: 44187.0, commissionAmt: 10542.13, updated: '2026-10-26' },
+      { ...ROW, distrOrderCnt: null, distrOrderAmt: null, netDistrOrderAmt: null, commissionAmt: null, updated: '2026-10-26' },
+    ], { total: 2 }),
+  });
+  assert.deepEqual(r.json.rows[0].coop30d, { orders: 218, amount: 83177, netAmount: 44187, commission: 10542.13 });
+  assert.deepEqual(r.json.rows[1].coop30d, { orders: 0, amount: 0, netAmount: 0, commission: 0 });
+});
+
+test('add 写入后读回被限流：ACCEPTED_UNVERIFIED，不报错退出、不吞掉结果', async () => {
+  let n = 0;
+  const r = await run(['add', '--platform', 'DY', '--no', '10000000001', '--execute'], {
+    'POST /api/market/daren/findDarenList': () => (++n === 1 ? ok([ROW]) : { success: false, code: '5000', message: '[10001]请求太频繁啦，请稍后再试' }),
+    'GET /api/market/daren/common/monthlyAddQuota': () => QUOTA,
+    'POST /api/market/daren/addForFindDaren': () => ok(null),
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.json.outcome, 'ACCEPTED_UNVERIFIED');
+  assert.match(r.json.note, /读回失败/);
+});
+
+test('add：额度接口没给剩余数时不当成用完', async () => {
+  const r = await run(['add', '--platform', 'DY', '--no', '10000000001'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+    'GET /api/market/daren/common/monthlyAddQuota': () => ok({ addDate: '2026-10' }),
+  });
+  assert.equal(r.json.outcome, 'PREVIEW');
+});
+
+test('session-export 用 --file 写令牌文件，不被 --out 覆盖', async () => {
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'jst-'));
+  const file = join(dir, 's.json');
+  const out = await run(['session-export', '--file', file], {});
+  assert.equal(out.code, 0);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).token, 't');
+  assert.equal((await run(['session-export'], {})).code, 2);
+});
+
+test('find --level-min / --level-max 换成平台的 userLevels；范围不对就报参数错误', async () => {
+  const r = await run(['find', '--platform', 'DY', '--level-min', '2', '--level-max', '5'], {
+    'POST /api/market/daren/findDarenList': () => ok([ROW]),
+  });
+  assert.deepEqual(r.calls[0].body.userLevels, ['2', '3', '4', '5']);
+  assert.equal((await run(['find', '--platform', 'DY', '--level-min', '5', '--level-max', '2'], {})).code, 2);
 });

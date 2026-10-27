@@ -91,6 +91,12 @@ function findBody(args, platform) {
   if (args['fans-min'] !== undefined) body.fansNumMin = args['fans-min'];
   if (args['fans-max'] !== undefined) body.fansNumMax = args['fans-max'];
   if (args['not-added']) body.unImportFlag = 1;
+  if (args['level-min'] !== undefined || args['level-max'] !== undefined) {
+    const lo = args['level-min'] ?? 0;
+    const hi = args['level-max'] ?? 7;
+    if (!(Number.isInteger(lo) && Number.isInteger(hi) && lo >= 0 && hi <= 7 && lo <= hi)) throw usage('--level-min / --level-max 是 0 到 7 的整数，min 不大于 max');
+    body.userLevels = Array.from({ length: hi - lo + 1 }, (_, i) => String(lo + i));
+  }
   if (args.category) body.categorys = args.category.split(',').map((s) => s.trim()).filter(Boolean);
   // 最近带货类目（细分类目编号，用 categories 命令按名字查）：页面「最近带货类目」，只认叶子类目
   if (args['goods-category']) body.preferLeafCategoryIds = args['goods-category'].split(',').map((s) => s.trim()).filter(Boolean);
@@ -111,7 +117,7 @@ export const find = {
   flags: {
     platform: 'string', query: 'string', 'sales-min': 'string', 'sales-max': 'string',
     'live-avg-min': 'string', 'live-avg-max': 'string', 'fans-min': 'number', 'fans-max': 'number',
-    'not-added': 'boolean', category: 'string', 'goods-category': 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', pages: 'number',
+    'not-added': 'boolean', 'level-min': 'number', 'level-max': 'number', category: 'string', 'goods-category': 'string', 'price-min': 'string', 'price-max': 'string', page: 'number', pages: 'number',
   },
   help: `  --platform DY|XHS|KS|WXSPH          必填
   --query <文字>                      昵称或抖音号 / 小红书号（平台模糊匹配）
@@ -119,6 +125,7 @@ export const find = {
   --live-avg-min / --live-avg-max     直播场均销售额（小红书看这个）
   --fans-min / --fans-max <人数>      粉丝数
   --not-added                         只看还没加进我的达人的
+  --level-min / --level-max <n>       达人带货等级（LV0–LV7），如 --level-min 2 --level-max 5
   --category <类目,类目>              一级带货类目，按页面上的名字：服饰内衣、钟表配饰、鞋靴箱包、美妆……
   --goods-category <编号,编号>        最近带货的细分类目（比 --category 细得多），编号用 categories 命令查。
                                       例：帽子（服装>服装配饰>帽子）是 1000003461
@@ -225,7 +232,7 @@ export const add = {
     if (daren.added) return { outcome: 'ALREADY_ADDED', platform, no, daren, note: '已经在我的达人里，什么都没发' };
 
     const quotaInfo = await quota.run({ client });
-    if (quotaInfo.remaining !== undefined && quotaInfo.remaining <= 0) {
+    if (typeof quotaInfo.remaining === 'number' && quotaInfo.remaining <= 0) {
       return { outcome: 'FAILED', platform, no, quota: quotaInfo, note: '本月添加额度用完了，什么都没发' };
     }
     const body = {
@@ -238,7 +245,16 @@ export const add = {
       return { outcome: 'PREVIEW', platform, no, mode: ADD_MODES[mode], daren, quota: quotaInfo, request: { path: `${M}/daren/addForFindDaren`, body }, note: '只是预览，加 --execute 才写入' };
     }
     const res = await client.post(`${M}/daren/addForFindDaren`, body, { write: true });
-    const after = await lookupOne(client, platform, no);
+    // 写已经发出、额度可能已经扣了：读回出错（限流、登录失效）不能把这次写入吞掉
+    let after;
+    try {
+      after = await lookupOne(client, platform, no);
+    } catch (e) {
+      return {
+        outcome: 'ACCEPTED_UNVERIFIED', platform, no, mode: ADD_MODES[mode], daren, platformAnswer: res.data ?? null,
+        note: `平台收下了，但读回失败（${e.message}）：过一会儿再 lookup，不要重发`,
+      };
+    }
     const ok = after.found && projectDaren(after.raw).added;
     return {
       outcome: ok ? 'VERIFIED_SUCCESS' : 'ACCEPTED_UNVERIFIED',
