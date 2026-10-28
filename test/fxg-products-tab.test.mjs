@@ -34,7 +34,7 @@ test('products-tab --tab offline sends the on-sale list request with the 已下�
     assert.deepEqual([res.tab, res.tabLabel, res.total, res.returned, res.complete], ['offline', '已下架', 2, 2, true]);
     assert.deepEqual(res.rows[0], {
         productId: '3000000000000000001', name: '测试商品1', status: 1, checkStatus: 7, priceLower: 990, priceHigher: 1990, discountPrice: 990, marketPrice: 2990, stockNum: 5, sellNum: 2,
-        sellNum30d: 1, categoryName: '测试类目', createTime: '2030-01-01 00:00:00', updateTime: '2030-01-02 00:00:00', statusName: '下线', checkStatusName: '可直接上架',
+        sellNum30d: 1, categoryName: '测试类目', createTime: '2030-01-01 00:00:00', updateTime: '2030-01-02 00:00:00', img: null, pics: null, statusName: '下线', checkStatusName: '可直接上架',
     });
     assert.deepEqual([res.rows[1].statusName, res.rows[1].priceLower], ['在线', null], 'a row online but not 审核通过 is not 售卖中: kept');
     for (const sent of ['check_status', 'status', 'appid', '__token', '_bid', '_lid', 'a_bogus', 'is_forbidden', 'comment_percent']) {
@@ -155,4 +155,15 @@ test('products-tab help: the tabs and their filters, the on-sale request as the 
     // the live status as docs/VALIDATION.md section 31 records it (2026-10-08): the three tabs were read for real; only the HTTP form is unverified
     assert.ok(text.includes('Seen live (2026-10-08, docs/VALIDATION.md section 31): all three tabs read to their end, no product twice, each total the count request\'s; 封禁中 was empty and read complete. Not verified: the HTTP form of these tabs.'));
     assert.ok(!text.includes('Not verified: these tabs on the wire'), 'section 31 read them');
+});
+
+test('fxg products and products-tab rows carry the main picture (img) and the product\'s pictures (pics) as the list sends them; a row without them shows null', async () => {
+    const img = 'https://p3-aio.ecombdimg.com/obj/ecom-shop-material/jpeg_m_test_main';
+    const pics = [img, 'https://p9-aio.ecombdimg.com/obj/ecom-shop-material/jpeg_m_test_second'];
+    const fake = fakeTransport(() => answer([row(1, { img, pics }), row(2, { pics: 'not a list' })], 2));
+    const r = await run([...CMD, '--tab', 'all'], fake);
+    assert.equal(r.code, 0, r.err);
+    const [first, second] = r.json().rows;
+    assert.deepEqual([first.img, first.pics], [img, pics]);
+    assert.deepEqual([second.img, second.pics], [null, null], 'no img, and pics that are not a list, show null');
 });

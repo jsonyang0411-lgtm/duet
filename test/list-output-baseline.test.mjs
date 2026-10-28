@@ -25,6 +25,10 @@ import { SCENARIOS, record } from './list-output-baseline-scenarios.mjs';
 // gained the three keys of the window block (latestDate, endsYesterday, from), so the stdout of the three that print and the --out file of the fourth move. `product-list-error-page-2` asks one
 // request more as well (3 → 4) and its requests are again the ones of `product-list-all`; its exit code, stdout and stderr are the same. `product-list-usage-error` (nothing is asked, nothing
 // printed) and the seven runs of the three other commands give the digests recorded before, byte for byte: checked on this tree with the new scenarios before the five were replaced.
+//
+// One digest was recorded again when the rows of `fxg products` / `products-tab` gained `img` and `pics` (2026-10-28, branch product-images, docs/VALIDATION.md section 76): the stdout of
+// `products-tab-offline` (its stand-in rows carry no pictures, so every row now ends in `"img": null, "pics": null`). Its requests, exit code and stderr are the same, and the other twelve runs
+// give the digests recorded before, byte for byte: checked on this tree before the one was replaced.
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'list-output-baseline.fixture.json'), 'utf8'));
 const EMPTY = crypto.createHash('sha256').update('').digest('hex');

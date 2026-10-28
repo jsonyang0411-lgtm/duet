@@ -41,7 +41,7 @@
  },
  "products-tab-offline": {
   "code": 0,
-  "stdout": "f2026faa6b5168197aca4fe37e661adfabed67877e6858bc1ad7b4a104993122",
+  "stdout": "b5305d97730461eeb0f44ba39a78d8cf781ce057a84e6ef323fbfad1ada60f59",
   "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "requests": "c1a92c01675cedc4aba1e7cd9eb2277db5a5d2550fa2413a8472805d1aa0fdf2",
   "requestCount": 3,

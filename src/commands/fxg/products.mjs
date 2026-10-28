@@ -61,6 +61,10 @@ export function productRow(p) {
         categoryName: p.category_name ?? null,
         createTime: p.create_time ?? null,
         updateTime: p.update_time ?? null,
+        // The main picture and the product's pictures, as the list sends them (seen live 2026-10-28: https URLs on the shop's image CDN, 1440 x 1440 JPEG, downloadable without
+        // the session; VALIDATION section 76). A row without them shows null.
+        img: p.img ?? null,
+        pics: Array.isArray(p.pics) ? p.pics : null,
     };
 }
 
