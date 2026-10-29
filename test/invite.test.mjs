@@ -92,7 +92,7 @@ test('请求体照页面录到的：一位一条、account_type 24、推荐商�
   assert.deepEqual(sent[0], {
     receiver_messages: [{ receiver: { account_id: AUTHORS.dy_aaa.uid, account_type: 24 } }],
     message_content: {
-      invite_card: { content: TEXT, rights: [{ right: 2 }], product_ids: ['p1_01', 'p2_01'], product_setting: SETTING(AUTHORS.dy_aaa.uid), is_open_feed: true },
+      invite_card: { content: TEXT, rights: [{ right: 1 }, { right: 2 }], product_ids: ['p1_01', 'p2_01'], product_setting: SETTING(AUTHORS.dy_aaa.uid), is_open_feed: true },
       contact_info: { phone: '13800000000', wechat: 'Test-0001' },
     },
     event_param: { client_form: 'pc', web_did: 'e'.repeat(32), seraph_did: '', x_pigeon_did: '' },

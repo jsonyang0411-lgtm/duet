@@ -38,7 +38,7 @@ function listArg(text, name) {
 }
 
 function rightsArg(text) {
-  if (text === undefined) return [2]; // 默认只勾免费申样（我们免费寄样）
+  if (text === undefined) return [1, 2]; // 默认勾专属高佣（卡片上显示「可聊高佣」，不设比例）和免费申样
   if (String(text).trim() === 'none') return [];
   const asked = listArg(text, '--rights').map((part) => {
     const r = RIGHTS.find((x) => x.word === part || x.name === part);
@@ -124,7 +124,7 @@ export const invite = {
   --text <邀约信息>        必填，${MAX_TEXT} 字以内（不写微信号、手机号：卡片上另有联系方式）
   --wechat <微信号>        必填，卡片上留的我们的微信
   --phone <手机号>         可选，卡片上留的我们的手机（不给就是「未设置」）
-  --rights <…>             专属权益，默认 free-sample（免费申样）；可选 ${RIGHTS.map((r) => `${r.word}（${r.name}）`).join('、')}，或 none
+  --rights <…>             专属权益，默认 high-commission,free-sample（专属高佣不设比例、免费申样）；可选 ${RIGHTS.map((r) => `${r.word}（${r.name}）`).join('、')}，或 none
   --skip <关键词,…>        推荐商品里标题含这些词的不放进卡片（页面上点「删除」），如 草帽
   --execute                真发：每位之间隔约 ${sendGapMs() / 1000} 秒；平台回 biz_success_count 1 记为 ACCEPTED 并记进台账（${'~/.jst/invites.jsonl'}，JST_INVITE_LEDGER 可改）
   商品用平台按每位达人推荐的（页面「使用平台推荐商品」），专属佣金不设。
