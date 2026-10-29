@@ -123,7 +123,7 @@ export const invite = {
   help: `  --dy <抖音号,…>        必填，最多 ${MAX_DAREN} 位，要和抖音号完全一致；台账里发过的跳过
   --text <邀约信息>        必填，${MAX_TEXT} 字以内（不写微信号、手机号：卡片上另有联系方式）
   --wechat <微信号>        必填，卡片上留的我们的微信
-  --phone <手机号>         必填，卡片上留的我们的手机
+  --phone <手机号>         可选，卡片上留的我们的手机（不给就是「未设置」）
   --rights <…>             专属权益，默认 free-sample（免费申样）；可选 ${RIGHTS.map((r) => `${r.word}（${r.name}）`).join('、')}，或 none
   --skip <关键词,…>        推荐商品里标题含这些词的不放进卡片（页面上点「删除」），如 草帽
   --execute                真发：每位之间隔约 ${sendGapMs() / 1000} 秒；平台回 biz_success_count 1 记为 ACCEPTED 并记进台账（${'~/.jst/invites.jsonl'}，JST_INVITE_LEDGER 可改）
@@ -140,7 +140,7 @@ export const invite = {
     const wechat = String(args.wechat ?? '').trim();
     if (!/^[A-Za-z][-_A-Za-z0-9]{5,19}$/.test(wechat)) throw usage(`--wechat 必填，要像微信号（字母开头 6–20 位），收到 ${wechat || '空'}`);
     const phone = String(args.phone ?? '').trim();
-    if (!/^1[3-9]\d{9}$/.test(phone)) throw usage(`--phone 必填，要是 11 位手机号，收到 ${phone || '空'}`);
+    if (phone && !/^1[3-9]\d{9}$/.test(phone)) throw usage(`--phone 要是 11 位手机号，收到 ${phone}`);
     const rights = rightsArg(args.rights);
     const skip = args.skip === undefined ? [] : listArg(args.skip, '--skip');
 
