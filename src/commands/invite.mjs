@@ -25,7 +25,7 @@ const RIGHTS = [
 const BANDS = [['l01', 'LV0-1'], ['l23', 'LV2-3'], ['l45', 'LV4-5'], ['l67', 'LV6-7']];
 const bandOf = (level) => (level <= 1 ? 'l01' : level <= 3 ? 'l23' : level <= 5 ? 'l45' : 'l67');
 const gapMs = () => Number(process.env.JST_BUYIN_GAP_MS ?? 1200);
-const sendGapMs = () => Number(process.env.JST_INVITE_GAP_MS ?? 5000);
+const sendGapMs = () => Number(process.env.JST_INVITE_GAP_MS ?? 60000);
 const ledgerPath = () => process.env.JST_INVITE_LEDGER || join(homedir(), '.jst', 'invites.jsonl');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 百应给的达人 uid 是每次搜索临时加密的，真发时现搜现用，不存下来；输出里只给缩写
