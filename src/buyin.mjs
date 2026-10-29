@@ -64,7 +64,7 @@ export async function openBuyin({ endpoint = process.env.JST_CDP_ENDPOINT || DEF
       throw new CliError(`${path} 回的不是 JSON（HTTP ${status}）`, 1, 'FAILED');
     }
     if (status === 401 || /登录/.test(json?.msg || '')) throw loginError(`百应登录失效（${json?.msg || status}）：到调试版 Chrome 里重新登录百应`);
-    if (/频繁|验证码|风控/.test(json?.msg || '')) throw riskError(`百应限流或风控：${json.msg}`);
+    if (/频繁|验证码|风控|风险/.test(json?.msg || '')) throw riskError(`百应限流或风控：${json.msg}`);
     if (json?.code !== 0) throw new CliError(`${path} 被平台拒绝：${json?.msg || '没有说明'}（code ${json?.code}）`, 1, 'FAILED');
     return json.data;
   };
