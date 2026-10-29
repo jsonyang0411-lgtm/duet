@@ -10,9 +10,10 @@ import { samples, sample } from './commands/samples.mjs';
 import { goods, goodsDetail } from './commands/goods.mjs';
 import { doctor, sessionExport } from './commands/session.mjs';
 import { logistics, shopGoods, sampleCreate } from './commands/sample-create.mjs';
+import { invite } from './commands/invite.mjs';
 
 export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample,
-  logistics, shopGoods, sampleCreate];
+  logistics, shopGoods, sampleCreate, invite];
 const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean', 'expect-uid': 'string' };
 
 function mainHelp() {
@@ -30,10 +31,11 @@ ${lines.join('\n')}
   --help                  看这个命令的参数
 
 登录：默认从调试版 Chrome（JST_CDP_ENDPOINT，默认 http://127.0.0.1:9333）读聚水潭的登录令牌，只在内存里用。
+      invite 不用聚水潭的令牌，在同一个 Chrome 里开着的百应页面里发请求。
 退出码：0 成功；1 失败或结果不确定；2 参数错误（什么都没发）；76 风控；77 登录失效；79 不是指定的子账号。`;
 }
 
-export async function main(argv, { fetchImpl, loadSession = loadToken, stdout = process.stdout, stderr = process.stderr } = {}) {
+export async function main(argv, { fetchImpl, loadSession = loadToken, openBuyinPage, stdout = process.stdout, stderr = process.stderr } = {}) {
   const [name, ...rest] = argv;
   if (!name || name === '--help' || name === 'help') {
     stdout.write(mainHelp() + '\n');
@@ -47,15 +49,16 @@ export async function main(argv, { fetchImpl, loadSession = loadToken, stdout = 
       stdout.write(`jst ${cmd.name} — ${cmd.summary}\n${cmd.help ?? '  （没有专门的参数）'}\n`);
       return EXIT.OK;
     }
-    const session = await loadSession({ sessionFile: args['session-file'] });
-    if (args['expect-uid'] !== undefined) {
+    // 不用聚水潭令牌的命令（invite 走百应页面）不取令牌：聚水潭登录过期也能用
+    const session = cmd.needsSession === false ? null : await loadSession({ sessionFile: args['session-file'] });
+    if (args['expect-uid'] !== undefined && session) {
       // 几个人各用自己的子账号：写之前先确认浏览器里登录的是谁
       const uid = String(decodeToken(session.token)?.uid ?? '');
       const want = String(args['expect-uid']).trim();
       if (!want || uid !== want) throw wrongAccount(`登录的是账号 ${uid || '（令牌里看不出）'}，不是指定的 ${want}：到调试版 Chrome 里换成这个子账号再跑`);
     }
     const client = cmd.needsClient === false ? null : createClient({ token: session.token, fetchImpl });
-    const result = await cmd.run({ client, args, session });
+    const result = await cmd.run({ client, args, session, ...(openBuyinPage ? { openBuyinPage } : {}) });
     const text = JSON.stringify({ command: cmd.name, ...result }, null, 2);
     if (args.out) {
       writeFileSync(args.out, text + '\n', { mode: 0o600 });
@@ -64,7 +67,7 @@ export async function main(argv, { fetchImpl, loadSession = loadToken, stdout = 
       stdout.write(text + '\n');
     }
     // 写命令没有完整成功也算失败
-    if (result.outcome && !['VERIFIED_SUCCESS', 'PREVIEW', 'ALREADY_ADDED'].includes(result.outcome)) return EXIT.FAILED;
+    if (result.outcome && !['VERIFIED_SUCCESS', 'PREVIEW', 'ALREADY_ADDED', 'ALL_ACCEPTED'].includes(result.outcome)) return EXIT.FAILED;
     return EXIT.OK;
   } catch (e) {
     if (e instanceof CliError) {

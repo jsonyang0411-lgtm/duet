@@ -65,6 +65,7 @@
 | `GET /api/market/daren/queryCategoryTreeBySearch?shopType=TouTiaoFXG&categoryName=` | `categories` | 是 |
 | `POST /api/market/daren/findDarenList` | `find`、`lookup`、`add` 的查与读回 | 是（抖音池 1155 万、小红书 239 万；销售额、号码、未加入筛选） |
 | `POST /api/market/daren/addForFindDaren` | `add --execute`，请求体照页面「去平台找达人 → 加入」：`{platform, exportType: normal\|belong, addScene: "findDaren", darenList: [{platformUid, nickName, platform}]}` | 是：2026-10-26 加了 8 位抖音达人（normal），8 位都 `VERIFIED_SUCCESS`，`mine` 读回公司达人库 8 → 16 位，额度 800 → 792 |
+| 百应 `POST /connection/pc/im/shangda/msgs/send`（经调试版 Chrome 里的百应页面发） | `invite --execute`，照达人广场勾选达人、点「批量邀约带货」录到的请求：一位一条 `receiver_messages`（`account_type` 24）、`invite_card{content, rights, product_ids, product_setting, is_open_feed: true}`（商品和申样设置取 `card/sender/msg` 平台按这位推荐的）、`contact_info{phone, wechat}`、`event_param.web_did` = 页面的 ewid、`source` 5、`entry_point` 2；发前查 `search_feed_author`（只认抖音号完全相同）、`account_check`、`shop_contact_rights_info` 额度；发过的记进 `~/.jst/invites.jsonl` 不再发 | 是：2026-10-29 运营在页面上发 1 位（`biz_success_count` 1），命令行对 3 位预览和录到的逐项一致 |
 | `POST /api/goods/erpGoods/queryErpSpuPageForDaren`、`queryErpSpuItemStockInfo`、`queryErpItemDetailInfo`、`queryErpItemStockInfo` | `goods`、`goods-detail`（寄样单「添加商品」用的接口） | 是 |
 | `POST /api/market/daren/sampleOrder/list` | `samples`、`sample`、`sample-create` 找新单号 | 是 |
 | `GET /api/market/daren/logistics/querySampleLogisticsScope` | `logistics`、`sample-create` | 运营的建单脚本用过 |
