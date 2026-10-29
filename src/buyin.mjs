@@ -32,7 +32,9 @@ async function findBuyinTab(endpoint) {
   } catch {
     throw new CliError(`连不上调试版 Chrome（${endpoint}）：先启动它`, 1, 'NO_BROWSER');
   }
-  const tab = tabs.find((t) => t.type === 'page' && t.url.startsWith(`${BUYIN}/`) && !t.url.includes('/login'));
+  const pages = tabs.filter((t) => t.type === 'page' && t.url.startsWith(`${BUYIN}/`) && !t.url.includes('/login'));
+  // 开着好几个百应标签页时用达人广场那页（邀约是在那里发的，网址上的 ewid 也从它的请求里取）
+  const tab = pages.find((t) => t.url.includes('/servicehall/daren-square')) || pages[0];
   if (!tab) throw loginError(`调试版 Chrome（${endpoint}）里没有登录着的百应页面：打开 ${BUYIN}/dashboard 登录后重跑`);
   return tab;
 }
