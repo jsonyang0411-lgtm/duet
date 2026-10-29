@@ -158,3 +158,13 @@ test('页面还没有 ewid：不发，提示刷新', async () => {
   assert.equal(code, 1);
   assert.match(err, /ewid/);
 });
+
+test('--skip：标题含关键词的商品不放进卡片', async () => {
+  freshLedger();
+  const sent = [];
+  const b = fakeBuyin({ send: (body) => { sent.push(body); return { biz_success_count: 1, biz_failed_count: 0 }; } });
+  const { code } = await run(['--dy', 'dy_aaa', ...BASE, '--skip', '帽子', '--execute'], b);
+  assert.equal(code, 0);
+  assert.deepEqual(sent[0].message_content.invite_card.product_ids, ['p2_01']);
+  assert.deepEqual(sent[0].message_content.invite_card.product_setting, [SETTING(AUTHORS.dy_aaa.uid)[1]]);
+});

@@ -119,12 +119,13 @@ export function sendBody({ uid, content, rights, setting, phone, wechat, ewid })
 export const invite = {
   name: 'invite',
   summary: '在巨量百应达人广场给达人发「邀约带货」卡片（默认预览，--execute 才发）',
-  flags: { dy: 'string', text: 'string', wechat: 'string', phone: 'string', rights: 'string', execute: 'boolean' },
+  flags: { dy: 'string', text: 'string', wechat: 'string', phone: 'string', rights: 'string', skip: 'string', execute: 'boolean' },
   help: `  --dy <抖音号,…>        必填，最多 ${MAX_DAREN} 位，要和抖音号完全一致；台账里发过的跳过
   --text <邀约信息>        必填，${MAX_TEXT} 字以内（不写微信号、手机号：卡片上另有联系方式）
   --wechat <微信号>        必填，卡片上留的我们的微信
   --phone <手机号>         必填，卡片上留的我们的手机
   --rights <…>             专属权益，默认 free-sample（免费申样）；可选 ${RIGHTS.map((r) => `${r.word}（${r.name}）`).join('、')}，或 none
+  --skip <关键词,…>        推荐商品里标题含这些词的不放进卡片（页面上点「删除」），如 草帽
   --execute                真发：每位之间隔约 ${sendGapMs() / 1000} 秒；平台回 biz_success_count 1 记为 ACCEPTED 并记进台账（${'~/.jst/invites.jsonl'}，JST_INVITE_LEDGER 可改）
   商品用平台按每位达人推荐的（页面「使用平台推荐商品」），专属佣金不设。
   要先在调试版 Chrome 里打开并登录百应（https://buyin.jinritemai.com/dashboard），最好停在达人广场页。`,
@@ -141,6 +142,7 @@ export const invite = {
     const phone = String(args.phone ?? '').trim();
     if (!/^1[3-9]\d{9}$/.test(phone)) throw usage(`--phone 必填，要是 11 位手机号，收到 ${phone || '空'}`);
     const rights = rightsArg(args.rights);
+    const skip = args.skip === undefined ? [] : listArg(args.skip, '--skip');
 
     const before = invitedBefore();
     const buyin = await openBuyinPage();
@@ -178,8 +180,9 @@ export const invite = {
       }
       await sleep(gapMs());
       const card = await cardFor(buyin, base.uid);
+      card.setting = card.setting.filter((p) => !skip.some((w) => (card.titles[p.product_id] || '').includes(w)));
       if (!card.setting.length) {
-        darens.push({ ...row, canInvite: false, why: '平台没给这位推荐商品' });
+        darens.push({ ...row, canInvite: false, why: skip.length ? '平台推荐的商品去掉 --skip 的以后一款不剩' : '平台没给这位推荐商品' });
         continue;
       }
       if (quota) left[band] -= 1;
