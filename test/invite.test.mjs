@@ -177,3 +177,22 @@ test('不给手机号：卡片上手机号留空', async () => {
   assert.equal(code, 0);
   assert.deepEqual(sent[0].message_content.contact_info, { phone: '', wechat: 'Test-0001' });
 });
+
+test('withCommission：照页面填长期专属佣金，已有专属佣金的款不动', async () => {
+  const { withCommission } = await import('../src/commands/invite.mjs');
+  const setting = [
+    { product_id: '1', orient_cos_ratio_detail: { suggest_orient_kol_cos_ratio: 11, cos_ratio_range: { low: 5, high: 80 } } },
+    { product_id: '2', orient_cos_ratio_detail: { orient_kol_cos_ratio: 25, valid_time: '2027-01-01 00:00:00' } },
+  ];
+  assert.equal(withCommission(setting, undefined), setting);
+  const [one, two] = withCommission(setting, 20);
+  assert.deepEqual(one.orient_cos_ratio_detail, { orient_kol_cos_ratio: 20, time_radio: 'long', valid_time: '3000-01-01 00:00:00', suggest_orient_kol_cos_ratio: 11 });
+  assert.equal(two, setting[1]);
+});
+
+test('invite --commission：超过 25 或不是整数都不发', async () => {
+  for (const bad of ['26', '0', '20.5', 'x']) {
+    const { invite } = await import('../src/commands/invite.mjs');
+    await assert.rejects(invite.run({ args: { dy: 'a', text: 'x', wechat: 'Ace-7922', commission: bad }, openBuyinPage: () => { throw new Error('不该开页面'); } }), /--commission/);
+  }
+});

@@ -10,6 +10,8 @@ import { openBuyin } from '../buyin.mjs';
 
 const MAX_DAREN = 20;
 const MAX_TEXT = 150; // 页面输入框的上限
+const MAX_COMMISSION = 25; // 我们的专属佣金上限
+const LONG_TERM = '3000-01-01 00:00:00'; // 页面「长期有效」发的结束时间
 const SEND_PATH = '/connection/pc/im/shangda/msgs/send';
 const ACCOUNT_TYPE = 24; // 批量邀约里达人的 account_type（单个邀约是 1）
 const ENTRY_POINT = 2; // 达人广场 · 批量邀约
@@ -97,6 +99,27 @@ async function cardFor(buyin, uid) {
   return { setting, titles };
 }
 
+/**
+ * 卡片上的专属佣金：照页面「设置」弹窗交的字段填进每款的 orient_cos_ratio_detail，卡发出去对这位达人生效。
+ * 这位达人这款已经有专属佣金的，页面不许改，照原样带上。
+ */
+export function withCommission(setting, rate) {
+  if (rate === undefined) return setting;
+  return setting.map((p) => {
+    const detail = p.orient_cos_ratio_detail || {};
+    if (detail.orient_kol_cos_ratio !== undefined) return p;
+    return {
+      ...p,
+      orient_cos_ratio_detail: {
+        orient_kol_cos_ratio: rate,
+        time_radio: 'long',
+        valid_time: LONG_TERM,
+        suggest_orient_kol_cos_ratio: detail.suggest_orient_kol_cos_ratio,
+      },
+    };
+  });
+}
+
 export function sendBody({ uid, content, rights, setting, phone, wechat, ewid }) {
   return {
     receiver_messages: [{ receiver: { account_id: uid, account_type: ACCOUNT_TYPE } }],
@@ -119,15 +142,16 @@ export function sendBody({ uid, content, rights, setting, phone, wechat, ewid })
 export const invite = {
   name: 'invite',
   summary: '在巨量百应达人广场给达人发「邀约带货」卡片（默认预览，--execute 才发）',
-  flags: { dy: 'string', text: 'string', wechat: 'string', phone: 'string', rights: 'string', skip: 'string', execute: 'boolean' },
+  flags: { dy: 'string', text: 'string', wechat: 'string', phone: 'string', rights: 'string', skip: 'string', commission: 'string', execute: 'boolean' },
   help: `  --dy <抖音号,…>        必填，最多 ${MAX_DAREN} 位，要和抖音号完全一致；台账里发过的跳过
   --text <邀约信息>        必填，${MAX_TEXT} 字以内（不写微信号、手机号：卡片上另有联系方式）
   --wechat <微信号>        必填，卡片上留的我们的微信
   --phone <手机号>         可选，卡片上留的我们的手机（不给就是「未设置」）
   --rights <…>             专属权益，默认 high-commission,free-sample（专属高佣不设比例、免费申样）；可选 ${RIGHTS.map((r) => `${r.word}（${r.name}）`).join('、')}，或 none
   --skip <关键词,…>        推荐商品里标题含这些词的不放进卡片（页面上点「删除」），如 草帽
+  --commission <比例>      可选，专属佣金 1–${MAX_COMMISSION} 的整数：卡发出去就给这位达人开这个比例的长期专属佣金（要勾专属高佣）；不给就不开
   --execute                真发：每位之间隔约 ${sendGapMs() / 1000} 秒；平台回 biz_success_count 1 记为 ACCEPTED 并记进台账（${'~/.jst/invites.jsonl'}，JST_INVITE_LEDGER 可改）
-  商品用平台按每位达人推荐的（页面「使用平台推荐商品」），专属佣金不设。
+  商品用平台按每位达人推荐的（页面「使用平台推荐商品」）。
   要先在调试版 Chrome 里打开并登录百应（https://buyin.jinritemai.com/dashboard），最好停在达人广场页。`,
   needsSession: false,
   needsClient: false,
@@ -143,6 +167,11 @@ export const invite = {
     if (phone && !/^1[3-9]\d{9}$/.test(phone)) throw usage(`--phone 要是 11 位手机号，收到 ${phone}`);
     const rights = rightsArg(args.rights);
     const skip = args.skip === undefined ? [] : listArg(args.skip, '--skip');
+    const commission = args.commission === undefined ? undefined : Number(args.commission);
+    if (commission !== undefined) {
+      if (!Number.isInteger(commission) || commission < 1 || commission > MAX_COMMISSION) throw usage(`--commission 要是 1–${MAX_COMMISSION} 的整数，收到 ${args.commission}`);
+      if (!rights.includes(1)) throw usage('--commission 要勾专属高佣（--rights 里有 high-commission）');
+    }
 
     const before = invitedBefore();
     const buyin = await openBuyinPage();
@@ -186,7 +215,7 @@ export const invite = {
         continue;
       }
       if (quota) left[band] -= 1;
-      darens.push({ ...row, canInvite: true, why: '可以邀约', setting: card.setting, products: card.setting.map((p) => card.titles[p.product_id] || p.product_id) });
+      darens.push({ ...row, canInvite: true, why: '可以邀约', setting: withCommission(card.setting, commission), products: card.setting.map((p) => card.titles[p.product_id] || p.product_id) });
     }
 
     const ready = darens.filter((d) => d.canInvite);
@@ -194,7 +223,7 @@ export const invite = {
       const { uid, setting, ...rest } = d;
       return { ...rest, ...(uid ? { uid: short(uid) } : {}) };
     };
-    const card = { content, rights: rights.map((v) => RIGHTS.find((r) => r.value === v).name), phone, wechat };
+    const card = { content, rights: rights.map((v) => RIGHTS.find((r) => r.value === v).name), phone, wechat, ...(commission === undefined ? {} : { commission }) };
     if (!args.execute) {
       return {
         outcome: 'PREVIEW',
@@ -224,7 +253,7 @@ export const invite = {
         result = { outcome: 'UNKNOWN', why: `发了但没拿到确定的结果：${e.message}（不要重发，到百应「合作消息」里看）` };
       }
       d.sent = result;
-      remember({ at: new Date().toISOString(), dy: d.dy, nickname: d.nickname, outcome: result.outcome, why: result.why ?? '', products: d.setting.map((p) => p.product_id), wechat, phone });
+      remember({ at: new Date().toISOString(), dy: d.dy, nickname: d.nickname, outcome: result.outcome, why: result.why ?? '', products: d.setting.map((p) => p.product_id), wechat, phone, ...(commission === undefined ? {} : { commission }) });
       if (result.outcome === 'ACCEPTED') accepted += 1;
       if (result.outcome === 'UNKNOWN') break; // 结果不确定就停，不接着发
     }
