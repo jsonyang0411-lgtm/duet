@@ -311,6 +311,31 @@ test('已有这位线下达人：直接用她（已存的同一个地址也直�
   assert.equal(otherPlatform.json.daren.inLibrary, false, '平台不是线下的同名自建达人不用');
 });
 
+test('新建的线下达人那一行没有 uid、没有昵称：单子里不带 platformUid / referrerId（和页面一样）；读回的昵称不一样就停', async () => {
+  let created = false;
+  const list = orderList(NEW_ORDER());
+  const bare = (extra = {}) => ({ id: 'S1', platform: 'SELF', subPlatform: 'SELF_XX', belongUsers: [], ...extra });
+  const routes = (row) => reads({
+    'POST /api/market/daren/addForSelfDaren': () => { created = true; return ok({ successCount: 1, failCount: 0, successList: [{ id: 'S1' }] }); },
+    'POST /api/market/daren/receive/address/saveAddress': () => ok('A9'),
+    'POST /api/market/daren/sampleOrder/list': list.route,
+    'POST /api/market/daren/sampleOrder/saveV3': () => { list.submit(); return ok({ successCount: 1, failCount: 0 }); },
+    'GET /api/market/daren/sampleOrder/loadBySampleOrderNo': () => LOADED(),
+  }, { selfRows: () => (created ? [row] : []) });
+  const r = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], routes(bare()));
+  assert.equal(r.json.outcome, 'VERIFIED_SUCCESS', r.out);
+  const d = r.calls.find((c) => c.key.endsWith('/saveV3')).body.orders[0].darenList[0];
+  assert.deepEqual(['platformUid' in d, 'referrerId' in d, d.subPlatform], [false, false, 'SELF_XX']);
+  const addr = r.calls.find((c) => c.key.endsWith('/saveAddress')).body;
+  assert.deepEqual([addr.platform, 'platformUid' in addr], ['SELF', false]);
+
+  created = false;
+  const wrong = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], routes(bare({ referrerName: '别的名字' })));
+  assert.equal(wrong.json.outcome, 'FAILED');
+  assert.match(wrong.json.note, /读回的不是刚建的线下达人/);
+  assert.deepEqual(wrote(wrong.calls), ['addForSelfDaren']);
+});
+
 test('仓库里没有、停用了的编码，公司要求选成本店铺：都拦下，什么都不写', async () => {
   const missing = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
     'POST /api/goods/erpGoods/queryErpSkuPageForDaren': () => ok([ERP_SKU_ROWS[1], { ...ERP_SKU_ROWS[2], enabled: 0 }]),

@@ -614,13 +614,14 @@ function erpGoodsItem(g) {
 
 function saveBody({ daren, darenId, receiver, addressId, logistics, goods, me }) {
   const erp = goods[0].platform === ERP;
-  // 线下（自建达人）照页面：platformUid、referrerId 都是那一行的 platformUid，没有就 referrerId
-  const uid = daren.platform === SELF ? daren.platformUid || daren.referrerId : null;
+  // 线下（自建达人）照页面：platformUid、referrerId 都是那一行的 platformUid，没有就 referrerId；都没有页面就不带
+  const self = daren.platform === SELF;
+  const uid = self ? daren.platformUid || daren.referrerId || null : null;
   return {
     orders: [{
       darenList: [{
         darenId, platform: daren.platform, subPlatform: daren.subPlatform ?? null,
-        platformUid: daren.platform === SELF ? uid : daren.platformUid, referrerId: daren.platform === SELF ? uid : daren.referrerId,
+        ...(self ? (uid === null ? {} : { platformUid: uid, referrerId: uid }) : { platformUid: daren.platformUid, referrerId: daren.referrerId }),
         addressId,
         receiverState: receiver.state, receiverCity: receiver.city, receiverDistrict: receiver.district,
         receiverName: receiver.name, receiverPhone: receiver.phone, receiverAddress: receiver.address, country: 'CN',
@@ -691,7 +692,8 @@ async function submit(client, spec, s, me, shown) {
         step = '读回新建的线下达人';
         const back = await selfDarenById(client, made.id, me);
         if (!back) return end('FAILED', `线下达人「${spec.daren.name}」建了（id ${made.id}），按 id 读回没找到：单子没有建；过一会儿再预览（会用这位达人），不要再新建`);
-        if (back.subPlatform !== SELF_OFFLINE || !same(back.nickName, spec.daren.name)) {
+        // 按 id 读回的那一行要是线下的；行里有昵称就要和单子一样（自建达人的行里昵称在哪一项还没见过真的）
+        if (back.subPlatform !== SELF_OFFLINE || (back.nickName !== null && !same(back.nickName, spec.daren.name))) {
           return end('FAILED', `按 id ${made.id} 读回的不是刚建的线下达人「${spec.daren.name}」：单子没有建，到页面上看`);
         }
         daren = back;
