@@ -193,6 +193,6 @@ test('withCommission：照页面填长期专属佣金，已有专属佣金的款
 test('invite --commission：超过 25 或不是整数都不发', async () => {
   for (const bad of ['26', '0', '20.5', 'x']) {
     const { invite } = await import('../src/commands/invite.mjs');
-    await assert.rejects(invite.run({ args: { dy: 'a', text: 'x', wechat: 'Ace-7922', commission: bad }, openBuyinPage: () => { throw new Error('不该开页面'); } }), /--commission/);
+    await assert.rejects(invite.run({ args: { dy: 'a', text: 'x', wechat: 'Test-0001', commission: bad }, openBuyinPage: () => { throw new Error('不该开页面'); } }), /--commission/);
   }
 });
