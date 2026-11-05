@@ -10,7 +10,8 @@
 // · 达人：页面「快速添加达人 → 自建达人」，平台选「线下」= platform SELF、subPlatform SELF_XX；表单只有 nickName（必填、30 字内）和
 //   platformNo（「平台号」，选填、30 字内）。新建走 POST /daren/addForSelfDaren {addScene: "manual", darenInfos: [表单], exportType,
 //   checkNameExists: true}：应答 hasSelfDarenRepeat 是自建达人里重名（页面报错、不建），resultCode "NAMES_EXIST" 是平台上有同名达人
-//   （页面弹框问，「继续新增」才用 checkNameExists: false 再发一次），建成的在 successList[0].id；页面再按 id 读回这位达人去选它。
+//   （页面弹框问，「继续新增」才用 checkNameExists: false 再发一次），建成的在 successList[0].id。那个 id 不是达人列表里那一行的 id，
+//   按 id 查列表（{id, pageSize: 1}）平台也不认 id、只回最新的一位（2026-11-05 第一次真建看到的），所以建完照预览按昵称再找她。
 //   exportType 是 normal（仅导入、没有跟进人）：寄样单里打开的这个弹框是 NEW_ADD_DAREN 场景，不显示导入方式，固定 normal。
 // · 商品：仓库的货品（productType ERP_SPU，productId 是 ERP 款号），按商品编码选：SKU 那一行照页面的 SKU 选择框
 //   （queryErpItemDetailInfo 的 itemSkuList）：shopSkuId 是「颜色;规格」，price 是供货价，properties 是 originColourSpec；
@@ -361,16 +362,17 @@ async function findSelfDaren(client, want, me, blocked) {
   };
 }
 
-/** 按 id 读回一位线下达人：页面新建完就用这个请求读回、再选她（不带 platform）。 */
-async function selfDarenById(client, id, me) {
+/** 读回刚建的线下达人：和预览一样按昵称（写了平台号也要一样）找，正好一位才用（不按 id：见文件开头）。 */
+async function newSelfDaren(client, want, me) {
   const gap = Number(process.env.JST_READBACK_GAP_MS ?? READBACK_GAP_MS);
   for (let i = 0; i < READBACK_TRIES; i++) {
     if (i > 0) await sleep(gap);
-    const res = await client.post(`${M}/daren/simpleDarenListIncludeDict`, { pageNum: 1, pageSize: 1, id, queryType: 'PRIVATE_UNCLAIMED' });
-    const hit = (Array.isArray(res.data) ? res.data : res.data?.list || []).find((r) => String(r.id) === String(id));
-    if (hit) return darenOf(hit, me);
+    const blocked = [];
+    const back = await findSelfDaren(client, want, me, blocked);
+    if (blocked.length) return { blocked };
+    if (back.inLibrary) return { daren: back };
   }
-  return null;
+  return {};
 }
 
 /** 公司的寄样设置：「归属成本店铺」必选时仓库货品的单要选店铺，这里还没做。 */
@@ -685,19 +687,16 @@ async function submit(client, spec, s, me, shown) {
   try {
     let darenId = daren.darenId;
     if (daren.platform === SELF) {
-      // 线下：没有就照页面新建（不加入平台达人库、不认领），按 id 读回再用她
+      // 线下：没有就照页面新建（不加入平台达人库、不认领），按昵称读回再用她
       if (!daren.inLibrary) {
         const made = await addSelfDaren(write, spec.daren);
         if (made.failed) return end('FAILED', made.failed);
         step = '读回新建的线下达人';
-        const back = await selfDarenById(client, made.id, me);
-        if (!back) return end('FAILED', `线下达人「${spec.daren.name}」建了（id ${made.id}），按 id 读回没找到：单子没有建；过一会儿再预览（会用这位达人），不要再新建`);
-        // 按 id 读回的那一行要是线下的；行里有昵称就要和单子一样（自建达人的行里昵称在哪一项还没见过真的）
-        if (back.subPlatform !== SELF_OFFLINE || (back.nickName !== null && !same(back.nickName, spec.daren.name))) {
-          return end('FAILED', `按 id ${made.id} 读回的不是刚建的线下达人「${spec.daren.name}」：单子没有建，到页面上看`);
-        }
-        daren = back;
-        darenId = back.darenId;
+        const back = await newSelfDaren(client, spec.daren, me);
+        if (back.blocked) return end('FAILED', `线下达人「${spec.daren.name}」建了，读回时${back.blocked.join('；')}：单子没有建，到页面上看`);
+        if (!back.daren) return end('FAILED', `线下达人「${spec.daren.name}」建了，按昵称读回没找到：单子没有建；过一会儿再预览（会用这位达人），不要再新建`);
+        daren = back.daren;
+        darenId = back.daren.darenId;
       }
     } else {
       if (!daren.inLibrary) {

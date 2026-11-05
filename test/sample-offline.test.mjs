@@ -77,7 +77,7 @@ const QUOTA = ok({ addDate: '2026-11', addLimitNum: 800, addedNum: 3, remainNum:
 const WRITES = ['addForSelfDaren', 'addForFindDaren', 'belongTo', 'saveAddress', 'saveV3'];
 const wrote = (calls) => calls.filter((c) => WRITES.some((w) => c.key.endsWith(`/${w}`))).map((c) => c.key.split('/').at(-1));
 
-/** 读的那几条路由：仓库里两个编码都在、有货；还没有这位线下达人。selfRows：自建达人列表（按 id 读回也从这里找）。 */
+/** 读的那几条路由：仓库里两个编码都在、有货；还没有这位线下达人。selfRows：自建达人列表（带 id 查也回整个列表：平台不认 id）。 */
 function reads(over = {}, { selfRows = () => [] } = {}) {
   return {
     'POST /api/goods/erpGoods/queryErpSkuPageForDaren': () => ok(ERP_SKU_ROWS),
@@ -85,7 +85,7 @@ function reads(over = {}, { selfRows = () => [] } = {}) {
     'POST /api/goods/erpGoods/queryErpItemDetailInfo': () => ok({ itemSkuList: ERP_DETAIL }),
     'POST /api/goods/erpGoods/queryErpItemStockInfo': () => ok([{ itemCode: 'T200-BLK', availableStock: 5 }, { itemCode: 'T200-WHT', availableStock: 0 }]),
     'GET /api/market/daren/config/queryCompanySampleConfig': () => ok({ costShopRequiredEnable: false }),
-    'POST /api/market/daren/simpleDarenListIncludeDict': (b) => ok(b.id ? selfRows().filter((r) => r.id === b.id) : selfRows()),
+    'POST /api/market/daren/simpleDarenListIncludeDict': () => ok(selfRows()),
     'POST /api/market/daren/receive/address/addressDetailList': () => ok([]),
     'GET /api/market/daren/logistics/querySampleLogisticsScope': () => LOGISTICS,
     'POST /api/market/daren/sampleOrder/checkHasRepeatForCreate': () => ok([]),
@@ -111,12 +111,12 @@ const LOADED = () => ok({
   goodsList: [{ productId: 'T200', skuList: [{ itemCode: 'T200-BLK', itemCount: 1 }, { itemCode: 'T200-WHT', itemCount: 2 }] }],
 });
 
-/** 提交那一段的路由：新建线下达人（建成后列表里就有她）、存地址、提交、读回。 */
+/** 提交那一段的路由：新建线下达人（建成后列表里就有她；应答里的 id 和列表里的不一样，和真的一样）、存地址、提交、读回。 */
 function executeRoutes({ add, list = orderList(NEW_ORDER()), over = {} } = {}) {
   let created = false;
   return reads({
     'POST /api/market/daren/addForSelfDaren': (b) => {
-      const answer = add ? add(b) : ok({ successCount: 1, failCount: 0, successList: [{ id: 'S1' }] });
+      const answer = add ? add(b) : ok({ successCount: 1, failCount: 0, successList: [{ id: 'NEW1' }] });
       if (answer.data?.successList?.length) created = true;
       return answer;
     },
@@ -183,7 +183,7 @@ test('线下预览：全是读请求；仓库货品按编码找款、SKU 照页�
   assert.ok(!r.calls.some((c) => c.key.endsWith('/addressDetailList')), '新达人没有已存地址');
 });
 
-test('--execute 新的线下达人：新建、按 id 读回、存地址、提交，请求体照页面，读回核对一致才算成功', async () => {
+test('--execute 新的线下达人：新建、按昵称读回（不用应答里的 id）、存地址、提交，请求体照页面，读回核对一致才算成功', async () => {
   const r = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], executeRoutes());
   assert.equal(r.code, 0, r.err + r.out);
   assert.equal(r.json.outcome, 'VERIFIED_SUCCESS', r.out);
@@ -194,8 +194,9 @@ test('--execute 新的线下达人：新建、按 id 读回、存地址、提交
   assert.deepEqual(r.calls.find((c) => c.key.endsWith('/addForSelfDaren')).body, {
     addScene: 'manual', darenInfos: [{ platform: 'SELF', subPlatform: 'SELF_XX', nickName: '测试线下' }], exportType: 'normal', checkNameExists: true,
   });
-  const byId = r.calls.filter((c) => c.key.endsWith('/simpleDarenListIncludeDict') && c.body.id);
-  assert.deepEqual(byId.map((c) => c.body), [{ pageNum: 1, pageSize: 1, id: 'S1', queryType: 'PRIVATE_UNCLAIMED' }]);
+  const lists = r.calls.filter((c) => c.key.endsWith('/simpleDarenListIncludeDict')).map((c) => c.body);
+  const selfList = { platform: 'SELF', queryType: 'PRIVATE_UNCLAIMED', pageNum: 1, pageSize: 100 };
+  assert.deepEqual(lists, [selfList, selfList], '预览找一次，新建后按昵称再找一次；不按 id 查');
   assert.deepEqual(r.calls.find((c) => c.key.endsWith('/saveAddress')).body, {
     platform: 'SELF', platformUid: 'SU1', darenId: 'S1', country: 'CN', receiverName: '测试收件人', receiverPhone: '13900002222',
     receiverState: '某省', receiverCity: '某市', receiverDistrict: '某区', receiverAddress: '某某路 200 号 某酒店',
@@ -240,7 +241,7 @@ test('平台上有同名达人（NAMES_EXIST）：没写 allowSameName 就停；
   assert.doesNotMatch(go.out, /别人家的达人/);
 });
 
-test('自建达人里重名（hasSelfDarenRepeat）、平台说没建成、读回找不到新达人：FAILED，后面的都不发', async () => {
+test('自建达人里重名（hasSelfDarenRepeat）、平台说没建成、读回找不到新达人或有两位：FAILED，后面的都不发', async () => {
   const repeat = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], executeRoutes({ add: () => ok({ hasSelfDarenRepeat: true }) }));
   assert.equal(repeat.json.outcome, 'FAILED');
   assert.match(repeat.json.note, /达人昵称已重复.*platformNo/);
@@ -259,12 +260,21 @@ test('自建达人里重名（hasSelfDarenRepeat）、平台说没建成、读�
   assert.deepEqual(wrote(refused.calls), ['addForSelfDaren']);
 
   const lost = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
-    'POST /api/market/daren/addForSelfDaren': () => ok({ successCount: 1, failCount: 0, successList: [{ id: 'S1' }] }),
+    'POST /api/market/daren/addForSelfDaren': () => ok({ successCount: 1, failCount: 0, successList: [{ id: 'NEW1' }] }),
   }));
   assert.equal(lost.json.outcome, 'FAILED');
-  assert.match(lost.json.note, /建了（id S1），按 id 读回没找到.*不要再新建/);
+  assert.match(lost.json.note, /「测试线下」建了，按昵称读回没找到.*不要再新建/);
   assert.deepEqual(wrote(lost.calls), ['addForSelfDaren']);
-  assert.equal(lost.calls.filter((c) => c.key.endsWith('/simpleDarenListIncludeDict') && c.body.id).length, 3, '读回试三次（读请求）');
+  const addAt = lost.calls.findIndex((c) => c.key.endsWith('/addForSelfDaren'));
+  assert.equal(lost.calls.slice(addAt).filter((c) => c.key.endsWith('/simpleDarenListIncludeDict')).length, 3, '读回试三次（读请求）');
+
+  let made = false;
+  const twice = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
+    'POST /api/market/daren/addForSelfDaren': () => { made = true; return ok({ successCount: 1, failCount: 0, successList: [{ id: 'NEW1' }] }); },
+  }, { selfRows: () => (made ? [SELF_ROW(), SELF_ROW({ id: 'S2' })] : []) }));
+  assert.equal(twice.json.outcome, 'FAILED');
+  assert.match(twice.json.note, /建了，读回时线下达人里有 2 位叫「测试线下」.*单子没有建/);
+  assert.deepEqual(wrote(twice.calls), ['addForSelfDaren']);
 
   const noId = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], executeRoutes({ add: () => ok({ successCount: 1, failCount: 0 }) }));
   assert.equal(noId.json.outcome, 'FAILED');
@@ -311,12 +321,12 @@ test('已有这位线下达人：直接用她（已存的同一个地址也直�
   assert.equal(otherPlatform.json.daren.inLibrary, false, '平台不是线下的同名自建达人不用');
 });
 
-test('新建的线下达人那一行没有 uid、没有昵称：单子里不带 platformUid / referrerId（和页面一样）；读回的昵称不一样就停', async () => {
+test('新建的线下达人那一行没有 uid：单子里不带 platformUid / referrerId（和页面一样）；读回的那一行昵称不一样就不是她', async () => {
   let created = false;
   const list = orderList(NEW_ORDER());
-  const bare = (extra = {}) => ({ id: 'S1', platform: 'SELF', subPlatform: 'SELF_XX', belongUsers: [], ...extra });
+  const bare = (extra = {}) => ({ id: 'S1', platform: 'SELF', subPlatform: 'SELF_XX', referrerName: '测试线下', belongUsers: [], ...extra });
   const routes = (row) => reads({
-    'POST /api/market/daren/addForSelfDaren': () => { created = true; return ok({ successCount: 1, failCount: 0, successList: [{ id: 'S1' }] }); },
+    'POST /api/market/daren/addForSelfDaren': () => { created = true; return ok({ successCount: 1, failCount: 0, successList: [{ id: 'NEW1' }] }); },
     'POST /api/market/daren/receive/address/saveAddress': () => ok('A9'),
     'POST /api/market/daren/sampleOrder/list': list.route,
     'POST /api/market/daren/sampleOrder/saveV3': () => { list.submit(); return ok({ successCount: 1, failCount: 0 }); },
@@ -332,7 +342,7 @@ test('新建的线下达人那一行没有 uid、没有昵称：单子里不带 
   created = false;
   const wrong = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], routes(bare({ referrerName: '别的名字' })));
   assert.equal(wrong.json.outcome, 'FAILED');
-  assert.match(wrong.json.note, /读回的不是刚建的线下达人/);
+  assert.match(wrong.json.note, /按昵称读回没找到/);
   assert.deepEqual(wrote(wrong.calls), ['addForSelfDaren']);
 });
 
