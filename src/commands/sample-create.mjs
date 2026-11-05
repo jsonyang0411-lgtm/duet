@@ -21,6 +21,11 @@ const READBACK_GAP_MS = 2000; // 可用环境变量 JST_READBACK_GAP_MS 改（�
 const GOODS_GAP_MS = 500;
 const SPEC_KEYS = ['daren', 'logistics', 'receiver', 'goods', 'allowRepeat'];
 const RECEIVER_KEYS = ['name', 'phone', 'state', 'city', 'district', 'address'];
+const OUTSIDE_MAINLAND = [
+  { state: '香港', code: '852', local: /^[2-9]\d{7}$/, hint: '8 位' },
+  { state: '澳门', code: '853', local: /^[2-9]\d{7}$/, hint: '8 位' },
+  { state: '台湾', code: '886', local: /^0?9\d{8}$/, hint: '09 开头 10 位' },
+];
 const GOODS_KEYS = ['platform', 'shop', 'product', 'title', 'sku', 'qty'];
 
 const squeeze = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -77,7 +82,13 @@ export function checkSpec(raw, { execute }) {
     let phone = null;
     if (r.phone !== undefined && r.phone !== null && r.phone !== '') {
       phone = String(r.phone).replace(/[\s-]/g, '').replace(/^\+?86(?=1\d{10}$)/, '');
-      if (!/^1[3-9]\d{9}$/.test(phone)) throw usage('receiver.phone 要是 11 位手机号');
+      // 港澳台地址填当地号码，按网页建单的写法存成「+852 12345678」
+      const area = OUTSIDE_MAINLAND.find((a) => String(r.state ?? '').startsWith(a.state));
+      if (area) {
+        const local = phone.replace(new RegExp(`^\\+?${area.code}`), '');
+        if (!area.local.test(local)) throw usage(`receiver.phone 要是${area.state}的号码（${area.hint}），可以带 +${area.code}`);
+        phone = `+${area.code} ${local}`;
+      } else if (!/^1[3-9]\d{9}$/.test(phone)) throw usage('receiver.phone 要是 11 位手机号（港澳台地址的 state 写「香港特别行政区」等）');
     }
     if (phone === null && execute) throw usage('真的建单（--execute）时 receiver.phone 必填');
     receiver = {
