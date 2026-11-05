@@ -31,7 +31,7 @@
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
 | `goods` | 商品列表（ERP 的款，2026-10-26 启用的 4166 款）：`--name`、`--sort hot30\|hot7\|new`，每款带可用库存合计。按款号查用 `goods-detail`（列表接口不认 `styleCode` 等参数，10-26 试过会返回全部款） | 读 |
 | `goods-detail --style-code <款号>` | 一款的全部 SKU（颜色、尺码、商品编码）和每个 SKU 的库存、虚拟库存、可用库存 | 读 |
-| `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
+| `samples` | 寄样单列表：`--status`、`--order-no`；`--mine` 只留归当前登录子账号的单（平台行的 `belongUid` 等于令牌里的 uid，在这一页里筛；不输出 uid 和跟进人、建单人的名字，结果的 `mine` 说留下几张、别人的几张、看不出归谁的几张；令牌里没有 uid 时退出码 1、什么都不读） | 读 |
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |
 | `logistics` | 寄样能选的快递和代码（顺丰有优惠陆运、到付、特快几种，建单写代码） | 读 |
 | `shop-goods --platform DY\|XHS` | 店铺商品（寄样单选的那种，只有「在售」的）：`--title` 按标题找（不给 `--shop` 时结果里有店铺 ID），`--shop` + `--product` 看一款的 SKU（ERP 商品编码、店铺 SKU ID、规格、售价、平台库存） | 读 |
