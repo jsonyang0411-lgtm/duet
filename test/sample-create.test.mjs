@@ -136,6 +136,17 @@ test('预览可以不给电话（电话是占位符的时候）；--execute 必�
   assert.equal(x.calls.length, 0);
 });
 
+test('港澳台地址收当地号码，存成网页建单的「+852 号码」写法', async () => {
+  const hk = { ...SPEC, receiver: { ...SPEC.receiver, state: '香港特别行政区', city: '新界', district: '沙田区', phone: '+85259990000' } };
+  const r = await run(['sample-create', '--spec', specFile(hk)], reads());
+  assert.equal(r.json.outcome, 'PREVIEW');
+  assert.doesNotMatch(r.out, /59990000/);
+  for (const phone of ['59990000', '852 5999 0000']) {
+    const p = await run(['sample-create', '--spec', specFile({ ...hk, receiver: { ...hk.receiver, phone } })], reads());
+    assert.equal(p.json.outcome, 'PREVIEW', phone);
+  }
+});
+
 test('达人归别人跟进、寄过同款、商品不在售、SKU 对不上：都拦下，什么都不发', async () => {
   const others = await run(['sample-create', '--spec', specFile(SPEC), '--execute'], reads({
     'POST /api/market/daren/simpleDarenListIncludeDict': () => ok([DAREN_ROW({ belongUsers: [{ belongUid: '900002', belongUserName: '同事' }] })]),
@@ -196,6 +207,8 @@ test('单子写错了不发请求，退出码 2', async () => {
     { ...SPEC, goods: [SPEC.goods[0], SPEC.goods[0]] },
     { ...SPEC, goods: [{ ...SPEC.goods[0], title: undefined }] },
     { ...SPEC, receiver: { ...SPEC.receiver, phone: '12345' } },
+    { ...SPEC, receiver: { ...SPEC.receiver, phone: '+852 59990000' } },
+    { ...SPEC, receiver: { ...SPEC.receiver, state: '香港特别行政区', phone: '5999000' } },
     { ...SPEC, orderNo: 'YP1' },
     { ...SPEC, extra: 1 },
   ];
