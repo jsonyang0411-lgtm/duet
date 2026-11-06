@@ -31,11 +31,12 @@
 | `add --platform DY --no <抖音号>` | 把达人加进我的达人。**默认只预览，`--execute` 才写**；已加入的、额度用完的不发请求；写完按号码读回 | 写 |
 | `goods` | 商品列表（ERP 的款，2026-10-26 启用的 4166 款）：`--name`、`--sort hot30\|hot7\|new`，每款带可用库存合计。按款号查用 `goods-detail`（列表接口不认 `styleCode` 等参数，10-26 试过会返回全部款） | 读 |
 | `goods-detail --style-code <款号>` | 一款的全部 SKU（颜色、尺码、商品编码）和每个 SKU 的库存、虚拟库存、可用库存 | 读 |
-| `samples` | 寄样单列表：`--status`、`--order-no` | 读 |
+| `samples` | 寄样单列表：`--status`、`--order-no`；`--mine` 只留归当前登录子账号的单（平台行的 `belongUid` 等于令牌里的 uid，在这一页里筛；不输出 uid 和跟进人、建单人的名字，结果的 `mine` 说留下几张、别人的几张、看不出归谁的几张；令牌里没有 uid 时退出码 1、什么都不读） | 读 |
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |
 | `logistics` | 寄样能选的快递和代码（顺丰有优惠陆运、到付、特快几种，建单写代码） | 读 |
 | `shop-goods --platform DY\|XHS` | 店铺商品（寄样单选的那种，只有「在售」的）：`--title` 按标题找（不给 `--shop` 时结果里有店铺 ID），`--shop` + `--product` 看一款的 SKU（ERP 商品编码、店铺 SKU ID、规格、售价、平台库存） | 读 |
 | `sample-create --spec <单子.json>` | 建一张寄样单。**默认只预览，`--execute` 才提交**；单子的写法见 `sample-create --help` 和下面「建寄样单」 | 写 |
+| `sample-audit --order-no <YP…,YP…>` | 审核寄样单（页面的「审核通过」）：待审核 → 待发货，审过仓库就发货。**默认只预览，`--execute` 才审核**；只审待审核的，审过的（待发货、已发货、已签收）不再发，有已取消、已拒绝的整个不做；请求只发一次，按单号读回是待发货才算成功；要这个子账号有审核权限，没有平台会拒绝。拒绝、取消没做 | 写 |
 
 每个命令 `--help` 看参数。结果是一个 JSON 对象；`--out <文件>` 写进文件（权限 600）。
 几个人各用自己的子账号时，写命令加 `--expect-uid <uid>`（`doctor` 显示 `uid`）：浏览器里登录的不是这个子账号就退出码 79，一个请求都不发。
@@ -43,7 +44,7 @@
 
 **销售额**：平台给的是区间，单位元，换成 `{min, max, label}`。`-1 ~ -1` 是没数据（`available: false`，页面上的"-"）；上限 `0` 是没有上限（`max: null`，"1000万以上"）；字段整个缺失（`null`）是这个平台不提供这项。抖音看 `sales30d`；小红书没有 `sales30d`，看 `liveAvg`（直播场均销售额）。
 
-**写命令的结论**（`outcome`）：`PREVIEW` 预览；`VERIFIED_SUCCESS` 写了且读回确认；`ACCEPTED_UNVERIFIED` 平台收下、读回还没显示（过一会儿再读，不要重发）；`ALREADY_ADDED` 已经是目标状态，没发；`FAILED` 没写。写请求只发一次、不重试；没拿到应答报 `[INDETERMINATE]`，先读再决定。`sample-create` 的 `outcome` 还可能是 `INDETERMINATE`（提交没拿到应答、列表里也没找到新单：不要重发，先 `samples` 看），结果里 `done` 列出已经做了的写。
+**写命令的结论**（`outcome`）：`PREVIEW` 预览；`VERIFIED_SUCCESS` 写了且读回确认；`ACCEPTED_UNVERIFIED` 平台收下、读回还没显示（过一会儿再读，不要重发）；`ALREADY_ADDED` 已经是目标状态，没发；`ALREADY_DONE`（`sample-audit`）都已经审核过了，没发；`FAILED` 没写。写请求只发一次、不重试；没拿到应答报 `[INDETERMINATE]`，先读再决定。`sample-create` 的 `outcome` 还可能是 `INDETERMINATE`（提交没拿到应答、列表里也没找到新单：不要重发，先 `samples` 看），结果里 `done` 列出已经做了的写。
 
 | 退出码 | 意思 |
 |---|---|
@@ -73,6 +74,7 @@
 | `POST /api/market/daren/simpleDarenListIncludeDict` | `sample-create` 找达人（`platformNoList` 号码 / `platformUidList` UID，精确；回来的行只认完全相同的） | 运营的建单脚本用过 |
 | `POST /api/market/daren/belongTo`、`receive/address/addressDetailList`、`receive/address/saveAddress` | `sample-create`：认领、查已存地址、新增地址 | 运营的建单脚本用过 |
 | `POST /api/market/daren/sampleOrder/checkHasRepeatForCreate`、`saveV3`，`GET loadBySampleOrderNo` | `sample-create`：查重、提交、按单号读回 | 运营的建单脚本用过（几十张单，2026-10） |
+| `POST /api/market/daren/sampleOrder/sampleOrderStatus` | `sample-audit`：`{orderNos, status: "WAITING_SEND"}`，页面的「审核通过」；应答 `data {successCount, failCount, failList: [{orderNo, failReason}]}`。同一个接口 `REJECT` 加 `rejectReason` 是拒绝、`INIT` 是转为待审核、`DELETED` 是取消（没做）。寄样单页还有 `batchUpdateLogistics`（改快递），也没做 | 还没（2026-11-04 从寄样单页的前端代码读出来的，第一次真审请挑一张自己的单，审完到页面上看） |
 
 寄样单的 ERP 订单号和运单号在 `erpOrderVoList`；2026-10-26 看到的已发货单这几项都是空的，页面上有「同步ERP订单数据」（`/daren/sampleOrder/syncErpOrder`），还没接。
 

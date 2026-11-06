@@ -12,9 +12,10 @@ import { doctor, sessionExport } from './commands/session.mjs';
 import { logistics, shopGoods, sampleCreate } from './commands/sample-create.mjs';
 import { invite } from './commands/invite.mjs';
 import { inviteFollow } from './commands/invite-follow.mjs';
+import { sampleAudit } from './commands/sample-audit.mjs';
 
 export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample,
-  logistics, shopGoods, sampleCreate, invite, inviteFollow];
+  logistics, shopGoods, sampleCreate, sampleAudit, invite, inviteFollow];
 const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean', 'expect-uid': 'string' };
 
 function mainHelp() {
@@ -68,7 +69,7 @@ export async function main(argv, { fetchImpl, loadSession = loadToken, openBuyin
       stdout.write(text + '\n');
     }
     // 写命令没有完整成功也算失败
-    if (result.outcome && !['VERIFIED_SUCCESS', 'PREVIEW', 'ALREADY_ADDED', 'ALL_ACCEPTED'].includes(result.outcome)) return EXIT.FAILED;
+    if (result.outcome && !['VERIFIED_SUCCESS', 'PREVIEW', 'ALREADY_ADDED', 'ALL_ACCEPTED', 'ALREADY_DONE'].includes(result.outcome)) return EXIT.FAILED;
     return EXIT.OK;
   } catch (e) {
     if (e instanceof CliError) {
