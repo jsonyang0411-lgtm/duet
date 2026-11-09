@@ -429,8 +429,8 @@ test('the config\'s spec_img_not_follow_main goes into the body as the page\'s l
     assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
 });
 
-test('where the config makes the custom title prefix required (title_rule.name_prefix_required) the run stops - the page will not save an empty 标题前缀 and this command sets none; a required freight template that the main product has none of stops it too, one it has does not', async () => {
-    await blocked(BASE, () => freshState({ config: { title_rule: { max_length: 60, min_length: 0, name_prefix_required: true } } }), /requires a custom title prefix for this product \(title_rule\.name_prefix_required: the page will not save an empty 标题前缀\), and this command sets none/);
+test('where the config makes the custom title prefix required (title_rule.name_prefix_required) a run without --title-prefix stops - the page will not save an empty 标题前缀; a required freight template that the main product has none of stops it too, one it has does not', async () => {
+    await blocked(BASE, () => freshState({ config: { title_rule: { max_length: 60, min_length: 0, name_prefix_required: true } } }), /requires a custom title prefix for this product \(title_rule\.name_prefix_required: the page will not save an empty 标题前缀\): give one with --title-prefix/);
     const noFreight = () => {
         const s = freshState();
         const cfg = configData();
@@ -902,4 +902,110 @@ test('the pure choices: chooseSkus keeps the config\'s order and the per-SKU val
     assert.deepEqual(create.chooseSkus({ skus: [{ id: 'n', status: false, remainAssignable: -3 }] }, { skuIds: null, priceMode: 'follow', stockMode: 'share', stock: null, perSku: null }).problems, [], 'shared stock has no 增 to check');
     assert.equal(create.verdictProblems({ verdict: 'warn', texts: [] }, { acceptWarning: true }).problems.length, 0);
     assert.equal(create.verdictProblems({ verdict: 'warn', texts: [] }, { acceptWarning: false }).problems.length, 1);
+});
+
+// ---- the custom title prefix (标题前缀, --title-prefix; 2026-11-09: the shop's creator-exclusive channel products carry one, 【某某专属】)
+
+test('--title-prefix goes into the body as name_prefix, exactly as given, and nothing else of the body changes; the result shows it counted like the title against its own limit', async () => {
+    const { r, p, state } = await go([...BASE, '--title-prefix', '【测试专属】']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(state.writes, []);
+    const res = r.json();
+    const plain = JSON.parse(body({ skus: [sku(A, 'CODE-201', null, 0), sku(B, 'CODE-202', null, 0)] }));
+    assert.deepEqual(res.channelGoods.requestBody, { ...plain, name_prefix: '【测试专属】' });
+    assert.deepEqual(Object.keys(res.channelGoods.requestBody), Object.keys(plain), 'the page\'s key order');
+    // 【 and 】 are not Han: they count one each, the four Han characters two each
+    assert.deepEqual(res.channelGoods.title, { text: '测试主品标题', platformPrefix: '', counted: 12, min: 0, max: 60, prefix: '【测试专属】', prefixCounted: 10, prefixMax: 12 });
+    assert.deepEqual(res.channelGoods.blockers, []);
+    assert.match(item(r).detail, /; title prefix 【测试专属】\)/);
+    assert.deepEqual(pathsOf(p), [...READS, VERIFY]);
+});
+
+test('a prefix above its limit (title_rule.name_prefix_max_length, 12 when the config names none) is a blocker in a preview and a run; at the limit it goes through; the title\'s own 60 do not count it', async () => {
+    // 1 + 6 Han (12) + 1 = 14
+    await blocked([...BASE, '--title-prefix', '【测试达人专属】'], () => freshState(), /the title prefix is 14 characters long \(Han characters count 2\): above the page's limit of 12 for a prefix/);
+    const noRule = () => freshState({ config: { title_rule: { max_length: 60, min_length: 0 } } });
+    await blocked([...BASE, '--title-prefix', '【测试达人专属】'], noRule, /above the page's limit of 12 for a prefix \(title_rule\.name_prefix_max_length, 12 when the config names none\)/);
+    // a config that allows more: the same prefix passes
+    const wide = await go([...BASE, '--title-prefix', '【测试达人专属】'], freshState({ config: { title_rule: { max_length: 60, min_length: 0, name_prefix_max_length: 20 } } }));
+    assert.deepEqual(wide.r.json().channelGoods.blockers, []);
+    assert.equal(wide.r.json().channelGoods.requestBody.name_prefix, '【测试达人专属】');
+    // exactly 12: 1 + 5 Han (10) + 1
+    const edge = await go([...BASE, '--title-prefix', '【测试达人专】']);
+    assert.deepEqual(edge.r.json().channelGoods.blockers, []);
+    assert.equal(edge.r.json().channelGoods.title.prefixCounted, 12);
+    // a title of exactly 60 with a prefix: still within the title's own limit
+    const state = freshState();
+    const cfg = configData();
+    Object.assign(cfg.main_product_info.product, { name: '测'.repeat(30), name_subject: '测'.repeat(30) }); // the page's title is name_subject || name
+    state.configs.set(MAIN, cfg);
+    const full = await go([...BASE, '--title-prefix', '【测试专属】'], state);
+    assert.deepEqual(full.r.json().channelGoods.blockers, []);
+    assert.deepEqual([full.r.json().channelGoods.title.counted, full.r.json().channelGoods.title.prefixCounted], [60, 10]);
+});
+
+test('where the config makes the prefix required, a run with --title-prefix goes on and reads it back', async () => {
+    const required = () => freshState({ config: { title_rule: { max_length: 60, min_length: 0, name_prefix_required: true, name_prefix_max_length: 12 } } });
+    const { r, state } = await go([...BASE, '--title-prefix', '【测试专属】', '--execute'], required());
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(state.writes.length, 1);
+    assert.equal(state.writes[0].body.name_prefix, '【测试专属】');
+});
+
+test('a run reads the prefix back: the row\'s name_prefix must be the one asked for — another one, or none, is ACCEPTED_UNVERIFIED naming name_prefix; without --title-prefix nothing about it is compared', async () => {
+    const ok = await go([...BASE, '--title-prefix', '【测试专属】', '--execute']);
+    assert.equal(ok.r.code, 0, ok.r.err);
+    assert.equal(item(ok.r).outcome, 'VERIFIED_SUCCESS');
+    for (const [mode, re] of [['wrong-prefix', /name_prefix: requested 【测试专属】, read 【别人专属】/], ['no-prefix', /name_prefix: requested 【测试专属】, read \(not read: the row has no such part\)/]]) {
+        const { r, state } = await go([...BASE, '--title-prefix', '【测试专属】', '--execute'], freshState({ listRowEdit: mode }));
+        assert.equal(r.code, 1, mode);
+        assert.equal(item(r).outcome, 'ACCEPTED_UNVERIFIED', mode);
+        assert.match(item(r).detail, re, mode);
+        assert.equal(state.writes.length, 1, `${mode}: the write was sent once`);
+    }
+    // no prefix asked for: a row that shows one does not matter (the body sent it empty, as before)
+    const plain = await go([...BASE, '--execute'], freshState({ listRowEdit: 'wrong-prefix' }));
+    assert.equal(item(plain.r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(plain.state.writes[0].body.name_prefix, '');
+});
+
+test('--title-prefix: spaces at an end, a control character or a value that is not text are usage errors before anything is read; an empty one is none; the agreement takes "titlePrefix" and refuses the flag next to it', async () => {
+    for (const bad of [' 【测试专属】', '【测试专属】 ', '【测试\n专属】', '【测试\t专属】']) {
+        const { r, p } = await go([...BASE, '--title-prefix', bad]);
+        assert.equal(r.code, 2, JSON.stringify(bad));
+        assert.match(r.err, /--title-prefix has a space at an end or a control character/);
+        assert.equal(p.requests.length, 0, 'nothing was read');
+    }
+    const empty = await go([...BASE, '--title-prefix', '']);
+    assert.equal(empty.r.code, 0, empty.r.err);
+    assert.equal(empty.r.json().channelGoods.requestBody.name_prefix, '');
+    assert.equal(empty.r.json().channelGoods.title.prefix, undefined);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-prefix-'));
+    try {
+        const file = path.join(dir, 'agreement.json');
+        fs.writeFileSync(file, JSON.stringify({ productId: MAIN, saleChannel: 'kol', skus: [{ id: SKU_A }], titlePrefix: '【测试专属】' }));
+        const fromFile = await go(['--agreement', file]);
+        assert.equal(fromFile.r.code, 0, fromFile.r.err);
+        assert.equal(fromFile.r.json().channelGoods.requestBody.name_prefix, '【测试专属】');
+        const both = await go(['--agreement', file, '--title-prefix', '【测试专属】']);
+        assert.equal(both.r.code, 2);
+        assert.match(both.r.err, /give --agreement or --title-prefix, not both/);
+        fs.writeFileSync(file, JSON.stringify({ productId: MAIN, saleChannel: 'kol', skus: [{ id: SKU_A }], titlePrefix: 12 }));
+        const wrong = await go(['--agreement', file]);
+        assert.equal(wrong.r.code, 2);
+        assert.match(wrong.r.err, /agreement "titlePrefix" must be text/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('the pure title rule with a prefix: titleProblems(config, prefix) — required and missing, too long, within', () => {
+    const cfg = { name: 'x', platformPrefix: '', titleMax: 60, titleMin: 0, namePrefixRequired: false, namePrefixMax: 12 };
+    assert.deepEqual(create.titleProblems(cfg), []);
+    assert.deepEqual(create.titleProblems(cfg, '【测试专属】'), []);
+    assert.equal(create.titleProblems(cfg, '【测试达人专属】').length, 1);
+    assert.equal(create.titleProblems({ ...cfg, namePrefixRequired: true }).length, 1);
+    assert.equal(create.titleProblems({ ...cfg, namePrefixRequired: true }, null).length, 1);
+    assert.deepEqual(create.titleProblems({ ...cfg, namePrefixRequired: true }, '【测试专属】'), []);
 });

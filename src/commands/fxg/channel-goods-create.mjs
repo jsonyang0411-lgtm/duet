@@ -13,7 +13,7 @@
 // (the base records any non-GET made inside send() as a possible write). THE WRITE: POST add_channel_product, once, never retried. Immediately before it the main product and its config are read again: a product that
 // left sale, an assignable stock that no longer covers the 增, or any change of what would be sent is STATE_CONFLICT and nothing is sent.
 //
-// What the body holds is exactly what the page's form builder makes for this case (key order included; see createBody): channel_type 4, is_kol_exclusive as the card says, name and platform_prefix, the follow-main
+// What the body holds is exactly what the page's form builder makes for this case (key order included; see createBody): channel_type 4, is_kol_exclusive as the card says, name, name_prefix (the custom title prefix: --title-prefix, else "") and platform_prefix, the follow-main
 // switches (price, stock, code, images, detail, freight, spec remarks / order: all following; the spec images follow unless the config's own flag says they do not; only price and stock are settable here), the SKUs you chose (sku_channel: a price in fen when you set one, the stock as an
 // increment on the SKU's current stock, incremental_stock_mode true), the period ("" and "" for 长期有效), pass_through_extra { main_product_id, from_page }. The exact body is `channelGoods.requestBody` of the result
 // (the shared `request` field masks every run of six or more digits).
@@ -66,13 +66,13 @@ const CREATED = 'created';
 const NOTHING_YET = '(no channel product yet)';
 const MAX_SKUS = 500;
 const CREATE_TIMEOUT_MS = 60000;
-const FLAGS_REPLACED_BY_AGREEMENT = ['product-id', 'sale-channel', 'sku-id', 'price', 'stock', 'start', 'end'];
-const AGREEMENT_KEYS = ['productId', 'saleChannel', 'skus', 'start', 'end', 'note'];
+const FLAGS_REPLACED_BY_AGREEMENT = ['product-id', 'sale-channel', 'sku-id', 'price', 'stock', 'start', 'end', 'title-prefix'];
+const AGREEMENT_KEYS = ['productId', 'saleChannel', 'skus', 'start', 'end', 'titlePrefix', 'note'];
 const SKU_KEYS = ['id', 'price', 'stock'];
 
 export const options = {
     'product-id': { type: 'string' }, 'sale-channel': { type: 'string' }, 'sku-id': { type: 'string' }, price: { type: 'string' }, stock: { type: 'string' },
-    start: { type: 'string' }, end: { type: 'string' }, 'accept-price-warning': { type: 'boolean' },
+    start: { type: 'string' }, end: { type: 'string' }, 'title-prefix': { type: 'string' }, 'accept-price-warning': { type: 'boolean' },
     ...AGREEMENT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
@@ -88,8 +88,11 @@ export const help = `dy fxg channel-goods-create — create a 渠道品 of one m
                          product's stock (share_main_stock true); kol-exclusive cannot share, so without it every SKU gets 增 0 and the page's warning 「渠道品库存为0」 is shown. A reduction (减) is not
                          offered: a new channel product has no stock to reduce
   --start / --end <t>    a fixed effective period, "YYYY-MM-DD HH:mm:ss", Beijing time, BOTH or neither: the start is not before now and before the end (the page's own rules). Without them: 长期有效
+  --title-prefix <t>     the custom title prefix (标题前缀) buyers see before the title, e.g. 【某某专属】: at most the config's title_rule.name_prefix_max_length characters (12 when it names
+                         none), counted like the title (a Han character counts 2); it is its own limit, the title's 60 do not count it. Sent exactly as given; without it the prefix is sent empty
+                         (a product whose config makes it required is then blocked). Spaces at an end or a control character are refused
   --accept-price-warning let the run go on when the price check's verdict is \`warn\` (the page offers 「不修改，继续发布」); a \`block\` verdict is never let through
-  --agreement <file>     the written agreement, JSON: { "productId": "…", "saleChannel": "kol|kol-exclusive", "skus": [ { "id": "…", "price": "12.34", "stock": 5 } ], "start": "…", "end": "…", "note": "…" }.
+  --agreement <file>     the written agreement, JSON: { "productId": "…", "saleChannel": "kol|kol-exclusive", "skus": [ { "id": "…", "price": "12.34", "stock": 5 } ], "start": "…", "end": "…", "titlePrefix": "…", "note": "…" }.
                          Per-SKU price and stock (分别设置): either EVERY listed SKU has a "price" or none does (the page has one 与主品一致 switch for the price), and likewise for "stock". Write a price as text to keep
                          what you typed. Unknown keys, repeated keys and a flag next to it that it replaces (${FLAGS_REPLACED_BY_AGREEMENT.map((f) => `--${f}`).join(', ')}) are refused
 ${WRITE_HELP}  --no-open              do not open a background tab when no 抖店 tab is open
@@ -99,11 +102,11 @@ ${TRANSPORT_HELP}                       (a write takes the page transport only: 
 What a run does: reads the shop's flags (GET isInAllowlist), the main product's row (GET list, the drawer's filter: it must be on sale and its row must carry a \`sale_channel\` operation that is not disabled), the config
 (GET get_channel_config: title rule, SKUs, can_create_kol_channel) and makes the price check (POST verify_channel_sku_price: a read-like POST, made before the run's write and never inside it). What stops the
 page and is known here is a blocker — the shop flag, the product's state and \`sale_channel\` operation (its reason is the platform's text), can_create_kol_channel false (with cannot_kol_reason), a title that breaks the page's title
-rule (Han characters count 2, the platform's fixed prefix counts), a required custom title prefix (this command sets none), a required freight template the main product has none of, a SKU that is not the product's, a 增 above a SKU's
+rule (Han characters count 2, the platform's fixed prefix counts), a required custom title prefix that was not given (--title-prefix), a prefix above its own limit, a required freight template the main product has none of, a SKU that is not the product's, a 增 above a SKU's
 assignable stock, a \`block\` price verdict (\`warn\` too, unless --accept-price-warning) — and a blocked create is never sent, in a preview or a run (the page's other rules are not all known here: the platform may still refuse). Without --execute it prints all of that and the exact request body (channelGoods.requestBody) and writes nothing (its one POST is the read-like price check). With --execute it reads the product and its
 config AGAIN right before the send (a product that left sale, a stock that no longer covers the 增, or any change of what would be sent: STATE_CONFLICT, nothing sent), then sends the create ONCE (never retried).
 The read-back asks the 渠道商品管理 list for the new channel product (by main product and channel id; repeated after short waits while it is not there) and the detail page's own read for each chosen SKU's channel
-price and stock. Outcomes: VERIFIED_SUCCESS = the platform returned a channel id and the list and the detail show what you asked for (the type, the exclusive flag, the period, the follow / share flags, exactly the SKUs you chose, their price and stock); a new channel product is IN REVIEW (审核中, 「审核通过后生效」) — that is reported,
+price and stock. Outcomes: VERIFIED_SUCCESS = the platform returned a channel id and the list and the detail show what you asked for (the type, the exclusive flag, the period, the follow / share flags, the title prefix when one was given, exactly the SKUs you chose, their price and stock); a new channel product is IN REVIEW (审核中, 「审核通过后生效」) — that is reported,
 not judged; ACCEPTED_UNVERIFIED / INDETERMINATE = read it with \`fxg channel-goods-list --product-id <id>\` BEFORE creating again (a lost answer leaves no channel id: look for the channel product first); FAILED = the
 platform said no, in its own words, or nothing was sent.
 The result: the new channel id, the link (product_url_for_copy || product_url — the talent-exclusive link: it is printed to the terminal and, with --out, written to that file; this tool writes it nowhere else; sending it is yours) and the main-product link the
@@ -130,7 +133,7 @@ export function readCreateRequest(opts, nowSec) {
     } else {
         source = {
             productId: opts['product-id'], saleChannel: opts['sale-channel'], start: opts.start, end: opts.end,
-            skuFlags: opts['sku-id'], price: opts.price, stock: opts.stock,
+            skuFlags: opts['sku-id'], price: opts.price, stock: opts.stock, titlePrefix: opts['title-prefix'],
         };
     }
     const label = (flag, key) => (fromFile ? `agreement "${key}"` : `--${flag}`);
@@ -153,6 +156,14 @@ export function readCreateRequest(opts, nowSec) {
         const end = parseBeijingTime(source.end, label('end', 'end'));
         checkPeriod(start, end, nowSec);
         period = { start: start.text, end: end.text };
+    }
+    // the custom title prefix (标题前缀): optional, sent exactly as given; its length is the config's rule and is checked against it once the config is read (titleProblems)
+    let titlePrefix = null;
+    if (source.titlePrefix !== undefined && source.titlePrefix !== null) {
+        const prefix = source.titlePrefix;
+        if (typeof prefix !== 'string') throw usageError(`${label('title-prefix', 'titlePrefix')} must be text: the prefix exactly as buyers should see it`);
+        if (prefix !== prefix.trim() || /\p{Cc}/u.test(prefix)) throw usageError(`${label('title-prefix', 'titlePrefix')} has a space at an end or a control character: give the prefix exactly as buyers should see it`);
+        if (prefix !== '') titlePrefix = prefix;
     }
     let skuIds = null;
     let priceFen = null;
@@ -197,7 +208,7 @@ export function readCreateRequest(opts, nowSec) {
     let stockDefaulted = false;
     if (SALE_CHANNELS[sale].exclusive && stockMode === 'share') { stockMode = 'set'; stock = 0; stockDefaulted = true; }
     return {
-        productId, sale, skuIds, priceFen, stock, perSku, priceMode, stockMode, stockDefaulted, period, acceptWarning: opts['accept-price-warning'] === true,
+        productId, sale, skuIds, priceFen, stock, perSku, priceMode, stockMode, stockDefaulted, period, titlePrefix, acceptWarning: opts['accept-price-warning'] === true,
         note: fromFile && typeof source.note === 'string' ? source.note : null, fromAgreement: fromFile,
     };
 }
@@ -248,11 +259,16 @@ export function chooseSkus(config, req) {
 }
 
 /**
- * The page's title rule: the title is required; the platform's fixed prefix and the title together are within title_rule (60 / 0 by default), Han characters counting 2. And where title_rule makes the
- * custom title prefix required (name_prefix_required) the page refuses an empty one: this command sets no prefix, so it stops there too.
+ * The page's title rule: the title is required; the platform's fixed prefix and the title together are within title_rule (60 / 0 by default), Han characters counting 2. The custom title prefix
+ * (`prefix`, --title-prefix; null when none was given) has a limit of its own (title_rule.name_prefix_max_length, 12 by default), counted the same way; where title_rule makes it required
+ * (name_prefix_required) the page refuses an empty one, and so does this.
  */
-export function titleProblems(config) {
-    if (config.namePrefixRequired) return ['the platform requires a custom title prefix for this product (title_rule.name_prefix_required: the page will not save an empty 标题前缀), and this command sets none'];
+export function titleProblems(config, prefix = null) {
+    if (config.namePrefixRequired && !prefix) return ['the platform requires a custom title prefix for this product (title_rule.name_prefix_required: the page will not save an empty 标题前缀): give one with --title-prefix'];
+    if (prefix) {
+        const counted = titleLength(prefix);
+        if (counted > config.namePrefixMax) return [`the title prefix is ${counted} characters long (Han characters count 2): above the page's limit of ${config.namePrefixMax} for a prefix (title_rule.name_prefix_max_length, 12 when the config names none)`];
+    }
     if (config.name === '') return ['the main product has no title to follow (the page requires one: 请输入渠道商品标题)'];
     const counted = titleLength(config.platformPrefix) + titleLength(config.name);
     if (counted > config.titleMax) return [`the title${config.platformPrefix ? ' with the platform\'s fixed prefix' : ''} is ${counted} characters long (Han characters count 2): above the limit ${config.titleMax}`];
@@ -271,7 +287,7 @@ export function gateProblems({ mainRow, config, req }) {
     else if (gate.status === 'disable') problems.push(`the platform disables 新建渠道品 for this product (operation sale_channel is disable${gate.reason.trim() !== '' ? `: ${gate.reason.trim().slice(0, 300)}` : ''})`);
     if (config !== null) {
         if (!config.canCreateKol) problems.push(`the platform does not let this product be sold through 达人 (can_create_kol_channel is false${config.cannotKolReason !== '' ? `: ${config.cannotKolReason.slice(0, 300)}` : ''})`);
-        problems.push(...titleProblems(config));
+        problems.push(...titleProblems(config, req.titlePrefix ?? null));
         // the page's freight template is a required field when the config shows it, and following the main product copies the main product's own into it
         if (config.showFreightTemplate && (config.freightId === undefined || config.freightId === null || config.freightId === '')) {
             problems.push('the platform requires a freight template for this product (show_freight_template is true) and the main product has none (freight_id): the page will not save it');
@@ -331,7 +347,7 @@ async function readState(t, site, req, { checkPrice = false } = {}) {
     if (problems.length > 0) return state;
     const priceFollowMain = req.priceMode === 'follow';
     const shareMainStock = req.stockMode === 'share';
-    state.body = createBody({ config, sale: req.sale, entries: chosen.entries, priceFollowMain, shareMainStock, period: req.period });
+    state.body = createBody({ config, sale: req.sale, entries: chosen.entries, priceFollowMain, shareMainStock, period: req.period, namePrefix: req.titlePrefix ?? '' });
     // the page's soft warning 「渠道品库存为0」: the stock is not shared and every SKU's current stock plus its increment is 0
     if (!shareMainStock && chosen.entries.reduce((sum, e) => sum + (e.sku.channelStockNum ?? 0) + e.increment, 0) === 0) warnings.push(ZERO_STOCK_WARNING);
     if (!checkPrice) return state;
@@ -434,6 +450,8 @@ export function expectationsFor(req, entries) {
         expectation('price_follow_main', req.priceMode === 'follow', fromList((r) => r.priceFollowMain)),
         expectation('share_main_stock', req.stockMode === 'share', fromList((r) => r.shareMainStock)),
     ];
+    // the custom title prefix asked for is the row's own name_prefix (the list's field); without one asked for, nothing is compared (the body sent it empty)
+    if (req.titlePrefix) list.push(expectation('name_prefix', req.titlePrefix, fromList((r) => r.namePrefix)));
     // which SKUs the channel product holds is part of what was asked for (--sku-id, the agreement's skus, or the page's preselection): the detail's selected rows (the page's select_sku_list) must be exactly those
     list.push(expectation('SKUs of the channel product', entries.map((e) => e.sku.id).sort().join(','), fromPreview((p) => [...p.skus].filter(([, v]) => v.selected).map(([id]) => id).sort().join(','))));
     for (const { sku, priceFen, increment } of entries) {
@@ -482,7 +500,7 @@ export async function run(opts, ctx) {
             ...(blocked ? {} : { alsoRequested: expectationsFor(req, entries) }),
             previewDetail: blocked
                 ? `blocked (${problems.slice(0, 4).join('; ')}${problems.length > 4 ? `; … ${problems.length - 4} more` : ''}); nothing would be sent`
-                : `create a ${sale.label} channel product of the main product with ${entries.length} SKU(s) (${req.priceMode === 'follow' ? 'price follows the main product' : 'channel price set'}; ${req.stockMode === 'share' ? 'stock shared with the main product' : '增 stock set'}; ${req.period === null ? '长期有效' : `${req.period.start} to ${req.period.end}`})`,
+                : `create a ${sale.label} channel product of the main product with ${entries.length} SKU(s) (${req.priceMode === 'follow' ? 'price follows the main product' : 'channel price set'}; ${req.stockMode === 'share' ? 'stock shared with the main product' : '增 stock set'}; ${req.period === null ? '长期有效' : `${req.period.start} to ${req.period.end}`}${req.titlePrefix ? `; title prefix ${req.titlePrefix}` : ''})`,
         };
         for (const line of state.warnings.slice(0, 10)) ctx.note?.(`warning: ${line}`);
 
@@ -560,6 +578,7 @@ export async function run(opts, ctx) {
                     shopFlag: state.flags === null ? null : { [SALE_CHANNEL_FLAG]: state.flags.get(SALE_CHANNEL_FLAG) ?? null },
                     title: config === null ? null : {
                         text: config.name, platformPrefix: config.platformPrefix, counted: titleLength(config.platformPrefix) + titleLength(config.name), min: config.titleMin, max: config.titleMax,
+                        ...(req.titlePrefix ? { prefix: req.titlePrefix, prefixCounted: titleLength(req.titlePrefix), prefixMax: config.namePrefixMax } : {}),
                     },
                     skus: entries.map(({ sku, priceFen, increment }) => ({
                         skuId: sku.id, name: sku.name, mainPrice: sku.mainPriceFen === null ? null : fenText(sku.mainPriceFen),

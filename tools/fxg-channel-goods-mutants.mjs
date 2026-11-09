@@ -71,7 +71,13 @@ export const MUTANTS = [
     K('G07', 'the price check is never made', 'const state = await readState(t, site, req, { checkPrice: true });', 'const state = await readState(t, site, req, { checkPrice: false });'),
     K('G08', 'the price check is made inside the write\'s send() (a POST there is a possible write)', "send: () => sendWrite(t, site, createRequest(site, body), { timeoutMs: CREATE_TIMEOUT_MS }),", "send: async () => { await readJson(t, site, verifyPriceRequest(site, verifyBody({ config, sale: req.sale, entries, priceFollowMain: req.priceMode === 'follow' })), { what: 'again' }); return sendWrite(t, site, createRequest(site, body), { timeoutMs: CREATE_TIMEOUT_MS }); },"),
     K('G10', 'a freight template the page requires (show_freight_template) and the main product has none of does not stop the run', "if (config.showFreightTemplate && (config.freightId === undefined || config.freightId === null || config.freightId === '')) {", 'if (false) {'),
-    K('G11', 'a custom title prefix the config makes required (name_prefix_required) does not stop the run', 'if (config.namePrefixRequired) return [', 'if (false) return ['),
+    K('G11', 'a custom title prefix the config makes required (name_prefix_required) does not stop a run without one', 'if (config.namePrefixRequired && !prefix) return [', 'if (false) return ['),
+    K('G17', 'a custom title prefix above its own limit (name_prefix_max_length) does not stop the run', 'if (counted > config.namePrefixMax) return [', 'if (false) return ['),
+    K('G18', 'a required custom title prefix stops the run even when one is given', 'if (config.namePrefixRequired && !prefix) return [', 'if (config.namePrefixRequired) return ['),
+    K('V09', 'the custom title prefix that was given is not sent (the body gets an empty one)', "namePrefix: req.titlePrefix ?? '' });", "namePrefix: '' });"),
+    K('R13', 'the read-back does not compare the custom title prefix', "    if (req.titlePrefix) list.push(expectation('name_prefix',", "    if (false) list.push(expectation('name_prefix',"),
+    C('B12', 'the body leaves the custom title prefix empty whatever is given', '        name_prefix: namePrefix,\n', "        name_prefix: '',\n"),
+    C('H13', 'a config without name_prefix_max_length allows a prefix of 60 instead of the page\'s 12', 'namePrefixMax: rule.prefixMax ?? NAME_PREFIX_MAX_DEFAULT,', 'namePrefixMax: rule.prefixMax ?? 60,'),
     K('G09', 'the re-read right before the send is not made', '            id: req.productId, current: NOTHING_YET, desired: CREATED, approvedCurrent: NOTHING_YET, idInRequest: true, conflictCheck,', '            id: req.productId, current: NOTHING_YET, desired: CREATED, approvedCurrent: NOTHING_YET, idInRequest: true,'),
 
     // ---- the answer and the read-back

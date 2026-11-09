@@ -27,8 +27,8 @@
 // CITE 38492.e3b4103c.js @14560 name:P||L||"",platform_prefix:C,orient_page:s,freight_template:f,show_freight_template:p,force_open_brief_follow_main:x,
 // CITE 38492.e3b4103c.js @14076 support_spec_img:R,spec_img_follow_main:!g,main_product_info:{product_id:S,name:L,name_subject:P,img:O,category_id:V,product_type:G,img_url_list:Z,detail_brief_img_list:Q,freight_id:Y,sale_property_info:B,spec_detail:v(W),is_multi_time_stock:H},sku_channel_spe
 //   2c the required rules the config switches on: the create page always shows the custom title prefix input, and title_rule.name_prefix_required makes it required; the freight template is a required
-//      field whenever show_freight_template is true (「与主品一致」 copies the main product's freight_id into it, so a main product without one cannot be saved). This tool sets no prefix and no freight
-//      template of its own: where the page would refuse an empty one, it is a blocker here:
+//      field whenever show_freight_template is true (「与主品一致」 copies the main product's freight_id into it, so a main product without one cannot be saved). The create sets the custom title prefix
+//      only when it is given one (--title-prefix, 2026-11-09) and no freight template of its own: where the page would refuse an empty one, it is a blocker here:
 // CITE channel-goods-create.e9f65490.js @11058 channelGoodsNamePrefixInputProps:{inputStyle:{width:160}},showNamePrefix:!0,canUseMainTitle:!0}),(0,o.jsx)(et.
 // CITE 92020.51ccd339.js @95110 p=null==_?void 0:_.name_prefix_required;return(0,i.jsx)(c.A,{form:l,validateTrigger:["onBlur"],rules:(0,g._)(p?[(0,x.z)("\u6807\u9898\u524D\u7F00")]:[]).concat([{validator:function(e,n,t){if(n&&(0,h.U0)("".concat(n))>f)return void t("\u524D\u7F00\u4E0D\u80FD\u8D85\u8FC7".concat(f,"\u4E2A\u5B57\u7B26"));t()}}]),childrenForPreview
 // CITE 92020.51ccd339.js @120248 eh=function(e){var n=e.formCore,t=(0,m.Fl)(n.n("show_freight_template")),r=(0,m.Fl)(n.na("freight_template")),l=(0,m.Fl)(n.n("freight").n("freight_follow_main")),o=(0,_.jF)();return t?(0,i.jsx)(f.A,{label:"\u8FD0\u8D39\u6A21\u7248",required:!0,colon:!1,previewChildren:!0,children:(0,i.jsxs)(eu.A,(0,es._)((0,ec._)({},1===o?{size:
@@ -85,8 +85,8 @@
 // (the page transport adds that). Whether the platform refuses a write without them is not known.
 //
 // WHAT IS NOT BUILT: the batch page (POST chan/batch_add, chan/batch_bind_kols), 商家自卖 (sales-channel card 1, which binds shop accounts), editing a channel product (update_channel_product), batch copy,
-// the batch status / delete twins, the gift activity, a custom title / title prefix / main image / detail / freight / purchase limit / spec images / remarks / order. Those all follow the main product here
-// (a custom title prefix is sent empty: where the config makes it required the create is blocked).
+// the batch status / delete twins, the gift activity, a custom title / main image / detail / freight / purchase limit / spec images / remarks / order. Those all follow the main product here.
+// The custom title prefix is set only when the create is given one (--title-prefix, 2026-11-09); without one it is sent empty, and where the config makes it required the create is blocked.
 
 import fs from 'node:fs';
 import { usageError } from '../../errors.mjs';
@@ -304,16 +304,16 @@ export function collapseSpecDetail(specDetail) {
 
 /**
  * The body of POST add_channel_product for this case, built the way `_B` builds it (the key order of the code above; `appid` / `_bid` are the request class's common fields). `config` is
- * parseConfig's result; `entries` are the chosen SKUs in the config's order: { sku, priceFen (null: follows the main product), increment (0 when stock is shared) }.
+ * parseConfig's result; `entries` are the chosen SKUs in the config's order: { sku, priceFen (null: follows the main product), increment (0 when stock is shared) }. `namePrefix` is the custom title prefix ("" when none was given, as the page sends an empty input).
  */
-export function createBody({ config, sale, entries, priceFollowMain, shareMainStock, period }) {
+export function createBody({ config, sale, entries, priceFollowMain, shareMainStock, period, namePrefix = '' }) {
     const { exclusive, channelType } = SALE_CHANNELS[sale];
     return {
         pass_through_extra: { main_product_id: config.productIdText, from_page: FROM_PAGE },
         main_product_id: config.productId,
         channel_type: channelType,
         name: config.name,
-        name_prefix: '',
+        name_prefix: namePrefix,
         platform_prefix: config.platformPrefix,
         price_follow_main: priceFollowMain,
         share_main_stock: shareMainStock,
@@ -598,6 +598,7 @@ export function parseConfig(json, productId, what = '渠道品配置', { chosen 
         rule = {
             max: optionalWhole(data.title_rule, 'max_length', `${what} title_rule`), min: optionalWhole(data.title_rule, 'min_length', `${what} title_rule`),
             prefixRequired: optionalBool(data.title_rule, 'name_prefix_required', `${what} title_rule`),
+            prefixMax: optionalWhole(data.title_rule, 'name_prefix_max_length', `${what} title_rule`),
         };
     }
     // the page's own switches the config carries: the freight template is a required field when show_freight_template is true; the spec images follow the main product unless the config says they do not
@@ -611,7 +612,7 @@ export function parseConfig(json, productId, what = '渠道品配置', { chosen 
         imgUrlList, detailBriefImgList, freightId, specDetail, skus,
         canCreateKol: data.can_create_kol_channel, cannotKolReason: typeof data.cannot_kol_reason === 'string' ? data.cannot_kol_reason : '',
         redirect: typeof data.redirect === 'string' && data.redirect !== '' ? data.redirect : null,
-        titleMax: rule.max ?? 60, titleMin: rule.min ?? 0, namePrefixRequired: rule.prefixRequired === true,
+        titleMax: rule.max ?? 60, titleMin: rule.min ?? 0, namePrefixRequired: rule.prefixRequired === true, namePrefixMax: rule.prefixMax ?? NAME_PREFIX_MAX_DEFAULT,
         showFreightTemplate: showFreightTemplate === true, specImgNotFollowMain: specImgNotFollowMain === true,
         perProductLimit: typeof limit === 'string' || typeof limit === 'number' ? String(limit) : null,
     };
@@ -619,6 +620,15 @@ export function parseConfig(json, productId, what = '渠道品配置', { chosen 
 
 /** The page's title counter: every Han character counts two (`\p{sc=Han}` → "xx"), anything else its UTF-16 length. */
 export const titleLength = (text) => (text ? text.replace(/\p{sc=Han}/gu, 'xx').length : 0);
+
+/**
+ * The longest custom title prefix (标题前缀) the page saves when the config's title_rule names none (name_prefix_max_length): 12, counted like the title (a Han character counts two). It is the
+ * prefix's own limit: the title's limit counts the platform's fixed prefix and the title, not this one. The page's validator says 「前缀不能超过」 the limit 「个字符」 (read 2026-11-09).
+ */
+// CITE 92020.51ccd339.js @95051 f=null!=(n=null==_?void 0:_.name_prefix_max_length)?n:b.zR,p=null==_?void 0:_.name_prefix_required;return(0,i.jsx)(c.A,{form:l,validateTrigger:["onBlur"],rules:(0,g._)(p?[(0,x.z)("\u6807\u9898\u524D\u7F00")]:[]).concat([{validator:function(e,n,t){if(n&&(0,h.U0)("".concat(n))>f)return void t("\u524D\u7F00\u4E0D\u80FD\u8D85\u8FC7"
+// CITE 38492.e3b4103c.js @3789 zR:function(){return f}
+// CITE 38492.e3b4103c.js @5974 d=s,f=12,m=5,p="has_batch_created"
+export const NAME_PREFIX_MAX_DEFAULT = 12;
 
 /**
  * The price check's answer: its verdict word and the platform's reasons (the texts it carries; none is needed for a verdict). The page reads `n.data || {}` and acts only on "block" and "warn", so an
@@ -684,7 +694,7 @@ export function parseChannelRow(row, what, { need = ['main_product_id', 'channel
         mainProductIdRaw: row.main_product_id, channelIdRaw: row.channel_id, mainProductId: mainText, channelId: channelText,
         channelType: channelType ?? null, kolExclusive: bool('is_kol_exclusive'),
         status: row.status ?? null, checkStatus: row.check_status ?? null,
-        startTime: startTime || null, endTime: endTime || null, longTerm: !startTime && !endTime,
+        startTime: startTime || null, endTime: endTime || null, longTerm: !startTime && !endTime, namePrefix: text('name_prefix'),
         shareMainStock: bool('share_main_stock'), priceFollowMain: bool('price_follow_main'),
         stock: whole('stock'), remainStock: whole('remain_stock'), minPrice: price('min_price'), maxPrice: price('max_price'),
         mustEditBeforeOnline: bool('must_edit_before_online'), channelNotConsistent: bool('channel_not_consistent'),

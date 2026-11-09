@@ -143,6 +143,8 @@ export function channelRow(ch, state) {
         min_price: 19.99, max_price: 29.99, product_url: `${LINK}&x=1`, product_url_for_copy: ch.link, operations: state.opsOverride?.(ch) ?? opsOf(ch.status),
         must_edit_before_online: ch.mustEdit === true, channel_not_consistent: ch.notConsistent === true,
     };
+    // the custom title prefix the create sent (the real list carries name_prefix on every row; here only on a channel product made with one, so the older rows stay as they were)
+    if (ch.namePrefix) row.name_prefix = ch.namePrefix;
     if (state.noOperations) delete row.operations;
     return row;
 }
@@ -235,7 +237,7 @@ export function channelPlatform(state) {
                     state.nextChannel += 1;
                     const ch = {
                         id, main: String(b.main_product_id), type: b.channel_type, exclusive: b.is_kol_exclusive, status: state.newStatus, start: b.start_time, end: b.end_time, shareStock: b.share_main_stock,
-                        priceFollow: b.price_follow_main, bound: [], link: LINK,
+                        priceFollow: b.price_follow_main, bound: [], link: LINK, namePrefix: b.name_prefix,
                         skus: b.sku_channel.map((s) => ({ sku_id: s.sku_id, price: state.add === 'ignore-price' ? 0 : (s.price ?? 0), stock: state.add === 'ignore-stock' ? 0 : (b.share_main_stock ? 0 : (s.stock_num ?? 0) + s.incremental_stock_num) })),
                     };
                     state.channels.set(id, ch);
@@ -305,6 +307,8 @@ export function channelPlatform(state) {
                     if (state.listRowEdit === 'wrong-end') for (const row of shown) row.end_time = '2030-01-02 00:00:00';
                     if (state.listRowEdit === 'wrong-follow') for (const row of shown) row.price_follow_main = !row.price_follow_main;
                     if (state.listRowEdit === 'wrong-share') for (const row of shown) row.share_main_stock = !row.share_main_stock;
+                    if (state.listRowEdit === 'wrong-prefix') for (const row of shown) row.name_prefix = '【别人专属】';
+                    if (state.listRowEdit === 'no-prefix') for (const row of shown) delete row.name_prefix;
                     if (state.listRowEdit === 'big-id') shown[0].channel_id = 9007199254740993;
                 }
                 if (state.listRowEdit === 'not-a-list') return answered(url.href, { code: 0, msg: '', data: {}, total: rows.length });
