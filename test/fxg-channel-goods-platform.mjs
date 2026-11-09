@@ -322,6 +322,7 @@ export function channelPlatform(state) {
                 if (state.previewMode === 'wall') return answered(url.href, {}, { status: 429 });
                 const ch = state.channels.get(q('channel_id'));
                 if (ch === undefined) return answered(url.href, { code: 40004, msg: '渠道品不存在' });
+                state.onPreview?.(state.reads.preview, ch);
                 if (state.previewMode === 'no-skus') return ok(url, { channel_id: ch.id });
                 let held = ch.skus;
                 // a platform whose channel product holds other SKUs than the ones that were asked for: one more (the main product's other SKU), or one fewer
@@ -329,8 +330,33 @@ export function channelPlatform(state) {
                 if (state.previewMode === 'drop-sku') held = held.slice(0, -1);
                 return ok(url, {
                     channel_id: ch.id, channel_type: ch.type, price_follow_main: ch.priceFollow, share_main_stock: ch.shareStock, start_time: ch.start, end_time: ch.end,
-                    sku_channel: held.map((s) => ({ sku_id: s.sku_id, status: s.unavailable ? 1 : 0, name: '红色/M', sku_main: { price: 1999 }, sku_channel: { price: state.previewMode === 'wrong-price' ? 1 : s.price, stock_num: state.previewMode === 'wrong-stock' ? 999 : state.reviewReads && state.reads.preview <= state.reviewReads ? 0 : s.stock } })),
+                    // what the quick-edit modals read too (fxg channel-goods-update): the state, the title parts, and what the main product can still give each SKU
+                    main_product_id: ch.main, status: ch.status, check_status: 3, channel_config: ch.exclusive ? 3 : 1, is_kol_exclusive: ch.exclusive, name: '测试渠道品', name_prefix: ch.namePrefix ?? '', platform_prefix: null,
+                    sku_channel: held.map((s) => ({ sku_id: s.sku_id, status: s.unavailable ? 1 : 0, name: '红色/M', sku_main: { price: 1999, remain_assignable_stock: state.remain?.[s.sku_id] ?? 40 }, sku_channel: { price: state.previewMode === 'wrong-price' ? 1 : s.price, stock_num: state.previewMode === 'wrong-stock' ? 999 : state.reviewReads && state.reads.preview <= state.reviewReads ? 0 : s.stock } })),
                 });
+            }
+            case '/product/tproduct/partial_update_channel_product': {
+                // the list's quick edits (fxg channel-goods-update): a stock change by increments, 清空库存 (incremental_stock_mode false: the stock as sent), a price, the title prefix
+                const b = body(r);
+                state.writes.push({ path: 'partial', url: url.href, query: [...url.searchParams], text: r.body, body: b });
+                state.onPartial?.(b);
+                if (state.partialMode === 'refuse') return answered(url.href, { code: 40001, msg: '渠道品库存修改失败' });
+                if (state.partialMode === 'lost') return loseConnection();
+                const ch = state.channels.get(String(b.channel_id));
+                if (ch === undefined) return answered(url.href, { code: 40004, msg: '渠道品不存在' });
+                if (state.partialMode !== 'ignore') {
+                    for (const item of b.sku_channel ?? []) {
+                        const s = ch.skus.find((x) => String(x.sku_id) === String(item.sku_id));
+                        if (s === undefined) continue;
+                        if (b.incremental_stock_mode === true && item.incremental_stock_num !== undefined) s.stock = (s.stock ?? 0) + item.incremental_stock_num;
+                        if (b.incremental_stock_mode === false && item.stock_num !== undefined) s.stock = item.stock_num;
+                        if (item.price !== undefined) s.price = item.price;
+                    }
+                    if (b.price_follow_main !== undefined) ch.priceFollow = b.price_follow_main;
+                    if (b.name_prefix !== undefined) ch.namePrefix = b.name_prefix;
+                    if (state.partialMode === 'sold-one') ch.skus[0].stock -= 1; // a sale right after the write
+                }
+                return ok(url, {});
             }
             case '/product/tproduct/authors/detail':
                 state.reads.detail = (state.reads.detail ?? 0) + 1;

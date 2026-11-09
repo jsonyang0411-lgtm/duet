@@ -221,6 +221,7 @@ import * as fxgChannelGoodsCreate from './commands/fxg/channel-goods-create.mjs'
 import * as fxgChannelGoodsBind from './commands/fxg/channel-goods-bind.mjs';
 import * as fxgChannelGoodsStatus from './commands/fxg/channel-goods-status.mjs';
 import * as fxgChannelGoodsDelete from './commands/fxg/channel-goods-delete.mjs';
+import * as fxgChannelGoodsUpdate from './commands/fxg/channel-goods-update.mjs';
 import * as buyinPromotions from './commands/buyin/promotions.mjs';
 import * as buyinAuthorsLive from './commands/buyin/authors-live.mjs';
 import * as buyinAuthorsRank from './commands/buyin/authors-rank.mjs';
@@ -534,6 +535,7 @@ export const SITE_COMMANDS = {
         'channel-goods-list': fxgChannelGoodsList, 'channel-goods-create': fxgChannelGoodsCreate,
         'channel-goods-bind': fxgChannelGoodsBind, 'channel-goods-status': fxgChannelGoodsStatus,
         'channel-goods-delete': fxgChannelGoodsDelete,
+        'channel-goods-update': fxgChannelGoodsUpdate,
     },
     buyin: {
         promotions: buyinPromotions, 'authors-live': buyinAuthorsLive, 'authors-rank': buyinAuthorsRank,

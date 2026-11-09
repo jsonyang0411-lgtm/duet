@@ -115,6 +115,7 @@ export const PATH = Object.freeze({
     bind: '/product/tproduct/authors/bind',
     status: '/product/tproduct/update_channel_product_status',
     remove: '/product/tproduct/remove_channel_product',
+    partialUpdate: '/product/tproduct/partial_update_channel_product',
 });
 
 /** The shop feature flags the goods pages ask for, in the page's order (the array of the main script; 78 names, `show_soldout_tab` twice). */
@@ -277,6 +278,11 @@ export const previewRequest = (site, { productId, channelId, channelType }) => g
     main_product_id: productId, channel_id: channelId, channel_type: String(channelType), preview_online: 'true', copy_op: 'false', need_operation: 'true', need_audit_info: 'true', query_kol: 'true',
 });
 
+/** The same detail as the list's quick-edit modals load it (编辑库存 / 编辑价格 / 编辑标题): the latest version, not the one on sale — no preview_online, no operation or audit parts. */
+export const editDetailRequest = (site, { productId, channelId, channelType }) => get(site, PATH.preview, {
+    main_product_id: productId, channel_id: channelId, channel_type: String(channelType), copy_op: 'false',
+});
+
 const authorsKey = ({ channelId, productId, channelType }) => ({ channelID: channelId, productID: productId, channelType: String(channelType) });
 export const authorsDetailRequest = (site, ids) => get(site, PATH.authorsDetail, authorsKey(ids));
 /** The bound talents: page 1, page size -1 (all), as the binding step asks. */
@@ -290,6 +296,7 @@ export const createRequest = (site, body) => post(site, PATH.add, body);
 export const bindRequest = (site, body) => post(site, PATH.bind, body);
 export const statusRequest = (site, body) => post(site, PATH.status, body);
 export const removeRequest = (site, body) => post(site, PATH.remove, body);
+export const partialUpdateRequest = (site, body) => post(site, PATH.partialUpdate, body);
 
 // -------------------------------------------------------------------------------------------------------------------------
 // The bodies
@@ -751,6 +758,61 @@ export function parsePreview(json, what = '渠道品详情') {
     return {
         skus, priceFollowMain: optionalBool(data, 'price_follow_main', what), shareMainStock: optionalBool(data, 'share_main_stock', what),
         startTime: optionalText(data, 'start_time', what) || null, endTime: optionalText(data, 'end_time', what) || null,
+    };
+}
+
+/**
+ * The detail as the list's quick-edit modals load it (`editDetailRequest`) and as `fxg channel-goods-update` decides on it: the ids the edit bodies carry back as the platform gave them (channel_id,
+ * channel_type), the state the page's stock warning reads (status, channel_config), the flags, the title parts, and every SKU row: its raw id, whether the channel product holds it (a falsy status: the
+ * modal's select_sku_list), its name, its channel price and stock (sku_channel) and what the main product can still give it (sku_main.remain_assignable_stock, a whole number that may be below 0).
+ * One real channel product's answer (2026-11-09, GET only) carried every one of these parts.
+ */
+export function parseEditDetail(json, what = '渠道品详情（编辑）') {
+    const data = objectField(json, 'data', what);
+    const channelId = requireId(data.channel_id, what, 'channel_id');
+    const whole = (obj, field, label, opts) => {
+        const n = pageWhole(obj[field], opts);
+        if (n === undefined) throw schemaMismatch(what, `${label}.${field} is ${kind(obj[field])}, not a whole number`);
+        return n;
+    };
+    if (!Number.isInteger(data.channel_type)) throw schemaMismatch(what, `"channel_type" is ${kind(data.channel_type)}, not a whole number`);
+    const rows = listOfObjects(data.sku_channel, what, '"sku_channel"');
+    const seen = new Set();
+    const skus = rows.map((row, i) => {
+        const part = `sku_channel[${i}]`;
+        const id = requireId(row.sku_id, what, `${part}.sku_id`);
+        if (seen.has(id)) throw schemaMismatch(what, `sku_channel names SKU ${id} twice`);
+        seen.add(id);
+        if (row.status !== undefined && row.status !== null && typeof row.status !== 'number' && typeof row.status !== 'boolean') throw schemaMismatch(what, `${part}.status is ${kind(row.status)}, not a number or true / false`);
+        const object = (name) => {
+            const v = row[name];
+            if (v === undefined || v === null) return {};
+            if (!isObject(v)) throw schemaMismatch(what, `${part}.${name} is ${kind(v)}, not an object`);
+            return v;
+        };
+        const channel = object('sku_channel');
+        const main = object('sku_main');
+        return {
+            id, idRaw: row.sku_id, selected: !row.status, name: typeof row.name === 'string' ? row.name : '',
+            priceFen: whole(channel, 'price', `${part}.sku_channel`), stockNum: whole(channel, 'stock_num', `${part}.sku_channel`),
+            mainPriceFen: whole(main, 'price', `${part}.sku_main`), remainAssignable: whole(main, 'remain_assignable_stock', `${part}.sku_main`, { signed: true }),
+        };
+    });
+    const int = (field) => {
+        const v = data[field];
+        if (v === undefined || v === null) return null;
+        if (!Number.isInteger(v)) throw schemaMismatch(what, `"${field}" is ${kind(v)}, not a whole number`);
+        return v;
+    };
+    return {
+        channelId, channelIdRaw: data.channel_id, channelTypeRaw: data.channel_type,
+        mainProductId: data.main_product_id === undefined || data.main_product_id === null ? null : requireId(data.main_product_id, what, 'main_product_id'),
+        status: int('status'), checkStatus: int('check_status'), channelConfig: int('channel_config'),
+        shareMainStock: optionalBool(data, 'share_main_stock', what) === true, priceFollowMain: optionalBool(data, 'price_follow_main', what) === true,
+        kolExclusive: optionalBool(data, 'is_kol_exclusive', what),
+        name: optionalText(data, 'name', what) ?? '', namePrefix: optionalText(data, 'name_prefix', what) ?? '', platformPrefix: optionalText(data, 'platform_prefix', what) ?? '',
+        startTime: optionalText(data, 'start_time', what) || null, endTime: optionalText(data, 'end_time', what) || null,
+        skus,
     };
 }
 

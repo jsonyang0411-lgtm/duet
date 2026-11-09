@@ -37,11 +37,12 @@ const enc = (text) => [...text].map((c) => (c.charCodeAt(0) > 127 ? `\\u${c.char
 const skipWithoutScripts = (t) => { if (ROOTS.length === 0) { t.skip('the script store is not on this machine'); return true; } return false; };
 
 test('the sources cite the page\'s code: the six command files are there, each with CITE lines, the helper with the most; no line is cited twice; every excerpt is real code, not a stub', () => {
-    assert.deepEqual(SOURCES, ['channel-goods-bind.mjs', 'channel-goods-common.mjs', 'channel-goods-create.mjs', 'channel-goods-delete.mjs', 'channel-goods-list.mjs', 'channel-goods-status.mjs']);
+    assert.deepEqual(SOURCES, ['channel-goods-bind.mjs', 'channel-goods-common.mjs', 'channel-goods-create.mjs', 'channel-goods-delete.mjs', 'channel-goods-list.mjs', 'channel-goods-status.mjs', 'channel-goods-update.mjs']);
     const counts = Object.fromEntries(SOURCES.map((f) => [f, citesOf(f).length]));
     for (const [f, n] of Object.entries(counts)) assert.ok(n >= 2, `${f} cites ${n} lines`);
     assert.ok(counts['channel-goods-common.mjs'] >= 40, `the helper cites ${counts['channel-goods-common.mjs']} lines`);
     assert.ok(counts['channel-goods-bind.mjs'] >= 12, `bind cites ${counts['channel-goods-bind.mjs']} lines`);
+    assert.ok(counts['channel-goods-update.mjs'] >= 8, `update cites ${counts['channel-goods-update.mjs']} lines`);
     const all = SOURCES.flatMap((f) => citesOf(f).map((c) => ({ ...c, from: f })));
     const keys = all.map((c) => `${c.from} ${c.file}@${c.offset}`);
     assert.equal(new Set(keys).size, keys.length, 'no cite twice in one file');

@@ -678,6 +678,7 @@ const MIN_ARGS = {
     'fxg channel-goods-bind': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001', '--uid', '5100000000000001'],
     'fxg channel-goods-status': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001', '--to', 'offline'],
     'fxg channel-goods-delete': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001'],
+    'fxg channel-goods-update': ['--product-id', '3000000000000000001', '--channel-id', '7200000000000001', '--stock-to', '50'],
     'buyin promotion-strategy-edit-designated': ['--product', '1000000000000000001', '--id', '4000000000000000001', '--add-uid', '7100000000000001'],
 };
 

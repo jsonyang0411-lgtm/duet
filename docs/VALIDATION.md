@@ -2711,6 +2711,22 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 
 **没验**：达人那边从链接加进橱窗 / 直播间；前缀被平台审核拒绝时的样子；`name_prefix_required` 为真的配置（店里没见到）。
 
-**数**：命令数不变（**397 条：264 读、133 写**）。整套离线测试 **11642 条（11641 通过、0 失败、1 跳过）**。分支 `channel-goods-title-prefix` 并入本地 main；没有推送。
+**数**：命令数不变（这个仓库 395 条；开发仓库 397 条）。
 
 > 这一节和下一节（第八十一节）的编号跟着开发仓库：开发仓库的第七十七至七十九节（百应邀约卡专属佣金、达人广场筛选、精选联盟私信）还没推到这里。
+
+## 八十一、修改渠道品：新写命令 `fxg channel-goods-update`（编辑库存的增 / 减与清空、编辑价格、编辑标题前缀；2026-11-09；真实平台只读：详情 2 次、配置 1 次、价格校验 3 次，另一次真实预览；业务写 0）
+
+**用户的话**：第八十节按「每色 100 件」分了库存以后问「分好后还能修改吗，比如 100 改成五十」，答「补，是为了以后如果要修改能修改，现在先不管」——只开发，不改现有的渠道品。
+
+**页面代码**（证据目录 `bundles-2026-10-20-channel-goods`，没有新取）：渠道商品管理列表每行的三个快捷编辑（库存、价格、标题，行的操作 `edit` 为 enable 时才画出编辑图标）都走 `POST /product/tproduct/partial_update_channel_product`（模块 45270 的 `Tu`）。库存弹窗的请求体 `b(n,1)`：`{ product_id, channel_id, channel_type, share_main_stock, sku_channel: [{ sku_id, incremental_stock_num }]（渠道品的每个 SKU，没改的是 0，减是负数）, incremental_stock_mode: true }`；「清空库存」按钮：`{ …, share_main_stock: false, incremental_stock_mode: false, sku_channel: [{ sku_id, stock_num: 0 }] }`（共享库存的渠道品没有这个按钮）；价格弹窗 `b(n,2)`：`{ …, price_follow_main, sku_channel: [{ sku_id, price }] }`；标题弹窗：`{ product_id, channel_id, channel_type, name, name_prefix, platform_prefix }`。保存前页面跑价格校验（库存和价格弹窗都跑；「低于主品价」与「同款信息」两项关掉），库存弹窗还有「达人可能正在带货使用」和「库存为 0」两个提醒；库存字段的规则：减完不能小于 0，增不能超过主商品还能分的数。页面写着改库存不用审核、改标题要审核。引文 8 条在 `channel-goods-update.mjs`。
+
+**命令**（分支 `channel-goods-update`）：`--stock-to <n>`（改成 n：按差额增 / 减）、`--stock-add <n>`、`--stock-reduce <n>`、`--clear-stock`、`--price <元>`、`--title-prefix <前缀>`（"" 去掉），一次一种；`--sku-id` 选 SKU（默认渠道品的全部 SKU；清空和标题不带）；`--accept-price-warning`。前置读：列表行（`edit` 必须 enable）、主商品配置、编辑弹窗读的详情（不带 `preview_online`：最新版本；每个 SKU 的渠道库存、渠道价、`sku_main.remain_assignable_stock`）。挡下项：页面的库存规则、共享库存的渠道品改库存、价格校验 `block`（`warn` 要 `--accept-price-warning`）、前缀超长；已经是这样的 `NO_CHANGE_NEEDED`；发送前再读三样，要发的有变化（比如卖出一件）是 `STATE_CONFLICT`；只发一次；读回详情，所选 SKU 的库存 / 价格 / 前缀都对才 `VERIFIED_SUCCESS`。结果的 `wayBack` 给出改回去的命令行。
+
+**真实只读**：先用 `dy api` 读了第八十节建的一个渠道品的详情（编辑弹窗的读法和预览页的读法各一次，部分都在：`channel_id` 是数、`channel_config` 3、`status` 2、`sku_main.remain_assignable_stock` 28 等）；再用新命令对它预览「每色改成 50」：读全对上，请求体如上。**第一次预览发现一个错**：库存改动的价格校验里把库存数（100 → 50）当成价格发了，平台答 `warn`「本次修改的价格低于此前价格60%…」；用正确的价格（原价 = 目标价 = 现在的渠道价）手工问两次（带 / 不带原价）都答 `pass`。改了以后再预览：价格校验 `pass`，没有挡下项，只有页面自己的「当前渠道品达人可能正在带货使用…」提醒；业务写 0。
+
+**测试**：`test/fxg-channel-goods-update.test.mjs` 13 条（预览的读与请求体、只改一个 SKU、增 / 减与页面规则、运行与读回、卖出一件、平台不改、被拒、已经是这样、发送前的冲突、清空库存、改价与价格校验的四种判词、改前缀、`edit` 不可用 / 找不到 / SKU 不属于它、用法错误、详情读取器、帮助）；价格校验的请求体在库存改动里用价格（防止上面那个错再出现）。假平台加了详情的编辑部分和 `partial_update_channel_product`。引文测试、身份前置测试都加了这条命令。
+
+**没验**：真实写（用户说先不改）；改价是否要审核；改标题审核的过程；`price_follow_main` 为真的渠道品改价（命令要求给全部 SKU）。
+
+**数**（这个仓库）：**396 条平台命令（262 读、134 写）：千川 112、罗盘 114、抖店 72、百应 98**。开发仓库里是 398 条（还有没推过来的百应命令）。

@@ -1,6 +1,8 @@
 # 项目开发入口
 
-**最新现状（2026-11-09）**：`fxg channel-goods-create` 加 `--title-prefix`（渠道品的标题前缀：页面自己的上限 12，汉字算 2；读回核对 `name_prefix`），并第一次真实建专属达人带货渠道品、绑定达人（[VALIDATION 第八十节](docs/VALIDATION.md)：8 个渠道品、8 次绑定，全部 `VERIFIED_SUCCESS`，留在店里给达人用）。命令数不变（397 条）；离线测试 11642 条（11641 通过、1 跳过）。分支 `channel-goods-title-prefix` 并入本地 main，没有推送。下面是这之前的状态。
+**最新现状（2026-11-09 晚）**：新写命令 `fxg channel-goods-update`：渠道品的快捷编辑——改库存（`--stock-to` / `--stock-add` / `--stock-reduce` / `--clear-stock`）、改价（`--price`）、改标题前缀（`--title-prefix`），照渠道商品管理列表自己的弹窗（`partial_update_channel_product`）。只开发、真实只读预览过一次，**从没写过平台**（[VALIDATION 第八十一节](docs/VALIDATION.md)，第一次预览发现并修了价格校验带错数的问题）。**396 条平台命令（262 读、134 写）：千川 112、罗盘 114、抖店 72、百应 98**。在开发仓库做的，以分支 `channel-goods-update`（建在这里的 main 上）推给同事合并。下面是这之前的状态。
+
+**最新现状（2026-11-09）**：`fxg channel-goods-create` 加 `--title-prefix`（渠道品的标题前缀：页面自己的上限 12，汉字算 2；读回核对 `name_prefix`），并第一次真实建专属达人带货渠道品、绑定达人（[VALIDATION 第八十节](docs/VALIDATION.md)：8 个渠道品、8 次绑定，全部 `VERIFIED_SUCCESS`，留在店里给达人用）。命令数不变。在开发仓库做的，和下一行的 `channel-goods-update` 一起以分支 `channel-goods-update` 推给同事合并。下面是这之前的状态。
 
 **最新现状（2026-10-28）**：`fxg products` / `fxg products-tab` 的行多了主图 `img` 和商品图 `pics`（webot 同步商品目录时下载款式图用；[VALIDATION 第七十六节](docs/VALIDATION.md)，线上只读 1 个请求）。命令数不变。这一改动是在 GitHub 快照的克隆上做的：按用户 2026-10-28 的「合进去」快进并入了 GitHub 的 `main`（分支 `product-images` 留着）。**开发仓库的本地 main 里还没有**——下一次从那边打快照之前要先照着并入，否则快照会把它盖掉。下面是这之前的状态。
 
