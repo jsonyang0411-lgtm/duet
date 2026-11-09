@@ -35,7 +35,7 @@
 | `sample --order-no <YP…>` | 一张寄样单：商品、ERP 订单号、运单号 | 读 |
 | `logistics` | 寄样能选的快递和代码（顺丰有优惠陆运、到付、特快几种，建单写代码） | 读 |
 | `shop-goods --platform DY\|XHS` | 店铺商品（寄样单选的那种，只有「在售」的）：`--title` 按标题找（不给 `--shop` 时结果里有店铺 ID），`--shop` + `--product` 看一款的 SKU（ERP 商品编码、店铺 SKU ID、规格、售价、平台库存） | 读 |
-| `sample-create --spec <单子.json>` | 建一张寄样单。**默认只预览，`--execute` 才提交**；单子的写法见 `sample-create --help` 和下面「建寄样单」 | 写 |
+| `sample-create --spec <单子.json>` | 建一张寄样单（平台达人，或者线下的收件人）。**默认只预览，`--execute` 才提交**；单子的写法见 `sample-create --help` 和下面「建寄样单」 | 写 |
 | `sample-audit --order-no <YP…,YP…>` | 审核寄样单（页面的「审核通过」）：待审核 → 待发货，审过仓库就发货。**默认只预览，`--execute` 才审核**；只审待审核的，审过的（待发货、已发货、已签收）不再发，有已取消、已拒绝的整个不做；请求只发一次，按单号读回是待发货才算成功；要这个子账号有审核权限，没有平台会拒绝。拒绝、取消没做 | 写 |
 
 每个命令 `--help` 看参数。结果是一个 JSON 对象；`--out <文件>` 写进文件（权限 600）。
@@ -74,6 +74,8 @@
 | `POST /api/market/daren/simpleDarenListIncludeDict` | `sample-create` 找达人（`platformNoList` 号码 / `platformUidList` UID，精确；回来的行只认完全相同的） | 运营的建单脚本用过 |
 | `POST /api/market/daren/belongTo`、`receive/address/addressDetailList`、`receive/address/saveAddress` | `sample-create`：认领、查已存地址、新增地址 | 运营的建单脚本用过 |
 | `POST /api/market/daren/sampleOrder/checkHasRepeatForCreate`、`saveV3`，`GET loadBySampleOrderNo` | `sample-create`：查重、提交、按单号读回 | 运营的建单脚本用过（几十张单，2026-10） |
+| `POST /api/market/daren/addForSelfDaren` | `sample-create` 线下：新建自建达人 `{addScene: "manual", darenInfos: [{platform: "SELF", subPlatform: "SELF_XX", nickName, platformNo?}], exportType: "normal", checkNameExists}`；应答 `hasSelfDarenRepeat`（重名，不建）、`resultCode: "NAMES_EXIST"`（有同名达人，页面问了才带 `checkNameExists: false` 再发）、`successList[0].id` | 还没（2026-11-05 从寄样单页的前端代码读出来的） |
+| `POST /api/goods/erpGoods/queryErpSkuPageForDaren`、`queryErpSpuPage`，`GET /api/market/daren/config/queryCompanySampleConfig` | `sample-create` 仓库货品：按商品编码找款号、款的名字和主图；「归属成本店铺」是否必选 | 是（只读，2026-11-05） |
 | `POST /api/market/daren/sampleOrder/sampleOrderStatus` | `sample-audit`：`{orderNos, status: "WAITING_SEND"}`，页面的「审核通过」；应答 `data {successCount, failCount, failList: [{orderNo, failReason}]}`。同一个接口 `REJECT` 加 `rejectReason` 是拒绝、`INIT` 是转为待审核、`DELETED` 是取消（没做）。寄样单页还有 `batchUpdateLogistics`（改快递），也没做 | 还没（2026-11-04 从寄样单页的前端代码读出来的，第一次真审请挑一张自己的单，审完到页面上看） |
 
 寄样单的 ERP 订单号和运单号在 `erpOrderVoList`；2026-10-26 看到的已发货单这几项都是空的，页面上有「同步ERP订单数据」（`/daren/sampleOrder/syncErpOrder`），还没接。
@@ -89,6 +91,12 @@
 - `saveV3` 的返回里没有单号：提交前记下寄样单列表最新 20 张，提交后找这位达人新多出来的那张，再按单号读回（`loadBySampleOrderNo`）核对达人、店铺、快递、每个 SKU 的数量，一致才是 `VERIFIED_SUCCESS`。
 - 库存：SKU 的 `platformStock` 是平台同步的数（常见虚拟的 100），不是仓库实际库存；有没有货看 `goods-detail`。
 - 还没做：往已有的单里加商品（要读出原单、合并、整单重存）、单里混几个店铺的商品。
+
+**线下**（2026-11-05，照寄样单页的前端代码，还没真建过）：收件人不是平台上的达人（赞助、活动），`"daren": {"platform": "OFFLINE", "name": "称呼"}`，`receiver` 必填。
+
+- 达人是页面「快速添加达人 → 自建达人」里平台选「线下」的那种（`platform: SELF`、`subPlatform: SELF_XX`）。先在能选的自建达人里找同名的线下达人（写了 `platformNo` 还要平台号一样）：一位就用她，两位以上不建，归别人跟进的不建；没有就新建，和页面在寄样单里建的一样仅导入、没有跟进人（单子照样归当前账号）。自建达人里重名平台不让建；平台上有同名达人时页面会问，单子里写 `"allowSameName": true` 才继续。新建后和预览一样按昵称（和平台号）再找一遍，正好一位才用：新建应答里的 id 不是列表里的 id，按 id 查平台也不认（2026-11-05 第一次真建）。
+- 商品可以是仓库的货品：`{"platform": "ERP", "sku": "ERP 商品编码", "qty": 1}`（`productType: ERP_SPU`，款号从商品编码查出来，SKU 那一行照页面的 SKU 选择框：`shopSkuId` 是「颜色;规格」、`price` 是供货价）。仓库货品的单不挂店铺（公司设置「归属成本店铺」必选时不建，到页面上建），预览里有仓库的可用库存，0 的只提醒。店铺商品也能寄给线下达人，写法和平台达人一样。
+- 第一次真建要看：新建的自建达人那一行的 `platformUid` / `referrerId` 是什么、额度扣不扣、列表里仓库货品的单的店铺是什么（读回先不核对店铺）。
 
 其他发现：「找达人」页会跳到 `sc.ttdahuo.com`，接口仍是 `pages.scm121.com`；前端一共引用了约 500 个 `/api/market` 接口，清单在侦察记录里（不进仓库）。
 
