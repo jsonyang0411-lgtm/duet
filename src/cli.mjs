@@ -13,9 +13,10 @@ import { logistics, shopGoods, sampleCreate } from './commands/sample-create.mjs
 import { invite } from './commands/invite.mjs';
 import { inviteFollow } from './commands/invite-follow.mjs';
 import { sampleAudit } from './commands/sample-audit.mjs';
+import { sampleEdit } from './commands/sample-edit.mjs';
 
 export const COMMANDS = [doctor, sessionExport, quota, mine, find, categories, lookup, add, goods, goodsDetail, samples, sample,
-  logistics, shopGoods, sampleCreate, sampleAudit, invite, inviteFollow];
+  logistics, shopGoods, sampleCreate, sampleEdit, sampleAudit, invite, inviteFollow];
 const COMMON = { 'session-file': 'string', out: 'string', help: 'boolean', 'expect-uid': 'string' };
 
 function mainHelp() {

@@ -216,7 +216,7 @@ async function skuDetail(client, shop, product) {
 }
 
 /** 每个商品：按标题搜在售的 SPU、只认商品 ID 完全相同的那条，再取 SKU 明细、选出单子里的 SKU（同一商品只查一次）。 */
-async function resolveGoods(client, specGoods, blocked) {
+export async function resolveGoods(client, specGoods, blocked) {
   const groups = new Map();
   for (const g of specGoods) {
     const key = `${g.platform}|${g.shop}|${g.product}`;
@@ -266,7 +266,7 @@ export function colourSpec(colour, spec) {
  * （queryErpItemDetailInfo，带公司和账号，和页面的 SKU 选择框一样）和款的名字、主图（queryErpSpuPage），再读一次可用库存。
  * 停用的、找不到的放进 blocked。返回和店铺商品一样的样子（productType ERP_SPU，没有店铺）。
  */
-async function resolveErpGoods(client, specGoods, blocked, who) {
+export async function resolveErpGoods(client, specGoods, blocked, who) {
   if (!who.coId) {
     blocked.push('登录令牌里看不出公司（coId），读不了仓库货品的 SKU 明细：重新登录聚水潭');
     return [];
@@ -460,7 +460,7 @@ function chooseReceiver(want, saved, blocked) {
   return null;
 }
 
-async function findLogistics(client, code, blocked) {
+export async function findLogistics(client, code, blocked) {
   const res = await client.get(`${M}/daren/logistics/querySampleLogisticsScope`);
   const list = res.data?.logisticsList || [];
   const hit = list.find((l) => String(l.lcId) === code);
@@ -822,7 +822,7 @@ async function submit(client, spec, s, me, shown) {
 // ── 命令 ───────────────────────────────────────────────────────────────────
 
 /** 当前登录的账号 {uid, coId}：coId 只有仓库货品要（读 SKU 明细时带上，和页面一样）。 */
-function currentAccount(session) {
+export function currentAccount(session) {
   const p = decodeToken(session.token);
   if (p?.uid === undefined || p?.uid === null || p?.uid === '') throw new CliError('登录令牌里看不出当前账号（uid），不能建单：重新登录聚水潭', 1, 'FAILED');
   return { uid: String(p.uid), coId: p.coId === undefined || p.coId === null ? '' : String(p.coId) };
