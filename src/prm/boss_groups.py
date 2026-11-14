@@ -1770,13 +1770,22 @@ class BossGroups:
 
     def _look_at_linked(self, own: str, now: float, manual_only: bool = False) -> None:
         """Is she still in each group the bot took over (``manual_only``: each one linked by hand)?  Gone: her deal says
-        so (until she is back).  The row's members are the group's now (second check 2026-11-09: a recall is told apart
+        so (until she is back).  The row's name is the one the backend knows the group by now (``group_name``: a group
+        renamed in WeChat).  The row's members are the group's now (second check 2026-11-09: a recall is told apart
         by the names this account sees, ``recall_is_hers``; the bosses kept, ``boss``, stay)."""
         if not callable(getattr(self._backend, "group_members", None)):
             return
+        named = getattr(self._backend, "group_name", None)
         for row in self._store.boss_groups((LINKED,)):
             if manual_only and not row.get("manual"):
                 continue
+            # Renamed in WeChat (2026-11-14: her side renamed a linked group): the backend sends to it by its new name
+            # (``_follow_watched_names``); the name kept here (the console's labels, the job's group, 「不接群 群名」)
+            # follows.  The deal's own 三方群 block keeps the name it was linked under.
+            name = " ".join(str(named(row["chat"]) or "").split())[:NAME_CHARS] if callable(named) else ""
+            if name and name != row["name"]:
+                self._store.update_boss_group(row["chat"], now, states=(LINKED,), name=name)
+                logger.info("PRM: boss group %s…: renamed in WeChat; the name kept for it follows", row["chat"][:8])
             party = self._store.party(int(row["party_id"] or 0))
             deal = self._store.deal(int(row["deal_id"] or 0))
             raw = self._backend.group_members(row["chat"]) if party is not None and deal is not None else None
