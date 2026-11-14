@@ -12,6 +12,10 @@ Usage:
 
     # Inspect current WeChat window and OCR preview
     python tools/friend_admin.py --status
+
+    # Try 「发起群聊」 without making a group (「先试一下」 from the source, no EXE build needed): opens the picker,
+    # searches and ticks each contact, reads them back, closes WITHOUT 完成.  Stop the bot first: both use the window.
+    python tools/friend_admin.py --group-try "老板的备注" "达人的聊天名"
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ def main() -> None:
     parser.add_argument("--message", default="", help="Greeting message / reason for adding friend")
     parser.add_argument("--remark", default="", help="Remark (备注) for the new friend (WeChat 4.0 only, found by OCR)")
     parser.add_argument("--status", action="store_true", help="Check WeChat window and OCR state")
+    parser.add_argument("--group-try", nargs="+", metavar="NAME",
+                        help="Dry run of 「发起群聊」 with these contacts (their names in this account): no group is made")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -96,7 +102,30 @@ def main() -> None:
             sys.exit(1)
         return
 
+    if args.group_try:
+        names = [n.strip() for n in args.group_try if n.strip()]
+        print(f"Trying 「发起群聊」 with {len(names)} contact(s); 完成 is never clicked, no group is made...")
+        res = mgr.create_group(names, dry_run=True)
+        print("Result: " + _without_names(res, names))
+        if not res.get("ok"):
+            sys.exit(1)
+        return
+
     parser.print_help()
+
+
+def _without_names(res: dict, names: list) -> str:
+    """The result of a 「发起群聊」 try as one line to send back: ok, reason, whether 完成 was read, and the message
+    with each name given on the command line replaced by 「成员N」 (the log lines above never hold a name either)."""
+    message = str(res.get("message") or "")
+    for n, name in sorted(enumerate(names, 1), key=lambda item: -len(item[1])):
+        message = message.replace(name, f"成员{n}")
+    parts = [f"ok={bool(res.get('ok'))}"]
+    if res.get("reason"):
+        parts.append(f"reason={res['reason']}")
+    if "done_read" in res:
+        parts.append(f"完成 read={bool(res['done_read'])}")
+    return ", ".join(parts) + f" | {message}"
 
 
 if __name__ == "__main__":

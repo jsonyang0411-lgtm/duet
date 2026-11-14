@@ -2302,8 +2302,8 @@ class CreateGroupTests(DialogTestCase):
         self.assertIn("小美测试", result["message"])
         self.assertNotIn(self.at(self.DONE), self.clicks_on())
 
-    def test_a_window_without_a_search_box_or_done_is_not_the_picker(self):
-        for first in ([self.BOX, self.CANCEL], [self.DONE, self.CANCEL]):
+    def test_a_window_without_a_search_box_or_without_done_and_cancel_is_not_the_picker(self):
+        for first in ([self.BOX], [self.BOX, row("联系人", 0.05, 0.24, 0.19, 0.27)], [self.DONE, self.CANCEL]):
             with self.subTest(first=first):
                 self.setUp()
                 screens = self.flow()
@@ -2313,6 +2313,114 @@ class CreateGroupTests(DialogTestCase):
                 self.assertEqual(len(self.clicks_on()), 2)                 # the (+) and the menu item only
                 self.assertEqual(self.window.pasted, [])
                 self.assertEqual(self.closed, [PICKER])
+
+    # The picker as the real PC read it when it had just opened (WeChat 4.1, 2026-11-14): the magnifier a 「0」 before
+    # 「搜索」, the list's heading, the title on the right, 「取消」; 「完成」 greyed out and not read.
+    REAL_OPEN = [row("0搜索", 0.05, 0.085, 0.15, 0.115), row("联系人", 0.05, 0.235, 0.19, 0.265),
+                 row("发起群聊", 0.46, 0.085, 0.60, 0.115), row("取消", 0.76, 0.885, 0.84, 0.915)]
+
+    @staticmethod
+    def shape(text, r):
+        """A row as ``_picker_shapes`` writes it: L / R, the text given, where its centre is."""
+        x, y = (r["x0"] + r["x1"]) / 2, (r["y0"] + r["y1"]) / 2
+        return f"{'L' if x < 0.5 else 'R'} {text}@({x:.2f},{y:.2f})"
+
+    def test_the_picker_whose_done_is_greyed_out_when_it_opens_is_still_the_picker(self):
+        """Real PC 2026-11-14: the picker was found by its title, then closed as 「不像「发起群聊」」: nobody is picked
+        yet, 「完成」 is greyed out and OCR does not read it.  The search box with 「取消」 is enough to start; 「完成」
+        is read (and needed) once everybody is picked."""
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run):
+                self.setUp()
+                screens = self.flow()
+                screens[1] = self.REAL_OPEN
+                result = self.create(screens, dry_run=dry_run)
+                self.assertEqual(result["ok"], True, result)
+                self.assertEqual(self.clicks_on()[2], self.at(self.REAL_OPEN[0]))     # the box where 「0搜索」 was read
+                self.assertEqual(self.window.pasted, ["老板测试", "小美测试"])
+                if dry_run:
+                    self.assertEqual((result["done_read"], self.closed), (True, [PICKER]))
+                    self.assertNotIn(self.at(self.DONE), self.clicks_on())
+                else:
+                    self.assertEqual(self.clicks_on()[-1], self.at(self.DONE))
+
+    def test_a_try_says_when_done_is_not_read_once_everybody_is_picked(self):
+        """「先试一下」 never clicks 「完成」, but a real run needs it: a try that does not read it says so."""
+        pa, pb = self.picked("老板测试"), self.picked("小美测试", y=0.20)
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(self.flow(final=[self.BOX, pa, pb, self.CANCEL]), dry_run=True)
+        self.assertEqual((result["ok"], result["dry_run"], result["done_read"]), (True, True, False))
+        self.assertIn("勾好以后没认出「完成」按钮，真拉的时候会停在这一步", result["message"])
+        text = "\n".join(logs.output)
+        self.assertIn("完成 NOT read: a real run would stop here", text)
+        self.assertIn(self.shape("〈名字〉", pa) + "; " + self.shape("〈名字〉", pb), text)
+        self.assertNotIn("老板测试", text)
+        self.assertNotIn("小美测试", text)
+        self.assertEqual(self.closed, [PICKER])
+
+    def test_a_real_run_still_needs_done_once_everybody_is_picked(self):
+        pa, pb = self.picked("老板测试"), self.picked("小美测试", y=0.20)
+        screens = self.flow(final=[self.BOX, pa, pb, self.CANCEL])
+        screens[1] = self.REAL_OPEN
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(screens)
+        self.assertEqual(result["reason"], "no_done")
+        self.assertNotIn(self.at(self.DONE), self.clicks_on())
+        self.assertEqual(self.closed, [PICKER])
+        self.assertIn("完成 was not read after picking", "\n".join(logs.output))
+        self.assertNotIn("老板测试", "\n".join(logs.output))
+
+    def test_a_step_that_stops_logs_the_rows_it_read_without_a_name(self):
+        """What OCR read around a member's name shows in the log (a checkbox read as a digit, a mark after it), the
+        name and every other contact's do not."""
+        ticked, big = row("0老板测试", 0.06, 0.20, 0.30, 0.23), self.listed("大老板测试", y=0.26)
+        same, marked = self.listed("老板 测试", y=0.26), row("老板测试x", 0.58, 0.15, 0.78, 0.18)
+        other = self.picked("Amy2号", y=0.25)
+        cases = (
+            ("not found", dict(hits_a=[ticked, big]), "not_found", "a member's name was not read in the list",
+             (self.shape("9〈名字〉", ticked), self.shape("中〈名字〉", big), self.shape("完成", self.DONE))),
+            ("namesake", dict(hits_a=[self.listed("老板测试"), same]), "namesake",
+             "2 rows of the list read as the member's name",
+             (self.shape("〈名字〉", self.listed("老板测试")) + "; " + self.shape("〈名字〉", same),)),
+            ("not picked", dict(after_a=[self.BOX, self.listed("老板测试"), marked, self.DONE, self.CANCEL]),
+             "not_picked", "a member was clicked but not read among the picked ones", (self.shape("〈名字〉a", marked),)),
+            ("somebody else", dict(final=[self.BOX, self.picked("老板测试"), self.picked("小美测试", y=0.20), other,
+                                          self.DONE, self.CANCEL]),
+             "extra", "the picked ones read back are not the members", (self.shape("aaa9中", other),)),
+        )
+        for name, flow, reason, said, shapes in cases:
+            with self.subTest(name):
+                self.setUp()
+                screens = self.flow(**flow)
+                if name == "not found":
+                    screens.insert(2, screens[2])                          # the list is looked at twice: the same both times
+                with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+                    result = self.create(screens)
+                self.assertEqual(result["reason"], reason)
+                line = next(line for line in logs.output if said in line)
+                for shape in shapes:
+                    self.assertIn(shape, line)
+                text = "\n".join(logs.output)
+                for hidden in ("老板测试", "小美测试", "大老板", "Amy", "amy"):
+                    self.assertNotIn(hidden, text)
+
+    def test_the_shape_of_a_text_hides_every_character_of_a_name(self):
+        from src.wechat.friend_manager import _picker_shapes, _shape
+        self.assertEqual(_shape("小美 Amy_01 🌸×"), "中中aaa_99🌸×")
+        self.assertEqual(_shape("中" * 40), "中" * 24)
+        self.assertEqual(_picker_shapes([]), "no row")
+        rows = [row("搜索", 0.05, 0.05, 0.12, 0.08), row("○ 小美 Amy", 0.10, 0.20, 0.30, 0.23),
+                row("小美AMY ×", 0.58, 0.15, 0.75, 0.18), row("别人", 0.58, 0.25, 0.75, 0.28)]
+        box, ticked, picked, other = rows
+        self.assertEqual(_picker_shapes(rows, ["小美 Amy"]), "; ".join((
+            self.shape("搜索", box), self.shape("○〈名字〉", ticked), self.shape("〈名字〉×", picked),
+            self.shape("中中", other))))
+        self.assertEqual(_picker_shapes(rows), "; ".join((
+            self.shape("搜索", box), self.shape("○中中aaa", ticked), self.shape("中中aaa×", picked),
+            self.shape("中中", other))))
+        self.assertTrue(_picker_shapes(rows).startswith("L 搜索@(") and "; R 中中@(" in _picker_shapes(rows))
+        many = [row("甲", 0.1, 0.01 * n, 0.2, 0.01 * n + 0.005) for n in range(33)]
+        self.assertTrue(_picker_shapes(many).endswith("; and 3 more"))
 
     def test_the_icons_ocr_reads_before_the_items_are_dropped(self):
         """Real PC 2026-11-02 (WeChat 4.1): the (+) menu read as 「0发起群聊」「&+添加朋友」「写笔记」 (the icons as
