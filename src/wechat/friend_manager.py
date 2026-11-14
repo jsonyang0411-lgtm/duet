@@ -139,6 +139,8 @@ GROUP_CONTENT_GAP = 5             # this many looks apart (it may not be drawn y
 GROUP_SPLIT_X = 0.5               # a picker row whose centre is left of this is in the list, else among the picked
 GROUP_DONE = re.compile(r"(完成|确定)([(（]\d+[)）])?")
 GROUP_CANCEL_LABELS = ("取消", "cancel")
+GROUP_QUOTES_OPEN = "\"'“‘「『《"   # a row that is the searched name between two of these only repeats what was
+GROUP_QUOTES_CLOSE = "\"'”’」』》"  # typed (``_is_query_echo``)
 GROUP_SHAPE_ROWS = 30             # a picker's rows in a log line (``_picker_shapes``): this many at most,
 GROUP_SHAPE_CHARS = 24            # each cut to this many characters
 GROUP_PICKER_WORDS = ("搜索", "完成", "取消", "确定", "发起群聊", "选择联系人", "创建群聊", "已选择", "联系人", "请勾选",
@@ -347,6 +349,16 @@ def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
         out.append(f"{'L' if x < GROUP_SPLIT_X else 'R'} {text}@({x:.2f},{y:.2f})")
     more = len(rows) - GROUP_SHAPE_ROWS
     return "; ".join(out) + (f"; and {more} more" if more > 0 else "") if out else "no row"
+
+
+def _is_query_echo(row: dict, member: str) -> bool:
+    """A row of the picker that only repeats what was typed, in quotation marks (「"<name>"」, 「“<name>”」): the line
+    WeChat 4.1 shows between its search box and the list while a name is searched.  Real PC 2026-11-14: read as
+    「"<name>"」 above the one contact of that name (read 「“<name>」, a mark before it), which made two rows of that
+    name and stopped the try as a namesake.  Never a contact to click; a mark on one side only is not this line."""
+    raw = _clean_text(row.get("t", ""))
+    return (len(raw) >= 3 and raw[0] in GROUP_QUOTES_OPEN and raw[-1] in GROUP_QUOTES_CLOSE
+            and _name_key(raw[1:-1]) == _name_key(member))
 
 
 def _group_cancel(rows: list[dict]) -> dict | None:
@@ -1473,6 +1485,8 @@ class FriendManager:
             rows = self._capture_ocr(picker)
             box = min((r for r in rows if _is_search_placeholder(r.get("t", ""))),
                       key=lambda r: (r.get("y0", 0.0), r.get("x0", 0.0)), default=None)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Friend management: 「发起群聊」: as it opened (rows: %s)", _picker_shapes(rows))
             # 「完成」 is greyed out while nobody is picked and OCR does not read it (real PC 2026-11-14: read were
             # 「0搜索」「联系人」「发起群聊」「取消」): the search box with 「取消」 is the picker too.  「完成」 itself is
             # read again once everybody is picked, before it is clicked.
@@ -1487,6 +1501,9 @@ class FriendManager:
                     self._close_window(picker)
                     return failure
             rows = self._capture_ocr(picker)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Friend management: 「发起群聊」: the read-back once everybody is picked (rows: %s)",
+                             _picker_shapes(rows, members))
             picked = [r for r in rows if _centre(r)[0] >= GROUP_SPLIT_X]
             wanted = {_name_key(m) for m in members}
             missing = [m for m in members if not any(_name_key(r.get("t")) == _name_key(m) for r in picked)]
@@ -1563,9 +1580,12 @@ class FriendManager:
             if risk:
                 return _group_failure("risk", f"微信提示「{risk}」，可能是操作太频繁被限制了，已停止，没有建群：先别再加好友、拉群")
             hits = [r for r in rows if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
-                    and _name_key(r.get("t")) == key]
+                    and _name_key(r.get("t")) == key and not _is_query_echo(r, member)]
             if hits:
                 break
+        if logger.isEnabledFor(logging.DEBUG):             # tools/friend_admin.py --group-try: every step shown
+            logger.debug("Friend management: 「发起群聊」: after the search %d row(s) read as the member (rows: %s)",
+                         len(hits), _picker_shapes(rows, [member]))
         if not hits:
             logger.info("Friend management: 「发起群聊」: a member's name was not read in the list (%d row(s); read: %s; "
                         "rows: %s)", len(rows), _picker_landmarks(rows), _picker_shapes(rows, [member]))
@@ -1579,6 +1599,9 @@ class FriendManager:
         self._click_row(picker, hits[0])
         self._sleep(0.5)
         rows = self._capture_ocr(picker)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Friend management: 「发起群聊」: after the click on the member's row (rows: %s)",
+                         _picker_shapes(rows, [member]))
         if not any(_centre(r)[0] >= GROUP_SPLIT_X and _name_key(r.get("t")) == key for r in rows):
             logger.info("Friend management: 「发起群聊」: a member was clicked but not read among the picked ones (read: %s; "
                         "rows: %s)", _picker_landmarks(rows), _picker_shapes(rows, [member]))

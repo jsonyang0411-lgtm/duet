@@ -2344,6 +2344,55 @@ class CreateGroupTests(DialogTestCase):
                 else:
                     self.assertEqual(self.clicks_on()[-1], self.at(self.DONE))
 
+    def real_search(self, name):
+        """The picker as the real PC read it while a name was searched (WeChat 4.1, 2026-11-14): the box, under it a
+        line repeating the name in quotation marks, then the one contact: its checkbox read as a letter, a mark
+        before the name."""
+        hit = row("“" + name, 0.11, 0.225, 0.19, 0.255)
+        return [row("Q搜", 0.07, 0.085, 0.11, 0.115), row(f'"{name}"', 0.05, 0.145, 0.11, 0.175),
+                row("O", 0.06, 0.225, 0.08, 0.255), hit, self.REAL_OPEN[2], self.REAL_OPEN[3]], hit
+
+    def test_the_line_repeating_the_searched_name_in_quotes_is_not_a_second_contact(self):
+        """Real PC 2026-11-14: the try stopped as a namesake: under the search box WeChat repeats what was typed in
+        quotation marks, and that line read as the member's name beside the one contact of that name."""
+        screens = self.flow()
+        screens[1] = self.REAL_OPEN
+        (screens[2], hit_a), (screens[4], hit_b) = self.real_search("老板测试"), self.real_search("小美测试")
+        screens[4] = screens[4] + [self.picked("老板测试")]
+        result = self.create(screens, dry_run=True)
+        self.assertEqual(result["ok"], True, result)
+        clicks = self.clicks_on()
+        self.assertEqual((clicks[3], clicks[5]), (self.at(hit_a), self.at(hit_b)))   # the contact's row, not the line
+        self.assertEqual(self.window.pasted, ["老板测试", "小美测试"])
+
+    def test_only_a_name_between_two_quotation_marks_is_that_line(self):
+        from src.wechat.friend_manager import _is_query_echo
+        for text in ('"老板测试"', "“老板测试”", "「老板测试」", "' 老板 测试 '", '"老板测试🌸"'):
+            self.assertTrue(_is_query_echo({"t": text}, "老板测试"), text)
+        for text in ("“老板测试", "老板测试”", "老板测试", '"大老板测试"', '"老板测试2"', "(老板测试)", '""', '"'):
+            self.assertFalse(_is_query_echo({"t": text}, "老板测试"), text)
+
+    def test_two_contacts_of_the_name_are_still_namesakes_beside_that_line(self):
+        screens = self.flow()
+        rows, _hit = self.real_search("老板测试")
+        screens[2] = rows + [row("老板测试", 0.11, 0.305, 0.19, 0.335)]
+        result = self.create(screens)
+        self.assertEqual(result["reason"], "namesake")
+        self.assertIn("2 个同名的", result["message"])
+
+    def test_a_try_run_at_debug_level_shows_the_rows_of_every_step_without_a_name(self):
+        """tools/friend_admin.py --group-try sets the level: one run on the real PC shows how every step reads."""
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(self.flow(), dry_run=True)
+        self.assertEqual(result["ok"], True, result)
+        text = "\n".join(logs.output)
+        for said in ("as it opened (rows: ", "after the search 1 row(s) read as the member (rows: ",
+                     "after the click on the member's row (rows: ", "the read-back once everybody is picked (rows: "):
+            self.assertIn(said, text)
+        self.assertEqual(text.count("after the search 1 row(s)"), 2)
+        self.assertNotIn("老板测试", text)
+        self.assertNotIn("小美测试", text)
+
     def test_a_try_says_when_done_is_not_read_once_everybody_is_picked(self):
         """「先试一下」 never clicks 「完成」, but a real run needs it: a try that does not read it says so."""
         pa, pb = self.picked("老板测试"), self.picked("小美测试", y=0.20)

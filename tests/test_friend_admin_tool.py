@@ -71,6 +71,19 @@ def test_the_tool_sees_the_screen_as_the_bot_does_before_it_looks_at_a_window(to
     assert capsys.readouterr().out.startswith("DPI awareness of this process: per-monitor aware\n")
 
 
+def test_a_try_shows_every_step_of_the_picker(tool, capsys):
+    """--group-try turns on the friend manager's DEBUG lines (each step's rows as shapes, never a name)."""
+    import logging
+    log = logging.getLogger("src.wechat.friend_manager")
+    before = log.level
+    try:
+        log.setLevel(logging.NOTSET)
+        tool.run({"ok": True, "dry_run": True, "done_read": True, "message": "试过了"}, "--group-try", "老板测试")
+        assert log.level == logging.DEBUG
+    finally:
+        log.setLevel(before)
+
+
 def test_off_windows_the_dpi_step_does_nothing(tool):
     assert tool._dpi_like_the_bot() == "not Windows"
 

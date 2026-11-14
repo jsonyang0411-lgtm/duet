@@ -105,6 +105,8 @@ def main() -> None:
 
     if args.group_try:
         names = [n.strip() for n in args.group_try if n.strip()]
+        # every step's rows in the output (their shapes only, never a name): one run shows how the real window reads
+        logging.getLogger("src.wechat.friend_manager").setLevel(logging.DEBUG)
         print(f"Trying 「发起群聊」 with {len(names)} contact(s); 完成 is never clicked, no group is made...")
         res = mgr.create_group(names, dry_run=True)
         print("Result: " + _without_names(res, names))
