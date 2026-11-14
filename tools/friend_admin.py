@@ -52,6 +52,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+    print(f"DPI awareness of this process: {_dpi_like_the_bot()}")       # before anything looks at a window
     win_ctrl = WeChatWindowController()
     ocr_engine = WindowsOcrEngine(window=win_ctrl) if WindowsOcrEngine else None
     mgr = FriendManager(window_controller=win_ctrl, ocr_engine=ocr_engine)
@@ -112,6 +113,27 @@ def main() -> None:
         return
 
     parser.print_help()
+
+
+def _dpi_like_the_bot() -> str:
+    """This process made per-monitor DPI aware before anything looks at a window, as the packaged bot is from its
+    first line (desktop.py), and what it is now ("per-monitor aware" expected), for the first line printed.
+
+    Real PC 2026-11-14, a 200 % screen: run from the source without this, the tool measured WeChat's (+) menu as
+    164x164 where the bot measures 328x328, and its click on 「发起群聊」 fell beside the item (the menu closed, no
+    window opened) while the same code in the bot opened the picker.  A tool that is to say what the bot would do must
+    see the screen as the bot does."""
+    if sys.platform != "win32":
+        return "not Windows"
+    import ctypes
+    from src.wechat.friend_manager import _ensure_dpi_aware
+    _ensure_dpi_aware()
+    try:
+        value = ctypes.c_int(-1)
+        ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(value))
+        return {0: "unaware", 1: "system aware", 2: "per-monitor aware"}.get(value.value, f"unknown ({value.value})")
+    except Exception as e:
+        return f"unknown ({e})"
 
 
 def _without_names(res: dict, names: list) -> str:
