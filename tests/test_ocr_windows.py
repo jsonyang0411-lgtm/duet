@@ -136,6 +136,26 @@ class TestEngine:
         assert seen["kwargs"]["env"]["WEBOT_OCR_LANGS"] == win_ocr.LANGUAGES
         assert not os.path.exists(seen["image"])
 
+    def test_the_script_runs_without_a_console_window_of_its_own_on_windows(self, monkeypatch):
+        """The packaged bot has no console, so Windows gave the PowerShell child a console window of its own at every
+        look (real PC 2026-11-14: WeChat's (+) menu was gone by the time its item was clicked).  On Windows the child
+        gets CREATE_NO_WINDOW; elsewhere the call is what it was."""
+        seen = []
+
+        def powershell(cmd, kwargs):
+            seen.append(kwargs)
+            return done('{"t": "在吗", "x": 40, "y": 90, "w": 80, "h": 20}\n')
+
+        assert win_ocr.no_window() == {}                                    # not Windows: nothing is added
+        engine_with(FakeRunner(**{"*": powershell})).capture()
+        assert "creationflags" not in seen[-1]
+        monkeypatch.setattr(win_ocr.sys, "platform", "win32")
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        assert win_ocr.no_window() == {"creationflags": 0x08000000}
+        rows = engine_with(FakeRunner(**{"*": powershell})).capture()
+        assert seen[-1]["creationflags"] == 0x08000000 and [r["t"] for r in rows] == ["在吗"]
+        assert seen[-1]["input"] == win_ocr.SCRIPT and seen[-1]["capture_output"] is True   # still fed over stdin
+
     def test_no_chinese_recognizer_says_how_to_install_it(self):
         engine = engine_with(FakeRunner(**{"*": lambda cmd, kw: done("", "NO_OCR_LANGUAGE", 3)}))
         with pytest.raises(RuntimeError, match="Add-WindowsCapability"):

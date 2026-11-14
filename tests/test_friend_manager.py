@@ -2198,11 +2198,17 @@ class CreateGroupTests(DialogTestCase):
                 final if final is not None else [self.BOX, row("已选择2个联系人", 0.55, 0.05, 0.85, 0.08), pa, pb,
                                                  self.DONE, self.CANCEL]]
 
+    MENU_RECT = (10, 60, 210, 300)                                     # 200 x 240
+    MENU_AGAIN_RECT = (30, 80, 230, 320)                               # the menu opened a second time: elsewhere
+
     def create(self, screens, members=("老板测试", "小美测试"), *, dry_run=False, done_closes=True, item_opens=None,
-               opens_on=1, sleep=None):
+               opens_on=1, sleep=None, read_closes_menu=False, menu_comes_back=True):
         """One create_group run.  ``opens_on``: the click that opens the picker (1: the first one on the menu item; 2:
-        the second, the first one did nothing and the menu stayed).  ``sleep``: the manager's sleeper (a fake clock)."""
-        self.ocr = FakeOcr(*screens)
+        the second, the first one did nothing and the menu stayed).  ``sleep``: the manager's sleeper (a fake clock).
+        ``read_closes_menu``: the (+) menu is gone once it has been read (the real PC, 2026-11-14); the next click on
+        the (+) shows it again at MENU_AGAIN_RECT (``menu_comes_back``) or nothing does."""
+        closes = (lambda n: self.desktop.windows.pop(MENU, None) if n == 1 else None) if read_closes_menu else None
+        self.ocr = FakeOcr(*screens, after_capture=closes)
         manager = self.make(self.ocr)
         if sleep is not None:
             manager._sleep = sleep
@@ -2217,8 +2223,12 @@ class CreateGroupTests(DialogTestCase):
         def done():
             if done_closes:
                 self.desktop.windows.pop(PICKER, None)                     # WeChat makes the group, the picker goes
-        self.desktop.on_click = ([lambda: self.desktop.add(MENU, cls=FakeDesktop.MENU_CLASS, rect=(10, 60, 210, 300))]
-                                 + [lambda: None] * (opens_on - 1) + [open_picker] + [lambda: None] * 4 + [done])
+        again = []
+        if read_closes_menu:                                               # the (+) once more (_plus_menu: twice at most)
+            again = ([lambda: self.desktop.add(MENU, cls=FakeDesktop.MENU_CLASS, rect=self.MENU_AGAIN_RECT)]
+                     if menu_comes_back else [lambda: None, lambda: None])
+        self.desktop.on_click = ([lambda: self.desktop.add(MENU, cls=FakeDesktop.MENU_CLASS, rect=self.MENU_RECT)]
+                                 + again + [lambda: None] * (opens_on - 1) + [open_picker] + [lambda: None] * 4 + [done])
         self.desktop.clicks = 0
         return self.run_win32(lambda: manager.create_group(list(members), dry_run=dry_run))
 
@@ -2448,6 +2458,59 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(result["reason"], "no_picker")
         self.assertTrue(3.0 <= clock["now"] - clock["clicked"] <= 3.5, clock)
 
+    def test_a_menu_that_closed_while_it_was_read_is_opened_again_and_its_item_clicked_at_once(self):
+        """Real PC 2026-11-14 (the packaged bot): 「发起群聊」 was read in the (+) menu, the click on it opened nothing
+        and the menu was gone (the likely cause: the PowerShell child that reads it opened a window of its own, WeChat
+        lost the focus, the popup closed and the click fell where it had been).  The menu is opened once more and the item
+        clicked at the place it was read at, in the menu as it stands now, with nothing read in between."""
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run):
+                self.setUp()
+                with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+                    result = self.create(self.flow(), dry_run=dry_run, read_closes_menu=True)
+                self.assertEqual(result["ok"], True, result)
+                left, top, right, bottom = self.MENU_AGAIN_RECT
+                item = (left + int(0.5 * (right - left)), top + int((0.08 + 0.25) / 2 * (bottom - top)))
+                self.assertNotEqual(item, self.MENU_ITEM)
+                self.assertEqual(self.clicks_on()[:4], [(280, 56), (280, 56), item, self.at(self.BOX)])
+                self.assertEqual(self.ocr.hwnds[:2], [MENU, PICKER])      # the menu is read once: not again
+                self.assertEqual(self.window.pasted, ["老板测试", "小美测试"])
+                text = "\n".join(logs.output)
+                self.assertIn("the (+) menu closed while it was read", text)
+                self.assertNotIn("clicked once more", text)               # not the second click on an open menu
+                self.assertEqual(self.closed, [PICKER] if dry_run else [])
+
+    def test_a_menu_read_without_a_word_that_closed_meanwhile_is_clicked_at_the_items_place_once_it_is_back(self):
+        screens = self.flow()
+        screens[0] = []
+        result = self.create(screens, read_closes_menu=True)
+        self.assertEqual(result["ok"], True, result)
+        left, top, right, bottom = self.MENU_AGAIN_RECT
+        self.assertEqual(self.clicks_on()[:3], [(280, 56), (280, 56), (left + 100, top + int(0.17 * 240))])
+
+    def test_a_menu_that_closed_while_it_was_read_and_does_not_come_back_clicks_nothing_more(self):
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(self.flow(), read_closes_menu=True, menu_comes_back=False)
+        self.assertEqual(result["reason"], "no_picker")
+        self.assertEqual(result["message"], "没打开微信的「发起群聊」窗口，什么也没勾，没有建群"
+                                            "（「+」菜单在认字的时候自己关了，再点「+」菜单没有出来，什么也没点）")
+        self.assertEqual(self.clicks_on(), [(280, 56)] * 3)                # the (+) only: never where the menu was
+        self.assertEqual(self.ocr.hwnds, [MENU])
+        self.assertEqual(self.window.pasted, [])
+        self.assertIn("the (+) menu closed while it was read", "\n".join(logs.output))
+
+    def test_a_menu_opened_again_whose_item_opens_nothing_says_so(self):
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create([self.MENU_ROWS, [self.BOX]], read_closes_menu=True, item_opens=lambda: None)
+        self.assertEqual(result["reason"], "no_picker")
+        self.assertEqual(result["message"], "没打开微信的「发起群聊」窗口，什么也没勾，没有建群"
+                                            "（菜单在认字的时候关过一次、重新打开以后点了「发起群聊」以后什么窗口也没出现）")
+        self.assertEqual(len(self.clicks_on()), 3)                         # (+), (+), the item: no click after that
+        line = self.miss_line(logs)
+        for said in ("item: read in the menu", "the menu closed while it was read: yes, opened again",
+                     "second click: no", "the (+) menu (200x240) still open at the end: no"):
+            self.assertIn(said, line)
+
     def test_a_click_that_left_the_menu_open_is_made_once_more(self):
         with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
             result = self.create(self.flow(), opens_on=2)
@@ -2464,8 +2527,8 @@ class CreateGroupTests(DialogTestCase):
         self.assertTrue(result["message"].endswith("什么也没勾，没有建群（点了两次「发起群聊」，菜单没有关）"), result["message"])
         self.assertEqual(self.window.pasted, [])
         line = self.miss_line(logs)
-        for said in ("item: read in the menu", "second click: yes", "the (+) menu (200x240) still open at the end: yes",
-                     "new WeChat windows: none"):
+        for said in ("item: read in the menu", "the menu closed while it was read: no", "second click: yes",
+                     "the (+) menu (200x240) still open at the end: yes", "new WeChat windows: none"):
             self.assertIn(said, line)
 
     def test_a_new_window_that_does_not_show_the_picker_is_neither_used_nor_closed(self):

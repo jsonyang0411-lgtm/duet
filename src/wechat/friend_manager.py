@@ -120,6 +120,11 @@ REMARK_MAX_CHARS = 32
 # (GROUP_PICKER_LOOKS), the item is clicked once more when nothing opened and the menu is still there
 # (GROUP_RECLICK_LOOK), and when there is none one log line says what was seen (each new window's class, size and kind
 # of title, never its text).
+# The menu is a popup that closes when WeChat loses the focus, and reading it takes a second or two (2026-11-14, the
+# packaged bot on the real PC: the item was read, the click on it opened nothing and the menu was gone; the likely
+# cause, not watched on the PC itself: each OCR opened a PowerShell console window, ``win_ocr.no_window`` ends that).
+# So the menu is looked at again before the click: one that closed meanwhile is opened once more and the item clicked
+# at once at the place it was read at.
 GROUP_MENU_LABELS = ("发起群聊",)
 # 「微信发起群聊」: the picker's title as read on the real machine (Windows, WeChat 4.1, 2026-11-12: a new top-level
 # window, class Qt51514QWindowIcon, 794 x 610); the other three are guesses kept for other builds.
@@ -1524,7 +1529,8 @@ class FriendManager:
     def _open_group_picker_wechat4(self, main_hwnd: int) -> tuple[int | None, str]:
         """WeChat 4.0's 「发起群聊」 window, and when there is none why not (a clause for the operator's message, "" when
         it is found): the (+) menu (``_plus_menu``), its 「发起群聊」 clicked where OCR reads it (a menu read without it
-        is closed; one OCR reads nothing of is clicked at the item's place, GROUP_MENU_ITEM_Y), then GROUP_PICKER_LOOKS
+        is closed; one OCR reads nothing of is clicked at the item's place, GROUP_MENU_ITEM_Y; a menu that closed while
+        it was read is opened once more and the item clicked at once at the same place in it), then GROUP_PICKER_LOOKS
         looks, 0.1 s apart, for a window that appeared after the click and is not a chat's name: titled exactly one of
         GROUP_PICKER_TITLES (with the item read, a dialog titled plainly 「微信」 / 「Weixin」 too), or showing the
         picker's search box and 「完成」 (``_picker_by_content``).  Nothing new at GROUP_RECLICK_LOOK and the menu still
@@ -1541,18 +1547,32 @@ class FriendManager:
         if not menu_hwnd:
             return None, "（点了「+」，菜单没有出来）"
         left, top, right, bottom = win32gui.GetWindowRect(menu_hwnd)
+        read_from = time.monotonic()
         rows = self._capture_ocr(menu_hwnd)
         item = _menu_item(rows, *GROUP_MENU_LABELS)
         if item is not None:
             cx, cy = _centre(item)
-            x, y = left + int(cx * max(1, right - left)), top + int(cy * max(1, bottom - top))
         elif any(_clean_text(r.get("t", "")) for r in rows):
             logger.info("Friend management: the (+) menu was read without 「发起群聊」 (read: %s); nothing clicked",
                         ", ".join(_label_text(r) for r in rows[:6]))
             self._dismiss(main_hwnd)
             return None, "（「+」菜单里没认出「发起群聊」这一项，什么也没点）"
         else:
-            x, y = left + int(0.5 * (right - left)), top + int(GROUP_MENU_ITEM_Y * (bottom - top))
+            cx, cy = 0.5, GROUP_MENU_ITEM_Y
+        reopened = False
+        if not self._is_window_visible(menu_hwnd):
+            # The menu is a popup: it closes as soon as WeChat loses the focus, and reading it takes a second or two
+            # (real PC 2026-11-14: the item was read, the click opened nothing, the menu was gone).  It is opened once
+            # more and the item clicked at once at the place it was read at, with nothing read in between: the way
+            # 「添加朋友」 is clicked, which works there.
+            logger.info("Friend management: the (+) menu closed while it was read (%.1f s): opened once more, the "
+                        "item is clicked at the place it was read at", time.monotonic() - read_from)
+            reopened = True
+            menu_hwnd = self._plus_menu(main_hwnd)
+            if not menu_hwnd:
+                return None, "（「+」菜单在认字的时候自己关了，再点「+」菜单没有出来，什么也没点）"
+            left, top, right, bottom = win32gui.GetWindowRect(menu_hwnd)
+        x, y = left + int(cx * max(1, right - left)), top + int(cy * max(1, bottom - top))
         self._foreground(main_hwnd)
         if not self._clicker(x, y):
             return None, "（菜单上的那一项没点上）"
@@ -1583,7 +1603,7 @@ class FriendManager:
             if look + 1 < GROUP_PICKER_LOOKS:
                 self._sleep(0.1)
         return None, self._picker_miss(main_hwnd, before, menu_hwnd, (left, top, right, bottom), item is not None,
-                                       again, looked)
+                                       again, looked, reopened)
 
     def _new_windows(self, main_hwnd: int, before: set, menu_hwnd: int) -> list[int]:
         """WeChat's visible windows that were not there before the click (``before``), the (+) menu aside; [] when
@@ -1645,8 +1665,9 @@ class FriendManager:
         return None
 
     def _picker_miss(self, main_hwnd: int, before: set, menu_hwnd: int, menu_rect: tuple, item_read: bool,
-                     again: bool, looked: dict) -> str:
+                     again: bool, looked: dict, reopened: bool = False) -> str:
         """No 「发起群聊」 window after the wait: ONE log line with what was seen (the item read or clicked by its place,
+        whether the menu had closed while it was read and was opened again (``reopened``),
         a second click, the menu still open at the end, every new window of WeChat's — class, size, kind of title
         (``_title_kind``, never its text), what ``_picker_by_content`` read in it — and from one OCR of the main window
         whether it reads 「发起群聊」, a search box and 完成 / 确定: a picker drawn inside it), then the clause for the
@@ -1674,18 +1695,20 @@ class FriendManager:
         main_item = _menu_item(rows, *GROUP_MENU_LABELS) is not None
         main_search = any(_is_search_placeholder(r.get("t", "")) for r in rows)
         main_done = _group_done(rows) is not None
-        logger.info("Friend management: no 「发起群聊」 window appeared after the click on 「发起群聊」 (item: %s; second "
+        logger.info("Friend management: no 「发起群聊」 window appeared after the click on 「发起群聊」 (item: %s; the menu "
+                    "closed while it was read: %s; second "
                     "click: %s; the (+) menu (%dx%d) still open at the end: %s; new WeChat windows: %s; the main window "
                     "reads 「发起群聊」 %s, a 搜索 box %s, 完成/确定 %s)",
                     "read in the menu" if item_read else "the menu's top item, OCR read nothing of the menu",
+                    "yes, opened again" if reopened else "no",
                     "yes" if again else "no", menu_rect[2] - menu_rect[0], menu_rect[3] - menu_rect[1],
                     "yes" if menu_open else "no", "; ".join(described) or "none",
                     "yes" if main_item else "no", "yes" if main_search else "no", "yes" if main_done else "no")
         for h in add_friend:
             logger.info("Friend management: the add-friend window opened instead of 「发起群聊」; closed")
             self._close_window(h)
-        did = ("" if item_read else "菜单上的字没认出来，") + ("点了两次" if again else "点了") + \
-              ("「发起群聊」" if item_read else "最上面一项")
+        did = ("" if item_read else "菜单上的字没认出来，") + ("菜单在认字的时候关过一次、重新打开以后" if reopened else "") + \
+              ("点了两次" if again else "点了") + ("「发起群聊」" if item_read else "最上面一项")
         if add_friend:
             return f"（{did}，打开的却是「添加朋友」，已关掉）"
         if menu_open:
