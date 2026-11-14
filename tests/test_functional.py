@@ -177,6 +177,15 @@ def page(browser, server):
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
     yield page
+    # A page that polls /api/prm through a test's route (page.route) may have a request in flight when the test ends:
+    # its handler then fails on the closed page, and Playwright raised that in the NEXT test's fixture
+    # (「BrowserContext.new_page: Response has been disposed」, 2026-11-14: one error a run, a different test each
+    # time, each passing on its own).  The routes are dropped first, the ones in flight ignored (Playwright's advice).
+    for routed in (page, context):
+        try:
+            routed.unroute_all(behavior="ignoreErrors")
+        except Exception:                                   # (the page closed itself, an older Playwright: as before)
+            pass
     context.close()
 
 
