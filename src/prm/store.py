@@ -455,6 +455,7 @@ _ADDED_COLUMNS = (
     ("buyin_threads", "invited", "TEXT NOT NULL DEFAULT '{}'"),
     ("buyin_threads", "contacts", "INTEGER NOT NULL DEFAULT 0"),
     ("buyin_threads", "other_invite", "INTEGER NOT NULL DEFAULT 0"),   # somebody else's invite card (2026-10-30)
+    ("buyin_threads", "cards_owed", "INTEGER NOT NULL DEFAULT 0"),     # her cards seen before it was ours (2026-11-16)
     ("friend_adds", "remark", "TEXT NOT NULL DEFAULT ''"),            # 加百应达人微信的备注 (2026-10-29)
     ("friend_adds", "remark_set", "INTEGER NOT NULL DEFAULT 0"),
     ("deals", "three_party", "TEXT NOT NULL DEFAULT '{}'"),           # 三方群 (src/prm/three_party.py, 2026-10-30)
@@ -1804,9 +1805,11 @@ class PrmStore:
 
     def save_buyin_thread(self, conversation_id: str, now: Optional[float] = None, **fields) -> None:
         """Keep a 百应 conversation (made when new) with ``fields`` set; ``seen`` is a list, ``invited`` a dict or None
-        (stored as JSON), ``other_invite`` a flag."""
+        (stored as JSON), ``other_invite`` a flag, ``cards_owed`` how many contact cards of hers were only counted
+        while the conversation was nobody's."""
         allowed = {"party_id", "deal_id", "nickname", "creator_uid", "aweme_id", "seen", "last_creator_at",
-                   "last_shop_at", "answered_upto", "unanswered", "buyin_id", "invited", "contacts", "other_invite"}
+                   "last_shop_at", "answered_upto", "unanswered", "buyin_id", "invited", "contacts", "other_invite",
+                   "cards_owed"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"not a 百应 conversation field: {sorted(unknown)}")

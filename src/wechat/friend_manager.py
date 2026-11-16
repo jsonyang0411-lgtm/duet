@@ -149,8 +149,8 @@ GROUP_TOKEN_MIN = 2               # a part of a name searched on its own (``_sea
 GROUP_COLUMN_ROWS = 3             # the names of the picker's list start where this many of its rows start (``_name_column``)
 GROUP_COLUMN_GAP = 0.006          # ... within this much of each other (of the window's width),
 GROUP_NAMES_FROM = 0.09           # right of the checkboxes (a search's headings start at about 0.05: real PC 2026-11-16)
-GROUP_AVATAR_GAP = 0.008          # an avatar and the name beside it are at least this far apart (about 0.015 on the real
-                                  # PC); two letters of one name are not (``_name_of_row``)
+GROUP_AVATAR_GAP = 0.006          # an avatar and the name beside it are at least this far apart (0.010 on the real PC,
+                                  # 2026-11-16); two letters of one name are not (0.001-0.002 there) (``_name_of_row``)
 GROUP_SHAPE_ROWS = 30             # a picker's rows in a log line (``_picker_shapes``): this many at most,
 GROUP_SHAPE_CHARS = 24            # each cut to this many characters
 GROUP_PICKER_WORDS = ("搜索", "完成", "取消", "确定", "发起群聊", "选择联系人", "创建群聊", "已选择", "联系人", "请勾选",

@@ -1600,6 +1600,15 @@ def buyin_contact_line(card, add_id: Optional[int] = None) -> str:
     return contact.masked_line(card if isinstance(card, dict) else {}, add_id)
 
 
+def buyin_owed_card(cid: str) -> dict:
+    """A stand-in for a contact card of hers that a round saw while the conversation was nobody's (only counted,
+    ``buyin_threads.cards_owed``) and that no round shows any more now that it is our invite: the hook is told there
+    was one whose numbers were not read (``why`` older), so the 加微信 record waits for a person to look at 百应.
+    One a conversation (its id is the conversation's)."""
+    return {"id": f"{cid}:earlier"[:128], "from": "creator", "kind": "contact", "text": "",
+            "contact": {"unavailable": True, "why": "older"}}
+
+
 def buyin_text_line(text: str, add_id: Optional[int] = None) -> str:
     """A line of hers (already through the pii tokens: her phone is 〈手机N〉) as the bot records it: a 微信号 she typed
     after a label masked (``contact.mask_contacts``), and "（加微信 #<id>）" when ``on_buyin_contact`` gave an id for
@@ -7799,7 +7808,10 @@ class PrmService:
         other only their number is kept (``others_contacts``).  So does each new line of hers in ours with a contact
         typed in it (``contact.first_contacts``: a 微信号 only after a label; source "buyin_text"); her lines are
         recorded with the 微信号 masked (``buyin_text_line``), the phone a 〈手机N〉 as on WeChat; her nickname has
-        both masked."""
+        both masked.  A conversation that is our invite only from this round on (the ledger's result came after an
+        earlier round had read it: 2026-11-16) has the cards and typed contacts of the lines seen then told now, as
+        far as this round still shows them; a card of hers counted then (``cards_owed``) that is not shown any more
+        is told as one whose numbers were not read; both counts go back to 0."""
         cid = conv["conversation_id"]
         creator = conv["creator"]
         thread = self._store.buyin_thread(cid) or {}
@@ -7827,13 +7839,38 @@ class PrmService:
             summary["invited"] += 1
         cards = [(m, at) for m, at in stamp if m["kind"] == "contact"]
         mine = party is not None or invited is not None
+        looked = stamp
+        if party is None and invited is not None:
+            # Ours only now, or ours with cards of hers owed: the Mac matches a conversation to our invite by the
+            # ledger's result, written about a minute after the card went out (the send is checked first).  Real
+            # case 2026-11-16: she answered with her contact card within seconds, the round of that minute read it
+            # in a conversation that was nobody's yet (the card only counted, and seen), and the round that knew it
+            # was ours never told the hook.  What this round still shows of the lines seen then is looked at now
+            # (her cards, her typed contacts: the hook keeps one record a message); a card of hers counted then that
+            # no round shows any more is told as one whose numbers were not read (``buyin_owed_card``: a person
+            # looks at 百应 and fills them in).
+            owed = int(thread.get("cards_owed") or 0)
+            became = bool(thread) and not thread.get("invited")
+            if owed or became:
+                late = [(m, float(m["at"] or now)) for m in conv["messages"] if m["id"] in known]
+                shown = [(m, at) for m, at in late if m["kind"] == "contact"]
+                cards = [*shown, *cards]
+                if became:
+                    looked = [*late, *stamp]
+                if owed > sum(1 for m, _ in [*shown, *stamp] if m["kind"] == "contact" and m["from"] == "creator"):
+                    cards.insert(0, (buyin_owed_card(cid), float(thread.get("last_creator_at") or now)))
+                fields["cards_owed"] = 0
+                fields["contacts"] = 0                  # (they were counted as somebody else's cards)
         # her own words with a contact typed in (only in ours: another person's conversation is never looked into)
-        typed = [(m, at, found) for m, at in stamp if mine and m["from"] == "creator" and m["kind"] == "text"
+        typed = [(m, at, found) for m, at in looked if mine and m["from"] == "creator" and m["kind"] == "text"
                  for found in (contact.first_contacts(m.get("text")),) if found]
         added: dict = {}
         if cards and not mine:
             summary["others_contacts"] += len(cards)    # somebody else's conversation: not ours to handle
             fields["contacts"] = int(thread.get("contacts") or 0) + len(cards)
+            # (hers among them: owed to the hook should the conversation turn out to be our invite, see above)
+            fields["cards_owed"] = (int(thread.get("cards_owed") or 0)
+                                    + sum(1 for m, _ in cards if m["from"] == "creator"))
         elif cards or typed:
             summary["contacts"] += len(cards)
             summary["typed_contacts"] += len(typed)

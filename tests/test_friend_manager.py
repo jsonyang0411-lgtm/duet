@@ -2771,9 +2771,10 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(_name_of_row(her, None), "aa抖音．小美测试")
         self.assertEqual(_name_of_row(self.her_row(before=()), 0.14), "抖音．小美测试")   # starts at the column: as it is
         self.assertEqual(_name_of_row(row("aa小美", 0.10, 0.5, 0.2, 0.53), 0.14), "aa小美")
-        near = self.her_row(before=(("aa", 0.115, 0.133),))                 # 0.007 before her name: not an avatar's gap
+        near = self.her_row(before=(("aa", 0.117, 0.135),))                 # 0.005 before her name: not an avatar's gap
         self.assertEqual(_name_of_row(near, 0.14), "aa抖音．小美测试")
-        self.assertEqual(_name_of_row(self.her_row(before=(("aa", 0.114, 0.132),)), 0.14), "抖音．小美测试")   # 0.008: one
+        self.assertEqual(_name_of_row(self.her_row(before=(("aa", 0.112, 0.130),)), 0.14), "抖音．小美测试")   # 0.010 (the
+        #                                                                     real PC's, 2026-11-16): an avatar's gap
 
     def test_a_list_too_short_as_it_opened_leaves_the_column_to_the_rows_of_the_search(self):
         """The list as it opened shows too few rows to say where names start; the second read of the search does (her
