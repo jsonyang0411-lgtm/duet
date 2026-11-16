@@ -137,6 +137,41 @@ def test_the_friend_add_commands_in_a_creators_chat_are_her_words_and_add_nobody
     assert chat == ADMIN and said.startswith("已向 ab****yz 发好友申请") and "abcdefyz" not in said
 
 
+def test_shi_ta_in_a_creators_chat_is_her_words_and_links_nobody(world):
+    """加微信在微信里 (PRM_FRIEND_ADD_WECHAT, 2026-11-16): 「是她 1」「不是她 1」 in a registered creator's chat only become
+    her draft job: no answer, nobody linked or rejected; the admin's own 「是她 1」 in the admin's chat links once."""
+    from src.prm.friend_add_wechat import AUTO_WAIT_SEC
+
+    world.register()
+    run = world.run(prm_friend_add="on", prm_friend_add_wechat="on")
+    admin, adds = run.router._admin, run.prm.friend_adds
+    admin.set_friend_adds(adds)
+    admin.set_friend_add_answers(run.prm.friend_add_wechat)
+    record = adds.paste("dy_demo01", "小鹿", {})
+    adds.on_new_friend({"wxid": "wxid_newfriend02", "name": "鹿鹿", "remark": "", "how": "manual",
+                        "verify_text": "我是小鹿", "own_greeting": "", "kind": "pc", "added_at": world.clock.now})
+    world.clock.now += AUTO_WAIT_SEC + 1
+    run.prm.friend_add_wechat.sweep()
+    run.prm.boss_groups._tell_owed(world.clock.now)
+    [(chat, asked)] = world.sent
+    assert chat == ADMIN and asked.startswith(f"加微信 #{record['id']}：新好友「鹿鹿」可能是")
+    t = world.clock.now
+    for n, text in enumerate((f"是她 {record['id']}", f"不是她 {record['id']}")):
+        world.wechat.say(CREATOR, CREATOR, text, t + n * 10)
+        world.clock.now = t + n * 10
+        run.poll()
+    jobs = world.jobs()
+    assert jobs and {job["kind"] for job in jobs} == {"prm"}
+    assert [line for job in jobs for line in text_lines(job)] == ["是她 1", "不是她 1"]
+    assert len(world.sent) == 1 and run.prm.store.friend_add(record["id"])["candidate"]["wxid"] == "wxid_newfriend02"
+    assert run.prm.store.friend_add(record["id"])["state"] == "waiting"
+    world.clock.now += 10
+    world.wechat.say(ADMIN, ADMIN, f"是她 {record['id']}", world.clock.now)      # the control
+    run.poll()
+    assert run.prm.store.friend_add(record["id"])["state"] == "linked"
+    assert world.sent[-1][0] == ADMIN and world.sent[-1][1].startswith(f"好的，#{record['id']} 登记并关联了")
+
+
 @pytest.mark.parametrize("on", [True, False])
 def test_in_a_boss_group_taken_over_only_her_lines_become_draft_jobs(world, on):
     """老板拉的群 (PRM_BOSS_GROUPS, src/prm/boss_groups.py): the real WCDB backend reads every group (WECHAT_GROUPS *).  Once

@@ -288,6 +288,41 @@ def parse(text) -> Optional[Typed]:
     return Typed(VERBS[m.group(1)], m.group(2).strip(), None, more, m.group(1))
 
 
+def message_how(msg: Optional[dict], admin: str, store) -> Optional[str]:
+    """What kind of message of the admin's ``msg`` is: "" typed text (or no message: words only), ``voice``, ``quote``,
+    ``other``; None for a message that is not the admin's own in the admin's one-to-one chat (a group, anybody else's,
+    nothing while ADMIN_WXID, ``admin``, is a group's or a registered creator's: wechat_review's ``admin_problem``).  Also
+    加微信在微信里's 「是她 N」 / 「不是她 N」 (src/prm/friend_add_wechat.py)."""
+    if msg is None:
+        return ""
+    if (msg.get("is_group", True) or not admin or str(msg.get("sender_id") or "") != admin
+            or str(msg.get("chat_id") or "") != admin or admin_problem(admin, store)):
+        return None
+    try:
+        msg_type = int(msg.get("msg_type", 1) or 1)
+    except (TypeError, ValueError):
+        return "other"
+    if msg_type == 34:
+        return "voice"
+    if _QUOTE_PREFIX.sub("", str(msg.get("quoted_content") or "")).strip():
+        return "quote"
+    return "" if msg_type == 1 else "other"
+
+
+def message_age(msg: Optional[dict], now: float, local: Optional[Callable[[float], float]] = None) -> Optional[float]:
+    """How long ago the message was written when that is more than MAX_AGE_SEC (WeChat's time on this PC's clock,
+    ``local``: ``PrmService._local``, as the review's answers: a line WeChat read late, after a re-login, is history);
+    else None."""
+    try:
+        written = float((msg or {}).get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not written:
+        return None
+    age = now - (local(written) if callable(local) else written)
+    return age if age > MAX_AGE_SEC else None
+
+
 def _clock_text(at, now: float) -> str:
     """When, as the answers say it: HH:MM today, MM-DD HH:MM another day."""
     try:
@@ -359,36 +394,12 @@ class DealCommands:
         return run
 
     def _how(self, msg: Optional[dict]) -> Optional[str]:
-        """What kind of message of the admin's ``msg`` is: "" typed text (or no message: words only), ``voice``,
-        ``quote``, ``other``; None for a message that is not the admin's own in the admin's one-to-one chat."""
-        if msg is None:
-            return ""
-        if (msg.get("is_group", True) or not self._admin or str(msg.get("sender_id") or "") != self._admin
-                or str(msg.get("chat_id") or "") != self._admin or admin_problem(self._admin, self._service.store)):
-            return None
-        try:
-            msg_type = int(msg.get("msg_type", 1) or 1)
-        except (TypeError, ValueError):
-            return "other"
-        if msg_type == 34:
-            return "voice"
-        if _QUOTE_PREFIX.sub("", str(msg.get("quoted_content") or "")).strip():
-            return "quote"
-        return "" if msg_type == 1 else "other"
+        """What kind of message of the admin's ``msg`` is (``message_how``)."""
+        return message_how(msg, self._admin, self._service.store)
 
     def _age(self, msg: Optional[dict]) -> Optional[float]:
-        """How long ago the message was written when that is more than MAX_AGE_SEC (WeChat's time on this PC's clock,
-        ``PrmService._local``, as the review's answers: a line WeChat read late, after a re-login, is history); else
-        None."""
-        try:
-            written = float((msg or {}).get("timestamp") or 0)
-        except (TypeError, ValueError):
-            return None
-        if not written:
-            return None
-        local = getattr(self._service, "_local", None)
-        age = self._clock() - (local(written) if callable(local) else written)
-        return age if age > MAX_AGE_SEC else None
+        """How long ago the message was written, when too long ago (``message_age``)."""
+        return message_age(msg, self._clock(), getattr(self._service, "_local", None))
 
     def _too_old(self, age: float) -> str:
         logger.info("PRM: 合作单指令: a command line read %.0f s after it was written; not run", age)

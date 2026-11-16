@@ -2146,6 +2146,16 @@ class BotFriendAddsWiringTests(unittest.TestCase):
         # 三方群 (src/prm/three_party.py): the same handler and auto-accept, and the backend
         prm.three_party.attach.assert_called_once_with(admin, bot._auto_friend, backend)
 
+    def test_the_friend_add_answers_are_handed_over_only_while_a_switch_counts(self):
+        """加微信在微信里 (2026-11-16): 「是她 N」 / 「不是她 N」 reach the admin handler only while FriendAddWechat is on."""
+        config = BotConfig(admin_wxid="wxid_admin")
+        for on in (True, False):
+            answers = SimpleNamespace(on=on, help_line="\n  是她", admin_command=MagicMock(return_value=None))
+            prm = SimpleNamespace(friend_adds=MagicMock(), three_party=MagicMock(), friend_add_wechat=answers)
+            admin = AdminCommandHandler()
+            Bot(config)._wire_friend_adds(config, SimpleNamespace(send_text=lambda chat, text: True), admin, prm)
+            self.assertIs(admin._friend_add_answers, answers if on else None)
+
     def test_without_the_prm_nothing_is_wired(self):
         admin = AdminCommandHandler()
         Bot(BotConfig())._wire_friend_adds(BotConfig(), SimpleNamespace(), admin, None)

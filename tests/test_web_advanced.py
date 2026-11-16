@@ -322,6 +322,32 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_shown_off_by_default(self):
+        """PRM_FRIEND_ADD_AUTO_LINK and PRM_FRIEND_ADD_WECHAT (加微信在微信里, 2026-11-16) right after PRM_FRIEND_ADD_REMARK,
+        used with PRM_FRIEND_ADD on; PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选) right after PRM_GROUP_OURS, used with
+        PRM_BOSS_GROUPS on; all off by default, a bad value refused on its own field (never on PRM_FRIEND_ADD's)."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        fields = {f["key"]: f for f in prm["fields"]}
+        at = keys.index("PRM_FRIEND_ADD_REMARK") + 1
+        self.assertEqual(keys[at:at + 2], ["PRM_FRIEND_ADD_AUTO_LINK", "PRM_FRIEND_ADD_WECHAT"])
+        self.assertEqual(keys.index("PRM_GROUPS_WECHAT_PICK"), keys.index("PRM_GROUP_OURS") + 1)
+        for key, needs, said in (("PRM_FRIEND_ADD_AUTO_LINK", "PRM_FRIEND_ADD", "不是她 编号"),
+                                 ("PRM_FRIEND_ADD_WECHAT", "PRM_FRIEND_ADD", "是她 编号"),
+                                 ("PRM_GROUPS_WECHAT_PICK", "PRM_BOSS_GROUPS", "接群 群名")):
+            field = fields[key]
+            self.assertEqual((field["type"], field["value"]), ("onoff", "off"), key)
+            self.assertEqual([r["key"] for r in field["requires"]], [needs], key)
+            self.assertIn(said, field["help"])
+            status, body = _request("/api/advanced", "POST", {"values": {key: "maybe"}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+            self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
+            self.assertEqual(adv.normalize(key, "yes"), "on")
+
     def test_reach_last_spoke_is_the_copilots_last_switch_off_by_default(self):
         """PRM_REACH_LAST_SPOKE (2026-11-11): what the bot starts itself goes where her side last spoke; an on/off switch
         at the end of the copilot's settings, off by default, used with the copilot on; a bad value is refused on its own
