@@ -3448,7 +3448,8 @@ class WcdbBackend(AbstractWeChatBackend):
         WeChat's notices as text, and drops a member's own words too: 「谢谢老板邀请」), and the sender's
         ``<id>:`` prefix is taken off whatever the id looks like.  ``watched`` True reads a group so before it is
         watched (``group_lines``); None: as the watch says now.  ``quiet`` (读聊天, ``chat_lines``): the join line's
-        INFO log, which names the member and the group, is a debug line (a peek logs no name)."""
+        INFO log, which names the member and the group, is a debug line (a peek logs no name), and a picture does not
+        use up the three lines of a picture's fields the poller logs."""
         # WCDB message fields: sender_username, message_content, local_type, create_time
         if is_group is None:
             is_group = str(talker).endswith("@chatroom")
@@ -3469,7 +3470,8 @@ class WcdbBackend(AbstractWeChatBackend):
         media_path = ""
         media_base_dir = ""
         media_hint = _extract_media_hint(content)
-        if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3:
+        # (not for a peek, ``quiet``: the poller's first pictures keep these three lines)
+        if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3 and not quiet:
             # What WCDB gives for a picture decides how its file is found; names only, never content.
             _PICTURE_FIELD_LOGS[0] += 1
             logger.info("Picture message: fields %s; content is %s; md5 of the picture %s",
