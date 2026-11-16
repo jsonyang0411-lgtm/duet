@@ -2209,6 +2209,7 @@ class CreateGroupTests(DialogTestCase):
         the (+) shows it again at MENU_AGAIN_RECT (``menu_comes_back``) or nothing does."""
         closes = (lambda n: self.desktop.windows.pop(MENU, None) if n == 1 else None) if read_closes_menu else None
         self.ocr = FakeOcr(*screens, after_capture=closes)
+        self.ocr.last_image = getattr(self, "ocr_picture", None)          # (the engine's picture of its last capture)
         manager = self.make(self.ocr)
         if sleep is not None:
             manager._sleep = sleep
@@ -2283,7 +2284,9 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(self.clicks_on()[2:], [self.at(self.BOX)])
 
     def test_a_click_that_does_not_show_the_member_among_the_picked_stops(self):
-        result = self.create(self.flow(after_a=[self.BOX, self.listed("老板测试"), self.DONE, self.CANCEL]))
+        screens = self.flow(after_a=[self.BOX, self.listed("老板测试"), self.DONE, self.CANCEL])
+        screens.insert(3, screens[3])                                      # looked at once more: still not among them
+        result = self.create(screens)
         self.assertEqual(result["reason"], "not_picked")
         self.assertNotIn(self.at(self.DONE), self.clicks_on())
         self.assertEqual(self.closed, [PICKER])
@@ -2380,6 +2383,140 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(result["reason"], "namesake")
         self.assertIn("2 个同名的", result["message"])
 
+    # The picker as the real PC read it with somebody picked (WeChat 4.1, 2026-11-14): on the right only the title,
+    # the window's own count and 「取消」: neither a picked one's name nor 「完成」 is read there.
+    def real_right(self, count):
+        said = [row(f"已选择{count}个联系人", 0.78, 0.085, 0.98, 0.115)] if count else []
+        return [self.REAL_OPEN[2], *said, self.REAL_OPEN[3]]
+
+    def real_flow(self, a="老板测试", b="小美测试", *, after_a=1, after_b=2, final=2):
+        """A run on that picker: each search shows what was picked before it, each click the count after it."""
+        (search_a, hit_a), (search_b, hit_b) = self.real_search(a), self.real_search(b)
+        box = row("Q" + b, 0.07, 0.085, 0.15, 0.115)
+        return ([self.MENU_ROWS, self.REAL_OPEN, search_a[:4] + self.real_right(0), [box, *self.real_right(after_a)],
+                 search_b[:4] + self.real_right(1), [box, *self.real_right(after_b)], [box, *self.real_right(final)]],
+                hit_a, hit_b)
+
+    def picture(self, colour=(7, 193, 96), box=None, cancel=None):
+        """The picker's picture (PICKER_RECT's size) with a button of ``colour`` where 「完成」 is and a grey 「取消」."""
+        from PIL import Image, ImageDraw
+        image = Image.new("RGB", (800, 700), (247, 247, 247))
+        draw = ImageDraw.Draw(image)
+        x0, y0, x1, y1 = box or (0.62, 0.92, 0.70, 0.96)
+        draw.rectangle((int(x0 * 800), int(y0 * 700) - 6, int(x1 * 800) - 1, int(y1 * 700) + 6), fill=colour)
+        cx0, cy0, cx1, cy1 = cancel or (0.76, 0.885, 0.84, 0.915)
+        draw.rectangle((int(cx0 * 800), int(cy0 * 700) - 6, int(cx1 * 800) - 1, int(cy1 * 700) + 6), fill=(226, 226, 226))
+        return image
+
+    def test_a_pick_is_checked_by_the_windows_own_count_when_no_name_is_read_among_the_picked(self):
+        """Real PC 2026-11-14: she was clicked, the window said 「已选择1个联系人」, and the try stopped as 「已选的人里没
+        读到」: the picked ones' names are not read on the right.  The count one more than before her is the check."""
+        screens, hit_a, hit_b = self.real_flow()
+        result = self.create(screens, dry_run=True)
+        self.assertEqual(result["ok"], True, result)
+        clicks = self.clicks_on()
+        self.assertEqual((clicks[3], clicks[5]), (self.at(hit_a), self.at(hit_b)))
+        self.assertEqual(self.window.pasted, ["老板测试", "小美测试"])
+        self.assertEqual(self.closed, [PICKER])
+
+    def test_a_count_that_does_not_move_is_looked_at_once_more_and_then_stops(self):
+        screens, _hit_a, _hit_b = self.real_flow(after_b=1)               # after the second click the count is still 1
+        lagging = list(screens)
+        lagging.insert(6, screens[6])                                      # 2 at the second look
+        self.assertEqual(self.create(lagging, dry_run=True)["ok"], True)
+        self.setUp()
+        stuck = list(screens)
+        stuck.insert(6, screens[5])                                        # still 1 at the second look
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(stuck, dry_run=True)
+        self.assertEqual(result["reason"], "not_picked")
+        self.assertIn("已选人数没有变（还是 1 个）", result["message"])
+        self.assertIn("the window's count: 1, 1 before her", "\n".join(logs.output))
+        self.assertEqual((len(self.clicks_on()), self.closed), (6, [PICKER]))   # nothing after her row
+        self.setUp()
+        late, _a, _b = self.real_flow()
+        late.insert(3, [row("Q老板测试", 0.07, 0.085, 0.15, 0.115), *self.real_right(0)])   # the count not drawn yet
+        self.assertEqual(self.create(late, dry_run=True)["ok"], True)
+
+    def test_a_count_that_jumps_or_does_not_fit_stops_before_anything_else_is_clicked(self):
+        cases = (
+            ("two at one click", dict(after_a=2), "extra", "点了「老板测试」以后微信显示已选择 2 个（之前是 0 个）", 4),
+            ("one too many at the end", dict(final=3), "extra", "勾完以后微信显示已选择 3 个，应该是 2 个", 6),
+            ("one gone at the end", dict(final=1), "not_picked", "勾完以后微信显示已选择 1 个，应该是 2 个", 6),
+        )
+        for name, flow, reason, said, clicks in cases:
+            with self.subTest(name):
+                self.setUp()
+                screens, _a, _b = self.real_flow(**flow)
+                result = self.create(screens)
+                self.assertEqual(result["reason"], reason)
+                self.assertIn(said, result["message"])
+                self.assertEqual((len(self.clicks_on()), self.closed), (clicks, [PICKER]))
+        self.setUp()
+        screens, _a, _b = self.real_flow()
+        screens[4] = screens[4][:4] + self.real_right(2)                  # two picked before the second one is clicked
+        result = self.create(screens)
+        self.assertEqual(result["reason"], "extra")
+        self.assertIn("勾「小美测试」以前微信显示已选择 2 个，应该是 1 个", result["message"])
+        self.assertEqual(len(self.clicks_on()), 5)                         # her row is never clicked
+
+    def test_done_that_ocr_does_not_read_is_found_by_its_green_left_of_cancel(self):
+        """Real PC 2026-11-14: 「完成」 was not read with nobody picked nor with somebody picked (white on WeChat's
+        green); 「取消」 beside it was.  The widest green stretch left of 「取消」, at its height, is clicked once."""
+        screens, _a, _b = self.real_flow()
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            self.ocr_picture = self.picture(box=(0.62, 0.885, 0.70, 0.915))
+            result = self.create(screens)
+        self.assertEqual(result["ok"], True, result)
+        cancel = self.REAL_OPEN[3]
+        done = {"x0": 0.62, "x1": 0.70, "y0": cancel["y0"], "y1": cancel["y1"]}
+        self.assertEqual(self.clicks_on()[-1], self.at(done))
+        self.assertEqual(self.closed, [])                                  # WeChat closed it after 完成
+        self.assertIn("完成 was not read; clicked where the window is green left of 取消 (0.62-0.70", "\n".join(logs.output))
+
+    def test_a_try_says_done_was_found_by_its_colour(self):
+        screens, _a, _b = self.real_flow()
+        self.ocr_picture = self.picture(box=(0.62, 0.885, 0.70, 0.915))
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(screens, dry_run=True)
+        self.assertEqual((result["ok"], result["done_read"], result["done_by"]), (True, True, "colour"))
+        self.assertNotIn("真拉的时候会停在这一步", result["message"])
+        self.assertIn("完成 found by its colour", "\n".join(logs.output))
+        self.assertNotIn(self.at({"x0": 0.62, "x1": 0.70, "y0": 0.885, "y1": 0.915}), self.clicks_on())   # a try: not clicked
+
+    def test_no_green_button_left_of_cancel_is_no_done_and_the_log_says_what_is_there(self):
+        """A disabled button's pale green, a thin green line, a stretch too narrow, no picture: nothing is clicked."""
+        from PIL import Image, ImageDraw
+        line = Image.new("RGB", (800, 700), (247, 247, 247))
+        ImageDraw.Draw(line).line((500, 630, 560, 630), fill=(7, 193, 96), width=1)
+        cases = (
+            ("pale", self.picture(colour=(181, 236, 207), box=(0.62, 0.885, 0.70, 0.915)), "#b0e0c0"),
+            ("narrow", self.picture(box=(0.66, 0.885, 0.68, 0.915)), "#00c060"),
+            ("a line", line, "#00c060"),
+            ("no picture", None, "no picture of the window kept"),
+        )
+        for name, picture, seen in cases:
+            with self.subTest(name):
+                self.setUp()
+                screens, _a, _b = self.real_flow()
+                self.ocr_picture = picture
+                with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+                    result = self.create(screens)
+                self.assertEqual(result["reason"], "no_done")
+                self.assertEqual((len(self.clicks_on()), self.closed), (6, [PICKER]))    # nothing after the two rows
+                line_said = next(l for l in logs.output if "nor found by its colour" in l)
+                self.assertIn(seen, line_said)
+
+    def test_the_colours_along_a_line_are_told_by_place(self):
+        from src.wechat.friend_manager import _colour_runs, _is_button_green
+        self.assertTrue(_is_button_green((7, 193, 96)) and _is_button_green((26, 173, 25, 255)))
+        for other in ((181, 236, 207), (247, 247, 247), (226, 226, 226), (0, 0, 0), (250, 81, 81), (87, 107, 149)):
+            self.assertFalse(_is_button_green(other), other)
+        line = [(247, 247, 247)] * 100 + [(7, 193, 96)] * 60 + [(247, 247, 247)] * 40
+        self.assertEqual(_colour_runs(line, 400, 800), "0.62-0.70 #00c060")
+        self.assertEqual(_colour_runs([(247, 247, 247)] * 50, 400, 800), "one colour only")
+        self.assertEqual(_colour_runs([], 400, 800), "nothing")
+
     def test_a_try_run_at_debug_level_shows_the_rows_of_every_step_without_a_name(self):
         """tools/friend_admin.py --group-try sets the level: one run on the real PC shows how every step reads."""
         with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
@@ -2401,7 +2538,8 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual((result["ok"], result["dry_run"], result["done_read"]), (True, True, False))
         self.assertIn("勾好以后没认出「完成」按钮，真拉的时候会停在这一步", result["message"])
         text = "\n".join(logs.output)
-        self.assertIn("完成 NOT read: a real run would stop here", text)
+        self.assertIn("完成 NOT found: a real run would stop here; along 取消's line: no picture of the window kept", text)
+        self.assertEqual(result["done_by"], "")
         self.assertIn(self.shape("〈名字〉", pa) + "; " + self.shape("〈名字〉", pb), text)
         self.assertNotIn("老板测试", text)
         self.assertNotIn("小美测试", text)
@@ -2432,7 +2570,8 @@ class CreateGroupTests(DialogTestCase):
              "2 rows of the list read as the member's name",
              (self.shape("〈名字〉", self.listed("老板测试")) + "; " + self.shape("〈名字〉", same),)),
             ("not picked", dict(after_a=[self.BOX, self.listed("老板测试"), marked, self.DONE, self.CANCEL]),
-             "not_picked", "a member was clicked but not read among the picked ones", (self.shape("〈名字〉a", marked),)),
+             "not_picked", "a member was clicked but neither read among the picked ones nor counted",
+             (self.shape("〈名字〉a", marked), "the window's count: none, 0 before her")),
             ("somebody else", dict(final=[self.BOX, self.picked("老板测试"), self.picked("小美测试", y=0.20), other,
                                           self.DONE, self.CANCEL]),
              "extra", "the picked ones read back are not the members", (self.shape("aaa9中", other),)),
@@ -2443,6 +2582,8 @@ class CreateGroupTests(DialogTestCase):
                 screens = self.flow(**flow)
                 if name == "not found":
                     screens.insert(2, screens[2])                          # the list is looked at twice: the same both times
+                if name == "not picked":
+                    screens.insert(3, screens[3])                          # and so are the picked ones
                 with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
                     result = self.create(screens)
                 self.assertEqual(result["reason"], reason)

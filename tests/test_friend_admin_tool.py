@@ -50,6 +50,11 @@ def test_a_try_is_a_dry_run_and_the_line_to_send_back_has_no_name(tool, capsys):
     assert "老板测试" not in out and "小美测试" not in out
 
 
+def test_a_try_says_how_done_was_found(tool, capsys):
+    tool.run({"ok": True, "dry_run": True, "done_read": True, "done_by": "colour", "message": "试过了"}, "--group-try", "老板测试")
+    assert "Result: ok=True, 完成 read=True (by its colour) | 试过了" in capsys.readouterr().out
+
+
 def test_a_try_that_stops_exits_1_and_says_why_without_the_name(tool, capsys):
     failed = {"ok": False, "reason": "not_found",
               "message": "在「发起群聊」里没搜到「小美测试」，没有建群：看看这个微信号的通讯录里是不是叫这个名字"}

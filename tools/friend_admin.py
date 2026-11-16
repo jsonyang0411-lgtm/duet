@@ -148,7 +148,7 @@ def _without_names(res: dict, names: list) -> str:
     if res.get("reason"):
         parts.append(f"reason={res['reason']}")
     if "done_read" in res:
-        parts.append(f"完成 read={bool(res['done_read'])}")
+        parts.append(f"完成 read={bool(res['done_read'])}" + (f" (by its {res['done_by']})" if res.get("done_by") else ""))
     return ", ".join(parts) + f" | {message}"
 
 

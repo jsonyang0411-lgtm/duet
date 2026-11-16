@@ -195,6 +195,7 @@ class WindowsOcrEngine:
         self._run = runner
         self._grab = grabber
         self._powershell = powershell
+        self.last_image = None               # the picture the last capture() read (a PIL image), for a look at colours
 
     def supported(self) -> bool:
         return sys.platform == "win32"
@@ -215,6 +216,7 @@ class WindowsOcrEngine:
             raise RuntimeError("the OCR recognizer is not available")
         target_hwnd = hwnd if hwnd is not None else self._find_window()
         image = self._grab(target_hwnd)
+        self.last_image = image              # (the friend manager finds a button OCR cannot read by its colour)
         return rows_from_lines(self._recognize(image), image)
 
     def _find_window(self) -> int:
