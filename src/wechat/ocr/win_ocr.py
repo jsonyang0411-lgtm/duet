@@ -219,6 +219,16 @@ class WindowsOcrEngine:
         self.last_image = image              # (the friend manager finds a button OCR cannot read by its colour)
         return rows_from_lines(self._recognize(image), image)
 
+    def again(self, change) -> list[dict]:
+        """The picture of the last ``capture()`` read once more after ``change(picture)`` made another picture of it
+        (the same size: the rows are places in both), for text the recognizer leaves out as it is drawn (real PC
+        2026-11-16: the part of a name a search matched, in WeChat's green beside the rest in black).  ``last_image``
+        stays the picture as it was captured.  [] when nothing was captured yet."""
+        if self.last_image is None:
+            return []
+        image = change(self.last_image)
+        return rows_from_lines(self._recognize(image), image)
+
     def _find_window(self) -> int:
         if self._window is None:
             from ..window_controller import WeChatWindowController

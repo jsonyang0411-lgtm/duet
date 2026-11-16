@@ -110,3 +110,94 @@ def test_on_windows_the_dpi_step_sets_it_the_bots_way_and_reads_it_back(tool, mo
                         raising=False)
     assert tool._dpi_like_the_bot() == "per-monitor aware"
     assert calls == [("set", 2), ("get", None)]                             # set first (as desktop.py does), then read
+
+
+def test_a_try_keeps_every_picture_it_read_on_this_pc_and_prints_only_the_folder(tool, capsys, monkeypatch, tmp_path):
+    """Four real-PC rounds were read from the rows' shapes alone (2026-11-14 to 11-16): a try now keeps each picture
+    the OCR read (and the one read again with the green drawn dark) in data/group-try/<time>/ for a person to look at.
+    The pictures show names: only the folder is printed."""
+    from PIL import Image
+
+    class Engine:
+        def __init__(self, window=None):
+            self.last_image, self.calls = None, []
+
+        def capture(self, hwnd=None):
+            self.calls.append(("capture", hwnd))
+            self.last_image = Image.new("RGB", (4, 3), (255, 255, 255))
+            return [{"t": "搜索"}]
+
+        def again(self, change):
+            self.calls.append("again")
+            change(self.last_image)
+            return [{"t": "小美测试"}]
+
+    seen = {}
+
+    class Manager(FakeManager):
+        def create_group(self, members, *, dry_run=False):
+            ocr = seen["ocr"]
+            assert ocr.capture(hwnd=77) == [{"t": "搜索"}] and ocr.capture() == [{"t": "搜索"}]
+            assert ocr.again(lambda picture: Image.new("RGB", picture.size, (0, 0, 0))) == [{"t": "小美测试"}]
+            assert ocr.last_image.size == (4, 3)                           # (what the engine has, the manager sees)
+            return super().create_group(members, dry_run=dry_run)
+
+    manager = Manager({"ok": True, "dry_run": True, "done_read": True, "message": "试过了"})
+    folder = tmp_path / "group-try" / "20261116-120000"
+    monkeypatch.setattr(tool, "WindowsOcrEngine", Engine)
+    monkeypatch.setattr(tool, "_pictures_folder", lambda: folder)
+    monkeypatch.setattr(tool, "FriendManager", lambda **kwargs: seen.update(ocr=kwargs["ocr_engine"]) or manager)
+    monkeypatch.setattr(sys, "argv", ["friend_admin.py", "--group-try", "老板测试", "小美测试"])
+    tool.main()
+    assert sorted(p.name for p in folder.iterdir()) == ["01.png", "02-dark.png", "02.png"]
+    with Image.open(folder / "02-dark.png") as dark, Image.open(folder / "02.png") as plain:
+        assert dark.getpixel((0, 0)) == (0, 0, 0) and plain.getpixel((0, 0)) == (255, 255, 255)
+    assert seen["ocr"]._engine.calls == [("capture", 77), ("capture", None), "again"]
+    out = capsys.readouterr().out
+    assert f"Pictures of each step (2 read; they show contacts' names, keep them on this PC): {folder}" in out
+    assert "老板测试" not in out and "小美测试" not in out
+
+
+def test_other_commands_keep_no_picture(tool, monkeypatch):
+    class Engine:
+        def __init__(self, window=None):
+            pass
+
+    seen = {}
+    monkeypatch.setattr(tool, "WindowsOcrEngine", Engine)
+    monkeypatch.setattr(tool, "_pictures_folder", lambda: pytest.fail("no folder for anything but a try"))
+    monkeypatch.setattr(tool, "FriendManager", lambda **kwargs: seen.update(kwargs) or FakeManager({}))
+    monkeypatch.setattr(sys, "argv", ["friend_admin.py"])
+    tool.main()
+    assert isinstance(seen["ocr_engine"], Engine)
+
+
+def test_a_picture_that_cannot_be_kept_only_says_so(tool, capsys, tmp_path):
+    from PIL import Image
+
+    class Engine:
+        last_image = Image.new("RGB", (2, 2))
+
+        def capture(self):
+            return []
+
+    blocked = tmp_path / "a-file"
+    blocked.write_text("x")
+    keeper = tool._KeepPictures(Engine(), blocked / "inside")
+    assert keeper.capture() == [] and keeper.count == 1
+    assert "(the picture 01.png was not kept: " in capsys.readouterr().out
+
+
+def test_the_pictures_of_five_runs_are_kept(tool, tmp_path):
+    root = tmp_path / "group-try"
+    for name in ("20261114-100000", "20261114-110000", "20261115-090000", "20261115-100000", "20261116-080000",
+                 "20261116-090000"):
+        (root / name).mkdir(parents=True)
+        (root / name / "01.png").write_text("x")
+    (root / "notes.txt").write_text("x")
+    new = tool._pictures_folder(root, now=0)
+    assert new.parent == root and not new.exists()
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == ["20261115-090000", "20261115-100000",
+                                                                    "20261116-080000", "20261116-090000"]
+    assert (root / "notes.txt").exists()
+    assert tool._pictures_folder(tmp_path / "nothing-yet", now=0).parent == tmp_path / "nothing-yet"

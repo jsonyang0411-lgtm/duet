@@ -136,6 +136,26 @@ class TestEngine:
         assert seen["kwargs"]["env"]["WEBOT_OCR_LANGS"] == win_ocr.LANGUAGES
         assert not os.path.exists(seen["image"])
 
+    def test_the_last_picture_is_read_again_after_a_change_and_stays_as_it_was(self):
+        """The friend manager reads a picture a second time with the green drawn dark (real PC 2026-11-16: the part of a
+        name a search matched was not read): the picture that is recognized is the changed one, the rows are places in
+        the same picture, the kept one is the picture as it was captured; nothing captured yet: nothing read."""
+        pictures = []
+
+        def powershell(cmd, kwargs):
+            with Image.open(kwargs["env"]["WEBOT_OCR_IMAGE"]) as picture:
+                pictures.append(picture.getpixel((10, 10)))
+            return done('{"t": "在吗", "x": 40, "y": 90, "w": 80, "h": 20}\n')
+
+        engine = engine_with(FakeRunner(**{"*": powershell}))
+        assert engine.again(lambda picture: picture) == [] and pictures == []
+        engine.capture()
+        captured = engine.last_image
+        rows = engine.again(lambda picture: Image.new("RGB", picture.size, (0, 0, 0)))
+        assert [r["t"] for r in rows] == ["在吗"] and rows[0]["x0"] == 0.1
+        assert pictures == [(255, 255, 255), (0, 0, 0)]                     # as captured, then as changed
+        assert engine.last_image is captured and captured.getpixel((10, 10)) == (255, 255, 255)
+
     def test_the_script_runs_without_a_console_window_of_its_own_on_windows(self, monkeypatch):
         """The packaged bot has no console, so Windows gave the PowerShell child a console window of its own at every
         look (real PC 2026-11-14: WeChat's (+) menu was gone by the time its item was clicked).  On Windows the child

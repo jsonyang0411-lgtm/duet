@@ -143,6 +143,9 @@ GROUP_COUNT = re.compile(r"已选择(\d+)个?联系人")   # the picker's own co
 GROUP_GREEN_MIN = 0.04            # 「完成」 found by its colour is at least this wide (of the window's width)
 GROUP_QUOTES_OPEN = "\"'“‘「『《"   # a row that is the searched name between two of these only repeats what was
 GROUP_QUOTES_CLOSE = "\"'”’」』》"  # typed (``_is_query_echo``)
+GROUP_DASHES = "-‐‑‒–—―－_"       # a dash in a name (「抖音-小美」): OCR may read it as the character 「一」 (``_name_keys``)
+GROUP_INK_GAIN = 3.0              # ``_dark_ink``: a green 85 or more greener than grey (WeChat's: 97) is drawn black
+GROUP_TOKEN_MIN = 2               # a part of a name searched on its own (``_search_token``) has this many characters
 GROUP_SHAPE_ROWS = 30             # a picker's rows in a log line (``_picker_shapes``): this many at most,
 GROUP_SHAPE_CHARS = 24            # each cut to this many characters
 GROUP_PICKER_WORDS = ("搜索", "完成", "取消", "确定", "发起群聊", "选择联系人", "创建群聊", "已选择", "联系人", "请勾选",
@@ -305,6 +308,55 @@ def _name_key(text) -> str:
     return "".join(ch for ch in str(text or "") if ch.isalnum()).casefold()
 
 
+def _pick_key(text) -> str:
+    """``_name_key`` for the 「发起群聊」 window: the long-vowel mark 「ー」 counts as 「一」 (both are what OCR makes
+    of a dash)."""
+    return _name_key(text).replace("ー", "一")
+
+
+def _name_keys(name) -> frozenset:
+    """Every way OCR reads a contact's name back in the 「发起群聊」 window (``_pick_key``): as it is (a dash read as a
+    sign, or not at all), and with a dash of it (GROUP_DASHES; the first four) read as the character 「一」.  Real PC
+    2026-11-16: 「抖音-<昵称>」 typed into the search box was read back with a Chinese character where the dash is."""
+    text = str(name or "")
+    spots = [i for i, ch in enumerate(text) if ch in GROUP_DASHES][:4]
+    keys = set()
+    for n in range(2 ** len(spots)):
+        chars = list(text)
+        for bit, at in enumerate(spots):
+            if n >> bit & 1:
+                chars[at] = "一"
+        keys.add(_pick_key("".join(chars)))
+    return frozenset(k for k in keys if k)
+
+
+def _search_token(name) -> str:
+    """The part of a name to search for when the whole name did not show its row: its longest run of letters, digits
+    and CJK (the later one of two as long), GROUP_TOKEN_MIN characters at least; "" for a name that is one run (the
+    whole name was that search).  Real PC 2026-11-16 (WeChat 4.1): 「抖音-<昵称>」 was searched as two words, 「抖音」
+    and the nickname, each with a list of its own under the word in quotation marks; the nickname alone is one list."""
+    runs = re.findall(r"[^\W_]+", str(name or ""))
+    if len(runs) < 2:
+        return ""
+    best = max(reversed(runs), key=len)
+    return best if len(best) >= GROUP_TOKEN_MIN else ""
+
+
+def _dark_ink(image):
+    """The picture with everything green drawn dark, for a second read (``WindowsOcrEngine.again``): the part of a name
+    a search matched is drawn in WeChat's green beside the rest in black, and the recognizer left the green part out
+    (real PC 2026-11-16: 「抖音-<昵称>」 was read without 「抖音」 in the list of the search; inferred from the rows
+    read, not seen).  How green a pixel is (the least of green over red and green over blue) is how far it goes to
+    black; grey, black, white and every other colour stay as they are."""
+    from PIL import Image, ImageChops
+
+    rgb = image.convert("RGB")
+    r, g, b = rgb.split()
+    green = ImageChops.darker(ImageChops.subtract(g, r), ImageChops.subtract(g, b))
+    mask = green.point(lambda v: min(255, int(v * GROUP_INK_GAIN)))
+    return Image.composite(Image.new("RGB", rgb.size, (0, 0, 0)), rgb, mask)
+
+
 def _group_failure(reason: str, message: str, **extra) -> dict:
     return {"ok": False, "reason": reason, "message": message, **extra}
 
@@ -332,7 +384,8 @@ def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
     """Every row of the 「发起群聊」 window for the log of a step that did not go as expected, with no name in it: the
     window's own words as read (``GROUP_PICKER_WORDS``); a row holding one of ``members`` as 「〈名字〉」 with the shape
     (``_shape``) of what OCR read before and after it (「9〈名字〉」: something read as a digit in front of her name);
-    any other row as its shape.  Each with L (the list) or R (the picked ones) and where it is; GROUP_SHAPE_ROWS at
+    a row that reads as one of them without holding the name letter for letter (``_name_keys``) as 「〈名字≈〉」; any
+    other row as its shape.  Each with L (the list) or R (the picked ones) and where it is; GROUP_SHAPE_ROWS at
     most."""
     names = [n for n in (_clean_text(m) for m in members) if n]
     out = []
@@ -345,6 +398,8 @@ def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
         elif name is not None:
             at = raw.index(name)
             text = _shape(raw[:at]) + "〈名字〉" + _shape(raw[at + len(name):])
+        elif any(_pick_key(raw) in _name_keys(n) for n in names):
+            text = "〈名字≈〉"                           # her name, not letter for letter (a dash read as 「一」, a mark)
         else:
             text = _shape(raw)
         x, y = _centre(r)
@@ -395,7 +450,7 @@ def _is_query_echo(row: dict, member: str) -> bool:
     name and stopped the try as a namesake.  Never a contact to click; a mark on one side only is not this line."""
     raw = _clean_text(row.get("t", ""))
     return (len(raw) >= 3 and raw[0] in GROUP_QUOTES_OPEN and raw[-1] in GROUP_QUOTES_CLOSE
-            and _name_key(raw[1:-1]) == _name_key(member))
+            and _pick_key(raw[1:-1]) in _name_keys(member))
 
 
 def _group_cancel(rows: list[dict]) -> dict | None:
@@ -1542,8 +1597,8 @@ class FriendManager:
                 logger.debug("Friend management: 「发起群聊」: the read-back once everybody is picked (rows: %s)",
                              _picker_shapes(rows, members))
             picked = [r for r in rows if _centre(r)[0] >= GROUP_SPLIT_X]
-            wanted = {_name_key(m) for m in members}
-            missing = [m for m in members if not any(_name_key(r.get("t")) == _name_key(m) for r in picked)]
+            wanted = {key for m in members for key in _name_keys(m)}
+            missing = [m for m in members if not any(_pick_key(r.get("t")) in _name_keys(m) for r in picked)]
             extra = [r for r in picked if _extra_pick(r, wanted)]
             count = _picked_count(rows)
             if count is not None and count != len(members):
@@ -1614,40 +1669,30 @@ class FriendManager:
             raise
 
     def _pick_member(self, picker: int, box: dict, member: str, already: int = 0) -> dict | None:
-        """One member picked in the 「发起群聊」 window: the name typed into its search box (clicked where OCR read it
-        before anything was typed; Ctrl+A, Backspace and the paste only while the picker itself is in front), the ONE
-        row of the list below the box that reads exactly that name (``_name_key``) clicked, then the pick checked: her
-        name read among the picked ones, or (the names are not read there: real PC 2026-11-14) the window's own count
-        「已选择N个联系人」 one more than the ``already`` picked before her; neither at the first look: looked at once
-        more (the window may not have drawn it yet).  A count that says more, or one that does not fit before she is
-        clicked, stops it.  None when picked, else the failure (nothing more is clicked)."""
-        key = _name_key(member)
-        self._click_row(picker, box)
-        self._sleep(0.2)
-        self._combo(picker, VK_CONTROL, VK_A, exact=True)
-        self._sleep(0.05)
-        self._key(picker, VK_BACK, exact=True)
-        self._sleep(0.05)
-        self._paste(picker, member, exact=True)
-        self._sleep(0.8)
-        top = float(box.get("y1", 0.0))
-        for look in range(2):                          # the list may still be filtering: one more look after a pause
-            if look:
-                self._sleep(0.8)
-            rows = self._capture_ocr(picker)
-            risk = _risk_line(rows)
-            if risk:
-                return _group_failure("risk", f"微信提示「{risk}」，可能是操作太频繁被限制了，已停止，没有建群：先别再加好友、拉群")
-            hits = [r for r in rows if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
-                    and _name_key(r.get("t")) == key and not _is_query_echo(r, member)]
-            if hits:
-                break
-        if logger.isEnabledFor(logging.DEBUG):             # tools/friend_admin.py --group-try: every step shown
-            logger.debug("Friend management: 「发起群聊」: after the search %d row(s) read as the member (rows: %s)",
-                         len(hits), _picker_shapes(rows, [member]))
+        """One member picked in the 「发起群聊」 window: her name searched (``_search_member``; no row reading as her
+        name: the longest part of her name once more, ``_search_token``), the ONE row of the list below the box that
+        reads as her whole name (``_name_keys``) clicked, then the pick checked: her name read among the picked ones,
+        or (the names are not read there: real PC 2026-11-14) the window's own count 「已选择N个联系人」 one more than
+        the ``already`` picked before her; neither at the first look: looked at once more (the window may not have
+        drawn it yet).  A count that says more, or one that does not fit before she is clicked, stops it.  None when
+        picked, else the failure (nothing more is clicked)."""
+        keys = _name_keys(member)
+        hits, rows, inked, risk = self._search_member(picker, box, member, member, keys)
+        token = _search_token(member)
+        if len(hits) != 1 and not risk and token:
+            # Real PC 2026-11-16: 「抖音-<昵称>」 was searched as two words, each with a list of its own (her row can be
+            # in both, or in neither as her whole name).  The longest part of her name alone is one list; the row that
+            # is clicked still has to read as her whole name, and be the only one.
+            logger.info("Friend management: 「发起群聊」: %d row(s) read as the member after her whole name was typed; "
+                        "the longest part of it (%d of its %d characters) is searched once more", len(hits), len(token),
+                        len(member))
+            hits, rows, inked, risk = self._search_member(picker, box, token, member, keys)
+        if risk:
+            return _group_failure("risk", f"微信提示「{risk}」，可能是操作太频繁被限制了，已停止，没有建群：先别再加好友、拉群")
         if not hits:
             logger.info("Friend management: 「发起群聊」: a member's name was not read in the list (%d row(s); read: %s; "
-                        "rows: %s)", len(rows), _picker_landmarks(rows), _picker_shapes(rows, [member]))
+                        "rows: %s; with the green drawn dark: %s)", len(rows), _picker_landmarks(rows),
+                        _picker_shapes(rows, [member]), _picker_shapes(inked, [member]))
             return _group_failure("not_found", f"在「发起群聊」里没搜到「{member}」，没有建群：看看这个微信号的通讯录里"
                                                "是不是叫这个名字")
         if len(hits) > 1:
@@ -1675,7 +1720,7 @@ class FriendManager:
                             "(rows: %s)", count, already, _picker_shapes(rows, [member]))
                 return _group_failure("extra", f"点了「{member}」以后微信显示已选择 {count} 个（之前是 {already} 个），"
                                                "多勾了别的，已关掉，没有建群：请在微信里手动建")
-            if count == already + 1 or any(_centre(r)[0] >= GROUP_SPLIT_X and _name_key(r.get("t")) == key
+            if count == already + 1 or any(_centre(r)[0] >= GROUP_SPLIT_X and _pick_key(r.get("t")) in keys
                                            for r in rows):
                 return None
         logger.info("Friend management: 「发起群聊」: a member was clicked but neither read among the picked ones nor "
@@ -1684,6 +1729,60 @@ class FriendManager:
         if count is not None:
             return _group_failure("not_picked", f"点了「{member}」，微信显示的已选人数没有变（还是 {count} 个），已关掉，没有建群")
         return _group_failure("not_picked", f"点了「{member}」，已选的人里没读到，已关掉，没有建群")
+
+    def _search_member(self, picker: int, box: dict, typed: str, member: str, keys: frozenset) -> tuple:
+        """``typed`` (the member's name, or the longest part of it: ``_search_token``) put into the picker's search box
+        (clicked where OCR read it before anything was typed; Ctrl+A, Backspace and the paste only while the picker
+        itself is in front) and the list below it read, twice at most (it may still be filtering).  Returns the rows
+        that read as ``member`` (``keys``: ``_name_keys``; never the line repeating what was typed), the rows of the
+        last look, what that look read with the green drawn dark ([] when it was not needed), and WeChat's own warning
+        when one shows (nothing more is typed or clicked then).  A look with no such row is read once more with the
+        green drawn dark (``_read_inked``): the same picture, the same places."""
+        self._click_row(picker, box)
+        self._sleep(0.2)
+        self._combo(picker, VK_CONTROL, VK_A, exact=True)
+        self._sleep(0.05)
+        self._key(picker, VK_BACK, exact=True)
+        self._sleep(0.05)
+        self._paste(picker, typed, exact=True)
+        self._sleep(0.8)
+        top = float(box.get("y1", 0.0))
+
+        def of_her(read: list[dict]) -> list[dict]:
+            return [r for r in read if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
+                    and _pick_key(r.get("t")) in keys and not _is_query_echo(r, member)]
+        hits, rows, inked = [], [], []
+        for look in range(2):                          # the list may still be filtering: one more look after a pause
+            if look:
+                self._sleep(0.8)
+            rows, inked = self._capture_ocr(picker), []
+            risk = _risk_line(rows)
+            if risk:
+                return [], rows, [], risk
+            hits = of_her(rows)
+            if not hits:
+                inked = self._read_inked()
+                hits = of_her(inked)
+            if hits:
+                break
+        if logger.isEnabledFor(logging.DEBUG):             # tools/friend_admin.py --group-try: every step shown
+            logger.debug("Friend management: 「发起群聊」: after the search %d row(s) read as the member%s (rows: %s%s)",
+                         len(hits), " (the longest part of her name was typed)" if typed != member else "",
+                         _picker_shapes(rows, [member]),
+                         f"; read again with the green drawn dark: {_picker_shapes(inked, [member])}" if inked else "")
+        return hits, rows, inked, ""
+
+    def _read_inked(self) -> list[dict]:
+        """The picture of the last capture read once more with everything green drawn dark (``_dark_ink``); [] when the
+        engine cannot read a picture again (only the Windows one can) or the read fails."""
+        again = getattr(self._ocr, "again", None)
+        if again is None:
+            return []
+        try:
+            return again(_dark_ink) or []
+        except Exception as e:
+            logger.warning("Friend management: the picture could not be read again with the green drawn dark: %s", e)
+            return []
 
     def _done_by_colour(self, rows: list[dict]) -> tuple[dict | None, str]:
         """「完成」 by what it looks like, for a window whose 「完成」 OCR does not read (real PC 2026-11-14, WeChat 4.1:
@@ -1925,7 +2024,7 @@ def _group_done(rows: list[dict]) -> dict | None:
 def _extra_pick(row: dict, wanted: set) -> bool:
     """A row among the picked ones that is neither a member nor the window's own words (a button, 「已选择…」, a count):
     somebody else would be in the group."""
-    key = _name_key(row.get("t"))
+    key = _pick_key(row.get("t"))
     if not key or key in wanted or key.isdigit():
         return False
     return not any(word in _label_text(row) for word in GROUP_PICKER_WORDS)
