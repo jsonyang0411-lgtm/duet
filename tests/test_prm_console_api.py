@@ -1239,3 +1239,58 @@ def test_the_boss_group_pick_is_shown_running_and_stopped_only_with_her_side(tmp
         for key, value in env.items():
             monkeypatch.setenv(key, value)
         assert call("/api/prm")[1]["boss_groups"].get("pick") is want, env
+
+
+def test_a_deals_sample_order_and_its_packages_are_shown_running_and_stopped(tmp_path, monkeypatch):
+    """进度表 (2026-11-16): a deal's ``sample`` is her newest sample order the 聚水潭 sync keeps: its number, 聚水潭's status
+    and its words, the waybill, and while only part of it went out how many packages of how many (gone once it is
+    whole); the same from the running bot and, read from its database, while it is stopped; None for a creator without
+    one.  Names and numbers are made up."""
+    from platform_fakes import JST_ORDER
+    from test_prm import Clock as BotClock
+    from test_prm_sample_sync import WAYBILL, FileBot, info, made, round_says
+    from test_prm_split_ship import part, whole
+
+    def deals_of(d):
+        return {p["name"]: p["deal"] for p in d["parties"]}
+
+    clock = BotClock()
+    bot = FileBot(clock, tmp_path)
+    bot.prm.register(CREATOR, "小美测试", "测试达人")
+    bot.prm.register("wxid_quiet01", "小青测试")
+    made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, part(out=1, of=3)))
+    server.register_prm(bot.prm)
+    try:
+        running_deals = deals_of(call("/api/prm")[1])
+    finally:
+        server.register_prm(None)
+        bot.prm.stop()
+        bot.relay.stop()
+    sample = running_deals["小美测试"]["sample"]
+    assert {k: sample[k] for k in ("order", "status", "status_label", "carrier", "waybill", "packages")} == {
+        "order": JST_ORDER, "status": "SENT", "status_label": "已发货", "carrier": "顺丰速运", "waybill": WAYBILL,
+        "packages": {"out": 1, "of": 3}}
+    assert sample["made_at"] and sample["sent_at"] and sample["signed_at"] is None
+    assert running_deals["小美测试"]["shipment"] is None                         # (part of it: nothing in the deal yet)
+    assert running_deals["小青测试"]["sample"] is None
+    monkeypatch.chdir(tmp_path)                                                 # the bot stopped: the same, from the file
+    monkeypatch.setenv("PRM_DB", str(tmp_path / "prm.db"))
+    stopped = call("/api/prm")[1]
+    assert stopped["running"] is False
+    assert {name: deal["sample"] for name, deal in deals_of(stopped).items()} == {"小美测试": sample, "小青测试": None}
+    again = FileBot(clock, tmp_path)                                            # started again: every package out
+    round_says(again, clock, (JST_ORDER, whole()))
+    server.register_prm(again.prm)
+    try:
+        whole_deal = deals_of(call("/api/prm")[1])["小美测试"]
+        assert "packages" not in whole_deal["sample"] and whole_deal["sample"]["status"] == "SENT"
+        assert whole_deal["shipment"]["waybill"] == WAYBILL
+        round_says(again, clock, (JST_ORDER, info("SIGNED", WAYBILL)))      # (聚水潭 gave no time: the round's)
+        signed = deals_of(call("/api/prm")[1])["小美测试"]["sample"]
+        assert (signed["status"], signed["status_label"], signed["signed_at"]) == ("SIGNED", "已签收", clock.now)
+    finally:
+        server.register_prm(None)
+        again.prm.stop()
+        again.relay.stop()
+    assert deals_of(call("/api/prm")[1])["小美测试"]["sample"]["status_label"] == "已签收"   # stopped again

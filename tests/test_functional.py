@@ -337,6 +337,115 @@ class TestAgentConsolePages:
         assert "项修改未保存" not in page.inner_text("body")
 
 
+# ── 合作单 · 进度表 (2026-11-16): a made-up day for GET /api/prm (tests and the screenshots for the operator). Every
+# name, wxid, order number and waybill here is made up. ───────────────────────────────────────────────────────────────
+
+HOUR, DAY = 3600, 86400
+
+
+def _day_party(pid, name, *, now, stage="talk", wrote=None, registered=None, auto=False, mode="copilot", active=True,
+               attention="", unanswered=False, shipment=None, sample=None, events=(), source="", **deal):
+    """One creator of GET /api/prm, shaped as ``service.snapshot``'s ``party_out`` makes it."""
+    from src.prm.store import MODES, SHIPMENT_STATES, STAGES
+
+    registered = now - 3 * DAY if registered is None else registered
+    return {
+        "id": pid, "wxid": f"wxid_test_day{pid:02d}", "name": name, "note": "", "active": active, "auto": auto,
+        "authorized_at": registered, "has_numbers": False, "source": source,
+        "deal": {
+            "source": source, "links": [], "id": 100 + pid, "stage": stage, "stage_label": STAGES[stage], "mode": mode,
+            "mode_label": MODES[mode], "mode_until": now + 2 * HOUR if mode == "human" else None, "slots": {},
+            "legend": [], "stage_proposal": "", "stage_proposal_label": "", "attention": attention,
+            "last_message_at": wrote, "unanswered": unanswered, "delivered_at": None, "purged_at": None,
+            "purge_due_at": None, "shipment": shipment,
+            "shipment_status_label": SHIPMENT_STATES.get((shipment or {}).get("status", ""), ""),
+            "events": [{"id": pid * 100 + i, "kind": kind, "name": text, "actor": actor, "at": at, "detail": {}}
+                       for i, (kind, text, actor, at) in enumerate(events)],
+            "three_party": {}, "draft_note": "", "card_items": None, "sample": sample, **deal,
+        },
+    }
+
+
+def progress_day(state, now):
+    """GET /api/prm on a made-up working day, changed in place: a red platform action, a boss's group waiting for a
+    person, drafts, a holding line sent at night, a hand-made sample order, a sample order partly sent, a creator who
+    wrote and was never answered; eight creators under way (one sent 1 of 3 packages), eight new friends who never
+    wrote and one stopped creator."""
+    shipment = lambda carrier, waybill, status, at: {"carrier": carrier, "waybill": waybill, "status": status,
+                                                    "updated_at": at}
+    sample = lambda order, status, label, **kw: {"order": order, "status": status, "status_label": label,
+                                                 "carrier": kw.pop("carrier", ""), "waybill": kw.pop("waybill", ""),
+                                                 "made_at": kw.pop("made_at", now - 4 * DAY),
+                                                 "sent_at": kw.pop("sent_at", None), "signed_at": kw.pop("signed_at", None),
+                                                 **kw}
+    late = "聚水潭寄样单 YP2611120000003 拆成了 3 个包裹，先发了 1 个（顺丰速运 SF0000000000731）：等全部发出，系统再给达人发货通知"
+    parties = [
+        _day_party(1, "小美测试", now=now, stage="address", wrote=now - 25 * 60, attention="第一次合作，收件地址她说下午再发"),
+        _day_party(2, "阿花测试", now=now, stage="talk", wrote=now - 50 * 60),
+        _day_party(3, "木子测试", now=now, stage="to_ship", wrote=now - 1 * DAY - 3 * HOUR, attention=late,
+                   sample=sample("YP2611120000003", "SENT", "已发货", carrier="顺丰速运", waybill="SF0000000000731",
+                                 sent_at=now - DAY, packages={"out": 1, "of": 3})),
+        _day_party(4, "可可测试", now=now, stage="transit", wrote=now - 2 * DAY, mode="human",
+                   shipment=shipment("中通", "7700000000452", "transit", now - 2 * DAY),
+                   sample=sample("YP2611110000002", "SENT", "已发货", carrier="中通", waybill="7700000000452",
+                                 sent_at=now - 2 * DAY)),
+        _day_party(5, "圆圆测试", now=now, stage="published", wrote=now - 1 * DAY - 6 * HOUR,
+                   shipment=shipment("顺丰速运", "SF0000000000518", "delivered", now - 6 * DAY),
+                   sample=sample("YP2611050000001", "SIGNED", "已签收", carrier="顺丰速运", waybill="SF0000000000518",
+                                 sent_at=now - 8 * DAY, signed_at=now - 6 * DAY)),
+        _day_party(6, "小雨测试", now=now, stage="delivered", wrote=now - 3 * HOUR,
+                   shipment=shipment("顺丰速运", "SF0000000000604", "delivered", now - 1 * DAY),
+                   sample=sample("YP2611090000004", "SIGNED", "已签收", carrier="顺丰速运", waybill="SF0000000000604",
+                                 sent_at=now - 3 * DAY, signed_at=now - 1 * DAY)),
+        _day_party(7, "七七测试", now=now, stage="agreed", wrote=now - 9 * HOUR, source="boss_group"),
+        _day_party(8, "安安测试", now=now, stage="talk", wrote=now - 2 * HOUR, unanswered=True, auto=True),
+        _day_party(9, "糖糖测试", now=now, stage="to_ship", wrote=now - 1 * DAY),
+        _day_party(10, "小青测试", now=now, stage="hold", wrote=now - 8 * DAY),
+    ]
+    fresh = ["桃子测试", "米粒测试", "栗子测试", "果冻测试", "布丁测试", "小葵测试", "阿紫测试", "星星测试"]
+    for n, name in enumerate(fresh):
+        parties.append(_day_party(20 + n, name, now=now, registered=now - (n + 1) * 7 * HOUR, auto=True, events=[
+            ("auto_register", "自动登记（新好友，她加我们）", "system", now - (n + 1) * 7 * HOUR)]))
+    parties.append(_day_party(40, "快递测试", now=now, active=False, wrote=now - 5 * DAY))
+    party_of = {p["id"]: p for p in parties}
+
+    def packet(pid, i, kind_label, ago, **kw):
+        return {"id": i, "deal_id": 100 + pid, "party_id": pid, "party_name": party_of[pid]["name"], "status": "pending",
+                "kind": "other", "kind_label": kind_label, "route": "review", "text": "（测试草稿）", "created_at": now - ago,
+                "needs_attention": False, "reason": "", "tool": "message.send", "platform": None, "channel": "wechat",
+                "opening": False, "huopan": False, "handcards": None, "signed": False, **kw}
+
+    pending = [
+        packet(1, 51, "收件信息复述", 20 * 60),
+        packet(1, 52, "寄样单", 18 * 60, tool="jst.sample_order", platform={"label": "聚水潭 · 达人寄样单"}),
+        packet(2, 53, "回复", 45 * 60),
+    ]
+    red = packet(9, 47, "寄样单", 1 * DAY, status="failed", tool="jst.sample_order", decided_at=now - 20 * HOUR,
+                 platform={"label": "聚水潭 · 达人寄样单", "execution": {"finished_at": now - 20 * HOUR}},
+                 error="寄样单没有核验成功：聚水潭里没找到这张单，请到聚水潭寄样管理看一眼")
+    recent = [{"id": 30 + n, "party_id": 20 + n, "party_name": name, "status": "sent", "sent_at": now - (n + 1) * 7 * HOUR + 40 * 60,
+               "kind": "greeting", "kind_label": "打招呼", "text": "（测试开场白）"} for n, name in enumerate(fresh[:5])]
+    recent += [{"id": 45, "party_id": 4, "party_name": "可可测试", "status": "sent", "sent_at": now - 5 * HOUR,
+                "kind": "other", "kind_label": "回复", "text": "（测试）"}]
+    state.update(
+        enabled=True, running=True, worker_kinds=["prm"], mac_online=True, parties=parties, pending=pending,
+        recent=recent, platform_alerts=[red], candidates=[], auto_register=True,
+        night_alerts=[{"deal_id": 107, "party_id": 7, "party_name": "七七测试", "packet": 48,
+                       "text": "夜间已自动回了过渡的话，要注意：她问能不能给坑位费", "at": now - 11 * HOUR, "auto": False}],
+        group_alerts=[],
+        hand_samples=[{"order_no": "YP2611140000009", "platform": "DY", "platform_label": "抖音", "nickname": "豆豆测试",
+                       "party_name": "", "carrier": "顺丰速运", "waybill": "SF0000000000890", "sent_at": now - 4 * HOUR,
+                       "why": "没登记的达人"}],
+        boss_groups={"enabled": True, "why_not": "", "warning": "", "boss": ["老板测试"], "boss_call": "老板",
+                     "waiting": 0, "linked": 3, "pending": [
+                         {"chat": "test_day_group@chatroom", "name": "老板测试&小鹿测试", "found_at": now - 2 * DAY,
+                          "why": "", "size": 4, "members": [{"wxid": "wxid_test_deer", "name": "小鹿测试"},
+                                                            {"wxid": "wxid_test_deer2", "name": "小鹿测试的助理"}]}]},
+        friend_adds=[], buyin_sync_min=0, auto_mode={"on": False, "since": None, "by": ""},
+    )
+    return state
+
+
 class TestPrmPages:
     """待审批 and 合作单 against a running PRM service (in memory: nothing is written to data/)."""
 
@@ -383,6 +492,23 @@ class TestPrmPages:
         yield SimpleNamespace(service=service, sent=sent, relay=relay, clock=clock)
         web_server.register_prm(None)
         relay.stop()
+
+    # 合作单 (2026-11-16): the 进度表 is the page's top card; 「登记达人」 and 「全部名单」 (the old 「已登记的达人」 table) are
+    # closed at first, and so is the 进度表's 「刚加上、还没回的」 (a creator who never wrote is listed there).
+    @staticmethod
+    def _unfold(page, what):
+        """Open 「登记达人」 or 「全部名单」 (its 「展开」)."""
+        button = page.locator(f"button[aria-label='展开{what}']")
+        button.wait_for()
+        button.click()
+
+    @staticmethod
+    def _fresh(page):
+        """Open the 进度表's 「刚加上、还没回的」 (no change when it is open)."""
+        toggle = page.locator(".prm-pg-toggle")
+        toggle.wait_for()
+        if toggle.get_attribute("aria-expanded") != "true":
+            toggle.click()
 
     def test_review_page_shows_the_draft_and_sends_it(self, page, prm):
         # the first draft was superseded by the second message; one waits
@@ -896,9 +1022,15 @@ class TestPrmPages:
     def test_deals_page_registers_and_disables_a_creator(self, page, prm):
         page.goto(f"{BASE_URL}/#/deals", timeout=10000)
         page.wait_for_timeout(1500)
+        row = page.locator(".prm-progress .prm-prow", has_text="小美")             # 进行中: she wrote
+        assert "意向沟通" in row.inner_text() and "AI 建议：收集收件信息" in row.inner_text()
+        assert page.locator("input[aria-label='达人 wxid']").count() == 0          # both cards closed at first
+        assert page.locator(".prm-parties tr").count() == 0
+        self._unfold(page, "全部名单")
+        self._unfold(page, "登记达人")
         text = page.inner_text("body")
-        for expected in ("合作单", "登记达人", "已登记的达人", "小美", "wxid_creator01", "意向沟通", "AI 建议：收集收件信息",
-                         "达人副驾驶", "PRM_COPILOT"):
+        for expected in ("合作单", "登记达人", "全部名单", "已登记的达人 1 位", "小美", "wxid_creator01", "意向沟通",
+                         "AI 建议：收集收件信息", "达人副驾驶", "PRM_COPILOT"):
             assert expected in text
         page.locator("input[aria-label='达人 wxid']").fill("wxid_admin")
         page.locator("input[aria-label='称呼']").fill("管理员")
@@ -940,6 +1072,9 @@ class TestPrmPages:
         try:
             page.goto(f"{BASE_URL}/#/deals", timeout=10000)
             page.wait_for_timeout(1500)
+            todo = page.locator(".prm-todo", has_text="1 位新加的好友还没登记")       # (进度表: 要你处理的)
+            assert "阿花" in todo.inner_text() and page.locator(".prm-new-friend").count() == 0
+            todo.locator("button:has-text('去登记')").click()
             card = page.locator(".prm-new-friend", has_text="阿花")
             text = card.inner_text()
             for expected in ("新好友", "阿花", "wxid_new01", "机器人自动通过的", "验证消息：我是阿花，电话 138****8000"):
@@ -957,6 +1092,7 @@ class TestPrmPages:
             page.wait_for_timeout(1200)
             assert "加好友以来对方发的消息会合成一份草稿" in page.inner_text("body")
             assert prm.service.is_party_chat("wxid_new01") and page.locator(".prm-new-friend").count() == 0
+            assert page.locator(".prm-todo", has_text="新加的好友").count() == 0
             prm.clock.now += SETTLE_SEC + 1
             job = prm.relay.next_job(0, ("prm",))
             assert job["meta"]["new_friend"] == {"from": now - 65, "count": 2}
@@ -983,6 +1119,11 @@ class TestPrmPages:
             assert prm.service.auto_register_friend({"wxid": "wxid_new02", "name": "阿青", "how": "requested"})
             page.goto(f"{BASE_URL}/#/deals", timeout=10000)
             page.wait_for_timeout(1500)
+            self._fresh(page)                                              # she never wrote: 刚加上、还没回的
+            fresh = page.locator(".prm-pg-fresh .prm-prow", has_text="阿青")
+            assert fresh.locator(".tag", has_text="自动登记").count() == 1
+            self._unfold(page, "登记达人")
+            self._unfold(page, "全部名单")
             assert "新好友自动登记已打开" in page.locator(".prm-register").inner_text()
             assert page.locator(".prm-new-friend").count() == 0              # registered: not offered
             row = page.locator(".prm-parties tr", has_text="阿青")
@@ -1011,6 +1152,7 @@ class TestPrmPages:
         page.locator("button[aria-label='展开 小美']").click()
         page.wait_for_timeout(300)
         assert page.locator(".prm-opening").count() == 0                    # she wrote: her messages are drafted
+        self._fresh(page)                                                  # (she never wrote: 刚加上、还没回的)
         page.locator("button[aria-label='展开 小青']").click()
         page.wait_for_timeout(300)
         block = page.locator(".prm-opening")
@@ -1797,6 +1939,7 @@ class TestPrmPages:
         assert (record["aweme_id"], record["nickname"], record["wechat"], record["state"]) == (
             "dy_demo03", "小白", "abcdefgh", "offered")
         assert "到「待审批 › 加微信」确认添加" in page.inner_text("body")
+        self._unfold(page, "登记达人")
         register = page.locator(".prm-register")
         register.locator("input[aria-label='达人 wxid']").fill("wxid_xiaohua")
         register.locator("input[aria-label='称呼']").fill("小花")
@@ -1805,6 +1948,7 @@ class TestPrmPages:
         page.wait_for_timeout(1500)
         party = prm.service.store.party_by_wxid("wxid_xiaohua")
         assert [(l["account"], l["source"]) for l in prm.service.store.creator_links(party["id"])] == [("dy_demo05", "register")]
+        self._fresh(page)
         page.locator("button[aria-label='展开 小花']").click()
         page.wait_for_timeout(500)
         detail = page.locator(".prm-deal")
@@ -1844,6 +1988,7 @@ class TestPrmPages:
                                 "own_greeting": "您好，百应上联系您的～", "added_at": now + 5})
             page.goto(f"{BASE_URL}/#/deals", timeout=10000)
             page.wait_for_timeout(1500)
+            self._unfold(page, "登记达人")
             row = page.locator(".prm-new-friend", has_text="wxid_xiaolu")
             assert "确定是她：百应的小鹿（#1）" in row.inner_text()
             row.locator("button:has-text('选这个')").click()
@@ -2141,10 +2286,12 @@ class TestPrmPages:
 
         self._serve_prm(page, boss)
         page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+        page.locator(".prm-progress .prm-prow", has_text="小美").locator(".tag", has_text="老板介绍").wait_for()
+        self._unfold(page, "全部名单")
         page.locator(".prm-parties tr", has_text="wxid_creator01").locator(".tag", has_text="老板介绍").wait_for()
         assert page.locator(".prm-parties tr", has_text="wxid_test_red").locator(".tag", has_text="老板介绍").count() == 1
         assert page.locator(".prm-parties tr", has_text="wxid_quiet01").locator(".tag", has_text="老板介绍").count() == 0
-        page.locator("button[aria-label='展开 小美']").click()
+        page.locator(".prm-progress button[aria-label='展开 小美']").click()
         block = page.locator(".prm-group")
         since = _time.strftime("%H:%M", _time.localtime(now))
         text = block.inner_text()
@@ -2156,7 +2303,7 @@ class TestPrmPages:
         assert block.locator("button:has-text('群已经不在了')").count() == 1
         # (PRM_BOSS_GROUPS off here: the bot would refuse 「不接了」, so there is none, 2026-11-09)
         assert block.locator("button:has-text('不接了')").count() == 0 and "不接了" not in text
-        page.locator("button[aria-label='展开 小红']").click()                    # a deal with no group: as before
+        page.locator(".prm-parties button[aria-label='展开 小红']").click()       # a deal with no group: as before
         assert page.locator(".prm-group button:has-text('拉三方群')").count() == 1
 
     def test_deals_page_asks_which_member_she_is_in_a_boss_group_and_drops_one_after_asking(self, page, prm):
@@ -2190,6 +2337,12 @@ class TestPrmPages:
         card = page.locator(".prm-boss-groups")
         card.wait_for()
         assert card.bounding_box()["y"] < page.locator(".prm-register").bounding_box()["y"]    # at the top
+        # (进度表, 2026-11-16: each waiting group is a row of 要你处理的, above the card; 「看群」 goes to the card)
+        waiting = page.locator(".prm-progress .prm-todo", has_text="老板拉的群")
+        assert waiting.count() == 2 and "要你选群里哪个是她" in waiting.first.inner_text()
+        assert page.locator(".prm-progress").bounding_box()["y"] < card.bounding_box()["y"]
+        waiting.filter(has_text="老板测试的小群").locator("button:has-text('看群')").click()
+        page.locator(".prm-boss-groups.prm-flash").wait_for()
         text = card.inner_text()
         for expected in ("老板拉的群", "老板（老板测试）", "老板测试的小群", "测试达人", "wxid_test_a", "测试助理",
                          "老板测试的家人群", "测试亲戚", "（没有名字）", "wxid_test_d",
@@ -2203,6 +2356,7 @@ class TestPrmPages:
         first.locator(".prm-boss-member", has_text="测试达人").locator("button:has-text('是她')").click()
         page.get_by_text("已接手「老板测试的小群」：测试达人 登记成达人").wait_for()
         assert posted == [("POST", "pick", {"chat": "test_group_01@chatroom", "wxid": "wxid_test_a"})]
+        page.locator(".prm-progress .prm-todo", has_text="老板测试的小群").wait_for(state="detached")   # (seen to)
         assert page.locator("[role=dialog]").count() == 0                         # 是她: one press, no question
         card.get_by_text("已接手 3 个群", exact=False).wait_for()
         assert card.locator(".prm-boss-group", has_text="老板测试的小群").count() == 0
@@ -2363,7 +2517,7 @@ class TestPrmPages:
             page.locator(".prm-draft").first.wait_for()
             assert "老板拉了" not in page.inner_text("body")
             page.goto(f"{BASE_URL}/#/deals", timeout=10000)
-            page.locator(".prm-parties tr", has_text="wxid_creator01").wait_for()   # (read)
+            page.locator(".prm-progress .prm-prow", has_text="小美").wait_for()   # (read)
             above_the_settings = "".join(page.locator(".page .card:not(.adv-group), .page .note").all_inner_texts())
             assert card.count() == 0 and "老板拉的群" not in above_the_settings
 
@@ -2715,6 +2869,7 @@ class TestPrmPages:
         # (the bot answers it reads no group on this PC: the toast says so, not 「机器人只读」, 2026-11-09)
         block.locator("button:has-text('不接了')").click()
         page.get_by_text("记下了：这个群不接了，群里她的话不再起草；它还是她的三方群，这台电脑读不了群，群里的话交不到她私聊的草稿").wait_for()
+        self._fresh(page)
         page.locator("button[aria-label='展开 小红']").click()
         line = page.locator(".prm-linked-group")
         line.wait_for()
@@ -2876,6 +3031,146 @@ class TestPrmPages:
         assert switch.locator("button[role=switch]").count() == 1
         size = group.locator(".adv-field").filter(has=page.get_by_text("PRM_BOSS_GROUP_MAX", exact=True))
         assert "范围 3–20" in size.inner_text()
+
+    # ── 合作单 · 进度表 (2026-11-16): the made-up day of ``progress_day`` served by interception; names made up ──────
+    def _day(self, page, now, change=None):
+        def serve(state):
+            progress_day(state, now)
+            if change:
+                change(state)
+
+        self._serve_prm(page, serve)
+        page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+        page.locator(".prm-progress .prm-todo").first.wait_for()
+        return page.locator(".prm-progress")
+
+    def test_deals_page_progress_lists_what_waits_first_and_the_creators_in_three_groups(self, page, prm):
+        """The 进度表 is the page's top card: 要你处理的 (a red platform action first, the boss's group waiting for a person,
+        one row of drafts per creator, a holding line, a hand-made order, one she wrote and was never answered, what
+        deals' notices say), 进行中 (furthest first: stage, 寄样 from her sample order, 最后动静, 待办), 刚加上、还没回的
+        closed with its count; the stopped creator only in the full list.  A row opens her deal card under the 进度表,
+        「打开合作单」 too, 「看群」 goes to the 「老板拉的群」 card, 「去待审批」 to 待审批.  Light and dark."""
+        card = self._day(page, prm.clock.now)
+        tops = [page.locator(sel).bounding_box()["y"] for sel in (".prm-progress", ".prm-boss-groups", ".prm-register",
+                                                                    ".prm-parties")]
+        assert tops == sorted(tops)                                              # the page's top card
+        text = card.inner_text()
+        assert "要你处理的 9 件 · 进行中 10 位 · 刚加上、还没回的 8 位 · 已停用 1 位（在下面的全部名单里）" in text
+        assert "快递测试" not in text and "wxid_" not in text
+        todo = card.locator(".prm-todo")
+        assert [t.locator(".tag").inner_text() for t in todo.all()] == [
+            "平台动作", "老板拉的群", "草稿", "草稿", "过渡话", "寄样单", "没回她", "要注意", "要注意"]
+        red = todo.nth(0)
+        assert "need" in red.get_attribute("class") and "糖糖测试 聚水潭 · 达人寄样单要人工处理" in red.inner_text()
+        assert "寄样单没有核验成功" in red.inner_text() and red.locator("button:has-text('去待审批')").count() == 1
+        boss = todo.nth(1).inner_text()
+        assert "「老板测试&小鹿测试」 要你选群里哪个是她" in boss and "看群" in boss
+        assert "小美测试 2 份草稿等你审" in todo.nth(3).inner_text() and "收件信息复述、聚水潭 · 达人寄样单" in todo.nth(3).inner_text()
+        assert "七七测试 夜间自动回了过渡的话" in todo.nth(4).inner_text()
+        assert "豆豆测试 手动建的寄样单发货了，没填进合作单" in todo.nth(5).inner_text()
+        assert "安安测试 她说了话，我们还没正式回过她" in todo.nth(6).inner_text()
+        assert "拆成了 3 个包裹" in todo.nth(8).inner_text() and "木子测试 合作单上的提醒" in todo.nth(8).inner_text()
+        going = card.locator(".prm-pg-going .prm-prow")
+        assert [r.locator("b").first.inner_text() for r in going.all()] == [
+            "圆圆测试", "小雨测试", "可可测试", "糖糖测试", "木子测试", "小美测试", "七七测试", "阿花测试", "安安测试", "小青测试"]
+        muzi = going.filter(has_text="木子测试")
+        assert "待寄出" in muzi.inner_text() and "发了 1/3 包" in muzi.inner_text() and "顺丰速运 SF…0731" in muzi.inner_text()
+        assert "拆成了 3 个包裹，发出了 1 个" in muzi.locator("td").nth(2).get_attribute("title")
+        assert "聚水潭寄样单 YP2611120000003 拆成了 3" in muzi.locator(".prm-pcell-todo").inner_text()
+        assert "已签收" in going.filter(has_text="圆圆测试").locator("td").nth(2).inner_text()
+        keke = going.filter(has_text="可可测试").inner_text()
+        assert "人工接管" in keke and "运输中" in keke and "中通 …0452" in keke and "· 我们" in keke
+        xiaomei = going.filter(has_text="小美测试").inner_text()
+        assert "收集收件信息" in xiaomei and "寄样单草稿等你审" in xiaomei and "2 份草稿等你审" in xiaomei and "· 她" in xiaomei
+        assert going.filter(has_text="小青测试").locator("td").nth(2).inner_text() == "—"
+        assert going.filter(has_text="七七测试").locator(".tag", has_text="老板介绍").count() == 1
+        # 刚加上、还没回的: closed, its count; opened, newest first, the 开场白 we sent
+        fresh = card.locator(".prm-pg-fresh")
+        toggle = fresh.locator(".prm-pg-toggle")
+        assert "8 位" in toggle.inner_text() and toggle.get_attribute("aria-expanded") == "false"
+        assert fresh.locator(".prm-prow").count() == 0
+        toggle.click()
+        rows = fresh.locator(".prm-prow")
+        assert [r.locator("b").first.inner_text() for r in rows.all()] == [
+            "桃子测试", "米粒测试", "栗子测试", "果冻测试", "布丁测试", "小葵测试", "阿紫测试", "星星测试"]
+        assert "· 我们" in rows.first.inner_text() and rows.first.locator(".tag", has_text="自动登记").count() == 1
+        assert "自动登记（新好友，她加我们）" in rows.last.inner_text()
+        toggle.click()
+        assert fresh.locator(".prm-prow").count() == 0
+        # a row opens her deal card under the 进度表; again closes it
+        muzi.locator("td").nth(1).click()
+        deal = page.locator(".prm-deal-card")
+        assert "木子测试 的合作单" in deal.inner_text()
+        assert card.bounding_box()["y"] < deal.bounding_box()["y"] < page.locator(".prm-boss-groups").bounding_box()["y"]
+        assert muzi.locator("button[aria-label='收起 木子测试']").get_attribute("aria-expanded") == "true"
+        muzi.locator("button[aria-label='收起 木子测试']").click()
+        deal.wait_for(state="detached")
+        todo.filter(has_text="安安测试").locator("button:has-text('打开合作单')").click()
+        assert "安安测试 的合作单" in deal.inner_text() and "她说过话" in page.locator(".prm-opening").inner_text()
+        todo.nth(1).locator("button:has-text('看群')").click()
+        page.locator(".prm-boss-groups.prm-flash").wait_for()
+        # the full list: everybody, the stopped one with 恢复
+        self._unfold(page, "全部名单")
+        assert page.locator(".prm-parties tbody tr").count() == 19
+        stopped = page.locator(".prm-parties tr", has_text="快递测试")
+        assert "已停用" in stopped.inner_text() and stopped.locator("button:has-text('恢复')").count() == 1
+        # light and dark
+        light = red.evaluate("e => getComputedStyle(e).backgroundColor")
+        page.locator('button[title*="切换"]').first.click()
+        page.wait_for_timeout(300)
+        assert red.evaluate("e => getComputedStyle(e).backgroundColor") != light
+        page.locator('button[title*="切换"]').first.click()
+        red.locator("button:has-text('去待审批')").click()
+        page.wait_for_url("**/#/review")
+
+    def test_deals_page_progress_says_when_nothing_waits_and_who_is_not_under_way(self, page, prm):
+        """Empty: 要你处理的 says there is nothing to do, 进行中 that nobody is registered (or nobody under way yet), 刚加上、
+        还没回的 counts 0 and says so opened; a creator who never wrote and is at the start is there, not under way."""
+        variant = {"parties": []}
+
+        def serve(state):
+            state.update(pending=[], platform_alerts=[], night_alerts=[], group_alerts=[], hand_samples=[],
+                         candidates=[], friend_adds=[])
+            for p in state["parties"]:                                    # 小美 never wrote, nothing on her deal
+                p["deal"].update(last_message_at=None, stage="talk", stage_proposal="", attention="", events=[],
+                                 unanswered=False)
+            state.update(variant)
+
+        self._serve_prm(page, serve)
+        page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+        card = page.locator(".prm-progress")
+        card.get_by_text("现在没有要你处理的事").wait_for()
+        assert "还没有登记达人：在下面的「登记达人」里登记。" in card.inner_text()
+        assert "刚加上、还没回的 0 位" in card.inner_text() and card.locator(".prm-todo, .prm-prow").count() == 0
+        card.locator(".prm-pg-toggle").click()
+        card.get_by_text("没有刚加上、还没回的达人。").wait_for()
+        variant.clear()
+        page.reload()
+        card.get_by_text("还没有进行中的达人：她回了话、寄了样，就会出现在这里。").wait_for()
+        assert "现在没有要你处理的事" in card.inner_text() and "刚加上、还没回的 1 位" in card.inner_text()
+        self._fresh(page)
+        assert card.locator(".prm-pg-fresh .prm-prow", has_text="小美").count() == 1
+
+    def test_deals_page_progress_fits_a_phone(self, page, prm):
+        """390 px wide: no sideways scroll of the page (the tables become stacked rows inside the card), every row
+        inside the card, the deal card opens from a row all the same."""
+        page.set_viewport_size({"width": 390, "height": 844})
+        card = self._day(page, prm.clock.now)
+        self._fresh(page)
+        widths = "[document.documentElement.scrollWidth, document.documentElement.clientWidth," \
+                 " document.querySelector('.main-scroll').scrollWidth, document.querySelector('.main-scroll').clientWidth]"
+        page_w, page_cw, main_w, main_cw = page.evaluate(widths)
+        assert page_w <= page_cw and main_w <= main_cw
+        box = card.bounding_box()
+        for row in card.locator(".prm-todo, .prm-prow").all():
+            b = row.bounding_box()
+            assert box["x"] <= b["x"] and b["x"] + b["width"] <= box["x"] + box["width"] + 0.5, b
+        assert card.locator(".prm-pg-going thead").is_hidden()
+        card.locator(".prm-pg-going .prm-prow", has_text="木子测试").locator("td").nth(1).click()
+        page.locator(".prm-deal-card", has_text="木子测试 的合作单").wait_for()
+        page_w, page_cw, main_w, main_cw = page.evaluate(widths)
+        assert page_w <= page_cw and main_w <= main_cw
+
 
 class TestWechatGapAlert:
     """电脑微信掉线的提醒（Windows：机器人自己记的，副驾驶模式的控制台也有）：每页顶上一直显示到运营点「看过了」，
