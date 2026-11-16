@@ -84,6 +84,14 @@ GROUPS: list[dict] = [
              "label": "进度提醒间隔", "unit": "分钟",
              "help": "任务做得久时，每隔这么久发一条进度（做到第几步、正在改哪个文件）；排过队的任务开始时也说一声。填 0 = 只发回执和结果。",
              "requires": [{"key": "CLAUDE_RELAY", "is": "on", "text": "中转打开时才用"}]},
+            # 读聊天 (src/relay/peek.py, 2026-11-16)
+            {"key": "CLAUDE_RELAY_READ_CHATS", "type": "text", "default": "", "empty_ok": True, "platform": WCDB_ONLY,
+             "placeholder": "空着：Mac 读不了这个号的聊天", "label": "Mac 能读哪些聊天",
+             "help": "Mac 上的 Claude 用 tools/claude_relay/peek.py 直接读这个微信号的聊天（只读：看老板转来的聊天记录、"
+                     "图片，不用再转发、截图）。填 * = 所有聊天；或者写聊天在微信里显示的名字（备注、群名），逗号隔开，"
+                     "最多 50 个，就只能读这几个；空着 = 关，和以前一样。读的时候什么都不改：不算看过、不起草、不回。"
+                     "改完要重启机器人。",
+             "requires": [{"key": "CLAUDE_RELAY", "is": "on", "text": "中转打开时才用"}]},
         ],
     },
     {

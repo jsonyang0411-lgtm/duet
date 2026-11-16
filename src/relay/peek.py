@@ -1,0 +1,245 @@
+"""读聊天 (CLAUDE_RELAY_READ_CHATS, 2026-11-16): the Mac reads a chat of this WeChat account on request, read-only.
+
+The boss forwards things to the business account (a 聊天记录 with a sample order in it, pictures); an operator used to
+forward them on to their own WeChat and paste screenshots into a Claude Code session.  Now that session asks the bot
+(tools/claude_relay/peek.py) over the relay's HTTP server, with the relay's token:
+
+    GET /relay/chats?q=<text>&limit=<n>        {"chats": [{"ref", "name", "kind", "last_at"}]}
+    GET /relay/chat?ref=<ref> | ?name=<name>   &last=<n>&before=<ts>
+                                               {"chat": {"ref", "name", "kind"}, "lines": [...], "more": bool}
+    GET /relay/chat/image?ref=<ref>&id=<id>    the picture's bytes
+
+``ref`` is an opaque short handle, never the chat's id: the first REF_CHARS hex characters of HMAC-SHA256(token, chat
+id), found again by computing it over the session list now (nothing is kept).  The lines are the backend's
+(WcdbBackend.chat_lines: who, when, what kind, the words, a forwarded 聊天记录 whole).  Nothing the bot does changes: a
+peek marks nothing seen and hands nothing to the route, PRM or the dedup sets.
+
+The switch (``setting``): off (the default) and every backend without the readers (the Mac's edge side, the macOS
+backends) answer the three paths 404 ``{"error": "not found"}``, as an unknown path, so an older bot looks the same;
+``*`` = every chat; a list of names = only those chats (a name compared as WeChat's search would: ``_name_key``).  At
+most RATE_MAX reads a minute (429 beyond): a runaway loop on the Mac cannot hammer WeChat's database.  Every read
+logs one INFO line: the chat id's first characters, how many lines or which message's picture, the client's address;
+never a name or a word.
+"""
+
+from __future__ import annotations
+
+import collections
+import hashlib
+import hmac
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from ..config import read_chats_names
+
+logger = logging.getLogger(__name__)
+
+FEATURE = "chat_peek:1"          # GET /relay/health ``features`` while a reader is there (ClaudeRelay.set_chat_reader)
+PATHS = ("/relay/chats", "/relay/chat", "/relay/chat/image")
+READER_METHODS = ("recent_chats", "chat_lines", "chat_image")
+REF_CHARS = 12
+RATE_MAX = 60                    # reads (any of the three paths) a minute, for the whole bot
+RATE_WINDOW_SEC = 60.0
+LIST_DEFAULT, LIST_MAX = 20, 100
+LAST_DEFAULT, LAST_MAX = 30, 200
+QUERY_CHARS = 40
+PICTURE_MAX_BYTES = 20 * 1024 * 1024
+NOT_FOUND = {"error": "not found"}                     # off / no reader: exactly an unknown path's answer
+UNREADABLE = {"error": "unreadable", "why": "Windows 上的机器人现在读不了微信的数据库（微信没登录、刚升级或正在重开），过一会儿再试"}
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """Which chats may be read: ``every`` (``*``), else the ``keys`` of the names CLAUDE_RELAY_READ_CHATS lists."""
+    every: bool
+    keys: frozenset
+
+    def admits(self, name: str) -> bool:
+        return self.every or (bool(name_key(name)) and name_key(name) in self.keys)
+
+
+def name_key(name: str) -> str:
+    """A chat name as compared here (WcdbBackend ``_name_key``: no spaces, no case)."""
+    return "".join(str(name or "").split()).casefold()
+
+
+def setting(config) -> Optional[Allowed]:
+    """CLAUDE_RELAY_READ_CHATS as it counts: None = off (unset, ``off``, CLAUDE_RELAY off, or the Mac's edge side:
+    WECHAT_BACKEND=edge has no database to read); else the chats allowed.  A config object without it: off."""
+    if str(getattr(config, "claude_relay", "off") or "off") != "on":
+        return None
+    if str(getattr(config, "wechat_backend", "") or "") == "edge":
+        return None
+    names = read_chats_names(getattr(config, "claude_relay_read_chats", ""))
+    if names is None:
+        return None
+    if names == ["*"]:
+        return Allowed(True, frozenset())
+    return Allowed(False, frozenset(name_key(name) for name in names if name_key(name)))
+
+
+def chat_ref(token: str, chat: str) -> str:
+    """A chat's opaque handle: the first REF_CHARS hex characters of HMAC-SHA256(token, chat id)."""
+    return hmac.new(str(token or "").encode("utf-8"), str(chat or "").encode("utf-8"),
+                    hashlib.sha256).hexdigest()[:REF_CHARS]
+
+
+def _number(query: dict, key: str, default, low, high, cast=int):
+    """A query parameter as a number in [low, high]; ``default`` when it is not there; None when it is no number."""
+    raw = (query.get(key) or [""])[0].strip()
+    if not raw:
+        return default
+    try:
+        value = cast(raw)
+    except ValueError:
+        return None
+    if value != value or value in (float("inf"), float("-inf")):      # (NaN, infinity)
+        return None
+    return min(high, max(low, value))
+
+
+class ChatPeek:
+    """The three reads (``answer``) over a reader (``attach``: a backend with READER_METHODS), within the switch."""
+
+    def __init__(self, config, token: str, *, clock: Callable[[], float] = time.monotonic):
+        self.allowed = setting(config)
+        self._token = str(token or "")
+        self._clock = clock
+        self._reader = None
+        self._reads: collections.deque = collections.deque()
+        self._lock = threading.Lock()
+
+    @property
+    def on(self) -> bool:
+        """The switch is on and a reader is attached: the three paths answer."""
+        return self.allowed is not None and self._reader is not None
+
+    def attach(self, reader) -> bool:
+        """Read through ``reader`` (WcdbBackend); False (and nothing attached) for one without the readers."""
+        if reader is None or not all(callable(getattr(reader, name, None)) for name in READER_METHODS):
+            self._reader = None
+            return False
+        self._reader = reader
+        return True
+
+    def answer(self, path: str, query: dict, client: str = "") -> tuple[int, Optional[dict], Optional[str]]:
+        """``(status, body, file)`` for a GET of one of PATHS: a JSON body, or the picture's path to stream
+        (``file``)."""
+        if not self.on or path not in PATHS:
+            return 404, dict(NOT_FOUND), None
+        wait = self._spend()
+        if wait:
+            logger.warning("CLAUDE_RELAY_READ_CHATS: more than %d reads a minute from %s; refused for %d s",
+                           RATE_MAX, client or "?", wait)
+            return 429, {"error": "too many reads", "retry_after": wait,
+                         "why": f"一分钟最多读 {RATE_MAX} 次，{wait} 秒以后再试"}, None
+        try:
+            if path == "/relay/chats":
+                return self._chats(query, client)
+            if path == "/relay/chat":
+                return self._chat(query, client)
+            return self._image(query, client)
+        except Exception:
+            logger.exception("CLAUDE_RELAY_READ_CHATS: a read failed")
+            return 500, {"error": "failed", "why": "Windows 上的机器人读的时候出错了（详见它的日志）"}, None
+
+    # ── the three reads ──────────────────────────────────────────────────
+
+    def _chats(self, query: dict, client: str):
+        words = " ".join((query.get("q") or [""])[0].split())[:QUERY_CHARS]
+        limit = _number(query, "limit", LIST_DEFAULT, 1, LIST_MAX)
+        if limit is None:
+            return 400, {"error": "bad request", "why": "limit 要是数字"}, None
+        chats = self._reader.recent_chats(limit=0, query=words)
+        if chats is None:
+            return 503, dict(UNREADABLE), None
+        shown = [self._out(chat, last_at=True) for chat in chats if self.allowed.admits(chat.get("name", ""))][:limit]
+        logger.info("CLAUDE_RELAY_READ_CHATS: %d chat(s) listed for %s%s", len(shown), client or "?",
+                    " (by words)" if words else "")
+        return 200, {"chats": shown}, None
+
+    def _chat(self, query: dict, client: str):
+        last = _number(query, "last", LAST_DEFAULT, 1, LAST_MAX)
+        before = _number(query, "before", None, 0, 1e12, float)
+        if last is None or ((query.get("before") or [""])[0].strip() and before is None):
+            return 400, {"error": "bad request", "why": "last 和 before 要是数字"}, None
+        status, found = self._find(query)
+        if status != 200:
+            return status, found, None
+        read = self._reader.chat_lines(found["chat"], last, before)
+        if read is None:
+            return 503, dict(UNREADABLE), None
+        lines = [line for line in read.get("lines") or [] if isinstance(line, dict)]
+        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s… read, %d line(s)%s, for %s", str(found["chat"])[:8],
+                    len(lines), " (more before them)" if read.get("more") else "", client or "?")
+        return 200, {"chat": self._out(found), "lines": lines, "more": bool(read.get("more"))}, None
+
+    def _image(self, query: dict, client: str):
+        message_id = (query.get("id") or [""])[0].strip()
+        if not message_id or len(message_id) > 64:
+            return 404, {"error": "not found", "why": "要带消息的 id"}, None
+        status, found = self._find(query, by_name=False)
+        if status != 200:
+            return status, found, None
+        path = self._reader.chat_image(found["chat"], message_id)
+        try:
+            size = os.path.getsize(path) if path else -1
+        except OSError:
+            size = -1
+        if not 0 < size <= PICTURE_MAX_BYTES:
+            return 404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到（可能还没下载，或者超过 20 MB）"}, None
+        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, the picture of message %s… (%d KB) for %s",
+                    str(found["chat"])[:8], message_id[:12], max(1, size // 1024), client or "?")
+        return 200, None, path
+
+    # ── helpers ──────────────────────────────────────────────────────────
+
+    def _find(self, query: dict, by_name: bool = True) -> tuple[int, dict]:
+        """``(200, chat)`` of ``ref`` (or, ``by_name``, of ``name``: compared as WeChat's search would), else the
+        status and body: 400 without either, 403 not allowed by the switch, 404 unknown, 409 a name of two chats, 503
+        the database cannot be read."""
+        ref = (query.get("ref") or [""])[0].strip().lower()
+        name = " ".join((query.get("name") or [""])[0].split()) if by_name else ""
+        if not ref and not name:
+            return (400 if by_name else 404), {"error": "bad request", "why": "要带 ref（或者 name）"}
+        if name and not ref and not self.allowed.admits(name):
+            return 403, {"error": "not allowed", "why": f"Windows 的 CLAUDE_RELAY_READ_CHATS 里没有「{name}」：只能读那里列出的聊天"}
+        chats = self._reader.recent_chats(limit=0)
+        if chats is None:
+            return 503, dict(UNREADABLE)
+        if ref:
+            found = [chat for chat in chats if chat_ref(self._token, chat.get("chat", "")) == ref]
+        else:
+            found = [chat for chat in chats if name_key(chat.get("name", "")) == name_key(name)]
+        if not found:
+            said = f"ref {ref}" if ref else f"「{name}」"
+            return 404, {"error": "not found", "why": f"这个号的聊天列表里没有 {said}（先用 chats 列一下）"}
+        if len(found) > 1:
+            return 409, {"error": "ambiguous", "why": f"叫「{name}」的聊天不止一个：用 ref 选一个",
+                         "candidates": [self._out(chat) for chat in found]}
+        if not self.allowed.admits(found[0].get("name", "")):
+            return 403, {"error": "not allowed", "why": "Windows 的 CLAUDE_RELAY_READ_CHATS 里没有这个聊天：只能读那里列出的聊天"}
+        return 200, found[0]
+
+    def _out(self, chat: dict, last_at: bool = False) -> dict:
+        """A chat as the Mac gets it: its ref, never its id."""
+        out = {"ref": chat_ref(self._token, chat.get("chat", "")), "name": str(chat.get("name") or ""),
+               "kind": "group" if chat.get("kind") == "group" else "private"}
+        if last_at:
+            out["last_at"] = chat.get("last_at")
+        return out
+
+    def _spend(self) -> int:
+        """One read of RATE_MAX a minute: 0 when it may go, else the seconds until one may (nothing spent)."""
+        now = self._clock()
+        with self._lock:
+            while self._reads and now - self._reads[0] >= RATE_WINDOW_SEC:
+                self._reads.popleft()
+            if len(self._reads) >= RATE_MAX:
+                return max(1, int(RATE_WINDOW_SEC - (now - self._reads[0])) + 1)
+            self._reads.append(now)
+            return 0

@@ -43,6 +43,7 @@ from typing import Callable, Optional
 from .attachments import HOLD_SEC, KINDS, Held, attachment_kind, resolve
 from .commands import RelayCommand, parse, parse_answer, prefix_pattern
 from .link import VIA as LINK_VIA, PeerLog
+from .peek import FEATURE as PEEK_FEATURE, ChatPeek, setting as peek_setting
 from .store import ADMIN, FINAL_STATES, KINDS as JOB_KINDS, PRM, RelayStore
 
 logger = logging.getLogger(__name__)
@@ -207,6 +208,10 @@ class ClaudeRelay:
         # PRM_EDGE: the WeChat edge answers /edge/* on this server (attach_edge).
         self.edge = None
         self.edge_token = b""
+        # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads a chat of this account; None while the
+        # switch is off (its paths then answer as unknown ones), a reader is attached by set_chat_reader
+        self.peek: Optional[ChatPeek] = (ChatPeek(config, str(getattr(config, "claude_relay_token", "") or ""))
+                                         if peek_setting(config) is not None else None)
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -214,6 +219,24 @@ class ClaudeRelay:
         """Let ``edge`` (src/edge EdgeService) answer /edge/* here with ``token``; None detaches."""
         self.edge = edge
         self.edge_token = str(token or "").encode() if edge is not None else b""
+
+    def set_chat_reader(self, reader) -> bool:
+        """读聊天 (CLAUDE_RELAY_READ_CHATS): read the chats the Mac asks for through ``reader`` (WcdbBackend's
+        ``recent_chats`` / ``chat_lines`` / ``chat_image``) and announce PEEK_FEATURE in GET /relay/health.  False, and
+        nothing announced, while the switch is off or for a backend without those readers (the Mac's edge side, the
+        macOS backends: the paths stay 404)."""
+        if self.peek is None:
+            return False
+        if not self.peek.attach(reader):
+            logger.warning("CLAUDE_RELAY_READ_CHATS is set, but this WeChat backend cannot read chats beside its poll "
+                           "loop: the Mac cannot read any")
+            return False
+        if PEEK_FEATURE not in self.features:
+            self.features.append(PEEK_FEATURE)
+        allowed = self.peek.allowed
+        logger.info("CLAUDE_RELAY_READ_CHATS: the Mac may read %s of this account (read-only)",
+                    "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
+        return True
 
     def start(self) -> None:
         """The delivery thread, then the HTTP server (an OSError there is the caller's to log)."""

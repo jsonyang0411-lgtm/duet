@@ -13,12 +13,19 @@ cannot be read (``partial``).
 readable: the message stays what it was, 「[聊天记录] <title>」).  src/edge/text.py makes it one line
 (``record_line``); PRM hides the bosses' names in it where they never go to the Mac (src/prm/boss_groups.py
 ``record_msg``).  Never raises; reads at most RECORD_XML_MAX characters of XML.
+
+``whole`` (读聊天, CLAUDE_RELAY_READ_CHATS, 2026-11-16: the Mac reads a chat on request, src/relay/peek.py) gives the
+same record entry by entry, not cut into one line: who, when (``<sourcetime>``, as WeChat wrote it), what kind of
+message, its words with their line breaks, and a 聊天记录 forwarded inside it as a record of its own
+(``<recordxml>``), so an operator reads what the boss forwarded as he would on the phone.  A picture inside a record
+is 「[图片]」 only: fetching it is a later step.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
@@ -39,6 +46,15 @@ ITEM_LABELS = {"2": "图片", "3": "语音", "4": "视频", "5": "链接", "6": 
 _TITLED = {"链接", "位置", "音乐", "聊天记录"}       # told with their title after the label
 _LOGGED: set = set()                                # records whose trouble was logged (each once: they are read again)
 LOGGED_KEEP = 500
+# ``whole``: a record read for a person (读聊天), not squeezed into a draft's line.  Bounds that only guard against a
+# runaway XML: WeChat forwards at most a few hundred messages at once, and a text message is far shorter.
+WHOLE_ITEMS = 500               # the entries kept of one record (the first ones)
+WHOLE_TEXT_CHARS = 5000         # one entry's words
+WHOLE_NAME_CHARS = 60
+WHOLE_DEPTH = 3                 # a 聊天记录 inside one inside one ... deeper than this: its title only
+# an entry's kind, by WeChat's favourite types (the rest: "other")
+ENTRY_KINDS = {"1": "text", "2": "image", "3": "voice", "4": "video", "5": "link", "6": "location", "7": "music",
+               "8": "file", "15": "video", NESTED: "record"}
 
 
 def _clean(text, limit: int) -> str:
@@ -102,8 +118,13 @@ def _recordinfo(appmsg: ET.Element) -> Optional[ET.Element]:
 
 def _preview(appmsg: ET.Element) -> list[dict]:
     """The items of the appmsg's ``<des>`` preview, 「名字: 话」 a line (a line without a name: the words only)."""
+    return _preview_lines(str(appmsg.findtext("des", default="") or ""))
+
+
+def _preview_lines(text: str) -> list[dict]:
+    """``_preview`` of a text: a record's ``<des>``, or a nested record's ``<datadesc>`` (``whole``)."""
     items = []
-    for line in str(appmsg.findtext("des", default="") or "").splitlines():
+    for line in str(text or "").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -169,4 +190,114 @@ def parse(appmsg: Optional[ET.Element]) -> Optional[dict]:
         return None
     except Exception:
         logger.debug("A forwarded 聊天记录 could not be read", exc_info=True)
+        return None
+
+
+# ── 读聊天: a record read whole (src/relay/peek.py) ────────────────────────────────────────────────────────────────
+
+def _whole_text(text) -> str:
+    """A text entry's words as written: each line's runs of white space one space, its line breaks kept (blank lines at
+    either end dropped), at most WHOLE_TEXT_CHARS (cut with 「…」)."""
+    lines = [" ".join(line.split()) for line in str(text or "").splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    said = "\n".join(lines)
+    return said if len(said) <= WHOLE_TEXT_CHARS else said[:WHOLE_TEXT_CHARS - 1].rstrip() + "…"
+
+
+def _entry_at(item: ET.Element) -> str:
+    """When the forwarded message was written, as the record says: its ``<sourcetime>`` as WeChat wrote it
+    (「2026-11-6 10:20」), else its ``<srcMsgCreateTime>`` (seconds) in this PC's time; "" when it has neither."""
+    said = _clean(_text(item, "sourcetime"), 40)
+    if said:
+        return said
+    try:
+        stamp = int(_text(item, "srcMsgCreateTime") or 0)
+    except ValueError:
+        stamp = 0
+    if stamp > 1e11:                                     # (milliseconds)
+        stamp //= 1000
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)) if stamp > 0 else ""
+
+
+def _entry(item: ET.Element, depth: int) -> dict:
+    """One forwarded message of a record read whole: ``{"who", "at", "kind", "text"}`` (``kind``: ENTRY_KINDS, else
+    "other"; a text's words whole, any other kind its short line, 「[图片]」 …) and, for a 聊天记录 inside it, ``record``
+    (``whole``'s shape) when its contents can be read."""
+    kind = ENTRY_KINDS.get(str(item.get("datatype") or "").strip(), "other")
+    text = (_whole_text(_text(item, "datadesc")) or "[消息]") if kind == "text" else _item_words(item)
+    entry = {"who": _clean(_text(item, "sourcename"), WHOLE_NAME_CHARS), "at": _entry_at(item), "kind": kind,
+             "text": text}
+    if kind == "record":
+        nested = _nested(item, depth + 1)
+        if nested is not None:
+            entry["record"] = nested
+    return entry
+
+
+def _whole_of(info: ET.Element, depth: int, title: str) -> Optional[dict]:
+    """The entries of a ``<recordinfo>`` (``whole``), None when it has none."""
+    data = info.find("datalist")
+    nodes = [n for n in (list(data) if data is not None else []) if n.tag == "dataitem"]
+    entries = [_entry(n, depth) for n in nodes[:WHOLE_ITEMS]]
+    if not entries:
+        return None
+    try:
+        count = int(str(data.get("count") or "").strip()) if data is not None else 0
+    except ValueError:
+        count = 0
+    return {"title": _clean(_text(info, "title") or title, TITLE_CHARS), "count": max(count, len(nodes)),
+            "partial": False, "entries": entries}
+
+
+def _from_preview(items: list[dict], title: str) -> Optional[dict]:
+    """``whole``'s shape of a preview's lines (only the first few messages, ``partial``)."""
+    if not items:
+        return None
+    return {"title": title, "count": len(items), "partial": True,
+            "entries": [{"who": i["name"], "at": "", "kind": "text", "text": i["text"]} for i in items]}
+
+
+def _nested(item: ET.Element, depth: int) -> Optional[dict]:
+    """A 聊天记录 forwarded inside a record: its own ``<recordinfo>`` (WeChat writes it in the item's ``<recordxml>``, as
+    XML or as text), else the lines of its ``<datadesc>`` preview; None deeper than WHOLE_DEPTH or with nothing in
+    it."""
+    if depth > WHOLE_DEPTH:
+        return None
+    title = _clean(_text(item, "datatitle"), TITLE_CHARS)
+    info = item.find("recordxml/recordinfo")
+    if info is None:
+        raw = str(item.findtext("recordxml", default="") or "").strip()
+        if raw and len(raw) <= RECORD_XML_MAX:
+            try:
+                root = ET.fromstring(raw)
+                info = root if root.tag == "recordinfo" else root.find(".//recordinfo")
+            except ET.ParseError:
+                info = None
+    found = _whole_of(info, depth, title) if info is not None else None
+    return found or _from_preview(_preview_lines(_text(item, "datadesc")), title)
+
+
+def whole(appmsg: Optional[ET.Element]) -> Optional[dict]:
+    """A forwarded 聊天记录 entry by entry, for a person to read (读聊天): ``{"title", "count", "partial", "entries":
+    [{"who", "at", "kind", "text", "record"?}]}``.  Unlike ``parse`` nothing is squeezed: a text keeps its line breaks
+    and up to WHOLE_TEXT_CHARS, up to WHOLE_ITEMS entries are kept (``count`` says how many it holds), and a record
+    inside it is an entry with its own ``record`` (up to WHOLE_DEPTH deep).  A picture in it is 「[图片]」.  Only the
+    ``<des>`` preview readable: those lines, ``partial`` (logged once as ``parse`` does).  None for another appmsg or
+    a record with nothing readable.  Never raises."""
+    try:
+        if appmsg is None or _text(appmsg, "type") != RECORD_APPMSG:
+            return None
+        info = _recordinfo(appmsg)
+        title = _clean(_text(info, "title") or _text(appmsg, "title"), TITLE_CHARS)
+        found = _whole_of(info, 1, title) if info is not None else None
+        if found is not None:
+            return found
+        items = _preview(appmsg)
+        _log_once(appmsg, f"its preview gives {len(items)} line(s)" if items else "only its title is told")
+        return _from_preview(items, title)
+    except Exception:
+        logger.debug("A forwarded 聊天记录 could not be read whole", exc_info=True)
         return None
