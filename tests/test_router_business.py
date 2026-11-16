@@ -58,6 +58,8 @@ GROUP_MESSAGES = [
     dict(content="接群 1", sender_id=ADMIN, sender_name="管理员"),
     dict(content="是 1", sender_id=ADMIN, sender_name="管理员"),
     dict(content="不接群 测试群", sender_id=ADMIN, sender_name="管理员"),
+    dict(content="是她 1", sender_id=ADMIN, sender_name="管理员"),            # 加微信在微信里's answers (2026-11-16)
+    dict(content="不是她 1", sender_id=ADMIN, sender_name="管理员"),
     dict(content=f"@{BOT} 帮助", sender_id=ADMIN, sender_name="管理员", is_at_mentioned=True),
     dict(content="\"新人\"加入了群聊", is_system_join=True, new_member_id="wxid_new"),
     dict(content="[图片]", msg_type=3),
@@ -304,7 +306,7 @@ class NoStrangerIsEverAnswered(GatewayCase):
     def test_a_private_chat_that_is_no_task_ends_in_silence(self):
         router = self.gateway()
         for i, text in enumerate(("你好", "在吗？", "cc 跑一下测试", "帮助", "同意好友", "总结一下", "加达人 1", "待加达人",
-                                  "接群", "接群 1", "是 1", "不接", "不接群 测试群")):
+                                  "接群", "接群 1", "是 1", "不接", "不接群 测试群", "是她 1", "不是她 1")):
             assert router.handle(private_msg(f"p{i}", text)) is None, text
         assert self.jobs() == 0
 

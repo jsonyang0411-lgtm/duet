@@ -523,7 +523,7 @@ class Bot:
     def _wire_friend_adds(self, config, backend, admin_handler, prm) -> None:
         """加百应达人微信 (src/prm/friend_adds.py): the admin handler (``add_friend_checked``; no friend manager, as on the
         Mac: nothing is added there, the number can be copied), the auto-accept service (its pause stops every add)
-        and the admin's notifier; the admin's commands.  三方群 (src/prm/three_party.py): the admin handler
+        and the admin's notifier; the admin's commands (加微信在微信里's 是她 N / 不是她 N while its switches count).  三方群 (src/prm/three_party.py): the admin handler
         (``create_group_checked``), the auto-accept service and the backend.  接手任何合作群 (src/prm/group_link.py): the
         admin's 「接群」 commands.  Without the PRM nothing is wired."""
         if prm is None:
@@ -541,6 +541,10 @@ class Bot:
         commands = getattr(prm, "deal_commands", None)
         if commands is not None and commands.on:
             admin_handler.set_deal_commands(commands)
+        # 加微信在微信里 (src/prm/friend_add_wechat.py, PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT): 是她 N / 不是她 N
+        answers = getattr(prm, "friend_add_wechat", None)
+        if answers is not None and answers.on:
+            admin_handler.set_friend_add_answers(answers)
 
     @staticmethod
     def _admin_notifier(config, backend):
@@ -574,6 +578,12 @@ class Bot:
         deal_help = ""
         if getattr(config, "prm_copilot", "off") == "on" and getattr(config, "prm_wechat_commands", "off") == "on":
             from .prm.admin_commands import RELAY_LINE as deal_help
+        # 加微信在微信里 (src/prm/friend_add_wechat.py): 是她 N / 不是她 N named too while its switches count
+        if getattr(config, "prm_copilot", "off") == "on":
+            from .prm.friend_adds import wechat_switches
+            if any(wechat_switches(config)):
+                from .prm.friend_add_wechat import RELAY_LINE as friend_help
+                deal_help += friend_help
         relay = ClaudeRelay(config, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                             reserved=is_command, extra_help=RELAY_HELP + deal_help if is_command else "")
         try:

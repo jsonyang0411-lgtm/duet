@@ -49,8 +49,15 @@ greeting, word for word, used by no other open record (only a ``{昵称}`` templ
 2026-11-03 the default has no nickname, so the remark is what tells her apart); ``likely``: she accepted our
 request and this is the only one waiting for that, or a friend appeared within 2 minutes of an add that saw no application window; ``possible``: she
 added us and her greeting names her 百应 nickname, her 抖音号 or 百应 / 抖音 / 邀约, or her WeChat name is like her 百应
-nickname) and why.  Never more: linking is always an operator's 「是她，登记并关联」 (user, 2026-10-29); 「不是她」
-clears it and that friend is not offered for the record again.
+nickname) and why.  Never more: linking is an operator's 「是她，登记并关联」 (user, 2026-10-29); 「不是她」 clears it and
+that friend is not offered for the record again.  Two new friends as sure for one record: the one it holds is marked
+``tie`` (nobody links it by itself).
+
+加微信在微信里 (2026-11-16, src/prm/friend_add_wechat.py): with PRM_FRIEND_ADD_AUTO_LINK on the bot itself links a
+candidate it is sure of (``link`` with ``auto``: the record's ``reason`` AUTO_REASON, what the link changed kept in its
+candidate's ``auto`` so that the admin's 「不是她 N」 can undo it, ``undo_auto``); with PRM_FRIEND_ADD_WECHAT on the others
+are asked about in the admin's chat (``due``, ``mark_told``: a candidate asked about once).  The numbers stay this
+module's: no notice, event, log or relay job ever has a full one.
 """
 
 from __future__ import annotations
@@ -113,7 +120,13 @@ REASONS = {
     "untouched_days": "7 天没人处理，号码按规定清除了",
     "max_days": "留了 30 天，号码按规定清除了",
     "registered_by_hand": "在「登记达人」里填了这个抖音号，一起关联了",
+    "auto_linked": "机器人按「确定是她」自己关联的（PRM_FRIEND_ADD_AUTO_LINK），管理员回「不是她」能撤销",
+    "auto_undone": "自动关联被管理员撤销了（「不是她」）：这位新好友不再当作这一条的人",
 }
+AUTO_REASON, UNDONE_REASON = "auto_linked", "auto_undone"
+AUTO_ACTOR = "auto"                # ``link``'s actor of the bot's own link (the log; the deal's events say "system")
+AUTO_EVIDENCE = 3                  # the evidence an automatic link keeps in the deal's record, at most (each EVIDENCE_CHARS)
+EVIDENCE_CHARS = 60
 
 # ── settings (src/config.py; the tests' config objects have none: the defaults) ─
 DAILY_MAX_DEFAULT, DAILY_MAX_RANGE = 10, (1, 30)
@@ -282,6 +295,19 @@ def _spawn(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="prm-friend-add", daemon=True).start()
 
 
+def _on(config, name: str) -> bool:
+    return str(getattr(config, name, "off") or "off").strip().lower() == "on"
+
+
+def wechat_switches(config) -> tuple[bool, bool]:
+    """加微信在微信里 (src/prm/friend_add_wechat.py): ``(auto_link, ask)``: PRM_FRIEND_ADD_AUTO_LINK and
+    PRM_FRIEND_ADD_WECHAT as they count: only with PRM_FRIEND_ADD on, never on the Mac's edge side (WECHAT_BACKEND=edge:
+    the admin's chat is read on Windows there).  A config object without them, an older caller's: off."""
+    if not _on(config, "prm_friend_add") or str(getattr(config, "wechat_backend", "") or "") == "edge":
+        return False, False
+    return _on(config, "prm_friend_add_auto_link"), _on(config, "prm_friend_add_wechat")
+
+
 class FriendAdds:
     """The records, the confirmation and the one add per confirmation (see the module's doc).
 
@@ -311,6 +337,9 @@ class FriendAdds:
         self._lock = threading.RLock()               # a confirmation's checks and its compare-and-set; links
         self._last_sweep = 0.0
         self._new_friends = None                     # the new-friend scan (``recent()``), for match_recent
+        # 加微信在微信里 (``undo_auto``): ``unlink(party_id, account, actor)`` is PrmService.unlink_creator (the
+        # console's 取消关联), given by the service
+        self._unlink: Optional[Callable[..., dict]] = None
 
     @staticmethod
     def _int(config, name: str, default: int, bounds: tuple) -> int:
@@ -331,6 +360,10 @@ class FriendAdds:
         """The admin handler (``add_friend_checked``, ``can_add_friends``), the auto-accept service (``paused_why``)
         and the admin's notifier (a risk prompt during a console add is told to the admin)."""
         self._admin, self._auto, self._notify = admin, auto, notify
+
+    def set_unlink(self, unlink: Optional[Callable[..., dict]]) -> None:
+        """``unlink(party_id, account, actor)``: the console's 取消关联 (PrmService.unlink_creator), for ``undo_auto``."""
+        self._unlink = unlink
 
     @property
     def enabled(self) -> bool:
@@ -755,12 +788,17 @@ class FriendAdds:
         logger.info("FriendAdds: #%d numbers shown in full (%s)", record["id"], actor)
         return {"ok": True, "id": record["id"], "wechat": record["wechat"], "phone": record["phone"]}
 
-    def link(self, add_id, wxid, name=None, *, actor: str = "console") -> dict:
-        """「是她，登记并关联」: always an operator's decision.  She is registered with her 抖音号 (``PrmService.register``
-        with ``link``: the party, ``creator_links`` and the deal's event before her catch-up is asked for); a
-        record whose 「她通过以后按这份邀约登记」 is off only keeps which chat she is.  The record ends ``linked``, its
-        numbers cleared, ``remark_set`` whether its remark is on her (``_remark_on_her``; the answer's ``remark_hint``
-        is the remark to set on the phone when it is not)."""
+    def link(self, add_id, wxid, name=None, *, actor: str = "console", auto: Optional[dict] = None) -> dict:
+        """「是她，登记并关联」: an operator's decision (the console's, or the admin's 「是她 N」, src/prm/
+        friend_add_wechat.py).  She is registered with her 抖音号 (``PrmService.register`` with ``link``: the party,
+        ``creator_links`` and the deal's event before her catch-up is asked for); a record whose 「她通过以后按这份邀约登记」
+        is off only keeps which chat she is.  The record ends ``linked``, its numbers cleared, ``remark_set`` whether its
+        remark is on her (``_remark_on_her``; the answer's ``remark_hint`` is the remark to set on the phone when it is
+        not).  ``auto`` (PRM_FRIEND_ADD_AUTO_LINK, ``{"evidence": [...]}``): the bot's own link of a candidate it is sure
+        of (actor AUTO_ACTOR): the deal's ``friend_add_link`` event is the system's and says so and on which evidence,
+        the record's ``reason`` is AUTO_REASON and its candidate keeps what the link changed (``auto``: the state, reason,
+        ``remark_set`` and ``closed_at`` before, whether it registered her, whether the 抖音号's link is its own) for
+        ``undo_auto``.  The answer's ``new``: she was registered by this link (no active creator had that wxid)."""
         now = self._clock()
         with self._lock:
             record = self._record(add_id)
@@ -769,7 +807,7 @@ class FriendAdds:
             wxid = str(wxid or "").strip()
             if not wxid:
                 raise FriendAddError("要选是哪个聊天（她的 wxid）")
-            party = None
+            party, before, link_new = None, None, False
             if record["link_on_accept"]:
                 if self._register is None:
                     raise FriendAddError("达人副驾驶没有运行，现在不能登记")
@@ -779,22 +817,133 @@ class FriendAdds:
                         "invited_at": invited.get("invited_at", ""), "plan_id": invited.get("plan_id", "")}
                 if record["creator_uid"] and record["source"].startswith("buyin"):
                     link.update(uid=record["creator_uid"], uid_source="buyin_im")
+                if auto is not None:
+                    link.update(auto=True, evidence=[_clip(e, EVIDENCE_CHARS) for e in auto.get("evidence") or []
+                                                     if isinstance(e, str)][:AUTO_EVIDENCE])
+                elif actor == "admin":                 # (the admin's 「是她 N」: the deal's record names the admin)
+                    link["actor"] = "admin"
+                before = self._store.party_by_wxid(wxid)
+                link_new = bool(aweme) and (before is None or not any(
+                    int(row["party_id"]) == int(before["id"]) for row in self._store.creator_links(account=aweme)))
                 note = f"百应邀约 · 抖音号 {aweme}" if aweme else "百应达人"
                 party = self._register(wxid, _clip(name, NICKNAME_CHARS) or record["nickname"] or f"百应达人 {aweme}",
                                        note, link=link if aweme else None)
             deal = self._store.deal_of(party["id"], now) if party else None
             on_her = _remark_on_her(record, wxid)
+            extra = {}
+            if auto is not None:
+                candidate = dict(record.get("candidate") or {})
+                candidate["auto"] = {"at": now, "was": record["state"], "reason": record.get("reason") or "",
+                                     "remark_set": bool(record.get("remark_set")), "closed_at": record.get("closed_at"),
+                                     "party_new": party is not None and before is None,
+                                     "link_new": party is not None and link_new}
+                extra = {"reason": AUTO_REASON, "candidate": candidate}
             if not self._store.move_friend_add(
                     record["id"], (record["state"],), LINKED, now=now, wxid=wxid, linked_at=now, closed_at=now,
-                    party_id=party["id"] if party else None, deal_id=deal["id"] if deal else None, remark_set=on_her):
+                    party_id=party["id"] if party else None, deal_id=deal["id"] if deal else None, remark_set=on_her,
+                    **extra):
                 raise FriendAddError("这条刚刚被处理了，刷新看看")
             self._store.clear_friend_add_values(record["id"], now=now)
         logger.info("FriendAdds: #%d linked by %s to %s… (%s%s)", record["id"], actor, wxid[:8],
                     f"party {party['id']}" if party else "not registered",
                     "; the remark is to be set on the phone" if record.get("remark") and not on_her else "")
         return {"ok": True, "id": record["id"], "state": LINKED, "party_id": party["id"] if party else None,
+                "deal_id": deal["id"] if deal else None, "new": party is not None and before is None,
                 "catch_up": bool((party or {}).get("catch_up")),
                 "remark_hint": "" if on_her else record.get("remark") or ""}
+
+    def undo_auto(self, add_id, *, actor: str = "admin") -> dict:
+        """The admin's 「不是她 N」 after the bot's own link (``link`` with ``auto``), undone as far as it can be: her 抖音号's
+        link goes through the console's 取消关联 (``unlink``, PrmService.unlink_creator: only a link this one made), the
+        new friend is never offered for the record again (``rejected``), and the record is open again in the state it had
+        (an expired one expires again; one whose 抖音号 got another open record meanwhile is expired: one open record a
+        抖音号).  Not undone: her registration (a creator it registered stays one), the numbers (cleared at the link, as
+        always), what was drafted for her.  ``{"ok", "id", "state", "wxid", "name", "party_id", "deal_id", "aweme_id",
+        "unlinked": True / False / None (nothing of hers to unlink), "party_new", "other": the other open record's id or
+        None}``; FriendAddError when the record is not one the bot linked."""
+        now = self._clock()
+        with self._lock:
+            record = self._record(add_id)
+            candidate = dict(record.get("candidate") or {})
+            auto = candidate.get("auto") if isinstance(candidate.get("auto"), dict) else None
+            if record["state"] != LINKED or record.get("reason") != AUTO_REASON or auto is None:
+                raise FriendAddError(f"#{record['id']} 不是机器人自己关联的")
+            wxid, party_id, aweme = str(record.get("wxid") or ""), record.get("party_id"), record["aweme_id"]
+            unlinked = None
+            if party_id and auto.get("link_new") and aweme and self._unlink is not None:
+                try:
+                    unlinked = bool((self._unlink(int(party_id), aweme, actor) or {}).get("ok"))
+                except Exception:
+                    logger.exception("FriendAdds: #%d the 抖音号's link could not be undone", record["id"])
+                    unlinked = False
+            was = auto.get("was")
+            was = was if was in (*OPEN, EXPIRED) and was not in (ADDING, BLOCKED) else WAITING
+            other = next((r for r in self._store.friend_adds(states=OPEN, aweme_id=aweme) if r["id"] != record["id"]),
+                         None) if aweme else None
+            back = EXPIRED if other is not None else was
+            closed = (auto.get("closed_at") or now) if back == EXPIRED else None
+            rejected = [*(record.get("rejected") or []), wxid][-20:] if wxid else list(record.get("rejected") or [])
+            if not self._store.move_friend_add(record["id"], (LINKED,), back, now=now, wxid="", party_id=None,
+                                               deal_id=None, linked_at=None, closed_at=closed, reason=UNDONE_REASON,
+                                               remark_set=bool(auto.get("remark_set")), candidate={},
+                                               rejected=rejected):
+                raise FriendAddError("这条刚刚被处理了，刷新看看")
+        logger.info("FriendAdds: #%d the bot's own link to %s… undone by %s: %s again%s", record["id"], wxid[:8], actor,
+                    back, "" if unlinked is None else "; the 抖音号's link removed" if unlinked else
+                    "; the 抖音号's link was not there any more")
+        return {"ok": True, "id": record["id"], "state": back, "wxid": wxid, "name": candidate.get("name") or "",
+                "party_id": party_id, "deal_id": record.get("deal_id"), "aweme_id": aweme, "unlinked": unlinked,
+                "party_new": bool(auto.get("party_new")), "other": other["id"] if other is not None else None}
+
+    def auto_why_not(self, record: dict) -> str:
+        """Why the bot does not link this record's candidate by itself ("" = it may; PRM_FRIEND_ADD_AUTO_LINK): she is
+        not 确定, another new friend is as sure (``tie``), her chat is a creator's an operator stopped (停用), or her
+        抖音号 is linked to another registered creator.  Said in the admin's chat when she is asked about instead."""
+        candidate = record.get("candidate") or {}
+        if candidate.get("level") != SURE:
+            return "不是「确定是她」"
+        if candidate.get("tie"):
+            return "还有一个新好友也一样对得上这一条"
+        wxid = str(candidate.get("wxid") or "")
+        party = self._store.party_by_wxid(wxid, include_inactive=True) if wxid else None
+        if party is not None and not party.get("active"):
+            return "这个聊天是在达人名单里停用过的达人"
+        aweme = record.get("aweme_id") or ""
+        if aweme and record.get("link_on_accept"):
+            mine = int(party["id"]) if party is not None else None
+            if any(int(row["party_id"]) != mine for row in self._store.creator_links(account=aweme)):
+                return "这个抖音号已经关联了另一位达人"
+        return ""
+
+    def due(self, now: Optional[float] = None, wait: float = 60.0) -> list[dict]:
+        """加微信在微信里's round (src/prm/friend_add_wechat.py): the records whose candidate waits for it: linkable (open
+        and not being added, or expired lately), a candidate found ``wait`` seconds ago or more (a second new friend of
+        the same look has been placed by then: ``tie``) that was neither asked about in WeChat (``told_at``) nor looked at
+        (``looked_at``); oldest first."""
+        now = self._clock() if now is None else now
+        out = []
+        for record in reversed(self._store.friend_adds(states=(*OPEN, EXPIRED))):
+            candidate = record.get("candidate") or {}
+            if not candidate.get("wxid") or candidate.get("told_at") or candidate.get("looked_at"):
+                continue
+            if not self._linkable(record, now) or now - float(candidate.get("found_at") or 0) < wait:
+                continue
+            out.append(record)
+        return out
+
+    def mark_told(self, add_id, wxid, now: Optional[float] = None, *, asked: bool = True) -> bool:
+        """The record's candidate ``wxid`` was asked about in the admin's chat (``told_at``; ``asked`` False: only looked
+        at, ``looked_at``: nothing to say of it).  False when the candidate changed meanwhile, or the record cannot be
+        linked any more (an operator linked or dropped it meanwhile)."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            record = self._store.friend_add(int(add_id))
+            candidate = dict((record or {}).get("candidate") or {})
+            if (record is None or str(candidate.get("wxid") or "") != str(wxid or "")
+                    or not self._linkable(record, now)):
+                return False
+            candidate["told_at" if asked else "looked_at"] = now
+            return self._store.update_friend_add(record["id"], now=float(record["updated_at"]), candidate=candidate)
 
     def _linkable(self, record: dict, now: float) -> bool:
         if record["state"] == EXPIRED:
@@ -897,12 +1046,19 @@ class FriendAdds:
             if held.get("wxid") == wxid and held.get("level") == level:
                 return None                           # (told already)
             if held.get("wxid") and held.get("wxid") != wxid and LEVEL_RANK.get(held.get("level"), 0) >= LEVEL_RANK[level]:
+                if held.get("level") == level == SURE and not held.get("tie"):
+                    # (two new friends as sure for one record: the bot links neither by itself, PRM_FRIEND_ADD_AUTO_LINK)
+                    self._store.update_friend_add(record["id"], now=now, candidate={**held, "tie": True})
+                    logger.info("FriendAdds: #%d another new friend is as sure as the one it holds: nobody is linked "
+                                "by itself", record["id"])
                 return None                           # a candidate as good or better stays
             candidate = {"wxid": wxid, "name": _clip(friend.get("name") or friend.get("remark"), 40),
                          "how": str(friend.get("how") or "unknown"),
                          "how_label": HOW_LABELS.get(str(friend.get("how") or ""), HOW_LABELS["unknown"]),
                          "level": level, "level_label": LEVELS[level], "evidence": evidence,
                          "at": friend.get("added_at"), "found_at": now}
+            if held.get("wxid") == wxid:              # (the same friend, judged anew: asked about once, a tie stays)
+                candidate.update({k: held[k] for k in ("told_at", "tie") if held.get(k)})
             self._store.update_friend_add(record["id"], now=now, candidate=candidate)
         logger.info("FriendAdds: #%d a new friend %s… may be her (%s)", record["id"], wxid[:8], level)
         return candidate

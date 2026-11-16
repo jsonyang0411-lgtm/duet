@@ -12,6 +12,10 @@ Usage:
 
     # Inspect current WeChat window and OCR preview
     python tools/friend_admin.py --status
+
+    # Try 「发起群聊」 without making a group (「先试一下」 from the source, no EXE build needed): opens the picker,
+    # searches and ticks each contact, reads them back, closes WITHOUT 完成.  Stop the bot first: both use the window.
+    python tools/friend_admin.py --group-try "老板的备注" "达人的聊天名"
 """
 
 from __future__ import annotations
@@ -42,10 +46,13 @@ def main() -> None:
     parser.add_argument("--message", default="", help="Greeting message / reason for adding friend")
     parser.add_argument("--remark", default="", help="Remark (备注) for the new friend (WeChat 4.0 only, found by OCR)")
     parser.add_argument("--status", action="store_true", help="Check WeChat window and OCR state")
+    parser.add_argument("--group-try", nargs="+", metavar="NAME",
+                        help="Dry run of 「发起群聊」 with these contacts (their names in this account): no group is made")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+    print(f"DPI awareness of this process: {_dpi_like_the_bot()}")       # before anything looks at a window
     win_ctrl = WeChatWindowController()
     ocr_engine = WindowsOcrEngine(window=win_ctrl) if WindowsOcrEngine else None
     mgr = FriendManager(window_controller=win_ctrl, ocr_engine=ocr_engine)
@@ -96,7 +103,53 @@ def main() -> None:
             sys.exit(1)
         return
 
+    if args.group_try:
+        names = [n.strip() for n in args.group_try if n.strip()]
+        # every step's rows in the output (their shapes only, never a name): one run shows how the real window reads
+        logging.getLogger("src.wechat.friend_manager").setLevel(logging.DEBUG)
+        print(f"Trying 「发起群聊」 with {len(names)} contact(s); 完成 is never clicked, no group is made...")
+        res = mgr.create_group(names, dry_run=True)
+        print("Result: " + _without_names(res, names))
+        if not res.get("ok"):
+            sys.exit(1)
+        return
+
     parser.print_help()
+
+
+def _dpi_like_the_bot() -> str:
+    """This process made per-monitor DPI aware before anything looks at a window, as the packaged bot is from its
+    first line (desktop.py), and what it is now ("per-monitor aware" expected), for the first line printed.
+
+    Real PC 2026-11-14, a 200 % screen: run from the source without this, the tool measured WeChat's (+) menu as
+    164x164 where the bot measures 328x328, and its click on 「发起群聊」 fell beside the item (the menu closed, no
+    window opened) while the same code in the bot opened the picker.  A tool that is to say what the bot would do must
+    see the screen as the bot does."""
+    if sys.platform != "win32":
+        return "not Windows"
+    import ctypes
+    from src.wechat.friend_manager import _ensure_dpi_aware
+    _ensure_dpi_aware()
+    try:
+        value = ctypes.c_int(-1)
+        ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(value))
+        return {0: "unaware", 1: "system aware", 2: "per-monitor aware"}.get(value.value, f"unknown ({value.value})")
+    except Exception as e:
+        return f"unknown ({e})"
+
+
+def _without_names(res: dict, names: list) -> str:
+    """The result of a 「发起群聊」 try as one line to send back: ok, reason, whether 完成 was read, and the message
+    with each name given on the command line replaced by 「成员N」 (the log lines above never hold a name either)."""
+    message = str(res.get("message") or "")
+    for n, name in sorted(enumerate(names, 1), key=lambda item: -len(item[1])):
+        message = message.replace(name, f"成员{n}")
+    parts = [f"ok={bool(res.get('ok'))}"]
+    if res.get("reason"):
+        parts.append(f"reason={res['reason']}")
+    if "done_read" in res:
+        parts.append(f"完成 read={bool(res['done_read'])}" + (f" (by its {res['done_by']})" if res.get("done_by") else ""))
+    return ", ".join(parts) + f" | {message}"
 
 
 if __name__ == "__main__":

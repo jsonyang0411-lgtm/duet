@@ -958,6 +958,47 @@ def test_a_group_wechat_gives_no_name_is_not_typed_until_it_has_one(tmp_path, db
     assert run.backend._window.typed == [(GROUP_NAME, "你好小美～")]
 
 
+def test_a_watched_group_renamed_in_wechat_is_sent_to_by_its_new_name_without_a_restart(tmp_path, db, clock,
+                                                                                         monkeypatch, caplog):
+    """Real use 2026-11-14: her side renamed a linked group.  It is read by its id all along; a send typed the name it
+    was first read under until the bot was started again.  Now the session list's name is followed at the next look."""
+    renamed = "小美合作群二号"
+    db.group(GROUP, GROUP_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
+    run = sending(tmp_path, db, f"{GROUP_NAME} (3)")
+    run.backend.watch_group(GROUP, since=clock.now)
+    run.poll()
+    assert run.backend.send_text(GROUP, "你好小美～") is True
+    assert (run.backend.group_name(GROUP), run.backend.chat_target(GROUP)) == (GROUP_NAME, (GROUP_NAME, ""))
+    db.names[GROUP] = renamed                                             # renamed in WeChat
+    run.backend._title_reader = lambda hwnd: f"{renamed} (3)"
+    run.poll()                                                            # within the minute: still the name it had
+    assert run.backend.group_name(GROUP) == GROUP_NAME
+    monkeypatch.setattr(wcdb_backend, "SESSION_REFRESH_SEC", 0)           # (the session list is looked at a minute on)
+    caplog.set_level(logging.INFO, logger="src.wechat.wcdb_backend")
+    run.poll()
+    assert (run.backend.group_name(GROUP), run.backend.chat_target(GROUP)) == (renamed, (renamed, ""))
+    assert run.backend.send_text(GROUP, "我是品牌的运营") is True
+    assert run.backend._window.typed == [(GROUP_NAME, "你好小美～"), (renamed, "我是品牌的运营")]
+    said = [r.getMessage() for r in caplog.records if "was renamed in WeChat" in r.getMessage()]
+    assert len(said) == 1 and GROUP[:8] in said[0]
+    assert GROUP_NAME not in said[0] and renamed not in said[0]           # neither name in that line
+    run.poll()
+    assert len([r for r in caplog.records if "was renamed in WeChat" in r.getMessage()]) == 1     # said once
+
+
+def test_a_group_wechat_groups_names_keeps_the_name_it_was_found_under(tmp_path, db, clock, monkeypatch):
+    """Only watched groups follow a rename: WECHAT_GROUPS goes by names, a group it names is not followed elsewhere."""
+    db.group(NOTICE_GROUP, NOTICE_NAME, [BOSS, TESTER, ME_SENDER], clock.now - 60)
+    run = sending(tmp_path, db, f"{NOTICE_NAME} (3)")
+    run.poll()
+    assert run.backend.group_name(NOTICE_GROUP) == NOTICE_NAME
+    db.names[NOTICE_GROUP] = "改了名的通知群"
+    monkeypatch.setattr(wcdb_backend, "SESSION_REFRESH_SEC", 0)
+    run.poll()
+    assert run.backend.group_name(NOTICE_GROUP) == NOTICE_NAME
+    assert (run.backend.group_name(HER), run.backend.group_name("1999999999@chatroom")) == ("", "")
+
+
 KNOWN_PRIVATE = {_ocr_key("小美美"), _ocr_key("Amy 陈")}                      # private chats the bot knows
 KNOWN_OTHERS = KNOWN_PRIVATE | {_ocr_key(NOTICE_NAME)}                         # every other chat it knows
 

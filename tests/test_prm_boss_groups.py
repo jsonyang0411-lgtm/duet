@@ -670,6 +670,33 @@ def test_she_left_the_group_her_deal_says_so_until_she_is_back(bot):
     assert "老板拉的群" not in bot.prm.store.deal(deal_id)["attention"]
 
 
+def test_a_linked_group_renamed_in_wechat_keeps_its_new_name(bot, caplog):
+    """Real use 2026-11-14: her side renamed a linked group.  The backend sends to it by its new name
+    (``group_name``, tests/test_boss_groups_backend.py); the name PRM keeps for it (the console's labels, the job's
+    group, 「不接群 群名」) follows at the next scan.  A backend that cannot say, or says nothing, changes nothing."""
+    boss_makes(bot)
+    was = bot.prm.store.boss_group(GROUP)["name"]
+    bot.clock.now += bg.BOSS_SCAN_SEC + 1
+    bot.prm.boss_groups.scan()                                            # the fake backend has no group_name
+    assert bot.prm.store.boss_group(GROUP)["name"] == was
+    names = {GROUP: ""}
+    bot.backend.group_name = lambda chat: names.get(chat, "")
+    bot.clock.now += bg.BOSS_SCAN_SEC + 1
+    bot.prm.boss_groups.scan()                                            # WeChat gives it no name now: kept
+    assert bot.prm.store.boss_group(GROUP)["name"] == was
+    names[GROUP] = "  小美  合作群二号 "
+    caplog.set_level(logging.INFO, logger="src.prm.boss_groups")
+    bot.clock.now += bg.BOSS_SCAN_SEC + 1
+    bot.prm.boss_groups.scan()
+    row = bot.prm.store.boss_group(GROUP)
+    assert (row["name"], row["state"]) == ("小美 合作群二号", bg.LINKED)
+    said = [r.getMessage() for r in caplog.records if "renamed in WeChat" in r.getMessage()]
+    assert len(said) == 1 and "合作群" not in said[0] and GROUP[:8] in said[0]
+    bot.clock.now += bg.BOSS_SCAN_SEC + 1
+    bot.prm.boss_groups.scan()
+    assert len([r for r in caplog.records if "renamed in WeChat" in r.getMessage()]) == 1     # said once
+
+
 # ── sending, read-back, takeover ──────────────────────────────────────────
 
 def test_a_group_draft_goes_to_the_group_in_parts_and_its_read_back_is_ours(clock, tmp_path):

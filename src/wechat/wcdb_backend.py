@@ -1911,7 +1911,8 @@ class WcdbBackend(AbstractWeChatBackend):
     def _watched_name(self, chat: str) -> str:
         """The name WeChat gives a watched group ("" when none): the last session list's, else get_display_names (asked
         at most once every SESSION_REFRESH_SEC while there is none: a new group may get its name later).  Kept once
-        known (a group renamed later is found by its new name after a restart, as a renamed contact is)."""
+        known; a group renamed later gets its new name from the session list (``_follow_watched_names``, 2026-11-14;
+        a renamed contact is still found by the new name only after a restart)."""
         entry = (getattr(self, "_watched", None) or {}).get(chat)
         if entry is None:
             return ""
@@ -2048,6 +2049,42 @@ class WcdbBackend(AbstractWeChatBackend):
                             "" if name else " (WeChat gives it no name yet: nothing is sent to it)")
             elif name:
                 self._chat_names[chat] = name
+
+    def _follow_watched_names(self, sessions) -> None:
+        """A watched group renamed in WeChat is known, and sent to, by its new name from the next look at the session
+        list on (every SESSION_REFRESH_SEC, in the poll thread), without a restart: the name the list gives it now
+        replaces the one it was read under (``_chat_names``, what a send types into WeChat's search and checks the
+        opened chat against).  Real use 2026-11-14: a creator's side renamed a linked group; reading it goes by its id
+        and went on, but a send would have searched its old name until the bot was started again.  Only watched
+        groups: one WECHAT_GROUPS names keeps the name it was found under (that list goes by names), a private chat
+        too.  A group not read under a name yet is named by ``_admit_watched_groups``.  Neither name is logged."""
+        watched = getattr(self, "_watched", None) or {}
+        if not watched:
+            return
+        for session in sessions or []:
+            chat = _session_username(session) if isinstance(session, dict) else ""
+            entry = watched.get(chat)
+            current = self._chat_names.get(chat)
+            if entry is None or not current or current == chat:
+                continue
+            name = " ".join(str(self._resolve_session_display_name(session, chat) or "").split())
+            if not name or name == chat or name == current:
+                continue
+            self._chat_names[chat] = name
+            self._session_names[chat] = name
+            entry["name"] = name
+            logger.info("老板拉的群: group %s… was renamed in WeChat: it is known and sent to by its new name from now on",
+                        chat[:8])
+
+    def group_name(self, chat: str) -> str:
+        """The name a group read by the bot goes by now ("" when it is not read, or WeChat gives it none): what a send
+        would type, asked quietly (no log, nothing refused: ``chat_target`` is the question whether it may be used).
+        PRM keeps the name of a linked group that was renamed (src/prm/boss_groups.py)."""
+        chat = str(chat or "")
+        if not chat.endswith("@chatroom"):
+            return ""
+        name = str(self._chat_names.get(chat) or "")
+        return "" if name == chat else name
 
     def _rearm_watched(self) -> None:
         """Every watched group's catch-up runs again at its next poll (the database was re-opened: what came in
@@ -2377,6 +2414,7 @@ class WcdbBackend(AbstractWeChatBackend):
                         added += 1
 
                 self._session_names.update(seen)       # read or not: a send refuses their names too
+                self._follow_watched_names(sessions)
                 if seen and self._private_filter is not None:
                     self._save_private_names(seen)
                 if added:

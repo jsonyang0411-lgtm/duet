@@ -113,6 +113,11 @@ CARD_LOOKS = 16                                  # the search result is read thi
 # (GROUP_PICKER_LOOKS), the item is clicked once more when nothing opened and the menu is still there
 # (GROUP_RECLICK_LOOK), and when there is none one log line says what was seen (each new window's class, size and kind
 # of title, never its text).
+# The menu is a popup that closes when WeChat loses the focus, and reading it takes a second or two (2026-11-14, the
+# packaged bot on the real PC: the item was read, the click on it opened nothing and the menu was gone; the likely
+# cause, not watched on the PC itself: each OCR opened a PowerShell console window, ``win_ocr.no_window`` ends that).
+# So the menu is looked at again before the click: one that closed meanwhile is opened once more and the item clicked
+# at once at the place it was read at.
 GROUP_MENU_LABELS = ("发起群聊",)
 # 「微信发起群聊」: the picker's title as read on the real machine (Windows, WeChat 4.1, 2026-11-12: a new top-level
 # window, class Qt51514QWindowIcon, 794 x 610); the other three are guesses kept for other builds.
@@ -126,6 +131,13 @@ GROUP_CONTENT_TRIES = 2           # such a window is read (OCR, nothing clicked)
 GROUP_CONTENT_GAP = 5             # this many looks apart (it may not be drawn yet the first time)
 GROUP_SPLIT_X = 0.5               # a picker row whose centre is left of this is in the list, else among the picked
 GROUP_DONE = re.compile(r"(完成|确定)([(（]\d+[)）])?")
+GROUP_CANCEL_LABELS = ("取消", "cancel")
+GROUP_COUNT = re.compile(r"已选择(\d+)个?联系人")   # the picker's own count of the picked ones (「已选择2个联系人」)
+GROUP_GREEN_MIN = 0.04            # 「完成」 found by its colour is at least this wide (of the window's width)
+GROUP_QUOTES_OPEN = "\"'“‘「『《"   # a row that is the searched name between two of these only repeats what was
+GROUP_QUOTES_CLOSE = "\"'”’」』》"  # typed (``_is_query_echo``)
+GROUP_SHAPE_ROWS = 30             # a picker's rows in a log line (``_picker_shapes``): this many at most,
+GROUP_SHAPE_CHARS = 24            # each cut to this many characters
 GROUP_PICKER_WORDS = ("搜索", "完成", "取消", "确定", "发起群聊", "选择联系人", "创建群聊", "已选择", "联系人", "请勾选",
                       "群聊", "最近", "星标", "全选", "多选", "添加成员")
 GROUP_MEMBERS_MAX = 4
@@ -257,6 +269,94 @@ def _picker_landmarks(rows: list[dict]) -> str:
     seen = [f"{_label_text(r)}@({_centre(r)[0]:.2f},{_centre(r)[1]:.2f})" for r in rows
             if any(word in _label_text(r) for word in GROUP_PICKER_WORDS)]
     return ", ".join(seen[:12]) or "none of its words"
+
+
+def _shape(text) -> str:
+    """A text for the log with every character that could be part of a name hidden: a Chinese character is 「中」, any
+    other letter ``a``, a digit ``9``; spaces go, signs stay as read (an icon read as 「○」「×」「&+」 shows)."""
+    out = []
+    for ch in str(text or ""):
+        if ch.isspace():
+            continue
+        out.append("中" if "\u4e00" <= ch <= "\u9fff" else "a" if ch.isalpha() else "9" if ch.isdigit() else ch)
+    return "".join(out)[:GROUP_SHAPE_CHARS]
+
+
+def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
+    """Every row of the 「发起群聊」 window for the log of a step that did not go as expected, with no name in it: the
+    window's own words as read (``GROUP_PICKER_WORDS``); a row holding one of ``members`` as 「〈名字〉」 with the shape
+    (``_shape``) of what OCR read before and after it (「9〈名字〉」: something read as a digit in front of her name);
+    any other row as its shape.  Each with L (the list) or R (the picked ones) and where it is; GROUP_SHAPE_ROWS at
+    most."""
+    names = [n for n in (_clean_text(m) for m in members) if n]
+    out = []
+    for r in rows[:GROUP_SHAPE_ROWS]:
+        label = _label_text(r)
+        raw = _clean_text(r.get("t", ""))
+        name = next((n for n in names if n in raw), None)
+        if any(word in label for word in GROUP_PICKER_WORDS):
+            text = label[:GROUP_SHAPE_CHARS]
+        elif name is not None:
+            at = raw.index(name)
+            text = _shape(raw[:at]) + "〈名字〉" + _shape(raw[at + len(name):])
+        else:
+            text = _shape(raw)
+        x, y = _centre(r)
+        out.append(f"{'L' if x < GROUP_SPLIT_X else 'R'} {text}@({x:.2f},{y:.2f})")
+    more = len(rows) - GROUP_SHAPE_ROWS
+    return "; ".join(out) + (f"; and {more} more" if more > 0 else "") if out else "no row"
+
+
+def _picked_count(rows: list[dict]) -> int | None:
+    """How many contacts the 「发起群聊」 window says are picked (「已选择2个联系人」, among the picked ones on its right);
+    None when it does not say.  Real PC 2026-11-14: the picked ones' names are not read there (drawn as pictures, or
+    too small), the count is: a pick is checked by it."""
+    for r in rows:
+        m = GROUP_COUNT.search(_clean_text(r.get("t", "")))
+        if m and _centre(r)[0] >= GROUP_SPLIT_X:
+            return int(m.group(1))
+    return None
+
+
+def _is_button_green(pixel) -> bool:
+    """WeChat's green of a button that can be pressed (about #07C160); the pale green of a disabled one is not it."""
+    r, g, b = (int(v) for v in pixel[:3])
+    return g >= 140 and g - r >= 60 and g - b >= 40
+
+
+def _colour_runs(line: list, x_from: int, width: int, most: int = 6) -> str:
+    """A row of pixels for the log: its widest stretches of one colour that is not the commonest one (the window's
+    background), each as 「0.62-0.70 #07c160」 (where, of the window's width)."""
+    if not line or width <= 0:
+        return "nothing"
+    coarse = [tuple(int(v) // 16 * 16 for v in px[:3]) for px in line]
+    background = max(set(coarse), key=coarse.count)
+    runs, start = [], 0
+    for i in range(1, len(coarse) + 1):
+        if i == len(coarse) or coarse[i] != coarse[start]:
+            if coarse[start] != background:
+                runs.append((i - start, start, i, coarse[start]))
+            start = i
+    widest = sorted(sorted(runs, reverse=True)[:most], key=lambda run: run[1])
+    return ", ".join(f"{(x_from + a) / width:.2f}-{(x_from + b) / width:.2f} #{c[0]:02x}{c[1]:02x}{c[2]:02x}"
+                     for _, a, b, c in widest) or "one colour only"
+
+
+def _is_query_echo(row: dict, member: str) -> bool:
+    """A row of the picker that only repeats what was typed, in quotation marks (「"<name>"」, 「“<name>”」): the line
+    WeChat 4.1 shows between its search box and the list while a name is searched.  Real PC 2026-11-14: read as
+    「"<name>"」 above the one contact of that name (read 「“<name>」, a mark before it), which made two rows of that
+    name and stopped the try as a namesake.  Never a contact to click; a mark on one side only is not this line."""
+    raw = _clean_text(row.get("t", ""))
+    return (len(raw) >= 3 and raw[0] in GROUP_QUOTES_OPEN and raw[-1] in GROUP_QUOTES_CLOSE
+            and _name_key(raw[1:-1]) == _name_key(member))
+
+
+def _group_cancel(rows: list[dict]) -> dict | None:
+    """The 「发起群聊」 window's 「取消」 as OCR read it (the lowest one): beside 「完成」, and readable when 「完成」 is
+    not (greyed out while nobody is picked: real PC 2026-11-14)."""
+    found = [r for r in rows if _label_text(r) in GROUP_CANCEL_LABELS]
+    return max(found, key=lambda r: r.get("y0", 0.0)) if found else None
 
 
 def print_main_window(hwnd: int):
@@ -1374,9 +1474,11 @@ class FriendManager:
 
     def _create_group_wechat4(self, hwnd: int, members: list[str], dry_run: bool) -> dict:
         """``create_group`` in the window session: the picker (``_open_group_picker_wechat4``), its search box and
-        「完成」 read before anything is typed, each member picked (``_pick_member``), the picked ones read back (every
-        member, nobody else: ``_extra_pick``), then 「完成」 once and the picker must close.  The picker is closed
-        whenever it stops before that."""
+        「完成」 or 「取消」 read before anything is typed (「完成」 is greyed out, unread, while nobody is picked), each
+        member picked (``_pick_member``), the picked ones read back (every member, nobody else: ``_extra_pick``), then
+        「完成」, read now, once and the picker must close.  A try (``dry_run``) stops before 「完成」 and says whether it
+        was read (``done_read``).  The picker is closed whenever it stops before that; a step that stops logs the rows
+        it read without a name (``_picker_shapes``)."""
         picker, why = self._open_group_picker_wechat4(hwnd)
         if not picker:
             return _group_failure("no_picker", "没打开微信的「发起群聊」窗口，什么也没勾，没有建群" + why)
@@ -1385,41 +1487,74 @@ class FriendManager:
             rows = self._capture_ocr(picker)
             box = min((r for r in rows if _is_search_placeholder(r.get("t", ""))),
                       key=lambda r: (r.get("y0", 0.0), r.get("x0", 0.0)), default=None)
-            if box is None or _group_done(rows) is None:
-                logger.info("Friend management: the window that opened does not look like 「发起群聊」 (no 搜索 box or 完成 "
-                            "read; read: %s); closed, nothing picked", _picker_landmarks(rows))
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Friend management: 「发起群聊」: as it opened (rows: %s)", _picker_shapes(rows))
+            # 「完成」 is greyed out while nobody is picked and OCR does not read it (real PC 2026-11-14: read were
+            # 「0搜索」「联系人」「发起群聊」「取消」): the search box with 「取消」 is the picker too.  「完成」 itself is
+            # read again once everybody is picked, before it is clicked.
+            if box is None or (_group_done(rows) is None and _group_cancel(rows) is None):
+                logger.info("Friend management: the window that opened does not look like 「发起群聊」 (no 搜索 box, or "
+                            "neither 完成 nor 取消 read; read: %s); closed, nothing picked", _picker_landmarks(rows))
                 self._close_window(picker)
-                return _group_failure("no_picker", "打开的窗口不像「发起群聊」（没认出搜索框和「完成」），已关掉，什么也没勾，没有建群")
-            for member in members:
-                failure = self._pick_member(picker, box, member)
+                return _group_failure("no_picker", "打开的窗口不像「发起群聊」（没认出搜索框和「完成」/「取消」），已关掉，什么也没勾，没有建群")
+            for already, member in enumerate(members):
+                failure = self._pick_member(picker, box, member, already)
                 if failure is not None:
                     self._close_window(picker)
                     return failure
             rows = self._capture_ocr(picker)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Friend management: 「发起群聊」: the read-back once everybody is picked (rows: %s)",
+                             _picker_shapes(rows, members))
             picked = [r for r in rows if _centre(r)[0] >= GROUP_SPLIT_X]
             wanted = {_name_key(m) for m in members}
             missing = [m for m in members if not any(_name_key(r.get("t")) == _name_key(m) for r in picked)]
             extra = [r for r in picked if _extra_pick(r, wanted)]
+            count = _picked_count(rows)
+            if count is not None and count != len(members):
+                logger.info("Friend management: 「发起群聊」: the window says %d are picked, %d were (read: %s; rows: %s); "
+                            "closed, no group made", count, len(members), _picker_landmarks(rows),
+                            _picker_shapes(rows, members))
+                self._close_window(picker)
+                return _group_failure("extra" if count > len(members) else "not_picked",
+                                      f"勾完以后微信显示已选择 {count} 个，应该是 {len(members)} 个，已关掉，没有建群：请在微信里手动建")
+            if missing and not extra and count == len(members):
+                missing = []                   # their names are not shown there (real PC 2026-11-14): the window's own
+                                               # count is right, and each one was checked when she was clicked
             if missing or extra:
                 logger.info("Friend management: 「发起群聊」: the picked ones read back are not the members (%d missing, %d "
-                            "other row(s) at %s; read: %s); closed, no group made", len(missing), len(extra),
-                            [f"{_centre(r)[1]:.2f}" for r in extra[:6]], _picker_landmarks(rows))
+                            "other row(s) at %s; read: %s; rows: %s); closed, no group made", len(missing), len(extra),
+                            [f"{_centre(r)[1]:.2f}" for r in extra[:6]], _picker_landmarks(rows),
+                            _picker_shapes(rows, members))
                 self._close_window(picker)
                 if extra:
                     return _group_failure("extra", "已选的人里除了要拉的，还读到了别的名字，已关掉，没有建群：请在微信里手动建")
                 return _group_failure("not_picked", f"已选的人里没读到「{missing[0]}」，已关掉，没有建群")
+            done, done_by, seen = _group_done(rows), "text", ""
+            if done is None:                   # its text is not read (real PC: never, greyed out or not): by its colour
+                done, seen = self._done_by_colour(rows)
+                done_by = "colour" if done is not None else ""
             if dry_run:
                 self._close_window(picker)
-                logger.info("Friend management: 「发起群聊」 tried: %d member(s) found and picked, closed without 完成",
-                            len(members))
-                return {"ok": True, "dry_run": True, "picked": list(members),
+                logger.info("Friend management: 「发起群聊」 tried: %d member(s) found and picked, closed without 完成 "
+                            "(完成 %s)", len(members), f"found by its {done_by}" if done is not None else
+                            f"NOT found: a real run would stop here; along 取消's line: {seen}; read: "
+                            f"{_picker_landmarks(rows)}; rows: {_picker_shapes(rows, members)}")
+                return {"ok": True, "dry_run": True, "picked": list(members), "done_read": done is not None,
+                        "done_by": done_by,
                         "message": "试过了：「发起群聊」打得开，" + "、".join(f"「{m}」" for m in members)
-                                   + "都搜得到、勾得上；没有点「完成」，没有建群"}
-            done = _group_done(rows)
+                                   + "都搜得到、勾得上；没有点「完成」，没有建群"
+                                   + ("" if done is not None else "。注意：勾好以后没认出「完成」按钮，真拉的时候会停在这一步，"
+                                                                 "请把日志里「Friend management: 「发起群聊」 tried」那一行发回来")}
             if done is None:
-                logger.info("Friend management: 「发起群聊」: 完成 was not read after picking (read: %s)", _picker_landmarks(rows))
+                logger.info("Friend management: 「发起群聊」: 完成 was not read after picking, nor found by its colour "
+                            "(along 取消's line: %s; read: %s; rows: %s)", seen, _picker_landmarks(rows),
+                            _picker_shapes(rows, members))
                 self._close_window(picker)
                 return _group_failure("no_done", "勾好以后没认出「完成」，已关掉，没有建群")
+            if done_by == "colour":
+                logger.info("Friend management: 「发起群聊」: 完成 was not read; clicked where the window is green left of "
+                            "取消 (%.2f-%.2f of its width)", done["x0"], done["x1"])
             before = self._window_snapshot(hwnd)
             self._click_row(picker, done)                  # ONE click; from here on the group may exist
             for _ in range(30):
@@ -1443,11 +1578,14 @@ class FriendManager:
             self._close_window(picker)
             raise
 
-    def _pick_member(self, picker: int, box: dict, member: str) -> dict | None:
+    def _pick_member(self, picker: int, box: dict, member: str, already: int = 0) -> dict | None:
         """One member picked in the 「发起群聊」 window: the name typed into its search box (clicked where OCR read it
         before anything was typed; Ctrl+A, Backspace and the paste only while the picker itself is in front), the ONE
-        row of the list below the box that reads exactly that name (``_name_key``) clicked, then the name read among the
-        picked ones.  None when picked, else the failure (nothing more is clicked)."""
+        row of the list below the box that reads exactly that name (``_name_key``) clicked, then the pick checked: her
+        name read among the picked ones, or (the names are not read there: real PC 2026-11-14) the window's own count
+        「已选择N个联系人」 one more than the ``already`` picked before her; neither at the first look: looked at once
+        more (the window may not have drawn it yet).  A count that says more, or one that does not fit before she is
+        clicked, stops it.  None when picked, else the failure (nothing more is clicked)."""
         key = _name_key(member)
         self._click_row(picker, box)
         self._sleep(0.2)
@@ -1466,30 +1604,94 @@ class FriendManager:
             if risk:
                 return _group_failure("risk", f"微信提示「{risk}」，可能是操作太频繁被限制了，已停止，没有建群：先别再加好友、拉群")
             hits = [r for r in rows if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
-                    and _name_key(r.get("t")) == key]
+                    and _name_key(r.get("t")) == key and not _is_query_echo(r, member)]
             if hits:
                 break
+        if logger.isEnabledFor(logging.DEBUG):             # tools/friend_admin.py --group-try: every step shown
+            logger.debug("Friend management: 「发起群聊」: after the search %d row(s) read as the member (rows: %s)",
+                         len(hits), _picker_shapes(rows, [member]))
         if not hits:
-            logger.info("Friend management: 「发起群聊」: a member's name was not read in the list (%d row(s); read: %s)",
-                        len(rows), _picker_landmarks(rows))
+            logger.info("Friend management: 「发起群聊」: a member's name was not read in the list (%d row(s); read: %s; "
+                        "rows: %s)", len(rows), _picker_landmarks(rows), _picker_shapes(rows, [member]))
             return _group_failure("not_found", f"在「发起群聊」里没搜到「{member}」，没有建群：看看这个微信号的通讯录里"
                                                "是不是叫这个名字")
         if len(hits) > 1:
+            logger.info("Friend management: 「发起群聊」: %d rows of the list read as the member's name (rows: %s)",
+                        len(hits), _picker_shapes(rows, [member]))
             return _group_failure("namesake", f"「{member}」在「发起群聊」里搜出 {len(hits)} 个同名的，没有勾，没有建群："
                                               "给要拉的那位设一个不重名的备注")
+        shown = _picked_count(rows)
+        if shown is not None and shown != already:     # somebody is picked that this run did not pick (or one is gone)
+            logger.info("Friend management: 「发起群聊」: the window says %d are picked before a member is clicked, %d were "
+                        "(rows: %s)", shown, already, _picker_shapes(rows, [member]))
+            return _group_failure("extra" if shown > already else "not_picked",
+                                  f"勾「{member}」以前微信显示已选择 {shown} 个，应该是 {already} 个，已关掉，没有建群：请在微信里手动建")
         self._click_row(picker, hits[0])
-        self._sleep(0.5)
-        rows = self._capture_ocr(picker)
-        if not any(_centre(r)[0] >= GROUP_SPLIT_X and _name_key(r.get("t")) == key for r in rows):
-            logger.info("Friend management: 「发起群聊」: a member was clicked but not read among the picked ones (read: %s)",
-                        _picker_landmarks(rows))
-            return _group_failure("not_picked", f"点了「{member}」，已选的人里没读到，已关掉，没有建群")
-        return None
+        count = None
+        for look in range(2):
+            self._sleep(0.5 if not look else 0.6)
+            rows = self._capture_ocr(picker)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Friend management: 「发起群聊」: after the click on the member's row (rows: %s)",
+                             _picker_shapes(rows, [member]))
+            count = _picked_count(rows)
+            if count is not None and count > already + 1:
+                logger.info("Friend management: 「发起群聊」: the window says %d are picked after one click, %d before it "
+                            "(rows: %s)", count, already, _picker_shapes(rows, [member]))
+                return _group_failure("extra", f"点了「{member}」以后微信显示已选择 {count} 个（之前是 {already} 个），"
+                                               "多勾了别的，已关掉，没有建群：请在微信里手动建")
+            if count == already + 1 or any(_centre(r)[0] >= GROUP_SPLIT_X and _name_key(r.get("t")) == key
+                                           for r in rows):
+                return None
+        logger.info("Friend management: 「发起群聊」: a member was clicked but neither read among the picked ones nor "
+                    "counted (the window's count: %s, %d before her; read: %s; rows: %s)",
+                    "none" if count is None else count, already, _picker_landmarks(rows), _picker_shapes(rows, [member]))
+        if count is not None:
+            return _group_failure("not_picked", f"点了「{member}」，微信显示的已选人数没有变（还是 {count} 个），已关掉，没有建群")
+        return _group_failure("not_picked", f"点了「{member}」，已选的人里没读到，已关掉，没有建群")
+
+    def _done_by_colour(self, rows: list[dict]) -> tuple[dict | None, str]:
+        """「完成」 by what it looks like, for a window whose 「完成」 OCR does not read (real PC 2026-11-14, WeChat 4.1:
+        not read greyed out, not read with somebody picked either; 「取消」 beside it is): the widest stretch of the
+        button's green (``_is_button_green``: the one that can be pressed, not a disabled one's pale green) left of
+        「取消」 at 「取消」's height, in the picture the capture that gave ``rows`` took (the engine's ``last_image``),
+        at least GROUP_GREEN_MIN wide and green a little above and below too (a button, not a line).  Returns the row to
+        click (or None) and what that line of the picture shows, for the log (``_colour_runs``: places and colours)."""
+        image = getattr(self._ocr, "last_image", None)
+        cancel = _group_cancel(rows)
+        if image is None or cancel is None:
+            return None, "no picture of the window kept" if image is None else "取消 not read"
+        try:
+            width, height = image.size
+            y = min(height - 1, max(0, int(_centre(cancel)[1] * height)))
+            x_from, x_to = int(GROUP_SPLIT_X * width), min(width, int(float(cancel["x0"]) * width))
+            line = [image.getpixel((x, y)) for x in range(x_from, x_to)]
+            seen = _colour_runs(line, x_from, width)
+            runs, start = [], None
+            for i, pixel in enumerate([*line, (255, 255, 255)]):
+                green = _is_button_green(pixel)
+                if green and start is None:
+                    start = i
+                elif not green and start is not None:
+                    runs.append((i - start, start, i))
+                    start = None
+            if not runs:
+                return None, seen
+            length, a, b = max(runs)
+            middle = x_from + (a + b) // 2
+            if length < GROUP_GREEN_MIN * width or not all(
+                    _is_button_green(image.getpixel((middle, min(height - 1, max(0, y + dy))))) for dy in (-4, 4)):
+                return None, seen
+        except Exception as e:                             # (a picture of another shape: no guess is made)
+            return None, f"the picture could not be looked at ({type(e).__name__})"
+        return {"t": "完成", "x0": (x_from + a) / width, "x1": (x_from + b) / width,
+                "y0": float(cancel["y0"]), "y1": float(cancel["y1"])}, seen
 
     def _open_group_picker_wechat4(self, main_hwnd: int) -> tuple[int | None, str]:
         """WeChat 4.0's 「发起群聊」 window, and when there is none why not (a clause for the operator's message, "" when
         it is found): the (+) menu (``_plus_menu``), its 「发起群聊」 clicked where OCR reads it (a menu read without it
-        is closed; one OCR reads nothing of is clicked at the item's place, GROUP_MENU_ITEM_Y), then GROUP_PICKER_LOOKS
+        is closed; one OCR reads nothing of is clicked at the item's place, GROUP_MENU_ITEM_Y; a menu that closed while
+        it was read is opened once more and the item clicked at once at the same place in it), then GROUP_PICKER_LOOKS
         looks, 0.1 s apart, for a window that appeared after the click and is not a chat's name: titled exactly one of
         GROUP_PICKER_TITLES (with the item read, a dialog titled plainly 「微信」 / 「Weixin」 too), or showing the
         picker's search box and 「完成」 (``_picker_by_content``).  Nothing new at GROUP_RECLICK_LOOK and the menu still
@@ -1506,18 +1708,32 @@ class FriendManager:
         if not menu_hwnd:
             return None, "（点了「+」，菜单没有出来）"
         left, top, right, bottom = win32gui.GetWindowRect(menu_hwnd)
+        read_from = time.monotonic()
         rows = self._capture_ocr(menu_hwnd)
         item = _menu_item(rows, *GROUP_MENU_LABELS)
         if item is not None:
             cx, cy = _centre(item)
-            x, y = left + int(cx * max(1, right - left)), top + int(cy * max(1, bottom - top))
         elif any(_clean_text(r.get("t", "")) for r in rows):
             logger.info("Friend management: the (+) menu was read without 「发起群聊」 (read: %s); nothing clicked",
                         ", ".join(_label_text(r) for r in rows[:6]))
             self._dismiss(main_hwnd)
             return None, "（「+」菜单里没认出「发起群聊」这一项，什么也没点）"
         else:
-            x, y = left + int(0.5 * (right - left)), top + int(GROUP_MENU_ITEM_Y * (bottom - top))
+            cx, cy = 0.5, GROUP_MENU_ITEM_Y
+        reopened = False
+        if not self._is_window_visible(menu_hwnd):
+            # The menu is a popup: it closes as soon as WeChat loses the focus, and reading it takes a second or two
+            # (real PC 2026-11-14: the item was read, the click opened nothing, the menu was gone).  It is opened once
+            # more and the item clicked at once at the place it was read at, with nothing read in between: the way
+            # 「添加朋友」 is clicked, which works there.
+            logger.info("Friend management: the (+) menu closed while it was read (%.1f s): opened once more, the "
+                        "item is clicked at the place it was read at", time.monotonic() - read_from)
+            reopened = True
+            menu_hwnd = self._plus_menu(main_hwnd)
+            if not menu_hwnd:
+                return None, "（「+」菜单在认字的时候自己关了，再点「+」菜单没有出来，什么也没点）"
+            left, top, right, bottom = win32gui.GetWindowRect(menu_hwnd)
+        x, y = left + int(cx * max(1, right - left)), top + int(cy * max(1, bottom - top))
         self._foreground(main_hwnd)
         if not self._clicker(x, y):
             return None, "（菜单上的那一项没点上）"
@@ -1548,7 +1764,7 @@ class FriendManager:
             if look + 1 < GROUP_PICKER_LOOKS:
                 self._sleep(0.1)
         return None, self._picker_miss(main_hwnd, before, menu_hwnd, (left, top, right, bottom), item is not None,
-                                       again, looked)
+                                       again, looked, reopened)
 
     def _new_windows(self, main_hwnd: int, before: set, menu_hwnd: int) -> list[int]:
         """WeChat's visible windows that were not there before the click (``before``), the (+) menu aside; [] when
@@ -1610,8 +1826,9 @@ class FriendManager:
         return None
 
     def _picker_miss(self, main_hwnd: int, before: set, menu_hwnd: int, menu_rect: tuple, item_read: bool,
-                     again: bool, looked: dict) -> str:
+                     again: bool, looked: dict, reopened: bool = False) -> str:
         """No 「发起群聊」 window after the wait: ONE log line with what was seen (the item read or clicked by its place,
+        whether the menu had closed while it was read and was opened again (``reopened``),
         a second click, the menu still open at the end, every new window of WeChat's — class, size, kind of title
         (``_title_kind``, never its text), what ``_picker_by_content`` read in it — and from one OCR of the main window
         whether it reads 「发起群聊」, a search box and 完成 / 确定: a picker drawn inside it), then the clause for the
@@ -1639,18 +1856,20 @@ class FriendManager:
         main_item = _menu_item(rows, *GROUP_MENU_LABELS) is not None
         main_search = any(_is_search_placeholder(r.get("t", "")) for r in rows)
         main_done = _group_done(rows) is not None
-        logger.info("Friend management: no 「发起群聊」 window appeared after the click on 「发起群聊」 (item: %s; second "
+        logger.info("Friend management: no 「发起群聊」 window appeared after the click on 「发起群聊」 (item: %s; the menu "
+                    "closed while it was read: %s; second "
                     "click: %s; the (+) menu (%dx%d) still open at the end: %s; new WeChat windows: %s; the main window "
                     "reads 「发起群聊」 %s, a 搜索 box %s, 完成/确定 %s)",
                     "read in the menu" if item_read else "the menu's top item, OCR read nothing of the menu",
+                    "yes, opened again" if reopened else "no",
                     "yes" if again else "no", menu_rect[2] - menu_rect[0], menu_rect[3] - menu_rect[1],
                     "yes" if menu_open else "no", "; ".join(described) or "none",
                     "yes" if main_item else "no", "yes" if main_search else "no", "yes" if main_done else "no")
         for h in add_friend:
             logger.info("Friend management: the add-friend window opened instead of 「发起群聊」; closed")
             self._close_window(h)
-        did = ("" if item_read else "菜单上的字没认出来，") + ("点了两次" if again else "点了") + \
-              ("「发起群聊」" if item_read else "最上面一项")
+        did = ("" if item_read else "菜单上的字没认出来，") + ("菜单在认字的时候关过一次、重新打开以后" if reopened else "") + \
+              ("点了两次" if again else "点了") + ("「发起群聊」" if item_read else "最上面一项")
         if add_friend:
             return f"（{did}，打开的却是「添加朋友」，已关掉）"
         if menu_open:

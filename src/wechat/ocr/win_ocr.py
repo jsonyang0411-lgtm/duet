@@ -40,6 +40,16 @@ BG_OFFSET_PX = 8                       # the bubble colour is sampled this far l
 INSTALL_HINT = ("Add-WindowsCapability -Online -Name Language.OCR~~~zh-CN~0.0.1.0 "
                 "(PowerShell as administrator)")
 
+
+def no_window() -> dict:
+    """``subprocess`` keywords that keep the PowerShell child from opening a console window of its own (Windows
+    only; {} elsewhere).  The packaged bot has no console (build.spec: ``console=False``), so Windows gave the child
+    a console window of its own at every look.  Real PC 2026-11-14: 「发起群聊」 was read in WeChat's (+) menu, the
+    click on it opened nothing and the menu was gone; a window taking the focus while the popup was read explains
+    it (inferred from the log and this code, not watched on the PC)."""
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return {"creationflags": flag} if sys.platform == "win32" and flag else {}
+
 # ASCII only: it travels over a pipe.  Exit code 3 = no OCR language installed.
 SCRIPT = r'''
 $ErrorActionPreference = 'Stop'
@@ -186,6 +196,7 @@ class WindowsOcrEngine:
         self._run = runner
         self._grab = grabber
         self._powershell = powershell
+        self.last_image = None               # the picture the last capture() read (a PIL image), for a look at colours
 
     def supported(self) -> bool:
         return sys.platform == "win32"
@@ -212,6 +223,7 @@ class WindowsOcrEngine:
             # fractions of the image, so the clicks are not changed by this.
             from PIL import Image
             image = image.resize((image.width * 2, image.height * 2), Image.LANCZOS)
+        self.last_image = image              # (the friend manager finds a button OCR cannot read by its colour)
         return rows_from_lines(self._recognize(image), image)
 
     def _find_window(self) -> int:
@@ -232,7 +244,7 @@ class WindowsOcrEngine:
             result = self._run(
                 [self._powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
                 input=SCRIPT, capture_output=True, text=True, encoding="utf-8", env=env,
-                timeout=RUN_TIMEOUT_SEC,
+                timeout=RUN_TIMEOUT_SEC, **no_window(),
             )
         finally:
             try:

@@ -431,6 +431,18 @@ class BotConfig:
     # The remark (备注) she gets in our WeChat when the bot adds her: {昵称} her 百应 nickname (her 抖音号 when it has
     # none or a masked number), at most 16 characters once filled in; "" (PRM_FRIEND_ADD_REMARK= in .env) = no remark.
     prm_friend_add_remark: str = "抖音-{昵称}"
+    # 加微信: 是她就自己关联 (src/prm/friend_add_wechat.py, 2026-11-16; the operator: going to the console just to click
+    # 「是她」 is a nuisance): "on" (with prm_friend_add): a new friend judged 确定是她 for exactly one record (no other new
+    # friend as sure for it, never a stopped creator, the 抖音号 linked to nobody else) is linked a minute later as
+    # 「是她，登记并关联」 does it, by the bot (the deal's record says so and on which evidence), and the admin is told
+    # once in WeChat (ADMIN_WXID) with how to undo it: 「不是她 <编号>」.  Never on 很可能 / 可能.  Not on the Mac's edge
+    # side, nothing while ADMIN_WXID is no admin's own chat.  "off" (the default): linking is a person's click, as before.
+    prm_friend_add_auto_link: str = "off"
+    # 加微信: 在微信里问 (src/prm/friend_add_wechat.py, 2026-11-16): "on" (with prm_friend_add): a new friend who may be
+    # a record's creator (很可能 / 可能, and 确定 while prm_friend_add_auto_link is off or cannot link her) is asked about
+    # once in the admin's chat; the admin answers 「是她 <编号>」 (= 「是她，登记并关联」) or 「不是她 <编号>」 (= 「不是她」).
+    # The console's buttons stay.  Not on the Mac's edge side.  "off" (the default): the console only, as before.
+    prm_friend_add_wechat: str = "off"
     # 三方群 (src/prm/three_party.py, 2026-10-30): who goes into the group of 「拉三方群」 besides her and this account, by
     # their names in this account's contacts (their 备注), comma-separated, at most 3 (this PC's .env only, never the
     # repo); "" (the default) = no 「拉三方群」.  The group name the console suggests: {品牌} prm_friend_add_brand, {昵称}
@@ -461,6 +473,13 @@ class BotConfig:
     # group reads it).  "on": such a group's drafts go by them as a 老板拉的群's do, but for the first one of the lines
     # that waited at 接群 (it always waits).
     prm_linked_groups_auto: str = "off"
+    # 老板拉的群在微信里选 (src/prm/group_link.py, 2026-11-16; a real group waited two days on the console's card): "on"
+    # (with prm_boss_groups): a 老板拉的群 that waits for 「是她」 on the console's 「老板拉的群」 card can be chosen in the
+    # admin's chat: 「接群 <群名>」 lists the card's people, 「是 N」 is the card's 「是她」 for that one, 「不接」 only drops
+    # the question (never 「这个群不是达人」); and the admin is told once in WeChat when such a group starts waiting (not
+    # the ones there when the switch first ran, nor one where nothing was said since).  Not on the Mac's edge side.
+    # "off" (the default): 「接群」 sends the admin to the card, as before.
+    prm_groups_wechat_pick: str = "off"
     # 群自己接上 (src/prm/boss_groups.py ``auto_scan``, 2026-11-11): "on": every group chat of this account with at most
     # prm_boss_group_max members, old ones too, is looked at by the scan: exactly one member is an active registered
     # creator (no other linked group of hers) -> the group is linked to her deal as a link by hand is (no 开场白, the
@@ -738,6 +757,12 @@ def _validate_config(kwargs: dict) -> None:
     remark = str(kwargs.get("prm_friend_add_remark", "抖音-{昵称}") or "").strip()
     if remark and (remark.count("{昵称}") != 1 or len(remark.replace("{昵称}", "")) > 10):
         errors.append("PRM_FRIEND_ADD_REMARK must be empty (no remark) or hold {昵称} once and at most 10 other characters")
+    # (on without PRM_FRIEND_ADD, or without ADMIN_WXID, they only do nothing: the console says so.  Not refused, as
+    # PRM_BOSS_GROUP_PICK is not.)
+    for field, name in (("prm_friend_add_auto_link", "PRM_FRIEND_ADD_AUTO_LINK"),
+                        ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT")):
+        if kwargs.get(field, "off") not in ("off", "on"):
+            errors.append(f"{name} must be off or on, got {kwargs.get(field)}")
     group_raw = str(kwargs.get("prm_group_with", "") or "")
     group_names = [" ".join(n.split()) for n in re.split(r"[,，、;；]", group_raw) if n.strip()]
     if len(group_names) > 3 or len(set(group_names)) != len(group_names):
@@ -763,6 +788,9 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_LINKED_GROUPS_AUTO must be off or on, got {kwargs.get('prm_linked_groups_auto')}")
     if kwargs.get("prm_groups_auto_link", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_AUTO_LINK must be off or on, got {kwargs.get('prm_groups_auto_link')}")
+    # (on without PRM_BOSS_GROUPS it only does nothing: there is no card)
+    if kwargs.get("prm_groups_wechat_pick", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUPS_WECHAT_PICK must be off or on, got {kwargs.get('prm_groups_wechat_pick')}")
     if kwargs.get("prm_group_her_side", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_HER_SIDE must be off or on, got {kwargs.get('prm_group_her_side')}")
     ours_names = [" ".join(n.split()) for n in re.split(r"[,，、;；]", str(kwargs.get("prm_group_ours", "") or ""))
@@ -939,6 +967,8 @@ def load_config() -> BotConfig:
         "prm_friend_add_greeting": os.getenv("PRM_FRIEND_ADD_GREETING", "").strip() or "您好，我是{品牌}，百应上联系您的～",
         "prm_friend_add_brand": os.getenv("PRM_FRIEND_ADD_BRAND", "").strip(),
         "prm_friend_add_remark": os.getenv("PRM_FRIEND_ADD_REMARK", "抖音-{昵称}").strip(),   # set but empty: no remark
+        "prm_friend_add_auto_link": _parse_switch(os.getenv("PRM_FRIEND_ADD_AUTO_LINK", "off")),
+        "prm_friend_add_wechat": _parse_switch(os.getenv("PRM_FRIEND_ADD_WECHAT", "off")),
         "prm_group_with": os.getenv("PRM_GROUP_WITH", "").strip(),
         "prm_group_name": os.getenv("PRM_GROUP_NAME", "").strip() or "{品牌}×{昵称}",
         "prm_boss_groups": _parse_switch(os.getenv("PRM_BOSS_GROUPS", "off")),
@@ -946,6 +976,7 @@ def load_config() -> BotConfig:
         "prm_boss_group_pick": _parse_switch(os.getenv("PRM_BOSS_GROUP_PICK", "off")),
         "prm_boss_call": " ".join(os.getenv("PRM_BOSS_CALL", "").split()) or "老板",
         "prm_linked_groups_auto": _parse_switch(os.getenv("PRM_LINKED_GROUPS_AUTO", "off")),
+        "prm_groups_wechat_pick": _parse_switch(os.getenv("PRM_GROUPS_WECHAT_PICK", "off")),
         "prm_groups_auto_link": _parse_switch(os.getenv("PRM_GROUPS_AUTO_LINK", "off")),
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),

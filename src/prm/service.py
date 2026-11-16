@@ -123,7 +123,7 @@ from ..relay.store import PRM
 from ..send.bubbles import typing_delay
 from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat
 from . import contact, deals, draft_context, gates, handcards, pii, platforms, retention
-from .boss_groups import (ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, mask_name,
+from .boss_groups import (ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, CARD_NOTICE, mask_name,
                           CHANNEL as GROUP_CHANNEL, EVENT as BOSS_EVENT, GONE as BOSS_GONE,
                           GONE_WHY as BOSS_GONE_WHY,
                           HER as GROUP_HER, HER_SIDE as GROUP_HER_SIDE, HER_SIDE_MARK, LINES_KEPT as GROUP_LINES_KEPT,
@@ -131,7 +131,8 @@ from .boss_groups import (ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS
                           OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, RECORD_LINE_CHARS,
                           REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, told_lines)
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
-from .group_link import GroupLinks
+from .group_link import GroupLinks, _why_core as waiting_core
+from .friend_add_wechat import FriendAddWechat
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
 from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
@@ -279,6 +280,9 @@ HAND_WAYBILL_WAIT_SEC = 2 * 3600            # sent in 聚水潭 without a waybil
 # 不出；第一包发出 PRM_SAMPLE_WAYBILL_DAYS 天了别的还没运单号，合作单的提醒（手动建的单：「待审批」顶上一行，``HAND_SPLIT``）
 # 改成请人去聚水潭看一下，要先通知达人就在合作单上「填运单号」。
 HAND_SPLIT = "split"                        # a hand-made order's line: only part of it went out (the rest acts)
+# ... the bot's own order only part of which went out: ``[out, of]`` in its ``applied`` while it is so (``_sample_answer``),
+# for the 合作单 page's 进度表 (``sample_out``, 2026-11-16); gone once the order is whole, signed for or deleted
+SAMPLE_PACKAGES = "packages"
 HAND_PROBLEMS = {
     "old_worker": "Mac 上的 worker 还是旧版本，查不了手动建的寄样单：在 Mac 上重启 worker（手动建的单发货了先不会提醒）",
     "unavailable": "查不了手动建的寄样单（{message}）：手动建的单发货了先不会提醒",
@@ -411,7 +415,9 @@ def creator_ids_notice(store: PrmStore, deal_id: int, now: float) -> None:
 def link_creator(store: PrmStore, party: dict, link: dict, *, now: float, actor: str = "console") -> bool:
     """Who a registered creator is on 抖音 (``check_link``'s ``link``): ``creator_links`` (the first link of an account
     stays) and a ``friend_add_link`` event on her deal (her 抖音号, the record, when the invite card went out; never a
-    number); the deal says so when her sample order knows another 抖音号 (``creator_ids_notice``).  True when new."""
+    number); the deal says so when her sample order knows another 抖音号 (``creator_ids_notice``).  True when new.  The
+    bot's own link (``link["auto"]``, PRM_FRIEND_ADD_AUTO_LINK): the event's actor is the system and its detail says
+    ``auto`` and the ``evidence``."""
     deal = store.deal_of(party["id"], now)
     made = store.add_creator_link(party["id"], link["account"], uid=link["uid"], uid_source=link["uid_source"],
                                   nickname=link["nickname"], source=link["source"], add_id=link["add_id"], now=now)
@@ -419,6 +425,11 @@ def link_creator(store: PrmStore, party: dict, link: dict, *, now: float, actor:
     for key in ("add_id", "invited_at", "plan_id"):
         if link.get(key):
             detail[key] = link[key]
+    if link.get("auto"):
+        detail.update(auto=True, evidence=list(link.get("evidence") or []))
+        actor = "system"
+    elif link.get("actor") == "admin":
+        actor = "admin"
     store.add_event(deal["id"], party["id"], "friend_add_link", detail, actor=actor, now=now)
     creator_ids_notice(store, deal["id"], now)
     return made
@@ -455,10 +466,17 @@ def check_link(link) -> Optional[dict]:
         add_id = int(link["add_id"]) if link.get("add_id") not in (None, "") else None
     except (TypeError, ValueError):
         add_id = None
-    return {"account": account, "uid": uid, "uid_source": str(link.get("uid_source") or "")[:20] if uid else "",
-            "nickname": contact.clean_name(link.get("nickname")), "source": source, "add_id": add_id,
-            "invited_at": " ".join(str(link.get("invited_at") or "").split())[:40],
-            "plan_id": " ".join(str(link.get("plan_id") or "").split())[:64]}
+    out = {"account": account, "uid": uid, "uid_source": str(link.get("uid_source") or "")[:20] if uid else "",
+           "nickname": contact.clean_name(link.get("nickname")), "source": source, "add_id": add_id,
+           "invited_at": " ".join(str(link.get("invited_at") or "").split())[:40],
+           "plan_id": " ".join(str(link.get("plan_id") or "").split())[:64]}
+    if link.get("actor") == "admin":                   # (the admin's 「是她 N」, src/prm/friend_add_wechat.py)
+        out["actor"] = "admin"
+    if link.get("auto") is True and source == "friend_add":
+        # (PRM_FRIEND_ADD_AUTO_LINK: the bot's own link of a 加微信 candidate it is sure of, and on which evidence)
+        out.update(auto=True, evidence=[contact.mask_contacts(" ".join(str(e).split()))[:60]
+                                        for e in link.get("evidence") or [] if isinstance(e, str)][:3])
+    return out
 
 
 def message_text(msg: dict) -> str:
@@ -1161,6 +1179,9 @@ def event_out(ev: dict) -> dict:
     elif ev["kind"] == "friend_add_link" and detail.get("account"):
         name = (f"关联抖音号 {detail['account']}" + (f"（加微信 #{detail['add_id']}）" if detail.get("add_id") else "")
                 + (f"，{str(detail['invited_at'])[:16].replace('T', ' ')} 发的邀约卡" if detail.get("invited_at") else ""))
+        if detail.get("auto"):                         # (PRM_FRIEND_ADD_AUTO_LINK: the bot's own, and why)
+            evidence = "；".join(str(e) for e in detail.get("evidence") or [])
+            name += "：机器人确定是她，自己关联的" + (f"（{evidence}）" if evidence else "")
     elif ev["kind"] in ("shipment", "shipment_status", "stage") and detail.get("source") == "jst":
         name = f"{name}（聚水潭同步{' · 手动建的单' if detail.get('hand') else ''}）"
     return {"id": ev["id"], "kind": ev["kind"], "name": name,
@@ -1251,7 +1272,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     (``withdrawn``), shows 「批准并执行」 off and why; its ``photo_held`` lists the hats the Mac held for photos
     (``held_out``: the console's 「对过图了」 and 「撤销」).  ``reach_of(party, deal)`` (the running bot's, with
     PRM_REACH_LAST_SPOKE on: PrmService ``_reach_out``): where what the bot starts itself for her would go now and why,
-    a deal's ``reach`` (only for a creator with a linked group; never from the stopped console)."""
+    a deal's ``reach`` (only for a creator with a linked group; never from the stopped console).  A deal's ``sample``
+    (2026-11-16, the 合作单 page's 进度表): her newest sample order the 聚水潭 sync keeps (``sample_out``), None without one."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1422,12 +1444,16 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 "three_party": group_of(deal),
                 "draft_note": str(deal.get("draft_note") or ""),      # 起草备注: as the operators wrote it
                 "card_items": card_items_out(store, deal["id"]),      # 「做手卡」: her latest sample order's products
+                "sample": sample_out(samples.get(int(deal["id"]))),   # 进度表: her newest order the sync keeps
                 **linked_groups(deal),
                 **reached(p, deal),
                 # 群自己接上 (review 2026-11-11 #2): its groups the scan linked that nobody confirmed (「是她的群」)
                 **({"unconfirmed_groups": unconfirmed[int(deal["id"])]} if int(deal["id"]) in unconfirmed else {}),
             },
         }
+
+    # 进度表 (2026-11-16): each deal's newest sample order the 聚水潭 sync keeps (``sample_orders``, oldest first: the last wins)
+    samples: dict[int, dict] = {int(r["deal_id"]): r for r in store.sample_orders()}
 
     unconfirmed: dict[int, list] = {}
     for r in store.boss_groups((BOSS_LINKED,)):
@@ -1496,6 +1522,26 @@ def sample_items(store: PrmStore, deal_id: int) -> Optional[dict]:
         return {"order": str((execution.get("created") or {}).get("sample_order_no") or ""), "at": _order_at(packet),
                 "shop": str(action.get("shop") or ""), "items": items[:handcards.MAX_CARDS]}
     return None
+
+
+def sample_out(row: Optional[dict]) -> Optional[dict]:
+    """Her newest sample order the bot keeps (a ``sample_orders`` row: one the bot made and saw verified in 聚水潭, kept
+    while PRM_SAMPLE_SYNC_MIN is on) as the 合作单 page's 进度表 shows it (2026-11-16, display only): its number, 聚水潭's
+    status and its words (``platforms.SAMPLE_STATES``), the courier and waybill the sync read, when it was made, sent and
+    signed for, and while only part of it went out how many packages of how many (``packages`` {out, of}: the order's
+    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  None without one; an order made by hand is never here
+    (its waybill goes into the deal's shipment)."""
+    if row is None:
+        return None
+    out = {"order": row["order_no"], "status": row["status"],
+           "status_label": platforms.SAMPLE_STATES.get(row["status"], ""), "carrier": row["carrier"],
+           "waybill": row["waybill"], "made_at": row["made_at"], "sent_at": row["sent_at"],
+           "signed_at": row["signed_at"]}
+    split = (row.get("applied") or {}).get(SAMPLE_PACKAGES)
+    if (isinstance(split, list) and len(split) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in split)
+            and 0 < split[0] < split[1]):
+        out["packages"] = {"out": split[0], "of": split[1]}
+    return out
 
 
 def card_items_out(store: PrmStore, deal_id: int) -> Optional[dict]:
@@ -1811,7 +1857,7 @@ class PrmService:
                                       parties_changed=self._parties_changed)
         # 接手任何合作群 (src/prm/group_link.py, 2026-11-09): the admin's 「接群」 commands (Bot._wire_friend_adds hands
         # them over from src/admin.py); a group linked by hand works whatever PRM_BOSS_GROUPS says
-        self.group_links = GroupLinks(self, clock=clock)
+        self.group_links = GroupLinks(self, config, clock=clock)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -1877,6 +1923,11 @@ class PrmService:
         # 合作单指令 (PRM_WECHAT_COMMANDS, default off; src/prm/admin_commands.py): the console's deal buttons typed in the
         # admin's chat, 「做手卡 <达人>」 … (Bot._wire_friend_adds hands them over from src/admin.py while it is on)
         self.deal_commands = DealCommands(self, config, clock=clock)
+        # 加微信在微信里 (PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT, default off; src/prm/friend_add_wechat.py): a
+        # candidate the bot is sure of linked by itself, the others asked about in the admin's chat (the sender thread,
+        # ``tick``), the admin's 「是她 N」 / 「不是她 N」 (Bot._wire_friend_adds hands them over while it is on)
+        self.friend_add_wechat = FriendAddWechat(self, config, clock=clock)
+        self.friend_adds.set_unlink(lambda party_id, account, actor: self.unlink_creator(party_id, account, actor=actor))
         # 选款网站 (PRM_SAMPLE_SITE_MIN, default off; src/prm/sample_site.py): her link, the rounds that take the site's
         # new submissions, each one's sample order as a draft of the bot's own (no photo check)
         self.sample_site = SampleSite(self, config)
@@ -2449,14 +2500,20 @@ class PrmService:
             times.append(by_chat.get(SIDE_SPOKE + str(chat_id)))
         return max([float(t or 0) for t in times])
 
-    def _tell_admin(self, text: str) -> Optional[bool]:
-        """One line said in the admin's own chat by the bot itself (群自己接上, BossGroups ``tell``): True when it went,
-        False when WeChat did not take it now, None when there is no admin's chat to tell (no sender, the Mac's edge
-        backend, ADMIN_WXID empty, a group's id or a registered creator's wxid: ``wechat_review.admin_problem``).
-        Whatever PRM_WECHAT_REVIEW says: the answer to such a line is the admin's 「接群」 / 「不接群」 command."""
-        admin = self.wechat_review.admin
+    def admin_chat_ok(self) -> bool:
+        """Is there an admin's own chat the bot itself can tell (``_tell_admin``): a sender, not the Mac's edge backend,
+        ADMIN_WXID set and neither a group's id nor a registered creator's wxid (``wechat_review.admin_problem``)?  加微信
+        在微信里 (src/prm/friend_add_wechat.py) neither links nor asks while there is none."""
         edge = str(getattr(self._config, "wechat_backend", "") or "") == "edge"
-        if self._send is None or edge or admin_problem(admin, self._store):
+        return not (self._send is None or edge or admin_problem(self.wechat_review.admin, self._store))
+
+    def _tell_admin(self, text: str) -> Optional[bool]:
+        """One line said in the admin's own chat by the bot itself (群自己接上, BossGroups ``tell``; also 老板拉的群在微信里选
+        and 加微信在微信里, queued with them: BossGroups ``owe``): True when it went, False when WeChat did not take it now,
+        None when there is no admin's chat to tell (``admin_chat_ok``).  Whatever PRM_WECHAT_REVIEW says: the answer to
+        such a line is the admin's 「接群」 / 「不接群」 / 「是她 N」 / 「不是她 N」 command."""
+        admin = self.wechat_review.admin
+        if not self.admin_chat_ok():
             return None
         try:
             return bool(self._send(admin, str(text)))
@@ -2483,6 +2540,11 @@ class PrmService:
         pick = f"回「接群 {name}」" if exact else "发「接群」从单子里选它"
         if kind in (PICKED_NOTICE, REHOOKED_NOTICE):
             return self._picked_notice(kind, info, name, exact, group, size)
+        if kind == CARD_NOTICE:                        # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK; ``info["why"]``)
+            why = waiting_core(review.shown(info.get("why") or ""))
+            head = f"老板拉的群「{name}」" if name else "老板拉的一个没有群名的群"
+            return (f"{head}{size}在等你选谁是达人" + (f"：{why}" if why else "") + "。"
+                    + (f"回「接群 {name}」来选" if exact else "发「接群」从单子里选它"))
         if kind == LINKED_NOTICE:
             out = info["out"]
             her = review.creator_name(party, out.get("deal_id"))
@@ -4850,11 +4912,12 @@ class PrmService:
             except Exception:
                 logger.exception("PRM: the 加微信 records of party %d's 抖音号 could not be closed", party["id"])
 
-    def unlink_creator(self, party_id: int, account: str) -> dict:
-        """取消关联 from the console (``unlink_creator``)."""
-        out = unlink_creator(self._store, party_id, account, now=self._clock())
+    def unlink_creator(self, party_id: int, account: str, actor: str = "console") -> dict:
+        """取消关联 from the console (``unlink_creator``); also the admin's 「不是她 N」 undoing the bot's own link of a
+        加微信 record (FriendAdds.undo_auto, ``actor`` admin)."""
+        out = unlink_creator(self._store, party_id, account, now=self._clock(), actor=actor)
         if out.get("ok"):
-            logger.info("PRM: party %d unlinked from a 抖音号", int(party_id))
+            logger.info("PRM: party %d unlinked from a 抖音号 (%s)", int(party_id), actor)
         return out
 
     def take_new_friend(self, chat_id: str, messages: list[dict], *, verify_until: float = 0.0, how: str = "",
@@ -7311,6 +7374,11 @@ class PrmService:
         ships = info["ships"]
         ship = ships[0] if ships else None
         split = platforms.sample_split({**info, "status": status})     # only part of it went out: wait for the rest
+        # (the 合作单 page's 进度表, 2026-11-16: how many of its packages went out while only part did; shown, not acted on)
+        if split is not None:
+            applied[SAMPLE_PACKAGES] = list(split)
+        else:
+            applied.pop(SAMPLE_PACKAGES, None)
         made = float(row["made_at"])
         fields = {"status": status, "checked_at": now, "misses": 0, "reason": info["reason"]}
         if ship:
@@ -8414,7 +8482,12 @@ class PrmService:
 
     def tick(self) -> None:
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
-        self.boss_groups.sweep()                       # PRM_BOSS_GROUPS: the groups a boss made with us (when due)
+        try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
+            self.friend_add_wechat.sweep()
+        except Exception:
+            logger.exception("PRM: 加微信在微信里: the round failed; tried again next round")
+        self.boss_groups.sweep()                       # PRM_BOSS_GROUPS: the groups a boss made with us (when due); and
+        #                                                 the lines owed to the admin's chat (its own and 加微信's)
         self.sweep_owed_redrafts()                     # 接手任何合作群: a big group's redraft, at most every 2 minutes
         self.sweep_executing()
         self.send_due_openings()

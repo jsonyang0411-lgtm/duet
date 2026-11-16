@@ -881,6 +881,27 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({field: "maybe"})
             self.assertIn(f"{name} must be off or on", str(ctx.exception))
 
+    def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
+        """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),
+        2026-11-16: off by default, the usual yes / no spellings, anything else refused; on without PRM_FRIEND_ADD /
+        PRM_BOSS_GROUPS (or ADMIN_WXID) is not refused: they only do nothing then (``friend_adds.wechat_switches``)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        for field, name in (("prm_friend_add_auto_link", "PRM_FRIEND_ADD_AUTO_LINK"),
+                            ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT"),
+                            ("prm_groups_wechat_pick", "PRM_GROUPS_WECHAT_PICK")):
+            self.assertEqual(getattr(BotConfig(), field), "off")
+            for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(getattr(load_config(), field), want, env)
+            _validate_config({field: "on"})                       # (PRM_FRIEND_ADD / PRM_BOSS_GROUPS off: not refused)
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({field: "maybe"})
+            self.assertIn(f"{name} must be off or on", str(ctx.exception))
+        from src.prm.friend_adds import wechat_switches
+        self.assertEqual(wechat_switches(BotConfig(prm_friend_add_auto_link="on", prm_friend_add_wechat="on")),
+                         (False, False))                           # (PRM_FRIEND_ADD off: nothing of it)
+
     def test_what_the_mac_is_told_the_boss_is_called(self):
         """PRM_BOSS_CALL (review 2026-10-31): the bosses' names (PRM_GROUP_WITH) never leave this PC; a group job calls
         him this.  「老板」 by default and when empty, white space collapsed, 1 to 10 characters."""
