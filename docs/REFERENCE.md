@@ -148,6 +148,7 @@ node bin/dy.mjs buyin service-fees --tab multi-settle                           
 node bin/dy.mjs buyin distribution-orders --settle-type member                  # 财务：分销订单（抖客）与推广费支出
 node bin/dy.mjs buyin author-filters --scene square                             # 找达人的筛选字典：达人榜行业（rank）或达人广场快捷筛选（square）
 node bin/dy.mjs buyin author-square-conf                                        # 达人广场字典：主推类目、内容类型、黑马类目、达人地区、本店人群
+node bin/dy.mjs buyin im-inbox --names --out ~/im.json                          # 精选联盟私信：达人的消息（读运营开着的聊天页自己的 store，不发 IM 请求、不标已读）；--after 接上次的 cursor
 node bin/dy.mjs buyin peer-favorites                                            # 同行参考 › 我的收藏
 node bin/dy.mjs buyin peer-favorite-set --sec-shop-id <token> --to favorited    # 收藏一家同行店铺（默认预览；--execute 才写）
 node bin/dy.mjs buyin promotion-strategy-create-designated --id <product ids> --uid <creator UIDs> --to 25     # 指定达人佣金：为指定达人新增策略（默认预览；--execute 才写；--to 20/30 双佣金，--ladder-bar/--ladder-to 阶梯，--agreement 分别设置）
@@ -630,6 +631,7 @@ node tools/summarize-captures.mjs fxg "抖店页面抓包" ~/Desktop/douyin-engi
 | `buyin crm-tags` | 未抽样 | 未验证 | — | 未验证（百应签名按接口；同服务的 `crm-authors` 被拒） | 无（离线：请求与抓包逐项一致，空应答回放通过，改型变体全判不符） | 非空应答；HTTP |
 | `buyin coop-crm-author-add` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：读库列表的请求与抓包逐项一致，抓包应答回放通过，改型变体全判不符；创作者搜索与写请求由页面代码推出，逐字断言） | 写请求与应答；按抖音号搜索的应答；带标签 / 跟进人的库行；平台收到新条目后是否通知达人；列表行是否带 `is_focus` |
 | `buyin author-invite` | 未抽样 | 未验证 | — | 写命令只走页面传输（`--transport http` 是用法错误） | 无（离线：搜索、门槛、默认值、AB 开关、添加商品搜索、建联状态与发送请求都由页面代码推出，逐字断言；引文逐字对照页面代码） | 整条流程的请求与应答；门槛对真实达人的回答；发送后建联状态是否变成「继续沟通」；平台是否记录搜索；页面安全 SDK 的设备 ID 为空时平台是否接受 |
+| `buyin im-inbox` | 2026-10-29 真实只读 2 次（第七十九节：聊天页的 store 107 个会话，窗口内 63 个分两次读完；联系方式卡片读 2 次，3 张都答了） | 不支持 | — | 是（读的是聊天页自己的 store；只有卡片读是请求） | store 与卡片读：线上两次（离线：真实页面函数跑在假 window 上，假平台答卡片读） | 页面每个会话只留的那一页以前的消息；websocket 断线又连上时补来的消息（靠 30 分钟重叠）；IM 协议本身 |
 | `buyin coop-crm-author-remove` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：读请求与抓包逐项一致，回放通过；写请求由页面代码推出） | 写请求本身与应答；移除后库列表是否立刻不再显示；`pair_id` 稳定性 |
 | `buyin coop-crm-author-follower` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：库列表读与抓包一致；跟进人列表与写请求只由页面代码推出） | 跟进人列表的应答；写请求与应答；带跟进人的库行（`follower` / `follower_list`） |
 | `buyin coop-crm-author-tags-add` | 未抽样 | 未验证 | — | 写命令只走页面传输 | 无（离线：同上；标签行整行原样回送） | 写请求与应答；带标签的库行（`tags`）；`is_cover_tag` 的语义 |

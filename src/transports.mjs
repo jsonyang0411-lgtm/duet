@@ -58,6 +58,7 @@ export const HTTP_UNSUPPORTED = Object.freeze({
     'buyin authors-rank': NEEDS_PAGE(`百应 (${RISK})`),
     'buyin crm-authors': NEEDS_PAGE(`百应 (${RISK})`),
     'buyin delivered-products': NEEDS_PAGE(`百应 (${RISK})`),
+    'buyin im-inbox': 'it reads the 百应 chat page\'s own store in the open 精选联盟私信 tab (the messages come over the page\'s IM websocket, not a request); only its contact card read is a request',
     'buyin institutions': NEEDS_PAGE(`百应 (${RISK})`),
     'buyin peer-shops': NEEDS_PAGE(`百应 (${RISK})`),
     'compass content': NEEDS_PAGE(`罗盘 (${RISK})`),

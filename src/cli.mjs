@@ -294,6 +294,7 @@ import * as buyinCoopCrmTagDelete from './commands/buyin/coop-crm-tag-delete.mjs
 import * as buyinCrmTags from './commands/buyin/crm-tags.mjs';
 import * as buyinCoopCrmAuthorAdd from './commands/buyin/coop-crm-author-add.mjs';
 import * as buyinAuthorInvite from './commands/buyin/author-invite.mjs';
+import * as buyinImInbox from './commands/buyin/im-inbox.mjs';
 import * as buyinCoopCrmAuthorRemove from './commands/buyin/coop-crm-author-remove.mjs';
 import * as buyinCoopCrmAuthorFollower from './commands/buyin/coop-crm-author-follower.mjs';
 import * as buyinCoopCrmAuthorTagsAdd from './commands/buyin/coop-crm-author-tags-add.mjs';
@@ -575,6 +576,7 @@ export const SITE_COMMANDS = {
         'coop-crm-auto-enter': buyinCoopCrmAutoEnter, 'coop-crm-tag-create': buyinCoopCrmTagCreate,
         'coop-crm-tag-rename': buyinCoopCrmTagRename, 'coop-crm-tag-delete': buyinCoopCrmTagDelete,
         'crm-tags': buyinCrmTags, 'coop-crm-author-add': buyinCoopCrmAuthorAdd, 'author-invite': buyinAuthorInvite,
+        'im-inbox': buyinImInbox,
         'coop-crm-author-remove': buyinCoopCrmAuthorRemove, 'coop-crm-author-follower': buyinCoopCrmAuthorFollower,
         'coop-crm-author-tags-add': buyinCoopCrmAuthorTagsAdd, 'coop-crm-author-tags-set': buyinCoopCrmAuthorTagsSet,
         'crm-followers': buyinCrmFollowers, 'coop-shop-orien-status': buyinCoopShopOrienStatus,

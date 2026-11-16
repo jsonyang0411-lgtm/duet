@@ -1,5 +1,7 @@
 # 交接：新窗口从这里开始
 
+> **2026-10-29 下午的补充（先读这一段）**：[VALIDATION 第七十九节](VALIDATION.md)。新读命令 **`buyin im-inbox`**（BY-15.01，精选联盟私信里达人发来的消息，给公司 webot 起草百应私信的回复用）。不发 IM 请求（字节 IM 走 protobuf，发包前页面插件填风控指纹，不仿）：在运营开着的聊天页（`/mpa/pigeonIM`）里读页面自己的会话 store，websocket 开着才读；不标已读、不改在线状态、不发。达人的联系方式卡片用页面显示卡片时的读（`POST /connection/pc/im/card/msgs`，card_type 1，完整值），不用复制图标报的 `contact/view`。页面里没有达人的抖音号：给 `buyinId`（页面当 receiver_buyin_id 的 outerId）和昵称，邀约卡片带时间和文案。线上只读两次（身份读 + 卡片读，各 2 个请求），游标接力读完窗口内的 63 个会话。**396 条平台命令：263 读、133 写；百应 99**。分支 `im-inbox`（在 main `4b70cbc` 之上，2026-11-16 推到同名分支），**还没有并入 main**。
+>
 > **2026-10-26 的补充（先读这一段）**：[VALIDATION 第七十五节](VALIDATION.md)。新写命令 **`buyin author-invite`**（BY-11.01，达人广场「邀约带货」：给一位达人发精选联盟 IM 邀约卡片，**对外动作，发出去收不回**）。页面代码查清了：这个抽屉发的是 `POST /connection/pc/im/invite/card/send`，不是阿明表里的 `kolSquare/invite/shopApply`。命令按抖音号当场搜 uid，读门槛（`account_check`）、默认值、AB 参数、每个商品的「添加商品」搜索和达人的按钮状态（`chat/batch/status`），页面会拦的照拦；预览和执行用 `--expect-status` / `--expect-popwindow` 绑定（不同就 `STATE_CONFLICT`、不发）；读回是按钮从「邀约带货」（1）变成「继续沟通」（2 / 3 / 4）。**只有离线验证**，一轮审查 + 修复 + 复审，变异 54 个全部杀死。**395 条平台命令：262 读、133 写；百应 98**。公司的 webot 把它接成平台动作 `dy.creator_invite`（那边的分支 `dy-creator-invite`）。**第一次真实使用**：先只读预览（不带 `--execute`），读出的应答形状不对就改读法；真实发送要先书面约定发给哪个抖音号、哪个商品、什么文案。已并入本地 main，没有推送。
 >
 > **2026-10-22 上午的补充（先读这一段）**：[VALIDATION 第七十四节](VALIDATION.md)。清理第一天：公开佣金已回到 5%；测试策略 7698927156855832893 已结束、**第一次真实删除指定达人策略**成功（抽屉滞后，删除的读回已改成会等）。**明天还要删 7699017176518394127**（`buyin promotion-strategy-delete --product 3844337536403112076 --id 7699017176518394127 --designated --execute`，用户已同意，说「清理」就做）。
