@@ -251,6 +251,68 @@ def test_relay_only_still_keeps_every_command_of_both_features_from_the_mac(cloc
         d.stop()
 
 
+def test_the_friend_add_answers_and_the_cards_question_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """加微信在微信里 and 老板拉的群在微信里选 (2026-11-16) on with everything else: 「是她 N」 / 「不是她 N」 reach the friend-add
+    answers only (never the review, a group's 「是 N」, a deal's 「选 N」, the Mac), 「是 N」 to the card's question is the
+    group commands', 「1」 / 「发 N」 stay the review's even right after a friend-add line, and 「是她 N？」, 「是她」 alone
+    or 「选 1」 with nothing asked are no command of anybody's."""
+    from src.prm.friend_add_wechat import AUTO_WAIT_SEC
+
+    d = make(clock, tmp_path, prm_friend_add="on", prm_friend_add_wechat="on", prm_friend_add_auto_link="on",
+             prm_groups_wechat_pick="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        adds = d.prm.friend_adds
+        add_id = adds.paste("dy_demo01", "小鹿测试", {})["id"]
+        adds.on_new_friend({"wxid": "wxid_newfriend01", "name": "鹿鹿", "remark": "", "how": "manual",
+                            "verify_text": "我是小鹿测试", "own_greeting": "", "kind": "pc", "added_at": d.clock.now})
+        d.clock.now += AUTO_WAIT_SEC + 1
+        d.prm.friend_add_wechat.sweep()
+        d.prm.boss_groups._tell_owed(d.clock.now)
+        assert any(text.startswith(f"加微信 #{add_id}：新好友「鹿鹿」可能是") for _, text in d.sent)
+        d.prm.store.add_boss_group(bg_chat := "400000009@chatroom", name="品牌测试卡片群", found_at=d.clock.now,
+                                   state=bg.PENDING, members=[{"wxid": CREATOR, "name": "小美"},
+                                                              {"wxid": TESTER, "name": "测试达人二号"}],
+                                   boss=[{"wxid": "wxid_boss01", "name": BOSS}])
+        d.backend.groups[bg_chat] = {"name": "品牌测试卡片群", "members": [ME, "wxid_boss01", CREATOR, TESTER]}
+        d.backend.active[bg_chat] = d.clock.now - 30
+        hits = spy(d, monkeypatch)
+        answers = d.prm.friend_add_wechat
+        for name in ("admin_yes", "admin_no"):
+            real = getattr(answers, name)
+            monkeypatch.setattr(answers, name, lambda n, real=real, name=name: hits.append(f"friend:{name[6:]}") or real(n))
+        d.clock.now += 120
+        d.her("这款还有货吗")
+        packet = d.mac(text="有的老师～")
+        d.review.sweep()
+        who, reply = handled(d, hits, "1")                               # (the notification the last thing said)
+        assert who == ["review"] and d.prm.store.packet(packet["id"])["status"] == "approved", (who, reply)
+        d.prm.send_approved()
+        d.clock.now += 120
+        d.her("那寄样呢")
+        packet = d.mac(text="可以寄的老师～")
+        d.review.sweep()
+        cases = [
+            ("是她 1？", [], None),
+            ("是她", [], None),
+            ("选 1", [], None),
+            (f"是她 {add_id}", ["friend:yes"], "登记并关联了"),
+            (f"发 {packet['id']}", ["review"], f"#{packet['id']} 已批准"),
+            ("接群 品牌测试卡片群", ["group:ask"], "谁是达人？回「是 编号」（和控制台卡片上点她的「是她」一样）"),
+            ("是 1", ["group:yes"], "接手了：老板拉的群「品牌测试卡片群」→ 小美（已登记）"),
+            (f"不是她 {add_id}", ["friend:no"], "是有人确认关联的，不是机器人自动关联的"),
+            ("不是她 99", ["friend:no"], "没有加微信 #99 这一条"),
+        ]
+        for line, want, said in cases:
+            who, reply = handled(d, hits, line)
+            assert who == want, (line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (line, reply)
+        assert d.prm.store.packet(packet["id"])["status"] == "approved"
+        assert "是她 <编号> / 不是她 <编号>" in d.admin("帮助")
+    finally:
+        d.stop()
+
+
 # ── (b) 「合作单」 tells where from the sends' own decision; the commands go where the console's click goes ──
 
 @pytest.mark.parametrize("reach", ["on", "off"])

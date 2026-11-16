@@ -25,7 +25,10 @@ hands the text over, ``admin_command``):
 A group the scan found that waits for 「是她」 on the console's 「老板拉的群」 card (PRM_BOSS_GROUPS on, the card's buttons on:
 no ``why_not``) is not asked about here: the answer says to choose there (review 2026-11-09: two questions about one
 group) and why it waits (2026-11-13, BossGroups ``waiting_why``: PRM_BOSS_GROUP_PICK off, waiting for one of her side to
-speak, a name not known…).  A 老板拉的群 the scan took over by choosing whom its deal hangs on (PRM_BOSS_GROUP_PICK):
+speak, a name not known…).  老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK, 2026-11-16, ``_card_ask``): with it on such a group
+is chosen here as on the card: 「接群 N / 群名」 lists the card's people (its order, its marks, why it waits), 「是 N」 is the
+card's 「是她」 for that one (BossGroups ``pick``, actor admin: the same checks and result as a click), 「不接」 only drops
+the question (never the card's 「这个群不是达人」); the card keeps working and whichever comes first counts.  A 老板拉的群 the scan took over by choosing whom its deal hangs on (PRM_BOSS_GROUP_PICK):
 「接群 <群名>」 asks whom to move it to (``_rehook_ask``: 「是 N」 is BossGroups ``rehook``, 「不接」 leaves it).  「是 N」
 counts only the members
 the question listed (MEMBERS_LISTED); more are chosen on the console's card.
@@ -49,7 +52,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from .boss_groups import LINKED, OFFER_SEC, PENDING, PICK_HOW
+from .boss_groups import IGNORED, LINKED, OFFER_SEC, PENDING, PICK_HOW
 
 logger = logging.getLogger(__name__)
 
@@ -98,9 +101,12 @@ class GroupLinks:
     """The admin's 「接群」 commands of one PRM service (see the module's doc).  ``service``: the PrmService (its store,
     ``boss_groups``, ``three_party`` and ``deal_action``)."""
 
-    def __init__(self, service, *, clock: Callable[[], float] = time.time):
+    def __init__(self, service, config=None, *, clock: Callable[[], float] = time.time):
         self._service = service
         self._clock = clock
+        # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK; never on the Mac's edge side; a config object without it: off)
+        self._card_pick = (str(getattr(config, "prm_groups_wechat_pick", "off") or "off").strip().lower() == "on"
+                           and str(getattr(config, "wechat_backend", "") or "") != "edge")
         self._lock = threading.Lock()              # one command at a time (each may read WeChat's database)
         self._listed: Optional[dict] = None        # the last list of groups: {"at", "groups"} (「接群 N」 picks from it)
         self._asked: Optional[dict] = None         # the last question asked: {"at", "chat", "name"} (its offer: BossGroups')
@@ -200,6 +206,8 @@ class GroupLinks:
         if bg.is_linked(chat):
             return f"群「{shown}」已经接手了：她在群里说的话会起草"
         if self._on_card(chat):
+            if self._card_pick:                        # (老板拉的群在微信里选: the card's question, here)
+                return self._card_ask(group)
             # (2026-11-13: the true reason it waits, BossGroups.waiting_why: the pick off, waiting for her side to speak…)
             why = _why_core(bg.waiting_why(service.store.boss_group(chat)))
             return (f"群「{shown}」是老板拉的群，还没接手：{why}。要现在接就到控制台「合作单」页顶上的「老板拉的群」卡片里"
@@ -268,11 +276,100 @@ class GroupLinks:
             lines.append(f"挂得对的话回「确认接群 {group['name']}」")
         return "\n".join(lines)
 
+    # ── 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK, 2026-11-16) ──────────────
+
+    def _card_ask(self, group: dict) -> str:
+        """Who in a group waiting on the console's 「老板拉的群」 card she is, asked as the card asks it: the card's people
+        (BossGroups ``status``'s ``pending``: its order; MEMBERS_LISTED at most), each marked as the other questions mark
+        members (已登记 / 停用过), why it waits (``waiting_why``).  「是 N」 is the card's 「是她」 for that one
+        (``_card_yes``), 「不接」 drops the question only (``_card_cancel``).  Nothing is offered to BossGroups (no
+        ``offer``: the card's 「是她」 stays the card's own, ``pick``)."""
+        service = self._service
+        bg, store, chat = service.boss_groups, service.store, str(group["chat"])
+        shown = str(group.get("name") or "") or NO_NAME
+        card = next((p for p in bg.status().get("pending") or [] if p.get("chat") == chat), None)
+        why = _why_core(bg.waiting_why(store.boss_group(chat)))
+        head = f"群「{shown}」{{size}}是老板拉的群，还没接手" + (f"：{why}" if why else "")
+        members = list((card or {}).get("members") or [])
+        if not members:
+            return (head.format(size="") + "。群里能当达人的人现在读不准：到控制台「合作单」页顶上的「老板拉的群」卡片里看")
+        listed = members[:MEMBERS_LISTED]
+        self._asked = {"at": self._clock(), "chat": chat, "name": shown, "card": True,
+                       "members": [str(m["wxid"]) for m in listed]}
+        size = (card or {}).get("size") or len(members) + 1
+        lines = [head.format(size=f"（{size} 人）") + f"。谁是达人？回「是 编号」（和控制台卡片上点她的「是她」一样），"
+                 f"「不接」作罢（{OFFER_SEC // 60} 分钟内有效；卡片上照旧等你）："]
+        for n, m in enumerate(listed, 1):
+            party = store.party_by_wxid(m["wxid"], include_inactive=True)
+            mark = "（已登记）" if party is not None and party.get("active") else "（停用过）" if party is not None else ""
+            lines.append(f"{n}. {m.get('name') or _nameless(m['wxid'])}{mark}")
+        if len(members) > MEMBERS_LISTED:
+            lines.append(f"人太多，只列了前 {MEMBERS_LISTED} 位：别的到控制台「合作单」页顶上的卡片里选")
+        logger.info("PRM: boss group %s…: the admin asks which of its %d member(s) she is (the card's question)", chat[:8],
+                    len(members))
+        return "\n".join(lines)
+
+    def _card_done(self, row: Optional[dict], shown: str) -> str:
+        """A group of the card's question that does not wait any more (whichever came first counts: the card's click)."""
+        store = self._service.store
+        if row is not None and row["state"] == LINKED:
+            party = store.party(int(row.get("party_id") or 0)) if row.get("party_id") else None
+            who = f"（{party['name']}）" if party else ""
+            return f"群「{shown}」已经接手了{who}：不用再选了"
+        if row is not None and row["state"] == IGNORED:
+            return f"群「{shown}」已经在控制台记成「这个群不是达人」了，没接手"
+        return f"群「{shown}」现在不在等你选了：到控制台「合作单」页顶上的「老板拉的群」卡片里看"
+
+    def _card_yes(self, asked: dict, number: int) -> str:
+        """「是 N」 to the card's question: the card's 「是她」 for the N-th member it listed (BossGroups ``pick`` with the
+        admin as the actor: the same checks, the same takeover as a click); one line of what happened."""
+        service = self._service
+        bg, store, chat, shown = service.boss_groups, service.store, str(asked["chat"]), str(asked["name"])
+        again = f"「接群 {shown}」" if shown != NO_NAME else "「接群」"
+        if asked.get("dropped"):
+            return f"群「{shown}」这次不选了（已经作罢）：要选的话重新发{again}"
+        if self._clock() - float(asked["at"]) > OFFER_SEC:
+            return f"刚才那个「接群」已经过了 {OFFER_SEC // 60} 分钟，作废了：要选的话重新发{again}"
+        row = store.boss_group(chat)
+        if row is None or row["state"] != PENDING:
+            self._asked = None
+            return self._card_done(row, shown)
+        members = list(asked.get("members") or [])
+        if not 1 <= number <= len(members):
+            return f"没有第 {number} 位：回「是 1」到「是 {len(members)}」，「不接」作罢"
+        wxid = members[number - 1]
+        before = store.party_by_wxid(wxid)
+        out = bg.pick(chat, wxid, actor="admin")
+        if not out.get("ok"):
+            return f"没接手：{out.get('error') or '出错了'}"
+        self._asked = None
+        party = store.party(int(out["party_id"])) or {}
+        return (f"接手了：老板拉的群「{shown}」→ {party.get('name') or '她'}" + ("（已登记）" if before else "（新登记的达人）")
+                + f"，合作单 {out['deal_id']} 号（和控制台点「是她」一样）；之后她在群里说的话照老板拉的群的规矩起草，"
+                "群里的开场白写好在「待审批」里等你看")
+
+    def _card_cancel(self, asked: dict) -> str:
+        """「不接」 to the card's question: only the question goes; the group still waits on the card (never its 「这个群
+        不是达人」, nor remembered as refused)."""
+        shown = str(asked["name"])
+        row = self._service.store.boss_group(str(asked["chat"]))
+        if row is None or row["state"] != PENDING:
+            self._asked = None
+            return self._card_done(row, shown)
+        asked["dropped"] = True
+        logger.info("PRM: boss group %s…: the admin dropped the question who she is (the card keeps it)",
+                    str(asked["chat"])[:8])
+        again = f"「接群 {shown}」" if shown != NO_NAME else "「接群」"
+        return (f"好的，先不选：群「{shown}」还在控制台「老板拉的群」卡片上等你（要选再发{again}；不是合作群就在卡片上点"
+                "「这个群不是达人」）")
+
     def admin_yes(self, number: int) -> str:
         """「是 N」: the open question's N-th member is her (BossGroups ``link``); one line of what happened."""
         asked = self._asked
         if asked is None:
             return "现在没有在等你回答的「接群」"
+        if asked.get("card"):                          # (老板拉的群在微信里选: the card's 「是她」)
+            return self._card_yes(asked, number)
         bg = self._service.boss_groups
         offer = bg.offered(asked["chat"])
         if offer is None:
@@ -299,6 +396,8 @@ class GroupLinks:
         asked = self._asked
         if asked is None:
             return "现在没有在等你回答的「接群」"
+        if asked.get("card"):                          # (老板拉的群在微信里选: only the question goes)
+            return self._card_cancel(asked)
         offer = self._service.boss_groups.offered(asked["chat"])
         if offer is None:
             return self._not_open(asked)
@@ -413,7 +512,7 @@ class GroupLinks:
         if party is not None:
             bits.append(f"{party['name']} 的三方群")
         if self._on_card(str(group["chat"])):
-            bits.append("老板拉的群，在「老板拉的群」卡片里选")
+            bits.append("老板拉的群，还没选谁是达人" if self._card_pick else "老板拉的群，在「老板拉的群」卡片里选")
         return " · ".join(b for b in bits if b)
 
     def _on_card(self, chat: str) -> bool:

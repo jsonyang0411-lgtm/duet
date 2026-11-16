@@ -56,8 +56,9 @@ _HELP_SELF = "\n  帮助 / help"
 
 
 def help_text(extra: str = "") -> str:
-    """The admin's 「帮助」: HELP_TEXT, with ``extra`` (合作单指令's ``HELP_LINE`` while PRM_WECHAT_COMMANDS is on) among
-    the commands, right before 帮助's own line (merge 2026-11-11: each feature's commands listed once, in one list)."""
+    """The admin's 「帮助」: HELP_TEXT, with ``extra`` (合作单指令's ``HELP_LINE`` while PRM_WECHAT_COMMANDS is on, 加微信在
+    微信里's while its switches are) among the commands, right before 帮助's own line (merge 2026-11-11: each feature's
+    commands listed once, in one list)."""
     if not extra:
         return HELP_TEXT
     head, sep, tail = HELP_TEXT.partition(_HELP_SELF)
@@ -77,6 +78,8 @@ class AdminCommandHandler:
                                  「不接」只在问着的时候算命令；确认接群：群自己接上 PRM_GROUPS_AUTO_LINK）
       做手卡 / 补发货盘 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 <达人>、指令、选 N → 合作单指令
                                  （src/prm/admin_commands.py，PRM_WECHAT_COMMANDS 开着时；「选 N」只在问着的时候算命令）
+      是她 N / 不是她 N           → 加微信在微信里（src/prm/friend_add_wechat.py，PRM_FRIEND_ADD_AUTO_LINK 或
+                                 PRM_FRIEND_ADD_WECHAT 开着时）：登记并关联 / 不是她（自动关联的：撤销）
       帮助 / help / 命令        → show help text
 
     Usage:
@@ -98,6 +101,7 @@ class AdminCommandHandler:
         self._friend_adds = None
         self._group_links = None
         self._deal_commands = None
+        self._friend_add_answers = None
 
     def set_friend_manager(self, friend_manager, auto_friend_service=None) -> None:
         """Attach or update the FriendManager and AutoFriendService instances."""
@@ -116,6 +120,11 @@ class AdminCommandHandler:
     def set_group_links(self, group_links) -> None:
         """接手任何合作群 (src/prm/group_link.py ``GroupLinks``) for 接群 / 是 N / 不接 / 不接群."""
         self._group_links = group_links
+
+    def set_friend_add_answers(self, answers) -> None:
+        """加微信在微信里 (src/prm/friend_add_wechat.py ``FriendAddWechat``, PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT
+        on) for 是她 N / 不是她 N."""
+        self._friend_add_answers = answers
 
     def set_deal_commands(self, deal_commands) -> None:
         """合作单指令 (src/prm/admin_commands.py ``DealCommands``, PRM_WECHAT_COMMANDS on) for 做手卡 <达人> … / 指令 / 选 N."""
@@ -139,7 +148,8 @@ class AdminCommandHandler:
         """
         content = content.strip()
         if content in HELP_COMMANDS:
-            return help_text(self._deal_commands.help_line if self._deal_commands is not None else "")
+            return help_text("".join(handler.help_line for handler in (self._deal_commands, self._friend_add_answers)
+                                     if handler is not None))
         command = self._command(content, msg)
         return command() if command is not None else None
 
@@ -182,6 +192,10 @@ class AdminCommandHandler:
         if match:
             add, add_id = match.group(1) == "加达人", int(match.group(2))
             return lambda: self._cmd_friend_add(add, add_id)
+        if self._friend_add_answers is not None:   # 是她 N / 不是她 N (加微信在微信里; typed text only)
+            command = self._friend_add_answers.admin_command(content, msg)
+            if command is not None:
+                return command
         if self._deal_commands is not None:        # (「选 N」 only while its list is open)
             command = self._deal_commands.admin_command(content, msg)
             if command is not None:
