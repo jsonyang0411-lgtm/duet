@@ -545,6 +545,7 @@ class Bot:
 
         If its port cannot be opened the requests are still queued (the
         receipt then says the Mac is offline) and the error is in the log.
+        With CLAUDE_RELAY_READ_CHATS the backend is also its chat reader (``set_chat_reader``, 读聊天).
         """
         if getattr(config, "claude_relay", "off") != "on":
             return None
@@ -565,6 +566,11 @@ class Bot:
                 deal_help += friend_help
         relay = ClaudeRelay(config, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                             reserved=is_command, extra_help=RELAY_HELP + deal_help if is_command else "")
+        # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads chats through the backend; nothing while
+        # the switch is off or the backend has no readers
+        set_reader = getattr(relay, "set_chat_reader", None)
+        if callable(set_reader):
+            set_reader(backend)
         try:
             relay.start()
         except OSError:

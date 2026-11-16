@@ -805,6 +805,55 @@ class ReplyPartsConfigTests(unittest.TestCase):
             self.assertIn("PRM_REPLY_PARTS", str(ctx.exception))
 
 
+class ReadChatsConfigTests(unittest.TestCase):
+    """读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py, 2026-11-16): off by default; * / on = every chat; else at
+    most 50 chat names of 1-40 characters; needs CLAUDE_RELAY=on; never on the Mac's edge side."""
+
+    RELAY = {"claude_relay": "on", "claude_relay_token": "t" * 32, "admin_wxid": "wxid_admin",
+             "claude_relay_prefix": "cc"}
+
+    def test_off_by_default_and_what_the_env_says(self):
+        from src.config import BotConfig, load_config, read_chats_names
+
+        self.assertEqual(BotConfig().claude_relay_read_chats, "")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_config().claude_relay_read_chats, "")
+        env = {"CLAUDE_RELAY": "on", "CLAUDE_RELAY_TOKEN": "t" * 32, "ADMIN_WXID": "wxid_admin",
+               "CLAUDE_RELAY_READ_CHATS": " 老板测试， 小美 合作群 "}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(load_config().claude_relay_read_chats, "老板测试， 小美 合作群")
+        for raw, names in (("", None), ("off", None), ("OFF", None), (" , ，", None), ("*", ["*"]), ("on", ["*"]),
+                           ("ON", ["*"]), ("老板测试,*", ["*"]), ("老板测试， 小美  合作群 ", ["老板测试", "小美 合作群"])):
+            self.assertEqual(read_chats_names(raw), names, raw)
+
+    def test_what_is_refused(self):
+        from src.config import _validate_config
+
+        for good in ("", "off", "*", "老板测试", ",".join(f"聊天{n}" for n in range(50)), "长" * 40):
+            _validate_config({**self.RELAY, "claude_relay_read_chats": good})
+        _validate_config({"claude_relay": "off", "claude_relay_read_chats": "off"})
+        for values in ({"claude_relay": "off", "claude_relay_read_chats": "*"},
+                       {**self.RELAY, "claude_relay_read_chats": ",".join(f"聊天{n}" for n in range(51))},
+                       {**self.RELAY, "claude_relay_read_chats": "老板测试," + "长" * 41}):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config(values)
+            self.assertIn("CLAUDE_RELAY_READ_CHATS", str(ctx.exception))
+
+    def test_it_never_counts_on_the_macs_edge_side_or_without_the_relay(self):
+        from types import SimpleNamespace
+
+        from src.relay.peek import setting
+
+        on = SimpleNamespace(claude_relay="on", claude_relay_read_chats="老板测试, 小美合作群")
+        self.assertEqual(setting(on).keys, frozenset({"老板测试", "小美合作群"}))
+        self.assertTrue(setting(SimpleNamespace(claude_relay="on", claude_relay_read_chats="*")).every)
+        for off in (SimpleNamespace(claude_relay="on", claude_relay_read_chats="*", wechat_backend="edge"),
+                    SimpleNamespace(claude_relay="off", claude_relay_read_chats="*"),
+                    SimpleNamespace(claude_relay="on", claude_relay_read_chats=""),
+                    SimpleNamespace(claude_relay="on")):
+            self.assertIsNone(setting(off))
+
+
 class BossGroupsConfigTests(unittest.TestCase):
     """老板拉的群 (src/prm/boss_groups.py, 2026-10-31): off by default, groups of at most 6 by default, 3-20."""
 

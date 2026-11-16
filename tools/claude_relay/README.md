@@ -103,6 +103,29 @@ Windows 上的机器人只负责收发微信消息。你私聊机器人发 `cc �
    - 项目都不在这些文件夹里时，可以改用 `com.webot.claude-relay.plist`：把 `/PATH/TO/webot-claude-relay` 换成实际路径，复制到 `~/Library/LaunchAgents/`，再执行 `launchctl bootstrap gui/$(id -u) <plist>`。
    - 也可以在「完全磁盘访问」里加入 python3 来解决，但这样所有用这个 Python 跑的脚本都能读写全部文件，权限太大，不推荐。
 
+## 读聊天（Windows 的 `CLAUDE_RELAY_READ_CHATS`，默认关；2026-11-16）
+
+老板把一份聊天记录（里面是要寄样的款）、几张图片转给商务号，以前要再转给自己的微信、截图贴给 Mac 上的 Claude。现在在 Mac 上跟 Claude 说「看看老板刚发来的」，它就用 `tools/claude_relay/peek.py` 直接问 Windows 上的机器人：机器人读微信的数据库，经中转（同一个地址、同一个 token）把那个聊天最近的消息给过来。**只读**：不算看过、不起草、不回、不入库，机器人和副驾驶照常，就像没人读过。
+
+Windows：`.env` 里设 `CLAUDE_RELAY_READ_CHATS`（控制台「中转代理」的设置里叫「Mac 能读哪些聊天」），重启机器人：
+- 空着或 `off`：关（默认）。三条路径和不认识的路径一样回 404，`/relay/health` 的 `features` 里没有 `chat_peek:1`。
+- `*`：这个号的所有聊天（群和私聊；公众号、文件传输助手、自己不算）。
+- 聊天在微信里显示的名字（备注、群名），逗号隔开，最多 50 个：只能读这几个（比名字时不看空格和大小写）。
+- 要 `CLAUDE_RELAY=on`；只对 Windows 的数据库直读有效，Mac 端（`WECHAT_BACKEND=edge`）从来不开。
+
+Mac（系统自带的 `/usr/bin/python3` 就行；地址和 token 和 worker 一样从 `~/.claude-relay/config.json` 读）：
+
+```
+python3 tools/claude_relay/peek.py chats [词 …] [--limit 20]
+python3 tools/claude_relay/peek.py read <名字或 ref> [--last 30] [--before <时间戳>] [--no-images]
+```
+
+- `chats`：每个聊天一行 `ref  群聊/私聊  HH:MM  名字`，最近有动静的在前（不是今天的写 `MM-DD`）；后面写字就只列名字里有这些字的。`ref` 是 12 位的短串（不是 wxid），`read` 用它最稳。
+- `read`：那个聊天最近的消息，旧的在前，一行一条（`11-16 13:30 老板测试: 话`，我们发的是「我」）；转发的聊天记录在下面缩进，一条一行（谁、几点、说了什么，里面又套的聊天记录再缩进），整份都在，不截断；图片存到 `~/.claude-relay/peek/<年月日-时分秒>/01.jpg`（文件夹 0700、文件 0600），存的路径印在那条下面，7 天前的文件夹每次运行先删掉；`--no-images` 不下载。名字和两个聊天一样时列出它们的 ref，用 ref 再读一次。更早的消息：照最后一行的提示加 `--before`。
+- 语音只写「[语音]」（不转文字）；聊天记录里的图片这一步还拿不到，只写「[图片]」（以后的第二步）。
+- 退出码：0 读到了；2 用法不对或者 config.json 里没有 `relay_url` / token；3 机器人说不行（没有这个聊天、开关没写它、开关关着或者是旧版机器人（会说在 Windows 的 `.env` 里加哪一行）、同名、数据库现在读不了、一分钟超过 60 次、token 不对），原因印在 stderr；4 连不上机器人。
+- 机器人那边每读一次记一行日志（聊天编号前几位、几条或者哪条消息的图、Mac 的地址），不记名字和原话。
+
 ## 达人副驾驶（PRM_COPILOT）
 
 在控制台「合作单」页登记过的达人，他们的私聊不走 cc，也不会收到任何自动回复。机器人把消息静默放进队列（任务类型 `prm`），Mac 上的 worker 写一份回复草稿，草稿出现在控制台「待审批」页，运营点了「发送」（或改了再发）才会发给达人。

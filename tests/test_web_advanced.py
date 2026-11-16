@@ -278,6 +278,29 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_the_chats_the_mac_may_read_are_a_text_field_last_in_the_relay_group_empty_by_default(self):
+        """CLAUDE_RELAY_READ_CHATS (读聊天, 2026-11-16): a text field right after CLAUDE_RELAY_PROGRESS_MIN, empty (off)
+        by default and empty saves as empty, used with the relay on; on without the relay, or too many names, is refused
+        on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        relay = next(g for g in groups if g["id"] == "relay")
+        keys = [f["key"] for f in relay["fields"]]
+        field = relay["fields"][keys.index("CLAUDE_RELAY_PROGRESS_MIN") + 1]
+        self.assertEqual((field["key"], field["type"], field["value"]), ("CLAUDE_RELAY_READ_CHATS", "text", ""))
+        self.assertTrue(field["empty_ok"])
+        self.assertEqual([r["key"] for r in field["requires"]], ["CLAUDE_RELAY"])
+        self.assertIn("tools/claude_relay/peek.py", field["help"])
+        self.assertEqual(adv.normalize("CLAUDE_RELAY_READ_CHATS", ""), "")
+        on = {"CLAUDE_RELAY": "on", "CLAUDE_RELAY_TOKEN": "t" * 32, "ADMIN_WXID": "wxid_admin"}
+        self.assertEqual(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "*"}, on), {})
+        self.assertEqual(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "老板测试,小美合作群"}, on), {})
+        self.assertEqual(list(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "*"}, {})), ["CLAUDE_RELAY_READ_CHATS"])
+        too_many = ",".join(f"聊天{n}" for n in range(51))
+        self.assertEqual(list(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": too_many}, on)),
+                         ["CLAUDE_RELAY_READ_CHATS"])
+
     def test_our_own_people_are_a_text_field_after_her_side_empty_by_default(self):
         """PRM_GROUP_OURS (2026-11-11): our colleagues' names, a text field right after PRM_GROUP_HER_SIDE, empty by
         default (empty saves as empty), used with the copilot on; too many names are refused on its own field."""

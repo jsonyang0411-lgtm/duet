@@ -32,6 +32,9 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     POST /relay/jobs/<id>/close        {"upto": n} -> {"messages": [...]}  ([] = the job takes no more)
     POST /relay/jobs/<id>/result       {"ok", "text", "session_id", "duration_s", "cost_usd",
                                         "log_path", "error"} -> {"accepted": bool}
+    GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
+    GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
+                                       (switch off: 404 as an unknown path; "features" has "chat_peek:1" while on)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -51,11 +54,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from ..edge import http as edge_http
+from . import peek
 from .store import ADMIN, KINDS
 
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 1_000_000
+PICTURE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+                 ".webp": "image/webp", ".bmp": "image/bmp"}
 _JOB_PATH = re.compile(r"^/relay/jobs/(\d+)/(heartbeat|result|ask|close)$")
 _MESSAGES_PATH = re.compile(r"^/relay/jobs/(\d+)/messages$")
 _ASK_PATH = re.compile(r"^/relay/asks/(\d+)$")
@@ -169,6 +175,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+        elif url.path in peek.PATHS:
+            self._peek(url)
         elif url.path == "/relay/next":
             try:
                 wait = float(parse_qs(url.query).get("wait", ["25"])[0])
@@ -192,6 +200,30 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self._json(200, job)
         else:
             self._json(404, {"error": "not found"})
+
+    def _peek(self, url) -> None:
+        """GET /relay/chats, /relay/chat, /relay/chat/image (读聊天, src/relay/peek.py ``ChatPeek.answer``): a JSON
+        answer, or a picture streamed as a job's file is; the switch off: 404 as an unknown path."""
+        reader = getattr(self.relay, "peek", None)
+        if reader is None:
+            self._json(404, {"error": "not found"})
+            return
+        status, body, path = reader.answer(url.path, parse_qs(url.query), self.client_address[0])
+        if path is None:
+            self._json(status, body)
+            return
+        try:
+            f = open(path, "rb")
+        except OSError:
+            self._json(404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到"})
+            return
+        with f:
+            self.send_response(200)
+            self.send_header("Content-Type", PICTURE_TYPES.get(os.path.splitext(path)[1].lower(),
+                                                               "application/octet-stream"))
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, 1024 * 1024)
 
     def _outfile(self, job_id: int, query: str, operator: bool = False) -> None:
         """POST /relay/jobs/<id>/outfiles?name=…: the raw bytes of one file (not JSON); ``operator``: POST

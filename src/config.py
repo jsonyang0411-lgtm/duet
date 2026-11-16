@@ -298,6 +298,12 @@ class BotConfig:
     # "on": every private message of an allowed person is a relay task, "cc" may be
     # left out (the admin's account commands stay commands).  Needs CLAUDE_RELAY=on.
     claude_relay_only: str = "off"
+    # 读聊天 (src/relay/peek.py, 2026-11-16): which chats of this account the Mac may read over the relay
+    # (GET /relay/chats, /relay/chat, /relay/chat/image; tools/claude_relay/peek.py), read-only.  "" or "off":
+    # none (the routes answer as an unknown path); "*" or "on": every chat; else chat names as WeChat shows them,
+    # comma-separated (at most 50, each 1-40 characters; compared without spaces and case).  Needs CLAUDE_RELAY=on;
+    # never on the Mac's edge side (WECHAT_BACKEND=edge has no database): peek.setting.
+    claude_relay_read_chats: str = ""
 
     # === PRM copilot (src/prm) ===
     # "on": private messages of the creators registered in the console become silent
@@ -652,6 +658,15 @@ def _validate_config(kwargs: dict) -> None:
         errors.append("CLAUDE_RELAY_ONLY=on needs CLAUDE_RELAY=on (it only lets cc be left out)")
     if kwargs.get("claude_relay_long_file", "on") not in ("off", "on"):
         errors.append(f"CLAUDE_RELAY_LONG_FILE must be off or on, got {kwargs.get('claude_relay_long_file')}")
+    read_chats = read_chats_names(kwargs.get("claude_relay_read_chats", ""))
+    if read_chats is not None:
+        if kwargs.get("claude_relay", "off") != "on":
+            errors.append("CLAUDE_RELAY_READ_CHATS needs CLAUDE_RELAY=on (the Mac reads over the relay)")
+        if len(read_chats) > READ_CHATS_MAX:
+            errors.append(f"CLAUDE_RELAY_READ_CHATS must name at most {READ_CHATS_MAX} chats (comma-separated), "
+                          f"or be * for every chat")
+        elif any(not 1 <= len(name) <= READ_CHATS_NAME_CHARS for name in read_chats):
+            errors.append(f"CLAUDE_RELAY_READ_CHATS: each chat name must be 1-{READ_CHATS_NAME_CHARS} characters")
     if not (0 <= int(kwargs.get("claude_relay_progress_min", 3)) <= 120):
         errors.append(
             f"CLAUDE_RELAY_PROGRESS_MIN must be between 0 and 120, got {kwargs.get('claude_relay_progress_min')}"
@@ -872,6 +887,23 @@ def _split_names(raw: str) -> list[str]:
     ]
 
 
+READ_CHATS_MAX = 50              # CLAUDE_RELAY_READ_CHATS: chat names at most
+READ_CHATS_NAME_CHARS = 40       # ... each at most this long
+
+
+def read_chats_names(raw) -> list[str] | None:
+    """CLAUDE_RELAY_READ_CHATS as written: None = off ("" / "off", or only commas); ``["*"]`` = every chat ("*" /
+    "on", any case); else the chat names, each one's runs of white space one space (src/relay/peek.py compares them
+    without spaces and case).  Only the format: whether it counts (CLAUDE_RELAY, the edge side) is peek.setting's."""
+    value = str(raw or "").strip()
+    if value.lower() in ("", "off"):
+        return None
+    if value.lower() in ("*", "on"):
+        return ["*"]
+    names = [" ".join(name.split()) for name in _split_names(value)]
+    return ["*"] if "*" in names else (names or None)        # (「老板测试,*」: every chat all the same)
+
+
 def load_config() -> BotConfig:
     """Load configuration from environment variables.
 
@@ -928,6 +960,7 @@ def load_config() -> BotConfig:
         "claude_relay_only": _parse_switch(os.getenv("CLAUDE_RELAY_ONLY", "off")),
         "claude_relay_progress_min": int(os.getenv("CLAUDE_RELAY_PROGRESS_MIN", "3")),
         "claude_relay_long_file": _parse_switch(os.getenv("CLAUDE_RELAY_LONG_FILE", "on")),
+        "claude_relay_read_chats": os.getenv("CLAUDE_RELAY_READ_CHATS", "").strip(),
         "prm_copilot": _parse_switch(os.getenv("PRM_COPILOT", "off")),
         "prm_db": os.getenv("PRM_DB", "data/prm.db").strip() or "data/prm.db",
         "prm_auto_register": _parse_switch(os.getenv("PRM_AUTO_REGISTER", "off")),
