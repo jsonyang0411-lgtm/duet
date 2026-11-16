@@ -73,7 +73,12 @@ def test_the_script_has_the_empty_lines_that_made_it_run_on_a_real_windows_pc():
     interactive session, and a block that is still unfinished at the end of the input is dropped: the script
     printed nothing and exited with 0 (rows=0).  With an empty line after these six places it runs (0.5 s per
     look, 34 rows).  Which of them is the one that matters is not known, so all six are kept."""
-    lines = win_ocr.SCRIPT.split("\n")
+    for script in (win_ocr.SCRIPT, win_ocr.SCRIPT_WORDS):
+        _the_empty_lines_are_there(script)
+
+
+def _the_empty_lines_are_there(script):
+    lines = script.split("\n")
 
     def blank_after(index):
         return index + 1 < len(lines) and lines[index + 1].strip() == ""
@@ -93,7 +98,41 @@ def test_the_script_has_the_empty_lines_that_made_it_run_on_a_real_windows_pc():
     }
     missing = [name for name, index in anchors.items() if not blank_after(index)]
     assert missing == [], f"no empty line after: {missing}"
-    assert win_ocr.SCRIPT.endswith("}\n\n")
+    assert script.endswith("}\n\n")
+
+
+def test_the_words_script_is_the_script_with_three_lines_more_and_the_script_itself_is_what_it_was():
+    """2026-11-16: the second read of a picture needs to know where each word is.  The script every other look runs
+    stays what ran on the real PCs (no ``$ws`` in it); the words script is that script with three one-line statements
+    inside its last block, ASCII, the same empty lines."""
+    plain, words = win_ocr.SCRIPT.split("\n"), win_ocr.SCRIPT_WORDS.split("\n")
+    assert "$ws" not in win_ocr.SCRIPT and win_ocr.SCRIPT_WORDS.isascii()
+    added = [line for line in words if line not in plain]
+    assert added == ["    $ws = New-Object System.Collections.ArrayList",
+                     "        $null = $ws.Add($word.Text); $null = $ws.Add([math]::Round($r.X, 1)); "
+                     "$null = $ws.Add([math]::Round($r.Width, 1))",
+                     "    $row['ws'] = $ws.ToArray()"]
+    assert [line for line in words if line not in added] == plain
+    assert words.index(added[2]) + 1 == words.index("    ConvertTo-Json -InputObject $row -Compress")
+    with pytest.raises(ValueError):
+        win_ocr._with_words(win_ocr.SCRIPT.replace("$y1 = 0.0", "$y1 = 0"))   # a changed script is not patched blindly
+
+
+def test_a_lines_words_are_places_in_the_picture_and_a_line_without_them_is_as_before():
+    image = Image.new("RGB", (200, 100), (255, 255, 255))
+    rows = rows_from_lines([
+        {"t": "aa 小 美", "x": 20, "y": 10, "w": 60, "h": 10, "ws": ["aa", 20, 10.0, "小", 50.0, 14, "美", 66, 14]},
+        {"t": "没有", "x": 20, "y": 30, "w": 30, "h": 10},
+        {"t": "坏的", "x": 20, "y": 50, "w": 30, "h": 10, "ws": ["坏", 20, 10, "的"]},
+        {"t": "也坏", "x": 20, "y": 70, "w": 30, "h": 10, "ws": ["也", "x", 10]},
+        {"t": "空的", "x": 20, "y": 90, "w": 30, "h": 5, "ws": []},
+        {"t": "包着", "x": 20, "y": 95, "w": 30, "h": 4, "ws": {"value": ["包", 20, 14, "着", 36, 14], "Count": 6}},
+        {"t": "别的", "x": 20, "y": 96, "w": 30, "h": 3, "ws": {"Count": 6}},
+    ], image)
+    assert rows[0]["words"] == [{"t": "aa", "x0": 0.1, "x1": 0.15}, {"t": "小", "x0": 0.25, "x1": 0.32},
+                                {"t": "美", "x0": 0.33, "x1": 0.4}]
+    assert rows[0]["t"] == "aa 小美" and all("words" not in r for r in rows[1:5] + rows[6:])
+    assert [w["t"] for w in rows[5]["words"]] == ["包", "着"]              # PowerShell 5.1's wrapped array
 
 
 # ── the engine ────────────────────────────────────────────────────────────
@@ -155,6 +194,44 @@ class TestEngine:
         assert [r["t"] for r in rows] == ["在吗"] and rows[0]["x0"] == 0.1
         assert pictures == [(255, 255, 255), (0, 0, 0)]                     # as captured, then as changed
         assert engine.last_image is captured and captured.getpixel((10, 10)) == (255, 255, 255)
+
+    def test_the_second_read_runs_the_words_script_and_a_look_runs_the_script(self):
+        scripts = []
+
+        def powershell(cmd, kwargs):
+            scripts.append(kwargs["input"])
+            words = ', "ws": ["a", 20, 8, "在", 40.0, 40, "吗", 80, 40]' if kwargs["input"] is win_ocr.SCRIPT_WORDS else ""
+            return done('{"t": "a 在 吗", "x": 20, "y": 90, "w": 100, "h": 20%s}\n' % words)
+
+        engine = engine_with(FakeRunner(**{"*": powershell}))
+        look = engine.capture()
+        again = engine.again(lambda picture: picture)
+        assert scripts == [win_ocr.SCRIPT, win_ocr.SCRIPT_WORDS]
+        assert "words" not in look[0] and [w["t"] for w in again[0]["words"]] == ["a", "在", "吗"]
+        assert again[0]["words"][1] == {"t": "在", "x0": 0.1, "x1": 0.2}
+
+    def test_a_words_script_that_fails_or_prints_nothing_leaves_the_second_read_to_the_script(self, caplog):
+        """The words script has not run on a real PC: it failing (exit code) or printing nothing (PowerShell drops an
+        unfinished block and exits 0) must not cost the second read; the plain script reads the picture, and from then
+        on only it is run."""
+        for case, answer in (("fails", lambda: done("", stderr="ParserError", code=1)), ("prints nothing", lambda: done(""))):
+            scripts = []
+
+            def powershell(cmd, kwargs, answer=answer):
+                scripts.append("words" if kwargs["input"] is win_ocr.SCRIPT_WORDS else "plain")
+                if kwargs["input"] is win_ocr.SCRIPT_WORDS:
+                    return answer()
+                return done('{"t": "在吗", "x": 40, "y": 90, "w": 80, "h": 20}\n')
+
+            engine = engine_with(FakeRunner(**{"*": powershell}))
+            engine.capture()
+            with caplog.at_level("WARNING", logger="src.wechat.ocr.win_ocr"):
+                rows = engine.again(lambda picture: picture)
+                rows_later = engine.again(lambda picture: picture)
+            assert [r["t"] for r in rows] == ["在吗"] and rows_later == rows, case
+            assert "words" not in rows[0]
+            assert scripts == ["plain", "words", "plain", "plain"], case           # tried once, then never again
+            assert "the plain script from now on" in caplog.text
 
     def test_the_script_runs_without_a_console_window_of_its_own_on_windows(self, monkeypatch):
         """The packaged bot has no console, so Windows gave the PowerShell child a console window of its own at every

@@ -146,6 +146,11 @@ GROUP_QUOTES_CLOSE = "\"'”’」』》"  # typed (``_is_query_echo``)
 GROUP_DASHES = "-‐‑‒–—―－_"       # a dash in a name (「抖音-小美」): OCR may read it as the character 「一」 (``_name_keys``)
 GROUP_INK_GAIN = 3.0              # ``_dark_ink``: a green 85 or more greener than grey (WeChat's: 97) is drawn black
 GROUP_TOKEN_MIN = 2               # a part of a name searched on its own (``_search_token``) has this many characters
+GROUP_COLUMN_ROWS = 3             # the names of the picker's list start where this many of its rows start (``_name_column``)
+GROUP_COLUMN_GAP = 0.006          # ... within this much of each other (of the window's width),
+GROUP_NAMES_FROM = 0.09           # right of the checkboxes (a search's headings start at about 0.05: real PC 2026-11-16)
+GROUP_AVATAR_GAP = 0.008          # an avatar and the name beside it are at least this far apart (about 0.015 on the real
+                                  # PC); two letters of one name are not (``_name_of_row``)
 GROUP_SHAPE_ROWS = 30             # a picker's rows in a log line (``_picker_shapes``): this many at most,
 GROUP_SHAPE_CHARS = 24            # each cut to this many characters
 GROUP_PICKER_WORDS = ("搜索", "完成", "取消", "确定", "发起群聊", "选择联系人", "创建群聊", "已选择", "联系人", "请勾选",
@@ -357,6 +362,63 @@ def _dark_ink(image):
     return Image.composite(Image.new("RGB", rgb.size, (0, 0, 0)), rgb, mask)
 
 
+def _name_column(rows: list[dict], top: float = 0.0) -> float | None:
+    """Where the names of the picker's list start (x, of the window's width): where the most of its rows start,
+    GROUP_COLUMN_ROWS of them at least within GROUP_COLUMN_GAP (of two places as good, the one further right); rows
+    that start left of GROUP_NAMES_FROM are no contacts' rows (the headings of a search's lists).  A row
+    that starts left of it has something in front of the name: an avatar's picture read as letters (real PC
+    2026-11-16: one contact's row read 「9a<name>」 in the list as it opened and 「aa<name>」 in a search).  None when
+    the list shows too few rows to tell."""
+    starts = sorted(float(r.get("x0", 0.0)) for r in rows
+                    if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
+                    and float(r.get("x0", 0.0)) >= GROUP_NAMES_FROM and len(_name_key(r.get("t"))) >= 2)
+    best: list[float] = []
+    for i, x in enumerate(starts):
+        group = [s for s in starts[i:] if s - x <= GROUP_COLUMN_GAP]
+        if len(group) >= GROUP_COLUMN_ROWS and len(group) >= len(best):
+            best = group
+    return sum(best) / len(best) if best else None
+
+
+def _name_of_row(row: dict, column: float | None) -> str:
+    """What a row of the picker's list reads as without what was read left of where the names start (``column``:
+    ``_name_column``): the words of the row (``words``, only the second read gives them: ``WindowsOcrEngine.again``)
+    whose middle is at the column or right of it, when the words left of it end GROUP_AVATAR_GAP or more before
+    those begin (an avatar is that far from its name; a letter of the name itself is not: a column taken too far to
+    the right must not cut a name's first letter off).  The row as it is when it does not start left of the column,
+    nothing says where its words are, or there is no such gap.  What is left must still read as the member's whole
+    name."""
+    words = row.get("words")
+    if column is None or not words or float(row.get("x0", 0.0)) >= column - GROUP_COLUMN_GAP:
+        return str(row.get("t", ""))
+    kept = [w for w in words if (float(w.get("x0", 0.0)) + float(w.get("x1", 0.0))) / 2 >= column - GROUP_COLUMN_GAP]
+    left = [w for w in words if w not in kept]
+    if (not kept or not left
+            or float(kept[0].get("x0", 0.0)) - max(float(w.get("x1", 0.0)) for w in left) < GROUP_AVATAR_GAP):
+        return str(row.get("t", ""))
+    return "".join(str(w.get("t", "")) for w in kept)
+
+
+def _left_of_column(rows: list[dict], column: float | None, top: float = 0.0) -> str:
+    """For the log of a try (numbers only): the list's rows of a second read that start left of where the names start,
+    each with where it starts, how many of its words are left of the column and how far those end before the next
+    word begins (the gap ``_name_of_row`` wants to be GROUP_AVATAR_GAP at least); or that the column is not known."""
+    if column is None:
+        return "where the names start is not known"
+    seen = []
+    for r in rows:
+        words = r.get("words") or []
+        if (_centre(r)[0] >= GROUP_SPLIT_X or float(r.get("y0", 0.0)) < top or not words
+                or float(r.get("x0", 0.0)) >= column - GROUP_COLUMN_GAP):
+            continue
+        left = [w for w in words if (float(w.get("x0", 0.0)) + float(w.get("x1", 0.0))) / 2 < column - GROUP_COLUMN_GAP]
+        rest = [w for w in words if w not in left]
+        gap = (float(rest[0].get("x0", 0.0)) - max(float(w.get("x1", 0.0)) for w in left)) if left and rest else None
+        seen.append(f"x={float(r.get('x0', 0.0)):.3f} y={_centre(r)[1]:.2f} {len(left)} word(s) left, "
+                    + ("no gap to measure" if gap is None else f"gap {gap:.3f}"))
+    return (f"names start at {column:.3f}; rows that start left of it: " + ("; ".join(seen[:8]) or "none"))
+
+
 def _group_failure(reason: str, message: str, **extra) -> dict:
     return {"ok": False, "reason": reason, "message": message, **extra}
 
@@ -380,12 +442,13 @@ def _shape(text) -> str:
     return "".join(out)[:GROUP_SHAPE_CHARS]
 
 
-def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
+def _picker_shapes(rows: list[dict], members: Iterable[str] = (), column: float | None = None) -> str:
     """Every row of the 「发起群聊」 window for the log of a step that did not go as expected, with no name in it: the
     window's own words as read (``GROUP_PICKER_WORDS``); a row holding one of ``members`` as 「〈名字〉」 with the shape
     (``_shape``) of what OCR read before and after it (「9〈名字〉」: something read as a digit in front of her name);
-    a row that reads as one of them without holding the name letter for letter (``_name_keys``) as 「〈名字≈〉」; any
-    other row as its shape.  Each with L (the list) or R (the picked ones) and where it is; GROUP_SHAPE_ROWS at
+    a row that reads as one of them without holding the name letter for letter (``_name_keys``) as 「〈名字≈〉」, one
+    that does once what was read left of the names' ``column`` is left out (``_name_of_row``) as the shape of that
+    and 「|〈名字≈〉」; any other row as its shape.  Each with L (the list) or R (the picked ones) and where it is; GROUP_SHAPE_ROWS at
     most."""
     names = [n for n in (_clean_text(m) for m in members) if n]
     out = []
@@ -400,6 +463,9 @@ def _picker_shapes(rows: list[dict], members: Iterable[str] = ()) -> str:
             text = _shape(raw[:at]) + "〈名字〉" + _shape(raw[at + len(name):])
         elif any(_pick_key(raw) in _name_keys(n) for n in names):
             text = "〈名字≈〉"                           # her name, not letter for letter (a dash read as 「一」, a mark)
+        elif any(_pick_key(_name_of_row(r, column)) in _name_keys(n) for n in names):
+            kept = _clean_text(_name_of_row(r, column))  # her name once what is left of the names' column is left out
+            text = _shape(raw[:max(0, len(raw) - len(kept))]) + "|〈名字≈〉"
         else:
             text = _shape(raw)
         x, y = _centre(r)
@@ -1577,8 +1643,13 @@ class FriendManager:
             rows = self._capture_ocr(picker)
             box = min((r for r in rows if _is_search_placeholder(r.get("t", ""))),
                       key=lambda r: (r.get("y0", 0.0), r.get("x0", 0.0)), default=None)
+            column = _name_column(rows, float(box.get("y1", 0.0))) if box is not None else None
             if logger.isEnabledFor(logging.DEBUG):
-                logger.debug("Friend management: 「发起群聊」: as it opened (rows: %s)", _picker_shapes(rows))
+                logger.debug("Friend management: 「发起群聊」: as it opened (rows: %s; the list's rows start at %s: the "
+                             "names at %s)", _picker_shapes(rows),
+                             ", ".join(sorted(f"{float(r.get('x0', 0.0)):.3f}" for r in rows
+                                              if _centre(r)[0] < GROUP_SPLIT_X)[:GROUP_SHAPE_ROWS]) or "nothing",
+                             "an unknown place" if column is None else f"{column:.3f}")
             # 「完成」 is greyed out while nobody is picked and OCR does not read it (real PC 2026-11-14: read were
             # 「0搜索」「联系人」「发起群聊」「取消」): the search box with 「取消」 is the picker too.  「完成」 itself is
             # read again once everybody is picked, before it is clicked.
@@ -1588,7 +1659,7 @@ class FriendManager:
                 self._close_window(picker)
                 return _group_failure("no_picker", "打开的窗口不像「发起群聊」（没认出搜索框和「完成」/「取消」），已关掉，什么也没勾，没有建群")
             for already, member in enumerate(members):
-                failure = self._pick_member(picker, box, member, already)
+                failure = self._pick_member(picker, box, member, already, column)
                 if failure is not None:
                     self._close_window(picker)
                     return failure
@@ -1668,16 +1739,18 @@ class FriendManager:
             self._close_window(picker)
             raise
 
-    def _pick_member(self, picker: int, box: dict, member: str, already: int = 0) -> dict | None:
+    def _pick_member(self, picker: int, box: dict, member: str, already: int = 0,
+                     column: float | None = None) -> dict | None:
         """One member picked in the 「发起群聊」 window: her name searched (``_search_member``; no row reading as her
         name: the longest part of her name once more, ``_search_token``), the ONE row of the list below the box that
-        reads as her whole name (``_name_keys``) clicked, then the pick checked: her name read among the picked ones,
+        reads as her whole name (``_name_keys``; ``column``: what was read left of where the list's names start does not
+        count, ``_name_of_row``) clicked, then the pick checked: her name read among the picked ones,
         or (the names are not read there: real PC 2026-11-14) the window's own count 「已选择N个联系人」 one more than
         the ``already`` picked before her; neither at the first look: looked at once more (the window may not have
         drawn it yet).  A count that says more, or one that does not fit before she is clicked, stops it.  None when
         picked, else the failure (nothing more is clicked)."""
         keys = _name_keys(member)
-        hits, rows, inked, risk = self._search_member(picker, box, member, member, keys)
+        hits, rows, inked, risk = self._search_member(picker, box, member, member, keys, column)
         token = _search_token(member)
         if len(hits) != 1 and not risk and token:
             # Real PC 2026-11-16: 「抖音-<昵称>」 was searched as two words, each with a list of its own (her row can be
@@ -1686,13 +1759,13 @@ class FriendManager:
             logger.info("Friend management: 「发起群聊」: %d row(s) read as the member after her whole name was typed; "
                         "the longest part of it (%d of its %d characters) is searched once more", len(hits), len(token),
                         len(member))
-            hits, rows, inked, risk = self._search_member(picker, box, token, member, keys)
+            hits, rows, inked, risk = self._search_member(picker, box, token, member, keys, column)
         if risk:
             return _group_failure("risk", f"微信提示「{risk}」，可能是操作太频繁被限制了，已停止，没有建群：先别再加好友、拉群")
         if not hits:
             logger.info("Friend management: 「发起群聊」: a member's name was not read in the list (%d row(s); read: %s; "
                         "rows: %s; with the green drawn dark: %s)", len(rows), _picker_landmarks(rows),
-                        _picker_shapes(rows, [member]), _picker_shapes(inked, [member]))
+                        _picker_shapes(rows, [member]), _picker_shapes(inked, [member], column))
             return _group_failure("not_found", f"在「发起群聊」里没搜到「{member}」，没有建群：看看这个微信号的通讯录里"
                                                "是不是叫这个名字")
         if len(hits) > 1:
@@ -1730,14 +1803,18 @@ class FriendManager:
             return _group_failure("not_picked", f"点了「{member}」，微信显示的已选人数没有变（还是 {count} 个），已关掉，没有建群")
         return _group_failure("not_picked", f"点了「{member}」，已选的人里没读到，已关掉，没有建群")
 
-    def _search_member(self, picker: int, box: dict, typed: str, member: str, keys: frozenset) -> tuple:
+    def _search_member(self, picker: int, box: dict, typed: str, member: str, keys: frozenset,
+                       column: float | None = None) -> tuple:
         """``typed`` (the member's name, or the longest part of it: ``_search_token``) put into the picker's search box
         (clicked where OCR read it before anything was typed; Ctrl+A, Backspace and the paste only while the picker
         itself is in front) and the list below it read, twice at most (it may still be filtering).  Returns the rows
         that read as ``member`` (``keys``: ``_name_keys``; never the line repeating what was typed), the rows of the
         last look, what that look read with the green drawn dark ([] when it was not needed), and WeChat's own warning
         when one shows (nothing more is typed or clicked then).  A look with no such row is read once more with the
-        green drawn dark (``_read_inked``): the same picture, the same places."""
+        green drawn dark (``_read_inked``): the same picture, the same places; that read says where each word is, and
+        what it read left of where the list's names start (``column``, or where most rows of that read start when the
+        list as it opened was too short to tell: an avatar read as letters in front of her name, real PC 2026-11-16)
+        is left out of a row before it is compared (``_name_of_row``)."""
         self._click_row(picker, box)
         self._sleep(0.2)
         self._combo(picker, VK_CONTROL, VK_A, exact=True)
@@ -1748,10 +1825,11 @@ class FriendManager:
         self._sleep(0.8)
         top = float(box.get("y1", 0.0))
 
-        def of_her(read: list[dict]) -> list[dict]:
+        def of_her(read: list[dict], names_at: float | None = None) -> list[dict]:
             return [r for r in read if _centre(r)[0] < GROUP_SPLIT_X and float(r.get("y0", 0.0)) >= top
-                    and _pick_key(r.get("t")) in keys and not _is_query_echo(r, member)]
-        hits, rows, inked = [], [], []
+                    and (_pick_key(r.get("t")) in keys or _pick_key(_name_of_row(r, names_at)) in keys)
+                    and not _is_query_echo(r, member)]
+        hits, rows, inked, names_at = [], [], [], column
         for look in range(2):                          # the list may still be filtering: one more look after a pause
             if look:
                 self._sleep(0.8)
@@ -1762,14 +1840,17 @@ class FriendManager:
             hits = of_her(rows)
             if not hits:
                 inked = self._read_inked()
-                hits = of_her(inked)
+                # (the list as it opened was too short to say where names start: this list's own rows may)
+                names_at = column if column is not None else _name_column(inked, top)
+                hits = of_her(inked, names_at)
             if hits:
                 break
         if logger.isEnabledFor(logging.DEBUG):             # tools/friend_admin.py --group-try: every step shown
             logger.debug("Friend management: 「发起群聊」: after the search %d row(s) read as the member%s (rows: %s%s)",
                          len(hits), " (the longest part of her name was typed)" if typed != member else "",
                          _picker_shapes(rows, [member]),
-                         f"; read again with the green drawn dark: {_picker_shapes(inked, [member])}" if inked else "")
+                         f"; read again with the green drawn dark: {_picker_shapes(inked, [member], names_at)}; "
+                         f"{_left_of_column(inked, names_at, top)}" if inked else "")
         return hits, rows, inked, ""
 
     def _read_inked(self) -> list[dict]:

@@ -2689,6 +2689,128 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(out[3:], colours[3:])                             # black, white, greys, red, blue, yellow: as they were
         self.assertEqual(image.getpixel((0, 0)), (7, 193, 96))             # the picture itself is not changed
 
+    # The picker's list as the real PC read it when it opened (2026-11-16, round 5): the contacts' names start at one
+    # place; two rows start left of it, an avatar's picture read as letters in front of the name.
+    OPEN_LIST = [REAL_OPEN[0], REAL_OPEN[1], row("甲乙丙丁", 0.14, 0.365, 0.21, 0.395), row("《戊己庚", 0.115, 0.455, 0.20, 0.485),
+                 row("辛壬癸子丑", 0.141, 0.525, 0.23, 0.555), row("寅卯．辰巳", 0.139, 0.615, 0.22, 0.645),
+                 row("9a午未申酉", 0.10, 0.695, 0.21, 0.725), REAL_OPEN[2], REAL_OPEN[3]]
+
+    @staticmethod
+    def worded(words, y, **more):
+        """A row of the second read: ``words`` as (text, x0, x1), the line's text their texts joined."""
+        r = row("".join(w[0] for w in words), words[0][1], y, words[-1][2], y + 0.03)
+        r["words"] = [{"t": t, "x0": x0, "x1": x1} for t, x0, x1 in words]
+        r.update(more)
+        return r
+
+    @classmethod
+    def her_row(cls, before=(("aa", 0.10, 0.118),), name="抖音．小美测试", start=0.14):
+        """Her row as the second read gave it: what OCR made of her avatar, then her name from where the names start."""
+        words, x = list(before), start
+        for ch in name:
+            wide = 0.008 if ch in "．-" else 0.0165
+            words.append((ch, x, x + wide))
+            x += wide
+        return cls.worded(words, 0.535)
+
+    def avatar_flow(self, her, open_list=None):
+        """Round 5: the list as it opened, the boss picked, her whole name searched: the first read garbles her row (a
+        part in green beside a part in black), the second read (the green drawn dark) is ``her``."""
+        screens, _ = self.dashed_flow("乱小美测试")
+        screens[1] = open_list if open_list is not None else self.OPEN_LIST
+        second = [r for r in screens[4] if r["t"] != "乱小美测试"] + [row("O", 0.06, 0.535, 0.08, 0.565), her]
+        return screens, second
+
+    def test_letters_read_from_her_avatar_in_front_of_her_name_are_left_out(self):
+        """Real PC 2026-11-16 (round 5): with the green drawn dark her row read as her whole name, with two letters in
+        front of it: her avatar's picture (the same row read 「9a<name>」 in the list as it opened).  The second read
+        says where each word is; the names of the list start where most of its rows start, and what was read left of
+        that is not part of a name.  What is left reads as her whole name: that row is clicked."""
+        her = self.her_row()
+        screens, second = self.avatar_flow(her)
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second})
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(her))
+        self.assertEqual(self.window.pasted, ["老板测试", self.DASHED])     # her whole name was enough
+        text = "\n".join(logs.output)
+        self.assertIn("the list's rows start at 0.050, 0.050, 0.100, 0.115, 0.139, 0.140, 0.141: the names at 0.140)", text)
+        self.assertIn(self.shape("aa|〈名字≈〉", her), text)
+        self.assertNotIn("小美测试", text)
+
+    def test_only_what_is_left_of_the_names_column_is_left_out_and_the_rest_must_be_her_whole_name(self):
+        from src.wechat.friend_manager import _name_of_row
+        cases = (
+            ("a contact whose name begins with those letters", self.her_row(before=(), name="aa抖音．小美测试")),
+            ("another name that ends with hers behind an avatar's letter", self.her_row(name="大抖音．小美测试")),
+            ("a part of her name only", self.her_row(name="．小美测试", start=0.173)),
+            ("a letter of another name left of the column, no gap after it",
+             self.her_row(before=(("大", 0.123, 0.139),))),
+            ("no word's place (the plain script read it)", row("aa抖音．小美测试", 0.10, 0.535, 0.26, 0.565)),
+        )
+        for case, her in cases:
+            with self.subTest(case):
+                self.setUp()
+                screens, second = self.avatar_flow(her)
+                screens[4:5] = [screens[4]] * 2 + [[row("9小美测试", 0.07, 0.085, 0.17, 0.115), *self.real_right(1)]] * 2
+                result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second, 6: second})
+                self.assertEqual(result["reason"], "not_found")
+                self.assertEqual(len(self.clicks_on()), 6)                 # (+), the item, box, the boss, box, box
+                self.assertEqual(self.closed, [PICKER])
+        self.setUp()                                                       # a list too short to say where names start,
+        short = [r for r in self.OPEN_LIST if r["t"] not in ("辛壬癸子丑", "寅卯．辰巳")]
+        screens, second = self.avatar_flow(self.her_row(), open_list=short)   # and the search's list is too
+        screens[4:5] = [screens[4]] * 2 + [[row("9小美测试", 0.07, 0.085, 0.17, 0.115), *self.real_right(1)]] * 2
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second, 6: second})
+        self.assertEqual(result["reason"], "not_found")
+        self.assertIn("the names at an unknown place)", "\n".join(logs.output))
+        self.assertIn("where the names start is not known", "\n".join(logs.output))
+        her = self.her_row()
+        self.assertEqual(_name_of_row(her, 0.14), "抖音．小美测试")
+        self.assertEqual(_name_of_row(her, None), "aa抖音．小美测试")
+        self.assertEqual(_name_of_row(self.her_row(before=()), 0.14), "抖音．小美测试")   # starts at the column: as it is
+        self.assertEqual(_name_of_row(row("aa小美", 0.10, 0.5, 0.2, 0.53), 0.14), "aa小美")
+        near = self.her_row(before=(("aa", 0.115, 0.133),))                 # 0.007 before her name: not an avatar's gap
+        self.assertEqual(_name_of_row(near, 0.14), "aa抖音．小美测试")
+        self.assertEqual(_name_of_row(self.her_row(before=(("aa", 0.114, 0.132),)), 0.14), "抖音．小美测试")   # 0.008: one
+
+    def test_a_list_too_short_as_it_opened_leaves_the_column_to_the_rows_of_the_search(self):
+        """The list as it opened shows too few rows to say where names start; the second read of the search does (her
+        row and three more start there): her avatar's letters are left out all the same, and the try's log says where
+        each row that starts left of the column has its gap (numbers only)."""
+        her = self.her_row()
+        screens, second = self.avatar_flow(her, open_list=self.REAL_OPEN)
+        more = [self.worded([(ch, 0.14 + 0.0165 * i, 0.1565 + 0.0165 * i) for i, ch in enumerate(name)], y)
+                for name, y in (("甲乙丙", 0.225), ("丁戊己庚", 0.325), ("辛壬癸", 0.685))]
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second + more})
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(her))
+        text = "\n".join(logs.output)
+        self.assertIn("the names at an unknown place)", text)             # as it opened
+        self.assertIn("names start at 0.140; rows that start left of it: x=0.100 y=0.55 1 word(s) left, gap 0.022", text)
+        self.assertNotIn("小美测试", text)
+
+    def test_the_names_start_where_most_rows_of_the_list_start(self):
+        from src.wechat.friend_manager import _name_column
+
+        def rows(*starts, right=False, top=0.3, text="甲乙丙"):
+            return [row(text, x + (0.5 if right else 0), top + 0.05 * i, x + 0.08 + (0.5 if right else 0), top + 0.05 * i + 0.03)
+                    for i, x in enumerate(starts)]
+        self.assertAlmostEqual(_name_column(self.OPEN_LIST, 0.115), 0.14, places=3)
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.14, 0.141, 0.139, 0.142, 0.118)), 0.1405, places=4)
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.101, 0.102, 0.14, 0.141, 0.142)), 0.141, places=4)   # as many: the right one
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.101, 0.102, 0.103, 0.14, 0.141, 0.142)), 0.1015, places=4)
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.10)))                      # two rows are not enough
+        self.assertIsNone(_name_column(rows(0.14, 0.15, 0.16, 0.17)))                 # no three within the gap
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142, right=True)))         # the picked ones do not count
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142), top=0.9))            # nor what is above the list
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142, text="O")))           # nor a checkbox read as a letter
+        self.assertIsNone(_name_column(rows(0.05, 0.051, 0.052, 0.053)))              # nor a search's headings
+        self.assertAlmostEqual(_name_column(rows(0.05, 0.05, 0.05, 0.05, 0.14, 0.141, 0.142)), 0.141, places=4)
+        self.assertIsNone(_name_column([]))
+
     def test_a_try_run_at_debug_level_shows_the_rows_of_every_step_without_a_name(self):
         """tools/friend_admin.py --group-try sets the level: one run on the real PC shows how every step reads."""
         with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
