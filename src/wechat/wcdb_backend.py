@@ -1977,7 +1977,7 @@ class WcdbBackend(AbstractWeChatBackend):
             return None
         return path or None
 
-    def record_picture(self, chat: str, message_id: str, item: str) -> tuple:
+    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False) -> tuple:
         """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
         forwarded 聊天记录 ``message_id`` of this chat (among its latest PEEK_SCAN_MAX rows): ``path`` a readable file
         proven to be that picture (src/wechat/record_pictures.py ``find``: its name carries one of the item's md5s or
@@ -1986,7 +1986,8 @@ class WcdbBackend(AbstractWeChatBackend):
         not found (``diag``: record_pictures' facts, shapes only); ``(None, None)`` when there is no such picture (no
         such message, not a 聊天记录, ``item`` names nothing or no picture of it) or the chat cannot be read.  A
         verified answer is remembered (PEEK_PICTURES_KEEP) while its file is there: the same picture is not searched
-        twice.  Read-only, as ``chat_lines``."""
+        twice.  ``survey``: a ``diag`` also says what the account's other chats' folders hold of it (record_pictures
+        ``elsewhere``: slower; the Mac tool's ``--diag``).  Read-only, as ``chat_lines``."""
         from . import record_pictures
         from .media import CACHE_DIR
         from .new_friends import is_person_chat
@@ -2018,9 +2019,13 @@ class WcdbBackend(AbstractWeChatBackend):
                                                item)
             if picture is None:
                 return None, None
+            hints = {"local_id": row.get("local_id", row.get("localId")),
+                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row)}
             path, source, diag = record_pictures.find(self._peek_attach_folders(chat), picture,
                                                       record_at=float(message.get("timestamp") or 0),
-                                                      cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES)
+                                                      cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
+                                                      hints=hints,
+                                                      survey=self._peek_attach_roots() if survey else None)
         except Exception:
             logger.warning("读聊天: a picture of a 聊天记录 of %s… could not be looked for", chat[:8], exc_info=True)
             return None, None
@@ -2056,9 +2061,13 @@ class WcdbBackend(AbstractWeChatBackend):
         return found[0]
 
     def _peek_attach_folders(self, chat: str) -> list:
-        """This chat's own attach folders (``msg/attach/<md5 of the chat id>`` below WeChat's data folder:
-        WECHAT_DATA_DIR, else the database's folder, as ``_standardize`` finds a picture's base, and its ``wxid_*``
-        accounts)."""
+        """This chat's own attach folders (``msg/attach/<md5 of the chat id>`` in ``_peek_attach_roots``)."""
+        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
+        return [root / digest for root in self._peek_attach_roots() if (root / digest).is_dir()]
+
+    def _peek_attach_roots(self) -> list:
+        """WeChat's ``msg/attach`` folders on this PC: below WeChat's data folder (WECHAT_DATA_DIR, else the
+        database's folder, as ``_standardize`` finds a picture's base) and its ``wxid_*`` accounts, each once."""
         from .media import _candidate_bases
 
         configured = str(getattr(self._config, "wechat_data_dir", "") or "")
@@ -2067,14 +2076,13 @@ class WcdbBackend(AbstractWeChatBackend):
         db_path = str((getattr(client, "_config", None) or {}).get("dbPath", "") or "") if client is not None else ""
         if not bases and db_path:
             bases.append(db_path)
-        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
-        folders: list = []
+        roots: list = []
         for base in bases:
             for account in _candidate_bases(base):
-                folder = account / "msg" / "attach" / digest
-                if folder.is_dir() and str(folder).lower() not in {str(f).lower() for f in folders}:
-                    folders.append(folder)
-        return folders
+                root = account / "msg" / "attach"
+                if root.is_dir() and str(root).lower() not in {str(r).lower() for r in roots}:
+                    roots.append(root)
+        return roots
 
     def _peek_name(self, chat: str) -> str:
         """The name a peeked chat's lines are standardized with (a private chat's lines take it as her name)."""

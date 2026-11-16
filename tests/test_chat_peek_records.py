@@ -587,6 +587,7 @@ def test_the_tool_saves_the_record_pictures_under_their_entries_and_counts_the_m
     assert rows[12].startswith("（--diag：") and len(rows) == 14
     head, told = rows[13].split("：", 1)
     assert head == f"{at(60)} 的聊天记录 · 图片 3" and json.loads(told)["v"] == 1
+    assert "elsewhere" in json.loads(told)                 # (--diag asks the bot for the survey: diag=1)
     for secret in (md5(forwarded.gone), BOSS, hashlib.md5(BOSS.encode()).hexdigest()):
         assert secret not in out
     # --no-images: nothing fetched, nothing counted, no diag
@@ -621,3 +622,129 @@ def test_the_tool_against_an_older_bot_fetches_nothing_of_a_record(tmp_path, for
     assert (code, err) == (0, "")
     assert "还不在 Windows 上" not in out and out.count("图片：") == 1 and "（没有没拿到的图片）" in out
     assert len(asked) == 1                                                       # (only the picture message's)
+
+
+# ── review additions (2026-11-16): no size in the record, more facts in diag, the survey, a slow answer ───────────
+
+CDN = "3057020100044b30490201000204" + "ab" * 40       # pic_item's made-up cdndataurl
+
+
+def test_without_sizes_the_files_of_a_rec_folder_are_checked_by_their_md5(tmp_path, db, clock):
+    t = clock.now - 60
+    full = jpeg("full without a size")
+    forward(db, BOSS, [pic_item(full=full, sizes=False)], t)
+    put(tmp_path, BOSS, "{m}/Rec/5/Img", "1.dat", xor(jpeg("another", 2000)), t + 300)     # decoded: not it
+    put(tmp_path, BOSS, "{m}/Rec/5/Img", "2.dat", xor(full), t + 300)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert diag is None and Path(path).read_bytes() == full
+
+
+def test_without_sizes_a_file_outside_a_rec_folder_is_not_decoded(tmp_path, db, clock):
+    t = clock.now - 60
+    full = jpeg("full without a size")
+    forward(db, BOSS, [pic_item(full=full, sizes=False)], t)
+    put(tmp_path, BOSS, "{m}/Img", "a1b2.dat", xor(full), t + 5)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["decoded"] == 0 and diag["near_size"] == {"full": 0} and diag["near"] == []
+
+
+def test_the_diag_tells_the_files_of_the_right_size_that_were_tried(tmp_path, db, clock):
+    t = clock.now - 60
+    forward(db, BOSS, [pic_item(full=jpeg("wanted", 2400))], t)
+    put(tmp_path, BOSS, "{m}/Img", "c0ffee.dat", xor(jpeg("same size", 2400)), t + 7)
+    put(tmp_path, BOSS, "{m}/Img", "c0ffef.dat", b"\x00" * 2400, t + 9)                    # no picture at all
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None
+    assert diag["near"] == [
+        {"which": "full", "in": "m0/Img", "name": "h6", "ext": ".dat", "size": 2400, "dt": 7, "got": "other-md5"},
+        {"which": "full", "in": "m0/Img", "name": "h6", "ext": ".dat", "size": 2400, "dt": 9, "got": "unknown"}]
+
+
+def test_the_diag_says_which_folder_is_named_by_the_record_messages_own_ids(tmp_path, db, clock):
+    t = clock.now - 60
+    for n in range(20):                       # (the record's local id past 15: its hex is not its digits)
+        db.say(BOSS, BOSS, f"第 {n} 句", t - 100 + n)
+    forward(db, BOSS, [pic_item(full=jpeg("gone"))], t)
+    [row] = [r for r in db.chats[BOSS] if r["local_type"] == 49]
+    stamp_hex = format(row["create_time"], "x")
+    put(tmp_path, BOSS, "{m}/Rec/" + str(row["local_id"]) + "/Img", "1.dat", xor(jpeg("x", 900)), t + 20)
+    put(tmp_path, BOSS, "{m}/Rec/" + stamp_hex + "/F", "a.dat", xor(jpeg("y", 900)), t + 20)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["msg"] == {"local_id": ["folder:dec"], "create_time": ["folder:hex"]}
+    told = json.dumps(diag)
+    assert stamp_hex not in told and str(row["create_time"]) not in told
+
+
+def test_the_diag_says_which_field_value_a_name_carries_or_is_a_part_of(tmp_path, db, clock):
+    t = clock.now - 60
+    forward(db, BOSS, [pic_item(full=jpeg("gone"))], t)
+    put(tmp_path, BOSS, "{m}/Rec/" + CDN, CDN[:24] + ".dat", xor(jpeg("z", 700)), t + 3)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["seen"] == {"field:cdndataurl": ["file-part", "folder"]}
+    assert CDN[:24] not in json.dumps(diag)
+
+
+def test_asked_for_the_diag_surveys_the_other_chats_folders_and_never_takes_from_them(tmp_path, db, clock):
+    t = clock.now - 60
+    full = jpeg("only elsewhere", 2600)
+    forward(db, BOSS, [pic_item(full=full, dataid=FULL_ID)], t)
+    put(tmp_path, BOSS, "{m}/Img", "12.dat", xor(jpeg("mine", 500)), t)
+    put(tmp_path, HER, "{m}/Rec/9/Img", f"{FULL_ID}.dat", xor(full), t + 30)
+    put(tmp_path, HER, "{m}/Img", "c0ffee.dat", xor(jpeg("same size", 2600)), t + 40)
+    put(tmp_path, HER, "{m}/Img", "c0ffef.dat", xor(jpeg("other size", 900)), t + 40)
+    backend = backend_of(db, tmp_path)
+    message = record_line(backend, BOSS)["id"]
+    path, diag = backend.record_picture(BOSS, message, "1")
+    assert path is None and "elsewhere" not in diag
+    path, diag = backend.record_picture(BOSS, message, "1", survey=True)
+    assert path is None
+    assert diag["elsewhere"] == {
+        "scanned": 3, "budget_hit": False, "counts": {"name:dataid": 1, "size:full": 1},
+        "files": [{"in": "other/m0/Rec/#9/Img", "name": "h32", "ext": ".dat", "size": 2600, "dt": 30,
+                   "why": "name:dataid"},
+                  {"in": "other/m0/Img", "name": "h6", "ext": ".dat", "size": 2600, "dt": 40, "why": "size:full"}]}
+    told = json.dumps(diag, ensure_ascii=False)
+    for secret in (FULL_ID, hashlib.md5(HER.encode()).hexdigest(), HER, HER_NAME, md5(full)):
+        assert secret not in told, secret
+
+
+def test_the_route_asks_for_the_survey_only_with_diag_1(tmp_path, forwarded, bots):
+    bot = bots(forwarded.db, tmp_path)
+    record = bot.get(f"/relay/chat?ref={bot.ref(BOSS)}")[1]["lines"][-2]
+    status, body = bot.get(image_path(bot, record["id"], "3"))
+    assert status == 404 and body["absent"] is True and "elsewhere" not in body["diag"]
+    status, body = bot.get(image_path(bot, record["id"], "3") + "&diag=1")
+    assert status == 404 and body["absent"] is True and body["diag"]["elsewhere"]["counts"] == {}
+    status, data, _ = bot.get(image_path(bot, record["id"], "2") + "&diag=1", raw=True)
+    assert (status, data) == (200, forwarded.here)
+
+
+def test_a_record_picture_the_bot_does_not_answer_in_time_ends_only_the_record_pictures():
+    import importlib.util
+    from test_chat_peek_tool import TOOL
+    spec = importlib.util.spec_from_file_location("peek_tool_under_test", TOOL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    asked = []
+
+    def slow(path, timeout=None):
+        asked.append(path)
+        raise module.Stop(4, "连不上 Windows 上的机器人（测试）：timed out")
+
+    bot = SimpleNamespace(get=slow)
+    assert module.record_picture(bot, None, "a" * 12, "m1", "2") == (
+        "图片没拿到：连不上 Windows 上的机器人（测试）：timed out", None)
+    row, diag = module.record_picture(bot, None, "a" * 12, "m1", "3", survey=True)
+    assert row.startswith("图片没拿到：前面一张已经等不到机器人回答") and diag is None and len(asked) == 1
+    assert "diag=1" not in asked[0] and "item=2" in asked[0]
+
+    def refused(path, timeout=None):
+        raise module.Stop(3, "Windows 上的机器人不认这个 token")
+
+    with pytest.raises(module.Stop):                       # (any other stop ends the run, as before)
+        module.record_picture(SimpleNamespace(get=refused), None, "a" * 12, "m1", "2")

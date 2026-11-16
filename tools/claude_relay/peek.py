@@ -329,7 +329,7 @@ def cmd_read(bot: Bot, args, script: str) -> int:
         if line.get("quote"):
             print(f"{INDENT}（引用：{line['quote']}）")
         if isinstance(line.get("record"), dict):
-            fetch = None if args.no_images else fetcher(bot, pictures, chat.get("ref", ""), line, diags)
+            fetch = None if args.no_images else fetcher(bot, pictures, chat.get("ref", ""), line, diags, args.diag)
             for row in record_rows(line["record"], INDENT, fetch):
                 print(row)
         if line.get("has_image") and not args.no_images:
@@ -361,23 +361,34 @@ def picture(bot: Bot, pictures: Pictures, ref: str, message_id: str) -> str:
     return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}"
 
 
-def fetcher(bot: Bot, pictures: Pictures, ref: str, line: dict, diags: list):
+def fetcher(bot: Bot, pictures: Pictures, ref: str, line: dict, diags: list, survey: bool = False):
     """``record_rows``' ``fetch`` for the 聊天记录 of ``line``: each of its pictures fetched (``record_picture``), the
-    ``diag`` of one not got kept in ``diags`` (with the line's time and the picture's ``pic``) for ``--diag``."""
+    ``diag`` of one not got kept in ``diags`` (with the line's time and the picture's ``pic``) for ``--diag``
+    (``survey``: the fuller diag is asked for, ``diag=1``)."""
     def fetch(pic: str):
-        row, diag = record_picture(bot, pictures, ref, str(line.get("id") or ""), pic)
+        row, diag = record_picture(bot, pictures, ref, str(line.get("id") or ""), pic, survey)
         if diag is not None:
             diags.append((line.get("at"), pic, diag))
         return row
     return fetch
 
 
-def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic: str) -> tuple:
+def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic: str, survey: bool = False) -> tuple:
     """Fetch one picture inside the forwarded 聊天记录 ``message_id`` (its ``pic``) and save it: ``(the line printed
     under its entry, diag)``; the line None when Windows does not have that picture yet (``absent``), ``diag`` what the
-    bot says it saw (None when it says nothing)."""
-    query = urllib.parse.urlencode({"ref": ref, "id": message_id, "item": pic})
-    status, headers, data = bot.get(f"/relay/chat/image?{query}", timeout=PICTURE_TIMEOUT_SEC)
+    bot says it saw (None when it says nothing).  The bot not answering in time is told on that line and ends only
+    the fetching of record pictures (the read goes on): one slow answer (WeChat's picture key looked for on Windows)
+    must not throw the whole read away."""
+    if getattr(bot, "pictures_down", ""):
+        return "图片没拿到：前面一张已经等不到机器人回答，这次不再取聊天记录里的图片", None
+    query = urllib.parse.urlencode({"ref": ref, "id": message_id, "item": pic, **({"diag": "1"} if survey else {})})
+    try:
+        status, headers, data = bot.get(f"/relay/chat/image?{query}", timeout=PICTURE_TIMEOUT_SEC)
+    except Stop as e:
+        if e.code != 4:
+            raise
+        bot.pictures_down = e.said
+        return "图片没拿到：" + e.said, None
     if status == 200 and data:
         return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}", None
     try:

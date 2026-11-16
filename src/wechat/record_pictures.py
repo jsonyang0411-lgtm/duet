@@ -12,6 +12,10 @@ pictures decide which goods are shipped.  So a file is returned only when it is 
   (b) the md5 of its picture (a ``.dat`` decoded as src/wechat/media.py decodes one; a plain picture as it is) is
       the item's ``fullmd5`` or ``thumbfullmd5``.
 
+A record that does not say how big the picture is (no ``datasize`` / ``thumbsize``): for (b) the files of a ``Rec``
+folder (where a record's files would be) are decoded instead, the ones written nearest to the record message or to now
+first (still DECODE_MAX at most, still only an equal md5 proves one).
+
 Never by nearness in time, by order in a folder or by size alone, and never by ``head256md5`` /
 ``thumbhead256md5``: an md5 of the first 256 bytes only, which two screenshots of one phone can share (HINT_IDS: only
 told in ``diag``'s ``seen``, where a name carries one).  The full picture before a thumbnail (a thumbnail
@@ -23,11 +27,19 @@ few), at most DECODE_MAX of them decoded in one request, and none of them makes 
 picture key (only a file proven by its name may: as a picture message's does).
 
 Not found: ``diag``, the facts the next rule can be designed from (the Mac is the only window onto that disk), in
-SHAPES only (``shape``: a 32-hex name ``h32``, digits ``d<n>``, anything else ``x<n>``; a month folder relative to the
+SHAPES only (``shape``: a 32-hex name ``h32``, a number of at most SHORT_NUMBER digits as it is ``#3`` (a place in a
+folder, nothing of anyone's), more digits ``d<n>``, anything else ``x<n>``; a month folder relative to the
 record message's, ``m0`` / ``m+1``; the literal LITERAL_FOLDERS as they are): which fields the item has and their
 shapes, its sizes, the folders looked at with how many files of which extensions, and the DIAG_FILES_NEAR files
 nearest in time to the record message plus the DIAG_FILES_NEW newest, each with its folder's shape, its name's shape,
-extension, size and seconds from the record message.  Never a file's own name, a wxid, a chat id or a word.
+extension, size and seconds from the record message; ``near``: the files decoded for (b) that were not it and what
+came of each (``other-md5``, or why it could not be read); ``msg``: which of the record message's own ids (``hints``:
+its local id, server id, time) a folder or a file is named by, as written or in hex; ``seen``: which of the item's
+identifiers and other long field values (a CDN address …) a name carries or is a part of.  Asked for (``survey``: the
+route's ``diag=1``): ``elsewhere``, what the account's other chats' folders hold of it (the same months,
+ELSEWHERE_FILES_MAX files at most): how many files carry one of its proof identifiers in their name or are of its size,
+and a few of them as shapes; nothing of them is decoded or ever handed over.  Never a file's own name, a wxid, a chat
+id or a word.
 """
 
 from __future__ import annotations
@@ -59,6 +71,13 @@ DIAG_FOLDERS_MAX = 40
 DIAG_EXTS_MAX = 8
 DIAG_SKIPPED_MAX = 24
 DIAG_FOUND_MAX = 8
+DIAG_NEAR_MAX = 12                  # diag: the files decoded for (b) that were not it, told
+DIAG_ELSEWHERE_MAX = 10             # diag (``survey``): the size-matched files of other chats' folders told …
+DIAG_ELSEWHERE_NAMED = 5            # … and the name-matched ones
+ELSEWHERE_FILES_MAX = 20000         # (``survey``) files of other chats' folders looked at
+SHORT_NUMBER = 4                    # a name of at most this many digits is told as it is (「#3」)
+HINT_LONG = 8                       # a message id of this many characters is also looked for inside a name
+REC_FOLDER = "rec"                  # where a record's files would be (lower case): (b) without a size looks there
 LITERAL_FOLDERS = frozenset({"Img", "Rec", "F", "V", "Thumb", "Image", "Video", "File"})
 PROOF_IDS = ("fullmd5", "dataid", "thumbfullmd5")             # (a): a name carrying one of these is that picture
 HINT_IDS = ("head256md5", "thumbhead256md5")                  # an md5 of 256 bytes: looked for in names for diag only
@@ -71,13 +90,13 @@ _HELD = re.compile(r"^<(\d+)>$")
 
 
 def shape(text) -> str:
-    """What a name looks like, never the name: ``d<n>`` digits, ``h<n>`` hex (``h32`` an md5), ``x<n>`` anything
-    else (``n`` its length), ``e`` empty."""
+    """What a name looks like, never the name: ``#<number>`` at most SHORT_NUMBER digits (as they are), ``d<n>``
+    more digits, ``h<n>`` hex (``h32`` an md5), ``x<n>`` anything else (``n`` its length), ``e`` empty."""
     text = str(text or "")
     if not text:
         return "e"
     if text.isascii() and text.isdigit():
-        return f"d{len(text)}"
+        return f"#{text}" if len(text) <= SHORT_NUMBER else f"d{len(text)}"
     if _HEX.match(text):
         return f"h{len(text)}"
     return f"x{len(text)}"
@@ -208,12 +227,15 @@ def _readable(f: _File, data: bytes, ext: str, plain: bool, cache_dir: Path) -> 
 
 
 def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = None,
-         cache_dir: Optional[Path] = None, max_bytes: int = 20 * 1024 * 1024) -> tuple:
+         cache_dir: Optional[Path] = None, max_bytes: int = 20 * 1024 * 1024, hints: Optional[dict] = None,
+         survey: Optional[list] = None) -> tuple:
     """``(picture, source, diag)`` of the picture ``item`` (chat_record ``picture_item``) of a record message written
     at ``record_at`` (seconds), looked for below ``folders`` (the chat's own attach folders) only: ``picture`` the
     readable file (``source`` itself, or its picture decoded into ``cache_dir``, data/media_cache), ``source`` the file
     on WeChat's disk, ``diag`` {} — or ``(None, None, diag)`` when no file is proven to be it (see the module's
-    docstring).  At most ``max_bytes``."""
+    docstring).  At most ``max_bytes``.  ``hints``: the record message's own ids (``local_id``, ``server_id``,
+    ``create_time``), for ``diag``'s ``msg`` only; ``survey``: WeChat's ``msg/attach`` folders whose other chats'
+    folders ``diag`` also looks at (``elsewhere``), None or empty: not."""
     now = time.time() if now is None else float(now)
     cache = Path(cache_dir) if cache_dir is not None else media.CACHE_DIR
     record_at = float(record_at or 0) or now
@@ -230,6 +252,8 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
     undecoded: collections.Counter = collections.Counter()
     bad: set = set()                # files that are no picture this PC can read (never decoded again)
     digests: dict = {}              # file -> the md5 of its picture, once decoded
+    problems: dict = {}             # file -> why it is no picture this PC can read
+    tried: list = []                # (b)'s files that were not it: (which, file)
     decoded = [0, False]            # (b)'s decodes, and whether DECODE_MAX left some undecoded
     named_left = [NAMED_TRIED_MAX]  # (a)'s
 
@@ -237,12 +261,14 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
         """The readable file of ``f`` (proven by its name, or by ``md5``: its picture's md5 must be that)."""
         if f.size > max_bytes:
             bad.add(f.path)
+            problems[f.path] = "too-big"
             if not md5:
                 found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": "too-big"})
             return None
         data, ext, plain, problem = _picture_of(f.path, scan_keys)
         if data is None:
             bad.add(f.path)
+            problems[f.path] = problem
             if md5:
                 undecoded[problem] += 1
             else:
@@ -285,12 +311,20 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
         is the item's ``fullmd5`` / ``thumbfullmd5``."""
         size = int(item.get("thumbsize" if which == "thumb" else "datasize") or 0)
         md5 = str(ids.get("thumbfullmd5" if which == "thumb" else "fullmd5") or "")
-        if size <= 0 or not MD5.match(md5):
+        if not MD5.match(md5):
             return None
-        fits = [f for f in scan.files if size - SIZE_BELOW <= f.size <= size + SIZE_ABOVE and f.path not in bad
-                and digests.get(f.path, md5) == md5]
+        if size > 0:
+            fits = [f for f in scan.files if size - SIZE_BELOW <= f.size <= size + SIZE_ABOVE and f.path not in bad
+                    and digests.get(f.path, md5) == md5]
+            fits.sort(key=lambda f: (abs(f.size - size), abs(f.mtime - record_at), f.name))
+        else:
+            # the record does not say how big it is: the files of a 「Rec」 folder, the ones written nearest to the
+            # record message or to now (a record's pictures may be written only when it is opened) first
+            fits = [f for f in scan.files if any(part.lower() == REC_FOLDER for part in f.folders)
+                    and media.MIN_MEDIA_BYTES <= f.size <= max_bytes and f.path not in bad
+                    and digests.get(f.path, md5) == md5]
+            fits.sort(key=lambda f: (min(abs(f.mtime - record_at), abs(f.mtime - now)), f.name))
         near[which] = len(fits)
-        fits.sort(key=lambda f: (abs(f.size - size), abs(f.mtime - record_at), f.name))
         for f in fits:
             if decoded[0] >= DECODE_MAX:
                 decoded[1] = True
@@ -299,6 +333,7 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
             got = use(f, f"md5:{which}", scan_keys=False, md5=md5)
             if got:
                 return got, f, f"md5 ({which})"
+            tried.append((which, f))
         return None
 
     for attempt in (lambda: by_name(False), lambda: by_md5("full"), lambda: by_name(True), lambda: by_md5("thumb")):
@@ -308,7 +343,108 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
             logger.debug("读聊天: the picture of a 聊天记录 is a file proven by its %s (%d file(s) looked at, %d "
                          "decoded)", how, len(scan.files), decoded[0])
             return picture, str(f.path), {}
-    return None, None, _diag(scan, item, told, record_at, now, record_m, found, undecoded, decoded, near)
+    diag = _diag(scan, item, told, record_at, now, record_m, found, undecoded, decoded, near)
+    diag["near"] = [{"which": which, **_told(f, record_at, record_m),
+                     "got": "other-md5" if f.path in digests else problems.get(f.path, "?")}
+                    for which, f in tried[:DIAG_NEAR_MAX]]
+    diag["msg"] = _hints_seen(scan, hints)
+    if survey:
+        diag["elsewhere"] = _elsewhere(survey, folders, months, told, item, record_at, record_m)
+    return None, None, diag
+
+
+def _told(f: _File, record_at: float, record_m: int) -> dict:
+    """One file as ``diag`` tells it: its folders' shapes, its name's shape, extension, size, seconds from the record
+    message."""
+    _, end, bare = _stem(f.name)
+    return {"in": _where(f.folders, record_m), "name": shape(bare) + end, "ext": _ext(f.name), "size": f.size,
+            "dt": int(f.mtime - record_at)}
+
+
+def _plain(text) -> str:
+    return re.sub(r"[^0-9a-z]", "", str(text or "").lower())
+
+
+def _carried(token: str, stems: set, folder_names: set) -> list:
+    """Where a token shows in ``diag``'s ``seen``: a file's name carries it (``file``) or is a part of it
+    (``file-part``: a name of TOKEN_MIN characters or more), the same of a folder's name."""
+    where = []
+    if any(token in stem for stem in stems):
+        where.append("file")
+    elif any(len(stem) >= TOKEN_MIN and stem in token for stem in stems):
+        where.append("file-part")
+    if any(token in name for name in folder_names):
+        where.append("folder")
+    elif any(len(name) >= TOKEN_MIN and name in token for name in folder_names):
+        where.append("folder-part")
+    return where
+
+
+def _hints_seen(scan: _Scan, hints: Optional[dict]) -> dict:
+    """``diag``'s ``msg``: which of the record message's own ids (whole numbers; ``hints``) a folder or a file is
+    named by, as written (``dec``) or in hex: ``{"local_id": ["folder:dec"]}``; an id of HINT_LONG characters or more
+    also when a name only carries it (``in-folder`` / ``in-file``).  Never the ids themselves."""
+    names = {part.lower() for parts in scan.folders for part in parts}
+    stems = {_stem(f.name)[2] for f in scan.files}
+    out = {}
+    for key, value in (hints or {}).items():
+        text = str(value if value is not None else "").strip()
+        if not (text.isascii() and text.isdigit()) or len(text) > 30 or int(text) <= 0:
+            continue
+        where = []
+        for form, token in (("dec", text), ("hex", format(int(text), "x"))):
+            if token in names:
+                where.append(f"folder:{form}")
+            elif len(token) >= HINT_LONG and any(token in name for name in names):
+                where.append(f"in-folder:{form}")
+            if token in stems:
+                where.append(f"file:{form}")
+            elif len(token) >= HINT_LONG and any(token in stem for stem in stems):
+                where.append(f"in-file:{form}")
+        if where:
+            out[re.sub(r"[^0-9A-Za-z_]", "", str(key))[:20]] = where
+    return out
+
+
+def _elsewhere(roots: list, folders: list, months: set, told: dict, item: dict, record_at: float,
+               record_m: int) -> dict:
+    """``diag``'s ``elsewhere`` (``survey``): the chats' folders in ``roots`` (WeChat's ``msg/attach``) but this
+    chat's own (``folders``), the same months, ELSEWHERE_FILES_MAX files at most: how many files carry one of the item's
+    proof identifiers in their name (``name:<id>``) or are of its size (``size:full`` / ``size:thumb``), and a few of
+    them as shapes (``in``: 「other/…」, the other chat's folder itself never named).  Nothing is decoded and nothing
+    of them is ever handed over: it only says where else such files are."""
+    own = {str(Path(folder)).lower() for folder in folders}
+    sizes = {"full": int(item.get("datasize") or 0), "thumb": int(item.get("thumbsize") or 0)}
+    scan = _Scan(months, left=ELSEWHERE_FILES_MAX)
+    counts: collections.Counter = collections.Counter()
+    named, sized = [], []
+    for root in roots:
+        try:
+            with os.scandir(root) as found:
+                beside = sorted(entry.path for entry in found if entry.is_dir(follow_symlinks=False))
+        except OSError:
+            continue
+        for path in beside:
+            if scan.hit:
+                break
+            if str(Path(path)).lower() in own:
+                continue
+            before = len(scan.files)
+            scan.walk(Path(path))
+            for f in scan.files[before:]:
+                stem = _stem(f.name)[0]
+                why = next((f"name:{name}" for name, token in told.items() if name in PROOF_IDS and token in stem), "")
+                if not why:
+                    why = next((f"size:{which}" for which, size in sizes.items()
+                                if size > 0 and size - SIZE_BELOW <= f.size <= size + SIZE_ABOVE), "")
+                if not why:
+                    continue
+                counts[why] += 1
+                row = {**_told(f, record_at, record_m), "why": why}
+                row["in"] = "other/" + row["in"]
+                (named if why.startswith("name:") else sized).append(row)
+    return {"scanned": len(scan.files), "budget_hit": scan.hit, "counts": dict(counts),
+            "files": named[:DIAG_ELSEWHERE_NAMED] + sized[:DIAG_ELSEWHERE_MAX]}
 
 
 def _ext(name: str) -> str:
@@ -353,12 +489,13 @@ def _diag(scan: _Scan, item: dict, told: dict, record_at: float, now: float, rec
     shown = sorted(scan.files, key=lambda f: (abs(f.mtime - record_at), f.name))[:DIAG_FILES_NEAR]
     newest = [f for f in sorted(scan.files, key=lambda f: (-f.mtime, f.name)) if f not in shown][:DIAG_FILES_NEW]
     seen = {}
-    for name, token in told.items():
-        where = []
-        if any(token in _stem(f.name)[0] for f in scan.files):
-            where.append("file")
-        if any(token in re.sub(r"[^0-9a-z]", "", part.lower()) for parts in scan.folders for part in parts):
-            where.append("folder")
+    stems = {_stem(f.name)[0] for f in scan.files} - {""}
+    folder_names = {_plain(part) for parts in scan.folders for part in parts} - {""}
+    # the item's identifiers, then its other long field values (a CDN address …): which of them a name carries
+    extra = tokens({"field:" + re.sub(r"[^0-9A-Za-z_@]", "", str(name))[:30]: value
+                    for name, value in (item.get("fields") or {}).items() if not _HELD.match(str(value or ""))})
+    for name, token in list(told.items()) + [(n, t) for n, t in extra.items() if t not in told.values()]:
+        where = _carried(token, stems, folder_names)
         if where:
             seen[name] = where
     return {
@@ -377,6 +514,5 @@ def _diag(scan: _Scan, item: dict, told: dict, record_at: float, now: float, rec
         "folders": [{"path": path, "n": row["n"], "files": row["files"],
                      "exts": dict(row["exts"].most_common(DIAG_EXTS_MAX))}
                     for path, row in sorted(folders.items())][:DIAG_FOLDERS_MAX],
-        "files": [{"in": _where(f.folders, record_m), "name": shape(_stem(f.name)[2]) + _stem(f.name)[1],
-                   "ext": _ext(f.name), "size": f.size, "dt": int(f.mtime - record_at)} for f in shown + newest],
+        "files": [_told(f, record_at, record_m) for f in shown + newest],
     }

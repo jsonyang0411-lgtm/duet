@@ -10,6 +10,7 @@ forward them on to their own WeChat and paste screenshots into a Claude Code ses
     GET /relay/chat/image?ref=<ref>&id=<id>    the picture's bytes
                           &item=<pic>          a picture inside the forwarded 聊天记录 <id> (its entry's ``pic``:
                                                「3」, 「3.2」); not on this PC: 404 with ``absent`` and ``diag``
+                          &diag=1              (with item) the diag also surveys the other chats' folders
 
 ``ref`` is an opaque short handle, never the chat's id: the first REF_CHARS hex characters of HMAC-SHA256(token, chat
 id), found again by computing it over the session list now (nothing is kept).  The lines are the backend's
@@ -201,7 +202,8 @@ class ChatPeek:
         if status != 200:
             return status, found, None
         if item:
-            return self._record_image(found["chat"], message_id, item, client)
+            survey = (query.get("diag") or [""])[0].strip() == "1"
+            return self._record_image(found["chat"], message_id, item, client, survey)
         path = self._reader.chat_image(found["chat"], message_id)
         try:
             size = os.path.getsize(path) if path else -1
@@ -213,14 +215,15 @@ class ChatPeek:
                     str(found["chat"])[:8], message_id[:12], max(1, size // 1024), client or "?")
         return 200, None, path
 
-    def _record_image(self, chat: str, message_id: str, item: str, client: str):
+    def _record_image(self, chat: str, message_id: str, item: str, client: str, survey: bool = False):
         """A picture inside the forwarded 聊天记录 ``message_id`` (the reader's ``record_picture``): its bytes; 404
         with ``absent`` and ``diag`` when its file is not on this PC, with ``diag`` alone when a file proven to be it
-        cannot be used, else 404 with why."""
+        cannot be used, else 404 with why.  ``survey`` (the query's ``diag=1``, the Mac tool's ``--diag``): the
+        ``diag`` also looks at the account's other chats' folders (slower)."""
         picker = getattr(self._reader, "record_picture", None)
         if not callable(picker):
             return 404, {"error": "not found", "why": "Windows 上的机器人还拿不了聊天记录里的图片（旧版）"}, None
-        path, diag = picker(chat, message_id, item)
+        path, diag = picker(chat, message_id, item, survey=True) if survey else picker(chat, message_id, item)
         try:
             size = os.path.getsize(path) if path else -1
         except OSError:
