@@ -6,14 +6,19 @@ relay (GET /relay/chats, /relay/chat, /relay/chat/image; src/relay/peek.py), rea
 CLAUDE_RELAY_READ_CHATS (off by default: ``*`` = every chat, or chat names, comma-separated).
 
     python3 tools/claude_relay/peek.py chats [词 …] [--limit 20]
-    python3 tools/claude_relay/peek.py read <名字或 ref> [--last 30] [--before <时间戳>] [--no-images]
+    python3 tools/claude_relay/peek.py read <名字或 ref> [--last 30] [--before <时间戳>] [--no-images] [--diag]
 
 ``chats``: one line per chat, ``ref  群聊/私聊  HH:MM  名字`` (the one active last first; a time of another day is its
 MM-DD).  ``read``: the chat's latest lines, oldest first (``11-16 13:30 老板测试: 话``; a forwarded 聊天记录 as an
 indented block, one entry a line, a record inside it indented again), and each picture saved to
 ``~/.claude-relay/peek/<YYYYmmdd-HHMMSS>/NN.<ext>`` (folder 0700, files 0600; its path printed after its line;
-folders older than KEEP_DAYS are deleted at the start).  A name is compared as WeChat's search would (no spaces, no
-case); two chats of the name are listed with their refs to choose from.  Plain text for a Claude session to read.
+folders older than KEEP_DAYS are deleted at the start).  A picture inside a forwarded 聊天记录 too (its entry's
+``pic``: /relay/chat/image with ``item``), its path under its entry; the ones Windows does not have yet are counted
+in one line per record that says what to do (open the record in the PC WeChat, click the pictures, read again);
+``--diag`` prints what the bot saw of them (shapes only, for whoever designs how they are found).  An older bot
+gives no ``pic``: nothing is fetched, nothing said.  ``--no-images`` fetches no picture at all.  A name is compared
+as WeChat's search would (no spaces, no case); two chats of the name are listed with their refs to choose from.
+Plain text for a Claude session to read.
 
 Exit codes: 0 done; 2 usage, or this Mac's relay settings are missing; 3 the bot answered no (no such chat, not
 allowed, the switch off or an older bot, two chats of the name, its database cannot be read now, too many reads, a
@@ -45,6 +50,7 @@ PEEK_DIR = "peek"                    # under HOME_DIR: a folder of pictures per 
 KEEP_DAYS = 7
 FEATURE = "chat_peek:1"              # what the bot announces in GET /relay/health ``features`` while the switch is on
 REF = re.compile(r"^[0-9a-f]{12}$")
+PIC = re.compile(r"^[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,2}$")   # a picture's place in a 聊天记录 (``pic``)
 FOLDER = re.compile(r"^(\d{8}-\d{6})(-\d+)?$")
 TIMEOUT_SEC = 30
 PICTURE_TIMEOUT_SEC = 60
@@ -59,6 +65,10 @@ OFF_SAID = ("Windows 上的机器人没打开「读聊天」（或者还是旧�
             "CLAUDE_RELAY_READ_CHATS=*（只许读某几个聊天就写它们的名字，逗号隔开），重启机器人")
 TOKEN_SAID = ("Windows 上的机器人不认这个 token：~/.claude-relay/config.json（或 token_file）里的 token "
               "要和 Windows 的 CLAUDE_RELAY_TOKEN 一样")
+ABSENT_SAID = ("（这份聊天记录里有 {n} 张图片还不在 Windows 上（多半是还没下载）：在电脑微信里打开这份聊天记录、"
+               "点开{these}，再用这个命令读一次）")
+NESTED_ABSENT_SAID = ("（里面这份聊天记录有 {n} 张图片还不在 Windows 上（多半是还没下载）：在电脑微信里打开外面那份、"
+                      "再打开这份，点开{these}，再用这个命令读一次）")
 
 
 class Stop(Exception):
@@ -204,25 +214,37 @@ def said(head: str, text: str, indent: str) -> list:
     return [indent + head + rows[0]] + [indent + INDENT + row for row in rows[1:]]
 
 
-def record_rows(record: dict, indent: str) -> list:
-    """A forwarded 聊天记录's entries, one a line (``at who: text``), a record inside one indented again."""
-    rows = []
+def record_rows(record: dict, indent: str, fetch=None, nested: bool = False):
+    """A forwarded 聊天记录's entries, one a line (``at who: text``), a record inside one indented again, yielded as
+    they come (a picture's fetch can take a while).  ``fetch``: a picture entry's ``pic`` is fetched (``fetch(pic)``:
+    the line printed under it, or None when Windows does not have it yet: counted, one line at the record's end says
+    how many and what to do)."""
+    absent = 0
     entries = [e for e in record.get("entries") or [] if isinstance(e, dict)]
     for e in entries:
         at = str(e.get("at") or "")
         head = f"{at} {e.get('who') or '（没有名字）'}: " if at else f"{e.get('who') or '（没有名字）'}: "
-        rows += said(head, str(e.get("text") or ""), indent)
+        yield from said(head, str(e.get("text") or ""), indent)
+        pic = str(e.get("pic") or "")
+        if fetch is not None and PIC.match(pic):
+            got = fetch(pic)
+            if got is None:
+                absent += 1
+            else:
+                yield indent + INDENT + got
         if isinstance(e.get("record"), dict):
-            rows += record_rows(e["record"], indent + INDENT)
+            yield from record_rows(e["record"], indent + INDENT, fetch, nested=True)
     try:
         count = int(record.get("count") or 0)
     except (TypeError, ValueError):
         count = 0
     if record.get("partial"):
-        rows.append(indent + "（只读到前几条：微信没给全）")
+        yield indent + "（只读到前几条：微信没给全）"
     elif count > len(entries):
-        rows.append(indent + f"（共 {count} 条，这里只有前 {len(entries)} 条）")
-    return rows
+        yield indent + f"（共 {count} 条，这里只有前 {len(entries)} 条）"
+    if absent:
+        yield indent + (NESTED_ABSENT_SAID if nested else ABSENT_SAID).format(
+            n=absent, these="这张图片" if absent == 1 else "这几张图片")
 
 
 def prune(root: Path, now: float | None = None) -> None:
@@ -300,13 +322,15 @@ def cmd_read(bot: Bot, args, script: str) -> int:
     print(f"聊天：{chat.get('name') or '（没有名字）'}（{KINDS.get(chat.get('kind'), '私聊')}，ref {chat.get('ref', '')}）"
           f"，{span} {len(lines)} 条，旧的在前")
     pictures = Pictures(HOME_DIR / PEEK_DIR)
+    diags = []                       # (the record message's time, pic, diag) of its pictures not got (--diag)
     for line in lines:
         for row in said(f"{when(line.get('at'), day=True)} {who_of(line)}: ", str(line.get("text") or ""), ""):
             print(row)
         if line.get("quote"):
             print(f"{INDENT}（引用：{line['quote']}）")
         if isinstance(line.get("record"), dict):
-            for row in record_rows(line["record"], INDENT):
+            fetch = None if args.no_images else fetcher(bot, pictures, chat.get("ref", ""), line, diags)
+            for row in record_rows(line["record"], INDENT, fetch):
                 print(row)
         if line.get("has_image") and not args.no_images:
             print(INDENT + picture(bot, pictures, chat.get("ref", ""), str(line.get("id") or "")))
@@ -314,6 +338,13 @@ def cmd_read(bot: Bot, args, script: str) -> int:
         print("（这一段没有消息）")
     if data.get("more") and lines:
         print(f"（更早的还有：python3 {script} read {chat.get('ref', '')} --before {lines[0].get('at')}）")
+    if args.diag and not args.no_images:
+        print("（--diag：聊天记录里没拿到的图片，Windows 上的机器人看到的样子：只有形状，没有文件名和名字）")
+        for at, pic, diag in diags:
+            told = json.dumps(diag, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            print(f"{when(at, day=True)} 的聊天记录 · 图片 {pic}：{told}")
+        if not diags:
+            print("（没有没拿到的图片）")
     return 0
 
 
@@ -330,6 +361,36 @@ def picture(bot: Bot, pictures: Pictures, ref: str, message_id: str) -> str:
     return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}"
 
 
+def fetcher(bot: Bot, pictures: Pictures, ref: str, line: dict, diags: list):
+    """``record_rows``' ``fetch`` for the 聊天记录 of ``line``: each of its pictures fetched (``record_picture``), the
+    ``diag`` of one not got kept in ``diags`` (with the line's time and the picture's ``pic``) for ``--diag``."""
+    def fetch(pic: str):
+        row, diag = record_picture(bot, pictures, ref, str(line.get("id") or ""), pic)
+        if diag is not None:
+            diags.append((line.get("at"), pic, diag))
+        return row
+    return fetch
+
+
+def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic: str) -> tuple:
+    """Fetch one picture inside the forwarded 聊天记录 ``message_id`` (its ``pic``) and save it: ``(the line printed
+    under its entry, diag)``; the line None when Windows does not have that picture yet (``absent``), ``diag`` what the
+    bot says it saw (None when it says nothing)."""
+    query = urllib.parse.urlencode({"ref": ref, "id": message_id, "item": pic})
+    status, headers, data = bot.get(f"/relay/chat/image?{query}", timeout=PICTURE_TIMEOUT_SEC)
+    if status == 200 and data:
+        return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}", None
+    try:
+        body = json.loads(data.decode("utf-8")) if data else {}
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    diag = body.get("diag") if isinstance(body.get("diag"), dict) else None
+    if status == 404 and body.get("absent") is True:
+        return None, diag
+    return "图片没拿到：" + refusal(status, body), diag
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="peek.py", description="读 Windows 上那个微信号的聊天（只读）")
     p.add_argument("--config", default=str(HOME_DIR / "config.json"), help="worker 的 config.json")
@@ -341,7 +402,9 @@ def parser() -> argparse.ArgumentParser:
     read.add_argument("target", help="聊天的名字（和微信里显示的一样）或者 chats 列出的 ref")
     read.add_argument("--last", type=int, default=30, help="读几条（1–200）")
     read.add_argument("--before", type=float, default=None, help="只读这个时间戳以前的（翻更早的）")
-    read.add_argument("--no-images", action="store_true", help="不下载图片")
+    read.add_argument("--no-images", action="store_true", help="不下载图片（聊天记录里的也不）")
+    read.add_argument("--diag", action="store_true",
+                      help="最后印出聊天记录里没拿到的图片、机器人那边看到的样子（只有形状，给开发看）")
     return p
 
 

@@ -133,6 +133,12 @@ def test_read_prints_the_lines_oldest_first_the_record_whole_and_saves_the_pictu
         f"    2026-11-16 10:23 {HER_NAME}: [聊天记录] 小美和商务的聊天记录",
         f"        2026-11-15 09:00 {HER_NAME}: 要两顶",
         "        2026-11-15 09:01 测试商务: [图片]",
+        # (the record's pictures are not on "Windows": no file proves to be them, the message's picture there is
+        # near in time but never taken for them)
+        "        （里面这份聊天记录有 1 张图片还不在 Windows 上（多半是还没下载）：在电脑微信里打开外面那份、再打开这份，"
+        "点开这张图片，再用这个命令读一次）",
+        "    （这份聊天记录里有 1 张图片还不在 Windows 上（多半是还没下载）：在电脑微信里打开这份聊天记录、点开这张图片，"
+        "再用这个命令读一次）",
         f"{at(100)} {BOSS_NAME}: [图片]",
         f"    图片：{picture}",
         f"{at(90)} 我: 收到老板"]

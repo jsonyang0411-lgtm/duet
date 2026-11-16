@@ -323,12 +323,13 @@ def test_a_forwarded_record_comes_out_whole_with_a_record_inside_it(tmp_path, db
         assert first == {"who": HER_NAME, "at": "2026-11-16 10:20", "kind": "text",
                          "text": LONG.rstrip() + "\n电话 13800000000"}
         assert len(first["text"]) > 1000
-        assert picture == {"who": HER_NAME, "at": "2026-11-16 10:21", "kind": "image", "text": "[图片]"}
+        # (a picture's place in the record, ``pic``: the Mac asks for its file by it)
+        assert picture == {"who": HER_NAME, "at": "2026-11-16 10:21", "kind": "image", "text": "[图片]", "pic": "2"}
         assert answer["text"] == "好的，发七退四"
         assert (inside["kind"], inside["text"]) == ("record", "[聊天记录] 小美和商务的聊天记录")
         assert inside["record"] == {"title": "小美和商务的聊天记录", "count": 2, "partial": False, "entries": [
             {"who": HER_NAME, "at": "2026-11-15 09:00", "kind": "text", "text": "要两顶"},
-            {"who": "测试商务", "at": "2026-11-15 09:01", "kind": "image", "text": "[图片]"}]}
+            {"who": "测试商务", "at": "2026-11-15 09:01", "kind": "image", "text": "[图片]", "pic": "4.2"}]}
     # the one line for drafts and the edge is what it was (record_line: at most 1000 characters)
     special = wcdb_backend._special_info(record_msg(the_record()), 49)
     line = T.record_line(special["record"])

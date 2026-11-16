@@ -34,7 +34,8 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                         "log_path", "error"} -> {"accepted": bool}
     GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
     GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
-                                       (switch off: 404 as an unknown path; "features" has "chat_peek:1" while on)
+                                       (&item=<pic>: one inside a forwarded 聊天记录; switch off: 404 as an unknown
+                                       path; "features" has "chat_peek:1" while on)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by

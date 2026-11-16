@@ -52,6 +52,7 @@ PEEK_SCAN_MAX = 2000
 PEEK_LAST_MAX = 200
 PEEK_TEXT_CHARS = 10000
 PEEK_PICTURE_MAX_BYTES = 20 * 1024 * 1024
+PEEK_PICTURES_KEEP = 500        # verified (message, picture of its 聊天记录) -> file answers remembered (record_picture)
 # an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
 PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
@@ -1944,38 +1945,27 @@ class WcdbBackend(AbstractWeChatBackend):
         logger.debug("读聊天 %s…: %d line(s) read, more: %s", chat[:8], len(lines), more)
         return {"lines": lines, "more": more}
 
-    def chat_image(self, chat: str, message_id: str) -> Optional[str]:
+    def chat_image(self, chat: str, message_id: str, item: str = "") -> Optional[str]:
         """A readable picture file (WeChat's .dat decoded, src/wechat/media.py, as the relay finds a task's picture:
         attachments ``picture_lookup``) for the picture message ``message_id`` of this chat, found among its latest
         PEEK_SCAN_MAX rows; a thumbnail when only that is there (no screenshot instead: nothing on the screen is
         touched); at most PEEK_PICTURE_MAX_BYTES.  None when there is no such picture message or its file is not on
-        this PC (not downloaded yet), or the chat cannot be read.  A picture inside a forwarded 聊天记录 is not one."""
+        this PC (not downloaded yet), or the chat cannot be read.  With ``item`` (a ``pic`` of ``chat_lines``' record:
+        「3」, 「3.2」): the picture inside the forwarded 聊天记录 ``message_id`` instead, only a file proven to be it
+        (``record_picture``)."""
         from ..relay.attachments import picture_lookup
         from .media import find_recent_image_path
         from .new_friends import is_person_chat
 
+        if str(item or "").strip():
+            return self.record_picture(chat, message_id, item)[0]
         chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
         is_group = chat.endswith("@chatroom")
         if not wanted or not (is_group or is_person_chat(chat, self.own_wxid())):
             return None
         try:
-            name = self._peek_name(chat)
-            found: list[dict] = []
-
-            def take(row) -> bool:
-                if found:
-                    return False
-                quick = _row_id(row, chat)
-                if quick and quick != wanted:       # (a row's id without standardizing it: _message_ids)
-                    return False
-                standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
-                                                 watched=True if is_group else None, quiet=True)
-                if standardized is not None and standardized.get("message_id") == wanted:
-                    found.append(standardized)
-                    return True
-                return False
-
-            if self._peek_rows(chat, take, 0) is None or not found:      # (0: it stops at the one found)
+            found = self._peek_message(chat, wanted)
+            if found is None:
                 return None
             picture = found[0]
             if picture.get("media_kind") != "image" or int(picture.get("msg_type") or 0) != 3:
@@ -1986,6 +1976,105 @@ class WcdbBackend(AbstractWeChatBackend):
             logger.warning("读聊天: the picture of a message of %s… could not be found", chat[:8], exc_info=True)
             return None
         return path or None
+
+    def record_picture(self, chat: str, message_id: str, item: str) -> tuple:
+        """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
+        forwarded 聊天记录 ``message_id`` of this chat (among its latest PEEK_SCAN_MAX rows): ``path`` a readable file
+        proven to be that picture (src/wechat/record_pictures.py ``find``: its name carries one of the item's md5s or
+        its dataid, or its picture's md5 is the item's; looked for in this chat's attach folder only), at most
+        PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is a picture of that record whose file is
+        not found (``diag``: record_pictures' facts, shapes only); ``(None, None)`` when there is no such picture (no
+        such message, not a 聊天记录, ``item`` names nothing or no picture of it) or the chat cannot be read.  A
+        verified answer is remembered (PEEK_PICTURES_KEEP) while its file is there: the same picture is not searched
+        twice.  Read-only, as ``chat_lines``."""
+        from . import record_pictures
+        from .media import CACHE_DIR
+        from .new_friends import is_person_chat
+
+        chat, wanted, item = str(chat or "").strip(), str(message_id or "").strip(), str(item or "").strip()
+        readable = chat.endswith("@chatroom") or is_person_chat(chat, self.own_wxid())
+        if not wanted or not chat_record.PIC_HANDLE.match(item) or not readable:
+            return None, None
+        memo = getattr(self, "_peek_pictures", None)
+        if memo is None:
+            memo = self._peek_pictures = {}
+        key = (chat, wanted, item)
+        if key in memo:
+            source, path = memo[key]
+            try:
+                if os.path.isfile(source) and 0 < os.path.getsize(path) <= PEEK_PICTURE_MAX_BYTES:
+                    return path, None
+            except OSError:
+                pass
+            memo.pop(key, None)
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None, None
+            message, row = found
+            if int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.record_of(message) is None:
+                return None, None
+            picture = chat_record.picture_item(_appmsg_of(str(row.get("message_content", row.get("content", "")))),
+                                               item)
+            if picture is None:
+                return None, None
+            path, source, diag = record_pictures.find(self._peek_attach_folders(chat), picture,
+                                                      record_at=float(message.get("timestamp") or 0),
+                                                      cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES)
+        except Exception:
+            logger.warning("读聊天: a picture of a 聊天记录 of %s… could not be looked for", chat[:8], exc_info=True)
+            return None, None
+        if not path:
+            return None, diag
+        if len(memo) >= PEEK_PICTURES_KEEP:
+            memo.clear()
+        memo[key] = (source, path)
+        return path, None
+
+    def _peek_message(self, chat: str, wanted: str) -> Optional[tuple]:
+        """``(standardized, row)`` of the message ``wanted`` among the chat's latest PEEK_SCAN_MAX rows (as
+        ``chat_lines`` standardizes them), None when it is not there or the chat cannot be read now."""
+        is_group = chat.endswith("@chatroom")
+        name = self._peek_name(chat)
+        found: list[tuple] = []
+
+        def take(row) -> bool:
+            if found:
+                return False
+            quick = _row_id(row, chat)
+            if quick and quick != wanted:       # (a row's id without standardizing it: _message_ids)
+                return False
+            standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
+                                             watched=True if is_group else None, quiet=True)
+            if standardized is not None and standardized.get("message_id") == wanted:
+                found.append((standardized, row))
+                return True
+            return False
+
+        if self._peek_rows(chat, take, 0) is None or not found:      # (0: it stops at the one found)
+            return None
+        return found[0]
+
+    def _peek_attach_folders(self, chat: str) -> list:
+        """This chat's own attach folders (``msg/attach/<md5 of the chat id>`` below WeChat's data folder:
+        WECHAT_DATA_DIR, else the database's folder, as ``_standardize`` finds a picture's base, and its ``wxid_*``
+        accounts)."""
+        from .media import _candidate_bases
+
+        configured = str(getattr(self._config, "wechat_data_dir", "") or "")
+        bases = [configured] if configured and os.path.isdir(configured) else []
+        client = getattr(self, "_client", None)
+        db_path = str((getattr(client, "_config", None) or {}).get("dbPath", "") or "") if client is not None else ""
+        if not bases and db_path:
+            bases.append(db_path)
+        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
+        folders: list = []
+        for base in bases:
+            for account in _candidate_bases(base):
+                folder = account / "msg" / "attach" / digest
+                if folder.is_dir() and str(folder).lower() not in {str(f).lower() for f in folders}:
+                    folders.append(folder)
+        return folders
 
     def _peek_name(self, chat: str) -> str:
         """The name a peeked chat's lines are standardized with (a private chat's lines take it as her name)."""

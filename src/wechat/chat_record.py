@@ -18,13 +18,16 @@ readable: the message stays what it was, 「[聊天记录] <title>」).  src/edg
 same record entry by entry, not cut into one line: who, when (``<sourcetime>``, as WeChat wrote it), what kind of
 message, its words with their line breaks, and a 聊天记录 forwarded inside it as a record of its own
 (``<recordxml>``), so an operator reads what the boss forwarded as he would on the phone.  A picture inside a record
-is 「[图片]」 only: fetching it is a later step.
+is 「[图片]」 with its place in the record, ``pic`` (「3」, 「3.2」: the 2nd item of a record that is the 3rd item); the
+Mac asks for that picture's file by it (2026-11-16, ``picture_item`` gives the item's own identifiers, and
+src/wechat/record_pictures.py finds its file on this PC only when one of them proves it is that picture).
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Optional
@@ -55,6 +58,18 @@ WHOLE_DEPTH = 3                 # a 聊天记录 inside one inside one ... deepe
 # an entry's kind, by WeChat's favourite types (the rest: "other")
 ENTRY_KINDS = {"1": "text", "2": "image", "3": "voice", "4": "video", "5": "link", "6": "location", "7": "music",
                "8": "file", "15": "video", NESTED: "record"}
+PICTURE = "2"                    # an item that is a picture
+# ``pic``: an image entry's place, 1-based over the record's dataitems as they stand, a level a record deep
+# (at most WHOLE_DEPTH levels, each at most WHOLE_ITEMS)
+PIC_HANDLE = re.compile(r"^[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,%d}$" % (WHOLE_DEPTH - 1))
+# ``picture_item``: the identifiers WeChat writes of a picture item (each optional), its sizes (the first tag there),
+# and the tags never handed on even as a shape (words, names, a face's URL)
+PICTURE_IDS = ("dataid", "fullmd5", "head256md5", "thumbfullmd5", "thumbhead256md5")
+FULL_SIZE_TAGS = ("datasize", "fullsize", "datafullsize")
+THUMB_SIZE_TAGS = ("thumbsize", "thumbfullsize")
+UNTOLD_TAGS = frozenset({"sourcename", "datadesc", "datatitle", "sourceheadurl", "datasrcname", "datasrctitle",
+                         "dataitemsource", "recordxml", "link", "weburlitem", "locitem"})
+FIELDS_KEPT = 40
 
 
 def _clean(text, limit: int) -> str:
@@ -222,26 +237,36 @@ def _entry_at(item: ET.Element) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)) if stamp > 0 else ""
 
 
-def _entry(item: ET.Element, depth: int) -> dict:
+def _entry(item: ET.Element, depth: int, place: str = "") -> dict:
     """One forwarded message of a record read whole: ``{"who", "at", "kind", "text"}`` (``kind``: ENTRY_KINDS, else
-    "other"; a text's words whole, any other kind its short line, 「[图片]」 …) and, for a 聊天记录 inside it, ``record``
-    (``whole``'s shape) when its contents can be read."""
+    "other"; a text's words whole, any other kind its short line, 「[图片]」 …), for a picture its ``pic`` (``place``:
+    「3」, 「3.2」) and, for a 聊天记录 inside it, ``record`` (``whole``'s shape) when its contents can be read."""
     kind = ENTRY_KINDS.get(str(item.get("datatype") or "").strip(), "other")
     text = (_whole_text(_text(item, "datadesc")) or "[消息]") if kind == "text" else _item_words(item)
     entry = {"who": _clean(_text(item, "sourcename"), WHOLE_NAME_CHARS), "at": _entry_at(item), "kind": kind,
              "text": text}
+    if kind == "image" and place:
+        entry["pic"] = place
     if kind == "record":
-        nested = _nested(item, depth + 1)
+        nested = _nested(item, depth + 1, place)
         if nested is not None:
             entry["record"] = nested
     return entry
 
 
-def _whole_of(info: ET.Element, depth: int, title: str) -> Optional[dict]:
-    """The entries of a ``<recordinfo>`` (``whole``), None when it has none."""
+def _dataitems(info: Optional[ET.Element]) -> list:
+    """A ``<recordinfo>``'s ``<dataitem>`` nodes, in order."""
+    data = info.find("datalist") if info is not None else None
+    return [n for n in (list(data) if data is not None else []) if n.tag == "dataitem"]
+
+
+def _whole_of(info: ET.Element, depth: int, title: str, place: str = "") -> Optional[dict]:
+    """The entries of a ``<recordinfo>`` (``whole``), None when it has none; ``place``: the record's own place in
+    the record around it ("" at the top), before each entry's number in its ``pic``."""
     data = info.find("datalist")
-    nodes = [n for n in (list(data) if data is not None else []) if n.tag == "dataitem"]
-    entries = [_entry(n, depth) for n in nodes[:WHOLE_ITEMS]]
+    nodes = _dataitems(info)
+    entries = [_entry(n, depth, f"{place}.{number}" if place else str(number))
+               for number, n in enumerate(nodes[:WHOLE_ITEMS], 1)]
     if not entries:
         return None
     try:
@@ -260,13 +285,9 @@ def _from_preview(items: list[dict], title: str) -> Optional[dict]:
             "entries": [{"who": i["name"], "at": "", "kind": "text", "text": i["text"]} for i in items]}
 
 
-def _nested(item: ET.Element, depth: int) -> Optional[dict]:
-    """A 聊天记录 forwarded inside a record: its own ``<recordinfo>`` (WeChat writes it in the item's ``<recordxml>``, as
-    XML or as text), else the lines of its ``<datadesc>`` preview; None deeper than WHOLE_DEPTH or with nothing in
-    it."""
-    if depth > WHOLE_DEPTH:
-        return None
-    title = _clean(_text(item, "datatitle"), TITLE_CHARS)
+def _nested_info(item: ET.Element) -> Optional[ET.Element]:
+    """The ``<recordinfo>`` of a 聊天记录 forwarded inside a record (WeChat writes it in the item's ``<recordxml>``, as
+    XML or as text), or None."""
     info = item.find("recordxml/recordinfo")
     if info is None:
         raw = str(item.findtext("recordxml", default="") or "").strip()
@@ -276,7 +297,17 @@ def _nested(item: ET.Element, depth: int) -> Optional[dict]:
                 info = root if root.tag == "recordinfo" else root.find(".//recordinfo")
             except ET.ParseError:
                 info = None
-    found = _whole_of(info, depth, title) if info is not None else None
+    return info
+
+
+def _nested(item: ET.Element, depth: int, place: str = "") -> Optional[dict]:
+    """A 聊天记录 forwarded inside a record: its own ``<recordinfo>`` (``_nested_info``), else the lines of its
+    ``<datadesc>`` preview (no ``pic`` in them); None deeper than WHOLE_DEPTH or with nothing in it."""
+    if depth > WHOLE_DEPTH:
+        return None
+    title = _clean(_text(item, "datatitle"), TITLE_CHARS)
+    info = _nested_info(item)
+    found = _whole_of(info, depth, title, place) if info is not None else None
     return found or _from_preview(_preview_lines(_text(item, "datadesc")), title)
 
 
@@ -284,7 +315,8 @@ def whole(appmsg: Optional[ET.Element]) -> Optional[dict]:
     """A forwarded 聊天记录 entry by entry, for a person to read (读聊天): ``{"title", "count", "partial", "entries":
     [{"who", "at", "kind", "text", "record"?}]}``.  Unlike ``parse`` nothing is squeezed: a text keeps its line breaks
     and up to WHOLE_TEXT_CHARS, up to WHOLE_ITEMS entries are kept (``count`` says how many it holds), and a record
-    inside it is an entry with its own ``record`` (up to WHOLE_DEPTH deep).  A picture in it is 「[图片]」.  Only the
+    inside it is an entry with its own ``record`` (up to WHOLE_DEPTH deep).  A picture in it is 「[图片]」 with its
+    ``pic`` (its place: 「3」, 「3.2」 a record deep; ``picture_item`` reads it back).  Only the
     ``<des>`` preview readable: those lines, ``partial`` (logged once as ``parse`` does).  None for another appmsg or
     a record with nothing readable.  Never raises."""
     try:
@@ -300,4 +332,95 @@ def whole(appmsg: Optional[ET.Element]) -> Optional[dict]:
         return _from_preview(items, title)
     except Exception:
         logger.debug("A forwarded 聊天记录 could not be read whole", exc_info=True)
+        return None
+
+
+# ── 读聊天: one picture of a record, by its ``pic`` (src/wechat/record_pictures.py finds its file) ──────────────────
+
+def _number(text) -> int:
+    """A size WeChat wrote, as a whole number of bytes; 0 when it is none."""
+    raw = str(text or "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 15 else 0
+
+
+def _dataid(item: ET.Element) -> str:
+    """An item's ``dataid`` (an attribute, or a tag of its own), lower case, "" when it has none."""
+    value = str(item.get("dataid") or "").strip() or _text(item, "dataid")
+    return "".join(value.split()).lower()[:ID_CHARS]
+
+
+def _all_dataids(info: Optional[ET.Element], depth: int = 1) -> list:
+    """The ``dataid`` of every item of a record, a record inside it too (as deep as ``whole`` reads)."""
+    found = []
+    for node in _dataitems(info)[:WHOLE_ITEMS]:
+        found.append(_dataid(node))
+        if str(node.get("datatype") or "").strip() == NESTED and depth < WHOLE_DEPTH:
+            found += _all_dataids(_nested_info(node), depth + 1)
+    return found
+
+
+def _picture_ids(item: ET.Element, dataids: Optional[list] = None) -> dict:
+    """``picture_item``'s answer for one picture ``<dataitem>``; ``dataids``: the record's (a ``dataid`` another item
+    has too is no proof of this picture: left out of ``ids``, ``dataid_shared``)."""
+    ids = {}
+    for name in PICTURE_IDS:
+        value = str(item.get(name) or "").strip() or _text(item, name)
+        if value:
+            ids[name] = "".join(value.split()).lower()[:ID_CHARS]
+    shared = bool(ids.get("dataid")) and (dataids or []).count(ids.get("dataid")) > 1
+    if shared:
+        del ids["dataid"]
+    sizes = {}
+    for key, tags in (("datasize", FULL_SIZE_TAGS), ("thumbsize", THUMB_SIZE_TAGS)):
+        sizes[key] = next((n for n in (_number(_text(item, tag)) for tag in tags) if n), 0)
+    stamp = _number(_text(item, "srcMsgCreateTime"))
+    stamp = stamp // 1000 if stamp > 1e11 else stamp                       # (milliseconds)
+    fields = {}
+    for name, value in item.attrib.items():
+        fields["@" + str(name)] = str(value or "").strip()
+    for child in item:
+        tag = str(child.tag or "")
+        if tag in UNTOLD_TAGS or tag in fields:
+            continue
+        fields[tag] = (f"<{len(child)}>" if len(child) else str(child.text or "").strip())
+    return {"ids": ids, "datasize": sizes["datasize"], "thumbsize": sizes["thumbsize"], "at": stamp,
+            "fields": dict(list(fields.items())[:FIELDS_KEPT]), "dataid_shared": shared}
+
+
+def picture_item(appmsg: Optional[ET.Element], place: str) -> Optional[dict]:
+    """The picture item at ``place`` (``whole``'s ``pic``: 「3」, 「3.2」) of a forwarded 聊天记录's ``<appmsg>``::
+
+        {"ids": {"dataid" | "fullmd5" | "head256md5" | "thumbfullmd5" | "thumbhead256md5": value (lower case)},
+         "datasize": bytes or 0, "thumbsize": bytes or 0, "at": its own srcMsgCreateTime (seconds) or 0,
+         "fields": {"@attribute" | tag: its value as written ("<n>" for a tag holding n others)},
+         "dataid_shared": bool}
+
+    (``ids`` only the ones it has, and not its ``dataid`` when another item of the record has the same one:
+    ``dataid_shared``, an id that is not this picture's own proves nothing; ``fields``: what the item has, for
+    record_pictures' shapes, never its words, names or a face's URL: UNTOLD_TAGS).  Counted as ``whole`` counts:
+    1-based over the dataitems as they stand, within the WHOLE_ITEMS kept, a record inside one through its
+    ``<recordxml>``, at most WHOLE_DEPTH levels.  None for a place that is malformed, out of range, or not a picture
+    (datatype PICTURE), and for another appmsg.  Never raises."""
+    try:
+        place = str(place or "").strip()
+        if appmsg is None or _text(appmsg, "type") != RECORD_APPMSG or not PIC_HANDLE.match(place):
+            return None
+        info = _recordinfo(appmsg)
+        dataids = _all_dataids(info)
+        steps = [int(step) for step in place.split(".")]
+        node = None
+        for level, number in enumerate(steps, 1):
+            nodes = _dataitems(info)
+            if not 1 <= number <= min(len(nodes), WHOLE_ITEMS):
+                return None
+            node = nodes[number - 1]
+            if level < len(steps):
+                if str(node.get("datatype") or "").strip() != NESTED:
+                    return None
+                info = _nested_info(node)
+        if node is None or str(node.get("datatype") or "").strip() != PICTURE:
+            return None
+        return _picture_ids(node, dataids)
+    except Exception:
+        logger.debug("A picture of a forwarded 聊天记录 could not be read", exc_info=True)
         return None

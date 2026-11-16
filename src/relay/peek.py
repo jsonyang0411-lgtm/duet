@@ -8,6 +8,8 @@ forward them on to their own WeChat and paste screenshots into a Claude Code ses
     GET /relay/chat?ref=<ref> | ?name=<name>   &last=<n>&before=<ts>
                                                {"chat": {"ref", "name", "kind"}, "lines": [...], "more": bool}
     GET /relay/chat/image?ref=<ref>&id=<id>    the picture's bytes
+                          &item=<pic>          a picture inside the forwarded 聊天记录 <id> (its entry's ``pic``:
+                                               「3」, 「3.2」); not on this PC: 404 with ``absent`` and ``diag``
 
 ``ref`` is an opaque short handle, never the chat's id: the first REF_CHARS hex characters of HMAC-SHA256(token, chat
 id), found again by computing it over the session list now (nothing is kept).  The lines are the backend's
@@ -20,6 +22,11 @@ backends) answer the three paths 404 ``{"error": "not found"}``, as an unknown p
 most RATE_MAX reads a minute (429 beyond): a runaway loop on the Mac cannot hammer WeChat's database.  Every read
 logs one INFO line: the chat id's first characters, how many lines or which message's picture, the client's address;
 never a name or a word.
+
+A picture inside a forwarded 聊天记录 (2026-11-16, ``item``): the reader's ``record_picture`` hands over only a file
+proven to be that picture (src/wechat/record_pictures.py); when none is, the 404 says so (``absent``: its file is not on
+this PC, most likely not downloaded yet) and carries ``diag``, the shapes of what was looked at (no file's name, no id,
+no word), for the next rule to be designed from.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -50,6 +58,10 @@ QUERY_CHARS = 40
 PICTURE_MAX_BYTES = 20 * 1024 * 1024
 NOT_FOUND = {"error": "not found"}                     # off / no reader: exactly an unknown path's answer
 UNREADABLE = {"error": "unreadable", "why": "Windows 上的机器人现在读不了微信的数据库（微信没登录、刚升级或正在重开），过一会儿再试"}
+# ``item``: a picture's place in a forwarded 聊天记录 (chat_record ``pic``): 1-based numbers, at most three levels
+ITEM = re.compile(r"^[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,2}$")
+ABSENT_WHY = ("聊天记录里的这张图片在 Windows 上没找到（多半是还没下载）：在电脑微信里打开这份聊天记录、点开这张图片，"
+              "再读一次")
 
 
 @dataclass(frozen=True)
@@ -182,9 +194,14 @@ class ChatPeek:
         message_id = (query.get("id") or [""])[0].strip()
         if not message_id or len(message_id) > 64:
             return 404, {"error": "not found", "why": "要带消息的 id"}, None
+        item = (query.get("item") or [""])[0].strip()
+        if item and not ITEM.match(item):
+            return 400, {"error": "bad request", "why": "item 要像 3 或 3.2（聊天记录里的第几条，最多三层）"}, None
         status, found = self._find(query, by_name=False)
         if status != 200:
             return status, found, None
+        if item:
+            return self._record_image(found["chat"], message_id, item, client)
         path = self._reader.chat_image(found["chat"], message_id)
         try:
             size = os.path.getsize(path) if path else -1
@@ -195,6 +212,34 @@ class ChatPeek:
         logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, the picture of message %s… (%d KB) for %s",
                     str(found["chat"])[:8], message_id[:12], max(1, size // 1024), client or "?")
         return 200, None, path
+
+    def _record_image(self, chat: str, message_id: str, item: str, client: str):
+        """A picture inside the forwarded 聊天记录 ``message_id`` (the reader's ``record_picture``): its bytes; 404
+        with ``absent`` and ``diag`` when its file is not on this PC, with ``diag`` alone when a file proven to be it
+        cannot be used, else 404 with why."""
+        picker = getattr(self._reader, "record_picture", None)
+        if not callable(picker):
+            return 404, {"error": "not found", "why": "Windows 上的机器人还拿不了聊天记录里的图片（旧版）"}, None
+        path, diag = picker(chat, message_id, item)
+        try:
+            size = os.path.getsize(path) if path else -1
+        except OSError:
+            size = -1
+        if 0 < size <= PICTURE_MAX_BYTES:
+            logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, picture %s of the 聊天记录 in message %s… (%d KB) for %s",
+                        chat[:8], item, message_id[:12], max(1, size // 1024), client or "?")
+            return 200, None, path
+        if path:
+            return 404, {"error": "not found", "why": "聊天记录里的这张图片超过 20 MB"}, None
+        if not isinstance(diag, dict):
+            return 404, {"error": "not found", "why": f"这条消息里没有这张图片（不是聊天记录，或者它的第 {item} 条不是图片）"}, None
+        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, picture %s of the 聊天记录 in message %s… is not on this PC "
+                    "(%s file(s) looked at, %s decoded) for %s", chat[:8], item, message_id[:12],
+                    diag.get("scanned", "?"), diag.get("decoded", "?"), client or "?")
+        if diag.get("found"):
+            return 404, {"error": "not found", "why": "聊天记录里的这张图片在 Windows 上找到了，可是读不出来（详见 --diag）",
+                         "diag": diag}, None
+        return 404, {"error": "not found", "absent": True, "why": ABSENT_WHY, "diag": diag}, None
 
     # ── helpers ──────────────────────────────────────────────────────────
 
