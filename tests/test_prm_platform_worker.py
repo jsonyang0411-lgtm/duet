@@ -862,7 +862,8 @@ def test_the_mac_reads_the_invite_ledger_and_a_product_the_card_opened_is_not_op
     job = bot.relay.store.list_jobs(1)[0]
     assert json.loads(job["meta"])["creator"]["douyin_ids"] == ["test_daren_01"]
     run_one(worker, bot, mac.settings)
-    assert mac.node.calls() == []                                            # the platform is not asked
+    # the platform is not asked (the one read is her 达人资料 by her 抖音号: ensure_creator_profile)
+    assert [c["argv"][1] for c in mac.node.calls()] == ["lookup"]
     [packet] = [p for p in bot.prm.store.packets() if p["job_id"] == job["id"]]
     assert packet["tool"] == "message.send" and packet["status"] == "pending" and packet["needs_attention"]
     assert "邀约卡开过 25%" in packet["reason"]

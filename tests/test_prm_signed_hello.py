@@ -483,7 +483,7 @@ def test_her_draft_waiting_in_review_holds_it_until_it_is_seen_to(bot, clock):
 
 # ── the Mac's prompt ───────────────────────────────────────────────────────
 
-SIGNED_HEAD = f"聚水潭显示寄样单 {H2} 已经签收（11-07 14:05），她还没说收到：照 kb/合作政策.md 场景 D2 第一段「聚水潭显示签收」写。"
+SIGNED_HEAD = f"聚水潭显示寄样单 {H2} 已经签收（11-07 14:05），她还没说收到：照 kb/话术.md 场景 D2 第一段「聚水潭显示签收」写。"
 
 
 def test_the_prompt_asks_her_by_d2_and_makes_up_no_message_of_hers(worker):  # noqa: F811
@@ -515,7 +515,7 @@ def test_the_bots_job_is_what_the_worker_reads(worker, bot, clock):  # noqa: F81
     [job] = hello_jobs(bot)
     meta = json.loads(job["meta"])
     prompt = worker.prm_prompt({"id": job["id"], "text": job["text"], "meta": meta}, 1, "小美", "deals/1.md", [], [])
-    assert (f"聚水潭显示寄样单 {JST_ORDER} 已经签收（{meta['signed']['at']}），她还没说收到：照 kb/合作政策.md 场景 D2 第一段"
+    assert (f"聚水潭显示寄样单 {JST_ORDER} 已经签收（{meta['signed']['at']}），她还没说收到：照 kb/话术.md 场景 D2 第一段"
             "「聚水潭显示签收」写") in prompt
     assert "<creator_message>" not in prompt
 

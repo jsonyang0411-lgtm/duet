@@ -8785,7 +8785,7 @@ class PrmService:
         (the Mac's replies only: a system notice, or a next step the bot asked for (the system
         lane: a 专属佣金 waiting for a person), answers nothing the creator asked).  None in a
         round she was answered already (``_answered``: an operator's own line, or something we
-        sent, after her latest message), nor for a 开场白 of a creator who has not written (no round), nor for a
+        sent, after her latest message), nor for a complaint (a person answers it), nor for a 开场白 of a creator who has not written (no round), nor for a
         补发货盘 or a 签收后问一句 with no line of hers in its job (we started it: her last line may be an unanswered 「好滴」).
         In the 下班时段 (``_night_active``) it says PRM_NIGHT_HOLDING_TEXT; 自动模式 by day (``_auto_by_day``: no
         「明早」) AUTO_HOLDING_TEXT.  A creator with a 老板拉的群 (she writes there and in private): a round is the draft's
@@ -8800,6 +8800,8 @@ class PrmService:
                 continue
             if (packet.get("meta") or {}).get("lane") == LANE_SYSTEM or is_buyin(packet):
                 continue                               # (a 百应 draft: she wrote in 百应, no WeChat 「稍等」 for it)
+            if packet["kind"] == "complaint":
+                continue                               # 投诉一律等运营（gates.night_reason）：不自动发「稍等」
             if (packet.get("meta") or {}).get("channel") == GROUP_CHANNEL or (
                     self._groups_review and str(packet.get("chat_id") or "").endswith("@chatroom")):
                 continue                               # 老板拉的群: no 「稍等」 in a group (the boss reads it too)

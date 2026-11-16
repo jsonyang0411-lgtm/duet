@@ -134,7 +134,8 @@ def test_a_buyin_draft_is_told_it_is_baiying_and_runs_no_preview_nor_upload(work
     for expected in ("抖音百应", "不是微信", "店铺的微信在邀约卡片上", "不要填 platform_action", "小美的抖音",
                      "<creator_message>", "佣金多少？", "<operator_message>", "[卡片] 邀约卡片"):
         assert expected in prompt, expected
-    assert [c["argv"][1:3] for c in dy_mac.node.calls()] == [["buyin", "im-inbox"]]   # only the read: no preview
+    # only the reads: her messages, and her 达人资料 by her 抖音号 (ensure_creator_profile); no preview
+    assert [c["argv"][1:3] for c in dy_mac.node.calls()] == [["buyin", "im-inbox"], ["lookup", "--platform"]]
     [packet] = [p for p in bot.prm.store.packets(("pending",)) if p["tool"] == BUYIN_TOOL]
     sent_back = json.loads(bot.relay.store.get(packet["job_id"])["result_text"])
     assert "platform" not in sent_back and sent_back["platform_action"]["action"] == DESIGNATED["action"]   # unrun

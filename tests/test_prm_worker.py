@@ -231,6 +231,10 @@ def test_the_guard_keeps_each_creator_to_their_own_case_file_and_attachments(wor
     assert why("Read", file_path="deals/1.md") == "" and why("Read", file_path=f"{ws}/deals/1.md") == ""
     assert why("Edit", file_path="deals/1.md") == "" and why("Write", file_path=f"{ws}/deals/1.md") == ""
     assert why("Read", file_path="inbox/job-7/图片-1.jpg") == ""
+    # the system's own sheet of her (tier, kind of creator): read, never written; another creator's is closed
+    assert why("Read", file_path="deals/1-达人资料.md") == "" and why("Grep", pattern="档位", path="deals/1-达人资料.md") == ""
+    assert why("Read", file_path="deals/2-达人资料.md") and why("Read", party=None, file_path="deals/1-达人资料.md")
+    assert why("Edit", file_path="deals/1-达人资料.md") and why("Write", file_path="deals/1-达人资料.md")
     assert why("Grep", pattern="地址", path="deals/1.md") == "" and why("Glob", pattern="deals/1.md") == ""
     assert why("Glob", pattern="*", path="inbox/job-7") == "" and why("Glob", pattern="inbox/job-7/*.jpg") == ""
     # anybody else's
@@ -894,7 +898,7 @@ def test_a_huopan_job_asks_for_the_huopan_and_makes_up_no_message_of_hers(worker
     prompt = worker.prm_prompt(job, 1, "小美", "deals/1.md", [], [])
     line = worker.huopan_line(job["meta"])
     assert line.startswith(HUOPAN_HEAD) and line in prompt.split("\n") and "<creator_message>" not in prompt
-    for words in ("「货盘」那一节（第 3.0 节）", "货盘图一定附上，Excel 照那一节说的再加，都写进 attachments_to_send", "寄样照 kb/ 第 0.5 节，只说到可以安排",
+    for words in ("「货盘」那一节（第 3.0 节）", "货盘图一定附上，那一节写了要加 Excel 才加（没写就只发图），都写进 attachments_to_send", "寄样照 kb/ 第 0.5 节，只说到可以安排",
                   "7 天内已经发过货盘", "reply_draft 和 attachments_to_send 都留空", "<our_reply> 和 <operator_message>"):
         assert words in line
     assert prompt.index("<our_reply>\n好的～这几款现货您先看看\n</our_reply>") < prompt.index(line)
@@ -1764,3 +1768,74 @@ def test_a_creator_linked_to_her_douyin_id_gets_the_background_in_her_draft(work
     creator_says(bot, "佣金多少呀")
     run_one(worker, bot, settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace)))      # switched off
     assert "<invite_background>" not in fake_claude.calls()[-1]["prompt"]
+
+
+# ── 达人资料 written on the Mac (WeChat on a Windows PC: nothing else writes it into this workspace) ──────────────
+
+DAREN = {"uid": "74214789098", "level": 2, "channelBySales": "直播",
+         "sales30d": {"available": True, "min": 100000, "label": "10万-25万"}}
+
+
+def _profile_setup(worker, monkeypatch, tmp_path, answer):
+    """A worker whose 聚水潭 is "there" and whose ``jst lookup`` prints ``answer`` (a dict, or None: exit 1)."""
+    calls = []
+    cfg = {"node": "/usr/bin/node", "dirs": {"jst": tmp_path}, "env": {}}
+    monkeypatch.setattr(worker.platforms, "config", lambda settings: cfg)
+
+    def run_cli(argv, cwd, **kw):
+        calls.append(argv)
+        return worker.platforms.CliRun(argv, 0 if answer is not None else 1,
+                                       json.dumps(answer, ensure_ascii=False) if answer is not None else "", "", 0.1)
+    monkeypatch.setattr(worker.platforms, "run_cli", run_cli)
+    client = SimpleNamespace(heartbeat=lambda job_id, data: {})
+    return calls, client
+
+
+def test_the_mac_writes_the_creators_sheet_from_her_douyin_id(worker, workspace, monkeypatch, tmp_path):
+    calls, client = _profile_setup(worker, monkeypatch, tmp_path, {"found": True, "daren": DAREN})
+    meta = {"creator": {"douyin_ids": ["yusiyuan517"], "uid": ""}}
+    now = 1_800_000_000.0
+    assert worker.ensure_creator_profile({}, workspace, 3, meta, client, 9, now=now) == "达人资料 written"
+    text = (workspace / "deals" / "3-达人资料.md").read_text(encoding="utf-8")
+    assert calls == [["/usr/bin/node", "bin/jst.mjs", "lookup", "--platform", "DY", "--no", "yusiyuan517"]]
+    for words in ("- 平台：抖音；抖音号：yusiyuan517", "- 抖音 UID：74214789098", "- 档位：3 款（近 30 日销售总额 10万-25万",
+                  "- 主播类型：直播", "- 带货等级：LV2"):
+        assert words in text
+    # a sheet with her 档位 is left alone for a day (no second lookup), and the guard lets the draft read it
+    os.utime(workspace / "deals" / "3-达人资料.md", (now, now))
+    assert worker.ensure_creator_profile({}, workspace, 3, meta, client, 9, now=now + 3600) == "" and len(calls) == 1
+    assert worker.ensure_creator_profile({}, workspace, 3, meta, client, 9, now=now + 25 * 3600) and len(calls) == 2
+    # no 抖音号 in the job: nothing is looked up, nothing written
+    assert worker.ensure_creator_profile({}, workspace, 4, {}, client, 9, now=now) == ""
+    assert not (workspace / "deals" / "4-达人资料.md").exists() and len(calls) == 2
+
+
+def test_a_creator_the_lookup_does_not_find_gets_a_sheet_that_says_so_and_is_tried_again_in_an_hour(
+        worker, workspace, monkeypatch, tmp_path):
+    calls, client = _profile_setup(worker, monkeypatch, tmp_path, {"found": False})
+    meta = {"creator": {"douyin_ids": ["nobody"], "uid": ""}}
+    now = 1_800_000_000.0
+    assert "without 档位" in worker.ensure_creator_profile({}, workspace, 5, meta, client, 9, now=now)
+    path = workspace / "deals" / "5-达人资料.md"
+    assert "还没查到（聚水潭的达人广场里没有抖音号 nobody）" in path.read_text(encoding="utf-8")
+    os.utime(path, (now, now))
+    assert worker.ensure_creator_profile({}, workspace, 5, meta, client, 9, now=now + 600) == "" and len(calls) == 1
+    assert worker.ensure_creator_profile({}, workspace, 5, meta, client, 9, now=now + 3700) and len(calls) == 2
+
+
+def test_the_macs_sheet_is_the_bots_sheet(worker):
+    """The worker's copy of the tier rules and of the sheet's text is src/influencer's."""
+    from src.influencer import prm_bridge, tiers
+    assert worker.PROFILE_RULES == tiers._RULES and worker.PROFILE_LABELS == tiers.PLATFORM_LABELS
+    now = 1_800_000_000.0
+    for daren in (DAREN, {**DAREN, "sales30d": {"available": True, "min": 300000, "label": "25万-50万"}},
+                  {**DAREN, "sales30d": {"available": True, "min": 2e6, "label": "100万+"}}, {"uid": "x"}):
+        tier, sales = tiers.tier_of("DY", daren)
+        assert worker.profile_tier("DY", daren) == (tier, sales)
+        uid = str(daren.get("uid") or "")
+        contact = {"platform": "DY", "platform_no": "abc", "platform_uid": uid if uid.isdigit() else "", "tier": tier,
+                   "sales_label": f"{sales}（聚水潭，{time.strftime('%m-%d', time.localtime(now))} 查）",
+                   "channel": str(daren.get("channelBySales") or ""), "level": daren.get("level")}
+        assert worker.profile_text("DY", "abc", daren, "", now) == prm_bridge.profile_text(contact, now)
+    assert worker.profile_text("DY", "abc", None, "聚水潭查不了", now) == prm_bridge.profile_text(
+        {"platform": "DY", "platform_no": "abc", "profile_note": "聚水潭查不了"}, now)

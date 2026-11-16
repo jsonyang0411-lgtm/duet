@@ -709,6 +709,16 @@ def _drafted(b, reply, text="好的"):
     return b.prm.store.packet_for_job(job["id"])
 
 
+def test_a_complaint_gets_no_holding_reply(bot, clock):
+    """投诉一律等运营：等久了也不自动发「稍等」。"""
+    bot.prm.handle(bot.msg("帽子是坏的，我要投诉"))
+    job = bot.worker_takes()
+    bot.finish(job["id"], draft(message_kind="complaint", reply_draft="非常抱歉🙏", reason="kb/话术.md"))
+    assert bot.prm.store.packet_for_job(job["id"])["kind"] == "complaint"
+    clock.now += 11 * 60
+    assert bot.prm.send_holding_replies() == 0
+
+
 def test_the_next_draft_is_told_what_really_went_out(bot, clock):
     first = _drafted(bot, "佣金 20% 哦")
     assert bot.prm.decide(first["id"], "edit", "佣金可以给你 25%，有事打 13800138000")["ok"]
