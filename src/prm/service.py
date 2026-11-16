@@ -279,6 +279,9 @@ HAND_WAYBILL_WAIT_SEC = 2 * 3600            # sent in 聚水潭 without a waybil
 # 不出；第一包发出 PRM_SAMPLE_WAYBILL_DAYS 天了别的还没运单号，合作单的提醒（手动建的单：「待审批」顶上一行，``HAND_SPLIT``）
 # 改成请人去聚水潭看一下，要先通知达人就在合作单上「填运单号」。
 HAND_SPLIT = "split"                        # a hand-made order's line: only part of it went out (the rest acts)
+# ... the bot's own order only part of which went out: ``[out, of]`` in its ``applied`` while it is so (``_sample_answer``),
+# for the 合作单 page's 进度表 (``sample_out``, 2026-11-16); gone once the order is whole, signed for or deleted
+SAMPLE_PACKAGES = "packages"
 HAND_PROBLEMS = {
     "old_worker": "Mac 上的 worker 还是旧版本，查不了手动建的寄样单：在 Mac 上重启 worker（手动建的单发货了先不会提醒）",
     "unavailable": "查不了手动建的寄样单（{message}）：手动建的单发货了先不会提醒",
@@ -1182,7 +1185,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     (``withdrawn``), shows 「批准并执行」 off and why; its ``photo_held`` lists the hats the Mac held for photos
     (``held_out``: the console's 「对过图了」 and 「撤销」).  ``reach_of(party, deal)`` (the running bot's, with
     PRM_REACH_LAST_SPOKE on: PrmService ``_reach_out``): where what the bot starts itself for her would go now and why,
-    a deal's ``reach`` (only for a creator with a linked group; never from the stopped console)."""
+    a deal's ``reach`` (only for a creator with a linked group; never from the stopped console).  A deal's ``sample``
+    (2026-11-16, the 合作单 page's 进度表): her newest sample order the 聚水潭 sync keeps (``sample_out``), None without one."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1353,12 +1357,16 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 "three_party": group_of(deal),
                 "draft_note": str(deal.get("draft_note") or ""),      # 起草备注: as the operators wrote it
                 "card_items": card_items_out(store, deal["id"]),      # 「做手卡」: her latest sample order's products
+                "sample": sample_out(samples.get(int(deal["id"]))),   # 进度表: her newest order the sync keeps
                 **linked_groups(deal),
                 **reached(p, deal),
                 # 群自己接上 (review 2026-11-11 #2): its groups the scan linked that nobody confirmed (「是她的群」)
                 **({"unconfirmed_groups": unconfirmed[int(deal["id"])]} if int(deal["id"]) in unconfirmed else {}),
             },
         }
+
+    # 进度表 (2026-11-16): each deal's newest sample order the 聚水潭 sync keeps (``sample_orders``, oldest first: the last wins)
+    samples: dict[int, dict] = {int(r["deal_id"]): r for r in store.sample_orders()}
 
     unconfirmed: dict[int, list] = {}
     for r in store.boss_groups((BOSS_LINKED,)):
@@ -1427,6 +1435,26 @@ def sample_items(store: PrmStore, deal_id: int) -> Optional[dict]:
         return {"order": str((execution.get("created") or {}).get("sample_order_no") or ""), "at": _order_at(packet),
                 "shop": str(action.get("shop") or ""), "items": items[:handcards.MAX_CARDS]}
     return None
+
+
+def sample_out(row: Optional[dict]) -> Optional[dict]:
+    """Her newest sample order the bot keeps (a ``sample_orders`` row: one the bot made and saw verified in 聚水潭, kept
+    while PRM_SAMPLE_SYNC_MIN is on) as the 合作单 page's 进度表 shows it (2026-11-16, display only): its number, 聚水潭's
+    status and its words (``platforms.SAMPLE_STATES``), the courier and waybill the sync read, when it was made, sent and
+    signed for, and while only part of it went out how many packages of how many (``packages`` {out, of}: the order's
+    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  None without one; an order made by hand is never here
+    (its waybill goes into the deal's shipment)."""
+    if row is None:
+        return None
+    out = {"order": row["order_no"], "status": row["status"],
+           "status_label": platforms.SAMPLE_STATES.get(row["status"], ""), "carrier": row["carrier"],
+           "waybill": row["waybill"], "made_at": row["made_at"], "sent_at": row["sent_at"],
+           "signed_at": row["signed_at"]}
+    split = (row.get("applied") or {}).get(SAMPLE_PACKAGES)
+    if (isinstance(split, list) and len(split) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in split)
+            and 0 < split[0] < split[1]):
+        out["packages"] = {"out": split[0], "of": split[1]}
+    return out
 
 
 def card_items_out(store: PrmStore, deal_id: int) -> Optional[dict]:
@@ -7211,6 +7239,11 @@ class PrmService:
         ships = info["ships"]
         ship = ships[0] if ships else None
         split = platforms.sample_split({**info, "status": status})     # only part of it went out: wait for the rest
+        # (the 合作单 page's 进度表, 2026-11-16: how many of its packages went out while only part did; shown, not acted on)
+        if split is not None:
+            applied[SAMPLE_PACKAGES] = list(split)
+        else:
+            applied.pop(SAMPLE_PACKAGES, None)
         made = float(row["made_at"])
         fields = {"status": status, "checked_at": now, "misses": 0, "reason": info["reason"]}
         if ship:

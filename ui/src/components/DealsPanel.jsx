@@ -14,13 +14,19 @@ import { PageHead, Card, Note, Empty, Field, TextInput, TextArea, Select, Seg, C
 import { AdvancedFields } from './AdvancedPanel'
 import { FriendAddPasteCard } from './FriendAddCard'
 import { BossGroupsCard, othersLine } from './BossGroupsCard'
+import { ProgressCard } from './ProgressCard'
+import { navigate } from '../lib/router'
 
 // 合作单: the creators whose private messages get drafted replies (PRM_COPILOT).
 // Registering one here means the creator agreed to be contacted on WeChat; their
 // messages then go, silently, to the Mac for a draft that waits in 待审批. A deal
-// opens (below the list, so it fits any width) into its stage, its mode (copilot /
+// opens (below the card it was opened from, so it fits any width) into its stage, its mode (copilot /
 // a person has it / paused), its 起草备注 for the Mac, the sample shipment, the numbers
 // and the audit trail.
+// 进度表 (2026-11-16, ProgressCard.jsx): the page's top card, in three groups (要你处理的 / 进行中 / 刚加上、还没回的);
+// a row of 进行中 opens her deal card under it. The 「登记达人」 card and the full list (「全部名单」, every creator with
+// 停用 / 恢复) are closed at first, one click away; 要你处理的's 「去登记」 opens the first, 「看群」 goes to the
+// 「老板拉的群」 card.
 // 自动模式 on (switched on 待审批): one warn line at the top says so.
 // 老板拉的群 (PRM_BOSS_GROUPS): the card at the top (BossGroupsCard.jsx); a creator taken over from such a group is
 // tagged 老板介绍 in the list, and her deal's 三方群 block says 老板拉的群 (``three_party.by`` "boss").
@@ -28,10 +34,31 @@ import { BossGroupsCard, othersLine } from './BossGroupsCard'
 // block when it is her 三方群 (``by`` "manual": the boss is in it), else in a line of its own (``deal.linked_groups``) with
 // 「不接了」 (deal action ``group_unlink``).
 
+/** Scroll a card of this page into view and mark it for a moment (``.prm-flash``). */
+function flash(selector) {
+  const el = document.querySelector(selector)
+  if (!el) return
+  el.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  el.classList.remove('prm-flash')
+  void el.offsetWidth                     // (restarts the mark when it is pressed twice)
+  el.classList.add('prm-flash')
+  setTimeout(() => el.classList.remove('prm-flash'), 1600)
+}
+
 export default function DealsPanel() {
   const { data, err, reload } = usePrm(6000)
-  const [open, setOpen] = useState(null)
-  const current = (data?.parties || []).find((p) => p.id === open && p.deal?.id)
+  const [open, setOpen] = useState(null)            // {id, from: 'progress' | 'list'}: the deal card shown, and where
+  const [registerOpen, setRegisterOpen] = useState(false)
+  const [listOpen, setListOpen] = useState(false)
+  const current = (data?.parties || []).find((p) => p.id === open?.id && p.deal?.id)
+  const toggle = (from) => (id) => setOpen((o) => (o?.id === id ? null : { id, from }))
+  const go = (t) => {
+    if (t.go.to === 'review') navigate('review')
+    else if (t.go.to === 'deal') setOpen({ id: t.go.id, from: 'progress' })
+    else if (t.go.to === 'boss') flash('.prm-boss-groups')
+    else if (t.go.to === 'register') { setRegisterOpen(true); setTimeout(() => flash('.prm-register'), 0) }
+  }
+  const card = current && <DealCard key={current.id} p={current} d={data} onClose={() => setOpen(null)} onDone={reload} />
   return (
     <div className="main-scroll scroll">
       <div className="page">
@@ -47,11 +74,13 @@ export default function DealsPanel() {
             <Note kind="warn">自动模式开着（{fmtClock(data.auto_mode.since)} 打开）：满足安全条件的草稿不经审批直接发给达人；在「待审批」页顶上关掉。</Note>
           </div>
         )}
+        <ProgressCard d={data} openId={open?.id} onOpen={toggle('progress')} onGo={go} />
+        {open?.from === 'progress' && card}
         <BossGroupsCard d={data} onDone={reload} />
-        <RegisterCard d={data} onDone={reload} />
+        <RegisterCard d={data} onDone={reload} open={registerOpen} setOpen={setRegisterOpen} />
         <FriendAddPasteCard d={data} onDone={reload} />
-        <PartiesCard d={data} open={open} setOpen={setOpen} onDone={reload} />
-        {current && <DealCard key={current.id} p={current} d={data} onClose={() => setOpen(null)} onDone={reload} />}
+        <PartiesCard d={data} open={open?.id} setOpen={toggle('list')} expanded={listOpen} setExpanded={setListOpen} onDone={reload} />
+        {open?.from === 'list' && card}
         <div className="stack" style={{ gap: 12, marginTop: 16 }}>
           <AdvancedFields only={['prm']} onSaved={reload} />
         </div>
@@ -60,7 +89,29 @@ export default function DealsPanel() {
   )
 }
 
-function RegisterCard({ d, onDone }) {
+/** 「展开」 / 「收起」 of a card that is closed at first (登记达人, 全部名单); ``what``: the card, for a screen reader. */
+function Fold({ open, setOpen, what }) {
+  return (
+    <button type="button" className="btn sm" aria-expanded={open ? 'true' : 'false'} aria-label={`${open ? '收起' : '展开'}${what}`}
+      onClick={() => setOpen(!open)}>{open ? <><CaretDown />收起</> : <><CaretRight />展开</>}</button>
+  )
+}
+
+/** 登记达人, closed at first (2026-11-16: the 进度表 is the page's top; its 「去登记」 opens this when new friends wait). */
+function RegisterCard({ d, onDone, open, setOpen }) {
+  const fresh = (d?.candidates || []).filter((c) => c.new)
+  const sub = open ? undefined : (fresh.length
+    ? `新加的好友 ${fresh.length} 位还没登记；也可以手动填 wxid 登记`
+    : '手动登记一位达人：填 wxid 和称呼，或从最近的私聊里选')
+  return (
+    <Card title="登记达人" eyebrow="REGISTER" className={`prm-register${open ? '' : ' prm-folded'}`} sub={sub}
+      actions={<Fold open={open} setOpen={setOpen} what="登记达人" />}>
+      {open && <RegisterForm d={d} onDone={onDone} />}
+    </Card>
+  )
+}
+
+function RegisterForm({ d, onDone }) {
   const toast = useToast()
   const [wxid, setWxid] = useState('')
   const [name, setName] = useState('')
@@ -96,7 +147,7 @@ function RegisterCard({ d, onDone }) {
     } catch (e) { toast.err(e.message) } finally { setBusy(false) }
   }
   return (
-    <Card title="登记达人" eyebrow="REGISTER" className="prm-register">
+    <>
       <div className="stack" style={{ gap: 10 }}>
         {d?.enabled && d?.auto_register && (
           <Note kind="warn">
@@ -159,13 +210,15 @@ function RegisterCard({ d, onDone }) {
         <Note>登记表示这位达人已同意由我们在微信上联系。登记后，对方的私聊不会再收到自动回复：机器人不回任何话，只在「待审批」里给运营一份草稿。</Note>
         <div><button type="button" className="btn primary" disabled={busy || !wxid.trim() || !name.trim()} onClick={add}><UserPlus />登记</button></div>
       </div>
-    </Card>
+    </>
   )
 }
 
-function PartiesCard({ d, open, setOpen, onDone }) {
+/** 全部名单 (the 「已登记的达人」 table as before: every creator, stopped ones too, with 停用 / 恢复), closed at first. */
+function PartiesCard({ d, open, setOpen, expanded, setExpanded, onDone }) {
   const toast = useToast()
   const parties = d?.parties || []
+  const stopped = parties.filter((p) => !p.active).length
   const toggle = async (p) => {
     try {
       await partyAction({ action: p.active ? 'disable' : 'enable', id: p.id })
@@ -173,11 +226,13 @@ function PartiesCard({ d, open, setOpen, onDone }) {
       onDone()
     } catch (e) { toast.err(e.message) }
   }
+  const sub = `已登记的达人 ${parties.length} 位${stopped ? `，其中已停用 ${stopped} 位` : ''}：停用 / 恢复在这里`
   return (
-    <Card title="已登记的达人" eyebrow="DEALS" className="prm-parties" sub={parties.length ? `${parties.length} 位` : undefined}>
-      {!d && <Empty title="正在读取…" />}
-      {d && !parties.length && <Empty title="还没有登记达人">在上面填 wxid 和称呼，点「登记」。</Empty>}
-      {parties.length > 0 && (
+    <Card title="全部名单" eyebrow="DEALS" className={`prm-parties${expanded ? '' : ' prm-folded'}`} sub={d ? sub : undefined}
+      actions={<Fold open={expanded} setOpen={setExpanded} what="全部名单" />}>
+      {expanded && !d && <Empty title="正在读取…" />}
+      {expanded && d && !parties.length && <Empty title="还没有登记达人">在上面的「登记达人」里填 wxid 和称呼，点「登记」。</Empty>}
+      {expanded && parties.length > 0 && (
         <div className="scroll" style={{ overflowX: 'auto' }}>
           <table className="table">
             <thead><tr><th style={{ width: 28 }} /><th>达人</th><th>阶段</th><th>模式</th><th>已确认的信息</th><th>要注意</th><th>最近消息</th><th /></tr></thead>
@@ -185,14 +240,16 @@ function PartiesCard({ d, open, setOpen, onDone }) {
               {parties.map((p) => {
                 const deal = p.deal || {}
                 const slots = Object.entries(deal.slots || {})
-                const expanded = open === p.id
+                const shown = open === p.id
                 return (
                   <tr key={p.id} className={p.active ? '' : 'dim'}>
                     <td>
-                      <button type="button" className="icon-btn sm" aria-expanded={expanded ? 'true' : 'false'}
-                        aria-label={expanded ? `收起 ${p.name}` : `展开 ${p.name}`} onClick={() => setOpen(expanded ? null : p.id)}>
-                        {expanded ? <CaretDown /> : <CaretRight />}
-                      </button>
+                      {deal.id && (
+                        <button type="button" className="icon-btn sm" aria-expanded={shown ? 'true' : 'false'}
+                          aria-label={shown ? `收起 ${p.name}` : `展开 ${p.name}`} onClick={() => setOpen(p.id)}>
+                          {shown ? <CaretDown /> : <CaretRight />}
+                        </button>
+                      )}
                     </td>
                     <td>
                       <b>{p.name}</b>

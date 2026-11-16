@@ -154,3 +154,67 @@
 /* ---------- 待审批 · 加微信（PRM_FRIEND_ADD） ---------- */
 .prm-friend-add.blocked { border-color: var(--need-line); }
 .prm-friend-add input[type="checkbox"], .prm-link-options input[type="radio"] { width: 15px; height: 15px; margin: 0; accent-color: var(--cy-ink); }
+
+/* ---------- 合作单 · 进度表（2026-11-16） ---------- */
+/* 卡片窄（手机宽度）时表格变成一行一块，「要你处理的」的时间和按钮换到下一行：按卡片的宽度判断，不按窗口 */
+.prm-progress { container-type: inline-size; }
+.prm-pg-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: var(--fs-md); }
+.prm-pg-head .tag { align-self: center; }
+.prm-pg-empty { padding: 10px 12px; border: 1px dashed var(--rule); background: var(--card-2); color: var(--ink-3); font-size: var(--fs-sm); }
+.prm-todo-list { display: flex; flex-direction: column; border-top: 1px solid var(--ink); }
+.prm-todo {
+  display: grid; grid-template-columns: 80px minmax(0, 1fr) 88px 112px; grid-template-areas: "tag main at go";
+  align-items: center; gap: 4px 12px; padding: 8px 4px 8px 10px; border-bottom: 1px dashed var(--rule); min-width: 0;
+}
+.prm-todo.need { box-shadow: inset 3px 0 0 var(--need-ink); background: var(--need-bg); }
+.prm-todo > .tag { grid-area: tag; justify-self: start; }
+.prm-todo-main { grid-area: main; min-width: 0; }
+.prm-todo-what { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.prm-todo-why { font-size: var(--fs-xs); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prm-todo-at { grid-area: at; justify-self: end; font-size: var(--fs-xs); white-space: nowrap; }
+.prm-todo > .btn { grid-area: go; justify-self: end; }
+.prm-pg-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 0; border: 0; border-bottom: 1px solid var(--ink); background: transparent; color: var(--ink); font-size: var(--fs-md); text-align: left; }
+.prm-pg-toggle svg { width: 16px; height: 16px; flex: none; color: var(--ink-2); }
+.prm-pg-toggle:hover { background: var(--card-2); }
+.prm-pg-toggle .prm-pg-hint { margin-left: auto; font-size: var(--fs-xs); }
+.prm-pg-fresh .prm-ptable-wrap { margin-top: 4px; }
+.prm-ptable-wrap { overflow-x: auto; scrollbar-width: thin; }
+.prm-prow { cursor: pointer; }
+.prm-prow.open td { background: var(--sel-bg); }
+.prm-prow.open td:first-child { box-shadow: inset 3px 0 0 var(--sel-bar); }
+.prm-ptable td { vertical-align: top; }
+.prm-ptable .prm-pcell-who { min-width: 140px; }
+.prm-ptable .prm-pcell-who .icon-btn { margin: -3px 0 -3px -6px; }
+.prm-sample { font-weight: 600; }
+.prm-sample.ok { color: var(--ok-ink); }
+.prm-sample.warn { color: var(--warn-ink); }
+.prm-sample.need { color: var(--need-ink); }
+.prm-sample-sub { font-size: var(--fs-xs); white-space: nowrap; }
+.prm-last-what { max-width: 180px; font-size: var(--fs-xs); }
+.prm-pcell-todo { max-width: 260px; }
+.prm-pcell-todo > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.prm-ptable.compact td { padding-top: 5px; padding-bottom: 5px; }
+@container (max-width: 600px) {
+  .prm-todo { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "tag at" "main main" "go go"; padding-right: 0; }
+  .prm-pcell-todo > span { display: inline; }
+  .prm-todo > .btn { justify-self: start; }
+  .prm-todo-why { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .prm-ptable thead { display: none; }
+  .prm-ptable, .prm-ptable tbody, .prm-ptable tr, .prm-ptable td { display: block; width: 100%; }
+  .prm-ptable tr { padding: 8px 0; border-bottom: 1px dashed var(--rule); }
+  .prm-ptable td, .prm-ptable.compact td { padding: 1px 0 1px 30px; border: 0; }
+  .prm-ptable td.prm-pcell-who { padding-left: 0; }
+  .prm-ptable td.prm-pcell-who .icon-btn { margin: 0 2px 0 0; }
+  .prm-ptable td[data-label]::before { content: attr(data-label) "："; color: var(--ink-3); font-size: var(--fs-xs); }
+  .prm-ptable td[data-label] > div { display: inline; margin-left: 6px; }
+  .prm-ptable .prm-pcell-who, .prm-pcell-todo, .prm-last-what { min-width: 0; max-width: none; }
+  .prm-prow.open td:first-child { box-shadow: none; }
+  .prm-prow.open { box-shadow: inset 3px 0 0 var(--sel-bar); background: var(--sel-bg); }
+  .prm-pg-toggle .prm-pg-hint { display: none; }
+}
+/* 登记达人、全部名单：先收着，只有标题一行 */
+.prm-folded .card-head { margin-bottom: 0; }
+.prm-folded .card-head > .row { flex: none; }
+/* 「看群」「去登记」跳到的卡片闪一下（斜切卡片会裁掉 outline，所以用内描边） */
+.prm-flash { animation: prm-flash 1.6s var(--ease) 1; }
+@keyframes prm-flash { 0%, 55% { box-shadow: inset 0 0 0 2px var(--cy); } 100% { box-shadow: inset 0 0 0 1px var(--rule-strong); } }

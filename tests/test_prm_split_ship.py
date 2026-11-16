@@ -166,6 +166,7 @@ def test_part_of_an_order_out_waits_quietly_then_one_notice_names_every_package(
     said = attention(bot, order)
     assert f"聚水潭寄样单 {JST_ORDER} 拆成了 2 个包裹，先发了 1 个（顺丰速运 {WAYBILL}）" in said
     assert "等全部发出，系统再给达人发货通知" in said
+    assert bot.prm.store.sample_order(JST_ORDER)["applied"]["packages"] == [1, 2]   # (进度表: 1 of 2 out, shown only)
     round_says(bot, clock, (JST_ORDER, part()))                                  # still part: still nothing
     assert shipping_notices(bot) == [] and bot.prm.store.latest_shipment(order["deal_id"]) is None
     round_says(bot, clock, (JST_ORDER, whole()))
@@ -176,7 +177,7 @@ def test_part_of_an_order_out_waits_quietly_then_one_notice_names_every_package(
     assert notice["slots"]["其余包裹"] == f"中通 {ZTO}" and notice["meta"]["more_waybills"] == [
         {"carrier": "中通", "waybill": ZTO}]
     assert "拆成了" not in attention(bot, order) and "有 2 个运单号" in attention(bot, order)
-    assert "split_since" not in bot.prm.store.sample_order(JST_ORDER)["applied"]
+    assert not {"split_since", "packages"} & set(bot.prm.store.sample_order(JST_ORDER)["applied"])
     assert bot.prm.decide(notice["id"], "send")["ok"]
     bot.prm.send_approved()
     assert bot.texts == [(CREATOR, BOTH_TEXT)]
