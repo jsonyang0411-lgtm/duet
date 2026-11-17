@@ -365,7 +365,7 @@ function DealDetail({ p, d, onDone }) {
         <div className="f-hint">
           {deal.mode === 'human' && `人工接管中${deal.mode_until ? `（到 ${fmtClock(deal.mode_until)} 自动恢复）` : ''}：达人的消息只记录、不起草，恢复后下一份草稿会带上这段时间双方说过的话。`}
           {deal.mode === 'paused' && '暂停中：达人的消息只记录、不起草，直到点「恢复副驾驶」。'}
-          {deal.mode === 'copilot' && `副驾驶：Mac 起草，运营审批。你用这个微信号亲手回了达人，会自动切到人工接管 ${d?.takeover_min || 120} 分钟。`}
+          {deal.mode === 'copilot' && `副驾驶：Mac 起草，运营审批。你用这个微信号亲手回了达人，会自动切到人工接管 ${d?.takeover_min || 120} 分钟${d?.group_keep_copilot ? '（在机器人接手的群里亲手打的不算：副驾驶照常开着，她等审的群草稿会带上你的话重写）' : ''}。`}
         </div>
       </div>
 

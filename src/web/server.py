@@ -1106,7 +1106,8 @@ def _prm_state_core() -> dict:
                "auto_register": _prm_env_on("PRM_AUTO_REGISTER"), "auto_mode": auto,
                "buyin_sync_min": _prm_int_env("PRM_BUYIN_SYNC_MIN", 0),
                "opening_auto_min": _prm_int_env("PRM_OPENING_AUTO_MIN", 0),
-               "handcards": _prm_env_on("PRM_HANDCARDS"), "draft_context": _prm_env_on("PRM_DRAFT_CONTEXT"), **settings}
+               "handcards": _prm_env_on("PRM_HANDCARDS"), "draft_context": _prm_env_on("PRM_DRAFT_CONTEXT"),
+               "group_keep_copilot": _prm_env_on("PRM_GROUP_KEEP_COPILOT"), **settings}
     stopped["friend_add_status"] = _friend_add_stopped_status(store)
     stopped["three_party"] = _three_party_stopped_status()
     stopped["boss_groups"] = _boss_groups_stopped_status(store)

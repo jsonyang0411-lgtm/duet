@@ -930,6 +930,23 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({field: "maybe"})
             self.assertIn(f"{name} must be off or on", str(ctx.exception))
 
+    def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
+        else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_group_keep_copilot, "off")
+        name = "PRM_GROUP_KEEP_COPILOT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_group_keep_copilot, want, env)
+        _validate_config({"prm_group_keep_copilot": "on"})
+        _validate_config({"prm_group_keep_copilot": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_group_keep_copilot": "maybe"})
+        self.assertIn("PRM_GROUP_KEEP_COPILOT must be off or on", str(ctx.exception))
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
         """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),
         2026-11-16: off by default, the usual yes / no spellings, anything else refused; on without PRM_FRIEND_ADD /

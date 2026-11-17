@@ -701,6 +701,25 @@ def test_auto_mode_is_kept_for_the_next_start_while_the_bot_is_stopped(tmp_path,
     assert call("/api/prm")[1]["auto_mode"]["on"] is False
 
 
+# ── PRM_GROUP_KEEP_COPILOT: a line by hand in a group takes nothing over ───────
+
+def test_group_keep_copilot_is_shown_running_and_stopped(running, tmp_path, monkeypatch):
+    """群里亲手回话不转人工接管 (2026-11-17): ``group_keep_copilot`` of /api/prm (the deal's 「谁来回复」 hint): the running
+    service's switch (a config object without it: off), and .env's while the bot is stopped."""
+    assert call("/api/prm")[1]["group_keep_copilot"] is False
+    running.prm._group_keep_copilot = True                         # (PRM_GROUP_KEEP_COPILOT=on)
+    assert call("/api/prm")[1]["group_keep_copilot"] is True
+    server.register_prm(None)                                       # the bot stopped
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PRM_DB", raising=False)
+    monkeypatch.delenv("PRM_GROUP_KEEP_COPILOT", raising=False)
+    assert call("/api/prm")[1]["group_keep_copilot"] is False
+    monkeypatch.setenv("PRM_GROUP_KEEP_COPILOT", "on")
+    assert call("/api/prm")[1]["group_keep_copilot"] is True        # as .env says (the next start)
+    assert call("/api/prm/parties", "POST", {"action": "add", "wxid": CREATOR, "name": "小美"})[1]["ok"] is True
+    assert call("/api/prm")[1]["group_keep_copilot"] is True        # (with a database too)
+
+
 # ── PRM_AUTO_REGISTER: new friends the bot registered ─────────────────────────
 
 def test_a_friend_the_bot_registered_is_tagged_no_candidate_and_can_be_stopped_for_good(running, tmp_path, monkeypatch):

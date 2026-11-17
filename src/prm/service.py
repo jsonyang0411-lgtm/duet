@@ -757,6 +757,24 @@ def history_of(backlog: list) -> list[dict]:
              **({"missed": True} if ev["detail"].get("missed") else {})} for ev in backlog]
 
 
+def hand_reply_of(backlog: list) -> Optional[dict]:
+    """A draft job's ``meta.hand_reply`` (HAND_REPLY, 群里亲手回话不转人工接管): ``{"at": when the latest was written}`` when
+    ``backlog`` holds an operator's line kept without a takeover (``operator_message`` with ``kept``, ``_kept_line``),
+    else None."""
+    kept = [ev for ev in backlog if ev["kind"] == "operator_message" and (ev.get("detail") or {}).get("kept")]
+    return {"at": max(_event_time(ev) for ev in kept)} if kept else None
+
+
+def latest_hand_reply(*marks) -> Optional[dict]:
+    """The latest of some ``meta.hand_reply`` marks (anything else among them is left out), or None."""
+    times = []
+    for mark in marks:
+        at = mark.get("at") if isinstance(mark, dict) else None
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            times.append(float(at))
+    return {"at": max(times)} if times else None
+
+
 def _event_time(ev: dict) -> float:
     """When a recorded message was written (its own time when kept, else when it was recorded)."""
     try:
@@ -995,6 +1013,17 @@ PICK_UNCONFIRMED_HELD = ("机器人自己选人接手的老板拉的群，还没
 # 群里的话都先审 (PRM_GROUPS_REVIEW, 2026-11-13; the user: 「群里的消息都经过审批再发…私信依旧可以自动回复」): every draft for a
 # group chat waits for a person, whatever the gates, 下班时段, 自动模式, 开场白自动发, 签收后问一句, PRM_LINKED_GROUPS_AUTO say
 GROUPS_REVIEW_HELD = "发在群里的话一律先审（「群里的话都先审」PRM_GROUPS_REVIEW 开着）；私聊照旧"
+# 群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊消息的，
+# 有时候我顺手回复他变成人工驾驶我还不知道」): an operator's line by hand in a group the bot drafts in is recorded
+# (``operator_message`` with ``kept`` True and the group's ``chat``) and never takes her deal over (``_kept_line``).  A
+# draft job of that group queued or being written then did not hear it (the event's ``unheard_job``): its draft never
+# goes out by itself, it is drafted again at once with the line (``on_result``, ``_redraft_unheard``); should that not
+# happen, its card says why it waits (``meta.hold``)
+KEPT_UNHEARD_HELD = "运营在群里亲手回过她，这份草稿写的时候还不知道：等你看过再发"
+# ... the job meta that tells the Mac a kept line is in its ``meta.history``: ``{"at": when the latest was written}``
+HAND_REPLY = "hand_reply"
+# ... how many of a deal's latest operator lines ``on_result`` looks through for the one its job did not hear
+KEPT_SCAN = 100
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
 SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
@@ -1816,6 +1845,11 @@ class PrmService:
         # ... PRM_GROUPS_REVIEW (off, the default; 2026-11-13): on, nothing goes into any group by itself: every draft for a
         # group chat waits for a person (``_hand_hold``: GROUPS_REVIEW_HELD); private chats as before
         self._groups_review = str(getattr(config, "prm_groups_review", "off") or "off").strip().lower() == "on"
+        # ... PRM_GROUP_KEEP_COPILOT (off, the default; a config object without it: off; 2026-11-17): on, an operator's
+        # line by hand in a group the bot drafts in never takes her deal over (``_kept_line``); her private chat as
+        # before
+        self._group_keep_copilot = (str(getattr(config, "prm_group_keep_copilot", "off") or "off").strip().lower()
+                                    == "on")
         # ... PRM_REACH_LAST_SPOKE (off, the default; a config object without it: off): what the bot starts itself goes
         # where her side last spoke (``_reaching``, REACH_LAST_SPOKE)
         self._reach_last_spoke = (str(getattr(config, "prm_reach_last_spoke", "off") or "off").strip().lower() == "on")
@@ -2743,6 +2777,8 @@ class PrmService:
         taken = not any(isinstance(meta.get(k), dict) for k in (OPENING, HUOPAN, SIGNED, HANDCARDS))
         history = [h for h in meta.get("history") or [] if isinstance(h, dict)] if taken else []
         gap = {k: meta[k] for k in ("late", "missed", "new_friend") if isinstance(meta.get(k), dict)} if taken else {}
+        if taken and isinstance(meta.get(HAND_REPLY), dict):
+            gap[HAND_REPLY] = meta[HAND_REPLY]         # (a kept operator line in its history: told so with it)
         with self._handle_lock:                        # (``_submit`` takes these notices along)
             if any(int(ev["detail"].get("job") or 0) == job_id
                    for ev in self._store.events(deal_id, limit=50, kinds=("draft_failed",))):
@@ -2864,6 +2900,12 @@ class PrmService:
         "console", 「重新起草」: counted from 0 again)."""
         if not self._redraft_group(party, chat, row, now):
             return False
+        self._redrafted_now(chat, now, how)
+        return True
+
+    def _redrafted_now(self, chat: str, now: float, how: str) -> None:
+        """Her waiting draft in a group linked by hand was just drafted again (``_group_redraft``; an operator's line
+        kept without a takeover, ``_kept_line``, as the boss's): noted for the gap and the cap (``how`` as there)."""
         self._redrafted[chat] = now
         self._redraft_owed.pop(chat, None)
         self._lines_since.pop(chat, None)
@@ -2871,7 +2913,6 @@ class PrmService:
             self._auto_redrafts[chat] = self._auto_redrafts.get(chat, 0) + 1
         elif how == "console":
             self._auto_redrafts.pop(chat, None)
-        return True
 
     def _unheard(self, party: dict, chat: str) -> None:
         """REDRAFT_MAX redrafts done by others' lines: her group drafts waiting in 待审批 say how many lines of the group
@@ -3190,7 +3231,7 @@ class PrmService:
 
     def _submit(self, party: dict, chat_id: str, line: Optional[str], files: tuple, at: float, age: float,
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
-                at_link: bool = False, side: bool = False) -> None:
+                at_link: bool = False, side: bool = False, unheard: tuple = ()) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
         out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
@@ -3206,7 +3247,11 @@ class PrmService:
         reply goes where she wrote.  ``line`` None (``_redraft_group``): no new line of hers, the boss or another member
         said something there while her group draft waited: that draft is out of date and her lines in it are drafted
         again, with the group's lines now.  ``side`` (她那边的人): the line is one of her side's other people's (the deal
-        keeps its time apart, ``_wrote``).
+        keeps its time apart, ``_wrote``).  ``unheard`` (群里亲手回话不转人工接管, ``_redraft_unheard``): the kept operator lines
+        (events) the draft drafted again did not hear: told in ``meta.history`` even when another job took them from the
+        backlog meanwhile.  A job told a kept line (``operator_message`` with ``kept``: PRM_GROUP_KEEP_COPILOT) carries
+        ``meta.hand_reply`` (HAND_REPLY, ``{"at"}``: when the latest was written): the Mac hears the operator answered
+        by hand with the copilot on, not that a takeover ended.
 
         Her lines of the reply drafts this message puts out of date (they waited in 待审批, nobody sent
         them: ``_outdated``) and of draft jobs that gave no draft (``failed:`` notices, mac review F1) go
@@ -3242,12 +3287,19 @@ class PrmService:
         if outbound:
             meta["sent"] = outbound
         backlog = self._store.take_backlog(deal["id"])
+        if unheard:
+            have = {int(ev["id"]) for ev in backlog}
+            backlog = sorted([*backlog, *(ev for ev in unheard if int(ev["id"]) not in have)],
+                             key=lambda ev: int(ev["id"]))
         fresh = bool(backlog)
         if backlog:
             meta["history"] = history_of(backlog)
             missed = [ev for ev in backlog if ev["kind"] == "creator_message" and ev["detail"].get("missed")]
             if missed:
                 meta["missed"] = {"count": len(missed), "from": min(_event_time(ev) for ev in missed)}
+            hand = hand_reply_of(backlog)
+            if hand:
+                meta[HAND_REPLY] = hand
         if late:
             # Read late: the draft always waits for a person (on_result).  A job of messages read
             # on time does not take it in; the next messages read late join this one.
@@ -3286,6 +3338,10 @@ class PrmService:
             told = [h for n in carried for h in n.get("history") or [] if isinstance(h, dict)]
             if told:
                 meta["history"] = [*told, *meta.get("history", [])]
+            # (a kept operator line in what a job that gave no draft was told: its history goes along, so does the mark)
+            hand = latest_hand_reply(meta.get(HAND_REPLY), *((n.get("gap") or {}).get(HAND_REPLY) for n in carried))
+            if hand:
+                meta[HAND_REPLY] = hand
         for gap in [n.get("gap") or {} for n in carried] + [job_meta(job) for _, job, _ in outdated]:
             for key, info in gap.items():
                 if key in ("late", "missed", "new_friend") and isinstance(info, dict):
@@ -3318,7 +3374,7 @@ class PrmService:
                                                                      lines=bool(n.get("lines"))), now,
                                    into=job_id)
         logger.info("PRM: party %d %s -> job #%d (%s)%s%s%s%s", party["id"],
-                    "message" if line is not None else "group draft drafted again (a new line of the others there)",
+                    "message" if line is not None else "group draft drafted again (a new line there it did not hear)",
                     job_id, how,
                     f"; {stale} waiting draft(s) out of date" if stale else "",
                     f"; {len(backlog)} recorded line(s) told (a takeover, or read too late)" if backlog else "",
@@ -3696,9 +3752,11 @@ class PrmService:
         written, so not at all once that has passed.  PRM_CATCHUP_HOURS=0: such a line is
         history, as before (one Windows' edge queued, ``_queued``, counts as just written).  In a 老板拉的群 the bot took
         over (the backend hands its own lines too) the same rules hold: the read-back confirms the group packets, an
-        operator's line there by hand takes her deal over.  Each of our lines there is the group's last line handled
-        too (``note_line``: after a restart the watch starts after it, so it is not handed on again), and one the watch
-        hands on again all the same is matched against the group's packets sent before (``_sent_part``).
+        operator's line there by hand takes her deal over (PRM_GROUP_KEEP_COPILOT on: it is recorded and takes nothing
+        over, her waiting draft there is drafted again with it: ``_kept_line``).  Each of our lines there is the group's
+        last line handled too (``note_line``: after a restart the watch starts after it, so it is not handed on again),
+        and one the watch hands on again all the same is matched against the group's packets sent before
+        (``_sent_part``).
         """
         chat_id = str(msg.get("chat_id", ""))
         group = bool(msg.get("is_group")) and self.boss_groups.is_linked(chat_id)
@@ -3744,6 +3802,9 @@ class PrmService:
         else:
             said = message_text(msg)
         text = self._mask(party["id"], f"[{_clock_text(sent_at or now)}] {said}", now)
+        if self._group_keep_copilot and chat_id != party["wxid"]:
+            self._kept_line(party, deal, chat_id, text, sent_at or now, now)    # (PRM_GROUP_KEEP_COPILOT: no takeover)
+            return
         # ``at``: when it was written (read late, it is still an answer to what she wrote before it)
         self._store.add_event(deal["id"], party["id"], "operator_message", {"text": text, "at": sent_at or now},
                               actor="operator", forwarded=False, now=now)
@@ -3771,6 +3832,88 @@ class PrmService:
         self._store.add_event(deal["id"], party["id"], "takeover", {"until": until}, actor="system", now=now)
         logger.info("PRM: an operator wrote to party %d from WeChat; the deal is a person's until %s",
                     party["id"], time.strftime("%H:%M", time.localtime(until)))
+
+    def _kept_line(self, party: dict, deal: dict, chat_id: str, text: str, written: float, now: float) -> None:
+        """群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT on; ``_own_line``, under ``_handle_lock``): an operator's line by
+        hand in a group the bot drafts in (a 老板拉的群 it took over, one linked by hand or by the scan).  Recorded as any
+        (``operator_message``, unforwarded: the next draft job hears it, ``meta.hand_reply`` with it), marked ``kept``
+        with its group's ``chat``, and seen to as an answer by hand (``_answered_by_hand``); the deal's mode is never
+        changed by it (no takeover, one under way not made longer, paused stays paused).  Only that group's waiting
+        reply drafts are touched: in COPILOT her draft there that holds lines of hers did not hear it, so it is drafted
+        again at once with it (``_redraft_kept``); one without (a 开场白, 补发货盘, 做手卡, 签收后问一句) is out of date.  A
+        draft job of the group queued or being written did not hear it either: the event keeps its id (``unheard_job``)
+        for ``on_result`` (a restart in between too).  The lines of the others kept for the group are answered by it
+        (``replied``) only when nothing is drafted again with them, now or once that job is back."""
+        open_job = self._relay.store.latest_open(chat_id, drafts_only=True, system=False)
+        detail = {"text": text, "at": written, "chat": chat_id, "kept": True}
+        if open_job is not None:
+            detail["unheard_job"] = int(open_job["id"])
+        self._store.add_event(deal["id"], party["id"], "operator_message", detail, actor="operator", forwarded=False,
+                              now=now)
+        self._answered_by_hand(deal["id"], written, now)
+        redrafted = self._redraft_kept(party, chat_id, now)
+        pending = open_job is not None and bool(self._job_lines(open_job))
+        if not redrafted and not pending:
+            self.boss_groups.replied(chat_id)          # (answered there: every line kept so far is told)
+        logger.info("PRM: an operator wrote to party %d in group %s… by hand; recorded, no takeover "
+                    "(PRM_GROUP_KEEP_COPILOT)%s%s", party["id"], chat_id[:8],
+                    "; her waiting draft there is drafted again with it" if redrafted else "",
+                    f"; job #{open_job['id']} of the group did not hear it" if open_job is not None else "")
+
+    def _redraft_kept(self, party: dict, chat_id: str, now: float) -> bool:
+        """``_kept_line`` (under ``_handle_lock``): in COPILOT, her reply draft(s) for this group waiting in 待审批 that
+        hold lines of hers (``_waiting_group_drafts``, ``_job_lines``) are drafted again at once, as a boss's line has
+        them (``_submit`` with no line: her lines go along, ``meta.sent`` says that draft never went out, the backlog
+        gives the operator's line as ``meta.history``); in a group linked by hand counted like the boss's (not against
+        REDRAFT_MAX).  Otherwise the group's waiting reply drafts are out of date (only this group's).  True: drafted
+        again."""
+        deal = self._store.deal_of(party["id"], now)
+        row = self.boss_groups.linked(chat_id)
+        if row is not None and self._mode(deal, now) == COPILOT:
+            waiting = self._waiting_group_drafts(deal["id"], chat_id)
+            jobs = [self._relay.store.get(int(p["job_id"])) for p in waiting]
+            if any(job is not None and self._job_lines(job) for job in jobs):
+                self._submit(party, chat_id, None, (), now, 0.0, False, now, group=row)
+                if row.get("manual"):
+                    self._redrafted_now(chat_id, now, "boss")
+                return True
+        self._store.supersede(deal["id"], now, lane=LANE_REPLY, chat_id=chat_id)
+        return False
+
+    def _kept_unheard(self, deal_id: int, job_id: int) -> list:
+        """The operator lines kept without a takeover (``_kept_line``) that this draft job did not hear (it was queued
+        or being written then: ``unheard_job``), oldest first; [] for none.  By the job's id, never by a time (the
+        relay's clock is not PRM's)."""
+        found = [ev for ev in self._store.events(deal_id, limit=KEPT_SCAN, kinds=("operator_message",))
+                 if (ev.get("detail") or {}).get("kept")
+                 and int((ev.get("detail") or {}).get("unheard_job") or 0) == job_id]
+        return sorted(found, key=lambda ev: int(ev["id"]))
+
+    def _redraft_unheard(self, party_id: int, job: dict, packet_id: int, told: list, now: float) -> bool:
+        """``on_result``: the draft of a job that did not hear an operator's line kept without a takeover (``told``, its
+        events) waits in 待审批 (PENDING, never by a gate, the 下班时段 or 自动模式); it is drafted again at once with that
+        line, as a waiting one is (``_redraft_kept``: ``_submit`` with no line, her lines of it going along; ``told``
+        given as its ``unheard``, should another job have taken the line from the backlog meanwhile).  Not when it was
+        decided meanwhile, a person has her deal, or the group is not hers any more.  True: drafted again."""
+        chat = str(job.get("chat_id") or "")
+        row = self.boss_groups.linked(chat)
+        party = self._store.party(int(party_id))
+        if (row is None or party is None or not party.get("active")
+                or int(row.get("party_id") or 0) != int(party_id)):
+            return False
+        with self._handle_lock:
+            packet = self._store.packet(packet_id)
+            if packet is None or packet["status"] != PENDING:
+                return False
+            deal = self._store.deal_of(party["id"], now)
+            if self._mode(deal, now) != COPILOT:
+                return False
+            self._submit(party, chat, None, (), now, 0.0, False, now, group=row, unheard=tuple(told))
+        if row.get("manual"):
+            self._redrafted_now(chat, now, "boss")
+        logger.info("PRM: packet %d (job #%d) did not hear an operator's line by hand in group %s…: drafted again",
+                    packet_id, int(job["id"]), chat[:8])
+        return True
 
     def _confirm(self, packet_id: int, msg: dict, written: float, now: float) -> None:
         """A packet's line (or file) read back from WeChat.  Going out or sent: ``sent_confirmed``, often
@@ -4288,6 +4431,13 @@ class PrmService:
         recall = recall_note(recalled) if recalled is not None else ""
         # A job that failed (the Mac went silent) and came back after her lines went into a later job: out of date.
         handed_on = lane == LANE_REPLY and self._handed_on(deal, job["id"])
+        # 群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT): an operator answered her by hand in this group while the job was
+        # queued or being written (``_kept_line``): its draft did not hear that; with lines of hers it waits and is
+        # drafted again at once with it (below, ``_redraft_unheard``), never out by a gate, the 下班时段 or 自动模式;
+        # without (a 开场白, 补发货盘…) it is out of date, as such a waiting one is
+        unheard = (self._kept_unheard(deal_id, int(job["id"]))
+                   if lane == LANE_REPLY and str(job.get("chat_id") or "").endswith("@chatroom") else [])
+        unheard_lines = bool(unheard) and bool(self._job_lines(job))
         route, decided_at = gates.REVIEW, None
         night_held = None                              # 下班时段: why a draft judged by the night window waits
         auto_on = self.auto_mode["on"]                 # 自动模式, read once: the judgement and the packet's tag agree
@@ -4302,7 +4452,7 @@ class PrmService:
         if draft.platform is not None:
             # A platform write: always a person's decision (8.1's gates do not apply).
             state = (SUPERSEDED if mode != COPILOT or handed_on or (newer is not None and newer["id"] > job["id"])
-                     else PENDING)
+                     or (unheard and not unheard_lines) else PENDING)
             if cover and state == PENDING:
                 state, decided_at = DROPPED, now       # opened by the invite card: nothing for a person to approve
         elif not draft.reply_draft and not attachments:
@@ -4315,6 +4465,8 @@ class PrmService:
             state = SUPERSEDED                         # the creator wrote again: a newer draft is coming
         elif self._opening_outdated(job, meta):
             state = SUPERSEDED                         # 老板拉的群: she spoke there after it, the reply answers her
+        elif unheard:
+            state = PENDING if unheard_lines else SUPERSEDED   # (an operator's line by hand it did not hear: see above)
         elif notes or recall or lane == LANE_SYSTEM or cards is not None:
             # Read late, or she recalled something meanwhile: a person decides, whatever the gate.  The
             # bot's own next step too: a 专属佣金 step speaks of a platform write, so it never goes out
@@ -4348,7 +4500,8 @@ class PrmService:
         opening_auto = (self._opening_auto(meta, draft, refused=refused, short=short, unknown=unknown, waybill=waybill,
                                            attachments=attachments, named=len(named), mode=mode, recall=recall,
                                            lane=lane, now=now, auto_on=auto_on)
-                        if state == PENDING and route == gates.REVIEW and cards is None and not hand_held else None)
+                        if state == PENDING and route == gates.REVIEW and cards is None and not hand_held
+                        and not unheard else None)
         packet_meta = {"waybill": waybill} if draft.message_kind == "shipping_notice" and waybill else {}
         if opening_auto is not None:
             due, held = opening_auto
@@ -4391,6 +4544,8 @@ class PrmService:
             packet_meta["night_held"] = night_held[:200]
         if hand_held in SHOWN_HOLDS and state == PENDING:
             packet_meta["hold"] = hand_held[:200]       # (review 2026-11-11 #1, #2: why it waits, by day too)
+        if unheard and state == PENDING:
+            packet_meta["hold"] = KEPT_UNHEARD_HELD     # (drafted again at once below; else: why it waits)
         if operator_files and state == PENDING and not closed:
             packet_meta[draft_context.OPERATOR_FILES] = operator_files      # (the console shows them, never sent to her)
         elif operator_files:
@@ -4512,6 +4667,8 @@ class PrmService:
         if night_held:
             logger.info("PRM: packet %d was drafted in %s and waits for a person: %s", packet_id,
                         "auto mode" if by_auto else "the night window", night_held)
+        if unheard and state == PENDING:
+            self._redraft_unheard(party_id, job, packet_id, unheard, now)
         return True
 
     def _draft_failed(self, job: dict, meta: dict, head: str, notes: list, now: float) -> None:
@@ -4581,6 +4738,8 @@ class PrmService:
             gap = {k: meta[k] for k in ("late", "missed", "new_friend") if isinstance(meta.get(k), dict)}
             if meta.get(LINK_FIRST) is True:
                 gap[LINK_FIRST] = True                 # (the lines that waited at 接群: their next draft waits too)
+            if isinstance(meta.get(HAND_REPLY), dict):
+                gap[HAND_REPLY] = meta[HAND_REPLY]     # (a kept operator line in its history: the next job is told so)
             self._store.set_notice(deal_id, f"failed:{job_id}", failed_text(head), now, job=job_id, lane=lane,
                                    head=head, lines=lines[:LINES_CHARS], gap=gap,
                                    history=[h for h in meta.get("history") or [] if isinstance(h, dict)],
@@ -8421,6 +8580,8 @@ class PrmService:
             "hand_samples_problem": self._hand_problem if self._sample_sync_sec > 0 else "",
             "handcards": self._handcards,
             "draft_context": self._draft_context,     # (PRM_DRAFT_CONTEXT: the 起草备注's 「对过图了」 hint, review C-8)
+            # (PRM_GROUP_KEEP_COPILOT: the deal's 「谁来回复」 hint says a line by hand in a group takes nothing over)
+            "group_keep_copilot": self._group_keep_copilot,
             "wechat_review": self.wechat_review.status(),
         })
 

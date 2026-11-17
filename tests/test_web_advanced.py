@@ -345,6 +345,27 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_group_keep_copilot_is_shown_right_after_the_takeover_time_off_by_default(self):
+        """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管, 2026-11-17): an on/off switch right after PRM_TAKEOVER_MIN, off by
+        default, Windows only like the other group switches, used with the copilot on; a bad value is refused on its own
+        field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_KEEP_COPILOT"), keys.index("PRM_TAKEOVER_MIN") + 1)
+        field = prm["fields"][keys.index("PRM_GROUP_KEEP_COPILOT")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "群里亲手回话不转人工接管"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        self.assertIn("她的私聊照旧", field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_KEEP_COPILOT": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_KEEP_COPILOT"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_KEEP_COPILOT": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUP_KEEP_COPILOT", "yes"), "on")
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_shown_off_by_default(self):
         """PRM_FRIEND_ADD_AUTO_LINK and PRM_FRIEND_ADD_WECHAT (加微信在微信里, 2026-11-16) right after PRM_FRIEND_ADD_REMARK,
         used with PRM_FRIEND_ADD on; PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选) right after PRM_GROUP_OURS, used with

@@ -2382,6 +2382,35 @@ def operator_note_block(meta: dict) -> str:
     return f"{OPERATOR_NOTE_RULE}\n<operator_note>\n{_untagged(note.strip())[:OPERATOR_NOTE_CHARS]}\n</operator_note>"
 
 
+# 群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT on Windows, 2026-11-17): an operator answered her by hand in a group the
+# bot drafts in and the copilot stayed on (the bot's ``meta.hand_reply`` = ``{"at": <when the latest was written>}``,
+# his line in ``meta.history``).  {at}: HH:MM on this Mac's clock.
+HAND_REPLY_LINE = (
+    "上面的 <operator_message> 是运营 {at} 在群里亲手回她的话（没有转人工接管，副驾驶一直开着）。下面是她的消息，每一句前面是她说的时间："
+    "运营已经回答过的不要再答一遍，也不要说得和运营不一样；运营只是应了一声（「好的」「稍等」「我看一下」这类）的，照常回答她的问题，"
+    "不要再说稍等；她的话运营都已经回完了，reply_draft 就空着，在 reason 里写为什么。")
+
+
+def hand_reply_line(meta: dict) -> str:
+    """The prompt's sentence after the history block when an operator answered her by hand in the group with the copilot
+    on (``meta.hand_reply``, HAND_REPLY_LINE), instead of 「人工接管结束了，…」.  "" without it, or with one that is not
+    ``{"at": <a time>}`` (not a dict; ``at`` missing, a bool, text, not finite, 0 or less, not a time this Mac can
+    show): the prompt as before."""
+    hand = meta.get("hand_reply")
+    if not isinstance(hand, dict):
+        return ""
+    at = hand.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return ""
+    try:
+        if not math.isfinite(at) or at <= 0:
+            return ""
+        when = time.strftime("%H:%M", time.localtime(at))
+    except (OverflowError, OSError, ValueError):           # (an int too big for a float, a year past this Mac's)
+        return ""
+    return HAND_REPLY_LINE.format(at=when)
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
@@ -2394,7 +2423,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     replies and the invite background, before the rest) and has the group's own opening wording; it has no 三方群
     line (that group is her 三方群, and the line would send her to the group she is in).  Without ``meta.channel``
     the prompt is as before.  The deal's 起草备注 (``operator_note_block``) comes after what we sent her, the
-    invite background and a group's context, before the record of a takeover and her message."""
+    invite background and a group's context, before the record of a takeover and her message.  An operator's line by
+    hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
+    is ``hand_reply_line``'s, not 「人工接管结束了…」."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -2440,7 +2471,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         missed = any(isinstance(item, dict) and item.get("missed") for item in history)
         if text.strip() or not (opening or huopan or signed or card_ask):   # (a 开场白, a 补发货盘, a 签收后问一句, a
             # 做手卡: no message of hers)
-            lines.append("下面是达人最新发来的消息。" if missed else "人工接管结束了，下面是达人最新发来的消息。")
+            # (群里亲手回话不转人工接管: the operator answered by hand with the copilot on, no takeover ended)
+            lines.append(hand_reply_line(meta) or ("下面是达人最新发来的消息。" if missed
+                                                   else "人工接管结束了，下面是达人最新发来的消息。"))
     late = meta.get("late") if isinstance(meta.get("late"), dict) else {}
     try:
         late_at = time.strftime("%m-%d %H:%M", time.localtime(float(late.get("from"))))

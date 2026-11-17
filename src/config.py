@@ -509,6 +509,14 @@ class BotConfig:
     # / 专属链接 step, an opening, 补发货盘, 做手卡, 签收后问一句) waits in 待审批 whatever the gates, 下班时段, 自动模式,
     # 开场白自动发 and prm_linked_groups_auto say.  Private chats as before.  "off" (the default): as before.
     prm_groups_review: str = "off"
+    # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
+    # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
+    # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
+    # under way is not made longer): the line is recorded and told to her next draft job; her draft for that group that
+    # waits in 待审批 (or is being written) did not hear it, so it is drafted again with it (the Mac is told the operator
+    # answered by hand: what he answered is not answered twice).  Her private chat is untouched: a line typed there by
+    # hand takes the deal over as before.  "off" (the default): as before, a line by hand in such a group takes over too.
+    prm_group_keep_copilot: str = "off"
     # 我们自己的人 (src/prm/boss_groups.py, 2026-11-11): the names of our own people (colleagues) in creators' groups, by
     # their names in this account's contacts (their 备注), comma-separated, at most 10 (this PC's .env only, never the
     # repo), resolved as PRM_GROUP_WITH's bosses are: never "who is she" (the scan, 接群, the boss scan), never her side
@@ -814,6 +822,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_REACH_LAST_SPOKE must be off or on, got {kwargs.get('prm_reach_last_spoke')}")
     if kwargs.get("prm_groups_review", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
+    if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):
         errors.append(f"PRM_EDGE must be off or on, got {prm_edge}")
@@ -1009,6 +1019,7 @@ def load_config() -> BotConfig:
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
+        "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
         "prm_edge_token": os.getenv("PRM_EDGE_TOKEN", "").strip(),

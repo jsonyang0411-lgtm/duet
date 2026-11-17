@@ -1434,6 +1434,27 @@ class TestPrmPages:
         page.wait_for_timeout(300)
         assert page.locator(".prm-handcards").count() == 0
 
+    def test_deals_page_says_a_line_by_hand_in_a_group_takes_nothing_over_when_the_switch_is_on(self, page, prm):
+        """群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT, 2026-11-17): an opened deal's 「谁来回复」 hint says a line by hand
+        takes the deal over for PRM_TAKEOVER_MIN; with the switch on (``group_keep_copilot`` of /api/prm) it adds that a
+        line typed in a group the bot took over does not."""
+        extra = "（在机器人接手的群里亲手打的不算：副驾驶照常开着，她等审的群草稿会带上你的话重写）"
+        page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+        page.wait_for_timeout(1500)
+        page.locator("button[aria-label='展开 小美']").click()
+        page.wait_for_timeout(300)
+        text = page.locator(".prm-deal").inner_text()
+        assert "你用这个微信号亲手回了达人，会自动切到人工接管 120 分钟。" in text and extra not in text
+        prm.service._group_keep_copilot = True
+        try:
+            page.reload(timeout=10000)
+            page.wait_for_timeout(1500)
+            page.locator("button[aria-label='展开 小美']").click()
+            page.wait_for_timeout(300)
+            assert f"会自动切到人工接管 120 分钟{extra}。" in page.locator(".prm-deal").inner_text()
+        finally:
+            prm.service._group_keep_copilot = False
+
     def test_deals_page_edits_saves_and_shows_the_draft_note(self, page, prm):
         """起草备注 (2026-10-31): an opened deal shows its note (none yet) with the hint; 「写备注」 opens the field, 「保存」
         keeps it through the deal action (its lines, as the bot keeps them) and her next draft job carries it; more than
