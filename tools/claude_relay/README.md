@@ -514,7 +514,7 @@ Windows 上：`.env` 里 `PRM_HANDCARDS=on`（控制台「合作单」页下面�
 
 ### 群里亲手回话不转人工接管（Windows 的 `PRM_GROUP_KEEP_COPILOT`，默认关；2026-11-17）
 
-Windows 上打开以后，运营用这个微信号在接手的群里亲手打的话不再切到人工接管：这句照样记下来，下一份草稿任务在 `meta.history` 里收到它（<operator_message>），任务另带 `meta.hand_reply`：`{"at": <最新那句写的时间，Unix 秒>}`。她在这个群里等审的草稿（或者那时 Mac 正在写的）没听到这句，Windows 会马上重写一份，新任务就是这样一份（她的话、`meta.sent` 说原来那份没发、`meta.history`、`meta.hand_reply`）。
+Windows 上打开以后，运营用这个微信号在接手的群里亲手打的话不再切到人工接管：这句照样记下来，下一份草稿任务在 `meta.history` 里收到它（<operator_message>），任务另带 `meta.hand_reply`：`{"at": <最新那句写的时间，Unix 秒>}`。她在这个群里等审的草稿（或者那时 Mac 正在写的）没听到这句，Windows 会马上重写一份，新任务就是这样一份（她的话、`meta.sent` 说原来那份没发、`meta.history`、`meta.hand_reply`）；没有她的话的（开场白、补发货盘、做手卡、签收后问一句）不重写，原样在「待审批」里等人。
 
 - worker 在接管记录（`history_block`）后面那一句（`hand_reply_line`）不再说「人工接管结束了，下面是达人最新发来的消息。」，而是说运营 HH:MM（这台 Mac 的钟）在群里亲手回了她、没有转人工接管；下面她的每一句前面是时间；运营回答过的不要再答、也不要说得不一样；运营只是应了一声（「好的」「稍等」「我看一下」）的照常回答她、不再说稍等；都回完了 reply_draft 空着、在 reason 里写为什么。
 - 兼容：没有 `meta.hand_reply`（旧机器人、开关关着）或者写错的（不是 `{"at": 正数}`），提示和以前一字不差；旧 worker 遇到新机器人只是照旧说「人工接管结束了」（运营那句还在 <operator_message> 里），所以和 Windows 一起更新、`kill -USR1` 重启。

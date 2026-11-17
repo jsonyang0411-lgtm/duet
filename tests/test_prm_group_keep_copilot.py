@@ -6,10 +6,11 @@ hand) is recorded (``operator_message`` marked ``kept`` with its group's ``chat`
 ``meta.history``, with ``meta.hand_reply``) and never changes the deal's mode: no takeover, a takeover under way is not
 made longer, paused stays paused.  Only that group's waiting reply drafts are touched: her draft there that holds lines of
 hers did not hear the line, so it is drafted again at once with it (her lines, ``meta.sent`` saying it never went out, the
-others' lines kept for the group still told); one without lines of hers (a 开场白) is out of date.  A job of the group
-queued or being written then did not hear it either: its draft never goes out by a gate, the 下班时段 or 自动模式, it is
-drafted again at once (the event keeps the job's id: a restart in between too).  Her private chat is untouched: a line
-by hand there takes over as before.  With the switch off everything is as before.
+others' lines kept for the group still told); one without lines of hers (a 开场白, 补发货盘, 签收后问一句) stays as it is
+(review 2026-11-17).  A job of the group queued or being written then did not hear it either: its draft never goes out
+by a gate, the 下班时段 or 自动模式, it waits with a hold and, with lines of hers, is drafted again at once (the event keeps
+the job's id: a restart in between too).  Her private chat is untouched: a line by hand there takes over as before.
+With the switch off everything is as before.
 
 The backends are test_prm_boss_groups' and test_group_link's fakes; the relay and the PRM service are real.  Every name,
 id and number is made up.
@@ -204,9 +205,10 @@ def test_her_waiting_group_draft_is_drafted_again_with_the_line_by_hand(clock, t
         stop(b)
 
 
-def test_a_waiting_draft_without_her_lines_is_out_of_date_and_nothing_is_drafted(clock, tmp_path):
-    """The group's 开场白 waits (no line of hers): an operator greeted her by hand there, so it is out of date; nothing is
-    drafted again, the others' kept lines are answered by the line."""
+def test_a_waiting_draft_without_her_lines_stays_and_nothing_is_drafted(clock, tmp_path):
+    """The group's 开场白 waits (no line of hers): an operator's line by hand there leaves it as it is (review 2026-11-17:
+    it waits for a person anyway, nothing vanishes by his own line); nothing is drafted again, the others' kept lines
+    are answered by the line; a person can still send it."""
     b = make(clock, tmp_path, prm_group_keep_copilot="on")
     try:
         boss_makes(b)
@@ -215,9 +217,42 @@ def test_a_waiting_draft_without_her_lines_is_out_of_date_and_nothing_is_drafted
         assert opening["status"] == "pending" and opening["meta"]["opening"] is True
         b.clock.now += 30
         b.prm.on_own_message(own(b, "小美你好，我是品牌的运营"))
-        assert b.prm.store.packet(opening["id"])["status"] == "superseded"
+        assert b.prm.store.packet(opening["id"]) == opening                  # (untouched)
         assert job_of(b) is None and deal_of(b)["mode"] == "copilot"
         assert b.prm.store.boss_group(GROUP)["lines"] == []
+        assert b.prm.decide(opening["id"], "send")["ok"] and b.prm.send_approved() == 1
+        assert b.texts == [(GROUP, "您好～我们是品牌的运营，之后由我们跟您对接哈")]
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("mode", ["copilot", "human"])
+def test_a_waiting_huopan_survives_the_line_and_a_person_still_sends_it(clock, tmp_path, mode):
+    """补发货盘 asked for in the console waits in 待审批 (no line of hers; she has no private chat: it is aimed at the
+    group): an operator's line by hand in the group leaves it waiting, a person sends it.  A person having her deal
+    (the console's 人工接管) as before: the group's waiting drafts are out of date."""
+    b = boss(clock, tmp_path)
+    try:
+        deal_id = b.prm.store.boss_group(GROUP)["deal_id"]
+        job_id = b.prm.ask_huopan(deal_id)["job"]
+        assert b.relay.store.get(job_id)["chat_id"] == GROUP
+        b.clock.now += SETTLE_SEC + 1
+        assert b.relay.next_job(0, ("prm",))["id"] == job_id
+        b.finish(job_id, draft(message_kind="material", reply_draft="老师，货盘再发您一份～", slots={}, stage_proposal="",
+                               reason="kb 第 3.0 节"))
+        huopan = b.prm.store.packet_for_job(job_id)
+        assert huopan["status"] == "pending" and huopan["meta"]["huopan"] is True
+        if mode == "human":
+            assert b.prm.deal_action("mode", {"deal_id": deal_id, "mode": "human"})["ok"]
+        b.clock.now += 30
+        b.prm.on_own_message(own(b, "老师您好，我是品牌的运营"))
+        assert job_of(b) is None and kept_events(b)[0]["detail"]["kept"] is True
+        if mode == "human":
+            assert b.prm.store.packet(huopan["id"])["status"] == "superseded"
+            return
+        assert b.prm.store.packet(huopan["id"]) == huopan
+        assert b.prm.decide(huopan["id"], "send")["ok"] and b.prm.send_approved() == 1
+        assert b.texts == [(GROUP, "老师，货盘再发您一份～")]
     finally:
         stop(b)
 
@@ -303,8 +338,9 @@ def test_a_job_being_written_is_drafted_again_after_a_restart_too(clock, tmp_pat
         stop(b)
 
 
-def test_an_opening_being_written_when_the_line_comes_is_out_of_date(clock, tmp_path):
-    """A job without lines of hers (the group's 开场白) being written: its draft is out of date, nothing is drafted."""
+def test_an_opening_being_written_when_the_line_comes_waits_and_is_not_drafted_again(clock, tmp_path):
+    """A job without lines of hers (the group's 开场白) being written: its draft is kept (review 2026-11-17), waiting for
+    a person with the hold (its gate auto all the same); nothing of hers to answer: not drafted again."""
     b = make(clock, tmp_path, prm_group_keep_copilot="on")
     try:
         b.prm.store.set_gate("greeting", "auto", clock.now)
@@ -313,8 +349,41 @@ def test_an_opening_being_written_when_the_line_comes_is_out_of_date(clock, tmp_
                                    reason="kb/合作政策.md"))
         b.prm.on_own_message(own(b, "小美你好，我是品牌的运营"))
         done()
-        assert b.prm.store.packet_for_job(job["id"])["status"] == "superseded"
+        packet = b.prm.store.packet_for_job(job["id"])
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert packet["meta"]["hold"] == KEPT_UNHEARD_HELD and packet["meta"]["opening"] is True
         assert job_of(b) is None and b.prm.send_approved() == 0 and b.texts == []
+        assert b.prm.decide(packet["id"], "send")["ok"] and b.prm.send_approved() == 1
+        assert b.texts == [(GROUP, "小美您好～")]
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("line", [False, True])
+def test_a_signed_hello_being_written_at_night_waits_with_the_hold_instead_of_going_out(clock, tmp_path, line):
+    """签收后问一句 (no line of hers) aimed at the group, written in the 下班时段: without a line by hand it goes out by the
+    night's rules (as before); with an operator's line by hand while it is written it comes back waiting for a person
+    with the hold, and is not drafted again."""
+    b = boss(clock, tmp_path, prm_signed_hello="on", prm_night_auto_hours="00:00-23:59")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        deal = b.prm.store.deal_of(party["id"])
+        job_id = b.prm._ask_signed_hello({"order_no": "YP2611170000001", "signed_at": clock.now - 600}, deal, party,
+                                         clock.now)
+        assert b.relay.store.get(job_id)["chat_id"] == GROUP
+        b.clock.now += SETTLE_SEC + 1
+        assert b.relay.next_job(0, ("prm",))["id"] == job_id
+        if line:
+            b.prm.on_own_message(own(b, "老师样品收到了吧"))
+        b.finish(job_id, draft(message_kind="greeting", reply_draft="老师您好～样品显示已经签收啦，拿到了吗？", slots={},
+                               stage_proposal="", reason="kb/合作政策.md 场景 D2：聚水潭显示签收"))
+        packet = b.prm.store.packet_for_job(job_id)
+        if not line:
+            assert (packet["status"], packet["route"]) == ("approved", "night")
+            return
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert packet["meta"]["hold"] == KEPT_UNHEARD_HELD and "night_held" not in packet["meta"]
+        assert b.prm.send_approved() == 0 and b.texts == [] and job_of(b) is None
     finally:
         stop(b)
 

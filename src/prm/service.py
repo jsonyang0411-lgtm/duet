@@ -1017,8 +1017,8 @@ GROUPS_REVIEW_HELD = "发在群里的话一律先审（「群里的话都先审�
 # 有时候我顺手回复他变成人工驾驶我还不知道」): an operator's line by hand in a group the bot drafts in is recorded
 # (``operator_message`` with ``kept`` True and the group's ``chat``) and never takes her deal over (``_kept_line``).  A
 # draft job of that group queued or being written then did not hear it (the event's ``unheard_job``): its draft never
-# goes out by itself, it is drafted again at once with the line (``on_result``, ``_redraft_unheard``); should that not
-# happen, its card says why it waits (``meta.hold``)
+# goes out by itself and its card says why it waits (``meta.hold``); one with lines of hers is drafted again at once
+# with the line (``on_result``, ``_redraft_unheard``)
 KEPT_UNHEARD_HELD = "运营在群里亲手回过她，这份草稿写的时候还不知道：等你看过再发"
 # ... the job meta that tells the Mac a kept line is in its ``meta.history``: ``{"at": when the latest was written}``
 HAND_REPLY = "hand_reply"
@@ -3840,10 +3840,11 @@ class PrmService:
         with its group's ``chat``, and seen to as an answer by hand (``_answered_by_hand``); the deal's mode is never
         changed by it (no takeover, one under way not made longer, paused stays paused).  Only that group's waiting
         reply drafts are touched: in COPILOT her draft there that holds lines of hers did not hear it, so it is drafted
-        again at once with it (``_redraft_kept``); one without (a 开场白, 补发货盘, 做手卡, 签收后问一句) is out of date.  A
-        draft job of the group queued or being written did not hear it either: the event keeps its id (``unheard_job``)
-        for ``on_result`` (a restart in between too).  The lines of the others kept for the group are answered by it
-        (``replied``) only when nothing is drafted again with them, now or once that job is back."""
+        again at once with it (``_redraft_kept``); one without (a 开场白, 补发货盘, 做手卡, 签收后问一句: it waits for a
+        person anyway) stays as it is (review 2026-11-17: a draft the operator asked for never vanishes by his own line
+        there).  A draft job of the group queued or being written did not hear it either: the event keeps its id
+        (``unheard_job``) for ``on_result`` (a restart in between too).  The lines of the others kept for the group are
+        answered by it (``replied``) only when nothing is drafted again with them, now or once that job is back."""
         open_job = self._relay.store.latest_open(chat_id, drafts_only=True, system=False)
         detail = {"text": text, "at": written, "chat": chat_id, "kept": True}
         if open_job is not None:
@@ -3864,9 +3865,11 @@ class PrmService:
         """``_kept_line`` (under ``_handle_lock``): in COPILOT, her reply draft(s) for this group waiting in 待审批 that
         hold lines of hers (``_waiting_group_drafts``, ``_job_lines``) are drafted again at once, as a boss's line has
         them (``_submit`` with no line: her lines go along, ``meta.sent`` says that draft never went out, the backlog
-        gives the operator's line as ``meta.history``); in a group linked by hand counted like the boss's (not against
-        REDRAFT_MAX).  Otherwise the group's waiting reply drafts are out of date (only this group's).  True: drafted
-        again."""
+        gives the operator's line as ``meta.history``; it puts the group's other waiting reply drafts out of date, as
+        her new line would); in a group linked by hand counted like the boss's (not against REDRAFT_MAX).  None of
+        them holds lines of hers (a 开场白, 补发货盘, 做手卡, 签收后问一句): they stay, waiting for a person as they do
+        anyway.  A person has her deal (taken over, paused): the group's waiting reply drafts are out of date (only this
+        group's).  True: drafted again."""
         deal = self._store.deal_of(party["id"], now)
         row = self.boss_groups.linked(chat_id)
         if row is not None and self._mode(deal, now) == COPILOT:
@@ -3877,6 +3880,7 @@ class PrmService:
                 if row.get("manual"):
                     self._redrafted_now(chat_id, now, "boss")
                 return True
+            return False                               # (review 2026-11-17: those without lines of hers stay)
         self._store.supersede(deal["id"], now, lane=LANE_REPLY, chat_id=chat_id)
         return False
 
@@ -4432,9 +4436,10 @@ class PrmService:
         # A job that failed (the Mac went silent) and came back after her lines went into a later job: out of date.
         handed_on = lane == LANE_REPLY and self._handed_on(deal, job["id"])
         # 群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT): an operator answered her by hand in this group while the job was
-        # queued or being written (``_kept_line``): its draft did not hear that; with lines of hers it waits and is
-        # drafted again at once with it (below, ``_redraft_unheard``), never out by a gate, the 下班时段 or 自动模式;
-        # without (a 开场白, 补发货盘…) it is out of date, as such a waiting one is
+        # queued or being written (``_kept_line``): its draft did not hear that, so it waits for a person, never out by
+        # a gate, the 下班时段, 自动模式 or 开场白自动发 (``meta.hold``); with lines of hers it is drafted again at once with
+        # it (below, ``_redraft_unheard``); without (a 开场白, 补发货盘, 做手卡, 签收后问一句: review 2026-11-17) it just
+        # waits, as such a waiting one stays
         unheard = (self._kept_unheard(deal_id, int(job["id"]))
                    if lane == LANE_REPLY and str(job.get("chat_id") or "").endswith("@chatroom") else [])
         unheard_lines = bool(unheard) and bool(self._job_lines(job))
@@ -4452,7 +4457,7 @@ class PrmService:
         if draft.platform is not None:
             # A platform write: always a person's decision (8.1's gates do not apply).
             state = (SUPERSEDED if mode != COPILOT or handed_on or (newer is not None and newer["id"] > job["id"])
-                     or (unheard and not unheard_lines) else PENDING)
+                     else PENDING)
             if cover and state == PENDING:
                 state, decided_at = DROPPED, now       # opened by the invite card: nothing for a person to approve
         elif not draft.reply_draft and not attachments:
@@ -4466,7 +4471,7 @@ class PrmService:
         elif self._opening_outdated(job, meta):
             state = SUPERSEDED                         # 老板拉的群: she spoke there after it, the reply answers her
         elif unheard:
-            state = PENDING if unheard_lines else SUPERSEDED   # (an operator's line by hand it did not hear: see above)
+            state = PENDING                            # (an operator's line by hand it did not hear: see above)
         elif notes or recall or lane == LANE_SYSTEM or cards is not None:
             # Read late, or she recalled something meanwhile: a person decides, whatever the gate.  The
             # bot's own next step too: a 专属佣金 step speaks of a platform write, so it never goes out
@@ -4545,7 +4550,7 @@ class PrmService:
         if hand_held in SHOWN_HOLDS and state == PENDING:
             packet_meta["hold"] = hand_held[:200]       # (review 2026-11-11 #1, #2: why it waits, by day too)
         if unheard and state == PENDING:
-            packet_meta["hold"] = KEPT_UNHEARD_HELD     # (drafted again at once below; else: why it waits)
+            packet_meta["hold"] = KEPT_UNHEARD_HELD     # (why it waits; with lines of hers drafted again at once below)
         if operator_files and state == PENDING and not closed:
             packet_meta[draft_context.OPERATOR_FILES] = operator_files      # (the console shows them, never sent to her)
         elif operator_files:
@@ -4667,7 +4672,7 @@ class PrmService:
         if night_held:
             logger.info("PRM: packet %d was drafted in %s and waits for a person: %s", packet_id,
                         "auto mode" if by_auto else "the night window", night_held)
-        if unheard and state == PENDING:
+        if unheard_lines and state == PENDING:
             self._redraft_unheard(party_id, job, packet_id, unheard, now)
         return True
 
