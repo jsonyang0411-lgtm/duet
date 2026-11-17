@@ -26,7 +26,7 @@ from src.prm import boss_groups as bg
 PICK_ON = {"prm_groups_wechat_pick": "on"}
 QUESTION = (f"群「{TITLE}」（5 人）是老板拉的群，还没接手：{bg.PICK_OFF_WHY}。谁是达人？回「是 编号」（和控制台卡片上点她的「是她」"
             "一样），「不接」作罢（30 分钟内有效；卡片上照旧等你）：\n1. 小美\n2. 测试助理\n3. 路人测试")
-NOTICE = f"老板拉的群「{TITLE}」（5 人）在等你选谁是达人：{bg.PICK_OFF_WHY}。回「接群 {TITLE}」来选"
+NOTICE = f"老板拉的群「{TITLE}」（5 人）在等你选谁是达人\n· {bg.PICK_OFF_WHY}\n回「接群 {TITLE}」来选"
 
 
 @pytest.fixture
@@ -221,10 +221,10 @@ def test_groups_waiting_when_it_first_ran_and_quiet_ones_are_told_only_once_some
         assert scan(b) == 0 and told(b) == []
         b.backend.say(before, ASSIST, "老师好", b.clock.now)
         assert scan(b) == 0
-        assert told(b) == [f"老板拉的群「早就在等的群」（3 人）在等你选谁是达人：{bg.PICK_OFF_WHY}。回「接群 早就在等的群」来选"]
+        assert told(b) == [f"老板拉的群「早就在等的群」（3 人）在等你选谁是达人\n· {bg.PICK_OFF_WHY}\n回「接群 早就在等的群」来选"]
         b.backend.say(quiet, CREATOR, "在吗", b.clock.now)
         assert scan(b) == 0
-        assert told(b)[1] == "老板拉的群「安静测试群」（4 人）在等你选谁是达人：拿不准是不是新拉的群。回「接群 安静测试群」来选"
+        assert told(b)[1] == "老板拉的群「安静测试群」（4 人）在等你选谁是达人\n· 拿不准是不是新拉的群\n回「接群 安静测试群」来选"
         assert scan(b) == 0 and len(told(b)) == 2
     finally:
         stop(b)
@@ -233,7 +233,7 @@ def test_groups_waiting_when_it_first_ran_and_quiet_ones_are_told_only_once_some
 def test_a_name_that_cannot_be_quoted_safely_points_at_the_list(bot):
     name = "小美13800001111对接群"
     waiting(bot, name=name)
-    assert told(bot) == [f"老板拉的群「小美138****1111对接群」（5 人）在等你选谁是达人：{bg.PICK_OFF_WHY}。发「接群」从单子里选它"]
+    assert told(bot) == [f"老板拉的群「小美138****1111对接群」（5 人）在等你选谁是达人\n· {bg.PICK_OFF_WHY}\n发「接群」从单子里选它"]
     assert "13800001111" not in "\n".join(told(bot))
 
 
@@ -288,3 +288,20 @@ def test_without_an_admins_own_chat_nothing_is_sent(clock, tmp_path):
         finally:
             stop(b)
     assert ADMIN
+
+
+def test_a_notice_reads_a_fact_a_line_and_an_answer_a_line(bot):
+    """2026-11-17 (the user, shown the admin's chat on a phone: 「机器人回的话有点难读」): what the bot tells the admin
+    about a group is laid out: what happened first, then a fact a line, then an answer a line.  No empty line (nothing
+    on the way splits a message at one).  The real line: a group that waits for her side's first word."""
+    from src.prm import service
+    said = bot.prm._auto_link_notice(bg.CARD_NOTICE, {"chat": PG, "name": "测试合作群", "size": 6, "why": bg.PICK_WAIT_WHY})
+    assert said == ("老板拉的群「测试合作群」（6 人）在等你选谁是达人\n"
+                    "· 群里不止一个人可能是她，群名里也认不出是谁\n"
+                    "· 等她那边有人在群里说话，机器人就自己接手（合作单挂在第一个说话的人身上）\n"
+                    "回「接群 测试合作群」来选")
+    # no reason: only the headline and the answer; a group nobody named points at the list
+    assert bot.prm._auto_link_notice(bg.CARD_NOTICE, {"chat": PG, "name": "", "size": 3, "why": ""}) == (
+        "老板拉的一个没有群名的群（3 人）在等你选谁是达人\n发「接群」从单子里选它")
+    assert service.notice_lines("头", ["", "一", None, " 二 "], ["", "回「甲」"]) == "头\n· 一\n· 二\n回「甲」"
+    assert "\n\n" not in said and service.notice_lines("头") == "头"

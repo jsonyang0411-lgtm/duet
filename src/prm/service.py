@@ -1002,6 +1002,17 @@ GROUP_CONFIRM = "group_confirm"            # the deal action of the console's �
 NO_GROUP_NAME = "一个没有群名的群"
 
 
+def notice_lines(head: str, points=(), answers=()) -> str:
+    """A line the bot tells the admin's chat about a group, laid out to be read on a phone (2026-11-17, the user:
+    「机器人回的话有点难读」; it was one sentence of ten clauses): the first line says what happened, then one line a
+    fact (「· …」), then one line an answer the admin may send.  Single line breaks only, no empty line: nothing on the
+    way splits a message at one.  Empty items are left out."""
+    rows = [str(head).strip()]
+    rows += ["· " + str(p).strip() for p in points if str(p or "").strip()]
+    rows += [str(a).strip() for a in answers if str(a or "").strip()]
+    return "\n".join(rows)
+
+
 def auto_name(name, wxid: str) -> str:
     """The 称呼 PRM_AUTO_REGISTER gives a new friend: her WeChat name as the scan read it, whitespace (and U+3164
     fillers, a blank-looking nickname) collapsed, at most 30 characters; 「新好友 <wxid 前 8 位>」 without one."""
@@ -2461,7 +2472,8 @@ class PrmService:
             return False
 
     def _auto_link_notice(self, kind: str, info: dict) -> str:
-        """群自己接上 (BossGroups ``notice``): the one line the admin's chat gets about a group the scan looked at
+        """群自己接上 (BossGroups ``notice``): what the admin's chat is told about a group the scan looked at, laid
+        out by ``notice_lines`` since 2026-11-17 (what happened, a fact a line, an answer a line)
         (``info``: the group's ``chat`` / ``name`` / ``size``, and by ``kind``: LINKED_NOTICE, her ``party`` and the
         link's answer ``out``; ASK_NOTICE, the registered ``creators`` in it; NEW_NOTICE / ACTIVE_NOTICE, the creator
         who has a linked group already as ``party``, or None).  The group's name and her 称呼 as that chat may show them
@@ -2482,8 +2494,9 @@ class PrmService:
         if kind == CARD_NOTICE:                        # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK; ``info["why"]``)
             why = waiting_core(review.shown(info.get("why") or ""))
             head = f"老板拉的群「{name}」" if name else "老板拉的一个没有群名的群"
-            return (f"{head}{size}在等你选谁是达人" + (f"：{why}" if why else "") + "。"
-                    + (f"回「接群 {name}」来选" if exact else "发「接群」从单子里选它"))
+            # (the reason and what the bot does next are two facts: 「…认不出是谁：等她那边有人说话，机器人就自己接手」)
+            return notice_lines(f"{head}{size}在等你选谁是达人", why.split("：", 1) if why else (),
+                                [f"回「接群 {name}」来选" if exact else "发「接群」从单子里选它"])
         if kind == LINKED_NOTICE:
             out = info["out"]
             her = review.creator_name(party, out.get("deal_id"))
@@ -2491,25 +2504,27 @@ class PrmService:
             said = said[len("接手了："):] if said.startswith("接手了：") else said
             undo = f"不对就回「不接群 {name}」" if exact else "不对就到控制台她的合作单上点这个群的「不接了」"
             sure = (f"对的话回「确认接群 {name}」" if exact else "对的话到控制台她的合作单上点「是她的群」")
-            return (f"已自动接群（{AUTO_WHY}）：{said}；{sure}（确认以前、或者你发出去一份以前，这个群的草稿都等你看）；{undo}")
+            return notice_lines(f"已自动接群：{AUTO_WHY}",
+                                [*said.split("；"), "确认以前、或者你发出去一份以前，这个群的草稿都等你看"], [sure, undo])
         refuse = (f"不是合作群就回「不接群 {name}」（以后不再问）" if exact
                   else "不是合作群就到控制台「合作单」页顶上点「不接」")
         if kind == ASK_NOTICE:
             creators = [review.creator_name(p) for p in info.get("creators") or [] if p]
             if info.get("why"):                # (one creator, but a doubt: BossGroups._auto_doubt)
-                return (f"{group}{size}里有一位登记过的达人（{'、'.join(creators) or '她'}），但{info['why']}，机器人没自动接："
-                        f"{pick}选她，或者到控制台「合作单」页顶上选；{refuse}")
-            return (f"{group}{size}里有 {len(creators)} 位登记过的达人（{'、'.join(creators)}），机器人不猜是谁的群，没自动接："
-                    f"{pick}选一位，或者到控制台「合作单」页顶上选；{refuse}")
-        why = f"（里面的 {review.creator_name(party)} 已经有接手的群，没自动接）" if party else ""
+                return notice_lines(f"{group}{size}里有一位登记过的达人（{'、'.join(creators) or '她'}），机器人没自动接",
+                                    [f"原因：{info['why']}"], [f"{pick}选她，或者到控制台「合作单」页顶上选", refuse])
+            return notice_lines(f"{group}{size}里有 {len(creators)} 位登记过的达人（{'、'.join(creators)}），机器人没自动接",
+                                ["机器人不猜是谁的群"], [f"{pick}选一位，或者到控制台「合作单」页顶上选", refuse])
+        why = f"里面的 {review.creator_name(party)} 已经有接手的群，没自动接" if party else ""
         if kind == NEW_NOTICE:
             head = f"新{group}{size}" if name else f"{NO_GROUP_NAME}{size}是新的，"
         else:
             head = f"{group}{size}有新消息，"
-        return f"{head}还没接{why}：{pick}" + (f"；不是合作群就回「不接群 {name}」，以后不再提醒" if exact else "")
+        return notice_lines(f"{head}还没接", [why],
+                            [f"要接就{pick}", f"不是合作群就回「不接群 {name}」，以后不再提醒" if exact else ""])
 
     def _picked_notice(self, kind: str, info: dict, name: str, exact: bool, group: str, size: str) -> str:
-        """老板拉的群里机器人自己选人 (PRM_BOSS_GROUP_PICK; ``_auto_link_notice``): the admin's one line when the scan took
+        """老板拉的群里机器人自己选人 (PRM_BOSS_GROUP_PICK; ``_auto_link_notice``): what the admin is told (``notice_lines``: a fact a line) when the scan took
         a 老板拉的群 over by choosing whom its deal hangs on (PICKED_NOTICE), or moved the deal to another of her side
         because that member left (REHOOKED_NOTICE): the group, the deal's 称呼 and number (another deal of the same 称呼
         is not merged: said so), the member it hangs on and why, that everybody of her side is drafted alike and only
@@ -2526,14 +2541,17 @@ class PrmService:
             was = review.shown(out.get("was") or "", party) or "原来挂的那个人"
             now_ = review.shown(out.get("now") or "", party) or "（没有名字）"
             unsure = self.boss_groups.unconfirmed(str(info.get("chat") or ""))
-            return (f"{group}{size}里{deal}挂着的「{was}」退群了：改挂在「{now_}」身上（{why}）；群里她那边的人说的话照旧都起草，"
-                    f"私聊只算「{now_}」的。" + (f"{sure}；" if unsure else "") + f"{change}；{undo}")
+            return notice_lines(f"{group}{size}：{deal}挂着的「{was}」退群了",
+                                [f"改挂在「{now_}」身上（{why}）",
+                                 f"群里她那边的人说的话照旧都起草；私聊只算「{now_}」的"],
+                                [sure if unsure else "", change, undo])
         hook = review.shown(info.get("hook") or "", party) or "（没有名字）"
-        bits = [f"已自动接手老板拉的{group}{size}：{deal}挂在「{hook}」身上，因为{why}"]
+        head = f"已自动接手老板拉的{group}{size}"
+        bits = [f"{deal}，挂在「{hook}」身上（{why}）"]
         same = [s for s in info.get("same") or [] if isinstance(s, dict)]
         if same:
             bits.append(f"另有合作单也叫「{call}」（" + "、".join(f"{s['id']} 号" for s in same) + "），没合并，两边分开记")
-        bits.append(f"群里她那边的 {int(info.get('others') or 0) + 1} 个人说的话都一样起草（我们自己、老板说的不起草），"
+        bits.append(f"她那边 {int(info.get('others') or 0) + 1} 个人在群里说的话都起草（我们自己、老板说的不起草）；"
                     f"私聊只算「{hook}」的")
         caught = out.get("caught") or {}
         if not caught.get("read"):
@@ -2549,8 +2567,8 @@ class PrmService:
                 bits.append(f"她那边最后 {caught['waiting']} 句还没人回，没起草（太久以前的话）")
         if out.get("kept"):
             bits.append("她原来的三方群保留")
-        bits.append("确认以前这个群的草稿都等你看")
-        return "；".join(bits) + f"。{sure}；{change}；{undo}"
+        bits.append("确认以前，这个群的草稿都等你看")
+        return notice_lines(head, bits, [sure, change, undo])
 
     def _link_catch_up(self, party: dict, chat: str, since: float) -> Optional[dict]:
         """接手任何合作群 (src/prm/group_link.py; BossGroups.link, ``catch_up``): what was said in a group an operator just

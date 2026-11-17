@@ -186,9 +186,11 @@ def test_the_group_name_says_whose_group_it_is(bot):
     [ev] = bot.prm.store.events(deal["id"], kinds=(bg.EVENT,))
     assert ev["detail"] == {"name": TITLE, "chat": PG, "new": True, "picked": "title"} and ev["actor"] == "system"
     assert told(bot) == [
-        f"已自动接手老板拉的群「{TITLE}」（5 人）：合作单「小美」（{deal['id']} 号，新开的）挂在「小美」身上，因为群名里有她的名字；"
-        "群里她那边的 3 个人说的话都一样起草（我们自己、老板说的不起草），私聊只算「小美」的；确认以前这个群的草稿都等你看。"
-        f"对的话回「确认接群 {TITLE}」；挂错了人回「接群 {TITLE}」改挂；不是合作群就回「不接群 {TITLE}」"]
+        f"已自动接手老板拉的群「{TITLE}」（5 人）\n"
+        f"· 合作单「小美」（{deal['id']} 号，新开的），挂在「小美」身上（群名里有她的名字）\n"
+        "· 她那边 3 个人在群里说的话都起草（我们自己、老板说的不起草）；私聊只算「小美」的\n"
+        "· 确认以前，这个群的草稿都等你看\n"
+        f"对的话回「确认接群 {TITLE}」\n挂错了人回「接群 {TITLE}」改挂\n不是合作群就回「不接群 {TITLE}」"]
     assert scan(bot) == 0 and len(told(bot)) == 1                   # (said once)
     shown = bot.prm.snapshot()
     assert shown["boss_groups"]["pick"] is True and shown["boss_groups"]["pending"] == []
@@ -234,10 +236,13 @@ def test_two_names_in_the_group_name_is_no_match_the_first_to_speak_is(clock, tm
         assert [(x["who"], x["text"]) for x in meta["group"]["lines"]] == [("老板", "介绍一下，这是小美老师的团队")]
         deal = b.prm.store.deal_of(party["id"])
         assert told(b) == [
-            f"已自动接手老板拉的群「{TITLE}」（5 人）：合作单「小美」（{deal['id']} 号，新开的）挂在「小美助理」身上，因为她那边第一个在"
-            "群里说话的人；群里她那边的 3 个人说的话都一样起草（我们自己、老板说的不起草），私聊只算「小美助理」的；群里最近 1 句记成了背景；"
-            "她那边最后 2 句还没人回，派了一份草稿；确认以前这个群的草稿都等你看。"
-            f"对的话回「确认接群 {TITLE}」；挂错了人回「接群 {TITLE}」改挂；不是合作群就回「不接群 {TITLE}」"]
+            f"已自动接手老板拉的群「{TITLE}」（5 人）\n"
+            f"· 合作单「小美」（{deal['id']} 号，新开的），挂在「小美助理」身上（她那边第一个在群里说话的人）\n"
+            "· 她那边 3 个人在群里说的话都起草（我们自己、老板说的不起草）；私聊只算「小美助理」的\n"
+            "· 群里最近 1 句记成了背景\n"
+            "· 她那边最后 2 句还没人回，派了一份草稿\n"
+            "· 确认以前，这个群的草稿都等你看\n"
+            f"对的话回「确认接群 {TITLE}」\n挂错了人回「接群 {TITLE}」改挂\n不是合作群就回「不接群 {TITLE}」"]
         _, packet = drafted(b, "好的老师，链接和手卡马上安排")
         assert (packet["status"], packet["route"]) == ("pending", "review") and packet["chat_id"] == PG
         assert packet["meta"]["hold"] == HER_SIDE_HELD                 # (a line of her side in it: that reason first)
@@ -262,7 +267,7 @@ def test_nobody_of_her_side_spoke_it_waits_and_is_taken_when_one_does(bot):
     assert scan(bot) == 1
     party = hook(bot)
     assert (party["wxid"], party["name"]) == (OTHER, "路人测试") and told(bot)[0].startswith(
-        "已自动接手老板拉的群「抖音合作群」（5 人）：合作单「路人测试」")
+        "已自动接手老板拉的群「抖音合作群」（5 人）\n· 合作单「路人测试」")
 
 
 @pytest.mark.parametrize("why", ["off", "side_off", "registered", "stopped"])
@@ -430,9 +435,10 @@ def test_when_the_hook_leaves_the_deal_moves_to_another_of_her_side(clock, tmp_p
         deal = b.prm.store.deal_of(party["id"])
         assert not any(n["key"] == bg.LEFT_NOTICE + PG for n in deal["notices"])
         assert told(b) == [
-            f"群「{TITLE}」（4 人）里合作单「小美」（{deal['id']} 号）挂着的「小美助理」退群了：改挂在「小美」身上（群名里有她的名字）；"
-            "群里她那边的人说的话照旧都起草，私聊只算「小美」的。"
-            f"对的话回「确认接群 {TITLE}」；挂错了人回「接群 {TITLE}」改挂；不是合作群就回「不接群 {TITLE}」"]
+            f"群「{TITLE}」（4 人）：合作单「小美」（{deal['id']} 号）挂着的「小美助理」退群了\n"
+            "· 改挂在「小美」身上（群名里有她的名字）\n"
+            "· 群里她那边的人说的话照旧都起草；私聊只算「小美」的\n"
+            f"对的话回「确认接群 {TITLE}」\n挂错了人回「接群 {TITLE}」改挂\n不是合作群就回「不接群 {TITLE}」"]
         assert b.prm.boss_groups.unconfirmed(PG)                       # (the scan moved it: still a person's to confirm)
     finally:
         stop(b)
