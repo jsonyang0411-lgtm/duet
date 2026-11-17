@@ -285,6 +285,13 @@ def load_config(path: Optional[str]) -> dict:
             if not re.match(r"^--[a-z][a-z0-9-]{0,40}(=[^\s]{1,120})?$", a) or name in DY_SEARCH_FORBIDDEN:
                 raise ToolError(f"find.dy_queries 里的参数 {a[:60]} 不行：只写筛选和页数（{'、'.join(DY_SEARCH_FORBIDDEN)} 由工具管或不许用）", EXIT_USAGE)
     find["dy_queries"] = dy_queries
+    # 以前的清单里已经看过的人（一行一个抖音号的文件）：达人广场又找到她也不再到聚水潭查（2026-11-17：每天的清单只查得了
+    # dy_lookup_max 位，同样的搜索翻到的前几页总是前几天查过的那些人，名额都花在她们身上，翻得再深也轮不到新的人）
+    skip_file = find.get("dy_skip_file") or ""
+    if not isinstance(skip_file, str) or len(skip_file) > 500:
+        raise ToolError("配置 find.dy_skip_file 要是一个文件的路径（一行一个抖音号），不用就不写", EXIT_USAGE)
+    find["dy_skip_file"] = skip_file
+    skip_ids({"find": find})                   # （读不了：现在就停，不等聚水潭那边找完了才发现）
     find["dy_lookup_max"] = _number(find, "dy_lookup_max", find.get("dy_lookup_max", 60), 0, 500, integer=True)
     cfg["find"] = find
     rules = dict(DEFAULT_RULES)
@@ -708,15 +715,31 @@ def find_creators(cfg: dict, clis: Clis) -> List[dict]:
     return rows
 
 
+def skip_ids(cfg: dict) -> set:
+    """find.dy_skip_file 里的抖音号（一行一个，# 后面是注释，空行不算）；没写这一项是空的；文件读不了就停（用法错误：
+    悄悄当成空的，一份清单的查询名额又全花在看过的人身上）。"""
+    path = str(cfg["find"].get("dy_skip_file") or "")
+    if not path:
+        return set()
+    try:
+        text = Path(os.path.expanduser(path)).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ToolError(f"读不了配置 find.dy_skip_file 写的文件（{path}）：{e}", EXIT_USAGE)
+    return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
+
+
 def find_on_douyin(cfg: dict, clis: Clis, known: set) -> dict:
     """百应达人广场那边找到的人（find.dy_queries 每组一条只读搜索）：聚水潭那边已经有的只记一笔「两边都有」；行上的按钮已经不是
     「邀约带货」（imStatus 不是 1：本店沟通过、禁用）的、已经在本店百应达人库里（inCrm）的不查也不进；其余的每位到聚水潭按抖音号
     查一次（jst lookup，最多 dy_lookup_max 位），拿到和 jst find 一样的行（粉丝画像、近 30 天带货品类和销售额），这样两边的人走
-    同一套规则；聚水潭查不到的、已经在聚水潭「我的达人」里的、件单价不在 find.price_min～price_max 的不进。"""
-    out = {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None}
+    同一套规则；聚水潭查不到的、已经在聚水潭「我的达人」里的、件单价不在 find.price_min～price_max 的不进。find.dy_skip_file
+    里的人（以前的清单里看过的）不查也不进，只数一下（``skipped``）：查询名额留给没看过的人。"""
+    out = {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None,
+           "skipped": 0}
     queries = cfg["find"].get("dy_queries") or []
     if not queries:
         return out
+    skip = skip_ids(cfg)                       # （读不了这个文件：还没搜就停下）
     order: List[str] = []
     names: Dict[str, dict] = {}
     for q in queries:
@@ -736,6 +759,8 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set) -> dict:
             elif r.get("inCrm") is True:
                 out["excluded"].append({"aweme_id": aweme, "nickname": str(r.get("nickname") or ""), "fans": r.get("fansNum"),
                                         "hat_share": None, "female_share": None, "source": "抖音", "reason": "已经在本店百应达人库里"})
+            elif aweme in skip:
+                out["skipped"] += 1            # 以前的清单里看过了：不查、不进、也不记成「排除」（那份清单里有她为什么没进）
             else:
                 order.append(aweme)
     out["new"] = len(order)
@@ -1056,7 +1081,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         "weekly_quotas": quotas, "ledger_sent_this_week": ledger.sent_this_week(moment),
         "templates": cfg["templates"], "creators": picked, "spare": spare, "excluded": excluded,
         "not_checked": len(not_checked), "requests": clis.requests(),
-        "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped")} | {"both": len(douyin["both"])},
+        "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped")} | {"both": len(douyin["both"])}
+                  | ({"skipped": douyin["skipped"]} if cfg["find"].get("dy_skip_file") else {}),
         "brand": {"single_brand_max": rules["single_brand_max"], "missing_command": brand["missing"],
                   **{k: brand[k] for k in ("asked", "known", "excluded", "calls", "requests", "stopped", "failed")}},
         "notes": brand_notes(brand),
@@ -1101,7 +1127,8 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
       + "；".join(f"粉丝 {fans_range(q)}，第 {q.get('page', 1)} 页起读 {q.get('pages', 1)} 页" for q in f["queries"]) + "\n")
     dy = plan.get("douyin") or {}
     if f.get("dy_queries"):
-        w(f"- 抖音达人广场也找了（{len(f['dy_queries'])} 组搜索）：找到 {dy.get('found', 0)} 位，其中 {dy.get('both', 0)} 位聚水潭那边也找到了；"
+        w(f"- 抖音达人广场也找了（{len(f['dy_queries'])} 组搜索）：找到 {dy.get('found', 0)} 位，其中 {dy.get('both', 0)} 位聚水潭那边也找到了"
+          + (f"、{dy['skipped']} 位以前的清单里看过（find.dy_skip_file，这次不再查）" if dy.get("skipped") else "") + "；"
           f"新的 {dy.get('new', 0)} 位按抖音号到聚水潭查了 {dy.get('looked_up', 0)} 位"
           + (f"，还有 {dy['not_looked_up']} 位没查" + ("" if dy.get("stopped") else f"（超过一次最多查的 {f.get('dy_lookup_max')} 位）")
              if dy.get("not_looked_up") else "") + (f"。**{dy['stopped']}**" if dy.get("stopped") else "") + "\n")
