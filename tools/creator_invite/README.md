@@ -27,7 +27,7 @@
 | `rights` | 权益：`high-commission`（专属高佣）、`free-sample`（免费申样）、`video-material`（视频素材支持）、`video-boost`（优质视频投放）；可以一个都不勾；`high-commission` 和 `commission_rate` 要一起有、一起没有 | 只有免费申样（2026-10-29 下午） |
 | `products` | 1 到 5 款（一张卡最多 5 款）：`{id 抖音商品 ID, name, price 售价（元）, styles 聚水潭款号}`；`styles` 只在 `min_stock` 大于 0 时必填 | 必填 |
 | `min_stock` | 0 = 不看库存，能挂上卡的都配（老板 2026-10-29）；大于 0 时，一款的真实可用库存（各款号加起来）低于它就不配 | 0 |
-| `find` | 找达人的条件：`goods_category`（帽子 1000003461，以后可以换中高端女装的类目）、`price_min` / `price_max`（件单价）、`queries`（几组粉丝范围，每组 `pages` 页，每页 20 位；每组还可以写 `level_min` / `level_max`、`sales_min` / `sales_max`，交给平台先筛）；`dy_queries`（抖音那边也找：每组 `{"args": ["buyin", "authors-…", "--筛选=值", …]}`，原样交给抖音命令行的只读找达人命令，只许写筛选和页数）、`dy_lookup_max`（抖音那边找到的新人一次最多到聚水潭查几位，默认 60） | 见下 |
+| `find` | 找达人的条件：`goods_category`（帽子 1000003461，以后可以换中高端女装的类目）、`price_min` / `price_max`（件单价）、`queries`（几组粉丝范围，每组 `pages` 页，每页 20 位；每组还可以写 `level_min` / `level_max`、`sales_min` / `sales_max`，交给平台先筛）；`dy_queries`（抖音那边也找：每组 `{"args": ["buyin", "authors-…", "--筛选=值", …]}`，原样交给抖音命令行的只读找达人命令，只许写筛选和页数）、`dy_skip_file`（2026-11-17，可以不写：一个文件的路径，一行一个抖音号；达人广场又找到这些人时不再到聚水潭查、也不进清单，只在清单说明里数一下。每天同样的搜索翻到的前几页总是前几天查过的那些人，查询名额留给没看过的人；文件读不了就停，不当成空的）、`dy_lookup_max`（抖音那边找到的新人一次最多到聚水潭查几位，默认 60） | 见下 |
 | `rules` | 分类、不进清单和标记的门槛（见下「本地先筛」和「三类」）；`single_brand_max` 近 30 天最大的牌子占到百分之几就不进（0 到 100，0 = 不查品牌集中度，见 plan 第 4 步）；`drop_ids` 一定不要的抖音号、`keep_ids` 不按「自己牌子」（品牌集中度也算）「骗样」两组规则去掉的抖音号 | 见下；`single_brand_max` 50 |
 | `templates` | 三类话术，`small` / `mid` / `big`；不写就用内置的三条 | 内置 |
 | `weekly_cap` / `daily_cap` | 我们自己每周 / 每天最多发几位；`daily_cap` 0 = 不限（2026-10-29 先加了每天 20，同天用户说去掉：发不发用户说了算，节奏靠 `wait_between`） | 800 / 0 |

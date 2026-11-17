@@ -487,6 +487,46 @@ def test_plan_also_finds_creators_on_douyin_and_looks_each_new_one_up_in_jushuit
         assert code == 2, bad
 
 
+def test_plan_does_not_look_up_again_those_an_earlier_plan_saw(env, tmp_path):
+    """find.dy_skip_file (2026-11-17): the same searches give the same first pages every day, and a plan's look-ups went to
+    people looked up days before; a creator listed in the file is neither looked up nor put on the list, only counted."""
+    sq_new = {**row("dy_sq_new", 40000, avg=228.0), "added": False}
+    sq_two = {**row("dy_sq_two", 30000, avg=260.0), "added": False}
+    square = [{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000},
+              {"awemeId": "dy_sq_seen", "nickname": "看过的", "fansNum": 30000},
+              {"awemeId": "dy_sq_talked", "nickname": "沟通过", "fansNum": 30000, "imStatus": 2},      # in the file too
+              {"awemeId": "dy_sq_two", "nickname": "第二位", "fansNum": 30000}]
+    env.scenario(scenario(square=square, lookup={"dy_sq_new": sq_new, "dy_sq_two": sq_two,
+                                                 "dy_sq_seen": {**row("dy_sq_seen", 30000), "added": False}}))
+    seen = tmp_path / "seen.txt"
+    seen.write_text("# 以前的清单里看过的\ndy_sq_seen   # 11-14\n\ndy_sq_talked\nnot_found_today\n", encoding="utf-8")
+    find = {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_skip_file": str(seen), "dy_lookup_max": 2}
+    code, out = plan_now(env, config={"find": find})
+    assert code == 0, out
+    looked = [c["args"][2] for c in env.calls() if c["args"][:1] == ["lookup"]]
+    assert looked == ["--no=dy_sq_new", "--no=dy_sq_two"], "the two look-ups go to the two she has not seen"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert plan["douyin"] == {"found": 4, "new": 2, "looked_up": 2, "not_looked_up": 0, "both": 0, "stopped": None, "skipped": 1}
+    listed = {c["aweme_id"] for c in plan["creators"]} | {c["aweme_id"] for c in plan["excluded"]}
+    assert "dy_sq_seen" not in listed and {"dy_sq_new", "dy_sq_two", "dy_sq_talked"} <= listed
+    assert plan["settings"]["find"]["dy_skip_file"] == str(seen)
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert "找到 4 位，其中 0 位聚水潭那边也找到了、1 位以前的清单里看过（find.dy_skip_file，这次不再查）；新的 2 位按抖音号到聚水潭查了 2 位" in md
+    # without the file: as ever (no ``skipped`` in the plan, she is looked up)
+    env.log.unlink()
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert "skipped" not in plan["douyin"] and plan["settings"]["find"]["dy_skip_file"] == ""
+    assert "--no=dy_sq_seen" in [c["args"][2] for c in env.calls() if c["args"][:1] == ["lookup"]]
+    assert "以前的清单里看过" not in Path(out["files"]["md"]).read_text(encoding="utf-8")
+    # a file that cannot be read stops the plan before any search (not taken for an empty list); a value that is no path too
+    env.log.unlink()
+    code, out = plan_now(env, config={"find": {**find, "dy_skip_file": str(tmp_path / "gone.txt")}})
+    assert code == tool.EXIT_USAGE and not [c for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]], out
+    code, out = plan_now(env, config={"find": {**find, "dy_skip_file": ["a"]}})
+    assert code == tool.EXIT_USAGE
+
+
 def test_plan_can_leave_out_creators_whose_fans_spend_little(env):
     fans = [row("dy_fp_low", 30000, price="客单价50-100元 28.39%"),
             row("dy_fp_tiny", 31000, price="客单价25元以下 30.00%"),
