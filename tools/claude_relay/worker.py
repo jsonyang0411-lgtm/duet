@@ -135,6 +135,31 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# What differs between macOS and Windows (locks, a restart request, stopping a child's process tree, keep-awake,
+# finding claude, children's encoding): src/prm/oscompat.py of this checkout, loaded by its path under one name
+# (platforms.py and handcards.py load the same one).  The worker cannot run without it (a lock that is not taken is
+# never a silent no-op), so a checkout without it fails here, and the guard hook with it (claude then blocks the call).
+OSCOMPAT_FILE = Path(__file__).resolve().parents[2] / "src" / "prm" / "oscompat.py"
+OSCOMPAT_NAME = "webot_oscompat"
+
+
+def _load_oscompat():
+    known = sys.modules.get(OSCOMPAT_NAME)
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location(OSCOMPAT_NAME, str(OSCOMPAT_FILE))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[OSCOMPAT_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(OSCOMPAT_NAME, None)
+        raise
+    return module
+
+
+oscompat = _load_oscompat()
+
 HOME_DIR = Path(os.environ.get("CLAUDE_RELAY_HOME", Path.home() / ".claude-relay"))
 POLL_WAIT_SEC = 25
 KEEP_INBOX_DAYS = 7          # downloaded attachments older than this are deleted
@@ -205,6 +230,10 @@ DEFAULTS = {
     # 选款网站 (tools/claude_relay/sample_site.py; the bot's PRM_SAMPLE_SITE_MIN): {"url", "token_file", "owner",
     # "max_items", "expires_days", "audit", "link_text", "order_reply", "catalog": {…}}; without "url": no site jobs
     "sample_site": {},
+    # 备用起草模型 (2026-11-18): the creators' DRAFT jobs by claude against another Anthropic-compatible endpoint
+    # (DeepSeek): {"enabled", "label", "base_url", "key_file", "model", "small_model", "config_dir"}; absent or not
+    # enabled = exactly as before (``provider_settings``).  cc tasks always stay with Claude.
+    "prm_provider": {},
 }
 
 SYSTEM_NOTE = (
@@ -663,6 +692,22 @@ class RelayClient:
         rather than answering 404, so the worker asks first."""
         status, data = self._call("GET", "/relay/health")
         return status == 200 and isinstance(data, dict) and data.get("operator_files") is True
+
+    def bot_holds(self, pause=time.sleep) -> bool:
+        """Whether the bot keeps a draft marked ``hold`` waiting for a person (GET /relay/health ``"hold": true``: the
+        备用起草模型's picture drafts); asked up to ``FEATURES_TRIES`` times like ``bot_features``, the last error raised
+        when no ask is answered."""
+        error = None
+        for n in range(FEATURES_TRIES):
+            if n:
+                pause(FEATURES_PAUSES_SEC[min(n - 1, len(FEATURES_PAUSES_SEC) - 1)])
+            try:
+                status, data = self._health_answer(timeout=FEATURES_TIMEOUT_SEC)
+            except Exception as e:
+                error = e
+                continue
+            return status == 200 and isinstance(data, dict) and data.get(HOLD_HEALTH_KEY) is True
+        raise error
 
     def bot_kinds(self) -> list[str] | None:
         """The job kinds the bot hands out by kind; None from a bot older than job kinds (it ignores
@@ -1167,16 +1212,17 @@ class Conversation:
 
 def run_claude(settings: dict, job: dict, cwd: Path, client: RelayClient, stopper: Stopper,
                session_id: str | None, add_dirs: tuple = (), *, cmd: list | None = None,
-               wrap=None, env_extra: dict | None = None, review=None) -> dict:
+               wrap=None, env_extra: dict | None = None, review=None, env_drop: tuple = ()) -> dict:
     """Run claude once; heartbeat meanwhile.  Returns stdout/stderr/returncode and why it stopped.
 
     ``cmd`` replaces the cc command line (a prm job's); ``wrap`` shapes follow-ups; ``review`` may ask
     claude once more about a turn's answer (``Conversation._ask_again``: ``reasked`` in the result; that turn past its
-    own deadline stops claude, ``stopped`` "reask_timeout")."""
+    own deadline stops claude, ``stopped`` "reask_timeout"); ``env_drop``: names of this process's environment claude
+    does not get (the drafts' other endpoint, ``provider_env``)."""
     cmd = cmd or claude_command(settings, session_id, add_dirs)
     # The task goes in on stdin: a task starting with "-" must not be read as an option.
     # The permission hook (a child of claude) needs to know the job and the settings file.
-    env = {**os.environ, "RELAY_JOB_ID": str(job["id"]),
+    env = {**{k: v for k, v in os.environ.items() if k not in env_drop}, "RELAY_JOB_ID": str(job["id"]),
            "CLAUDE_RELAY_CONFIG": str(settings.get("config_path") or HOME_DIR / "config.json"),
            **(env_extra or {})}
     proc = subprocess.Popen(
@@ -1492,6 +1538,170 @@ def _without_password(url: str) -> str:
     return re.sub(r"//[^/@\s]+@", "//***@", url)
 
 
+# ── 备用起草模型 (config.json ``prm_provider``, 2026-11-18) ───────────────────
+# The creators' DRAFT jobs (do_prm_job's claude) may run against another Anthropic-compatible endpoint, DeepSeek's
+# (https://api.deepseek.com/anthropic), the same Claude Code, guard, schema and prompt: only the endpoint, the key, the
+# model and its own CLAUDE_CONFIG_DIR differ (the Claude login everything else uses stays untouched), and the proxy the
+# Mac needs for Anthropic is not handed to it.  Off (absent, or not ``enabled``): the command line, the environment and
+# the prompt are exactly as before.  cc tasks never use it.  The key lives in a file of its own (its first line; 0600 on
+# POSIX): it goes into claude's environment only, never into config.json, a log, a command line or an error.
+
+PROVIDER_DEFAULTS = {"label": "DeepSeek", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash[1m]",
+                     "small_model": "deepseek-flash"}      # (the owner's choice, 2026-11-18: flash only, it reads images)
+PROVIDER_CONFIG_DIR = "claude-provider"       # in HOME_DIR: its CLAUDE_CONFIG_DIR when config.json names none
+_PROVIDER_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,79}$")
+_PROVIDER_LABEL = re.compile(r"^[^\x00-\x1f<>]{1,20}$")
+# What of the worker's own environment never reaches the provider's claude: another login or route of Anthropic's
+# (a key there would be sent to the other endpoint) and the proxies (DeepSeek is reached directly); the eval of
+# 2026-11-18 ran so.  CLAUDE_CODE_GIT_BASH_PATH and the like stay (Windows needs Git Bash for the hooks).
+PROVIDER_DROPPED_PREFIXES = ("ANTHROPIC_",)
+PROVIDER_DROPPED = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CONFIG_DIR")
+# The bot keeps a draft the worker marks ``hold`` waiting for a person: never out by a gate, the 下班时段, 自动模式 or
+# 开场白自动发; it says so with GET /relay/health ``{"hold": true}`` (src/prm/result.py ``HOLD_HEALTH_KEY``, the same
+# word).  An older bot ignores the mark.
+HOLD_HEALTH_KEY = "hold"
+# A draft job that carries a picture, drafted by the provider (the eval: flash named the wrong hat from a photo and said
+# 有货 twice in three runs, and 有 of a picture it could not read): the draft waits for a person (``needs_attention``,
+# this reason first, and ``hold``), and its prompt has one more line.
+PROVIDER_PICTURE_REASON = ("这份是{label}（备用起草模型）写的，她这次发了图片或文件：它看图可能认错款式、颜色，或者说错有没有货，"
+                           "要人看过图再发")
+PROVIDER_PICTURE_LINE = ("【这一份由备用起草模型起草，她这次发了图片】看不清图、或者认不准是哪一款时，回复里只请她再发一张清楚的"
+                         "（整顶帽子、正面、光线亮一点），不说有没有、有没有货，也不说颜色；这份草稿一定先给运营看。")
+PROVIDER_OLD_BOT = ("这一份带图片，是夜里 / 自动模式的任务，要交给{label}起草；Windows 上的机器人{why}，不知道会不会让它自己发出去："
+                    "这份没起草（先更新 Windows 上的机器人，或者关掉 config.json 的 prm_provider）")
+
+
+def provider_settings(settings: dict) -> tuple:
+    """config.json ``prm_provider`` checked: ``(None, "")`` when it is off (absent, not a dict, ``enabled`` not true),
+    ``(cfg, "")`` when it can be used, ``(None, why)`` when it is on and something is wrong (the draft job fails with
+    that reason; ``--check`` says it).  ``cfg``: ``label``, ``base_url``, ``key_file`` (a path: the key is read only by
+    ``provider_key``, at each job), ``model``, ``small_model``, ``config_dir``.  ``base_url`` is https (http only to
+    this machine itself)."""
+    raw = settings.get("prm_provider")
+    if not isinstance(raw, dict) or raw.get("enabled") is not True:
+        return None, ""
+    cfg = {**PROVIDER_DEFAULTS, **{k: v for k, v in raw.items() if isinstance(v, str) and v.strip()}}
+    label = str(cfg["label"]).strip()
+    if not _PROVIDER_LABEL.match(label):
+        return None, "prm_provider.label 要是 20 个字以内的一行字"
+    url = str(cfg.get("base_url") or "").strip().rstrip("/")
+    parts = urllib.parse.urlsplit(url)
+    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if not parts.hostname or parts.scheme not in ("https", "http") or (parts.scheme == "http" and not local) \
+            or parts.username or parts.password or parts.query or parts.fragment:
+        return None, f"prm_provider.base_url 要是 https:// 开头的地址（现在是「{_short(_without_password(url), 80)}」）"
+    for key in ("model", "small_model"):
+        if not _PROVIDER_MODEL.match(str(cfg[key]).strip()):
+            return None, f"prm_provider.{key} 不像模型名（「{_short(cfg[key], 80)}」）"
+    key_file = str(cfg.get("key_file") or "").strip()
+    if not key_file:
+        return None, "prm_provider.key_file 没写：密钥放在单独的文件里（第一行），这里写文件的路径"
+    folder = str(cfg.get("config_dir") or "").strip() or str(HOME_DIR / PROVIDER_CONFIG_DIR)
+    return {"label": label, "base_url": url, "key_file": os.path.expanduser(key_file),
+            "model": str(cfg["model"]).strip(), "small_model": str(cfg["small_model"]).strip(),
+            "config_dir": os.path.expanduser(folder)}, ""
+
+
+def provider_key(cfg: dict) -> tuple:
+    """``(key, "")`` from the first line of ``cfg["key_file"]``, or ``(None, why)``: missing, unreadable, empty, not one
+    word of printable ASCII, or (POSIX) readable by others (``oscompat.private_file_problem``).  The reason names the
+    file, never what is in it."""
+    path = cfg["key_file"]
+    problem = oscompat.private_file_problem(path)
+    if problem:
+        return None, f"密钥文件 {path} {problem}"
+    try:
+        with open(path, encoding="utf-8") as f:
+            first = f.readline().strip()
+    except (OSError, UnicodeError) as e:
+        return None, f"密钥文件 {path} 读不了（{getattr(e, 'strerror', None) or type(e).__name__}）"
+    if not first:
+        return None, f"密钥文件 {path} 的第一行是空的"
+    if not re.fullmatch(r"[\x21-\x7e]{8,512}", first):
+        return None, f"密钥文件 {path} 的第一行不像一个密钥（要一整串字母数字，没有空格）"
+    return first, ""
+
+
+def provider_env(cfg: dict, key: str, environ=None) -> tuple:
+    """claude's environment for a draft by the provider: ``(added, dropped)`` for ``run_claude`` (``env_extra`` and
+    ``env_drop``).  Added: the endpoint, the key (ANTHROPIC_AUTH_TOKEN), the model for every tier
+    (``ANTHROPIC_MODEL``, the opus and sonnet defaults; haiku's ``small_model``) and its own CLAUDE_CONFIG_DIR (made,
+    0700).  Dropped: whatever of ``environ`` (this process's) would take another login or route there
+    (``PROVIDER_DROPPED*``) and the proxies, either case."""
+    environ = os.environ if environ is None else environ
+    os.makedirs(cfg["config_dir"], mode=0o700, exist_ok=True)
+    proxies = {k.lower() for k in PROXY_PASSED}
+    dropped = tuple(k for k in environ if k.startswith(PROVIDER_DROPPED_PREFIXES) or k in PROVIDER_DROPPED
+                    or k.lower() in proxies)
+    added = {"ANTHROPIC_BASE_URL": cfg["base_url"], "ANTHROPIC_AUTH_TOKEN": key,
+             "ANTHROPIC_MODEL": cfg["model"], "ANTHROPIC_DEFAULT_OPUS_MODEL": cfg["model"],
+             "ANTHROPIC_DEFAULT_SONNET_MODEL": cfg["model"], "ANTHROPIC_DEFAULT_HAIKU_MODEL": cfg["small_model"],
+             "CLAUDE_CONFIG_DIR": cfg["config_dir"]}
+    return added, dropped
+
+
+def provider_line(settings: dict) -> str:
+    """``--check``'s line on the provider (never the key: only whether its file is there and private)."""
+    cfg, problem = provider_settings(settings)
+    if cfg is None:
+        return ("prm drafts' model (prm_provider): off (drafts by Claude, as configured)" if not problem
+                else f"prm drafts' model (prm_provider): ON BUT NOT USABLE: {problem} (draft jobs fail with this)")
+    _, why = provider_key(cfg)
+    return (f"prm drafts' model (prm_provider): {cfg['label']} {cfg['model']} (small: {cfg['small_model']}) at "
+            f"{cfg['base_url']}; key file {cfg['key_file']}: " + (why or "found") + f"; CLAUDE_CONFIG_DIR "
+            f"{cfg['config_dir']}; no proxy; cc tasks stay with Claude")
+
+
+def provider_hold_problem(client) -> str:
+    """"" when the bot keeps a draft marked ``hold`` waiting for a person (``RelayClient.bot_holds``), else why that is
+    not known: it is older than that, or it could not be asked (three asks)."""
+    try:
+        holds = client.bot_holds()
+    except Exception as e:                               # (the link down: not known, so not to be trusted)
+        return f"连着几次都问不到（{_short(e, 80)}）"
+    return "" if holds else "比这台电脑的 worker 旧（不认 hold）"
+
+
+def provider_failure(cfg: dict, run: dict, data, error: str) -> str:
+    """A failed draft by the provider, in plain words for the operator (the bot's 「草稿没写成：…」): the key refused, no
+    money left, too many requests, a model the endpoint does not know, the endpoint unreachable or failing; else what
+    the run said, cut short.  ``error``: ``summarize_prm``'s (kept for a stop of the worker's own: a cancel, a
+    timeout)."""
+    if run.get("stopped"):
+        return error
+    said = " ".join(str(x) for x in ((data or {}).get("result"), run.get("stderr"), run.get("stdout") if data is None
+                                     else "") if x)
+    low = said.lower()
+    label = cfg["label"]
+    if re.search(r"\b401\b|authentication|invalid api key|invalid x-api-key|unauthori[sz]ed|incorrect api key", low):
+        return f"{label} 不认这个密钥（401）：换 {cfg['key_file']} 里的密钥"
+    if re.search(r"\b402\b|insufficient[ _]balance|余额不足", low):
+        return f"{label} 账户余额不足（402）：充值以后再起草"
+    if re.search(r"\b403\b|forbidden|permission[ _]denied", low):
+        return f"{label} 拒绝了请求（403）：看这个密钥有没有权限"
+    if re.search(r"\b429\b|rate[ _]limit|too many requests", low):
+        return f"{label} 说请求太多（429）：过几分钟再试"
+    if "model" in low and re.search(r"\b(?:400|404)\b|not[ _]exist|not[ _]found|invalid[ _]model|unknown[ _]model|"
+                                    r"does not support|not supported", low):
+        return f"{label} 不认模型名「{cfg['model']}」：改 config.json 的 prm_provider.model"
+    if re.search(r"connection error|econnrefused|enotfound|etimedout|econnreset|getaddrinfo|unable to connect|"
+                 r"fetch failed|socket hang up|network|timed? ?out|certificate", low):
+        return f"连不上 {label}（{cfg['base_url']}）：看这台电脑的网络（不经代理）"
+    if re.search(r"\b5\d\d\b|overloaded|internal server error|service unavailable|bad gateway", low):
+        return f"{label} 服务端出错：过一会儿再试（{_short(said, 120)}）"
+    return f"{label} 起草没成：{error}" + (f"（{_short(said, 160)}）" if said and said not in error else "")
+
+
+def _without_key(value, key: str):
+    """``value`` (text, or a run's dict of texts) with ``key`` replaced by *** (it never should be there; never sent on)."""
+    if not key:
+        return value
+    if isinstance(value, dict):
+        return {k: _without_key(v, key) for k, v in value.items()}
+    return value.replace(key, "***") if isinstance(value, str) else value
+
+
 def address_kind(host: str) -> str:
     """The network the bot is on (as src/relay/link.py on Windows): ``loopback`` / ``lan`` /
     ``tailscale`` / ``public``; a name is looked up first (a Tailscale machine name is fine),
@@ -1596,10 +1806,15 @@ def prm_schema(cards: bool = False) -> dict:
     return {**PRM_SCHEMA, "properties": {**PRM_SCHEMA["properties"], "handcards": handcards.REQUEST_SCHEMA}}
 
 
-def prm_claude_command(settings: dict, cards: bool = False) -> list[str]:
+def prm_claude_command(settings: dict, cards: bool = False, provider: dict | None = None) -> list[str]:
     """claude for a prm job: the restricted tool set, no settings/MCP/commands from this Mac,
     nothing saved, the guard hook, and the answer as JSON (``prm_schema``: ``cards`` adds 直播手卡's
-    request).  ``extra_args`` are NOT added (they could give tools back)."""
+    request).  ``extra_args`` are NOT added (they could give tools back).  ``provider`` (``provider_settings``: the
+    drafts by another endpoint): ``--model`` is its model, and no ``--max-budget-usd`` (claude estimates the cost by
+    Claude's prices: of another model it means nothing); without it the command is as before."""
+    if provider is not None:
+        return prm_claude_command({**settings, "prm_max_budget_usd": 0, "max_budget_usd": 0,
+                                   "prm_model": provider["model"]}, cards=cards)
     cmd = [
         find_claude(settings.get("claude_bin", "")), "-p", "--output-format", "stream-json", "--verbose",
         "--input-format", "stream-json",
@@ -2412,12 +2627,13 @@ def hand_reply_line(meta: dict) -> str:
 
 
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
-               card_rule: str = "", card_ask: str = "", mac_context: str = "") -> str:
+               card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
     rule lines, <photo_matches> and <sample_status> (``prm_context``; "" for none), after the attachments, right before
-    her message.  A draft in a 老板拉的群 (``meta.channel == "group"``, 功能 U) also says so
+    her message; ``picture_note``: the line of a picture job drafted by the other model (``PROVIDER_PICTURE_LINE``,
+    right after the attachments; "" for none).  A draft in a 老板拉的群 (``meta.channel == "group"``, 功能 U) also says so
     (``boss_group_line``, right after the deal's line; then ``her_side_line`` when her side's other people are drafted
     too), hears the others' lines (``group_context_block``, after our
     replies and the invite background, before the rest) and has the group's own opening wording; it has no 三方群
@@ -2499,6 +2715,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         lines.append("达人这次还发来了附件（用 Read 打开，图片可以直接看）：" + "、".join(got))
     if failed:
         lines.append("还有附件没能从 Windows 取到：" + "、".join(failed))
+    if picture_note:                                     # (备用起草模型 and her picture: ``PROVIDER_PICTURE_LINE``)
+        lines.append(picture_note)
     if mac_context:
         lines.append(mac_context)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):
@@ -2798,7 +3016,31 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         if stale:                                        # (a catalogue too old: no model run either)
             log.warning("#%s 做手卡 not run: %s", job["id"], stale)
             return {"ok": False, "text": "", "error": stale, "duration_s": 0}
-    log.info("#%s prm start: party %s (%d chars)", job["id"], party_id, len(str(job.get("text") or "")))
+    # 备用起草模型 (config.json prm_provider): checked before anything is fetched; off: none of this happens
+    provider, why = provider_settings(settings)
+    key = None
+    if provider is None and why:
+        log.warning("#%s prm job not run: prm_provider: %s", job["id"], why)
+        return {"ok": False, "text": "", "error": f"备用起草模型没配好：{why}", "duration_s": 0}
+    if provider is not None:
+        key, why = provider_key(provider)
+        if key is None:
+            log.warning("#%s prm job not run: prm_provider: %s", job["id"], why)
+            return {"ok": False, "text": "", "error": f"备用起草模型（{provider['label']}）用不了：{why}",
+                    "duration_s": 0}
+    pictures = provider is not None and any(isinstance(f, dict) for f in job.get("files") or [])
+    if pictures and isinstance(meta.get("night"), dict):
+        # a picture job under the night's (or 自动模式's) rules: its forced 要注意 keeps it waiting only with a bot that
+        # knows ``hold`` (an older one may send a flagged draft as a holding line by itself, src/prm/gates.py)
+        older = provider_hold_problem(client)
+        if older:
+            log.warning("#%s prm job not run: a picture job at night for %s, and the bot %s", job["id"],
+                        provider["label"], older)
+            return {"ok": False, "text": "", "error": PROVIDER_OLD_BOT.format(label=provider["label"], why=older),
+                    "duration_s": 0}
+    log.info("#%s prm start: party %s (%d chars)%s", job["id"], party_id, len(str(job.get("text") or "")),
+             f" by {provider['label']} {provider['model']}" + (" with a picture: it waits for a person" if pictures
+                                                                else "") if provider is not None else "")
     case_rel = ensure_case_file(workspace, party_id, str(meta.get("name") or ""))
     got, failed = fetch_prm_files(client, job, workspace)
     invite = invite_block(settings, meta.get("creator"))      # (a 百应 draft too: the bot gives her 抖音号 with it)
@@ -2809,18 +3051,26 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     context = prm_context(settings, job, meta, workspace, got, client)       # PRM_DRAFT_CONTEXT; None without it
     task = {**job, "text": prm_prompt(job, party_id, str(meta.get("name") or ""), case_rel, got, failed, invite=invite,
                                       card_rule=card_rule, card_ask=card_ask,
-                                      mac_context=context.text if context is not None else "")}
+                                      mac_context=context.text if context is not None else "",
+                                      picture_note=PROVIDER_PICTURE_LINE if pictures else "")}
     timeout = float(settings.get("prm_timeout_min") or 10)
-    proxy = proxy_env()
-    if proxy:
-        log.info("#%s prm: the proxy of %s goes to claude (%s)", job["id"], claude_settings_path(), ", ".join(proxy))
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
+    env_extra = {"PRM_WORKSPACE": str(workspace), "PRM_PARTY_ID": str(party_id), "PRM_JOB_ID": str(int(job["id"]))}
+    dropped: tuple = ()
+    if provider is None:
+        proxy = proxy_env()
+        if proxy:
+            log.info("#%s prm: the proxy of %s goes to claude (%s)", job["id"], claude_settings_path(), ", ".join(proxy))
+        env_extra.update(proxy)
+    else:                                                # (its own endpoint, key and config folder; no proxy)
+        added, dropped = provider_env(provider, key)
+        env_extra.update(added)
     run = run_claude({**settings, "timeout_min": timeout}, task, workspace, client, stopper, None,
-                     cmd=prm_claude_command(settings, cards=bool(card_rule)), wrap=prm_followup,
-                     env_extra={"PRM_WORKSPACE": str(workspace), "PRM_PARTY_ID": str(party_id),
-                                "PRM_JOB_ID": str(int(job["id"])), **proxy},
+                     cmd=prm_claude_command(settings, cards=bool(card_rule), provider=provider), wrap=prm_followup,
+                     env_extra=env_extra, env_drop=dropped,
                      review=handcards_review if card_rule else None)
+    run = _without_key(run, key)
     data = parse_output(run["stdout"])
     answers = structured_events(run["stdout"]) if run.get("reasked") else []
     if answers and run["stopped"] not in ("cancelled", "worker_stopped") and (
@@ -2838,6 +3088,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             log.info("#%s the turn asked again did not end well (%s) and a line of hers came after the last answer: "
                      "the job fails as before", job["id"], how)
     result = summarize_prm(run, data, {**settings, "prm_timeout_min": timeout})
+    if not result["ok"] and provider is not None:       # (in plain words: the key refused, the endpoint down …)
+        result["error"] = provider_failure(provider, run, data, str(result.get("error") or ""))
     if result["ok"]:
         draft = json.loads(result["text"])
         request = draft.pop("handcards", None)           # 直播手卡: made below, after the draft's own files
@@ -2890,6 +3142,14 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         draft.pop("photo_held", None)
         draft.pop("photo_confirmed", None)
         draft.pop("photo_hats", None)
+        draft.pop("hold", None)
+        if pictures:
+            # 备用起草模型 and her picture: it waits for a person, whatever the gate, the 下班时段 or 自动模式 say (``hold``:
+            # the bot's HOLD_HEALTH_KEY; ``needs_attention`` and the reason first for an older one and the card)
+            said = PROVIDER_PICTURE_REASON.format(label=provider["label"])
+            draft["needs_attention"] = True
+            draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)
+            draft["hold"] = said
         if buyin:
             pass                                         # no preview: the bot drops a 百应 draft's action unrun
         elif draft.get("platform_action") is not None:
@@ -4379,6 +4639,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             mine = [k for k in PROXY_KEYS if os.environ.get(k) or os.environ.get(k.lower())]
             print("prm jobs' proxy: " + (f"this shell's ({', '.join(mine)})" if mine else "none"))
+        print(provider_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()
@@ -4390,6 +4651,10 @@ def main(argv: list[str] | None = None) -> int:
                 knows = features is not None and platforms.CHANNEL_FEATURE in features
                 print(f"bot knows 专属链接 the shop's way ({platforms.CHANNEL_FEATURE}): "
                       + ("yes" if knows else "no: drafts get no dy.channel_goods (update the bot on Windows first)"))
+            if provider_settings(settings)[0] is not None:
+                older = provider_hold_problem(client)
+                print(f"bot keeps the other model's picture drafts waiting (health {HOLD_HEALTH_KEY!r}): "
+                      + ("yes" if not older else f"no ({older}): such a draft at night / in 自动模式 is not made"))
         except urllib.error.HTTPError as e:
             print(f"bot {settings['relay_url']}: HTTP {e.code}" + (" (token wrong)" if e.code == 401 else ""))
             return 1

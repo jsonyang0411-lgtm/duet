@@ -31,6 +31,10 @@ than ``FORM_LIMITS``, say) loses the action, not the draft: ``platform_refused``
 ask this bot what it knows (GET /relay/health, review 2026-11-09 N1) leaves a 专属链接 out and says so:
 ``platform_held`` is ``PLATFORM_UNASKED`` (anything else there is ignored).
 
+``hold`` (2026-11-18) is a reason the Mac gives for a draft that must wait for a person whatever its kind's gate, the
+下班时段, 自动模式 or 开场白自动发 would do (``Draft.hold``): the worker's 备用起草模型 drafting a job with her picture.
+This bot says it keeps it (GET /relay/health ``"hold": true``, ``HOLD_HEALTH_KEY``); an older one ignores the key.
+
 This side is where it is trusted or not: ``parse_draft`` validates instead of
 repairing; anything it cannot use raises ``DraftError`` and nothing is drafted.
 """
@@ -56,6 +60,11 @@ MAX_SLOTS = 30
 MAX_ATTACHMENTS = 9
 # The worker could not ask the bot whether it knows 专属链接 the shop's way: the action was left out (``platform_held``).
 PLATFORM_UNASKED = "unasked"
+# The worker's word for a draft that waits for a person whatever else would send it (``Draft.hold``); this bot says it
+# knows it with GET /relay/health ``{"hold": true}`` (the PRM service sets ``ClaudeRelay.keeps_hold``;
+# tools/claude_relay/worker.py ``HOLD_HEALTH_KEY``, the same word).
+HOLD_HEALTH_KEY = "hold"
+HOLD_CHARS = 200
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
 # The schema the worker hands to ``claude --json-schema`` (the same rules as below).
@@ -122,6 +131,9 @@ class Draft:
     # Where an operator sees each held code (its ``photo_hats``, 2026-11-10: draft_context.hat_marks); None: an older
     # worker's answer without it (the bot reads the preview's words instead).
     photo_hats: Optional[list] = None
+    # Why it waits for a person whatever its gate, the 下班时段, 自动模式 or 开场白自动发 would do (the Mac's ``hold``:
+    # a picture job drafted by the 备用起草模型); "" = nothing of it.
+    hold: str = ""
 
 
 def _text(value, limit: int) -> str:
@@ -216,4 +228,5 @@ def parse_draft(raw: str) -> Draft:
         photo_confirmed=(draft_context.codes_of(data, draft_context.PHOTO_CONFIRMED) if draft_context.gated_of(data)
                          else []),
         photo_hats=draft_context.hat_marks(data) if draft_context.gated_of(data) else None,
+        hold=" ".join(data["hold"].split())[:HOLD_CHARS] if isinstance(data.get("hold"), str) else "",
     )

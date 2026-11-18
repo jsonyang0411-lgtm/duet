@@ -177,6 +177,30 @@ python3 tools/claude_relay/peek.py read <名字或 ref> [--last 30] [--before <�
 - 草稿任务的 claude 带着 `--restricted`，不读 `~/.claude/settings.json`，所以那里 `env` 里配的代理它也看不到。这台 Mac 要靠代理才能连上 Claude 时（直连会报 `403 Request not allowed`），worker 会把那份设置里的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` 交给草稿任务的 claude；前提是 worker 自己的环境里没有代理（有就用它自己的）。设置文件的位置跟着 `CLAUDE_CONFIG_DIR` 走。别的设置一项都不带；worker 连 Windows 机器人照旧不走代理。`--check` 会多一行 `prm jobs' proxy: …`。
 - 每个草稿任务的完整输出在 `~/.claude-relay/logs/prm/`，保留 7 天（里面有达人的原话）。达人发来的图片（`inbox/`）也是 7 天，每个 prm 任务开始时（每小时的寄样单查询、百应私信那种也算）和写草稿的 worker 启动时都会清一次。
 
+### 备用起草模型（`prm_provider`，默认关；2026-11-18）
+
+达人草稿可以换成另一个兼容 Anthropic 接口的模型来写（现在定的是 DeepSeek 的 `deepseek-flash`：它能看图；`deepseek-v4-pro` 看不了图，不用）。还是同一个 Claude Code、同一套守卫、`--json-schema` 和提示，只换地址、密钥、模型和它自己的 Claude 配置目录。**cc 任务永远用 Claude。** 不写这一段、或者 `enabled` 不是 `true`：草稿任务的命令行、环境、提示和以前一字不差（旧路径，出问题时退回来就是把它关掉、重启 worker）。
+
+```
+"prm_provider": {
+  "enabled": true,
+  "label": "DeepSeek",
+  "base_url": "https://api.deepseek.com/anthropic",
+  "key_file": "~/.claude-relay/deepseek.key",
+  "model": "deepseek-flash[1m]",
+  "small_model": "deepseek-flash",
+  "config_dir": "~/.claude-relay/claude-deepseek"
+}
+```
+
+- 密钥只放在 `key_file` 那个文件里（第一行，别的行不读）；在 Mac / Linux 上要 `chmod 600`，别人能读就不用、草稿任务失败并说明。密钥只进草稿任务 claude 的环境（`ANTHROPIC_AUTH_TOKEN`），不进 config.json、命令行、日志和错误；万一 claude 的输出里出现它，worker 换成 `***` 再存日志、交给机器人。
+- 交给 claude 的环境：`ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL` 和 opus / sonnet 两档的默认模型都是 `model`，haiku 一档是 `small_model`，`CLAUDE_CONFIG_DIR` 是 `config_dir`（没有就建，0700；不写就是 `~/.claude-relay/claude-provider`）：这台电脑上别的 Claude 登录不受影响。worker 自己环境里的 `ANTHROPIC_*`、`CLAUDE_CODE_OAUTH_TOKEN` 这类别的登录方式和代理（`HTTP(S)_PROXY`、`ALL_PROXY`、`NO_PROXY`，大小写都算）一律不交给它；Claude Code 设置里的代理也不交（DeepSeek 直连）。`CLAUDE_CODE_GIT_BASH_PATH` 这类照旧。
+- 命令行只有两处不同：`--model` 是 `model`（不是 `prm_model`：`claude-opus-…` 到了 DeepSeek 会被换成看不了图的 v4-pro），没有 `--max-budget-usd`（Claude Code 按 Claude 的价钱估花费，换了模型不准）。
+- **她这次发了图片（或文件）的草稿一律等人**：worker 把它标「要注意」，原因开头是「这份是 DeepSeek（备用起草模型）写的，她这次发了图片或文件：…要人看过图再发」，再带 `"hold"`：新版机器人据此不让它按门槛、下班时段、自动模式、开场白自动发出去（卡片上写着原因）。提示里多一行：看不清图、认不准是哪一款时只请她再发一张清楚的，不说有没有、有没有货，也不说颜色。为什么：2026-11-18 在这套流程里测 flash 82 次，格式和红线都过了，但看帽子照片两次认错款、说「有货」，看不清的图也说「有」；而下班时段 / 自动模式下，要注意的草稿只要是一句稳妥的过渡话就会自己发出去（`gates.night_holding_problem` 拦不住「这款有货的，我确认一下再回您」）。
+- 机器人旧（`/relay/health` 里没有 `"hold": true`，或者连问三次都问不到）时，夜里 / 自动模式下的带图任务不交给备用模型起草：任务失败，原因写「Windows 上的机器人比这台电脑的 worker 旧（不认 hold）…」；白天的照常起草、标「要注意」（白天要注意的草稿本来就等人）。所以先更新机器人。
+- 出错时任务失败，合作单上的「草稿没写成」写的是人话：「DeepSeek 不认这个密钥（401）」「DeepSeek 账户余额不足（402）」「DeepSeek 说请求太多（429）」「DeepSeek 不认模型名「…」」「连不上 DeepSeek（地址）」「DeepSeek 服务端出错」；配错了（地址不是 https、模型名不像、没写 `key_file`、密钥文件读不了 / 空的 / 别人能读）也是失败并说明，不跑模型。
+- `--check` 多一行 `prm drafts' model (prm_provider): …`（模型、地址、密钥文件找没找到、配置目录；不打印密钥），机器人在线时还有一行「bot keeps the other model's picture drafts waiting」yes / no。
+
 ### 运营亲手回复：自动人工接管
 
 运营用机器人这个微信号（手机或电脑上）亲手回了已登记的达人，Windows 机器人会在数据库里看到这条自己发出的消息。机器人能分出哪条是它自己发的（刚批准发出的草稿、「稍等」回复、素材文件），这些不算接管，只把草稿标成「已确认」（在微信里看到了）。

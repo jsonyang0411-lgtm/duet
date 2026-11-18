@@ -185,6 +185,9 @@ class ClaudeRelay:
         # What this bot announces to the workers besides its job kinds (GET /relay/health ``features``): the PRM
         # service adds platforms.CHANNEL_FEATURE (a worker puts no 专属链接 into a draft for a bot without it).
         self.features: list[str] = []
+        # The PRM service sets it: GET /relay/health then says ``"hold": true`` (it keeps a draft the Mac marks
+        # ``hold`` waiting for a person, src/prm/result.py ``HOLD_HEALTH_KEY``); without PRM the answer is as before.
+        self.keeps_hold = False
         # What the Mac worker said it offers (X-Relay-Projects on GET /relay/next).
         self._worker_projects: list[str] | None = None
         self._worker_default = ""

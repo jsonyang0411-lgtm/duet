@@ -1718,6 +1718,11 @@ class PrmService:
         features = getattr(relay, "features", None)
         if isinstance(features, list) and platforms.CHANNEL_FEATURE not in features:
             features.append(platforms.CHANNEL_FEATURE)
+        # ... and that it keeps a draft the Mac marks ``hold`` waiting for a person (GET /relay/health ``"hold": true``,
+        # result.HOLD_HEALTH_KEY: a picture job the 备用起草模型 drafted; a newer Mac makes no such draft at night for
+        # an older bot)
+        if hasattr(relay, "keeps_hold"):
+            relay.keeps_hold = True
         self._store = store if store is not None else PrmStore(config.prm_db)
         self._store.seed_gates(gates.DEFAULT_GATES)
         self._send = send
@@ -4475,6 +4480,9 @@ class PrmService:
         # always waits for a person, whatever the gate, the 下班时段, 自动模式 or PRM_LINKED_GROUPS_AUTO say
         if self._side_line_in(job):
             hand_held = HER_SIDE_HELD
+        # the Mac's ``hold`` (a picture job the 备用起草模型 drafted, 2026-11-18): the same, its own reason on the card
+        if draft.hold and not hand_held:
+            hand_held = draft.hold
         if draft.platform is not None:
             # A platform write: always a person's decision (8.1's gates do not apply).
             state = (SUPERSEDED if mode != COPILOT or handed_on or (newer is not None and newer["id"] > job["id"])
@@ -4568,7 +4576,7 @@ class PrmService:
             packet_meta[AUTO_MODE] = True              # 自动模式 by day sent or held it: the console and the record say so
         if night_held:
             packet_meta["night_held"] = night_held[:200]
-        if hand_held in SHOWN_HOLDS and state == PENDING:
+        if (hand_held in SHOWN_HOLDS or (draft.hold and hand_held == draft.hold)) and state == PENDING:
             packet_meta["hold"] = hand_held[:200]       # (review 2026-11-11 #1, #2: why it waits, by day too)
         if unheard and state == PENDING:
             packet_meta["hold"] = KEPT_UNHEARD_HELD     # (why it waits; with lines of hers drafted again at once below)

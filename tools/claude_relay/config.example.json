@@ -40,5 +40,14 @@
       "descs": {},
       "min_stock": 1
     }
+  },
+  "prm_provider": {
+    "enabled": false,
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "key_file": "~/.claude-relay/deepseek.key",
+    "model": "deepseek-flash[1m]",
+    "small_model": "deepseek-flash",
+    "config_dir": "~/.claude-relay/claude-deepseek"
   }
 }

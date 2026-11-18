@@ -140,8 +140,11 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         if url.path == "/relay/health":
-            self._json(200, {"ok": True, "kinds": list(KINDS), "operator_files": True,
-                             "features": [str(f) for f in getattr(self.relay, "features", None) or []]})
+            answer = {"ok": True, "kinds": list(KINDS), "operator_files": True,
+                      "features": [str(f) for f in getattr(self.relay, "features", None) or []]}
+            if getattr(self.relay, "keeps_hold", False) is True:     # (the PRM service: a Mac's ``hold`` draft waits)
+                answer["hold"] = True
+            self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)
             try:
