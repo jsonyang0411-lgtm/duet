@@ -379,7 +379,8 @@ class AdvancedPostTests(_TempEnv):
         field = prm["fields"][keys.index("PRM_SAMPLE_SITE_TIERS")]
         self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "选款链接按档位定能选几顶"))
         self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
-        for said in ("PRM_SAMPLE_SITE_MIN", "一档「3 款」最多选 3 顶", "开不开专场、哪天播", "「无销售数据」", "WECHAT_BACKEND=edge"):
+        for said in ("PRM_SAMPLE_SITE_MIN", "一档「3 款」最多选 3 顶", "开不开专场、哪天播", "「无销售数据」", "请 worker 查",
+                     "一分钟后再点一次"):
             self.assertIn(said, field["help"])
         status, body = _request("/api/advanced", "POST", {"values": {"PRM_SAMPLE_SITE_TIERS": "maybe"}})
         self.assertFalse(body["ok"])

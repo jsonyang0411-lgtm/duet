@@ -137,9 +137,9 @@ from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
 from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
-from .sample_site import (LINK as SITE_LINK, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER, ORDER_OP as SITE_ORDER_OP,
-                          PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link, link_card as site_link_card,
-                          link_note as site_link_note, picked as site_picked)
+from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
+                          ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
+                          link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
     DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NO_REPLY, NOTICE_CHARS, PAUSED, PENDING,
@@ -4261,6 +4261,8 @@ class PrmService:
             return self._on_sample_status(job, meta)
         if meta.get("op") == BUYIN_OP:                  # the new 百应 private messages: drafts come of them, not of it
             return self._on_buyin_inbox(job, meta)
+        if meta.get("op") == SITE_LOOKUP_OP:            # 选款网站按档位: one account's 档位, no creator, no draft
+            return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
         try:
@@ -8649,6 +8651,7 @@ class PrmService:
         self.sweep_buyin()
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
+        self.sample_site.sweep_tiers()                 # PRM_SAMPLE_SITE_TIERS (co-pilot): one 档位 looked up (when due)
         now = self._clock()
         if now - self._last_retention >= RETENTION_CHECK_SEC:
             self._last_retention = now

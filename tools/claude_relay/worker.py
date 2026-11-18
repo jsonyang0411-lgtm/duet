@@ -2769,6 +2769,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_buyin_inbox_job(settings, job, client, meta)
     if meta.get("op") == "site_pull":            # 选款网站: the new submissions; no creator, no model, no workspace
         return do_site_pull_job(settings, job, client, meta)
+    if meta.get("op") == "tier_lookup":          # 选款网站按档位: one account's 档位 in 聚水潭; no creator, no model
+        return do_tier_lookup_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
     if workspace is None:
         log.warning("#%s prm job not run: %s", job["id"], problem)
@@ -3392,6 +3394,34 @@ def do_sample_status_job(settings: dict, job: dict, client: RelayClient, meta: d
               else f"; ours made by hand not read ({(result.get('mine_stopped') or {}).get('verdict')})" if mine
               else ""),
              f"; stopped ({stopped.get('verdict')}, exit {stopped.get('exit_code')})" if stopped else "")
+    return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+def do_tier_lookup_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "tier_lookup"`` (the bot's PRM_SAMPLE_SITE_TIERS, 2026-11-18): one creator account's sales bands in
+    聚水潭 (``meta.platform`` DY / XHS, ``meta.account`` her 抖音号 / 小红书号: nothing else of her comes), without the
+    model: one `jst lookup` (read-only, ``--expect-uid``) under the platform CLI lock (``platforms.daren_lookup``).  The
+    answer is ``platforms.lookup_result``: found or not, the two bands ``tiers.tier_of`` reads; a login lapsed (77), a
+    risk wall (76), another sub-account (79), the lock not to be had go back in ``stopped``; nothing is tried again here
+    (the bot asks again later, one look-up at a time).  The log has the platform and how it went, never the account."""
+    if platforms is None:
+        return {"ok": False, "text": "", "error": "这台电脑的 worker 没有平台模块（src/prm/platforms.py）",
+                "duration_s": 0}
+    started = time.monotonic()
+    platform, account = str(meta.get("platform") or ""), str(meta.get("account") or "")
+    cfg = platforms.config(settings)
+    beat = _platform_heartbeat(client, int(job["id"]), "查达人档位")
+    try:
+        with _cli_lock(beat):
+            result = platforms.daren_lookup(cfg, platform, account, heartbeat=beat)
+    except (TimeoutError, platforms.Cancelled) as e:     # another platform command kept the lock, or a cancel
+        verdict = "cancelled" if isinstance(e, platforms.Cancelled) else "busy"
+        result = platforms.lookup_result(platform.strip().upper(), account.strip(),
+                                         stopped={"verdict": verdict, "exit_code": None, "message": str(e)})
+    stopped = result.get("stopped") or {}
+    log.info("#%s tier lookup (%s): %s", job["id"], result.get("platform"),
+             f"stopped ({stopped.get('verdict')}, exit {stopped.get('exit_code')})" if stopped
+             else "found" if result.get("found") else "not found")
     return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
 
 

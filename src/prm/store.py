@@ -288,6 +288,24 @@ CREATE TABLE IF NOT EXISTS prm_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+-- 选款网站按档位 (src/prm/sample_site.py, PRM_SAMPLE_SITE_TIERS) on a bot whose 达人名单 does not look 档位 up itself (the
+-- co-pilot): what the worker's 聚水潭 look-up (op tier_lookup) said of one platform account (account: lower case).
+-- tier / label / tier_at: the last 档位 found (tiers.tier_of) and when; verdict / note / checked_at: how the last try
+-- went (ok | not_found | login | wall | wrong_account | unavailable | invalid | old_worker | error); job_id / asked_at:
+-- the last look-up queued.  Nothing of her but the account and its sales band.
+CREATE TABLE IF NOT EXISTS creator_tiers (
+    platform TEXT NOT NULL,
+    account TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    tier_at REAL,
+    verdict TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    checked_at REAL,
+    job_id INTEGER,
+    asked_at REAL,
+    PRIMARY KEY (platform, account)
+);
 -- 选款网站 (src/prm/sample_site.py, PRM_SAMPLE_SITE_MIN): one row a submission the Mac took from the site, by the
 -- site's own id.  No receiver here (it is in the order's job and draft, as any sample order's); ``account`` is the
 -- 抖音号 she typed (a general link's: who she is).  state: queued (its order's job is with the Mac) | drafted (its
@@ -1901,6 +1919,41 @@ class PrmStore:
             cur = self._conn.execute(
                 f"UPDATE site_orders SET acked = 1, updated_at = ? WHERE acked = 0 AND id IN ({', '.join('?' * len(ids))})",
                 (now, *ids))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 选款网站按档位 (PRM_SAMPLE_SITE_TIERS, src/prm/sample_site.py) ──────────────────────────
+
+    CREATOR_TIER_FIELDS = ("tier", "label", "tier_at", "verdict", "note", "checked_at", "job_id", "asked_at")
+
+    def creator_tier(self, platform: str, account: str) -> Optional[dict]:
+        """What the last 档位 look-up of this account said (any case), or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM creator_tiers WHERE platform = ? AND account = ?",
+                                     (str(platform), str(account).strip().lower())).fetchone()
+        return dict(row) if row else None
+
+    def save_creator_tier(self, platform: str, account: str, **fields) -> dict:
+        """Write an account's row (made when it is not there; ``fields``: ``CREATOR_TIER_FIELDS``); returns it."""
+        unknown = set(fields) - set(self.CREATOR_TIER_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown creator tier fields: {sorted(unknown)}")
+        key = (str(platform), str(account).strip().lower())
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO creator_tiers (platform, account) VALUES (?, ?)", key)
+            if fields:
+                self._conn.execute(
+                    f"UPDATE creator_tiers SET {', '.join(f'{k} = ?' for k in fields)} WHERE platform = ? AND account = ?",
+                    (*fields.values(), *key))
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM creator_tiers WHERE platform = ? AND account = ?", key).fetchone()
+        return dict(row)
+
+    def drop_creator_tiers(self, before: float) -> int:
+        """Forget the accounts neither looked up nor asked about since ``before``; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM creator_tiers WHERE COALESCE(checked_at, asked_at, 0) < ?",
+                                     (float(before),))
             self._conn.commit()
             return cur.rowcount
 

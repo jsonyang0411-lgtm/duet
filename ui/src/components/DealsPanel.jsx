@@ -288,7 +288,8 @@ function PartiesCard({ d, open, setOpen, expanded, setExpanded, onDone }) {
 
 /** 「发选款链接」 (2026-11-13).  PRM_SAMPLE_SITE_TIERS (2026-11-18): the deal's ``site_tier`` says her 档位 and how many
  * hats her link may carry; a 10-hat link (二档 / 三档) asks first whether her conditions are settled; none: the button is
- * off and says what is missing.  Without ``site_tier`` (the switch off) the block is as before. */
+ * off and says what is missing, unless a click looks it up first (``ask``: the co-pilot's worker; the bot's answer then
+ * says to click again in a minute).  Without ``site_tier`` (the switch off) the block is as before. */
 function SiteLinkBlock({ p, busy, run }) {
   const deal = p.deal
   const tier = deal.site_tier
@@ -306,9 +307,9 @@ function SiteLinkBlock({ p, busy, run }) {
       </div>
       {tier && (tier.max > 0
         ? <div className="f-hint prm-site-tier">{tier.say}</div>
-        : <div className="f-err prm-site-tier">{tier.why}</div>)}
+        : <div className={`${tier.ask ? 'f-hint' : 'f-err'} prm-site-tier`}>{tier.why}</div>)}
       <div>
-        <button type="button" className="btn" disabled={busy || off || (tier && !(tier.max > 0))}
+        <button type="button" className="btn" disabled={busy || off || (tier && !(tier.max > 0) && !tier.ask)}
           onClick={() => (tier && tier.max > 3 ? setAsking(true) : send())}>
           <LinkSimple />发选款链接
         </button>

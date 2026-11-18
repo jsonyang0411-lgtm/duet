@@ -1377,6 +1377,42 @@ class TestPrmPages:
         assert "要特别注意：按档位：她是二档「问专场」；链接最多选 10 顶" in card.inner_text()
         assert card.locator(".tag", has_text="选款链接").count() == 1
 
+    def test_deals_page_looks_her_tier_up_first_on_a_copilot_bot(self, page, prm):
+        """PRM_SAMPLE_SITE_TIERS on a co-pilot bot (its 达人名单 does not look 档位 up: the worker does, op tier_lookup):
+        her 档位 not known yet, the block says a click looks it up first and the button is on; the click queues one
+        look-up (no link) and says so; once the worker's answer is in, the block says her 档位."""
+        import json as _json
+
+        site = prm.service.sample_site
+        site._sec, site._tiers = 300, True                                  # (PRM_SAMPLE_SITE_MIN=5, ..._TIERS=on)
+        prm.service.creator_directory = lambda: [{"wxid": "wxid_creator01", "platform": "DY",
+                                                  "platform_no": "xiaomei_dy01", "tier": "", "profile_checked_at": None}]
+        [waiting] = prm.service.store.packets(("pending",))
+        assert prm.service.decide(waiting["id"], "drop")["ok"]
+        page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+        page.wait_for_timeout(1500)
+        page.locator("button[aria-label='展开 小美']").click()
+        page.wait_for_timeout(300)
+        block = page.locator(".prm-site-link")
+        assert "点「发选款链接」会先按她的抖音号 xiaomei_dy01 去聚水潭查" in block.locator(".prm-site-tier").inner_text()
+        button = block.locator("button:has-text('发选款链接')")
+        assert button.is_enabled()
+        button.click()
+        page.wait_for_timeout(1200)
+        assert "已经请 worker 按她的抖音号 xiaomei_dy01 去聚水潭查了" in page.inner_text("body")
+        job = prm.relay.next_job(0, ("prm",))
+        meta = _json.loads(job["meta"]) if isinstance(job["meta"], str) else job["meta"]
+        assert meta == {"op": "tier_lookup", "platform": "DY", "account": "xiaomei_dy01"}
+        answer = {"version": 1, "op": "tier_lookup", "platform": "DY", "account": "xiaomei_dy01", "found": True,
+                  "sales30d": {"available": True, "min": 60000, "label": "5w-10w"}, "liveAvg": None, "stopped": None}
+        prm.relay.finish(job["id"], {"ok": True, "text": _json.dumps(answer)})
+        prm.relay.tick()
+        page.reload()
+        page.wait_for_timeout(1500)
+        page.locator("button[aria-label='展开 小美']").click()
+        page.wait_for_timeout(300)
+        assert "按档位：她是一档「3 款」" in page.locator(".prm-site-link .prm-site-tier").inner_text()
+
     def test_deals_page_asks_for_handcards_and_the_review_page_shows_the_cards(self, page, prm, tmp_path):
         """直播手卡 (PRM_HANDCARDS, 2026-11-09): an opened deal has 「直播手卡」 with her latest sample order's product ticked;
         小美's draft waits, so a click says why not; once it is dropped a click with one more typed product id asks the

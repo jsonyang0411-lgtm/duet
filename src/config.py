@@ -417,9 +417,10 @@ class BotConfig:
     prm_sample_site_min: int = 0
     prm_sample_site_auto: str = "off"
     # PRM_SAMPLE_SITE_TIERS "on" (off by default; needs the site on, else it only does nothing): a personal link's
-    # 「最多选几顶」 follows her 档位 in the 达人名单 (src/influencer/tiers.py, SampleSite.tier_of): 一档「3 款」 3, 二档「问专场」
-    # / 三档「不限」 10 (her conditions asked first: the console and the draft's card say so, the draft always waits for
-    # a person), 「无销售数据」 or no 档位 known: no link (refused on the spot, saying what is missing).  A general link
+    # 「最多选几顶」 follows her 档位 (src/influencer/tiers.py, SampleSite.tier_of: the edge's 达人名单 looks them up, a
+    # co-pilot bot asks its worker, op tier_lookup): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 10 (her conditions asked
+    # first: the console and the draft's card say so, the draft always waits for a person), 「无销售数据」 or no 档位
+    # known: no link (refused on the spot, saying what is missing; an unknown one is looked up first).  A general link
     # keeps the Mac's default; its order's card says her 档位.  "off": as before (the Mac's max_items for every link).
     prm_sample_site_tiers: str = "off"
     # A general link's submission whose 抖音号 nobody on the list has: given up (and acked, so the site drops its

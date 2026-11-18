@@ -4160,6 +4160,107 @@ def check_sample_result(value, asked=None) -> dict:
             "mine": mine, "mine_stopped": None if mine is not None else stop(value.get("mine_stopped"))}
 
 
+# ── 达人档位 (`jst lookup`, read-only; the bot's PRM_SAMPLE_SITE_TIERS, 2026-11-18) ──
+# A 选款链接's limit follows the creator's 档位 (src/influencer/tiers.py: 抖音 by the lower end of her 30-day sales,
+# 小红书 by her live average).  A bot whose 达人名单 does not look them up itself (the co-pilot: only the Mac's edge
+# list does, src/influencer/prm_bridge.py) asks the worker for one account at a time (op "tier_lookup": her platform
+# and account number, nothing else); the worker runs this without the model, under the CLI lock.  The answer has only
+# what ``tiers.tier_of`` reads (the two sales bands), never her name, contact or anything else 聚水潭 shows of her.
+
+LOOKUP_OP = "tier_lookup"
+LOOKUP_PLATFORMS = ("DY", "XHS")
+LOOKUP_BANDS = ("sales30d", "liveAvg")     # tiers.tier_of: DY reads sales30d, XHS liveAvg
+LOOKUP_STOPS = ("login", "wall", "wrong_account", "invalid", "unavailable", "busy", "cancelled", "error")
+LOOKUP_LABEL_CHARS = 40
+
+
+def lookup_argv(cfg: dict, platform: str, account: str) -> list:
+    """One read of `jst lookup` (the 达人广场's entry of one 抖音号 / 小红书号), the sub-account checked (79)."""
+    who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+    return [cfg["node"], CLI_FILES["jst"], "lookup", f"--platform={platform}", f"--no={account}", *who]
+
+
+def lookup_result(platform: str, account: str, **fields) -> dict:
+    """The answer of a tier look-up job as the worker hands it back (the bot reads it with ``check_lookup_result``):
+    ``found`` (True / False; None when it stopped), the bands ``tiers.tier_of`` reads, ``stopped`` (None, or why:
+    ``{"verdict", "exit_code", "message"}``)."""
+    out = {"version": 1, "op": LOOKUP_OP, "platform": platform, "account": account, "found": None,
+           "sales30d": None, "liveAvg": None, "stopped": None, "checked_at": time.time()}
+    out.update(fields)
+    return out
+
+
+def _lookup_band(value) -> Optional[dict]:
+    """A sales band as ``tiers.tier_of`` reads it (``available``, ``min``, ``label``), or None."""
+    if not isinstance(value, dict):
+        return None
+    low = value.get("min")
+    low = float(low) if isinstance(low, (int, float)) and not isinstance(low, bool) and low >= 0 else None
+    return {"available": value.get("available") is True, "min": low,
+            "label": _clip(value.get("label") or "", LOOKUP_LABEL_CHARS)}
+
+
+def daren_lookup(cfg: dict, platform, account, *, heartbeat=None) -> dict:
+    """One creator's sales bands in 聚水潭 (``lookup_result``): one `jst lookup` (read-only, interrupted when the job is
+    cancelled).  A platform or an account that does not fit runs nothing (``invalid``); 77 (login), 76 (risk),
+    79 (another sub-account), 2 (the CLI does not take it) or any other failure go back as they are, in ``stopped``;
+    nothing is tried again here (the bot asks again later)."""
+    platform = str(platform or "").strip().upper()
+    account = str(account or "").strip()
+    out = lookup_result(platform, account)
+    if platform not in LOOKUP_PLATFORMS or not creator_account_ok(account):
+        out["stopped"] = {"verdict": "invalid", "exit_code": None, "message": "要查的平台或号码不对"}
+        return out
+    if "jst" not in cfg.get("dirs", {}):
+        out["stopped"] = {"verdict": "unavailable", "exit_code": None,
+                          "message": cfg.get("missing", {}).get("jst")
+                          or "这台电脑的 config.json 里没有配置聚水潭的命令行项目（platforms.jst）"}
+        return out
+    run = run_cli(lookup_argv(cfg, platform, account), cfg["dirs"]["jst"],
+                  timeout=cfg.get("preview_timeout_sec", PREVIEW_TIMEOUT_SEC), env=cli_env(cfg), heartbeat=heartbeat,
+                  interruptible=True)
+    data = parse_json(run.stdout)
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(data, dict) or "found" not in data:
+        if run.stopped == "cancelled":
+            verdict = "cancelled"
+        else:
+            verdict = _EXIT_VERDICT.get(run.exit_code) or ("invalid" if run.exit_code == 2 else "error")
+        failed = run.exit_code or run.error or run.stopped
+        out["stopped"] = {"verdict": verdict, "exit_code": run.exit_code,
+                          "message": _exit_problem(run) if failed else "命令没有输出达人的数据"}
+        return out
+    daren = data.get("daren") if data.get("found") is True and isinstance(data.get("daren"), dict) else None
+    out["found"] = daren is not None
+    for key in LOOKUP_BANDS:
+        out[key] = _lookup_band(daren.get(key)) if daren is not None else None
+    out["checked_at"] = time.time()
+    return out
+
+
+def check_lookup_result(value, platform: str, account: str) -> dict:
+    """The worker's answer to a tier look-up job, checked and cut to what the bot uses (``ActionError`` when it is
+    none, or of another platform or account than the job asked about)."""
+    if not isinstance(value, dict) or value.get("op") != LOOKUP_OP:
+        raise _err("bad_result", "查档位的结果格式不对")
+    if (str(value.get("platform") or "") != platform
+            or str(value.get("account") or "").strip().lower() != str(account).strip().lower()):
+        raise _err("bad_result", "查档位的结果不是这个号码的")
+    stopped = None
+    if isinstance(value.get("stopped"), dict):
+        code = value["stopped"].get("exit_code")
+        stopped = {"verdict": value["stopped"].get("verdict") if value["stopped"].get("verdict") in LOOKUP_STOPS
+                   else "error", "exit_code": code if _is_int(code) else None,
+                   "message": _clip(value["stopped"].get("message") or "", 300)}
+    found = value.get("found") if isinstance(value.get("found"), bool) and stopped is None else None
+    out = {"version": 1, "op": LOOKUP_OP, "platform": platform, "account": account, "found": found,
+           "stopped": stopped}
+    for key in LOOKUP_BANDS:
+        out[key] = _lookup_band(value.get(key)) if found else None
+    if stopped is None and found is None:
+        out["stopped"] = {"verdict": "error", "exit_code": None, "message": "查档位的结果没说查到没有"}
+    return out
+
+
 # ── 抖音百应私信 (精选联盟 IM; `dy buyin im-inbox`, read-only; the bot's PRM_BUYIN_SYNC_MIN) ──
 # Creators invited by 邀约带货 may answer in 百应's own private messages, not in WeChat.  The bot asks now and then
 # (op "buyin_inbox"); the worker runs this without the model, under the CLI lock.  The command is douyin-engineering's

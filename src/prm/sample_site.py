@@ -28,11 +28,15 @@ sample_site.py``; the site cannot reach the Mac, which is behind NAT), asked by 
   nobody claimed within PRM_SAMPLE_SITE_UNMATCHED_DAYS is given up and acked, so the site drops its receiver
   (review #5: fake submissions must not sit there in full for 90 days, nor ring the admin's phone each).
 - PRM_SAMPLE_SITE_TIERS (2026-11-18, default off; off is exactly as before): a personal link's 「最多选几顶」 follows her
-  档位 as the 达人名单 has it (src/influencer/tiers.py looks it up by her 抖音号 / 小红书号: ``creator_directory``'s
-  ``tier``): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 MAX_HATS (her conditions, 专场 or not and which day, are asked
-  first: nothing here can check that, so the console, the admin's answer and the draft's card say it, and the draft
-  waits for a person as always); 「无销售数据」 or no 档位 known: no link at all, refused on the spot saying what is
-  missing (``tier_of``).  A general link stays at the Mac's default; its order's card says her 档位 (``order_tier``).
+  档位 (src/influencer/tiers.py): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 MAX_HATS (her conditions, 专场 or not and
+  which day, are asked first: nothing here can check that, so the console, the admin's answer and the draft's card say
+  it, and the draft waits for a person as always); 「无销售数据」 or no 档位 known: no link at all, refused on the spot
+  saying what is missing (``tier_of``).  Where her 档位 comes from: the Mac's edge PRM has its 达人名单 look them up
+  (``creator_directory``'s ``tier``, ``PrmService.tiers_looked_up``); a co-pilot bot asks its worker, one account at a
+  time (``meta.op = LOOKUP_OP``: the platform and the 抖音号 / 小红书号, nothing else; no model, `jst lookup` read-only
+  under the platform CLI lock), on a click (the refusal says to click again in a minute) and slowly in the background
+  (``sweep_tiers``), the answer kept in prm.db's ``creator_tiers`` (``on_lookup``).  A general link stays at the Mac's
+  default; its order's card says her 档位 (``order_tier``).
 """
 
 from __future__ import annotations
@@ -43,6 +47,9 @@ import re
 import threading
 from typing import Callable, Optional
 
+from ..influencer.tiers import PLATFORM_LABELS, TIER_ANY, TIER_ASK_LIVE, TIER_NO_SALES, TIER_THREE
+from ..influencer.tiers import tier_of as sales_tier
+from ..relay.service import job_meta
 from ..relay.store import PRM
 from . import draft_context, gates, platforms
 from .result import DraftError, parse_draft
@@ -78,14 +85,43 @@ _ACCOUNT = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{1,39}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _KEY = re.compile(r"^[0-9a-f]{32}$")
 RECEIVER_LIMITS = (("name", 30), ("phone", 20), ("province", 20), ("city", 20), ("district", 20), ("address", 120))
-# PRM_SAMPLE_SITE_TIERS: the 档位 words of the 达人名单 (src/influencer/tiers.py's TIER_*: the same strings, a test says
-# so; not imported, the PRM does not depend on the influencer module), how many hats each lets a link carry, its name
-TIER_THREE, TIER_ASK_LIVE, TIER_ANY, TIER_NO_SALES = "3 款", "问专场", "不限", "无销售数据"
+# PRM_SAMPLE_SITE_TIERS: the 档位 of src/influencer/tiers.py (TIER_*, tier_of), how many hats each lets a link carry,
+# its name, and the operators' words
 TIER_CAPS = {TIER_THREE: 3, TIER_ASK_LIVE: MAX_HATS, TIER_ANY: MAX_HATS}
 TIER_NAMES = {TIER_THREE: "一档「3 款」", TIER_ASK_LIVE: "二档「问专场」", TIER_ANY: "三档「不限」"}
 CONDITIONS = "开不开专场、哪天播"
 NO_SALES = "她的档位是「无销售数据」（聚水潭里没有她的销售数据）"
 NO_TIER = "不知道她的档位（{missing}），不发选款链接：{todo}"
+# ... the worker's look-up (a bot whose 达人名单 does not look 档位 up itself: the co-pilot; ``tier_of``, ``sweep_tiers``,
+# ``on_lookup``): one account at a time, the answer kept in prm.db's creator_tiers
+LOOKUP_OP = platforms.LOOKUP_OP             # "tier_lookup": meta {op, platform, account}, nothing else of her
+LOOKUP_CHAT = "prm:tier-lookup"             # its chat id: no WeChat chat, no creator, never a draft
+LOOKUP_FRESH_SEC = 24 * 3600                # a 档位 found this long ago is looked up again (the 达人名单's own interval)
+LOOKUP_RETRY_SEC = 3600                     # the background asks again after a try that found none this long ago
+LOOKUP_AGAIN_SEC = 120                      # ... a click after this long (not_found / wall: LOOKUP_RETRY_SEC)
+LOOKUP_GAP_SEC = 60                         # the background queues one look-up this often at most
+LOOKUP_WAIT_SEC = 300                       # a look-up nobody answered this long: the worker may not be there
+LOOKUP_KEEP_DAYS = 30                       # an account nobody looked up for this long is forgotten
+LOOKUP_PAUSING = ("login", "wall", "wrong_account", "unavailable", "invalid", "old_worker")   # everybody's too
+# a try that found no 档位: (what is missing, what to do); {who} her account, {message} the worker's words
+LOOKUP_PROBLEMS = {
+    "not_found": ("聚水潭的达人广场里查不到她的{who}",
+                  "核对她的号码（达人名单、寄样单、加微信关联的）；改对了再点「发选款链接」，没改的一小时后再查"),
+    "login": ("查档位时聚水潭登录失效", "到 worker 那台电脑的调试 Chrome 里重新登录聚水潭，过两分钟再点「发选款链接」"),
+    "wall": ("查档位时聚水潭限流或者要人机验证", "到 worker 那台电脑的调试 Chrome 里看一下；一小时后再点「发选款链接」"),
+    "wrong_account": ("worker 那台电脑登录的聚水潭不是它配的子账号", "换回自己的子账号，过两分钟再点「发选款链接」"),
+    "unavailable": ("worker 那边查不了聚水潭：{message}", "配好聚水潭的命令行（config.json 的 platforms.jst），过两分钟再点"),
+    "invalid": ("worker 那边的聚水潭命令行不认查达人的参数：{message}", "更新 jushuitan-engineering，过两分钟再点"),
+    "old_worker": ("worker 还是旧版，不会查档位", "更新 worker 的代码并重启，过两分钟再点「发选款链接」"),
+    "error": ("上次没查成：{message}", "过两分钟再点「发选款链接」会再查"),
+}
+ASK_TIER = "不知道她的档位（{missing}）：点「发选款链接」会先按她的{who} 去聚水潭查（通常一分钟内），查到以后再点一次"
+LOOKUP_STARTED = "还不知道她的档位：已经请 worker 按她的{who} 去聚水潭查了（通常一分钟内），查到以后再点一次「发选款链接」"
+LOOKUP_RUNNING = "正在按她的{who} 去聚水潭查档位（{sec} 秒前开始），查到以后再点一次「发选款链接」"
+LOOKUP_OTHER = "worker 正在查另一位达人的档位（一次只查一位）：过一分钟再点「发选款链接」"
+LOOKUP_STUCK = "查档位的任务排了 {min} 分钟还没有结果（worker 不在线？）：worker 在线以后再点「发选款链接」"
+NO_NUMBER = ("达人名单、寄样单、加微信关联里都没有她的抖音号 / 小红书号",
+             "先在「达人名单」里给她填上抖音号（或者在合作单里关联），再点「发选款链接」会先查她的档位")
 
 
 def picked(packet: Optional[dict]) -> bool:
@@ -188,6 +224,11 @@ class SampleSite:
             days = UNMATCHED_DAYS
         self._unmatched_sec = max(1, min(days, 90)) * 86400
         self._lock = threading.RLock()          # one round queued or applied at a time
+        self._lookup_next = 0.0                 # PRM_SAMPLE_SITE_TIERS: the background's next look-up not before this
+        self._lookup_pause = 0.0                # ... nor before this (a stop that holds for everybody)
+        # ... one look-up queued at a time, by a click (under PrmService._handle_lock) or the background; nothing else
+        # is locked while it is held
+        self._lookup_lock = threading.Lock()
 
     @property
     def enabled(self) -> bool:
@@ -226,21 +267,50 @@ class SampleSite:
             logger.exception("PRM: the creator list could not be read for a 选款链接's 档位")
             return None, "达人名单读不了"
 
-    def tier_of(self, party: dict, roster: Optional[tuple] = None) -> dict:
-        """Her 档位 as the 达人名单 has it (the row of her wxid; src/influencer/tiers.py looked it up from 聚水潭 by her
-        抖音号 / 小红书号, on a machine that looks them up: ``PrmService.tiers_looked_up``): ``{"tier", "label", "max",
-        "say", "why", "missing"}``.  ``max``: 3 (一档) or MAX_HATS (二档 / 三档: her conditions are asked first) with
-        ``say`` the operators' words (``tier_line``); 0 (no link) with ``why`` the refusal (what is missing, ``missing``,
-        and what to do).  ``roster``: ``_roster()`` read once already (the console's snapshot)."""
-        rows, missing = roster if roster is not None else self._roster()
-        row = None if rows is None else next((r for r in rows if str(r.get("wxid") or "") == party["wxid"]), None)
-        tier = str((row or {}).get("tier") or "").strip()
-        label = _line((row or {}).get("sales_label"), 60)
-        out = {"tier": tier, "label": label, "max": 0, "say": "", "why": "", "missing": ""}
+    def _context(self) -> dict:
+        """What ``tier_of`` reads, once for many creators (the console's snapshot): the 达人名单 (``_roster``), and on a
+        bot whose list does not look 档位 up itself who else has each account (``PrmService._hand_index``) and the
+        look-up job in flight."""
+        svc = self._svc
+        rows, missing = self._roster()
+        ctx = {"rows": rows, "missing": missing, "owners": {}, "open": None, "now": svc._clock()}
+        if not getattr(svc, "tiers_looked_up", False):
+            try:
+                ctx["owners"] = svc._hand_index()["keys"]
+            except Exception:
+                logger.exception("PRM: who has which account could not be read for a 选款链接's 档位")
+            ctx["open"] = svc._relay.store.latest_open(LOOKUP_CHAT)
+        return ctx
+
+    def tier_of(self, party: dict, ctx: Optional[dict] = None) -> dict:
+        """Her 档位 and what a 选款链接 of hers may carry: ``{"tier", "label", "max", "say", "why", "missing", "ask"}``.
+        ``max``: 3 (一档) or MAX_HATS (二档 / 三档: her conditions are asked first) with ``say`` the operators' words
+        (``tier_line``); 0 (no link now) with ``why`` the refusal (what is missing, ``missing``, and what to do), and
+        ``ask`` True when a click looks it up first (``number``: the account).  Where the 达人名单 looks 档位 up itself
+        (``PrmService.tiers_looked_up``: the Mac's PRM over the edge) its row of her wxid says (``_listed_tier``);
+        elsewhere (the co-pilot) the worker's look-ups do (``_worker_tier``).  ``ctx``: ``_context()`` read once."""
+        ctx = ctx if ctx is not None else self._context()
+        if getattr(self._svc, "tiers_looked_up", False):
+            return self._listed_tier(party, ctx["rows"], ctx["missing"])
+        return self._worker_tier(party, ctx)
+
+    def _found(self, tier: str, label: str) -> Optional[dict]:
+        """A 档位 found (``tier_of``'s answer), or None for none."""
+        out = {"tier": tier, "label": label, "max": 0, "say": "", "why": "", "missing": "", "ask": False}
         if tier in TIER_CAPS:
             return {**out, "max": TIER_CAPS[tier], "say": tier_line(tier, label)}
         if tier == TIER_NO_SALES:
             return {**out, "why": f"{NO_SALES}：按规则不寄样，不发选款链接", "missing": NO_SALES}
+        return None
+
+    def _listed_tier(self, party: dict, rows: Optional[list], missing: str) -> dict:
+        """The 达人名单's 档位 of her wxid (src/influencer/tiers.py looked it up from 聚水潭: the edge's list)."""
+        row = None if rows is None else next((r for r in rows if str(r.get("wxid") or "") == party["wxid"]), None)
+        tier = str((row or {}).get("tier") or "").strip()
+        label = _line((row or {}).get("sales_label"), 60)
+        found = self._found(tier, label)
+        if found is not None:
+            return found
         todo = "看日志，名单能读了再发"                     # (rows None: ``missing`` is the roster's own)
         if rows is None:
             pass
@@ -250,31 +320,200 @@ class SampleSite:
             missing, todo = f"达人名单里她的档位「{_line(tier, 20)}」认不出", "等名单重查到档位再发"
         elif not str(row.get("platform_no") or "").strip():
             missing, todo = "达人名单里没填她的抖音号 / 小红书号", "先在「达人名单」里填上，等名单查到她的档位再发"
-        elif not getattr(self._svc, "tiers_looked_up", False):
-            # (档位 are looked up only where the 达人名单 is synced with the PRM on the Mac, WECHAT_BACKEND=edge:
-            # src/influencer/prm_bridge.py; nowhere here)
-            missing = "这台电脑的达人名单不查档位"
-            todo = ("档位只有 Mac 端（WECHAT_BACKEND=edge）的达人名单会按号码从聚水潭查；这里要发链接，先关掉"
-                    " PRM_SAMPLE_SITE_TIERS（链接照旧是统一的上限）")
         elif row.get("profile_checked_at") is None:
             missing, todo = "达人名单还没查过她的档位", "名单在后台按号码从聚水潭查（一分钟查一位），等名单里显示出档位再发"
         else:
             note = _line(row.get("profile_note"), 80)
             missing = "达人名单没查到她的档位" + (f"：{note}" if note else "")
             todo = "核对名单里她的号码；查不到的一小时后再查，查到了再发"
-        return {**out, "why": NO_TIER.format(missing=missing, todo=todo), "missing": missing}
+        return {"tier": tier, "label": label, "max": 0, "say": "", "why": NO_TIER.format(missing=missing, todo=todo),
+                "missing": missing, "ask": False}
+
+    def numbers(self, party: dict, ctx: dict) -> list:
+        """Her accounts a 档位 can be looked up by, ``[(platform, account)]``, best first: the 达人名单 row's (DY / XHS),
+        then what the PRM knows (``draft_context.accounts_of``: the 抖音号 of her verified sample orders and of her links,
+        her 小红书 links); well-formed, each once (any case), none another active creator has too."""
+        svc = self._svc
+        found = [(str(r.get("platform") or ""), str(r.get("platform_no") or "")) for r in ctx.get("rows") or []
+                 if str(r.get("wxid") or "") == party["wxid"]]
+        deal = svc.store.deal_of(party["id"], ctx["now"])
+        found += draft_context.accounts_of(svc.store, party, svc._creator_ids(deal["id"]))
+        out, seen = [], set()
+        for platform, number in found:
+            platform, number = str(platform or "").strip().upper(), str(number or "").strip()
+            key = (platform, number.lower())
+            if platform not in platforms.LOOKUP_PLATFORMS or not platforms.creator_account_ok(number) or key in seen:
+                continue
+            seen.add(key)
+            if not (ctx["owners"].get(key) or set()) - {party["wxid"]}:
+                out.append((platform, number))
+        return out
+
+    def _worker_tier(self, party: dict, ctx: dict) -> dict:
+        """Her 档位 as the worker's look-up of her first account found it (``creator_tiers``): found within
+        LOOKUP_FRESH_SEC, it stands; a try that found none, its reason (``LOOKUP_PROBLEMS``) until it may be tried
+        again; else (never asked, too old, a failed one due again) ``ask``: a click looks it up first."""
+        store, now = self._svc.store, ctx["now"]
+        numbers = self.numbers(party, ctx)
+        if not numbers:
+            return {"tier": "", "label": "", "max": 0, "say": "", "why": NO_TIER.format(missing=NO_NUMBER[0],
+                                                                                         todo=NO_NUMBER[1]),
+                    "missing": NO_NUMBER[0], "ask": False}
+        platform, account = numbers[0]
+        who = f"{PLATFORM_LABELS.get(platform, platform)}号 {account}"
+        row = store.creator_tier(platform, account) or {}
+        if row.get("tier_at") is not None and now - float(row["tier_at"]) < LOOKUP_FRESH_SEC:
+            found = self._found(str(row.get("tier") or ""), _line(row.get("label"), 60))
+            if found is not None:
+                return found
+        verdict = str(row.get("verdict") or "")
+        missing = "还没查过"
+        if row.get("tier_at") is not None:
+            missing = f"上次查是 {max(1, int((now - float(row['tier_at'])) // 86400))} 天前，要重查"
+        if verdict and verdict != "ok" and row.get("checked_at") is not None:
+            what, todo = LOOKUP_PROBLEMS.get(verdict, LOOKUP_PROBLEMS["error"])
+            missing = what.format(who=who, message=_line(row.get("note"), 120) or "没说为什么")
+            again = LOOKUP_RETRY_SEC if verdict in ("not_found", "wall") else LOOKUP_AGAIN_SEC
+            if now - float(row["checked_at"]) < again:
+                return {"tier": "", "label": "", "max": 0, "say": "", "missing": missing, "ask": False,
+                        "why": NO_TIER.format(missing=missing, todo=todo)}
+        job = ctx.get("open")
+        why = ASK_TIER.format(missing=missing, who=who)
+        if job is not None and self._for(job, platform, account):
+            why = LOOKUP_RUNNING.format(who=who, sec=max(0, int(now - float(job.get("created_at") or now))))
+        return {"tier": "", "label": "", "max": 0, "say": "", "why": why, "missing": missing, "ask": True,
+                "number": [platform, account]}
+
+    @staticmethod
+    def _for(job: dict, platform: str, account: str) -> bool:
+        """Is this look-up job of this account?"""
+        meta = job_meta(job)
+        return (str(meta.get("platform") or "") == platform
+                and str(meta.get("account") or "").strip().lower() == account.strip().lower())
+
+    def _look_up(self, platform: str, account: str, now: float) -> str:
+        """A click on 「发选款链接」 for a creator whose 档位 is to be looked up: one look-up job (none while another is in
+        flight); the refusal that says so (``LOOKUP_STARTED`` / ``_RUNNING`` / ``_OTHER`` / ``_STUCK``)."""
+        who = f"{PLATFORM_LABELS.get(platform, platform)}号 {account}"
+        with self._lookup_lock:
+            job = self._svc._relay.store.latest_open(LOOKUP_CHAT)
+            if job is not None:
+                waited = max(0.0, now - float(job.get("created_at") or now))
+                if waited > LOOKUP_WAIT_SEC:
+                    return LOOKUP_STUCK.format(min=int(waited // 60))
+                if self._for(job, platform, account):
+                    return LOOKUP_RUNNING.format(who=who, sec=int(waited))
+                return LOOKUP_OTHER
+            self._queue_lookup(platform, account, now)
+        return LOOKUP_STARTED.format(who=who)
+
+    def _queue_lookup(self, platform: str, account: str, now: float) -> int:
+        """One look-up job (``meta = {"op": LOOKUP_OP, "platform", "account"}``: no party, so a worker from before it
+        fails it as a job without a creator: ``on_lookup`` says the worker is too old)."""
+        svc = self._svc
+        _, job_id = svc._relay.submit(LOOKUP_CHAT, LOOKUP_CHAT, "查达人档位", kind=PRM,
+                                      meta={"op": LOOKUP_OP, "platform": platform, "account": account}, fresh=True,
+                                      input_closed=True)
+        svc.store.save_creator_tier(platform, account, job_id=job_id, asked_at=now)
+        self._lookup_next = now + LOOKUP_GAP_SEC
+        logger.info("PRM: job #%d looks a 档位 up in 聚水潭 (%s)", job_id, platform)
+        return job_id
+
+    def sweep_tiers(self) -> Optional[int]:
+        """PRM_SAMPLE_SITE_TIERS on a bot whose 达人名单 does not look 档位 up itself: at most once every
+        LOOKUP_GAP_SEC, and never while one is in flight, one look-up for the first active creator with an account
+        whose 档位 is due (``_lookup_due``); after a stop that holds for everybody (``LOOKUP_PAUSING``) none for
+        LOOKUP_RETRY_SEC.  Accounts nobody looked up for LOOKUP_KEEP_DAYS are forgotten.  Returns the job id when one
+        was queued; errors are logged (the sender thread goes on)."""
+        svc = self._svc
+        if not self.tiers or getattr(svc, "tiers_looked_up", False):
+            return None
+        now = svc._clock()
+        if now < self._lookup_next or now < self._lookup_pause:
+            return None
+        try:
+            with self._lookup_lock:
+                if svc._relay.store.latest_open(LOOKUP_CHAT) is not None:
+                    return None
+                self._lookup_next = now + LOOKUP_GAP_SEC
+                svc.store.drop_creator_tiers(now - LOOKUP_KEEP_DAYS * 86400)
+                ctx = self._context()
+                for party in svc.store.parties():
+                    numbers = self.numbers(party, ctx)
+                    if numbers and self._lookup_due(svc.store.creator_tier(*numbers[0]), now):
+                        return self._queue_lookup(*numbers[0], now)
+        except Exception:
+            logger.exception("PRM: a 档位 could not be looked up")
+        return None
+
+    @staticmethod
+    def _lookup_due(row: Optional[dict], now: float) -> bool:
+        """Is this account's 档位 to be looked up (again) by the background: never asked; asked LOOKUP_RETRY_SEC ago
+        without an answer; found LOOKUP_FRESH_SEC ago; the last try found none LOOKUP_RETRY_SEC ago."""
+        if not row:
+            return True
+        if row.get("checked_at") is None:
+            return now - float(row.get("asked_at") or 0) >= LOOKUP_RETRY_SEC
+        if row.get("verdict") == "ok":
+            return now - float(row.get("tier_at") or row["checked_at"]) >= LOOKUP_FRESH_SEC
+        return now - float(row["checked_at"]) >= LOOKUP_RETRY_SEC
+
+    def on_lookup(self, job: dict, meta: dict) -> bool:
+        """The worker's answer to a look-up: the 档位 by ``tiers.tier_of`` (the bands it reads) or why none (not in
+        聚水潭's 达人广场, a stop of 聚水潭's, a worker too old, a job lost / cancelled / failed), kept in
+        ``creator_tiers`` (a found 档位 stays until a later one replaces it); an earlier job's late answer counts
+        for nothing.  A stop that holds for everybody pauses the background (``LOOKUP_PAUSING``)."""
+        svc, store = self._svc, self._svc.store
+        status = job["status"]
+        if status in ("pending", "running"):
+            return True
+        platform, account = str(meta.get("platform") or ""), str(meta.get("account") or "")
+        row = store.creator_tier(platform, account)
+        if row is None or int(row.get("job_id") or 0) != int(job["id"]):
+            return True
+        now = svc._clock()
+        found, verdict, note = None, "error", ""
+        if status == "done":
+            try:
+                result = platforms.check_lookup_result(json.loads(job.get("result_text") or ""), platform, account)
+            except (ValueError, platforms.ActionError):
+                result, note = None, "worker 交回的结果读不出来"
+            if result is not None and result["stopped"]:
+                verdict = result["stopped"]["verdict"]
+                verdict = verdict if verdict in LOOKUP_PROBLEMS else "error"
+                note = result["stopped"]["message"]
+            elif result is not None and not result["found"]:
+                verdict = "not_found"
+            elif result is not None:
+                tier, label = sales_tier(platform, {k: result[k] for k in platforms.LOOKUP_BANDS})
+                if tier:
+                    found, verdict = {"tier": tier, "label": _line(label, 60), "tier_at": now}, "ok"
+                else:
+                    note = label
+        else:
+            from .service import _job_error
+            why = {"lost": "worker 失联了", "cancelled": "任务被取消了"}.get(status) or _job_error(job)
+            verdict, note = ("old_worker" if "达人编号" in why else "error"), why
+        store.save_creator_tier(platform, account, verdict=verdict, note=_line(note, 200), checked_at=now,
+                                **(found or {}))
+        if verdict in LOOKUP_PAUSING:
+            self._lookup_pause = now + LOOKUP_RETRY_SEC
+        logger.info("PRM: job #%d: the 档位 look-up (%s) %s", job["id"], platform,
+                    f"found {found['tier']}" if found else f"found none ({verdict})")
+        return True
 
     def tier_out(self) -> Optional[Callable]:
-        """PRM_SAMPLE_SITE_TIERS: ``party -> tier_of(party)`` for the console's snapshot (each
-        deal's ``site_tier``, the 「发选款链接」 button's words), the 达人名单 read once; None with the switch off."""
+        """PRM_SAMPLE_SITE_TIERS: ``party -> tier_of(party)`` for the console's snapshot (each deal's ``site_tier``, the
+        「发选款链接」 button's words; never queues a look-up), ``_context()`` read once; None with the switch off."""
         if not self.tiers:
             return None
-        roster = self._roster()
-        return lambda party: self.tier_of(party, roster)
+        ctx = self._context()
+        return lambda party: self.tier_of(party, ctx)
 
     def order_tier(self, party: dict, hats: int) -> str:
-        """A general link's order (PRM_SAMPLE_SITE_TIERS): her 档位 for the card's reason line.  Never refuses: the
-        general link's limit is the Mac's default, a person looks at the order anyway (``GENERAL_NOTE``)."""
+        """A general link's order (PRM_SAMPLE_SITE_TIERS): her 档位 for the card's reason line.  Never refuses (nor looks
+        anything up: the background does): the general link's limit is the Mac's default, a person looks at the order
+        anyway (``GENERAL_NOTE``)."""
         tier = self.tier_of(party)
         if tier["max"]:
             name = TIER_NAMES[tier["tier"]] + (f"，{tier['label']}" if tier["label"] else "")
@@ -295,7 +534,8 @@ class SampleSite:
         ``{"ok": True, "job"}``, or ``{"ok": False, "error"}`` saying why not.  PRM_SAMPLE_SITE_TIERS on: her 档位
         (``tier_of``) sets ``max`` (a ``most`` above it is refused, one below it kept) and goes with it (``tier``,
         ``label``: the draft's card says it); without a 档位 that allows one, no link (the answer adds ``tier``,
-        ``max``, ``say``)."""
+        ``max``, ``say``); one to be looked up first (``ask``: the co-pilot's worker): one look-up job and no link,
+        the refusal says to click again in a minute (``_look_up``)."""
         svc = self._svc
         if not self.enabled:
             return {"ok": False, "error": OFF_TEXT}
@@ -316,6 +556,8 @@ class SampleSite:
             why = self._no_link(party, deal, now, chat, group)
             if why:
                 return {"ok": False, "error": why}
+            if tier is not None and tier.get("ask"):     # (the worker looks her 档位 up first: no link yet)
+                return {"ok": False, "error": self._look_up(*tier["number"], now)}
             if tier is not None and not tier["max"]:
                 return {"ok": False, "error": tier["why"]}
             if tier is not None and most is not None and most > tier["max"]:
