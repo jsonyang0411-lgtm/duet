@@ -78,6 +78,7 @@ TB_SOURCE, HOT_SOURCE = "tb_shop", "jst_hot30"
 TB_PERIODS = {30: "sale30d", 15: "sale15d", 7: "sale7d"}     # catalog.days -> the column of `jst shop-goods --all`
 STYLE_BATCH = 25                        # item codes one `jst sku-styles` call asks about (the CLI's own cap)
 WALK_MAX = 60                           # how far down the ranking the builder walks for its top_n showable styles
+STYLE_IMAGES_MAX = 8                    # the site's cap on a style's extra pictures (sample_site/catalog.py)
 
 DEFAULTS = {
     "url": "", "token_file": "", "token": "", "owner": "main", "timeout_sec": 20,
@@ -85,7 +86,8 @@ DEFAULTS = {
     "audit": True, "shop": "dy", "logistics": "",
     "catalog": {"source": "tb_shop", "days": 30, "top_n": 20, "walk_max": 60, "tb_listings": 300,
                 "pinned": [], "excluded": [], "styles": [], "names": {},
-                "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": []},
+                "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": [],
+                "extra_images": 2},
 }
 
 
@@ -568,6 +570,38 @@ def image_key(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:32]
 
 
+def extra_images_of(conf: dict) -> int:
+    """``catalog.extra_images``: how many more pictures a style may get besides its colours' own (0: none); anything
+    else than an integer 0–STYLE_IMAGES_MAX is the default, 2."""
+    most = conf.get("extra_images")
+    return most if isinstance(most, int) and not isinstance(most, bool) and 0 <= most <= STYLE_IMAGES_MAX else 2
+
+
+def style_pictures(colours: list, style_map: dict, index: dict, local_image: Optional[Callable], most: int) -> list:
+    """A style's extra pictures for the site's gallery: ``[(key, bytes, type)]``, the main picture (kb/products.json's
+    ``image_file``, read by ``local_image``) of each shop product its codes are ordered from, in the colours' order,
+    shrunk like the colours' own, never one of the colours' own pictures (``image_key``) nor twice, at most ``most``."""
+    if local_image is None or most <= 0:
+        return []
+    products, seen = [], set()
+    for colour in colours:
+        for size in colour["sizes"]:
+            item = (style_map.get(size["sku"]) or {}).get("item_id")
+            if item and item not in seen:
+                seen.add(item)
+                products.append(next((e for e in index.get(size["sku"]) or [] if e["item_id"] == item), {}))
+    keys = {c["image"] for c in colours}
+    out = []
+    for product in products:
+        data, kind = shrink(local_image(product) or b"")
+        if data and image_key(data) not in keys:
+            keys.add(image_key(data))
+            out.append((image_key(data), data, kind))
+            if len(out) >= most:
+                break
+    return out
+
+
 # ── the catalogue ───────────────────────────────────────────────────────────
 
 def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch: Optional[Callable] = None,
@@ -582,8 +616,9 @@ def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch:
     taking the first ``top_n`` that have at least one colour really in stock, sold by a 抖店 product and with a picture; the higher-ranked ones passed over are in ``skipped`` with why (what the boss
     would expect to find and does not).  ``jst(words) -> dict`` runs one read-only 聚水潭 command (``JST_GAP_SEC``
     apart); ``products``: kb/products.json; ``fetch(url) -> bytes`` downloads a picture; ``local_image(entry) ->
-    bytes`` gives the shop product's main picture when a colour has none of its own.  Nothing is written and nothing
-    is sent to the site here."""
+    bytes`` gives the shop product's main picture when a colour has none of its own, and a style's extra pictures
+    (``style_pictures``, at most ``catalog.extra_images``: the site shows them after the colours').  Nothing is
+    written and nothing is sent to the site here."""
     say = say or (lambda text: None)
     catalog_conf = conf["catalog"]
     source = str(catalog_conf.get("source") or "")
@@ -643,6 +678,9 @@ def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch:
             key = image_key(data)
             images[key] = (data, kind)
             colours.append({**colour, "image": key})
+        extra = style_pictures(colours, style_map, index, local_image, extra_images_of(catalog_conf))
+        for key, data, kind in extra:
+            images[key] = (data, kind)
         if entry is not None and not colours:
             style_notes.append(f"{style['code']}（{entry['name']}）：一个有图的颜色都没有，这一款没放")
         notes.extend(style_notes)
@@ -652,12 +690,12 @@ def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch:
             skipped.append({"rank": rank_of.get(style["code"]), "code": style["code"], "name": name[:60],
                             "sales": style.get("sales"), "why": (style_notes[-1] if style_notes else "没有能放上网站的颜色")})
             return False
-        doc["styles"].append({**entry, "colours": colours})
+        doc["styles"].append({**entry, "colours": colours, **({"images": [k for k, _d, _t in extra]} if extra else {})})
         mapping.update(style_map)
         shown.append({"rank": rank_of.get(style["code"]), "code": style["code"], "name": entry["name"],
-                      "sales": style.get("sales"),
+                      "sales": style.get("sales"), "pictures": len({c["image"] for c in colours}) + len(extra),
                       "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）" for c in colours]})
-        say(f"{len(doc['styles'])}. {entry['name']}：{len(colours)} 个颜色")
+        say(f"{len(doc['styles'])}. {entry['name']}：{len(colours)} 个颜色、{shown[-1]['pictures']} 张图")
         return True
 
     for style in pinned:
@@ -970,11 +1008,12 @@ def main(argv=None) -> int:
             raise SiteError("unconfigured", "没有抖店商品目录（kb/products.json）：先跑 worker.py --sync-products")
         built = build_catalog(conf, jst=jst_runner(platforms, cfg, say=print), products=products,
                               local_image=_local_image(workspace), say=print)
-        print("会上架的款（排行里第几、款号、款名、销量、颜色）：")
+        print("会上架的款（排行里第几、款号、款名、销量、颜色、几张图）：")
         for n, style in enumerate(built["styles"], 1):
             rank = f"第 {style['rank']}" if style.get("rank") else "置顶"
             sales = style["sales"] if style.get("sales") is not None else "—"
-            print(f"  {n:>2}. {rank} | {style['code']} | {style['name']} | {sales} | {'、'.join(style['colours'])}")
+            print(f"  {n:>2}. {rank} | {style['code']} | {style['name']} | {sales} | {'、'.join(style['colours'])}"
+                  f" | {style.get('pictures', 0)} 张图")
         if built["skipped"]:
             print("排行里更靠前、但这次没上架的款（为什么）：")
             for style in built["skipped"]:

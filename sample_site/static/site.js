@@ -53,7 +53,9 @@
   function Card(el) {
     var self = this;
     this.el = el;
-    this.img = qs('.ph-img', el);
+    this.gal = qs('[data-gallery]', el);
+    this.slides = qsa('[data-gallery] img', el);
+    this.dots = qsa('[data-dots] button', el);
     this.badge = qs('[data-badge]', el);
     this.chips = qsa('[data-colours] .chip', el);
     this.sizesBox = qs('[data-sizes]', el);
@@ -73,7 +75,35 @@
         if (boxes.length > 1 && b.checked && !self.size) { self.size = label; }
       });
     });
+    var settle = null;
+    on(this.gal, 'scroll', function () {            // a swipe: the dot follows when it stops
+      clearTimeout(settle);
+      settle = setTimeout(function () { self.mark(self.at()); }, 80);
+    });
+    each(this.dots, function (dot, i) { on(dot, 'click', function () { self.go(i); }); });
   }
+
+  /* The picture on show (its index), the picture of colour ``ci``, and going to one. */
+  Card.prototype.at = function () {
+    return this.gal.clientWidth ? Math.round(this.gal.scrollLeft / this.gal.clientWidth) : 0;
+  };
+
+  Card.prototype.slideOf = function (ci) {
+    var src = this.chips[ci] ? this.chips[ci].getAttribute('data-img') : '';
+    for (var i = 0; i < this.slides.length; i++) {
+      if (this.slides[i].getAttribute('src') === src) { return i; }
+    }
+    return 0;
+  };
+
+  Card.prototype.go = function (i) {
+    this.gal.scrollLeft = i * this.gal.clientWidth;
+    this.mark(i);
+  };
+
+  Card.prototype.mark = function (i) {
+    each(this.dots, function (dot, n) { dot.setAttribute('aria-current', n === i ? 'true' : 'false'); });
+  };
 
   Card.prototype.boxesOf = function (ci) {
     var out = [];
@@ -112,6 +142,7 @@
 
   Card.prototype.tapColour = function (ci) {
     this.shown = ci;
+    this.go(this.slideOf(ci));
     if (!this.picked().length) {
       this.ticks[ci] = !this.ticks[ci];
     } else if (this.ticks[ci]) {
@@ -174,16 +205,6 @@
       press(chip, self.ticks[i]);
       setClass(chip, 'is-picked', !!self.checkedOf(i));
     });
-    var chip = this.chips[this.shown];
-    if (chip && this.img) {
-      var src = chip.getAttribute('data-img');
-      if (this.img.getAttribute('src') !== src) {
-        this.img.setAttribute('src', src);
-        this.img.setAttribute('width', chip.getAttribute('data-w'));
-        this.img.setAttribute('height', chip.getAttribute('data-h'));
-        this.img.setAttribute('alt', this.name + ' ' + chip.textContent);
-      }
-    }
     if (!this.sizesBox.children.length) {
       each(this.sizes, function (label) {
         var s = doc.createElement('button');
@@ -219,6 +240,8 @@
         });
         on(card.pickBtn, 'click', function () { card.tapPick(); });
         card.render();
+        card.go(card.slideOf(card.shown));
+        addClass(card.gal, 'is-smooth');
       });
       on(qs('[data-next]'), 'click', function () { self.next(); });
       on(qs('[data-back]', form), 'click', function () { self.back(); });
@@ -280,7 +303,11 @@
       setClass(doc.body, 'is-details-step', details);
       var bar = qs('#bar');
       if (bar) { setClass(bar, 'is-hidden', details); }
-      if (details) { this.fillPicked(); }
+      if (details) {
+        this.fillPicked();
+      } else {                                        // (a card hidden till now could not scroll its pictures)
+        each(this.cards, function (card) { card.go(card.slideOf(card.shown)); });
+      }
       window.scrollTo(0, 0);
     },
 

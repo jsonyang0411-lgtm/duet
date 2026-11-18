@@ -80,7 +80,14 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         # card 1: switch to the second colour (the picture follows), pick it
         first = cards.nth(0)
         first.locator("[data-colours] .chip").nth(1).click()
-        assert first.locator(".ph-img").get_attribute("src") == "/img/" + site.keys["b"]
+        gallery = first.locator("[data-gallery]")
+        assert gallery.locator("img").nth(1).get_attribute("src") == "/img/" + site.keys["b"]
+        page.wait_for_function("g => Math.round(g.scrollLeft / g.clientWidth) === 1", arg=gallery.element_handle())
+        assert first.locator("[data-dots] button").nth(1).get_attribute("aria-current") == "true"
+        first.locator("[data-dots] button").nth(0).click()                 # a dot goes back to the first picture
+        page.wait_for_function("g => g.scrollLeft === 0", arg=gallery.element_handle())
+        first.locator("[data-colours] .chip").nth(1).click()               # (untick, tick: the flow below as before)
+        first.locator("[data-colours] .chip").nth(1).click()
         first.locator("[data-pick]").click()
         assert page.locator("[data-count]").inner_text() == "1"
         assert first.locator("[data-pick]").get_attribute("aria-pressed") == "true"

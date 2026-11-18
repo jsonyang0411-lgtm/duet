@@ -6,6 +6,7 @@ through ``e()``; there are no inline scripts or styles (strict CSP).
 
 Hooks that tests, site.js and agents use: ``#pickform`` (``data-max``,
 ``data-start``), ``[data-card]`` (``data-style``, ``data-first``),
+``[data-gallery]`` (its ``img.ph-img``), ``[data-dots] button``,
 ``[data-colours] .chip``, ``[data-sizes]``, ``[data-pick]`` (``aria-pressed``),
 ``[data-badge]``, ``input[name=pick]``, ``#step-pick``, ``#details``, ``#bar``,
 ``[data-count]``, ``[data-next]``, ``[data-back]``, ``[data-picked]``,
@@ -26,6 +27,8 @@ TEXT = {
     "intro": "挑选您喜欢的款式和颜色，再留下收货信息就好。",
     "fallback_hint": "勾选您想要的颜色",
     "pick_btn": "选这顶",
+    "photos": "%s的图片",
+    "photo_n": "第 %d 张图",
     "empty_catalog": "款式正在整理中，请过一会儿再打开这个链接。",
     "bar_picked": "已选",
     "bar_unit": "顶",
@@ -173,6 +176,24 @@ def _province_select(value, errors):
     return '<select id="f-province" name="province"%s>%s</select>' % (invalid, "".join(opts))
 
 
+def _gallery(style, sizes):
+    """The style's pictures, whole, one after another: each colour's, then its
+    extra ones (``images``). Swiped without JS (CSS scroll snapping); the dots
+    and the colour chips switch them with site.js."""
+    slides = []
+    for colour in style["colours"]:
+        if colour["image"] not in [k for k, _alt in slides]:
+            slides.append((colour["image"], style["name"] + " " + colour["name"]))
+    for key in style.get("images") or []:
+        if key not in [k for k, _alt in slides]:
+            slides.append((key, style["name"]))
+    dots = ('<div class="dots js-only" data-dots>%s</div>' % "".join(
+        '<button type="button" aria-label="%s"></button>' % e(TEXT["photo_n"] % (i + 1))
+        for i in range(len(slides)))) if len(slides) > 1 else ""
+    return '<div class="gal" data-gallery role="group" aria-label="%s">%s</div>%s' % (
+        e(TEXT["photos"] % style["name"]), "".join(_img(k, sizes, alt, "ph-img") for k, alt in slides), dots)
+
+
 def _card(n, style, selected, sizes):
     colours = style["colours"]
     first = 0
@@ -180,7 +201,6 @@ def _card(n, style, selected, sizes):
         if any(z["sku"] in selected for z in colour["sizes"]):
             first = ci
             break
-    image = colours[first]["image"]
     chips = []
     opts = []
     for ci, colour in enumerate(colours):
@@ -206,8 +226,7 @@ def _card(n, style, selected, sizes):
         '<button type="button" class="pick" data-pick aria-pressed="false">%s</button></div>'
         '<div class="fallback"><p class="fb-hint">%s</p>%s</div>'
         '</div></article>'
-    ) % (e(style["code"]), first, n, _img(image, sizes, style["name"] + " " + colours[first]["name"], "ph-img"),
-         n, e(style["name"]), desc, "".join(chips), e(TEXT["pick_btn"]),
+    ) % (e(style["code"]), first, n, _gallery(style, sizes), n, e(style["name"]), desc, "".join(chips), e(TEXT["pick_btn"]),
          e(TEXT["fallback_hint"]), "".join(opts))
 
 

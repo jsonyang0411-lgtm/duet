@@ -51,6 +51,10 @@ STYLES = [
       ("酒红", (128, 30, 44)), ("藏青", (36, 48, 82)), ("米白", (232, 226, 210)), ("墨绿", (46, 74, 58))]),
 ]
 
+# Extra pictures of a style (the gallery after the colours' own): "model" is a portrait
+# photo of someone wearing it, "near" a close-up square.
+EXTRAS = {"T1001": ["model"], "T1003": ["model", "near"], "T1006": ["near", "model"]}
+
 
 def _font(size):
     from PIL import ImageFont
@@ -165,6 +169,40 @@ def draw_hat(kind, rgb, label):
     return out.getvalue()
 
 
+def draw_model(rgb, label):
+    """A 480x640 (portrait) JPEG of a simple figure wearing a hat of this colour."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return _plain_png(rgb)
+    img = Image.new("RGB", (480, 640), (228, 224, 216))
+    d = ImageDraw.Draw(img)
+    d.ellipse([60, 450, 420, 820], fill=(118, 128, 136))          # shoulders
+    d.rectangle([205, 370, 275, 470], fill=(222, 188, 158))       # neck
+    d.ellipse([158, 200, 322, 410], fill=(236, 204, 176))         # face
+    d.ellipse([100, 215, 380, 285], fill=_shade(rgb, 0.78))       # the hat: brim, crown, band
+    d.polygon([(168, 110), (312, 110), (334, 255), (146, 255)], fill=rgb)
+    d.ellipse([168, 92, 312, 128], fill=_shade(rgb, 1.12))
+    d.polygon([(150, 222), (330, 222), (334, 255), (146, 255)], fill=_band(rgb))
+    d.text((28, 600), label, fill=(150, 142, 132), font=_font(18))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=86, optimize=True)
+    return out.getvalue()
+
+
+def draw_near(kind, rgb, label):
+    """A close-up: the middle of the hat drawing, enlarged."""
+    data = draw_hat(kind, rgb, label)
+    try:
+        from PIL import Image
+    except ImportError:
+        return data
+    img = Image.open(io.BytesIO(data)).crop((120, 160, 480, 520)).resize((600, 600), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=86, optimize=True)
+    return out.getvalue()
+
+
 def _plain_png(rgb):
     import struct
     import zlib
@@ -211,6 +249,14 @@ def build_catalogue(api):
         style = {"code": code, "name": name, "colours": cols}
         if desc:
             style["desc"] = desc
+        extra = []
+        for what in EXTRAS.get(code, []):
+            data = (draw_model(colours[0][1], "ACE7CN  %s" % code) if what == "model"
+                    else draw_near(kind, colours[-1][1], "ACE7CN  %s" % code))
+            extra.append(image_key(data))
+            api.call("PUT", "images/" + extra[-1], raw=data)
+        if extra:
+            style["images"] = extra
         styles.append(style)
     return api.call("PUT", "catalog", {"styles": styles})
 
@@ -260,6 +306,10 @@ def main(argv=None):
             page.wait_for_load_state("networkidle")
             shot(page, "01-pick.png")
             shot(page, "10-pick-full.png", full=True)
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").last.click()   # the portrait one
+            page.wait_for_timeout(600)
+            shot(page, "01b-gallery-model.png")
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").first.click()
 
             cards = page.locator("[data-card]")
             first = cards.nth(0)

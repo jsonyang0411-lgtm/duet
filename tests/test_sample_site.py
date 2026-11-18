@@ -319,6 +319,7 @@ def test_catalog_replace_and_read_back(shop):
     assert got["ok"] and got["version"] == 1 and isinstance(got["updated_at"], float)
     assert [s["code"] for s in got["styles"]] == ["T1001", "T1002", "T1003"]
     assert got["styles"][0]["desc"] == "软顶，可折叠" and "desc" not in got["styles"][1]
+    assert not any("images" in s for s in got["styles"])  # (a catalogue without extra pictures stays as it was)
     again = shop.api("PUT", "catalog", {"styles": got["styles"]})
     assert again.json() == {"ok": True, "version": 2, "styles": 3, "skus": 7}
     status = shop.api("GET", "status").json()
@@ -357,6 +358,10 @@ def _bad_catalogues(keys):
         ("dup-sku", variant(lambda b: b["styles"][2]["colours"][0]["sizes"][0].update(sku="T1001A-F"))),
         ("bad-image", variant(lambda b: b["styles"][0]["colours"][0].update(image="cat.jpg"))),
         ("dup-colour", variant(lambda b: b["styles"][0]["colours"][1].update(name="黑色"))),
+        ("images-not-a-list", variant(lambda b: b["styles"][0].update(images=keys["a"]))),
+        ("too-many-images", variant(lambda b: b["styles"][0].update(images=["%032x" % i for i in range(9)]))),
+        ("bad-extra-image", variant(lambda b: b["styles"][0].update(images=["cat.jpg"]))),
+        ("same-extra-twice", variant(lambda b: b["styles"][0].update(images=[keys["b"], keys["b"]]))),
     ]
 
 
@@ -372,7 +377,36 @@ def test_catalog_rejects_pictures_not_uploaded(shop):
     body = fake_catalogue(dict(shop.keys, e="e" * 32))
     resp = shop.api("PUT", "catalog", body)
     assert resp.code == 400 and resp.json()["error"] == "unknown_image"
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = ["f" * 32]
+    resp = shop.api("PUT", "catalog", body)
+    assert resp.code == 400 and resp.json()["error"] == "unknown_image"
     assert shop.api("GET", "catalog").json()["version"] == 1
+
+
+def test_a_style_shows_its_extra_pictures_whole_after_its_colours(shop):
+    model, flat = png_bytes((200, 180, 160), 12), png_bytes((90, 90, 90), 10)
+    for data in (model, flat):
+        _put_image(shop, key_of(data), data)
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = [key_of(model), shop.keys["a"], key_of(flat)]   # a colour's own is not shown twice
+    assert shop.api("PUT", "catalog", body).code == 200
+    got = shop.api("GET", "catalog").json()["styles"]
+    assert got[0]["images"] == [key_of(model), shop.keys["a"], key_of(flat)] and "images" not in got[1]
+    page = shop.get(path_of(new_link(shop))).text
+    card = page.split('data-style="T1001"')[1].split("</article>")[0]
+    assert re.findall(r'<img class="ph-img" src="/img/([0-9a-f]{32})"', card) == [
+        shop.keys["a"], shop.keys["b"], key_of(model), key_of(flat)]
+    assert re.findall(r'alt="([^"]*)"', card) == ["测试渔夫帽 黑色", "测试渔夫帽 米白", "测试渔夫帽", "测试渔夫帽"]
+    assert 'data-gallery role="group" aria-label="测试渔夫帽的图片"' in card
+    assert re.findall(r'<button type="button" aria-label="([^"]*)"></button>', card) == [
+        "第 1 张图", "第 2 张图", "第 3 张图", "第 4 张图"]
+    one = page.split('data-style="T1003"')[1].split("</article>")[0]
+    assert one.count('class="ph-img"') == 1 and "data-dots" not in one            # one picture: no dots
+    assert {key_of(model), key_of(flat)} <= set(shop.api("GET", "images").json()["keys"])
+    del body["styles"][0]["images"]
+    assert shop.api("PUT", "catalog", body).code == 200                          # no style keeps them: pruned
+    assert not {key_of(model), key_of(flat)} & set(shop.api("GET", "images").json()["keys"])
 
 
 def test_catalog_body_cap(shop):

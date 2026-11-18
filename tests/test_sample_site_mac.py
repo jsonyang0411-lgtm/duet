@@ -499,6 +499,48 @@ def test_the_upload_sends_each_picture_once_and_writes_the_map(mac, worker, site
     assert [s["name"] for s in shown["styles"]] == ["测试棒球帽", "测试渔夫帽"]
 
 
+def test_a_style_also_gets_the_main_picture_of_the_shop_product_that_sells_it(mac, worker, site):  # noqa: F811
+    """The gallery's extra pictures: each shop product's main picture (kb/products.json ``image_file``), shrunk like
+    the colours' own, never one of them again, never a 专属 product's, at most ``catalog.extra_images`` (0: none)."""
+    shop = products()
+    files = {ITEM_X: "assets/products/dy-x.jpg", ITEM_A: "assets/products/dy-a.jpg", ITEM_B: "assets/products/dy-b.jpg"}
+    for item in shop["platforms"]["dy"]["items"]:
+        item["image_file"] = files[item["id"]]
+    pictures = {files[ITEM_X]: png_bytes((250, 10, 10), 20), files[ITEM_A]: png_bytes((10, 120, 60), 20),
+                files[ITEM_B]: png_bytes((30, 40, 90), 16)}           # B's is the colour picture again
+    asked = []
+
+    def local_image(entry):
+        asked.append(entry.get("image_file"))
+        return pictures.get(entry.get("image_file"), b"")
+
+    def built_with(**conf):
+        client, settings_ = mac.site.client_of(mac.settings)
+        settings_["catalog"].update(conf)
+        cfg = worker.platforms.config(mac.settings)
+        return client, mac.site.build_catalog(settings_, jst=mac.site.jst_runner(worker.platforms, cfg), products=shop,
+                                              fetch=lambda url: png_bytes((30, 40, 90), 16), local_image=local_image,
+                                              sleep=lambda sec: None)
+
+    client, built = built_with()
+    by_code = {st["code"]: st for st in built["doc"]["styles"]}
+    extra = mac.site.image_key(mac.site.shrink(pictures[files[ITEM_A]])[0])
+    assert by_code["T1001"]["images"] == [extra] and extra in built["images"]
+    assert "images" not in by_code["T1002"]                             # (its product's picture is its colour's)
+    assert files[ITEM_X] not in asked                                    # the 专属 product is not what is ordered from
+    assert {st["code"]: st["pictures"] for st in built["styles"]} == {"T1002": 1, "T1001": 2}
+    answer = mac.site.upload_catalog(client, built, mac.home)
+    assert answer["images_sent"] == 2
+    shown = {st["code"]: st for st in site.admin("GET", "catalog").json()["styles"]}
+    assert shown["T1001"]["images"] == [extra] and "images" not in shown["T1002"]
+
+    _client, none = built_with(extra_images=0)
+    assert not any("images" in st for st in none["doc"]["styles"]) and len(none["images"]) == 1
+    assert {st["code"]: st["pictures"] for st in none["styles"]} == {"T1002": 1, "T1001": 1}
+    assert mac.site.extra_images_of({"extra_images": 9}) == 2 and mac.site.extra_images_of({"extra_images": True}) == 2
+    assert mac.site.extra_images_of({}) == 2 and mac.site.extra_images_of({"extra_images": 8}) == 8
+
+
 def test_her_choice_becomes_the_shops_products_and_sku_ids(mac, worker):  # noqa: F811
     site_ = worker.sample_site
     uploaded(mac, worker)
