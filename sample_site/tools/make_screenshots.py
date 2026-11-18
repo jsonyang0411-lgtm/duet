@@ -263,14 +263,20 @@ def main(argv=None):
 
             cards = page.locator("[data-card]")
             first = cards.nth(0)
-            first.locator("[data-colours] .chip").nth(1).click()
-            first.locator("[data-pick]").click()
+            first.locator("[data-colours] .chip").nth(1).click()   # two colours ticked, not picked yet
+            first.locator("[data-colours] .chip").nth(2).click()
+            page.evaluate("window.scrollTo(0, 220)")
+            shot(page, "02a-ticked.png")
+            first.locator("[data-pick]").click()                    # one tap: both are picked
             second = cards.nth(1)
             second.locator("[data-colours] .chip").nth(0).click()
             second.locator("[data-sizes] .chip").nth(0).click()
             second.locator("[data-pick]").click()
             page.evaluate("window.scrollTo(0, 220)")
             shot(page, "02-picked.png")
+            cards.nth(2).locator("[data-pick]").click()             # nothing ticked: 「请先选颜色」
+            page.wait_for_timeout(100)
+            shot(page, "02b-no-colour.png")
 
             page.click("[data-next]")
             page.fill("#f-name", "小美")
@@ -317,6 +323,7 @@ def main(argv=None):
             g.goto(g_url)
             g.wait_for_load_state("networkidle")
             shot(g, "09-general-link.png")
+            g.locator("[data-card]").nth(2).locator("[data-colours] .chip").nth(0).click()
             g.locator("[data-card]").nth(2).locator("[data-pick]").click()
             g.click("[data-next]")
             g.fill("#paste", "小美 13800000000 上海市浦东新区测试路 8 号 5 楼")

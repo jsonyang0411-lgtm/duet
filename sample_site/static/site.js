@@ -1,6 +1,7 @@
 /* Picking UX on top of the plain form (ES5, no frameworks).
    The real form data are the hidden checkboxes name="pick"; everything here
-   only toggles them, so the page still submits when this file fails. */
+   only ticks them, so the page still submits when this file fails. What the
+   page shows is aria-pressed (chips, 「选这顶」) and .is-picked (cards). */
 (function () {
   'use strict';
 
@@ -8,8 +9,10 @@
     cap: '最多选 {n} 顶，可以先取消一顶再选',
     none: '请先选至少一顶',
     needSize: '请先选尺码',
+    needColour: '请先选颜色',
     pick: '选这顶',
     picked: '已选 ✓（点此取消）',
+    pickedMany: '已选 {n} 顶 ✓\n（点此取消）',
     badge: '已选',
     filled: '已帮您填好，请核对一下',
     notFound: '没认出这段地址，请直接填写下面几项'
@@ -43,7 +46,12 @@
 
   /* ---------------------------------------------------------------- picker */
 
+  /* One style. Colour chips are ticks (several at once; a style with one
+     colour starts ticked), the size chips one choice for all its colours.
+     「选这顶」 adds a hat per ticked colour; once picked, a tick adds or
+     removes that colour at once and the button takes them all away. */
   function Card(el) {
+    var self = this;
     this.el = el;
     this.img = qs('.ph-img', el);
     this.badge = qs('[data-badge]', el);
@@ -52,8 +60,19 @@
     this.pickBtn = qs('[data-pick]', el);
     this.boxes = qsa('input[name=pick]', el);
     this.name = (qs('.nm', el) || {}).textContent || '';
-    this.ci = parseInt(el.getAttribute('data-first'), 10) || 0;
+    this.shown = parseInt(el.getAttribute('data-first'), 10) || 0;
+    this.ticks = [];
     this.size = null;
+    this.sizes = [];                       // the size labels of the colours that come in several sizes
+    each(this.chips, function (chip, ci) {
+      var boxes = self.boxesOf(ci);
+      self.ticks.push(self.chips.length === 1 || !!self.checkedOf(ci));
+      each(boxes, function (b) {
+        var label = b.getAttribute('data-size');
+        if (boxes.length > 1 && self.sizes.indexOf(label) < 0) { self.sizes.push(label); }
+        if (boxes.length > 1 && b.checked && !self.size) { self.size = label; }
+      });
+    });
   }
 
   Card.prototype.boxesOf = function (ci) {
@@ -76,14 +95,86 @@
     return out;
   };
 
+  /* The checkbox of colour ``ci`` in the chosen size (null: a size is missing). */
+  Card.prototype.boxFor = function (ci) {
+    var boxes = this.boxesOf(ci);
+    if (boxes.length === 1) { return boxes[0]; }
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].getAttribute('data-size') === this.size) { return boxes[i]; }
+    }
+    return null;
+  };
+
+  Card.prototype.warnSize = function () {
+    addClass(this.sizesBox, 'is-warn');
+    toast(MSG.needSize);
+  };
+
+  Card.prototype.tapColour = function (ci) {
+    this.shown = ci;
+    if (!this.picked().length) {
+      this.ticks[ci] = !this.ticks[ci];
+    } else if (this.ticks[ci]) {
+      this.ticks[ci] = false;
+      each(this.boxesOf(ci), function (b) { b.checked = false; });
+    } else {
+      var box = this.boxFor(ci);
+      if (!box) {
+        this.warnSize();
+      } else if (Picker.count() >= Picker.max) {
+        toast(MSG.cap.replace('{n}', Picker.max));
+      } else {
+        box.checked = true;
+        this.ticks[ci] = true;
+      }
+    }
+    this.render();
+    Picker.update();
+  };
+
+  Card.prototype.tapSize = function (label) {
+    var self = this;
+    this.size = label;
+    each(this.picked(), function (b) {        // picked already: the new size for each of her colours
+      var ci = parseInt(b.getAttribute('data-ci'), 10);
+      var other = self.boxFor(ci);
+      if (other && other !== b) { b.checked = false; other.checked = true; }
+    });
+    removeClass(this.sizesBox, 'is-warn');
+    this.render();
+    Picker.update();
+  };
+
+  Card.prototype.tapPick = function () {
+    var self = this;
+    var picked = this.picked();
+    if (picked.length) {
+      each(picked, function (b) { b.checked = false; });
+    } else {
+      var boxes = [];
+      var missing = false;
+      each(this.ticks, function (ticked, ci) {
+        if (!ticked) { return; }
+        var box = self.boxFor(ci);
+        if (box) { boxes.push(box); } else { missing = true; }
+      });
+      if (!boxes.length && !missing) { toast(MSG.needColour); return; }
+      if (missing) { this.warnSize(); return; }
+      if (Picker.count() + boxes.length > Picker.max) { toast(MSG.cap.replace('{n}', Picker.max)); return; }
+      each(boxes, function (b) { b.checked = true; });
+    }
+    this.render();
+    Picker.update();
+  };
+
   Card.prototype.render = function () {
     var self = this;
-    var ci = this.ci;
+    var n = this.picked().length;
     each(this.chips, function (chip, i) {
-      press(chip, i === ci);
+      press(chip, self.ticks[i]);
       setClass(chip, 'is-picked', !!self.checkedOf(i));
     });
-    var chip = this.chips[ci];
+    var chip = this.chips[this.shown];
     if (chip && this.img) {
       var src = chip.getAttribute('data-img');
       if (this.img.getAttribute('src') !== src) {
@@ -93,40 +184,21 @@
         this.img.setAttribute('alt', this.name + ' ' + chip.textContent);
       }
     }
-    var boxes = this.boxesOf(ci);
-    var current = this.checkedOf(ci);
-    this.sizesBox.innerHTML = '';
-    if (boxes.length > 1) {
-      each(boxes, function (b) {
+    if (!this.sizesBox.children.length) {
+      each(this.sizes, function (label) {
         var s = doc.createElement('button');
         s.type = 'button';
         s.className = 'chip';
-        var label = b.getAttribute('data-size');
         s.textContent = label;
-        var lit = current ? current === b : self.size === label;
-        press(s, lit);
-        on(s, 'click', function () { self.choseSize(b, label); });
+        on(s, 'click', function () { self.tapSize(label); });
         self.sizesBox.appendChild(s);
       });
     }
-    press(this.pickBtn, !!current);
-    text(this.pickBtn, current ? MSG.picked : MSG.pick);
-    var picked = this.picked();
-    setClass(this.el, 'is-picked', picked.length > 0);
-    text(this.badge, picked.length ? MSG.badge + (picked.length > 1 ? ' ' + picked.length : '') : '');
-  };
-
-  Card.prototype.choseSize = function (box, label) {
-    var current = this.checkedOf(this.ci);
-    if (current && current !== box) {
-      current.checked = false;
-      box.checked = true;
-    } else if (!current) {
-      this.size = label;
-    }
-    removeClass(this.sizesBox, 'is-warn');
-    this.render();
-    Picker.update();
+    each(this.sizesBox.children, function (s) { press(s, s.textContent === self.size); });
+    press(this.pickBtn, n > 0);
+    text(this.pickBtn, n > 1 ? MSG.pickedMany.replace('{n}', n) : n ? MSG.picked : MSG.pick);
+    setClass(this.el, 'is-picked', n > 0);
+    text(this.badge, n ? MSG.badge + (n > 1 ? ' ' + n : '') : '');
   };
 
   var Picker = {
@@ -143,9 +215,9 @@
         var card = new Card(el);
         self.cards.push(card);
         each(card.chips, function (chip, i) {
-          on(chip, 'click', function () { card.ci = i; card.size = null; card.render(); });
+          on(chip, 'click', function () { card.tapColour(i); });
         });
-        on(card.pickBtn, 'click', function () { self.toggle(card); });
+        on(card.pickBtn, 'click', function () { card.tapPick(); });
         card.render();
       });
       on(qs('[data-next]'), 'click', function () { self.next(); });
@@ -170,35 +242,6 @@
       var n = 0;
       each(this.cards, function (c) { n += c.picked().length; });
       return n;
-    },
-
-    toggle: function (card) {
-      var current = card.checkedOf(card.ci);
-      if (current) {
-        current.checked = false;
-      } else {
-        var boxes = card.boxesOf(card.ci);
-        var target = null;
-        if (boxes.length === 1) {
-          target = boxes[0];
-        } else {
-          for (var i = 0; i < boxes.length; i++) {
-            if (boxes[i].getAttribute('data-size') === card.size) { target = boxes[i]; }
-          }
-        }
-        if (!target) {
-          addClass(card.sizesBox, 'is-warn');
-          toast(MSG.needSize);
-          return;
-        }
-        if (this.count() >= this.max) {
-          toast(MSG.cap.replace('{n}', this.max));
-          return;
-        }
-        target.checked = true;
-      }
-      card.render();
-      this.update();
     },
 
     update: function () {

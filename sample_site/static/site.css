@@ -175,6 +175,7 @@ img { border: 0; }
   cursor: pointer;
 }
 .pick[aria-pressed="true"] { background: #1f1d1a; color: #fff; }
+.pick { white-space: pre-line; } /* 「已选 2 顶 ✓」 and 「（点此取消）」 on two lines */
 
 /* plain (no-JS) choice list */
 .fb-hint { margin-top: 8px; color: #7a746c; font-size: 12px; }

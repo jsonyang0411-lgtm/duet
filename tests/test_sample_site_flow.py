@@ -87,8 +87,11 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         assert first.locator("[data-pick]").inner_text() == "已选 ✓（点此取消）"
         assert first.locator("[data-colours] .chip").nth(1).get_attribute("aria-pressed") == "true"
 
-        # card 2 has M/L: picking without a size asks for one
+        # card 2 has M/L: picking without a colour, then without a size, asks for it
         second = cards.nth(1)
+        second.locator("[data-pick]").click()
+        assert page.locator("[data-toast]").inner_text() == "请先选颜色"
+        second.locator("[data-colours] .chip").nth(0).click()
         second.locator("[data-pick]").click()
         assert page.locator("[data-toast]").inner_text() == "请先选尺码"
         second.locator("[data-sizes] .chip", has_text="L").click()
@@ -162,6 +165,103 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         body = page.inner_text("body")
         assert "您的选款我们已经在安排了，如需调整请直接微信联系运营" in body
         assert page.locator(".actions a.btn").count() == 0
+        assert problems == []
+    finally:
+        ctx.close()
+
+
+def test_several_colours_at_once(browser, site):
+    """Tick colours, then one 「选这顶」 for all of them; once picked a tick adds or
+    removes a colour at once, a size changes all of them, the button takes all."""
+    url = _link(site, max_items=3)
+    ctx, page, problems = _phone(browser)
+    count = lambda: page.locator("[data-count]").inner_text()  # noqa: E731
+    toast = lambda: page.locator("[data-toast]").inner_text()  # noqa: E731
+    try:
+        page.goto(url)
+        cards = page.locator("[data-card]")
+        first, second, third = cards.nth(0), cards.nth(1), cards.nth(2)
+        chips = first.locator("[data-colours] .chip")
+        pick = first.locator("[data-pick]")
+        assert [chips.nth(i).get_attribute("aria-pressed") for i in range(2)] == ["false", "false"]
+        assert third.locator("[data-colours] .chip").get_attribute("aria-pressed") == "true"  # its one colour
+
+        chips.nth(0).click()
+        chips.nth(1).click()
+        assert count() == "0" and pick.get_attribute("aria-pressed") == "false"  # ticked, not picked yet
+        pick.click()
+        assert count() == "2" and pick.inner_text() == "已选 2 顶 ✓\n（点此取消）"
+        assert first.locator("[data-badge]").inner_text() == "已选 2"
+        chips.nth(0).click()                                    # unticking a picked colour takes it out
+        assert count() == "1" and pick.inner_text() == "已选 ✓（点此取消）"
+        chips.nth(1).click()                                    # the last one: the card is not picked any more
+        assert count() == "0" and pick.inner_text() == "选这顶" and "is-picked" not in first.get_attribute("class")
+
+        # a sized style: both colours in one size, then the size changes for both
+        colours = second.locator("[data-colours] .chip")
+        colours.nth(0).click()
+        colours.nth(1).click()
+        second.locator("[data-sizes] .chip", has_text="M").click()
+        second.locator("[data-pick]").click()
+        assert count() == "2"
+        second.locator("[data-sizes] .chip", has_text="L").click()
+        assert count() == "2"
+
+        # the cap: ticking one more while picked is refused, so is a pick that does not fit
+        chips.nth(0).click()
+        chips.nth(1).click()
+        pick.click()
+        assert "最多选 3 顶" in toast() and count() == "2" and pick.get_attribute("aria-pressed") == "false"
+        third.locator("[data-pick]").click()
+        assert count() == "3"
+        second.locator("[data-pick]").click()                  # the button takes both of this style's hats
+        assert count() == "1"
+
+        page.click("[data-next]")
+        page.wait_for_selector("#details", state="visible")
+        assert page.locator("[data-picked] li").count() == 1
+        page.go_back()
+        page.wait_for_selector("#step-pick", state="visible")
+        second.locator("[data-pick]").click()                  # ticks stay after the cancel: one tap brings them back
+        assert count() == "3"
+        page.click("[data-next]")
+        page.wait_for_selector("#details", state="visible")
+        for name, value in (("name", "小美"), ("phone", "13800000000"), ("city", "杭州市"), ("district", "西湖区"),
+                            ("address", "测试路 1 号")):
+            page.fill("#f-" + name, value)
+        page.select_option("#f-province", "浙江省")
+        page.click("[data-submit]")
+        page.wait_for_load_state()
+        body = page.inner_text("body")
+        assert "藏青 · L" in body and "卡其 · L" in body and "酒红 · 均码" in body
+        page.click("button[value=submit]")
+        page.wait_for_load_state()
+        subs = site.api("POST", "submissions/pull", {"owner": "main"}).json()["submissions"]
+        assert sorted(i["sku"] for i in subs[0]["items"]) == ["T1002A-L", "T1002B-L", "T1003A-F"]
+
+        # 修改 is gone once taken; a fresh link's edit view shows the same ticks again
+        url2 = _link(site, ref="deal:2", max_items=3)
+        page.goto(url2)
+        page.locator("[data-card]").nth(1).locator("[data-colours] .chip").nth(1).click()
+        page.locator("[data-card]").nth(1).locator("[data-sizes] .chip", has_text="M").click()
+        page.locator("[data-card]").nth(1).locator("[data-pick]").click()
+        page.click("[data-next]")
+        page.wait_for_selector("#details", state="visible")
+        for name, value in (("name", "小美"), ("phone", "13800000000"), ("city", "杭州市"), ("district", "西湖区"),
+                            ("address", "测试路 1 号")):
+            page.fill("#f-" + name, value)
+        page.select_option("#f-province", "浙江省")
+        page.click("[data-submit]")
+        page.wait_for_load_state()
+        page.click("button[value=submit]")
+        page.wait_for_load_state()
+        page.click(".actions a.btn")
+        page.wait_for_load_state()
+        card = page.locator("[data-card]").nth(1)
+        assert count() == "1" and card.locator("[data-pick]").get_attribute("aria-pressed") == "true"
+        assert [card.locator("[data-colours] .chip").nth(i).get_attribute("aria-pressed") for i in range(2)] == [
+            "false", "true"]
+        assert card.locator("[data-sizes] .chip", has_text="M").get_attribute("aria-pressed") == "true"
         assert problems == []
     finally:
         ctx.close()
