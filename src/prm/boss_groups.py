@@ -141,7 +141,9 @@ the boss, every other member is the creator's side).  With it on the auto scan a
   (``_elsewhere``: the groups it read this run and the linked groups' rows, within PRM_BOSS_GROUP_MAX: an agency's staff
   sits in several creators' groups and is never made one's hook while one of the group's own members can be:
   PICK_OWN_FIRST); else on the first member of her side who is in no other such group, though she did not speak
-  (PICK_OWN); else on the first of them to speak (PICK_FIRST).  Not before every group of the list was read once this
+  (PICK_OWN); else on the first of them to speak (PICK_FIRST).  "In no other group" is "in the fewest other groups of
+  her side there": when all of them are in another group too (an agency's one big group), the ones in the fewest are
+  the group's own; all alike: the first to speak.  Not before every group of the list was read once this
   run (ALL_FIRST_WHY).  That member is registered (称呼 ``title_call`` of the name, else hers; note ``all_note``; no
   开场白 of her private chat), the group is the scan's own link (``_link_offer`` with ``auto`` and ``picked``: ``manual``
   AUTO, ``picked`` kept, unconfirmed until a person confirms it; a boss of PRM_GROUP_WITH in it makes it her 三方群; the
@@ -304,12 +306,12 @@ OURS_HOLD = "：认出来以前，机器人不自己接群、不自己接手老�
 # deal's 称呼 comes from the group's name (``title_call``).  ``boss_groups.picked`` says how the hook was chosen
 PICK_TITLE, PICK_FIRST = "title", "first"
 PICK_ONLY = "only"                 # (PRM_GROUPS_AUTO_ALL, rule C: a 老板拉的群 not certainly new, one person in it)
-# (PRM_GROUPS_AUTO_ALL, rule A: the first of her side to speak was in another group the scan read too, an agency's staff,
-# say: the first speaker who is in no other group, else the first member who is in no other group, ``_all_hook``)
+# (PRM_GROUPS_AUTO_ALL, rule A: the first of her side to speak was in more other groups the scan read than somebody else
+# of her side, an agency's staff, say: the first speaker who is in the fewest, else the first member who is, ``_all_hook``)
 PICK_OWN_FIRST, PICK_OWN = "first_own", "own"
 PICK_HOW = {PICK_TITLE: "群名里有她的名字", PICK_FIRST: "她那边第一个在群里说话的人", PICK_ONLY: "群里除了我们和老板只有她",
-            PICK_OWN_FIRST: "她那边第一个说话、只在这个群里的人",
-            PICK_OWN: "只在这个群里的人（她那边说话的人别的群里也有）"}
+            PICK_OWN_FIRST: "她那边说过话的人里，在别的群里出现最少的那位",
+            PICK_OWN: "她那边在别的群里出现最少的那位（说过话的人都在更多的群里）"}
 PICK_WAIT_WHY = ("群里不止一个人可能是她，群名里也认不出是谁：等她那边有人在群里说话，机器人就自己接手（合作单挂在第一个说话的人"
                  "身上）：等不及就点「是她」")
 PICK_OFF_WHY = "群里不止一个人可能是她，机器人不猜（PRM_BOSS_GROUP_PICK 关着）"
@@ -3155,7 +3157,8 @@ class BossGroups:
         once one of her side has a line there within ALL_RECENT_DAYS (WeChat's clock; a group whose session time is
         older is not read at all): the deal hangs on the one of her side whose name the group's name has (``title_has``),
         else (``_all_hook``) on the first of them to speak in the lines read (``_all_speaker``) who is in no other group the
-        scan keeps (``_elsewhere``: an agency's staff sits in several creators' groups), else on the first member who is
+        scan keeps (``_elsewhere``: an agency's staff sits in several creators' groups; all of them in another group
+        too: the ones in the fewest), else on the first member who is
         in no other such group, else on the first of them to speak; not before every group of the list was read once
         this run (ALL_FIRST_WHY); she is registered (her 称呼 the group's
         name cleaned, ``title_call``, else her name), the group linked as the scan's own link (``_link_offer`` with
@@ -3263,14 +3266,14 @@ class BossGroups:
             self._all_read[chat] = {"last_at": last_at, "fails": 0, "retry_at": float("inf")}
         return spoke
 
-    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: set) -> tuple:
+    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: dict) -> tuple:
         """Rule A: whom of ``people`` (her side) the deal of a group with no registered creator hangs on: ``(member,
         how)``, or ``(None, "")`` (nobody spoke).  The one whose name the group's name has (PICK_TITLE, exactly one, as
-        ``_choose``); else the first of ``speakers`` (their order of speaking) when she is in no other group the scan
-        keeps (``elsewhere``: PICK_FIRST, as before when nobody is shared); else the first speaker who is in no other such
-        group (PICK_OWN_FIRST); else the first of ``people`` (the member list) who is in none, though she did not speak
-        (PICK_OWN); else the first speaker (PICK_FIRST).  ``members``: everybody in the group but us (the words a
-        group's name is cleaned of, ``_drop_words``)."""
+        ``_choose``); else the first of ``speakers`` (their order of speaking) when nobody of her side is in fewer other
+        groups the scan keeps than she is (``elsewhere``: wxid -> how many other groups, none = 0; PICK_FIRST, as before
+        when nobody is shared, or all alike); else the first speaker who is in the fewest (PICK_OWN_FIRST); else the
+        first of ``people`` (the member list) who is in the fewest, though she did not speak (PICK_OWN).  ``members``:
+        everybody in the group but us (the words a group's name is cleaned of, ``_drop_words``)."""
         drop = self._drop_words({"boss": boss or []}, members or [])
         parts = title_parts(name, drop)
         hits = [m for m in people if title_has(parts, m.get("name"), drop)]
@@ -3278,21 +3281,26 @@ class BossGroups:
             return hits[0], PICK_TITLE
         if not speakers:
             return None, ""
-        if speakers[0]["wxid"] not in elsewhere:
+        # (review 2026-11-18: "in no other group" is the fewest other groups anybody of her side is in: when an agency
+        # has one big group with everybody in it too, each of them is in another group, and a creator in two groups is
+        # still her group's own member beside a staff member in five)
+        least = min((int(elsewhere.get(m["wxid"], 0)) for m in people), default=0)
+        shared = {m["wxid"] for m in people if int(elsewhere.get(m["wxid"], 0)) > least}
+        if speakers[0]["wxid"] not in shared:
             return speakers[0], PICK_FIRST
-        own = [m for m in speakers if m["wxid"] not in elsewhere]
+        own = [m for m in speakers if m["wxid"] not in shared]
         if own:
             return own[0], PICK_OWN_FIRST
-        own = [m for m in people if m["wxid"] not in elsewhere]
+        own = [m for m in people if m["wxid"] not in shared]
         if own:
             return own[0], PICK_OWN
         return speakers[0], PICK_FIRST
 
-    def _elsewhere(self, chat: str, budget: Optional[dict] = None) -> set:
-        """The wxids that are members of a group other than ``chat`` the scan keeps: the groups it read this run
-        (``_auto_seen``; one it could not read, or over PRM_BOSS_GROUP_MAX, does not count) and the linked groups' rows
-        within PRM_BOSS_GROUP_MAX (their members as last read).  No read of its own: what the scan has (``budget``
-        keeps the index for one scan)."""
+    def _elsewhere(self, chat: str, budget: Optional[dict] = None) -> dict:
+        """wxid -> in how many groups other than ``chat`` the scan keeps she is a member (only the ones in at least
+        one): the groups it read this run (``_auto_seen``; one it could not read, or over PRM_BOSS_GROUP_MAX, does not
+        count) and the linked groups' rows within PRM_BOSS_GROUP_MAX (their members as last read).  No read of its own:
+        what the scan has (``budget`` keeps the index for one scan)."""
         index = (budget or {}).get("elsewhere")
         if index is None:
             index = {}
@@ -3307,7 +3315,7 @@ class BossGroups:
                         index.setdefault(str(m.get("wxid") or ""), set()).add(row["chat"])
             if budget is not None:
                 budget["elsewhere"] = index
-        return {w for w, chats in index.items() if w and chats - {chat}}
+        return {w: len(chats - {chat}) for w, chats in index.items() if w and chats - {chat}}
 
     def _all_rehook_choice(self, row: dict, people: list) -> tuple:
         """Rule A when the member the deal of a group it took hangs on left it (``_rehook_left``): the same order

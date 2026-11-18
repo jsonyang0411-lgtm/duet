@@ -850,7 +850,8 @@ def test_a_shared_staff_member_who_alone_speaks_is_hooked_nowhere_the_groups_own
     assert {bot.prm.store.boss_group(c)["picked"] for c in (one, two)} == {"own"}
     assert bot.prm.store.party_by_wxid(STAFF, include_inactive=True) is None
     for line in told(bot):
-        assert "（只在这个群里的人（她那边说话的人别的群里也有））" in line.split("\n")[1]
+        assert "（" + bg.PICK_HOW[bg.PICK_OWN] + "）" in line.split("\n")[1]
+        assert bg.PICK_HOW[bg.PICK_OWN] == "她那边在别的群里出现最少的那位（说过话的人都在更多的群里）"
     for chat in (one, two):
         if job_of(bot, chat) is not None:                            # (the catch-up's job of her lines: not this)
             assert bot.relay.store.cancel_if_pending(job_of(bot, chat)["id"], bot.clock.now)
@@ -865,7 +866,25 @@ def test_the_first_speaker_who_is_in_no_other_group_is_preferred(bot):
     bot.prm.boss_groups.auto_scan()
     assert hook(bot, one)["wxid"] == OWN1 and bot.prm.store.boss_group(one)["picked"] == "first_own"
     [line] = [t for t in told(bot) if "春季合作一" in t.split("\n")[0]]
-    assert "挂在「达人甲」身上（她那边第一个说话、只在这个群里的人）" in line
+    assert "挂在「达人甲」身上（她那边说过话的人里，在别的群里出现最少的那位）" in line
+
+
+def test_with_one_big_group_of_everybody_the_member_in_the_fewest_other_groups_is_the_groups_own(clock, tmp_path):
+    """Review 2026-11-18: the agency also has one big group with everybody in it, so each member of a creator's group
+    is in another group too.  The staff member is in three groups, each creator in two: each small group still hangs on
+    its own creator (the one in the fewest other groups), the staff is registered nowhere."""
+    b = setup(clock, tmp_path)
+    try:
+        one, two = agency(b)
+        big = group(b, chat="400000509@chatroom", name="春季合作大群", members=(ME, STAFF, OWN1, OWN2))
+        assert bg._key("春季合作大群")                              # (a name no member's name is in)
+        b.prm.boss_groups.auto_scan()
+        assert (hook(b, one)["wxid"], hook(b, two)["wxid"]) == (OWN1, OWN2)
+        assert {b.prm.store.boss_group(c)["picked"] for c in (one, two)} == {"own"}
+        assert b.prm.store.party_by_wxid(STAFF, include_inactive=True) is None
+        assert not b.prm.boss_groups.is_linked(big)                  # (nobody of her side spoke there: it waits)
+    finally:
+        stop(b)
 
 
 def test_a_group_whose_members_are_all_in_another_group_too_is_hung_on_its_first_speaker(bot):
