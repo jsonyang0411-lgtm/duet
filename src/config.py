@@ -502,9 +502,10 @@ class BotConfig:
     # pulls us into): "on" (with prm_groups_auto_link and prm_group_her_side on; never on the Mac's edge side): a group of
     # at most prm_boss_group_max members in which nobody she may be is a registered creator at all (active, stopped or
     # cleaned up) is taken by the scan itself once one of her side wrote there within 14 days (WeChat's clock; old groups
-    # too): the deal hangs on the one of them whose name the group's name has, else the first of them to speak (that
-    # member is registered, the deal named after the group); every draft there waits until a person confirms it; the
-    # admin is told once in WeChat; at most 3 such groups a scan.  Also: a group with one registered creator the bot
+    # too): the deal hangs on the one of them whose name the group's name has, else the first of them to speak who is in
+    # no other group the bot read, else the first member in no other such group, else the first to speak (that member
+    # is registered, the deal named after the group); every draft there and of that member's private chat waits until a
+    # person confirms the group; the admin is told once in WeChat; at most 3 such groups a scan.  Also: a group with one registered creator the bot
     # registered as a new friend is linked without asking; with several, the one a person treated as a creator, else the
     # one the group's name has; a 老板拉的群 that waits only because it is not certainly new is taken as the pick does
     # (prm_boss_group_pick).  "off" (the default): as before.
