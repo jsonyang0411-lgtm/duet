@@ -100,6 +100,43 @@ img { border: 0; }
   scroll-snap-align: start;
 }
 .js-ready .gal[tabindex] { cursor: pointer; }   /* a tap shows the next picture */
+/* 「‹」「›」 on the picture's two sides: only where there is a mouse (a phone swipes) */
+.nav { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .js-ready .nav {
+    display: block;
+    position: absolute;
+    top: 50%;
+    width: 30px; height: 30px;
+    margin-top: -15px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, .9);
+    box-shadow: 0 1px 4px rgba(31, 29, 26, .22);
+    color: #1f1d1a;
+    font-size: 0;
+    line-height: 30px;
+    text-align: center;
+    cursor: pointer;
+    opacity: .6;
+    -webkit-transition: opacity .15s;
+    transition: opacity .15s;
+  }
+  .nav-prev { left: 8px; }
+  .nav-next { right: 8px; }
+  .nav:before {
+    content: "";
+    display: inline-block;
+    width: 7px; height: 7px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    vertical-align: middle;
+  }
+  .nav-prev:before { margin-left: 3px; -webkit-transform: rotate(45deg); transform: rotate(45deg); }
+  .nav-next:before { margin-right: 3px; -webkit-transform: rotate(-135deg); transform: rotate(-135deg); }
+  .ph:hover .nav, .nav:focus { opacity: 1; }
+}
 /* the thin strip under the picture: dots, or 「3/10」 for many; there on every card so the names line up */
 .strip { flex: none; height: 14px; margin: -4px 0 2px; font-size: 0; line-height: 14px; text-align: center; }
 .strip button { width: 14px; height: 14px; padding: 0; border: 0; background: none; vertical-align: top; cursor: pointer; }

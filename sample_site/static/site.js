@@ -89,8 +89,9 @@
   }
 
   /* The pictures: a swipe scrolls them (the dots follow when it stops); a tap,
-     Enter or the arrow keys show the next / the previous one; a dot shows its
-     own. A touch that moved is a swipe, never also a tap. */
+     Enter or the arrow keys show the next / the previous one, and so do 「‹」
+     「›」 on the picture's sides (there with a mouse); a dot shows its own. A
+     touch that moved is a swipe, never also a tap. */
   Card.prototype.wireGallery = function () {
     var self = this;
     var n = this.slides.length;
@@ -116,6 +117,10 @@
     on(this.gal, 'click', function () {
       if (moved) { moved = false; return; }
       self.go((self.index + 1) % n);
+    });
+    each(qsa('[data-photo]', this.el), function (btn) {
+      var step = btn.getAttribute('data-photo') === 'prev' ? n - 1 : 1;
+      on(btn, 'click', function () { self.go((self.index + step) % n); });
     });
     on(this.gal, 'keydown', function (ev) {
       var k = ev.keyCode;

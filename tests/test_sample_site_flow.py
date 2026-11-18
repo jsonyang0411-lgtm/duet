@@ -67,6 +67,15 @@ def _phone(browser, **kw):
     return ctx, page, problems
 
 
+def _desktop(browser, **kw):
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-CN", **kw)
+    page = ctx.new_page()
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    return ctx, page, problems
+
+
 def test_creator_flow_in_a_phone_browser(browser, site):
     url = _link(site, max_items=2)
     ctx, page, problems = _phone(browser)
@@ -307,6 +316,7 @@ def test_the_pictures_switch_by_a_tap_a_key_or_a_swipe_and_the_strip_says_which(
         assert third.locator("[data-gallery]").get_attribute("tabindex") is None     # one picture: nothing to switch
         dots = first.locator("[data-dots] button")
         assert dots.count() == 2 and dots.nth(0).get_attribute("aria-current") == "true"
+        assert first.locator("[data-photo]").count() == 2 and first.locator("[data-photo]").first.is_hidden()  # a phone swipes
 
         gallery.click()                                    # a tap: the next one
         assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
@@ -353,6 +363,50 @@ def test_the_pictures_switch_by_a_tap_a_key_or_a_swipe_and_the_strip_says_which(
             gaps.append(round(name["y"] - (photo["y"] + photo["height"])))
         assert gaps[0] == gaps[1] == gaps[2], gaps
         assert problems == []
+    finally:
+        ctx.close()
+
+
+def test_with_a_mouse_the_pictures_have_a_previous_and_a_next_button(browser, site):
+    """On a computer (a mouse: nothing to swipe with) 「‹」「›」 sit on the picture's two sides: one picture back / on,
+    round the ends; a click on one is not also a click on the picture; a style with one picture has none, and without
+    JS there are none to see."""
+    url = _link(site, max_items=3)
+    ctx, page, problems = _desktop(browser)
+    try:
+        page.goto(url)
+        cards = page.locator("[data-card]")
+        first, third = cards.nth(0), cards.nth(2)
+        gallery = first.locator("[data-gallery]")
+        dots = first.locator("[data-dots] button")
+        prev, nxt = first.locator("[data-photo=prev]"), first.locator("[data-photo=next]")
+        assert prev.is_visible() and nxt.is_visible()
+        assert prev.get_attribute("aria-label") == "上一张" and nxt.get_attribute("aria-label") == "下一张"
+        photo, left, right = first.locator(".ph").bounding_box(), prev.bounding_box(), nxt.bounding_box()
+        assert photo["x"] < left["x"] < photo["x"] + photo["width"] / 4                 # on the picture, left / right
+        assert photo["x"] + photo["width"] * 3 / 4 < right["x"] < photo["x"] + photo["width"] - right["width"] + 1
+        assert abs((left["y"] + left["height"] / 2) - (photo["y"] + photo["height"] / 2)) <= 2
+        assert third.locator("[data-photo]").count() == 0                                # one picture: no buttons
+
+        nxt.click()                                        # one on (were it also a click on the picture: two)
+        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        nxt.click()                                        # after the last: the first
+        assert _shown(page, gallery) == 0 and dots.nth(0).get_attribute("aria-current") == "true"
+        prev.click()                                       # before the first: the last
+        assert _shown(page, gallery) == 1
+        prev.click()
+        assert _shown(page, gallery) == 0
+        gallery.click()                                    # the picture itself still shows the next one
+        assert _shown(page, gallery) == 1
+        assert first.locator("[data-pick]").get_attribute("aria-pressed") == "false"     # nothing was picked by it
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert problems == []
+    finally:
+        ctx.close()
+    ctx, page, _problems = _desktop(browser, java_script_enabled=False)
+    try:
+        page.goto(url)
+        assert page.locator("[data-photo]").first.is_hidden()
     finally:
         ctx.close()
 

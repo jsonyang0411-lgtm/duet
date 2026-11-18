@@ -6,7 +6,7 @@ through ``e()``; there are no inline scripts or styles (strict CSP).
 
 Hooks that tests, site.js and agents use: ``#pickform`` (``data-max``,
 ``data-start``), ``[data-card]`` (``data-style``, ``data-first``),
-``[data-gallery]`` (its ``img.ph-img``), ``[data-dots] button`` / ``[data-counter]``,
+``[data-gallery]`` (its ``img.ph-img``), ``[data-photo]``, ``[data-dots] button`` / ``[data-counter]``,
 ``[data-colours] .chip``, ``[data-sizes]``, ``[data-pick]`` (``aria-pressed``),
 ``[data-badge]``, ``input[name=pick]``, ``#step-pick``, ``#details``, ``#bar``,
 ``[data-count]``, ``[data-next]``, ``[data-back]``, ``[data-picked]``,
@@ -29,6 +29,8 @@ TEXT = {
     "pick_btn": "选这顶",
     "photos": "%s的图片",
     "photo_n": "第 %d 张图",
+    "photo_prev": "上一张",
+    "photo_next": "下一张",
     "empty_catalog": "款式正在整理中，请过一会儿再打开这个链接。",
     "bar_picked": "已选",
     "bar_unit": "顶",
@@ -183,8 +185,10 @@ def _gallery(style, sizes):
     """``(gallery, strip)``: the style's pictures, whole, one after another (each
     colour's, then its extra ones, ``images``), swiped without JS (CSS scroll
     snapping); with site.js a tap / Enter shows the next one, and so do the dots
-    and the colour chips. ``strip``: the thin line under the picture with the
-    dots (or the counter), there for every card so the names line up."""
+    and the colour chips; a style with several pictures also gets 「‹」「›」 on
+    the picture's two sides (``[data-photo]``; shown where there is a mouse, a
+    phone swipes). ``strip``: the thin line under the picture with the dots (or
+    the counter), there for every card so the names line up."""
     slides = []
     for colour in style["colours"]:
         if colour["image"] not in [k for k, _alt in slides]:
@@ -201,6 +205,9 @@ def _gallery(style, sizes):
     gallery = '<div class="gal" data-gallery role="group"%s aria-label="%s">%s</div>' % (
         ' tabindex="0"' if many else "", e(TEXT["photos"] % style["name"]),
         "".join(_img(k, sizes, alt, "ph-img") for k, alt in slides))
+    if many:
+        gallery += "".join('<button type="button" class="nav nav-%s" data-photo="%s" aria-label="%s"></button>' % (
+            way, way, e(TEXT["photo_" + way])) for way in ("prev", "next"))
     return gallery, '<div class="strip" data-dots>%s</div>' % ('<div class="js-only">%s</div>' % inside if many else "")
 
 
