@@ -537,8 +537,113 @@ def test_a_style_also_gets_the_main_picture_of_the_shop_product_that_sells_it(ma
     _client, none = built_with(extra_images=0)
     assert not any("images" in st for st in none["doc"]["styles"]) and len(none["images"]) == 1
     assert {st["code"]: st["pictures"] for st in none["styles"]} == {"T1002": 1, "T1001": 1}
-    assert mac.site.extra_images_of({"extra_images": 9}) == 2 and mac.site.extra_images_of({"extra_images": True}) == 2
-    assert mac.site.extra_images_of({}) == 2 and mac.site.extra_images_of({"extra_images": 8}) == 8
+    assert mac.site.extra_images_of({"extra_images": 9}) == 4 and mac.site.extra_images_of({"extra_images": True}) == 4
+    assert mac.site.extra_images_of({}) == 4 and mac.site.extra_images_of({"extra_images": 8}) == 8
+
+
+CELL_COLOURS = [(200, 160, 140), (90, 120, 170), (150, 200, 120), (230, 210, 90)]
+
+
+def _photo(size, base, seed):
+    """An invented photo: a figure on a plain ground with a little noise (Pillow)."""
+    import random
+    from PIL import Image, ImageDraw
+    rnd = random.Random(seed)
+    img = Image.new("RGB", size, base)
+    d = ImageDraw.Draw(img)
+    w, h = size
+    d.ellipse([w * .3, h * .15, w * .7, h * .5], fill=tuple(max(0, c - 60) for c in base))
+    d.rectangle([w * .2, h * .62, w * .8, h], fill=tuple(min(255, c + 35) for c in base))
+    px = img.load()
+    for _ in range(w * h // 6):
+        x, y = rnd.randrange(w), rnd.randrange(h)
+        n = rnd.randint(-10, 10)
+        px[x, y] = tuple(max(0, min(255, c + n)) for c in px[x, y])
+    return img
+
+
+def _picture(rows=2, cols=2, at=0.5, side=240):
+    """PNG bytes: a 2×2 collage of four photos (or 1×2, 2×1, off the middle); rows=cols=1: one photo."""
+    import io
+    from PIL import Image
+    img = Image.new("RGB", (side, side), (255, 255, 255))
+    xs = [0, int(side * at), side][:cols + 1] if cols == 2 else [0, side]
+    ys = [0, int(side * at), side][:rows + 1] if rows == 2 else [0, side]
+    n = 0
+    for r in range(len(ys) - 1):
+        for c in range(len(xs) - 1):
+            img.paste(_photo((xs[c + 1] - xs[c], ys[r + 1] - ys[r]), CELL_COLOURS[n], n), (xs[c], ys[r]))
+            n += 1
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def _centre(data):
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(data)) as img:
+        img = img.convert("RGB")
+        return img.getpixel((img.width // 2, int(img.height * 0.08)))     # (the ground, above the figure)
+
+
+def test_a_shop_main_picture_that_is_clearly_a_2x2_collage_gives_its_four_cells(mac, worker):  # noqa: F811
+    """A main picture of four model photos in a 2×2 grid: its four cells (the hand cards' seam test), in reading
+    order, each a whole photo; a single photo, one seam only (1×2, 2×1), seams off the middle stay whole; without
+    Pillow everything stays whole; the cells count toward ``catalog.extra_images``."""
+    pytest.importorskip("PIL")
+    site_ = mac.site
+    collage = _picture()
+    cells = site_.collage_cells(collage)
+    assert len(cells) == 4
+    for cell, colour in zip(cells, CELL_COLOURS):                       # 左上, 右上, 左下, 右下, nothing of the next
+        assert all(abs(a - b) <= 14 for a, b in zip(_centre(cell), colour)), (_centre(cell), colour)
+    for whole in (_picture(rows=1, cols=1), _picture(rows=1), _picture(cols=1), _picture(at=0.4),
+                  png_bytes((30, 40, 90), 64), b"not a picture"):
+        assert site_.collage_cells(whole) == []
+
+    colours = [{"name": "黑色", "image": "c" * 32, "sizes": [{"label": "均码", "sku": "T1001A-F"}]}]
+    style_map = {"T1001A-F": {"item_id": ITEM_A}}
+    index = {"T1001A-F": [{"item_id": ITEM_A, "image_file": "assets/products/dy-a.png"}]}
+    four = site_.style_pictures(colours, style_map, index, lambda entry: collage, 4)
+    assert [k for k, _d, _t in four] == [site_.image_key(site_.shrink(c)[0]) for c in cells]
+    assert len(site_.style_pictures(colours, style_map, index, lambda entry: collage, 2)) == 2   # (reading order)
+    one = site_.style_pictures(colours, style_map, index, lambda entry: _picture(rows=1), 4)
+    assert [k for k, _d, _t in one] == [site_.image_key(site_.shrink(_picture(rows=1))[0])]     # a near miss: whole
+
+    import sys
+    saved = sys.modules.get("PIL")
+    sys.modules["PIL"] = None                                            # no Pillow: whole, and only as it is
+    try:
+        assert site_.collage_cells(collage) == []
+        whole = site_.style_pictures(colours, style_map, index, lambda entry: collage, 4)
+        assert [k for k, _d, _t in whole] == [site_.image_key(collage)]
+    finally:
+        if saved is None:
+            del sys.modules["PIL"]
+        else:
+            sys.modules["PIL"] = saved
+
+
+def test_a_colour_whose_picture_is_the_collage_keeps_it_whole_and_the_cells_come_after(mac, worker):  # noqa: F811
+    pytest.importorskip("PIL")
+    shop = products()
+    for item in shop["platforms"]["dy"]["items"]:
+        item["image_file"] = "assets/products/dy-%s.png" % item["id"]
+    collage = _picture()
+    client, settings_ = mac.site.client_of(mac.settings)
+    cfg = worker.platforms.config(mac.settings)
+    built = mac.site.build_catalog(
+        settings_, jst=mac.site.jst_runner(worker.platforms, cfg), products=shop, sleep=lambda sec: None,
+        fetch=lambda url: b"" if "T1001" in url else png_bytes((30, 40, 90), 16),   # T1001 has no colour square
+        local_image=lambda entry: collage if entry.get("item_id") == ITEM_A else _picture(rows=1, cols=1))
+    by_code = {st["code"]: st for st in built["doc"]["styles"]}
+    whole = mac.site.image_key(mac.site.shrink(collage)[0])
+    assert by_code["T1001"]["colours"][0]["image"] == whole                     # the colour keeps the whole collage
+    assert by_code["T1001"]["images"] == [mac.site.image_key(mac.site.shrink(c)[0])
+                                          for c in mac.site.collage_cells(collage)]
+    assert by_code["T1002"]["images"] == [mac.site.image_key(mac.site.shrink(_picture(rows=1, cols=1))[0])]
+    assert {st["code"]: st["pictures"] for st in built["styles"]} == {"T1002": 2, "T1001": 5}
 
 
 def test_her_choice_becomes_the_shops_products_and_sku_ids(mac, worker):  # noqa: F811

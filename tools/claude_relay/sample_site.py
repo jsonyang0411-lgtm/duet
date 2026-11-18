@@ -51,6 +51,7 @@ HOME_DIR = Path(os.environ.get("CLAUDE_RELAY_HOME", Path.home() / ".claude-relay
 STATE_DIR = "platform/sample-site"      # under HOME_DIR: catalog-map.json, the pictures' cache
 MAP_FILE = "catalog-map.json"
 PLATFORMS_FILE = Path(__file__).resolve().parents[2] / "src" / "prm" / "platforms.py"
+HANDCARDS_FILE = Path(__file__).resolve().parents[2] / "src" / "prm" / "handcards.py"     # (its 2×2 collage test)
 
 _OWNER = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")          # a style code / an item code of 聚水潭 (the site's too)
@@ -87,7 +88,7 @@ DEFAULTS = {
     "catalog": {"source": "tb_shop", "days": 30, "top_n": 20, "walk_max": 60, "tb_listings": 300,
                 "pinned": [], "excluded": [], "styles": [], "names": {},
                 "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": [],
-                "extra_images": 2},
+                "extra_images": 4},
 }
 
 
@@ -572,15 +573,55 @@ def image_key(data: bytes) -> str:
 
 def extra_images_of(conf: dict) -> int:
     """``catalog.extra_images``: how many more pictures a style may get besides its colours' own (0: none); anything
-    else than an integer 0–STYLE_IMAGES_MAX is the default, 2."""
+    else than an integer 0–STYLE_IMAGES_MAX is the default, 4."""
     most = conf.get("extra_images")
-    return most if isinstance(most, int) and not isinstance(most, bool) and 0 <= most <= STYLE_IMAGES_MAX else 2
+    return most if isinstance(most, int) and not isinstance(most, bool) and 0 <= most <= STYLE_IMAGES_MAX else 4
+
+
+_HANDCARDS: list = []
+
+
+def _handcards():
+    """src/prm/handcards.py of this checkout, loaded by its path once (None without it: no collage is split)."""
+    if not _HANDCARDS:
+        try:
+            spec = importlib.util.spec_from_file_location("webot_prm_handcards", str(HANDCARDS_FILE))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:
+            module = None
+        _HANDCARDS.append(module)
+    return _HANDCARDS[0]
+
+
+def collage_cells(data: bytes) -> list:
+    """A shop main picture that is clearly a 2×2 collage (four model photos, as many of the shop's are), as its four
+    cells, JPEG bytes in reading order: the seams are found by the hand cards' own test (``handcards.collage_cells``,
+    the same seam search its 四宫格 crop uses).  [] for anything else, and without Pillow or src/prm/handcards.py."""
+    module = _handcards()
+    if module is None or not _kind(data):
+        return []
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as source:
+            image = source.convert("RGB")
+        boxes = module.collage_cells(image)
+        out = []
+        for box in boxes or []:
+            cell = io.BytesIO()
+            image.crop(box).save(cell, "JPEG", quality=90)
+            out.append(cell.getvalue())
+        return out
+    except Exception:
+        return []
 
 
 def style_pictures(colours: list, style_map: dict, index: dict, local_image: Optional[Callable], most: int) -> list:
     """A style's extra pictures for the site's gallery: ``[(key, bytes, type)]``, the main picture (kb/products.json's
-    ``image_file``, read by ``local_image``) of each shop product its codes are ordered from, in the colours' order,
-    shrunk like the colours' own, never one of the colours' own pictures (``image_key``) nor twice, at most ``most``."""
+    ``image_file``, read by ``local_image``) of each shop product its codes are ordered from, in the colours' order;
+    one that is clearly a 2×2 collage gives its four cells instead (``collage_cells``, reading order); shrunk like the
+    colours' own, never one of the colours' own pictures (``image_key``: a colour that fell back to the collage keeps
+    it whole) nor twice, at most ``most``."""
     if local_image is None or most <= 0:
         return []
     products, seen = [], set()
@@ -593,12 +634,14 @@ def style_pictures(colours: list, style_map: dict, index: dict, local_image: Opt
     keys = {c["image"] for c in colours}
     out = []
     for product in products:
-        data, kind = shrink(local_image(product) or b"")
-        if data and image_key(data) not in keys:
-            keys.add(image_key(data))
-            out.append((image_key(data), data, kind))
-            if len(out) >= most:
-                break
+        raw = local_image(product) or b""
+        for picture in collage_cells(raw) or [raw]:
+            data, kind = shrink(picture)
+            if data and image_key(data) not in keys:
+                keys.add(image_key(data))
+                out.append((image_key(data), data, kind))
+                if len(out) >= most:
+                    return out
     return out
 
 
