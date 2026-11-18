@@ -342,7 +342,7 @@ def load_config(path) -> tuple:
     catalogue makes no card), ``send_zip`` (also the skill's zip, when it fits) and ``timeout_sec``."""
     path = Path(os.path.expanduser(str(path)))
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         shown = str(path).replace(str(Path.home()), "~", 1)
         return None, f"这台 Mac 没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）"
@@ -412,7 +412,7 @@ def config_report(path) -> dict:
     path = Path(os.path.expanduser(str(path)))
     config, why = load_config(path)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raw = None
     raw = raw if isinstance(raw, dict) else {}

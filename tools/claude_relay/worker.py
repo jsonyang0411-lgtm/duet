@@ -497,11 +497,11 @@ def load_settings(path: Path, warn: bool = True) -> dict:
     settings = dict(DEFAULTS)
     settings["config_path"] = str(path)          # the permission hook reads the same file
     if path.exists():
-        settings.update(json.loads(path.read_text(encoding="utf-8")))
+        settings.update(json.loads(path.read_text(encoding="utf-8-sig")))   # (a BOM: Notepad / PowerShell 5 write one)
     if settings.get("token_file") and not os.environ.get("RELAY_TOKEN"):
         token_path = Path(os.path.expanduser(str(settings["token_file"])))
         try:
-            settings["token"] = token_path.read_text(encoding="utf-8").strip()
+            settings["token"] = token_path.read_text(encoding="utf-8-sig").strip()
         except OSError as e:
             raise SystemExit(f"cannot read token_file {token_path}: {e}")
     for env, key in (("RELAY_URL", "relay_url"), ("RELAY_TOKEN", "token")):
@@ -1557,6 +1557,7 @@ def _without_password(url: str) -> str:
 PROVIDER_DEFAULTS = {"label": "DeepSeek", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash[1m]",
                      "small_model": "deepseek-flash"}      # (the owner's choice, 2026-11-18: flash only, it reads images)
 PROVIDER_CONFIG_DIR = "claude-provider"       # in HOME_DIR: its CLAUDE_CONFIG_DIR when config.json names none
+LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")   # the only hosts a plain http:// base_url may name
 _PROVIDER_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,79}$")
 _PROVIDER_LABEL = re.compile(r"^[^\x00-\x1f<>]{1,20}$")
 # What of the worker's own environment never reaches the provider's claude: another login or route of Anthropic's
@@ -1596,9 +1597,12 @@ def provider_settings(settings: dict) -> tuple:
     if not _PROVIDER_LABEL.match(label):
         return None, "prm_provider.label 要是 20 个字以内的一行字"
     url = str(cfg.get("base_url") or "").strip().rstrip("/")
-    parts = urllib.parse.urlsplit(url)
-    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
-    if not parts.hostname or parts.scheme not in ("https", "http") or (parts.scheme == "http" and not local) \
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:                                   # ("https://[x": no address at all)
+        parts, host = None, None
+    if not host or parts.scheme not in ("https", "http") or (parts.scheme == "http" and host not in LOOPBACK_NAMES) \
             or parts.username or parts.password or parts.query or parts.fragment:
         return None, f"prm_provider.base_url 要是 https:// 开头的地址（现在是「{_short(_without_password(url), 80)}」）"
     for key in ("model", "small_model"):
@@ -1622,7 +1626,7 @@ def provider_key(cfg: dict) -> tuple:
     if problem:
         return None, f"密钥文件 {path} {problem}"
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:      # (a BOM from Notepad is not part of the key)
             first = f.readline().strip()
     except (OSError, UnicodeError) as e:
         return None, f"密钥文件 {path} 读不了（{getattr(e, 'strerror', None) or type(e).__name__}）"
@@ -2939,7 +2943,10 @@ def purge_case_file(workspace: Path, party_id: int) -> dict:
 
 def prm_asset_check(workspace: Path, rel: str) -> tuple[Path | None, str]:
     """``(file, "")`` for a file the draft wants to send, only from assets/ (no way out through ..
-    or links), else ``(None, why not)``: the bot tells the operators which file did not come."""
+    or links), else ``(None, why not)``: the bot tells the operators which file did not come.  On Windows a path the
+    guard would not look up (a stream, a device name, a network path …: ``win_path_problem``) is refused first."""
+    if oscompat.IS_WINDOWS and win_path_problem(str(rel)):
+        return None, f"不在 assets/ 里（{win_path_problem(str(rel))}）"
     candidate = Path(os.path.expanduser(str(rel)))
     if not candidate.is_absolute():
         candidate = workspace / candidate

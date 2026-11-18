@@ -224,7 +224,7 @@ def load_config(path: Optional[str]) -> dict:
     raw: dict = {}
     if path:
         try:
-            raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+            raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))   # (Windows editors may add a BOM)
         except (OSError, ValueError) as e:
             raise ToolError(f"读不了配置文件 {path}：{e}", EXIT_USAGE)
         if not isinstance(raw, dict):
@@ -445,7 +445,9 @@ class Clis:
         self.calls.append(list(args))
         started = time.monotonic()
         try:
-            done = self.runner(argv, cwd=str(self.workdir), env=self.env(which), capture_output=True, text=True, timeout=timeout)
+            # (UTF-8 whatever this computer's locale: the command lines print UTF-8; Windows' would be GBK)
+            done = self.runner(argv, cwd=str(self.workdir), env=self.env(which), capture_output=True, text=True,
+                               encoding="utf-8", timeout=timeout)
         except subprocess.TimeoutExpired as e:
             out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")

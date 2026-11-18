@@ -790,3 +790,35 @@ def test_follow_without_macos_notifications_never_loses_an_answer(env, monkeypat
     code, out, _ = env.main(["follow", "--config", env.write_config(), "--ledger-dir", str(env.tmp / "ledger")],
                             clock=lambda: NOW + timedelta(hours=1), runner=runner)
     assert code == 0 and "not_shown" not in out and len(alerts.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_files_written_by_windows_editors_with_a_bom_are_read(worker, tmp_path):
+    """Notepad (UTF-8 with BOM) and PowerShell 5's ``Out-File -Encoding utf8`` start a file with a BOM: config.json, the
+    token file and the provider's key file are read all the same (a BOM made config.json no JSON and the token wrong).
+    The same files without a BOM read exactly as before."""
+    token = tmp_path / "token"
+    token.write_bytes("﻿".encode("utf-8") + b"t" * 32 + b"\r\n")
+    config = tmp_path / "config.json"
+    config.write_bytes("﻿".encode("utf-8") + json.dumps(
+        {"relay_url": "http://127.0.0.1:8790", "token_file": str(token)}).encode("utf-8"))
+    settings = worker.load_settings(config)
+    assert settings["token"] == "t" * 32 and settings["relay_url"] == "http://127.0.0.1:8790"
+    key = tmp_path / "deepseek.key"
+    key.write_bytes("﻿".encode("utf-8") + b"sk-" + b"a" * 30 + b"\r\n")
+    key.chmod(0o600)
+    assert worker.provider_key({"key_file": str(key)}) == ("sk-" + "a" * 30, "")
+
+
+def test_a_file_the_draft_names_is_refused_on_windows_when_the_guard_would_not_look_it_up(worker, oscompat, monkeypatch,
+                                                                                        tmp_path):
+    """prm_asset_check (the files a draft sends back come only from assets/; the worker reads them, no tool call): on
+    Windows a stream, a device name, a network or device path, an 8.3 name is refused before it is resolved.  Cannot
+    prove: os.path.realpath on the PC (the check after it is the one the Mac has)."""
+    ws = tmp_path / "biz"
+    (ws / "assets").mkdir(parents=True)
+    (ws / "assets" / "brief.txt").write_text("brief", encoding="utf-8")
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+    for rel in (r"assets\brief.txt:x", r"assets\NUL", r"\\server\share\x.jpg", r"ASSETS~1\brief.txt", "assets\\%A%\\x"):
+        path, why = worker.prm_asset_check(ws, rel)
+        assert path is None and why.startswith("不在 assets/ 里（"), rel
+    assert worker.prm_asset_check(ws, "assets/brief.txt")[0] is not None

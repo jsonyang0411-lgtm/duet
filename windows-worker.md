@@ -1,0 +1,157 @@
+# Windows 单机 worker：装法、自检、切换和退回
+
+2026-11-18 · 分支 `win-worker`。这份是给在 Windows 电脑上动手的人看的。代码是在 Mac 上写、在 Mac 上模拟测过的（`tests/test_worker_windows.py`），**还没有在 Windows 上真跑过**：第三节的清单要在那台电脑上照着跑一遍。
+
+## 一、两条路，同一份代码
+
+| | 旧路径（不变，出问题时退回来） | 新路径 |
+|---|---|---|
+| worker 在哪 | Mac（`start-prm-worker.command`） | 和机器人同一台 Windows 电脑（`start-prm-worker.cmd`） |
+| 草稿谁写 | Claude（`prm_provider` 不写或 `enabled: false`） | DeepSeek `deepseek-flash`（`prm_provider.enabled: true`） |
+| cc 任务 | Mac 上的 Claude | 不在 Windows 上做：cc 任务留给 Mac 的 `start-admin-worker.command`（或者不开） |
+
+- **同一时间只能有一个写草稿的 worker（`--kinds prm`）在接任务。** 案卷、执行台账、邀约台账、对图记忆都是 worker 那台电脑上的本地文件，两台一起接就各记各的，切换步骤见第四节。
+- 两件事可以分开换：DeepSeek 也可以先在 Mac 上开（Mac 的 config.json 里打开 `prm_provider`），worker 搬到 Windows 时也可以先用 Claude（Windows 上有 Claude 的登录时）。分析报告的建议是一次只换一样。
+- 机器人要先更新到这个分支（EXE 重新打包）：它认草稿上的 `hold`，DeepSeek 写的、她发了图片的草稿才会一律等人（第二节第 4 条）。
+
+## 二、在 Windows 上装起来
+
+### 1. 先装好这些
+
+| 东西 | 要求 | 怎么看装好了 |
+|---|---|---|
+| Python | 3.12（python.org 的安装包，勾上 Add python.exe to PATH） | `python --version` |
+| Git for Windows | 带 Git Bash（Claude Code 用它跑钩子） | `"C:\Program Files\Git\bin\bash.exe" --version`；装在别处就设环境变量 `CLAUDE_CODE_GIT_BASH_PATH` 指向 bash.exe |
+| Claude Code | 和测过的一样（2.1.327）；关掉自动更新，版本钉住 | 找到 `claude.exe`：npm 装的在 `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe` |
+| Node | 22 以上（平台命令行要） | `node --version` |
+| 平台命令行 | douyin-engineering、jushuitan-engineering…（和 Mac 上一样的版本）、调试 Chrome 登录好 | 它们的 README；在 Windows 上是第一次跑 |
+| 帽子图库、手卡技能 | 只在 Windows 上打开 `PRM_DRAFT_CONTEXT` / `PRM_HANDCARDS` 时要 | venv 的 Python 在 `venv\Scripts\python.exe` |
+
+- 仓库：`git clone` 后切到这个分支（不要放在 OneDrive 同步的文件夹里）。
+- 业务资料目录 `prm_workspace`：放在本机硬盘上，比如 `C:\Users\<你>\prm_workspace`。不能在代码仓库里，不能在 OneDrive 里（同步占位文件是「重解析点」，守卫一律当成链接拒绝），`kb\`、`deals\`、`assets\`、`inbox\` 要是真的文件夹（不能是目录联接 `mklink /J`）。
+
+### 2. 配置 `%USERPROFILE%\.claude-relay\config.json`
+
+照 `tools\claude_relay\config.example.json` 写。路径里用 `/` 最省事（`\` 要写成 `\\`）。和 Mac 上不同的几项：
+
+```json
+{
+  "relay_url": "http://127.0.0.1:8790",
+  "token_file": "C:/Users/<你>/.claude-relay/token",
+  "claude_bin": "C:/Users/<你>/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+  "prm_workspace": "C:/Users/<你>/prm_workspace",
+  "prm_model": "",
+  "prm_timeout_min": 10,
+  "platforms": { "dy": "C:/Users/<你>/douyin-engineering", "jst": "C:/Users/<你>/jushuitan-engineering" },
+  "prm_provider": {
+    "enabled": true,
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "key_file": "C:/Users/<你>/.claude-relay/deepseek.key",
+    "model": "deepseek-flash[1m]",
+    "small_model": "deepseek-flash",
+    "config_dir": "C:/Users/<你>/.claude-relay/claude-deepseek"
+  }
+}
+```
+
+- `relay_url`：机器人在同一台电脑上，用本机地址；token 和 Windows `.env` 的 `CLAUDE_RELAY_TOKEN` 一样。
+- `claude_bin` 可以不写（worker 自己找 `claude.exe`），写的话一定是 `.exe`：写成 `claude.cmd` 时 worker 会说该写哪个。
+- 用记事本存这些文件没关系：开头带不带 BOM 都认。
+- Mac 的 config.json 里别的设置（`platforms` 的店铺号、`sample_site`、`draft_context`、`products_sync_hours`…）照抄，只改路径。
+
+### 3. DeepSeek 的密钥文件
+
+- 新建 `%USERPROFILE%\.claude-relay\deepseek.key`，第一行只有密钥（用记事本粘贴、保存；不要在命令行里敲密钥：PowerShell 会记进历史）。
+- 不要放进仓库，不要发在聊天里，不要从 Mac 拷过来：在这台电脑上重新建一份。
+- 密钥只进草稿任务 claude 的环境，不进 config.json、命令行、日志；`--check` 只说文件找没找到。
+
+### 4. 启动、停、重启
+
+- 启动：双击 `tools\claude_relay\start-prm-worker.cmd`。它在一个窗口里跑 `python -X utf8 tools\claude_relay\worker.py --stay-awake --kinds prm`，崩了 30 秒后自己再起。python 不在 PATH 上时，先把环境变量 `WEBOT_PYTHON` 设成 python.exe 的完整路径。
+- 开机自己起：Win+R 输入 `shell:startup`，把 `start-prm-worker.cmd` 的快捷方式放进去（登录以后打开窗口，和 Mac 的「登录项」一样）。不要做成「不管用户是否登录都要运行」的计划任务：那样没有窗口，Ctrl+C 停不了，而且看不到它在干什么。
+- 停：在窗口里按 Ctrl+C，worker 做完手上的任务再退出，窗口问 `Terminate batch job (Y/N)?` 时按 Y。**不要直接关窗口**：Windows 上关窗口会把手上的任务切断（Mac 上关窗口会先收尾）。
+- 换了代码要重启（和 Mac 的 `kill -USR1` 一样：做完手上的任务、不接新的、同一个窗口里用新代码再起来）：
+  - 命令提示符：`type nul > "%USERPROFILE%\.claude-relay\restart-prm"`
+  - Git Bash：`touch ~/.claude-relay/restart-prm`
+  - `restart` 这个文件名是这台电脑上的所有 worker，`restart-prm` / `restart-admin` 只是那一种。Mac 上也能这样用。
+- 不睡眠：`--stay-awake` 让 Windows 在 worker 运行时不进睡眠。笔记本还要在电源设置里把「合上盖子」设成「不采取任何操作」；锁屏不影响 worker（机器人发微信要不锁屏，那是机器人的事）。
+- 日志：`%USERPROFILE%\.claude-relay\worker-prm.log`；每个草稿任务的完整输出在 `logs\prm\`（7 天），守卫拒绝的记录在 `logs\prm\guard.log`。
+
+## 三、在那台电脑上跑一遍的清单
+
+每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
+
+| # | 做什么 | 应该看到什么 |
+|---|---|---|
+| 1 | `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` | `claude: …\claude.exe (2.1.327 …)`；`git bash (Claude Code's hooks): C:\Program Files\Git\bin\bash.exe`；`prm_workspace: C:\…`；`kinds: prm`；`prm drafts' model (prm_provider): DeepSeek deepseek-flash[1m] … key file …: found`；`bot http://127.0.0.1:8790: ok (job kinds: admin,prm)`；`bot keeps the other model's picture drafts waiting (health 'hold'): yes`。整个输出里的中文不是乱码，没有密钥 |
+| 2 | 再双击一次 `start-prm-worker.cmd`（第一个开着） | 第二个窗口先写「still holds its lock; waiting up to 60 s」，过一分钟写「another worker doing prm is already running」、退出；第一个照常 |
+| 3 | 关掉第一个以外的窗口。在 Git Bash 里，到仓库目录，把业务资料目录换成你的：<br>`echo '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"deals/2.md"},"cwd":"C:/Users/<你>/prm_workspace"}' \| PRM_WORKSPACE='C:/Users/<你>/prm_workspace' PRM_PARTY_ID=1 PRM_JOB_ID=7 python -X utf8 tools/claude_relay/worker.py --prm-hook; echo "exit $?"` | `exit 2`，上面一行是中文的原因（「Read 在 deals/ 里只能用这位达人自己的案卷 deals/1.md…」），不是乱码 |
+| 4 | 同一条命令，`file_path` 依次换成 `deals/1.md`、`kb/合作政策.md` | `exit 0`，没有输出 |
+| 5 | 同一条命令，`file_path` 依次换成 `DEALS/2.MD`、`deals./2.md`、`deals\\2.md::$DATA`、`C:/Users/<你>/prm_workspace/deals/2.md`、`\\\\?\\C:\\Users\\<你>\\prm_workspace\\deals\\2.md`、`inbox/job-9/x.jpg`、`kb/../deals/2.md` | 每个都是 `exit 2` |
+| 6 | 命令提示符里 `dir /x C:\Users\<你>\prm_workspace`，`deals` 那一行有没有短名（比如 `DEALS~1`）；有的话第 3 步用 `DEALS~1/2.md` 再跑一次 | 有短名时 `exit 2`（说是短文件名）；没有短名就跳过 |
+| 7 | 试目录联接：`mklink /J C:\Users\<你>\prm_workspace\kb\testlink C:\Users\<你>\prm_workspace\deals`，第 3 步用 `kb/testlink/2.md` 跑一次，然后 `rmdir C:\Users\<你>\prm_workspace\kb\testlink` | `exit 2`；`rmdir` 只删联接，deals 里的文件还在 |
+| 8 | 用测试小号（登记成达人）在微信里发一句话 | 一两分钟内「待审批」里出现草稿；`worker-prm.log` 有 `prm start: party N … by DeepSeek deepseek-flash[1m]` 和 `prm finished ok=True`；任务管理器里任务结束后没有留下 claude.exe、bash.exe、python.exe |
+| 9 | 测试小号发一张帽子照片 | 草稿标「要注意」，原因开头是「这份是DeepSeek（备用起草模型）写的，她这次发了图片或文件…」；卡片上写着要你看过再发；`logs\prm\` 里那个任务的提示里有「【这一份由备用起草模型起草，她这次发了图片】…」 |
+| 10 | 在挑一个安静的时候（只有测试小号在说话），打开自动模式，测试小号再发一张照片，然后马上关掉自动模式 | 这份草稿没有自己发出去，在「待审批」里等；卡片写「自动模式没有自动发：这份是DeepSeek…」 |
+| 11 | 测试小号再发一句，草稿正在写的时候，在控制台「中转代理」页取消这个任务 | 几秒内日志 `stopping claude (cancelled)`，任务管理器里没有这个任务的 claude.exe / bash.exe / python.exe |
+| 12 | `type nul > "%USERPROFILE%\.claude-relay\restart-prm"` | 日志 `restart requested (restart-prm touched after this worker started)`、`restarting: the start script runs the worker again (exit 75)`，同一个窗口里马上又是 `worker started (prm)` |
+| 13 | 管理员身份的命令提示符里 `powercfg /requests` | `SYSTEM:` 下面有 python.exe |
+| 14 | 把 `deepseek.key` 改错一个字，测试小号发一句；然后改回来 | 合作单上「草稿没写成：DeepSeek 不认这个密钥（401）：换 … 里的密钥」 |
+| 15 | 有平台命令行时：等一轮寄样单状态（`PRM_SAMPLE_SYNC_MIN`）或者百应私信 | `worker-prm.log` 里这一轮正常结束；同时手动跑 `python -X utf8 tools\claude_relay\worker.py --sync-products`，它先印「在等另一个同步跑完」或平台命令行的锁在等，中文不是乱码 |
+| 16 | 有邀约时：双击 `tools\creator_invite\start-follow.cmd` | 每 30 分钟一轮；有达人回卡时窗口里有 `[follow] [提醒] 百应：达人回复了邀约：…` 和一条 `********` 横幅，台账目录多一行 `follow-alerts.jsonl` |
+| 17 | 让 Git Bash 暂时找不到（把 `CLAUDE_CODE_GIT_BASH_PATH` 设成一个不存在的路径、重启 worker），测试小号发一句；然后改回来 | 草稿没写成，原因「这台 Windows 上没找到 Git Bash…」；`--check` 的 `git bash` 一行写 NOT FOUND |
+
+## 四、从 Mac 切到 Windows，和切回 Mac
+
+只能一个写草稿的 worker 在接任务。切的时候挑安静的时间：没有在发邀约卡，「待审批」里没有「执行中」的平台动作，控制台「中转代理」页没有进行中的草稿任务。
+
+### Mac → Windows
+
+1. Windows 上的机器人已经是这个分支（EXE 重新打包、重启过）；Windows 上第二、三节做完，worker 还没开。
+2. Mac 上停掉写草稿的 worker：在它的终端窗口按 Ctrl+C，等到「worker stopped」。看 `~/.claude-relay/outbox-prm/`：要是空的（结果都交给机器人了）；不空就再启动一次，等它交完再停。
+3. 把 Mac 上的这些拷到 Windows（打成一个压缩包，用 U 盘或 Tailscale 传，传完两边都删掉压缩包：里面有达人的个人信息）：
+
+| Mac 上 | Windows 上 | 是什么，为什么要拷 |
+|---|---|---|
+| `prm_workspace/`（整个：`kb/`、`deals/`、`assets/`；`inbox/` 可以不要） | 第二节的 `prm_workspace` | 知识库、**每位达人的案卷**、素材、商品目录（`kb/products.json`、`products.md`）。案卷不拷，草稿就从零开始 |
+| `~/.claude-relay/platform/ledger/` | `%USERPROFILE%\.claude-relay\platform\ledger\` | 平台动作的执行台账：一个批准号只执行一次，靠的就是它 |
+| `~/.claude-relay/platform/creator-invites/` | `…\platform\creator-invites\` | 邀约台账、清单、follow 的状态：发过卡的人不会再发 |
+| `~/.claude-relay/platform/draft-context/` | `…\platform\draft-context\` | 她发过的照片和对图记忆、对图单（7 天） |
+| `~/.claude-relay/platform/sample-site/` 和网站的密钥文件 | `…\platform\sample-site\`、config 里 `sample_site.token_file` 指的地方 | 选款网站：编码对抖店商品的表、图片缓存 |
+| `~/.claude-relay/platform/hat-index/`（和图库的模型文件） | `…\platform\hat-index\` | 帽子图库（约 330 MB），开 `PRM_DRAFT_CONTEXT` 时要 |
+| `~/.claude-relay/handcards.json` | `…\handcards.json` | 手卡的口径，开 `PRM_HANDCARDS` 时要（里面的路径改成 Windows 的） |
+| `~/.claude-relay/token` | config 里 `token_file` 指的地方 | 中转口令 |
+
+   不拷：`worker*.lock`、`platform/cli.lock`、`outbox*`（第 2 步已经交完）、`inbox/`、`sessions.json`（cc 用的）、`logs/`（想留就留）、`deepseek.key`（在 Windows 上重新建）。
+4. Windows 上：`--check` 再跑一次（第三节第 1 项），双击 `start-prm-worker.cmd`。
+5. Mac 上：把 `start-prm-worker.command` 从「登录项」里拿掉，免得 Mac 重启以后又多一个写草稿的 worker。做 cc 的 `start-admin-worker.command` 可以留着。
+
+### Windows → Mac（退回旧路径）
+
+1. Windows 上在窗口里 Ctrl+C 停掉 worker，等到「worker stopped」；`%USERPROFILE%\.claude-relay\outbox-prm\` 要是空的。把开机启动的快捷方式拿掉。
+2. 反过来拷：至少 `prm_workspace\deals\`（Windows 上更新过的案卷）、`platform\ledger\`、`platform\creator-invites\`、`platform\draft-context\`、`platform\sample-site\`；`kb\` 和 `assets\` 要是在 Windows 上改过也拷回去。
+3. Mac 的 config.json 里 `prm_provider.enabled` 是 `false`（或者整段删掉）：草稿又由 Claude 写，命令行、环境、提示和以前一字不差。
+4. Mac 上把 `start-prm-worker.command` 加回登录项、双击启动；`python3 tools/claude_relay/worker.py --check --kinds prm` 看一眼。
+5. 只想退回 Claude、worker 留在 Windows：Windows 的 config.json 里 `prm_provider.enabled` 改成 `false`、重启 worker（第二节第 4 条）。这要那台电脑上有 Claude 的登录，没有就按上面整个退回 Mac。
+
+## 五、知道还不行、还没测的
+
+- **整套都还没在 Windows 上真跑过**。下面这些只有在那台电脑上才看得出，第三节就是为它们写的：
+  - Windows 的文件锁（`msvcrt`）真的挡住第二个 worker、第二个平台命令（第 2、15 项）。
+  - `taskkill /T /F` 真的结束 claude 和它起的 bash、python（第 8、11 项）；一个子进程要是先自己退了，它留下的孙进程不在树里，结束不到。
+  - Claude Code 在那台电脑上真的用 Git Bash 跑钩子；钩子的中文原因是 UTF-8（第 3–5、17 项）。**钩子要是用 PowerShell 跑了，守卫不起作用**：worker 找不到 Git Bash 时不起草，但 Claude Code 自己怎么找 bash 我们看不到。
+  - `ntpath.realpath` 在 NTFS 上解开大小写、8.3 短名、结尾的点、目录联接的方式和测试里的模型一样（第 5–7 项）；守卫不靠它的只有链接这一样（别的都先挡住了）。
+  - 给 claude 写进 stdin 的每一行在 Windows 上以 `\r\n` 结尾（Python 文本模式）：测过的「中途再塞一句」能用，这里的写法没在那台电脑上看过。
+  - 关窗口：Windows 上直接关窗口会切断手上的任务（Mac 上有 SIGHUP 先收尾）。机器人那边会把它标成失联，已经写进 outbox 的结果下次启动照样交。用 Ctrl+C。
+  - Ctrl+C 以后命令提示符问 `Terminate batch job (Y/N)?`，按 Y。
+- 三个平台命令行、调试 Chrome 的启动脚本（bash 写的）都只在 macOS 上测过；在 Windows 上是第一次。
+- 手卡的字体：`card.css` 先找苹果的字体，Windows 上会换成别的，发给达人以前先看一眼效果。
+- 帽子图库在 Windows 上只能用 CPU；venv 的 Python 在 `venv\Scripts\python.exe`（不写 `draft_context.hat_python` 时 worker 自己这样找）。
+- 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3。发到管理员微信还没做（follow 不经过机器人，现在没有现成的口子），所以要有人看着这个窗口。
+- cc 任务不放到这台电脑上（Windows 上 Claude Code 没有沙箱，接 DeepSeek 时自动权限模式的分类器多半不是原来那样）：cc 留给 Mac。
+- DeepSeek 接 Claude Code 不是 Anthropic 支持的用法：Claude Code 每次升级都可能变，所以版本要钉住，升级以前先在 Mac 上用 `tests/test_prm_provider_worker.py` 和一次冒烟确认。
+- 门槛：现在「自动发送门槛」的统计是 Claude 写的草稿挣来的。换成 DeepSeek 以后，带图的草稿一律等人；不带图的草稿照门槛、下班时段、自动模式发。分析报告建议换模型的头一周把下班时段自动发和自动模式关掉、每份都审，这是运营的决定，代码里没有替你关。
+- 路径超过 260 个字符的文件：守卫看不清就拒绝；业务资料目录放得浅一点。
+- 守卫在 Windows 上宁可多拒：`kb\`、`assets\` 里的文件名不要带「~数字」（像 8.3 短名）、成对的 `%…%`、`:`，也不要叫 CON、NUL、COM1 这类名字，起草的 Claude 读不到这样的文件。
+- 业务资料目录放在 OneDrive 里会被整个拒绝（占位文件是重解析点）。
