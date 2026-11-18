@@ -95,6 +95,35 @@ def test_only_the_list_is_wired_and_a_deal_ready_to_ship_makes_no_approval(tmp_p
     side.relay.stop()
 
 
+def test_the_tiers_the_list_looks_up_set_her_pick_links_limit(tmp_path):
+    """PRM_SAMPLE_SITE_TIERS (选款网站, 2026-11-18): the Mac's PRM over the edge is where the 达人名单 looks the 档位 up
+    (``tiers_looked_up``); its directory hands each row's 档位 to the PRM, so a 选款链接 of hers carries what her 档位
+    allows (问专场: 10), and nothing while the list has none yet."""
+    from src.prm import sample_site
+
+    contacts = InfluencerStore(str(tmp_path / "messages.db"))
+    contacts.save_contact(A, source=SOURCE_CONSOLE, display_name="小美", platform="DY", platform_no="xiaomei_dy01")
+    side = PrmBot(Clock(), tmp_path, prm_sample_site_min=5, prm_sample_site_tiers="on")
+    assert side.prm.tiers_looked_up is False                        # (a PRM on its own looks nothing up)
+    backend = EdgeBackend(client=EdgeClient("http://127.0.0.1:9", "x" * 32), state_path=str(tmp_path / "s.json"))
+    Bot._wire_prm_directory(side.prm, contacts)
+    Bot._wire_edge_prm(backend, side.prm, contacts)
+    try:
+        assert side.prm.tiers_looked_up is True
+        party = side.prm.store.party_by_wxid(A)
+        assert "还没查过她的档位" in side.prm.sample_site.tier_of(party)["why"]
+        contacts.record_daren_profile(A, tier="问专场", channel="直播", sales_label="近 30 日销售总额 25w-50w（聚水潭，11-18 查）",
+                                      level=3, note="")
+        tier = side.prm.sample_site.tier_of(party)
+        assert (tier["tier"], tier["max"]) == (sample_site.TIER_ASK_LIVE, 10) and "25w-50w" in tier["say"]
+        deal = side.prm.store.deal_of(party["id"], side.clock.now)
+        answer = side.prm.deal_action("site_link", {"deal_id": deal["id"]})
+        assert answer["ok"] and answer["max"] == 10
+    finally:
+        side.prm.stop()
+        side.relay.stop()
+
+
 def test_a_chat_id_prm_refuses_is_reported_once(wired, caplog):
     contacts, prm, backend = wired
     contacts.save_contact("12345@chatroom", source=SOURCE_CONSOLE)

@@ -1301,6 +1301,82 @@ class TestPrmPages:
         assert order.locator("button:has-text('批准并执行')").is_enabled()
         assert "Mac 没有对图" not in order.inner_text()
 
+    def test_deals_page_sends_a_pick_link_by_her_tier_and_asks_first_for_a_ten_hat_one(self, page, prm):
+        """PRM_SAMPLE_SITE_TIERS (选款网站, 2026-11-18): the 「发选款链接」 block says her 档位 from the 达人名单.  「无销售数据」:
+        the button is off and says why; 一档「3 款」: a click sends at once (3 hats), the draft's card says so as 依据;
+        二档「问专场」: a click asks first (her conditions, 专场 or not, which day), 「再想想」 sends nothing, 「条件说定了，发链接」
+        asks the Mac for a 10-hat link, whose draft's card says it as 要特别注意."""
+        import json as _json
+        from src.prm.service import SETTLE_SEC
+
+        site = prm.service.sample_site
+        site._sec, site._tiers = 300, True                                  # (PRM_SAMPLE_SITE_MIN=5, ..._TIERS=on)
+        row = {"wxid": "wxid_creator01", "platform": "DY", "platform_no": "xiaomei_dy01", "platform_uid": "",
+               "tier": "无销售数据", "sales_label": "", "profile_note": "", "profile_checked_at": 1761400000.0}
+        prm.service.creator_directory = lambda: [dict(row)]
+        prm.service.tiers_looked_up = True
+        [waiting] = prm.service.store.packets(("pending",))
+        assert prm.service.decide(waiting["id"], "drop")["ok"]
+
+        def opened():
+            page.goto(f"{BASE_URL}/#/deals", timeout=10000)
+            page.reload()                                                   # (the same page again: read it anew)
+            page.wait_for_timeout(1500)
+            page.locator("button[aria-label='展开 小美']").click()
+            page.wait_for_timeout(300)
+            return page.locator(".prm-site-link")
+
+        def link_back(most):
+            prm.clock.now += SETTLE_SEC + 1
+            job = prm.relay.next_job(0, ("prm",))
+            assert job["meta"]["site_link"]["max"] == most
+            line = ("老师，我们把在售的款式放在这个页面了，您看看喜欢哪几款，直接在上面选就可以：\n"
+                    "https://xuan.example.test/s/" + "A" * 32)
+            draft = {"intent": f"发选款链接（最多选 {most} 顶，14 天内有效）", "slots": {}, "stage_proposal": "",
+                     "message_kind": "other", "reply_draft": line, "attachments_to_send": [], "needs_attention": False,
+                     "reason": ""}
+            prm.relay.finish(job["id"], {"ok": True, "text": _json.dumps(draft, ensure_ascii=False)})
+            prm.relay.tick()
+            page.goto(f"{BASE_URL}/#/review", timeout=10000)
+            page.wait_for_timeout(1500)
+            return page.locator(".prm-draft", has_text=f"最多选 {most} 顶，14 天内有效")
+
+        block = opened()
+        assert "她的档位是「无销售数据」" in block.locator(".prm-site-tier").inner_text()
+        assert block.locator("button:has-text('发选款链接')").is_disabled()
+
+        row.update(tier="3 款", sales_label="近 30 日销售总额 1w-5w（聚水潭，11-18 查）")
+        block = opened()
+        assert "按档位：她是一档「3 款」，近 30 日销售总额 1w-5w" in block.inner_text() and "最多选 3 顶" in block.inner_text()
+        block.locator("button:has-text('发选款链接')").click()
+        page.wait_for_timeout(1200)
+        assert page.locator(".dialog").count() == 0                         # (3 hats: nothing to ask first)
+        assert "已请 Mac 建选款链接（最多选 3 顶）" in page.inner_text("body")
+        card = link_back(3)
+        assert "依据：按档位：她是一档「3 款」" in card.inner_text() and "要特别注意" not in card.inner_text()
+        [link] = [p for p in prm.service.store.packets(("pending",)) if p["meta"].get("site_link")]
+        assert prm.service.decide(link["id"], "drop")["ok"]
+
+        row.update(tier="问专场", sales_label="")
+        block = opened()
+        assert "二档「问专场」；链接最多选 10 顶（想选多少选多少），发之前先和她说定条件（开不开专场、哪天播）" in block.inner_text()
+        block.locator("button:has-text('发选款链接')").click()
+        page.wait_for_timeout(300)
+        dialog = page.locator(".dialog")
+        assert "给 小美 发最多选 10 顶的选款链接？" in dialog.inner_text() and "说定了再发" in dialog.inner_text()
+        dialog.locator("button:has-text('再想想')").click()
+        page.wait_for_timeout(500)
+        prm.clock.now += SETTLE_SEC + 1
+        assert prm.relay.next_job(0, ("prm",)) is None                      # 「再想想」: nothing asked of the Mac
+        block.locator("button:has-text('发选款链接')").click()
+        page.wait_for_timeout(300)
+        page.locator(".dialog button:has-text('条件说定了，发链接')").click()
+        page.wait_for_timeout(1200)
+        assert "已请 Mac 建选款链接（最多选 10 顶）" in page.inner_text("body")
+        card = link_back(10)
+        assert "要特别注意：按档位：她是二档「问专场」；链接最多选 10 顶" in card.inner_text()
+        assert card.locator(".tag", has_text="选款链接").count() == 1
+
     def test_deals_page_asks_for_handcards_and_the_review_page_shows_the_cards(self, page, prm, tmp_path):
         """直播手卡 (PRM_HANDCARDS, 2026-11-09): an opened deal has 「直播手卡」 with her latest sample order's product ticked;
         小美's draft waits, so a click says why not; once it is dropped a click with one more typed product id asks the

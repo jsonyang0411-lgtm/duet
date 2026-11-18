@@ -27,6 +27,12 @@ sample_site.py``; the site cannot reach the Mac, which is behind NAT), asked by 
   most every ``DIGEST_SEC`` (never one message each, never more of what was typed than a few short 抖音号), and one
   nobody claimed within PRM_SAMPLE_SITE_UNMATCHED_DAYS is given up and acked, so the site drops its receiver
   (review #5: fake submissions must not sit there in full for 90 days, nor ring the admin's phone each).
+- PRM_SAMPLE_SITE_TIERS (2026-11-18, default off; off is exactly as before): a personal link's 「最多选几顶」 follows her
+  档位 as the 达人名单 has it (src/influencer/tiers.py looks it up by her 抖音号 / 小红书号: ``creator_directory``'s
+  ``tier``): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 MAX_HATS (her conditions, 专场 or not and which day, are asked
+  first: nothing here can check that, so the console, the admin's answer and the draft's card say it, and the draft
+  waits for a person as always); 「无销售数据」 or no 档位 known: no link at all, refused on the spot saying what is
+  missing (``tier_of``).  A general link stays at the Mac's default; its order's card says her 档位 (``order_tier``).
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ import json
 import logging
 import re
 import threading
-from typing import Optional
+from typing import Callable, Optional
 
 from ..relay.store import PRM
 from . import draft_context, gates, platforms
@@ -72,6 +78,14 @@ _ACCOUNT = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{1,39}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _KEY = re.compile(r"^[0-9a-f]{32}$")
 RECEIVER_LIMITS = (("name", 30), ("phone", 20), ("province", 20), ("city", 20), ("district", 20), ("address", 120))
+# PRM_SAMPLE_SITE_TIERS: the 档位 words of the 达人名单 (src/influencer/tiers.py's TIER_*: the same strings, a test says
+# so; not imported, the PRM does not depend on the influencer module), how many hats each lets a link carry, its name
+TIER_THREE, TIER_ASK_LIVE, TIER_ANY, TIER_NO_SALES = "3 款", "问专场", "不限", "无销售数据"
+TIER_CAPS = {TIER_THREE: 3, TIER_ASK_LIVE: MAX_HATS, TIER_ANY: MAX_HATS}
+TIER_NAMES = {TIER_THREE: "一档「3 款」", TIER_ASK_LIVE: "二档「问专场」", TIER_ANY: "三档「不限」"}
+CONDITIONS = "开不开专场、哪天播"
+NO_SALES = "她的档位是「无销售数据」（聚水潭里没有她的销售数据）"
+NO_TIER = "不知道她的档位（{missing}），不发选款链接：{todo}"
 
 
 def picked(packet: Optional[dict]) -> bool:
@@ -93,6 +107,34 @@ def ref_party(ref) -> Optional[int]:
 
 def _line(value, limit: int) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", value if isinstance(value, str) else "").strip()[:limit]
+
+
+def tier_line(tier, label="", most=None) -> str:
+    """PRM_SAMPLE_SITE_TIERS: what a link made by her 档位 allows (``most`` hats, the 档位's own number when not given),
+    for the operators (the console, the admin's answer, the link draft's card); "" for a 档位 that gives no link."""
+    cap = TIER_CAPS.get(tier) if isinstance(tier, str) else None
+    if not cap:
+        return ""
+    most = most if isinstance(most, int) and not isinstance(most, bool) and 1 <= most <= cap else cap
+    label = _line(label, 60)
+    head = f"按档位：她是{TIER_NAMES[tier]}" + (f"，{label}" if label else "") + f"；链接最多选 {most} 顶"
+    if cap < MAX_HATS:
+        return head
+    return head + ("（想选多少选多少）" if most == MAX_HATS else "") + f"，发之前先和她说定条件（{CONDITIONS}）"
+
+
+def link_card(asked) -> tuple:
+    """A link draft's card (``PrmService.on_result``): ``(its 档位's line, whether it is 要注意)`` for a link made by
+    her 档位 (``meta.site_link.tier``): a 10-hat link (二档 / 三档) is, her conditions first; ``("", False)`` without."""
+    line = tier_line(asked.get("tier"), asked.get("label"), asked.get("max")) if isinstance(asked, dict) else ""
+    return line, bool(line) and TIER_CAPS.get(asked.get("tier")) == MAX_HATS
+
+
+def link_note(asked) -> str:
+    """A link draft's note on its card and deal (``gap_notes``): LINK_NOTE, and the 档位 the link was made by
+    (``meta.site_link.tier``, PRM_SAMPLE_SITE_TIERS on); without one LINK_NOTE alone, as before."""
+    line = tier_line(asked.get("tier"), asked.get("label"), asked.get("max")) if isinstance(asked, dict) else ""
+    return f"{LINK_NOTE}；{line}" if line else LINK_NOTE
 
 
 def check_pull(value) -> dict:
@@ -139,6 +181,7 @@ class SampleSite:
         except (TypeError, ValueError):
             self._sec = 0
         self._auto = getattr(config, "prm_sample_site_auto", "off") == "on"
+        self._tiers = getattr(config, "prm_sample_site_tiers", "off") == "on"     # (PRM_SAMPLE_SITE_TIERS)
         try:
             days = int(getattr(config, "prm_sample_site_unmatched_days", UNMATCHED_DAYS) or UNMATCHED_DAYS)
         except (TypeError, ValueError):
@@ -150,8 +193,14 @@ class SampleSite:
     def enabled(self) -> bool:
         return self._sec > 0
 
+    @property
+    def tiers(self) -> bool:
+        """PRM_SAMPLE_SITE_TIERS on (and the site on): a personal link's 「最多选几顶」 follows her 档位."""
+        return self._tiers and self.enabled
+
     def status(self) -> dict:
-        """For the console's snapshot: the switch, how the last round went, the submissions nobody's yet."""
+        """For the console's snapshot: the switch, how the last round went, the submissions nobody's yet; ``tiers``
+        True only with PRM_SAMPLE_SITE_TIERS on (each deal then has its ``site_tier``: ``tier_out``)."""
         store = self._svc.store
         try:
             last = json.loads(store.meta_value("site_status") or "null")
@@ -161,14 +210,92 @@ class SampleSite:
                 "unmatched": [{"id": r["id"], "account": r["account"], "hats": r["hats"], "at": r["created_at"]}
                               for r in store.site_orders("unmatched", limit=20)],
                 "failed": [{"id": r["id"], "party_id": r["party_id"], "why": r["why"], "tries": r["tries"]}
-                           for r in store.site_orders("failed", limit=20)]}
+                           for r in store.site_orders("failed", limit=20)],
+                **({"tiers": True} if self.tiers else {})}
+
+    # ── 档位 (PRM_SAMPLE_SITE_TIERS) ─────────────────────────────────────────
+
+    def _roster(self) -> tuple:
+        """The 达人名单's rows (``creator_directory``) and "" — or None and what stands in the way."""
+        directory = self._svc.creator_directory
+        if directory is None:
+            return None, "这台电脑没有达人名单"
+        try:
+            return [r for r in directory() or [] if isinstance(r, dict)], ""
+        except Exception:
+            logger.exception("PRM: the creator list could not be read for a 选款链接's 档位")
+            return None, "达人名单读不了"
+
+    def tier_of(self, party: dict, roster: Optional[tuple] = None) -> dict:
+        """Her 档位 as the 达人名单 has it (the row of her wxid; src/influencer/tiers.py looked it up from 聚水潭 by her
+        抖音号 / 小红书号, on a machine that looks them up: ``PrmService.tiers_looked_up``): ``{"tier", "label", "max",
+        "say", "why", "missing"}``.  ``max``: 3 (一档) or MAX_HATS (二档 / 三档: her conditions are asked first) with
+        ``say`` the operators' words (``tier_line``); 0 (no link) with ``why`` the refusal (what is missing, ``missing``,
+        and what to do).  ``roster``: ``_roster()`` read once already (the console's snapshot)."""
+        rows, missing = roster if roster is not None else self._roster()
+        row = None if rows is None else next((r for r in rows if str(r.get("wxid") or "") == party["wxid"]), None)
+        tier = str((row or {}).get("tier") or "").strip()
+        label = _line((row or {}).get("sales_label"), 60)
+        out = {"tier": tier, "label": label, "max": 0, "say": "", "why": "", "missing": ""}
+        if tier in TIER_CAPS:
+            return {**out, "max": TIER_CAPS[tier], "say": tier_line(tier, label)}
+        if tier == TIER_NO_SALES:
+            return {**out, "why": f"{NO_SALES}：按规则不寄样，不发选款链接", "missing": NO_SALES}
+        todo = "看日志，名单能读了再发"                     # (rows None: ``missing`` is the roster's own)
+        if rows is None:
+            pass
+        elif row is None:
+            missing, todo = "达人名单里没有她，或者停用了", "先在「达人名单」里加上她、填好抖音号，等名单查到她的档位再发"
+        elif tier:
+            missing, todo = f"达人名单里她的档位「{_line(tier, 20)}」认不出", "等名单重查到档位再发"
+        elif not str(row.get("platform_no") or "").strip():
+            missing, todo = "达人名单里没填她的抖音号 / 小红书号", "先在「达人名单」里填上，等名单查到她的档位再发"
+        elif not getattr(self._svc, "tiers_looked_up", False):
+            # (档位 are looked up only where the 达人名单 is synced with the PRM on the Mac, WECHAT_BACKEND=edge:
+            # src/influencer/prm_bridge.py; nowhere here)
+            missing = "这台电脑的达人名单不查档位"
+            todo = ("档位只有 Mac 端（WECHAT_BACKEND=edge）的达人名单会按号码从聚水潭查；这里要发链接，先关掉"
+                    " PRM_SAMPLE_SITE_TIERS（链接照旧是统一的上限）")
+        elif row.get("profile_checked_at") is None:
+            missing, todo = "达人名单还没查过她的档位", "名单在后台按号码从聚水潭查（一分钟查一位），等名单里显示出档位再发"
+        else:
+            note = _line(row.get("profile_note"), 80)
+            missing = "达人名单没查到她的档位" + (f"：{note}" if note else "")
+            todo = "核对名单里她的号码；查不到的一小时后再查，查到了再发"
+        return {**out, "why": NO_TIER.format(missing=missing, todo=todo), "missing": missing}
+
+    def tier_out(self) -> Optional[Callable]:
+        """PRM_SAMPLE_SITE_TIERS: ``party -> tier_of(party)`` for the console's snapshot (each
+        deal's ``site_tier``, the 「发选款链接」 button's words), the 达人名单 read once; None with the switch off."""
+        if not self.tiers:
+            return None
+        roster = self._roster()
+        return lambda party: self.tier_of(party, roster)
+
+    def order_tier(self, party: dict, hats: int) -> str:
+        """A general link's order (PRM_SAMPLE_SITE_TIERS): her 档位 for the card's reason line.  Never refuses: the
+        general link's limit is the Mac's default, a person looks at the order anyway (``GENERAL_NOTE``)."""
+        tier = self.tier_of(party)
+        if tier["max"]:
+            name = TIER_NAMES[tier["tier"]] + (f"，{tier['label']}" if tier["label"] else "")
+            if tier["max"] < MAX_HATS:
+                more = f"，比档位多：批之前先和她确认寄哪 {tier['max']} 顶" if hats > tier["max"] else ""
+                return f"按档位：她是{name}；最多寄 {tier['max']} 顶，这份选了 {hats} 顶{more}"
+            return (f"按档位：她是{name}；可以选到 {tier['max']} 顶（通用链接是统一的上限），这份选了 {hats} 顶；"
+                    f"要多选，先问清条件（{CONDITIONS}）再给她发专属链接")
+        if tier["tier"] == TIER_NO_SALES:
+            return f"按档位：{NO_SALES}：按规则不寄样，批之前先想好"
+        return f"按档位：不知道她的档位（{tier['missing']}）：批之前先核对"
 
     # ── 「选款链接」 ─────────────────────────────────────────────────────────
 
     def ask_link(self, deal_id, most=None, actor: str = "console") -> dict:
         """One draft job that makes her link on the site and sends it in a fixed sentence (``meta.site_link``:
         ``{"by", "max"?, "ask_account"}``; ``most``: how many hats she may pick, 1–10, None: the Mac's default).
-        ``{"ok": True, "job"}``, or ``{"ok": False, "error"}`` saying why not."""
+        ``{"ok": True, "job"}``, or ``{"ok": False, "error"}`` saying why not.  PRM_SAMPLE_SITE_TIERS on: her 档位
+        (``tier_of``) sets ``max`` (a ``most`` above it is refused, one below it kept) and goes with it (``tier``,
+        ``label``: the draft's card says it); without a 档位 that allows one, no link (the answer adds ``tier``,
+        ``max``, ``say``)."""
         svc = self._svc
         if not self.enabled:
             return {"ok": False, "error": OFF_TEXT}
@@ -181,6 +308,7 @@ class SampleSite:
         party = svc.store.party(deal["party_id"]) if deal else None
         if deal is None or party is None:
             return {"ok": False, "error": "没有找到这个合作单"}
+        tier = self.tier_of(party) if self._tiers else None      # (the 达人名单 read before the lock is taken)
         with svc._handle_lock:
             now = svc._clock()
             deal = svc.store.deal_of(party["id"], now)
@@ -188,15 +316,28 @@ class SampleSite:
             why = self._no_link(party, deal, now, chat, group)
             if why:
                 return {"ok": False, "error": why}
+            if tier is not None and not tier["max"]:
+                return {"ok": False, "error": tier["why"]}
+            if tier is not None and most is not None and most > tier["max"]:
+                return {"ok": False, "error": f"按档位她是{TIER_NAMES[tier['tier']]}：链接最多选 {tier['max']} 顶，"
+                                              f"不能给 {most} 顶"}
             asked = {"by": actor, "ask_account": len(self.accounts(party, deal)) != 1}
-            if most is not None:
+            if tier is not None:
+                most = most or tier["max"]
+                asked.update(max=most, tier=tier["tier"], **({"label": tier["label"]} if tier["label"] else {}))
+            elif most is not None:
                 asked["max"] = most
             meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], LINK: asked}
             _, job_id = svc._relay.submit(chat, chat, "", kind=PRM, meta=meta, fresh=True)
-            svc.store.add_event(deal["id"], party["id"], LINK, {"job": job_id, **({"max": most} if most else {})},
+            svc.store.add_event(deal["id"], party["id"], LINK, {"job": job_id, **({"max": most} if most else {}),
+                                                                **({"tier": tier["tier"]} if tier else {})},
                                 actor=actor, now=now)
-        logger.info("PRM: party %d: job #%d makes her 选款链接 (%s)", party["id"], job_id, actor)
-        return {"ok": True, "job": job_id}
+        logger.info("PRM: party %d: job #%d makes her 选款链接 (%s%s)", party["id"], job_id, actor,
+                    f", 档位 {tier['tier']}, at most {most}" if tier else "")
+        if tier is None:
+            return {"ok": True, "job": job_id}
+        return {"ok": True, "job": job_id, "tier": tier["tier"], "max": most,
+                "say": tier_line(tier["tier"], tier["label"], most)}
 
     def _no_link(self, party: dict, deal: dict, now: float, chat, group) -> str:
         """Why no 选款链接 is drafted for her now ("" = it is): as ``PrmService._no_huopan`` (off the list, a person has
@@ -511,12 +652,15 @@ class SampleSite:
                                **({"unverified": True} if general else {})}}
         if sheets:
             packet_meta[draft_context.OPERATOR_FILES] = sheets
+        # PRM_SAMPLE_SITE_TIERS: a general link is nobody's, its limit the Mac's default; matched to her now, the card
+        # says her 档位 (never refused here: a person looks at such an order anyway)
+        tiered = self.order_tier(party, int(row["hats"] or 0)) if general and self.tiers else ""
         packet_id = store.add_packet(
             deal_id=deal["id"], party_id=party["id"], job_id=None, chat_id=party["wxid"], kind="other",
             text=draft.reply_draft, attachments=[], intent=draft.intent, slots={}, stage_proposal="",
             needs_attention=not ready or general,
-            reason="；".join(r for r in (GENERAL_NOTE if general else "", f"平台动作预览没通过：{why}" if not ready else "",
-                                         NO_PHOTO_CHECK) if r)[:500],
+            reason="；".join(r for r in (GENERAL_NOTE if general else "", tiered,
+                                         f"平台动作预览没通过：{why}" if not ready else "", NO_PHOTO_CHECK) if r)[:500],
             status=PENDING, route=gates.REVIEW, meta=packet_meta, tool="jst.sample_order",
             platform={"action": action, "preview": block}, now=now)
         store.save_site_order(site_id, now, state="drafted", packet_id=packet_id, tries=tries, why="")

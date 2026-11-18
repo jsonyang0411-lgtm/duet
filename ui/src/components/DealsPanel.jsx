@@ -286,6 +286,44 @@ function PartiesCard({ d, open, setOpen, expanded, setExpanded, onDone }) {
   )
 }
 
+/** 「发选款链接」 (2026-11-13).  PRM_SAMPLE_SITE_TIERS (2026-11-18): the deal's ``site_tier`` says her 档位 and how many
+ * hats her link may carry; a 10-hat link (二档 / 三档) asks first whether her conditions are settled; none: the button is
+ * off and says what is missing.  Without ``site_tier`` (the switch off) the block is as before. */
+function SiteLinkBlock({ p, busy, run }) {
+  const deal = p.deal
+  const tier = deal.site_tier
+  const [asking, setAsking] = useState(false)
+  const off = !p.active || deal.mode !== 'copilot'
+  const send = () => run({ action: 'site_link' }, (out) => out.max
+    ? `已请 Mac 建选款链接（最多选 ${out.max} 顶），带链接的那句话会出现在「待审批」里`
+    : '已请 Mac 建选款链接，带链接的那句话会出现在「待审批」里')
+  return (
+    <div className="stack prm-site-link" style={{ gap: 6 }}>
+      <b>发选款链接</b>
+      <div className="f-hint">
+        让她自己在网页上选样品、填收货信息：点「发选款链接」，Mac 给她建一个专属链接，带链接的那句话在「待审批」里等你看过再发，不会自动发。
+        她提交以后，寄样单草稿会自己出现在「待审批」里（款是她自己在我们的目录里点的，不用对图），点一次「批准并执行」就建单并审核。
+      </div>
+      {tier && (tier.max > 0
+        ? <div className="f-hint prm-site-tier">{tier.say}</div>
+        : <div className="f-err prm-site-tier">{tier.why}</div>)}
+      <div>
+        <button type="button" className="btn" disabled={busy || off || (tier && !(tier.max > 0))}
+          onClick={() => (tier && tier.max > 3 ? setAsking(true) : send())}>
+          <LinkSimple />发选款链接
+        </button>
+        {off && <span className="dim" style={{ marginLeft: 8 }}>{!p.active ? '已停用的达人不发' : '先恢复副驾驶'}</span>}
+      </div>
+      {asking && (
+        <Confirm title={`给 ${p.name} 发最多选 ${tier.max} 顶的选款链接？`} confirmLabel="条件说定了，发链接" cancelLabel="再想想" busy={busy}
+          onConfirm={() => { setAsking(false); send() }} onCancel={() => setAsking(false)}>
+          {tier.say}。条件说没说定机器人核对不了：说定了再发。带链接的那句话还会在「待审批」里等你看过才发。
+        </Confirm>
+      )}
+    </div>
+  )
+}
+
 /** The opened deal, as its own card under the list (shown where the click was, at any width). */
 function DealCard({ p, d, onClose, onDone }) {
   const ref = useRef(null)
@@ -412,22 +450,7 @@ function DealDetail({ p, d, onDone }) {
       </div>
 
       {/* 发选款链接 (the deal action site_link, 2026-11-13): her link of the 选款网站; only while PRM_SAMPLE_SITE_MIN is on */}
-      {d.sample_site?.min > 0 && (
-        <div className="stack prm-site-link" style={{ gap: 6 }}>
-          <b>发选款链接</b>
-          <div className="f-hint">
-            让她自己在网页上选样品、填收货信息：点「发选款链接」，Mac 给她建一个专属链接，带链接的那句话在「待审批」里等你看过再发，不会自动发。
-            她提交以后，寄样单草稿会自己出现在「待审批」里（款是她自己在我们的目录里点的，不用对图），点一次「批准并执行」就建单并审核。
-          </div>
-          <div>
-            <button type="button" className="btn" disabled={busy || !p.active || deal.mode !== 'copilot'}
-              onClick={() => run({ action: 'site_link' }, '已请 Mac 建选款链接，带链接的那句话会出现在「待审批」里')}>
-              <LinkSimple />发选款链接
-            </button>
-            {(!p.active || deal.mode !== 'copilot') && <span className="dim" style={{ marginLeft: 8 }}>{!p.active ? '已停用的达人不发' : '先恢复副驾驶'}</span>}
-          </div>
-        </div>
-      )}
+      {d.sample_site?.min > 0 && <SiteLinkBlock p={p} busy={busy} run={run} />}
 
       {/* 直播手卡 (the deal action handcards, PRM_HANDCARDS, 2026-11-09): the Mac makes her cards, a person looks first */}
       {d?.handcards && <HandcardsBlock p={p} busy={busy} run={run} />}

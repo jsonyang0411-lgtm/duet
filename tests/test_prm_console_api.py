@@ -247,6 +247,43 @@ def test_a_huopan_is_asked_for_from_the_running_console_and_refused_while_stoppe
     assert stopped == {"ok": False, "error": "机器人没有运行（或没打开达人副驾驶），现在不能补发货盘"}
 
 
+def test_a_pick_links_tier_is_shown_and_used_from_the_running_console_and_not_while_stopped(running, tmp_path,
+                                                                                           monkeypatch):
+    """PRM_SAMPLE_SITE_TIERS (选款网站, 2026-11-18): with the site and the switch on, /api/prm's ``sample_site.tiers`` is
+    True and each deal has ``site_tier`` (her 档位 from the 达人名单, the 「发选款链接」 button's words); the click's answer
+    says the 档位 and how many hats; a 档位 with no link refuses at once.  Off, or the bot stopped: neither key."""
+    d = call("/api/prm")[1]
+    assert "site_tier" not in d["parties"][0]["deal"]
+    site = running.prm.sample_site
+    site._sec, site._tiers = 300, True                              # (PRM_SAMPLE_SITE_MIN=5, PRM_SAMPLE_SITE_TIERS=on)
+    rows = [{"wxid": CREATOR, "platform": "DY", "platform_no": "xiaomei_dy01", "platform_uid": "", "tier": "无销售数据",
+             "sales_label": "", "profile_note": "", "profile_checked_at": 1761400000.0}]
+    running.prm.creator_directory = lambda: [dict(r) for r in rows]
+    running.prm.tiers_looked_up = True
+    d = call("/api/prm")[1]
+    assert d["sample_site"]["tiers"] is True
+    deal = d["parties"][0]["deal"]
+    assert deal["site_tier"]["max"] == 0 and "无销售数据" in deal["site_tier"]["why"]
+    [waiting] = d["pending"]
+    assert call("/api/prm/packets", "POST", {"id": waiting["id"], "action": "drop"})[1]["ok"] is True
+    refused = call("/api/prm/deals", "POST", {"action": "site_link", "deal_id": deal["id"]})[1]
+    assert refused == {"ok": False, "error": deal["site_tier"]["why"]}
+    rows[0]["tier"] = "不限"
+    deal = call("/api/prm")[1]["parties"][0]["deal"]
+    assert (deal["site_tier"]["tier"], deal["site_tier"]["max"]) == ("不限", 10)
+    answer = call("/api/prm/deals", "POST", {"action": "site_link", "deal_id": deal["id"]})[1]
+    assert answer["ok"] is True and (answer["tier"], answer["max"]) == ("不限", 10)
+    assert answer["say"] == deal["site_tier"]["say"] and "开不开专场、哪天播" in answer["say"]
+    running.relay._clock.now += SETTLE_SEC + 1
+    assert running.relay.next_job(0, ("prm",))["meta"]["site_link"]["max"] == 10
+    server.register_prm(None)                                       # the bot stopped
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PRM_DB", raising=False)
+    assert call("/api/prm/parties", "POST", {"action": "add", "wxid": CREATOR, "name": "小美"})[1]["ok"] is True
+    stopped = call("/api/prm")[1]
+    assert "sample_site" not in stopped and "site_tier" not in stopped["parties"][0]["deal"]
+
+
 def raw_call(path, method="GET", headers=None):
     """A request whose answer need not be JSON: ``(status, its headers by lower-case name, body bytes)``."""
     _, sock = _build_handler(path, method=method, headers=headers)

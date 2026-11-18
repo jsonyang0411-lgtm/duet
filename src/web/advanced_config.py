@@ -187,6 +187,15 @@ GROUPS: list[dict] = [
                      "Mac 上要装好 live-handcard 技能、建好 ~/.claude-relay/handcards.json"
                      "（照 tools/claude_relay/handcards.example.json）。改完要重启机器人。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
+            # 选款网站按档位 (src/prm/sample_site.py; the site's own switches are .env only: sample-site.md)
+            {"key": "PRM_SAMPLE_SITE_TIERS", "type": "onoff", "default": "off", "label": "选款链接按档位定能选几顶",
+             "help": "要先打开选款网站（.env 的 PRM_SAMPLE_SITE_MIN 不是 0）。关着：每个专属链接都是 Mac 设置里的统一上限（默认 3 顶）。"
+                     "打开以后按「达人名单」里她的档位：一档「3 款」最多选 3 顶；二档「问专场」、三档「不限」最多 10 顶"
+                     "（想选多少选多少：先在合作单里问清条件——开不开专场、哪天播——再点「发选款链接」，按钮和「待审批」里那份草稿都会提醒）；"
+                     "「无销售数据」、或者名单里还没有她的档位的，不发链接，当场说缺什么。档位是达人名单按抖音号从聚水潭查的："
+                     "只有 Mac 端（WECHAT_BACKEND=edge）的名单会查。老板发群里的通用链接照旧统一上限，她提交的单在草稿上写她的档位。"
+                     "链接草稿照旧一律等你看过再发。改完要重启机器人。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             {"key": "PRM_CATCHUP_HOURS", "type": "int", "min": 0, "max": 72, "default": "12",
              "label": "没在读时收到的消息补多久", "unit": "小时",
              "help": "机器人停着（更新 EXE、重启）或数据库重新打开的那段时间里达人发来的消息，重新读到时照样交给副驾驶："
