@@ -1297,6 +1297,42 @@ def test_the_boss_group_pick_is_shown_running_and_stopped_only_with_her_side(tmp
         assert call("/api/prm")[1]["boss_groups"].get("pick") is want, env
 
 
+def test_the_groups_auto_all_flag_is_shown_running_and_stopped_only_with_what_it_needs(tmp_path, monkeypatch):
+    """没有登记达人的群也自己接手 (2026-11-18): GET /api/prm's ``boss_groups`` has ``auto_all`` True only with
+    PRM_GROUPS_AUTO_ALL, PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE on and not on the Mac's edge side, from the running
+    bot and from .env while it is stopped (PRM_BOSS_GROUPS on or off: it is no boss-group switch); no key otherwise."""
+    clock = Clock()
+    for link, side, backend, want in (("on", "on", "wcdb", True), ("on", "off", "wcdb", None),
+                                      ("off", "on", "wcdb", None), ("on", "on", "edge", None)):
+        cfg = SimpleNamespace(claude_relay="on", claude_relay_token="t" * 32, claude_relay_host="127.0.0.1",
+                              claude_relay_port=0, claude_relay_prefix="cc", claude_relay_wxids=[],
+                              claude_relay_db=":memory:", claude_relay_max_chars=1500, admin_wxid="wxid_admin",
+                              prm_copilot="on", prm_db=":memory:", prm_boss_groups="off", prm_group_with="老板测试",
+                              prm_groups_auto_all="on", prm_groups_auto_link=link, prm_group_her_side=side,
+                              wechat_backend=backend)
+        relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=clock, files_dir=tmp_path / "relay")
+        prm = PrmService(cfg, relay, store=PrmStore(":memory:"), clock=clock, send=lambda c, t: True)
+        server.register_prm(prm)
+        try:
+            assert call("/api/prm")[1]["boss_groups"].get("auto_all") is want, (link, side, backend)
+        finally:
+            server.register_prm(None)
+            relay.stop()
+    monkeypatch.chdir(tmp_path)                                    # the bot stopped
+    monkeypatch.delenv("PRM_DB", raising=False)
+    for env, want in (({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on"}, True),
+                      ({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "off"}, None),
+                      ({"PRM_GROUPS_AUTO_LINK": "off", "PRM_GROUP_HER_SIDE": "on"}, None),
+                      ({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on", "WECHAT_BACKEND": "edge"}, None),
+                      ({"PRM_GROUPS_AUTO_ALL": "off", "PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on"}, None)):
+        monkeypatch.setenv("PRM_COPILOT", "on")
+        monkeypatch.setenv("PRM_GROUPS_AUTO_ALL", "on")
+        monkeypatch.delenv("WECHAT_BACKEND", raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        assert call("/api/prm")[1]["boss_groups"].get("auto_all") is want, env
+
+
 def test_a_deals_sample_order_and_its_packages_are_shown_running_and_stopped(tmp_path, monkeypatch):
     """进度表 (2026-11-16): a deal's ``sample`` is her newest sample order the 聚水潭 sync keeps: its number, 聚水潭's status
     and its words, the waybill, and while only part of it went out how many packages of how many (gone once it is

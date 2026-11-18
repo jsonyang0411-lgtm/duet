@@ -930,6 +930,24 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({field: "maybe"})
             self.assertIn(f"{name} must be off or on", str(ctx.exception))
 
+    def test_groups_auto_all_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手), 2026-11-18: off by default, the usual yes / no spellings, anything
+        else refused (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE is not refused: it only does nothing, the
+        setting and the log say why)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_groups_auto_all, "off")
+        name = "PRM_GROUPS_AUTO_ALL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_groups_auto_all, want, env)
+        _validate_config({"prm_groups_auto_all": "on"})
+        _validate_config({"prm_groups_auto_all": "on", "prm_groups_auto_link": "off", "prm_group_her_side": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_groups_auto_all": "maybe"})
+        self.assertIn("PRM_GROUPS_AUTO_ALL must be off or on", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

@@ -497,6 +497,18 @@ class BotConfig:
     # one WeChat line for a group that appeared or was active after the switch first ran.  A group a person stopped or
     # refused is never linked by it.  "off" (the default): nothing of it.  Needs PRM_COPILOT=on.
     prm_groups_auto_link: str = "off"
+    # 没有登记达人的群也自己接手 (src/prm/boss_groups.py ``_all_group``, 2026-11-18; the operator: in their groups our own
+    # people are only them and the boss, so link them all, the ones there now, the ones made later and the ones the boss
+    # pulls us into): "on" (with prm_groups_auto_link and prm_group_her_side on; never on the Mac's edge side): a group of
+    # at most prm_boss_group_max members in which nobody she may be is a registered creator at all (active, stopped or
+    # cleaned up) is taken by the scan itself once one of her side wrote there within 14 days (WeChat's clock; old groups
+    # too): the deal hangs on the one of them whose name the group's name has, else the first of them to speak (that
+    # member is registered, the deal named after the group); every draft there waits until a person confirms it; the
+    # admin is told once in WeChat; at most 3 such groups a scan.  Also: a group with one registered creator the bot
+    # registered as a new friend is linked without asking; with several, the one a person treated as a creator, else the
+    # one the group's name has; a 老板拉的群 that waits only because it is not certainly new is taken as the pick does
+    # (prm_boss_group_pick).  "off" (the default): as before.
+    prm_groups_auto_all: str = "off"
     # 她那边的人 (PrmService._group_message, 2026-11-11): "on": in a linked group (a 老板拉的群, one linked by hand or by
     # the scan) of at most prm_boss_group_max members, a line of a member who is not ours (us, a boss, the admin, a cc
     # user) nor another registered creator is
@@ -818,6 +830,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_LINKED_GROUPS_AUTO must be off or on, got {kwargs.get('prm_linked_groups_auto')}")
     if kwargs.get("prm_groups_auto_link", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_AUTO_LINK must be off or on, got {kwargs.get('prm_groups_auto_link')}")
+    # (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE it only does nothing: the setting and the log say why.  Not
+    # refused, as PRM_BOSS_GROUP_PICK is not.)
+    if kwargs.get("prm_groups_auto_all", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUPS_AUTO_ALL must be off or on, got {kwargs.get('prm_groups_auto_all')}")
     # (on without PRM_BOSS_GROUPS it only does nothing: there is no card)
     if kwargs.get("prm_groups_wechat_pick", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_WECHAT_PICK must be off or on, got {kwargs.get('prm_groups_wechat_pick')}")
@@ -1028,6 +1044,7 @@ def load_config() -> BotConfig:
         "prm_linked_groups_auto": _parse_switch(os.getenv("PRM_LINKED_GROUPS_AUTO", "off")),
         "prm_groups_wechat_pick": _parse_switch(os.getenv("PRM_GROUPS_WECHAT_PICK", "off")),
         "prm_groups_auto_link": _parse_switch(os.getenv("PRM_GROUPS_AUTO_LINK", "off")),
+        "prm_groups_auto_all": _parse_switch(os.getenv("PRM_GROUPS_AUTO_ALL", "off")),
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
