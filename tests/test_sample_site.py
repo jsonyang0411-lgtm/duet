@@ -1385,6 +1385,47 @@ def test_failed_commit_leaves_the_connection_usable(app):
     assert Client(app).api("POST", "links", {"ref": "deal:after"}).code == 200
 
 
+def test_a_cursor_never_outlives_the_lock_it_was_given_under(app, shop):
+    """2026-11-18: the site crashed (SIGSEGV in sqlite3_step) when a page asked for its 68 pictures in parallel under
+    macOS's own Python, whose SQLite is built in multi-thread mode: the cursor a read handed out was still open when
+    its block ended, and was reset by the garbage collector outside the lock while another thread stepped a statement
+    on the same connection.  A cursor is now closed before the lock is let go, after a read, a write and a failed write."""
+    store = app.store
+    with store.read() as cur:
+        assert cur.execute("SELECT count(*) FROM images").fetchone()[0] >= 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    with store.tx() as cur:
+        cur.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('cursor-test', '1')")
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    with pytest.raises(ZeroDivisionError):
+        with store.tx() as cur:
+            cur.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('cursor-test', '2')")
+            1 / 0
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    assert store.meta("cursor-test") == "1" and not store._conn.in_transaction
+    # every picture asked for from many threads at once, as a browser does: all answered, the store still works
+    keys = store.image_keys()
+    assert keys
+    seen, errors = [], []
+
+    def ask(key):
+        try:
+            seen.append(len(store.get_image(key)[1]) > 0)
+        except Exception as exc:            # pragma: no cover - the failure this test is about
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=ask, args=(k,)) for k in keys * 40]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == [] and len(seen) == len(keys) * 40 and all(seen)
+    assert store.image_keys() == keys
+
+
 def test_cookie_secure_except_on_a_loopback_host(shop):
     gpath = path_of(new_link(shop, kind="general", ref="group:6"))
     for host, secure in (("127.0.0.1:8080", False), ("localhost:8080", False), ("[::1]:8080", False),
