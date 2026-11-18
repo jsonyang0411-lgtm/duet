@@ -516,8 +516,10 @@ def test_a_boss_group_not_certainly_new_is_taken_once_one_of_her_side_speaks(clo
         assert (row["state"], row["why"]) == ("pending", bg.MAYBE_WHY)
         assert b.say(f"接群 {PG_NAME}") == (f"群「{PG_NAME}」是老板拉的群，还没接手：{bg.MAYBE_PICK_WHY.rsplit('：', 1)[0]}。"
                                          "要现在接就到控制台「合作单」页顶上的「老板拉的群」卡片里点她的「是她」")
+        reads = b.backend.calls.count("group_members"), b.backend.calls.count(f"lines:{PG}")
         b.clock.now += bg.BOSS_SCAN_SEC + 1
-        assert b.prm.boss_groups.scan() == 0
+        assert b.prm.boss_groups.scan() == 0                         # (nothing said there since: not read again)
+        assert (b.backend.calls.count("group_members"), b.backend.calls.count(f"lines:{PG}")) == reads
         b.backend.say(PG, AIDE, "老师好", b.clock.now)
         b.clock.now += bg.BOSS_SCAN_SEC + 1
         assert b.prm.boss_groups.scan() == 1

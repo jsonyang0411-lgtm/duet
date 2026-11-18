@@ -689,6 +689,7 @@ class BossGroups:
                      and str(getattr(config, "wechat_backend", "") or "") != "edge")
         self._all_read: dict[str, dict] = {}
         self._all_wait: dict[str, str] = {}
+        self._maybe_seen: dict[str, float] = {}   # (rule C: a card's group not certainly new, its session time when looked at)
         if self._all and not (self._auto and self._her_side):
             logger.info("PRM: PRM_GROUPS_AUTO_ALL is on, but it counts only with PRM_GROUPS_AUTO_LINK and "
                         "PRM_GROUP_HER_SIDE on: not used")
@@ -1771,12 +1772,16 @@ class BossGroups:
         listed = self._listed_groups()
         taken = 0
         for row in rows:
-            if row.get("why") == MAYBE_WHY:    # (rule C: nobody of her side spoke there when it was last looked at)
-                last_at = _num((listed.get(row["chat"]) or {}).get("last_at"))
-                if last_at is not None and row["chat"] in self._pick_seen and self._pick_seen[row["chat"]] == last_at:
+            maybe_at = None
+            if row.get("why") == MAYBE_WHY:    # (rule C: nothing was said there since it was last looked at: not read)
+                maybe_at = _num((listed.get(row["chat"]) or {}).get("last_at"))
+                if maybe_at is not None and self._maybe_seen.get(row["chat"]) == maybe_at:
                     continue
             try:
-                taken += self._pick_one(row, listed.get(row["chat"]), own, now)
+                got = self._pick_one(row, listed.get(row["chat"]), own, now)
+                taken += got
+                if row.get("why") == MAYBE_WHY and not got and maybe_at is not None:
+                    self._maybe_seen[row["chat"]] = maybe_at
             except Exception:                  # (one group's trouble never stops the others': looked at again)
                 logger.exception("PRM: boss group %s…: the scan could not choose whom it hangs on; again at the next one",
                                  row["chat"][:8])
