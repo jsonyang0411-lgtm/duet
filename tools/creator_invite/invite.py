@@ -2,8 +2,9 @@
 """达人广场「邀约带货」的两段式批量工具（说明见同目录 README.md）。
 
 plan（只读，什么都不发）：
-  聚水潭命令行 ``jst find`` 按条件找达人（可以翻页）→ 去掉台账里邀约过的 → 抖音命令行
-  ``dy buyin author-invite-status`` 一次查一批平台状态，只留「邀约带货」（状态 1）的 → 帽子占比
+  聚水潭命令行 ``jst find`` 按条件找达人（可以翻页）；百应达人广场也找（``find.dy_queries``），那边新找到的先一批一批查百应的
+  按钮（2026-11-18：不是「邀约带货」的不再花一次聚水潭 ``jst lookup``），还是「邀约带货」的才到聚水潭查 → 去掉台账里邀约过的 → 抖音命令行
+  ``dy buyin author-invite-status`` 一次查一批平台状态（抖音那边先查过的不再查），只留「邀约带货」（状态 1）的 → 帽子占比
   ≥ 90% 的单列为「疑似同行自播号」、女性粉丝低于 60% 的，都不进清单 → 按三类配话术和商品（主推
   1 款 + 配置里其余的都附带，一张卡最多 5 款；默认不看库存，配置 min_stock 大于 0 才查、才去掉
   缺货的）→ 状态 1 的再一批一批查百应的品牌集中度（``dy buyin author-portrait``），近 30 天最大的牌子占 ≥ 50% 的（只带
@@ -66,6 +67,8 @@ RIGHT_NAMES = {"high-commission": "专属高佣", "free-sample": "免费申样",
 COMMISSION_CAP = 25                                        # the user's own ceiling (2026-10-28), also enforced by the CLI
 CONTENT_MAX = 150                                          # the drawer's limit, counted as JS counts (UTF-16 units)
 NOT_INVITED, GATE_OPEN = 1, -1                              # status 1 = 邀约带货 (enabled); popwindow -1 = no confirmation
+STATUS_BATCH = 20                                          # creators per ``buyin author-invite-status`` call in a plan
+COUNT_MAX = 300                                            # plan --count: at most this many on one list (2026-11-18; was 100)
 SENT_OUTCOMES = ("VERIFIED_SUCCESS", "ACCEPTED_UNVERIFIED", "INDETERMINATE", "CHANGED_WITH_SIDE_EFFECT", "OBSERVED_DESIRED_STATE")
 # A card the CLI saw arrive. Any other sent outcome gets one more look at her button (run_plan; 2026-10-31 live: from the
 # 50th card in 24 hours the platform took the request but sent no card — INDETERMINATE, her button still 邀约带货).
@@ -728,14 +731,69 @@ def skip_ids(cfg: dict) -> set:
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
 
-def find_on_douyin(cfg: dict, clis: Clis, known: set) -> dict:
+def plan_status_args(cfg: dict, ids: List[str]) -> List[str]:
+    """plan 里查一批达人按钮的只读命令（抖音那边先查的和进清单前查的是同一条，同样的放慢）。"""
+    return ["buyin", "author-invite-status", f"--aweme-id={','.join(ids)}", "--pause-ms=3000",
+            f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"]
+
+
+def status_out_reason(answer: dict) -> str:
+    """平台状态不是 1 的原因（先查的和进清单前查的一个说法：以后的清单靠 ``excluded`` 认出看过的人）。"""
+    return f"平台状态不是「邀约带货」：{answer.get('button') or answer.get('why') or answer.get('status')}"
+
+
+def early_status(cfg: dict, clis: Clis, batch: List[str], stubs: Dict[str, dict], out: dict) -> List[str]:
+    """抖音那边新找到的一批（≤ STATUS_BATCH 位）先查百应的按钮（2026-11-18）：状态不是 1 的进 ``excluded``（原因和进清单前查到时
+    一样，带 ``status``），数进 ``status_out``，不再到聚水潭查；状态 1 的答案记进 ``status``（进清单前不再查她）；回答里没有她、
+    搜不到她（她是达人广场刚列出来的，搜不到多半是这次没读好）、状态读不懂的数进 ``status_unknown``，照以前的先后（先到聚水潭查，
+    进清单前再查按钮）。回这一批里要到聚水潭查的抖音号（原来的先后）。
+    76 / 77 / 79、核对不了登录：和进清单前那一次一样立刻停（``StopRun``）。别的出错、超时、读不懂：这一批和后面的都照以前的先后，
+    这份清单不再先查（``status_failed`` 写着为什么，清单的 notes 里说一次）——不悄悄去掉谁。"""
+    result = clis.run("dy", plan_status_args(cfg, batch), 900)
+    if result.exit_code in STOP_EXITS or result.unverifiable():
+        must_read(result, "抖音先查邀约状态")
+    if result.timed_out or result.exit_code != 0 or result.data is None:
+        said = result.said()
+        out["status_failed"] = ("命令行超时" if result.timed_out
+                                else f"命令行退出码 {result.exit_code}{'：' + said[:120] if said else ''}")
+        out["status_unknown"] += len(batch)
+        return list(batch)
+    out["status_checked"] += len(batch)
+    for q in (result.data.get("summary") or {}).get("weeklyQuotas") or []:
+        if isinstance(q, dict) and q not in out["quotas"]:
+            out["quotas"].append(q)
+    by_id = {str(c.get("awemeId") or ""): c for c in result.data.get("creators") or [] if isinstance(c, dict)}
+    look: List[str] = []
+    for aweme in batch:
+        s = by_id.get(aweme)
+        status = s.get("status") if isinstance(s, dict) and s.get("found") is True else None
+        if not isinstance(status, int) or isinstance(status, bool):
+            out["status_unknown"] += 1
+            look.append(aweme)
+        elif status != NOT_INVITED:
+            out["status_out"] += 1
+            out["names"][aweme] = stubs[aweme]["nickname"]
+            out["excluded"].append({**stubs[aweme], "reason": status_out_reason(s), "status": status})
+        else:
+            out["status"][aweme] = s
+            look.append(aweme)
+    return look
+
+
+def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = frozenset()) -> dict:
     """百应达人广场那边找到的人（find.dy_queries 每组一条只读搜索）：聚水潭那边已经有的只记一笔「两边都有」；行上的按钮已经不是
-    「邀约带货」（imStatus 不是 1：本店沟通过、禁用）的、已经在本店百应达人库里（inCrm）的不查也不进；其余的每位到聚水潭按抖音号
-    查一次（jst lookup，最多 dy_lookup_max 位），拿到和 jst find 一样的行（粉丝画像、近 30 天带货品类和销售额），这样两边的人走
-    同一套规则；聚水潭查不到的、已经在聚水潭「我的达人」里的、件单价不在 find.price_min～price_max 的不进。find.dy_skip_file
-    里的人（以前的清单里看过的）不查也不进，只数一下（``skipped``）：查询名额留给没看过的人。"""
+    「邀约带货」（imStatus 不是 1：本店沟通过、禁用）的、已经在本店百应达人库里（inCrm）的不查也不进；find.dy_skip_file 里的人
+    （以前的清单里看过的）不查也不进，只数一下（``skipped``）：查询名额留给没看过的人。其余的（``new``）：抖音号格式命令行不收的、
+    台账里邀约过的（``invited``，``in_ledger``）不查、进 ``excluded``；剩下的按原来的先后一批一批（每批 STATUS_BATCH 位、最多还能
+    查的位数）先查百应的按钮（``early_status``，2026-11-18：以前先查聚水潭，到进清单前才查按钮，一份清单 500 次聚水潭查询里 118 次
+    花在按钮早就变了的人身上），还是「邀约带货」的（和没读到按钮的）每位到聚水潭按抖音号查一次（jst lookup，最多 dy_lookup_max
+    位），拿到和 jst find 一样的行（粉丝画像、近 30 天带货品类和销售额），这样两边的人走同一套规则；聚水潭查不到的、已经在聚水潭
+    「我的达人」里的、件单价不在 find.price_min～price_max 的不进。
+    ``status``：先查到是 1 的那几位的答案（build_plan 进清单前不再查她们）；``quotas``：先查时浮层里的本周次数；``names``：先查掉的、
+    台账里的这几位在达人广场的昵称（店铺矩阵号照样算上她们：以前她们到聚水潭查过、在行里）。"""
     out = {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None,
-           "skipped": 0}
+           "skipped": 0, "in_ledger": 0, "status_checked": 0, "status_out": 0, "status_unknown": 0,
+           "status_failed": None, "status": {}, "quotas": [], "names": {}}
     queries = cfg["find"].get("dy_queries") or []
     if not queries:
         return out
@@ -764,43 +822,56 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set) -> dict:
             else:
                 order.append(aweme)
     out["new"] = len(order)
-    for aweme in order[cfg["find"]["dy_lookup_max"]:]:
-        out["not_looked_up"] += 1
-    for index, aweme in enumerate(order[:cfg["find"]["dy_lookup_max"]]):
-        r = names[aweme]
-        stub = {"aweme_id": aweme, "nickname": str(r.get("nickname") or ""), "fans": r.get("fansNum"), "hat_share": None,
-                "female_share": None, "source": "抖音"}
+    stubs = {a: {"aweme_id": a, "nickname": str(names[a].get("nickname") or ""), "fans": names[a].get("fansNum"), "hat_share": None,
+                 "female_share": None, "source": "抖音"} for a in order}
+    queue: List[str] = []
+    for aweme in order:                        # 不用查也知道进不了的：不花一次按钮、一次聚水潭
         if not AWEME_ID.match(aweme):
-            out["excluded"].append({**stub, "reason": "抖音号格式命令行不收"})
-            continue
-        found = clis.run("jst", ["lookup", "--platform=DY", f"--no={aweme}", f"--expect-uid={cfg['jst_expect_uid']}"], 300)
-        out["looked_up"] += 1
-        if found.exit_code == EXIT_WALL:
-            # 聚水潭限流：不再往下查（不绕过），已经查到的照常进清单，没查的记个数——一份清单不因为这个作废
-            left = len(order[:cfg["find"]["dy_lookup_max"]]) - index
-            out["looked_up"] -= 1
-            out["not_looked_up"] += left
-            out["stopped"] = f"聚水潭按抖音号查到第 {index + 1} 位时限流（{found.said()[:120]}）：后面 {left} 位没查，过一会儿重新出清单再查"
-            break
-        if found.exit_code in STOP_EXITS:
-            raise StopRun(f"聚水潭按抖音号查达人：{STOP_EXITS[found.exit_code]}，立刻停下。命令行说：{found.said()}", found.exit_code)
-        if found.exit_code != 0 or found.data is None:
-            out["excluded"].append({**stub, "reason": f"聚水潭查这个号出错（退出码 {found.exit_code}）：{found.said()[:120]}"})
-            continue
-        daren = found.data.get("daren") if found.data.get("found") else None
-        if not isinstance(daren, dict):
-            out["excluded"].append({**stub, "reason": "聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进"})
-            continue
-        if daren.get("added"):
-            out["excluded"].append({**stub, "reason": "已经在聚水潭「我的达人」里（有人在跟），不进"})
-            continue
-        price = daren.get("avgPrice")
-        lo, hi = cfg["find"]["price_min"], cfg["find"]["price_max"]
-        if isinstance(price, (int, float)) and not isinstance(price, bool) and not lo <= price <= hi:
-            out["excluded"].append({**creator_view({**daren, "platformNo": aweme}), "source": "抖音",
-                                    "reason": f"件单价 {price} 元不在 {lo:g}～{hi:g} 元（和聚水潭那边一样的条件）"})
-            continue
-        out["rows"].append({**daren, "platformNo": aweme, "_source": "抖音"})
+            out["excluded"].append({**stubs[aweme], "reason": "抖音号格式命令行不收"})
+        elif aweme in invited:
+            out["in_ledger"] += 1
+            out["names"][aweme] = stubs[aweme]["nickname"]
+            out["excluded"].append({**stubs[aweme], "reason": "台账里已经邀约过（或不知道上次发出去没有）"})
+        else:
+            queue.append(aweme)
+    budget = cfg["find"]["dy_lookup_max"]
+    at = 0
+    while at < len(queue) and out["looked_up"] < budget and not out["stopped"]:
+        # 一批最多还能查的位数：按钮是 1 的一批里全都查得了，不白查按钮
+        batch = queue[at:at + min(STATUS_BATCH, budget - out["looked_up"])]
+        at += len(batch)
+        look = list(batch) if out["status_failed"] else early_status(cfg, clis, batch, stubs, out)
+        for index, aweme in enumerate(look):
+            stub = stubs[aweme]
+            found = clis.run("jst", ["lookup", "--platform=DY", f"--no={aweme}", f"--expect-uid={cfg['jst_expect_uid']}"], 300)
+            if found.exit_code == EXIT_WALL:
+                # 聚水潭限流：不再往下查（不绕过；百应的按钮也不再先查），已经查到的照常进清单，没查的记个数——一份清单不因为这个作废
+                left = min(budget - out["looked_up"], len(look) - index + len(queue) - at)
+                out["not_looked_up"] += len(look) - index
+                out["stopped"] = (f"聚水潭按抖音号查到第 {out['looked_up'] + 1} 位时限流（{found.said()[:120]}）：后面 {left} 位没查，"
+                                  "过一会儿重新出清单再查")
+                break
+            out["looked_up"] += 1
+            if found.exit_code in STOP_EXITS:
+                raise StopRun(f"聚水潭按抖音号查达人：{STOP_EXITS[found.exit_code]}，立刻停下。命令行说：{found.said()}", found.exit_code)
+            if found.exit_code != 0 or found.data is None:
+                out["excluded"].append({**stub, "reason": f"聚水潭查这个号出错（退出码 {found.exit_code}）：{found.said()[:120]}"})
+                continue
+            daren = found.data.get("daren") if found.data.get("found") else None
+            if not isinstance(daren, dict):
+                out["excluded"].append({**stub, "reason": "聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进"})
+                continue
+            if daren.get("added"):
+                out["excluded"].append({**stub, "reason": "已经在聚水潭「我的达人」里（有人在跟），不进"})
+                continue
+            price = daren.get("avgPrice")
+            lo, hi = cfg["find"]["price_min"], cfg["find"]["price_max"]
+            if isinstance(price, (int, float)) and not isinstance(price, bool) and not lo <= price <= hi:
+                out["excluded"].append({**creator_view({**daren, "platformNo": aweme}), "source": "抖音",
+                                        "reason": f"件单价 {price} 元不在 {lo:g}～{hi:g} 元（和聚水潭那边一样的条件）"})
+                continue
+            out["rows"].append({**daren, "platformNo": aweme, "_source": "抖音"})
+    out["not_looked_up"] += len(queue) - at
     return out
 
 
@@ -944,17 +1015,20 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     if not usable:
         raise ToolError(f"配置的商品没有一款可用库存 ≥ {cfg['min_stock']}：不出清单")
     rows = find_creators(cfg, clis)
-    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows})
+    invited = ledger.never_again()
+    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows}, frozenset(invited))
     for r in rows:
         if str(r.get("platformNo") or "") in douyin["both"]:
             r["_source"] = "两边都有"
     rows = rows + douyin["rows"]
-    invited = ledger.never_again()
     excluded: List[dict] = list(douyin["excluded"])
     candidates: List[dict] = []
     category_flags: Dict[str, str] = {}                   # 抖音号 → 按品类猜的「可能只带一个牌子」那条提醒
     stems: Dict[str, int] = {}
-    for aweme, nick in {str(r.get("platformNo") or ""): str(r.get("nickName") or "") for r in rows}.items():
+    nicknames = {str(r.get("platformNo") or ""): str(r.get("nickName") or "") for r in rows}
+    for aweme, nick in douyin["names"].items():           # 抖音那边先查掉的、台账里的：以前查过聚水潭、在行里，店铺矩阵号照样算上
+        nicknames.setdefault(aweme, nick)
+    for aweme, nick in nicknames.items():
         stem = name_stem(nick)
         stems[stem] = stems.get(stem, 0) + 1
     seen = set()
@@ -1016,30 +1090,33 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     candidates = mix_categories(candidates)
     picked: List[dict] = []
     spare: List[dict] = []
-    quotas: List[dict] = []
+    quotas: List[dict] = list(douyin["quotas"])
+    early = douyin["status"]                              # 抖音那边先查过、是 1 的：不再查，用那一次的答案
     brand = {"on": bool(rules["single_brand_max"]), "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0,
              "missing": False, "stopped": None, "failed": None}
     checked = 0
-    limit_checks = count + 20
-    for start in range(0, len(candidates), 20):
+    limit_checks = count + STATUS_BATCH
+    for start in range(0, len(candidates), STATUS_BATCH):
         if len(picked) >= count or checked >= limit_checks or brand["stopped"]:
             break
-        chunk = candidates[start:start + 20]
+        chunk = candidates[start:start + STATUS_BATCH]
         checked += len(chunk)
-        data = must_read(clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={','.join(c['aweme_id'] for c in chunk)}",
-                                         "--pause-ms=3000", f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 900),
-                         "抖音查邀约状态")
-        by_id = {c.get("awemeId"): c for c in data.get("creators") or [] if isinstance(c, dict)}
-        for q in (data.get("summary") or {}).get("weeklyQuotas") or []:
-            if isinstance(q, dict) and q not in quotas:
-                quotas.append(q)
+        ask = [c["aweme_id"] for c in chunk if c["aweme_id"] not in early]
+        by_id: Dict[str, dict] = {}
+        if ask:
+            data = must_read(clis.run("dy", plan_status_args(cfg, ask), 900), "抖音查邀约状态")
+            by_id = {c.get("awemeId"): c for c in data.get("creators") or [] if isinstance(c, dict)}
+            for q in (data.get("summary") or {}).get("weeklyQuotas") or []:
+                if isinstance(q, dict) and q not in quotas:
+                    quotas.append(q)
+        by_id.update({c["aweme_id"]: early[c["aweme_id"]] for c in chunk if c["aweme_id"] in early})
         invitable = []
         for c in chunk:
             s = by_id.get(c["aweme_id"])
             if not s or not s.get("found"):
                 excluded.append({**c, "reason": f"百应搜不到这个抖音号（{(s or {}).get('why') or '没有回答'}）"})
             elif s.get("status") != NOT_INVITED:
-                excluded.append({**c, "reason": f"平台状态不是「邀约带货」：{s.get('button') or s.get('why') or s.get('status')}", "status": s.get("status")})
+                excluded.append({**c, "reason": status_out_reason(s), "status": s.get("status")})
             else:
                 invitable.append((c, s))
         # 过了别的每一条规则、平台上也能邀约的这几位，才问品牌集中度（一批一次）
@@ -1070,6 +1147,10 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     not_checked = candidates[checked:]
     order = {k: i for i, k in enumerate(CATEGORY_ORDER)}
     picked.sort(key=lambda c: order[c["category"]])
+    notes = brand_notes(brand)
+    if douyin["status_failed"]:
+        notes.insert(0, f"抖音那边找到的人先查百应按钮时出错（{douyin['status_failed']}）：这一批和后面的照以前的先后，"
+                        "先到聚水潭查、进清单前再查按钮，谁都没去掉")
     return {
         "kind": "creator-invite-plan", "version": 1, "plan_id": make_plan_id(moment), "created_at": moment.isoformat(timespec="seconds"),
         "settings": {
@@ -1081,11 +1162,13 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         "weekly_quotas": quotas, "ledger_sent_this_week": ledger.sent_this_week(moment),
         "templates": cfg["templates"], "creators": picked, "spare": spare, "excluded": excluded,
         "not_checked": len(not_checked), "requests": clis.requests(),
-        "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped")} | {"both": len(douyin["both"])}
+        "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped", "in_ledger", "status_checked",
+                                          "status_out", "status_unknown", "status_failed")}
+                  | {"both": len(douyin["both"]), "status_unlisted": sum(1 for c in not_checked if c["aweme_id"] in early)}
                   | ({"skipped": douyin["skipped"]} if cfg["find"].get("dy_skip_file") else {}),
         "brand": {"single_brand_max": rules["single_brand_max"], "missing_command": brand["missing"],
                   **{k: brand[k] for k in ("asked", "known", "excluded", "calls", "requests", "stopped", "failed")}},
-        "notes": brand_notes(brand),
+        "notes": notes,
     }
 
 
@@ -1127,9 +1210,16 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
       + "；".join(f"粉丝 {fans_range(q)}，第 {q.get('page', 1)} 页起读 {q.get('pages', 1)} 页" for q in f["queries"]) + "\n")
     dy = plan.get("douyin") or {}
     if f.get("dy_queries"):
+        early = ""                                              # 2026-11-18 以前生成的清单没有这几项
+        if dy.get("in_ledger"):
+            early += f"里 {dy['in_ledger']} 位台账里邀约过（不再查）；"
+        if dy.get("status_checked"):
+            early += (f"先查了 {dy['status_checked']} 位的百应按钮"
+                      + (f"，{dy['status_out']} 位已经不是「邀约带货」（不再到聚水潭查）" if dy.get("status_out") else "")
+                      + (f"，{dy['status_unknown']} 位没读到按钮（照以前的先后，进清单前再查）" if dy.get("status_unknown") else "") + "；")
         w(f"- 抖音达人广场也找了（{len(f['dy_queries'])} 组搜索）：找到 {dy.get('found', 0)} 位，其中 {dy.get('both', 0)} 位聚水潭那边也找到了"
           + (f"、{dy['skipped']} 位以前的清单里看过（find.dy_skip_file，这次不再查）" if dy.get("skipped") else "") + "；"
-          f"新的 {dy.get('new', 0)} 位按抖音号到聚水潭查了 {dy.get('looked_up', 0)} 位"
+          f"新的 {dy.get('new', 0)} 位{early}按抖音号到聚水潭查了 {dy.get('looked_up', 0)} 位"
           + (f"，还有 {dy['not_looked_up']} 位没查" + ("" if dy.get("stopped") else f"（超过一次最多查的 {f.get('dy_lookup_max')} 位）")
              if dy.get("not_looked_up") else "") + (f"。**{dy['stopped']}**" if dy.get("stopped") else "") + "\n")
     b = plan.get("brand") or {}                                # 2026-11-13 以前生成的清单没有
@@ -1191,7 +1281,9 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
               f"{'-' if c['hat_share'] is None else str(c['hat_share']) + '%'} | {brand_cell(c)} | {'；'.join(c['flags'])} |\n")
     if plan.get("not_checked"):
         why = "查品牌集中度时平台限流，没再往下查" if (plan.get("brand") or {}).get("stopped") else "清单已够数"
-        w(f"\n另有 {plan['not_checked']} 位符合条件、还没查平台状态（{why}）。\n")
+        known = (plan.get("douyin") or {}).get("status_unlisted")
+        w(f"\n另有 {plan['not_checked']} 位符合条件、还没查平台状态（{why}）"
+          + (f"，其中 {known} 位是抖音那边找到的、先查过按钮还是「邀约带货」，品牌集中度没查" if known else "") + "。\n")
     return out.getvalue()
 
 
@@ -1597,7 +1689,7 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
     sub = parser.add_subparsers(dest="command", required=True)
     p_plan = sub.add_parser("plan", help="只读：找达人、查状态、配话术和商品，写清单（不发任何邀约）")
     p_plan.add_argument("--config", required=True, help="配置文件（JSON，见 config.example.json）")
-    p_plan.add_argument("--count", type=int, default=30, help="清单最多几位（30～100 之间常用；1 到 100）")
+    p_plan.add_argument("--count", type=int, default=30, help=f"清单最多几位（默认 30；1 到 {COUNT_MAX}）")
     p_plan.add_argument("--out-dir", help="清单写到哪（默认 <home>/plans）")
     p_plan.add_argument("--ledger-dir", help="台账目录（默认 <home>）")
     p_run = sub.add_parser("run", help="执行：只发清单里的人（要 --confirm 清单编号）")
@@ -1643,8 +1735,8 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
             stdout.write(json.dumps(report, ensure_ascii=False, indent=1) + "\n")
             return EXIT_OK
         if args.command == "plan":
-            if not 1 <= args.count <= 100:
-                raise ToolError("--count 在 1 到 100 之间", EXIT_USAGE)
+            if not 1 <= args.count <= COUNT_MAX:
+                raise ToolError(f"--count 在 1 到 {COUNT_MAX} 之间", EXIT_USAGE)
             moment = clock()
             out_dir = Path(args.out_dir).expanduser() if args.out_dir else cfg["home"] / "plans"
             clis = Clis(cfg, private_dir(out_dir) / f"work-{moment.strftime('%Y%m%d-%H%M%S')}", runner=runner, stamp=ledger.folder / "last-request")
