@@ -715,3 +715,180 @@ def test_many_big_quiet_groups_are_read_within_the_scans_budget(clock, tmp_path)
         assert counts[-1] == 0 and told(b) == []
     finally:
         stop(b)
+
+
+# ── review 2026-11-18 fix 1: nothing goes out by itself to a hook before a person confirmed the group ──
+
+def hooked_by_title(b, *, friend=True):
+    """Her team's group taken by the title rule: the deal hangs on 小美 (HER); ``friend``: she has a private chat with
+    us.  The catch-up draft of her assistant's line, if any, is left alone."""
+    if friend:
+        b.backend.friends.add(HER)
+    group(b)
+    say(b, AIDE, "老师好", ago=13 * 3600)                              # (before the catch-up's hours: no draft)
+    assert b.prm.boss_groups.auto_scan()["linked"] == 1 and hook(b)["wxid"] == HER
+    return hook(b)
+
+
+def test_every_draft_of_the_hooks_private_chat_waits_until_a_person_confirms_the_group(clock, tmp_path):
+    """Gates auto, the 下班时段 all day and 自动模式 on: the hook writes in private; her job is not told it is night, its
+    draft waits with its own reason (the card and the WeChat notice say it), no 「稍等」 goes to her.  Once the group is
+    confirmed (「确认接群」), her next private draft goes by the ordinary rules."""
+    b = setup(clock, tmp_path, prm_night_auto_hours="00:00-23:59", prm_holding_min=1, prm_wechat_review="on")
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        b.prm.store.set_gate("faq", "auto", b.clock.now)
+        hooked_by_title(b)
+        assert b.prm.boss_groups.hook_unconfirmed(HER) == TEAM
+        b.clock.now += 30
+        b.prm.handle(b.msg("你们家帽子多少钱呀", chat=HER))
+        job = job_of(b, HER)
+        assert "night" not in json.loads(job["meta"])
+        _, packet = drafted(b, chat=HER)
+        assert (packet["status"], packet["route"], packet["meta"]["hold"]) == ("pending", "review", bg.ALL_HOOK_HELD)
+        [shown] = [p for p in b.prm.snapshot()["pending"] if p["id"] == packet["id"]]
+        assert shown["hold"] == bg.ALL_HOOK_HELD
+        assert f"（{bg.ALL_HOOK_HELD}）" in b.prm.wechat_review.notification_text(packet).split("\n")
+        b.clock.now += 120
+        assert b.prm.send_holding_replies() == 0 and b.prm.send_approved() == 0
+        assert [chat for chat, _ in b.texts if chat == HER] == []      # (nothing reached her by itself)
+        assert b.say(f"确认接群 {TEAM_NAME}").startswith(f"好的：群「{TEAM_NAME}」确认是 小美 的群了")
+        assert b.prm.boss_groups.hook_unconfirmed(HER) == ""
+        b.prm.decide(packet["id"], "drop")
+        b.clock.now += 30
+        b.prm.handle(b.msg("还在吗", chat=HER))
+        assert "night" in json.loads(job_of(b, HER)["meta"])
+        _, later = drafted(b, "在的～", chat=HER)
+        assert later["status"] == "approved" and "hold" not in later["meta"]
+        b.prm.send_approved()
+        assert (HER, "在的～") in b.texts
+    finally:
+        stop(b)
+
+
+def test_a_person_sending_her_private_draft_does_not_confirm_the_group(bot):
+    hooked_by_title(bot)
+    bot.clock.now += 30
+    bot.prm.handle(bot.msg("在吗", chat=HER))
+    _, packet = drafted(bot, chat=HER)
+    assert packet["meta"]["hold"] == bg.ALL_HOOK_HELD and bot.prm.decide(packet["id"], "send")["ok"]
+    bot.prm.send_approved()
+    assert (HER, "好的～我看一下") in bot.texts                          # (a person sent it: it goes)
+    assert bot.prm.boss_groups.unconfirmed(TEAM) and bot.prm.boss_groups.hook_unconfirmed(HER) == TEAM
+
+
+def test_a_shipping_notice_a_gate_approved_for_the_hook_goes_back_to_review(bot):
+    party = hooked_by_title(bot)
+    bot.prm.store.set_gate("shipping_notice", "auto", bot.clock.now)
+    deal = bot.prm.store.deal_of(party["id"])
+    out = bot.prm.deal_action("shipment", {"deal_id": deal["id"], "carrier": "顺丰", "waybill": "SF1234567890"})
+    notice = bot.prm.store.packet(out["packet"])
+    assert notice["chat_id"] == HER and (notice["status"], notice["route"]) == ("approved", "auto")
+    assert bot.prm.send_approved() == 0 and [c for c, _ in bot.texts if c != ADMIN] == []
+    notice = bot.prm.store.packet(notice["id"])
+    assert (notice["status"], notice["route"], notice["meta"]["hold"]) == ("pending", "review", bg.ALL_HOOK_HELD)
+    assert bot.prm.decide(notice["id"], "send")["ok"] and bot.prm.send_approved() == 1      # (a person: once)
+    assert [c for c, _ in bot.texts if c != ADMIN] == [HER]
+
+
+def test_a_boss_groups_picked_hook_and_an_ordinary_creator_are_not_held(clock, tmp_path):
+    """Only the hooks of rule A: a 老板拉的群's hook (rule C here, PRM_BOSS_GROUP_PICK's way) and an ordinary creator's
+    private drafts go by the gates as before."""
+    b = boss_setup(clock, tmp_path)
+    try:
+        b.prm.store.set_gate("faq", "auto", b.clock.now)
+        her = b.prm.register(CREATOR, "测试达人", "测试")
+        assert boss_makes_maybe(b, (ME, BOSS_ID, HER)) == 1             # (rule C: the boss group's hook is 小美)
+        assert hook(b, PG)["wxid"] == HER and b.prm.boss_groups.unconfirmed(PG)
+        assert b.relay.store.cancel_if_pending(job_of(b, PG)["id"], b.clock.now)   # (the group's own job: not this)
+        for wxid in (HER, CREATOR):
+            assert b.prm.boss_groups.hook_unconfirmed(wxid) == ""
+            b.clock.now += 30
+            b.prm.handle(b.msg("在吗", chat=wxid))
+            _, packet = drafted(b, chat=wxid)
+            assert (packet["status"], packet["route"]) == ("approved", "auto") and "hold" not in packet["meta"], wxid
+        assert her["wxid"] == CREATOR
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_off_nobodys_private_chat_is_held(clock, tmp_path):
+    b = setup(clock, tmp_path, all_=False)
+    try:
+        b.prm.store.set_gate("faq", "auto", b.clock.now)
+        b.prm.register(CREATOR, "测试达人", "测试")
+        b.prm.handle(b.msg("在吗", chat=CREATOR))
+        _, packet = drafted(b, chat=CREATOR)
+        assert (packet["status"], packet["route"]) == ("approved", "auto") and "hold" not in packet["meta"]
+        assert b.prm._hand_hold(CREATOR) == ""
+    finally:
+        stop(b)
+
+
+# ── review 2026-11-18 fix 2: rule A prefers a member who is in no other group ──
+
+STAFF = "wxid_agencystaff01"              # an agency's staff, in two creators' groups
+OWN1, OWN2 = "wxid_ownmember01", "wxid_ownmember02"
+
+
+def agency(b):
+    b.backend.names.update({STAFF: "测试经纪", OWN1: "达人甲", OWN2: "达人乙"})
+    one = group(b, chat="400000501@chatroom", name="春季合作一", members=(ME, STAFF, OWN1))
+    two = group(b, chat="400000502@chatroom", name="春季合作二", members=(ME, STAFF, OWN2))
+    say(b, STAFF, "老师们好，样品到了说一声", ago=600, chat=one)
+    say(b, STAFF, "这边也一样", ago=500, chat=two)
+    return one, two
+
+
+def test_a_shared_staff_member_who_alone_speaks_is_hooked_nowhere_the_groups_own_members_are(bot):
+    """The agency's staff speaks in both groups, each has a member of its own who did not speak: both groups are taken,
+    each hung on its own member (rule 3); the staff is registered in neither and her lines are drafted as her side's in
+    both."""
+    one, two = agency(bot)
+    assert bot.prm.boss_groups.auto_scan()["linked"] == 2
+    assert (hook(bot, one)["wxid"], hook(bot, two)["wxid"]) == (OWN1, OWN2)
+    assert {bot.prm.store.boss_group(c)["picked"] for c in (one, two)} == {"own"}
+    assert bot.prm.store.party_by_wxid(STAFF, include_inactive=True) is None
+    for line in told(bot):
+        assert "（只在这个群里的人（她那边说话的人别的群里也有））" in line.split("\n")[1]
+    for chat in (one, two):
+        if job_of(bot, chat) is not None:                            # (the catch-up's job of her lines: not this)
+            assert bot.relay.store.cancel_if_pending(job_of(bot, chat)["id"], bot.clock.now)
+        bot.clock.now += 30
+        assert bot.prm.handle(gmsg(bot, "链接发一下", sender=STAFF, chat=chat)) is True
+        assert job_of(bot, chat)["text"].split("\n")[-1].endswith(bg.HER_SIDE_MARK + "链接发一下"), chat
+
+
+def test_the_first_speaker_who_is_in_no_other_group_is_preferred(bot):
+    one, _ = agency(bot)
+    say(bot, OWN1, "我是达人本人", ago=400, chat=one)
+    bot.prm.boss_groups.auto_scan()
+    assert hook(bot, one)["wxid"] == OWN1 and bot.prm.store.boss_group(one)["picked"] == "first_own"
+    [line] = [t for t in told(bot) if "春季合作一" in t.split("\n")[0]]
+    assert "挂在「达人甲」身上（她那边第一个说话、只在这个群里的人）" in line
+
+
+def test_a_group_whose_members_are_all_in_another_group_too_is_hung_on_its_first_speaker(bot):
+    one = group(bot, chat="400000601@chatroom", name="春季合作一", members=(ME, STAFF, OWN1))
+    group(bot, chat="400000602@chatroom", name="春季合作二", members=(ME, STAFF, OWN1))
+    bot.backend.names.update({STAFF: "测试经纪", OWN1: "达人甲"})
+    say(bot, OWN1, "老师好", ago=600, chat=one)
+    say(bot, STAFF, "收到", ago=500, chat=one)
+    bot.prm.boss_groups.auto_scan()
+    assert hook(bot, one)["wxid"] == OWN1 and bot.prm.store.boss_group(one)["picked"] == "first"
+
+
+def test_rule_a_waits_until_every_group_of_the_list_was_read_once(clock, tmp_path):
+    """Who is in another group too can only be known once every group was read: with more groups than one scan reads,
+    nothing is taken by rule A until the first pass is through (「接群」 says so meanwhile)."""
+    b = setup(clock, tmp_path)
+    try:
+        for n in range(bg.AUTO_READS_MAX + 5):
+            chat = f"40000070{n:02d}@chatroom"
+            group(b, chat=chat, name=f"测试群{n:02d}", members=(ME, f"wxid_side{n:02d}"))
+            say(b, f"wxid_side{n:02d}", "老师好", ago=600 + n, chat=chat)
+        assert b.prm.boss_groups.auto_scan()["linked"] == 0
+        assert {b.prm.boss_groups.all_waiting_why(f"40000070{n:02d}@chatroom") for n in range(3)} == {bg.ALL_FIRST_WHY}
+        assert scan(b)["linked"] == bg.ALL_TAKE_MAX
+    finally:
+        stop(b)

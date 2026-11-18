@@ -914,7 +914,13 @@ class SampleSite:
             f"选款网站：她提交的选款（#{site_id}）的寄样单预览没通过：{why}" if not ready else "") if t), now)
         logger.info("PRM: 选款网站 submission #%d -> packet %d (%s; not checked by photo: she picked our codes)",
                     site_id, packet_id, block.get("verdict"))
-        if self._auto and ready and not general:        # (a general link's: never by itself, review 2026-11-13 #1)
+        unconfirmed = getattr(getattr(self._svc, "boss_groups", None), "hook_unconfirmed", None)
+        hook = unconfirmed(str(party.get("wxid") or "")) if callable(unconfirmed) and self._auto else ""
+        if self._auto and ready and not general and hook:
+            # (PRM_GROUPS_AUTO_ALL: the hook of a group the scan took that nobody confirmed: nothing for her by itself)
+            logger.info("PRM: packet %d (选款网站) is for the hook of a group nobody confirmed: not approved by itself",
+                        packet_id)
+        elif self._auto and ready and not general:      # (a general link's: never by itself, review 2026-11-13 #1)
             self._approve_by_itself(packet_id, deal, party, now)
         elif self._auto and ready:
             logger.info("PRM: packet %d (选款网站) is a general link's: not approved by itself, a person confirms her "

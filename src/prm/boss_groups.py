@@ -136,15 +136,23 @@ the boss, every other member is the creator's side).  With it on the auto scan a
   cleaned up), is taken by the scan itself once one of her side wrote there within ALL_RECENT_DAYS (WeChat's clock;
   the baseline does not keep it out: old groups too).  A group whose session time is older is not read at all; else
   its lines since then are read (``_all_speaker``: in the scan's reads, AUTO_READS_MAX / AUTO_SCAN_BUDGET_SEC, and again
-  only when something was said there since).  The deal hangs on the one of her side whose name the group's name has
-  (``title_has``), else on the first of them to speak; that member is registered (称呼 ``title_call`` of the name, else
-  hers; note ``all_note``; no 开场白 of her private chat), the group is the scan's own link (``_link_offer`` with ``auto``
-  and ``picked``: ``manual`` AUTO, ``picked`` kept, unconfirmed until a person confirms it; a boss of PRM_GROUP_WITH in
-  it makes it her 三方群; the catch-up of what was said lately, one draft when her side waits, never a 开场白), the
-  admin is told once (ALL_NOTICE).  At most ALL_TAKE_MAX a scan; none while 「拉三方群」 makes a group or a name of
+  only when something was said there since).  The deal hangs on (``_all_hook``) the one of her side whose name the
+  group's name has (``title_has``); else on the first of them to speak who is in no other group the scan keeps
+  (``_elsewhere``: the groups it read this run and the linked groups' rows, within PRM_BOSS_GROUP_MAX: an agency's staff
+  sits in several creators' groups and is never made one's hook while one of the group's own members can be:
+  PICK_OWN_FIRST); else on the first member of her side who is in no other such group, though she did not speak
+  (PICK_OWN); else on the first of them to speak (PICK_FIRST).  Not before every group of the list was read once this
+  run (ALL_FIRST_WHY).  That member is registered (称呼 ``title_call`` of the name, else hers; note ``all_note``; no
+  开场白 of her private chat), the group is the scan's own link (``_link_offer`` with ``auto`` and ``picked``: ``manual``
+  AUTO, ``picked`` kept, unconfirmed until a person confirms it; a boss of PRM_GROUP_WITH in it makes it her 三方群; the
+  catch-up of what was said lately, one draft when her side waits, never a 开场白), the admin is told once
+  (ALL_NOTICE).  Until a person confirms the group nothing goes out by itself to that member's private chat either
+  (``hook_unconfirmed``: PrmService ``_hand_hold`` ALL_HOOK_HELD: no gate, 下班时段, 自动模式, 开场白自动发, 签收后问一句, no
+  「稍等」, no ``meta.night``; a bot-started packet a gate approved goes back to 待审批; 选款网站 never approves by
+  itself; the WeChat notice says why).  At most ALL_TAKE_MAX a scan; none while 「拉三方群」 makes a group or a name of
   PRM_GROUP_WITH / PRM_GROUP_OURS is not known.  Such a group never gets the 「…还没接」 line; 「接群 <群名>」 of one it
-  waits on says why (``all_waiting_why``).  Re-hooking (``rehook``, ``rehook_offer``, the hook left: ``_rehook_left``)
-  and ``confirm`` work as for a picked 老板拉的群 (``hooked``).
+  waits on says why (``all_waiting_why``).  Re-hooking (``rehook``, ``rehook_offer``, the hook left: ``_rehook_left``,
+  by ``_all_hook``'s order, ``_all_rehook_choice``) and ``confirm`` work as for a picked 老板拉的群 (``hooked``).
 - B: one registered creator who is a new friend the bot registered (AUTO_NEW_FRIEND_DOUBT) is linked without asking;
   two or more: the one a person treated as a creator (``_treated``), else the one whose name the group's name has, is
   linked as a group with one registered creator (``_all_choose``); the other doubts ask as before.
@@ -296,7 +304,12 @@ OURS_HOLD = "：认出来以前，机器人不自己接群、不自己接手老�
 # deal's 称呼 comes from the group's name (``title_call``).  ``boss_groups.picked`` says how the hook was chosen
 PICK_TITLE, PICK_FIRST = "title", "first"
 PICK_ONLY = "only"                 # (PRM_GROUPS_AUTO_ALL, rule C: a 老板拉的群 not certainly new, one person in it)
-PICK_HOW = {PICK_TITLE: "群名里有她的名字", PICK_FIRST: "她那边第一个在群里说话的人", PICK_ONLY: "群里除了我们和老板只有她"}
+# (PRM_GROUPS_AUTO_ALL, rule A: the first of her side to speak was in another group the scan read too, an agency's staff,
+# say: the first speaker who is in no other group, else the first member who is in no other group, ``_all_hook``)
+PICK_OWN_FIRST, PICK_OWN = "first_own", "own"
+PICK_HOW = {PICK_TITLE: "群名里有她的名字", PICK_FIRST: "她那边第一个在群里说话的人", PICK_ONLY: "群里除了我们和老板只有她",
+            PICK_OWN_FIRST: "她那边第一个说话、只在这个群里的人",
+            PICK_OWN: "只在这个群里的人（她那边说话的人别的群里也有）"}
 PICK_WAIT_WHY = ("群里不止一个人可能是她，群名里也认不出是谁：等她那边有人在群里说话，机器人就自己接手（合作单挂在第一个说话的人"
                  "身上）：等不及就点「是她」")
 PICK_OFF_WHY = "群里不止一个人可能是她，机器人不猜（PRM_BOSS_GROUP_PICK 关着）"
@@ -334,6 +347,10 @@ ALL_NEXT_WHY = f"群里没有登记过的达人，机器人自己接手；一次
 ALL_MAKING_WHY = "合作单上的「拉三方群」正在建群：建完以后机器人再看这个群"
 ALL_NAMES_WHY = ("PRM_GROUP_WITH 或 PRM_GROUP_OURS 里有名字在这个微信里找不到 / 有重名（或者还没读到）：认出来以前机器人不自己接手"
                  "（分不清群里谁是老板、谁是我们自己的人）")
+ALL_FIRST_WHY = "机器人还在把这个号所在的群读一遍（好认出谁在别的群里也有）：读完就接，最多十几分钟"
+# (the hook's private chat: every draft there waits until a person confirms the group, PrmService ``_hand_hold``)
+ALL_HOOK_HELD = ("她挂着一个机器人自己接的群，那个群还没人确认：她私聊的草稿也等你看过再发（你在那个群里发出去一份、回「确认接群 群名」、"
+                 "或者在合作单上点「是她的群」都算确认）")
 ALL_LEFT_TEXT = ("合作单挂着的那个人已经不在这个群里了：她那边别的人说的话照常起草；机器人自己发的消息（发货通知等）先不发到这个群。"
                  "她那边有人在群里说话以后，机器人把合作单改挂到那个人身上")
 # (B: two or more registered creators in a group, PRM_GROUPS_AUTO_ALL on: the one a person treated as a creator, else the
@@ -414,6 +431,20 @@ def _num(value) -> Optional[float]:
         return float(value) if value not in (None, "") else None
     except (TypeError, ValueError):
         return None
+
+
+def _spoken_order(lines, people, since: float) -> list:
+    """The ones of ``people`` who wrote a line of ``lines`` (a group's, the backend's ``group_lines``) since ``since``, in
+    the order they first spoke; never our own lines nor WeChat's."""
+    by_id = {m["wxid"]: m for m in people}
+    out: list = []
+    for msg in sorted((m for m in lines or [] if isinstance(m, dict)), key=lambda m: _num(m.get("timestamp")) or 0.0):
+        sender = str(msg.get("sender_id") or "")
+        written = _num(msg.get("timestamp"))
+        if (written is not None and written >= since and sender in by_id and not msg.get("is_own")
+                and not msg.get("is_system_join") and by_id[sender] not in out):
+            out.append(by_id[sender])
+    return out
 
 
 def title_parts(text, drop=()) -> list[str]:
@@ -967,6 +998,27 @@ class BossGroups:
         if not row or (row.get("manual") and row.get("manual") != AUTO):
             return ""
         return str(row.get("picked") or "")
+
+    def hook_unconfirmed(self, wxid: str) -> str:
+        """没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): the group ("" = none) a creator hangs on that the scan linked by
+        itself with no registered creator in it (its row's ``manual`` AUTO and ``picked``) and nobody confirmed yet: while
+        it is so, every draft of her private chat waits for a person too (PrmService ``_hand_hold``: ALL_HOOK_HELD).  A
+        confirmed group (``confirm``: a person's re-hook, 「确认接群」, a group draft a person sent, 「是她的群」) ends it.
+        Only a creator's private chat (``wxid``); none of a 老板拉的群's hooks (PRM_BOSS_GROUP_PICK: as before)."""
+        wxid = str(wxid or "")
+        if not wxid or wxid.endswith("@chatroom") or not self._manual:
+            return ""                          # (no group linked by hand or by the scan at all: no look in prm.db)
+        party = self._store.party_by_wxid(wxid)
+        if party is None or int(party["id"]) not in self._linked.values():
+            return ""
+        for chat, party_id in self._linked.items():
+            if party_id != int(party["id"]) or chat not in self._manual:
+                continue
+            row = self._store.boss_group(chat)
+            if (row is not None and row["state"] == LINKED and row.get("manual") == AUTO and row.get("picked")
+                    and row.get("confirmed_at") is None):
+                return chat
+        return ""
 
     def all_waiting_why(self, chat: str) -> str:
         """没有登记达人的群也自己接手: why the scan has not taken this group yet ("" = it is not one it waits on): nobody of
@@ -2056,7 +2108,10 @@ class BossGroups:
                   if self._store.party_by_wxid(m["wxid"], include_inactive=True) is None]
         if not people:
             return False
-        her, how = self._choose(row, people, row["members"], "", _num(row.get("last_line_at")))
+        if row.get("manual") == AUTO:          # (没有登记达人的群也自己接手: its own order, ``_all_hook``)
+            her, how = self._all_rehook_choice(row, people)
+        else:
+            her, how = self._choose(row, people, row["members"], "", _num(row.get("last_line_at")))
         if her is None:
             return False
         gone = next((str(m.get("name") or "") for m in was or () if m.get("wxid") == party["wxid"]), "")
@@ -2872,6 +2927,8 @@ class BossGroups:
                 self._auto_read(str(group["chat"]), _num(group.get("last_at")), now, budget)
             except Exception:                  # (its trouble is the group's own: seen to below)
                 logger.debug("PRM: group %s…: its members could not be read", str(group["chat"])[:8], exc_info=True)
+        if self.all_on:                        # (没有登记达人的群也自己接手: every group of the list read once this run)
+            budget["all_read"] = all(str(g["chat"]) in self._auto_seen for g in listed)
         for group in listed:
             chat = str(group["chat"])
             try:
@@ -3097,7 +3154,10 @@ class BossGroups:
         name of PRM_GROUP_WITH / PRM_GROUP_OURS is no one contact's (ALL_NAMES_WHY).  Taken
         once one of her side has a line there within ALL_RECENT_DAYS (WeChat's clock; a group whose session time is
         older is not read at all): the deal hangs on the one of her side whose name the group's name has (``title_has``),
-        else on the first of them to speak in the lines read (``_all_speaker``); she is registered (her 称呼 the group's
+        else (``_all_hook``) on the first of them to speak in the lines read (``_all_speaker``) who is in no other group the
+        scan keeps (``_elsewhere``: an agency's staff sits in several creators' groups), else on the first member who is
+        in no other such group, else on the first of them to speak; not before every group of the list was read once
+        this run (ALL_FIRST_WHY); she is registered (her 称呼 the group's
         name cleaned, ``title_call``, else her name), the group linked as the scan's own link (``_link_offer`` with
         ``auto`` and ``picked``: unconfirmed until a person confirms it, the catch-up of what was said lately, no
         开场白), the admin told once (ALL_NOTICE).  A link that fails is tried at AUTO_LINK_TRIES scans a run.  The
@@ -3130,17 +3190,21 @@ class BossGroups:
         if budget["making"]:
             self._all_wait[chat] = ALL_MAKING_WHY
             return ""
+        if not budget.get("all_read", True):
+            # (whom it hangs on depends on who is in another group too: not before every group of the list was read
+            # once this run, ``_auto_scan``'s ``all_read``)
+            self._all_wait[chat] = ALL_FIRST_WHY
+            return LATER
         spoke = self._all_speaker(chat, people, last_at, since, now, budget)
         if spoke is LATER:
             return LATER
-        if spoke is None:
+        if not spoke:
             self._all_wait[chat] = ALL_QUIET_WHY
             return ""
+        her, how = self._all_hook(offer["name"], offer["boss"], offer["all"], people, spoke,
+                                  self._elsewhere(chat, budget))
         drop = self._drop_words({"boss": offer["boss"]}, offer["all"])
-        parts = title_parts(offer["name"], drop)
-        hits = [m for m in people if title_has(parts, m.get("name"), drop)]
-        her, how = (hits[0], PICK_TITLE) if len(hits) == 1 else (spoke, PICK_FIRST)
-        call = title_call(parts) or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK)
+        call = title_call(title_parts(offer["name"], drop)) or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK)
         out = self._link_offer(offer, her, "system", auto=True, picked=how, call=call,
                                why=f"{ALL_WHY}（{PICK_HOW[how]}）")
         if not out.get("ok"):
@@ -3166,17 +3230,18 @@ class BossGroups:
 
     def _all_speaker(self, chat: str, people: list, last_at: Optional[float], since: float, now: float,
                      budget: dict):
-        """Rule A: the first of ``people`` (her side) to write a line in the group since ``since`` (ALL_RECENT_DAYS back,
-        WeChat's clock; the backend's ``group_lines``: as far as it reads), None (none of them, a backend that cannot
-        read lines, not readable now) or LATER (this scan's reads are used up: the read counts with the members' reads,
-        AUTO_READS_MAX and AUTO_SCAN_BUDGET_SEC).  Read again only when something was said there since (the session
-        list's ``last_at``); one that could not be read after 1, 2, 4… scans (at most AUTO_BACKOFF_MAX_SEC)."""
+        """Rule A: the ones of ``people`` (her side) who wrote a line in the group since ``since`` (ALL_RECENT_DAYS back,
+        WeChat's clock; the backend's ``group_lines``: as far as it reads), in the order they first spoke ([]: none of
+        them, a backend that cannot read lines, not readable now), or LATER (this scan's reads are used up: the read
+        counts with the members' reads, AUTO_READS_MAX and AUTO_SCAN_BUDGET_SEC).  Read again only when something was
+        said there since (the session list's ``last_at``); one that could not be read after 1, 2, 4… scans (at most
+        AUTO_BACKOFF_MAX_SEC)."""
         seen = self._all_read.get(chat)
         if seen is not None and seen["last_at"] == last_at and now < seen["retry_at"]:
-            return None
+            return []
         read = getattr(self._backend, "group_lines", None)
         if not callable(read):
-            return None
+            return []
         if budget["reads"] >= AUTO_READS_MAX or self._monotonic() > budget["until"]:
             budget["later"] += 1
             return LATER
@@ -3190,17 +3255,80 @@ class BossGroups:
             fails = int((seen or {}).get("fails") or 0) + 1
             self._all_read[chat] = {"last_at": last_at, "fails": fails,
                                     "retry_at": now + min(BOSS_SCAN_SEC * 2 ** (fails - 1), AUTO_BACKOFF_MAX_SEC)}
-            return None
-        by_id = {m["wxid"]: m for m in people}
-        for msg in sorted((m for m in lines if isinstance(m, dict)), key=lambda m: _num(m.get("timestamp")) or 0.0):
-            sender = str(msg.get("sender_id") or "")
-            written = _num(msg.get("timestamp"))
-            if (written is not None and written >= since and sender in by_id and not msg.get("is_own")
-                    and not msg.get("is_system_join")):
-                self._all_read.pop(chat, None)
-                return by_id[sender]
-        self._all_read[chat] = {"last_at": last_at, "fails": 0, "retry_at": float("inf")}
-        return None
+            return []
+        spoke = _spoken_order(lines, people, since)
+        if spoke:
+            self._all_read.pop(chat, None)
+        else:
+            self._all_read[chat] = {"last_at": last_at, "fails": 0, "retry_at": float("inf")}
+        return spoke
+
+    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: set) -> tuple:
+        """Rule A: whom of ``people`` (her side) the deal of a group with no registered creator hangs on: ``(member,
+        how)``, or ``(None, "")`` (nobody spoke).  The one whose name the group's name has (PICK_TITLE, exactly one, as
+        ``_choose``); else the first of ``speakers`` (their order of speaking) when she is in no other group the scan
+        keeps (``elsewhere``: PICK_FIRST, as before when nobody is shared); else the first speaker who is in no other such
+        group (PICK_OWN_FIRST); else the first of ``people`` (the member list) who is in none, though she did not speak
+        (PICK_OWN); else the first speaker (PICK_FIRST).  ``members``: everybody in the group but us (the words a
+        group's name is cleaned of, ``_drop_words``)."""
+        drop = self._drop_words({"boss": boss or []}, members or [])
+        parts = title_parts(name, drop)
+        hits = [m for m in people if title_has(parts, m.get("name"), drop)]
+        if len(hits) == 1:
+            return hits[0], PICK_TITLE
+        if not speakers:
+            return None, ""
+        if speakers[0]["wxid"] not in elsewhere:
+            return speakers[0], PICK_FIRST
+        own = [m for m in speakers if m["wxid"] not in elsewhere]
+        if own:
+            return own[0], PICK_OWN_FIRST
+        own = [m for m in people if m["wxid"] not in elsewhere]
+        if own:
+            return own[0], PICK_OWN
+        return speakers[0], PICK_FIRST
+
+    def _elsewhere(self, chat: str, budget: Optional[dict] = None) -> set:
+        """The wxids that are members of a group other than ``chat`` the scan keeps: the groups it read this run
+        (``_auto_seen``; one it could not read, or over PRM_BOSS_GROUP_MAX, does not count) and the linked groups' rows
+        within PRM_BOSS_GROUP_MAX (their members as last read).  No read of its own: what the scan has (``budget``
+        keeps the index for one scan)."""
+        index = (budget or {}).get("elsewhere")
+        if index is None:
+            index = {}
+            for other, seen in self._auto_seen.items():
+                found = seen.get("found") if isinstance(seen, dict) else None
+                if isinstance(found, dict) and not seen.get("big"):
+                    for m in found.get("all") or []:
+                        index.setdefault(str(m.get("wxid") or ""), set()).add(other)
+            for row in self._store.boss_groups((LINKED,)):
+                if len(row.get("members") or []) + 1 <= self._max:
+                    for m in row.get("members") or []:
+                        index.setdefault(str(m.get("wxid") or ""), set()).add(row["chat"])
+            if budget is not None:
+                budget["elsewhere"] = index
+        return {w for w, chats in index.items() if w and chats - {chat}}
+
+    def _all_rehook_choice(self, row: dict, people: list) -> tuple:
+        """Rule A when the member the deal of a group it took hangs on left it (``_rehook_left``): the same order
+        (``_all_hook``), her side's lines read since ALL_RECENT_DAYS back (again only when something was said there,
+        ``_pick_seen``)."""
+        speakers: list = []
+        read = getattr(self._backend, "group_lines", None)
+        chat, last_at = row["chat"], _num(row.get("last_line_at"))
+        if callable(read) and not (last_at is not None and self._pick_seen.get(chat) == last_at):
+            since = float(self._wechat_clock(self._clock())) - ALL_RECENT_DAYS * 86400
+            try:
+                lines = read(chat, since)
+            except Exception:
+                logger.debug("PRM: group %s…: its lines could not be read for who of her side spoke", chat[:8],
+                             exc_info=True)
+                lines = None
+            if lines is not None:
+                self._pick_seen[chat] = last_at
+                speakers = _spoken_order(lines, people, since)
+        return self._all_hook(row.get("name"), row.get("boss") or [], row.get("members") or [], people, speakers,
+                              self._elsewhere(chat))
 
     def _auto_owe(self, kept: dict, mark: str, chat: str, kind: str, info: dict, now: float, tag: str = "") -> None:
         """A line for the admin's chat is owed for this group (``notice`` words it), and the group is marked (``mark``:
