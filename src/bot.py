@@ -639,7 +639,8 @@ class Bot:
     @staticmethod
     def _wire_prm_directory(prm, influencer_store) -> None:
         """The PRM's ``creator_directory``: the 达人名单 (src/influencer) rows that are on (wxid, 平台, 抖音号 / 小红书号, 平台
-        UID), by which a 抖音百应 private message is matched to a registered creator (PRM_BUYIN_SYNC_MIN).  Without the
+        UID), by which a 抖音百应 private message is matched to a registered creator (PRM_BUYIN_SYNC_MIN), and the 档位
+        looked up for each (tier, sales_label, profile_note, profile_checked_at: PRM_SAMPLE_SITE_TIERS).  Without the
         list (or the PRM) nothing is wired: only the ids the deals' verified 抖店 sample orders found are used."""
         if prm is None or influencer_store is None:
             return
@@ -647,7 +648,10 @@ class Bot:
 
         def directory() -> list:
             return [{"wxid": c["chat_id"], "platform": c.get("platform") or "", "platform_no": c.get("platform_no") or "",
-                     "platform_uid": c.get("platform_uid") or ""} for c in store.list_contacts() if c.get("enabled")]
+                     "platform_uid": c.get("platform_uid") or "", "tier": c.get("tier") or "",
+                     "sales_label": c.get("sales_label") or "", "profile_note": c.get("profile_note") or "",
+                     "profile_checked_at": c.get("profile_checked_at")}
+                    for c in store.list_contacts() if c.get("enabled")]
 
         prm.creator_directory = directory
 
@@ -705,6 +709,7 @@ class Bot:
             return None
         from .influencer.prm_bridge import PartyListSync
         sync = PartyListSync(influencer_store, prm)
+        prm.tiers_looked_up = True                 # (its background thread looks the 档位 up: PRM_SAMPLE_SITE_TIERS)
         refresh = prm.on_parties_changed
 
         def parties_changed() -> None:

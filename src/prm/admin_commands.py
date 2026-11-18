@@ -657,11 +657,12 @@ class DealCommands:
 
     def _site_link(self, typed: Typed, party: dict, deal: dict) -> str:
         """「选款链接」: her link of the 选款网站 in a fixed sentence (``SampleSite.ask_link``); its draft always waits for
-        a person."""
+        a person.  PRM_SAMPLE_SITE_TIERS: by her 档位, the answer's second line says what it allows (``say``)."""
         out = self._action(SITE_LINK, {"deal_id": deal["id"]})
         if not out.get("ok"):
             return self._refused(party, deal, out, "派发选款链接")
-        return "已派发选款链接的任务，带链接的那句话会进「待审批」，要你看过才发"
+        said = f"\n{out['say']}" if out.get("say") else ""
+        return "已派发选款链接的任务，带链接的那句话会进「待审批」，要你看过才发" + said
 
     def _opening(self, typed: Typed, party: dict, deal: dict) -> str:
         """「写开场白」: the console's, but its draft never goes by itself (``meta.opening.held``: no PRM_OPENING_AUTO_MIN,

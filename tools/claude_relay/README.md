@@ -533,12 +533,13 @@ Mac 要做的：
    （只读聚水潭的 `goods` / `goods-detail`，走平台命令行的锁；要有抖店商品目录 `kb/products.json`）。
 3. prm worker `kill -USR1` 重启一次。
 
-worker 做三种任务，都不用模型：
+worker 做四种任务，都不用模型：
 
 | 任务 | 做什么 |
 |---|---|
 | `meta.op = "site_pull"` | 先告诉网站机器人已经存好的提交（`meta.acks`，网站随后只留打码的收货信息），再取没确认的提交（新的被锁住，达人不能再改）。答复里有收货信息：直接从内存交给机器人，不写发件箱；日志只有数量 |
-| `meta.site_link` | 给这位达人建专属链接，答复是一份固定句子的草稿（`link_text`） |
+| `meta.site_link` | 给这位达人建专属链接，答复是一份固定句子的草稿（`link_text`）。最多选几顶照 `max`（1–10，没有就用 `max_items`）；机器人开着 `PRM_SAMPLE_SITE_TIERS` 时 `max` 是按她的档位定的，同时带着的 `tier` / `label` 只给机器人自己看，worker 不用 |
+| `meta.op = "tier_lookup"` | 机器人开着 `PRM_SAMPLE_SITE_TIERS`（副驾驶）时查一位达人的档位：`meta.platform`（DY / XHS）和 `meta.account`（抖音号 / 小红书号），别的什么都没有。在平台命令行的锁里跑一次只读的 `jst lookup --platform=… --no=…`（带 `--expect-uid`，`platforms.daren_lookup`），答复是 `platforms.lookup_result`：查到没有、`sales30d` / `liveAvg` 两个销售额区间（`tiers.tier_of` 用的），没有昵称、UID、粉丝、联系方式；77 / 76 / 79、锁等不到写在 `stopped` 里，这里不重试（机器人过一会儿再问，一次一个）。日志只有平台和结果，没有号码 |
 | `meta.site_order` | 把她选的编码按 `~/.claude-relay/platform/sample-site/catalog-map.json` 换成 `jst.sample_order`（抖店商品 ID / SKU ID、她填的收货信息，电话是〈手机N〉），照常预览（只读），做一张「选款单」（她选的每一顶的图和名字，走只给运营看的通道）。**不对图**（`sample_order_gate` 不调）：编码是她自己在我们的目录里点的。批准后的执行计划是建单 + 审核（`sample_site.audit: false` 时只建单） |
 
 目录默认按**淘宝店自己近 30 天的销量**排（`catalog.source: tb_shop`，2026-11-13 子账号开了淘宝店的权限：`jst shop-goods --platform=TB --all` 列出在售商品和销量，`jst sku-styles` 查每个商品是哪一款，按款合并）；读不到时自己退回 `jst_hot30`（聚水潭近 30 天热卖，ERP 全店铺）并说明；`manual` 用手写的款号单。「前 20」是顺着排行取前 20 个真的能上架的款，跳过的在 `--dry-run` 里列出来。要 jushuitan-engineering 里有这两条命令（本机分支 `sample-audit` 的 bcff3ca、befa6a8、fc3e1a8、7836f07）。

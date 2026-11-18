@@ -988,5 +988,27 @@ class BossGroupsConfigTests(unittest.TestCase):
                 load_config()
 
 
+class SampleSiteTiersConfigTests(unittest.TestCase):
+    def test_the_tiers_switch_is_off_by_default_and_only_off_or_on(self):
+        """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶), 2026-11-18: off by default, the usual yes / no spellings, anything
+        else refused; on with the site off (PRM_SAMPLE_SITE_MIN 0) is not refused: it only does nothing then."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_sample_site_tiers, "off")
+        name = "PRM_SAMPLE_SITE_TIERS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_sample_site_tiers, want, env)
+        _validate_config({"prm_sample_site_tiers": "on", "prm_sample_site_min": 0})
+        _validate_config({"prm_sample_site_tiers": "on", "prm_sample_site_min": 5})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_sample_site_tiers": "maybe"})
+        self.assertIn("PRM_SAMPLE_SITE_TIERS must be off or on", str(ctx.exception))
+        with patch.dict(os.environ, {name: "maybe"}, clear=True):
+            with self.assertRaises(RuntimeError):
+                load_config()
+
+
 if __name__ == "__main__":
     unittest.main()

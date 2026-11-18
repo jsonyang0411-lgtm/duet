@@ -416,6 +416,13 @@ class BotConfig:
     # person's 批准并执行.
     prm_sample_site_min: int = 0
     prm_sample_site_auto: str = "off"
+    # PRM_SAMPLE_SITE_TIERS "on" (off by default; needs the site on, else it only does nothing): a personal link's
+    # 「最多选几顶」 follows her 档位 (src/influencer/tiers.py, SampleSite.tier_of: the edge's 达人名单 looks them up, a
+    # co-pilot bot asks its worker, op tier_lookup): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 10 (her conditions asked
+    # first: the console and the draft's card say so, the draft always waits for a person), 「无销售数据」 or no 档位
+    # known: no link (refused on the spot, saying what is missing; an unknown one is looked up first).  A general link
+    # keeps the Mac's default; its order's card says her 档位.  "off": as before (the Mac's max_items for every link).
+    prm_sample_site_tiers: str = "off"
     # A general link's submission whose 抖音号 nobody on the list has: given up (and acked, so the site drops its
     # receiver) after this many days (1-90).  Such an order is never made by PRM_SAMPLE_SITE_AUTO: the 抖音号 is
     # whatever the submitter typed.
@@ -759,6 +766,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_SAMPLE_SITE_MIN must be 0 (off) or between 2 and 1440, got {kwargs.get('prm_sample_site_min')}")
     if kwargs.get("prm_sample_site_auto", "off") not in ("off", "on"):
         errors.append(f"PRM_SAMPLE_SITE_AUTO must be off or on, got {kwargs.get('prm_sample_site_auto')}")
+    # (on with PRM_SAMPLE_SITE_MIN 0 it only does nothing: no link is made at all.  Not refused, as PRM_SAMPLE_SITE_AUTO
+    # is not.)
+    if kwargs.get("prm_sample_site_tiers", "off") not in ("off", "on"):
+        errors.append(f"PRM_SAMPLE_SITE_TIERS must be off or on, got {kwargs.get('prm_sample_site_tiers')}")
     if not (1 <= int(kwargs.get("prm_sample_site_unmatched_days", 7)) <= 90):
         errors.append("PRM_SAMPLE_SITE_UNMATCHED_DAYS must be between 1 and 90, got "
                       f"{kwargs.get('prm_sample_site_unmatched_days')}")
@@ -998,6 +1009,7 @@ def load_config() -> BotConfig:
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
         "prm_sample_site_auto": _parse_switch(os.getenv("PRM_SAMPLE_SITE_AUTO", "off")),
+        "prm_sample_site_tiers": _parse_switch(os.getenv("PRM_SAMPLE_SITE_TIERS", "off")),
         "prm_sample_site_unmatched_days": int(os.getenv("PRM_SAMPLE_SITE_UNMATCHED_DAYS", "7")),
         "prm_friend_add": _parse_switch(os.getenv("PRM_FRIEND_ADD", "off")),
         "prm_friend_add_daily_max": int(os.getenv("PRM_FRIEND_ADD_DAILY_MAX", "10")),

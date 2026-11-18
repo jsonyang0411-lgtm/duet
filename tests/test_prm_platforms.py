@@ -2010,6 +2010,72 @@ def test_no_jushuitan_cli_on_this_mac_asks_nothing(node):
     assert "platforms.jst" in out["stopped"]["message"]
 
 
+# ── 聚水潭: one creator's 档位 (`jst lookup`, read-only; PRM_SAMPLE_SITE_TIERS, 2026-11-18) ──
+
+DAREN = {"found": True, "daren": {"nickName": "测试达人", "platformNo": "test_daren_01", "uid": "5100000000000009",
+                                  "fansNum": 123456, "level": 3, "channelBySales": "直播", "phone": "13800000000",
+                                  "sales30d": {"available": True, "min": 250000, "max": 500000, "label": "25w-50w"},
+                                  "liveAvg": {"available": False, "label": "无数据"}}}
+
+
+def test_a_lookup_reads_one_account_and_answers_only_the_sales_bands(node, jcfg):
+    node.rules([rule(["lookup"], DAREN)])
+    out = platforms.daren_lookup(jcfg, "dy", " test_daren_01 ")
+    [call] = node.calls()
+    assert call["argv"] == ["bin/jst.mjs", "lookup", "--platform=DY", "--no=test_daren_01", f"--expect-uid={JST_UID}"]
+    assert "--execute" not in call["argv"] and call["cwd"] == str(node.dirs["jst"].resolve())
+    assert out["op"] == "tier_lookup" and out["found"] is True and out["stopped"] is None
+    assert out["sales30d"] == {"available": True, "min": 250000.0, "label": "25w-50w"}
+    assert out["liveAvg"] == {"available": False, "min": None, "label": "无数据"}
+    text = json.dumps(out, ensure_ascii=False)
+    for kept_out in ("测试达人", "5100000000000009", "123456", "13800000000", "直播"):
+        assert kept_out not in text                                 # never her name, uid, fans, contact
+    checked = platforms.check_lookup_result(json.loads(text), "DY", "TEST_DAREN_01")
+    assert checked["found"] is True and checked["sales30d"] == out["sales30d"] and checked["stopped"] is None
+    from src.influencer.tiers import tier_of
+    assert tier_of("DY", {k: checked[k] for k in platforms.LOOKUP_BANDS})[0] == "问专场"
+
+
+def test_a_lookup_of_somebody_the_square_does_not_have_is_not_found(node, jcfg):
+    node.rules([rule(["lookup"], {"found": False})])
+    out = platforms.daren_lookup(jcfg, "XHS", "xhs_daren_02")
+    assert out["found"] is False and out["stopped"] is None and out["sales30d"] is None
+    assert platforms.check_lookup_result(out, "XHS", "xhs_daren_02")["found"] is False
+
+
+@pytest.mark.parametrize("exit_code, stdout, verdict", [
+    (77, None, "login"), (76, None, "wall"), (79, None, "wrong_account"), (2, None, "invalid"), (1, None, "error"),
+    (0, "not json", "error"), (0, {"rows": []}, "error"),
+])
+def test_a_lookup_that_fails_says_why_and_is_not_tried_again(node, jcfg, exit_code, stdout, verdict):
+    node.rules([rule(["lookup"], stdout, stderr="[TAG] 那一行\n", exit=exit_code)])
+    out = platforms.daren_lookup(jcfg, "DY", "test_daren_01")
+    assert len(node.calls()) == 1 and out["found"] is None and out["stopped"]["verdict"] == verdict
+    assert platforms.check_lookup_result(json.loads(json.dumps(out)), "DY", "test_daren_01")["stopped"]["verdict"] == \
+        verdict
+
+
+@pytest.mark.parametrize("platform, account", [("KS", "test_daren_01"), ("DY", "--execute"), ("DY", "a b"), ("DY", "")])
+def test_a_lookup_of_what_does_not_fit_runs_nothing(node, jcfg, platform, account):
+    out = platforms.daren_lookup(jcfg, platform, account)
+    assert node.calls() == [] and out["stopped"]["verdict"] == "invalid"
+    out = platforms.daren_lookup(platforms.config(node.settings(jst="")), "DY", "test_daren_01")
+    assert node.calls() == [] and out["stopped"]["verdict"] == "unavailable"
+
+
+def test_the_bot_takes_only_a_lookup_answer_of_the_account_it_asked_about():
+    good = platforms.lookup_result("DY", "test_daren_01", found=True,
+                                   sales30d={"available": True, "min": 10, "label": "1w"})
+    for bad in ({**good, "op": "sample_status"}, {**good, "account": "someone_else"}, {**good, "platform": "XHS"},
+                "x"):
+        with pytest.raises(ActionError):
+            platforms.check_lookup_result(bad, "DY", "test_daren_01")
+    odd = platforms.check_lookup_result({**good, "found": "yes", "stopped": {"verdict": "boom"}}, "DY", "test_daren_01")
+    assert odd["stopped"]["verdict"] == "error" and odd["found"] is None
+    none = platforms.check_lookup_result({**good, "found": None}, "DY", "test_daren_01")
+    assert none["stopped"]["verdict"] == "error" and none["sales30d"] is None
+
+
 def test_an_answer_without_a_list_is_an_error(node, jcfg):
     node.rules([rule(["samples"], {"command": "samples"})])
     out = platforms.sample_statuses(jcfg, [JST_ORDER])

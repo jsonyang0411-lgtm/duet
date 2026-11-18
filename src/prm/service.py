@@ -137,9 +137,9 @@ from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
 from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
-from .sample_site import (LINK as SITE_LINK, LINK_NOTE as SITE_LINK_NOTE, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
+from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
-                          picked as site_picked)
+                          link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
     DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NO_REPLY, NOTICE_CHARS, PAUSED, PENDING,
@@ -745,7 +745,7 @@ def gap_notes(meta: dict) -> list[str]:
     if isinstance(meta.get(HANDCARDS), dict):
         notes.append(HANDCARDS_NOTE)
     if isinstance(meta.get(SITE_LINK), dict):          # 选款链接: ours, never out by a gate, the night or 自动模式
-        notes.append(SITE_LINK_NOTE)
+        notes.append(site_link_note(meta[SITE_LINK]))  # (PRM_SAMPLE_SITE_TIERS: and the 档位 it was made by)
     return notes
 
 
@@ -1232,7 +1232,8 @@ def hand_samples_out(store: PrmStore, limit: int = HAND_LINES) -> list:
 def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, limit: int = 40,
              retention_days: int = retention.RETENTION_DAYS, now: Optional[float] = None,
              group_of: Callable[[dict], dict] = group_state_out, photo_check: bool = False,
-             reach_of: Optional[Callable[[dict, dict], Optional[dict]]] = None) -> dict:
+             reach_of: Optional[Callable[[dict, dict], Optional[dict]]] = None,
+             site_tier_of: Optional[Callable[[dict], dict]] = None) -> dict:
     """What the console shows (GET /api/prm); also built from the database when the bot is stopped.
     Numbers appear only masked (``legend``); the full ones need ``reveal``.  ``night_alerts``: the deals' notices
     of holding lines the night window (``auto``: 自动模式 by day) sent (``NIGHT_NOTICE``), each until 「已处理」
@@ -1244,7 +1245,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     (``held_out``: the console's 「对过图了」 and 「撤销」).  ``reach_of(party, deal)`` (the running bot's, with
     PRM_REACH_LAST_SPOKE on: PrmService ``_reach_out``): where what the bot starts itself for her would go now and why,
     a deal's ``reach`` (only for a creator with a linked group; never from the stopped console).  A deal's ``sample``
-    (2026-11-16, the 合作单 page's 进度表): her newest sample order the 聚水潭 sync keeps (``sample_out``), None without one."""
+    (2026-11-16, the 合作单 page's 进度表): her newest sample order the 聚水潭 sync keeps (``sample_out``), None without one.
+    ``site_tier_of(party)`` (the running bot's, with PRM_SAMPLE_SITE_TIERS on: ``SampleSite.tier_out``): her 档位 and how
+    many hats a 选款链接 of hers may carry, or why none, a deal's ``site_tier`` (never from the stopped console)."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1418,6 +1421,7 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 "sample": sample_out(samples.get(int(deal["id"]))),   # 进度表: her newest order the sync keeps
                 **linked_groups(deal),
                 **reached(p, deal),
+                **site_tier(p),
                 # 群自己接上 (review 2026-11-11 #2): its groups the scan linked that nobody confirmed (「是她的群」)
                 **({"unconfirmed_groups": unconfirmed[int(deal["id"])]} if int(deal["id"]) in unconfirmed else {}),
             },
@@ -1445,6 +1449,17 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
             logger.exception("PRM: where party %s's messages go could not be told", party.get("id"))
             out = None
         return {"reach": out} if out else {}
+
+    def site_tier(party: dict) -> dict:
+        """PRM_SAMPLE_SITE_TIERS: ``{"site_tier": {"tier", "label", "max", "say", "why", "missing"}}``
+        (``site_tier_of``), or nothing at all."""
+        if site_tier_of is None:
+            return {}
+        try:
+            return {"site_tier": site_tier_of(party)}
+        except Exception:                              # (the console's page never fails over it)
+            logger.exception("PRM: party %s's 档位 could not be told", party.get("id"))
+            return {}
 
     def linked_groups(deal: dict) -> dict:
         """接手任何合作群: the groups linked by hand to this deal that are not its 三方群 (that one says so itself):
@@ -1802,10 +1817,14 @@ class PrmService:
         self._buyin_conv_errors: dict = {}         # conversation id -> rounds in a row it failed (BUYIN_CONV_TRIES)
         self._buyin_fail_rounds = 0                # rounds in a row with a conversation that failed
         self._buyin_held_logged: dict = {}         # held notice key -> when its drafting failure was last logged
-        # creator_directory() -> [{"wxid", "platform", "platform_no", "platform_uid"}]: the 达人名单 (src/influencer),
-        # who a 百应 creator is by her 抖音号 / 抖音 UID (Bot._wire_prm_directory); None: only the ids the deals' verified
-        # 抖店 sample orders found (``_creator_ids``)
+        # creator_directory() -> [{"wxid", "platform", "platform_no", "platform_uid", "tier", "sales_label",
+        # "profile_note", "profile_checked_at"}]: the 达人名单 (src/influencer), who a 百应 creator is by her 抖音号 / 抖音
+        # UID (Bot._wire_prm_directory), her 档位 (PRM_SAMPLE_SITE_TIERS, SampleSite.tier_of); None: only the ids the
+        # deals' verified 抖店 sample orders found (``_creator_ids``)
         self.creator_directory: Optional[Callable[[], list]] = None
+        # True where the 达人名单's 档位 are looked up from 聚水潭 (the Mac's PRM over the edge, WECHAT_BACKEND=edge:
+        # src/influencer/prm_bridge.py, Bot._wire_edge_prm); PRM_SAMPLE_SITE_TIERS says so when none is known
+        self.tiers_looked_up = False
         # 加百应达人微信 (PRM_FRIEND_ADD, default off; src/prm/friend_adds.py): the records, one add_friend per
         # confirmation (Bot.run attaches the admin handler and the auto-accept)
         self.friend_adds = FriendAdds(self._store, config, clock=clock, register=self.register)
@@ -4242,6 +4261,8 @@ class PrmService:
             return self._on_sample_status(job, meta)
         if meta.get("op") == BUYIN_OP:                  # the new 百应 private messages: drafts come of them, not of it
             return self._on_buyin_inbox(job, meta)
+        if meta.get("op") == SITE_LOOKUP_OP:            # 选款网站按档位: one account's 档位, no creator, no draft
+            return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
         try:
@@ -4572,15 +4593,19 @@ class PrmService:
             action = draft.platform.get("action")
             tool = (action or {}).get("action") or "platform.unchecked"
             platform = {"action": action, "preview": draft.platform}
+        # PRM_SAMPLE_SITE_TIERS: a 选款链接 made by her 档位 says it on its card (a 10-hat one as 要注意: her conditions
+        # first); without a 档位 in its job ("", False) nothing changes
+        tier_said, tier_heed = site_link_card(meta.get(SITE_LINK))
         packet_id = self._store.add_packet(
             deal_id=deal_id, party_id=party_id, job_id=job["id"], chat_id=job["chat_id"],
             kind=draft.message_kind, text=draft.reply_draft, attachments=attachments, intent=draft.intent,
             slots=draft.slots, stage_proposal=draft.stage_proposal,
             needs_attention=(draft.needs_attention or bool(short) or bool(refused) or bool(stepless) or bool(recall)
-                             or bool(doubts) or bool(cards is not None and handcards.flagged(cards))) and state != DROPPED,
+                             or bool(doubts) or bool(cards is not None and handcards.flagged(cards))
+                             or tier_heed) and state != DROPPED,
             reason="；".join(r for r in (recall, covered_note if state == DROPPED else "", refused, stepless, doubts,
                                          handcards.attention(cards) if cards is not None and handcards.flagged(cards)
-                                         else "", short, repeat_note, day_held, draft.reason) if r)[:500],
+                                         else "", short, repeat_note, day_held, tier_said, draft.reason) if r)[:500],
             status=state, route=route, decided_at=decided_at, meta=packet_meta,
             tool=tool, platform=platform, now=now,
         )
@@ -8569,7 +8594,8 @@ class PrmService:
         relay = self._relay.snapshot()
         return snapshot(self._store, running=True, retention_days=self._retention_days, now=self._clock(),
                         group_of=self.three_party.deal_out, photo_check=self._draft_context,
-                        reach_of=self._reach_out if self._reach_last_spoke else None, extra={
+                        reach_of=self._reach_out if self._reach_last_spoke else None,
+                        site_tier_of=self.sample_site.tier_out(), extra={
             "mac_online": relay.get("mac_online", False),
             "worker_kinds": relay.get("worker_kinds", []),
             "can_send": self._send is not None, "can_send_files": self._send_file is not None,
@@ -8625,6 +8651,7 @@ class PrmService:
         self.sweep_buyin()
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
+        self.sample_site.sweep_tiers()                 # PRM_SAMPLE_SITE_TIERS (co-pilot): one 档位 looked up (when due)
         now = self._clock()
         if now - self._last_retention >= RETENTION_CHECK_SEC:
             self._last_retention = now

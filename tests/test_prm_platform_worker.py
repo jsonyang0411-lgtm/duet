@@ -818,6 +818,89 @@ def test_the_sample_status_job_runs_on_the_macs_system_python(tmp_path):
     assert run.stdout.startswith("ok")
 
 
+# ── 选款网站按档位（PRM_SAMPLE_SITE_TIERS）：不跑模型的「tier_lookup」任务 ──
+
+LOOKED_UP = {"found": True, "daren": {"nickName": "测试达人", "uid": "5100000000000009", "fansNum": 54321,
+                                      "sales30d": {"available": True, "min": 1000000, "label": "100w-250w"}}}
+
+
+def tiers_on(bot, account="test_daren_01"):  # noqa: F811
+    """The co-pilot bot with the site and PRM_SAMPLE_SITE_TIERS on; the 达人名单 has her 抖音号 and no 档位."""
+    bot.prm.sample_site._sec, bot.prm.sample_site._tiers = 300, True
+    bot.prm.creator_directory = lambda: [{"wxid": CREATOR, "platform": "DY", "platform_no": account, "tier": "",
+                                          "profile_checked_at": None}]
+    party = bot.prm.store.party_by_wxid(CREATOR)
+    return bot.prm.store.deal_of(party["id"])["id"]
+
+
+def test_a_tier_lookup_runs_jst_lookup_without_the_model_and_the_link_follows_her_tier(worker, bot, jst_mac):  # noqa: F811
+    """端到端（副驾驶模式）：点「发选款链接」→ 机器人排一个查档位的任务（只有平台和抖音号）→ 真的 worker 在平台命令行的锁里
+    跑一次 `jst lookup`（只读、带子账号）、答复只有销售额区间 → 机器人按 tiers.tier_of 记下「不限」→ 再点就是 10 顶的链接。"""
+    deal = tiers_on(bot)
+    jst_mac.node.rules([rule(["lookup"], LOOKED_UP)])
+    refused = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert refused["ok"] is False and "已经请 worker 按她的抖音号 test_daren_01 去聚水潭查了" in refused["error"]
+    run_one(worker, bot, jst_mac.settings)
+    assert jst_mac.claude.calls() == []                                          # no model
+    [call] = jst_mac.node.calls()
+    assert call["argv"] == ["bin/jst.mjs", "lookup", "--platform=DY", "--no=test_daren_01", f"--expect-uid={JST_UID}"]
+    assert (jst_mac.home / "platform" / "cli.lock").exists()                     # under the platform CLI lock
+    [job] = [j for j in bot.relay.store.list_jobs(10) if j["chat_id"] == "prm:tier-lookup"]
+    text = bot.relay.store.get(job["id"])["result_text"]
+    for kept_out in ("测试达人", "5100000000000009", "54321"):
+        assert kept_out not in text
+    row = bot.prm.store.creator_tier("DY", "test_daren_01")
+    assert (row["tier"], row["verdict"]) == ("不限", "ok")
+    answer = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert answer["ok"] is True and answer["max"] == 10 and answer["tier"] == "不限"
+
+
+@pytest.mark.parametrize("exit_code, words", [(77, "查档位时聚水潭登录失效"), (76, "查档位时聚水潭限流或者要人机验证"),
+                                              (79, "worker 那台电脑登录的聚水潭不是它配的子账号")])
+def test_a_tier_lookup_stopped_by_jushuitan_is_said_on_the_next_click(worker, bot, jst_mac, exit_code, words):  # noqa: F811
+    deal = tiers_on(bot)
+    jst_mac.node.rules([rule(["lookup"], stderr="[TAG] 那一行\n", exit=exit_code)])
+    bot.prm.deal_action("site_link", {"deal_id": deal})
+    run_one(worker, bot, jst_mac.settings)
+    assert len(jst_mac.node.calls()) == 1
+    refused = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert refused["ok"] is False and refused["error"].startswith(f"不知道她的档位（{words}），不发选款链接：")
+
+
+def test_the_tier_lookup_job_runs_on_the_system_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / "jst" / "bin").mkdir(parents=True)
+    (tmp_path / "jst" / "bin" / "jst.mjs").write_text(
+        "import json, sys\n"
+        "assert '--platform=DY' in sys.argv and '--no=test_daren_01' in sys.argv, sys.argv\n"
+        "print(json.dumps({'found': True, 'daren': {'nickName': 'x', 'sales30d': {'available': True, 'min': 50000, "
+        "'label': '5w-10w'}}}))\n", encoding="utf-8")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, json, sys\n"
+        f"spec = importlib.util.spec_from_file_location('w', {str(root / 'tools/claude_relay/worker.py')!r})\n"
+        "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
+        "class Client:\n"
+        "    def heartbeat(self, job_id, progress=None):\n"
+        "        return {'cancel': False}\n"
+        f"settings = {{'platforms': {{'jst': {str(tmp_path / 'jst')!r}, 'node_bin': sys.executable}}}}\n"
+        "job = {'id': 8, 'kind': 'prm', 'meta': {'op': 'tier_lookup', 'platform': 'DY', 'account': 'test_daren_01'}}\n"
+        "out = w.do_job(settings, job, Client(), w.Stopper(), ('prm',))\n"
+        "answer = json.loads(out['text'])\n"
+        "assert out['ok'] and answer['found'] is True and answer['sales30d']['min'] == 50000.0, out\n"
+        "assert 'nickName' not in out['text'] and answer['stopped'] is None, out\n"
+        "checked = w.platforms.check_lookup_result(answer, 'DY', 'test_daren_01')\n"
+        "assert checked['sales30d']['label'] == '5w-10w', checked\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
+    run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("ok")
+
+
 def test_the_bots_round_goes_through_the_real_worker_and_fills_the_deal(worker, bot, jst_mac, monkeypatch):  # noqa: F811
     """端到端（副驾驶模式）：机器人排的一轮由真的 worker 读假的 jst samples，答复回到机器人：运单号填进合作单、
     发货通知等人审；同一轮再读一次我们手动建的单（``samples --mine``，问过的单不算进去）。"""

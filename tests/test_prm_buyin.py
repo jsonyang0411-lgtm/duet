@@ -730,8 +730,10 @@ def test_the_bot_wires_the_creator_list_by_douyin_id_and_uid(bot, clock):
     contacts.save_contact("wxid_off", source="控制台", platform="DY", platform_no="off_dy", enabled=False)
     bot.prm.creator_directory = None
     WeChatBot._wire_prm_directory(bot.prm, contacts)
-    assert bot.prm.creator_directory() == [{"wxid": CREATOR, "platform": "DY", "platform_no": "Xiaomei_DY",
-                                            "platform_uid": UID}]
+    [row] = bot.prm.creator_directory()
+    assert isinstance(row.pop("profile_checked_at"), float)                    # (and her 档位: PRM_SAMPLE_SITE_TIERS)
+    assert row == {"wxid": CREATOR, "platform": "DY", "platform_no": "Xiaomei_DY", "platform_uid": UID, "tier": "",
+                   "sales_label": "", "profile_note": ""}
     round_says(bot, clock, conv(line("w1", "按抖音号认", clock.now), uid="", aweme="xiaomei_dy"))
     assert len(jobs_of(bot, BUYIN_CHAT + CID)) == 1
     WeChatBot._wire_prm_directory(None, contacts)                                # no PRM: nothing to wire

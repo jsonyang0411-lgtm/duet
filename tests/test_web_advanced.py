@@ -366,6 +366,28 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_GROUP_KEEP_COPILOT": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_GROUP_KEEP_COPILOT", "yes"), "on")
 
+    def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
+        """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
+        default, used with the copilot on (the site's own switches are .env only: the help says it needs
+        PRM_SAMPLE_SITE_MIN); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_SAMPLE_SITE_TIERS"), keys.index("PRM_HANDCARDS") + 1)
+        field = prm["fields"][keys.index("PRM_SAMPLE_SITE_TIERS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "选款链接按档位定能选几顶"))
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("PRM_SAMPLE_SITE_MIN", "一档「3 款」最多选 3 顶", "开不开专场、哪天播", "「无销售数据」", "请 worker 查",
+                     "一分钟后再点一次"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_SAMPLE_SITE_TIERS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_SAMPLE_SITE_TIERS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_SAMPLE_SITE_TIERS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_SAMPLE_SITE_TIERS", "yes"), "on")
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_shown_off_by_default(self):
         """PRM_FRIEND_ADD_AUTO_LINK and PRM_FRIEND_ADD_WECHAT (加微信在微信里, 2026-11-16) right after PRM_FRIEND_ADD_REMARK,
         used with PRM_FRIEND_ADD on; PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选) right after PRM_GROUP_OURS, used with
