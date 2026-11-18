@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-import fcntl
+import importlib.util
 import io
 import json
 import os
@@ -42,10 +42,35 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 TOOL_DIR = Path(__file__).resolve().parent
+
+
+def _load_oscompat():
+    """src/prm/oscompat.py of this checkout (the ledger's lock: fcntl on macOS, msvcrt on Windows; one module with the
+    worker's, ``sys.modules["webot_oscompat"]``)."""
+    known = sys.modules.get("webot_oscompat")
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location("webot_oscompat", str(TOOL_DIR.parents[1] / "src" / "prm" / "oscompat.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["webot_oscompat"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("webot_oscompat", None)
+        raise
+    return module
+
+
+oscompat = _load_oscompat()
 BJT = timezone(timedelta(hours=8))
 DEFAULT_HOME = Path.home() / ".claude-relay" / "platform" / "creator-invites"
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
+# follow on a computer without macOS's notifications (Windows): a change it could not show as one is on stderr and in
+# follow-alerts.jsonl, and follow exits with this (start-follow.cmd says so in its window): never lost silently
+EXIT_NOT_SHOWN = 3
+MAC_NOTIFY = sys.platform == "darwin"
+FOLLOW_ALERTS = "follow-alerts.jsonl"
 EXIT_WALL, EXIT_LOGIN, EXIT_ACCOUNT, EXIT_INTERRUPTED = 76, 77, 79, 130
 STOP_EXITS = {EXIT_WALL: "验证码或限流（退出码 76）", EXIT_LOGIN: "登录失效（退出码 77）", EXIT_ACCOUNT: "登录的不是指定的账号（退出码 79）"}
 # The douyin CLI could not tell which login the tab is (exit 1; 2026-10-29 live: getUser gave shop id 0 = a 百应 tab that
@@ -466,17 +491,22 @@ class Ledger:
         self._lock_fd: Optional[int] = None
 
     def lock(self) -> None:
+        """The ledger's lock (one run at a time; follow skips a round while a run sends): a real lock on Windows too
+        (``oscompat.try_lock``); a system without one refuses to go on."""
         fd = os.open(str(self.folder / "invites.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+            taken = oscompat.try_lock(fd)
+        except oscompat.LockUnavailable as e:
+            os.close(fd)
+            raise ToolError(f"这台电脑上拿不了台账的锁（{e}）：什么都不做", EXIT_FAILED)
+        if not taken:
             os.close(fd)
             raise ToolError(f"另一个 run 正在用这个台账（{self.folder}）：等它结束", EXIT_USAGE)
         self._lock_fd = fd
 
     def unlock(self) -> None:
         if self._lock_fd is not None:
-            fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            oscompat.unlock(self._lock_fd)
             os.close(self._lock_fd)
             self._lock_fd = None
 
@@ -1595,6 +1625,22 @@ def mac_notify(title: str, text: str, runner: Callable = subprocess.run) -> None
         sys.stderr.write(f"[follow] 弹不出通知：{e}\n")
 
 
+def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clock: Callable = now_bjt, err=None) -> None:
+    """``follow``'s notice where there is no macOS notification to show it (Windows): one line on stderr (the window of
+    start-follow.cmd), one line appended to follow-alerts.jsonl in the ledger folder (0600), and ``missed`` gets it
+    (follow then exits ``EXIT_NOT_SHOWN``).  The texts as ``mac_notify`` would show them."""
+    err = err or sys.stderr
+    err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}）\n")
+    err.flush()
+    fd = os.open(str(ledger.folder / FOLLOW_ALERTS), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400]}
+        os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    missed.append(title)
+
+
 def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = now_bjt,
                    notify: Optional[Callable] = None) -> dict:
     """查一轮：台账里发出去了的卡（sent true），发卡后 follow_days 天内、还没回 / 没拒的；发卡 2 天内的隔 25 分钟以上查一次，
@@ -1719,21 +1765,30 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
         if args.command == "follow":
             try:
                 ledger.lock()                                    # 正在发卡（run 拿着锁）就这次不查
-            except ToolError:
+            except ToolError as e:
+                if e.exit_code != EXIT_USAGE:                    # (no lock on this system at all: not 「正在发卡」)
+                    raise
                 follow_log(ledger, {"at": clock().isoformat(timespec="seconds"), "skipped": "正在发邀约卡，这次不查"})
                 stdout.write(json.dumps({"skipped": "正在发邀约卡，这次不查"}, ensure_ascii=False) + "\n")
                 return EXIT_OK
+            missed: list = []                                    # (Windows: the notices it could not show)
+            if args.no_notify:
+                notify = None
+            elif MAC_NOTIFY:
+                notify = lambda title, text: mac_notify(title, text, runner)       # noqa: E731
+            else:
+                notify = lambda title, text: notice_not_shown(ledger, title, text, missed, clock=clock)   # noqa: E731
             try:
                 moment = clock()
                 clis = Clis(cfg, ledger.folder / "follow-work" / moment.strftime("%Y%m%d"), runner=runner, stamp=ledger.folder / "last-request")
-                summary = follow_invites(cfg, clis, ledger, clock=clock,
-                                         notify=None if args.no_notify else (lambda title, text: mac_notify(title, text, runner)))
+                summary = follow_invites(cfg, clis, ledger, clock=clock, notify=notify)
             finally:
                 ledger.unlock()
-            report = {"at": moment.isoformat(timespec="seconds"), **summary, "requests": clis.requests()}
+            report = {"at": moment.isoformat(timespec="seconds"), **summary, "requests": clis.requests(),
+                      **({"not_shown": len(missed)} if missed else {})}
             follow_log(ledger, report)
             stdout.write(json.dumps(report, ensure_ascii=False, indent=1) + "\n")
-            return EXIT_OK
+            return EXIT_NOT_SHOWN if missed else EXIT_OK
         if args.command == "plan":
             if not 1 <= args.count <= COUNT_MAX:
                 raise ToolError(f"--count 在 1 到 {COUNT_MAX} 之间", EXIT_USAGE)

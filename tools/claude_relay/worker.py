@@ -110,16 +110,13 @@ To keep it running, start-worker.command opens it in Terminal at login.
 from __future__ import annotations
 
 import argparse
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 import glob
 import importlib.util
 import ipaddress
 import json
 import logging
 import math
+import ntpath
 import os
 import re
 import shlex
@@ -585,7 +582,10 @@ def read_token(path: Path) -> str | None:
 
 
 def find_claude(configured: str = "") -> str:
-    """The claude executable, looked up for every job (VS Code updates move its copy)."""
+    """The claude executable, looked up for every job (VS Code updates move its copy).  On Windows the native
+    claude.exe, never npm's claude.cmd (``oscompat.find_claude_windows``)."""
+    if oscompat.IS_WINDOWS:
+        return oscompat.find_claude_windows(configured)
     candidates = [configured] if configured else []
     candidates += [
         shutil.which("claude") or "",
@@ -882,11 +882,13 @@ class Stopper:
     SIGUSR1 is a restart (after new code): the job in hand runs to its end, no new one is
     taken, and ``exit_code`` is ``RESTART_EXIT``, which the start-*.command loop runs again at
     once in the same Terminal window (stopping and double-clicking the script again left a
-    window per restart at 「进程已完成」)."""
+    window per restart at 「进程已完成」).  So is a restart file touched after the worker started (``since``, set by
+    ``main``; ``restart_requested``): Windows has no SIGUSR1, and it works on macOS too."""
 
     def __init__(self):
         self.event = threading.Event()
         self.restart = threading.Event()
+        self.since = None            # (main: when this worker started; a restart file newer than it restarts it)
 
     def __call__(self, signum, frame):
         log.info("stop requested (signal %s)", signum)
@@ -902,8 +904,10 @@ class Stopper:
 
 
 def safe_name(name: str, fallback: str) -> str:
-    """A file name that stays inside its folder."""
+    """A file name that stays inside its folder (on Windows never a device name: 「CON.jpg」 is 「_CON.jpg」)."""
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name)).strip(" .")
+    if oscompat.IS_WINDOWS and oscompat.reserved_name(name):
+        name = "_" + name
     return name[:120] or fallback
 
 
@@ -942,7 +946,7 @@ def fetch_files(client: RelayClient, job: dict) -> tuple[Path | None, str]:
 
 def hook_settings(settings: dict) -> str:
     """``--settings`` JSON that makes this script claude's PermissionRequest hook."""
-    command = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --permission-hook"
+    command = oscompat.hook_command(sys.executable, str(Path(__file__).resolve()), "--permission-hook")
     return json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [
         {"type": "command", "command": command, "timeout": _minutes(settings) * 60 + 120},
     ]}]}})
@@ -1227,7 +1231,7 @@ def run_claude(settings: dict, job: dict, cwd: Path, client: RelayClient, stoppe
            **(env_extra or {})}
     proc = subprocess.Popen(
         cmd, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", start_new_session=True, env=env,
+        text=True, encoding="utf-8", errors="replace", env=env, **oscompat.new_group(),
     )
     progress = Progress()
     conversation = Conversation(proc, client, int(job["id"]), wrap=wrap, review=review)
@@ -1275,11 +1279,11 @@ def run_claude(settings: dict, job: dict, cwd: Path, client: RelayClient, stoppe
         if reason and signalled_at is None:
             log.info("#%s stopping claude (%s)", job["id"], reason)
             stopped_because, signalled_at = reason, time.monotonic()
-            proc.send_signal(signal.SIGINT)              # ends the turn cleanly
+            oscompat.signal_child(proc, "interrupt")     # ends the turn cleanly (Windows: its tree ends at once)
             conversation.close()                         # and nothing more comes in
         elif signalled_at is not None and time.monotonic() - signalled_at > STOP_GRACE_SEC:
             log.warning("#%s claude did not stop; killing it", job["id"])
-            os.killpg(proc.pid, signal.SIGKILL)
+            oscompat.signal_group(proc, "kill")
     for t in threads:
         t.join()
     proc.wait()
@@ -1445,11 +1449,15 @@ def prm_linked_folders(workspace) -> list[str]:
     """Which of the workspace's own folders (``PRM_FOLDERS``) are symbolic links, as "kb/" …: the
     guard judges every path by where it really is, so a linked kb/ could never be read (and a
     linked deals/ or inbox/ would hide the creators' folders from their own check)."""
-    return [f"{name}/" for name in PRM_FOLDERS if os.path.islink(os.path.join(str(workspace), name))]
+    return [f"{name}/" for name in PRM_FOLDERS if oscompat.is_link(os.path.join(str(workspace), name))]
 
 
 def _linked_problem(workspace: Path, linked: list[str]) -> str:
-    """Why a workspace with linked folders is refused, and the commands that fix it."""
+    """Why a workspace with linked folders is refused, and the commands that fix it (on Windows in words: a junction
+    counts too, ``oscompat.is_link``)."""
+    if oscompat.IS_WINDOWS:
+        return (f"prm_workspace 里的 {'、'.join(linked)} 是软链接或目录联接：起草的 Claude 只能用业务资料目录里面的文件"
+                "（守卫按真实路径判断，链接指到的地方一律不让读）。把它换成真的文件夹，再把原来的文件复制进来")
     fixes = []
     for name in linked:
         link = os.path.join(str(workspace), name.rstrip("/"))
@@ -1568,6 +1576,8 @@ PROVIDER_PICTURE_REASON = ("这份是{label}（备用起草模型）写的，她
                            "要人看过图再发")
 PROVIDER_PICTURE_LINE = ("【这一份由备用起草模型起草，她这次发了图片】看不清图、或者认不准是哪一款时，回复里只请她再发一张清楚的"
                          "（整顶帽子、正面、光线亮一点），不说有没有、有没有货，也不说颜色；这份草稿一定先给运营看。")
+NO_GIT_BASH = ("这台 Windows 上没找到 Git Bash（Git for Windows）：Claude Code 没有它就用 PowerShell 跑守卫钩子，守卫不起作用，"
+               "草稿不起草。装好 Git for Windows，或者设 CLAUDE_CODE_GIT_BASH_PATH 指向 bash.exe")
 PROVIDER_OLD_BOT = ("这一份带图片，是夜里 / 自动模式的任务，要交给{label}起草；Windows 上的机器人{why}，不知道会不会让它自己发出去："
                     "这份没起草（先更新 Windows 上的机器人，或者关掉 config.json 的 prm_provider）")
 
@@ -1780,7 +1790,7 @@ def prm_hook_settings() -> str:
     ``|| exit 2``: claude blocks a PreToolUse call only on exit code 2 (any other failure lets it
     through), so a guard that cannot even start (this file broken by an update while a draft runs,
     the interpreter gone) blocks too (mac review G2)."""
-    command = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --prm-hook || exit 2"
+    command = oscompat.hook_command(sys.executable, str(Path(__file__).resolve()), "--prm-hook") + " || exit 2"
     hook = [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 30}]}]
     return json.dumps({"hooks": {"PreToolUse": hook, "PermissionRequest": hook}})
 
@@ -3028,6 +3038,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             log.warning("#%s prm job not run: prm_provider: %s", job["id"], why)
             return {"ok": False, "text": "", "error": f"备用起草模型（{provider['label']}）用不了：{why}",
                     "duration_s": 0}
+    if oscompat.IS_WINDOWS and not oscompat.git_bash():
+        # Claude Code runs hooks with PowerShell when it finds no Git Bash: the guard's command line is no command there,
+        # and a hook that fails without exit code 2 lets the call through.  So no draft runs then.
+        log.warning("#%s prm job not run: no Git Bash on this PC (the guard hook needs it)", job["id"])
+        return {"ok": False, "text": "", "error": NO_GIT_BASH, "duration_s": 0}
     pictures = provider is not None and any(isinstance(f, dict) for f in job.get("files") or [])
     if pictures and isinstance(meta.get("night"), dict):
         # a picture job under the night's (or 自动模式's) rules: its forced 要注意 keeps it waiting only with a bot that
@@ -3965,12 +3980,12 @@ def products_sync_due(settings: dict, workspace: Path, now: float) -> bool:
 def _stop_products_sync(proc) -> None:
     """Stop the scheduled ``--sync-products``: SIGTERM to its process group (its handler, ``_sync_terminated``, stops
     the platform CLI it runs, which is in a group of its own), SIGKILL after PRODUCTS_SYNC_STOP_SEC."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for how in ("terminate", "kill"):                  # (Windows: its tree ends at once, ``oscompat.kill_tree``)
         try:
-            os.killpg(proc.pid, sig)
+            oscompat.signal_group(proc, how)
         except OSError:
             try:
-                proc.send_signal(sig)
+                oscompat.signal_child(proc, how)
             except OSError:
                 pass
         try:
@@ -4051,7 +4066,7 @@ def products_sync_tick(settings: dict, kinds: tuple, now: float | None = None, p
     with open(out_path, "w", encoding="utf-8") as out:
         try:
             _products_sync["proc"] = popen(argv, cwd=str(HOME_DIR), stdin=subprocess.DEVNULL, stdout=out,
-                                           stderr=subprocess.STDOUT, start_new_session=True)
+                                           stderr=subprocess.STDOUT, **oscompat.new_group())
         except OSError as e:
             log.warning("products: the scheduled --sync-products did not start: %s", e)
             return ""
@@ -4107,7 +4122,9 @@ def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
     the case-insensitive file system cannot open them under another spelling (DEALS/2.md).  A
     workspace whose kb/, deals/, assets/ or inbox/ is a symbolic link is refused as a whole, as
     ``prm_workspace_dir`` refuses it (a linked deals/ would take the creators' folders out of
-    their own check)."""
+    their own check).  On Windows the same rules by Windows' path semantics: ``prm_guard_windows``."""
+    if oscompat.IS_WINDOWS:
+        return prm_guard_windows(event, workspace, party_id, job_id)
     if event.get("hook_event_name") == "PermissionRequest":
         return "达人副驾驶任务不允许任何需要批准的操作"
     tool = str(event.get("tool_name") or "")
@@ -4177,6 +4194,187 @@ def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
         return ""
     if tool in PRM_WRITE_TOOLS:
         target = real(args.get("file_path") or "")
+        if not case or target != case:
+            return (f"只能改这位达人自己的案卷 deals/{party}.md" if case
+                    else "这个任务没有达人编号，什么文件都不能改")
+        return ""
+    return f"达人副驾驶任务不能用 {tool}"
+
+
+# ── the guard on Windows paths ────────────────────────────────────────────
+# The same rules as ``prm_guard`` (written and reviewed for macOS), by what a path means on Windows (NTFS, Win32):
+# names are compared without case, a name's trailing dots and spaces are dropped (「deals.」 is deals), ``/`` and ``\``
+# both separate, ``C:\…`` is a path of its own.  Deny by default where a path could mean something else than it seems:
+# what is refused before it is looked up at all (``win_path_problem``) never reaches the file system: a network or
+# device path (``\\server\share``, ``\\?\``, ``\\.\``), one rooted without a drive (``\x``) or on a drive
+# without a root (``C:x``: that drive's current folder), an alternate data stream (``x.md:s``, ``::$DATA``), a device
+# name (CON, NUL, COM1, LPT1 … with any extension), an 8.3 short name (``DEALS~1``: what it stands for is up to the
+# volume), a ``%NAME%`` variable, a full-width slash.  What is left is resolved by ``ntpath.realpath`` (symbolic links,
+# junctions and short names of what exists, the real case of each name) and looked at again.  Allowing needs the
+# resolved path exactly (her case file, this job's attachment folder, inside the workspace); refusing a creator's
+# folders (deals/, inbox/) compares broadly (``_win_key``: no case, no trailing dots or spaces, NTFS's upper case).
+
+_WIN_DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
+_WIN_DRIVE = re.compile(r"^[A-Za-z]:")
+_WIN_SHORT = re.compile(r"~\d")
+_WIN_VARIABLE = re.compile(r"%[^%\\/]+%")
+_WIN_SLASH_LIKE = "\uff3c\uff0f\u2215\u29f5\ufe68\u2044"     # ＼ ／ ∕ ⧵ ﹨ ⁄
+
+
+def win_path_problem(text: str) -> str:
+    """Why ``text``, a path on Windows (as given, or as resolved), is refused before anything else ("" = it is not)."""
+    raw = str(text)
+    if any(ch in raw for ch in _WIN_SLASH_LIKE) or "\x00" in raw:
+        return "路径里有像斜杠的全角字符或空字符"
+    path = raw.replace("/", "\\")
+    if path.startswith("\\\\"):
+        return "不能用网络路径或设备路径（\\\\ 开头）"
+    if path.startswith("\\"):
+        return "路径要从盘符写起（C:\\…），或者写业务资料目录里的相对路径"
+    if _WIN_DRIVE.match(path) and not _WIN_DRIVE_ROOT.match(path):
+        return "盘符后面要紧跟 \\（C:\\…）"
+    rest = path[2:] if _WIN_DRIVE.match(path) else path
+    if ":" in rest:
+        return "路径里不能有 :（Windows 的备用数据流）"
+    if _WIN_VARIABLE.search(path):
+        return "路径里不能有 %…% 变量"
+    for part in rest.split("\\"):
+        if oscompat.reserved_name(part):
+            return f"「{part}」是 Windows 的设备名"
+        if _WIN_SHORT.search(part):
+            return f"「{part}」像 Windows 的短文件名（8.3），要写完整的名字"
+    return ""
+
+
+def _win_norm(path: str) -> str:
+    """A resolved Windows path in one spelling: ``\\`` separators, no ``.`` / ``..``, the drive letter in capitals."""
+    path = ntpath.normpath(str(path).replace("/", "\\"))
+    return path[0].upper() + path[1:] if _WIN_DRIVE.match(path) else path
+
+
+def _win_key(path: str) -> str:
+    """``path`` as NTFS compares names, broadened for refusing: each name without its trailing dots and spaces, in NTFS's
+    upper case and then folded (「ınbox」 and 「dealſ」 are inbox and deals there)."""
+    return "\\".join(part.rstrip(" .").upper().casefold() for part in str(path).replace("/", "\\").split("\\"))
+
+
+def _win_inside(path: str, folder: str) -> bool:
+    """Is ``path`` ``folder`` or inside it (both in one spelling: ``_win_norm`` or ``_win_key``)?"""
+    return path == folder or path.startswith(folder.rstrip("\\") + "\\")
+
+
+def _win_glob_root(pattern: str) -> str:
+    """Where a glob starts to match on Windows: as ``_glob_root``, but a ``\\`` ends the plain part too (it may be an
+    escape or a separator: cut there, the root is never deeper than the one the tool uses)."""
+    m = _GLOB_MAGIC.search(pattern)
+    cut = min([i for i in (m.start() if m else -1, pattern.find("\\")) if i >= 0], default=-1)
+    if cut < 0:
+        return pattern
+    head = pattern[:cut]
+    return head[:head.rfind("/") + 1]
+
+
+def prm_guard_windows(event: dict, workspace: str, party_id=None, job_id=None, *, realpath=None, expanduser=None,
+                      is_link=None) -> str:
+    """``prm_guard`` on Windows (see the notes above): "" = let it through, else why it is refused.  ``realpath``,
+    ``expanduser`` and ``is_link`` are Windows' own (``ntpath.realpath``, ``ntpath.expanduser``, ``oscompat.is_link``;
+    the tests hand in a model of a Windows file system)."""
+    realpath = realpath or ntpath.realpath
+    expanduser = expanduser or ntpath.expanduser
+    is_link = is_link or (lambda p: oscompat.is_link(p, windows=True))
+    if event.get("hook_event_name") == "PermissionRequest":
+        return "达人副驾驶任务不允许任何需要批准的操作"
+    tool = str(event.get("tool_name") or "")
+    args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    if tool in PRM_ALWAYS_ALLOWED:
+        return ""
+    if not workspace:
+        return "没有业务资料目录，什么都不能做"
+    if win_path_problem(workspace):
+        return f"{tool} 不能用：业务资料目录的路径 Windows 认不清（{win_path_problem(workspace)}）"
+    root = _win_norm(realpath(workspace))
+    linked = [f"{name}/" for name in PRM_FOLDERS if is_link(ntpath.join(root, name))]
+    if linked:
+        return f"{tool} 不能用：业务资料目录里的 {'、'.join(linked)} 是软链接或目录联接（要换成真的文件夹），什么都不放行"
+    if win_path_problem(root):
+        return f"{tool} 不能用：业务资料目录的路径 Windows 认不清（{win_path_problem(root)}）"
+    cwd = str(event.get("cwd") or "")
+    cwd = cwd if _WIN_DRIVE_ROOT.match(cwd.replace("/", "\\")) and not win_path_problem(cwd) else root
+    party, job = _job_number(party_id), _job_number(job_id)
+    deals = _win_norm(realpath(ntpath.join(root, "deals")))
+    inbox = _win_norm(realpath(ntpath.join(root, "inbox")))
+    case = ntpath.join(deals, f"{party}.md") if party else ""          # (the file itself never resolved: no link)
+    folder = ntpath.join(inbox, f"job-{job}") if job else ""
+    deals_key, inbox_key = _win_key(deals), _win_key(inbox)
+
+    def real(value) -> tuple:
+        """``(the resolved path, "")`` or ``("", why it is refused)``."""
+        text = str(value)
+        if text.startswith("~"):
+            text = expanduser(text)
+        why = win_path_problem(text)
+        if why:
+            return "", f"{tool} 不能用这个路径：{why}"
+        whole = text if _WIN_DRIVE_ROOT.match(text.replace("/", "\\")) else ntpath.join(cwd, text)
+        path = _win_norm(realpath(whole))
+        why = win_path_problem(path)
+        return ("", f"{tool} 不能用这个路径：{why}") if why else (path, "")
+
+    def reach(path: str, search: bool = False) -> str:
+        if not _win_inside(path, root):
+            return f"{tool} 只能用在业务资料目录里"
+        low = _win_key(path)
+        if _win_inside(low, deals_key):
+            if case and path == case:
+                return ""
+            return (f"{tool} 在 deals/ 里只能用这位达人自己的案卷 deals/{party}.md，别的达人的案卷不能看、不能找"
+                    if case else f"{tool} 不能用 deals/：这个任务没有达人编号")
+        if _win_inside(low, inbox_key):
+            if folder and _win_inside(path, folder):
+                return ""
+            return (f"{tool} 在 inbox/ 里只能看这次任务的附件 inbox/job-{job}/" if folder
+                    else f"{tool} 不能用 inbox/：这个任务没有编号")
+        if search and (_win_inside(deals_key, low) or _win_inside(inbox_key, low)):
+            return (f"{tool} 要从 kb/、assets/ 这样的文件夹里找（给 path，或者模式以它开头），不能从包含 deals/、"
+                    "inbox/ 的文件夹找起：那里有别的达人的案卷和附件")
+        return ""
+
+    def start_of(pattern: str, base) -> tuple:
+        """Where a Glob pattern / a Grep glob starts, resolved: ``(path, "")`` or ``("", why)``."""
+        if pattern.startswith("~"):
+            pattern = expanduser(pattern)
+        start = _win_glob_root(pattern)
+        if base is not None and not (_WIN_DRIVE.match(start) or start.startswith(("/", "\\"))):
+            start = ntpath.join(str(base or "."), start)
+        return real(start or "\\")
+
+    if tool == "Read":
+        if not args.get("file_path"):
+            return "Read 要给出文件"
+        path, why = real(args["file_path"])
+        return why or reach(path)
+    if tool == "Glob":
+        pattern = str(args.get("pattern") or "")
+        if ".." in pattern:
+            return "Glob 的模式不能用 ..（不能指向业务资料目录外面）"
+        path, why = start_of(pattern, args.get("path") or ".")
+        return why or reach(path, search=True)
+    if tool == "Grep":                                   # its pattern is a regex, not a path
+        path, why = real(args.get("path") or ".")
+        where = why or reach(path, search=True)
+        if where:
+            return where
+        glob = str(args.get("glob") or "")
+        if ".." in glob:
+            return "Grep 的 glob 不能用 ..（不能指向业务资料目录外面）"
+        if glob.startswith(("/", "\\", "~")) or ":" in glob:      # absolute (or odd): where it starts must be reachable
+            path, why = start_of(glob, None)
+            return why or reach(path, search=True)
+        return ""
+    if tool in PRM_WRITE_TOOLS:
+        target, why = real(args.get("file_path") or "")
+        if why:
+            return why
         if not case or target != case:
             return (f"只能改这位达人自己的案卷 deals/{party}.md" if case
                     else "这个任务没有达人编号，什么文件都不能改")
@@ -4416,6 +4614,11 @@ def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = Fa
     backoff = 5
     old_bot = False
     while not stopper.event.is_set() and not stopper.restart.is_set():
+        asked = restart_requested(kinds, stopper.since)
+        if asked:                                        # (the file way of kill -USR1: no job in hand here)
+            log.info("restart requested (%s touched after this worker started)", asked)
+            stopper.restart.set()
+            break
         if settings_file is not None:
             settings = settings_file.current()
             if settings["relay_url"] != client.base_url:  # the bot's Tailscale address, say: no restart
@@ -4469,6 +4672,30 @@ def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = Fa
             return
 
 
+RESTART_FILE = "restart"     # in HOME_DIR: touched, every worker there restarts; "restart-prm" / "restart-admin": only those
+
+
+def restart_files(kinds: tuple = ALL_KINDS) -> list:
+    """The files whose touch restarts a worker doing ``kinds``: HOME_DIR/restart (every worker) and restart-<kind> for
+    each of its kinds (a worker doing prm only: restart and restart-prm)."""
+    return [HOME_DIR / RESTART_FILE] + [HOME_DIR / f"{RESTART_FILE}-{kind}" for kind in kinds]
+
+
+def restart_requested(kinds: tuple, since) -> str:
+    """The name of a restart file (``restart_files``) changed after ``since`` (the worker's start, ``time.time()``), or
+    "" (none, or ``since`` None: a Stopper not made by ``main``).  The file is left as it is: the restarted worker starts
+    after it was touched, so it does not restart again, and a second worker there sees it too."""
+    if since is None:
+        return ""
+    for path in restart_files(kinds):
+        try:
+            if path.stat().st_mtime > since:
+                return path.name
+        except OSError:
+            continue
+    return ""
+
+
 def parse_kinds(text: str) -> tuple:
     """``--kinds``: "admin,prm" (the default), "admin" or "prm"."""
     kinds = tuple(dict.fromkeys(k.strip() for k in str(text).split(",") if k.strip()))
@@ -4481,15 +4708,20 @@ def parse_kinds(text: str) -> tuple:
 def single_instance(kinds: tuple = ALL_KINDS):
     """The locks that keep a second worker of the same kinds from starting (two would race for jobs
     and sessions): one per kind, so an admin-only and a prm-only worker can run side by side.
-    Returns the open lock files, or None when one is taken."""
+    Returns the open lock files, or None when one is taken.  A real lock on Windows too (``oscompat.try_lock``); a
+    system without one raises ``oscompat.LockUnavailable`` (the worker does not start: ``main``)."""
     HOME_DIR.mkdir(parents=True, exist_ok=True)
     handles = []
     for kind in kinds:
-        handle = open(HOME_DIR / LOCK_FILES[kind], "w")
+        handle = oscompat.open_lock(HOME_DIR / LOCK_FILES[kind])
         try:
-            if fcntl is not None:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+            taken = oscompat.try_lock(handle)
+        except oscompat.LockUnavailable:
+            handle.close()
+            for held in handles:
+                held.close()
+            raise
+        if not taken:
             handle.close()
             for held in handles:
                 held.close()
@@ -4517,7 +4749,16 @@ def wait_for_locks(kinds: tuple = ALL_KINDS, wait: float | None = None, poll: fl
 
 
 def stay_awake() -> subprocess.Popen | None:
-    """caffeinate -s for as long as this process lives (awake on power, normal sleep on battery)."""
+    """caffeinate -s for as long as this process lives (awake on power, normal sleep on battery).  On Windows:
+    SetThreadExecutionState for as long as the worker's main thread lives (``oscompat.keep_awake_windows``; the power
+    plan's own settings, a laptop's lid, still decide the rest)."""
+    if oscompat.IS_WINDOWS:
+        try:
+            if not oscompat.keep_awake_windows():
+                log.warning("keep-awake not taken by Windows (SetThreadExecutionState gave 0)")
+        except (OSError, AttributeError) as e:
+            log.warning("keep-awake not started: %s", e)
+        return None
     try:
         return subprocess.Popen(["/usr/bin/caffeinate", "-s", "-w", str(os.getpid())])
     except OSError as e:
@@ -4564,6 +4805,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--permission-hook", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--prm-hook", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    oscompat.utf8_environment()                         # (Windows: every Python child in UTF-8; elsewhere nothing)
     if args.prm_hook:                                   # before the log setup: stderr is claude's
         return run_prm_hook()
     kinds = parse_kinds(args.kinds)
@@ -4586,6 +4828,8 @@ def main(argv: list[str] | None = None) -> int:
         claude = find_claude(settings.get("claude_bin", ""))
         version = subprocess.run([claude, "--version"], capture_output=True, text=True).stdout.strip()
         print(f"claude: {claude} ({version})")
+        if oscompat.IS_WINDOWS:                          # (Claude Code runs the hooks with it: drafts need it)
+            print("git bash (Claude Code's hooks): " + (oscompat.git_bash() or "NOT FOUND: " + NO_GIT_BASH))
         print(f"default folder: {project_dir(settings, '')[0] or project_dir(settings, '')[1]}")
         for alias in sorted(settings.get("projects") or {}):
             folder, problem = project_dir(settings, alias)
@@ -4672,6 +4916,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         log.info("stopped while waiting for the other worker")
         return 130
+    except oscompat.LockUnavailable as e:        # (never run without the lock that keeps a second worker out)
+        log.error("no file lock on this system, the worker does not start: %s", e)
+        return 1
     if locks is None:
         log.error("another worker doing %s is already running (%s); this one exits", ",".join(kinds),
                   ", ".join(str(HOME_DIR / LOCK_FILES[k]) for k in kinds))
@@ -4679,10 +4926,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.stay_awake:
         stay_awake()
     stopper = Stopper()
-    signal.signal(signal.SIGINT, stopper)
-    signal.signal(signal.SIGTERM, stopper)
-    signal.signal(signal.SIGHUP, stopper)       # the Terminal window was closed: finish the job's bookkeeping
-    signal.signal(signal.SIGUSR1, stopper.request_restart)   # kill -USR1 <pid>: restart in the same window
+    # SIGINT / SIGTERM / SIGHUP (the Terminal window was closed: finish the job's bookkeeping) stop it, kill -USR1 <pid>
+    # restarts it in the same window; Windows has neither SIGHUP nor SIGUSR1 (SIGBREAK, Ctrl+Break, stops; a restart
+    # is asked for with the file ``restart_files``, which works on macOS too)
+    oscompat.install_signals(stopper, stopper.request_restart)
+    stopper.since = time.time()
     log.info("worker started (%s); bot %s", ",".join(kinds), settings["relay_url"])
     try:
         on_start(settings, kinds)

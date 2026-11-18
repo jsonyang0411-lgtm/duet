@@ -40,11 +40,11 @@ the skill's own Python (``python -I handcards.py crop <plan.json>``).
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
 import os
 import re
 import shutil
-import signal
 import statistics
 import struct
 import subprocess
@@ -301,10 +301,34 @@ def _date(value) -> Optional[date]:
         return None
 
 
+def _oscompat():
+    """src/prm/oscompat.py (a command's process group and what ends it, a venv's Python on Windows): as
+    src.prm.oscompat in the bot, by its path next to this file in the worker (one module, as platforms.py loads it)."""
+    try:
+        from . import oscompat as module
+        return module
+    except ImportError:
+        pass
+    known = sys.modules.get("webot_oscompat")
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location("webot_oscompat", str(Path(__file__).resolve().parent / "oscompat.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["webot_oscompat"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("webot_oscompat", None)
+        raise
+    return module
+
+
 def _skill_paths(raw: dict) -> tuple:
-    """The skill's script and its Python as handcards.json names them (``raw``; {}: the defaults)."""
+    """The skill's script and its Python as handcards.json names them (``raw``; {}: the defaults; on Windows the
+    default venv's Python is its Scripts\\python.exe, ``oscompat.venv_python``)."""
     return (os.path.expanduser(str(raw.get("script") or SKILL_SCRIPT)),
-            os.path.expanduser(str(raw.get("python") or os.environ.get("LIVE_HANDCARD_PYTHON") or SKILL_PYTHON)))
+            os.path.expanduser(str(raw.get("python") or os.environ.get("LIVE_HANDCARD_PYTHON")
+                                   or _oscompat().venv_python(SKILL_PYTHON))))
 
 
 def load_config(path) -> tuple:
@@ -1052,10 +1076,11 @@ def run(argv: list, *, cwd, timeout: float, heartbeat: Optional[Callable[[], boo
     cancelled) or ``timeout`` stops it (``stopped`` "cancelled" / "timeout"), with what it started (its browser)."""
     started = time.monotonic()
     log = Path(cwd) / "run.log"
+    oscompat = _oscompat()
     try:
         with open(log, "ab") as out:
             proc = popen([str(a) for a in argv], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out,
-                         stderr=subprocess.STDOUT, start_new_session=True)
+                         stderr=subprocess.STDOUT, **oscompat.new_group())
     except OSError as e:
         return None, f"启动不了：{e}", ""
     stopped, beat = "", time.monotonic()
@@ -1077,7 +1102,7 @@ def run(argv: list, *, cwd, timeout: float, heartbeat: Optional[Callable[[], boo
                 pass
         if stopped:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)     # (Chromium too: the script's browser is in its group)
+                oscompat.signal_group(proc, "kill")      # (Chromium too: the script's browser is in its group / tree)
             except OSError:
                 proc.kill()
             proc.wait()

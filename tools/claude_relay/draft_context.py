@@ -69,6 +69,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -229,8 +230,15 @@ def options(settings: dict) -> dict:
             _say_once(f"setting {key}", "draft context: config.json 的 draft_context.%s 不是一项设置（拼错了？），没有用",
                       _shown(key)[1:-1] if isinstance(key, str) else key)
     out["hat_index"] = Path(os.path.expanduser(str(out["hat_index"])))
-    out["hat_python"] = Path(os.path.expanduser(str(out["hat_python"])))
+    out["hat_python"] = Path(os.path.expanduser(_venv_python(str(out["hat_python"]))))
     return out
+
+
+def _venv_python(path: str) -> str:
+    """A venv's Python as the setting writes it (``…/venv/bin/python``): on Windows the venv keeps it in
+    ``Scripts\\python.exe`` (``oscompat.venv_python``, the module the worker loaded); as it is elsewhere."""
+    oscompat = sys.modules.get("webot_oscompat")
+    return oscompat.venv_python(path) if oscompat is not None else path
 
 
 def wanted(meta) -> Optional[dict]:

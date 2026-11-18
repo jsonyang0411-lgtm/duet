@@ -10,7 +10,7 @@
 - 抖音 `douyin-engineering`（`node bin/dy.mjs`）：`buyin author-invite-status` 一次查一批达人的邀约状态，`buyin author-portrait` 一次查一批达人的品牌集中度（只读，2026-11-13 起用；没有这条命令的旧版本照样出清单，只是不查、清单里说一句），`buyin author-invite` 预览 / 发送一张邀约卡。
   要用带 `--commission-rate` 和 `author-invite-status` 的版本（douyin-engineering 的分支 `author-invite-commission`，2026-10-29 已并入它的本地 main）。
 
-只用 Python 标准库，macOS 自带的 `/usr/bin/python3`（3.9）就能跑。只在 Mac 上用：台账加锁用的是 `fcntl`。
+只用 Python 标准库，macOS 自带的 `/usr/bin/python3`（3.9）就能跑。台账的锁（同一时间只有一个 run；run 在发卡时 follow 跳过这一轮）经仓库的 `src/prm/oscompat.py`：Mac 上是 `fcntl`，Windows 上是 `msvcrt` 的文件锁（2026-11-18 起，以前在 Windows 上一启动就报错）；两样都没有的系统上不跑、说为什么。Windows 上怎么跑见仓库根目录的 `windows-worker.md`。
 
 ## 准备
 
@@ -130,6 +130,8 @@
 - 没用百应的「待回复会话数」（`/connection/pc/im/conversations/all_unreply`）：2026-10-29 发了二十多张卡时它是 0 / 0，看来只算达人主动发起的会话。
 
 每 30 分钟自动跑：双击 `tools/creator_invite/start-follow.command`（终端窗口里循环跑 follow，Ctrl+C 或关窗口就停），开机就跑就把它加进「系统设置 › 通用 › 登录项」，和 Mac worker 的 `start-prm-worker.command` 一样。不用 LaunchAgent：仓库在「桌面」上，launchd 的后台任务读不了桌面（2026-10-29 试过：Operation not permitted），终端可以。调试 Chrome 要开着百应的页面。
+
+在 Windows 上（2026-11-18）：双击 `tools/creator_invite/start-follow.cmd`（同样每 30 分钟一轮；`WEBOT_PYTHON` 指 python.exe，`CREATOR_INVITE_CONFIG` 指配置）。Windows 没有 Mac 的通知：每条本来要弹的通知，在窗口里印一行 `[follow] [提醒] 标题：内容`，同时追加一行到台账目录的 `follow-alerts.jsonl`（0600），这一轮 follow 的退出码是 3（`EXIT_NOT_SHOWN`），启动脚本见到 3 就在窗口里印一条横幅；follow 的那一行 JSON 多 `not_shown`。所以那台电脑上要有人看着这个窗口（或者看 `follow-alerts.jsonl`）。发到管理员微信还没做：follow 不经机器人，没有现成的口子。
 
 ## 台账
 

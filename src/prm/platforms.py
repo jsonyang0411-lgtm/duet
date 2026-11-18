@@ -32,12 +32,13 @@ packets, the reply).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
 import re
-import signal
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -973,10 +974,30 @@ def worst(outcomes) -> str:
 
 # ── the Mac: settings, running a CLI, the ledger ─────────────────────────
 
-try:
-    import fcntl
-except ImportError:                     # Windows (the bot): nothing here runs there
-    fcntl = None
+def _load_oscompat():
+    """src/prm/oscompat.py (what differs between macOS and Windows: the CLI lock, a command's process group): as
+    src.prm.oscompat in the bot, by its path next to this file when the worker loaded this one by its path (one module
+    for both, ``sys.modules["webot_oscompat"]``)."""
+    try:
+        from . import oscompat as module
+        return module
+    except ImportError:
+        pass
+    known = sys.modules.get("webot_oscompat")
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location("webot_oscompat", str(Path(__file__).resolve().parent / "oscompat.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["webot_oscompat"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("webot_oscompat", None)
+        raise
+    return module
+
+
+oscompat = _load_oscompat()
 
 PREVIEW_TIMEOUT_SEC = 300
 EXECUTE_TIMEOUT_SEC = 900
@@ -1105,38 +1126,33 @@ _RUNNING_LOCK = threading.RLock()     # (re-entrant: ``stop_running`` runs in a 
 
 def stop_running(grace: float = 3.0) -> int:
     """Stop every platform CLI this process runs now: SIGINT to each one's group, SIGKILL to whatever still runs after
-    ``grace`` seconds.  How many there were."""
+    ``grace`` seconds (Windows: each one's tree ends at once, ``oscompat.signal_group``).  How many there were."""
     with _RUNNING_LOCK:
         procs = list(_RUNNING)
     for proc in procs:
-        _signal_group(proc, signal.SIGINT)
+        _signal_group(proc, "interrupt")
     deadline = time.monotonic() + grace
     while procs and time.monotonic() < deadline and any(p.poll() is None for p in procs):
         time.sleep(0.1)
     for proc in procs:
         if proc.poll() is None:
-            _signal_group(proc, signal.SIGKILL)
+            _signal_group(proc, "kill")
     return len(procs)
 
 
-def _signal_group(proc: subprocess.Popen, sig) -> None:
+def _signal_group(proc: subprocess.Popen, how: str) -> None:
     try:
-        if hasattr(os, "killpg"):
-            os.killpg(proc.pid, sig)
-        else:
-            proc.kill()
+        oscompat.signal_group(proc, how)
     except (OSError, ProcessLookupError):
         pass
 
 
 def _stop(proc: subprocess.Popen) -> None:
-    """SIGINT to the command's group (it ends its request cleanly), SIGKILL if it stays."""
-    for sig in (signal.SIGINT, signal.SIGKILL):
+    """SIGINT to the command's group (it ends its request cleanly), SIGKILL if it stays (Windows: its whole tree ends
+    at once: no clean interrupt there, ``oscompat.signal_group``)."""
+    for how in ("interrupt", "kill"):
         try:
-            if hasattr(os, "killpg"):
-                os.killpg(proc.pid, sig)
-            else:
-                proc.kill()
+            oscompat.signal_group(proc, how)
         except (OSError, ProcessLookupError):
             return
         try:
@@ -1160,7 +1176,7 @@ def run_cli(argv: list, cwd, *, timeout: float, env: Optional[dict] = None,
     try:
         proc = subprocess.Popen([str(a) for a in argv], cwd=str(cwd), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                                start_new_session=True)
+                                **oscompat.new_group())
     except OSError as e:
         return CliRun(argv, None, "", "", 0.0, error=f"启动不了：{e}")
     with _RUNNING_LOCK:
@@ -1220,7 +1236,9 @@ class CliLock:
     browser tabs): an flock on ``path``, waited for up to ``wait`` seconds (``heartbeat()``
     every ``every`` seconds meanwhile: the relay job stays alive).  A heartbeat that says the
     job is cancelled ends the wait with ``Cancelled``: nothing has run yet, so nothing runs
-    (mac review C#1: the cancel used to be ignored and the write went ahead)."""
+    (mac review C#1: the cancel used to be ignored and the write went ahead).  A real lock on Windows too
+    (``oscompat.try_lock``: msvcrt); a system without one raises ``oscompat.LockUnavailable`` and nothing runs (it used
+    to be no lock at all there)."""
 
     def __init__(self, path, wait: float = 600.0, heartbeat: Optional[Callable[[], bool]] = None,
                  every: float = 30.0, on_wait: Optional[Callable[[], None]] = None):
@@ -1230,17 +1248,19 @@ class CliLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.path, "w")
-        if fcntl is None:
-            return self
+        self.handle = oscompat.open_lock(self.path)
         deadline = time.monotonic() + self.wait
         beat = time.monotonic()
         waiting = False
         while True:
             try:
-                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                taken = oscompat.try_lock(self.handle)
+            except oscompat.LockUnavailable:
+                self.handle.close()
+                raise
+            if taken:
                 return self
-            except OSError:
+            else:
                 if not waiting and self.on_wait is not None:
                     self.on_wait()
                 waiting = True
