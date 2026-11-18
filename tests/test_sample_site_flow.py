@@ -83,7 +83,9 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         assert first.locator(".ph-img").get_attribute("src") == "/img/" + site.keys["b"]
         first.locator("[data-pick]").click()
         assert page.locator("[data-count]").inner_text() == "1"
-        assert "米白" in first.locator("[data-chosen]").inner_text()
+        assert first.locator("[data-pick]").get_attribute("aria-pressed") == "true"
+        assert "is-picked" in first.locator("[data-colours] .chip").nth(1).get_attribute("class")
+        assert first.locator("[data-colours] .chip").nth(1).get_attribute("aria-pressed") == "true"
 
         # card 2 has M/L: picking without a size asks for one
         second = cards.nth(1)
@@ -104,7 +106,7 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         assert page.locator("#bar").is_hidden()
         assert page.locator("[data-picked] li").count() == 2
         page.fill("#paste", "小美 138-0000-0000 浙江省杭州市西湖区测试路 1 号")
-        page.click("[data-paste]")
+        page.dispatch_event("#paste", "change")  # leaving the box fills the fields (a real paste does at once)
         assert page.input_value("#f-name") == "小美"
         assert page.input_value("#f-phone") == "13800000000"
         assert page.input_value("#f-province") == "浙江省"
@@ -213,7 +215,7 @@ def test_general_link_in_a_phone_browser(browser, site):
         page.click("button[value=submit]")
         page.wait_for_load_state()
         own = page.url
-        assert "/s/" in own and "请收藏这个页面" in page.inner_text("body")
+        assert "/s/" in own and "已收到您的选款" in page.inner_text("body")
         page.goto(url)  # the cookie offers her own page, or a fresh form for someone else
         assert page.url == url and "替另一位老师填写" in page.inner_text("body")
         page.click("text=查看刚才的提交")

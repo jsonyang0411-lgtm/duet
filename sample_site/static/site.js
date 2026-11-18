@@ -1,6 +1,7 @@
-/* Picking UX on top of the plain form (ES5, no frameworks).
+/* Picking on top of the plain form (ES5, no frameworks).
    The real form data are the hidden checkboxes name="pick"; everything here
-   only toggles them, so the page still submits when this file fails. */
+   only ticks them, so the page still submits when this file fails. What the
+   page shows is ARIA state: aria-pressed on the chips and the pick button. */
 (function () {
   'use strict';
 
@@ -8,37 +9,28 @@
     cap: '最多选 {n} 顶，可以先取消一顶再选',
     none: '请先选至少一顶',
     needSize: '请先选尺码',
-    pick: '选这顶',
-    picked: '已选 ✓（点此取消）',
-    chosen: '已选：',
-    badge: '已选',
-    filled: '已帮您填好，请核对一下',
-    notFound: '没认出这段地址，请直接填写下面几项'
+    picked: '已选',
+    filled: '已填好，请核对',
+    notFound: '没认出这段地址，请直接填写'
   };
 
   var doc = document;
   var root = doc.documentElement;
 
-  function hasClass(el, c) { return (' ' + el.className + ' ').indexOf(' ' + c + ' ') >= 0; }
-  function addClass(el, c) { if (!hasClass(el, c)) { el.className = (el.className ? el.className + ' ' : '') + c; } }
-  function removeClass(el, c) {
-    el.className = (' ' + el.className + ' ').replace(' ' + c + ' ', ' ').replace(/^\s+|\s+$/g, '');
-  }
-  function setClass(el, c, on) { if (on) { addClass(el, c); } else { removeClass(el, c); } }
   function each(list, fn) { for (var i = 0; i < list.length; i++) { fn(list[i], i); } }
   function qs(sel, el) { return (el || doc).querySelector(sel); }
   function qsa(sel, el) { return (el || doc).querySelectorAll(sel); }
   function on(el, ev, fn) { if (el) { el.addEventListener(ev, fn, false); } }
-  function text(el, value) { if (el) { el.textContent = value; } }
+  function press(el, pressed) { el.setAttribute('aria-pressed', pressed ? 'true' : 'false'); }
+  function ciOf(el) { return parseInt(el.getAttribute('data-ci'), 10); }
 
   var toastTimer = null;
   function toast(message) {
     var el = qs('[data-toast]');
-    if (!el) { return; }
     el.textContent = message;
-    addClass(el, 'is-on');
-    if (toastTimer) { clearTimeout(toastTimer); }
-    toastTimer = setTimeout(function () { removeClass(el, 'is-on'); }, 2200);
+    el.classList.add('is-on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('is-on'); }, 2200);
   }
 
   /* ---------------------------------------------------------------- picker */
@@ -46,22 +38,19 @@
   function Card(el) {
     this.el = el;
     this.img = qs('.ph-img', el);
-    this.badge = qs('[data-badge]', el);
     this.chips = qsa('[data-colours] .chip', el);
     this.sizesBox = qs('[data-sizes]', el);
-    this.chosenLine = qs('[data-chosen]', el);
     this.pickBtn = qs('[data-pick]', el);
+    this.pickLabel = this.pickBtn.textContent;
     this.boxes = qsa('input[name=pick]', el);
-    this.name = (qs('.nm', el) || {}).textContent || '';
+    this.name = qs('h2', el).textContent;
     this.ci = parseInt(el.getAttribute('data-first'), 10) || 0;
     this.size = null;
   }
 
   Card.prototype.boxesOf = function (ci) {
     var out = [];
-    each(this.boxes, function (b) {
-      if (parseInt(b.getAttribute('data-ci'), 10) === ci) { out.push(b); }
-    });
+    each(this.boxes, function (b) { if (ciOf(b) === ci) { out.push(b); } });
     return out;
   };
 
@@ -77,54 +66,38 @@
     return out;
   };
 
-  Card.prototype.colourName = function (ci) {
-    return this.chips[ci] ? this.chips[ci].textContent : '';
-  };
-
   Card.prototype.render = function () {
     var self = this;
     var ci = this.ci;
     each(this.chips, function (chip, i) {
-      setClass(chip, 'is-on', i === ci);
-      setClass(chip, 'is-picked', !!self.checkedOf(i));
+      press(chip, i === ci);
+      chip.classList.toggle('is-picked', !!self.checkedOf(i));
     });
     var chip = this.chips[ci];
-    if (chip && this.img) {
-      var src = chip.getAttribute('data-img');
-      if (this.img.getAttribute('src') !== src) {
-        this.img.setAttribute('src', src);
-        this.img.setAttribute('width', chip.getAttribute('data-w'));
-        this.img.setAttribute('height', chip.getAttribute('data-h'));
-        this.img.setAttribute('alt', this.name + ' ' + chip.textContent);
-      }
+    if (chip && this.img.getAttribute('src') !== chip.getAttribute('data-img')) {
+      this.img.setAttribute('src', chip.getAttribute('data-img'));
+      this.img.setAttribute('width', chip.getAttribute('data-w'));
+      this.img.setAttribute('height', chip.getAttribute('data-h'));
+      this.img.setAttribute('alt', this.name + ' ' + chip.textContent);
     }
     var boxes = this.boxesOf(ci);
     var current = this.checkedOf(ci);
     this.sizesBox.innerHTML = '';
     if (boxes.length > 1) {
       each(boxes, function (b) {
+        var label = b.getAttribute('data-size');
         var s = doc.createElement('button');
         s.type = 'button';
         s.className = 'chip';
-        var label = b.getAttribute('data-size');
         s.textContent = label;
-        var lit = current ? current === b : self.size === label;
-        setClass(s, 'is-on', lit);
+        press(s, current ? current === b : self.size === label);
         on(s, 'click', function () { self.choseSize(b, label); });
         self.sizesBox.appendChild(s);
       });
     }
-    setClass(this.pickBtn, 'is-on', !!current);
-    text(this.pickBtn, current ? MSG.picked : MSG.pick);
-    var picked = this.picked();
-    var names = [];
-    each(picked, function (b) {
-      var c = self.colourName(parseInt(b.getAttribute('data-ci'), 10));
-      names.push(b.getAttribute('data-multi') === '1' ? c + ' ' + b.getAttribute('data-size') : c);
-    });
-    text(this.chosenLine, names.length ? MSG.chosen + names.join('、') : '');
-    setClass(this.el, 'is-picked', picked.length > 0);
-    text(this.badge, picked.length ? MSG.badge + (picked.length > 1 ? ' ' + picked.length : '') : '');
+    press(this.pickBtn, !!current);
+    this.pickBtn.textContent = current ? MSG.picked : this.pickLabel;
+    this.el.classList.toggle('is-picked', this.picked().length > 0);
   };
 
   Card.prototype.choseSize = function (box, label) {
@@ -135,7 +108,7 @@
     } else if (!current) {
       this.size = label;
     }
-    removeClass(this.sizesBox, 'is-warn');
+    this.sizesBox.classList.remove('is-warn');
     this.render();
     Picker.update();
   };
@@ -189,16 +162,12 @@
         current.checked = false;
       } else {
         var boxes = card.boxesOf(card.ci);
-        var target = null;
-        if (boxes.length === 1) {
-          target = boxes[0];
-        } else {
-          for (var i = 0; i < boxes.length; i++) {
-            if (boxes[i].getAttribute('data-size') === card.size) { target = boxes[i]; }
-          }
+        var target = boxes.length === 1 ? boxes[0] : null;
+        for (var i = 0; i < boxes.length && !target; i++) {
+          if (boxes[i].getAttribute('data-size') === card.size) { target = boxes[i]; }
         }
         if (!target) {
-          addClass(card.sizesBox, 'is-warn');
+          card.sizesBox.classList.add('is-warn');
           toast(MSG.needSize);
           return;
         }
@@ -214,9 +183,10 @@
 
     update: function () {
       var n = this.count();
-      text(qs('[data-count]'), String(n));
       var next = qs('[data-next]');
-      if (next) { setClass(next, 'is-off', n === 0); }
+      qs('[data-count]').textContent = String(n);
+      next.classList.toggle('is-off', n === 0);
+      next.setAttribute('aria-disabled', n === 0 ? 'true' : 'false');
     },
 
     next: function () {
@@ -244,29 +214,24 @@
 
     show: function (step) {
       var details = step === 'details';
-      setClass(this.form, 'on-details', details);
-      setClass(doc.body, 'is-details-step', details);
-      var bar = qs('#bar');
-      if (bar) { setClass(bar, 'is-hidden', details); }
+      doc.body.classList.toggle('is-details', details);
       if (details) { this.fillPicked(); }
       window.scrollTo(0, 0);
     },
 
     fillPicked: function () {
       var list = qs('[data-picked]', this.form);
-      if (!list) { return; }
       list.innerHTML = '';
       each(this.cards, function (card) {
         each(card.picked(), function (b) {
-          var ci = parseInt(b.getAttribute('data-ci'), 10);
-          var chip = card.chips[ci];
+          var chip = card.chips[ciOf(b)];
           var li = doc.createElement('li');
           var img = doc.createElement('img');
           img.className = 'thumb';
           img.setAttribute('src', chip.getAttribute('data-img'));
           img.setAttribute('width', chip.getAttribute('data-w'));
           img.setAttribute('height', chip.getAttribute('data-h'));
-          img.setAttribute('alt', card.name);
+          img.setAttribute('alt', card.name + ' ' + chip.textContent);
           var box = doc.createElement('div');
           box.className = 'it';
           var nm = doc.createElement('b');
@@ -387,19 +352,20 @@
     return changed;
   }
 
+  /* A whole address pasted (or typed, then left) in #paste fills the fields;
+     one pasted into an empty 详细地址 is spread over the fields too. */
   function initPaste(form) {
     var box = qs('#paste', form);
-    var go = qs('[data-paste]', form);
     var msg = qs('[data-paste-msg]', form);
+    var addr = field(form, 'address');
     function run() {
-      if (!box || !box.value) { return; }
+      if (!box.value) { return; }
       var parsed = parseAddress(box.value);
       var ok = parsed.province && applyAddress(form, parsed, true);
-      text(msg, ok ? MSG.filled : MSG.notFound);
+      msg.textContent = ok ? MSG.filled : MSG.notFound;
     }
-    on(go, 'click', run);
     on(box, 'paste', function () { setTimeout(run, 0); });
-    var addr = field(form, 'address');
+    on(box, 'change', run);
     on(addr, 'paste', function () {
       setTimeout(function () {
         var sel = field(form, 'province');
@@ -420,7 +386,7 @@
     on(form, 'submit', function (ev) {
       if (sent) { ev.preventDefault(); return; }
       sent = true;
-      each(qsa('button', form), function (b) { addClass(b, 'is-off'); });
+      each(qsa('button', form), function (b) { b.classList.add('is-off'); });
     });
   }
 
@@ -431,7 +397,7 @@
       initPaste(form);
     }
     each(qsa('form[data-once]'), initOnce);
-    addClass(root, 'js-ready');
+    root.classList.add('js-ready');
   }
 
   window.SampleSite = { parseAddress: parseAddress };
@@ -439,7 +405,7 @@
   try {
     start();
   } catch (err) {
-    removeClass(root, 'js-ready');
-    removeClass(root, 'js');
+    root.classList.remove('js-ready');
+    root.classList.remove('js');
   }
 })();

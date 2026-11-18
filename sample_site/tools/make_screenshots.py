@@ -1,4 +1,6 @@
-"""Make phone-width screenshots of every creator page with a fake catalogue.
+"""Make phone-width screenshots of every creator page with a fake catalogue
+(also a form error, the page without JS, dark mode, 1280 px wide and an empty
+catalogue): the way to review a change to the pages.
 
 Development tool (not needed on the server). Needs Playwright with chromium;
 Pillow draws the placeholder hats (solid squares without it). Uses only a
@@ -44,6 +46,9 @@ STYLES = [
      [("棕色", (110, 76, 50)), ("灰色", (112, 112, 108)), ("黑色", (36, 34, 32))]),
     ("T1008", "测试牛仔帽", "卷边宽檐，西部风", "cowboy", False,
      [("沙色", (200, 170, 126)), ("黑色", (40, 36, 34)), ("白色", (238, 234, 226)), ("棕色", (122, 82, 50))]),
+    ("T1009", "测试复古羊毛混纺宽檐爵士礼帽加长名字", "", "fedora", True,  # a long name, many colours, no desc
+     [("黑色", (34, 32, 31)), ("咖啡", (102, 70, 48)), ("灰色", (128, 126, 122)), ("驼色", (176, 132, 86)),
+      ("酒红", (128, 30, 44)), ("藏青", (36, 48, 82)), ("米白", (232, 226, 210)), ("墨绿", (46, 74, 58))]),
 ]
 
 
@@ -203,7 +208,10 @@ def build_catalogue(api):
                       {"label": "L", "sku": "%s%s-L" % (code, letter)}] if sized
                      else [{"label": "均码", "sku": "%s%s-F" % (code, letter)}])
             cols.append({"name": cname, "image": key, "sizes": sizes})
-        styles.append({"code": code, "name": name, "desc": desc, "colours": cols})
+        style = {"code": code, "name": name, "colours": cols}
+        if desc:
+            style["desc"] = desc
+        styles.append(style)
     return api.call("PUT", "catalog", {"styles": styles})
 
 
@@ -273,6 +281,11 @@ def main(argv=None):
             page.fill("#f-address", "测试路 1 号 2 幢 301 室")
             shot(page, "03-details.png", full=True)
 
+            page.fill("#f-phone", "12345")  # a wrong phone: the form comes back with the error
+            page.click("[data-submit]")
+            page.wait_for_load_state("networkidle")
+            shot(page, "03b-error.png", full=True)
+            page.fill("#f-phone", "13800000000")
             page.click("[data-submit]")
             page.wait_for_load_state("networkidle")
             shot(page, "04-confirm.png", full=True)
@@ -307,7 +320,7 @@ def main(argv=None):
             g.locator("[data-card]").nth(2).locator("[data-pick]").click()
             g.click("[data-next]")
             g.fill("#paste", "小美 13800000000 上海市浦东新区测试路 8 号 5 楼")
-            g.click("[data-paste]")
+            g.dispatch_event("#paste", "change")  # as when she leaves the box (a real paste fills at once)
             g.fill("#f-account", "xiaomei.test")
             shot(g, "09b-general-details.png", full=True)
             g.click("[data-submit]")
@@ -318,6 +331,29 @@ def main(argv=None):
             g.goto(g_url)  # the same phone opens the general link again
             g.wait_for_load_state("networkidle")
             shot(g, "09d-general-again.png")
+
+            fresh = base + "/s/" + api.call("POST", "links", {"ref": "demo:4", "max_items": 3})["token"]
+            for name, opts in (("11-no-js.png", {"java_script_enabled": False}),
+                               ("12-dark.png", {"color_scheme": "dark"})):
+                other = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                                            is_mobile=True, has_touch=True, locale="zh-CN", **opts)
+                p2 = other.new_page()
+                p2.goto(fresh)
+                p2.wait_for_load_state("networkidle")
+                shot(p2, name, full=name == "11-no-js.png")
+                other.close()
+            desk = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-CN")
+            p3 = desk.new_page()
+            p3.goto(fresh)
+            p3.wait_for_load_state("networkidle")
+            p3.wait_for_timeout(250)
+            p3.screenshot(path=os.path.join(out_dir, "13-desktop.png"))
+            print("saved 13-desktop.png")
+            desk.close()
+
+            api.call("PUT", "catalog", {"styles": []})
+            page2.goto(fresh)
+            shot(page2, "14-empty-catalogue.png")
             browser.close()
     finally:
         server.shutdown()

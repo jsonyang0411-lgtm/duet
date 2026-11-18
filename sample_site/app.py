@@ -498,7 +498,7 @@ class App(object):
         keys = [it["image"] for it in sub["items"]]
         sizes = self.store.image_sizes(keys)
         body = pages.page_summary(self.config.brand, self.static_urls, sub, sizes, editable,
-                                  action + "?edit=1", keep_link=link["parent_id"] is not None)
+                                  action + "?edit=1")
         return self._html(body, status)
 
     def _post(self, req, link, token, action_url, form, ask, general):

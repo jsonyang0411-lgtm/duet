@@ -609,7 +609,7 @@ def test_from_her_link_to_an_audited_order_with_one_approval_and_no_photo_check(
 
     # 2. she opens it on her phone, picks two hats and types the receiver
     page = site.creator.get(f"/s/{token}")
-    assert page.code == 200 and "最多选 3 顶" in page.text and "测试渔夫帽" in page.text and "抖音号" not in page.text
+    assert page.code == 200 and 'data-max="3"' in page.text and "测试渔夫帽" in page.text and "抖音号" not in page.text
     done = submit(site.creator, f"/s/{token}", ["T1001A-F", "T1002A-M"])
     assert done.code in (200, 303)
     # (whoever holds the link sees only the phone's last digits and the city, before anybody took it too: review #10)

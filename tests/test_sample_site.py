@@ -481,8 +481,11 @@ def test_full_personal_flow(shop):
     page = shop.get(path)
     assert page.code == 200 and page.header("Cache-Control") == "no-store"
     text = visible_text(page.text)
-    assert "最多选 2 顶" in text and "老师您好" in text
+    assert 'data-max="2"' in page.text and "已选 <b data-count>0</b>/2" in page.text  # the counter is the cap
     assert "测试渔夫帽" in text and "测试棒球帽" in text and "软顶，可折叠" in text
+    assert pages.TEXT["privacy"] in text  # said where she types the receiver
+    assert '<article class="card" data-card data-style="T1001" data-first="0" aria-labelledby="s1">' in page.text
+    assert '<h2 id="s1">测试渔夫帽</h2>' in page.text and page.text.count('aria-pressed="false"') == 3
     assert 'action="%s"' % path in page.text
     assert 'loading="lazy"' in page.text and 'width="8" height="8"' in page.text
     assert "f-account" not in page.text  # not asked on this link
@@ -491,7 +494,6 @@ def test_full_personal_flow(shop):
     ctext = visible_text(confirm.text)
     assert "请核对一下" in ctext and "米白 · 均码" in ctext and "藏青 · L" in ctext
     assert "13800000000" in ctext and "浙江省杭州市西湖区测试路 1 号" in ctext
-    assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in ctext
     assert shop.api("GET", "status").json()["submissions"]["new"] == 0  # nothing saved yet
     done = shop.post_form(path, hidden_fields(confirm.text) + [("action", "submit")])
     assert done.code == 303 and done.header("Location") == path
@@ -533,6 +535,8 @@ def test_validation_errors_keep_what_was_typed(shop):
     assert 'value="小美同学"' in resp.text and 'value="12345"' in resp.text
     assert checked_picks(resp.text) == ["T1001A-F"]
     assert 'data-start="details"' in resp.text
+    # the first field with an error takes the focus (the page also works without JS)
+    assert resp.text.count(" autofocus") == 1 and re.search(r'id="f-phone" [^>]* autofocus', resp.text)
     assert db_rows(shop.app, "SELECT COUNT(*) FROM submissions")[0][0] == 0
 
 
@@ -576,7 +580,7 @@ def test_pick_rules(shop, picks, message):
     resp = review(shop, path_of(new_link(shop)), picks)
     assert "确认提交" not in resp.text
     assert message in visible_text(resp.text)
-    assert 'data-start="pick"' in resp.text
+    assert 'data-start="pick"' in resp.text and " autofocus" not in resp.text  # the error is at the top
 
 
 def test_account_asked_and_checked(shop):
@@ -608,7 +612,7 @@ def test_edit_before_taken_replaces_the_submission(shop):
     # phone and street address are typed again (the link may have been forwarded)
     assert "13800000000" not in edit.text and "测试路" not in edit.text
     assert 'name="phone" type="tel" value=""' in edit.text and 'name="address" type="text" value=""' in edit.text
-    assert "为了保护您的信息，手机号和详细地址请再填一次" in visible_text(edit.text)
+    assert pages.TEXT["refill"] == "手机号和详细地址请再填一次" and pages.TEXT["refill"] in visible_text(edit.text)
     assert "款式有更新" not in edit.text
     assert submit(shop, path, ["T1003A-F"], name="小美美").code == 303
     subs = pull(shop)
@@ -714,7 +718,7 @@ def test_general_link_flow(shop):
     assert "Secure" in cookie  # not a loopback host
     mine = shop.get(child_path)
     text = visible_text(mine.text)
-    assert "已收到您的选款，谢谢老师～" in text and "请收藏这个页面" in text
+    assert "已收到您的选款，谢谢老师～" in text
     assert RECEIVER_SHOWN in text and "xiaomei.test" not in mine.text
     again = shop.get(gpath)  # same browser: a choice, never an automatic redirect
     assert again.code == 200 and again.header("Location") is None
@@ -930,10 +934,11 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
         text = visible_text(resp.text)
         assert text.strip(), name
         _assert_clean(text, name)
-    for name in ("pick", "confirm", "summary", "locked", "general", "child"):
+    for name in ("pick", "summary", "locked", "general", "child", "choice", "index"):
         assert "老师" in visible_text(rendered[name].text) or "您" in visible_text(rendered[name].text), name
-    for name in ("pick", "errors", "confirm", "general"):
-        assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in visible_text(rendered[name].text), name
+    for name in ("pick", "errors", "general"):
+        assert pages.TEXT["privacy"] in visible_text(rendered[name].text), name
+    assert 'id="pickform"' not in rendered["empty"].text and "款式正在整理中" in rendered["empty"].text
 
 
 def test_hostile_input_is_escaped(shop):
@@ -1462,7 +1467,7 @@ def test_her_page_shows_the_receiver_masked_in_every_state(shop):
     path = path_of(new_link(shop, ask_account=True))
     submit(shop, path, ["T1001A-F"], account="xiaomei.private")
     edit = shop.get(path + "?edit=1")
-    assert "为了保护您的信息，手机号、详细地址和抖音号请再填一次" in visible_text(edit.text)
+    assert "手机号、详细地址和抖音号请再填一次" in visible_text(edit.text)
     assert "xiaomei.private" not in edit.text and "13800000000" not in edit.text
     shown = []
     shown.append(shop.get(path))  # before the pull
