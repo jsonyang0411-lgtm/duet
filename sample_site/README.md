@@ -15,27 +15,11 @@ whoever runs the server).
 | `store.py` | SQLite (WAL, one locked connection, `BEGIN IMMEDIATE` writes) |
 | `catalog.py` | catalogue validation, sku index, picture sniffing |
 | `forms.py` | form checks, the 34 provinces, phone normalising, masking |
-| `pages.py` | server-rendered HTML; every creator text is in `TEXT` (and `MSG` in `site.js`) |
+| `pages.py` | server-rendered HTML; every creator text is in `TEXT` |
 | `security.py` | rate limiter, token hashing, signed form nonces, log-safe paths |
 | `static/` | `site.css`, `boot.js`, `site.js` (ES5, optional: the form works without it) |
-| `tools/make_screenshots.py` | screenshots of every creator page with a fake catalogue (dev only; see Pages) |
+| `tools/make_screenshots.py` | phone screenshots with a fake catalogue (dev only) |
 | `Dockerfile`, `docker-compose.example.yml`, `Caddyfile.example`, `site.env.example` | deployment |
-
-## Pages
-
-As little text as works: the layout says the rest (a counter `已选 0/3`
-instead of a cap line, the picked state on the card, field names beside the
-fields). One column (640 px max), system fonts, one accent; the only design
-system is the custom properties at the top of `site.css` (a dark set too);
-widely supported CSS only (no flex gap, `aspect-ratio`, `:has()`, nesting).
-State is ARIA state (`aria-pressed` on chips and pick buttons), every control
-has a name, and the hooks the tests and agents use are listed at the top of
-`pages.py`. Without JavaScript the same form is a list of checkboxes and the
-address fields; the first field with an error takes the focus.
-
-Review a change with `python sample_site/tools/make_screenshots.py OUT_DIR`
-(every page at 390×844, plus an error, no JS, dark, 1280 px and an empty
-catalogue).
 
 ## Run locally
 

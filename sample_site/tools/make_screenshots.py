@@ -1,6 +1,6 @@
 """Make phone-width screenshots of every creator page with a fake catalogue
-(also a form error, the page without JS, dark mode, 1280 px wide and an empty
-catalogue): the way to review a change to the pages.
+(also a form error, the page without JS, 1280 px wide and an empty catalogue):
+the way to review a change to the pages.
 
 Development tool (not needed on the server). Needs Playwright with chromium;
 Pillow draws the placeholder hats (solid squares without it). Uses only a
@@ -333,15 +333,13 @@ def main(argv=None):
             shot(g, "09d-general-again.png")
 
             fresh = base + "/s/" + api.call("POST", "links", {"ref": "demo:4", "max_items": 3})["token"]
-            for name, opts in (("11-no-js.png", {"java_script_enabled": False}),
-                               ("12-dark.png", {"color_scheme": "dark"})):
-                other = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
-                                            is_mobile=True, has_touch=True, locale="zh-CN", **opts)
-                p2 = other.new_page()
-                p2.goto(fresh)
-                p2.wait_for_load_state("networkidle")
-                shot(p2, name, full=name == "11-no-js.png")
-                other.close()
+            nojs = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                                       is_mobile=True, has_touch=True, locale="zh-CN", java_script_enabled=False)
+            p2 = nojs.new_page()
+            p2.goto(fresh)
+            p2.wait_for_load_state("networkidle")
+            shot(p2, "11-no-js.png", full=True)
+            nojs.close()
             desk = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-CN")
             p3 = desk.new_page()
             p3.goto(fresh)

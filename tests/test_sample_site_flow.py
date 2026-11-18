@@ -84,7 +84,7 @@ def test_creator_flow_in_a_phone_browser(browser, site):
         first.locator("[data-pick]").click()
         assert page.locator("[data-count]").inner_text() == "1"
         assert first.locator("[data-pick]").get_attribute("aria-pressed") == "true"
-        assert "is-picked" in first.locator("[data-colours] .chip").nth(1).get_attribute("class")
+        assert first.locator("[data-pick]").inner_text() == "已选 ✓（点此取消）"
         assert first.locator("[data-colours] .chip").nth(1).get_attribute("aria-pressed") == "true"
 
         # card 2 has M/L: picking without a size asks for one
@@ -215,7 +215,7 @@ def test_general_link_in_a_phone_browser(browser, site):
         page.click("button[value=submit]")
         page.wait_for_load_state()
         own = page.url
-        assert "/s/" in own and "已收到您的选款" in page.inner_text("body")
+        assert "/s/" in own and "请收藏这个页面" in page.inner_text("body")
         page.goto(url)  # the cookie offers her own page, or a fresh form for someone else
         assert page.url == url and "替另一位老师填写" in page.inner_text("body")
         page.click("text=查看刚才的提交")
