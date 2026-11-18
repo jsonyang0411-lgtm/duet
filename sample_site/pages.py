@@ -6,7 +6,7 @@ through ``e()``; there are no inline scripts or styles (strict CSP).
 
 Hooks that tests, site.js and agents use: ``#pickform`` (``data-max``,
 ``data-start``), ``[data-card]`` (``data-style``, ``data-first``),
-``[data-gallery]`` (its ``img.ph-img``), ``[data-dots] button``,
+``[data-gallery]`` (its ``img.ph-img``), ``[data-dots] button`` / ``[data-counter]``,
 ``[data-colours] .chip``, ``[data-sizes]``, ``[data-pick]`` (``aria-pressed``),
 ``[data-badge]``, ``input[name=pick]``, ``#step-pick``, ``#details``, ``#bar``,
 ``[data-count]``, ``[data-next]``, ``[data-back]``, ``[data-picked]``,
@@ -176,10 +176,15 @@ def _province_select(value, errors):
     return '<select id="f-province" name="province"%s>%s</select>' % (invalid, "".join(opts))
 
 
+DOTS_MAX = 8      # more pictures than this: a counter (「3/10」) under the picture instead of dots
+
+
 def _gallery(style, sizes):
-    """The style's pictures, whole, one after another: each colour's, then its
-    extra ones (``images``). Swiped without JS (CSS scroll snapping); the dots
-    and the colour chips switch them with site.js."""
+    """``(gallery, strip)``: the style's pictures, whole, one after another (each
+    colour's, then its extra ones, ``images``), swiped without JS (CSS scroll
+    snapping); with site.js a tap / Enter shows the next one, and so do the dots
+    and the colour chips. ``strip``: the thin line under the picture with the
+    dots (or the counter), there for every card so the names line up."""
     slides = []
     for colour in style["colours"]:
         if colour["image"] not in [k for k, _alt in slides]:
@@ -187,11 +192,16 @@ def _gallery(style, sizes):
     for key in style.get("images") or []:
         if key not in [k for k, _alt in slides]:
             slides.append((key, style["name"]))
-    dots = ('<div class="dots js-only" data-dots>%s</div>' % "".join(
-        '<button type="button" aria-label="%s"></button>' % e(TEXT["photo_n"] % (i + 1))
-        for i in range(len(slides)))) if len(slides) > 1 else ""
-    return '<div class="gal" data-gallery role="group" aria-label="%s">%s</div>%s' % (
-        e(TEXT["photos"] % style["name"]), "".join(_img(k, sizes, alt, "ph-img") for k, alt in slides), dots)
+    many = len(slides) > 1
+    if len(slides) > DOTS_MAX:
+        inside = '<span class="counter" data-counter>1/%d</span>' % len(slides)
+    else:
+        inside = "".join('<button type="button" aria-label="%s"></button>' % e(TEXT["photo_n"] % (i + 1))
+                         for i in range(len(slides))) if many else ""
+    gallery = '<div class="gal" data-gallery role="group"%s aria-label="%s">%s</div>' % (
+        ' tabindex="0"' if many else "", e(TEXT["photos"] % style["name"]),
+        "".join(_img(k, sizes, alt, "ph-img") for k, alt in slides))
+    return gallery, '<div class="strip" data-dots>%s</div>' % ('<div class="js-only">%s</div>' % inside if many else "")
 
 
 def _card(n, style, selected, sizes):
@@ -217,16 +227,17 @@ def _card(n, style, selected, sizes):
                 'data-size="%s"%s><span>%s</span></label>' % (
                     e(size["sku"]), ci, e(size["label"]), checked, e(label)))
     desc = ('<p class="ds">%s</p>' % e(style["desc"])) if style.get("desc") else ""
+    gallery, strip = _gallery(style, sizes)
     return (
         '<article class="card" data-card data-style="%s" data-first="%d" aria-labelledby="s%d">'
         '<div class="ph">%s<span class="badge" data-badge></span></div>'
-        '<div class="cb"><h3 class="nm" id="s%d">%s</h3>%s'
+        '<div class="cb">%s<h3 class="nm" id="s%d">%s</h3>%s'
         '<div class="js-only"><div class="chips" data-colours>%s</div>'
         '<div class="chips sizes" data-sizes></div>'
         '<button type="button" class="pick" data-pick aria-pressed="false">%s</button></div>'
         '<div class="fallback"><p class="fb-hint">%s</p>%s</div>'
         '</div></article>'
-    ) % (e(style["code"]), first, n, _gallery(style, sizes), n, e(style["name"]), desc, "".join(chips), e(TEXT["pick_btn"]),
+    ) % (e(style["code"]), first, n, gallery, strip, n, e(style["name"]), desc, "".join(chips), e(TEXT["pick_btn"]),
          e(TEXT["fallback_hint"]), "".join(opts))
 
 

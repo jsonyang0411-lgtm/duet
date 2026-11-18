@@ -274,6 +274,89 @@ def test_several_colours_at_once(browser, site):
         ctx.close()
 
 
+def _shown(page, gallery):
+    """Wait for the gallery to stop on a picture; its index."""
+    page.wait_for_function("g => Math.abs(g.scrollLeft - Math.round(g.scrollLeft / g.clientWidth) * g.clientWidth) < 2",
+                           arg=gallery.element_handle())
+    page.wait_for_timeout(150)                     # (the dots follow when the scroll stops)
+    return gallery.evaluate("g => Math.round(g.scrollLeft / g.clientWidth)")
+
+
+def test_the_pictures_switch_by_a_tap_a_key_or_a_swipe_and_the_strip_says_which(browser, site):
+    """A tap (or Enter / →) shows the next picture and wraps after the last, ← the one before; a swipe moves one and
+    is never also a tap; the strip under the picture has dots, or 「3/10」 for more than 8, and is there on every card
+    so the names line up."""
+    from sample_site_fakes import key_of, png_bytes
+    from test_sample_site import _put_image, fake_catalogue
+    extra = []
+    for n in range(8):
+        data = png_bytes((10 + 25 * n, 200 - 20 * n, 90), 8)
+        _put_image(site, key_of(data), data)
+        extra.append(key_of(data))
+    body = fake_catalogue(site.keys)
+    body["styles"][1]["images"] = extra                    # 测试棒球帽: 2 colours + 8 = 10 pictures
+    assert site.api("PUT", "catalog", body).code == 200
+    url = _link(site, max_items=3)
+    ctx, page, problems = _phone(browser)
+    try:
+        page.goto(url)
+        cards = page.locator("[data-card]")
+        first, second, third = cards.nth(0), cards.nth(1), cards.nth(2)
+        gallery = first.locator("[data-gallery]")
+        assert gallery.get_attribute("tabindex") == "0" and "点一下看下一张" in gallery.get_attribute("aria-label")
+        assert third.locator("[data-gallery]").get_attribute("tabindex") is None     # one picture: nothing to switch
+        dots = first.locator("[data-dots] button")
+        assert dots.count() == 2 and dots.nth(0).get_attribute("aria-current") == "true"
+
+        gallery.click()                                    # a tap: the next one
+        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        gallery.click()                                    # after the last: the first again
+        assert _shown(page, gallery) == 0 and dots.nth(0).get_attribute("aria-current") == "true"
+        gallery.focus()
+        page.keyboard.press("Enter")
+        assert _shown(page, gallery) == 1
+        page.keyboard.press("ArrowLeft")
+        assert _shown(page, gallery) == 0
+        page.keyboard.press("ArrowRight")
+        assert _shown(page, gallery) == 1
+        page.keyboard.press("ArrowRight")
+        assert _shown(page, gallery) == 0
+
+        # a swipe moves one picture and is not also taken for a tap (that would move it once more)
+        box = gallery.bounding_box()
+        cdp = ctx.new_cdp_session(page)
+        cdp.send("Input.synthesizeScrollGesture", {"x": box["x"] + box["width"] * 0.8, "y": box["y"] + box["height"] / 2,
+                                                   "xDistance": -box["width"] * 0.7, "yDistance": 0,
+                                                   "gestureSourceType": "touch", "speed": 800})
+        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        page.wait_for_timeout(300)
+        assert _shown(page, gallery) == 1
+
+        # more than 8 pictures: a counter, digits only, no dots
+        counter = second.locator("[data-counter]")
+        assert counter.inner_text() == "1/10" and second.locator("[data-dots] button").count() == 0
+        many = second.locator("[data-gallery]")
+        many.click()
+        assert _shown(page, many) == 1 and counter.inner_text() == "2/10"
+        second.locator("[data-colours] .chip").nth(1).click()        # a colour shows its own picture
+        assert _shown(page, many) == 1 and counter.inner_text() == "2/10"
+        second.locator("[data-colours] .chip").nth(0).click()
+        assert _shown(page, many) == 0 and counter.inner_text() == "1/10"
+
+        # the strip is under every picture, as tall on a card with one picture: the names line up
+        gaps = []
+        for card in (first, second, third):
+            strip = card.locator(".strip").bounding_box()
+            photo = card.locator(".ph").bounding_box()
+            name = card.locator("h3").bounding_box()
+            assert strip["height"] > 0 and strip["y"] >= photo["y"] + photo["height"] - 1
+            gaps.append(round(name["y"] - (photo["y"] + photo["height"])))
+        assert gaps[0] == gaps[1] == gaps[2], gaps
+        assert problems == []
+    finally:
+        ctx.close()
+
+
 def test_the_form_works_without_javascript(browser, site):
     url = _link(site, max_items=3, ask_account=True)
     ctx, page, _problems = _phone(browser, java_script_enabled=False)

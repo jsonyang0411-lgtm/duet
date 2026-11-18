@@ -13,6 +13,7 @@
     pick: '选这顶',
     picked: '已选 ✓（点此取消）',
     pickedMany: '已选 {n} 顶 ✓\n（点此取消）',
+    nextPhoto: '，点一下看下一张',
     badge: '已选',
     filled: '已帮您填好，请核对一下',
     notFound: '没认出这段地址，请直接填写下面几项'
@@ -33,6 +34,13 @@
   function on(el, ev, fn) { if (el) { el.addEventListener(ev, fn, false); } }
   function text(el, value) { if (el) { el.textContent = value; } }
   function press(el, pressed) { el.setAttribute('aria-pressed', pressed ? 'true' : 'false'); }
+  var passiveOpt = false;                    // { passive: true } where the browser knows it
+  try {
+    window.addEventListener('test', null, Object.defineProperty({}, 'passive', {
+      get: function () { passiveOpt = { passive: true }; return true; }
+    }));
+  } catch (e) { passiveOpt = false; }
+  function passive(el, ev, fn) { el.addEventListener(ev, fn, passiveOpt); }
 
   var toastTimer = null;
   function toast(message) {
@@ -56,6 +64,8 @@
     this.gal = qs('[data-gallery]', el);
     this.slides = qsa('[data-gallery] img', el);
     this.dots = qsa('[data-dots] button', el);
+    this.counter = qs('[data-counter]', el);
+    this.index = 0;                        // the picture on show (or being scrolled to)
     this.badge = qs('[data-badge]', el);
     this.chips = qsa('[data-colours] .chip', el);
     this.sizesBox = qs('[data-sizes]', el);
@@ -75,13 +85,49 @@
         if (boxes.length > 1 && b.checked && !self.size) { self.size = label; }
       });
     });
+    this.wireGallery();
+  }
+
+  /* The pictures: a swipe scrolls them (the dots follow when it stops); a tap,
+     Enter or the arrow keys show the next / the previous one; a dot shows its
+     own. A touch that moved is a swipe, never also a tap. */
+  Card.prototype.wireGallery = function () {
+    var self = this;
+    var n = this.slides.length;
     var settle = null;
-    on(this.gal, 'scroll', function () {            // a swipe: the dot follows when it stops
+    var start = null;
+    var moved = false;
+    on(this.gal, 'scroll', function () {
       clearTimeout(settle);
-      settle = setTimeout(function () { self.mark(self.at()); }, 80);
+      settle = setTimeout(function () { self.index = self.at(); self.mark(self.index); }, 80);
     });
     each(this.dots, function (dot, i) { on(dot, 'click', function () { self.go(i); }); });
-  }
+    if (n < 2) { return; }
+    this.gal.setAttribute('aria-label', this.gal.getAttribute('aria-label') + MSG.nextPhoto);
+    passive(this.gal, 'touchstart', function (ev) {
+      var t = ev.touches[0];
+      start = t ? [t.clientX, t.clientY] : null;
+      moved = false;
+    });
+    passive(this.gal, 'touchmove', function (ev) {
+      var t = ev.touches[0];
+      if (start && t && (Math.abs(t.clientX - start[0]) > 8 || Math.abs(t.clientY - start[1]) > 8)) { moved = true; }
+    });
+    on(this.gal, 'click', function () {
+      if (moved) { moved = false; return; }
+      self.go((self.index + 1) % n);
+    });
+    on(this.gal, 'keydown', function (ev) {
+      var k = ev.keyCode;
+      if (k === 13 || k === 32 || k === 39) {
+        ev.preventDefault();
+        self.go((self.index + 1) % n);
+      } else if (k === 37) {
+        ev.preventDefault();
+        self.go((self.index + n - 1) % n);
+      }
+    });
+  };
 
   /* The picture on show (its index), the picture of colour ``ci``, and going to one. */
   Card.prototype.at = function () {
@@ -97,12 +143,14 @@
   };
 
   Card.prototype.go = function (i) {
+    this.index = i;
     this.gal.scrollLeft = i * this.gal.clientWidth;
     this.mark(i);
   };
 
   Card.prototype.mark = function (i) {
     each(this.dots, function (dot, n) { dot.setAttribute('aria-current', n === i ? 'true' : 'false'); });
+    text(this.counter, (i + 1) + '/' + this.slides.length);
   };
 
   Card.prototype.boxesOf = function (ci) {

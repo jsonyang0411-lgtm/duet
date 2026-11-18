@@ -17,7 +17,7 @@ whoever runs the server).
 | `forms.py` | form checks, the 34 provinces, phone normalising, masking |
 | `pages.py` | server-rendered HTML; every creator text is in `TEXT` (and `MSG` of `site.js`); the hooks tests and agents use are listed at its top |
 | `security.py` | rate limiter, token hashing, signed form nonces, log-safe paths |
-| `static/` | `site.css`, `boot.js`, `site.js` (ES5, optional: the form works without it). With it: colours are ticks (several at once), one size per style, one 「选这顶」 adds a hat per ticked colour; a style's pictures swipe (CSS scroll snapping, also without JS), dots and colour chips switch them; state is `aria-pressed` |
+| `static/` | `site.css`, `boot.js`, `site.js` (ES5, optional: the form works without it). With it: colours are ticks (several at once), one size per style, one 「选这顶」 adds a hat per ticked colour; a style's pictures swipe (CSS scroll snapping, also without JS), a tap / Enter / → shows the next one (wrapping), ← the one before, colour chips show theirs; a thin strip under every picture has dots (tappable) or 「3/10」 for more than 8 (`pages.DOTS_MAX`); state is `aria-pressed` |
 | `tools/make_screenshots.py` | screenshots of every creator page with a fake catalogue, also a form error, no JS, 1280 px, an empty catalogue and a style's portrait picture (dev only; the way to review a page change) |
 | `Dockerfile`, `docker-compose.example.yml`, `Caddyfile.example`, `site.env.example` | deployment |
 

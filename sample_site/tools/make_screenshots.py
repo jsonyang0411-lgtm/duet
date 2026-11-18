@@ -53,7 +53,8 @@ STYLES = [
 
 # Extra pictures of a style (the gallery after the colours' own): "model" is a portrait
 # photo of someone wearing it, "near" a close-up square.
-EXTRAS = {"T1001": ["model"], "T1003": ["model", "near"], "T1006": ["near", "model"]}
+EXTRAS = {"T1001": ["model"], "T1003": ["model", "near"], "T1006": ["near", "model"],
+          "T1009": ["model", "near"]}   # (T1005: its 3 colours only; T1009: 8 colours + 2 = 10, a counter)
 
 
 def _font(size):
@@ -310,6 +311,18 @@ def main(argv=None):
             page.wait_for_timeout(600)
             shot(page, "01b-gallery-model.png")
             page.locator("[data-card]").nth(0).locator("[data-dots] button").first.click()
+            page.wait_for_timeout(600)
+            page.locator("[data-card]").nth(0).locator("[data-gallery]").click()          # a tap: the next one
+            page.wait_for_timeout(600)
+            shot(page, "01c-tap-next.png")
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").first.click()
+            page.wait_for_timeout(600)
+            last = page.locator("[data-card]").last                                      # 10 pictures: 「1/10」
+            last.scroll_into_view_if_needed()
+            last.locator("[data-gallery]").click()
+            page.wait_for_timeout(600)
+            shot(page, "01d-ten-pictures.png")
+            page.evaluate("window.scrollTo(0, 0)")
 
             cards = page.locator("[data-card]")
             first = cards.nth(0)

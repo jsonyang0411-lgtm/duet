@@ -398,11 +398,22 @@ def test_a_style_shows_its_extra_pictures_whole_after_its_colours(shop):
     assert re.findall(r'<img class="ph-img" src="/img/([0-9a-f]{32})"', card) == [
         shop.keys["a"], shop.keys["b"], key_of(model), key_of(flat)]
     assert re.findall(r'alt="([^"]*)"', card) == ["测试渔夫帽 黑色", "测试渔夫帽 米白", "测试渔夫帽", "测试渔夫帽"]
-    assert 'data-gallery role="group" aria-label="测试渔夫帽的图片"' in card
+    assert 'data-gallery role="group" tabindex="0" aria-label="测试渔夫帽的图片"' in card   # a tap / Enter: the next one
     assert re.findall(r'<button type="button" aria-label="([^"]*)"></button>', card) == [
         "第 1 张图", "第 2 张图", "第 3 张图", "第 4 张图"]
     one = page.split('data-style="T1003"')[1].split("</article>")[0]
-    assert one.count('class="ph-img"') == 1 and "data-dots" not in one            # one picture: no dots
+    assert one.count('class="ph-img"') == 1 and '<div class="strip" data-dots></div>' in one  # the strip, empty
+    assert "tabindex" not in one
+    many = []
+    for n in range(8):
+        data = png_bytes((10 + 25 * n, 30, 200 - 20 * n), 9)
+        _put_image(shop, key_of(data), data)
+        many.append(key_of(data))
+    body["styles"][1]["images"] = many                                     # 2 colours + 8: more than 8 pictures
+    assert shop.api("PUT", "catalog", body).code == 200
+    card = shop.get(path_of(new_link(shop))).text.split('data-style="T1002"')[1].split("</article>")[0]
+    assert card.count('class="ph-img"') == 10 and '<span class="counter" data-counter>1/10</span>' in card
+    assert "第 1 张图" not in card                                           # a counter instead of dots
     assert {key_of(model), key_of(flat)} <= set(shop.api("GET", "images").json()["keys"])
     del body["styles"][0]["images"]
     assert shop.api("PUT", "catalog", body).code == 200                          # no style keeps them: pruned
