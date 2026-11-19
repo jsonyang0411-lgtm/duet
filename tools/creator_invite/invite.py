@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -87,6 +88,7 @@ PHONE = re.compile(r"^1[23456789]\d{9}$")
 DIGITS = re.compile(r"^\d{1,20}$")
 PRODUCT_ID = re.compile(r"^\d{6,25}$")
 STYLE_CODE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
+PLAN_ID = re.compile(r"^P\d{8}-\d{4}-[0-9a-f]{4}$")         # make_plan_id's
 RIGHT_WORDS = ("high-commission", "free-sample", "video-material", "video-boost")
 RIGHT_NAMES = {"high-commission": "专属高佣", "free-sample": "免费申样", "video-material": "视频素材支持", "video-boost": "优质视频投放"}
 COMMISSION_CAP = 25                                        # the user's own ceiling (2026-10-28), also enforced by the CLI
@@ -151,6 +153,45 @@ DEFAULT_RULES = {
     # 占 ≥ 它（%）就不进；0 = 不查。以前按品类猜（一类货占 ≥ 90% 就提醒），可一位 93% 卖一类货的达人最大的牌子只占 5%
     "single_brand_max": 50.0,
     "drop_ids": [], "keep_ids": [],                        # 手动：一定不要的抖音号 / 不按「自己牌子」「骗样」两组规则去掉的抖音号
+}
+# 清单里挑谁发（day 用，``pick_day``；2026-11-19 以前是 creator-invites/bin/make_only.py 和人眼看）。前一半是 make_only.py 的规则，
+# 一条一条照搬（运营 2026-11-10～11-18 定的，原话在它的 docstring 里，见 README「挑人」那张表）；后一半是 2026-11-19 人眼看时
+# 用的规则，写成配置、默认值照那天的看法：都是提议，要运营确认。
+DEFAULT_PICKS = {
+    # make_only.py
+    "one_brand_min": 50.0,                                  # brand_out：最大的牌子占 ≥ 它时才看是不是配饰 / 不是服装
+    "accessory_words": ["帽", "配饰", "饰品", "钟表", "眼镜", "珠宝", "箱包"],
+    "sells_other": "鞋|靴|shoes|珠宝|翡翠|玉石|黄金|银饰|箱包|包包|皮具",   # 名字像专卖鞋 / 珠宝（不分大小写）
+    "min_level": 2,                                         # 低于它不发
+    "lv2_price_min": 200, "lv2_sales_min": 50,              # LV2：件单价 ≥ 200、月销下限 ≥ 50 万才留下（单位：元 / 万元）
+    "fans_min": 10000, "fans_need_sales_below": 30000,      # 粉丝 < 1 万不发；1～3 万要有月销数据
+    "out_crowds": ["Z世代"], "crowd_out_level": 4,          # LV4 及以上、粉丝人群是这些的不发
+    "female_min": 80.0,                                     # 女粉 < 80% 不发（清单的门槛可以更低）
+    "price_min": 150,                                       # 件单价知道、< 150 的不发
+    "jst_price_max": 250, "jst_fans_min": 300000,           # 只在聚水潭找到的：件单价 ≥ 250、粉丝 < 30 万的不发
+    "late_fans": 1000000, "late_level": 5, "late_price": 600,   # 最后发：粉丝 100 万以上、正好 LV5、件单价 600 以上
+    # 2026-11-19 人眼看的（提议，要确认）
+    "own_label_min": 40.0,                                  # a. 最大的牌子和昵称有一样的字、占 ≥ 它：她自己的牌子，不发（0 = 不看）
+    "single_brand_out": 90.0,                               # b. 一个牌子占 ≥ 它：不发，不管叫什么（0 = 不看）
+    "company_words": "商贸|贸易|商行|有限公司",             # c. 名字像公司号的不发（"" = 不看；工作室 / Studio / 主理人 / 私服 是要的）
+    "hold_brand_unknown": True,                             # d. 品牌集中度不知道：再问一次百应，还不知道就等人定
+    "hold_lv2": True,                                       # e. LV2 那一组不自己发，等人定
+    "late_last": True,                                      # f. 「最后发」的排在所有要发的后面
+    "force_ids": [],                                        # 运营说要发的抖音号：不看上面的规则（台账、rules.drop_ids 照旧）
+    "portraits_file": "",                                   # 品牌集中度的存档（"" = <home>/portraits/portraits.json，make_only 读的那份）
+}
+# day：每天一条命令（找人 → 出清单 → 挑人 → 在滚动 24 小时里发 → 告诉运营）；send 默认关
+DEFAULT_DAY = {
+    "send": False,                                          # 关着：只出清单、挑人、写日报，一张卡都不发
+    "count": 300,                                           # 一份清单最多几位（plan --count）
+    "hours": [10, 20],                                      # 北京时间几点到几点发卡
+    "rolling_cap": 55,                                      # 滚动 24 小时最多几张（平台到 ~55 就不发卡；不会超过 daily_cap）
+    "undelivered_wait_minutes": 10,                         # 第一张没送到的卡以后等多久，再试一张（第二张也没送到：今天停）
+    "brand_retry_minutes": 30,                              # 清单出来以后多久再问一次品牌集中度不知道的人
+    "seen_days": 7,                                         # 这么多天里的清单看过的人，新清单不再到聚水潭查（seen_ids.py）
+    "seen_excluded_from": "",                               # 从这个清单编号起，没进清单的人也算看过（"" = 每一份）
+    "advance_pages": True,                                  # 每份清单以后聚水潭那几组搜索往后翻（翻过的页数）
+    "also_plans": [],                                       # 以前手动出的、还有效的清单编号：没发的人也照规则挑
 }
 
 
@@ -381,7 +422,81 @@ def load_config(path: Optional[str]) -> dict:
     cfg["follow_days"] = _number(raw, "follow_days", 14, 1, 60, integer=True)
     cfg["follow_max"] = _number(raw, "follow_max", 40, 1, 200, integer=True)
     cfg["home"] = Path(os.path.expanduser(str(raw.get("home") or DEFAULT_HOME)))
+    cfg["picks"] = load_picks(raw.get("picks"))
+    cfg["day"] = load_day(raw.get("day"))
     return cfg
+
+
+def _known_keys(block: dict, defaults: dict, name: str) -> dict:
+    """``block`` over ``defaults``; a key that is not one of them is refused (a typo would quietly keep the default),
+    except the ones starting with ``_`` (comments)."""
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise ToolError(f"配置 {name} 要是一个对象", EXIT_USAGE)
+    unknown = sorted(k for k in block if k not in defaults and not str(k).startswith("_"))
+    if unknown:
+        raise ToolError(f"配置 {name} 里没有这几项：{'、'.join(unknown[:5])}（写错了？）", EXIT_USAGE)
+    out = dict(defaults)
+    out.update({k: v for k, v in block.items() if not str(k).startswith("_")})
+    return out
+
+
+def _flag(block: dict, key: str, name: str) -> bool:
+    if not isinstance(block[key], bool):
+        raise ToolError(f"配置 {name}.{key} 要是 true 或 false", EXIT_USAGE)
+    return block[key]
+
+
+def load_picks(raw) -> dict:
+    """The ``picks`` block (DEFAULT_PICKS), checked."""
+    p = _known_keys(raw, DEFAULT_PICKS, "picks")
+    for key, high in (("one_brand_min", 100), ("female_min", 100), ("own_label_min", 100), ("single_brand_out", 100)):
+        p[key] = _number(p, key, p[key], 0, high)
+    for key, high in (("lv2_price_min", 100000), ("lv2_sales_min", 100000), ("price_min", 100000), ("jst_price_max", 1000000),
+                      ("late_price", 1000000)):
+        p[key] = _number(p, key, p[key], 0, high)
+    for key, high in (("min_level", 8), ("crowd_out_level", 8), ("late_level", 8), ("fans_min", 10 ** 10),
+                      ("fans_need_sales_below", 10 ** 10), ("jst_fans_min", 10 ** 10), ("late_fans", 10 ** 10)):
+        p[key] = _number(p, key, p[key], 0, high, integer=True)
+    for key in ("accessory_words", "out_crowds"):
+        if not isinstance(p[key], list) or not all(isinstance(w, str) and w.strip() for w in p[key]):
+            raise ToolError(f"配置 picks.{key} 要是一串字", EXIT_USAGE)
+    for key in ("sells_other", "company_words"):
+        try:
+            re.compile(str(p[key] or ""))
+        except re.error as e:
+            raise ToolError(f"配置 picks.{key} 不是正则表达式：{e}", EXIT_USAGE)
+        p[key] = str(p[key] or "")
+    for key in ("hold_brand_unknown", "hold_lv2", "late_last"):
+        _flag(p, key, "picks")
+    if not isinstance(p["force_ids"], list) or not all(isinstance(x, str) and AWEME_ID.match(x) for x in p["force_ids"]):
+        raise ToolError("配置 picks.force_ids 要是抖音号的列表", EXIT_USAGE)
+    if not isinstance(p["portraits_file"], str) or len(p["portraits_file"]) > 500:
+        raise ToolError("配置 picks.portraits_file 要是一个文件的路径（不写就用 <home>/portraits/portraits.json）", EXIT_USAGE)
+    return p
+
+
+def load_day(raw) -> dict:
+    """The ``day`` block (DEFAULT_DAY), checked."""
+    d = _known_keys(raw, DEFAULT_DAY, "day")
+    _flag(d, "send", "day")
+    _flag(d, "advance_pages", "day")
+    d["count"] = _number(d, "count", d["count"], 1, COUNT_MAX, integer=True)
+    hours = d["hours"]
+    if (not isinstance(hours, list) or len(hours) != 2 or not all(isinstance(h, int) and not isinstance(h, bool) for h in hours)
+            or not 0 <= hours[0] < hours[1] <= 24):
+        raise ToolError("配置 day.hours 要是 [开始点, 结束点]，北京时间 0 到 24 的整点，比如 [10, 20]", EXIT_USAGE)
+    d["hours"] = list(hours)
+    d["rolling_cap"] = _number(d, "rolling_cap", d["rolling_cap"], 1, 1000, integer=True)
+    d["undelivered_wait_minutes"] = _number(d, "undelivered_wait_minutes", d["undelivered_wait_minutes"], 0, 600)
+    d["brand_retry_minutes"] = _number(d, "brand_retry_minutes", d["brand_retry_minutes"], 0, 600)
+    d["seen_days"] = _number(d, "seen_days", d["seen_days"], 0, 60)
+    if not isinstance(d["seen_excluded_from"], str) or not re.match(r"^(P[\w-]{1,40})?$", d["seen_excluded_from"]):
+        raise ToolError("配置 day.seen_excluded_from 要是一个清单编号（P…）或者空着", EXIT_USAGE)
+    if not isinstance(d["also_plans"], list) or not all(isinstance(x, str) and PLAN_ID.match(x) for x in d["also_plans"]):
+        raise ToolError("配置 day.also_plans 要是清单编号（P…）的列表", EXIT_USAGE)
+    return d
 
 
 def check_clis(cfg: dict, need: tuple = ("dy", "jst")) -> None:
@@ -1583,6 +1698,279 @@ def run_markdown(summary: dict) -> str:
                 w(f"- {x.get('aweme_id')}：{x.get('outcome') or ''} {x.get('why') or ''}"
                   + (f"（提醒：{'；'.join(x['warnings'])}）" if x.get("warnings") else "") + "\n")
     return out.getvalue()
+
+
+# ── picks: who of the plans is sent (the day run) ────────────────────────────
+# Each creator of a still valid plan gets one of four decisions with its reason: send, late (sent after every send),
+# held (a person decides) or out.  The rules are make_only.py's (creator-invites/bin, 2026-11-10 … 11-18: the operator's
+# decisions one by one), ported unchanged with their values in ``picks`` (DEFAULT_PICKS), then the ones read by eye on
+# 2026-11-19 (proposals the operator still has to confirm): own label, one brand at 90 %+, company accounts, brand
+# unknown held (after one more look-up, ``recheck_brands``), the LV2 group held, late ones last.
+
+DECISIONS = ("send", "late", "held", "out")
+PICK_GROUPS = ("dy", "lv3", "jst", "lv2")                  # make_only's files, in the order they were sent
+PORTRAITS = "portraits.json"
+_CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
+_LATIN_RUN = re.compile(r"[a-z0-9]+")
+
+
+def _num(value) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _wan(n: float) -> str:
+    """10000 → 「1万」, 300000 → 「30万」, 5000 → 「5000」: a threshold as make_only's reasons wrote it."""
+    return f"{n / 10000:g}万" if n >= 10000 else f"{n:g}"
+
+
+def sales_wan(c: dict) -> Optional[float]:
+    """A plan row's 月销 band, its lower end in 万 (「25万~50万」 → 25, 「1000万以上」 → 1000); None when unknown
+    (make_only ``sales_floor``)."""
+    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*万", str(c.get("sales30d") or ""))
+    return float(m.group(1)) if m else None
+
+
+def portraits_path(cfg: dict) -> Path:
+    return Path(os.path.expanduser(cfg["picks"]["portraits_file"])) if cfg["picks"]["portraits_file"] else (
+        cfg["home"] / "portraits" / PORTRAITS)
+
+
+def load_portraits(path: Path) -> Dict[str, dict]:
+    """{抖音号: her ``buyin author-portrait`` entry}: what earlier look-ups found (brand_check.py's file); {} when there is
+    none or it cannot be read."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_portraits(path: Path, found: Dict[str, dict]) -> None:
+    """``found`` merged into the file (written whole, then moved into place; 0600)."""
+    store = load_portraits(path)
+    store.update(found)
+    tmp = Path(str(path) + ".tmp")
+    private_dir(Path(path).parent)
+    private_write(tmp, json.dumps(store, ensure_ascii=False))
+    os.replace(str(tmp), str(path))
+
+
+def pick_brand(c: dict, portraits: Dict[str, dict]):
+    """(largest brand's share in %, its name, her largest second-level category): from the plan's fields, else from the
+    portraits (a look-up after the plan); None where unknown (make_only ``brand_view``)."""
+    share, name, cat = _num(c.get("brand_top_share")), c.get("brand_top"), None
+    p = portraits.get(str(c.get("aweme_id"))) or {}
+    named = [b for b in p.get("brandTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
+    if share is None and named:
+        top = max(named, key=lambda b: _num(b.get("ratio")) or 0)
+        share, name = round(100 * (_num(top.get("ratio")) or 0), 1), top.get("name")
+    cats = [b for b in p.get("secondCategoryTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
+    if cats:
+        cat = max(cats, key=lambda b: _num(b.get("ratio")) or 0).get("name")
+    return share, (str(name) if name else None), (str(cat) if cat else None)
+
+
+def brand_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
+    """make_only ``brand_out`` (the operator 2026-11-13): one main brand keeps a creator out only when it is hats /
+    accessories or her main goods are not clothing."""
+    share, _, cat = pick_brand(c, portraits)
+    if share is None or share < picks["one_brand_min"]:
+        return ""
+    if cat is not None:
+        if any(w in cat for w in picks["accessory_words"]):
+            return "一个牌子而且主卖配饰/箱包"
+        if "服装" not in cat:
+            return "一个牌子而且主卖的不是服装"
+        return ""
+    main = str(c.get("category_goods") or "").split("/")[0]     # no category reading: the plan's first goods category
+    if main and "服饰内衣" not in main:
+        return "一个牌子而且主卖的不是服装"
+    return ""
+
+
+def why_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
+    """make_only ``why_out``: why a creator of a plan is not sent ("" = she may be), with ``picks``' values."""
+    lv, fans = int(_num(c.get("level")) or 0), _num(c.get("fans")) or 0
+    flags = " ".join(str(f) for f in c.get("flags") or [])
+    if "可能自己做帽子" in flags:
+        return "像自己做帽子"
+    why = brand_out(c, picks, portraits)
+    if why:
+        return why
+    cg = str(c.get("category_goods") or "")
+    if cg not in ("", "None") and "服饰内衣" not in cg:
+        return "不卖服饰"
+    if picks["sells_other"] and re.search(picks["sells_other"], str(c.get("nickname") or ""), re.I):
+        return "名字像专卖鞋/珠宝"
+    if lv < picks["min_level"]:
+        return f"LV{picks['min_level'] - 1}-"
+    if lv == 2:
+        price2 = _num(c.get("avg_price"))
+        if price2 is None or price2 < picks["lv2_price_min"]:
+            return f"LV2件单价<{picks['lv2_price_min']:g}"
+        if (sales_wan(c) or 0) < picks["lv2_sales_min"]:
+            return f"LV2月销不到{picks['lv2_sales_min']:g}万"
+    if fans < picks["fans_min"]:
+        return f"粉丝<{_wan(picks['fans_min'])}"
+    if fans < picks["fans_need_sales_below"] and str(c.get("sales30d")) in ("", "None", "无数据"):
+        return f"粉丝{_wan(picks['fans_min']).rstrip('万')}-{_wan(picks['fans_need_sales_below'])}没有月销数据"
+    if lv >= picks["crowd_out_level"] and c.get("fans_crowd") in picks["out_crowds"]:
+        return "人群"
+    female = _num(c.get("female_share"))
+    if female is not None and female < picks["female_min"]:
+        return f"女粉<{picks['female_min']:g}%"
+    price = _num(c.get("avg_price"))
+    if price is not None and price < picks["price_min"]:
+        return f"件单价<{picks['price_min']:g}"
+    if c.get("source") == "聚水潭":
+        if price is not None and price >= picks["jst_price_max"]:
+            return f"聚水潭件单价≥{picks['jst_price_max']:g}"
+        if fans < picks["jst_fans_min"]:
+            return f"聚水潭粉丝<{_wan(picks['jst_fans_min'])}"
+    return ""
+
+
+def pick_score(c: dict) -> int:
+    """make_only ``score`` (2026-11-14): by what the creators who really sold our hats look like."""
+    fans = _num(c.get("fans")) or 0
+    band = str(c.get("fans_price") or "")
+    s = 2 if band.startswith("500") else 1 if band.startswith("200-500") else 0
+    crowd = c.get("fans_crowd")
+    s += 2 if crowd in ("资深中产", "精致妈妈") else 1 if crowd == "都市银发" else 0
+    s += 1 if c.get("channel") == "直播" else 0
+    s += 1 if 100000 <= fans < 1000000 else 0
+    s += 1 if any(w in str(c.get("category_goods")) for w in ("鞋靴箱包", "配饰")) else 0
+    price = _num(c.get("avg_price"))
+    s += 1 if price is not None and 200 <= price < 400 else 0
+    return s
+
+
+def is_late(c: dict, picks: dict) -> bool:
+    """make_only ``late`` (2026-11-18): the kinds that rarely answer a card go last."""
+    price = _num(c.get("avg_price"))
+    return ((_num(c.get("fans")) or 0) >= picks["late_fans"] or int(_num(c.get("level")) or 0) == picks["late_level"]
+            or (price is not None and price >= picks["late_price"]))
+
+
+def pick_group(c: dict) -> str:
+    """make_only's files: lv2, jst (found by 聚水潭 alone), lv3 (LV3 and lower), dy (LV4 and higher)."""
+    lv = int(_num(c.get("level")) or 0)
+    return "lv2" if lv == 2 else "jst" if c.get("source") == "聚水潭" else ("lv3" if lv < 4 else "dy")
+
+
+def _fold(text) -> str:
+    return unicodedata.normalize("NFKC", str(text or "")).casefold()
+
+
+def shared_token(a, b) -> str:
+    """The longest run ``a`` and ``b`` both hold, case and full width folded: 2 or more CJK characters, or 3 or more
+    Latin letters / digits ("" = none)."""
+    a, b = _fold(a), _fold(b)
+    best = ""
+    for runs, least in ((_CJK_RUN.findall(a), 2), (_LATIN_RUN.findall(a), 3)):
+        for run in runs:
+            for i in range(len(run) - least + 1):
+                j = i + least
+                if run[i:j] not in b:
+                    continue
+                while j < len(run) and run[i:j + 1] in b:
+                    j += 1
+                if j - i > len(best):
+                    best = run[i:j]
+    return best
+
+
+def proposal_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> tuple:
+    """(rule, why) of the rules read by eye on 2026-11-19 that keep her out (b one brand at 90 %+, a her own label,
+    c a company account); ("", "") when none does."""
+    share, name, _ = pick_brand(c, portraits)
+    if share is not None and picks["single_brand_out"] and share >= picks["single_brand_out"]:
+        return "single_brand_out", f"近 30 天 {share:g}% 是同一个牌子（{name or '?'}）：只带一个牌子"
+    token = shared_token(name, c.get("nickname")) if name else ""
+    if share is not None and token and picks["own_label_min"] and share >= picks["own_label_min"]:
+        return "own_label", f"她自己的牌子：卖得最多的「{name}」占 {share:g}%，和她的名字都有「{token}」"
+    m = re.search(picks["company_words"], str(c.get("nickname") or "")) if picks["company_words"] else None
+    if m:
+        return "company", f"像公司号（名字里有「{m.group(0)}」）"
+    return "", ""
+
+
+def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), asked_again=frozenset()) -> tuple:
+    """(decision, rule, why) for one creator of a plan; ``asked_again``: the ones whose brand concentration this day
+    run asked for once more already."""
+    aweme = str(c.get("aweme_id") or "")
+    late = is_late(c, picks) and picks["late_last"]
+    if aweme in drop_ids:
+        return "out", "drop_ids", "手动排除（rules.drop_ids）"
+    if aweme in picks["force_ids"]:
+        return ("late" if late else "send"), "force_ids", "运营指定要发（picks.force_ids）"
+    why = why_out(c, picks, portraits)
+    if why:
+        return "out", "make_only", why
+    rule, why = proposal_out(c, picks, portraits)
+    if rule:
+        return "out", rule, why
+    if picks["hold_brand_unknown"] and pick_brand(c, portraits)[0] is None:
+        if aweme in asked_again:
+            return "held", "brand_unknown", "品牌集中度问了两次都不知道（百应没给品牌列表）：要人看"
+        return "held", "brand_unknown", "品牌集中度不知道：稍后再问一次百应"
+    if picks["hold_lv2"] and pick_group(c) == "lv2":
+        return "held", "lv2", "LV2：不单独发，要人定"
+    if late:
+        return "late", "late", "最后发（粉丝 100 万以上 / LV5 / 件单价 600 以上的很少回卡）"
+    return "send", "", ""
+
+
+def pick_day(plans: List[dict], never: set, picks: dict, portraits: Dict[str, dict], *, drop_ids=(),
+             asked_again=frozenset()) -> dict:
+    """The decisions for every creator of ``plans`` (earlier plans first; a creator of an earlier plan is left out of
+    the later ones, as make_only did) and the send order: the ones to send of the earlier plans first, inside a plan
+    make_only's groups in turn (dy, lv3, jst, then lv2 when it is not held) and the higher score first; then the late
+    ones the same way.  A creator the ledger says never again is ``out`` (rule ``ledger``).
+    ``{"decisions": {抖音号: {...}}, "order": [抖音号, …]}``."""
+    decisions: Dict[str, dict] = {}
+    rows = []
+    for rank, plan in enumerate(plans):
+        for index, c in enumerate(plan.get("creators") or []):
+            aweme = c.get("aweme_id") if isinstance(c, dict) else None
+            if not isinstance(aweme, str) or not aweme or aweme in decisions:
+                continue
+            entry = {"plan_id": plan.get("plan_id"), "nickname": str(c.get("nickname") or ""), "level": c.get("level"),
+                     "group": pick_group(c), "score": pick_score(c), "late": is_late(c, picks)}
+            if aweme in never:
+                entry.update(decision="out", rule="ledger", why="台账里发过（或不知道发出去没有）：不再发")
+            else:
+                decision, rule, why = decide(c, picks, portraits, drop_ids=drop_ids, asked_again=asked_again)
+                entry.update(decision=decision, rule=rule, why=why)
+            decisions[aweme] = entry
+            rows.append((rank, index, aweme, entry))
+    groups = {g: i for i, g in enumerate(PICK_GROUPS)}
+    order = []
+    for wanted in ("send", "late"):
+        chosen = [r for r in rows if r[3]["decision"] == wanted]
+        chosen.sort(key=lambda r: (r[0], groups[r[3]["group"]], -r[3]["score"], r[1]))
+        order += [r[2] for r in chosen]
+    return {"decisions": decisions, "order": order}
+
+
+def recheck_brands(cfg: dict, clis: Clis, ids: List[str], path: Path) -> dict:
+    """R4: the brand concentration of ``ids`` asked once more (brand_check.py: read-only ``buyin author-portrait``
+    through the pacing wrapper, STATUS_BATCH at a time, no more after a refusal, a rate limit or an error); what it
+    found is kept in the portraits file.  77 / 79 / a login it cannot check stop (StopRun), as everywhere."""
+    state = {"on": True, "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0, "missing": False, "stopped": None,
+             "failed": None}
+    found: Dict[str, dict] = {}
+    for start in range(0, len(ids), STATUS_BATCH):
+        found.update(brand_portraits(cfg, clis, ids[start:start + STATUS_BATCH], state))
+        if state["missing"] or state["stopped"] or state["failed"]:
+            break
+    if found:
+        save_portraits(path, found)
+    why = (brand_notes(state) or [""])[0]
+    return {"asked": list(ids), "found": sorted(found), "calls": state["calls"], "requests": state["requests"], "why": why}
 
 
 # ── follow: who answered a card ──────────────────────────────────────────────
