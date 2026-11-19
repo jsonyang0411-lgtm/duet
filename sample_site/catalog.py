@@ -12,6 +12,7 @@ MAX_COLOURS = 40
 MAX_SIZES = 12
 MAX_NAME = 60
 MAX_DESC = 120
+MAX_STYLE_IMAGES = 8      # a style's extra pictures (model / product shots), besides its colours' own
 
 
 class CatalogError(ValueError):
@@ -50,7 +51,9 @@ def validate_catalog(body):
     """Check a catalogue body; return ``(styles, image_keys)`` normalised.
 
     ``styles`` keeps the display order; ``image_keys`` is the set of picture
-    keys it references.
+    keys it references. A style may carry ``images``: up to MAX_STYLE_IMAGES
+    more picture keys (uploaded like the colours' own), shown after them; a
+    style without it is stored exactly as before.
     """
     if not isinstance(body, dict) or not isinstance(body.get("styles"), list):
         raise CatalogError("body: must be an object with a 'styles' list")
@@ -115,9 +118,21 @@ def validate_catalog(body):
                 skus.add(sku)
                 sizes.append({"label": label, "sku": sku})
             colours.append({"name": cname, "image": image, "sizes": sizes})
+        extra = raw.get("images")
+        if extra is not None:
+            if not isinstance(extra, list) or len(extra) > MAX_STYLE_IMAGES:
+                raise CatalogError("%s.images: must be a list of at most %d image keys" % (where, MAX_STYLE_IMAGES))
+            for ii, key in enumerate(extra):
+                if not isinstance(key, str) or not IMAGE_KEY_RE.match(key):
+                    raise CatalogError("%s.images[%d]: must be an image key (32 hex characters)" % (where, ii))
+                if key in extra[:ii]:
+                    raise CatalogError("%s.images[%d]: the same picture twice" % (where, ii))
+            keys.update(extra)
         style = {"code": code, "name": name, "colours": colours}
         if desc:
             style["desc"] = desc
+        if extra:
+            style["images"] = list(extra)
         styles.append(style)
     return styles, keys
 
