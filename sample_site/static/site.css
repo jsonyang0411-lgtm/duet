@@ -41,16 +41,6 @@ img { border: 0; }
 .intro { padding: 4px 2px 14px; }
 .greet { font-size: 21px; font-weight: 700; margin-bottom: 4px; }
 .intro p { color: #57524b; }
-.cap { margin-top: 10px; }
-.cap span {
-  display: inline-block;
-  padding: 3px 12px;
-  border-radius: 999px;
-  background: #ece5da;
-  color: #6b4f2e;
-  font-size: 13px;
-  font-weight: 600;
-}
 .intro-tight { padding-bottom: 10px; }
 
 .notice {
@@ -62,7 +52,6 @@ img { border: 0; }
   color: #6b4f2e;
   font-size: 14px;
 }
-.notice-err { background: #fdf0ee; border-color: #f3cdc6; color: #a5372a; }
 .notice-lock { background: #eef4f1; border-color: #cfe1d7; color: #2f5d47; }
 
 /* cards */
@@ -88,13 +77,79 @@ img { border: 0; }
   border: 1px solid #e8e3db;
   border-bottom: 0;
 }
-.ph-img {
+/* the pictures: whole (a portrait model photo too), one per swipe */
+.gal {
   position: absolute;
   left: 0; top: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
 }
+.gal::-webkit-scrollbar { display: none; }
+.gal.is-smooth { scroll-behavior: smooth; }
+.ph-img {
+  flex: none;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  scroll-snap-align: start;
+}
+.js-ready .gal[tabindex] { cursor: pointer; }   /* a tap shows the next picture */
+/* 「‹」「›」 on the picture's two sides: only where there is a mouse (a phone swipes) */
+.nav { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .js-ready .nav {
+    display: block;
+    position: absolute;
+    top: 50%;
+    width: 30px; height: 30px;
+    margin-top: -15px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, .9);
+    box-shadow: 0 1px 4px rgba(31, 29, 26, .22);
+    color: #1f1d1a;
+    font-size: 0;
+    line-height: 30px;
+    text-align: center;
+    cursor: pointer;
+    opacity: .6;
+    -webkit-transition: opacity .15s;
+    transition: opacity .15s;
+  }
+  .nav-prev { left: 8px; }
+  .nav-next { right: 8px; }
+  .nav:before {
+    content: "";
+    display: inline-block;
+    width: 7px; height: 7px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    vertical-align: middle;
+  }
+  .nav-prev:before { margin-left: 3px; -webkit-transform: rotate(45deg); transform: rotate(45deg); }
+  .nav-next:before { margin-right: 3px; -webkit-transform: rotate(-135deg); transform: rotate(-135deg); }
+  .ph:hover .nav, .nav:focus { opacity: 1; }
+}
+/* the thin strip under the picture: dots, or 「3/10」 for many; there on every card so the names line up */
+.strip { flex: none; height: 14px; margin: -4px 0 2px; font-size: 0; line-height: 14px; text-align: center; }
+.strip button { width: 14px; height: 14px; padding: 0; border: 0; background: none; vertical-align: top; cursor: pointer; }
+.strip button:before {
+  content: "";
+  display: inline-block;
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: #d9d2c7;
+  vertical-align: middle;
+}
+.strip button[aria-current="true"]:before { background: #1f1d1a; }
+.counter { color: #8a837a; font-size: 11px; letter-spacing: 1px; }
 .badge {
   display: none;
   position: absolute;
@@ -135,7 +190,6 @@ img { border: 0; }
   flex-direction: column;
 }
 .cb > .js-only .pick { margin-top: auto; }
-.cb > .js-only .chosen { margin-bottom: 6px; }
 .card.is-picked .ph, .card.is-picked .cb { border-color: #1f1d1a; }
 .nm { font-size: 15px; font-weight: 700; line-height: 1.35; }
 .ds {
@@ -162,7 +216,7 @@ img { border: 0; }
   line-height: 22px;
   cursor: pointer;
 }
-.chip.is-on { border-color: #1f1d1a; box-shadow: inset 0 0 0 1px #1f1d1a; font-weight: 600; }
+.chip[aria-pressed="true"] { border-color: #1f1d1a; box-shadow: inset 0 0 0 1px #1f1d1a; font-weight: 600; }
 .chip.is-picked:after {
   content: "";
   position: absolute;
@@ -173,10 +227,8 @@ img { border: 0; }
   border: 2px solid #fff;
 }
 .sizes .chip { min-width: 44px; text-align: center; }
-.sizes .chip.is-on { background: #1f1d1a; color: #fff; }
+.sizes .chip[aria-pressed="true"] { background: #1f1d1a; color: #fff; }
 .sizes.is-warn .chip { border-color: #d0574a; }
-.chosen { margin-top: 2px; color: #6b4f2e; font-size: 12px; min-height: 0; }
-.chosen:empty { display: none; }
 .pick {
   display: block;
   width: 100%;
@@ -188,7 +240,8 @@ img { border: 0; }
   font-weight: 600;
   cursor: pointer;
 }
-.pick.is-on { background: #1f1d1a; color: #fff; }
+.pick[aria-pressed="true"] { background: #1f1d1a; color: #fff; }
+.pick { white-space: pre-line; } /* 「已选 2 顶 ✓」 and 「（点此取消）」 on two lines */
 
 /* plain (no-JS) choice list */
 .fb-hint { margin-top: 8px; color: #7a746c; font-size: 12px; }
@@ -258,7 +311,6 @@ img { border: 0; }
 .btn-primary { background: #1f1d1a; color: #fff; }
 .btn-primary[disabled], .btn-primary.is-off { background: #bdb6ab; border-color: #bdb6ab; }
 .btn-secondary { background: #fff; color: #1f1d1a; }
-.btn-ghost { min-height: 38px; padding: 7px 14px; font-size: 14px; background: #fff; border-color: #d9d2c7; }
 .btn-block { display: block; width: 100%; }
 .actions .btn + .btn { margin-top: 10px; }
 .msg-choice { padding-bottom: 20px; }
@@ -318,8 +370,8 @@ img { border: 0; }
 .paste { margin-bottom: 16px; padding: 12px; border-radius: 12px; background: #f8f6f2; border: 1px dashed #d9d2c7; }
 .paste label { display: block; font-size: 14px; color: #57524b; margin-bottom: 6px; }
 .paste textarea { min-height: 70px; font-size: 15px; resize: vertical; }
-.paste-row { margin-top: 8px; display: flex; align-items: center; }
-.paste-row .hint { margin: 0 0 0 10px; }
+.paste .hint { margin-top: 6px; }
+.paste .hint:empty { display: none; }
 .privacy {
   margin: 4px 0 18px;
   padding-left: 22px;
@@ -345,9 +397,6 @@ img { border: 0; }
   border-radius: 2px;
   background: #8a837a;
 }
-.panel .kv + .privacy { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid #f0ece6; }
-.panel .kv + .privacy:before { top: 12px; }
-.panel .kv + .privacy:after { top: 19px; }
 
 /* lists */
 .items { list-style: none; margin: 0; padding: 0; }

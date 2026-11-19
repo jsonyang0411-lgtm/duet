@@ -319,6 +319,7 @@ def test_catalog_replace_and_read_back(shop):
     assert got["ok"] and got["version"] == 1 and isinstance(got["updated_at"], float)
     assert [s["code"] for s in got["styles"]] == ["T1001", "T1002", "T1003"]
     assert got["styles"][0]["desc"] == "软顶，可折叠" and "desc" not in got["styles"][1]
+    assert not any("images" in s for s in got["styles"])  # (a catalogue without extra pictures stays as it was)
     again = shop.api("PUT", "catalog", {"styles": got["styles"]})
     assert again.json() == {"ok": True, "version": 2, "styles": 3, "skus": 7}
     status = shop.api("GET", "status").json()
@@ -357,6 +358,10 @@ def _bad_catalogues(keys):
         ("dup-sku", variant(lambda b: b["styles"][2]["colours"][0]["sizes"][0].update(sku="T1001A-F"))),
         ("bad-image", variant(lambda b: b["styles"][0]["colours"][0].update(image="cat.jpg"))),
         ("dup-colour", variant(lambda b: b["styles"][0]["colours"][1].update(name="黑色"))),
+        ("images-not-a-list", variant(lambda b: b["styles"][0].update(images=keys["a"]))),
+        ("too-many-images", variant(lambda b: b["styles"][0].update(images=["%032x" % i for i in range(9)]))),
+        ("bad-extra-image", variant(lambda b: b["styles"][0].update(images=["cat.jpg"]))),
+        ("same-extra-twice", variant(lambda b: b["styles"][0].update(images=[keys["b"], keys["b"]]))),
     ]
 
 
@@ -372,7 +377,49 @@ def test_catalog_rejects_pictures_not_uploaded(shop):
     body = fake_catalogue(dict(shop.keys, e="e" * 32))
     resp = shop.api("PUT", "catalog", body)
     assert resp.code == 400 and resp.json()["error"] == "unknown_image"
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = ["f" * 32]
+    resp = shop.api("PUT", "catalog", body)
+    assert resp.code == 400 and resp.json()["error"] == "unknown_image"
     assert shop.api("GET", "catalog").json()["version"] == 1
+
+
+def test_a_style_shows_its_extra_pictures_whole_after_its_colours(shop):
+    model, flat = png_bytes((200, 180, 160), 12), png_bytes((90, 90, 90), 10)
+    for data in (model, flat):
+        _put_image(shop, key_of(data), data)
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = [key_of(model), shop.keys["a"], key_of(flat)]   # a colour's own is not shown twice
+    assert shop.api("PUT", "catalog", body).code == 200
+    got = shop.api("GET", "catalog").json()["styles"]
+    assert got[0]["images"] == [key_of(model), shop.keys["a"], key_of(flat)] and "images" not in got[1]
+    page = shop.get(path_of(new_link(shop))).text
+    card = page.split('data-style="T1001"')[1].split("</article>")[0]
+    assert re.findall(r'<img class="ph-img" src="/img/([0-9a-f]{32})"', card) == [
+        shop.keys["a"], shop.keys["b"], key_of(model), key_of(flat)]
+    assert re.findall(r'alt="([^"]*)"', card) == ["测试渔夫帽 黑色", "测试渔夫帽 米白", "测试渔夫帽", "测试渔夫帽"]
+    assert 'data-gallery role="group" tabindex="0" aria-label="测试渔夫帽的图片"' in card   # a tap / Enter: the next one
+    assert re.findall(r'<button type="button" class="nav nav-(\w+)" data-photo="(\w+)" aria-label="([^"]*)"></button>',
+                      card) == [("prev", "prev", "上一张"), ("next", "next", "下一张")]    # 「‹」「›」 (with a mouse)
+    assert re.findall(r'<button type="button" aria-label="([^"]*)"></button>', card) == [
+        "第 1 张图", "第 2 张图", "第 3 张图", "第 4 张图"]
+    one = page.split('data-style="T1003"')[1].split("</article>")[0]
+    assert one.count('class="ph-img"') == 1 and '<div class="strip" data-dots></div>' in one  # the strip, empty
+    assert "tabindex" not in one and "data-photo" not in one
+    many = []
+    for n in range(8):
+        data = png_bytes((10 + 25 * n, 30, 200 - 20 * n), 9)
+        _put_image(shop, key_of(data), data)
+        many.append(key_of(data))
+    body["styles"][1]["images"] = many                                     # 2 colours + 8: more than 8 pictures
+    assert shop.api("PUT", "catalog", body).code == 200
+    card = shop.get(path_of(new_link(shop))).text.split('data-style="T1002"')[1].split("</article>")[0]
+    assert card.count('class="ph-img"') == 10 and '<span class="counter" data-counter>1/10</span>' in card
+    assert "第 1 张图" not in card                                           # a counter instead of dots
+    assert {key_of(model), key_of(flat)} <= set(shop.api("GET", "images").json()["keys"])
+    del body["styles"][0]["images"]
+    assert shop.api("PUT", "catalog", body).code == 200                          # no style keeps them: pruned
+    assert not {key_of(model), key_of(flat)} & set(shop.api("GET", "images").json()["keys"])
 
 
 def test_catalog_body_cap(shop):
@@ -481,8 +528,11 @@ def test_full_personal_flow(shop):
     page = shop.get(path)
     assert page.code == 200 and page.header("Cache-Control") == "no-store"
     text = visible_text(page.text)
-    assert "最多选 2 顶" in text and "老师您好" in text
+    assert 'data-max="2"' in page.text and "老师您好" in text and "最多选" not in text  # the bar counts to the cap
     assert "测试渔夫帽" in text and "测试棒球帽" in text and "软顶，可折叠" in text
+    assert pages.TEXT["privacy"] in text  # said where she types the receiver
+    assert '<article class="card" data-card data-style="T1001" data-first="0" aria-labelledby="s1">' in page.text
+    assert '<h3 class="nm" id="s1">测试渔夫帽</h3>' in page.text and page.text.count('aria-pressed="false"') == 3
     assert 'action="%s"' % path in page.text
     assert 'loading="lazy"' in page.text and 'width="8" height="8"' in page.text
     assert "f-account" not in page.text  # not asked on this link
@@ -491,7 +541,7 @@ def test_full_personal_flow(shop):
     ctext = visible_text(confirm.text)
     assert "请核对一下" in ctext and "米白 · 均码" in ctext and "藏青 · L" in ctext
     assert "13800000000" in ctext and "浙江省杭州市西湖区测试路 1 号" in ctext
-    assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in ctext
+    assert pages.TEXT["privacy"] not in ctext and "确认无误" not in ctext
     assert shop.api("GET", "status").json()["submissions"]["new"] == 0  # nothing saved yet
     done = shop.post_form(path, hidden_fields(confirm.text) + [("action", "submit")])
     assert done.code == 303 and done.header("Location") == path
@@ -533,6 +583,8 @@ def test_validation_errors_keep_what_was_typed(shop):
     assert 'value="小美同学"' in resp.text and 'value="12345"' in resp.text
     assert checked_picks(resp.text) == ["T1001A-F"]
     assert 'data-start="details"' in resp.text
+    # the first field with an error takes the focus (the page also works without JS)
+    assert resp.text.count(" autofocus") == 1 and re.search(r'id="f-phone" [^>]* autofocus', resp.text)
     assert db_rows(shop.app, "SELECT COUNT(*) FROM submissions")[0][0] == 0
 
 
@@ -576,7 +628,7 @@ def test_pick_rules(shop, picks, message):
     resp = review(shop, path_of(new_link(shop)), picks)
     assert "确认提交" not in resp.text
     assert message in visible_text(resp.text)
-    assert 'data-start="pick"' in resp.text
+    assert 'data-start="pick"' in resp.text and " autofocus" not in resp.text  # the error is at the top
 
 
 def test_account_asked_and_checked(shop):
@@ -932,8 +984,10 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
         _assert_clean(text, name)
     for name in ("pick", "confirm", "summary", "locked", "general", "child"):
         assert "老师" in visible_text(rendered[name].text) or "您" in visible_text(rendered[name].text), name
-    for name in ("pick", "errors", "confirm", "general"):
-        assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in visible_text(rendered[name].text), name
+    for name in ("pick", "errors", "general"):
+        assert pages.TEXT["privacy"] in visible_text(rendered[name].text), name
+    assert 'id="pickform"' not in rendered["empty"].text and "款式正在整理中" in rendered["empty"].text
+    assert "这里只显示手机尾号和所在城市" in visible_text(rendered["summary"].text)
 
 
 def test_hostile_input_is_escaped(shop):

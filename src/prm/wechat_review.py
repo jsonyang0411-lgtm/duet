@@ -152,7 +152,7 @@ from ..relay.commands import ALLOW_WORDS, DENY_WORDS, prefix_pattern
 from ..relay.service import MAX_AGE_SEC
 from . import contact, deals, draft_context, handcards, pii, platforms, retention
 from .sample_site import picked as site_picked
-from .boss_groups import CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE
+from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE
 from .store import (APPROVED, BUYIN_TOOL, COPILOT, DROPPED, EXECUTING, FAILED, MESSAGE_TOOL, NO_REPLY, PENDING, SENDING,
                     SENT, SUPERSEDED, PrmStore)
 
@@ -1360,6 +1360,9 @@ class WechatReview:
             if meta.get("reach") == REACH_LAST_SPOKE:
                 # (PRM_REACH_LAST_SPOKE: one the bot started goes there because her side last spoke there)
                 lines.append("（她那边最近是在这个群里说的话，所以机器人主动发的这一条也发在群里）")
+        if meta.get("hold") == ALL_HOOK_HELD:
+            # (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: her private chat's drafts wait until her group is confirmed)
+            lines.append(f"（{ALL_HOOK_HELD}）")
         said = self.her_words(packet, ids)
         if said:
             lines.append(f"她：{said}")

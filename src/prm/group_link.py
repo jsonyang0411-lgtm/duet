@@ -36,7 +36,9 @@ the question listed (MEMBERS_LISTED); more are chosen on the console's card.
 群自己接上 (PRM_GROUPS_AUTO_LINK, 2026-11-11, BossGroups ``auto_scan``): the scan links a group by itself when exactly
 one registered creator is in it and tells the admin's chat (「已自动接群：…不对就回「不接群 <群名>」」); a group it does not
 link (two or more creators, or none in a group that is new or active) is told there once with how to link it here
-(「接群 <群名>」): the commands above are the same.
+(「接群 <群名>」): the commands above are the same.  没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL, 2026-11-18): a group with
+no registered creator the scan took itself is re-hooked as a picked 老板拉的群 is (「接群 <群名>」 asks 「改挂到谁」), and
+「接群 <群名>」 of one it still waits on asks as ever and says what the scan waits for (BossGroups ``all_waiting_why``).
 
 「是 N」 and 「不接」 are commands only while a question is open or was lately (ASKED_KEEP_SEC: then they say it expired), so
 the words stay free otherwise (with CLAUDE_RELAY_ONLY the admin's other lines go to the Mac).  A group linked by hand
@@ -182,8 +184,9 @@ class GroupLinks:
         if found is None:
             return NO_READ
         free = [g for g in found if not bg.is_linked(g["chat"])]
-        if not free and len(found) == 1 and bg.picked(found[0]["chat"]):
-            return self._rehook_ask(found[0])  # (老板拉的群里机器人自己选人: 「改挂到谁」)
+        if not free and len(found) == 1 and bg.hooked(found[0]["chat"]):
+            # (老板拉的群里机器人自己选人, 没有登记达人的群也自己接手: 「改挂到谁」)
+            return self._rehook_ask(found[0])
         if not free and found:
             name = found[0].get("name") or arg
             return f"群「{name}」已经接手了：她在群里说的话会起草；不接了发「不接群 {name}」"
@@ -243,12 +246,16 @@ class GroupLinks:
                          "别人的话只当背景")
         if not name:
             lines.append("群还没有名字：接手以后在微信里给群起个名字，机器人才能把回复发进去")
+        waits = bg.all_waiting_why(chat)               # (没有登记达人的群也自己接手: what the scan waits for)
+        if waits:
+            lines.append(f"机器人在等：{waits}。等不及就回「是 编号」现在接")
         return "\n".join(lines)
 
     def _rehook_ask(self, group: dict) -> str:
-        """「接群 <群名>」 of a 老板拉的群 the scan took over by choosing whom its deal hangs on (PRM_BOSS_GROUP_PICK): whom
-        it hangs on and why, and the others of her side numbered (BossGroups ``rehook_offer``): 「是 N」 moves the deal to
-        that member (``rehook``)."""
+        """「接群 <群名>」 of a 老板拉的群 the scan took over by choosing whom its deal hangs on (PRM_BOSS_GROUP_PICK), or of a
+        group with no registered creator the scan linked so (PRM_GROUPS_AUTO_ALL, BossGroups ``hooked``): whom it hangs
+        on and why, and the others of her side numbered (BossGroups ``rehook_offer``): 「是 N」 moves the deal to that
+        member (``rehook``)."""
         service = self._service
         bg, store, chat = service.boss_groups, service.store, str(group["chat"])
         shown = str(group.get("name") or "") or NO_NAME
@@ -261,7 +268,8 @@ class GroupLinks:
         hook = hook or _nameless(party["wxid"])
         how = PICK_HOW.get(str(row.get("picked") or ""), "")
         unsure = bg.unconfirmed(chat)
-        head = (f"群「{shown}」是机器人自己接手的老板拉的群（{'还没确认' if unsure else '确认过了'}）：合作单「{party['name']}」"
+        what = "机器人自己接的群（群里没有登记过的达人）" if bg.by_scan(chat) else "机器人自己接手的老板拉的群"
+        head = (f"群「{shown}」是{what}（{'还没确认' if unsure else '确认过了'}）：合作单「{party['name']}」"
                 f"（{row.get('deal_id')} 号）挂在「{hook}」身上（{how}）")
         members = offer["members"]
         if not members:

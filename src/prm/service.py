@@ -123,7 +123,7 @@ from ..relay.store import PRM
 from ..send.bubbles import typing_delay
 from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat
 from . import contact, deals, draft_context, gates, handcards, pii, platforms, retention
-from .boss_groups import (ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, CARD_NOTICE, mask_name,
+from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, CARD_NOTICE, mask_name,
                           CHANNEL as GROUP_CHANNEL, EVENT as BOSS_EVENT, GONE as BOSS_GONE,
                           GONE_WHY as BOSS_GONE_WHY,
                           HER as GROUP_HER, HER_SIDE as GROUP_HER_SIDE, HER_SIDE_MARK, LINES_KEPT as GROUP_LINES_KEPT,
@@ -1025,7 +1025,7 @@ HAND_REPLY = "hand_reply"
 # ... how many of a deal's latest operator lines ``on_result`` looks through for the one its job did not hear
 KEPT_SCAN = 100
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
-SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD)
+SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -2312,10 +2312,14 @@ class PrmService:
         the lines that waited at 接群 (its job's ``meta.link_first``, ``LINK_FIRST_HELD``), whatever the switch says.  A
         老板拉的群 the scan took over keeps its way, but one it took over by choosing whom the deal hangs on
         (PRM_BOSS_GROUP_PICK) until a person confirmed it (``PICK_UNCONFIRMED_HELD``).  PRM_GROUPS_REVIEW on: any group
-        chat (``GROUPS_REVIEW_HELD``, before every other reason: they all wait then); a private chat never."""
+        chat (``GROUPS_REVIEW_HELD``, before every other reason: they all wait then).  A private chat only when it is the
+        creator's whom a group the scan linked with no registered creator in it hangs on and nobody confirmed that group
+        yet (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: ``BossGroups.hook_unconfirmed``, ALL_HOOK_HELD); else never."""
         chat = str(chat_id or "")
         if self._groups_review and chat.endswith("@chatroom"):
             return GROUPS_REVIEW_HELD
+        if not chat.endswith("@chatroom"):
+            return ALL_HOOK_HELD if self.boss_groups.hook_unconfirmed(chat) else ""
         if not self.boss_groups.by_hand(chat):
             return PICK_UNCONFIRMED_HELD if self.boss_groups.unconfirmed(chat) else ""
         if isinstance(meta, dict) and meta.get(LINK_FIRST):
@@ -2533,8 +2537,9 @@ class PrmService:
         """群自己接上 (BossGroups ``notice``): what the admin's chat is told about a group the scan looked at, laid
         out by ``notice_lines`` since 2026-11-17 (what happened, a fact a line, an answer a line)
         (``info``: the group's ``chat`` / ``name`` / ``size``, and by ``kind``: LINKED_NOTICE, her ``party`` and the
-        link's answer ``out``; ASK_NOTICE, the registered ``creators`` in it; NEW_NOTICE / ACTIVE_NOTICE, the creator
-        who has a linked group already as ``party``, or None).  The group's name and her 称呼 as that chat may show them
+        link's answer ``out``, and ``linked_why`` when she is the one of several registered creators PRM_GROUPS_AUTO_ALL
+        told apart; ASK_NOTICE, the registered ``creators`` in it; NEW_NOTICE / ACTIVE_NOTICE, the creator who has a
+        linked group already as ``party``, or None; ALL_NOTICE, PRM_GROUPS_AUTO_ALL's own takeover, as PICKED_NOTICE's).  The group's name and her 称呼 as that chat may show them
         (``WechatReview.shown`` / ``creator_name``: her platform ids by their last characters, numbers masked).  The
         answer it suggests names the group only when the name is one the 「接群」 commands would find (not empty, not
         changed by the masking); else it points at the list or the console."""
@@ -2547,7 +2552,7 @@ class PrmService:
         group = f"群「{name}」" if name else NO_GROUP_NAME
         size = f"（{info['size']} 人）" if info.get("size") else ""
         pick = f"回「接群 {name}」" if exact else "发「接群」从单子里选它"
-        if kind in (PICKED_NOTICE, REHOOKED_NOTICE):
+        if kind in (PICKED_NOTICE, REHOOKED_NOTICE, ALL_NOTICE):
             return self._picked_notice(kind, info, name, exact, group, size)
         if kind == CARD_NOTICE:                        # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK; ``info["why"]``)
             why = waiting_core(review.shown(info.get("why") or ""))
@@ -2562,7 +2567,7 @@ class PrmService:
             said = said[len("接手了："):] if said.startswith("接手了：") else said
             undo = f"不对就回「不接群 {name}」" if exact else "不对就到控制台她的合作单上点这个群的「不接了」"
             sure = (f"对的话回「确认接群 {name}」" if exact else "对的话到控制台她的合作单上点「是她的群」")
-            return notice_lines(f"已自动接群：{AUTO_WHY}",
+            return notice_lines(f"已自动接群：{info.get('linked_why') or AUTO_WHY}",
                                 [*said.split("；"), "确认以前、或者你发出去一份以前，这个群的草稿都等你看"], [sure, undo])
         refuse = (f"不是合作群就回「不接群 {name}」（以后不再问）" if exact
                   else "不是合作群就到控制台「合作单」页顶上点「不接」")
@@ -2586,7 +2591,10 @@ class PrmService:
         a 老板拉的群 over by choosing whom its deal hangs on (PICKED_NOTICE), or moved the deal to another of her side
         because that member left (REHOOKED_NOTICE): the group, the deal's 称呼 and number (another deal of the same 称呼
         is not merged: said so), the member it hangs on and why, that everybody of her side is drafted alike and only
-        that member's private chat counts, what was read of the group, and how to confirm, move it or drop it."""
+        that member's private chat counts, what was read of the group, and how to confirm, move it or drop it.
+        没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): ALL_NOTICE, a group with no registered creator the scan took
+        (how many of her side, never their names; how its drafts go once confirmed); ``info["maybe"]`` (rule C): a
+        老板拉的群 the card was not sure was new."""
         review = self.wechat_review
         party, out = info.get("party") or {}, info.get("out") or {}
         call = review.creator_name(party, out.get("deal_id")) if party.get("id") else "她"
@@ -2604,13 +2612,27 @@ class PrmService:
                                  f"群里她那边的人说的话照旧都起草；私聊只算「{now_}」的"],
                                 [sure if unsure else "", change, undo])
         hook = review.shown(info.get("hook") or "", party) or "（没有名字）"
-        head = f"已自动接手老板拉的{group}{size}"
+        side = int(info.get("others") or 0) + 1
+        if kind == ALL_NOTICE:
+            # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): the scan took a group with no registered creator in it; how
+            # its drafts go once confirmed is PRM_LINKED_GROUPS_AUTO's (PRM_GROUPS_REVIEW: they all wait)
+            head = f"已自动接{group}{size}：群里没有登记过的达人"
+            go = ("在「待审批」里等你看（「群里的话都先审」开着）" if self._groups_review else
+                  "确认以后照门槛、下班时段、自动模式发（「手动接的群也自动发」开着）" if self._linked_groups_auto else
+                  "在「待审批」里等你看")
+            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草），{go}；私聊只算「{hook}」的"
+            if not exact:
+                change = "挂错了人就到控制台她的合作单上点这个群的「不接了」，再发「接群」选对的人"
+        else:
+            head = f"已自动接手老板拉的{group}{size}"
+            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草）；私聊只算「{hook}」的"
         bits = [f"{deal}，挂在「{hook}」身上（{why}）"]
+        if info.get("maybe"):                          # (rule C: a 老板拉的群 the card was not sure of)
+            bits.append("拿不准是不是新拉的群（可能是以前就有的群），机器人照样接手了")
         same = [s for s in info.get("same") or [] if isinstance(s, dict)]
         if same:
             bits.append(f"另有合作单也叫「{call}」（" + "、".join(f"{s['id']} 号" for s in same) + "），没合并，两边分开记")
-        bits.append(f"她那边 {int(info.get('others') or 0) + 1} 个人在群里说的话都起草（我们自己、老板说的不起草）；"
-                    f"私聊只算「{hook}」的")
+        bits.append(said)
         caught = out.get("caught") or {}
         if not caught.get("read"):
             bits.append("群里之前的话这次读不出来：从现在起她那边说的话照常起草")
@@ -2625,7 +2647,10 @@ class PrmService:
                 bits.append(f"她那边最后 {caught['waiting']} 句还没人回，没起草（太久以前的话）")
         if out.get("kept"):
             bits.append("她原来的三方群保留")
-        bits.append("确认以前，这个群的草稿都等你看")
+        if kind == ALL_NOTICE and not info.get("name"):
+            bits.append("群还没有名字：在微信里给群起个名字以后机器人才能发进去")
+        bits.append("确认以前、或者你发出去一份以前，这个群的草稿都等你看" if kind == ALL_NOTICE else
+                    "确认以前，这个群的草稿都等你看")
         return notice_lines(head, bits, [sure, change, undo])
 
     def _link_catch_up(self, party: dict, chat: str, since: float) -> Optional[dict]:
@@ -3375,10 +3400,11 @@ class PrmService:
         if carried or outdated:
             fresh = True
         if (not any(isinstance(meta.get(k), dict) for k in ("late", "missed", "new_friend")) and self._night_active(now)
-                and not (group is not None and (side or self._hand_hold(chat_id, meta)))):
+                and not (group is not None and (side or self._hand_hold(chat_id, meta)))
+                and not (group is None and self._hand_hold(chat_id, meta))):
             # 下班时段 (or 自动模式): the Mac writes by the kb's rules for it (worker.prm_prompt), its draft may go out by
             # itself (``_night_judge``).  Not for a job that always waits for a person (read late, a new friend's, a
-            # group linked by hand's: ``_hand_hold``).
+            # group linked by hand's, the private chat of a hook of a group nobody confirmed: ``_hand_hold``).
             meta["night"] = self._night_meta(now)
         if (self._opening_auto_sec and group is None and isinstance(meta.get("new_friend"), dict)
                 and not meta["new_friend"].get("linked")
@@ -7792,9 +7818,11 @@ class PrmService:
         told = history_of(self._store.backlog(deal["id"]))
         if told:
             meta["history"] = told                     # told, not taken: her next draft job still hears of it
-        if self._night_active(now) and not (group is not None and self._hand_hold(chat)):
+        if (self._night_active(now) and not (group is not None and self._hand_hold(chat))
+                and not (group is None and self._hand_hold(chat))):
             meta["night"] = self._night_meta(now)      # the night window / 自动模式: its draft may go out by itself
-            # (not in a group linked by hand that always waits: ``_hand_hold``)
+            # (not in a group linked by hand that always waits, nor the private chat of a hook of a group nobody
+            # confirmed: ``_hand_hold``)
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)),
                                        fresh=True)
         self._store.add_event(deal["id"], party["id"], SIGNED, {"job": job_id, "order": row["order_no"]},
@@ -8738,7 +8766,9 @@ class PrmService:
         """``send_approved``: a packet approved by itself (its kind's gate, the 下班时段 or 自动模式, 开场白自动发: ``route``)
         that goes to a group linked by hand whose drafts always wait (``_hand_hold``: one the bot started itself for her
         private chat and aimed at the group once she had none, ``_aim``) goes back to 待审批 for a person (``route``
-        review; its 开场白自动发 time gone, ``meta.auto_held`` saying why).  True then: it is not sent."""
+        review; its 开场白自动发 time gone, ``meta.auto_held`` saying why).  So does one for the private chat of a hook of a
+        group the scan took with no registered creator that nobody confirmed (PRM_GROUPS_AUTO_ALL, ALL_HOOK_HELD: a
+        shipping notice a gate approved, say).  True then: it is not sent."""
         if packet.get("route") not in (gates.AUTO, gates.NIGHT, OPENING_ROUTE):
             return False
         why = self._hand_hold(str(packet.get("chat_id") or ""))
@@ -8747,14 +8777,15 @@ class PrmService:
         meta = {k: v for k, v in (packet.get("meta") or {}).items() if k != "auto_at"}
         if "auto_at" in (packet.get("meta") or {}):
             meta["auto_held"] = why[:200]
-        if why in (GROUPS_REVIEW_HELD, PICK_UNCONFIRMED_HELD):
+        if why in (GROUPS_REVIEW_HELD, PICK_UNCONFIRMED_HELD, ALL_HOOK_HELD):
             meta["hold"] = why[:200]           # (its card says why, as a draft held when it was made: SHOWN_HOLDS)
         if not self._store.move(packet["id"], (APPROVED, SENDING), PENDING, decided_at=None, route=gates.REVIEW,
                                 meta=meta):
             return False
         logger.info("PRM: packet %d (approved by itself: %s) goes to a group whose drafts wait for a person now (%s)",
                     packet["id"], packet["route"], "PRM_GROUPS_REVIEW" if why == GROUPS_REVIEW_HELD else
-                    "its pick is not confirmed" if why == PICK_UNCONFIRMED_HELD else "PRM_LINKED_GROUPS_AUTO off")
+                    "its pick is not confirmed" if why == PICK_UNCONFIRMED_HELD else
+                    "the hook's group is not confirmed" if why == ALL_HOOK_HELD else "PRM_LINKED_GROUPS_AUTO off")
         return True
 
     def _cut_off(self, packet: dict, why: str, parts: tuple, files: tuple) -> int:
@@ -8959,6 +8990,8 @@ class PrmService:
             if (packet.get("meta") or {}).get("channel") == GROUP_CHANNEL or (
                     self._groups_review and str(packet.get("chat_id") or "").endswith("@chatroom")):
                 continue                               # 老板拉的群: no 「稍等」 in a group (the boss reads it too)
+            if self.boss_groups.hook_unconfirmed(str(packet.get("chat_id") or "")):
+                continue                               # (PRM_GROUPS_AUTO_ALL: nothing by itself before a person confirms)
             if self._opening_auto_sec and "auto_at" in (packet.get("meta") or {}) and not packet["needs_attention"]:
                 continue                               # our first line goes out by itself soon (send_due_openings)
             if now - float(packet["created_at"]) < self._holding_sec:

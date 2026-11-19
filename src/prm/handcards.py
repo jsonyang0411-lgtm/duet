@@ -1012,6 +1012,50 @@ def _steps(px, along: range, across: range, columns: bool) -> list:
     return out
 
 
+COLLAGE_AGREE = 0.015            # the seam of the two halves of a 2×2 collage: this close to each other (of the side)
+
+
+def _one_seam(first: Optional[int], second: Optional[int], side: int) -> Optional[float]:
+    """The seam of a 2×2 collage from its two halves' (each None when it shows no step): one is enough, two must
+    agree (COLLAGE_AGREE of ``side``)."""
+    found = [s for s in (first, second) if s is not None]
+    if len(found) == 2 and abs(found[0] - found[1]) > max(2.0, side * COLLAGE_AGREE):
+        return None
+    return sum(found) / len(found) if found else None
+
+
+def collage_cells(image) -> Optional[list]:
+    """The four cells of a picture that is clearly a 2×2 collage, as ``crop_box`` boxes on ``image`` (a Pillow image)
+    in reading order (左上, 右上, 左下, 右下); None for anything else (a single photo, one seam only, a seam off the
+    middle, not sure).  "Clearly": on its content (blank side margins off, ``side_margins``) a vertical seam stands out
+    near the middle (``seam_near``: a step of at least 3 times the median and 12 grey levels, within SEAM_WINDOW) of
+    its top or its bottom half (both: within COLLAGE_AGREE of each other; two photos of the same grey may meet
+    without a step), and a horizontal one likewise in its left or its right half.  The sample site's catalogue
+    (tools/claude_relay/sample_site.py) splits a shop main picture by it; ``crop_photos`` crops one cell."""
+    small = image.convert("L")
+    small.thumbnail((360, 360))
+    px, w, h = small.load(), small.width, small.height
+    left, right = side_margins(_white_lines(px, w, range(h), columns=True))
+    x0, x1 = left, w - right
+    if x1 - x0 <= 20 or h <= 20:
+        return None
+    width, half = x1 - x0, h // 2
+    found = _one_seam(seam_near(_steps(px, range(x0, x1), range(0, half), columns=True), width / 2,
+                                width * SEAM_WINDOW),
+                      seam_near(_steps(px, range(x0, x1), range(half, h), columns=True), width / 2,
+                                width * SEAM_WINDOW), width)
+    if found is None:
+        return None
+    sx = x0 + found
+    sy = _one_seam(seam_near(_steps(px, range(0, h), range(x0, int(sx)), columns=False), h / 2, h * SEAM_WINDOW),
+                   seam_near(_steps(px, range(0, h), range(int(sx), x1), columns=False), h / 2, h * SEAM_WINDOW), h)
+    if sy is None:
+        return None
+    kx, ky = image.width / w, image.height / h
+    return [crop_box(image.width, image.height, int(round(left * kx)), int(round(right * kx)), (col, row),
+                     seam_x=sx * kx, seam_y=sy * ky) for row in (0, 1) for col in (0, 1)]
+
+
 def crop_photos(plan_path) -> int:
     """``python -I handcards.py crop <plan.json>`` (the skill's Python, Pillow): each photo of the plan
     (``{"base", "photos": [{"src", "dst", "cell", "cut_bottom"}]}``) cut by ``crop_box`` (its margins measured on each

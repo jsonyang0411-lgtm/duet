@@ -345,6 +345,30 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_groups_auto_all_is_shown_after_the_wechat_pick_off_by_default(self):
+        """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手, 2026-11-18): an on/off switch among the group switches, right after
+        PRM_GROUPS_WECHAT_PICK (the places next to PRM_GROUPS_AUTO_LINK and PRM_BOSS_GROUP_PICK are taken by the order the
+        other settings keep), off by default, Windows only, used with PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE on (the
+        setting says so); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUPS_AUTO_ALL"), keys.index("PRM_GROUPS_WECHAT_PICK") + 1)
+        field = prm["fields"][keys.index("PRM_GROUPS_AUTO_ALL")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "没有登记达人的群也自己接手"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_GROUPS_AUTO_LINK", "PRM_GROUP_HER_SIDE"])
+        self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
+        for said in ("14 天", "确认接群 群名", "接群 群名", "不接群 群名", "一分钟最多接 3 个群"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUPS_AUTO_ALL": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUPS_AUTO_ALL"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUPS_AUTO_ALL": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUPS_AUTO_ALL", "yes"), "on")
+
     def test_group_keep_copilot_is_shown_right_after_the_takeover_time_off_by_default(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管, 2026-11-17): an on/off switch right after PRM_TAKEOVER_MIN, off by
         default, Windows only like the other group switches, used with the copilot on; a bad value is refused on its own
