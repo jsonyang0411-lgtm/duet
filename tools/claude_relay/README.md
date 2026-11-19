@@ -112,6 +112,12 @@ Windows 上的机器人只负责收发微信消息。你私聊机器人发 `cc �
    - 守卫按 Windows 的路径规则判断（大小写、`\` 和 `/`、盘符、`\\?\` 和网络路径、8.3 短名、结尾的点和空格、设备名、备用数据流、目录联接），拿不准的一律拒绝：见下面「草稿任务的限制」最后一条。
    - 保持不睡眠：`--stay-awake` 在 Windows 上是 `SetThreadExecutionState`（合上笔记本盖子照样按电源设置睡）。
 
+## 邀约卡的一天、管理员通知（2026-11-19）
+
+- 写草稿的 worker 每天自己跑一次批量邀约工具的 `invite.py day`（`tools/creator_invite/README.md`「一天一条命令」）：config.json 写 `"invite_day_hour": 9`（这台电脑的钟 1–23 点；0 = 关，默认）和 `"invite_day_config": "<邀约工具的配置>"`。到了钟点、worker 手上没任务时在另一个进程里起它（`invite.py day --config … --relay-config <这份 config.json>`，输出在 `~/.claude-relay/logs/invite-day.log`），它自己跑完以后今天不再起；worker 停下或重启时停掉它，重启以后再起、它照自己的状态文件接着做。只做 cc 的 worker 不起。写错的钟点当 0、日志一行 WARNING；`--check` 多一行。
+- 邀约工具的每一条平台命令都拿这里平台动作拿的那把锁（`~/.claude-relay/platform/cli.lock`），一条一条拿：出清单的时候平台动作、寄样单状态、百应私信插得进来。
+- Windows 的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关）：worker 这边的工具经中转（`POST /relay/notify`，同一个 token）让机器人发一句短话到 `ADMIN_WXID` 自己的私聊——只有那里，不发给任何达人；一条最多 1000 字、一小时最多 20 条，手机号、带标签的微信号打码。邀约工具的日报、Windows 上 follow 的提醒用它。关着时这条路和不认识的路径一样 404，`/relay/health` 的 `features` 里没有 `admin_notify:1`；Mac 端（`WECHAT_BACKEND=edge`）从来不开。
+
 ## 读聊天（Windows 的 `CLAUDE_RELAY_READ_CHATS`，默认关；2026-11-16）
 
 老板把一份聊天记录（里面是要寄样的款）、几张图片转给商务号，以前要再转给自己的微信、截图贴给 Mac 上的 Claude。现在在 Mac 上跟 Claude 说「看看老板刚发来的」，它就用 `tools/claude_relay/peek.py` 直接问 Windows 上的机器人：机器人读微信的数据库，经中转（同一个地址、同一个 token）把那个聊天最近的消息给过来。**只读**：不算看过、不起草、不回、不入库，机器人和副驾驶照常，就像没人读过。

@@ -101,6 +101,9 @@
 | 15 | 有平台命令行时：等一轮寄样单状态（`PRM_SAMPLE_SYNC_MIN`）或者百应私信 | `worker-prm.log` 里这一轮正常结束；同时手动跑 `python -X utf8 tools\claude_relay\worker.py --sync-products`，它先印「在等另一个同步跑完」或平台命令行的锁在等，中文不是乱码 |
 | 16 | 有邀约时：双击 `tools\creator_invite\start-follow.cmd` | 每 30 分钟一轮；有达人回卡时窗口里有 `[follow] [提醒] 百应：达人回复了邀约：…` 和一条 `********` 横幅，台账目录多一行 `follow-alerts.jsonl` |
 | 17 | 让 Git Bash 暂时找不到（把 `CLAUDE_CODE_GIT_BASH_PATH` 设成一个不存在的路径、重启 worker），测试小号发一句；然后改回来 | 草稿没写成，原因「这台 Windows 上没找到 Git Bash…」；`--check` 的 `git bash` 一行写 NOT FOUND |
+| 18 | 邀约卡的一天（2026-11-19，`tools/creator_invite/README.md`「一天一条命令」）：机器人的 `.env` 设 `CLAUDE_RELAY_NOTIFY=on`、重启；邀约配置写 `"relay_config": "<worker 的 config.json>"`、`day.send` 关着，跑 `python -X utf8 tools\creator_invite\invite.py day --config <邀约配置>` | 出一份清单（这期间 worker 的寄样单状态、百应私信照常跑：`worker-prm.log` 里它们的一轮不报「平台命令行的锁一直没等到」），`creator-invites\day\report-YYYYMMDD.md` 写好，管理员微信里收到「邀约卡日报 …（发卡开关关着）」，里面的抖音号只有最后 4 位；再跑一次不出第二份清单、不再发第二条 |
+| 19 | worker 的 config.json 写 `"invite_day_hour": <现在的钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；`type nul > "%USERPROFILE%\.claude-relay\restart-prm"` 以后先 `invite: the day run … stopped (the worker restarts)`，worker 起来以后又 `started`，第二次接着做、没有第二份清单；任务管理器里没有留下 node.exe |
+| 20 | follow 配了 `relay_config`：双击 `start-follow.cmd`，等一位达人回卡 | 管理员微信里收到「百应：达人回复了邀约：…」（抖音号只有最后 4 位），窗口里那一行写「已发到管理员微信」、没有 `********` 横幅 |
 
 ## 四、从 Mac 切到 Windows，和切回 Mac
 
@@ -148,7 +151,8 @@
 - 三个平台命令行、调试 Chrome 的启动脚本（bash 写的）都只在 macOS 上测过；在 Windows 上是第一次。
 - 手卡的字体：`card.css` 先找苹果的字体，Windows 上会换成别的，发给达人以前先看一眼效果。
 - 帽子图库在 Windows 上只能用 CPU；venv 的 Python 在 `venv\Scripts\python.exe`（不写 `draft_context.hat_python` 时 worker 自己这样找）。
-- 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3。发到管理员微信还没做（follow 不经过机器人，现在没有现成的口子），所以要有人看着这个窗口。
+- 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3——除非邀约配置写了 `relay_config`、机器人开着 `CLAUDE_RELAY_NOTIFY`（2026-11-19）：那样提醒发到管理员微信、不算漏掉（第 20 项）。没开的话还是要有人看着这个窗口。
+- 邀约卡的一天（`invite.py day`）在 Windows 上没真跑过：平台命令行的锁经 msvcrt（测试里是替身）、worker 停它时 `taskkill /T` 整棵树（正在发的那张卡算「不知道发出去没有」，不会再发）都只在 Mac 上模拟过（第 18、19 项）。
 - cc 任务不放到这台电脑上（Windows 上 Claude Code 没有沙箱，接 DeepSeek 时自动权限模式的分类器多半不是原来那样）：cc 留给 Mac。
 - DeepSeek 接 Claude Code 不是 Anthropic 支持的用法：Claude Code 每次升级都可能变，所以版本要钉住，升级以前先在 Mac 上用 `tests/test_prm_provider_worker.py` 和一次冒烟确认。
 - 门槛：现在「自动发送门槛」的统计是 Claude 写的草稿挣来的。换成 DeepSeek 以后，带图的草稿一律等人；不带图的草稿照门槛、下班时段、自动模式发。分析报告建议换模型的头一周把下班时段自动发和自动模式关掉、每份都审，这是运营的决定，代码里没有替你关。

@@ -19,7 +19,12 @@ run（要 ``--confirm <清单编号>`` 和清单文件）：只发清单里的�
 送到，台账改记没发出去、停下（2026-10-31：24 小时里第 50 张起平台收下请求却不发卡）；查不到也停。
 
 两个命令行都经本目录的放慢包装（paced-dy.mjs / paced-jst.mjs）调用：任意两次平台请求之间至少
-隔 gap_seconds（默认 3 秒，跨进程也算）。只用标准库，macOS 自带的 Python 3.9 能跑。
+隔 gap_seconds（默认 3 秒，跨进程也算）；每一条命令跑的时候拿着 worker 的平台命令行锁（cli.lock，一条一条拿，2026-11-19）。
+只用标准库，macOS 自带的 Python 3.9 能跑。
+
+day（2026-11-19，``DayRun``）：每天一条命令——看过的人、聚水潭往后翻、plan、照配置 picks 挑人（bin/make_only.py 的规则和
+人眼看的规则）、品牌集中度再问一次、配置 day.send 开着时在 day.hours 里、滚动 24 小时 day.rolling_cap 以内交给 run_plan 发、
+日报（经机器人发到管理员微信：relay_config）。同一时间一个，状态文件记着做到哪一步。
 """
 
 from __future__ import annotations
