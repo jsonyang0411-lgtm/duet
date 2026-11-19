@@ -41,7 +41,8 @@
       "min_stock": 1,
       "extra_images": 4,
       "huopan_file": "",
-      "huopan_new_file": ""
+      "huopan_new_file": "",
+      "huopan_stock": false
     }
   },
   "prm_provider": {

@@ -93,7 +93,7 @@ DEFAULTS = {
     "catalog": {"source": "tb_shop", "days": 30, "top_n": 20, "walk_max": 60, "tb_listings": 300,
                 "pinned": [], "excluded": [], "styles": [], "names": {},
                 "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": [],
-                "extra_images": 4, "huopan_file": "", "huopan_new_file": ""},
+                "extra_images": 4, "huopan_file": "", "huopan_new_file": "", "huopan_stock": False},
 }
 
 
@@ -454,10 +454,11 @@ def pick_products(codes: list, index: dict, prefer=()) -> dict:
     return out
 
 
-def style_entry(style: dict, detail: dict, index: dict, conf: dict) -> tuple:
+def style_entry(style: dict, detail: dict, index: dict, conf: dict, stock: bool = True) -> tuple:
     """One style for the site and for the map: ``(entry | None, mapping, notes)``.  ``entry``: ``{"code", "name",
     "desc"?, "colours": [{"name", "sizes": [{"label", "sku"}]}]}`` (pictures are added by ``build_catalog``); only
-    SKUs really in stock (``real_stock`` ≥ ``min_stock``) that a shop product sells.  ``mapping``: ``{sku: {"shop",
+    SKUs really in stock (``real_stock`` ≥ ``min_stock``) that a shop product sells; ``stock`` False (the 货盘 source:
+    stock decides nothing there) keeps every SKU a shop product sells, whatever 聚水潭 says of its stock.  ``mapping``: ``{sku: {"shop",
     "item_id", "sku_id", "style", "name", "colour", "size"}}``.  ``notes``: what was left out and why (for the
     operator; nothing of it reaches the site)."""
     code, notes = style["code"], []
@@ -469,7 +470,7 @@ def style_entry(style: dict, detail: dict, index: dict, conf: dict) -> tuple:
     stocked = []
     for sku in skus:
         have = real_stock(sku)
-        if have is None or have < least:
+        if stock and (have is None or have < least):
             continue
         stocked.append(sku)
     chosen = pick_products([s["itemCode"] for s in stocked], index, prefer=conf.get("prefer_items") or ())
@@ -807,17 +808,48 @@ def read_huopan(path: str, group: str = "") -> list:
 
 
 def _shop_items(products: Optional[dict], shop: str = "dy") -> dict:
-    """抖店 product id -> the 聚水潭 item codes of its SKUs (kb/products.json), in the listing's order."""
+    """抖店 product id -> ``{聚水潭 item code: the SKU's own name}`` of its SKUs (kb/products.json), in the listing's
+    order."""
     out: dict = {}
     part = ((products or {}).get("platforms") or {}).get(shop) or {}
     for item in part.get("items") or []:
         if isinstance(item, dict) and item.get("id"):
-            codes = out.setdefault(str(item["id"]), [])
+            codes = out.setdefault(str(item["id"]), {})
             for sku in item.get("skus") or []:
                 code = str((sku or {}).get("code") or "")
                 if _CODE.match(code) and sku.get("id") and code not in codes:
-                    codes.append(code)
+                    codes[code] = str(sku.get("name") or "")
     return out
+
+
+def split_sizes(skus: list, names: dict) -> list:
+    """Two SKUs of one colour that 聚水潭 gives the same size (a style whose ``spec`` is 「尺码:M(56-58cm) L(58-60cm)」 on
+    each of its SKUs: seen on two 上新 styles, 2026-11-19) get their own size back, only when it is certain: each code
+    ends in its size (``-M`` / ``-L``), the spec names that size (「M(56-58cm)」) and the 抖店 SKU's own name
+    (``names``) has it too, and the sizes come out all different.  Anything less: the SKUs are left as they are
+    (``style_entry`` then keeps the first and says so).  The SKUs are copied, never changed in place."""
+    groups: dict = {}
+    for sku in skus:
+        groups.setdefault((colour_label(sku.get("colour")), size_label(sku.get("spec"))), []).append(sku)
+    apart = {}
+    for twins in groups.values():
+        if len(twins) < 2:
+            continue
+        spec = _SPEC_HEAD.sub("", str(twins[0].get("spec") or "").strip())
+        found = {}
+        for sku in twins:
+            code = str(sku.get("itemCode") or "")
+            size = code.rsplit("-", 1)[-1].upper() if "-" in code else ""
+            if not re.fullmatch(r"[A-Z]{1,3}", size) or size not in names.get(code, "").upper():
+                break
+            hit = re.search(r"(?<![0-9A-Za-z])" + re.escape(size) + r"\s*[(（][^)）]*[)）]", spec)
+            if not hit:
+                break
+            found[code] = hit.group(0)
+        else:
+            if len(set(found.values())) == len(twins):
+                apart.update(found)
+    return [dict(sku, spec=apart[sku["itemCode"]]) if sku.get("itemCode") in apart else sku for sku in skus]
 
 
 def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: Optional[Callable] = None,
@@ -829,7 +861,13 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
     SKUs' 聚水潭 codes (kb/products.json) → their styles (`jst sku-styles`) → `jst goods-detail` of each (a style
     聚水潭 says has no stock at all is not read), and then the same checks as every other source (``style_entry``: real
     stock ≥ ``min_stock``, sold by that product (ordered from it), a picture), so no stock, sales, price or product
-    id reaches the site.  ``pinned`` / ``excluded`` / ``top_n`` / ``names`` / ``descs`` do not apply: the 货盘 is the
+    id reaches the site.  Stock decides nothing here (2026-11-19: 聚水潭's stock is not the real stock, the boss restocks
+    fast, and a number on the 货盘 must be found on the site): every colour the 货盘's product sells goes up, and only a
+    product that is not in the 抖店 catalogue, a code 聚水潭 does not know and a colour without a picture are left out;
+    ``catalog.huopan_stock: true`` brings the stock rules back (a style 聚水潭 says has no stock is not read, a colour
+    needs ``min_stock``).  ``goods-detail`` is read either way: it is where 聚水潭's colour and size names (and so the
+    pictures' names) come from.  Two sizes 聚水潭 labels the same are told apart when that is certain
+    (``split_sizes``).  ``pinned`` / ``excluded`` / ``top_n`` / ``names`` / ``descs`` do not apply: the 货盘 is the
     list.  The same answer as ``build_catalog`` (``source`` "huopan"); ``styles`` / ``skipped`` carry ``no`` and
     ``group``: ``skipped`` is every 货盘 number a creator will not find on the site, with why."""
     say = say or (lambda text: None)
@@ -846,8 +884,10 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
         raise SiteError("unconfigured", f"货盘和上新图的单子里有同一个序号：{'、'.join(f'{n:02d}' for n in twice)}")
     if len(entries) > MAX_STYLES:
         raise SiteError("unconfigured", f"货盘的单子一共 {len(entries)} 款，网站这边最多放 {MAX_STYLES} 款")
+    stock = catalog_conf.get("huopan_stock") is True
     say(f"来源：货盘（{sum(1 for e in entries if not e['group'])} 款"
-        + (f"，上新 {sum(1 for e in entries if e['group'])} 款" if more else "") + "）")
+        + (f"，上新 {sum(1 for e in entries if e['group'])} 款" if more else "")
+        + ("；按库存筛（catalog.huopan_stock）" if stock else "；不按库存筛") + "）")
     index = shop_index(products, shop)
     codes_of = _shop_items(products, shop)
     hosts = image_hosts(catalog_conf)
@@ -894,7 +934,8 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
         if not styles:
             skip(entry, "这个抖店商品的编码在聚水潭里都查不到款号" if codes else "这个抖店商品在商品目录里没有聚水潭编码")
             continue
-        readable = [st for st in styles if not (isinstance(stock_of.get(st), (int, float)) and stock_of[st] <= 0)]
+        readable = [st for st in styles
+                    if not (stock and isinstance(stock_of.get(st), (int, float)) and stock_of[st] <= 0)]
         if not readable:
             skip(entry, "聚水潭里这一款现在没有现货（整款可用库存是 0），没读明细", styles[0])
             continue
@@ -902,8 +943,8 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
             if st not in details:
                 details[st] = call(["goods-detail", f"--style-code={st}"])
         mine = set(codes)
-        skus = [k for st in readable for k in (details[st].get("skus") or [])
-                if isinstance(k, dict) and str(k.get("itemCode") or "") in mine]
+        skus = split_sizes([k for st in readable for k in (details[st].get("skus") or [])
+                            if isinstance(k, dict) and str(k.get("itemCode") or "") in mine], codes)
         lost = [c for c in codes if c not in style_of and c not in {str(k["itemCode"]) for k in skus}]
         if lost:
             notes.append(f"{label}：{len(lost)} 个编码聚水潭里查不到款号，没放上网站")
@@ -914,13 +955,13 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
         code = styles[0] if styles[0] not in used else f"{styles[0]}-{entry['no']}"
         least = catalog_conf.get("min_stock")
         least = least if isinstance(least, int) and not isinstance(least, bool) and least >= 1 else 1
-        if skus and not any((real_stock(k) if real_stock(k) is not None else -1) >= least for k in skus):
+        if stock and skus and not any((real_stock(k) if real_stock(k) is not None else -1) >= least for k in skus):
             skip(entry, f"聚水潭里每个颜色的真实库存（库存 − 虚拟库存）都不到 {least} 件（min_stock），没放", code)
             continue
         sold = {c: [e for e in index.get(c) or [] if e["item_id"] == entry["dy"]] for c in mine}
         found, style_map, style_notes = style_entry(
             {"code": code, "name": entry["name"]}, {"skus": skus}, sold,
-            {**catalog_conf, "names": {}, "descs": {}, "prefer_items": [entry["dy"]], "shop": shop})
+            {**catalog_conf, "names": {}, "descs": {}, "prefer_items": [entry["dy"]], "shop": shop}, stock=stock)
         colours = []
         for colour in (found or {}).get("colours") or []:
             sku_code = colour["sizes"][0]["sku"]
@@ -944,7 +985,7 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
             notes.extend(f"{label}：{n}" for n in style_notes[:-1])      # (the last one is why: in ``skipped``)
             skip(entry, style_notes[-1] if style_notes else "没有能放上网站的颜色", code)
             continue
-        notes.extend(f"{label}：{n}" for n in style_notes)
+        notes.extend(f"{label}：{n}" for n in style_notes if "有两个编码" not in n)   # (those: on its own line)
         used.add(code)
         for size in (z for c in colours for z in c["sizes"]):
             owner[size["sku"]] = label
@@ -953,6 +994,7 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
         mapping.update(style_map)
         shown.append({"no": entry["no"], "group": entry["group"], "code": code, "name": found["name"],
                       "pictures": len({c["image"] for c in colours}) + len(extra), "listed": entry["colours"],
+                      "warn": [n.split("：", 1)[-1] for n in style_notes if "有两个编码" in n],
                       "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）" for c in colours]})
         say(f"{label} {found['name']}：{len(colours)} 个颜色、{shown[-1]['pictures']} 张图")
     if not doc["styles"]:
@@ -1302,8 +1344,9 @@ def print_huopan(built: dict) -> None:
     for style in built["styles"]:
         listed = style.get("listed")
         fewer = f" | 货盘上 {listed} 色、网站上 {len(style['colours'])} 色" if listed and listed != len(style["colours"]) else ""
+        warn = "".join(f" | 注意：{w}" for w in style.get("warn") or [])
         print(f"  {huopan_label(style['no'], style.get('group'))} | {style['name']} | {style['code']} | "
-              f"{'、'.join(style['colours'])}{fewer} | {style.get('pictures', 0)} 张图")
+              f"{'、'.join(style['colours'])}{fewer} | {style.get('pictures', 0)} 张图{warn}")
     if built["skipped"]:
         print(f"货盘上有、网站上没有的 {len(built['skipped'])} 款（达人在网站上找不到这几个序号）：")
         for style in built["skipped"]:
