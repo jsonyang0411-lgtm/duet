@@ -30,6 +30,7 @@ day（2026-11-19，``DayRun``）：每天一条命令——看过的人、聚水
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import importlib.util
 import io
@@ -431,13 +432,15 @@ def load_config(path: Optional[str]) -> dict:
     cfg["follow_days"] = _number(raw, "follow_days", 14, 1, 60, integer=True)
     cfg["follow_max"] = _number(raw, "follow_max", 40, 1, 200, integer=True)
     cfg["home"] = Path(os.path.expanduser(str(raw.get("home") or DEFAULT_HOME)))
-    # the platform CLI lock the worker's jobs take (tools/claude_relay/worker.py ``_cli_lock``: <~/.claude-relay>/platform/
-    # cli.lock, next to the default home); every call of plan / run / follow / day holds it while it runs
+    # the platform CLI lock the worker's jobs take (tools/claude_relay/worker.py ``_cli_lock``: $CLAUDE_RELAY_HOME/platform/
+    # cli.lock, ~/.claude-relay without it: the same rule, ``worker_cli_lock``); every call of plan / run / follow / day holds
+    # it while it runs, and a call is kept short enough (``cli_lock_hold_seconds``) for a worker job waiting for it
     lock = str(raw.get("cli_lock") or "").strip()
     if len(lock) > 500:
         raise ToolError("配置 cli_lock 要是一个文件的路径", EXIT_USAGE)
-    cfg["cli_lock"] = Path(os.path.expanduser(lock)) if lock else cfg["home"].parent / "cli.lock"
+    cfg["cli_lock"] = Path(os.path.expanduser(lock)) if lock else worker_cli_lock()
     cfg["cli_lock_wait"] = _number(raw, "cli_lock_wait_seconds", 3600, 1, 86400)
+    cfg["cli_lock_hold"] = _number(raw, "cli_lock_hold_seconds", 40, 0, 3600)
     # the worker's config.json (relay_url, token / token_file): day's report and follow's alerts (where there is no Mac
     # notification) go to the admin's WeChat through the bot (POST /relay/notify, CLAUDE_RELAY_NOTIFY); "" = only files
     relay = raw.get("relay_config") or ""
@@ -447,6 +450,12 @@ def load_config(path: Optional[str]) -> dict:
     cfg["picks"] = load_picks(raw.get("picks"))
     cfg["day"] = load_day(raw.get("day"))
     return cfg
+
+
+def worker_cli_lock() -> Path:
+    """The worker's platform CLI lock (worker.py: ``HOME_DIR = Path(os.environ.get("CLAUDE_RELAY_HOME", ~/.claude-relay))``,
+    ``HOME_DIR / "platform" / "cli.lock"``): a day run the worker starts inherits CLAUDE_RELAY_HOME."""
+    return Path(os.environ.get("CLAUDE_RELAY_HOME", str(Path.home() / ".claude-relay"))) / "platform" / "cli.lock"
 
 
 def _known_keys(block: dict, defaults: dict, name: str) -> dict:
@@ -563,7 +572,27 @@ class CliBusy(ToolError):
 # the pacing gap (``gap_seconds`` from the last request, the shared stamp) the next call's wrapper would have waited
 # inside the lock anyway, so it costs no time and changes no gap.
 CLI_LOCK_YIELD_SEC = 1.0
+CLI_LOCK_YIELD_MIN_SEC = 0.6
 CLI_LOCK_POLL_SEC = 0.5
+# How long one call may hold the lock (``cli_lock_hold_seconds``, default 40 s; a drafting job waits 60 s for it,
+# tools/claude_relay/draft_context.py): the reads of many creators at once are cut into calls short enough, estimated
+# from the settings (``batch_fit``): every request waits max(gap_seconds, the CLI's --pause-ms) and takes REQUEST_SEC.
+REQUEST_SEC = 1.0
+
+
+def per_request_seconds(cfg: dict, pause_ms: float = 0) -> float:
+    return max(float(cfg["gap_seconds"]), pause_ms / 1000.0) + REQUEST_SEC
+
+
+def batch_fit(cfg: dict, per_item: int, fixed: int, pause_ms: float, most: int) -> int:
+    """How many items (creators, pages) one call may carry so that it holds the lock at most ``cli_lock_hold_seconds``:
+    ``per_item`` requests each and ``fixed`` more a call (the identity check of --expect-shop-id, a batch status read);
+    at least 1, at most ``most``.  0 (the setting): ``most`` (the batch sizes before 2026-11-19)."""
+    target = float(cfg.get("cli_lock_hold") or 0)
+    if not target or most < 1:
+        return max(most, 1)
+    each = per_request_seconds(cfg, pause_ms)
+    return max(1, min(most, int((target - fixed * each) // (per_item * each))))
 
 
 class Clis:
@@ -578,11 +607,12 @@ class Clis:
         self.stamp = stamp or (self.workdir / "last-request")
         self.calls: List[List[str]] = []
         self._released = None                             # (monotonic) when this one let go of the lock last
+        self._held = None                                 # the lock file while ``hold`` holds it across several calls
 
     def _take_lock(self):
         """The platform CLI lock, waited for up to ``cli_lock_wait_seconds`` (``CliBusy`` past it: nothing has run);
         a system without a file lock refuses (ToolError).  The open lock file; closing it lets go."""
-        path = Path(self.cfg.get("cli_lock") or self.cfg["home"].parent / "cli.lock")
+        path = Path(self.cfg.get("cli_lock") or worker_cli_lock())
         path.parent.mkdir(parents=True, exist_ok=True)
         if self._released is not None:                    # (a call of ours just ended: let a waiting job in)
             time.sleep(self._gap_left())
@@ -603,13 +633,31 @@ class Clis:
         return handle
 
     def _gap_left(self) -> float:
-        """How long the pacing wrapper would still wait before the next request (the stamp: the last request's end in
-        ms), at most CLI_LOCK_YIELD_SEC; 0 when there is no stamp or the gap is over."""
+        """How long to let go of the lock between two calls of ours: what the pacing wrapper would still wait before the
+        next request (the stamp: the last request's end in ms), at least CLI_LOCK_YIELD_MIN_SEC (more than a worker
+        job's 0.5 s between two looks at the lock: it always gets in) and at most CLI_LOCK_YIELD_SEC; 0 when there is no
+        stamp (no request was made through the wrappers: the fake node of the tests)."""
         try:
             last = float(self.stamp.read_text(encoding="utf-8").strip() or 0) / 1000.0
         except (OSError, ValueError):
             return 0.0
-        return max(0.0, min(CLI_LOCK_YIELD_SEC, last + float(self.cfg["gap_seconds"]) - time.time()))
+        left = last + float(self.cfg["gap_seconds"]) - time.time()
+        return max(CLI_LOCK_YIELD_MIN_SEC, min(CLI_LOCK_YIELD_SEC, left))
+
+    @contextlib.contextmanager
+    def hold(self):
+        """The platform CLI lock across several calls (run's ``attempt`` line and the send it is written for: the card is
+        dated when the lock is had, never before a wait for it).  ``CliBusy`` when it is not had: nothing ran."""
+        if self._held is not None:
+            yield self
+            return
+        self._held = self._take_lock()
+        try:
+            yield self
+        finally:
+            self._held.close()
+            self._held = None
+            self._released = time.monotonic()
 
     def env(self, which: str) -> dict:
         env = dict(os.environ)
@@ -627,7 +675,7 @@ class Clis:
     def run(self, which: str, args: List[str], timeout: float) -> CliResult:
         wrapper = TOOL_DIR / ("paced-dy.mjs" if which == "dy" else "paced-jst.mjs")
         argv = [str(self.cfg["node"]), str(wrapper), *args]
-        handle = self._take_lock()                        # (CliBusy: not run, not counted)
+        handle = self._take_lock() if self._held is None else None    # (CliBusy: not run, not counted)
         self.calls.append(list(args))
         started = time.monotonic()
         try:
@@ -639,8 +687,9 @@ class Clis:
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")
             return CliResult(args, None, out, err, time.monotonic() - started, timed_out=True)
         finally:
-            handle.close()
-            self._released = time.monotonic()
+            if handle is not None:
+                handle.close()
+                self._released = time.monotonic()
         return CliResult(args, done.returncode, done.stdout or "", done.stderr or "", time.monotonic() - started)
 
     def requests(self) -> Dict[str, int]:
@@ -655,6 +704,32 @@ class Clis:
         except OSError:
             pass
         return counts
+
+
+STATUS_PAUSE_MS, FOLLOW_PAUSE_MS, PORTRAIT_PAUSE_MS = 3000, 4000, 3000   # the --pause-ms of those reads (portrait: its default)
+
+
+def status_read(cfg: dict, clis: "Clis", ids: List[str], args_for: Callable[[List[str]], List[str]], timeout: float,
+                pause_ms: float) -> CliResult:
+    """``buyin author-invite-status`` for ``ids``, cut into calls of ``batch_fit`` creators (one search each, plus the
+    identity check and a status read a call): one answer as one call would give it (``creators`` in order, the week's
+    quotas once each).  The first call that does not answer whole is returned as it is (what it said, its exit code)."""
+    size = batch_fit(cfg, 1, 2, pause_ms, len(ids))
+    merged: dict = {"creators": [], "summary": {"weeklyQuotas": []}}
+    last: Optional[CliResult] = None
+    took = 0.0
+    for start in range(0, len(ids), size):
+        result = clis.run("dy", args_for(ids[start:start + size]), timeout)
+        if result.timed_out or result.exit_code != 0 or result.data is None:
+            return result
+        last, took = result, took + result.seconds
+        merged["creators"] += [c for c in result.data.get("creators") or [] if isinstance(c, dict)]
+        for q in (result.data.get("summary") or {}).get("weeklyQuotas") or []:
+            if isinstance(q, dict) and q not in merged["summary"]["weeklyQuotas"]:
+                merged["summary"]["weeklyQuotas"].append(q)
+    if last is None:
+        return CliResult([], 0, json.dumps(merged), "", 0.0)
+    return CliResult(last.argv, 0, json.dumps({**last.data, **merged}, ensure_ascii=False), last.stderr, took)
 
 
 def must_read(result: CliResult, what: str) -> dict:
@@ -929,14 +1004,19 @@ def find_creators(cfg: dict, clis: Clis) -> List[dict]:
                           ("sales_min", "--sales-min"), ("sales_max", "--sales-max")):
             if key in q:
                 args.append(f"{flag}={int(q[key])}")
-        args += [f"--page={int(q.get('page', 1))}", f"--pages={int(q.get('pages', 1))}", f"--expect-uid={cfg['jst_expect_uid']}"]
-        data = must_read(clis.run("jst", args, 600), "聚水潭找达人")
-        if data.get("stopped"):
-            # jst find hands back the pages it read before a later page was rate-limited, with exit 0: that is a wall all the same
-            raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL)
-        for r in data.get("rows") or []:
-            if isinstance(r, dict):
-                rows.append(r)
+        first, pages = int(q.get("page", 1)), int(q.get("pages", 1))
+        step = batch_fit(cfg, 1, 0, 0, pages)              # (one request a page; its account check is local)
+        for page in range(first, first + pages, step):
+            n = min(step, first + pages - page)
+            data = must_read(clis.run("jst", [*args, f"--page={page}", f"--pages={n}", f"--expect-uid={cfg['jst_expect_uid']}"], 600),
+                             "聚水潭找达人")
+            if data.get("stopped"):
+                # jst find hands back the pages it read before a later page was rate-limited, with exit 0: a wall all the same
+                raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL)
+            got = [r for r in data.get("rows") or [] if isinstance(r, dict)]
+            rows += got
+            if not got:                                    # (the list ended before these pages)
+                break
     return rows
 
 
@@ -971,7 +1051,7 @@ def early_status(cfg: dict, clis: Clis, batch: List[str], stubs: Dict[str, dict]
     进清单前再查按钮）。回这一批里要到聚水潭查的抖音号（原来的先后）。
     76 / 77 / 79、核对不了登录：和进清单前那一次一样立刻停（``StopRun``）。别的出错、超时、读不懂：这一批和后面的都照以前的先后，
     这份清单不再先查（``status_failed`` 写着为什么，清单的 notes 里说一次）——不悄悄去掉谁。"""
-    result = clis.run("dy", plan_status_args(cfg, batch), 900)
+    result = status_read(cfg, clis, batch, lambda ids: plan_status_args(cfg, ids), 900, STATUS_PAUSE_MS)
     if result.exit_code in STOP_EXITS or result.unverifiable():
         must_read(result, "抖音先查邀约状态")
     if result.timed_out or result.exit_code != 0 or result.data is None:
@@ -1154,10 +1234,19 @@ def brand_view(entry) -> dict:
 
 
 def brand_portraits(cfg: dict, clis: Clis, ids: List[str], state: dict) -> Dict[str, dict]:
-    """问一批达人的品牌集中度（只读，一次调用），回 {抖音号: 回答里她那一项}（只有找到的）。问不了的时候回 {}、记进 ``state``，
+    """问一批达人的品牌集中度（只读；按 ``batch_fit`` 切成几次调用，每次拿平台命令行的锁不超过 cli_lock_hold_seconds），回 {抖音号: 回答里她那一项}（只有找到的）。问不了的时候回 {}、记进 ``state``，
     之后整份清单不再问（不知道的达人留在清单里、标「品牌集中度不知道」）：命令行没有这条命令（``missing``，旧的 douyin-engineering）、
     限流 76（``stopped``：也不再问别的抖音请求）、别的出错或超时（``failed``）。登录失效 77、不是这家店 79、核对不了登录：和别的
     读命令一样立刻停（``StopRun``）。``state["requests"]`` 加上这次的平台请求（照放慢包装的请求记录数）。"""
+    found: Dict[str, dict] = {}
+    size = batch_fit(cfg, 2, 1, PORTRAIT_PAUSE_MS, len(ids))   # (a search and a read each: calls short enough for the lock)
+    for start in range(0, len(ids), size):
+        found.update(_brand_portraits(cfg, clis, ids[start:start + size], state))
+    return found
+
+
+def _brand_portraits(cfg: dict, clis: Clis, ids: List[str], state: dict) -> Dict[str, dict]:
+    """One call of ``brand_portraits``."""
     if not ids or not state["on"] or state["missing"] or state["stopped"] or state["failed"]:
         return {}
     before = clis.requests().get("dy", 0)
@@ -1326,7 +1415,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         ask = [c["aweme_id"] for c in chunk if c["aweme_id"] not in early]
         by_id: Dict[str, dict] = {}
         if ask:
-            data = must_read(clis.run("dy", plan_status_args(cfg, ask), 900), "抖音查邀约状态")
+            data = must_read(status_read(cfg, clis, ask, lambda ids: plan_status_args(cfg, ids), 900, STATUS_PAUSE_MS),
+                             "抖音查邀约状态")
             by_id = {c.get("awemeId"): c for c in data.get("creators") or [] if isinstance(c, dict)}
             for q in (data.get("summary") or {}).get("weeklyQuotas") or []:
                 if isinstance(q, dict) and q not in quotas:
@@ -1699,18 +1789,19 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         # what the preview said of the card: each product's sample (免费申样 / 买样) and the CLI's warnings (免费申样 ticked for a 买样 product …)
         samples = {str(p.get("productId")): p.get("sample") for p in preview.data.get("products") or [] if isinstance(p, dict) and p.get("productId")}
         warnings = [str(x)[:300] for x in preview.data.get("warnings") or []][:5]
-        ledger.append({"event": "attempt", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme,
-                       "products": [creator["products"]["main"], *creator["products"]["extras"]], "commission_rate": plan["settings"]["commission_rate"],
-                       "rights": plan["settings"]["rights"], "samples": samples, "warnings": warnings, "category": creator.get("category")})
         try:
-            done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
+            # the platform CLI lock first, then the attempt line, then the send with the lock still held: a card is dated
+            # when it can go, never before a wait for the lock; a lock not had (CliBusy) attempted nothing (an older
+            # run's ``NOT_RUN`` result lines still read as not sent)
+            with clis.hold():
+                ledger.append({"event": "attempt", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme,
+                               "products": [creator["products"]["main"], *creator["products"]["extras"]],
+                               "commission_rate": plan["settings"]["commission_rate"], "rights": plan["settings"]["rights"],
+                               "samples": samples, "warnings": warnings, "category": creator.get("category")})
+                done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
         except CliBusy as e:
-            # the lock was not had: the command never started, so nothing went out — written back as not sent (a rerun
-            # sends her), and the run stops
-            ledger.append({"event": "result", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme, "exit": None,
-                           "outcome": "NOT_RUN", "platform_writes": 0, "sent": False, "timed_out": False})
-            summary["skipped"].append({"aweme_id": aweme, "outcome": "NOT_RUN", "sent": False, "why": f"没发：{e}"})
-            summary["stopped"] = {"why": f"发送 {aweme}：{e}。这位没发出去，重跑会再发她", "at": index}
+            summary["skipped"].append({"aweme_id": aweme, "outcome": None, "sent": False, "why": f"没发（没记 attempt）：{e}"})
+            summary["stopped"] = {"why": f"发送 {aweme}：{e}。这位没发，重跑会发她", "at": index}
             break
         answer = (((done.data or {}).get("items") or [{}])[0] or {}) if done.data else {}
         outcome = answer.get("outcome") if done.data else None
@@ -2187,8 +2278,9 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
     if due:
         busy = ""
         try:
-            result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={','.join(due)}", "--names", "--pause-ms=4000",
-                                     f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 1800)
+            result = status_read(cfg, clis, due, lambda ids: ["buyin", "author-invite-status", f"--aweme-id={','.join(ids)}", "--names",
+                                                              f"--pause-ms={FOLLOW_PAUSE_MS}", f"--expect-shop-id={cfg['dy_expect_shop_id']}",
+                                                              "--no-open"], 1800, FOLLOW_PAUSE_MS)
         except CliBusy as e:                               # (the worker's platform command ran long: asked next round)
             busy, result = str(e), CliResult([], None, "", "", 0.0)
         if result.exit_code != 0 or result.data is None:
