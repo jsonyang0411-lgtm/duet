@@ -215,3 +215,291 @@ def test_a_rate_limit_or_an_old_cli_ends_the_second_look_and_a_lost_login_stops(
     env.scenario(scenario(portrait={}, exits={"portrait": 77}))
     with pytest.raises(tool.StopRun):
         tool.recheck_brands(cfg, clis, ids, tool.portraits_path(cfg))
+
+
+# ── the day run ─────────────────────────────────────────────────────────────
+
+import subprocess  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+from test_creator_invite import BJT, SQUARE  # noqa: E402
+
+DAY = datetime(2026, 11, 19, 9, 0, tzinfo=BJT)              # a Thursday
+
+
+class Clock:
+    """The day run's clock: it moves only when the run sleeps."""
+
+    def __init__(self, at):
+        self.now, self.slept = at, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+
+def ids(n, prefix="dy_d"):
+    return [f"{prefix}{i:03d}" for i in range(n)]
+
+
+def day_scenario(names, *, unknown=(), **over):
+    """The 抖音 route only (聚水潭's own search finds nobody): every one of ``names`` passes the plan and the picks,
+    except the ones in ``unknown`` (no brand list)."""
+    return scenario(**{"creators": [], "missing": [],
+                       "square": [{"awemeId": a, "nickname": f"广场{a[-3:]}", "fansNum": 40000} for a in names],
+                       "lookup": {a: {**row(a, 40000 + i), "added": False} for i, a in enumerate(names)},
+                       "portrait": {a: portrait("测试牌子", 0.2) for a in names if a not in unknown}, **over})
+
+
+def day_config(env, **day):  # noqa: F811
+    return env.write_config(find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}],
+                                  "dy_queries": [SQUARE], "dy_lookup_max": 200},
+                            wait_between=[15, 15], plan_max_age_days=3, day={"count": 50, **day})
+
+
+def day_now(env, clock, *extra, config=None, runner=subprocess.run):  # noqa: F811
+    out = []
+
+    class W:
+        def write(self, s):
+            out.append(s)
+    code = tool.main(["day", "--config", config or day_config(env), "--ledger-dir", str(env.tmp / "ledger"), *extra],
+                     sleep=clock.sleep, uniform=lambda a, b: a, clock=clock, stdout=W(), runner=runner)
+    text = "".join(out)
+    return code, (json.loads(text) if text.strip().startswith("{") else text)
+
+
+def executed(env):  # noqa: F811
+    return [next(a.split("=", 1)[1] for a in c["args"] if a.startswith("--aweme-id="))
+            for c in env.calls() if c["args"][:2] == ["buyin", "author-invite"] and "--execute" in c["args"]]
+
+
+def day_state(env, day=DAY):  # noqa: F811
+    return json.loads((env.tmp / "home" / "day" / f"day-{day:%Y%m%d}.json").read_text(encoding="utf-8"))
+
+
+def test_the_day_run_with_sending_off_plans_picks_and_reports_and_sends_nothing(env, capsys):  # noqa: F811
+    names = ids(6)
+    env.scenario(day_scenario(names, unknown=[names[5]]))
+    clock = Clock(DAY)
+    code, out = day_now(env, clock)
+    assert code == 0, out
+    calls = env.calls()
+    assert not any("--execute" in c["args"] for c in calls) and not executed(env), "day.send is off by default"
+    assert not any(c["args"][:2] == ["buyin", "author-invite"] for c in calls), "not even a preview"
+    assert out["picks"] == {"send": 5, "late": 0, "held": 1, "out": 0} and out["this_run"] == 0 and out["plan_id"]
+    assert out["stopped"].startswith("发卡开关关着（day.send）")
+    state = day_state(env)
+    assert state["plans"] == [out["plan_id"]] and state["picks"][names[5]]["rule"] == "brand_unknown"
+    folder = env.tmp / "home" / "day"
+    for name in (f"day-{DAY:%Y%m%d}.json", f"report-{DAY:%Y%m%d}.md", f"seen-{DAY:%Y%m%d}.txt", "cursor.json"):
+        assert stat.S_IMODE(os.stat(folder / name).st_mode) == 0o600, name
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+    report = (folder / f"report-{DAY:%Y%m%d}.md").read_text(encoding="utf-8")
+    assert "挑人：发 5、最后发 0、等人定 1、不发 0" in report and "品牌集中度不知道：稍后再问一次百应" in report
+    err = capsys.readouterr().err
+    assert "[day] [日报] 邀约卡日报 11-19（发卡开关关着）" in err and f"（{names[5][-4:]}" in err.replace("…", "（"), "the report on stderr"
+    assert names[5] not in err.split("[日报]")[1].split("（没发到微信")[0], "the WeChat text: 抖音号 by their last 4 only"
+    # the same command again the same day: no second plan; --replan makes one
+    env.log.unlink()
+    code, out2 = day_now(env, clock)
+    assert code == 0 and out2["plan_id"] == out["plan_id"]
+    assert not any(c["args"][:1] in (["find"], ["lookup"]) for c in env.calls()), "never a second plan on one day"
+    code, out3 = day_now(env, clock, "--replan")
+    assert out3["plan_id"] != out["plan_id"] and day_state(env)["plans"] == [out["plan_id"], out3["plan_id"]]
+
+
+def test_the_seen_list_and_the_jushuitan_pages_move_on_from_plan_to_plan(env):  # noqa: F811
+    names = ids(4)
+    env.scenario(day_scenario(names))
+    clock = Clock(DAY)
+    day_now(env, clock)
+    finds = [c["args"] for c in env.calls() if c["args"][:1] == ["find"]]
+    assert "--page=1" in finds[0] and "--pages=2" in finds[0]
+    seen = (env.tmp / "home" / "day" / f"seen-{DAY:%Y%m%d}.txt").read_text(encoding="utf-8")
+    assert seen.startswith("# invite.py day 2026-11-19 09:00: 0 plans") and not any(a in seen for a in names)
+    env.log.unlink()
+    clock.now = DAY + timedelta(days=1)
+    day_now(env, clock)
+    calls = env.calls()
+    assert "--page=3" in [c["args"] for c in calls if c["args"][:1] == ["find"]][0], "the list moved on by the pages read"
+    seen = (env.tmp / "home" / "day" / f"seen-{DAY + timedelta(days=1):%Y%m%d}.txt").read_text(encoding="utf-8")
+    assert all(a in seen.splitlines() for a in names), "yesterday's plan was seen"
+    assert not [c for c in calls if c["args"][:1] == ["lookup"]], "the ones seen are not looked up again"
+    # a search changed in the config starts again from its own page
+    env.log.unlink()
+    clock.now = DAY + timedelta(days=2)
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 6000, "fans_max": 200000, "pages": 2}],
+                                 "dy_queries": [SQUARE]}, day={"count": 50})
+    day_now(env, clock, config=cfg)
+    assert "--page=1" in [c["args"] for c in env.calls() if c["args"][:1] == ["find"]][0]
+
+
+def test_the_day_sends_inside_the_hours_and_under_the_rolling_24_hours(env):  # noqa: F811
+    names = ids(5)
+    env.scenario(day_scenario(names))
+    led = tool.Ledger(env.tmp / "ledger")
+    yesterday = DAY - timedelta(days=1)                      # yesterday's 3 cards: 10:30, 10:31, 10:32
+    for i in range(3):
+        at = (yesterday.replace(hour=10, minute=30 + i)).isoformat(timespec="seconds")
+        led.append({"event": "attempt", "attempt": f"y{i}", "aweme_id": f"dy_y{i}", "plan_id": "Pold", "at": at})
+        led.append({"event": "result", "attempt": f"y{i}", "aweme_id": f"dy_y{i}", "sent": True, "outcome": "VERIFIED_SUCCESS", "at": at})
+    clock = Clock(DAY)
+    code, out = day_now(env, clock, config=day_config(env, send=True, rolling_cap=4))
+    assert code == 0, out
+    assert executed(env) == names[:4], "in the picks' order; 3 of yesterday and 4 of today never more than 4 at once"
+    times = {r["aweme_id"]: tool._when(r["at"]) for r in tool.Ledger(env.tmp / "ledger").records() if r.get("event") == "attempt"}
+    assert times[names[0]] >= DAY.replace(hour=10), "nothing before 10:00"
+    for k in range(1, 4):                                    # each waits for one of yesterday's to leave the window
+        assert times[names[k]] >= yesterday.replace(hour=10, minute=29 + k) + timedelta(hours=24), k
+    for a in names[:4]:                                      # at no moment more than 4 in the 24 hours before a card
+        window = [t for t in times.values() if times[a] - timedelta(hours=24) < t <= times[a]]
+        assert len(window) <= 4, (a, len(window))
+    assert out["stopped"] == "滚动 24 小时里已经 4 张（上限 4），到 20:00 腾不出位置" and out["left"] == 1
+    assert out["sent_today"] == 4 and out["this_run"] == 4 and out["rolling_24h"] == 4 and day_state(env)["batches"] == 4
+    assert tool.rolling_cap({"day": {"rolling_cap": 55}, "daily_cap": 30}) == 30, "never above the tool's daily_cap"
+    assert tool.rolling_cap({"day": {"rolling_cap": 55}, "daily_cap": 0}) == 55
+
+
+def test_the_day_stops_at_the_end_of_its_hours_and_the_next_day_sends_the_rest_first(env):  # noqa: F811
+    names = ids(6)
+    env.scenario(day_scenario(names))
+    clock = Clock(DAY.replace(hour=19, minute=50))
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "pages": 1}], "dy_queries": [SQUARE]},
+                           wait_between=[300, 300], plan_max_age_days=3, day={"count": 50, "send": True})
+    code, out = day_now(env, clock, config=cfg)
+    assert code == 0 and out["stopped"] == "到了今天发卡时段的结束（20:00）"
+    first = executed(env)
+    assert first == names[:2] and out["left"] == 4, "19:50 and 19:55; at 20:00 nothing is begun"
+    # the next day: a new plan finds two new ones; yesterday's four go first
+    new = ids(2, prefix="dy_n")
+    env.scenario(day_scenario(names + new))
+    env.log.unlink()
+    clock.now = DAY.replace(hour=10) + timedelta(days=1)
+    code, out = day_now(env, clock, config=cfg)
+    assert executed(env) == names[2:] + new, "the rest of the earlier plan before today's"
+    state = day_state(env, DAY + timedelta(days=1))
+    assert state["plans_used"][0] == day_state(env)["plans"][0] and len(state["plans_used"]) == 2
+
+
+def test_an_undelivered_card_waits_then_one_more_and_a_second_one_ends_the_day(env):  # noqa: F811
+    names = ids(4)
+    env.scenario(day_scenario(names, outcome={names[0]: "INDETERMINATE"}))
+    clock = Clock(DAY.replace(hour=10))
+    code, out = day_now(env, clock, config=day_config(env, send=True, undelivered_wait_minutes=10))
+    assert executed(env) == [names[0], names[0]], "the same card once more after the wait: not delivered again"
+    assert out["stopped"].startswith("今天第二张没送到的卡：今天不再发") and out["this_run"] == 0
+    assert any(abs(s - 600) < 60 for s in clock.slept), "ten minutes between the two"
+    rows = [r for r in tool.Ledger(env.tmp / "ledger").records() if r.get("outcome") == "NOT_DELIVERED"]
+    assert len(rows) == 2 and names[0] not in tool.Ledger(env.tmp / "ledger").never_again(), "not delivered: she may be sent again"
+
+
+def test_after_an_undelivered_card_the_next_one_going_through_lets_the_day_go_on(env):  # noqa: F811
+    names = ids(4)
+    env.scenario(day_scenario(names, outcome={names[0]: "INDETERMINATE"}))
+    executes = []
+
+    def runner(argv, **kw):                                  # her second card arrives (2026-11-17: it was not the cap)
+        done = subprocess.run(argv, **kw)
+        if "--execute" in argv and "author-invite" in argv:
+            executes.append(argv)
+            if len(executes) == 1:
+                env.scenario(day_scenario(names))
+        return done
+    clock = Clock(DAY.replace(hour=10))
+    code, out = day_now(env, clock, config=day_config(env, send=True), runner=runner)
+    assert executed(env) == [names[0], *names] and out["stopped"] == "今天能发的都发了" and out["this_run"] == 4
+    assert day_state(env)["probed"] is True and day_state(env)["undelivered"] == 1
+
+
+@pytest.mark.parametrize("code", [76, 77, 79])
+def test_a_platform_stop_ends_the_day_with_its_exit_and_a_rerun_goes_on(env, code):  # noqa: F811
+    names = ids(3)
+    env.scenario(day_scenario(names, exits={f"{names[1]}:preview": code}))
+    clock = Clock(DAY.replace(hour=10))
+    cfg = day_config(env, send=True)
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == code and executed(env) == [names[0]] and out["exit"] == code and tool.STOP_EXITS[code] in out["stopped"]
+    env.scenario(day_scenario(names))                         # (the operator logged in again)
+    env.log.unlink()
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 0 and executed(env) == names[1:] and not [c for c in env.calls() if c["args"][:1] == ["find"]]
+
+
+def test_a_crash_mid_card_never_sends_her_again_and_the_day_goes_on_after_it(env):  # noqa: F811
+    names = ids(4)
+    env.scenario(day_scenario(names))
+    n = []
+
+    def crashing(argv, **kw):
+        if "--execute" in argv and len(n) == 1:
+            raise RuntimeError("the computer went off")      # after the attempt line, before any result
+        if "--execute" in argv:
+            n.append(1)
+        return subprocess.run(argv, **kw)
+    clock = Clock(DAY.replace(hour=10))
+    cfg = day_config(env, send=True)
+    with pytest.raises(RuntimeError):
+        day_now(env, clock, config=cfg, runner=crashing)
+    assert names[1] in tool.Ledger(env.tmp / "ledger").unknown()
+    env.log.unlink()
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 0 and executed(env) == names[2:], "the one not known is never sent again"
+    assert out["sent_today"] == 4 and tool.Ledger(env.tmp / "ledger").unknown() == [names[1]]
+
+
+def test_one_day_run_at_a_time_and_a_busy_ledger_is_waited_for(env, capsys):  # noqa: F811
+    names = ids(2)
+    env.scenario(day_scenario(names))
+    clock = Clock(DAY.replace(hour=10))
+    cfg = day_config(env, send=True)
+    with tool.DayLock(tool.day_folder(tool.load_config(cfg))):
+        rc, out = day_now(env, clock, config=cfg)
+    assert rc == 2 and "另一个 day 正在跑" in capsys.readouterr().err and not env.calls()
+    held = tool.Ledger(env.tmp / "ledger")
+    held.lock()                                               # a round by hand sends from the same ledger
+    original = clock.sleep
+
+    def sleep(seconds):
+        if seconds == tool.LEDGER_BUSY_SEC:
+            held.unlock()
+        original(seconds)
+    clock.sleep = sleep
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 0 and executed(env) == names and tool.LEDGER_BUSY_SEC in clock.slept
+
+
+def test_the_brands_nobody_knew_are_asked_again_later_in_the_day_and_then_decided(env):  # noqa: F811
+    names = ids(4)
+    env.scenario(day_scenario(names, unknown=names[2:]))
+    clock = Clock(DAY.replace(hour=10))
+    found = {names[2]: portrait("测试牌子", 0.2), names[3]: portrait("小鹿家", 0.95)}
+
+    def runner(argv, **kw):                                   # the platform answers for them the second time
+        if any(a.startswith("--aweme-id=") for a in argv) and "author-portrait" in argv and len(executed(env)) >= 2:
+            env.scenario(day_scenario(names, portrait={**{a: portrait("测试牌子", 0.2) for a in names[:2]}, **found}))
+        return subprocess.run(argv, **kw)
+    code, out = day_now(env, clock, config=day_config(env, send=True, brand_retry_minutes=30), runner=runner)
+    assert executed(env) == [names[0], names[1], names[2]], "the one found later is sent; the one-brand one is out"
+    state = day_state(env)
+    assert state["brand_retry"]["found"] == sorted(names[2:]) and state["picks"][names[3]]["rule"] == "single_brand_out"
+    asks = [c for c in env.calls() if c["args"][:2] == ["buyin", "author-portrait"]]
+    assert len(asks) == 2, "the plan's own look-up and one more, not again"
+    at = tool._when([r for r in tool.Ledger(env.tmp / "ledger").records() if r.get("aweme_id") == names[2]][0]["at"])
+    assert at >= tool._when(state["plan"]["at"]) + timedelta(minutes=30)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python")
+def test_the_day_runs_on_the_macs_python_3_9(env):  # noqa: F811
+    from test_creator_invite import TOOL
+    names = ids(3)
+    env.scenario(day_scenario(names, unknown=[names[2]]))
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", day_config(env, send=True), "--no-send",
+                           "--ledger-dir", str(env.tmp / "ledger")], capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["picks"] == {"send": 2, "late": 0, "held": 1, "out": 0} and not executed(env), "--no-send beats day.send"
+    assert out["stopped"].startswith("发卡开关关着") and Path(out["report"]).is_file()
