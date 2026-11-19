@@ -948,6 +948,22 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_groups_auto_all": "maybe"})
         self.assertIn("PRM_GROUPS_AUTO_ALL must be off or on", str(ctx.exception))
 
+    def test_wechat_alerts_is_off_by_default_and_only_off_or_on(self):
+        """PRM_WECHAT_ALERTS (掉线提醒), 2026-11-19: off by default, the usual yes / no spellings, anything else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_wechat_alerts, "off")
+        name = "PRM_WECHAT_ALERTS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_wechat_alerts, want, env)
+        _validate_config({"prm_wechat_alerts": "on"})
+        _validate_config({"prm_wechat_alerts": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_wechat_alerts": "maybe"})
+        self.assertIn("PRM_WECHAT_ALERTS must be off or on", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

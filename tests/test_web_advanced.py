@@ -369,6 +369,28 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_GROUPS_AUTO_ALL": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_GROUPS_AUTO_ALL", "yes"), "on")
 
+    def test_wechat_alerts_is_shown_right_after_the_deal_commands_off_by_default(self):
+        """PRM_WECHAT_ALERTS (网页掉线发微信提醒, 2026-11-19): an on/off switch right after PRM_WECHAT_COMMANDS, off by
+        default, Windows only like the other admin-chat switches, used with the copilot on; a bad value is refused on its
+        own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_WECHAT_ALERTS"), keys.index("PRM_WECHAT_COMMANDS") + 1)
+        field = prm["fields"][keys.index("PRM_WECHAT_ALERTS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "网页掉线发微信提醒"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "连着两轮", "每 4 小时", "23:00–08:00", "回 1 / 2 不会发任何草稿"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_WECHAT_ALERTS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_WECHAT_ALERTS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_WECHAT_ALERTS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_WECHAT_ALERTS", "yes"), "on")
+
     def test_group_keep_copilot_is_shown_right_after_the_takeover_time_off_by_default(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管, 2026-11-17): an on/off switch right after PRM_TAKEOVER_MIN, off by
         default, Windows only like the other group switches, used with the copilot on; a bad value is refused on its own

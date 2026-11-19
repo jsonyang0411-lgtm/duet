@@ -52,6 +52,7 @@ from ..influencer.tiers import tier_of as sales_tier
 from ..relay.service import job_meta
 from ..relay.store import PRM
 from . import draft_context, gates, platforms
+from .page_alerts import site_reason
 from .result import DraftError, parse_draft
 from .store import APPROVED, COPILOT, LANE_BUYIN, LANE_SYSTEM, PENDING, SENDING
 
@@ -700,6 +701,8 @@ class SampleSite:
                                                                 ensure_ascii=False))
         svc._relay.store.replace_result(job["id"], json.dumps({"op": PULL_OP, "summary": summary, "stopped": stopped},
                                                               ensure_ascii=False))
+        if status in ("done", "failed") and getattr(svc, "alerts", None) is not None:
+            svc.alerts.note("site", site_reason(stopped))     # (掉线提醒; a job lost or cancelled says nothing)
         if stopped:
             logger.warning("PRM: 选款网站 round #%d did not go through (%s): %s", job["id"], stopped["verdict"],
                            stopped["message"])

@@ -133,6 +133,7 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
 from .group_link import GroupLinks, _why_core as waiting_core
 from .friend_add_wechat import FriendAddWechat
+from .page_alerts import PageAlerts, dy_reason, jst_reason
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
 from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
@@ -1946,6 +1947,9 @@ class PrmService:
         # 选款网站 (PRM_SAMPLE_SITE_MIN, default off; src/prm/sample_site.py): her link, the rounds that take the site's
         # new submissions, each one's sample order as a draft of the bot's own (no photo check)
         self.sample_site = SampleSite(self, config)
+        # 掉线提醒 (PRM_WECHAT_ALERTS, default off; src/prm/page_alerts.py): a platform round that could not read its
+        # page (聚水潭, 百应私信, 选款网站) told once to the admin's chat, reminded, and told when it works again
+        self.alerts = PageAlerts(self, config, clock=clock, sources_on=self._alert_sources)
         relay.register_kind(PRM, self.on_result)
 
     @property
@@ -7281,7 +7285,23 @@ class PrmService:
             self._sample_round_end(stopped, now)
             if meta.get("mine") is True:
                 self._hand_answer(result, stopped, now)
+        self._alert_jst(result, stopped, meta)
         return True
+
+    def _alert_sources(self) -> set:
+        """掉线提醒: the sources whose rounds run (PRM_SAMPLE_SYNC_MIN, PRM_BUYIN_SYNC_MIN, PRM_SAMPLE_SITE_MIN)."""
+        return ({"jst"} if self._sample_sync_sec > 0 else set()) | ({"dy"} if self._buyin_sec > 0 else set()) | (
+            {"site"} if self.sample_site.enabled else set())
+
+    def _alert_jst(self, result: Optional[dict], stopped: Optional[dict], meta: dict) -> None:
+        """掉线提醒 (PRM_WECHAT_ALERTS): how the 聚水潭 round went: its asked orders' stop, else, for ``meta.mine``, why
+        ours made by hand were not read (as ``_hand_answer`` reads it: none and no reason is an old worker)."""
+        if not self.alerts.on:
+            return
+        why = stopped
+        if why is None and meta.get("mine") is True and result is not None and result.get("mine") is None:
+            why = result.get("mine_stopped") or {"verdict": "old_worker", "message": ""}
+        self.alerts.note("jst", jst_reason(why))
 
     # ── our sample orders made by hand (``mine``, 2026-11-05) ─────────────
 
@@ -7984,6 +8004,7 @@ class PrmService:
                     self._store.set_meta_value("buyin_cursor", json.dumps(result["cursor"], ensure_ascii=False))
             self._buyin_round_end(stopped, now, failed=summary["failed"], why=why)
             self._store.drop_buyin_threads(unmatched_before=now - BUYIN_UNMATCHED_DAYS * 86400)
+        self.alerts.note("dy", dy_reason(stopped))         # (掉线提醒: a conversation not taken in is no outage)
         self._relay.store.replace_result(job["id"], json.dumps(
             {"op": BUYIN_OP, "summary": summary, "stopped": stopped}, ensure_ascii=False))
         if result is not None:
@@ -8659,6 +8680,8 @@ class PrmService:
             # (PRM_GROUP_KEEP_COPILOT: the deal's 「谁来回复」 hint says a line by hand in a group takes nothing over)
             "group_keep_copilot": self._group_keep_copilot,
             "wechat_review": self.wechat_review.status(),
+            # (掉线提醒, PRM_WECHAT_ALERTS: which rounds fail now, since when, whether the admin's chat was told)
+            **({"page_alerts": self.alerts.status()} if self.alerts.on else {}),
         })
 
     # ── the sender thread: approved drafts, holding replies, clean-ups ────
@@ -8674,6 +8697,7 @@ class PrmService:
 
     def tick(self) -> None:
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
+        self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
             self.friend_add_wechat.sweep()
         except Exception:

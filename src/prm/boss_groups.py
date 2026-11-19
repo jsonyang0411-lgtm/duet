@@ -178,6 +178,7 @@ from typing import Callable, Optional
 from ..edge import text as edge_text
 from . import gates, pii
 from .friend_adds import wechat_switches as friend_add_switches
+from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from ..wechat.new_friends import is_me
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -797,7 +798,8 @@ class BossGroups:
             raw = {}
         if isinstance(raw, dict) and isinstance(raw.get("owed"), list) and raw["owed"]:
             tags = ({CARD_TAG} if self._card_wechat else set()) | (
-                {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set())
+                {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
+                {ALERT_TAG} if alerts_switch(config) else set())          # (掉线提醒, PRM_WECHAT_ALERTS)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
