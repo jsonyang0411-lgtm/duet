@@ -146,6 +146,24 @@ def test_the_invite_ledger_lock_is_a_real_lock_on_windows(tmp_path, windows_lock
     invite.Ledger(tmp_path / "ledger").lock()
 
 
+def test_the_invite_tools_calls_take_the_workers_cli_lock_through_msvcrt(worker, env, windows_locks):  # noqa: F811
+    """invite.py's every platform command (plan / run / follow / day) holds the worker's cli.lock while it runs, the
+    same msvcrt lock as platforms.CliLock: while a worker job holds it the tool's call waits and gives up
+    (``CliBusy``, nothing ran); free, the call runs.  Cannot prove: Windows' msvcrt, as above."""
+    invite = load("creator_invite_win2", "tools/creator_invite/invite.py")
+    assert invite.oscompat is sys.modules["webot_oscompat"]
+    cfg = invite.load_config(env.write_config(cli_lock_wait_seconds=1, cli_lock=str(worker.HOME_DIR / "platform" / "cli.lock")))
+    clis = invite.Clis(cfg, env.tmp / "work-win", stamp=env.tmp / "stamp")
+    with worker.platforms.CliLock(worker.HOME_DIR / "platform" / "cli.lock", wait=1):
+        with pytest.raises(invite.CliBusy):
+            clis.run("dy", ["buyin", "author-invite-status", "--aweme-id=dy_a", "--no-open"], 60)
+    assert env.calls() == [], "nothing ran while the worker's job held it"
+    windows_locks.calls.clear()
+    assert clis.run("dy", ["buyin", "author-invite-status", "--aweme-id=dy_a", "--no-open"], 60).exit_code == 0
+    assert len(env.calls()) == 1 and windows_locks.calls and all(c[0] == 0 and c[2] == 1 for c in windows_locks.calls), \
+        "msvcrt.locking of the first byte"
+
+
 def test_invite_imports_with_no_fcntl_at_all(tmp_path):
     """A Python without fcntl (as on Windows) imports invite.py and the worker (it used to fail at ``import fcntl``).
     Cannot prove: the rest of a Windows Python."""

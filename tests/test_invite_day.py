@@ -503,3 +503,136 @@ def test_the_day_runs_on_the_macs_python_3_9(env):  # noqa: F811
     out = json.loads(done.stdout)
     assert out["picks"] == {"send": 2, "late": 0, "held": 1, "out": 0} and not executed(env), "--no-send beats day.send"
     assert out["stopped"].startswith("发卡开关关着") and Path(out["report"]).is_file()
+
+
+# ── R6: every call holds the worker's platform CLI lock, per call ────────────
+
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from src.prm import platforms  # noqa: E402
+
+from test_creator_invite import make_plan, follow_now, sent_cards, ledger_lines  # noqa: E402
+
+
+def holding(lock, stamp=True):
+    """A runner that records whether the lock was held during each call, and (``stamp``) writes the request stamp the
+    pacing wrapper writes after a request (the fake node does not)."""
+    seen = []
+
+    def runner(argv, **kw):
+        handle = tool.oscompat.open_lock(lock)
+        try:
+            seen.append((time.monotonic(), not tool.oscompat.try_lock(handle)))
+        finally:
+            handle.close()
+        done = subprocess.run(argv, **kw)
+        if stamp:
+            Path(kw["env"]["CREATOR_INVITE_STAMP"]).write_text(str(int(time.time() * 1000)), encoding="utf-8")
+        seen.append((time.monotonic(), None))
+        return done
+    return runner, seen
+
+
+def test_the_lock_is_the_one_the_workers_jobs_take():  # noqa: F811
+    raw = {k: v for k, v in json.loads(Path(tool.TOOL_DIR / "config.example.json").read_text(encoding="utf-8")).items()}
+    assert tool.DEFAULT_HOME.parent / "cli.lock" == Path.home() / ".claude-relay" / "platform" / "cli.lock"
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worker_for_lock", tool.TOOL_DIR.parent / "claude_relay" / "worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    if not os.environ.get("CLAUDE_RELAY_HOME"):
+        assert worker.HOME_DIR / "platform" / "cli.lock" == tool.DEFAULT_HOME.parent / "cli.lock", "worker._cli_lock's file"
+    assert "cli_lock" not in raw or raw["cli_lock"] == "", "the example keeps the default"
+
+
+def test_every_call_of_plan_run_and_follow_holds_the_lock_and_lets_go_between_calls(env):  # noqa: F811
+    cfg = tool.load_config(env.write_config())
+    lock = cfg["cli_lock"]
+    assert lock == env.tmp / "cli.lock"
+    runner, seen = holding(lock, stamp=False)
+    code, out, _ = env.main(["plan", "--config", env.write_config(), "--count", "30", "--out-dir", str(env.tmp / "plans"),
+                             "--ledger-dir", str(env.tmp / "ledger")], runner=runner)
+    assert code == 0 and seen and all(held for _, held in seen if held is not None), "held during every call"
+    assert not [c for c in env.calls() if "--execute" in c["args"]]
+    plan_file, plan_id = out["files"]["json"], out["plan_id"]
+    seen.clear()
+    code, _, _ = env.main(["run", "--config", env.write_config(), "--plan", plan_file, "--confirm", plan_id, "--limit", "2",
+                           "--ledger-dir", str(env.tmp / "ledger")], runner=runner)
+    assert code == 0 and len([s for s in seen if s[1] is not None]) == 4 and all(h for _, h in seen if h is not None)
+    seen.clear()
+    sent_cards(env, ("dy_fa", NOW - timedelta(hours=1)), ledger="ledger-f")
+    code, out, _ = env.main(["follow", "--config", env.write_config(), "--ledger-dir", str(env.tmp / "ledger-f"), "--no-notify"],
+                            runner=runner)
+    assert code == 0 and out["checked"] == 1 and seen and all(h for _, h in seen if h is not None)
+    handle = tool.oscompat.open_lock(lock)
+    assert tool.oscompat.try_lock(handle), "free again after the tool"
+    handle.close()
+
+
+def test_a_waiting_worker_job_gets_in_between_two_calls_of_a_plan(env):  # noqa: F811
+    cfg = tool.load_config(env.write_config())
+    runner, seen = holding(cfg["cli_lock"])
+    got = []
+
+    def worker_job():                                        # as worker._cli_lock does: platforms.CliLock, polling
+        while not seen:
+            time.sleep(0.01)
+        with platforms.CliLock(cfg["cli_lock"], wait=60):
+            got.append(time.monotonic())
+            time.sleep(0.3)
+            got.append(time.monotonic())
+    t = threading.Thread(target=worker_job)
+    t.start()
+    code, out, _ = env.main(["plan", "--config", env.write_config(), "--count", "30", "--out-dir", str(env.tmp / "plans"),
+                             "--ledger-dir", str(env.tmp / "ledger")], runner=runner)
+    t.join(30)
+    assert code == 0 and len(got) == 2
+    starts = [at for at, held in seen if held is not None]
+    assert starts[0] < got[0] < starts[-1], "the worker's job ran while the plan was still going"
+    assert not [at for at in starts if got[0] < at < got[1]], "no call of the plan beside it"
+
+
+def test_a_lock_held_too_long_runs_nothing_and_an_execute_waiting_for_it_is_written_back_as_not_sent(env, monkeypatch):  # noqa: F811
+    cfg_path = env.write_config(cli_lock_wait_seconds=1)
+    lock = tool.load_config(cfg_path)["cli_lock"]
+    with platforms.CliLock(lock, wait=5):                    # a worker's platform command that runs long
+        code, out, _ = env.main(["plan", "--config", cfg_path, "--count", "5", "--out-dir", str(env.tmp / "plans"),
+                                 "--ledger-dir", str(env.tmp / "ledger")])
+    assert code == 1 and env.calls() == [], "nothing ran"
+    plan_file, plan_id = make_plan(env)
+    taken = tool.Clis._take_lock
+    previews = []
+
+    def take(self):                                          # a job takes the lock right after her preview and keeps it
+        if previews:
+            raise tool.CliBusy("平台命令行的锁一直没等到（等了 1 秒）：这条命令没跑")
+        return taken(self)
+
+    def runner(argv, **kw):
+        if "author-invite" in argv and "--execute" not in argv:
+            previews.append(argv)
+        return subprocess.run(argv, **kw)
+    monkeypatch.setattr(tool.Clis, "_take_lock", take)
+    code, out, _ = env.main(["run", "--config", env.write_config(), "--plan", plan_file, "--confirm", plan_id,
+                             "--ledger-dir", str(env.tmp / "ledger")], runner=runner)
+    first = out["skipped"][-1]
+    assert first["outcome"] == "NOT_RUN" and first["sent"] is False and "平台命令行的锁一直没等到" in out["stopped"]["why"]
+    assert len(previews) == 1 and not [c for c in env.calls() if "--execute" in c["args"]], "the send never started"
+    lines = [r for r in ledger_lines(env) if r.get("aweme_id") == first["aweme_id"]]
+    assert [r["event"] for r in lines] == ["attempt", "result"] and lines[1]["sent"] is False and lines[1]["outcome"] == "NOT_RUN"
+    monkeypatch.setattr(tool.Clis, "_take_lock", taken)
+    code, out, _ = env.main(["run", "--config", env.write_config(), "--plan", plan_file, "--confirm", plan_id, "--limit", "1",
+                             "--ledger-dir", str(env.tmp / "ledger")])
+    assert out["sent"][0]["aweme_id"] == first["aweme_id"], "a rerun sends her"
+    # the recheck of an unconfirmed card that cannot get the lock: never sent again, the run stops (as a failed look)
+    assert tool.card_status(tool.load_config(cfg_path), type("C", (), {"run": lambda *a: (_ for _ in ()).throw(tool.CliBusy("x"))})(),
+                            "dy_x") is None
+
+
+def test_follow_says_once_when_the_lock_was_not_had(env):  # noqa: F811
+    sent_cards(env, ("dy_fa", NOW - timedelta(hours=1)))
+    cfg = env.write_config(cli_lock_wait_seconds=1)
+    with platforms.CliLock(tool.load_config(cfg)["cli_lock"], wait=5):
+        code, out, notes = follow_now(env, NOW, cli_lock_wait_seconds=1)
+    assert code == 0 and out["problem"].startswith("平台命令行的锁一直没等到") and len(notes) == 1 and env.calls() == []

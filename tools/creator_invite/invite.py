@@ -424,6 +424,13 @@ def load_config(path: Optional[str]) -> dict:
     cfg["follow_days"] = _number(raw, "follow_days", 14, 1, 60, integer=True)
     cfg["follow_max"] = _number(raw, "follow_max", 40, 1, 200, integer=True)
     cfg["home"] = Path(os.path.expanduser(str(raw.get("home") or DEFAULT_HOME)))
+    # the platform CLI lock the worker's jobs take (tools/claude_relay/worker.py ``_cli_lock``: <~/.claude-relay>/platform/
+    # cli.lock, next to the default home); every call of plan / run / follow / day holds it while it runs
+    lock = str(raw.get("cli_lock") or "").strip()
+    if len(lock) > 500:
+        raise ToolError("配置 cli_lock 要是一个文件的路径", EXIT_USAGE)
+    cfg["cli_lock"] = Path(os.path.expanduser(lock)) if lock else cfg["home"].parent / "cli.lock"
+    cfg["cli_lock_wait"] = _number(raw, "cli_lock_wait_seconds", 3600, 1, 86400)
     cfg["picks"] = load_picks(raw.get("picks"))
     cfg["day"] = load_day(raw.get("day"))
     return cfg
@@ -534,14 +541,62 @@ class CliResult:
         return self.exit_code != 0 and IDENTITY_UNVERIFIABLE in self.stderr
 
 
+class CliBusy(ToolError):
+    """The platform CLI lock (the worker's ``cli.lock``) was not had within ``cli_lock_wait_seconds``: nothing ran."""
+
+
+# Between two calls of this tool, so close that a worker job polling for the lock (every 0.5 s: platforms.CliLock)
+# would hardly ever see it free, this tool lets the lock go for up to this long before it takes it again: the part of
+# the pacing gap (``gap_seconds`` from the last request, the shared stamp) the next call's wrapper would have waited
+# inside the lock anyway, so it costs no time and changes no gap.
+CLI_LOCK_YIELD_SEC = 1.0
+CLI_LOCK_POLL_SEC = 0.5
+
+
 class Clis:
     """Runs the two command lines through the pacing wrappers in one work folder (this run's request log). ``stamp`` is the
-    shared request clock: the time of the last platform request of ANY run that uses it (the ledger folder's ``last-request``)."""
+    shared request clock: the time of the last platform request of ANY run that uses it (the ledger folder's ``last-request``).
+    Every call holds the platform CLI lock the worker's jobs take (``cfg["cli_lock"]``, ~/.claude-relay/platform/cli.lock by
+    default; oscompat: fcntl on macOS, msvcrt on Windows) for that call only, so the worker's sample-status and 百应-inbox
+    jobs get in between the calls of a long plan; and nothing of this tool runs beside a worker's platform command."""
 
     def __init__(self, cfg: dict, workdir: Path, runner: Callable = subprocess.run, stamp: Optional[Path] = None):
         self.cfg, self.workdir, self.runner = cfg, private_dir(workdir), runner
         self.stamp = stamp or (self.workdir / "last-request")
         self.calls: List[List[str]] = []
+        self._released = None                             # (monotonic) when this one let go of the lock last
+
+    def _take_lock(self):
+        """The platform CLI lock, waited for up to ``cli_lock_wait_seconds`` (``CliBusy`` past it: nothing has run);
+        a system without a file lock refuses (ToolError).  The open lock file; closing it lets go."""
+        path = Path(self.cfg.get("cli_lock") or self.cfg["home"].parent / "cli.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if self._released is not None:                    # (a call of ours just ended: let a waiting job in)
+            time.sleep(self._gap_left())
+        handle = oscompat.open_lock(path)
+        wait = float(self.cfg.get("cli_lock_wait") or 3600)
+        deadline = time.monotonic() + wait
+        try:
+            while not oscompat.try_lock(handle):
+                if time.monotonic() >= deadline:
+                    raise CliBusy(f"平台命令行的锁一直没等到（等了 {wait:g} 秒，{path}：worker 的平台命令还在跑）：这条命令没跑")
+                time.sleep(CLI_LOCK_POLL_SEC)
+        except oscompat.LockUnavailable as e:
+            handle.close()
+            raise ToolError(f"这台电脑上拿不了平台命令行的锁（{e}）：什么都不做", EXIT_FAILED)
+        except BaseException:
+            handle.close()
+            raise
+        return handle
+
+    def _gap_left(self) -> float:
+        """How long the pacing wrapper would still wait before the next request (the stamp: the last request's end in
+        ms), at most CLI_LOCK_YIELD_SEC; 0 when there is no stamp or the gap is over."""
+        try:
+            last = float(self.stamp.read_text(encoding="utf-8").strip() or 0) / 1000.0
+        except (OSError, ValueError):
+            return 0.0
+        return max(0.0, min(CLI_LOCK_YIELD_SEC, last + float(self.cfg["gap_seconds"]) - time.time()))
 
     def env(self, which: str) -> dict:
         env = dict(os.environ)
@@ -559,6 +614,7 @@ class Clis:
     def run(self, which: str, args: List[str], timeout: float) -> CliResult:
         wrapper = TOOL_DIR / ("paced-dy.mjs" if which == "dy" else "paced-jst.mjs")
         argv = [str(self.cfg["node"]), str(wrapper), *args]
+        handle = self._take_lock()                        # (CliBusy: not run, not counted)
         self.calls.append(list(args))
         started = time.monotonic()
         try:
@@ -569,6 +625,9 @@ class Clis:
             out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")
             return CliResult(args, None, out, err, time.monotonic() - started, timed_out=True)
+        finally:
+            handle.close()
+            self._released = time.monotonic()
         return CliResult(args, done.returncode, done.stdout or "", done.stderr or "", time.monotonic() - started)
 
     def requests(self) -> Dict[str, int]:
@@ -1506,8 +1565,11 @@ def load_plan(path: str) -> dict:
 def card_status(cfg: dict, clis: Clis, aweme: str) -> Optional[int]:
     """Her button now (``buyin author-invite-status``, read-only): 1 = 邀约带货 (no card from us), 2 / 3 / 4 … = a card is
     there; None = could not tell (the read failed, or the search did not find her)."""
-    result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={aweme}", "--pause-ms=4000",
-                             f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 600)
+    try:
+        result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={aweme}", "--pause-ms=4000",
+                                 f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 600)
+    except CliBusy:                                        # (not looked: it may have gone out)
+        return None
     if result.exit_code != 0 or result.data is None:
         return None
     for c in result.data.get("creators") or []:
@@ -1582,7 +1644,12 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
             summary["stopped"] = {"why": UNTIL_WHY, "at": index, "until": True}
             break
         args = invite_args(cfg, plan, creator)
-        preview = clis.run("dy", args, 600)
+        try:
+            preview = clis.run("dy", args, 600)
+        except CliBusy as e:                               # (the worker's platform command ran long: nothing ran here)
+            summary["stopped"] = {"why": f"预览 {aweme}：{e}", "at": index}
+            ledger.append({"event": "stop", "plan_id": plan["plan_id"], "aweme_id": aweme, "phase": "preview", "why": "cli lock"})
+            break
         if preview.exit_code in STOP_EXITS:
             summary["stopped"] = {"why": f"预览 {aweme}：{STOP_EXITS[preview.exit_code]}", "at": index, "exit": preview.exit_code}
             ledger.append({"event": "stop", "plan_id": plan["plan_id"], "aweme_id": aweme, "phase": "preview", "exit": preview.exit_code})
@@ -1622,7 +1689,16 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         ledger.append({"event": "attempt", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme,
                        "products": [creator["products"]["main"], *creator["products"]["extras"]], "commission_rate": plan["settings"]["commission_rate"],
                        "rights": plan["settings"]["rights"], "samples": samples, "warnings": warnings, "category": creator.get("category")})
-        done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
+        try:
+            done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
+        except CliBusy as e:
+            # the lock was not had: the command never started, so nothing went out — written back as not sent (a rerun
+            # sends her), and the run stops
+            ledger.append({"event": "result", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme, "exit": None,
+                           "outcome": "NOT_RUN", "platform_writes": 0, "sent": False, "timed_out": False})
+            summary["skipped"].append({"aweme_id": aweme, "outcome": "NOT_RUN", "sent": False, "why": f"没发：{e}"})
+            summary["stopped"] = {"why": f"发送 {aweme}：{e}。这位没发出去，重跑会再发她", "at": index}
+            break
         answer = (((done.data or {}).get("items") or [{}])[0] or {}) if done.data else {}
         outcome = answer.get("outcome") if done.data else None
         writes = (done.data or {}).get("platformWrites") if done.data else None
@@ -1981,13 +2057,18 @@ def recheck_brands(cfg: dict, clis: Clis, ids: List[str], path: Path) -> dict:
     state = {"on": True, "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0, "missing": False, "stopped": None,
              "failed": None}
     found: Dict[str, dict] = {}
+    busy = ""
     for start in range(0, len(ids), STATUS_BATCH):
-        found.update(brand_portraits(cfg, clis, ids[start:start + STATUS_BATCH], state))
+        try:
+            found.update(brand_portraits(cfg, clis, ids[start:start + STATUS_BATCH], state))
+        except CliBusy as e:                               # (what was found so far is kept)
+            busy = str(e)
+            break
         if state["missing"] or state["stopped"] or state["failed"]:
             break
     if found:
         save_portraits(path, found)
-    why = (brand_notes(state) or [""])[0]
+    why = busy or (brand_notes(state) or [""])[0]
     return {"asked": list(ids), "found": sorted(found), "calls": state["calls"], "requests": state["requests"], "why": why}
 
 
@@ -2083,11 +2164,15 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
     due = [aweme for _, aweme in sorted(due)][:cfg["follow_max"]]
     summary = {"checked": len(due), "changes": [], "waiting": 0, "problem": None}
     if due:
-        result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={','.join(due)}", "--names", "--pause-ms=4000",
-                                 f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 1800)
+        busy = ""
+        try:
+            result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={','.join(due)}", "--names", "--pause-ms=4000",
+                                     f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 1800)
+        except CliBusy as e:                               # (the worker's platform command ran long: asked next round)
+            busy, result = str(e), CliResult([], None, "", "", 0.0)
         if result.exit_code != 0 or result.data is None:
-            why = (LOGIN_HINT if result.unverifiable() else STOP_EXITS.get(result.exit_code)
-                   or ("命令行超时" if result.timed_out else f"命令行退出码 {result.exit_code}：{result.said()[:160]}"))
+            why = busy or (LOGIN_HINT if result.unverifiable() else STOP_EXITS.get(result.exit_code)
+                           or ("命令行超时" if result.timed_out else f"命令行退出码 {result.exit_code}：{result.said()[:160]}"))
             summary["problem"] = why
             problem = state.get("problem") or {}
             last = _when(problem.get("notified_at"))
