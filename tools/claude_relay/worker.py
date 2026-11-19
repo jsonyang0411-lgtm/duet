@@ -3180,6 +3180,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_site_pull_job(settings, job, client, meta)
     if meta.get("op") == "tier_lookup":          # 选款网站按档位: one account's 档位 in 聚水潭; no creator, no model
         return do_tier_lookup_job(settings, job, client, meta)
+    if meta.get("op") == "login_check":          # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no model
+        return do_login_check_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
     if workspace is None:
         log.warning("#%s prm job not run: %s", job["id"], problem)
@@ -3883,6 +3885,32 @@ def do_tier_lookup_job(settings: dict, job: dict, client: RelayClient, meta: dic
     log.info("#%s tier lookup (%s): %s", job["id"], result.get("platform"),
              f"stopped ({stopped.get('verdict')}, exit {stopped.get('exit_code')})" if stopped
              else "found" if result.get("found") else "not found")
+    return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+def do_login_check_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "login_check"`` (the bot's PRM_WECHAT_ALERTS, 2026-11-19): do the 抖店 and 千帆 pages of the debug
+    Chrome still answer?  Without the model: one read of one row each (`dy fxg products --page-size=1 --max-pages=1`,
+    `xhs items --tab=shelf --page-size=1`: the catalogue's read commands, read-only) under the platform CLI lock
+    (``platforms.login_check``), only the platforms this computer has a CLI for.  The answer is ``platforms.login_result``:
+    each one's stop (77, 76, 79, the debug Chrome not reachable…) or None; nothing of the rows.  The lock not had, a
+    cancel: ``stopped``.  The log has the platforms and verdicts."""
+    if platforms is None:
+        return {"ok": False, "text": "", "error": "这台电脑的 worker 没有平台模块（src/prm/platforms.py）",
+                "duration_s": 0}
+    started = time.monotonic()
+    cfg = platforms.config(settings)
+    beat = _platform_heartbeat(client, int(job["id"]), "看抖店、千帆还登录着没有")
+    try:
+        with _cli_lock(beat):
+            result = platforms.login_check(cfg, heartbeat=beat)
+    except (TimeoutError, platforms.Cancelled) as e:     # another platform command kept the lock, or a cancel
+        verdict = "cancelled" if isinstance(e, platforms.Cancelled) else "busy"
+        result = platforms.login_result(stopped={"verdict": verdict, "exit_code": None, "message": str(e)})
+    said = ", ".join(f"{p} {(v.get('stopped') or {}).get('verdict') or 'ok'}"
+                     for p, v in (result.get("platforms") or {}).items()) or "no CLI here"
+    stopped = result.get("stopped") or {}
+    log.info("#%s login check: %s%s", job["id"], said, f"; stopped ({stopped.get('verdict')})" if stopped else "")
     return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
 
 

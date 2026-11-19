@@ -9,7 +9,12 @@ Sources: the rounds the bot runs already, never a platform call of its own (``no
 
 - ``jst``: the 聚水潭 sample-status round (PRM_SAMPLE_SYNC_MIN; its asked orders and ours made by hand);
 - ``dy``: the 百应私信 round (PRM_BUYIN_SYNC_MIN);
-- ``site``: the 选款网站's pull round (PRM_SAMPLE_SITE_MIN).
+- ``site``: the 选款网站's pull round (PRM_SAMPLE_SITE_MIN);
+- ``fxg`` / ``xhs``: 抖店 and 千帆, which have no round of their own: with the switch on, once an hour (LOGIN_SEC) one
+  job of its own (``sweep_login``, ``meta.op`` LOGIN_OP, like the sample-status round: no model, one at a time, when
+  it last went kept in prm_meta) asks the worker to read one row of each one's on-sale list under its platform CLI
+  lock (``platforms.login_check``: the catalogue's read commands, read-only); a platform the worker has no CLI for is
+  not in the answer and says nothing, nor does a worker too old for the job.
 
 Each answer is one reason (``jst_reason`` / ``dy_reason`` / ``site_reason``; None: the round went through; "": it says
 nothing, a cancel or the CLI lock busy).  A login lapsed, a risk check, another account, a CLI or worker too old, the
@@ -56,15 +61,22 @@ RESTART_GRACE_SEC = 600                  # a reminder overdue at a restart waits
 ROUND_SEC = 30                           # the reminders are looked at this often
 BEIJING = timezone(timedelta(hours=8))
 
-SOURCES = ("jst", "dy", "site")
+SOURCES = ("jst", "dy", "site", "fxg", "xhs")
 CHROME = "chrome"                        # the debug Chrome not reachable: one episode for these sources
-CHROME_SOURCES = ("jst", "dy")
+CHROME_SOURCES = ("jst", "dy", "fxg", "xhs")
+LOGIN_OP = "login_check"                 # 抖店 / 千帆's hourly check (``sweep_login``; platforms.LOGIN_OP)
+LOGIN_CHAT = "prm:login-check"           # its relay job's chat id: no WeChat chat, no creator, never a draft
+LOGIN_SEC = 3600                         # at most once an hour
+LOGIN_FIRST_SEC = 300                    # a bot that never asked: the first check this long after its start
+LOGIN_AT = "login_check_at"              # prm_meta: when the last check was asked for
+LOGIN_SOURCES = {"dy": "fxg", "xhs": "xhs"}   # the CLI's platform -> the source
 AT_ONCE = ("login", "wall", "wrong_account", "old", "token")
 REMINDER = "还没恢复："
 
-NAMES = {"jst": "聚水潭", "dy": "百应私信", "site": "选款网站", CHROME: "调试 Chrome"}
-STOPS = {"jst": "寄样单状态读不了", "dy": "达人在百应的私信读不了", "site": "达人在选款网站上选的款取不回来"}
-SHORT = {"jst": "聚水潭", "dy": "百应"}
+NAMES = {"jst": "聚水潭", "dy": "百应私信", "site": "选款网站", "fxg": "抖店", "xhs": "千帆", CHROME: "调试 Chrome"}
+STOPS = {"jst": "寄样单状态读不了", "dy": "达人在百应的私信读不了", "site": "达人在选款网站上选的款取不回来",
+         "fxg": "抖店的商品、专属链接做不了", "xhs": "千帆的商品、渠道品做不了"}
+SHORT = {"jst": "聚水潭", "dy": "百应", "fxg": "抖店", "xhs": "千帆"}
 TEXTS = {
     ("jst", "login"): ("聚水潭掉线了（登录失效）", "到那台电脑的调试 Chrome 里重新登录聚水潭"),
     ("jst", "wall"): ("聚水潭要验证（滑块 / 短信）", "到调试 Chrome 里点一下"),
@@ -83,10 +95,21 @@ TEXTS = {
     ("site", "unreachable"): ("选款网站连不上", "看一下网站开着没有、那台电脑能不能上网"),
     ("site", "old"): ("选款网站取不了（worker 太旧）", "更新那台电脑上的代码，再重启 worker"),
     ("site", "error"): ("选款网站连着几轮没取成", "看一下网站和 worker 的选款网站设置"),
+    ("fxg", "login"): ("抖店掉线了（登录失效）", "到调试 Chrome 里重新登录抖店"),
+    ("fxg", "wall"): ("抖店要验证（滑块 / 短信）", "到调试 Chrome 里点一下"),
+    ("fxg", "wrong_account"): ("抖店登录的不是我们的店铺", "到调试 Chrome 里换回我们的店铺"),
+    ("fxg", "old"): ("抖店读不了（抖音命令行太旧、没装好）", "更新那台电脑上的代码，再重启 worker"),
+    ("fxg", "error"): ("抖店连着几轮没读成", "到调试 Chrome 里看一眼抖店的页面"),
+    ("xhs", "login"): ("千帆掉线了（登录失效）", "到调试 Chrome 里重新登录小红书千帆"),
+    ("xhs", "wall"): ("千帆要验证（滑块 / 短信）", "到调试 Chrome 里点一下"),
+    ("xhs", "wrong_account"): ("千帆登录的不是我们的店铺", "到调试 Chrome 里换回我们的店铺"),
+    ("xhs", "old"): ("千帆读不了（小红书命令行太旧、没装好）", "更新那台电脑上的代码，再重启 worker"),
+    ("xhs", "error"): ("千帆连着几轮没读成", "到调试 Chrome 里看一眼千帆的页面"),
 }
 CHROME_HEAD = "调试 Chrome 连不上"
 CHROME_TODO = "在那台电脑上双击「启动调试Chrome」"
-RECOVERED = {"jst": "聚水潭恢复了", "dy": "百应私信恢复了", "site": "选款网站恢复了", CHROME: "调试 Chrome 恢复了"}
+RECOVERED = {"jst": "聚水潭恢复了", "dy": "百应私信恢复了", "site": "选款网站恢复了", "fxg": "抖店恢复了", "xhs": "千帆恢复了",
+             CHROME: "调试 Chrome 恢复了"}
 
 # the CLIs' own codes for a debug Chrome they cannot reach (jushuitan-engineering NO_BROWSER, douyin-engineering
 # CDP_UNREACHABLE), as the stop's message carries them (platforms._exit_problem: the first [CODE] line of stderr)
@@ -107,7 +130,7 @@ def _stop(stopped) -> tuple:
 
 
 def jst_reason(stopped: Optional[dict]) -> Optional[str]:
-    """The 聚水潭 round's reason (None: through; "": says nothing)."""
+    """The 聚水潭 round's reason (None: through; "": says nothing); 抖店 / 千帆's login check reads the same way."""
     if stopped is None:
         return None
     verdict, message = _stop(stopped)
@@ -323,6 +346,67 @@ class PageAlerts:
         except Exception:
             logger.exception("PRM: 掉线提醒: the reminders could not be looked at")
             return 0
+
+    # ── 抖店 / 千帆: the hourly login check (PrmService.tick, on_result) ──
+
+    def sweep_login(self) -> Optional[int]:
+        """Once an hour (LOGIN_SEC; the first LOGIN_FIRST_SEC after a start of a bot that never asked), one job asks the
+        worker whether 抖店 and 千帆 still answer (``meta.op`` LOGIN_OP): one at a time (the last one still queued or
+        running: none), when it was last asked kept in prm_meta.  Returns the job id when one was queued.  Never
+        raises."""
+        if not self.on:
+            return None
+        svc = self._service
+        try:
+            if not self._active():
+                return None
+            now = self._clock()
+            store, relay = svc.store, svc._relay
+            try:
+                last = float(store.meta_value(LOGIN_AT) or "")
+            except ValueError:
+                last = None
+            due = (min(last, now) + LOGIN_SEC) if last is not None else svc._started + LOGIN_FIRST_SEC
+            if now < due or relay.store.latest_open(LOGIN_CHAT) is not None:
+                return None
+            store.set_meta_value(LOGIN_AT, now)
+            from ..relay.store import PRM
+            _, job_id = relay.submit(LOGIN_CHAT, LOGIN_CHAT, "看一眼抖店和千帆还登录着没有", kind=PRM,
+                                     meta={"op": LOGIN_OP}, fresh=True, input_closed=True)
+        except Exception:
+            logger.exception("PRM: 掉线提醒: the 抖店 / 千帆 login check could not be asked for")
+            return None
+        logger.info("PRM: job #%d asks whether 抖店 and 千帆 still answer (掉线提醒)", job_id)
+        return job_id
+
+    def on_login(self, job: dict, meta: dict) -> bool:
+        """The worker's answer to a login check (``platforms.check_login_result``): each platform it has a CLI for is a
+        round of its source (``jst_reason``); the job as a whole stopped (the lock, a cancel), failed (a worker too old
+        for it: 「任务里没有达人编号」, or anything else), lost: nothing.  The job then keeps only the verdicts."""
+        from . import platforms
+        status = job["status"]
+        if status in ("pending", "running"):
+            return True
+        found: dict = {}
+        if status == "done":
+            try:
+                answer = platforms.check_login_result(json.loads(job.get("result_text") or ""))
+            except (ValueError, platforms.ActionError):
+                answer = None
+                logger.warning("PRM: 掉线提醒: the login check's answer could not be read")
+            if answer is not None and answer["stopped"] is None:
+                found = answer["platforms"]
+        elif status == "failed":
+            logger.info("PRM: 掉线提醒: login check #%d failed on the worker (an older worker?); nothing said", job["id"])
+        for platform, stopped in found.items():
+            self.note(LOGIN_SOURCES[platform], jst_reason(stopped))
+        try:
+            self._service._relay.store.replace_result(job["id"], json.dumps(
+                {"op": LOGIN_OP, "platforms": {p: (s or {}).get("verdict") or "ok" for p, s in found.items()}},
+                ensure_ascii=False))
+        except Exception:
+            logger.exception("PRM: 掉线提醒: login check #%d: its answer could not be cut to a summary", job["id"])
+        return True
 
     # ── the console (/api/prm) ────────────────────────────────────────────
 

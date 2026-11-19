@@ -133,7 +133,7 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
 from .group_link import GroupLinks, _why_core as waiting_core
 from .friend_add_wechat import FriendAddWechat
-from .page_alerts import PageAlerts, dy_reason, jst_reason
+from .page_alerts import LOGIN_OP as ALERT_LOGIN_OP, PageAlerts, dy_reason, jst_reason
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
 from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
@@ -4307,6 +4307,8 @@ class PrmService:
             return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
+        if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
+            return self.alerts.on_login(job, meta)
         try:
             party_id, deal_id = int(meta["party_id"]), int(meta["deal_id"])
         except (KeyError, TypeError, ValueError):
@@ -7289,9 +7291,10 @@ class PrmService:
         return True
 
     def _alert_sources(self) -> set:
-        """掉线提醒: the sources whose rounds run (PRM_SAMPLE_SYNC_MIN, PRM_BUYIN_SYNC_MIN, PRM_SAMPLE_SITE_MIN)."""
+        """掉线提醒: the sources whose rounds run (PRM_SAMPLE_SYNC_MIN, PRM_BUYIN_SYNC_MIN, PRM_SAMPLE_SITE_MIN; 抖店 and 千帆's
+        check whenever the switch is on)."""
         return ({"jst"} if self._sample_sync_sec > 0 else set()) | ({"dy"} if self._buyin_sec > 0 else set()) | (
-            {"site"} if self.sample_site.enabled else set())
+            {"site"} if self.sample_site.enabled else set()) | {"fxg", "xhs"}      # (抖店 / 千帆: the hourly check)
 
     def _alert_jst(self, result: Optional[dict], stopped: Optional[dict], meta: dict) -> None:
         """掉线提醒 (PRM_WECHAT_ALERTS): how the 聚水潭 round went: its asked orders' stop, else, for ``meta.mine``, why
@@ -8721,6 +8724,7 @@ class PrmService:
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
         self.sample_site.sweep_tiers()                 # PRM_SAMPLE_SITE_TIERS (co-pilot): one 档位 looked up (when due)
+        self.alerts.sweep_login()                      # PRM_WECHAT_ALERTS: do 抖店 / 千帆 still answer (once an hour)
         now = self._clock()
         if now - self._last_retention >= RETENTION_CHECK_SEC:
             self._last_retention = now

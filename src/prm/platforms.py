@@ -4786,3 +4786,82 @@ _EXECUTES = {
     "jst": lambda a, c, p, r, rec, ctx: _execute_jst(a, c, p, r, rec, ctx.get("catalog")),
 }
 _SYNCS = {"xhs": _sync_xhs, "dy": _sync_dy, "tb": _sync_tb}
+
+
+# ── 掉线提醒的登录检查（PRM_WECHAT_ALERTS, 2026-11-19; src/prm/page_alerts.py） ──────────────────────────────
+# 抖店 and 千帆 have no round of their own: once an hour the bot asks the worker to read one row of each one's on-sale
+# list (the catalogue's own read commands, one request each, read-only), only to see that its page still answers: a
+# login lapsed (77), a risk check (76), another shop (79), the debug Chrome not reachable.  Nothing of the rows is kept.
+LOGIN_OP = "login_check"
+LOGIN_PLATFORMS = ("dy", "xhs")             # 抖店 (the dy CLI's fxg commands) and 千帆 (the xhs CLI)
+LOGIN_STOPS = ("login", "wall", "wrong_account", "invalid", "unavailable", "busy", "cancelled", "error")
+LOGIN_GAP_SEC = 3.0                         # between the two reads
+
+
+def login_check_argv(cfg: dict, platform: str) -> list:
+    """One request of the catalogue's read command (``_sync_dy`` / ``_sync_xhs``), one row: `dy fxg products
+    --page-size=1 --max-pages=1` (the shop checked, 79, when the config names it) / `xhs items --tab=shelf
+    --page-size=1` (one page by default)."""
+    if platform == "dy":
+        shop = [f"--expect-shop-id={cfg['dy_expect_shop_id']}"] if cfg.get("dy_expect_shop_id") else []
+        return [cfg["node"], CLI_FILES["dy"], "fxg", "products", "--page-size=1", "--max-pages=1", *shop]
+    return [cfg["node"], CLI_FILES["xhs"], "items", "--tab=shelf", "--page-size=1"]
+
+
+def login_result(**fields) -> dict:
+    """The answer of a login-check job: ``platforms`` {platform: {"stopped": None | {"verdict", "exit_code",
+    "message"}}} for each one this computer has a CLI for (the others are not there), ``stopped`` for the job as a whole
+    (the CLI lock not had, a cancel)."""
+    out = {"version": 1, "op": LOGIN_OP, "platforms": {}, "stopped": None, "checked_at": time.time()}
+    out.update(fields)
+    return out
+
+
+def login_check(cfg: dict, *, heartbeat=None, sleep: Optional[Callable[[float], None]] = None,
+                gap: Optional[float] = None) -> dict:
+    """Does each of LOGIN_PLATFORMS' pages still answer (``login_result``)?  One read each (``login_check_argv``),
+    ``gap`` seconds between the two, interrupted when the job is cancelled; nothing is tried again."""
+    sleep = sleep or time.sleep
+    gap = LOGIN_GAP_SEC if gap is None else gap
+    out = login_result()
+    for platform in LOGIN_PLATFORMS:
+        if platform not in cfg.get("dirs", {}):
+            continue
+        if out["platforms"]:
+            sleep(gap)
+        run = run_cli(login_check_argv(cfg, platform), cfg["dirs"][platform],
+                      timeout=cfg.get("preview_timeout_sec", PREVIEW_TIMEOUT_SEC), env=cli_env(cfg),
+                      heartbeat=heartbeat, interruptible=True)
+        data = parse_json(run.stdout)
+        if run.exit_code == 0 and not run.error and not run.stopped and isinstance(data, dict):
+            out["platforms"][platform] = {"stopped": None}
+            continue
+        if run.stopped == "cancelled":
+            verdict = "cancelled"
+        else:
+            verdict = _EXIT_VERDICT.get(run.exit_code) or ("invalid" if run.exit_code == 2 else "error")
+        failed = run.exit_code or run.error or run.stopped
+        out["platforms"][platform] = {"stopped": {"verdict": verdict, "exit_code": run.exit_code,
+                                                  "message": _exit_problem(run) if failed else "命令没有输出 JSON"}}
+        if verdict == "cancelled":
+            break
+    out["checked_at"] = time.time()
+    return out
+
+
+def check_login_result(value) -> dict:
+    """The worker's answer to a login-check job, checked (``ActionError`` when it is none): ``{"platforms":
+    {platform: None | stop}, "stopped": None | stop}``, a stop's verdict known (else ``error``), its message short."""
+    if not isinstance(value, dict) or value.get("op") != LOGIN_OP:
+        raise _err("bad_result", "登录检查的结果格式不对")
+
+    def stop(raw) -> Optional[dict]:
+        if not isinstance(raw, dict):
+            return None
+        code = raw.get("exit_code")
+        return {"verdict": raw.get("verdict") if raw.get("verdict") in LOGIN_STOPS else "error",
+                "exit_code": code if _is_int(code) else None, "message": _clip(raw.get("message") or "", 300)}
+
+    found = value.get("platforms") if isinstance(value.get("platforms"), dict) else {}
+    return {"platforms": {p: stop(found[p].get("stopped")) for p in LOGIN_PLATFORMS if isinstance(found.get(p), dict)},
+            "stopped": stop(value.get("stopped"))}

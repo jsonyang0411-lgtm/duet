@@ -432,3 +432,115 @@ def test_the_console_says_what_is_down_since_when_and_whether_the_admin_was_told
     assert down == [{"source": "jst", "name": "聚水潭", "reason": "login", "since": since, "rounds": 1, "told_at": since},
                     {"source": "dy", "name": "百应私信", "reason": "no_tab", "since": clock.now, "rounds": 1,
                      "told_at": None}]
+
+
+# ── 抖店 / 千帆: the hourly login check (second step) ────────────────────
+
+from platform_fakes import rule  # noqa: E402
+from test_prm_platform_worker import fake_claude, mac, node  # noqa: E402,F401  (fixtures)
+from test_prm_worker import bot, run_one, worker, workspace  # noqa: E402,F401  (fixtures)
+
+
+def login_round(d, answers=None, *, ok=True, error="", stopped=None):
+    """The hourly check is due, the worker answers ``answers`` {platform: reason or None} (one missing: no CLI there)."""
+    d.clock.now += HOUR + 1
+    assert d.prm.alerts.sweep_login() is not None
+    stops = {None: None, **JST, "browser": stop("error", "退出码 1（失败或结果未知）：[CDP_UNREACHABLE] cannot reach the Chrome "
+                                                         "debugging endpoint http://127.0.0.1:9222 (fetch failed)", 1)}
+    found = {p: {"stopped": stops[r]} for p, r in (answers or {}).items()}
+    answer(d, "login_check", platforms.login_result(platforms=found, stopped=stopped), ok=ok, error=error)
+
+
+def test_the_check_runs_once_an_hour_one_job_at_a_time_and_only_with_the_switch_on(desk, clock, tmp_path):
+    assert desk.prm.alerts.sweep_login() is None                  # (the first one 5 minutes after the start)
+    clock.now += pa.LOGIN_FIRST_SEC
+    job = desk.prm.alerts.sweep_login()
+    assert job is not None and desk.prm.alerts.sweep_login() is None
+    assert json.loads(desk.relay.store.get(job)["meta"]) == {"op": "login_check"}     # (no model, no creator)
+    clock.now += 2 * HOUR
+    assert desk.prm.alerts.sweep_login() is None                  # (the last one still open: none)
+    answer(desk, "login_check", platforms.login_result(platforms={"dy": {"stopped": None}}))
+    assert desk.prm.alerts.sweep_login() is not None              # (an hour since it was asked)
+    off = make(clock, tmp_path / "off", prm_wechat_alerts="off")
+    clock.now += 2 * HOUR
+    assert off.prm.alerts.sweep_login() is None
+    off.prm.tick()
+    assert not [j for j in off.relay.store.list_jobs(limit=20) if j["chat_id"] == pa.LOGIN_CHAT]
+    off.stop()
+
+
+def test_a_shop_logged_out_is_told_at_once_and_its_recovery_after(desk):
+    login_round(desk, {"dy": "login", "xhs": None})
+    assert told(desk) == ["抖店掉线了（登录失效）：抖店的商品、专属链接做不了\n到调试 Chrome 里重新登录抖店"]
+    login_round(desk, {"dy": None, "xhs": "wall"})
+    assert told(desk)[1:] == ["抖店恢复了", "千帆要验证（滑块 / 短信）：千帆的商品、渠道品做不了\n到调试 Chrome 里点一下"]
+    login_round(desk, {"dy": None, "xhs": "wrong_account"})
+    assert told(desk)[-1] == "千帆登录的不是我们的店铺：千帆的商品、渠道品做不了\n到调试 Chrome 里换回我们的店铺"
+    job = [j for j in desk.relay.store.list_jobs(limit=20) if j["chat_id"] == pa.LOGIN_CHAT][0]
+    assert json.loads(desk.relay.store.get(job["id"])["result_text"]) == {
+        "op": "login_check", "platforms": {"dy": "ok", "xhs": "wrong_account"}}      # (only the verdicts kept)
+
+
+def test_the_debug_chrome_gone_is_still_one_line_with_the_shops_in_it(desk):
+    jst_round(desk, "browser")
+    login_round(desk, {"dy": "browser", "xhs": "browser"})
+    jst_round(desk, "browser")
+    assert told(desk) == ["调试 Chrome 连不上：聚水潭、抖店、千帆都读不了\n在那台电脑上双击「启动调试Chrome」"]
+    login_round(desk, {"dy": "browser", "xhs": "browser"})
+    assert len(told(desk)) == 1
+
+
+def test_no_cli_there_a_worker_too_old_the_lock_busy_or_a_cancel_say_nothing(desk):
+    login_round(desk, {})                                          # (no 抖店 / 千帆 CLI on that computer)
+    login_round(desk, ok=False, error="任务里没有达人编号")          # (a worker from before the check)
+    login_round(desk, ok=False, error="任务里没有达人编号")
+    login_round(desk, {}, stopped=stop("busy", "平台命令行的锁一直没等到"))
+    login_round(desk, {"dy": "busy"})
+    login_round(desk, {"dy": "busy"})
+    assert told(desk) == [] and desk.prm.alerts.status() == {"down": []}
+
+
+def test_the_worker_reads_one_row_of_each_on_sale_list(node):  # noqa: F811
+    node.rules([rule(["fxg", "products"], {"rows": [{"productId": "1"}], "complete": False}),
+                rule(["items"], {"items": [], "complete": False})])
+    cfg = platforms.config(node.settings(dy_expect_shop_id="1000001"))
+    slept = []
+    out = platforms.login_check(cfg, sleep=slept.append)
+    argv = [c["argv"] for c in node.calls()]
+    assert argv == [["bin/dy.mjs", "fxg", "products", "--page-size=1", "--max-pages=1", "--expect-shop-id=1000001"],
+                    ["bin/xhs.mjs", "items", "--tab=shelf", "--page-size=1"]]
+    assert slept == [platforms.LOGIN_GAP_SEC] and not any("--execute" in a for a in argv)
+    assert out["platforms"] == {"dy": {"stopped": None}, "xhs": {"stopped": None}}
+
+
+@pytest.mark.parametrize("exit_code, stderr, verdict", [
+    (77, "[NOT_LOGGED_IN] 抖店没登录\n", "login"), (76, "[RISK_CONTROL] 验证\n", "wall"), (79, "[WRONG_SHOP] 不对\n", "wrong_account"),
+    (2, "[USAGE] 不认识的参数\n", "invalid"), (1, "[CDP_UNREACHABLE] cannot reach the Chrome debugging endpoint\n", "error")])
+def test_the_checks_failures_and_how_the_bot_reads_them(node, exit_code, stderr, verdict):
+    node.rules([rule(["fxg", "products"], stderr=stderr, exit=exit_code)])
+    cfg = platforms.config(node.settings(xhs=""))
+    out = platforms.login_check(cfg, sleep=lambda s: None)
+    assert list(out["platforms"]) == ["dy"] and len(node.calls()) == 1
+    checked = platforms.check_login_result(json.loads(json.dumps(out)))
+    assert checked["platforms"]["dy"]["verdict"] == verdict and checked["stopped"] is None
+    want = {"login": "login", "wall": "wall", "wrong_account": "wrong_account", "invalid": "old", "error": "browser"}
+    assert pa.jst_reason(checked["platforms"]["dy"]) == want[verdict]
+    odd = platforms.check_login_result({"op": "login_check", "platforms": {"dy": {"stopped": {"verdict": "boom"}},
+                                                                         "tb": {"stopped": None}, "xhs": "x"}})
+    assert odd == {"platforms": {"dy": {"verdict": "error", "exit_code": None, "message": ""}}, "stopped": None}
+    with pytest.raises(platforms.ActionError):
+        platforms.check_login_result({"op": "sample_status"})
+
+
+def test_end_to_end_the_real_worker_answers_the_check_without_the_model(worker, bot, mac):  # noqa: F811
+    bot.prm.alerts.on = True                                       # (PRM_WECHAT_ALERTS=on)
+    bot.prm.store.set_meta_value(pa.LOGIN_AT, 1.0)                 # (the last check long ago: one is due)
+    mac.node.rules([rule(["fxg", "products"], stderr="[NOT_LOGGED_IN] 抖店没登录\n", exit=77),
+                    rule(["items"], {"items": [], "complete": False})])
+    assert bot.prm.alerts.sweep_login() is not None
+    run_one(worker, bot, mac.settings)
+    assert mac.claude.calls() == []                                # no model
+    assert [c["argv"][1:3] for c in mac.node.calls()] == [["fxg", "products"], ["items", "--tab=shelf"]]
+    assert (mac.home / "platform" / "cli.lock").exists()           # under the platform CLI lock
+    down = bot.prm.alerts.status()["down"]
+    assert [(d["source"], d["reason"]) for d in down] == [("fxg", "login")] and down[0]["told_at"]
