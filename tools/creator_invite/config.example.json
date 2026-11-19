@@ -83,12 +83,13 @@
     "late_fans": 1000000,
     "late_level": 5,
     "late_price": 600,
-    "own_label_min": 40,
+    "_own_label": "a. 她自己的牌子：默认 0 = 不看（主卖服装的自己的牌子是普通候选：店里卖得最好的达人主要卖的就是她自己的服装线）；一个牌子占 90% 以上、或者占一半以上而主卖配饰 / 箱包 / 不是服装的，照样不发",
+    "own_label_min": 0,
+    "own_label_generic": ["家", "服饰", "女装", "服装", "studio", "official"],
     "single_brand_out": 90,
     "company_words": "商贸|贸易|商行|有限公司",
     "hold_brand_unknown": true,
     "hold_lv2": true,
-    "late_last": true,
     "force_ids": [],
     "portraits_file": ""
   }

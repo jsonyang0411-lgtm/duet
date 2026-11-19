@@ -92,17 +92,36 @@ def test_the_score_the_late_ones_and_the_groups_are_make_onlys():
 
 # ── the rules read by eye on 2026-11-19 (proposals) ─────────────────────────
 
-def test_a_her_own_label_is_out_when_brand_and_name_share_a_word():
-    assert decide(pc("dy_own001", nickname="小鹿穿搭日记", brand_top="小鹿家", brand_top_share=45.0)) == (
-        "out", "own_label", "她自己的牌子：卖得最多的「小鹿家」占 45%，和她的名字都有「小鹿」")
-    assert decide(pc("dy_own002", nickname="mia的衣橱", brand_top="ＭＩＡ STUDIO", brand_top_share=41.0))[1] == "own_label", \
-        "case and full width folded"
-    assert decide(pc("dy_own003", nickname="小鹿穿搭日记", brand_top="小鹿家", brand_top_share=39.9))[0] == "send", "under 40 %"
-    assert decide(pc("dy_own004", nickname="ab的衣橱", brand_top="AB牌", brand_top_share=60.0))[0] == "send", "two letters: no word"
-    assert decide(pc("dy_own005", nickname="小雨", brand_top="小鹿家", brand_top_share=60.0))[0] == "send", "one character: no word"
-    assert decide(pc("dy_own006", nickname="Luna0921", brand_top="luna", brand_top_share=40.0))[1] == "own_label"
-    assert decide(pc("dy_own007", nickname="小鹿穿搭日记", brand_top="小鹿家", brand_top_share=45.0), own_label_min=0)[0] == "send", \
-        "0 = the rule is off"
+@pytest.mark.parametrize("nickname, brand", [
+    ("林知夏Summer", "林知夏"), ("Zuvo真", "ZUVO"), ("杭州VELTA", "VELTA"), ("K9 MODA｜阿桃", "K 9 MODA"),
+    ("QWEX小屋的mini阿福", "QWEX"), ("小鹿穿搭日记", "小鹿家"), ("mia的衣橱", "ＭＩＡ STUDIO"),
+], ids=["cjk", "latin-run", "after-cjk", "spaces-and-separators", "latin-then-cjk", "generic-word", "full-width"])
+def test_a_her_own_label_when_turned_on_is_her_brands_whole_name_in_her_nickname(nickname, brand):
+    """Finding 10 (review 2026-11-19), made strict; off by default (the operator, 2026-11-19: an own clothing label is
+    an ordinary candidate)."""
+    c = pc("dy_own001", nickname=nickname, brand_top=brand, brand_top_share=45.0)
+    assert decide(c) == ("send", "", ""), "off by default: own_label_min 0"
+    assert decide(c, own_label_min=40)[:2] == ("out", "own_label")
+    assert decide(c, own_label_min=46)[0] == "send", "under the share"
+
+
+@pytest.mark.parametrize("nickname, brand", [
+    ("Michelle的穿搭", "ELLE"), ("Jessica日常", "Vanessa Bruno"), ("Yolanda衣橱", "E·LAND"), ("江南小美", "江南布衣"),
+    ("上海阿姨穿搭", "上海滩"), ("小美1999", "1999"), ("Caroline", "LIN STUDIO"), ("ab的衣橱", "AB"), ("小雨", "小鹿家"),
+], ids=["part-of-a-latin-word", "other-name", "part-of-a-word", "two-shared-cjk", "place-name", "digits-only",
+        "generic-stripped-part-of-a-word", "two-letters", "one-character"])
+def test_a_no_own_label_for_a_part_of_a_word_a_shared_place_name_or_a_bare_number(nickname, brand):
+    c = pc("dy_own002", nickname=nickname, brand_top=brand, brand_top_share=60.0)
+    assert decide(c, own_label_min=40)[0] == "send", (nickname, brand)
+
+
+def test_a_the_match_itself():
+    g = PICKS["own_label_generic"]
+    assert tool.own_label_match("小鹿家", "小鹿穿搭日记", g) == "小鹿", "家 is a generic word"
+    assert tool.own_label_match("K 9 MODA", "K9 MODA｜阿桃", g) == "k9moda"
+    assert tool.own_label_match("ELLE", "elle的衣橱 michelle", g) == "elle", "a whole run anywhere in the nickname counts"
+    assert tool.own_label_match("ELLE", "Michelle的穿搭", g) == ""
+    assert tool.own_label_match("", "小鹿穿搭", g) == "" and tool.own_label_match("2024", "2024穿搭", g) == ""
 
 
 def test_b_one_brand_at_90_percent_is_out_whatever_its_name():
@@ -150,7 +169,8 @@ def test_f_the_late_ones_go_after_every_send_and_earlier_plans_come_first():
     assert d["dy_both"]["plan_id"] == "P20261118-1000-aaaa" and d["dy_both"]["nickname"] == "两份清单都有", "the earlier plan's row"
     assert (d["dy_o_late"]["decision"], d["dy_n_lv5"]["decision"]) == ("late", "late")
     assert [r for r in picked["order"] if d[r]["decision"] != "send"] == ["dy_o_late", "dy_n_lv5"]
-    assert tool.pick_day([new], set(), {**PICKS, "late_last": False}, {})["order"].index("dy_n_lv5") < 5
+    with pytest.raises(tool.ToolError):                      # (finding 11: late ones always go last; no switch)
+        tool.load_picks({"late_last": False})
 
 
 def test_the_ledger_drop_ids_and_force_ids():

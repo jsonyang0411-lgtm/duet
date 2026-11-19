@@ -182,12 +182,14 @@ DEFAULT_PICKS = {
     "jst_price_max": 250, "jst_fans_min": 300000,           # 只在聚水潭找到的：件单价 ≥ 250、粉丝 < 30 万的不发
     "late_fans": 1000000, "late_level": 5, "late_price": 600,   # 最后发：粉丝 100 万以上、正好 LV5、件单价 600 以上
     # 2026-11-19 人眼看的（提议，要确认）
-    "own_label_min": 40.0,                                  # a. 最大的牌子和昵称有一样的字、占 ≥ 它：她自己的牌子，不发（0 = 不看）
+    # a. 她自己的牌子（最大的牌子整个名字在她的昵称里，见 own_label_match）、占 ≥ 它：不发。默认 0 = 不看（运营 2026-11-19：
+    #    主卖服装的自己的牌子是普通候选——店里卖得最好的达人 79% 卖的是她自己的服装线）；要打开就写一个比例（比如 40）
+    "own_label_min": 0.0,
+    "own_label_generic": ["家", "服饰", "女装", "服装", "studio", "official"],   # 比名字时牌子里可以去掉的字
     "single_brand_out": 90.0,                               # b. 一个牌子占 ≥ 它：不发，不管叫什么（0 = 不看）
     "company_words": "商贸|贸易|商行|有限公司",             # c. 名字像公司号的不发（"" = 不看；工作室 / Studio / 主理人 / 私服 是要的）
     "hold_brand_unknown": True,                             # d. 品牌集中度不知道：再问一次百应，还不知道就等人定
     "hold_lv2": True,                                       # e. LV2 那一组不自己发，等人定
-    "late_last": True,                                      # f. 「最后发」的排在所有要发的后面
     "force_ids": [],                                        # 运营说要发的抖音号：不看上面的规则（台账、rules.drop_ids 照旧）
     "portraits_file": "",                                   # 品牌集中度的存档（"" = <home>/portraits/portraits.json，make_only 读的那份）
 }
@@ -491,7 +493,7 @@ def load_picks(raw) -> dict:
     for key, high in (("min_level", 8), ("crowd_out_level", 8), ("late_level", 8), ("fans_min", 10 ** 10),
                       ("fans_need_sales_below", 10 ** 10), ("jst_fans_min", 10 ** 10), ("late_fans", 10 ** 10)):
         p[key] = _number(p, key, p[key], 0, high, integer=True)
-    for key in ("accessory_words", "out_crowds"):
+    for key in ("accessory_words", "out_crowds", "own_label_generic"):
         if not isinstance(p[key], list) or not all(isinstance(w, str) and w.strip() for w in p[key]):
             raise ToolError(f"配置 picks.{key} 要是一串字", EXIT_USAGE)
     for key in ("sells_other", "company_words"):
@@ -500,7 +502,7 @@ def load_picks(raw) -> dict:
         except re.error as e:
             raise ToolError(f"配置 picks.{key} 不是正则表达式：{e}", EXIT_USAGE)
         p[key] = str(p[key] or "")
-    for key in ("hold_brand_unknown", "hold_lv2", "late_last"):
+    for key in ("hold_brand_unknown", "hold_lv2"):
         _flag(p, key, "picks")
     if not isinstance(p["force_ids"], list) or not all(isinstance(x, str) and AWEME_ID.match(x) for x in p["force_ids"]):
         raise ToolError("配置 picks.force_ids 要是抖音号的列表", EXIT_USAGE)
@@ -1926,8 +1928,8 @@ def run_markdown(summary: dict) -> str:
 DECISIONS = ("send", "late", "held", "out")
 PICK_GROUPS = ("dy", "lv3", "jst", "lv2")                  # make_only's files, in the order they were sent
 PORTRAITS = "portraits.json"
-_CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
-_LATIN_RUN = re.compile(r"[a-z0-9]+")
+_CJK = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_NOT_NAME = re.compile("[^a-z0-9\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")   # spaces, dots, separators, emoji …
 
 
 def _num(value) -> Optional[float]:
@@ -2081,22 +2083,43 @@ def _fold(text) -> str:
     return unicodedata.normalize("NFKC", str(text or "")).casefold()
 
 
-def shared_token(a, b) -> str:
-    """The longest run ``a`` and ``b`` both hold, case and full width folded: 2 or more CJK characters, or 3 or more
-    Latin letters / digits ("" = none)."""
-    a, b = _fold(a), _fold(b)
-    best = ""
-    for runs, least in ((_CJK_RUN.findall(a), 2), (_LATIN_RUN.findall(a), 3)):
-        for run in runs:
-            for i in range(len(run) - least + 1):
-                j = i + least
-                if run[i:j] not in b:
-                    continue
-                while j < len(run) and run[i:j + 1] in b:
-                    j += 1
-                if j - i > len(best):
-                    best = run[i:j]
-    return best
+def label_key(text) -> str:
+    """A name as rule (a) compares it: case and width folded (NFKC), only its CJK characters and Latin letters / digits
+    kept (spaces, dots, 「·」「｜」, emoji … dropped: 「K 9 MODA」 and 「K9 MODA｜阿桃」 meet)."""
+    return _NOT_NAME.sub("", _fold(text))
+
+
+def _enough(key: str) -> bool:
+    """A name long enough to say whose it is: 2 CJK characters or 3 Latin letters; a name of digits only never."""
+    if not key or key.isdigit():
+        return False
+    return len(_CJK.findall(key)) >= 2 or len(re.findall(r"[a-z]", key)) >= 3
+
+
+def own_label_match(brand, nickname, generic=()) -> str:
+    """Rule (a)'s strict match: the brand's WHOLE name (or it without the ``generic`` words: 家、服饰、studio …) appears in
+    the nickname, both as ``label_key`` makes them; a part that starts or ends with a Latin letter / digit must not run
+    on into more letters / digits of the nickname (「elle」 in 「michelle」 is no match: a whole run only).  The part that
+    matched, "" when none does."""
+    nick = label_key(nickname)
+    full = label_key(brand)
+    stripped = full
+    for word in generic:
+        w = label_key(word)
+        if w:
+            stripped = stripped.replace(w, "")
+    for key in dict.fromkeys([full, stripped]):
+        if not _enough(key):
+            continue
+        at = nick.find(key)
+        while at >= 0:
+            before = nick[at - 1] if at > 0 else ""
+            after = nick[at + len(key)] if at + len(key) < len(nick) else ""
+            if not (re.match(r"[a-z0-9]", key[0]) and re.match(r"[a-z0-9]", before)) and \
+                    not (re.match(r"[a-z0-9]", key[-1]) and re.match(r"[a-z0-9]", after)):
+                return key
+            at = nick.find(key, at + 1)
+    return ""
 
 
 def proposal_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> tuple:
@@ -2105,9 +2128,10 @@ def proposal_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> tuple:
     share, name, _ = pick_brand(c, portraits)
     if share is not None and picks["single_brand_out"] and share >= picks["single_brand_out"]:
         return "single_brand_out", f"近 30 天 {share:g}% 是同一个牌子（{name or '?'}）：只带一个牌子"
-    token = shared_token(name, c.get("nickname")) if name else ""
-    if share is not None and token and picks["own_label_min"] and share >= picks["own_label_min"]:
-        return "own_label", f"她自己的牌子：卖得最多的「{name}」占 {share:g}%，和她的名字都有「{token}」"
+    if share is not None and name and picks["own_label_min"] and share >= picks["own_label_min"]:
+        token = own_label_match(name, c.get("nickname"), picks["own_label_generic"])
+        if token:
+            return "own_label", f"她自己的牌子：卖得最多的「{name}」占 {share:g}%，她的名字里就有「{token}」"
     m = re.search(picks["company_words"], str(c.get("nickname") or "")) if picks["company_words"] else None
     if m:
         return "company", f"像公司号（名字里有「{m.group(0)}」）"
@@ -2118,7 +2142,7 @@ def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), ask
     """(decision, rule, why) for one creator of a plan; ``asked_again``: the ones whose brand concentration this day
     run asked for once more already."""
     aweme = str(c.get("aweme_id") or "")
-    late = is_late(c, picks) and picks["late_last"]
+    late = is_late(c, picks)
     if aweme in drop_ids:
         return "out", "drop_ids", "手动排除（rules.drop_ids）"
     if aweme in picks["force_ids"]:
