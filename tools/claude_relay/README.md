@@ -159,6 +159,7 @@ python3 tools/claude_relay/peek.py read <名字或 ref> [--last 30] [--before <�
    - `assets/`：样品图、brief 等素材。Claude 可以在草稿里列出要随回复发出的文件，只有这个目录里的文件会被传回 Windows。
    - `inbox/`：达人发来的图片和文件，worker 自动下载到 `inbox/job-<编号>/`，7 天后删除。
    - 这四个文件夹都要是真的文件夹，不能是软链接（比如把共用的 `kb/` 链进来）：起草的 Claude 只能用业务资料目录里面的文件，链接指到的地方它读不到。有软链接时 worker 不接达人草稿，`--check` 的 `prm_workspace` 一行会写出是哪个、用什么命令换成真的文件夹。
+   - `.prm_db`（2026-11-19）：这些案卷属于机器人的哪个数据库（一行编号，worker 自己写，0600）。案卷按合作单编号起名，机器人要是开在一个空的数据库上，编号从 1 重新开始，别的达人的事就会写进原来那几位的案卷。所以新版机器人在每个 prm 任务里带上数据库的编号和最大的合作单编号（`meta.prm_db`，`/relay/health` 也有，`features` 里有 `prm_db:1`），worker 在动任何案卷以前核对：对得上照常做；对不上的任务（起草、清理案卷、平台动作、选款网站、做手卡都算）不跑模型、不写文件，任务失败，合作单上写「没动案卷：这台电脑的案卷属于另一个机器人数据库：先核对 webot.exe 是不是从原来的文件夹启动的（合作单编号有没有从 1 重新开始）；确实换了新库，就把案卷目录里的 .prm_db 删掉再来」（平台动作是「没有执行…平台没有动」，机器人不会自己再派）。还没有 `.prm_db` 时，第一个任务写上它：案卷最大的编号不超过机器人知道的最大合作单编号才写；超过了（案卷编到 47 号、机器人只有 3 位达人）也不做，写「没动案卷：案卷目录里的案卷编到了 47 号，机器人的数据库只有 3 位达人…」。旧版机器人的任务不带编号：worker 什么都不查，和以前一样。业务资料目录换电脑时 `.prm_db` 跟着一起拷（`windows-worker.md` 第四节）；只有确定换了新数据库、旧案卷也处理好了才删它。`--check` 有一行 `case files' bot database (.prm_db): marker <前 8 位|none>; bot <前 8 位>, max_party N; case files up to K; verdict: match | would adopt … | MISMATCH … | case files beyond the bot's parties …`，旧版机器人时是「the bot does not send a database identity…」。
 2. 在 `~/.claude-relay/config.json` 里加：
    ```
    "prm_workspace": "~/Documents/prm_workspace",

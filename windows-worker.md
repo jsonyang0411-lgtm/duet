@@ -86,6 +86,9 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 - 新的 `webot.exe` 一定从同一个文件夹启动：机器人的数据库在它旁边的 `data\` 里（`data\prm.db`），设置是它旁边的 `.env`。在别的文件夹（另一份仓库、另一个 `dist\`）里打包的，先把旧的 `webot.exe` 改个名留着，把新的拷进原来那个文件夹，再从那里启动。
 - 重启以后对一遍：合作单还是那么多张，新草稿的编号接着原来的往下排。
 - 要是合作单又从 1 号开始，或者管理员的微信里一下子来了很多条「已自动接群…（N 号，新开的）」，就是机器人在用空的数据库：马上停掉写草稿的 worker（Ctrl+C，在 Mac 上的也一样），控制台和微信里都别批准草稿，再停掉机器人、从原来的文件夹启动 EXE。
+- worker 自己也会挡（2026-11-19 起，机器人和 worker 都要是这以后的版本）：机器人的数据库有一个自己的编号，每个草稿任务都带着它；worker 第一次接到它时把编号写进业务资料目录里的 `.prm_db`（一行字），以后只做这个数据库的任务。别的数据库来的任务（起草、清理案卷、平台动作、选款网站、做手卡都算）一律不做：不跑模型、不动案卷，合作单上（平台动作在「待审批」那一份上）写「草稿没写成：没动案卷：这台电脑的案卷属于另一个机器人数据库：先核对 webot.exe 是不是从原来的文件夹启动的（合作单编号有没有从 1 重新开始）；确实换了新库，就把案卷目录里的 .prm_db 删掉再来」。还没有 `.prm_db`、案卷却比机器人的达人多（比如案卷编到 47 号、机器人只有 3 位达人）也不做：「没动案卷：案卷目录里的案卷编到了 47 号，机器人的数据库只有 3 位达人：多半是机器人开在了空的或别的数据库上…」。看到这两句就照上一条办（停 worker、别批准、从原来的文件夹启动 EXE）；机器人回到原来的数据库，任务自己就又能做了，`.prm_db` 不用动。
+- 什么时候删 `.prm_db`：只有确定是故意换了新数据库（新的 `prm.db` 要一直用下去），而且旧的案卷已经移走（或者确定要接着用）的时候；删了以后下一个任务把新库的编号写进去。别为了让报错消失去删它：删了它，这个保护就没了。
+- `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` 的「case files' bot database (.prm_db)」那一行写着现在的情况：`match`（对得上）、`would adopt`（还没有 `.prm_db`，下一个任务会写）、`MISMATCH`（另一个数据库的案卷）、`case files beyond the bot's parties`（案卷比机器人的达人多）；机器人是旧版时写「the bot does not send a database identity」，那时 worker 和以前一样什么都不查。
 
 ## 三、在那台电脑上跑一遍的清单
 
@@ -93,7 +96,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 
 | # | 做什么 | 应该看到什么 |
 |---|---|---|
-| 1 | `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` | `claude: …\claude.exe (2.1.327 …)`；`git bash (Claude Code's hooks): C:\Program Files\Git\bin\bash.exe`；`prm_workspace: C:\…`；`kinds: prm`；`prm drafts' model (prm_provider): DeepSeek deepseek-flash[1m] … key file …: found`；`bot http://127.0.0.1:8790: ok (job kinds: admin,prm)`；`bot keeps the other model's picture drafts waiting (health 'hold'): yes`。整个输出里的中文不是乱码，没有密钥 |
+| 1 | `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` | `claude: …\claude.exe (2.1.327 …)`；`git bash (Claude Code's hooks): C:\Program Files\Git\bin\bash.exe`；`prm_workspace: C:\…`；`kinds: prm`；`prm drafts' model (prm_provider): DeepSeek deepseek-flash[1m] … key file …: found`；`bot http://127.0.0.1:8790: ok (job kinds: admin,prm)`；`bot keeps the other model's picture drafts waiting (health 'hold'): yes`；`case files' bot database (.prm_db): … verdict: match`（刚拷过来、还没接过任务时是 `would adopt`；`MISMATCH` 或 `beyond` 就照第二节第 5 条先停下来）。整个输出里的中文不是乱码，没有密钥 |
 | 2 | 再双击一次 `start-prm-worker.cmd`（第一个开着） | 第二个窗口先写「still holds its lock; waiting up to 60 s」，过一分钟写「another worker doing prm is already running」、退出；第一个照常 |
 | 3 | 关掉第一个以外的窗口。在 Git Bash 里，到仓库目录，把业务资料目录换成你的：<br>`echo '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"deals/2.md"},"cwd":"C:/Users/<你>/prm_workspace"}' \| PRM_WORKSPACE='C:/Users/<你>/prm_workspace' PRM_PARTY_ID=1 PRM_JOB_ID=7 python -X utf8 tools/claude_relay/worker.py --prm-hook; echo "exit $?"` | `exit 2`，上面一行是中文的原因（「Read 在 deals/ 里只能用这位达人自己的案卷 deals/1.md…」），不是乱码 |
 | 4 | 同一条命令，`file_path` 依次换成 `deals/1.md`、`kb/合作政策.md` | `exit 0`，没有输出 |
@@ -123,7 +126,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 
 | Mac 上 | Windows 上 | 是什么，为什么要拷 |
 |---|---|---|
-| `prm_workspace/`（整个：`kb/`、`deals/`、`assets/`；`inbox/` 可以不要） | 第二节的 `prm_workspace` | 知识库、**每位达人的案卷**、素材、商品目录（`kb/products.json`、`products.md`）。案卷不拷，草稿就从零开始 |
+| `prm_workspace/`（整个：`kb/`、`deals/`、`assets/`、`.prm_db`；`inbox/` 可以不要） | 第二节的 `prm_workspace` | 知识库、**每位达人的案卷**、素材、商品目录（`kb/products.json`、`products.md`）。案卷不拷，草稿就从零开始。`.prm_db`（点开头的文件，Finder 里默认看不到：打压缩包时整个文件夹一起打就带上了）记着这些案卷属于机器人的哪个数据库，跟着案卷走（第二节第 5 条）：Windows 上的 worker 照样只做那个数据库的任务 |
 | `~/.claude-relay/platform/ledger/` | `%USERPROFILE%\.claude-relay\platform\ledger\` | 平台动作的执行台账：一个批准号只执行一次，靠的就是它 |
 | `~/.claude-relay/platform/creator-invites/` | `…\platform\creator-invites\` | 邀约台账、清单、follow 的状态：发过卡的人不会再发 |
 | `~/.claude-relay/platform/draft-context/` | `…\platform\draft-context\` | 她发过的照片和对图记忆、对图单（7 天） |
@@ -139,7 +142,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 ### Windows → Mac（退回旧路径）
 
 1. Windows 上在窗口里 Ctrl+C 停掉 worker，等到「worker stopped」；`%USERPROFILE%\.claude-relay\outbox-prm\` 要是空的。把开机启动的快捷方式拿掉。
-2. 反过来拷：至少 `prm_workspace\deals\`（Windows 上更新过的案卷）、`platform\ledger\`、`platform\creator-invites\`、`platform\draft-context\`、`platform\sample-site\`；`kb\` 和 `assets\` 要是在 Windows 上改过也拷回去。
+2. 反过来拷：至少 `prm_workspace\deals\`（Windows 上更新过的案卷）和 `prm_workspace\.prm_db`、`platform\ledger\`、`platform\creator-invites\`、`platform\draft-context\`、`platform\sample-site\`；`kb\` 和 `assets\` 要是在 Windows 上改过也拷回去。`.prm_db` 在 Windows 的资源管理器里看得见，和案卷一起拷；Mac 上原来那个和它一样就不用管，不一样就说明两边对着的不是同一个机器人数据库，先停下来查（第二节第 5 条）。
 3. Mac 的 config.json 里 `prm_provider.enabled` 是 `false`（或者整段删掉）：草稿又由 Claude 写，命令行、环境、提示和以前一字不差。
 4. Mac 上把 `start-prm-worker.command` 加回登录项、双击启动；`python3 tools/claude_relay/worker.py --check --kinds prm` 看一眼。
 5. 只想退回 Claude、worker 留在 Windows：Windows 的 config.json 里 `prm_provider.enabled` 改成 `false`、重启 worker（第二节第 4 条）。这要那台电脑上有 Claude 的登录，没有就按上面整个退回 Mac。
