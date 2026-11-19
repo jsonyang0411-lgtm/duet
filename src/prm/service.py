@@ -7292,9 +7292,9 @@ class PrmService:
 
     def _alert_sources(self) -> set:
         """掉线提醒: the sources whose rounds run (PRM_SAMPLE_SYNC_MIN, PRM_BUYIN_SYNC_MIN, PRM_SAMPLE_SITE_MIN; 抖店 and 千帆's
-        check whenever the switch is on)."""
+        check and the drafts worker itself whenever the switch is on)."""
         return ({"jst"} if self._sample_sync_sec > 0 else set()) | ({"dy"} if self._buyin_sec > 0 else set()) | (
-            {"site"} if self.sample_site.enabled else set()) | {"fxg", "xhs"}      # (抖店 / 千帆: the hourly check)
+            {"site"} if self.sample_site.enabled else set()) | {"fxg", "xhs", "worker"}   # (the hourly check; the worker)
 
     def _alert_jst(self, result: Optional[dict], stopped: Optional[dict], meta: dict) -> None:
         """掉线提醒 (PRM_WECHAT_ALERTS): how the 聚水潭 round went: its asked orders' stop, else, for ``meta.mine``, why

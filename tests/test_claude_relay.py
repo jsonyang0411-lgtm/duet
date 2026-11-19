@@ -374,6 +374,21 @@ class TestWorkerKinds:
         clock.now += 2
         assert relay.worker_kinds() == ["admin"]                         # the prm worker stopped
 
+    def test_when_a_kind_was_last_heard_from_is_what_worker_kinds_reads(self, relay, clock):
+        """掉线提醒 (2026-11-19): ``kind_seen`` is the time a worker of the kind was last heard from (None: never)."""
+        assert relay.kind_seen("prm") is None
+        relay.note_worker(None, kinds=("prm",))
+        assert relay.kind_seen("prm") == clock.now and relay.kind_seen("admin") is None
+        clock.now += 100
+        relay.note_worker(None, kinds=("admin",))
+        assert relay.kind_seen("prm") == clock.now - 100 and relay.kind_seen("admin") == clock.now
+        relay.register_kind("prm", lambda job: True)
+        _, job_id = relay.submit("wxid_creator", "wxid_creator", "你好", kind="prm", meta={"party_id": 1}, fresh=True)
+        assert relay.next_job(0, ("prm",))["id"] == job_id
+        clock.now += 60
+        relay.heartbeat(job_id, {})                                       # (a long job's heartbeat)
+        assert relay.kind_seen("prm") == clock.now
+
     def test_a_long_jobs_heartbeats_and_result_keep_its_kind(self, relay, clock):
         relay.register_kind("prm", lambda job: True)
         _, job_id = relay.submit("wxid_creator", "wxid_creator", "你好", kind="prm", meta={"party_id": 1}, fresh=True)

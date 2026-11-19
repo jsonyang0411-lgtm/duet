@@ -342,7 +342,8 @@ class BotConfig:
     prm_wechat_commands: str = "off"
     # 掉线提醒 (src/prm/platform_alerts.py, 2026-11-19; the user: 「那个网页一掉线就发个微信通知我」): "on": a platform round
     # the bot runs already (聚水潭 sample status PRM_SAMPLE_SYNC_MIN, 百应私信 PRM_BUYIN_SYNC_MIN, 选款网站
-    # PRM_SAMPLE_SITE_MIN; 抖店 and 千帆 by an hourly read-only check of their own) that could not read its page is told
+    # PRM_SAMPLE_SITE_MIN; 抖店 and 千帆 by an hourly read-only check of their own; the drafts worker not heard from for
+    # 10 minutes) that could not read its page is told
     # once in the admin's chat (ADMIN_WXID): a login lapsed,
     # a risk check, another account, a CLI or worker too old at once; the debug Chrome not reachable (one line for both
     # pages), the 私信 tab closed and other failures after 2 rounds in a row.  Reminded every 4 hours (never 23:00-08:00

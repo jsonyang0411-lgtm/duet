@@ -14,7 +14,15 @@ Sources: the rounds the bot runs already, never a platform call of its own (``no
   job of its own (``sweep_login``, ``meta.op`` LOGIN_OP, like the sample-status round: no model, one at a time, when
   it last went kept in prm_meta) asks the worker to read one row of each one's on-sale list under its platform CLI
   lock (``platforms.login_check``: the catalogue's read commands, read-only); a platform the worker has no CLI for is
-  not in the answer and says nothing, nor does a worker too old for the job.
+  not in the answer and says nothing, nor does a worker too old for the job;
+- ``worker``: the drafts worker itself (the worst case on a PC nobody sits at: no round reports anything then).  Each
+  sweep reads when a worker taking prm jobs was last heard from (``ClaudeRelay.kind_seen("prm")``: the time the relay
+  keeps per job kind for the console's ``worker_kinds`` / 「Mac 还没表示能写草稿」: it asked for prm jobs, or sent a
+  heartbeat or the result of one).  Not heard for WORKER_ABSENT_SEC (never heard counts too): ``absent``, told at
+  once; never judged absent in the first WORKER_ABSENT_SEC after the bot's start (the worker gets that long to show
+  up); heard again: recovered.  While it is absent no round runs, so no platform line comes of the missing rounds (a
+  round queued and never taken stays queued: no answer, nothing noted; a job a dying worker left running becomes
+  ``lost``, which says nothing either).
 
 Each answer is one reason (``jst_reason`` / ``dy_reason`` / ``site_reason``; None: the round went through; "": it says
 nothing, a cancel or the CLI lock busy).  A login lapsed, a risk check, another account, a CLI or worker too old, the
@@ -61,7 +69,10 @@ RESTART_GRACE_SEC = 600                  # a reminder overdue at a restart waits
 ROUND_SEC = 30                           # the reminders are looked at this often
 BEIJING = timezone(timedelta(hours=8))
 
-SOURCES = ("jst", "dy", "site", "fxg", "xhs")
+SOURCES = ("jst", "dy", "site", "fxg", "xhs", "worker")
+WORKER = "worker"                        # the drafts worker not heard from (``_judge_worker``)
+WORKER_KIND = "prm"                      # the relay's job kind of the drafts worker
+WORKER_ABSENT_SEC = 600                  # not heard from this long: absent (and never judged so this soon after a start)
 CHROME = "chrome"                        # the debug Chrome not reachable: one episode for these sources
 CHROME_SOURCES = ("jst", "dy", "fxg", "xhs")
 LOGIN_OP = "login_check"                 # 抖店 / 千帆's hourly check (``sweep_login``; platforms.LOGIN_OP)
@@ -70,12 +81,13 @@ LOGIN_SEC = 3600                         # at most once an hour
 LOGIN_FIRST_SEC = 300                    # a bot that never asked: the first check this long after its start
 LOGIN_AT = "login_check_at"              # prm_meta: when the last check was asked for
 LOGIN_SOURCES = {"dy": "fxg", "xhs": "xhs"}   # the CLI's platform -> the source
-AT_ONCE = ("login", "wall", "wrong_account", "old", "token")
+AT_ONCE = ("login", "wall", "wrong_account", "old", "token", "absent")
 REMINDER = "还没恢复："
 
-NAMES = {"jst": "聚水潭", "dy": "百应私信", "site": "选款网站", "fxg": "抖店", "xhs": "千帆", CHROME: "调试 Chrome"}
+NAMES = {"jst": "聚水潭", "dy": "百应私信", "site": "选款网站", "fxg": "抖店", "xhs": "千帆", WORKER: "写草稿的 worker",
+         CHROME: "调试 Chrome"}
 STOPS = {"jst": "寄样单状态读不了", "dy": "达人在百应的私信读不了", "site": "达人在选款网站上选的款取不回来",
-         "fxg": "抖店的商品、专属链接做不了", "xhs": "千帆的商品、渠道品做不了"}
+         "fxg": "抖店的商品、专属链接做不了", "xhs": "千帆的商品、渠道品做不了", WORKER: "草稿不写了，平台也读不了"}
 SHORT = {"jst": "聚水潭", "dy": "百应", "fxg": "抖店", "xhs": "千帆"}
 TEXTS = {
     ("jst", "login"): ("聚水潭掉线了（登录失效）", "到那台电脑的调试 Chrome 里重新登录聚水潭"),
@@ -105,11 +117,12 @@ TEXTS = {
     ("xhs", "wrong_account"): ("千帆登录的不是我们的店铺", "到调试 Chrome 里换回我们的店铺"),
     ("xhs", "old"): ("千帆读不了（小红书命令行太旧、没装好）", "更新那台电脑上的代码，再重启 worker"),
     ("xhs", "error"): ("千帆连着几轮没读成", "到调试 Chrome 里看一眼千帆的页面"),
+    (WORKER, "absent"): ("写草稿的 worker 没在线", "到那台电脑上看一下 worker 的窗口；关了就双击「启动PRM-Worker」"),
 }
 CHROME_HEAD = "调试 Chrome 连不上"
 CHROME_TODO = "在那台电脑上双击「启动调试Chrome」"
 RECOVERED = {"jst": "聚水潭恢复了", "dy": "百应私信恢复了", "site": "选款网站恢复了", "fxg": "抖店恢复了", "xhs": "千帆恢复了",
-             CHROME: "调试 Chrome 恢复了"}
+             WORKER: "写草稿的 worker 恢复了", CHROME: "调试 Chrome 恢复了"}
 
 # the CLIs' own codes for a debug Chrome they cannot reach (jushuitan-engineering NO_BROWSER, douyin-engineering
 # CDP_UNREACHABLE), as the stop's message carries them (platforms._exit_problem: the first [CODE] line of stderr)
@@ -319,8 +332,9 @@ class PageAlerts:
     # ── the reminders (PrmService.tick) ───────────────────────────────────
 
     def sweep(self, now: Optional[float] = None) -> int:
-        """Each episode whose reminder is due is told again (``REMINDER``), the next one REMIND_SEC on (out of the
-        quiet hours).  Returns how many.  Never raises."""
+        """Is the drafts worker there (``_judge_worker``)?  Then each episode whose reminder is due is told again
+        (``REMINDER``), the next one REMIND_SEC on (out of the quiet hours).  Returns how many reminders.  Never
+        raises."""
         if not self.on:
             return 0
         now = self._clock() if now is None else now
@@ -330,6 +344,7 @@ class PageAlerts:
         try:
             if not self._active():
                 return 0
+            self._judge_worker(now)
             told = 0
             with self._lock:
                 state = self._load()
@@ -346,6 +361,24 @@ class PageAlerts:
         except Exception:
             logger.exception("PRM: 掉线提醒: the reminders could not be looked at")
             return 0
+
+    def _judge_worker(self, now: float) -> None:
+        """The drafts worker: heard from within WORKER_ABSENT_SEC (``ClaudeRelay.kind_seen(WORKER_KIND)``) → there
+        (its episode, if any, recovers); not heard so long, or never, and the bot has run that long → ``absent``.  Only
+        a change is noted (the state is not written every sweep).  A relay that keeps no such time: nothing."""
+        seen_of = getattr(self._service._relay, "kind_seen", None)
+        if not callable(seen_of):
+            return
+        seen = seen_of(WORKER_KIND)
+        there = seen is not None and now - float(seen) < WORKER_ABSENT_SEC
+        if not there and now - float(self._service._started) < WORKER_ABSENT_SEC:
+            return                                     # (the worker gets that long after a start to show up)
+        with self._lock:
+            down = WORKER in self._load()["src"]
+        if there and down:
+            self.note(WORKER, None)
+        elif not there and not down:
+            self.note(WORKER, "absent")
 
     # ── 抖店 / 千帆: the hourly login check (PrmService.tick, on_result) ──
 

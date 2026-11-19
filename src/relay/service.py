@@ -530,6 +530,12 @@ class ClaudeRelay:
         if job is not None:
             self._saw_kinds((job.get("kind") or ADMIN,))
 
+    def kind_seen(self, kind: str) -> Optional[float]:
+        """When a worker doing ``kind`` was last heard from this run (this relay's clock; None: never): the time
+        ``worker_kinds`` reads (it asked for the kind, or sent a heartbeat or the result of a job of it).  掉线提醒's
+        check that the drafts worker is there reads it (src/prm/page_alerts.py, ``kind_seen("prm")``)."""
+        return self._kinds_seen.get(kind)
+
     def worker_kinds(self) -> list[str]:
         """The job kinds some worker on the Mac does: heard from within KINDS_WINDOW_SEC (in JOB_KINDS order)."""
         now = self._clock()

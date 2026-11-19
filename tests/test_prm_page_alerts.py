@@ -68,10 +68,14 @@ def clock():
     return Clock(1_800_000_000.0)                    # 2027-01-15 16:00 Beijing time
 
 
-def make(clock, tmp_path, *, review="off", store=None, relay_store=None, **prm):
+def make(clock, tmp_path, *, review="off", store=None, relay_store=None, live_worker=True, **prm):
+    """The Desk with these switches; ``live_worker``: a drafts worker is always heard from (the relay's last-seen time
+    of the prm kind is now), so only the platform sources speak; False: the relay's own record of it."""
     settings = {**ON, **prm}
     d = Desk(clock, tmp_path, review=review, store=store or PrmStore(":memory:"),
              relay_store=relay_store or RelayStore(":memory:"), **settings)
+    if live_worker:
+        d.relay.kind_seen = lambda kind: d.clock.now if kind == "prm" else None
     return d
 
 
@@ -544,3 +548,78 @@ def test_end_to_end_the_real_worker_answers_the_check_without_the_model(worker, 
     assert (mac.home / "platform" / "cli.lock").exists()           # under the platform CLI lock
     down = bot.prm.alerts.status()["down"]
     assert [(d["source"], d["reason"]) for d in down] == [("fxg", "login")] and down[0]["told_at"]
+
+
+# ── the drafts worker itself (third step) ────────────────────────────────
+
+WORKER_LINE = "写草稿的 worker 没在线：草稿不写了，平台也读不了\n到那台电脑上看一下 worker 的窗口；关了就双击「启动PRM-Worker」"
+
+
+def worker_asks(d, kinds=("prm",)):
+    """The worker asks the relay for jobs of ``kinds`` (what GET /relay/next tells it: X-Relay-Kinds)."""
+    d.relay.note_worker(None, kinds=kinds)
+
+
+def test_a_worker_never_heard_is_told_once_ten_minutes_after_the_start_and_its_return_too(clock, tmp_path):
+    d = make(clock, tmp_path, live_worker=False)
+    clock.now += pa.WORKER_ABSENT_SEC - 1
+    assert told(d) == []                                         # (the worker gets 10 minutes after a start)
+    clock.now += 31
+    assert told(d) == [WORKER_LINE]
+    clock.now += 2 * HOUR
+    assert told(d) == [WORKER_LINE]                              # (one message per episode)
+    assert [(x["source"], x["reason"]) for x in d.prm.alerts.status()["down"]] == [("worker", "absent")]
+    clock.now = d.prm.alerts._load()["ep"]["worker"]["remind_at"] + 31
+    assert told(d)[-1] == "还没恢复：" + WORKER_LINE
+    worker_asks(d, ("admin",))                                    # (a cc worker alone writes no draft)
+    clock.now += 31
+    assert len(told(d)) == 2
+    worker_asks(d)
+    clock.now += 31
+    assert told(d)[-1] == "写草稿的 worker 恢复了" and d.prm.alerts.status() == {"down": []}
+    d.stop()
+
+
+def test_a_worker_gone_quiet_for_ten_minutes_is_told_and_its_heartbeats_keep_it_there(clock, tmp_path):
+    d = make(clock, tmp_path, live_worker=False)
+    worker_asks(d)
+    clock.now += pa.WORKER_ABSENT_SEC - 31
+    assert told(d) == []
+    worker_asks(d)                                               # (it asks again: there)
+    clock.now += pa.WORKER_ABSENT_SEC - 1
+    assert told(d) == []
+    clock.now += 31
+    assert told(d) == [WORKER_LINE]
+    d.stop()
+
+
+def test_while_the_worker_is_away_the_rounds_queued_and_never_taken_raise_no_platform_line(clock, tmp_path):
+    d = make(clock, tmp_path, live_worker=False)
+    for _ in range(6):                                           # (hours: each round is queued, nobody takes it)
+        clock.now += HOUR + 1
+        d.prm.sweep_sample_status()
+        d.prm.sweep_buyin()
+        d.prm.sample_site.sweep()
+        d.prm.alerts.sweep_login()
+        told(d)
+    assert told(d)[0] == WORKER_LINE and set(told(d)) <= {WORKER_LINE, "还没恢复：" + WORKER_LINE}
+    assert [x["source"] for x in d.prm.alerts.status()["down"]] == ["worker"]
+    pending = [j for j in d.relay.store.list_jobs(limit=50) if j["status"] == "pending"]
+    assert len(pending) == 4                                     # (one round of each, waiting: never a second)
+    d.stop()
+
+
+def test_a_told_worker_episode_survives_a_restart_and_its_recovery_is_told(clock, tmp_path):
+    store, relay_store = PrmStore(":memory:"), RelayStore(":memory:")
+    d = make(clock, tmp_path, live_worker=False, store=store, relay_store=relay_store)
+    clock.now += pa.WORKER_ABSENT_SEC + 1
+    assert told(d) == [WORKER_LINE]
+    d.stop()
+    clock.now += HOUR
+    d = make(clock, tmp_path, live_worker=False, store=store, relay_store=relay_store)
+    clock.now += pa.WORKER_ABSENT_SEC + 1                         # (still away after the new start's 10 minutes)
+    assert told(d) == []                                         # (told already: not again)
+    worker_asks(d)
+    clock.now += 31
+    assert told(d) == ["写草稿的 worker 恢复了"]
+    d.stop()
