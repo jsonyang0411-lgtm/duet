@@ -39,7 +39,9 @@
       "names": {},
       "descs": {},
       "min_stock": 1,
-      "extra_images": 4
+      "extra_images": 4,
+      "huopan_file": "",
+      "huopan_new_file": ""
     }
   },
   "prm_provider": {
