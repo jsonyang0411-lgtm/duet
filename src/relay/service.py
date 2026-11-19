@@ -51,6 +51,10 @@ logger = logging.getLogger(__name__)
 LOST_AFTER_SEC = 120        # a running job without a heartbeat for this long is lost
 ONLINE_WINDOW_SEC = 60      # the Mac is online if it asked for work within this time
 KINDS_WINDOW_SEC = 180      # a job kind is done on the Mac while a worker doing it was heard from within this time
+# Which PRM database the bot is on (``ClaudeRelay.prm_db``): the key in a prm job's meta and in GET /relay/health, and
+# the feature that says it is there (tools/claude_relay/worker.py PRM_DB_KEY / PRM_DB_FEATURE, the same words)
+PRM_DB_KEY = "prm_db"
+PRM_DB_FEATURE = "prm_db:1"
 MAX_AGE_SEC = 300           # older requests are history replayed at startup, not orders
 RETRY_SEND_SEC = 30         # wait before sending a result again after a failed send
 TICK_SEC = 5
@@ -188,6 +192,11 @@ class ClaudeRelay:
         # The PRM service sets it: GET /relay/health then says ``"hold": true`` (it keeps a draft the Mac marks
         # ``hold`` waiting for a person, src/prm/result.py ``HOLD_HEALTH_KEY``); without PRM the answer is as before.
         self.keeps_hold = False
+        # The PRM service sets it (``PrmStore.db_identity``, 2026-11-19): every prm job handed out carries its
+        # database's identity (``meta.prm_db``, ``next_job``) and GET /relay/health says it (``prm_db``,
+        # PRM_DB_FEATURE in ``features``): the worker refuses the jobs of another database than the one its case
+        # files belong to.  None without PRM: nothing of it.
+        self.prm_db: Optional[Callable[[], dict]] = None
         # What the Mac worker said it offers (X-Relay-Projects on GET /relay/next).
         self._worker_projects: list[str] | None = None
         self._worker_default = ""
@@ -873,6 +882,18 @@ class ClaudeRelay:
         """Where the relay keeps files: the workers' result files (``outfiles/job-<id>/``), the held attachments."""
         return self._files_dir
 
+    def prm_db_identity(self) -> Optional[dict]:
+        """The PRM database's identity as the workers get it (``{"id", "max_party"}``, read now), None without PRM.  One
+        that cannot be read is given with an empty id: the worker refuses such a job rather than run it unchecked."""
+        if self.prm_db is None:
+            return None
+        try:
+            given = self.prm_db()
+            return {"id": str(given["id"]), "max_party": int(given["max_party"])}
+        except Exception as e:                           # (a database closed while stopping, say)
+            logger.warning("CLAUDE_RELAY: the PRM database's identity could not be read (%s)", e)
+            return {"id": "", "max_party": 0}
+
     def mac_online(self) -> bool:
         return bool(self._last_seen) and self._clock() - self._last_seen < ONLINE_WINDOW_SEC
 
@@ -888,8 +909,12 @@ class ClaudeRelay:
                 job = self._store.claim_next(self._clock(), kinds)
                 if job is not None:
                     logger.info("CLAUDE_RELAY: #%d (%s) went to the Mac", job["id"], job.get("kind", ADMIN))
+                    meta = job_meta(job)
+                    identity = self.prm_db_identity() if job.get("kind") == PRM else None
+                    if identity is not None:             # (only in what the worker gets: the stored job is as it was)
+                        meta = {**meta, PRM_DB_KEY: identity}
                     return {
-                        "id": job["id"], "kind": job.get("kind", ADMIN), "meta": job_meta(job),
+                        "id": job["id"], "kind": job.get("kind", ADMIN), "meta": meta,
                         "text": job["text"], "project": job["project"],
                         "session_id": job["session_id"], "created_at": job["created_at"],
                         "files": [{"id": f["id"], "name": f["name"], "size": f["size"]}

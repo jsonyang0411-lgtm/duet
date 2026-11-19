@@ -118,7 +118,7 @@ from typing import Callable, Optional
 
 from ..edge import text as edge_text
 from ..relay.attachments import KINDS as ATTACHMENT_KINDS, Held, attachment_kind
-from ..relay.service import KEEP_FILES_DAYS, MAX_AGE_SEC, job_meta
+from ..relay.service import KEEP_FILES_DAYS, MAX_AGE_SEC, PRM_DB_FEATURE, job_meta
 from ..relay.store import PRM
 from ..send.bubbles import typing_delay
 from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat
@@ -1725,6 +1725,13 @@ class PrmService:
             relay.keeps_hold = True
         self._store = store if store is not None else PrmStore(config.prm_db)
         self._store.seed_gates(gates.DEFAULT_GATES)
+        # ... and which database this is (2026-11-19): every prm job handed out carries its identity and GET
+        # /relay/health says it (PRM_DB_FEATURE): the worker refuses another database's jobs (its case files are
+        # deals/<party_id>.md)
+        if hasattr(relay, "prm_db"):
+            relay.prm_db = self._store.db_identity
+            if isinstance(features, list) and PRM_DB_FEATURE not in features:
+                features.append(PRM_DB_FEATURE)
         self._send = send
         self._send_file = send_file
         self._clock = clock
@@ -4314,8 +4321,10 @@ class PrmService:
             return self._on_platform_job(job, meta, now)
         if meta.get("op") == "purge":                       # the Mac's case file was cleaned (or not)
             if status in ("done", "failed", "lost"):
+                # (a failed one says why: the worker refused another bot database's clean-up, say)
+                said = job.get("result_text") or (_job_error(job) if status == "failed" else "")
                 self._store.add_event(deal_id, party_id, "purge_case",
-                                      {"ok": status == "done", "result": str(job.get("result_text") or "")[:200]},
+                                      {"ok": status == "done", "result": str(said or "")[:200]},
                                       actor="mac", now=now)
             return True
         # A job of a group whose link ended for her (``_group_closed``) that gives no draft: as one cancelled at the

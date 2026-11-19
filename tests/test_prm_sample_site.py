@@ -228,7 +228,7 @@ def test_a_round_is_asked_once_an_interval_and_one_at_a_time(bot, clock):
     first = bot.prm.sample_site.sweep()
     assert first is not None and bot.prm.sample_site.sweep() is None  # one job at a time
     job = bot.worker_takes()
-    assert job["meta"] == {"op": "site_pull", "acks": []}
+    assert job["meta"] == {"op": "site_pull", "acks": [], "prm_db": bot.prm.store.db_identity()}   # (2026-11-19)
     assert bot.relay.store.get(job["id"])["chat_id"] == sample_site.SYNC_CHAT
     bot.finish(job["id"], pull_answer())
     assert bot.prm.sample_site.sweep() is None                        # not before the interval is over
@@ -877,7 +877,7 @@ def answer_lookup(b, **kw):
     """The worker takes the look-up job and answers it."""
     job = b.worker_takes()
     assert job["meta"] == {"op": "tier_lookup", "platform": kw.get("platform", "DY"),
-                           "account": kw.get("account", ACCOUNT)}, job["meta"]
+                           "account": kw.get("account", ACCOUNT), "prm_db": b.prm.store.db_identity()}, job["meta"]
     b.finish(job["id"], lookup_answer(**kw))
     return job
 

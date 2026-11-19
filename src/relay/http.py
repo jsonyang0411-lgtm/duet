@@ -8,7 +8,10 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        job, a cc task too, to any worker; "operator_files": the channel below
                                        is there, the worker asks before it sends a photo sheet; "features":
                                        what else it knows, ``ClaudeRelay.features``, e.g. "dy.channel_goods:1"
-                                       — an older bot answers without either)
+                                       — an older bot answers without either; with PRM on also "prm_db":
+                                       {"id", "max_party"}, its database's identity, and "prm_db:1" in
+                                       "features": every prm job's meta carries it too, the worker checks it
+                                       against the case files' .prm_db)
     GET  /relay/next?wait=25           a job, or 204 after ``wait`` seconds without one
                                        (headers X-Relay-Projects: JSON list of aliases, X-Relay-Default;
                                        X-Relay-Kinds: "admin,prm" = the job kinds this worker does,
@@ -56,6 +59,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..edge import http as edge_http
 from . import peek
+from .service import PRM_DB_KEY
 from .store import ADMIN, KINDS
 
 logger = logging.getLogger(__name__)
@@ -144,6 +148,9 @@ class _RelayHandler(BaseHTTPRequestHandler):
                       "features": [str(f) for f in getattr(self.relay, "features", None) or []]}
             if getattr(self.relay, "keeps_hold", False) is True:     # (the PRM service: a Mac's ``hold`` draft waits)
                 answer["hold"] = True
+            identity = self.relay.prm_db_identity() if hasattr(self.relay, "prm_db_identity") else None
+            if identity is not None:                     # (PRM on: which database its jobs come from)
+                answer[PRM_DB_KEY] = identity
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)

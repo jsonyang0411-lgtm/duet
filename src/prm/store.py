@@ -34,7 +34,8 @@
                     invite it is (``invited``, from the Mac's invite ledger match), the message ids handled, when
                     she and our side last wrote and up to when her lines are answered, how many contact cards came
                     in a conversation that is not ours (never their values); src/prm/service.py
-``prm_meta``        small values the service keeps over a restart (when the sync last asked)
+``prm_meta``        small values the service keeps over a restart (when the sync last asked); ``db_id``: this
+                    database's own random id, made once (``db_identity``: the worker refuses another database's jobs)
 ``friend_adds``     加百应达人微信 (PRM_FRIEND_ADD, src/prm/friend_adds.py): a creator's contact left in 百应, one record
                     each (one per 百应 message): her 抖音号 and nickname, the full 微信号 / 手机号 (the only place they
                     are kept, cleared later; ``masked`` stays), the greeting, the remark (备注) she gets in our WeChat and
@@ -94,6 +95,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -531,6 +533,11 @@ ATTENTION_CHARS = 600       # all of them, as the console shows them
 # (2026-11-09).  It confirms no hat for PRM_DRAFT_CONTEXT: that is the console's 「对过图了」 (``photo_confirmations``).
 DRAFT_NOTE_CHARS = 300
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+# Which PRM database this is (2026-11-19): a random id made once in prm_meta (``db_identity``).  The worker keeps it
+# next to its case files (``deals/<party_id>.md``, tools/claude_relay/worker.py ``.prm_db``) and refuses the jobs of
+# another database: a bot started on an empty one numbers its creators from 1 again, and wrote other creators' events
+# into the case files of the first ones (2026-11-19).
+DB_ID_KEY = "db_id"
 
 
 class PartyError(ValueError):
@@ -688,7 +695,21 @@ class PrmStore:
                 columns = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            # this database's id: made once (a database from before it gets one on its first open), never changed
+            self._conn.execute("INSERT OR IGNORE INTO prm_meta (key, value) VALUES (?, ?)",
+                               (DB_ID_KEY, secrets.token_hex(16)))
             self._conn.commit()
+
+    def db_identity(self) -> dict:
+        """``{"id": <this database's id>, "max_party": <the highest party id it ever gave, 0 when none>}``: what every
+        prm job the relay hands out carries (``meta.prm_db``) and GET /relay/health says (src/relay/service.py
+        ``prm_db``).  The highest id ever given (sqlite_sequence, as AUTOINCREMENT keeps it), the highest row's too."""
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM prm_meta WHERE key = ?", (DB_ID_KEY,)).fetchone()
+            top = self._conn.execute("SELECT MAX(id) AS top FROM parties").fetchone()["top"]
+            seq = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'parties'").fetchone()
+        return {"id": str(row["value"]) if row else "",
+                "max_party": max(int(top or 0), int(seq["seq"] or 0) if seq else 0)}
 
     def seed_gates(self, defaults: dict) -> None:
         """``{kind: (window, min_unchanged, locked)}``: the gates a database does not have yet."""
