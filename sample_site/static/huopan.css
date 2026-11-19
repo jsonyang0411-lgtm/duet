@@ -1,0 +1,55 @@
+/* A catalogue made from the 货盘 (the catalogue picture creators get in WeChat):
+   each style's number, the groups (货盘 / 上新) and the search box. Linked only
+   by such a pick page; plain CSS for old WebViews, in site.css's colours. */
+
+/* 「货盘 05」 above the name, in the 货盘 picture's red */
+.hp-no { margin-bottom: 1px; color: #963428; font-size: 12px; font-weight: 700; line-height: 1.4; letter-spacing: 1px; }
+
+/* a group's heading (货盘 / 上新) */
+.grp { margin: 2px 2px 10px; font-size: 16px; font-weight: 700; }
+.hp-grp + .hp-grp .grp { margin-top: 8px; }
+
+/* the search / jump box (shown by huopan.js; without JS the page is the plain list) */
+.find[hidden], .find-x[hidden] { display: none; }
+.find { margin-top: 12px; }
+.find label { display: block; margin-bottom: 5px; color: #57524b; font-size: 14px; }
+.find-row { position: relative; }
+.find input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 44px 10px 12px;
+  border: 1px solid #d9d2c7;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 16px;            /* (16 px: iOS does not zoom in on it) */
+  -webkit-appearance: none;
+  appearance: none;
+}
+.find input:focus { outline: 0; border-color: #1f1d1a; }
+.find input::-webkit-search-cancel-button, .find input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+.find-x {
+  position: absolute;
+  right: 4px; top: 50%;
+  width: 36px; height: 36px;
+  margin-top: -18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.find-x:before, .find-x:after {
+  content: "";
+  position: absolute;
+  left: 17px; top: 10px;
+  width: 2px; height: 16px;
+  border-radius: 1px;
+  background: #8a837a;
+}
+.find-x:before { -webkit-transform: rotate(45deg); transform: rotate(45deg); }
+.find-x:after { -webkit-transform: rotate(-45deg); transform: rotate(-45deg); }
+.intro .find-msg { margin-top: 6px; color: #8a837a; font-size: 13px; }
+.find-msg:empty { display: none; }
+
+/* what the search leaves out */
+.card.hp-out, .hp-grp.hp-out { display: none; }

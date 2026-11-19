@@ -1,6 +1,7 @@
 """Make phone-width screenshots of every creator page with a fake catalogue
-(also a form error, the page without JS, 1280 px wide and an empty catalogue):
-the way to review a change to the pages.
+(also a form error, the page without JS, 1280 px wide and an empty catalogue;
+then the same catalogue with 货盘 numbers: the numbers, the 上新 group and the
+search box by number and by name): the way to review a change to the pages.
 
 Development tool (not needed on the server). Needs Playwright with chromium;
 Pillow draws the placeholder hats (solid squares without it). Uses only a
@@ -418,6 +419,28 @@ def main(argv=None):
             p3.screenshot(path=os.path.join(out_dir, "13-desktop.png"))
             print("saved 13-desktop.png")
             desk.close()
+
+            # the catalogue as the 货盘 source makes it: numbers, the last three in the 上新 group
+            styles = api.call("GET", "catalog")["styles"]
+            for n, style in enumerate(styles):
+                style["no"] = n + 1 if n < 6 else 25 + n - 6
+                if n >= 6:
+                    style["group"] = "上新"
+            api.call("PUT", "catalog", {"styles": styles})
+            hp = ctx.new_page()
+            hp.goto(base + "/s/" + api.call("POST", "links", {"ref": "demo:5", "max_items": 3})["token"])
+            hp.wait_for_load_state("networkidle")
+            shot(hp, "15-huopan.png")
+            hp.fill("#find-q", "5")
+            shot(hp, "15b-huopan-number.png")
+            hp.fill("#find-q", "贝雷")
+            shot(hp, "15c-huopan-name.png")
+            hp.fill("#find-q", "7")
+            shot(hp, "15d-huopan-not-there.png")
+            hp.fill("#find-q", "")
+            hp.locator(".grp").nth(1).scroll_into_view_if_needed()
+            hp.evaluate("window.scrollBy(0, -12)")
+            shot(hp, "15e-huopan-new-group.png")
 
             api.call("PUT", "catalog", {"styles": []})
             page2.goto(fresh)

@@ -31,7 +31,7 @@ from sample_site.forms import MESSAGES, PROVINCES, mask_receiver, normalise_phon
 from sample_site.security import safe_path, scrub
 
 from sample_site_fakes import (TOKEN, Client, checked_picks, details, fake_catalogue, hidden_fields,
-                               key_of, png_bytes, upload_fake_catalogue, visible_text)
+                               huopan_catalogue, key_of, png_bytes, upload_fake_catalogue, visible_text)
 
 SITE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_site")
 DAY = 86400.0
@@ -420,6 +420,60 @@ def test_a_style_shows_its_extra_pictures_whole_after_its_colours(shop):
     del body["styles"][0]["images"]
     assert shop.api("PUT", "catalog", body).code == 200                          # no style keeps them: pruned
     assert not {key_of(model), key_of(flat)} & set(shop.api("GET", "images").json()["keys"])
+
+
+def test_a_huopan_catalogue_shows_each_number_its_groups_and_the_search_box(shop):
+    """A catalogue made from the 货盘: each style has its number (「货盘 05」, the 上新 ones 「上新 25」, ``data-no``),
+    the groups come under their headings in the catalogue's order, the search box is there (``hidden`` till
+    huopan.js shows it; outside the form, never submitted) and the page links huopan.css / huopan.js.  The same page
+    of a catalogue without numbers has none of it: not a byte of the page changes (the fake catalogue's page)."""
+    plain = shop.get(path_of(new_link(shop))).text
+    for word in ("huopan", "data-no", "hp-no", "data-find", "data-grp", "货盘"):
+        assert word not in plain
+    assert plain.count('<div class="cards">') == 1
+    assert shop.api("PUT", "catalog", huopan_catalogue(shop.keys)).code == 200
+    got = shop.api("GET", "catalog").json()["styles"]
+    assert [(s.get("no"), s.get("group")) for s in got] == [(2, None), (5, None), (25, "上新")]
+    page = shop.get(path_of(new_link(shop))).text
+    assert re.findall(r'<article class="card" data-card data-style="(\w+)" data-no="(\d+)"', page) == [
+        ("T1001", "2"), ("T1002", "5"), ("T1003", "25")]
+    assert re.findall(r'<p class="hp-no">([^<]*)</p><h3 class="nm" id="s\d">([^<]*)</h3>', page) == [
+        ("货盘 02", "测试渔夫帽"), ("货盘 05", "测试棒球帽"), ("上新 25", "测试贝雷帽")]
+    assert re.findall(r'<div class="hp-grp" data-grp><h2 class="grp">([^<]*)</h2><div class="cards">'
+                      r'<article class="card" data-card data-style="(\w+)"', page) == [("货盘", "T1001"), ("上新", "T1003")]
+    box = page.split('<div class="find" data-find hidden>')[1].split("</section>")[0]
+    assert '<input id="find-q" type="search"' in box and "name=" not in box.split("</div></div>")[0]
+    assert 'placeholder="输入序号或款名，比如 5"' in box and 'data-find-clear aria-label="清空" hidden' in box
+    assert page.index("data-find") < page.index('id="pickform"')                # (Enter in it submits nothing)
+    assert '<link rel="stylesheet" href="%s">' % shop.app.static_urls["huopan_css"] in page
+    assert '<script src="%s" defer></script>' % shop.app.static_urls["huopan_js"] in page
+    for asset in ("huopan_css", "huopan_js"):
+        assert shop.get(shop.app.static_urls[asset]).code == 200
+    numbered = huopan_catalogue(shop.keys)
+    for style in numbered["styles"]:
+        style.pop("group", None)                                             # numbers without groups: one list
+    assert shop.api("PUT", "catalog", numbered).code == 200
+    page = shop.get(path_of(new_link(shop))).text
+    assert "data-grp" not in page and page.count('<div class="cards">') == 1 and "货盘 25" in page
+    assert "data-find" in page
+    # a submission's snapshot and her pages after it stay as they were
+    sub = submit(shop, path_of(new_link(shop, ref="deal:9")), ["T1003A-F"])
+    assert sub.code in (200, 303)
+    item = [s for s in pull(shop) if s["ref"] == "deal:9"][0]["items"][0]
+    assert set(item) == {"sku", "style", "style_name", "colour", "size", "image"}
+
+
+def test_catalog_numbers_and_groups_are_checked(shop):
+    good = huopan_catalogue(shop.keys)
+    for label, change in (("zero", {"no": 0}), ("too-big", {"no": 1000}), ("text", {"no": "5"}),
+                          ("bool", {"no": True}), ("float", {"no": 5.0}), ("dup", {"no": 5}),
+                          ("long-group", {"group": "上" * 13}), ("control-group", {"group": "上\x07新"}),
+                          ("group-not-text", {"group": 3})):
+        body = json.loads(json.dumps(good))
+        body["styles"][0].update(change)
+        resp = shop.api("PUT", "catalog", body)
+        assert resp.code == 400 and resp.json()["error"] == "invalid_catalog", label
+    assert shop.api("GET", "catalog").json()["version"] == 1
 
 
 def test_catalog_body_cap(shop):
@@ -925,6 +979,11 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
         _assert_clean(literal, "site.js MSG")
     for literal in re.findall(r"'([^'\n]*[一-鿿][^'\n]*)'", js):
         _assert_clean(literal, "site.js string")
+    with open(os.path.join(SITE_DIR, "static", "huopan.js"), encoding="utf-8") as fh:
+        js = fh.read()
+    msg_block = re.search(r"var MSG = \{(.*?)\};", js, re.S).group(1)
+    for literal in re.findall(r"'([^']*)'", msg_block):
+        _assert_clean(literal, "huopan.js MSG")
 
     rendered = {}
     personal = new_link(shop, ask_account=True)
@@ -973,6 +1032,9 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
                                        content_type="application/x-www-form-urlencoded")
     empty = Client(make_app(db_path=os.path.join(os.path.dirname(shop.app.config.db_path), "c.db")))
     rendered["empty"] = empty.get(path_of(new_link(empty)))
+    numbered = Client(make_app(db_path=os.path.join(os.path.dirname(shop.app.config.db_path), "h.db")))
+    upload_fake_catalogue(numbered, huopan=True)
+    rendered["huopan"] = numbered.get(path_of(new_link(numbered)))
     expected = {"choice": (200, "替另一位老师填写"), "duplicate": (200, "已收到您的选款"),
                 "refill": (200, "请再填一次"), "per_client": (429, "提交的次数有点多了"),
                 "slow": (408, "网络有点慢")}
