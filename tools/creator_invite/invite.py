@@ -43,6 +43,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -567,6 +568,10 @@ class CliBusy(ToolError):
     """The platform CLI lock (the worker's ``cli.lock``) was not had within ``cli_lock_wait_seconds``: nothing ran."""
 
 
+class StopAsked(ToolError):
+    """A day run asked to stop: the next platform command is not started (a plan's reads: nothing is lost)."""
+
+
 # Between two calls of this tool, so close that a worker job polling for the lock (every 0.5 s: platforms.CliLock)
 # would hardly ever see it free, this tool lets the lock go for up to this long before it takes it again: the part of
 # the pacing gap (``gap_seconds`` from the last request, the shared stamp) the next call's wrapper would have waited
@@ -602,8 +607,10 @@ class Clis:
     default; oscompat: fcntl on macOS, msvcrt on Windows) for that call only, so the worker's sample-status and 百应-inbox
     jobs get in between the calls of a long plan; and nothing of this tool runs beside a worker's platform command."""
 
-    def __init__(self, cfg: dict, workdir: Path, runner: Callable = subprocess.run, stamp: Optional[Path] = None):
+    def __init__(self, cfg: dict, workdir: Path, runner: Callable = subprocess.run, stamp: Optional[Path] = None,
+                 stop: Optional[Callable[[], bool]] = None):
         self.cfg, self.workdir, self.runner = cfg, private_dir(workdir), runner
+        self.stop = stop                                  # (a day run's plan: asked to stop, no further call starts)
         self.stamp = stamp or (self.workdir / "last-request")
         self.calls: List[List[str]] = []
         self._released = None                             # (monotonic) when this one let go of the lock last
@@ -612,6 +619,8 @@ class Clis:
     def _take_lock(self):
         """The platform CLI lock, waited for up to ``cli_lock_wait_seconds`` (``CliBusy`` past it: nothing has run);
         a system without a file lock refuses (ToolError).  The open lock file; closing it lets go."""
+        if self.stop is not None and self.stop():
+            raise StopAsked("被要求停下（worker 停下或重启）：这条命令没跑")
         path = Path(self.cfg.get("cli_lock") or worker_cli_lock())
         path.parent.mkdir(parents=True, exist_ok=True)
         if self._released is not None:                    # (a call of ours just ended: let a waiting job in)
@@ -1684,10 +1693,13 @@ def card_status(cfg: dict, clis: Clis, aweme: str) -> Optional[int]:
 
 def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *, limit: Optional[int] = None,
              only: Optional[set] = None, sleep: Callable = time.sleep, uniform: Callable = random.uniform,
-             clock: Callable = now_bjt, order: Optional[List[str]] = None, until: Optional[datetime] = None) -> dict:
-    """Send the cards of ``plan`` (see the module's doc).  The day run's two (``day``; the command line has neither):
+             clock: Callable = now_bjt, order: Optional[List[str]] = None, until: Optional[datetime] = None,
+             stop: Optional[Callable[[], bool]] = None) -> dict:
+    """Send the cards of ``plan`` (see the module's doc).  The day run's three (``day``; the command line has none):
     ``order``, these 抖音号 of the plan in this order (as ``only`` does for a set, which keeps the plan's order);
-    ``until``, no card is begun at or after this moment (``stopped`` then has ``"until": True``)."""
+    ``until``, no card is begun at or after this moment (``stopped`` then has ``"until": True``); ``stop``, True when
+    the run is asked to stop: no card is begun then (``"stop": True``), the one in hand is finished first (its send,
+    its result line, the look at her button)."""
     if confirm != plan.get("plan_id"):
         raise ToolError(f"--confirm 要写这份清单的编号 {plan.get('plan_id')}（用户同意的是哪一份，就写哪一份）", EXIT_USAGE)
     try:
@@ -1723,6 +1735,9 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         if until is not None and clock() >= until:
             summary["stopped"] = {"why": UNTIL_WHY, "at": index, "until": True}
             break
+        if stop is not None and stop():
+            summary["stopped"] = {"why": STOP_WHY, "at": index, "stop": True}
+            break
         if not isinstance(aweme, str) or not AWEME_ID.match(aweme):
             summary["skipped"].append({"aweme_id": aweme, "why": "抖音号格式不对"})
             continue
@@ -1745,6 +1760,9 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         first = False
         if until is not None and clock() >= until:            # (after the wait as well: no card begun past it)
             summary["stopped"] = {"why": UNTIL_WHY, "at": index, "until": True}
+            break
+        if stop is not None and stop():
+            summary["stopped"] = {"why": STOP_WHY, "at": index, "stop": True}
             break
         args = invite_args(cfg, plan, creator)
         try:
@@ -2228,7 +2246,10 @@ def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clo
     err = err or sys.stderr
     told = False
     if tell is not None:
-        told, why = tell(mask_awemes(f"{title[:120]}：{text[:400]}", ledger.never_again()))
+        try:
+            told, _ = tell(mask_awemes(f"{title[:120]}：{text[:400]}", ledger.never_again()))
+        except Exception:                                  # (telling never keeps follow from writing its state)
+            told = False
     where = "已发到管理员微信" if told else f"这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}"
     err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（{where}）\n")
     err.flush()
@@ -2341,6 +2362,12 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
 # (day.lock); a state file a day (``day-YYYYMMDD.json``, 0600) says which step is done, so a restarted run goes on.
 
 DAY_DIR = "day"
+EXIT_DAY_BUSY = 4                                          # another day run holds the day lock (the worker looks again later)
+TELL_TRIES_MAX = 6                                         # a day report the bot did not take: tried this often (runs, --tell-again)
+STOP_WHY = "被要求停下（worker 停下或重启）：手上那张卡做完了"   # run_plan's stop at ``stop`` (the day run's)
+# How a day ended (state ``ended.kind``).  These end the day for good: a later start the same day sends nothing unless a
+# person asks with --resume (the worker's start never does).
+BLOCKING_ENDS = ("stopped",)
 LEDGER_BUSY_SEC = 60                                       # another run holds the ledger: looked at again this often
 WINDOW_MARGIN_SEC = 60                                     # a card leaves the rolling 24 h this long after its 24 hours
 REPORT_HELD_MAX = 6                                        # held creators named in the WeChat report
@@ -2366,7 +2393,7 @@ class DayLock:
             raise ToolError(f"这台电脑上拿不了 day 的锁（{e}）：什么都不做", EXIT_FAILED)
         if not taken:
             os.close(fd)
-            raise ToolError(f"另一个 day 正在跑（{self.path}）：这次不跑", EXIT_USAGE)
+            raise ToolError(f"另一个 day 正在跑（{self.path}）：这次不跑", EXIT_DAY_BUSY)
         self.fd = fd
         return self
 
@@ -2466,10 +2493,12 @@ def advance_queries(folder: Path, queries: List[dict]) -> None:
     private_write(folder / "cursor.json", json.dumps({"next": nxt}, ensure_ascii=False, indent=1) + "\n")
 
 
-def day_window(cfg: dict, moment: datetime) -> tuple:
-    """Today's sending hours (Beijing time) as two moments."""
-    local = moment.astimezone(BJT)
-    base = local.replace(hour=0, minute=0, second=0, microsecond=0)
+def day_window(cfg: dict, day) -> tuple:
+    """The sending hours of ``day`` (a date, or a moment: its Beijing date) as two moments; never across midnight
+    (``day.hours`` ends at 24 at the latest), so a run still alive the next day sends nothing on its old state."""
+    if isinstance(day, datetime):
+        day = day.astimezone(BJT).date()
+    base = datetime(day.year, day.month, day.day, tzinfo=BJT)
     start, end = cfg["day"]["hours"]
     return base + timedelta(hours=start), base + timedelta(hours=end)
 
@@ -2551,13 +2580,17 @@ def _tail(aweme) -> str:
 
 
 class DayRun:
-    """One ``invite.py day``: the steps of the module's ``day`` section, on ``state`` (saved after each step)."""
+    """One ``invite.py day``: the steps of the module's ``day`` section, on ``state`` (saved after each step).
+    ``stopping()``: True when the run is asked to stop (the worker stops or restarts): the card in hand is finished,
+    no other begins; ``nap(seconds)``: the run's own waits (cut short by a stop), never the ones inside a card."""
 
-    def __init__(self, cfg: dict, ledger: Ledger, *, send: bool, replan: bool = False, runner: Callable = subprocess.run,
-                 sleep: Callable = time.sleep, uniform: Callable = random.uniform, clock: Callable = now_bjt, err=None,
-                 tell: Optional[Callable[[str], tuple]] = None):
-        self.cfg, self.ledger, self.send, self.replan = cfg, ledger, send, replan
+    def __init__(self, cfg: dict, ledger: Ledger, *, send: bool, replan: bool = False, resume: bool = False,
+                 runner: Callable = subprocess.run, sleep: Callable = time.sleep, uniform: Callable = random.uniform,
+                 clock: Callable = now_bjt, err=None, tell: Optional[Callable[[str], tuple]] = None,
+                 stopping: Callable[[], bool] = lambda: False, nap: Optional[Callable] = None):
+        self.cfg, self.ledger, self.send, self.replan, self.resume = cfg, ledger, send, replan, resume
         self.runner, self.sleep, self.uniform, self.clock = runner, sleep, uniform, clock
+        self.stopping, self.nap = stopping, nap or sleep
         self.err = err or sys.stderr
         self.tell = tell                                    # the report to the admin's WeChat: (told, why)
         self.folder = day_folder(cfg)
@@ -2579,21 +2612,32 @@ class DayRun:
     # ── the steps ──────────────────────────────────────────────────────────
 
     def run(self) -> dict:
-        self.state.update(send=self.send, started_at=self.state.get("started_at") or self.clock().isoformat(timespec="seconds"),
-                          ended=None)
+        before = self.state.get("ended") or {}
+        blocked = before.get("kind") in BLOCKING_ENDS and not self.resume
+        if not blocked:
+            if self.resume and before.get("kind") in BLOCKING_ENDS:
+                self.state.update(undelivered=0, probed=False, resumed_at=self.clock().isoformat(timespec="seconds"))
+            self.state["ended"] = None
+        self.state.update(send=self.send, started_at=self.state.get("started_at") or self.clock().isoformat(timespec="seconds"))
         self.save()
         try:
-            if self.replan or not (self.state.get("plan") or {}).get("plan_id"):
+            if not blocked and not self.stopping() and (self.replan or not (self.state.get("plan") or {}).get("plan_id")):
                 self.make_plan()
             self.pick()
-            if not self.send:
+            if blocked:
+                self.say(f"今天已经停了：{before.get('why')}（要接着发：人看过以后跑 day --resume）")
+            elif self.stopping():
+                self.end(STOP_WHY, kind="interrupted")
+            elif not self.send:
                 self.brand_retry()
-                self.end("发卡开关关着（day.send）：只出清单、挑人，一张卡都没发")
+                self.end("发卡开关关着（day.send）：只出清单、挑人，一张卡都没发", kind="off")
+            elif self.clock() >= day_window(self.cfg, self.day)[1]:
+                self.end(f"清单出来的时候已经过了今天的发卡时段（{self.cfg['day']['hours'][1]}:00）：今天不发，留到明天", kind="hours")
             else:
                 self.send_cards()
         except StopRun as e:
-            self.end(str(e), exit_code=e.exit_code if e.exit_code in STOP_EXITS else EXIT_FAILED)
-        return self.report()
+            self.end(str(e), exit_code=e.exit_code if e.exit_code in STOP_EXITS else EXIT_FAILED, kind="stopped")
+        return self.report(blocked=blocked)
 
     def make_plan(self) -> None:
         """seen_ids.py, the day's searches, plan --count; the plan's file in <home>/plans, as plan writes it."""
@@ -2606,10 +2650,14 @@ class DayRun:
                       + "".join(a + "\n" for a in sorted(seen)))
         queries = day_queries(self.cfg, self.folder)
         cfg = {**self.cfg, "find": {**self.cfg["find"], "queries": queries, "dy_skip_file": str(seen_file)}}
-        clis = Clis(cfg, plans_dir / f"work-{now:%Y%m%d-%H%M%S}", runner=self.runner, stamp=self.ledger.folder / "last-request")
+        clis = Clis(cfg, plans_dir / f"work-{now:%Y%m%d-%H%M%S}", runner=self.runner, stamp=self.ledger.folder / "last-request",
+                    stop=self.stopping)
         self.say(f"出清单（--count {self.cfg['day']['count']}，看过的 {len(seen)} 位不再查）")
         try:
             plan = build_plan(cfg, clis, self.ledger, self.cfg["day"]["count"], moment=now)
+        except StopAsked:
+            self.say("出清单的时候被要求停下：下次接着出")
+            return
         except StopRun:
             self.state["plan"] = {"failed": "清单没出成：平台说停", "at": now.isoformat(timespec="seconds")}
             self.save()
@@ -2670,19 +2718,32 @@ class DayRun:
         tried = self.state.get("tried") or {}
         return [a for a in self.picked["order"] if a not in never and a not in tried]
 
+    def free_slots(self, now: datetime) -> tuple:
+        """(free slots in the rolling 24 hours, cards in it, the moment the oldest of them leaves it or None)."""
+        cap = rolling_cap(self.cfg)
+        since = now - timedelta(hours=24)
+        in_window = self.ledger.sent_since(since)
+        times = window_times(self.ledger, since)
+        nxt = times[0] + timedelta(hours=24, seconds=WINDOW_MARGIN_SEC) if times else None
+        return cap - in_window, in_window, nxt
+
     def send_cards(self) -> None:
-        """The cards, inside the hours and the rolling 24 hours, by ``run_plan`` (its per-card safety as it is)."""
+        """The cards, inside the hours of the state's day and the rolling 24 hours, by ``run_plan`` (its per-card safety
+        as it is).  The free slots are counted again under the ledger lock, right before the cards, from the ledger as
+        it is then (a round by hand in between is counted)."""
         cfg, day = self.cfg, self.cfg["day"]
-        start, end = day_window(cfg, self.clock())
+        start, end = day_window(cfg, self.day)
         cap = rolling_cap(cfg)
         attempted_before = False
         while True:
+            if self.stopping():
+                return self.end(STOP_WHY, kind="interrupted")
             now = self.clock()
             if now >= end:
-                return self.end(f"{UNTIL_WHY}（{day['hours'][1]}:00）")
+                return self.end(f"{UNTIL_WHY}（{day['hours'][1]}:00）", kind="hours")
             if now < start:
                 self.say(f"等到 {day['hours'][0]}:00 再发")
-                self.sleep((start - now).total_seconds())
+                self.nap((start - now).total_seconds())
                 continue
             if self.brand_retry():
                 continue
@@ -2690,27 +2751,23 @@ class DayRun:
             due = self.brand_retry_due()
             if not queue and due is not None and due < end:    # (the second look may still find some to send)
                 self.say(f"等到 {due.astimezone(BJT):%H:%M} 再问一次品牌集中度")
-                self.sleep(max((due - now).total_seconds(), 1))
+                self.nap(max((due - now).total_seconds(), 1))
                 continue
             if not queue:
-                return self.end("今天能发的都发了" if self.state["sent"] else "清单里没有能发的人")
-            since = now - timedelta(hours=24)
-            in_window = self.ledger.sent_since(since)
-            free = cap - in_window
+                return self.end("今天能发的都发了" if self.state["sent"] else "清单里没有能发的人", kind="done")
+            free, in_window, nxt = self.free_slots(now)
             if free <= 0:
-                times = window_times(self.ledger, since)
-                nxt = times[0] + timedelta(hours=24, seconds=WINDOW_MARGIN_SEC) if times else None
                 if nxt is None or nxt >= end:
-                    return self.end(f"滚动 24 小时里已经 {in_window} 张（上限 {cap}），到 {day['hours'][1]}:00 腾不出位置")
+                    return self.end(f"滚动 24 小时里已经 {in_window} 张（上限 {cap}），到 {day['hours'][1]}:00 腾不出位置", kind="window")
                 self.say(f"24 小时里已经 {in_window} 张，等到 {nxt.astimezone(BJT):%H:%M} 再发")
-                self.sleep(max((nxt - now).total_seconds(), 1))
+                self.nap(max((nxt - now).total_seconds(), 1))
                 continue
             probing = self.state["undelivered"] == 1 and not self.state["probed"]
             if probing:
                 after = (_when(self.state.get("undelivered_at")) or now) + timedelta(minutes=day["undelivered_wait_minutes"])
                 if now < after:
                     self.say(f"一张卡没送到：等到 {after.astimezone(BJT):%H:%M} 再试一张")
-                    self.sleep((after - now).total_seconds())
+                    self.nap((after - now).total_seconds())
                     continue
             plan_id = self.picked["decisions"][queue[0]]["plan_id"]
             ids = []
@@ -2718,21 +2775,25 @@ class DayRun:
                 if self.picked["decisions"][a]["plan_id"] != plan_id:
                     break
                 ids.append(a)
-            limit = 1 if probing else free
             plan = next(p for p in self.plans if p["plan_id"] == plan_id)
             if attempted_before:
                 self.sleep(self.uniform(*cfg["wait_between"]))
+            if self.stopping():
+                continue
             try:
                 self.ledger.lock()
             except ToolError as e:
                 if e.exit_code != EXIT_USAGE:
                     raise
                 self.say("另一个 run 在用台账：过一分钟再看")
-                self.sleep(LEDGER_BUSY_SEC)
+                self.nap(LEDGER_BUSY_SEC)
                 continue
             try:
-                summary = run_plan(cfg, plan, plan_id, self.clis, self.ledger, limit=limit, order=ids, until=end,
-                                   sleep=self.sleep, uniform=self.uniform, clock=self.clock)
+                free, _, _ = self.free_slots(self.clock())     # (again, with the ledger as it is now)
+                if free <= 0:
+                    continue
+                summary = run_plan(cfg, plan, plan_id, self.clis, self.ledger, limit=1 if probing else free, order=ids,
+                                   until=end, sleep=self.sleep, uniform=self.uniform, clock=self.clock, stop=self.stopping)
             except StopRun:
                 raise
             except ToolError as e:                       # (this plan cannot be sent from now: its people wait)
@@ -2743,7 +2804,7 @@ class DayRun:
             finally:
                 self.ledger.unlock()
             attempted_before = True
-            if self.record(summary, limit):
+            if self.record(summary, 1 if probing else free):
                 return
 
     def record(self, summary: dict, limit: int) -> bool:
@@ -2753,7 +2814,7 @@ class DayRun:
         for x in summary["sent"]:
             self.state["sent"].append({"aweme_id": x["aweme_id"], "outcome": x.get("outcome"), "at": at})
         for x in summary["skipped"] + summary["conflicts"]:
-            if x.get("outcome") != NOT_DELIVERED and x.get("aweme_id"):
+            if x.get("outcome") != NOT_DELIVERED and x.get("aweme_id") and "没记 attempt" not in str(x.get("why") or ""):
                 self.state["tried"][x["aweme_id"]] = str(x.get("why") or x.get("outcome") or "跳过")[:200]
         if summary["sent"] and self.state["undelivered"] == 1:
             self.state["probed"] = True                     # the card after an undelivered one went out
@@ -2762,7 +2823,10 @@ class DayRun:
         if not stopped:
             return False
         if stopped.get("until"):
-            self.end(f"{UNTIL_WHY}（{self.cfg['day']['hours'][1]}:00）")
+            self.end(f"{UNTIL_WHY}（{self.cfg['day']['hours'][1]}:00）", kind="hours")
+            return True
+        if stopped.get("stop"):
+            self.end(STOP_WHY, kind="interrupted")
             return True
         if stopped.get("why") == f"这次只发 {limit} 位（--limit）":
             return False
@@ -2772,15 +2836,18 @@ class DayRun:
             self.state["undelivered_at"] = at
             self.save()
             if self.state["undelivered"] >= 2:
-                self.end(f"今天第二张没送到的卡：今天不再发（{stopped['why']}）")
+                self.end(f"今天第二张没送到的卡：今天不再发（{stopped['why']}）", kind="stopped")
                 return True
             self.say("一张卡没送到（平台收下了请求却没发卡）：等一会儿再试一张")
             return False
-        self.end(stopped["why"], exit_code=stopped.get("exit") if stopped.get("exit") in STOP_EXITS else None)
+        self.end(stopped["why"], exit_code=stopped.get("exit") if stopped.get("exit") in STOP_EXITS else None, kind="stopped")
         return True
 
-    def end(self, why: str, exit_code: Optional[int] = None) -> None:
-        self.state["ended"] = {"why": str(why)[:400], "at": self.clock().isoformat(timespec="seconds"), "exit": exit_code}
+    def end(self, why: str, exit_code: Optional[int] = None, kind: str = "done") -> None:
+        """How the day ended (``kind``: off, hours, done, window, interrupted, or stopped: a platform stop, the second
+        undelivered card, a card whose fate is not known …, which ends the day for good, BLOCKING_ENDS)."""
+        self.state["ended"] = {"why": str(why)[:400], "at": self.clock().isoformat(timespec="seconds"), "exit": exit_code,
+                               "kind": kind}
         self.save()
         self.say(f"今天停在：{why}")
 
@@ -2803,7 +2870,7 @@ class DayRun:
                 "this_run": len(self.state.get("sent") or []), "rolling": self.ledger.sent_since(now - timedelta(hours=24)),
                 "cap": rolling_cap(self.cfg), "week": self.ledger.sent_this_week(now), "weekly_cap": self.cfg["weekly_cap"]}
 
-    def report(self) -> dict:
+    def report(self, blocked: bool = False) -> dict:
         counts = self.counts()
         decisions = self.state.get("picks") or {}
         held = [(a, d) for a, d in decisions.items() if d["decision"] == "held"]
@@ -2836,6 +2903,8 @@ class DayRun:
                      f"这次 day 发的 {counts['this_run']}）")
         lines.append(f"- 滚动 24 小时 {counts['rolling']} 张（上限 {counts['cap']}）；本周 {counts['week']} / {counts['weekly_cap']}")
         lines.append(f"- 停在：{ended.get('why') or '还在跑'}")
+        if ended.get("kind") in BLOCKING_ENDS:
+            lines.append("- **今天不再发**：平台说停、第二张没送到、或者有一张不知道发出去没有，要人看过；接着发：invite.py day --resume")
         lines.append(f"- 留到下次的：{counts['left']} 位")
         if held:
             lines += ["", "## 等人定的", ""]
@@ -2856,19 +2925,41 @@ class DayRun:
                              | set(self.state.get("tried") or {}))
         fingerprint = json.dumps([ended.get("why"), counts["today"], counts["left"]], sort_keys=True, ensure_ascii=False)
         told, why_not = False, ""
-        if fingerprint != self.state.get("reported"):
-            told, why_not = self.tell(wechat) if self.tell else (False, "没配 relay_config：日报只写在文件里")
-            self.state["reported"] = fingerprint
-            self.state["told"] = told
-            self.save()
+        if ended.get("kind") != "interrupted" and fingerprint != self.state.get("told_fp"):
+            self.state.update(report_fp=fingerprint, report_text=wechat)
+            told, why_not = self.tell_pending()
             if not told:
                 self.err.write(f"[day] [日报] {wechat}\n（没发到微信：{why_not}；日报文件 {path}）\n")
                 self.err.flush()
-        exit_code = ended.get("exit") or 0
+        exit_code = 0 if blocked else (ended.get("exit") or 0)
         return {"date": self.day.isoformat(), "plan_id": plan.get("plan_id"), "plan_failed": plan.get("failed"),
                 "picks": by, "sent_today": counts["today"]["sent"], "this_run": counts["this_run"], "left": counts["left"],
-                "rolling_24h": counts["rolling"], "week": counts["week"], "stopped": ended.get("why"), "exit": exit_code,
-                "report": str(path), "told": told, **({"not_told": why_not} if why_not else {})}
+                "rolling_24h": counts["rolling"], "week": counts["week"], "stopped": ended.get("why"),
+                "ended": ended.get("kind"), "blocked": blocked, "exit": exit_code, "report": str(path), "told": told,
+                **({"not_told": why_not} if why_not else {})}
+
+    def tell_pending(self) -> tuple:
+        """The report waiting to be told (``report_text`` of ``report_fp``) to the admin's WeChat: at most TELL_TRIES_MAX
+        tries for one report, over this run, later runs of the day and ``--tell-again``.  ``(told, why not)``."""
+        fp, text = self.state.get("report_fp"), self.state.get("report_text")
+        if not fp or not text or fp == self.state.get("told_fp"):
+            return False, ""
+        tries = dict(self.state.get("tell_tries") or {})
+        if tries.get(fp, 0) >= TELL_TRIES_MAX:
+            return False, f"试过 {TELL_TRIES_MAX} 次都没发到微信：不再试，看日报文件"
+        if self.tell is None:
+            return False, "没配 relay_config：日报只写在文件里"
+        try:
+            told, why = self.tell(text)
+        except Exception as e:                             # (telling never stops the day)
+            told, why = False, f"{type(e).__name__}: {e}"
+        if told:
+            self.state.update(told_fp=fp, told=True)
+        else:
+            tries[fp] = tries.get(fp, 0) + 1
+            self.state.update(told=False, tell_tries=tries)
+        self.save()
+        return told, why
 
     def wechat_text(self, counts: dict, held: list, ended: dict, plan: dict) -> str:
         """The admin's WeChat message: counts and reasons; nicknames (public 抖音 names) yes, 抖音号 only by their last
@@ -2882,6 +2973,8 @@ class DayRun:
         lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")
         lines.append(f"· 24 小时 {counts['rolling']}/{counts['cap']}，本周 {counts['week']}/{counts['weekly_cap']}")
         lines.append(f"· 停在：{str(ended.get('why') or '还在跑')[:120]}")
+        if ended.get("kind") in BLOCKING_ENDS:
+            lines.append("· 今天不再发：要人看过，接着发用 day --resume")
         if counts["left"]:
             lines.append(f"· 留到下次 {counts['left']} 位")
         if held:
@@ -2940,12 +3033,15 @@ def tell_admin(relay: dict, text: str, *, source: str = "invite", timeout: float
                 return e.code, {}
     try:
         status, health = call("/relay/health")
-        if status != 200 or NOTIFY_FEATURE not in (health.get("features") or []):
+        features = health.get("features") if isinstance(health, dict) else None
+        if status != 200 or not isinstance(features, list) or NOTIFY_FEATURE not in features:
             return False, ("机器人没打开管理员通知（Windows 的 .env 里 CLAUDE_RELAY_NOTIFY=on，重启机器人）" if status == 200
                            else f"问机器人出错（HTTP {status}）")
         status, answer = call("/relay/notify", {"text": text[:NOTIFY_MAX_CHARS], "source": source})
     except (OSError, ValueError) as e:
         return False, f"连不上机器人（{relay['url']}）：{e}"
+    except Exception as e:                                  # (an answer that is no HTTP, …: telling never raises)
+        return False, f"机器人那边答的不对（{relay['url']}）：{type(e).__name__}: {str(e)[:120]}"
     if status == 202:
         return True, ""
     return False, f"机器人没收下（HTTP {status}{'：' + str(answer.get('why') or answer.get('error')) if isinstance(answer, dict) else ''}）"
@@ -2961,6 +3057,8 @@ def admin_teller(path: str, source: str) -> Optional[Callable[[str], tuple]]:
             return tell_admin(relay_settings(path), text, source=source)
         except ToolError as e:
             return False, str(e)
+        except Exception as e:                              # (never raises: a day's report, follow's alert go on without it)
+            return False, f"{type(e).__name__}: {str(e)[:160]}"
     return tell
 
 
@@ -2971,24 +3069,54 @@ def mask_awemes(text: str, ids) -> str:
     return text
 
 
+_STOP_ASKED = threading.Event()                           # ``day`` asked to stop (SIGTERM to its process, or the stop file)
+
+
 def _terminated(signum, frame):
-    """``day`` told to stop (SIGTERM: the worker that started it stops): the state is saved after every step, the
-    ledger and day locks go with the process; SystemExit runs the ``finally`` blocks."""
-    raise SystemExit(128 + int(signum))
+    """``day`` told to stop (SIGTERM to its own process: the worker stops or restarts): the card in hand is finished
+    (its command, its result line, the look at her button), then the run ends; the worker kills it only after waiting."""
+    _STOP_ASKED.set()
+
+
+def stop_check(stop_file: str, since: float) -> Callable[[], bool]:
+    """``stopping()`` of a day run: SIGTERM came (``_terminated``), or ``stop_file`` (the worker's way on Windows, where
+    no signal reaches another process) was touched after the run started (as the worker's restart files are read)."""
+    def stopping() -> bool:
+        if _STOP_ASKED.is_set():
+            return True
+        if stop_file:
+            try:
+                return os.stat(stop_file).st_mtime >= since
+            except OSError:
+                return False
+        return False
+    return stopping
 
 
 # ── command line ─────────────────────────────────────────────────────────────
 
 def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Callable, clock: Callable, stdout) -> int:
-    """``invite.py day``: one day run (DayRun) under the day lock; its summary as JSON on stdout."""
+    """``invite.py day``: one day run (DayRun) under the day lock; its summary as JSON on stdout.  ``--tell-again``: only
+    the report the admin's WeChat did not take yet (exit EXIT_NOT_SHOWN while it still is not told and may be tried)."""
     ledger = Ledger(Path(args.ledger_dir).expanduser() if args.ledger_dir else cfg["home"], clock=clock)
     send = cfg["day"]["send"] and not args.no_send
     tell = admin_teller(args.relay_config or cfg["relay_config"], "invite-day")
+    _STOP_ASKED.clear()
+    stopping = stop_check(args.stop_file or "", time.time())
+    nap = ((lambda seconds: _STOP_ASKED.wait(max(seconds, 0))) if sleep is time.sleep else sleep)
     before = signal.signal(signal.SIGTERM, _terminated)
     try:
         with DayLock(day_folder(cfg)):
-            summary = DayRun(cfg, ledger, send=send, replan=args.replan, runner=runner, sleep=sleep, uniform=uniform,
-                             clock=clock, tell=tell).run()
+            run = DayRun(cfg, ledger, send=send, replan=args.replan, resume=args.resume, runner=runner, sleep=sleep,
+                         uniform=uniform, clock=clock, tell=tell, stopping=stopping, nap=nap)
+            if args.tell_again:
+                told, why = run.tell_pending()
+                pending = (run.state.get("report_fp") and run.state.get("report_fp") != run.state.get("told_fp")
+                           and (run.state.get("tell_tries") or {}).get(run.state["report_fp"], 0) < TELL_TRIES_MAX)
+                stdout.write(json.dumps({"told": told, "pending": bool(pending), **({"why": why} if why else {})},
+                                        ensure_ascii=False) + "\n")
+                return EXIT_NOT_SHOWN if pending else EXIT_OK
+            summary = run.run()
     finally:
         signal.signal(signal.SIGTERM, before)
     stdout.write(json.dumps(summary, ensure_ascii=False, indent=1) + "\n")
@@ -3025,6 +3153,10 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
     p_day.add_argument("--replan", action="store_true", help="今天已经出过清单了也再出一份")
     p_day.add_argument("--ledger-dir")
     p_day.add_argument("--relay-config", help="worker 的 config.json：日报经机器人发到管理员微信（不写就用配置的 relay_config）")
+    p_day.add_argument("--resume", action="store_true",
+                       help="今天因为平台说停、第二张没送到这些停了以后，人看过了，接着发（worker 起的从不带它）")
+    p_day.add_argument("--tell-again", action="store_true", help="只把还没发到微信的日报再发一次（worker 用）")
+    p_day.add_argument("--stop-file", help="这个文件在 day 开始以后被碰过就当成被要求停下（worker 用；Windows 上没有信号）")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)

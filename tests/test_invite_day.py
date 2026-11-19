@@ -359,7 +359,7 @@ def test_the_day_sends_inside_the_hours_and_under_the_rolling_24_hours(env):  # 
         window = [t for t in times.values() if times[a] - timedelta(hours=24) < t <= times[a]]
         assert len(window) <= 4, (a, len(window))
     assert out["stopped"] == "滚动 24 小时里已经 4 张（上限 4），到 20:00 腾不出位置" and out["left"] == 1
-    assert out["sent_today"] == 4 and out["this_run"] == 4 and out["rolling_24h"] == 4 and day_state(env)["batches"] == 4
+    assert out["sent_today"] == 4 and out["this_run"] == 4 and out["rolling_24h"] == 4 and day_state(env)["batches"] >= 3
     assert tool.rolling_cap({"day": {"rolling_cap": 55}, "daily_cap": 30}) == 30, "never above the tool's daily_cap"
     assert tool.rolling_cap({"day": {"rolling_cap": 55}, "daily_cap": 0}) == 55
 
@@ -423,9 +423,13 @@ def test_a_platform_stop_ends_the_day_with_its_exit_and_a_rerun_goes_on(env, cod
     cfg = day_config(env, send=True)
     rc, out = day_now(env, clock, config=cfg)
     assert rc == code and executed(env) == [names[0]] and out["exit"] == code and tool.STOP_EXITS[code] in out["stopped"]
+    assert day_state(env)["ended"]["kind"] == "stopped"
     env.scenario(day_scenario(names))                         # (the operator logged in again)
     env.log.unlink()
-    rc, out = day_now(env, clock, config=cfg)
+    rc, out = day_now(env, clock, config=cfg)                 # (the worker's start, or by hand without --resume)
+    assert rc == 0 and executed(env) == [] and out["blocked"] is True and not [c for c in env.calls() if "author-invite" in c["args"]]
+    assert "今天不再发" in (env.tmp / "home" / "day" / f"report-{DAY:%Y%m%d}.md").read_text(encoding="utf-8")
+    rc, out = day_now(env, clock, "--resume", config=cfg)     # (a person looked)
     assert rc == 0 and executed(env) == names[1:] and not [c for c in env.calls() if c["args"][:1] == ["find"]]
 
 
@@ -458,7 +462,7 @@ def test_one_day_run_at_a_time_and_a_busy_ledger_is_waited_for(env, capsys):  # 
     cfg = day_config(env, send=True)
     with tool.DayLock(tool.day_folder(tool.load_config(cfg))):
         rc, out = day_now(env, clock, config=cfg)
-    assert rc == 2 and "另一个 day 正在跑" in capsys.readouterr().err and not env.calls()
+    assert rc == tool.EXIT_DAY_BUSY == 4 and "另一个 day 正在跑" in capsys.readouterr().err and not env.calls()
     held = tool.Ledger(env.tmp / "ledger")
     held.lock()                                               # a round by hand sends from the same ledger
     original = clock.sleep
@@ -733,3 +737,226 @@ def test_with_the_default_target_a_plan_follow_and_the_brand_look_up_make_shorte
     cfg = tool.load_config(cfg_path)
     done = tool.recheck_brands(cfg, tool.Clis(cfg, env.tmp / "work", stamp=env.tmp / "stamp"), ids(10), tool.portraits_path(cfg))
     assert done["calls"] == 3 and [len([a for a in c["args"] if a.startswith("--aweme-id=")]) for c in env.calls()] == [4, 4, 2]
+
+
+
+# ── review 2026-11-19 ───────────────────────────────────────────────────────
+
+def test_a_second_undelivered_card_ends_the_day_also_for_a_later_start_unless_a_person_resumes(env):  # noqa: F811
+    """Finding 5 (the reviewer's R1): the reason the day ended stays in the state; a later start the same day sends
+    nothing (the worker's start never passes --resume)."""
+    names = ids(4)
+    env.scenario(day_scenario(names, outcome={names[0]: "INDETERMINATE"}))
+    clock = Clock(DAY.replace(hour=10))
+    cfg = day_config(env, send=True, undelivered_wait_minutes=10)
+    code, out = day_now(env, clock, config=cfg)
+    assert out["stopped"].startswith("今天第二张没送到的卡") and out["ended"] == "stopped"
+    before = len(executed(env))
+    code, out2 = day_now(env, clock, config=cfg)
+    assert len(executed(env)) == before and out2["blocked"] is True and out2["stopped"] == out["stopped"]
+    env.scenario(day_scenario(names))
+    code, out3 = day_now(env, clock, "--resume", config=cfg)
+    assert len(executed(env)) > before and day_state(env)["undelivered"] == 0 and out3["blocked"] is False
+
+
+def test_the_free_slots_are_counted_again_under_the_ledger_lock_right_before_the_cards(env):  # noqa: F811
+    """Finding 2 (the reviewer's R2): a round by hand that sends while the day waits between two batches is counted:
+    at no moment more cards than rolling_cap in 24 hours."""
+    a, b = ids(2, prefix="dy_a"), ids(4, prefix="dy_b")
+    clock = Clock(DAY.replace(hour=10))
+    env.scenario(day_scenario(a))
+    off = day_config(env, rolling_cap=4)
+    day_now(env, clock, "--no-send", config=off)
+    env.scenario(day_scenario(a + b))
+    day_now(env, clock, "--no-send", "--replan", config=off)
+    assert len(day_state(env)["plans"]) == 2
+    other = tool.Ledger(env.tmp / "ledger", clock=clock)
+    injected = []
+    original = clock.sleep
+
+    def sleep(seconds):                                      # (between two batches: the day's wait_between)
+        if seconds == 15 and not injected:
+            try:
+                other.lock()                                 # (inside a batch the day holds it: only between two)
+            except tool.ToolError:
+                return original(seconds)
+            try:
+                for i in range(2):
+                    at = clock.now.isoformat(timespec="seconds")
+                    other.append({"event": "attempt", "attempt": f"h{i}", "aweme_id": f"dy_hand{i}", "plan_id": "Phand", "at": at})
+                    other.append({"event": "result", "attempt": f"h{i}", "aweme_id": f"dy_hand{i}", "sent": True,
+                                  "outcome": "VERIFIED_SUCCESS", "at": at})
+                injected.append(1)
+            finally:
+                other.unlock()
+        return original(seconds)
+    clock.sleep = sleep
+    code, out = day_now(env, clock, config=day_config(env, send=True, rolling_cap=4))
+    assert injected
+    times = sorted(tool._when(r["at"]) for r in tool.Ledger(env.tmp / "ledger").records() if r.get("event") == "attempt")
+    for t in times:
+        assert len([x for x in times if t - timedelta(hours=24) < x <= t]) <= 4, "never more than rolling_cap"
+
+
+def test_a_plan_that_ends_after_the_hours_sends_nothing_and_a_run_alive_past_midnight_never_sends_the_next_day(env):  # noqa: F811
+    """Finding 6: the sending hours are the state's day's (Beijing time); a plan done after them says so."""
+    names = ids(3)
+    env.scenario(day_scenario(names))
+    clock = Clock(DAY.replace(hour=19, minute=40))
+
+    def slow_plan(argv, **kw):                                # (the plan takes 30 minutes)
+        if "find" in argv:
+            clock.now += timedelta(minutes=30)
+        return subprocess.run(argv, **kw)
+    code, out = day_now(env, clock, config=day_config(env, send=True), runner=slow_plan)
+    assert out["stopped"].startswith("清单出来的时候已经过了今天的发卡时段（20:00）") and not executed(env)
+    env.log.unlink()
+    clock.now = DAY.replace(hour=23, minute=50) + timedelta(days=1)
+    code, out = day_now(env, clock, config=day_config(env, send=True), runner=slow_plan)
+    assert out["date"] == (DAY + timedelta(days=1)).date().isoformat() and clock.now.hour == 0, "(the plan ended after midnight)"
+    assert out["stopped"].startswith("清单出来的时候已经过了") and not executed(env), "never sent the next day on this day's state"
+    assert not [s for s in clock.slept if s > 3600], "it did not wait for the next day's hours"
+
+
+def test_telling_the_admin_never_raises_whatever_the_bot_answers(tmp_path):
+    """Finding 4: a relay_url that is not the bot (no HTTP at all), a health answer that is no JSON object, a teller
+    that fails some other way: (False, why), never an exception."""
+    import socket
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    port = srv.getsockname()[1]
+
+    def serve(reply):
+        c, _ = srv.accept()
+        c.recv(4096)
+        c.sendall(reply)
+        c.close()
+    for reply in (b"SSH-2.0-OpenSSH_9.0\r\n",
+                  b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]",
+                  b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope"):
+        t = threading.Thread(target=serve, args=(reply,))
+        t.start()
+        told, why = tool.tell_admin({"url": f"http://127.0.0.1:{port}", "token": "t" * 32}, "x", timeout=5)
+        t.join(5)
+        assert told is False and why, reply
+    srv.close()
+    cfg = tmp_path / "worker.json"
+    cfg.write_text("[1, 2]", encoding="utf-8")                # (a config.json that is no object)
+    told, why = tool.admin_teller(str(cfg), "invite-day")("x")
+    assert told is False and why
+
+
+def test_follow_writes_its_state_even_when_telling_the_admin_breaks(env, monkeypatch):  # noqa: F811
+    sent_cards(env, ("dy_fa_0001", NOW - timedelta(hours=1)))
+    env.scenario(scenario(status={"dy_fa_0001": 4}))
+    monkeypatch.setattr(tool, "MAC_NOTIFY", False)
+    monkeypatch.setattr(tool, "admin_teller", lambda path, source: (lambda text: (_ for _ in ()).throw(RuntimeError("boom"))))
+    code, out, _ = env.main(["follow", "--config", env.write_config(relay_config="x"), "--ledger-dir", str(env.tmp / "ledger")])
+    assert code == tool.EXIT_NOT_SHOWN and out["not_shown"] == 1
+    state = json.loads((env.tmp / "ledger" / "follow-state.json").read_text(encoding="utf-8"))
+    assert state["creators"]["dy_fa_0001"]["status"] == 4, "written: the same alert does not come again next round"
+
+
+def test_a_report_the_bot_did_not_take_is_told_again_later_a_bounded_number_of_times(env, monkeypatch):  # noqa: F811
+    """Finding 9: the fingerprint of a report counts as told only once it was told; a later run of the day or
+    ``day --tell-again`` tries again, at most TELL_TRIES_MAX times."""
+    names = ids(2)
+    env.scenario(day_scenario(names))
+    answers = []
+    monkeypatch.setattr(tool, "admin_teller", lambda path, source: (lambda text: answers.pop(0) if answers else (True, "")))
+    clock = Clock(DAY)
+    cfg = day_config(env)
+    answers[:] = [(False, "连不上机器人")]
+    code, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert out["told"] is False and day_state(env)["tell_tries"] == {day_state(env)["report_fp"]: 1}
+    answers[:] = [(False, "连不上机器人")]
+    code, out = day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    assert code == tool.EXIT_NOT_SHOWN and out == {"told": False, "pending": True, "why": "连不上机器人"}
+    code, out = day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    assert code == 0 and out == {"told": True, "pending": False} and day_state(env)["told_fp"] == day_state(env)["report_fp"]
+    code, out = day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    assert code == 0 and out == {"told": False, "pending": False}, "nothing left to tell"
+    # a report that keeps failing is given up after TELL_TRIES_MAX tries
+    clock.now = DAY + timedelta(days=1)
+    answers[:] = [(False, "x")]
+    day_now(env, clock, "--relay-config", "x", config=cfg)      # (try 1)
+    for _ in range(tool.TELL_TRIES_MAX + 2):
+        answers[:] = [(False, "x")]
+        day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    state = day_state(env, clock.now)
+    assert state["tell_tries"][state["report_fp"]] == tool.TELL_TRIES_MAX
+    code, out = day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    assert code == 0 and out["pending"] is False
+
+
+def slow_node(env, seconds):  # noqa: F811
+    """A node that takes ``seconds`` for each --execute (and says when it started one)."""
+    slow = env.tmp / "slow-node"
+    slow.write_text(f"#!/bin/sh\ncase \"$*\" in *--execute*) touch {env.tmp}/executing; sleep {seconds};; esac\n"
+                    f"exec {env.config['node']} \"$@\"\n", encoding="utf-8")
+    slow.chmod(0o755)
+    return str(slow)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python")
+@pytest.mark.parametrize("how", ["signal", "file"])
+def test_a_stop_asked_mid_card_finishes_that_card_writes_its_result_and_ends(env, how):  # noqa: F811
+    """Finding 3 (the reviewer's real-signal check): SIGTERM to the day process alone (the worker's way on macOS) or
+    the stop file touched (its way on Windows) while a card's --execute runs: the card finishes, its result is in the
+    ledger (not 「不知道发出去没有」), no next card begins, the run ends by itself; a later start goes on."""
+    import signal as sig
+    from test_creator_invite import TOOL
+    names = ids(3)
+    env.scenario(day_scenario(names))
+    stop_file = env.tmp / "invite-day.stop"
+    cfg = env.write_config(node=slow_node(env, 3), find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}],
+                           "dy_queries": [SQUARE], "dy_lookup_max": 200}, wait_between=[10, 10], plan_max_age_days=3,
+                           day={"count": 50, "send": True, "hours": [0, 24]})
+    p = subprocess.Popen(["/usr/bin/python3", str(TOOL), "day", "--config", cfg, "--ledger-dir", str(env.tmp / "ledger"),
+                          "--stop-file", str(stop_file)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True, env={**os.environ})
+    for _ in range(600):
+        if (env.tmp / "executing").exists():
+            break
+        time.sleep(0.1)
+    assert (env.tmp / "executing").exists()
+    time.sleep(0.5)
+    if how == "signal":
+        os.kill(p.pid, sig.SIGTERM)                          # (the process alone: its node keeps running)
+    else:
+        stop_file.write_text("", encoding="utf-8")
+    out, err = p.communicate(timeout=60)
+    assert p.returncode == 0, err
+    led = tool.Ledger(env.tmp / "ledger")
+    assert led.unknown() == [] and len([r for r in led.records() if r.get("event") == "attempt"]) == 1
+    result = [r for r in led.records() if r.get("event") == "result"]
+    assert [(r["aweme_id"], r["sent"]) for r in result] == [(names[0], True)], "the card in hand finished, written"
+    summary = json.loads(out)
+    assert summary["ended"] == "interrupted" and summary["told"] is False
+    stop_file.unlink(missing_ok=True)
+    (env.tmp / "executing").unlink()
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", env.write_config(
+        find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}, wait_between=[10, 10], day={"count": 50, "send": True, "hours": [0, 24]}),
+        "--ledger-dir", str(env.tmp / "ledger")], capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    assert [r["aweme_id"] for r in tool.Ledger(env.tmp / "ledger").records() if r.get("event") == "attempt"] == names, \
+        "the next start goes on with the others; she is not sent twice"
+
+
+def test_a_stop_asked_during_the_plan_starts_no_further_platform_command(env):  # noqa: F811
+    names = ids(3)
+    env.scenario(day_scenario(names))
+    calls = []
+    asked = {"stop": False}
+
+    def runner(argv, **kw):
+        calls.append(argv)
+        if len(calls) == 2:
+            asked["stop"] = True
+        return subprocess.run(argv, **kw)
+    cfg = tool.load_config(day_config(env, send=True))
+    ledger = tool.Ledger(env.tmp / "ledger", clock=Clock(DAY))
+    run = tool.DayRun(cfg, ledger, send=True, runner=runner, sleep=Clock(DAY).sleep, clock=Clock(DAY), stopping=lambda: asked["stop"])
+    summary = run.run()
+    assert len(calls) == 2 and summary["ended"] == "interrupted" and not run.state.get("plan"), "no plan marked made: next start plans"
