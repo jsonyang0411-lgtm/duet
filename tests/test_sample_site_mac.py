@@ -5,6 +5,7 @@ one approval, with no photo check.  Nothing here leaves this machine; names, num
 """
 
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -644,6 +645,157 @@ def test_a_colour_whose_picture_is_the_collage_keeps_it_whole_and_the_cells_come
                                           for c in mac.site.collage_cells(collage)]
     assert by_code["T1002"]["images"] == [mac.site.image_key(mac.site.shrink(_picture(rows=1, cols=1))[0])]
     assert {st["code"]: st["pictures"] for st in built["styles"]} == {"T1002": 2, "T1001": 5}
+
+
+# ── the catalogue from the 货盘 (catalog.source: huopan, 2026-11-19) ────────
+
+ITEM_C, SKU_C1, SKU_C2 = "3000000000000000303", "3100000000000000331", "3100000000000000332"
+ITEM_D, ITEM_E, ITEM_F = "3000000000000000304", "3000000000000000305", "3000000000000000306"
+ITEM_GONE = "3000000000000000399"                                   # on the 货盘, no longer in the 抖店 catalogue
+STYLE_OF.update({"T72509018B-L": "T72509018B", "T1030A-F": "T1030"})
+
+
+def huopan_products():
+    """products() and four more 抖店 products: an old one whose two colours are two 聚水潭 styles, one whose style
+    has no stock at all, one whose code 聚水潭 does not know, one with only the platform's virtual stock."""
+    shop = products()
+    shop["platforms"]["dy"]["items"] += [
+        {"id": ITEM_C, "title": "测试复古贝雷帽", "price": "269.00", "skus": [
+            {"id": SKU_C1, "name": "黑色", "price": "269.00", "code": "T72509018A-L"},
+            {"id": SKU_C2, "name": "驼色", "price": "269.00", "code": "T72509018B-L"}]},
+        {"id": ITEM_D, "title": "测试预售礼帽", "price": "329.00", "skus": [
+            {"id": "3100000000000000341", "name": "黑色", "price": "329.00", "code": "T1030A-F"}]},
+        {"id": ITEM_E, "title": "测试新编码帽", "price": "199.00", "skus": [
+            {"id": "3100000000000000351", "name": "黑色", "price": "199.00", "code": "T9999Z-F"}]},
+        {"id": ITEM_F, "title": "测试只有虚拟库存的帽", "price": "159.00", "skus": [
+            {"id": "3100000000000000361", "name": "黑色", "price": "159.00", "code": "T1009A-F"}]}]
+    return shop
+
+
+HUOPAN_DETAILS = {**DETAILS,
+                  "T72509018A": [sku("T72509018A-L", "测试复古贝雷帽", "黑色", "尺码:L(58-60cm)", 6)],
+                  "T72509018B": [sku("T72509018B-L", "测试复古贝雷帽", "驼色", "尺码:L(58-60cm)", 4)]}
+# make_huopan.py's items.json / items-new.json, as it writes them (in its own order here; names, prices invented)
+HUOPAN_MAIN = [
+    {"n": 2, "no": "3.1", "dy": ITEM_A, "name": "ERP 里的名字", "short": "测试渔夫帽", "price": 199.0,
+     "colours": ["黑色", "米白"], "size": "均码", "link": "https://haohuo.jinritemai.com/x?id=" + ITEM_A},
+    {"n": 1, "no": "3.2", "dy": ITEM_B, "short": "测试棒球帽", "price": 159.0, "colours": ["藏青"]},
+    {"n": 3, "dy": ITEM_F, "short": "测试只有虚拟库存的帽"},
+    {"n": 4, "dy": ITEM_GONE, "short": "测试下架的帽"},
+    {"n": 5, "dy": ITEM_D, "short": "测试预售礼帽"}]
+HUOPAN_NEW = [{"n": 26, "dy": ITEM_E, "short": "测试新编码帽"},
+              {"n": 25, "dy": ITEM_C, "short": "测试复古贝雷帽", "colours": ["黑色", "驼色"]}]
+
+
+def huopan_files(tmp_path, main=None, new=None):
+    paths = []
+    for name, rows in (("items.json", main if main is not None else HUOPAN_MAIN),
+                       ("items-new.json", new if new is not None else HUOPAN_NEW)):
+        path = tmp_path / name
+        path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        paths.append(str(path))
+    return paths
+
+
+def huopan_build(worker, tmp_path, jst=None, fetched=None, main=None, new=None, **conf):  # noqa: F811
+    """build_catalog with ``catalog.source: huopan`` over the two list files (``main`` / ``new``: their rows)."""
+    main, new = huopan_files(tmp_path, main, new)
+    conf = {"source": "huopan", "huopan_file": main, "huopan_new_file": new, **conf}
+    site_ = worker.sample_site
+    settings_ = site_.settings_of({"sample_site": {"url": "https://xuan.example.test", "catalog": conf}})
+    jst = jst or FakeJst([], details=HUOPAN_DETAILS, stock={"T1030": 0})
+
+    def fetch(url):
+        (fetched if fetched is not None else []).append(url)
+        return png_bytes((30, 40, 90) if "T1001" in url or "T1002" in url else (120, 80, 40), 16)
+    return site_.build_catalog(settings_, jst=jst, products=huopan_products(), fetch=fetch, sleep=lambda sec: None)
+
+
+def test_the_huopan_source_is_the_huopans_own_list_by_number_with_the_new_ones_in_their_own_group(worker, tmp_path):  # noqa: F811
+    """The 货盘's styles in the 货盘's order, each with its number, the 上新 picture's after them in their own group;
+    a style is the 抖店 product on the 货盘 (an old one whose colours are two 聚水潭 styles is one style here, each
+    colour's picture by its own style), through the same checks as every other source: the colour with only the
+    platform's virtual stock is not there, nothing of stock, sales, price or product ids reaches the site."""
+    jst, fetched = FakeJst([], details=HUOPAN_DETAILS, stock={"T1030": 0}), []
+    built = huopan_build(worker, tmp_path, jst=jst, fetched=fetched)
+    assert built["source"] == "huopan"
+    assert [(s["no"], s.get("group"), s["code"], s["name"]) for s in built["doc"]["styles"]] == [
+        (1, None, "T1002", "测试棒球帽"), (2, None, "T1001", "测试渔夫帽"), (25, "上新", "T72509018A", "测试复古贝雷帽")]
+    by_no = {s["no"]: s for s in built["doc"]["styles"]}
+    assert [(c["name"], [z["sku"] for z in c["sizes"]]) for c in by_no[2]["colours"]] == [("黑色", ["T1001A-F"])]
+    assert [(c["name"], [(z["label"], z["sku"]) for z in c["sizes"]]) for c in by_no[25]["colours"]] == [
+        ("黑色", [("L(58-60cm)", "T72509018A-L")]), ("驼色", [("L(58-60cm)", "T72509018B-L")])]
+    assert any("square_T72509018A_" in u for u in fetched) and any("square_T72509018B_" in u for u in fetched)
+    assert built["map"]["T1001A-F"]["item_id"] == ITEM_A and built["map"]["T72509018B-L"] == {
+        "shop": "dy", "item_id": ITEM_C, "sku_id": SKU_C2, "style": "T72509018A", "name": "测试复古贝雷帽",
+        "colour": "驼色", "size": "L(58-60cm)"}
+    text = json.dumps(built["doc"], ensure_ascii=False)
+    for private in ("stock", "sale", "price", "link", "ERP", ITEM_A, ITEM_C, SKU_A1, "1012", "3.1"):
+        assert private not in text
+    # every 货盘 number a creator will not find, with why; the style with no stock at all is not even read
+    assert [(k["no"], k.get("group")) for k in built["skipped"]] == [(3, ""), (4, ""), (5, ""), (26, "上新")]
+    why = {k["no"]: k["why"] for k in built["skipped"]}
+    assert "每个颜色的真实库存（库存 − 虚拟库存）都不到 1 件" in why[3] and "抖店商品目录（kb/products.json）里没有这个商品" in why[4]
+    assert "整款可用库存是 0" in why[5] and "聚水潭里都查不到款号" in why[26]
+    assert [c[0] for c in jst.calls] == ["sku-styles"] + ["goods-detail"] * 5
+    assert [c[1].split("=", 1)[1] for c in jst.calls[1:]] == ["T1002", "T1001", "T1009", "T72509018A", "T72509018B"]
+    assert [(s["no"], s["listed"], len(s["colours"])) for s in built["styles"]] == [(1, 1, 1), (2, 2, 1), (25, 2, 2)]
+
+
+def test_the_dry_run_lists_by_number_what_goes_up_and_what_a_creator_will_not_find(worker, tmp_path, capsys):  # noqa: F811
+    built = huopan_build(worker, tmp_path)
+    worker.sample_site.print_huopan(built)
+    out = capsys.readouterr().out
+    assert "  货盘 01 | 测试棒球帽 | T1002 | 藏青（M/L） | 1 张图\n" in out              # (as many colours as on the 货盘)
+    assert "  货盘 02 | 测试渔夫帽 | T1001 | 黑色（均码） | 货盘上 2 色、网站上 1 色 | 1 张图" in out
+    assert "  上新 25 | 测试复古贝雷帽 | T72509018A | 黑色（L(58-60cm)）、驼色（L(58-60cm)） | 1 张图" in out
+    assert "货盘上有、网站上没有的 4 款（达人在网站上找不到这几个序号）：" in out
+    assert "  · 货盘 04 | 测试下架的帽 | 抖店商品目录（kb/products.json）里没有这个商品" in out
+    assert "  · 上新 26 | 测试新编码帽 | 这个抖店商品的编码在聚水潭里都查不到款号" in out
+    assert "  · 货盘 03 | 测试只有虚拟库存的帽 | 聚水潭里每个颜色的真实库存（库存 − 虚拟库存）都不到 1 件" in out
+    assert out.count("真实库存") == 1 and "货盘 01：" not in out                          # (said once; 01 lost nothing)
+
+
+def test_a_huopan_list_that_is_not_one_is_refused_before_anything_is_read(worker, tmp_path):  # noqa: F811
+    site_ = worker.sample_site
+    calls = []
+    for rows, why in (([], "要是一个列表"), ({"n": 1}, "要是一个列表"), ([{"dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": 0, "dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": True, "dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": 1, "dy": ITEM_A, "short": "帽"}, {"n": 1, "dy": ITEM_B, "short": "帽"}], "写了两次"),
+                      ([{"n": 1, "dy": "x", "short": "帽"}], "抖店商品 ID"), ([{"n": 1, "dy": ITEM_A}], "没有款名")):
+        with pytest.raises(site_.SiteError, match=why):
+            huopan_build(worker, tmp_path, jst=lambda words: calls.append(words), main=rows, huopan_new_file="")
+    with pytest.raises(site_.SiteError, match="同一个序号：02"):
+        huopan_build(worker, tmp_path, jst=lambda words: calls.append(words),
+                     new=[{"n": 2, "dy": ITEM_C, "short": "测试复古贝雷帽"}])
+    with pytest.raises(site_.SiteError, match="读不了"):
+        huopan_build(worker, tmp_path, jst=lambda words: calls.append(words), huopan_file=str(tmp_path / "none.json"))
+    settings_ = site_.settings_of({"sample_site": {"url": "https://xuan.example.test", "catalog": {"source": "huopan"}}})
+    with pytest.raises(site_.SiteError, match="catalog.huopan_file"):
+        site_.build_catalog(settings_, jst=lambda words: calls.append(words), products=huopan_products())
+    assert calls == []
+    # without the 上新 file it is the 货盘 alone, in one group
+    built = huopan_build(worker, tmp_path, huopan_new_file="")
+    assert [s["no"] for s in built["doc"]["styles"]] == [1, 2] and not any("group" in s for s in built["doc"]["styles"])
+
+
+def test_the_huopan_catalogue_goes_up_and_the_page_shows_the_numbers(worker, site, tmp_path):  # noqa: F811
+    """Up to the real site: the numbers and the group are kept, the page shows 「货盘 01」… and the search box; a
+    catalogue of the old sources has neither (its doc has no ``no`` / ``group``)."""
+    site_ = worker.sample_site
+    built = huopan_build(worker, tmp_path)
+    client = site_.SiteClient(site.base, SITE_TOKEN)
+    answer = site_.upload_catalog(client, built, tmp_path / "home")
+    assert answer["styles"] == 3
+    shown = site.admin("GET", "catalog").json()["styles"]
+    assert [(s["no"], s.get("group")) for s in shown] == [(1, None), (2, None), (25, "上新")]
+    link = client.create_link(ref="p1", owner="main", max_items=3, expires_days=14)
+    page = site.creator.get("/s/" + token_from_url(link["url"])).text
+    assert re.findall(r'<p class="hp-no">([^<]*)</p>', page) == ["货盘 01", "货盘 02", "上新 25"]
+    assert "data-find" in page
+    old = tb_build(worker, FakeJst([tb_row("T1002A-M", 90), tb_row("T1001A-F", 80)]))
+    assert not any({"no", "group"} & set(s) for s in old["doc"]["styles"])
 
 
 def test_her_choice_becomes_the_shops_products_and_sku_ids(mac, worker):  # noqa: F811
