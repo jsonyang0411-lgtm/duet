@@ -1724,6 +1724,10 @@ class PrmService:
         if hasattr(relay, "keeps_hold"):
             relay.keeps_hold = True
         self._store = store if store is not None else PrmStore(config.prm_db)
+        # ... and who is a registered creator: a worker-side tool's text (CLAUDE_RELAY_NOTIFY) never goes to her chat,
+        # even when ADMIN_WXID is hers (ClaudeRelay.notify_problem)
+        if hasattr(relay, "creator_check"):
+            relay.creator_check = lambda wxid: self._store.party_by_wxid(wxid, include_inactive=True) is not None
         self._store.seed_gates(gates.DEFAULT_GATES)
         self._send = send
         self._send_file = send_file

@@ -32,6 +32,9 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     POST /relay/jobs/<id>/close        {"upto": n} -> {"messages": [...]}  ([] = the job takes no more)
     POST /relay/jobs/<id>/result       {"ok", "text", "session_id", "duration_s", "cost_usd",
                                         "log_path", "error"} -> {"accepted": bool}
+    POST /relay/notify                 {"text", "source"} -> 202 {"queued": true}: one short text for ADMIN_WXID's own
+                                       private chat (CLAUDE_RELAY_NOTIFY, ``ClaudeRelay.notify``; off: 404 as an unknown
+                                       path; "features" has "admin_notify:1" while on)
     GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
     GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
                                        (&item=<pic>: one inside a forwarded 聊天记录; switch off: 404 as an unknown
@@ -260,6 +263,14 @@ class _RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         url = urlsplit(self.path)
+        if url.path == "/relay/notify":
+            notify = getattr(self.relay, "notify", None)
+            if notify is None:
+                self._json(404, {"error": "not found"})
+                return
+            status, answer = notify(self._body(), self.client_address[0])
+            self._json(status, answer)
+            return
         m = _OUTFILE_PATH.match(url.path)
         if m:
             self._outfile(int(m.group(1)), url.query)

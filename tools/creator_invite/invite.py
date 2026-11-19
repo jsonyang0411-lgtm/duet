@@ -39,6 +39,8 @@ import subprocess
 import sys
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -431,6 +433,12 @@ def load_config(path: Optional[str]) -> dict:
         raise ToolError("配置 cli_lock 要是一个文件的路径", EXIT_USAGE)
     cfg["cli_lock"] = Path(os.path.expanduser(lock)) if lock else cfg["home"].parent / "cli.lock"
     cfg["cli_lock_wait"] = _number(raw, "cli_lock_wait_seconds", 3600, 1, 86400)
+    # the worker's config.json (relay_url, token / token_file): day's report and follow's alerts (where there is no Mac
+    # notification) go to the admin's WeChat through the bot (POST /relay/notify, CLAUDE_RELAY_NOTIFY); "" = only files
+    relay = raw.get("relay_config") or ""
+    if not isinstance(relay, str) or len(relay) > 500:
+        raise ToolError("配置 relay_config 要是 worker 的 config.json 的路径（不用就不写）", EXIT_USAGE)
+    cfg["relay_config"] = relay.strip()
     cfg["picks"] = load_picks(raw.get("picks"))
     cfg["day"] = load_day(raw.get("day"))
     return cfg
@@ -2114,20 +2122,28 @@ def mac_notify(title: str, text: str, runner: Callable = subprocess.run) -> None
         sys.stderr.write(f"[follow] 弹不出通知：{e}\n")
 
 
-def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clock: Callable = now_bjt, err=None) -> None:
+def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clock: Callable = now_bjt, err=None,
+                     tell: Optional[Callable[[str], tuple]] = None) -> None:
     """``follow``'s notice where there is no macOS notification to show it (Windows): one line on stderr (the window of
     start-follow.cmd), one line appended to follow-alerts.jsonl in the ledger folder (0600), and ``missed`` gets it
-    (follow then exits ``EXIT_NOT_SHOWN``).  The texts as ``mac_notify`` would show them."""
+    (follow then exits ``EXIT_NOT_SHOWN``).  The texts as ``mac_notify`` would show them.  ``tell`` (the config's
+    ``relay_config``): the notice goes to the admin's WeChat through the bot too (抖音号 by their last 4 characters);
+    told there, it is no longer missed (the line says ``"wechat": true``)."""
     err = err or sys.stderr
-    err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}）\n")
+    told = False
+    if tell is not None:
+        told, why = tell(mask_awemes(f"{title[:120]}：{text[:400]}", ledger.never_again()))
+    where = "已发到管理员微信" if told else f"这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}"
+    err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（{where}）\n")
     err.flush()
     fd = os.open(str(ledger.folder / FOLLOW_ALERTS), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400]}
+        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400], **({"wechat": True} if told else {})}
         os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
     finally:
         os.close(fd)
-    missed.append(title)
+    if not told:
+        missed.append(title)
 
 
 def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = now_bjt,
@@ -2676,13 +2692,17 @@ class DayRun:
     def counts(self) -> dict:
         decisions = self.state.get("picks") or {}
         by: Dict[str, int] = {k: 0 for k in DECISIONS}
+        done = 0
         for d in decisions.values():
-            by[d["decision"]] = by.get(d["decision"], 0) + 1
+            if d.get("rule") == "ledger":
+                done += 1                                   # (sent before: counted apart, not as 「不发」)
+            else:
+                by[d["decision"]] = by.get(d["decision"], 0) + 1
         never = self.ledger.never_again()
         tried = self.state.get("tried") or {}
         left = [a for a in self.picked["order"] if a not in never and a not in tried]
         now = self.clock()
-        return {"by_decision": by, "left": len(left), "today": ledger_day(self.ledger, self.day),
+        return {"by_decision": by, "done": done, "left": len(left), "today": ledger_day(self.ledger, self.day),
                 "this_run": len(self.state.get("sent") or []), "rolling": self.ledger.sent_since(now - timedelta(hours=24)),
                 "cap": rolling_cap(self.cfg), "week": self.ledger.sent_this_week(now), "weekly_cap": self.cfg["weekly_cap"]}
 
@@ -2708,7 +2728,8 @@ class DayRun:
         for p in self.state.get("plan_problems") or []:
             lines.append(f"  - {p}")
         by = counts["by_decision"]
-        lines.append(f"- 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}")
+        lines.append(f"- 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
+                     + (f"（另 {counts['done']} 位台账里发过）" if counts["done"] else ""))
         retry = self.state.get("brand_retry")
         if retry:
             lines.append(f"- 品牌集中度又问了 {len(retry.get('asked') or [])} 位，查到 {len(retry.get('found') or [])} 位"
@@ -2734,8 +2755,9 @@ class DayRun:
         text = "\n".join(lines) + "\n"
         path = self.folder / f"report-{self.day:%Y%m%d}.md"
         private_write(path, text)
-        wechat = self.wechat_text(counts, held, ended, plan)
-        fingerprint = json.dumps([ended.get("why"), counts["today"], by], sort_keys=True, ensure_ascii=False)
+        wechat = mask_awemes(self.wechat_text(counts, held, ended, plan), set(decisions) | self.ledger.never_again()
+                             | set(self.state.get("tried") or {}))
+        fingerprint = json.dumps([ended.get("why"), counts["today"], counts["left"]], sort_keys=True, ensure_ascii=False)
         told, why_not = False, ""
         if fingerprint != self.state.get("reported"):
             told, why_not = self.tell(wechat) if self.tell else (False, "没配 relay_config：日报只写在文件里")
@@ -2758,7 +2780,8 @@ class DayRun:
         lines = [f"邀约卡日报 {self.day:%m-%d}" + ("" if self.send else "（发卡开关关着）")]
         lines.append(f"· 清单：{plan['plan_id']} 进清单 {plan.get('creators', 0)} 位" if plan.get("plan_id")
                      else f"· 清单：{plan.get('failed') or '今天没出新清单'}")
-        lines.append(f"· 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}")
+        lines.append(f"· 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
+                     + (f"（另 {counts['done']} 位发过）" if counts["done"] else ""))
         lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")
         lines.append(f"· 24 小时 {counts['rolling']}/{counts['cap']}，本周 {counts['week']}/{counts['weekly_cap']}")
         lines.append(f"· 停在：{str(ended.get('why') or '还在跑')[:120]}")
@@ -2768,6 +2791,87 @@ class DayRun:
             lines.append("· 等人定：" + "；".join(f"{d['nickname'][:12]}（{_tail(a)}）{d['why'][:24]}" for a, d in held[:REPORT_HELD_MAX])
                          + (f"；另 {len(held) - REPORT_HELD_MAX} 位见日报" if len(held) > REPORT_HELD_MAX else ""))
         return "\n".join(lines)
+
+
+# ── telling the admin in WeChat (the bot's POST /relay/notify) ─────────────────
+
+NOTIFY_FEATURE = "admin_notify:1"                          # src/relay/service.py's
+NOTIFY_MAX_CHARS = 1000
+
+
+def relay_settings(path: str) -> dict:
+    """The worker's config.json as tools/claude_relay/worker.py reads it for the relay: ``relay_url`` and the token
+    (``token_file`` when set; RELAY_URL / RELAY_TOKEN in the environment win).  ToolError when it has neither."""
+    try:
+        raw = json.loads(Path(os.path.expanduser(path)).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise ToolError(f"读不了 worker 的 config.json（{path}）：{e}")
+    raw = raw if isinstance(raw, dict) else {}
+    token = str(raw.get("token") or "")
+    if raw.get("token_file") and not os.environ.get("RELAY_TOKEN"):
+        try:
+            token = Path(os.path.expanduser(str(raw["token_file"]))).read_text(encoding="utf-8-sig").strip()
+        except OSError as e:
+            raise ToolError(f"读不了 token_file：{e}")
+    url = str(os.environ.get("RELAY_URL") or raw.get("relay_url") or "").rstrip("/")
+    token = os.environ.get("RELAY_TOKEN") or token
+    if not url or not token:
+        raise ToolError(f"{path} 里没有 relay_url 和 token")
+    return {"url": url, "token": token}
+
+
+def tell_admin(relay: dict, text: str, *, source: str = "invite", timeout: float = 20) -> tuple:
+    """One short text to the admin's own WeChat chat through the bot (POST /relay/notify), when the bot offers it
+    (GET /relay/health ``features`` has NOTIFY_FEATURE: its CLAUDE_RELAY_NOTIFY).  ``(told, why not)``; nothing is
+    retried here (the bot retries WeChat itself)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # (as the worker: no proxy to the bot)
+
+    def call(path: str, body: Optional[dict] = None):
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(relay["url"] + path, data=data, method="GET" if body is None else "POST")
+        req.add_header("Authorization", f"Bearer {relay['token']}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except ValueError:
+                return e.code, {}
+    try:
+        status, health = call("/relay/health")
+        if status != 200 or NOTIFY_FEATURE not in (health.get("features") or []):
+            return False, ("机器人没打开管理员通知（Windows 的 .env 里 CLAUDE_RELAY_NOTIFY=on，重启机器人）" if status == 200
+                           else f"问机器人出错（HTTP {status}）")
+        status, answer = call("/relay/notify", {"text": text[:NOTIFY_MAX_CHARS], "source": source})
+    except (OSError, ValueError) as e:
+        return False, f"连不上机器人（{relay['url']}）：{e}"
+    if status == 202:
+        return True, ""
+    return False, f"机器人没收下（HTTP {status}{'：' + str(answer.get('why') or answer.get('error')) if isinstance(answer, dict) else ''}）"
+
+
+def admin_teller(path: str, source: str) -> Optional[Callable[[str], tuple]]:
+    """``tell(text) -> (told, why not)`` through the worker config.json at ``path``; None when there is none."""
+    if not path:
+        return None
+
+    def tell(text: str) -> tuple:
+        try:
+            return tell_admin(relay_settings(path), text, source=source)
+        except ToolError as e:
+            return False, str(e)
+    return tell
+
+
+def mask_awemes(text: str, ids) -> str:
+    """``text`` with each of these 抖音号 by its last 4 characters (the admin's WeChat sees no whole one)."""
+    for aweme in sorted({str(a) for a in ids if a}, key=len, reverse=True):
+        text = text.replace(aweme, _tail(aweme))
+    return text
 
 
 def _terminated(signum, frame):
@@ -2782,11 +2886,12 @@ def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Cal
     """``invite.py day``: one day run (DayRun) under the day lock; its summary as JSON on stdout."""
     ledger = Ledger(Path(args.ledger_dir).expanduser() if args.ledger_dir else cfg["home"], clock=clock)
     send = cfg["day"]["send"] and not args.no_send
+    tell = admin_teller(args.relay_config or cfg["relay_config"], "invite-day")
     before = signal.signal(signal.SIGTERM, _terminated)
     try:
         with DayLock(day_folder(cfg)):
             summary = DayRun(cfg, ledger, send=send, replan=args.replan, runner=runner, sleep=sleep, uniform=uniform,
-                             clock=clock).run()
+                             clock=clock, tell=tell).run()
     finally:
         signal.signal(signal.SIGTERM, before)
     stdout.write(json.dumps(summary, ensure_ascii=False, indent=1) + "\n")
@@ -2822,6 +2927,7 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
     p_day.add_argument("--no-send", action="store_true", help="只出清单、挑人、写日报，一张卡都不发（不管 day.send）")
     p_day.add_argument("--replan", action="store_true", help="今天已经出过清单了也再出一份")
     p_day.add_argument("--ledger-dir")
+    p_day.add_argument("--relay-config", help="worker 的 config.json：日报经机器人发到管理员微信（不写就用配置的 relay_config）")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -2849,7 +2955,8 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
             elif MAC_NOTIFY:
                 notify = lambda title, text: mac_notify(title, text, runner)       # noqa: E731
             else:
-                notify = lambda title, text: notice_not_shown(ledger, title, text, missed, clock=clock)   # noqa: E731
+                tell = admin_teller(cfg["relay_config"], "invite-follow")
+                notify = lambda title, text: notice_not_shown(ledger, title, text, missed, clock=clock, tell=tell)   # noqa: E731
             try:
                 moment = clock()
                 clis = Clis(cfg, ledger.folder / "follow-work" / moment.strftime("%Y%m%d"), runner=runner, stamp=ledger.folder / "last-request")

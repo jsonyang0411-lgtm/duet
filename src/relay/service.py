@@ -69,6 +69,13 @@ OPERATOR_PREFIX = "对图单-"             # every such file's name starts so (s
 # src/prm/sample_site.py: its 选款单, named ``SITE_SHEET_PREFIX``…, the only other name such a file may keep)
 OPERATOR_OPS = ("", "platform_preview", "site_order")
 SITE_SHEET_PREFIX = "选款单-"
+# 管理员通知 (CLAUDE_RELAY_NOTIFY, POST /relay/notify): a worker-side tool's short text to ADMIN_WXID's own chat
+NOTIFY_FEATURE = "admin_notify:1"       # in GET /relay/health ``features`` while the switch is on
+NOTIFY_MAX_CHARS = 1000                 # one text at most (longer: refused, 413)
+NOTIFY_PER_HOUR = 20                    # texts in any hour (more: 429 with ``retry_after``)
+NOTIFY_TRIES = 3                        # a text WeChat did not take: tried again after NOTIFY_RETRY_SEC, then dropped
+NOTIFY_RETRY_SEC = 30
+_NOTIFY_SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -215,6 +222,21 @@ class ClaudeRelay:
         # switch is off (its paths then answer as unknown ones), a reader is attached by set_chat_reader
         self.peek: Optional[ChatPeek] = (ChatPeek(config, str(getattr(config, "claude_relay_token", "") or ""))
                                          if peek_setting(config) is not None else None)
+        # 管理员通知 (CLAUDE_RELAY_NOTIFY): never on the Mac's edge side (the admin's chat is on Windows there)
+        wanted = str(getattr(config, "claude_relay_notify", "off") or "off") == "on"
+        edge = str(getattr(config, "wechat_backend", "") or "") == "edge"
+        self.notify_on = wanted and not edge
+        if self.notify_on:
+            self.features.append(NOTIFY_FEATURE)
+        elif wanted:
+            logger.warning("CLAUDE_RELAY_NOTIFY is on, but on the Mac's edge side (WECHAT_BACKEND=edge) no text is sent "
+                           "to the admin's chat from here")
+        # Is this wxid a registered creator's (an inactive one too)?  The PRM service sets it: ADMIN_WXID that is one is
+        # never told anything (``notify``).
+        self.creator_check: Optional[Callable[[str], bool]] = None
+        self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at"}
+        self._notice_times: list[float] = []    # when the texts of the last hour were taken
+        self._notice_lock = threading.Lock()
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -240,6 +262,89 @@ class ClaudeRelay:
         logger.info("CLAUDE_RELAY_READ_CHATS: the Mac may read %s of this account (read-only)",
                     "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
         return True
+
+    def notify_problem(self) -> str:
+        """Why no text can go to the admin's chat now ("" when one can): no ADMIN_WXID, a group's id, a registered
+        creator's wxid (her own chat), or no WeChat to send with."""
+        admin = self._admin_wxid
+        if not admin:
+            return "没填管理员 wxid（ADMIN_WXID）"
+        if admin.endswith("@chatroom"):
+            return "管理员 wxid（ADMIN_WXID）是一个群的 id：只发到管理员自己的私聊"
+        check = self.creator_check
+        if check is not None:
+            try:
+                if check(admin):
+                    return "管理员 wxid（ADMIN_WXID）是一位登记过的达人的 wxid：不往达人的私聊里发"
+            except Exception:
+                logger.exception("CLAUDE_RELAY_NOTIFY: whether ADMIN_WXID is a creator's could not be read")
+                return "读不出管理员 wxid 是不是一位达人的：这次不发"
+        if self._send is None:
+            return "机器人没有连着微信"
+        return ""
+
+    def notify(self, body, address: str = "") -> tuple[int, dict]:
+        """POST /relay/notify ``{"text", "source"?}`` (CLAUDE_RELAY_NOTIFY): one short text from a tool on the worker's
+        computer, queued for ADMIN_WXID's own private chat (the only place it can go: there is no target in the body)
+        and sent by the delivery thread.  ``(status, answer)``: 202 queued; 404 the switch is off (as an unknown path);
+        400 a body that is no ``{"text": "…"}`` (another key, a ``to``, refused); 413 longer than NOTIFY_MAX_CHARS;
+        409 no admin chat to tell (``notify_problem``); 429 more than NOTIFY_PER_HOUR in an hour (``retry_after``).
+        Phone numbers and labelled WeChat ids are masked (the PRM's own masking); nothing of the text is logged."""
+        if not self.notify_on:
+            return 404, {"error": "not found"}
+        if not isinstance(body, dict) or not set(body) <= {"text", "source"}:
+            return 400, {"error": "the body is {\"text\": \"…\", \"source\": \"…\"} and nothing else"}
+        text, source = body.get("text"), body.get("source") or "tool"
+        if not isinstance(text, str) or not text.strip() or not isinstance(source, str) or not _NOTIFY_SOURCE.match(source):
+            return 400, {"error": "text must be a non-empty string, source a short name"}
+        text = text.strip()
+        if len(text) > NOTIFY_MAX_CHARS:
+            return 413, {"error": "too long", "max_chars": NOTIFY_MAX_CHARS}
+        why = self.notify_problem()
+        if why:
+            return 409, {"error": "no admin chat", "why": why}
+        from ..prm.contact import mask_contacts          # (the PRM's masking: labelled 微信号, phone numbers)
+        from ..prm.pii import mask_numbers
+        masked = mask_contacts(mask_numbers(text))
+        now = self._clock()
+        with self._notice_lock:
+            self._notice_times = [t for t in self._notice_times if now - t < 3600]
+            if len(self._notice_times) >= NOTIFY_PER_HOUR:
+                return 429, {"error": "too many", "retry_after": int(3600 - (now - self._notice_times[0])) + 1}
+            self._notice_times.append(now)
+            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now})
+        logger.info("CLAUDE_RELAY_NOTIFY: a text of %d characters from %s (%s) queued for the admin's chat",
+                    len(masked), source, address or "?")
+        self._wake.set()
+        return 202, {"queued": True}
+
+    def _send_notices(self, now: float) -> None:
+        """The queued texts of ``notify`` to ADMIN_WXID, in order; one WeChat does not take is tried again after
+        NOTIFY_RETRY_SEC, NOTIFY_TRIES times at most (then dropped, one WARNING line)."""
+        with self._notice_lock:
+            due = [n for n in self._notices if n["next_at"] <= now]
+        for notice in due:
+            if self.notify_problem():                     # (ADMIN_WXID changed meanwhile, the PRM learnt more)
+                with self._notice_lock:
+                    self._notices.remove(notice)
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s dropped: %s", notice["source"], self.notify_problem())
+                continue
+            try:
+                sent = bool(self._send(self._admin_wxid, notice["text"]))
+            except Exception:
+                logger.exception("CLAUDE_RELAY_NOTIFY: sending a text from %s failed", notice["source"])
+                sent = False
+            with self._notice_lock:
+                notice["tries"] += 1
+                if sent or notice["tries"] >= NOTIFY_TRIES:
+                    self._notices.remove(notice)
+                else:
+                    notice["next_at"] = now + NOTIFY_RETRY_SEC
+            if sent:
+                logger.info("CLAUDE_RELAY_NOTIFY: a text from %s sent to the admin's chat", notice["source"])
+            elif notice["tries"] >= NOTIFY_TRIES:
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent after %d tries; dropped", notice["source"],
+                               NOTIFY_TRIES)
 
     def start(self) -> None:
         """The delivery thread, then the HTTP server (an OSError there is the caller's to log)."""
@@ -995,6 +1100,8 @@ class ClaudeRelay:
             self._expire_asks()
             return
         self._send_asks()
+        if self._notices:
+            self._send_notices(now)
         if self._progress_sec > 0:
             self._send_progress(now)
         for job in self._store.undelivered():
