@@ -303,6 +303,23 @@ def test_platform_cli_and_cards_and_the_night_sync_end_their_trees_on_windows(wo
     assert worker.products_sync_stop() is True and trees[-1] == 13
 
 
+def test_the_invite_day_run_starts_in_a_group_of_its_own_and_ends_its_tree_on_windows(worker, oscompat, monkeypatch, tmp_path):
+    """The invite tool's day run (config.json ``invite_day_hour``) starts the same way on Windows (CREATE_NEW_PROCESS_GROUP,
+    the worker's own Python) and is stopped with the worker through oscompat (kill_tree).  Cannot prove: the real tree
+    end on the PC (taskkill, above), nor what the scheduled run does there (windows-worker.md)."""
+    trees, started = [], []
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+    monkeypatch.setattr(oscompat, "kill_tree", lambda p, run=None: trees.append(p.pid))
+    proc = SimpleNamespace(pid=21, poll=lambda: None, wait=lambda timeout=None: 0)
+    settings = {"invite_day_hour": 9, "invite_day_config": str(tmp_path / "invite.json"), "config_path": str(tmp_path / "c.json")}
+    now = time.mktime((2026, 11, 19, 10, 0, 0, 0, 0, -1))
+    assert worker.invite_day_tick(settings, ("prm",), now=now, popen=lambda argv, **kw: started.append((argv, kw)) or proc) == "started"
+    [(argv, kw)] = started
+    assert argv[0] == sys.executable and argv[2:4] == ["day", "--config"] and kw["creationflags"] == 0x00000200
+    assert "start_new_session" not in kw
+    assert worker.invite_day_stop() is True and trees == [21]
+
+
 # ── this process's signals, the restart, keep-awake ────────────────────────
 
 def test_the_signals_installed_are_only_the_ones_the_system_has(oscompat, monkeypatch):

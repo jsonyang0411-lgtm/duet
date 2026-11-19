@@ -175,6 +175,13 @@ REASK_LEFT_SEC = 180
 PRODUCTS_SYNC_NIGHT = (0, 7)
 PRODUCTS_SYNC_MAX_SEC = 3600
 PRODUCTS_SYNC_STOP_SEC = 15  # a sync told to stop (SIGTERM: it stops its platform CLI first) is killed after this
+# config.json ``invite_day_hour`` (0, the default: off): the batch invite tool's day run (``invite.py day``) started by
+# itself once a day from that hour, in a process of its own (it plans, picks and sends inside its own hours, then ends);
+# one still going after INVITE_DAY_MAX_SEC on the monotonic clock is stopped; told to stop, it is killed after
+# INVITE_DAY_STOP_SEC (its state is saved after every step: the next start goes on where it was)
+INVITE_DAY_MAX_SEC = 16 * 3600
+INVITE_DAY_STOP_SEC = 15
+INVITE_TOOL = Path(__file__).resolve().parents[1] / "creator_invite" / "invite.py"
 MAX_BACKOFF_SEC = 60
 # What the bot knows (GET /relay/health ``features``, ``RelayClient.bot_features``): asked this many times, these pauses
 # between, each ask this long at most; the last answer stands in for one that cannot be had for this long (Mac and
@@ -224,6 +231,10 @@ DEFAULTS = {
     "platforms": {},           # the platform CLIs' folders and limits (platform actions; empty = none)
     # the catalogue (--sync-products) by itself at night when idle, at most every that many hours; 0 = off (by hand)
     "products_sync_hours": 0,
+    # 邀约卡的一天 (tools/creator_invite/invite.py day): started by itself once a day from this hour on this computer's
+    # clock (1-23; 0 = off, the default) with the invite tool's config ``invite_day_config``; stopped with the worker
+    "invite_day_hour": 0,
+    "invite_day_config": "",
     # 选款网站 (tools/claude_relay/sample_site.py; the bot's PRM_SAMPLE_SITE_MIN): {"url", "token_file", "owner",
     # "max_items", "expires_days", "audit", "link_text", "order_reply", "catalog": {…}}; without "url": no site jobs
     "sample_site": {},
@@ -511,6 +522,13 @@ def load_settings(path: Path, warn: bool = True) -> dict:
     if not settings["relay_url"] or not settings["token"]:
         raise SystemExit(f"relay_url and token are needed (in {path} or RELAY_URL / RELAY_TOKEN)")
     settings[SETTINGS_WARNINGS] = []
+    if _day_hour(settings.get("invite_day_hour")) is None:
+        said = (f"invite_day_hour in {path} is {_shown(settings.get('invite_day_hour'))}, not an hour of 0 to 23 "
+                "(0 = off): taken as 0, so the invite tool's day run does not start by itself")
+        settings["invite_day_hour"] = 0
+        settings[SETTINGS_WARNINGS].append(said)
+        if warn:
+            _warn_once(said)
     if _sync_hours(settings.get("products_sync_hours")) is None:
         said = (f"products_sync_hours in {path} is {_shown(settings.get('products_sync_hours'))}, not a number of "
                 "hours (0 = off): taken as 0, so the catalogue does not sync itself at night")
@@ -536,6 +554,13 @@ def _warn_once(said: str) -> None:
     if said not in _WARNED:
         _WARNED.add(said)
         log.warning("%s", said)
+
+
+def _day_hour(value) -> int | None:
+    """config.json ``invite_day_hour`` as an hour (0: off), None when it is no whole number of 0 to 23."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 23:
+        return None
+    return value
 
 
 def _sync_hours(value) -> float | None:
@@ -4081,6 +4106,139 @@ def products_sync_tick(settings: dict, kinds: tuple, now: float | None = None, p
     return "started"
 
 
+_invite_day: dict = {"proc": None, "started": 0.0, "date": "", "warned": ""}
+INVITE_DAY_STATE = "invite-day.json"             # in HOME_DIR/platform: the day it was started for, and whether it ended
+INVITE_DAY_LOG = "invite-day.log"                # in HOME_DIR/logs: the runs' output (appended)
+
+
+def _invite_day_state() -> dict:
+    try:
+        state = json.loads((HOME_DIR / "platform" / INVITE_DAY_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _invite_day_write(state: dict) -> None:
+    path = HOME_DIR / "platform" / INVITE_DAY_STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def invite_day_due(settings: dict, now: float) -> bool:
+    """``invite_day_hour`` is set, it is that hour or later today on this computer's clock, ``invite_day_config`` is
+    written, and no day run of today ended by itself yet (one this worker stopped, at its own stop or restart, did not:
+    it is started again and goes on where it was)."""
+    hour = _day_hour(settings.get("invite_day_hour")) or 0
+    if not hour or not str(settings.get("invite_day_config") or "").strip():
+        return False
+    local = time.localtime(now)
+    if local.tm_hour < hour:
+        return False
+    state = _invite_day_state()
+    return not (state.get("date") == time.strftime("%Y-%m-%d", local) and state.get("ended") is True)
+
+
+def _invite_day_ended(how: str, code, mono: float | None = None, ended: bool = True) -> None:
+    """The one line a day run ends with (a WARNING when it failed or was stopped); ``ended``: it ended by itself (or
+    ran too long), so today's is done; one stopped with the worker is not."""
+    took = (time.monotonic() if mono is None else mono) - _invite_day["started"]
+    state = _invite_day_state()
+    if ended and state.get("date") == _invite_day["date"]:
+        _invite_day_write({**state, "ended": True, "exit": code})
+    _invite_day["proc"] = None
+    (log.info if code == 0 else log.warning)("invite: the day run (invite.py day) %s after %.0f s (output: %s)", how,
+                                             took, HOME_DIR / "logs" / INVITE_DAY_LOG)
+
+
+def _stop_invite_day(proc) -> None:
+    """Stop the day run: SIGTERM to its process group (its platform CLI is in that group too: a card being sent then
+    is one the ledger says may have gone out, never sent again), SIGKILL after INVITE_DAY_STOP_SEC."""
+    for how in ("terminate", "kill"):                  # (Windows: its tree ends at once, ``oscompat.kill_tree``)
+        try:
+            oscompat.signal_group(proc, how)
+        except OSError:
+            try:
+                oscompat.signal_child(proc, how)
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=INVITE_DAY_STOP_SEC)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def invite_day_stop(why: str = "the worker stops") -> bool:
+    """A day run still going when the worker stops or restarts is stopped (``_stop_invite_day``) and ends with its
+    line, not as today's done one: the next worker starts it again.  True when there was one."""
+    proc = _invite_day["proc"]
+    if proc is None:
+        return False
+    code = proc.poll()
+    if code is None:
+        _stop_invite_day(proc)
+        _invite_day_ended(f"stopped ({why})", None, ended=False)
+    else:
+        _invite_day_ended("done" if code == 0 else f"ended with exit code {code}", code)
+    return True
+
+
+def invite_day_idle(settings: dict, kinds: tuple) -> None:
+    """``serve``'s call of ``invite_day_tick``: whatever goes wrong in it is one WARNING line (the same once in a row)."""
+    try:
+        invite_day_tick(settings, kinds)
+        _invite_day["warned"] = ""
+    except Exception as e:
+        said = f"{type(e).__name__}: {e}"
+        if said != _invite_day.get("warned"):
+            log.warning("invite: the day run could not be looked at (%s); serving goes on", said)
+            _invite_day["warned"] = said
+
+
+def invite_day_tick(settings: dict, kinds: tuple, now: float | None = None, popen=subprocess.Popen,
+                    mono: float | None = None) -> str:
+    """At an idle moment of ``serve``: a day run that ended is told in one log line (and today's is done); one still
+    going after INVITE_DAY_MAX_SEC is stopped (done too: it would only start again); one that is due
+    (``invite_day_due``, a worker that writes drafts) starts — ``invite.py day --config <invite_day_config>
+    --relay-config <this config.json>`` (its report goes to the admin's WeChat when the bot offers it), output in
+    HOME_DIR/logs/invite-day.log.  "" (nothing), "running", "ended" or "started"."""
+    now = time.time() if now is None else now
+    mono = time.monotonic() if mono is None else mono
+    proc = _invite_day["proc"]
+    if proc is not None:
+        code = proc.poll()
+        if code is None and mono - _invite_day["started"] <= INVITE_DAY_MAX_SEC:
+            return "running"
+        if code is None:
+            _stop_invite_day(proc)
+            _invite_day_ended("stopped after %d h" % (INVITE_DAY_MAX_SEC // 3600), None, mono)
+        else:
+            _invite_day_ended("done" if code == 0 else f"ended with exit code {code}", code, mono)
+        return "ended"
+    if "prm" not in kinds or not invite_day_due(settings, now):
+        return ""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    _invite_day_write({"date": day, "ended": False, "started_at": now})
+    out_path = HOME_DIR / "logs" / INVITE_DAY_LOG
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, str(INVITE_TOOL), "day", "--config", os.path.expanduser(str(settings["invite_day_config"])),
+            "--relay-config", str(settings.get("config_path") or HOME_DIR / "config.json")]
+    with open(out_path, "a", encoding="utf-8") as out:
+        out.write(f"\n== {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} invite.py day ==\n")
+        out.flush()
+        try:
+            _invite_day["proc"] = popen(argv, cwd=str(HOME_DIR), stdin=subprocess.DEVNULL, stdout=out,
+                                        stderr=subprocess.STDOUT, **oscompat.new_group())
+        except OSError as e:
+            log.warning("invite: the day run did not start: %s", e)
+            _invite_day_write({"date": day, "ended": True, "exit": None, "started_at": now})
+            return ""
+    _invite_day.update(started=mono, date=day)
+    log.info("invite: the day run started (invite.py day, output: %s)", out_path)
+    return "started"
+
+
 def save_prm_log(job: dict, run: dict, result: dict) -> Path:
     """Like save_log, in logs/prm/; a week's worth is kept (prune_prm_files: they hold creators' words)."""
     folder = HOME_DIR / "logs" / "prm"
@@ -4665,6 +4823,7 @@ def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = Fa
             continue
         if job is None:
             products_sync_idle(settings, kinds)          # (idle: the catalogue's night sync, when set)
+            invite_day_idle(settings, kinds)             # (idle: the invite tool's day run, when set)
             continue
         try:
             result = do_job(settings, job, client, stopper, kinds)
@@ -4865,6 +5024,11 @@ def main(argv: list[str] | None = None) -> int:
             else "0 = off (the catalogue is synced by hand: --sync-products)"))
         for said in settings.get(SETTINGS_WARNINGS) or []:
             print(f"  WARNING: {said}")
+        day_hour = _day_hour(settings.get("invite_day_hour")) or 0      # (what load_settings took)
+        print("invite day run (invite_day_hour): " + (
+            f"{day_hour} = from {day_hour:02d}:00 on this computer's clock, once a day, with "
+            f"{settings.get('invite_day_config') or '(no invite_day_config: not started)'}" if day_hour
+            else "0 = off (invite.py day is run by hand)"))
         print(handcards_state_line(handcards.config_report(HOME_DIR / handcards.CONFIG_FILE)
                                    if handcards is not None else None))
         if draft_context is None:
@@ -4946,6 +5110,7 @@ def main(argv: list[str] | None = None) -> int:
     serve(settings, client, stopper, once=args.once, settings_file=SettingsFile(Path(args.config), settings),
           kinds=kinds)
     products_sync_stop("the worker restarts" if stopper.exit_code() == RESTART_EXIT else "the worker stops")
+    invite_day_stop("the worker restarts" if stopper.exit_code() == RESTART_EXIT else "the worker stops")
     log.info("worker stopped")
     for lock in locks:
         lock.close()
