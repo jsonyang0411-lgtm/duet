@@ -342,6 +342,9 @@ def test_the_check_says_how_the_case_files_stand(worker, bot, workspace):
         "marker none; bot %s, max_party 1; case files up to 12; verdict: case files beyond the bot's parties "
         "(12 > 1): its jobs are refused" % db_id[:8])
     assert not (workspace / ".prm_db").exists()                  # (--check writes nothing)
+    (workspace / ".prm_db").mkdir()                              # not a file
+    said = line(workspace, answer)
+    assert said.startswith("case files' bot database (.prm_db): marker ?; ") and "verdict: .prm_db cannot be read" in said
 
 
 def test_the_check_prints_the_line_against_the_real_bot(worker, bot, fake_claude, tmp_path, workspace, capsys,

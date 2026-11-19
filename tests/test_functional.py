@@ -1402,7 +1402,8 @@ class TestPrmPages:
         assert "已经请 worker 按她的抖音号 xiaomei_dy01 去聚水潭查了" in page.inner_text("body")
         job = prm.relay.next_job(0, ("prm",))
         meta = _json.loads(job["meta"]) if isinstance(job["meta"], str) else job["meta"]
-        assert meta == {"op": "tier_lookup", "platform": "DY", "account": "xiaomei_dy01"}
+        assert meta == {"op": "tier_lookup", "platform": "DY", "account": "xiaomei_dy01",
+                        "prm_db": prm.service.store.db_identity()}            # (the database's, 2026-11-19)
         answer = {"version": 1, "op": "tier_lookup", "platform": "DY", "account": "xiaomei_dy01", "found": True,
                   "sales30d": {"available": True, "min": 60000, "label": "5w-10w"}, "liveAvg": None, "stopped": None}
         prm.relay.finish(job["id"], {"ok": True, "text": _json.dumps(answer)})

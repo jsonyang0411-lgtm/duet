@@ -2101,7 +2101,7 @@ def prm_db_line(workspace: Path | None, health) -> str:
     identity = job_prm_db({PRM_DB_KEY: given})
     state = prm_db_state(workspace, identity)
     marker = state["marker"]
-    mark = "none" if marker is None else (marker[:8] or "(empty)") if state["verdict"] != "unreadable" else "?"
+    mark = "?" if state["verdict"] == "unreadable" else "none" if marker is None else (marker[:8] or "(empty)")
     if isinstance(identity, str):
         return head + f"marker {mark}; the bot's identity is garbled ({identity}): its jobs are refused"
     top = state["top"]
