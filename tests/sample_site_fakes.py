@@ -152,7 +152,17 @@ def fake_catalogue(images):
     ]}
 
 
-def upload_fake_catalogue(client):
+def huopan_catalogue(images):
+    """The fake catalogue as the 货盘 source makes it: each style with its number on the 货盘 picture, the last one
+    in the 上新 group (numbers and names invented)."""
+    body = fake_catalogue(images)
+    for style, no in zip(body["styles"], (2, 5, 25)):
+        style["no"] = no
+    body["styles"][2]["group"] = "上新"
+    return body
+
+
+def upload_fake_catalogue(client, huopan=False):
     colours = {"a": (20, 20, 20), "b": (240, 235, 220), "c": (30, 40, 90), "d": (190, 160, 110),
                "e": (130, 20, 40)}
     keys = {}
@@ -163,7 +173,7 @@ def upload_fake_catalogue(client):
                               headers={"Authorization": "Bearer " + TOKEN},
                               content_type="image/png")
         assert resp.code == 200, resp.text
-    resp = client.api("PUT", "catalog", fake_catalogue(keys))
+    resp = client.api("PUT", "catalog", huopan_catalogue(keys) if huopan else fake_catalogue(keys))
     assert resp.code == 200, resp.text
     return keys
 

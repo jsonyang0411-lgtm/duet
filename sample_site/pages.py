@@ -12,6 +12,10 @@ Hooks that tests, site.js and agents use: ``#pickform`` (``data-max``,
 ``[data-count]``, ``[data-next]``, ``[data-back]``, ``[data-picked]``,
 ``#paste`` (``[data-paste-msg]``), ``[data-submit]``, ``#f-<field>`` in
 ``.field[data-field]``, ``#err-<field>``, ``[data-receiver]``, ``.actions``.
+A catalogue made from the 货盘 adds (and only it: every other page is as it
+was): ``[data-card]``'s ``data-no``, ``.hp-no`` (「货盘 05」), ``[data-grp]``
+(a group, its ``h2.grp``), ``[data-find]`` (``#find-q``, ``[data-find-clear]``,
+``[data-find-msg]``; ``static/huopan.js``, whose ``MSG`` holds its words).
 """
 
 import html
@@ -76,6 +80,10 @@ TEXT = {
     "choice_other": "替另一位老师填写",
     "duplicate_sub": "这份选款已经提交过了。如需查看或修改，请用提交后打开的页面，或直接微信联系运营。",
     "per_client": "这台设备用这个链接提交的次数有点多了，如需继续，请直接微信联系运营",
+    "huopan": "货盘",
+    "find_label": "找货盘上的款",
+    "find_ph": "输入序号或款名，比如 5",
+    "find_clear": "清空",
 }
 
 DEFAULT_SIZE = (600, 600)
@@ -86,7 +94,14 @@ def e(value):
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def layout(brand, body, static, page_class="", bar=""):
+def layout(brand, body, static, page_class="", bar="", huopan=False):
+    """The page around ``body``. ``huopan``: the pick page of a catalogue made
+    from the 货盘 also links ``huopan.css`` / ``huopan.js`` (its numbers, groups
+    and search box); without it the page is byte for byte what it always was."""
+    extra_css = extra_js = ""
+    if huopan:
+        extra_css = '<link rel="stylesheet" href="%s">\n' % e(static["huopan_css"])
+        extra_js = '<script src="%s" defer></script>\n' % e(static["huopan_js"])
     return (
         '<!doctype html>\n<html lang="zh-CN" class="no-js">\n<head>\n'
         '<meta charset="utf-8">\n'
@@ -97,17 +112,19 @@ def layout(brand, body, static, page_class="", bar=""):
         '<meta name="color-scheme" content="light">\n'
         '<title>%(brand)s · %(title)s</title>\n'
         '<link rel="stylesheet" href="%(css)s">\n'
+        '%(extra_css)s'
         '<script src="%(boot)s"></script>\n'
         '</head>\n<body class="%(cls)s">\n'
         '<header class="top"><div class="top-in"><span class="brand">%(brand)s</span>'
         '<span class="sub">%(subtitle)s</span></div></header>\n'
         '<main class="wrap">\n%(body)s\n</main>\n%(bar)s'
         '<script src="%(js)s" defer></script>\n'
+        '%(extra_js)s'
         '</body>\n</html>\n'
     ) % {
         "brand": e(brand), "title": e(TEXT["title"]), "subtitle": e(TEXT["subtitle"]),
         "css": e(static["css"]), "boot": e(static["boot"]), "js": e(static["js"]),
-        "cls": e(page_class), "body": body, "bar": bar,
+        "cls": e(page_class), "body": body, "bar": bar, "extra_css": extra_css, "extra_js": extra_js,
     }
 
 
@@ -211,6 +228,41 @@ def _gallery(style, sizes):
     return gallery, '<div class="strip" data-dots>%s</div>' % ('<div class="js-only">%s</div>' % inside if many else "")
 
 
+def huopan_label(style):
+    """「货盘 05」 / 「上新 25」: a style's number as the 货盘 picture shows it ("" without one)."""
+    if style.get("no") is None:
+        return ""
+    return "%s %02d" % (style.get("group") or TEXT["huopan"], style["no"])
+
+
+def _find_box():
+    """The search / jump box of a catalogue made from the 货盘 (``hidden`` till huopan.js
+    shows it: without JS the page is the plain list, in the 货盘's order)."""
+    return (
+        '<div class="find" data-find hidden><label for="find-q">%s</label>'
+        '<div class="find-row"><input id="find-q" type="search" maxlength="30" autocomplete="off" '
+        'enterkeyhint="search" placeholder="%s">'
+        '<button type="button" class="find-x" data-find-clear aria-label="%s" hidden></button></div>'
+        '<p class="find-msg" data-find-msg aria-live="polite"></p></div>'
+    ) % (e(TEXT["find_label"]), e(TEXT["find_ph"]), e(TEXT["find_clear"]))
+
+
+def _cards(styles, selected, sizes):
+    """The cards; a catalogue whose styles have groups (the 货盘's and the 上新 ones) shows
+    each group under its own heading, in the catalogue's order."""
+    cards = [_card(n, s, selected, sizes) for n, s in enumerate(styles, 1)]
+    if not any(s.get("group") for s in styles):
+        return '<div class="cards">%s</div>' % "".join(cards)
+    runs = []
+    for style, card in zip(styles, cards):
+        name = style.get("group") or TEXT["huopan"]
+        if not runs or runs[-1][0] != name:
+            runs.append((name, []))
+        runs[-1][1].append(card)
+    return "".join('<div class="hp-grp" data-grp><h2 class="grp">%s</h2><div class="cards">%s</div></div>' % (
+        e(name), "".join(group)) for name, group in runs)
+
+
 def _card(n, style, selected, sizes):
     colours = style["colours"]
     first = 0
@@ -235,16 +287,20 @@ def _card(n, style, selected, sizes):
                     e(size["sku"]), ci, e(size["label"]), checked, e(label)))
     desc = ('<p class="ds">%s</p>' % e(style["desc"])) if style.get("desc") else ""
     gallery, strip = _gallery(style, sizes)
+    label = huopan_label(style)
+    number = (' data-no="%d"' % style["no"]) if label else ""
+    label = ('<p class="hp-no">%s</p>' % e(label)) if label else ""
     return (
-        '<article class="card" data-card data-style="%s" data-first="%d" aria-labelledby="s%d">'
+        '<article class="card" data-card data-style="%s"%s data-first="%d" aria-labelledby="s%d">'
         '<div class="ph">%s<span class="badge" data-badge></span></div>'
-        '<div class="cb">%s<h3 class="nm" id="s%d">%s</h3>%s'
+        '<div class="cb">%s%s<h3 class="nm" id="s%d">%s</h3>%s'
         '<div class="js-only"><div class="chips" data-colours>%s</div>'
         '<div class="chips sizes" data-sizes></div>'
         '<button type="button" class="pick" data-pick aria-pressed="false">%s</button></div>'
         '<div class="fallback"><p class="fb-hint">%s</p>%s</div>'
         '</div></article>'
-    ) % (e(style["code"]), first, n, gallery, strip, n, e(style["name"]), desc, "".join(chips), e(TEXT["pick_btn"]),
+    ) % (e(style["code"]), number, first, n, gallery, strip, label, n, e(style["name"]), desc, "".join(chips),
+         e(TEXT["pick_btn"]),
          e(TEXT["fallback_hint"]), "".join(opts))
 
 
@@ -257,9 +313,10 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
     styles = catalog.styles if catalog is not None else []
     if not styles:
         return message_page(brand, static, TEXT["empty_catalog"])
+    numbered = any(s.get("no") is not None for s in styles)
     parts = []
-    parts.append('<section class="intro"><h1 class="greet">%s</h1><p>%s</p></section>' % (
-        e(TEXT["greet"]), e(TEXT["intro"])))
+    parts.append('<section class="intro"><h1 class="greet">%s</h1><p>%s</p>%s</section>' % (
+        e(TEXT["greet"]), e(TEXT["intro"]), _find_box() if numbered else ""))
     if stale:
         parts.append('<p class="notice">%s</p>' % e(TEXT["stale"]))
     form = []
@@ -269,8 +326,7 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
     form.append('<section class="step step-pick" id="step-pick">')
     if errors.get("pick"):
         form.append('<p class="err err-pick" id="err-pick">%s</p>' % e(errors["pick"]))
-    form.append('<div class="cards">%s</div>' % "".join(
-        _card(n, s, selected, sizes) for n, s in enumerate(styles, 1)))
+    form.append(_cards(styles, selected, sizes))
     form.append('</section>')
 
     form.append('<section class="step step-details" id="details">')
@@ -318,7 +374,7 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
         '<button type="button" class="btn btn-primary" data-next>%s</button></div></div>\n'
         '<div class="toast" data-toast role="status" aria-live="polite"></div>\n'
     ) % (e(TEXT["bar_picked"]), len(selected), max_items, e(TEXT["bar_unit"]), e(TEXT["next"]))
-    return layout(brand, "\n".join(parts), static, "page-pick", bar)
+    return layout(brand, "\n".join(parts), static, "page-pick", bar, huopan=numbered)
 
 
 def _items_list(items, sizes):

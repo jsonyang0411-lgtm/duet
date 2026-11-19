@@ -170,7 +170,7 @@ class Request(object):
 
 def _load_static():
     files = {}
-    for name in ("boot.js", "site.js", "site.css"):
+    for name in ("boot.js", "site.js", "site.css", "huopan.js", "huopan.css"):
         with open(os.path.join(STATIC_DIR, name), "rb") as fh:
             data = fh.read()
         files[name] = (data, STATIC_TYPES[os.path.splitext(name)[1]],
@@ -206,6 +206,9 @@ class App(object):
             "css": "/static/site.css?v=" + self.static["site.css"][2],
             "js": "/static/site.js?v=" + self.static["site.js"][2],
             "boot": "/static/boot.js?v=" + self.static["boot.js"][2],
+            # (only a catalogue with 货盘 numbers links these two: every other page stays as it was)
+            "huopan_css": "/static/huopan.css?v=" + self.static["huopan.css"][2],
+            "huopan_js": "/static/huopan.js?v=" + self.static["huopan.js"][2],
         }
 
     # -- WSGI ----------------------------------------------------------------

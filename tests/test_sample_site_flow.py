@@ -439,6 +439,71 @@ def test_the_form_works_without_javascript(browser, site):
         ctx.close()
 
 
+def _visible(page):
+    return [el.get_attribute("data-no") for el in page.locator("[data-card]").all() if el.is_visible()]
+
+
+def test_a_huopan_catalogue_finds_a_style_by_its_number_or_its_name(browser, site):
+    """The 货盘's numbers on the page (「货盘 02」…「上新 25」, in the 货盘's order, the 上新 ones under their own
+    heading) and the box above them: a number (5, 05, 货盘5, several) shows those styles, part of a name the ones
+    that have it, a number that is not there says so; clearing shows everything again. Hiding a card never touches
+    what was picked on it, and Enter in the box submits nothing."""
+    from sample_site_fakes import huopan_catalogue
+    assert site.api("PUT", "catalog", huopan_catalogue(site.keys)).code == 200
+    url = _link(site, max_items=3)
+    ctx, page, problems = _phone(browser)
+    try:
+        page.goto(url)
+        box = page.locator("[data-find]")
+        assert box.is_visible() and page.locator("[data-find-clear]").is_hidden()
+        assert page.locator(".hp-no").all_inner_texts() == ["货盘 02", "货盘 05", "上新 25"]
+        assert page.locator(".grp").all_inner_texts() == ["货盘", "上新"]
+        assert _visible(page) == ["2", "5", "25"]
+        for chip in page.locator("[data-card]").nth(0).locator("[data-colours] .chip").all():
+            chip.click()                                                             # (both colours, one 「选这顶」)
+        page.locator("[data-card]").nth(0).locator("[data-pick]").click()
+        assert page.locator("[data-count]").inner_text() == "2"
+        find = page.locator("#find-q")
+        for typed, shown in (("5", ["5"]), ("05", ["5"]), ("货盘5", ["5"]), ("第 25 款", ["25"]), ("２５", ["25"]),
+                             ("2 25", ["2", "25"]), ("2、5", ["2", "5"]), ("贝雷", ["25"]), ("测试 帽", ["2", "5", "25"]),
+                             ("上新", ["25"])):
+            find.fill(typed)
+            assert _visible(page) == shown, typed
+        find.fill("贝雷")
+        assert page.locator("[data-find-msg]").inner_text() == "找到 1 款"
+        assert page.locator(".hp-grp").nth(0).is_hidden() and page.locator(".hp-grp").nth(1).is_visible()
+        find.fill("7")
+        assert _visible(page) == [] and page.locator("[data-find-msg]").inner_text() == "没找到 07 号，看中的话可以直接微信告诉运营"
+        find.fill("5 7")
+        assert _visible(page) == ["5"] and "没找到 07 号" in page.locator("[data-find-msg]").inner_text()
+        find.fill("毛线")
+        assert _visible(page) == [] and page.locator("[data-find-msg]").inner_text() == "没有找到「毛线」，换个序号或款名试试"
+        find.fill("5")
+        find.press("Enter")                                                         # (closes the keyboard, nothing more)
+        assert page.url == url and page.locator("#step-pick").is_visible()
+        assert page.locator("[data-count]").inner_text() == "2"                      # the hidden card keeps its picks
+        page.locator("[data-find-clear]").click()
+        assert find.input_value() == "" and _visible(page) == ["2", "5", "25"]
+        assert page.locator("[data-find-msg]").is_hidden() and page.locator("[data-find-clear]").is_hidden()
+        first = page.locator("[data-card]").nth(0)
+        assert first.get_attribute("class") == "card is-picked"
+        assert first.locator("[data-pick]").get_attribute("aria-pressed") == "true"
+        page.click("[data-next]")
+        page.wait_for_selector("#details", state="visible")
+        assert page.locator("[data-picked] li").count() == 2 and box.is_hidden()      # (the details step)
+        assert problems == []
+    finally:
+        ctx.close()
+    ctx, page, _problems = _phone(browser, java_script_enabled=False)
+    try:
+        page.goto(url)
+        assert page.locator("[data-find]").is_hidden()                               # plain scrolling, in order
+        assert _visible(page) == ["2", "5", "25"]
+        assert page.locator(".hp-no").all_inner_texts() == ["货盘 02", "货盘 05", "上新 25"]
+    finally:
+        ctx.close()
+
+
 def test_general_link_in_a_phone_browser(browser, site):
     url = _link(site, kind="general", ref="group:1")
     ctx, page, problems = _phone(browser)
