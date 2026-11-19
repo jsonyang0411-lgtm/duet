@@ -90,6 +90,13 @@ it, an operator's 「对过图了」 or an earlier order of hers shipped to her,
 ``draft_context: {"v": 3, "gated": true}``, and the bot holds a sample order
 without that mark) and its side-by-side sheet goes back on the relay's operator-only channel (``operator_files``; an
 older bot has none and says so, and the order is not ready), never to the creator.
+Which bot database the case files belong to (2026-11-19): a case file is ``deals/<party_id>.md``, and a bot started on
+an empty database numbers its creators from 1 again.  A newer bot puts its database's identity on every prm job
+(``meta.prm_db``: ``{"id", "max_party"}``) and in GET /relay/health; the worker keeps the id in
+``<prm_workspace>/.prm_db`` and, before anything of a job that has a creator (a draft, a clean-up, a platform job, a
+选款网站 job...), checks it (``prm_db_check``): the same id runs; another id, or no marker yet while the case files go
+beyond the bot's highest creator, refuses the job (no model, no file written; the bot shows why on the deal); no
+marker with case files the bot can own: the id is written.  A job without an identity (an older bot) runs as before.
 
 Standard library only (macOS /usr/bin/python3 is enough).  Settings:
 ~/.claude-relay/config.json (see config.example.json); the token can live in
@@ -1945,6 +1952,173 @@ def prm_followup(text: str) -> str:
             "把它也考虑进去：需要的话再更新案卷，然后重新给出完整的结构化结果。")
 
 
+# ── which bot database the case files belong to (2026-11-19) ─────────────
+# The bot's database identity (src/prm/store.py ``db_identity``, src/relay/service.py ``PRM_DB_KEY``) on every prm job
+# (``meta.prm_db``) and in GET /relay/health; the worker keeps its id in the workspace (``PRM_DB_MARKER``, one line).
+PRM_DB_KEY = "prm_db"
+PRM_DB_FEATURE = "prm_db:1"
+PRM_DB_MARKER = ".prm_db"
+_PRM_DB_ID = re.compile(r"[0-9a-f]{32}")
+_CASE_NAME = re.compile(r"(\d+)\.md", re.I)            # deals/<party_id>.md (Windows: DEALS\12.MD is the same file)
+PRM_DB_REFUSED = "没动案卷："
+PRM_DB_MISMATCH = ("这台电脑的案卷属于另一个机器人数据库：先核对 webot.exe 是不是从原来的文件夹启动的（合作单编号有没有从 1 重新开始）；"
+                   "确实换了新库，就把案卷目录里的 .prm_db 删掉再来")
+PRM_DB_BEYOND = ("案卷目录里的案卷编到了 {top} 号，机器人的数据库只有 {known} 位达人：多半是机器人开在了空的或别的数据库上，"
+                 "先核对 webot.exe 是不是从原来的文件夹启动的；确实换了新库，就把旧案卷移走再来")
+PRM_DB_GARBLED = "机器人没给出能用的数据库标识（{why}）：先重启 Windows 上的机器人再来"
+PRM_DB_UNREADABLE = "案卷目录里的 .prm_db 读不了（{why}）：看一下这个文件再来"
+PRM_DB_UNWRITABLE = "案卷目录里写不了 .prm_db（{why}）：看一下案卷目录的权限再来"
+
+
+def job_prm_db(meta: dict):
+    """The bot's database identity a job carries: ``None`` (none: an older bot), ``(id, max_party)``, or the reason
+    it is no identity at all (a string: the job is refused, never run unchecked)."""
+    if not isinstance(meta, dict) or PRM_DB_KEY not in meta:
+        return None
+    given = meta.get(PRM_DB_KEY)
+    if not isinstance(given, dict):
+        return "不是一个对象"
+    db_id, top = given.get("id"), given.get("max_party")
+    if not isinstance(db_id, str) or not _PRM_DB_ID.fullmatch(db_id):
+        return "编号不对"
+    if isinstance(top, bool) or not isinstance(top, int) or top < 0:
+        return "达人数不对"
+    return db_id, top
+
+
+def read_prm_db_marker(workspace: Path) -> str | None:
+    """The id in the workspace's ``.prm_db`` ("" for one without a usable line), None when there is none; OSError when
+    it cannot be read.  utf-8-sig: a marker saved by Notepad starts with a BOM."""
+    path = Path(workspace) / PRM_DB_MARKER
+    if not os.path.lexists(path):
+        return None
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read(4096)
+    lines = text.strip().splitlines()
+    return lines[0].strip().lower() if lines else ""
+
+
+def highest_case_file(workspace: Path) -> int:
+    """The highest ``N`` of the workspace's ``deals/N.md`` (0 when there is none)."""
+    try:
+        names = os.listdir(Path(workspace) / "deals")
+    except FileNotFoundError:
+        return 0
+    numbers = [int(m.group(1)) for m in (_CASE_NAME.fullmatch(n) for n in names) if m]
+    return max(numbers, default=0)
+
+
+def write_prm_db_marker(workspace: Path, db_id: str) -> None:
+    """``.prm_db`` = ``db_id`` (one line, 0600 where the OS allows), written whole or not at all (a temp file, then
+    replaced)."""
+    path = Path(workspace) / PRM_DB_MARKER
+    part = path.with_name(f"{PRM_DB_MARKER}.{os.getpid()}.part")
+    fd = os.open(str(part), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(db_id + "\n")
+        try:
+            os.chmod(part, 0o600)
+        except OSError:
+            pass
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+
+
+def prm_db_state(workspace: Path, identity) -> dict:
+    """How the workspace's case files stand against the bot's database ``identity`` (``job_prm_db``), without writing:
+    ``verdict`` none (no identity: an older bot) | match | adopt (no marker, the case files are within the bot's
+    parties) | mismatch | beyond (no marker, case files past the bot's highest party) | garbled (the identity is no
+    identity) | unreadable (the marker cannot be read); ``marker``, ``top`` (the highest case file), ``why``."""
+    state = {"verdict": "none", "marker": None, "top": None, "why": ""}
+    if identity is None:
+        return state
+    if isinstance(identity, str):
+        return {**state, "verdict": "garbled", "why": identity}
+    try:
+        marker = read_prm_db_marker(workspace)
+    except (OSError, UnicodeDecodeError) as e:
+        return {**state, "verdict": "unreadable", "why": _short(e, 80)}
+    state["marker"] = marker
+    db_id, known = identity
+    if marker is not None:
+        return {**state, "verdict": "match" if marker == db_id else "mismatch"}
+    try:
+        top = highest_case_file(workspace)
+    except OSError as e:
+        return {**state, "verdict": "unreadable", "why": f"deals/ 读不了：{_short(e, 60)}"}
+    return {**state, "top": top, "verdict": "adopt" if top <= known else "beyond"}
+
+
+def prm_db_check(workspace: Path, job: dict, meta: dict) -> str:
+    """Before anything of a creator's prm job (it names a party, whose case file is ``deals/<party_id>.md``): "" to go
+    on, else why it is refused (the job fails with it: no model, no file written).  No identity (an older bot): ""
+    and nothing checked.  No marker yet and the case files within the bot's parties: the id is written, ""."""
+    identity = job_prm_db(meta)
+    state = prm_db_state(workspace, identity)
+    verdict = state["verdict"]
+    if verdict in ("none", "match"):
+        return ""
+    if verdict == "adopt":
+        try:
+            write_prm_db_marker(workspace, identity[0])
+        except OSError as e:
+            log.warning("#%s prm job not run: %s could not be written (%s)", job.get("id"), PRM_DB_MARKER, e)
+            return PRM_DB_REFUSED + PRM_DB_UNWRITABLE.format(why=_short(e, 60))
+        log.info("#%s the case files now belong to the bot's database %s… (%s written; case files up to %d, the bot "
+                 "knows %d parties)", job.get("id"), identity[0][:8], PRM_DB_MARKER, state["top"], identity[1])
+        return ""
+    if verdict == "mismatch":
+        log.warning("#%s prm job refused: the case files belong to another bot database (%s %s…, the bot's %s…)",
+                    job.get("id"), PRM_DB_MARKER, (state["marker"] or "(empty)")[:8], identity[0][:8])
+        return PRM_DB_REFUSED + PRM_DB_MISMATCH
+    if verdict == "beyond":
+        log.warning("#%s prm job refused: no %s, and the case files go up to %d while the bot knows %d parties",
+                    job.get("id"), PRM_DB_MARKER, state["top"], identity[1])
+        return PRM_DB_REFUSED + PRM_DB_BEYOND.format(top=state["top"], known=identity[1])
+    if verdict == "garbled":
+        log.warning("#%s prm job refused: its database identity is no identity (%s)", job.get("id"), state["why"])
+        return PRM_DB_REFUSED + PRM_DB_GARBLED.format(why=state["why"])
+    log.warning("#%s prm job refused: %s cannot be read (%s)", job.get("id"), PRM_DB_MARKER, state["why"])
+    return PRM_DB_REFUSED + PRM_DB_UNREADABLE.format(why=state["why"])
+
+
+def prm_db_line(workspace: Path | None, health) -> str:
+    """--check's line on the bot's database identity (GET /relay/health ``prm_db``, ``health``: the answer's dict or
+    None) against the workspace's marker and case files."""
+    head = "case files' bot database (.prm_db): "
+    given = health.get(PRM_DB_KEY) if isinstance(health, dict) else None
+    if given is None:
+        return head + ("the bot does not send a database identity (an older bot, or PRM is off there): "
+                       "jobs run unchecked")
+    if workspace is None:
+        return head + "no prm_workspace, nothing to check"
+    identity = job_prm_db({PRM_DB_KEY: given})
+    state = prm_db_state(workspace, identity)
+    marker = state["marker"]
+    mark = "none" if marker is None else (marker[:8] or "(empty)") if state["verdict"] != "unreadable" else "?"
+    if isinstance(identity, str):
+        return head + f"marker {mark}; the bot's identity is garbled ({identity}): its jobs are refused"
+    top = state["top"]
+    if top is None:
+        try:
+            top = highest_case_file(workspace)
+        except OSError as e:
+            top = f"? ({_short(e, 60)})"
+    verdict = {"match": "match",
+               "adopt": f"would adopt (the first job writes {PRM_DB_MARKER})",
+               "mismatch": "MISMATCH: another bot database's case files, its jobs are refused",
+               "beyond": f"case files beyond the bot's parties ({top} > {identity[1]}): its jobs are refused",
+               "unreadable": f"{PRM_DB_MARKER} cannot be read ({state['why']}): its jobs are refused"}[state["verdict"]]
+    return head + (f"marker {mark}; bot {identity[0][:8]}, max_party {identity[1]}; case files up to {top}; "
+                   f"verdict: {verdict}")
+
+
 def ensure_case_file(workspace: Path, party_id: int, name: str) -> str:
     """deals/<party_id>.md (made with headings when new); returns its path inside the workspace."""
     rel = f"deals/{int(party_id)}.md"
@@ -3014,6 +3188,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         party_id = int(meta.get("party_id"))
     except (TypeError, ValueError):
         return {"ok": False, "text": "", "error": "任务里没有达人编号", "duration_s": 0}
+    # whose case files these are (2026-11-19): another bot database's job touches nothing here (an older bot's job
+    # carries no identity: nothing is checked)
+    refused = prm_db_check(workspace, job, meta)
+    if refused:
+        return {"ok": False, "text": "", "error": refused, "duration_s": 0}
     if meta.get("op") == "purge":
         return purge_case_file(workspace, party_id)
     if meta.get("op") in ("platform_execute", "platform_preview"):
@@ -4906,6 +5085,9 @@ def main(argv: list[str] | None = None) -> int:
                 older = provider_hold_problem(client)
                 print(f"bot keeps the other model's picture drafts waiting (health {HOLD_HEALTH_KEY!r}): "
                       + ("yes" if not older else f"no ({older}): such a draft at night / in 自动模式 is not made"))
+            if "prm" in kinds:                           # whose case files these are (the bot's database identity)
+                status, data = client._health_answer()
+                print(prm_db_line(workspace, data if status == 200 else None))
         except urllib.error.HTTPError as e:
             print(f"bot {settings['relay_url']}: HTTP {e.code}" + (" (token wrong)" if e.code == 401 else ""))
             return 1

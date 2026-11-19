@@ -138,6 +138,25 @@ def test_approval_runs_the_cli_once_and_only_a_verified_write_lets_the_reply_out
     assert json.loads(bot.relay.store.list_jobs(1)[0]["result_text"])["outcome"] == "ALREADY_RUN"
 
 
+def test_an_approval_from_another_bot_database_runs_nothing_on_the_platform(worker, bot, mac):  # noqa: F811
+    """2026-11-19 (tests/test_prm_db_guard.py): the execution of a bot on another database than the one the case files
+    belong to (``.prm_db``) is refused before the platform: no --execute, no ledger entry; the bot marks it NOT_RUN in
+    the worker's words (the platform was not touched)."""
+    creator_says(bot, "好的，就按 20% 吧")
+    run_one(worker, bot, mac.settings)                       # (the draft wrote the marker: this database's case files)
+    [packet] = bot.prm.store.packets()
+    marker = mac.workspace / ".prm_db"
+    assert marker.read_text(encoding="utf-8").strip() == bot.prm.store.db_identity()["id"]
+    marker.write_text("0123456789abcdef" * 2 + "\n", encoding="utf-8")              # another database's (made up)
+    assert bot.prm.decide(packet["id"], "execute")["ok"]
+    run_one(worker, bot, mac.settings)
+    assert executions(mac.node) == [] and not list((mac.home / "platform" / "ledger").glob("*.json"))
+    done = bot.prm.store.packet(packet["id"])
+    assert done["status"] == "failed" and done["platform"]["execution"]["outcome"] == "NOT_RUN"
+    assert done["platform"]["execution"]["problems"] == [
+        "Mac 没有执行：" + worker.PRM_DB_REFUSED + worker.PRM_DB_MISMATCH]
+
+
 def test_the_drafting_note_tells_the_shops_way_to_a_link_and_its_slot(worker):  # noqa: F811
     """The Mac's system note for drafts (PRM_PLATFORM_NOTE): dy.channel_goods the shop's way (what the system works
     out, what the draft fills: one product, the prefix 【某某专属】 within 12, the overrides only when agreed, the
