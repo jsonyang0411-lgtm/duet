@@ -101,6 +101,46 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
   `python -X utf8 tools\creator_invite\invite.py day --config "%USERPROFILE%\.claude-relay\platform\creator-invites\config.json" --no-send`
 - 这台电脑上和 Mac 不同的地方（代码里已经处理）：写的文件和 Mac 上一个字节都不差（不会多出 `\r`，清单的 CSV 用 Excel 打开没有空行）；没有 SIGTERM，worker 停 day 只靠停止文件，day 在等发卡时段、等 24 小时空位的时候每 2 秒看一次它（Mac 上照旧等 SIGTERM）；状态文件被别的程序（杀毒、备份、编辑器）占着时换文件再试几次；输出总是 UTF-8；清单里提示的下一条命令写的是 `python -X utf8 tools\creator_invite\invite.py run …`；记事本存的带 BOM 的看过名单、`--only @文件` 照样读。弹不了 Mac 的通知：follow 照第 16、20 项。
 
+### 7. 每天的备份（`tools\backup\backup.py`，2026-11-20）
+
+这台电脑的硬盘坏了，合作单、案卷、知识库、邀约台账（「同一个人不发第二张」靠它）就全没了。备份由 Windows 的计划任务每天起一次（不靠 worker：worker 停了也照样备份），只用标准库。
+
+- **备份里有什么**（一个 `webot-backup-YYYYmmdd-HHMMSS.zip`，里面三个文件夹 `bot\`、`workspace\`、`relay\` 和一份 `MANIFEST.json`）：
+  - 机器人 `dist\data\` 下面一层的每个 SQLite 数据库（`prm.db`、`messages.db`、`claude_relay.db`…，按文件头认）：用 sqlite3 的 backup API 做一致的快照，机器人开着也行，从不直接拷正在用的文件；每个都做 `PRAGMA integrity_check`；`prm.db` 还记下合作单几张、最大几号、达人几位、数据库编号（和 `.prm_db` 比）。`data\` 下面一层 5 MB 以内的 `.json`（私聊名单这些小设置）。`dist\.env`。
+  - 业务资料目录：`kb\`、`deals\`、`inbox\`、`.prm_db`、`assets\`（不要 `assets\products\`：夜里同步商品目录会重新下载）。
+  - `%USERPROFILE%\.claude-relay\`：`config.json`、`handcards.json`、`platform\creator-invites\`（不要 `work-*`、`run-*`、`picks-*`、`follow-work`、`brand-work` 这些工作文件夹，不要 `*.log`、`*.lock`）、`platform\ledger\`、`platform\kb-backup\`、`platform\draft-context\`、`platform\sample-site\`。还有这次用的备份配置。
+  - 不备份：日志、`outbox*`、`peek`、`platform\hat-index\`（1.4 GB，能重新装）、`platform\win-pack\`、会话、`token`（和 `.env` 里的 `CLAUDE_RELAY_TOKEN` 一样）、`deepseek.key`（在这台电脑上重新建）。`MANIFEST.json` 的 `left_out` 一样一样写着没备份什么、为什么、几个文件多大。
+  - 必须有的：`.env`、`data\prm.db`、`kb\`、`deals\`、`config.json`、`platform\creator-invites\`、`platform\ledger\`；少了一样就算失败（照样把有的打包成 `…-partial.zip`）。别的没有就算了。
+- **zip 里有密钥（`.env`、`config.json`）和达人的个人信息**：放在这台电脑的用户目录里（权限就是用户目录的，Mac 上是 0600），别放进 OneDrive / 网盘、别发给人；`copy_to` 的 U 盘、移动硬盘要收好；`send_to` 经 Tailscale 发到自己的另一台电脑（加密传过去），那边收到的在「下载」文件夹里，旧的要自己删。
+- 配置：照 `tools\backup\config.example.json` 写一份 `%USERPROFILE%\.claude-relay\backup.json`（路径用 `/`；记事本存的也行）：
+
+  | 键 | 不写时 | 是什么 |
+  |---|---|---|
+  | `bot_dir` | 必填 | `webot.exe` 所在的文件夹（`…\dist`），旁边有 `data\` 和 `.env`。工具从不猜（第 5 条：从别的文件夹启动的机器人开的是另一个数据库） |
+  | `relay_home` | `~/.claude-relay` | |
+  | `workspace` | `relay_home` 里 `config.json` 的 `prm_workspace` | 业务资料目录 |
+  | `dest` | `~/webot-backups` | zip 放哪；旁边有 `last-backup.json`（上一次怎样） |
+  | `keep` | `14` | 留最近几份（1–365）；那天有任何问题就什么都不删，最新的一份好的从不删 |
+  | `copy_to` | 空 | 另一块盘、U 盘上的文件夹（比如 `D:/webot-backups`）：做好以后拷一份过去、核对 sha256，那边也只留最近 `keep` 份 |
+  | `send_to` / `send_timeout` | 空 / `1800` 秒 | Tailscale 里另一台电脑的名字（`tailscale status` 第二列）：`tailscale file cp <zip> <名字>:`；`tailscale.exe` 在 PATH 上或 `C:\Program Files\Tailscale\` 里（别处就写 `tailscale`） |
+  | `worker_config` | `relay_home` 里的 `config.json` | 经它告诉管理员（机器人的 `.env` 要 `CLAUDE_RELAY_NOTIFY=on`）；写成 `""` 就不告诉 |
+  | `missing_ok` | `[]` | 必须有的里面这台电脑确实没有的几样（写 `MANIFEST.json` 里 `parts` 的 `id`，比如 `"relay/platform/ledger"`） |
+
+- `dest` 默认和机器人在同一块硬盘上：硬盘坏了一起丢。至少配一个 `copy_to`（另一块盘）或 `send_to`（另一台电脑）；都没配时输出和 `last-backup.json` 里有一句「注意」。
+- 先手动跑一次（机器人开着就行）：`python -X utf8 tools\backup\backup.py run --config "%USERPROFILE%\.claude-relay\backup.json"`。输出只有个数和大小：「合作单 N 张（最大 M 号）」对着控制台「合作单」页看一眼，退出码 0。上一次怎样：`… backup.py status --config …`。
+- 计划任务（命令提示符里一行；`python.exe` 写完整路径，`where python` 看；仓库换成 worker 那一份的路径）：
+
+  ```
+  schtasks /create /tn webot-backup /sc daily /st 04:30 /tr "\"C:\Users\<你>\AppData\Local\Programs\Python\Python312\python.exe\" -X utf8 \"C:\Users\<你>\webot\tools\backup\backup.py\" run --config \"C:\Users\<你>\.claude-relay\backup.json\""
+  ```
+
+  - 用户登录着才跑（这台电脑一直登着微信），04:30 会闪一下黑窗口。`/tr` 里最多 261 个字符：太长就把仓库放浅一点。那时关着机就等第二天；想开机以后补一次，在「任务计划程序」里这个任务的「设置」勾上「如果过了计划开始时间，立即启动任务」。
+  - 马上试一次：`schtasks /run /tn webot-backup`，过一两分钟 `… status …` 是刚才那次。
+- 出问题时：管理员微信里一句「备份没成功（11-20 04:30）：找不到案卷 deals。上次成功的是 11-19 04:30 的，详情在 last-backup.json」（zip 好了、只是没拷 / 没发过去时是「备份做好了（…），但没发到 …：…」；配置写错时「备份没做（…）：配置有问题：…」）。成功什么都不说。机器人停着时这句发不出去，只在 `last-backup.json`、退出码里。计划任务根本没跑（被删了、电脑一直关着）没人会说：隔几天 `status` 看一眼。
+- 校验一份：`python -X utf8 tools\backup\backup.py verify <zip>`（每个文件的 CRC、清单的数、每个数据库在临时文件夹里重新打开查一遍、合作单的数和备份时记的比；临时文件夹用完删）。
+- 恢复：`python -X utf8 tools\backup\backup.py restore <zip> --to <一个空的文件夹>`：只解到那个空文件夹（不是空的、在机器人 / 业务资料目录 / `.claude-relay` 里面的都不做），再照里面的 `RESTORE.md`（中文）一步一步手动放回去：先停 worker 和机器人；只放回坏了或丢了的那几样，原来的先改名留着（数据库旁边的 `-wal`、`-shm`、`-journal` 一起改名）；从原来的文件夹启动 `webot.exe`；「合作单」的张数和最大号和 `RESTORE.md` 写的一样，`worker.py --check` 的 `.prm_db` 一行是 `match`，再开 worker。用完把那个文件夹删掉（里面有密钥和达人的个人信息）。
+- 退出码：0 好了；1 备份不全或没做成；2 用法 / 配置不对；3 备份好了、拷 / 发没成；4 另一个备份正在跑。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
@@ -128,6 +168,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 | 19 | worker 的 config.json 写 `"invite_day_hour": <现在的北京时间钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): … Beijing time …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；发卡的时候 `type nul > "%USERPROFILE%\.claude-relay\restart-prm"`：`platform\invite-day.stop` 被碰过，day 把手上那张卡做完（台账里那张有结果）才结束，然后 `invite: the day run … stopped (the worker restarts)`（没有「killed」），worker 起来以后又 `started`，接着做、没有第二份清单、她没有发两次；任务管理器里没有留下 node.exe。再在 day 等的时候（`logs\invite-day.log` 最后一行是「等到 10:00 再发」或「24 小时里已经 N 张，等到 HH:MM 再发」）碰一次重启文件：几秒内 `stopped (the worker restarts)`（没有「killed」，不用等 3 分钟） |
 | 20 | follow 配了 `relay_config`：双击 `start-follow.cmd`，等一位达人回卡 | 管理员微信里收到「百应：达人回复了邀约：…」（抖音号只有最后 4 位），窗口里那一行写「已发到管理员微信」、没有 `********` 横幅 |
 | 21 | 第 18 项跑完以后：用 Excel 打开 `creator-invites\plans\` 里最新的 `plan-….csv`；在 `creator-invites` 文件夹里跑 `python -c "import sys, glob; print([f for p in sys.argv[1:] for f in glob.glob(p) if b'\r' in open(f, 'rb').read()])" day\*.json day\*.md day\*.txt plans\*.json plans\*.md`（发过卡以后再加上 `invites.jsonl`） | CSV 一行一位、中间没有空行、中文不是乱码；那条命令印 `[]`（这些文件里没有 `\r`；CSV 自己的行尾是 `\r\n`，那是对的，所以不在里面） |
+| 22 | 每天的备份（第二节第 7 条）：写好 `backup.json`，手动跑一次 `backup.py run`，再 `verify` 那个 zip、`restore` 到一个新的空文件夹，最后 `schtasks /create …` 和 `schtasks /run /tn webot-backup` | `run` 退出码 0、「合作单 N 张（最大 M 号）」和控制台一样；`verify` 退出码 0；资源管理器里打开 zip，`workspace\kb\` 的中文文件名不是乱码；`RESTORE.md` 里「放到」的路径就是这台电脑上的；`status` 是计划任务刚跑的那次；配了 `send_to` 的另一台电脑收到了 |
 
 ## 四、从 Mac 切到 Windows，和切回 Mac
 
@@ -184,3 +225,4 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 - 路径超过 260 个字符的文件：守卫看不清就拒绝；业务资料目录放得浅一点。
 - 守卫在 Windows 上宁可多拒：`kb\`、`assets\` 里的文件名不要带「~数字」（像 8.3 短名）、成对的 `%…%`、`:`，也不要叫 CON、NUL、COM1 这类名字，起草的 Claude 读不到这样的文件。
 - 业务资料目录放在 OneDrive 里会被整个拒绝（占位文件是重解析点）。
+- 每天的备份（第二节第 7 条，2026-11-20）只在 Mac 上测过（临时文件夹、编的数据库）：同一个 dest 只跑一个靠的 Windows 文件锁（msvcrt）、机器人开着时它的数据库在 Windows 上的快照（SQLite 在 NTFS 上的锁）、计划任务真的在 04:30 起它、`tailscale file cp` 真的发到另一台电脑（替身）、资源管理器里 zip 的中文文件名、`RESTORE.md` 里的 `ren` / `robocopy` / `copy` 命令都没在这台电脑上看过（第三节第 22 项）。备份没跑（计划任务没了）不会有人说。
