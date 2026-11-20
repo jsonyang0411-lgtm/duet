@@ -467,6 +467,16 @@ class BotConfig:
     # once in the admin's chat; the admin answers 「是她 <编号>」 (= 「是她，登记并关联」) or 「不是她 <编号>」 (= 「不是她」).
     # The console's buttons stay.  Not on the Mac's edge side.  "off" (the default): the console only, as before.
     prm_friend_add_wechat: str = "off"
+    # 加微信: 自动加 (src/prm/friend_adds.py ``auto_sweep``, 2026-11-20; the operator: 「控制台显示了发起邀约的微信号就自动去
+    # 添加好友，不用我人去手动点一次」): "on" (with prm_friend_add): a contact the 百应 inbox offers from now on (a card or her
+    # typed 微信号 / 手机号 in a conversation of ours) is added by the bot itself, as 「添加该达人微信」 does it (the same
+    # gap, daily cap, pause, one request a record), only inside prm_friend_add_auto_hours by this PC's clock; one that
+    # must wait (the gap, the cap, another add, the pause, the hours) waits for a later round; the admin hears one line
+    # when a request went out and one when it did not work.  Never a record an operator typed (paste), dropped, edited
+    # or looked at in full, never the ones there before it was on.  Not on the Mac's edge side.  "off" (the default):
+    # each add is a person's click, as before.
+    prm_friend_add_auto: str = "off"
+    prm_friend_add_auto_hours: str = "09:00-22:00"
     # 三方群 (src/prm/three_party.py, 2026-10-30): who goes into the group of 「拉三方群」 besides her and this account, by
     # their names in this account's contacts (their 备注), comma-separated, at most 3 (this PC's .env only, never the
     # repo); "" (the default) = no 「拉三方群」.  The group name the console suggests: {品牌} prm_friend_add_brand, {昵称}
@@ -823,11 +833,20 @@ def _validate_config(kwargs: dict) -> None:
     if remark and (remark.count("{昵称}") != 1 or len(remark.replace("{昵称}", "")) > 10):
         errors.append("PRM_FRIEND_ADD_REMARK must be empty (no remark) or hold {昵称} once and at most 10 other characters")
     # (on without PRM_FRIEND_ADD, or without ADMIN_WXID, they only do nothing: the console says so.  Not refused, as
-    # PRM_BOSS_GROUP_PICK is not.)
+    # PRM_BOSS_GROUP_PICK is not.  PRM_FRIEND_ADD_AUTO without PRM_FRIEND_ADD the same: the setting and the log say so.)
     for field, name in (("prm_friend_add_auto_link", "PRM_FRIEND_ADD_AUTO_LINK"),
-                        ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT")):
+                        ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT"),
+                        ("prm_friend_add_auto", "PRM_FRIEND_ADD_AUTO")):
         if kwargs.get(field, "off") not in ("off", "on"):
             errors.append(f"{name} must be off or on, got {kwargs.get(field)}")
+    auto_hours = str(kwargs.get("prm_friend_add_auto_hours", "09:00-22:00") or "").strip()
+    if auto_hours:                                     # (empty: the default, 09:00-22:00)
+        from src.prm.gates import night_window
+
+        try:
+            night_window(auto_hours)
+        except ValueError:
+            errors.append(f"PRM_FRIEND_ADD_AUTO_HOURS must be HH:MM-HH:MM (like 09:00-22:00), got {auto_hours}")
     group_raw = str(kwargs.get("prm_group_with", "") or "")
     group_names = [" ".join(n.split()) for n in re.split(r"[,，、;；]", group_raw) if n.strip()]
     if len(group_names) > 3 or len(set(group_names)) != len(group_names):
@@ -1060,6 +1079,8 @@ def load_config() -> BotConfig:
         "prm_friend_add_remark": os.getenv("PRM_FRIEND_ADD_REMARK", "抖音-{昵称}").strip(),   # set but empty: no remark
         "prm_friend_add_auto_link": _parse_switch(os.getenv("PRM_FRIEND_ADD_AUTO_LINK", "off")),
         "prm_friend_add_wechat": _parse_switch(os.getenv("PRM_FRIEND_ADD_WECHAT", "off")),
+        "prm_friend_add_auto": _parse_switch(os.getenv("PRM_FRIEND_ADD_AUTO", "off")),
+        "prm_friend_add_auto_hours": os.getenv("PRM_FRIEND_ADD_AUTO_HOURS", "").strip() or "09:00-22:00",
         "prm_group_with": os.getenv("PRM_GROUP_WITH", "").strip(),
         "prm_group_name": os.getenv("PRM_GROUP_NAME", "").strip() or "{品牌}×{昵称}",
         "prm_boss_groups": _parse_switch(os.getenv("PRM_BOSS_GROUPS", "off")),

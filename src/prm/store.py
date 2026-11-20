@@ -40,7 +40,8 @@
                     each (one per 百应 message): her 抖音号 and nickname, the full 微信号 / 手机号 (the only place they
                     are kept, cleared later; ``masked`` stays), the greeting, the remark (备注) she gets in our WeChat and
                     whether it is on her (``remark_set``), the invite, where it stands (``state``), the new friend that
-                    may be her (``candidate``) and, once linked, her chat and party
+                    may be her (``candidate``) and, once linked, her chat and party; ``auto_add``: the bot adds it
+                    itself (PRM_FRIEND_ADD_AUTO: marked when offered, when its add began, why a person has it now)
 ``friend_add_attempts``  every add_friend call made for a record (who, with which number kind, what came of it): the
                     audit, the day's count and the gap between two adds; no number in it
 ``creator_links``   who a registered creator is on 抖音 (her 抖音号, as an operator confirmed it): ``_creator_ids``
@@ -478,6 +479,9 @@ _ADDED_COLUMNS = (
     ("buyin_threads", "cards_owed", "INTEGER NOT NULL DEFAULT 0"),     # her cards seen before it was ours (2026-11-16)
     ("friend_adds", "remark", "TEXT NOT NULL DEFAULT ''"),            # 加百应达人微信的备注 (2026-10-29)
     ("friend_adds", "remark_set", "INTEGER NOT NULL DEFAULT 0"),
+    # 加百应达人微信 自动加 (PRM_FRIEND_ADD_AUTO, 2026-11-20): a record the bot adds itself, marked when the 百应 inbox
+    # offered it (``{"at"}``; ``tried_at`` its add began, ``left`` why a person has it now, ``owed`` a restart to tell)
+    ("friend_adds", "auto_add", "TEXT NOT NULL DEFAULT '{}'"),
     ("deals", "three_party", "TEXT NOT NULL DEFAULT '{}'"),           # 三方群 (src/prm/three_party.py, 2026-10-30)
     ("deals", "draft_note", "TEXT NOT NULL DEFAULT ''"),              # 起草备注 (operator-written, 2026-10-31)
     # 老板拉的群 (src/prm/boss_groups.py, review 2026-10-31): the kept lines' numbers, the 开场白 waiting for the catch-up;
@@ -623,11 +627,11 @@ def buyin_thread_view(row: dict) -> dict:
 
 
 # 加百应达人微信 (src/prm/friend_adds.py): the JSON columns of a record, and what may be set besides its state.
-FRIEND_ADD_JSON = {"masked": {}, "invited": {}, "candidate": {}, "rejected": [], "reveals": []}
+FRIEND_ADD_JSON = {"masked": {}, "invited": {}, "candidate": {}, "rejected": [], "reveals": [], "auto_add": {}}
 FRIEND_ADD_FIELDS = {"source", "conversation_id", "message_id", "aweme_id", "creator_uid", "nickname", "wechat", "phone",
                      "masked", "unavailable", "greeting", "invited", "party_id", "deal_id", "reason", "candidate",
                      "rejected", "wxid", "link_on_accept", "reveals", "requested_at", "linked_at", "cleared_at",
-                     "closed_at", "remark", "remark_set"}
+                     "closed_at", "remark", "remark_set", "auto_add"}
 FRIEND_ADD_FLAGS = ("unavailable", "link_on_accept", "remark_set")
 
 

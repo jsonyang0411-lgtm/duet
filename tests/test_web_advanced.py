@@ -460,6 +460,34 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_friend_add_auto_and_its_hours_follow_the_wechat_switches_of_friend_adds(self):
+        """PRM_FRIEND_ADD_AUTO (百应达人留了号就自动加, 2026-11-20) right after PRM_FRIEND_ADD_WECHAT, used with PRM_FRIEND_ADD
+        on, off by default; PRM_FRIEND_ADD_AUTO_HOURS right after it (09:00-22:00, used with PRM_FRIEND_ADD_AUTO on);
+        a bad value refused on its own field (the hours' message never lands on the switch's)."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        fields = {f["key"]: f for f in prm["fields"]}
+        at = keys.index("PRM_FRIEND_ADD_WECHAT") + 1
+        self.assertEqual(keys[at:at + 2], ["PRM_FRIEND_ADD_AUTO", "PRM_FRIEND_ADD_AUTO_HOURS"])
+        switch, hours = fields["PRM_FRIEND_ADD_AUTO"], fields["PRM_FRIEND_ADD_AUTO_HOURS"]
+        self.assertEqual((switch["type"], switch["value"], switch["label"]), ("onoff", "off", "百应达人留了号就自动加"))
+        self.assertEqual([r["key"] for r in switch["requires"]], ["PRM_FRIEND_ADD"])
+        for said in ("添加该达人微信", "从不自动重试", "已自动发好友申请", "不会再加一次", "改完要重启机器人"):
+            self.assertIn(said, switch["help"])
+        self.assertEqual((hours["type"], hours["value"]), ("text", "09:00-22:00"))
+        self.assertEqual([r["key"] for r in hours["requires"]], ["PRM_FRIEND_ADD_AUTO"])
+        for key, bad in (("PRM_FRIEND_ADD_AUTO", "maybe"), ("PRM_FRIEND_ADD_AUTO_HOURS", "早上九点")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_FRIEND_ADD_AUTO": "on", "PRM_FRIEND_ADD_AUTO_HOURS": "08:00-20:00"},
+                                              {}), {})
+        self.assertEqual(adv.normalize("PRM_FRIEND_ADD_AUTO", "yes"), "on")
+        self.assertEqual(adv.normalize("PRM_FRIEND_ADD_AUTO_HOURS", ""), "09:00-22:00")
+
     def test_reach_last_spoke_is_the_copilots_last_switch_off_by_default(self):
         """PRM_REACH_LAST_SPOKE (2026-11-11): what the bot starts itself goes where her side last spoke; an on/off switch
         at the end of the copilot's settings, off by default, used with the copilot on; a bad value is refused on its own
