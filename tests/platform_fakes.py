@@ -517,3 +517,78 @@ def xhs_plan_made(name, items, outcome="VERIFIED_SUCCESS", target=XHS_GROUP) -> 
     out["items"][0]["request"]["body"] = {"group_info": {"name": name, "distributor_ids": [XHS_BUYER]},
                                           "plan_infos": [{"distributor_rate": "25", "item_id": i} for i in items]}
     return out
+
+
+# ── 聚水潭 退样单 (jst.return_order: `jst return-create` / `jst returns`) ───────────────────────────────────────
+# Shapes from jushuitan-engineering src/commands/returns.mjs and its tests; every name, number, id and waybill is
+# invented.
+
+RET_NO = "Test_Ret_0815"                          # her 抖音号 as 聚水潭 has it (the draft may write it in another case)
+RET_NICK = "测试退样达人"                          # her nickname in 聚水潭 (not her WeChat name)
+RET_DAREN = "D7001"                               # her id in the company's 达人库
+RET_WAYBILL, RET_WAYBILL2 = "SF0000000000123", "YT0000000000456"
+RET_ORDER = "TY0000000000088"                     # a 退样单's number
+RET_OUT = "SF0000000000999"                       # the waybill of OUR sample order to her (never hers back)
+
+
+def ret_sample_row(order="YP9900000101", status="SIGNED", *, no=RET_NO, nick=RET_NICK, platform="DY", daren=RET_DAREN,
+                   waybill=RET_OUT) -> dict:
+    """One row of ``jst samples --mine`` (projectSample: no receiver) of her: her entry, our waybill to her."""
+    return {"orderNo": order, "status": status, "orderType": "SALES_APPLY", "platform": platform,
+            "applyTime": "2026-11-01 10:00:00", "sendTime": "2026-11-02 10:00:00", "signTime": None,
+            "daren": {"darenId": daren, "platform": platform, "platformNo": no, "nickName": nick},
+            "shop": {"shopId": JST_SHOP_DY, "shopName": "测试抖店"},
+            "items": [{"itemCode": "T100-RED-M", "styleCode": "T100", "name": "测试主品", "sku": "红色/M", "count": 1,
+                       "sent": 1, "signed": 1, "price": 19.99, "status": status}],
+            "totalCount": 1,
+            "erpOrders": [{"erpOrderNo": "E1", "logisticsCompany": "顺丰", "logisticsNo": waybill, "sendTime": None}]
+            if waybill else [],
+            "rejectReason": None}
+
+
+def ret_row(order=RET_ORDER, lids=RET_WAYBILL, *, no=RET_NO, nick=RET_NICK, status="INIT") -> dict:
+    """One 退样单 as the CLI prints it (viewReturn)."""
+    return {"orderNo": order, "status": status, "daren": nick, "platformNo": no, "logisticsLid": lids,
+            "comments": "", "applyTime": "2026-11-20 10:00:00", "afterSale": [], "items": []}
+
+
+def ret_view(lids=(RET_WAYBILL,), comments="", *, left=3, sent=3, back=0, belong=JST_UID, platform="DY") -> dict:
+    """What return-create shows of her (the CLI's ``shown``): her entry as 聚水潭 found it, the waybills, the counts."""
+    return {"platform": platform,
+            "daren": {"darenId": RET_DAREN, "nickName": RET_NICK, "platformNo": RET_NO, "uid": "1000000000000077",
+                      "belongUid": belong, "belongUser": "测试运营"},
+            "lids": list(lids), "comments": comments,
+            "samples": None if left is None else {"notReturned": left, "sent": sent, "returned": back}}
+
+
+def ret_preview(*lids, comments="", **view) -> dict:
+    return {"command": "return-create", "outcome": "PREVIEW", **ret_view(lids or (RET_WAYBILL,), comments, **view),
+            "note": "只是预览：加 --execute 建这张退样单"}
+
+
+def ret_already(*rows, lids=(RET_WAYBILL,)) -> dict:
+    return {"command": "return-create", "outcome": "ALREADY_DONE", **ret_view(lids), "existing": list(rows),
+            "note": "这个退回物流单号已经有退样单了，没有再建"}
+
+
+def ret_done(outcome="VERIFIED_SUCCESS", *, lids=(RET_WAYBILL,), order_nos=(RET_ORDER,), rows=None) -> dict:
+    """What return-create --execute prints (VERIFIED_SUCCESS: the list read back has it; ACCEPTED_UNVERIFIED: a number
+    answered, the list not; INDETERMINATE: no answer, the list not; FAILED: no number)."""
+    out = {"command": "return-create", "outcome": outcome, **ret_view(lids), "orderNos": list(order_nos)}
+    if outcome == "VERIFIED_SUCCESS":
+        out["rows"] = [ret_row(lids=",".join(lids))] if rows is None else rows
+        out["note"] = "读回列表里有了：退样单建好了，仓库入库后会显示退回的商品"
+    elif outcome == "ACCEPTED_UNVERIFIED":
+        out["note"] = f"平台回了单号 {'、'.join(order_nos)}，但读回列表里还没有：不要重发，过一会儿用 returns --lid 看"
+    elif outcome == "INDETERMINATE":
+        out.pop("orderNos")
+        out["note"] = "POST 没有拿到应答（socket hang up）：写入可能已经生效；读回列表还没有：不要重发，过一会儿用 returns --lid 看"
+    else:
+        out["orderNos"] = []
+        out["note"] = "平台没有建单：应答里没有单号"
+    return out
+
+
+def ret_list(*rows) -> dict:
+    """What ``jst returns --lid …`` prints."""
+    return {"command": "returns", "total": len(rows), "rows": list(rows)}

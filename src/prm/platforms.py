@@ -67,6 +67,7 @@ REPLY_FIELDS = {
     "dy.creator_invite": {},
     "tb.campaign": {"{计划名}": "plan_name", "{计划ID}": "campaign_id"},
     "jst.sample_order": {"{寄样单号}": "sample_order_no"},
+    "jst.return_order": {},             # (her reply is the kb's 「收到」: nothing of the 退样单 goes to her)
 }
 PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道品 ID", "{渠道商品ID}": "小红书渠道商品 ID",
                       "{计划名}": "计划名", "{计划ID}": "计划 ID", "{寄样单号}": "聚水潭寄样单号",
@@ -201,6 +202,17 @@ ACTIONS = {
         "caveat": "建寄样单这条写命令还没在真实账号上提交过：第一次执行后请到聚水潭寄样管理核对；"
                   "已经归别的账号跟进、或者寄过这个商品的达人，命令会拦下不建",
     },
+    "jst.return_order": {
+        # 退样单 (2026-11-20): she sent her samples back and said the waybill; her nickname and platform in 聚水潭 the
+        # preview reads off her sample orders by her number (``_preview_return``), never the draft
+        "platform": "jst", "label": "聚水潭 · 退样单（达人寄回样品）",
+        "required": ("creator_platform_id", "waybills"), "optional": ("comments",),
+        "link": False,
+        "effect": "在聚水潭「退样管理」给这位达人建一张退样单（有快递单号、一达人一包裹）：填她寄回的运单号和备注；"
+                  "退回的商品不用填，仓库扫描入库后平台自动显示、绑回原寄样单。建单只发一次、不重试，"
+                  "建好后按运单号读回，拿到退样单号和状态；核验成功才把回复发给她",
+        "caveat": "建退样单这条写命令还没在真实账号上提交过：第一次执行后请到聚水潭「退样管理」核对",
+    },
 }
 ACTION_NAMES = tuple(ACTIONS)
 PARAM_LABELS = {
@@ -214,6 +226,7 @@ PARAM_LABELS = {
     "creator_uid": "达人 UID",
     "creator_account": "达人号码（抖音号 / 小红书号）", "receiver": "收货信息", "logistics": "快递",
     "items_from": "商品",
+    "waybills": "她寄回的运单号", "comments": "退样单备注（写进聚水潭）",
 }
 SHOPS = ("dy", "xhs")                                   # a sample order sends one of this Mac's two shops' products
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
@@ -272,6 +285,8 @@ ACTION_SCHEMA = {
                      "required": ["name", "phone", "province", "city", "address"], "additionalProperties": False},
         "logistics": {"type": "string"},
         "items_from": {"type": "string", "enum": [PLAN_FROM_SAMPLES]},
+        "waybills": {"type": "array", "items": {"type": "string"}},
+        "comments": {"type": "string"},
         "note": {"type": "string"},
     },
     "required": ["action"],              # the item: each action's own (a sample order may name several)
@@ -361,6 +376,13 @@ CHANNEL_FEATURE = f"dy.channel_goods:{CHANNEL_CONVENTION}"
 # ... and that it knows the 口令 shape of xhs.direct_plan (``items_from``, 2026-11-20): a worker puts none into a draft for
 # a bot that does not say so (an older bot refuses the action and keeps the reply with {口令} as a plain draft).
 PLAN_FEATURE = "xhs.direct_plan:2"
+# ... and that it knows jst.return_order (退样单, 2026-11-20): a worker puts none into a draft for a bot that does not say
+# so (an older bot refuses the action and keeps the reply as a plain draft: her waybill would go unregistered); the
+# draft then waits for a person, the waybills in its reason.
+RETURN_ACTION = "jst.return_order"
+RETURN_FEATURE = f"{RETURN_ACTION}:1"
+# Actions without a product: no catalogue needed to preview or run them.
+NO_CATALOG_ACTIONS = (RETURN_ACTION,)
 
 
 def plan_from_samples(action) -> bool:
@@ -450,6 +472,9 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
     out: dict = {"action": name}
     if sampled:                                 # the 口令 shape: no product of the draft's (``_sampled_plan``)
         out.update(_sampled_plan(raw, lim))
+        return _with_note(out, raw)
+    if name == RETURN_ACTION:                   # 退样单: her number and waybills, no product (``_return_order``)
+        out.update(_return_order(raw))
         return _with_note(out, raw)
     if platform == "jst":
         if raw.get("shop") not in SHOPS:
@@ -614,6 +639,54 @@ def _sampled_plan(raw: dict, lim: dict) -> dict:
         raise _err("bad_rate", f"小红书定向计划的佣金率要大于 0、最多 80（%），收到 {_plain(rate)}")
     _cap_rate(rate, lim)
     return {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
+
+
+def _return_order(raw: dict) -> dict:
+    """The parameters of jst.return_order: her 抖音号 / 小红书号 (the preview finds her 聚水潭 nickname and platform by it,
+    off her sample orders), the waybills she sent (each one as the CLI takes it: 8–30 letters or digits, the spaces and
+    dashes she typed between them out, full-width ones as ASCII, upper case; each once, RETURN_WAYBILLS_MAX at most; one
+    that is not a waybill refuses the action, never dropped), an optional 备注 (``_return_comments``)."""
+    who = _text_id(raw["creator_platform_id"], _CREATOR_NO, "bad_creator", "她的抖音号 / 小红书号")
+    given = raw.get("waybills")
+    if isinstance(given, (str, int)) and not isinstance(given, bool):
+        given = [given]
+    if not isinstance(given, list) or not given:
+        raise _err("bad_waybill", "退回运单号（waybills）要是列表：照她发来的抄，几个包裹写几个")
+    waybills: list = []
+    for value in given:
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise _err("bad_waybill", "退回运单号要是文字")
+        text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
+        if not _RETURN_WAYBILL.match(text):
+            raise _err("bad_waybill", f"「{_clip(value, 30)}」不像快递运单号（要 8–30 位字母或数字）：照她发来的退回单号抄；"
+                                      "她没发单号就不填平台动作")
+        if text not in waybills:
+            waybills.append(text)
+    if len(waybills) > RETURN_WAYBILLS_MAX:
+        raise _err("bad_waybill", f"退回运单号最多 {RETURN_WAYBILLS_MAX} 个（一张退样单）：多的请运营在「退样管理」页面建")
+    out = {"creator_platform_id": who, "waybills": waybills}
+    comments = _return_comments(raw.get("comments"))
+    if comments:
+        out["comments"] = comments
+    return out
+
+
+def _return_comments(value) -> str:
+    """A 退样单's 备注 as the CLI takes it (``--comments``, 500 at most: counted as UTF-16 units, as its own check): one
+    line (control characters and line breaks become spaces, runs of spaces one), cut at RETURN_COMMENTS_MAX; ""
+    when there is none."""
+    if value in (None, ""):
+        return ""
+    if not isinstance(value, str):
+        raise _err("bad_comments", "退样单备注（comments）要是文字")
+    text = " ".join(_CONTROL.sub(" ", value).split())
+    out, used = [], 0
+    for ch in text:
+        used += _u16(ch)
+        if used > RETURN_COMMENTS_MAX:
+            break
+        out.append(ch)
+    return "".join(out).strip()
 
 
 def _first_item(raw: dict):
@@ -983,7 +1056,7 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             continue
         if key == "sku_prices":
             value = "；".join(f"{p['sku_id']}：{p['price']} 元" for p in value)
-        elif key in ("sku_ids", "crowd_ids", "extra_item_ids"):
+        elif key in ("sku_ids", "crowd_ids", "extra_item_ids", "waybills"):
             value = "、".join(value)
         elif key == "rights":
             value = "、".join(INVITE_RIGHTS[r][1] for r in value)
@@ -1018,6 +1091,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             out.append({"label": PARAM_LABELS["stock_per_sku"],
                         "value": f"{CHANNEL_STOCK_PER_SKU} 件（主商品这个颜色可分的不够就全分）"})
         out.append({"label": "有效期", "value": "长期有效"})
+    if action.get("action") == RETURN_ACTION and "comments" not in action:
+        out.append({"label": PARAM_LABELS["comments"], "value": "（没有）"})
     if catalog_entry and catalog_entry.get("title"):
         title = str(catalog_entry["title"])[:80]
         if len(action.get("items") or []) > 1:
@@ -2541,6 +2616,8 @@ PLANS = {
     # ("create", "audit"): 选款网站的单 (2026-11-13) — 建好以后接着审核通过（`jst sample-audit`）。只有 Mac 的预览会给出这个
     # 计划（``context["audit"]``：worker 的 do_site_order_job），起草的模型给不出来：计划不在动作的参数里
     "jst.sample_order": (("create",), ("create", "audit")),
+    # 退样单: the one create (the CLI reads its list back itself; the execution reads it back by the waybills once more)
+    RETURN_ACTION: (("create",),),
 }
 _VERDICT_RANK = ("error", "wrong_account", "wall", "login", "unavailable", "invalid", "blocked", "ready")
 
@@ -2604,7 +2681,7 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
     platform = ACTIONS[name]["platform"]
     entry = catalog_item(catalog, catalog_platform(action), action.get("item_id") or "") or {}   # (口令: no item)
     block["catalog"] = {"synced_at": (catalog or {}).get("synced_at"), "title": _clip(entry.get("title", ""), 120)}
-    if catalog is None:
+    if catalog is None and name not in NO_CATALOG_ACTIONS:
         block["verdict"] = "invalid"
         block["problems"].append("这台 Mac 还没有商品目录：先运行 python3 tools/claude_relay/worker.py --sync-products")
         return block
@@ -2660,6 +2737,8 @@ def check_plan(action: dict, plan) -> dict:
             out[key] = value
     elif action["action"] == "dy.channel_goods":
         out.update(_channel_plan(action, plan))         # the agreement: each SKU's price and stock, the shop's way
+    elif action["action"] == RETURN_ACTION:
+        out.update(_return_plan(action, plan))          # who she is in 聚水潭, as the preview found her
     return out
 
 
@@ -2802,7 +2881,7 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
     try:
         action = check_action(raw, catalog=catalog, limits=cfg.get("limits"))
         approved = check_plan(action, plan)
-        if catalog is None:
+        if catalog is None and action["action"] not in NO_CATALOG_ACTIONS:
             raise _err("no_catalog", "这台 Mac 上没有商品目录了，不执行")
     except ActionError as e:
         out["problems"].append(f"没有执行：{e}")
@@ -2972,6 +3051,13 @@ def check_record(value) -> dict:
         created["item_count"] = str(created_in["item_count"])
     if isinstance(created_in.get("strategy_ids"), list):
         created["strategy_ids"] = [_clip(s, 40) for s in created_in["strategy_ids"][:10]]
+    returns = [n.strip() for n in str(created_in.get("return_order_no") or "").split("、")]     # 退样单
+    returns = [n for n in returns if _RETURN_NO.match(n)][:RETURN_WAYBILLS_MAX]
+    if returns:
+        created["return_order_no"] = "、".join(returns)
+    status = _clip(_CONTROL.sub("", str(created_in.get("return_status") or "")), 20)
+    if status and returns:
+        created["return_status"] = status
     link = str(created_in.get("link") or "")
     if link:
         platform = next((p for p in _LINK_HOSTS if check_link(link, p)), "")
@@ -3547,6 +3633,22 @@ def _her_samples(cfg: dict, run_one, who: str, block: dict) -> Optional[list]:
         step["problems"].append((cfg.get("missing") or {}).get("jst")
                                 or "这台电脑没配聚水潭的命令行（config.json 的 platforms.jst）：查不了她的寄样单，口令请运营在千帆手动开")
         return None
+    rows = _mine_rows(cfg, run_one, step)
+    if rows is None:
+        return None
+    hers = [r for r in rows if _her_xhs_row(r, who)]
+    step["raw"] = json.dumps([{"orderNo": r.get("orderNo"), "status": r.get("status"),
+                               "codes": [i.get("itemCode") for i in r.get("items") or [] if isinstance(i, dict)]}
+                              for r in hers][:50], ensure_ascii=False)
+    step["verdict"] = "ready"
+    return hers
+
+
+def _mine_rows(cfg: dict, run_one, step: dict) -> Optional[list]:
+    """Our sub-account's newest sample orders, as rows of `jst samples` (``plan_samples_argv``, up to PLAN_SAMPLE_PAGES
+    pages, PLAN_SAMPLES_GAP_SEC before each call; an empty first page asked once more); None when 聚水潭 could not be
+    read (``step`` says why: its verdict and problem).  ``step`` keeps the command (never the uid), its exit code and
+    seconds; no row of it (the caller keeps what is hers)."""
     rows, seconds = [], 0.0
     for page in range(1, PLAN_SAMPLE_PAGES + 1):
         time.sleep(PLAN_SAMPLES_GAP_SEC)                   # (after whatever held the CLI lock last; between two pages)
@@ -3572,12 +3674,7 @@ def _her_samples(cfg: dict, run_one, who: str, block: dict) -> Optional[list]:
         rows += [r for r in data["rows"] if isinstance(r, dict)]
         if not data.get("hasNext"):
             break
-    hers = [r for r in rows if _her_xhs_row(r, who)]
-    step["raw"] = json.dumps([{"orderNo": r.get("orderNo"), "status": r.get("status"),
-                               "codes": [i.get("itemCode") for i in r.get("items") or [] if isinstance(i, dict)]}
-                              for r in hers][:50], ensure_ascii=False)
-    step["verdict"] = "ready"
-    return hers
+    return rows
 
 
 def _code_index(catalog) -> dict:
@@ -4453,6 +4550,400 @@ def _execute_jst(action: dict, cfg: dict, plan: dict, run_one, record: dict, cat
         else:                                            # (a number the audit command would refuse: said, not tried)
             record["incomplete"] = True
             record["problems"].append(f"聚水潭寄样单 {number} 已经建好，单号的样子审核命令不认，没有审核：到聚水潭寄样管理里点「审核通过」")
+
+
+# ── 聚水潭 退样单 (jst.return_order, 2026-11-20) ────────────────────────────
+# A creator sends her samples back and says the waybill.  The shop keeps every return in 聚水潭 「退样管理」 as a 退样单
+# (jushuitan-engineering ``jst return-create``: one creator, one or a few return waybills, a 备注; the goods are not
+# named: the warehouse's scan shows them and binds them back to the sample order).  The draft names her 抖音号 / 小红书号,
+# the waybills and the 备注 only.  The command finds her by her nickname in 聚水潭 (``--daren``, ``--no`` tells two of the
+# same name apart), which may differ from her WeChat name: the preview reads it, and her platform, off her sample orders
+# by her number (``_mine_rows``, the 口令's reading: our sub-account's newest), then runs the command without --execute (it
+# finds her, reads how many pieces she still has out, looks whether a waybill has a 退样单 already: nothing written).  An
+# approval runs it once with --execute (the command sends the create once and reads its list back itself), then reads
+# the list back by the waybills once more (`jst returns --lid`) for the 退样单's number and status.  The create is never
+# sent twice: a waybill with a 退样单 already is the CLI's ALREADY_DONE (her own: nothing to do; another creator's: not
+# made), and the approval's ledger key runs once.
+
+RETURN_STEPS = {
+    "samples": "聚水潭 · 她的寄样单（只读：按号码找她在聚水潭里的昵称和平台）",
+    "preview": "聚水潭 · 退样单预览（只读：找达人、她还有几件没退回、这个单号建过没有）",
+    "create": "聚水潭 · 建退样单",
+    "readback": "聚水潭 · 按退回单号读回退样单（只读）",
+}
+RETURN_PLATFORMS = ("DY", "XHS", "KS", "WXSPH")           # what `return-create --platform` takes
+RETURN_PLATFORM_NAMES = {"DY": "抖音", "XHS": "小红书", "KS": "快手", "WXSPH": "视频号"}
+RETURN_OFFLINE = "SELF"             # a creator made by hand in 聚水潭 (自建 / 线下): the command makes none of hers
+RETURN_WAYBILLS_MAX = 5             # waybills of one 退样单 (packages of one return)
+RETURN_COMMENTS_MAX = 500           # the CLI's --comments limit
+RETURN_NICK_MAX = 60                # a nickname the plan carries at most
+RETURN_READBACK_GAP_SEC = 4.0       # before the execution's own read-back (as SAMPLES_GAP_SEC)
+RETURN_STATES = {"INIT": "退回中"}  # a 退样单's status as `jst returns` gives it (the CLI's help: INIT = 退回中)
+_RETURN_WAYBILL = re.compile(r"^[A-Za-z0-9]{8,30}$")      # the CLI's own check of --lid
+_RETURN_NO = re.compile(r"^[0-9A-Za-z_-]{4,40}$")          # a 退样单's number (TY…)
+_RETURN_CLI_OLD = "没有 return-create 这个命令"            # what a jushuitan-engineering from before it says (exit 2)
+
+
+def _hide_uid(text, cfg: dict) -> str:
+    """``text`` (a command line, a CLI's line) without this computer's 聚水潭 sub-account id (``jst_expect_uid``)."""
+    text = re.sub(r"(--expect-uid=)\S+", r"\1（这台电脑配的子账号）", str(text or ""))
+    uid = str((cfg or {}).get("jst_expect_uid") or "")
+    return text.replace(uid, "（这台电脑配的子账号）") if len(uid) >= 4 else text
+
+
+def _account_tail(text, account: str) -> str:
+    """``text`` (a CLI's line) with her 抖音号 / 小红书号 by its last four (no case: the line says it as 聚水潭 has it, the
+    draft may have written another case, the admin's chat masks only the draft's)."""
+    account = str(account or "").strip()
+    if len(account) <= 4:
+        return str(text or "")
+    return re.sub(re.escape(account), f"…{account[-4:]}", str(text or ""), flags=re.I)
+
+
+def _return_step(name: str) -> dict:
+    """A step of a 退样单's preview or execution that is not one CLI run as it is (its command filled in as it runs)."""
+    return {"name": name, "label": RETURN_STEPS[name], "execute": False, "command": "", "exit_code": None, "seconds": 0.0,
+            "verdict": "", "outcome": "", "problems": [], "facts": [], "raw": ""}
+
+
+def _same_account(a, b) -> bool:
+    """Two 抖音号 / 小红书号 the same (no case, no spaces at the ends)?"""
+    a, b = str(a or "").strip().lower(), str(b or "").strip().lower()
+    return bool(a) and a == b
+
+
+def _row_platform(row: dict) -> str:
+    """A sample order's creator's platform: her entry's, else the order's (DY, XHS … SELF)."""
+    daren = row.get("daren") if isinstance(row.get("daren"), dict) else {}
+    return str(daren.get("platform") or row.get("platform") or "").strip().upper()
+
+
+def _row_daren(row: dict) -> dict:
+    return row.get("daren") if isinstance(row.get("daren"), dict) else {}
+
+
+def _return_lids(row: dict) -> list:
+    """The return waybills of a row of `jst returns` (its ``logisticsLid``: one or several, as the CLI splits them)."""
+    return [w.upper() for w in re.split(r"[,，\s]+", str(row.get("logisticsLid") or "")) if w]
+
+
+def _return_line(row: dict) -> str:
+    """One 退样单 for a person: its number, its status, whose, its waybills."""
+    status = str(row.get("status") or "")
+    return (f"{row.get('orderNo') or '?'}（{RETURN_STATES.get(status, status or '状态不知道')}，"
+            f"{_clip(row.get('daren') or '?', 30)}，退回单号 {_clip(row.get('logisticsLid') or '?', 80)}）")
+
+
+def _return_row_view(row: dict) -> dict:
+    """What a step keeps of a 退样单 row (no comments, no goods, no time of the warehouse)."""
+    return {k: row.get(k) for k in ("orderNo", "status", "daren", "platformNo", "logisticsLid", "applyTime")}
+
+
+def _return_raw(data, run: CliRun, cfg: dict) -> str:
+    """What a step of return-create / returns keeps of its answer: never her UID, her 聚水潭 id or the 跟进人's
+    account and name (``belongUid`` may be this computer's sub-account); a run without JSON keeps its stderr."""
+    if not isinstance(data, dict):
+        return _hide_uid(_raw(run), cfg)
+    daren = data.get("daren") if isinstance(data.get("daren"), dict) else None
+    kept = {k: data[k] for k in ("outcome", "platform", "lids", "comments", "samples", "orderNos", "total", "note")
+            if k in data}
+    if daren is not None:
+        kept["daren"] = {"nickName": daren.get("nickName"), "platformNo": daren.get("platformNo")}
+    for key in ("existing", "rows"):
+        if isinstance(data.get(key), list):
+            kept[key] = [_return_row_view(r) for r in data[key][:20] if isinstance(r, dict)]
+    text = json.dumps(kept, ensure_ascii=False)
+    return text if len(text) <= MAX_RAW_CHARS else text[:MAX_RAW_CHARS] + "…（太长，后面截掉了）"
+
+
+def _return_cli_step(name: str, run: CliRun, execute: bool, cfg: dict, data) -> dict:
+    rec = _step(name, RETURN_STEPS[name], run, execute)
+    rec["command"] = _hide_uid(rec["command"], cfg)
+    rec["raw"] = _return_raw(data, run, cfg)
+    return rec
+
+
+def _return_argv(cfg: dict, action: dict, plan: dict, *, execute: bool) -> list:
+    """`jst return-create`: her platform, her nickname and number as 聚水潭 has them (the approval's plan), the
+    waybills, the 备注; the sub-account checked (79); --execute only for the approved run."""
+    who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+    comments = [f"--comments={action['comments']}"] if action.get("comments") else []
+    return [cfg["node"], CLI_FILES["jst"], "return-create", f"--platform={plan['platform']}", f"--daren={plan['nick']}",
+            f"--no={plan['account']}", "--lid=" + ",".join(action["waybills"]), *comments, *who,
+            *(["--execute"] if execute else [])]
+
+
+def _return_plan(action: dict, plan: dict) -> dict:
+    """An approval of jst.return_order (``check_plan``): her platform (one return-create takes), her nickname as 聚水潭
+    has it (one line), her number as 聚水潭 has it, the action's own (no case)."""
+    platform = str(plan.get("platform") or "")
+    if platform not in RETURN_PLATFORMS:
+        raise _err("bad_plan", "退样单的批准里没有她的平台（DY / XHS / KS / WXSPH）")
+    nick = plan.get("nick")
+    if (not isinstance(nick, str) or not nick.strip() or len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick)
+            or nick != nick.strip()):
+        raise _err("bad_plan", "退样单的批准里没有她在聚水潭里的昵称")
+    account = _text_id(plan.get("account"), _CREATOR_NO, "bad_plan", "她在聚水潭里的号码")
+    if not _same_account(account, action["creator_platform_id"]):
+        raise _err("bad_plan", "退样单的批准里的号码和动作的不一样")
+    return {"platform": platform, "nick": nick, "account": account}
+
+
+def _return_creator(hers: list, action: dict, step: dict) -> Optional[dict]:
+    """Who she is in 聚水潭 by her sample orders (``hers``: the rows with her number, the newest first): ``{"platform",
+    "nick", "account"}`` of the newest; None (``step`` blocked, a plain reason) when there is none, two creators
+    (platforms or 聚水潭 ids) have the number, she is an offline (自建) creator, her platform is not one the command
+    takes, her entry has no usable nickname, or a waybill is one of our own to her (not hers back)."""
+    who = action["creator_platform_id"]
+    tail = who[-4:]
+    step["verdict"] = "blocked"
+    by_hand = "请运营在聚水潭「退样管理」页面手动建"
+    if not hers:
+        step["problems"].append(f"聚水潭里（我们子账号最新的寄样单）没有号码尾号 {tail} 的达人：先核对她的抖音号 / 小红书号；"
+                                f"还是找不到就{by_hand}")
+        return None
+    places = list(dict.fromkeys(_row_platform(r) for r in hers))
+    ids = {str(_row_daren(r).get("darenId")) for r in hers if _row_daren(r).get("darenId") not in (None, "")}
+    if len(places) > 1 or len(ids) > 1:
+        names = "、".join(RETURN_PLATFORM_NAMES.get(p, p or "平台不知道") for p in places)
+        step["problems"].append(f"号码尾号 {tail} 在聚水潭的寄样单里对上了 {max(len(places), len(ids))} 位达人（{names}）："
+                                f"认不准是哪一位，{by_hand}")
+        return None
+    platform = places[0]
+    if platform == RETURN_OFFLINE:
+        step["problems"].append("她在聚水潭里是线下（自建）达人：退样单命令只能给抖音、小红书、快手、视频号的达人建，"
+                                f"{by_hand}")
+        return None
+    if platform not in RETURN_PLATFORMS:
+        step["problems"].append(f"她在聚水潭里的平台是「{_clip(platform or '不知道', 20)}」：退样单命令建不了，{by_hand}")
+        return None
+    daren = _row_daren(hers[0])
+    nick = str(daren.get("nickName") or "").strip() if isinstance(daren.get("nickName"), str) else ""
+    account = str(daren.get("platformNo") or "").strip()
+    if not nick or len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick) or not creator_account_ok(account):
+        step["problems"].append(f"聚水潭的寄样单上没有她能用的昵称（号码尾号 {tail}）：命令按昵称找她，{by_hand}")
+        return None
+    ours = {}
+    for row in hers:
+        for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
+            number = str(erp.get("logisticsNo") or "").strip().upper() if isinstance(erp, dict) else ""
+            if number:
+                ours.setdefault(number, str(row.get("orderNo") or "?"))
+    for waybill in action["waybills"]:
+        if waybill in ours:
+            step["problems"].append(f"运单号 {waybill} 是我们寄给她的寄样单 {ours[waybill]} 的运单号，不是她寄回来的："
+                                    "先核对她发来的退回单号")
+            return None
+    numbers = [str(r.get("orderNo") or "?") for r in hers]
+    step["verdict"] = "ready"
+    step["facts"].append(_fact("她在聚水潭里", f"「{nick}」（{RETURN_PLATFORM_NAMES[platform]}，号码尾号 {tail}）：照她的寄样单 "
+                                             f"{'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}"))
+    return {"platform": platform, "nick": nick, "account": account}
+
+
+def _return_count(value) -> Optional[int]:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else None
+
+
+def _return_facts(data: dict, rec: dict, plan: dict, cfg: dict, action: dict) -> None:
+    """What the operator sees of return-create's preview: who (her nickname, platform, number's tail; whether her 跟进人
+    is this computer's sub-account, never whose), how many pieces she still has out, the waybills, the 备注."""
+    d = data.get("daren") if isinstance(data.get("daren"), dict) else {}
+    tail = str(d.get("platformNo") or plan["account"])[-4:]
+    follower = ""
+    if cfg.get("jst_expect_uid") and d.get("belongUid") not in (None, ""):
+        follower = ("；跟进人是这台电脑的子账号" if str(d["belongUid"]) == str(cfg["jst_expect_uid"])
+                    else "；跟进人是另一个子账号（退样单记在她的跟进人名下）")
+    rec["facts"].append(_fact("达人", f"{_clip(d.get('nickName') or plan['nick'], 40)}"
+                                      f"（{RETURN_PLATFORM_NAMES.get(plan['platform'], plan['platform'])}，号码尾号 {tail}）{follower}"))
+    samples = data.get("samples") if isinstance(data.get("samples"), dict) else {}
+    left = _return_count(samples.get("notReturned"))
+    if left is None:
+        rec["facts"].append(_fact("还没退回", "聚水潭没给她还没退回的件数"))
+    else:
+        sent, back = _return_count(samples.get("sent")), _return_count(samples.get("returned"))
+        rec["facts"].append(_fact("还没退回", f"{left} 件（寄出 {'?' if sent is None else sent} 件，"
+                                            f"已退回 {'?' if back is None else back} 件；聚水潭的数）"))
+    lids = data.get("lids") if isinstance(data.get("lids"), list) else action["waybills"]
+    rec["facts"].append(_fact("退回单号", "、".join(str(w) for w in lids[:RETURN_WAYBILLS_MAX])))
+    rec["facts"].append(_fact("备注", action.get("comments") or "（没有）"))
+
+
+def _return_preview_verdict(run: CliRun, data, rec: dict, plan: dict, cfg: dict, action: dict) -> str:
+    """return-create's preview, read: ready (PREVIEW, she still has pieces out or 聚水潭 does not say); blocked (her
+    waybill has a 退样单 already, nothing out, or the command will not make it: not found, two of her, no single
+    跟进人 …); login / wall / wrong_account; unavailable (a CLI from before return-create); error."""
+    if run.error or run.stopped:
+        rec["problems"].append(_exit_problem(run))
+        return "error"
+    if run.exit_code in _EXIT_VERDICT:
+        rec["problems"].append(_hide_uid(_exit_problem(run), cfg))
+        return _EXIT_VERDICT[run.exit_code]
+    if run.exit_code == 2 and not isinstance(data, dict):
+        line = re.sub(r"^\[[A-Z_]+\]\s*", "", _stderr_line(run.stderr))
+        if _RETURN_CLI_OLD in str(run.stderr or ""):
+            rec["problems"].append("这台电脑的聚水潭命令行太旧，没有 return-create（要更新 jushuitan-engineering）："
+                                   "这一份请运营在聚水潭「退样管理」页面手动建")
+            return "unavailable"
+        line = _account_tail(_hide_uid(line, cfg), plan["account"])
+        rec["problems"].append(f"聚水潭的命令不建：{line or '参数不对'}；请运营在聚水潭「退样管理」页面手动建")
+        return "blocked"
+    if not isinstance(data, dict) or run.exit_code != 0:
+        rec["problems"].append(_hide_uid(_exit_problem(run), cfg) if run.exit_code else "预览没有给出结果")
+        return "error"
+    _return_facts(data, rec, plan, cfg, action)
+    outcome = data.get("outcome")
+    if outcome == "ALREADY_DONE":
+        rows = [r for r in data.get("existing") or [] if isinstance(r, dict)]
+        rec["problems"].append("这个退回单号已经有退样单了：" + ("；".join(_return_line(r) for r in rows[:3]) or "（命令没说是哪张）")
+                               + "。不用再建；不对的话到聚水潭「退样管理」里核对")
+        return "blocked"
+    if outcome != "PREVIEW":
+        rec["problems"].append(f"预览给的结果是 {_clip(outcome, 40)}（预览时不该是这个）")
+        return "error"
+    samples = data.get("samples") if isinstance(data.get("samples"), dict) else {}
+    left = _return_count(samples.get("notReturned"))
+    if left is not None and left <= 0:
+        sent, back = _return_count(samples.get("sent")), _return_count(samples.get("returned"))
+        rec["problems"].append(f"聚水潭说她没有还没退回的样品（寄出 {'?' if sent is None else sent} 件，已退回 "
+                               f"{'?' if back is None else back} 件）：先核对这个单号是不是她寄回样品的；确实是，"
+                               "请运营在聚水潭「退样管理」页面手动建")
+        return "blocked"
+    return "ready"
+
+
+def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
+    """A 退样单's preview (read only): her sample orders by her number (``_mine_rows`` → ``_return_creator``: her
+    nickname, platform and number as 聚水潭 has them), then `jst return-create` without --execute
+    (``_return_preview_verdict``).  Ready: the plan is ``{"steps": ["create"], "platform", "nick", "account"}`` (what an
+    approval runs, ``_return_plan``) and a fact says what one 「执行」 does."""
+    step = _return_step("samples")
+    block["steps"].append(step)
+    rows = _mine_rows(cfg, run_one, step)
+    step["command"] = _hide_uid(step["command"], cfg)
+    step["problems"] = [_hide_uid(p, cfg) for p in step["problems"]]
+    if rows is None:
+        return
+    hers = [r for r in rows if _same_account(_row_daren(r).get("platformNo"), action["creator_platform_id"])]
+    step["raw"] = json.dumps([{"orderNo": r.get("orderNo"), "status": r.get("status"), "platform": _row_platform(r)}
+                              for r in hers][:50], ensure_ascii=False)
+    found = _return_creator(hers, action, step)
+    if found is None:
+        return
+    plan = {"steps": ["create"], **found}
+    run = run_one(_return_argv(cfg, action, plan, execute=False), "jst", False)
+    data = parse_json(run.stdout)
+    rec = _return_cli_step("preview", run, False, cfg, data)
+    block["steps"].append(rec)
+    if not cfg.get("jst_expect_uid"):
+        rec["facts"].append(_fact("子账号", "这台电脑没设 jst_expect_uid：不核对调试 Chrome 里登录的是哪个子账号"))
+    rec["verdict"] = _return_preview_verdict(run, data, rec, plan, cfg, action)
+    if rec["verdict"] != "ready":
+        return
+    block["run"] = plan
+    # who and how many pieces she has out go on the card itself (the console shows a step's lines only when opened)
+    block["facts"] += [f for f in rec["facts"] if f["label"] in ("达人", "还没退回")]
+    rec["facts"] = [f for f in rec["facts"] if f["label"] not in ("达人", "还没退回")]
+    comments = f"，备注「{_clip(action['comments'], 60)}」" if action.get("comments") else "，不写备注"
+    block["facts"].append(_fact("执行时会做", f"在聚水潭「退样管理」给「{_clip(plan['nick'], 30)}」建一张退样单（退回单号 "
+                                            f"{'、'.join(action['waybills'])}{comments}）：建单只发一次、不重试，建好后按单号读回、"
+                                            "记下退样单号和状态，再把回复发给她"))
+
+
+def _return_outcome(run: CliRun, data, rec: dict, plan: dict, cfg: dict) -> str:
+    """The outcome of an executed return-create: its JSON's (ALREADY_DONE: the 退样单 of the waybill is hers,
+    NO_CHANGE_NEEDED; another creator's, STATE_CONFLICT: not made); without one, FAILED when the CLI stopped before the
+    create could be sent (its [TAG] says why), else INDETERMINATE (the create may have gone)."""
+    if not isinstance(data, dict):
+        rec["problems"].append(_account_tail(_hide_uid(_exit_problem(run), cfg), plan["account"]))
+        if run.error:
+            return "FAILED"
+        tag = re.match(r"^\[([A-Z_]+)\]", _stderr_line(run.stderr))
+        if not run.stopped and run.exit_code not in (None, 130) and tag and tag.group(1) in _JST_TAGS:
+            return "FAILED"
+        return "INDETERMINATE"
+    outcome = data.get("outcome")
+    if outcome == "ALREADY_DONE":
+        rows = [r for r in data.get("existing") or [] if isinstance(r, dict)]
+        theirs = [r for r in rows if not _same_account(r.get("platformNo"), plan["account"])]
+        if theirs or not rows:
+            rec["problems"].append("这个退回单号已经有别的达人的退样单了：" + ("；".join(_return_line(r) for r in theirs[:3])
+                                                                 or "（命令没说是哪张）") + "，没有建")
+            return "STATE_CONFLICT"
+        rec["facts"].append(_fact("退样单", "预览以后这个单号已经有了她的退样单（" + "；".join(_return_line(r) for r in rows[:3])
+                                           + "）：没有再建"))
+        return "NO_CHANGE_NEEDED"
+    if outcome not in OUTCOMES:
+        rec["problems"].append(f"命令给的结果是 {_clip(outcome, 40)}（执行时不该是这个）")
+        return "FAILED" if outcome == "PREVIEW" else "INDETERMINATE"
+    if outcome != VERIFIED and data.get("note"):
+        rec["problems"].append(_clip(data["note"], 500))
+    return outcome
+
+
+def _return_readback(cfg: dict, action: dict, plan: dict, run_one, record: dict) -> Optional[list]:
+    """`jst returns --lid=<her waybills>` (read-only): her 退样单 rows (a waybill of hers, her number), or None when the
+    list could not be read (a step of ``record`` says why)."""
+    who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+    run = run_one([cfg["node"], CLI_FILES["jst"], "returns", "--lid=" + ",".join(action["waybills"]), *who], "jst", False)
+    data = parse_json(run.stdout)
+    rec = _return_cli_step("readback", run, False, cfg, data)
+    record["steps"].append(rec)
+    if (run.exit_code != 0 or run.error or run.stopped or not isinstance(data, dict)
+            or not isinstance(data.get("rows"), list)):
+        rec["verdict"] = _EXIT_VERDICT.get(run.exit_code) or "error"
+        failed = run.exit_code or run.error or run.stopped
+        rec["problems"].append("读回没读成：" + (_hide_uid(_exit_problem(run), cfg) if failed else "命令没有输出退样单列表"))
+        return None
+    hers = [r for r in data["rows"] if isinstance(r, dict) and set(_return_lids(r)) & set(action["waybills"])
+            and _same_account(r.get("platformNo"), plan["account"])]
+    rec["verdict"] = "ready"
+    rec["facts"] += [_fact("退样单", _return_line(r)) for r in hers[:RETURN_WAYBILLS_MAX]] or [
+        _fact("退样单", "列表里还没有她这个退回单号的退样单")]
+    return hers
+
+
+def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) -> None:
+    """A 退样单, approved: `jst return-create … --execute` once (``_return_outcome``), then read back by the waybills
+    (``_return_readback``, RETURN_READBACK_GAP_SEC later) for its number and status (``created``: ``return_order_no``,
+    ``return_status``).  A create the CLI could not confirm (ACCEPTED_UNVERIFIED, INDETERMINATE) that the read-back finds
+    is VERIFIED (the CLI's own rule: her waybill's 退样单 in the list); one it does not find stays unconfirmed and the
+    record says to look in 聚水潭, never to make it again.  Nothing written (FAILED, STATE_CONFLICT): no read-back."""
+    run = run_one(_return_argv(cfg, action, plan, execute=True), "jst", True)
+    data = parse_json(run.stdout)
+    rec = _return_cli_step("create", run, True, cfg, data)
+    record["steps"].append(rec)
+    outcome = rec["outcome"] = _return_outcome(run, data, rec, plan, cfg)
+    data = data if isinstance(data, dict) else {}
+    said = [r for r in data.get("existing" if outcome == "NO_CHANGE_NEEDED" else "rows") or [] if isinstance(r, dict)]
+    said = [r for r in said if _same_account(r.get("platformNo"), plan["account"])]
+    answered = [str(n) for n in data.get("orderNos") or [] if _RETURN_NO.match(str(n))] if outcome != "NO_CHANGE_NEEDED" else []
+    waybills = "、".join(action["waybills"])
+    if outcome in ("FAILED", "STATE_CONFLICT"):          # (nothing written: the bot's red line says what to do)
+        record["problems"].extend(rec["problems"][:3] or ["命令没说为什么"])
+        return
+    if RETURN_READBACK_GAP_SEC > 0:
+        time.sleep(RETURN_READBACK_GAP_SEC)
+    back = _return_readback(cfg, action, plan, run_one, record)
+    rows = back or said
+    if back and outcome not in _DONE:
+        rec["facts"].append(_fact("读回", f"建单的应答不干净（{outcome}），按退回单号读回的列表里有了她的退样单：算建好了"))
+        outcome = rec["outcome"] = VERIFIED
+    numbers = list(dict.fromkeys(str(r.get("orderNo")) for r in rows if _RETURN_NO.match(str(r.get("orderNo") or ""))))
+    numbers = numbers or answered
+    if numbers:
+        record["created"]["return_order_no"] = "、".join(numbers[:RETURN_WAYBILLS_MAX])
+        status = next((str(r.get("status") or "") for r in rows if r.get("status")), "")
+        if status:
+            record["created"]["return_status"] = RETURN_STATES.get(status, status)
+    if outcome not in _DONE:                             # (it may be there: looked for in 聚水潭, never made again)
+        given = f"平台回了单号 {'、'.join(answered)}，但" if answered else ""
+        record["problems"].append(f"{given}按退回单号 {waybills} 读回的列表里{'还没有她的退样单' if back is not None else '没读成'}"
+                                  "；不要再建，到聚水潭「退样管理」按单号查")
+    elif back is None:
+        record["facts"].append(_fact("读回", "按退回单号读回没读成：退样单号和状态以建单时命令读到的为准"))
+    elif not back:
+        record["facts"].append(_fact("读回", "按退回单号读回的列表里还没有：退样单号和状态以建单时命令读到的为准"))
 
 
 # ── 聚水潭: where sample orders stand (`jst samples`, read-only; the bot's PRM_SAMPLE_SYNC_MIN) ──
@@ -5396,12 +5887,14 @@ _PREVIEWS = {
     "dy.creator_invite": lambda a, c, r, b, ctx: _preview_dy_invite(a, c, r, b),
     "tb.campaign": _preview_tb,
     "jst.sample_order": _preview_jst,
+    RETURN_ACTION: _preview_return,
 }
 _EXECUTES = {
     "xhs": lambda a, c, p, r, rec, ctx: _execute_xhs(a, c, p, r, rec),
     "dy": lambda a, c, p, r, rec, ctx: _execute_dy(a, c, p, r, rec, ctx),
     "tb": lambda a, c, p, r, rec, ctx: _execute_tb(a, c, p, r, rec, ctx.get("catalog_entry")),
-    "jst": lambda a, c, p, r, rec, ctx: _execute_jst(a, c, p, r, rec, ctx.get("catalog")),
+    "jst": lambda a, c, p, r, rec, ctx: (_execute_return(a, c, p, r, rec) if a["action"] == RETURN_ACTION
+                                         else _execute_jst(a, c, p, r, rec, ctx.get("catalog"))),
 }
 _SYNCS = {"xhs": _sync_xhs, "dy": _sync_dy, "tb": _sync_tb}
 

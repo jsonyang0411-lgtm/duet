@@ -24,7 +24,7 @@
 | Git for Windows | 带 Git Bash（Claude Code 用它跑钩子） | `"C:\Program Files\Git\bin\bash.exe" --version`；装在别处就设环境变量 `CLAUDE_CODE_GIT_BASH_PATH` 指向 bash.exe |
 | Claude Code | 和测过的一样（2.1.327）；关掉自动更新，版本钉住 | 找到 `claude.exe`：npm 装的在 `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe` |
 | Node | 22 以上（平台命令行要） | `node --version` |
-| 平台命令行 | douyin-engineering、jushuitan-engineering…（和 Mac 上一样的版本）、调试 Chrome 登录好 | 它们的 README；在 Windows 上是第一次跑 |
+| 平台命令行 | douyin-engineering、jushuitan-engineering…（和 Mac 上一样的版本）、调试 Chrome 登录好 | 它们的 README；在 Windows 上是第一次跑。退样单（`jst.return_order`，2026-11-20）要 jushuitan-engineering 有 `return-create` / `returns`：`node bin\jst.mjs return-create --help` 有说明；旧的预览说「聚水潭命令行太旧」、什么都不建 |
 | 帽子图库、手卡技能 | 只在 Windows 上打开 `PRM_DRAFT_CONTEXT` / `PRM_HANDCARDS` 时要 | venv 的 Python 在 `venv\Scripts\python.exe` |
 
 - 仓库：`git clone` 后切到这个分支（不要放在 OneDrive 同步的文件夹里）。
@@ -173,6 +173,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
   - 关窗口：Windows 上直接关窗口会切断手上的任务（Mac 上有 SIGHUP 先收尾）。机器人那边会把它标成失联，已经写进 outbox 的结果下次启动照样交。用 Ctrl+C。
   - Ctrl+C 以后命令提示符问 `Terminate batch job (Y/N)?`，按 Y。
 - 三个平台命令行、调试 Chrome 的启动脚本（bash 写的）都只在 macOS 上测过；在 Windows 上是第一次。
+- 退样单（`jst.return_order`，2026-11-20）：`return-create --execute` 还没在真实账号上跑过（测试里是假的 node）；昵称、备注里的中文经参数列表交给 node（不经过 cmd），在这台电脑上没看过。第一次挑测试达人，建完到聚水潭「退样管理」核对（`CLAUDE.md` 手动验证第 34 项）。
 - 手卡的字体：`card.css` 先找苹果的字体，Windows 上会换成别的，发给达人以前先看一眼效果。
 - 帽子图库在 Windows 上只能用 CPU；venv 的 Python 在 `venv\Scripts\python.exe`（不写 `draft_context.hat_python` 时 worker 自己这样找）。
 - 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3——除非邀约配置写了 `relay_config`、机器人开着 `CLAUDE_RELAY_NOTIFY`（2026-11-19）：那样提醒发到管理员微信、不算漏掉（第 20 项）。没开的话还是要有人看着这个窗口。

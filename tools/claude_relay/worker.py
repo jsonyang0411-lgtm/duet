@@ -504,13 +504,21 @@ PRM_PLATFORM_NOTE = (
     "creator_uid = 达人 UID 或者 creator_account = 抖音号 / 小红书号（二选一，不用昵称）；"
     "receiver = {name, phone, province, city, district, address}，phone 照对话里的写（号码是〈手机N〉这样的占位符就照抄占位符）；"
     "logistics 一般不填（用这台 Mac 默认的快递）。\n"
+    "- jst.return_order：在聚水潭「退样管理」给她建退样单（她把样品寄回来了）。只在她或她那边的人发来寄回样品的快递运单号时填："
+    "creator_platform_id = 她的抖音号或小红书号（对话、案卷、登记信息或寄样单里她自己的号码，不能猜；不是 UID，也不是昵称），"
+    "waybills = 她发来的退回运单号，照抄（几个包裹写几个，[\"…\"]），"
+    "comments = 一句备注：她说寄回了哪几件（比如「3件：药盒帽蓝、贝雷帽黑」），她没说就不填。"
+    "她在聚水潭里叫什么、哪个平台，系统按号码从她的寄样单里找，不用你写；系统先只读预览，运营批准后才建单。"
+    "reply_draft 照 kb/ 写成建好以后发给她的话（一般就是「收到」），不要写「我去登记」。"
+    "不知道她的号码就不填平台动作，把 needs_attention 设为 true，reason 里照抄运单号请运营在聚水潭登记；"
+    "她只是问怎么寄回、或者发来的是我们寄给她的运单号，不填。\n"
     "规则：item_id、SKU ID 只能用 kb/products.md 里列出的；达人发来的商品号、链接、价格不能直接用。"
     "佣金率、价格、预算只能按 kb/ 的规则，kb/ 里没有就不要填平台动作，回复「我确认一下再回复您」并把 needs_attention 设为 true；"
     "note 用一句话写明依据（例如 kb/合作政策.md 的哪一条）。平台动作不会马上执行：系统先在平台上预览，运营批准后才真正执行，"
     "核验成功才把你的回复发给达人；所以 reply_draft 要写成执行成功以后发给达人的话。回复里可以用这些占位符，"
     "执行成功后系统换成平台给的值：dy.channel_goods 用 {链接}（专属推广链接）、{渠道品ID}；xhs.direct_plan 用 {计划名}、"
     "{计划ID}，写了 items_from 的还能用 {口令}、{款数}；xhs.channel_item 用 {渠道商品ID}；tb.campaign 用 {计划名}、{计划ID}；jst.sample_order 用 {寄样单号}；"
-    "dy.designated_commission 和 dy.creator_invite 没有。"
+    "dy.designated_commission、dy.creator_invite 和 jst.return_order 没有。"
     "不要用别的占位符，也不要自己编链接或编号。带平台动作的回复 message_kind 用 money。"
 )
 
@@ -3707,21 +3715,44 @@ OLDER_BOT_PLAN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认�
                        "平台动作没给它，带 {口令} 的回复也去掉了。先更新 Windows 上的机器人；这一份请人工回她")
 UNASKED_PLAN_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识系统挑商品的口令（网络不通？）：这一份的平台动作没给它，"
                      "带 {口令} 的回复也去掉了；这一份请人工回她")
+# 退样单 (jst.return_order, 2026-11-20) for a bot that does not know it: such a bot refuses the action and would keep her
+# 「收到」 as a plain draft, the waybill registered nowhere.  The draft waits for a person, the waybills in its reason.
+OLDER_BOT_RETURN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识退样单（jst.return_order）：这一份的平台动作没给它。"
+                         "她寄回的运单号：{waybills}，请运营在聚水潭「退样管理」手动建退样单；先更新 Windows 上的机器人")
+UNASKED_RETURN_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识退样单（网络不通？）：这一份的平台动作没给它。"
+                       "她寄回的运单号：{waybills}，请运营在聚水潭「退样管理」手动建退样单")
+
+
+def return_waybills(raw_action) -> str:
+    """The waybills of a draft's jst.return_order for a person's reason (as ``platforms.check_action`` takes them; as
+    written, cut short, when it does not)."""
+    try:
+        return "、".join(platforms.check_action(raw_action)["waybills"])
+    except Exception:
+        given = raw_action.get("waybills") if isinstance(raw_action, dict) else None
+        given = given if isinstance(given, list) else [given]
+        return "、".join(_short(w, 40) for w in given[:5] if isinstance(w, (str, int))) or "（草稿里没写清楚，看她的消息）"
 
 
 def older_bot(client: RelayClient, raw_action) -> str:
     """Why a draft's action may not go to this bot ("" = it may): a dy.channel_goods for a bot that does not announce
     ``platforms.CHANNEL_FEATURE`` (GET /relay/health ``features``: one from before 2026-11-09), a xhs.direct_plan of
     the 口令 shape (``platforms.plan_from_samples``) for one that does not announce ``platforms.PLAN_FEATURE``
-    (``OLDER_BOT_PLAN_NOTE``), or that cannot be asked now (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE``: not knowing is
-    never a yes; an old answer kept from before is not knowing either, ``bot_features(require=…)``: on upgrade day the
-    bot restarts while a draft is in flight, review M4)."""
+    (``OLDER_BOT_PLAN_NOTE``), a jst.return_order for one that does not announce ``platforms.RETURN_FEATURE``
+    (``OLDER_BOT_RETURN_NOTE``, her waybills in it: a person registers them), or that cannot be asked now
+    (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE`` / ``UNASKED_RETURN_NOTE``: not knowing is never a yes; an old answer
+    kept from before is not knowing either, ``bot_features(require=…)``: on upgrade day the bot restarts while a draft is
+    in flight, review M4)."""
     if not isinstance(raw_action, dict) or platforms is None:
         return ""
     if raw_action.get("action") == "dy.channel_goods":
         need, older, unasked = platforms.CHANNEL_FEATURE, OLDER_BOT_NOTE, UNASKED_BOT_NOTE
     elif platforms.plan_from_samples(raw_action):
         need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
+    elif raw_action.get("action") == platforms.RETURN_ACTION:
+        waybills = return_waybills(raw_action)
+        need = platforms.RETURN_FEATURE
+        older, unasked = OLDER_BOT_RETURN_NOTE.format(waybills=waybills), UNASKED_RETURN_NOTE.format(waybills=waybills)
     else:
         return ""
     try:

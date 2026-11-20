@@ -1262,7 +1262,8 @@ class WechatReview:
         """「<动作>（平台核验成功；寄样单号 …）」: a platform action verified, with what it made."""
         created = execution.get("created") or {}
         got = "；".join(f"{what} {created[key]}" for key, what in (
-            ("link", "链接"), ("sample_order_no", "寄样单号"), ("channel_id", "渠道品 ID"), ("plan_name", "计划名"))
+            ("link", "链接"), ("sample_order_no", "寄样单号"), ("channel_id", "渠道品 ID"), ("plan_name", "计划名"),
+            ("return_order_no", "退样单号"), ("return_status", "状态"))
             if created.get(key))
         return f"{platforms.label(row.get('tool'))}（平台核验成功{'；' + got if got else ''}）"
 

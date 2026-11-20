@@ -1079,6 +1079,10 @@ def event_out(ev: dict) -> dict:
         name = (f"聚水潭寄样单 {detail['order']}：{platforms.SAMPLE_STATES.get(status, status)}"
                 + (f"（{detail['waybill']}）" if detail.get("waybill") else "")
                 + (f"，原因：{detail['reason']}" if detail.get("reason") else ""))
+    elif ev["kind"] == "platform_result" and detail.get("return_order_no"):
+        # 退样单 (jst.return_order): its number and status are the result an operator looks for
+        name = (f"{name}：聚水潭退样单 {detail['return_order_no']}"
+                + (f"（{detail['return_status']}）" if detail.get("return_status") else ""))
     elif ev["kind"] == "commission_covered" and detail.get("item"):
         name = f"商品 {detail['item']} 邀约卡开过 {detail.get('rate')}% 专属佣金，当作开好"
     elif ev["kind"] == "night_send" and detail.get("packet"):
@@ -1723,6 +1727,10 @@ class PrmService:
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_FEATURE not in features:
             features.append(platforms.PLAN_FEATURE)
+        # ... and jst.return_order (退样单, 2026-11-20: an older bot would refuse the action and keep her 「收到」 as a plain
+        # draft, her waybill registered nowhere)
+        if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
+            features.append(platforms.RETURN_FEATURE)
         # ... and that it keeps a draft the Mac marks ``hold`` waiting for a person (GET /relay/health ``"hold": true``,
         # result.HOLD_HEALTH_KEY: a picture job the 备用起草模型 drafted; a newer Mac makes no such draft at night for
         # an older bot)
@@ -7004,6 +7012,9 @@ class PrmService:
                 event[key] = str(action[key])
         if (record.get("created") or {}).get("sample_order_no"):
             event["sample_order_no"] = record["created"]["sample_order_no"]
+        for key in ("return_order_no", "return_status"):    # 退样单: its number and status (the deal's timeline says them)
+            if (record.get("created") or {}).get(key):
+                event[key] = record["created"][key]
         if outcome == "NOT_RUN" and record.get("covered") and action.get("action") == "dy.designated_commission":
             # the invite card went out between the preview and the approval: the Mac wrote nothing, the product is
             # open all the same (not red: there is nothing to check)
@@ -7053,6 +7064,9 @@ class PrmService:
             # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one; only the
             # code of her plan, not read: nothing was written
             error = plan_code_text(outcome, why, record.get("created") or {}, reads=reads_only(packet.get("platform")))
+        elif action.get("action") == platforms.RETURN_ACTION:
+            # 退样单: whether it may be there, and never to make a second one unchecked
+            error = return_text(outcome, why, action, written_state(record, packet.get("outcome", "")))
         else:
             maybe = (action.get("action") in ONCE_ACTIONS
                      and written_state(record, packet.get("outcome", "")) == "uncertain")
@@ -9571,6 +9585,18 @@ def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False) -
     return (f"定向计划{made}（{name}计划 ID {created['group_id']}），但口令没读到（{outcome}：{platforms.outcome_text(outcome)}"
             + (f"：{why}" if why else "") + "），回复没有自动发出。不要再建一个：到千帆「商品合作 › 定向计划」里打开这个计划，"
             "把口令复制给她；或者等她再要一次口令，系统会认出这个计划、只发它的口令")[:500]
+
+
+def return_text(outcome: str, why: str, action: dict, state: str) -> str:
+    """Why a 退样单's reply did not go (jst.return_order, 2026-11-20): nothing was made (``state`` "not_done": to be made by
+    hand in 「退样管理」), or it may be there (uncertain: looked for there by the waybills first, never made twice)."""
+    waybills = "、".join(str(w) for w in action.get("waybills") or [])
+    if state == "not_done":
+        return (f"退样单没有建（{outcome}：{platforms.outcome_text(outcome)}" + (f"：{why}" if why else "")
+                + f"），回复没有发出。核对以后到聚水潭「退样管理」手动建（退回单号 {waybills}），再自己回她；系统不会重试")[:500]
+    return (f"退样单可能已经建了（{outcome}：{platforms.outcome_text(outcome)}" + (f"：{why}" if why else "")
+            + f"），回复没有自动发出。不要再建一张：到聚水潭「退样管理」按退回单号 {waybills} 查，有了就自己回她，"
+            "没有就在那里手动建；系统不会重试")[:500]
 
 
 def action_target(action: dict, data: Optional[dict] = None) -> tuple:
