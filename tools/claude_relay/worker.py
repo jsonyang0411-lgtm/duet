@@ -2388,12 +2388,21 @@ HANDCARDS_RULE = (
 )
 
 
+def on_this_computer(mac: str, pc: str) -> str:
+    """A 直播手卡 message about the computer this worker runs on: ``mac`` as the Mac worker always said it
+    (「这台 Mac …」), ``pc`` on Windows (the worker on the bot's PC since 2026-11-19: 「这台电脑…」)."""
+    return pc if oscompat.IS_WINDOWS else mac
+
+
 def handcards_rule(meta: dict, ready: bool) -> str:
     """The prompt's rule for asking for cards (``HANDCARDS_RULE``): when this Mac can make them (``ready``: its
     handcards.json) and the bot takes them (``meta.handcards_ok``, PRM_HANDCARDS), or an operator clicked 「做手卡」
-    (``meta.handcards``).  "" otherwise (the prompt as before)."""
+    (``meta.handcards``).  "" otherwise (the prompt as before).  On Windows it says 「这台电脑」 (the kb's 「运营在 Mac
+    上做」 is what the kb says, kept)."""
     asked = meta.get("handcards_ok") is True or isinstance(meta.get("handcards"), dict)
-    return HANDCARDS_RULE if ready and asked else ""
+    if not (ready and asked):
+        return ""
+    return on_this_computer(HANDCARDS_RULE, HANDCARDS_RULE.replace("【直播手卡】这台 Mac 能", "【直播手卡】这台电脑能", 1))
 
 
 def handcards_line(meta: dict, products: list, joined: bool = False) -> str:
@@ -3217,7 +3226,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     if isinstance(meta.get("handcards"), dict) and cards_cfg is None:
         # 「做手卡」 on a Mac that cannot make cards: said at once (the bot's notice says how to go on), no model run
         log.warning("#%s 做手卡 not run: %s", job["id"], cards_why)
-        return {"ok": False, "text": "", "error": f"这台 Mac 做不了手卡：{cards_why}", "duration_s": 0}
+        return {"ok": False, "text": "", "error": on_this_computer(f"这台 Mac 做不了手卡：{cards_why}",
+                                                                  f"这台电脑做不了手卡：{cards_why}"), "duration_s": 0}
     if isinstance(meta.get("handcards"), dict) and handcards is not None:
         stale = handcards.catalogue_problem(handcards.catalog_info(workspace), cards_cfg)
         if stale:                                        # (a catalogue too old: no model run either)
@@ -3472,7 +3482,8 @@ def handcards_settings() -> tuple:
     双11 line), or ``(None, why not)``: then no draft is told it may ask for cards.  Read at every prm job (a change
     needs no restart); the log says how it stands when that changes (``say_handcards``)."""
     if handcards is None:
-        return None, f"这台 Mac 的 worker 没有手卡模块（{HANDCARDS_FILE}）"
+        return None, on_this_computer(f"这台 Mac 的 worker 没有手卡模块（{HANDCARDS_FILE}）",
+                                      f"这台电脑的 worker 没有手卡模块（{HANDCARDS_FILE}）")
     report = handcards.config_report(HOME_DIR / handcards.CONFIG_FILE)
     say_handcards(report)
     return report["config"], report["why"]
@@ -3517,9 +3528,10 @@ def make_handcards(settings: dict, job: dict, meta: dict, request, workspace: Pa
     Never loses the draft: anything that goes wrong is the verdict's ``problems``."""
     if handcards is None:
         return {"version": 1, "ok": False, "cards": [], "items": [], "note": "",
-                "problems": ["这台 Mac 的 worker 没有手卡模块"]}, []
+                "problems": [on_this_computer("这台 Mac 的 worker 没有手卡模块", "这台电脑的 worker 没有手卡模块")]}, []
     if cards_cfg is None:
-        return handcards.made_block(False, problems=[f"这台 Mac 做不了手卡：{cards_why}"]), []
+        return handcards.made_block(False, problems=[on_this_computer(f"这台 Mac 做不了手卡：{cards_why}",
+                                                                      f"这台电脑做不了手卡：{cards_why}")]), []
     asked = handcards.asked_items(meta)
     if meta.get("handcards_ok") is not True and asked is None:
         return handcards.made_block(False, problems=["机器人没打开手卡（Windows 的 PRM_HANDCARDS），这份草稿不该做手卡"]), []
@@ -3531,7 +3543,8 @@ def make_handcards(settings: dict, job: dict, meta: dict, request, workspace: Pa
                                      reasked=reasked, douyin_ids=_douyin_ids(meta))
     except Exception as e:                               # never lose the draft over its cards
         log.exception("#%s handcards failed", job_id)
-        return handcards.made_block(False, problems=[f"Mac 上做手卡出错：{e}"]), []
+        return handcards.made_block(False, problems=[on_this_computer(f"Mac 上做手卡出错：{e}",
+                                                                      f"这台电脑上做手卡出错：{e}")]), []
     if not made["ok"]:
         log.warning("#%s handcards not made: %s", job_id, "；".join(made["problems"]))
         return made, []
