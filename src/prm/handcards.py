@@ -323,6 +323,20 @@ def _oscompat():
     return module
 
 
+def _said(mac: str, pc: str) -> str:
+    """A message about the computer the cards are made on: ``mac`` as the Mac worker always said it (「这台 Mac …」),
+    ``pc`` on Windows (the worker on the bot's PC since 2026-11-19: 「这台电脑…」)."""
+    return pc if _oscompat().IS_WINDOWS else mac
+
+
+def skill_python(config: dict) -> list:
+    """How a command of the skill's Python starts (``config["python"]``, isolated: ``-I``).  On Windows also
+    ``-X utf8``: ``-I`` ignores PYTHONUTF8 / PYTHONIOENCODING, and its output into run.log would be in the ANSI code
+    page (GBK on the PC), where a 称呼 with an emoji or the script's 「⚠」 cannot be written: the script stopped there
+    and made no card.  POSIX: as before."""
+    return [config["python"], "-I", *(["-X", "utf8"] if _oscompat().IS_WINDOWS else [])]
+
+
 def _skill_paths(raw: dict) -> tuple:
     """The skill's script and its Python as handcards.json names them (``raw``; {}: the defaults; on Windows the
     default venv's Python is its Scripts\\python.exe, ``oscompat.venv_python``)."""
@@ -345,7 +359,8 @@ def load_config(path) -> tuple:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         shown = str(path).replace(str(Path.home()), "~", 1)
-        return None, f"这台 Mac 没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）"
+        return None, _said(f"这台 Mac 没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）",
+                           f"这台电脑没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）")
     except (OSError, ValueError) as e:
         return None, f"{path.name} 读不了：{e}"
     if not isinstance(raw, dict):
@@ -462,7 +477,8 @@ def catalogue_problem(info: dict, config: dict, now: Optional[float] = None) -> 
         when = _day(info.get("tried_at"), clock=True) or "不知道哪天"
         return f"商品目录上次同步没成功（{when}：{info.get('error') or '没说为什么'}），先同步再做手卡"
     if not info.get("items"):
-        return "这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）"
+        return _said("这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）",
+                     "这台电脑的 kb/products.json 里没有抖店商品（先在这台电脑上 --sync-products）")
     synced = info.get("synced_at")
     days = int(config.get("max_catalogue_days") or CATALOGUE_DAYS)
     if info.get("stale") or synced is None or now - synced > days * 86400:
@@ -937,7 +953,8 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
         lines.append("截短了：" + "；".join(report["cuts"]))
     lines.extend(report["notes"])
     if folder:
-        lines.append(f"单子和图在 Mac 的 {folder}（留 {KEEP_DAYS} 天）")
+        lines.append(_said(f"单子和图在 Mac 的 {folder}（留 {KEEP_DAYS} 天）",
+                           f"单子和图在这台电脑的 {folder}（留 {KEEP_DAYS} 天）"))
     return "\n".join(lines)[:NOTE_CHARS]
 
 
@@ -1217,7 +1234,7 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     plan = folder / "crop.json"
     plan.write_text(json.dumps({"base": str(folder), "photos": photos}, ensure_ascii=False), encoding="utf-8")
     timeout = config.get("timeout_sec") or 60 + 30 * len(sheet["products"])
-    code, tail, stopped = run([config["python"], "-I", str(Path(__file__).resolve()), "crop", str(plan)], cwd=folder,
+    code, tail, stopped = run([*skill_python(config), str(Path(__file__).resolve()), "crop", str(plan)], cwd=folder,
                               timeout=timeout, heartbeat=heartbeat, popen=popen)
     if stopped or code != 0 or not all((folder / p["dst"]).is_file() for p in photos):
         return made_block(False, problems=[_failed("裁产品图", code, tail, stopped, timeout, hide)],
@@ -1225,7 +1242,7 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     sheet_path = folder / "单子.json"
     sheet_path.write_text(json.dumps(sheet, ensure_ascii=False, indent=1), encoding="utf-8")
     cards_dir = folder / "手卡"
-    argv = [config["python"], "-I", config["script"], str(sheet_path), "--out-dir", str(cards_dir)]
+    argv = [*skill_python(config), config["script"], str(sheet_path), "--out-dir", str(cards_dir)]
     code, tail, stopped = run(argv + (["--zip"] if config.get("send_zip") else ["--no-pdf"]), cwd=folder,
                               timeout=timeout, heartbeat=heartbeat, popen=popen)
     if stopped or code != 0:

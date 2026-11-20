@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -331,6 +331,117 @@ def test_the_invite_day_run_starts_in_a_group_of_its_own_and_is_stopped_by_its_s
     worker._invite_day.update(proc=SimpleNamespace(pid=22, poll=lambda: None, wait=stuck), mode="day", started=time.monotonic(),
                               date="2026-11-19")
     assert worker.invite_day_stop() is True and trees == [22], "the tree only after the wait"
+
+
+CARD_ITEM = "3000000000000000991"
+
+
+def card_workspace(root: Path) -> Path:
+    """A workspace with one invented 抖店 hat (synced now) and its main image (the crop is faked: any bytes)."""
+    (root / "kb").mkdir(parents=True)
+    (root / "assets" / "products").mkdir(parents=True)
+    (root / "assets" / "products" / f"dy-{CARD_ITEM}.jpg").write_bytes(b"jpg")
+    item = {"id": CARD_ITEM, "title": "ACE7CN 测试礼帽 羊毛", "price": "209.00",
+            "image_file": f"assets/products/dy-{CARD_ITEM}.jpg",
+            "skus": [{"id": "3100000000000000991", "name": "黑色/M（56-58cm）", "price": "209.00", "code": "T-991"}]}
+    (root / "kb" / "products.json").write_text(json.dumps(
+        {"synced_at": time.time(), "platforms": {"dy": {"synced_at": time.time(), "items": [item]}}},
+        ensure_ascii=False), encoding="utf-8")
+    return root
+
+
+def test_the_cards_python_runs_in_utf8_mode_on_windows_and_the_messages_say_this_pc(worker, oscompat, monkeypatch,
+                                                                                   tmp_path):
+    """直播手卡 on the worker's PC (2026-11-20): the skill's Python (the crop and the card script) starts with
+    ``-I -X utf8`` on Windows (``-I`` ignores PYTHONUTF8, so its run.log would be in GBK there), ``-I`` alone on POSIX
+    as before; the messages of this feature say 「这台电脑」 for 「这台 Mac」 (settings missing, no 抖店 product, the
+    note's folder, the prompt's rule, the worker's 做不了手卡), word for word as before on the Mac.  Cannot prove: that
+    Chromium and Pillow run on the PC (win-handcard-kit's smoke run does)."""
+    hc = worker.handcards
+    cfg = {"script": "card.py", "python": "py", "skus": "", "source": "", "caveats": [], "send_zip": False,
+           "timeout_sec": 0, "max_catalogue_days": 7, "promo": None,
+           "globals": {**{k: "测试" for k in hc.GLOBAL_KEYS}, "discount": 0.9}}
+    request = {"products": [{"item_id": CARD_ITEM, "short": "测试礼帽", "brand_line": "测试礼帽 · 羊毛",
+                             "audience": "女性 · 秋冬", "sells": [{"head": "羊毛", "rest": "保暖"}]}]}
+    sheet = {"channel": "测试专属", "products": [], "globals": {**{k: None for k in hc.GLOBAL_KEYS}, "discount": 0.9}}
+    report = {"todo": {}, "items": [], "crops": [], "cuts": [], "notes": []}
+
+    def made_with(windows: bool, name: str) -> list:
+        monkeypatch.setattr(oscompat, "IS_WINDOWS", windows)
+        calls = []
+
+        class Done:
+            pid, returncode = 21, 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        def popen(argv, **kw):
+            calls.append(list(argv))
+            if "crop" in argv:                           # (the crop writes the photos the script then reads)
+                plan = json.loads(Path(argv[-1]).read_text(encoding="utf-8"))
+                for photo in plan["photos"]:
+                    (Path(plan["base"]) / photo["dst"]).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(plan["base"]) / photo["dst"]).write_bytes(b"jpg")
+            return Done()
+
+        made, files = hc.make(request, workspace=card_workspace(tmp_path / name), config=cfg, name="测试", job_id=7,
+                              home=tmp_path / name / "home", popen=popen)
+        assert made["ok"] is False and files == [] and made["problems"] == ["第 1 张（测试礼帽）没出来"]
+        return calls
+
+    script = str(Path(hc.__file__).resolve())
+    crop, card = made_with(True, "win")
+    assert crop == ["py", "-I", "-X", "utf8", script, "crop", crop[-1]]
+    assert card[:5] == ["py", "-I", "-X", "utf8", "card.py"] and card[-3] == "--out-dir" and card[-1] == "--no-pdf"
+    assert hc.skill_python({"python": "py"}) == ["py", "-I", "-X", "utf8"]
+    assert hc.load_config(tmp_path / "none.json")[1].startswith("这台电脑没有 ")
+    assert hc.catalogue_problem({"items": {}}, cfg) == \
+        "这台电脑的 kb/products.json 里没有抖店商品（先在这台电脑上 --sync-products）"
+    assert "单子和图在这台电脑的 ~/f（留 7 天）" in hc.note_text(sheet, report, cfg, date(2026, 11, 20), folder="~/f")
+    rule = worker.handcards_rule({"handcards_ok": True}, True)
+    assert rule.startswith("【直播手卡】这台电脑能自己做直播手卡") and "这台 Mac" not in rule
+    assert rule == worker.HANDCARDS_RULE.replace("这台 Mac 能", "这台电脑能") and "运营在 Mac 上做" in rule
+    made, _ = worker.make_handcards({}, {"id": 7}, {"handcards_ok": True}, request, tmp_path, None, None, "没有设置")
+    assert made["problems"] == ["这台电脑做不了手卡：没有设置"]
+    assert worker.on_this_computer("Mac 的话", "PC 的话") == "PC 的话"
+
+    crop, card = made_with(False, "mac")                 # POSIX: exactly as before
+    assert crop == ["py", "-I", script, "crop", crop[-1]] and card[:3] == ["py", "-I", "card.py"]
+    assert hc.skill_python({"python": "py"}) == ["py", "-I"]
+    assert hc.load_config(tmp_path / "none.json")[1].startswith("这台 Mac 没有 ")
+    assert hc.catalogue_problem({"items": {}}, cfg) == \
+        "这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）"
+    assert "单子和图在 Mac 的 ~/f（留 7 天）" in hc.note_text(sheet, report, cfg, date(2026, 11, 20), folder="~/f")
+    assert worker.handcards_rule({"handcards_ok": True}, True) == worker.HANDCARDS_RULE
+    made, _ = worker.make_handcards({}, {"id": 7}, {"handcards_ok": True}, request, tmp_path, None, None, "没有设置")
+    assert made["problems"] == ["这台 Mac 做不了手卡：没有设置"]
+    assert worker.on_this_computer("Mac 的话", "PC 的话") == "Mac 的话"
+
+
+def test_utf8_mode_lets_the_cards_script_write_a_call_with_an_emoji_under_a_gbk_code_page(worker, oscompat,
+                                                                                         monkeypatch, tmp_path):
+    """Why ``-X utf8`` (2026-11-20): run.log is a file, so the skill's Python writes it in the locale's encoding, GBK
+    on the PC; ``-I`` ignores PYTHONUTF8 / PYTHONIOENCODING.  The skill's script prints the 场次 「<称呼>专属」 and a
+    「⚠」: a 称呼 with an emoji stopped it (exit 1, no card).  Simulated with a real process under macOS's zh_CN.GBK
+    locale: with the Windows argv it writes the line, with ``-I`` alone it fails the same way.  Cannot prove: the PC's
+    code page (skipped where this locale is missing)."""
+    monkeypatch.setenv("LC_ALL", "zh_CN.GBK")
+    probe = subprocess.run([sys.executable, "-I", "-c", "import sys; print(sys.stdout.encoding)"],
+                           capture_output=True, text=True, timeout=60)
+    if probe.stdout.strip().lower() not in ("gbk", "cp936"):
+        pytest.skip("no zh_CN.GBK locale here")
+    script = tmp_path / "card.py"
+    script.write_text('print("测试达人🌸专属：1 款")\nprint("  ⚠ 第 1 款短名超过 6 个字")\n', encoding="utf-8")
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+    windows = worker.handcards.skill_python({"python": sys.executable})
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", False)   # (the process itself is started the POSIX way here)
+    (tmp_path / "win").mkdir()
+    (tmp_path / "old").mkdir()
+    code, tail, stopped = worker.handcards.run([*windows, str(script)], cwd=tmp_path / "win", timeout=60)
+    assert (code, stopped) == (0, "") and "测试达人🌸专属：1 款" in tail and "⚠" in tail
+    code, tail, stopped = worker.handcards.run([sys.executable, "-I", str(script)], cwd=tmp_path / "old", timeout=60)
+    assert code == 1 and "UnicodeEncodeError" in tail and "gbk" in tail
 
 
 # ── this process's signals, the restart, keep-awake ────────────────────────
