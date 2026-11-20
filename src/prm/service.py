@@ -6996,9 +6996,11 @@ class PrmService:
         elif action.get("action") == LINK_ACTION and leftover_of({"platform": executed}):
             # the channel product is there and not bound: which one, and the two ways back (review 2026-11-09 F3)
             error = leftover_text(outcome, why, record.get("created") or {})
-        elif platforms.plan_from_samples(action) and (record.get("created") or {}).get("group_id"):
-            # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one
-            error = plan_code_text(outcome, why, record["created"])
+        elif platforms.plan_from_samples(action) and ((record.get("created") or {}).get("group_id")
+                                                       or reads_only(packet.get("platform"))):
+            # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one; only the
+            # code of her plan, not read: nothing was written
+            error = plan_code_text(outcome, why, record.get("created") or {}, reads=reads_only(packet.get("platform")))
         else:
             maybe = (action.get("action") in ONCE_ACTIONS
                      and written_state(record, packet.get("outcome", "")) == "uncertain")
@@ -9498,9 +9500,13 @@ def reads_only(data: Optional[dict]) -> bool:
     return platforms.plan_from_samples((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
 
 
-def plan_code_text(outcome: str, why: str, created: dict) -> str:
+def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False) -> str:
     """Why a 口令's reply did not go although the plan was made, or may have been (its id known): which plan, and that
-    nobody makes a second one (a create is not idempotent)."""
+    nobody makes a second one (a create is not idempotent).  ``reads``: only the code of a plan she has was to be read
+    (nothing written): what to do now."""
+    if reads:
+        return (f"她已有的定向计划的口令没读到（{outcome}" + (f"：{why}" if why else "") + "），平台上什么都没写，回复没有发出。"
+                "点「重新预览」再看她现在的计划再批准；急的话到千帆「商品合作 › 定向计划」里打开她的计划，把口令复制给她")[:500]
     made = "已经建好" if outcome == "PARTIAL" else "可能已经建好"
     name = f"「{created['plan_name']}」，" if created.get("plan_name") else ""
     return (f"定向计划{made}（{name}计划 ID {created['group_id']}），但口令没读到（{outcome}：{platforms.outcome_text(outcome)}"

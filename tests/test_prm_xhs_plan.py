@@ -355,3 +355,13 @@ def test_a_plan_made_without_its_code_says_which_and_the_code_of_it_is_not_stopp
     assert not out["ok"] and "结果不确定" in out["error"]
     code = drafted(bot, preview=block(ASK, run={**CODE_RUN, "name": NAME}), reply=REPLY)   # its code: nothing written
     assert bot.prm.decide(code["id"], "execute")["ok"]
+
+
+def test_the_code_of_her_plan_not_read_says_nothing_was_written(bot):  # noqa: F811
+    packet = drafted(bot, preview=block(ASK, run=CODE_RUN), reply=REPLY)
+    rec = record("FAILED")
+    rec["problems"] = ["这个定向计划指定的买手里没有她"]
+    mac_runs(bot, approve(bot, packet), rec)
+    red = bot.prm.store.packet(packet["id"])
+    assert red["status"] == "failed" and red["error"].startswith("她已有的定向计划的口令没读到（FAILED：这个定向计划指定的买手里没有她）")
+    assert "平台上什么都没写" in red["error"] and "重新预览" in red["error"]
