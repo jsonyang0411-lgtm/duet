@@ -491,21 +491,27 @@ class ClaudeRelay:
 
     def submit(self, chat_id: str, sender: str, text: str, *, kind: str, meta: dict,
                files: tuple = (), settle_sec: float = 0.0, fresh: bool = False,
-               input_closed: bool = False) -> tuple[str, int]:
+               input_closed: bool = False, merge: Optional[Callable[[dict], dict]] = None) -> tuple[str, int]:
         """Queue a silent job of ``kind``: ``(how, job_id)``, how = merged | followup | queued.
 
         A job of this chat that no worker has taken yet gets the text (and is held
         ``settle_sec`` longer, so a burst of messages is one job); one that is
         running gets it as a follow-up (only text: files need a job of their own);
         else a new job.  ``fresh``: always a new job (its ``meta`` must reach the
-        worker).  ``input_closed``: and no later message joins it.  Nothing is sent
-        to WeChat.
+        worker).  ``input_closed``: and no later message joins it.  ``merge``
+        (src/prm's PRM_GROUP_SETTLE_SEC): a job of this chat no worker has taken yet
+        gets the text even when ``fresh``, its meta becoming ``merge(its meta)`` (what
+        ``meta`` would have told a job of its own reaches the worker so).  Nothing is
+        sent to WeChat.
         """
         if kind not in self._kind_handlers:
             raise ValueError(f"no handler for job kind {kind!r}")
         now = self._clock()
         ready_at = now + max(0.0, float(settle_sec))
-        job_id = None if fresh else self._store.append_pending(chat_id, kind, text, files, ready_at)
+        if merge is not None:
+            job_id = self._store.append_pending(chat_id, kind, text, files, ready_at, meta=merge)
+        else:
+            job_id = None if fresh else self._store.append_pending(chat_id, kind, text, files, ready_at)
         how = "merged"
         if job_id is None and not files and not fresh:
             added = self._store.add_followup(chat_id, text, now, kind=kind)

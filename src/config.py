@@ -568,6 +568,14 @@ class BotConfig:
     # answered by hand: what he answered is not answered twice).  Her private chat is untouched: a line typed there by
     # hand takes the deal over as before.  "off" (the default): as before, a line by hand in such a group takes over too.
     prm_group_keep_copilot: str = "off"
+    # 群里等她那边说完再起草 (PrmService._submit, 2026-11-20; a busy group: each new line of her side put the draft waiting for
+    # the admin out of date within a minute): in a group the bot drafts in, a draft job for the lines of her side is
+    # handed to the Mac only once nobody of her side has written for this many seconds (the relay's ``ready_at``, kept
+    # in its database: a restart in between loses nothing), so a burst is one job and one draft.  The boss's and the
+    # others' lines said meanwhile are told to that job; an operator's 「重新起草」 and the console's own jobs are never
+    # held back, private chats are untouched.  0 (the default) = off: the 8 s of before.  0-300; a value under 8 is the
+    # 8 s of before too.
+    prm_group_settle_sec: int = 0
     # 我们自己的人 (src/prm/boss_groups.py, 2026-11-11): the names of our own people (colleagues) in creators' groups, by
     # their names in this account's contacts (their 备注), comma-separated, at most 10 (this PC's .env only, never the
     # repo), resolved as PRM_GROUP_WITH's bosses are: never "who is she" (the scan, 接群, the boss scan), never her side
@@ -901,6 +909,9 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
+    if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
+        errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
+                      f"{kwargs.get('prm_group_settle_sec')}")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):
         errors.append(f"PRM_EDGE must be off or on, got {prm_edge}")
@@ -1104,6 +1115,7 @@ def load_config() -> BotConfig:
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
+        "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
         "prm_edge_token": os.getenv("PRM_EDGE_TOKEN", "").strip(),

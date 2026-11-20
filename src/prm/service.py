@@ -771,6 +771,35 @@ def hand_reply_of(backlog: list) -> Optional[dict]:
     return {"at": max(_event_time(ev) for ev in kept)} if kept else None
 
 
+def settled_meta(old: dict, new: dict) -> dict:
+    """群里等她那边说完再起草 (PRM_GROUP_SETTLE_SEC): the meta of her side's draft job of a group still waiting for a quiet
+    moment (``old``) once a later line of hers joins it (``new``: the meta that line's own job would have had).  The
+    group's lines now (``group``: the boss's and the others' said meanwhile); what was recorded for the next job and
+    taken now (``history``, appended), a draft of hers that line put out of date (``sent``'s ``failed`` items, added),
+    the marks that make a draft wait for a person (read late, missed, a new friend's, the lines that waited at 接群,
+    ``hand_reply``: the latest); everything else stays the job's own (what we sent before, the recent chat before its
+    first line, the night's)."""
+    out = dict(old or {})
+    if isinstance(new.get("group"), dict):
+        out["group"] = new["group"]
+    have = {(s.get("what"), s.get("text")) for s in out.get("sent") or [] if isinstance(s, dict)}
+    unsent = [s for s in new.get("sent") or [] if isinstance(s, dict) and s.get("what") == "failed"
+              and (s.get("what"), s.get("text")) not in have]
+    if unsent:                                         # (a draft of hers that line put out of date: never went out)
+        out["sent"] = [*(out.get("sent") or []), *unsent]
+    if new.get("history"):
+        out["history"] = [*(out.get("history") or []), *new["history"]]
+    for key in ("late", "missed", "new_friend"):
+        if isinstance(new.get(key), dict):
+            out[key] = _merged_gap(out.get(key), new[key])
+    hand = latest_hand_reply(out.get(HAND_REPLY), new.get(HAND_REPLY))
+    if hand:
+        out[HAND_REPLY] = hand
+    if new.get(LINK_FIRST) is True:
+        out[LINK_FIRST] = True
+    return out
+
+
 def latest_hand_reply(*marks) -> Optional[dict]:
     """The latest of some ``meta.hand_reply`` marks (anything else among them is left out), or None."""
     times = []
@@ -1915,6 +1944,12 @@ class PrmService:
         # before
         self._group_keep_copilot = (str(getattr(config, "prm_group_keep_copilot", "off") or "off").strip().lower()
                                     == "on")
+        # ... PRM_GROUP_SETTLE_SEC (0, the default = off; a config object without it: off; 2026-11-20): in a group, a draft
+        # job of her side's lines is handed out only once her side was quiet this long (``_submit``: ``_settle_sec``)
+        try:
+            self._group_settle_sec = max(0, int(getattr(config, "prm_group_settle_sec", 0) or 0))
+        except (TypeError, ValueError):
+            self._group_settle_sec = 0
         # ... PRM_REACH_LAST_SPOKE (off, the default; a config object without it: off): what the bot starts itself goes
         # where her side last spoke (``_reaching``, REACH_LAST_SPOKE)
         self._reach_last_spoke = (str(getattr(config, "prm_reach_last_spoke", "off") or "off").strip().lower() == "on")
@@ -2637,6 +2672,8 @@ class PrmService:
             logger.info("PRM: a line of %s in boss group %s… kept for party %d's next draft (not answered)",
                         "the boss" if who == BOSS_WHO else "one of ours" if who == GROUP_US else "another member",
                         chat_id[:8], party["id"])
+            if self._group_settle_sec:
+                self._refresh_settling(chat_id)        # (PRM_GROUP_SETTLE_SEC: her job waiting there hears it)
             if row.get("manual"):
                 # 接手任何合作群 (review 2026-11-09): a big group's members do not make a Mac job each: the boss's line
                 # (and one of our own people's, PRM_GROUP_OURS) has her waiting draft drafted again at once, anybody
@@ -3447,6 +3484,31 @@ class PrmService:
         logger.info("PRM: party %d writes while the deal is %s; recorded, not drafted", party["id"], mode)
         return True
 
+    def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
+        """How long a draft job ``_submit`` makes waits for more of her lines before the Mac may take it: SETTLE_SEC (8 s);
+        群里等她那边说完再起草 (PRM_GROUP_SETTLE_SEC on, 2026-11-20): a line of her side in a group (``group``, ``line``)
+        PRM_GROUP_SETTLE_SEC, never less (each later line of hers starts it again: the relay's ``ready_at``).  Never a
+        draft drafted again with no line of hers (``line`` None: the boss's line, an operator's line kept, the console's
+        「重新起草」) nor the lines that waited at 接群 (``at_link``: the 「是 N」 answer says a draft comes), never a
+        private chat."""
+        if self._group_settle_sec and group is not None and line is not None and not at_link:
+            return float(max(SETTLE_SEC, self._group_settle_sec))
+        return float(SETTLE_SEC)
+
+    def _refresh_settling(self, chat: str) -> None:
+        """PRM_GROUP_SETTLE_SEC: a line of the boss or another member in a group while her side's draft job there still
+        waits for its quiet moment (the Mac has not taken it): the job's ``meta.group`` becomes the group's lines now, so
+        its draft hears what was said meanwhile (``BossGroups.job_group``; the relay's ``edit_pending_meta``: nothing once
+        the Mac took it)."""
+        job = self._relay.store.latest_open(chat, drafts_only=True, system=False)
+        if job is None or job.get("status") != "pending":
+            return
+        group = self.boss_groups.job_group(chat)
+        if self._relay.store.edit_pending_meta(
+                int(job["id"]), lambda m: {**m, "group": group} if isinstance(m.get("group"), dict) else None):
+            logger.info("PRM: group %s…: a line said while job #%d waits for her side to finish is told to it", chat[:8],
+                        int(job["id"]))
+
     def _submit(self, party: dict, chat_id: str, line: Optional[str], files: tuple, at: float, age: float,
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = ()) -> None:
@@ -3591,8 +3653,16 @@ class PrmService:
         self._with_recent(meta, chat_id, party, now, ids=ids if line is not None else (),
                           until=at if line is not None else None,
                           own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
-        how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
-                                         meta=self._reply_meta(self._with_note(meta, deal, now)), fresh=fresh)
+        meta = self._reply_meta(self._with_note(meta, deal, now))
+        settle = self._settle_sec(group, line, at_link)
+        if settle > SETTLE_SEC:
+            # PRM_GROUP_SETTLE_SEC: her side's job of this group waits for a quiet moment; a line of hers meanwhile joins
+            # it whatever would have made a job of its own (``fresh``), what it would have told that one merged in
+            how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=settle,
+                                             meta=meta, fresh=fresh, merge=lambda old: settled_meta(old, meta))
+        else:
+            how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
+                                             meta=meta, fresh=fresh)
         for n in carried:
             self._store.set_notice(deal["id"], n["key"], failed_text(n.get("head") or n["text"], job_id,
                                                                      lines=bool(n.get("lines"))), now,
