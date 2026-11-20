@@ -195,6 +195,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setenv("FAKE_SCENARIO", str(tmp_path / "scenario.json"))
     monkeypatch.setenv("DY_TRANSPORT", "http")                         # the tool must take it away
+    # the platform CLI lock follows the worker's rule ($CLAUDE_RELAY_HOME/platform/cli.lock, 2026-11-19): never the real one
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path / "relay-home"))
     config = {
         "node": str(node), "dy_dir": str(tmp_path / "dy-cli"), "jst_dir": str(tmp_path / "jst-cli"),
         "dy_expect_shop_id": "9100000000000001", "jst_expect_uid": "900001", "invite_wechat": "shop_test_wx", "brand": "测试品牌",
@@ -204,6 +206,9 @@ def env(tmp_path, monkeypatch):
             {"id": P_EQUESTRIAN, "name": "测试马术帽", "price": 229, "styles": ["S-EQ"]},
         ],
         "home": str(tmp_path / "home"),
+        # (the batch sizes before 2026-11-19: these tests check them; the calls cut to fit the lock are tested in
+        # tests/test_invite_day.py)
+        "cli_lock_hold_seconds": 0,
     }
 
     class Env:

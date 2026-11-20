@@ -5,6 +5,8 @@
 1. **plan（只读，什么都不发）**：找人、查状态、配话术和商品，出一份清单给人看。
 2. **run（要用户对这一份清单明确同意）**：只发清单里的人，一位一位发，发一位记一位。
 
+每天的一整套（找人、出清单、照规则挑人、在滚动 24 小时里发、告诉运营）是一条命令 **day**（2026-11-19，见下「一天一条命令」；发卡默认关），写草稿的 worker 可以每天自己起它。
+
 工具只调两个命令行，自己不碰平台：
 - 聚水潭 `jushuitan-engineering`（`node bin/jst.mjs`）：`find` 找达人、`lookup` 按抖音号查一位（抖音那边找到的人用它补数据）；配置了 `min_stock` 时还用 `goods-detail` 查真实可用库存。
 - 抖音 `douyin-engineering`（`node bin/dy.mjs`）：`buyin author-invite-status` 一次查一批达人的邀约状态，`buyin author-portrait` 一次查一批达人的品牌集中度（只读，2026-11-13 起用；没有这条命令的旧版本照样出清单，只是不查、清单里说一句），`buyin author-invite` 预览 / 发送一张邀约卡。
@@ -39,6 +41,10 @@
 | `send_order` | 发的先后：`category` 照清单顺序（小达人、中大博主、专场型）；`mixed` 三类轮流、每类里最合适的先发——每天按 `daily_cap` 发一批时，每批都是剩下里最合适的（2026-10-29：合适的都留作候选，按天来发） | category |
 | `follow_hours` / `follow_days` / `follow_max` | follow：北京时间几点到几点查 / 发卡后跟几天 / 一次最多查几位 | [9, 23] / 14 / 40 |
 | `home` | 台账和清单的默认位置 | `~/.claude-relay/platform/creator-invites` |
+| `cli_lock` / `cli_lock_wait_seconds` / `cli_lock_hold_seconds` | 平台命令行的锁（见下「平台命令行的锁」）：空 = worker 的那把（`$CLAUDE_RELAY_HOME/platform/cli.lock`，没设这个变量就是 `~/.claude-relay/platform/cli.lock`，和 worker 同一个规则）；等锁最多几秒；一条命令最多拿着锁几秒（照设置估，一次查很多人的读切成几次；0 = 不切，2026-11-19 以前的大小） | 空 / 3600 / 40 |
+| `relay_config` | worker 的 `config.json`（`relay_url`、`token` / `token_file`）：`day` 的日报、Windows 上 `follow` 的提醒经机器人发到管理员微信（见下「日报发到管理员微信」）；空 = 只写文件 | 空 |
+| `picks` | `day` 挑人的门槛（见下「挑人」那张表）；不认识的键拒绝 | 见表 |
+| `day` | `day` 的设置（见下「一天一条命令」）；不认识的键拒绝 | `send` 关 |
 
 ## 第一段：plan
 
@@ -131,7 +137,120 @@
 
 每 30 分钟自动跑：双击 `tools/creator_invite/start-follow.command`（终端窗口里循环跑 follow，Ctrl+C 或关窗口就停），开机就跑就把它加进「系统设置 › 通用 › 登录项」，和 Mac worker 的 `start-prm-worker.command` 一样。不用 LaunchAgent：仓库在「桌面」上，launchd 的后台任务读不了桌面（2026-10-29 试过：Operation not permitted），终端可以。调试 Chrome 要开着百应的页面。
 
-在 Windows 上（2026-11-18）：双击 `tools/creator_invite/start-follow.cmd`（同样每 30 分钟一轮；`WEBOT_PYTHON` 指 python.exe，`CREATOR_INVITE_CONFIG` 指配置）。Windows 没有 Mac 的通知：每条本来要弹的通知，在窗口里印一行 `[follow] [提醒] 标题：内容`，同时追加一行到台账目录的 `follow-alerts.jsonl`（0600），这一轮 follow 的退出码是 3（`EXIT_NOT_SHOWN`），启动脚本见到 3 就在窗口里印一条横幅；follow 的那一行 JSON 多 `not_shown`。所以那台电脑上要有人看着这个窗口（或者看 `follow-alerts.jsonl`）。发到管理员微信还没做：follow 不经机器人，没有现成的口子。
+在 Windows 上（2026-11-18）：双击 `tools/creator_invite/start-follow.cmd`（同样每 30 分钟一轮；`WEBOT_PYTHON` 指 python.exe，`CREATOR_INVITE_CONFIG` 指配置）。Windows 没有 Mac 的通知：每条本来要弹的通知，在窗口里印一行 `[follow] [提醒] 标题：内容`，同时追加一行到台账目录的 `follow-alerts.jsonl`（0600），这一轮 follow 的退出码是 3（`EXIT_NOT_SHOWN`），启动脚本见到 3 就在窗口里印一条横幅；follow 的那一行 JSON 多 `not_shown`。所以那台电脑上要有人看着这个窗口（或者看 `follow-alerts.jsonl`）——除非配置写了 `relay_config`、机器人开着 `CLAUDE_RELAY_NOTIFY`（2026-11-19）：那样提醒也发到管理员微信（抖音号只写最后 4 位），发到了就不算漏掉（见下「日报发到管理员微信」）。
+
+## 一天一条命令：day（2026-11-19）
+
+```bash
+/usr/bin/python3 tools/creator_invite/invite.py day --config <配置> [--no-send] [--replan] [--relay-config <worker 的 config.json>] [--ledger-dir <目录>]
+```
+
+以前每天由一个 agent 会话手动做的那一套（`bin/seen_ids.py`、复制前一天的配置把聚水潭往后翻 5 页、`plan --count 300`、`bin/make_only.py`、人眼看挑出来的人、`bin/brand_check.py`、数滚动 24 小时、写 zsh 脚本、`bin/round.py`、出清单时停掉别的聚水潭用户、告诉运营），现在是这一条命令：
+
+1. **看过的人**（`seen_ids.py`）：`day.seen_days`（7）天里的清单的 `creators` 和 `spare`，编号 ≥ `day.seen_excluded_from` 的清单再加 `excluded`（空着 = 每一份），加上 `find.dy_skip_file` 里的，写进 `<home>/day/seen-YYYYMMDD.txt` 当这份清单的 `dy_skip_file`。
+2. **清单**：每天一份（同一天再跑不出第二份，`--replan` 才出），`plan --count day.count`（300）；聚水潭那几组搜索每份清单以后往后翻它读过的页数（`day.advance_pages`，`<home>/day/cursor.json`；配置里改了的那一组从它自己的 `page` 起，过了 500 页回到 1）。清单文件照旧在 `<home>/plans`。清单没出成（不是 76 / 77 / 79）：照样挑以前清单里的人。
+3. **挑人**（下面那张表）：几份清单一起挑——day 出过的、`day.also_plans` 写的（手动出的），没超过 `plan_max_age_days`、专属佣金和权益和现在的配置一样；早的清单里没发的人排在今天的前面；同一位在两份清单里只算早的那份。每位一个结论：**发 / 最后发 / 等人定 / 不发**，带原因，记在 `<home>/day/day-YYYYMMDD.json`（0600，不在仓库里）。
+4. **品牌集中度不知道的**：清单出来 `day.brand_retry_minutes`（30）分钟以后再问一次百应（`buyin author-portrait`，只读、经放慢包装，`bin/brand_check.py` 那样），查到的存进 `picks.portraits_file`（默认 `<home>/portraits/portraits.json`，make_only 读的那份），照规则定；还不知道的等人定。
+5. **发卡**，只在配置 `day.send` 是 `true`、没写 `--no-send` 时（默认不发：只做 1–4 和日报）：只在 `day.hours`（北京时间 10:00–20:00）里；台账里滚动 24 小时的卡（发出去的和不知道发出去没有的）到了 `day.rolling_cap`（55，不超过 `daily_cap`）就等最早那张出了窗口；一张一张照下面的先后交给 run 本身（`run_plan`：预览绑定执行、发之前先记 `attempt`、76 / 77 / 79 停、`STATE_CONFLICT` 跳过、没核实的卡再查一次按钮，一样都没动；`wait_between`、`weekly_cap`、`daily_cap`、`quota_margin` 照旧）；跳过的人今天不再试。**第一张没送到**（平台收下请求却没发卡）：等 `day.undelivered_wait_minutes`（10）分钟，只试一张；今天**第二张没送到**：今天停（2026-11-17：第一张没送到不是上限，下一张就发出去了）。到了时段的结束不再开始新的一张，没发的留到下次（下一天先发它们）。时段按状态文件的那一天算（北京时间，不跨半夜）：清单出来的时候已经过了时段，今天不发、日报说清楚；过了半夜还活着的 day 也不会拿前一天的状态在第二天发。每一批发卡之前，拿到台账的锁以后再按台账现在的样子数一次 24 小时里的空位（中间手动跑的 round 发的也算上）。
+6. **日报**：`<home>/day/report-YYYYMMDD.md`（0600）：清单（进了几位、没进几位、抖音那边找到几位、看过的几位）、挑人（发 / 最后发 / 等人定 / 不发，不发的每个原因几位，台账里发过的另说）、等人定的每一位和原因、今天台账里发出去几张（核实到了、没送到、不知道发出去没有）、这次 day 发的、滚动 24 小时和本周、停在哪、为什么、留到下次的几位；再发到管理员微信（见下）。同样的结局（停的原因、今天的卡、剩下几位）再跑一次不再发第二条。
+
+同一时间只有一个 day（`<home>/day/day.lock`，第二个说一声、退出码 4）。进程死掉、worker 重启以后同一条命令接着做：状态文件记着哪一步做完了、清单编号、挑的结论、发了谁、今天没送到几张、今天怎么停的；一天不出第二份清单（清单没出成的，下次再出）；台账照旧保证一张卡不发两次。**被要求停下**（worker 停下或重启：只给 day 这个进程的 SIGTERM，Windows 上碰一下 `--stop-file` 的那个文件）时，手上那张卡做完（命令行、台账里的结果、再查一次她的按钮）再停，不开始下一张，不算今天完了、不发日报；出清单的时候被要求停下，下一条平台命令不再起，清单不算出过。**今天停了的**（平台说停 76 / 77 / 79、核对不了登录、第二张没送到、有一张不知道发出去没有、连着预览失败、额度和上限）：这一天以后再起（worker 起的、手动不带 `--resume` 的）一张都不发，日报写「今天不再发」；人看过以后 `day --resume` 接着发（没送到的数清零）。日报只有真发到了微信才算发过：没发到的，同一天再起的 day 或者 `day --tell-again`（worker 每 10 分钟一次）再发，一份最多试 6 次。退出码：76 / 77 / 79（平台说停，日报里写着）、1（出错）、2（用法）、3（`--tell-again` 时还没发到、还能再试）、4（另一个 day 在跑）、其余 0。
+
+| `day` 的配置 | 意思 | 默认 |
+|---|---|---|
+| `send` | 发不发卡（关着只出清单、挑人、写日报） | `false` |
+| `count` | 一份清单最多几位 | 300 |
+| `hours` | 北京时间几点到几点发卡 | `[10, 20]` |
+| `rolling_cap` | 滚动 24 小时最多几张（不超过 `daily_cap`） | 55 |
+| `undelivered_wait_minutes` | 第一张没送到以后等几分钟再试一张 | 10 |
+| `brand_retry_minutes` | 清单出来几分钟以后再问一次品牌集中度 | 30 |
+| `seen_days` / `seen_excluded_from` | 几天里的清单看过的人不再查 / 从哪个清单编号起没进清单的也算看过 | 7 / 空（每一份） |
+| `advance_pages` | 聚水潭的搜索每份清单以后往后翻 | `true` |
+| `also_plans` | 手动出的、还有效的清单编号，没发的人也照规则挑 | `[]` |
+
+### 挑人（`picks`；1–13 是 `bin/make_only.py` 照搬，a–f 是 2026-11-19 人眼看时用的：**都要运营确认**）
+
+从上往下，第一条对上的就是结论。
+
+| # | 规则 | 结论 | 配置（默认） | 来自 |
+|---|---|---|---|---|
+| 0 | 台账里发过、或不知道发出去没有 | 不发 | — | make_only |
+| 0 | `rules.drop_ids` 里的 | 不发 | `rules.drop_ids` | 手动 |
+| 0 | `picks.force_ids` 里的：下面的规则都不看（台账、`drop_ids` 照旧） | 发 | `force_ids`（`[]`） | 运营说了算 |
+| 1 | 清单的提醒里有「可能自己做帽子」（帽子占比 ≥ `rules.own_hat_flag`） | 不发「像自己做帽子」 | — | 运营 11-13 |
+| 2 | 最大的牌子占 ≥ 50%，而且她卖得最多的二级类目是配饰 / 箱包 | 不发 | `one_brand_min`（50）、`accessory_words`（帽、配饰、饰品、钟表、眼镜、珠宝、箱包） | 运营 11-13 |
+| 3 | 最大的牌子占 ≥ 50%，而且二级类目不是服装（没有类目时：清单的第一个商品类目不是服饰内衣） | 不发 | `one_brand_min` | 运营 11-13 |
+| 4 | 商品类目里没有「服饰内衣」 | 不发「不卖服饰」 | — | 11-11 |
+| 5 | 名字像专卖鞋 / 珠宝 | 不发 | `sells_other`（鞋、靴、shoes、珠宝、翡翠、玉石、黄金、银饰、箱包、包包、皮具） | 11-11 |
+| 6 | 低于 LV2 | 不发 | `min_level`（2） | — |
+| 7 | LV2：件单价不知道或 < 200；月销下限 < 50 万 | 不发 | `lv2_price_min`（200）、`lv2_sales_min`（50 万） | 运营 11-12 |
+| 8 | 粉丝 < 1 万 | 不发 | `fans_min`（10000） | 运营 11-12 |
+| 9 | 粉丝 1 万–3 万、没有月销数据 | 不发 | `fans_need_sales_below`（30000） | 运营 11-12 |
+| 10 | LV4 及以上、粉丝人群是 Z世代 | 不发「人群」 | `crowd_out_level`（4）、`out_crowds`（Z世代） | 11-13 |
+| 11 | 女粉 < 80% | 不发 | `female_min`（80） | 运营 11-14 |
+| 12 | 件单价知道、< 150 | 不发 | `price_min`（150） | 运营 11-16 |
+| 13 | 只在聚水潭找到的：件单价 ≥ 250；粉丝 < 30 万 | 不发 | `jst_price_max`（250）、`jst_fans_min`（300000） | 11-10 |
+| b | 一个牌子占 ≥ 90%，不管叫什么（这样的 14 张卡一张都没回） | 不发 | `single_brand_out`（90；0 = 不看） | 提议 |
+| a | 她自己的牌子：卖得最多的牌子的整个名字（或者去掉 `own_label_generic` 里的「家、服饰、女装、服装、studio、official」以后）整段出现在她的昵称里（不分大小写、全角半角，空格、点、分隔号不算；字母 / 数字那一头不能接着昵称里别的字母 / 数字：Michelle 里的 ELLE 不算；只有数字的名字不算；至少 2 个汉字或 3 个字母），这个牌子占 ≥ `own_label_min` | 不发 | `own_label_min`（**默认 0 = 不看**：主卖服装的自己的牌子是普通候选——店里卖得最好的达人主要卖的就是她自己的服装线，运营 2026-11-19）；要打开就写比例（比如 40） | 提议，默认关 |
+| c | 名字像公司号：商贸、贸易、商行、有限公司（工作室、Studio、主理人、私服**是要的**，不算） | 不发 | `company_words`（空 = 不看） | 提议 |
+| d | 品牌集中度不知道（百应没给品牌列表、或者没问到）：再问一次（第 4 步），还不知道 | 等人定 | `hold_brand_unknown`（true） | 提议 |
+| e | LV2 那一组（过了第 7 条的）：不自己发 | 等人定 | `hold_lv2`（true；false = 排在 jst 后面发） | 提议 |
+| f | 粉丝 ≥ 100 万、正好 LV5、件单价 ≥ 600（这几种很少回卡） | 最后发：一律排在所有要发的后面（早的清单的也在今天的后面；没有开关） | `late_fans`（1000000）、`late_level`（5）、`late_price`（600） | make_only 11-18 |
+| — | 其余 | 发 | — | — |
+
+默认还挡一个牌子的达人的只有 b（一个牌子占 90% 以上，不管叫什么）和 2、3（最大的牌子占一半以上、而主卖配饰 / 箱包或者主卖的不是服装）。
+
+**和 make_only 比**：谁发、谁不发（第 1–13 条）和分数和 `bin/make_only.py` 一样（拿它的函数对着两万行编的数据比过，一行不差）；**几份清单之间的先后是 day 自己的**：所有「发」的在前、所有「最后发」的在后（make_only 是一份清单一份文件、文件里最后发的在后）。
+
+**先后**：要发的在前、最后发的在后；同一类里早的清单在前；一份清单里 make_only 的四组一组一组来——dy（LV4 及以上）、lv3（LV3 及以下）、jst（只在聚水潭找到的）、lv2（`hold_lv2` 关了才发）——一组里分数高的在前（make_only 的分数：粉丝客单价 500 元以上 +2、200–500 元 +1；粉丝人群资深中产 / 精致妈妈 +2、都市银发 +1；直播 +1；粉丝 10 万–100 万 +1；商品类目里有鞋靴箱包 / 配饰 +1；件单价 200–400 +1）。注意：以前 `round.py` 用 `--only @文件`，run 照**清单**的先后（`send_order` mixed 时三类轮流）发文件里的人，文件里按分数排的先后其实没起作用；day 照上面这个先后发。
+
+不要谁：写进 `rules.drop_ids`（plan、run、day 都认）；一定要发谁：写进 `picks.force_ids`。
+
+### 平台命令行的锁（2026-11-19）
+
+plan / run / follow / day 的每一条命令行调用都拿 worker 的任务拿的那把锁（`$CLAUDE_RELAY_HOME/platform/cli.lock`，没设就是 `~/.claude-relay/platform/cli.lock`；配置 `cli_lock` 可以改；Mac 上 `fcntl`、Windows 上 `msvcrt`），**只在这一条命令跑的时候**拿着，所以出清单的一个半小时里 worker 的寄样单状态、百应私信这些任务插得进来；出清单时不用再手动停别的聚水潭用户——只要他们也经这把锁（worker 的任务、`bin/lock.py` 包着的命令是经的）。两条命令紧挨着时先放开 0.6～1 秒（取放慢包装本来就要在下一条命令里等的那段间隔，不多花时间；worker 每 0.5 秒试一次，总抢得到）。
+
+**一条命令拿锁多久**（评审 2026-11-19：写草稿的任务等这把锁只等 60 秒，等不到就没有 `<sample_status>`、对图单，寄样单要人点「重新预览」）：一条命令拿锁不超过 `cli_lock_hold_seconds`（默认 40 秒），照设置估——每个请求等 max(`gap_seconds`, 命令行的 `--pause-ms`) 再加 1 秒——一次查很多人的读切成几次：
+
+| 调用 | 一次几位 / 几页（gap 3 秒 / 生产的 4 秒） | 一次多久（生产） |
+|---|---|---|
+| 按钮 `buyin author-invite-status`（plan、抖音那边先查；`--pause-ms=3000`） | 8 / 6 位（以前 20） | ≈ 40 秒 |
+| follow 的按钮（`--pause-ms=4000`） | 6 / 6 位（以前一轮最多 40 位一次） | ≈ 40 秒 |
+| 品牌集中度 `buyin author-portrait`（每位一次搜索、一次读） | 4 / 3 位（以前 20） | ≈ 35 秒 |
+| 聚水潭 `find`（一页一个请求，账号在本地核对） | 10 / 8 页（配置最多 5 页：还是一次） | ≈ 25 秒 |
+| 聚水潭 `lookup`、`goods-detail` | 一位 / 一款 | ≈ 5 秒 |
+
+每多一次调用就多一个核对账号的请求（`--expect-shop-id`，抖音的；按钮还多一次批量的状态读）：生产的设置下一份 300 位的清单最多多出约 340 个请求（按钮每 20 位多 6 个：进清单前那 16 批和抖音那边先查的那几批；品牌集中度每批多 6 个），大约多 25～30 分钟；follow 一轮 40 位多 11 个（43 → 54）。嫌多可以把 `cli_lock_hold_seconds` 放大（55 秒：按钮一次 9 位），0 就是以前的大小。
+
+**切不短的调用**（照设置估的时间，生产 gap 4 秒）——这几条跑的时候写草稿的任务可能等不到 60 秒：
+
+| 调用 | 为什么切不了 | 多久 |
+|---|---|---|
+| 达人广场 `buyin authors-square --pages N`（`find.dy_queries`） | 一次搜索的几页是连着的（第 1 页以后 refresh false），命令行没有「从第几页起」 | 约 (N + 1) × 5 秒：4 页 25 秒，现在配的最多的 20 页 105 秒；每组少写几页（8 页以内约 45 秒） |
+| 发一张卡的预览 `buyin author-invite`（不带 `--execute`） | 一张卡 | 约 (6 + 商品数) 个请求：3 款 45 秒、5 款 55 秒 |
+| 发一张卡 `buyin author-invite … --execute` | 一张卡：写之前不能放开 | 约 (9 + 商品数) 个请求：3 款 60 秒、5 款 70 秒 |
+| 再查一次她的按钮（没核实的卡） | 一位 | 约 15 秒 |
+
+等锁最多 `cli_lock_wait_seconds`（3600 秒）：等不到这条命令就不跑——plan 出错停下；run 在预览前等不到就停；发卡先拿锁、拿到了才在台账记 `attempt`、再在锁里发（等锁不会让卡的时间提前），拿不到锁什么都没试、台账里没有这一张（2026-11-19 前一版写过 `NOT_RUN` 的结果行，照旧算没发出去）；没核实的卡再查按钮时等不到，算查不到（不再发她、停）；follow 这一轮说一次查不了。
+
+### 日报发到管理员微信（2026-11-19）
+
+机器人那边多一个只发给管理员私聊的口子：Windows 的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关），重启机器人；`/relay/health` 的 `features` 里就有 `admin_notify:1`。工具这边在配置里写 `relay_config`（worker 的 `config.json` 的路径；`day --relay-config` 也行，worker 起 day 时就这样传）。发出去的话：达人的昵称照写（抖音的公开名字、管理员自己的私聊），抖音号只写最后 4 位，没有联系方式；机器人那边再把手机号、带标签的微信号打码，一条最多 1000 字、一小时最多 20 条，只发到 `ADMIN_WXID` 自己的私聊（`ADMIN_WXID` 空着、是群、是登记过的达人都不发）。机器人没开、连不上、没配：日报照旧写文件、在 stderr 上印一段，说为什么没发。
+
+`follow` 在弹不了 Mac 通知的电脑上（Windows）配了 `relay_config` 也把提醒发到管理员微信：发到了就不算漏掉（退出码 0、`follow-alerts.jsonl` 那一行多 `"wechat": true`），没发到照旧（stderr、文件、退出码 3）。Mac 上照旧弹通知。
+
+### 每天自己跑（2026-11-19）
+
+写草稿的 worker（`start-prm-worker.command` / `.cmd`）在它的 `~/.claude-relay/config.json` 里写：
+
+```json
+"invite_day_hour": 9,
+"invite_day_config": "~/.claude-relay/platform/creator-invites/config.json"
+```
+
+`invite_day_hour` 是**北京时间**的钟点（和 `day.hours`、`follow_hours` 同一个钟），1–23，0 = 关（默认）；不在 `day.hours` 结束以前（没有发卡的时间）的当 0、日志一句 WARNING。worker 没任务的空档看一眼：到了这个钟点、还没过 `day.hours` 的结束再加 1 小时、今天的还没自己结束，就在另一个进程里跑 `invite.py day --config <invite_day_config> --relay-config <这份 config.json> --stop-file ~/.claude-relay/platform/invite-day.stop`，输出追加到 `~/.claude-relay/logs/invite-day.log`；它自己跑完（时段过了、发完了、平台说停）worker 记一行日志，今天不再起，之后每 10 分钟跑一次 `day --tell-again`（日报没发到微信时再发，最多 6 次）；`day.hours` 结束再过 1 小时还活着就请它停、今天算完了（不会有两个日期的 day 同时在跑，也不会为第二天再出一份清单）；它说另一个 day 在跑（退出码 4，手动跑的）不算今天完了，10 分钟以后再看。worker 停下或重启（`kill -USR1`、重启文件）时**先请它停**：碰一下那个停止文件，Mac 上另外只给 day 这个进程一个 SIGTERM（不给进程组：手上那张卡的命令行要跑完）；它做完手上那张卡、写下结果就自己结束；等 3 分钟（生产的设置下一张卡的预览、发送、再查按钮约 160 秒）还不结束才收掉整棵进程树（那时正在发的那张算「不知道发出去没有」、不会再发）；worker 起来以后再起它，它照状态文件接着做。停 day 在 worker 收尾的 `finally` 里，worker 出错退出也照样停。不用系统的定时任务：Mac 的 launchd 读不了桌面上的仓库（2026-10-29 试过），Windows 是另一套（任务计划程序）；worker 两边都在跑，起它、停它和夜里同步商品目录（`products_sync_hours`）一个办法。`worker.py --check` 多一行说它怎么设的。
+
+上线的先后：先把 `day.send` 关着跑几天（只看日报和 `day-YYYYMMDD.json` 里挑的结论），运营确认了上面那张表、改了要改的门槛，再打开 `day.send`。
 
 ## 台账
 
@@ -164,3 +283,5 @@
 ## 测试
 
 `tests/test_creator_invite.py`：全部离线，用假的 `node`（答复照两个命令行的 JSON 形状，数据都是编的；场景里没给品牌集中度时，假的抖音命令行和旧版本一样说没有 `buyin author-portrait`）。覆盖：plan 只读、筛选和分类（15～20 万算小达人、女粉 < 60% 不进、设了 `fans_price_min` 时粉丝客单价低的不进、没有的只标出来、抖音那边找到的也一样、清单的两列）、品牌集中度（49.9% 留下、50% 不进、`keep_ids` 留下并标出、只问状态 1 的、每批一次、查不到的留下并标、查到了就不再按品类猜、命令没有时只说一次、出错 / 限流以后不再问、77 / 79 停、0 = 不查、门槛的检查、JSON 字段和 `.md` / `.csv` 的列、请求数）、配商品（主推 + 其余全部，最多 5 款）、默认不查库存、设了 `min_stock` 才查和不配缺货的、每 20 位一次状态查询；run 的预览绑定执行、不重发（进程在 `attempt` 之后死掉、发送超时）、76 / 77 / 79 立刻停、`STATE_CONFLICT` 跳过、没核实成功的卡再查一次按钮（还是「邀约带货」记没发出去并停、重跑再发她；到了就接着发；查不到就停、不再发她）、平台额度和每周上限、接着上次、同时只能一个 run；两个包装用真的 node 测请求间隔；再用 `/usr/bin/python3`（3.9）跑一遍 plan。
+
+`tests/test_invite_day.py`（2026-11-19）：挑人的每一条规则一个用例（make_only 的十几条、提议的 a–f）、先后（早的清单在前、四组、分数、最后发）、台账 / `drop_ids` / `force_ids`、`picks` 的检查、品牌集中度再问一次；day：发卡关着只出清单和日报、同一天不出第二份清单（`--replan` 才出）、看过的人和聚水潭往后翻、时段和滚动 24 小时（任何时候 24 小时里都不超过上限）、到点停和第二天先发前一天剩下的、没送到的卡（等一会儿再试一张、第二张停；试的那张到了就接着发）、76 / 77 / 79 停和重跑接着、发到一半死掉不重发、同时只有一个 day、台账被占时等、`/usr/bin/python3`；平台命令行的锁（每一条命令都拿着、跑完放开、等着的 worker 任务插得进来、等不到什么都不跑、发送前等不到记 `NOT_RUN`）。`tests/test_relay_notify.py`：机器人的 `/relay/notify` 和工具这边（日报真的经中转发到管理员、follow 在 Windows 上）。`tests/test_invite_day_worker.py`：worker 每天起它、停它。

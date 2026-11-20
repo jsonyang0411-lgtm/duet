@@ -304,6 +304,11 @@ class BotConfig:
     # comma-separated (at most 50, each 1-40 characters; compared without spaces and case).  Needs CLAUDE_RELAY=on;
     # never on the Mac's edge side (WECHAT_BACKEND=edge has no database): peek.setting.
     claude_relay_read_chats: str = ""
+    # 管理员通知 (POST /relay/notify, 2026-11-19): "on": a worker-side tool (the invite tool's day report, follow's alerts
+    # on Windows) may make the bot send one short text to ADMIN_WXID's own private chat, never anywhere else (cut and
+    # rate-limited, phone numbers and labelled WeChat ids masked; ``ClaudeRelay.notify``).  "off" (default): the path
+    # answers as an unknown one.  Needs CLAUDE_RELAY=on; never on the Mac's edge side (WECHAT_BACKEND=edge).
+    claude_relay_notify: str = "off"
 
     # === PRM copilot (src/prm) ===
     # "on": private messages of the creators registered in the console become silent
@@ -705,6 +710,11 @@ def _validate_config(kwargs: dict) -> None:
                           f"or be * for every chat")
         elif any(not 1 <= len(name) <= READ_CHATS_NAME_CHARS for name in read_chats):
             errors.append(f"CLAUDE_RELAY_READ_CHATS: each chat name must be 1-{READ_CHATS_NAME_CHARS} characters")
+    claude_relay_notify = kwargs.get("claude_relay_notify", "off")
+    if claude_relay_notify not in ("off", "on"):
+        errors.append(f"CLAUDE_RELAY_NOTIFY must be off or on, got {claude_relay_notify}")
+    elif claude_relay_notify == "on" and kwargs.get("claude_relay", "off") != "on":
+        errors.append("CLAUDE_RELAY_NOTIFY=on needs CLAUDE_RELAY=on (the tools ask over the relay)")
     if not (0 <= int(kwargs.get("claude_relay_progress_min", 3)) <= 120):
         errors.append(
             f"CLAUDE_RELAY_PROGRESS_MIN must be between 0 and 120, got {kwargs.get('claude_relay_progress_min')}"
@@ -1011,6 +1021,7 @@ def load_config() -> BotConfig:
         "claude_relay_progress_min": int(os.getenv("CLAUDE_RELAY_PROGRESS_MIN", "3")),
         "claude_relay_long_file": _parse_switch(os.getenv("CLAUDE_RELAY_LONG_FILE", "on")),
         "claude_relay_read_chats": os.getenv("CLAUDE_RELAY_READ_CHATS", "").strip(),
+        "claude_relay_notify": _parse_switch(os.getenv("CLAUDE_RELAY_NOTIFY", "off")),
         "prm_copilot": _parse_switch(os.getenv("PRM_COPILOT", "off")),
         "prm_db": os.getenv("PRM_DB", "data/prm.db").strip() or "data/prm.db",
         "prm_auto_register": _parse_switch(os.getenv("PRM_AUTO_REGISTER", "off")),

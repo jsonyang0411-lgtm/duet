@@ -146,6 +146,24 @@ def test_the_invite_ledger_lock_is_a_real_lock_on_windows(tmp_path, windows_lock
     invite.Ledger(tmp_path / "ledger").lock()
 
 
+def test_the_invite_tools_calls_take_the_workers_cli_lock_through_msvcrt(worker, env, windows_locks):  # noqa: F811
+    """invite.py's every platform command (plan / run / follow / day) holds the worker's cli.lock while it runs, the
+    same msvcrt lock as platforms.CliLock: while a worker job holds it the tool's call waits and gives up
+    (``CliBusy``, nothing ran); free, the call runs.  Cannot prove: Windows' msvcrt, as above."""
+    invite = load("creator_invite_win2", "tools/creator_invite/invite.py")
+    assert invite.oscompat is sys.modules["webot_oscompat"]
+    cfg = invite.load_config(env.write_config(cli_lock_wait_seconds=1, cli_lock=str(worker.HOME_DIR / "platform" / "cli.lock")))
+    clis = invite.Clis(cfg, env.tmp / "work-win", stamp=env.tmp / "stamp")
+    with worker.platforms.CliLock(worker.HOME_DIR / "platform" / "cli.lock", wait=1):
+        with pytest.raises(invite.CliBusy):
+            clis.run("dy", ["buyin", "author-invite-status", "--aweme-id=dy_a", "--no-open"], 60)
+    assert env.calls() == [], "nothing ran while the worker's job held it"
+    windows_locks.calls.clear()
+    assert clis.run("dy", ["buyin", "author-invite-status", "--aweme-id=dy_a", "--no-open"], 60).exit_code == 0
+    assert len(env.calls()) == 1 and windows_locks.calls and all(c[0] == 0 and c[2] == 1 for c in windows_locks.calls), \
+        "msvcrt.locking of the first byte"
+
+
 def test_invite_imports_with_no_fcntl_at_all(tmp_path):
     """A Python without fcntl (as on Windows) imports invite.py and the worker (it used to fail at ``import fcntl``).
     Cannot prove: the rest of a Windows Python."""
@@ -283,6 +301,36 @@ def test_platform_cli_and_cards_and_the_night_sync_end_their_trees_on_windows(wo
     sync = SimpleNamespace(pid=13, poll=lambda: None, wait=lambda timeout=None: 0)
     worker._products_sync.update(proc=sync, started=time.monotonic())
     assert worker.products_sync_stop() is True and trees[-1] == 13
+
+
+def test_the_invite_day_run_starts_in_a_group_of_its_own_and_is_stopped_by_its_stop_file_on_windows(worker, oscompat,  # noqa: F811
+                                                                                                    monkeypatch, tmp_path):
+    """The invite tool's day run (config.json ``invite_day_hour``) starts the same way on Windows (CREATE_NEW_PROCESS_GROUP,
+    the worker's own Python); stopped with the worker it is asked through its stop file (no signal reaches another
+    process on Windows: never kill_tree first, the card in hand must finish), and only one that does not end within
+    INVITE_DAY_STOP_SEC has its tree ended (kill_tree).  Cannot prove: the real tree end on the PC (taskkill, above),
+    nor what the scheduled run does there (windows-worker.md)."""
+    trees, started = [], []
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+    monkeypatch.setattr(oscompat, "kill_tree", lambda p, run=None: trees.append(p.pid))
+    monkeypatch.setattr(worker, "INVITE_DAY_STOP_SEC", 0.01)
+    proc = SimpleNamespace(pid=21, poll=lambda: None, wait=lambda timeout=None: 0,
+                           send_signal=lambda sig: (_ for _ in ()).throw(AssertionError("no signal on Windows")))
+    config = tmp_path / "invite.json"
+    config.write_text(json.dumps({"day": {"hours": [10, 20]}}), encoding="utf-8")
+    settings = {"invite_day_hour": 9, "invite_day_config": str(config), "config_path": str(tmp_path / "c.json")}
+    now = 1795046400 - 8 * 3600 + 10 * 3600                  # (2026-11-19 10:00 Beijing time)
+    assert worker.invite_day_tick(settings, ("prm",), now=now, popen=lambda argv, **kw: started.append((argv, kw)) or proc) == "started"
+    [(argv, kw)] = started
+    assert argv[0] == sys.executable and argv[2:4] == ["day", "--config"] and kw["creationflags"] == 0x00000200
+    assert "start_new_session" not in kw and argv[-2] == "--stop-file"
+    assert worker.invite_day_stop() is True and trees == [] and Path(argv[-1]).exists(), "asked by the file; it ended"
+
+    def stuck(timeout=None):
+        raise subprocess.TimeoutExpired("day", timeout)
+    worker._invite_day.update(proc=SimpleNamespace(pid=22, poll=lambda: None, wait=stuck), mode="day", started=time.monotonic(),
+                              date="2026-11-19")
+    assert worker.invite_day_stop() is True and trees == [22], "the tree only after the wait"
 
 
 # ── this process's signals, the restart, keep-awake ────────────────────────

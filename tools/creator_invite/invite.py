@@ -19,12 +19,18 @@ run（要 ``--confirm <清单编号>`` 和清单文件）：只发清单里的�
 送到，台账改记没发出去、停下（2026-10-31：24 小时里第 50 张起平台收下请求却不发卡）；查不到也停。
 
 两个命令行都经本目录的放慢包装（paced-dy.mjs / paced-jst.mjs）调用：任意两次平台请求之间至少
-隔 gap_seconds（默认 3 秒，跨进程也算）。只用标准库，macOS 自带的 Python 3.9 能跑。
+隔 gap_seconds（默认 3 秒，跨进程也算）；每一条命令跑的时候拿着 worker 的平台命令行锁（cli.lock，一条一条拿，2026-11-19）。
+只用标准库，macOS 自带的 Python 3.9 能跑。
+
+day（2026-11-19，``DayRun``）：每天一条命令——看过的人、聚水潭往后翻、plan、照配置 picks 挑人（bin/make_only.py 的规则和
+人眼看的规则）、品牌集中度再问一次、配置 day.send 开着时在 day.hours 里、滚动 24 小时 day.rolling_cap 以内交给 run_plan 发、
+日报（经机器人发到管理员微信：relay_config）。同一时间一个，状态文件记着做到哪一步。
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import importlib.util
 import io
@@ -34,9 +40,14 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
+import unicodedata
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -87,6 +98,7 @@ PHONE = re.compile(r"^1[23456789]\d{9}$")
 DIGITS = re.compile(r"^\d{1,20}$")
 PRODUCT_ID = re.compile(r"^\d{6,25}$")
 STYLE_CODE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
+PLAN_ID = re.compile(r"^P\d{8}-\d{4}-[0-9a-f]{4}$")         # make_plan_id's
 RIGHT_WORDS = ("high-commission", "free-sample", "video-material", "video-boost")
 RIGHT_NAMES = {"high-commission": "专属高佣", "free-sample": "免费申样", "video-material": "视频素材支持", "video-boost": "优质视频投放"}
 COMMISSION_CAP = 25                                        # the user's own ceiling (2026-10-28), also enforced by the CLI
@@ -99,6 +111,7 @@ SENT_OUTCOMES = ("VERIFIED_SUCCESS", "ACCEPTED_UNVERIFIED", "INDETERMINATE", "CH
 # 50th card in 24 hours the platform took the request but sent no card — INDETERMINATE, her button still 邀约带货).
 CONFIRMED_OUTCOMES = ("VERIFIED_SUCCESS", "OBSERVED_DESIRED_STATE")
 NOT_DELIVERED = "NOT_DELIVERED"                            # our own outcome: that look saw status 1, so no card arrived
+UNTIL_WHY = "到了今天发卡时段的结束"                        # run_plan's stop at ``until`` (the day run's hours)
 
 CATEGORY_NAMES = {"small": "小达人", "mid": "中大博主", "big": "大主播/专场型"}
 CATEGORY_ORDER = ("small", "mid", "big")
@@ -151,6 +164,47 @@ DEFAULT_RULES = {
     # 占 ≥ 它（%）就不进；0 = 不查。以前按品类猜（一类货占 ≥ 90% 就提醒），可一位 93% 卖一类货的达人最大的牌子只占 5%
     "single_brand_max": 50.0,
     "drop_ids": [], "keep_ids": [],                        # 手动：一定不要的抖音号 / 不按「自己牌子」「骗样」两组规则去掉的抖音号
+}
+# 清单里挑谁发（day 用，``pick_day``；2026-11-19 以前是 creator-invites/bin/make_only.py 和人眼看）。前一半是 make_only.py 的规则，
+# 一条一条照搬（运营 2026-11-10～11-18 定的，原话在它的 docstring 里，见 README「挑人」那张表）；后一半是 2026-11-19 人眼看时
+# 用的规则，写成配置、默认值照那天的看法：都是提议，要运营确认。
+DEFAULT_PICKS = {
+    # make_only.py
+    "one_brand_min": 50.0,                                  # brand_out：最大的牌子占 ≥ 它时才看是不是配饰 / 不是服装
+    "accessory_words": ["帽", "配饰", "饰品", "钟表", "眼镜", "珠宝", "箱包"],
+    "sells_other": "鞋|靴|shoes|珠宝|翡翠|玉石|黄金|银饰|箱包|包包|皮具",   # 名字像专卖鞋 / 珠宝（不分大小写）
+    "min_level": 2,                                         # 低于它不发
+    "lv2_price_min": 200, "lv2_sales_min": 50,              # LV2：件单价 ≥ 200、月销下限 ≥ 50 万才留下（单位：元 / 万元）
+    "fans_min": 10000, "fans_need_sales_below": 30000,      # 粉丝 < 1 万不发；1～3 万要有月销数据
+    "out_crowds": ["Z世代"], "crowd_out_level": 4,          # LV4 及以上、粉丝人群是这些的不发
+    "female_min": 80.0,                                     # 女粉 < 80% 不发（清单的门槛可以更低）
+    "price_min": 150,                                       # 件单价知道、< 150 的不发
+    "jst_price_max": 250, "jst_fans_min": 300000,           # 只在聚水潭找到的：件单价 ≥ 250、粉丝 < 30 万的不发
+    "late_fans": 1000000, "late_level": 5, "late_price": 600,   # 最后发：粉丝 100 万以上、正好 LV5、件单价 600 以上
+    # 2026-11-19 人眼看的（提议，要确认）
+    # a. 她自己的牌子（最大的牌子整个名字在她的昵称里，见 own_label_match）、占 ≥ 它：不发。默认 0 = 不看（运营 2026-11-19：
+    #    主卖服装的自己的牌子是普通候选——店里卖得最好的达人 79% 卖的是她自己的服装线）；要打开就写一个比例（比如 40）
+    "own_label_min": 0.0,
+    "own_label_generic": ["家", "服饰", "女装", "服装", "studio", "official"],   # 比名字时牌子里可以去掉的字
+    "single_brand_out": 90.0,                               # b. 一个牌子占 ≥ 它：不发，不管叫什么（0 = 不看）
+    "company_words": "商贸|贸易|商行|有限公司",             # c. 名字像公司号的不发（"" = 不看；工作室 / Studio / 主理人 / 私服 是要的）
+    "hold_brand_unknown": True,                             # d. 品牌集中度不知道：再问一次百应，还不知道就等人定
+    "hold_lv2": True,                                       # e. LV2 那一组不自己发，等人定
+    "force_ids": [],                                        # 运营说要发的抖音号：不看上面的规则（台账、rules.drop_ids 照旧）
+    "portraits_file": "",                                   # 品牌集中度的存档（"" = <home>/portraits/portraits.json，make_only 读的那份）
+}
+# day：每天一条命令（找人 → 出清单 → 挑人 → 在滚动 24 小时里发 → 告诉运营）；send 默认关
+DEFAULT_DAY = {
+    "send": False,                                          # 关着：只出清单、挑人、写日报，一张卡都不发
+    "count": 300,                                           # 一份清单最多几位（plan --count）
+    "hours": [10, 20],                                      # 北京时间几点到几点发卡
+    "rolling_cap": 55,                                      # 滚动 24 小时最多几张（平台到 ~55 就不发卡；不会超过 daily_cap）
+    "undelivered_wait_minutes": 10,                         # 第一张没送到的卡以后等多久，再试一张（第二张也没送到：今天停）
+    "brand_retry_minutes": 30,                              # 清单出来以后多久再问一次品牌集中度不知道的人
+    "seen_days": 7,                                         # 这么多天里的清单看过的人，新清单不再到聚水潭查（seen_ids.py）
+    "seen_excluded_from": "",                               # 从这个清单编号起，没进清单的人也算看过（"" = 每一份）
+    "advance_pages": True,                                  # 每份清单以后聚水潭那几组搜索往后翻（翻过的页数）
+    "also_plans": [],                                       # 以前手动出的、还有效的清单编号：没发的人也照规则挑
 }
 
 
@@ -381,7 +435,102 @@ def load_config(path: Optional[str]) -> dict:
     cfg["follow_days"] = _number(raw, "follow_days", 14, 1, 60, integer=True)
     cfg["follow_max"] = _number(raw, "follow_max", 40, 1, 200, integer=True)
     cfg["home"] = Path(os.path.expanduser(str(raw.get("home") or DEFAULT_HOME)))
+    # the platform CLI lock the worker's jobs take (tools/claude_relay/worker.py ``_cli_lock``: $CLAUDE_RELAY_HOME/platform/
+    # cli.lock, ~/.claude-relay without it: the same rule, ``worker_cli_lock``); every call of plan / run / follow / day holds
+    # it while it runs, and a call is kept short enough (``cli_lock_hold_seconds``) for a worker job waiting for it
+    lock = str(raw.get("cli_lock") or "").strip()
+    if len(lock) > 500:
+        raise ToolError("配置 cli_lock 要是一个文件的路径", EXIT_USAGE)
+    cfg["cli_lock"] = Path(os.path.expanduser(lock)) if lock else worker_cli_lock()
+    cfg["cli_lock_wait"] = _number(raw, "cli_lock_wait_seconds", 3600, 1, 86400)
+    cfg["cli_lock_hold"] = _number(raw, "cli_lock_hold_seconds", 40, 0, 3600)
+    # the worker's config.json (relay_url, token / token_file): day's report and follow's alerts (where there is no Mac
+    # notification) go to the admin's WeChat through the bot (POST /relay/notify, CLAUDE_RELAY_NOTIFY); "" = only files
+    relay = raw.get("relay_config") or ""
+    if not isinstance(relay, str) or len(relay) > 500:
+        raise ToolError("配置 relay_config 要是 worker 的 config.json 的路径（不用就不写）", EXIT_USAGE)
+    cfg["relay_config"] = relay.strip()
+    cfg["picks"] = load_picks(raw.get("picks"))
+    cfg["day"] = load_day(raw.get("day"))
     return cfg
+
+
+def worker_cli_lock() -> Path:
+    """The worker's platform CLI lock (worker.py: ``HOME_DIR = Path(os.environ.get("CLAUDE_RELAY_HOME", ~/.claude-relay))``,
+    ``HOME_DIR / "platform" / "cli.lock"``): a day run the worker starts inherits CLAUDE_RELAY_HOME."""
+    return Path(os.environ.get("CLAUDE_RELAY_HOME", str(Path.home() / ".claude-relay"))) / "platform" / "cli.lock"
+
+
+def _known_keys(block: dict, defaults: dict, name: str) -> dict:
+    """``block`` over ``defaults``; a key that is not one of them is refused (a typo would quietly keep the default),
+    except the ones starting with ``_`` (comments)."""
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise ToolError(f"配置 {name} 要是一个对象", EXIT_USAGE)
+    unknown = sorted(k for k in block if k not in defaults and not str(k).startswith("_"))
+    if unknown:
+        raise ToolError(f"配置 {name} 里没有这几项：{'、'.join(unknown[:5])}（写错了？）", EXIT_USAGE)
+    out = dict(defaults)
+    out.update({k: v for k, v in block.items() if not str(k).startswith("_")})
+    return out
+
+
+def _flag(block: dict, key: str, name: str) -> bool:
+    if not isinstance(block[key], bool):
+        raise ToolError(f"配置 {name}.{key} 要是 true 或 false", EXIT_USAGE)
+    return block[key]
+
+
+def load_picks(raw) -> dict:
+    """The ``picks`` block (DEFAULT_PICKS), checked."""
+    p = _known_keys(raw, DEFAULT_PICKS, "picks")
+    for key, high in (("one_brand_min", 100), ("female_min", 100), ("own_label_min", 100), ("single_brand_out", 100)):
+        p[key] = _number(p, key, p[key], 0, high)
+    for key, high in (("lv2_price_min", 100000), ("lv2_sales_min", 100000), ("price_min", 100000), ("jst_price_max", 1000000),
+                      ("late_price", 1000000)):
+        p[key] = _number(p, key, p[key], 0, high)
+    for key, high in (("min_level", 8), ("crowd_out_level", 8), ("late_level", 8), ("fans_min", 10 ** 10),
+                      ("fans_need_sales_below", 10 ** 10), ("jst_fans_min", 10 ** 10), ("late_fans", 10 ** 10)):
+        p[key] = _number(p, key, p[key], 0, high, integer=True)
+    for key in ("accessory_words", "out_crowds", "own_label_generic"):
+        if not isinstance(p[key], list) or not all(isinstance(w, str) and w.strip() for w in p[key]):
+            raise ToolError(f"配置 picks.{key} 要是一串字", EXIT_USAGE)
+    for key in ("sells_other", "company_words"):
+        try:
+            re.compile(str(p[key] or ""))
+        except re.error as e:
+            raise ToolError(f"配置 picks.{key} 不是正则表达式：{e}", EXIT_USAGE)
+        p[key] = str(p[key] or "")
+    for key in ("hold_brand_unknown", "hold_lv2"):
+        _flag(p, key, "picks")
+    if not isinstance(p["force_ids"], list) or not all(isinstance(x, str) and AWEME_ID.match(x) for x in p["force_ids"]):
+        raise ToolError("配置 picks.force_ids 要是抖音号的列表", EXIT_USAGE)
+    if not isinstance(p["portraits_file"], str) or len(p["portraits_file"]) > 500:
+        raise ToolError("配置 picks.portraits_file 要是一个文件的路径（不写就用 <home>/portraits/portraits.json）", EXIT_USAGE)
+    return p
+
+
+def load_day(raw) -> dict:
+    """The ``day`` block (DEFAULT_DAY), checked."""
+    d = _known_keys(raw, DEFAULT_DAY, "day")
+    _flag(d, "send", "day")
+    _flag(d, "advance_pages", "day")
+    d["count"] = _number(d, "count", d["count"], 1, COUNT_MAX, integer=True)
+    hours = d["hours"]
+    if (not isinstance(hours, list) or len(hours) != 2 or not all(isinstance(h, int) and not isinstance(h, bool) for h in hours)
+            or not 0 <= hours[0] < hours[1] <= 24):
+        raise ToolError("配置 day.hours 要是 [开始点, 结束点]，北京时间 0 到 24 的整点，比如 [10, 20]", EXIT_USAGE)
+    d["hours"] = list(hours)
+    d["rolling_cap"] = _number(d, "rolling_cap", d["rolling_cap"], 1, 1000, integer=True)
+    d["undelivered_wait_minutes"] = _number(d, "undelivered_wait_minutes", d["undelivered_wait_minutes"], 0, 600)
+    d["brand_retry_minutes"] = _number(d, "brand_retry_minutes", d["brand_retry_minutes"], 0, 600)
+    d["seen_days"] = _number(d, "seen_days", d["seen_days"], 0, 60)
+    if not isinstance(d["seen_excluded_from"], str) or not re.match(r"^(P[\w-]{1,40})?$", d["seen_excluded_from"]):
+        raise ToolError("配置 day.seen_excluded_from 要是一个清单编号（P…）或者空着", EXIT_USAGE)
+    if not isinstance(d["also_plans"], list) or not all(isinstance(x, str) and PLAN_ID.match(x) for x in d["also_plans"]):
+        raise ToolError("配置 day.also_plans 要是清单编号（P…）的列表", EXIT_USAGE)
+    return d
 
 
 def check_clis(cfg: dict, need: tuple = ("dy", "jst")) -> None:
@@ -417,14 +566,109 @@ class CliResult:
         return self.exit_code != 0 and IDENTITY_UNVERIFIABLE in self.stderr
 
 
+class CliBusy(ToolError):
+    """The platform CLI lock (the worker's ``cli.lock``) was not had within ``cli_lock_wait_seconds``: nothing ran."""
+
+
+class StopAsked(ToolError):
+    """A day run asked to stop: the next platform command is not started (a plan's reads: nothing is lost)."""
+
+
+# Between two calls of this tool, so close that a worker job polling for the lock (every 0.5 s: platforms.CliLock)
+# would hardly ever see it free, this tool lets the lock go for up to this long before it takes it again: the part of
+# the pacing gap (``gap_seconds`` from the last request, the shared stamp) the next call's wrapper would have waited
+# inside the lock anyway, so it costs no time and changes no gap.
+CLI_LOCK_YIELD_SEC = 1.0
+CLI_LOCK_YIELD_MIN_SEC = 0.6
+CLI_LOCK_POLL_SEC = 0.5
+# How long one call may hold the lock (``cli_lock_hold_seconds``, default 40 s; a drafting job waits 60 s for it,
+# tools/claude_relay/draft_context.py): the reads of many creators at once are cut into calls short enough, estimated
+# from the settings (``batch_fit``): every request waits max(gap_seconds, the CLI's --pause-ms) and takes REQUEST_SEC.
+REQUEST_SEC = 1.0
+
+
+def per_request_seconds(cfg: dict, pause_ms: float = 0) -> float:
+    return max(float(cfg["gap_seconds"]), pause_ms / 1000.0) + REQUEST_SEC
+
+
+def batch_fit(cfg: dict, per_item: int, fixed: int, pause_ms: float, most: int) -> int:
+    """How many items (creators, pages) one call may carry so that it holds the lock at most ``cli_lock_hold_seconds``:
+    ``per_item`` requests each and ``fixed`` more a call (the identity check of --expect-shop-id, a batch status read);
+    at least 1, at most ``most``.  0 (the setting): ``most`` (the batch sizes before 2026-11-19)."""
+    target = float(cfg.get("cli_lock_hold") or 0)
+    if not target or most < 1:
+        return max(most, 1)
+    each = per_request_seconds(cfg, pause_ms)
+    return max(1, min(most, int((target - fixed * each) // (per_item * each))))
+
+
 class Clis:
     """Runs the two command lines through the pacing wrappers in one work folder (this run's request log). ``stamp`` is the
-    shared request clock: the time of the last platform request of ANY run that uses it (the ledger folder's ``last-request``)."""
+    shared request clock: the time of the last platform request of ANY run that uses it (the ledger folder's ``last-request``).
+    Every call holds the platform CLI lock the worker's jobs take (``cfg["cli_lock"]``, ~/.claude-relay/platform/cli.lock by
+    default; oscompat: fcntl on macOS, msvcrt on Windows) for that call only, so the worker's sample-status and 百应-inbox
+    jobs get in between the calls of a long plan; and nothing of this tool runs beside a worker's platform command."""
 
-    def __init__(self, cfg: dict, workdir: Path, runner: Callable = subprocess.run, stamp: Optional[Path] = None):
+    def __init__(self, cfg: dict, workdir: Path, runner: Callable = subprocess.run, stamp: Optional[Path] = None,
+                 stop: Optional[Callable[[], bool]] = None):
         self.cfg, self.workdir, self.runner = cfg, private_dir(workdir), runner
+        self.stop = stop                                  # (a day run's plan: asked to stop, no further call starts)
         self.stamp = stamp or (self.workdir / "last-request")
         self.calls: List[List[str]] = []
+        self._released = None                             # (monotonic) when this one let go of the lock last
+        self._held = None                                 # the lock file while ``hold`` holds it across several calls
+
+    def _take_lock(self):
+        """The platform CLI lock, waited for up to ``cli_lock_wait_seconds`` (``CliBusy`` past it: nothing has run);
+        a system without a file lock refuses (ToolError).  The open lock file; closing it lets go."""
+        if self.stop is not None and self.stop():
+            raise StopAsked("被要求停下（worker 停下或重启）：这条命令没跑")
+        path = Path(self.cfg.get("cli_lock") or worker_cli_lock())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if self._released is not None:                    # (a call of ours just ended: let a waiting job in)
+            time.sleep(self._gap_left())
+        handle = oscompat.open_lock(path)
+        wait = float(self.cfg.get("cli_lock_wait") or 3600)
+        deadline = time.monotonic() + wait
+        try:
+            while not oscompat.try_lock(handle):
+                if time.monotonic() >= deadline:
+                    raise CliBusy(f"平台命令行的锁一直没等到（等了 {wait:g} 秒，{path}：worker 的平台命令还在跑）：这条命令没跑")
+                time.sleep(CLI_LOCK_POLL_SEC)
+        except oscompat.LockUnavailable as e:
+            handle.close()
+            raise ToolError(f"这台电脑上拿不了平台命令行的锁（{e}）：什么都不做", EXIT_FAILED)
+        except BaseException:
+            handle.close()
+            raise
+        return handle
+
+    def _gap_left(self) -> float:
+        """How long to let go of the lock between two calls of ours: what the pacing wrapper would still wait before the
+        next request (the stamp: the last request's end in ms), at least CLI_LOCK_YIELD_MIN_SEC (more than a worker
+        job's 0.5 s between two looks at the lock: it always gets in) and at most CLI_LOCK_YIELD_SEC; 0 when there is no
+        stamp (no request was made through the wrappers: the fake node of the tests)."""
+        try:
+            last = float(self.stamp.read_text(encoding="utf-8").strip() or 0) / 1000.0
+        except (OSError, ValueError):
+            return 0.0
+        left = last + float(self.cfg["gap_seconds"]) - time.time()
+        return max(CLI_LOCK_YIELD_MIN_SEC, min(CLI_LOCK_YIELD_SEC, left))
+
+    @contextlib.contextmanager
+    def hold(self):
+        """The platform CLI lock across several calls (run's ``attempt`` line and the send it is written for: the card is
+        dated when the lock is had, never before a wait for it).  ``CliBusy`` when it is not had: nothing ran."""
+        if self._held is not None:
+            yield self
+            return
+        self._held = self._take_lock()
+        try:
+            yield self
+        finally:
+            self._held.close()
+            self._held = None
+            self._released = time.monotonic()
 
     def env(self, which: str) -> dict:
         env = dict(os.environ)
@@ -442,6 +686,7 @@ class Clis:
     def run(self, which: str, args: List[str], timeout: float) -> CliResult:
         wrapper = TOOL_DIR / ("paced-dy.mjs" if which == "dy" else "paced-jst.mjs")
         argv = [str(self.cfg["node"]), str(wrapper), *args]
+        handle = self._take_lock() if self._held is None else None    # (CliBusy: not run, not counted)
         self.calls.append(list(args))
         started = time.monotonic()
         try:
@@ -452,6 +697,10 @@ class Clis:
             out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")
             return CliResult(args, None, out, err, time.monotonic() - started, timed_out=True)
+        finally:
+            if handle is not None:
+                handle.close()
+                self._released = time.monotonic()
         return CliResult(args, done.returncode, done.stdout or "", done.stderr or "", time.monotonic() - started)
 
     def requests(self) -> Dict[str, int]:
@@ -466,6 +715,32 @@ class Clis:
         except OSError:
             pass
         return counts
+
+
+STATUS_PAUSE_MS, FOLLOW_PAUSE_MS, PORTRAIT_PAUSE_MS = 3000, 4000, 3000   # the --pause-ms of those reads (portrait: its default)
+
+
+def status_read(cfg: dict, clis: "Clis", ids: List[str], args_for: Callable[[List[str]], List[str]], timeout: float,
+                pause_ms: float) -> CliResult:
+    """``buyin author-invite-status`` for ``ids``, cut into calls of ``batch_fit`` creators (one search each, plus the
+    identity check and a status read a call): one answer as one call would give it (``creators`` in order, the week's
+    quotas once each).  The first call that does not answer whole is returned as it is (what it said, its exit code)."""
+    size = batch_fit(cfg, 1, 2, pause_ms, len(ids))
+    merged: dict = {"creators": [], "summary": {"weeklyQuotas": []}}
+    last: Optional[CliResult] = None
+    took = 0.0
+    for start in range(0, len(ids), size):
+        result = clis.run("dy", args_for(ids[start:start + size]), timeout)
+        if result.timed_out or result.exit_code != 0 or result.data is None:
+            return result
+        last, took = result, took + result.seconds
+        merged["creators"] += [c for c in result.data.get("creators") or [] if isinstance(c, dict)]
+        for q in (result.data.get("summary") or {}).get("weeklyQuotas") or []:
+            if isinstance(q, dict) and q not in merged["summary"]["weeklyQuotas"]:
+                merged["summary"]["weeklyQuotas"].append(q)
+    if last is None:
+        return CliResult([], 0, json.dumps(merged), "", 0.0)
+    return CliResult(last.argv, 0, json.dumps({**last.data, **merged}, ensure_ascii=False), last.stderr, took)
 
 
 def must_read(result: CliResult, what: str) -> dict:
@@ -487,10 +762,11 @@ class Ledger:
     """invites.jsonl：一行一件事，只追加、0600。``attempt`` 在执行之前写（并 fsync）：有 attempt、没有说明「没发出去」
     的 result 的抖音号，永远不再发——哪怕进程在两行之间死掉。"""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, clock: Callable = now_bjt):
         self.folder = private_dir(folder)
         self.path = folder / "invites.jsonl"
         self._lock_fd: Optional[int] = None
+        self.clock = clock                                # the time a line is written at (the day run's own clock)
 
     def lock(self) -> None:
         """The ledger's lock (one run at a time; follow skips a round while a run sends): a real lock on Windows too
@@ -528,7 +804,7 @@ class Ledger:
         return out
 
     def append(self, record: dict) -> dict:
-        rec = {"at": now_bjt().isoformat(timespec="seconds"), **record}
+        rec = {"at": self.clock().isoformat(timespec="seconds"), **record}
         fd = os.open(str(self.path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -739,14 +1015,19 @@ def find_creators(cfg: dict, clis: Clis) -> List[dict]:
                           ("sales_min", "--sales-min"), ("sales_max", "--sales-max")):
             if key in q:
                 args.append(f"{flag}={int(q[key])}")
-        args += [f"--page={int(q.get('page', 1))}", f"--pages={int(q.get('pages', 1))}", f"--expect-uid={cfg['jst_expect_uid']}"]
-        data = must_read(clis.run("jst", args, 600), "聚水潭找达人")
-        if data.get("stopped"):
-            # jst find hands back the pages it read before a later page was rate-limited, with exit 0: that is a wall all the same
-            raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL)
-        for r in data.get("rows") or []:
-            if isinstance(r, dict):
-                rows.append(r)
+        first, pages = int(q.get("page", 1)), int(q.get("pages", 1))
+        step = batch_fit(cfg, 1, 0, 0, pages)              # (one request a page; its account check is local)
+        for page in range(first, first + pages, step):
+            n = min(step, first + pages - page)
+            data = must_read(clis.run("jst", [*args, f"--page={page}", f"--pages={n}", f"--expect-uid={cfg['jst_expect_uid']}"], 600),
+                             "聚水潭找达人")
+            if data.get("stopped"):
+                # jst find hands back the pages it read before a later page was rate-limited, with exit 0: a wall all the same
+                raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL)
+            got = [r for r in data.get("rows") or [] if isinstance(r, dict)]
+            rows += got
+            if not got:                                    # (the list ended before these pages)
+                break
     return rows
 
 
@@ -781,7 +1062,7 @@ def early_status(cfg: dict, clis: Clis, batch: List[str], stubs: Dict[str, dict]
     进清单前再查按钮）。回这一批里要到聚水潭查的抖音号（原来的先后）。
     76 / 77 / 79、核对不了登录：和进清单前那一次一样立刻停（``StopRun``）。别的出错、超时、读不懂：这一批和后面的都照以前的先后，
     这份清单不再先查（``status_failed`` 写着为什么，清单的 notes 里说一次）——不悄悄去掉谁。"""
-    result = clis.run("dy", plan_status_args(cfg, batch), 900)
+    result = status_read(cfg, clis, batch, lambda ids: plan_status_args(cfg, ids), 900, STATUS_PAUSE_MS)
     if result.exit_code in STOP_EXITS or result.unverifiable():
         must_read(result, "抖音先查邀约状态")
     if result.timed_out or result.exit_code != 0 or result.data is None:
@@ -964,10 +1245,19 @@ def brand_view(entry) -> dict:
 
 
 def brand_portraits(cfg: dict, clis: Clis, ids: List[str], state: dict) -> Dict[str, dict]:
-    """问一批达人的品牌集中度（只读，一次调用），回 {抖音号: 回答里她那一项}（只有找到的）。问不了的时候回 {}、记进 ``state``，
+    """问一批达人的品牌集中度（只读；按 ``batch_fit`` 切成几次调用，每次拿平台命令行的锁不超过 cli_lock_hold_seconds），回 {抖音号: 回答里她那一项}（只有找到的）。问不了的时候回 {}、记进 ``state``，
     之后整份清单不再问（不知道的达人留在清单里、标「品牌集中度不知道」）：命令行没有这条命令（``missing``，旧的 douyin-engineering）、
     限流 76（``stopped``：也不再问别的抖音请求）、别的出错或超时（``failed``）。登录失效 77、不是这家店 79、核对不了登录：和别的
     读命令一样立刻停（``StopRun``）。``state["requests"]`` 加上这次的平台请求（照放慢包装的请求记录数）。"""
+    found: Dict[str, dict] = {}
+    size = batch_fit(cfg, 2, 1, PORTRAIT_PAUSE_MS, len(ids))   # (a search and a read each: calls short enough for the lock)
+    for start in range(0, len(ids), size):
+        found.update(_brand_portraits(cfg, clis, ids[start:start + size], state))
+    return found
+
+
+def _brand_portraits(cfg: dict, clis: Clis, ids: List[str], state: dict) -> Dict[str, dict]:
+    """One call of ``brand_portraits``."""
     if not ids or not state["on"] or state["missing"] or state["stopped"] or state["failed"]:
         return {}
     before = clis.requests().get("dy", 0)
@@ -1136,7 +1426,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         ask = [c["aweme_id"] for c in chunk if c["aweme_id"] not in early]
         by_id: Dict[str, dict] = {}
         if ask:
-            data = must_read(clis.run("dy", plan_status_args(cfg, ask), 900), "抖音查邀约状态")
+            data = must_read(status_read(cfg, clis, ask, lambda ids: plan_status_args(cfg, ids), 900, STATUS_PAUSE_MS),
+                             "抖音查邀约状态")
             by_id = {c.get("awemeId"): c for c in data.get("creators") or [] if isinstance(c, dict)}
             for q in (data.get("summary") or {}).get("weeklyQuotas") or []:
                 if isinstance(q, dict) and q not in quotas:
@@ -1388,8 +1679,11 @@ def load_plan(path: str) -> dict:
 def card_status(cfg: dict, clis: Clis, aweme: str) -> Optional[int]:
     """Her button now (``buyin author-invite-status``, read-only): 1 = 邀约带货 (no card from us), 2 / 3 / 4 … = a card is
     there; None = could not tell (the read failed, or the search did not find her)."""
-    result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={aweme}", "--pause-ms=4000",
-                             f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 600)
+    try:
+        result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={aweme}", "--pause-ms=4000",
+                                 f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 600)
+    except CliBusy:                                        # (not looked: it may have gone out)
+        return None
     if result.exit_code != 0 or result.data is None:
         return None
     for c in result.data.get("creators") or []:
@@ -1401,7 +1695,13 @@ def card_status(cfg: dict, clis: Clis, aweme: str) -> Optional[int]:
 
 def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *, limit: Optional[int] = None,
              only: Optional[set] = None, sleep: Callable = time.sleep, uniform: Callable = random.uniform,
-             clock: Callable = now_bjt) -> dict:
+             clock: Callable = now_bjt, order: Optional[List[str]] = None, until: Optional[datetime] = None,
+             stop: Optional[Callable[[], bool]] = None) -> dict:
+    """Send the cards of ``plan`` (see the module's doc).  The day run's three (``day``; the command line has none):
+    ``order``, these 抖音号 of the plan in this order (as ``only`` does for a set, which keeps the plan's order);
+    ``until``, no card is begun at or after this moment (``stopped`` then has ``"until": True``); ``stop``, True when
+    the run is asked to stop: no card is begun then (``"stop": True``), the one in hand is finished first (its send,
+    its result line, the look at her button)."""
     if confirm != plan.get("plan_id"):
         raise ToolError(f"--confirm 要写这份清单的编号 {plan.get('plan_id')}（用户同意的是哪一份，就写哪一份）", EXIT_USAGE)
     try:
@@ -1423,10 +1723,22 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         if missing:
             raise ToolError(f"--only 里有清单上没有的抖音号：{'、'.join(missing[:10])}", EXIT_USAGE)
         creators = [c for c in creators if c.get("aweme_id") in only]
+    if order is not None:                                    # the day run's order (its picks: best first)
+        by = {c.get("aweme_id"): c for c in creators}
+        missing = [a for a in order if a not in by]
+        if missing:
+            raise ToolError(f"清单上没有这些抖音号：{'、'.join(missing[:10])}", EXIT_USAGE)
+        creators = [by[a] for a in dict.fromkeys(order)]
     for index, creator in enumerate(creators):
         aweme = creator.get("aweme_id")
         if limit is not None and len(summary["sent"]) >= limit:
             summary["stopped"] = {"why": f"这次只发 {limit} 位（--limit）", "at": index}
+            break
+        if until is not None and clock() >= until:
+            summary["stopped"] = {"why": UNTIL_WHY, "at": index, "until": True}
+            break
+        if stop is not None and stop():
+            summary["stopped"] = {"why": STOP_WHY, "at": index, "stop": True}
             break
         if not isinstance(aweme, str) or not AWEME_ID.match(aweme):
             summary["skipped"].append({"aweme_id": aweme, "why": "抖音号格式不对"})
@@ -1448,8 +1760,19 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         if not first:
             sleep(uniform(*cfg["wait_between"]))
         first = False
+        if until is not None and clock() >= until:            # (after the wait as well: no card begun past it)
+            summary["stopped"] = {"why": UNTIL_WHY, "at": index, "until": True}
+            break
+        if stop is not None and stop():
+            summary["stopped"] = {"why": STOP_WHY, "at": index, "stop": True}
+            break
         args = invite_args(cfg, plan, creator)
-        preview = clis.run("dy", args, 600)
+        try:
+            preview = clis.run("dy", args, 600)
+        except CliBusy as e:                               # (the worker's platform command ran long: nothing ran here)
+            summary["stopped"] = {"why": f"预览 {aweme}：{e}", "at": index}
+            ledger.append({"event": "stop", "plan_id": plan["plan_id"], "aweme_id": aweme, "phase": "preview", "why": "cli lock"})
+            break
         if preview.exit_code in STOP_EXITS:
             summary["stopped"] = {"why": f"预览 {aweme}：{STOP_EXITS[preview.exit_code]}", "at": index, "exit": preview.exit_code}
             ledger.append({"event": "stop", "plan_id": plan["plan_id"], "aweme_id": aweme, "phase": "preview", "exit": preview.exit_code})
@@ -1486,10 +1809,20 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         # what the preview said of the card: each product's sample (免费申样 / 买样) and the CLI's warnings (免费申样 ticked for a 买样 product …)
         samples = {str(p.get("productId")): p.get("sample") for p in preview.data.get("products") or [] if isinstance(p, dict) and p.get("productId")}
         warnings = [str(x)[:300] for x in preview.data.get("warnings") or []][:5]
-        ledger.append({"event": "attempt", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme,
-                       "products": [creator["products"]["main"], *creator["products"]["extras"]], "commission_rate": plan["settings"]["commission_rate"],
-                       "rights": plan["settings"]["rights"], "samples": samples, "warnings": warnings, "category": creator.get("category")})
-        done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
+        try:
+            # the platform CLI lock first, then the attempt line, then the send with the lock still held: a card is dated
+            # when it can go, never before a wait for the lock; a lock not had (CliBusy) attempted nothing (an older
+            # run's ``NOT_RUN`` result lines still read as not sent)
+            with clis.hold():
+                ledger.append({"event": "attempt", "attempt": attempt, "plan_id": plan["plan_id"], "aweme_id": aweme,
+                               "products": [creator["products"]["main"], *creator["products"]["extras"]],
+                               "commission_rate": plan["settings"]["commission_rate"], "rights": plan["settings"]["rights"],
+                               "samples": samples, "warnings": warnings, "category": creator.get("category")})
+                done = clis.run("dy", [*args, "--expect-status=1", "--expect-popwindow=-1", "--execute"], 900)
+        except CliBusy as e:
+            summary["skipped"].append({"aweme_id": aweme, "outcome": None, "sent": False, "why": f"没发（没记 attempt）：{e}"})
+            summary["stopped"] = {"why": f"发送 {aweme}：{e}。这位没发，重跑会发她", "at": index}
+            break
         answer = (((done.data or {}).get("items") or [{}])[0] or {}) if done.data else {}
         outcome = answer.get("outcome") if done.data else None
         writes = (done.data or {}).get("platformWrites") if done.data else None
@@ -1585,6 +1918,306 @@ def run_markdown(summary: dict) -> str:
     return out.getvalue()
 
 
+# ── picks: who of the plans is sent (the day run) ────────────────────────────
+# Each creator of a still valid plan gets one of four decisions with its reason: send, late (sent after every send),
+# held (a person decides) or out.  The rules are make_only.py's (creator-invites/bin, 2026-11-10 … 11-18: the operator's
+# decisions one by one), ported unchanged with their values in ``picks`` (DEFAULT_PICKS), then the ones read by eye on
+# 2026-11-19 (proposals the operator still has to confirm): own label, one brand at 90 %+, company accounts, brand
+# unknown held (after one more look-up, ``recheck_brands``), the LV2 group held, late ones last.
+
+DECISIONS = ("send", "late", "held", "out")
+PICK_GROUPS = ("dy", "lv3", "jst", "lv2")                  # make_only's files, in the order they were sent
+PORTRAITS = "portraits.json"
+_CJK = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_NOT_NAME = re.compile("[^a-z0-9\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")   # spaces, dots, separators, emoji …
+
+
+def _num(value) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _wan(n: float) -> str:
+    """10000 → 「1万」, 300000 → 「30万」, 5000 → 「5000」: a threshold as make_only's reasons wrote it."""
+    return f"{n / 10000:g}万" if n >= 10000 else f"{n:g}"
+
+
+def sales_wan(c: dict) -> Optional[float]:
+    """A plan row's 月销 band, its lower end in 万 (「25万~50万」 → 25, 「1000万以上」 → 1000); None when unknown
+    (make_only ``sales_floor``)."""
+    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*万", str(c.get("sales30d") or ""))
+    return float(m.group(1)) if m else None
+
+
+def portraits_path(cfg: dict) -> Path:
+    return Path(os.path.expanduser(cfg["picks"]["portraits_file"])) if cfg["picks"]["portraits_file"] else (
+        cfg["home"] / "portraits" / PORTRAITS)
+
+
+def load_portraits(path: Path) -> Dict[str, dict]:
+    """{抖音号: her ``buyin author-portrait`` entry}: what earlier look-ups found (brand_check.py's file); {} when there is
+    none or it cannot be read."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_portraits(path: Path, found: Dict[str, dict]) -> None:
+    """``found`` merged into the file (written whole, then moved into place; 0600)."""
+    store = load_portraits(path)
+    store.update(found)
+    tmp = Path(str(path) + ".tmp")
+    private_dir(Path(path).parent)
+    private_write(tmp, json.dumps(store, ensure_ascii=False))
+    os.replace(str(tmp), str(path))
+
+
+def pick_brand(c: dict, portraits: Dict[str, dict]):
+    """(largest brand's share in %, its name, her largest second-level category): from the plan's fields, else from the
+    portraits (a look-up after the plan); None where unknown (make_only ``brand_view``)."""
+    share, name, cat = _num(c.get("brand_top_share")), c.get("brand_top"), None
+    p = portraits.get(str(c.get("aweme_id"))) or {}
+    named = [b for b in p.get("brandTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
+    if share is None and named:
+        top = max(named, key=lambda b: _num(b.get("ratio")) or 0)
+        share, name = round(100 * (_num(top.get("ratio")) or 0), 1), top.get("name")
+    cats = [b for b in p.get("secondCategoryTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
+    if cats:
+        cat = max(cats, key=lambda b: _num(b.get("ratio")) or 0).get("name")
+    return share, (str(name) if name else None), (str(cat) if cat else None)
+
+
+def brand_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
+    """make_only ``brand_out`` (the operator 2026-11-13): one main brand keeps a creator out only when it is hats /
+    accessories or her main goods are not clothing."""
+    share, _, cat = pick_brand(c, portraits)
+    if share is None or share < picks["one_brand_min"]:
+        return ""
+    if cat is not None:
+        if any(w in cat for w in picks["accessory_words"]):
+            return "一个牌子而且主卖配饰/箱包"
+        if "服装" not in cat:
+            return "一个牌子而且主卖的不是服装"
+        return ""
+    main = str(c.get("category_goods") or "").split("/")[0]     # no category reading: the plan's first goods category
+    if main and "服饰内衣" not in main:
+        return "一个牌子而且主卖的不是服装"
+    return ""
+
+
+def why_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
+    """make_only ``why_out``: why a creator of a plan is not sent ("" = she may be), with ``picks``' values."""
+    lv, fans = int(_num(c.get("level")) or 0), _num(c.get("fans")) or 0
+    flags = " ".join(str(f) for f in c.get("flags") or [])
+    if "可能自己做帽子" in flags:
+        return "像自己做帽子"
+    why = brand_out(c, picks, portraits)
+    if why:
+        return why
+    cg = str(c.get("category_goods") or "")
+    if cg not in ("", "None") and "服饰内衣" not in cg:
+        return "不卖服饰"
+    if picks["sells_other"] and re.search(picks["sells_other"], str(c.get("nickname") or ""), re.I):
+        return "名字像专卖鞋/珠宝"
+    if lv < picks["min_level"]:
+        return f"LV{picks['min_level'] - 1}-"
+    if lv == 2:
+        price2 = _num(c.get("avg_price"))
+        if price2 is None or price2 < picks["lv2_price_min"]:
+            return f"LV2件单价<{picks['lv2_price_min']:g}"
+        if (sales_wan(c) or 0) < picks["lv2_sales_min"]:
+            return f"LV2月销不到{picks['lv2_sales_min']:g}万"
+    if fans < picks["fans_min"]:
+        return f"粉丝<{_wan(picks['fans_min'])}"
+    if fans < picks["fans_need_sales_below"] and str(c.get("sales30d")) in ("", "None", "无数据"):
+        return f"粉丝{_wan(picks['fans_min']).rstrip('万')}-{_wan(picks['fans_need_sales_below'])}没有月销数据"
+    if lv >= picks["crowd_out_level"] and c.get("fans_crowd") in picks["out_crowds"]:
+        return "人群"
+    female = _num(c.get("female_share"))
+    if female is not None and female < picks["female_min"]:
+        return f"女粉<{picks['female_min']:g}%"
+    price = _num(c.get("avg_price"))
+    if price is not None and price < picks["price_min"]:
+        return f"件单价<{picks['price_min']:g}"
+    if c.get("source") == "聚水潭":
+        if price is not None and price >= picks["jst_price_max"]:
+            return f"聚水潭件单价≥{picks['jst_price_max']:g}"
+        if fans < picks["jst_fans_min"]:
+            return f"聚水潭粉丝<{_wan(picks['jst_fans_min'])}"
+    return ""
+
+
+def pick_score(c: dict) -> int:
+    """make_only ``score`` (2026-11-14): by what the creators who really sold our hats look like."""
+    fans = _num(c.get("fans")) or 0
+    band = str(c.get("fans_price") or "")
+    s = 2 if band.startswith("500") else 1 if band.startswith("200-500") else 0
+    crowd = c.get("fans_crowd")
+    s += 2 if crowd in ("资深中产", "精致妈妈") else 1 if crowd == "都市银发" else 0
+    s += 1 if c.get("channel") == "直播" else 0
+    s += 1 if 100000 <= fans < 1000000 else 0
+    s += 1 if any(w in str(c.get("category_goods")) for w in ("鞋靴箱包", "配饰")) else 0
+    price = _num(c.get("avg_price"))
+    s += 1 if price is not None and 200 <= price < 400 else 0
+    return s
+
+
+def is_late(c: dict, picks: dict) -> bool:
+    """make_only ``late`` (2026-11-18): the kinds that rarely answer a card go last."""
+    price = _num(c.get("avg_price"))
+    return ((_num(c.get("fans")) or 0) >= picks["late_fans"] or int(_num(c.get("level")) or 0) == picks["late_level"]
+            or (price is not None and price >= picks["late_price"]))
+
+
+def pick_group(c: dict) -> str:
+    """make_only's files: lv2, jst (found by 聚水潭 alone), lv3 (LV3 and lower), dy (LV4 and higher)."""
+    lv = int(_num(c.get("level")) or 0)
+    return "lv2" if lv == 2 else "jst" if c.get("source") == "聚水潭" else ("lv3" if lv < 4 else "dy")
+
+
+def _fold(text) -> str:
+    return unicodedata.normalize("NFKC", str(text or "")).casefold()
+
+
+def label_key(text) -> str:
+    """A name as rule (a) compares it: case and width folded (NFKC), only its CJK characters and Latin letters / digits
+    kept (spaces, dots, 「·」「｜」, emoji … dropped: 「K 9 MODA」 and 「K9 MODA｜阿桃」 meet)."""
+    return _NOT_NAME.sub("", _fold(text))
+
+
+def _enough(key: str) -> bool:
+    """A name long enough to say whose it is: 2 CJK characters or 3 Latin letters; a name of digits only never."""
+    if not key or key.isdigit():
+        return False
+    return len(_CJK.findall(key)) >= 2 or len(re.findall(r"[a-z]", key)) >= 3
+
+
+def own_label_match(brand, nickname, generic=()) -> str:
+    """Rule (a)'s strict match: the brand's WHOLE name (or it without the ``generic`` words: 家、服饰、studio …) appears in
+    the nickname, both as ``label_key`` makes them; a part that starts or ends with a Latin letter / digit must not run
+    on into more letters / digits of the nickname (「elle」 in 「michelle」 is no match: a whole run only).  The part that
+    matched, "" when none does."""
+    nick = label_key(nickname)
+    full = label_key(brand)
+    stripped = full
+    for word in generic:
+        w = label_key(word)
+        if w:
+            stripped = stripped.replace(w, "")
+    for key in dict.fromkeys([full, stripped]):
+        if not _enough(key):
+            continue
+        at = nick.find(key)
+        while at >= 0:
+            before = nick[at - 1] if at > 0 else ""
+            after = nick[at + len(key)] if at + len(key) < len(nick) else ""
+            if not (re.match(r"[a-z0-9]", key[0]) and re.match(r"[a-z0-9]", before)) and \
+                    not (re.match(r"[a-z0-9]", key[-1]) and re.match(r"[a-z0-9]", after)):
+                return key
+            at = nick.find(key, at + 1)
+    return ""
+
+
+def proposal_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> tuple:
+    """(rule, why) of the rules read by eye on 2026-11-19 that keep her out (b one brand at 90 %+, a her own label,
+    c a company account); ("", "") when none does."""
+    share, name, _ = pick_brand(c, portraits)
+    if share is not None and picks["single_brand_out"] and share >= picks["single_brand_out"]:
+        return "single_brand_out", f"近 30 天 {share:g}% 是同一个牌子（{name or '?'}）：只带一个牌子"
+    if share is not None and name and picks["own_label_min"] and share >= picks["own_label_min"]:
+        token = own_label_match(name, c.get("nickname"), picks["own_label_generic"])
+        if token:
+            return "own_label", f"她自己的牌子：卖得最多的「{name}」占 {share:g}%，她的名字里就有「{token}」"
+    m = re.search(picks["company_words"], str(c.get("nickname") or "")) if picks["company_words"] else None
+    if m:
+        return "company", f"像公司号（名字里有「{m.group(0)}」）"
+    return "", ""
+
+
+def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), asked_again=frozenset()) -> tuple:
+    """(decision, rule, why) for one creator of a plan; ``asked_again``: the ones whose brand concentration this day
+    run asked for once more already."""
+    aweme = str(c.get("aweme_id") or "")
+    late = is_late(c, picks)
+    if aweme in drop_ids:
+        return "out", "drop_ids", "手动排除（rules.drop_ids）"
+    if aweme in picks["force_ids"]:
+        return ("late" if late else "send"), "force_ids", "运营指定要发（picks.force_ids）"
+    why = why_out(c, picks, portraits)
+    if why:
+        return "out", "make_only", why
+    rule, why = proposal_out(c, picks, portraits)
+    if rule:
+        return "out", rule, why
+    if picks["hold_brand_unknown"] and pick_brand(c, portraits)[0] is None:
+        if aweme in asked_again:
+            return "held", "brand_unknown", "品牌集中度问了两次都不知道（百应没给品牌列表）：要人看"
+        return "held", "brand_unknown", "品牌集中度不知道：稍后再问一次百应"
+    if picks["hold_lv2"] and pick_group(c) == "lv2":
+        return "held", "lv2", "LV2：不单独发，要人定"
+    if late:
+        return "late", "late", "最后发（粉丝 100 万以上 / LV5 / 件单价 600 以上的很少回卡）"
+    return "send", "", ""
+
+
+def pick_day(plans: List[dict], never: set, picks: dict, portraits: Dict[str, dict], *, drop_ids=(),
+             asked_again=frozenset()) -> dict:
+    """The decisions for every creator of ``plans`` (earlier plans first; a creator of an earlier plan is left out of
+    the later ones, as make_only did) and the send order: the ones to send of the earlier plans first, inside a plan
+    make_only's groups in turn (dy, lv3, jst, then lv2 when it is not held) and the higher score first; then the late
+    ones the same way.  A creator the ledger says never again is ``out`` (rule ``ledger``).
+    ``{"decisions": {抖音号: {...}}, "order": [抖音号, …]}``."""
+    decisions: Dict[str, dict] = {}
+    rows = []
+    for rank, plan in enumerate(plans):
+        for index, c in enumerate(plan.get("creators") or []):
+            aweme = c.get("aweme_id") if isinstance(c, dict) else None
+            if not isinstance(aweme, str) or not aweme or aweme in decisions:
+                continue
+            entry = {"plan_id": plan.get("plan_id"), "nickname": str(c.get("nickname") or ""), "level": c.get("level"),
+                     "group": pick_group(c), "score": pick_score(c), "late": is_late(c, picks)}
+            if aweme in never:
+                entry.update(decision="out", rule="ledger", why="台账里发过（或不知道发出去没有）：不再发")
+            else:
+                decision, rule, why = decide(c, picks, portraits, drop_ids=drop_ids, asked_again=asked_again)
+                entry.update(decision=decision, rule=rule, why=why)
+            decisions[aweme] = entry
+            rows.append((rank, index, aweme, entry))
+    groups = {g: i for i, g in enumerate(PICK_GROUPS)}
+    order = []
+    for wanted in ("send", "late"):
+        chosen = [r for r in rows if r[3]["decision"] == wanted]
+        chosen.sort(key=lambda r: (r[0], groups[r[3]["group"]], -r[3]["score"], r[1]))
+        order += [r[2] for r in chosen]
+    return {"decisions": decisions, "order": order}
+
+
+def recheck_brands(cfg: dict, clis: Clis, ids: List[str], path: Path) -> dict:
+    """R4: the brand concentration of ``ids`` asked once more (brand_check.py: read-only ``buyin author-portrait``
+    through the pacing wrapper, STATUS_BATCH at a time, no more after a refusal, a rate limit or an error); what it
+    found is kept in the portraits file.  77 / 79 / a login it cannot check stop (StopRun), as everywhere."""
+    state = {"on": True, "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0, "missing": False, "stopped": None,
+             "failed": None}
+    found: Dict[str, dict] = {}
+    busy = ""
+    for start in range(0, len(ids), STATUS_BATCH):
+        try:
+            found.update(brand_portraits(cfg, clis, ids[start:start + STATUS_BATCH], state))
+        except CliBusy as e:                               # (what was found so far is kept)
+            busy = str(e)
+            break
+        if state["missing"] or state["stopped"] or state["failed"]:
+            break
+    if found:
+        save_portraits(path, found)
+    why = busy or (brand_notes(state) or [""])[0]
+    return {"asked": list(ids), "found": sorted(found), "calls": state["calls"], "requests": state["requests"], "why": why}
+
+
 # ── follow: who answered a card ──────────────────────────────────────────────
 # 发过卡的达人，百应按钮从 2「继续沟通 · 待回复」变成 4「已建联」（她回了）或 3「已拒绝」时，在这台 Mac 上弹通知，叫运营去百应
 # 「合作消息」看（用户 2026-10-29：「达人要我们加她微信，我能及时看到吗」→ Mac 弹通知）。只读：每位一次搜索 + 每 20 位一次状态读
@@ -1627,20 +2260,31 @@ def mac_notify(title: str, text: str, runner: Callable = subprocess.run) -> None
         sys.stderr.write(f"[follow] 弹不出通知：{e}\n")
 
 
-def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clock: Callable = now_bjt, err=None) -> None:
+def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clock: Callable = now_bjt, err=None,
+                     tell: Optional[Callable[[str], tuple]] = None) -> None:
     """``follow``'s notice where there is no macOS notification to show it (Windows): one line on stderr (the window of
     start-follow.cmd), one line appended to follow-alerts.jsonl in the ledger folder (0600), and ``missed`` gets it
-    (follow then exits ``EXIT_NOT_SHOWN``).  The texts as ``mac_notify`` would show them."""
+    (follow then exits ``EXIT_NOT_SHOWN``).  The texts as ``mac_notify`` would show them.  ``tell`` (the config's
+    ``relay_config``): the notice goes to the admin's WeChat through the bot too (抖音号 by their last 4 characters);
+    told there, it is no longer missed (the line says ``"wechat": true``)."""
     err = err or sys.stderr
-    err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}）\n")
+    told = False
+    if tell is not None:
+        try:
+            told, _ = tell(mask_awemes(f"{title[:120]}：{text[:400]}", ledger.never_again()))
+        except Exception:                                  # (telling never keeps follow from writing its state)
+            told = False
+    where = "已发到管理员微信" if told else f"这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}"
+    err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（{where}）\n")
     err.flush()
     fd = os.open(str(ledger.folder / FOLLOW_ALERTS), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400]}
+        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400], **({"wechat": True} if told else {})}
         os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
     finally:
         os.close(fd)
-    missed.append(title)
+    if not told:
+        missed.append(title)
 
 
 def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = now_bjt,
@@ -1677,11 +2321,16 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
     due = [aweme for _, aweme in sorted(due)][:cfg["follow_max"]]
     summary = {"checked": len(due), "changes": [], "waiting": 0, "problem": None}
     if due:
-        result = clis.run("dy", ["buyin", "author-invite-status", f"--aweme-id={','.join(due)}", "--names", "--pause-ms=4000",
-                                 f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 1800)
+        busy = ""
+        try:
+            result = status_read(cfg, clis, due, lambda ids: ["buyin", "author-invite-status", f"--aweme-id={','.join(ids)}", "--names",
+                                                              f"--pause-ms={FOLLOW_PAUSE_MS}", f"--expect-shop-id={cfg['dy_expect_shop_id']}",
+                                                              "--no-open"], 1800, FOLLOW_PAUSE_MS)
+        except CliBusy as e:                               # (the worker's platform command ran long: asked next round)
+            busy, result = str(e), CliResult([], None, "", "", 0.0)
         if result.exit_code != 0 or result.data is None:
-            why = (LOGIN_HINT if result.unverifiable() else STOP_EXITS.get(result.exit_code)
-                   or ("命令行超时" if result.timed_out else f"命令行退出码 {result.exit_code}：{result.said()[:160]}"))
+            why = busy or (LOGIN_HINT if result.unverifiable() else STOP_EXITS.get(result.exit_code)
+                           or ("命令行超时" if result.timed_out else f"命令行退出码 {result.exit_code}：{result.said()[:160]}"))
             summary["problem"] = why
             problem = state.get("problem") or {}
             last = _when(problem.get("notified_at"))
@@ -1728,7 +2377,775 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
     return summary
 
 
+# ── day: the whole routine as one command ────────────────────────────────────
+# What an agent session did by hand every day until 2026-11-19 (creator-invites/bin: seen_ids.py, the day's config with
+# the 聚水潭 list moved on, plan --count 300, make_only.py, the picks read by eye, brand_check.py, the rolling-24-hour
+# count, round.py's rounds): ``run_day``.  The plan once a day (never twice unless --replan), the picks of the still
+# valid plans by ``pick_day``, the cards by ``run_plan`` itself (its per-card safety unchanged), inside the hours and
+# under the rolling cap, then the report.  Sending only with the config's ``day.send``.  One day run at a time
+# (day.lock); a state file a day (``day-YYYYMMDD.json``, 0600) says which step is done, so a restarted run goes on.
+
+DAY_DIR = "day"
+EXIT_DAY_BUSY = 4                                          # another day run holds the day lock (the worker looks again later)
+TELL_TRIES_MAX = 6                                         # a day report the bot did not take: tried this often (runs, --tell-again)
+STOP_WHY = "被要求停下（worker 停下或重启）：手上那张卡做完了"   # run_plan's stop at ``stop`` (the day run's)
+# How a day ended (state ``ended.kind``).  These end the day for good: a later start the same day sends nothing unless a
+# person asks with --resume (the worker's start never does).
+BLOCKING_ENDS = ("stopped",)
+LEDGER_BUSY_SEC = 60                                       # another run holds the ledger: looked at again this often
+WINDOW_MARGIN_SEC = 60                                     # a card leaves the rolling 24 h this long after its 24 hours
+REPORT_HELD_MAX = 6                                        # held creators named in the WeChat report
+
+
+def day_folder(cfg: dict) -> Path:
+    return private_dir(cfg["home"] / DAY_DIR)
+
+
+class DayLock:
+    """One day run at a time (``<home>/day/day.lock``: oscompat's lock, msvcrt on Windows)."""
+
+    def __init__(self, folder: Path):
+        self.path = folder / "day.lock"
+        self.fd: Optional[int] = None
+
+    def __enter__(self):
+        fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            taken = oscompat.try_lock(fd)
+        except oscompat.LockUnavailable as e:
+            os.close(fd)
+            raise ToolError(f"这台电脑上拿不了 day 的锁（{e}）：什么都不做", EXIT_FAILED)
+        if not taken:
+            os.close(fd)
+            raise ToolError(f"另一个 day 正在跑（{self.path}）：这次不跑", EXIT_DAY_BUSY)
+        self.fd = fd
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            oscompat.unlock(self.fd)
+            os.close(self.fd)
+            self.fd = None
+        return False
+
+
+def new_day_state(day) -> dict:
+    return {"kind": "creator-invite-day", "version": 1, "date": day.isoformat(), "plans": [], "plan": None,
+            "brand_retry": None, "picks": {}, "tried": {}, "sent": [], "undelivered": 0, "probed": False, "batches": 0,
+            "ended": None, "reported": ""}
+
+
+def load_day_state(path: Path, day) -> dict:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return new_day_state(day)
+    if not isinstance(state, dict) or state.get("kind") != "creator-invite-day" or state.get("date") != day.isoformat():
+        return new_day_state(day)
+    return {**new_day_state(day), **state}
+
+
+def save_day_state(path: Path, state: dict) -> None:
+    state["updated_at"] = now_bjt().isoformat(timespec="seconds")
+    tmp = Path(str(path) + ".tmp")
+    private_write(tmp, json.dumps(state, ensure_ascii=False, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def _plan_time(plan: dict, path: Path) -> Optional[datetime]:
+    moment = _when(plan.get("created_at"))
+    if moment is None:
+        try:
+            moment = datetime.fromtimestamp(path.stat().st_mtime, BJT)
+        except OSError:
+            return None
+    return moment
+
+
+def seen_ids(plans_dir: Path, now: datetime, days: float, first: str = "") -> tuple:
+    """seen_ids.py: the 抖音号 a new plan need not look up again — the creators and spare ones of every plan of the last
+    ``days`` days, and the excluded ones of those whose id is ``first`` or later ("" = every one).
+    ``(ids, plans, plans with their excluded ones)``."""
+    seen: set = set()
+    plans = with_excluded = 0
+    for f in sorted(plans_dir.glob("plan-P*.json")):
+        try:
+            plan = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        moment = _plan_time(plan, f) if isinstance(plan, dict) else None
+        if moment is None or now - moment > timedelta(days=days):
+            continue
+        plans += 1
+        rows = list(plan.get("creators") or []) + [c for c in plan.get("spare") or [] if isinstance(c, dict)]
+        if f.stem[len("plan-"):] >= first:
+            rows += plan.get("excluded") or []
+            with_excluded += 1
+        seen |= {str(c.get("aweme_id") or "") for c in rows if isinstance(c, dict)} - {""}
+    return seen, plans, with_excluded
+
+
+def _query_key(q: dict) -> str:
+    return json.dumps({k: v for k, v in q.items() if k != "page"}, sort_keys=True, ensure_ascii=False)
+
+
+def day_queries(cfg: dict, folder: Path) -> List[dict]:
+    """The 聚水潭 searches of today's plan: as the config has them, each one's ``page`` moved on by the pages the earlier
+    plans read (``day.advance_pages``; the day's config used to be copied with the list 5 pages on).  A search changed
+    in the config starts again from its own ``page``; past page 500 (the CLI's limit) too."""
+    queries = [dict(q) for q in cfg["find"]["queries"]]
+    if not cfg["day"]["advance_pages"]:
+        return queries
+    try:
+        cursor = json.loads((folder / "cursor.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cursor = {}
+    known = cursor.get("next") if isinstance(cursor, dict) and isinstance(cursor.get("next"), dict) else {}
+    for q in queries:
+        page = known.get(_query_key(q))
+        if isinstance(page, int) and not isinstance(page, bool) and 1 <= page <= 500:
+            q["page"] = page
+    return queries
+
+
+def advance_queries(folder: Path, queries: List[dict]) -> None:
+    """After a plan: where each of its searches goes on next time (``day_queries``)."""
+    nxt = {}
+    for q in queries:
+        page = int(q.get("page", 1)) + int(q.get("pages", 1))
+        nxt[_query_key(q)] = page if page <= 500 else 1
+    private_write(folder / "cursor.json", json.dumps({"next": nxt}, ensure_ascii=False, indent=1) + "\n")
+
+
+def day_window(cfg: dict, day) -> tuple:
+    """The sending hours of ``day`` (a date, or a moment: its Beijing date) as two moments; never across midnight
+    (``day.hours`` ends at 24 at the latest), so a run still alive the next day sends nothing on its old state."""
+    if isinstance(day, datetime):
+        day = day.astimezone(BJT).date()
+    base = datetime(day.year, day.month, day.day, tzinfo=BJT)
+    start, end = cfg["day"]["hours"]
+    return base + timedelta(hours=start), base + timedelta(hours=end)
+
+
+def rolling_cap(cfg: dict) -> int:
+    """day.rolling_cap, never above the tool's own daily_cap (when one is set)."""
+    cap = cfg["day"]["rolling_cap"]
+    return min(cap, cfg["daily_cap"]) if cfg["daily_cap"] else cap
+
+
+def window_times(ledger: Ledger, since: datetime) -> List[datetime]:
+    """When the cards of the rolling window went (sent or not known; ``sent_since`` counts the same ones), oldest first;
+    one whose time cannot be read is not here (``sent_since`` counts it: never under)."""
+    out = []
+    for a in ledger._attempts().values():
+        if a["sent"] is False:
+            continue
+        at = _when(a.get("at"))
+        if at is not None and at >= since:
+            out.append(at)
+    return sorted(out)
+
+
+def ledger_day(ledger: Ledger, day) -> dict:
+    """The cards of one day (Beijing time) in the ledger: sent (or not known), of them verified, not delivered, not known."""
+    attempts: Dict[str, dict] = {}
+    for rec in ledger.records():
+        if rec.get("event") == "attempt" and rec.get("attempt"):
+            at = _when(rec.get("at"))
+            if at is not None and at.astimezone(BJT).date() == day:
+                attempts[rec["attempt"]] = {"sent": None, "outcome": None}
+        elif rec.get("event") == "result" and rec.get("attempt") in attempts:
+            attempts[rec["attempt"]].update(sent=rec.get("sent"), outcome=rec.get("outcome"))
+    vals = list(attempts.values())
+    return {"sent": sum(1 for a in vals if a["sent"] is not False),
+            "verified": sum(1 for a in vals if a["outcome"] in CONFIRMED_OUTCOMES),
+            "not_delivered": sum(1 for a in vals if a["outcome"] == NOT_DELIVERED),
+            "unknown": sum(1 for a in vals if a["sent"] is None)}
+
+
+def day_plans(cfg: dict, folder: Path, now: datetime) -> tuple:
+    """The plans whose creators may still be sent: every plan a day run made (its state files) and ``day.also_plans``,
+    not older than ``plan_max_age_days`` and with the card's settings of now (run would refuse them), oldest first.
+    ``(plans, problems)``: problems = what is wrong with the ones left out."""
+    ids: List[str] = []
+    for f in sorted(folder.glob("day-*.json")):
+        try:
+            state = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for pid in (state.get("plans") or []) if isinstance(state, dict) else []:
+            if isinstance(pid, str) and PLAN_ID.match(pid) and pid not in ids:
+                ids.append(pid)
+    ids += [pid for pid in cfg["day"]["also_plans"] if pid not in ids]
+    plans, problems = [], []
+    for pid in ids:
+        path = cfg["home"] / "plans" / f"plan-{pid}.json"
+        try:
+            plan = load_plan(str(path))
+        except ToolError:
+            problems.append(f"清单 {pid} 读不了")
+            continue
+        moment = _plan_time(plan, path)
+        if moment is None or now - moment > timedelta(days=cfg["plan_max_age_days"]):
+            continue                                       # (an old one is no problem: it has had its days)
+        s = plan.get("settings") or {}
+        if s.get("commission_rate") != cfg["commission_rate"] or s.get("rights") != cfg["rights"]:
+            problems.append(f"清单 {pid} 的专属佣金或权益和现在的配置不一样：不发它的人")
+            continue
+        plans.append((moment, plan))
+    plans.sort(key=lambda p: p[0])
+    return [p for _, p in plans], problems
+
+
+def _tail(aweme) -> str:
+    """A 抖音号 as the admin's WeChat sees it: its last 4 characters."""
+    aweme = str(aweme or "")
+    return aweme if len(aweme) <= 4 else "…" + aweme[-4:]
+
+
+class DayRun:
+    """One ``invite.py day``: the steps of the module's ``day`` section, on ``state`` (saved after each step).
+    ``stopping()``: True when the run is asked to stop (the worker stops or restarts): the card in hand is finished,
+    no other begins; ``nap(seconds)``: the run's own waits (cut short by a stop), never the ones inside a card."""
+
+    def __init__(self, cfg: dict, ledger: Ledger, *, send: bool, replan: bool = False, resume: bool = False,
+                 runner: Callable = subprocess.run, sleep: Callable = time.sleep, uniform: Callable = random.uniform,
+                 clock: Callable = now_bjt, err=None, tell: Optional[Callable[[str], tuple]] = None,
+                 stopping: Callable[[], bool] = lambda: False, nap: Optional[Callable] = None):
+        self.cfg, self.ledger, self.send, self.replan, self.resume = cfg, ledger, send, replan, resume
+        self.runner, self.sleep, self.uniform, self.clock = runner, sleep, uniform, clock
+        self.stopping, self.nap = stopping, nap or sleep
+        self.err = err or sys.stderr
+        self.tell = tell                                    # the report to the admin's WeChat: (told, why)
+        self.folder = day_folder(cfg)
+        self.day = clock().astimezone(BJT).date()
+        self.path = self.folder / f"day-{self.day:%Y%m%d}.json"
+        self.state = load_day_state(self.path, self.day)
+        self.portraits_path = portraits_path(cfg)
+        self.clis = Clis(cfg, self.folder / f"work-{self.day:%Y%m%d}", runner=runner, stamp=ledger.folder / "last-request")
+        self.plans: List[dict] = []
+        self.picked: dict = {"decisions": {}, "order": []}
+
+    def save(self) -> None:
+        save_day_state(self.path, self.state)
+
+    def say(self, text: str) -> None:
+        self.err.write(f"[day] {self.clock().astimezone(BJT):%H:%M} {text}\n")
+        self.err.flush()
+
+    # ── the steps ──────────────────────────────────────────────────────────
+
+    def run(self) -> dict:
+        before = self.state.get("ended") or {}
+        blocked = before.get("kind") in BLOCKING_ENDS and not self.resume
+        if not blocked:
+            if self.resume and before.get("kind") in BLOCKING_ENDS:
+                self.state.update(undelivered=0, probed=False, resumed_at=self.clock().isoformat(timespec="seconds"))
+            self.state["ended"] = None
+        self.state.update(send=self.send, started_at=self.state.get("started_at") or self.clock().isoformat(timespec="seconds"))
+        self.save()
+        try:
+            if not blocked and not self.stopping() and (self.replan or not (self.state.get("plan") or {}).get("plan_id")):
+                self.make_plan()
+            self.pick()
+            if blocked:
+                self.say(f"今天已经停了：{before.get('why')}（要接着发：人看过以后跑 day --resume）")
+            elif self.stopping():
+                self.end(STOP_WHY, kind="interrupted")
+            elif not self.send:
+                self.brand_retry()
+                self.end("发卡开关关着（day.send）：只出清单、挑人，一张卡都没发", kind="off")
+            elif self.clock() >= day_window(self.cfg, self.day)[1]:
+                self.end(f"清单出来的时候已经过了今天的发卡时段（{self.cfg['day']['hours'][1]}:00）：今天不发，留到明天", kind="hours")
+            else:
+                self.send_cards()
+        except StopRun as e:
+            self.end(str(e), exit_code=e.exit_code if e.exit_code in STOP_EXITS else EXIT_FAILED, kind="stopped")
+        return self.report(blocked=blocked)
+
+    def make_plan(self) -> None:
+        """seen_ids.py, the day's searches, plan --count; the plan's file in <home>/plans, as plan writes it."""
+        now = self.clock()
+        plans_dir = private_dir(self.cfg["home"] / "plans")
+        seen, n_plans, n_excluded = seen_ids(plans_dir, now, self.cfg["day"]["seen_days"], self.cfg["day"]["seen_excluded_from"])
+        seen |= skip_ids(self.cfg)
+        seen_file = self.folder / f"seen-{self.day:%Y%m%d}.txt"
+        private_write(seen_file, f"# invite.py day {now:%Y-%m-%d %H:%M}: {n_plans} plans ({n_excluded} with their excluded ones)\n"
+                      + "".join(a + "\n" for a in sorted(seen)))
+        queries = day_queries(self.cfg, self.folder)
+        cfg = {**self.cfg, "find": {**self.cfg["find"], "queries": queries, "dy_skip_file": str(seen_file)}}
+        clis = Clis(cfg, plans_dir / f"work-{now:%Y%m%d-%H%M%S}", runner=self.runner, stamp=self.ledger.folder / "last-request",
+                    stop=self.stopping)
+        self.say(f"出清单（--count {self.cfg['day']['count']}，看过的 {len(seen)} 位不再查）")
+        try:
+            plan = build_plan(cfg, clis, self.ledger, self.cfg["day"]["count"], moment=now)
+        except StopAsked:
+            self.say("出清单的时候被要求停下：下次接着出")
+            return
+        except StopRun:
+            self.state["plan"] = {"failed": "清单没出成：平台说停", "at": now.isoformat(timespec="seconds")}
+            self.save()
+            raise
+        except ToolError as e:
+            self.state["plan"] = {"failed": f"清单没出成：{e}", "at": now.isoformat(timespec="seconds")}
+            self.save()
+            self.say(str(self.state["plan"]["failed"]))
+            return
+        paths = write_plan(plan, plans_dir)
+        if self.cfg["day"]["advance_pages"]:
+            advance_queries(self.folder, queries)
+        self.state["plans"] = [*self.state.get("plans", []), plan["plan_id"]]
+        self.state["plan"] = {"plan_id": plan["plan_id"], "file": str(paths["json"]), "at": self.clock().isoformat(timespec="seconds"),
+                              "creators": len(plan["creators"]), "spare": len(plan.get("spare") or []),
+                              "excluded": len(plan["excluded"]), "found": (plan.get("douyin") or {}).get("found", 0),
+                              "brand_stopped": (plan.get("brand") or {}).get("stopped"), "notes": plan.get("notes") or [],
+                              "seen": len(seen), "pages": [q.get("page", 1) for q in queries], "requests": plan.get("requests")}
+        self.save()
+        self.say(f"清单 {plan['plan_id']}：{len(plan['creators'])} 位")
+
+    def pick(self) -> None:
+        """``pick_day`` over the still valid plans; the decisions kept in the state (for the report and a restart)."""
+        self.plans, problems = day_plans(self.cfg, self.folder, self.clock())
+        asked = set(((self.state.get("brand_retry") or {}).get("asked")) or [])
+        self.picked = pick_day(self.plans, self.ledger.never_again(), self.cfg["picks"], load_portraits(self.portraits_path),
+                               drop_ids=set(self.cfg["rules"]["drop_ids"]), asked_again=asked)
+        self.state["picks"] = self.picked["decisions"]
+        self.state["plan_problems"] = problems
+        self.state["plans_used"] = [p["plan_id"] for p in self.plans]
+        self.save()
+
+    def brand_retry_due(self) -> Optional[datetime]:
+        """When the held ones whose brand concentration nobody knows are asked for once more (R4: once a day,
+        ``day.brand_retry_minutes`` after the plan); None when there is nobody to ask, or it was done."""
+        if self.state.get("brand_retry"):
+            return None
+        if not any(d["decision"] == "held" and d["rule"] == "brand_unknown" for d in self.picked["decisions"].values()):
+            return None
+        since = _when((self.state.get("plan") or {}).get("at")) or _when(self.state.get("started_at")) or self.clock()
+        return since + timedelta(minutes=self.cfg["day"]["brand_retry_minutes"])
+
+    def brand_retry(self) -> bool:
+        """The look-up of ``brand_retry_due`` once its time has come (never waited for here); True when it asked."""
+        due = self.brand_retry_due()
+        if due is None or self.clock() < due:
+            return False
+        ids = [a for a, d in self.picked["decisions"].items() if d["decision"] == "held" and d["rule"] == "brand_unknown"]
+        self.say(f"再问一次 {len(ids)} 位的品牌集中度")
+        done = recheck_brands(self.cfg, self.clis, ids, self.portraits_path)
+        self.state["brand_retry"] = {**done, "at": self.clock().isoformat(timespec="seconds")}
+        self.save()
+        self.pick()
+        return True
+
+    def queue(self) -> List[str]:
+        never = self.ledger.never_again()
+        tried = self.state.get("tried") or {}
+        return [a for a in self.picked["order"] if a not in never and a not in tried]
+
+    def free_slots(self, now: datetime) -> tuple:
+        """(free slots in the rolling 24 hours, cards in it, the moment the oldest of them leaves it or None)."""
+        cap = rolling_cap(self.cfg)
+        since = now - timedelta(hours=24)
+        in_window = self.ledger.sent_since(since)
+        times = window_times(self.ledger, since)
+        nxt = times[0] + timedelta(hours=24, seconds=WINDOW_MARGIN_SEC) if times else None
+        return cap - in_window, in_window, nxt
+
+    def send_cards(self) -> None:
+        """The cards, inside the hours of the state's day and the rolling 24 hours, by ``run_plan`` (its per-card safety
+        as it is).  The free slots are counted again under the ledger lock, right before the cards, from the ledger as
+        it is then (a round by hand in between is counted)."""
+        cfg, day = self.cfg, self.cfg["day"]
+        start, end = day_window(cfg, self.day)
+        cap = rolling_cap(cfg)
+        attempted_before = False
+        while True:
+            if self.stopping():
+                return self.end(STOP_WHY, kind="interrupted")
+            now = self.clock()
+            if now >= end:
+                return self.end(f"{UNTIL_WHY}（{day['hours'][1]}:00）", kind="hours")
+            if now < start:
+                self.say(f"等到 {day['hours'][0]}:00 再发")
+                self.nap((start - now).total_seconds())
+                continue
+            if self.brand_retry():
+                continue
+            queue = self.queue()
+            due = self.brand_retry_due()
+            if not queue and due is not None and due < end:    # (the second look may still find some to send)
+                self.say(f"等到 {due.astimezone(BJT):%H:%M} 再问一次品牌集中度")
+                self.nap(max((due - now).total_seconds(), 1))
+                continue
+            if not queue:
+                return self.end("今天能发的都发了" if self.state["sent"] else "清单里没有能发的人", kind="done")
+            free, in_window, nxt = self.free_slots(now)
+            if free <= 0:
+                if nxt is None or nxt >= end:
+                    return self.end(f"滚动 24 小时里已经 {in_window} 张（上限 {cap}），到 {day['hours'][1]}:00 腾不出位置", kind="window")
+                self.say(f"24 小时里已经 {in_window} 张，等到 {nxt.astimezone(BJT):%H:%M} 再发")
+                self.nap(max((nxt - now).total_seconds(), 1))
+                continue
+            probing = self.state["undelivered"] == 1 and not self.state["probed"]
+            if probing:
+                after = (_when(self.state.get("undelivered_at")) or now) + timedelta(minutes=day["undelivered_wait_minutes"])
+                if now < after:
+                    self.say(f"一张卡没送到：等到 {after.astimezone(BJT):%H:%M} 再试一张")
+                    self.nap((after - now).total_seconds())
+                    continue
+            plan_id = self.picked["decisions"][queue[0]]["plan_id"]
+            ids = []
+            for a in queue:
+                if self.picked["decisions"][a]["plan_id"] != plan_id:
+                    break
+                ids.append(a)
+            plan = next(p for p in self.plans if p["plan_id"] == plan_id)
+            if attempted_before:
+                self.sleep(self.uniform(*cfg["wait_between"]))
+            if self.stopping():
+                continue
+            try:
+                self.ledger.lock()
+            except ToolError as e:
+                if e.exit_code != EXIT_USAGE:
+                    raise
+                self.say("另一个 run 在用台账：过一分钟再看")
+                self.nap(LEDGER_BUSY_SEC)
+                continue
+            try:
+                free, _, _ = self.free_slots(self.clock())     # (again, with the ledger as it is now)
+                if free <= 0:
+                    continue
+                summary = run_plan(cfg, plan, plan_id, self.clis, self.ledger, limit=1 if probing else free, order=ids,
+                                   until=end, sleep=self.sleep, uniform=self.uniform, clock=self.clock, stop=self.stopping)
+            except StopRun:
+                raise
+            except ToolError as e:                       # (this plan cannot be sent from now: its people wait)
+                for a in ids:
+                    self.state["tried"][a] = f"这份清单发不了：{e}"
+                self.save()
+                continue
+            finally:
+                self.ledger.unlock()
+            attempted_before = True
+            if self.record(summary, 1 if probing else free):
+                return
+
+    def record(self, summary: dict, limit: int) -> bool:
+        """What one ``run_plan`` did, into the state; True when the day ends here (``end`` was called)."""
+        self.state["batches"] += 1
+        at = self.clock().isoformat(timespec="seconds")
+        for x in summary["sent"]:
+            self.state["sent"].append({"aweme_id": x["aweme_id"], "outcome": x.get("outcome"), "at": at})
+        for x in summary["skipped"] + summary["conflicts"]:
+            if x.get("outcome") != NOT_DELIVERED and x.get("aweme_id") and "没记 attempt" not in str(x.get("why") or ""):
+                self.state["tried"][x["aweme_id"]] = str(x.get("why") or x.get("outcome") or "跳过")[:200]
+        if summary["sent"] and self.state["undelivered"] == 1:
+            self.state["probed"] = True                     # the card after an undelivered one went out
+        self.save()
+        stopped = summary.get("stopped")
+        if not stopped:
+            return False
+        if stopped.get("until"):
+            self.end(f"{UNTIL_WHY}（{self.cfg['day']['hours'][1]}:00）", kind="hours")
+            return True
+        if stopped.get("stop"):
+            self.end(STOP_WHY, kind="interrupted")
+            return True
+        if stopped.get("why") == f"这次只发 {limit} 位（--limit）":
+            return False
+        last = summary["skipped"][-1] if summary["skipped"] else {}
+        if last.get("outcome") == NOT_DELIVERED:
+            self.state["undelivered"] += 1
+            self.state["undelivered_at"] = at
+            self.save()
+            if self.state["undelivered"] >= 2:
+                self.end(f"今天第二张没送到的卡：今天不再发（{stopped['why']}）", kind="stopped")
+                return True
+            self.say("一张卡没送到（平台收下了请求却没发卡）：等一会儿再试一张")
+            return False
+        self.end(stopped["why"], exit_code=stopped.get("exit") if stopped.get("exit") in STOP_EXITS else None, kind="stopped")
+        return True
+
+    def end(self, why: str, exit_code: Optional[int] = None, kind: str = "done") -> None:
+        """How the day ended (``kind``: off, hours, done, window, interrupted, or stopped: a platform stop, the second
+        undelivered card, a card whose fate is not known …, which ends the day for good, BLOCKING_ENDS)."""
+        self.state["ended"] = {"why": str(why)[:400], "at": self.clock().isoformat(timespec="seconds"), "exit": exit_code,
+                               "kind": kind}
+        self.save()
+        self.say(f"今天停在：{why}")
+
+    # ── the report ─────────────────────────────────────────────────────────
+
+    def counts(self) -> dict:
+        decisions = self.state.get("picks") or {}
+        by: Dict[str, int] = {k: 0 for k in DECISIONS}
+        done = 0
+        for d in decisions.values():
+            if d.get("rule") == "ledger":
+                done += 1                                   # (sent before: counted apart, not as 「不发」)
+            else:
+                by[d["decision"]] = by.get(d["decision"], 0) + 1
+        never = self.ledger.never_again()
+        tried = self.state.get("tried") or {}
+        left = [a for a in self.picked["order"] if a not in never and a not in tried]
+        now = self.clock()
+        return {"by_decision": by, "done": done, "left": len(left), "today": ledger_day(self.ledger, self.day),
+                "this_run": len(self.state.get("sent") or []), "rolling": self.ledger.sent_since(now - timedelta(hours=24)),
+                "cap": rolling_cap(self.cfg), "week": self.ledger.sent_this_week(now), "weekly_cap": self.cfg["weekly_cap"]}
+
+    def report(self, blocked: bool = False) -> dict:
+        counts = self.counts()
+        decisions = self.state.get("picks") or {}
+        held = [(a, d) for a, d in decisions.items() if d["decision"] == "held"]
+        outs: Dict[str, int] = {}
+        for d in decisions.values():
+            if d["decision"] == "out":
+                outs[d["why"]] = outs.get(d["why"], 0) + 1
+        plan = self.state.get("plan") or {}
+        ended = self.state.get("ended") or {}
+        lines = [f"# 邀约卡 {self.day:%Y-%m-%d}（invite.py day）", ""]
+        if plan.get("plan_id"):
+            lines.append(f"- 清单 {plan['plan_id']}：进清单 {plan.get('creators', 0)} 位（备选 {plan.get('spare', 0)}、没进 {plan.get('excluded', 0)}；"
+                         f"抖音那边找到 {plan.get('found', 0)} 位，看过的 {plan.get('seen', 0)} 位不再查）")
+            for note in plan.get("notes") or []:
+                lines.append(f"  - {note}")
+        else:
+            lines.append(f"- 清单：{plan.get('failed') or '今天没出新清单'}")
+        lines.append(f"- 一起挑的清单：{'、'.join(self.state.get('plans_used') or []) or '没有'}")
+        for p in self.state.get("plan_problems") or []:
+            lines.append(f"  - {p}")
+        by = counts["by_decision"]
+        lines.append(f"- 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
+                     + (f"（另 {counts['done']} 位台账里发过）" if counts["done"] else ""))
+        retry = self.state.get("brand_retry")
+        if retry:
+            lines.append(f"- 品牌集中度又问了 {len(retry.get('asked') or [])} 位，查到 {len(retry.get('found') or [])} 位"
+                         + (f"（{retry['why']}）" if retry.get("why") else ""))
+        t = counts["today"]
+        lines.append(f"- 今天台账里发出 {t['sent']} 张（核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道发出去没有 {t['unknown']}；"
+                     f"这次 day 发的 {counts['this_run']}）")
+        lines.append(f"- 滚动 24 小时 {counts['rolling']} 张（上限 {counts['cap']}）；本周 {counts['week']} / {counts['weekly_cap']}")
+        lines.append(f"- 停在：{ended.get('why') or '还在跑'}")
+        if ended.get("kind") in BLOCKING_ENDS:
+            lines.append("- **今天不再发**：平台说停、第二张没送到、或者有一张不知道发出去没有，要人看过；接着发：invite.py day --resume")
+        lines.append(f"- 留到下次的：{counts['left']} 位")
+        if held:
+            lines += ["", "## 等人定的", ""]
+            for a, d in held:
+                lines.append(f"- {d['nickname']}（{a}，{d['plan_id']}）：{d['why']}")
+        if self.state.get("tried"):
+            lines += ["", "## 今天试过、跳过的", ""]
+            for a, why in self.state["tried"].items():
+                lines.append(f"- {a}：{why}")
+        if outs:
+            lines += ["", "## 不发的原因", ""]
+            for why, n in sorted(outs.items(), key=lambda x: -x[1]):
+                lines.append(f"- {why}：{n} 位")
+        text = "\n".join(lines) + "\n"
+        path = self.folder / f"report-{self.day:%Y%m%d}.md"
+        private_write(path, text)
+        wechat = mask_awemes(self.wechat_text(counts, held, ended, plan), set(decisions) | self.ledger.never_again()
+                             | set(self.state.get("tried") or {}))
+        fingerprint = json.dumps([ended.get("why"), counts["today"], counts["left"]], sort_keys=True, ensure_ascii=False)
+        told, why_not = False, ""
+        if ended.get("kind") != "interrupted" and fingerprint != self.state.get("told_fp"):
+            self.state.update(report_fp=fingerprint, report_text=wechat)
+            told, why_not = self.tell_pending()
+            if not told:
+                self.err.write(f"[day] [日报] {wechat}\n（没发到微信：{why_not}；日报文件 {path}）\n")
+                self.err.flush()
+        exit_code = 0 if blocked else (ended.get("exit") or 0)
+        return {"date": self.day.isoformat(), "plan_id": plan.get("plan_id"), "plan_failed": plan.get("failed"),
+                "picks": by, "sent_today": counts["today"]["sent"], "this_run": counts["this_run"], "left": counts["left"],
+                "rolling_24h": counts["rolling"], "week": counts["week"], "stopped": ended.get("why"),
+                "ended": ended.get("kind"), "blocked": blocked, "exit": exit_code, "report": str(path), "told": told,
+                **({"not_told": why_not} if why_not else {})}
+
+    def tell_pending(self) -> tuple:
+        """The report waiting to be told (``report_text`` of ``report_fp``) to the admin's WeChat: at most TELL_TRIES_MAX
+        tries for one report, over this run, later runs of the day and ``--tell-again``.  ``(told, why not)``."""
+        fp, text = self.state.get("report_fp"), self.state.get("report_text")
+        if not fp or not text or fp == self.state.get("told_fp"):
+            return False, ""
+        tries = dict(self.state.get("tell_tries") or {})
+        if tries.get(fp, 0) >= TELL_TRIES_MAX:
+            return False, f"试过 {TELL_TRIES_MAX} 次都没发到微信：不再试，看日报文件"
+        if self.tell is None:
+            return False, "没配 relay_config：日报只写在文件里"
+        try:
+            told, why = self.tell(text)
+        except Exception as e:                             # (telling never stops the day)
+            told, why = False, f"{type(e).__name__}: {e}"
+        if told:
+            self.state.update(told_fp=fp, told=True)
+        else:
+            tries[fp] = tries.get(fp, 0) + 1
+            self.state.update(told=False, tell_tries=tries)
+        self.save()
+        return told, why
+
+    def wechat_text(self, counts: dict, held: list, ended: dict, plan: dict) -> str:
+        """The admin's WeChat message: counts and reasons; nicknames (public 抖音 names) yes, 抖音号 only by their last
+        4 characters, never a contact."""
+        by, t = counts["by_decision"], counts["today"]
+        lines = [f"邀约卡日报 {self.day:%m-%d}" + ("" if self.send else "（发卡开关关着）")]
+        lines.append(f"· 清单：{plan['plan_id']} 进清单 {plan.get('creators', 0)} 位" if plan.get("plan_id")
+                     else f"· 清单：{plan.get('failed') or '今天没出新清单'}")
+        lines.append(f"· 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
+                     + (f"（另 {counts['done']} 位发过）" if counts["done"] else ""))
+        lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")
+        lines.append(f"· 24 小时 {counts['rolling']}/{counts['cap']}，本周 {counts['week']}/{counts['weekly_cap']}")
+        lines.append(f"· 停在：{str(ended.get('why') or '还在跑')[:120]}")
+        if ended.get("kind") in BLOCKING_ENDS:
+            lines.append("· 今天不再发：要人看过，接着发用 day --resume")
+        if counts["left"]:
+            lines.append(f"· 留到下次 {counts['left']} 位")
+        if held:
+            lines.append("· 等人定：" + "；".join(f"{d['nickname'][:12]}（{_tail(a)}）{d['why'][:24]}" for a, d in held[:REPORT_HELD_MAX])
+                         + (f"；另 {len(held) - REPORT_HELD_MAX} 位见日报" if len(held) > REPORT_HELD_MAX else ""))
+        return "\n".join(lines)
+
+
+# ── telling the admin in WeChat (the bot's POST /relay/notify) ─────────────────
+
+NOTIFY_FEATURE = "admin_notify:1"                          # src/relay/service.py's
+NOTIFY_MAX_CHARS = 1000
+
+
+def relay_settings(path: str) -> dict:
+    """The worker's config.json as tools/claude_relay/worker.py reads it for the relay: ``relay_url`` and the token
+    (``token_file`` when set; RELAY_URL / RELAY_TOKEN in the environment win).  ToolError when it has neither."""
+    try:
+        raw = json.loads(Path(os.path.expanduser(path)).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise ToolError(f"读不了 worker 的 config.json（{path}）：{e}")
+    raw = raw if isinstance(raw, dict) else {}
+    token = str(raw.get("token") or "")
+    if raw.get("token_file") and not os.environ.get("RELAY_TOKEN"):
+        try:
+            token = Path(os.path.expanduser(str(raw["token_file"]))).read_text(encoding="utf-8-sig").strip()
+        except OSError as e:
+            raise ToolError(f"读不了 token_file：{e}")
+    url = str(os.environ.get("RELAY_URL") or raw.get("relay_url") or "").rstrip("/")
+    token = os.environ.get("RELAY_TOKEN") or token
+    if not url or not token:
+        raise ToolError(f"{path} 里没有 relay_url 和 token")
+    return {"url": url, "token": token}
+
+
+def tell_admin(relay: dict, text: str, *, source: str = "invite", timeout: float = 20) -> tuple:
+    """One short text to the admin's own WeChat chat through the bot (POST /relay/notify), when the bot offers it
+    (GET /relay/health ``features`` has NOTIFY_FEATURE: its CLAUDE_RELAY_NOTIFY).  ``(told, why not)``; nothing is
+    retried here (the bot retries WeChat itself)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # (as the worker: no proxy to the bot)
+
+    def call(path: str, body: Optional[dict] = None):
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(relay["url"] + path, data=data, method="GET" if body is None else "POST")
+        req.add_header("Authorization", f"Bearer {relay['token']}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except ValueError:
+                return e.code, {}
+    try:
+        status, health = call("/relay/health")
+        features = health.get("features") if isinstance(health, dict) else None
+        if status != 200 or not isinstance(features, list) or NOTIFY_FEATURE not in features:
+            return False, ("机器人没打开管理员通知（Windows 的 .env 里 CLAUDE_RELAY_NOTIFY=on，重启机器人）" if status == 200
+                           else f"问机器人出错（HTTP {status}）")
+        status, answer = call("/relay/notify", {"text": text[:NOTIFY_MAX_CHARS], "source": source})
+    except (OSError, ValueError) as e:
+        return False, f"连不上机器人（{relay['url']}）：{e}"
+    except Exception as e:                                  # (an answer that is no HTTP, …: telling never raises)
+        return False, f"机器人那边答的不对（{relay['url']}）：{type(e).__name__}: {str(e)[:120]}"
+    if status == 202:
+        return True, ""
+    return False, f"机器人没收下（HTTP {status}{'：' + str(answer.get('why') or answer.get('error')) if isinstance(answer, dict) else ''}）"
+
+
+def admin_teller(path: str, source: str) -> Optional[Callable[[str], tuple]]:
+    """``tell(text) -> (told, why not)`` through the worker config.json at ``path``; None when there is none."""
+    if not path:
+        return None
+
+    def tell(text: str) -> tuple:
+        try:
+            return tell_admin(relay_settings(path), text, source=source)
+        except ToolError as e:
+            return False, str(e)
+        except Exception as e:                              # (never raises: a day's report, follow's alert go on without it)
+            return False, f"{type(e).__name__}: {str(e)[:160]}"
+    return tell
+
+
+def mask_awemes(text: str, ids) -> str:
+    """``text`` with each of these 抖音号 by its last 4 characters (the admin's WeChat sees no whole one)."""
+    for aweme in sorted({str(a) for a in ids if a}, key=len, reverse=True):
+        text = text.replace(aweme, _tail(aweme))
+    return text
+
+
+_STOP_ASKED = threading.Event()                           # ``day`` asked to stop (SIGTERM to its process, or the stop file)
+
+
+def _terminated(signum, frame):
+    """``day`` told to stop (SIGTERM to its own process: the worker stops or restarts): the card in hand is finished
+    (its command, its result line, the look at her button), then the run ends; the worker kills it only after waiting."""
+    _STOP_ASKED.set()
+
+
+def stop_check(stop_file: str, since: float) -> Callable[[], bool]:
+    """``stopping()`` of a day run: SIGTERM came (``_terminated``), or ``stop_file`` (the worker's way on Windows, where
+    no signal reaches another process) was touched after the run started (as the worker's restart files are read)."""
+    def stopping() -> bool:
+        if _STOP_ASKED.is_set():
+            return True
+        if stop_file:
+            try:
+                return os.stat(stop_file).st_mtime >= since
+            except OSError:
+                return False
+        return False
+    return stopping
+
+
 # ── command line ─────────────────────────────────────────────────────────────
+
+def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Callable, clock: Callable, stdout) -> int:
+    """``invite.py day``: one day run (DayRun) under the day lock; its summary as JSON on stdout.  ``--tell-again``: only
+    the report the admin's WeChat did not take yet (exit EXIT_NOT_SHOWN while it still is not told and may be tried)."""
+    ledger = Ledger(Path(args.ledger_dir).expanduser() if args.ledger_dir else cfg["home"], clock=clock)
+    send = cfg["day"]["send"] and not args.no_send
+    tell = admin_teller(args.relay_config or cfg["relay_config"], "invite-day")
+    _STOP_ASKED.clear()
+    stopping = stop_check(args.stop_file or "", time.time())
+    nap = ((lambda seconds: _STOP_ASKED.wait(max(seconds, 0))) if sleep is time.sleep else sleep)
+    before = signal.signal(signal.SIGTERM, _terminated)
+    try:
+        with DayLock(day_folder(cfg)):
+            run = DayRun(cfg, ledger, send=send, replan=args.replan, resume=args.resume, runner=runner, sleep=sleep,
+                         uniform=uniform, clock=clock, tell=tell, stopping=stopping, nap=nap)
+            if args.tell_again:
+                told, why = run.tell_pending()
+                pending = (run.state.get("report_fp") and run.state.get("report_fp") != run.state.get("told_fp")
+                           and (run.state.get("tell_tries") or {}).get(run.state["report_fp"], 0) < TELL_TRIES_MAX)
+                stdout.write(json.dumps({"told": told, "pending": bool(pending), **({"why": why} if why else {})},
+                                        ensure_ascii=False) + "\n")
+                return EXIT_NOT_SHOWN if pending else EXIT_OK
+            summary = run.run()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    stdout.write(json.dumps(summary, ensure_ascii=False, indent=1) + "\n")
+    return summary["exit"] if summary["exit"] in STOP_EXITS or summary["exit"] == EXIT_FAILED else EXIT_OK
+
 
 def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run, sleep: Callable = time.sleep,
          uniform: Callable = random.uniform, clock: Callable = now_bjt, stdout=None) -> int:
@@ -1754,6 +3171,16 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
     p_follow.add_argument("--config", required=True)
     p_follow.add_argument("--ledger-dir")
     p_follow.add_argument("--no-notify", action="store_true", help="只打印，不弹通知")
+    p_day = sub.add_parser("day", help="每天一条命令：找人、出清单、挑人，配置 day.send 开着时在滚动 24 小时里发卡，写日报")
+    p_day.add_argument("--config", required=True)
+    p_day.add_argument("--no-send", action="store_true", help="只出清单、挑人、写日报，一张卡都不发（不管 day.send）")
+    p_day.add_argument("--replan", action="store_true", help="今天已经出过清单了也再出一份")
+    p_day.add_argument("--ledger-dir")
+    p_day.add_argument("--relay-config", help="worker 的 config.json：日报经机器人发到管理员微信（不写就用配置的 relay_config）")
+    p_day.add_argument("--resume", action="store_true",
+                       help="今天因为平台说停、第二张没送到这些停了以后，人看过了，接着发（worker 起的从不带它）")
+    p_day.add_argument("--tell-again", action="store_true", help="只把还没发到微信的日报再发一次（worker 用）")
+    p_day.add_argument("--stop-file", help="这个文件在 day 开始以后被碰过就当成被要求停下（worker 用；Windows 上没有信号）")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -1764,6 +3191,8 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
                                      "never_again": len(ledger.never_again()), "unknown": ledger.unknown()}, ensure_ascii=False, indent=1) + "\n")
             return EXIT_OK
         check_clis(cfg)
+        if args.command == "day":
+            return day_main(cfg, args, runner=runner, sleep=sleep, uniform=uniform, clock=clock, stdout=stdout)
         if args.command == "follow":
             try:
                 ledger.lock()                                    # 正在发卡（run 拿着锁）就这次不查
@@ -1779,7 +3208,8 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
             elif MAC_NOTIFY:
                 notify = lambda title, text: mac_notify(title, text, runner)       # noqa: E731
             else:
-                notify = lambda title, text: notice_not_shown(ledger, title, text, missed, clock=clock)   # noqa: E731
+                tell = admin_teller(cfg["relay_config"], "invite-follow")
+                notify = lambda title, text: notice_not_shown(ledger, title, text, missed, clock=clock, tell=tell)   # noqa: E731
             try:
                 moment = clock()
                 clis = Clis(cfg, ledger.folder / "follow-work" / moment.strftime("%Y%m%d"), runner=runner, stamp=ledger.folder / "last-request")
