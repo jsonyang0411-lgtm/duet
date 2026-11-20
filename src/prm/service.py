@@ -136,7 +136,8 @@ from .friend_add_wechat import FriendAddWechat
 from .page_alerts import LOGIN_OP as ALERT_LOGIN_OP, PageAlerts, dy_reason, jst_reason
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
-from .wechat_review import WechatReview, admin_problem, hats_of, preview_stamp
+from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, hats_of, outdated_edits,
+                            preview_stamp)
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
@@ -874,6 +875,7 @@ EVENT_NAMES = {
     "friend_add_link": "关联抖音号", "creator_unlinked": "取消关联抖音号",
     GROUP_EVENT: "三方群", BOSS_EVENT: "老板拉群介绍", "draft_note": "改起草备注",
     "photo_confirm": "对过图了", "photo_unconfirm": "撤销「对过图了」",
+    OUTDATED_EDIT: "过时的草稿照运营在微信里改的话发出",
 }
 # 三方群 (src/prm/three_party.py): the console's deal actions (「拉三方群」, 「先试一下」, 「建好了」, 「没建成」) and how the
 # deal's record names each step
@@ -1087,6 +1089,10 @@ def event_out(ev: dict) -> dict:
         # 退样单 (jst.return_order): its number and status are the result an operator looks for
         name = (f"{name}：聚水潭退样单 {detail['return_order_no']}"
                 + (f"（{detail['return_status']}）" if detail.get("return_status") else ""))
+    elif ev["kind"] == OUTDATED_EDIT and detail.get("packet"):
+        # 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20): what went out is the draft's record
+        name = (f"#{detail['packet']} 已过时，照运营在微信里改的话发出"
+                + (f"（顶替了新的草稿 #{detail['replaced']}）" if detail.get("replaced") else ""))
     elif ev["kind"] == "commission_covered" and detail.get("item"):
         name = f"商品 {detail['item']} 邀约卡开过 {detail.get('rate')}% 专属佣金，当作开好"
     elif ev["kind"] == "night_send" and detail.get("packet"):
@@ -1962,7 +1968,7 @@ class PrmService:
             check=self.edit_problem, lines=self._packet_lines, parts=lambda text: len(reply_parts(text, self._reply_parts)),
             aim=lambda packet: self._aim(packet, wait=True), relay_store=relay.store, local=self._local,
             skew=self._clock_low, written=written_state, files_root=getattr(relay, "files_dir", None),
-            opening_auto=self._opening_auto_sec > 0)
+            opening_auto=self._opening_auto_sec > 0, outdated=self.send_outdated)
         # 合作单指令 (PRM_WECHAT_COMMANDS, default off; src/prm/admin_commands.py): the console's deal buttons typed in the
         # admin's chat, 「做手卡 <达人>」 … (Bot._wire_friend_adds hands them over from src/admin.py while it is on)
         self.deal_commands = DealCommands(self, config, clock=clock)
@@ -3592,7 +3598,9 @@ class PrmService:
                                                                      lines=bool(n.get("lines"))), now,
                                    into=job_id)
         logger.info("PRM: party %d %s -> job #%d (%s)%s%s%s%s", party["id"],
-                    "message" if line is not None else "group draft drafted again (a new line there it did not hear)",
+                    "message" if line is not None else
+                    "group draft drafted again (a new line there it did not hear)" if group is not None else
+                    "draft drafted again (the admin's own words it did not hear went out)",
                     job_id, how,
                     f"; {stale} waiting draft(s) out of date" if stale else "",
                     f"; {len(backlog)} recorded line(s) told (a takeover, or read too late)" if backlog else "",
@@ -4667,6 +4675,10 @@ class PrmService:
         unheard = (self._kept_unheard(deal_id, int(job["id"]))
                    if lane == LANE_REPLY and str(job.get("chat_id") or "").endswith("@chatroom") else [])
         unheard_lines = bool(unheard) and bool(self._job_lines(job))
+        # 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20, ``send_outdated``): the admin's own words went out
+        # to this chat while the job was queued or being written: the same (its own hold), in a private chat too, with
+        # lines of hers drafted again at once once the words are out (below, ``_redraft_outdated``)
+        edits = self._outdated_unheard(deal_id, job) if lane == LANE_REPLY else []
         route, decided_at = gates.REVIEW, None
         night_held = None                              # 下班时段: why a draft judged by the night window waits
         auto_on = self.auto_mode["on"]                 # 自动模式, read once: the judgement and the packet's tag agree
@@ -4697,7 +4709,7 @@ class PrmService:
             state = SUPERSEDED                         # the creator wrote again: a newer draft is coming
         elif self._opening_outdated(job, meta):
             state = SUPERSEDED                         # 老板拉的群: she spoke there after it, the reply answers her
-        elif unheard:
+        elif unheard or edits:
             state = PENDING                            # (an operator's line by hand it did not hear: see above)
         elif notes or recall or lane == LANE_SYSTEM or cards is not None:
             # Read late, or she recalled something meanwhile: a person decides, whatever the gate.  The
@@ -4733,7 +4745,7 @@ class PrmService:
                                            attachments=attachments, named=len(named), mode=mode, recall=recall,
                                            lane=lane, now=now, auto_on=auto_on)
                         if state == PENDING and route == gates.REVIEW and cards is None and not hand_held
-                        and not unheard else None)
+                        and not unheard and not edits else None)
         packet_meta = {"waybill": waybill} if draft.message_kind == "shipping_notice" and waybill else {}
         if opening_auto is not None:
             due, held = opening_auto
@@ -4778,6 +4790,8 @@ class PrmService:
             packet_meta["hold"] = hand_held[:200]       # (review 2026-11-11 #1, #2: why it waits, by day too)
         if unheard and state == PENDING:
             packet_meta["hold"] = KEPT_UNHEARD_HELD     # (why it waits; with lines of hers drafted again at once below)
+        if edits and state == PENDING:
+            packet_meta["hold"] = OUTDATED_EDIT_HELD    # (why it waits, its card and its notification say so)
         if operator_files and state == PENDING and not closed:
             packet_meta[draft_context.OPERATOR_FILES] = operator_files      # (the console shows them, never sent to her)
         elif operator_files:
@@ -4905,6 +4919,8 @@ class PrmService:
                         "auto mode" if by_auto else "the night window", night_held)
         if unheard_lines and state == PENDING:
             self._redraft_unheard(party_id, job, packet_id, unheard, now)
+        elif edits and state == PENDING and self._job_lines(job):
+            self._redraft_outdated(party_id, job, packet_id, edits, now)
         return True
 
     def _draft_failed(self, job: dict, meta: dict, head: str, notes: list, now: float) -> None:
@@ -6641,6 +6657,192 @@ class PrmService:
             if not gates.waybill_ok(text, waybill, _more_waybills(packet)):
                 return f"发货通知里的单号和系统记录对不上（系统记录：{waybill or '还没有运单号'}）"
         return ""
+
+    # ── 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20) ──────────────
+
+    def send_outdated(self, packet_id: int, text: str) -> dict:
+        """微信里审批草稿 (2026-11-20; a busy group: every new line of her side put the draft waiting for the admin out of
+        date within a minute, and the admin's own words (「改 + 一句话」) were refused three times; nothing of theirs went
+        out): 「改 + 你的话」 on a draft out of date (``superseded``) sends those words to its chat all the same, the way an
+        edit of a waiting draft goes (``decide`` "edit": approved, the sender thread's pace and PRM_REPLY_PARTS,
+        ``final_text`` and ``edited``: what ``_outbound`` tells the next draft job, the bot's own line when it is read
+        back: no takeover, in a private chat too).
+        - A newer reply draft of the chat waits (``_newest_waiting``: it answers her lines now, the old draft's too): the
+          words are its; it never goes out as the Mac wrote it.
+        - Else the old draft itself goes, with the words: whether a newer one is being written (a draft job of the chat
+          open: ``drafting``) or none is coming (its job ended without a draft).
+        Either way the deal records it (OUTDATED_EDIT: the draft, the one that went, the chat, the newest relay job of
+        the chat then, ``upto_job``): a draft job of the chat up to that one did not hear the words, so its draft waits
+        for a person, never out by a gate, the 下班时段, 自动模式 or 开场白自动发 (``on_result``: OUTDATED_EDIT_HELD), and
+        with lines of hers is drafted again at once once the words are out (``_redraft_outdated``).
+        The files the admin's notification listed go along while they are on this PC (a newer draft's only when they are
+        the very same: nobody saw others); 直播手卡 all or none, an out-of-date set none (``_outdated_files``).  A person
+        answered her (``_answered_by_hand``): a draft of hers that was not written is shown no more (its lines still go
+        with her next job), her recall is seen to; her deal's mode is not touched.
+        Refused (``code``): not out of date (``closed``: the caller says what became of it), a 百应 draft, a platform
+        action's (its 「执行」 is the console's), a 专属佣金 step's, a newer platform draft waiting (``newer_platform``),
+        a person has her deal (``takeover``), her group not drafted in for her any more, the creator stopped, the bot
+        not connected, words of the admin sent already for an out-of-date draft of the chat since this one went out of
+        date (``answered``: never a second message for the same lines), the console's checks of the words
+        (``problem``: ``edit_problem``), the draft changed meanwhile (``raced``).  ``{"ok": True, "packet": the draft
+        that goes, "replaced": the newer one it is (None), "drafting": a newer one is being written, "left_out": how
+        many files do not go}``."""
+        packet = self._store.packet(int(packet_id))
+        if packet is None:
+            return {"ok": False, "error": f"没有找到草稿 {packet_id}"}
+        if packet["status"] != SUPERSEDED:
+            return {"ok": False, "code": "closed", "error": "这条草稿已经处理过了"}
+        if is_buyin(packet):
+            return {"ok": False, "code": "buyin", "error": "百应私信的草稿请在百应里回她"}
+        if packet.get("tool", MESSAGE_TOOL) != MESSAGE_TOOL:
+            return {"ok": False, "code": "platform",
+                    "error": "带平台动作的草稿不能照改的话发（平台上的事要「执行」），请到控制台处理"}
+        if (packet.get("meta") or {}).get("lane") == LANE_SYSTEM:
+            return {"ok": False, "code": "system", "error": "开专属佣金那一步的草稿不能照改的话发，请到控制台处理"}
+        words = str(text or "").strip()
+        party = self._store.party(int(packet["party_id"]))
+        if party is None or not party.get("active"):
+            return {"ok": False, "code": "inactive", "error": "这位达人已经停用"}
+        if self._send is None:
+            return {"ok": False, "code": "offline", "error": "机器人没有连着微信，现在不能发送"}
+        chat = str(packet["chat_id"])
+        now = self._clock()
+        with self._handle_lock:                        # (her new line, a redraft: one at a time with this)
+            deal = self._store.deal(int(packet["deal_id"])) or self._store.deal_of(party["id"], now)
+            if self._mode(deal, now) != COPILOT:
+                return {"ok": False, "code": "takeover", "error": "现在是人工接管"}
+            closed = self._group_closed(chat, party["id"]) if is_group_packet(packet) else ""
+            if closed:
+                return {"ok": False, "code": "group", "error": closed}
+            prior = outdated_edits(self._store, deal["id"], chat,
+                                   float(packet.get("decided_at") or packet.get("created_at") or 0))
+            if prior:
+                detail = prior[0].get("detail") or {}
+                return {"ok": False, "code": "answered", "error": "已经照改的话发过了",
+                        "at": float(detail.get("at") or prior[0]["at"]), "packet": detail.get("sent")}
+            newest = self._newest_waiting(deal["id"], chat, int(packet["id"]))
+            if newest is not None and newest.get("tool", MESSAGE_TOOL) != MESSAGE_TOOL:
+                return {"ok": False, "code": "newer_platform", "newer": int(newest["id"]),
+                        "error": f"新的草稿 #{newest['id']} 带平台动作：请看 #{newest['id']} 的通知（或者到控制台）"}
+            target = newest or packet
+            files, left = self._outdated_files(packet, target, now)
+            problem = self.edit_problem(target, words, attachments=files)
+            if problem:
+                return {"ok": False, "code": "problem", "error": problem}
+            drafted = (target.get("meta") or {}).get("drafted")
+            original = drafted if isinstance(drafted, str) else target["text"]
+            meta = {**(target.get("meta") or {}), "decided_chat": target["chat_id"], OUTDATED_EDIT: int(packet["id"])}
+            cards_left = [a for a in left if handcards.is_card_file(a.get("name"))]
+            if cards_left and isinstance(meta.get(HANDCARDS), dict):
+                meta[HANDCARDS] = {**meta[HANDCARDS], "left_out": True}
+            if not self._store.move(target["id"], (PENDING,) if newest is not None else (SUPERSEDED,), APPROVED,
+                                    decided_at=now, final_text=words, edited=int(words != original), meta=meta,
+                                    **({"attachments": files} if left else {})):
+                return {"ok": False, "code": "raced", "error": "草稿刚有变化，没发：请看最新的通知再回"}
+            if original != target["text"]:         # (sent back before: the Mac's words on record again, as ``decide``)
+                self._store.reword_packet(target["id"], (APPROVED, SENDING, SENT, FAILED), original)
+            jobs = self._relay.store.recent(chat, limit=1)
+            drafting = newest is None and self._relay.store.latest_open(chat, drafts_only=True, system=False) is not None
+            self._store.add_event(deal["id"], party["id"], OUTDATED_EDIT, {
+                "packet": int(packet["id"]), "sent": int(target["id"]), "chat": chat, "at": now, "chars": len(words),
+                "upto_job": int(jobs[0]["id"]) if jobs else 0,
+                **({"replaced": int(newest["id"])} if newest is not None else {})}, actor=WECHAT_ACTOR, now=now)
+        self._drop_cards(cards_left)                   # (cards not sent: her 称呼 is on them)
+        self._person_decided(target, now)
+        self._group_draft_decided(target)
+        # (a person answered her: a draft of hers that was not written is shown no more, its lines still go with her next
+        # job; her recall seen to; as a line typed by hand would, without its takeover)
+        self._answered_by_hand(deal["id"], now, now)
+        self._wake.set()
+        logger.info("PRM: packet %d (out of date): the admin's own words go out as packet %d%s%s", packet["id"],
+                    target["id"], " (the newer draft waiting)" if newest is not None else "",
+                    "; a newer draft being written waits for a person" if drafting else "")
+        return {"ok": True, "packet": int(target["id"]), "replaced": int(newest["id"]) if newest is not None else None,
+                "drafting": drafting, "left_out": len(left)}
+
+    def _newest_waiting(self, deal_id: int, chat: str, after: int) -> Optional[dict]:
+        """``send_outdated``: the newest reply draft of this chat waiting in 待审批 after draft ``after`` (a job's, not a
+        百应 draft nor a 专属佣金 step's, nor one the bot started itself: a 开场白, 补发货盘, 做手卡, 签收后问一句, 选款链接
+        answer none of her lines), or None."""
+        for p in self._store.deal_packets(deal_id, statuses=(PENDING,)):     # (newest first)
+            if (str(p["chat_id"]) == chat and int(p["id"]) > int(after) and p.get("job_id") is not None
+                    and not is_buyin(p) and (p.get("meta") or {}).get("lane") != LANE_SYSTEM
+                    and not self._bot_started(p)):
+                return p
+        return None
+
+    def _outdated_files(self, shown: dict, target: dict, now: float) -> tuple[list, list]:
+        """``send_outdated``: ``(the files that go, the ones left out)`` of ``target`` (the draft that goes) when the
+        admin answered ``shown``'s notification: a file of the notice the admin answered (``shown``'s own, a newer
+        draft's that is the very same: its ``sha256``, else its name) that is still on this PC; 直播手卡 all or none (an
+        out-of-date set, ``cards_expired``, none); none at all on a backend that sends no files."""
+        same = int(shown["id"]) == int(target["id"])
+        seen = {str(a.get("sha256") or a.get("name") or "") for a in shown.get("attachments") or [] if isinstance(a, dict)}
+        expired = cards_expired(target, now)
+        keep, left = [], []
+        for item in target.get("attachments") or []:
+            if not isinstance(item, dict):
+                continue
+            ok = same or str(item.get("sha256") or item.get("name") or "") in seen
+            if ok and expired and handcards.is_card_file(item.get("name")):
+                ok = False
+            if ok:
+                try:
+                    ok = Path(str(item.get("path") or "")).is_file()
+                except OSError:
+                    ok = False
+            (keep if ok else left).append(item)
+        if any(handcards.is_card_file(a.get("name")) for a in left):
+            left += [a for a in keep if handcards.is_card_file(a.get("name"))]
+            keep = [a for a in keep if not handcards.is_card_file(a.get("name"))]
+        if keep and self._send_file is None:
+            keep, left = [], left + keep
+        return keep, left
+
+    def _outdated_unheard(self, deal_id: int, job: dict) -> list:
+        """``on_result``: the admin's own words that went out for an out-of-date draft of this job's chat while the job
+        was queued or being written (OUTDATED_EDIT events whose ``upto_job`` is this job or a later one: by the relay's
+        job ids, never a time), newest first; [] for none."""
+        chat = str(job.get("chat_id") or "")
+        return [ev for ev in self._store.events(deal_id, limit=KEPT_SCAN, kinds=(OUTDATED_EDIT,))
+                if str((ev.get("detail") or {}).get("chat") or "") == chat
+                and int((ev.get("detail") or {}).get("upto_job") or 0) >= int(job["id"])]
+
+    def _redraft_outdated(self, party_id: int, job: dict, packet_id: int, told: list, now: float) -> bool:
+        """``on_result``: the draft of a job that did not hear the admin's own words for an out-of-date draft (``told``,
+        the OUTDATED_EDIT events) waits in 待审批; with lines of hers it is drafted again at once, as ``_redraft_unheard``
+        has a kept operator line's (``_submit`` with no line: her lines go along, ``meta.sent`` says this draft never
+        went out and tells the words as sent, ``_outbound``): only once every one of those words is out (SENT; else the
+        new job would not hear them either: the draft just waits), she is active, a person does not have her deal, the
+        draft still waits, her group (a group's) is still drafted in for her.  True: drafted again."""
+        if not all((self._store.packet(int((ev.get("detail") or {}).get("sent") or 0)) or {}).get("status") == SENT
+                   for ev in told):
+            logger.info("PRM: packet %d (job #%d) did not hear the admin's own words, not out yet: it waits as it is",
+                        packet_id, int(job["id"]))
+            return False
+        chat = str(job.get("chat_id") or "")
+        party = self._store.party(int(party_id))
+        if party is None or not party.get("active"):
+            return False
+        row = None
+        if chat.endswith("@chatroom"):
+            row = self.boss_groups.linked(chat)
+            if row is None or int(row.get("party_id") or 0) != int(party_id):
+                return False
+        elif chat != party["wxid"]:
+            return False
+        with self._handle_lock:
+            packet = self._store.packet(packet_id)
+            if packet is None or packet["status"] != PENDING:
+                return False
+            if self._mode(self._store.deal_of(party["id"], now), now) != COPILOT:
+                return False
+            self._submit(party, chat, None, (), now, 0.0, False, now, group=row)
+        if row is not None and row.get("manual"):
+            self._redrafted_now(chat, now, "boss")
+        logger.info("PRM: packet %d (job #%d) did not hear the admin's own words for an out-of-date draft: drafted again",
+                    packet_id, int(job["id"]))
+        return True
 
     def _packet_lines(self, packet: dict) -> str:
         """Her lines a draft answers (微信里审批草稿's notification): its job's text and follow-ups (``_job_lines``); ""

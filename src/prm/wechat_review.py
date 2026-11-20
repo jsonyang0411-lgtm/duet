@@ -92,6 +92,15 @@ finished) it does nothing (a bare 「1…」 the bot would have taken gets BARE_
   passed on (the relay never has half of it) and one line says how (QUOTED_NUMBERED).
 - A draft for a 老板拉的群 is sent from WeChat only by an answer quoting its notification or question (the console's
   group confirm dialog); 「不发」 needs no quote.
+- A draft out of date (``superseded``: she wrote again, a newer draft replaced it; 2026-11-20, a busy group put every
+  draft out of date within a minute and the admin's own words were refused three times): 「改 <你的话>」 quoting its
+  notification (or 「改 N …」 for one of her private chat; a yes quoting its 改成 question while the 『…』 is the current
+  proposal) still sends the admin's words (``_outdated_edit``, ``PrmService.send_outdated``): a newer draft of the chat
+  waiting takes them, else the old draft goes with them; a newer one being written waits for a person when it comes.
+  Once per out-of-date round (``outdated_edits``): another 「改」 for the same lines says when the words went.  Not a
+  platform action's, a 专属佣金 step's, a newer platform draft's turn, a chat a person took over, a group no longer
+  drafted in, a merged burst's.  「1」 / 「发 N」 / other words still never send an out-of-date draft; the answer says the
+  way out (OUTDATED_HINT).
 - A platform action runs only by 「执行」 quoting its notification, or 「执行 12」 (the console's 批准并执行,
   ``PrmService.decide`` "execute", every check of it), and only the preview its notification showed (``preview_stamp``,
   checked again by ``decide`` in the step that moves the draft: one it said cannot run, or one previewed again since, is
@@ -231,6 +240,18 @@ PHOTO_QUOTE = "要确认对过图：请引用那条列着「第 1 顶 …」的�
 PHOTO_QUOTED_ELSEWHERE = "你引用的不是草稿通知：要确认对过图，请引用那条列着「第 1 顶 …」的草稿通知回「对过图 1」"
 PHOTO_HOW = "对上了就引用这条通知回「对过图 1」这样（几顶就写「对过图 1 2」），后面别带「…」「.」「？」"
 PHOTO_CONSOLE = "请到控制台在这顶旁边点「对过图了」"
+# 「改 + 你的话」 on a draft out of date (``superseded``; 2026-11-20, a busy group: each new line of her side put the draft
+# waiting for the admin out of date within a minute, and the admin's own words were refused three times): the words go
+# out all the same (``PrmService.send_outdated``: as an edit of a waiting draft goes); the deal records it as this event
+# (``outdated_edits``: an out-of-date draft of that chat answered so once, never a second message for the same lines)
+OUTDATED_EDIT = "outdated_edit"
+OUTDATED_SCAN = 50          # ... how many of a deal's latest such events are looked at
+# ... a draft job of the chat made before those words went out did not hear them: its draft waits for a person (its card,
+# its notification say so), never out by a gate, the 下班时段, 自动模式 or 开场白自动发
+OUTDATED_EDIT_HELD = "运营在微信里照过时的草稿改了话发给她了，这份草稿写的时候还不知道：等你看过再发"
+# ... and an answer to an out-of-date draft that does not send the admin's own words (「1」, 「发 N」, other words) says the
+# way out in a few words
+OUTDATED_HINT = "要发你自己的话：引用通知回「改 + 那句话」"
 
 _HEAD = re.compile(r"^\s*[#＃](\d{1,9})\s*(草稿|改成)")
 _AGAIN = re.compile(r"^\s*[#＃]\d{1,9}\s*草稿（第\s*(\d{1,4})\s*次通知）")    # a fresh notice's head (STALE_TEXT)
@@ -608,6 +629,21 @@ class _Last:
     notice: int = 1                 # a notification: which notice of its draft (``_notice_no``)
 
 
+def outdated_edits(store, deal_id: int, chat: str, since: float) -> list[dict]:
+    """The admin's 「改 + 你的话」 that went out for an out-of-date draft of ``chat`` (OUTDATED_EDIT events of the deal) at
+    ``since`` or later (PRM's clock), newest first; [] for none."""
+    out = []
+    for ev in store.events(int(deal_id), limit=OUTDATED_SCAN, kinds=(OUTDATED_EDIT,)):
+        detail = ev.get("detail") or {}
+        try:
+            at = float(detail.get("at") or ev["at"])
+        except (TypeError, ValueError):
+            continue
+        if str(detail.get("chat") or "") == str(chat or "") and at >= float(since or 0):
+            out.append(ev)
+    return out
+
+
 def admin_problem(admin: str, store) -> str:
     """Why ADMIN_WXID (``admin``) is no chat to tell the drafts in ("" when it is one): empty, a group's id
     (…@chatroom), or the wxid of a registered creator in ``store``, an inactive one too (her own chat: integrated review
@@ -648,7 +684,8 @@ class WechatReview:
     written, a cc task running); ``local`` WeChat's time on this PC's clock and ``skew`` this PC's clock against WeChat's
     as measured (None: not yet); ``written(execution, outcome)`` what a platform action left on the platform
     (``service.written_state``); ``files_root`` the relay's files (the only pictures a notification sends);
-    ``opening_auto``: PRM_OPENING_AUTO_MIN is on (an opening with its time set goes by itself)."""
+    ``opening_auto``: PRM_OPENING_AUTO_MIN is on (an opening with its time set goes by itself); ``outdated(packet_id,
+    text)`` the service's ``send_outdated`` (「改 + 你的话」 on a draft out of date: ``_outdated_edit``)."""
 
     def __init__(self, store: PrmStore, config, *, clock: Callable[[], float] = time.time,
                  send: Optional[Callable[[str, str], bool]] = None,
@@ -658,12 +695,14 @@ class WechatReview:
                  lines: Optional[Callable[[dict], str]] = None, parts: Optional[Callable[[str], int]] = None,
                  aim: Optional[Callable[[dict], Optional[dict]]] = None, relay_store=None,
                  local: Optional[Callable[[float], float]] = None, skew: Optional[Callable[[], Optional[float]]] = None,
-                 written: Optional[Callable[..., str]] = None, files_root=None, opening_auto: bool = False):
+                 written: Optional[Callable[..., str]] = None, files_root=None, opening_auto: bool = False,
+                 outdated: Optional[Callable[[int, str], dict]] = None):
         self._store = store
         self._clock = clock
         self._send = send
         self._send_file = send_file
         self._decide = decide
+        self._outdated = outdated
         self._check = check
         self._confirm = confirm
         self._lines = lines
@@ -1364,6 +1403,9 @@ class WechatReview:
         if meta.get("hold") == ALL_HOOK_HELD:
             # (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: her private chat's drafts wait until her group is confirmed)
             lines.append(f"（{ALL_HOOK_HELD}）")
+        if meta.get("hold") == OUTDATED_EDIT_HELD:
+            # (the admin's own words for an out-of-date draft went out while this one was being written: ``send_outdated``)
+            lines.append(f"（{OUTDATED_EDIT_HELD}）")
         said = self.her_words(packet, ids)
         if said:
             lines.append(f"她：{said}")
@@ -1915,6 +1957,11 @@ class WechatReview:
         packet = self._store.packet(number)
         return packet is not None and packet["status"] == PENDING and self._told(number)
 
+    def _outdated_told(self, number: int) -> bool:
+        """A draft told here that is out of date (``superseded``): 「改 N …」 still sends the admin's own words."""
+        packet = self._store.packet(number)
+        return packet is not None and packet["status"] == SUPERSEDED and self._told(number)
+
     def _line(self, line: str, said: Said, last: Optional[_Last]) -> Optional[tuple]:
         """One line's answer: 「发 N」「不发 N」「执行 N」 for a draft told here (a single 「。」 or 「！!～~」 after the number,
         nothing else), 「改 N …」「改 N」 for one still waiting (``via_quote``: the message quotes that draft's
@@ -1938,6 +1985,8 @@ class WechatReview:
                 number = int(m.group(1))
                 if self._open(number):
                     return ("edit", number, m.group(2).strip(), said.number == number) if edit else ("ask", number)
+                if edit and self._outdated_told(number):    # (out of date: the admin's own words still go, ``_run``)
+                    return ("edit", number, m.group(2).strip(), said.number == number)
                 return ("closed", number) if self._told(number) else None
         if _photo_parts(line) is not None and self._photo_claims():
             return ("photo_unquoted", bool(said.quoted))   # (「对过图 1」: only quoting the notice that numbers the hats)
@@ -2173,6 +2222,11 @@ class WechatReview:
         row, packet = self._row(item[1])
         if row is None:
             return self._not_told(item[1], packet)
+        if packet["status"] == SUPERSEDED and action in ("edit", "send", "closed"):
+            # out of date: 「改 N …」 still sends the admin's own words (``_outdated_edit``); 「发 N」 / 「改 N」 alone say how
+            if action == "edit":
+                return self._outdated_edit(row, packet, item[2], quoted=bool(item[3]), burst=burst)
+            return self._stale_hint(packet)
         closed = self._closed(packet, row)
         if closed:
             return closed
@@ -2335,6 +2389,8 @@ class WechatReview:
         photo = _photo_parts(text)
         if photo is not None and packet.get("tool") == SAMPLE_TOOL:
             return self._on_photo(row, packet, photo, head, notice)     # (「对过图 1」: the held hats it numbered)
+        if packet["status"] == SUPERSEDED:
+            return self._outdated_answer(row, packet, text, head, asked)   # (「改 …」 still sends the admin's words)
         closed = self._closed(packet, row)
         if closed:
             return closed
@@ -2542,6 +2598,8 @@ class WechatReview:
         row, packet = self._row(number)
         if row is None:
             return self._not_told(number, packet)
+        if which == 1 and packet["status"] == SUPERSEDED:
+            return self._stale_hint(packet)            # (out of date: never sent as it is; the way out said)
         closed = self._closed(packet, row)
         if closed:
             return closed
@@ -2763,8 +2821,15 @@ class WechatReview:
 
     def _stale(self, packet: dict) -> str:
         """A draft out of date (``superseded``): what replaced it (the newest later draft of the chat that is not out of
-        date itself: waiting, or handled already), or that a newer one is being written, or that a person has the chat."""
+        date itself: waiting, or handled already), or that a newer one is being written, or that a person has the chat.
+        The admin's own words went out for an out-of-date draft of the chat since this one went out of date
+        (``outdated_edits``, 2026-11-20): that first."""
         number = packet["id"]
+        prior = self._prior_edit(packet)
+        if prior is not None:
+            detail = prior.get("detail") or {}
+            at = time.strftime("%H:%M", time.localtime(float(detail.get("at") or prior["at"])))
+            return f"#{number} 已过时：{at} 已经照你改的话发给她了（#{detail.get('sent')}），这份不再发"
         newer = [p for p in self._store.deal_packets(packet["deal_id"])
                  if p["id"] > number and p.get("tool") != BUYIN_TOOL and p["chat_id"] == packet["chat_id"]
                  and p["status"] != SUPERSEDED]
@@ -2788,3 +2853,99 @@ class WechatReview:
         if self._relay_store is None:
             return False
         return self._relay_store.latest_open(chat_id, drafts_only=True, system=False) is not None
+
+    # ── 「改 + 你的话」 on a draft out of date (2026-11-20) ───────────────────────
+
+    def _prior_edit(self, packet: dict) -> Optional[dict]:
+        """The admin's own words that went out for an out-of-date draft of this draft's chat since it went out of date
+        (its ``decided_at``: when it was put out of date), the latest (``outdated_edits``), or None."""
+        found = outdated_edits(self._store, packet["deal_id"], packet["chat_id"],
+                               float(packet.get("decided_at") or packet.get("created_at") or 0))
+        return found[0] if found else None
+
+    def _stale_hint(self, packet: dict) -> str:
+        """``_stale`` for an answer that would send an out-of-date draft as it is (「1」, 「发 N」, other words, a bare
+        1): never sent; the way out after it (OUTDATED_HINT) when the admin's own words could go (a plain reply, not a
+        platform action's nor a 专属佣金 step's, her deal the copilot's, no words of the admin sent for it already)."""
+        text = self._stale(packet)
+        deal = self._store.deal(packet["deal_id"]) or {}
+        if (self._platform(packet) or packet.get("tool") == BUYIN_TOOL or (packet.get("meta") or {}).get("lane") == "system"
+                or not deal or deals.effective_mode(deal, self._clock()) != COPILOT or self._prior_edit(packet) is not None):
+            return text
+        return f"{text}（{OUTDATED_HINT}）"
+
+    def _outdated_answer(self, row: dict, packet: dict, text: str, head: str, asked: Optional[str]) -> str:
+        """An answer quoting the notification (or the 改成 question) of a draft out of date: 「改 <你的话>」 sends those
+        words (``_outdated_edit``), so does a yes to the 改成 question while its 『…』 is the current proposal (the
+        admin's own words, proposed before she wrote again); 2 / 不发 say it is out of date (nothing to drop); anything
+        else (「1」, other words, 「改」 alone) is never sent and says the way out (``_stale_hint``)."""
+        command = _command_word(text)
+        if command in DROP_WORDS:
+            return self._stale(packet)
+        edit = _EDIT.match(text.strip())
+        if edit:
+            return self._outdated_edit(row, packet, edit.group(1).strip(), quoted=True)
+        if head == "改成" and command in SEND_WORDS:
+            current = str(row.get("proposed") or "").strip()
+            if row.get("state") == PROPOSED and current and asked is not None and _same(asked, current):
+                return self._outdated_edit(row, packet, current, quoted=True)
+        return self._stale_hint(packet)
+
+    def _outdated_edit(self, row: dict, packet: dict, text: str, *, quoted: bool, burst: bool = False) -> str:
+        """「改 <你的话>」 for a draft out of date (2026-11-20): the words go out all the same (``PrmService.send_outdated``,
+        through ``outdated``: a newer draft waiting takes them, else the old one goes with them; a newer one being
+        written waits for a person), one line back saying so; both drafts' rows answered (a send that then fails is
+        told as any).  Not from a merged burst (never more than a proposal there), a group's only quoting its
+        notification, never a lone number; the service's refusals say why (``_outdated_refused``)."""
+        number = packet["id"]
+        if burst:
+            return f"#{number} 已过时：几句一起到的，没照着发；{OUTDATED_HINT}（单独发一条）"
+        if self._group(packet) and not quoted:
+            name = (packet.get("meta") or {}).get("group_name") or "老板拉的群"
+            return f"#{number} 已过时，是发在群「{name}」里的：要照你的话发，请引用那条通知回「改 + 那句话」"
+        if _word(text).isdigit():
+            return f"#{number}：改的内容只有一个数字，没有改。要改请回「改 {number} 你的话」"
+        if self._outdated is None:
+            return f"#{number} 现在不能在微信里处理：请在控制台处理"
+        try:
+            result = self._outdated(number, text)
+        except Exception:
+            logger.exception("PRM: the admin's own words for out-of-date draft %d could not be carried out", number)
+            result = {"ok": False, "error": "出错了（详见日志）"}
+        if not result.get("ok"):
+            return self._outdated_refused(row, packet, result)
+        now = self._clock()
+        sent = int(result["packet"])
+        self._store.set_wechat_review(number, (), now, state=ANSWERED, decision="edit", answered_at=now, proposed="")
+        if sent != number and not self._store.set_wechat_review(sent, (), now, state=ANSWERED, decision="edit",
+                                                                answered_at=now, proposed=""):
+            # (the newer draft that took the words was never told: a row of its own, so a send that fails is told)
+            self._store.add_wechat_review(sent, packet["deal_id"], now, state=ANSWERED)
+            self._store.set_wechat_review(sent, (), now, decision="edit", answered_at=now)
+        logger.info("PRM: draft %d (out of date): the admin's own words go out (draft %d)", number, sent)
+        meta = packet.get("meta") or {}
+        where = f"（群里「{meta.get('group_name') or '老板拉的群'}」）" if self._group(packet) else ""
+        line = f"#{number} 已过时，照你改的话发：正在发给 {self._name_of(packet)}{where}"
+        if result.get("replaced"):
+            line += f"，顶替了新的草稿 #{result['replaced']}（#{result['replaced']} 不再单独发）"
+        elif result.get("drafting"):
+            line += "；她后来的话还有一份草稿在写，写好了先等你看，不会自己发"
+        if result.get("left_out"):
+            line += f"；{result['left_out']} 个附件没发（{'新的草稿附的你没看过' if result.get('replaced') else '电脑上找不到了'}）"
+        return line
+
+    def _outdated_refused(self, row: dict, packet: dict, result: dict) -> str:
+        """Why the admin's own words for an out-of-date draft did not go (``send_outdated``'s ``code``), in one line."""
+        number = packet["id"]
+        code = result.get("code")
+        if code == "closed":                           # (decided meanwhile: what became of it)
+            fresh = self._store.packet(number) or packet
+            return self._closed(fresh, self._store.wechat_review(number) or row) or f"#{number} 已经处理过了"
+        if code == "takeover":
+            return f"#{number} 已过时：现在是人工接管（有人亲手回过她），这份不发了"
+        if code == "answered":
+            at = time.strftime("%H:%M", time.localtime(float(result.get("at") or 0)))
+            return f"#{number} 已过时：{at} 已经照你改的话发给她了（#{result.get('packet')}），这份不再发"
+        if code == "problem":
+            return f"#{number} 不能这样改：{_mask_ids(result.get('error') or '', self._ids_of(packet))}"
+        return f"#{number} 已过时，没照你的话发：{self._hide(packet, result.get('error') or '出错了')}"
