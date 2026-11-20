@@ -101,6 +101,29 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
   `python -X utf8 tools\creator_invite\invite.py day --config "%USERPROFILE%\.claude-relay\platform\creator-invites\config.json" --no-send`
 - 这台电脑上和 Mac 不同的地方（代码里已经处理）：写的文件和 Mac 上一个字节都不差（不会多出 `\r`，清单的 CSV 用 Excel 打开没有空行）；没有 SIGTERM，worker 停 day 只靠停止文件，day 在等发卡时段、等 24 小时空位的时候每 2 秒看一次它（Mac 上照旧等 SIGTERM）；状态文件被别的程序（杀毒、备份、编辑器）占着时换文件再试几次；输出总是 UTF-8；清单里提示的下一条命令写的是 `python -X utf8 tools\creator_invite\invite.py run …`；记事本存的带 BOM 的看过名单、`--only @文件` 照样读。弹不了 Mac 的通知：follow 照第 16、20 项。
 
+### 8. 每周周报（`tools\report\weekly.py`，2026-11-20，分支 `win-report`）
+
+每周一早上管理员微信里来一条上一周（周一 00:00 到下周一 00:00，北京时间）的结果，详细的写在 `%USERPROFILE%\.claude-relay\reports\weekly-2026-W46.md` 这样的文件里（0600）。以前这些数要到四个后台里各看一遍，没人收，所以不知道漏斗该调哪一步。六段，每段自己读、自己出错（读不了的那段只有一行「××没读到：原因」，别的照发）：
+
+| 段 | 数从哪来 | 「这一周」是什么 |
+|---|---|---|
+| 邀约卡 | 邀约台账 `invites.jsonl`（attempt / result）、`follow.jsonl`、`follow-state.json`、`plans\plan-*.json` 的 `level` | attempt 的时间；按钮变成 4「已建联」算回复、3「已拒绝」算拒绝；累计到这一周结束，回复率 = 回复的人 ÷ 发过卡的人，按等级、按类各算一遍 |
+| 加微信 | `prm.db` 的 `friend_adds`、`friend_add_attempts` | 新记录 `created_at`、发出申请 `requested_at`、登记并关联 `linked_at`；「现在」等她通过、等她加我们、通过了没关联、被微信限制 |
+| 合作单 | `prm.db` 的 `deals`、`parties`、`deal_events` | 新开 `created_at`；每个阶段现在几张（用 `src\prm\store.py` 的中文阶段名，停用的达人另数） |
+| 寄样 | `prm.db` 的 `action_packets`（核验成功的 `jst.sample_order` / `jst.return_order`）、`sample_orders`、`hand_samples` | 建单 = 执行结束的时间；寄出 `sent_at`、签收 `signed_at`（要开着聚水潭同步 `PRM_SAMPLE_SYNC_MIN`）；手动建的单；退样单 |
+| 销量 | `dy compass talent-list`（罗盘合作达人）、`xhs trade-data --view=cps --sections=distributors --date=recent_7`（买手数据） | 平台自己的「近 7 天」（一般是昨天往前 7 天）；每个平台成交金额前 `top` 位、订单、退款、合计；哪几位是我们合作单上的（按 prm.db 记的抖音号 / 小红书号 / 平台 ID），其余是老板那边的 |
+| 草稿 | `prm.db` 的 `action_packets` | `created_at`；原样发、改了再发、不发、自动发（门槛、下班时段、自动模式、开场白到点），原样率 = 原样发 ÷ 人做了决定的；每一类（寒暄、常见问答…、开场白、带平台动作、群里、20 字以内的短句…）各一个原样率：哪一类以后能白天自动发看它 |
+
+- 配置：照 `tools\report\config.example.json` 建 `%USERPROFILE%\.claude-relay\weekly-report.json`（`weekly-report.cmd` 默认找它；放在别处就设环境变量 `WEEKLY_REPORT_CONFIG`）。`bot_dir` 一定要写：`webot.exe` 所在的文件夹（第 5 条：`dist`，它的 `data\prm.db`）；不写的话加微信、合作单、寄样、草稿四段说没读到。别的不写就是默认：`relay_home` `~/.claude-relay`、`worker_config` `<relay_home>\config.json`（平台命令行、找机器人都靠它；写成空的就不读销量、不发微信）、`invite_home` `<relay_home>\platform\creator-invites`、`dest` `<relay_home>\reports`、`top` 10、`sections` 全部、`cli_lock_wait_seconds` 600、`dy_max_pages` 30。路径用 `/`。
+- 只读：`prm.db` 用只读方式打开（`mode=ro`，机器人开着也行）；台账只读；平台命令行只跑上面两条只读命令，照 worker 的办法（worker 的 config.json 的 `platforms`、node、超时、抖音带 `--expect-shop-id`），拿着和 worker 同一把平台命令行的锁（`platform\cli.lock`），从不带 `--execute`。
+- 微信那条（不超过 600 字）经机器人发：机器人的 `.env` 要 `CLAUDE_RELAY_NOTIFY=on`（和第 6 条的日报一样）。可以写达人的昵称，号码只写最后 4 位，没有手机号、微信号、地址、UID。
+- 先手动跑一次、只写文件：`python -X utf8 tools\report\weekly.py run --config "%USERPROFILE%\.claude-relay\weekly-report.json" --no-tell`，打开报告看一眼（会真的读一次两个平台，只读）。`--week 2026-W46` 是指定的那一周，`--days 7` 是到现在为止的 7 天。退出码：0 好了、1 文件没写成、2 配置不对、3 写好了但没发到微信（原因在窗口 / 日志里）。
+- 计划任务：每周一 09:30，用登录着的这个用户跑（调试 Chrome 在这个用户下面；不是这台电脑上的 AI 助手去跑）。命令提示符里一行（把路径换成仓库所在的地方）：
+
+  `schtasks /create /tn "webot weekly report" /sc weekly /d MON /st 09:30 /it /tr "\"C:\Users\<你>\webot\tools\report\weekly-report.cmd\""`
+
+  `/tr` 最多 261 个字符，所以只写 `.cmd` 的路径；命令、配置和日志在 `tools\report\weekly-report.cmd` 里（`WEBOT_PYTHON` 和 worker 的一样）。它的输出追加到 `%USERPROFILE%\.claude-relay\logs\weekly-report.log`（只有个数和路径，没有名字）。立刻试一次：`schtasks /run /tn "webot weekly report"`。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
@@ -128,6 +151,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 | 19 | worker 的 config.json 写 `"invite_day_hour": <现在的北京时间钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): … Beijing time …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；发卡的时候 `type nul > "%USERPROFILE%\.claude-relay\restart-prm"`：`platform\invite-day.stop` 被碰过，day 把手上那张卡做完（台账里那张有结果）才结束，然后 `invite: the day run … stopped (the worker restarts)`（没有「killed」），worker 起来以后又 `started`，接着做、没有第二份清单、她没有发两次；任务管理器里没有留下 node.exe。再在 day 等的时候（`logs\invite-day.log` 最后一行是「等到 10:00 再发」或「24 小时里已经 N 张，等到 HH:MM 再发」）碰一次重启文件：几秒内 `stopped (the worker restarts)`（没有「killed」，不用等 3 分钟） |
 | 20 | follow 配了 `relay_config`：双击 `start-follow.cmd`，等一位达人回卡 | 管理员微信里收到「百应：达人回复了邀约：…」（抖音号只有最后 4 位），窗口里那一行写「已发到管理员微信」、没有 `********` 横幅 |
 | 21 | 第 18 项跑完以后：用 Excel 打开 `creator-invites\plans\` 里最新的 `plan-….csv`；在 `creator-invites` 文件夹里跑 `python -c "import sys, glob; print([f for p in sys.argv[1:] for f in glob.glob(p) if b'\r' in open(f, 'rb').read()])" day\*.json day\*.md day\*.txt plans\*.json plans\*.md`（发过卡以后再加上 `invites.jsonl`） | CSV 一行一位、中间没有空行、中文不是乱码；那条命令印 `[]`（这些文件里没有 `\r`；CSV 自己的行尾是 `\r\n`，那是对的，所以不在里面） |
+| 23 | 每周周报（第二节第 8 条）：先 `python -X utf8 tools\report\weekly.py run --config "%USERPROFILE%\.claude-relay\weekly-report.json" --no-tell`；对着四个后台核一遍报告里的数（台账、控制台的合作单和寄样、罗盘「合作达人」、千帆「买手数据」近 7 天前几位的金额）；再去掉 `--no-tell` 跑一次；建好计划任务以后 `schtasks /run /tn "webot weekly report"` | 窗口一行「周报 2026-W46（…）：6/6 段读到了；写在 …\reports\weekly-2026-W46.md；微信那条 N 字」、没有达人的名字；报告里中文不是乱码、号码只有最后几位；`worker-prm.log` 里这段时间的写草稿任务没有「平台命令行的锁一直没等到」；管理员微信里一条「周报 11-09～11-15（北京时间）…」、不超过 600 字；计划任务那次 `logs\weekly-report.log` 多一段同样的输出、退出码 0（`schtasks /query /tn "webot weekly report" /v` 的「上次结果」是 0） |
 
 ## 四、从 Mac 切到 Windows，和切回 Mac
 
@@ -184,3 +208,4 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 - 路径超过 260 个字符的文件：守卫看不清就拒绝；业务资料目录放得浅一点。
 - 守卫在 Windows 上宁可多拒：`kb\`、`assets\` 里的文件名不要带「~数字」（像 8.3 短名）、成对的 `%…%`、`:`，也不要叫 CON、NUL、COM1 这类名字，起草的 Claude 读不到这样的文件。
 - 业务资料目录放在 OneDrive 里会被整个拒绝（占位文件是重解析点）。
+- 每周周报（第二节第 8 条，2026-11-20）在 Mac 上只对着假的命令行和编的数据测过：真的 `prm.db` 的列和状态值、两个平台命令行在那台电脑上真的输出（罗盘「合作达人」的列名里哪一列是订单数、`1.2万` 这种写法、小红书买手列表的 `--all` 翻页）、罗盘的 `--expect-shop-id` 那台电脑上过不过、计划任务用 `/it` 起的时候能不能连上调试 Chrome，都要第三节第 23 项看过才算。销量是平台自己的「近 7 天」，周一早上跑时正好是上一周；`--week` 指更早的周时销量还是最近 7 天（报告里写着窗口）。
