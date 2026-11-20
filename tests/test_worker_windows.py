@@ -1185,3 +1185,86 @@ def test_id_lists_saved_by_notepad_with_a_bom_are_read(tmp_path):
     assert invite_tool.only_ids("@" + str(only)) == {"dy_a", "dy_b"}
     only.write_bytes(b"dy_a\ndy_b\n")
     assert invite_tool.only_ids("@" + str(only)) == {"dy_a", "dy_b"}
+
+
+def _draft_context_as_on(windows: bool, monkeypatch):
+    """tools/claude_relay/draft_context.py loaded afresh with the worker's oscompat seam (``webot_oscompat``) saying
+    which system this is: Windows' branches run on the Mac (``venv_python`` too, with its own ``windows`` switch)."""
+    real = load("oscompat_for_draft_context", "src/prm/oscompat.py")
+    fake = SimpleNamespace(IS_WINDOWS=windows, venv_python=lambda path: real.venv_python(path, windows=windows))
+    monkeypatch.setitem(sys.modules, "webot_oscompat", fake)
+    return load(f"draft_context_windows_{windows}", "tools/claude_relay/draft_context.py")
+
+
+def test_the_draft_context_says_this_pc_on_windows_and_this_mac_on_the_mac(monkeypatch, tmp_path):
+    """2026-11-20 (the hat index on the Windows PC): the module's own messages and prompt lines name the computer it runs
+    on: 「这台电脑」 on Windows, 「这台 Mac」 on the Mac exactly as before.  Cannot prove: the words a Windows console
+    shows (the worker's log is UTF-8 either way)."""
+    win = _draft_context_as_on(True, monkeypatch)
+    opts = win.options({"draft_context": {"hat_index": str(tmp_path / "none"), "hat_python": "C:/x/venv/bin/python"}})
+    assert str(opts["hat_python"]).endswith("venv\\Scripts\\python.exe")
+    assert win.tool_problem(opts).startswith("这台电脑没有帽子图库（")
+    assert win.SAMPLE_RULE.startswith("<sample_status> 是这台电脑起草前从聚水潭读到的") and "Mac" not in win.SAMPLE_RULE
+    assert win.EXIT_WORDS[79] == "调试 Chrome 里登录的不是这台电脑的聚水潭子账号"
+    block = win.photo_block({"ok": True, "photos": [{"name": "a.jpg", "now": True, "rel": "inbox/a.jpg", "hats": [],
+                                                    "error": "", "verdict": ""}]}, {})
+    assert "她发的图在这台电脑的帽子图库里对出来的结果" in block and "Mac" not in block
+    assert win.machine_words() == {"this": "这台电脑", "it": "电脑"}
+    mac = _draft_context_as_on(False, monkeypatch)
+    assert mac.tool_problem(mac.options({"draft_context": {"hat_index": str(tmp_path / "none")}})).startswith(
+        "这台 Mac 没有帽子图库（")
+    assert mac.SAMPLE_RULE.startswith("<sample_status> 是这台 Mac 起草前从聚水潭读到的")
+    assert mac.EXIT_WORDS[79] == "调试 Chrome 里登录的不是这台 Mac 的聚水潭子账号"
+    assert str(mac.options({})["hat_python"]).endswith("/hat-index/venv/bin/python")
+
+
+def test_an_index_copied_from_the_mac_finds_its_photos_under_this_hat_index(monkeypatch, tmp_path):
+    """entries.json keeps the absolute paths of the computer that built it (the Mac's): the plan sheet's colour column
+    looks for the same photo under this computer's hat_index (the path after 「/hat-index/」, or images/<name>), with
+    / or \\, never through 「..」; a path that is a file here is taken as it is (the Mac, as before).  The paths are
+    invented."""
+    dc = _draft_context_as_on(True, monkeypatch)
+    index = tmp_path / "hat-index-on-the-pc"
+    (index / "images").mkdir(parents=True)
+    (index / "images" / "sku.jpg").write_bytes(b"jpg")
+    (index / "images" / "main.jpg").write_bytes(b"jpg")
+    here = tmp_path / "elsewhere.jpg"
+    here.write_bytes(b"jpg")
+    mac = "/Users/someone-else/.claude-relay/platform/hat-index/images/sku.jpg"
+    win = "C:\\Users\\someone-else\\.claude-relay\\platform\\hat-index\\images\\sku.jpg"
+    assert dc.index_picture(mac, index) == index / "images" / "sku.jpg"
+    assert dc.index_picture(win, index) == index / "images" / "sku.jpg"
+    assert dc.index_picture("/old/place/images/main.jpg", index) == index / "images" / "main.jpg"
+    assert dc.index_picture(str(here), index) == here                      # (a file where it says: as before)
+    for bad in ("/Users/x/hat-index/images/../../elsewhere.jpg", "C:\\x\\hat-index\\..\\elsewhere.jpg",
+                "/Users/x/hat-index/images/none.jpg",
+                "/Users/x/other/sku.jpg", "", None, "/Users/x/hat-index/images/sku.jpg\n"):
+        assert dc.index_picture(bad, index) is None, bad
+    assert dc.index_picture(mac, None) is None                             # (no hat_index given: as before)
+    entries = [{"kind": "sku", "codes": ["Z9990101001A-M"], "path": mac},
+               {"kind": "main", "style": "Z9990101002", "path": "/Users/someone-else/x/images/main.jpg"}]
+    assert dc.sku_picture("z9990101001a-m", entries, index) == (index / "images" / "sku.jpg", False)
+    assert dc.sku_picture("Z9990101002-M", entries, index) == (index / "images" / "main.jpg", True)
+    assert dc.sku_picture("Z9990101001A-M", entries) == (None, False)      # (two arguments: as before)
+
+
+def test_the_plan_sheet_shows_the_colour_from_an_index_built_on_another_computer(monkeypatch, tmp_path):
+    """The 口令's comparison sheet's third column (寄给她的那个颜色) on the PC: the index's SKU photo, though entries.json
+    names it by the Mac's path (before: 「帽子图库里没有这个编码的图」).  Pixels: that column is the photo's colour."""
+    PIL = pytest.importorskip("PIL.Image")
+    dc = _draft_context_as_on(True, monkeypatch)
+    index = tmp_path / "hat-index"
+    (index / "images").mkdir(parents=True)
+    PIL.new("RGB", (300, 400), (20, 180, 20)).save(index / "images" / "sku.jpg")
+    (index / "entries.json").write_text(json.dumps([{
+        "kind": "sku", "style": "Z999010100", "colour": "咖啡色", "codes": ["Z9990101001A-M"],
+        "path": "/Users/someone-else/.claude-relay/platform/hat-index/images/sku.jpg"}]), encoding="utf-8")
+    data = {"name": "x", "mode": "code", "tail": "0427", "rows": [{"item_id": "a" * 24, "title": "t",
+            "codes": [{"code": "Z9990101001A-M", "colour": "咖啡色", "order": "YP9900000001"}]}]}
+    made, why = dc.plan_sheet(data, workspace=tmp_path, home=tmp_path, party_id=1, opts={"hat_index": index},
+                              path=tmp_path / "plan.jpg")
+    assert made == tmp_path / "plan.jpg" and why == ""
+    with PIL.open(made) as im:
+        x0, y0, col = 22, 110 + 11 + 34, 360 + 22
+        got = im.convert("RGB").getpixel((x0 + 2 * col + 180, y0 + 150))
+    assert all(abs(a - b) < 40 for a, b in zip(got, (20, 180, 20))), got
