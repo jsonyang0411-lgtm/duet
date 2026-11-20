@@ -1238,7 +1238,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
              retention_days: int = retention.RETENTION_DAYS, now: Optional[float] = None,
              group_of: Callable[[dict], dict] = group_state_out, photo_check: bool = False,
              reach_of: Optional[Callable[[dict, dict], Optional[dict]]] = None,
-             site_tier_of: Optional[Callable[[dict], dict]] = None) -> dict:
+             site_tier_of: Optional[Callable[[dict], dict]] = None,
+             friend_add_notes: Optional[dict] = None) -> dict:
     """What the console shows (GET /api/prm); also built from the database when the bot is stopped.
     Numbers appear only masked (``legend``); the full ones need ``reveal``.  ``night_alerts``: the deals' notices
     of holding lines the night window (``auto``: 自动模式 by day) sent (``NIGHT_NOTICE``), each until 「已处理」
@@ -1252,7 +1253,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     a deal's ``reach`` (only for a creator with a linked group; never from the stopped console).  A deal's ``sample``
     (2026-11-16, the 合作单 page's 进度表): her newest sample order the 聚水潭 sync keeps (``sample_out``), None without one.
     ``site_tier_of(party)`` (the running bot's, with PRM_SAMPLE_SITE_TIERS on: ``SampleSite.tier_out``): her 档位 and how
-    many hats a 选款链接 of hers may carry, or why none, a deal's ``site_tier`` (never from the stopped console)."""
+    many hats a 选款链接 of hers may carry, or why none, a deal's ``site_tier`` (never from the stopped console).
+    ``friend_add_notes`` (the running bot's ``FriendAdds.auto_notes``, 自动加): each 加微信 record waiting for the bot's
+    own add and why it waits; None (the stopped console): what the database says (``friend_adds.auto_line``)."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1486,7 +1489,7 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
         "night_alerts": night_alerts, "group_alerts": group_alerts,
         "hand_samples": hand_samples_out(store),
         "buyin": buyin_out(store, now),
-        "friend_adds": friend_adds_out(store, now),
+        "friend_adds": friend_adds_out(store, now, notes=friend_add_notes),
         "platform_actions": {name: spec["label"] for name, spec in platforms.ACTIONS.items()},
         "counts": store.counts(),
         "gates": gates_out(store),
@@ -8742,7 +8745,8 @@ class PrmService:
         return snapshot(self._store, running=True, retention_days=self._retention_days, now=self._clock(),
                         group_of=self.three_party.deal_out, photo_check=self._draft_context,
                         reach_of=self._reach_out if self._reach_last_spoke else None,
-                        site_tier_of=self.sample_site.tier_out(), extra={
+                        site_tier_of=self.sample_site.tier_out(), friend_add_notes=self.friend_adds.auto_notes(),
+                        extra={
             "mac_online": relay.get("mac_online", False),
             "worker_kinds": relay.get("worker_kinds", []),
             "can_send": self._send is not None, "can_send_files": self._send_file is not None,
@@ -8783,6 +8787,10 @@ class PrmService:
             self.friend_add_wechat.sweep()
         except Exception:
             logger.exception("PRM: 加微信在微信里: the round failed; tried again next round")
+        try:                                           # 加百应达人微信 自动加: one marked record added (when due)
+            self.friend_adds.auto_sweep()
+        except Exception:
+            logger.exception("PRM: 加百应达人微信 自动加: the round failed; tried again next round")
         self.boss_groups.sweep()                       # PRM_BOSS_GROUPS: the groups a boss made with us (when due); and
         #                                                 the lines owed to the admin's chat (its own and 加微信's)
         self.sweep_owed_redrafts()                     # 接手任何合作群: a big group's redraft, at most every 2 minutes

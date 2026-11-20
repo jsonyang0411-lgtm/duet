@@ -1002,6 +1002,34 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertEqual(wechat_switches(BotConfig(prm_friend_add_auto_link="on", prm_friend_add_wechat="on")),
                          (False, False))                           # (PRM_FRIEND_ADD off: nothing of it)
 
+    def test_friend_add_auto_is_off_by_default_and_its_hours_are_hh_mm_hh_mm(self):
+        """PRM_FRIEND_ADD_AUTO (加百应达人微信 自动加, 2026-11-20): off by default, the usual yes / no spellings, anything
+        else refused; on without PRM_FRIEND_ADD is not refused (it only does nothing: ``friend_adds.auto_switch``).
+        PRM_FRIEND_ADD_AUTO_HOURS: 09:00-22:00 by default and when empty, HH:MM-HH:MM like PRM_SIGNED_HELLO_HOURS."""
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.friend_adds import auto_switch
+
+        self.assertEqual((BotConfig().prm_friend_add_auto, BotConfig().prm_friend_add_auto_hours), ("off", "09:00-22:00"))
+        name = "PRM_FRIEND_ADD_AUTO"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_friend_add_auto, want, env)
+        hours = "PRM_FRIEND_ADD_AUTO_HOURS"
+        for env, want in (({}, "09:00-22:00"), ({hours: ""}, "09:00-22:00"), ({hours: " 08:30-21:00 "}, "08:30-21:00")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_friend_add_auto_hours, want, env)
+        _validate_config({"prm_friend_add_auto": "on"})            # (PRM_FRIEND_ADD off: not refused)
+        _validate_config({"prm_friend_add_auto_hours": "20:00-02:00"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_friend_add_auto": "maybe"})
+        self.assertIn("PRM_FRIEND_ADD_AUTO must be off or on", str(ctx.exception))
+        for bad in ("9点到22点", "09:00-09:00", "25:00-26:00"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_friend_add_auto_hours": bad})
+            self.assertIn("PRM_FRIEND_ADD_AUTO_HOURS must be HH:MM-HH:MM", str(ctx.exception))
+        self.assertFalse(auto_switch(BotConfig(prm_friend_add_auto="on")))   # (PRM_FRIEND_ADD off: nothing of it)
+        self.assertTrue(auto_switch(BotConfig(prm_friend_add="on", prm_friend_add_auto="on")))
+
     def test_what_the_mac_is_told_the_boss_is_called(self):
         """PRM_BOSS_CALL (review 2026-10-31): the bosses' names (PRM_GROUP_WITH) never leave this PC; a group job calls
         him this.  「老板」 by default and when empty, white space collapsed, 1 to 10 characters."""
