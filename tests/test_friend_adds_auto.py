@@ -105,6 +105,21 @@ def test_a_contact_from_baiying_is_added_by_the_bot_itself_once(auto, caplog):
     assert WECHAT not in caplog.text and PHONE not in caplog.text
 
 
+@pytest.mark.parametrize("admin", ["", "12345678@chatroom", "wxid_creator_demo1"])
+def test_no_line_when_admin_wxid_is_no_admin_s_own_chat_and_the_add_goes_on(tmp_path, admin):
+    """ADMIN_WXID empty, a group's id or a registered creator's wxid (PrmService.admin_chat_ok): the bot still adds
+    (the console shows it), but no line about it goes to that chat."""
+    w = World(tmp_path, admin_wxid=admin, **ON)
+    try:
+        if admin.startswith("wxid_"):
+            w.store.add_party(admin, "某位达人")
+        add_id = offer(w)
+        sweep(w)
+        assert w.record(add_id)["state"] == "requested" and w.told == []
+    finally:
+        w.stop()
+
+
 def test_prm_s_sender_thread_runs_the_round(auto):
     add_id = offer(auto)
     auto.later(ROUND)

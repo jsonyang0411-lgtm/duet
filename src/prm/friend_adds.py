@@ -407,6 +407,9 @@ class FriendAdds:
         self._auto_hours = auto_hours(config)
         self._last_auto = 0.0
         self._auto_kind = ""
+        # ``admin_ok()``: is ADMIN_WXID an admin's own chat (PrmService.admin_chat_ok: not a group, not a creator's)?
+        # The bot's own adds tell it only then (set by the service; None: told as the other lines are)
+        self._admin_ok: Optional[Callable[[], bool]] = None
         if _on(config, "prm_friend_add_auto") and not self._auto_on:
             logger.warning("FriendAdds: PRM_FRIEND_ADD_AUTO is on but does nothing here (%s)",
                            "PRM_FRIEND_ADD is off" if not self._enabled else "the Mac's edge side has no WeChat window")
@@ -434,6 +437,11 @@ class FriendAdds:
     def set_unlink(self, unlink: Optional[Callable[..., dict]]) -> None:
         """``unlink(party_id, account, actor)``: the console's 取消关联 (PrmService.unlink_creator), for ``undo_auto``."""
         self._unlink = unlink
+
+    def set_admin_ok(self, admin_ok: Optional[Callable[[], bool]]) -> None:
+        """``admin_ok()``: PrmService.admin_chat_ok, asked before each line about the bot's own adds (自动加) is said:
+        never in a group's chat or a creator's own (ADMIN_WXID set wrong)."""
+        self._admin_ok = admin_ok
 
     @property
     def enabled(self) -> bool:
@@ -730,7 +738,7 @@ class FriendAdds:
             self._store.finish_friend_attempt(attempt, "not_started", now=self._clock())
             finished.set()
             if by == AUTO_ACTOR:
-                self._tell(self._auto_result_text(record["id"], FAILED, "not_started", use, target))
+                self._tell_auto(self._auto_result_text(record["id"], FAILED, "not_started", use, target))
         if wait:
             finished.wait(ADD_WAIT_SEC)
         after = self._store.friend_add(record["id"]) or record
@@ -765,12 +773,25 @@ class FriendAdds:
         log("FriendAdds: #%d %s (%s; %s %s%s)", add_id, state, reason, LABELS[use], contact.masked(use, target),
             "; the remark was typed" if remark_set else "; the remark was not typed" if remark else "")
         if by == AUTO_ACTOR:                          # (自动加: the admin hears how the bot's own add went, once)
-            self._tell(self._auto_result_text(add_id, state, reason, use, target))
+            self._tell_auto(self._auto_result_text(add_id, state, reason, use, target))
         elif state == BLOCKED and by != "admin":
             self._tell(f"控制台加百应达人微信（#{add_id}）时微信提示「操作过于频繁」：自动同意好友和控制台加好友都暂停了。"
                        "先别再加好友、同意好友，过几个小时再发「自动同意好友 开」继续。")
         if state in (REQUESTED, KNOWN, UNSURE):
             self.match_recent()                       # (she may have been quicker than the scan)
+
+    def _tell_auto(self, text: str) -> None:
+        """A line about the bot's own add (自动加): ``_tell``, only while ADMIN_WXID is an admin's own chat
+        (``admin_ok``); else only a line in the log (no number in it)."""
+        try:
+            ok = self._admin_ok is None or bool(self._admin_ok())
+        except Exception:
+            logger.debug("FriendAdds: whether the admin's chat can be told could not be read", exc_info=True)
+            ok = False
+        if not ok:
+            logger.info("FriendAdds: ADMIN_WXID is no admin's own chat: a line about the bot's own add is not said")
+            return
+        self._tell(text)
 
     def _tell(self, text: str) -> None:
         if self._notify is None:
@@ -858,7 +879,7 @@ class FriendAdds:
                 else:
                     out.update(added=record["id"], waiting=len(queue) - 1)
         if told:
-            self._tell(told)                          # (outside the lock: the notifier drives the WeChat window)
+            self._tell_auto(told)                     # (outside the lock: the notifier drives the WeChat window)
         if not kind:
             self._auto_kind = ""
             return out
@@ -893,9 +914,9 @@ class FriendAdds:
             if self._store.update_friend_add(record["id"], now=float(record["updated_at"]), states=(UNSURE,),
                                              auto_add=mark):
                 last = next(iter(self._store.friend_attempts(add_id=record["id"])), None)
-                self._tell(f"加微信 #{record['id']} 自动加的时候机器人停了，不确定申请发出去没有"
-                           f"（{self._auto_who(record, last['kind'] if last else None)}）。先到微信里看一眼，"
-                           f"再在{AUTO_CONSOLE}点「发出去了」或「没发出去」")
+                self._tell_auto(f"加微信 #{record['id']} 自动加的时候机器人停了，不确定申请发出去没有"
+                                f"（{self._auto_who(record, last['kind'] if last else None)}）。先到微信里看一眼，"
+                                f"再在{AUTO_CONSOLE}点「发出去了」或「没发出去」")
 
     @staticmethod
     def _auto_who(record: dict, kind: Optional[str] = None, shown: str = "") -> str:

@@ -1963,6 +1963,7 @@ class PrmService:
         # ``tick``), the admin's 「是她 N」 / 「不是她 N」 (Bot._wire_friend_adds hands them over while it is on)
         self.friend_add_wechat = FriendAddWechat(self, config, clock=clock)
         self.friend_adds.set_unlink(lambda party_id, account, actor: self.unlink_creator(party_id, account, actor=actor))
+        self.friend_adds.set_admin_ok(self.admin_chat_ok)   # (自动加: its lines only in an admin's own chat)
         # 选款网站 (PRM_SAMPLE_SITE_MIN, default off; src/prm/sample_site.py): her link, the rounds that take the site's
         # new submissions, each one's sample order as a draft of the bot's own (no photo check)
         self.sample_site = SampleSite(self, config)
