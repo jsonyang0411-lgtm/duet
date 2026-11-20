@@ -419,6 +419,12 @@ class BotConfig:
     # photo (a hat with no picture behind it is not ready; the side-by-side sheet shows on the draft, for the operators
     # only).  "off" (the default): nothing of it, the Mac's prompts as before (src/prm/draft_context.py).
     prm_draft_context: str = "off"
+    # 起草时带上最近的聊天原话 (2026-11-20, PRM_DRAFT_RECENT_CHAT): a creator's draft jobs (her message's, private chat or
+    # group; a 开场白's, a 补发货盘's, a 做手卡's, a 签收后问一句's, a 专属佣金 step's) carry the chat's last this many messages
+    # word for word (``meta.recent_chat``, read off WeChat's database: src/prm/recent_chat.py; the Mac's <recent_chat>),
+    # and a message of hers that quotes another (WeChat 引用) says what it quotes.  0 (the default) = off: the jobs and
+    # the Mac's prompts as before.  0-60.
+    prm_draft_recent_chat: int = 0
     # The 抖音百应 private messages (精选联盟私信) of the creators invited by 邀约带货: asked of the Mac once this many
     # minutes (0 = off, the default; the Mac's `dy buyin im-inbox`, read-only, is still to be written: until then the
     # console says it cannot be read).  A registered creator's new lines become a 百应 draft in 待审批 that an operator
@@ -785,6 +791,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_HANDCARDS must be off or on, got {kwargs.get('prm_handcards')}")
     if kwargs.get("prm_draft_context", "off") not in ("off", "on"):
         errors.append(f"PRM_DRAFT_CONTEXT must be off or on, got {kwargs.get('prm_draft_context')}")
+    if not (0 <= int(kwargs.get("prm_draft_recent_chat", 0)) <= 60):
+        errors.append(f"PRM_DRAFT_RECENT_CHAT must be between 0 (off) and 60, got {kwargs.get('prm_draft_recent_chat')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
     if hello_hours:                                    # (empty: the default, 10:00-20:00)
         from src.prm.gates import night_window
@@ -1047,6 +1055,7 @@ def load_config() -> BotConfig:
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
         "prm_draft_context": _parse_switch(os.getenv("PRM_DRAFT_CONTEXT", "off")),
+        "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
         "prm_sample_site_auto": _parse_switch(os.getenv("PRM_SAMPLE_SITE_AUTO", "off")),
