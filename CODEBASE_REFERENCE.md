@@ -270,6 +270,8 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `STOP_WHY` / `EXIT_DAY_BUSY` / `TELL_TRIES_MAX` / `BLOCKING_ENDS` / `CLI_LOCK_YIELD_MIN_SEC` / `REQUEST_SEC` / `STATUS_PAUSE_MS` / `FOLLOW_PAUSE_MS` / `PORTRAIT_PAUSE_MS` | `str` / `int` / `int` / `tuple` / `float` / `float` / `int` | 「被要求停下…手上那张卡做完了」/ 4 / 6 / `("stopped",)` / 0.6 / 1.0 / 3000 / 4000 / 3000 | `tools/creator_invite/invite.py` | `run_plan` 的 `stop`、另一个 day 在跑的退出码、一份日报最多试几次、哪种结束要 `--resume`、两条命令之间至少放开锁多久、`batch_fit` 估一个请求多久、那几条读的 `--pause-ms` |
 | `UNTIL_WHY` / `PLAN_ID` / `CLI_LOCK_YIELD_SEC` / `CLI_LOCK_POLL_SEC` / `LEDGER_BUSY_SEC` / `WINDOW_MARGIN_SEC` / `REPORT_HELD_MAX` / `NOTIFY_FEATURE` / `NOTIFY_MAX_CHARS` | `str` / `re.Pattern` / `float` / `float` / `int` / `int` / `int` / `str` / `int` | 「到了今天发卡时段的结束」/ `P\d{8}-\d{4}-[0-9a-f]{4}` / 1.0 / 0.5 / 60 / 60 / 6 / `admin_notify:1` / 1000 | `tools/creator_invite/invite.py` | `run_plan` 的 `until`、`day.also_plans` 的检查、`Clis._take_lock`（两条命令之间放开锁最多多久，取的是放慢包装本来就要等的那段）、台账被占时多久再看、24 小时窗口多留的秒数、日报里点名几位、`tell_admin` |
 | `NOTIFY_FEATURE` / `NOTIFY_MAX_CHARS` / `NOTIFY_PER_HOUR` / `NOTIFY_TRIES` / `NOTIFY_RETRY_SEC` | `str` / `int` / `int` / `int` / `int` | `admin_notify:1` / 1000 / 20 / 3 / 30 | `src/relay/service.py` | `ClaudeRelay.notify`：一条最多几个字（多了 413）、一小时最多几条（多了 429）、微信没收下再试几次、隔几秒 |
+| `SECTIONS` / `MESSAGE_MAX` / `TELL_SOURCE` / `TOP_IN_MESSAGE` / `KINDS_IN_MESSAGE` / `KIND_MIN_DECIDED` / `SHORT_LINE` / `PLATFORM_GAP_SEC` / `XHS_ARGS` / `FUNNEL` / `DEGRADE` | `tuple` / `int` / `str` / `int` ×4 / `float` / `list` / `tuple` / `tuple` | invites、friends、deals、samples、sales、drafts / 600 / `weekly` / 3 / 3 / 3 / 20 / 3.0 / `trade-data --view=cps --sections=distributors --date=recent_7 --all --page-size=200 --max-pages=5` / 发卡 → 回复 → 关联微信 → 新合作单 → 建寄样单 / sales、drafts、deals、invites、friends、samples | `tools/report/weekly.py` | 每周周报（2026-11-20，§2.49）：六段、微信那条最多几个字、`/relay/notify` 的 `source`、微信里点名几位卖家 / 几类草稿（至少几次决定）、「短句」最多几个字、两条平台命令之间停多久（等锁的 worker 任务插得进来）、小红书那条命令、漏斗那一行、太长时谁先少说 |
+| `ROUTE_*` / `ROUTE_OPENING` / `META_AUTO_MODE` / `GROUP_CHANNEL` / `LANE_SYSTEM` / `DRAFT_TAGS` / `DONE_OUTCOMES` / `FRIEND_STATES` / `FRIEND_OPEN` / `FRIEND_SOURCES` / `FRIEND_AUTO_REASON` / `HAND_PLATFORMS` | `str` / `tuple` / `dict` | 和机器人代码里的一样（`gates.AUTO / NIGHT / REVIEW`、`service.OPENING_ROUTE`、`service.AUTO_MODE`、`service.GROUP_CHANNEL`、`store.LANE_SYSTEM`、`service.OPENING / HUOPAN / HANDCARDS / SIGNED`、`sample_site.LINK`、`platforms._DONE`、`friend_adds.STATES / OPEN / SOURCES / AUTO_REASON`、`service.HAND_PLATFORM_LABELS` 的键） | `tools/report/weekly.py` | 周报不 import 机器人的包（`src.prm` 会带进整个服务）：抄一份，`tests/test_weekly_report.py::test_the_bots_words_the_report_copies_are_still_the_bots` 核对一样；阶段名运行时从 `src/prm/store.py` 按路径加载，草稿类别从 `src/prm/result.py` 的源码读 `MESSAGE_KINDS` |
 | `INVITE_DAY_MARGIN_SEC` / `INVITE_DAY_STOP_SEC` / `INVITE_DAY_BUSY_SEC` / `INVITE_DAY_TELL_SEC` / `INVITE_DAY_TELL_TRIES` / `INVITE_DAY_EXIT_BUSY` / `INVITE_DAY_EXIT_NOT_TOLD` / `BJT_OFFSET_SEC` / `INVITE_DAY_STOP_FILE` / `INVITE_TOOL` / `INVITE_DAY_STATE` / `INVITE_DAY_LOG` | `int` … / `Path` / `str` / `str` | 1 小时 / 180 秒 / 600 秒 / 600 秒 / 6 / 4 / 3 / 8 小时 / `invite-day.stop` / `tools/creator_invite/invite.py` / `invite-day.json`（`~/.claude-relay/platform`）/ `invite-day.log`（`~/.claude-relay/logs`） | `tools/claude_relay/worker.py` | `invite_day_tick` / `invite_day_stop` |
 | `_LOOPBACK_HOSTS` | `frozenset[str]` | `{"127.0.0.1", "localhost", "::1"}` | `src/web/server.py` | 控制台只接受 Host / Origin 为本机的请求（防 DNS 重绑定、跨站调用） |
 | `_POST_ONLY_PATHS` | `frozenset[str]` | `/api/config`、`/api/config/import`、`/api/start`、`/api/stop`、`/api/onboarding/reset`、`/api/onboarding/step1..3`、`/api/voice/download-model`、`/api/wechat-data-dir/detect`、`/api/relay/cancel`、`/api/prm/parties`、`/api/prm/packets`、`/api/prm/deals`、`/api/prm/reveal`、`/api/prm/friend-adds`、`/api/prm/auto`、`/api/prm/boss-groups/pick`、`/api/prm/boss-groups/ignore`、`/api/prm/hand-samples` | `src/web/server.py` | 会改状态的端点只认 POST；GET 一律 405（网页可以用 `<img>` 悄悄发 GET，且不带 Origin） |
@@ -935,6 +937,7 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `tools/claude_relay/open-console.command` | 在家用 Mac 的浏览器操作 Windows 控制台（`cross-network.md` 第九节）：`ssh -N -L 127.0.0.1:<7327，被占用时 17327>:127.0.0.1:7327 <用户>@<relay_url 的主机>`（`ExitOnForwardFailure`、`ServerAliveInterval=30`、`StrictHostKeyChecking=accept-new`），地址取 `~/.claude-relay/config.json`（或 `CLAUDE_RELAY_CONFIG`）的 `relay_url`，用户名第一次问、存 `~/.claude-relay/console-tunnel-user`；隧道通了 `open` 一次浏览器，断线 10 秒后重连。控制台不用改：`_UIHandler._request_origin_ok` 只看 Host / Origin 的主机名是不是本机（不看端口），经隧道来的请求就是 127.0.0.1 |
 | `tools/creator_invite/invite.py`（+ `paced-dy.mjs`、`paced-jst.mjs`、`start-follow.command`） | 达人广场「邀约带货」两段式批量（Mac 上运行，标准库、Python 3.9）：`plan` 只读出清单、`run --confirm <清单编号>` 只发清单里的人，见 §2.38、功能 Q |
 | `tools/backup/backup.py`（+ `config.example.json`） | 每天的备份（2026-11-20，标准库、Python 3.9；Windows 的计划任务每天起一次，不靠 worker）：`run --config` 打一个带日期的 zip（数据库的一致快照、.env、业务资料目录、`.claude-relay` 里重新做不出来的那几样、`MANIFEST.json`），读回来校验、留最近 `keep` 份、可选拷到 `copy_to` / `tailscale file cp` 到 `send_to`，失败才经机器人告诉管理员；`status` / `verify <zip>` / `restore <zip> --to <空文件夹>`。见 §2.48、§5.9、`windows-worker.md` 第二节第 7 条 |
+| `tools/report/weekly.py`（+ `weekly-report.cmd`、`config.example.json`） | 每周周报（2026-11-20，标准库、Python 3.9）：`run --config <json> [--week YYYY-Www \| --days N] [--no-tell]`，上一个整周的漏斗、谁卖了多少、草稿怎样，短的一条发到管理员微信、详细的写成 Markdown；由 Windows 的计划任务每周一 09:30 起（`weekly-report.cmd`），见 §2.49、§5.10、`windows-worker.md` 第二节第 8 条 |
 | `scripts/run-tests.sh` | 在一次性干净虚拟环境里安装 `requirements-macos.txt` 和 `requirements-dev.txt` 并跑测试 |
 
 ### 2.23 `src/send/bubbles.py`、`src/send/queue.py`
@@ -1679,6 +1682,30 @@ worker（`tools/claude_relay/worker.py`）里接上的：`_load_sample_site()` �
 
 调用：`main` → `load_config` → `run_backup` → `_run_locked` → `plan_parts` / `scan_data` / `scan_dir` / `note_siblings` → `snapshot_db` → `check_db` → `write_zip` → `read_back` → `_finish` → `copy_zip` / `send_zip` → `prune` → `print_run`；有问题 `tell_failure` → `default_teller` → `invite.admin_teller` → `invite.tell_admin`（`GET /relay/health` 的 `admin_notify:1`、`POST /relay/notify`，`source` `backup`）。
 
+### 2.49 `tools/report/weekly.py`（每周周报，2026-11-20；Windows 上的装法 `windows-worker.md` 第二节第 8 条）
+
+标准库、Python 3.9。不 import 机器人的包：按路径加载 `tools/creator_invite/invite.py`（台账的词、`admin_teller`，`sys.modules["webot_invite_tool"]`，和备份工具同一个名字）、`src/prm/platforms.py`（`webot_prm_platforms`：worker 的加载法）、`src/prm/store.py`（`webot_prm_store`：阶段、模式的中文名）；`src/prm/result.py` 只读源码里的 `MESSAGE_KINDS`（`ast.literal_eval`）。每段自己出错：源读不了抛 `Unread`，那一段只有「××没读到：原因」。退出码 0 / 1 文件没写成 / 2 用法或配置不对 / 3 写好了、没告诉管理员。
+
+| 名称 | 描述 | 返回值 |
+|---|---|---|
+| `load_config(path)` / `ConfigError` / `DEFAULTS` / `KEYS` | 周报的配置（§5.10；`_` 开头的键不读、别的不认识的键拒绝；`top` 1–50、`cli_lock_wait_seconds` 1–3600、`dy_max_pages` 1–50；`sections` 只认六段的名字）；`relay_home` 默认 `CLAUDE_RELAY_HOME` 或 `~/.claude-relay`，`worker_config` / `invite_home` / `dest` 跟着它 | `dict` |
+| `period_of(now, week=None, days=None)` / `Period(start, end, key, label, days=None)` / `.has(ts)` / `.has_dt(moment)` / `week_period(monday)` / `when(text)` | 这一周：`--week`（ISO 周 `YYYY-Www`，没开始的拒绝、没过完的标出来）、`--days N`（到 `now` 的 N 天，1–366，`key` `Nd-YYYY-MM-DD-HHMM`）、不写是 `now` 以前的上一个整周（北京时间周一 00:00 到下周一 00:00）；`has` 看 prm.db 的 epoch 秒、`has_dt` 看台账的 ISO 时间（任何时区；没时区的按北京时间，`when` 也认 `Z`），都是 `[start, end)` | `Period` |
+| `Ctx(cfg, period, now, *, runner=None, sleep=time.sleep)` / `.db()` / `.rows(sql, args)` / `.has_table(name)` / `.ours()` / `.ids` / `open_db(bot_dir)` | 一次周报：prm.db 只读打开一次（`file:…?mode=ro` + `PRAGMA query_only`、`timeout=15`；没有 `bot_dir`、没有 `data/prm.db`、不是数据库 → `Unread`，之后每段都是这句）、缺表缺列 → `Unread("数据库里没有 …")`；`ours` 是 `our_ids` 的结果（数据库读不了时 None）；`ids` 是这次见到的每个平台号码（台账的抖音号、销量的号码和 UID、合作单记的）：出这台电脑的文字里都换成后几位 | — |
+| `our_ids(ctx)` / `_platform_no(execution)` | 我们合作单上的达人在平台上是谁（`service.sample_creator_ids` / `_creator_ids` 读的那些）：核验成功（或本来就是）的平台动作——寄样单的 `creator_platform`（dy / xhs）和动作、执行 `created` 里的 `creator_account` / `creator_uid`、聚水潭回答里的 `daren.platformNo`，专属佣金 / 专属链接的 `creator_platform_id`（抖音 UID），定向计划的 `creator_platform_id`（小红书号）和预览 `run.buyer_id`（买手 userId）；`creator_links`（不要 `uid_source` 是 `buyin_im` 的 UID）；填进合作单的 `hand_samples`；有达人的 `buyin_threads` 的抖音号 | `{"dy", "dy_uid", "xhs", "xhs_uid": {号码: {合作单号}}}`（号码不分大小写） |
+| `section_invites(ctx)` / `read_jsonl(path)` / `plan_levels(home)` | 邀约卡：`invites.jsonl` 的 attempt（时间在这一周）和它最后一行 result：发出（`sent` 不是 false）、核实到了（`CONFIRMED_OUTCOMES`）、没送到（`NOT_DELIVERED`）、不知道（没有 result）——和 `invite.ledger_day` 一样的算法；`follow.jsonl` 的 `to` 4 / 3（每位最早那次）加 `follow-state.json` 里日志没有的 3 / 4（`changed_at`，没有就 `checked_at`）：这一周回复 / 拒绝几位，累计到这一周结束回复率 = 回复的 ∩ 发过卡的 ÷ 发过卡的；按 `plans/plan-*.json` 的 `level`、按 attempt 的 `category` 各一张表；没有 follow 的文件只说回复没读到 | `Section` |
+| `section_friends(ctx)` | 加微信：`friend_adds` 的 `created_at` / `requested_at` / `linked_at`（state linked；`reason` auto_linked 是机器人自己关联的）在这一周，现在没结束的各 state 几条、有 `candidate` 还没关联的；`friend_add_attempts` 这一周每次的 `reason`（`risk` 单说） | `Section` |
+| `section_deals(ctx)` | 合作单：`deals.created_at` 在这一周的几张、最大编号；现在在用的达人的合作单每个阶段几张（`store.STAGES` 的顺序和中文名，停用的另数），人工接管（`mode_until` 还没到）/ 暂停几张；`deal_events` 这一周 `stage` 的 `to` | `Section` |
+| `section_samples(ctx)` / `_done_at(packet, execution)` | 寄样：核验成功的 `jst.sample_order`（执行的 `finished_at`，没有就 `decided_at` / `created_at`，在这一周；按寄样单号去重、按 `creator_platform` 分），`sample_orders` 的 `sent_at` / `signed_at` 在这一周、这一周建的单里 `applied.dead` 删除 / 驳回、现在在路上（寄出、没签收、没 `done`），`hand_samples` 的 `applied_at` / `sent_at`，核验成功的 `jst.return_order`（退样单号、状态） | `Section` |
+| `section_drafts(ctx)` / `draft_outcome(row)` / `draft_groups(row, kinds)` / `message_kinds()` | 草稿：`action_packets.created_at` 在这一周（`buyin.reply` 另数）；`draft_outcome`：approved / sending / sent 的 route auto → `auto_gate`、night（meta `auto_mode` → `auto_auto_mode`，不然 `auto_night`）、opening → `auto_opening`，review 的按 `edited` 是 `edited` / `unchanged`；dropped、superseded、pending / executing（waiting）、failed、no_reply；原样率 = unchanged ÷（unchanged + edited + dropped）；`draft_groups`：Mac 给的 kind（`MESSAGE_KINDS` 的中文）加标签（开场白、补发货盘、直播手卡、签收后问一句、选款链接、群里、带平台动作、机器人自己起的、`SHORT_LINE` 字以内没附件的短句），每组一行；`wechat_reviews` 这一周在微信里的决定 | `Section` |
+| `section_sales(ctx)` / `sales_part(ctx, platform)` / `run_platform(ctx, platform, tail_args)` / `dy_argv(ctx, shop)` / `dy_rows(data)` / `xhs_rows(data)` / `mark_ours(ctx, platform, rows)` / `stop_reason(plat, run)` / `worker_settings(ctx)` | 销量：两个平台各一条只读命令，照 worker：`platforms.config(<worker 的 config.json>)` 的 node、目录、`preview_timeout_sec`、`cli_env`，`platforms.CliLock(<relay_home>/platform/cli.lock, wait=cli_lock_wait_seconds)` 里 `platforms.run_cli`（测试换成假的 `runner`），两条之间 `PLATFORM_GAP_SEC`；抖音 `compass talent-list --max-pages=<dy_max_pages> [--expect-shop-id=<dy_expect_shop_id>]`（`rows[]` 的 `name`、`awemeId`、`authorId`、`metrics.pay_gmv` / `refund_success_gmv` 的分、列名里有「订单」的那一列）、小红书 `XHS_ARGS`（`sections[distributors].blocks[0].rows` 的 `nickName`、`redId`、`userId`、`payGmv` / `payRefundAmt` 元、`payPkgCnt`）；按成交金额排、前 `top` 位、合计、退款、我们的（`mark_ours`：号码或 UID 在 `our_ids` 里）和老板那边的；平台写成文字的金额（「1.2万」）不进合计、单说；`stop_reason`：76 / 77 / 79（`platforms.VERDICTS`）、`[CDP_UNREACHABLE]` / `[NO_BROWSER]`、`[IDENTITY_UNVERIFIABLE]`、2（命令行太旧）、超时、别的退出码（stderr 第一行，6 位以上的数字藏掉）；一个平台停了另一个照读，两个都停了整段没读到 | `Section` / `dict` / `dict` |
+| `build_sections(ctx)` / `BUILDERS` | 配置里的每一段（`Unread` 和别的错都只让那一段没读到） | `list[Section]` |
+| `Section(name)` / `.line(*variants)` / `.unread(why)` / `unread_line(title, why)` | 一段：`lines` 微信里的每一行（从长到短几种说法）、`md` 文件里的、`data` 数（测试用）、`source` 数从哪来 | — |
+| `funnel(sections)` / `message(sections, period, fname, ids=(), limit=MESSAGE_MAX)` / `markdown(sections, period, now, ids=())` / `file_name(period)` | 漏斗一行（`FUNNEL`；没读到的那一步写「?」）；微信那条：「周报 11-09～11-15（北京时间）」、漏斗、每段一两行（或「××没读到：原因」，原因最多 `WHY_CHARS` 字）、「详细见 weekly-2026-W46.md」，超过 `limit` 时按 `DEGRADE` 的先后换短的说法，最后才截断；文件：每段一节，开头「数从哪来」，销量每个平台一张前 `top` 位的表（号码只有后几位、合作单号或「老板那边的」）；都过 `scrub` | `str` |
+| `scrub(text, ids=())` / `clean_name(name, ids=(), limit=24)` / `tail(value)` | 出这台电脑的文字：认识的号码（≥5 个字符，不在更长的 ASCII 词里，不分大小写，一个正则 `_ids_pattern`）换成后 4 位（短的一半）、手机号〈手机〉、带标签的微信号〈已隐去〉、6 位以上的数字〈数字〉；名字压成一行、去掉控制字符、`\|` 换成 `｜` | `str` |
+| `write_private(path, text)` / `default_teller(worker_config)` / `run_report(cfg, period, *, now, tell=True, teller=None, runner=None, sleep, out, err)` / `main(argv=None, *, now=None, teller_for=default_teller, runner=None, sleep, out, err)` | 文件 0600（`O_BINARY`、`newline="\n"`，`.part` 再换，Windows 上被占着时再试几次）；`default_teller`：`invite.admin_teller(worker_config, "weekly")`（经机器人 `POST /relay/notify`，要 `CLAUDE_RELAY_NOTIFY=on`；没有 worker 的 config.json 是 None）；`run_report`：各段 → 文件 → 一条微信（`--no-tell` 一条都不发），标准输出只有几段读到了、文件在哪、那条几个字 | `int`（退出码） |
+
+调用：计划任务 → `weekly-report.cmd` → `main` → `load_config`、`period_of` → `run_report` → `build_sections`（→ `section_*` → `Ctx.rows` / `run_platform` → `platforms.run_cli`）→ `write_private(markdown(…))` → `default_teller` → `invite.admin_teller` → `tell_admin`（`GET /relay/health` 看 `admin_notify:1`、`POST /relay/notify`）。
+
 ## 3. 模块间关系图
 
 ### 3.1 高层架构
@@ -1987,6 +2014,19 @@ tick → SampleSite.sweep → relay.submit(meta.op=site_pull, acks) → Mac do_s
 「批准并执行」→ PrmService._approve_execute（site_picked：跳过对图的四道检查）→ meta.op=platform_execute, run={steps: [create, audit]}
   → Mac do_platform_job → platforms.execute → _execute_jst → sample-create --execute → _jst_audit（sample-audit --execute）
   → _on_platform_job → _platform_finished → VERIFIED_SUCCESS → 回复发给达人
+```
+
+#### 每周周报 → 调用链（`tools/report/weekly.py`，Windows 计划任务；展开见 §2.49）
+
+```
+schtasks（每周一 09:30）→ tools\report\weekly-report.cmd → weekly.main → load_config / period_of → run_report
+  → build_sections
+      section_invites → invites.jsonl、follow.jsonl、follow-state.json、plans/plan-*.json（邀约工具的台账，只读）
+      section_friends / section_deals / section_samples / section_drafts → Ctx.rows → open_db（prm.db，mode=ro）
+      section_sales → sales_part → run_platform → platforms.config / cli_env / CliLock(cli.lock) / run_cli
+                      （dy compass talent-list、xhs trade-data --view=cps，只读）→ dy_rows / xhs_rows → mark_ours → our_ids
+  → write_private(markdown) → <dest>/weekly-YYYY-Www.md
+  → message → default_teller → invite.admin_teller → tell_admin → 机器人 POST /relay/notify → 管理员私聊
 ```
 
 ### 3.3 数据流: 消息从微信到路由、回复和前端的完整链路
@@ -5364,3 +5404,19 @@ Mac 的 `~/.claude-relay/config.json` 里的 `sample_site`（`tools/claude_relay
 | `send_to` / `send_timeout` / `tailscale` | `str` / 数字 / `str` | 空 / `1800`（10–86400 秒）/ 空 = 自己找 | `load_config` | `send_zip` / `find_tailscale` |
 | `worker_config` | `str` | 不写 = `<relay_home>/config.json`；`""` = 不告诉 | `load_config` | `default_teller`（它的 `relay_url`、token：`invite.relay_settings`） |
 | `missing_ok` | `list[str]` | `[]` | `load_config` | `plan_parts`：这些 `parts[].id`（或 `bot/data/prm.db`）不在也不算问题 |
+
+### 5.10 每周周报的配置（JSON，放在仓库外，比如 `%USERPROFILE%\.claude-relay\weekly-report.json`；样子见 `tools/report/config.example.json`，§2.49）
+
+| 名称 | 类型 | 默认值 | 定义位置 | 消费位置 |
+|---|---|---|---|---|
+| `bot_dir` | `str` | 空（加微信、合作单、寄样、草稿四段说「没配 bot_dir」） | `load_config` | `open_db`：`<bot_dir>/data/prm.db` 只读 |
+| `relay_home` | `str` | `CLAUDE_RELAY_HOME`，没设是 `~/.claude-relay` | `load_config` | 平台命令行的锁 `<relay_home>/platform/cli.lock`；下面三项的默认值 |
+| `worker_config` | `str` | `<relay_home>/config.json`；写成空的 = 不读销量、不发微信 | `load_config` | `worker_settings` → `platforms.config`（`platforms` 那一段：命令行目录、node、`dy_expect_shop_id`、超时、env）；`default_teller` → `invite.admin_teller`（`relay_url`、token） |
+| `invite_home` | `str` | `<relay_home>/platform/creator-invites` | `load_config` | `section_invites`：`invites.jsonl`、`follow.jsonl`、`follow-state.json`、`plans/` |
+| `dest` | `str` | `<relay_home>/reports` | `load_config` | `run_report`：`weekly-<key>.md`（0600） |
+| `top` | `int` | `10`（1–50） | `load_config` | `sales_part`：每个平台列前几位 |
+| `sections` | `list[str]` | 全部（invites、friends、deals、samples、sales、drafts） | `load_config` | `build_sections`：只做这几段（只有 sales 跑平台命令行） |
+| `cli_lock_wait_seconds` | `int` | `600`（1–3600） | `load_config` | `run_platform`：平台命令行的锁最多等几秒 |
+| `dy_max_pages` | `int` | `30`（1–50） | `load_config` | `dy_argv`：罗盘合作达人一页 10 位，最多读几页 |
+
+`weekly-report.cmd` 自己的环境变量：`WEEKLY_REPORT_CONFIG`（配置文件，默认 `%USERPROFILE%\.claude-relay\weekly-report.json`）、`WEBOT_PYTHON`（python.exe，默认 PATH 上的 `python`）；输出追加到 `%USERPROFILE%\.claude-relay\logs\weekly-report.log`。

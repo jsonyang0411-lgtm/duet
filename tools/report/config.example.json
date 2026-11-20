@@ -1,0 +1,17 @@
+{
+  "_说明": "复制一份到仓库外（比如 C:/Users/<你>/.claude-relay/weekly-report.json）再填，路径用 / 最省事（\\ 要写成 \\\\）。以 _ 开头的键工具不读。windows-worker.md 第二节第 8 条。",
+  "bot_dir": "C:/Users/<你>/webot/dist",
+  "_bot_dir": "webot.exe 所在的文件夹，旁边有 data/（prm.db 在里面）。加微信、合作单、寄样、草稿四段要它，不写这四段说没读到；只读，机器人开着也行。",
+  "relay_home": "~/.claude-relay",
+  "_worker_config": "不写就是 relay_home/config.json：平台命令行（platforms）从它来，微信也经它找到机器人（机器人要 CLAUDE_RELAY_NOTIFY=on）；写成空的就不读销量、不发微信",
+  "_invite_home": "不写就是 relay_home/platform/creator-invites（邀约台账）",
+  "_dest": "不写就是 relay_home/reports（报告文件 weekly-2026-W46.md 这样）",
+  "top": 10,
+  "_top": "销量那一段每个平台列前几位（1–50）",
+  "sections": ["invites", "friends", "deals", "samples", "sales", "drafts"],
+  "_sections": "要哪几段：邀约卡、加微信、合作单、寄样、销量、草稿；不写就是全部。只有 sales 会跑平台命令行（只读）",
+  "cli_lock_wait_seconds": 600,
+  "_cli_lock_wait_seconds": "平台命令行的锁（和 worker 同一把）最多等几秒",
+  "dy_max_pages": 30,
+  "_dy_max_pages": "抖音罗盘合作达人一页 10 位，最多读几页（1–50）"
+}
