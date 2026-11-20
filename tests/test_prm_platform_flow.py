@@ -1104,7 +1104,7 @@ def test_only_a_sample_order_and_a_commission_have_a_next_step():
     from src.prm.service import next_step_note
     order = platforms.check_action({**SAMPLE, "shop": "xhs", "item_id": XHS_ITEM, "skus": [{"sku_id": "a" * 24, "qty": 1}],
                                     "creator_platform": "xhs"})
-    assert "xhs.direct_plan" in next_step_note(order, record(sample_order_no=JST_ORDER))
+    assert next_step_note(order, record(sample_order_no=JST_ORDER)) == ""     # (2026-11-20: 小红书 has no chain)
     assert next_step_note(platforms.check_action(CHANNEL), record(link=DY_LINK)) == ""
 
 

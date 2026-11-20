@@ -2022,6 +2022,10 @@ class PrmService:
             # (read back after all, its line confirms it: ``_confirm``)
             self._store.move(p["id"], (SENDING,), FAILED, outcome="indeterminate", sent_at=now, error=UNSURE_ERROR)
         try:
+            self.drop_xhs_steps()                  # (小红书 is out of the 专属佣金 chain: what a bot from before left of it)
+        except Exception:
+            logger.exception("PRM: the 小红书 专属佣金 steps left from before could not be dropped")
+        try:
             started = self.sweep_deliveries()
             if started:
                 logger.info("PRM: %d deal(s) signed for while the bot was stopped: their 专属佣金 step asked for", started)
@@ -6307,6 +6311,50 @@ class PrmService:
                 logger.exception("PRM: deal %d's signature could not be looked at", deal["id"])
         return started
 
+    def _xhs_step(self, packet_id) -> bool:
+        """Does a 专属佣金 step follow a 小红书 one: its packet (a step job's ``meta.step.packet``, an owed step's
+        ``packet``, a round's ``chain.order``) a sample order of the 小红书 shop or a 小红书 定向计划?"""
+        try:
+            packet = self._store.packet(int(packet_id))
+        except (TypeError, ValueError):
+            return False
+        action = ((packet or {}).get("platform") or {}).get("action") or {}
+        return action.get("action") == "xhs.direct_plan" or (
+            action.get("action") == SAMPLE_TOOL and action.get("shop") == "xhs")
+
+    def drop_xhs_steps(self) -> int:
+        """小红书 is out of the 专属佣金 chain (2026-11-20, ``COMMISSION_ACTIONS``): what a bot from before left of its
+        steps goes quietly at start-up, never run: a deal's owed ``step`` that follows a 小红书 sample order or plan
+        (``_xhs_step``), the draft job of such a step (queued: cancelled; running: asked to stop; neither tells the deal
+        anything: ``RelayStore.cancel`` marks it delivered), and the deal's ``chain`` notice of a round of a 小红书 order.
+        A step's draft already in 待审批 stays a person's to decide.  Returns how many went (one log line, no names)."""
+        now = self._clock()
+        gone = 0
+        for deal in self._store.deals_with_notice("step"):
+            owed = next((n for n in deal["notices"] if n["key"] == "step"), None)
+            if owed is not None and self._xhs_step(owed.get("packet")):
+                self._store.drop_notices(deal["id"], lambda n: n["key"] == "step", now)
+                gone += 1
+        for deal in self._store.deals_with_notice("chain"):
+            if self._xhs_step((deal.get("chain") or {}).get("order")):
+                self._store.set_notice(deal["id"], "chain", "", now)
+                gone += 1
+        for party in self._store.parties(include_inactive=True):
+            seen: set = set()
+            job = self._step_job(party)
+            while job is not None and job["id"] not in seen:
+                seen.add(job["id"])
+                step = job_meta(job).get("step")
+                if not (isinstance(step, dict) and self._xhs_step(step.get("packet"))):
+                    break
+                self._relay.store.cancel(int(job["id"]), now)
+                gone += 1
+                job = self._step_job(party)
+        if gone:
+            logger.info("PRM: %d 小红书 专属佣金 step(s) or notice(s) left from before dropped (one 定向计划 a creator now)",
+                        gone)
+        return gone
+
     def _chain_order(self, deal_id: int) -> Optional[dict]:
         """The deal's newest sample order verified on the platform, the one its 专属佣金 follow: found by the
         orders' own execution records, every one of them however much was said since (mac review F9: only
@@ -7109,13 +7157,16 @@ class PrmService:
         """The 专属佣金 (and 专属链接) steps owed (the step came up while a person had the deal, or the creator was off
         the list): asked for once the deal is back in copilot mode (the takeover ran out, an operator
         switched it back) and the creator is on the list again; one that waited for the signature is
-        dropped when the deal was set back before 已签收.  Returns how many were asked for."""
+        dropped when the deal was set back before 已签收, one of 小红书 (``_xhs_step``) always.  Returns how many were
+        asked for."""
         asked = 0
         now = self._clock()
         for deal in self._store.deals_with_notice("step"):
             owed = next(n for n in deal["notices"] if n["key"] == "step")
             party = self._store.party(deal["party_id"])
-            if party is None or (owed.get("delivered") and not deal.get("delivered_at")):
+            # (a 小红书 step left from before goes too: 小红书 is out of the chain, ``drop_xhs_steps``)
+            if party is None or (owed.get("delivered") and not deal.get("delivered_at")) \
+                    or self._xhs_step(owed.get("packet")):
                 self._store.drop_notices(deal["id"], lambda n: n["key"] == "step", now)
                 continue
             if float(owed.get("retry_at") or 0) > now:
@@ -9239,8 +9290,12 @@ def action_for_mac(action: dict, tokens: dict) -> tuple:
     return {**action, "receiver": {**fields, "phone": number}}, ""
 
 
-# The 专属佣金 action of each shop: a sample order's products get theirs once it is created.
-COMMISSION_ACTIONS = {"dy": "dy.designated_commission", "xhs": "xhs.direct_plan"}
+# The 专属佣金 action of each shop: a sample order's products get theirs once it is created (signed for).  Only 抖店's:
+# 小红书 is out of the chain (2026-11-20): the shop gives a creator ONE 定向计划 holding every product she was sent, when
+# she asks for her 口令 or says the samples suit her (the drafter fills xhs.direct_plan's ``items_from``), never one plan
+# per product, and none to a 置换 creator; a step left from before goes at start-up (``drop_xhs_steps``).  The single
+# ``item_id`` xhs.direct_plan stays an action a draft may name on purpose.
+COMMISSION_ACTIONS = {"dy": "dy.designated_commission"}
 # 专属链接 (2026-11-09): a 抖店 product's link (platforms.py: the shop's way) is the step after its 专属佣金 (binding her
 # needs her in its strategy), when the deal asks for links.  Whether it does is the drafting Claude's call (the creator
 # or the boss spoke of 「专属链接」 or 「前缀」, or asked plainly for a link of her own; a bare 「发个链接」「链接发我」

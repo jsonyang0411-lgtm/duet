@@ -327,7 +327,8 @@ def test_the_worker_side_runs_on_the_macs_python_3_9(tmp_path):
 
 # ── the bot (src/prm/service.py) ──────────────────────────────────────────
 
-from test_prm_platform_flow import approve, bot, block, clock, drafted, mac_runs, record  # noqa: E402,F401
+from test_prm_platform_flow import (SAMPLE, approve, bot, block, clock, drafted, mac_runs,  # noqa: E402,F401
+                                    record, system_jobs)
 
 REPLY = "老师，口令是 {口令}，{款数} 款都加进去了～"
 CODE_RUN = {"steps": ["code"], "group_id": XHS_GROUP, "buyer_id": XHS_BUYER, "name": "她的计划 3款",
@@ -365,3 +366,81 @@ def test_the_code_of_her_plan_not_read_says_nothing_was_written(bot):  # noqa: F
     red = bot.prm.store.packet(packet["id"])
     assert red["status"] == "failed" and red["error"].startswith("她已有的定向计划的口令没读到（FAILED：这个定向计划指定的买手里没有她）")
     assert "平台上什么都没写" in red["error"] and "重新预览" in red["error"]
+
+
+
+# ── 小红书 is out of the 专属佣金 chain (2026-11-20) ────────────────────────
+# One plan per creator, made when she asks for her 口令 (the shape above): a 小红书 sample order signed for asks for no
+# per-product 开专属佣金 step, a verified plan asks for no next one, and what a bot from before left of such steps goes
+# quietly at start-up.  抖音's chain is tests/test_prm_platform_flow.py's and tests/test_prm_channel_link_chain.py's.
+
+XHS_ORDER = {**SAMPLE, "shop": "xhs", "item_id": XHS_ITEM, "skus": [{"sku_id": "a" * 24, "qty": 1}],
+             "creator_platform": "xhs"}
+
+
+def xhs_order(bot, clock):  # noqa: F811
+    """A 小红书 sample order drafted, approved and verified, its reply sent."""
+    order = drafted(bot, preview=block(XHS_ORDER, run={"steps": ["create"]}), reply="寄样单建好啦")
+    bot.prm.store.token_for(order["party_id"], "phone", "手机", "13900001111", clock.now)
+    mac_runs(bot, approve(bot, order), record(sample_order_no="YP9900000001"))
+    bot.prm.send_approved()
+    return order
+
+
+def notices(bot, deal_id):  # noqa: F811
+    return {n["key"] for n in bot.prm.store.deal(deal_id)["notices"]}
+
+
+@pytest.mark.parametrize("after", ["delivered", "created"])
+def test_a_xiaohongshu_order_signed_for_asks_for_no_commission_step(bot, clock, after):  # noqa: F811
+    bot.prm._commission_after = after
+    order = xhs_order(bot, clock)
+    assert bot.prm.deal_action("stage", {"deal_id": order["deal_id"], "stage": "delivered"})["ok"]
+    bot.prm.tick()
+    assert system_jobs(bot) == [] and not {"step", "chain"} & notices(bot, order["deal_id"])
+    assert bot.prm.store.events(order["deal_id"], limit=None, kinds=("next_step",)) == []
+    assert bot.prm.sweep_owed_steps() == 0 and system_jobs(bot) == []
+
+
+@pytest.mark.parametrize("shape", ["one-item", "items_from"])
+def test_a_verified_xiaohongshu_plan_asks_for_no_next_step(bot, clock, shape):  # noqa: F811
+    if shape == "one-item":
+        raw = {"action": "xhs.direct_plan", "item_id": XHS_ITEM, "creator_platform_id": XHS_BUYER, "commission_rate": 25}
+        packet = drafted(bot, preview=block(raw, run={"steps": ["create"], "buyer_id": XHS_BUYER, "name": NAME}),
+                         reply="开好啦")
+        rec = record(plan_name=NAME, group_id=XHS_GROUP)
+    else:
+        packet = drafted(bot, preview=block(ASK, run=CODE_RUN), reply=REPLY)
+        rec = record(invite_code=XHS_INVITE, item_count="2", group_id=XHS_GROUP)
+    mac_runs(bot, approve(bot, packet), rec)
+    bot.prm.send_approved()
+    assert bot.prm.store.packet(packet["id"])["status"] == "sent"
+    assert system_jobs(bot) == [] and "step" not in notices(bot, packet["deal_id"])
+
+
+def test_steps_left_from_before_go_quietly_at_start_up_and_douyins_stay(bot, clock):  # noqa: F811
+    order = xhs_order(bot, clock)
+    deal_id = order["deal_id"]
+    dy = drafted(bot, reply="专属佣金设好啦")                                 # (a 抖音 专属佣金 draft: a dy step's head)
+    deal, party = bot.prm.store.deal(deal_id), bot.prm.store.party(order["party_id"])
+    # what a bot from before left: the round of the 小红书 order, its notice, a step owed, a step job queued
+    bot.prm.store.update_deal(deal_id, clock.now, chain={"order": order["id"], "since": clock.now, "seen": clock.now})
+    bot.prm.store.set_notice(deal_id, "chain", "开专属佣金：还没开 1 款", clock.now)
+    bot.prm._owe_step(deal, "#1 之后该开专属佣金了", "填 xhs.direct_plan", order["id"], True, clock.now, item=XHS_ITEM)
+    queued = bot.prm._dispatch_step(deal, party, "填 xhs.direct_plan", order["id"], True, clock.now, item=XHS_ITEM)
+    assert bot.prm.drop_xhs_steps() == 3
+    assert bot.relay.store.get(queued)["status"] == "cancelled" and not {"step", "chain"} & notices(bot, deal_id)
+    bot.relay.tick()
+    assert bot.prm.store.packets(("pending",)) and all(p["id"] == dy["id"] for p in bot.prm.store.packets(("pending",)))
+    assert not any(k.startswith("failed:") for k in notices(bot, deal_id))     # (quietly: nothing said of it)
+    assert bot.prm.sweep_owed_steps() == 0 and bot.worker_takes() is None
+    # one the Mac had taken already is asked to stop
+    running = bot.prm._dispatch_step(deal, party, "填 xhs.direct_plan", order["id"], True, clock.now, item=XHS_ITEM)
+    assert bot.worker_takes()["id"] == running
+    assert bot.prm.drop_xhs_steps() == 1 and bot.relay.store.get(running)["cancel_requested"]
+    # 抖音's: left as they are
+    bot.relay.store.cancel(running, clock.now)
+    bot.prm._owe_step(deal, "#2 之后该开专属佣金了", "填 dy.designated_commission", dy["id"], False, clock.now)
+    kept = bot.prm._dispatch_step(deal, party, "填 dy.designated_commission", dy["id"], False, clock.now)
+    assert bot.prm.drop_xhs_steps() == 0
+    assert bot.relay.store.get(kept)["status"] == "pending" and "step" in notices(bot, deal_id)
