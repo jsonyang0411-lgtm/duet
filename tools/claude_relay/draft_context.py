@@ -1638,3 +1638,174 @@ def held_sheet_lost(block: dict, why: str) -> dict:
     out.setdefault("facts", [])
     _fact(out, HELD_LABEL, f"扣着的那张对图单没传到 Windows（{why}），请自己找图核对")
     return out
+
+
+# ── 4. the 口令's comparison sheet (xhs.direct_plan's ``items_from``, 2026-11-20) ─────────────────────────────────
+# The user: 「你像寄样的时候给个对比图给我」.  One row a product of the plan: the picture she sent that matched this style
+# (her photo memory: her picture's best hat has the code), the 小红书 listing's main picture (the catalogue's
+# ``image_file``), the picture of the colour that was sent to her (the hat index's SKU photo of the order's code, else its
+# style's whole photo), and next to them the listing's title, price, rate and the order's code and colour.  Pillow in this
+# Python (no Pillow: no sheet, the preview says so); it informs, it never holds the plan.  It goes back on the relay's
+# operator-only channel (the worker's ``plan_sheet_files``) and is deleted here once sent.
+
+PLAN_SHEET_WHY = "定向计划里每一款：她发来的图、小红书这个商品的主图、寄给她的那个颜色并排；只给运营看，不发给达人"
+PLAN_SHEET_LABEL = "对比图（定向计划）"
+PLAN_SHEET_ROWS = 12                # products drawn at most (a plan may hold 80: the rest are counted under the last row)
+PLAN_SHEET_FONTS = ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                    "/System/Library/Fonts/STHeiti Medium.ttc", "C:\\Windows\\Fonts\\msyh.ttc",
+                    "C:\\Windows\\Fonts\\msyhbd.ttc", "C:\\Windows\\Fonts\\simhei.ttf", "C:\\Windows\\Fonts\\simsun.ttc")
+
+
+def index_entries(opts: dict) -> list:
+    """The hat index's entries (``<hat_index>/entries.json``: each picture's ``kind`` sku / main / shop, ``codes``,
+    ``style``, ``colour``, ``path``), or [] when there is none to read (Windows has no index yet: the colour's column
+    then says so)."""
+    try:
+        data = json.loads((Path(opts["hat_index"]) / "entries.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+
+
+def sku_picture(code: str, entries: list) -> tuple:
+    """``(path, whole)``: the index's photo of this item code (its SKU photo), else its style's whole photo (``whole``
+    True), else ``(None, False)``.  Only a file that is there."""
+    code = str(code or "").upper()
+    for entry in entries:
+        if entry.get("kind") == "sku" and code in [str(c).upper() for c in entry.get("codes") or []]:
+            if entry.get("path") and Path(str(entry["path"])).is_file():
+                return Path(str(entry["path"])), False
+    style = _style_guess(code)
+    for entry in entries:
+        if entry.get("kind") == "main" and str(entry.get("style") or "") in (style, code.split("-")[0]):
+            if entry.get("path") and Path(str(entry["path"])).is_file():
+                return Path(str(entry["path"])), True
+    return None, False
+
+
+def _inside(workspace: Path, rel: str, top: str) -> Optional[Path]:
+    """``workspace / rel`` when ``rel`` is a plain relative path under ``top`` (assets/, inbox/) and the file is there."""
+    rel = str(rel or "")
+    if not rel.startswith(top + "/") or ".." in Path(rel).parts or _CONTROL.search(rel):
+        return None
+    path = Path(workspace) / rel
+    return path if path.is_file() else None
+
+
+def her_style_picture(codes: list, photos: list, workspace: Path) -> Optional[dict]:
+    """The picture of hers that matched this product's style: one whose best hat has one of ``codes`` among its colours
+    (``candidate_of``, its first hat), with whether that colour was its best one too; None when none did."""
+    for code in codes:
+        found = candidate_of(str(code).upper(), photos)
+        if found and found.get("ranked") and found.get("hat") == 1:
+            path = _inside(workspace, found["entry"].get("rel"), "inbox")
+            if path is not None:
+                return {"path": path, "colour_best": found.get("colour") == 1}
+    return None
+
+
+def _font(module, size: int):
+    for name in PLAN_SHEET_FONTS:
+        try:
+            return module.truetype(name, size)
+        except Exception:
+            continue
+    try:
+        return module.load_default(size)
+    except Exception:
+        return module.load_default()
+
+
+def plan_sheet(data: dict, *, workspace: Path, home: Path, party_id: int, opts: dict, path: Path,
+               clock: Callable[[], float] = time.time) -> tuple:
+    """The 口令's comparison sheet (a JPEG at ``path``) from the preview's ``plan_sheet`` (``platforms._preview_sampled_
+    plan``: the plan's name, new or hers already, her 小红书号's last characters, the products with their codes): ``(path,
+    "")``, or ``(None, why)`` (no Pillow, nothing to draw, it could not be written)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None, "这台电脑的 Python 没有 Pillow"
+    rows = [r for r in (data or {}).get("rows") or [] if isinstance(r, dict)]
+    if not rows:
+        return None, "没有要画的商品"
+    photos = load_memory(home, party_id, workspace, clock())
+    entries = index_entries(opts)
+    shown = rows[:PLAN_SHEET_ROWS]
+    col, row_h, text_w, pad, head = 360, 470, 560, 22, 110
+    width = pad + 3 * (col + pad) + text_w + pad
+    sheet = Image.new("RGB", (width, head + len(shown) * (row_h + pad) + pad + (40 if len(rows) > len(shown) else 0)),
+                      "white")
+    draw = ImageDraw.Draw(sheet)
+    f_big, f_mid, f_small = _font(ImageFont, 32), _font(ImageFont, 24), _font(ImageFont, 20)
+    name = str(data.get("name") or "")
+    draw.text((pad, 20), f"定向计划对比图：{name}" if name else "定向计划对比图", font=f_big, fill="#111")
+    mode = {"create": "新建，等你批准", "code": "她已经有这个计划：不新建，只发口令"}.get(str(data.get("mode") or ""), "预览没走完")
+    draw.text((pad, 68), f"买手 1 位（小红书号尾号 {data.get('tail') or '?'}）· 长期有效 · {mode}", font=f_small, fill="#555")
+
+    def wrap(text: str, font, room: int) -> list:
+        out, line = [], ""
+        for ch in str(text):
+            if draw.textlength(line + ch, font=font) > room:
+                out.append(line)
+                line = ch
+            else:
+                line += ch
+        return out + ([line] if line else [])
+
+    def picture(file: Optional[Path], x: int, y: int, words: str) -> None:
+        if file is None:
+            for k, line in enumerate(wrap(words, f_small, col - 20)[:3]):
+                draw.text((x + 10, y + 120 + 28 * k), line, font=f_small, fill="#999")
+            return
+        try:
+            with Image.open(str(file)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((col, row_h - 40))
+                sheet.paste(im, (x + (col - im.width) // 2, y))
+        except Exception:
+            draw.text((x + 10, y + 120), "图打不开", font=f_small, fill="#999")
+
+    y = head
+    for n, row in enumerate(shown, 1):
+        draw.line([(pad, y), (width - pad, y)], fill="#ddd", width=2)
+        y += pad // 2
+        codes = [c for c in row.get("codes") or [] if isinstance(c, dict)]
+        her = her_style_picture([c.get("code") for c in codes], photos, workspace)
+        sku, whole = sku_picture(codes[0].get("code") if codes else "", entries)
+        x = pad
+        for label, file, words in (("她发来的图", her["path"] if her else None, "没有她发来、对得上这一款的图"),
+                                   ("小红书这个商品的主图", _inside(workspace, row.get("image_file"), "assets"),
+                                    "商品目录里没有主图（先同步商品目录）"),
+                                   ("寄给她的那个颜色" + ("（整款图）" if whole else ""), sku,
+                                    "帽子图库里没有这个编码的图")):
+            draw.text((x, y), label, font=f_small, fill="#888")
+            picture(file, x, y + 34, words)
+            x += col + pad
+        lines = [(f"{n}. 放进计划的商品", f_small, "#888")]
+        lines += [(t, f_mid, "#111") for t in wrap(row.get("title") or row.get("item_id") or "", f_mid, text_w - 10)[:3]]
+        price = f"售价 {row['price']} 元 · " if row.get("price") else ""
+        lines.append((f"{price}佣金 {row.get('rate') or data.get('rate') or '?'}%", f_small, "#111"))
+        lines.append((f"商品 ID 尾号 {str(row.get('item_id') or '')[-4:]}", f_small, "#555"))
+        for c in codes[:3]:
+            lines.append((f"寄样单 {c.get('order')}：{c.get('code')}（{c.get('colour') or '颜色不知道'}）", f_small, "#111"))
+            if c.get("sku_name"):
+                lines.append((f"√ 商品目录：这个商品的「{c['sku_name']}」就是这个编码", f_small, "#1a7f37"))
+        if her:
+            lines.append(("√ 对图：她的图最像这一款" + ("，颜色也最像" if her["colour_best"] else "，颜色不是最像的"),
+                          f_small, "#1a7f37" if her["colour_best"] else "#b35900"))
+        ty = y + 4
+        for text, font, colour in lines:
+            for line in wrap(text, font, text_w - 10):
+                if ty > y + row_h - 30:
+                    break
+                draw.text((x, ty), line, font=font, fill=colour)
+                ty += 34 if font is f_mid else 30
+        y += row_h
+    if len(rows) > len(shown):
+        draw.text((pad, y + 6), f"还有 {len(rows) - len(shown)} 款没画（见预览里的「商品」那几行）", font=f_small, fill="#555")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(str(path), "JPEG", quality=85)
+    except Exception as e:
+        return None, f"对比图写不了（{type(e).__name__}）"
+    return path, ""

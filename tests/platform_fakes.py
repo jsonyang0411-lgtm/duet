@@ -426,3 +426,94 @@ def jst_done(outcome="VERIFIED_SUCCESS", order=JST_ORDER, note="") -> dict:
     if order:
         out.update(orderNo=order, status="INIT")
     return out
+
+
+# ── 小红书 口令 (xhs.direct_plan with items_from: the system picks her products) ─────────────────────────────────
+# Every name, number, id, code and 口令 below is invented.
+
+XHS_ITEM2 = "64f1a2b3c4d5e6f7a8b9c0e1"
+XHS_SKU2 = "64f1a2b3c4d5e6f7a8b9c0e2"
+XHS_ITEM3 = "64f1a2b3c4d5e6f7a8b9c0f1"          # a product of the catalogue she was never sent
+XHS_NO = "testxhs_0427"                           # her 小红书号
+XHS_CODE, XHS_CODE2, XHS_CODE3 = "Z9990101001X-F", "Z9990101002Y-M", "Z9990101003W-F"   # 聚水潭 商品编码
+XHS_GROUP, XHS_GROUP2 = "6b0000000000000000000c01", "6b0000000000000000000c02"
+XHS_INVITE = "Tq7Kx2Mw9Pz4"                       # a plan's 口令
+
+
+def xhs_catalog() -> dict:
+    """``catalog()`` with two 小红书 products whose SKUs carry 聚水潭 codes (and their pictures), and a third one."""
+    cat = catalog()
+    cat["platforms"]["xhs"]["items"] = [
+        {"id": XHS_ITEM, "title": "测试羊毛贝雷帽 复古款", "price": "399.00", "image_file": f"assets/products/xhs-{XHS_ITEM}.jpg",
+         "skus": [{"id": XHS_SKU, "name": "咖啡色", "price": "399.00", "code": XHS_CODE},
+                  {"id": "64f1a2b3c4d5e6f7a8b9c0d3", "name": "黑色", "price": "399.00", "code": XHS_CODE3}]},
+        {"id": XHS_ITEM2, "title": "测试小众药盒帽 手工蝴蝶结", "price": "359.00",
+         "image_file": f"assets/products/xhs-{XHS_ITEM2}.jpg",
+         "skus": [{"id": XHS_SKU2, "name": "黑色", "price": "359.00", "code": XHS_CODE2}]},
+        {"id": XHS_ITEM3, "title": "测试渔夫帽", "price": "199.00", "skus": [{"id": "64f1a2b3c4d5e6f7a8b9c0f2", "name": "白色",
+                                                                           "price": "199.00", "code": "Z9990101009Q-F"}]}]
+    return cat
+
+
+def xhs_sample_row(order, status, *codes, no=XHS_NO, platform="XHS", waybill=None, reject=None) -> dict:
+    """One row of ``jst samples --mine`` (projectSample: no receiver) of a 小红书 creator; ``codes`` are
+    ``(code, colour)``."""
+    return {"orderNo": order, "status": status, "orderType": "SALES_APPLY", "platform": platform,
+            "applyTime": "2026-11-10 10:00:00", "sendTime": None, "signTime": None,
+            "daren": {"darenId": "D9", "platform": platform, "platformNo": no, "nickName": "测试小红书达人"},
+            "shop": {"shopId": JST_SHOP_XHS, "shopName": "测试小红书店"},
+            "items": [{"itemCode": code, "styleCode": code.split("-")[0], "name": "测试帽子", "sku": colour, "count": 1,
+                       "sent": 1, "signed": 0, "price": 1, "status": status} for code, colour in codes],
+            "totalCount": len(codes),
+            "erpOrders": [{"erpOrderNo": "E1", "logisticsCompany": "顺丰", "logisticsNo": waybill, "sendTime": None}]
+            if waybill else [],
+            "rejectReason": reject}
+
+
+def jst_mine(*rows, others=3, has_next=False) -> dict:
+    """What ``jst samples --mine`` prints: our sub-account's rows of the page, how many were others'."""
+    return {"total": 300, "hasNext": has_next, "mine": {"kept": len(rows), "others": others, "unknownOwner": 0},
+            "rows": list(rows), "sensitive": False}
+
+
+def xhs_group_row(group, name, status, buyers, items, code=XHS_INVITE) -> dict:
+    """One raw row of ``xhs direct-plans --raw`` (the platform's own keys: distrbutor_infos is its spelling)."""
+    return {"group_id": group, "name": name, "status": status, "start_time": 1763000000000,
+            "end_time": 32503651200000, "create_user_id": "u1", "invite_code": code, "all_item_num": len(items),
+            "part_item_infos": [{"item_id": i, "name": "测试帽子"} for i in items[:3]],
+            "distrbutor_infos": [{"user_id": b, "nick_name": "测试买手", "avatar": "https://example.com/a.jpg"}
+                                 for b in buyers]}
+
+
+def xhs_groups(*rows, complete=True) -> dict:
+    """What ``xhs direct-plans --all --raw`` prints."""
+    return {"site": "ark", "view": "list", "total": len(rows), "read": len(rows), "complete": complete, "problems": [],
+            "filters": {}, "filtersChecked": [], "groups": list(rows)}
+
+
+def xhs_group_view(group, name, status, items, *, raw=False, buyers=(XHS_BUYER,), code=XHS_INVITE) -> dict:
+    """What ``xhs direct-plans --group-id … [--raw]`` prints: the header, every item row (``items``: item ids, or
+    ``(item id, status)``), with --raw the buyers' ids and the 口令."""
+    rows = [i if isinstance(i, tuple) else (i, 2) for i in items]
+    out = {"site": "ark", "view": "group",
+           "group": {"groupId": group, "name": name, "status": status, "statusLabel": {1: "待开始", 2: "推广中", 3: "已结束"}
+                     .get(status), "start": "2026-11-13 10:00:00", "end": "长期有效", "longTerm": True, "buyers": len(buyers),
+                     "items": None, "itemsShown": None, "createdByAgent": True, "hasInviteCode": code is not None},
+           "itemCount": sum(1 for _, s in rows if s != 4),
+           "items": [{"planId": f"p{n}", "itemId": i, "itemName": "测试帽子", "ratePercent": "25.0", "rateBasisPoints": 2500,
+                      "status": s, "statusLabel": "推广中"} for n, (i, s) in enumerate(rows)], "problems": []}
+    if raw:
+        out["raw"] = {"group": {"group_id": group}, "buyerIds": list(buyers), "inviteCode": code}
+    else:
+        out["withheld"] = ["the buyers (ids, nicknames, avatars)", "the invite code"]
+    return out
+
+
+def xhs_plan_made(name, items, outcome="VERIFIED_SUCCESS", target=XHS_GROUP) -> dict:
+    """``direct-plan --action create`` for several items: the dry run's (INDETERMINATE, the write refused) or the
+    execution's answer."""
+    out = xhs_plan(outcome, target=target if outcome != "INDETERMINATE" else None)
+    out["name"] = name
+    out["items"][0]["request"]["body"] = {"group_info": {"name": name, "distributor_ids": [XHS_BUYER]},
+                                          "plan_infos": [{"distributor_rate": "25", "item_id": i} for i in items]}
+    return out

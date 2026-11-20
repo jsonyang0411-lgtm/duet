@@ -1177,7 +1177,7 @@ def platform_out(p: dict) -> Optional[dict]:
         "caveat": (platforms.ACTIONS.get(name) or {}).get("caveat", ""),
         "makes_link": bool((platforms.ACTIONS.get(name) or {}).get("link")),
         "placeholders": [{"name": k, "label": platforms.PLACEHOLDER_LABELS.get(k, k)}
-                         for k in platforms.REPLY_FIELDS.get(name, {})],
+                         for k in platforms.reply_fields(action or name)],
         "params": platforms.describe(action, preview.get("catalog")),
         "requested": preview.get("requested"),
         "verdict": verdict, "verdict_label": platforms.VERDICTS.get(verdict, verdict),
@@ -1719,6 +1719,10 @@ class PrmService:
         features = getattr(relay, "features", None)
         if isinstance(features, list) and platforms.CHANNEL_FEATURE not in features:
             features.append(platforms.CHANNEL_FEATURE)
+        # ... and the 口令 shape of xhs.direct_plan (``items_from``, 2026-11-20: the worker picks her products; an older bot
+        # would refuse the action and keep the reply with {口令} as a plain draft)
+        if isinstance(features, list) and platforms.PLAN_FEATURE not in features:
+            features.append(platforms.PLAN_FEATURE)
         # ... and that it keeps a draft the Mac marks ``hold`` waiting for a person (GET /relay/health ``"hold": true``,
         # result.HOLD_HEALTH_KEY: a picture job the 备用起草模型 drafted; a newer Mac makes no such draft at night for
         # an older bot)
@@ -6621,8 +6625,8 @@ class PrmService:
         name = action.get("action")
         if name == SAMPLE_TOOL:
             return self._second_order(packet)
-        if name not in ONCE_ACTIONS:
-            return "", []
+        if name not in ONCE_ACTIONS or reads_only(data):
+            return "", []                        # (the 口令 of a plan she has: nothing is written)
         item, creators = action_target(action, data)
         what = f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」"
         unsure = []
@@ -6630,7 +6634,7 @@ class PrmService:
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
             theirs = other["platform"] or {}
             their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
-            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators):
+            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or reads_only(theirs):
                 continue
             state = platform_state(other)
             if state == "running":
@@ -6992,6 +6996,9 @@ class PrmService:
         elif action.get("action") == LINK_ACTION and leftover_of({"platform": executed}):
             # the channel product is there and not bound: which one, and the two ways back (review 2026-11-09 F3)
             error = leftover_text(outcome, why, record.get("created") or {})
+        elif platforms.plan_from_samples(action) and (record.get("created") or {}).get("group_id"):
+            # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one
+            error = plan_code_text(outcome, why, record["created"])
         else:
             maybe = (action.get("action") in ONCE_ACTIONS
                      and written_state(record, packet.get("outcome", "")) == "uncertain")
@@ -9482,6 +9489,23 @@ CHAIN_STATES = (("opened", "已开好"), ("covered", "邀约卡开过（当作�
 CHAIN_LIST = 3              # product ids the deal's notice names per state (the rest are counted)
 # Stages after the sample (the content): what a chain left or drafted nothing for no longer needs saying.
 MOVED_ON = ("brief", "draft", "revise", "published", "closed")
+
+
+def reads_only(data: Optional[dict]) -> bool:
+    """Does this platform draft's approval only read (xhs.direct_plan's 口令 of a plan she has already: run ("code",))?
+    Such a draft opens nothing: ``_opened_before`` neither stops it nor counts it."""
+    run = (((data or {}).get("preview") or {}).get("run") or {})
+    return platforms.plan_from_samples((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
+
+
+def plan_code_text(outcome: str, why: str, created: dict) -> str:
+    """Why a 口令's reply did not go although the plan was made, or may have been (its id known): which plan, and that
+    nobody makes a second one (a create is not idempotent)."""
+    made = "已经建好" if outcome == "PARTIAL" else "可能已经建好"
+    name = f"「{created['plan_name']}」，" if created.get("plan_name") else ""
+    return (f"定向计划{made}（{name}计划 ID {created['group_id']}），但口令没读到（{outcome}：{platforms.outcome_text(outcome)}"
+            + (f"：{why}" if why else "") + "），回复没有自动发出。不要再建一个：到千帆「商品合作 › 定向计划」里打开这个计划，"
+            "把口令复制给她；或者等她再要一次口令，系统会认出这个计划、只发它的口令")[:500]
 
 
 def action_target(action: dict, data: Optional[dict] = None) -> tuple:

@@ -438,7 +438,15 @@ PRM_PLATFORM_NOTE = (
     "\n【平台动作 platform_action】只有和达人已经谈妥、可以去平台上操作的时候才填这个字段，否则不要填。"
     "谈妥是指对话里双方都明确确认了：平台、商品、佣金率或专属价、达人的平台账号，而且都符合 kb/ 里的合作规则；"
     "有一项没确认，就在回复里问清楚，不填平台动作。能用的动作（action）：\n"
-    "- xhs.direct_plan：小红书定向计划，给达人专属佣金。item_id = 商品 ID，creator_platform_id = 达人的小红书 userId"
+    "- xhs.direct_plan：小红书定向计划（口令就是它的邀请码），两种写法。\n"
+    "  ① 她要口令：小红书达人或她那边的人要口令（「口令发我」「邀请码」），按 kb/ 的规矩该给、起草备注（<operator_note>）里"
+    "又没有现成的口令时，只填 creator_platform_id = 她的小红书号（对话、案卷、登记信息或寄样单里她自己的号码，不能猜；"
+    "不是 24 位的 userId）和 items_from = \"samples\"，不填 item_id，也不填 commission_rate。这一种不用先谈商品和佣金："
+    "系统按她在聚水潭的小红书寄样单挑出她拿过的全部商品放进一个计划（每款按公司定的佣金，计划名照店里的规矩起），"
+    "还会先查她是不是已经有在跑的计划：有就不新建，只读出它的口令。不要自己挑商品，也不要回「好的稍等」「我去开一下」："
+    "reply_draft 直接写成执行成功以后发给她的话，口令写 {口令}、款数写 {款数}，比如「老师，口令是 {口令}，{款数} 款都加进去了～」"
+    "（{口令} 一定要有，不报佣金比例）。不知道她的小红书号就不填平台动作，回复里问她要小红书号。\n"
+    "  ② 系统派来的「开专属佣金」那一步（一款一份）：item_id = 商品 ID，creator_platform_id = 达人的小红书 userId"
     "（24 位）或小红书号，commission_rate = 佣金率（百分比，最多一位小数）。\n"
     "- xhs.channel_item：小红书渠道商品（专属价）。item_id = 主商品 ID，sku_prices = 要设专属价的 SKU 和价格"
     "（[{sku_id, price}]，元）；title、short_title 一般不填。\n"
@@ -481,7 +489,7 @@ PRM_PLATFORM_NOTE = (
     "note 用一句话写明依据（例如 kb/合作政策.md 的哪一条）。平台动作不会马上执行：系统先在平台上预览，运营批准后才真正执行，"
     "核验成功才把你的回复发给达人；所以 reply_draft 要写成执行成功以后发给达人的话。回复里可以用这些占位符，"
     "执行成功后系统换成平台给的值：dy.channel_goods 用 {链接}（专属推广链接）、{渠道品ID}；xhs.direct_plan 用 {计划名}、"
-    "{计划ID}；xhs.channel_item 用 {渠道商品ID}；tb.campaign 用 {计划名}、{计划ID}；jst.sample_order 用 {寄样单号}；"
+    "{计划ID}，写了 items_from 的还能用 {口令}、{款数}；xhs.channel_item 用 {渠道商品ID}；tb.campaign 用 {计划名}、{计划ID}；jst.sample_order 用 {寄样单号}；"
     "dy.designated_commission 和 dy.creator_invite 没有。"
     "不要用别的占位符，也不要自己编链接或编号。带平台动作的回复 message_kind 用 money。"
 )
@@ -3375,6 +3383,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
                     if files:
                         draft["operator_files"] = files
                     draft.update(marks)                  # (GATED; the codes it held for photo reasons)
+                # the 口令 (xhs.direct_plan's items_from): its comparison sheet for the operators
+                draft["platform"], sheet = plan_sheet_files(settings, workspace, draft["platform"], client,
+                                                            int(job["id"]), party_id)
+                if sheet:
+                    draft["operator_files"] = [*(draft.get("operator_files") or []), *sheet]
         result["text"] = json.dumps(draft, ensure_ascii=False)
     result["log_path"] = str(save_prm_log(job, run, result))
     log.info("#%s prm finished ok=%s in %ss", job["id"], result["ok"], result["duration_s"])
@@ -3618,21 +3631,35 @@ OLDER_BOT_NOTE = ("Windows 上的机器人比这台 Mac 旧，还不认识照店
 UNASKED_BOT_NOTE = ("这台 Mac 连着几次都问不到 Windows 上的机器人认不认识照店里做法建的专属链接（网络不通？）：这一份的平台动作没给它；"
                     "回复里有 {链接} 这类占位符的，回复也去掉了")
 UNASKED = "unasked"                                      # the draft's ``platform_held`` then (src/prm/result.py)
+# The 口令 shape of xhs.direct_plan (``items_from``, 2026-11-20) for a bot that does not know it: such a bot refuses the
+# action and would keep the reply with {口令} as a plain draft.
+OLDER_BOT_PLAN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识系统挑商品的口令（xhs.direct_plan 的 items_from）：这一份的"
+                       "平台动作没给它，带 {口令} 的回复也去掉了。先更新 Windows 上的机器人；这一份请人工回她")
+UNASKED_PLAN_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识系统挑商品的口令（网络不通？）：这一份的平台动作没给它，"
+                     "带 {口令} 的回复也去掉了；这一份请人工回她")
 
 
 def older_bot(client: RelayClient, raw_action) -> str:
     """Why a draft's action may not go to this bot ("" = it may): a dy.channel_goods for a bot that does not announce
-    ``platforms.CHANNEL_FEATURE`` (GET /relay/health ``features``: one from before 2026-11-09), or that cannot be
-    asked now (``UNASKED_BOT_NOTE``: not knowing is never a yes; an old answer kept from before is not knowing either,
-    ``bot_features(require=…)``: on upgrade day the bot restarts while a draft is in flight, review M4)."""
-    if not isinstance(raw_action, dict) or raw_action.get("action") != "dy.channel_goods" or platforms is None:
+    ``platforms.CHANNEL_FEATURE`` (GET /relay/health ``features``: one from before 2026-11-09), a xhs.direct_plan of
+    the 口令 shape (``platforms.plan_from_samples``) for one that does not announce ``platforms.PLAN_FEATURE``
+    (``OLDER_BOT_PLAN_NOTE``), or that cannot be asked now (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE``: not knowing is
+    never a yes; an old answer kept from before is not knowing either, ``bot_features(require=…)``: on upgrade day the
+    bot restarts while a draft is in flight, review M4)."""
+    if not isinstance(raw_action, dict) or platforms is None:
+        return ""
+    if raw_action.get("action") == "dy.channel_goods":
+        need, older, unasked = platforms.CHANNEL_FEATURE, OLDER_BOT_NOTE, UNASKED_BOT_NOTE
+    elif platforms.plan_from_samples(raw_action):
+        need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
+    else:
         return ""
     try:
-        features = client.bot_features(require=platforms.CHANNEL_FEATURE)
+        features = client.bot_features(require=need)
     except Exception as e:                               # (once per draft that needs it: never fatal)
         log.warning("the bot's features could not be asked for: %s", e)
-        return UNASKED_BOT_NOTE
-    return "" if features is not None and platforms.CHANNEL_FEATURE in features else OLDER_BOT_NOTE
+        return unasked
+    return "" if features is not None and need in features else older
 
 
 def hold_for_older_bot(draft: dict, why: str) -> None:
@@ -3765,6 +3792,54 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
     return block, files, marks
 
 
+PLAN_SHEET_NAME = "对图单-{job}-定向计划.jpg"
+
+
+def plan_sheet_files(settings: dict, workspace: Path, block, client: RelayClient, job_id: int,
+                     party_id: int) -> tuple:
+    """The 口令's comparison sheet (xhs.direct_plan's ``items_from``, 2026-11-20; ``draft_context.plan_sheet``): ``(block,
+    operator_files)``.  The preview's ``plan_sheet`` (what to draw) is taken off the block always (the bot never gets
+    it); the sheet goes back on the relay's operator-only channel like a sample order's 对图单 (the console shows it,
+    微信里审批草稿 sends it after its text, never to her) and is deleted here.  It informs, it never holds the plan: one not
+    made or not sent is one fact of the preview (``draft_context.PLAN_SHEET_LABEL``), the verdict stays."""
+    data = block.pop("plan_sheet", None) if isinstance(block, dict) else None
+    if not isinstance(data, dict):
+        return block, []
+
+    def missing(why: str) -> tuple:
+        log.info("#%s 定向计划对比图 not made or not sent: %s", job_id, why)
+        block.setdefault("facts", []).append({"label": "对比图（定向计划）", "value": f"没有对比图：{why}（计划照样能批）"})
+        return block, []
+
+    if draft_context is None:
+        return missing("这个 worker 没有 draft_context.py")
+    name = PLAN_SHEET_NAME.format(job=int(job_id))
+    path = draft_context.folder(HOME_DIR) / "sheets" / name
+    try:
+        made, why = draft_context.plan_sheet(data, workspace=workspace, home=HOME_DIR, party_id=party_id,
+                                             opts=draft_context.options(settings), path=path)
+    except Exception as e:                               # the sheet is a help, never a reason to lose the preview
+        log.warning("#%s 定向计划对比图 failed: %s", job_id, _short(e, 120))
+        made, why = None, f"出错了（{type(e).__name__}）"
+    if made is None:
+        return missing(why)
+    try:
+        try:
+            able = client.operator_files_ok()
+        except Exception:                                # (not known: the upload itself says)
+            able = None
+        if able is False:
+            return missing(f"对比图没传到 Windows（{OLD_BOT}）")
+        answer = client.upload_operator(int(job_id), made, name)
+    except Exception as e:
+        return missing(f"对比图没传到 Windows（{_short(e, 80)}）")
+    finally:
+        Path(made).unlink(missing_ok=True)
+    log.info("#%s 定向计划对比图 sent back", job_id)
+    return block, [{"name": name, "why": draft_context.PLAN_SHEET_WHY,
+                    "sha256": str((answer or {}).get("sha256") or "")}]
+
+
 def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: Path, meta: dict) -> dict:
     """A ``platform_preview`` (again, for a waiting draft) or ``platform_execute`` job: no model."""
     if platforms is None:
@@ -3785,6 +3860,9 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
         files, marks = [], {}
         if context is not None:
             block, files, marks = sample_order_gate(settings, workspace, block, context, client, int(job["id"]))
+        # the 口令: its comparison sheet, on the same channel
+        block, sheet = plan_sheet_files(settings, workspace, block, client, int(job["id"]), int(meta.get("party_id") or 0))
+        files = [*files, *sheet]
         extra = {**({"operator_files": files} if files else {}), **marks}
         return {"ok": True, "text": json.dumps({**block, **extra}, ensure_ascii=False),
                 "duration_s": round(time.monotonic() - started, 1)}
@@ -4083,7 +4161,7 @@ def save_platform_log(job: dict, record: dict) -> Path:
     folder = HOME_DIR / "logs" / "platform"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-job{job['id']}.json"
-    kept, _ = platforms.coarse_receivers(record)
+    kept, _ = platforms.coarse_receivers(platforms.without_code(record))     # (a 口令 goes to her only, never a log)
     path.write_text(json.dumps(kept, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
