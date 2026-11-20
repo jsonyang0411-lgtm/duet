@@ -141,6 +141,8 @@ from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
+from . import recent_chat
+from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
     DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NO_REPLY, NOTICE_CHARS, PAUSED, PENDING,
@@ -496,8 +498,10 @@ def message_text(msg: dict) -> str:
 def ack_only(text: str) -> bool:
     """Is a draft job's text (her lines, ``[MM-DD HH:MM] …`` each) nothing but 「好滴」「收到」「谢谢」「我看看」, a sticker or
     an emoji (``ACK_WORDS``, ``_ACK_TAGS``): she only says she got it?  False for an empty text (a 开场白 has none) or for
-    any line with more in it (a question, a picture, 「好滴，哪款适合我」)."""
+    any line with more in it (a question, a picture, 「好滴，哪款适合我」).  A quote's note (``recent_chat.QUOTE_LINE``,
+    PRM_DRAFT_RECENT_CHAT: 「（她引用了我方的话：…）」) is no line of hers: 「好滴」 quoting us is still only 好滴."""
     lines = [_ACK_STAMP.sub("", line).strip() for line in str(text or "").splitlines() if line.strip()]
+    lines = [line for line in lines if not recent_chat.QUOTE_LINE.match(line)]
     if not lines:
         return False
     for line in lines:
@@ -1832,6 +1836,10 @@ class PrmService:
         # ``meta.draft_context`` (``_reply_meta``): the Mac reads her 聚水潭 sample orders by it and matches her pictures
         # against its hat photo index, and checks a sample order by photo (src/prm/draft_context.py)
         self._draft_context = str(getattr(config, "prm_draft_context", "off") or "off").strip().lower() == "on"
+        # PRM_DRAFT_RECENT_CHAT (0: off, the default; a config object without it: off): a creator's draft jobs carry the
+        # chat's last this many messages (``meta.recent_chat``, ``_with_recent``) and a quote's note in her lines
+        # (``_quote_line``); src/prm/recent_chat.py
+        self._recent_n = recent_chat.lines_wanted(getattr(config, "prm_draft_recent_chat", 0))
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2246,6 +2254,121 @@ class PrmService:
         if note:
             meta["note"] = contact.mask_contacts(self._mask(deal["party_id"], note, now))
         return meta
+
+    # ── 起草时带上最近的聊天原话 (PRM_DRAFT_RECENT_CHAT, src/prm/recent_chat.py) ──────────────────────────────
+
+    def _with_recent(self, meta: dict, chat: str, party: dict, now: float, *, ids: tuple = (),
+                     until: Optional[float] = None, own_from: Optional[float] = None) -> dict:
+        """A draft job of the deal (her message's, a 开场白's, a 补发货盘's, a 做手卡's, a 签收后问一句's, a 专属佣金 step's) with
+        ``meta.recent_chat`` when PRM_DRAFT_RECENT_CHAT is on and the chat ``chat`` (her private chat, or the linked group
+        the job is for) has lines to tell (``_recent_chat``; ``ids`` / ``until`` / ``own_from``: the job's own lines left
+        out, ``recent_chat.build``).  Off, or nothing to tell: no key (the job as before).  The same dict."""
+        if self._recent_n:
+            told = self._recent_chat(chat, party, now, ids=ids, until=until, own_from=own_from)
+            if told:
+                meta[recent_chat.KEY] = told
+        return meta
+
+    def _recent_chat(self, chat: str, party: dict, now: float, *, ids: tuple = (), until: Optional[float] = None,
+                     own_from: Optional[float] = None) -> list:
+        """The chat's last PRM_DRAFT_RECENT_CHAT lines for a draft job (``recent_chat.build``), read by the reader of
+        读聊天 (the backend's ``chat_lines`` with ``senders``: read-only, nothing marked seen); her numbers masked like her
+        words (``_mask``), the bosses' names hidden where her words are (a group, ``BossGroups.masks``).  [] when the
+        backend has no such reader (the Mac's edge backend), cannot read the chat now, or there is nothing to tell."""
+        read = getattr(self.boss_groups.backend, "chat_lines", None)
+        if not callable(read):
+            return []
+        try:
+            got = read(chat, last=min(recent_chat.READ_MAX, self._recent_n + recent_chat.READ_MARGIN), senders=True)
+        except TypeError:                              # (a reader without ``senders``: an older backend)
+            logger.debug("PRM: this WeChat backend gives no senders with a chat's lines; no recent chat")
+            return []
+        except Exception:
+            logger.warning("PRM: party %d: the chat's latest lines could not be read for a draft job", party["id"],
+                           exc_info=True)
+            return []
+        if not isinstance(got, dict) or not isinstance(got.get("lines"), list):
+            return []
+        group = chat.endswith("@chatroom")
+        row = (self._store.boss_group(chat) or {}) if group else {}
+        own = self._own_wxid()
+        hidden = group or self.boss_groups.masks(party)
+
+        def role(line: dict) -> tuple:
+            return self._chat_role(line, party, row, group, own)
+
+        def whose(sender: str, who: str) -> str:
+            return self._quote_whose(sender, who, party, row, own)
+
+        def mask(text: str) -> str:
+            return self._mask(party["id"], self.boss_groups.hide(text) if hidden else text, now)
+
+        return recent_chat.build(got["lines"], self._recent_n, role=role, whose=whose, mask=mask, now=now,
+                                 local=self._local, ids=ids, until=until, own_from=own_from)
+
+    def _own_wxid(self) -> str:
+        """This account's wxid as the WeChat backend says it ("" when it cannot)."""
+        ask = getattr(self.boss_groups.backend, "own_wxid", None)
+        try:
+            return str(ask() or "") if callable(ask) else ""
+        except Exception:
+            return ""
+
+    def _chat_role(self, line: dict, party: dict, row: dict, group: bool, own: str) -> tuple:
+        """``(who, hers)`` of a line of her chat (``chat_lines`` with ``senders``): ``us`` for this account's (its sender is
+        ``own``: ``is_me``; a line without a sender, by the reader's 「me」), ``her`` for hers (in her private chat anybody
+        else's too); in a group (``row``: its kept row) 她那边 for her side's other people (PRM_GROUP_HER_SIDE,
+        ``BossGroups.her_side``), the boss's call (PRM_BOSS_CALL) for a boss, ``us`` for one of PRM_GROUP_OURS, else 群成员
+        (``BossGroups.who``).  ``hers``: her side's (her job text holds those lines)."""
+        sender = str(line.get("sender") or "")
+        if is_me(sender, own) if sender else line.get("who") == "me":
+            return recent_chat.US, False
+        if not group or sender == party["wxid"]:
+            return recent_chat.HER, True
+        name = str(line.get("who") or "")
+        if self.boss_groups.her_side(row, party, sender, name):
+            return GROUP_HER_SIDE, True
+        said = self.boss_groups.who(row, sender, name)
+        if said == BOSS_WHO:
+            return self.boss_groups.call, False
+        return (recent_chat.US, False) if said == GROUP_US else (GROUP_MEMBER, False)
+
+    def _quote_whose(self, sender: str, who: str, party: dict, row: dict, own: str) -> str:
+        """Whose line a reply quotes, as its note says it (``recent_chat.quote_note``): 我方 (this account's), 她自己 /
+        她 (hers: quoted by herself / by somebody else), in a group the role of the member who wrote it (the boss's call,
+        她那边的人, 群成员); "" when WeChat did not say who wrote it."""
+        if not sender:
+            return ""
+        if is_me(sender, own):
+            return "我方"
+        if sender == party["wxid"]:
+            return "她自己" if who == recent_chat.HER else "她"
+        if not row:
+            return ""
+        if self.boss_groups.her_side(row, party, sender):
+            return "她那边的人"
+        said = self.boss_groups.who(row, sender)
+        return self.boss_groups.call if said == BOSS_WHO else "我方" if said == GROUP_US else GROUP_MEMBER
+
+    def _quote_line(self, msg: dict, party: dict, group: Optional[dict], side: bool, now: float,
+                    hidden: bool) -> str:
+        """PRM_DRAFT_RECENT_CHAT: the note of what her message quotes (WeChat 引用), a line of its own after her words in
+        the job (``recent_chat.quote_note``: 「（她引用了我方的话：…）」, 「（她引用了一张我方发的图片）」; her side's other
+        people's: 「（她那边的人引用了…）」), the quoted words masked like hers before they are cut (``hidden``: the bosses'
+        names too); the Mac's edge side knows only that Windows said it quotes us (``is_reply_to_bot``).  "" when the
+        switch is off or the message quotes nothing."""
+        if not self._recent_n:
+            return ""
+        kind, words = edge_text.quote_parts(msg)
+        if not kind:
+            return ""
+        words = self._mask(party["id"], self.boss_groups.hide(words) if hidden else words, now)
+        theirs = side and group is not None
+        whose = self._quote_whose(edge_text.quote_sender(msg), GROUP_HER_SIDE if theirs else recent_chat.HER, party,
+                                  group or {}, self._own_wxid())
+        if not whose and msg.get("is_reply_to_bot"):
+            whose = "我方"
+        return recent_chat.quote_note(kind, words, whose, subject="她那边的人" if theirs else "她")
 
     def _night_meta(self, now: float) -> dict:
         """A draft job's ``meta.night`` (``_submit``): inside the window ``{"window": "18:00-09:00", "at": "21:30"}``,
@@ -3268,11 +3391,15 @@ class PrmService:
                 return
             late = False                   # Windows' queue never replays history: drafted as it always was
         at = sent_at or now
-        if group is not None or self.boss_groups.masks(party):
+        hidden = group is not None or self.boss_groups.masks(party)
+        if hidden:
             # 老板拉的群: the bosses' names never go to the Mac (PRM_BOSS_CALL), a 聊天记录 she forwards included
             line = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party, group)))
         else:
             line = message_text(msg)
+        quoted = self._quote_line(msg, party, group, side, now, hidden)     # (PRM_DRAFT_RECENT_CHAT: what she quotes)
+        if quoted:
+            line += "\n" + quoted
         if side and group is not None:
             line = HER_SIDE_MARK + line
         if late and age > self._catchup_sec:
@@ -3294,7 +3421,8 @@ class PrmService:
         with self._handle_lock:
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side):   # (a person may have
                 # it now)
-                self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side)
+                self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
+                             ids=recent_chat.message_ids(msg))
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
                                side: bool = False) -> bool:
@@ -3315,7 +3443,7 @@ class PrmService:
 
     def _submit(self, party: dict, chat_id: str, line: Optional[str], files: tuple, at: float, age: float,
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
-                at_link: bool = False, side: bool = False, unheard: tuple = ()) -> None:
+                at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = ()) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
         out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
@@ -3335,7 +3463,9 @@ class PrmService:
         (events) the draft drafted again did not hear: told in ``meta.history`` even when another job took them from the
         backlog meanwhile.  A job told a kept line (``operator_message`` with ``kept``: PRM_GROUP_KEEP_COPILOT) carries
         ``meta.hand_reply`` (HAND_REPLY, ``{"at"}``: when the latest was written): the Mac hears the operator answered
-        by hand with the copilot on, not that a takeover ended.
+        by hand with the copilot on, not that a takeover ended.  PRM_DRAFT_RECENT_CHAT: the job carries the chat's
+        latest lines before its own (``meta.recent_chat``, ``_with_recent``): before her message (``ids``: the message
+        ids it stands for; else its time ``at``), her side's lines from the earliest one it carries along left out.
 
         Her lines of the reply drafts this message puts out of date (they waited in 待审批, nobody sent
         them: ``_outdated``) and of draft jobs that gave no draft (``failed:`` notices, mac review F1) go
@@ -3452,6 +3582,9 @@ class PrmService:
                 # the Mac has not taken it; drafted, ``on_result`` finds it outdated, ``_opening_outdated``)
                 self._relay.store.cancel_if_pending(int(opening["id"]), now)
                 fresh = True
+        self._with_recent(meta, chat_id, party, now, ids=ids if line is not None else (),
+                          until=at if line is not None else None,
+                          own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
         how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
                                          meta=self._reply_meta(self._with_note(meta, deal, now)), fresh=fresh)
         for n in carried:
@@ -5235,6 +5368,7 @@ class PrmService:
         told = history_of(self._store.backlog(deal["id"]))
         if told:
             meta["history"] = told
+        self._with_recent(meta, chat, party, now)          # (PRM_DRAFT_RECENT_CHAT: the chat's latest lines)
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)), fresh=True)
         self._store.add_event(deal["id"], party["id"], OPENING, {"job": job_id, "how": how, "by": by},
                               actor=actor if by == "console" else "system", now=now)
@@ -5314,6 +5448,7 @@ class PrmService:
         told = history_of(self._store.backlog(deal["id"]))
         if told:
             meta["history"] = told                     # told, not taken: her next draft job still hears of it
+        self._with_recent(meta, chat, party, now)          # (PRM_DRAFT_RECENT_CHAT: the chat's latest lines)
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)), fresh=True)
         self._store.add_event(deal["id"], party["id"], HUOPAN, {"job": job_id}, actor=actor, now=now)
         # one not written before: this one is on its way
@@ -5396,6 +5531,7 @@ class PrmService:
         told = history_of(self._store.backlog(deal["id"]))
         if told:
             meta["history"] = told
+        self._with_recent(meta, chat, party, now)          # (PRM_DRAFT_RECENT_CHAT: the chat's latest lines)
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)),
                                        fresh=True)
         self._store.add_event(deal["id"], party["id"], HANDCARDS, {"job": job_id, "items": len(picked)}, actor=actor,
@@ -7159,6 +7295,7 @@ class PrmService:
         chat = chat or party["wxid"]
         if group is not None:
             meta.update(channel=GROUP_CHANNEL, group=self.boss_groups.job_group(chat), **reach_meta(reach))
+        self._with_recent(meta, chat, party, now)          # (PRM_DRAFT_RECENT_CHAT: the chat's latest lines)
         # input_closed: the creator's next message is a reply job of its own, not part of this step
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)),
                                        fresh=True, input_closed=True)
@@ -7937,6 +8074,7 @@ class PrmService:
             meta["night"] = self._night_meta(now)      # the night window / 自动模式: its draft may go out by itself
             # (not in a group linked by hand that always waits, nor the private chat of a hook of a group nobody
             # confirmed: ``_hand_hold``)
+        self._with_recent(meta, chat, party, now)          # (PRM_DRAFT_RECENT_CHAT: the chat's latest lines)
         _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)),
                                        fresh=True)
         self._store.add_event(deal["id"], party["id"], SIGNED, {"job": job_id, "order": row["order_no"]},

@@ -387,6 +387,10 @@ def _extract_quote_appmsg(content: str,
         "quoted_sender_name": _text_at(refer, "displayname"),
         "quoted_content": quoted_content,
         "quoted_server_id": _text_at(refer, "svrid"),
+        # (起草时带上最近的聊天: the quoted line's kind and, when <chatusr> is empty, who WeChat says wrote it:
+        # src/edge/text.py quote_parts / quote_sender)
+        "quoted_type": _text_at(refer, "type"),
+        "quoted_from_usr": _text_at(refer, "fromusr"),
     }
 
 
@@ -1363,6 +1367,8 @@ class WcdbBackend(AbstractWeChatBackend):
             "quoted_sender_name": "",
             "quoted_content": "",
             "quoted_server_id": "",
+            "quoted_type": "",
+            "quoted_from_usr": "",
             "special": {},
             "_legacy_ids": [],                  # an OCR line's id was always made this way
         }
@@ -1895,7 +1901,8 @@ class WcdbBackend(AbstractWeChatBackend):
         logger.debug("读聊天: %d chat(s) of the session list, %d given", len(chats), len(out))
         return out
 
-    def chat_lines(self, chat: str, last: int = 30, before: Optional[float] = None) -> Optional[dict]:
+    def chat_lines(self, chat: str, last: int = 30, before: Optional[float] = None,
+                   senders: bool = False) -> Optional[dict]:
         """A chat's latest ``last`` lines (1..PEEK_LAST_MAX) written before ``before`` (a time, WeChat's clock; None:
         now), oldest first, and whether older ones are there: ``{"lines": [...], "more": bool}``.  Each line::
 
@@ -1910,7 +1917,10 @@ class WcdbBackend(AbstractWeChatBackend):
         the poll loop reads it); a member's name the database does not give is 「（没有名字）…<wxid 最后 4 位>」.
         Reads at most PEEK_SCAN_MAX rows back (``_peek_rows``).  Read-only: nothing marked seen, handed on or stored.
         None when it cannot be read (not a group or a person's chat, this account's wxid not known yet, the database
-        cannot be read now)."""
+        cannot be read now).  ``senders`` (PRM's draft jobs only, PRM_DRAFT_RECENT_CHAT, src/prm/recent_chat.py: never
+        the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
+        WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
+        ``quote_parts``, ``quote_sender``)."""
         from .new_friends import is_me, is_person_chat
 
         chat = str(chat or "").strip()
@@ -1937,7 +1947,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
                                                  watched=True if is_group else None, quiet=True)
                 if standardized is not None:
-                    lines.append(self._peek_line(standardized, row, me, is_me))
+                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders))
             self._peek_names(lines)
         except Exception:
             logger.warning("读聊天: the lines of %s… could not be read", chat[:8], exc_info=True)
@@ -2138,8 +2148,9 @@ class WcdbBackend(AbstractWeChatBackend):
             offset += size
         return got[:want], True
 
-    def _peek_line(self, standardized: dict, row: dict, me: str, is_me) -> dict:
-        """One line of ``chat_lines`` from the standardized message (and its row: a 聊天记录's XML)."""
+    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False) -> dict:
+        """One line of ``chat_lines`` from the standardized message (and its row: a 聊天记录's XML); ``senders``: with
+        its sender's wxid and what a reply quotes (``chat_lines``)."""
         msg_type = int(standardized.get("msg_type") or 0)
         sender = str(standardized.get("sender_id") or "")
         special = standardized.get("special") if isinstance(standardized.get("special"), dict) else {}
@@ -2179,6 +2190,12 @@ class WcdbBackend(AbstractWeChatBackend):
             line["_sender"] = sender
         line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        if senders:
+            line["sender"] = sender if kind != "system" else ""
+            if "quote" in line:
+                quoted_kind, quoted_words = edge_text.quote_parts(standardized)
+                line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],
+                            quote_sender=edge_text.quote_sender(standardized))
         return line
 
     def _peek_names(self, lines: list) -> None:
@@ -3793,6 +3810,8 @@ class WcdbBackend(AbstractWeChatBackend):
             "quoted_sender_name": quoted_sender_name,
             "quoted_content": quote_info.get("quoted_content", "") if quote_info else "",
             "quoted_server_id": quote_info.get("quoted_server_id", "") if quote_info else "",
+            "quoted_type": quote_info.get("quoted_type", "") if quote_info else "",
+            "quoted_from_usr": quote_info.get("quoted_from_usr", "") if quote_info else "",
             "special": special_info,
             # The ids versions up to 2026-10-27 made of this row (the message store may hold them).
             "_legacy_ids": older_ids,
