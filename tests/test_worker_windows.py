@@ -870,3 +870,207 @@ def test_a_file_the_draft_names_is_refused_on_windows_when_the_guard_would_not_l
         path, why = worker.prm_asset_check(ws, rel)
         assert path is None and why.startswith("不在 assets/ 里（"), rel
     assert worker.prm_asset_check(ws, "assets/brief.txt")[0] is not None
+
+
+# ── invite.py plan / run / day on Windows (2026-11-20) ─────────────────────
+
+def test_invite_writes_every_file_through_a_binary_descriptor_so_windows_writes_the_same_bytes(tmp_path, monkeypatch):
+    """Windows' C runtime opens a descriptor of os.open in text mode (every "\\n" written as "\\r\\n"; with the file
+    object's own translation the plan's CSV rows came out "\\r\\r\\r\\n"): every file invite.py writes (the plans, the
+    day's state and report, the ledger, follow's logs) is opened with ``O_BINARY`` (0 on macOS: the flags exactly as
+    before) and a file object over it with ``newline="\\n"`` (the same bytes as before on macOS).  Modelled: O_BINARY
+    as a flag of its own, every os.open and os.fdopen recorded.  Cannot prove: the C runtime's text mode itself (only
+    the files on the PC show it: windows-worker.md, 二.6)."""
+    flag = 1 << 29
+    real_open, real_fdopen = os.open, os.fdopen
+    opened, newlines = {}, []
+
+    def fake_open(path, flags, mode=0o777, *a, **kw):
+        opened[Path(path).name] = flags
+        return real_open(path, flags & ~flag, mode, *a, **kw)
+
+    def fake_fdopen(fd, *a, **kw):
+        newlines.append(kw.get("newline", "(not given)"))
+        return real_fdopen(fd, *a, **kw)
+    assert invite_tool.O_BINARY == getattr(os, "O_BINARY", 0) == 0, "macOS: no such flag, the flags as before"
+    monkeypatch.setattr(invite_tool, "O_BINARY", flag)
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(os, "fdopen", fake_fdopen)
+    rows = "类别,抖音号\r\n小达人,dy_a\r\n"
+    invite_tool.private_write(tmp_path / "plan-x.csv", rows)
+    ledger = invite_tool.Ledger(tmp_path / "ledger")
+    ledger.append({"event": "run-start", "plan_id": "P1"})
+    invite_tool.follow_log(ledger, {"checked": 0})
+    invite_tool.notice_not_shown(ledger, "标题", "内容", [], clock=lambda: NOW, err=io.StringIO())
+    invite_tool.save_day_state(tmp_path / "day-20261120.json", {"kind": "creator-invite-day"})
+    for name in ("plan-x.csv", "invites.jsonl", "follow.log", invite_tool.FOLLOW_ALERTS, "day-20261120.json.tmp"):
+        assert opened[name] & flag, name
+    assert newlines and set(newlines) == {"\n"}, "a file object never turns \\n into \\r\\n"
+    assert (tmp_path / "plan-x.csv").read_bytes() == rows.encode("utf-8"), "byte for byte"
+    assert (tmp_path / "ledger" / "invites.jsonl").read_bytes().endswith(b'"P1"}\n')
+
+
+def test_a_state_file_another_program_holds_open_on_windows_is_replaced_after_a_moment(tmp_path, monkeypatch):
+    """replace_file (the day's state, portraits.json: written whole, then moved into place): on Windows a file an
+    editor, a virus scan or a backup holds open just then refuses os.replace (PermissionError): tried again
+    REPLACE_TRIES times REPLACE_PAUSE_SEC apart, then said; on macOS at once, as before.  Both files go through it.
+    Cannot prove: which programs on the PC hold a file so, and for how long."""
+    calls, naps = [], []
+    real = os.replace
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(13, "the file is in use")
+        return real(src, dst)
+    (tmp_path / "new").write_text("new", encoding="utf-8")
+    (tmp_path / "state").write_text("old", encoding="utf-8")
+    monkeypatch.setattr(os, "replace", flaky)
+    invite_tool.replace_file(tmp_path / "new", tmp_path / "state", windows=True, sleep=naps.append)
+    assert (tmp_path / "state").read_text(encoding="utf-8") == "new" and len(calls) == 3
+    assert naps == [invite_tool.REPLACE_PAUSE_SEC] * 2
+    calls.clear()
+    (tmp_path / "new").write_text("x", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        invite_tool.replace_file(tmp_path / "new", tmp_path / "state", windows=False, sleep=naps.append)
+    assert len(calls) == 1, "macOS: the error at once, as before"
+
+    def held(src, dst):
+        raise PermissionError(13, "the file is in use")
+    monkeypatch.setattr(os, "replace", held)
+    naps.clear()
+    with pytest.raises(PermissionError):
+        invite_tool.replace_file(tmp_path / "new", tmp_path / "state", windows=True, sleep=naps.append)
+    assert len(naps) == invite_tool.REPLACE_TRIES - 1, "then said"
+    monkeypatch.setattr(os, "replace", real)
+    used = []
+    monkeypatch.setattr(invite_tool, "replace_file", lambda src, dst, **kw: used.append(Path(dst).name) or real(src, dst))
+    invite_tool.save_day_state(tmp_path / "day-20261120.json", {"kind": "creator-invite-day"})
+    invite_tool.save_portraits(tmp_path / "portraits" / "portraits.json", {"dy_a": {"found": True}})
+    assert used == ["day-20261120.json", "portraits.json"]
+
+
+def test_a_day_run_waiting_on_windows_looks_at_its_stop_file_and_macos_waits_as_before(tmp_path, monkeypatch):
+    """day_nap (the day run's own waits: until its hours begin, until a card leaves the rolling 24 hours): on Windows
+    no signal reaches the run, so a wait looks at ``stopping()`` (the stop file) every STOP_POLL_SEC and ends within a
+    moment of the file being touched; with nothing asked it waits the whole time.  macOS: one wait on _STOP_ASKED
+    with the whole time (SIGTERM sets it), ``stopping`` never asked: as before.  Cannot prove: NTFS's times of the
+    stop file the worker writes on the PC."""
+    invite_tool._STOP_ASKED.clear()
+    monkeypatch.setattr(invite_tool, "STOP_POLL_SEC", 0.05)
+    stop = tmp_path / "invite-day.stop"
+    stopping = invite_tool.stop_check(str(stop), time.time())
+    threading.Timer(0.3, lambda: stop.write_text("", encoding="utf-8")).start()
+    started = time.monotonic()
+    assert invite_tool.day_nap(stopping, windows=True)(60) is True
+    assert time.monotonic() - started < 5
+    slices = []
+    nap = invite_tool.day_nap(lambda: False, windows=True, wait=lambda s: slices.append(s) or time.sleep(s) or False)
+    started = time.monotonic()
+    assert nap(0.3) is False and time.monotonic() - started >= 0.29 and max(slices) <= 0.05 + 1e-9
+
+    def never():
+        raise AssertionError("macOS never asks stopping() in a wait")
+    waits = []
+    assert invite_tool.day_nap(never, windows=False, wait=lambda s: waits.append(s) or True)(3600) is True
+    invite_tool.day_nap(never, windows=False, wait=waits.append)(-5)
+    assert waits == [3600, 0]
+
+
+def test_a_day_run_on_windows_waiting_for_its_hours_ends_by_its_stop_file_not_by_the_workers_kill(env, monkeypatch):  # noqa: F811
+    """The day run as the worker starts it on Windows (``--stop-file``, no SIGTERM there), waiting for 10:00 on a real
+    wait (``sleep`` is time.sleep): the stop file touched meanwhile ends the wait within a moment and the run ends by
+    itself (``interrupted``, exit 0, not a card begun), long before the worker's INVITE_DAY_STOP_SEC would end its
+    tree.  Before, that wait looked only at SIGTERM's event: on Windows the run slept on until it was killed.  Cannot
+    prove: the worker's own stop of a real run on the PC (windows-worker.md, item 19)."""
+    from test_invite_day import DAY, day_config, day_scenario, ids
+    monkeypatch.setattr(invite_tool.oscompat, "IS_WINDOWS", True)
+    monkeypatch.setattr(invite_tool, "STOP_POLL_SEC", 0.05)
+    naps, real_nap = [], invite_tool.day_nap
+
+    def recorded(stopping, **kw):
+        nap = real_nap(stopping, **kw)
+
+        def wrapped(seconds):
+            began = time.monotonic()
+            cut = nap(seconds)
+            naps.append((seconds, cut, time.monotonic() - began))
+            return cut
+        return wrapped
+    monkeypatch.setattr(invite_tool, "day_nap", recorded)
+    env.scenario(day_scenario(ids(2)))
+    stop = env.tmp / "invite-day.stop"
+    state = env.tmp / "home" / "day" / f"day-{DAY:%Y%m%d}.json"
+
+    def touch_once_picked():
+        for _ in range(1200):
+            try:
+                if "plans_used" in json.loads(state.read_text(encoding="utf-8")):
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        time.sleep(0.3)
+        stop.write_text("", encoding="utf-8")
+    threading.Thread(target=touch_once_picked, daemon=True).start()
+    out = []
+
+    class W:
+        def write(self, s):
+            out.append(s)
+    started = time.monotonic()
+    code = invite_tool.main(["day", "--config", day_config(env, send=True), "--ledger-dir", str(env.tmp / "ledger"),
+                             "--stop-file", str(stop)], sleep=time.sleep, uniform=lambda a, b: a, clock=lambda: DAY,
+                            stdout=W())
+    summary = json.loads("".join(out))
+    assert code == 0 and summary["ended"] == "interrupted" and summary["this_run"] == 0
+    assert time.monotonic() - started < 60
+    assert naps and naps[0][0] >= 3000 and naps[0][1] is True and naps[0][2] < 10, naps
+    assert not any("--execute" in c["args"] for c in env.calls()) and not any(
+        c["args"][:2] == ["buyin", "author-invite"] for c in env.calls())
+
+
+def test_on_windows_the_tools_output_is_utf8_whatever_the_code_page():
+    """utf8_stdio (before main when the tool runs as a program): on Windows a stdout / stderr in another encoding
+    (GBK: printed to a file or a pipe without -X utf8, an emoji in a nickname ended the run in UnicodeEncodeError)
+    becomes UTF-8; one already in UTF-8 (the console) is left as it is; macOS: nothing.  Cannot prove: the PC's
+    console and code page."""
+    gbk = io.TextIOWrapper(io.BytesIO(), encoding="gbk")
+    ok = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    assert invite_tool.utf8_stdio(windows=False, streams={"stdout": gbk}) == [] and gbk.encoding == "gbk"
+    with pytest.raises(UnicodeEncodeError):
+        io.TextIOWrapper(io.BytesIO(), encoding="gbk").write("测试🌸")
+    assert invite_tool.utf8_stdio(windows=True, streams={"stdout": gbk, "stderr": ok}) == ["stdout"]
+    gbk.write("测试🌸\n")
+    gbk.flush()
+    assert gbk.buffer.getvalue() == "测试🌸\n".encode("utf-8") and ok.encoding == "utf-8"
+    assert invite_tool.utf8_stdio(windows=False) == []
+
+
+def test_the_hint_to_send_a_list_names_the_windows_command_on_windows(env, monkeypatch):  # noqa: F811
+    """plan's ``next`` and the list's Markdown say how to send it: ``python3 tools/creator_invite/invite.py`` on macOS
+    (as before), ``python -X utf8 tools\\creator_invite\\invite.py`` on Windows (python3 there is often only the
+    Store's stand-in).  Cannot prove: which Python the PC's PATH finds."""
+    from test_creator_invite import plan_now
+    assert invite_tool.tool_command(windows=False) == "python3 tools/creator_invite/invite.py"
+    code, out = plan_now(env)
+    assert code == 0 and out["next"].startswith("用户确认后：python3 tools/creator_invite/invite.py run --config")
+    monkeypatch.setattr(invite_tool.oscompat, "IS_WINDOWS", True)
+    code, out = plan_now(env)
+    assert code == 0 and out["next"].startswith("用户确认后：python -X utf8 tools\\creator_invite\\invite.py run --config")
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert "python -X utf8 tools\\creator_invite\\invite.py run --config <配置> --plan" in md
+
+
+def test_id_lists_saved_by_notepad_with_a_bom_are_read(tmp_path):
+    """find.dy_skip_file and ``run --only @file`` (lists a person writes, one 抖音号 a line): saved with a BOM (Notepad's
+    「UTF-8 with BOM」, PowerShell 5's Out-File) and \\r\\n they read as without (the BOM made the first id another one:
+    not skipped, or ``--only`` refused).  The same files without a BOM read exactly as before."""
+    skip = tmp_path / "seen.txt"
+    skip.write_bytes("﻿".encode("utf-8") + b"dy_seen_a\r\ndy_seen_b  # yesterday\r\n")
+    assert invite_tool.skip_ids({"find": {"dy_skip_file": str(skip)}}) == {"dy_seen_a", "dy_seen_b"}
+    only = tmp_path / "only.txt"
+    only.write_bytes("﻿".encode("utf-8") + b"dy_a\r\n# x\r\ndy_b\r\n")
+    assert invite_tool.only_ids("@" + str(only)) == {"dy_a", "dy_b"}
+    only.write_bytes(b"dy_a\ndy_b\n")
+    assert invite_tool.only_ids("@" + str(only)) == {"dy_a", "dy_b"}

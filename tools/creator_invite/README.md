@@ -12,7 +12,7 @@
 - 抖音 `douyin-engineering`（`node bin/dy.mjs`）：`buyin author-invite-status` 一次查一批达人的邀约状态，`buyin author-portrait` 一次查一批达人的品牌集中度（只读，2026-11-13 起用；没有这条命令的旧版本照样出清单，只是不查、清单里说一句），`buyin author-invite` 预览 / 发送一张邀约卡。
   要用带 `--commission-rate` 和 `author-invite-status` 的版本（douyin-engineering 的分支 `author-invite-commission`，2026-10-29 已并入它的本地 main）。
 
-只用 Python 标准库，macOS 自带的 `/usr/bin/python3`（3.9）就能跑。台账的锁（同一时间只有一个 run；run 在发卡时 follow 跳过这一轮）经仓库的 `src/prm/oscompat.py`：Mac 上是 `fcntl`，Windows 上是 `msvcrt` 的文件锁（2026-11-18 起，以前在 Windows 上一启动就报错）；两样都没有的系统上不跑、说为什么。Windows 上怎么跑见仓库根目录的 `windows-worker.md`。
+只用 Python 标准库，macOS 自带的 `/usr/bin/python3`（3.9）就能跑。台账的锁（同一时间只有一个 run；run 在发卡时 follow 跳过这一轮）经仓库的 `src/prm/oscompat.py`：Mac 上是 `fcntl`，Windows 上是 `msvcrt` 的文件锁（2026-11-18 起，以前在 Windows 上一启动就报错）；两样都没有的系统上不跑、说为什么。Windows 上怎么跑见仓库根目录的 `windows-worker.md`（第二节第 6 条：要什么、邀约配置里改哪几个路径、只出清单的一天怎么跑）：命令是 `python -X utf8 tools\creator_invite\invite.py …`（下面的 `/usr/bin/python3 tools/creator_invite/invite.py` 换成它），写的文件和 Mac 上一个字节都不差（2026-11-20：Windows 的文本模式本来会给每行多加 `\r`，清单 CSV 的行尾会变成 `\r\r\r\n`；没在那台电脑上看过，windows-worker.md 第 21 项看），day 在等的时候每 2 秒看一次 worker 的停止文件（Windows 上没有 SIGTERM）。
 
 ## 准备
 

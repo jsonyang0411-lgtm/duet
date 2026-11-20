@@ -239,13 +239,78 @@ def mask_contact(value: str) -> str:
     return value[:3] + "*" * max(len(value) - 3, 3) if value else ""
 
 
+# Windows opens a descriptor of os.open in text mode unless told otherwise: its C runtime writes every "\n" as "\r\n",
+# and a file object over it (which turns "\n" into "\r\n" itself there) made "\r\r\n" of the lines, "\r\r\r\n" of the
+# plan's CSV rows.  O_BINARY there; macOS has no such flag (0: the flags are exactly as before).  With ``newline="\n"``
+# (the same bytes as before on macOS) a file is written byte for byte the same on both systems.
+O_BINARY = getattr(os, "O_BINARY", 0)
+REPLACE_TRIES, REPLACE_PAUSE_SEC = 5, 0.2                  # replace_file on Windows
+
+
 def private_write(path: Path, text: str) -> None:
-    """Write a file only its owner can read (0600), whatever the umask."""
+    """Write a file only its owner can read (0600), whatever the umask (on Windows the mode says nothing: a file in the
+    user's profile is the user's own), the same bytes on macOS and Windows (``O_BINARY``)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BINARY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     os.chmod(str(path), 0o600)
+
+
+def append_line(path: Path, line: str, *, sync: bool = False) -> None:
+    """One line appended to a file only its owner can read (0600): the ledger, follow.log, follow-alerts.jsonl.  On
+    Windows without the C runtime's "\\r\\n" (``O_BINARY``); ``sync``: on the disk before it returns (the ledger's
+    ``attempt``)."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT | O_BINARY, 0o600)
+    try:
+        os.write(fd, (line + "\n").encode("utf-8"))
+        if sync:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def replace_file(src, dst, *, windows: Optional[bool] = None, sleep: Callable = time.sleep) -> None:
+    """``os.replace``.  On Windows a file another program holds open just then (an editor, a virus scan, a backup)
+    refuses it with PermissionError: tried REPLACE_TRIES times, REPLACE_PAUSE_SEC apart, before it is said.
+    Elsewhere exactly ``os.replace`` (the error at once, as before)."""
+    windows = oscompat.IS_WINDOWS if windows is None else windows
+    for left in range(REPLACE_TRIES - 1, -1, -1):
+        try:
+            os.replace(str(src), str(dst))
+            return
+        except PermissionError:
+            if not windows or not left:
+                raise
+            sleep(REPLACE_PAUSE_SEC)
+
+
+def tool_command(windows: Optional[bool] = None) -> str:
+    """How to start this tool, for the hints the operator copies: ``python3 tools/creator_invite/invite.py`` (as
+    before); on Windows ``python -X utf8 tools\\creator_invite\\invite.py`` (``python3`` there is often only the Store's
+    stand-in; ``-X utf8``: its output in UTF-8, as start-follow.cmd and windows-worker.md run it)."""
+    windows = oscompat.IS_WINDOWS if windows is None else windows
+    return "python -X utf8 tools\\creator_invite\\invite.py" if windows else "python3 tools/creator_invite/invite.py"
+
+
+def utf8_stdio(windows: Optional[bool] = None, streams=None) -> List[str]:
+    """Windows: stdout and stderr in UTF-8 whatever the console's code page (GBK there: the JSON of a run printed to a
+    file or a pipe without ``-X utf8`` ended in UnicodeEncodeError at a nickname's emoji).  A console or a stream
+    already in UTF-8 is left as it is; elsewhere nothing (macOS as before).  The names of the streams it changed."""
+    windows = oscompat.IS_WINDOWS if windows is None else windows
+    if not windows:
+        return []
+    changed = []
+    for name, stream in (streams or {"stdout": sys.stdout, "stderr": sys.stderr}).items():
+        encoding = str(getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        if encoding in ("utf-8", "utf8") or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8")
+            changed.append(name)
+        except (OSError, ValueError):
+            pass
+    return changed
 
 
 def private_dir(path: Path) -> Path:
@@ -805,12 +870,7 @@ class Ledger:
 
     def append(self, record: dict) -> dict:
         rec = {"at": self.clock().isoformat(timespec="seconds"), **record}
-        fd = os.open(str(self.path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        append_line(self.path, json.dumps(rec, ensure_ascii=False), sync=True)
         os.chmod(str(self.path), 0o600)
         return rec
 
@@ -1038,7 +1098,7 @@ def skip_ids(cfg: dict) -> set:
     if not path:
         return set()
     try:
-        text = Path(os.path.expanduser(path)).read_text(encoding="utf-8")
+        text = Path(os.path.expanduser(path)).read_text(encoding="utf-8-sig")   # (Notepad may add a BOM)
     except (OSError, UnicodeDecodeError) as e:
         raise ToolError(f"读不了配置 find.dy_skip_file 写的文件（{path}）：{e}", EXIT_USAGE)
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
@@ -1517,7 +1577,7 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
     w = out.write
     w(f"# 达人邀约清单 {plan['plan_id']}\n\n")
     w(f"只读生成于 {plan['created_at']}，**还没有发任何邀约**。确认这份清单以后，才由用户明确同意执行：\n\n")
-    w(f"```\npython3 tools/creator_invite/invite.py run --config <配置> --plan {plan_file} --confirm {plan['plan_id']}\n```\n\n")
+    w(f"```\n{tool_command()} run --config <配置> --plan {plan_file} --confirm {plan['plan_id']}\n```\n\n")
     card = f"专属佣金 {s['commission_rate']}%（长期）" if s["commission_rate"] else "不开专属佣金（佣金到微信里谈）"
     w(f"- 卡片：{card}，权益 {'、'.join(RIGHT_NAMES.get(r, r) for r in s['rights']) or '一项都不勾'}，联系方式 {s['contact']} {s['contact_masked']}\n")
     quotas = "；".join(f"{q.get('levels')} 已用 {q.get('used')} / 上限 {q.get('limit')}" for q in plan["weekly_quotas"]) or "没读到"
@@ -1887,7 +1947,7 @@ def only_ids(text: Optional[str]) -> Optional[set]:
         return None
     if text.startswith("@"):
         try:
-            raw = Path(text[1:]).expanduser().read_text(encoding="utf-8").splitlines()
+            raw = Path(text[1:]).expanduser().read_text(encoding="utf-8-sig").splitlines()   # (Notepad may add a BOM)
         except OSError as e:
             raise ToolError(f"读不了 --only 的文件：{e}", EXIT_USAGE)
     else:
@@ -1973,7 +2033,7 @@ def save_portraits(path: Path, found: Dict[str, dict]) -> None:
     tmp = Path(str(path) + ".tmp")
     private_dir(Path(path).parent)
     private_write(tmp, json.dumps(store, ensure_ascii=False))
-    os.replace(str(tmp), str(path))
+    replace_file(tmp, path)
 
 
 def pick_brand(c: dict, portraits: Dict[str, dict]):
@@ -2243,11 +2303,7 @@ def _when(text) -> Optional[datetime]:
 
 def follow_log(ledger: Ledger, report: dict) -> None:
     """One line a run in the ledger folder's follow.log (0600): what was looked at, what changed, why it was skipped."""
-    fd = os.open(str(ledger.folder / "follow.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(fd, (json.dumps(report, ensure_ascii=False) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
+    append_line(ledger.folder / "follow.log", json.dumps(report, ensure_ascii=False))
     os.chmod(str(ledger.folder / "follow.log"), 0o600)
 
 
@@ -2277,12 +2333,8 @@ def notice_not_shown(ledger: Ledger, title: str, text: str, missed: list, *, clo
     where = "已发到管理员微信" if told else f"这台电脑弹不了 Mac 的通知，记在 {FOLLOW_ALERTS}"
     err.write(f"[follow] [提醒] {title[:120]}：{text[:400]}（{where}）\n")
     err.flush()
-    fd = os.open(str(ledger.folder / FOLLOW_ALERTS), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400], **({"wechat": True} if told else {})}
-        os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
+    line = {"at": clock().isoformat(timespec="seconds"), "title": title[:120], "text": text[:400], **({"wechat": True} if told else {})}
+    append_line(ledger.folder / FOLLOW_ALERTS, json.dumps(line, ensure_ascii=False))
     if not told:
         missed.append(title)
 
@@ -2356,11 +2408,7 @@ def follow_invites(cfg: dict, clis: Clis, ledger: Ledger, *, clock: Callable = n
     summary["waiting"] = sum(1 for aweme in sent if (creators.get(aweme) or {}).get("status") not in FINAL_STATUSES)
     for change in summary["changes"]:
         rec = {"at": now.isoformat(timespec="seconds"), **change}
-        fd = os.open(str(ledger.folder / FOLLOW_LOG), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        append_line(ledger.folder / FOLLOW_LOG, json.dumps(rec, ensure_ascii=False))
     if notify:
         for change in summary["changes"][:4]:
             who = f"{change['nickname'] or '达人'}（{change['aweme_id']}）"
@@ -2449,7 +2497,7 @@ def save_day_state(path: Path, state: dict) -> None:
     state["updated_at"] = now_bjt().isoformat(timespec="seconds")
     tmp = Path(str(path) + ".tmp")
     private_write(tmp, json.dumps(state, ensure_ascii=False, indent=1) + "\n")
-    os.replace(str(tmp), str(path))
+    replace_file(tmp, path)
 
 
 def _plan_time(plan: dict, path: Path) -> Optional[datetime]:
@@ -3117,6 +3165,32 @@ def stop_check(stop_file: str, since: float) -> Callable[[], bool]:
     return stopping
 
 
+STOP_POLL_SEC = 2.0             # Windows: how often a day run's own waits look at its stop file
+
+
+def day_nap(stopping: Callable[[], bool], *, windows: Optional[bool] = None, wait: Optional[Callable] = None) -> Callable:
+    """``DayRun.nap``, the day run's own waits (until the hours begin, until a card leaves the rolling 24 hours: hours
+    at times), cut short when it is asked to stop.  macOS as before: one wait on ``_STOP_ASKED`` (SIGTERM sets it).
+    Windows: no signal reaches the run there, only the stop file says it (``stopping``), so the wait looks every
+    STOP_POLL_SEC (the worker would otherwise wait INVITE_DAY_STOP_SEC and end the tree of a run that was only
+    waiting).  True when the wait was cut short."""
+    windows = oscompat.IS_WINDOWS if windows is None else windows
+    wait = wait or _STOP_ASKED.wait
+    if not windows:
+        return lambda seconds: wait(max(seconds, 0))
+
+    def nap(seconds: float) -> bool:
+        end = time.monotonic() + max(seconds, 0)
+        while not stopping():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            if wait(min(left, STOP_POLL_SEC)):
+                return True
+        return True
+    return nap
+
+
 # ── command line ─────────────────────────────────────────────────────────────
 
 def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Callable, clock: Callable, stdout) -> int:
@@ -3127,7 +3201,7 @@ def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Cal
     tell = admin_teller(args.relay_config or cfg["relay_config"], "invite-day")
     _STOP_ASKED.clear()
     stopping = stop_check(args.stop_file or "", time.time())
-    nap = ((lambda seconds: _STOP_ASKED.wait(max(seconds, 0))) if sleep is time.sleep else sleep)
+    nap = day_nap(stopping) if sleep is time.sleep else sleep
     before = signal.signal(signal.SIGTERM, _terminated)
     try:
         with DayLock(day_folder(cfg)):
@@ -3233,7 +3307,7 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
             stdout.write(json.dumps({"plan_id": plan["plan_id"], "files": {k: str(v) for k, v in paths.items()}, "creators": len(plan["creators"]),
                                      "by_category": by_cat, "excluded": len(plan["excluded"]), "requests": plan["requests"],
                                      **({"notes": plan["notes"]} if plan["notes"] else {}),
-                                     "next": f"用户确认后：python3 tools/creator_invite/invite.py run --config <配置> --plan {paths['json']} --confirm {plan['plan_id']}"},
+                                     "next": f"用户确认后：{tool_command()} run --config <配置> --plan {paths['json']} --confirm {plan['plan_id']}"},
                                     ensure_ascii=False, indent=1) + "\n")
             return EXIT_OK
         plan = load_plan(args.plan)
@@ -3256,4 +3330,5 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
 
 
 if __name__ == "__main__":
+    utf8_stdio()                                            # (Windows: UTF-8 whatever the code page; macOS: nothing)
     sys.exit(main())

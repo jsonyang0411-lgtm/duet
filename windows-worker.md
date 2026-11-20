@@ -90,6 +90,17 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 - 什么时候删 `.prm_db`：只有确定是故意换了新数据库（新的 `prm.db` 要一直用下去），而且旧的案卷已经移走（或者确定要接着用）的时候；删了以后下一个任务把新库的编号写进去。别为了让报错消失去删它：删了它，这个保护就没了。
 - `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` 的「case files' bot database (.prm_db)」那一行写着现在的情况：`match`（对得上）、`would adopt`（还没有 `.prm_db`，下一个任务会写）、`MISMATCH`（另一个数据库的案卷）、`case files beyond the bot's parties`（案卷比机器人的达人多）；机器人是旧版时写「the bot does not send a database identity」，那时 worker 和以前一样什么都不查。
 
+### 6. 邀约卡的一天（`invite.py day`）在这台电脑上（2026-11-20，分支 `win-invite`）
+
+- 要的东西：Python、Node（`node` 在 PATH 上，不在就在邀约配置的 `node` 里写 `node.exe` 的完整路径）、douyin-engineering 和 jushuitan-engineering（和 Mac 上一样的版本）、调试 Chrome（`cdp_endpoint`，默认 `http://127.0.0.1:9222`）里登录着百应（`dy_expect_shop_id` 那家店）和聚水潭（`jst_expect_uid` 那个子账号）。
+- 邀约配置：`%USERPROFILE%\.claude-relay\platform\creator-invites\config.json`（`start-follow.cmd` 默认找它，worker 的 `invite_day_config` 也写它），照 `tools\creator_invite\config.example.json`，Mac 上那份的值照抄、只改路径：`dy_dir`、`jst_dir` 一定要写（默认是 `~/Desktop/…`，Windows 的桌面常在 OneDrive 里）、`node`、`home`（不写就是上面那个文件夹）、`find.dy_skip_file`、`picks.portraits_file`（不写就是 `<home>\portraits\portraits.json`）、`relay_config`（worker 的 `%USERPROFILE%\.claude-relay\config.json`）。路径用 `/`。`cli_lock` 不写：和 worker 同一把平台命令行的锁。
+- 邀约台账整个文件夹从 Mac 拷过来（第四节的表：`platform\creator-invites\`，里面的 `invites.jsonl` 是「同一个人不发第二张」的依据，`plans\` 是看过的人和还能发的清单，`portraits\` 是品牌集中度）；拷过来以后 Mac 上不再跑 plan / run / day / follow：两边各记一份台账就会给同一个人发两张。
+- 日报发到管理员微信：机器人的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关，要 `CLAUDE_RELAY=on` 和填好的 `ADMIN_WXID`）、重启；邀约配置的 `relay_config` 指 worker 的 config.json。没开的话日报只在 `<home>\day\report-YYYYMMDD.md` 和窗口（worker 起的在 `logs\invite-day.log`）里。
+- 默认关着的：`day.send`（`false`：只出清单、挑人、写日报，连预览都没有）、`CLAUDE_RELAY_NOTIFY`、worker 的 `invite_day_hour`（0：不自己起 day）。
+- 先手动跑一天、只出清单（会真的读平台：聚水潭找人、百应搜索和按钮，都只读，一张卡都不发；同一天再跑不出第二份清单）：
+  `python -X utf8 tools\creator_invite\invite.py day --config "%USERPROFILE%\.claude-relay\platform\creator-invites\config.json" --no-send`
+- 这台电脑上和 Mac 不同的地方（代码里已经处理）：写的文件和 Mac 上一个字节都不差（不会多出 `\r`，清单的 CSV 用 Excel 打开没有空行）；没有 SIGTERM，worker 停 day 只靠停止文件，day 在等发卡时段、等 24 小时空位的时候每 2 秒看一次它（Mac 上照旧等 SIGTERM）；状态文件被别的程序（杀毒、备份、编辑器）占着时换文件再试几次；输出总是 UTF-8；清单里提示的下一条命令写的是 `python -X utf8 tools\creator_invite\invite.py run …`；记事本存的带 BOM 的看过名单、`--only @文件` 照样读。弹不了 Mac 的通知：follow 照第 16、20 项。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
@@ -114,8 +125,9 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 | 16 | 有邀约时：双击 `tools\creator_invite\start-follow.cmd` | 每 30 分钟一轮；有达人回卡时窗口里有 `[follow] [提醒] 百应：达人回复了邀约：…` 和一条 `********` 横幅，台账目录多一行 `follow-alerts.jsonl` |
 | 17 | 让 Git Bash 暂时找不到（把 `CLAUDE_CODE_GIT_BASH_PATH` 设成一个不存在的路径、重启 worker），测试小号发一句；然后改回来 | 草稿没写成，原因「这台 Windows 上没找到 Git Bash…」；`--check` 的 `git bash` 一行写 NOT FOUND |
 | 18 | 邀约卡的一天（2026-11-19，`tools/creator_invite/README.md`「一天一条命令」）：机器人的 `.env` 设 `CLAUDE_RELAY_NOTIFY=on`、重启；邀约配置写 `"relay_config": "<worker 的 config.json>"`、`day.send` 关着，跑 `python -X utf8 tools\creator_invite\invite.py day --config <邀约配置>` | 出一份清单（这期间 worker 的寄样单状态、百应私信照常跑：`worker-prm.log` 里它们的一轮不报「平台命令行的锁一直没等到」），`creator-invites\day\report-YYYYMMDD.md` 写好，管理员微信里收到「邀约卡日报 …（发卡开关关着）」，里面的抖音号只有最后 4 位；再跑一次不出第二份清单、不再发第二条 |
-| 19 | worker 的 config.json 写 `"invite_day_hour": <现在的北京时间钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): … Beijing time …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；发卡的时候 `type nul > "%USERPROFILE%\.claude-relay\restart-prm"`：`platform\invite-day.stop` 被碰过，day 把手上那张卡做完（台账里那张有结果）才结束，然后 `invite: the day run … stopped (the worker restarts)`（没有「killed」），worker 起来以后又 `started`，接着做、没有第二份清单、她没有发两次；任务管理器里没有留下 node.exe |
+| 19 | worker 的 config.json 写 `"invite_day_hour": <现在的北京时间钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): … Beijing time …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；发卡的时候 `type nul > "%USERPROFILE%\.claude-relay\restart-prm"`：`platform\invite-day.stop` 被碰过，day 把手上那张卡做完（台账里那张有结果）才结束，然后 `invite: the day run … stopped (the worker restarts)`（没有「killed」），worker 起来以后又 `started`，接着做、没有第二份清单、她没有发两次；任务管理器里没有留下 node.exe。再在 day 等的时候（`logs\invite-day.log` 最后一行是「等到 10:00 再发」或「24 小时里已经 N 张，等到 HH:MM 再发」）碰一次重启文件：几秒内 `stopped (the worker restarts)`（没有「killed」，不用等 3 分钟） |
 | 20 | follow 配了 `relay_config`：双击 `start-follow.cmd`，等一位达人回卡 | 管理员微信里收到「百应：达人回复了邀约：…」（抖音号只有最后 4 位），窗口里那一行写「已发到管理员微信」、没有 `********` 横幅 |
+| 21 | 第 18 项跑完以后：用 Excel 打开 `creator-invites\plans\` 里最新的 `plan-….csv`；在 `creator-invites` 文件夹里跑 `python -c "import sys, glob; print([f for p in sys.argv[1:] for f in glob.glob(p) if b'\r' in open(f, 'rb').read()])" day\*.json day\*.md day\*.txt plans\*.json plans\*.md`（发过卡以后再加上 `invites.jsonl`） | CSV 一行一位、中间没有空行、中文不是乱码；那条命令印 `[]`（这些文件里没有 `\r`；CSV 自己的行尾是 `\r\n`，那是对的，所以不在里面） |
 
 ## 四、从 Mac 切到 Windows，和切回 Mac
 
@@ -164,7 +176,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 - 手卡的字体：`card.css` 先找苹果的字体，Windows 上会换成别的，发给达人以前先看一眼效果。
 - 帽子图库在 Windows 上只能用 CPU；venv 的 Python 在 `venv\Scripts\python.exe`（不写 `draft_context.hat_python` 时 worker 自己这样找）。
 - 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3——除非邀约配置写了 `relay_config`、机器人开着 `CLAUDE_RELAY_NOTIFY`（2026-11-19）：那样提醒发到管理员微信、不算漏掉（第 20 项）。没开的话还是要有人看着这个窗口。
-- 邀约卡的一天（`invite.py day`）在 Windows 上没真跑过：平台命令行的锁经 msvcrt（测试里是替身）、worker 停它时 `taskkill /T` 整棵树（正在发的那张卡算「不知道发出去没有」，不会再发）都只在 Mac 上模拟过（第 18、19 项）。
+- 邀约卡的一天（`invite.py day`）在 Windows 上没真跑过：平台命令行的锁经 msvcrt（测试里是替身）、worker 停它时 `taskkill /T` 整棵树（正在发的那张卡算「不知道发出去没有」，不会再发）都只在 Mac 上模拟过（第 18、19 项）。2026-11-20 的几处（第二节第 6 条）也一样：文件不带 `\r` 靠的是 Windows 的 C 运行库认 `O_BINARY`（第 21 项）；等的时候看停止文件靠的是 NTFS 上它的修改时间（第 19 项）；状态文件被占着时再试几次，测试里是假的「被占着」，真的是谁占、占多久没看过；输出改成 UTF-8 在那台电脑的控制台和重定向到文件时都没看过。两个平台命令行在 Windows 上是第一次跑（上一条）。
 - cc 任务不放到这台电脑上（Windows 上 Claude Code 没有沙箱，接 DeepSeek 时自动权限模式的分类器多半不是原来那样）：cc 留给 Mac。
 - DeepSeek 接 Claude Code 不是 Anthropic 支持的用法：Claude Code 每次升级都可能变，所以版本要钉住，升级以前先在 Mac 上用 `tests/test_prm_provider_worker.py` 和一次冒烟确认。
 - 门槛：现在「自动发送门槛」的统计是 Claude 写的草稿挣来的。换成 DeepSeek 以后，带图的草稿一律等人；不带图的草稿照门槛、下班时段、自动模式发。分析报告建议换模型的头一周把下班时段自动发和自动模式关掉、每份都审，这是运营的决定，代码里没有替你关。
