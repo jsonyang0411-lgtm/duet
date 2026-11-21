@@ -23,6 +23,7 @@ is made up.
 
 import itertools
 import json
+import logging
 import time
 
 import pytest
@@ -273,6 +274,75 @@ def test_a_line_the_admins_chat_did_not_take_is_tried_again_and_kept_across_a_re
         r.later()
         r.round()
         assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]
+    finally:
+        r.stop()
+
+
+# ── 1. a name kept by mistake (2026-11-21) ──────────────────────────────────
+
+FAKE = "测试达人"                                  # a member's name the old backend gave the group (its last speaker)
+
+
+def kept_name(r):
+    return r.prm.store.boss_group(GROUP)["name"]
+
+
+def test_a_members_name_kept_for_the_group_goes_once_it_is_read_and_the_admin_is_told_after_a_restart(
+        clock, tmp_path, caplog):
+    """Seen in production 2026-11-21: after a restart the backend named the unnamed group by whoever spoke last in it
+    (WcdbBackend._resolve_session_display_name, fixed), PRM kept that person's name on the group's row, and the admin's
+    chat never heard 「还没有群名」.  The backend says "" now: before it read the group again nothing changes; once it
+    did, the kept name goes (one INFO line, the id's first characters only), the line comes once, and the group's
+    drafts are labelled as an unnamed group's again."""
+    r = Rig(clock, tmp_path, prm_wechat_review="on")
+    try:
+        r.backend.names[GROUP] = FAKE                                        # (the old backend)
+        r.later()
+        r.round()
+        assert kept_name(r) == FAKE and r.admin_lines() == []
+        r.backend.names.pop(GROUP)                                           # (the backend fixed: no name)
+        r.restart(watch=False)                                               # (not read yet since the start)
+        for _ in range(2):
+            r.later()
+            r.round()
+        assert kept_name(r) == FAKE and r.admin_lines() == []
+        caplog.set_level(logging.INFO, logger="src.prm.boss_groups")
+        r.prm.boss_groups.start()                                            # (watched again: read)
+        r.later()
+        r.round()
+        assert kept_name(r) == ""
+        assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]
+        for _ in range(2):
+            r.later()
+            r.round()
+        dropped = [rec.getMessage() for rec in caplog.records if "the name kept for it is dropped" in rec.getMessage()]
+        assert len(dropped) == 1 and GROUP[:8] in dropped[0] and FAKE not in dropped[0]
+        assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]       # (once)
+        packet = r.drafted()
+        r.round()
+        assert r.notice(packet["id"])[0] == f"#{packet['id']} 草稿 · 小美 · 群里「老板拉的群」"
+    finally:
+        r.stop()
+
+
+def test_a_real_name_is_never_dropped_by_a_group_not_read_yet(clock, tmp_path):
+    r = Rig(clock, tmp_path)
+    try:
+        r.backend.names[GROUP] = GROUP_TITLE
+        r.later()
+        r.round()
+        assert kept_name(r) == GROUP_TITLE
+        r.backend.names.pop(GROUP)                       # (a backend that has not read the group knows no name for it)
+        r.restart(watch=False)
+        for _ in range(3):
+            r.later()
+            r.round()
+        assert kept_name(r) == GROUP_TITLE
+        r.backend.names[GROUP] = GROUP_TITLE
+        r.prm.boss_groups.start()                                            # (read: WeChat gives its name)
+        r.later()
+        r.round()
+        assert kept_name(r) == GROUP_TITLE and r.admin_lines() == []
     finally:
         r.stop()
 

@@ -1025,11 +1025,14 @@ class WcdbBackend(AbstractWeChatBackend):
             )
 
         elif not auto_discover:
-            # Manual mode: match configured names against resolved display names
+            # Manual mode: match configured names against resolved display names (a group WeChat gives
+            # no name goes by its id: only the direct lookup below finds it, by that id)
             for group_name in self._groups:
                 found = None
                 for username, info in all_chatrooms.items():
                     display = info["name"]
+                    if display == username:
+                        continue
                     if group_name.lower() in display.lower() or display.lower() in group_name.lower():
                         found = username
                         break
@@ -1105,6 +1108,13 @@ class WcdbBackend(AbstractWeChatBackend):
             self._save_group_members(group_members)
 
     def _resolve_session_display_name(self, session: dict, username: str) -> str:
+        """The name a session of the list goes by: the session's own name, else get_display_names'
+        (``resolve_nickname``), else its id.  A private chat with neither takes the name of whoever
+        wrote its last line (``last_sender_display_name``: she or this account).  A group chat never
+        does: in a group nobody named, that is the member who spoke last, not the group (2026-11-21,
+        after a restart an unnamed 老板拉的群 went by a person's name: ``group_name`` gave it, PRM
+        kept it, and a send would have typed her name into WeChat's search).  Such a group is known
+        by its id, which a send refuses (``_window_target``: GROUP_NO_NAME)."""
         display = str(
             session.get("displayName") or session.get("displayname")
             or session.get("nickname") or session.get("nickName")
@@ -1114,7 +1124,7 @@ class WcdbBackend(AbstractWeChatBackend):
         ).strip()
         if not display:
             display = self._client.resolve_nickname(username)
-        if not display or display == username:
+        if (not display or display == username) and not str(username).endswith("@chatroom"):
             display = str(session.get("last_sender_display_name", "") or "").strip()
         return display or username
 
@@ -2471,7 +2481,9 @@ class WcdbBackend(AbstractWeChatBackend):
     def group_name(self, chat: str) -> str:
         """The name a group read by the bot goes by now ("" when it is not read, or WeChat gives it none): what a send
         would type, asked quietly (no log, nothing refused: ``chat_target`` is the question whether it may be used).
-        PRM keeps the name of a linked group that was renamed (src/prm/boss_groups.py)."""
+        A group nobody named is "" however its members are called (``_resolve_session_display_name``).  PRM keeps the
+        name of a linked group that was renamed, and drops the one it kept once this says "" for a group read
+        (src/prm/boss_groups.py ``_look_at_linked``)."""
         chat = str(chat or "")
         if not chat.endswith("@chatroom"):
             return ""

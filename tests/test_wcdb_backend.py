@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import zstandard as zstd
 
 from src.config import BotConfig
+from src.wechat import wcdb_backend
 from src.wechat.wcdb_backend import WcdbBackend
 from src.wechat.wcdb_client import WcdbNativeClient
 
@@ -413,6 +414,82 @@ class PrivateChatNameFallbackTests(unittest.TestCase):
         self.assertEqual(self.backend._talker_to_name("room2@chatroom"), "")    # a group is never looked up
         self.assertEqual(self.backend._chat_names, {"room1@chatroom": "测试群"})
 
+
+class UnnamedGroupGoesByItsIdTests(unittest.TestCase):
+    """A group chat nobody named in WeChat is known by its id everywhere, never by the member who spoke last in it
+    (``last_sender_display_name`` of its session row).  Seen in production 2026-11-21: after a restart an unnamed
+    老板拉的群 the bot watched was known by its last speaker's name, ``group_name`` gave that person's name, PRM kept it,
+    and a send would have typed it into WeChat's search.  A private chat keeps that fallback; a named group its name.
+    Every name and id is made up."""
+
+    ROOM = "12345678901@chatroom"           # nobody named it
+    NAMED = "room1@chatroom"                # 测试群 (FakeClient)
+    HER = "wxid_test01"                     # her private chat: no name of its own in the session row
+
+    class OpenClient(FakeClient):
+        is_open = True                      # (``with_client``: the readers beside the poll loop)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)                  # (the start-up scan writes data/group_names.json)
+        self.sessions = [
+            {"username": self.ROOM, "last_sender_display_name": "测试达人"},
+            {"username": self.NAMED, "displayName": "测试群", "last_sender_display_name": "测试老板"},
+            {"username": self.HER, "last_sender_display_name": "测试达人"},
+        ]
+
+    def started(self, groups=("*",)):
+        backend = WcdbBackend(bot_display_name="商务助手", groups=list(groups),
+                              config=BotConfig(private_chat_enabled=True))
+        backend._client = self.OpenClient(sessions=self.sessions)
+        backend._resolve_groups()                                       # the start-up scan
+        return backend
+
+    def assert_unnamed(self, backend):
+        self.assertEqual(backend._chat_names[self.ROOM], self.ROOM)      # read under its id
+        self.assertEqual(backend._session_names[self.ROOM], self.ROOM)
+        self.assertEqual(backend.group_name(self.ROOM), "")
+        name, refused = backend._window_target(self.ROOM)
+        self.assertIsNotNone(refused)
+        self.assertEqual(refused.reason, wcdb_backend.GROUP_NO_NAME)
+        self.assertNotIn("测试达人", [n for chat, n in backend._chat_names.items() if chat != self.HER])
+
+    def test_the_start_up_scan_and_a_session_refresh_know_an_unnamed_group_by_its_id(self):
+        backend = self.started()
+        self.assert_unnamed(backend)
+        backend.watch_group(self.ROOM, time.time() - 60)
+        backend._admit_watched_groups()                                 # (the watch: not under the member's name)
+        self.assert_unnamed(backend)
+        self.sessions[0]["last_sender_display_name"] = "测试老板"        # someone else spoke last
+        backend._last_session_refresh = 0
+        backend._refresh_private_chats_if_due()                         # (``_follow_watched_names`` too)
+        self.assert_unnamed(backend)
+        listed = {c["chat"]: c["name"] for c in backend.recent_chats(limit=0)}
+        self.assertEqual(listed[self.ROOM], "")                         # 读聊天: "" as it documents
+
+    def test_a_named_group_and_a_private_chat_are_as_before(self):
+        backend = self.started()
+        self.assertEqual(backend.group_name(self.NAMED), "测试群")        # its own name, not its last speaker's
+        self.assertEqual(backend._chat_names[self.HER], "测试达人")        # a private chat: the last speaker's name
+        self.assertEqual(backend._session_names[self.HER], "测试达人")
+        self.assertEqual(backend._window_target(self.HER), ("测试达人", None))   # (no group of that name in the way)
+        backend.watch_group(self.NAMED, time.time() - 60)
+        self.sessions[1]["last_sender_display_name"] = "测试达人"
+        backend._last_session_refresh = 0
+        backend._refresh_private_chats_if_due()
+        self.assertEqual(backend.group_name(self.NAMED), "测试群")
+
+    def test_wechat_groups_never_match_an_unnamed_group_by_a_members_name(self):
+        backend = self.started(groups=["测试达人"])
+        self.assertNotIn(self.ROOM, backend._chat_names)                 # (not read under her name)
+        backend.watch_group(self.ROOM, time.time() - 60)
+        backend._admit_watched_groups()                                 # watched: read, under its id
+        self.assert_unnamed(backend)
+        by_id = self.started(groups=[self.ROOM])                         # its id still finds it
+        self.assertEqual(by_id._chat_names[self.ROOM], self.ROOM)
+        self.assertEqual(by_id.group_name(self.ROOM), "")
 
 
 class VoiceIsRecognisedOnceTests(unittest.TestCase):

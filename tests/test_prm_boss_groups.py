@@ -673,7 +673,8 @@ def test_she_left_the_group_her_deal_says_so_until_she_is_back(bot):
 def test_a_linked_group_renamed_in_wechat_keeps_its_new_name(bot, caplog):
     """Real use 2026-11-14: her side renamed a linked group.  The backend sends to it by its new name
     (``group_name``, tests/test_boss_groups_backend.py); the name PRM keeps for it (the console's labels, the job's
-    group, 「不接群 群名」) follows at the next scan.  A backend that cannot say, or says nothing, changes nothing."""
+    group, 「不接群 群名」) follows at the next scan.  A backend that cannot say, or says nothing before it read the group,
+    changes nothing (one that read it and says it has no name: tests/test_prm_group_noname.py)."""
     boss_makes(bot)
     was = bot.prm.store.boss_group(GROUP)["name"]
     bot.clock.now += bg.BOSS_SCAN_SEC + 1
@@ -681,9 +682,11 @@ def test_a_linked_group_renamed_in_wechat_keeps_its_new_name(bot, caplog):
     assert bot.prm.store.boss_group(GROUP)["name"] == was
     names = {GROUP: ""}
     bot.backend.group_name = lambda chat: names.get(chat, "")
+    bot.backend.caught.discard(GROUP)                                     # (its watch's catch-up has not run yet)
     bot.clock.now += bg.BOSS_SCAN_SEC + 1
-    bot.prm.boss_groups.scan()                                            # WeChat gives it no name now: kept
+    bot.prm.boss_groups.scan()                                            # no name before it was read: kept
     assert bot.prm.store.boss_group(GROUP)["name"] == was
+    bot.backend.catch_up()
     names[GROUP] = "  小美  合作群二号 "
     caplog.set_level(logging.INFO, logger="src.prm.boss_groups")
     bot.clock.now += bg.BOSS_SCAN_SEC + 1
