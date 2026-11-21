@@ -542,11 +542,13 @@ class Bot:
             logger.info("SEND_CONFIRM: this WeChat backend does not read its sends back; nothing is confirmed")
             return None
         from .wechat.send_confirm import UnshownTeller
+        admin_ok = getattr(prm, "admin_chat_ok", None) if prm is not None else None
         teller = UnshownTeller(str(getattr(config, "admin_wxid", "") or ""), backend.send_text,
                                name_of=getattr(backend, "chat_name", None),
                                draft_line=getattr(prm, "unconfirmed_line", None) if prm is not None else None,
-                               admin_ok=getattr(prm, "admin_chat_ok", None) if prm is not None else None)
-        setter(teller.tell)
+                               admin_ok=admin_ok)
+        # (ADMIN_WXID a registered creator's wxid, PRM says: never sent again there, nor told)
+        setter(teller.tell, admin_ok=admin_ok)
         return teller
 
     @staticmethod

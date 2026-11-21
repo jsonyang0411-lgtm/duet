@@ -386,6 +386,17 @@ def test_a_window_that_cannot_type_it_again_counts_as_a_try(rig, caplog):
     assert "could not be sent again" in caplog.text and len(rig.heard) == 1
 
 
+def test_an_admin_wxid_prm_says_is_no_admins_chat_is_never_sent_to_twice(rig):
+    """ADMIN_WXID set to a registered creator's wxid (PrmService.admin_chat_ok false): her text is never typed twice."""
+    rig.backend.set_unconfirmed_hook(lambda chat, text, at: rig.heard.append((chat, text, at)), admin_ok=lambda: False)
+    rig.lose = 1
+    rig.backend.send_text(ADMIN, "测试的一句话")
+    rig.polls(int(SEND_CONFIRM_SEC) + 2)
+    assert rig.typed == [(ADMIN, "测试的一句话")] and len(rig.heard) == 1
+    rig.backend.set_unconfirmed_hook(lambda chat, text, at: None, admin_ok=lambda: 1 / 0)
+    assert rig.backend._admin_chat() == ""                           # (it cannot tell: nothing is sent again)
+
+
 def test_no_admin_chat_set_its_texts_are_only_reported():
     r = Rig(admin="")
     r.polls(2)
@@ -528,11 +539,14 @@ def test_the_bot_wires_the_teller_only_with_the_switch_on_and_a_backend_that_rea
     from src.bot import Bot
 
     heard = []
-    backend = SimpleNamespace(send_text=lambda chat, text: True, set_unconfirmed_hook=heard.append,
-                              chat_name=lambda chat: "")
+    backend = SimpleNamespace(send_text=lambda chat, text: True, chat_name=lambda chat: "",
+                              set_unconfirmed_hook=lambda hook, admin_ok=None: heard.append((hook, admin_ok)))
     assert Bot._wire_send_confirm(BotConfig(admin_wxid=ADMIN), backend, None) is None and heard == []
     teller = Bot._wire_send_confirm(BotConfig(send_confirm="on", admin_wxid=ADMIN), backend, None)
-    assert isinstance(teller, sc.UnshownTeller) and heard == [teller.tell]
+    assert isinstance(teller, sc.UnshownTeller) and heard == [(teller.tell, None)]
+    prm = SimpleNamespace(admin_chat_ok=lambda: True, unconfirmed_line=lambda chat, text, at: None)
+    teller = Bot._wire_send_confirm(BotConfig(send_confirm="on", admin_wxid=ADMIN), backend, prm)
+    assert heard[-1] == (teller.tell, prm.admin_chat_ok)            # (the backend asks PRM before it sends again)
     assert Bot._wire_send_confirm(BotConfig(send_confirm="on", admin_wxid=ADMIN),
                                   SimpleNamespace(send_text=lambda chat, text: True), None) is None
 

@@ -615,6 +615,7 @@ class WcdbBackend(AbstractWeChatBackend):
         self._confirm: Optional[SendConfirm] = (
             SendConfirm() if str(getattr(config, "send_confirm", "off") or "off") == "on" else None)
         self._unconfirmed_hook = None
+        self._admin_ok = None
         self._db_failures = 0          # database reads failed in a row (the WeChat edge's state)
         # This poll cycle's chat reads: [made, answered with an error code] (_read_messages); every one
         # failing is a failed read of the database (_poll_cycle).  And the chats whose reads fail while
@@ -1487,12 +1488,15 @@ class WcdbBackend(AbstractWeChatBackend):
 
     # ── SEND_CONFIRM: did a typed text show in its chat? (src/wechat/send_confirm.py) ──
 
-    def set_unconfirmed_hook(self, hook) -> None:
+    def set_unconfirmed_hook(self, hook, *, admin_ok=None) -> None:
         """``hook(chat_id, text, sent_at)`` hears, once, each text the window typed (``send_text``, a route reply's
         bubble) that its chat never showed (SEND_CONFIRM on: not read back while the chat was read for SEND_CONFIRM_SEC;
         ``sent_at``: this PC's time of its first send).  The admin's own chat's are first sent again here
-        (SEND_CONFIRM_RESENDS) and told only when none of them showed.  Called in a worker thread (it may send)."""
+        (SEND_CONFIRM_RESENDS) and told only when none of them showed.  Called in a worker thread (it may send).
+        ``admin_ok()`` (PrmService.admin_chat_ok): is ADMIN_WXID the admin's own chat now?  False (it is a registered
+        creator's wxid, say): nothing is sent again there, a creator never gets a text twice."""
         self._unconfirmed_hook = hook
+        self._admin_ok = admin_ok
 
     def chat_name(self, chat_id: str) -> str:
         """The name the bot knows a chat by ("" for none), quietly (no log): a chat read, else one of the last session
@@ -1502,9 +1506,19 @@ class WcdbBackend(AbstractWeChatBackend):
         return "" if name == chat_id else str(name)
 
     def _admin_chat(self) -> str:
-        """ADMIN_WXID's own private chat ("" when none, or a group's id)."""
+        """ADMIN_WXID's own private chat ("" when none, a group's id, or one ``admin_ok`` says is no admin's chat)."""
         admin = str(getattr(self._config, "admin_wxid", "") or "").strip()
-        return "" if admin.endswith("@chatroom") else admin
+        if not admin or admin.endswith("@chatroom"):
+            return ""
+        check = getattr(self, "_admin_ok", None)
+        if check is not None:
+            try:
+                if not check():
+                    return ""
+            except Exception:
+                logger.exception("SEND_CONFIRM: could not tell whether ADMIN_WXID is the admin's own chat")
+                return ""
+        return admin
 
     def _await_read_back(self, chat_id: str, text: str, started: float, *, sent_at: Optional[float] = None,
                          tries: int = 1) -> None:
