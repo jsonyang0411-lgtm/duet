@@ -77,8 +77,13 @@ SITE_SHEET_PREFIX = "选款单-"
 NOTIFY_FEATURE = "admin_notify:1"       # in GET /relay/health ``features`` while the switch is on
 NOTIFY_MAX_CHARS = 1000                 # one text at most (longer: refused, 413)
 NOTIFY_PER_HOUR = 20                    # texts in any hour (more: 429 with ``retry_after``)
-NOTIFY_TRIES = 3                        # a text WeChat did not take: tried again after NOTIFY_RETRY_SEC, then dropped
-NOTIFY_RETRY_SEC = 30
+# A text WeChat did not take: tried again every NOTIFY_RETRY_SEC for NOTIFY_KEEP_SEC after it was queued, then dropped.
+# (2026-11-20: a daily report queued at 18:35 was dropped after 3 tries 30 s apart; the tool had its 202 and counted the
+# admin as told, and whatever kept WeChat from taking it lasted longer than 90 s.)  Kept in memory, as before.
+NOTIFY_RETRY_SEC = 60
+NOTIFY_KEEP_SEC = 2 * 3600
+NOTIFY_LATE_SEC = 600                   # one that goes out this long after it was queued or later says so first:
+NOTIFY_LATE_LINE = "（晚了 {minutes} 分钟才发出来）"
 _NOTIFY_SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
@@ -243,7 +248,7 @@ class ClaudeRelay:
         # Is this wxid a registered creator's (an inactive one too)?  The PRM service sets it: ADMIN_WXID that is one is
         # never told anything (``notify``).
         self.creator_check: Optional[Callable[[str], bool]] = None
-        self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at"}
+        self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at", "queued_at"}
         self._notice_times: list[float] = []    # when the texts of the last hour were taken
         self._notice_lock = threading.Lock()
 
@@ -321,39 +326,60 @@ class ClaudeRelay:
             if len(self._notice_times) >= NOTIFY_PER_HOUR:
                 return 429, {"error": "too many", "retry_after": int(3600 - (now - self._notice_times[0])) + 1}
             self._notice_times.append(now)
-            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now})
+            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now, "queued_at": now})
         logger.info("CLAUDE_RELAY_NOTIFY: a text of %d characters from %s (%s) queued for the admin's chat",
                     len(masked), source, address or "?")
         self._wake.set()
         return 202, {"queued": True}
 
     def _send_notices(self, now: float) -> None:
-        """The queued texts of ``notify`` to ADMIN_WXID, in order; one WeChat does not take is tried again after
-        NOTIFY_RETRY_SEC, NOTIFY_TRIES times at most (then dropped, one WARNING line)."""
+        """The queued texts of ``notify`` to ADMIN_WXID, in order.  One WeChat does not take is tried again every
+        NOTIFY_RETRY_SEC until NOTIFY_KEEP_SEC after it was queued, then dropped; the texts after it wait as long (one try
+        a round: they go in order, and a WeChat that takes nothing is not asked again and again).  One that goes out
+        NOTIFY_LATE_SEC or more after it was queued starts with NOTIFY_LATE_LINE (added here: NOTIFY_MAX_CHARS is the
+        tool's text's).  Quiet: one WARNING at a text's first failed try, one line when it goes out or is dropped."""
         with self._notice_lock:
             due = [n for n in self._notices if n["next_at"] <= now]
-        for notice in due:
+        for at, notice in enumerate(due):
             if self.notify_problem():                     # (ADMIN_WXID changed meanwhile, the PRM learnt more)
                 with self._notice_lock:
                     self._notices.remove(notice)
                 logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s dropped: %s", notice["source"], self.notify_problem())
                 continue
+            waited = max(0.0, now - float(notice.get("queued_at", now)))
+            text = notice["text"]
+            if waited >= NOTIFY_LATE_SEC:
+                text = NOTIFY_LATE_LINE.format(minutes=int(waited // 60)) + "\n" + text
+            error = None                                  # (an exception: logged with its first failed try)
             try:
-                sent = bool(self._send(self._admin_wxid, notice["text"]))
-            except Exception:
-                logger.exception("CLAUDE_RELAY_NOTIFY: sending a text from %s failed", notice["source"])
-                sent = False
+                sent = bool(self._send(self._admin_wxid, text))
+            except Exception as exc:
+                sent, error = False, exc
             with self._notice_lock:
                 notice["tries"] += 1
-                if sent or notice["tries"] >= NOTIFY_TRIES:
+                dropped = not sent and waited >= NOTIFY_KEEP_SEC
+                if sent or dropped:
                     self._notices.remove(notice)
                 else:
                     notice["next_at"] = now + NOTIFY_RETRY_SEC
+                    for later in due[at + 1:]:            # (their turn comes after it)
+                        later["next_at"] = max(later["next_at"], now + NOTIFY_RETRY_SEC)
             if sent:
-                logger.info("CLAUDE_RELAY_NOTIFY: a text from %s sent to the admin's chat", notice["source"])
-            elif notice["tries"] >= NOTIFY_TRIES:
-                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent after %d tries; dropped", notice["source"],
-                               NOTIFY_TRIES)
+                logger.info("CLAUDE_RELAY_NOTIFY: a text from %s sent to the admin's chat%s", notice["source"],
+                            f" (try {notice['tries']}, {int(waited // 60)} min after it was queued)"
+                            if notice["tries"] > 1 else "")
+                continue
+            if dropped:
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent after %d tries in %d min; dropped",
+                               notice["source"], notice["tries"], int(waited // 60), exc_info=error)
+            elif notice["tries"] == 1:
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent yet (%s); trying again every %d s for up to "
+                               "%d min", notice["source"], "sending it failed" if error is not None else "WeChat did not take it",
+                               NOTIFY_RETRY_SEC, NOTIFY_KEEP_SEC // 60, exc_info=error)
+            else:
+                logger.debug("CLAUDE_RELAY_NOTIFY: a text from %s still not sent (try %d)", notice["source"],
+                             notice["tries"], exc_info=error)
+            break                                         # (the rest of this round's: at their next try)
 
     def start(self) -> None:
         """The delivery thread, then the HTTP server (an OSError there is the caller's to log)."""

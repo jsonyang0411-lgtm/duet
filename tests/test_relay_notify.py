@@ -7,6 +7,7 @@ is made up.
 """
 
 import json
+import logging
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -17,7 +18,8 @@ import pytest
 from src.config import BotConfig, _validate_config
 from src.prm.service import PrmService
 from src.prm.store import PrmStore
-from src.relay.service import NOTIFY_FEATURE, NOTIFY_MAX_CHARS, NOTIFY_PER_HOUR, NOTIFY_RETRY_SEC, NOTIFY_TRIES, ClaudeRelay
+from src.relay.service import (NOTIFY_FEATURE, NOTIFY_KEEP_SEC, NOTIFY_MAX_CHARS, NOTIFY_PER_HOUR, NOTIFY_RETRY_SEC,
+                               ClaudeRelay)
 from src.relay.store import RelayStore
 
 from test_creator_invite import NOW, env, scenario, sent_cards, tool  # noqa: F401
@@ -150,16 +152,109 @@ def test_the_edge_side_never_offers_it(bot):
     assert b.call("/relay/notify", {"text": "你好"})[0] == 404
 
 
-def test_a_text_wechat_did_not_take_is_tried_again_then_dropped(bot):
+def notify_lines(caplog, level=None):
+    return [r.getMessage() for r in caplog.records if r.name == "src.relay.service" and "CLAUDE_RELAY_NOTIFY" in
+            r.getMessage() and (level is None or r.levelno == level)]
+
+
+def test_a_text_wechat_did_not_take_is_tried_every_minute_for_two_hours_then_dropped(bot, caplog):
+    """2026-11-20: a daily report queued at 18:35 (the tool had its 202) was dropped after 3 tries 30 s apart; whatever
+    kept WeChat from taking it lasted longer.  Now: again after NOTIFY_RETRY_SEC (60 s), still after an hour, dropped
+    two hours after it was queued; one WARNING at the first failed try, one when it is dropped, none in between."""
+    assert (NOTIFY_RETRY_SEC, NOTIFY_KEEP_SEC) == (60, 7200)
+    caplog.set_level(logging.DEBUG, logger="src.relay.service")
     b = bot(ok=False)
-    assert b.call("/relay/notify", {"text": "你好"})[0] == 202
+    queued = b.clock.now
+    assert b.call("/relay/notify", {"text": "你好", "source": "weekly"})[0] == 202
     b.relay.tick()
-    b.relay.tick()                                            # (not yet: NOTIFY_RETRY_SEC)
+    b.clock.now += NOTIFY_RETRY_SEC - 1
+    b.relay.tick()                                            # (not yet)
     assert len(b.sent) == 1
-    for _ in range(NOTIFY_TRIES + 2):
+    b.clock.now += 1
+    b.relay.tick()                                            # (60 s after: again)
+    assert len(b.sent) == 2
+    while b.clock.now < queued + 3600:
         b.clock.now += NOTIFY_RETRY_SEC
         b.relay.tick()
-    assert len(b.sent) == NOTIFY_TRIES
+    assert len(b.sent) == 61 and len(b.relay._notices) == 1, "still tried after an hour"
+    while b.clock.now < queued + NOTIFY_KEEP_SEC:
+        b.clock.now += NOTIFY_RETRY_SEC
+        b.relay.tick()
+    assert len(b.sent) == 121 and b.relay._notices == [], "dropped two hours after it was queued"
+    b.clock.now += NOTIFY_RETRY_SEC
+    b.relay.tick()
+    assert len(b.sent) == 121
+    warned = notify_lines(caplog, logging.WARNING)
+    assert warned == ["CLAUDE_RELAY_NOTIFY: a text from weekly not sent yet (WeChat did not take it); trying again "
+                      "every 60 s for up to 120 min",
+                      "CLAUDE_RELAY_NOTIFY: a text from weekly not sent after 121 tries in 120 min; dropped"]
+    assert len(notify_lines(caplog, logging.INFO)) == 1, "the queued line only: no line a try"
+
+
+def test_a_text_that_goes_out_ten_minutes_late_says_so_in_its_first_line(bot, caplog):
+    caplog.set_level(logging.INFO, logger="src.relay.service")
+    b = bot(ok=False)
+    b.relay.notify({"text": "周报 11-16 到 11-22\n· 邀约卡 30 张", "source": "weekly"})
+    b.relay.tick()
+    for _ in range(8):
+        b.clock.now += NOTIFY_RETRY_SEC
+        b.relay.tick()
+    b.ok = True
+    b.clock.now += NOTIFY_RETRY_SEC                           # (9 minutes after it was queued: no prefix)
+    b.relay.tick()
+    assert b.sent[-1] == (ADMIN, "周报 11-16 到 11-22\n· 邀约卡 30 张") and b.relay._notices == []
+    b.ok = False
+    b.relay.notify({"text": "第二条", "source": "invite-day"})
+    b.relay.tick()
+    for _ in range(9):
+        b.clock.now += NOTIFY_RETRY_SEC
+        b.relay.tick()
+    assert b.sent[-1] == (ADMIN, "第二条")                    # (9 minutes: still as it was)
+    b.ok = True
+    b.clock.now += NOTIFY_RETRY_SEC                           # (10 minutes after it was queued)
+    b.relay.tick()
+    assert b.sent[-1] == (ADMIN, "（晚了 10 分钟才发出来）\n第二条") and b.relay._notices == []
+    sent = [line for line in notify_lines(caplog, logging.INFO) if "sent to the admin's chat" in line]
+    assert sent == ["CLAUDE_RELAY_NOTIFY: a text from weekly sent to the admin's chat (try 10, 9 min after it was queued)",
+                    "CLAUDE_RELAY_NOTIFY: a text from invite-day sent to the admin's chat (try 11, 10 min after it was "
+                    "queued)"]
+    assert len(notify_lines(caplog, logging.WARNING)) == 2, "one at each text's first failed try"
+
+
+def test_a_text_sent_at_once_has_no_prefix_and_the_ones_after_a_text_not_taken_wait_their_turn(bot):
+    b = bot()
+    b.relay.notify({"text": "马上发的"})
+    b.relay.tick()
+    assert b.sent == [(ADMIN, "马上发的")]
+    b.ok = False
+    b.relay.notify({"text": "第一条"})
+    b.relay.notify({"text": "第二条"})
+    b.relay.tick()
+    assert b.sent[1:] == [(ADMIN, "第一条")], "the second waits behind the first"
+    b.relay.tick()
+    assert len(b.sent) == 2
+    b.ok = True
+    b.clock.now += NOTIFY_RETRY_SEC
+    b.relay.tick()
+    assert b.sent[1:] == [(ADMIN, "第一条"), (ADMIN, "第一条"), (ADMIN, "第二条")], "in order"
+    assert b.relay._notices == []
+
+
+def test_a_send_that_raises_is_tried_again_and_logged_once(bot, caplog):
+    caplog.set_level(logging.DEBUG, logger="src.relay.service")
+    b = bot()
+
+    def boom(chat, text):
+        b.sent.append((chat, text))
+        raise RuntimeError("the window is gone")
+    b.relay._send = boom
+    b.relay.notify({"text": "你好"})
+    for _ in range(3):
+        b.relay.tick()
+        b.clock.now += NOTIFY_RETRY_SEC
+    assert len(b.sent) == 3 and len(b.relay._notices) == 1
+    warned = [r for r in caplog.records if r.levelno >= logging.WARNING and r.name == "src.relay.service"]
+    assert len(warned) == 1 and "sending it failed" in warned[0].getMessage() and warned[0].exc_info
 
 
 def test_the_switch_is_checked():

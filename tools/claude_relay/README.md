@@ -116,7 +116,7 @@ Windows 上的机器人只负责收发微信消息。你私聊机器人发 `cc �
 
 - 写草稿的 worker 每天自己跑一次批量邀约工具的 `invite.py day`（`tools/creator_invite/README.md`「一天一条命令」「每天自己跑」）：config.json 写 `"invite_day_hour": 9`（北京时间 1–23 点，和工具的 `day.hours` 同一个钟；0 = 关，默认）和 `"invite_day_config": "<邀约工具的配置>"`。到了钟点、worker 手上没任务时在另一个进程里起它（`invite.py day --config … --relay-config <这份 config.json> --stop-file …/invite-day.stop`，输出在 `~/.claude-relay/logs/invite-day.log`），它自己跑完以后今天不再起（日报没发到微信的，之后每 10 分钟 `--tell-again` 一次、最多 6 次）；过了 `day.hours` 的结束再 1 小时还在跑就请它停；worker 停下或重启时先请它停（碰停止文件，Mac 上另外只给它的进程一个 SIGTERM），等它做完手上那张卡（最多 3 分钟）才收掉整棵树，重启以后再起、它照自己的状态文件接着做。只做 cc 的 worker 不起。写错的钟点、不在 `day.hours` 结束以前的钟点当 0、日志一行 WARNING；`--check` 多一行。
 - 邀约工具的每一条平台命令都拿这里平台动作拿的那把锁（`$CLAUDE_RELAY_HOME/platform/cli.lock`，和这里一样的规则），一条一条拿、一条最多拿 40 秒左右（一次查很多人的读切成几次）：出清单的时候平台动作、寄样单状态、百应私信插得进来，写草稿时读寄样单（等 60 秒）不会输给它；切不短的几条（达人广场很多页的搜索、发一张卡）写在邀约工具的 README 里。
-- Windows 的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关）：worker 这边的工具经中转（`POST /relay/notify`，同一个 token）让机器人发一句短话到 `ADMIN_WXID` 自己的私聊——只有那里，不发给任何达人；一条最多 1000 字、一小时最多 20 条，手机号、带标签的微信号打码。邀约工具的日报、Windows 上 follow 的提醒用它。关着时这条路和不认识的路径一样 404，`/relay/health` 的 `features` 里没有 `admin_notify:1`；Mac 端（`WECHAT_BACKEND=edge`）从来不开。
+- Windows 的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关）：worker 这边的工具经中转（`POST /relay/notify`，同一个 token）让机器人发一句短话到 `ADMIN_WXID` 自己的私聊——只有那里，不发给任何达人；一条最多 1000 字、一小时最多 20 条，手机号、带标签的微信号打码；微信一时没收下就每分钟再试，排进来满 2 小时才放弃（10 分钟以后才发出去的第一行写「（晚了 N 分钟才发出来）」；排着的在内存里，机器人重启就没了）。邀约工具的日报、Windows 上 follow 的提醒用它。关着时这条路和不认识的路径一样 404，`/relay/health` 的 `features` 里没有 `admin_notify:1`；Mac 端（`WECHAT_BACKEND=edge`）从来不开。
 
 ## 读聊天（Windows 的 `CLAUDE_RELAY_READ_CHATS`，默认关；2026-11-16）
 
