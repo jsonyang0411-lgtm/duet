@@ -163,7 +163,7 @@ from . import contact, deals, draft_context, handcards, pii, platforms, retentio
 from .sample_site import picked as site_picked
 from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE
 from .store import (APPROVED, BUYIN_TOOL, COPILOT, DROPPED, EXECUTING, FAILED, MESSAGE_TOOL, NO_REPLY, PENDING, SENDING,
-                    SENT, SUPERSEDED, PrmStore)
+                    SENT, SUPERSEDED, PrmStore, name_waiting)
 
 logger = logging.getLogger(__name__)
 
@@ -685,7 +685,9 @@ class WechatReview:
     as measured (None: not yet); ``written(execution, outcome)`` what a platform action left on the platform
     (``service.written_state``); ``files_root`` the relay's files (the only pictures a notification sends);
     ``opening_auto``: PRM_OPENING_AUTO_MIN is on (an opening with its time set goes by itself); ``outdated(packet_id,
-    text)`` the service's ``send_outdated`` (「改 + 你的话」 on a draft out of date: ``_outdated_edit``)."""
+    text)`` the service's ``send_outdated`` (「改 + 你的话」 on a draft out of date: ``_outdated_edit``); ``unnamed(packet)``
+    the line a group draft's notification and 改成 question carry while WeChat gives the group no name (群还没有群名,
+    ``PrmService._noname_line``; "" for none)."""
 
     def __init__(self, store: PrmStore, config, *, clock: Callable[[], float] = time.time,
                  send: Optional[Callable[[str, str], bool]] = None,
@@ -696,8 +698,10 @@ class WechatReview:
                  aim: Optional[Callable[[dict], Optional[dict]]] = None, relay_store=None,
                  local: Optional[Callable[[float], float]] = None, skew: Optional[Callable[[], Optional[float]]] = None,
                  written: Optional[Callable[..., str]] = None, files_root=None, opening_auto: bool = False,
-                 outdated: Optional[Callable[[int, str], dict]] = None):
+                 outdated: Optional[Callable[[int, str], dict]] = None,
+                 unnamed: Optional[Callable[[dict], str]] = None):
         self._store = store
+        self._unnamed = unnamed
         self._clock = clock
         self._send = send
         self._send_file = send_file
@@ -1400,6 +1404,9 @@ class WechatReview:
             if meta.get("reach") == REACH_LAST_SPOKE:
                 # (PRM_REACH_LAST_SPOKE: one the bot started goes there because her side last spoke there)
                 lines.append("（她那边最近是在这个群里说的话，所以机器人主动发的这一条也发在群里）")
+            unnamed = self._unnamed_line(packet)
+            if unnamed:
+                lines.append(unnamed)                  # (群还没有群名: approved, it cannot go in, or it waits for the name)
         if meta.get("hold") == ALL_HOOK_HELD:
             # (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: her private chat's drafts wait until her group is confirmed)
             lines.append(f"（{ALL_HOOK_HELD}）")
@@ -2227,6 +2234,8 @@ class WechatReview:
             if action == "edit":
                 return self._outdated_edit(row, packet, item[2], quoted=bool(item[3]), burst=burst)
             return self._stale_hint(packet)
+        if action == "drop" and name_waiting(packet):
+            return self._decided(row, packet, "drop", None)    # (群还没有群名: approved, it waits for the name)
         closed = self._closed(packet, row)
         if closed:
             return closed
@@ -2391,10 +2400,12 @@ class WechatReview:
             return self._on_photo(row, packet, photo, head, notice)     # (「对过图 1」: the held hats it numbered)
         if packet["status"] == SUPERSEDED:
             return self._outdated_answer(row, packet, text, head, asked)   # (「改 …」 still sends the admin's words)
+        command, word = _command_word(text), _word(text)
+        if command in DROP_WORDS and name_waiting(packet):
+            return self._decided(row, packet, "drop", None)    # (群还没有群名: approved, it waits for the name)
         closed = self._closed(packet, row)
         if closed:
             return closed
-        command, word = _command_word(text), _word(text)
         if command in DROP_WORDS:
             return self._decided(row, packet, "drop", None)
         stale = self._changed_after(row, packet, quoted=notice if head == "草稿" else None, question=head == "改成")
@@ -2724,10 +2735,23 @@ class WechatReview:
             return self._propose(row, packet, text)
         return self._decided(row, packet, "edit", text)
 
+    def _unnamed_line(self, packet: dict) -> str:
+        """群还没有群名: the line of a group draft whose group WeChat gives no name ("" for none; never raises)."""
+        if self._unnamed is None:
+            return ""
+        try:
+            return str(self._unnamed(packet) or "")
+        except Exception:
+            logger.exception("PRM: whether the group of draft %d has a name could not be asked", packet["id"])
+            return ""
+
     def _question(self, packet: dict, text: str, note: str = "") -> str:
-        """The bot's question about a proposed edit (a group's: answered only by a quote of it)."""
+        """The bot's question about a proposed edit (a group's: answered only by a quote of it; while WeChat gives the
+        group no name, the line saying so: ``_unnamed_line``)."""
         if self._group(packet):
-            return f"#{packet['id']} 改成：『{text}』\n{note}引用这条回 1 发到群里／2 不发"
+            unnamed = self._unnamed_line(packet)
+            unnamed = f"{unnamed}\n" if unnamed else ""
+            return f"#{packet['id']} 改成：『{text}』\n{unnamed}{note}引用这条回 1 发到群里／2 不发"
         return f"#{packet['id']} 改成：『{text}』\n{note}回 1 发出／2 不发"
 
     def _propose(self, row: dict, packet: dict, text: str) -> str:
@@ -2804,7 +2828,8 @@ class WechatReview:
         return f"#{number} {'按你改的批准了' if action == 'edit' else '已批准'}，正在发给 {name}{where}"
 
     def _closed(self, packet: Optional[dict], row: Optional[dict]) -> Optional[str]:
-        """Why a notification is no longer open (None: its draft still waits)."""
+        """Why a notification is no longer open (None: its draft still waits).  An approved draft waiting for its
+        group's name (群还没有群名, ``name_waiting``) says so; 2 / 「不发 N」 still drop it (``_run``, ``_on_quote``)."""
         if packet is None:
             return None
         number, status = packet["id"], packet["status"]
@@ -2812,6 +2837,8 @@ class WechatReview:
             return None
         if status == SUPERSEDED:
             return self._stale(packet)
+        if name_waiting(packet):
+            return f"#{number} 已经批准了，在等群名：群一有名字就自动发出去；不要了回 2（或者「不发 {number}」）"
         what = {SENT: "已经发出去了", APPROVED: "已经批准，正在发", SENDING: "已经批准，正在发", DROPPED: "点了不发",
                 FAILED: "没发出去", EXECUTING: "已经批准，正在平台上执行", NO_REPLY: "不用回复"}.get(status, status)
         if status == FAILED and packet.get("error"):

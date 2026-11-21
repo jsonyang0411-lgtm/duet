@@ -160,6 +160,13 @@ the boss, every other member is the creator's side).  With it on the auto scan a
   linked as a group with one registered creator (``_all_choose``); the other doubts ask as before.
 - C (``_pick_pending``, with PRM_BOSS_GROUP_PICK running): a 老板拉的群 on the card that waits only because it is not
   certainly new (MAYBE_WHY) is taken as the pick takes groups (one person: her, PICK_ONLY).
+
+群还没有群名 (2026-11-21; real use 2026-11-20: the boss made a group and gave it no name).  The backend reads such a group
+under its id, but a send types a chat's name into WeChat's search and is refused (GROUP_NO_NAME).  ``sweep`` looks at
+the groups the bot drafts in every BOSS_SCAN_SEC (``_noname_notices``): one the backend read that WeChat gives no name
+(``unnamed``: ``group_name`` "", ``watch_caught_up``) gets one line for the admin's chat, and one more once WeChat gives
+it a name (the backend takes it then without a restart); each once per group (NONAME_STATE), whatever switch is on.
+PrmService decides with ``group_named`` before a group draft is sent (PRM_GROUP_NAME_WAIT_HOURS: it waits for the name).
 """
 
 from __future__ import annotations
@@ -361,6 +368,17 @@ ALL_LEFT_TEXT = ("合作单挂着的那个人已经不在这个群里了：她�
 ALL_TREATED_WHY = "群里有几位登记过的达人，只有她被当成达人对待过（发过她的草稿、改过阶段、写过起草备注或者有寄样单）"
 ALL_TITLE_WHY = "群里有几位登记过的达人，群名里只有她的名字"
 # (C: a 老板拉的群 on the card not certainly new, more than one person who may be her, nobody of them spoke yet)
+# 群还没有群名 (2026-11-21; real use 2026-11-20: the boss made a group and gave it no name, the approved drafts failed one
+# after the other, nothing had said why beforehand): a group the bot drafts in that WeChat gives no name gets one line
+# for the admin's chat, and one more once it has a name (``_noname_notices``), kept per group (NONAME_STATE: ``told`` /
+# ``named``), queued with the scans' lines whatever switch is on (NONAME_TAG, ``owe``); PrmService words them
+NONAME_TAG = "noname"
+NONAME_STATE = "groups_noname"
+NONAME_NOTICE, NAMED_NOTICE = "noname", "named"               # ``notice``'s kinds of it
+# (the backend's own words for a send to such a group, src/wechat/wcdb_backend.py GROUP_NO_NAME: a draft that waited for
+# the name in vain fails with them, PrmService._still_waits)
+NO_NAME_WHY = ("机器人不知道这个群在微信里叫什么（群还没有群名，或者还没读到），没法在微信里找到它，没有发：请手动发，"
+               "或者在微信里给群起一个不和别的聊天重名的群名")
 MAYBE_PICK_WHY = ("拿不准是不是新拉的群；群里不止一个人可能是她，群名里也认不出是谁：等她那边有人在群里说话，机器人就自己接手"
                   "（合作单挂在第一个说话的人身上）：等不及就点「是她」")
 # What a group's name is cleaned of before it is compared with a member's name and becomes the deal's 称呼 (besides our
@@ -728,6 +746,7 @@ class BossGroups:
             logger.info("PRM: PRM_GROUPS_AUTO_ALL is on, but it counts only with PRM_GROUPS_AUTO_LINK and "
                         "PRM_GROUP_HER_SIDE on: not used")
         self._card_kept: Optional[dict] = None    # CARD_STATE, read once a run
+        self._noname_at = 0.0                     # 群还没有群名: when the groups' names were last looked at (``sweep``)
         self._told_at = 0.0                       # when the lines owed were last sent (``_auto_tell``; ``sweep``)
         self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())
         self._pick_seen: dict[str, Optional[float]] = {}
@@ -799,7 +818,7 @@ class BossGroups:
         if isinstance(raw, dict) and isinstance(raw.get("owed"), list) and raw["owed"]:
             tags = ({CARD_TAG} if self._card_wechat else set()) | (
                 {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
-                {ALERT_TAG} if alerts_switch(config) else set())          # (掉线提醒, PRM_WECHAT_ALERTS)
+                {ALERT_TAG} if alerts_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
@@ -1423,8 +1442,93 @@ class BossGroups:
         taken = None if self._scanned and now - self._scanned < BOSS_SCAN_SEC else self.scan()
         if self._auto and (not self._auto_scanned or now - self._auto_scanned >= BOSS_SCAN_SEC):
             self.auto_scan()                   # 群自己接上: after the boss scan (a new 老板拉的群 is its to take over)
+        if self._linked and now - self._noname_at >= BOSS_SCAN_SEC:
+            self._noname_at = now
+            try:
+                self._noname_notices(now)      # 群还没有群名: a group the bot drafts in that WeChat gives no name
+            except Exception:
+                logger.exception("PRM: the groups' names could not be looked at; again in %d s", BOSS_SCAN_SEC)
         self._tell_owed(now)
         return taken
+
+    # ── 群还没有群名 (2026-11-21) ─────────────────────────────────────────
+
+    def group_named(self, chat: str) -> Optional[str]:
+        """The name WeChat gives a group the bot reads, as the backend says it (``group_name``): "" none, None when the
+        backend cannot say (no ``group_name``: the Mac's edge side; not a group).  Never raises."""
+        named = getattr(self._backend, "group_name", None)
+        chat = str(chat or "")
+        if not callable(named) or not chat.endswith("@chatroom"):
+            return None
+        try:
+            return " ".join(str(named(chat) or "").split())
+        except Exception:
+            logger.exception("PRM: group %s…: its name could not be asked for", chat[:8])
+            return None
+
+    def group_read(self, chat: str) -> bool:
+        """Has the backend read this group since its watch began (``watch_caught_up``; a backend that cannot say: yes)?
+        Before that a name WeChat gives is not read yet either: ``group_named`` "" says nothing then."""
+        caught = getattr(self._backend, "watch_caught_up", None)
+        try:
+            return not callable(caught) or bool(caught(str(chat or "")))
+        except Exception:
+            logger.exception("PRM: group %s…: whether it was read could not be asked", str(chat or "")[:8])
+            return False
+
+    def unnamed(self, chat: str) -> bool:
+        """Is this a group the backend read that WeChat gives no name (a send would be refused: GROUP_NO_NAME)?"""
+        return self.group_named(chat) == "" and self.group_read(chat)
+
+    def _noname_state(self) -> dict:
+        try:
+            raw = json.loads(self._store.meta_value(NONAME_STATE) or "{}")
+        except ValueError:
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        return {key: {str(c): _num(at) or 0.0 for c, at in (raw.get(key) or {}).items()}
+                if isinstance(raw.get(key), dict) else {} for key in ("told", "named")}
+
+    def _noname_notices(self, now: float) -> int:
+        """群还没有群名: each group the bot reads and drafts in now (``linked_chats``) that the backend read and WeChat
+        gives no name (``unnamed``) gets one line for the admin's chat (NONAME_NOTICE: who is in it, that its drafts
+        cannot go in, how to name it); one told so that WeChat gives a name later gets one more (NAMED_NOTICE).  Never
+        twice for a group (NONAME_STATE in prm_meta, a restart between too); queued with the scans' lines (``_auto_owe``
+        with NONAME_TAG: AUTO_TELL_MAX a round, tried again).  A backend without ``group_name``: nothing.  Returns how
+        many lines were queued."""
+        if not callable(getattr(self._backend, "group_name", None)):
+            return 0
+        kept = self._noname_state()
+        queued = 0
+        for chat in sorted(self.linked_chats()):
+            name = self.group_named(chat)
+            row = self._store.boss_group(chat)
+            if name is None or row is None or row["state"] != LINKED or not self.group_read(chat):
+                continue
+            if not name and chat not in kept["told"]:
+                kind, mark = NONAME_NOTICE, "told"
+            elif name and chat in kept["told"] and chat not in kept["named"]:
+                kind, mark = NAMED_NOTICE, "named"
+            else:
+                continue
+            bosses = self._bosses_in(row)
+            people = [self._call if m.get("wxid") in bosses else str(m.get("name") or "").strip()
+                      for m in row.get("members") or []]
+            party = self._store.party(int(row["party_id"])) if row.get("party_id") else None
+            self._auto_owe(self._auto_state(), "", chat, kind,
+                           {"chat": chat, "name": name, "manual": row.get("manual") or 0, "party": party,
+                            "members": [p for p in dict.fromkeys(people) if p]}, now, tag=NONAME_TAG)
+            kept[mark][chat] = now
+            queued += 1
+            logger.info("PRM: group %s…: %s; the admin's chat is told once", chat[:8],
+                        "WeChat gives it no name, its drafts cannot be sent" if kind == NONAME_NOTICE
+                        else "WeChat gives it a name now")
+        if queued:
+            there = {r["chat"] for r in self._store.boss_groups()}
+            self._store.set_meta_value(NONAME_STATE, json.dumps(
+                {key: {c: at for c, at in found.items() if c in there} for key, found in kept.items()},
+                ensure_ascii=False, sort_keys=True))
+        return queued
 
     def _tell_owed(self, now: float) -> int:
         """The lines owed that no scan sent (another feature's, ``owe``; a scan that does not run, its switch off): at most

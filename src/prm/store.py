@@ -111,6 +111,18 @@ LANE_SYSTEM, LANE_REPLY = "system", "reply"   # supersede(lane=): the bot's next
 LANE_BUYIN = "buyin"         # supersede(lane=): the 抖音百应 private-message drafts (never a WeChat reply's lane)
 MESSAGE_TOOL = "message.send"   # ``tool`` of a plain reply (a platform action's name otherwise)
 BUYIN_TOOL = "buyin.reply"      # ``tool`` of a 百应 private-message draft: an operator sends it in 百应 by hand
+# 群还没有群名 (PRM_GROUP_NAME_WAIT_HOURS, 2026-11-21): an approved group draft whose group WeChat gives no name waits
+# ``approved`` with this in its meta (``{"since", "until"}``, PrmService._waits_for_name) until the group has one; it is
+# out of date, dropped and closed as a pending draft is (``supersede``, PrmService.decide)
+NAME_WAIT = "name_wait"
+_NAME_WAITS = f"(status = '{APPROVED}' AND meta LIKE '%\"{NAME_WAIT}\":%')"
+
+
+def name_waiting(packet: Optional[dict]) -> bool:
+    """Is this an approved draft waiting for its group's name (``NAME_WAIT``)?"""
+    return (bool(packet) and packet.get("status") == APPROVED
+            and isinstance((packet.get("meta") or {}).get(NAME_WAIT), dict))
+
 
 # The stages of a collaboration (docs: 合作单状态机); the AI may only suggest these.
 STAGES = {
@@ -1373,7 +1385,8 @@ class PrmStore:
         Mac's drafts of that lane — ``LANE_SYSTEM`` (a next step the bot asked for, ``meta.lane``),
         ``LANE_BUYIN`` (the 百应 private-message drafts, ``BUYIN_TOOL``) or ``LANE_REPLY`` (the WeChat
         replies: neither of those): a reply, a 专属佣金 step and a 百应 draft never put each other out of
-        date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own)."""
+        date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own).  An approved draft waiting for its
+        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent."""
         now = time.time() if now is None else now
         which = "job_id IS NOT NULL" if system_kind is None else "job_id IS NULL AND kind = ?"
         args: list = []
@@ -1391,7 +1404,7 @@ class PrmStore:
             args.append(chat_id)
         with self._lock:
             cur = self._conn.execute(
-                f"UPDATE action_packets SET status = ?, decided_at = ? WHERE deal_id = ? AND status = ?"
+                f"UPDATE action_packets SET status = ?, decided_at = ? WHERE deal_id = ? AND (status = ? OR {_NAME_WAITS})"
                 f" AND id != ? AND {which}",
                 (SUPERSEDED, now, deal_id, PENDING, -1 if keep is None else keep,
                  *(() if system_kind is None else (system_kind,)), *args),

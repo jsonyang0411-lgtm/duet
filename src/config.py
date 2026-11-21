@@ -576,6 +576,13 @@ class BotConfig:
     # held back, private chats are untouched.  0 (the default) = off: the 8 s of before.  0-300; a value under 8 is the
     # 8 s of before too.
     prm_group_settle_sec: int = 0
+    # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
+    # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
+    # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
+    # restart in between loses nothing) and goes out by the normal send once there is one; still none: it fails as
+    # before.  Out of date, 「不发」 or the group closed meanwhile: as a waiting draft.  0 (the default): as before, the send
+    # is tried and fails at once.  0-72.
+    prm_group_name_wait_hours: int = 0
     # 我们自己的人 (src/prm/boss_groups.py, 2026-11-11): the names of our own people (colleagues) in creators' groups, by
     # their names in this account's contacts (their 备注), comma-separated, at most 10 (this PC's .env only, never the
     # repo), resolved as PRM_GROUP_WITH's bosses are: never "who is she" (the scan, 接群, the boss scan), never her side
@@ -912,6 +919,9 @@ def _validate_config(kwargs: dict) -> None:
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
+    if not (0 <= int(kwargs.get("prm_group_name_wait_hours", 0)) <= 72):
+        errors.append(f"PRM_GROUP_NAME_WAIT_HOURS must be between 0 (off) and 72 hours, got "
+                      f"{kwargs.get('prm_group_name_wait_hours')}")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):
         errors.append(f"PRM_EDGE must be off or on, got {prm_edge}")
@@ -1116,6 +1126,7 @@ def load_config() -> BotConfig:
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
+        "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
         "prm_edge_token": os.getenv("PRM_EDGE_TOKEN", "").strip(),
