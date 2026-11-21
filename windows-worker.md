@@ -147,10 +147,10 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 
 | 段 | 数从哪来 | 「这一周」是什么 |
 |---|---|---|
-| 邀约卡 | 邀约台账 `invites.jsonl`（attempt / result）、`follow.jsonl`、`follow-state.json`、`plans\plan-*.json` 的 `level` | attempt 的时间；按钮变成 4「已建联」算回复、3「已拒绝」算拒绝；累计到这一周结束，回复率 = 回复的人 ÷ 发过卡的人，按等级、按类各算一遍 |
+| 邀约卡 | 邀约台账 `invites.jsonl`（attempt / result）、`follow.jsonl`、`follow-state.json`、`follow.log`（最后几行）、`plans\plan-*.json` 的 `level` | attempt 的时间；按钮变成 4「已建联」算回复、3「已拒绝」算拒绝；累计到这一周结束，回复率 = 回复的人 ÷ 发过卡的人，按等级、按类各算一遍；follow 超过 6 小时没跑（按 follow 自己写的时间，不看文件时间）时说出来：那时回复数会偏少 |
 | 加微信 | `prm.db` 的 `friend_adds`、`friend_add_attempts` | 新记录 `created_at`、发出申请 `requested_at`、登记并关联 `linked_at`；「现在」等她通过、等她加我们、通过了没关联、被微信限制 |
 | 合作单 | `prm.db` 的 `deals`、`parties`、`deal_events` | 新开 `created_at`；每个阶段现在几张（用 `src\prm\store.py` 的中文阶段名，停用的达人另数） |
-| 寄样 | `prm.db` 的 `action_packets`（核验成功的 `jst.sample_order` / `jst.return_order`）、`sample_orders`、`hand_samples` | 建单 = 执行结束的时间；寄出 `sent_at`、签收 `signed_at`（要开着聚水潭同步 `PRM_SAMPLE_SYNC_MIN`）；手动建的单；退样单 |
+| 寄样 | `prm.db` 的 `action_packets`（核验成功的 `jst.sample_order` / `jst.return_order`）、`sample_orders`、`hand_samples` | 寄样单 = 机器人建的（执行结束的时间）+ 手动建的（聚水潭同步读到的申请时间），漏斗最后一步也是这个数；寄出 `sent_at`（两种都算）、签收 `signed_at`（只有机器人建的单，要开着聚水潭同步 `PRM_SAMPLE_SYNC_MIN`）；退样单 |
 | 销量 | `dy compass talent-list`（罗盘合作达人）、`xhs trade-data --view=cps --sections=distributors --date=recent_7`（买手数据） | 平台自己的「近 7 天」（一般是昨天往前 7 天）；每个平台成交金额前 `top` 位、订单、退款、合计；哪几位是我们合作单上的（按 prm.db 记的抖音号 / 小红书号 / 平台 ID），其余是老板那边的 |
 | 草稿 | `prm.db` 的 `action_packets` | `created_at`；原样发、改了再发、不发、自动发（门槛、下班时段、自动模式、开场白到点），原样率 = 原样发 ÷ 人做了决定的；每一类（寒暄、常见问答…、开场白、带平台动作、群里、20 字以内的短句…）各一个原样率：哪一类以后能白天自动发看它 |
 

@@ -358,10 +358,66 @@ def test_invites_without_the_follow_files_still_count_the_cards(world):
     invite_world(world)
     (world.invites / "follow.jsonl").unlink()
     (world.invites / "follow-state.json").unlink()
+    (world.invites / "follow.log").write_text(json.dumps({"at": iso(BEFORE), "skipped": "测试"}) + "\n",
+                                               encoding="utf-8")      # (runs, but no follow data: as before)
     sections, _ = build(world, sections=["invites"])
     s = section(sections, "invites")
     assert s.ok and s.data["week"]["sent"] == 2
     assert "回复没读到" in s.lines[0][0] and "回复和拒绝没读到" in "\n".join(s.md)
+    assert s.data["follow"] == {"last_run": None, "stale": False} and "没跑" not in "\n".join([*s.md, *s.lines[0]])
+
+
+def follow_ran(world, checked_at, problem_at="2026-11-15T11:27:00"):
+    """invite_world's follow files, its state written by a round at ``checked_at`` whose check failed at ``problem_at``."""
+    invite_world(world)
+    path = world.invites / "follow-state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.update(checked_at=iso(checked_at), problem={"why": "调试 Chrome 连不上", "at": problem_at})
+    path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+def test_invites_say_when_follow_last_ran_by_its_own_files_never_their_times(world):
+    """2026-11-20 on the production PC: no follow round had run for 22 hours (the ledger was copied from another
+    computer, the files' times stood still), and the report only showed the last failure with a raw ISO time.  When follow
+    last ran is the newest time of follow.log's lines (one a run, a round skipped at night too) and follow-state.json's
+    ``checked_at``; more than FOLLOW_STALE_SEC before the report's now: one plain line in section 1 (Beijing time) and a
+    short form in the message's cards line.  The files' modification times count for nothing."""
+    last = NOW - timedelta(hours=22)                                    # 11-15 11:30, Beijing time
+    follow_ran(world, last - timedelta(minutes=20))
+    with open(world.invites / "follow.log", "w", encoding="utf-8") as f:
+        f.write("x" * (weekly.FOLLOW_TAIL_BYTES + 10) + "\n")            # (a long line far up: the tail cuts it)
+        for h in range(400, 0, -1):
+            f.write(json.dumps({"at": iso(last - timedelta(hours=h)), "checked": 0, "changes": []}) + "\n")
+        f.write(json.dumps({"at": last.astimezone(timezone.utc).isoformat(timespec="seconds"),     # (written in UTC)
+                            "skipped": "北京时间 9～23 点之外不查"}, ensure_ascii=False) + "\n")
+    for name in ("follow.log", "follow-state.json", "follow.jsonl"):
+        os.utime(world.invites / name, (ts(NOW), ts(NOW)))              # (copied just now: their times say nothing)
+    s = section(build(world, sections=["invites"])[0], "invites")
+    assert s.ok, s.why
+    assert s.data["follow"] == {"last_run": "2026-11-15T11:30:00+08:00", "stale": True}
+    md = "\n".join(s.md)
+    assert "- **follow 从 11-15 11:30 起没跑过（22 小时）：回复和拒绝只记到那时候，这一周的回复数会偏少**" in md
+    assert "- follow 最近一次查不了（11-15 11:27）：调试 Chrome 连不上" in md and "2026-11-15T" not in md
+    assert all("回复 2、拒绝 0（follow 22 小时没跑）" in v for v in s.lines[0]), "every form of the cards line"
+    world.run(sections=["invites"])
+    assert "回复 2、拒绝 0（follow 22 小时没跑）" in world.told[-1]
+
+
+def test_follow_that_ran_lately_says_nothing_a_round_skipped_at_night_counts_and_days_are_days(world):
+    follow_ran(world, NOW - timedelta(hours=11), problem_at="not a time")        # (its last round inside the hours)
+    (world.invites / "follow.log").write_text(json.dumps({"at": iso(NOW - timedelta(minutes=25)),
+                                                          "skipped": "北京时间 9～23 点之外不查"}, ensure_ascii=False)
+                                              + "\n", encoding="utf-8")
+    s = section(build(world, sections=["invites"])[0], "invites")
+    md = "\n".join(s.md)
+    assert s.data["follow"]["stale"] is False and "没跑过" not in md and "没跑" not in s.lines[0][0]
+    assert "- follow 最近一次查不了：调试 Chrome 连不上" in md                   # (a time it cannot read: none shown)
+    (world.invites / "follow.log").unlink()                             # (follow-state.json alone: 11 hours ago)
+    s = section(build(world, sections=["invites"])[0], "invites")
+    assert s.data["follow"]["stale"] is True and "（follow 11 小时没跑）" in s.lines[0][0]
+    follow_ran(world, NOW - timedelta(days=3, hours=2))
+    s = section(build(world, sections=["invites"])[0], "invites")
+    assert "follow 从 11-13 07:30 起没跑过（3 天）" in "\n".join(s.md) and "（follow 3 天没跑）" in s.lines[0][0]
 
 
 # ── 2 加微信 ────────────────────────────────────────────────────────────────
@@ -445,9 +501,59 @@ def test_sample_orders_made_sent_signed_by_hand_and_returned(world):
     s = section(sections, "samples")
     assert s.ok, s.why
     assert s.data == {"made": 2, "made_by_platform": {"dy": 1, "xhs": 1}, "sent": 1, "signed": 1, "dead": {"删除": 1},
-                      "on_way": 1, "hand_made": 1, "hand_sent": 1, "returns": 1}
-    assert s.lines[0][0] == "寄样：建单 2（抖音 1、小红书 1）、寄出 1、签收 1；手动建 1；退样 1；在路上 1"
-    assert "退回中 1" in "\n".join(s.md)
+                      "on_way": 1, "hand_made": 1, "hand_sent": 1, "returns": 1, "orders": 3,
+                      "orders_split": "（机器人建 2、手动建 1）", "sync_runs": True}
+    assert s.lines[0][0] == "寄样：寄样单 3（机器人建 2：抖音 1、小红书 1；手动建 1）、寄出 2、签收 1；退样 1；在路上 1"
+    md = "\n".join(s.md)
+    assert "退回中 1" in md and "这一周的寄样单 **3** 张：机器人建的 2 张（抖音 1、小红书 1）、手动建的 1 张" in md
+    assert "寄出 **2** 张（机器人建的 1、手动建的 1）" in md and "sample_orders 里一张都没有" not in md
+
+
+def test_the_funnels_last_step_is_the_weeks_sample_orders_of_both_kinds_and_the_sync_is_blamed_only_when_it_does_not_run(
+        world):
+    """The funnel's last step and section 4 counted only the sample orders the bot made itself; a week of orders made by
+    hand read 「建寄样单 0」, and section 4 blamed the 聚水潭 sync although it was what read them."""
+    st = world.store
+    for n in range(6):
+        st.add_hand_sample(f"YP7100{n}", platform="DY", account=f"hand_dy_{n:02d}", nickname="测试手动",
+                           applied_at=ts(IN), status="SENT", state="waiting", now=ts(IN))
+    st.update_hand_sample("YP71000", ts(IN), sent_at=ts(IN))
+    sections, _ = build(world, sections=["samples"])
+    s = section(sections, "samples")
+    assert weekly.funnel(sections) == "漏斗：寄样单 6（都是手动建的）"
+    assert s.lines[0][0] == "寄样：寄样单 6（都是手动建的）、寄出 1、签收 0；在路上 0"
+    md = "\n".join(s.md)
+    assert "- 机器人自己还没建过寄样单（sample_orders 里一张都没有）；下面手动建的单是机器人的聚水潭同步读到的" in md
+    assert "PRM_SAMPLE_SYNC_MIN）才有" not in md
+    assert md.index("机器人自己还没建过") < md.index("这一周手动建的单 6 张")
+    p, d = party(st, 1, BEFORE)
+    packet(st, d, p, IN, kind="other", tool="jst.sample_order", platform=verified(
+        {"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy", "creator_account": "smp_dy_0009"},
+        {"sample_order_no": "YP90009"}, IN))
+    sections, _ = build(world, sections=["samples"])
+    assert weekly.funnel(sections) == "漏斗：寄样单 7（机器人建 1、手动建 6）"
+    md = "\n".join(section(sections, "samples").md)
+    assert "聚水潭同步在跑，但机器人建过的单一张都没进它的单子" in md and "还没建过" not in md
+
+
+def test_with_no_order_made_by_hand_a_recent_sync_round_still_tells_the_sync_runs(world):
+    st = world.store
+    sections, _ = build(world, sections=["samples"])
+    assert weekly.funnel(sections) == "漏斗：寄样单 0"
+    assert "- sample_orders 里一张都没有：寄出、签收要开着机器人的聚水潭同步（PRM_SAMPLE_SYNC_MIN）才有" in \
+        "\n".join(section(sections, "samples").md)                     # (no sign of it: the sync is blamed)
+    st.set_meta_value(weekly.SAMPLE_SYNC_AT, ts(NOW) - 8 * 86400)    # (a round long ago: no sign either)
+    assert "PRM_SAMPLE_SYNC_MIN）才有" in "\n".join(section(build(world, sections=["samples"])[0], "samples").md)
+    st.set_meta_value(weekly.SAMPLE_SYNC_AT, ts(NOW) - 1800)         # (the bot asked 聚水潭 half an hour ago)
+    md = "\n".join(section(build(world, sections=["samples"])[0], "samples").md)
+    assert "机器人自己还没建过寄样单" in md and "PRM_SAMPLE_SYNC_MIN）才有" not in md
+    p, d = party(st, 1, BEFORE)
+    packet(st, d, p, IN, kind="other", tool="jst.sample_order", platform=verified(
+        {"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy", "creator_account": "smp_dy_0008"},
+        {"sample_order_no": "YP90008"}, IN))
+    sections, _ = build(world, sections=["samples"])
+    assert weekly.funnel(sections) == "漏斗：寄样单 1"                  # (all the bot's: no split to say)
+    assert section(sections, "samples").lines[0][0] == "寄样：寄样单 1、寄出 0、签收 0；在路上 0"
 
 
 # ── 6 草稿 ──────────────────────────────────────────────────────────────────
@@ -492,6 +598,9 @@ def test_drafts_unchanged_edited_dropped_automatic_and_the_share_per_kind(world)
     md = "\n".join(s.md)
     assert "| 寒暄、确认收到 | 8 | 6 | 4 | 1 | 1 | 66.7% | 2 |" in md
     assert "下班时段 1、自动模式 1" in md and "门槛自动 1" in md and "开场白到点 1" in md
+    # the drafts are the worker's, on whatever computer it runs: no 「Mac 写了」
+    assert "- 这一周写了 **17** 份草稿（另有百应私信的 1 份）" in md and "worker 给的 kind" in s.source
+    assert "Mac" not in md + s.source
 
 
 # ── 5 销量 ──────────────────────────────────────────────────────────────────
@@ -566,6 +675,26 @@ def test_sales_top_sellers_totals_refunds_and_which_are_ours(world):
     assert dy_call["timeout"] == plat.PREVIEW_TIMEOUT_SEC and Path(sys.executable).parent.as_posix() in \
         dy_call["env"]["PATH"].replace(os.sep, "/")
     assert (world.relay / "platform" / "cli.lock").exists()
+
+
+def test_sales_a_list_not_read_whole_says_the_platforms_count_of_rows_never_the_money(world):
+    """The line printed the money total (in fen) where the platform's count of rows belongs; in production it came out
+    as 「平台说一共 〈数字〉 位」 after the digit scrub.  The readers keep the platform's own count (抖音's ``total``,
+    小红书's ``paging.count``); a platform that gives none: no number."""
+    dy = dy_answer(DY_ROWS[:3], complete=False)                         # (the platform counts 8, 3 were read)
+    xa = xhs_answer(XHS_ROWS)
+    xa["sections"][0]["blocks"][0]["paging"].update(complete=False, count=None)
+    s = section(build(world, sections=["sales"], runner=FakeCli(dy=(0, dy, ""), xhs=(0, xa, "")))[0], "sales")
+    assert s.ok, s.why
+    assert (s.data["dy"]["count"], s.data["xhs"]["count"]) == (8, None)
+    md = "\n".join(s.md)
+    assert "- 列表没读全（平台说一共 8 位）：合计只是读到的那些" in md
+    assert "- 列表没读全：合计只是读到的那些" in md                       # (小红书 gave no count)
+    assert f"一共 {s.data['dy']['total']} 位" not in md and "〈数字〉" not in md
+    complete = section(build(world, sections=["sales"], runner=FakeCli(
+        dy=(0, dy_answer(DY_ROWS[:3]), ""), xhs=(0, xhs_answer(XHS_ROWS), "")))[0], "sales")
+    assert complete.data["dy"]["count"] == 3 and complete.data["xhs"]["count"] == 3
+    assert "列表没读全" not in "\n".join(complete.md)
 
 
 def test_sales_of_one_platform_that_stops_and_the_other_still_goes_out(world):
@@ -662,7 +791,7 @@ def test_each_section_says_what_it_could_not_read_and_the_others_still_go_out(wo
     monkeypatch.setitem(weekly.BUILDERS, "deals", lambda ctx: 1 / 0)
     world.run()
     assert "合作单没读到：出错了（ZeroDivisionError）" in world.told[-1] and "加微信：" in world.told[-1]
-    assert "\n漏斗：发卡 ? → 回复 ? → 关联微信 0 → 新合作单 ? → 建寄样单 0\n" in world.told[-1]   # (no ledger now)
+    assert "\n漏斗：发卡 ? → 回复 ? → 关联微信 0 → 新合作单 ? → 寄样单 0\n" in world.told[-1]   # (no ledger now)
 
 
 # ── privacy, the message, telling ───────────────────────────────────────────
@@ -683,6 +812,7 @@ def test_no_phone_wechat_id_full_account_uid_or_token_leaves_this_computer(world
                        world.token, "66001122", "66005566", *(r["authorId"] for r in rows),
                        *(r["userId"] for r in XHS_ROWS), "wxid_test"):
             assert secret.lower() not in text.lower(), secret
+        assert "Mac" not in text                                       # (the worker writes the drafts, on any computer)
     assert "小美〈手机〉" in texts[1] and "微信〈已隐去〉" in texts[1] and "…0003" in texts[1] and "…RS07" in texts[1]
     assert "测试 换行｜管道'号" in texts[1]
     for stream in (out, err):                                # counts only on the console
@@ -724,8 +854,9 @@ def test_the_teller_is_called_once_with_the_short_form_and_never_with_no_tell(wo
     assert code == 0 and len(world.told) == 1 and "已发到管理员微信" in out
     assert world.teller_asked == str(world.worker)
     assert world.told[0].startswith("周报 11-09～11-15（北京时间）\n漏斗：发卡 2 → 回复 2 → 关联微信 0 → 新合作单 0 → "
-                                    "建寄样单 0\n邀约卡：发出 2 张")
-    assert "**漏斗：发卡 2 → 回复 2 → 关联微信 0 → 新合作单 0 → 建寄样单 0**" in world.report()
+                                    "寄样单 0\n邀约卡：发出 2 张")
+    assert "**漏斗：发卡 2 → 回复 2 → 关联微信 0 → 新合作单 0 → 寄样单 0**（这一周：发出的卡、回复的达人、登记并关联的微信、" \
+           "新开的合作单、寄样单（机器人建的和手动建的））" in world.report()
     # only the sections the config names: only their steps
     world.run("--no-tell", config=world.config(sections=["deals", "drafts"]))
     assert "漏斗：新合作单 0\n" not in world.report() and "**漏斗：新合作单 0**" in world.report()
@@ -810,6 +941,15 @@ def test_the_bots_words_the_report_copies_are_still_the_bots():
     assert set(weekly.HAND_PLATFORMS) <= set(service.HAND_PLATFORM_LABELS)
     assert weekly.message_kinds() == __import__("src.prm.result", fromlist=["x"]).MESSAGE_KINDS
     assert weekly.store_module().STAGES == store.STAGES
+
+
+def test_the_follow_runs_file_is_the_one_the_invite_tool_writes(tmp_path):
+    inv = weekly.invite_module()
+    ledger = inv.Ledger(tmp_path / "ledger")
+    inv.follow_log(ledger, {"at": iso(NOW), "checked": 0, "changes": []})
+    assert (tmp_path / "ledger" / weekly.FOLLOW_RUNS).is_file()
+    assert weekly.last_follow_run(tmp_path / "ledger", {}) == NOW
+    assert weekly.last_follow_run(tmp_path / "nowhere", {"checked_at": "not a time"}) is None
 
 
 def test_the_scheduler_wrapper_and_the_documented_line():
