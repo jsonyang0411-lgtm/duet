@@ -195,6 +195,13 @@ INVITE_DAY_BUSY_SEC = 600       # its start found another day run alive (exit 4)
 INVITE_DAY_TELL_SEC = 600       # a report the admin's WeChat did not take: ``day --tell-again`` this often…
 INVITE_DAY_TELL_TRIES = 6       # … at most this many times (the tool bounds it too)
 INVITE_DAY_EXIT_BUSY, INVITE_DAY_EXIT_NOT_TOLD = 4, 3
+# The tool's day stopped at a rate limit in its list step before any card and waits for its one retry (its
+# day.rate_limit_retry_min; exit 5, the tool's EXIT_DAY_RETRY): not today's done one.  ``invite.py day`` is started
+# again this often (and at the retry's time, when day.rate_limit_retry_min is read): the tool decides whether it is
+# time and exits at once when it is not.  Never past invite_day_deadline; quietly: one line when the retry is pending,
+# one when a run is started for it.
+INVITE_DAY_EXIT_RETRY = 5
+INVITE_DAY_RETRY_SEC = 600
 BJT_OFFSET_SEC = 8 * 3600
 INVITE_TOOL = Path(__file__).resolve().parents[1] / "creator_invite" / "invite.py"
 MAX_BACKOFF_SEC = 60
@@ -604,6 +611,19 @@ def invite_day_hours(settings: dict) -> tuple:
     except (OSError, ValueError, AttributeError):
         pass
     return 10, 20
+
+
+def invite_day_retry_min(settings: dict) -> int | None:
+    """The invite tool's ``day.rate_limit_retry_min`` (minutes, 30–480) from ``invite_day_config``, None when that file
+    cannot be read or has none: only for the worker's own timing and log lines (the tool keeps the real time)."""
+    try:
+        raw = json.loads(Path(os.path.expanduser(str(settings.get("invite_day_config") or ""))).read_text(encoding="utf-8-sig"))
+        value = (raw.get("day") or {}).get("rate_limit_retry_min") if isinstance(raw, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 30 <= value <= 480:
+        return None
+    return value
 
 
 def _bjt(now: float):
@@ -4561,6 +4581,8 @@ def invite_day_due(settings: dict, now: float) -> bool:
     state = _invite_day_state()
     if state.get("date") == date and state.get("ended") is True:
         return False
+    if state.get("date") == date and float(state.get("retry_next") or 0) > now:
+        return False                                   # (waiting for its one retry: INVITE_DAY_RETRY_SEC)
     return not (state.get("date") == date and float(state.get("busy_until") or 0) > now)
 
 
@@ -4571,13 +4593,19 @@ def invite_tell_due(now: float) -> bool:
             and int(state.get("tell_tries") or 0) < INVITE_DAY_TELL_TRIES and float(state.get("tell_next") or 0) <= now)
 
 
+INVITE_DAY_RETRY_KEYS = ("retry", "retry_at", "retry_next")     # (invite-day.json: the day's wait for its retry)
+
+
 def _invite_day_ended(how: str, code, ended: bool = True, mono: float | None = None, now: float | None = None) -> None:
     """The one line a day run (or a ``--tell-again``) ends with (a WARNING when it failed or was stopped).  ``ended``:
     it ended by itself (or past its deadline), so today's is done; one stopped with the worker is not; one that found
-    another day run alive (exit 4) is not either (looked at again later)."""
+    another day run alive (exit 4) is not either (looked at again later), nor one whose day waits for its one retry
+    after a rate limit (exit 5): looked at again INVITE_DAY_RETRY_SEC later, or at the retry's time when that comes
+    first; the first such end is the one line about it, the later looks' ends say nothing."""
     took = (time.monotonic() if mono is None else mono) - _invite_day["started"]
     state = _invite_day_state()
     now = time.time() if now is None else now
+    said = True
     if _invite_day["mode"] == "tell":
         tries = int(state.get("tell_tries") or 0) + 1
         _invite_day_write({**state, "tell_pending": code == INVITE_DAY_EXIT_NOT_TOLD, "tell_tries": tries,
@@ -4585,13 +4613,35 @@ def _invite_day_ended(how: str, code, ended: bool = True, mono: float | None = N
     elif state.get("date") == _invite_day["date"]:
         if code == INVITE_DAY_EXIT_BUSY:
             _invite_day_write({**state, "busy_until": now + INVITE_DAY_BUSY_SEC})
-        elif ended:
-            # (its report may not have reached the admin's WeChat: asked again a few times, ``invite_tell_due``)
-            _invite_day_write({**state, "ended": True, "exit": code, "tell_pending": True, "tell_tries": 0,
-                               "tell_next": now + INVITE_DAY_TELL_SEC})
+        elif code == INVITE_DAY_EXIT_RETRY:
+            first = state.get("retry") not in ("waiting", "started")
+            minutes = _invite_day.get("retry_min")
+            at = (now + minutes * 60 if minutes else None) if first else state.get("retry_at")
+            nxt = now + INVITE_DAY_RETRY_SEC
+            if isinstance(at, (int, float)) and now < at:
+                nxt = min(nxt, at)
+            _invite_day_write({**state, "retry": "waiting" if first else state.get("retry"), "retry_at": at,
+                               "retry_next": nxt})
+            if first:
+                log.info("invite: the day run stopped at a rate limit before any card of today was tried; invite.py day "
+                         "tries once more by itself %s (looked at again every %d s until then, quietly; output: %s)",
+                         ("at about %s Beijing time" % time.strftime("%H:%M", _bjt(at)) if isinstance(at, (int, float))
+                          else "after its day.rate_limit_retry_min"), INVITE_DAY_RETRY_SEC, HOME_DIR / "logs" / INVITE_DAY_LOG)
+            said = False
+        else:
+            waited = any(k in state for k in INVITE_DAY_RETRY_KEYS)
+            state = {k: v for k, v in state.items() if k not in INVITE_DAY_RETRY_KEYS}   # (the retry ran, or never was)
+            if ended:
+                # (its report may not have reached the admin's WeChat: asked again a few times, ``invite_tell_due``)
+                _invite_day_write({**state, "ended": True, "exit": code, "tell_pending": True, "tell_tries": 0,
+                                   "tell_next": now + INVITE_DAY_TELL_SEC})
+            elif waited:
+                _invite_day_write(state)
     telling = _invite_day["mode"] == "tell"
     what = "the day run's report told again (invite.py day --tell-again)" if telling else "the day run (invite.py day)"
     _invite_day.update(proc=None, mode="")
+    if not said:
+        return
     fine = code == 0 or (telling and code == INVITE_DAY_EXIT_NOT_TOLD)
     (log.info if fine else log.warning)("invite: %s %s after %.0f s (output: %s)", what, how, took,
                                         HOME_DIR / "logs" / INVITE_DAY_LOG)
@@ -4687,8 +4737,17 @@ def invite_day_tick(settings: dict, kinds: tuple, now: float | None = None, pope
     if not telling and not invite_day_due(settings, now):
         return ""
     date = _bjt_date(now)
+    quiet = announce = False
     if not telling:
-        _invite_day_write({"date": date, "ended": False, "started_at": now})
+        state = _invite_day_state()
+        wait = {k: state[k] for k in INVITE_DAY_RETRY_KEYS[:2] if state.get("date") == date and k in state}
+        if wait.get("retry") in ("waiting", "started"):     # (the day waits for its one retry after a rate limit)
+            at = wait.get("retry_at")
+            announce = wait["retry"] == "waiting" and isinstance(at, (int, float)) and now >= at
+            quiet = not announce
+            if announce:
+                wait["retry"] = "started"
+        _invite_day_write({"date": date, "ended": False, "started_at": now, **wait})
     out_path = HOME_DIR / "logs" / INVITE_DAY_LOG
     out_path.parent.mkdir(parents=True, exist_ok=True)
     stop_file = HOME_DIR / "platform" / INVITE_DAY_STOP_FILE
@@ -4706,10 +4765,13 @@ def invite_day_tick(settings: dict, kinds: tuple, now: float | None = None, pope
             if not telling:
                 _invite_day_write({"date": date, "ended": True, "exit": None, "started_at": now})
             return ""
-    _invite_day.update(started=mono, date=date, mode="tell" if telling else "day")
+    _invite_day.update(started=mono, date=date, mode="tell" if telling else "day", retry_min=invite_day_retry_min(settings))
     if telling:
         return "telling"
-    log.info("invite: the day run started (invite.py day, output: %s)", out_path)
+    if announce:
+        log.info("invite: the day run started for its one retry after the rate limit (invite.py day, output: %s)", out_path)
+    elif not quiet:
+        log.info("invite: the day run started (invite.py day, output: %s)", out_path)
     return "started"
 
 
@@ -5500,11 +5562,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  WARNING: {said}")
         day_hour = _day_hour(settings.get("invite_day_hour")) or 0      # (what load_settings took)
         hours = invite_day_hours(settings)
+        retry_min = invite_day_retry_min(settings)
         print("invite day run (invite_day_hour): " + (
             f"{day_hour} = from {day_hour:02d}:00 Beijing time, once a day, with "
             f"{settings.get('invite_day_config') or '(no invite_day_config: not started)'} (its hours {hours[0]}:00-"
-            f"{hours[1]}:00; asked to stop {INVITE_DAY_MARGIN_SEC // 60} min after)" if day_hour
-            else "0 = off (invite.py day is run by hand)"))
+            f"{hours[1]}:00; asked to stop {INVITE_DAY_MARGIN_SEC // 60} min after"
+            + (f"; a rate limit before any card: tried once more {retry_min} min later" if retry_min else "") + ")"
+            if day_hour else "0 = off (invite.py day is run by hand)"))
         print(handcards_state_line(handcards.config_report(HOME_DIR / handcards.CONFIG_FILE)
                                    if handcards is not None else None))
         if draft_context is None:

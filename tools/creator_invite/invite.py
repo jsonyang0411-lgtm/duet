@@ -84,6 +84,19 @@ MAC_NOTIFY = sys.platform == "darwin"
 FOLLOW_ALERTS = "follow-alerts.jsonl"
 EXIT_WALL, EXIT_LOGIN, EXIT_ACCOUNT, EXIT_INTERRUPTED = 76, 77, 79, 130
 STOP_EXITS = {EXIT_WALL: "验证码或限流（退出码 76）", EXIT_LOGIN: "登录失效（退出码 77）", EXIT_ACCOUNT: "登录的不是指定的账号（退出码 79）"}
+# 76 is one exit code for two walls: a rate limit (too many requests: it passes by itself) and a verification (a captcha a
+# person clears in the debug Chrome).  Only the first may be tried again by itself (day.rate_limit_retry_min), so a wall
+# is told apart by the command line's own words, never guessed (``wall_kind``):
+#  - douyin-engineering names it on its error line (src/risk.mjs ``riskSignal``, src/errors.mjs ``riskStop``):
+#    「[RISK_CONTROL] <where>: rate-limit — <evidence>」 / 「[RISK_CONTROL] <where>: verification — <evidence>」
+#    (a write: 「[RISK_CONTROL] rate-limit — …」);
+#  - jushuitan-engineering has no such word (76 with 「[RISK] … 被限流（[10001]请求太频繁啦）」, or ``jst find``'s
+#    ``stopped`` 「第 2 页被限流，已停下：…」 with exit 0): a rate limit only when its words name one and nothing in them
+#    names a verification; both or neither: not told apart.
+DY_WALL_KIND = re.compile(r"\b(rate-limit|verification) — ")
+JST_RATE_WORDS = re.compile(r"限流|频繁|频率|too many|rate.?limit|\b429\b", re.I)
+JST_VERIFY_WORDS = re.compile(r"验证|滑块|人机|captcha|verif", re.I)
+RATE_LIMIT, VERIFICATION = "rate-limit", "verification"
 # The douyin CLI could not tell which login the tab is (exit 1; 2026-10-29 live: getUser gave shop id 0 = a 百应 tab that
 # had logged out). It checks before the command's own request, so nothing else went out — and nothing will, until a person logs in.
 IDENTITY_UNVERIFIABLE = "[IDENTITY_UNVERIFIABLE]"
@@ -205,6 +218,9 @@ DEFAULT_DAY = {
     "seen_excluded_from": "",                               # 从这个清单编号起，没进清单的人也算看过（"" = 每一份）
     "advance_pages": True,                                  # 每份清单以后聚水潭那几组搜索往后翻（翻过的页数）
     "also_plans": [],                                       # 以前手动出的、还有效的清单编号：没发的人也照规则挑
+    # 出清单时（今天还一张卡都没试）命令行说是限流（不是验证码）停下的：过这么多分钟自己再试一次（今天只一次）；0 = 不再试，
+    # 要人看过 --resume（2026-11-21 以前就是这样：那天 10:00 第一页就被限流，一整天一张卡都没发）。30 到 480
+    "rate_limit_retry_min": 0,
 }
 
 
@@ -217,7 +233,30 @@ class ToolError(Exception):
 
 
 class StopRun(ToolError):
-    """A platform said stop (76 / 77 / 79, or an interrupted write): nothing more is asked of it."""
+    """A platform said stop (76 / 77 / 79, or an interrupted write): nothing more is asked of it.  ``wall``: a 76's
+    kind as the command line's own words tell it (``wall_kind``: RATE_LIMIT, VERIFICATION, or None: not told apart)."""
+
+    def __init__(self, message: str, exit_code: int = EXIT_FAILED, wall: Optional[str] = None):
+        super().__init__(message, exit_code)
+        self.wall = wall
+
+
+def wall_kind(which: str, text: str) -> Optional[str]:
+    """The kind of a 76 wall in the words of command line ``which`` ("dy" / "jst"; see DY_WALL_KIND): RATE_LIMIT,
+    VERIFICATION, or None when the words do not tell (no retry is ever made on None)."""
+    text = str(text or "")
+    if which == "dy":
+        kinds = set()
+        for line in text.splitlines():
+            if "[RISK_CONTROL]" in line:
+                found = DY_WALL_KIND.search(line.split("[RISK_CONTROL]", 1)[1])
+                kinds.add(found.group(1) if found else None)
+        return kinds.pop() if len(kinds) == 1 else None    # (none, or two that disagree: not told)
+    if which == "jst":
+        rate, verify = bool(JST_RATE_WORDS.search(text)), bool(JST_VERIFY_WORDS.search(text))
+        if rate != verify:
+            return RATE_LIMIT if rate else VERIFICATION
+    return None
 
 
 def js_length(text: str) -> int:
@@ -595,6 +634,11 @@ def load_day(raw) -> dict:
         raise ToolError("配置 day.seen_excluded_from 要是一个清单编号（P…）或者空着", EXIT_USAGE)
     if not isinstance(d["also_plans"], list) or not all(isinstance(x, str) and PLAN_ID.match(x) for x in d["also_plans"]):
         raise ToolError("配置 day.also_plans 要是清单编号（P…）的列表", EXIT_USAGE)
+    retry = d["rate_limit_retry_min"]
+    if (isinstance(retry, bool) or not isinstance(retry, int)
+            or not (retry == 0 or RATE_RETRY_MIN[0] <= retry <= RATE_RETRY_MIN[1])):
+        raise ToolError(f"配置 day.rate_limit_retry_min 要是 0（限流停了不自己再试）或者 {RATE_RETRY_MIN[0]} 到 {RATE_RETRY_MIN[1]} "
+                        f"之间的整数（分钟以后自己再试一次），现在是 {retry!r}", EXIT_USAGE)
     return d
 
 
@@ -611,8 +655,10 @@ def check_clis(cfg: dict, need: tuple = ("dy", "jst")) -> None:
 # ── the command lines ────────────────────────────────────────────────────────
 
 class CliResult:
-    def __init__(self, argv: List[str], exit_code: Optional[int], stdout: str, stderr: str, seconds: float, timed_out: bool = False):
+    def __init__(self, argv: List[str], exit_code: Optional[int], stdout: str, stderr: str, seconds: float, timed_out: bool = False,
+                 which: str = ""):
         self.argv, self.exit_code, self.stdout, self.stderr, self.seconds, self.timed_out = argv, exit_code, stdout, stderr, seconds, timed_out
+        self.which = which                                # "dy" / "jst": whose words ``wall`` reads
         self.data = None
         try:
             parsed = json.loads(stdout) if stdout.strip() else None
@@ -629,6 +675,10 @@ class CliResult:
 
     def unverifiable(self) -> bool:
         return self.exit_code != 0 and IDENTITY_UNVERIFIABLE in self.stderr
+
+    def wall(self) -> Optional[str]:
+        """A 76's kind (``wall_kind``); None for any other exit."""
+        return wall_kind(self.which, self.stderr) if self.exit_code == EXIT_WALL else None
 
 
 class CliBusy(ToolError):
@@ -761,12 +811,12 @@ class Clis:
         except subprocess.TimeoutExpired as e:
             out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")
-            return CliResult(args, None, out, err, time.monotonic() - started, timed_out=True)
+            return CliResult(args, None, out, err, time.monotonic() - started, timed_out=True, which=which)
         finally:
             if handle is not None:
                 handle.close()
                 self._released = time.monotonic()
-        return CliResult(args, done.returncode, done.stdout or "", done.stderr or "", time.monotonic() - started)
+        return CliResult(args, done.returncode, done.stdout or "", done.stderr or "", time.monotonic() - started, which=which)
 
     def requests(self) -> Dict[str, int]:
         counts = {"dy": 0, "jst": 0}
@@ -811,7 +861,8 @@ def status_read(cfg: dict, clis: "Clis", ids: List[str], args_for: Callable[[Lis
 def must_read(result: CliResult, what: str) -> dict:
     """A read's JSON, or the stop / failure it ended with."""
     if result.exit_code in STOP_EXITS:
-        raise StopRun(f"{what}：{STOP_EXITS[result.exit_code]}，立刻停下。命令行说：{result.said()}", result.exit_code)
+        raise StopRun(f"{what}：{STOP_EXITS[result.exit_code]}，立刻停下。命令行说：{result.said()}", result.exit_code,
+                      wall=result.wall())
     if result.unverifiable():
         raise StopRun(f"{what}：{LOGIN_HINT}。命令行说：{result.said()}")
     if result.timed_out:
@@ -1083,7 +1134,8 @@ def find_creators(cfg: dict, clis: Clis) -> List[dict]:
                              "聚水潭找达人")
             if data.get("stopped"):
                 # jst find hands back the pages it read before a later page was rate-limited, with exit 0: a wall all the same
-                raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL)
+                raise StopRun(f"聚水潭找达人：翻页时被限流，立刻停下。命令行说：{str(data['stopped'])[:200]}", EXIT_WALL,
+                              wall=wall_kind("jst", str(data["stopped"])))
             got = [r for r in data.get("rows") or [] if isinstance(r, dict)]
             rows += got
             if not got:                                    # (the list ended before these pages)
@@ -2440,7 +2492,16 @@ STOP_WHY = "被要求停下（worker 停下或重启）：手上那张卡做完�
 # How a day ended (state ``ended.kind``).  These end the day for good: a later start the same day sends nothing unless a
 # person asks with --resume (the worker's start never does).
 BLOCKING_ENDS = ("stopped",)
-LEDGER_BUSY_SEC = 60                                       # another run holds the ledger: looked at again this often
+# The one end that waits for the day's own retry (day.rate_limit_retry_min, off by default; 2026-11-21: a rate limit on
+# the very first search at 10:00 cost the PC a whole day without a card): the list step stopped at a wall the command
+# line named a rate limit (``wall_kind``), no card of today attempted yet.  The run exits EXIT_DAY_RETRY, as does every
+# later run of the day before the state's ``rate_retry.at`` (nothing asked of any platform); the first plain run at or
+# after it marks the retry used and goes on as --resume would.  Anything blocking after it ends the day for good.
+RETRY_END = "retry"
+EXIT_DAY_RETRY = 5                                         # the day waits for its one retry (the worker looks again later)
+RATE_RETRY_MIN = (30, 480)                                 # day.rate_limit_retry_min, when not 0 (minutes)
+RATE_RETRY_ROOM_MIN = 30                                   # the retry only when it is this long before the end of day.hours
+LEDGER_BUSY_SEC = 60                                      # another run holds the ledger: looked at again this often
 WINDOW_MARGIN_SEC = 60                                     # a card leaves the rolling 24 h this long after its 24 hours
 REPORT_HELD_MAX = 6                                        # held creators named in the WeChat report
 
@@ -2611,6 +2672,17 @@ def ledger_day(ledger: Ledger, day) -> dict:
             "unknown": sum(1 for a in vals if a["sent"] is None)}
 
 
+def attempted_on(ledger: Ledger, day) -> int:
+    """The cards of one day (Beijing time) that got as far as their ``attempt`` line, whatever became of them (one
+    whose time cannot be read is counted too: the rate-limit retry is only for a day nothing was tried on)."""
+    n = 0
+    for rec in ledger.records():
+        if rec.get("event") == "attempt":
+            at = _when(rec.get("at"))
+            n += at is None or at.astimezone(BJT).date() == day
+    return n
+
+
 def day_plans(cfg: dict, folder: Path, now: datetime) -> tuple:
     """The plans whose creators may still be sent: every plan a day run made (its state files) and ``day.also_plans``,
     not older than ``plan_max_age_days`` and with the card's settings of now (run would refuse them), oldest first.
@@ -2673,6 +2745,8 @@ class DayRun:
         self.clis = Clis(cfg, self.folder / f"work-{self.day:%Y%m%d}", runner=runner, stamp=ledger.folder / "last-request")
         self.plans: List[dict] = []
         self.picked: dict = {"decisions": {}, "order": []}
+        self.list_stop: Optional[StopRun] = None             # the stop the list step (make_plan) ended with, this run
+        self.retrying = False                               # this run is the day's one retry after a rate limit
 
     def save(self) -> None:
         save_day_state(self.path, self.state)
@@ -2685,18 +2759,36 @@ class DayRun:
 
     def run(self) -> dict:
         before = self.state.get("ended") or {}
-        blocked = before.get("kind") in BLOCKING_ENDS and not self.resume
+        now = self.clock()
+        stamp = now.isoformat(timespec="seconds")
+        retry = self.state.get("rate_retry")
+        pending = before.get("kind") == RETRY_END and isinstance(retry, dict) and not retry.get("used")
+        retry_at = (_when(retry.get("at")) or now) if pending else now
+        if pending and self.resume:                         # (a person looked: the retry is not needed any more)
+            self.state["rate_retry"] = {**retry, "used": True, "used_at": stamp, "by": "resume"}
+        elif pending and self.send and now >= retry_at:
+            self.state["rate_retry"] = {**retry, "used": True, "used_at": stamp, "by": "auto"}
+            self.retrying = True                            # (as --resume would, now; marked used first: never twice)
+        elif isinstance(retry, dict) and retry.get("used") and self.resume:
+            self.state["rate_retry"] = {**retry, "resumed_at": stamp}    # (a person's word after it: no longer 「自动再试过」)
+        held = before.get("kind") in BLOCKING_ENDS or pending
+        blocked = held and not self.resume and not self.retrying
         if not blocked:
-            if self.resume and before.get("kind") in BLOCKING_ENDS:
-                self.state.update(undelivered=0, probed=False, resumed_at=self.clock().isoformat(timespec="seconds"))
+            if held:
+                self.state.update(undelivered=0, probed=False, resumed_at=stamp)
             self.state["ended"] = None
-        self.state.update(send=self.send, started_at=self.state.get("started_at") or self.clock().isoformat(timespec="seconds"))
+        self.state.update(send=self.send, started_at=self.state.get("started_at") or stamp)
         self.save()
         try:
             if not blocked and not self.stopping() and (self.replan or not (self.state.get("plan") or {}).get("plan_id")):
+                if self.retrying:
+                    self.say("限流以后自动再试一次（今天只这一次）：重新出清单")
                 self.make_plan()
             self.pick()
-            if blocked:
+            if blocked and pending:
+                self.say(f"列清单时被限流：{retry_at.astimezone(BJT):%H:%M} 自动再试一次，"
+                         + ("还没到时间" if self.send else "这次不发卡（--no-send / day.send 关着）不算那一次") + "：这次什么都不做")
+            elif blocked:
                 self.say(f"今天已经停了：{before.get('why')}（要接着发：人看过以后跑 day --resume）")
             elif self.stopping():
                 self.end(STOP_WHY, kind="interrupted")
@@ -2708,8 +2800,31 @@ class DayRun:
             else:
                 self.send_cards()
         except StopRun as e:
-            self.end(str(e), exit_code=e.exit_code if e.exit_code in STOP_EXITS else EXIT_FAILED, kind="stopped")
+            due = self.rate_retry_due(e)
+            if due is not None:
+                self.state["rate_retry"] = {"at": due.isoformat(timespec="seconds"), "why": str(e)[:400], "wall": e.wall,
+                                            "set_at": self.clock().isoformat(timespec="seconds"), "used": False}
+                self.end(str(e), exit_code=e.exit_code, kind=RETRY_END)
+                self.say(f"列清单时平台限流、今天一张卡都还没试：{due.astimezone(BJT):%H:%M} 自动再试一次（今天只这一次）")
+            else:
+                self.end(str(e), exit_code=e.exit_code if e.exit_code in STOP_EXITS else EXIT_FAILED, kind="stopped")
         return self.report(blocked=blocked)
+
+    def rate_retry_due(self, stop: StopRun) -> Optional[datetime]:
+        """When the day is tried once more by itself after ``stop`` (day.rate_limit_retry_min), or None (it waits for a
+        person, as before): only for the list step of a run that sends (``list_stop``), a wall the command line named a
+        rate limit (a verification, or one its words do not tell: never), no card of today attempted (the ledger, a
+        batch of this day's), the day's one retry not had (or used up by a person's --resume), and the retry at least
+        RATE_RETRY_ROOM_MIN before the end of day.hours."""
+        minutes = self.cfg["day"]["rate_limit_retry_min"]
+        if not minutes or not self.send or stop is not self.list_stop or stop.wall != RATE_LIMIT:
+            return None
+        if self.state.get("rate_retry") or self.state.get("batches") or attempted_on(self.ledger, self.day):
+            return None
+        due = self.clock() + timedelta(minutes=minutes)
+        if due > day_window(self.cfg, self.day)[1] - timedelta(minutes=RATE_RETRY_ROOM_MIN):
+            return None
+        return due
 
     def make_plan(self) -> None:
         """seen_ids.py, the day's searches, plan --count; the plan's file in <home>/plans, as plan writes it."""
@@ -2730,9 +2845,10 @@ class DayRun:
         except StopAsked:
             self.say("出清单的时候被要求停下：下次接着出")
             return
-        except StopRun:
+        except StopRun as e:
             self.state["plan"] = {"failed": "清单没出成：平台说停", "at": now.isoformat(timespec="seconds")}
             self.save()
+            self.list_stop = e                              # (only a stop of the list step may be tried again: rate_retry_due)
             raise
         except ToolError as e:
             self.state["plan"] = {"failed": f"清单没出成：{e}", "at": now.isoformat(timespec="seconds")}
@@ -2917,9 +3033,14 @@ class DayRun:
 
     def end(self, why: str, exit_code: Optional[int] = None, kind: str = "done") -> None:
         """How the day ended (``kind``: off, hours, done, window, interrupted, or stopped: a platform stop, the second
-        undelivered card, a card whose fate is not known …, which ends the day for good, BLOCKING_ENDS)."""
+        undelivered card, a card whose fate is not known …, which ends the day for good, BLOCKING_ENDS; or RETRY_END:
+        the day's one retry after a rate limit is waited for).  ``after_retry``: a blocking end after that retry went
+        on by itself (no person's --resume since): the report says the retry did not help."""
         self.state["ended"] = {"why": str(why)[:400], "at": self.clock().isoformat(timespec="seconds"), "exit": exit_code,
                                "kind": kind}
+        retry = self.state.get("rate_retry") or {}
+        if kind in BLOCKING_ENDS and retry.get("by") == "auto" and not retry.get("resumed_at"):
+            self.state["ended"]["after_retry"] = True
         self.save()
         self.say(f"今天停在：{why}")
 
@@ -2975,8 +3096,12 @@ class DayRun:
                      f"这次 day 发的 {counts['this_run']}）")
         lines.append(f"- 滚动 24 小时 {counts['rolling']} 张（上限 {counts['cap']}）；本周 {counts['week']} / {counts['weekly_cap']}")
         lines.append(f"- 停在：{ended.get('why') or '还在跑'}")
-        if ended.get("kind") in BLOCKING_ENDS:
+        if ended.get("kind") in BLOCKING_ENDS and ended.get("after_retry"):
+            lines.append("- **今天不再发**：自动再试过一次还是不行，要人看过；接着发：invite.py day --resume")
+        elif ended.get("kind") in BLOCKING_ENDS:
             lines.append("- **今天不再发**：平台说停、第二张没送到、或者有一张不知道发出去没有，要人看过；接着发：invite.py day --resume")
+        elif ended.get("kind") == RETRY_END:
+            lines.append(f"- **{self.retry_time()} 自动再试一次**（今天只再试这一次；还被限流就等人看）")
         lines.append(f"- 留到下次的：{counts['left']} 位")
         if held:
             lines += ["", "## 等人定的", ""]
@@ -2995,7 +3120,10 @@ class DayRun:
         private_write(path, text)
         wechat = mask_awemes(self.wechat_text(counts, held, ended, plan), set(decisions) | self.ledger.never_again()
                              | set(self.state.get("tried") or {}))
-        fingerprint = json.dumps([ended.get("why"), counts["today"], counts["left"]], sort_keys=True, ensure_ascii=False)
+        same = [ended.get("why"), counts["today"], counts["left"]]
+        if self.state.get("rate_retry"):                   # (the same stop again after the retry is another report)
+            same += [ended.get("kind"), bool(ended.get("after_retry"))]
+        fingerprint = json.dumps(same, sort_keys=True, ensure_ascii=False)
         told, why_not = False, ""
         if ended.get("kind") != "interrupted" and fingerprint != self.state.get("told_fp"):
             self.state.update(report_fp=fingerprint, report_text=wechat)
@@ -3003,12 +3131,18 @@ class DayRun:
             if not told:
                 self.err.write(f"[day] [日报] {wechat}\n（没发到微信：{why_not}；日报文件 {path}）\n")
                 self.err.flush()
-        exit_code = 0 if blocked else (ended.get("exit") or 0)
+        exit_code = EXIT_DAY_RETRY if ended.get("kind") == RETRY_END else 0 if blocked else (ended.get("exit") or 0)
         return {"date": self.day.isoformat(), "plan_id": plan.get("plan_id"), "plan_failed": plan.get("failed"),
                 "picks": by, "sent_today": counts["today"]["sent"], "this_run": counts["this_run"], "left": counts["left"],
                 "rolling_24h": counts["rolling"], "week": counts["week"], "stopped": ended.get("why"),
                 "ended": ended.get("kind"), "blocked": blocked, "exit": exit_code, "report": str(path), "told": told,
-                **({"not_told": why_not} if why_not else {})}
+                **({"not_told": why_not} if why_not else {}),
+                **({"retry_at": (self.state.get("rate_retry") or {}).get("at")} if ended.get("kind") == RETRY_END else {})}
+
+    def retry_time(self) -> str:
+        """HH:MM (Beijing time, the tool's clock) of the day's retry after a rate limit."""
+        at = _when((self.state.get("rate_retry") or {}).get("at"))
+        return f"{at.astimezone(BJT):%H:%M}" if at else "稍后"
 
     def tell_pending(self) -> tuple:
         """The report waiting to be told (``report_text`` of ``report_fp``) to the admin's WeChat: at most TELL_TRIES_MAX
@@ -3045,8 +3179,12 @@ class DayRun:
         lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")
         lines.append(f"· 24 小时 {counts['rolling']}/{counts['cap']}，本周 {counts['week']}/{counts['weekly_cap']}")
         lines.append(f"· 停在：{str(ended.get('why') or '还在跑')[:120]}")
-        if ended.get("kind") in BLOCKING_ENDS:
+        if ended.get("kind") in BLOCKING_ENDS and ended.get("after_retry"):
+            lines.append("· 今天不再发：自动再试过一次还是不行，要人看过，接着发用 day --resume")
+        elif ended.get("kind") in BLOCKING_ENDS:
             lines.append("· 今天不再发：要人看过，接着发用 day --resume")
+        elif ended.get("kind") == RETRY_END:
+            lines.append(f"· {self.retry_time()} 自动再试一次（今天只再试这一次；还被限流就等人看）")
         if counts["left"]:
             lines.append(f"· 留到下次 {counts['left']} 位")
         if held:
@@ -3195,7 +3333,8 @@ def day_nap(stopping: Callable[[], bool], *, windows: Optional[bool] = None, wai
 
 def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Callable, clock: Callable, stdout) -> int:
     """``invite.py day``: one day run (DayRun) under the day lock; its summary as JSON on stdout.  ``--tell-again``: only
-    the report the admin's WeChat did not take yet (exit EXIT_NOT_SHOWN while it still is not told and may be tried)."""
+    the report the admin's WeChat did not take yet (exit EXIT_NOT_SHOWN while it still is not told and may be tried);
+    it never starts the day's retry after a rate limit, nor does --no-send (EXIT_DAY_RETRY: the retry still waits)."""
     ledger = Ledger(Path(args.ledger_dir).expanduser() if args.ledger_dir else cfg["home"], clock=clock)
     send = cfg["day"]["send"] and not args.no_send
     tell = admin_teller(args.relay_config or cfg["relay_config"], "invite-day")
@@ -3218,7 +3357,7 @@ def day_main(cfg: dict, args, *, runner: Callable, sleep: Callable, uniform: Cal
     finally:
         signal.signal(signal.SIGTERM, before)
     stdout.write(json.dumps(summary, ensure_ascii=False, indent=1) + "\n")
-    return summary["exit"] if summary["exit"] in STOP_EXITS or summary["exit"] == EXIT_FAILED else EXIT_OK
+    return summary["exit"] if summary["exit"] in STOP_EXITS or summary["exit"] in (EXIT_FAILED, EXIT_DAY_RETRY) else EXIT_OK
 
 
 def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run, sleep: Callable = time.sleep,
@@ -3252,7 +3391,8 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
     p_day.add_argument("--ledger-dir")
     p_day.add_argument("--relay-config", help="worker 的 config.json：日报经机器人发到管理员微信（不写就用配置的 relay_config）")
     p_day.add_argument("--resume", action="store_true",
-                       help="今天因为平台说停、第二张没送到这些停了以后，人看过了，接着发（worker 起的从不带它）")
+                       help="今天因为平台说停、第二张没送到这些停了以后，人看过了，接着发（worker 起的从不带它；"
+                            "列清单时限流、在等的那一次自动再试也就用掉了）")
     p_day.add_argument("--tell-again", action="store_true", help="只把还没发到微信的日报再发一次（worker 用）")
     p_day.add_argument("--stop-file", help="这个文件在 day 开始以后被碰过就当成被要求停下（worker 用；Windows 上没有信号）")
     args = parser.parse_args(argv)

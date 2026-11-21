@@ -228,3 +228,122 @@ def test_the_worker_looks_at_the_day_run_when_idle_and_stops_it_even_when_servin
     with pytest.raises(RuntimeError):
         worker.main(["--config", str(config), "--kinds", "admin"])
     assert stopped == ["the worker stops", "the worker stops"]
+
+
+# ── a day waiting for its one retry after a rate limit (the tool's day.rate_limit_retry_min, 2026-11-21) ─────────
+
+def retry_invite_config(tmp_path, minutes=None, hours=(10, 20)):
+    path = tmp_path / "invite.json"
+    path.write_text(json.dumps({"day": {"hours": list(hours), **({"rate_limit_retry_min": minutes} if minutes else {})}}),
+                    encoding="utf-8")
+    return str(path)
+
+
+class Tool:
+    """invite.py day as the worker sees it: a run that starts before ``at`` exits at once with the tool's
+    EXIT_DAY_RETRY (it is not time yet); one at or after ``at`` is the retry and keeps going.  Never two at once."""
+
+    def __init__(self, worker, at):
+        self.worker, self.at, self.starts, self.alive = worker, at, [], None
+
+    def popen(self, now):
+        def start(argv, **kw):
+            assert self.alive is None or self.alive.code is not None, "never two day runs at once"
+            proc = Proc()
+            proc.code = self.worker.INVITE_DAY_EXIT_RETRY if now < self.at else None
+            self.starts.append((now, argv))
+            self.alive = proc
+            return proc
+        return start
+
+
+def messages(caplog, words):
+    return [r.getMessage() for r in caplog.records if words in r.getMessage()]
+
+
+def test_a_day_waiting_for_its_retry_is_looked_at_again_quietly_and_the_retry_is_started_once(worker, tmp_path, caplog):
+    s = {"invite_day_hour": 9, "invite_day_config": retry_invite_config(tmp_path, 45), "config_path": str(tmp_path / "config.json")}
+    assert worker.invite_day_retry_min(s) == 45
+    tool = Tool(worker, at=bjt(19, 10, 55))                    # (the tool's own time: its stop at 10:10 + 45 min)
+    now = bjt(19, 10, 10)
+    with caplog.at_level(logging.INFO, logger="claude_relay.worker"):
+        assert worker.invite_day_tick(s, ("prm",), now=now, popen=tool.popen(now), mono=0.0) == "started"
+        tool.at = now + 45 * 60                                # (this first run is the one that stops at the wall)
+        tool.alive.code = worker.INVITE_DAY_EXIT_RETRY
+        while now < bjt(19, 11, 30):
+            now += 10
+            worker.invite_day_tick(s, ("prm",), now=now, popen=tool.popen(now), mono=0.0)
+            if tool.alive is not None and tool.alive.code is None and now >= bjt(19, 11, 20):
+                tool.alive.code = 0                            # (the retry's day ends: the cards went out)
+    state = json.loads((worker.HOME_DIR / "platform" / "invite-day.json").read_text())
+    looks = [t for t, _ in tool.starts[1:]]
+    seen = bjt(19, 10, 10) + 10                                # (the worker sees the first run's end at its next tick)
+    assert len(looks) == 5 and looks[0] - seen == 600, "the first look 10 min after"
+    assert all(600 <= b - a <= 610 for a, b in zip(looks[:-1], looks[1:-1])), "every 10 min (plus the tick a run's end is seen at)"
+    assert all(t < tool.at for t in looks[:-1]) and looks[-1] == seen + 45 * 60 >= tool.at, \
+        "the last at the retry's time as the worker reckons it: never before the tool's own"
+    assert all(a == tool.starts[0][1] for _, a in tool.starts), "the same plain invite.py day each time"
+    assert len(messages(caplog, "stopped at a rate limit before any card")) == 1, "one line when the retry is pending"
+    assert "at about 10:55 Beijing time" in messages(caplog, "stopped at a rate limit")[0]
+    assert len(messages(caplog, "started for its one retry after the rate limit")) == 1, "one when a run starts for it"
+    assert len(messages(caplog, "the day run started (invite.py day")) == 1, "the first start only: the looks say nothing"
+    assert not messages(caplog, "exit code 5"), "nor do their ends"
+    assert len(messages(caplog, "the day run (invite.py day) done")) == 1
+    assert state["ended"] is True and state["exit"] == 0 and not {"retry", "retry_at", "retry_next"} & set(state)
+
+
+def test_the_looks_never_go_past_the_days_deadline_and_the_next_day_is_fresh(worker, tmp_path, caplog):
+    """A day whose tool keeps saying 「not yet」 (its config was changed under it: no minutes the worker can read): looked
+    at every INVITE_DAY_RETRY_SEC, never at or after the deadline (the end of day.hours + 1 h); no retry line at all."""
+    s = {"invite_day_hour": 9, "invite_day_config": retry_invite_config(tmp_path), "config_path": str(tmp_path / "config.json")}
+    assert worker.invite_day_retry_min(s) is None
+    tool = Tool(worker, at=bjt(20, 0))
+    now = bjt(19, 19, 0)
+    with caplog.at_level(logging.INFO, logger="claude_relay.worker"):
+        while now < bjt(19, 23, 0):
+            worker.invite_day_tick(s, ("prm",), now=now, popen=tool.popen(now), mono=0.0)
+            now += 30
+    deadline = worker.invite_day_deadline(s, "2026-11-19")
+    assert deadline == bjt(19, 21) and all(t < deadline for t, _ in tool.starts) and tool.starts[-1][0] >= deadline - 600
+    assert 12 <= len(tool.starts) <= 13, "every 10 min from 19:00 to 21:00"
+    assert "after its day.rate_limit_retry_min" in messages(caplog, "stopped at a rate limit")[0]
+    assert not messages(caplog, "started for its one retry") and not any("--tell-again" in a for _, a in tool.starts)
+    state = json.loads((worker.HOME_DIR / "platform" / "invite-day.json").read_text())
+    assert state["ended"] is False and state["retry"] == "waiting", "never today's done one: nothing is told again"
+    tool.at = 0
+    assert worker.invite_day_tick(s, ("prm",), now=bjt(20, 9), popen=tool.popen(bjt(20, 9)), mono=0.0) == "started"
+    state = json.loads((worker.HOME_DIR / "platform" / "invite-day.json").read_text())
+    assert state["date"] == "2026-11-20" and "retry" not in state, "the next day starts fresh"
+
+
+def test_a_worker_restart_in_between_changes_nothing(worker, tmp_path, monkeypatch, caplog):
+    s = {"invite_day_hour": 9, "invite_day_config": retry_invite_config(tmp_path, 30), "config_path": str(tmp_path / "config.json")}
+    tool = Tool(worker, at=bjt(19, 10, 30))
+    now = bjt(19, 10, 0)
+    worker.invite_day_tick(s, ("prm",), now=now, popen=tool.popen(now), mono=0.0)
+    tool.alive.code = worker.INVITE_DAY_EXIT_RETRY
+    with caplog.at_level(logging.INFO, logger="claude_relay.worker"):
+        assert worker.invite_day_tick(s, ("prm",), now=now + 1, popen=tool.popen(now + 1), mono=0.0) == "ended"
+        # the worker restarts: a new one reads invite-day.json (the tool's own state file keeps the retry itself)
+        spec = importlib.util.spec_from_file_location("claude_relay_worker_day_again", ROOT / "tools/claude_relay/worker.py")
+        again = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(again)
+        monkeypatch.setattr(again, "HOME_DIR", worker.HOME_DIR)
+        tool.worker = again
+        for minute in (5, 9):
+            t = bjt(19, 10, minute)
+            assert again.invite_day_tick(s, ("prm",), now=t, popen=tool.popen(t), mono=0.0) == "", "not before its next look"
+        t = bjt(19, 10, 10) + 1
+        assert again.invite_day_tick(s, ("prm",), now=t, popen=tool.popen(t), mono=0.0) == "started"
+        assert again.invite_day_tick(s, ("prm",), now=t + 1, popen=tool.popen(t + 1), mono=0.0) == "ended"
+        t = bjt(19, 10, 30) + 1
+        assert again.invite_day_tick(s, ("prm",), now=t, popen=tool.popen(t), mono=0.0) == "started"
+        # a restart while the retry runs: it is asked to stop (not today's done one); the next start goes on as ever
+        assert again.invite_day_stop("the worker restarts") is True
+        t += 60
+        assert again.invite_day_tick(s, ("prm",), now=t, popen=tool.popen(t), mono=0.0) == "started"
+    assert len(messages(caplog, "stopped at a rate limit")) == 1 and len(messages(caplog, "started for its one retry")) == 1
+    assert len(messages(caplog, "stopped (the worker restarts)")) == 1
+    assert len(messages(caplog, "the day run started (invite.py day")) == 1, "the start after the restart is an ordinary one"
+    state = json.loads((worker.HOME_DIR / "platform" / "invite-day.json").read_text())
+    assert state["ended"] is False and "retry" not in state

@@ -980,3 +980,311 @@ def test_a_stop_asked_during_the_plan_starts_no_further_platform_command(env):  
     run = tool.DayRun(cfg, ledger, send=True, runner=runner, sleep=Clock(DAY).sleep, clock=Clock(DAY), stopping=lambda: asked["stop"])
     summary = run.run()
     assert len(calls) == 2 and summary["ended"] == "interrupted" and not run.state.get("plan"), "no plan marked made: next start plans"
+
+
+# ── a rate limit in the list step: the day tried once more by itself (day.rate_limit_retry_min, 2026-11-21) ─────
+# 2026-11-21: the day run's very first search of the creator directory got a rate-limit wall at 10:00; the day stopped
+# for good and not one card went out.  Off by default; on, only that one case is tried again, once.
+
+# douyin-engineering's words on a wall (src/errors.mjs ``riskStop``'s line and its hint line; the platform's words made up)
+DY_HINT = "hint: Stop sending requests to this platform and do not retry. Clear the verification in the browser or wait, then decide."
+DY_RATE = f"[RISK_CONTROL] authors-square page 1: rate-limit — the platform said: 访问过于频繁，请稍后再试\n{DY_HINT}"
+DY_VERIFY = f"[RISK_CONTROL] authors-square page 1: verification — the answer carries the verification header x-vc-bdturing-parameters\n{DY_HINT}"
+JST_RATE = "[RISK] /api/market/daren/search 被限流（[10001]请求太频繁啦）：停下"
+TEN = DAY.replace(hour=10)
+NO_CARD = {"sent": 0, "verified": 0, "not_delivered": 0, "unknown": 0}
+
+
+def walled(names, where="square", said=DY_RATE, code=76, **over):
+    """``day_scenario`` with a wall (or another stop) on one command: the first search (``square``) by default."""
+    return day_scenario(names, exits={where: code}, said={where: said}, **over)
+
+
+def told_texts(monkeypatch):
+    """The WeChat texts of the day's reports, as the bot takes them (every one is taken)."""
+    texts = []
+    monkeypatch.setattr(tool, "admin_teller", lambda path, source: (lambda text: texts.append(text) or (True, "")))
+    return texts
+
+
+def retry_config(env, **day):  # noqa: F811
+    return day_config(env, send=True, rate_limit_retry_min=30, **day)
+
+
+def report_md(env, day=DAY):  # noqa: F811
+    return (env.tmp / "home" / "day" / f"report-{day:%Y%m%d}.md").read_text(encoding="utf-8")
+
+
+def test_the_two_walls_are_told_apart_only_by_the_command_lines_own_words():
+    kind = tool.wall_kind
+    assert kind("dy", DY_RATE) == tool.RATE_LIMIT == "rate-limit", "the hint line's 「verification」 is not the wall's kind"
+    assert kind("dy", DY_VERIFY) == tool.VERIFICATION
+    assert kind("dy", "[RISK_CONTROL] rate-limit — HTTP 429 Too Many Requests. Stop sending requests to this platform") == "rate-limit", \
+        "a write's wording"
+    assert kind("dy", "[RISK_CONTROL] buyin page 2: rate-limit — the platform said: verification — x") == "rate-limit", "the first one"
+    for untold in ("[WALL] 验证码", "", "[RISK_CONTROL] the platform answered oddly", f"{DY_RATE}\n{DY_VERIFY}", "rate-limit — x"):
+        assert kind("dy", untold) is None, untold
+    assert kind("jst", JST_RATE) == "rate-limit" and kind("jst", "第 2 页被限流，已停下：[10001]请求太频繁") == "rate-limit"
+    assert kind("jst", "[RISK] 请先完成滑块验证") == "verification"
+    for untold in ("[RISK] 被限流，请完成人机验证", "[RISK] 停下", ""):
+        assert kind("jst", untold) is None, untold
+    assert kind("", DY_RATE) is None
+    result = tool.CliResult(["buyin", "authors-square"], 76, "", DY_RATE, 1.0, which="dy")
+    assert result.wall() == "rate-limit"
+    assert tool.CliResult(["buyin"], 77, "", DY_RATE, 1.0, which="dy").wall() is None, "only a 76 is a wall"
+    with pytest.raises(tool.StopRun) as e:
+        tool.must_read(result, "抖音达人广场找达人")
+    assert e.value.wall == "rate-limit" and e.value.exit_code == 76
+
+
+def test_the_retry_setting_is_checked():
+    assert tool.load_day(None)["rate_limit_retry_min"] == 0, "off by default"
+    for ok in (0, 30, 120, 480):
+        assert tool.load_day({"rate_limit_retry_min": ok})["rate_limit_retry_min"] == ok
+    for bad in (29, 481, -1, 30.5, "30", True, None, [30]):
+        with pytest.raises(tool.ToolError) as e:
+            tool.load_day({"rate_limit_retry_min": bad})
+        assert "day.rate_limit_retry_min" in str(e.value) and "30 到 480" in str(e.value) and e.value.exit_code == tool.EXIT_USAGE, bad
+    raw = json.loads(Path(tool.TOOL_DIR / "config.example.json").read_text(encoding="utf-8"))
+    assert tool.load_day(raw["day"])["rate_limit_retry_min"] == 0, "the example has it, off"
+
+
+def test_off_a_rate_limit_in_the_list_step_still_waits_for_a_person_word_for_word(env, monkeypatch):  # noqa: F811
+    names = ids(3)
+    env.scenario(walled(names))
+    texts = told_texts(monkeypatch)
+    clock = Clock(TEN)
+    cfg = day_config(env, send=True)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 76 and out["exit"] == 76 and out["ended"] == "stopped" and out["blocked"] is False and "retry_at" not in out
+    state = day_state(env)
+    assert "rate_retry" not in state and set(state["ended"]) == {"why", "at", "exit", "kind"} and state["ended"]["exit"] == 76
+    assert state["plan"]["failed"] == "清单没出成：平台说停" and not executed(env)
+    assert state["report_fp"] == json.dumps([state["ended"]["why"], NO_CARD, 0], sort_keys=True, ensure_ascii=False), \
+        "the report's fingerprint as before"
+    assert texts[0].splitlines()[-1] == "· 今天不再发：要人看过，接着发用 day --resume"
+    assert "- **今天不再发**：平台说停、第二张没送到、或者有一张不知道发出去没有，要人看过；接着发：invite.py day --resume" in report_md(env)
+    assert "自动再试" not in report_md(env) and "自动再试" not in texts[0]
+    env.log.unlink()
+    env.scenario(day_scenario(names))
+    clock.now = TEN.replace(minute=45)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 0 and out["blocked"] is True and env.calls() == [] and "rate_retry" not in day_state(env) and len(texts) == 1
+
+
+def test_a_rate_limit_at_the_first_search_is_tried_once_more_after_the_minutes_and_the_day_goes_on(env, monkeypatch):  # noqa: F811
+    names = ids(3)
+    env.scenario(walled(names))
+    texts = told_texts(monkeypatch)
+    clock = Clock(TEN)
+    cfg = retry_config(env)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == tool.EXIT_DAY_RETRY == 5 and out["exit"] == 5 and out["ended"] == "retry" and out["blocked"] is False
+    assert out["retry_at"] == "2026-11-19T10:30:00+08:00" and not executed(env)
+    assert [c["args"][:2] for c in env.calls() if c["args"][0] == "buyin"] == [["buyin", "authors-square"]], "nothing asked after the wall"
+    state = day_state(env)
+    assert state["rate_retry"] == {"at": "2026-11-19T10:30:00+08:00", "why": state["ended"]["why"], "wall": "rate-limit",
+                                   "set_at": "2026-11-19T10:00:00+08:00", "used": False}
+    assert state["ended"]["kind"] == "retry" and state["ended"]["exit"] == 76 and "rate-limit — " in state["ended"]["why"]
+    assert state["plan"]["failed"] == "清单没出成：平台说停"
+    assert "- **10:30 自动再试一次**（今天只再试这一次；还被限流就等人看）" in report_md(env) and "今天不再发" not in report_md(env)
+    assert "· 10:30 自动再试一次（今天只再试这一次；还被限流就等人看）" in texts[0].splitlines() and "今天不再发" not in texts[0]
+    # a start before 10:30 (the worker's look): not one request, the state kept, the same code; told once already
+    env.log.unlink()
+    env.scenario(day_scenario(names))                          # (the platform would answer now: it is not asked)
+    clock.now = TEN.replace(minute=20)
+    before = day_state(env)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 5 and out["exit"] == 5 and out["blocked"] is True and out["retry_at"] == "2026-11-19T10:30:00+08:00"
+    assert env.calls() == [] and len(texts) == 1
+    after = day_state(env)
+    assert after["rate_retry"] == before["rate_retry"] and after["ended"] == before["ended"] and after["plan"] == before["plan"]
+    # at 10:30: marked used, then on as --resume would go: the list again, the cards inside the hours and caps
+    clock.now = TEN.replace(minute=30)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 0 and executed(env) == names and out["stopped"] == "今天能发的都发了" and out["ended"] == "done"
+    assert len([c for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]]) == 1, "the list step once more"
+    state = day_state(env)
+    assert state["rate_retry"]["used"] is True and state["rate_retry"]["by"] == "auto"
+    assert state["rate_retry"]["used_at"] == "2026-11-19T10:30:00+08:00" and state["plan"]["plan_id"] and state["undelivered"] == 0
+    assert len(texts) == 2 and not [l for l in texts[1].splitlines() if "自动再试" in l or "今天不再发" in l], "an ordinary report"
+    assert "自动再试" not in report_md(env) and "今天不再发" not in report_md(env)
+    assert "after_retry" not in state["ended"]
+
+
+def test_a_second_rate_limit_on_the_retry_ends_the_day_for_good_and_says_so(env, monkeypatch):  # noqa: F811
+    names = ids(2)
+    env.scenario(walled(names))
+    texts = told_texts(monkeypatch)
+    clock = Clock(TEN)
+    cfg = retry_config(env)
+    day_now(env, clock, "--relay-config", "x", config=cfg)
+    clock.now = TEN.replace(minute=31)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 76 and out["ended"] == "stopped" and not executed(env)
+    state = day_state(env)
+    assert state["ended"]["after_retry"] is True and state["rate_retry"]["used"] is True and state["rate_retry"]["by"] == "auto"
+    assert len(texts) == 2, "the same stop in the same words, yet another report: told"
+    assert texts[1].splitlines()[-1] == "· 今天不再发：自动再试过一次还是不行，要人看过，接着发用 day --resume"
+    assert "- **今天不再发**：自动再试过一次还是不行，要人看过；接着发：invite.py day --resume" in report_md(env)
+    assert "自动再试一次" not in texts[1]
+    # never a third: a later start waits for a person, as today; a person's --resume goes on
+    env.log.unlink()
+    clock.now = TEN.replace(minute=50)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 0 and out["blocked"] is True and env.calls() == [] and len(texts) == 2
+    env.scenario(day_scenario(names))
+    rc, out = day_now(env, clock, "--relay-config", "x", "--resume", config=cfg)
+    assert rc == 0 and executed(env) == names and day_state(env)["rate_retry"]["resumed_at"] == "2026-11-19T10:50:00+08:00"
+
+
+@pytest.mark.parametrize("case", ["verification", "untold", "login", "account", "late", "attempted-today", "sending-off"])
+def test_any_other_stop_waits_for_a_person_as_before(env, case):  # noqa: F811
+    names = ids(2)
+    clock = Clock(TEN)
+    cfg, expect = retry_config(env), 76
+    env.scenario(walled(names))
+    if case == "verification":
+        env.scenario(walled(names, said=DY_VERIFY))
+    elif case == "untold":                                     # (a 76 whose words name neither: not told apart)
+        env.scenario(walled(names, said="[RISK_CONTROL] authors-square page 1: the platform answered oddly"))
+    elif case in ("login", "account"):
+        expect = 77 if case == "login" else 79
+        env.scenario(walled(names, code=expect, said="[SESSION_EXPIRED] the answer came from a login page"))
+    elif case == "late":                                       # 19:01 + 30 min = 19:31: under 30 min before 20:00
+        clock = Clock(DAY.replace(hour=19, minute=1))
+    elif case == "attempted-today":                            # (a round by hand sent one this morning)
+        led = tool.Ledger(env.tmp / "ledger")
+        at = DAY.replace(hour=9, minute=30).isoformat(timespec="seconds")
+        led.append({"event": "attempt", "attempt": "h1", "aweme_id": "dy_hand01", "plan_id": "Phand", "at": at})
+        led.append({"event": "result", "attempt": "h1", "aweme_id": "dy_hand01", "sent": True, "outcome": "VERIFIED_SUCCESS", "at": at})
+    elif case == "sending-off":
+        cfg = day_config(env, rate_limit_retry_min=30)
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == expect and out["ended"] == "stopped" and "retry_at" not in out
+    assert "rate_retry" not in day_state(env) and "after_retry" not in day_state(env)["ended"]
+    assert "自动再试" not in report_md(env)
+    env.log.unlink()
+    clock.now += timedelta(minutes=40)
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 0 and out["blocked"] is True and env.calls() == [], "a later start sends nothing, asks nothing"
+
+
+def test_the_retry_needs_half_an_hour_left_in_the_hours_and_a_new_day_starts_fresh(env):  # noqa: F811
+    names = ids(2)
+    env.scenario(walled(names))
+    cfg = retry_config(env)
+    clock = Clock(DAY.replace(hour=19))
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 5 and out["retry_at"] == "2026-11-19T19:30:00+08:00", "19:30: exactly 30 minutes before 20:00"
+    # the next day: yesterday's retry is never run; the day starts fresh (and its own stop at 19:01 is not retried)
+    env.log.unlink()
+    clock.now = DAY.replace(hour=19, minute=1) + timedelta(days=1)
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 76 and "rate_retry" not in day_state(env, clock.now) and day_state(env)["rate_retry"]["used"] is False
+    env.log.unlink()
+    env.scenario(day_scenario(names))
+    clock.now = TEN + timedelta(days=2)
+    rc, out = day_now(env, clock, config=cfg)
+    assert rc == 0 and executed(env) == names and "rate_retry" not in day_state(env, clock.now)
+
+
+def test_a_wall_once_the_cards_go_out_is_not_retried(env):  # noqa: F811
+    """The list step went through; the first card's preview (no card attempted yet) or a later card meets a rate limit:
+    a wall while cards go out, as before."""
+    names = ids(3)
+    cfg = retry_config(env)
+    preview_rate = "[RISK_CONTROL] author-invite preview: rate-limit — HTTP 429 Too Many Requests"
+    for at, sent in ((0, []), (1, names[:1])):                 # (the second day sends the first day's plan's people)
+        env.scenario(day_scenario(names, exits={f"{names[at]}:preview": 76}, said={f"{names[at]}:preview": preview_rate}))
+        clock = Clock(TEN + timedelta(days=at))
+        rc, out = day_now(env, clock, config=cfg)
+        assert rc == 76 and out["ended"] == "stopped" and "rate_retry" not in day_state(env, clock.now), at
+        assert executed(env) == sent, at
+        env.log.unlink()
+
+
+def test_a_persons_resume_before_the_time_uses_the_retry_up(env, monkeypatch):  # noqa: F811
+    names = ids(2)
+    env.scenario(walled(names))
+    texts = told_texts(monkeypatch)
+    clock = Clock(TEN)
+    cfg = retry_config(env)
+    day_now(env, clock, "--relay-config", "x", config=cfg)
+    env.scenario(day_scenario(names))
+    clock.now = TEN.replace(minute=5)
+    rc, out = day_now(env, clock, "--relay-config", "x", "--resume", config=cfg)
+    assert rc == 0 and executed(env) == names
+    retry = day_state(env)["rate_retry"]
+    assert (retry["used"], retry["by"], retry["used_at"]) == (True, "resume", "2026-11-19T10:05:00+08:00")
+    # a rate limit in a person's later --replan is not tried again (cards went out today; the retry is used anyway)
+    env.scenario(walled(names))
+    rc, out = day_now(env, clock, "--relay-config", "x", "--resume", "--replan", config=cfg)
+    assert rc == 76 and out["ended"] == "stopped" and "after_retry" not in day_state(env)["ended"]
+    assert texts[-1].splitlines()[-1] == "· 今天不再发：要人看过，接着发用 day --resume", "a person resumed it: the usual words"
+
+
+def test_tell_again_no_send_and_replan_never_start_the_retry(env, monkeypatch):  # noqa: F811
+    names = ids(2)
+    env.scenario(walled(names))
+    answers = []
+    monkeypatch.setattr(tool, "admin_teller", lambda path, source: (lambda text: answers.pop(0) if answers else (True, "")))
+    clock = Clock(TEN)
+    cfg = retry_config(env)
+    answers[:] = [(False, "连不上机器人")]
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 5 and out["told"] is False
+    env.log.unlink()
+    env.scenario(day_scenario(names))
+    clock.now = TEN.replace(minute=10)
+    rc, out = day_now(env, clock, "--relay-config", "x", "--replan", config=cfg)
+    assert rc == 5 and out["blocked"] is True and env.calls() == [], "--replan before the time waits like a plain start"
+    assert out["told"] is True, "an untold report is told by a later run of the day, as before"
+    clock.now = TEN.replace(minute=45)                         # (past the retry's time)
+    rc, out = day_now(env, clock, "--relay-config", "x", "--tell-again", config=cfg)
+    assert rc == 0 and out == {"told": False, "pending": False} and env.calls() == []
+    rc, out = day_now(env, clock, "--no-send", config=cfg)
+    assert rc == 5 and out["blocked"] is True and env.calls() == [] and day_state(env)["rate_retry"]["used"] is False
+    rc, out = day_now(env, clock, config=cfg)                  # (the worker's next look: now it is the retry)
+    assert rc == 0 and executed(env) == names and day_state(env)["rate_retry"]["by"] == "auto"
+
+
+@pytest.mark.parametrize("where, code, said, retried", [
+    ("find", 76, JST_RATE, True),
+    ("find_stopped", 0, "第 2 页被限流，已停下：[10001]请求太频繁", True),
+    ("find", 76, "[RISK] 请先完成滑块验证", False),
+    ("find", 76, "[RISK] 被限流，请完成人机验证", False),
+    ("status", 76, "[RISK_CONTROL] author-invite-status: rate-limit — the platform said: 请求太频繁", True),
+    ("status", 76, "[RISK_CONTROL] author-invite-status: verification — redirect to a verification page", False),
+], ids=["jst-76-rate", "jst-find-stopped", "jst-verification", "jst-both-words", "dy-buttons-rate", "dy-buttons-verification"])
+def test_each_list_step_read_counts_by_its_command_lines_words(env, where, code, said, retried):  # noqa: F811
+    names = ids(2)
+    if where == "find_stopped":
+        env.scenario(day_scenario(names, find_stopped=said))
+    else:
+        env.scenario(walled(names, where=where, said=said, code=code))
+    rc, out = day_now(env, Clock(TEN), config=retry_config(env))
+    assert rc == (5 if retried else 76) and out["ended"] == ("retry" if retried else "stopped")
+    assert ("rate_retry" in day_state(env)) is retried and not executed(env)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python")
+def test_the_retry_runs_on_the_macs_python_3_9(env):  # noqa: F811
+    from test_creator_invite import TOOL
+    if datetime.now(BJT).hour >= 23:
+        pytest.skip("too close to midnight (Beijing time) for a retry 30 minutes later")
+    names = ids(2)
+    env.scenario(walled(names))
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE]},
+                           day={"count": 50, "send": True, "hours": [0, 24], "rate_limit_retry_min": 30})
+
+    def day():
+        return subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", cfg, "--ledger-dir", str(env.tmp / "ledger")],
+                              capture_output=True, text=True, timeout=120, env={**os.environ})
+    done = day()
+    assert done.returncode == 5, done.stderr
+    out = json.loads(done.stdout)
+    assert out["ended"] == "retry" and out["retry_at"] and "自动再试一次" in done.stderr
+    env.log.unlink()
+    done = day()
+    assert done.returncode == 5 and json.loads(done.stdout)["blocked"] is True and env.calls() == []

@@ -51,7 +51,7 @@
   "cli_lock_hold_seconds": 40,
   "_说明_relay_config": "worker 的 config.json：day 的日报、Windows 上 follow 的提醒经机器人发到管理员微信（Windows 的 .env 要 CLAUDE_RELAY_NOTIFY=on）；空着 = 只写文件",
   "relay_config": "",
-  "_说明_day": "invite.py day：每天一条命令。send 默认 false（只出清单、挑人、写日报）；运营确认了 README「挑人」那张表再打开",
+  "_说明_day": "invite.py day：每天一条命令。send 默认 false（只出清单、挑人、写日报）；运营确认了 README「挑人」那张表再打开。rate_limit_retry_min：出清单时命令行说是限流（不是验证码）、今天一张卡都还没试，过这么多分钟自己再试一次（今天只一次）；0 = 不再试、等人 --resume，要用就写 30 到 480",
   "day": {
     "send": false,
     "count": 300,
@@ -62,7 +62,8 @@
     "seen_days": 7,
     "seen_excluded_from": "",
     "advance_pages": true,
-    "also_plans": []
+    "also_plans": [],
+    "rate_limit_retry_min": 0
   },
   "_说明_picks": "day 挑人的门槛：默认就是 bin/make_only.py 的规则加 2026-11-19 人眼看时的规则（README「挑人」那张表）；不写的项用默认",
   "picks": {

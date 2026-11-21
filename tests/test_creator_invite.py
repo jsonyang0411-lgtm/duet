@@ -60,7 +60,7 @@ FAKE_NODE = textwrap.dedent("""\
     exits = scenario.get("exits", {})
     if args[:1] == ["goods-detail"]:
         code = exits.get("stock")
-        if code: sys.stderr.write("[RISK] 被限流\\n"); sys.exit(code)
+        if code: sys.stderr.write(scenario.get("said", {}).get("stock", "[RISK] 被限流") + "\\n"); sys.exit(code)
         style = opt["style-code"]
         skus = scenario["stock"].get(style)
         out({"command": "goods-detail", "styleCode": style, "found": skus is not None,
@@ -72,11 +72,11 @@ FAKE_NODE = textwrap.dedent("""\
         out({"platform": "DY", "no": opt["no"], "found": daren is not None, **({"daren": daren} if daren is not None else {})})
     if args[:2] == ["buyin", "authors-square"]:
         code = exits.get("square")
-        if code: sys.stderr.write("[WALL] 验证码\\n"); sys.exit(code)
+        if code: sys.stderr.write(scenario.get("said", {}).get("square", "[WALL] 验证码") + "\\n"); sys.exit(code)
         out({"site": "buyin", "command": "authors-square", "rows": scenario.get("square", [])})
     if args[:1] == ["find"]:
         code = exits.get("find")
-        if code: sys.stderr.write("[NOT_LOGGED_IN] 登录失效\\n"); sys.exit(code)
+        if code: sys.stderr.write(scenario.get("said", {}).get("find", "[NOT_LOGGED_IN] 登录失效") + "\\n"); sys.exit(code)
         lo, hi = int(opt.get("fans-min", 0)), int(opt.get("fans-max", 10 ** 12))
         rows = [r for r in scenario["creators"] if lo <= r["fansNum"] <= hi]
         start = (int(opt.get("page", 1)) - 1) * 20
