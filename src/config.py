@@ -266,6 +266,10 @@ class BotConfig:
     send_idle_sec: float = 3.0
     send_idle_max_wait_sec: float = 30.0
     send_keep_clipboard: str = "on"
+    # "on" (Windows, src/wechat/window_controller.py): only the wait of quiet sending (the two settings above) before a
+    # send or a screenshot takes the window: no focus hand-back, no clipboard restore, no chat window of its own, the
+    # activation as before.  With send_quiet on it changes nothing (that waits already).
+    send_wait_idle: str = "off"
     # How a picture or file is pasted (Windows): "file" pastes the file (a GIF stays
     # animated), "image" a still picture (for a WeChat that sends pasted files as files).
     sticker_paste: str = "file"
@@ -694,7 +698,7 @@ def _validate_config(kwargs: dict) -> None:
         )
 
     for send_setting in ("send_typing_delay", "send_quiet", "send_keep_clipboard", "send_queue", "send_verify_chat",
-                         "send_confirm"):
+                         "send_wait_idle", "send_confirm"):
         if kwargs.get(send_setting, "off") not in ("off", "on"):
             errors.append(f"{send_setting.upper()} must be off or on, got {kwargs.get(send_setting)}")
     send_idle_sec = kwargs.get("send_idle_sec", 3.0)
@@ -1058,6 +1062,7 @@ def load_config() -> BotConfig:
         "send_idle_sec": float(os.getenv("SEND_IDLE_SEC", "3")),
         "send_idle_max_wait_sec": float(os.getenv("SEND_IDLE_MAX_WAIT_SEC", "30")),
         "send_keep_clipboard": _parse_switch(os.getenv("SEND_KEEP_CLIPBOARD", "on")),
+        "send_wait_idle": _parse_switch(os.getenv("SEND_WAIT_IDLE", "off")),
         "sticker_paste": os.getenv("STICKER_PASTE", "file").strip().lower() or "file",
         "send_queue": _parse_switch(os.getenv("SEND_QUEUE", "off")),
         "send_verify_chat": _parse_switch(os.getenv("SEND_VERIFY_CHAT", "on")),

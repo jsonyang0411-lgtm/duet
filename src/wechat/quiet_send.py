@@ -14,6 +14,9 @@ with as little disturbance as it can:
 * it brings WeChat forward without the Alt key tap, and uses that only as a
   fallback.
 
+``SEND_WAIT_IDLE=on`` (with ``SEND_QUIET`` off) keeps only the first: the same
+wait for a pause before each send, everything else as without quiet sending.
+
 Every Windows call is in :class:`Win32Desktop`; the rest takes it as a
 parameter, so the logic is tested on any platform with a fake.
 """
@@ -54,6 +57,9 @@ class QuietSendSettings:
     idle_sec: float = 3.0
     idle_max_wait_sec: float = 30.0
     keep_clipboard: bool = True
+    # SEND_WAIT_IDLE: with quiet sending off, only its wait for a pause before a send takes the window (2026-11-21:
+    # a text typed while a person typed in WeChat never showed); nothing else of it.
+    wait_idle: bool = False
 
     @classmethod
     def from_config(cls, config) -> "QuietSendSettings":
@@ -62,6 +68,7 @@ class QuietSendSettings:
             idle_sec=float(getattr(config, "send_idle_sec", 3.0)),
             idle_max_wait_sec=float(getattr(config, "send_idle_max_wait_sec", 30.0)),
             keep_clipboard=getattr(config, "send_keep_clipboard", "on") == "on",
+            wait_idle=getattr(config, "send_wait_idle", "off") == "on",
         )
 
 

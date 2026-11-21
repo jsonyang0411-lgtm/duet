@@ -2,7 +2,7 @@
 
 > 商务微信号的网关（Claude 中转、达人副驾驶 / 微信边缘、管理员账号命令）— 完整代码架构与 API 参考文档
 > 生成日期: 2026-06-11
-> 2026-11-21 分支 `win-send-confirm`（核对发出去的字 `SEND_CONFIRM`（默认关，§2.50、功能D「发出去的字有没有出现」）：`WcdbBackend._type_text` 把窗口说打完了的每条字交给 `SendConfirm`，轮询从这个聊天读回这个号自己的那一行（`_saw_own_line`：见过没见过的行都看）就算出现了；读这个聊天满 `SEND_CONFIRM_SEC`（45 秒）还没看到（`_chat_read_back`：两次读之间超过 `CONFIRM_GAP_SEC` 的时间不算，过了点还要再读到 `CONFIRM_READS_AFTER` 次）：管理员自己的聊天里由后端再发（`_send_again`，最多 `SEND_CONFIRM_RESENDS` 次，不告诉发送钩子，最后一次也没出现一行 ERROR），别人的一行 WARNING、交给 `set_unconfirmed_hook`（`Bot._wire_send_confirm` → `UnshownTeller`：PRM 草稿的按编号说 `PrmService.unconfirmed_line`，别的按聊天名 `WcdbBackend.chat_name`，一小时最多 `UNSHOWN_TELLS_PER_HOUR` 句），从不再发给她；群的关键字过滤搬成模块级的 `GROUP_FILTER_KEYWORDS` / `_JOIN_PATTERN`（行为不变）；每周周报 `_complete`：平台数过的行数都读到了就算读全）
+> 2026-11-21 分支 `win-send-confirm`（核对发出去的字 `SEND_CONFIRM`（默认关，§2.50、功能D「发出去的字有没有出现」）：`WcdbBackend._type_text` 把窗口说打完了的每条字交给 `SendConfirm`，轮询从这个聊天读回这个号自己的那一行（`_saw_own_line`：见过没见过的行都看）就算出现了；读这个聊天满 `SEND_CONFIRM_SEC`（45 秒）还没看到（`_chat_read_back`：两次读之间超过 `CONFIRM_GAP_SEC` 的时间不算，过了点还要再读到 `CONFIRM_READS_AFTER` 次）：管理员自己的聊天里由后端再发（`_send_again`，最多 `SEND_CONFIRM_RESENDS` 次，不告诉发送钩子，最后一次也没出现一行 ERROR），别人的一行 WARNING、交给 `set_unconfirmed_hook`（`Bot._wire_send_confirm` → `UnshownTeller`：PRM 草稿的按编号说 `PrmService.unconfirmed_line`，别的按聊天名 `WcdbBackend.chat_name`，一小时最多 `UNSHOWN_TELLS_PER_HOUR` 句），从不再发给她；发之前等你停手 `SEND_WAIT_IDLE`（默认关）：`SEND_QUIET` 关着时只要它的 `IdleGate`（`QuietSendSettings.wait_idle`、`WeChatWindowController._wait_idle` / `_after_pause`，发送和截图之前等，别的照没有安静发送）；群的关键字过滤搬成模块级的 `GROUP_FILTER_KEYWORDS` / `_JOIN_PATTERN`（行为不变）；每周周报 `_complete`：平台数过的行数都读到了就算读全）
 > 2026-11-21 分支 `win-fix-1121`（没人起名的群按群编号认：`WcdbBackend._resolve_session_display_name` 不再拿会话行的 `last_sender_display_name`（群里最后说话的人）当群名，私聊照旧；`_resolve_groups` 的 `WECHAT_GROUPS` 名字匹配跳过没有群名的群（按编号的直接查找照旧）；`BossGroups._look_at_linked`：后端读过这个群（`group_read`）而 `group_name` 是空的，接手的群那一行记的群名清掉（一行 INFO，只有编号前 8 位），没读过时空的不动）；管理员通知（`CLAUDE_RELAY_NOTIFY`）微信没收下每 `NOTIFY_RETRY_SEC`（60 秒）再试、排进来满 `NOTIFY_KEEP_SEC`（2 小时）才丢，晚了 `NOTIFY_LATE_SEC`（10 分钟）以上才发出去的第一行说晚了几分钟（`ClaudeRelay._send_notices`，`NOTIFY_TRIES` 去掉）；每周周报：漏斗最后一步是这一周的寄样单（机器人建的 + 手动建的）、聚水潭同步在跑时不再怪它、列表没读全时印平台数的行数（不是金额）、「Mac 写了」改成「写了」、follow 超过 6 小时没跑时第 1 段和微信里说出来（§2.49）
 > 2026-11-21 分支 `win-noname-group`（群还没有群名：机器人接手的群在微信里没有群名时管理员微信里说一次、有了群名再说一次（`BossGroups._noname_notices` / `group_named` / `group_read` / `unnamed` / `_noname_state`，prm_meta `groups_noname`，`NONAME_TAG` 的话跟扫描的话一起排队）；新开关 `PRM_GROUP_NAME_WAIT_HOURS`（0–72 小时，默认 0 = 关）：批准了的群草稿在群没有群名时不交给后端、不算失败，`approved` 带 `meta.name_wait` 等着（`PrmService._waits_for_name` / `_still_waits` / `_send_failed`，`store.NAME_WAIT` / `name_waiting`，`PrmStore.supersede` 也顶掉它，`decide(drop)` 也收），等到了群名照常发、到点照 GROUP_NO_NAME 的话算没发出去；草稿通知和改稿问话多一行（`PrmService._noname_line`、`WechatReview(unnamed=)` / `_unnamed_line`），见功能 W 后面的「群还没有群名」）
 > 2026-11-20 分支 `win-stale-edit`（微信里审批草稿：「改 + 你的话」回一份已过时的草稿时照样把运营的话发出去：`PrmService.send_outdated` / `_newest_waiting` / `_outdated_files` / `_outdated_unheard` / `_redraft_outdated`，`WechatReview._outdated_answer` / `_outdated_edit` / `_outdated_refused` / `_stale_hint` / `_prior_edit` / `_outdated_told`、`wechat_review.outdated_edits`，合作单事件 `outdated_edit`、`on_result` 里没听到这句的任务的草稿等人（`OUTDATED_EDIT_HELD`），「1」回过时的草稿时说怎么办（`OUTDATED_HINT`），见功能 W「过时的草稿照「改」发」；群里等她那边说完再起草 `PRM_GROUP_SETTLE_SEC`（默认 0 = 关，0–300 秒）：`PrmService._settle_sec` / `_refresh_settling`、`service.settled_meta`，中转的 `submit(merge=)`、`RelayStore.append_pending(meta=)` / `edit_pending_meta`，见功能 W「群里等她那边说完再起草」）
@@ -151,8 +151,9 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `DECISION_TRACE_CONTENT_CHARS` | `int` | `120`（0=不记正文，0–1000） | `src/config.py` | `src/decision_trace.py`（登记达人的私聊另外被 `redact` 换掉） |
 | `SEND_TYPING_DELAY` | `str` | `"off"`（`off`/`on`） | `src/config.py` | `src/bot.py:run()` → `src/send/bubbles.py:configure_sender(typing=…)`、`SendQueue(typing=…)`：路由的回复（中转回执、管理员命令的回复）发之前按字数停 0.4–3.5 秒；中转结果、PRM / 边缘的发送直接调 `send_text`，不停 |
 | `SEND_QUIET` | `str` | `"off"` (`off`/`on`) | `src/config.py` | `src/wechat/wcdb_backend.py:__init__` → `QuietSendSettings.from_config()` → `WeChatWindowController(quiet=…)`（仅 Windows）：等用户停手再发、群有独立窗口时直接在里面发、不按 Alt 激活、发完把焦点和剪贴板还回去。`off` 时每一步和以前一样 |
-| `SEND_IDLE_SEC` | `float` | `3` (0–60；0=不等) | `src/config.py` | `src/wechat/quiet_send.py:IdleGate`：键盘鼠标静止满这么多秒才发 |
+| `SEND_IDLE_SEC` | `float` | `3` (0–60；0=不等) | `src/config.py` | `src/wechat/quiet_send.py:IdleGate`：键盘鼠标静止满这么多秒才发（`SEND_QUIET` 或 `SEND_WAIT_IDLE` 开着时） |
 | `SEND_IDLE_MAX_WAIT_SEC` | `float` | `30` (0–600) | `src/config.py` | 同上：最多等这么久，之后照发 |
+| `SEND_WAIT_IDLE` | `str` | `"off"` (`off`/`on`) | `src/config.py` | `QuietSendSettings.from_config()` 的 `wait_idle` → `WeChatWindowController(quiet=…)`（仅 Windows）：`SEND_QUIET` 关着时只要它等用户停手的那一步（同一个 `IdleGate`、`SEND_IDLE_SEC` / `SEND_IDLE_MAX_WAIT_SEC`），在每次发送（字、文件）和截图拿窗口之前（`_after_pause`）；不还焦点、不存不还剪贴板、不用独立的聊天窗口、激活照旧 `activate`。`SEND_QUIET=on` 时什么都不变（它本来就等）；关着和以前一模一样 |
 | `SEND_QUEUE` | `str` | `"off"` (`off`/`on`) | `src/config.py` | `src/wechat/wcdb_backend.py:__init__` → `SendQueue`：工作线程把回复交给发送线程就返回，打字延迟和安静发送的等待不再占住工作线程；开着时打字延迟不再把线程池加到 8 个 |
 | `SEND_VERIFY_CHAT` | `str` | `"on"` (`off`/`on`) | `src/config.py` | `src/wechat/wcdb_backend.py:_open_chat_check()`（win review F10）：发送、回复、截图在微信的搜索里回车打开第一条结果以后、粘贴之前，用 Windows OCR 读聊天区的标题（每次约 1 秒）：是机器人知道的**另一个**聊天（名字包含她的名字的人或群，在读的、会话列表里的、控制台私聊名单里的），或者要发私聊却打开了带人数的群，或者要发**群**（老板拉的群，功能 U）却打开了不带人数、读出来是机器人认识的私聊的标题（在读的、会话列表里的、控制台私聊名单里的私聊，按 `_ocr_key` 比：不管空格、大小写，OCR 读不出的表情不算；要发群「小美」、搜出来的是认识的联系人「小美美」；第二次审查 2026-10-31 F10），就不粘贴、返回带原因的 `SendRefused`（`WRONG_CHAT` / 群的是 `NOT_A_GROUP`；日志 WARNING 只写编号前 8 位和判断，没有名字，F12）；读不出、看不出是谁的照旧发（和以前一样；发群时：人数被 OCR 截掉一半的「小美合作群(3」照样算群的标题，不认识的标题（没见过的联系人、群自己的名字没读到人数、被「…」截断的）也照旧发），读屏幕本身失败（没装中文 OCR、窗口太小）10 分钟内不再试。默认开：只在明确认出是别的聊天时才拒发，平时多花约 1 秒；Windows 真机还没验证过读标题，见 CLAUDE.md 手动验证第 5 条 |
 | `SEND_CONFIRM` | `str` | `"off"` (`off`/`on`) | `src/config.py` | `src/wechat/wcdb_backend.py:__init__` → `SendConfirm()`（§2.50，仅 Windows 的 WCDB 后端）：窗口说打完了的每条字（`send_text`、路由回复的每个气泡 `_send_part`，经 `_type_text`）发到轮询在读的聊天、知道这个号的 wxid 时等着读回；读这个聊天满 45 秒没看到：管理员（`ADMIN_WXID`）自己的聊天里再发，最多再发 2 次（`_send_again`），发给别人的不再发，`Bot._wire_send_confirm` 的 `UnshownTeller` 在管理员的聊天里说一句（PRM 草稿的写编号，`PrmService.unconfirmed_line`）。文件、图片、表情不核对；关着时什么都不记、发送和以前一模一样 |
@@ -714,17 +715,18 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `navigate_to_chat(hwnd, group_name)` | 键盘导航到指定群聊 | `hwnd: int, group_name: str` | `bool` |
 | `send_message(hwnd, text, file_path=None)` | 键盘发送消息（Ctrl+A → Ctrl+V → Enter）：搜索结果上的回车把光标放进这个聊天的输入框，粘贴之前先在那里 Ctrl+A，粘贴替换掉输入框里原有的东西——微信给每个聊天留着输入框里的字，所以重试不会把上一次粘进去的那句再发一遍，运营在这个聊天里打了一半没发的字也不会跟着发出去（和独立窗口的 `_send_in_chat_window` 一样；文字和文件都这样）；有 `file_path` 时用 `_clipboard_file` 放图（放不上去就返回 `False`，不粘贴，免得把剪贴板里的旧文字再发一遍），粘贴后多等 `FILE_PASTE_DELAY` | `hwnd: int, text: str, file_path: str \| None` | `bool` |
 | `SendRefused(reason)` | 没有发（或者没去做）的发送返回的假值，`reason` 是给人看的原因（`wcdb_backend` 的拒发和这里 `check` 给的都是它） | `reason: str` | — |
-| `send_to_chat(group_name, text, max_retries=2, check=None)` | 完整发送管道(主入口)；经 `_run_send`：安静发送时外面包一层 `_begin_quiet`/`_end_quiet`，里面是 `_send_to_chat`；`check(hwnd)`：搜索打开聊天以后、粘贴之前问一次，返回 `SendRefused` 就不粘贴、不重试，把它返回（`SEND_VERIFY_CHAT`） | `group_name: str, text: str, max_retries: int, check` | `bool \| SendRefused` |
+| `send_to_chat(group_name, text, max_retries=2, check=None)` | 完整发送管道(主入口)；经 `_run_send`：安静发送时外面包一层 `_begin_quiet`/`_end_quiet`，只开 `SEND_WAIT_IDLE` 时外面是 `_after_pause`，里面是 `_send_to_chat`；`check(hwnd)`：搜索打开聊天以后、粘贴之前问一次，返回 `SendRefused` 就不粘贴、不重试，把它返回（`SEND_VERIFY_CHAT`） | `group_name: str, text: str, max_retries: int, check` | `bool \| SendRefused` |
 | `send_file_to_chat(group_name, path, max_retries=2, check=None)` | 发一个文件（中转的长结果、PRM 的素材、表情包气泡的图片）：同一条管道，粘贴的是文件；文件不存在直接返回 `False`；日志里的文字是 `[file] 文件名`；`check` 同上 | `group_name: str, path: str` | `bool \| SendRefused` |
-| `_run_send(group_name, text, max_retries, file_path=None, check=None)` | 两个入口共用：有没有安静发送；`check` 只在给了时才往下传 | 同上 | `bool \| SendRefused` |
+| `_run_send(group_name, text, max_retries, file_path=None, check=None)` | 两个入口共用：有没有安静发送（没有时 `_wait_idle` 是不是开着）；`check` 只在给了时才往下传 | 同上 | `bool \| SendRefused` |
 | `_send_to_chat(group_name, text, max_retries, file_path=None, check=None)` | 重试循环（原来的发送流程）；安静发送时每次先找群的独立窗口，找到就 `_send_in_chat_window`（独立窗口按标题找到，不用核对），否则主窗口搜索，激活用 `_activate_for_send`；`navigate_to_chat` 之后先问 `check(hwnd)`：给出 `SendRefused` 就记一条 send failure（「another chat is open」）、放回窗口、返回它；有 `file_path` 时 `send_message(..., file_path=)` | 同上 | `bool \| SendRefused` |
-| `capture_chat_media(group_name, check=None)` / `_capture_chat_media(group_name, check=None)` | 聊天区截图（存到 `data/vision_screenshots/`；中转 / 边缘找不到图片原图时用）；安静发送时同样等用户停手、事后还焦点；群有独立窗口时直接截它（`_conversation_bbox(sidebar=False)`，不搜索）；主窗口搜索以后 `check` 说是别的聊天就不截、返回空 | `group_name: str, check` | `str`（图片路径或空） |
+| `capture_chat_media(group_name, check=None)` / `_capture_chat_media(group_name, check=None)` | 聊天区截图（存到 `data/vision_screenshots/`；中转 / 边缘找不到图片原图时用）；安静发送时同样等用户停手、事后还焦点（只开 `SEND_WAIT_IDLE` 时只等用户停手：`_after_pause`）；群有独立窗口时直接截它（`_conversation_bbox(sidebar=False)`，不搜索）；主窗口搜索以后 `check` 说是别的聊天就不截、返回空 | `group_name: str, check` | `str`（图片路径或空） |
 | `find_chat_window(group_name)` | 找标题就是群名（可带"(人数)"）的微信独立聊天窗口（可见或最小化），记入 `_chat_windows`，这些窗口不会被当成主窗口（`find_hwnd`、`_adopt_foreground_hwnd`） | `group_name: str` | `int \| None` |
 | `describe_chat_windows(group_names)` | 安静发送时在启动日志里逐群说明有没有独立窗口 | `group_names: list[str]` | `None` |
 | `_send_in_chat_window(hwnd, group_name, text, file_path=None)` | 独立窗口里发送（也可以是图）：激活 → 剪贴板 → Ctrl+A → Ctrl+V → Enter，没有切标签和搜索；之后恢复窗口原来的最小化/隐藏状态 | `hwnd, group_name, text` | `bool` |
 | `_bring_forward(hwnd)` | 不按 Alt 的激活（`Win32Desktop.bring_forward`，AttachThreadInput）；不行再退回 `activate()` | `hwnd: int` | `bool` |
 | `_activate_for_send(hwnd)` | 安静发送中用 `_bring_forward`，否则 `activate` | `hwnd: int` | `bool` |
 | `_begin_quiet()` / `_end_quiet(session)` | 开始：`IdleGate.wait(alive)`（机器人停了返回 `None`，什么都不发），记下前台窗口和剪贴板；结束：确认微信处理完输入（`wait_until_processed`）→ `_return_focus` → `_restore_clipboard` → 记下自己的按键时间 | — | `QuietSession \| None` / `None` |
+| `_after_pause(act, stopped)` | `SEND_WAIT_IDLE`（`SEND_QUIET` 关着）：`IdleGate.wait(alive)`（机器人停了返回 `stopped`，什么都不打），再 `act()`，最后 `IdleGate.mark_own_input()`：机器人自己的按键（`keybd_event`）在 Windows 眼里也是输入，记下以后下一次发送不等它们，只等人在那之后的动作 | `act: Callable, stopped` | `act()` 的结果或 `stopped` |
 | `_return_focus(previous)` | 把焦点还给发送前的窗口；用户期间自己切到了别的（非微信）窗口就不动 | `previous: int` | `None` |
 | `_restore_clipboard(session, processed)` | 微信确认过、且剪贴板序号还是自己写的那个时，放回原剪贴板 | — | `None` |
 | `_clipboard_text(text, hwnd)` | 发送流程写剪贴板的唯一入口：普通模式就是 `_set_clipboard(text)`；安静发送时加 `private=True`，并记下目标窗口和剪贴板序号 | `text: str, hwnd: int` | `None` |
@@ -979,7 +981,7 @@ grep "文件名" CODEBASE_REFERENCE.md
 
 | 名称 | 描述 | 返回值 |
 |---|---|---|
-| `QuietSendSettings(enabled, idle_sec, idle_max_wait_sec, keep_clipboard)` / `.from_config(config)` | 四个设置；`config` 为 `None` 时全是默认（关闭） | `QuietSendSettings` |
+| `QuietSendSettings(enabled, idle_sec, idle_max_wait_sec, keep_clipboard, wait_idle)` / `.from_config(config)` | 五个设置（`wait_idle`：`SEND_WAIT_IDLE`，只在 `enabled` 假时有用）；`config` 为 `None` 时全是默认（关闭） | `QuietSendSettings` |
 | `QuietSession` | 一次安静发送要还原的东西：`previous_foreground`、`clipboard`（`None`=没存）、`clipboard_sequence`（自己最后一次写入后的序号）、`target_hwnd` | — |
 | `title_names_chat(title, chat_name)` | 窗口标题是不是这个聊天：完全相同，或后面带"(人数)"/"（人数）" | `bool` |
 | `keep_clipboard_format(fmt)` | 能按字节保存的剪贴板格式（GDI 句柄类和私有格式不行；CF_BITMAP 由系统从 CF_DIB 重建） | `bool` |
@@ -2477,6 +2479,18 @@ send_to_chat(group_name, text)
 ```
 
 剩余风险：如果微信回应了 WM_NULL 却在 0.3 秒后才处理粘贴，粘出去的会是用户原来的剪贴板内容；不想冒这个险就设 `SEND_KEEP_CLIPBOARD=off`。
+
+`SEND_WAIT_IDLE=on`、`SEND_QUIET=off`（2026-11-21：有人在这台电脑的微信里打字时打进去的字没出现）：只要上面的第一步。
+
+```
+send_to_chat / send_file_to_chat / capture_chat_media
+  └── _after_pause(act)
+        ├── IdleGate.wait(alive) — 同一个门、同两个设置；机器人停了 → 什么都不打
+        ├── act() — _send_to_chat / _capture_chat_media，和没有安静发送时一模一样（activate、主窗口的搜索、普通的剪贴板）
+        └── IdleGate.mark_own_input() — 机器人自己的按键（keybd_event）Windows 也算输入：下一次只等人在那之后的动作
+```
+
+等的时候拿着后端的窗口锁（和 `SEND_QUIET` 一样）：别的发送排在后面。连着发几条（分几条发、发完字再发文件）：后面那条只在人动过键盘鼠标以后才等，自己的按键不算；人一直在打字时每条最多等 `SEND_IDLE_MAX_WAIT_SEC`。
 
 #### 发出去的字有没有出现（`SEND_CONFIRM`，默认关，2026-11-21）
 
@@ -5286,6 +5300,7 @@ SEND_TYPING_DELAY=off                          # 路由的回复发之前按字�
 SEND_QUIET=off                                 # Windows：等用户停手再发、独立窗口直接发、发完还焦点和剪贴板
 SEND_IDLE_SEC=3                                # 键鼠静止多少秒才发（0=不等）
 SEND_IDLE_MAX_WAIT_SEC=30                      # 最多等多久，之后照发
+SEND_WAIT_IDLE=off                             # Windows：SEND_QUIET 关着时只要它的等你停手（上面两项），别的照旧
 SEND_KEEP_CLIPBOARD=on                         # 开 SEND_QUIET 时把用户的剪贴板放回去
 SEND_VERIFY_CHAT=on                            # Windows：搜索打开聊天后用 OCR 读标题，是别的聊天（发群时：不带人数、读出来是认识的私聊）就不粘贴（读不出、不认识的照旧发）
 SEND_CONFIRM=off                               # Windows：发出去的字等机器人从聊天里读回；45 秒没出现：管理员自己的聊天里再发（最多 2 次），别人的不再发、告诉管理员

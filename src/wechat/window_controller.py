@@ -340,10 +340,14 @@ class WeChatWindowController:
         self._cache_ttl: float = 30.0  # seconds
         # SEND_QUIET (see quiet_send.py).  Off: every step stays as it was.
         self._quiet = quiet if quiet is not None and quiet.enabled else None
-        self._desktop = desktop if desktop is not None else (Win32Desktop() if self._quiet else None)
+        # SEND_WAIT_IDLE with SEND_QUIET off: only quiet sending's wait for a pause (_wait_for_pause), the same gate
+        # and settings; no session (activation, own chat windows, focus and clipboard as without it)
+        self._wait_idle = self._quiet is None and quiet is not None and quiet.wait_idle
+        gated = self._quiet or (quiet if self._wait_idle else None)
+        self._desktop = desktop if desktop is not None else (Win32Desktop() if gated else None)
         self._idle_gate = (
-            IdleGate(self._desktop, self._quiet.idle_sec, self._quiet.idle_max_wait_sec)
-            if self._quiet else None
+            IdleGate(self._desktop, gated.idle_sec, gated.idle_max_wait_sec)
+            if gated else None
         )
         self._session: QuietSession | None = None
         # Chats open in their own window; never taken for the main window.
@@ -1099,6 +1103,9 @@ class WeChatWindowController:
                   file_path: str | None = None, check=None) -> bool:
         extra = {"check": check} if check is not None else {}
         if self._quiet is None:
+            if self._wait_idle:                    # SEND_WAIT_IDLE: the person's pause first, then as ever
+                return self._after_pause(
+                    lambda: self._send_to_chat(group_name, text, max_retries, file_path=file_path, **extra), False)
             return self._send_to_chat(group_name, text, max_retries, file_path=file_path, **extra)
         session = self._begin_quiet()
         if session is None:
@@ -1303,6 +1310,23 @@ class WeChatWindowController:
                     self.get_foreground_info())
         return self.activate(hwnd)
 
+    def _after_pause(self, act, stopped):
+        """SEND_WAIT_IDLE (SEND_QUIET off): ``act()`` once keyboard and mouse were idle for SEND_IDLE_SEC (at most
+        SEND_IDLE_MAX_WAIT_SEC: then anyway), as quiet sending waits, and nothing else of it.  ``stopped`` when the bot
+        stopped while waiting (nothing typed).  The bot's own key presses are input to Windows too (keybd_event moves
+        GetLastInputInfo): marked after ``act`` (``mark_own_input``), so the next send does not wait for them, only for
+        what a person did since."""
+        if not self._idle_gate.wait(alive=self.alive):
+            logger.info("Bot stopped while waiting for the user to pause; nothing sent")
+            return stopped
+        try:
+            return act()
+        finally:
+            try:
+                self._idle_gate.mark_own_input()
+            except Exception:
+                pass
+
     def _begin_quiet(self) -> QuietSession | None:
         """Wait for the user to pause, then note what the send will change."""
         if not self._idle_gate.wait(alive=self.alive):
@@ -1380,6 +1404,8 @@ class WeChatWindowController:
         if not group_name:
             return ""
         if self._quiet is None:
+            if self._wait_idle:                    # SEND_WAIT_IDLE: the search types the chat's name too
+                return self._after_pause(lambda: self._capture_chat_media(group_name, check), "")
             return self._capture_chat_media(group_name, check)
         session = self._begin_quiet()
         if session is None:

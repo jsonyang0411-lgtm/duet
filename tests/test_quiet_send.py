@@ -393,13 +393,16 @@ class MainWindowScreen:
         return True
 
 
-@pytest.fixture(params=["SEND_QUIET=off", "SEND_QUIET=on"])
+@pytest.fixture(params=["SEND_QUIET=off", "SEND_QUIET=on", "SEND_WAIT_IDLE=on"])
 def screen(rig, monkeypatch, request):
-    """A send through the main window's search: with SEND_QUIET=off (the default; activate) and
-    with a quiet send to a chat that has no window of its own (the key-free activation)."""
+    """A send through the main window's search: with SEND_QUIET=off (the default; activate), with
+    a quiet send to a chat that has no window of its own (the key-free activation), and with only
+    SEND_WAIT_IDLE (the wait for a pause, then as with SEND_QUIET=off; the user is idle here)."""
     del rig.windows[OWN]
     if request.param == "SEND_QUIET=off":
         rig.controller._quiet = rig.controller._idle_gate = None
+    elif request.param == "SEND_WAIT_IDLE=on":
+        rig.controller._quiet, rig.controller._wait_idle = None, True
     screen = MainWindowScreen(rig)
     monkeypatch.setattr(wc, "send_combo", screen.combo)
     monkeypatch.setattr(wc, "press_key", screen.press)
@@ -441,6 +444,87 @@ def test_a_file_replaces_what_the_chats_input_box_holds_too(screen, tmp_path):
     screen.boxes["读书群"] = "我先打了一半"
     assert screen.rig.controller.send_file_to_chat("读书群", str(picture)) is True
     assert screen.sent == [("读书群", "<文件 表情.png>")]
+
+
+# ── SEND_WAIT_IDLE: only the wait for a pause (2026-11-21) ──────────────────
+
+def test_wait_idle_is_off_by_default_read_from_the_config_and_checked():
+    assert BotConfig().send_wait_idle == "off" and load().send_wait_idle == "off"
+    assert load(SEND_WAIT_IDLE="yes").send_wait_idle == "on"
+    with pytest.raises(RuntimeError, match="SEND_WAIT_IDLE"):
+        load(SEND_WAIT_IDLE="sometimes")
+    assert QuietSendSettings.from_config(BotConfig(send_wait_idle="on")) == QuietSendSettings(wait_idle=True)
+    from src.wechat.wcdb_backend import WcdbBackend
+    window = WcdbBackend(groups=["读书群"], config=BotConfig(send_wait_idle="on", send_idle_sec=2.0))._window
+    assert window._quiet is None and window._wait_idle is True and window._idle_gate is not None
+    assert window._idle_gate._idle_sec == 2.0 and window._idle_gate._max_wait_sec == 30.0
+    assert isinstance(window._desktop, Win32Desktop)
+    off = WeChatWindowController(quiet=QuietSendSettings())
+    assert off._wait_idle is False and off._idle_gate is None and off._desktop is None
+    both = WeChatWindowController(quiet=QuietSendSettings(enabled=True, wait_idle=True), desktop=FakeDesktop())
+    assert both._quiet is not None and both._wait_idle is False     # (SEND_QUIET waits already: nothing changes)
+
+
+@pytest.fixture
+def waiting(rig, monkeypatch):
+    """SEND_WAIT_IDLE on, SEND_QUIET off: the user types until 5 s (the gate on the test's clock), the
+    main window's search as without quiet sending (the group's own window is there, and never used)."""
+    controller = WeChatWindowController(quiet=QuietSendSettings(wait_idle=True), desktop=rig.desktop)
+    for name in ("_set_clipboard", "_validate_hwnd", "_foreground_matches", "_current_wechat_foreground_hwnd",
+                 "_capture_window_state", "_looks_like_blank_window", "_log_failure", "activate"):
+        monkeypatch.setattr(controller, name, getattr(rig.controller, name))
+    rig.desktop.last_input = rig.desktop.tick
+    clock = Clock(rig.desktop, user_stops_at=5.0)
+    controller._idle_gate = gate(rig.desktop, clock)
+    screen = MainWindowScreen(rig)
+    monkeypatch.setattr(wc, "send_combo", screen.combo)
+    monkeypatch.setattr(wc, "press_key", screen.press)
+    rig.activate.side_effect = screen.activate
+    rig.controller = controller
+    return SimpleNamespace(rig=rig, screen=screen, clock=clock, controller=controller)
+
+
+def test_wait_idle_waits_for_the_pause_then_sends_as_without_quiet_sending(waiting):
+    rig, controller = waiting.rig, waiting.controller
+    assert controller.send_to_chat("读书群", "你好") is True
+    assert 7.7 <= waiting.clock.now <= 8.5                  # (the user's last key just before 5 s, then 3 s of quiet)
+    assert waiting.screen.sent == [("读书群", "你好")]
+    assert rig.keys[0] == ("combo", CTRL, 0x32)              # (the search in the main window, not the group's own one)
+    assert rig.clip == [("读书群", False), ("你好", False)]   # (the clipboard as without quiet sending)
+    rig.activate.assert_called_with(MAIN)                     # (the activation as today)
+    assert rig.desktop.forwarded == [] and rig.desktop.reads == 0 and rig.desktop.written == []
+    assert rig.desktop.pings == []                            # (no focus hand-back, no clipboard put back)
+    assert controller._session is None
+
+
+def test_wait_idle_the_bots_own_keys_do_not_hold_up_the_next_send_but_the_users_do(waiting):
+    controller, clock, desktop = waiting.controller, waiting.clock, waiting.rig.desktop
+    assert controller.send_to_chat("读书群", "第一条") is True
+    waited = len(clock.sleeps)
+    desktop.last_input = desktop.tick                         # (the bot's own key presses, as Windows counts them)
+    controller._idle_gate.mark_own_input()                    # (what the send marked when it was done)
+    assert controller.send_to_chat("读书群", "第二条") is True
+    assert len(clock.sleeps) == waited                        # (no wait for its own keys)
+    desktop.tick += 500
+    desktop.last_input = desktop.tick                         # (the user moves the mouse)
+    clock.user_stops_at = clock.now + 1.0
+    assert controller.send_to_chat("读书群", "第三条") is True
+    assert len(clock.sleeps) > waited
+    assert [text for _, text in waiting.screen.sent] == ["第一条", "第二条", "第三条"]
+
+
+def test_wait_idle_a_stopped_bot_types_nothing_and_a_screenshot_waits_too(waiting, monkeypatch):
+    controller, rig = waiting.controller, waiting.rig
+    controller.alive = lambda: False
+    assert controller.send_to_chat("读书群", "你好") is False
+    assert controller.capture_chat_media("读书群") == ""
+    assert rig.keys == [] and rig.clip == []
+    controller.alive = lambda: True
+    taken = []
+    monkeypatch.setattr(controller, "_capture_chat_media",
+                        lambda name, check=None: taken.append((name, waiting.clock.now)) or "shot.png")
+    assert controller.capture_chat_media("读书群") == "shot.png"
+    assert taken and taken[0][1] >= 7.7                       # (after the user's pause)
 
 
 def test_a_window_of_another_program_or_a_hidden_one_is_not_a_chat_window(rig):

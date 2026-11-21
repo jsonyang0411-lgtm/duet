@@ -31,10 +31,14 @@ GROUPS: list[dict] = [
              "help": "每条发出前按长度等 0.4–3.5 秒。"},
             {"key": "SEND_QUIET", "type": "onoff", "default": "off", "label": "安静发送", "platform": WCDB_ONLY,
              "help": "等你停下键盘鼠标再发；单独弹出的聊天窗口直接输入；发完把焦点还给你原来的窗口。"},
+            {"key": "SEND_WAIT_IDLE", "type": "onoff", "default": "off", "label": "发之前等你停手", "platform": WCDB_ONLY,
+             "help": "只要安静发送的那一步：每次发之前等键盘鼠标停下（下面两项），别的照旧（不还焦点、不还剪贴板、不用单独弹出的聊天窗口）。"
+                     "开着安静发送时不用开（它本来就等）。"},
+            # (no "requires": they count with SEND_QUIET or SEND_WAIT_IDLE on, and a requirement is one key's value)
             {"key": "SEND_IDLE_SEC", "type": "float", "min": 0, "max": 60, "default": "3", "label": "等你停手多久", "unit": "秒",
-             "help": "0 = 不等。", "requires": [{"key": "SEND_QUIET", "is": "on", "text": "安静发送打开时才用"}]},
+             "help": "安静发送或「发之前等你停手」打开时才用。0 = 不等。"},
             {"key": "SEND_IDLE_MAX_WAIT_SEC", "type": "float", "min": 0, "max": 600, "default": "30", "label": "最多等多久", "unit": "秒",
-             "help": "到时间就照样发。", "requires": [{"key": "SEND_QUIET", "is": "on", "text": "安静发送打开时才用"}]},
+             "help": "安静发送或「发之前等你停手」打开时才用。到时间就照样发。"},
             {"key": "SEND_KEEP_CLIPBOARD", "type": "onoff", "default": "on", "label": "发完还原剪贴板",
              "help": "机器人的文字也不进 Win+V 剪贴板历史。", "requires": [{"key": "SEND_QUIET", "is": "on", "text": "安静发送打开时才用"}]},
             {"key": "SEND_QUEUE", "type": "onoff", "default": "off", "label": "排队发送", "platform": WCDB_ONLY,
