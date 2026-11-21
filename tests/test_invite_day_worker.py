@@ -323,6 +323,8 @@ def test_a_worker_restart_in_between_changes_nothing(worker, tmp_path, monkeypat
     worker.invite_day_tick(s, ("prm",), now=now, popen=tool.popen(now), mono=0.0)
     tool.alive.code = worker.INVITE_DAY_EXIT_RETRY
     with caplog.at_level(logging.INFO, logger="claude_relay.worker"):
+        caplog.clear()        # (only what follows counts: another test file may have left this logger at INFO, and
+        #                        the first start above would then be a second 「the day run started」 line)
         assert worker.invite_day_tick(s, ("prm",), now=now + 1, popen=tool.popen(now + 1), mono=0.0) == "ended"
         # the worker restarts: a new one reads invite-day.json (the tool's own state file keeps the retry itself)
         spec = importlib.util.spec_from_file_location("claude_relay_worker_day_again", ROOT / "tools/claude_relay/worker.py")
