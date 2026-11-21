@@ -1187,8 +1187,9 @@ def dy_rows(data: dict) -> dict:
                     "uid": str(r.get("authorId") or ""), "gmv": gmv, "gmv_text": gmv_text, "orders": orders,
                     "refund": refund})
     window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    count = _count(data.get("total"))
     return {"rows": out, "window": (str(window.get("begin") or ""), str(window.get("end") or "")),
-            "complete": data.get("complete") is not False, "count": _count(data.get("total")),
+            "complete": _complete(data.get("complete") is not False, out, count), "count": count,
             "orders_label": labels.get(order_key, "") if order_key else "",
             "gmv_label": labels.get("pay_gmv") or "成交金额"}
 
@@ -1203,6 +1204,13 @@ def _count(value) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return int(value)
+
+
+def _complete(flag: bool, rows: list, count: Optional[int]) -> bool:
+    """Is the list read whole?  The command line's own word, or the rows read are at least the platform's own count of
+    rows (``count``; 2026-11-21: 22 rows read of the 22 the platform counted came out as 「列表没读全」 because the command
+    line's flag was false).  An unknown count leaves the flag as it is."""
+    return bool(flag) or (count is not None and count >= 0 and len(rows) >= count)
 
 
 def xhs_rows(data: dict) -> dict:
@@ -1225,9 +1233,10 @@ def xhs_rows(data: dict) -> dict:
     date = data.get("date") if isinstance(data.get("date"), dict) else {}
     window = date.get("window") if isinstance(date.get("window"), dict) else {}
     paging = block.get("paging") if isinstance(block.get("paging"), dict) else {}
+    count = _count(paging.get("count"))
     return {"rows": out, "window": (str(window.get("start") or ""), str(window.get("end") or "")),
-            "complete": data.get("complete") is not False and paging.get("complete") is not False,
-            "count": _count(paging.get("count")), "orders_label": "支付订单数", "gmv_label": "支付金额"}
+            "complete": _complete(data.get("complete") is not False and paging.get("complete") is not False, out, count),
+            "count": count, "orders_label": "支付订单数", "gmv_label": "支付金额"}
 
 
 def mark_ours(ctx: Ctx, platform: str, rows: List[dict]) -> Optional[bool]:

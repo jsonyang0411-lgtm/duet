@@ -697,6 +697,31 @@ def test_sales_a_list_not_read_whole_says_the_platforms_count_of_rows_never_the_
     assert "列表没读全" not in "\n".join(complete.md)
 
 
+def test_sales_a_list_whose_rows_read_are_the_platforms_count_is_complete_whatever_the_flag_says(world):
+    """2026-11-21: 「列表没读全（平台说一共 22 位）」 while 22 rows were read (the command line's ``complete`` was false).
+    The platform's own count known and that many rows read (or more): complete, no such line; fewer rows, or no count:
+    the line stays."""
+    dy = dy_answer(DY_ROWS[:4], complete=False)
+    dy["total"] = 4                                                     # (the platform counts the 4 that were read)
+    xa = xhs_answer(XHS_ROWS)
+    xa["complete"] = False
+    xa["sections"][0]["blocks"][0]["paging"].update(complete=False)     # (its count is the rows read)
+    s = section(build(world, sections=["sales"], runner=FakeCli(dy=(0, dy, ""), xhs=(0, xa, "")))[0], "sales")
+    assert s.ok, s.why
+    assert (s.data["dy"]["complete"], s.data["xhs"]["complete"]) == (True, True)
+    assert "列表没读全" not in "\n".join(s.md)
+    dy["total"] = 3                                                     # (more rows than the platform counted: whole)
+    xa["sections"][0]["blocks"][0]["paging"].update(count=len(XHS_ROWS) + 1)   # (one row short: not whole)
+    s = section(build(world, sections=["sales"], runner=FakeCli(dy=(0, dy, ""), xhs=(0, xa, "")))[0], "sales")
+    assert (s.data["dy"]["complete"], s.data["xhs"]["complete"]) == (True, False)
+    md = "\n".join(s.md)
+    assert md.count("列表没读全") == 1 and f"- 列表没读全（平台说一共 {len(XHS_ROWS) + 1} 位）：合计只是读到的那些" in md
+    dy["total"] = None                                                  # (no count: the flag as it is)
+    s = section(build(world, sections=["sales"], runner=FakeCli(dy=(0, dy, ""), xhs=(0, xhs_answer(XHS_ROWS), "")))[0],
+                "sales")
+    assert s.data["dy"]["complete"] is False and "- 列表没读全：合计只是读到的那些" in "\n".join(s.md)
+
+
 def test_sales_of_one_platform_that_stops_and_the_other_still_goes_out(world):
     cases = [
         ((77, "", "[NOT_LOGGED_IN] the compass page asked to log in"), "平台没登录或登录失效（退出码 77）"),
