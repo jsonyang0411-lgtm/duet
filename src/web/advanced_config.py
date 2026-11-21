@@ -39,6 +39,9 @@ GROUPS: list[dict] = [
              "help": "机器人的文字也不进 Win+V 剪贴板历史。", "requires": [{"key": "SEND_QUIET", "is": "on", "text": "安静发送打开时才用"}]},
             {"key": "SEND_QUEUE", "type": "onoff", "default": "off", "label": "排队发送", "platform": WCDB_ONLY,
              "help": "所有消息由一个线程按顺序发，等待时不占住其他聊天。建议和安静发送、打字停顿一起开。"},
+            {"key": "SEND_CONFIRM", "type": "onoff", "default": "off", "label": "核对发出去的字", "platform": WCDB_ONLY,
+             "help": "每条字发出去以后，等机器人从聊天里读回自己的这一行；读这个聊天 45 秒还没看到：管理员自己的聊天里再发一次"
+                     "（最多再发 2 次），发给别人的不再发、在管理员的聊天里说一句（一小时最多 3 句）。文件和图片不核对。"},
             {"key": "STICKER_PASTE", "type": "enum", "options": ["file", "image"], "default": "file",
              "labels": {"file": "粘贴文件（GIF 能动）", "image": "粘贴静态图片"}, "label": "图片怎么粘贴", "platform": WCDB_ONLY,
              "help": "发图片时，微信把粘贴的文件当附件发的话，换成静态图片。"},

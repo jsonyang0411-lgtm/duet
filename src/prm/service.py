@@ -163,6 +163,11 @@ PART_LATE_SEC = 120          # a part of a reply in parts is written before its 
 OWN_FILE_SEC = 600           # an own picture/file this soon after the bot sent one is the bot's
 READ_BACK_SEC = 1800         # an own row handled this long ago and handed on again (same id) is no new line
 READ_BACK_ROWS = 500         # at most this many own rows a chat remembers
+# SEND_CONFIRM (src/wechat/send_confirm.py): a text typed into a chat that never showed belongs to the draft marked sent
+# (or still going out) to that chat from UNSHOWN_EARLY_SEC before it to UNSHOWN_LATE_SEC after (its files, paced, go
+# after its text: ``sent_at`` is when all of it went)
+UNSHOWN_EARLY_SEC = 5
+UNSHOWN_LATE_SEC = 600
 RETENTION_CHECK_SEC = 3600
 PLATFORM_LOST_GRACE_SEC = 1800   # an execution whose Mac went silent this long is given up on (red)
 PLATFORM_OPS = ("platform_execute", "platform_preview")
@@ -2747,6 +2752,44 @@ class PrmService:
         except Exception:
             logger.exception("PRM: a line about a group could not be sent to the admin's chat")
             return False
+
+    def unconfirmed_line(self, chat_id: str, text: str, sent_at: float) -> Optional[str]:
+        """SEND_CONFIRM (src/wechat/send_confirm.py ``UnshownTeller``): the admin's line about a text the WCDB backend
+        typed into ``chat_id`` at ``sent_at`` (this PC's time) that WeChat never showed, when it was a message of a
+        draft: one of its ``reply_parts`` (its words with the numbers put back, as ``_deliver`` sends them; compared as
+        the backend compares, ``same_text``) of a packet marked sent to that chat from UNSHOWN_EARLY_SEC before to
+        UNSHOWN_LATE_SEC after, or still going out.  「#12（小美）可能没发出去：…」 (her 称呼 as the admin's chat shows it,
+        ``WechatReview.creator_name``; a group's with 「· 群里「…」」).  The packet stays ``sent``: its outcome stays
+        ``sent_unconfirmed`` (its line was never read back), the console shows that.  None when it is no draft's (a
+        「稍等」, a relay result: the caller says it the plain way)."""
+        from ..wechat.send_confirm import UNSHOWN_TAIL, same_text, text_key
+        chat_id, key = str(chat_id or ""), text_key(text)
+        if not chat_id or not key:
+            return None
+        found = []
+        for packet in [*self._store.sent_since(chat_id, float(sent_at) - UNSHOWN_EARLY_SEC),
+                       *(p for p in self._store.packets((SENDING,), limit=20) if p["chat_id"] == chat_id)]:
+            at = packet.get("sent_at")
+            if at is not None and float(at) > float(sent_at) + UNSHOWN_LATE_SEC:
+                continue
+            final = packet["final_text"] if packet["final_text"] is not None else packet["text"]
+            if not str(final or "").strip():
+                continue
+            whole = pii.unmask(final, self._store.tokens(packet["party_id"]))
+            if any(same_text(text_key(part), key) for part in (*reply_parts(whole, self._reply_parts), whole)):
+                found.append(packet)
+        if not found:
+            return None
+        packet = min(found, key=lambda p: float(p.get("sent_at") or sent_at))   # (the one sent first after it)
+        party = self._store.party(packet["party_id"])
+        name = self.wechat_review.creator_name(party, packet["deal_id"]) if party is not None else "她"
+        meta = packet.get("meta") or {}
+        if is_group_packet(packet):
+            group = self.wechat_review.shown(meta.get("group_name") or "", party) or "群"
+            name = f"{name} · 群里「{group}」"
+        logger.info("PRM: packet %d: a message of it did not show in its chat (SEND_CONFIRM); the admin is told",
+                    packet["id"])
+        return f"#{packet['id']}（{name}）{UNSHOWN_TAIL}"
 
     def _auto_link_notice(self, kind: str, info: dict) -> str:
         """群自己接上 (BossGroups ``notice``): what the admin's chat is told about a group the scan looked at, laid

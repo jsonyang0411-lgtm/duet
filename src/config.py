@@ -275,6 +275,9 @@ class BotConfig:
     # "on" (WCDB backend): after WeChat's search opened a chat, its title is read from the screen (Windows
     # OCR) and nothing is pasted into another chat the bot knows of (a name inside another one).
     send_verify_chat: str = "on"
+    # "on" (WCDB backend, src/wechat/send_confirm.py): a text the window typed is awaited until the poll reads it back
+    # from its chat; one that never shows is sent again in the admin's own chat (ADMIN_WXID), told to the admin otherwise.
+    send_confirm: str = "off"
 
     # === Claude relay (src/relay) ===
     # "on": private messages from claude_relay_wxids (empty = ADMIN_WXID) that
@@ -690,7 +693,8 @@ def _validate_config(kwargs: dict) -> None:
             f"got {decision_trace_content_chars}"
         )
 
-    for send_setting in ("send_typing_delay", "send_quiet", "send_keep_clipboard", "send_queue", "send_verify_chat"):
+    for send_setting in ("send_typing_delay", "send_quiet", "send_keep_clipboard", "send_queue", "send_verify_chat",
+                         "send_confirm"):
         if kwargs.get(send_setting, "off") not in ("off", "on"):
             errors.append(f"{send_setting.upper()} must be off or on, got {kwargs.get(send_setting)}")
     send_idle_sec = kwargs.get("send_idle_sec", 3.0)
@@ -1057,6 +1061,7 @@ def load_config() -> BotConfig:
         "sticker_paste": os.getenv("STICKER_PASTE", "file").strip().lower() or "file",
         "send_queue": _parse_switch(os.getenv("SEND_QUEUE", "off")),
         "send_verify_chat": _parse_switch(os.getenv("SEND_VERIFY_CHAT", "on")),
+        "send_confirm": _parse_switch(os.getenv("SEND_CONFIRM", "off")),
         "claude_relay": _parse_switch(os.getenv("CLAUDE_RELAY", "off")),
         "claude_relay_token": os.getenv("CLAUDE_RELAY_TOKEN", "").strip(),
         "claude_relay_host": os.getenv("CLAUDE_RELAY_HOST", "0.0.0.0").strip() or "0.0.0.0",

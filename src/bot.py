@@ -249,6 +249,8 @@ class Bot:
         # 加百应达人微信 (PRM_FRIEND_ADD): its one add per confirmation goes through the admin handler's add_friend_checked
         # (the 添加好友 breaker) and waits while the auto-accept is paused; the admin's 待加达人 / 加达人 N / 不加达人 N
         self._wire_friend_adds(config, backend, admin_handler, prm)
+        # SEND_CONFIRM (src/wechat/send_confirm.py): a text that never showed in its chat is told to the admin
+        self._wire_send_confirm(config, backend, prm)
         admin_handler.set_status(lambda: self._status_lines(router, relay, prm, edge))
 
         # ── 6. Health monitor ───────────────────────────────────
@@ -524,6 +526,28 @@ class Bot:
         answers = getattr(prm, "friend_add_wechat", None)
         if answers is not None and answers.on:
             admin_handler.set_friend_add_answers(answers)
+
+    @staticmethod
+    def _wire_send_confirm(config, backend, prm):
+        """SEND_CONFIRM (src/wechat/send_confirm.py): the backend's unconfirmed hook tells the admin's own chat, in one
+        line, of a text for anyone else that never showed (``UnshownTeller``: a PRM draft's by its number,
+        ``PrmService.unconfirmed_line``; anything else by the chat's name, ``backend.chat_name``), never sending it
+        again.  The admin's own chat's texts are sent again by the backend itself (it knows ADMIN_WXID and its send
+        path: a re-send is a send of its own, told to nobody as a new one).  Returns the teller, or None while the switch
+        is off or the backend does not read its sends back (only the WCDB backend does)."""
+        if getattr(config, "send_confirm", "off") != "on":
+            return None
+        setter = getattr(backend, "set_unconfirmed_hook", None)
+        if not callable(setter):
+            logger.info("SEND_CONFIRM: this WeChat backend does not read its sends back; nothing is confirmed")
+            return None
+        from .wechat.send_confirm import UnshownTeller
+        teller = UnshownTeller(str(getattr(config, "admin_wxid", "") or ""), backend.send_text,
+                               name_of=getattr(backend, "chat_name", None),
+                               draft_line=getattr(prm, "unconfirmed_line", None) if prm is not None else None,
+                               admin_ok=getattr(prm, "admin_chat_ok", None) if prm is not None else None)
+        setter(teller.tell)
+        return teller
 
     @staticmethod
     def _admin_notifier(config, backend):

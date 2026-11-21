@@ -27,6 +27,7 @@ from .base import AbstractWeChatBackend, MessageCallback
 from .burst import MessageBurstBuffer
 from .wcdb_client import WcdbCallError, WcdbNativeClient
 from .quiet_send import QuietSendSettings
+from .send_confirm import SEND_CONFIRM_RESENDS, SEND_CONFIRM_SEC, Pending, SendConfirm
 from .window_controller import SendRefused, WeChatWindowController
 from .helpers import DedupSet, format_nontext_content, normalize_msg_type
 from src.pii import mask_pii
@@ -76,6 +77,10 @@ OCR_SENDER = "OCR群友"
 APPMSG_TYPE = 49
 QUOTE_APPMSG_SUBTYPE = 57
 _HEX_BLOB_RE = re.compile(r"^[0-9a-fA-F]{80,}$")
+# A group's line (not a watched group's) with one of these words is left out as WeChat's notice (``_standardize``):
+# SEND_CONFIRM never awaits a text with them in such a group (it would never be read back).
+GROUP_FILTER_KEYWORDS = ("修改群名", "退出了群聊", "撤回了一条消息", "被移除", "开启了朋友验证", "邀请", "移出了群聊")
+_JOIN_PATTERN = re.compile(r'"([^"]+)"(?:通过[^"]*)?加入了群聊')
 _MEDIA_MD5_RE = re.compile(r"\bmd5=[\"']([0-9a-fA-F]{16,64})[\"']")
 _PICTURE_FIELD_LOGS = [0]       # how many picture messages have had their field names logged
 _SPECIAL_PRIVATE_TALKERS = {
@@ -604,6 +609,12 @@ class WcdbBackend(AbstractWeChatBackend):
         # account's read back from a private chat with WeChat's time (``set_read_back_hook``)
         self._sent_hook = None
         self._read_back_hook = None
+        # SEND_CONFIRM (src/wechat/send_confirm.py): each text the window typed into a chat the poll reads is awaited
+        # until its own line is read back; one that never shows is sent again in the admin's own chat, else told
+        # (``set_unconfirmed_hook``).  Off: None, nothing remembered, every send as before.
+        self._confirm: Optional[SendConfirm] = (
+            SendConfirm() if str(getattr(config, "send_confirm", "off") or "off") == "on" else None)
+        self._unconfirmed_hook = None
         self._db_failures = 0          # database reads failed in a row (the WeChat edge's state)
         # This poll cycle's chat reads: [made, answered with an error code] (_read_messages); every one
         # failing is a failed read of the database (_poll_cycle).  And the chats whose reads fail while
@@ -829,6 +840,8 @@ class WcdbBackend(AbstractWeChatBackend):
             if self._send_queue is not None:
                 # Let a send in progress finish (it gives back focus and clipboard).
                 self._send_queue.stop(timeout=15.0)
+            if self._confirm is not None:
+                self._confirm.clear()                     # (SEND_CONFIRM: a restart forgets what was awaited)
             if self._client:
                 self._client.close()
         logger.info("WcdbBackend stopped.")
@@ -856,8 +869,17 @@ class WcdbBackend(AbstractWeChatBackend):
             return refused
 
         with self._window_lock:
-            sent = self._send_and_confirm(chat_name, chat_id, content)
-            self._tell_sent(chat_id, content, sent)      # (in the lock: the hook hears the sends in their order)
+            return self._type_text(chat_name, chat_id, content)
+
+    def _type_text(self, name: str, chat_id: str, text: str):
+        """One text typed into a chat, under the window lock (``send_text``, a route reply's bubble ``_send_part``): told
+        to the sent hook (in the lock: it hears the sends in their order), and with SEND_CONFIRM awaited until the poll
+        reads it back from its chat (``_await_read_back``)."""
+        started = self._confirm.now() if self._confirm is not None else 0.0
+        sent = self._send_and_confirm(name, chat_id, text)
+        self._tell_sent(chat_id, text, sent)
+        if sent:
+            self._await_read_back(chat_id, text, started)
         return sent
 
     def send_file(self, chat_id: str, path: str) -> bool:
@@ -1397,6 +1419,8 @@ class WcdbBackend(AbstractWeChatBackend):
                 break
             self._poll_group(group_name, talker, callback)
         self._flush_due_bursts(callback)
+        if self._confirm is not None:
+            self._confirm.keep_chats(self._chat_names)   # (a chat read no more: what it awaited is never reported)
         made, failed = self._reads
         if made and failed == made:
             # Not one chat could be read: the database cannot be (a stale handle answers every call
@@ -1460,6 +1484,127 @@ class WcdbBackend(AbstractWeChatBackend):
                  float(standardized.get("timestamp") or 0))
         except Exception:
             logger.exception("The read-back hook failed; polling goes on")
+
+    # ── SEND_CONFIRM: did a typed text show in its chat? (src/wechat/send_confirm.py) ──
+
+    def set_unconfirmed_hook(self, hook) -> None:
+        """``hook(chat_id, text, sent_at)`` hears, once, each text the window typed (``send_text``, a route reply's
+        bubble) that its chat never showed (SEND_CONFIRM on: not read back while the chat was read for SEND_CONFIRM_SEC;
+        ``sent_at``: this PC's time of its first send).  The admin's own chat's are first sent again here
+        (SEND_CONFIRM_RESENDS) and told only when none of them showed.  Called in a worker thread (it may send)."""
+        self._unconfirmed_hook = hook
+
+    def chat_name(self, chat_id: str) -> str:
+        """The name the bot knows a chat by ("" for none), quietly (no log): a chat read, else one of the last session
+        list (the admin's line about a text that did not show, src/wechat/send_confirm.py ``UnshownTeller``)."""
+        chat_id = str(chat_id or "")
+        name = self._chat_names.get(chat_id) or self._session_names.get(chat_id) or ""
+        return "" if name == chat_id else str(name)
+
+    def _admin_chat(self) -> str:
+        """ADMIN_WXID's own private chat ("" when none, or a group's id)."""
+        admin = str(getattr(self._config, "admin_wxid", "") or "").strip()
+        return "" if admin.endswith("@chatroom") else admin
+
+    def _await_read_back(self, chat_id: str, text: str, started: float, *, sent_at: Optional[float] = None,
+                         tries: int = 1) -> None:
+        """SEND_CONFIRM: a text the window reports as typed into ``chat_id`` (its send began at ``started``, the
+        confirm's clock) is awaited until its line is read back, when it can be: the bot runs, this account's wxid is
+        known (its own lines are told by it), and the poll reads the chat (a private chat it reads, a group WECHAT_GROUPS
+        names or a watched one).  Not in a group the poll does not watch when the text has words its keyword filter
+        drops (GROUP_FILTER_KEYWORDS, a join line: never read back): taken as shown.  A group's line is compared as the
+        poll reads it (WCDB's ``wxid_…:`` prefix taken off)."""
+        confirm = self._confirm
+        chat_id = str(chat_id or "")
+        if confirm is None or not self._running or not self.own_wxid() or chat_id not in self._chat_names:
+            return
+        key_text = text
+        if self._chat_is_group.get(chat_id, chat_id.endswith("@chatroom")):
+            if not self._is_watched(chat_id) and (any(word in text for word in GROUP_FILTER_KEYWORDS)
+                                                  or _JOIN_PATTERN.search(text)):
+                return
+            key_text = _strip_wechat_group_sender_prefix(text)
+        confirm.await_read_back(chat_id, text, started, sent_at=time.time() if sent_at is None else sent_at,
+                                tries=tries, key_text=key_text)
+
+    def _saw_own_line(self, talker: str, standardized: dict, my_wxid: str) -> None:
+        """SEND_CONFIRM: a row of a poll (seen before or not) that is this account's own text line: it confirms an
+        awaited text with its words (``SendConfirm.saw_own_line``)."""
+        if (my_wxid and int(standardized.get("msg_type", 0) or 0) == 1
+                and self._line_is_own(standardized, my_wxid)):
+            self._confirm.saw_own_line(talker, str(standardized.get("message_id") or ""),
+                                       str(standardized.get("content") or ""))
+
+    def _chat_read_back(self, talker: str) -> None:
+        """SEND_CONFIRM: ``talker`` was read just now (its poll is healthy): the clocks of its awaited texts run, and one
+        that did not show in time is reported (``_not_shown``).  Nothing while the bot stops."""
+        confirm = self._confirm
+        if confirm is None or not self._running:
+            return
+        for pending in confirm.chat_read(talker):
+            self._not_shown(pending)
+
+    def _not_shown(self, pending: Pending) -> None:
+        """A text not read back in time (the poll thread): one WARNING line (the chat id's first 8 characters, the
+        text's length, never the text).  The admin's own chat's: sent again (``_send_again``, SEND_CONFIRM_RESENDS at
+        most), an ERROR line after the last; anything else: told to the unconfirmed hook, never sent again (both in a
+        worker thread: a send takes seconds)."""
+        chat, chars = pending.chat, len(pending.text)
+        if chat == self._admin_chat():
+            if pending.tries <= SEND_CONFIRM_RESENDS:
+                logger.warning("SEND_CONFIRM: %d chars sent to the admin's chat (%s…) did not show there within %d s; "
+                               "sent again (%d of %d)", chars, chat[:8], SEND_CONFIRM_SEC, pending.tries,
+                               SEND_CONFIRM_RESENDS)
+                self._in_worker(self._send_again, pending)
+                return
+            logger.error("SEND_CONFIRM: %d chars for the admin's chat (%s…) did not show there after %d sends; "
+                         "given up", chars, chat[:8], pending.tries)
+        else:
+            logger.warning("SEND_CONFIRM: %d chars sent to %s… did not show in the chat within %d s; not sent again",
+                           chars, chat[:8], SEND_CONFIRM_SEC)
+        self._in_worker(self._tell_unconfirmed, pending)
+
+    def _in_worker(self, fn, *args) -> None:
+        """``fn(*args)`` in the callback pool (never in the poll thread); nothing while the bot stops."""
+        pool = self._pool
+        if pool is None or not self._running:
+            return
+        try:
+            pool.submit(fn, *args)
+        except RuntimeError:                        # (the pool shut down meanwhile: the bot stops)
+            pass
+
+    def _send_again(self, pending: Pending) -> None:
+        """A text for the admin's own chat that did not show, typed again (the same text; a worker thread).  Never told
+        to the sent hook: 微信里审批草稿 noted it when it first went out, and its read-back now is that one's, as a
+        notification that came late (src/prm/wechat_review.py ``note_read_back``).  Awaited as a send is, one try
+        more; a window that cannot type it is a try too.  None typed: ERROR, and the hook hears it."""
+        tries = pending.tries
+        while self._running and tries <= SEND_CONFIRM_RESENDS:
+            tries += 1
+            name, refused = self._window_target(pending.chat)
+            if refused is not None:
+                break
+            with self._window_lock:
+                started = self._confirm.now()
+                sent = self._send_and_confirm(name, pending.chat, pending.text)
+                if sent:
+                    self._await_read_back(pending.chat, pending.text, started, sent_at=pending.sent_at, tries=tries)
+                    return
+        if not self._running:
+            return
+        logger.error("SEND_CONFIRM: %d chars for the admin's chat (%s…) could not be sent again; given up",
+                     len(pending.text), pending.chat[:8])
+        self._tell_unconfirmed(pending)
+
+    def _tell_unconfirmed(self, pending: Pending) -> None:
+        hook = self._unconfirmed_hook
+        if hook is None:
+            return
+        try:
+            hook(pending.chat, pending.text, pending.sent_at)
+        except Exception:
+            logger.exception("The unconfirmed hook failed")
 
     def own_wxid(self) -> str:
         """This WeChat account's wxid ("" when not known yet): ``myWxid``, the name of WeChat 4's data folder, which
@@ -3193,6 +3338,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if missed:
             self._hand_on_missed(group_name, talker, missed, callback)
         if not messages:
+            self._chat_read_back(talker)                 # (SEND_CONFIRM: read, and nothing in it)
             return
 
         is_group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
@@ -3216,6 +3362,10 @@ class WcdbBackend(AbstractWeChatBackend):
             newest = ts if newest is None else max(newest, ts)
 
             msg_id = standardized["message_id"]
+            if self._confirm is not None:
+                # SEND_CONFIRM: every own text line read, seen before or not (one marked seen by a re-open's priming,
+                # an OCR stretch's backlog), confirms a text awaited in this chat
+                self._saw_own_line(talker, standardized, my_wxid)
             if msg_id in known:
                 if recallable and msg_id in recallable:
                     recall = self._recall_in_place(talker, standardized, now)
@@ -3263,6 +3413,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 self._dispatch_message(ready, callback)
         if tracked and newest is not None:
             self._note_read(talker, newest)
+        self._chat_read_back(talker)                     # (SEND_CONFIRM: this chat was read)
 
     def _flush_due_bursts(self, callback: MessageCallback) -> None:
         """Dispatch message bursts that have gone quiet long enough."""
@@ -3388,9 +3539,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if refused is not None:
             return refused
         with self._window_lock:
-            sent = self._send_and_confirm(name, talker, text)
-            self._tell_sent(talker, text, sent)          # (in the lock: the hook hears the sends in their order)
-        return sent
+            return self._type_text(name, talker, text)
 
     def _send_file_part(self, group_name: str, talker: str, path: str) -> bool:
         """One sticker picture, under the window lock like a text bubble, and refused like one."""
@@ -3685,8 +3834,7 @@ class WcdbBackend(AbstractWeChatBackend):
         #   "张三"通过扫描二维码加入了群聊      → 张三
         #   "李四"邀请"张三"加入了群聊          → 张三 (last quoted name)
         # Using [^"]+ (cannot cross quote boundaries) instead of .+?
-        # to avoid backtracking into the wrong quoted string.
-        _JOIN_PATTERN = re.compile(r'"([^"]+)"(?:通过[^"]*)?加入了群聊')
+        # to avoid backtracking into the wrong quoted string.  (_JOIN_PATTERN)
         join_match = _JOIN_PATTERN.search(content)
         new_member_id: str = ""
         is_system_join: bool = False
@@ -3701,12 +3849,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
         # Filter other system messages (but NOT join events; nothing in a watched group)
         if is_group and not is_system_join and not watched_group:
-            _FILTER_KEYWORDS = (
-                "修改群名", "退出了群聊",
-                "撤回了一条消息", "被移除", "开启了朋友验证",
-                "邀请", "移出了群聊",
-            )
-            if any(kw in content for kw in _FILTER_KEYWORDS):
+            if any(kw in content for kw in GROUP_FILTER_KEYWORDS):
                 return None
 
         # Parse timestamp
