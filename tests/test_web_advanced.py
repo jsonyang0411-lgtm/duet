@@ -403,6 +403,31 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASKS": "on", "PRM_BOSS_ASK_ACK": ""}, {}), {})
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASK_ACK": "收到老师，马上弄"}, {}), {})
 
+    def test_boss_premise_is_shown_right_before_the_boss_asks_off_by_default(self):
+        """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提, 2026-11-23): an on/off switch, off by default, Windows only, used
+        with the copilot on; right before PRM_BOSS_ASKS (PRM_BOSS_ASKS, PRM_BOSS_ASK_ACK and PRM_AUTO_MODE_GROUPS keep
+        their places); its help says what it needs and what of the boss's private chat it reads; a bad value is refused
+        on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_BOSS_PREMISE"), keys.index("PRM_BOSS_ASKS") - 1)
+        field = prm["fields"][keys.index("PRM_BOSS_PREMISE")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "老板私聊转来的聊天记录也算前提，里面的平台号记到合作单上"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("接手老板拉的群", "有老板在里面的接手的群", "只读老板私聊里他转来的聊天记录", "不看他别的话",
+                     "小红书号、抖音号、抖音 UID", "不再问她", "两份记录里的号不一样就都不记", "核实过的号", "平台预览会查一遍"):
+            self.assertIn(said, field["help"])
+        self.assertEqual(adv.normalize("PRM_BOSS_PREMISE", "yes"), "on")
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_BOSS_PREMISE": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_BOSS_PREMISE"], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_PREMISE": "on"}, {}), {})
+
     def test_groups_auto_all_is_shown_after_the_wechat_pick_off_by_default(self):
         """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手, 2026-11-18): an on/off switch among the group switches, right after
         PRM_GROUPS_WECHAT_PICK (the places next to PRM_GROUPS_AUTO_LINK and PRM_BOSS_GROUP_PICK are taken by the order the

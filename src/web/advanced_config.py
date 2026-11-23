@@ -418,6 +418,20 @@ GROUPS: list[dict] = [
                      "自己接。要「认得出是谁的群自动接手」和「群里她那边的人说话也起草」一起开。改完要重启机器人。",
              "requires": [{"key": "PRM_GROUPS_AUTO_LINK", "is": "on", "text": "「认得出是谁的群自动接手」打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 老板私聊转来的聊天记录也算前提 (src/prm/premise.py; 2026-11-23; before PRM_BOSS_ASKS: PRM_BOSS_ASKS,
+            # PRM_BOSS_ASK_ACK and PRM_AUTO_MODE_GROUPS keep their places next to each other)
+            {"key": "PRM_BOSS_PREMISE", "type": "onoff", "default": "off",
+             "label": "老板私聊转来的聊天记录也算前提，里面的平台号记到合作单上", "platform": WCDB_ONLY,
+             "help": "老板常常先把他和达人（或她的商务）的聊天记录转给我们这个号（在他和这个号的私聊里），再拉群。打开以后，"
+                     "机器人开始在一个有老板的群里起草时（「接手老板拉的群」接手的、手动接的、自动接的群），去看一眼老板和这个号的"
+                     "私聊：他前一天转来的、里面有群里她那边的人的聊天记录（最多 2 份），当作老板在群里转的一样放进这个群的背景"
+                     "（标「老板私聊转给我们的」；「认出图片里的字给起草用」开着时里面的图也读）。记录里写着的（或者图上认出来的）"
+                     "小红书号、抖音号、抖音 UID 记到她的合作单上，她以后的每份草稿都知道，要用的时候不再问她；以前就接手的群，"
+                     "她发消息起草时往回看 14 天、每小时最多看一次。两份记录里的号不一样就都不记（要人定）；合作单上已经有核实过的号"
+                     "（寄样单、关联的抖音号、达人名单）就用核实过的。图上认出来的号可能有错字，平台预览会查一遍，执行前你还会看到。"
+                     "要「接手老板拉的群」或者有老板在里面的接手的群；只读老板私聊里他转来的聊天记录，不看他别的话，也不会把他的"
+                     "私聊标成已读。关着（默认）时和以前一样。改完要重启机器人；Mac 上的 worker 也要更新、重启一次。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             # 老板在群里 @ 我们交代的事 (PrmService._asks_us; 2026-11-23; before PRM_AUTO_MODE_GROUPS: its place after it is
             # PRM_GROUPS_REVIEW's)
             {"key": "PRM_BOSS_ASKS", "type": "onoff", "default": "off", "label": "老板在群里 @ 我们交代的事也起草",

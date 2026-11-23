@@ -1042,6 +1042,22 @@ class BossGroupsConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"PRM_BOSS_ASK_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
             load_config()
 
+    def test_boss_premise_is_off_by_default_and_only_off_or_on(self):
+        """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提), 2026-11-23: off by default, the usual yes / no spellings, anything
+        else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_boss_premise, "off")
+        name = "PRM_BOSS_PREMISE"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_premise, want, env)
+        _validate_config({"prm_boss_premise": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_premise": "maybe"})
+        self.assertIn("PRM_BOSS_PREMISE must be off or on", str(ctx.exception))
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
         """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),
         2026-11-16: off by default, the usual yes / no spellings, anything else refused; on without PRM_FRIEND_ADD /

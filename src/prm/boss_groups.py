@@ -695,8 +695,10 @@ class BossGroups:
     ``on_close(chat, now)``: PrmService._close_group (a group's link ended, ``_drop``: its drafts not sent fail, its
     job not taken is cancelled); ``notice(kind, info)``: PrmService._auto_link_notice (群自己接上: the line for the
     admin's chat, names as that chat may show them) and ``tell(text)``: PrmService._tell_admin (True: sent; False: WeChat
-    did not take it now; None: there is no admin's chat to tell).  ``attach`` gives it the WeChat backend and the bot's
-    message store (Bot._start_prm, before PrmService.start)."""
+    did not take it now; None: there is no admin's chat to tell).  ``premise(party, row)``: PrmService._premise_at_link
+    (老板私聊转来的聊天记录也算前提, PRM_BOSS_PREMISE; None while it is off): told when the bot starts drafting in a group
+    with a boss in it (``_premise_of``).  ``attach`` gives it the WeChat backend and the bot's message store
+    (Bot._start_prm, before PrmService.start)."""
 
     def __init__(self, store, config=None, *, clock: Callable[[], float] = time.time, reserved=(),
                  register: Optional[Callable[..., dict]] = None,
@@ -709,8 +711,10 @@ class BossGroups:
                  notice: Optional[Callable[[str, dict], str]] = None,
                  tell: Optional[Callable[[str], Optional[bool]]] = None,
                  hook_busy: Optional[Callable[[dict], str]] = None,
-                 parties_changed: Optional[Callable[[], None]] = None):
+                 parties_changed: Optional[Callable[[], None]] = None,
+                 premise: Optional[Callable[[dict, dict], None]] = None):
         self._store = store
+        self._premise = premise
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
         self._hook_busy = hook_busy
@@ -1383,6 +1387,40 @@ class BossGroups:
         """Is a boss of PRM_GROUP_WITH among this group's members (``_bosses_in``)?  A group linked by hand without one
         is no 三方群 (``_link``) and its lines are no 三方群 lines (PrmService ``_group_line``, review 2026-11-09)."""
         return bool(self._bosses_in(row or {}))
+
+    def boss_ids(self, row: dict) -> set:
+        """The wxids of the bosses among a group's members (``_bosses_in``): whose private chats PRM_BOSS_PREMISE reads."""
+        return self._bosses_in(row or {})
+
+    def her_people(self, row: dict, party: dict) -> list:
+        """老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE): who of a linked group is of her side, as a record a boss forwarded
+        may name them: her (her 称呼, and her name as a member) and every other member who is neither us, a boss, one of
+        our people (PRM_GROUP_OURS), the admin nor a cc user (``[{"wxid", "name"}]``, names as this account sees them)."""
+        her = str((party or {}).get("wxid") or "")
+        own = self._own()
+        bosses = self._bosses_in(row or {})
+        out = [{"wxid": her, "name": str((party or {}).get("name") or "")}] if her else []
+        for member in (row or {}).get("members") or []:
+            wxid, name = str(member.get("wxid") or ""), str(member.get("name") or "")
+            if (not wxid or wxid in bosses or wxid in self._reserved or wxid.endswith("@chatroom")
+                    or (own and is_me(wxid, own)) or self.who(row, wxid, name) in (BOSS, US)):
+                continue
+            out.append({"wxid": wxid, "name": name})
+        return out
+
+    def _premise_of(self, party: dict, chat: str) -> None:
+        """PRM_BOSS_PREMISE (``premise``): the bot starts drafting in this group for her; a group with a boss in it has
+        what he forwarded to this account privately looked at (PrmService._premise_at_link) before its lines are read.
+        Never raises."""
+        if self._premise is None:
+            return
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or not self._bosses_in(row):
+            return
+        try:
+            self._premise(party, row)
+        except Exception:
+            logger.exception("PRM: group %s…: what a boss forwarded privately could not be looked at", str(chat)[:8])
 
     def _bosses_in(self, row: dict) -> set:
         """The wxids of the bosses (PRM_GROUP_WITH: by wxid, or a member named like one) among a group's members."""
@@ -2322,6 +2360,7 @@ class BossGroups:
                               {"name": row["name"], "chat": row["chat"], "new": made, **({"kept": True} if kept else {}),
                                **({"picked": picked} if picked else {})},
                               actor=actor if actor in PERSON_ACTORS else "system", now=now)
+        self._premise_of(party, row["chat"])   # (PRM_BOSS_PREMISE: before the group's lines, its 开场白 hears it)
         caught = None
         if picked:
             # (as a group the scan linked by itself: what was said there read once, her side's lines after our last one
@@ -2828,6 +2867,7 @@ class BossGroups:
                 return out
             self.withdraw(chat)
         party = out.pop("party")
+        self._premise_of(party, chat)          # (PRM_BOSS_PREMISE: a group with a boss in it, before its lines)
         caught = None
         if self._catch_up is not None:
             try:

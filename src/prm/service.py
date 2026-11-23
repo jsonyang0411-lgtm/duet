@@ -130,7 +130,8 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
                           LINKED as BOSS_LINKED, LINKED_NOTICE, MEMBER as GROUP_MEMBER, NAMED_NOTICE, NEW_NOTICE,
                           NO_NAME_WHY, NONAME_NOTICE, NONAME_TAG,
                           OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, RECORD_LINE_CHARS,
-                          REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _num, told_lines)
+                          REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _hashes as wxid_hashes, _num,
+                          told_lines)
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
 from .group_link import GroupLinks, _why_core as waiting_core
 from .friend_add_wechat import FriendAddWechat
@@ -145,6 +146,7 @@ from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LIN
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from . import recent_chat
 from . import picture_text
+from . import premise
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -908,6 +910,9 @@ def reach_meta(why: str) -> dict:
     return {"reach": REACH_LAST_SPOKE} if why == REACH_LAST_SPOKE else {}
 
 
+# 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py): the deal's record of an account kept from what a
+# boss forwarded (``{"kind", "tail", "source"}``), or of a platform in doubt (``{"kind", "conflict": True, "tails"}``)
+PREMISE_EVENT = "premise"
 EVENT_NAMES = {
     "stage": "改阶段", "mode": "改模式", "mode_expired": "人工接管到期", "takeover": "运营亲手回复，自动接管",
     "operator_message": "运营亲手回复", "creator_message": "接管期间达人的消息", "shipment": "填运单号",
@@ -933,6 +938,7 @@ EVENT_NAMES = {
     GROUP_EVENT: "三方群", BOSS_EVENT: "老板拉群介绍", "draft_note": "改起草备注",
     "photo_confirm": "对过图了", "photo_unconfirm": "撤销「对过图了」",
     OUTDATED_EDIT: "过时的草稿照运营在微信里改的话发出",
+    PREMISE_EVENT: "老板转来的聊天记录里记下她的平台号",
 }
 # 三方群 (src/prm/three_party.py): the console's deal actions (「拉三方群」, 「先试一下」, 「建好了」, 「没建成」) and how the
 # deal's record names each step
@@ -1173,6 +1179,16 @@ def event_out(ev: dict) -> dict:
         # 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20): what went out is the draft's record
         name = (f"#{detail['packet']} 已过时，照运营在微信里改的话发出"
                 + (f"（顶替了新的草稿 #{detail['replaced']}）" if detail.get("replaced") else ""))
+    elif ev["kind"] == PREMISE_EVENT and detail.get("kind"):
+        # (PRM_BOSS_PREMISE: an account as its tail only; one in doubt is not kept, a person decides)
+        label = premise.LABELS.get(str(detail["kind"]), "平台号")
+        if detail.get("conflict"):
+            tails = "、".join(str(t) for t in detail.get("tails") or [])
+            name = (f"老板转来的聊天记录里她的{label}对不上" + (f"（{tails}）" if tails else "")
+                    + "：没记下，要用的话请人定")
+        else:
+            name = (f"记下老板转来的聊天记录里她的{label} {detail.get('tail') or ''}".rstrip()
+                    + ("（图上认出的，可能有错字）" if detail.get("source") == premise.PICTURE else ""))
     elif ev["kind"] == "commission_covered" and detail.get("item"):
         name = f"商品 {detail['item']} 邀约卡开过 {detail.get('rate')}% 专属佣金，当作开好"
     elif ev["kind"] == "night_send" and detail.get("packet"):
@@ -1977,6 +1993,14 @@ class PrmService:
         self._reserved = {str(w).strip() for w in [getattr(config, "admin_wxid", ""),
                                                     *(getattr(config, "claude_relay_wxids", None) or [])]
                           if str(w).strip()}
+        # 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, off by default; a config object without it: off; 2026-11-23,
+        # src/prm/premise.py): what a boss forwards to this account privately is the premise of the group he makes
+        # (``_premise_at_link``), the accounts it names are kept on her deal and told with her draft jobs
+        # (``_premise_lazy``, ``_premise_told``).  When each deal is looked at again (deal id -> this PC's time); one
+        # look at a time
+        self._premise_on = str(getattr(config, "prm_boss_premise", "off") or "off").strip().lower() == "on"
+        self._premise_due: dict = {}
+        self._premise_lock = threading.Lock()
         # 老板拉的群 (PRM_BOSS_GROUPS, default off; src/prm/boss_groups.py): the groups a boss made with a creator and us,
         # found and taken over by the sender thread (``tick``); her lines there are drafted (``_group_message``).
         # Bot._start_prm attaches the backend.
@@ -1985,7 +2009,8 @@ class PrmService:
                                       guard=self.three_party.guard, catch_up=self._link_catch_up,
                                       on_close=self._close_group, notice=self._auto_link_notice,
                                       tell=self._tell_admin, hook_busy=self._hook_busy,
-                                      parties_changed=self._parties_changed)
+                                      parties_changed=self._parties_changed,
+                                      premise=self._premise_at_link if self._premise_on else None)
         # 接手任何合作群 (src/prm/group_link.py, 2026-11-09): the admin's 「接群」 commands (Bot._wire_friend_adds hands
         # them over from src/admin.py); a group linked by hand works whatever PRM_BOSS_GROUPS says
         self.group_links = GroupLinks(self, config, clock=clock)
@@ -2284,13 +2309,18 @@ class PrmService:
         PRM_REPLY_PARTS is above 1: the Mac may write the reply as that many messages, a blank line between two
         (worker.parts_line); ``_deliver`` sends them so.  With PRM_HANDCARDS ``meta.handcards_ok``: the Mac may make 直播手卡
         when she asks for them (worker.handcards_rule).  With PRM_DRAFT_CONTEXT on, ``meta.draft_context`` too
-        (``_draft_context_meta``).  The same dict."""
+        (``_draft_context_meta``).  With PRM_BOSS_PREMISE on and accounts of hers kept from what a boss forwarded,
+        ``meta.premise_accounts`` (``_premise_told``; worker.premise_line).  The same dict."""
         if self._reply_parts > 1:
             meta["reply_parts"] = self._reply_parts
         if self._handcards:
             meta[handcards.OK_KEY] = True
         if self._draft_context:
             meta[draft_context.KEY] = self._draft_context_meta(meta.get("deal_id"))
+        if self._premise_on:
+            told = self._premise_told(meta.get("deal_id"))
+            if told:
+                meta[premise.KEY] = told
         return meta
 
     def _draft_context_meta(self, deal_id) -> dict:
@@ -2305,6 +2335,9 @@ class PrmService:
             if party:
                 accounts = draft_context.accounts_of(self._store, party, self._creator_ids(deal["id"]),
                                                      self.creator_directory)
+                if self._premise_on:                   # (PRM_BOSS_PREMISE: her orders found by a number the boss sent)
+                    accounts += [("XHS" if a["kind"] == "xhs" else "DY", a["no"]) for a in self._premise_told(deal["id"])
+                                 if a["kind"] in ("xhs", "douyin")]
                 accounts = draft_context.unambiguous(accounts, self._hand_index()["keys"], party["wxid"])
                 return draft_context.job_context(self._store, deal["id"], accounts)
         except Exception:
@@ -2550,6 +2583,271 @@ class PrmService:
             while len(self._picture_notes) > PICTURE_NOTES_KEPT:
                 self._picture_notes.pop(next(iter(self._picture_notes)))
         return said
+
+    # ── 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py) ──────────────────────────────────────
+
+    def _premise_at_link(self, party: dict, row: dict) -> None:
+        """BossGroups' ``premise`` hook (``_premise_of``): the bot starts drafting in this group with a boss in it (a 老板拉的群
+        taken over, a group linked by hand or by the scan).  The 聊天记录 a boss of it forwarded to this account in his
+        private chat from premise.LINK_BACK_SEC before the group (WeChat's line that we were added, its oldest line, when
+        it was found: the earliest; never more than premise.LOOK_BACK_SEC back) up to now are kept as lines of the group's
+        context, as if he had forwarded them there, and the accounts they name go on her deal (``_premise_look``).  Runs
+        on the thread that links the group (the scan's: PRM's sender thread; the console's; the admin's 「是 N」), under
+        BossGroups' lock, before the group's own lines are read: its 开场白 hears them."""
+        if not self._premise_on:
+            return
+        now = self._clock()
+        times = [now, float(row.get("found_at") or now)]
+        if not row.get("manual"):                      # (a group linked by hand may be an old one: its times are not
+            times += [self._local(float(t)) for t in (row.get("made_at"), row.get("joined_at")) if t]   # the link's)
+        start = max(min(times) - premise.LINK_BACK_SEC, now - premise.LOOK_BACK_SEC)
+        with self._premise_lock:
+            read = self._premise_look(party, row, start, now, context=True)
+        self._premise_due[self._store.deal_of(party["id"], now)["id"]] = now + (
+            premise.LOOK_AGAIN_SEC if read is not None else premise.RETRY_SEC)
+
+    def _premise_lazy(self, party: dict, now: float) -> None:
+        """PRM_BOSS_PREMISE for a deal linked before (``_take``, a draft job of hers about to be made): at most once every
+        premise.LOOK_AGAIN_SEC (after a boss's chat could not be read: premise.RETRY_SEC), each group of her deal the bot
+        drafts in that has a boss in it has his private chat looked at for the records of premise.LOOK_BACK_SEC back:
+        only their accounts are taken (old words never reach a new draft as fresh context).  Outside every lock but its
+        own (another look under way: not waited for, the job goes as it is); never raises."""
+        if not self._premise_on:
+            return
+        try:
+            deal = self._store.deal_of(party["id"], now)
+            if now < self._premise_due.get(deal["id"], 0.0):
+                return
+            rows = [r for r in self._store.boss_groups((BOSS_LINKED,), deal_id=deal["id"])
+                    if self.boss_groups.is_linked(r["chat"]) and self.boss_groups.boss_ids(r)]
+            if not rows:
+                self._premise_due[deal["id"]] = now + premise.LOOK_AGAIN_SEC
+                return
+            if not self._premise_lock.acquire(blocking=False):
+                return
+            try:
+                read = [self._premise_look(party, r, now - premise.LOOK_BACK_SEC, now, context=False) for r in rows]
+            finally:
+                self._premise_lock.release()
+            self._premise_due[deal["id"]] = now + (premise.RETRY_SEC if None in read else premise.LOOK_AGAIN_SEC)
+        except Exception:
+            logger.exception("PRM: party %d: what a boss forwarded privately could not be looked at", party["id"])
+
+    def _premise_look(self, party: dict, row: dict, start: float, now: float, *, context: bool) -> Optional[int]:
+        """The records each boss of the group (``BossGroups.boss_ids``) forwarded to this account in his private chat
+        since ``start`` (this PC's clock), the newest premise.RECORDS_MAX that name somebody of her side
+        (``_premise_records``): with ``context`` each is kept once as a line of the group's context (``_premise_keep``),
+        and each record's accounts (its typed words, then the words read off its pictures with PRM_PICTURE_TEXT) go on
+        her deal once (``premise.merge``; the deal's record says what was kept, and once what is in doubt).  Returns
+        how many records were found; None when a boss's chat could not be read (nothing else changes for it)."""
+        chat = str(row.get("chat") or "")
+        people = self.boss_groups.her_people(row, party)
+        deal = self._store.deal_of(party["id"], now)
+        before = deal.get("premise") or {}
+        stored = dict(before)
+        budget = self.picture_text.budget() if self.picture_text is not None else None
+        found, failed, kept, taken = 0, False, 0, 0
+        for boss in sorted(self.boss_groups.boss_ids(row)):
+            records = self._premise_records(boss, people, start)
+            if records is None:
+                failed = True
+                continue
+            for line, record in records:
+                found += 1
+                k = premise.key(boss, line.get("id"))
+                keep = context and k not in (stored.get("kept") or [])
+                take = k not in (stored.get("read") or [])
+                if not (keep or take):
+                    continue
+                notes, words, whole = self._premise_pictures(boss, line, record, party, now, budget)
+                if keep:
+                    self._premise_keep(party, chat, row, boss, line, record, notes, now)
+                    stored["kept"] = premise.remember(stored.get("kept"), k)
+                    kept += 1
+                if take:
+                    accounts, doubt = premise.of_record(premise.typed_words(record), words)
+                    was = dict(stored.get("accounts") or {})
+                    stored, new, clashed = premise.merge(stored, accounts, doubt, now)
+                    self._premise_events(deal, party, stored, was, accounts, doubt, new, clashed, now)
+                    if whole:                          # (a picture not here yet, or no time left: read again later)
+                        stored["read"] = premise.remember(stored.get("read"), k)
+                    taken += 1
+        if stored != before:
+            self._store.update_deal(deal["id"], now, premise=stored)
+        if found or failed:
+            logger.info("PRM: party %d, group %s…: %d record(s) a boss forwarded privately (%d kept as context, %d "
+                        "looked at for accounts), %d account(s) on the deal%s", party["id"], chat[:8], found, kept, taken,
+                        len(premise.told(stored)), "; a boss's chat could not be read" if failed else "")
+        return None if failed else found
+
+    def _premise_records(self, boss: str, people: list, start: float) -> Optional[list]:
+        """``[(line, record)]``: the forwarded 聊天记录 the boss himself sent in his private chat with this account
+        (``boss``: his wxid, that chat's id), written at ``start`` or later (this PC's clock), whose people include one of
+        ``people`` (``premise.of_her_side``), the newest first, at most premise.RECORDS_MAX.  Read by the reader of 读聊天
+        (the backend's ``chat_lines``: read-only, nothing marked seen; the poll loop never reads his chat), only its
+        records looked at, never his other words.  [] for a backend without the reader (the Mac's edge backend); None
+        when his chat cannot be read now."""
+        read = getattr(self.boss_groups.backend, "chat_lines", None)
+        if not callable(read):
+            return []
+        try:
+            try:
+                got = read(boss, last=premise.READ_LINES, senders=True)
+            except TypeError:                          # (a reader without ``senders``: an older backend)
+                got = read(boss, last=premise.READ_LINES)
+        except Exception:
+            logger.warning("PRM: the private chat %s… of a boss could not be read (PRM_BOSS_PREMISE)", boss[:8],
+                           exc_info=True)
+            return None
+        if not isinstance(got, dict) or not isinstance(got.get("lines"), list):
+            logger.info("PRM: the private chat %s… of a boss cannot be read now (PRM_BOSS_PREMISE)", boss[:8])
+            return None
+        out = []
+        for line in reversed(got["lines"]):
+            if not isinstance(line, dict) or line.get("kind") != "record":
+                continue
+            if "sender" in line:
+                if str(line.get("sender") or "") != boss:
+                    continue                           # (ours: forwarded to him)
+            elif line.get("who") in ("me", "", None):
+                continue
+            try:
+                at = float(line.get("at") or 0)
+            except (TypeError, ValueError):
+                continue
+            record = premise.record_of_line(line)
+            if not at or self._local(at) < start or record is None:
+                continue
+            if premise.of_her_side(record, people, wxid_hashes):
+                out.append((line, record))
+                if len(out) >= premise.RECORDS_MAX:
+                    break
+        return out
+
+    def _premise_pictures(self, boss: str, line: dict, record: dict, party: dict, now: float,
+                          budget: Optional[picture_text.Budget]) -> tuple:
+        """PRM_PICTURE_TEXT on: ``(notes, words, whole)`` of a record's pictures as the boss's private chat has them
+        (``record_picture(<his chat>, message_id, item)``: only a file proven to be that picture): the notes said after
+        its line (``picture_text.record_notes``, masked as her words are in a group), the words read off each (as read:
+        its accounts are found in them before any masking), and whether every picture looked for was read (none missing
+        on this PC, time left).  Nothing when off, for a record of which only the preview was read, or a backend without
+        ``record_picture``."""
+        reader = self.picture_text
+        look = getattr(self.boss_groups.backend, "record_picture", None)
+        message_id = str(line.get("id") or "")
+        if reader is None or not callable(look) or record.get("partial") or not message_id:
+            return [], [], True
+        words: list = []
+        missing: list = []
+
+        def find(place: str) -> tuple:
+            try:
+                path, diag = look(boss, message_id, place)
+            except Exception:
+                logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", boss[:8], exc_info=True)
+                missing.append(place)
+                return None, False
+            if not path and diag is not None:
+                missing.append(place)
+            return path, not path and diag is not None
+
+        def read(path: str) -> str:
+            said = reader.read(path, budget)
+            if said:
+                words.append(said)
+            return said
+
+        notes = picture_text.record_notes(record.get("items") or [], find, read,
+                                          lambda said: self._picture_mask(party["id"], said, True, now))
+        whole = not missing and (budget is None or budget.left() >= picture_text.MIN_SEC)
+        return notes, words, whole
+
+    def _premise_keep(self, party: dict, chat: str, row: dict, boss: str, line: dict, record: dict, notes: list,
+                      now: float) -> None:
+        """A record the boss forwarded privately kept as a line of the group's context exactly as one he forwarded in the
+        group (``_group_message``): ``BossGroups.record_msg`` (the bosses as PRM_BOSS_CALL, she 她, anybody else 甲…, the
+        title left out), premise.MARK after its head, its pictures' notes after it, numbers masked, kept with the
+        record's own time (``add_context``; on her deal too when the group is her 三方群, ``_group_line``)."""
+        msg = {"message_id": str(line.get("id") or ""), "chat_id": boss, "sender_id": boss,
+               "sender_name": str(line.get("who") or ""), "msg_type": edge_text.APPMSG_TYPE, "content": "[文件]",
+               "special": {"type": edge_text.RECORD_KIND, "title": str(record.get("title") or ""), "record": record},
+               "timestamp": float(line.get("at") or 0), "is_group": False}
+        said = premise.marked(message_text(self.boss_groups.record_msg(msg, party, row)))
+        said += "".join("\n" + note for note in notes)
+        at = self._local(float(line.get("at") or 0)) or now
+        if self._three_party_lines(row, chat, party):
+            self._group_line(party, chat, "boss", said, at, now)
+        self.boss_groups.add_context(chat, BOSS_WHO, self._mask(party["id"], said, now), at)
+
+    def _premise_events(self, deal: dict, party: dict, stored: dict, was: dict, accounts: dict, doubt: dict,
+                        new: list, clashed: list, now: float) -> None:
+        """The deal's record of a look (PREMISE_EVENT): each account kept for the first time (its kind, its last
+        premise.TAIL characters, where it was read), and once a platform in doubt (the accounts that disagree, as
+        tails).  Never an account whole."""
+        for kind in new:
+            kept = (stored.get("accounts") or {}).get(kind) or {}
+            self._store.add_event(deal["id"], party["id"], PREMISE_EVENT,
+                                  {"kind": kind, "tail": premise.tail(kept.get("no")), "source": kept.get("source")},
+                                  actor="system", now=now)
+        for kind in clashed:
+            numbers = [str((was.get(kind) or {}).get("no") or ""), *(doubt.get(kind) or []),
+                       str((accounts.get(kind) or ("",))[0])]
+            tails = list(dict.fromkeys(premise.tail(n) for n in numbers if n))
+            self._store.add_event(deal["id"], party["id"], PREMISE_EVENT,
+                                  {"kind": kind, "conflict": True, "tails": tails}, actor="system", now=now)
+
+    def _premise_told(self, deal_id) -> list:
+        """PRM_BOSS_PREMISE: what a draft job of the deal carries (``meta.premise_accounts``, ``premise.told``): her
+        accounts named in what a boss forwarded, but none of a platform the bot knows her account on from a verified
+        source (``_verified_accounts``).  [] for none (no key)."""
+        try:
+            deal = self._store.deal(int(deal_id))
+        except (TypeError, ValueError):
+            return []
+        stored = (deal or {}).get("premise") or {}
+        if not stored.get("accounts"):
+            return []
+        try:
+            verified = self._verified_accounts(deal, self._store.party(deal["party_id"]) or {})
+        except Exception:
+            logger.exception("PRM: the verified accounts of deal %s could not be read", deal_id)
+            return []
+        return premise.told(stored, verified)
+
+    def _verified_accounts(self, deal: dict, party: dict) -> dict:
+        """Her accounts the bot knows from a verified source, ``{kind: set}``: her deal's verified sample orders (抖店's
+        抖音号 and UID, 小红书's 小红书号), the 抖音号 an operator linked her to and her 小红书 links (``_creator_ids``,
+        ``creator_links``), the 达人名单's row of her wxid (``creator_directory``: its platform number, its 平台 UID)."""
+        ids = self._creator_ids(deal["id"])
+        out = {"xhs": set(), "douyin": {str(d).casefold() for d in ids.get("douyin_ids") or []},
+               "uid": {str(ids["uid"])} if ids.get("uid") else set()}
+        for link in self._store.creator_links(deal["party_id"]):
+            if link.get("platform") == "xhs" and str(link.get("account") or "").strip():
+                out["xhs"].add(str(link["account"]).strip().casefold())
+        for packet in self._store.deal_packets(deal["id"], tools=("jst.sample_order",),
+                                               statuses=(APPROVED, SENDING, SENT, FAILED)):
+            data = packet["platform"] or {}
+            action, execution = data.get("action") or {}, data.get("execution") or {}
+            if execution.get("outcome") == platforms.VERIFIED and action.get("creator_platform") == "xhs":
+                account = str((execution.get("created") or {}).get("creator_account") or action.get("creator_account")
+                              or "").strip()
+                if account:
+                    out["xhs"].add(account.casefold())
+        rows: list = []
+        if self.creator_directory is not None:
+            try:
+                rows = list(self.creator_directory() or [])
+            except Exception:
+                logger.exception("PRM: the creator list could not be read for her verified accounts")
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("wxid") or "") != str(party.get("wxid") or "") or not party:
+                continue
+            platform, number = str(row.get("platform") or "").strip().upper(), str(row.get("platform_no") or "").strip()
+            if number and platform in ("DY", "XHS"):
+                out["douyin" if platform == "DY" else "xhs"].add(number.casefold())
+            if str(row.get("platform_uid") or "").strip():
+                out["uid"].add(str(row["platform_uid"]).strip())
+        return out
 
     def _night_meta(self, now: float) -> dict:
         """A draft job's ``meta.night`` (``_submit``): inside the window ``{"window": "18:00-09:00", "at": "21:30"}``,
@@ -3752,7 +4050,8 @@ class PrmService:
             else:
                 line += self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
         line += self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
-        with self._handle_lock:
+        self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
+        with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):   # (a
                 # person may have it now)
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
@@ -10172,6 +10471,10 @@ class PrmService:
             counts["draft_note"] = int(fields["draft_note"] != note)
         self._store.update_deal(deal["id"], now, replace_slots=retention.cleared_slots(deal.get("slots") or {}),
                                 purged_at=now, **fields)
+        kept = deal.get("premise") or {}
+        if kept.get("accounts") or kept.get("conflict"):   # (PRM_BOSS_PREMISE: her accounts a boss's records named)
+            counts["premise"] = len(kept.get("accounts") or {})
+            self._store.update_deal(deal["id"], now, premise={k: kept[k] for k in ("kept", "read") if k in kept})
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})

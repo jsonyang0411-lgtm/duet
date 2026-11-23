@@ -3024,6 +3024,38 @@ def picture_text_line(job: dict) -> str:
     return PICTURE_TEXT_LINE if any(isinstance(t, str) and PICTURE_TEXT_MARK in t for t in texts) else ""
 
 
+# 老板私聊转来的聊天记录也算前提 (the bot's PRM_BOSS_PREMISE, 2026-11-23): her platform accounts named in the 聊天记录 a boss
+# forwarded to us (typed in it, or read off a picture in it) are kept on her deal, and every draft job of hers carries
+# them (``meta.premise_accounts``: [{"kind": "xhs" | "douyin" | "uid", "no", "source": "text" | "picture"}], only the
+# ones the bot knows from no verified source; PREMISE_KEY is the bot's src/prm/premise.py KEY: a test keeps them in
+# step).  A bot without the switch, or with it off, sends no such key: the prompt as before.
+PREMISE_KEY = "premise_accounts"
+PREMISE_LABELS = {"xhs": "小红书号", "douyin": "抖音号", "uid": "抖音 UID"}
+PREMISE_LINE = ("合作单上记着她的平台号（老板转来的聊天记录里的，图上认出来的可能有错字）：{accounts}。"
+                "要用平台号时先用它，不要再问她；平台预览说找不到这个号时再问她。")
+_PREMISE_NO = {"xhs": re.compile(r"^[A-Za-z0-9_.\-]{4,30}$"), "douyin": re.compile(r"^[A-Za-z0-9_.\-]{4,30}$"),
+               "uid": re.compile(r"^[0-9]{6,25}$")}
+
+
+def premise_line(meta: dict) -> str:
+    """The prompt's line of her accounts the bot kept from what a boss forwarded (``meta.premise_accounts``): each kind
+    once, of its shape (anything else is left out), one read off a picture marked so; "" for none (the prompt as
+    before)."""
+    items = meta.get(PREMISE_KEY) if isinstance(meta, dict) else None
+    if not isinstance(items, list):
+        return ""
+    said, seen = [], set()
+    for item in items[:10]:
+        if not isinstance(item, dict):
+            continue
+        kind, number = item.get("kind"), item.get("no")
+        if kind not in PREMISE_LABELS or kind in seen or not isinstance(number, str) or not _PREMISE_NO[kind].match(number):
+            continue
+        seen.add(kind)
+        said.append(f"{PREMISE_LABELS[kind]} {number}" + ("（图上认出的）" if item.get("source") == "picture" else ""))
+    return PREMISE_LINE.format(accounts="；".join(said)) if said else ""
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
@@ -3042,7 +3074,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     invite background and a group's context, before the record of a takeover and her message.  An operator's line by
     hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
     is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
-    one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before)."""
+    one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before).  Her platform
+    accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come right after that, before
+    ``mac_context`` (a job without them: the prompt as before)."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -3127,6 +3161,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     read = picture_text_line(job)                        # (the bot's PRM_PICTURE_TEXT: 「（图里的字：…）」 in the job)
     if read:
         lines.append(read)
+    named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
+    if named:
+        lines.append(named)
     if mac_context:
         lines.append(mac_context)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):

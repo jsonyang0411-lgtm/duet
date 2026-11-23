@@ -2141,7 +2141,8 @@ class WcdbBackend(AbstractWeChatBackend):
         cannot be read now).  ``senders`` (PRM's draft jobs only, PRM_DRAFT_RECENT_CHAT, src/prm/recent_chat.py: never
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
-        ``quote_parts``, ``quote_sender``)."""
+        ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py)."""
         from .new_friends import is_me, is_person_chat
 
         chat = str(chat or "").strip()
@@ -2413,6 +2414,10 @@ class WcdbBackend(AbstractWeChatBackend):
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
         if senders:
             line["sender"] = sender if kind != "system" else ""
+            if kind == "record":
+                # (PRM_BOSS_PREMISE: the record as the poll loop hands it on, chat_record ``parse``: the ids WeChat wrote
+                # of each person besides the names, src/prm/premise.py)
+                line["parsed"] = special.get("record")
             if "quote" in line:
                 quoted_kind, quoted_words = edge_text.quote_parts(standardized)
                 line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],
