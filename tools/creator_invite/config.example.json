@@ -18,6 +18,7 @@
     {"id": "<抖音商品 ID>", "name": "<名字>", "price": 228, "styles": ["<款号>", "<款号>"]}
   ],
   "min_stock": 0,
+  "_说明_dy_page_budget": "find.dy_page_budget：day 出的一份清单里抖音达人广场那几组搜索（find.dy_queries）一共最多读几页，每组接着上次读到的页往下读（<home>/day/dy-cursor.json；要抖音命令行有 authors-square --page-from）；0 = 关，每组照写的 --pages 从第 1 页读；要用就写 1 到 200",
   "find": {
     "goods_category": "1000003461",
     "price_min": 150,
@@ -25,7 +26,8 @@
     "queries": [
       {"fans_min": 5000, "fans_max": 200000, "pages": 2},
       {"fans_min": 200000, "pages": 1}
-    ]
+    ],
+    "dy_page_budget": 0
   },
   "rules": {
     "small_fans_min": 5000,

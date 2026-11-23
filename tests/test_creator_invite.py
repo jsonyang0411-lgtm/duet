@@ -73,7 +73,28 @@ FAKE_NODE = textwrap.dedent("""\
     if args[:2] == ["buyin", "authors-square"]:
         code = exits.get("square")
         if code: sys.stderr.write(scenario.get("said", {}).get("square", "[WALL] 验证码") + "\\n"); sys.exit(code)
-        out({"site": "buyin", "command": "authors-square", "rows": scenario.get("square", [])})
+        paged = scenario.get("square_paged")      # {"<--category>": its last page}: pages of 2 rows, as douyin-engineering pages them
+        if paged is None:
+            out({"site": "buyin", "command": "authors-square", "rows": scenario.get("square", [])})
+        counter = os.environ["FAKE_LOG"] + ".square-calls"    # how many searches so far (the test removes it to start again)
+        n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+        open(counter, "w").write(str(n))
+        wall = scenario.get("square_walls", {}).get(str(n))  # the n-th search ends with [exit code, words]
+        if wall: sys.stderr.write(wall[1] + "\\n"); sys.exit(wall[0])
+        if "page-from" in opt and scenario.get("square_old_cli"):   # a douyin-engineering from before --page-from
+            sys.stderr.write("[USAGE] unknown option --page-from\\nhint: Run the command with --help for its options.\\n"); sys.exit(2)
+        name = opt.get("category", "x")
+        last, first, want = paged.get(name, 0), int(opt.get("page-from", 1)), int(opt.get("pages", 1))
+        rows, read, more = [], 0, False
+        for page in range(first, first + want):
+            read += 1
+            if page <= last:
+                rows += [{"awemeId": "dy_%s_%03d_%d" % (name, page, i), "nickname": "广场%s-%d" % (name, page), "fansNum": 40000} for i in (1, 2)]
+            more = page < last
+            if not more: break
+        answer = {"site": "buyin", "command": "authors-square", "hasMore": more, "pages": read, "rows": rows}
+        if "page-from" in opt: answer.update(pageFrom=first, nextPage=first + read if more else None)
+        out(answer)
     if args[:1] == ["find"]:
         code = exits.get("find")
         if code: sys.stderr.write(scenario.get("said", {}).get("find", "[NOT_LOGGED_IN] 登录失效") + "\\n"); sys.exit(code)
@@ -543,6 +564,44 @@ def test_plan_does_not_look_up_again_those_an_earlier_plan_saw(env, tmp_path):
     assert code == tool.EXIT_USAGE and not [c for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]], out
     code, out = plan_now(env, config={"find": {**find, "dy_skip_file": ["a"]}})
     assert code == tool.EXIT_USAGE
+
+
+def test_the_douyin_page_budget_setting_is_checked(env):
+    """find.dy_page_budget (2026-11-23): 0 (off) or 1 to 200, like its neighbours; on, every search's --pages is a number
+    of pages the tool can cut (1 to 50, the CLI's own bound).  Not written: the plan's settings are as before."""
+    def load(**find):
+        return tool.load_config(env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE], **find}))
+    assert "dy_page_budget" not in load()["find"], "not written: not in the settings a plan records"
+    for ok in (0, 1, 30, 200, 30.0):
+        assert load(dy_page_budget=ok)["find"]["dy_page_budget"] == int(ok)
+    for bad in (201, -1, 2.5, "30", True, None, [30]):
+        with pytest.raises(tool.ToolError) as e:
+            load(dy_page_budget=bad)
+        assert e.value.exit_code == tool.EXIT_USAGE and str(e.value) == f"配置 dy_page_budget 要是 0 到 200 之间的整数（现在是 {bad!r}）", bad
+    base = ["buyin", "authors-square", "--fans-min=5000"]
+    for pages in ("--pages=0", "--pages=51", "--pages=x", "--pages", "--pages=1000"):
+        with pytest.raises(tool.ToolError) as e:
+            load(dy_queries=[{"args": [*base, pages]}], dy_page_budget=10)
+        assert e.value.exit_code == tool.EXIT_USAGE and "find.dy_page_budget 开着时" in str(e.value) and pages in str(e.value), pages
+        if pages != "--pages":                                  # (off: passed to the command line as written, as before)
+            assert load(dy_queries=[{"args": [*base, pages]}], dy_page_budget=0)["find"]["dy_page_budget"] == 0
+    assert load(dy_queries=[{"args": base}, {"args": [*base, "--pages=50"]}, {"args": [*base, "--pages=07"]}],
+                dy_page_budget=10)["find"]["dy_page_budget"] == 10, "no --pages: one page, as the command line reads it"
+    raw = json.loads((tool.TOOL_DIR / "config.example.json").read_text(encoding="utf-8"))
+    assert raw["find"]["dy_page_budget"] == 0, "the example has it, off"
+
+
+def test_a_plan_without_a_day_folder_runs_the_douyin_searches_as_written_whatever_the_page_budget(env):
+    """The budget and its cursor are the day run's (it has a day folder); ``plan`` sends what it always sent."""
+    env.scenario(scenario(square=[{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000}],
+                          lookup={"dy_sq_new": {**row("dy_sq_new", 40000, avg=228.0), "added": False}}))
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_page_budget": 1}})
+    assert code == 0, out
+    square = [c["args"] for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]]
+    assert square == [[*SQUARE["args"], "--expect-shop-id=9100000000000001", "--no-open"]], "no --page-from, its own --pages"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert "pages" not in plan["douyin"] and not list(env.tmp.rglob(tool.DY_CURSOR_FILE))
+    assert "find.dy_page_budget" not in Path(out["files"]["md"]).read_text(encoding="utf-8")
 
 
 def status_calls(env):

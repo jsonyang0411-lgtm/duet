@@ -104,6 +104,13 @@ IDENTITY_UNVERIFIABLE = "[IDENTITY_UNVERIFIABLE]"
 DY_SEARCH_FORBIDDEN = ("--execute", "--raw", "--out", "--with-values", "--expect-shop-id", "--expect-user-id", "--expect-aavid",
                        "--transport", "--session-file", "--session-from", "--no-open", "--format", "--fields")
 LOGIN_HINT = "核对不了调试 Chrome 里登录的是哪家店，多半是百应掉登录了：在调试 Chrome 里重新登录百应、开着百应的页面，再重跑"
+# find.dy_page_budget (2026-11-23, ``DyPager``): one list read the 10 searches of the config from page 1 every day (111 pages,
+# 949 抖音 requests), and two mornings in a row the platform said 请求过于频繁 at page 1 or 2.  With a budget a day run reads at
+# most that many search pages, each search going on from where it stopped (douyin-engineering's ``--page-from``).
+DY_PAGE_BUDGET_MAX = 200                                   # find.dy_page_budget: 0 (off) or 1 to this
+DY_PAGE_MAX = 500                                          # douyin-engineering's --page-from: at most this (past it: page 1 again)
+DY_CURSOR_FILE = "dy-cursor.json"                          # the 抖音 searches' cursor, in the day folder (the 聚水潭 one: cursor.json)
+DY_OLD_CLI = "unknown option --page-from"                  # what an older douyin-engineering says to it (exit 2)
 
 AWEME_ID = re.compile(r"^[A-Za-z0-9_.-]{2,64}$")          # what douyin-engineering's author-invite takes
 WECHAT = re.compile(r"^[a-zA-Z_-][a-zA-Z\d_-]{5,19}$")      # the drawer's own patterns
@@ -479,6 +486,16 @@ def load_config(path: Optional[str]) -> dict:
     find["dy_skip_file"] = skip_file
     skip_ids({"find": find})                   # （读不了：现在就停，不等聚水潭那边找完了才发现）
     find["dy_lookup_max"] = _number(find, "dy_lookup_max", find.get("dy_lookup_max", 60), 0, 500, integer=True)
+    # 抖音那几组搜索一份清单最多读几页（2026-11-23，``DyPager``）：0 = 关（默认），每组照写的 --pages 从第 1 页读、和以前一样；
+    # 只有 day（有 day 文件夹）用它。只在配置里写了才记进 find（没写时清单的 settings 一个字都不变）
+    if "dy_page_budget" in find:
+        find["dy_page_budget"] = _number(find, "dy_page_budget", find["dy_page_budget"], 0, DY_PAGE_BUDGET_MAX, integer=True)
+        if find["dy_page_budget"]:
+            for q in dy_queries:
+                for a in q["args"][2:]:
+                    if a.split("=", 1)[0] == "--pages" and not (re.match(r"^--pages=\d{1,3}$", a) and 1 <= int(a[8:]) <= 50):
+                        raise ToolError(f"find.dy_page_budget 开着时，find.dy_queries 每组的 --pages 要写成 --pages=页数（1 到 50：一次最多读几页），"
+                                        f"现在是 {a[:60]}", EXIT_USAGE)
     cfg["find"] = find
     rules = dict(DEFAULT_RULES)
     rules.update(raw.get("rules") or {})
@@ -1205,7 +1222,113 @@ def early_status(cfg: dict, clis: Clis, batch: List[str], stubs: Dict[str, dict]
     return look
 
 
-def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = frozenset()) -> dict:
+def dy_key(args: List[str]) -> str:
+    """A 抖音 search's key in the cursor (``DyPager``): its args as the config writes them, without --pages / --page-from
+    (a search whose filters were changed is another search: it starts again from page 1)."""
+    return json.dumps([a for a in args if a.split("=", 1)[0] not in ("--pages", "--page-from")], ensure_ascii=False)
+
+
+def _page(value) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= DY_PAGE_MAX else None
+
+
+class DyPager:
+    """find.dy_page_budget in a day run (2026-11-23): which pages of which 抖音 searches one list reads, and where each goes
+    on next time.  The cursor (``<day folder>/dy-cursor.json``, next to the 聚水潭 ``cursor.json``, 0600): ``next`` =
+    {``dy_key`` of a search: the page it goes on from}, ``turn`` = the key of the search served first next time, ``plan_id``
+    = the list that moved it.  Starting with the search whose turn it is, each search reads min(its own --pages, the budget
+    left) pages from its cursor (``--page-from=<cursor> --pages=<k>`` in place of its own --pages / --page-from; the pages
+    it did read come off the budget), then the next one, until the budget is used up or every search was asked once.  The
+    next list starts with the search the budget cut short (unless it was the first one asked: then with the one after it),
+    else with the one after the last one asked (round robin).  A search whose answer says there is no more (the CLI's
+    nextPage null: has_more false, or an empty page) starts again from page 1 next time; past DY_PAGE_MAX too.
+    A rate-limit wall (``wall_kind``) on a search after an earlier one of this list brought rows ends the searching there:
+    the list goes on with what was read, that search keeps its cursor and has the next turn (``stopped``).  Any other wall
+    or stop, or a rate limit before any rows: ``must_read`` as without a budget (StopRun).  ``save`` writes the cursor; the
+    day run calls it only after the plan's file was written, so a list that failed or was interrupted moves nothing on."""
+
+    def __init__(self, queries: List[dict], budget: int, saved=None):
+        self.budget = budget
+        self.queries = []
+        for q in queries:
+            given = [a.split("=", 1)[1] for a in q["args"] if a.startswith("--pages=")]
+            self.queries.append({"key": dy_key(q["args"]), "pages": int(given[-1]) if given and given[-1].isdigit() else 1,
+                                 "base": [a for a in q["args"] if a.split("=", 1)[0] not in ("--pages", "--page-from")]})
+        saved = saved if isinstance(saved, dict) else {}
+        known = saved.get("next") if isinstance(saved.get("next"), dict) else {}
+        self.cursor = {q["key"]: _page(known.get(q["key"])) or 1 for q in self.queries}
+        keys = [q["key"] for q in self.queries]
+        self.first = keys.index(saved["turn"]) if saved.get("turn") in keys else 0
+        self.turn = self.first
+        self.after = dict(self.cursor)                       # what ``save`` writes
+        self.groups: List[dict] = []                         # what this list read: {group, from, pages, next, ended}
+        self.read_pages = 0
+        self.stopped: Optional[dict] = None                  # the rate limit that ended the searching: {group, from, said}
+
+    @classmethod
+    def load(cls, cfg: dict, folder: Path) -> "DyPager":
+        try:
+            saved = json.loads((folder / DY_CURSOR_FILE).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            saved = {}
+        return cls(cfg["find"]["dy_queries"], cfg["find"]["dy_page_budget"], saved)
+
+    def read(self, run: Callable[[List[str]], CliResult]) -> List[dict]:
+        """The searches' answers, in the order asked (``run(args)``: one search command, the tool's own args added)."""
+        answers: List[dict] = []
+        left = self.budget
+        for step in range(len(self.queries)):
+            if left <= 0:
+                break
+            i = (self.first + step) % len(self.queries)
+            q = self.queries[i]
+            start, want = self.cursor[q["key"]], min(q["pages"], left)
+            result = run([*q["base"], f"--page-from={start}", f"--pages={want}"])
+            if result.exit_code == EXIT_WALL and result.wall() == RATE_LIMIT and any(a.get("rows") for a in answers):
+                self.turn = i                                 # (its cursor as it was: the same pages again next time)
+                self.stopped = {"group": i + 1, "from": start, "said": result.said()[:120]}
+                break
+            if result.exit_code == EXIT_USAGE and DY_OLD_CLI in result.stderr:
+                raise ToolError("抖音命令行太旧，不认 --page-from（find.dy_page_budget 开着时要用它，接着上次的页往下读）："
+                                "先更新抖音命令行（douyin-engineering）再出清单，或者把 find.dy_page_budget 改回 0；这次什么都没往后翻")
+            data = must_read(result, "抖音达人广场找达人")
+            got = data.get("pages")
+            pages = got if isinstance(got, int) and not isinstance(got, bool) and 0 <= got <= want else want
+            if "nextPage" in data:
+                ended = data["nextPage"] is None
+                go_on = _page(data["nextPage"]) or 1
+            else:                                             # (a CLI that took --page-from says nextPage; just in case)
+                ended = data.get("hasMore") is not True
+                go_on = 1 if ended else _page(start + pages) or 1
+            left -= pages
+            self.read_pages += pages
+            self.after[q["key"]] = go_on
+            self.groups.append({"group": i + 1, "from": start, "pages": pages, "next": go_on, "ended": ended})
+            # the next list: this search first when the budget cut it short (it read fewer than its own --pages), unless it
+            # was the first one asked (a budget under one search's pages: then the next search, or one would have them all)
+            short = want < q["pages"] and not ended
+            self.turn = i if short and step > 0 else (i + 1) % len(self.queries)
+            answers.append(data)
+        return answers
+
+    def summary(self) -> dict:
+        """The plan's ``douyin.pages``."""
+        return {"budget": self.budget, "read": self.read_pages, "from_group": self.first + 1, "next_group": self.turn + 1,
+                "groups": self.groups, "stopped": self.stopped}
+
+    def note(self) -> str:
+        """The plan's note when a rate limit ended the searching (one line)."""
+        s = self.stopped or {}
+        return (f"抖音达人广场第 {s.get('group')} 组搜索被限流（{s.get('said')}）：这份清单只读了 {self.read_pages} / {self.budget} 页，"
+                f"后面的组这次不搜，用已经读到的人出清单；第 {s.get('group')} 组下次还从第 {s.get('from')} 页读")
+
+    def save(self, folder: Path, plan_id: str) -> None:
+        data = {"next": {q["key"]: self.after[q["key"]] for q in self.queries}, "turn": self.queries[self.turn]["key"],
+                "plan_id": plan_id}
+        private_write(folder / DY_CURSOR_FILE, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = frozenset(), pager: Optional[DyPager] = None) -> dict:
     """百应达人广场那边找到的人（find.dy_queries 每组一条只读搜索）：聚水潭那边已经有的只记一笔「两边都有」；行上的按钮已经不是
     「邀约带货」（imStatus 不是 1：本店沟通过、禁用）的、已经在本店百应达人库里（inCrm）的不查也不进；find.dy_skip_file 里的人
     （以前的清单里看过的）不查也不进，只数一下（``skipped``）：查询名额留给没看过的人。其余的（``new``）：抖音号格式命令行不收的、
@@ -1215,7 +1338,9 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = froze
     位），拿到和 jst find 一样的行（粉丝画像、近 30 天带货品类和销售额），这样两边的人走同一套规则；聚水潭查不到的、已经在聚水潭
     「我的达人」里的、件单价不在 find.price_min～price_max 的不进。
     ``status``：先查到是 1 的那几位的答案（build_plan 进清单前不再查她们）；``quotas``：先查时浮层里的本周次数；``names``：先查掉的、
-    台账里的这几位在达人广场的昵称（店铺矩阵号照样算上她们：以前她们到聚水潭查过、在行里）。"""
+    台账里的这几位在达人广场的昵称（店铺矩阵号照样算上她们：以前她们到聚水潭查过、在行里）。
+    ``pager``（day 里 find.dy_page_budget 开着时的 ``DyPager``）：搜索由它跑（每组从游标那页起、一份清单一共最多读那么多页）；
+    没有它时每组照配置写的跑一次，和以前一样。"""
     out = {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None,
            "skipped": 0, "in_ledger": 0, "status_checked": 0, "status_out": 0, "status_unknown": 0,
            "status_failed": None, "status": {}, "quotas": [], "names": {}}
@@ -1225,8 +1350,12 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = froze
     skip = skip_ids(cfg)                       # （读不了这个文件：还没搜就停下）
     order: List[str] = []
     names: Dict[str, dict] = {}
-    for q in queries:
-        data = must_read(clis.run("dy", [*q["args"], f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"], 900), "抖音达人广场找达人")
+    tail = [f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"]
+    if pager is not None:                      # find.dy_page_budget 开着的 day：每组从哪页起、读几页由它定（DyPager）
+        answers = pager.read(lambda args: clis.run("dy", [*args, *tail], 900))
+    else:                                      # （每组照写的跑一次：和以前一样）
+        answers = (must_read(clis.run("dy", [*q["args"], *tail], 900), "抖音达人广场找达人") for q in queries)
+    for data in answers:
         for r in data.get("rows") or []:
             aweme = str(r.get("awemeId") or "") if isinstance(r, dict) else ""
             if not aweme or aweme in names:
@@ -1441,7 +1570,9 @@ def make_plan_id(moment: datetime) -> str:
     return f"P{moment.strftime('%Y%m%d-%H%M')}-{secrets.token_hex(2)}"
 
 
-def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Optional[datetime] = None) -> dict:
+def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Optional[datetime] = None,
+               dy_pager: Optional[DyPager] = None) -> dict:
+    """``dy_pager``: the day run's ``DyPager`` (find.dy_page_budget on); the plan's ``douyin.pages`` then says what it read."""
     moment = moment or now_bjt()
     rules = cfg["rules"]
     products = check_stock(cfg, clis)
@@ -1450,7 +1581,7 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         raise ToolError(f"配置的商品没有一款可用库存 ≥ {cfg['min_stock']}：不出清单")
     rows = find_creators(cfg, clis)
     invited = ledger.never_again()
-    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows}, frozenset(invited))
+    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows}, frozenset(invited), pager=dy_pager)
     for r in rows:
         if str(r.get("platformNo") or "") in douyin["both"]:
             r["_source"] = "两边都有"
@@ -1586,6 +1717,9 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     if douyin["status_failed"]:
         notes.insert(0, f"抖音那边找到的人先查百应按钮时出错（{douyin['status_failed']}）：这一批和后面的照以前的先后，"
                         "先到聚水潭查、进清单前再查按钮，谁都没去掉")
+    paged = dy_pager is not None and bool(cfg["find"].get("dy_queries"))
+    if paged and dy_pager.stopped:
+        notes.insert(0, dy_pager.note())
     return {
         "kind": "creator-invite-plan", "version": 1, "plan_id": make_plan_id(moment), "created_at": moment.isoformat(timespec="seconds"),
         "settings": {
@@ -1600,7 +1734,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped", "in_ledger", "status_checked",
                                           "status_out", "status_unknown", "status_failed")}
                   | {"both": len(douyin["both"]), "status_unlisted": sum(1 for c in not_checked if c["aweme_id"] in early)}
-                  | ({"skipped": douyin["skipped"]} if cfg["find"].get("dy_skip_file") else {}),
+                  | ({"skipped": douyin["skipped"]} if cfg["find"].get("dy_skip_file") else {})
+                  | ({"pages": dy_pager.summary()} if paged else {}),
         "brand": {"single_brand_max": rules["single_brand_max"], "missing_command": brand["missing"],
                   **{k: brand[k] for k in ("asked", "known", "excluded", "calls", "requests", "stopped", "failed")}},
         "notes": notes,
@@ -1620,6 +1755,17 @@ def fans_range(q: dict) -> str:
     if q.get("sales_min") is not None:
         text += f"、近 30 天销售额 ≥ {q['sales_min']} 元"
     return text
+
+
+def dy_pages_line(p: dict) -> str:
+    """What the 抖音 searches of a list read under find.dy_page_budget (the plan's ``douyin.pages``), in one line."""
+    def span(g: dict) -> str:
+        last = g["from"] + max(g["pages"], 1) - 1
+        where = f"第 {g['from']} 页" if last == g["from"] else f"第 {g['from']}～{last} 页"
+        return f"第 {g['group']} 组{where}" + ("（读完了，下次从第 1 页起）" if g.get("ended") else "")
+    read = "、".join(span(g) for g in p.get("groups") or []) or "一页都没读"
+    return (f"抖音达人广场的搜索这次读了 {p.get('read', 0)} 页（一份清单最多读 {p.get('budget')} 页，find.dy_page_budget；"
+            f"从第 {p.get('from_group')} 组起轮着读，每组接着上次读到的页）：{read}；下次从第 {p.get('next_group')} 组起")
 
 
 def plan_markdown(plan: dict, plan_file: str) -> str:
@@ -1657,6 +1803,8 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
           f"新的 {dy.get('new', 0)} 位{early}按抖音号到聚水潭查了 {dy.get('looked_up', 0)} 位"
           + (f"，还有 {dy['not_looked_up']} 位没查" + ("" if dy.get("stopped") else f"（超过一次最多查的 {f.get('dy_lookup_max')} 位）")
              if dy.get("not_looked_up") else "") + (f"。**{dy['stopped']}**" if dy.get("stopped") else "") + "\n")
+        if dy.get("pages"):                                     # find.dy_page_budget 开着的 day（2026-11-23）
+            w(f"- {dy_pages_line(dy['pages'])}\n")
     b = plan.get("brand") or {}                                # 2026-11-13 以前生成的清单没有
     rule = b.get("single_brand_max") or 0
     if b and not rule:
@@ -2839,9 +2987,12 @@ class DayRun:
         cfg = {**self.cfg, "find": {**self.cfg["find"], "queries": queries, "dy_skip_file": str(seen_file)}}
         clis = Clis(cfg, plans_dir / f"work-{now:%Y%m%d-%H%M%S}", runner=self.runner, stamp=self.ledger.folder / "last-request",
                     stop=self.stopping)
+        # find.dy_page_budget（2026-11-23）：抖音那几组搜索这份清单最多读几页、每组接着上次的页（dy-cursor.json）；0 = 和以前一样
+        pager = (DyPager.load(self.cfg, self.folder)
+                 if self.cfg["find"].get("dy_page_budget") and self.cfg["find"].get("dy_queries") else None)
         self.say(f"出清单（--count {self.cfg['day']['count']}，看过的 {len(seen)} 位不再查）")
         try:
-            plan = build_plan(cfg, clis, self.ledger, self.cfg["day"]["count"], moment=now)
+            plan = build_plan(cfg, clis, self.ledger, self.cfg["day"]["count"], moment=now, dy_pager=pager)
         except StopAsked:
             self.say("出清单的时候被要求停下：下次接着出")
             return
@@ -2858,12 +3009,18 @@ class DayRun:
         paths = write_plan(plan, plans_dir)
         if self.cfg["day"]["advance_pages"]:
             advance_queries(self.folder, queries)
+        if pager is not None:                               # (only now: a list that failed or was stopped moves nothing on)
+            pager.save(self.folder, plan["plan_id"])
         self.state["plans"] = [*self.state.get("plans", []), plan["plan_id"]]
         self.state["plan"] = {"plan_id": plan["plan_id"], "file": str(paths["json"]), "at": self.clock().isoformat(timespec="seconds"),
                               "creators": len(plan["creators"]), "spare": len(plan.get("spare") or []),
                               "excluded": len(plan["excluded"]), "found": (plan.get("douyin") or {}).get("found", 0),
                               "brand_stopped": (plan.get("brand") or {}).get("stopped"), "notes": plan.get("notes") or [],
                               "seen": len(seen), "pages": [q.get("page", 1) for q in queries], "requests": plan.get("requests")}
+        if pager is not None:
+            p = pager.summary()
+            self.state["plan"]["dy_pages"] = {"budget": p["budget"], "read": p["read"], "next_group": p["next_group"],
+                                              "stopped": (p["stopped"] or {}).get("group")}
         self.save()
         self.say(f"清单 {plan['plan_id']}：{len(plan['creators'])} 位")
 
@@ -3077,6 +3234,11 @@ class DayRun:
         if plan.get("plan_id"):
             lines.append(f"- 清单 {plan['plan_id']}：进清单 {plan.get('creators', 0)} 位（备选 {plan.get('spare', 0)}、没进 {plan.get('excluded', 0)}；"
                          f"抖音那边找到 {plan.get('found', 0)} 位，看过的 {plan.get('seen', 0)} 位不再查）")
+            dp = plan.get("dy_pages")                      # find.dy_page_budget 开着时（2026-11-23）
+            if dp:
+                lines.append(f"  - 抖音达人广场的搜索读了 {dp.get('read', 0)} / {dp.get('budget')} 页（find.dy_page_budget）"
+                             + (f"，第 {dp['stopped']} 组被限流、停在那里" if dp.get("stopped") else "")
+                             + f"；下次从第 {dp.get('next_group')} 组起")
             for note in plan.get("notes") or []:
                 lines.append(f"  - {note}")
         else:
@@ -3174,6 +3336,10 @@ class DayRun:
         lines = [f"邀约卡日报 {self.day:%m-%d}" + ("" if self.send else "（发卡开关关着）")]
         lines.append(f"· 清单：{plan['plan_id']} 进清单 {plan.get('creators', 0)} 位" if plan.get("plan_id")
                      else f"· 清单：{plan.get('failed') or '今天没出新清单'}")
+        dp = plan.get("dy_pages") if plan.get("plan_id") else None
+        if dp:                                              # find.dy_page_budget 开着时（2026-11-23）
+            lines.append(f"· 抖音搜索读了 {dp.get('read', 0)}/{dp.get('budget')} 页"
+                         + (f"（第 {dp['stopped']} 组被限流，停在那里）" if dp.get("stopped") else ""))
         lines.append(f"· 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
                      + (f"（另 {counts['done']} 位发过）" if counts["done"] else ""))
         lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")

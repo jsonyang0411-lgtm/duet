@@ -527,6 +527,14 @@ def test_the_day_runs_on_the_macs_python_3_9(env):  # noqa: F811
     out = json.loads(done.stdout)
     assert out["picks"] == {"send": 2, "late": 0, "held": 1, "out": 0} and not executed(env), "--no-send beats day.send"
     assert out["stopped"].startswith("发卡开关关着") and Path(out["report"]).is_file()
+    # find.dy_page_budget (2026-11-23): the searches from their cursor, the cursor written after the plan
+    env.scenario(paged_scenario())
+    env.log.unlink()
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", paged_config(env, 10, home=env.tmp / "home39"), "--no-send",
+                           "--ledger-dir", str(env.tmp / "ledger")], capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    assert searches(env) == [("q1", "1", "4"), ("q2", "1", "4"), ("q3", "1", "2")]
+    assert dy_cursor(env, "home39")["turn"] == tool.dy_key(PAGED[2]["args"])
 
 
 # ── R6: every call holds the worker's platform CLI lock, per call ────────────
@@ -1288,3 +1296,284 @@ def test_the_retry_runs_on_the_macs_python_3_9(env):  # noqa: F811
     env.log.unlink()
     done = day()
     assert done.returncode == 5 and json.loads(done.stdout)["blocked"] is True and env.calls() == []
+
+
+# ── find.dy_page_budget: a list reads at most so many 抖音 search pages, each search going on where it stopped (2026-11-23) ──
+# A list read the 10 searches of the config from page 1 every day (111 pages, 949 抖音 requests), although nearly everyone
+# on them had been seen on earlier days; two mornings in a row the platform said 请求过于频繁 at page 1 or 2 and the whole
+# list stopped.  The fake ``node`` pages a search (``square_paged``: its --category -> its last page; 2 rows a page) the
+# way douyin-engineering does, --page-from / pageFrom / nextPage included.
+
+def paged_queries(*groups):
+    """dy_queries: a --category each (the fake's name of the search) and its own --pages."""
+    return [{"args": ["buyin", "authors-square", f"--category={g}", "--fans-min=5000", f"--pages={n}"]} for g, n in groups]
+
+
+PAGED = paged_queries(("q1", 4), ("q2", 4), ("q3", 4))
+EXPECT = ["--expect-shop-id=9100000000000001", "--no-open"]
+
+
+def paged_config(env, budget, queries=PAGED, home=None, **day):  # noqa: F811
+    find = {**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}], "dy_queries": queries,
+            "dy_lookup_max": 200}
+    if budget is not None:
+        find["dy_page_budget"] = budget
+    return env.write_config(find=find, wait_between=[15, 15], plan_max_age_days=3, day={"count": 50, **day},
+                            **({"home": str(home)} if home else {}))
+
+
+def paged_scenario(last=None, **over):
+    """The 抖音 searches only (聚水潭's own search finds nobody), each with pages up to its last page."""
+    return day_scenario([], square_paged=last or {"q1": 20, "q2": 20, "q3": 20}, **over)
+
+
+def searches(env):  # noqa: F811
+    """The 抖音 searches sent: (its --category, --page-from, --pages), in order; None: not given."""
+    out = []
+    for c in env.calls():
+        if c["args"][:2] == ["buyin", "authors-square"]:
+            opt = dict(a[2:].split("=", 1) for a in c["args"] if a.startswith("--") and "=" in a)
+            out.append((opt.get("category"), opt.get("page-from"), opt.get("pages")))
+    return out
+
+
+def fresh(env):  # noqa: F811
+    """Forget the calls and the fake's counts (of searches, of button reads) before the next run."""
+    for p in (env.log, Path(str(env.log) + ".square-calls"), Path(str(env.log) + ".status-calls")):
+        if p.exists():
+            p.unlink()
+
+
+def dy_cursor(env, home="home"):  # noqa: F811
+    path = env.tmp / home / "day" / tool.DY_CURSOR_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def at_pages(env, queries=PAGED):  # noqa: F811
+    """The cursor as {category: the page it goes on from} and the category whose turn it is."""
+    c = dy_cursor(env)
+    name = {tool.dy_key(q["args"]): q["args"][2].split("=", 1)[1] for q in queries}
+    assert set(c["next"]) == set(name), "the searches of the config, no other"
+    return {name[k]: v for k, v in c["next"].items()}, name[c["turn"]]
+
+
+def paged_day(env, at, cfg, relay=False):  # noqa: F811
+    """One day run (sending off) on day ``at`` after DAY: its summary, state, plan, the plan's Markdown and the report
+    (``relay``: told to the admin, ``told_texts`` catches the WeChat text)."""
+    fresh(env)
+    clock = Clock(DAY + timedelta(days=at))
+    code, out = day_now(env, clock, *(("--relay-config", "x") if relay else ()), config=cfg)
+    state = day_state(env, clock.now)
+    plan_file = (state.get("plan") or {}).get("file")
+    plan = json.loads(Path(plan_file).read_text(encoding="utf-8")) if plan_file else None
+    md = Path(plan_file).with_suffix(".md").read_text(encoding="utf-8") if plan_file else ""
+    return code, out, state, plan, md, report_md(env, clock.now)
+
+
+def test_with_the_page_budget_off_a_day_sends_its_searches_as_written_and_keeps_no_douyin_cursor(env, monkeypatch):  # noqa: F811
+    """dy_page_budget 0 is the day of before it existed (not written, or 0): the same commands, the same plan, state,
+    report and WeChat text, no 抖音 cursor; the next day reads the same pages again."""
+    env.scenario(paged_scenario())
+    texts = told_texts(monkeypatch)
+    seen = {}
+    for budget, home in ((None, "home-a"), (0, "home-b")):
+        fresh(env)
+        code, out = day_now(env, Clock(DAY), "--relay-config", "x", config=paged_config(env, budget, home=env.tmp / home))
+        assert code == 0, out
+        assert [c["args"] for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]] == \
+            [[*q["args"], *EXPECT] for q in PAGED], "each search once, as written: its own --pages, no --page-from"
+        folder = env.tmp / home / "day"
+        assert not (folder / tool.DY_CURSOR_FILE).exists() and (folder / "cursor.json").exists(), "the 聚水潭 one as before"
+        state = json.loads((folder / f"day-{DAY:%Y%m%d}.json").read_text(encoding="utf-8"))
+        plan = json.loads(Path(state["plan"]["file"]).read_text(encoding="utf-8"))
+        same = lambda text: text.replace(plan["plan_id"], "P").replace(str(env.tmp / home), "HOME")  # noqa: E731
+        md = Path(state["plan"]["file"]).with_suffix(".md").read_text(encoding="utf-8")
+        seen[budget] = (plan["douyin"], sorted(state["plan"]), same(md), same((folder / f"report-{DAY:%Y%m%d}.md").read_text(encoding="utf-8")),
+                        same(texts[-1]), plan["douyin"]["found"])
+    assert seen[None] == seen[0]
+    douyin, keys, md, report, wechat, found = seen[0]
+    assert "pages" not in douyin and keys == sorted(["plan_id", "file", "at", "creators", "spare", "excluded", "found", "brand_stopped",
+                                                      "notes", "seen", "pages", "requests"])
+    assert found == 24 and not [k for k in (md, report, wechat) if "抖音达人广场的搜索" in k or "抖音搜索读了" in k]
+    fresh(env)
+    day_now(env, Clock(DAY + timedelta(days=1)), config=paged_config(env, 0, home=env.tmp / "home-b"))
+    assert searches(env) == [("q1", None, "4"), ("q2", None, "4"), ("q3", None, "4")], "from page 1 again, as before"
+
+
+def test_the_page_budget_reads_each_search_from_its_cursor_and_the_next_day_goes_on(env, monkeypatch):  # noqa: F811
+    env.scenario(paged_scenario())
+    texts = told_texts(monkeypatch)
+    cfg = paged_config(env, 10)
+    code, out, state, plan, md, report = paged_day(env, 0, cfg, relay=True)
+    assert code == 0, out
+    assert searches(env) == [("q1", "1", "4"), ("q2", "1", "4"), ("q3", "1", "2")], "10 pages: the third search gets the 2 left"
+    assert [c["args"] for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]][0] == \
+        ["buyin", "authors-square", "--category=q1", "--fans-min=5000", "--page-from=1", "--pages=4", *EXPECT]
+    assert at_pages(env) == ({"q1": 5, "q2": 5, "q3": 3}, "q3"), "the one the budget cut short goes first next time"
+    assert plan["douyin"]["found"] == 20 and plan["douyin"]["pages"] == {
+        "budget": 10, "read": 10, "from_group": 1, "next_group": 3, "stopped": None,
+        "groups": [{"group": 1, "from": 1, "pages": 4, "next": 5, "ended": False}, {"group": 2, "from": 1, "pages": 4, "next": 5, "ended": False},
+                   {"group": 3, "from": 1, "pages": 2, "next": 3, "ended": False}]}
+    assert ("- 抖音达人广场的搜索这次读了 10 页（一份清单最多读 10 页，find.dy_page_budget；从第 1 组起轮着读，每组接着上次读到的页）："
+            "第 1 组第 1～4 页、第 2 组第 1～4 页、第 3 组第 1～2 页；下次从第 3 组起\n") in md
+    assert not [n for n in plan["notes"] if "抖音达人广场" in n], "no stop: no note"
+    assert state["plan"]["dy_pages"] == {"budget": 10, "read": 10, "next_group": 3, "stopped": None}
+    assert "  - 抖音达人广场的搜索读了 10 / 10 页（find.dy_page_budget）；下次从第 3 组起" in report.splitlines()
+    assert texts[-1].splitlines()[1:3] == [f"· 清单：{plan['plan_id']} 进清单 0 位", "· 抖音搜索读了 10/10 页"]
+    cursor = env.tmp / "home" / "day" / tool.DY_CURSOR_FILE
+    assert stat.S_IMODE(os.stat(cursor).st_mode) == 0o600 and dy_cursor(env)["plan_id"] == plan["plan_id"]
+    # the next days: each goes on from its own page, the turn moves on
+    paged_day(env, 1, cfg)
+    assert searches(env) == [("q3", "3", "4"), ("q1", "5", "4"), ("q2", "5", "2")]
+    assert at_pages(env) == ({"q1": 9, "q2": 7, "q3": 7}, "q2")
+    code, out, state, plan, md, report = paged_day(env, 2, cfg)
+    assert searches(env) == [("q2", "7", "4"), ("q3", "7", "4"), ("q1", "9", "2")]
+    assert at_pages(env) == ({"q1": 11, "q2": 11, "q3": 11}, "q1")
+    assert "从第 2 组起轮着读" in md and "第 2 组第 7～10 页、第 3 组第 7～10 页、第 1 组第 9～10 页；下次从第 1 组起" in md
+
+
+def test_a_budget_under_one_search_serves_the_searches_in_turn(env):  # noqa: F811
+    env.scenario(paged_scenario())
+    cfg = paged_config(env, 3)
+    expect = [([("q1", "1", "3")], ({"q1": 4, "q2": 1, "q3": 1}, "q2")), ([("q2", "1", "3")], ({"q1": 4, "q2": 4, "q3": 1}, "q3")),
+              ([("q3", "1", "3")], ({"q1": 4, "q2": 4, "q3": 4}, "q1")), ([("q1", "4", "3")], ({"q1": 7, "q2": 4, "q3": 4}, "q2"))]
+    for day, (sent, cursor) in enumerate(expect):
+        code, out, state, plan, md, report = paged_day(env, day, cfg)
+        assert code == 0 and searches(env) == sent and at_pages(env) == cursor, day
+    assert "：第 1 组第 4～6 页；下次从第 2 组起" in md
+
+
+def test_a_search_that_says_there_is_no_more_starts_again_from_page_1(env):  # noqa: F811
+    queries = paged_queries(("q1", 4), ("q2", 4))
+    env.scenario(paged_scenario({"q1": 6, "q2": 50}))
+    cfg = paged_config(env, 8, queries=queries)
+    paged_day(env, 0, cfg)
+    assert searches(env) == [("q1", "1", "4"), ("q2", "1", "4")] and at_pages(env, queries) == ({"q1": 5, "q2": 5}, "q1")
+    code, out, state, plan, md, report = paged_day(env, 1, cfg)
+    assert searches(env) == [("q1", "5", "4"), ("q2", "5", "4")]
+    assert plan["douyin"]["pages"]["groups"][0] == {"group": 1, "from": 5, "pages": 2, "next": 1, "ended": True}, "pages 5 and 6: the end"
+    assert plan["douyin"]["pages"]["read"] == 6 and at_pages(env, queries) == ({"q1": 1, "q2": 9}, "q1")
+    assert "第 1 组第 5～6 页（读完了，下次从第 1 页起）、第 2 组第 5～8 页" in md
+    paged_day(env, 2, cfg)
+    assert searches(env) == [("q1", "1", "4"), ("q2", "9", "4")]
+
+
+def test_a_rate_limit_at_a_later_search_keeps_what_the_earlier_ones_read_and_says_so(env, monkeypatch):  # noqa: F811
+    env.scenario(paged_scenario(square_walls={"2": [76, DY_RATE]}))
+    texts = told_texts(monkeypatch)
+    code, out, state, plan, md, report = paged_day(env, 0, paged_config(env, 10), relay=True)
+    assert code == 0 and out["ended"] == "off" and out["plan_id"], out
+    assert searches(env) == [("q1", "1", "4"), ("q2", "1", "4")], "the third is not asked after the wall"
+    note = ("抖音达人广场第 2 组搜索被限流（[RISK_CONTROL] authors-square page 1: rate-limit — the platform said: 访问过于频繁，请稍后再试）："
+            "这份清单只读了 4 / 10 页，后面的组这次不搜，用已经读到的人出清单；第 2 组下次还从第 1 页读")
+    assert plan["notes"][0] == note and plan["douyin"]["found"] == 8, "the first search's 8 rows are on the list's way"
+    assert plan["douyin"]["pages"]["stopped"] == {"group": 2, "from": 1, "said": DY_RATE.splitlines()[0]}
+    assert len(lookups_of(env)) == 8, "the list went on with them: their buttons, their 聚水潭 look-ups"
+    assert at_pages(env) == ({"q1": 5, "q2": 1, "q3": 1}, "q2"), "the one that was stopped keeps its page and goes first"
+    assert state["plan"]["dy_pages"] == {"budget": 10, "read": 4, "next_group": 2, "stopped": 2}
+    lines = report.splitlines()
+    assert "  - 抖音达人广场的搜索读了 4 / 10 页（find.dy_page_budget），第 2 组被限流、停在那里；下次从第 2 组起" in lines
+    assert f"  - {note}" in lines and f"- **{note}**" in md
+    assert "· 抖音搜索读了 4/10 页（第 2 组被限流，停在那里）" in texts[-1].splitlines()
+    env.scenario(paged_scenario())
+    paged_day(env, 1, paged_config(env, 10))
+    assert searches(env) == [("q2", "1", "4"), ("q3", "1", "4"), ("q1", "5", "2")]
+
+
+def lookups_of(env):  # noqa: F811
+    return [c["args"][2] for c in env.calls() if c["args"][:1] == ["lookup"]]
+
+
+def test_a_rate_limit_at_the_first_search_stops_the_list_as_before_and_the_retry_reads_the_same_pages(env, monkeypatch):  # noqa: F811
+    env.scenario(paged_scenario(square_walls={"1": [76, DY_RATE]}))
+    texts = told_texts(monkeypatch)
+    clock = Clock(TEN)
+    cfg = paged_config(env, 10, send=True, rate_limit_retry_min=30)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 5 and out["ended"] == "retry" and out["retry_at"] == "2026-11-19T10:30:00+08:00"
+    assert searches(env) == [("q1", "1", "4")] and dy_cursor(env) is None
+    state = day_state(env)
+    assert state["rate_retry"] == {"at": "2026-11-19T10:30:00+08:00", "why": state["ended"]["why"], "wall": "rate-limit",
+                                   "set_at": "2026-11-19T10:00:00+08:00", "used": False}
+    assert state["plan"] == {"failed": "清单没出成：平台说停", "at": "2026-11-19T10:00:00+08:00"}
+    assert "· 10:30 自动再试一次（今天只再试这一次；还被限流就等人看）" in texts[0].splitlines()
+    fresh(env)
+    env.scenario(paged_scenario())
+    clock.now = TEN.replace(minute=30)
+    rc, out = day_now(env, clock, "--relay-config", "x", config=cfg)
+    assert rc == 0 and searches(env) == [("q1", "1", "4"), ("q2", "1", "4"), ("q3", "1", "2")], "the same pages as the failed list"
+    assert at_pages(env) == ({"q1": 5, "q2": 5, "q3": 3}, "q3")
+
+
+@pytest.mark.parametrize("case, code, said, last", [
+    ("verification", 76, DY_VERIFY, None),
+    ("untold", 76, "[RISK_CONTROL] authors-square page 1: the platform answered oddly", None),
+    ("login", 77, "[SESSION_EXPIRED] the answer came from a login page", None),
+    ("account", 79, "[IDENTITY_MISMATCH] another shop is logged in", None),
+    ("no-rows-before", 76, DY_RATE, {"q1": 0, "q2": 20, "q3": 20}),
+], ids=["verification", "untold", "login", "account", "rate-limit-with-no-rows-before"])
+def test_any_other_stop_at_a_later_search_stops_the_list_as_before(env, case, code, said, last):  # noqa: F811
+    env.scenario(paged_scenario(last, square_walls={"2": [code, said]}))
+    rc, out, state, plan, md, report = paged_day(env, 0, paged_config(env, 10))
+    assert rc == code and out["ended"] == "stopped" and plan is None, case
+    assert state["plan"]["failed"] == "清单没出成：平台说停" and searches(env) == [("q1", "1", "4"), ("q2", "1", "4")]
+    assert dy_cursor(env) is None, "nothing moved on"
+
+
+def test_an_old_douyin_command_line_fails_the_list_in_one_sentence_and_moves_nothing_on(env, monkeypatch):  # noqa: F811
+    env.scenario(paged_scenario(square_old_cli=True))
+    texts = told_texts(monkeypatch)
+    rc, out, state, plan, md, report = paged_day(env, 0, paged_config(env, 10), relay=True)
+    why = ("清单没出成：抖音命令行太旧，不认 --page-from（find.dy_page_budget 开着时要用它，接着上次的页往下读）："
+           "先更新抖音命令行（douyin-engineering）再出清单，或者把 find.dy_page_budget 改回 0；这次什么都没往后翻")
+    assert rc == 0 and out["plan_failed"] == why and state["plan"]["failed"] == why and plan is None
+    assert searches(env) == [("q1", "1", "4")] and dy_cursor(env) is None
+    assert not [c for c in env.calls() if c["args"][:2] == ["buyin", "author-invite-status"]], "nothing more is asked"
+    assert f"- 清单：{why}" in report.splitlines() and texts[-1].splitlines()[1:3] == [f"· 清单：{why}", "· 挑人：发 0、最后发 0、等人定 0、不发 0"]
+    # (with the budget off the same old command line makes the list, as it always did)
+    rc, out, state, plan, md, report = paged_day(env, 1, paged_config(env, 0))
+    assert rc == 0 and plan and searches(env) == [("q1", None, "4"), ("q2", None, "4"), ("q3", None, "4")]
+
+
+def test_a_list_that_fails_or_is_stopped_after_its_searches_moves_no_search_on(env):  # noqa: F811
+    env.scenario(paged_scenario())
+    cfg = paged_config(env, 10)
+    paged_day(env, 0, cfg)
+    cursor = env.tmp / "home" / "day" / tool.DY_CURSOR_FILE
+    before = cursor.read_bytes()
+    env.scenario(paged_scenario(exits={"lookup": 77}))
+    rc, out, state, plan, md, report = paged_day(env, 1, cfg)
+    assert rc == 77 and plan is None and searches(env) == [("q3", "3", "4"), ("q1", "5", "4"), ("q2", "5", "2")]
+    assert cursor.read_bytes() == before, "a failed list moves nothing on"
+    # stopped (the worker restarts) between two searches: nothing moved on either
+    fresh(env)
+    env.scenario(paged_scenario())
+    asked = {"stop": False, "searches": 0}
+
+    def runner(argv, **kw):
+        done = subprocess.run(argv, **kw)
+        if argv[2:4] == ["buyin", "authors-square"]:
+            asked["searches"] += 1
+            asked["stop"] = asked["searches"] == 2
+        return done
+    clock = Clock(DAY + timedelta(days=2))
+    run = tool.DayRun(tool.load_config(cfg), tool.Ledger(env.tmp / "ledger", clock=clock), send=False, runner=runner, sleep=clock.sleep,
+                      clock=clock, stopping=lambda: asked["stop"])
+    assert run.run()["ended"] == "interrupted" and asked["searches"] == 2
+    assert cursor.read_bytes() == before
+    # the same pages again the next time
+    paged_day(env, 3, cfg)
+    assert searches(env) == [("q3", "3", "4"), ("q1", "5", "4"), ("q2", "5", "2")]
+
+
+def test_a_search_whose_filters_changed_starts_again_from_page_1_and_its_own_pages_do_not_count(env):  # noqa: F811
+    env.scenario(paged_scenario())
+    paged_day(env, 0, paged_config(env, 12))
+    assert at_pages(env) == ({"q1": 5, "q2": 5, "q3": 5}, "q1")
+    changed = [PAGED[0], {"args": ["buyin", "authors-square", "--category=q2", "--fans-min=6000", "--pages=4"]}, PAGED[2]]
+    paged_day(env, 1, paged_config(env, 12, queries=changed))
+    assert searches(env) == [("q1", "5", "4"), ("q2", "1", "4"), ("q3", "5", "4")]
+    assert at_pages(env, changed) == ({"q1": 9, "q2": 5, "q3": 9}, "q1"), "the old q2 is gone from the cursor"
+    fewer = [paged_queries(("q1", 2))[0], *changed[1:]]          # (only its --pages: the same search)
+    paged_day(env, 2, paged_config(env, 12, queries=fewer))
+    assert searches(env) == [("q1", "9", "2"), ("q2", "5", "4"), ("q3", "9", "4")]
