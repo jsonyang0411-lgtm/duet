@@ -964,6 +964,23 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_wechat_alerts": "maybe"})
         self.assertIn("PRM_WECHAT_ALERTS must be off or on", str(ctx.exception))
 
+    def test_picture_text_is_off_by_default_and_only_off_or_on(self):
+        """PRM_PICTURE_TEXT (认出图片里的字给起草用), 2026-11-23: off by default, the usual yes / no spellings, anything else
+        refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_picture_text, "off")
+        name = "PRM_PICTURE_TEXT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_picture_text, want, env)
+        _validate_config({"prm_picture_text": "on"})
+        _validate_config({"prm_picture_text": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_picture_text": "maybe"})
+        self.assertIn("PRM_PICTURE_TEXT must be off or on", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

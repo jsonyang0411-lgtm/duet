@@ -144,6 +144,7 @@ from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LIN
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from . import recent_chat
+from . import picture_text
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -154,6 +155,8 @@ from .store import (
 logger = logging.getLogger(__name__)
 
 SETTLE_SEC = 8               # messages within this time of each other are one job
+PICTURE_NOTES_KEPT = 32      # PRM_PICTURE_TEXT: the records whose pictures' notes are kept (``_record_notes``) ...
+PICTURE_NOTES_SEC = 120      # ... this long (WeChat may download a record's pictures later: then looked for again)
 OUTBOUND_TOLD = 6            # a draft job is told the deal's last this many replies (what really went out)
 OUTBOUND_CHARS = 500
 APPROVED_EXPIRE_SEC = 1800   # an approved draft not sent by then (the bot was stopped) is not sent
@@ -1895,6 +1898,12 @@ class PrmService:
         # chat's last this many messages (``meta.recent_chat``, ``_with_recent``) and a quote's note in her lines
         # (``_quote_line``); src/prm/recent_chat.py
         self._recent_n = recent_chat.lines_wanted(getattr(config, "prm_draft_recent_chat", 0))
+        # PRM_PICTURE_TEXT (src/prm/picture_text.py): the reader of the words in her pictures and in a forwarded 聊天记录's,
+        # given by Bot._start_prm only when the switch is on (None: off, every job as before); ``_record_notes`` keeps a
+        # record's notes a while (a group line is looked at twice: ``_group_message``, then ``_take``)
+        self.picture_text: Optional[picture_text.PictureText] = None
+        self._picture_notes: dict = {}
+        self._picture_lock = threading.Lock()
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2442,6 +2451,70 @@ class PrmService:
             whose = "我方"
         return recent_chat.quote_note(kind, words, whose, subject="她那边的人" if theirs else "她")
 
+    # ── 认出图片里的字给起草用 (PRM_PICTURE_TEXT, src/prm/picture_text.py) ──────────────────────────────────────────
+
+    def _picture_mask(self, party_id: int, text: str, hidden: bool, now: float) -> str:
+        """The words read off a picture as they may leave this PC: masked exactly like her own words (her phone and ID
+        numbers as the same 〈手机N〉 / 〈证件N〉 placeholders, so a sample order still swaps them back: ``_mask``; the
+        bosses' names hidden where hers are, ``hidden``), and a 微信号 after a label masked besides (``contact``)."""
+        return contact.mask_contacts(self._mask(party_id, self.boss_groups.hide(text) if hidden else text, now))
+
+    def _picture_words(self, kind: str, files: tuple, party: dict, hidden: bool, now: float,
+                       budget: Optional[picture_text.Budget]) -> str:
+        """PRM_PICTURE_TEXT: 「（图里的字：…）」 after her picture's line (``_take``): the words read off the picture file
+        the relay took for the job (``files``: ``(name, path, size)``; only a picture of hers, never the chat window's
+        screenshot the relay falls back on), masked (``_picture_mask``).  "" when off, for a file, or nothing read (the
+        line as before)."""
+        reader = self.picture_text
+        if reader is None or kind != "image":
+            return ""
+        path = next((str(p) for name, p, _ in files if str(name).startswith(picture_text.PICTURE_NAME)), "")
+        words = reader.read(path, budget) if path else ""
+        return picture_text.HER_NOTE.format(text=self._picture_mask(party["id"], words, hidden, now)) if words else ""
+
+    def _record_notes(self, msg: dict, party: dict, hidden: bool, now: float,
+                      budget: Optional[picture_text.Budget] = None) -> str:
+        """PRM_PICTURE_TEXT: what the pictures inside a forwarded 聊天记录 say, as lines after the record's line
+        (``picture_text.record_notes``: each 「\\n（聊天记录里第 N 条的图，图里的字：…）」, or 「…这台电脑上还没有，读不了」 when
+        WeChat has not downloaded it yet), their words masked (``_picture_mask``).  The backend finds a picture's file
+        (``WcdbBackend.record_picture``: only a file proven to be that picture); the pictures are never the job's
+        attachments.  The same record (chat, message id) is looked at once: ``_group_message`` and ``_take`` both ask.
+        "" when off, for any other message, a record of which only the preview was read, or a backend without
+        ``record_picture`` (the Mac's edge backend)."""
+        reader = self.picture_text
+        record = edge_text.record_of(msg) if reader is not None else None
+        look = getattr(self.boss_groups.backend, "record_picture", None)
+        chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
+        if record is None or record.get("partial") or not callable(look) or not chat or not message_id:
+            return ""
+        key = (chat, message_id, bool(hidden))
+        with self._picture_lock:
+            kept = self._picture_notes.get(key)
+            if kept is not None and now - kept[0] < PICTURE_NOTES_SEC:
+                return kept[1]
+        budget = budget or reader.budget()
+
+        def find(place: str) -> tuple:
+            try:
+                path, diag = look(chat, message_id, place)
+            except Exception:
+                logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", chat[:8], exc_info=True)
+                return None, False
+            return path, not path and diag is not None
+
+        notes = picture_text.record_notes(record.get("items") or [], find, lambda path: reader.read(path, budget),
+                                          lambda words: self._picture_mask(party["id"], words, hidden, now))
+        said = "".join("\n" + note for note in notes)
+        if notes:
+            logger.info("PRM: party %d: %d note(s) of the pictures of a 聊天记录 (%d character(s))", party["id"],
+                        len(notes), len(said))
+        with self._picture_lock:
+            self._picture_notes.pop(key, None)
+            self._picture_notes[key] = (now, said)
+            while len(self._picture_notes) > PICTURE_NOTES_KEPT:
+                self._picture_notes.pop(next(iter(self._picture_notes)))
+        return said
+
     def _night_meta(self, now: float) -> dict:
         """A draft job's ``meta.night`` (``_submit``): inside the window ``{"window": "18:00-09:00", "at": "21:30"}``,
         自动模式 by day ``{"auto": True, "at": "14:30"}`` (worker.night_line words each)."""
@@ -2696,6 +2769,7 @@ class PrmService:
                 logger.info("PRM: a WeChat system line in boss group %s…; not drafted", chat_id[:8])
             return True
         said = message_text(self.boss_groups.record_msg(msg, party, row))   # (a 聊天记录: no boss's name in it)
+        said += self._record_notes(msg, party, True, now)    # (PRM_PICTURE_TEXT: what the pictures in a 聊天记录 say)
         if self._three_party_lines(row, chat_id, party):
             sender = str(msg.get("sender_id") or "")
             said_by = self.boss_groups.who(row, sender, str(msg.get("sender_name") or ""))
@@ -3389,7 +3463,8 @@ class PrmService:
         """One line of her 三方群 kept on her deal (``GROUP_LINE``): who wrote it (creator | us | boss | member), when
         (this PC's clock), the words masked like hers (phone and ID numbers as her placeholders) with the bosses' names
         as PRM_BOSS_CALL, at most GROUP_LINE_CHARS."""
-        cap = RECORD_LINE_CHARS if str(text or "").startswith(edge_text.RECORD_PREFIX) else GROUP_LINE_CHARS
+        cap = (RECORD_LINE_CHARS + picture_text.notes_room(text) if str(text or "").startswith(edge_text.RECORD_PREFIX)
+               else GROUP_LINE_CHARS)                  # (PRM_PICTURE_TEXT: a record's notes of its pictures have room)
         said = self._mask(party["id"], self.boss_groups.hide(str(text or "")), now)[:cap]
         if not said.strip():
             return
@@ -3570,6 +3645,9 @@ class PrmService:
                 return
         files: tuple = ()
         kind = attachment_kind(msg)
+        # (PRM_PICTURE_TEXT: one time limit for the words of her picture and of a 聊天记录's pictures, read here, outside
+        # the lock, on the thread that hands the message on)
+        budget = self.picture_text.budget() if self.picture_text is not None else None
         if kind:
             collected, problems = self._relay.collect([Held(kind, msg, now)])
             files = tuple(collected)
@@ -3577,6 +3655,9 @@ class PrmService:
                 line += "（" + "；".join(problems) + "）"
             elif not files:
                 line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
+            else:
+                line += self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
+        line += self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
         with self._handle_lock:
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side):   # (a person may have
                 # it now)

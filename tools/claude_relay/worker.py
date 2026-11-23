@@ -2563,11 +2563,18 @@ THREE_PARTY_CHAT_CHARS = 300
 # <group_context> may be longer than the others' (the bot's RECORD_LINE_CHARS)
 RECORD_PREFIX = "[聊天记录"
 RECORD_ROW_CHARS = 1100
+# ... and the notes the bot (PRM_PICTURE_TEXT) said after it of the pictures in it, each starting RECORD_NOTE_HEAD:
+# room for them besides (the bot's src/prm/picture_text.py RECORD_NOTES_CHARS; a test keeps them in step)
+RECORD_NOTE_HEAD = "（聊天记录里第 "
+RECORD_NOTES_CHARS = 800
 
 
 def _row_chars(text: str, limit: int) -> int:
-    """How much of a kept line the prompt repeats: ``limit``, a forwarded 聊天记录's RECORD_ROW_CHARS."""
-    return RECORD_ROW_CHARS if text.startswith(RECORD_PREFIX) else limit
+    """How much of a kept line the prompt repeats: ``limit``, a forwarded 聊天记录's RECORD_ROW_CHARS (and
+    RECORD_NOTES_CHARS more with the notes of its pictures)."""
+    if not text.startswith(RECORD_PREFIX):
+        return limit
+    return RECORD_ROW_CHARS + (RECORD_NOTES_CHARS if RECORD_NOTE_HEAD in text else 0)
 
 
 def three_party_chat_block(meta: dict) -> str:
@@ -2957,6 +2964,36 @@ def hand_reply_line(meta: dict) -> str:
     return HAND_REPLY_LINE.format(at=when)
 
 
+# 认出图片里的字给起草用 (the bot's PRM_PICTURE_TEXT on Windows, 2026-11-23): the bot read the words in her picture (or in a
+# picture inside a forwarded 聊天记录) and wrote them after it, 「[图片]（图里的字：…）」 / 「（聊天记录里第 3 条的图，图里的字：…）」,
+# masked like her words.  A text-only model sees nothing else of the picture.  PICTURE_TEXT_MARK: the bot's
+# src/prm/picture_text.py MARK (a test keeps them in step).
+PICTURE_TEXT_MARK = "图里的字："
+PICTURE_TEXT_LINE = (
+    "「（图里的字：…）」是机器人从那张图片上认出来的字（她发的图后面，或者「聊天记录里第 N 条的图」后面），可能有错字、漏字、顺序乱。"
+    "用它判断这张图是什么（订单截图、后台截图、地址、聊天截图）；认商品时拿标题和价格去对 kb/products.md，只有唯一对上一款才算认出来，"
+    "对不上或者对上不止一款就问她；号码（UID、手机、运单号）和地址以她打的字为准，只在图里读到的，要在回复里复述一遍请她确认；"
+    "没有这一句的图照旧当作看不到。")
+
+
+def picture_text_line(job: dict) -> str:
+    """The prompt's rule for the words the bot read off pictures (PICTURE_TEXT_LINE), when the job's text or the part
+    of its context the prompt tells holds PICTURE_TEXT_MARK: her lines recorded while a person had the chat
+    (``meta.history``), a group job's lines of the others (``meta.group.lines``), a private job's lines of her 三方群
+    (``meta.three_party_chat``).  "" for every other job (the prompt as before)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    texts = [job.get("text")]
+    history = meta.get("history")
+    texts += [item.get("text") for item in history if isinstance(item, dict)] if isinstance(history, list) else []
+    if meta.get("channel") == GROUP_CHANNEL:
+        group = meta.get("group") if isinstance(meta.get("group"), dict) else {}
+        told = group.get("lines")
+    else:
+        told = meta.get("three_party_chat")
+    texts += [item.get("text") for item in told if isinstance(item, dict)] if isinstance(told, list) else []
+    return PICTURE_TEXT_LINE if any(isinstance(t, str) and PICTURE_TEXT_MARK in t for t in texts) else ""
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
@@ -2974,7 +3011,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     the prompt is as before.  The deal's 起草备注 (``operator_note_block``) comes after what we sent her, the
     invite background and a group's context, before the record of a takeover and her message.  An operator's line by
     hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
-    is ``hand_reply_line``'s, not 「人工接管结束了…」."""
+    is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
+    one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before)."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -3053,6 +3091,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         lines.append("还有附件没能从 Windows 取到：" + "、".join(failed))
     if picture_note:                                     # (备用起草模型 and her picture: ``PROVIDER_PICTURE_LINE``)
         lines.append(picture_note)
+    read = picture_text_line(job)                        # (the bot's PRM_PICTURE_TEXT: 「（图里的字：…）」 in the job)
+    if read:
+        lines.append(read)
     if mac_context:
         lines.append(mac_context)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):

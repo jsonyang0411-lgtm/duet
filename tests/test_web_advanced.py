@@ -437,6 +437,29 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_GROUP_KEEP_COPILOT": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_GROUP_KEEP_COPILOT", "yes"), "on")
 
+    def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
+        """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
+        default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is
+        refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_PICTURE_TEXT"), keys.index("PRM_DRAFT_RECENT_CHAT") + 1)
+        field = prm["fields"][keys.index("PRM_PICTURE_TEXT")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "认出图片里的字给起草用"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "Mac 上什么都不读", "（图里的字：…）", "聊天记录", "最多 4 张",
+                     "打码", "8 秒", "20 秒"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_PICTURE_TEXT": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_PICTURE_TEXT"], body)
+        self.assertEqual(adv.validate_updates({"PRM_PICTURE_TEXT": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_PICTURE_TEXT", "yes"), "on")
+
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
         default, used with the copilot on (the site's own switches are .env only: the help says it needs

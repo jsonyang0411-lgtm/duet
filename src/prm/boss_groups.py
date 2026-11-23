@@ -184,6 +184,7 @@ from typing import Callable, Optional
 
 from ..edge import text as edge_text
 from . import gates, pii
+from . import picture_text
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from ..wechat.new_friends import is_me
@@ -419,8 +420,11 @@ def boss_call(raw) -> str:
 
 
 def line_chars(text) -> int:
-    """How long a kept line of the group may be: LINE_CHARS, a forwarded 聊天记录's RECORD_LINE_CHARS."""
-    return RECORD_LINE_CHARS if str(text or "").startswith(edge_text.RECORD_PREFIX) else LINE_CHARS
+    """How long a kept line of the group may be: LINE_CHARS, a forwarded 聊天记录's RECORD_LINE_CHARS (and the notes of
+    its pictures besides, PRM_PICTURE_TEXT: ``picture_text.notes_room``)."""
+    if str(text or "").startswith(edge_text.RECORD_PREFIX):
+        return RECORD_LINE_CHARS + picture_text.notes_room(text)
+    return LINE_CHARS
 
 
 def _hashes(wxid) -> set:
