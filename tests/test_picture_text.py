@@ -104,13 +104,17 @@ def test_a_cut_never_falls_inside_a_number_a_wechat_id_or_a_placeholder(words, c
 def test_a_big_picture_is_scaled_down_and_a_tiny_one_is_not_read(tmp_path):
     ocr = Ocr(["好"])
     reader = P.PictureText(ocr)
+    # (the production PC's OcrEngine.MaxImageDimension is 10000: MAX_SIDE 6000 keeps a long screenshot readable)
+    assert P.MAX_SIDE == 6000
+    assert reader.read(picture(tmp_path, "long.png", (1500, 7500))) == "好"
+    assert ocr.calls[-1][0] == (1200, 6000) and max(ocr.calls[-1][0]) == P.MAX_SIDE
     assert reader.read(picture(tmp_path, "tall.png", (1290, 2796))) == "好"
-    assert ocr.calls[-1][0] == (1200, 2600) and max(ocr.calls[-1][0]) == P.MAX_SIDE
+    assert ocr.calls[-1][0] == (1290, 2796)                                     # (a phone screenshot: as it is)
     assert reader.read(picture(tmp_path, "phone.png", (1170, 2532))) == "好"
     assert ocr.calls[-1][0] == (1170, 2532)                                     # (fits: as it is)
     assert reader.attempt(picture(tmp_path, "icon.png", (64, 64))).how == "small"
     assert reader.attempt(picture(tmp_path, "strip.png", (90, 200))).how == "small"
-    assert len(ocr.calls) == 2                                                  # never asked for the small ones
+    assert len(ocr.calls) == 3                                                  # never asked for the small ones
     # turned as its EXIF says, any mode made RGB
     rgba = tmp_path / "rgba.png"
     Image.new("RGBA", (300, 200), (0, 0, 0, 0)).save(rgba)

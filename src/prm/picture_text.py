@@ -45,9 +45,11 @@ JOIN = " / "                     # between the recognizer's lines
 PICTURE_SEC = 8.0                # one picture's read, at most
 JOB_SEC = 20.0                   # ... a job's reads together (her picture and a record's)
 MIN_SEC = 1.0                    # less time left than this: the next picture is not read
-# Windows.Media.Ocr reads a picture up to OcrEngine.MaxImageDimension a side and fails on a bigger one (2600 px as far
-# as known; on the PC: [Windows.Media.Ocr.OcrEngine]::MaxImageDimension): a phone screenshot of 1290 x 2796 is scaled
-MAX_SIDE = 2600
+# Windows.Media.Ocr reads a picture up to OcrEngine.MaxImageDimension a side and fails on a bigger one: the production
+# PC says 10000 ([Windows.Media.Ocr.OcrEngine]::MaxImageDimension, 2026-11-23; 2600 was a guess, and a long phone
+# screenshot scaled down to it got too small to read).  A longer side than MAX_SIDE is scaled down to it, well inside
+# that limit (an older Windows may allow less): a phone screenshot of 1290 x 2796 is read as it is
+MAX_SIDE = 6000
 MIN_SIDE = 100                   # a picture smaller than this on its longer side ...
 MIN_AREA = 20_000                # ... or of fewer pixels (an icon, an emoji saved as a picture) is not read
 MAX_FILE_BYTES = 50 * 1024 * 1024
