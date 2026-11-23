@@ -1441,6 +1441,9 @@ class WcdbBackend(AbstractWeChatBackend):
             "file_size": 0,
             "timestamp": timestamp,
             "is_at_mentioned": any(f"@{name}" in text for name in bot_names),
+            # (the same keys as a database message: ``_at_me``.  Read off the screen there is no message source and no
+            # sender id, so only BOT_DISPLAY_NAME as a whole name tells; PRM never takes such a line for a boss's ask)
+            "at_me": _names_mentioned(text, bot_names),
             "is_group": True,
             "is_system_join": False,
             "new_member_id": "",
