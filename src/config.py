@@ -266,6 +266,10 @@ class BotConfig:
     send_idle_sec: float = 3.0
     send_idle_max_wait_sec: float = 30.0
     send_keep_clipboard: str = "on"
+    # "on" (Windows, src/wechat/window_controller.py): only the wait of quiet sending (the two settings above) before a
+    # send or a screenshot takes the window: no focus hand-back, no clipboard restore, no chat window of its own, the
+    # activation as before.  With send_quiet on it changes nothing (that waits already).
+    send_wait_idle: str = "off"
     # How a picture or file is pasted (Windows): "file" pastes the file (a GIF stays
     # animated), "image" a still picture (for a WeChat that sends pasted files as files).
     sticker_paste: str = "file"
@@ -275,6 +279,9 @@ class BotConfig:
     # "on" (WCDB backend): after WeChat's search opened a chat, its title is read from the screen (Windows
     # OCR) and nothing is pasted into another chat the bot knows of (a name inside another one).
     send_verify_chat: str = "on"
+    # "on" (WCDB backend, src/wechat/send_confirm.py): a text the window typed is awaited until the poll reads it back
+    # from its chat; one that never shows is sent again in the admin's own chat (ADMIN_WXID), told to the admin otherwise.
+    send_confirm: str = "off"
 
     # === Claude relay (src/relay) ===
     # "on": private messages from claude_relay_wxids (empty = ADMIN_WXID) that
@@ -298,6 +305,17 @@ class BotConfig:
     # "on": every private message of an allowed person is a relay task, "cc" may be
     # left out (the admin's account commands stay commands).  Needs CLAUDE_RELAY=on.
     claude_relay_only: str = "off"
+    # 读聊天 (src/relay/peek.py, 2026-11-16): which chats of this account the Mac may read over the relay
+    # (GET /relay/chats, /relay/chat, /relay/chat/image; tools/claude_relay/peek.py), read-only.  "" or "off":
+    # none (the routes answer as an unknown path); "*" or "on": every chat; else chat names as WeChat shows them,
+    # comma-separated (at most 50, each 1-40 characters; compared without spaces and case).  Needs CLAUDE_RELAY=on;
+    # never on the Mac's edge side (WECHAT_BACKEND=edge has no database): peek.setting.
+    claude_relay_read_chats: str = ""
+    # 管理员通知 (POST /relay/notify, 2026-11-19): "on": a worker-side tool (the invite tool's day report, follow's alerts
+    # on Windows) may make the bot send one short text to ADMIN_WXID's own private chat, never anywhere else (cut and
+    # rate-limited, phone numbers and labelled WeChat ids masked; ``ClaudeRelay.notify``).  "off" (default): the path
+    # answers as an unknown one.  Needs CLAUDE_RELAY=on; never on the Mac's edge side (WECHAT_BACKEND=edge).
+    claude_relay_notify: str = "off"
 
     # === PRM copilot (src/prm) ===
     # "on": private messages of the creators registered in the console become silent
@@ -338,6 +356,16 @@ class BotConfig:
     # here always waits for a person).  Not on the Mac's edge side.
     # "off" (the default): nothing of it, every line goes where it went before.
     prm_wechat_commands: str = "off"
+    # 掉线提醒 (src/prm/platform_alerts.py, 2026-11-19; the user: 「那个网页一掉线就发个微信通知我」): "on": a platform round
+    # the bot runs already (聚水潭 sample status PRM_SAMPLE_SYNC_MIN, 百应私信 PRM_BUYIN_SYNC_MIN, 选款网站
+    # PRM_SAMPLE_SITE_MIN; 抖店 and 千帆 by an hourly read-only check of their own; the drafts worker not heard from for
+    # 10 minutes) that could not read its page is told
+    # once in the admin's chat (ADMIN_WXID): a login lapsed,
+    # a risk check, another account, a CLI or worker too old at once; the debug Chrome not reachable (one line for both
+    # pages), the 私信 tab closed and other failures after 2 rounds in a row.  Reminded every 4 hours (never 23:00-08:00
+    # Beijing time), one line when it works again.  Not on the Mac's edge side; nothing without an admin's own chat.
+    # "off" (the default): nothing of it.
+    prm_wechat_alerts: str = "off"
     # An operator's own WeChat reply in a creator's chat (or the console) gives the chat to
     # a person for this long: the creator's messages are only recorded meanwhile.
     prm_takeover_min: int = 120
@@ -402,6 +430,12 @@ class BotConfig:
     # photo (a hat with no picture behind it is not ready; the side-by-side sheet shows on the draft, for the operators
     # only).  "off" (the default): nothing of it, the Mac's prompts as before (src/prm/draft_context.py).
     prm_draft_context: str = "off"
+    # 起草时带上最近的聊天原话 (2026-11-20, PRM_DRAFT_RECENT_CHAT): a creator's draft jobs (her message's, private chat or
+    # group; a 开场白's, a 补发货盘's, a 做手卡's, a 签收后问一句's, a 专属佣金 step's) carry the chat's last this many messages
+    # word for word (``meta.recent_chat``, read off WeChat's database: src/prm/recent_chat.py; the Mac's <recent_chat>),
+    # and a message of hers that quotes another (WeChat 引用) says what it quotes.  0 (the default) = off: the jobs and
+    # the Mac's prompts as before.  0-60.
+    prm_draft_recent_chat: int = 0
     # The 抖音百应 private messages (精选联盟私信) of the creators invited by 邀约带货: asked of the Mac once this many
     # minutes (0 = off, the default; the Mac's `dy buyin im-inbox`, read-only, is still to be written: until then the
     # console says it cannot be read).  A registered creator's new lines become a 百应 draft in 待审批 that an operator
@@ -414,6 +448,13 @@ class BotConfig:
     # person's 批准并执行.
     prm_sample_site_min: int = 0
     prm_sample_site_auto: str = "off"
+    # PRM_SAMPLE_SITE_TIERS "on" (off by default; needs the site on, else it only does nothing): a personal link's
+    # 「最多选几顶」 follows her 档位 (src/influencer/tiers.py, SampleSite.tier_of: the edge's 达人名单 looks them up, a
+    # co-pilot bot asks its worker, op tier_lookup): 一档「3 款」 3, 二档「问专场」 / 三档「不限」 10 (her conditions asked
+    # first: the console and the draft's card say so, the draft always waits for a person), 「无销售数据」 or no 档位
+    # known: no link (refused on the spot, saying what is missing; an unknown one is looked up first).  A general link
+    # keeps the Mac's default; its order's card says her 档位.  "off": as before (the Mac's max_items for every link).
+    prm_sample_site_tiers: str = "off"
     # A general link's submission whose 抖音号 nobody on the list has: given up (and acked, so the site drops its
     # receiver) after this many days (1-90).  Such an order is never made by PRM_SAMPLE_SITE_AUTO: the 抖音号 is
     # whatever the submitter typed.
@@ -443,6 +484,16 @@ class BotConfig:
     # once in the admin's chat; the admin answers 「是她 <编号>」 (= 「是她，登记并关联」) or 「不是她 <编号>」 (= 「不是她」).
     # The console's buttons stay.  Not on the Mac's edge side.  "off" (the default): the console only, as before.
     prm_friend_add_wechat: str = "off"
+    # 加微信: 自动加 (src/prm/friend_adds.py ``auto_sweep``, 2026-11-20; the operator: 「控制台显示了发起邀约的微信号就自动去
+    # 添加好友，不用我人去手动点一次」): "on" (with prm_friend_add): a contact the 百应 inbox offers from now on (a card or her
+    # typed 微信号 / 手机号 in a conversation of ours) is added by the bot itself, as 「添加该达人微信」 does it (the same
+    # gap, daily cap, pause, one request a record), only inside prm_friend_add_auto_hours by this PC's clock; one that
+    # must wait (the gap, the cap, another add, the pause, the hours) waits for a later round; the admin hears one line
+    # when a request went out and one when it did not work.  Never a record an operator typed (paste), dropped, edited
+    # or looked at in full, never the ones there before it was on.  Not on the Mac's edge side.  "off" (the default):
+    # each add is a person's click, as before.
+    prm_friend_add_auto: str = "off"
+    prm_friend_add_auto_hours: str = "09:00-22:00"
     # 三方群 (src/prm/three_party.py, 2026-10-30): who goes into the group of 「拉三方群」 besides her and this account, by
     # their names in this account's contacts (their 备注), comma-separated, at most 3 (this PC's .env only, never the
     # repo); "" (the default) = no 「拉三方群」.  The group name the console suggests: {品牌} prm_friend_add_brand, {昵称}
@@ -488,6 +539,19 @@ class BotConfig:
     # one WeChat line for a group that appeared or was active after the switch first ran.  A group a person stopped or
     # refused is never linked by it.  "off" (the default): nothing of it.  Needs PRM_COPILOT=on.
     prm_groups_auto_link: str = "off"
+    # 没有登记达人的群也自己接手 (src/prm/boss_groups.py ``_all_group``, 2026-11-18; the operator: in their groups our own
+    # people are only them and the boss, so link them all, the ones there now, the ones made later and the ones the boss
+    # pulls us into): "on" (with prm_groups_auto_link and prm_group_her_side on; never on the Mac's edge side): a group of
+    # at most prm_boss_group_max members in which nobody she may be is a registered creator at all (active, stopped or
+    # cleaned up) is taken by the scan itself once one of her side wrote there within 14 days (WeChat's clock; old groups
+    # too): the deal hangs on the one of them whose name the group's name has, else the first of them to speak who is in
+    # no other group the bot read, else the first member in no other such group, else the first to speak (that member
+    # is registered, the deal named after the group); every draft there and of that member's private chat waits until a
+    # person confirms the group; the admin is told once in WeChat; at most 3 such groups a scan.  Also: a group with one registered creator the bot
+    # registered as a new friend is linked without asking; with several, the one a person treated as a creator, else the
+    # one the group's name has; a 老板拉的群 that waits only because it is not certainly new is taken as the pick does
+    # (prm_boss_group_pick).  "off" (the default): as before.
+    prm_groups_auto_all: str = "off"
     # 她那边的人 (PrmService._group_message, 2026-11-11): "on": in a linked group (a 老板拉的群, one linked by hand or by
     # the scan) of at most prm_boss_group_max members, a line of a member who is not ours (us, a boss, the admin, a cc
     # user) nor another registered creator is
@@ -507,6 +571,29 @@ class BotConfig:
     # / 专属链接 step, an opening, 补发货盘, 做手卡, 签收后问一句) waits in 待审批 whatever the gates, 下班时段, 自动模式,
     # 开场白自动发 and prm_linked_groups_auto say.  Private chats as before.  "off" (the default): as before.
     prm_groups_review: str = "off"
+    # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
+    # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
+    # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
+    # under way is not made longer): the line is recorded and told to her next draft job; her draft for that group that
+    # waits in 待审批 (or is being written) did not hear it, so it is drafted again with it (the Mac is told the operator
+    # answered by hand: what he answered is not answered twice).  Her private chat is untouched: a line typed there by
+    # hand takes the deal over as before.  "off" (the default): as before, a line by hand in such a group takes over too.
+    prm_group_keep_copilot: str = "off"
+    # 群里等她那边说完再起草 (PrmService._submit, 2026-11-20; a busy group: each new line of her side put the draft waiting for
+    # the admin out of date within a minute): in a group the bot drafts in, a draft job for the lines of her side is
+    # handed to the Mac only once nobody of her side has written for this many seconds (the relay's ``ready_at``, kept
+    # in its database: a restart in between loses nothing), so a burst is one job and one draft.  The boss's and the
+    # others' lines said meanwhile are told to that job; an operator's 「重新起草」 and the console's own jobs are never
+    # held back, private chats are untouched.  0 (the default) = off: the 8 s of before.  0-300; a value under 8 is the
+    # 8 s of before too.
+    prm_group_settle_sec: int = 0
+    # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
+    # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
+    # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
+    # restart in between loses nothing) and goes out by the normal send once there is one; still none: it fails as
+    # before.  Out of date, 「不发」 or the group closed meanwhile: as a waiting draft.  0 (the default): as before, the send
+    # is tried and fails at once.  0-72.
+    prm_group_name_wait_hours: int = 0
     # 我们自己的人 (src/prm/boss_groups.py, 2026-11-11): the names of our own people (colleagues) in creators' groups, by
     # their names in this account's contacts (their 备注), comma-separated, at most 10 (this PC's .env only, never the
     # repo), resolved as PRM_GROUP_WITH's bosses are: never "who is she" (the scan, 接群, the boss scan), never her side
@@ -614,7 +701,8 @@ def _validate_config(kwargs: dict) -> None:
             f"got {decision_trace_content_chars}"
         )
 
-    for send_setting in ("send_typing_delay", "send_quiet", "send_keep_clipboard", "send_queue", "send_verify_chat"):
+    for send_setting in ("send_typing_delay", "send_quiet", "send_keep_clipboard", "send_queue", "send_verify_chat",
+                         "send_wait_idle", "send_confirm"):
         if kwargs.get(send_setting, "off") not in ("off", "on"):
             errors.append(f"{send_setting.upper()} must be off or on, got {kwargs.get(send_setting)}")
     send_idle_sec = kwargs.get("send_idle_sec", 3.0)
@@ -656,6 +744,20 @@ def _validate_config(kwargs: dict) -> None:
         errors.append("CLAUDE_RELAY_ONLY=on needs CLAUDE_RELAY=on (it only lets cc be left out)")
     if kwargs.get("claude_relay_long_file", "on") not in ("off", "on"):
         errors.append(f"CLAUDE_RELAY_LONG_FILE must be off or on, got {kwargs.get('claude_relay_long_file')}")
+    read_chats = read_chats_names(kwargs.get("claude_relay_read_chats", ""))
+    if read_chats is not None:
+        if kwargs.get("claude_relay", "off") != "on":
+            errors.append("CLAUDE_RELAY_READ_CHATS needs CLAUDE_RELAY=on (the Mac reads over the relay)")
+        if len(read_chats) > READ_CHATS_MAX:
+            errors.append(f"CLAUDE_RELAY_READ_CHATS must name at most {READ_CHATS_MAX} chats (comma-separated), "
+                          f"or be * for every chat")
+        elif any(not 1 <= len(name) <= READ_CHATS_NAME_CHARS for name in read_chats):
+            errors.append(f"CLAUDE_RELAY_READ_CHATS: each chat name must be 1-{READ_CHATS_NAME_CHARS} characters")
+    claude_relay_notify = kwargs.get("claude_relay_notify", "off")
+    if claude_relay_notify not in ("off", "on"):
+        errors.append(f"CLAUDE_RELAY_NOTIFY must be off or on, got {claude_relay_notify}")
+    elif claude_relay_notify == "on" and kwargs.get("claude_relay", "off") != "on":
+        errors.append("CLAUDE_RELAY_NOTIFY=on needs CLAUDE_RELAY=on (the tools ask over the relay)")
     if not (0 <= int(kwargs.get("claude_relay_progress_min", 3)) <= 120):
         errors.append(
             f"CLAUDE_RELAY_PROGRESS_MIN must be between 0 and 120, got {kwargs.get('claude_relay_progress_min')}"
@@ -682,6 +784,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_WECHAT_REVIEW must be off or on, got {kwargs.get('prm_wechat_review')}")
     if kwargs.get("prm_wechat_commands", "off") not in ("off", "on"):
         errors.append(f"PRM_WECHAT_COMMANDS must be off or on, got {kwargs.get('prm_wechat_commands')}")
+    if kwargs.get("prm_wechat_alerts", "off") not in ("off", "on"):
+        errors.append(f"PRM_WECHAT_ALERTS must be off or on, got {kwargs.get('prm_wechat_alerts')}")
     if not (5 <= int(kwargs.get("prm_takeover_min", 120)) <= 1440):
         errors.append(f"PRM_TAKEOVER_MIN must be between 5 and 1440, got {kwargs.get('prm_takeover_min')}")
     if not (0 <= int(kwargs.get("prm_holding_min", 10)) <= 120):
@@ -724,6 +828,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_HANDCARDS must be off or on, got {kwargs.get('prm_handcards')}")
     if kwargs.get("prm_draft_context", "off") not in ("off", "on"):
         errors.append(f"PRM_DRAFT_CONTEXT must be off or on, got {kwargs.get('prm_draft_context')}")
+    if not (0 <= int(kwargs.get("prm_draft_recent_chat", 0)) <= 60):
+        errors.append(f"PRM_DRAFT_RECENT_CHAT must be between 0 (off) and 60, got {kwargs.get('prm_draft_recent_chat')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
     if hello_hours:                                    # (empty: the default, 10:00-20:00)
         from src.prm.gates import night_window
@@ -740,6 +846,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_SAMPLE_SITE_MIN must be 0 (off) or between 2 and 1440, got {kwargs.get('prm_sample_site_min')}")
     if kwargs.get("prm_sample_site_auto", "off") not in ("off", "on"):
         errors.append(f"PRM_SAMPLE_SITE_AUTO must be off or on, got {kwargs.get('prm_sample_site_auto')}")
+    # (on with PRM_SAMPLE_SITE_MIN 0 it only does nothing: no link is made at all.  Not refused, as PRM_SAMPLE_SITE_AUTO
+    # is not.)
+    if kwargs.get("prm_sample_site_tiers", "off") not in ("off", "on"):
+        errors.append(f"PRM_SAMPLE_SITE_TIERS must be off or on, got {kwargs.get('prm_sample_site_tiers')}")
     if not (1 <= int(kwargs.get("prm_sample_site_unmatched_days", 7)) <= 90):
         errors.append("PRM_SAMPLE_SITE_UNMATCHED_DAYS must be between 1 and 90, got "
                       f"{kwargs.get('prm_sample_site_unmatched_days')}")
@@ -758,11 +868,20 @@ def _validate_config(kwargs: dict) -> None:
     if remark and (remark.count("{昵称}") != 1 or len(remark.replace("{昵称}", "")) > 10):
         errors.append("PRM_FRIEND_ADD_REMARK must be empty (no remark) or hold {昵称} once and at most 10 other characters")
     # (on without PRM_FRIEND_ADD, or without ADMIN_WXID, they only do nothing: the console says so.  Not refused, as
-    # PRM_BOSS_GROUP_PICK is not.)
+    # PRM_BOSS_GROUP_PICK is not.  PRM_FRIEND_ADD_AUTO without PRM_FRIEND_ADD the same: the setting and the log say so.)
     for field, name in (("prm_friend_add_auto_link", "PRM_FRIEND_ADD_AUTO_LINK"),
-                        ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT")):
+                        ("prm_friend_add_wechat", "PRM_FRIEND_ADD_WECHAT"),
+                        ("prm_friend_add_auto", "PRM_FRIEND_ADD_AUTO")):
         if kwargs.get(field, "off") not in ("off", "on"):
             errors.append(f"{name} must be off or on, got {kwargs.get(field)}")
+    auto_hours = str(kwargs.get("prm_friend_add_auto_hours", "09:00-22:00") or "").strip()
+    if auto_hours:                                     # (empty: the default, 09:00-22:00)
+        from src.prm.gates import night_window
+
+        try:
+            night_window(auto_hours)
+        except ValueError:
+            errors.append(f"PRM_FRIEND_ADD_AUTO_HOURS must be HH:MM-HH:MM (like 09:00-22:00), got {auto_hours}")
     group_raw = str(kwargs.get("prm_group_with", "") or "")
     group_names = [" ".join(n.split()) for n in re.split(r"[,，、;；]", group_raw) if n.strip()]
     if len(group_names) > 3 or len(set(group_names)) != len(group_names):
@@ -788,6 +907,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_LINKED_GROUPS_AUTO must be off or on, got {kwargs.get('prm_linked_groups_auto')}")
     if kwargs.get("prm_groups_auto_link", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_AUTO_LINK must be off or on, got {kwargs.get('prm_groups_auto_link')}")
+    # (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE it only does nothing: the setting and the log say why.  Not
+    # refused, as PRM_BOSS_GROUP_PICK is not.)
+    if kwargs.get("prm_groups_auto_all", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUPS_AUTO_ALL must be off or on, got {kwargs.get('prm_groups_auto_all')}")
     # (on without PRM_BOSS_GROUPS it only does nothing: there is no card)
     if kwargs.get("prm_groups_wechat_pick", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_WECHAT_PICK must be off or on, got {kwargs.get('prm_groups_wechat_pick')}")
@@ -803,6 +926,14 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_REACH_LAST_SPOKE must be off or on, got {kwargs.get('prm_reach_last_spoke')}")
     if kwargs.get("prm_groups_review", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
+    if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
+    if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
+        errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
+                      f"{kwargs.get('prm_group_settle_sec')}")
+    if not (0 <= int(kwargs.get("prm_group_name_wait_hours", 0)) <= 72):
+        errors.append(f"PRM_GROUP_NAME_WAIT_HOURS must be between 0 (off) and 72 hours, got "
+                      f"{kwargs.get('prm_group_name_wait_hours')}")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):
         errors.append(f"PRM_EDGE must be off or on, got {prm_edge}")
@@ -876,6 +1007,23 @@ def _split_names(raw: str) -> list[str]:
     ]
 
 
+READ_CHATS_MAX = 50              # CLAUDE_RELAY_READ_CHATS: chat names at most
+READ_CHATS_NAME_CHARS = 40       # ... each at most this long
+
+
+def read_chats_names(raw) -> list[str] | None:
+    """CLAUDE_RELAY_READ_CHATS as written: None = off ("" / "off", or only commas); ``["*"]`` = every chat ("*" /
+    "on", any case); else the chat names, each one's runs of white space one space (src/relay/peek.py compares them
+    without spaces and case).  Only the format: whether it counts (CLAUDE_RELAY, the edge side) is peek.setting's."""
+    value = str(raw or "").strip()
+    if value.lower() in ("", "off"):
+        return None
+    if value.lower() in ("*", "on"):
+        return ["*"]
+    names = [" ".join(name.split()) for name in _split_names(value)]
+    return ["*"] if "*" in names else (names or None)        # (「老板测试,*」: every chat all the same)
+
+
 def load_config() -> BotConfig:
     """Load configuration from environment variables.
 
@@ -918,9 +1066,11 @@ def load_config() -> BotConfig:
         "send_idle_sec": float(os.getenv("SEND_IDLE_SEC", "3")),
         "send_idle_max_wait_sec": float(os.getenv("SEND_IDLE_MAX_WAIT_SEC", "30")),
         "send_keep_clipboard": _parse_switch(os.getenv("SEND_KEEP_CLIPBOARD", "on")),
+        "send_wait_idle": _parse_switch(os.getenv("SEND_WAIT_IDLE", "off")),
         "sticker_paste": os.getenv("STICKER_PASTE", "file").strip().lower() or "file",
         "send_queue": _parse_switch(os.getenv("SEND_QUEUE", "off")),
         "send_verify_chat": _parse_switch(os.getenv("SEND_VERIFY_CHAT", "on")),
+        "send_confirm": _parse_switch(os.getenv("SEND_CONFIRM", "off")),
         "claude_relay": _parse_switch(os.getenv("CLAUDE_RELAY", "off")),
         "claude_relay_token": os.getenv("CLAUDE_RELAY_TOKEN", "").strip(),
         "claude_relay_host": os.getenv("CLAUDE_RELAY_HOST", "0.0.0.0").strip() or "0.0.0.0",
@@ -932,11 +1082,14 @@ def load_config() -> BotConfig:
         "claude_relay_only": _parse_switch(os.getenv("CLAUDE_RELAY_ONLY", "off")),
         "claude_relay_progress_min": int(os.getenv("CLAUDE_RELAY_PROGRESS_MIN", "3")),
         "claude_relay_long_file": _parse_switch(os.getenv("CLAUDE_RELAY_LONG_FILE", "on")),
+        "claude_relay_read_chats": os.getenv("CLAUDE_RELAY_READ_CHATS", "").strip(),
+        "claude_relay_notify": _parse_switch(os.getenv("CLAUDE_RELAY_NOTIFY", "off")),
         "prm_copilot": _parse_switch(os.getenv("PRM_COPILOT", "off")),
         "prm_db": os.getenv("PRM_DB", "data/prm.db").strip() or "data/prm.db",
         "prm_auto_register": _parse_switch(os.getenv("PRM_AUTO_REGISTER", "off")),
         "prm_wechat_review": _parse_switch(os.getenv("PRM_WECHAT_REVIEW", "off")),
         "prm_wechat_commands": _parse_switch(os.getenv("PRM_WECHAT_COMMANDS", "off")),
+        "prm_wechat_alerts": _parse_switch(os.getenv("PRM_WECHAT_ALERTS", "off")),
         "prm_takeover_min": int(os.getenv("PRM_TAKEOVER_MIN", "120")),
         "prm_holding_min": int(os.getenv("PRM_HOLDING_MIN", "10")),
         "prm_holding_text": os.getenv("PRM_HOLDING_TEXT", "收到，我确认一下马上回您").strip() or "收到，我确认一下马上回您",
@@ -957,9 +1110,11 @@ def load_config() -> BotConfig:
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
         "prm_draft_context": _parse_switch(os.getenv("PRM_DRAFT_CONTEXT", "off")),
+        "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
         "prm_sample_site_auto": _parse_switch(os.getenv("PRM_SAMPLE_SITE_AUTO", "off")),
+        "prm_sample_site_tiers": _parse_switch(os.getenv("PRM_SAMPLE_SITE_TIERS", "off")),
         "prm_sample_site_unmatched_days": int(os.getenv("PRM_SAMPLE_SITE_UNMATCHED_DAYS", "7")),
         "prm_friend_add": _parse_switch(os.getenv("PRM_FRIEND_ADD", "off")),
         "prm_friend_add_daily_max": int(os.getenv("PRM_FRIEND_ADD_DAILY_MAX", "10")),
@@ -969,6 +1124,8 @@ def load_config() -> BotConfig:
         "prm_friend_add_remark": os.getenv("PRM_FRIEND_ADD_REMARK", "抖音-{昵称}").strip(),   # set but empty: no remark
         "prm_friend_add_auto_link": _parse_switch(os.getenv("PRM_FRIEND_ADD_AUTO_LINK", "off")),
         "prm_friend_add_wechat": _parse_switch(os.getenv("PRM_FRIEND_ADD_WECHAT", "off")),
+        "prm_friend_add_auto": _parse_switch(os.getenv("PRM_FRIEND_ADD_AUTO", "off")),
+        "prm_friend_add_auto_hours": os.getenv("PRM_FRIEND_ADD_AUTO_HOURS", "").strip() or "09:00-22:00",
         "prm_group_with": os.getenv("PRM_GROUP_WITH", "").strip(),
         "prm_group_name": os.getenv("PRM_GROUP_NAME", "").strip() or "{品牌}×{昵称}",
         "prm_boss_groups": _parse_switch(os.getenv("PRM_BOSS_GROUPS", "off")),
@@ -978,9 +1135,13 @@ def load_config() -> BotConfig:
         "prm_linked_groups_auto": _parse_switch(os.getenv("PRM_LINKED_GROUPS_AUTO", "off")),
         "prm_groups_wechat_pick": _parse_switch(os.getenv("PRM_GROUPS_WECHAT_PICK", "off")),
         "prm_groups_auto_link": _parse_switch(os.getenv("PRM_GROUPS_AUTO_LINK", "off")),
+        "prm_groups_auto_all": _parse_switch(os.getenv("PRM_GROUPS_AUTO_ALL", "off")),
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
+        "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
+        "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
+        "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
         "prm_edge_token": os.getenv("PRM_EDGE_TOKEN", "").strip(),

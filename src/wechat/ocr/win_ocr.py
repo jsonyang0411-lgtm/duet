@@ -109,6 +109,30 @@ foreach ($line in $result.Lines) {
 
 '''
 
+# The same script with every word's place added to its line (``ws``: text, x, width, three values a word, in pixels),
+# for a second read of a picture (``WindowsOcrEngine.again``).  A script of its own: ``SCRIPT``, which every other
+# look runs, stays letter for letter what ran on the real PCs.  Three one-line statements inside its last block.
+_WORDS_LINES = (
+    ("    $x0 = [double]::MaxValue; $y0 = [double]::MaxValue; $x1 = 0.0; $y1 = 0.0\n",
+     "    $ws = New-Object System.Collections.ArrayList\n"),
+    ("        if ($r.Y + $r.Height -gt $y1) { $y1 = $r.Y + $r.Height }\n",
+     "        $null = $ws.Add($word.Text); $null = $ws.Add([math]::Round($r.X, 1)); "
+     "$null = $ws.Add([math]::Round($r.Width, 1))\n"),
+    ("                       w = [math]::Round($x1 - $x0, 1); h = [math]::Round($y1 - $y0, 1) }\n",
+     "    $row['ws'] = $ws.ToArray()\n"),
+)
+
+
+def _with_words(script: str) -> str:
+    for after, added in _WORDS_LINES:
+        if script.count(after) != 1:
+            raise ValueError("the OCR script changed: the words script cannot be made from it")
+        script = script.replace(after, after + added)
+    return script
+
+
+SCRIPT_WORDS = _with_words(SCRIPT)
+
 _CJK = "⺀-鿿＀-￯"
 _CJK_GAP = re.compile(rf"(?<=[{_CJK}]) +(?=[{_CJK}])")
 
@@ -133,13 +157,35 @@ def rows_from_lines(lines: list[dict], image) -> list[dict]:
         if not text or width <= 0 or height <= 0:
             continue
         x, y, w, h = (float(line.get(k, 0) or 0) for k in ("x", "y", "w", "h"))
-        rows.append({
+        row = {
             "t": text,
             "x0": x / width, "x1": (x + w) / width,
             "y0": y / height, "y1": (y + h) / height,
             "bg": _pixel(image, int(x) - BG_OFFSET_PX, int(y + h / 2)),
-        })
+        }
+        words = _words(line.get("ws"), width)
+        if words:
+            row["words"] = words         # (only from the words script: where each word of the line is)
+        rows.append(row)
     return rows
+
+
+def _words(ws, width: int) -> list[dict]:
+    """A line's words as the words script printed them (``ws``: text, x, width, three values a word, in pixels):
+    ``[{"t", "x0", "x1"}]`` in 0..1 of the picture's width; [] when the line has none or they are not well formed.
+    (Windows PowerShell 5.1 writes some arrays as ``{"value": [...], "Count": n}``: that is read too.)"""
+    if isinstance(ws, dict):
+        ws = ws.get("value")
+    if not isinstance(ws, list) or not ws or len(ws) % 3 or width <= 0:
+        return []
+    words = []
+    for i in range(0, len(ws), 3):
+        try:
+            x, w = float(ws[i + 1]), float(ws[i + 2])
+        except (TypeError, ValueError):
+            return []
+        words.append({"t": str(ws[i]), "x0": x / width, "x1": (x + w) / width})
+    return words
 
 
 def print_window(hwnd: int):
@@ -197,6 +243,7 @@ class WindowsOcrEngine:
         self._grab = grabber
         self._powershell = powershell
         self.last_image = None               # the picture the last capture() read (a PIL image), for a look at colours
+        self._words_script = True            # the words script is tried (until it fails once: then the plain one)
 
     def supported(self) -> bool:
         return sys.platform == "win32"
@@ -226,6 +273,32 @@ class WindowsOcrEngine:
         self.last_image = image              # (the friend manager finds a button OCR cannot read by its colour)
         return rows_from_lines(self._recognize(image), image)
 
+    def again(self, change) -> list[dict]:
+        """The picture of the last ``capture()`` read once more after ``change(picture)`` made another picture of it
+        (the same size: the rows are places in both), for text the recognizer leaves out as it is drawn (real PC
+        2026-11-16: the part of a name a search matched, in WeChat's green beside the rest in black).  ``last_image``
+        stays the picture as it was captured.  [] when nothing was captured yet.
+
+        This read runs the words script (``SCRIPT_WORDS``): each row has ``words`` (``[{"t", "x0", "x1"}]``), so that
+        what was read left of a place (an avatar read as letters in front of a name: real PC 2026-11-16) can be left
+        out.  That script has not run on a real PC yet: when it fails or prints nothing, the plain one reads the
+        picture (rows without ``words``) and is used from then on."""
+        if self.last_image is None:
+            return []
+        image = change(self.last_image)
+        lines = []
+        if self._words_script:
+            try:
+                lines = self._recognize(image, words=True)
+            except RuntimeError as e:
+                logger.warning("OCR: the script that gives each word's place failed (%s)", str(e)[:200])
+            if not lines:
+                self._words_script = False
+                logger.warning("OCR: no line from the script that gives each word's place; the plain script from now on")
+        if not lines:
+            lines = self._recognize(image)
+        return rows_from_lines(lines, image)
+
     def _find_window(self) -> int:
         if self._window is None:
             from ..window_controller import WeChatWindowController
@@ -235,7 +308,7 @@ class WindowsOcrEngine:
             raise RuntimeError("WeChat's main window was not found (WeChat is closed or only in the tray)")
         return hwnd
 
-    def _recognize(self, image) -> list[dict]:
+    def _recognize(self, image, words: bool = False) -> list[dict]:
         fd, path = tempfile.mkstemp(prefix="webot_ocr_", suffix=".png")
         os.close(fd)
         try:
@@ -243,7 +316,7 @@ class WindowsOcrEngine:
             env = dict(os.environ, WEBOT_OCR_IMAGE=path, WEBOT_OCR_LANGS=LANGUAGES)
             result = self._run(
                 [self._powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
-                input=SCRIPT, capture_output=True, text=True, encoding="utf-8", env=env,
+                input=SCRIPT_WORDS if words else SCRIPT, capture_output=True, text=True, encoding="utf-8", env=env,
                 timeout=RUN_TIMEOUT_SEC, **no_window(),
             )
         finally:

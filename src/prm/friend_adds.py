@@ -58,6 +58,23 @@ candidate it is sure of (``link`` with ``auto``: the record's ``reason`` AUTO_RE
 candidate's ``auto`` so that the admin's 「不是她 N」 can undo it, ``undo_auto``); with PRM_FRIEND_ADD_WECHAT on the others
 are asked about in the admin's chat (``due``, ``mark_told``: a candidate asked about once).  The numbers stay this
 module's: no notice, event, log or relay job ever has a full one.
+
+自动加 (PRM_FRIEND_ADD_AUTO, default off; 2026-11-20, the operator: 「控制台显示了发起邀约的微信号就自动去添加好友，不用我
+人去手动点一次」): a record the 百应 inbox offered with a number while the switch is on is marked at that moment (its
+``auto_add``: ``{"at"}``, kept in the database, so a restart neither forgets it nor adds anything again) and the bot
+itself confirms it: ``auto_sweep`` (PRM's sender thread, every AUTO_ROUND_SEC) takes the oldest marked record (state
+offered, a number there, no add_friend call ever made for it) and calls ``confirm`` with ``by`` AUTO_ACTOR: the lock,
+the gap, the day's cap, the pause, the compare-and-set, the remark and the greeting are the manual ones.  Outside
+PRM_FRIEND_ADD_AUTO_HOURS (default 09:00-22:00, this PC's clock), while the gap is not over, another add runs, the cap
+is reached or the auto-accept is paused, the record simply waits for a later round (``_auto_wait``; the console's
+card says why: ``auto_notes``); one that cannot go on for a reason that will not pass by itself is left for a person
+(``auto_add.left``, the reason on the card; the admin told once, unless a person did it: 显示完整 / 改号, or she is
+确定是她 already).  Never the backlog (records made before the switch was on), never ``paste`` records, never one an
+operator dropped, edited or looked at in full, never a second request (one add_friend call a record, as always).
+The admin's chat (``_tell``) hears one line when an automatic request went out and one when an automatic add did
+not work (the reason; a bot stopped in the middle of one: told once it runs again), never "waiting for the gap";
+numbers only masked.  The switch off: the marks still waiting are dropped at the next start (ordinary manual
+records then); a click on a waiting record adds it at once, and it is never added automatically after that.
 """
 
 from __future__ import annotations
@@ -69,7 +86,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from . import contact
+from . import contact, gates
 from .contact import KINDS, LABELS, PHONE, WECHAT, ContactError, masked_contact, parse_contact, parse_contacts
 from .platforms import creator_account_ok
 
@@ -159,10 +176,26 @@ REMARK_MAX = 16                    # the whole remark (WeChat's own limit is not
 REMARK_TAIL = 4                    # a remark another record has gets "-" and the last 4 characters of her 抖音号
 REMARK_KEPT = (*OPEN, LINKED, EXPIRED)   # the records whose remarks a new one must not repeat (all but dropped ones)
 DAY = 86400
+# 自动加 (PRM_FRIEND_ADD_AUTO): which records, how often, and what makes one wait for a later round
+AUTO_SOURCES = ("buyin_card", "buyin_text")     # offered by the 百应 inbox (never ``paste``: an operator typed those)
+AUTO_HOURS_DEFAULT = "09:00-22:00"              # PRM_FRIEND_ADD_AUTO_HOURS when unset (or not HH:MM-HH:MM)
+AUTO_ROUND_SEC = 10                             # the round looks this often; one record a round
+AUTO_WAIT_KINDS = ("hours", "no_manager", "paused", "busy", "gap", "daily", "race")   # passes by itself: it waits
+AUTO_HEAD = "机器人会自动加（PRM_FRIEND_ADD_AUTO）"
+AUTO_STOPPED = f"{AUTO_HEAD}：机器人现在没有运行"
+AUTO_LEFT_HEAD = "机器人没有自动加，要你处理"
+AUTO_REVEALED = "运营看过完整号码（可能在手机上加了）：这一条不再自动加，要加就点「添加该达人微信」"
+AUTO_SURE = "已经有一位新好友确定是她：不用再发申请，确认是她就行"
+AUTO_CONSOLE = "控制台「待审批 › 加微信」"
 
 
 class FriendAddError(ValueError):
-    """An action that cannot be done now (the message says why, in Chinese)."""
+    """An action that cannot be done now (the message says why, in Chinese).  ``kind``: what stopped it, for the
+    bot's own add (自动加: AUTO_WAIT_KINDS wait for a later round; "" or anything else does not pass by itself)."""
+
+    def __init__(self, message: str = "", kind: str = ""):
+        super().__init__(message)
+        self.kind = kind
 
 
 def _clip(value, limit: int) -> str:
@@ -308,6 +341,34 @@ def wechat_switches(config) -> tuple[bool, bool]:
     return _on(config, "prm_friend_add_auto_link"), _on(config, "prm_friend_add_wechat")
 
 
+def auto_switch(config) -> bool:
+    """自动加: PRM_FRIEND_ADD_AUTO as it counts: only with PRM_FRIEND_ADD on, never on the Mac's edge side
+    (WECHAT_BACKEND=edge: no WeChat window to drive there).  A config object without it, an older caller's: off."""
+    return (_on(config, "prm_friend_add") and _on(config, "prm_friend_add_auto")
+            and str(getattr(config, "wechat_backend", "") or "") != "edge")
+
+
+def auto_hours(config) -> tuple:
+    """PRM_FRIEND_ADD_AUTO_HOURS as ``gates.night_window`` reads it (the hours the bot adds by itself, this PC's
+    clock); AUTO_HOURS_DEFAULT when unset or not HH:MM-HH:MM (said in the log; the config check refuses it at start)."""
+    raw = str(getattr(config, "prm_friend_add_auto_hours", "") or "").strip() or AUTO_HOURS_DEFAULT
+    try:
+        return gates.night_window(raw) or gates.night_window(AUTO_HOURS_DEFAULT)
+    except ValueError:
+        logger.warning("FriendAdds: PRM_FRIEND_ADD_AUTO_HOURS is not HH:MM-HH:MM (like 09:00-22:00); %s is used",
+                       AUTO_HOURS_DEFAULT)
+        return gates.night_window(AUTO_HOURS_DEFAULT)
+
+
+def auto_pending(record: dict) -> bool:
+    """Is this record one the bot is to add by itself (自动加)?  Marked when the 百应 inbox offered it with the switch
+    on (``auto_add.at``), not tried nor left for a person since, still 待确认 with a number, from the 百应 inbox."""
+    mark = record.get("auto_add") or {}
+    return (bool(mark.get("at")) and not mark.get("tried_at") and not mark.get("left")
+            and record["state"] == OFFERED and record.get("source") in AUTO_SOURCES
+            and bool(record.get("wechat") or record.get("phone")))
+
+
 class FriendAdds:
     """The records, the confirmation and the one add per confirmation (see the module's doc).
 
@@ -340,6 +401,18 @@ class FriendAdds:
         # 加微信在微信里 (``undo_auto``): ``unlink(party_id, account, actor)`` is PrmService.unlink_creator (the
         # console's 取消关联), given by the service
         self._unlink: Optional[Callable[..., dict]] = None
+        # 自动加 (PRM_FRIEND_ADD_AUTO): the switch as it counts, its hours, the last round, the reason the queue waits for
+        # (logged when it changes)
+        self._auto_on = auto_switch(config)
+        self._auto_hours = auto_hours(config)
+        self._last_auto = 0.0
+        self._auto_kind = ""
+        # ``admin_ok()``: is ADMIN_WXID an admin's own chat (PrmService.admin_chat_ok: not a group, not a creator's)?
+        # The bot's own adds tell it only then (set by the service; None: told as the other lines are)
+        self._admin_ok: Optional[Callable[[], bool]] = None
+        if _on(config, "prm_friend_add_auto") and not self._auto_on:
+            logger.warning("FriendAdds: PRM_FRIEND_ADD_AUTO is on but does nothing here (%s)",
+                           "PRM_FRIEND_ADD is off" if not self._enabled else "the Mac's edge side has no WeChat window")
 
     @staticmethod
     def _int(config, name: str, default: int, bounds: tuple) -> int:
@@ -365,9 +438,19 @@ class FriendAdds:
         """``unlink(party_id, account, actor)``: the console's 取消关联 (PrmService.unlink_creator), for ``undo_auto``."""
         self._unlink = unlink
 
+    def set_admin_ok(self, admin_ok: Optional[Callable[[], bool]]) -> None:
+        """``admin_ok()``: PrmService.admin_chat_ok, asked before each line about the bot's own adds (自动加) is said:
+        never in a group's chat or a creator's own (ADMIN_WXID set wrong)."""
+        self._admin_ok = admin_ok
+
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def auto_on(self) -> bool:
+        """自动加 (PRM_FRIEND_ADD_AUTO) counts: with PRM_FRIEND_ADD, not on the Mac's edge side."""
+        return self._auto_on
 
     def can_add(self) -> bool:
         """The switch is on and this PC has the friend manager (a WeChat window to drive)."""
@@ -387,15 +470,30 @@ class FriendAdds:
 
     def start(self) -> int:
         """A bot stopped while it added (``adding``): not known whether the request went out (``unsure``); the
-        attempts it left open end the same way.  Then ``renew_greetings``.  Returns how many records went unsure."""
+        attempts it left open end the same way (one the bot made by itself, 自动加: the admin is told at its next round,
+        ``auto_add.owed``).  The switch PRM_FRIEND_ADD_AUTO off: the marks still waiting are dropped (``auto_add`` {}:
+        ordinary manual records).  Then ``renew_greetings``.  Returns how many records went unsure."""
         now = self._clock()
         moved = 0
         for record in self._store.friend_adds(states=(ADDING,)):
-            if self._store.move_friend_add(record["id"], (ADDING,), UNSURE, now=now, reason="restart"):
+            mark = dict(record.get("auto_add") or {})
+            last = next(iter(self._store.friend_attempts(add_id=record["id"])), None)
+            if last is not None and last["by"] == AUTO_ACTOR:
+                mark["owed"] = "restart"
+            if self._store.move_friend_add(record["id"], (ADDING,), UNSURE, now=now, reason="restart", auto_add=mark):
                 moved += 1
                 logger.warning("FriendAdds: #%d was being added when the bot stopped: unsure", record["id"])
         for attempt in self._store.friend_attempts(unfinished=True):
             self._store.finish_friend_attempt(attempt["id"], "restart", now=now)
+        if not self._auto_on:
+            dropped = 0
+            for record in self._store.friend_adds(states=(OFFERED,)):
+                if auto_pending(record) and self._store.update_friend_add(
+                        record["id"], now=float(record["updated_at"]), states=(OFFERED,), auto_add={}):
+                    dropped += 1
+            if dropped:
+                logger.info("FriendAdds: PRM_FRIEND_ADD_AUTO is off: %d record(s) waiting for the bot's own add are "
+                            "ordinary ones again", dropped)
         self.renew_greetings()
         return moved
 
@@ -482,19 +580,21 @@ class FriendAdds:
             fields = dict(source=source, conversation_id=cid, message_id=mid, aweme_id=aweme,
                           creator_uid=_clip(creator.get("uid"), 40), nickname=contact.clean_name(creator.get("nickname")),
                           masked=masked_contact(values), unavailable=unavailable, invited=invited)
+            # (自动加: a number the inbox offers while PRM_FRIEND_ADD_AUTO is on is marked now, ``auto_sweep``)
+            mark = {"auto_add": {"at": now}} if self._auto_on and values else {}
             same = self._open_for(aweme)
             if same is not None:
                 if same["state"] == NEEDS_VIEW and values:
                     self._store.move_friend_add(same["id"], (NEEDS_VIEW,), OFFERED, now=now, unavailable=False,
-                                                masked=masked_contact(values), **self._values(values))
+                                                masked=masked_contact(values), **self._values(values), **mark)
                     same = self._store.friend_add(same["id"])
                 return self._summary(same)
             record, made = self._store.add_friend_add(
                 state=OFFERED if values else NEEDS_VIEW, now=now, greeting=self.greeting(fields["nickname"]),
-                remark=self.remark_for(fields["nickname"], aweme), **self._values(values), **fields)
+                remark=self.remark_for(fields["nickname"], aweme), **self._values(values), **fields, **mark)
         if made:
-            logger.info("FriendAdds: #%d %s from 百应 (%s)", record["id"], record["state"],
-                        contact.masked_line(values, head=source))
+            logger.info("FriendAdds: #%d %s from 百应 (%s)%s", record["id"], record["state"],
+                        contact.masked_line(values, head=source), "; the bot adds it itself" if mark else "")
             self.match_recent()
         return self._summary(record)
 
@@ -568,49 +668,57 @@ class FriendAdds:
     def blocked_why(self, now: Optional[float] = None) -> str:
         """Why no add can start now ("" when one can): the switch, the friend manager, the auto-accept's pause,
         another add, the gap, the day's cap."""
-        now = self._clock() if now is None else now
+        return self._blocker(self._clock() if now is None else now)[1]
+
+    def _blocker(self, now: float, auto: bool = False) -> tuple:
+        """``blocked_why`` with what it is (``(kind, why)``; ``("", "")`` when an add can start): off, no_manager,
+        paused, busy, gap, daily.  ``auto``: said for the bot's own add (自动加), not for a person's click."""
         if not self._enabled:
-            return "加百应达人微信没打开（PRM_FRIEND_ADD）"
+            return "off", "加百应达人微信没打开（PRM_FRIEND_ADD）"
         if not self.can_add():
-            return "这台电脑没有好友管理组件（要 Windows 版微信窗口），不能在这里加：可以复制号码在手机上加"
+            return "no_manager", ("这台电脑还没有好友管理组件（要 Windows 版微信窗口）" if auto else
+                                  "这台电脑没有好友管理组件（要 Windows 版微信窗口），不能在这里加：可以复制号码在手机上加")
         paused = self._paused_why()
         if paused:
-            return f"自动同意好友暂停着（{paused}）：控制台加好友也停着，管理员发「自动同意好友 开」以后再加"
+            return "paused", f"自动同意好友暂停着（{paused}）：控制台加好友也停着，管理员发「自动同意好友 开」以后再加"
         busy = self._busy()
         if busy is not None:
-            return f"另一个加好友正在进行（#{busy['id']}），等它结束再点"
+            return "busy", f"另一个加好友正在进行（#{busy['id']}），等它结束再{'加' if auto else '点'}"
         last = self._last_at()
         if last is not None and now - last < self._gap_sec:
             wait = int(self._gap_sec - (now - last)) + 1
-            return f"离上一次加好友（{_clock_text(last)}）不到 {self._gap_sec // 60 or 1} 分钟，再等 {wait} 秒"
+            return "gap", f"离上一次加好友（{_clock_text(last)}）不到 {self._gap_sec // 60 or 1} 分钟，再等 {wait} 秒"
         done = self.today(now)
         if done >= self._daily_max:
-            return f"今天已经加了 {done} 个，到了每天的上限 {self._daily_max}（PRM_FRIEND_ADD_DAILY_MAX），明天再加"
-        return ""
+            return "daily", f"今天已经加了 {done} 个，到了每天的上限 {self._daily_max}（PRM_FRIEND_ADD_DAILY_MAX），明天再加"
+        return "", ""
 
     def confirm(self, add_id, *, by: str = "console", greeting=None, use=None, wait: bool = False) -> dict:
         """An operator's 「添加该达人微信」 (``by`` console) or the admin's 加达人 N (``by`` admin, ``wait``: the answer
-        says how it went): one add_friend call (with the record's remark), or a refusal saying why.  ``use``: the 微信号
-        or the 手机号.  The answer has the remark and, once the add is done, ``remark_set``."""
+        says how it went), or the bot's own (``by`` AUTO_ACTOR, ``auto_sweep``: its mark gets ``tried_at`` in the same
+        compare-and-set): one add_friend call (with the record's remark), or a refusal saying why (FriendAddError's
+        ``kind``).  ``use``: the 微信号 or the 手机号.  The answer has the remark and, once the add is done,
+        ``remark_set``."""
         if not self._enabled:
-            raise FriendAddError("加百应达人微信没打开（PRM_FRIEND_ADD）")
+            raise FriendAddError("加百应达人微信没打开（PRM_FRIEND_ADD）", "off")
         now = self._clock()
         with self._lock:
             record = self._record(add_id)
             if record["state"] not in CAN_ADD_FROM:
-                raise FriendAddError(self._why_not_addable(record))
-            problem = self.blocked_why(now)
+                raise FriendAddError(self._why_not_addable(record), "state")
+            kind, problem = self._blocker(now, auto=by == AUTO_ACTOR)
             if problem:
-                raise FriendAddError(problem)
+                raise FriendAddError(problem, kind)
             use = use if use in USES else (WECHAT if record["wechat"] else PHONE)
             target = record.get(use) or ""
             if not target:
                 raise FriendAddError(f"#{record['id']} 没有{LABELS[use]}可以加" + ("（号码已经按规定清除了）"
-                                                                            if record.get("cleared_at") else ""))
+                                                                            if record.get("cleared_at") else ""), "number")
             text = check_greeting(greeting) if greeting is not None else record["greeting"]
+            tried = {"auto_add": {**(record.get("auto_add") or {}), "tried_at": now}} if by == AUTO_ACTOR else {}
             if not self._store.move_friend_add(record["id"], (record["state"],), ADDING, now=now, greeting=text,
-                                               reason="", remark_set=False):
-                raise FriendAddError("这条刚刚被处理了，刷新看看")
+                                               reason="", remark_set=False, **tried):
+                raise FriendAddError("这条刚刚被处理了，刷新看看", "race")
             attempt = self._store.add_friend_attempt(record["id"], by=by, kind=use, now=now)
         shown = contact.masked(use, target)
         logger.info("FriendAdds: #%d adding by %s (%s %s)", record["id"], by, LABELS[use], shown)
@@ -629,6 +737,8 @@ class FriendAdds:
             self._store.move_friend_add(record["id"], (ADDING,), FAILED, now=self._clock(), reason="not_started")
             self._store.finish_friend_attempt(attempt, "not_started", now=self._clock())
             finished.set()
+            if by == AUTO_ACTOR:
+                self._tell_auto(self._auto_result_text(record["id"], FAILED, "not_started", use, target))
         if wait:
             finished.wait(ADD_WAIT_SEC)
         after = self._store.friend_add(record["id"]) or record
@@ -662,11 +772,26 @@ class FriendAdds:
         log = logger.warning if state in (BLOCKED, UNSURE) else logger.info
         log("FriendAdds: #%d %s (%s; %s %s%s)", add_id, state, reason, LABELS[use], contact.masked(use, target),
             "; the remark was typed" if remark_set else "; the remark was not typed" if remark else "")
-        if state == BLOCKED and by != "admin":
+        if by == AUTO_ACTOR:                          # (自动加: the admin hears how the bot's own add went, once)
+            self._tell_auto(self._auto_result_text(add_id, state, reason, use, target))
+        elif state == BLOCKED and by != "admin":
             self._tell(f"控制台加百应达人微信（#{add_id}）时微信提示「操作过于频繁」：自动同意好友和控制台加好友都暂停了。"
                        "先别再加好友、同意好友，过几个小时再发「自动同意好友 开」继续。")
         if state in (REQUESTED, KNOWN, UNSURE):
             self.match_recent()                       # (she may have been quicker than the scan)
+
+    def _tell_auto(self, text: str) -> None:
+        """A line about the bot's own add (自动加): ``_tell``, only while ADMIN_WXID is an admin's own chat
+        (``admin_ok``); else only a line in the log (no number in it)."""
+        try:
+            ok = self._admin_ok is None or bool(self._admin_ok())
+        except Exception:
+            logger.debug("FriendAdds: whether the admin's chat can be told could not be read", exc_info=True)
+            ok = False
+        if not ok:
+            logger.info("FriendAdds: ADMIN_WXID is no admin's own chat: a line about the bot's own add is not said")
+            return
+        self._tell(text)
 
     def _tell(self, text: str) -> None:
         if self._notify is None:
@@ -698,6 +823,153 @@ class FriendAdds:
         if state == NEEDS_VIEW:
             return f"#{record['id']} 还没有号码：在百应里看了再填"
         return f"#{record['id']} {STATES.get(state, state)}，不能加"
+
+    # ── 自动加 (PRM_FRIEND_ADD_AUTO): the bot confirms a marked record itself ─────────
+
+    def auto_queue(self) -> list[dict]:
+        """The records waiting for the bot's own add, oldest first (``auto_pending``; never one that had an add_friend
+        call already, whoever made it: no second request, ever)."""
+        return [r for r in reversed(self._store.friend_adds(states=(OFFERED,)))
+                if auto_pending(r) and not self._store.friend_attempts(add_id=r["id"])]
+
+    def _auto_wait(self, now: float) -> tuple:
+        """Why the bot's own add waits now (``(kind, why)``; ``("", "")``: it may go): outside its hours, then what
+        stops a person's click too (``_blocker``); all of these pass by themselves."""
+        if not gates.in_night(self._auto_hours, now):
+            return "hours", (f"只在 {gates.night_window_text(self._auto_hours)} 之间自动加（PRM_FRIEND_ADD_AUTO_HOURS，"
+                             "这台电脑的时间），到点再加")
+        return self._blocker(now, auto=True)
+
+    def auto_sweep(self, now: Optional[float] = None) -> Optional[dict]:
+        """自动加's round (PrmService.tick, every AUTO_ROUND_SEC): the oldest record of ``auto_queue`` is confirmed by
+        the bot (``confirm`` with ``by`` AUTO_ACTOR), unless something makes it wait (``_auto_wait``: the next round
+        looks again; logged when the reason changes) or she is 确定是她 already (left for a person, quietly); a refusal
+        that does not pass by itself leaves it for a person (``_auto_leave``, the admin told).  One record a round.
+        Also tells the admin of a bot's own add a restart cut off (``_tell_owed``).  ``{"added", "left", "waiting",
+        "why"}``, None when it did not look (off, not due)."""
+        if not self._auto_on:
+            return None
+        now = self._clock() if now is None else now
+        if self._last_auto and now - self._last_auto < AUTO_ROUND_SEC:
+            return None
+        self._last_auto = now
+        self._tell_owed()
+        out = {"added": None, "left": None, "waiting": 0, "why": ""}
+        told = ""
+        with self._lock:                              # (no person's click, offer or link between the look and the add)
+            queue = self.auto_queue()
+            if not queue:
+                self._auto_kind = ""
+                return out
+            record = queue[0]
+            sure = (record.get("candidate") or {}).get("level") == SURE    # (she is our friend already: no request)
+            kind = "" if sure else self._auto_wait(now)[0]
+            if sure:
+                self._auto_leave(record, AUTO_SURE, now, tell=False)
+                out.update(left=record["id"], waiting=len(queue) - 1)
+            elif not kind:
+                try:
+                    self.confirm(record["id"], by=AUTO_ACTOR)
+                except FriendAddError as e:
+                    if e.kind in AUTO_WAIT_KINDS:
+                        kind = e.kind
+                    else:
+                        told = self._auto_leave(record, str(e), now, tell=True)
+                        out.update(left=record["id"], waiting=len(queue) - 1)
+                else:
+                    out.update(added=record["id"], waiting=len(queue) - 1)
+        if told:
+            self._tell_auto(told)                     # (outside the lock: the notifier drives the WeChat window)
+        if not kind:
+            self._auto_kind = ""
+            return out
+        if kind != self._auto_kind:
+            logger.info("FriendAdds: %d record(s) wait for the bot's own add (%s; #%d first)", len(queue), kind,
+                        record["id"])
+        self._auto_kind = kind
+        return {**out, "waiting": len(queue), "why": kind}
+
+    def _auto_leave(self, record: dict, why: str, now: float, *, tell: bool) -> str:
+        """The bot does not add this record by itself: ``auto_add.left`` (the card says why; the record's 7-day clock
+        stays).  Returns what the admin is to be told once (``tell``; "" when a person did it or she is 确定是她
+        already)."""
+        mark = {**(record.get("auto_add") or {}), "left": _clip(why, 200), "left_at": now, **({} if tell else {"quiet": True})}
+        if not self._store.update_friend_add(record["id"], now=float(record["updated_at"]), states=(OFFERED,),
+                                             auto_add=mark):
+            return ""
+        logger.info("FriendAdds: #%d is left for a person: the bot does not add it itself", record["id"])
+        if not tell:
+            return ""
+        return f"加微信 #{record['id']} 没有自动加（{self._auto_who(record)}）：{_clip(why, 200)}。要人处理：{AUTO_CONSOLE}"
+
+    def _tell_owed(self) -> None:
+        """The bot's own adds a restart cut off (``start``: ``auto_add.owed``), told once the admin's notifier is there
+        (Bot.run attaches it after the PRM started); one an operator settled meanwhile is not told."""
+        if self._notify is None:
+            return
+        for record in self._store.friend_adds(states=(UNSURE,)):
+            mark = dict(record.get("auto_add") or {})
+            if not mark.pop("owed", None):
+                continue
+            if self._store.update_friend_add(record["id"], now=float(record["updated_at"]), states=(UNSURE,),
+                                             auto_add=mark):
+                last = next(iter(self._store.friend_attempts(add_id=record["id"])), None)
+                self._tell_auto(f"加微信 #{record['id']} 自动加的时候机器人停了，不确定申请发出去没有"
+                                f"（{self._auto_who(record, last['kind'] if last else None)}）。先到微信里看一眼，"
+                                f"再在{AUTO_CONSOLE}点「发出去了」或「没发出去」")
+
+    @staticmethod
+    def _auto_who(record: dict, kind: Optional[str] = None, shown: str = "") -> str:
+        """Her in the admin's chat: 百应达人「昵称」 (numbers masked, ``clean_name``) and the number used, masked."""
+        nick = contact.clean_name(record.get("nickname"), 20)
+        masked = dict(record.get("masked") or {})
+        kind = kind if kind in USES else (WECHAT if masked.get(WECHAT) else PHONE)
+        shown = shown or masked.get(kind) or ""
+        return (f"百应达人「{nick}」" if nick else "百应达人（没有昵称）") + (f"，{LABELS[kind]} {shown}" if shown else "")
+
+    def _auto_result_text(self, add_id: int, state: str, reason: str, use: str, target: str) -> str:
+        """How the bot's own add went, for the admin's chat: the request went out, WeChat's risk prompt, or what a
+        person has to do now (the reason; never tried again by itself).  The number only masked."""
+        record = self._store.friend_add(add_id) or {}
+        who = self._auto_who(record, use, contact.masked(use, target))
+        if state == REQUESTED:
+            return f"加微信 #{add_id} 已自动发好友申请：{who}；今天已加 {self.today()}/{self._daily_max}"
+        if state == BLOCKED:
+            return (f"自动加百应达人微信（#{add_id}）时微信提示「操作过于频繁」：自动同意好友、控制台加好友和自动加都暂停了。"
+                    "先别再加好友、同意好友，过几个小时再发「自动同意好友 开」继续。")
+        said = REASONS.get(reason, reason)
+        if state == UNSURE:
+            return (f"加微信 #{add_id} 自动加了，但不确定申请发出去没有（{who}）：{said}。先到微信里看一眼，"
+                    f"再在{AUTO_CONSOLE}点「发出去了」或「没发出去」（不会自动再试）")
+        return f"加微信 #{add_id} 自动加没加上（{who}）：{said}。要人处理：{AUTO_CONSOLE}（不会自动再试）"
+
+    def auto_notes(self, now: Optional[float] = None) -> dict:
+        """The console's line of each record waiting for the bot's own add (``record_out``'s ``reason_text``):
+        record id -> 「机器人会自动加（PRM_FRIEND_ADD_AUTO）：…」 (why it waits, or how many are before it).  {} while
+        the switch does not count."""
+        if not self._auto_on:
+            return {}
+        now = self._clock() if now is None else now
+        queue = self.auto_queue()
+        if not queue:
+            return {}
+        why = self._auto_wait(now)[1]
+        out = {}
+        for i, record in enumerate(queue):
+            said = why or "几秒内就加"
+            if i:
+                said = f"前面还有 {i} 条在等" + (f"；{why}" if why else "")
+            out[record["id"]] = f"{AUTO_HEAD}：{said}"
+        return out
+
+    def auto_status(self, now: Optional[float] = None) -> dict:
+        """自动加 for the console's status (``status``): on, its hours, how many wait, why the first one waits."""
+        now = self._clock() if now is None else now
+        if not self._auto_on:
+            return {"on": False}
+        queue = self.auto_queue()
+        return {"on": True, "hours": gates.night_window_text(self._auto_hours, "-"), "waiting": len(queue),
+                "why": self._auto_wait(now)[1] if queue else ""}
 
     # ── an operator's other answers ───────────────────────────────────────
 
@@ -771,20 +1043,26 @@ class FriendAdds:
             raise FriendAddError("要填她的微信号或手机号")
         values = {kind: given.get(kind) or record.get(kind) or "" for kind in KINDS}
         values = {k: v for k, v in values.items() if v}
+        # (自动加: a number an operator typed is a person's record from now on: no mark, ``auto_add`` {})
         if not self._store.move_friend_add(record["id"], (record["state"],), OFFERED, now=now, reason="",
                                            unavailable=False, masked=masked_contact(values), cleared_at=None,
-                                           **self._values(values)):
+                                           auto_add={}, **self._values(values)):
             raise FriendAddError("这条刚刚被处理了，刷新看看")
 
     def reveal(self, add_id, *, actor: str = "console") -> dict:
-        """The full numbers for the operator's own page (显示完整 / 复制号码): every look is written down (``reveals``)."""
+        """The full numbers for the operator's own page (显示完整 / 复制号码): every look is written down (``reveals``).
+        A record waiting for the bot's own add (自动加) is not added by itself after that (she may be added on the
+        phone now: never a second request), ``auto_add.left`` says so on the card; the admin is not told (a person
+        did it)."""
         now = self._clock()
         with self._lock:
             record = self._record(add_id)
             if not record["wechat"] and not record["phone"]:
                 raise FriendAddError("号码已经按规定清除了" if record.get("cleared_at") else "这条没有号码")
             reveals = [*(record.get("reveals") or []), {"at": now, "actor": str(actor)[:20]}][-50:]
-            self._store.update_friend_add(record["id"], now=now, reveals=reveals)
+            left = ({"auto_add": {**record["auto_add"], "left": AUTO_REVEALED, "left_at": now, "quiet": True}}
+                    if auto_pending(record) else {})
+            self._store.update_friend_add(record["id"], now=now, reveals=reveals, **left)
         logger.info("FriendAdds: #%d numbers shown in full (%s)", record["id"], actor)
         return {"ok": True, "id": record["id"], "wechat": record["wechat"], "phone": record["phone"]}
 
@@ -1134,7 +1412,7 @@ class FriendAdds:
                 "wait_sec": int(last + self._gap_sec - now) + 1 if last is not None and now - last < self._gap_sec else 0,
                 "paused_why": self._paused_why(), "busy_id": busy["id"] if busy else None,
                 "blocked_why": self.blocked_why(now) if self._enabled else "", "greeting_max": GREETING_MAX,
-                "default_greeting": self.greeting(""), "brand_set": bool(self._brand)}
+                "default_greeting": self.greeting(""), "brand_set": bool(self._brand), "auto": self.auto_status(now)}
 
     def admin_pending_text(self) -> str:
         """「待加达人」: the open records, at most ADMIN_LISTED, numbers masked."""
@@ -1214,17 +1492,36 @@ def remark_hint(record: dict) -> str:
     return (record.get("remark") or "") if record["state"] == LINKED and not record.get("remark_set") else ""
 
 
-def record_out(record: dict, now: float, greetings: dict) -> dict:
+def auto_line(record: dict) -> str:
+    """自动加 on the record's card as the database says it (the stopped console's): a 待确认 record left for a person
+    says why; one still waiting for the bot's own add, that the bot is not running.  "" for any other record."""
+    mark = record.get("auto_add") or {}
+    if record["state"] != OFFERED or not mark.get("at"):
+        return ""
+    if mark.get("left"):
+        return f"{AUTO_LEFT_HEAD}：{mark['left']}"
+    return AUTO_STOPPED if auto_pending(record) else ""
+
+
+def record_out(record: dict, now: float, greetings: dict, note: Optional[str] = None) -> dict:
     """One record for the console: never a full number (``masked``; ``has_wechat`` / ``has_phone`` say whether it is
     still there for 添加 / 显示完整).  ``greetings``: greeting -> the open records' ids that have it (the same greeting
     twice: after she accepted, nobody can tell which one she is).  A linked record stays on the page (``listed``) while
-    it suggests setting her remark on the phone (``remark_hint``)."""
+    it suggests setting her remark on the phone (``remark_hint``).  自动加 (``auto_add``: ``{"waiting", "line"}``):
+    ``note`` is the running bot's line for a record waiting for its own add ("" = it does not wait; None: the stopped
+    console's, ``auto_line``); the line is the ``reason_text`` of a 待确认 record too (the card shows it)."""
     linkable = (record["state"] == EXPIRED and now - float(record["created_at"]) <= LINK_DAYS * DAY) or (
         record["state"] in OPEN and record["state"] not in (ADDING, BLOCKED))
     is_open = record["state"] in OPEN
     has_values = bool(record.get("wechat") or record.get("phone"))
     same = [i for i in greetings.get(" ".join(str(record.get("greeting") or "").split()), []) if i != record["id"]]
     hint = remark_hint(record)
+    pending = auto_pending(record)
+    if note is None:                                  # (the stopped console: what the database says)
+        line, waiting = auto_line(record), pending
+    else:                                             # (the running bot: "" for a mark it does not act on)
+        line, waiting = note or ("" if pending else auto_line(record)), bool(note)
+    reason_text = REASONS.get(record.get("reason", ""), record.get("reason", ""))
     return {
         "id": record["id"], "state": record["state"], "state_label": STATES.get(record["state"], record["state"]),
         "source": record["source"], "source_label": SOURCES.get(record["source"], record["source"]),
@@ -1238,7 +1535,8 @@ def record_out(record: dict, now: float, greetings: dict) -> dict:
         "candidate": dict(record.get("candidate") or {}), "party_id": record.get("party_id"),
         "deal_id": record.get("deal_id"), "wxid": record.get("wxid", ""),
         "link_on_accept": bool(record.get("link_on_accept")), "reason": record.get("reason", ""),
-        "reason_text": REASONS.get(record.get("reason", ""), record.get("reason", "")),
+        "reason_text": line if line and not reason_text else reason_text,
+        "auto_add": {"waiting": waiting, "line": line},
         "created_at": record["created_at"], "updated_at": record["updated_at"],
         "requested_at": record.get("requested_at"), "linked_at": record.get("linked_at"),
         "closed_at": record.get("closed_at"), "values_until": _values_until(record),
@@ -1247,8 +1545,10 @@ def record_out(record: dict, now: float, greetings: dict) -> dict:
     }
 
 
-def friend_adds_out(store, now: Optional[float] = None, closed: int = CLOSED_SHOWN) -> list[dict]:
-    """The console's records: every open one and the latest ``closed`` that ended, newest first."""
+def friend_adds_out(store, now: Optional[float] = None, closed: int = CLOSED_SHOWN,
+                    notes: Optional[dict] = None) -> list[dict]:
+    """The console's records: every open one and the latest ``closed`` that ended, newest first.  ``notes``: the
+    running bot's 自动加 lines (``FriendAdds.auto_notes``; None: the stopped console, ``auto_line``)."""
     now = time.time() if now is None else now
     open_records = store.friend_adds(states=OPEN)
     ended = store.friend_adds(states=ENDED, limit=closed)
@@ -1260,7 +1560,7 @@ def friend_adds_out(store, now: Optional[float] = None, closed: int = CLOSED_SHO
     rows = sorted([*open_records, *ended], key=lambda r: -int(r["id"]))
     out = []
     for record in rows:
-        item = record_out(record, now, greetings)
+        item = record_out(record, now, greetings, None if notes is None else notes.get(record["id"], ""))
         last = next(iter(store.friend_attempts(add_id=record["id"])), None)
         item["last_attempt"] = ({"at": last["at"], "by": last["by"], "kind": last["kind"], "reason": last["reason"]}
                                 if last else None)

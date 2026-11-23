@@ -14,6 +14,7 @@ an unknown type is still a line.  The PRM copilot writes its draft jobs' lines w
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from typing import Optional
 
 # appmsg (type 49) kinds that are neither a file (6) nor a reply (57)
@@ -183,6 +184,56 @@ def notice_text(msg: dict) -> str:
     content = re.sub(r"<[^>]+>", " ", str(msg.get("content", "") or ""))
     content = " ".join(content.split())
     return content if content and not content.startswith("[消息类型") else "[系统消息]"
+
+
+# What a reply quotes (起草时带上最近的聊天, PRM_DRAFT_RECENT_CHAT, 2026-11-20): the backend's ``quoted_type`` (WeChat's
+# ``<refermsg><type>`` of the quoted line) says its kind; an app message's (49) kind is its XML's ``<appmsg><type>``.
+# Without a type (the Mac's edge side: Windows' event carries the words only) a quoted picture, file … is known by its
+# XML.  ``quote_parts`` gives the kind and, for words or a titled thing, what it says.
+QUOTE_TYPES = {"1": "text", "3": "image", "34": "voice", "43": "video", "47": "sticker", "42": "card", "48": "location"}
+QUOTE_APPMSG_TYPES = {"6": "file", "4": "link", "5": "link", "33": "link", "36": "link", "19": "record", "57": "text"}
+_QUOTE_XML_TAGS = (("img", "image"), ("voicemsg", "voice"), ("videomsg", "video"), ("emoji", "sticker"),
+                   ("location", "location"))
+
+
+def quote_parts(msg: dict) -> tuple[str, str]:
+    """``(kind, words)`` of what a reply quotes: kind text | image | voice | video | sticker | card | location | file |
+    link | record | message (an app message of another kind, or XML that cannot be read), words the quoted text (each
+    run of white space one space; a group line's 「wxid_…:」 before it taken off) or a file's, link's or 聊天记录's title
+    ("" for the rest).  ``("", "")`` for a message that is no reply (``is_reply``)."""
+    if not is_reply(msg):
+        return "", ""
+    raw = _QUOTE_PREFIX.sub("", str(msg.get("quoted_content") or "")).strip()
+    typed = str(msg.get("quoted_type") or "").strip()
+    if typed == "1" or (not typed and not raw.startswith("<")):
+        return "text", " ".join(raw.split())
+    if typed in QUOTE_TYPES:
+        return QUOTE_TYPES[typed], ""
+    try:
+        root = ET.fromstring(raw[raw.find("<"):]) if "<" in raw else None
+    except ET.ParseError:
+        root = None
+    if root is None:                             # (no type and no XML after all: words that start with 「<」)
+        return ("message", "") if typed else ("text", " ".join(raw.split()))
+    appmsg = root if root.tag == "appmsg" else root.find("appmsg")
+    if appmsg is not None:
+        kind = QUOTE_APPMSG_TYPES.get(str(appmsg.findtext("type") or "").strip(), "message")
+        title = " ".join(str(appmsg.findtext("title") or "").split())
+        return kind, title if kind != "message" else ""
+    for tag, kind in _QUOTE_XML_TAGS:
+        if root.tag == tag or root.find(tag) is not None:
+            return kind, ""
+    return "message", ""
+
+
+def quote_sender(msg: dict) -> str:
+    """Who wrote the line a reply quotes, as WeChat wrote it (a wxid, or ""): ``<refermsg><chatusr>``, else its
+    ``<fromusr>`` when that is a person (in a group it is the group)."""
+    sender = str(msg.get("quoted_sender_id") or "").strip()
+    if sender:
+        return sender
+    usr = str(msg.get("quoted_from_usr") or "").strip()
+    return "" if usr.endswith("@chatroom") else usr
 
 
 def quote_of(msg: dict, own_wxid: str, chat_id: str) -> Optional[dict]:

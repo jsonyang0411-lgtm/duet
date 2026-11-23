@@ -21,6 +21,8 @@
   "prm_max_budget_usd": 0,
   "platforms": {},
   "products_sync_hours": 0,
+  "invite_day_hour": 0,
+  "invite_day_config": "",
   "sample_site": {
     "url": "",
     "token_file": "~/.claude-relay/sample-site.token",
@@ -38,7 +40,20 @@
       "styles": [],
       "names": {},
       "descs": {},
-      "min_stock": 1
+      "min_stock": 1,
+      "extra_images": 4,
+      "huopan_file": "",
+      "huopan_new_file": "",
+      "huopan_stock": false
     }
+  },
+  "prm_provider": {
+    "enabled": false,
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "key_file": "~/.claude-relay/deepseek.key",
+    "model": "deepseek-flash[1m]",
+    "small_model": "deepseek-flash",
+    "config_dir": "~/.claude-relay/claude-deepseek"
   }
 }

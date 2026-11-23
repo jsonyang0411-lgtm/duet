@@ -12,6 +12,9 @@ MAX_COLOURS = 40
 MAX_SIZES = 12
 MAX_NAME = 60
 MAX_DESC = 120
+MAX_STYLE_IMAGES = 8      # a style's extra pictures (model / product shots), besides its colours' own
+MAX_NO = 999              # a style's number on the 货盘 picture (``no``)
+MAX_GROUP = 12            # the name of the group a style is shown in (``group``, e.g. 上新)
 
 
 class CatalogError(ValueError):
@@ -50,7 +53,12 @@ def validate_catalog(body):
     """Check a catalogue body; return ``(styles, image_keys)`` normalised.
 
     ``styles`` keeps the display order; ``image_keys`` is the set of picture
-    keys it references.
+    keys it references. A style may carry ``images``: up to MAX_STYLE_IMAGES
+    more picture keys (uploaded like the colours' own), shown after them; a
+    style without it is stored exactly as before. A catalogue made from the
+    货盘 (the catalogue picture creators get in WeChat) also gives each style
+    its number there, ``no`` (1..MAX_NO, one style each), and the 上新 ones a
+    ``group``; a style without them is stored exactly as before too.
     """
     if not isinstance(body, dict) or not isinstance(body.get("styles"), list):
         raise CatalogError("body: must be an object with a 'styles' list")
@@ -61,6 +69,7 @@ def validate_catalog(body):
     codes = set()
     skus = set()
     keys = set()
+    numbers = set()
     for si, raw in enumerate(raw_styles):
         where = "styles[%d]" % si
         if not isinstance(raw, dict):
@@ -115,9 +124,33 @@ def validate_catalog(body):
                 skus.add(sku)
                 sizes.append({"label": label, "sku": sku})
             colours.append({"name": cname, "image": image, "sizes": sizes})
+        extra = raw.get("images")
+        if extra is not None:
+            if not isinstance(extra, list) or len(extra) > MAX_STYLE_IMAGES:
+                raise CatalogError("%s.images: must be a list of at most %d image keys" % (where, MAX_STYLE_IMAGES))
+            for ii, key in enumerate(extra):
+                if not isinstance(key, str) or not IMAGE_KEY_RE.match(key):
+                    raise CatalogError("%s.images[%d]: must be an image key (32 hex characters)" % (where, ii))
+                if key in extra[:ii]:
+                    raise CatalogError("%s.images[%d]: the same picture twice" % (where, ii))
+            keys.update(extra)
+        no = raw.get("no")
+        if no is not None:
+            if isinstance(no, bool) or not isinstance(no, int) or not 1 <= no <= MAX_NO:
+                raise CatalogError("%s.no: must be a whole number 1-%d" % (where, MAX_NO))
+            if no in numbers:
+                raise CatalogError("%s.no: duplicate number %d" % (where, no))
+            numbers.add(no)
+        group = _text(raw.get("group"), where + ".group", MAX_GROUP, required=False)
         style = {"code": code, "name": name, "colours": colours}
         if desc:
             style["desc"] = desc
+        if extra:
+            style["images"] = list(extra)
+        if no is not None:
+            style["no"] = no
+        if group:
+            style["group"] = group
         styles.append(style)
     return styles, keys
 

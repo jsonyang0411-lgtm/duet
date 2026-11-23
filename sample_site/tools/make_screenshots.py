@@ -1,4 +1,7 @@
-"""Make phone-width screenshots of every creator page with a fake catalogue.
+"""Make phone-width screenshots of every creator page with a fake catalogue
+(also a form error, the page without JS, 1280 px wide and an empty catalogue;
+then the same catalogue with 货盘 numbers: the numbers, the 上新 group and the
+search box by number and by name): the way to review a change to the pages.
 
 Development tool (not needed on the server). Needs Playwright with chromium;
 Pillow draws the placeholder hats (solid squares without it). Uses only a
@@ -44,7 +47,15 @@ STYLES = [
      [("棕色", (110, 76, 50)), ("灰色", (112, 112, 108)), ("黑色", (36, 34, 32))]),
     ("T1008", "测试牛仔帽", "卷边宽檐，西部风", "cowboy", False,
      [("沙色", (200, 170, 126)), ("黑色", (40, 36, 34)), ("白色", (238, 234, 226)), ("棕色", (122, 82, 50))]),
+    ("T1009", "测试复古羊毛混纺宽檐爵士礼帽加长名字", "", "fedora", True,  # a long name, many colours, no desc
+     [("黑色", (34, 32, 31)), ("咖啡", (102, 70, 48)), ("灰色", (128, 126, 122)), ("驼色", (176, 132, 86)),
+      ("酒红", (128, 30, 44)), ("藏青", (36, 48, 82)), ("米白", (232, 226, 210)), ("墨绿", (46, 74, 58))]),
 ]
+
+# Extra pictures of a style (the gallery after the colours' own): "model" is a portrait
+# photo of someone wearing it, "near" a close-up square.
+EXTRAS = {"T1001": ["model"], "T1003": ["model", "near"], "T1006": ["near", "model"],
+          "T1009": ["model", "near"]}   # (T1005: its 3 colours only; T1009: 8 colours + 2 = 10, a counter)
 
 
 def _font(size):
@@ -160,6 +171,40 @@ def draw_hat(kind, rgb, label):
     return out.getvalue()
 
 
+def draw_model(rgb, label):
+    """A 480x640 (portrait) JPEG of a simple figure wearing a hat of this colour."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return _plain_png(rgb)
+    img = Image.new("RGB", (480, 640), (228, 224, 216))
+    d = ImageDraw.Draw(img)
+    d.ellipse([60, 450, 420, 820], fill=(118, 128, 136))          # shoulders
+    d.rectangle([205, 370, 275, 470], fill=(222, 188, 158))       # neck
+    d.ellipse([158, 200, 322, 410], fill=(236, 204, 176))         # face
+    d.ellipse([100, 215, 380, 285], fill=_shade(rgb, 0.78))       # the hat: brim, crown, band
+    d.polygon([(168, 110), (312, 110), (334, 255), (146, 255)], fill=rgb)
+    d.ellipse([168, 92, 312, 128], fill=_shade(rgb, 1.12))
+    d.polygon([(150, 222), (330, 222), (334, 255), (146, 255)], fill=_band(rgb))
+    d.text((28, 600), label, fill=(150, 142, 132), font=_font(18))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=86, optimize=True)
+    return out.getvalue()
+
+
+def draw_near(kind, rgb, label):
+    """A close-up: the middle of the hat drawing, enlarged."""
+    data = draw_hat(kind, rgb, label)
+    try:
+        from PIL import Image
+    except ImportError:
+        return data
+    img = Image.open(io.BytesIO(data)).crop((120, 160, 480, 520)).resize((600, 600), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=86, optimize=True)
+    return out.getvalue()
+
+
 def _plain_png(rgb):
     import struct
     import zlib
@@ -203,7 +248,18 @@ def build_catalogue(api):
                       {"label": "L", "sku": "%s%s-L" % (code, letter)}] if sized
                      else [{"label": "均码", "sku": "%s%s-F" % (code, letter)}])
             cols.append({"name": cname, "image": key, "sizes": sizes})
-        styles.append({"code": code, "name": name, "desc": desc, "colours": cols})
+        style = {"code": code, "name": name, "colours": cols}
+        if desc:
+            style["desc"] = desc
+        extra = []
+        for what in EXTRAS.get(code, []):
+            data = (draw_model(colours[0][1], "ACE7CN  %s" % code) if what == "model"
+                    else draw_near(kind, colours[-1][1], "ACE7CN  %s" % code))
+            extra.append(image_key(data))
+            api.call("PUT", "images/" + extra[-1], raw=data)
+        if extra:
+            style["images"] = extra
+        styles.append(style)
     return api.call("PUT", "catalog", {"styles": styles})
 
 
@@ -252,17 +308,39 @@ def main(argv=None):
             page.wait_for_load_state("networkidle")
             shot(page, "01-pick.png")
             shot(page, "10-pick-full.png", full=True)
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").last.click()   # the portrait one
+            page.wait_for_timeout(600)
+            shot(page, "01b-gallery-model.png")
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").first.click()
+            page.wait_for_timeout(600)
+            page.locator("[data-card]").nth(0).locator("[data-gallery]").click()          # a tap: the next one
+            page.wait_for_timeout(600)
+            shot(page, "01c-tap-next.png")
+            page.locator("[data-card]").nth(0).locator("[data-dots] button").first.click()
+            page.wait_for_timeout(600)
+            last = page.locator("[data-card]").last                                      # 10 pictures: 「1/10」
+            last.scroll_into_view_if_needed()
+            last.locator("[data-gallery]").click()
+            page.wait_for_timeout(600)
+            shot(page, "01d-ten-pictures.png")
+            page.evaluate("window.scrollTo(0, 0)")
 
             cards = page.locator("[data-card]")
             first = cards.nth(0)
-            first.locator("[data-colours] .chip").nth(1).click()
-            first.locator("[data-pick]").click()
+            first.locator("[data-colours] .chip").nth(1).click()   # two colours ticked, not picked yet
+            first.locator("[data-colours] .chip").nth(2).click()
+            page.evaluate("window.scrollTo(0, 220)")
+            shot(page, "02a-ticked.png")
+            first.locator("[data-pick]").click()                    # one tap: both are picked
             second = cards.nth(1)
             second.locator("[data-colours] .chip").nth(0).click()
             second.locator("[data-sizes] .chip").nth(0).click()
             second.locator("[data-pick]").click()
             page.evaluate("window.scrollTo(0, 220)")
             shot(page, "02-picked.png")
+            cards.nth(2).locator("[data-pick]").click()             # nothing ticked: 「请先选颜色」
+            page.wait_for_timeout(100)
+            shot(page, "02b-no-colour.png")
 
             page.click("[data-next]")
             page.fill("#f-name", "小美")
@@ -273,6 +351,11 @@ def main(argv=None):
             page.fill("#f-address", "测试路 1 号 2 幢 301 室")
             shot(page, "03-details.png", full=True)
 
+            page.fill("#f-phone", "12345")  # a wrong phone: the form comes back with the error
+            page.click("[data-submit]")
+            page.wait_for_load_state("networkidle")
+            shot(page, "03b-error.png", full=True)
+            page.fill("#f-phone", "13800000000")
             page.click("[data-submit]")
             page.wait_for_load_state("networkidle")
             shot(page, "04-confirm.png", full=True)
@@ -304,10 +387,11 @@ def main(argv=None):
             g.goto(g_url)
             g.wait_for_load_state("networkidle")
             shot(g, "09-general-link.png")
+            g.locator("[data-card]").nth(2).locator("[data-colours] .chip").nth(0).click()
             g.locator("[data-card]").nth(2).locator("[data-pick]").click()
             g.click("[data-next]")
             g.fill("#paste", "小美 13800000000 上海市浦东新区测试路 8 号 5 楼")
-            g.click("[data-paste]")
+            g.dispatch_event("#paste", "change")  # as when she leaves the box (a real paste fills at once)
             g.fill("#f-account", "xiaomei.test")
             shot(g, "09b-general-details.png", full=True)
             g.click("[data-submit]")
@@ -318,6 +402,49 @@ def main(argv=None):
             g.goto(g_url)  # the same phone opens the general link again
             g.wait_for_load_state("networkidle")
             shot(g, "09d-general-again.png")
+
+            fresh = base + "/s/" + api.call("POST", "links", {"ref": "demo:4", "max_items": 3})["token"]
+            nojs = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                                       is_mobile=True, has_touch=True, locale="zh-CN", java_script_enabled=False)
+            p2 = nojs.new_page()
+            p2.goto(fresh)
+            p2.wait_for_load_state("networkidle")
+            shot(p2, "11-no-js.png", full=True)
+            nojs.close()
+            desk = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-CN")
+            p3 = desk.new_page()
+            p3.goto(fresh)
+            p3.wait_for_load_state("networkidle")
+            p3.wait_for_timeout(250)
+            p3.screenshot(path=os.path.join(out_dir, "13-desktop.png"))
+            print("saved 13-desktop.png")
+            desk.close()
+
+            # the catalogue as the 货盘 source makes it: numbers, the last three in the 上新 group
+            styles = api.call("GET", "catalog")["styles"]
+            for n, style in enumerate(styles):
+                style["no"] = n + 1 if n < 6 else 25 + n - 6
+                if n >= 6:
+                    style["group"] = "上新"
+            api.call("PUT", "catalog", {"styles": styles})
+            hp = ctx.new_page()
+            hp.goto(base + "/s/" + api.call("POST", "links", {"ref": "demo:5", "max_items": 3})["token"])
+            hp.wait_for_load_state("networkidle")
+            shot(hp, "15-huopan.png")
+            hp.fill("#find-q", "5")
+            shot(hp, "15b-huopan-number.png")
+            hp.fill("#find-q", "贝雷")
+            shot(hp, "15c-huopan-name.png")
+            hp.fill("#find-q", "7")
+            shot(hp, "15d-huopan-not-there.png")
+            hp.fill("#find-q", "")
+            hp.locator(".grp").nth(1).scroll_into_view_if_needed()
+            hp.evaluate("window.scrollBy(0, -12)")
+            shot(hp, "15e-huopan-new-group.png")
+
+            api.call("PUT", "catalog", {"styles": []})
+            page2.goto(fresh)
+            shot(page2, "14-empty-catalogue.png")
             browser.close()
     finally:
         server.shutdown()

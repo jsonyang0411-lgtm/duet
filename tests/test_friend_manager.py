@@ -88,6 +88,8 @@ class FakeOcr:
         self.captures = 0
         self.hwnds = []              # the window each capture() was asked for (None = the main window)
         self._after = after_capture
+        self.inked = {}              # capture number → what the same picture reads with the green drawn dark
+        self.agains = []             # the captures that were read again (``again``)
 
     def capture(self, hwnd=None):
         screen = self.screens[min(self.captures, len(self.screens) - 1)]
@@ -96,6 +98,14 @@ class FakeOcr:
         if self._after:
             self._after(self.captures)
         return screen
+
+    def again(self, change):
+        """The last capture()'s picture read once more (the Windows engine's ``again``); [] unless ``inked`` has it."""
+        self.agains.append(self.captures)
+        rows = self.inked.get(self.captures, [])
+        if isinstance(rows, Exception):
+            raise rows
+        return rows
 
 
 class FriendTestCase(unittest.TestCase):
@@ -2097,7 +2107,7 @@ class CreateGroupTests(DialogTestCase):
     MENU_AGAIN_RECT = (30, 80, 230, 320)                               # the menu opened a second time: elsewhere
 
     def create(self, screens, members=("老板测试", "小美测试"), *, dry_run=False, done_closes=True, item_opens=None,
-               opens_on=1, sleep=None, read_closes_menu=False, menu_comes_back=True):
+               opens_on=1, sleep=None, read_closes_menu=False, menu_comes_back=True, inked=None):
         """One create_group run.  ``opens_on``: the click that opens the picker (1: the first one on the menu item; 2:
         the second, the first one did nothing and the menu stayed).  ``sleep``: the manager's sleeper (a fake clock).
         ``read_closes_menu``: the (+) menu is gone once it has been read (the real PC, 2026-11-14); the next click on
@@ -2105,6 +2115,7 @@ class CreateGroupTests(DialogTestCase):
         closes = (lambda n: self.desktop.windows.pop(MENU, None) if n == 1 else None) if read_closes_menu else None
         self.ocr = FakeOcr(*screens, after_capture=closes)
         self.ocr.last_image = getattr(self, "ocr_picture", None)          # (the engine's picture of its last capture)
+        self.ocr.inked = dict(inked or {})                                 # (capture number → its second read)
         manager = self.make(self.ocr)
         if sleep is not None:
             manager._sleep = sleep
@@ -2411,6 +2422,280 @@ class CreateGroupTests(DialogTestCase):
         self.assertEqual(_colour_runs(line, 400, 800), "0.62-0.70 #00c060")
         self.assertEqual(_colour_runs([(247, 247, 247)] * 50, 400, 800), "one colour only")
         self.assertEqual(_colour_runs([], 400, 800), "nothing")
+
+    # The picker as the real PC read it while 「抖音-<昵称>」 was searched (WeChat 4.1, 2026-11-16): the box holds the
+    # name with a Chinese character where the dash is; WeChat searched it as two words, each with a list of its own
+    # under the word in quotation marks: two other 「抖音-…」 contacts and 「查看全部」 under 「抖音」, then her row under
+    # her nickname, read WITHOUT 「抖音」 (the dash a 「一」), then the groups.
+    DASHED = "抖音-小美测试"
+
+    def dashed_search(self, her="一小美测试", count=1):
+        hit = row(her, 0.15, 0.535, 0.29, 0.565)
+        return [row("9", 0.07, 0.085, 0.09, 0.115), row("抖音一小美测试", 0.09, 0.085, 0.21, 0.115),
+                row("\"抖音'", 0.05, 0.145, 0.11, 0.175), row("．其他甲ab", 0.17, 0.225, 0.27, 0.255),
+                row("．其他乙", 0.17, 0.325, 0.25, 0.355), row("查看全部（12）", 0.05, 0.405, 0.17, 0.435),
+                row('"小美测试"', 0.05, 0.455, 0.15, 0.485), hit, row("相关群聊", 0.05, 0.605, 0.13, 0.635),
+                row("品牌×小美测试（合作群）", 0.15, 0.685, 0.39, 0.715), *self.real_right(count)], hit
+
+    def dashed_flow(self, her="一小美测试"):
+        """A run on the real picker picking 「老板测试」, then 「抖音-小美测试」: the screens, her row as it was read."""
+        screens, _hit_a, _hit_b = self.real_flow(b=self.DASHED)
+        screens[4], hit = self.dashed_search(her)
+        return screens, hit
+
+    def test_a_row_read_without_the_part_the_search_matched_is_read_again_with_the_green_dark(self):
+        """Real PC 2026-11-16: the boss was picked, then the try stopped as 「没搜到」: her row was in the list, read
+        without 「抖音」 (the part the search matched is drawn green beside the rest in black).  The same picture read
+        again with the green drawn dark reads her whole name: that row is clicked, where it is."""
+        screens, _ = self.dashed_flow()
+        whole, hit = self.dashed_search("抖音一小美测试")
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: whole})
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(hit))                # her row, read at the second read
+        self.assertEqual(self.window.pasted, ["老板测试", self.DASHED])     # her whole name was enough
+        self.assertEqual(self.ocr.agains, [5])                             # the fifth capture: the look with no row of hers
+        text = "\n".join(logs.output)
+        self.assertIn("after the search 1 row(s) read as the member (rows: ", text)
+        self.assertIn("read again with the green drawn dark: ", text)
+        self.assertIn(self.shape("〈名字≈〉", hit), text)                   # her name, the dash read as 「一」
+        self.assertIn(self.shape("中中中中中", hit), text)                 # ... and as it was read at first
+        self.assertNotIn("小美测试", text)
+        self.assertNotIn("老板测试", text)
+
+    def test_a_dash_of_her_name_read_as_a_character_is_still_her_name(self):
+        """Real PC 2026-11-16: the dash of 「抖音-<昵称>」 was read as a Chinese character in the search box."""
+        screens, hit = self.dashed_flow("抖音一小美测试")
+        result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True)
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(hit))
+        self.assertEqual(self.ocr.agains, [])                              # read at once: no second read
+        from src.wechat.friend_manager import _name_keys, _pick_key
+        self.assertEqual(_name_keys("抖音-小美测试"), {"抖音小美测试", "抖音一小美测试"})
+        self.assertEqual(_name_keys("老板测试"), {"老板测试"})
+        self.assertEqual(_name_keys("A-B_c"), {"abc", "a一bc", "ab一c", "a一b一c"})
+        self.assertEqual(_name_keys("🌸"), frozenset())
+        self.assertEqual(_pick_key("抖音ー小美 测试🌸"), "抖音一小美测试")   # the long-vowel mark is a dash too
+        for other in ("一小美测试", "抖音一小美测试2", "抖音二小美测试", "快手一小美测试"):
+            self.assertNotIn(_pick_key(other), _name_keys("抖音-小美测试"), other)
+
+    def test_her_name_not_read_as_a_whole_is_searched_once_more_by_its_longest_part(self):
+        """Her whole name typed shows no row that reads as it (twice, with the green drawn dark too): the longest part
+        of her name is typed, one list; the row clicked there still reads as her whole name."""
+        screens, _ = self.dashed_flow()
+        screens.insert(5, screens[4])                                      # the second look at the same list
+        alone = row("抖音-小美测试", 0.15, 0.225, 0.29, 0.255)
+        screens.insert(6, [row("9小美测试", 0.07, 0.085, 0.17, 0.115), row('"小美测试"', 0.05, 0.145, 0.15, 0.175), alone,
+                           *self.real_right(1)])
+        with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True)
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.window.pasted, ["老板测试", self.DASHED, "小美测试"])
+        clicks = self.clicks_on()
+        self.assertEqual(clicks[4:7], [self.at(self.REAL_OPEN[0]), self.at(self.REAL_OPEN[0]), self.at(alone)])
+        self.assertEqual(self.ocr.agains, [5, 6])                          # both looks at her whole name's lists
+        self.assertIn("0 row(s) read as the member after her whole name was typed; the longest part of it (4 of its 7 "
+                      "characters) is searched once more", "\n".join(logs.output))
+        self.assertNotIn("小美测试", "\n".join(logs.output))
+
+    def test_her_row_in_both_lists_is_one_contact_and_two_of_her_name_in_one_list_are_namesakes(self):
+        """Her whole name as two words can show her row under each word: the longest part alone is one list.  Two rows
+        of her name in that one list are two contacts: nobody is picked."""
+        from src.wechat.friend_manager import _search_token
+        for name, part in (("抖音-小美测试", "小美测试"), ("抖音-小美", "小美"), ("小美 Amy🌸穿搭", "Amy"), ("ab-cd-ef", "ef"),
+                           ("老板测试", ""), ("老板测试🌸", ""), ("抖音-美", "抖音"), ("a-b", "")):
+            self.assertEqual(_search_token(name), part, name)
+        twice = row("抖音-小美测试", 0.15, 0.225, 0.29, 0.255)
+        alone = row("抖音-小美测试", 0.15, 0.225, 0.29, 0.255)
+        for case, second, reason in (("one contact", [alone], None),
+                                     ("namesakes", [alone, row("抖音－小美测试", 0.15, 0.325, 0.29, 0.355)], "namesake")):
+            with self.subTest(case):
+                self.setUp()
+                screens, hit = self.dashed_flow("抖音-小美测试")
+                screens[4] = screens[4][:3] + [twice] + screens[4][3:]     # under 「抖音」 too
+                screens.insert(5, [row("9小美测试", 0.07, 0.085, 0.17, 0.115), row('"小美测试"', 0.05, 0.145, 0.15, 0.175),
+                                   *second, *self.real_right(1)])
+                result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True)
+                self.assertEqual(self.window.pasted, ["老板测试", self.DASHED, "小美测试"])
+                if reason is None:
+                    self.assertEqual(result["ok"], True, result)
+                    self.assertEqual(self.clicks_on()[6], self.at(alone))
+                else:
+                    self.assertEqual(result["reason"], reason)
+                    self.assertIn("2 个同名的", result["message"])
+                    self.assertEqual(len(self.clicks_on()), 6)             # the box twice for her, no row
+                    self.assertEqual(self.closed, [PICKER])
+
+    def test_a_row_that_never_reads_as_her_whole_name_is_never_clicked(self):
+        """Neither read shows her whole name, with her whole name typed or its longest part: nothing is clicked (the
+        row that reads as a part of her name could be somebody else's), and the line says what both reads gave."""
+        part = row("一小美测试", 0.15, 0.225, 0.29, 0.255)
+        engines = (("the second read shows the same", {n: [part] for n in (5, 6, 7, 8)}, "L 中中中中中@(0.22,0.24)"),
+                   ("the second read fails", {n: RuntimeError("no") for n in (5, 6, 7, 8)}, "no row"))
+        for case, inked, said in engines:
+            with self.subTest(case):
+                self.setUp()
+                screens, _ = self.dashed_flow()
+                screens[4:5] = [screens[4]] * 2 + [[row("9小美测试", 0.07, 0.085, 0.17, 0.115), part, *self.real_right(1)]] * 2
+                with self.assertLogs("src.wechat.friend_manager", level="INFO") as logs:
+                    result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked=inked)
+                self.assertEqual(result["reason"], "not_found")
+                self.assertEqual(self.window.pasted, ["老板测试", self.DASHED, "小美测试"])
+                self.assertEqual(len(self.clicks_on()), 6)                 # (+), the item, box, the boss, box, box
+                self.assertEqual(self.closed, [PICKER])
+                line = next(l for l in logs.output if "a member's name was not read in the list" in l)
+                self.assertIn("with the green drawn dark: " + said, line)
+                self.assertNotIn("小美测试", "\n".join(logs.output))
+
+    def test_an_engine_that_cannot_read_a_picture_again_is_as_before(self):
+        class OnlyCaptures:
+            def __init__(self, inner):
+                self.capture, self.last_image = inner.capture, None
+        screens, _ = self.dashed_flow()
+        manager_ocr = []
+        make = self.make
+        self.make = lambda ocr: manager_ocr.append(OnlyCaptures(ocr)) or make(manager_ocr[-1])
+        result = self.create(screens, members=("老板测试", "小美测试2"), dry_run=True)
+        self.assertEqual(result["reason"], "not_found")
+        self.assertEqual(self.ocr.agains, [])
+
+    def test_green_is_drawn_dark_and_nothing_else_changes(self):
+        from PIL import Image
+        from src.wechat.friend_manager import _dark_ink
+        colours = [(7, 193, 96), (6, 173, 86), (131, 224, 175), (0, 0, 0), (255, 255, 255), (247, 247, 247),
+                   (153, 153, 153), (250, 81, 81), (87, 107, 149), (255, 200, 0)]
+        image = Image.new("RGB", (len(colours), 1))
+        image.putdata(colours)
+        inked = _dark_ink(image)
+        out = [inked.getpixel((x, 0)) for x in range(len(colours))]
+        self.assertEqual((out[0], out[1]), ((0, 0, 0), (0, 0, 0)))          # WeChat's green, a darker green: black
+        self.assertLess(sum(out[2]), sum(colours[2]) * 0.6)                # a green edge pixel: darker, not black
+        self.assertGreater(sum(out[2]), 0)
+        self.assertEqual(out[3:], colours[3:])                             # black, white, greys, red, blue, yellow: as they were
+        self.assertEqual(image.getpixel((0, 0)), (7, 193, 96))             # the picture itself is not changed
+
+    # The picker's list as the real PC read it when it opened (2026-11-16, round 5): the contacts' names start at one
+    # place; two rows start left of it, an avatar's picture read as letters in front of the name.
+    OPEN_LIST = [REAL_OPEN[0], REAL_OPEN[1], row("甲乙丙丁", 0.14, 0.365, 0.21, 0.395), row("《戊己庚", 0.115, 0.455, 0.20, 0.485),
+                 row("辛壬癸子丑", 0.141, 0.525, 0.23, 0.555), row("寅卯．辰巳", 0.139, 0.615, 0.22, 0.645),
+                 row("9a午未申酉", 0.10, 0.695, 0.21, 0.725), REAL_OPEN[2], REAL_OPEN[3]]
+
+    @staticmethod
+    def worded(words, y, **more):
+        """A row of the second read: ``words`` as (text, x0, x1), the line's text their texts joined."""
+        r = row("".join(w[0] for w in words), words[0][1], y, words[-1][2], y + 0.03)
+        r["words"] = [{"t": t, "x0": x0, "x1": x1} for t, x0, x1 in words]
+        r.update(more)
+        return r
+
+    @classmethod
+    def her_row(cls, before=(("aa", 0.10, 0.118),), name="抖音．小美测试", start=0.14):
+        """Her row as the second read gave it: what OCR made of her avatar, then her name from where the names start."""
+        words, x = list(before), start
+        for ch in name:
+            wide = 0.008 if ch in "．-" else 0.0165
+            words.append((ch, x, x + wide))
+            x += wide
+        return cls.worded(words, 0.535)
+
+    def avatar_flow(self, her, open_list=None):
+        """Round 5: the list as it opened, the boss picked, her whole name searched: the first read garbles her row (a
+        part in green beside a part in black), the second read (the green drawn dark) is ``her``."""
+        screens, _ = self.dashed_flow("乱小美测试")
+        screens[1] = open_list if open_list is not None else self.OPEN_LIST
+        second = [r for r in screens[4] if r["t"] != "乱小美测试"] + [row("O", 0.06, 0.535, 0.08, 0.565), her]
+        return screens, second
+
+    def test_letters_read_from_her_avatar_in_front_of_her_name_are_left_out(self):
+        """Real PC 2026-11-16 (round 5): with the green drawn dark her row read as her whole name, with two letters in
+        front of it: her avatar's picture (the same row read 「9a<name>」 in the list as it opened).  The second read
+        says where each word is; the names of the list start where most of its rows start, and what was read left of
+        that is not part of a name.  What is left reads as her whole name: that row is clicked."""
+        her = self.her_row()
+        screens, second = self.avatar_flow(her)
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second})
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(her))
+        self.assertEqual(self.window.pasted, ["老板测试", self.DASHED])     # her whole name was enough
+        text = "\n".join(logs.output)
+        self.assertIn("the list's rows start at 0.050, 0.050, 0.100, 0.115, 0.139, 0.140, 0.141: the names at 0.140)", text)
+        self.assertIn(self.shape("aa|〈名字≈〉", her), text)
+        self.assertNotIn("小美测试", text)
+
+    def test_only_what_is_left_of_the_names_column_is_left_out_and_the_rest_must_be_her_whole_name(self):
+        from src.wechat.friend_manager import _name_of_row
+        cases = (
+            ("a contact whose name begins with those letters", self.her_row(before=(), name="aa抖音．小美测试")),
+            ("another name that ends with hers behind an avatar's letter", self.her_row(name="大抖音．小美测试")),
+            ("a part of her name only", self.her_row(name="．小美测试", start=0.173)),
+            ("a letter of another name left of the column, no gap after it",
+             self.her_row(before=(("大", 0.123, 0.139),))),
+            ("no word's place (the plain script read it)", row("aa抖音．小美测试", 0.10, 0.535, 0.26, 0.565)),
+        )
+        for case, her in cases:
+            with self.subTest(case):
+                self.setUp()
+                screens, second = self.avatar_flow(her)
+                screens[4:5] = [screens[4]] * 2 + [[row("9小美测试", 0.07, 0.085, 0.17, 0.115), *self.real_right(1)]] * 2
+                result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second, 6: second})
+                self.assertEqual(result["reason"], "not_found")
+                self.assertEqual(len(self.clicks_on()), 6)                 # (+), the item, box, the boss, box, box
+                self.assertEqual(self.closed, [PICKER])
+        self.setUp()                                                       # a list too short to say where names start,
+        short = [r for r in self.OPEN_LIST if r["t"] not in ("辛壬癸子丑", "寅卯．辰巳")]
+        screens, second = self.avatar_flow(self.her_row(), open_list=short)   # and the search's list is too
+        screens[4:5] = [screens[4]] * 2 + [[row("9小美测试", 0.07, 0.085, 0.17, 0.115), *self.real_right(1)]] * 2
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second, 6: second})
+        self.assertEqual(result["reason"], "not_found")
+        self.assertIn("the names at an unknown place)", "\n".join(logs.output))
+        self.assertIn("where the names start is not known", "\n".join(logs.output))
+        her = self.her_row()
+        self.assertEqual(_name_of_row(her, 0.14), "抖音．小美测试")
+        self.assertEqual(_name_of_row(her, None), "aa抖音．小美测试")
+        self.assertEqual(_name_of_row(self.her_row(before=()), 0.14), "抖音．小美测试")   # starts at the column: as it is
+        self.assertEqual(_name_of_row(row("aa小美", 0.10, 0.5, 0.2, 0.53), 0.14), "aa小美")
+        near = self.her_row(before=(("aa", 0.117, 0.135),))                 # 0.005 before her name: not an avatar's gap
+        self.assertEqual(_name_of_row(near, 0.14), "aa抖音．小美测试")
+        self.assertEqual(_name_of_row(self.her_row(before=(("aa", 0.112, 0.130),)), 0.14), "抖音．小美测试")   # 0.010 (the
+        #                                                                     real PC's, 2026-11-16): an avatar's gap
+
+    def test_a_list_too_short_as_it_opened_leaves_the_column_to_the_rows_of_the_search(self):
+        """The list as it opened shows too few rows to say where names start; the second read of the search does (her
+        row and three more start there): her avatar's letters are left out all the same, and the try's log says where
+        each row that starts left of the column has its gap (numbers only)."""
+        her = self.her_row()
+        screens, second = self.avatar_flow(her, open_list=self.REAL_OPEN)
+        more = [self.worded([(ch, 0.14 + 0.0165 * i, 0.1565 + 0.0165 * i) for i, ch in enumerate(name)], y)
+                for name, y in (("甲乙丙", 0.225), ("丁戊己庚", 0.325), ("辛壬癸", 0.685))]
+        with self.assertLogs("src.wechat.friend_manager", level="DEBUG") as logs:
+            result = self.create(screens, members=("老板测试", self.DASHED), dry_run=True, inked={5: second + more})
+        self.assertEqual(result["ok"], True, result)
+        self.assertEqual(self.clicks_on()[5], self.at(her))
+        text = "\n".join(logs.output)
+        self.assertIn("the names at an unknown place)", text)             # as it opened
+        self.assertIn("names start at 0.140; rows that start left of it: x=0.100 y=0.55 1 word(s) left, gap 0.022", text)
+        self.assertNotIn("小美测试", text)
+
+    def test_the_names_start_where_most_rows_of_the_list_start(self):
+        from src.wechat.friend_manager import _name_column
+
+        def rows(*starts, right=False, top=0.3, text="甲乙丙"):
+            return [row(text, x + (0.5 if right else 0), top + 0.05 * i, x + 0.08 + (0.5 if right else 0), top + 0.05 * i + 0.03)
+                    for i, x in enumerate(starts)]
+        self.assertAlmostEqual(_name_column(self.OPEN_LIST, 0.115), 0.14, places=3)
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.14, 0.141, 0.139, 0.142, 0.118)), 0.1405, places=4)
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.101, 0.102, 0.14, 0.141, 0.142)), 0.141, places=4)   # as many: the right one
+        self.assertAlmostEqual(_name_column(rows(0.10, 0.101, 0.102, 0.103, 0.14, 0.141, 0.142)), 0.1015, places=4)
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.10)))                      # two rows are not enough
+        self.assertIsNone(_name_column(rows(0.14, 0.15, 0.16, 0.17)))                 # no three within the gap
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142, right=True)))         # the picked ones do not count
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142), top=0.9))            # nor what is above the list
+        self.assertIsNone(_name_column(rows(0.14, 0.141, 0.142, text="O")))           # nor a checkbox read as a letter
+        self.assertIsNone(_name_column(rows(0.05, 0.051, 0.052, 0.053)))              # nor a search's headings
+        self.assertAlmostEqual(_name_column(rows(0.05, 0.05, 0.05, 0.05, 0.14, 0.141, 0.142)), 0.141, places=4)
+        self.assertIsNone(_name_column([]))
 
     def test_a_try_run_at_debug_level_shows_the_rows_of_every_step_without_a_name(self):
         """tools/friend_admin.py --group-try sets the level: one run on the real PC shows how every step reads."""

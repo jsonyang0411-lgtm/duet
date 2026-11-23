@@ -34,12 +34,14 @@
                     invite it is (``invited``, from the Mac's invite ledger match), the message ids handled, when
                     she and our side last wrote and up to when her lines are answered, how many contact cards came
                     in a conversation that is not ours (never their values); src/prm/service.py
-``prm_meta``        small values the service keeps over a restart (when the sync last asked)
+``prm_meta``        small values the service keeps over a restart (when the sync last asked); ``db_id``: this
+                    database's own random id, made once (``db_identity``: the worker refuses another database's jobs)
 ``friend_adds``     加百应达人微信 (PRM_FRIEND_ADD, src/prm/friend_adds.py): a creator's contact left in 百应, one record
                     each (one per 百应 message): her 抖音号 and nickname, the full 微信号 / 手机号 (the only place they
                     are kept, cleared later; ``masked`` stays), the greeting, the remark (备注) she gets in our WeChat and
                     whether it is on her (``remark_set``), the invite, where it stands (``state``), the new friend that
-                    may be her (``candidate``) and, once linked, her chat and party
+                    may be her (``candidate``) and, once linked, her chat and party; ``auto_add``: the bot adds it
+                    itself (PRM_FRIEND_ADD_AUTO: marked when offered, when its add began, why a person has it now)
 ``friend_add_attempts``  every add_friend call made for a record (who, with which number kind, what came of it): the
                     audit, the day's count and the gap between two adds; no number in it
 ``creator_links``   who a registered creator is on 抖音 (her 抖音号, as an operator confirmed it): ``_creator_ids``
@@ -94,6 +96,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -108,6 +111,18 @@ LANE_SYSTEM, LANE_REPLY = "system", "reply"   # supersede(lane=): the bot's next
 LANE_BUYIN = "buyin"         # supersede(lane=): the 抖音百应 private-message drafts (never a WeChat reply's lane)
 MESSAGE_TOOL = "message.send"   # ``tool`` of a plain reply (a platform action's name otherwise)
 BUYIN_TOOL = "buyin.reply"      # ``tool`` of a 百应 private-message draft: an operator sends it in 百应 by hand
+# 群还没有群名 (PRM_GROUP_NAME_WAIT_HOURS, 2026-11-21): an approved group draft whose group WeChat gives no name waits
+# ``approved`` with this in its meta (``{"since", "until"}``, PrmService._waits_for_name) until the group has one; it is
+# out of date, dropped and closed as a pending draft is (``supersede``, PrmService.decide)
+NAME_WAIT = "name_wait"
+_NAME_WAITS = f"(status = '{APPROVED}' AND meta LIKE '%\"{NAME_WAIT}\":%')"
+
+
+def name_waiting(packet: Optional[dict]) -> bool:
+    """Is this an approved draft waiting for its group's name (``NAME_WAIT``)?"""
+    return (bool(packet) and packet.get("status") == APPROVED
+            and isinstance((packet.get("meta") or {}).get(NAME_WAIT), dict))
+
 
 # The stages of a collaboration (docs: 合作单状态机); the AI may only suggest these.
 STAGES = {
@@ -288,6 +303,24 @@ CREATE TABLE IF NOT EXISTS prm_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+-- 选款网站按档位 (src/prm/sample_site.py, PRM_SAMPLE_SITE_TIERS) on a bot whose 达人名单 does not look 档位 up itself (the
+-- co-pilot): what the worker's 聚水潭 look-up (op tier_lookup) said of one platform account (account: lower case).
+-- tier / label / tier_at: the last 档位 found (tiers.tier_of) and when; verdict / note / checked_at: how the last try
+-- went (ok | not_found | login | wall | wrong_account | unavailable | invalid | old_worker | error); job_id / asked_at:
+-- the last look-up queued.  Nothing of her but the account and its sales band.
+CREATE TABLE IF NOT EXISTS creator_tiers (
+    platform TEXT NOT NULL,
+    account TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    tier_at REAL,
+    verdict TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    checked_at REAL,
+    job_id INTEGER,
+    asked_at REAL,
+    PRIMARY KEY (platform, account)
+);
 -- 选款网站 (src/prm/sample_site.py, PRM_SAMPLE_SITE_MIN): one row a submission the Mac took from the site, by the
 -- site's own id.  No receiver here (it is in the order's job and draft, as any sample order's); ``account`` is the
 -- 抖音号 she typed (a general link's: who she is).  state: queued (its order's job is with the Mac) | drafted (its
@@ -455,8 +488,12 @@ _ADDED_COLUMNS = (
     ("buyin_threads", "invited", "TEXT NOT NULL DEFAULT '{}'"),
     ("buyin_threads", "contacts", "INTEGER NOT NULL DEFAULT 0"),
     ("buyin_threads", "other_invite", "INTEGER NOT NULL DEFAULT 0"),   # somebody else's invite card (2026-10-30)
+    ("buyin_threads", "cards_owed", "INTEGER NOT NULL DEFAULT 0"),     # her cards seen before it was ours (2026-11-16)
     ("friend_adds", "remark", "TEXT NOT NULL DEFAULT ''"),            # 加百应达人微信的备注 (2026-10-29)
     ("friend_adds", "remark_set", "INTEGER NOT NULL DEFAULT 0"),
+    # 加百应达人微信 自动加 (PRM_FRIEND_ADD_AUTO, 2026-11-20): a record the bot adds itself, marked when the 百应 inbox
+    # offered it (``{"at"}``; ``tried_at`` its add began, ``left`` why a person has it now, ``owed`` a restart to tell)
+    ("friend_adds", "auto_add", "TEXT NOT NULL DEFAULT '{}'"),
     ("deals", "three_party", "TEXT NOT NULL DEFAULT '{}'"),           # 三方群 (src/prm/three_party.py, 2026-10-30)
     ("deals", "draft_note", "TEXT NOT NULL DEFAULT ''"),              # 起草备注 (operator-written, 2026-10-31)
     # 老板拉的群 (src/prm/boss_groups.py, review 2026-10-31): the kept lines' numbers, the 开场白 waiting for the catch-up;
@@ -512,6 +549,11 @@ ATTENTION_CHARS = 600       # all of them, as the console shows them
 # (2026-11-09).  It confirms no hat for PRM_DRAFT_CONTEXT: that is the console's 「对过图了」 (``photo_confirmations``).
 DRAFT_NOTE_CHARS = 300
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+# Which PRM database this is (2026-11-19): a random id made once in prm_meta (``db_identity``).  The worker keeps it
+# next to its case files (``deals/<party_id>.md``, tools/claude_relay/worker.py ``.prm_db``) and refuses the jobs of
+# another database: a bot started on an empty one numbers its creators from 1 again, and wrote other creators' events
+# into the case files of the first ones (2026-11-19).
+DB_ID_KEY = "db_id"
 
 
 class PartyError(ValueError):
@@ -597,11 +639,11 @@ def buyin_thread_view(row: dict) -> dict:
 
 
 # 加百应达人微信 (src/prm/friend_adds.py): the JSON columns of a record, and what may be set besides its state.
-FRIEND_ADD_JSON = {"masked": {}, "invited": {}, "candidate": {}, "rejected": [], "reveals": []}
+FRIEND_ADD_JSON = {"masked": {}, "invited": {}, "candidate": {}, "rejected": [], "reveals": [], "auto_add": {}}
 FRIEND_ADD_FIELDS = {"source", "conversation_id", "message_id", "aweme_id", "creator_uid", "nickname", "wechat", "phone",
                      "masked", "unavailable", "greeting", "invited", "party_id", "deal_id", "reason", "candidate",
                      "rejected", "wxid", "link_on_accept", "reveals", "requested_at", "linked_at", "cleared_at",
-                     "closed_at", "remark", "remark_set"}
+                     "closed_at", "remark", "remark_set", "auto_add"}
 FRIEND_ADD_FLAGS = ("unavailable", "link_on_accept", "remark_set")
 
 
@@ -669,7 +711,21 @@ class PrmStore:
                 columns = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            # this database's id: made once (a database from before it gets one on its first open), never changed
+            self._conn.execute("INSERT OR IGNORE INTO prm_meta (key, value) VALUES (?, ?)",
+                               (DB_ID_KEY, secrets.token_hex(16)))
             self._conn.commit()
+
+    def db_identity(self) -> dict:
+        """``{"id": <this database's id>, "max_party": <the highest party id it ever gave, 0 when none>}``: what every
+        prm job the relay hands out carries (``meta.prm_db``) and GET /relay/health says (src/relay/service.py
+        ``prm_db``).  The highest id ever given (sqlite_sequence, as AUTOINCREMENT keeps it), the highest row's too."""
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM prm_meta WHERE key = ?", (DB_ID_KEY,)).fetchone()
+            top = self._conn.execute("SELECT MAX(id) AS top FROM parties").fetchone()["top"]
+            seq = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'parties'").fetchone()
+        return {"id": str(row["value"]) if row else "",
+                "max_party": max(int(top or 0), int(seq["seq"] or 0) if seq else 0)}
 
     def seed_gates(self, defaults: dict) -> None:
         """``{kind: (window, min_unchanged, locked)}``: the gates a database does not have yet."""
@@ -1329,7 +1385,8 @@ class PrmStore:
         Mac's drafts of that lane — ``LANE_SYSTEM`` (a next step the bot asked for, ``meta.lane``),
         ``LANE_BUYIN`` (the 百应 private-message drafts, ``BUYIN_TOOL``) or ``LANE_REPLY`` (the WeChat
         replies: neither of those): a reply, a 专属佣金 step and a 百应 draft never put each other out of
-        date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own)."""
+        date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own).  An approved draft waiting for its
+        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent."""
         now = time.time() if now is None else now
         which = "job_id IS NOT NULL" if system_kind is None else "job_id IS NULL AND kind = ?"
         args: list = []
@@ -1347,7 +1404,7 @@ class PrmStore:
             args.append(chat_id)
         with self._lock:
             cur = self._conn.execute(
-                f"UPDATE action_packets SET status = ?, decided_at = ? WHERE deal_id = ? AND status = ?"
+                f"UPDATE action_packets SET status = ?, decided_at = ? WHERE deal_id = ? AND (status = ? OR {_NAME_WAITS})"
                 f" AND id != ? AND {which}",
                 (SUPERSEDED, now, deal_id, PENDING, -1 if keep is None else keep,
                  *(() if system_kind is None else (system_kind,)), *args),
@@ -1804,9 +1861,11 @@ class PrmStore:
 
     def save_buyin_thread(self, conversation_id: str, now: Optional[float] = None, **fields) -> None:
         """Keep a 百应 conversation (made when new) with ``fields`` set; ``seen`` is a list, ``invited`` a dict or None
-        (stored as JSON), ``other_invite`` a flag."""
+        (stored as JSON), ``other_invite`` a flag, ``cards_owed`` how many contact cards of hers were only counted
+        while the conversation was nobody's."""
         allowed = {"party_id", "deal_id", "nickname", "creator_uid", "aweme_id", "seen", "last_creator_at",
-                   "last_shop_at", "answered_upto", "unanswered", "buyin_id", "invited", "contacts", "other_invite"}
+                   "last_shop_at", "answered_upto", "unanswered", "buyin_id", "invited", "contacts", "other_invite",
+                   "cards_owed"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"not a 百应 conversation field: {sorted(unknown)}")
@@ -1898,6 +1957,41 @@ class PrmStore:
             cur = self._conn.execute(
                 f"UPDATE site_orders SET acked = 1, updated_at = ? WHERE acked = 0 AND id IN ({', '.join('?' * len(ids))})",
                 (now, *ids))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 选款网站按档位 (PRM_SAMPLE_SITE_TIERS, src/prm/sample_site.py) ──────────────────────────
+
+    CREATOR_TIER_FIELDS = ("tier", "label", "tier_at", "verdict", "note", "checked_at", "job_id", "asked_at")
+
+    def creator_tier(self, platform: str, account: str) -> Optional[dict]:
+        """What the last 档位 look-up of this account said (any case), or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM creator_tiers WHERE platform = ? AND account = ?",
+                                     (str(platform), str(account).strip().lower())).fetchone()
+        return dict(row) if row else None
+
+    def save_creator_tier(self, platform: str, account: str, **fields) -> dict:
+        """Write an account's row (made when it is not there; ``fields``: ``CREATOR_TIER_FIELDS``); returns it."""
+        unknown = set(fields) - set(self.CREATOR_TIER_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown creator tier fields: {sorted(unknown)}")
+        key = (str(platform), str(account).strip().lower())
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO creator_tiers (platform, account) VALUES (?, ?)", key)
+            if fields:
+                self._conn.execute(
+                    f"UPDATE creator_tiers SET {', '.join(f'{k} = ?' for k in fields)} WHERE platform = ? AND account = ?",
+                    (*fields.values(), *key))
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM creator_tiers WHERE platform = ? AND account = ?", key).fetchone()
+        return dict(row)
+
+    def drop_creator_tiers(self, before: float) -> int:
+        """Forget the accounts neither looked up nor asked about since ``before``; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM creator_tiers WHERE COALESCE(checked_at, asked_at, 0) < ?",
+                                     (float(before),))
             self._conn.commit()
             return cur.rowcount
 

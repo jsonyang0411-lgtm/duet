@@ -278,6 +278,29 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_the_chats_the_mac_may_read_are_a_text_field_last_in_the_relay_group_empty_by_default(self):
+        """CLAUDE_RELAY_READ_CHATS (读聊天, 2026-11-16): a text field right after CLAUDE_RELAY_PROGRESS_MIN, empty (off)
+        by default and empty saves as empty, used with the relay on; on without the relay, or too many names, is refused
+        on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        relay = next(g for g in groups if g["id"] == "relay")
+        keys = [f["key"] for f in relay["fields"]]
+        field = relay["fields"][keys.index("CLAUDE_RELAY_PROGRESS_MIN") + 1]
+        self.assertEqual((field["key"], field["type"], field["value"]), ("CLAUDE_RELAY_READ_CHATS", "text", ""))
+        self.assertTrue(field["empty_ok"])
+        self.assertEqual([r["key"] for r in field["requires"]], ["CLAUDE_RELAY"])
+        self.assertIn("tools/claude_relay/peek.py", field["help"])
+        self.assertEqual(adv.normalize("CLAUDE_RELAY_READ_CHATS", ""), "")
+        on = {"CLAUDE_RELAY": "on", "CLAUDE_RELAY_TOKEN": "t" * 32, "ADMIN_WXID": "wxid_admin"}
+        self.assertEqual(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "*"}, on), {})
+        self.assertEqual(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "老板测试,小美合作群"}, on), {})
+        self.assertEqual(list(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": "*"}, {})), ["CLAUDE_RELAY_READ_CHATS"])
+        too_many = ",".join(f"聊天{n}" for n in range(51))
+        self.assertEqual(list(adv.validate_updates({"CLAUDE_RELAY_READ_CHATS": too_many}, on)),
+                         ["CLAUDE_RELAY_READ_CHATS"])
+
     def test_our_own_people_are_a_text_field_after_her_side_empty_by_default(self):
         """PRM_GROUP_OURS (2026-11-11): our colleagues' names, a text field right after PRM_GROUP_HER_SIDE, empty by
         default (empty saves as empty), used with the copilot on; too many names are refused on its own field."""
@@ -322,6 +345,95 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_groups_auto_all_is_shown_after_the_wechat_pick_off_by_default(self):
+        """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手, 2026-11-18): an on/off switch among the group switches, right after
+        PRM_GROUPS_WECHAT_PICK (the places next to PRM_GROUPS_AUTO_LINK and PRM_BOSS_GROUP_PICK are taken by the order the
+        other settings keep), off by default, Windows only, used with PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE on (the
+        setting says so); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUPS_AUTO_ALL"), keys.index("PRM_GROUPS_WECHAT_PICK") + 1)
+        field = prm["fields"][keys.index("PRM_GROUPS_AUTO_ALL")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "没有登记达人的群也自己接手"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_GROUPS_AUTO_LINK", "PRM_GROUP_HER_SIDE"])
+        self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
+        for said in ("14 天", "确认接群 群名", "接群 群名", "不接群 群名", "一分钟最多接 3 个群"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUPS_AUTO_ALL": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUPS_AUTO_ALL"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUPS_AUTO_ALL": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUPS_AUTO_ALL", "yes"), "on")
+
+    def test_wechat_alerts_is_shown_right_after_the_deal_commands_off_by_default(self):
+        """PRM_WECHAT_ALERTS (网页掉线发微信提醒, 2026-11-19): an on/off switch right after PRM_WECHAT_COMMANDS, off by
+        default, Windows only like the other admin-chat switches, used with the copilot on; a bad value is refused on its
+        own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_WECHAT_ALERTS"), keys.index("PRM_WECHAT_COMMANDS") + 1)
+        field = prm["fields"][keys.index("PRM_WECHAT_ALERTS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "网页掉线发微信提醒"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "连着两轮", "每 4 小时", "23:00–08:00", "回 1 / 2 不会发任何草稿"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_WECHAT_ALERTS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_WECHAT_ALERTS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_WECHAT_ALERTS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_WECHAT_ALERTS", "yes"), "on")
+
+    def test_group_keep_copilot_is_shown_right_after_the_takeover_time_off_by_default(self):
+        """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管, 2026-11-17): an on/off switch right after PRM_TAKEOVER_MIN, off by
+        default, Windows only like the other group switches, used with the copilot on; a bad value is refused on its own
+        field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_KEEP_COPILOT"), keys.index("PRM_TAKEOVER_MIN") + 1)
+        field = prm["fields"][keys.index("PRM_GROUP_KEEP_COPILOT")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "群里亲手回话不转人工接管"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        self.assertIn("她的私聊照旧", field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_KEEP_COPILOT": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_KEEP_COPILOT"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_KEEP_COPILOT": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUP_KEEP_COPILOT", "yes"), "on")
+
+    def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
+        """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
+        default, used with the copilot on (the site's own switches are .env only: the help says it needs
+        PRM_SAMPLE_SITE_MIN); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_SAMPLE_SITE_TIERS"), keys.index("PRM_HANDCARDS") + 1)
+        field = prm["fields"][keys.index("PRM_SAMPLE_SITE_TIERS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "选款链接按档位定能选几顶"))
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("PRM_SAMPLE_SITE_MIN", "一档「3 款」最多选 3 顶", "开不开专场、哪天播", "「无销售数据」", "请 worker 查",
+                     "一分钟后再点一次"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_SAMPLE_SITE_TIERS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_SAMPLE_SITE_TIERS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_SAMPLE_SITE_TIERS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_SAMPLE_SITE_TIERS", "yes"), "on")
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_shown_off_by_default(self):
         """PRM_FRIEND_ADD_AUTO_LINK and PRM_FRIEND_ADD_WECHAT (加微信在微信里, 2026-11-16) right after PRM_FRIEND_ADD_REMARK,
         used with PRM_FRIEND_ADD on; PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选) right after PRM_GROUP_OURS, used with
@@ -347,6 +459,34 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(list(body["errors"]), [key], body)
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
+
+    def test_friend_add_auto_and_its_hours_follow_the_wechat_switches_of_friend_adds(self):
+        """PRM_FRIEND_ADD_AUTO (百应达人留了号就自动加, 2026-11-20) right after PRM_FRIEND_ADD_WECHAT, used with PRM_FRIEND_ADD
+        on, off by default; PRM_FRIEND_ADD_AUTO_HOURS right after it (09:00-22:00, used with PRM_FRIEND_ADD_AUTO on);
+        a bad value refused on its own field (the hours' message never lands on the switch's)."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        fields = {f["key"]: f for f in prm["fields"]}
+        at = keys.index("PRM_FRIEND_ADD_WECHAT") + 1
+        self.assertEqual(keys[at:at + 2], ["PRM_FRIEND_ADD_AUTO", "PRM_FRIEND_ADD_AUTO_HOURS"])
+        switch, hours = fields["PRM_FRIEND_ADD_AUTO"], fields["PRM_FRIEND_ADD_AUTO_HOURS"]
+        self.assertEqual((switch["type"], switch["value"], switch["label"]), ("onoff", "off", "百应达人留了号就自动加"))
+        self.assertEqual([r["key"] for r in switch["requires"]], ["PRM_FRIEND_ADD"])
+        for said in ("添加该达人微信", "从不自动重试", "已自动发好友申请", "不会再加一次", "改完要重启机器人"):
+            self.assertIn(said, switch["help"])
+        self.assertEqual((hours["type"], hours["value"]), ("text", "09:00-22:00"))
+        self.assertEqual([r["key"] for r in hours["requires"]], ["PRM_FRIEND_ADD_AUTO"])
+        for key, bad in (("PRM_FRIEND_ADD_AUTO", "maybe"), ("PRM_FRIEND_ADD_AUTO_HOURS", "早上九点")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_FRIEND_ADD_AUTO": "on", "PRM_FRIEND_ADD_AUTO_HOURS": "08:00-20:00"},
+                                              {}), {})
+        self.assertEqual(adv.normalize("PRM_FRIEND_ADD_AUTO", "yes"), "on")
+        self.assertEqual(adv.normalize("PRM_FRIEND_ADD_AUTO_HOURS", ""), "09:00-22:00")
 
     def test_reach_last_spoke_is_the_copilots_last_switch_off_by_default(self):
         """PRM_REACH_LAST_SPOKE (2026-11-11): what the bot starts itself goes where her side last spoke; an on/off switch

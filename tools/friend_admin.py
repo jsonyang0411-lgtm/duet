@@ -15,6 +15,7 @@ Usage:
 
     # Try 「发起群聊」 without making a group (「先试一下」 from the source, no EXE build needed): opens the picker,
     # searches and ticks each contact, reads them back, closes WITHOUT 完成.  Stop the bot first: both use the window.
+    # Every picture it read is kept in data/group-try/<time>/ on this PC (they show names: never sent anywhere).
     python tools/friend_admin.py --group-try "老板的备注" "达人的聊天名"
 """
 
@@ -22,7 +23,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import shutil
 import sys
+import time
 from pathlib import Path
 
 # Add project root to sys.path
@@ -55,7 +58,10 @@ def main() -> None:
     print(f"DPI awareness of this process: {_dpi_like_the_bot()}")       # before anything looks at a window
     win_ctrl = WeChatWindowController()
     ocr_engine = WindowsOcrEngine(window=win_ctrl) if WindowsOcrEngine else None
-    mgr = FriendManager(window_controller=win_ctrl, ocr_engine=ocr_engine)
+    kept = None
+    if args.group_try and ocr_engine is not None:      # a try keeps every picture it read on this PC, to look at
+        kept = _KeepPictures(ocr_engine, _pictures_folder())
+    mgr = FriendManager(window_controller=win_ctrl, ocr_engine=kept if kept is not None else ocr_engine)
 
     if args.status:
         hwnd = win_ctrl.find_hwnd()
@@ -109,12 +115,69 @@ def main() -> None:
         logging.getLogger("src.wechat.friend_manager").setLevel(logging.DEBUG)
         print(f"Trying 「发起群聊」 with {len(names)} contact(s); 完成 is never clicked, no group is made...")
         res = mgr.create_group(names, dry_run=True)
+        if kept is not None and kept.count:
+            print(f"Pictures of each step ({kept.count} read; they show contacts' names, keep them on this PC): "
+                  f"{kept.folder}")
         print("Result: " + _without_names(res, names))
         if not res.get("ok"):
             sys.exit(1)
         return
 
     parser.print_help()
+
+
+PICTURES_KEPT = 5                 # --group-try keeps the pictures of this many runs (data/group-try/<time>/)
+
+
+def _pictures_folder(root: Path | None = None, now: float | None = None) -> Path:
+    """The folder of this run's pictures (``data/group-try/<YYYYmmdd-HHMMSS>``, not made yet); the folders of older
+    runs beyond the newest PICTURES_KEPT - 1 are deleted (the pictures show contacts' names)."""
+    root = root if root is not None else PROJECT_ROOT / "data" / "group-try"
+    try:
+        old = sorted(d for d in root.iterdir() if d.is_dir())
+    except OSError:
+        old = []
+    for folder in old[:max(0, len(old) - (PICTURES_KEPT - 1))]:
+        shutil.rmtree(folder, ignore_errors=True)
+    return root / time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+
+
+class _KeepPictures:
+    """The OCR engine of a 「发起群聊」 try with every picture it read kept in ``folder``: ``NN.png`` as captured,
+    ``NN-dark.png`` as it was read again with the green drawn dark (``again``).  Four real-PC rounds were read from
+    the rows' shapes alone; the pictures say what the window really showed.  They show contacts' names: they stay on
+    this PC (data/ is not in the repository), nothing here prints a name, and a picture that cannot be kept only says
+    so."""
+
+    def __init__(self, engine, folder: Path):
+        self._engine = engine
+        self.folder = folder
+        self.count = 0
+
+    def __getattr__(self, name):                       # last_image, supported(), prepare()
+        return getattr(self._engine, name)
+
+    def capture(self, hwnd=None):
+        rows = self._engine.capture(hwnd=hwnd) if hwnd is not None else self._engine.capture()
+        self.count += 1
+        self._keep(getattr(self._engine, "last_image", None), f"{self.count:02d}.png")
+        return rows
+
+    def again(self, change):
+        def changed(image):
+            out = change(image)
+            self._keep(out, f"{self.count:02d}-dark.png")
+            return out
+        return self._engine.again(changed)
+
+    def _keep(self, image, name: str) -> None:
+        if image is None:
+            return
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            image.save(self.folder / name)
+        except Exception as e:
+            print(f"(the picture {name} was not kept: {type(e).__name__})")
 
 
 def _dpi_like_the_bot() -> str:

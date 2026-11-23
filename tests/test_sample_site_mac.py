@@ -5,6 +5,7 @@ one approval, with no photo check.  Nothing here leaves this machine; names, num
 """
 
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -185,6 +186,63 @@ def test_the_settings_are_checked_and_the_key_never_goes_over_plain_http(worker,
         assert "老师" in text and "您" in text
         for word in ("送", "免费", "包邮", "缺货", "没货", "补货", "查一下", "聚水潭", "寄样单", "佣金", "顶"):
             assert word not in text
+
+
+def test_on_the_windows_pc_the_tool_reads_the_files_notepad_saved_and_names_that_computer(
+        worker, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """2026-11-23, the worker runs on the Windows PC: the key file and config.json may carry Notepad's BOM, a key file
+    PowerShell wrote is UTF-16 (said in words, not a traceback), and the messages say 「这台电脑」 there."""
+    import socket
+    import sys
+    site_ = worker.sample_site
+    conf = site_.settings_of({"sample_site": {"url": "https://xuan.example.test"}})
+    key = tmp_path / "site.token"
+    key.write_bytes(b"\xef\xbb\xbf" + b"k" * 40 + b"\r\n")                   # Notepad: 「UTF-8 with BOM」
+    assert site_.read_token({**conf, "token_file": str(key)}) == "k" * 40
+    key.write_bytes(("k" * 40 + "\r\n").encode("utf-16"))                    # PowerShell 5: echo … > file
+    with pytest.raises(site_.SiteError, match="不是 UTF-8"):
+        site_.read_token({**conf, "token_file": str(key)})
+    for bad in ("k" * 20 + " " + "k" * 20, "密" * 40):                        # (it would go into an HTTP header)
+        key.write_text(bad, encoding="utf-8")
+        with pytest.raises(site_.SiteError, match="有空格或不是英文"):
+            site_.read_token({**conf, "token_file": str(key)})
+    # config.json with a BOM: the tool gets as far as the site (nothing listens there), not 「读不了设置」
+    key.write_bytes(b"\xef\xbb\xbf" + b"k" * 40 + b"\r\n")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    settings_file = tmp_path / "config.json"
+    settings_file.write_bytes(b"\xef\xbb\xbf" + json.dumps({"sample_site": {
+        "url": f"http://127.0.0.1:{port}", "token_file": str(key), "timeout_sec": 3}}).encode("utf-8"))
+    assert site_.main(["--config", str(settings_file), "status"]) == 1
+    said = capsys.readouterr().err
+    assert "读不了设置" not in said and "没做成" in said
+    # the words: a Mac as before, 「这台电脑」 on Windows (the seam draft_context.py uses)
+    with pytest.raises(site_.SiteError, match="这台 Mac 还没配选款网站"):
+        site_.settings_of({})
+    monkeypatch.setitem(sys.modules, "webot_oscompat", SimpleNamespace(IS_WINDOWS=True))
+    with pytest.raises(site_.SiteError, match="这台电脑还没配选款网站"):
+        site_.settings_of({})
+    assert "Mac" not in site_._this()
+
+
+def test_the_pick_sheet_takes_a_chinese_font_the_pc_has(worker, monkeypatch):  # noqa: F811
+    """The 选款单's words are Chinese: on the PC none of the Mac's fonts is there, 微软雅黑 is taken (before 2026-11-23
+    only Pillow's built-in font was left there: boxes)."""
+    pytest.importorskip("PIL")
+    from PIL import ImageFont
+    site_ = worker.sample_site
+    asked = []
+
+    def a_pc(name, size, *a, **k):
+        asked.append(name)
+        if not str(name).startswith("C:\\Windows\\Fonts\\"):
+            raise OSError("cannot open resource")
+        return ("font", name, size)
+
+    monkeypatch.setattr(ImageFont, "truetype", a_pc)
+    assert site_.sheet_font(30) == ("font", "C:\\Windows\\Fonts\\msyh.ttc", 30)
+    assert asked[:3] == [name for name in site_.SHEET_FONTS if name.startswith("/System/")]   # the Mac's first, as before
 
 
 def test_a_wrong_key_and_a_site_that_is_away_are_said_as_they_are(site, worker):  # noqa: F811
@@ -499,6 +557,373 @@ def test_the_upload_sends_each_picture_once_and_writes_the_map(mac, worker, site
     assert [s["name"] for s in shown["styles"]] == ["测试棒球帽", "测试渔夫帽"]
 
 
+def test_a_style_also_gets_the_main_picture_of_the_shop_product_that_sells_it(mac, worker, site):  # noqa: F811
+    """The gallery's extra pictures: each shop product's main picture (kb/products.json ``image_file``), shrunk like
+    the colours' own, never one of them again, never a 专属 product's, at most ``catalog.extra_images`` (0: none)."""
+    shop = products()
+    files = {ITEM_X: "assets/products/dy-x.jpg", ITEM_A: "assets/products/dy-a.jpg", ITEM_B: "assets/products/dy-b.jpg"}
+    for item in shop["platforms"]["dy"]["items"]:
+        item["image_file"] = files[item["id"]]
+    pictures = {files[ITEM_X]: png_bytes((250, 10, 10), 20), files[ITEM_A]: png_bytes((10, 120, 60), 20),
+                files[ITEM_B]: png_bytes((30, 40, 90), 16)}           # B's is the colour picture again
+    asked = []
+
+    def local_image(entry):
+        asked.append(entry.get("image_file"))
+        return pictures.get(entry.get("image_file"), b"")
+
+    def built_with(**conf):
+        client, settings_ = mac.site.client_of(mac.settings)
+        settings_["catalog"].update(conf)
+        cfg = worker.platforms.config(mac.settings)
+        return client, mac.site.build_catalog(settings_, jst=mac.site.jst_runner(worker.platforms, cfg), products=shop,
+                                              fetch=lambda url: png_bytes((30, 40, 90), 16), local_image=local_image,
+                                              sleep=lambda sec: None)
+
+    client, built = built_with()
+    by_code = {st["code"]: st for st in built["doc"]["styles"]}
+    extra = mac.site.image_key(mac.site.shrink(pictures[files[ITEM_A]])[0])
+    assert by_code["T1001"]["images"] == [extra] and extra in built["images"]
+    assert "images" not in by_code["T1002"]                             # (its product's picture is its colour's)
+    assert files[ITEM_X] not in asked                                    # the 专属 product is not what is ordered from
+    assert {st["code"]: st["pictures"] for st in built["styles"]} == {"T1002": 1, "T1001": 2}
+    answer = mac.site.upload_catalog(client, built, mac.home)
+    assert answer["images_sent"] == 2
+    shown = {st["code"]: st for st in site.admin("GET", "catalog").json()["styles"]}
+    assert shown["T1001"]["images"] == [extra] and "images" not in shown["T1002"]
+
+    _client, none = built_with(extra_images=0)
+    assert not any("images" in st for st in none["doc"]["styles"]) and len(none["images"]) == 1
+    assert {st["code"]: st["pictures"] for st in none["styles"]} == {"T1002": 1, "T1001": 1}
+    assert mac.site.extra_images_of({"extra_images": 9}) == 4 and mac.site.extra_images_of({"extra_images": True}) == 4
+    assert mac.site.extra_images_of({}) == 4 and mac.site.extra_images_of({"extra_images": 8}) == 8
+
+
+CELL_COLOURS = [(200, 160, 140), (90, 120, 170), (150, 200, 120), (230, 210, 90)]
+
+
+def _photo(size, base, seed):
+    """An invented photo: a figure on a plain ground with a little noise (Pillow)."""
+    import random
+    from PIL import Image, ImageDraw
+    rnd = random.Random(seed)
+    img = Image.new("RGB", size, base)
+    d = ImageDraw.Draw(img)
+    w, h = size
+    d.ellipse([w * .3, h * .15, w * .7, h * .5], fill=tuple(max(0, c - 60) for c in base))
+    d.rectangle([w * .2, h * .62, w * .8, h], fill=tuple(min(255, c + 35) for c in base))
+    px = img.load()
+    for _ in range(w * h // 6):
+        x, y = rnd.randrange(w), rnd.randrange(h)
+        n = rnd.randint(-10, 10)
+        px[x, y] = tuple(max(0, min(255, c + n)) for c in px[x, y])
+    return img
+
+
+def _picture(rows=2, cols=2, at=0.5, side=240):
+    """PNG bytes: a 2×2 collage of four photos (or 1×2, 2×1, off the middle); rows=cols=1: one photo."""
+    import io
+    from PIL import Image
+    img = Image.new("RGB", (side, side), (255, 255, 255))
+    xs = [0, int(side * at), side][:cols + 1] if cols == 2 else [0, side]
+    ys = [0, int(side * at), side][:rows + 1] if rows == 2 else [0, side]
+    n = 0
+    for r in range(len(ys) - 1):
+        for c in range(len(xs) - 1):
+            img.paste(_photo((xs[c + 1] - xs[c], ys[r + 1] - ys[r]), CELL_COLOURS[n], n), (xs[c], ys[r]))
+            n += 1
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def _centre(data):
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(data)) as img:
+        img = img.convert("RGB")
+        return img.getpixel((img.width // 2, int(img.height * 0.08)))     # (the ground, above the figure)
+
+
+def test_a_shop_main_picture_that_is_clearly_a_2x2_collage_gives_its_four_cells(mac, worker):  # noqa: F811
+    """A main picture of four model photos in a 2×2 grid: its four cells (the hand cards' seam test), in reading
+    order, each a whole photo; a single photo, one seam only (1×2, 2×1), seams off the middle stay whole; without
+    Pillow everything stays whole; the cells count toward ``catalog.extra_images``."""
+    pytest.importorskip("PIL")
+    site_ = mac.site
+    collage = _picture()
+    cells = site_.collage_cells(collage)
+    assert len(cells) == 4
+    for cell, colour in zip(cells, CELL_COLOURS):                       # 左上, 右上, 左下, 右下, nothing of the next
+        assert all(abs(a - b) <= 14 for a, b in zip(_centre(cell), colour)), (_centre(cell), colour)
+    for whole in (_picture(rows=1, cols=1), _picture(rows=1), _picture(cols=1), _picture(at=0.4),
+                  png_bytes((30, 40, 90), 64), b"not a picture"):
+        assert site_.collage_cells(whole) == []
+
+    colours = [{"name": "黑色", "image": "c" * 32, "sizes": [{"label": "均码", "sku": "T1001A-F"}]}]
+    style_map = {"T1001A-F": {"item_id": ITEM_A}}
+    index = {"T1001A-F": [{"item_id": ITEM_A, "image_file": "assets/products/dy-a.png"}]}
+    four = site_.style_pictures(colours, style_map, index, lambda entry: collage, 4)
+    assert [k for k, _d, _t in four] == [site_.image_key(site_.shrink(c)[0]) for c in cells]
+    assert len(site_.style_pictures(colours, style_map, index, lambda entry: collage, 2)) == 2   # (reading order)
+    one = site_.style_pictures(colours, style_map, index, lambda entry: _picture(rows=1), 4)
+    assert [k for k, _d, _t in one] == [site_.image_key(site_.shrink(_picture(rows=1))[0])]     # a near miss: whole
+
+    import sys
+    saved = sys.modules.get("PIL")
+    sys.modules["PIL"] = None                                            # no Pillow: whole, and only as it is
+    try:
+        assert site_.collage_cells(collage) == []
+        whole = site_.style_pictures(colours, style_map, index, lambda entry: collage, 4)
+        assert [k for k, _d, _t in whole] == [site_.image_key(collage)]
+    finally:
+        if saved is None:
+            del sys.modules["PIL"]
+        else:
+            sys.modules["PIL"] = saved
+
+
+def test_a_colour_whose_picture_is_the_collage_keeps_it_whole_and_the_cells_come_after(mac, worker):  # noqa: F811
+    pytest.importorskip("PIL")
+    shop = products()
+    for item in shop["platforms"]["dy"]["items"]:
+        item["image_file"] = "assets/products/dy-%s.png" % item["id"]
+    collage = _picture()
+    client, settings_ = mac.site.client_of(mac.settings)
+    cfg = worker.platforms.config(mac.settings)
+    built = mac.site.build_catalog(
+        settings_, jst=mac.site.jst_runner(worker.platforms, cfg), products=shop, sleep=lambda sec: None,
+        fetch=lambda url: b"" if "T1001" in url else png_bytes((30, 40, 90), 16),   # T1001 has no colour square
+        local_image=lambda entry: collage if entry.get("item_id") == ITEM_A else _picture(rows=1, cols=1))
+    by_code = {st["code"]: st for st in built["doc"]["styles"]}
+    whole = mac.site.image_key(mac.site.shrink(collage)[0])
+    assert by_code["T1001"]["colours"][0]["image"] == whole                     # the colour keeps the whole collage
+    assert by_code["T1001"]["images"] == [mac.site.image_key(mac.site.shrink(c)[0])
+                                          for c in mac.site.collage_cells(collage)]
+    assert by_code["T1002"]["images"] == [mac.site.image_key(mac.site.shrink(_picture(rows=1, cols=1))[0])]
+    assert {st["code"]: st["pictures"] for st in built["styles"]} == {"T1002": 2, "T1001": 5}
+
+
+# ── the catalogue from the 货盘 (catalog.source: huopan, 2026-11-19) ────────
+
+ITEM_C, SKU_C1, SKU_C2 = "3000000000000000303", "3100000000000000331", "3100000000000000332"
+ITEM_D, ITEM_E, ITEM_F = "3000000000000000304", "3000000000000000305", "3000000000000000306"
+ITEM_G, ITEM_H, ITEM_I = "3000000000000000307", "3000000000000000308", "3000000000000000310"
+ITEM_GONE = "3000000000000000399"                                   # on the 货盘, no longer in the 抖店 catalogue
+STYLE_OF.update({"T72509018B-L": "T72509018B", "T1030A-F": "T1030", "T1040A-F": "T1040", "T1050A-M": "T1050",
+                 "T1050A-L": "T1050", "T1060A-M": "T1060", "T1060A-L": "T1060"})
+
+
+def huopan_products():
+    """products() and more 抖店 products: an old one whose two colours are two 聚水潭 styles, one whose style has no
+    stock at all, one whose code 聚水潭 does not know, one with only the platform's virtual stock, one without any
+    picture, and two whose M and L 聚水潭 gives the same size (the first one's SKU names say which is which)."""
+    shop = products()
+
+    def item(item_id, title, *skus):
+        return {"id": item_id, "title": title, "price": "199.00", "skus": [
+            {"id": "31000000000000%05d" % (int(item_id[-3:]) * 10 + n), "name": name, "price": "199.00", "code": code}
+            for n, (name, code) in enumerate(skus)]}
+    shop["platforms"]["dy"]["items"] += [
+        {"id": ITEM_C, "title": "测试复古贝雷帽", "price": "269.00", "skus": [
+            {"id": SKU_C1, "name": "黑色", "price": "269.00", "code": "T72509018A-L"},
+            {"id": SKU_C2, "name": "驼色", "price": "269.00", "code": "T72509018B-L"}]},
+        item(ITEM_D, "测试预售礼帽", ("黑色", "T1030A-F")),
+        item(ITEM_E, "测试新编码帽", ("黑色", "T9999Z-F")),
+        item(ITEM_F, "测试只有虚拟库存的帽", ("黑色", "T1009A-F")),
+        item(ITEM_G, "测试没有图的帽", ("黑色", "T1040A-F")),
+        item(ITEM_H, "测试两个码的帽", ("M黑色", "T1050A-M"), ("L黑色", "T1050A-L")),
+        item(ITEM_I, "测试码分不出的帽", ("黑色", "T1060A-M"), ("黑色", "T1060A-L"))]
+    return shop
+
+
+BOTH = "尺码:M(56-58cm) L(58-60cm)"                                   # (聚水潭's spec on each SKU of such a style)
+HUOPAN_DETAILS = {**DETAILS,
+                  "T72509018A": [sku("T72509018A-L", "测试复古贝雷帽", "黑色", "尺码:L(58-60cm)", 6)],
+                  "T72509018B": [sku("T72509018B-L", "测试复古贝雷帽", "驼色", "尺码:L(58-60cm)", 4)],
+                  "T1030": [sku("T1030A-F", "测试预售礼帽", "黑色", "均码", 0)],
+                  "T1040": [sku("T1040A-F", "测试没有图的帽", "黑色", "均码", 9)],
+                  "T1050": [sku("T1050A-M", "测试两个码的帽", "黑色", BOTH, 3), sku("T1050A-L", "测试两个码的帽", "黑色", BOTH, 0)],
+                  "T1060": [sku("T1060A-M", "测试码分不出的帽", "黑色", BOTH, 3),
+                            sku("T1060A-L", "测试码分不出的帽", "黑色", BOTH, 3)]}
+# make_huopan.py's items.json / items-new.json, as it writes them (in its own order here; names, prices invented)
+HUOPAN_MAIN = [
+    {"n": 2, "no": "3.1", "dy": ITEM_A, "name": "ERP 里的名字", "short": "测试渔夫帽", "price": 199.0,
+     "colours": ["黑色", "米白"], "size": "均码", "link": "https://haohuo.jinritemai.com/x?id=" + ITEM_A},
+    {"n": 1, "no": "3.2", "dy": ITEM_B, "short": "测试棒球帽", "price": 159.0, "colours": ["藏青"]},
+    {"n": 3, "dy": ITEM_F, "short": "测试只有虚拟库存的帽"},
+    {"n": 4, "dy": ITEM_GONE, "short": "测试下架的帽"},
+    {"n": 5, "dy": ITEM_D, "short": "测试预售礼帽"},
+    {"n": 6, "dy": ITEM_G, "short": "测试没有图的帽"}]
+HUOPAN_NEW = [{"n": 26, "dy": ITEM_E, "short": "测试新编码帽"},
+              {"n": 25, "dy": ITEM_C, "short": "测试复古贝雷帽", "colours": ["黑色", "驼色"]},
+              {"n": 27, "dy": ITEM_H, "short": "测试两个码的帽"},
+              {"n": 28, "dy": ITEM_I, "short": "测试码分不出的帽"}]
+
+
+def huopan_files(tmp_path, main=None, new=None):
+    paths = []
+    for name, rows in (("items.json", main if main is not None else HUOPAN_MAIN),
+                       ("items-new.json", new if new is not None else HUOPAN_NEW)):
+        path = tmp_path / name
+        path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        paths.append(str(path))
+    return paths
+
+
+def huopan_build(worker, tmp_path, jst=None, fetched=None, main=None, new=None, **conf):  # noqa: F811
+    """build_catalog with ``catalog.source: huopan`` over the two list files (``main`` / ``new``: their rows); the
+    style T1040 has no picture anywhere."""
+    main, new = huopan_files(tmp_path, main, new)
+    conf = {"source": "huopan", "huopan_file": main, "huopan_new_file": new, **conf}
+    site_ = worker.sample_site
+    settings_ = site_.settings_of({"sample_site": {"url": "https://xuan.example.test", "catalog": conf}})
+    jst = jst or FakeJst([], details=HUOPAN_DETAILS, stock={"T1030": 0})
+
+    def fetch(url):
+        (fetched if fetched is not None else []).append(url)
+        if "T1040" in url:
+            return b""
+        return png_bytes((30, 40, 90) if "T1001" in url or "T1002" in url else (120, 80, 40), 16)
+    return site_.build_catalog(settings_, jst=jst, products=huopan_products(), fetch=fetch, sleep=lambda sec: None)
+
+
+def test_the_huopan_source_is_the_huopans_own_list_by_number_and_stock_decides_nothing(worker, tmp_path):  # noqa: F811
+    """The 货盘's styles in the 货盘's order, each with its number, the 上新 picture's after them in their own group.
+    Stock decides nothing (聚水潭's stock is not the real stock): the style with only the platform's virtual stock,
+    the one 聚水潭 says has none at all and the colour with only virtual stock are all there; a style is the 抖店
+    product on the 货盘 (an old one whose colours are two 聚水潭 styles is one style here, each colour's picture by
+    its own style); left out are only a product not in the 抖店 catalogue, codes 聚水潭 does not know and a style
+    without a picture; nothing of stock, sales, price or product ids reaches the site."""
+    jst, fetched = FakeJst([], details=HUOPAN_DETAILS, stock={"T1030": 0}), []
+    built = huopan_build(worker, tmp_path, jst=jst, fetched=fetched)
+    assert built["source"] == "huopan"
+    assert [(s["no"], s.get("group"), s["code"], s["name"]) for s in built["doc"]["styles"]] == [
+        (1, None, "T1002", "测试棒球帽"), (2, None, "T1001", "测试渔夫帽"), (3, None, "T1009", "测试只有虚拟库存的帽"),
+        (5, None, "T1030", "测试预售礼帽"), (25, "上新", "T72509018A", "测试复古贝雷帽"),
+        (27, "上新", "T1050", "测试两个码的帽"), (28, "上新", "T1060", "测试码分不出的帽")]
+    by_no = {s["no"]: s for s in built["doc"]["styles"]}
+    assert [(c["name"], [z["sku"] for z in c["sizes"]]) for c in by_no[2]["colours"]] == [
+        ("黑色", ["T1001A-F"]), ("米白", ["T1001B-F"])]                    # (米白: only the platform's virtual 1000)
+    assert [(c["name"], [(z["label"], z["sku"]) for z in c["sizes"]]) for c in by_no[25]["colours"]] == [
+        ("黑色", [("L(58-60cm)", "T72509018A-L")]), ("驼色", [("L(58-60cm)", "T72509018B-L")])]
+    assert any("square_T72509018A_" in u for u in fetched) and any("square_T72509018B_" in u for u in fetched)
+    assert built["map"]["T1001A-F"]["item_id"] == ITEM_A and built["map"]["T72509018B-L"] == {
+        "shop": "dy", "item_id": ITEM_C, "sku_id": SKU_C2, "style": "T72509018A", "name": "测试复古贝雷帽",
+        "colour": "驼色", "size": "L(58-60cm)"}
+    text = json.dumps(built["doc"], ensure_ascii=False)
+    for private in ("stock", "sale", "price", "link", "ERP", ITEM_A, ITEM_C, SKU_A1, "1012", "3.1"):
+        assert private not in text
+    # every 货盘 number a creator will not find, with why
+    assert [(k["no"], k.get("group")) for k in built["skipped"]] == [(4, ""), (6, ""), (26, "上新")]
+    why = {k["no"]: k["why"] for k in built["skipped"]}
+    assert "抖店商品目录（kb/products.json）里没有这个商品" in why[4] and "一个有图的颜色都没有" in why[6]
+    assert "聚水潭里都查不到款号" in why[26]
+    assert not any("库存" in k["why"] for k in built["skipped"])
+    assert [c[0] for c in jst.calls] == ["sku-styles"] + ["goods-detail"] * 9      # (the stockless style is read too)
+    assert [(s["no"], s["listed"], len(s["colours"])) for s in built["styles"]][:2] == [(1, 1, 1), (2, 2, 2)]
+
+
+def test_two_sizes_that_share_a_label_are_told_apart_only_when_that_is_certain(worker, tmp_path):  # noqa: F811
+    """聚水潭 gives both SKUs of a style 「尺码:M(56-58cm) L(58-60cm)」: with the code's ending (-M / -L) and the 抖店 SKU's
+    own name saying the same size, each keeps its own (both go up); when the SKU names do not say it, only the first
+    goes up and the dry run's line says so."""
+    built = huopan_build(worker, tmp_path)
+    by_no = {s["no"]: s for s in built["doc"]["styles"]}
+    assert [(c["name"], [(z["label"], z["sku"]) for z in c["sizes"]]) for c in by_no[27]["colours"]] == [
+        ("黑色", [("M(56-58cm)", "T1050A-M"), ("L(58-60cm)", "T1050A-L")])]
+    assert built["map"]["T1050A-L"]["size"] == "L(58-60cm)"
+    assert [[z["sku"] for z in c["sizes"]] for c in by_no[28]["colours"]] == [["T1060A-M"]]
+    shown = {s["no"]: s for s in built["styles"]}
+    assert shown[27]["warn"] == [] and shown[28]["warn"] == ["黑色 M(56-58cm) L(58-60cm) 有两个编码，只放了第一个"]
+    split = worker.sample_site.split_sizes
+    twins = [sku("X1A-M", "x", "黑色", BOTH, 1), sku("X1A-L", "x", "黑色", BOTH, 1)]
+    assert [k["spec"] for k in split(twins, {"X1A-M": "M黑色", "X1A-L": "L黑色"})] == ["M(56-58cm)", "L(58-60cm)"]
+    assert twins[0]["spec"] == BOTH                                                 # (copied, never changed in place)
+    for names in ({"X1A-M": "黑色", "X1A-L": "L黑色"}, {"X1A-M": "M黑色", "X1A-L": "M黑色"}, {}):
+        assert [k["spec"] for k in split(twins, names)] == [BOTH, BOTH]
+    odd = [sku("X2A-M", "x", "黑色", "尺码:均码", 1), sku("X2A-L", "x", "黑色", "尺码:均码", 1)]
+    assert [k["spec"] for k in split(odd, {"X2A-M": "M黑色", "X2A-L": "L黑色"})] == ["尺码:均码"] * 2   # (spec names neither)
+
+
+def test_huopan_stock_true_brings_the_stock_rules_back(worker, tmp_path):  # noqa: F811
+    """``catalog.huopan_stock: true`` (the old behaviour, for whoever wants it): a style 聚水潭 says has no stock is not
+    read, a colour needs min_stock of real stock, and those numbers are listed with the stock as why."""
+    jst = FakeJst([], details=HUOPAN_DETAILS, stock={"T1030": 0})
+    built = huopan_build(worker, tmp_path, jst=jst, huopan_stock=True)
+    assert [s["no"] for s in built["doc"]["styles"]] == [1, 2, 25, 27, 28]
+    assert [c["name"] for c in {s["no"]: s for s in built["doc"]["styles"]}[2]["colours"]] == ["黑色"]
+    why = {k["no"]: k["why"] for k in built["skipped"]}
+    assert "每个颜色的真实库存（库存 − 虚拟库存）都不到 1 件" in why[3] and "整款可用库存是 0" in why[5]
+    assert "goods-detail --style-code=T1030" not in [" ".join(c) for c in jst.calls]     # (not read)
+
+
+def test_the_dry_run_lists_by_number_what_goes_up_and_what_a_creator_will_not_find(worker, tmp_path, capsys):  # noqa: F811
+    built = huopan_build(worker, tmp_path)
+    worker.sample_site.print_huopan(built)
+    out = capsys.readouterr().out
+    assert "  货盘 01 | 测试棒球帽 | T1002 | 藏青（M/L） | 1 张图\n" in out              # (as many colours as on the 货盘)
+    assert "  货盘 02 | 测试渔夫帽 | T1001 | 黑色（均码）、米白（均码） | 1 张图\n" in out
+    assert "  上新 25 | 测试复古贝雷帽 | T72509018A | 黑色（L(58-60cm)）、驼色（L(58-60cm)） | 1 张图\n" in out
+    assert "  上新 27 | 测试两个码的帽 | T1050 | 黑色（M(56-58cm)/L(58-60cm)） | 1 张图\n" in out
+    assert ("  上新 28 | 测试码分不出的帽 | T1060 | 黑色（M(56-58cm) L(58-60cm)） | 1 张图"
+            " | 注意：黑色 M(56-58cm) L(58-60cm) 有两个编码，只放了第一个\n") in out
+    assert "货盘上有、网站上没有的 3 款（达人在网站上找不到这几个序号）：" in out
+    assert "  · 货盘 04 | 测试下架的帽 | 抖店商品目录（kb/products.json）里没有这个商品" in out
+    assert "  · 货盘 06 | 测试没有图的帽 | T1040（测试没有图的帽）：一个有图的颜色都没有，这一款没放\n" in out
+    assert "  · 上新 26 | 测试新编码帽 | 这个抖店商品的编码在聚水潭里都查不到款号" in out
+    assert out.count("有两个编码") == 1 and out.count("一个有图的颜色都没有") == 1 and "货盘 01：" not in out
+    built = huopan_build(worker, tmp_path, main=[dict(HUOPAN_MAIN[1], colours=["藏青", "米白"])], huopan_new_file="")
+    worker.sample_site.print_huopan(built)
+    assert "  货盘 01 | 测试棒球帽 | T1002 | 藏青（M/L） | 货盘上 2 色、网站上 1 色 | 1 张图\n" in capsys.readouterr().out
+
+
+def test_a_huopan_list_that_is_not_one_is_refused_before_anything_is_read(worker, tmp_path):  # noqa: F811
+    site_ = worker.sample_site
+    calls = []
+    for rows, why in (([], "要是一个列表"), ({"n": 1}, "要是一个列表"), ([{"dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": 0, "dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": True, "dy": ITEM_A, "short": "帽"}], "n（货盘序号）"),
+                      ([{"n": 1, "dy": ITEM_A, "short": "帽"}, {"n": 1, "dy": ITEM_B, "short": "帽"}], "写了两次"),
+                      ([{"n": 1, "dy": "x", "short": "帽"}], "抖店商品 ID"), ([{"n": 1, "dy": ITEM_A}], "没有款名")):
+        with pytest.raises(site_.SiteError, match=why):
+            huopan_build(worker, tmp_path, jst=lambda words: calls.append(words), main=rows, huopan_new_file="")
+    with pytest.raises(site_.SiteError, match="同一个序号：02"):
+        huopan_build(worker, tmp_path, jst=lambda words: calls.append(words),
+                     new=[{"n": 2, "dy": ITEM_C, "short": "测试复古贝雷帽"}])
+    with pytest.raises(site_.SiteError, match="读不了"):
+        huopan_build(worker, tmp_path, jst=lambda words: calls.append(words), huopan_file=str(tmp_path / "none.json"))
+    settings_ = site_.settings_of({"sample_site": {"url": "https://xuan.example.test", "catalog": {"source": "huopan"}}})
+    with pytest.raises(site_.SiteError, match="catalog.huopan_file"):
+        site_.build_catalog(settings_, jst=lambda words: calls.append(words), products=huopan_products())
+    assert calls == []
+    # without the 上新 file it is the 货盘 alone, in one group
+    built = huopan_build(worker, tmp_path, huopan_new_file="")
+    assert [s["no"] for s in built["doc"]["styles"]] == [1, 2, 3, 5]
+    assert not any("group" in s for s in built["doc"]["styles"])
+
+
+def test_the_huopan_catalogue_goes_up_and_the_page_shows_the_numbers(worker, site, tmp_path):  # noqa: F811
+    """Up to the real site: the numbers and the group are kept, the page shows 「货盘 01」… and the search box; a
+    catalogue of the old sources has neither (its doc has no ``no`` / ``group``)."""
+    site_ = worker.sample_site
+    built = huopan_build(worker, tmp_path)
+    client = site_.SiteClient(site.base, SITE_TOKEN)
+    answer = site_.upload_catalog(client, built, tmp_path / "home")
+    assert answer["styles"] == 7
+    shown = site.admin("GET", "catalog").json()["styles"]
+    assert [(s["no"], s.get("group")) for s in shown] == [(1, None), (2, None), (3, None), (5, None), (25, "上新"),
+                                                          (27, "上新"), (28, "上新")]
+    link = client.create_link(ref="p1", owner="main", max_items=3, expires_days=14)
+    page = site.creator.get("/s/" + token_from_url(link["url"])).text
+    assert re.findall(r'<p class="hp-no">([^<]*)</p>', page) == ["货盘 01", "货盘 02", "货盘 03", "货盘 05", "上新 25",
+                                                                 "上新 27", "上新 28"]
+    assert "data-find" in page
+    old = tb_build(worker, FakeJst([tb_row("T1002A-M", 90), tb_row("T1001A-F", 80)]))
+    assert not any({"no", "group"} & set(s) for s in old["doc"]["styles"])
+    assert [c["name"] for c in {s["code"]: s for s in old["doc"]["styles"]}["T1001"]["colours"]] == ["黑色"]
+
+
 def test_her_choice_becomes_the_shops_products_and_sku_ids(mac, worker):  # noqa: F811
     site_ = worker.sample_site
     uploaded(mac, worker)
@@ -609,7 +1034,7 @@ def test_from_her_link_to_an_audited_order_with_one_approval_and_no_photo_check(
 
     # 2. she opens it on her phone, picks two hats and types the receiver
     page = site.creator.get(f"/s/{token}")
-    assert page.code == 200 and "最多选 3 顶" in page.text and "测试渔夫帽" in page.text and "抖音号" not in page.text
+    assert page.code == 200 and 'data-max="3"' in page.text and "测试渔夫帽" in page.text and "抖音号" not in page.text
     done = submit(site.creator, f"/s/{token}", ["T1001A-F", "T1002A-M"])
     assert done.code in (200, 303)
     # (whoever holds the link sees only the phone's last digits and the city, before anybody took it too: review #10)

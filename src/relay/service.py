@@ -43,6 +43,7 @@ from typing import Callable, Optional
 from .attachments import HOLD_SEC, KINDS, Held, attachment_kind, resolve
 from .commands import RelayCommand, parse, parse_answer, prefix_pattern
 from .link import VIA as LINK_VIA, PeerLog
+from .peek import FEATURE as PEEK_FEATURE, ChatPeek, setting as peek_setting
 from .store import ADMIN, FINAL_STATES, KINDS as JOB_KINDS, PRM, RelayStore
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ logger = logging.getLogger(__name__)
 LOST_AFTER_SEC = 120        # a running job without a heartbeat for this long is lost
 ONLINE_WINDOW_SEC = 60      # the Mac is online if it asked for work within this time
 KINDS_WINDOW_SEC = 180      # a job kind is done on the Mac while a worker doing it was heard from within this time
+# Which PRM database the bot is on (``ClaudeRelay.prm_db``): the key in a prm job's meta and in GET /relay/health, and
+# the feature that says it is there (tools/claude_relay/worker.py PRM_DB_KEY / PRM_DB_FEATURE, the same words)
+PRM_DB_KEY = "prm_db"
+PRM_DB_FEATURE = "prm_db:1"
 MAX_AGE_SEC = 300           # older requests are history replayed at startup, not orders
 RETRY_SEND_SEC = 30         # wait before sending a result again after a failed send
 TICK_SEC = 5
@@ -68,6 +73,18 @@ OPERATOR_PREFIX = "对图单-"             # every such file's name starts so (s
 # src/prm/sample_site.py: its 选款单, named ``SITE_SHEET_PREFIX``…, the only other name such a file may keep)
 OPERATOR_OPS = ("", "platform_preview", "site_order")
 SITE_SHEET_PREFIX = "选款单-"
+# 管理员通知 (CLAUDE_RELAY_NOTIFY, POST /relay/notify): a worker-side tool's short text to ADMIN_WXID's own chat
+NOTIFY_FEATURE = "admin_notify:1"       # in GET /relay/health ``features`` while the switch is on
+NOTIFY_MAX_CHARS = 1000                 # one text at most (longer: refused, 413)
+NOTIFY_PER_HOUR = 20                    # texts in any hour (more: 429 with ``retry_after``)
+# A text WeChat did not take: tried again every NOTIFY_RETRY_SEC for NOTIFY_KEEP_SEC after it was queued, then dropped.
+# (2026-11-20: a daily report queued at 18:35 was dropped after 3 tries 30 s apart; the tool had its 202 and counted the
+# admin as told, and whatever kept WeChat from taking it lasted longer than 90 s.)  Kept in memory, as before.
+NOTIFY_RETRY_SEC = 60
+NOTIFY_KEEP_SEC = 2 * 3600
+NOTIFY_LATE_SEC = 600                   # one that goes out this long after it was queued or later says so first:
+NOTIFY_LATE_LINE = "（晚了 {minutes} 分钟才发出来）"
+_NOTIFY_SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -184,6 +201,14 @@ class ClaudeRelay:
         # What this bot announces to the workers besides its job kinds (GET /relay/health ``features``): the PRM
         # service adds platforms.CHANNEL_FEATURE (a worker puts no 专属链接 into a draft for a bot without it).
         self.features: list[str] = []
+        # The PRM service sets it: GET /relay/health then says ``"hold": true`` (it keeps a draft the Mac marks
+        # ``hold`` waiting for a person, src/prm/result.py ``HOLD_HEALTH_KEY``); without PRM the answer is as before.
+        self.keeps_hold = False
+        # The PRM service sets it (``PrmStore.db_identity``, 2026-11-19): every prm job handed out carries its
+        # database's identity (``meta.prm_db``, ``next_job``) and GET /relay/health says it (``prm_db``,
+        # PRM_DB_FEATURE in ``features``): the worker refuses the jobs of another database than the one its case
+        # files belong to.  None without PRM: nothing of it.
+        self.prm_db: Optional[Callable[[], dict]] = None
         # What the Mac worker said it offers (X-Relay-Projects on GET /relay/next).
         self._worker_projects: list[str] | None = None
         self._worker_default = ""
@@ -207,6 +232,25 @@ class ClaudeRelay:
         # PRM_EDGE: the WeChat edge answers /edge/* on this server (attach_edge).
         self.edge = None
         self.edge_token = b""
+        # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads a chat of this account; None while the
+        # switch is off (its paths then answer as unknown ones), a reader is attached by set_chat_reader
+        self.peek: Optional[ChatPeek] = (ChatPeek(config, str(getattr(config, "claude_relay_token", "") or ""))
+                                         if peek_setting(config) is not None else None)
+        # 管理员通知 (CLAUDE_RELAY_NOTIFY): never on the Mac's edge side (the admin's chat is on Windows there)
+        wanted = str(getattr(config, "claude_relay_notify", "off") or "off") == "on"
+        edge = str(getattr(config, "wechat_backend", "") or "") == "edge"
+        self.notify_on = wanted and not edge
+        if self.notify_on:
+            self.features.append(NOTIFY_FEATURE)
+        elif wanted:
+            logger.warning("CLAUDE_RELAY_NOTIFY is on, but on the Mac's edge side (WECHAT_BACKEND=edge) no text is sent "
+                           "to the admin's chat from here")
+        # Is this wxid a registered creator's (an inactive one too)?  The PRM service sets it: ADMIN_WXID that is one is
+        # never told anything (``notify``).
+        self.creator_check: Optional[Callable[[str], bool]] = None
+        self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at", "queued_at"}
+        self._notice_times: list[float] = []    # when the texts of the last hour were taken
+        self._notice_lock = threading.Lock()
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -214,6 +258,128 @@ class ClaudeRelay:
         """Let ``edge`` (src/edge EdgeService) answer /edge/* here with ``token``; None detaches."""
         self.edge = edge
         self.edge_token = str(token or "").encode() if edge is not None else b""
+
+    def set_chat_reader(self, reader) -> bool:
+        """读聊天 (CLAUDE_RELAY_READ_CHATS): read the chats the Mac asks for through ``reader`` (WcdbBackend's
+        ``recent_chats`` / ``chat_lines`` / ``chat_image``) and announce PEEK_FEATURE in GET /relay/health.  False, and
+        nothing announced, while the switch is off or for a backend without those readers (the Mac's edge side, the
+        macOS backends: the paths stay 404)."""
+        if self.peek is None:
+            return False
+        if not self.peek.attach(reader):
+            logger.warning("CLAUDE_RELAY_READ_CHATS is set, but this WeChat backend cannot read chats beside its poll "
+                           "loop: the Mac cannot read any")
+            return False
+        if PEEK_FEATURE not in self.features:
+            self.features.append(PEEK_FEATURE)
+        allowed = self.peek.allowed
+        logger.info("CLAUDE_RELAY_READ_CHATS: the Mac may read %s of this account (read-only)",
+                    "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
+        return True
+
+    def notify_problem(self) -> str:
+        """Why no text can go to the admin's chat now ("" when one can): no ADMIN_WXID, a group's id, a registered
+        creator's wxid (her own chat), or no WeChat to send with."""
+        admin = self._admin_wxid
+        if not admin:
+            return "没填管理员 wxid（ADMIN_WXID）"
+        if admin.endswith("@chatroom"):
+            return "管理员 wxid（ADMIN_WXID）是一个群的 id：只发到管理员自己的私聊"
+        check = self.creator_check
+        if check is not None:
+            try:
+                if check(admin):
+                    return "管理员 wxid（ADMIN_WXID）是一位登记过的达人的 wxid：不往达人的私聊里发"
+            except Exception:
+                logger.exception("CLAUDE_RELAY_NOTIFY: whether ADMIN_WXID is a creator's could not be read")
+                return "读不出管理员 wxid 是不是一位达人的：这次不发"
+        if self._send is None:
+            return "机器人没有连着微信"
+        return ""
+
+    def notify(self, body, address: str = "") -> tuple[int, dict]:
+        """POST /relay/notify ``{"text", "source"?}`` (CLAUDE_RELAY_NOTIFY): one short text from a tool on the worker's
+        computer, queued for ADMIN_WXID's own private chat (the only place it can go: there is no target in the body)
+        and sent by the delivery thread.  ``(status, answer)``: 202 queued; 404 the switch is off (as an unknown path);
+        400 a body that is no ``{"text": "…"}`` (another key, a ``to``, refused); 413 longer than NOTIFY_MAX_CHARS;
+        409 no admin chat to tell (``notify_problem``); 429 more than NOTIFY_PER_HOUR in an hour (``retry_after``).
+        Phone numbers and labelled WeChat ids are masked (the PRM's own masking); nothing of the text is logged."""
+        if not self.notify_on:
+            return 404, {"error": "not found"}
+        if not isinstance(body, dict) or not set(body) <= {"text", "source"}:
+            return 400, {"error": "the body is {\"text\": \"…\", \"source\": \"…\"} and nothing else"}
+        text, source = body.get("text"), body.get("source") or "tool"
+        if not isinstance(text, str) or not text.strip() or not isinstance(source, str) or not _NOTIFY_SOURCE.match(source):
+            return 400, {"error": "text must be a non-empty string, source a short name"}
+        text = text.strip()
+        if len(text) > NOTIFY_MAX_CHARS:
+            return 413, {"error": "too long", "max_chars": NOTIFY_MAX_CHARS}
+        why = self.notify_problem()
+        if why:
+            return 409, {"error": "no admin chat", "why": why}
+        from ..prm.contact import mask_contacts          # (the PRM's masking: labelled 微信号, phone numbers)
+        from ..prm.pii import mask_numbers
+        masked = mask_contacts(mask_numbers(text))
+        now = self._clock()
+        with self._notice_lock:
+            self._notice_times = [t for t in self._notice_times if now - t < 3600]
+            if len(self._notice_times) >= NOTIFY_PER_HOUR:
+                return 429, {"error": "too many", "retry_after": int(3600 - (now - self._notice_times[0])) + 1}
+            self._notice_times.append(now)
+            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now, "queued_at": now})
+        logger.info("CLAUDE_RELAY_NOTIFY: a text of %d characters from %s (%s) queued for the admin's chat",
+                    len(masked), source, address or "?")
+        self._wake.set()
+        return 202, {"queued": True}
+
+    def _send_notices(self, now: float) -> None:
+        """The queued texts of ``notify`` to ADMIN_WXID, in order.  One WeChat does not take is tried again every
+        NOTIFY_RETRY_SEC until NOTIFY_KEEP_SEC after it was queued, then dropped; the texts after it wait as long (one try
+        a round: they go in order, and a WeChat that takes nothing is not asked again and again).  One that goes out
+        NOTIFY_LATE_SEC or more after it was queued starts with NOTIFY_LATE_LINE (added here: NOTIFY_MAX_CHARS is the
+        tool's text's).  Quiet: one WARNING at a text's first failed try, one line when it goes out or is dropped."""
+        with self._notice_lock:
+            due = [n for n in self._notices if n["next_at"] <= now]
+        for at, notice in enumerate(due):
+            if self.notify_problem():                     # (ADMIN_WXID changed meanwhile, the PRM learnt more)
+                with self._notice_lock:
+                    self._notices.remove(notice)
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s dropped: %s", notice["source"], self.notify_problem())
+                continue
+            waited = max(0.0, now - float(notice.get("queued_at", now)))
+            text = notice["text"]
+            if waited >= NOTIFY_LATE_SEC:
+                text = NOTIFY_LATE_LINE.format(minutes=int(waited // 60)) + "\n" + text
+            error = None                                  # (an exception: logged with its first failed try)
+            try:
+                sent = bool(self._send(self._admin_wxid, text))
+            except Exception as exc:
+                sent, error = False, exc
+            with self._notice_lock:
+                notice["tries"] += 1
+                dropped = not sent and waited >= NOTIFY_KEEP_SEC
+                if sent or dropped:
+                    self._notices.remove(notice)
+                else:
+                    notice["next_at"] = now + NOTIFY_RETRY_SEC
+                    for later in due[at + 1:]:            # (their turn comes after it)
+                        later["next_at"] = max(later["next_at"], now + NOTIFY_RETRY_SEC)
+            if sent:
+                logger.info("CLAUDE_RELAY_NOTIFY: a text from %s sent to the admin's chat%s", notice["source"],
+                            f" (try {notice['tries']}, {int(waited // 60)} min after it was queued)"
+                            if notice["tries"] > 1 else "")
+                continue
+            if dropped:
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent after %d tries in %d min; dropped",
+                               notice["source"], notice["tries"], int(waited // 60), exc_info=error)
+            elif notice["tries"] == 1:
+                logger.warning("CLAUDE_RELAY_NOTIFY: a text from %s not sent yet (%s); trying again every %d s for up to "
+                               "%d min", notice["source"], "sending it failed" if error is not None else "WeChat did not take it",
+                               NOTIFY_RETRY_SEC, NOTIFY_KEEP_SEC // 60, exc_info=error)
+            else:
+                logger.debug("CLAUDE_RELAY_NOTIFY: a text from %s still not sent (try %d)", notice["source"],
+                             notice["tries"], exc_info=error)
+            break                                         # (the rest of this round's: at their next try)
 
     def start(self) -> None:
         """The delivery thread, then the HTTP server (an OSError there is the caller's to log)."""
@@ -351,21 +517,27 @@ class ClaudeRelay:
 
     def submit(self, chat_id: str, sender: str, text: str, *, kind: str, meta: dict,
                files: tuple = (), settle_sec: float = 0.0, fresh: bool = False,
-               input_closed: bool = False) -> tuple[str, int]:
+               input_closed: bool = False, merge: Optional[Callable[[dict], dict]] = None) -> tuple[str, int]:
         """Queue a silent job of ``kind``: ``(how, job_id)``, how = merged | followup | queued.
 
         A job of this chat that no worker has taken yet gets the text (and is held
         ``settle_sec`` longer, so a burst of messages is one job); one that is
         running gets it as a follow-up (only text: files need a job of their own);
         else a new job.  ``fresh``: always a new job (its ``meta`` must reach the
-        worker).  ``input_closed``: and no later message joins it.  Nothing is sent
-        to WeChat.
+        worker).  ``input_closed``: and no later message joins it.  ``merge``
+        (src/prm's PRM_GROUP_SETTLE_SEC): a job of this chat no worker has taken yet
+        gets the text even when ``fresh``, its meta becoming ``merge(its meta)`` (what
+        ``meta`` would have told a job of its own reaches the worker so).  Nothing is
+        sent to WeChat.
         """
         if kind not in self._kind_handlers:
             raise ValueError(f"no handler for job kind {kind!r}")
         now = self._clock()
         ready_at = now + max(0.0, float(settle_sec))
-        job_id = None if fresh else self._store.append_pending(chat_id, kind, text, files, ready_at)
+        if merge is not None:
+            job_id = self._store.append_pending(chat_id, kind, text, files, ready_at, meta=merge)
+        else:
+            job_id = None if fresh else self._store.append_pending(chat_id, kind, text, files, ready_at)
         how = "merged"
         if job_id is None and not files and not fresh:
             added = self._store.add_followup(chat_id, text, now, kind=kind)
@@ -494,6 +666,12 @@ class ClaudeRelay:
         job = self._store.get(job_id)
         if job is not None:
             self._saw_kinds((job.get("kind") or ADMIN,))
+
+    def kind_seen(self, kind: str) -> Optional[float]:
+        """When a worker doing ``kind`` was last heard from this run (this relay's clock; None: never): the time
+        ``worker_kinds`` reads (it asked for the kind, or sent a heartbeat or the result of a job of it).  掉线提醒's
+        check that the drafts worker is there reads it (src/prm/page_alerts.py, ``kind_seen("prm")``)."""
+        return self._kinds_seen.get(kind)
 
     def worker_kinds(self) -> list[str]:
         """The job kinds some worker on the Mac does: heard from within KINDS_WINDOW_SEC (in JOB_KINDS order)."""
@@ -847,6 +1025,18 @@ class ClaudeRelay:
         """Where the relay keeps files: the workers' result files (``outfiles/job-<id>/``), the held attachments."""
         return self._files_dir
 
+    def prm_db_identity(self) -> Optional[dict]:
+        """The PRM database's identity as the workers get it (``{"id", "max_party"}``, read now), None without PRM.  One
+        that cannot be read is given with an empty id: the worker refuses such a job rather than run it unchecked."""
+        if self.prm_db is None:
+            return None
+        try:
+            given = self.prm_db()
+            return {"id": str(given["id"]), "max_party": int(given["max_party"])}
+        except Exception as e:                           # (a database closed while stopping, say)
+            logger.warning("CLAUDE_RELAY: the PRM database's identity could not be read (%s)", e)
+            return {"id": "", "max_party": 0}
+
     def mac_online(self) -> bool:
         return bool(self._last_seen) and self._clock() - self._last_seen < ONLINE_WINDOW_SEC
 
@@ -862,8 +1052,12 @@ class ClaudeRelay:
                 job = self._store.claim_next(self._clock(), kinds)
                 if job is not None:
                     logger.info("CLAUDE_RELAY: #%d (%s) went to the Mac", job["id"], job.get("kind", ADMIN))
+                    meta = job_meta(job)
+                    identity = self.prm_db_identity() if job.get("kind") == PRM else None
+                    if identity is not None:             # (only in what the worker gets: the stored job is as it was)
+                        meta = {**meta, PRM_DB_KEY: identity}
                     return {
-                        "id": job["id"], "kind": job.get("kind", ADMIN), "meta": job_meta(job),
+                        "id": job["id"], "kind": job.get("kind", ADMIN), "meta": meta,
                         "text": job["text"], "project": job["project"],
                         "session_id": job["session_id"], "created_at": job["created_at"],
                         "files": [{"id": f["id"], "name": f["name"], "size": f["size"]}
@@ -969,6 +1163,8 @@ class ClaudeRelay:
             self._expire_asks()
             return
         self._send_asks()
+        if self._notices:
+            self._send_notices(now)
         if self._progress_sec > 0:
             self._send_progress(now)
         for job in self._store.undelivered():

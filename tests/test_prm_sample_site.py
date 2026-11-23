@@ -228,7 +228,7 @@ def test_a_round_is_asked_once_an_interval_and_one_at_a_time(bot, clock):
     first = bot.prm.sample_site.sweep()
     assert first is not None and bot.prm.sample_site.sweep() is None  # one job at a time
     job = bot.worker_takes()
-    assert job["meta"] == {"op": "site_pull", "acks": []}
+    assert job["meta"] == {"op": "site_pull", "acks": [], "prm_db": bot.prm.store.db_identity()}   # (2026-11-19)
     assert bot.relay.store.get(job["id"])["chat_id"] == sample_site.SYNC_CHAT
     bot.finish(job["id"], pull_answer())
     assert bot.prm.sample_site.sweep() is None                        # not before the interval is over
@@ -602,3 +602,486 @@ def test_the_auto_switch_refused_leaves_the_draft_for_a_person(clock, tmp_path):
     finally:
         b.prm.stop()
         b.relay.stop()
+
+
+# ── PRM_SAMPLE_SITE_TIERS: a personal link's limit follows her 档位 (2026-11-18) ──────────────────────────────
+
+LABEL = "近 30 日销售总额 25w-50w（聚水潭，11-18 查）"
+
+
+def listed(**row):
+    """The 达人名单 as Bot._wire_prm_directory hands it to the PRM: her row (looked up: a 档位 and when)."""
+    base = {"wxid": CREATOR, "platform": "DY", "platform_no": ACCOUNT, "platform_uid": "", "tier": "",
+            "sales_label": "", "profile_note": "", "profile_checked_at": 1761400000.0}
+    return lambda: [{**base, **row}]
+
+
+def tiered(clock, tmp_path, looked_up=True, **row):
+    """PRM_SAMPLE_SITE_TIERS on, the list with her row (``row``; ``none=True``: no row of hers) and the 档位 looked up
+    here (``looked_up``)."""
+    b = make(clock, tmp_path, prm_sample_site_tiers="on")
+    b.prm.creator_directory = (lambda: []) if row.pop("none", False) else listed(**row)
+    b.prm.tiers_looked_up = looked_up
+    return b
+
+
+def stop(b):
+    b.prm.stop()
+    b.relay.stop()
+
+
+def test_the_tier_words_are_the_creator_lists():
+    from src.influencer import tiers
+
+    assert (sample_site.TIER_THREE, sample_site.TIER_ASK_LIVE, sample_site.TIER_ANY, sample_site.TIER_NO_SALES) == (
+        tiers.TIER_THREE, tiers.TIER_ASK_LIVE, tiers.TIER_ANY, tiers.TIER_NO_SALES)
+
+
+def test_the_tiers_switch_is_off_by_default_and_then_the_list_counts_for_nothing(bot, clock, tmp_path):
+    """Off (the default): a creator the list says has no sales still gets a link of the Mac's default, the job, the
+    event and the answer exactly as before, the snapshot has no ``tiers`` and no deal a ``site_tier``."""
+    bot.prm.creator_directory = listed(tier=sample_site.TIER_NO_SALES)
+    bot.prm.tiers_looked_up = True
+    answer = bot.prm.deal_action("site_link", {"deal_id": deal_id(bot)})
+    assert answer == {"ok": True, "job": answer["job"]}
+    assert bot.worker_takes()["meta"]["site_link"] == {"by": "console", "ask_account": False}   # (the list's 抖音号)
+    [ev] = bot.prm.store.events(deal_id(bot), kinds=("site_link",))
+    assert ev["detail"] == {"job": answer["job"]}
+    shown = bot.prm.snapshot()
+    assert "tiers" not in shown["sample_site"]
+    assert all("site_tier" not in (p["deal"] or {}) for p in shown["parties"])
+    assert sample_site.link_note({"by": "console", "ask_account": True}) == sample_site.LINK_NOTE
+
+
+@pytest.mark.parametrize("tier, cap, name", [(sample_site.TIER_THREE, 3, "一档「3 款」"),
+                                             (sample_site.TIER_ASK_LIVE, 10, "二档「问专场」"),
+                                             (sample_site.TIER_ANY, 10, "三档「不限」")])
+def test_a_link_carries_as_many_hats_as_her_tier_allows_and_its_card_says_so(clock, tmp_path, tier, cap, name):
+    b = tiered(clock, tmp_path, tier=tier, sales_label=LABEL)
+    try:
+        say = f"按档位：她是{name}，{LABEL}；链接最多选 {cap} 顶"
+        if cap == 10:
+            say += "（想选多少选多少），发之前先和她说定条件（开不开专场、哪天播）"
+        [shown] = [p["deal"]["site_tier"] for p in b.prm.snapshot()["parties"]]
+        assert shown == {"tier": tier, "label": LABEL, "max": cap, "say": say, "why": "", "missing": "", "ask": False}
+        assert b.prm.snapshot()["sample_site"]["tiers"] is True
+        answer = b.prm.deal_action("site_link", {"deal_id": deal_id(b)})
+        assert answer == {"ok": True, "job": answer["job"], "tier": tier, "max": cap, "say": say}
+        job = b.worker_takes()
+        assert job["meta"]["site_link"] == {"by": "console", "ask_account": False, "max": cap, "tier": tier,
+                                            "label": LABEL}
+        [ev] = b.prm.store.events(deal_id(b), kinds=("site_link",))
+        assert ev["detail"] == {"job": job["id"], "max": cap, "tier": tier}
+        b.finish(job["id"], draft(intent=f"发选款链接（最多选 {cap} 顶，14 天内有效）", slots={}, stage_proposal="",
+                                  message_kind="other", reply_draft=LINK_LINE, reason="", site_link={"id": 3, "max": cap}))
+        packet = b.prm.store.packet_for_job(job["id"])
+        assert packet["status"] == PENDING and packet["route"] == "review"
+        assert packet["reason"] == say                                 # (the card: her 档位, what it allows ...)
+        assert packet["needs_attention"] == (cap == 10)                # (... as 要注意 when her conditions come first)
+        assert f"{sample_site.LINK_NOTE}；{say}" in " ".join(n["text"] for n in b.prm.store.deal(deal_id(b))["notices"])
+        [card] = [p for p in b.prm.snapshot()["pending"] if p["id"] == packet["id"]]
+        assert card["site_link"] is True and card["reason"] == say
+        assert b.prm.decide(packet["id"], "send")["ok"]                # (a person sends it, as always)
+    finally:
+        stop(b)
+
+
+def test_an_explicit_number_above_her_tier_is_refused_and_one_below_it_kept(clock, tmp_path):
+    b = tiered(clock, tmp_path, tier=sample_site.TIER_THREE)
+    try:
+        answer = b.prm.deal_action("site_link", {"deal_id": deal_id(b), "max": 5})
+        assert answer == {"ok": False, "error": "按档位她是一档「3 款」：链接最多选 3 顶，不能给 5 顶"}
+        assert b.relay.store.list_jobs(5) == []
+        answer = b.prm.deal_action("site_link", {"deal_id": deal_id(b), "max": 2})
+        assert answer["ok"] and answer["max"] == 2 and answer["say"] == "按档位：她是一档「3 款」；链接最多选 2 顶"
+        assert b.worker_takes()["meta"]["site_link"]["max"] == 2
+    finally:
+        stop(b)
+    b = tiered(clock, tmp_path, tier=sample_site.TIER_ASK_LIVE)
+    try:
+        answer = b.prm.deal_action("site_link", {"deal_id": deal_id(b), "max": 5})
+        assert answer["say"] == "按档位：她是二档「问专场」；链接最多选 5 顶，发之前先和她说定条件（开不开专场、哪天播）"
+    finally:
+        stop(b)
+
+
+def refusal(missing, todo):
+    return f"不知道她的档位（{missing}），不发选款链接：{todo}"
+
+
+NOT_LISTED = refusal("达人名单里没有她，或者停用了", "先在「达人名单」里加上她、填好抖音号，等名单查到她的档位再发")
+NO_NUMBER = refusal("达人名单里没填她的抖音号 / 小红书号", "先在「达人名单」里填上，等名单查到她的档位再发")
+NOT_YET = refusal("达人名单还没查过她的档位", "名单在后台按号码从聚水潭查（一分钟查一位），等名单里显示出档位再发")
+FAILED = refusal("达人名单没查到她的档位：聚水潭的达人广场里没有 抖音号 xiaomei_test01",
+                 "核对名单里她的号码；查不到的一小时后再查，查到了再发")
+NO_SALES = "她的档位是「无销售数据」（聚水潭里没有她的销售数据）：按规则不寄样，不发选款链接"
+
+
+@pytest.mark.parametrize("row, looked_up, why", [
+    ({"none": True}, True, NOT_LISTED),
+    ({"platform_no": "", "profile_checked_at": None}, True, NO_NUMBER),
+    ({"profile_checked_at": None}, True, NOT_YET),
+    ({"profile_note": "聚水潭的达人广场里没有 抖音号 xiaomei_test01"}, True, FAILED),
+    ({"tier": sample_site.TIER_NO_SALES, "sales_label": "近 30 日销售总额：无数据"}, True, NO_SALES),
+    ({"tier": "五档"}, True, refusal("达人名单里她的档位「五档」认不出", "等名单重查到档位再发")),
+])
+def test_no_tier_that_allows_a_link_refuses_it_on_the_spot_saying_what_is_missing(clock, tmp_path, row, looked_up,
+                                                                                    why):
+    b = tiered(clock, tmp_path, looked_up=looked_up, **row)
+    try:
+        assert b.prm.deal_action("site_link", {"deal_id": deal_id(b)}) == {"ok": False, "error": why}
+        assert b.relay.store.list_jobs(5) == [] and b.prm.store.events(deal_id(b), kinds=("site_link",)) == []
+        [shown] = [p["deal"]["site_tier"] for p in b.prm.snapshot()["parties"]]
+        assert shown["max"] == 0 and shown["why"] == why and shown["say"] == ""
+    finally:
+        stop(b)
+
+
+def test_a_list_that_cannot_be_read_or_is_not_there_refuses_too(clock, tmp_path):
+    b = tiered(clock, tmp_path, tier=sample_site.TIER_ANY)
+    try:
+        def broken():
+            raise OSError("disk")
+
+        b.prm.creator_directory = broken
+        assert b.prm.deal_action("site_link", {"deal_id": deal_id(b)}) == {
+            "ok": False, "error": refusal("达人名单读不了", "看日志，名单能读了再发")}
+        [shown] = [p["deal"]["site_tier"] for p in b.prm.snapshot()["parties"]]       # (the page still shows)
+        assert shown["why"] == refusal("达人名单读不了", "看日志，名单能读了再发")
+        b.prm.creator_directory = None
+        assert b.prm.deal_action("site_link", {"deal_id": deal_id(b)}) == {
+            "ok": False, "error": refusal("这台电脑没有达人名单", "看日志，名单能读了再发")}
+        assert b.relay.store.list_jobs(5) == []
+    finally:
+        stop(b)
+
+
+def test_the_usual_reasons_come_before_her_tier(clock, tmp_path):
+    b = tiered(clock, tmp_path, tier=sample_site.TIER_NO_SALES)
+    try:
+        assert b.prm.deal_action("mode", {"deal_id": deal_id(b), "mode": "human"})["ok"]
+        assert b.prm.deal_action("site_link", {"deal_id": deal_id(b)})["error"] == \
+            "现在不在副驾驶模式（人工接管或暂停），不发选款链接"
+    finally:
+        stop(b)
+
+
+def test_the_tiers_switch_without_the_site_does_nothing(clock, tmp_path):
+    b = Bot(clock, tmp_path, prm_sample_site_tiers="on")
+    b.prm.register(CREATOR, "小美")
+    b.prm.creator_directory = listed(tier=sample_site.TIER_ANY)
+    try:
+        assert b.prm.sample_site.tiers is False
+        assert b.prm.deal_action("site_link", {"deal_id": deal_id(b)}) == {"ok": False, "error": sample_site.OFF_TEXT}
+        assert "site_tier" not in b.prm.snapshot()["parties"][0]["deal"]
+    finally:
+        stop(b)
+
+
+def test_the_admin_command_says_her_tier_or_why_not(clock, tmp_path):
+    b = make(clock, tmp_path, prm_sample_site_tiers="on", prm_wechat_commands="on")
+    b.prm.creator_directory = listed(tier=sample_site.TIER_NO_SALES)
+    b.prm.tiers_looked_up = True
+    try:
+        assert b.prm.deal_commands.admin_command("选款链接 小美")() == f"小美：没派发选款链接：{NO_SALES}"
+        assert b.relay.store.list_jobs(5) == []
+        b.prm.creator_directory = listed(tier=sample_site.TIER_ASK_LIVE)
+        assert b.prm.deal_commands.admin_command("选款链接 小美")() == (
+            "小美：已派发选款链接的任务，带链接的那句话会进「待审批」，要你看过才发\n"
+            "按档位：她是二档「问专场」；链接最多选 10 顶（想选多少选多少），发之前先和她说定条件（开不开专场、哪天播）")
+        assert b.worker_takes()["meta"]["site_link"]["max"] == 10
+    finally:
+        stop(b)
+
+
+def tiered_general(b, hats=2):
+    """A general link's submission of hers (her 抖音号 typed, she is on the list by it) and its order's draft."""
+    link_her(b)
+    round_(b, general(items=[dict(ITEMS[n % 2], sku=f"T100{n}A-F") for n in range(hats)]))
+    job = order_job(b)
+    b.finish(job["id"], order_answer(9))
+    return b.prm.store.packet(b.prm.store.site_order(9)["packet_id"])
+
+
+@pytest.mark.parametrize("row, hats, line", [
+    ({"tier": sample_site.TIER_THREE, "sales_label": LABEL}, 2, f"按档位：她是一档「3 款」，{LABEL}；最多寄 3 顶，这份选了 2 顶"),
+    ({"tier": sample_site.TIER_THREE}, 4, "按档位：她是一档「3 款」；最多寄 3 顶，这份选了 4 顶，比档位多：批之前先和她确认寄哪 3 顶"),
+    ({"tier": sample_site.TIER_ASK_LIVE}, 3, "按档位：她是二档「问专场」；可以选到 10 顶（通用链接是统一的上限），这份选了 3 顶；"
+                                             "要多选，先问清条件（开不开专场、哪天播）再给她发专属链接"),
+    ({"tier": sample_site.TIER_NO_SALES}, 2,
+     "按档位：她的档位是「无销售数据」（聚水潭里没有她的销售数据）：按规则不寄样，批之前先想好"),
+    ({"profile_checked_at": None}, 2, "按档位：不知道她的档位（达人名单还没查过她的档位）：批之前先核对"),
+])
+def test_a_general_links_order_says_her_tier_and_is_never_refused_for_it(clock, tmp_path, row, hats, line):
+    b = tiered(clock, tmp_path, **row)
+    try:
+        packet = tiered_general(b, hats)
+        assert packet["status"] == PENDING and packet["needs_attention"] == 1
+        assert packet["reason"] == "；".join((sample_site.GENERAL_NOTE, line, sample_site.NO_PHOTO_CHECK))
+        assert b.prm.decide(packet["id"], "execute")["ok"]               # (a person may still approve it)
+    finally:
+        stop(b)
+
+
+def test_a_personal_links_order_and_a_general_one_with_the_switch_off_say_no_tier(clock, tmp_path):
+    b = tiered(clock, tmp_path, tier=sample_site.TIER_NO_SALES)
+    try:
+        packet = drafted(b)                                              # (her own link: its limit was her 档位's)
+        assert "按档位" not in packet["reason"]
+    finally:
+        stop(b)
+    b = make(clock, tmp_path)
+    b.prm.creator_directory = listed(tier=sample_site.TIER_NO_SALES)
+    try:
+        packet = tiered_general(b)
+        assert packet["reason"] == "；".join((sample_site.GENERAL_NOTE, sample_site.NO_PHOTO_CHECK))
+    finally:
+        stop(b)
+
+
+# ── PRM_SAMPLE_SITE_TIERS on a co-pilot bot: the worker looks the 档位 up (op tier_lookup, 2026-11-18) ──────────
+
+WHO = f"抖音号 {ACCOUNT}"
+
+
+def band(low, label):
+    return {"available": True, "min": low, "label": label}
+
+
+def lookup_answer(platform="DY", account=ACCOUNT, found=True, sales=None, stopped=None):
+    """What the worker hands back (``platforms.lookup_result``): her bands only."""
+    return {"version": 1, "op": "tier_lookup", "platform": platform, "account": account,
+            "found": None if stopped else found, "sales30d": sales if found and not stopped else None,
+            "liveAvg": None, "stopped": stopped, "checked_at": 1761400000.0}
+
+
+def copilot(clock, tmp_path, **row):
+    """Tiers on, the 达人名单 does not look 档位 up (no ``tiers_looked_up``): her row with her 抖音号 and no 档位."""
+    b = make(clock, tmp_path, prm_sample_site_tiers="on")
+    b.prm.creator_directory = (lambda: []) if row.pop("none", False) else listed(
+        **{"profile_checked_at": None, **row})
+    return b
+
+
+def lookups(b):
+    from src.relay.service import job_meta
+
+    return [{**j, "meta": job_meta(j)} for j in b.relay.store.list_jobs(50) if j["chat_id"] == sample_site.LOOKUP_CHAT]
+
+
+def ask(b):
+    return b.prm.deal_action("site_link", {"deal_id": deal_id(b)})
+
+
+def answer_lookup(b, **kw):
+    """The worker takes the look-up job and answers it."""
+    job = b.worker_takes()
+    assert job["meta"] == {"op": "tier_lookup", "platform": kw.get("platform", "DY"),
+                           "account": kw.get("account", ACCOUNT), "prm_db": b.prm.store.db_identity()}, job["meta"]
+    b.finish(job["id"], lookup_answer(**kw))
+    return job
+
+
+def test_a_copilot_bot_asks_the_worker_and_answers_on_the_spot_without_a_link(clock, tmp_path):
+    """The console says a click looks her 档位 up first; the click queues one look-up job (her platform and account,
+    nothing else: no party, so an old worker fails it rather than drafting) and refuses the link, saying so; a second
+    click while it runs queues nothing and says it is running; the answer (her bands, the tier by tiers.tier_of) makes
+    the next click a link of 10 hats."""
+    b = copilot(clock, tmp_path)
+    try:
+        [shown] = [p["deal"]["site_tier"] for p in b.prm.snapshot()["parties"]]
+        assert shown["ask"] is True and shown["max"] == 0 and shown["number"] == ["DY", ACCOUNT]
+        assert shown["why"] == (f"不知道她的档位（还没查过）：点「发选款链接」会先按她的{WHO} 去聚水潭查（通常一分钟内），"
+                                "查到以后再点一次")
+        assert lookups(b) == []                                         # (the page never looks anything up)
+        assert ask(b) == {"ok": False, "error": f"还不知道她的档位：已经请 worker 按她的{WHO} 去聚水潭查了（通常一分钟内），"
+                                                 "查到以后再点一次「发选款链接」"}
+        [job] = lookups(b)
+        assert b.prm.store.events(deal_id(b), kinds=("site_link",)) == []           # no link asked for
+        clock.now += 20
+        assert ask(b) == {"ok": False, "error": f"正在按她的{WHO} 去聚水潭查档位（20 秒前开始），查到以后再点一次「发选款链接」"}
+        assert len(lookups(b)) == 1
+        answer_lookup(b, sales=band(300_000, "30w-50w"))
+        row = b.prm.store.creator_tier("DY", ACCOUNT)
+        assert (row["tier"], row["verdict"], row["label"]) == (sample_site.TIER_ASK_LIVE, "ok", "近 30 日销售总额 30w-50w")
+        [shown] = [p["deal"]["site_tier"] for p in b.prm.snapshot()["parties"]]
+        assert shown["max"] == 10 and shown["ask"] is False and "二档「问专场」，近 30 日销售总额 30w-50w" in shown["say"]
+        answer = ask(b)
+        assert answer["ok"] and answer["max"] == 10 and answer["tier"] == sample_site.TIER_ASK_LIVE
+        assert b.worker_takes()["meta"]["site_link"]["max"] == 10
+    finally:
+        stop(b)
+
+
+def test_the_numbers_come_from_everything_the_bot_knows_of_her(clock, tmp_path):
+    """No number on the 达人名单 row: the 抖音号 linked to her (加好友 / 登记达人) is looked up; none anywhere: the
+    refusal says so and nothing is queued; a number another active creator has too is nobody's."""
+    b = copilot(clock, tmp_path, platform_no="")
+    try:
+        no = ask(b)
+        assert no == {"ok": False, "error": "不知道她的档位（达人名单、寄样单、加微信关联里都没有她的抖音号 / 小红书号），"
+                                            "不发选款链接：先在「达人名单」里给她填上抖音号（或者在合作单里关联），"
+                                            "再点「发选款链接」会先查她的档位"}
+        assert lookups(b) == []
+        link_her(b, "linked_dy_02")
+        assert "linked_dy_02" in ask(b)["error"]
+        assert [j["meta"]["account"] for j in lookups(b)] == ["linked_dy_02"]
+    finally:
+        stop(b)
+    b = copilot(clock, tmp_path)
+    try:
+        other = b.prm.register("wxid_other_creator", "小丽")
+        assert b.prm.store.add_creator_link(other["id"], ACCOUNT, source="console", now=clock.now)
+        assert "都没有她的抖音号" in ask(b)["error"] and lookups(b) == []
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("stopped, words, again", [
+    ({"verdict": "login", "exit_code": 77, "message": "[NOT_LOGGED_IN] 登录失效"}, "查档位时聚水潭登录失效", 120),
+    ({"verdict": "wall", "exit_code": 76, "message": "[RISK] 限流"}, "查档位时聚水潭限流或者要人机验证", 3600),
+    ({"verdict": "wrong_account", "exit_code": 79, "message": "[WRONG_ACCOUNT]"},
+     "worker 那台电脑登录的聚水潭不是它配的子账号", 120),
+    ({"verdict": "unavailable", "exit_code": None, "message": "没有配置聚水潭的命令行项目（platforms.jst）"},
+     "worker 那边查不了聚水潭：没有配置聚水潭的命令行项目（platforms.jst）", 120),
+    ({"verdict": "busy", "exit_code": None, "message": "平台命令行的锁一直没等到"}, "上次没查成：平台命令行的锁一直没等到", 120),
+])
+def test_a_stop_of_jushuitans_is_said_plainly_and_a_click_asks_again_later(clock, tmp_path, stopped, words, again):
+    b = copilot(clock, tmp_path)
+    try:
+        ask(b)
+        answer_lookup(b, stopped=stopped)
+        refused = ask(b)
+        assert refused["ok"] is False and refused["error"].startswith(f"不知道她的档位（{words}），不发选款链接：")
+        assert len(lookups(b)) == 1                                     # (not asked again at once)
+        clock.now += again
+        assert ask(b)["error"].startswith("还不知道她的档位：已经请 worker") and len(lookups(b)) == 2
+    finally:
+        stop(b)
+
+
+def test_not_in_the_daren_square_says_which_number_and_waits_an_hour(clock, tmp_path):
+    b = copilot(clock, tmp_path)
+    try:
+        ask(b)
+        answer_lookup(b, found=False)
+        assert ask(b)["error"] == (f"不知道她的档位（聚水潭的达人广场里查不到她的{WHO}），不发选款链接：核对她的号码（达人名单、"
+                                   "寄样单、加微信关联的）；改对了再点「发选款链接」，没改的一小时后再查")
+        clock.now += 600
+        assert "查不到" in ask(b)["error"] and len(lookups(b)) == 1
+        clock.now += sample_site.LOOKUP_RETRY_SEC
+        ask(b)
+        assert len(lookups(b)) == 2
+    finally:
+        stop(b)
+
+
+def test_an_old_worker_is_said_and_no_sales_data_is_no_link(clock, tmp_path):
+    b = copilot(clock, tmp_path)
+    try:
+        ask(b)
+        job = b.worker_takes()                                          # a worker from before the job kind
+        assert b.relay.finish(job["id"], {"ok": False, "text": "", "error": "任务里没有达人编号", "duration_s": 0})
+        b.relay.tick()
+        assert ask(b)["error"] == ("不知道她的档位（worker 还是旧版，不会查档位），不发选款链接：更新 worker 的代码并重启，"
+                                   "过两分钟再点「发选款链接」")
+        clock.now += sample_site.LOOKUP_AGAIN_SEC
+        ask(b)
+        answer_lookup(b, sales={"available": False, "label": "无数据"})
+        assert ask(b) == {"ok": False, "error": NO_SALES}
+    finally:
+        stop(b)
+
+
+def test_one_look_up_at_a_time_and_a_job_nobody_takes_is_said(clock, tmp_path):
+    b = copilot(clock, tmp_path)
+    try:
+        other = b.prm.register("wxid_other_creator", "小丽")
+        b.prm.creator_directory = lambda: [
+            {"wxid": CREATOR, "platform": "DY", "platform_no": ACCOUNT, "tier": "", "profile_checked_at": None},
+            {"wxid": other["wxid"], "platform": "DY", "platform_no": "other_dy_03", "tier": "",
+             "profile_checked_at": None}]
+        other_deal = b.prm.store.deal_of(other["id"])["id"]
+        ask(b)
+        assert b.prm.deal_action("site_link", {"deal_id": other_deal}) == {"ok": False, "error": sample_site.LOOKUP_OTHER}
+        clock.now += sample_site.LOOKUP_WAIT_SEC + 60
+        assert ask(b)["error"] == ("查档位的任务排了 6 分钟还没有结果（worker 不在线？）：worker 在线以后再点「发选款链接」")
+        assert len(lookups(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_a_late_answer_of_an_earlier_job_and_one_of_another_number_count_for_nothing(clock, tmp_path):
+    b = copilot(clock, tmp_path)
+    try:
+        ask(b)
+        first = b.worker_takes()
+        assert b.relay.finish(first["id"], {"ok": False, "text": "", "error": "出错了", "duration_s": 0})
+        b.relay.tick()
+        clock.now += sample_site.LOOKUP_AGAIN_SEC
+        ask(b)
+        second = b.worker_takes()
+        b.prm.sample_site.on_lookup({**first, "status": "done",
+                                     "result_text": json.dumps(lookup_answer(sales=band(2_000_000, "200w+")))},
+                                    first["meta"])
+        assert b.prm.store.creator_tier("DY", ACCOUNT)["tier"] == ""          # (the earlier job's)
+        b.finish(second["id"], lookup_answer(account="somebody_else", sales=band(2_000_000, "200w+")))
+        row = b.prm.store.creator_tier("DY", ACCOUNT)
+        assert row["tier"] == "" and row["verdict"] == "error" and "读不出来" in row["note"]
+    finally:
+        stop(b)
+
+
+def test_the_background_looks_one_creator_up_a_round_and_again_a_day_later(clock, tmp_path):
+    """sweep_tiers: at most one look-up every LOOKUP_GAP_SEC, none while one is in flight; a found 档位 is looked up
+    again after LOOKUP_FRESH_SEC; a stop that holds for everybody pauses it for an hour; off, or where the 达人名单
+    looks 档位 up itself, it queues nothing."""
+    b = copilot(clock, tmp_path)
+    try:
+        site = b.prm.sample_site
+        job_id = site.sweep_tiers()
+        assert job_id is not None and site.sweep_tiers() is None        # one in flight
+        answer_lookup(b, sales=band(50_000, "5w-10w"))
+        clock.now += sample_site.LOOKUP_GAP_SEC
+        assert site.sweep_tiers() is None                               # found today: not due
+        assert b.prm.sample_site.tier_of(party(b))["max"] == 3
+        clock.now += sample_site.LOOKUP_FRESH_SEC
+        assert site.sweep_tiers() is not None
+        answer_lookup(b, stopped={"verdict": "login", "exit_code": 77, "message": "登录失效"})
+        row = b.prm.store.creator_tier("DY", ACCOUNT)
+        assert row["tier"] == sample_site.TIER_THREE and row["verdict"] == "login"    # (the 档位 found stays a day)
+        clock.now += sample_site.LOOKUP_RETRY_SEC - 10
+        assert site.sweep_tiers() is None                               # paused: login holds for everybody
+        clock.now += 20
+        assert site.sweep_tiers() is not None
+    finally:
+        stop(b)
+    b = make(clock, tmp_path)                                           # switch off
+    b.prm.creator_directory = listed(profile_checked_at=None)
+    try:
+        clock.now += 3600
+        assert b.prm.sample_site.sweep_tiers() is None and lookups(b) == []
+        b.prm.tick()
+        assert lookups(b) == []
+    finally:
+        stop(b)
+    b = copilot(clock, tmp_path)
+    b.prm.tiers_looked_up = True                                        # the Mac's edge list looks them up itself
+    try:
+        clock.now += 3600
+        assert b.prm.sample_site.sweep_tiers() is None and lookups(b) == []
+        assert "达人名单还没查过她的档位" in ask(b)["error"]
+    finally:
+        stop(b)
+
+
+def test_the_admin_command_on_a_copilot_bot_starts_the_look_up_and_hides_her_number(clock, tmp_path):
+    b = make(clock, tmp_path, prm_sample_site_tiers="on", prm_wechat_commands="on")
+    b.prm.creator_directory = listed(profile_checked_at=None)
+    try:
+        said = b.prm.deal_commands.admin_command("选款链接 小美")()
+        assert said.startswith("小美：没派发选款链接：还不知道她的档位：已经请 worker 按她的抖音号 ")
+        assert ACCOUNT not in said and ACCOUNT[-4:] in said            # (the admin's chat shows the last 4 only)
+        assert len(lookups(b)) == 1
+    finally:
+        stop(b)

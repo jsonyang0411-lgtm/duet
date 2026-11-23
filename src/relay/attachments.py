@@ -47,6 +47,18 @@ def attachment_kind(msg: dict) -> str:
     return ""
 
 
+def picture_lookup(config, max_bytes: int = MAX_PICTURE_BYTES, thumbnail: bool = False) -> SimpleNamespace:
+    """The settings src/wechat/media.py ``find_recent_image_path`` finds a message's picture with: WECHAT_DATA_DIR,
+    IMAGE_VISION_LOOKBACK_SEC, at most ``max_bytes``, a thumbnail only with ``thumbnail`` (读聊天 takes one: it has no
+    screenshot to fall back on, WcdbBackend.chat_image)."""
+    return SimpleNamespace(
+        wechat_data_dir=str(getattr(config, "wechat_data_dir", "") or ""),
+        image_vision_max_bytes=int(max_bytes),
+        image_vision_lookback_sec=int(getattr(config, "image_vision_lookback_sec", 900) or 900),
+        image_allow_thumbnail=bool(thumbnail),
+    )
+
+
 def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
     """``(path, name, problem)``: the file on this PC and the name the Mac gets, or why not."""
     if "edge_files" in held.msg:
@@ -62,13 +74,8 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
         return str(path), name, ""
     if held.kind == "image":
         from ..wechat.media import find_recent_image_path
-        lookup = SimpleNamespace(
-            wechat_data_dir=str(getattr(config, "wechat_data_dir", "") or ""),
-            image_vision_max_bytes=MAX_PICTURE_BYTES,
-            image_vision_lookback_sec=int(getattr(config, "image_vision_lookback_sec", 900) or 900),
-            image_allow_thumbnail=False,         # a thumbnail is worse than the chat window's own picture
-        )
-        path = find_recent_image_path(lookup, [held.msg])
+        # (no thumbnail: one is worse than the chat window's own picture, the fallback below)
+        path = find_recent_image_path(picture_lookup(config), [held.msg])
         if path:
             logger.info("Relay picture %d: the picture file of the message (%s)", number, Path(path).name)
             return path, f"图片-{number}{Path(path).suffix.lower() or '.jpg'}", ""

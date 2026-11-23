@@ -249,6 +249,8 @@ class Bot:
         # 加百应达人微信 (PRM_FRIEND_ADD): its one add per confirmation goes through the admin handler's add_friend_checked
         # (the 添加好友 breaker) and waits while the auto-accept is paused; the admin's 待加达人 / 加达人 N / 不加达人 N
         self._wire_friend_adds(config, backend, admin_handler, prm)
+        # SEND_CONFIRM (src/wechat/send_confirm.py): a text that never showed in its chat is told to the admin
+        self._wire_send_confirm(config, backend, prm)
         admin_handler.set_status(lambda: self._status_lines(router, relay, prm, edge))
 
         # ── 6. Health monitor ───────────────────────────────────
@@ -547,6 +549,30 @@ class Bot:
             admin_handler.set_friend_add_answers(answers)
 
     @staticmethod
+    def _wire_send_confirm(config, backend, prm):
+        """SEND_CONFIRM (src/wechat/send_confirm.py): the backend's unconfirmed hook tells the admin's own chat, in one
+        line, of a text for anyone else that never showed (``UnshownTeller``: a PRM draft's by its number,
+        ``PrmService.unconfirmed_line``; anything else by the chat's name, ``backend.chat_name``), never sending it
+        again.  The admin's own chat's texts are sent again by the backend itself (it knows ADMIN_WXID and its send
+        path: a re-send is a send of its own, told to nobody as a new one).  Returns the teller, or None while the switch
+        is off or the backend does not read its sends back (only the WCDB backend does)."""
+        if getattr(config, "send_confirm", "off") != "on":
+            return None
+        setter = getattr(backend, "set_unconfirmed_hook", None)
+        if not callable(setter):
+            logger.info("SEND_CONFIRM: this WeChat backend does not read its sends back; nothing is confirmed")
+            return None
+        from .wechat.send_confirm import UnshownTeller
+        admin_ok = getattr(prm, "admin_chat_ok", None) if prm is not None else None
+        teller = UnshownTeller(str(getattr(config, "admin_wxid", "") or ""), backend.send_text,
+                               name_of=getattr(backend, "chat_name", None),
+                               draft_line=getattr(prm, "unconfirmed_line", None) if prm is not None else None,
+                               admin_ok=admin_ok)
+        # (ADMIN_WXID a registered creator's wxid, PRM says: never sent again there, nor told)
+        setter(teller.tell, admin_ok=admin_ok)
+        return teller
+
+    @staticmethod
     def _admin_notifier(config, backend):
         """``notify(text)`` for the auto-accept worker: a private message to the admin (ADMIN_WXID) through the
         backend's sender; without an admin or a sender, None (it is only logged)."""
@@ -566,6 +592,7 @@ class Bot:
 
         If its port cannot be opened the requests are still queued (the
         receipt then says the Mac is offline) and the error is in the log.
+        With CLAUDE_RELAY_READ_CHATS the backend is also its chat reader (``set_chat_reader``, 读聊天).
         """
         if getattr(config, "claude_relay", "off") != "on":
             return None
@@ -586,6 +613,11 @@ class Bot:
                 deal_help += friend_help
         relay = ClaudeRelay(config, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                             reserved=is_command, extra_help=RELAY_HELP + deal_help if is_command else "")
+        # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads chats through the backend; nothing while
+        # the switch is off or the backend has no readers
+        set_reader = getattr(relay, "set_chat_reader", None)
+        if callable(set_reader):
+            set_reader(backend)
         try:
             relay.start()
         except OSError:
@@ -654,7 +686,8 @@ class Bot:
     @staticmethod
     def _wire_prm_directory(prm, influencer_store) -> None:
         """The PRM's ``creator_directory``: the 达人名单 (src/influencer) rows that are on (wxid, 平台, 抖音号 / 小红书号, 平台
-        UID), by which a 抖音百应 private message is matched to a registered creator (PRM_BUYIN_SYNC_MIN).  Without the
+        UID), by which a 抖音百应 private message is matched to a registered creator (PRM_BUYIN_SYNC_MIN), and the 档位
+        looked up for each (tier, sales_label, profile_note, profile_checked_at: PRM_SAMPLE_SITE_TIERS).  Without the
         list (or the PRM) nothing is wired: only the ids the deals' verified 抖店 sample orders found are used."""
         if prm is None or influencer_store is None:
             return
@@ -662,7 +695,10 @@ class Bot:
 
         def directory() -> list:
             return [{"wxid": c["chat_id"], "platform": c.get("platform") or "", "platform_no": c.get("platform_no") or "",
-                     "platform_uid": c.get("platform_uid") or ""} for c in store.list_contacts() if c.get("enabled")]
+                     "platform_uid": c.get("platform_uid") or "", "tier": c.get("tier") or "",
+                     "sales_label": c.get("sales_label") or "", "profile_note": c.get("profile_note") or "",
+                     "profile_checked_at": c.get("profile_checked_at")}
+                    for c in store.list_contacts() if c.get("enabled")]
 
         prm.creator_directory = directory
 
@@ -728,6 +764,7 @@ class Bot:
             return None
         from .influencer.prm_bridge import PartyListSync
         sync = PartyListSync(influencer_store, prm)
+        prm.tiers_looked_up = True                 # (its background thread looks the 档位 up: PRM_SAMPLE_SITE_TIERS)
         refresh = prm.on_parties_changed
 
         def parties_changed() -> None:

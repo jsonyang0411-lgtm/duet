@@ -247,6 +247,43 @@ def test_a_huopan_is_asked_for_from_the_running_console_and_refused_while_stoppe
     assert stopped == {"ok": False, "error": "机器人没有运行（或没打开达人副驾驶），现在不能补发货盘"}
 
 
+def test_a_pick_links_tier_is_shown_and_used_from_the_running_console_and_not_while_stopped(running, tmp_path,
+                                                                                           monkeypatch):
+    """PRM_SAMPLE_SITE_TIERS (选款网站, 2026-11-18): with the site and the switch on, /api/prm's ``sample_site.tiers`` is
+    True and each deal has ``site_tier`` (her 档位 from the 达人名单, the 「发选款链接」 button's words); the click's answer
+    says the 档位 and how many hats; a 档位 with no link refuses at once.  Off, or the bot stopped: neither key."""
+    d = call("/api/prm")[1]
+    assert "site_tier" not in d["parties"][0]["deal"]
+    site = running.prm.sample_site
+    site._sec, site._tiers = 300, True                              # (PRM_SAMPLE_SITE_MIN=5, PRM_SAMPLE_SITE_TIERS=on)
+    rows = [{"wxid": CREATOR, "platform": "DY", "platform_no": "xiaomei_dy01", "platform_uid": "", "tier": "无销售数据",
+             "sales_label": "", "profile_note": "", "profile_checked_at": 1761400000.0}]
+    running.prm.creator_directory = lambda: [dict(r) for r in rows]
+    running.prm.tiers_looked_up = True
+    d = call("/api/prm")[1]
+    assert d["sample_site"]["tiers"] is True
+    deal = d["parties"][0]["deal"]
+    assert deal["site_tier"]["max"] == 0 and "无销售数据" in deal["site_tier"]["why"]
+    [waiting] = d["pending"]
+    assert call("/api/prm/packets", "POST", {"id": waiting["id"], "action": "drop"})[1]["ok"] is True
+    refused = call("/api/prm/deals", "POST", {"action": "site_link", "deal_id": deal["id"]})[1]
+    assert refused == {"ok": False, "error": deal["site_tier"]["why"]}
+    rows[0]["tier"] = "不限"
+    deal = call("/api/prm")[1]["parties"][0]["deal"]
+    assert (deal["site_tier"]["tier"], deal["site_tier"]["max"]) == ("不限", 10)
+    answer = call("/api/prm/deals", "POST", {"action": "site_link", "deal_id": deal["id"]})[1]
+    assert answer["ok"] is True and (answer["tier"], answer["max"]) == ("不限", 10)
+    assert answer["say"] == deal["site_tier"]["say"] and "开不开专场、哪天播" in answer["say"]
+    running.relay._clock.now += SETTLE_SEC + 1
+    assert running.relay.next_job(0, ("prm",))["meta"]["site_link"]["max"] == 10
+    server.register_prm(None)                                       # the bot stopped
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PRM_DB", raising=False)
+    assert call("/api/prm/parties", "POST", {"action": "add", "wxid": CREATOR, "name": "小美"})[1]["ok"] is True
+    stopped = call("/api/prm")[1]
+    assert "sample_site" not in stopped and "site_tier" not in stopped["parties"][0]["deal"]
+
+
 def raw_call(path, method="GET", headers=None):
     """A request whose answer need not be JSON: ``(status, its headers by lower-case name, body bytes)``."""
     _, sock = _build_handler(path, method=method, headers=headers)
@@ -699,6 +736,25 @@ def test_auto_mode_is_kept_for_the_next_start_while_the_bot_is_stopped(tmp_path,
     assert call("/api/prm/auto", "POST", {"on": "off"})[1]["ok"] is False
     assert call("/api/prm/auto", "POST", {"on": False})[1]["auto_mode"]["on"] is False
     assert call("/api/prm")[1]["auto_mode"]["on"] is False
+
+
+# ── PRM_GROUP_KEEP_COPILOT: a line by hand in a group takes nothing over ───────
+
+def test_group_keep_copilot_is_shown_running_and_stopped(running, tmp_path, monkeypatch):
+    """群里亲手回话不转人工接管 (2026-11-17): ``group_keep_copilot`` of /api/prm (the deal's 「谁来回复」 hint): the running
+    service's switch (a config object without it: off), and .env's while the bot is stopped."""
+    assert call("/api/prm")[1]["group_keep_copilot"] is False
+    running.prm._group_keep_copilot = True                         # (PRM_GROUP_KEEP_COPILOT=on)
+    assert call("/api/prm")[1]["group_keep_copilot"] is True
+    server.register_prm(None)                                       # the bot stopped
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PRM_DB", raising=False)
+    monkeypatch.delenv("PRM_GROUP_KEEP_COPILOT", raising=False)
+    assert call("/api/prm")[1]["group_keep_copilot"] is False
+    monkeypatch.setenv("PRM_GROUP_KEEP_COPILOT", "on")
+    assert call("/api/prm")[1]["group_keep_copilot"] is True        # as .env says (the next start)
+    assert call("/api/prm/parties", "POST", {"action": "add", "wxid": CREATOR, "name": "小美"})[1]["ok"] is True
+    assert call("/api/prm")[1]["group_keep_copilot"] is True        # (with a database too)
 
 
 # ── PRM_AUTO_REGISTER: new friends the bot registered ─────────────────────────
@@ -1239,6 +1295,42 @@ def test_the_boss_group_pick_is_shown_running_and_stopped_only_with_her_side(tmp
         for key, value in env.items():
             monkeypatch.setenv(key, value)
         assert call("/api/prm")[1]["boss_groups"].get("pick") is want, env
+
+
+def test_the_groups_auto_all_flag_is_shown_running_and_stopped_only_with_what_it_needs(tmp_path, monkeypatch):
+    """没有登记达人的群也自己接手 (2026-11-18): GET /api/prm's ``boss_groups`` has ``auto_all`` True only with
+    PRM_GROUPS_AUTO_ALL, PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE on and not on the Mac's edge side, from the running
+    bot and from .env while it is stopped (PRM_BOSS_GROUPS on or off: it is no boss-group switch); no key otherwise."""
+    clock = Clock()
+    for link, side, backend, want in (("on", "on", "wcdb", True), ("on", "off", "wcdb", None),
+                                      ("off", "on", "wcdb", None), ("on", "on", "edge", None)):
+        cfg = SimpleNamespace(claude_relay="on", claude_relay_token="t" * 32, claude_relay_host="127.0.0.1",
+                              claude_relay_port=0, claude_relay_prefix="cc", claude_relay_wxids=[],
+                              claude_relay_db=":memory:", claude_relay_max_chars=1500, admin_wxid="wxid_admin",
+                              prm_copilot="on", prm_db=":memory:", prm_boss_groups="off", prm_group_with="老板测试",
+                              prm_groups_auto_all="on", prm_groups_auto_link=link, prm_group_her_side=side,
+                              wechat_backend=backend)
+        relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=clock, files_dir=tmp_path / "relay")
+        prm = PrmService(cfg, relay, store=PrmStore(":memory:"), clock=clock, send=lambda c, t: True)
+        server.register_prm(prm)
+        try:
+            assert call("/api/prm")[1]["boss_groups"].get("auto_all") is want, (link, side, backend)
+        finally:
+            server.register_prm(None)
+            relay.stop()
+    monkeypatch.chdir(tmp_path)                                    # the bot stopped
+    monkeypatch.delenv("PRM_DB", raising=False)
+    for env, want in (({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on"}, True),
+                      ({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "off"}, None),
+                      ({"PRM_GROUPS_AUTO_LINK": "off", "PRM_GROUP_HER_SIDE": "on"}, None),
+                      ({"PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on", "WECHAT_BACKEND": "edge"}, None),
+                      ({"PRM_GROUPS_AUTO_ALL": "off", "PRM_GROUPS_AUTO_LINK": "on", "PRM_GROUP_HER_SIDE": "on"}, None)):
+        monkeypatch.setenv("PRM_COPILOT", "on")
+        monkeypatch.setenv("PRM_GROUPS_AUTO_ALL", "on")
+        monkeypatch.delenv("WECHAT_BACKEND", raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        assert call("/api/prm")[1]["boss_groups"].get("auto_all") is want, env
 
 
 def test_a_deals_sample_order_and_its_packages_are_shown_running_and_stopped(tmp_path, monkeypatch):

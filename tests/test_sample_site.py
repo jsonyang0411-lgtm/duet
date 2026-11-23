@@ -31,7 +31,7 @@ from sample_site.forms import MESSAGES, PROVINCES, mask_receiver, normalise_phon
 from sample_site.security import safe_path, scrub
 
 from sample_site_fakes import (TOKEN, Client, checked_picks, details, fake_catalogue, hidden_fields,
-                               key_of, png_bytes, upload_fake_catalogue, visible_text)
+                               huopan_catalogue, key_of, png_bytes, upload_fake_catalogue, visible_text)
 
 SITE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_site")
 DAY = 86400.0
@@ -319,6 +319,7 @@ def test_catalog_replace_and_read_back(shop):
     assert got["ok"] and got["version"] == 1 and isinstance(got["updated_at"], float)
     assert [s["code"] for s in got["styles"]] == ["T1001", "T1002", "T1003"]
     assert got["styles"][0]["desc"] == "软顶，可折叠" and "desc" not in got["styles"][1]
+    assert not any("images" in s for s in got["styles"])  # (a catalogue without extra pictures stays as it was)
     again = shop.api("PUT", "catalog", {"styles": got["styles"]})
     assert again.json() == {"ok": True, "version": 2, "styles": 3, "skus": 7}
     status = shop.api("GET", "status").json()
@@ -357,6 +358,10 @@ def _bad_catalogues(keys):
         ("dup-sku", variant(lambda b: b["styles"][2]["colours"][0]["sizes"][0].update(sku="T1001A-F"))),
         ("bad-image", variant(lambda b: b["styles"][0]["colours"][0].update(image="cat.jpg"))),
         ("dup-colour", variant(lambda b: b["styles"][0]["colours"][1].update(name="黑色"))),
+        ("images-not-a-list", variant(lambda b: b["styles"][0].update(images=keys["a"]))),
+        ("too-many-images", variant(lambda b: b["styles"][0].update(images=["%032x" % i for i in range(9)]))),
+        ("bad-extra-image", variant(lambda b: b["styles"][0].update(images=["cat.jpg"]))),
+        ("same-extra-twice", variant(lambda b: b["styles"][0].update(images=[keys["b"], keys["b"]]))),
     ]
 
 
@@ -372,6 +377,102 @@ def test_catalog_rejects_pictures_not_uploaded(shop):
     body = fake_catalogue(dict(shop.keys, e="e" * 32))
     resp = shop.api("PUT", "catalog", body)
     assert resp.code == 400 and resp.json()["error"] == "unknown_image"
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = ["f" * 32]
+    resp = shop.api("PUT", "catalog", body)
+    assert resp.code == 400 and resp.json()["error"] == "unknown_image"
+    assert shop.api("GET", "catalog").json()["version"] == 1
+
+
+def test_a_style_shows_its_extra_pictures_whole_after_its_colours(shop):
+    model, flat = png_bytes((200, 180, 160), 12), png_bytes((90, 90, 90), 10)
+    for data in (model, flat):
+        _put_image(shop, key_of(data), data)
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["images"] = [key_of(model), shop.keys["a"], key_of(flat)]   # a colour's own is not shown twice
+    assert shop.api("PUT", "catalog", body).code == 200
+    got = shop.api("GET", "catalog").json()["styles"]
+    assert got[0]["images"] == [key_of(model), shop.keys["a"], key_of(flat)] and "images" not in got[1]
+    page = shop.get(path_of(new_link(shop))).text
+    card = page.split('data-style="T1001"')[1].split("</article>")[0]
+    assert re.findall(r'<img class="ph-img" src="/img/([0-9a-f]{32})"', card) == [
+        shop.keys["a"], shop.keys["b"], key_of(model), key_of(flat)]
+    assert re.findall(r'alt="([^"]*)"', card) == ["测试渔夫帽 黑色", "测试渔夫帽 米白", "测试渔夫帽", "测试渔夫帽"]
+    assert 'data-gallery role="group" tabindex="0" aria-label="测试渔夫帽的图片"' in card   # a tap / Enter: the next one
+    assert re.findall(r'<button type="button" class="nav nav-(\w+)" data-photo="(\w+)" aria-label="([^"]*)"></button>',
+                      card) == [("prev", "prev", "上一张"), ("next", "next", "下一张")]    # 「‹」「›」 (with a mouse)
+    assert re.findall(r'<button type="button" aria-label="([^"]*)"></button>', card) == [
+        "第 1 张图", "第 2 张图", "第 3 张图", "第 4 张图"]
+    one = page.split('data-style="T1003"')[1].split("</article>")[0]
+    assert one.count('class="ph-img"') == 1 and '<div class="strip" data-dots></div>' in one  # the strip, empty
+    assert "tabindex" not in one and "data-photo" not in one
+    many = []
+    for n in range(8):
+        data = png_bytes((10 + 25 * n, 30, 200 - 20 * n), 9)
+        _put_image(shop, key_of(data), data)
+        many.append(key_of(data))
+    body["styles"][1]["images"] = many                                     # 2 colours + 8: more than 8 pictures
+    assert shop.api("PUT", "catalog", body).code == 200
+    card = shop.get(path_of(new_link(shop))).text.split('data-style="T1002"')[1].split("</article>")[0]
+    assert card.count('class="ph-img"') == 10 and '<span class="counter" data-counter>1/10</span>' in card
+    assert "第 1 张图" not in card                                           # a counter instead of dots
+    assert {key_of(model), key_of(flat)} <= set(shop.api("GET", "images").json()["keys"])
+    del body["styles"][0]["images"]
+    assert shop.api("PUT", "catalog", body).code == 200                          # no style keeps them: pruned
+    assert not {key_of(model), key_of(flat)} & set(shop.api("GET", "images").json()["keys"])
+
+
+def test_a_huopan_catalogue_shows_each_number_its_groups_and_the_search_box(shop):
+    """A catalogue made from the 货盘: each style has its number (「货盘 05」, the 上新 ones 「上新 25」, ``data-no``),
+    the groups come under their headings in the catalogue's order, the search box is there (``hidden`` till
+    huopan.js shows it; outside the form, never submitted) and the page links huopan.css / huopan.js.  The same page
+    of a catalogue without numbers has none of it: not a byte of the page changes (the fake catalogue's page)."""
+    plain = shop.get(path_of(new_link(shop))).text
+    for word in ("huopan", "data-no", "hp-no", "data-find", "data-grp", "货盘"):
+        assert word not in plain
+    assert plain.count('<div class="cards">') == 1
+    assert shop.api("PUT", "catalog", huopan_catalogue(shop.keys)).code == 200
+    got = shop.api("GET", "catalog").json()["styles"]
+    assert [(s.get("no"), s.get("group")) for s in got] == [(2, None), (5, None), (25, "上新")]
+    page = shop.get(path_of(new_link(shop))).text
+    assert re.findall(r'<article class="card" data-card data-style="(\w+)" data-no="(\d+)"', page) == [
+        ("T1001", "2"), ("T1002", "5"), ("T1003", "25")]
+    assert re.findall(r'<p class="hp-no">([^<]*)</p><h3 class="nm" id="s\d">([^<]*)</h3>', page) == [
+        ("货盘 02", "测试渔夫帽"), ("货盘 05", "测试棒球帽"), ("上新 25", "测试贝雷帽")]
+    assert re.findall(r'<div class="hp-grp" data-grp><h2 class="grp">([^<]*)</h2><div class="cards">'
+                      r'<article class="card" data-card data-style="(\w+)"', page) == [("货盘", "T1001"), ("上新", "T1003")]
+    box = page.split('<div class="find" data-find hidden>')[1].split("</section>")[0]
+    assert '<input id="find-q" type="search"' in box and "name=" not in box.split("</div></div>")[0]
+    assert 'placeholder="输入序号或款名，比如 5"' in box and 'data-find-clear aria-label="清空" hidden' in box
+    assert page.index("data-find") < page.index('id="pickform"')                # (Enter in it submits nothing)
+    assert '<link rel="stylesheet" href="%s">' % shop.app.static_urls["huopan_css"] in page
+    assert '<script src="%s" defer></script>' % shop.app.static_urls["huopan_js"] in page
+    for asset in ("huopan_css", "huopan_js"):
+        assert shop.get(shop.app.static_urls[asset]).code == 200
+    numbered = huopan_catalogue(shop.keys)
+    for style in numbered["styles"]:
+        style.pop("group", None)                                             # numbers without groups: one list
+    assert shop.api("PUT", "catalog", numbered).code == 200
+    page = shop.get(path_of(new_link(shop))).text
+    assert "data-grp" not in page and page.count('<div class="cards">') == 1 and "货盘 25" in page
+    assert "data-find" in page
+    # a submission's snapshot and her pages after it stay as they were
+    sub = submit(shop, path_of(new_link(shop, ref="deal:9")), ["T1003A-F"])
+    assert sub.code in (200, 303)
+    item = [s for s in pull(shop) if s["ref"] == "deal:9"][0]["items"][0]
+    assert set(item) == {"sku", "style", "style_name", "colour", "size", "image"}
+
+
+def test_catalog_numbers_and_groups_are_checked(shop):
+    good = huopan_catalogue(shop.keys)
+    for label, change in (("zero", {"no": 0}), ("too-big", {"no": 1000}), ("text", {"no": "5"}),
+                          ("bool", {"no": True}), ("float", {"no": 5.0}), ("dup", {"no": 5}),
+                          ("long-group", {"group": "上" * 13}), ("control-group", {"group": "上\x07新"}),
+                          ("group-not-text", {"group": 3})):
+        body = json.loads(json.dumps(good))
+        body["styles"][0].update(change)
+        resp = shop.api("PUT", "catalog", body)
+        assert resp.code == 400 and resp.json()["error"] == "invalid_catalog", label
     assert shop.api("GET", "catalog").json()["version"] == 1
 
 
@@ -481,8 +582,11 @@ def test_full_personal_flow(shop):
     page = shop.get(path)
     assert page.code == 200 and page.header("Cache-Control") == "no-store"
     text = visible_text(page.text)
-    assert "最多选 2 顶" in text and "老师您好" in text
+    assert 'data-max="2"' in page.text and "老师您好" in text and "最多选" not in text  # the bar counts to the cap
     assert "测试渔夫帽" in text and "测试棒球帽" in text and "软顶，可折叠" in text
+    assert pages.TEXT["privacy"] in text  # said where she types the receiver
+    assert '<article class="card" data-card data-style="T1001" data-first="0" aria-labelledby="s1">' in page.text
+    assert '<h3 class="nm" id="s1">测试渔夫帽</h3>' in page.text and page.text.count('aria-pressed="false"') == 3
     assert 'action="%s"' % path in page.text
     assert 'loading="lazy"' in page.text and 'width="8" height="8"' in page.text
     assert "f-account" not in page.text  # not asked on this link
@@ -491,7 +595,7 @@ def test_full_personal_flow(shop):
     ctext = visible_text(confirm.text)
     assert "请核对一下" in ctext and "米白 · 均码" in ctext and "藏青 · L" in ctext
     assert "13800000000" in ctext and "浙江省杭州市西湖区测试路 1 号" in ctext
-    assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in ctext
+    assert pages.TEXT["privacy"] not in ctext and "确认无误" not in ctext
     assert shop.api("GET", "status").json()["submissions"]["new"] == 0  # nothing saved yet
     done = shop.post_form(path, hidden_fields(confirm.text) + [("action", "submit")])
     assert done.code == 303 and done.header("Location") == path
@@ -533,6 +637,8 @@ def test_validation_errors_keep_what_was_typed(shop):
     assert 'value="小美同学"' in resp.text and 'value="12345"' in resp.text
     assert checked_picks(resp.text) == ["T1001A-F"]
     assert 'data-start="details"' in resp.text
+    # the first field with an error takes the focus (the page also works without JS)
+    assert resp.text.count(" autofocus") == 1 and re.search(r'id="f-phone" [^>]* autofocus', resp.text)
     assert db_rows(shop.app, "SELECT COUNT(*) FROM submissions")[0][0] == 0
 
 
@@ -576,7 +682,7 @@ def test_pick_rules(shop, picks, message):
     resp = review(shop, path_of(new_link(shop)), picks)
     assert "确认提交" not in resp.text
     assert message in visible_text(resp.text)
-    assert 'data-start="pick"' in resp.text
+    assert 'data-start="pick"' in resp.text and " autofocus" not in resp.text  # the error is at the top
 
 
 def test_account_asked_and_checked(shop):
@@ -873,6 +979,11 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
         _assert_clean(literal, "site.js MSG")
     for literal in re.findall(r"'([^'\n]*[一-鿿][^'\n]*)'", js):
         _assert_clean(literal, "site.js string")
+    with open(os.path.join(SITE_DIR, "static", "huopan.js"), encoding="utf-8") as fh:
+        js = fh.read()
+    msg_block = re.search(r"var MSG = \{(.*?)\};", js, re.S).group(1)
+    for literal in re.findall(r"'([^']*)'", msg_block):
+        _assert_clean(literal, "huopan.js MSG")
 
     rendered = {}
     personal = new_link(shop, ask_account=True)
@@ -921,6 +1032,9 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
                                        content_type="application/x-www-form-urlencoded")
     empty = Client(make_app(db_path=os.path.join(os.path.dirname(shop.app.config.db_path), "c.db")))
     rendered["empty"] = empty.get(path_of(new_link(empty)))
+    numbered = Client(make_app(db_path=os.path.join(os.path.dirname(shop.app.config.db_path), "h.db")))
+    upload_fake_catalogue(numbered, huopan=True)
+    rendered["huopan"] = numbered.get(path_of(new_link(numbered)))
     expected = {"choice": (200, "替另一位老师填写"), "duplicate": (200, "已收到您的选款"),
                 "refill": (200, "请再填一次"), "per_client": (429, "提交的次数有点多了"),
                 "slow": (408, "网络有点慢")}
@@ -932,8 +1046,10 @@ def test_forbidden_words_in_every_creator_text(shop, clock, make_app):
         _assert_clean(text, name)
     for name in ("pick", "confirm", "summary", "locked", "general", "child"):
         assert "老师" in visible_text(rendered[name].text) or "您" in visible_text(rendered[name].text), name
-    for name in ("pick", "errors", "confirm", "general"):
-        assert "您填的收货信息只用于这次样品的寄出，我们会妥善保管。" in visible_text(rendered[name].text), name
+    for name in ("pick", "errors", "general"):
+        assert pages.TEXT["privacy"] in visible_text(rendered[name].text), name
+    assert 'id="pickform"' not in rendered["empty"].text and "款式正在整理中" in rendered["empty"].text
+    assert "这里只显示手机尾号和所在城市" in visible_text(rendered["summary"].text)
 
 
 def test_hostile_input_is_escaped(shop):
@@ -1383,6 +1499,47 @@ def test_failed_commit_leaves_the_connection_usable(app):
     app.store.set_meta("after", "ok")
     assert app.store.meta("after") == "ok"
     assert Client(app).api("POST", "links", {"ref": "deal:after"}).code == 200
+
+
+def test_a_cursor_never_outlives_the_lock_it_was_given_under(app, shop):
+    """2026-11-18: the site crashed (SIGSEGV in sqlite3_step) when a page asked for its 68 pictures in parallel under
+    macOS's own Python, whose SQLite is built in multi-thread mode: the cursor a read handed out was still open when
+    its block ended, and was reset by the garbage collector outside the lock while another thread stepped a statement
+    on the same connection.  A cursor is now closed before the lock is let go, after a read, a write and a failed write."""
+    store = app.store
+    with store.read() as cur:
+        assert cur.execute("SELECT count(*) FROM images").fetchone()[0] >= 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    with store.tx() as cur:
+        cur.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('cursor-test', '1')")
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    with pytest.raises(ZeroDivisionError):
+        with store.tx() as cur:
+            cur.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('cursor-test', '2')")
+            1 / 0
+    with pytest.raises(sqlite3.ProgrammingError):
+        cur.execute("SELECT 1")
+    assert store.meta("cursor-test") == "1" and not store._conn.in_transaction
+    # every picture asked for from many threads at once, as a browser does: all answered, the store still works
+    keys = store.image_keys()
+    assert keys
+    seen, errors = [], []
+
+    def ask(key):
+        try:
+            seen.append(len(store.get_image(key)[1]) > 0)
+        except Exception as exc:            # pragma: no cover - the failure this test is about
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=ask, args=(k,)) for k in keys * 40]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == [] and len(seen) == len(keys) * 40 and all(seen)
+    assert store.image_keys() == keys
 
 
 def test_cookie_secure_except_on_a_loopback_host(shop):

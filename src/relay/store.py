@@ -43,7 +43,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,16 @@ FINAL_STATES = ("done", "failed", "cancelled", "lost")
 ADMIN = "admin"             # an allowed person's cc task
 PRM = "prm"                 # a registered creator's messages, for a draft (src/prm)
 KINDS = (ADMIN, PRM)
+
+
+def _meta_of(text) -> dict:
+    """A job's ``meta`` column as a dict ({} when it is none or no JSON object)."""
+    try:
+        value = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS relay_jobs (
@@ -211,29 +221,54 @@ class RelayStore:
             return job_id
 
     def append_pending(self, chat_id: str, kind: str, text: str, files: tuple = (),
-                       ready_at: Optional[float] = None) -> Optional[int]:
+                       ready_at: Optional[float] = None,
+                       meta: Optional[Callable[[dict], dict]] = None) -> Optional[int]:
         """Add ``text`` (and ``files``) to this chat's newest job of ``kind`` that no worker
         has taken yet, and hold it until ``ready_at``; None when there is no such job.
+        ``meta``: the job's meta becomes ``meta(its meta)`` in the same step (src/prm's
+        PRM_GROUP_SETTLE_SEC: what a later line of hers would have told a job of its own).
 
         One step under the lock: the job is either still queued and gets the text, or a
         worker took it first and the caller makes a follow-up or a new job instead.
         """
         with self._tx():
             row = self._conn.execute(
-                "SELECT id, text FROM relay_jobs WHERE chat_id = ? AND kind = ? AND status = 'pending'"
+                "SELECT id, text, meta FROM relay_jobs WHERE chat_id = ? AND kind = ? AND status = 'pending'"
                 " AND input_closed = 0 ORDER BY id DESC LIMIT 1", (chat_id, kind),
             ).fetchone()
             if row is None:
                 return None
             joined = f"{row['text']}\n{text}" if row["text"] and text else (row["text"] or text)
-            self._conn.execute("UPDATE relay_jobs SET text = ?, ready_at = ? WHERE id = ?",
-                               (joined, ready_at, row["id"]))
+            if meta is None:
+                self._conn.execute("UPDATE relay_jobs SET text = ?, ready_at = ? WHERE id = ?",
+                                   (joined, ready_at, row["id"]))
+            else:
+                self._conn.execute("UPDATE relay_jobs SET text = ?, ready_at = ?, meta = ? WHERE id = ?",
+                                   (joined, ready_at, json.dumps(meta(_meta_of(row["meta"])), ensure_ascii=False),
+                                    row["id"]))
             self._conn.executemany(
                 "INSERT INTO relay_files (job_id, name, path, size) VALUES (?, ?, ?, ?)",
                 [(row["id"], name, path, int(size)) for name, path, size in files],
             )
             self._conn.commit()
             return int(row["id"])
+
+    def edit_pending_meta(self, job_id: int, edit: Callable[[dict], Optional[dict]]) -> bool:
+        """The meta of a job no worker has taken yet becomes ``edit(its meta)`` (None: left as it is), in one step
+        under the lock (src/prm's PRM_GROUP_SETTLE_SEC: a group's lines said while her job waits for a quiet moment).
+        True when it changed; False when a worker took the job first (or it is gone)."""
+        with self._tx():
+            row = self._conn.execute("SELECT meta FROM relay_jobs WHERE id = ? AND status = 'pending'",
+                                     (int(job_id),)).fetchone()
+            if row is None:
+                return False
+            new = edit(_meta_of(row["meta"]))
+            if new is None:
+                return False
+            self._conn.execute("UPDATE relay_jobs SET meta = ? WHERE id = ? AND status = 'pending'",
+                               (json.dumps(new, ensure_ascii=False), int(job_id)))
+            self._conn.commit()
+            return True
 
     def get(self, job_id: int) -> Optional[dict]:
         with self._tx():

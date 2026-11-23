@@ -1,0 +1,255 @@
+# Windows 单机 worker：装法、自检、切换和退回
+
+2026-11-18 · 分支 `win-worker`。这份是给在 Windows 电脑上动手的人看的。代码是在 Mac 上写、在 Mac 上模拟测过的（`tests/test_worker_windows.py`），**还没有在 Windows 上真跑过**：第三节的清单要在那台电脑上照着跑一遍。
+
+## 一、两条路，同一份代码
+
+| | 旧路径（不变，出问题时退回来） | 新路径 |
+|---|---|---|
+| worker 在哪 | Mac（`start-prm-worker.command`） | 和机器人同一台 Windows 电脑（`start-prm-worker.cmd`） |
+| 草稿谁写 | Claude（`prm_provider` 不写或 `enabled: false`） | DeepSeek `deepseek-flash`（`prm_provider.enabled: true`） |
+| cc 任务 | Mac 上的 Claude | 不在 Windows 上做：cc 任务留给 Mac 的 `start-admin-worker.command`（或者不开） |
+
+- **同一时间只能有一个写草稿的 worker（`--kinds prm`）在接任务。** 案卷、执行台账、邀约台账、对图记忆都是 worker 那台电脑上的本地文件，两台一起接就各记各的，切换步骤见第四节。
+- 两件事可以分开换：DeepSeek 也可以先在 Mac 上开（Mac 的 config.json 里打开 `prm_provider`），worker 搬到 Windows 时也可以先用 Claude（Windows 上有 Claude 的登录时）。分析报告的建议是一次只换一样。
+- 机器人要先更新到这个分支（EXE 重新打包）：它认草稿上的 `hold`，DeepSeek 写的、她发了图片的草稿才会一律等人（第二节第 4 条）。换 EXE 前后要对的几样见第二节第 5 条。
+
+## 二、在 Windows 上装起来
+
+### 1. 先装好这些
+
+| 东西 | 要求 | 怎么看装好了 |
+|---|---|---|
+| Python | 3.12（python.org 的安装包，勾上 Add python.exe to PATH） | `python --version` |
+| Git for Windows | 带 Git Bash（Claude Code 用它跑钩子） | `"C:\Program Files\Git\bin\bash.exe" --version`；装在别处就设环境变量 `CLAUDE_CODE_GIT_BASH_PATH` 指向 bash.exe |
+| Claude Code | 和测过的一样（2.1.327）；关掉自动更新，版本钉住 | 找到 `claude.exe`：npm 装的在 `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe` |
+| Node | 22 以上（平台命令行要） | `node --version` |
+| 平台命令行 | douyin-engineering、jushuitan-engineering…（和 Mac 上一样的版本）、调试 Chrome 登录好 | 它们的 README；在 Windows 上是第一次跑。退样单（`jst.return_order`，2026-11-20）要 jushuitan-engineering 有 `return-create` / `returns`：`node bin\jst.mjs return-create --help` 有说明；旧的预览说「聚水潭命令行太旧」、什么都不建 |
+| 帽子图库、手卡技能 | 只在 Windows 上打开 `PRM_DRAFT_CONTEXT` / `PRM_HANDCARDS` 时要 | venv 的 Python 在 `venv\Scripts\python.exe` |
+
+- 仓库：`git clone` 后切到这个分支（不要放在 OneDrive 同步的文件夹里）。
+- 业务资料目录 `prm_workspace`：放在本机硬盘上，比如 `C:\Users\<你>\prm_workspace`。不能在代码仓库里，不能在 OneDrive 里（同步占位文件是「重解析点」，守卫一律当成链接拒绝），`kb\`、`deals\`、`assets\`、`inbox\` 要是真的文件夹（不能是目录联接 `mklink /J`）。
+
+### 2. 配置 `%USERPROFILE%\.claude-relay\config.json`
+
+照 `tools\claude_relay\config.example.json` 写。路径里用 `/` 最省事（`\` 要写成 `\\`）。和 Mac 上不同的几项：
+
+```json
+{
+  "relay_url": "http://127.0.0.1:8790",
+  "token_file": "C:/Users/<你>/.claude-relay/token",
+  "claude_bin": "C:/Users/<你>/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+  "prm_workspace": "C:/Users/<你>/prm_workspace",
+  "prm_model": "",
+  "prm_timeout_min": 10,
+  "platforms": { "dy": "C:/Users/<你>/douyin-engineering", "jst": "C:/Users/<你>/jushuitan-engineering" },
+  "prm_provider": {
+    "enabled": true,
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "key_file": "C:/Users/<你>/.claude-relay/deepseek.key",
+    "model": "deepseek-flash[1m]",
+    "small_model": "deepseek-flash",
+    "config_dir": "C:/Users/<你>/.claude-relay/claude-deepseek"
+  }
+}
+```
+
+- `relay_url`：机器人在同一台电脑上，用本机地址；token 和 Windows `.env` 的 `CLAUDE_RELAY_TOKEN` 一样。
+- `claude_bin` 可以不写（worker 自己找 `claude.exe`），写的话一定是 `.exe`：写成 `claude.cmd` 时 worker 会说该写哪个。
+- 用记事本存这些文件没关系：开头带不带 BOM 都认。
+- Mac 的 config.json 里别的设置（`platforms` 的店铺号、`sample_site`、`draft_context`、`products_sync_hours`…）照抄，只改路径。
+
+### 3. DeepSeek 的密钥文件
+
+- 新建 `%USERPROFILE%\.claude-relay\deepseek.key`，第一行只有密钥（用记事本粘贴、保存；不要在命令行里敲密钥：PowerShell 会记进历史）。
+- 不要放进仓库，不要发在聊天里，不要从 Mac 拷过来：在这台电脑上重新建一份。
+- 密钥只进草稿任务 claude 的环境，不进 config.json、命令行、日志；`--check` 只说文件找没找到。
+
+### 4. 启动、停、重启
+
+- 启动：双击 `tools\claude_relay\start-prm-worker.cmd`。它在一个窗口里跑 `python -X utf8 tools\claude_relay\worker.py --stay-awake --kinds prm`，崩了 30 秒后自己再起。python 不在 PATH 上时，先把环境变量 `WEBOT_PYTHON` 设成 python.exe 的完整路径。
+- 开机自己起：Win+R 输入 `shell:startup`，把 `start-prm-worker.cmd` 的快捷方式放进去（登录以后打开窗口，和 Mac 的「登录项」一样）。不要做成「不管用户是否登录都要运行」的计划任务：那样没有窗口，Ctrl+C 停不了，而且看不到它在干什么。
+- 停：在窗口里按 Ctrl+C，worker 做完手上的任务再退出，窗口问 `Terminate batch job (Y/N)?` 时按 Y。**不要直接关窗口**：Windows 上关窗口会把手上的任务切断（Mac 上关窗口会先收尾）。
+- 换了代码要重启（和 Mac 的 `kill -USR1` 一样：做完手上的任务、不接新的、同一个窗口里用新代码再起来）：
+  - 命令提示符：`type nul > "%USERPROFILE%\.claude-relay\restart-prm"`
+  - Git Bash：`touch ~/.claude-relay/restart-prm`
+  - `restart` 这个文件名是这台电脑上的所有 worker，`restart-prm` / `restart-admin` 只是那一种。Mac 上也能这样用。
+- 不睡眠：`--stay-awake` 让 Windows 在 worker 运行时不进睡眠。笔记本还要在电源设置里把「合上盖子」设成「不采取任何操作」；锁屏不影响 worker（机器人发微信要不锁屏，那是机器人的事）。
+- 日志：`%USERPROFILE%\.claude-relay\worker-prm.log`；每个草稿任务的完整输出在 `logs\prm\`（7 天），守卫拒绝的记录在 `logs\prm\guard.log`。
+
+### 5. 换机器人的 EXE
+
+worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.exe` 要是开的是另一个（空的）数据库，合作单就从 1 号重新编，worker 会把别的达人的事写进原来 1 号、2 号…那几位达人的案卷里。所以重新打包、重启机器人的前后各对一遍：
+
+- 停旧的机器人以前，记下两样：正在跑的 `webot.exe` 的完整路径（任务管理器 →「详细信息」→ 右键 webot.exe →「打开文件所在的位置」），控制台「合作单」页有几张合作单（或者最大的合作单编号）。
+- 新的 `webot.exe` 一定从同一个文件夹启动：机器人的数据库在它旁边的 `data\` 里（`data\prm.db`），设置是它旁边的 `.env`。在别的文件夹（另一份仓库、另一个 `dist\`）里打包的，先把旧的 `webot.exe` 改个名留着，把新的拷进原来那个文件夹，再从那里启动。
+- 重启以后对一遍：合作单还是那么多张，新草稿的编号接着原来的往下排。
+- 要是合作单又从 1 号开始，或者管理员的微信里一下子来了很多条「已自动接群…（N 号，新开的）」，就是机器人在用空的数据库：马上停掉写草稿的 worker（Ctrl+C，在 Mac 上的也一样），控制台和微信里都别批准草稿，再停掉机器人、从原来的文件夹启动 EXE。
+- worker 自己也会挡（2026-11-19 起，机器人和 worker 都要是这以后的版本）：机器人的数据库有一个自己的编号，每个草稿任务都带着它；worker 第一次接到它时把编号写进业务资料目录里的 `.prm_db`（一行字），以后只做这个数据库的任务。别的数据库来的任务（起草、清理案卷、平台动作、选款网站、做手卡都算）一律不做：不跑模型、不动案卷，合作单上（平台动作在「待审批」那一份上）写「草稿没写成：没动案卷：这台电脑的案卷属于另一个机器人数据库：先核对 webot.exe 是不是从原来的文件夹启动的（合作单编号有没有从 1 重新开始）；确实换了新库，就把案卷目录里的 .prm_db 删掉再来」。还没有 `.prm_db`、案卷却比机器人的达人多（比如案卷编到 47 号、机器人只有 3 位达人）也不做：「没动案卷：案卷目录里的案卷编到了 47 号，机器人的数据库只有 3 位达人：多半是机器人开在了空的或别的数据库上…」。看到这两句就照上一条办（停 worker、别批准、从原来的文件夹启动 EXE）；机器人回到原来的数据库，任务自己就又能做了，`.prm_db` 不用动。
+- 什么时候删 `.prm_db`：只有确定是故意换了新数据库（新的 `prm.db` 要一直用下去），而且旧的案卷已经移走（或者确定要接着用）的时候；删了以后下一个任务把新库的编号写进去。别为了让报错消失去删它：删了它，这个保护就没了。
+- `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` 的「case files' bot database (.prm_db)」那一行写着现在的情况：`match`（对得上）、`would adopt`（还没有 `.prm_db`，下一个任务会写）、`MISMATCH`（另一个数据库的案卷）、`case files beyond the bot's parties`（案卷比机器人的达人多）；机器人是旧版时写「the bot does not send a database identity」，那时 worker 和以前一样什么都不查。
+
+### 6. 邀约卡的一天（`invite.py day`）在这台电脑上（2026-11-20，分支 `win-invite`）
+
+- 要的东西：Python、Node（`node` 在 PATH 上，不在就在邀约配置的 `node` 里写 `node.exe` 的完整路径）、douyin-engineering 和 jushuitan-engineering（和 Mac 上一样的版本）、调试 Chrome（`cdp_endpoint`，默认 `http://127.0.0.1:9222`）里登录着百应（`dy_expect_shop_id` 那家店）和聚水潭（`jst_expect_uid` 那个子账号）。
+- 邀约配置：`%USERPROFILE%\.claude-relay\platform\creator-invites\config.json`（`start-follow.cmd` 默认找它，worker 的 `invite_day_config` 也写它），照 `tools\creator_invite\config.example.json`，Mac 上那份的值照抄、只改路径：`dy_dir`、`jst_dir` 一定要写（默认是 `~/Desktop/…`，Windows 的桌面常在 OneDrive 里）、`node`、`home`（不写就是上面那个文件夹）、`find.dy_skip_file`、`picks.portraits_file`（不写就是 `<home>\portraits\portraits.json`）、`relay_config`（worker 的 `%USERPROFILE%\.claude-relay\config.json`）。路径用 `/`。`cli_lock` 不写：和 worker 同一把平台命令行的锁。
+- 邀约台账整个文件夹从 Mac 拷过来（第四节的表：`platform\creator-invites\`，里面的 `invites.jsonl` 是「同一个人不发第二张」的依据，`plans\` 是看过的人和还能发的清单，`portraits\` 是品牌集中度）；拷过来以后 Mac 上不再跑 plan / run / day / follow：两边各记一份台账就会给同一个人发两张。
+- 日报发到管理员微信：机器人的 `.env` 里 `CLAUDE_RELAY_NOTIFY=on`（默认关，要 `CLAUDE_RELAY=on` 和填好的 `ADMIN_WXID`）、重启；邀约配置的 `relay_config` 指 worker 的 config.json。没开的话日报只在 `<home>\day\report-YYYYMMDD.md` 和窗口（worker 起的在 `logs\invite-day.log`）里。
+- 默认关着的：`day.send`（`false`：只出清单、挑人、写日报，连预览都没有）、`CLAUDE_RELAY_NOTIFY`、worker 的 `invite_day_hour`（0：不自己起 day）、`day.rate_limit_retry_min`（0：出清单时被限流就停一天、等人 `--resume`）。
+- 出清单时被限流（2026-11-21：10:00 第一次搜索就被限流，那天一张卡都没发）：没人坐在这台电脑前时在邀约配置的 `day` 里写 `"rate_limit_retry_min": 60`（30 到 480 分钟）。只在发卡的 day、命令行说是限流（不是验证码）、今天一张卡都还没试、离 `day.hours` 结束还有 30 分钟以上时自己再试一次（今天只这一次；README「列清单时被限流」）；worker 不用改，它每 10 分钟再看一次（退出码 5 不算今天完了）。
+- 先手动跑一天、只出清单（会真的读平台：聚水潭找人、百应搜索和按钮，都只读，一张卡都不发；同一天再跑不出第二份清单）：
+  `python -X utf8 tools\creator_invite\invite.py day --config "%USERPROFILE%\.claude-relay\platform\creator-invites\config.json" --no-send`
+- 这台电脑上和 Mac 不同的地方（代码里已经处理）：写的文件和 Mac 上一个字节都不差（不会多出 `\r`，清单的 CSV 用 Excel 打开没有空行）；没有 SIGTERM，worker 停 day 只靠停止文件，day 在等发卡时段、等 24 小时空位的时候每 2 秒看一次它（Mac 上照旧等 SIGTERM）；状态文件被别的程序（杀毒、备份、编辑器）占着时换文件再试几次；输出总是 UTF-8；清单里提示的下一条命令写的是 `python -X utf8 tools\creator_invite\invite.py run …`；记事本存的带 BOM 的看过名单、`--only @文件` 照样读。弹不了 Mac 的通知：follow 照第 16、20 项。
+
+### 7. 每天的备份（`tools\backup\backup.py`，2026-11-20）
+
+这台电脑的硬盘坏了，合作单、案卷、知识库、邀约台账（「同一个人不发第二张」靠它）就全没了。备份由 Windows 的计划任务每天起一次（不靠 worker：worker 停了也照样备份），只用标准库。
+
+- **备份里有什么**（一个 `webot-backup-YYYYmmdd-HHMMSS.zip`，里面三个文件夹 `bot\`、`workspace\`、`relay\` 和一份 `MANIFEST.json`）：
+  - 机器人 `dist\data\` 下面一层的每个 SQLite 数据库（`prm.db`、`messages.db`、`claude_relay.db`…，按文件头认）：用 sqlite3 的 backup API 做一致的快照，机器人开着也行，从不直接拷正在用的文件；每个都做 `PRAGMA integrity_check`；`prm.db` 还记下合作单几张、最大几号、达人几位、数据库编号（和 `.prm_db` 比）。`data\` 下面一层 5 MB 以内的 `.json`（私聊名单这些小设置）。`dist\.env`。
+  - 业务资料目录：`kb\`、`deals\`、`inbox\`、`.prm_db`、`assets\`（不要 `assets\products\`：夜里同步商品目录会重新下载）。
+  - `%USERPROFILE%\.claude-relay\`：`config.json`、`handcards.json`、`platform\creator-invites\`（不要 `work-*`、`run-*`、`picks-*`、`follow-work`、`brand-work` 这些工作文件夹，不要 `*.log`、`*.lock`）、`platform\ledger\`、`platform\kb-backup\`、`platform\draft-context\`、`platform\sample-site\`。还有这次用的备份配置。
+  - 不备份：日志、`outbox*`、`peek`、`platform\hat-index\`（1.4 GB，能重新装）、`platform\win-pack\`、会话、`token`（和 `.env` 里的 `CLAUDE_RELAY_TOKEN` 一样）、`deepseek.key`（在这台电脑上重新建）。`MANIFEST.json` 的 `left_out` 一样一样写着没备份什么、为什么、几个文件多大。
+  - 必须有的：`.env`、`data\prm.db`、`kb\`、`deals\`、`config.json`、`platform\creator-invites\`、`platform\ledger\`；少了一样就算失败（照样把有的打包成 `…-partial.zip`）。别的没有就算了。
+- **zip 里有密钥（`.env`、`config.json`）和达人的个人信息**：放在这台电脑的用户目录里（权限就是用户目录的，Mac 上是 0600），别放进 OneDrive / 网盘、别发给人；`copy_to` 的 U 盘、移动硬盘要收好；`send_to` 经 Tailscale 发到自己的另一台电脑（加密传过去），那边收到的在「下载」文件夹里，旧的要自己删。
+- 配置：照 `tools\backup\config.example.json` 写一份 `%USERPROFILE%\.claude-relay\backup.json`（路径用 `/`；记事本存的也行）：
+
+  | 键 | 不写时 | 是什么 |
+  |---|---|---|
+  | `bot_dir` | 必填 | `webot.exe` 所在的文件夹（`…\dist`），旁边有 `data\` 和 `.env`。工具从不猜（第 5 条：从别的文件夹启动的机器人开的是另一个数据库） |
+  | `relay_home` | `~/.claude-relay` | |
+  | `workspace` | `relay_home` 里 `config.json` 的 `prm_workspace` | 业务资料目录 |
+  | `dest` | `~/webot-backups` | zip 放哪；旁边有 `last-backup.json`（上一次怎样） |
+  | `keep` | `14` | 留最近几份（1–365）；那天有任何问题就什么都不删，最新的一份好的从不删 |
+  | `copy_to` | 空 | 另一块盘、U 盘上的文件夹（比如 `D:/webot-backups`）：做好以后拷一份过去、核对 sha256，那边也只留最近 `keep` 份 |
+  | `send_to` / `send_timeout` | 空 / `1800` 秒 | Tailscale 里另一台电脑的名字（`tailscale status` 第二列）：`tailscale file cp <zip> <名字>:`；`tailscale.exe` 在 PATH 上或 `C:\Program Files\Tailscale\` 里（别处就写 `tailscale`） |
+  | `worker_config` | `relay_home` 里的 `config.json` | 经它告诉管理员（机器人的 `.env` 要 `CLAUDE_RELAY_NOTIFY=on`）；写成 `""` 就不告诉 |
+  | `missing_ok` | `[]` | 必须有的里面这台电脑确实没有的几样（写 `MANIFEST.json` 里 `parts` 的 `id`，比如 `"relay/platform/ledger"`） |
+
+- `dest` 默认和机器人在同一块硬盘上：硬盘坏了一起丢。至少配一个 `copy_to`（另一块盘）或 `send_to`（另一台电脑）；都没配时输出和 `last-backup.json` 里有一句「注意」。
+- 先手动跑一次（机器人开着就行）：`python -X utf8 tools\backup\backup.py run --config "%USERPROFILE%\.claude-relay\backup.json"`。输出只有个数和大小：「合作单 N 张（最大 M 号）」对着控制台「合作单」页看一眼，退出码 0。上一次怎样：`… backup.py status --config …`。
+- 计划任务（命令提示符里一行；`python.exe` 写完整路径，`where python` 看；仓库换成 worker 那一份的路径）：
+
+  ```
+  schtasks /create /tn webot-backup /sc daily /st 04:30 /tr "\"C:\Users\<你>\AppData\Local\Programs\Python\Python312\python.exe\" -X utf8 \"C:\Users\<你>\webot\tools\backup\backup.py\" run --config \"C:\Users\<你>\.claude-relay\backup.json\""
+  ```
+
+  - 用户登录着才跑（这台电脑一直登着微信），04:30 会闪一下黑窗口。`/tr` 里最多 261 个字符：太长就把仓库放浅一点。那时关着机就等第二天；想开机以后补一次，在「任务计划程序」里这个任务的「设置」勾上「如果过了计划开始时间，立即启动任务」。
+  - 马上试一次：`schtasks /run /tn webot-backup`，过一两分钟 `… status …` 是刚才那次。
+- 出问题时：管理员微信里一句「备份没成功（11-20 04:30）：找不到案卷 deals。上次成功的是 11-19 04:30 的，详情在 last-backup.json」（zip 好了、只是没拷 / 没发过去时是「备份做好了（…），但没发到 …：…」；配置写错时「备份没做（…）：配置有问题：…」）。成功什么都不说。机器人停着时这句发不出去，只在 `last-backup.json`、退出码里。计划任务根本没跑（被删了、电脑一直关着）没人会说：隔几天 `status` 看一眼。
+- 校验一份：`python -X utf8 tools\backup\backup.py verify <zip>`（每个文件的 CRC、清单的数、每个数据库在临时文件夹里重新打开查一遍、合作单的数和备份时记的比；临时文件夹用完删）。
+- 恢复：`python -X utf8 tools\backup\backup.py restore <zip> --to <一个空的文件夹>`：只解到那个空文件夹（不是空的、在机器人 / 业务资料目录 / `.claude-relay` 里面的都不做），再照里面的 `RESTORE.md`（中文）一步一步手动放回去：先停 worker 和机器人；只放回坏了或丢了的那几样，原来的先改名留着（数据库旁边的 `-wal`、`-shm`、`-journal` 一起改名）；从原来的文件夹启动 `webot.exe`；「合作单」的张数和最大号和 `RESTORE.md` 写的一样，`worker.py --check` 的 `.prm_db` 一行是 `match`，再开 worker。用完把那个文件夹删掉（里面有密钥和达人的个人信息）。
+- 退出码：0 好了；1 备份不全或没做成；2 用法 / 配置不对；3 备份好了、拷 / 发没成；4 另一个备份正在跑。
+
+### 8. 每周周报（`tools\report\weekly.py`，2026-11-20，分支 `win-report`）
+
+每周一早上管理员微信里来一条上一周（周一 00:00 到下周一 00:00，北京时间）的结果，详细的写在 `%USERPROFILE%\.claude-relay\reports\weekly-2026-W46.md` 这样的文件里（0600）。以前这些数要到四个后台里各看一遍，没人收，所以不知道漏斗该调哪一步。六段，每段自己读、自己出错（读不了的那段只有一行「××没读到：原因」，别的照发）：
+
+| 段 | 数从哪来 | 「这一周」是什么 |
+|---|---|---|
+| 邀约卡 | 邀约台账 `invites.jsonl`（attempt / result）、`follow.jsonl`、`follow-state.json`、`follow.log`（最后几行）、`plans\plan-*.json` 的 `level` | attempt 的时间；按钮变成 4「已建联」算回复、3「已拒绝」算拒绝；累计到这一周结束，回复率 = 回复的人 ÷ 发过卡的人，按等级、按类各算一遍；follow 超过 6 小时没跑（按 follow 自己写的时间，不看文件时间）时说出来：那时回复数会偏少 |
+| 加微信 | `prm.db` 的 `friend_adds`、`friend_add_attempts` | 新记录 `created_at`、发出申请 `requested_at`、登记并关联 `linked_at`；「现在」等她通过、等她加我们、通过了没关联、被微信限制 |
+| 合作单 | `prm.db` 的 `deals`、`parties`、`deal_events` | 新开 `created_at`；每个阶段现在几张（用 `src\prm\store.py` 的中文阶段名，停用的达人另数） |
+| 寄样 | `prm.db` 的 `action_packets`（核验成功的 `jst.sample_order` / `jst.return_order`）、`sample_orders`、`hand_samples` | 寄样单 = 机器人建的（执行结束的时间）+ 手动建的（聚水潭同步读到的申请时间），漏斗最后一步也是这个数；寄出 `sent_at`（两种都算）、签收 `signed_at`（只有机器人建的单，要开着聚水潭同步 `PRM_SAMPLE_SYNC_MIN`）；退样单 |
+| 销量 | `dy compass talent-list`（罗盘合作达人）、`xhs trade-data --view=cps --sections=distributors --date=recent_7`（买手数据） | 平台自己的「近 7 天」（一般是昨天往前 7 天）；每个平台成交金额前 `top` 位、订单、退款、合计；哪几位是我们合作单上的（按 prm.db 记的抖音号 / 小红书号 / 平台 ID），其余是老板那边的 |
+| 草稿 | `prm.db` 的 `action_packets` | `created_at`；原样发、改了再发、不发、自动发（门槛、下班时段、自动模式、开场白到点），原样率 = 原样发 ÷ 人做了决定的；每一类（寒暄、常见问答…、开场白、带平台动作、群里、20 字以内的短句…）各一个原样率：哪一类以后能白天自动发看它 |
+
+- 配置：照 `tools\report\config.example.json` 建 `%USERPROFILE%\.claude-relay\weekly-report.json`（`weekly-report.cmd` 默认找它；放在别处就设环境变量 `WEEKLY_REPORT_CONFIG`）。`bot_dir` 一定要写：`webot.exe` 所在的文件夹（第 5 条：`dist`，它的 `data\prm.db`）；不写的话加微信、合作单、寄样、草稿四段说没读到。别的不写就是默认：`relay_home` `~/.claude-relay`、`worker_config` `<relay_home>\config.json`（平台命令行、找机器人都靠它；写成空的就不读销量、不发微信）、`invite_home` `<relay_home>\platform\creator-invites`、`dest` `<relay_home>\reports`、`top` 10、`sections` 全部、`cli_lock_wait_seconds` 600、`dy_max_pages` 30。路径用 `/`。
+- 只读：`prm.db` 用只读方式打开（`mode=ro`，机器人开着也行）；台账只读；平台命令行只跑上面两条只读命令，照 worker 的办法（worker 的 config.json 的 `platforms`、node、超时、抖音带 `--expect-shop-id`），拿着和 worker 同一把平台命令行的锁（`platform\cli.lock`），从不带 `--execute`。
+- 微信那条（不超过 600 字）经机器人发：机器人的 `.env` 要 `CLAUDE_RELAY_NOTIFY=on`（和第 6 条的日报一样）。可以写达人的昵称，号码只写最后 4 位，没有手机号、微信号、地址、UID。
+- 先手动跑一次、只写文件：`python -X utf8 tools\report\weekly.py run --config "%USERPROFILE%\.claude-relay\weekly-report.json" --no-tell`，打开报告看一眼（会真的读一次两个平台，只读）。`--week 2026-W46` 是指定的那一周，`--days 7` 是到现在为止的 7 天。退出码：0 好了、1 文件没写成、2 配置不对、3 写好了但没发到微信（原因在窗口 / 日志里）。
+- 计划任务：每周一 09:30，用登录着的这个用户跑（调试 Chrome 在这个用户下面；不是这台电脑上的 AI 助手去跑）。命令提示符里一行（把路径换成仓库所在的地方）：
+
+  `schtasks /create /tn "webot weekly report" /sc weekly /d MON /st 09:30 /it /tr "\"C:\Users\<你>\webot\tools\report\weekly-report.cmd\""`
+
+  `/tr` 最多 261 个字符，所以只写 `.cmd` 的路径；命令、配置和日志在 `tools\report\weekly-report.cmd` 里（`WEBOT_PYTHON` 和 worker 的一样）。它的输出追加到 `%USERPROFILE%\.claude-relay\logs\weekly-report.log`（只有个数和路径，没有名字）。立刻试一次：`schtasks /run /tn "webot weekly report"`。
+
+## 三、在那台电脑上跑一遍的清单
+
+每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
+
+| # | 做什么 | 应该看到什么 |
+|---|---|---|
+| 1 | `python -X utf8 tools\claude_relay\worker.py --check --kinds prm` | `claude: …\claude.exe (2.1.327 …)`；`git bash (Claude Code's hooks): C:\Program Files\Git\bin\bash.exe`；`prm_workspace: C:\…`；`kinds: prm`；`prm drafts' model (prm_provider): DeepSeek deepseek-flash[1m] … key file …: found`；`bot http://127.0.0.1:8790: ok (job kinds: admin,prm)`；`bot keeps the other model's picture drafts waiting (health 'hold'): yes`；`case files' bot database (.prm_db): … verdict: match`（刚拷过来、还没接过任务时是 `would adopt`；`MISMATCH` 或 `beyond` 就照第二节第 5 条先停下来）。整个输出里的中文不是乱码，没有密钥 |
+| 2 | 再双击一次 `start-prm-worker.cmd`（第一个开着） | 第二个窗口先写「still holds its lock; waiting up to 60 s」，过一分钟写「another worker doing prm is already running」、退出；第一个照常 |
+| 3 | 关掉第一个以外的窗口。在 Git Bash 里，到仓库目录，把业务资料目录换成你的：<br>`echo '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"deals/2.md"},"cwd":"C:/Users/<你>/prm_workspace"}' \| PRM_WORKSPACE='C:/Users/<你>/prm_workspace' PRM_PARTY_ID=1 PRM_JOB_ID=7 python -X utf8 tools/claude_relay/worker.py --prm-hook; echo "exit $?"` | `exit 2`，上面一行是中文的原因（「Read 在 deals/ 里只能用这位达人自己的案卷 deals/1.md…」），不是乱码 |
+| 4 | 同一条命令，`file_path` 依次换成 `deals/1.md`、`kb/合作政策.md` | `exit 0`，没有输出 |
+| 5 | 同一条命令，`file_path` 依次换成 `DEALS/2.MD`、`deals./2.md`、`deals\\2.md::$DATA`、`C:/Users/<你>/prm_workspace/deals/2.md`、`\\\\?\\C:\\Users\\<你>\\prm_workspace\\deals\\2.md`、`inbox/job-9/x.jpg`、`kb/../deals/2.md` | 每个都是 `exit 2` |
+| 6 | 命令提示符里 `dir /x C:\Users\<你>\prm_workspace`，`deals` 那一行有没有短名（比如 `DEALS~1`）；有的话第 3 步用 `DEALS~1/2.md` 再跑一次 | 有短名时 `exit 2`（说是短文件名）；没有短名就跳过 |
+| 7 | 试目录联接：`mklink /J C:\Users\<你>\prm_workspace\kb\testlink C:\Users\<你>\prm_workspace\deals`，第 3 步用 `kb/testlink/2.md` 跑一次，然后 `rmdir C:\Users\<你>\prm_workspace\kb\testlink` | `exit 2`；`rmdir` 只删联接，deals 里的文件还在 |
+| 8 | 用测试小号（登记成达人）在微信里发一句话 | 一两分钟内「待审批」里出现草稿；`worker-prm.log` 有 `prm start: party N … by DeepSeek deepseek-flash[1m]` 和 `prm finished ok=True`；任务管理器里任务结束后没有留下 claude.exe、bash.exe、python.exe |
+| 9 | 测试小号发一张帽子照片 | 草稿标「要注意」，原因开头是「这份是DeepSeek（备用起草模型）写的，她这次发了图片或文件…」；卡片上写着要你看过再发；`logs\prm\` 里那个任务的提示里有「【这一份由备用起草模型起草，她这次发了图片】…」 |
+| 10 | 在挑一个安静的时候（只有测试小号在说话），打开自动模式，测试小号再发一张照片，然后马上关掉自动模式 | 这份草稿没有自己发出去，在「待审批」里等；卡片写「自动模式没有自动发：这份是DeepSeek…」 |
+| 11 | 测试小号再发一句，草稿正在写的时候，在控制台「中转代理」页取消这个任务 | 几秒内日志 `stopping claude (cancelled)`，任务管理器里没有这个任务的 claude.exe / bash.exe / python.exe |
+| 12 | `type nul > "%USERPROFILE%\.claude-relay\restart-prm"` | 日志 `restart requested (restart-prm touched after this worker started)`、`restarting: the start script runs the worker again (exit 75)`，同一个窗口里马上又是 `worker started (prm)` |
+| 13 | 管理员身份的命令提示符里 `powercfg /requests` | `SYSTEM:` 下面有 python.exe |
+| 14 | 把 `deepseek.key` 改错一个字，测试小号发一句；然后改回来 | 合作单上「草稿没写成：DeepSeek 不认这个密钥（401）：换 … 里的密钥」 |
+| 15 | 有平台命令行时：等一轮寄样单状态（`PRM_SAMPLE_SYNC_MIN`）或者百应私信 | `worker-prm.log` 里这一轮正常结束；同时手动跑 `python -X utf8 tools\claude_relay\worker.py --sync-products`，它先印「在等另一个同步跑完」或平台命令行的锁在等，中文不是乱码 |
+| 16 | 有邀约时：双击 `tools\creator_invite\start-follow.cmd` | 每 30 分钟一轮；有达人回卡时窗口里有 `[follow] [提醒] 百应：达人回复了邀约：…` 和一条 `********` 横幅，台账目录多一行 `follow-alerts.jsonl` |
+| 17 | 让 Git Bash 暂时找不到（把 `CLAUDE_CODE_GIT_BASH_PATH` 设成一个不存在的路径、重启 worker），测试小号发一句；然后改回来 | 草稿没写成，原因「这台 Windows 上没找到 Git Bash…」；`--check` 的 `git bash` 一行写 NOT FOUND |
+| 18 | 邀约卡的一天（2026-11-19，`tools/creator_invite/README.md`「一天一条命令」）：机器人的 `.env` 设 `CLAUDE_RELAY_NOTIFY=on`、重启；邀约配置写 `"relay_config": "<worker 的 config.json>"`、`day.send` 关着，跑 `python -X utf8 tools\creator_invite\invite.py day --config <邀约配置>` | 出一份清单（这期间 worker 的寄样单状态、百应私信照常跑：`worker-prm.log` 里它们的一轮不报「平台命令行的锁一直没等到」），`creator-invites\day\report-YYYYMMDD.md` 写好，管理员微信里收到「邀约卡日报 …（发卡开关关着）」，里面的抖音号只有最后 4 位；再跑一次不出第二份清单、不再发第二条 |
+| 19 | worker 的 config.json 写 `"invite_day_hour": <现在的北京时间钟点>`、`"invite_day_config": "<邀约配置>"`，重启 worker | `--check` 有一行「invite day run (invite_day_hour): … Beijing time …」；一分钟内 `worker-prm.log` 有 `invite: the day run started`，`logs\invite-day.log` 有它的输出；发卡的时候 `type nul > "%USERPROFILE%\.claude-relay\restart-prm"`：`platform\invite-day.stop` 被碰过，day 把手上那张卡做完（台账里那张有结果）才结束，然后 `invite: the day run … stopped (the worker restarts)`（没有「killed」），worker 起来以后又 `started`，接着做、没有第二份清单、她没有发两次；任务管理器里没有留下 node.exe。再在 day 等的时候（`logs\invite-day.log` 最后一行是「等到 10:00 再发」或「24 小时里已经 N 张，等到 HH:MM 再发」）碰一次重启文件：几秒内 `stopped (the worker restarts)`（没有「killed」，不用等 3 分钟） |
+| 19a | 设了 `day.rate_limit_retry_min` 以后哪天出清单时真被限流了（没法故意让平台限流：等它自己来，或者看 2026-11-21 那样的一天） | 管理员微信里那份日报的最后几行是「· HH:MM 自动再试一次（今天只再试这一次；还被限流就等人看）」，`worker-prm.log` 有一行 `invite: the day run stopped at a rate limit before any card … at about HH:MM`，到了那个时间一行 `started for its one retry after the rate limit`（中间没有每 10 分钟的 started / ended），`logs\invite-day.log` 里中间那几次只有「列清单时被限流：HH:MM 自动再试一次，还没到时间」；再试的那一次出了清单、照常发卡；要是又被限流，日报说「· 今天不再发：自动再试过一次还是不行…」。是验证码的那种（日志里 `[RISK_CONTROL] …: verification —`）照旧「今天不再发」。把 `logs\invite-day.log` 里 `[RISK_CONTROL]` 或 `[RISK]` 那一行的原话记下来（聚水潭的限流怎么说只在测试里照仓库里的样子写过） |
+| 20 | follow 配了 `relay_config`：双击 `start-follow.cmd`，等一位达人回卡 | 管理员微信里收到「百应：达人回复了邀约：…」（抖音号只有最后 4 位），窗口里那一行写「已发到管理员微信」、没有 `********` 横幅 |
+| 21 | 第 18 项跑完以后：用 Excel 打开 `creator-invites\plans\` 里最新的 `plan-….csv`；在 `creator-invites` 文件夹里跑 `python -c "import sys, glob; print([f for p in sys.argv[1:] for f in glob.glob(p) if b'\r' in open(f, 'rb').read()])" day\*.json day\*.md day\*.txt plans\*.json plans\*.md`（发过卡以后再加上 `invites.jsonl`） | CSV 一行一位、中间没有空行、中文不是乱码；那条命令印 `[]`（这些文件里没有 `\r`；CSV 自己的行尾是 `\r\n`，那是对的，所以不在里面） |
+| 22 | 每天的备份（第二节第 7 条）：写好 `backup.json`，手动跑一次 `backup.py run`，再 `verify` 那个 zip、`restore` 到一个新的空文件夹，最后 `schtasks /create …` 和 `schtasks /run /tn webot-backup` | `run` 退出码 0、「合作单 N 张（最大 M 号）」和控制台一样；`verify` 退出码 0；资源管理器里打开 zip，`workspace\kb\` 的中文文件名不是乱码；`RESTORE.md` 里「放到」的路径就是这台电脑上的；`status` 是计划任务刚跑的那次；配了 `send_to` 的另一台电脑收到了 |
+| 23 | 每周周报（第二节第 8 条）：先 `python -X utf8 tools\report\weekly.py run --config "%USERPROFILE%\.claude-relay\weekly-report.json" --no-tell`；对着四个后台核一遍报告里的数（台账、控制台的合作单和寄样、罗盘「合作达人」、千帆「买手数据」近 7 天前几位的金额）；再去掉 `--no-tell` 跑一次；建好计划任务以后 `schtasks /run /tn "webot weekly report"` | 窗口一行「周报 2026-W46（…）：6/6 段读到了；写在 …\reports\weekly-2026-W46.md；微信那条 N 字」、没有达人的名字；报告里中文不是乱码、号码只有最后几位；`worker-prm.log` 里这段时间的写草稿任务没有「平台命令行的锁一直没等到」；管理员微信里一条「周报 11-09～11-15（北京时间）…」、不超过 600 字；计划任务那次 `logs\weekly-report.log` 多一段同样的输出、退出码 0（`schtasks /query /tn "webot weekly report" /v` 的「上次结果」是 0） |
+
+## 四、从 Mac 切到 Windows，和切回 Mac
+
+只能一个写草稿的 worker 在接任务。切的时候挑安静的时间：没有在发邀约卡，「待审批」里没有「执行中」的平台动作，控制台「中转代理」页没有进行中的草稿任务。
+
+### Mac → Windows
+
+1. Windows 上的机器人已经是这个分支（EXE 重新打包、重启过）；Windows 上第二、三节做完，worker 还没开。换 EXE 照第二节第 5 条：从原来那个文件夹启动，重启以后合作单的张数和换以前一样、草稿编号接着排；对不上就照第 5 条最后一项办（Mac 上的 worker 也照样会写错案卷），先别往下走。
+2. Mac 上停掉写草稿的 worker：在它的终端窗口按 Ctrl+C，等到「worker stopped」。看 `~/.claude-relay/outbox-prm/`：要是空的（结果都交给机器人了）；不空就再启动一次，等它交完再停。
+3. 把 Mac 上的这些拷到 Windows（打成一个压缩包，用 U 盘或 Tailscale 传，传完两边都删掉压缩包：里面有达人的个人信息）：
+
+| Mac 上 | Windows 上 | 是什么，为什么要拷 |
+|---|---|---|
+| `prm_workspace/`（整个：`kb/`、`deals/`、`assets/`、`.prm_db`；`inbox/` 可以不要） | 第二节的 `prm_workspace` | 知识库、**每位达人的案卷**、素材、商品目录（`kb/products.json`、`products.md`）。案卷不拷，草稿就从零开始。`.prm_db`（点开头的文件，Finder 里默认看不到：打压缩包时整个文件夹一起打就带上了）记着这些案卷属于机器人的哪个数据库，跟着案卷走（第二节第 5 条）：Windows 上的 worker 照样只做那个数据库的任务 |
+| `~/.claude-relay/platform/ledger/` | `%USERPROFILE%\.claude-relay\platform\ledger\` | 平台动作的执行台账：一个批准号只执行一次，靠的就是它 |
+| `~/.claude-relay/platform/creator-invites/` | `…\platform\creator-invites\` | 邀约台账、清单、follow 的状态：发过卡的人不会再发 |
+| `~/.claude-relay/platform/draft-context/` | `…\platform\draft-context\` | 她发过的照片和对图记忆、对图单（7 天） |
+| `~/.claude-relay/platform/sample-site/` 和网站的密钥文件 | `…\platform\sample-site\`、config 里 `sample_site.token_file` 指的地方 | 选款网站：编码对抖店商品的表、图片缓存 |
+| `~/.claude-relay/platform/hat-index/`（和图库的模型文件） | `…\platform\hat-index\` | 帽子图库（约 330 MB），开 `PRM_DRAFT_CONTEXT` 时要 |
+| `~/.claude-relay/handcards.json` | `…\handcards.json` | 手卡的口径，开 `PRM_HANDCARDS` 时要（里面的路径改成 Windows 的） |
+| `~/.claude-relay/token` | config 里 `token_file` 指的地方 | 中转口令 |
+
+   不拷：`worker*.lock`、`platform/cli.lock`、`outbox*`（第 2 步已经交完）、`inbox/`、`sessions.json`（cc 用的）、`logs/`（想留就留）、`deepseek.key`（在 Windows 上重新建）。
+4. Windows 上：`--check` 再跑一次（第三节第 1 项），双击 `start-prm-worker.cmd`。
+5. Mac 上：把 `start-prm-worker.command` 从「登录项」里拿掉，免得 Mac 重启以后又多一个写草稿的 worker。做 cc 的 `start-admin-worker.command` 可以留着。
+
+### Windows → Mac（退回旧路径）
+
+1. Windows 上在窗口里 Ctrl+C 停掉 worker，等到「worker stopped」；`%USERPROFILE%\.claude-relay\outbox-prm\` 要是空的。把开机启动的快捷方式拿掉。
+2. 反过来拷：至少 `prm_workspace\deals\`（Windows 上更新过的案卷）和 `prm_workspace\.prm_db`、`platform\ledger\`、`platform\creator-invites\`、`platform\draft-context\`、`platform\sample-site\`；`kb\` 和 `assets\` 要是在 Windows 上改过也拷回去。`.prm_db` 在 Windows 的资源管理器里看得见，和案卷一起拷；Mac 上原来那个和它一样就不用管，不一样就说明两边对着的不是同一个机器人数据库，先停下来查（第二节第 5 条）。
+3. Mac 的 config.json 里 `prm_provider.enabled` 是 `false`（或者整段删掉）：草稿又由 Claude 写，命令行、环境、提示和以前一字不差。
+4. Mac 上把 `start-prm-worker.command` 加回登录项、双击启动；`python3 tools/claude_relay/worker.py --check --kinds prm` 看一眼。
+5. 只想退回 Claude、worker 留在 Windows：Windows 的 config.json 里 `prm_provider.enabled` 改成 `false`、重启 worker（第二节第 4 条）。这要那台电脑上有 Claude 的登录，没有就按上面整个退回 Mac。
+
+## 五、知道还不行、还没测的
+
+- **整套都还没在 Windows 上真跑过**。下面这些只有在那台电脑上才看得出，第三节就是为它们写的：
+  - Windows 的文件锁（`msvcrt`）真的挡住第二个 worker、第二个平台命令（第 2、15 项）。
+  - `taskkill /T /F` 真的结束 claude 和它起的 bash、python（第 8、11 项）；一个子进程要是先自己退了，它留下的孙进程不在树里，结束不到。
+  - Claude Code 在那台电脑上真的用 Git Bash 跑钩子；钩子的中文原因是 UTF-8（第 3–5、17 项）。**钩子要是用 PowerShell 跑了，守卫不起作用**：worker 找不到 Git Bash 时不起草，但 Claude Code 自己怎么找 bash 我们看不到。
+  - `ntpath.realpath` 在 NTFS 上解开大小写、8.3 短名、结尾的点、目录联接的方式和测试里的模型一样（第 5–7 项）；守卫不靠它的只有链接这一样（别的都先挡住了）。
+  - 给 claude 写进 stdin 的每一行在 Windows 上以 `\r\n` 结尾（Python 文本模式）：测过的「中途再塞一句」能用，这里的写法没在那台电脑上看过。
+  - 关窗口：Windows 上直接关窗口会切断手上的任务（Mac 上有 SIGHUP 先收尾）。机器人那边会把它标成失联，已经写进 outbox 的结果下次启动照样交。用 Ctrl+C。
+  - Ctrl+C 以后命令提示符问 `Terminate batch job (Y/N)?`，按 Y。
+- 三个平台命令行、调试 Chrome 的启动脚本（bash 写的）都只在 macOS 上测过；在 Windows 上是第一次。
+- 退样单（`jst.return_order`，2026-11-20）：`return-create --execute` 还没在真实账号上跑过（测试里是假的 node）；昵称、备注里的中文经参数列表交给 node（不经过 cmd），在这台电脑上没看过。第一次挑测试达人，建完到聚水潭「退样管理」核对（`CLAUDE.md` 手动验证第 34 项）。
+- 手卡的字体：`card.css` 先找苹果的字体，Windows 上会换成别的，发给达人以前先看一眼效果。
+- 帽子图库在 Windows 上只能用 CPU；venv 的 Python 在 `venv\Scripts\python.exe`（不写 `draft_context.hat_python` 时 worker 自己这样找）。
+- 邀约的 `follow` 在 Windows 上弹不了通知：只在窗口里印、记进 `follow-alerts.jsonl`、退出码 3——除非邀约配置写了 `relay_config`、机器人开着 `CLAUDE_RELAY_NOTIFY`（2026-11-19）：那样提醒发到管理员微信、不算漏掉（第 20 项）。没开的话还是要有人看着这个窗口。
+- 邀约卡的一天（`invite.py day`）在 Windows 上没真跑过：平台命令行的锁经 msvcrt（测试里是替身）、worker 停它时 `taskkill /T` 整棵树（正在发的那张卡算「不知道发出去没有」，不会再发）都只在 Mac 上模拟过（第 18、19 项）。2026-11-20 的几处（第二节第 6 条）也一样：文件不带 `\r` 靠的是 Windows 的 C 运行库认 `O_BINARY`（第 21 项）；等的时候看停止文件靠的是 NTFS 上它的修改时间（第 19 项）；状态文件被占着时再试几次，测试里是假的「被占着」，真的是谁占、占多久没看过；输出改成 UTF-8 在那台电脑的控制台和重定向到文件时都没看过。两个平台命令行在 Windows 上是第一次跑（上一条）。
+- cc 任务不放到这台电脑上（Windows 上 Claude Code 没有沙箱，接 DeepSeek 时自动权限模式的分类器多半不是原来那样）：cc 留给 Mac。
+- DeepSeek 接 Claude Code 不是 Anthropic 支持的用法：Claude Code 每次升级都可能变，所以版本要钉住，升级以前先在 Mac 上用 `tests/test_prm_provider_worker.py` 和一次冒烟确认。
+- 门槛：现在「自动发送门槛」的统计是 Claude 写的草稿挣来的。换成 DeepSeek 以后，带图的草稿一律等人；不带图的草稿照门槛、下班时段、自动模式发。分析报告建议换模型的头一周把下班时段自动发和自动模式关掉、每份都审，这是运营的决定，代码里没有替你关。
+- 路径超过 260 个字符的文件：守卫看不清就拒绝；业务资料目录放得浅一点。
+- 守卫在 Windows 上宁可多拒：`kb\`、`assets\` 里的文件名不要带「~数字」（像 8.3 短名）、成对的 `%…%`、`:`，也不要叫 CON、NUL、COM1 这类名字，起草的 Claude 读不到这样的文件。
+- 业务资料目录放在 OneDrive 里会被整个拒绝（占位文件是重解析点）。
+- 每天的备份（第二节第 7 条，2026-11-20）只在 Mac 上测过（临时文件夹、编的数据库）：同一个 dest 只跑一个靠的 Windows 文件锁（msvcrt）、机器人开着时它的数据库在 Windows 上的快照（SQLite 在 NTFS 上的锁）、计划任务真的在 04:30 起它、`tailscale file cp` 真的发到另一台电脑（替身）、资源管理器里 zip 的中文文件名、`RESTORE.md` 里的 `ren` / `robocopy` / `copy` 命令都没在这台电脑上看过（第三节第 22 项）。备份没跑（计划任务没了）不会有人说。
+- 每周周报（第二节第 8 条，2026-11-20）在 Mac 上只对着假的命令行和编的数据测过：真的 `prm.db` 的列和状态值、两个平台命令行在那台电脑上真的输出（罗盘「合作达人」的列名里哪一列是订单数、`1.2万` 这种写法、小红书买手列表的 `--all` 翻页）、罗盘的 `--expect-shop-id` 那台电脑上过不过、计划任务用 `/it` 起的时候能不能连上调试 Chrome，都要第三节第 23 项看过才算。销量是平台自己的「近 7 天」，周一早上跑时正好是上一周；`--week` 指更早的周时销量还是最近 7 天（报告里写着窗口）。

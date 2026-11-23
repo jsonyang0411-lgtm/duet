@@ -137,6 +137,7 @@ def test_with_the_setting_empty_nothing_changes(clock, tmp_path):
         packet = b.prm.store.packet_for_job(job["id"])
         clock.now += 11 * 60
         b.prm.send_holding_replies()
+        assert job["meta"].pop("prm_db") == b.prm.store.db_identity()   # (each bot's database has its own id)
         seen = (job["meta"], {k: packet[k] for k in ("status", "route", "meta", "needs_attention", "reason")},
                 b.texts, b.prm.store.deal(1)["attention"], [e["kind"] for e in b.prm.store.events(1)],
                 b.prm.snapshot()["night"], b.prm.snapshot()["night_alerts"])

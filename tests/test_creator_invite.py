@@ -60,7 +60,7 @@ FAKE_NODE = textwrap.dedent("""\
     exits = scenario.get("exits", {})
     if args[:1] == ["goods-detail"]:
         code = exits.get("stock")
-        if code: sys.stderr.write("[RISK] 被限流\\n"); sys.exit(code)
+        if code: sys.stderr.write(scenario.get("said", {}).get("stock", "[RISK] 被限流") + "\\n"); sys.exit(code)
         style = opt["style-code"]
         skus = scenario["stock"].get(style)
         out({"command": "goods-detail", "styleCode": style, "found": skus is not None,
@@ -72,11 +72,32 @@ FAKE_NODE = textwrap.dedent("""\
         out({"platform": "DY", "no": opt["no"], "found": daren is not None, **({"daren": daren} if daren is not None else {})})
     if args[:2] == ["buyin", "authors-square"]:
         code = exits.get("square")
-        if code: sys.stderr.write("[WALL] 验证码\\n"); sys.exit(code)
-        out({"site": "buyin", "command": "authors-square", "rows": scenario.get("square", [])})
+        if code: sys.stderr.write(scenario.get("said", {}).get("square", "[WALL] 验证码") + "\\n"); sys.exit(code)
+        paged = scenario.get("square_paged")      # {"<--category>": its last page}: pages of 2 rows, as douyin-engineering pages them
+        if paged is None:
+            out({"site": "buyin", "command": "authors-square", "rows": scenario.get("square", [])})
+        counter = os.environ["FAKE_LOG"] + ".square-calls"    # how many searches so far (the test removes it to start again)
+        n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+        open(counter, "w").write(str(n))
+        wall = scenario.get("square_walls", {}).get(str(n))  # the n-th search ends with [exit code, words]
+        if wall: sys.stderr.write(wall[1] + "\\n"); sys.exit(wall[0])
+        if "page-from" in opt and scenario.get("square_old_cli"):   # a douyin-engineering from before --page-from
+            sys.stderr.write("[USAGE] unknown option --page-from\\nhint: Run the command with --help for its options.\\n"); sys.exit(2)
+        name = opt.get("category", "x")
+        last, first, want = paged.get(name, 0), int(opt.get("page-from", 1)), int(opt.get("pages", 1))
+        rows, read, more = [], 0, False
+        for page in range(first, first + want):
+            read += 1
+            if page <= last:
+                rows += [{"awemeId": "dy_%s_%03d_%d" % (name, page, i), "nickname": "广场%s-%d" % (name, page), "fansNum": 40000} for i in (1, 2)]
+            more = page < last
+            if not more: break
+        answer = {"site": "buyin", "command": "authors-square", "hasMore": more, "pages": read, "rows": rows}
+        if "page-from" in opt: answer.update(pageFrom=first, nextPage=first + read if more else None)
+        out(answer)
     if args[:1] == ["find"]:
         code = exits.get("find")
-        if code: sys.stderr.write("[NOT_LOGGED_IN] 登录失效\\n"); sys.exit(code)
+        if code: sys.stderr.write(scenario.get("said", {}).get("find", "[NOT_LOGGED_IN] 登录失效") + "\\n"); sys.exit(code)
         lo, hi = int(opt.get("fans-min", 0)), int(opt.get("fans-max", 10 ** 12))
         rows = [r for r in scenario["creators"] if lo <= r["fansNum"] <= hi]
         start = (int(opt.get("page", 1)) - 1) * 20
@@ -85,8 +106,17 @@ FAKE_NODE = textwrap.dedent("""\
     if args[:2] == ["buyin", "author-invite-status"]:
         code = exits.get("status")
         if code: sys.stderr.write(scenario.get("said", {}).get("status", "[WALL] 验证码") + "\\n"); sys.exit(code)
+        counter = os.environ["FAKE_LOG"] + ".status-calls"    # how many status calls so far (the test removes it to start again)
+        n = int(open(counter).read()) if os.path.exists(counter) else 0
+        open(counter, "w").write(str(n + 1))
+        fail = scenario.get("status_fail_first")              # the first N status calls fail: {"n", "code", "said"}
+        if fail and n < fail["n"]:
+            sys.stderr.write(fail.get("said", "[UPSTREAM] 页面改版了") + "\\n"); sys.exit(fail.get("code", 1))
+        omit = scenario.get("status_omit_first") or {}        # the first N answers leave these out: {"n", "ids"}
         creators = []
         for a in opt["aweme-id"].split(","):
+            if n < omit.get("n", 0) and a in omit["ids"]:
+                continue
             if a in scenario.get("missing", []):
                 creators.append({"awemeId": a, "found": False, "why": "the creator search answered 0 row(s)"})
                 continue
@@ -186,6 +216,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setenv("FAKE_SCENARIO", str(tmp_path / "scenario.json"))
     monkeypatch.setenv("DY_TRANSPORT", "http")                         # the tool must take it away
+    # the platform CLI lock follows the worker's rule ($CLAUDE_RELAY_HOME/platform/cli.lock, 2026-11-19): never the real one
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path / "relay-home"))
     config = {
         "node": str(node), "dy_dir": str(tmp_path / "dy-cli"), "jst_dir": str(tmp_path / "jst-cli"),
         "dy_expect_shop_id": "9100000000000001", "jst_expect_uid": "900001", "invite_wechat": "shop_test_wx", "brand": "测试品牌",
@@ -195,6 +227,9 @@ def env(tmp_path, monkeypatch):
             {"id": P_EQUESTRIAN, "name": "测试马术帽", "price": 229, "styles": ["S-EQ"]},
         ],
         "home": str(tmp_path / "home"),
+        # (the batch sizes before 2026-11-19: these tests check them; the calls cut to fit the lock are tested in
+        # tests/test_invite_day.py)
+        "cli_lock_hold_seconds": 0,
     }
 
     class Env:
@@ -456,9 +491,12 @@ def test_plan_also_finds_creators_on_douyin_and_looks_each_new_one_up_in_jushuit
     assert gone["dy_sq_talked"]["reason"].startswith("百应里的按钮已经不是「邀约带货」（状态 2")
     assert gone["dy_sq_crm"]["reason"] == "已经在本店百应达人库里"
     assert gone["dy_sq_cheap"]["reason"].startswith("件单价 59.9 元不在 150～500 元")
-    assert plan["douyin"] == {"found": 8, "new": 5, "looked_up": 5, "not_looked_up": 0, "both": 1, "stopped": None}
+    assert plan["douyin"] == {"found": 8, "new": 5, "looked_up": 5, "not_looked_up": 0, "both": 1, "stopped": None, "in_ledger": 0,
+                              "status_checked": 5, "status_out": 0, "status_unknown": 0, "status_failed": None, "status_unlisted": 0}
     md = Path(out["files"]["md"]).read_text(encoding="utf-8")
-    assert "抖音达人广场也找了（1 组搜索）：找到 8 位，其中 1 位聚水潭那边也找到了；新的 5 位按抖音号到聚水潭查了 5 位" in md
+    assert "抖音达人广场也找了（1 组搜索）：找到 8 位，其中 1 位聚水潭那边也找到了；新的 5 位先查了 5 位的百应按钮；按抖音号到聚水潭查了 5 位" in md
+    asked = [a for c in calls if c["args"][:2] == ["buyin", "author-invite-status"] for a in c["args"][2].split("=", 1)[1].split(",")]
+    assert len(asked) == len(set(asked)) and "dy_sq_new" in asked, "her button was read before her look-up, and not again for the list"
     assert "| 来源 | 抖音号 |" in md and "| 抖音 | dy_sq_new |" in md
     # at most dy_lookup_max look-ups a plan; a lost 聚水潭 login stops it
     env.log.unlink()
@@ -485,6 +523,250 @@ def test_plan_also_finds_creators_on_douyin_and_looks_each_new_one_up_in_jushuit
         cfg = env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [{"args": bad}]})
         code, _, _ = env.main(["plan", "--config", cfg, "--out-dir", str(env.tmp / "p"), "--ledger-dir", str(env.tmp / "l")])
         assert code == 2, bad
+
+
+def test_plan_does_not_look_up_again_those_an_earlier_plan_saw(env, tmp_path):
+    """find.dy_skip_file (2026-11-17): the same searches give the same first pages every day, and a plan's look-ups went to
+    people looked up days before; a creator listed in the file is neither looked up nor put on the list, only counted."""
+    sq_new = {**row("dy_sq_new", 40000, avg=228.0), "added": False}
+    sq_two = {**row("dy_sq_two", 30000, avg=260.0), "added": False}
+    square = [{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000},
+              {"awemeId": "dy_sq_seen", "nickname": "看过的", "fansNum": 30000},
+              {"awemeId": "dy_sq_talked", "nickname": "沟通过", "fansNum": 30000, "imStatus": 2},      # in the file too
+              {"awemeId": "dy_sq_two", "nickname": "第二位", "fansNum": 30000}]
+    env.scenario(scenario(square=square, lookup={"dy_sq_new": sq_new, "dy_sq_two": sq_two,
+                                                 "dy_sq_seen": {**row("dy_sq_seen", 30000), "added": False}}))
+    seen = tmp_path / "seen.txt"
+    seen.write_text("# 以前的清单里看过的\ndy_sq_seen   # 11-14\n\ndy_sq_talked\nnot_found_today\n", encoding="utf-8")
+    find = {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_skip_file": str(seen), "dy_lookup_max": 2}
+    code, out = plan_now(env, config={"find": find})
+    assert code == 0, out
+    looked = [c["args"][2] for c in env.calls() if c["args"][:1] == ["lookup"]]
+    assert looked == ["--no=dy_sq_new", "--no=dy_sq_two"], "the two look-ups go to the two she has not seen"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert plan["douyin"] == {"found": 4, "new": 2, "looked_up": 2, "not_looked_up": 0, "both": 0, "stopped": None, "skipped": 1, "in_ledger": 0,
+                              "status_checked": 2, "status_out": 0, "status_unknown": 0, "status_failed": None, "status_unlisted": 0}
+    listed = {c["aweme_id"] for c in plan["creators"]} | {c["aweme_id"] for c in plan["excluded"]}
+    assert "dy_sq_seen" not in listed and {"dy_sq_new", "dy_sq_two", "dy_sq_talked"} <= listed
+    assert plan["settings"]["find"]["dy_skip_file"] == str(seen)
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert "找到 4 位，其中 0 位聚水潭那边也找到了、1 位以前的清单里看过（find.dy_skip_file，这次不再查）；新的 2 位先查了 2 位的百应按钮；按抖音号到聚水潭查了 2 位" in md
+    # without the file: as ever (no ``skipped`` in the plan, she is looked up)
+    env.log.unlink()
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert "skipped" not in plan["douyin"] and plan["settings"]["find"]["dy_skip_file"] == ""
+    assert "--no=dy_sq_seen" in [c["args"][2] for c in env.calls() if c["args"][:1] == ["lookup"]]
+    assert "以前的清单里看过" not in Path(out["files"]["md"]).read_text(encoding="utf-8")
+    # a file that cannot be read stops the plan before any search (not taken for an empty list); a value that is no path too
+    env.log.unlink()
+    code, out = plan_now(env, config={"find": {**find, "dy_skip_file": str(tmp_path / "gone.txt")}})
+    assert code == tool.EXIT_USAGE and not [c for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]], out
+    code, out = plan_now(env, config={"find": {**find, "dy_skip_file": ["a"]}})
+    assert code == tool.EXIT_USAGE
+
+
+def test_the_douyin_page_budget_setting_is_checked(env):
+    """find.dy_page_budget (2026-11-23): 0 (off) or 1 to 200, like its neighbours; on, every search's --pages is a number
+    of pages the tool can cut (1 to 50, the CLI's own bound).  Not written: the plan's settings are as before."""
+    def load(**find):
+        return tool.load_config(env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE], **find}))
+    assert "dy_page_budget" not in load()["find"], "not written: not in the settings a plan records"
+    for ok in (0, 1, 30, 200, 30.0):
+        assert load(dy_page_budget=ok)["find"]["dy_page_budget"] == int(ok)
+    for bad in (201, -1, 2.5, "30", True, None, [30]):
+        with pytest.raises(tool.ToolError) as e:
+            load(dy_page_budget=bad)
+        assert e.value.exit_code == tool.EXIT_USAGE and str(e.value) == f"配置 dy_page_budget 要是 0 到 200 之间的整数（现在是 {bad!r}）", bad
+    base = ["buyin", "authors-square", "--fans-min=5000"]
+    for pages in ("--pages=0", "--pages=51", "--pages=x", "--pages", "--pages=1000"):
+        with pytest.raises(tool.ToolError) as e:
+            load(dy_queries=[{"args": [*base, pages]}], dy_page_budget=10)
+        assert e.value.exit_code == tool.EXIT_USAGE and "find.dy_page_budget 开着时" in str(e.value) and pages in str(e.value), pages
+        if pages != "--pages":                                  # (off: passed to the command line as written, as before)
+            assert load(dy_queries=[{"args": [*base, pages]}], dy_page_budget=0)["find"]["dy_page_budget"] == 0
+    assert load(dy_queries=[{"args": base}, {"args": [*base, "--pages=50"]}, {"args": [*base, "--pages=07"]}],
+                dy_page_budget=10)["find"]["dy_page_budget"] == 10, "no --pages: one page, as the command line reads it"
+    raw = json.loads((tool.TOOL_DIR / "config.example.json").read_text(encoding="utf-8"))
+    assert raw["find"]["dy_page_budget"] == 0, "the example has it, off"
+
+
+def test_a_plan_without_a_day_folder_runs_the_douyin_searches_as_written_whatever_the_page_budget(env):
+    """The budget and its cursor are the day run's (it has a day folder); ``plan`` sends what it always sent."""
+    env.scenario(scenario(square=[{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000}],
+                          lookup={"dy_sq_new": {**row("dy_sq_new", 40000, avg=228.0), "added": False}}))
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_page_budget": 1}})
+    assert code == 0, out
+    square = [c["args"] for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]]
+    assert square == [[*SQUARE["args"], "--expect-shop-id=9100000000000001", "--no-open"]], "no --page-from, its own --pages"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert "pages" not in plan["douyin"] and not list(env.tmp.rglob(tool.DY_CURSOR_FILE))
+    assert "find.dy_page_budget" not in Path(out["files"]["md"]).read_text(encoding="utf-8")
+
+
+def status_calls(env):
+    """The ids of each ``buyin author-invite-status`` call, in order."""
+    return [c["args"][2].split("=", 1)[1].split(",") for c in env.calls() if c["args"][:2] == ["buyin", "author-invite-status"]]
+
+
+def lookups(env):
+    return [c["args"][2].split("=", 1)[1] for c in env.calls() if c["args"][:1] == ["lookup"]]
+
+
+def test_plan_reads_the_buttons_of_those_found_on_douyin_before_it_spends_a_jushuitan_look_up_on_them(env):
+    """2026-11-18: of a plan's 500 look-ups, 118 went to creators whose button was no longer 邀约带货 (seen only when the list was
+    made). Now a 抖音 one's button is read first, 20 at a time, and only a 1 (or a button not read) costs a look-up."""
+    led = tool.Ledger(env.tmp / "ledger")
+    led.append({"event": "attempt", "attempt": "a1", "aweme_id": "dy_sq_led", "plan_id": "Pold"})
+    led.append({"event": "result", "attempt": "a1", "aweme_id": "dy_sq_led", "sent": True, "outcome": "VERIFIED_SUCCESS"})
+    square = [{"awemeId": a, "nickname": n, "fansNum": 30000} for a, n in (
+        ("dy_sq_a", "甲"), ("dy_sq_b", "小鹿（日常穿搭）"), ("dy_sq_led", "发过卡"), ("dy_sq_c", "乙"), ("dy_sq_d", "丙"),
+        ("dy_sq_omit", "丁"), ("dy_sq_gone", "戊"), ("dy_sq_e", "己"))]
+    lookup = {a: {**row(a, 30000), "added": False} for a in ("dy_sq_a", "dy_sq_b", "dy_sq_led", "dy_sq_d", "dy_sq_omit", "dy_sq_gone", "dy_sq_e")}
+    lookup["dy_sq_c"] = {**row("dy_sq_c", 30000, nick="小鹿·通勤"), "added": False}     # one shop's second account, with dy_sq_b
+    env.scenario(scenario(square=square, lookup=lookup, status={"dy_talking": 2, "dy_sq_b": 2, "dy_sq_d": 4},
+                          status_omit_first={"n": 1, "ids": ["dy_sq_omit"]}, missing=["dy_ghost", "dy_sq_gone"]))
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+    assert code == 0, out
+    calls = env.calls()
+    assert not any("--execute" in c["args"] for c in calls), "a plan never executes anything"
+    first_status = next(i for i, c in enumerate(calls) if c["args"][:2] == ["buyin", "author-invite-status"])
+    first_lookup = next(i for i, c in enumerate(calls) if c["args"][:1] == ["lookup"])
+    assert first_status < first_lookup and calls[first_status]["wrapper"] == "paced-dy.mjs"
+    early = calls[first_status]["args"]
+    assert early == ["buyin", "author-invite-status", "--aweme-id=dy_sq_a,dy_sq_b,dy_sq_c,dy_sq_d,dy_sq_omit,dy_sq_gone,dy_sq_e",
+                     "--pause-ms=3000", "--expect-shop-id=9100000000000001", "--no-open"], "the same read as the list's, the same pause; not the one in the ledger"
+    assert lookups(env) == ["dy_sq_a", "dy_sq_c", "dy_sq_omit", "dy_sq_gone", "dy_sq_e"], \
+        "no look-up for a button that is not 邀约带货, nor for one in the ledger; one whose button was not read is looked up as before"
+    asked = [a for ids in status_calls(env) for a in ids]
+    assert {a: asked.count(a) for a in ("dy_sq_a", "dy_sq_e", "dy_sq_b", "dy_sq_d", "dy_sq_omit", "dy_sq_gone")} == \
+        {"dy_sq_a": 1, "dy_sq_e": 1, "dy_sq_b": 1, "dy_sq_d": 1, "dy_sq_omit": 2, "dy_sq_gone": 2}, \
+        "read once; asked again for the list only when the first read gave no button"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    by = {c["aweme_id"]: c for c in plan["creators"]}
+    for who in ("dy_sq_a", "dy_sq_e", "dy_sq_omit"):
+        assert (by[who]["status"], by[who]["button"], by[who]["source"]) == (1, "邀约带货 (status 1)", "抖音"), who
+        assert by[who]["weekly_quota"] == {"levels": "LV2-LV3", "used": 7, "limit": 2500}, "what run compares: as before"
+    gone = {c["aweme_id"]: c for c in plan["excluded"]}
+    assert gone["dy_sq_b"]["reason"] == gone["dy_sq_d"]["reason"] == "平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)", \
+        "the reason the list's own read gives (a later plan's skip file is made from ``excluded``)"
+    assert (gone["dy_sq_b"]["status"], gone["dy_sq_d"]["status"], gone["dy_sq_b"]["source"], gone["dy_sq_b"]["nickname"]) == (2, 4, "抖音", "小鹿（日常穿搭）")
+    assert gone["dy_sq_led"]["reason"] == "台账里已经邀约过（或不知道上次发出去没有）" and gone["dy_sq_led"]["source"] == "抖音"
+    assert gone["dy_sq_gone"]["reason"] == "百应搜不到这个抖音号（the creator search answered 0 row(s)）", "the list's read decides, as before"
+    assert gone["dy_sq_c"]["reason"].startswith("店铺矩阵号（这次找到 2 个「小鹿」开头的号）"), \
+        "the shop's other account counts though her look-up was saved: the same as when she was looked up"
+    assert gone["dy_talking"]["reason"].startswith("平台状态不是「邀约带货」"), "the 聚水潭 ones: as before"
+    assert plan["weekly_quotas"] == [{"levels": "LV2-LV3", "used": 7, "limit": 2500}]
+    assert plan["douyin"] == {"found": 8, "new": 8, "looked_up": 5, "not_looked_up": 0, "both": 0, "stopped": None, "in_ledger": 1,
+                              "status_checked": 7, "status_out": 2, "status_unknown": 2, "status_failed": None, "status_unlisted": 0}
+    assert not [n for n in plan["notes"] if "先查百应按钮" in n], "nothing failed: nothing said"
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert ("新的 8 位里 1 位台账里邀约过（不再查）；先查了 7 位的百应按钮，2 位已经不是「邀约带货」（不再到聚水潭查），"
+            "2 位没读到按钮（照以前的先后，进清单前再查）；按抖音号到聚水潭查了 5 位") in md
+    assert "dy_sq_b" in md.split("## 其他没进清单的")[1]
+    # a batch holds at most as many as may still be looked up: no button is read for nothing
+    env.log.unlink()
+    square = [{"awemeId": a, "nickname": a, "fansNum": 30000} for a in ("dy_s1", "dy_t1", "dy_s2", "dy_t2", "dy_s3", "dy_s4")]
+    env.scenario(scenario(creators=[], square=square, status={"dy_t1": 2, "dy_t2": 2},
+                          lookup={a: {**row(a, 30000), "added": False} for a in ("dy_s1", "dy_s2", "dy_s3", "dy_s4")}))
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_lookup_max": 3}})
+    assert code == 0, out
+    assert status_calls(env) == [["dy_s1", "dy_t1", "dy_s2"], ["dy_t2"], ["dy_s3"]], "3 may be looked up: 3, then the 1 left, then the 1 left"
+    assert lookups(env) == ["dy_s1", "dy_s2", "dy_s3"]
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert {c["aweme_id"] for c in plan["creators"]} == {"dy_s1", "dy_s2", "dy_s3"} and all(c["status"] == 1 for c in plan["creators"])
+    assert (plan["douyin"]["status_checked"], plan["douyin"]["status_out"], plan["douyin"]["not_looked_up"]) == (5, 2, 1)
+    assert "还有 1 位没查（超过一次最多查的 3 位）" in Path(out["files"]["md"]).read_text(encoding="utf-8")
+    # dy_lookup_max 0: no look-up, so no button is read either
+    env.log.unlink()
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_lookup_max": 0}})
+    assert code == 0, out
+    assert status_calls(env) == [] and lookups(env) == []
+    # the ones found on 抖音 who passed every rule but were not reached: said so in the list
+    env.log.unlink()
+    square = [{"awemeId": f"dy_u{i:02d}", "nickname": f"u{i:02d}", "fansNum": 30000} for i in range(25)]
+    env.scenario(scenario(creators=[], square=square, lookup={s["awemeId"]: {**row(s["awemeId"], 30000), "added": False} for s in square}))
+    code, out = plan_now(env, count=2, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+    assert code == 0, out
+    assert [len(ids) for ids in status_calls(env)] == [20, 5], "read 20 at a time before the look-ups; none again for the list"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert len(plan["creators"]) == 2 and len(plan["spare"]) == 18 and plan["not_checked"] == 5 and plan["douyin"]["status_unlisted"] == 5
+    assert "另有 5 位符合条件、还没查平台状态（清单已够数），其中 5 位是抖音那边找到的、先查过按钮还是「邀约带货」，品牌集中度没查。" in \
+        Path(out["files"]["md"]).read_text(encoding="utf-8")
+
+
+def test_a_failed_early_read_of_the_buttons_drops_nobody(env, capsys):
+    """The first read of the buttons fails (not a wall, not a login): that batch and the later ones go the old way — looked up
+    first, their buttons read when the list is made — and the plan says so once."""
+    square = [{"awemeId": f"dy_f{i:02d}", "nickname": f"f{i:02d}", "fansNum": 30000} for i in range(22)]
+    env.scenario(scenario(creators=[], square=square, status={"dy_f03": 2},
+                          lookup={s["awemeId"]: {**row(s["awemeId"], 30000), "added": False} for s in square},
+                          status_fail_first={"n": 1, "code": 1, "said": "[UPSTREAM] 页面改版了"}))
+    code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+    assert code == 0, out
+    assert not any("--execute" in c["args"] for c in env.calls())
+    assert [len(ids) for ids in status_calls(env)] == [20, 20, 2], "one failed early read; no more early reads; the list's reads as before"
+    assert lookups(env) == [s["awemeId"] for s in square], "every one looked up: nobody dropped for a read that failed"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert len(plan["creators"]) == 21 and all((c["status"], c["button"]) == (1, "邀约带货 (status 1)") for c in plan["creators"])
+    assert {c["aweme_id"]: c["reason"] for c in plan["excluded"]}["dy_f03"].startswith("平台状态不是「邀约带货」")
+    dy = plan["douyin"]
+    assert (dy["status_failed"], dy["status_checked"], dy["status_unknown"], dy["status_out"], dy["looked_up"]) == \
+        ("命令行退出码 1：[UPSTREAM] 页面改版了", 0, 20, 0, 22)
+    note = "抖音那边找到的人先查百应按钮时出错（命令行退出码 1：[UPSTREAM] 页面改版了）：这一批和后面的照以前的先后，先到聚水潭查、进清单前再查按钮，谁都没去掉"
+    assert plan["notes"][0] == note and out["notes"][0] == note, "said once, first"
+    assert f"**{note}**" in Path(out["files"]["md"]).read_text(encoding="utf-8")
+    capsys.readouterr()
+    # a wall, a lost login, a 百应 tab that logged out: the plan stops at once, as the list's own read does; nothing is looked up
+    for fail, exit_code, said in (({"n": 1, "code": 76, "said": "[WALL] 验证码"}, 76, "验证码或限流"), ({"n": 1, "code": 77}, 77, "登录失效"),
+                                  ({"n": 1, "code": 1, "said": "[IDENTITY_UNVERIFIABLE] getUser gave shop id 0"}, 1, "重新登录百应")):
+        env.log.unlink()
+        Path(str(env.log) + ".status-calls").unlink()
+        env.scenario(scenario(creators=[], square=square, lookup={}, status_fail_first=fail))
+        code, out = plan_now(env, config={"find": {**tool.DEFAULT_FIND, "dy_queries": [SQUARE]}})
+        assert code == exit_code, fail
+        assert lookups(env) == [] and len(status_calls(env)) == 1, fail
+        err = capsys.readouterr().err
+        assert err.startswith("[STOP] 抖音先查邀约状态") and said in err, err
+
+
+def many_creators(n):
+    return [row(f"dy_c_{i:03d}", 10000 + i) for i in range(n)]
+
+
+DEEP = {**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 5},
+                                         {"fans_min": 5000, "fans_max": 200000, "page": 6, "pages": 5}]}
+
+
+def test_a_plan_may_list_up_to_300(env, capsys):
+    # 2026-11-18: a list of 100 was full while 92 more passed every rule; up to 300 now (the default stays 30)
+    env.scenario(scenario(creators=many_creators(150), missing=[], status={}))
+    code, out = plan_now(env, count=120, config={"find": DEEP})
+    assert code == 0, out
+    assert [len(ids) for ids in status_calls(env)] == [20] * 6, "20 a read, until the list is full"
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert len(plan["creators"]) == 120 and plan["spare"] == [] and plan["not_checked"] == 30
+    assert out["creators"] == 120 and out["by_category"]["小达人"] == 120
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert "## 小达人（120 位）" in md and "| 120 | 聚水潭 |" in md and "另有 30 位符合条件、还没查平台状态（清单已够数）。" in md
+    table = list(csv.reader(io.StringIO(Path(out["files"]["csv"]).read_text(encoding="utf-8-sig"))))
+    assert len(table) == 121
+    env.log.unlink()
+    code, out = plan_now(env, count=300, config={"find": DEEP})
+    assert code == 0, out
+    assert [len(ids) for ids in status_calls(env)] == [20] * 7 + [10]
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert len(plan["creators"]) == 150 and plan["not_checked"] == 0 and len({c["aweme_id"] for c in plan["creators"]}) == 150
+    for count in (101, 300):
+        code, out = plan_now(env, count=count)
+        assert code == 0, (count, out)
+    env.log.unlink()
+    capsys.readouterr()
+    for count in (301, 0, 1000):
+        code, out = plan_now(env, count=count)
+        assert code == 2 and out == "", count
+        assert "--count 在 1 到 300 之间" in capsys.readouterr().err
+    assert env.calls() == [], "refused before any request"
 
 
 def test_plan_can_leave_out_creators_whose_fans_spend_little(env):
@@ -1241,3 +1523,13 @@ def test_the_tool_runs_on_the_macs_python_3_9(env):
     assert done.returncode == 0, done.stderr
     plan = json.loads(Path(json.loads(done.stdout)["files"]["json"]).read_text(encoding="utf-8"))
     assert {c["aweme_id"] for c in plan["excluded"] if c.get("group") == "single_brand"} == {"dy_b_at", "dy_b_high", "dy_b_kept"}
+    # the 抖音 route with the buttons read first, and a --count over 100 (2026-11-18)
+    square = [{"awemeId": a, "nickname": a, "fansNum": 30000} for a in ("dy_sq_new", "dy_sq_talked")]
+    env.scenario(scenario(square=square, status={"dy_sq_talked": 2}, lookup={a: {**row(a, 30000), "added": False} for a in ("dy_sq_new", "dy_sq_talked")}))
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE]})
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "plan", "--config", cfg, "--count", "150", "--out-dir", str(env.tmp / "p39c"),
+                           "--ledger-dir", str(env.tmp / "l39")], capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    plan = json.loads(Path(json.loads(done.stdout)["files"]["json"]).read_text(encoding="utf-8"))
+    assert "dy_sq_new" in {c["aweme_id"] for c in plan["creators"]} and plan["douyin"]["status_out"] == 1
+    assert "--no=dy_sq_talked" not in [a for c in env.calls() for a in c["args"]]

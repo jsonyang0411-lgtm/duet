@@ -184,6 +184,8 @@ class MessageBurstBuffer:
                 "quoted_sender_name",
                 "quoted_content",
                 "quoted_server_id",
+                "quoted_type",
+                "quoted_from_usr",
             ):
                 merged[key] = quote_source.get(key, "")
 

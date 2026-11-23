@@ -131,13 +131,16 @@ class Store(object):
         """
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
             try:
-                yield cur
-                cur.execute("COMMIT")
-            except BaseException:
-                self._rollback()
-                raise
+                cur.execute("BEGIN IMMEDIATE")
+                try:
+                    yield cur
+                    cur.execute("COMMIT")
+                except BaseException:
+                    self._rollback()
+                    raise
+            finally:
+                cur.close()   # inside the lock: see read()
 
     def _rollback(self):
         try:
@@ -156,8 +159,20 @@ class Store(object):
 
     @contextlib.contextmanager
     def read(self):
+        """A cursor for reading, under the process lock; it is closed before the lock is let go.
+
+        The caller keeps its ``cur`` name until its function returns, which is after this block.  A cursor that
+        is still open then is reset when it is garbage-collected, outside the lock, while another thread may be
+        stepping a statement on the same connection: with an SQLite built in multi-thread mode (the one macOS
+        ships, used by /usr/bin/python3) that crashed the process when a page asked for its pictures in parallel
+        (2026-11-18: SIGSEGV in sqlite3_step).  So everything is fetched inside the block and the cursor ends here.
+        """
         with self._lock:
-            yield self._conn.cursor()
+            cur = self._conn.cursor()
+            try:
+                yield cur
+            finally:
+                cur.close()
 
     def close(self):
         with self._lock:

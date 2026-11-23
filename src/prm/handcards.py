@@ -40,11 +40,11 @@ the skill's own Python (``python -I handcards.py crop <plan.json>``).
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
 import os
 import re
 import shutil
-import signal
 import statistics
 import struct
 import subprocess
@@ -301,10 +301,48 @@ def _date(value) -> Optional[date]:
         return None
 
 
+def _oscompat():
+    """src/prm/oscompat.py (a command's process group and what ends it, a venv's Python on Windows): as
+    src.prm.oscompat in the bot, by its path next to this file in the worker (one module, as platforms.py loads it)."""
+    try:
+        from . import oscompat as module
+        return module
+    except ImportError:
+        pass
+    known = sys.modules.get("webot_oscompat")
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location("webot_oscompat", str(Path(__file__).resolve().parent / "oscompat.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["webot_oscompat"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("webot_oscompat", None)
+        raise
+    return module
+
+
+def _said(mac: str, pc: str) -> str:
+    """A message about the computer the cards are made on: ``mac`` as the Mac worker always said it (「这台 Mac …」),
+    ``pc`` on Windows (the worker on the bot's PC since 2026-11-19: 「这台电脑…」)."""
+    return pc if _oscompat().IS_WINDOWS else mac
+
+
+def skill_python(config: dict) -> list:
+    """How a command of the skill's Python starts (``config["python"]``, isolated: ``-I``).  On Windows also
+    ``-X utf8``: ``-I`` ignores PYTHONUTF8 / PYTHONIOENCODING, and its output into run.log would be in the ANSI code
+    page (GBK on the PC), where a 称呼 with an emoji or the script's 「⚠」 cannot be written: the script stopped there
+    and made no card.  POSIX: as before."""
+    return [config["python"], "-I", *(["-X", "utf8"] if _oscompat().IS_WINDOWS else [])]
+
+
 def _skill_paths(raw: dict) -> tuple:
-    """The skill's script and its Python as handcards.json names them (``raw``; {}: the defaults)."""
+    """The skill's script and its Python as handcards.json names them (``raw``; {}: the defaults; on Windows the
+    default venv's Python is its Scripts\\python.exe, ``oscompat.venv_python``)."""
     return (os.path.expanduser(str(raw.get("script") or SKILL_SCRIPT)),
-            os.path.expanduser(str(raw.get("python") or os.environ.get("LIVE_HANDCARD_PYTHON") or SKILL_PYTHON)))
+            os.path.expanduser(str(raw.get("python") or os.environ.get("LIVE_HANDCARD_PYTHON")
+                                   or _oscompat().venv_python(SKILL_PYTHON))))
 
 
 def load_config(path) -> tuple:
@@ -318,10 +356,11 @@ def load_config(path) -> tuple:
     catalogue makes no card), ``send_zip`` (also the skill's zip, when it fits) and ``timeout_sec``."""
     path = Path(os.path.expanduser(str(path)))
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         shown = str(path).replace(str(Path.home()), "~", 1)
-        return None, f"这台 Mac 没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）"
+        return None, _said(f"这台 Mac 没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）",
+                           f"这台电脑没有 {shown}（照 tools/claude_relay/handcards.example.json 建一个）")
     except (OSError, ValueError) as e:
         return None, f"{path.name} 读不了：{e}"
     if not isinstance(raw, dict):
@@ -388,7 +427,7 @@ def config_report(path) -> dict:
     path = Path(os.path.expanduser(str(path)))
     config, why = load_config(path)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raw = None
     raw = raw if isinstance(raw, dict) else {}
@@ -438,7 +477,8 @@ def catalogue_problem(info: dict, config: dict, now: Optional[float] = None) -> 
         when = _day(info.get("tried_at"), clock=True) or "不知道哪天"
         return f"商品目录上次同步没成功（{when}：{info.get('error') or '没说为什么'}），先同步再做手卡"
     if not info.get("items"):
-        return "这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）"
+        return _said("这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）",
+                     "这台电脑的 kb/products.json 里没有抖店商品（先在这台电脑上 --sync-products）")
     synced = info.get("synced_at")
     days = int(config.get("max_catalogue_days") or CATALOGUE_DAYS)
     if info.get("stale") or synced is None or now - synced > days * 86400:
@@ -913,7 +953,8 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
         lines.append("截短了：" + "；".join(report["cuts"]))
     lines.extend(report["notes"])
     if folder:
-        lines.append(f"单子和图在 Mac 的 {folder}（留 {KEEP_DAYS} 天）")
+        lines.append(_said(f"单子和图在 Mac 的 {folder}（留 {KEEP_DAYS} 天）",
+                           f"单子和图在这台电脑的 {folder}（留 {KEEP_DAYS} 天）"))
     return "\n".join(lines)[:NOTE_CHARS]
 
 
@@ -988,6 +1029,50 @@ def _steps(px, along: range, across: range, columns: bool) -> list:
     return out
 
 
+COLLAGE_AGREE = 0.015            # the seam of the two halves of a 2×2 collage: this close to each other (of the side)
+
+
+def _one_seam(first: Optional[int], second: Optional[int], side: int) -> Optional[float]:
+    """The seam of a 2×2 collage from its two halves' (each None when it shows no step): one is enough, two must
+    agree (COLLAGE_AGREE of ``side``)."""
+    found = [s for s in (first, second) if s is not None]
+    if len(found) == 2 and abs(found[0] - found[1]) > max(2.0, side * COLLAGE_AGREE):
+        return None
+    return sum(found) / len(found) if found else None
+
+
+def collage_cells(image) -> Optional[list]:
+    """The four cells of a picture that is clearly a 2×2 collage, as ``crop_box`` boxes on ``image`` (a Pillow image)
+    in reading order (左上, 右上, 左下, 右下); None for anything else (a single photo, one seam only, a seam off the
+    middle, not sure).  "Clearly": on its content (blank side margins off, ``side_margins``) a vertical seam stands out
+    near the middle (``seam_near``: a step of at least 3 times the median and 12 grey levels, within SEAM_WINDOW) of
+    its top or its bottom half (both: within COLLAGE_AGREE of each other; two photos of the same grey may meet
+    without a step), and a horizontal one likewise in its left or its right half.  The sample site's catalogue
+    (tools/claude_relay/sample_site.py) splits a shop main picture by it; ``crop_photos`` crops one cell."""
+    small = image.convert("L")
+    small.thumbnail((360, 360))
+    px, w, h = small.load(), small.width, small.height
+    left, right = side_margins(_white_lines(px, w, range(h), columns=True))
+    x0, x1 = left, w - right
+    if x1 - x0 <= 20 or h <= 20:
+        return None
+    width, half = x1 - x0, h // 2
+    found = _one_seam(seam_near(_steps(px, range(x0, x1), range(0, half), columns=True), width / 2,
+                                width * SEAM_WINDOW),
+                      seam_near(_steps(px, range(x0, x1), range(half, h), columns=True), width / 2,
+                                width * SEAM_WINDOW), width)
+    if found is None:
+        return None
+    sx = x0 + found
+    sy = _one_seam(seam_near(_steps(px, range(0, h), range(x0, int(sx)), columns=False), h / 2, h * SEAM_WINDOW),
+                   seam_near(_steps(px, range(0, h), range(int(sx), x1), columns=False), h / 2, h * SEAM_WINDOW), h)
+    if sy is None:
+        return None
+    kx, ky = image.width / w, image.height / h
+    return [crop_box(image.width, image.height, int(round(left * kx)), int(round(right * kx)), (col, row),
+                     seam_x=sx * kx, seam_y=sy * ky) for row in (0, 1) for col in (0, 1)]
+
+
 def crop_photos(plan_path) -> int:
     """``python -I handcards.py crop <plan.json>`` (the skill's Python, Pillow): each photo of the plan
     (``{"base", "photos": [{"src", "dst", "cell", "cut_bottom"}]}``) cut by ``crop_box`` (its margins measured on each
@@ -1052,10 +1137,11 @@ def run(argv: list, *, cwd, timeout: float, heartbeat: Optional[Callable[[], boo
     cancelled) or ``timeout`` stops it (``stopped`` "cancelled" / "timeout"), with what it started (its browser)."""
     started = time.monotonic()
     log = Path(cwd) / "run.log"
+    oscompat = _oscompat()
     try:
         with open(log, "ab") as out:
             proc = popen([str(a) for a in argv], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out,
-                         stderr=subprocess.STDOUT, start_new_session=True)
+                         stderr=subprocess.STDOUT, **oscompat.new_group())
     except OSError as e:
         return None, f"启动不了：{e}", ""
     stopped, beat = "", time.monotonic()
@@ -1077,7 +1163,7 @@ def run(argv: list, *, cwd, timeout: float, heartbeat: Optional[Callable[[], boo
                 pass
         if stopped:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)     # (Chromium too: the script's browser is in its group)
+                oscompat.signal_group(proc, "kill")      # (Chromium too: the script's browser is in its group / tree)
             except OSError:
                 proc.kill()
             proc.wait()
@@ -1148,7 +1234,7 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     plan = folder / "crop.json"
     plan.write_text(json.dumps({"base": str(folder), "photos": photos}, ensure_ascii=False), encoding="utf-8")
     timeout = config.get("timeout_sec") or 60 + 30 * len(sheet["products"])
-    code, tail, stopped = run([config["python"], "-I", str(Path(__file__).resolve()), "crop", str(plan)], cwd=folder,
+    code, tail, stopped = run([*skill_python(config), str(Path(__file__).resolve()), "crop", str(plan)], cwd=folder,
                               timeout=timeout, heartbeat=heartbeat, popen=popen)
     if stopped or code != 0 or not all((folder / p["dst"]).is_file() for p in photos):
         return made_block(False, problems=[_failed("裁产品图", code, tail, stopped, timeout, hide)],
@@ -1156,7 +1242,7 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     sheet_path = folder / "单子.json"
     sheet_path.write_text(json.dumps(sheet, ensure_ascii=False, indent=1), encoding="utf-8")
     cards_dir = folder / "手卡"
-    argv = [config["python"], "-I", config["script"], str(sheet_path), "--out-dir", str(cards_dir)]
+    argv = [*skill_python(config), config["script"], str(sheet_path), "--out-dir", str(cards_dir)]
     code, tail, stopped = run(argv + (["--zip"] if config.get("send_zip") else ["--no-pdf"]), cwd=folder,
                               timeout=timeout, heartbeat=heartbeat, popen=popen)
     if stopped or code != 0:

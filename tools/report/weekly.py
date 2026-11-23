@@ -1,0 +1,1591 @@
+#!/usr/bin/env python3
+"""每周的结果周报（2026-11-20）：邀约卡 → 回复 → 加微信 → 合作单 → 寄样的漏斗、谁卖了多少、草稿怎样，一条微信加一个文件。
+
+  python -X utf8 tools\\report\\weekly.py run --config <周报的配置.json>               上一个整周（北京时间周一到周日）
+  python -X utf8 tools\\report\\weekly.py run --config <…> --week 2026-W46            指定的那一周（ISO 周）
+  python -X utf8 tools\\report\\weekly.py run --config <…> --days 7                   到现在为止的 7 天
+  … --no-tell                                                                          只写文件，不发微信
+
+以前没人收这些数：运营要到四个后台里各看一遍，所以不知道漏斗该调哪一步。由 Windows 的计划任务每周一 09:30 起一次
+（``weekly-report.cmd``，windows-worker.md 第二节第 8 条），不靠电脑上的 AI 助手、不靠 worker。
+
+六段（``SECTIONS``），每段自己读、自己出错（读不了的一段写一行「××没读到：原因」，别的照出）：
+
+- 邀约卡：邀约工具的台账（``invite_home`` 的 invites.jsonl 的 attempt / result，follow.jsonl、follow-state.json 的回复和
+  拒绝，plans/plan-*.json 里每位的 level）；
+- 加微信、合作单、寄样、草稿：机器人的 ``<bot_dir>/data/prm.db``，只读打开（URI ``mode=ro``、``query_only``），机器人同时在写也行；
+- 销量：两个平台命令行的「近 7 天」（抖音罗盘的合作达人 ``dy compass talent-list``，小红书的买手数据
+  ``xhs trade-data --view cps --sections distributors --date recent_7``），照 worker 的办法跑（``src/prm/platforms.py`` 的
+  config / cli_env / run_cli / CliLock，worker 的 config.json 的 platforms，平台命令行的锁 ``<relay_home>/platform/cli.lock``，
+  抖音带 ``--expect-shop-id``）；只读，从不带 ``--execute``。哪几位是我们合作单上的达人按 prm.db 里记的抖音号 / 小红书号 /
+  平台 ID 对。
+
+短的那份经机器人发到管理员自己的微信（``tools/creator_invite/invite.py`` 的 ``admin_teller``，机器人要 CLAUDE_RELAY_NOTIFY=on），
+详细的写成 Markdown（``dest``，默认 ``<relay_home>/reports``，0600）。微信和文件里可以有达人的昵称，从不写手机号、微信号、地址、
+完整的抖音号 / 小红书号（最多最后 4 位）、口令、UID；标准输出只有个数。
+
+只用标准库，macOS 自带的 Python 3.9 能跑。退出码：0 好了；1 报告文件没写成；2 用法或配置不对；3 写好了、没告诉管理员。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import functools
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+TOOL_DIR = Path(__file__).resolve().parent
+REPO = TOOL_DIR.parents[1]
+INVITE_FILE = REPO / "tools" / "creator_invite" / "invite.py"
+PLATFORMS_FILE = REPO / "src" / "prm" / "platforms.py"
+STORE_FILE = REPO / "src" / "prm" / "store.py"
+RESULT_FILE = REPO / "src" / "prm" / "result.py"
+
+BJT = timezone(timedelta(hours=8))
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_NOT_TOLD = 0, 1, 2, 3
+TELL_SOURCE = "weekly"                     # /relay/notify's ``source``
+MESSAGE_MAX = 600                          # the WeChat message, at most (the bot takes 1000: NOTIFY_MAX_CHARS)
+WHY_CHARS = 60                             # a 「没读到」 reason in the message
+NAME_CHARS = 16                            # a creator's name in the message
+TOP_IN_MESSAGE = 3                         # the top sellers the message names (the file has ``top``)
+KINDS_IN_MESSAGE = 3                       # draft kinds the message names
+KIND_MIN_DECIDED = 3                       # a kind the message names had at least this many decisions
+SHORT_LINE = 20                            # a 「短句」 draft: at most this many characters, no file, no platform action
+PLATFORM_GAP_SEC = 3.0                     # between the two platform reads (a worker job waiting for the lock gets in)
+FOLLOW_RUNS = "follow.log"                 # invite.py ``follow_log``: one line a follow run (one skipped at night too)
+FOLLOW_TAIL_BYTES = 64 * 1024              # ... read from its end only (it grows by a line every half hour)
+FOLLOW_STALE_SEC = 6 * 3600                # no follow run for longer than this before the report: section 1 says so
+SAMPLE_SYNC_AT = "sample_sync_at"          # prm_meta: when the bot last asked 聚水潭 (service.sample_sync)
+SYNC_RECENT_SEC = 7 * 86400                # ... this recently: the sync runs
+
+SECTIONS = ("invites", "friends", "deals", "samples", "sales", "drafts")
+TITLES = {"invites": "邀约卡", "friends": "加微信", "deals": "合作单", "samples": "寄样", "sales": "销量", "drafts": "草稿"}
+PLATFORM_NAMES = {"dy": "抖音", "xhs": "小红书"}
+
+DEFAULTS = {"top": 10, "sections": list(SECTIONS), "cli_lock_wait_seconds": 600, "dy_max_pages": 30}
+KEYS = {"bot_dir", "relay_home", "worker_config", "invite_home", "dest", "top", "sections", "cli_lock_wait_seconds",
+        "dy_max_pages"}
+
+# What the bot's code calls these (src/prm/service.py, gates.py, friend_adds.py, sample_site.py); not imported: the
+# bot's package pulls in the whole service.  tests/test_weekly_report.py checks they are the same.
+ROUTE_AUTO, ROUTE_NIGHT, ROUTE_REVIEW = "auto", "night", "review"       # gates.AUTO / NIGHT / REVIEW
+ROUTE_OPENING = "opening"                                               # service.OPENING_ROUTE
+META_AUTO_MODE = "auto_mode"                                            # service.AUTO_MODE (a packet's meta)
+META_CHANNEL, GROUP_CHANNEL = "channel", "group"                        # service.GROUP_CHANNEL
+META_LANE, LANE_SYSTEM = "lane", "system"                               # store.LANE_SYSTEM
+DRAFT_TAGS = (("opening", "开场白"), ("huopan", "补发货盘"), ("handcards", "直播手卡"), ("signed", "签收后问一句"),
+              ("site_link", "选款链接"))                                # service.OPENING / HUOPAN / HANDCARDS / SIGNED / SITE_LINK
+SAMPLE_TOOL, RETURN_TOOL = "jst.sample_order", "jst.return_order"
+ID_TOOLS = (SAMPLE_TOOL, "xhs.direct_plan", "dy.designated_commission", "dy.channel_goods")
+DONE_OUTCOMES = ("VERIFIED_SUCCESS", "NO_CHANGE_NEEDED")                # platforms._DONE
+FRIEND_STATES = {"offered": "待确认", "needs_view": "要在百应里看了号码再填", "waiting": "等她加我们",
+                 "adding": "正在加", "requested": "已发申请，等她通过", "not_found": "微信里搜不到",
+                 "known": "已经是微信好友", "failed": "没发出去", "unsure": "不确定申请发出去没有",
+                 "blocked": "微信提示操作频繁，已暂停", "linked": "已登记并关联", "dropped": "不加",
+                 "expired": "过期了（号码已清除）"}                         # friend_adds.STATES
+FRIEND_OPEN = ("offered", "needs_view", "waiting", "adding", "requested", "not_found", "known", "failed", "unsure",
+               "blocked")                                               # friend_adds.OPEN
+FRIEND_SOURCES = {"paste": "运营手填", "buyin_card": "百应联系方式卡片", "buyin_text": "她在百应打的字"}
+FRIEND_AUTO_REASON = "auto_linked"                                      # friend_adds.AUTO_REASON
+HAND_PLATFORMS = {"DY": "dy", "XHS": "xhs"}                             # hand_samples.platform (聚水潭's)
+
+
+class ConfigError(Exception):
+    """The report's config cannot be used (the message says why, in Chinese)."""
+
+
+class Unread(Exception):
+    """A source cannot be read: the section (or part) says 「××没读到：<this>」."""
+
+
+# ── loading the repository's own modules by their paths ─────────────────────
+
+def _load_by_path(name: str, path: Path):
+    known = sys.modules.get(name)
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def _module(name: str, path: Path, what: str):
+    try:
+        return _load_by_path(name, path)
+    except Exception as e:
+        raise Unread(f"{what}加载不了（{type(e).__name__}）") from None
+
+
+def invite_module():
+    """tools/creator_invite/invite.py (its ledger's words, the teller); the backup tool loads it under the same name."""
+    return _module("webot_invite_tool", INVITE_FILE, "邀约工具")
+
+
+def platforms_module():
+    """src/prm/platforms.py, as the worker loads it (``config``, ``cli_env``, ``run_cli``, ``CliLock``, the exit codes)."""
+    return _module("webot_prm_platforms", PLATFORMS_FILE, "平台模块")
+
+
+def store_module():
+    """src/prm/store.py (standard library only): the stages' and modes' Chinese names, the packets' states."""
+    return _module("webot_prm_store", STORE_FILE, "合作单模块")
+
+
+def message_kinds() -> Dict[str, str]:
+    """``MESSAGE_KINDS`` of src/prm/result.py, read from its source (that module imports the bot's package): {} when it
+    cannot be read (the kinds then show as their codes)."""
+    try:
+        tree = ast.parse(RESULT_FILE.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "MESSAGE_KINDS" for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                return {}
+            return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+    return {}
+
+
+# ── the period ──────────────────────────────────────────────────────────────
+
+_WEEK = re.compile(r"^(\d{4})-[Ww](\d{1,2})$")
+
+
+class Period:
+    """[start, end) in Beijing time: a week Monday 00:00 to the next Monday 00:00, or the ``days`` before ``end``."""
+
+    def __init__(self, start: datetime, end: datetime, key: str, label: str, days: Optional[int] = None):
+        self.start, self.end, self.key, self.label, self.days = start, end, key, label, days
+        self.t0, self.t1 = start.timestamp(), end.timestamp()
+
+    def has(self, ts) -> bool:
+        """An epoch time (prm.db's) inside the period."""
+        try:
+            value = float(ts)
+        except (TypeError, ValueError):
+            return False
+        return self.t0 <= value < self.t1
+
+    def has_dt(self, moment: Optional[datetime]) -> bool:
+        return moment is not None and self.start <= moment < self.end
+
+
+def week_period(monday: datetime) -> Period:
+    start = monday.astimezone(BJT).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=7)
+    year, week, _ = start.isocalendar()[:3]
+    label = f"{start:%m-%d}～{(end - timedelta(days=1)):%m-%d}"
+    return Period(start, end, f"{year}-W{week:02d}", label)
+
+
+def period_of(now: datetime, week: Optional[str] = None, days: Optional[int] = None) -> Period:
+    """The report's period: ``week`` (ISO, ``YYYY-Www``), the ``days`` ending ``now``, else the last full week (Monday to
+    Sunday, Beijing time) before ``now``.  ConfigError for a week not written so or not begun."""
+    now = now.astimezone(BJT)
+    if week is not None:
+        m = _WEEK.match(str(week).strip())
+        if not m:
+            raise ConfigError(f"--week 要写成 2026-W46 这样（ISO 周），不是「{str(week)[:20]}」")
+        try:
+            monday = datetime.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+        except ValueError:
+            raise ConfigError(f"没有这一周：{week}") from None
+        period = week_period(monday.replace(tzinfo=BJT))
+        if period.start >= now:
+            raise ConfigError(f"{week} 还没开始")
+        if period.end > now:
+            period.label += "（还没过完）"
+        return period
+    if days is not None:
+        if not 1 <= int(days) <= 366:
+            raise ConfigError("--days 要是 1 到 366")
+        start = now - timedelta(days=int(days))
+        return Period(start, now, f"{int(days)}d-{now:%Y-%m-%d-%H%M}", f"{start:%m-%d %H:%M}～{now:%m-%d %H:%M}",
+                      days=int(days))
+    this_monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return week_period(this_monday - timedelta(days=7))
+
+
+def when(text) -> Optional[datetime]:
+    """An ISO time of the invite tool's files (Beijing time when it has no zone); None when it is none."""
+    if not text:
+        return None
+    raw = str(text).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=BJT)
+
+
+# ── the config ──────────────────────────────────────────────────────────────
+
+def _expand(path: str) -> str:
+    return os.path.expanduser(os.path.expandvars(str(path)))
+
+
+def default_relay_home() -> str:
+    return os.environ.get("CLAUDE_RELAY_HOME") or str(Path.home() / ".claude-relay")
+
+
+def load_config(path: str) -> dict:
+    """The report's config (JSON, ``tools/report/config.example.json``; keys starting with ``_`` are notes)."""
+    try:
+        raw = json.loads(Path(_expand(path)).read_text(encoding="utf-8-sig"))
+    except OSError as e:
+        raise ConfigError(f"读不了配置文件：{e.strerror or e}") from None
+    except ValueError as e:
+        raise ConfigError(f"配置文件不是 JSON：{e}") from None
+    if not isinstance(raw, dict):
+        raise ConfigError("配置文件要是一个 JSON 对象")
+    unknown = sorted(k for k in raw if not str(k).startswith("_") and k not in KEYS)
+    if unknown:
+        raise ConfigError(f"不认识的键：{'、'.join(unknown)}")
+    cfg = dict(DEFAULTS)
+    cfg.update({k: v for k, v in raw.items() if not str(k).startswith("_")})
+
+    def text(key, default):
+        value = cfg.get(key)
+        if value is None:
+            return default
+        if not isinstance(value, str):
+            raise ConfigError(f"{key} 要是一个路径（字符串）")
+        return _expand(value.strip()) if value.strip() else ""
+
+    cfg["relay_home"] = text("relay_home", "") or default_relay_home()
+    home = cfg["relay_home"]
+    cfg["bot_dir"] = text("bot_dir", "")
+    wc = cfg.get("worker_config")
+    cfg["worker_config"] = os.path.join(home, "config.json") if wc is None else text("worker_config", "")
+    cfg["invite_home"] = text("invite_home", "") or os.path.join(home, "platform", "creator-invites")
+    cfg["dest"] = text("dest", "") or os.path.join(home, "reports")
+    for key, low, high in (("top", 1, 50), ("cli_lock_wait_seconds", 1, 3600), ("dy_max_pages", 1, 50)):
+        value = cfg.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ConfigError(f"{key} 要是 {low} 到 {high} 的整数")
+    sections = cfg.get("sections")
+    if sections in ("all", None):
+        sections = list(SECTIONS)
+    if not isinstance(sections, list) or not sections or not all(isinstance(s, str) for s in sections):
+        raise ConfigError(f"sections 要是一个列表（{'、'.join(SECTIONS)} 里的几个），或者不写")
+    bad = [s for s in sections if s not in SECTIONS]
+    if bad:
+        raise ConfigError(f"sections 里不认识：{'、'.join(bad)}（能写 {'、'.join(SECTIONS)}）")
+    cfg["sections"] = [s for s in SECTIONS if s in sections]
+    return cfg
+
+
+# ── privacy ─────────────────────────────────────────────────────────────────
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁠-⁯﻿]")
+_PHONE = re.compile(r"(?<![\dA-Za-z])(?:\+?86[-\s]?)?1[3-9]\d[-\s]?\d{4}[-\s]?\d{4}(?![\dA-Za-z])")
+_LABELLED = re.compile(r"(微信号?|威信|薇信?|[vVwW][xX]|[vV]信|加[vV]|➕[vV]|[vV](?=[:：]))\s*[:：=]?\s*"
+                       r"[A-Za-z][-_A-Za-z0-9]{5,19}(?![-_A-Za-z0-9])")
+_DIGITS = re.compile(r"\d{6,}")
+
+
+def tail(value) -> str:
+    """A platform account by its last 4 characters at most (a short one by half of it)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    keep = 4 if len(text) > 6 else max(1, len(text) // 2)
+    return "…" + text[-keep:]
+
+
+@functools.lru_cache(maxsize=8)
+def _ids_pattern(ids: frozenset):
+    """One pattern for every known id (the longest first), not inside a longer ASCII word, any case."""
+    values = sorted(ids, key=len, reverse=True)
+    return re.compile(r"(?<![A-Za-z0-9_.-])(?:" + "|".join(re.escape(v) for v in values) + r")(?![A-Za-z0-9_.-])",
+                      re.IGNORECASE) if values else None
+
+
+def scrub(text, ids: Iterable[str] = ()) -> str:
+    """Text that leaves this computer (a nickname, the message, the file): each known platform id (5 characters or more,
+    not inside a longer ASCII word) by its last characters, phone numbers and labelled WeChat ids hidden, any run of 6
+    digits or more hidden."""
+    out = str(text or "")
+    pattern = _ids_pattern(frozenset(str(i).strip() for i in ids if i and len(str(i).strip()) >= 5))
+    if pattern is not None:
+        out = pattern.sub(lambda m: tail(m.group(0)), out)
+    out = _PHONE.sub("〈手机〉", out)
+    out = _LABELLED.sub(lambda m: m.group(1) + "〈已隐去〉", out)
+    return _DIGITS.sub("〈数字〉", out)
+
+
+def clean_name(name, ids: Iterable[str] = (), limit: int = 24) -> str:
+    """A creator's nickname for the report: one line, no control characters, ``scrub``-ed, at most ``limit`` characters,
+    nothing that breaks a Markdown table."""
+    text = " ".join(_CONTROL.sub(" ", str(name or "")).split())
+    text = scrub(text, ids).replace("|", "｜").replace("`", "'")
+    return (text[:limit] + "…") if len(text) > limit else (text or "（没有名字）")
+
+
+# ── money and counts ────────────────────────────────────────────────────────
+
+def yuan(fen: Optional[int], cents: bool = False) -> str:
+    if fen is None:
+        return "?"
+    if cents:
+        return f"¥{fen / 100:,.2f}"
+    return f"¥{round(fen / 100):,}"
+
+
+def pct(part: int, whole: int) -> str:
+    return f"{100 * part / whole:.1f}%" if whole else "—"
+
+
+def joined(pairs: Iterable[Tuple[str, int]], sep: str = "、") -> str:
+    return sep.join(f"{k} {v}" for k, v in pairs if v)
+
+
+# ── one section's result ────────────────────────────────────────────────────
+
+class Section:
+    """What one section says: ``lines`` the message's (variants, longest first: the message takes a shorter one when it
+    is too long), ``md`` the file's, ``data`` the numbers (tests), or ``why`` when its source could not be read."""
+
+    def __init__(self, name: str):
+        self.name, self.title = name, TITLES[name]
+        self.ok, self.why = True, ""
+        self.lines: List[List[str]] = []          # one entry per message line: its variants
+        self.md: List[str] = []
+        self.data: dict = {}
+        self.source = ""                          # where the numbers come from (the file says it)
+
+    def unread(self, why: str) -> "Section":
+        self.ok, self.why = False, str(why)
+        return self
+
+    def line(self, *variants: str) -> None:
+        self.lines.append([v for v in variants if v])
+
+
+def unread_line(title: str, why: str) -> str:
+    why = " ".join(str(why).split())
+    return f"{title}没读到：{why[:WHY_CHARS]}{'…' if len(why) > WHY_CHARS else ''}"
+
+
+# ── the context: config, period, the database, the platforms ────────────────
+
+class Ctx:
+    def __init__(self, cfg: dict, period: Period, now: datetime, *, runner=None,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.cfg, self.period, self.now = cfg, period, now
+        self.runner, self.sleep = runner, sleep
+        self._db: Optional[sqlite3.Connection] = None
+        self._db_why = ""
+        self._ours: Optional[dict] = None
+        self.ids: set = set()                     # every platform id seen: hidden in whatever leaves this computer
+        self._platforms_used = False
+
+    # the bot's database, read only
+    def db(self) -> sqlite3.Connection:
+        if self._db is not None:
+            return self._db
+        if self._db_why:
+            raise Unread(self._db_why)
+        try:
+            self._db = open_db(self.cfg.get("bot_dir") or "")
+        except Unread as e:
+            self._db_why = str(e)
+            raise
+        return self._db
+
+    def close(self) -> None:
+        if self._db is not None:
+            try:
+                self._db.close()
+            except sqlite3.Error:
+                pass
+            self._db = None
+
+    def rows(self, sql: str, args: tuple = ()) -> List[dict]:
+        try:
+            return [dict(r) for r in self.db().execute(sql, args).fetchall()]
+        except sqlite3.OperationalError as e:
+            missing = re.search(r"no such (table|column): (\S+)", str(e))
+            if missing:
+                raise Unread(f"数据库里没有 {missing.group(2)}（机器人太旧，或者不是它的 prm.db）") from None
+            raise Unread(f"读数据库出错：{str(e)[:80]}") from None
+        except sqlite3.DatabaseError as e:
+            raise Unread(f"读数据库出错：{str(e)[:80]}") from None
+
+    def has_table(self, name: str) -> bool:
+        return bool(self.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)))
+
+    # who is ours (prm.db)
+    def ours(self) -> Optional[dict]:
+        """``{"dy": {抖音号 lower: {deal ids}}, "dy_uid": {UID: …}, "xhs": {…}, "xhs_uid": {…}}`` of the registered creators
+        (``our_ids``); None when the database cannot be read (who is ours is not known then)."""
+        if self._ours is None:
+            try:
+                self._ours = our_ids(self)
+            except Unread:
+                self._ours = {}
+        return self._ours or None
+
+
+def open_db(bot_dir: str) -> sqlite3.Connection:
+    """``<bot_dir>/data/prm.db`` opened read only (URI ``mode=ro``, ``query_only``; the bot may write meanwhile: a read
+    waits up to 15 s for its lock).  Unread when it is not there or not a database."""
+    if not bot_dir:
+        raise Unread("没配 bot_dir（webot.exe 所在的文件夹，旁边有 data）")
+    path = Path(bot_dir) / "data" / "prm.db"
+    if not path.is_file():
+        raise Unread("bot_dir 的 data 里没有 prm.db")
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except sqlite3.Error as e:
+        raise Unread(f"prm.db 打不开：{str(e)[:80]}") from None
+    return conn
+
+
+def _json(text, empty):
+    try:
+        value = json.loads(text or "")
+    except (TypeError, ValueError):
+        return empty
+    return value if isinstance(value, type(empty)) else empty
+
+
+def _float(text) -> Optional[float]:
+    """A number prm_meta keeps as text (``str(value)``); None when it is none."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if value == value else None              # (not NaN)
+
+
+def _platform_no(execution: dict) -> str:
+    """Her 抖音号 / 小红书号 in a sample order's own CLI answer (``daren.platformNo`` of a step's raw JSON), as
+    service._platform_no reads it."""
+    for step in execution.get("steps") or []:
+        raw = step.get("raw") if isinstance(step, dict) else None
+        if not isinstance(raw, str) or "platformNo" not in raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        daren = data.get("daren") if isinstance(data, dict) and isinstance(data.get("daren"), dict) else {}
+        if daren.get("platformNo"):
+            return str(daren["platformNo"])
+    return ""
+
+
+def our_ids(ctx: Ctx) -> dict:
+    """Who our registered creators are on the platforms, as prm.db knows it (what ``service.sample_creator_ids`` and
+    ``_creator_ids`` read, and the hand-made orders and 百应 conversations tied to a creator):
+
+    - verified (or already so) platform actions of hers: a sample order's ``creator_platform`` (dy / xhs) with its
+      ``creator_account`` / ``creator_uid`` (the action's and the execution's ``created``) and 聚水潭's ``platformNo``;
+      a 专属佣金 / 专属链接's ``creator_platform_id`` (抖音 UID); a 定向计划's (小红书号) and its plan's buyer ``userId``;
+    - ``creator_links`` (her 抖音号 an operator confirmed; a 百应 conversation id is no platform UID: left out);
+    - ``hand_samples`` whose waybill went into her deal; ``buyin_threads`` tied to her (their 抖音号).
+
+    Accounts compare without case; each maps to the deals of the creator."""
+    deal_of: Dict[int, int] = {}
+    for r in ctx.rows("SELECT party_id, MIN(id) AS deal_id FROM deals GROUP BY party_id"):
+        deal_of[int(r["party_id"])] = int(r["deal_id"])
+    out: Dict[str, Dict[str, set]] = {"dy": {}, "dy_uid": {}, "xhs": {}, "xhs_uid": {}}
+
+    def add(kind: str, value, party) -> None:
+        value = str(value or "").strip()
+        if not value or party is None or int(party) not in deal_of:
+            return
+        key = value.lower() if kind in ("dy", "xhs") else value
+        out[kind].setdefault(key, set()).add(deal_of[int(party)])
+        ctx.ids.add(value)
+
+    marks = ", ".join("?" * len(ID_TOOLS))
+    for r in ctx.rows(f"SELECT party_id, tool, platform FROM action_packets WHERE tool IN ({marks})", ID_TOOLS):
+        data = _json(r["platform"], {})
+        action = data.get("action") if isinstance(data.get("action"), dict) else {}
+        execution = data.get("execution") if isinstance(data.get("execution"), dict) else {}
+        if execution.get("outcome") not in DONE_OUTCOMES:
+            continue
+        created = execution.get("created") if isinstance(execution.get("created"), dict) else {}
+        party = r["party_id"]
+        if r["tool"] == SAMPLE_TOOL:
+            platform = action.get("creator_platform")
+            if platform not in ("dy", "xhs"):
+                continue
+            for value in (created.get("creator_account"), action.get("creator_account"), _platform_no(execution)):
+                add(platform, value, party)
+            for value in (created.get("creator_uid"), action.get("creator_uid")):
+                add(platform + "_uid", value, party)
+        elif r["tool"] == "xhs.direct_plan":
+            add("xhs", action.get("creator_platform_id"), party)
+            preview = data.get("preview") if isinstance(data.get("preview"), dict) else {}
+            run = preview.get("run") if isinstance(preview.get("run"), dict) else {}
+            add("xhs_uid", run.get("buyer_id"), party)
+        else:                                               # dy.designated_commission / dy.channel_goods: her UID
+            add("dy_uid", action.get("creator_platform_id"), party)
+    if ctx.has_table("creator_links"):
+        for r in ctx.rows("SELECT party_id, platform, account, uid, uid_source FROM creator_links"):
+            platform = r["platform"] if r["platform"] in ("dy", "xhs") else "dy"
+            add(platform, r["account"], r["party_id"])
+            if r["uid"] and r["uid_source"] != "buyin_im":
+                add(platform + "_uid", r["uid"], r["party_id"])
+    if ctx.has_table("hand_samples"):
+        for r in ctx.rows("SELECT party_id, platform, account FROM hand_samples WHERE party_id IS NOT NULL"):
+            platform = HAND_PLATFORMS.get(str(r["platform"] or "").upper())
+            if platform:
+                add(platform, r["account"], r["party_id"])
+    if ctx.has_table("buyin_threads"):
+        for r in ctx.rows("SELECT party_id, aweme_id FROM buyin_threads WHERE party_id IS NOT NULL"):
+            add("dy", r["aweme_id"], r["party_id"])
+    return out
+
+
+# ── 1 邀约卡 (the invite tool's ledger) ──────────────────────────────────────
+
+def read_jsonl(path: Path) -> Tuple[List[dict], int]:
+    """A JSON-lines file's objects and how many lines were not one (a line cut by a crash)."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise Unread(f"{path.name} 读不了：{e.strerror or e}") from None
+    out, bad = [], 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+        else:
+            bad += 1
+    return out, bad
+
+
+def bjt_minute(moment: Optional[datetime]) -> str:
+    """``MM-DD HH:MM`` in Beijing time ("" for none)."""
+    return moment.astimezone(BJT).strftime("%m-%d %H:%M") if moment is not None else ""
+
+
+def age_words(seconds: float) -> str:
+    """How long, in hours (under two days) or days."""
+    hours = int(seconds // 3600)
+    return f"{hours} 小时" if hours < 48 else f"{hours // 24} 天"
+
+
+def last_follow_run(home: Path, state) -> Optional[datetime]:
+    """When ``invite.py follow`` last ran, as its own files say it: the newest ``at`` of follow.log's last lines (one
+    line a run, a round skipped outside its hours or while cards go out too) and follow-state.json's ``checked_at``
+    (written by every round inside the hours, one that could not check too).  Never the files' modification times: a
+    ledger copied from another computer has new or old ones whatever ran (2026-11-20: no round for 22 hours, and
+    nothing said so).  None when neither tells."""
+    times = []
+    if isinstance(state, dict):
+        times.append(when(state.get("checked_at")))
+    try:
+        with open(home / FOLLOW_RUNS, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - FOLLOW_TAIL_BYTES))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        tail = ""
+    for line in tail.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue                                      # (the first line of the tail may be cut)
+        if isinstance(rec, dict):
+            times.append(when(rec.get("at")))
+    times = [t for t in times if t is not None]
+    return max(times) if times else None
+
+
+def plan_levels(home: Path) -> Dict[str, int]:
+    """抖音号 → 带货等级 from the plan files (``plans/plan-*.json``: each creator's ``level``, the newest plan last)."""
+    levels: Dict[str, int] = {}
+    folder = home / "plans"
+    for path in sorted(folder.glob("plan-*.json")) if folder.is_dir() else []:
+        try:
+            plan = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(plan, dict):
+            continue
+        for key in ("creators", "spare"):
+            for c in plan.get(key) or []:
+                if not isinstance(c, dict) or not c.get("aweme_id"):
+                    continue
+                try:
+                    levels[str(c["aweme_id"])] = int(c.get("level"))
+                except (TypeError, ValueError):
+                    continue
+    return levels
+
+
+def section_invites(ctx: Ctx) -> Section:
+    s = Section("invites")
+    inv = invite_module()
+    home = Path(ctx.cfg["invite_home"])
+    path = home / "invites.jsonl"
+    if not path.exists():
+        raise Unread("没有邀约台账 invites.jsonl（invite_home）")
+    records, bad = read_jsonl(path)
+    confirmed, not_delivered = tuple(inv.CONFIRMED_OUTCOMES), inv.NOT_DELIVERED
+    attempts: Dict[str, dict] = {}
+    for rec in records:
+        if rec.get("event") == "attempt" and rec.get("attempt"):
+            attempts[rec["attempt"]] = {"aweme": str(rec.get("aweme_id") or ""), "at": when(rec.get("at")),
+                                        "category": rec.get("category"), "sent": None, "outcome": None}
+        elif rec.get("event") == "result" and rec.get("attempt") in attempts:
+            attempts[rec["attempt"]].update(sent=rec.get("sent"), outcome=rec.get("outcome"))   # (the last one counts)
+    p = ctx.period
+    week = [a for a in attempts.values() if p.has_dt(a["at"])]
+    w = {"sent": sum(1 for a in week if a["sent"] is not False),
+         "verified": sum(1 for a in week if a["outcome"] in confirmed),
+         "not_delivered": sum(1 for a in week if a["outcome"] == not_delivered),
+         "unknown": sum(1 for a in week if a["sent"] is None)}
+    upto = [a for a in attempts.values() if a["at"] is not None and a["at"] < p.end]
+    cards = [a for a in upto if a["sent"] is not False]
+    creators: Dict[str, dict] = {}
+    for a in sorted(cards, key=lambda a: a["at"]):
+        creators.setdefault(a["aweme"], a)
+    ctx.ids.update(a["aweme"] for a in attempts.values())
+
+    # 回复 (4 已建联) / 拒绝 (3) and when: follow.jsonl's changes, follow-state.json's state for what the log does not have
+    first: Dict[str, Dict[int, Optional[datetime]]] = {}
+    notes = []
+    log_path, state_path = home / inv.FOLLOW_LOG, home / inv.FOLLOW_STATE
+    follow_read = False
+    state = {}
+    if log_path.is_file():
+        changes, _ = read_jsonl(log_path)
+        follow_read = True
+        for c in changes:
+            aweme, to, at = str(c.get("aweme_id") or ""), c.get("to"), when(c.get("at"))
+            if aweme and isinstance(to, int):
+                known = first.setdefault(aweme, {})
+                if to not in known or (at is not None and (known[to] is None or at < known[to])):
+                    known[to] = at
+    if state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as e:
+            state = {}
+            notes.append(f"follow-state.json 读不了（{type(e).__name__}）")
+        follow_read = follow_read or bool(state)
+        entries = state.get("creators") if isinstance(state, dict) and isinstance(state.get("creators"), dict) else {}
+        for aweme, entry in entries.items():
+            status = entry.get("status") if isinstance(entry, dict) else None
+            # (a reply or a refusal the log does not have; 1 / 2 are no answer: the card is still there or waits)
+            if status in (3, 4) and status not in first.get(aweme, {}):
+                first.setdefault(aweme, {})[status] = when(entry.get("changed_at")) or when(entry.get("checked_at"))
+        problem = state.get("problem") if isinstance(state, dict) else None
+        if isinstance(problem, dict) and problem.get("why"):
+            at = bjt_minute(when(problem.get("at")))
+            notes.append(f"follow 最近一次查不了{f'（{at}）' if at else ''}：{str(problem['why'])[:80]}")
+    if not follow_read:
+        notes.append("没有 follow 的记录（follow.jsonl、follow-state.json）：回复和拒绝没读到")
+    # How fresh the replies are: a follow that stopped running (the PC's scheduler, a ledger copied from another
+    # computer) leaves this week's replies short, and only its own files tell when it last ran.
+    ran = last_follow_run(home, state) if follow_read else None
+    stale = ran is not None and (ctx.now - ran).total_seconds() > FOLLOW_STALE_SEC
+    stale_md = stale_short = ""
+    if stale:
+        age = age_words((ctx.now - ran).total_seconds())
+        stale_md = f"follow 从 {bjt_minute(ran)} 起没跑过（{age}）：回复和拒绝只记到那时候，这一周的回复数会偏少"
+        stale_short = f"（follow {age}没跑）"
+
+    def happened(status: int, inside: bool) -> set:
+        out = set()
+        for aweme, known in first.items():
+            if status not in known:
+                continue
+            at = known[status]
+            if (p.has_dt(at) if inside else (at is None or at < p.end)):
+                out.add(aweme)
+        return out
+
+    replies_week, refusals_week = happened(4, True), happened(3, True)
+    others_week = sum(1 for known in first.values() for st, at in known.items() if st not in (1, 2, 3, 4) and p.has_dt(at))
+    replied, refused = happened(4, False) & set(creators), happened(3, False) & set(creators)
+    s.data = {"week": {**w, "replies": len(replies_week), "refusals": len(refusals_week), "other_changes": others_week},
+              "total": {"cards": len(cards), "creators": len(creators), "replies": len(replied),
+                        "refusals": len(refused)}}
+    rate = pct(len(replied), len(creators))
+    s.data["total"]["rate"] = rate
+    s.data["follow"] = {"last_run": ran.astimezone(BJT).isoformat(timespec="seconds") if ran is not None else None,
+                        "stale": stale}
+
+    # by 带货等级 (the plans) and by 类 (the attempt's category)
+    levels = plan_levels(home)
+    by_level: Dict[str, List[int]] = {}
+    by_cat: Dict[str, List[int]] = {}
+    names = getattr(inv, "CATEGORY_NAMES", {})
+    for aweme, a in creators.items():
+        lv = levels.get(aweme)
+        key = f"LV{lv}" if lv is not None else "不知道等级"
+        cat = names.get(a.get("category"), "不知道哪一类")
+        for table, k in ((by_level, key), (by_cat, cat)):
+            row = table.setdefault(k, [0, 0, 0])
+            row[0] += 1
+            row[1] += aweme in replied
+            row[2] += aweme in refused
+    s.data["levels"] = {k: tuple(v) for k, v in by_level.items()}
+    s.data["categories"] = {k: tuple(v) for k, v in by_cat.items()}
+
+    s.source = ("邀约台账 invites.jsonl：attempt 的时间在这一周的卡（result 取最后一行）；follow.jsonl / follow-state.json："
+                "按钮变成 4「已建联」算回复、3「已拒绝」算拒绝，时间在这一周的算这一周；累计到这一周结束为止，回复率 = 回复的人 ÷ 发出过卡的人；"
+                "等级来自 plans/plan-*.json 里每位的 level；follow 最后一次跑是 follow.log 最后几行和 follow-state.json 的 "
+                f"checked_at 里最新的时间（不看文件的修改时间），离生成超过 {FOLLOW_STALE_SEC // 3600} 小时就写出来")
+    week_text = (f"发出 {w['sent']} 张（核实到了 {w['verified']}、没送到 {w['not_delivered']}、不知道 {w['unknown']}）"
+                 if w["sent"] or w["not_delivered"] else "这一周没发卡")
+    answers = f"回复 {len(replies_week)}、拒绝 {len(refusals_week)}{stale_short}" if follow_read else "回复没读到"
+    total = f"累计 {len(cards)} 张 / {len(creators)} 位，回复 {len(replied)} 位（{rate}）" if follow_read else \
+        f"累计 {len(cards)} 张 / {len(creators)} 位"
+    s.line(f"邀约卡：{week_text}；{answers}；{total}",
+           f"邀约卡：发出 {w['sent']} 张；{answers}；累计回复率 {rate if follow_read else '—'}")
+    md = [f"- 这一周发出 **{w['sent']}** 张（核实到了 {w['verified']}、不知道发出去没有 {w['unknown']}）；"
+          f"没送到 {w['not_delivered']} 张（平台收下了请求、她的按钮还是「邀约带货」）",
+          f"- 这一周达人回复 **{len(replies_week)}** 位、拒绝 {len(refusals_week)} 位"
+          + (f"、别的状态变化 {others_week} 次" if others_week else "") if follow_read else "- 回复和拒绝：没读到",
+          f"- 累计到这一周结束：发出 {len(cards)} 张、{len(creators)} 位达人；回复 {len(replied)} 位（**{rate}**）、"
+          f"拒绝 {len(refused)} 位（{pct(len(refused), len(creators))}）"]
+    if stale_md:
+        md.insert(2, f"- **{stale_md}**")
+    if bad:
+        md.append(f"- 台账里有 {bad} 行读不懂（多半是一行写到一半），没算")
+    md += [f"- {n}" for n in notes]
+    for title, table in (("按带货等级（清单里的 level）", by_level), ("按类（发卡时的分类）", by_cat)):
+        if table and (len(table) > 1 or "不知道" not in next(iter(table))):
+            md += ["", f"{title}：", "", "| | 发过卡 | 回复 | 回复率 | 拒绝 |", "|---|---:|---:|---:|---:|"]
+            for k in sorted(table, key=lambda x: (x.startswith("不知道"), x)):
+                n, rep, ref = table[k]
+                md.append(f"| {k} | {n} | {rep} | {pct(rep, n)} | {ref} |")
+    if not levels:
+        md.append("- 没读到清单文件（plans/plan-*.json）：不按等级分")
+    s.md = md
+    return s
+
+
+# ── 2 加微信 (prm.db friend_adds) ────────────────────────────────────────────
+
+def section_friends(ctx: Ctx) -> Section:
+    s = Section("friends")
+    rows = ctx.rows("SELECT state, source, reason, candidate, created_at, requested_at, linked_at FROM friend_adds")
+    p = ctx.period
+    made = [r for r in rows if p.has(r["created_at"])]
+    requested = [r for r in rows if p.has(r["requested_at"])]
+    linked = [r for r in rows if r["state"] == "linked" and p.has(r["linked_at"])]
+    auto = sum(1 for r in linked if r["reason"] == FRIEND_AUTO_REASON)
+    now_states = Counter(r["state"] for r in rows if r["state"] in FRIEND_OPEN)
+    accepted = sum(1 for r in rows if r["state"] in FRIEND_OPEN and _json(r["candidate"], {}))
+    attempts = ctx.rows("SELECT reason FROM friend_add_attempts WHERE at >= ? AND at < ?", (p.t0, p.t1)) \
+        if ctx.has_table("friend_add_attempts") else []
+    tries = Counter(str(a["reason"] or "") for a in attempts)
+    sources = Counter(r["source"] for r in made)
+    s.data = {"made": len(made), "requested": len(requested), "linked": len(linked), "auto_linked": auto,
+              "waiting_accept": now_states.get("requested", 0), "waiting_her": now_states.get("waiting", 0),
+              "blocked": now_states.get("blocked", 0), "accepted_unlinked": accepted, "tries": sum(tries.values()),
+              "risk": tries.get("risk", 0)}
+    s.source = ("prm.db 的 friend_adds：created_at（新记录）、requested_at（发出好友申请）、linked_at（登记并关联）在这一周；"
+                "「现在」是读的这一刻的 state；friend_add_attempts 是这一周每次加好友的结果")
+    blocked = now_states.get("blocked", 0)
+    now_text = joined((("等她通过", now_states.get("requested", 0)), ("等她加我们", now_states.get("waiting", 0)),
+                       ("通过了没关联", accepted), ("被微信限制", blocked)))
+    s.line(f"加微信：新记录 {len(made)}、发申请 {len(requested)}、关联 {len(linked)}"
+           + (f"；现在 {now_text}" if now_text else ""),
+           f"加微信：新 {len(made)}、申请 {len(requested)}、关联 {len(linked)}")
+    md = [f"- 这一周新记录 **{len(made)}** 条" + (f"（{joined((FRIEND_SOURCES.get(k, k or '其他'), v) for k, v in sources.items())}）"
+                                               if sources else ""),
+          f"- 这一周发出好友申请 **{len(requested)}** 条；加好友 {sum(tries.values())} 次"
+          + (f"（{joined((REASON_WORDS.get(k, k or '还没结束'), v) for k, v in tries.most_common())}）" if tries else ""),
+          f"- 这一周登记并关联 **{len(linked)}** 位" + (f"（其中机器人自己关联的 {auto} 位）" if auto else ""),
+          "- 现在：" + (joined((FRIEND_STATES.get(k, k), v) for k, v in sorted(now_states.items())) or "没有没结束的记录")
+          + (f"；其中 {accepted} 位已经通过、有候选、还没关联" if accepted else "")]
+    if tries.get("risk"):
+        md.append(f"- 这一周微信提示「操作过于频繁」{tries['risk']} 次：加好友暂停过")
+    s.md = md
+    return s
+
+
+REASON_WORDS = {"ok": "发出申请", "not_found": "搜不到", "already_friend": "已经是好友", "risk": "风控", "restart": "机器人停了",
+                "not_sent": "可能没发出", "no_dialog": "没出申请窗口", "error": "出错"}
+
+
+# ── 3 合作单 (prm.db deals) ──────────────────────────────────────────────────
+
+def section_deals(ctx: Ctx) -> Section:
+    s = Section("deals")
+    try:
+        store = store_module()
+        stages, modes = dict(store.STAGES), dict(store.MODES)
+    except Unread:
+        stages, modes = {}, {}
+    rows = ctx.rows("SELECT d.id, d.stage, d.mode, d.mode_until, d.created_at, p.active FROM deals d "
+                    "LEFT JOIN parties p ON p.id = d.party_id")
+    p = ctx.period
+    new = sorted(int(r["id"]) for r in rows if p.has(r["created_at"]))
+    top = max((int(r["id"]) for r in rows), default=0)
+    live = [r for r in rows if r["active"]]
+    stopped = len(rows) - len(live)
+    order = list(stages) or sorted({r["stage"] for r in live})
+    counts = Counter(r["stage"] for r in live)
+    now_ts = ctx.now.timestamp()
+    human = sum(1 for r in live if r["mode"] == "human" and r["mode_until"] and float(r["mode_until"]) > now_ts)
+    paused = sum(1 for r in live if r["mode"] == "paused")
+    moves = Counter()
+    for e in ctx.rows("SELECT detail FROM deal_events WHERE kind = 'stage' AND at >= ? AND at < ?", (p.t0, p.t1)):
+        to = _json(e["detail"], {}).get("to")
+        if to:
+            moves[to] += 1
+    ordered = [(stages.get(k, k), counts[k]) for k in order if counts.get(k)] + \
+              [(stages.get(k, k), v) for k, v in counts.items() if k not in order and v]
+    s.data = {"new": len(new), "max": top, "stages": dict(counts), "stopped": stopped, "human": human, "paused": paused,
+              "moves": dict(moves)}
+    s.source = ("prm.db 的 deals：created_at 在这一周的是新合作单；阶段是读的这一刻的（只算在用的达人，停用的另数）；"
+                "deal_events 里这一周的「stage」变化是这一周进到哪一步")
+    stage_text = joined(ordered)
+    s.line(f"合作单：新 {len(new)} 张（到 #{top}）；现在 {stage_text or '没有'}" + (f"（停用 {stopped}）" if stopped else ""),
+           f"合作单：新 {len(new)} 张（到 #{top}）；现在 {joined(ordered[:4]) or '没有'}{'…' if len(ordered) > 4 else ''}",
+           f"合作单：新 {len(new)} 张（到 #{top}）")
+    md = [f"- 这一周新开 **{len(new)}** 张" + (f"（#{new[0]}–#{new[-1]}）" if new else "") + f"；最大的编号 #{top}",
+          "", "| 阶段（现在） | 张数 |", "|---|---:|"]
+    md += [f"| {k} | {v} |" for k, v in ordered] or ["| （没有） | 0 |"]
+    md.append("")
+    if stopped:
+        md.append(f"- 另有 {stopped} 张是停用的达人的，没算进上面")
+    if human or paused:
+        md.append(f"- 现在{modes.get('human', '人工接管')} {human} 张、{modes.get('paused', '暂停')} {paused} 张")
+    if moves:
+        md.append("- 这一周进到：" + joined((stages.get(k, k), v) for k, v in moves.most_common()))
+    s.md = md
+    return s
+
+
+# ── 4 寄样 (prm.db action_packets, sample_orders, hand_samples) ──────────────
+
+def _done_at(packet: dict, execution: dict) -> float:
+    for value in (execution.get("finished_at"), packet.get("decided_at"), packet.get("created_at")):
+        if isinstance(value, (int, float)):
+            return float(value)
+    return 0.0
+
+
+def section_samples(ctx: Ctx) -> Section:
+    s = Section("samples")
+    p = ctx.period
+    made: Dict[str, str] = {}
+    returns, return_states = 0, Counter()
+    bot_ever = False                                      # (the bot made one itself, whenever)
+    for r in ctx.rows("SELECT id, tool, status, platform, created_at, decided_at FROM action_packets "
+                      "WHERE tool IN (?, ?)", (SAMPLE_TOOL, RETURN_TOOL)):
+        data = _json(r["platform"], {})
+        execution = data.get("execution") if isinstance(data.get("execution"), dict) else {}
+        if execution.get("outcome") not in DONE_OUTCOMES:
+            continue
+        bot_ever = bot_ever or r["tool"] == SAMPLE_TOOL
+        if not p.has(_done_at(r, execution)):
+            continue
+        created = execution.get("created") if isinstance(execution.get("created"), dict) else {}
+        if r["tool"] == SAMPLE_TOOL:                     # (verified: the order is there, whether the reply went or not)
+            action = data.get("action") if isinstance(data.get("action"), dict) else {}
+            made[str(created.get("sample_order_no") or f"packet-{r['id']}")] = action.get("creator_platform") or "?"
+        else:
+            numbers = [n for n in str(created.get("return_order_no") or "").split("、") if n.strip()]
+            returns += len(numbers) or 1
+            return_states[str(created.get("return_status") or "")] += 1
+    orders = ctx.rows("SELECT order_no, made_at, status, sent_at, signed_at, done, applied FROM sample_orders") \
+        if ctx.has_table("sample_orders") else []
+    sent = [o for o in orders if p.has(o["sent_at"])]
+    signed = [o for o in orders if p.has(o["signed_at"])]
+    dead = Counter()
+    for o in orders:
+        if p.has(o["made_at"]) or o["order_no"] in made:
+            mark = str(_json(o["applied"], {}).get("dead") or "")
+            if mark:
+                dead["删除" if mark.startswith("DELETED") else "驳回"] += 1
+    on_way = sum(1 for o in orders if o["sent_at"] and not o["signed_at"] and not o["done"])
+    hands = ctx.rows("SELECT applied_at, sent_at, state FROM hand_samples") if ctx.has_table("hand_samples") else []
+    hand_made = sum(1 for h in hands if p.has(h["applied_at"]))
+    hand_sent = sum(1 for h in hands if p.has(h["sent_at"]))
+    by_platform = Counter(made.values())
+    # Is the bot's 聚水潭 sync running?  Hand-made orders are only ever read by it; its last round is kept in prm_meta.
+    synced_at = _float(next((r["value"] for r in ctx.rows("SELECT value FROM prm_meta WHERE key = ?", (SAMPLE_SYNC_AT,))),
+                            None)) if ctx.has_table("prm_meta") else None
+    sync_runs = bool(hands) or (synced_at is not None and ctx.now.timestamp() - synced_at <= SYNC_RECENT_SEC)
+    orders_split = (("（都是手动建的）" if not made else f"（机器人建 {len(made)}、手动建 {hand_made}）") if hand_made else "")
+    s.data = {"made": len(made), "made_by_platform": dict(by_platform), "sent": len(sent), "signed": len(signed),
+              "dead": dict(dead), "on_way": on_way, "hand_made": hand_made, "hand_sent": hand_sent, "returns": returns,
+              "orders": len(made) + hand_made, "orders_split": orders_split, "sync_runs": sync_runs}
+    s.source = ("prm.db：这一周的寄样单 = 机器人建的 + 手动建的。机器人建的 = 聚水潭寄样单草稿批准执行、核验成功"
+                "（action_packets 的 jst.sample_order，执行结束在这一周）；手动建的单是 hand_samples（机器人的聚水潭同步读到的、"
+                "这个子账号自己在聚水潭建的，申请时间在这一周）；机器人建的单寄出、签收来自同一个同步（sample_orders 的 sent_at / "
+                "signed_at，要开着 PRM_SAMPLE_SYNC_MIN），手动建的单只知道寄出（hand_samples 的 sent_at）；退样单是核验成功的 "
+                "jst.return_order")
+    plat = joined((PLATFORM_NAMES.get(k, k), v) for k, v in by_platform.items())
+    if hand_made and made:
+        split = (f"（机器人建 {len(made)}：{plat}；手动建 {hand_made}）" if len(by_platform) > 1
+                 else f"（机器人建 {len(made)}、手动建 {hand_made}）")
+    else:
+        split = orders_split or (f"（{plat}）" if len(by_platform) > 1 else "")
+    total = len(made) + hand_made
+    sent_all = len(sent) + hand_sent
+    tail_text = f"；退样 {returns}" if returns else ""
+    s.line(f"寄样：寄样单 {total}{split}、寄出 {sent_all}、签收 {len(signed)}{tail_text}；在路上 {on_way}",
+           f"寄样：寄样单 {total}、寄出 {sent_all}、签收 {len(signed)}")
+    md = [f"- 这一周的寄样单 **{total}** 张：机器人建的 {len(made)} 张" + (f"（{plat}）" if plat else "")
+          + f"、手动建的 {hand_made} 张",
+          f"- 这一周寄出 **{sent_all}** 张（机器人建的 {len(sent)}、手动建的 {hand_sent}）、签收 **{len(signed)}** 张"
+          f"（签收只知道机器人建的单）；机器人建的单现在在路上 {on_way} 张"]
+    if not orders:                                        # (the sync blamed only with no sign of it running)
+        md.append("- 机器人自己还没建过寄样单（sample_orders 里一张都没有）；下面手动建的单是机器人的聚水潭同步读到的"
+                  if sync_runs and not bot_ever else
+                  "- sample_orders 里一张都没有：聚水潭同步在跑，但机器人建过的单一张都没进它的单子（太旧的、合作单清理过的不进）"
+                  if sync_runs else
+                  "- sample_orders 里一张都没有：寄出、签收要开着机器人的聚水潭同步（PRM_SAMPLE_SYNC_MIN）才有")
+    md.append(f"- 这一周手动建的单 {hand_made} 张、寄出 {hand_sent} 张")
+    if dead:
+        md.append("- 这一周建的单里被" + joined(dead.items()) + "（聚水潭）")
+    if returns:
+        md.append(f"- 这一周建了退样单 {returns} 张" + (f"（{joined((k or '状态没读到', v) for k, v in return_states.items())}）"
+                                                    if return_states else ""))
+    s.md = md
+    return s
+
+
+# ── 6 草稿 (prm.db action_packets) ──────────────────────────────────────────
+
+AUTO_WORDS = {"gate": "门槛自动", "night": "下班时段", "auto_mode": "自动模式", "opening": "开场白到点"}
+
+
+def draft_outcome(r: dict) -> str:
+    """What became of one draft: unchanged / edited / dropped (a person decided), auto (went by itself: ``auto_*``),
+    superseded, waiting, failed, no_reply, buyin."""
+    status, route = r["status"], r.get("route") or ROUTE_REVIEW
+    if status in ("approved", "sending", "sent"):
+        if route == ROUTE_AUTO:
+            return "auto_gate"
+        if route == ROUTE_NIGHT:
+            return "auto_auto_mode" if _json(r.get("meta"), {}).get(META_AUTO_MODE) else "auto_night"
+        if route == ROUTE_OPENING:
+            return "auto_opening"
+        return "edited" if r.get("edited") else "unchanged"
+    return {"dropped": "dropped", "superseded": "superseded", "pending": "waiting", "executing": "waiting",
+            "failed": "failed", "no_reply": "no_reply"}.get(status, status)
+
+
+def draft_groups(r: dict, kinds: Dict[str, str]) -> List[str]:
+    """Which groups one draft counts in: its kind (``MESSAGE_KINDS``), and its tags (开场白, 补发货盘, 直播手卡, 签收后问一句,
+    选款链接, 群里, 带平台动作, 机器人自己起的, 短句)."""
+    meta = _json(r.get("meta"), {})
+    out = [kinds.get(r["kind"], r["kind"] or "其他")]
+    out += [label for key, label in DRAFT_TAGS if meta.get(key)]
+    if meta.get(META_CHANNEL) == GROUP_CHANNEL:
+        out.append("群里")
+    if r["tool"] != "message.send":
+        out.append("带平台动作")
+    if meta.get(META_LANE) == LANE_SYSTEM:
+        out.append("机器人自己起的")
+    attachments = _json(r.get("attachments"), [])
+    if r["tool"] == "message.send" and not attachments and 0 < len(str(r.get("text") or "")) <= SHORT_LINE:
+        out.append(f"短句（{SHORT_LINE} 字以内）")
+    return out
+
+
+def section_drafts(ctx: Ctx) -> Section:
+    s = Section("drafts")
+    p = ctx.period
+    rows = ctx.rows("SELECT * FROM action_packets WHERE created_at >= ? AND created_at < ?", (p.t0, p.t1))
+    buyin = [r for r in rows if r["tool"] == "buyin.reply"]
+    rows = [r for r in rows if r["tool"] != "buyin.reply"]
+    kinds = message_kinds()
+    outcomes = Counter(draft_outcome(r) for r in rows)
+    autos = sum(v for k, v in outcomes.items() if k.startswith("auto_"))
+    decided = outcomes["unchanged"] + outcomes["edited"] + outcomes["dropped"]
+    groups: Dict[str, Counter] = {}
+    for r in rows:
+        o = draft_outcome(r)
+        for g in draft_groups(r, kinds):
+            groups.setdefault(g, Counter())[o] += 1
+    wrong = sum(1 for r in rows if r.get("wrong"))
+    in_wechat = Counter()
+    if ctx.has_table("wechat_reviews"):
+        for w in ctx.rows("SELECT decision FROM wechat_reviews WHERE answered_at >= ? AND answered_at < ?", (p.t0, p.t1)):
+            if w["decision"]:
+                in_wechat[w["decision"]] += 1
+    share = pct(outcomes["unchanged"], decided)
+    s.data = {"made": len(rows), "outcomes": dict(outcomes), "decided": decided, "share": share, "auto": autos,
+              "groups": {g: dict(c) for g, c in groups.items()}, "wrong": wrong, "buyin": len(buyin),
+              "in_wechat": dict(in_wechat)}
+    s.source = ("prm.db 的 action_packets：created_at 在这一周的草稿（百应私信的另数）；原样发 = 人点了发送、没改字；"
+                "原样率 = 原样发 ÷（原样发 + 改了再发 + 不发），只算人做了决定的；自动发 = 门槛自动、下班时段、自动模式、"
+                "开场白到点自动发（route auto / night / opening）；类别是起草时 worker 给的 kind，加上几个标签")
+    ranked = []
+    for g, c in groups.items():
+        n = c["unchanged"] + c["edited"] + c["dropped"]
+        if n >= KIND_MIN_DECIDED:
+            ranked.append((c["unchanged"] / n, n, g, c["unchanged"]))
+    ranked.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    best = "，".join(f"{g} {u}/{n}" for _, n, g, u in ranked[:KINDS_IN_MESSAGE])
+    auto_text = f"；自动发 {autos}" if autos else ""
+    main = (f"草稿：{len(rows)} 份；人决定的 {decided} 份里原样发 {outcomes['unchanged']}（{share}）、"
+            f"改了 {outcomes['edited']}、不发 {outcomes['dropped']}{auto_text}")
+    s.line(main + (f"；原样率高的：{best}" if best else ""), main,
+           f"草稿：{len(rows)} 份，原样率 {share}")
+    md = [f"- 这一周写了 **{len(rows)}** 份草稿" + (f"（另有百应私信的 {len(buyin)} 份）" if buyin else ""),
+          f"- 人做了决定的 {decided} 份：原样发 **{outcomes['unchanged']}**、改了再发 {outcomes['edited']}、"
+          f"不发 {outcomes['dropped']}；原样率 **{share}**",
+          f"- 自动发出 {autos} 份（" + (joined((AUTO_WORDS[k[5:]], outcomes[k]) for k in
+                                         ("auto_gate", "auto_night", "auto_auto_mode", "auto_opening")) or "没有") + "）",
+          f"- 被她的新消息顶掉 {outcomes['superseded']}、还在等 {outcomes['waiting']}、没发出去 {outcomes['failed']}、"
+          f"不用回 {outcomes['no_reply']}" + (f"；标为发错了 {wrong}" if wrong else "")]
+    if in_wechat:
+        md.append("- 在管理员微信里决定的：" + joined(((WECHAT_DECISIONS.get(k, k), v) for k, v in in_wechat.items())))
+    md += ["", "每一类的原样率（只算人做了决定的；一份草稿可以在几类里）：", "",
+           "| 类别 | 写了 | 人决定 | 原样发 | 改了 | 不发 | 原样率 | 自动发 |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for g, c in sorted(groups.items(), key=lambda kv: (-sum(kv[1].values()), kv[0])):
+        n = c["unchanged"] + c["edited"] + c["dropped"]
+        a = sum(v for k, v in c.items() if k.startswith("auto_"))
+        md.append(f"| {g} | {sum(c.values())} | {n} | {c['unchanged']} | {c['edited']} | {c['dropped']} | "
+                  f"{pct(c['unchanged'], n)} | {a} |")
+    s.md = md
+    return s
+
+
+WECHAT_DECISIONS = {"send": "发原稿", "edit": "改了发", "drop": "不发", "execute": "执行"}
+
+
+# ── 5 销量 (the two platform CLIs, read only) ───────────────────────────────
+
+def worker_settings(ctx: Ctx) -> dict:
+    path = ctx.cfg.get("worker_config") or ""
+    if not path:
+        raise Unread("没配 worker 的 config.json：不知道平台命令行在哪")
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except OSError:
+        raise Unread("读不了 worker 的 config.json") from None
+    except ValueError:
+        raise Unread("worker 的 config.json 不是 JSON") from None
+    if not isinstance(raw, dict):
+        raise Unread("worker 的 config.json 不是一个对象")
+    return raw
+
+
+def stop_reason(plat, run) -> str:
+    """Why a platform command gave nothing (its exit code as the worker reads it; never an id: long digit runs hidden)."""
+    said = " ".join(str(run.stderr or "").split())
+    if run.error:
+        return _DIGITS.sub("〈数字〉", str(run.error))[:120]
+    if run.stopped == "timeout":
+        return "命令超时，被停下了"
+    if "[CDP_UNREACHABLE]" in said or "[NO_BROWSER]" in said:
+        return "调试 Chrome 连不上（没开，或者端口不对）"
+    if "[IDENTITY_UNVERIFIABLE]" in said:
+        return "核对不了调试 Chrome 里登录的是哪家店（多半是罗盘 / 抖店掉登录了）"
+    verdict = plat._EXIT_VERDICT.get(run.exit_code)
+    if verdict:
+        return plat.VERDICTS[verdict]
+    if run.exit_code == 2:
+        return "命令行说参数不对（退出码 2）：多半是命令行太旧，没有这个命令"
+    meaning = plat.EXIT_CODES.get(run.exit_code, "")
+    first = re.sub(r"\d{6,}", "〈数字〉", said)[:100]
+    return f"退出码 {run.exit_code}" + (f"（{meaning}）" if meaning else "") + (f"：{first}" if first else "")
+
+
+def run_platform(ctx: Ctx, platform: str, tail_args: List[str]) -> dict:
+    """One read-only command of a platform CLI, the way the worker runs one (``platforms.config`` of the worker's
+    config.json, its node, folder, environment and preview timeout) under the platform CLI lock
+    (``<relay_home>/platform/cli.lock``, waited for ``cli_lock_wait_seconds``).  Its JSON, or Unread why not."""
+    plat = platforms_module()
+    pcfg = plat.config(worker_settings(ctx))
+    if platform not in pcfg["dirs"]:
+        why = pcfg["missing"].get(platform)
+        raise Unread(f"命令行用不了：{why[:60]}" if why else
+                     f"这台电脑没配{PLATFORM_NAMES[platform]}命令行（worker 的 config.json 的 platforms.{platform}）")
+    if ctx._platforms_used:
+        ctx.sleep(PLATFORM_GAP_SEC)
+    ctx._platforms_used = True
+    argv = [pcfg["node"], plat.CLI_FILES[platform], *tail_args]
+    lock = plat.CliLock(Path(ctx.cfg["relay_home"]) / "platform" / "cli.lock", wait=float(ctx.cfg["cli_lock_wait_seconds"]))
+    runner = ctx.runner or plat.run_cli
+    try:
+        with lock:
+            run = runner(argv, pcfg["dirs"][platform], timeout=pcfg.get("preview_timeout_sec", 300),
+                         env=plat.cli_env(pcfg))
+    except TimeoutError:
+        raise Unread(f"平台命令行的锁 {ctx.cfg['cli_lock_wait_seconds']} 秒没等到（worker 的平台命令在跑）") from None
+    except plat.oscompat.LockUnavailable:
+        raise Unread("这台电脑上拿不了平台命令行的锁：什么都没跑") from None
+    data = plat.parse_json(run.stdout) if run.exit_code == 0 and not run.error and not run.stopped else None
+    if not isinstance(data, dict):
+        raise Unread(stop_reason(plat, run) if (run.exit_code or run.error or run.stopped) else "命令没有输出 JSON")
+    return data
+
+
+def dy_argv(ctx: Ctx, pcfg_shop: str) -> List[str]:
+    shop = [f"--expect-shop-id={pcfg_shop}"] if pcfg_shop else []
+    return ["compass", "talent-list", f"--max-pages={ctx.cfg['dy_max_pages']}", *shop]
+
+
+XHS_ARGS = ["trade-data", "--view=cps", "--sections=distributors", "--date=recent_7", "--all", "--page-size=200",
+            "--max-pages=5"]
+
+
+def _metric(metrics: dict, key: str) -> Tuple[Optional[int], str]:
+    m = metrics.get(key) if isinstance(metrics.get(key), dict) else {}
+    value = m.get("value")
+    ok = isinstance(value, int) and not isinstance(value, bool)
+    return (value if ok else None), str(m.get("text") or "")
+
+
+def dy_rows(data: dict) -> dict:
+    """``dy compass talent-list``'s answer as the report's rows (``{name, account, uid, gmv, gmv_text, orders,
+    refund}``, money in fen), its window, whether the list is complete and ``count``, the platform's own count of rows
+    (its ``total``; None when it gives none).  Unread when it is not that shape."""
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise Unread("抖音命令行的回答格式不对（没有 rows）")
+    columns = [c for c in data.get("columns") or [] if isinstance(c, dict)]
+    order_key = next((str(c.get("indicator")) for c in columns if "订单" in str(c.get("label") or "")), "")
+    labels = {str(c.get("indicator")): str(c.get("label") or "") for c in columns}
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        metrics = r.get("metrics") if isinstance(r.get("metrics"), dict) else {}
+        gmv, gmv_text = _metric(metrics, "pay_gmv")
+        refund, _ = _metric(metrics, "refund_success_gmv")
+        orders = _metric(metrics, order_key)[0] if order_key else None
+        out.append({"name": str(r.get("name") or ""), "account": str(r.get("awemeId") or ""),
+                    "uid": str(r.get("authorId") or ""), "gmv": gmv, "gmv_text": gmv_text, "orders": orders,
+                    "refund": refund})
+    window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    count = _count(data.get("total"))
+    return {"rows": out, "window": (str(window.get("begin") or ""), str(window.get("end") or "")),
+            "complete": _complete(data.get("complete") is not False, out, count), "count": count,
+            "orders_label": labels.get(order_key, "") if order_key else "",
+            "gmv_label": labels.get("pay_gmv") or "成交金额"}
+
+
+def _fen(value) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(round(float(value) * 100))
+
+
+def _count(value) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def _complete(flag: bool, rows: list, count: Optional[int]) -> bool:
+    """Is the list read whole?  The command line's own word, or the rows read are at least the platform's own count of
+    rows (``count``; 2026-11-21: 22 rows read of the 22 the platform counted came out as 「列表没读全」 because the command
+    line's flag was false).  An unknown count leaves the flag as it is."""
+    return bool(flag) or (count is not None and count >= 0 and len(rows) >= count)
+
+
+def xhs_rows(data: dict) -> dict:
+    """``xhs trade-data --view cps --sections distributors``' answer as the report's rows (money in fen); ``count``: the
+    platform's own count of rows (the block's ``paging.count``; None when it gives none)."""
+    sections = data.get("sections") if isinstance(data.get("sections"), list) else []
+    section = next((x for x in sections if isinstance(x, dict) and x.get("name") == "distributors"), None)
+    blocks = section.get("blocks") if isinstance(section, dict) and isinstance(section.get("blocks"), list) else []
+    block = blocks[0] if blocks and isinstance(blocks[0], dict) else None
+    if block is None or not isinstance(block.get("rows"), list):
+        raise Unread("小红书命令行的回答格式不对（没有买手列表 distributors）")
+    out = []
+    for r in block["rows"]:
+        if not isinstance(r, dict):
+            continue
+        out.append({"name": str(r.get("nickName") or ""), "account": str(r.get("redId") or ""),
+                    "uid": str(r.get("userId") or ""), "gmv": _fen(r.get("payGmv")),
+                    "gmv_text": "" if r.get("payGmv") is None else str(r.get("payGmv")), "orders": _count(r.get("payPkgCnt")),
+                    "refund": _fen(r.get("payRefundAmt"))})
+    date = data.get("date") if isinstance(data.get("date"), dict) else {}
+    window = date.get("window") if isinstance(date.get("window"), dict) else {}
+    paging = block.get("paging") if isinstance(block.get("paging"), dict) else {}
+    count = _count(paging.get("count"))
+    return {"rows": out, "window": (str(window.get("start") or ""), str(window.get("end") or "")),
+            "complete": _complete(data.get("complete") is not False and paging.get("complete") is not False, out, count),
+            "count": count, "orders_label": "支付订单数", "gmv_label": "支付金额"}
+
+
+def mark_ours(ctx: Ctx, platform: str, rows: List[dict]) -> Optional[bool]:
+    """Each row's ``deals`` (our deals she is in, by her account / platform id; [] when none); False when who is ours
+    could not be read (the database)."""
+    ours = ctx.ours()
+    for r in rows:
+        ctx.ids.update(v for v in (r["account"], r["uid"]) if v)
+    if ours is None:
+        for r in rows:
+            r["deals"] = None
+        return False
+    for r in rows:
+        deals = set(ours[platform].get(r["account"].lower(), set())) if r["account"] else set()
+        deals |= ours[platform + "_uid"].get(r["uid"], set()) if r["uid"] else set()
+        r["deals"] = sorted(deals)
+    return True
+
+
+def sales_part(ctx: Ctx, platform: str) -> dict:
+    """One platform's last 7 days: rows, totals, the top ``top`` by 成交金额, ours and not ours.  Unread on a stop."""
+    plat = platforms_module()
+    if platform == "dy":
+        shop = plat.config(worker_settings(ctx)).get("dy_expect_shop_id") or ""
+        got = dy_rows(run_platform(ctx, "dy", dy_argv(ctx, shop)))
+        got["shop_checked"] = bool(shop)
+    else:
+        got = xhs_rows(run_platform(ctx, "xhs", list(XHS_ARGS)))
+        got["shop_checked"] = None
+    rows = got["rows"]
+    known = mark_ours(ctx, platform, rows)
+    rows.sort(key=lambda r: (r["gmv"] is None, -(r["gmv"] or 0)))
+    valued = [r for r in rows if r["gmv"] is not None]
+    total = sum(r["gmv"] for r in valued)
+    ours = [r for r in valued if r.get("deals")]
+    got.update(total=total, people=len(rows), unvalued=len(rows) - len(valued), refunds=sum(r["refund"] or 0 for r in rows),
+               ours_people=len([r for r in rows if r.get("deals")]), ours_total=sum(r["gmv"] for r in ours),
+               known=known, top=rows[:ctx.cfg["top"]])
+    return got
+
+
+def section_sales(ctx: Ctx) -> Section:
+    s = Section("sales")
+    s.source = ("两个平台命令行的「近 7 天」（平台自己的窗口：一般是昨天往前 7 天，不一定正好是上面那一周）："
+                "抖音 = 罗盘「合作达人」（dy compass talent-list，按成交金额排）；小红书 = 数据中心「买手数据」的买手列表"
+                "（xhs trade-data --view cps --sections distributors --date recent_7）；「我们的」= 达人的抖音号 / 小红书号 / "
+                "平台 ID 在机器人的合作单记录里（寄样单、专属佣金、关联的抖音号…），其余是老板那边的")
+    parts, read = {}, 0
+    for platform in ("dy", "xhs"):
+        name = PLATFORM_NAMES[platform]
+        try:
+            parts[platform] = got = sales_part(ctx, platform)
+            read += 1
+        except Unread as e:
+            parts[platform] = {"why": str(e)}
+            s.line(unread_line(name, str(e)))
+            s.md.append(f"### {name}\n\n{name}没读到：{e}\n")
+            continue
+        except Exception as e:                            # (one platform's surprise never stops the other)
+            parts[platform] = {"why": f"{type(e).__name__}"}
+            s.line(unread_line(name, f"出错了（{type(e).__name__}）"))
+            s.md.append(f"### {name}\n\n{name}没读到：出错了（{type(e).__name__}）\n")
+            continue
+        begin, end = got["window"]
+        window = f"{begin[5:]}～{end[5:]}" if begin and end else "近7天"
+        known = got["known"] is not False
+        ours = (f"；我们的 {got['ours_people']} 位 {yuan(got['ours_total'])}（{pct(got['ours_total'], got['total'])}）"
+                if known else "；分不出哪些是我们的（数据库没读到）")
+        top3 = "、".join(f"{clean_name(r['name'], ctx.ids, NAME_CHARS)} "
+                        f"{yuan(r['gmv']) if r['gmv'] is not None else (r['gmv_text'][:10] or '—')}"
+                        + ("（我们）" if r.get("deals") else "") for r in got["top"][:TOP_IN_MESSAGE])
+        head = f"{name}近7天（{window}）：{got['people']} 位成交 {yuan(got['total'])}"
+        s.line(head + ours + (f"；前 {min(TOP_IN_MESSAGE, len(got['top']))}：{top3}" if top3 else ""), head + ours, head)
+        s.md += _sales_md(ctx, name, got, window)
+    s.data = {k: ({kk: vv for kk, vv in v.items() if kk not in ("rows", "top")} if "why" not in v else v)
+              for k, v in parts.items()}
+    s.data["top"] = {k: [{"name": r["name"], "gmv": r["gmv"], "deals": r.get("deals")} for r in v.get("top", [])]
+                     for k, v in parts.items()}
+    if not read:
+        raise Unread("；".join(f"{PLATFORM_NAMES[k]}：{v['why']}" for k, v in parts.items()))
+    return s
+
+
+def _sales_md(ctx: Ctx, name: str, got: dict, window: str) -> List[str]:
+    known = got["known"] is not False
+    lines = [f"### {name}（{window}）", "",
+             f"- {got['people']} 位达人 / 买手成交 **{yuan(got['total'], True)}**，退款 {yuan(got['refunds'], True)}",
+             (f"- 我们合作单上的 {got['ours_people']} 位：{yuan(got['ours_total'], True)}（{pct(got['ours_total'], got['total'])}）；"
+              f"老板那边的 {got['people'] - got['ours_people']} 位：{yuan(got['total'] - got['ours_total'], True)}")
+             if known else "- 分不出哪些是我们的：机器人的数据库没读到"]
+    if got["unvalued"]:
+        lines.append(f"- {got['unvalued']} 位的金额是平台写成的文字（像「1.2万」），没算进合计")
+    if not got["complete"]:
+        listed = got.get("count")                         # (the platform's own count of rows; ``total`` is money)
+        lines.append(f"- 列表没读全（平台说一共 {listed} 位）：合计只是读到的那些" if isinstance(listed, int) and listed >= 0
+                     else "- 列表没读全：合计只是读到的那些")
+    if got.get("shop_checked") is False:
+        lines.append("- worker 的 config.json 没配 dy_expect_shop_id：没核对登录的是哪家店")
+    orders_label = got.get("orders_label") or "订单"
+    lines += ["", f"| 名次 | 达人 | 号码（后几位） | {got['gmv_label']} | {orders_label} | 退款 | 合作单 |",
+              "|---:|---|---|---:|---:|---:|---|"]
+    for i, r in enumerate(got["top"], 1):
+        gmv = yuan(r["gmv"], True) if r["gmv"] is not None else (clean_name(r["gmv_text"], ctx.ids, 12)
+                                                                  if r["gmv_text"] else "—")
+        deal = ("、".join(f"#{d}" for d in r["deals"]) if r.get("deals") else "老板那边的") if r.get("deals") is not None \
+            else "?"
+        lines.append(f"| {i} | {clean_name(r['name'], ctx.ids)} | {tail(r['account']) or '—'} | {gmv} | "
+                     f"{r['orders'] if r['orders'] is not None else '—'} | "
+                     f"{yuan(r['refund'], True) if r['refund'] is not None else '—'} | {deal} |")
+    if not got["top"]:
+        lines.append("| — | （这 7 天没有成交） | | | | | |")
+    lines.append("")
+    return lines
+
+
+# ── the report ──────────────────────────────────────────────────────────────
+
+BUILDERS = {"invites": section_invites, "friends": section_friends, "deals": section_deals,
+            "samples": section_samples, "sales": section_sales, "drafts": section_drafts}
+DEGRADE = ("sales", "drafts", "deals", "invites", "friends", "samples")    # who gives up words first when it is too long
+
+
+def build_sections(ctx: Ctx) -> List[Section]:
+    out = []
+    for name in ctx.cfg["sections"]:
+        try:
+            section = BUILDERS[name](ctx)
+        except Unread as e:
+            section = Section(name).unread(str(e))
+        except Exception as e:                            # (a section's surprise: it alone is not read)
+            section = Section(name).unread(f"出错了（{type(e).__name__}）")
+        out.append(section)
+    return out
+
+
+def file_name(period: Period) -> str:
+    return f"weekly-{period.key}.md"
+
+
+# (section, the number's keys in its data, the label, the key of a note after the number or "").  The last step is the
+# week's sample orders of both kinds: the bot's own and the ones made by hand (2026-11-21: with only the bot's, a week of
+# hand-made orders read 「建寄样单 0」).
+FUNNEL = (("invites", ("week", "sent"), "发卡", ""), ("invites", ("week", "replies"), "回复", ""),
+          ("friends", ("linked",), "关联微信", ""), ("deals", ("new",), "新合作单", ""),
+          ("samples", ("orders",), "寄样单", "orders_split"))
+
+
+def funnel(sections: List[Section]) -> str:
+    """The week's funnel in one line (``FUNNEL``: cards → replies → WeChat friends linked → new deals → sample orders,
+    who made them when that matters), "?" for a step whose section was not read; "" when no step's section is in the
+    report."""
+    by = {s.name: s for s in sections}
+    steps = []
+    for name, path, label, note in FUNNEL:
+        if name not in by:
+            continue
+        value = by[name].data if by[name].ok else None
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        said = by[name].data.get(note) if note and by[name].ok and isinstance(value, int) else ""
+        steps.append(f"{label} {value if isinstance(value, int) else '?'}{said if isinstance(said, str) else ''}")
+    return ("漏斗：" + " → ".join(steps)) if steps else ""
+
+
+def message(sections: List[Section], period: Period, fname: str, ids: Iterable[str] = (),
+            limit: int = MESSAGE_MAX) -> str:
+    """The short form for the admin's WeChat: a head, one or two lines a section (or 「××没读到：原因」), the file's
+    name.  At most ``limit`` characters: sections give up their longer variants (``DEGRADE`` order), then the end is cut."""
+    ids = list(ids)
+    head = f"周报 {period.label}（北京时间）"
+    foot = f"详细见 {fname}"
+    entries = []                                          # [section name, variants, chosen index]
+    line = funnel(sections)
+    if line:
+        entries.append(["funnel", [line], 0])
+    for s in sections:
+        if not s.ok:
+            entries.append([s.name, [unread_line(s.title, s.why)], 0])
+            continue
+        for variants in s.lines:
+            entries.append([s.name, variants, 0])
+
+    def text() -> str:
+        body = [scrub(e[1][e[2]], ids) for e in entries]
+        return "\n".join([head, *body, foot])
+
+    out = text()
+    for name in DEGRADE * 3:
+        if len(out) <= limit:
+            break
+        for e in entries:
+            if e[0] == name and e[2] < len(e[1]) - 1 and len(out) > limit:
+                e[2] += 1
+                out = text()
+    if len(out) > limit:
+        out = out[:limit - 1] + "…"
+    return out
+
+
+def markdown(sections: List[Section], period: Period, now: datetime, ids: Iterable[str] = ()) -> str:
+    ids = list(ids)
+    lines = [f"# 周报 {period.key}（{period.start:%Y-%m-%d %H:%M} ～ {period.end:%Y-%m-%d %H:%M}，北京时间）", "",
+             f"生成于 {now.astimezone(BJT):%Y-%m-%d %H:%M}。「这一周」= 从 {period.start:%m-%d %H:%M} 起、"
+             f"到 {period.end:%m-%d %H:%M} 以前（不含）；「现在」= 生成这一刻。只读，没有改任何东西。", ""]
+    unread = [s for s in sections if not s.ok]
+    if funnel(sections):
+        lines += [f"**{funnel(sections)}**（这一周：发出的卡、回复的达人、登记并关联的微信、新开的合作单、寄样单（机器人建的和手动建的））",
+                  ""]
+    if unread:
+        lines += ["没读到的：" + "；".join(f"{s.title}（{s.why}）" for s in unread), ""]
+    for n, s in enumerate(sections, 1):
+        lines += [f"## {n}. {s.title}", ""]
+        if not s.ok:
+            lines += [f"{s.title}没读到：{s.why}", ""]
+            continue
+        if s.source:
+            lines += [f"> 数从哪来：{s.source}", ""]
+        lines += [*s.md, ""]
+    lines += ["---", "",
+              "号码只写最后几位，没有手机号、微信号、地址和 UID；达人的名字照平台上的昵称。这份文件只在这台电脑上（0600）。", ""]
+    return scrub("\n".join(lines), ids)
+
+
+REPLACE_TRIES, REPLACE_PAUSE_SEC = 5, 0.2
+O_BINARY = getattr(os, "O_BINARY", 0)
+
+
+def write_private(path: Path, text: str) -> None:
+    """The report file (0600; the same bytes on macOS and Windows: ``O_BINARY``, ``newline="\\n"``), written next to it
+    and moved into place (a file held by an editor or a virus scanner on Windows: tried again a few times)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(path.parent), 0o700)
+    except OSError:
+        pass
+    part = path.with_name(path.name + ".part")
+    fd = os.open(str(part), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BINARY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.chmod(str(part), 0o600)
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(str(part), str(path))
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_PAUSE_SEC)
+
+
+def default_teller(worker_config: str) -> Optional[Callable[[str], tuple]]:
+    """``tell(text) -> (told, why not)`` through the bot (POST /relay/notify) with the invite tool's ``admin_teller``;
+    None when there is no worker config.json to find the bot by."""
+    if not worker_config:
+        return None
+
+    def tell(text: str) -> tuple:
+        try:
+            invite = invite_module()
+        except Unread as e:
+            return False, str(e)
+        teller = invite.admin_teller(worker_config, TELL_SOURCE)
+        return teller(text) if teller else (False, "没有 worker 的 config.json")
+    return tell
+
+
+def run_report(cfg: dict, period: Period, *, now: datetime, tell: bool = True, teller=None, runner=None,
+               sleep: Callable[[float], None] = time.sleep, out=None, err=None) -> int:
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    ctx = Ctx(cfg, period, now, runner=runner, sleep=sleep)
+    try:
+        sections = build_sections(ctx)
+    finally:
+        ctx.close()
+    fname = file_name(period)
+    path = Path(cfg["dest"]) / fname
+    code = EXIT_OK
+    written = ""
+    try:
+        write_private(path, markdown(sections, period, now, ctx.ids))
+        written = str(path)
+    except OSError as e:
+        code = EXIT_FAILED
+        print(f"周报文件没写成：{e.strerror or e}", file=err)
+    text = message(sections, period, fname if written else "（报告文件没写成）", ctx.ids)
+    read = [s for s in sections if s.ok]
+    print(f"周报 {period.key}（{period.label}）：{len(read)}/{len(sections)} 段读到了"
+          + ("" if len(read) == len(sections) else "；没读到：" + "、".join(s.title for s in sections if not s.ok))
+          + (f"；写在 {written}" if written else "") + f"；微信那条 {len(text)} 字", file=out)
+    if not tell:
+        print("没发微信（--no-tell）", file=out)
+        return code
+    if teller is None:
+        print("没告诉管理员：没配 worker 的 config.json（worker_config）", file=err)
+        return code or EXIT_NOT_TOLD
+    try:
+        ok, why = teller(text)
+    except Exception as e:                                # (telling never raises: the file is there)
+        ok, why = False, f"{type(e).__name__}"
+    if ok:
+        print("已发到管理员微信", file=out)
+        return code
+    print(f"没告诉管理员：{str(why)[:200]}", file=err)
+    return code or EXIT_NOT_TOLD
+
+
+# ── the command line ────────────────────────────────────────────────────────
+
+def _utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def main(argv=None, *, now: Optional[datetime] = None, teller_for=default_teller, runner=None,
+         sleep: Callable[[float], None] = time.sleep, out=None, err=None) -> int:
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    parser = argparse.ArgumentParser(prog="weekly.py", description="webot 的每周周报")
+    sub = parser.add_subparsers(dest="command")
+    p_run = sub.add_parser("run", help="做一份周报，发到管理员微信")
+    p_run.add_argument("--config", required=True, help="周报的配置（JSON，照 tools/report/config.example.json）")
+    which = p_run.add_mutually_exclusive_group()
+    which.add_argument("--week", help="哪一周（ISO 周，像 2026-W46）；不写是上一个整周")
+    which.add_argument("--days", type=int, help="到现在为止的 N 天（1–366）")
+    p_run.add_argument("--no-tell", action="store_true", help="只写文件，不发微信")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_USAGE if e.code else EXIT_OK
+    if args.command != "run":
+        parser.print_help(file=err)
+        return EXIT_USAGE
+    moment = (now or datetime.now(BJT)).astimezone(BJT)
+    try:
+        cfg = load_config(args.config)
+        period = period_of(moment, week=args.week, days=args.days)
+    except ConfigError as e:
+        print(f"周报的配置不对：{e}", file=err)
+        return EXIT_USAGE
+    return run_report(cfg, period, now=moment, tell=not args.no_tell,
+                      teller=None if args.no_tell else teller_for(cfg["worker_config"]), runner=runner, sleep=sleep,
+                      out=out, err=err)
+
+
+if __name__ == "__main__":
+    _utf8_stdio()
+    sys.exit(main())

@@ -1106,7 +1106,8 @@ def _prm_state_core() -> dict:
                "auto_register": _prm_env_on("PRM_AUTO_REGISTER"), "auto_mode": auto,
                "buyin_sync_min": _prm_int_env("PRM_BUYIN_SYNC_MIN", 0),
                "opening_auto_min": _prm_int_env("PRM_OPENING_AUTO_MIN", 0),
-               "handcards": _prm_env_on("PRM_HANDCARDS"), "draft_context": _prm_env_on("PRM_DRAFT_CONTEXT"), **settings}
+               "handcards": _prm_env_on("PRM_HANDCARDS"), "draft_context": _prm_env_on("PRM_DRAFT_CONTEXT"),
+               "group_keep_copilot": _prm_env_on("PRM_GROUP_KEEP_COPILOT"), **settings}
     stopped["friend_add_status"] = _friend_add_stopped_status(store)
     stopped["three_party"] = _three_party_stopped_status()
     stopped["boss_groups"] = _boss_groups_stopped_status(store)
@@ -1168,7 +1169,11 @@ def _boss_groups_stopped_status(store) -> dict:
                            ours=group_ours(os.getenv("PRM_GROUP_OURS", "")),
                            her_side=_prm_env_on("PRM_GROUP_HER_SIDE"), group_max=most,
                            # (2026-11-13: 老板拉的群里机器人自己选人, as the running bot's ``pick_on``)
-                           pick=on and _prm_env_on("PRM_BOSS_GROUP_PICK") and _prm_env_on("PRM_GROUP_HER_SIDE"))
+                           pick=on and _prm_env_on("PRM_BOSS_GROUP_PICK") and _prm_env_on("PRM_GROUP_HER_SIDE"),
+                           # (2026-11-18: 没有登记达人的群也自己接手, as the running bot's ``all_on``)
+                           auto_all=(_prm_env_on("PRM_GROUPS_AUTO_ALL") and _prm_env_on("PRM_GROUPS_AUTO_LINK")
+                                     and _prm_env_on("PRM_GROUP_HER_SIDE")
+                                     and os.getenv("WECHAT_BACKEND", "").strip() != "edge"))
 
 
 def _prm_boss_groups(data: dict, action: str) -> dict:

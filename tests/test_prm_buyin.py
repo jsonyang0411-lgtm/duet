@@ -730,8 +730,10 @@ def test_the_bot_wires_the_creator_list_by_douyin_id_and_uid(bot, clock):
     contacts.save_contact("wxid_off", source="控制台", platform="DY", platform_no="off_dy", enabled=False)
     bot.prm.creator_directory = None
     WeChatBot._wire_prm_directory(bot.prm, contacts)
-    assert bot.prm.creator_directory() == [{"wxid": CREATOR, "platform": "DY", "platform_no": "Xiaomei_DY",
-                                            "platform_uid": UID}]
+    [row] = bot.prm.creator_directory()
+    assert isinstance(row.pop("profile_checked_at"), float)                    # (and her 档位: PRM_SAMPLE_SITE_TIERS)
+    assert row == {"wxid": CREATOR, "platform": "DY", "platform_no": "Xiaomei_DY", "platform_uid": UID, "tier": "",
+                   "sales_label": "", "profile_note": ""}
     round_says(bot, clock, conv(line("w1", "按抖音号认", clock.now), uid="", aweme="xiaomei_dy"))
     assert len(jobs_of(bot, BUYIN_CHAT + CID)) == 1
     WeChatBot._wire_prm_directory(None, contacts)                                # no PRM: nothing to wire
@@ -1009,6 +1011,60 @@ def test_our_invite_not_on_the_list_tells_the_hook_and_the_page_marks_it(bot, cl
     assert len(hook.events) == 1
     assert bot.prm.store.buyin_thread("conv_inv")["invited"] == other
     assert bot.prm.snapshot()["buyin"]["unmatched"][0]["invited"]["aweme_id"] == "invited_not_listed"
+    assert WECHAT not in everything_kept(bot) and CARD_PHONE not in everything_kept(bot)
+
+
+def test_her_card_read_before_the_ledger_knew_the_invite_is_told_once_the_conversation_is_ours(bot, clock):
+    """Real case 2026-11-16: the invite went out at 12:10:40, she answered with her contact card within seconds, and
+    the round of 12:11 read both while the Mac's ledger had the attempt only (its result is written a minute later,
+    after the send is checked): the conversation was nobody's, her card was counted as somebody else's and seen.  Ten
+    minutes on the Mac matched the conversation to our invite; the card, seen already, never reached the hook and no
+    加微信 record was made.  Now the round that first knows the conversation is ours tells the hook of what the
+    earlier rounds only counted, once."""
+    hook = bot.prm.on_buyin_contact = Hook({"id": 52, "state": "pending", "masked": {"wechat": "zq****83"}})
+    fast = dict(INVITED, aweme_id="invited_fast")
+    card_at = clock.now - 5
+    lines = (line("f0", "邀约卡：秋冬帽子专场", clock.now - 20, "shop", "card"), card_line("f1", card_at),
+             line("f2", "我微信：%s，加我" % WECHAT, clock.now - 2))
+    seen = dict(cid="conv_fast", buyin="1777000000000000123", nickname="回得快的达人")
+    round_says(bot, clock, card_conv(*lines, **seen))                            # the ledger has no result yet
+    assert hook.events == [] and bot.prm.snapshot()["buyin"]["others_contacts"] == 1
+    assert bot.prm.store.buyin_thread("conv_fast")["invited"] is None
+    poll = round_says(bot, clock, card_conv(*lines, aweme="invited_fast", invited=fast, **seen))
+    assert [(e["source"], e["message_id"]) for e in hook.events] == [("buyin_card", "f1"), ("buyin_text", "f2")]
+    card = hook.events[0]
+    assert card["contact"] == {"wechat": WECHAT, "phone": CARD_PHONE, "unavailable": False, "why": ""}
+    assert card["invited"] == fast and card["at"] == card_at and card["party_id"] is None
+    assert card["creator"] == {"aweme_id": "invited_fast", "uid": "1777000000000000123", "nickname": "回得快的达人"}
+    assert hook.events[1]["contact"]["wechat"] == WECHAT
+    summary = json.loads(bot.relay.store.get(poll["id"])["result_text"])["summary"]
+    assert (summary["contacts"], summary["typed_contacts"], summary["others_contacts"], summary["messages"]) == (1, 1, 0, 0)
+    thread = bot.prm.store.buyin_thread("conv_fast")
+    assert thread["invited"] == fast and (thread["contacts"], thread["cards_owed"]) == (0, 0)
+    assert bot.prm.snapshot()["buyin"]["others_contacts"] == 0
+    round_says(bot, clock, card_conv(*lines, aweme="invited_fast", invited=fast, **seen))   # the same lines once more
+    assert len(hook.events) == 2
+    # her card has scrolled out of what the round shows by the time the conversation is ours: the hook is told there
+    # was one whose numbers were not read (a person looks at 百应), once; our own card counted then is not hers
+    gone = dict(cid="conv_gone", buyin="1777000000000000124")
+    round_says(bot, clock, card_conv(card_line("g0", clock.now - 9, {"unavailable": True, "why": "own"}, frm="shop"),
+                                     card_line("g1", clock.now), **gone))
+    assert (bot.prm.store.buyin_thread("conv_gone")["contacts"], bot.prm.store.buyin_thread("conv_gone")["cards_owed"]) == (2, 1)
+    ours = dict(INVITED, aweme_id="invited_gone")
+    round_says(bot, clock, card_conv(line("g2", "在吗", clock.now), aweme="invited_gone", invited=ours, **gone))
+    assert len(hook.events) == 3 and hook.events[2]["message_id"] == "conv_gone:earlier"
+    assert hook.events[2]["contact"] == {"wechat": "", "phone": "", "unavailable": True, "why": "older"}
+    assert hook.events[2]["invited"] == ours and hook.events[2]["source"] == "buyin_card"
+    thread = bot.prm.store.buyin_thread("conv_gone")
+    assert (thread["contacts"], thread["cards_owed"]) == (0, 0)
+    round_says(bot, clock, card_conv(line("g3", "？", clock.now), **gone))
+    assert len(hook.events) == 3
+    # only our own card was counted before the conversation was ours: nothing is owed
+    mine = dict(cid="conv_own", buyin="1777000000000000125")
+    round_says(bot, clock, card_conv(card_line("h0", clock.now, {"unavailable": True, "why": "own"}, frm="shop"), **mine))
+    round_says(bot, clock, card_conv(line("h1", "你好", clock.now), aweme="invited_own",
+                                     invited=dict(INVITED, aweme_id="invited_own"), **mine))
+    assert len(hook.events) == 3
     assert WECHAT not in everything_kept(bot) and CARD_PHONE not in everything_kept(bot)
 
 

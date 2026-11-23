@@ -1,0 +1,16 @@
+{
+  "_说明": "复制一份到仓库外（比如 C:/Users/<你>/.claude-relay/backup.json）再填，路径用 / 最省事（\\ 要写成 \\\\）。以 _ 开头的键工具不读。windows-worker.md 第二节第 7 条。",
+  "bot_dir": "C:/Users/<你>/webot/dist",
+  "_bot_dir": "必填：webot.exe 所在的文件夹，旁边有 data/（prm.db 在里面）和 .env。工具从不猜：从别的文件夹启动的机器人用的是别的数据库。",
+  "relay_home": "~/.claude-relay",
+  "_workspace": "不写就用 relay_home/config.json 里的 prm_workspace（worker 用的那个业务资料目录）",
+  "dest": "~/webot-backups",
+  "keep": 14,
+  "copy_to": "",
+  "_copy_to": "另一块硬盘或 U 盘上的文件夹（比如 D:/webot-backups）：dest 和机器人在同一块硬盘上，那块盘坏了备份也没了",
+  "send_to": "",
+  "_send_to": "Tailscale 里另一台电脑的名字（tailscale status 第二列）：做好以后 tailscale file cp 过去；不用就空着",
+  "send_timeout": 1800,
+  "_worker_config": "不写就是 relay_home/config.json：经它告诉管理员微信（机器人要 CLAUDE_RELAY_NOTIFY=on）；写成空的就不告诉",
+  "missing_ok": []
+}

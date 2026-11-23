@@ -8,7 +8,10 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        job, a cc task too, to any worker; "operator_files": the channel below
                                        is there, the worker asks before it sends a photo sheet; "features":
                                        what else it knows, ``ClaudeRelay.features``, e.g. "dy.channel_goods:1"
-                                       — an older bot answers without either)
+                                       — an older bot answers without either; with PRM on also "prm_db":
+                                       {"id", "max_party"}, its database's identity, and "prm_db:1" in
+                                       "features": every prm job's meta carries it too, the worker checks it
+                                       against the case files' .prm_db)
     GET  /relay/next?wait=25           a job, or 204 after ``wait`` seconds without one
                                        (headers X-Relay-Projects: JSON list of aliases, X-Relay-Default;
                                        X-Relay-Kinds: "admin,prm" = the job kinds this worker does,
@@ -32,6 +35,13 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     POST /relay/jobs/<id>/close        {"upto": n} -> {"messages": [...]}  ([] = the job takes no more)
     POST /relay/jobs/<id>/result       {"ok", "text", "session_id", "duration_s", "cost_usd",
                                         "log_path", "error"} -> {"accepted": bool}
+    POST /relay/notify                 {"text", "source"} -> 202 {"queued": true}: one short text for ADMIN_WXID's own
+                                       private chat (CLAUDE_RELAY_NOTIFY, ``ClaudeRelay.notify``; off: 404 as an unknown
+                                       path; "features" has "admin_notify:1" while on)
+    GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
+    GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
+                                       (&item=<pic>: one inside a forwarded 聊天记录; switch off: 404 as an unknown
+                                       path; "features" has "chat_peek:1" while on)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -51,11 +61,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from ..edge import http as edge_http
+from . import peek
+from .service import PRM_DB_KEY
 from .store import ADMIN, KINDS
 
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 1_000_000
+PICTURE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+                 ".webp": "image/webp", ".bmp": "image/bmp"}
 _JOB_PATH = re.compile(r"^/relay/jobs/(\d+)/(heartbeat|result|ask|close)$")
 _MESSAGES_PATH = re.compile(r"^/relay/jobs/(\d+)/messages$")
 _ASK_PATH = re.compile(r"^/relay/asks/(\d+)$")
@@ -133,8 +147,14 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         if url.path == "/relay/health":
-            self._json(200, {"ok": True, "kinds": list(KINDS), "operator_files": True,
-                             "features": [str(f) for f in getattr(self.relay, "features", None) or []]})
+            answer = {"ok": True, "kinds": list(KINDS), "operator_files": True,
+                      "features": [str(f) for f in getattr(self.relay, "features", None) or []]}
+            if getattr(self.relay, "keeps_hold", False) is True:     # (the PRM service: a Mac's ``hold`` draft waits)
+                answer["hold"] = True
+            identity = self.relay.prm_db_identity() if hasattr(self.relay, "prm_db_identity") else None
+            if identity is not None:                     # (PRM on: which database its jobs come from)
+                answer[PRM_DB_KEY] = identity
+            self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)
             try:
@@ -169,6 +189,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+        elif url.path in peek.PATHS:
+            self._peek(url)
         elif url.path == "/relay/next":
             try:
                 wait = float(parse_qs(url.query).get("wait", ["25"])[0])
@@ -192,6 +214,30 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self._json(200, job)
         else:
             self._json(404, {"error": "not found"})
+
+    def _peek(self, url) -> None:
+        """GET /relay/chats, /relay/chat, /relay/chat/image (读聊天, src/relay/peek.py ``ChatPeek.answer``): a JSON
+        answer, or a picture streamed as a job's file is; the switch off: 404 as an unknown path."""
+        reader = getattr(self.relay, "peek", None)
+        if reader is None:
+            self._json(404, {"error": "not found"})
+            return
+        status, body, path = reader.answer(url.path, parse_qs(url.query), self.client_address[0])
+        if path is None:
+            self._json(status, body)
+            return
+        try:
+            f = open(path, "rb")
+        except OSError:
+            self._json(404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到"})
+            return
+        with f:
+            self.send_response(200)
+            self.send_header("Content-Type", PICTURE_TYPES.get(os.path.splitext(path)[1].lower(),
+                                                               "application/octet-stream"))
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, 1024 * 1024)
 
     def _outfile(self, job_id: int, query: str, operator: bool = False) -> None:
         """POST /relay/jobs/<id>/outfiles?name=…: the raw bytes of one file (not JSON); ``operator``: POST
@@ -224,6 +270,14 @@ class _RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         url = urlsplit(self.path)
+        if url.path == "/relay/notify":
+            notify = getattr(self.relay, "notify", None)
+            if notify is None:
+                self._json(404, {"error": "not found"})
+                return
+            status, answer = notify(self._body(), self.client_address[0])
+            self._json(status, answer)
+            return
         m = _OUTFILE_PATH.match(url.path)
         if m:
             self._outfile(int(m.group(1)), url.query)

@@ -1233,12 +1233,17 @@ def test_one_decision_per_draft_wechat_first(desk):
 
 
 def test_an_out_of_date_notification_says_which_draft_replaced_it(desk):
+    """「1」 on an out-of-date draft is never sent; the answer says what replaced it and (2026-11-20) the way out:
+    「改 + 那句话」 sends the admin's own words (tests/test_prm_outdated_edit.py)."""
     first = waiting(desk)
     desk.her("对了，颜色发错了")                                         # she writes again: #1 out of date
     assert desk.admin("1", quote=head(desk, first["id"])) == (
-        f"#{first['id']} 已过时：她又发了新消息，新的草稿还在写，写好了会发到这里")
+        f"#{first['id']} 已过时：她又发了新消息，新的草稿还在写，写好了会发到这里（要发你自己的话：引用通知回「改 + 那句话」）")
     second = desk.mac(text="不好意思～马上给您换")
-    assert desk.admin("1", quote=head(desk, first["id"])) == f"#{first['id']} 已过时：她又发了新消息，新的草稿是 #{second['id']}"
+    assert desk.admin("1", quote=head(desk, first["id"])) == (
+        f"#{first['id']} 已过时：她又发了新消息，新的草稿是 #{second['id']}（要发你自己的话：引用通知回「改 + 那句话」）")
+    assert desk.admin("2", quote=head(desk, first["id"])) == (     # (nothing to drop: no way out said)
+        f"#{first['id']} 已过时：她又发了新消息，新的草稿是 #{second['id']}")
     assert desk.prm.store.packet(second["id"])["status"] == "pending"     # (only #2's own answer sends it)
 
 

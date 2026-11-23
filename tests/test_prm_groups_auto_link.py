@@ -135,10 +135,13 @@ def test_a_group_with_exactly_one_registered_creator_links_itself_old_as_it_is(b
     assert [(x["who"], x["text"]) for x in meta["group"]["lines"]] == [
         ("她", "你们家这款还有货吗"), ("我们", "有的，我发您看看"), ("群成员", "她这周想先看样")]
     assert told(bot) == [
-        f"已自动接群（群里只有她一位登记过的达人）：群「{GROUP_NAME}」→ 小美（已登记），合作单 {deal['id']} 号；"
-        "之后她在群里说的话会起草，在「待审批」里等你看；群里最近 3 句记成了背景；她最后 1 句还没人回，派了一份草稿；"
-        f"对的话回「确认接群 {GROUP_NAME}」（确认以前、或者你发出去一份以前，这个群的草稿都等你看）；"
-        f"不对就回「不接群 {GROUP_NAME}」"]
+        "已自动接群：群里只有她一位登记过的达人\n"
+        f"· 群「{GROUP_NAME}」→ 小美（已登记），合作单 {deal['id']} 号\n"
+        "· 之后她在群里说的话会起草，在「待审批」里等你看\n"
+        "· 群里最近 3 句记成了背景\n"
+        "· 她最后 1 句还没人回，派了一份草稿\n"
+        "· 确认以前、或者你发出去一份以前，这个群的草稿都等你看\n"
+        f"对的话回「确认接群 {GROUP_NAME}」\n不对就回「不接群 {GROUP_NAME}」"]
     # the console: listed with her deal as a group the bot linked; no question open
     shown = bot.prm.snapshot()
     assert shown["parties"][0]["deal"]["linked_groups"] == [{"chat": GROUP, "name": GROUP_NAME, "at": t, "auto": True}]
@@ -242,8 +245,8 @@ def test_a_creator_with_a_linked_group_already_gets_no_second_one_by_itself(bot)
     assert bot.prm.boss_groups.auto_scan()["linked"] == 1
     new_group(bot)
     assert scan(bot) == {**QUIET, "told": 1} and bot.prm.store.boss_group(NEW) is None
-    assert told(bot)[-1] == (f"新群「{NEW_NAME}」（3 人）还没接（里面的 小美 已经有接手的群，没自动接）："
-                             f"回「接群 {NEW_NAME}」；不是合作群就回「不接群 {NEW_NAME}」，以后不再提醒")
+    assert told(bot)[-1] == (f"新群「{NEW_NAME}」（3 人）还没接\n· 里面的 小美 已经有接手的群，没自动接\n"
+                             f"要接就回「接群 {NEW_NAME}」\n不是合作群就回「不接群 {NEW_NAME}」，以后不再提醒")
     assert scan(bot) == QUIET and len(told(bot)) == 2
     assert bot.say(f"不接群 {GROUP_NAME}").startswith("不接了：")
     assert scan(bot) == {**QUIET, "linked": 1}                       # she has none now: the new one is hers
@@ -284,8 +287,9 @@ def test_two_registered_creators_are_one_question_for_a_person_and_one_line(bot)
     bot.backend.groups[GROUP]["members"] = [ME, CREATOR, SECOND, BD]
     assert bot.prm.boss_groups.auto_scan() == {**QUIET, "asked": 1}
     assert bot.prm.store.boss_group(GROUP) is None and not bot.prm.is_party_group(GROUP)
-    assert told(bot) == [f"群「{GROUP_NAME}」（4 人）里有 2 位登记过的达人（小美、测试达人乙），机器人不猜是谁的群，没自动接："
-                         f"回「接群 {GROUP_NAME}」选一位，或者到控制台「合作单」页顶上选；"
+    assert told(bot) == [f"群「{GROUP_NAME}」（4 人）里有 2 位登记过的达人（小美、测试达人乙），机器人没自动接\n"
+                         "· 机器人不猜是谁的群\n"
+                         f"回「接群 {GROUP_NAME}」选一位，或者到控制台「合作单」页顶上选\n"
                          f"不是合作群就回「不接群 {GROUP_NAME}」（以后不再问）"]
     asked_at = bot.clock.now
     assert scan(bot) == QUIET and scan(bot) == QUIET and len(told(bot)) == 1      # once per group
@@ -387,7 +391,7 @@ def test_a_group_that_appears_after_the_switch_went_on_is_told_once(clock, tmp_p
         b.prm.boss_groups.auto_scan()
         new_group(b, members=(ME, TESTER, BD))
         assert scan(b) == {**QUIET, "told": 1}
-        assert told(b) == [f"新群「{NEW_NAME}」（3 人）还没接：回「接群 {NEW_NAME}」；"
+        assert told(b) == [f"新群「{NEW_NAME}」（3 人）还没接\n要接就回「接群 {NEW_NAME}」\n"
                            f"不是合作群就回「不接群 {NEW_NAME}」，以后不再提醒"]
         b.backend.active[NEW] = b.clock.now + 30                     # more is said there: never told twice
         assert scan(b) == QUIET and scan(b) == QUIET and len(told(b)) == 1
@@ -404,7 +408,7 @@ def test_a_group_from_before_that_becomes_active_is_told_once(clock, tmp_path):
         b.clock.now += 600
         b.backend.active[GROUP] = b.clock.now                        # somebody writes in her team's old group
         assert scan(b) == {**QUIET, "told": 1}
-        assert told(b) == [f"群「{GROUP_NAME}」（4 人）有新消息，还没接：回「接群 {GROUP_NAME}」；"
+        assert told(b) == [f"群「{GROUP_NAME}」（4 人）有新消息，还没接\n要接就回「接群 {GROUP_NAME}」\n"
                            f"不是合作群就回「不接群 {GROUP_NAME}」，以后不再提醒"]
         b.backend.active[GROUP] = b.clock.now + 60
         assert scan(b) == QUIET and len(told(b)) == 1
@@ -429,7 +433,7 @@ def test_a_nameless_group_points_at_the_list(clock, tmp_path):
         b.prm.boss_groups.auto_scan()
         new_group(b, members=(ME, TESTER), name="")
         scan(b)
-        assert told(b) == ["一个没有群名的群（2 人）是新的，还没接：发「接群」从单子里选它"]
+        assert told(b) == ["一个没有群名的群（2 人）是新的，还没接\n要接就发「接群」从单子里选它"]
     finally:
         stop(b)
 

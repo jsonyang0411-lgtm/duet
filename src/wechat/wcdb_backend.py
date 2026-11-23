@@ -27,6 +27,7 @@ from .base import AbstractWeChatBackend, MessageCallback
 from .burst import MessageBurstBuffer
 from .wcdb_client import WcdbCallError, WcdbNativeClient
 from .quiet_send import QuietSendSettings
+from .send_confirm import SEND_CONFIRM_RESENDS, SEND_CONFIRM_SEC, Pending, SendConfirm
 from .window_controller import SendRefused, WeChatWindowController
 from .helpers import DedupSet, format_nontext_content, normalize_msg_type
 from src.pii import mask_pii
@@ -44,6 +45,17 @@ CHAT_KNOWN_SIZE = 500
 # PRM_CATCHUP_HOURS: how many of a registered creator's latest messages are read back on
 # startup and after a re-initialisation, to find the ones the bot never handled.
 CATCHUP_READ = 200
+# 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): a peek reads a chat's rows PEEK_PAGE at a time (WCDB's offset),
+# PEEK_SCAN_MAX of them at most (``before`` further back than that finds nothing); one line's words at most
+# PEEK_TEXT_CHARS; a picture handed over at most PEEK_PICTURE_MAX_BYTES.
+PEEK_PAGE = 200
+PEEK_SCAN_MAX = 2000
+PEEK_LAST_MAX = 200
+PEEK_TEXT_CHARS = 10000
+PEEK_PICTURE_MAX_BYTES = 20 * 1024 * 1024
+PEEK_PICTURES_KEEP = 500        # verified (message, picture of its 聊天记录) -> file answers remembered (record_picture)
+# an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
+PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
 SESSION_REFRESH_SEC = 60.0
 # catch_up_chat: a chat asked for that is not read within this long is given up on (logged).
@@ -65,6 +77,10 @@ OCR_SENDER = "OCR群友"
 APPMSG_TYPE = 49
 QUOTE_APPMSG_SUBTYPE = 57
 _HEX_BLOB_RE = re.compile(r"^[0-9a-fA-F]{80,}$")
+# A group's line (not a watched group's) with one of these words is left out as WeChat's notice (``_standardize``):
+# SEND_CONFIRM never awaits a text with them in such a group (it would never be read back).
+GROUP_FILTER_KEYWORDS = ("修改群名", "退出了群聊", "撤回了一条消息", "被移除", "开启了朋友验证", "邀请", "移出了群聊")
+_JOIN_PATTERN = re.compile(r'"([^"]+)"(?:通过[^"]*)?加入了群聊')
 _MEDIA_MD5_RE = re.compile(r"\bmd5=[\"']([0-9a-fA-F]{16,64})[\"']")
 _PICTURE_FIELD_LOGS = [0]       # how many picture messages have had their field names logged
 _SPECIAL_PRIVATE_TALKERS = {
@@ -325,6 +341,20 @@ def _extract_file_appmsg(content: str) -> dict | None:
     return {"name": name, "size": size}
 
 
+def _appmsg_of(content: str) -> ET.Element | None:
+    """The ``<appmsg>`` of a row's XML (zstd unpacked; a group line's ``<sender>:`` before it skipped), or None
+    (读聊天: a forwarded 聊天记录 read whole, chat_record ``whole``)."""
+    decoded = _decompress_zstd_hex(content) or str(content or "")
+    xml_text = _extract_xml_document(decoded)
+    if not xml_text:
+        return None
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return None
+    return root if root.tag == "appmsg" else root.find("appmsg")
+
+
 def _text_at(node: ET.Element | None, path: str) -> str:
     if node is None:
         return ""
@@ -362,6 +392,10 @@ def _extract_quote_appmsg(content: str,
         "quoted_sender_name": _text_at(refer, "displayname"),
         "quoted_content": quoted_content,
         "quoted_server_id": _text_at(refer, "svrid"),
+        # (起草时带上最近的聊天: the quoted line's kind and, when <chatusr> is empty, who WeChat says wrote it:
+        # src/edge/text.py quote_parts / quote_sender)
+        "quoted_type": _text_at(refer, "type"),
+        "quoted_from_usr": _text_at(refer, "fromusr"),
     }
 
 
@@ -575,6 +609,13 @@ class WcdbBackend(AbstractWeChatBackend):
         # account's read back from a private chat with WeChat's time (``set_read_back_hook``)
         self._sent_hook = None
         self._read_back_hook = None
+        # SEND_CONFIRM (src/wechat/send_confirm.py): each text the window typed into a chat the poll reads is awaited
+        # until its own line is read back; one that never shows is sent again in the admin's own chat, else told
+        # (``set_unconfirmed_hook``).  Off: None, nothing remembered, every send as before.
+        self._confirm: Optional[SendConfirm] = (
+            SendConfirm() if str(getattr(config, "send_confirm", "off") or "off") == "on" else None)
+        self._unconfirmed_hook = None
+        self._admin_ok = None
         self._db_failures = 0          # database reads failed in a row (the WeChat edge's state)
         # This poll cycle's chat reads: [made, answered with an error code] (_read_messages); every one
         # failing is a failed read of the database (_poll_cycle).  And the chats whose reads fail while
@@ -800,6 +841,8 @@ class WcdbBackend(AbstractWeChatBackend):
             if self._send_queue is not None:
                 # Let a send in progress finish (it gives back focus and clipboard).
                 self._send_queue.stop(timeout=15.0)
+            if self._confirm is not None:
+                self._confirm.clear()                     # (SEND_CONFIRM: a restart forgets what was awaited)
             if self._client:
                 self._client.close()
         logger.info("WcdbBackend stopped.")
@@ -827,8 +870,17 @@ class WcdbBackend(AbstractWeChatBackend):
             return refused
 
         with self._window_lock:
-            sent = self._send_and_confirm(chat_name, chat_id, content)
-            self._tell_sent(chat_id, content, sent)      # (in the lock: the hook hears the sends in their order)
+            return self._type_text(chat_name, chat_id, content)
+
+    def _type_text(self, name: str, chat_id: str, text: str):
+        """One text typed into a chat, under the window lock (``send_text``, a route reply's bubble ``_send_part``): told
+        to the sent hook (in the lock: it hears the sends in their order), and with SEND_CONFIRM awaited until the poll
+        reads it back from its chat (``_await_read_back``)."""
+        started = self._confirm.now() if self._confirm is not None else 0.0
+        sent = self._send_and_confirm(name, chat_id, text)
+        self._tell_sent(chat_id, text, sent)
+        if sent:
+            self._await_read_back(chat_id, text, started)
         return sent
 
     def send_file(self, chat_id: str, path: str) -> bool:
@@ -996,11 +1048,14 @@ class WcdbBackend(AbstractWeChatBackend):
             )
 
         elif not auto_discover:
-            # Manual mode: match configured names against resolved display names
+            # Manual mode: match configured names against resolved display names (a group WeChat gives
+            # no name goes by its id: only the direct lookup below finds it, by that id)
             for group_name in self._groups:
                 found = None
                 for username, info in all_chatrooms.items():
                     display = info["name"]
+                    if display == username:
+                        continue
                     if group_name.lower() in display.lower() or display.lower() in group_name.lower():
                         found = username
                         break
@@ -1076,6 +1131,13 @@ class WcdbBackend(AbstractWeChatBackend):
             self._save_group_members(group_members)
 
     def _resolve_session_display_name(self, session: dict, username: str) -> str:
+        """The name a session of the list goes by: the session's own name, else get_display_names'
+        (``resolve_nickname``), else its id.  A private chat with neither takes the name of whoever
+        wrote its last line (``last_sender_display_name``: she or this account).  A group chat never
+        does: in a group nobody named, that is the member who spoke last, not the group (2026-11-21,
+        after a restart an unnamed 老板拉的群 went by a person's name: ``group_name`` gave it, PRM
+        kept it, and a send would have typed her name into WeChat's search).  Such a group is known
+        by its id, which a send refuses (``_window_target``: GROUP_NO_NAME)."""
         display = str(
             session.get("displayName") or session.get("displayname")
             or session.get("nickname") or session.get("nickName")
@@ -1085,7 +1147,7 @@ class WcdbBackend(AbstractWeChatBackend):
         ).strip()
         if not display:
             display = self._client.resolve_nickname(username)
-        if not display or display == username:
+        if (not display or display == username) and not str(username).endswith("@chatroom"):
             display = str(session.get("last_sender_display_name", "") or "").strip()
         return display or username
 
@@ -1338,6 +1400,8 @@ class WcdbBackend(AbstractWeChatBackend):
             "quoted_sender_name": "",
             "quoted_content": "",
             "quoted_server_id": "",
+            "quoted_type": "",
+            "quoted_from_usr": "",
             "special": {},
             "_legacy_ids": [],                  # an OCR line's id was always made this way
         }
@@ -1356,6 +1420,8 @@ class WcdbBackend(AbstractWeChatBackend):
                 break
             self._poll_group(group_name, talker, callback)
         self._flush_due_bursts(callback)
+        if self._confirm is not None:
+            self._confirm.keep_chats(self._chat_names)   # (a chat read no more: what it awaited is never reported)
         made, failed = self._reads
         if made and failed == made:
             # Not one chat could be read: the database cannot be (a stale handle answers every call
@@ -1419,6 +1485,140 @@ class WcdbBackend(AbstractWeChatBackend):
                  float(standardized.get("timestamp") or 0))
         except Exception:
             logger.exception("The read-back hook failed; polling goes on")
+
+    # ── SEND_CONFIRM: did a typed text show in its chat? (src/wechat/send_confirm.py) ──
+
+    def set_unconfirmed_hook(self, hook, *, admin_ok=None) -> None:
+        """``hook(chat_id, text, sent_at)`` hears, once, each text the window typed (``send_text``, a route reply's
+        bubble) that its chat never showed (SEND_CONFIRM on: not read back while the chat was read for SEND_CONFIRM_SEC;
+        ``sent_at``: this PC's time of its first send).  The admin's own chat's are first sent again here
+        (SEND_CONFIRM_RESENDS) and told only when none of them showed.  Called in a worker thread (it may send).
+        ``admin_ok()`` (PrmService.admin_chat_ok): is ADMIN_WXID the admin's own chat now?  False (it is a registered
+        creator's wxid, say): nothing is sent again there, a creator never gets a text twice."""
+        self._unconfirmed_hook = hook
+        self._admin_ok = admin_ok
+
+    def chat_name(self, chat_id: str) -> str:
+        """The name the bot knows a chat by ("" for none), quietly (no log): a chat read, else one of the last session
+        list (the admin's line about a text that did not show, src/wechat/send_confirm.py ``UnshownTeller``)."""
+        chat_id = str(chat_id or "")
+        name = self._chat_names.get(chat_id) or self._session_names.get(chat_id) or ""
+        return "" if name == chat_id else str(name)
+
+    def _admin_chat(self) -> str:
+        """ADMIN_WXID's own private chat ("" when none, a group's id, or one ``admin_ok`` says is no admin's chat)."""
+        admin = str(getattr(self._config, "admin_wxid", "") or "").strip()
+        if not admin or admin.endswith("@chatroom"):
+            return ""
+        check = getattr(self, "_admin_ok", None)
+        if check is not None:
+            try:
+                if not check():
+                    return ""
+            except Exception:
+                logger.exception("SEND_CONFIRM: could not tell whether ADMIN_WXID is the admin's own chat")
+                return ""
+        return admin
+
+    def _await_read_back(self, chat_id: str, text: str, started: float, *, sent_at: Optional[float] = None,
+                         tries: int = 1) -> None:
+        """SEND_CONFIRM: a text the window reports as typed into ``chat_id`` (its send began at ``started``, the
+        confirm's clock) is awaited until its line is read back, when it can be: the bot runs, this account's wxid is
+        known (its own lines are told by it), and the poll reads the chat (a private chat it reads, a group WECHAT_GROUPS
+        names or a watched one).  Not in a group the poll does not watch when the text has words its keyword filter
+        drops (GROUP_FILTER_KEYWORDS, a join line: never read back): taken as shown.  A group's line is compared as the
+        poll reads it (WCDB's ``wxid_…:`` prefix taken off)."""
+        confirm = self._confirm
+        chat_id = str(chat_id or "")
+        if confirm is None or not self._running or not self.own_wxid() or chat_id not in self._chat_names:
+            return
+        key_text = text
+        if self._chat_is_group.get(chat_id, chat_id.endswith("@chatroom")):
+            if not self._is_watched(chat_id) and (any(word in text for word in GROUP_FILTER_KEYWORDS)
+                                                  or _JOIN_PATTERN.search(text)):
+                return
+            key_text = _strip_wechat_group_sender_prefix(text)
+        confirm.await_read_back(chat_id, text, started, sent_at=time.time() if sent_at is None else sent_at,
+                                tries=tries, key_text=key_text)
+
+    def _saw_own_line(self, talker: str, standardized: dict, my_wxid: str) -> None:
+        """SEND_CONFIRM: a row of a poll (seen before or not) that is this account's own text line: it confirms an
+        awaited text with its words (``SendConfirm.saw_own_line``)."""
+        if (my_wxid and int(standardized.get("msg_type", 0) or 0) == 1
+                and self._line_is_own(standardized, my_wxid)):
+            self._confirm.saw_own_line(talker, str(standardized.get("message_id") or ""),
+                                       str(standardized.get("content") or ""))
+
+    def _chat_read_back(self, talker: str) -> None:
+        """SEND_CONFIRM: ``talker`` was read just now (its poll is healthy): the clocks of its awaited texts run, and one
+        that did not show in time is reported (``_not_shown``).  Nothing while the bot stops."""
+        confirm = self._confirm
+        if confirm is None or not self._running:
+            return
+        for pending in confirm.chat_read(talker):
+            self._not_shown(pending)
+
+    def _not_shown(self, pending: Pending) -> None:
+        """A text not read back in time (the poll thread): one WARNING line (the chat id's first 8 characters, the
+        text's length, never the text).  The admin's own chat's: sent again (``_send_again``, SEND_CONFIRM_RESENDS at
+        most), an ERROR line after the last; anything else: told to the unconfirmed hook, never sent again (both in a
+        worker thread: a send takes seconds)."""
+        chat, chars = pending.chat, len(pending.text)
+        if chat == self._admin_chat():
+            if pending.tries <= SEND_CONFIRM_RESENDS:
+                logger.warning("SEND_CONFIRM: %d chars sent to the admin's chat (%s…) did not show there within %d s; "
+                               "sent again (%d of %d)", chars, chat[:8], SEND_CONFIRM_SEC, pending.tries,
+                               SEND_CONFIRM_RESENDS)
+                self._in_worker(self._send_again, pending)
+                return
+            logger.error("SEND_CONFIRM: %d chars for the admin's chat (%s…) did not show there after %d sends; "
+                         "given up", chars, chat[:8], pending.tries)
+        else:
+            logger.warning("SEND_CONFIRM: %d chars sent to %s… did not show in the chat within %d s; not sent again",
+                           chars, chat[:8], SEND_CONFIRM_SEC)
+        self._in_worker(self._tell_unconfirmed, pending)
+
+    def _in_worker(self, fn, *args) -> None:
+        """``fn(*args)`` in the callback pool (never in the poll thread); nothing while the bot stops."""
+        pool = self._pool
+        if pool is None or not self._running:
+            return
+        try:
+            pool.submit(fn, *args)
+        except RuntimeError:                        # (the pool shut down meanwhile: the bot stops)
+            pass
+
+    def _send_again(self, pending: Pending) -> None:
+        """A text for the admin's own chat that did not show, typed again (the same text; a worker thread).  Never told
+        to the sent hook: 微信里审批草稿 noted it when it first went out, and its read-back now is that one's, as a
+        notification that came late (src/prm/wechat_review.py ``note_read_back``).  Awaited as a send is, one try
+        more; a window that cannot type it is a try too.  None typed: ERROR, and the hook hears it."""
+        tries = pending.tries
+        while self._running and tries <= SEND_CONFIRM_RESENDS:
+            tries += 1
+            name, refused = self._window_target(pending.chat)
+            if refused is not None:
+                break
+            with self._window_lock:
+                started = self._confirm.now()
+                sent = self._send_and_confirm(name, pending.chat, pending.text)
+                if sent:
+                    self._await_read_back(pending.chat, pending.text, started, sent_at=pending.sent_at, tries=tries)
+                    return
+        if not self._running:
+            return
+        logger.error("SEND_CONFIRM: %d chars for the admin's chat (%s…) could not be sent again; given up",
+                     len(pending.text), pending.chat[:8])
+        self._tell_unconfirmed(pending)
+
+    def _tell_unconfirmed(self, pending: Pending) -> None:
+        hook = self._unconfirmed_hook
+        if hook is None:
+            return
+        try:
+            hook(pending.chat, pending.text, pending.sent_at)
+        except Exception:
+            logger.exception("The unconfirmed hook failed")
 
     def own_wxid(self) -> str:
         """This WeChat account's wxid ("" when not known yet): ``myWxid``, the name of WeChat 4's data folder, which
@@ -1816,6 +2016,367 @@ class WcdbBackend(AbstractWeChatBackend):
                     time.strftime("%m-%d %H:%M", time.localtime(since)))
         return out
 
+    # ── 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py) ─────────────────────────
+    # The Mac asks to read a chat of this account (what the boss just forwarded): read-only, beside the poll loop, one
+    # database call per ``with_client``.  Nothing is marked seen, handed to the route or stored: the poller, PRM and
+    # the dedup sets never notice a peek.  Logs debug lines only (the relay logs the one INFO line of a read).
+
+    def recent_chats(self, limit: int = 20, query: str = "") -> Optional[list]:
+        """The chats of WeChat's session list, the one active last first (``_session_last_at``)::
+
+            [{"chat": id, "name": the name WeChat shows ("" when none is known), "kind": "group" | "private",
+              "last_at": its session time (WeChat's clock) or None}]
+
+        Groups and one-to-one chats with people only: no official account, WeCom contact, WeChat's own chats
+        (文件传输助手 …) or this account itself (new_friends ``is_person_chat``).  A name from get_display_names (a
+        remark before a nickname), else the one the poll loop or data/private_chat_names.json knows.  ``query``: only
+        the chats whose name holds it (``_name_key``: no spaces, no case).  At most ``limit`` (0: all).  None while the
+        database cannot be read."""
+        from .new_friends import is_person_chat
+
+        me = self.own_wxid()
+        key = _name_key(query)
+        try:
+            limit = max(0, int(limit or 0))
+        except (TypeError, ValueError):
+            limit = 0
+        try:
+            sessions = self.with_client(lambda client: client.get_sessions())
+            if sessions is None:
+                return None
+            chats: dict[str, Optional[float]] = {}
+            for session in sessions or []:
+                chat = _session_username(session) if isinstance(session, dict) else ""
+                if chat and chat not in chats and (chat.endswith("@chatroom") or is_person_chat(chat, me)):
+                    chats[chat] = _session_last_at(session)
+            order = sorted(chats, key=lambda chat: -(chats[chat] or 0))
+            names = self._display_names(order) if order else {}
+            if names is None:
+                return None
+        except Exception:
+            logger.warning("读聊天: the chats could not be listed", exc_info=True)
+            return None
+        known = {**self._listed_private_names(), **(getattr(self, "_session_names", None) or {})}
+        out: list[dict] = []
+        for chat in order:
+            name = " ".join(str(names.get(chat) or known.get(chat) or "").split())
+            name = "" if name == chat else name
+            if key and key not in _name_key(name):
+                continue
+            out.append({"chat": chat, "name": name, "kind": "group" if chat.endswith("@chatroom") else "private",
+                        "last_at": chats[chat]})
+            if limit and len(out) >= limit:
+                break
+        logger.debug("读聊天: %d chat(s) of the session list, %d given", len(chats), len(out))
+        return out
+
+    def chat_lines(self, chat: str, last: int = 30, before: Optional[float] = None,
+                   senders: bool = False) -> Optional[dict]:
+        """A chat's latest ``last`` lines (1..PEEK_LAST_MAX) written before ``before`` (a time, WeChat's clock; None:
+        now), oldest first, and whether older ones are there: ``{"lines": [...], "more": bool}``.  Each line::
+
+            {"id": its message id (the poller's), "at": its time, "who": "me" | the sender's name | "" (WeChat's own
+             lines), "kind": text | image | record | file | voice | video | link | system | other, "text": its words
+             (whole up to PEEK_TEXT_CHARS; 「[图片]」, 「[语音]」 (never recognized), 「[文件] 名字」 …),
+             "has_image": bool}
+
+        and, for a reply, ``quote`` (the words it quotes); for a forwarded 聊天记录, ``record``: every entry of it
+        (chat_record ``whole``: who, when, what, a record inside it too).  Standardized as the poller does (a group as
+        ``group_lines`` reads one: ``watched=True``, the sender's prefix off, no line filtered out; a private chat as
+        the poll loop reads it); a member's name the database does not give is 「（没有名字）…<wxid 最后 4 位>」.
+        Reads at most PEEK_SCAN_MAX rows back (``_peek_rows``).  Read-only: nothing marked seen, handed on or stored.
+        None when it cannot be read (not a group or a person's chat, this account's wxid not known yet, the database
+        cannot be read now).  ``senders`` (PRM's draft jobs only, PRM_DRAFT_RECENT_CHAT, src/prm/recent_chat.py: never
+        the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
+        WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
+        ``quote_parts``, ``quote_sender``)."""
+        from .new_friends import is_me, is_person_chat
+
+        chat = str(chat or "").strip()
+        me = self.own_wxid()
+        is_group = chat.endswith("@chatroom")
+        if not me or not (is_group or is_person_chat(chat, me)):
+            return None
+        try:
+            want = min(PEEK_LAST_MAX, max(1, int(last or 0)))
+        except (TypeError, ValueError):
+            want = 30
+        try:
+            before = None if before is None else float(before)
+        except (TypeError, ValueError):
+            before = None
+        try:
+            name = self._peek_name(chat)
+            read = self._peek_rows(chat, lambda row: before is None or _row_time(row) < before, want)
+            if read is None:
+                return None
+            rows, more = read
+            lines = []
+            for row in reversed(rows):
+                standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
+                                                 watched=True if is_group else None, quiet=True)
+                if standardized is not None:
+                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders))
+            self._peek_names(lines)
+        except Exception:
+            logger.warning("读聊天: the lines of %s… could not be read", chat[:8], exc_info=True)
+            return None
+        logger.debug("读聊天 %s…: %d line(s) read, more: %s", chat[:8], len(lines), more)
+        return {"lines": lines, "more": more}
+
+    def chat_image(self, chat: str, message_id: str, item: str = "") -> Optional[str]:
+        """A readable picture file (WeChat's .dat decoded, src/wechat/media.py, as the relay finds a task's picture:
+        attachments ``picture_lookup``) for the picture message ``message_id`` of this chat, found among its latest
+        PEEK_SCAN_MAX rows; a thumbnail when only that is there (no screenshot instead: nothing on the screen is
+        touched); at most PEEK_PICTURE_MAX_BYTES.  None when there is no such picture message or its file is not on
+        this PC (not downloaded yet), or the chat cannot be read.  With ``item`` (a ``pic`` of ``chat_lines``' record:
+        「3」, 「3.2」): the picture inside the forwarded 聊天记录 ``message_id`` instead, only a file proven to be it
+        (``record_picture``)."""
+        from ..relay.attachments import picture_lookup
+        from .media import find_recent_image_path
+        from .new_friends import is_person_chat
+
+        if str(item or "").strip():
+            return self.record_picture(chat, message_id, item)[0]
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        is_group = chat.endswith("@chatroom")
+        if not wanted or not (is_group or is_person_chat(chat, self.own_wxid())):
+            return None
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None
+            picture = found[0]
+            if picture.get("media_kind") != "image" or int(picture.get("msg_type") or 0) != 3:
+                return None
+            path = find_recent_image_path(picture_lookup(self._config, max_bytes=PEEK_PICTURE_MAX_BYTES,
+                                                         thumbnail=True), [picture])
+        except Exception:
+            logger.warning("读聊天: the picture of a message of %s… could not be found", chat[:8], exc_info=True)
+            return None
+        return path or None
+
+    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False) -> tuple:
+        """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
+        forwarded 聊天记录 ``message_id`` of this chat (among its latest PEEK_SCAN_MAX rows): ``path`` a readable file
+        proven to be that picture (src/wechat/record_pictures.py ``find``: its name carries one of the item's md5s or
+        its dataid, or its picture's md5 is the item's; looked for in this chat's attach folder only), at most
+        PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is a picture of that record whose file is
+        not found (``diag``: record_pictures' facts, shapes only); ``(None, None)`` when there is no such picture (no
+        such message, not a 聊天记录, ``item`` names nothing or no picture of it) or the chat cannot be read.  A
+        verified answer is remembered (PEEK_PICTURES_KEEP) while its file is there: the same picture is not searched
+        twice.  ``survey``: a ``diag`` also says what the account's other chats' folders hold of it (record_pictures
+        ``elsewhere``: slower; the Mac tool's ``--diag``).  Read-only, as ``chat_lines``."""
+        from . import record_pictures
+        from .media import CACHE_DIR
+        from .new_friends import is_person_chat
+
+        chat, wanted, item = str(chat or "").strip(), str(message_id or "").strip(), str(item or "").strip()
+        readable = chat.endswith("@chatroom") or is_person_chat(chat, self.own_wxid())
+        if not wanted or not chat_record.PIC_HANDLE.match(item) or not readable:
+            return None, None
+        memo = getattr(self, "_peek_pictures", None)
+        if memo is None:
+            memo = self._peek_pictures = {}
+        key = (chat, wanted, item)
+        if key in memo:
+            source, path = memo[key]
+            try:
+                if os.path.isfile(source) and 0 < os.path.getsize(path) <= PEEK_PICTURE_MAX_BYTES:
+                    return path, None
+            except OSError:
+                pass
+            memo.pop(key, None)
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None, None
+            message, row = found
+            if int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.record_of(message) is None:
+                return None, None
+            picture = chat_record.picture_item(_appmsg_of(str(row.get("message_content", row.get("content", "")))),
+                                               item)
+            if picture is None:
+                return None, None
+            hints = {"local_id": row.get("local_id", row.get("localId")),
+                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row)}
+            path, source, diag = record_pictures.find(self._peek_attach_folders(chat), picture,
+                                                      record_at=float(message.get("timestamp") or 0),
+                                                      cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
+                                                      hints=hints,
+                                                      survey=self._peek_attach_roots() if survey else None)
+        except Exception:
+            logger.warning("读聊天: a picture of a 聊天记录 of %s… could not be looked for", chat[:8], exc_info=True)
+            return None, None
+        if not path:
+            return None, diag
+        if len(memo) >= PEEK_PICTURES_KEEP:
+            memo.clear()
+        memo[key] = (source, path)
+        return path, None
+
+    def _peek_message(self, chat: str, wanted: str) -> Optional[tuple]:
+        """``(standardized, row)`` of the message ``wanted`` among the chat's latest PEEK_SCAN_MAX rows (as
+        ``chat_lines`` standardizes them), None when it is not there or the chat cannot be read now."""
+        is_group = chat.endswith("@chatroom")
+        name = self._peek_name(chat)
+        found: list[tuple] = []
+
+        def take(row) -> bool:
+            if found:
+                return False
+            quick = _row_id(row, chat)
+            if quick and quick != wanted:       # (a row's id without standardizing it: _message_ids)
+                return False
+            standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
+                                             watched=True if is_group else None, quiet=True)
+            if standardized is not None and standardized.get("message_id") == wanted:
+                found.append((standardized, row))
+                return True
+            return False
+
+        if self._peek_rows(chat, take, 0) is None or not found:      # (0: it stops at the one found)
+            return None
+        return found[0]
+
+    def _peek_attach_folders(self, chat: str) -> list:
+        """This chat's own attach folders (``msg/attach/<md5 of the chat id>`` in ``_peek_attach_roots``)."""
+        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
+        return [root / digest for root in self._peek_attach_roots() if (root / digest).is_dir()]
+
+    def _peek_attach_roots(self) -> list:
+        """WeChat's ``msg/attach`` folders on this PC: below WeChat's data folder (WECHAT_DATA_DIR, else the
+        database's folder, as ``_standardize`` finds a picture's base) and its ``wxid_*`` accounts, each once."""
+        from .media import _candidate_bases
+
+        configured = str(getattr(self._config, "wechat_data_dir", "") or "")
+        bases = [configured] if configured and os.path.isdir(configured) else []
+        client = getattr(self, "_client", None)
+        db_path = str((getattr(client, "_config", None) or {}).get("dbPath", "") or "") if client is not None else ""
+        if not bases and db_path:
+            bases.append(db_path)
+        roots: list = []
+        for base in bases:
+            for account in _candidate_bases(base):
+                root = account / "msg" / "attach"
+                if root.is_dir() and str(root).lower() not in {str(r).lower() for r in roots}:
+                    roots.append(root)
+        return roots
+
+    def _peek_name(self, chat: str) -> str:
+        """The name a peeked chat's lines are standardized with (a private chat's lines take it as her name)."""
+        known = {**self._listed_private_names(), **(getattr(self, "_session_names", None) or {}),
+                 **(getattr(self, "_chat_names", None) or {})}
+        if known.get(chat):
+            return str(known[chat])
+        names = self._display_names([chat]) or {}
+        return str(names.get(chat) or chat)
+
+    def _peek_rows(self, chat: str, keep, want: int) -> Optional[tuple]:
+        """``(rows, more)``: up to ``want`` of a chat's rows (newest first) that ``keep(row)`` takes, and whether more
+        rows it would look at are there.  Read PEEK_PAGE at a time with WCDB's ``offset`` (its first page without one),
+        each row once, PEEK_SCAN_MAX rows at most (``more`` True when stopped there).  A DLL that does not page (a page
+        past the first gives only rows seen already) is read in one call of PEEK_SCAN_MAX rows from then on (said once
+        in the log).  None when the database cannot be read now."""
+        got: list[dict] = []
+        seen: set = set()
+        offset = 0
+        paging = getattr(self, "_peek_paging", True)
+        while offset < PEEK_SCAN_MAX:
+            size = PEEK_PAGE if paging else PEEK_SCAN_MAX
+            if offset:
+                rows = self.with_client(lambda client, offset=offset, size=size:
+                                        client.get_messages(talker=chat, limit=size, offset=offset))
+            else:
+                rows = self.with_client(lambda client, size=size: client.get_messages(talker=chat, limit=size))
+            if rows is None:
+                return None
+            rows = [row for row in rows or [] if isinstance(row, dict)]
+            fresh = []
+            for row in rows:
+                key = _row_id(row, chat) or _md5(f"{row.get('sender_username', '')}|{_row_time(row)}|"
+                                                 f"{str(row.get('message_content', row.get('content', '')))[:200]}")
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append(row)
+            if offset and rows and not fresh and paging:
+                # the newest rows again: this DLL does not page; one read of PEEK_SCAN_MAX rows (the rows given
+                # already are not given twice)
+                self._peek_paging = paging = False
+                logger.info("读聊天: WeChat's database gives no pages past the first (offset not honoured); "
+                            "a chat is read in one call of up to %d rows from now on", PEEK_SCAN_MAX)
+                offset = 0
+                continue
+            for row in fresh:
+                if keep(row):
+                    got.append(row)
+                    if len(got) > want:
+                        return got[:want], True
+            if len(rows) < size:
+                return got, False
+            offset += size
+        return got[:want], True
+
+    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False) -> dict:
+        """One line of ``chat_lines`` from the standardized message (and its row: a 聊天记录's XML); ``senders``: with
+        its sender's wxid and what a reply quotes (``chat_lines``)."""
+        msg_type = int(standardized.get("msg_type") or 0)
+        sender = str(standardized.get("sender_id") or "")
+        special = standardized.get("special") if isinstance(standardized.get("special"), dict) else {}
+        text = edge_text.message_text(standardized)
+        line = {"id": standardized.get("message_id", ""), "at": int(standardized.get("timestamp") or 0)}
+        if edge_text.is_notice(standardized):
+            who, kind = "", "system"
+        else:
+            who = "me" if sender and is_me(sender, me) else str(standardized.get("sender_name") or "")
+            if edge_text.is_reply(standardized):
+                kind = "text"
+                quoted = _strip_wechat_group_sender_prefix(str(standardized.get("quoted_content") or ""))
+                # (a quoted picture, link or record is its XML: only said to be a message)
+                line["quote"] = "[消息]" if quoted.lstrip().startswith("<") else " ".join(quoted.split())[:300]
+            elif msg_type == 1:
+                kind = "text"
+            elif msg_type == 3:
+                kind = "image"
+            elif msg_type == 34:
+                kind, text = "voice", "[语音]"
+            elif msg_type == 43:
+                kind = "video"
+            elif msg_type == APPMSG_TYPE and str(standardized.get("file_name") or "").strip():
+                kind = "file"
+            elif msg_type == APPMSG_TYPE and edge_text.record_of(standardized) is not None:
+                kind = "record"
+                record = chat_record.whole(_appmsg_of(str(row.get("message_content", row.get("content", "")))))
+                title = str(special.get("title") or "")
+                text = f"[聊天记录：{title}]" if title else "[聊天记录]"
+                if record is not None:
+                    line["record"] = record
+            else:
+                kind = PEEK_APPMSG_KINDS.get(str(special.get("type") or "")) if msg_type == APPMSG_TYPE else None
+                kind = kind or "other"
+        if who != "me" and who == sender and sender:
+            who = ""                                  # (a name the database does not give: _peek_names fills it)
+            line["_sender"] = sender
+        line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
+                    text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        if senders:
+            line["sender"] = sender if kind != "system" else ""
+            if "quote" in line:
+                quoted_kind, quoted_words = edge_text.quote_parts(standardized)
+                line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],
+                            quote_sender=edge_text.quote_sender(standardized))
+        return line
+
+    def _peek_names(self, lines: list) -> None:
+        """The senders ``_peek_line`` found no name for: get_display_names, else 「（没有名字）…<wxid 最后 4 位>」 (the
+        wxid itself never goes out)."""
+        unnamed = list(dict.fromkeys(line["_sender"] for line in lines if line.get("_sender")))
+        names = (self._display_names(unnamed) or {}) if unnamed else {}
+        for line in lines:
+            sender = line.pop("_sender", "")
+            if sender:
+                line["who"] = names.get(sender) or f"（没有名字）…{sender[-4:]}"
+
     def _people(self) -> Optional[dict]:
         """wxid -> name of everyone the database shows with a name (``contact_ids``): the private chats of the session
         list now and of data/private_chat_names.json (a chat WeChat lists no more), and the members of every group
@@ -2079,7 +2640,9 @@ class WcdbBackend(AbstractWeChatBackend):
     def group_name(self, chat: str) -> str:
         """The name a group read by the bot goes by now ("" when it is not read, or WeChat gives it none): what a send
         would type, asked quietly (no log, nothing refused: ``chat_target`` is the question whether it may be used).
-        PRM keeps the name of a linked group that was renamed (src/prm/boss_groups.py)."""
+        A group nobody named is "" however its members are called (``_resolve_session_display_name``).  PRM keeps the
+        name of a linked group that was renamed, and drops the one it kept once this says "" for a group read
+        (src/prm/boss_groups.py ``_look_at_linked``)."""
         chat = str(chat or "")
         if not chat.endswith("@chatroom"):
             return ""
@@ -2789,6 +3352,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if missed:
             self._hand_on_missed(group_name, talker, missed, callback)
         if not messages:
+            self._chat_read_back(talker)                 # (SEND_CONFIRM: read, and nothing in it)
             return
 
         is_group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
@@ -2812,6 +3376,10 @@ class WcdbBackend(AbstractWeChatBackend):
             newest = ts if newest is None else max(newest, ts)
 
             msg_id = standardized["message_id"]
+            if self._confirm is not None:
+                # SEND_CONFIRM: every own text line read, seen before or not (one marked seen by a re-open's priming,
+                # an OCR stretch's backlog), confirms a text awaited in this chat
+                self._saw_own_line(talker, standardized, my_wxid)
             if msg_id in known:
                 if recallable and msg_id in recallable:
                     recall = self._recall_in_place(talker, standardized, now)
@@ -2859,6 +3427,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 self._dispatch_message(ready, callback)
         if tracked and newest is not None:
             self._note_read(talker, newest)
+        self._chat_read_back(talker)                     # (SEND_CONFIRM: this chat was read)
 
     def _flush_due_bursts(self, callback: MessageCallback) -> None:
         """Dispatch message bursts that have gone quiet long enough."""
@@ -2984,9 +3553,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if refused is not None:
             return refused
         with self._window_lock:
-            sent = self._send_and_confirm(name, talker, text)
-            self._tell_sent(talker, text, sent)          # (in the lock: the hook hears the sends in their order)
-        return sent
+            return self._type_text(name, talker, text)
 
     def _send_file_part(self, group_name: str, talker: str, path: str) -> bool:
         """One sticker picture, under the window lock like a text bubble, and refused like one."""
@@ -3162,13 +3729,16 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def _standardize(self, msg: dict, group_name: str,
                      talker: str, resolve_voice: bool = True,
-                     is_group: bool | None = None, *, watched: Optional[bool] = None) -> Optional[dict]:
+                     is_group: bool | None = None, *, watched: Optional[bool] = None,
+                     quiet: bool = False) -> Optional[dict]:
         """Convert WCDB raw message to standard format.
 
         A watched group (``watch_group``): no line is left out by the keyword filter below (it was made for
         WeChat's notices as text, and drops a member's own words too: 「谢谢老板邀请」), and the sender's
         ``<id>:`` prefix is taken off whatever the id looks like.  ``watched`` True reads a group so before it is
-        watched (``group_lines``); None: as the watch says now."""
+        watched (``group_lines``); None: as the watch says now.  ``quiet`` (读聊天, ``chat_lines``): the join line's
+        INFO log, which names the member and the group, is a debug line (a peek logs no name), and a picture does not
+        use up the three lines of a picture's fields the poller logs."""
         # WCDB message fields: sender_username, message_content, local_type, create_time
         if is_group is None:
             is_group = str(talker).endswith("@chatroom")
@@ -3189,7 +3759,8 @@ class WcdbBackend(AbstractWeChatBackend):
         media_path = ""
         media_base_dir = ""
         media_hint = _extract_media_hint(content)
-        if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3:
+        # (not for a peek, ``quiet``: the poller's first pictures keep these three lines)
+        if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3 and not quiet:
             # What WCDB gives for a picture decides how its file is found; names only, never content.
             _PICTURE_FIELD_LOGS[0] += 1
             logger.info("Picture message: fields %s; content is %s; md5 of the picture %s",
@@ -3277,27 +3848,22 @@ class WcdbBackend(AbstractWeChatBackend):
         #   "张三"通过扫描二维码加入了群聊      → 张三
         #   "李四"邀请"张三"加入了群聊          → 张三 (last quoted name)
         # Using [^"]+ (cannot cross quote boundaries) instead of .+?
-        # to avoid backtracking into the wrong quoted string.
-        _JOIN_PATTERN = re.compile(r'"([^"]+)"(?:通过[^"]*)?加入了群聊')
+        # to avoid backtracking into the wrong quoted string.  (_JOIN_PATTERN)
         join_match = _JOIN_PATTERN.search(content)
         new_member_id: str = ""
         is_system_join: bool = False
         if is_group and join_match:
             new_member_id = join_match.group(1)
             is_system_join = True
-            logger.info(
+            logger.log(
+                logging.DEBUG if quiet else logging.INFO,
                 "Join event detected: new_member=%s group=%s",
                 new_member_id, group_name[:20],
             )
 
         # Filter other system messages (but NOT join events; nothing in a watched group)
         if is_group and not is_system_join and not watched_group:
-            _FILTER_KEYWORDS = (
-                "修改群名", "退出了群聊",
-                "撤回了一条消息", "被移除", "开启了朋友验证",
-                "邀请", "移出了群聊",
-            )
-            if any(kw in content for kw in _FILTER_KEYWORDS):
+            if any(kw in content for kw in GROUP_FILTER_KEYWORDS):
                 return None
 
         # Parse timestamp
@@ -3413,6 +3979,8 @@ class WcdbBackend(AbstractWeChatBackend):
             "quoted_sender_name": quoted_sender_name,
             "quoted_content": quote_info.get("quoted_content", "") if quote_info else "",
             "quoted_server_id": quote_info.get("quoted_server_id", "") if quote_info else "",
+            "quoted_type": quote_info.get("quoted_type", "") if quote_info else "",
+            "quoted_from_usr": quote_info.get("quoted_from_usr", "") if quote_info else "",
             "special": special_info,
             # The ids versions up to 2026-10-27 made of this row (the message store may hold them).
             "_legacy_ids": older_ids,

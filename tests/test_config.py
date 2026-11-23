@@ -805,6 +805,55 @@ class ReplyPartsConfigTests(unittest.TestCase):
             self.assertIn("PRM_REPLY_PARTS", str(ctx.exception))
 
 
+class ReadChatsConfigTests(unittest.TestCase):
+    """读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py, 2026-11-16): off by default; * / on = every chat; else at
+    most 50 chat names of 1-40 characters; needs CLAUDE_RELAY=on; never on the Mac's edge side."""
+
+    RELAY = {"claude_relay": "on", "claude_relay_token": "t" * 32, "admin_wxid": "wxid_admin",
+             "claude_relay_prefix": "cc"}
+
+    def test_off_by_default_and_what_the_env_says(self):
+        from src.config import BotConfig, load_config, read_chats_names
+
+        self.assertEqual(BotConfig().claude_relay_read_chats, "")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_config().claude_relay_read_chats, "")
+        env = {"CLAUDE_RELAY": "on", "CLAUDE_RELAY_TOKEN": "t" * 32, "ADMIN_WXID": "wxid_admin",
+               "CLAUDE_RELAY_READ_CHATS": " 老板测试， 小美 合作群 "}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(load_config().claude_relay_read_chats, "老板测试， 小美 合作群")
+        for raw, names in (("", None), ("off", None), ("OFF", None), (" , ，", None), ("*", ["*"]), ("on", ["*"]),
+                           ("ON", ["*"]), ("老板测试,*", ["*"]), ("老板测试， 小美  合作群 ", ["老板测试", "小美 合作群"])):
+            self.assertEqual(read_chats_names(raw), names, raw)
+
+    def test_what_is_refused(self):
+        from src.config import _validate_config
+
+        for good in ("", "off", "*", "老板测试", ",".join(f"聊天{n}" for n in range(50)), "长" * 40):
+            _validate_config({**self.RELAY, "claude_relay_read_chats": good})
+        _validate_config({"claude_relay": "off", "claude_relay_read_chats": "off"})
+        for values in ({"claude_relay": "off", "claude_relay_read_chats": "*"},
+                       {**self.RELAY, "claude_relay_read_chats": ",".join(f"聊天{n}" for n in range(51))},
+                       {**self.RELAY, "claude_relay_read_chats": "老板测试," + "长" * 41}):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config(values)
+            self.assertIn("CLAUDE_RELAY_READ_CHATS", str(ctx.exception))
+
+    def test_it_never_counts_on_the_macs_edge_side_or_without_the_relay(self):
+        from types import SimpleNamespace
+
+        from src.relay.peek import setting
+
+        on = SimpleNamespace(claude_relay="on", claude_relay_read_chats="老板测试, 小美合作群")
+        self.assertEqual(setting(on).keys, frozenset({"老板测试", "小美合作群"}))
+        self.assertTrue(setting(SimpleNamespace(claude_relay="on", claude_relay_read_chats="*")).every)
+        for off in (SimpleNamespace(claude_relay="on", claude_relay_read_chats="*", wechat_backend="edge"),
+                    SimpleNamespace(claude_relay="off", claude_relay_read_chats="*"),
+                    SimpleNamespace(claude_relay="on", claude_relay_read_chats=""),
+                    SimpleNamespace(claude_relay="on")):
+            self.assertIsNone(setting(off))
+
+
 class BossGroupsConfigTests(unittest.TestCase):
     """老板拉的群 (src/prm/boss_groups.py, 2026-10-31): off by default, groups of at most 6 by default, 3-20."""
 
@@ -881,6 +930,57 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({field: "maybe"})
             self.assertIn(f"{name} must be off or on", str(ctx.exception))
 
+    def test_groups_auto_all_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手), 2026-11-18: off by default, the usual yes / no spellings, anything
+        else refused (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE is not refused: it only does nothing, the
+        setting and the log say why)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_groups_auto_all, "off")
+        name = "PRM_GROUPS_AUTO_ALL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_groups_auto_all, want, env)
+        _validate_config({"prm_groups_auto_all": "on"})
+        _validate_config({"prm_groups_auto_all": "on", "prm_groups_auto_link": "off", "prm_group_her_side": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_groups_auto_all": "maybe"})
+        self.assertIn("PRM_GROUPS_AUTO_ALL must be off or on", str(ctx.exception))
+
+    def test_wechat_alerts_is_off_by_default_and_only_off_or_on(self):
+        """PRM_WECHAT_ALERTS (掉线提醒), 2026-11-19: off by default, the usual yes / no spellings, anything else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_wechat_alerts, "off")
+        name = "PRM_WECHAT_ALERTS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_wechat_alerts, want, env)
+        _validate_config({"prm_wechat_alerts": "on"})
+        _validate_config({"prm_wechat_alerts": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_wechat_alerts": "maybe"})
+        self.assertIn("PRM_WECHAT_ALERTS must be off or on", str(ctx.exception))
+
+    def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
+        else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_group_keep_copilot, "off")
+        name = "PRM_GROUP_KEEP_COPILOT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_group_keep_copilot, want, env)
+        _validate_config({"prm_group_keep_copilot": "on"})
+        _validate_config({"prm_group_keep_copilot": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_group_keep_copilot": "maybe"})
+        self.assertIn("PRM_GROUP_KEEP_COPILOT must be off or on", str(ctx.exception))
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
         """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),
         2026-11-16: off by default, the usual yes / no spellings, anything else refused; on without PRM_FRIEND_ADD /
@@ -902,6 +1002,34 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertEqual(wechat_switches(BotConfig(prm_friend_add_auto_link="on", prm_friend_add_wechat="on")),
                          (False, False))                           # (PRM_FRIEND_ADD off: nothing of it)
 
+    def test_friend_add_auto_is_off_by_default_and_its_hours_are_hh_mm_hh_mm(self):
+        """PRM_FRIEND_ADD_AUTO (加百应达人微信 自动加, 2026-11-20): off by default, the usual yes / no spellings, anything
+        else refused; on without PRM_FRIEND_ADD is not refused (it only does nothing: ``friend_adds.auto_switch``).
+        PRM_FRIEND_ADD_AUTO_HOURS: 09:00-22:00 by default and when empty, HH:MM-HH:MM like PRM_SIGNED_HELLO_HOURS."""
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.friend_adds import auto_switch
+
+        self.assertEqual((BotConfig().prm_friend_add_auto, BotConfig().prm_friend_add_auto_hours), ("off", "09:00-22:00"))
+        name = "PRM_FRIEND_ADD_AUTO"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_friend_add_auto, want, env)
+        hours = "PRM_FRIEND_ADD_AUTO_HOURS"
+        for env, want in (({}, "09:00-22:00"), ({hours: ""}, "09:00-22:00"), ({hours: " 08:30-21:00 "}, "08:30-21:00")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_friend_add_auto_hours, want, env)
+        _validate_config({"prm_friend_add_auto": "on"})            # (PRM_FRIEND_ADD off: not refused)
+        _validate_config({"prm_friend_add_auto_hours": "20:00-02:00"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_friend_add_auto": "maybe"})
+        self.assertIn("PRM_FRIEND_ADD_AUTO must be off or on", str(ctx.exception))
+        for bad in ("9点到22点", "09:00-09:00", "25:00-26:00"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_friend_add_auto_hours": bad})
+            self.assertIn("PRM_FRIEND_ADD_AUTO_HOURS must be HH:MM-HH:MM", str(ctx.exception))
+        self.assertFalse(auto_switch(BotConfig(prm_friend_add_auto="on")))   # (PRM_FRIEND_ADD off: nothing of it)
+        self.assertTrue(auto_switch(BotConfig(prm_friend_add="on", prm_friend_add_auto="on")))
+
     def test_what_the_mac_is_told_the_boss_is_called(self):
         """PRM_BOSS_CALL (review 2026-10-31): the bosses' names (PRM_GROUP_WITH) never leave this PC; a group job calls
         him this.  「老板」 by default and when empty, white space collapsed, 1 to 10 characters."""
@@ -918,6 +1046,28 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({"prm_boss_call": bad})
             self.assertIn("PRM_BOSS_CALL", str(ctx.exception))
         with patch.dict(os.environ, {"PRM_BOSS_CALL": "一二三四五六七八九十一"}, clear=True):
+            with self.assertRaises(RuntimeError):
+                load_config()
+
+
+class SampleSiteTiersConfigTests(unittest.TestCase):
+    def test_the_tiers_switch_is_off_by_default_and_only_off_or_on(self):
+        """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶), 2026-11-18: off by default, the usual yes / no spellings, anything
+        else refused; on with the site off (PRM_SAMPLE_SITE_MIN 0) is not refused: it only does nothing then."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_sample_site_tiers, "off")
+        name = "PRM_SAMPLE_SITE_TIERS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_sample_site_tiers, want, env)
+        _validate_config({"prm_sample_site_tiers": "on", "prm_sample_site_min": 0})
+        _validate_config({"prm_sample_site_tiers": "on", "prm_sample_site_min": 5})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_sample_site_tiers": "maybe"})
+        self.assertIn("PRM_SAMPLE_SITE_TIERS must be off or on", str(ctx.exception))
+        with patch.dict(os.environ, {name: "maybe"}, clear=True):
             with self.assertRaises(RuntimeError):
                 load_config()
 

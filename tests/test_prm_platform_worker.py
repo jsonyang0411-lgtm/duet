@@ -23,6 +23,7 @@ from platform_fakes import (
     dy_designated_preview, dy_read_preview, jst_sample_row, jst_samples, rule,
 )
 from src.prm import platforms
+from src.relay.service import PRM_DB_FEATURE
 from src.prm.result import SCHEMA
 
 DESIGNATED = {"action": "dy.designated_commission", "item_id": DY_ITEM, "creator_platform_id": DY_UID,
@@ -137,6 +138,25 @@ def test_approval_runs_the_cli_once_and_only_a_verified_write_lets_the_reply_out
     assert json.loads(bot.relay.store.list_jobs(1)[0]["result_text"])["outcome"] == "ALREADY_RUN"
 
 
+def test_an_approval_from_another_bot_database_runs_nothing_on_the_platform(worker, bot, mac):  # noqa: F811
+    """2026-11-19 (tests/test_prm_db_guard.py): the execution of a bot on another database than the one the case files
+    belong to (``.prm_db``) is refused before the platform: no --execute, no ledger entry; the bot marks it NOT_RUN in
+    the worker's words (the platform was not touched)."""
+    creator_says(bot, "好的，就按 20% 吧")
+    run_one(worker, bot, mac.settings)                       # (the draft wrote the marker: this database's case files)
+    [packet] = bot.prm.store.packets()
+    marker = mac.workspace / ".prm_db"
+    assert marker.read_text(encoding="utf-8").strip() == bot.prm.store.db_identity()["id"]
+    marker.write_text("0123456789abcdef" * 2 + "\n", encoding="utf-8")              # another database's (made up)
+    assert bot.prm.decide(packet["id"], "execute")["ok"]
+    run_one(worker, bot, mac.settings)
+    assert executions(mac.node) == [] and not list((mac.home / "platform" / "ledger").glob("*.json"))
+    done = bot.prm.store.packet(packet["id"])
+    assert done["status"] == "failed" and done["platform"]["execution"]["outcome"] == "NOT_RUN"
+    assert done["platform"]["execution"]["problems"] == [
+        "Mac 没有执行：" + worker.PRM_DB_REFUSED + worker.PRM_DB_MISMATCH]
+
+
 def test_the_drafting_note_tells_the_shops_way_to_a_link_and_its_slot(worker):  # noqa: F811
     """The Mac's system note for drafts (PRM_PLATFORM_NOTE): dy.channel_goods the shop's way (what the system works
     out, what the draft fills: one product, the prefix 【某某专属】 within 12, the overrides only when agreed, the
@@ -219,7 +239,7 @@ def test_a_newer_mac_puts_no_channel_link_into_a_draft_for_an_older_bot(worker, 
     /relay/health; to a bot without it the worker hands no dy.channel_goods (such a bot would keep the reply with
     {链接} and let it be sent as it is): no CLI runs, the reply goes too when it says {链接}, and the draft says why."""
     client = worker.RelayClient(bot.url, TOKEN)
-    assert client.bot_features() == [platforms.CHANNEL_FEATURE]
+    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
     action = {"action": "dy.channel_goods", "item_id": DY_ITEM2, "creator_platform_id": DY_UID, "title_prefix": "小美专属"}
     mac.claude.answers(platform_action=action, reply_draft="您的专属链接：{链接}", intent="要专属链接", reason="kb/合作政策.md")
     monkeypatch.setattr(worker.RelayClient, "bot_features", lambda self, **kw: features)
@@ -261,13 +281,14 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
             raise TimeoutError("timed out")
         return real(timeout=timeout)
     monkeypatch.setattr(client, "_health_answer", flaky)
-    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE]
+    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
     assert calls == [worker.FEATURES_TIMEOUT_SEC] * worker.FEATURES_TRIES and pauses == list(worker.FEATURES_PAUSES_SEC)
 
     def down(timeout=15):
         raise TimeoutError("timed out")
     monkeypatch.setattr(client, "_health_answer", down)
-    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE]       # the last answer stands in
+    # the last answer stands in
+    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
     client.features_seen = (time.monotonic() - worker.FEATURES_KEEP_SEC - 1, [platforms.CHANNEL_FEATURE])
     with pytest.raises(TimeoutError):
         client.bot_features(pause=lambda s: None)
@@ -275,7 +296,8 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
     assert worker.older_bot(client, {"action": "dy.channel_goods"}) == worker.UNASKED_BOT_NOTE
     monkeypatch.setattr(client, "_health_answer", real)
     client.features_seen = None
-    assert client.bot_kinds() == ["admin", "prm"] and client.features_seen[1] == [platforms.CHANNEL_FEATURE]
+    assert client.bot_kinds() == ["admin", "prm"]
+    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
 
 
 @pytest.mark.parametrize("kept", [None, [], ["dy.channel_goods:0"]], ids=["older", "nothing", "another-convention"])
@@ -811,6 +833,89 @@ def test_the_sample_status_job_runs_on_the_macs_system_python(tmp_path):
         "assert 'nickName' not in out['text']\n"
         "ctx = w.invite_context(settings, {'douyin_ids': ['test_daren_01', 7]})\n"
         "assert ctx['douyin_ids'] == ['test_daren_01'] and ctx['invite_ledger'].endswith('creator-invites'), ctx\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
+    run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("ok")
+
+
+# ── 选款网站按档位（PRM_SAMPLE_SITE_TIERS）：不跑模型的「tier_lookup」任务 ──
+
+LOOKED_UP = {"found": True, "daren": {"nickName": "测试达人", "uid": "5100000000000009", "fansNum": 54321,
+                                      "sales30d": {"available": True, "min": 1000000, "label": "100w-250w"}}}
+
+
+def tiers_on(bot, account="test_daren_01"):  # noqa: F811
+    """The co-pilot bot with the site and PRM_SAMPLE_SITE_TIERS on; the 达人名单 has her 抖音号 and no 档位."""
+    bot.prm.sample_site._sec, bot.prm.sample_site._tiers = 300, True
+    bot.prm.creator_directory = lambda: [{"wxid": CREATOR, "platform": "DY", "platform_no": account, "tier": "",
+                                          "profile_checked_at": None}]
+    party = bot.prm.store.party_by_wxid(CREATOR)
+    return bot.prm.store.deal_of(party["id"])["id"]
+
+
+def test_a_tier_lookup_runs_jst_lookup_without_the_model_and_the_link_follows_her_tier(worker, bot, jst_mac):  # noqa: F811
+    """端到端（副驾驶模式）：点「发选款链接」→ 机器人排一个查档位的任务（只有平台和抖音号）→ 真的 worker 在平台命令行的锁里
+    跑一次 `jst lookup`（只读、带子账号）、答复只有销售额区间 → 机器人按 tiers.tier_of 记下「不限」→ 再点就是 10 顶的链接。"""
+    deal = tiers_on(bot)
+    jst_mac.node.rules([rule(["lookup"], LOOKED_UP)])
+    refused = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert refused["ok"] is False and "已经请 worker 按她的抖音号 test_daren_01 去聚水潭查了" in refused["error"]
+    run_one(worker, bot, jst_mac.settings)
+    assert jst_mac.claude.calls() == []                                          # no model
+    [call] = jst_mac.node.calls()
+    assert call["argv"] == ["bin/jst.mjs", "lookup", "--platform=DY", "--no=test_daren_01", f"--expect-uid={JST_UID}"]
+    assert (jst_mac.home / "platform" / "cli.lock").exists()                     # under the platform CLI lock
+    [job] = [j for j in bot.relay.store.list_jobs(10) if j["chat_id"] == "prm:tier-lookup"]
+    text = bot.relay.store.get(job["id"])["result_text"]
+    for kept_out in ("测试达人", "5100000000000009", "54321"):
+        assert kept_out not in text
+    row = bot.prm.store.creator_tier("DY", "test_daren_01")
+    assert (row["tier"], row["verdict"]) == ("不限", "ok")
+    answer = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert answer["ok"] is True and answer["max"] == 10 and answer["tier"] == "不限"
+
+
+@pytest.mark.parametrize("exit_code, words", [(77, "查档位时聚水潭登录失效"), (76, "查档位时聚水潭限流或者要人机验证"),
+                                              (79, "worker 那台电脑登录的聚水潭不是它配的子账号")])
+def test_a_tier_lookup_stopped_by_jushuitan_is_said_on_the_next_click(worker, bot, jst_mac, exit_code, words):  # noqa: F811
+    deal = tiers_on(bot)
+    jst_mac.node.rules([rule(["lookup"], stderr="[TAG] 那一行\n", exit=exit_code)])
+    bot.prm.deal_action("site_link", {"deal_id": deal})
+    run_one(worker, bot, jst_mac.settings)
+    assert len(jst_mac.node.calls()) == 1
+    refused = bot.prm.deal_action("site_link", {"deal_id": deal})
+    assert refused["ok"] is False and refused["error"].startswith(f"不知道她的档位（{words}），不发选款链接：")
+
+
+def test_the_tier_lookup_job_runs_on_the_system_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / "jst" / "bin").mkdir(parents=True)
+    (tmp_path / "jst" / "bin" / "jst.mjs").write_text(
+        "import json, sys\n"
+        "assert '--platform=DY' in sys.argv and '--no=test_daren_01' in sys.argv, sys.argv\n"
+        "print(json.dumps({'found': True, 'daren': {'nickName': 'x', 'sales30d': {'available': True, 'min': 50000, "
+        "'label': '5w-10w'}}}))\n", encoding="utf-8")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, json, sys\n"
+        f"spec = importlib.util.spec_from_file_location('w', {str(root / 'tools/claude_relay/worker.py')!r})\n"
+        "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
+        "class Client:\n"
+        "    def heartbeat(self, job_id, progress=None):\n"
+        "        return {'cancel': False}\n"
+        f"settings = {{'platforms': {{'jst': {str(tmp_path / 'jst')!r}, 'node_bin': sys.executable}}}}\n"
+        "job = {'id': 8, 'kind': 'prm', 'meta': {'op': 'tier_lookup', 'platform': 'DY', 'account': 'test_daren_01'}}\n"
+        "out = w.do_job(settings, job, Client(), w.Stopper(), ('prm',))\n"
+        "answer = json.loads(out['text'])\n"
+        "assert out['ok'] and answer['found'] is True and answer['sales30d']['min'] == 50000.0, out\n"
+        "assert 'nickName' not in out['text'] and answer['stopped'] is None, out\n"
+        "checked = w.platforms.check_lookup_result(answer, 'DY', 'test_daren_01')\n"
+        "assert checked['sales30d']['label'] == '5w-10w', checked\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
     run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)

@@ -426,3 +426,169 @@ def jst_done(outcome="VERIFIED_SUCCESS", order=JST_ORDER, note="") -> dict:
     if order:
         out.update(orderNo=order, status="INIT")
     return out
+
+
+# ── 小红书 口令 (xhs.direct_plan with items_from: the system picks her products) ─────────────────────────────────
+# Every name, number, id, code and 口令 below is invented.
+
+XHS_ITEM2 = "64f1a2b3c4d5e6f7a8b9c0e1"
+XHS_SKU2 = "64f1a2b3c4d5e6f7a8b9c0e2"
+XHS_ITEM3 = "64f1a2b3c4d5e6f7a8b9c0f1"          # a product of the catalogue she was never sent
+XHS_NO = "testxhs_0427"                           # her 小红书号
+XHS_CODE, XHS_CODE2, XHS_CODE3 = "Z9990101001X-F", "Z9990101002Y-M", "Z9990101003W-F"   # 聚水潭 商品编码
+XHS_GROUP, XHS_GROUP2 = "6b0000000000000000000c01", "6b0000000000000000000c02"
+XHS_INVITE = "Tq7Kx2Mw9Pz4"                       # a plan's 口令
+
+
+def xhs_catalog() -> dict:
+    """``catalog()`` with two 小红书 products whose SKUs carry 聚水潭 codes (and their pictures), and a third one."""
+    cat = catalog()
+    cat["platforms"]["xhs"]["items"] = [
+        {"id": XHS_ITEM, "title": "测试羊毛贝雷帽 复古款", "price": "399.00", "image_file": f"assets/products/xhs-{XHS_ITEM}.jpg",
+         "skus": [{"id": XHS_SKU, "name": "咖啡色", "price": "399.00", "code": XHS_CODE},
+                  {"id": "64f1a2b3c4d5e6f7a8b9c0d3", "name": "黑色", "price": "399.00", "code": XHS_CODE3}]},
+        {"id": XHS_ITEM2, "title": "测试小众药盒帽 手工蝴蝶结", "price": "359.00",
+         "image_file": f"assets/products/xhs-{XHS_ITEM2}.jpg",
+         "skus": [{"id": XHS_SKU2, "name": "黑色", "price": "359.00", "code": XHS_CODE2}]},
+        {"id": XHS_ITEM3, "title": "测试渔夫帽", "price": "199.00", "skus": [{"id": "64f1a2b3c4d5e6f7a8b9c0f2", "name": "白色",
+                                                                           "price": "199.00", "code": "Z9990101009Q-F"}]}]
+    return cat
+
+
+def xhs_sample_row(order, status, *codes, no=XHS_NO, platform="XHS", waybill=None, reject=None) -> dict:
+    """One row of ``jst samples --mine`` (projectSample: no receiver) of a 小红书 creator; ``codes`` are
+    ``(code, colour)``."""
+    return {"orderNo": order, "status": status, "orderType": "SALES_APPLY", "platform": platform,
+            "applyTime": "2026-11-10 10:00:00", "sendTime": None, "signTime": None,
+            "daren": {"darenId": "D9", "platform": platform, "platformNo": no, "nickName": "测试小红书达人"},
+            "shop": {"shopId": JST_SHOP_XHS, "shopName": "测试小红书店"},
+            "items": [{"itemCode": code, "styleCode": code.split("-")[0], "name": "测试帽子", "sku": colour, "count": 1,
+                       "sent": 1, "signed": 0, "price": 1, "status": status} for code, colour in codes],
+            "totalCount": len(codes),
+            "erpOrders": [{"erpOrderNo": "E1", "logisticsCompany": "顺丰", "logisticsNo": waybill, "sendTime": None}]
+            if waybill else [],
+            "rejectReason": reject}
+
+
+def jst_mine(*rows, others=3, has_next=False) -> dict:
+    """What ``jst samples --mine`` prints: our sub-account's rows of the page, how many were others'."""
+    return {"total": 300, "hasNext": has_next, "mine": {"kept": len(rows), "others": others, "unknownOwner": 0},
+            "rows": list(rows), "sensitive": False}
+
+
+def xhs_group_row(group, name, status, buyers, items, code=XHS_INVITE) -> dict:
+    """One raw row of ``xhs direct-plans --raw`` (the platform's own keys: distrbutor_infos is its spelling)."""
+    return {"group_id": group, "name": name, "status": status, "start_time": 1763000000000,
+            "end_time": 32503651200000, "create_user_id": "u1", "invite_code": code, "all_item_num": len(items),
+            "part_item_infos": [{"item_id": i, "name": "测试帽子"} for i in items[:3]],
+            "distrbutor_infos": [{"user_id": b, "nick_name": "测试买手", "avatar": "https://example.com/a.jpg"}
+                                 for b in buyers]}
+
+
+def xhs_groups(*rows, complete=True) -> dict:
+    """What ``xhs direct-plans --all --raw`` prints."""
+    return {"site": "ark", "view": "list", "total": len(rows), "read": len(rows), "complete": complete, "problems": [],
+            "filters": {}, "filtersChecked": [], "groups": list(rows)}
+
+
+def xhs_group_view(group, name, status, items, *, raw=False, buyers=(XHS_BUYER,), code=XHS_INVITE) -> dict:
+    """What ``xhs direct-plans --group-id … [--raw]`` prints: the header, every item row (``items``: item ids, or
+    ``(item id, status)``), with --raw the buyers' ids and the 口令."""
+    rows = [i if isinstance(i, tuple) else (i, 2) for i in items]
+    out = {"site": "ark", "view": "group",
+           "group": {"groupId": group, "name": name, "status": status, "statusLabel": {1: "待开始", 2: "推广中", 3: "已结束"}
+                     .get(status), "start": "2026-11-13 10:00:00", "end": "长期有效", "longTerm": True, "buyers": len(buyers),
+                     "items": None, "itemsShown": None, "createdByAgent": True, "hasInviteCode": code is not None},
+           "itemCount": sum(1 for _, s in rows if s != 4),
+           "items": [{"planId": f"p{n}", "itemId": i, "itemName": "测试帽子", "ratePercent": "25.0", "rateBasisPoints": 2500,
+                      "status": s, "statusLabel": "推广中"} for n, (i, s) in enumerate(rows)], "problems": []}
+    if raw:
+        out["raw"] = {"group": {"group_id": group}, "buyerIds": list(buyers), "inviteCode": code}
+    else:
+        out["withheld"] = ["the buyers (ids, nicknames, avatars)", "the invite code"]
+    return out
+
+
+def xhs_plan_made(name, items, outcome="VERIFIED_SUCCESS", target=XHS_GROUP) -> dict:
+    """``direct-plan --action create`` for several items: the dry run's (INDETERMINATE, the write refused) or the
+    execution's answer."""
+    out = xhs_plan(outcome, target=target if outcome != "INDETERMINATE" else None)
+    out["name"] = name
+    out["items"][0]["request"]["body"] = {"group_info": {"name": name, "distributor_ids": [XHS_BUYER]},
+                                          "plan_infos": [{"distributor_rate": "25", "item_id": i} for i in items]}
+    return out
+
+
+# ── 聚水潭 退样单 (jst.return_order: `jst return-create` / `jst returns`) ───────────────────────────────────────
+# Shapes from jushuitan-engineering src/commands/returns.mjs and its tests; every name, number, id and waybill is
+# invented.
+
+RET_NO = "Test_Ret_0815"                          # her 抖音号 as 聚水潭 has it (the draft may write it in another case)
+RET_NICK = "测试退样达人"                          # her nickname in 聚水潭 (not her WeChat name)
+RET_DAREN = "D7001"                               # her id in the company's 达人库
+RET_WAYBILL, RET_WAYBILL2 = "SF0000000000123", "YT0000000000456"
+RET_ORDER = "TY0000000000088"                     # a 退样单's number
+RET_OUT = "SF0000000000999"                       # the waybill of OUR sample order to her (never hers back)
+
+
+def ret_sample_row(order="YP9900000101", status="SIGNED", *, no=RET_NO, nick=RET_NICK, platform="DY", daren=RET_DAREN,
+                   waybill=RET_OUT) -> dict:
+    """One row of ``jst samples --mine`` (projectSample: no receiver) of her: her entry, our waybill to her."""
+    return {"orderNo": order, "status": status, "orderType": "SALES_APPLY", "platform": platform,
+            "applyTime": "2026-11-01 10:00:00", "sendTime": "2026-11-02 10:00:00", "signTime": None,
+            "daren": {"darenId": daren, "platform": platform, "platformNo": no, "nickName": nick},
+            "shop": {"shopId": JST_SHOP_DY, "shopName": "测试抖店"},
+            "items": [{"itemCode": "T100-RED-M", "styleCode": "T100", "name": "测试主品", "sku": "红色/M", "count": 1,
+                       "sent": 1, "signed": 1, "price": 19.99, "status": status}],
+            "totalCount": 1,
+            "erpOrders": [{"erpOrderNo": "E1", "logisticsCompany": "顺丰", "logisticsNo": waybill, "sendTime": None}]
+            if waybill else [],
+            "rejectReason": None}
+
+
+def ret_row(order=RET_ORDER, lids=RET_WAYBILL, *, no=RET_NO, nick=RET_NICK, status="INIT") -> dict:
+    """One 退样单 as the CLI prints it (viewReturn)."""
+    return {"orderNo": order, "status": status, "daren": nick, "platformNo": no, "logisticsLid": lids,
+            "comments": "", "applyTime": "2026-11-20 10:00:00", "afterSale": [], "items": []}
+
+
+def ret_view(lids=(RET_WAYBILL,), comments="", *, left=3, sent=3, back=0, belong=JST_UID, platform="DY") -> dict:
+    """What return-create shows of her (the CLI's ``shown``): her entry as 聚水潭 found it, the waybills, the counts."""
+    return {"platform": platform,
+            "daren": {"darenId": RET_DAREN, "nickName": RET_NICK, "platformNo": RET_NO, "uid": "1000000000000077",
+                      "belongUid": belong, "belongUser": "测试运营"},
+            "lids": list(lids), "comments": comments,
+            "samples": None if left is None else {"notReturned": left, "sent": sent, "returned": back}}
+
+
+def ret_preview(*lids, comments="", **view) -> dict:
+    return {"command": "return-create", "outcome": "PREVIEW", **ret_view(lids or (RET_WAYBILL,), comments, **view),
+            "note": "只是预览：加 --execute 建这张退样单"}
+
+
+def ret_already(*rows, lids=(RET_WAYBILL,)) -> dict:
+    return {"command": "return-create", "outcome": "ALREADY_DONE", **ret_view(lids), "existing": list(rows),
+            "note": "这个退回物流单号已经有退样单了，没有再建"}
+
+
+def ret_done(outcome="VERIFIED_SUCCESS", *, lids=(RET_WAYBILL,), order_nos=(RET_ORDER,), rows=None) -> dict:
+    """What return-create --execute prints (VERIFIED_SUCCESS: the list read back has it; ACCEPTED_UNVERIFIED: a number
+    answered, the list not; INDETERMINATE: no answer, the list not; FAILED: no number)."""
+    out = {"command": "return-create", "outcome": outcome, **ret_view(lids), "orderNos": list(order_nos)}
+    if outcome == "VERIFIED_SUCCESS":
+        out["rows"] = [ret_row(lids=",".join(lids))] if rows is None else rows
+        out["note"] = "读回列表里有了：退样单建好了，仓库入库后会显示退回的商品"
+    elif outcome == "ACCEPTED_UNVERIFIED":
+        out["note"] = f"平台回了单号 {'、'.join(order_nos)}，但读回列表里还没有：不要重发，过一会儿用 returns --lid 看"
+    elif outcome == "INDETERMINATE":
+        out.pop("orderNos")
+        out["note"] = "POST 没有拿到应答（socket hang up）：写入可能已经生效；读回列表还没有：不要重发，过一会儿用 returns --lid 看"
+    else:
+        out["orderNos"] = []
+        out["note"] = "平台没有建单：应答里没有单号"
+    return out
+
+
+def ret_list(*rows) -> dict:
+    """What ``jst returns --lid …`` prints."""
+    return {"command": "returns", "total": len(rows), "rows": list(rows)}
