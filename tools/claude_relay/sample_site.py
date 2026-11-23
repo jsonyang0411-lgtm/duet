@@ -48,6 +48,16 @@ from typing import Callable, Optional
 
 log = logging.getLogger("claude_relay.sample_site")
 
+
+def _this() -> str:
+    """How the messages name the computer this runs on: 「这台电脑」 on Windows (the worker runs on the Windows PC since
+    2026-11-19; the oscompat the worker loaded says so, ``sys.modules["webot_oscompat"]``, the seam the tests fake, else
+    this Python's ``os.name``), 「这台 Mac 」 on macOS, where every text is what it was."""
+    oscompat = sys.modules.get("webot_oscompat")
+    windows = bool(oscompat.IS_WINDOWS) if oscompat is not None else os.name == "nt"
+    return "这台电脑" if windows else "这台 Mac "
+
+
 KEY = "sample_site"                     # the block of config.json
 HOME_DIR = Path(os.environ.get("CLAUDE_RELAY_HOME", Path.home() / ".claude-relay"))
 STATE_DIR = "platform/sample-site"      # under HOME_DIR: catalog-map.json, the pictures' cache
@@ -113,7 +123,7 @@ def settings_of(config: dict) -> dict:
     wrong, in words an operator can act on).  The token is read later (``read_token``): it is never kept here."""
     block = (config or {}).get(KEY)
     if not isinstance(block, dict) or not str(block.get("url") or "").strip():
-        raise SiteError("unconfigured", "这台 Mac 还没配选款网站：在 ~/.claude-relay/config.json 里加 sample_site"
+        raise SiteError("unconfigured", f"{_this()}还没配选款网站：在 ~/.claude-relay/config.json 里加 sample_site"
                                         "（url、token_file），见 tools/claude_relay/config.example.json")
     out = {**DEFAULTS, **{k: v for k, v in block.items() if k in DEFAULTS and k != "catalog"}}
     catalog = block.get("catalog") if isinstance(block.get("catalog"), dict) else {}
@@ -148,13 +158,19 @@ def read_token(conf: dict) -> str:
     path = str(conf.get("token_file") or "").strip()
     token = ""
     if path:
-        try:
-            token = Path(path).expanduser().read_text(encoding="utf-8").strip().splitlines()[0].strip()
+        try:                                             # (utf-8-sig: a file Notepad saved with a BOM reads the same)
+            token = Path(path).expanduser().read_text(encoding="utf-8-sig").strip().splitlines()[0].strip()
         except (OSError, IndexError):
             raise SiteError("unconfigured", f"读不到选款网站的管理密钥文件：{path}") from None
+        except ValueError:                               # not UTF-8: PowerShell 5's ">" writes UTF-16
+            raise SiteError("unconfigured", f"选款网站的管理密钥文件不是 UTF-8 的文字（{path}）：用记事本另存为 UTF-8，"
+                                            "文件里只有密钥那一行") from None
     token = token or str(conf.get("token") or "").strip()
     if len(token) < 32:
         raise SiteError("unconfigured", "选款网站的管理密钥没配（sample_site.token_file，文件里一行、至少 32 个字符）")
+    if not token.isascii() or any(c.isspace() for c in token):       # (it goes into an HTTP header as it is)
+        raise SiteError("unconfigured", "选款网站的管理密钥里有空格或不是英文、数字、符号的字（sample_site.token_file）："
+                                        "照老板给的原样再存一次，文件里只有那一行")
     return token
 
 
@@ -215,7 +231,7 @@ class SiteClient:
                 raise SiteError("refused", f"选款网站答了一个跳转（{code}）：sample_site.url 要写最终的 https 地址，"
                                            "机器人不跟着跳（管理密钥不能带去别处）") from None
             if code in (401, 403):
-                raise SiteError("unauthorized", "选款网站不认这台 Mac 的管理密钥（换过密钥？问老板要新的）") from None
+                raise SiteError("unauthorized", f"选款网站不认{_this()}的管理密钥（换过密钥？问老板要新的）") from None
             verdict = "refused" if 400 <= code < 500 and code != 429 else "error"
             raise SiteError(verdict, f"选款网站答 {code}" + (f"：{said}" if said else "")) from None
         except (urllib.error.URLError, OSError, TimeoutError) as e:
@@ -1124,8 +1140,8 @@ def order_action(order: dict, mapping: dict, conf: dict) -> dict:
         code = str((item or {}).get("sku") or "")
         entry = mapping.get(code)
         if entry is None or entry.get("shop") != conf.get("shop"):
-            raise SiteError("refused", f"她选的编码 {code} 这台 Mac 的目录表里没有（目录是别的电脑传的？）："
-                                       "在这台 Mac 上重新生成并上传一次目录，机器人下一轮会自己再试")
+            raise SiteError("refused", f"她选的编码 {code} {_this()}的目录表里没有（目录是别的电脑传的？）："
+                                       f"在{_this()}上重新生成并上传一次目录，机器人下一轮会自己再试")
         skus = items.setdefault(str(entry["item_id"]), [])
         if not any(s["sku_id"] == str(entry["sku_id"]) for s in skus):
             skus.append({"sku_id": str(entry["sku_id"]), "qty": 1})
@@ -1158,11 +1174,28 @@ def failed_block(action, why: str) -> dict:
             "facts": [], "steps": [], "run": {}, "previewed_at": time.time()}
 
 
+SHEET_FONTS = ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
+               "/System/Library/Fonts/Hiragino Sans GB.ttc", "C:\\Windows\\Fonts\\msyh.ttc",
+               "C:\\Windows\\Fonts\\msyhbd.ttc", "C:\\Windows\\Fonts\\simhei.ttf", "C:\\Windows\\Fonts\\simsun.ttc")
+
+
+def sheet_font(size: int):
+    """The 选款单's font: the first of SHEET_FONTS this computer has (its words are Chinese; the Windows ones since
+    2026-11-23: the worker runs on the PC, where only Pillow's built-in font was left and it has no Chinese)."""
+    from PIL import ImageFont
+    for name in SHEET_FONTS:
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
 def pick_sheet(items: list, picture: Callable, path: Path) -> Optional[Path]:
     """The 选款单: one row a hat she picked (its picture as the site showed it to her, its name, colour, size), a JPEG
     at ``path``; None without Pillow or without any row.  Nothing of the receiver is on it."""
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
     except Exception:
         return None
     rows = []
@@ -1178,16 +1211,7 @@ def pick_sheet(items: list, picture: Callable, path: Path) -> Optional[Path]:
     if not rows:
         return None
 
-    def font(size: int):
-        for name in ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
-                     "/System/Library/Fonts/Hiragino Sans GB.ttc"):
-            try:
-                return ImageFont.truetype(name, size)
-            except Exception:
-                continue
-        return ImageFont.load_default()
-
-    big, small = font(30), font(22)
+    big, small = sheet_font(30), sheet_font(22)
     width, row_h, top = 760, 220, 70
     sheet = Image.new("RGB", (width, top + row_h * len(rows) + 20), "white")
     draw = ImageDraw.Draw(sheet)
@@ -1223,7 +1247,7 @@ def jst_runner(platforms, cfg: dict, say: Callable = None) -> Callable:
     """``jst(words) -> dict``: one read-only 聚水潭 command (never ``--execute``) under the Mac's one-CLI-at-a-time lock,
     with ``--expect-uid`` when this Mac names its sub-account."""
     if "jst" not in cfg.get("dirs", {}):
-        raise SiteError("unconfigured", cfg.get("missing", {}).get("jst") or "这台 Mac 没配聚水潭的命令行（platforms.jst）")
+        raise SiteError("unconfigured", cfg.get("missing", {}).get("jst") or f"{_this()}没配聚水潭的命令行（platforms.jst）")
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
 
     def jst(words: list) -> dict:
@@ -1269,7 +1293,7 @@ def main(argv=None) -> int:
     link.add_argument("--days", type=int, default=0, help="几天内有效（默认照设置）")
     args = parser.parse_args(argv)
     try:
-        config = json.loads(Path(args.config).expanduser().read_text(encoding="utf-8"))
+        config = json.loads(Path(args.config).expanduser().read_text(encoding="utf-8-sig"))     # (Notepad's BOM too)
     except (OSError, ValueError) as e:
         print(f"读不了设置 {args.config}：{e}", file=sys.stderr)
         return 2

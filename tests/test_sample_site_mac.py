@@ -188,6 +188,63 @@ def test_the_settings_are_checked_and_the_key_never_goes_over_plain_http(worker,
             assert word not in text
 
 
+def test_on_the_windows_pc_the_tool_reads_the_files_notepad_saved_and_names_that_computer(
+        worker, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """2026-11-23, the worker runs on the Windows PC: the key file and config.json may carry Notepad's BOM, a key file
+    PowerShell wrote is UTF-16 (said in words, not a traceback), and the messages say 「这台电脑」 there."""
+    import socket
+    import sys
+    site_ = worker.sample_site
+    conf = site_.settings_of({"sample_site": {"url": "https://xuan.example.test"}})
+    key = tmp_path / "site.token"
+    key.write_bytes(b"\xef\xbb\xbf" + b"k" * 40 + b"\r\n")                   # Notepad: 「UTF-8 with BOM」
+    assert site_.read_token({**conf, "token_file": str(key)}) == "k" * 40
+    key.write_bytes(("k" * 40 + "\r\n").encode("utf-16"))                    # PowerShell 5: echo … > file
+    with pytest.raises(site_.SiteError, match="不是 UTF-8"):
+        site_.read_token({**conf, "token_file": str(key)})
+    for bad in ("k" * 20 + " " + "k" * 20, "密" * 40):                        # (it would go into an HTTP header)
+        key.write_text(bad, encoding="utf-8")
+        with pytest.raises(site_.SiteError, match="有空格或不是英文"):
+            site_.read_token({**conf, "token_file": str(key)})
+    # config.json with a BOM: the tool gets as far as the site (nothing listens there), not 「读不了设置」
+    key.write_bytes(b"\xef\xbb\xbf" + b"k" * 40 + b"\r\n")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    settings_file = tmp_path / "config.json"
+    settings_file.write_bytes(b"\xef\xbb\xbf" + json.dumps({"sample_site": {
+        "url": f"http://127.0.0.1:{port}", "token_file": str(key), "timeout_sec": 3}}).encode("utf-8"))
+    assert site_.main(["--config", str(settings_file), "status"]) == 1
+    said = capsys.readouterr().err
+    assert "读不了设置" not in said and "没做成" in said
+    # the words: a Mac as before, 「这台电脑」 on Windows (the seam draft_context.py uses)
+    with pytest.raises(site_.SiteError, match="这台 Mac 还没配选款网站"):
+        site_.settings_of({})
+    monkeypatch.setitem(sys.modules, "webot_oscompat", SimpleNamespace(IS_WINDOWS=True))
+    with pytest.raises(site_.SiteError, match="这台电脑还没配选款网站"):
+        site_.settings_of({})
+    assert "Mac" not in site_._this()
+
+
+def test_the_pick_sheet_takes_a_chinese_font_the_pc_has(worker, monkeypatch):  # noqa: F811
+    """The 选款单's words are Chinese: on the PC none of the Mac's fonts is there, 微软雅黑 is taken (before 2026-11-23
+    only Pillow's built-in font was left there: boxes)."""
+    pytest.importorskip("PIL")
+    from PIL import ImageFont
+    site_ = worker.sample_site
+    asked = []
+
+    def a_pc(name, size, *a, **k):
+        asked.append(name)
+        if not str(name).startswith("C:\\Windows\\Fonts\\"):
+            raise OSError("cannot open resource")
+        return ("font", name, size)
+
+    monkeypatch.setattr(ImageFont, "truetype", a_pc)
+    assert site_.sheet_font(30) == ("font", "C:\\Windows\\Fonts\\msyh.ttc", 30)
+    assert asked[:3] == [name for name in site_.SHEET_FONTS if name.startswith("/System/")]   # the Mac's first, as before
+
+
 def test_a_wrong_key_and_a_site_that_is_away_are_said_as_they_are(site, worker):  # noqa: F811
     site_ = worker.sample_site
     with pytest.raises(site_.SiteError) as e:

@@ -12,6 +12,13 @@ Windows 机器人 ──（中转任务）──→ Mac worker ──→ 网站�
 
 网站怎么部署是老板的事：`sample_site/DEPLOY.md`。部署好以后老板给你两样东西：**网站地址**和**管理密钥**。
 
+**worker 跑在 Windows 那台电脑上时（2026-11-19 起）**：下面说「Mac」的地方都是指跑 worker 的那台电脑，工具自己的提示在 Windows 上说
+「这台电脑」。设置在 `%USERPROFILE%\.claude-relay\config.json`，密钥文件是 `%USERPROFILE%\.claude-relay\sample-site.token`
+（只有密钥那一行；记事本存的、带 BOM 的都读得了，PowerShell 的 `>` 写出来的是 UTF-16、读不了，工具会直说「不是 UTF-8 的文字」），
+命令在 worker 的仓库文件夹里跑：`python -X utf8 tools\claude_relay\sample_site.py status`（`catalog`、`link` 一样）。
+目录要在这台电脑上生成和上传（她选的编码怎么换成抖店商品记在这台电脑的 `catalog-map.json` 里）；照货盘上架时两份单子
+（`items.json`、`items-new.json`）也要放到这台电脑上，`huopan_file` / `huopan_new_file` 写这台电脑上的路径。
+
 ## 一、第一次上线（顺序别换）
 
 1. **Windows**：拉代码、`cd ui && npm run build`、重新打包 EXE（`pyinstaller build.spec`）、重启机器人。新开关先不动
