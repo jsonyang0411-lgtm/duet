@@ -1345,12 +1345,14 @@ class BossGroups:
         """A line of the group was handled, ours too (where the watch starts after a restart: ``_since``)."""
         self._store.note_boss_group_line(chat, written)
 
-    def add_context(self, chat: str, who: str, text: str, at: float) -> Optional[int]:
+    def add_context(self, chat: str, who: str, text: str, at: float, ask: bool = False) -> Optional[int]:
         """The boss's (or another member's) line, masked, for her next job (``job_group``); its number.  At most LINE_CHARS
-        (a forwarded 聊天记录: RECORD_LINE_CHARS, ``line_chars``)."""
+        (a forwarded 聊天记录: RECORD_LINE_CHARS, ``line_chars``).  ``ask`` (PRM_BOSS_ASKS: a record a boss handed over,
+        PrmService._record_ask): the kept line says so (``"ask": True``; never told to the Mac): the group's 开场白 answers
+        it (PrmService._kept_ask)."""
         text = str(text or "")
-        return self._store.add_boss_group_line(chat, {"who": who, "at": float(at), "text": text[:line_chars(text)]},
-                                               LINES_KEPT)
+        line = {"who": who, "at": float(at), "text": text[:line_chars(text)], **({"ask": True} if ask else {})}
+        return self._store.add_boss_group_line(chat, line, LINES_KEPT)
 
     def job_group(self, chat: str) -> dict:
         """A group job's ``meta.group``: ``{"name", "boss", "lines"}``: the group's name and ``boss`` [PRM_BOSS_CALL] (the

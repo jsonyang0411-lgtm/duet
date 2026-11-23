@@ -1415,7 +1415,8 @@ class WechatReview:
             lines.append(f"（{OUTDATED_EDIT_HELD}）")
         if meta.get("boss_ask") and meta.get("hold") not in (ALL_HOOK_HELD, OUTDATED_EDIT_HELD):
             # (PRM_BOSS_ASKS: a draft of the boss's @ of us in the group; why it waits, when a hold says so)
-            lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板在群里 @ 我们交代的事）")
+            lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板转进群的聊天记录交代的事）"
+                         if meta.get("boss_record") else "（老板在群里 @ 我们交代的事）")
         said = self.her_words(packet, ids)
         if said:
             lines.append(f"她：{said}")

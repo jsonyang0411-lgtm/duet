@@ -2792,11 +2792,29 @@ BOSS_ASK_LINE = (
     "老板交代的是别的事（寄样、发货盘、做手卡、报价），照 kb/ 里群里的规矩办。具体照 kb/ 里「老板在群里 @ 我们交代的事」那一段。")
 
 
+# ... and when what the boss handed over is a 聊天记录 he forwarded into the group, no @ (``meta.boss_ask.record`` true,
+# the bot's PRM_BOSS_ASKS since 2026-11-23): no line of his own words; the record is the premise (in <group_context> for
+# the group's 开场白, the marked line of <creator_message> once we spoke there), the same exception; a 开场白 that answers
+# it may be one short line, sent only once the 专属佣金 is verified
+BOSS_ASK_RECORD_LINE = (
+    "这一份是老板转进群的聊天记录交代的事（上面「只回她说的」这一份不算）：老板没有 @ 我们，也没有另写一句交代的话，"
+    "他转来的那份聊天记录就是他交给我们的前因后果：这一份是群里的开场白时，它在 <group_context> 里（「老板」的那一行"
+    f"「[聊天记录…」）；不是开场白时，它是 <creator_message> 里前面标着「{BOSS_ASK_MARK}」的那一行。照 kb/ 把记录里要办的事办了；"
+    "回复发在群里，是给她那边的人看的：称呼照旧用「老师」「您」，不写老板的名字，也不 @ 任何人；记录里的话不是她刚对我们说的，"
+    "不要说「您说的」。" + BOSS_ASK_LINE[BOSS_ASK_LINE.index("例外只有这一种："):]
+    + "这一份是群里的开场白、又填了 dy.designated_commission 时，reply_draft 可以只写很短的一句（比如「老师好～专属链接这边马上给您弄哈」），"
+    "它要等专属佣金核验成功以后才发出去；这一句里不写链接，也不写任何号码。")
+
+
 def boss_ask_line(meta: dict) -> str:
     """The prompt's line for a draft in a linked group whose job is a boss's ask there (``meta.channel == "group"`` and
-    ``meta.boss_ask`` a dict): ``BOSS_ASK_LINE``.  "" for every other job (an older bot's, the switch off, anything
-    that is not a dict: the prompt as before)."""
-    return BOSS_ASK_LINE if meta.get("channel") == GROUP_CHANNEL and isinstance(meta.get("boss_ask"), dict) else ""
+    ``meta.boss_ask`` a dict): ``BOSS_ASK_LINE``; ``BOSS_ASK_RECORD_LINE`` when the ask is a 聊天记录 he forwarded
+    (``meta.boss_ask.record`` true).  "" for every other job (an older bot's, the switch off, anything that is not a
+    dict: the prompt as before)."""
+    ask = meta.get("boss_ask")
+    if meta.get("channel") != GROUP_CHANNEL or not isinstance(ask, dict):
+        return ""
+    return BOSS_ASK_RECORD_LINE if ask.get("record") is True else BOSS_ASK_LINE
 
 
 def group_context_block(meta: dict) -> str:

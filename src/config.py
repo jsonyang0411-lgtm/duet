@@ -582,7 +582,9 @@ class BotConfig:
     # 老板在群里 @ 我们交代的事 (PrmService._asks_us, 2026-11-23; the boss hands work over in a group: the premise forwarded,
     # then 「@<this account> 做下专属链接」): "on": in a group the bot drafts in, a text line of a boss (PRM_GROUP_WITH) that
     # @-mentions this account is a draft job, as a line of her side's is (never her speaking); its draft waits for a
-    # person unless 自动模式 lifts the holds (prm_auto_mode_groups).  "off" (the default): as before (context only).
+    # person unless 自动模式 lifts the holds (prm_auto_mode_groups).  A 聊天记录 a boss forwards into the group is his ask
+    # too, no @ needed; before this account has a line there it is the group's 开场白 that answers it (waits for a
+    # person, no ack).  "off" (the default): as before (context only).
     prm_boss_asks: str = "off"
     # ... the line the bot itself says in the group at once when such a draft may go without a person (at most 30
     # characters; "" none), at most once every 10 minutes a group

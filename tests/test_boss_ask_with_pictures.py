@@ -42,9 +42,12 @@ def test_the_bosss_record_with_an_order_screenshot_then_his_ask_is_one_job_that_
     try:
         record = as_message(record_xml(FORWARDED))
         assert b.prm.handle(gmsg(b, "[文件]", sender=BOSS_ID, msg_type=49, special=record["special"])) is True
-        assert job_of(b) is None                                   # (a record alone is no ask: context only)
+        # (part D, 2026-11-23: the record is his ask too; we have not spoken there: the group's 开场白 answers it)
+        opening = job_of(b)
+        assert json.loads(opening["meta"])["opening"] and json.loads(opening["meta"])["boss_ask"]["record"] is True
         b.clock.now += 20
-        assert ask(b) is True
+        assert ask(b) is True                                      # (his @ then: a job of its own, as ever)
+        assert b.relay.store.get(opening["id"])["status"] == "cancelled"
         job = job_of(b)
         meta = json.loads(job["meta"])
         assert isinstance(meta["boss_ask"], dict) and "opening" not in meta
