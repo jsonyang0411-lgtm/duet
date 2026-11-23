@@ -831,6 +831,12 @@ def _more_waybills(packet: dict) -> list:
     return [str(m["waybill"]) for m in more if isinstance(m, dict) and m.get("waybill")] if isinstance(more, list) else []
 
 
+# A reply the model wrote under the kind shipping_notice (2026-11-23: where to send the samples back, the return address
+# and 〈手机1〉) need not carry a waybill (``deals.own_notice``, ``gates.waybill_ok`` ``own``); one that names a number
+# like a waybill on a deal that has none: the deal's attention says so (refused at the decision, as ever)
+WAYBILL_NOT_YET = "草稿里写了像运单号的号码，可系统里还没有运单号"
+
+
 def _float(value) -> Optional[float]:
     """A number kept as text (``PrmStore.meta_value``), or None."""
     try:
@@ -5055,8 +5061,10 @@ class PrmService:
             attention.append(f"#{job['id']} {stepless}")
         if doubts and state == PENDING:
             attention.append(f"#{job['id']} {doubts}")
-        if draft.message_kind == "shipping_notice" and draft.reply_draft and not gates.waybill_ok(draft.reply_draft, waybill):
-            attention.append("发货通知里的单号和系统记录对不上" if waybill else "还没有运单号，发货通知不能发")
+        if (draft.message_kind == "shipping_notice" and draft.reply_draft
+                and not gates.waybill_ok(draft.reply_draft, waybill, own=False)):
+            # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine)
+            attention.append("发货通知里的单号和系统记录对不上" if waybill else WAYBILL_NOT_YET)
         if draft.platform is not None and draft.platform.get("verdict") != "ready" and not cover:
             why = "；".join(draft.platform.get("problems") or []) or platforms.VERDICTS.get(draft.platform.get("verdict"), "")
             attention.append(f"平台动作预览没通过：{why}"[:200])
@@ -6806,7 +6814,8 @@ class PrmService:
     def edit_problem(self, packet: dict, text: str, attachments: Optional[list] = None) -> str:
         """Why ``text`` cannot go out as this draft ("" when it can): longer than MAX_DRAFT_CHARS, nothing to send, a
         platform placeholder no action fills in ({链接} …, ``unfilled_placeholders``), a placeholder she has no number
-        for, a shipping notice whose waybill is not the system's.  ``decide``'s checks of what is sent (the console's
+        for, a shipping notice whose waybill is not the system's (the bot's own notice without it too; a reply the model
+        wrote under that kind may name none, 2026-11-23).  ``decide``'s checks of what is sent (the console's
         改了再发), and 微信里审批草稿's of a proposed edit (src/prm/wechat_review.py).  ``attachments``: the files that
         would go with it (``decide``: out-of-date 直播手卡 left out), the draft's own when None."""
         if len(text) > MAX_DRAFT_CHARS:
@@ -6820,8 +6829,9 @@ class PrmService:
         if unknown:
             return f"草稿里有对不上的占位符：{'、'.join(unknown)}"
         if packet["kind"] == "shipping_notice":
+            # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``)
             waybill = self._waybill(packet)
-            if not gates.waybill_ok(text, waybill, _more_waybills(packet)):
+            if not gates.waybill_ok(text, waybill, _more_waybills(packet), own=deals.own_notice(packet)):
                 return f"发货通知里的单号和系统记录对不上（系统记录：{waybill or '还没有运单号'}）"
         return ""
 
@@ -9545,7 +9555,8 @@ class PrmService:
         if pii.unknown_tokens(final, tokens):
             problem = "草稿里有对不上的占位符（号码可能已按规定清除）"
         elif packet["kind"] == "shipping_notice" and not gates.waybill_ok(final, self._waybill(packet),
-                                                                          _more_waybills(packet)):
+                                                                          _more_waybills(packet),
+                                                                          own=deals.own_notice(packet)):
             problem = "发货通知里的单号和系统记录对不上"
         # The text as PRM_REPLY_PARTS messages (``reply_parts``), each noted before it goes, a typing pause apart; a part
         # that fails ends it (never sent twice), and says how many went out.

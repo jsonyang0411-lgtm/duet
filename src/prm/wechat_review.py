@@ -1422,7 +1422,14 @@ class WechatReview:
             lines.append("（运营点了「补发货盘」：我们主动补发的货盘）")
         elif meta.get("signed"):
             lines.append("（聚水潭显示样品签收了：问她一句拿到没有、合不合适）")
-        if packet.get("kind") == "shipping_notice":
+        if packet.get("kind") == "shipping_notice" and not deals.own_notice(packet):
+            # A reply the model wrote under this kind (2026-11-23: where to send the samples back): it need not name the
+            # waybill; no line when the deal has none (it is no notice of a shipment), else the number it may name
+            shipment = self._store.latest_shipment(packet["deal_id"]) if packet.get("deal_id") else None
+            if shipment and shipment.get("waybill"):
+                shown = " ".join(x for x in (shipment.get("carrier") or "", shipment["waybill"]) if x)
+                lines.append(f"运单：{shown}（回复里要是写了单号，必须是这个单号）")
+        elif packet.get("kind") == "shipping_notice":
             bills = [(meta.get("carrier") or "", meta.get("waybill") or "")]
             bills += [(b.get("carrier") or "", b.get("waybill") or "") for b in meta.get("more_waybills") or []
                       if isinstance(b, dict)]

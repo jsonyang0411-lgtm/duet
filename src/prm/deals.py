@@ -8,7 +8,9 @@ A waybill entered here makes a shipping notice draft at once, from a fixed templ
 with the system's carrier and waybill (the model never writes the number).  It waits
 for review like any draft, unless shipping notices have earned ``auto`` (8.1); either
 way the number in what is sent must be the deal's latest waybill (``gates.waybill_ok``).
-The creator writing does not make it out of date; a newer waybill does.
+The creator writing does not make it out of date; a newer waybill does.  A reply the model
+wrote under the kind shipping_notice (``own_notice`` False) need not name the waybill; a
+number in it that looks like one must be the system's all the same (2026-11-23).
 
 The 聚水潭 sync (PRM_SAMPLE_SYNC_MIN, service.py) takes the same functions with ``actor``
 system: its shipping notice always waits for a person (``review``), none is drafted for an
@@ -97,6 +99,13 @@ def notice_text(carrier: str, waybill: str, more=()) -> str:
         return f"老师您好～样品已经寄出啦：{carrier} {waybill}。签收之后跟我说一声哦～"
     bills = "、".join(f"{c} {w}" for c, w in [(carrier, waybill), *more])
     return f"老师您好～样品已经寄出啦（分 {1 + len(more)} 个包裹）：{bills}。签收之后跟我说一声哦～"
+
+
+def own_notice(packet: dict) -> bool:
+    """Is this packet the bot's own shipping notice (``add_shipment``'s: no relay job, ``meta.source`` system), the
+    one text that must carry the system's waybill (``gates.waybill_ok`` ``own``)?  A reply the model wrote under the
+    kind shipping_notice (it has a ``job_id``) is not: where to send the samples back, say (2026-11-23)."""
+    return packet.get("job_id") is None or (packet.get("meta") or {}).get("source") == "system"
 
 
 def _more_packages(more, waybill: str) -> list:
