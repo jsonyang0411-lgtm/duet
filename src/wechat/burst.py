@@ -167,6 +167,8 @@ class MessageBurstBuffer:
         merged["content"] = "\n".join(contents)
         merged["timestamp"] = max(int(message.get("timestamp", 0) or 0) for message in messages)
         merged["is_at_mentioned"] = any(bool(message.get("is_at_mentioned")) for message in messages)
+        if any("at_me" in message for message in messages):    # (an @ of this account itself: WcdbBackend._at_me)
+            merged["at_me"] = any(bool(message.get("at_me")) for message in messages)
         merged["is_reply_to_bot"] = any(bool(message.get("is_reply_to_bot")) for message in messages)
         merged["_burst_count"] = len(messages)
         merged["_burst_message_ids"] = ids

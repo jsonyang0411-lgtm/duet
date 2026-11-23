@@ -998,6 +998,33 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_auto_mode_groups": "maybe"})
         self.assertIn("PRM_AUTO_MODE_GROUPS must be off or on", str(ctx.exception))
 
+    def test_boss_asks_is_off_by_default_and_its_ack_is_a_short_line_or_none(self):
+        """PRM_BOSS_ASKS (老板在群里 @ 我们交代的事), 2026-11-23: off by default, the usual yes / no spellings, anything else
+        refused; PRM_BOSS_ASK_ACK 「好的稍等」 by default, spaces folded, empty = no ack at all (never the default then),
+        more than 30 characters refused on its own name."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual((BotConfig().prm_boss_asks, BotConfig().prm_boss_ask_ack), ("off", "好的稍等"))
+        name = "PRM_BOSS_ASKS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_asks, want, env)
+        for env, want in (({}, "好的稍等"), ({"PRM_BOSS_ASK_ACK": ""}, ""), ({"PRM_BOSS_ASK_ACK": "   "}, ""),
+                          ({"PRM_BOSS_ASK_ACK": " 收到  老师稍等 "}, "收到 老师稍等"), ({"PRM_BOSS_ASK_ACK": "好" * 30}, "好" * 30)):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_ask_ack, want, env)
+        _validate_config({"prm_boss_asks": "on", "prm_boss_ask_ack": ""})
+        _validate_config({"prm_boss_asks": "off", "prm_boss_ask_ack": "好" * 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_asks": "maybe"})
+        self.assertIn("PRM_BOSS_ASKS must be off or on", str(ctx.exception))
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_ask_ack": "好" * 31})
+        self.assertIn("PRM_BOSS_ASK_ACK must be at most 30 characters", str(ctx.exception))
+        with patch.dict(os.environ, {"PRM_BOSS_ASK_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
+            load_config()
+
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
         """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),
         2026-11-16: off by default, the usual yes / no spellings, anything else refused; on without PRM_FRIEND_ADD /

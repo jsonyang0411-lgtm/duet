@@ -212,6 +212,50 @@ def test_in_a_boss_group_taken_over_only_her_lines_become_draft_jobs(world, on):
     assert meta["channel"] == "group" and [x["who"] for x in meta["group"]["lines"]] == ["老板", "群成员"]
 
 
+@pytest.mark.parametrize("asks", [False, True], ids=["PRM_BOSS_ASKS off", "PRM_BOSS_ASKS on"])
+def test_in_a_boss_group_the_bosss_at_of_this_accounts_nickname_is_a_draft_job_only_with_boss_asks(world, asks):
+    """老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS, 2026-11-23): the real WCDB backend marks an @ of this account by its own
+    WeChat nickname (not BOT_DISPLAY_NAME: the case on the PC, where the account goes by its nickname in the group), and
+    the boss's such line in the group taken over becomes the group's draft job, marked; his line without an @, his @ of
+    her, another member's @ of us and his @ in another group get no job; nothing is sent, nothing is answered.  The
+    switch off: no job at all of his lines (context only, as before)."""
+    from test_prm_boss_groups import BOSS, BOSS_ID, Backend
+    from test_prm_catchup import NAMES
+
+    other, nick = "room2@chatroom", "测试商务号"
+    world.register()
+    world.wechat.sessions[other] = "别的群"
+    world.wechat.resolve_nickname = lambda wxid: nick if wxid == ME else NAMES.get(wxid, wxid)
+    run = world.run(prm_boss_groups="on", prm_group_with=BOSS, **({"prm_boss_asks": "on"} if asks else {}))
+    fake = Backend(own=ME)
+    run.prm.boss_groups.attach(fake)
+    run.prm.boss_groups.scan()                                      # the baseline
+    fake.groups[GROUP] = {"name": "测试群", "members": [ME, BOSS_ID, CREATOR], "joined_at": world.clock.now}
+    run.prm.boss_groups._scanned = 0
+    assert run.prm.boss_groups.scan() == 1
+    world.clock.now += 10
+    world.wechat.say(GROUP, BOSS_ID, "大家好，以后由运营跟你对接", world.clock.now)
+    world.wechat.say(GROUP, "wxid_guest07", f"@{nick} 你好", world.clock.now + 1)
+    world.wechat.say(GROUP, BOSS_ID, "@小美 把 UID 发一下", world.clock.now + 2)
+    world.wechat.say(other, BOSS_ID, f"@{nick} 做下专属链接", world.clock.now + 3)
+    world.clock.now += 5
+    run.poll()
+    assert [job for job in world.jobs() if job["text"]] == []
+    world.clock.now += 10
+    world.wechat.say(GROUP, BOSS_ID, f"@{nick} 做下专属链接", world.clock.now)
+    run.poll()
+    drafts = [job for job in world.jobs() if job["text"]]
+    assert world.sent == [] and world.stored(GROUP) >= 3 and world.stored(other) == 1   # (read, never answered)
+    if not asks:
+        assert drafts == []
+        return
+    [job] = drafts
+    assert job["chat_id"] == GROUP and text_lines(job) == [f"〔老板交代〕@{nick} 做下专属链接"]
+    meta = json.loads(job["meta"])
+    assert meta["channel"] == "group" and isinstance(meta["boss_ask"], dict)
+    assert BOSS not in job["text"] and BOSS not in job["meta"]
+
+
 @pytest.mark.parametrize("on", [False, True], ids=["PRM_BOSS_GROUPS off", "PRM_BOSS_GROUPS on"])
 def test_in_a_group_linked_by_hand_only_her_lines_become_draft_jobs(world, on):
     """接手任何合作群 (src/prm/group_link.py, 2026-11-09): the real WCDB backend reads every group (WECHAT_GROUPS *); the
