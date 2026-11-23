@@ -272,6 +272,8 @@ def test_the_record_pictures_code_runs_on_the_macs_own_python(tmp_path):
         "job = {'id': 1, 'files': [{'id': 1, 'name': 'a.pdf'}, {'id': 2, 'name': 'r.jpg'}], 'meta': {}}\n"
         "meta = {'record_pictures': [{'name': 'r.jpg', 'place': '3'}]}\n"
         "assert w.unseen_files(job, None, meta) == ['a.pdf']\n"
+        "two = [{'id': 1, 'name': 'p-1.jpg'}, {'id': 2, 'name': 'p-1.jpg'}, {'id': 3, 'name': 'q.png'}]\n"
+        "assert w.local_names(two) == ['p-1.jpg', 'p-1-2.jpg', 'q.png'], w.local_names(two)\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
     run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)

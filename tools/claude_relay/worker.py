@@ -2298,16 +2298,40 @@ def ensure_case_file(workspace: Path, party_id: int, name: str) -> str:
     return rel
 
 
-def fetch_prm_files(client: RelayClient, job: dict, workspace: Path) -> tuple[list[str], list[str]]:
-    """The creator's pictures and files into inbox/job-<id>/: (paths inside the workspace, failed names)."""
+def local_names(files, used=None) -> list:
+    """The names a job's files are saved under in its inbox folder, in their order: each its own (``safe_name``), but
+    one that a file before it in the job took already (the same name, case aside: two pictures of two messages joined
+    in one job are both 「图片-1.jpg」) gets the first free 「<stem>-2<suffix>」, 「-3」 … (2026-11-23: before, the later one
+    overwrote the earlier, so the model, the hat index and her photo memory saw only the last one).  A job without such
+    a name: every name as it was.  ``used``: the names (casefolded) the folder took already this time; filled."""
+    used = set() if used is None else used
+    out = []
+    for f in files:
+        name = safe_name(f.get("name", ""), f"file-{f.get('id')}")
+        if name.casefold() in used:
+            stem, suffix, n = Path(name).stem, Path(name).suffix, 2
+            while True:
+                tag = f"-{n}"
+                candidate = f"{stem[:max(1, 120 - len(tag) - len(suffix))]}{tag}{suffix}"
+                if candidate.casefold() not in used:
+                    name = candidate
+                    break
+                n += 1
+        used.add(name.casefold())
+        out.append(name)
+    return out
+
+
+def fetch_prm_files(client: RelayClient, job: dict, workspace: Path, used=None) -> tuple[list[str], list[str]]:
+    """The creator's pictures and files into inbox/job-<id>/: (paths inside the workspace, failed names), each under
+    its ``local_names`` name (``used``: the names taken already this time; filled)."""
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
     if not files:
         return [], []
     folder = workspace / "inbox" / f"job-{int(job['id'])}"
     folder.mkdir(parents=True, exist_ok=True)
     got, failed = [], []
-    for f in files:
-        name = safe_name(f.get("name", ""), f"file-{f.get('id')}")
+    for f, name in zip(files, local_names(files, used)):
         try:
             client.download(job["id"], int(f["id"]), folder / name)
             got.append(f"inbox/job-{int(job['id'])}/{name}")
@@ -2379,21 +2403,23 @@ def fetch_job_files(client: RelayClient, job: dict, workspace: Path) -> tuple:
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
     hers = [f for f in files if str(f.get("name") or "") not in marked]
     theirs = [f for f in files if str(f.get("name") or "") in marked][:max(0, RECORD_JOB_FILES - len(hers))]
-    got, failed = fetch_prm_files(client, {**job, "files": hers}, workspace)
+    used: set = set()                                # (the folder's names: hers first, then the record's: none twice)
+    got, failed = fetch_prm_files(client, {**job, "files": hers}, workspace, used=used)
     records, seen = [], set()
     folder = workspace / "inbox" / f"job-{int(job['id'])}"
     for f in theirs:
-        name = safe_name(f.get("name", ""), f"file-{f.get('id')}")
-        if name in seen:
+        given = str(f.get("name") or "")
+        if given in seen:
             continue                                 # (the same picture joined twice: once)
+        seen.add(given)
+        name = local_names([f], used)[0]
         try:
             folder.mkdir(parents=True, exist_ok=True)
             client.download(job["id"], int(f["id"]), folder / name)
         except Exception as e:
             log.warning("#%s a picture of a 聊天记录 not downloaded: %s", job["id"], e)
             continue
-        seen.add(name)
-        records.append((f"inbox/job-{int(job['id'])}/{name}", {**marked[str(f.get("name"))], "name": name}))
+        records.append((f"inbox/job-{int(job['id'])}/{name}", {**marked[given], "name": name}))
     if len(files) - len(hers) > len(theirs):
         log.info("#%s %d picture(s) of a 聊天记录 left out: a job takes %d files at most", job["id"],
                  len(files) - len(hers) - len(theirs), RECORD_JOB_FILES)
@@ -2418,8 +2444,9 @@ def unseen_files(job: dict, context, meta: dict) -> list:
     「有把握」 (``context``: PRM_DRAFT_CONTEXT's, ``draft_context.SURE`` for this job's picture there) or the bot read
     PICTURE_WORDS_MIN characters or more off it (``picture_words``); any other picture, and every file that is not a
     picture (a pdf, a sheet), is not; nor is a file whose name another file of hers in the job has too (two pictures
-    of two messages joined in one job are both 「图片-1.jpg」: the second one downloaded takes the first one's place,
-    and which picture a count or a verdict is of cannot be told).  [] when every one is understood."""
+    of two messages joined in one job are both 「图片-1.jpg」: the bot's counts are by its names, so which picture a
+    count is of cannot be told; each is saved and matched under its own ``local_names`` name all the same).  [] when
+    every one is understood."""
     marked = record_pictures(meta)
     words = picture_words(meta)
     sure = set()
@@ -2429,12 +2456,12 @@ def unseen_files(job: dict, context, meta: dict) -> list:
                 and draft_context is not None and entry.get("verdict") == draft_context.SURE):
             sure.add(str(entry.get("rel") or ""))
     hers = [f for f in job.get("files") or [] if isinstance(f, dict) and str(f.get("name") or "") not in marked]
-    names = [safe_name(str(f.get("name") or ""), "file-" + str(f.get("id"))) for f in hers]
+    given = [str(f.get("name") or "") for f in hers]
     out = []
-    for f, saved in zip(hers, names):
+    for f, saved in zip(hers, local_names(hers)):        # (the names ``fetch_job_files`` saved her files under)
         name = str(f.get("name") or "")
         rel = f"inbox/job-{int(job['id'])}/{saved}"
-        if (names.count(saved) == 1 and Path(name).suffix.lower() in PICTURE_SUFFIXES
+        if (given.count(name) == 1 and Path(name).suffix.lower() in PICTURE_SUFFIXES
                 and (rel in sure or words.get(name, 0) >= PICTURE_WORDS_MIN)):
             continue
         out.append(name)
