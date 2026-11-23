@@ -1677,6 +1677,20 @@ PROVIDER_PICTURE_REASON = ("这份是{label}（备用起草模型）写的，她
                            "要人看过图再发")
 PROVIDER_PICTURE_LINE = ("【这一份由备用起草模型起草，她这次发了图片】看不清图、或者认不准是哪一款时，回复里只请她再发一张清楚的"
                          "（整顶帽子、正面、光线亮一点），不说有没有、有没有货，也不说颜色；这份草稿一定先给运营看。")
+# ``prm_provider.picture_hold`` (2026-11-23): "always" (the default: every job with a file of hers waits, as above) or
+# "unseen": only a job with a file of hers that is not understood waits.  A picture is understood when the hat index
+# said 「有把握」 of it (PRM_DRAFT_CONTEXT's <photo_matches>: its best style and colour) or the bot read at least
+# PICTURE_WORDS_MIN characters of words off it (PRM_PICTURE_TEXT, ``meta.picture_words``); any other picture and every
+# file that is not a picture is not.  A forwarded 聊天记录's pictures (``meta.record_pictures``) never count either way.
+# A job whose pictures of hers are all understood has PROVIDER_PICTURE_SEEN_LINE in its prompt instead (the line above
+# says its draft is always seen first, which it then is not).
+PICTURE_HOLD_ALWAYS, PICTURE_HOLD_UNSEEN = "always", "unseen"
+PICTURE_WORDS_MIN = 10
+PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+PROVIDER_PICTURE_SEEN_LINE = (
+    "【这一份由备用起草模型起草，她这次发的图机器人都认出来了】是哪一款、哪个颜色、商品编码，只照 <photo_matches> 里对图的结果"
+    "和机器人从图上认出来的字（「图里的字：」）说，不要自己看图猜；它们没给的颜色不说，有没有货也不说；"
+    "只有什么都没认出来（没有对图结果，图里的字也说不清是哪一款）时，才请她再发一张清楚的（整顶帽子、正面、光线亮一点）。")
 NO_GIT_BASH = ("这台 Windows 上没找到 Git Bash（Git for Windows）：Claude Code 没有它就用 PowerShell 跑守卫钩子，守卫不起作用，"
                "草稿不起草。装好 Git for Windows，或者设 CLAUDE_CODE_GIT_BASH_PATH 指向 bash.exe")
 PROVIDER_OLD_BOT = ("这一份带图片，是夜里 / 自动模式的任务，要交给{label}起草；Windows 上的机器人{why}，不知道会不会让它自己发出去："
@@ -1714,7 +1728,20 @@ def provider_settings(settings: dict) -> tuple:
     folder = str(cfg.get("config_dir") or "").strip() or str(HOME_DIR / PROVIDER_CONFIG_DIR)
     return {"label": label, "base_url": url, "key_file": os.path.expanduser(key_file),
             "model": str(cfg["model"]).strip(), "small_model": str(cfg["small_model"]).strip(),
-            "config_dir": os.path.expanduser(folder)}, ""
+            "config_dir": os.path.expanduser(folder), "picture_hold": provider_picture_hold(raw)[0]}, ""
+
+
+def provider_picture_hold(raw) -> tuple:
+    """``prm_provider.picture_hold``: ``(value, problem)``: PICTURE_HOLD_ALWAYS (not written, or written so) or
+    PICTURE_HOLD_UNSEEN (case and spaces aside); anything else is taken as always (the safe side: the draft waits),
+    ``problem`` says so (``--check``, one WARNING line a worker start)."""
+    value = raw.get("picture_hold") if isinstance(raw, dict) else None
+    if value is None:
+        return PICTURE_HOLD_ALWAYS, ""
+    if isinstance(value, str) and value.strip().lower() in (PICTURE_HOLD_ALWAYS, PICTURE_HOLD_UNSEEN):
+        return value.strip().lower(), ""
+    return PICTURE_HOLD_ALWAYS, (f"prm_provider.picture_hold is {_shown(value)}, not \"{PICTURE_HOLD_ALWAYS}\" or "
+                                 f"\"{PICTURE_HOLD_UNSEEN}\": taken as {PICTURE_HOLD_ALWAYS}")
 
 
 def provider_key(cfg: dict) -> tuple:
@@ -1762,9 +1789,15 @@ def provider_line(settings: dict) -> str:
         return ("prm drafts' model (prm_provider): off (drafts by Claude, as configured)" if not problem
                 else f"prm drafts' model (prm_provider): ON BUT NOT USABLE: {problem} (draft jobs fail with this)")
     _, why = provider_key(cfg)
+    _, odd = provider_picture_hold(settings.get("prm_provider"))
+    hold = (f"picture_hold {PICTURE_HOLD_UNSEEN}: a draft of a job with her files waits for a person only when one of "
+            f"them is not understood (a picture the hat index is 有把握 of, or with {PICTURE_WORDS_MIN}+ characters read "
+            "off it by the bot, is; a file that is no picture never is; a 聊天记录's pictures never count)"
+            if cfg["picture_hold"] == PICTURE_HOLD_UNSEEN else
+            f"picture_hold {PICTURE_HOLD_ALWAYS}: a draft of a job with a file of hers always waits for a person")
     return (f"prm drafts' model (prm_provider): {cfg['label']} {cfg['model']} (small: {cfg['small_model']}) at "
             f"{cfg['base_url']}; key file {cfg['key_file']}: " + (why or "found") + f"; CLAUDE_CONFIG_DIR "
-            f"{cfg['config_dir']}; no proxy; cc tasks stay with Claude")
+            f"{cfg['config_dir']}; no proxy; cc tasks stay with Claude; {hold}" + (f" (WARNING: {odd})" if odd else ""))
 
 
 def provider_hold_problem(client) -> str:
@@ -2282,6 +2315,130 @@ def fetch_prm_files(client: RelayClient, job: dict, workspace: Path) -> tuple[li
             log.warning("#%s attachment %s not downloaded: %s", job["id"], name, e)
             failed.append(name)
     return got, failed
+
+
+# 聊天记录里的图也交给起草 (the bot's PRM_RECORD_PICTURES, 2026-11-23): the job that answers a forwarded 聊天记录 carries the
+# files of the record's pictures besides hers, marked ``meta.record_pictures`` ([{"name", "place", "who", "by", "at"}]:
+# which item of which record, who wrote it).  They are context, never her attachments: listed in a line of their own
+# (RECORD_PICTURES_LINE), never in 「达人这次还发来了附件」, never a reason for the other model's hold, matched against the
+# hat index with hers (draft_context: one the boss or we wrote never counts as her photo for a sample order).  A job
+# takes RECORD_JOB_FILES files at most, hers first.  The names and words are the bot's src/prm/record_files.py's (a test
+# keeps them in step).  A job without the key: everything as before.
+RECORD_PICTURES_KEY = "record_pictures"
+PICTURE_WORDS_KEY = "picture_words"
+RECORD_JOB_FILES = 9
+RECORD_PICTURES_MAX = 40                      # entries of the key looked at
+RECORD_WHO = ("她", "她那边", "老板", "我们", "别人")
+RECORD_ELSE = "别人"
+RECORD_BY = {"她": "她转来的聊天记录", "她那边": "她那边的人转来的聊天记录", "老板": "老板转进群里的聊天记录",
+             "老板私聊": "老板私聊转给我们的聊天记录"}
+RECORD_PICTURES_LINE = ("机器人还交来了转发的聊天记录里的图（不是她这次发的附件，只是参考；可以用 Read 打开看）：{pictures}。"
+                        "看图时分清是谁发的：她（或她那边的人）发的才可能是她要的那一款，老板或我们发的只是参考；"
+                        "回复里不要说成她这次发的图，也不要把它们放进 attachments_to_send 发回给她。")
+_RECORD_PLACE = re.compile(r"^[0-9]{1,3}$")
+_RECORD_AT = re.compile(r"^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$")
+
+
+def record_pictures(meta) -> dict:
+    """The job's files that are a forwarded 聊天记录's pictures (the bot's ``meta.record_pictures``), by their name:
+    ``{name: {"place", "who", "by", "at"}}``, each checked (a ``who`` it does not know is RECORD_ELSE, a ``by`` it does
+    not know "", a place or a time not of their shape ""); {} for a job without them."""
+    items = meta.get(RECORD_PICTURES_KEY) if isinstance(meta, dict) else None
+    out: dict = {}
+    for item in items[:RECORD_PICTURES_MAX] if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 120 or name in out:
+            continue
+        place, who, by, at = (item.get(k) for k in ("place", "who", "by", "at"))
+        out[name] = {"place": place if isinstance(place, str) and _RECORD_PLACE.match(place) else "",
+                     "who": who if who in RECORD_WHO else RECORD_ELSE, "by": by if by in RECORD_BY else "",
+                     "at": at if isinstance(at, str) and _RECORD_AT.match(at) else ""}
+    return out
+
+
+def picture_words(meta) -> dict:
+    """How many characters the bot read off each picture of hers (its PRM_PICTURE_TEXT: ``meta.picture_words``, ``{file
+    name: count}``); {} without it.  A count that is no whole number of 0 or more is left out."""
+    told = meta.get(PICTURE_WORDS_KEY) if isinstance(meta, dict) else None
+    if not isinstance(told, dict):
+        return {}
+    return {str(k): v for k, v in told.items() if isinstance(v, int) and not isinstance(v, bool) and v >= 0}
+
+
+def fetch_job_files(client: RelayClient, job: dict, workspace: Path) -> tuple:
+    """``fetch_prm_files`` for a job that may carry a 聊天记录's pictures (``record_pictures``): her files as ever (``got``,
+    ``failed``), then the record's pictures while the job has room (RECORD_JOB_FILES in all, hers first): ``(got,
+    failed, records)``, ``records`` ``[(path inside the workspace, its entry with ``name``)]``; one not downloaded is
+    left out (logged; it is no attachment of hers to report).  A job without them: ``fetch_prm_files``' answer, []."""
+    marked = record_pictures(job.get("meta"))
+    if not marked:
+        got, failed = fetch_prm_files(client, job, workspace)
+        return got, failed, []
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    hers = [f for f in files if str(f.get("name") or "") not in marked]
+    theirs = [f for f in files if str(f.get("name") or "") in marked][:max(0, RECORD_JOB_FILES - len(hers))]
+    got, failed = fetch_prm_files(client, {**job, "files": hers}, workspace)
+    records, seen = [], set()
+    folder = workspace / "inbox" / f"job-{int(job['id'])}"
+    for f in theirs:
+        name = safe_name(f.get("name", ""), f"file-{f.get('id')}")
+        if name in seen:
+            continue                                 # (the same picture joined twice: once)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            client.download(job["id"], int(f["id"]), folder / name)
+        except Exception as e:
+            log.warning("#%s a picture of a 聊天记录 not downloaded: %s", job["id"], e)
+            continue
+        seen.add(name)
+        records.append((f"inbox/job-{int(job['id'])}/{name}", {**marked[str(f.get("name"))], "name": name}))
+    if len(files) - len(hers) > len(theirs):
+        log.info("#%s %d picture(s) of a 聊天记录 left out: a job takes %d files at most", job["id"],
+                 len(files) - len(hers) - len(theirs), RECORD_JOB_FILES)
+    return got, failed, records
+
+
+def record_pictures_line(records) -> str:
+    """The prompt's line of a 聊天记录's pictures the job carries (RECORD_PICTURES_LINE: each file, which item of which
+    record, who wrote it); "" for none (the prompt as before)."""
+    said = []
+    for rel, entry in records or []:
+        what = RECORD_BY.get(entry.get("by")) or "转发的聊天记录"
+        place = f"里第 {entry['place']} 条" if entry.get("place") else "里"
+        when = f"{entry['at']} " if entry.get("at") else ""
+        said.append(f"{rel}（{when}{what}{place}，{entry.get('who') or RECORD_ELSE}发的）")
+    return RECORD_PICTURES_LINE.format(pictures="、".join(said)) if said else ""
+
+
+def unseen_files(job: dict, context, meta: dict) -> list:
+    """备用起草模型 with ``picture_hold`` "unseen": the names of her files of the job (never a 聊天记录's pictures,
+    ``record_pictures``) that are not understood: a picture (PICTURE_SUFFIXES) is when the hat index's verdict on it is
+    「有把握」 (``context``: PRM_DRAFT_CONTEXT's, ``draft_context.SURE`` for this job's picture there) or the bot read
+    PICTURE_WORDS_MIN characters or more off it (``picture_words``); any other picture, and every file that is not a
+    picture (a pdf, a sheet), is not; nor is a file whose name another file of hers in the job has too (two pictures
+    of two messages joined in one job are both 「图片-1.jpg」: the second one downloaded takes the first one's place,
+    and which picture a count or a verdict is of cannot be told).  [] when every one is understood."""
+    marked = record_pictures(meta)
+    words = picture_words(meta)
+    sure = set()
+    photos = ((getattr(context, "photos", None) or {}).get("photos") or []) if context is not None else []
+    for entry in photos:
+        if (isinstance(entry, dict) and entry.get("now") and not entry.get("record") and not entry.get("error")
+                and draft_context is not None and entry.get("verdict") == draft_context.SURE):
+            sure.add(str(entry.get("rel") or ""))
+    hers = [f for f in job.get("files") or [] if isinstance(f, dict) and str(f.get("name") or "") not in marked]
+    names = [safe_name(str(f.get("name") or ""), "file-" + str(f.get("id"))) for f in hers]
+    out = []
+    for f, saved in zip(hers, names):
+        name = str(f.get("name") or "")
+        rel = f"inbox/job-{int(job['id'])}/{saved}"
+        if (names.count(saved) == 1 and Path(name).suffix.lower() in PICTURE_SUFFIXES
+                and (rel in sure or words.get(name, 0) >= PICTURE_WORDS_MIN)):
+            continue
+        out.append(name)
+    return out
 
 
 def prune_prm_files(workspace: Path | None) -> None:
@@ -3075,7 +3232,8 @@ def premise_line(meta: dict) -> str:
 
 
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
-               card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "") -> str:
+               card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
+               record_note: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
@@ -3094,7 +3252,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
     one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before).  Her platform
     accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come right after that, before
-    ``mac_context`` (a job without them: the prompt as before)."""
+    ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
+    pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
+    before ``picture_note`` ("" for none: the prompt as before)."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -3174,6 +3334,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         lines.append("达人这次还发来了附件（用 Read 打开，图片可以直接看）：" + "、".join(got))
     if failed:
         lines.append("还有附件没能从 Windows 取到：" + "、".join(failed))
+    if record_note:                                      # (the bot's PRM_RECORD_PICTURES: a 聊天记录's pictures)
+        lines.append(record_note)
     if picture_note:                                     # (备用起草模型 and her picture: ``PROVIDER_PICTURE_LINE``)
         lines.append(picture_note)
     read = picture_text_line(job)                        # (the bot's PRM_PICTURE_TEXT: 「（图里的字：…）」 in the job)
@@ -3509,7 +3671,13 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         # and a hook that fails without exit code 2 lets the call through.  So no draft runs then.
         log.warning("#%s prm job not run: no Git Bash on this PC (the guard hook needs it)", job["id"])
         return {"ok": False, "text": "", "error": NO_GIT_BASH, "duration_s": 0}
-    pictures = provider is not None and any(isinstance(f, dict) for f in job.get("files") or [])
+    # (her files only: a forwarded 聊天记录's pictures the bot put with the job, its PRM_RECORD_PICTURES, never count)
+    marked = record_pictures(meta)
+    pictures = provider is not None and any(isinstance(f, dict) and str(f.get("name") or "") not in marked
+                                            for f in job.get("files") or [])
+    hold_rule, odd = provider_picture_hold((settings.get("prm_provider") if provider is not None else None))
+    if odd:
+        _warn_once(odd)
     if pictures and isinstance(meta.get("night"), dict):
         # a picture job under the night's (or 自动模式's) rules: its forced 要注意 keeps it waiting only with a bot that
         # knows ``hold`` (an older one may send a flagged draft as a holding line by itself, src/prm/gates.py)
@@ -3520,20 +3688,34 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             return {"ok": False, "text": "", "error": PROVIDER_OLD_BOT.format(label=provider["label"], why=older),
                     "duration_s": 0}
     log.info("#%s prm start: party %s (%d chars)%s", job["id"], party_id, len(str(job.get("text") or "")),
-             f" by {provider['label']} {provider['model']}" + (" with a picture: it waits for a person" if pictures
-                                                                else "") if provider is not None else "")
+             f" by {provider['label']} {provider['model']}" + (
+                 "" if not pictures else " with a picture: it waits for a person" if hold_rule == PICTURE_HOLD_ALWAYS
+                 else " with a picture: it waits for a person unless every picture of hers is understood")
+             if provider is not None else "")
     case_rel = ensure_case_file(workspace, party_id, str(meta.get("name") or ""))
-    got, failed = fetch_prm_files(client, job, workspace)
+    got, failed, records = fetch_job_files(client, job, workspace)   # (records: a 聊天记录's pictures, PRM_RECORD_PICTURES)
     invite = invite_block(settings, meta.get("creator"))      # (a 百应 draft too: the bot gives her 抖音号 with it)
     asked = handcards.asked_items(meta) if handcards is not None else None
     card_ask = handcards_line(meta, handcards.describe_asked(asked, handcards.load_catalog(workspace)) if asked else [],
                               joined=bool(str(job.get("text") or "").strip())) if asked is not None else ""
     card_rule = handcards_rule(meta, cards_cfg is not None)
-    context = prm_context(settings, job, meta, workspace, got, client)       # PRM_DRAFT_CONTEXT; None without it
+    context = prm_context(settings, job, meta, workspace, got, client, records=records)   # PRM_DRAFT_CONTEXT; or None
+    # 备用起草模型 and her files: the draft waits for a person (``hold``); picture_hold "unseen": only when one of them is
+    # not understood (``unseen_files``), the prompt's line then says what to go by instead
+    hold, picture_note = pictures, PROVIDER_PICTURE_LINE if pictures else ""
+    if pictures and hold_rule == PICTURE_HOLD_UNSEEN:
+        unseen = unseen_files(job, context, meta)
+        if unseen:
+            log.info("#%s %d of her file(s) not understood (picture_hold unseen): the draft waits for a person",
+                     job["id"], len(unseen))
+        else:
+            hold, picture_note = False, PROVIDER_PICTURE_SEEN_LINE
+            log.info("#%s every picture of hers is understood (picture_hold unseen): the draft goes as any other",
+                     job["id"])
     task = {**job, "text": prm_prompt(job, party_id, str(meta.get("name") or ""), case_rel, got, failed, invite=invite,
                                       card_rule=card_rule, card_ask=card_ask,
                                       mac_context=context.text if context is not None else "",
-                                      picture_note=PROVIDER_PICTURE_LINE if pictures else "")}
+                                      picture_note=picture_note, record_note=record_pictures_line(records))}
     timeout = float(settings.get("prm_timeout_min") or 10)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
@@ -3624,7 +3806,7 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         draft.pop("photo_confirmed", None)
         draft.pop("photo_hats", None)
         draft.pop("hold", None)
-        if pictures:
+        if hold:
             # 备用起草模型 and her picture: it waits for a person, whatever the gate, the 下班时段 or 自动模式 say (``hold``:
             # the bot's HOLD_HEALTH_KEY; ``needs_attention`` and the reason first for an older one and the card)
             said = PROVIDER_PICTURE_REASON.format(label=provider["label"])
@@ -3972,12 +4154,13 @@ def hold_for_older_bot(draft: dict, why: str) -> None:
 
 
 def prm_context(settings: dict, job: dict, meta: dict, workspace: Path, got: list, client: RelayClient,
-                pictures: bool = True):
+                pictures: bool = True, records=None):
     """PRM_DRAFT_CONTEXT (the bot's ``meta.draft_context``): what the draft is told of her 聚水潭 sample orders and of her
     pictures against the hat photo index (``draft_context.build``: the rule lines, <photo_matches>, <sample_status>), or
     None for a job without it (the prompt as before), a 百应 draft, or a worker without the module.  The job's
     heartbeat goes on meanwhile (聚水潭 under the CLI lock, the photo index's models).  ``pictures`` False (a new
-    preview): only her remembered pictures."""
+    preview): only her remembered pictures.  ``records`` (the bot's PRM_RECORD_PICTURES, ``fetch_job_files``): a
+    forwarded 聊天记录's pictures of the job, matched with hers, marked so."""
     if draft_context is None or draft_context.wanted(meta) is None:
         return None
     beat = _platform_heartbeat(client, int(job["id"]), "读聚水潭寄样单、对图")
@@ -3989,7 +4172,7 @@ def prm_context(settings: dict, job: dict, meta: dict, workspace: Path, got: lis
     return draft_context.build(platforms, cfg, draft_context.options(settings), workspace=workspace, job=job, meta=meta,
                                got=got, home=HOME_DIR, beat=beat, scrub=scrub_case,
                                catalog=platforms.load_catalog(workspace) if platforms is not None else None,
-                               pictures=pictures)
+                               pictures=pictures, **({"record": list(records)} if records else {}))
 
 
 # The mark of a draft (or a new preview) whose sample order this script checked.  v2 (2026-11-09): a colour never

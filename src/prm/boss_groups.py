@@ -1281,6 +1281,29 @@ class BossGroups:
         if record is None:
             return msg
         party, row = party or {}, row or {}
+        items, roles, spoken, _ = self._record_people(msg, record, party, row)
+        labels, others = {"boss": self._call, "her": HER_LABEL, "us": US_LABEL}, iter(OTHER_LABELS)
+        called = {key: labels[r] if r else next(others, OTHERS_LABEL) for key, r in roles.items()}
+        by_name = {n: called[key] for key, names in spoken.items() for n in names}
+        pattern = _names_re(by_name)
+        lookup = {"".join(n.split()).casefold(): label for n, label in by_name.items()}
+
+        def unnamed(words: str) -> str:
+            if pattern is None:
+                return words
+            return pattern.sub(lambda m: lookup.get("".join(m.group(0).split()).casefold(), m.group(0)), words)
+
+        told = [{"name": called.get(_key(i.get("name")), "") if _key(i.get("name")) else "",
+                 "text": unnamed(str(i.get("text") or "")), "ids": []} for i in items]
+        special = dict(msg.get("special") or {})
+        special["record"] = {**record, "title": "", "items": told}
+        return {**msg, "special": special}
+
+    def _record_people(self, msg: dict, record: dict, party: dict, row: dict) -> tuple:
+        """Who the people of a forwarded 聊天记录 are, as ``record_msg`` tells them: ``(items, roles, spoken, role)``: its
+        items (the dicts), each person's role by the key of the name the record gives ("boss", "her", "us", or "" for
+        anybody else; with two people of whom the other is known, one forwarded by a boss or by her: the one left is
+        who forwarded it), the names the record gives each, and ``role(item)``: one item's role by itself."""
         her = str(party.get("wxid") or "")
         bosses = ({str(b.get("wxid") or "") for b in row.get("boss") or []} | set(self._bosses)) - {""}
         boss_ids = set().union(*(_hashes(w) for w in bosses)) if bosses else set()
@@ -1324,35 +1347,73 @@ class BossGroups:
         unknown = [k for k, r in roles.items() if not r]
         if forwarded and len(roles) == 2 and len(unknown) == 1 and forwarded not in roles.values():
             roles[unknown[0]] = forwarded               # (her chat with him, forwarded by one of the two)
-        labels, others = {"boss": self._call, "her": HER_LABEL, "us": US_LABEL}, iter(OTHER_LABELS)
-        called = {key: labels[r] if r else next(others, OTHERS_LABEL) for key, r in roles.items()}
-        by_name = {n: called[key] for key, names in spoken.items() for n in names}
-        pattern = _names_re(by_name)
-        lookup = {"".join(n.split()).casefold(): label for n, label in by_name.items()}
+        return items, roles, spoken, role
 
-        def unnamed(words: str) -> str:
-            if pattern is None:
-                return words
-            return pattern.sub(lambda m: lookup.get("".join(m.group(0).split()).casefold(), m.group(0)), words)
+    def record_writers(self, msg: dict, party: Optional[dict] = None, row: Optional[dict] = None) -> dict:
+        """聊天记录里的图也交给起草 (PRM_RECORD_PICTURES): who wrote each item of a forwarded 聊天记录, by its place (1, 2 … in
+        the record's items, as PRM_PICTURE_TEXT's notes number them): "her", "boss", "us" as ``record_msg`` tells them
+        (one of our people of PRM_GROUP_OURS too), "side" (another member of ``row`` who is of her side, ``_side_people``:
+        by the name the record gives, or an id WeChat wrote of the line; or, with two people in it of whom the other is
+        known, the one left when one of her side forwarded it), or "" (anybody else); {} for any other message."""
+        record = edge_text.record_of(msg)
+        if record is None:
+            return {}
+        party, row = party or {}, row or {}
+        _, roles, _, role = self._record_people(msg, record, party, row)
+        side = self._side_people(row, party)
+        side_keys = {_key(m.get("name")) for m in side} - {""}
+        side_ids = set().union(*(_hashes(m.get("wxid")) for m in side)) if side else set()
+        ours_keys = {_key(n) for n in self._ours_ids.values()} - {""}
+        ours_ids = set().union(*(_hashes(w) for w in self._ours_ids)) if self._ours_ids else set()
+        unknown = [k for k, r in roles.items() if not r]
+        sender = str(msg.get("sender_id") or "")
+        if sender and any(m.get("wxid") == sender for m in side) and len(roles) == 2 and len(unknown) == 1:
+            roles[unknown[0]] = "side"                  # (her side's chat with her or a boss, forwarded by that one)
+        out: dict = {}
+        for n, item in enumerate(record.get("items") or [], 1):
+            if not isinstance(item, dict):
+                continue
+            key = _key(item.get("name"))
+            got = (roles.get(key) if key else "") or role(item)
+            ids = {str(i).lower() for i in item.get("ids") or []}
+            if not got and (ids & ours_ids or (key and key in ours_keys)):
+                got = "us"
+            if not got and (ids & side_ids or (key and key in side_keys)):
+                got = "side"
+            out[str(n)] = got
+        return out
 
-        told = [{"name": called.get(_key(i.get("name")), "") if _key(i.get("name")) else "",
-                 "text": unnamed(str(i.get("text") or "")), "ids": []} for i in items]
-        special = dict(msg.get("special") or {})
-        special["record"] = {**record, "title": "", "items": told}
-        return {**msg, "special": special}
+    def _side_people(self, row: dict, party: dict) -> list:
+        """The members of ``row`` of her side besides her (``her_people``), none of them a registered creator (a stopped
+        one too: another creator's words are never hers)."""
+        her = str((party or {}).get("wxid") or "")
+        return [m for m in self.her_people(row, party)
+                if m.get("wxid") and m["wxid"] != her
+                and self._store.party_by_wxid(m["wxid"], include_inactive=True) is None]
 
     def note_line(self, chat: str, written: float) -> None:
         """A line of the group was handled, ours too (where the watch starts after a restart: ``_since``)."""
         self._store.note_boss_group_line(chat, written)
 
-    def add_context(self, chat: str, who: str, text: str, at: float, ask: bool = False) -> Optional[int]:
+    def add_context(self, chat: str, who: str, text: str, at: float, ask: bool = False,
+                    pictures: Optional[list] = None) -> Optional[int]:
         """The boss's (or another member's) line, masked, for her next job (``job_group``); its number.  At most LINE_CHARS
         (a forwarded 聊天记录: RECORD_LINE_CHARS, ``line_chars``).  ``ask`` (PRM_BOSS_ASKS: a record a boss handed over,
         PrmService._record_ask): the kept line says so (``"ask": True``; never told to the Mac): the group's 开场白 answers
-        it (PrmService._kept_ask)."""
+        it (PrmService._kept_ask).  ``pictures`` (PRM_RECORD_PICTURES: the files of that record's pictures, src/prm/
+        record_files.py ``picture``): kept with the line (never told to the Mac as they are: ``kept_pictures``)."""
         text = str(text or "")
-        line = {"who": who, "at": float(at), "text": text[:line_chars(text)], **({"ask": True} if ask else {})}
+        line = {"who": who, "at": float(at), "text": text[:line_chars(text)], **({"ask": True} if ask else {}),
+                **({"pictures": [dict(p) for p in pictures]} if pictures else {})}
         return self._store.add_boss_group_line(chat, line, LINES_KEPT)
+
+    def kept_pictures(self, chat: str) -> list:
+        """PRM_RECORD_PICTURES: the record pictures kept with the lines a job of this group is told (``job_group``'s:
+        the newest LINES_TOLD, a group linked by hand's LINES_TOLD_MANUAL), oldest line first; [] for none."""
+        row = self._store.boss_group(str(chat or "")) or {}
+        lines = [x for x in row.get("lines") or [] if isinstance(x, dict)][
+            -(LINES_TOLD_MANUAL if row.get("manual") else LINES_TOLD):]
+        return [dict(p) for x in lines for p in x.get("pictures") or [] if isinstance(p, dict)]
 
     def job_group(self, chat: str) -> dict:
         """A group job's ``meta.group``: ``{"name", "boss", "lines"}``: the group's name and ``boss`` [PRM_BOSS_CALL] (the

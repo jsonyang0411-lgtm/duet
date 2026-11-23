@@ -303,6 +303,14 @@ class PictureText:
         return Result(text, how, took, "", box.get("size"))
 
 
+def record_places(items: list) -> list:
+    """The places of a forwarded 聊天记录's pictures that are looked at (``record_notes``, and PRM_RECORD_PICTURES'
+    files: src/prm/record_files.py): each picture item's number in ``items`` (1, 2 …, as the record's line lists them
+    and the backend's ``pic`` names them), the first RECORD_PICTURES."""
+    return [str(n) for n, item in enumerate(items or [], 1)
+            if isinstance(item, dict) and str(item.get("text") or "").strip() == PICTURE][:RECORD_PICTURES]
+
+
 def record_notes(items: list, find: Callable, read: Callable, mask: Callable) -> list:
     """The notes said after a forwarded 聊天记录's line about its pictures, each a line of its own: RECORD_READ for a
     picture whose words were read, RECORD_ABSENT for one whose file this PC does not have yet (WeChat downloads a
@@ -312,8 +320,7 @@ def record_notes(items: list, find: Callable, read: Callable, mask: Callable) ->
     pictures are looked at.  ``find(place)``: ``(path, absent)`` (a file proven to be it; or none, ``absent`` True when
     the record has that picture but its file is not here); ``read(path)``: its words; ``mask(text)``: masked as her
     words are.  At most RECORD_NOTES_CHARS together (line breaks counted): a picture's words cut to fit (``cut``)."""
-    places = [str(n) for n, item in enumerate(items or [], 1)
-              if isinstance(item, dict) and str(item.get("text") or "").strip() == PICTURE][:RECORD_PICTURES]
+    places = record_places(items)
     notes: list = []
     left = RECORD_NOTES_CHARS
     for place in places:

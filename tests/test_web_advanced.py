@@ -518,6 +518,30 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_PICTURE_TEXT": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_PICTURE_TEXT", "yes"), "on")
 
+    def test_record_pictures_is_shown_right_after_the_picture_text_off_by_default(self):
+        """PRM_RECORD_PICTURES (聊天记录里的图也交给起草, 2026-11-23): an on/off switch right after PRM_PICTURE_TEXT, off by
+        default, Windows only, used with the copilot on; the help says what goes with the job and what never; a bad
+        value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_RECORD_PICTURES"), keys.index("PRM_PICTURE_TEXT") + 1)
+        field = prm["fields"][keys.index("PRM_RECORD_PICTURES")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "聊天记录里的图也交给起草（对图库、模型看图）"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "最多 4 张", "不算她发的附件", "不会发回给她", "帽子图库",
+                     "老板和我们发的不算", "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_RECORD_PICTURES": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_RECORD_PICTURES"], body)
+        self.assertEqual(adv.validate_updates({"PRM_RECORD_PICTURES": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_RECORD_PICTURES", "yes"), "on")
+
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
         default, used with the copilot on (the site's own switches are .env only: the help says it needs

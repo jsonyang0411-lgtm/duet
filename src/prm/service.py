@@ -147,6 +147,7 @@ from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LIN
 from . import recent_chat
 from . import picture_text
 from . import premise
+from . import record_files
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -1952,6 +1953,12 @@ class PrmService:
         self.picture_text: Optional[picture_text.PictureText] = None
         self._picture_notes: dict = {}
         self._picture_lock = threading.Lock()
+        # PRM_RECORD_PICTURES (src/prm/record_files.py; off, the default; a config object without it: off): the job that
+        # answers a forwarded 聊天记录 carries the files of its pictures (``_record_pictures_of``); a picture looked for
+        # (chat, message id, place) and a record's copies are kept a while as the notes are (``_record_find``)
+        self._record_pictures = (str(getattr(config, "prm_record_pictures", "off") or "off").strip().lower() == "on")
+        self._record_found: dict = {}
+        self._record_made: dict = {}
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2533,17 +2540,23 @@ class PrmService:
         return contact.mask_contacts(self._mask(party_id, self.boss_groups.hide(text) if hidden else text, now))
 
     def _picture_words(self, kind: str, files: tuple, party: dict, hidden: bool, now: float,
-                       budget: Optional[picture_text.Budget]) -> str:
-        """PRM_PICTURE_TEXT: 「（图里的字：…）」 after her picture's line (``_take``): the words read off the picture file
-        the relay took for the job (``files``: ``(name, path, size)``; only a picture of hers, never the chat window's
-        screenshot the relay falls back on), masked (``_picture_mask``).  "" when off, for a file, or nothing read (the
-        line as before)."""
+                       budget: Optional[picture_text.Budget]) -> tuple:
+        """PRM_PICTURE_TEXT: ``(note, read)``: 「（图里的字：…）」 after her picture's line (``_take``): the words read off the
+        picture file the relay took for the job (``files``: ``(name, path, size)``; only a picture of hers, never the
+        chat window's screenshot the relay falls back on), masked (``_picture_mask``); ``read``: ``{its file name: how
+        many characters were read}`` (``meta.picture_words``, record_files.WORDS_KEY: the worker's ``picture_hold``
+        "unseen" counts a picture with enough words understood).  ``("", {})`` when off, for a file, or nothing read
+        (the line and the job as before)."""
         reader = self.picture_text
         if reader is None or kind != "image":
-            return ""
-        path = next((str(p) for name, p, _ in files if str(name).startswith(picture_text.PICTURE_NAME)), "")
+            return "", {}
+        name, path = next(((str(n), str(p)) for n, p, _ in files if str(n).startswith(picture_text.PICTURE_NAME)),
+                          ("", ""))
         words = reader.read(path, budget) if path else ""
-        return picture_text.HER_NOTE.format(text=self._picture_mask(party["id"], words, hidden, now)) if words else ""
+        if not words:
+            return "", {}
+        return (picture_text.HER_NOTE.format(text=self._picture_mask(party["id"], words, hidden, now)),
+                {name: record_files.characters(words)})
 
     def _record_notes(self, msg: dict, party: dict, hidden: bool, now: float,
                       budget: Optional[picture_text.Budget] = None) -> str:
@@ -2568,6 +2581,8 @@ class PrmService:
         budget = budget or reader.budget()
 
         def find(place: str) -> tuple:
+            if self._record_pictures:                  # (PRM_RECORD_PICTURES: the job's files look for it too: once)
+                return self._record_find(look, chat, message_id, place, now)
             try:
                 path, diag = look(chat, message_id, place)
             except Exception:
@@ -2587,6 +2602,93 @@ class PrmService:
             while len(self._picture_notes) > PICTURE_NOTES_KEPT:
                 self._picture_notes.pop(next(iter(self._picture_notes)))
         return said
+
+    # ── 聊天记录里的图也交给起草 (PRM_RECORD_PICTURES, src/prm/record_files.py) ────────────────────────────────────
+
+    def _record_find(self, look: Callable, chat: str, message_id: str, place: str, now: float) -> tuple:
+        """``(path, absent)`` of the picture at ``place`` of the 聊天记录 ``message_id`` of ``chat`` (the backend's
+        ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here), the answer
+        kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  Never raises."""
+        key = (str(chat), str(message_id), str(place))
+        with self._picture_lock:
+            kept = self._record_found.get(key)
+            if kept is not None and now - kept[0] < PICTURE_NOTES_SEC:
+                return kept[1], kept[2]
+        try:
+            path, diag = look(chat, message_id, place)
+        except Exception:
+            logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", str(chat)[:8], exc_info=True)
+            return None, False
+        answer = (str(path) if path else None, not path and diag is not None)
+        with self._picture_lock:
+            self._record_found.pop(key, None)
+            self._record_found[key] = (now, *answer)
+            while len(self._record_found) > PICTURE_NOTES_KEPT * picture_text.RECORD_PICTURES:
+                self._record_found.pop(next(iter(self._record_found)))
+        return answer
+
+    def _record_pictures_of(self, msg: dict, party: dict, row: Optional[dict], by: str, now: float) -> list:
+        """PRM_RECORD_PICTURES: the pictures of the forwarded 聊天记录 ``msg`` for the job that answers it: the first
+        RECORD_PICTURES picture items (``record_files.places``) whose file the backend proves to be that picture
+        (``_record_find``), each copied into the relay's own folder (``ClaudeRelay.keep_files``: WeChat's cache comes and
+        goes; the relay's clean-up takes it as any job file) as 「聊天记录图-<place>-<tag>」, with who wrote that item
+        (``BossGroups.record_writers``: 她 / 她那边 / 老板 / 我们 / 别人), who forwarded it (``by``) and the record's time:
+        ``[record_files.picture]``.  A record looked at a moment ago gives its copies again (PICTURE_NOTES_SEC: the
+        group's line and her job ask for the same).  [] when off, for any other message, a record of which only the
+        preview was read, a backend without ``record_picture`` (the Mac's edge backend), a picture WeChat has not
+        downloaded (the OCR note says so).  Outside every lock but its own; never raises."""
+        if not self._record_pictures:
+            return []
+        record = edge_text.record_of(msg)
+        look = getattr(self.boss_groups.backend, "record_picture", None)
+        chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
+        if record is None or record.get("partial") or not callable(look) or not chat or not message_id:
+            return []
+        key = (chat, message_id, by)
+        with self._picture_lock:
+            made = self._record_made.get(key)
+            if made is not None and now - made[0] < PICTURE_NOTES_SEC:
+                return [dict(p) for p in made[1]]
+        out: list = []
+        try:
+            found = []
+            for place in record_files.places(record.get("items") or []):
+                path, _ = self._record_find(look, chat, message_id, place, now)
+                if path:
+                    found.append((place, path, record_files.name_for(chat, message_id, place, path)))
+            keep = getattr(self._relay, "keep_files", None)
+            copies = {name: (copy, size) for name, copy, size in
+                      (keep([(path, name) for _, path, name in found]) if found and callable(keep) else [])}
+            if copies:
+                writers = self.boss_groups.record_writers(msg, party, row)
+                written = float(msg.get("timestamp") or 0)
+                at = self._local(written) if written else now
+                for place, _, name in found:
+                    if name in copies:
+                        who = record_files.WHO.get(writers.get(place) or "", record_files.ELSE)
+                        out.append(record_files.picture(name, copies[name][0], copies[name][1], place, who, by, at))
+        except Exception:
+            logger.exception("PRM: party %d: the pictures of a 聊天记录 could not be put with the job", party["id"])
+            out = []
+        if out:
+            logger.info("PRM: party %d: %d picture(s) of a 聊天记录 go with the job (PRM_RECORD_PICTURES)", party["id"],
+                        len(out))
+        with self._picture_lock:
+            self._record_made.pop(key, None)
+            self._record_made[key] = (now, [dict(p) for p in out])
+            while len(self._record_made) > PICTURE_NOTES_KEPT:
+                self._record_made.pop(next(iter(self._record_made)))
+        return out
+
+    def _queued_pictures(self, job: dict, chat: str) -> tuple:
+        """PRM_RECORD_PICTURES: ``(files, entries)`` of the record pictures kept with the group's lines
+        (``BossGroups.kept_pictures``) that a queued job of the group does not carry yet (by name), as many as it has
+        room for (record_files.JOB_FILES with its files)."""
+        have = {str(p.get("name")) for p in job_meta(job).get(record_files.KEY) or [] if isinstance(p, dict)}
+        new = [p for p in self.boss_groups.kept_pictures(chat) if str(p.get("name")) not in have]
+        if not new:
+            return [], []
+        return record_files.attach(new, record_files.JOB_FILES - len(self._relay.store.files(int(job["id"]))))
 
     # ── 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py) ──────────────────────────────────────
 
@@ -2781,8 +2883,12 @@ class PrmService:
         at = self._local(float(line.get("at") or 0)) or now
         if self._three_party_lines(row, chat, party):
             self._group_line(party, chat, "boss", said, at, now)
+        # (PRM_RECORD_PICTURES: its pictures as his chat has them stay with the line: the group's 开场白 carries them)
+        pictures = (self._record_pictures_of(msg, party, row, record_files.BY_PRIVATE, now)
+                    if self._record_pictures else [])
         self.boss_groups.add_context(chat, BOSS_WHO, self._mask(party["id"], said, now), at,
-                                     ask=self._boss_asks)  # (PRM_BOSS_ASKS: the group's 开场白 answers it, ``_kept_ask``)
+                                     ask=self._boss_asks,  # (PRM_BOSS_ASKS: the group's 开场白 answers it, ``_kept_ask``)
+                                     pictures=pictures)
 
     def _premise_events(self, deal: dict, party: dict, stored: dict, was: dict, accounts: dict, doubt: dict,
                         new: list, clashed: list, now: float) -> None:
@@ -3144,8 +3250,12 @@ class PrmService:
             who = self.boss_groups.who(row, str(msg.get("sender_id") or ""), str(msg.get("sender_name") or ""))
             # (PRM_BOSS_ASKS: a 聊天记录 the boss forwards into the group is his ask too, no @ needed: ``_record_ask``)
             record_ask = self._boss_asks and who == BOSS_WHO and self._record_ask(msg, now)
+            # (PRM_RECORD_PICTURES: the pictures of the record he hands over stay with its line: the 开场白 that answers
+            # it, a job of his ask, carry them; ``_group_opening``, ``_submit``)
+            kept = (self._record_pictures_of(msg, party, row, record_files.BY_BOSS, now)
+                    if record_ask and self._record_pictures else [])
             self.boss_groups.add_context(chat_id, who, self._mask(party["id"], said, now),
-                                         self._local(written) if written else now, ask=record_ask)
+                                         self._local(written) if written else now, ask=record_ask, pictures=kept)
             logger.info("PRM: a line of %s in boss group %s… kept for party %d's next draft (not answered)",
                         "the boss" if who == BOSS_WHO else "one of ours" if who == GROUP_US else "another member",
                         chat_id[:8], party["id"])
@@ -3265,9 +3375,13 @@ class PrmService:
         job = self._relay.store.latest_open(chat, drafts_only=True, system=False)
         if job is not None and isinstance(job_meta(job).get(OPENING), dict):
             group = self.boss_groups.job_group(chat)
+            # (PRM_RECORD_PICTURES: the record's pictures, kept with its line a moment ago, go with that job too)
+            files, entries = self._queued_pictures(job, chat) if self._record_pictures else ([], [])
             if job.get("status") == "pending" and self._relay.store.edit_pending_meta(
-                    int(job["id"]), lambda m: {**m, BOSS_ASK: ask, "group": group} if isinstance(m.get(OPENING), dict)
-                    else None):
+                    int(job["id"]), lambda m: {**m, BOSS_ASK: ask, "group": group,
+                                               **({record_files.KEY: [*(m.get(record_files.KEY) or []), *entries]}
+                                                  if entries else {})}
+                    if isinstance(m.get(OPENING), dict) else None, **({"files": tuple(files)} if files else {})):
                 logger.info("PRM: group %s…: the boss's 聊天记录 is told to its queued 开场白 job #%d", chat[:8],
                             int(job["id"]))
             else:
@@ -4168,6 +4282,7 @@ class PrmService:
             if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):
                 return
         files: tuple = ()
+        words: dict = {}
         kind = attachment_kind(msg)
         # (PRM_PICTURE_TEXT: one time limit for the words of her picture and of a 聊天记录's pictures, read here, outside
         # the lock, on the thread that hands the message on)
@@ -4180,15 +4295,19 @@ class PrmService:
             elif not files:
                 line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
             else:
-                line += self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
+                note, words = self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
+                line += note
         line += self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
+        # (PRM_RECORD_PICTURES: the files of a 聊天记录's pictures, found and copied here, outside the lock)
+        pictures = self._record_pictures_of(msg, party, group, record_files.BY_BOSS if boss else record_files.BY_SIDE
+                                            if side else record_files.BY_HER, now) if self._record_pictures else []
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):   # (a
                 # person may have it now)
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
                              ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
-                             boss_ack=boss_ack)
+                             boss_ack=boss_ack, record=pictures, words=words)
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
                                side: bool = False, boss: bool = False) -> bool:
@@ -4237,7 +4356,8 @@ class PrmService:
     def _submit(self, party: dict, chat_id: str, line: Optional[str], files: tuple, at: float, age: float,
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
-                boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True) -> None:
+                boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True,
+                record: Optional[list] = None, words: Optional[dict] = None) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
         out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
@@ -4265,6 +4385,11 @@ class PrmService:
         reachability as they were), its draft is held as her side's (no ``meta.night`` unless 自动模式 lifts the holds),
         and the first such line of a job may have the bot say PRM_BOSS_ASK_ACK there (``_owe_boss_ack``).  ``boss_record``:
         the ask is a 聊天记录 he forwarded (``meta.boss_ask.record``); ``boss_ack`` False: no ack for it.
+        ``record`` (PRM_RECORD_PICTURES, ``_record_pictures_of``): the pictures of the 聊天记录 the line is, after her own
+        files (record_files.JOB_FILES in all), listed in ``meta.record_pictures``; a job of a boss's ask in a group
+        also carries the record pictures kept with the lines it is told (``BossGroups.kept_pictures``: the records he
+        handed over).  ``words`` (PRM_PICTURE_TEXT): ``meta.picture_words``, the characters read off her picture.  A
+        job these join gets them too (``record_files.merged``).
 
         Her lines of the reply drafts this message puts out of date (they waited in 待审批, nobody sent
         them: ``_outdated``) and of draft jobs that gave no draft (``failed:`` notices, mac review F1) go
@@ -4395,6 +4520,23 @@ class PrmService:
                           until=at if line is not None else None,
                           own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
         meta = self._reply_meta(self._with_note(meta, deal, now))
+        # PRM_RECORD_PICTURES: a 聊天记录's pictures after her own files (a boss's ask in a group: the records he handed
+        # over too); PRM_PICTURE_TEXT: the characters read off her picture.  What a job this one joins is told
+        pictures = list(record or [])
+        if boss_ask and group is not None and self._record_pictures:
+            pictures = record_files.joined(pictures, self.boss_groups.kept_pictures(chat_id))
+        if pictures:
+            more, entries = record_files.attach(pictures, record_files.JOB_FILES - len(files))
+            if entries:
+                files = (*files, *more)
+                meta[record_files.KEY] = entries
+        if words:
+            meta[record_files.WORDS_KEY] = dict(words)
+        facts = {k: meta[k] for k in (record_files.KEY, record_files.WORDS_KEY) if k in meta}
+
+        def with_facts(old: dict) -> dict:
+            return record_files.merged(old, facts) if facts else old
+
         settle = self._settle_sec(group, line, at_link)
         asked: dict = {}                               # (PRM_BOSS_ASKS: did the job it joins hear a boss's ask before)
 
@@ -4410,15 +4552,16 @@ class PrmService:
             # it whatever would have made a job of its own (``fresh``), what it would have told that one merged in
             how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=settle,
                                              meta=meta, fresh=fresh,
-                                             merge=(lambda old: joined(old, settled_meta(old, meta))) if boss_ask
-                                             else (lambda old: settled_meta(old, meta)))
+                                             merge=(lambda old: with_facts(joined(old, settled_meta(old, meta))))
+                                             if boss_ask else (lambda old: with_facts(settled_meta(old, meta))))
         elif boss_ask and not fresh:
             # (a boss's ask joining her job no worker took yet: that job is told it, ``meta.boss_ask``)
             how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
-                                             meta=meta, fresh=fresh, merge=joined)
+                                             meta=meta, fresh=fresh, merge=lambda old: with_facts(joined(old)))
         else:
             how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
-                                             meta=meta, fresh=fresh)
+                                             meta=meta, fresh=fresh,
+                                             **({"merge": with_facts} if facts and not fresh else {}))
         if boss_ask and boss_ack and (how == "queued" or (how == "merged" and not asked.get("before"))):
             self._owe_boss_ack(chat_id, job_id, at, party, meta, auto_on, now)
         for n in carried:
@@ -6548,7 +6691,9 @@ class PrmService:
         first line in the group (``meta.opening`` ``{"how": "boss_group", "by": "boss_group"}``, ``meta.channel`` group,
         ``meta.group``; told what we sent her and what an operator wrote to her by hand, as ``_ask_opening``):
         ``(job id, "")``, or ``(None, why not)``.  It always waits for a person (``gap_notes``), never gets a holding
-        reply; her own line in the group outdates it (``_submit``, ``_opening_outdated``)."""
+        reply; her own line in the group outdates it (``_submit``, ``_opening_outdated``).  PRM_RECORD_PICTURES: it
+        carries the pictures of the records a boss handed over that it is told (``BossGroups.kept_pictures``: in the
+        group, PRM_BOSS_ASKS; privately, PRM_BOSS_PREMISE), ``meta.record_pictures``."""
         with self._handle_lock:
             now = self._clock()
             deal = self._store.deal_of(party["id"], now)
@@ -6574,8 +6719,14 @@ class PrmService:
             told = history_of(self._store.backlog(deal["id"]))
             if told:
                 meta["history"] = told
-            _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=self._reply_meta(self._with_note(meta, deal, now)),
-                                           fresh=True)
+            meta = self._reply_meta(self._with_note(meta, deal, now))
+            # (PRM_RECORD_PICTURES: the pictures of the records a boss handed over that it is told, kept with their lines)
+            files, entries = record_files.attach(self.boss_groups.kept_pictures(chat) if self._record_pictures else [],
+                                                 record_files.JOB_FILES)
+            if entries:
+                meta[record_files.KEY] = entries
+            _, job_id = self._relay.submit(chat, chat, "", kind=PRM, meta=meta, fresh=True,
+                                           **({"files": tuple(files)} if files else {}))
             self._store.add_event(deal["id"], party["id"], OPENING, {"job": job_id, "how": BOSS_OPENING,
                                                                      "by": BOSS_OPENING}, actor="system", now=now)
             logger.info("PRM: party %d was introduced in boss group %s…; job #%d drafts our first line there", party["id"],
