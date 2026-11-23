@@ -2769,6 +2769,36 @@ def her_side_line(meta: dict) -> str:
     return HER_SIDE_LINE if meta.get("channel") == GROUP_CHANNEL and group.get("her_side") is True else ""
 
 
+# 老板在群里 @ 我们交代的事 (the bot's PRM_BOSS_ASKS, 2026-11-23): in a group the bot drafts in, a boss's line that @-mentions
+# this account is a draft job of its own (``meta.boss_ask``: {"at"}; a bot without the switch, or with it off, sends no
+# such key: the prompt as before), its words in her message after BOSS_ASK_MARK (the same words as the bot's
+# src/prm/service.py BOSS_ASK_MARK: a test keeps them in step).  The boss's name is never given (PRM_BOSS_CALL).  The
+# exception it carries: a 专属链接 / 专属佣金 for a creator with no sample order of ours (she bought hers) is opened by this
+# draft itself (the system's note says a reply never does it), the link following as the system's next step.
+BOSS_ASK_MARK = "〔老板交代〕"
+BOSS_ASK_LINE = (
+    f"这一份是老板在群里 @ 我们交代的事（上面「只回她说的」这一份不算）：<creator_message> 里前面标着「{BOSS_ASK_MARK}」"
+    "的那句是老板说的，前因后果多半在"
+    "<group_context> 里（老板转进群的聊天记录、她那边的话）。照 kb/ 把老板交代的事办了；回复发在群里，是给她那边的人看的："
+    "称呼照旧用「老师」「您」，不写老板的名字，也不 @ 任何人；老板交代的不是她那边问的，不要说「您说的」。"
+    "例外只有这一种：老板让给她建专属链接 / 开专属佣金，而她没有我们寄的样（样品是她自己买的、线下拿的，案卷和 <sample_status> "
+    "里都没有我们给她的寄样单）时，这一份草稿自己填 dy.designated_commission，不等系统派那一步：一份只填一个商品；"
+    "item_id = kb/products.md 里和聊天里说到的标题 / 价格 / 链接恰好对上一个的那个商品 ID，对上不止一个或者对不上就不填；"
+    "creator_platform_id = 她那边打出来的抖音 UID（一串数字），一位一位照抄，不猜、不用抖音号；commission_rate = 老板说的佣金，"
+    "不超过 25，他没说就填 25。slots 里记「专属链接前缀」：她那边或老板说了前缀就照它写成「【某某专属】」，没说就用"
+    "「【合作单上她的称呼专属】」（照上面平台动作说明里前缀的字数规矩，超了就少写几个字），实在写不成就记「要」。"
+    "reply_draft 空着：专属佣金开好以后系统再派一步建这个商品的链接，那一步的回复把链接发给她。"
+    "商品或 UID 拿不准时不填平台动作，在群里只问一句缺的那一样（比如「老师，麻烦发一下您的抖音 UID～」）。"
+    "老板交代的是别的事（寄样、发货盘、做手卡、报价），照 kb/ 里群里的规矩办。具体照 kb/ 里「老板在群里 @ 我们交代的事」那一段。")
+
+
+def boss_ask_line(meta: dict) -> str:
+    """The prompt's line for a draft in a linked group whose job is a boss's ask there (``meta.channel == "group"`` and
+    ``meta.boss_ask`` a dict): ``BOSS_ASK_LINE``.  "" for every other job (an older bot's, the switch off, anything
+    that is not a dict: the prompt as before)."""
+    return BOSS_ASK_LINE if meta.get("channel") == GROUP_CHANNEL and isinstance(meta.get("boss_ask"), dict) else ""
+
+
 def group_context_block(meta: dict) -> str:
     """<group_context> (老板拉的群): what the others in the group said lately (``meta.group.lines``, the bot's record,
     oldest first, numbers masked like her words), the boss's lines and other members', as context for her draft, never
@@ -3003,7 +3033,7 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     her message; ``picture_note``: the line of a picture job drafted by the other model (``PROVIDER_PICTURE_LINE``,
     right after the attachments; "" for none).  A draft in a 老板拉的群 (``meta.channel == "group"``, 功能 U) also says so
     (``boss_group_line``, right after the deal's line; then ``her_side_line`` when her side's other people are drafted
-    too), hears the others' lines (``group_context_block``, after our
+    too, and ``boss_ask_line`` when the job is a boss's @ of us there), hears the others' lines (``group_context_block``, after our
     replies and the invite background, before the rest) and has the group's own opening wording; it has no 三方群
     line (that group is her 三方群, and the line would send her to the group she is in).  Without ``meta.channel``
     the prompt is as before.  The chat's latest lines (``meta.recent_chat``, the bot's PRM_DRAFT_RECENT_CHAT:
@@ -3028,6 +3058,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         side = her_side_line(meta)
         if side:
             lines.append(side)
+        ask = boss_ask_line(meta)                        # (the bot's PRM_BOSS_ASKS)
+        if ask:
+            lines.append(ask)
     night = night_line(meta)
     if night:
         lines.append(night)

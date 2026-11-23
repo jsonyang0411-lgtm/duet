@@ -505,6 +505,19 @@ def message_text(msg: dict) -> str:
     return edge_text.message_text(msg)
 
 
+QUOTE_SUBTYPE = 57                     # WeChat 4's app message kind of a quote reply (the high 32 bits of local_type)
+
+
+def mentions_us(msg: dict) -> bool:
+    """Does this group line @-mention this account (PRM_BOSS_ASKS)?  The WCDB backend's ``at_me`` (the row's
+    <atuserlist> with this account's wxid, or 「@」 + one of this account's names: src/wechat/wcdb_backend.py
+    ``_at_me``); a backend without it: its ``is_at_mentioned`` with an 「@」 in the words (a quote of our line alone, which
+    that also counts, is no ask)."""
+    if "at_me" in msg:
+        return bool(msg.get("at_me"))
+    return bool(msg.get("is_at_mentioned")) and "@" in str(msg.get("content") or "")
+
+
 def ack_only(text: str) -> bool:
     """Is a draft job's text (her lines, ``[MM-DD HH:MM] …`` each) nothing but 「好滴」「收到」「谢谢」「我看看」, a sticker or
     an emoji (``ACK_WORDS``, ``_ACK_TAGS``): she only says she got it?  False for an empty text (a 开场白 has none) or for
@@ -1076,8 +1089,23 @@ KEPT_UNHEARD_HELD = "运营在群里亲手回过她，这份草稿写的时候�
 HAND_REPLY = "hand_reply"
 # ... how many of a deal's latest operator lines ``on_result`` looks through for the one its job did not hear
 KEPT_SCAN = 100
+# 老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS, 2026-11-23; the boss hands work over in the group: the premise forwarded, then
+# 「@<this account> 做下专属链接」): a boss's text line there that @-mentions this account is drafted as a line of her
+# side's is (``_take`` with ``boss``), its words after BOSS_ASK_MARK (the worker has the same words: a test keeps them in
+# step), its job's ``meta.boss_ask`` ({"at"}).  It is never her speaking (``_wrote``).  Its draft waits for a person
+# unless 自动模式 lifts the holds (``_auto_lifts``): BOSS_ASK_HELD.  BOSS_ASK_ACK: the line the bot itself may say there
+# at once (PRM_BOSS_ASK_ACK; at most BOSS_ASK_ACK_CHARS, "" none), at most once per BOSS_ASK_ACK_GAP_SEC a group, tried
+# for BOSS_ASK_ACK_LATE_SEC (``send_boss_ask_acks``)
+BOSS_ASK = "boss_ask"
+BOSS_ASK_MARK = "〔老板交代〕"
+BOSS_ASK_HELD = "老板在群里交代的事：草稿等你看过再发"
+BOSS_ASK_ACK = "好的稍等"
+BOSS_ASK_ACK_CHARS = 30
+BOSS_ASK_ACK_GAP_SEC = 600
+BOSS_ASK_ACK_LATE_SEC = 120
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
-SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD)
+SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD,
+               BOSS_ASK_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -1973,6 +2001,14 @@ class PrmService:
         # is not held for it (HER_SIDE_HELD): they go as her own lines' do; 自动模式 off (the 下班时段 too): as before
         self._auto_mode_groups = (str(getattr(config, "prm_auto_mode_groups", "off") or "off").strip().lower()
                                   == "on")
+        # ... PRM_BOSS_ASKS (off, the default; a config object without it: off; 2026-11-23): on, a boss's @ of this
+        # account in a group the bot drafts in is a draft job (``_group_message``); PRM_BOSS_ASK_ACK the line said at
+        # once there while 自动模式 lifts the holds ("" none; a config object without it: BOSS_ASK_ACK)
+        self._boss_asks = str(getattr(config, "prm_boss_asks", "off") or "off").strip().lower() == "on"
+        ack = getattr(config, "prm_boss_ask_ack", BOSS_ASK_ACK)
+        self._boss_ask_ack = " ".join(str(BOSS_ASK_ACK if ack is None else ack).split())[:BOSS_ASK_ACK_CHARS]
+        self._acks_owed: dict = {}                     # group → the ack owed there ({job, at, party, since})
+        self._own_said: dict = {}                      # group → when this account last wrote there (WeChat's clock)
         # ... PRM_GROUP_KEEP_COPILOT (off, the default; a config object without it: off; 2026-11-17): on, an operator's
         # line by hand in a group the bot drafts in never takes her deal over (``_kept_line``); her private chat as
         # before
@@ -2650,6 +2686,27 @@ class PrmService:
             return False
         return HER_SIDE_MARK in str(job.get("text") or "") or HER_SIDE_MARK in self._job_lines(job)
 
+    def _boss_ask_in(self, job: Optional[dict], meta: dict) -> bool:
+        """老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS on): does this draft job hold a boss's ask (``meta.boss_ask``; one that
+        came as a follow-up while it was written: BOSS_ASK_MARK in its lines, ``_job_lines``)?  Never a step's job."""
+        if not job or not self._boss_asks or meta.get("system_note"):
+            return False
+        return isinstance(meta.get(BOSS_ASK), dict) or BOSS_ASK_MARK in self._job_lines(job)
+
+    def _boss_ask_group(self, packet_id, party: dict) -> Optional[dict]:
+        """PRM_BOSS_ASKS: the group a step the bot asks for after ``packet_id`` goes to (``_dispatch_step``), when that
+        packet is a draft of a boss's ask there (``meta.boss_ask``: the ask's own draft, or a step that followed one)
+        and the group is one of hers the bot drafts in now (``BossGroups.reach_groups``): the reply of its 专属链接
+        goes into the group the boss asked in, not where ``_reaching`` would send what the bot starts itself (her
+        private chat, a group where she spoke last).  None otherwise (the switch off: never)."""
+        if not self._boss_asks or not str(packet_id or "").isdigit():
+            return None
+        packet = self._store.packet(int(packet_id))
+        if packet is None or not (packet.get("meta") or {}).get(BOSS_ASK):
+            return None
+        chat = str(packet.get("chat_id") or "")
+        return next((row for row in self.boss_groups.reach_groups(party["id"]) if row["chat"] == chat), None)
+
     def _night_sent(self, packet: dict, now: float) -> None:
         """A draft the night window (or 自动模式 by day: the packet's ``meta.auto_mode``, its record and notice say so)
         sent went out (``_deliver``): the deal's record says so, and one the model flagged (it went as a holding line)
@@ -2787,6 +2844,14 @@ class PrmService:
             logger.info("PRM: a line of %s in boss group %s… kept for party %d's next draft (not answered)",
                         "the boss" if who == BOSS_WHO else "one of ours" if who == GROUP_US else "another member",
                         chat_id[:8], party["id"])
+            if self._boss_asks and who == BOSS_WHO and self._asks_us(msg, now):
+                # 老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS): his @ of this account is drafted as a line of her side's is
+                # (kept as context above too: her later drafts still hear it); her waiting draft there goes into its
+                # job (``_submit``: out of date, her lines along), so nothing is drafted again for it here
+                logger.info("PRM: the boss @-mentions us in group %s…: a draft job of party %d (PRM_BOSS_ASKS)",
+                            chat_id[:8], party["id"])
+                self._take(msg, party, chat_id, group=row, boss=True)
+                return True
             if self._group_settle_sec:
                 self._refresh_settling(chat_id)        # (PRM_GROUP_SETTLE_SEC: her job waiting there hears it)
             if row.get("manual"):
@@ -2827,6 +2892,28 @@ class PrmService:
         if self.boss_groups.her_side_on:
             times.append(by_chat.get(SIDE_SPOKE + str(chat_id)))
         return max([float(t or 0) for t in times])
+
+    def _asks_us(self, msg: dict, now: float) -> bool:
+        """PRM_BOSS_ASKS (``_group_message``, a boss's line in a group the bot drafts in): is it an ask of this account?
+        A text line (a quote reply's words count; a forwarded 聊天记录, a picture, a voice message, a file never) that
+        @-mentions this account (``mentions_us``), by none of the admin and the cc users (``_reserved``: whatever
+        PRM_GROUP_WITH says of them), read in time to be drafted (``_take``'s rule: within MAX_AGE_SEC, else within
+        PRM_CATCHUP_HOURS; with that 0 only a line the edge queued).  Not one an older line of WeChat's own (those never
+        get here)."""
+        sender = str(msg.get("sender_id") or "")
+        if not sender or msg.get("is_own") or sender in self._reserved or attachment_kind(msg):
+            return False
+        try:
+            kind, sub = int(msg.get("msg_type", 1) or 1), int(msg.get("msg_subtype", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        if not (kind == 1 or (kind == 49 and (sub == QUOTE_SUBTYPE or edge_text.is_reply(msg)))) or not mentions_us(msg):
+            return False
+        sent_at = float(msg.get("timestamp", 0) or 0)
+        age = now - self._local(sent_at) if sent_at else 0.0
+        if age <= MAX_AGE_SEC:
+            return True
+        return age <= self._catchup_sec if self._catchup_sec else _queued(msg)
 
     def admin_chat_ok(self) -> bool:
         """Is there an admin's own chat the bot itself can tell (``_tell_admin``): a sender, not the Mac's edge backend,
@@ -3607,18 +3694,23 @@ class PrmService:
         return float(notice.get("recalled_at") or notice["at"]) if notice else None
 
     def _take(self, msg: dict, party: dict, chat_id: str, group: Optional[dict] = None, at_link: bool = False,
-              side: bool = False) -> None:
+              side: bool = False, boss: bool = False) -> None:
         """``handle`` for a registered creator's message.  What is recorded and the job it joins
         are decided under ``_handle_lock``; a picture or file is fetched outside it (that may wait
         for the WeChat window, and the backend's own lines wait for the lock).  ``group``: the row of the
         老板拉的群 she wrote in (``_group_message``; ``chat_id`` is the group's).  ``at_link``: one of her lines that
         waited when the group was linked by hand (``_link_catch_up``: ``_submit``'s ``at_link``).  ``side`` (她那边的人,
         PRM_GROUP_HER_SIDE): the line is not the registered account's but one of her side's other people's in that
-        group: it is taken as hers, HER_SIDE_MARK before its words wherever they go (the job, the deal's record)."""
+        group: it is taken as hers, HER_SIDE_MARK before its words wherever they go (the job, the deal's record).
+        ``boss`` (PRM_BOSS_ASKS, ``_asks_us``): a boss's @ of this account in that group: the same way, BOSS_ASK_MARK
+        before its words, never her speaking (``_submit``'s ``boss_ask``); one too old to draft is left as the context
+        it already is."""
         now = self._clock()
         sent_at = float(msg.get("timestamp", 0) or 0)
         age = now - self._local(sent_at) if sent_at else 0.0     # (on this PC's clock: win review F6)
         late = age > MAX_AGE_SEC
+        if boss and late and (age > self._catchup_sec if self._catchup_sec else not _queued(msg)):
+            return                                     # (``_asks_us`` let it by a moment ago: the clock moved on)
         if late and not self._catchup_sec:
             if not _queued(msg):
                 logger.info("PRM: an old message of party %d (%.0f s) is history, not drafted", party["id"], age)
@@ -3636,12 +3728,14 @@ class PrmService:
             line += "\n" + quoted
         if side and group is not None:
             line = HER_SIDE_MARK + line
+        if boss and group is not None:
+            line = BOSS_ASK_MARK + line
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
             return
         with self._handle_lock:
-            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side):
+            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):
                 return
         files: tuple = ()
         kind = attachment_kind(msg)
@@ -3659,16 +3753,17 @@ class PrmService:
                 line += self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
         line += self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
         with self._handle_lock:
-            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side):   # (a person may have
-                # it now)
+            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):   # (a
+                # person may have it now)
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
-                             ids=recent_chat.message_ids(msg))
+                             ids=recent_chat.message_ids(msg), boss_ask=boss)
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
-                               side: bool = False) -> bool:
+                               side: bool = False, boss: bool = False) -> bool:
         """A person has the chat (taken over, paused): the message is recorded for the next draft,
         nothing queued; True then (under ``_handle_lock``).  ``chat_id``: where she wrote (her private chat when
-        empty); ``side``: a line of her side's other people (``_wrote``)."""
+        empty); ``side``: a line of her side's other people (``_wrote``); ``boss`` (PRM_BOSS_ASKS): a boss's ask, never
+        her speaking (her times stay as they were)."""
         deal = self._store.deal_of(party["id"], now)
         mode = self._mode(deal, now)
         if mode == COPILOT:
@@ -3676,7 +3771,8 @@ class PrmService:
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now)
         self._store.add_event(deal["id"], party["id"], "creator_message", {"text": text},
                               actor="creator", forwarded=False, now=now)
-        self._store.update_deal(deal["id"], now, **_wrote(deal, chat_id or party["wxid"], at, side=side))
+        if not boss:
+            self._store.update_deal(deal["id"], now, **_wrote(deal, chat_id or party["wxid"], at, side=side))
         self._store.supersede(deal["id"], now, lane=LANE_REPLY)
         logger.info("PRM: party %d writes while the deal is %s; recorded, not drafted", party["id"], mode)
         return True
@@ -3708,7 +3804,8 @@ class PrmService:
 
     def _submit(self, party: dict, chat_id: str, line: Optional[str], files: tuple, at: float, age: float,
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
-                at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = ()) -> None:
+                at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
+                boss_ask: bool = False) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
         out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
@@ -3731,6 +3828,10 @@ class PrmService:
         by hand with the copilot on, not that a takeover ended.  PRM_DRAFT_RECENT_CHAT: the job carries the chat's
         latest lines before its own (``meta.recent_chat``, ``_with_recent``): before her message (``ids``: the message
         ids it stands for; else its time ``at``), her side's lines from the earliest one it carries along left out.
+        ``boss_ask`` (PRM_BOSS_ASKS): the line is a boss's @ of this account (BOSS_ASK_MARK before it): the job carries
+        ``meta.boss_ask`` ({"at"}; one it joins gets it too), it is never her speaking (her times, the deal's
+        reachability as they were), its draft is held as her side's (no ``meta.night`` unless 自动模式 lifts the holds),
+        and the first such line of a job may have the bot say PRM_BOSS_ASK_ACK there (``_owe_boss_ack``).
 
         Her lines of the reply drafts this message puts out of date (they waited in 待审批, nobody sent
         them: ``_outdated``) and of draft jobs that gave no draft (``failed:`` notices, mac review F1) go
@@ -3745,15 +3846,17 @@ class PrmService:
                    if p["status"] == PENDING or name_waiting(p)]
         lane_chat = self._lane_chat(party["id"], chat_id)
         stale = self._store.supersede(deal["id"], now, lane=LANE_REPLY, chat_id=lane_chat)   # a 专属佣金 step stays
-        if line is not None and any(n.get("key") == UNREACHABLE for n in deal["notices"]):
+        if line is not None and not boss_ask and any(n.get("key") == UNREACHABLE for n in deal["notices"]):
             self._store.drop_notices(deal["id"], lambda n: n["key"] == UNREACHABLE, now)    # she wrote: reachable
         outdated = self._outdated(waiting, now) if stale else []
-        if line is not None:
+        if line is not None and not boss_ask:
             self._store.update_deal(deal["id"], now, **_wrote(deal, chat_id, at, side=side))
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"]}
         if group is not None:
             meta["channel"] = GROUP_CHANNEL            # 老板拉的群: the Mac writes for the group, its packet goes there
             meta["group"] = self.boss_groups.job_group(chat_id)
+        if boss_ask:
+            meta[BOSS_ASK] = {"at": at}                # (PRM_BOSS_ASKS: the worker's line for it, ``on_result``'s hold)
         creator = self._creator_ids(deal["id"])
         if creator:
             meta["creator"] = creator                  # her 抖音号: the Mac looks up the invite ledger by it
@@ -3834,7 +3937,7 @@ class PrmService:
         # 自动模式, read once: the night rules and the holds agree (PRM_AUTO_MODE_GROUPS: while it is on, a line of her
         # side's is as hers, PRM_GROUPS_REVIEW holds no group: ``_auto_lifts``)
         auto_on = self.auto_mode["on"]
-        side_held = side and not self._auto_lifts(auto_on)
+        side_held = (side or boss_ask) and not self._auto_lifts(auto_on)    # (PRM_BOSS_ASKS: a boss's ask alike)
         if (not any(isinstance(meta.get(k), dict) for k in ("late", "missed", "new_friend"))
                 and self._night_active(now, auto_on)
                 and not (group is not None and (side_held or self._hand_hold(chat_id, meta, auto_on)))
@@ -3859,14 +3962,31 @@ class PrmService:
                           own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
         meta = self._reply_meta(self._with_note(meta, deal, now))
         settle = self._settle_sec(group, line, at_link)
+        asked: dict = {}                               # (PRM_BOSS_ASKS: did the job it joins hear a boss's ask before)
+
+        def joined(old: dict, merged: Optional[dict] = None) -> dict:
+            asked["before"] = isinstance((old or {}).get(BOSS_ASK), dict)
+            out = dict(old or {}) if merged is None else merged
+            if not asked["before"]:
+                out[BOSS_ASK] = meta[BOSS_ASK]
+            return out
+
         if settle > SETTLE_SEC:
             # PRM_GROUP_SETTLE_SEC: her side's job of this group waits for a quiet moment; a line of hers meanwhile joins
             # it whatever would have made a job of its own (``fresh``), what it would have told that one merged in
             how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=settle,
-                                             meta=meta, fresh=fresh, merge=lambda old: settled_meta(old, meta))
+                                             meta=meta, fresh=fresh,
+                                             merge=(lambda old: joined(old, settled_meta(old, meta))) if boss_ask
+                                             else (lambda old: settled_meta(old, meta)))
+        elif boss_ask and not fresh:
+            # (a boss's ask joining her job no worker took yet: that job is told it, ``meta.boss_ask``)
+            how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
+                                             meta=meta, fresh=fresh, merge=joined)
         else:
             how, job_id = self._relay.submit(chat_id, chat_id, text, kind=PRM, files=files, settle_sec=SETTLE_SEC,
                                              meta=meta, fresh=fresh)
+        if boss_ask and (how == "queued" or (how == "merged" and not asked.get("before"))):
+            self._owe_boss_ack(chat_id, job_id, at, party, meta, auto_on, now)
         for n in carried:
             self._store.set_notice(deal["id"], n["key"], failed_text(n.get("head") or n["text"], job_id,
                                                                      lines=bool(n.get("lines"))), now,
@@ -4210,10 +4330,11 @@ class PrmService:
                 item.update(what="failed", text=final)
             items.append(item)
         for ev in self._store.events(deal_id, limit=50):
-            if ev["kind"] == "holding_reply":                # (never in a group)
+            if ev["kind"] == "holding_reply":                # (in a group only PRM_BOSS_ASKS' ack: its ``chat``)
+                said_in = "group" if str(ev["detail"].get("chat") or "").endswith("@chatroom") else "private"
                 items.append({"at": float(ev["at"]), "kind": "holding", "what": "sent",
                               "text": str(ev["detail"].get("text") or self._holding_text),
-                              **({"where": "private"} if where else {})})
+                              **({"where": said_in} if where else {})})
         items.sort(key=lambda i: i["at"])
         out = []
         for item in items[-OUTBOUND_TOLD:]:
@@ -4274,6 +4395,8 @@ class PrmService:
         sent_at = float(msg.get("timestamp", 0) or 0)
         if group:
             self.boss_groups.note_line(chat_id, sent_at or now)   # (review 2026-10-31: read back, never handed on again)
+            if self._boss_asks:                            # (PRM_BOSS_ASKS: an ack owed is not said after a line of ours)
+                self._own_said[chat_id] = max(float(self._own_said.get(chat_id) or 0), sent_at or now)
         late = bool(sent_at) and now - self._local(sent_at) > MAX_AGE_SEC
         if late and not self._catchup_sec:
             if not _queued(msg):
@@ -4927,7 +5050,10 @@ class PrmService:
         # whose 专属佣金 the bot never opened for that UID: a person looks
         step = meta.get("step") if isinstance(meta.get("step"), dict) else {}
         chain_uid = (str(step.get("uid") or "") if lane == LANE_SYSTEM and step.get("action") == LINK_ACTION else "")
-        doubts = (self._link_doubts(deal_id, draft.platform.get("action") or {}, chain_uid=chain_uid)
+        # (PRM_BOSS_ASKS: a step after a boss's ask: its UID is the one its 专属佣金 was opened for, ``_after_platform``)
+        by_ask = lane == LANE_SYSTEM and bool(step.get(BOSS_ASK)) and self._boss_asks
+        doubts = (self._link_doubts(deal_id, draft.platform.get("action") or {}, chain_uid=chain_uid,
+                                    commission=by_ask)
                   if draft.platform is not None and (draft.platform.get("action") or {}).get("action") == LINK_ACTION
                   else "")
         # ... and one not made the shop's way (not 专属达人带货, not 9 折, not 100 a colour): a person looks (review
@@ -4967,6 +5093,11 @@ class PrmService:
         # draft of her own lines does
         if self._side_line_in(job) and not self._auto_lifts(auto_on):
             hand_held = HER_SIDE_HELD
+        # 老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS): a boss's ask waits for a person unless 自动模式 lifts the holds (the same
+        # reading); every other hold above stays its own
+        asked = lane == LANE_REPLY and self._boss_ask_in(job, meta)
+        if asked and not hand_held and not self._auto_lifts(auto_on):
+            hand_held = BOSS_ASK_HELD
         # the Mac's ``hold`` (a picture job the 备用起草模型 drafted, 2026-11-18): the same, its own reason on the card
         if draft.hold and not hand_held:
             hand_held = draft.hold
@@ -5034,6 +5165,8 @@ class PrmService:
             packet_meta["lane"] = LANE_SYSTEM
         if chain_uid:
             packet_meta["chain_uid"] = chain_uid       # (its link binds this UID or none: ``_approve_execute``)
+        if asked or by_ask:
+            packet_meta[BOSS_ASK] = True               # (PRM_BOSS_ASKS: a step after it goes to its group, ``_boss_ask_group``)
         if isinstance(meta.get(OPENING), dict):
             packet_meta[OPENING] = True                # (the console's tag; no holding reply for it)
         if isinstance(meta.get(HUOPAN), dict):
@@ -6639,7 +6772,10 @@ class PrmService:
                     return                             # a link nobody asked the chain for: its reply carries it
                 if self._chain_next(deal, now, after=None if late else packet):
                     return
-                if not late and packet["status"] == APPROVED:
+                # (PRM_BOSS_ASKS: a draft of a boss's ask; its reply, often empty, may be out already: the sender thread
+                # was woken before this)
+                asked = self._boss_asks and bool((packet.get("meta") or {}).get(BOSS_ASK))
+                if not late and (packet["status"] == APPROVED or (asked and packet["status"] in (SENDING, SENT))):
                     # no chain (no verified sample order): the next step as before, the Mac picks it from the case
                     # file; a 专属佣金 of a deal asking for links is followed by that product's link.  Another step of
                     # hers under way (drafted, in 待审批) is not put out of date: this one is owed until it is done; one
@@ -6653,6 +6789,10 @@ class PrmService:
                     under_way = self._step_under_way(deal, party)
                     kw = dict(item=item if link else "", action=LINK_ACTION if link else "",
                               prefix=links.get("prefix", "") if link else "")
+                    if asked and link and action.get("creator_platform_id"):
+                        # (PRM_BOSS_ASKS, no sample order: its link binds the UID this 专属佣金 was opened for, as a
+                        # chain's binds its order's: ``meta.chain_uid``, refused at approval when another)
+                        kw["uid"] = str(action["creator_platform_id"])
                     if any(n["key"] == "step" for n in deal.get("notices") or []):
                         # (that one tells the Mac this is done too: it does not draft it again, review M3)
                         self._owed_also(deal, action, now)
@@ -6716,18 +6856,19 @@ class PrmService:
                 out.append(channel)
         return out[:5]
 
-    def _link_doubts(self, deal_id: int, action: dict, chain_uid: str = "") -> str:
+    def _link_doubts(self, deal_id: int, action: dict, chain_uid: str = "", commission: bool = False) -> str:
         """What a person must look at in a 专属链接 draft before approving it ("" when nothing; review 2026-11-09 #2,
         F4): a step of the chain (``chain_uid``: its round's sample order's UID) that binds another UID (refused at
         approval too, ``_approve_execute``); any other draft whose UID is none of her verified 抖店 sample orders'
         (``sample_creator_uids``: she may have two 抖音 accounts), or the bot knows none of hers (``uid_doubt_text``);
         and the bot never opened (nor saw the invite card open) this product's 专属佣金 for that UID (binding needs her
         in its strategy: one opened by hand in 百应 is fine).  Creators are compared the way ``_opened_before`` does
-        (``action_target``)."""
+        (``action_target``).  ``commission`` (PRM_BOSS_ASKS): ``chain_uid`` is the UID of the 专属佣金 it follows (no
+        sample order), the refusal says so."""
         item, creators = action_target(action)
         uid = str(action.get("creator_platform_id") or "")
         if chain_uid:
-            out = [wrong_uid_text(uid, chain_uid)] if chain_uid != uid else []
+            out = [wrong_uid_text(uid, chain_uid, commission=commission)] if chain_uid != uid else []
         else:
             known, orders = sample_creator_uids(self._store, deal_id)
             out = [] if uid in known else [uid_doubt_text(uid, known, orders)]
@@ -7193,7 +7334,8 @@ class PrmService:
             # 抖音 accounts, review 2026-11-09 F4)
             chain_uid = str((packet.get("meta") or {}).get("chain_uid") or "")
             if chain_uid and chain_uid != str(action.get("creator_platform_id") or ""):
-                return {"ok": False, "error": wrong_uid_text(str(action.get("creator_platform_id") or ""), chain_uid)}
+                return {"ok": False, "error": wrong_uid_text(str(action.get("creator_platform_id") or ""), chain_uid,
+                                                             commission=bool((packet.get("meta") or {}).get(BOSS_ASK)))}
         opened, unsure = self._opened_before(packet)
         if opened:
             if action.get("action") == SAMPLE_TOOL:
@@ -7766,9 +7908,10 @@ class PrmService:
         packet it follows, whether it waited for the signature, the product it asks for and, for a link, its action,
         should it be owed again); returns its id."""
         link = {"action": action, "prefix": str(prefix or ""), **({"uid": str(uid)} if uid else {})} if action else {}
+        asked = self._boss_ask_group(packet_id, party)     # (PRM_BOSS_ASKS: it follows a boss's ask: into his group)
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], "system_note": note,
                 "step": {"packet": packet_id, "delivered": bool(delivered), "item": str(item or ""), **link,
-                         **({"tries": int(tries)} if tries else {})}}
+                         **({"tries": int(tries)} if tries else {}), **({BOSS_ASK: True} if asked is not None else {})}}
         creator = self._creator_ids(deal["id"])
         if creator:
             meta["creator"] = creator
@@ -7777,7 +7920,8 @@ class PrmService:
             meta["sent"] = outbound
         # 老板拉的群: no private chat with her, the step goes to the group (``_step_blocked`` holds one for nowhere);
         # PRM_REACH_LAST_SPOKE: where her side last spoke
-        chat, group, reach = self._reaching(party, made=True, deal=deal)
+        chat, group, reach = ((asked["chat"], asked, "") if asked is not None
+                              else self._reaching(party, made=True, deal=deal))
         chat = chat or party["wxid"]
         if group is not None:
             meta.update(channel=GROUP_CHANNEL, group=self.boss_groups.job_group(chat), **reach_meta(reach))
@@ -9407,6 +9551,11 @@ class PrmService:
             self._wake.clear()
 
     def tick(self) -> None:
+        if self._acks_owed:                            # PRM_BOSS_ASKS: the ack after a boss's ask, first (it is owed now)
+            try:
+                self.send_boss_ask_acks()
+            except Exception:
+                logger.exception("PRM: the acks after the boss's asks failed; tried again next round")
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
@@ -9863,6 +10012,101 @@ class PrmService:
             logger.info("PRM: draft %d waited %d min; holding reply sent", packet["id"], self._holding_sec // 60)
         return sent
 
+    def _owe_boss_ack(self, chat: str, job_id: int, at: float, party: dict, meta: dict, auto_on: bool,
+                      now: float) -> None:
+        """老板在群里 @ 我们交代的事 (PRM_BOSS_ASKS, ``_submit``, under ``_handle_lock``): a job that just became a boss's ask
+        (made, or one no worker took yet joined by it) may have the bot say PRM_BOSS_ASK_ACK in the group at once
+        (``send_boss_ask_acks``, the sender thread: a send waits for the WeChat window), only when its draft could go
+        without a person: 自动模式 lifts the holds (``_auto_lifts``, as this job was judged) and none of ``_hand_hold``'s
+        holds the group, not read late, and WeChat gives the group a name (a send there would be refused).  Anything else
+        in a group still gets no 「稍等」 (``send_holding_replies``)."""
+        if (not self._boss_ask_ack or self._send is None or not self._auto_lifts(auto_on)
+                or self._hand_hold(chat, meta, auto_on)
+                or any(isinstance(meta.get(k), dict) for k in ("late", "missed", "new_friend"))
+                or not self._group_has_name(chat)):
+            return
+        self._acks_owed[chat] = {"job": int(job_id), "at": float(at), "party": int(party["id"]), "since": now}
+        self._wake.set()
+
+    def _group_has_name(self, chat: str) -> bool:
+        """Does WeChat give this group a name now (``BossGroups.group_named``; a backend that cannot say: the name the
+        bot keeps for it)?  Without one a send there is refused (GROUP_NO_NAME)."""
+        named = self.boss_groups.group_named(chat)
+        if named is not None:
+            return bool(named)
+        return bool(str((self._store.boss_group(chat) or {}).get("name") or "").strip())
+
+    def _boss_ack_blocked(self, chat: str, owed: dict, now: float) -> str:
+        """Why the ack owed in this group is not said now ("" = it is): its job gave its draft already (or is gone), the
+        holds came back (自动模式 off now, a hold of ``_hand_hold``), a person has her deal, the group is not hers to
+        draft in or has no name, this account wrote there since the ask (a line read back, a draft sent), or the bot said
+        one there less than BOSS_ASK_ACK_GAP_SEC ago."""
+        job = self._relay.store.get(int(owed["job"]))
+        if job is None or job.get("status") not in ("pending", "running"):
+            return "its job is done"
+        if not self._auto_lifts() or self._hand_hold(chat):
+            return "its draft waits for a person now"
+        row = self.boss_groups.linked(chat)
+        if row is None or int(row.get("party_id") or 0) != int(owed["party"]):
+            return "the group is not drafted in for her"
+        deal = self._store.deal_of(int(owed["party"]), now)
+        if self._mode(deal, now) != COPILOT:
+            return "a person has her deal"
+        if not self._group_has_name(chat):
+            return "the group has no name"
+        if float(self._own_said.get(chat) or 0) >= float(owed["at"]) or any(
+                str(p.get("final_text") if p.get("final_text") is not None else p.get("text") or "").strip()
+                or p.get("attachments") for p in self._store.sent_since(chat, self._local(float(owed["at"])))):
+            return "we wrote there since the ask"
+        if any(str((ev.get("detail") or {}).get("chat") or "") == chat and now - float(ev["at"]) < BOSS_ASK_ACK_GAP_SEC
+               for ev in self._store.events(deal["id"], limit=50, kinds=("holding_reply",))):
+            return f"one was said there less than {BOSS_ASK_ACK_GAP_SEC // 60} min ago"
+        return ""
+
+    def send_boss_ask_acks(self) -> int:
+        """PRM_BOSS_ASKS: the acks owed (``_owe_boss_ack``) said in their groups by the bot itself (a send noted first,
+        ``_note_sent``: read back it is the bot's own line, no takeover, nothing for PRM_GROUP_KEEP_COPILOT; after a
+        restart the deal's ``holding_reply`` event, with the group's ``chat``, is: ``_match_sent``).  The job hears it
+        said (``meta.sent``, while no worker took it; else the next one, ``_outbound``).  One WeChat does not take is
+        tried again each round for BOSS_ASK_ACK_LATE_SEC.  Returns how many were said."""
+        if not self._acks_owed:
+            return 0
+        now = self._clock()
+        said = 0
+        for chat, owed in list(self._acks_owed.items()):
+            why = self._boss_ack_blocked(chat, owed, now)
+            if why:
+                self._acks_owed.pop(chat, None)
+                logger.info("PRM: group %s…: no ack after the boss's ask (job #%d): %s", chat[:8], owed["job"], why)
+                continue
+            text = self._boss_ask_ack
+            noted = self._note_sent(chat, text)
+            try:
+                ok = bool(self._send(chat, text))
+            except Exception:
+                logger.exception("PRM: group %s…: the ack after the boss's ask could not be sent", chat[:8])
+                ok = False
+            if not ok:
+                self._unnote_sent(noted)
+                if now - float(owed["since"]) > BOSS_ASK_ACK_LATE_SEC:
+                    self._acks_owed.pop(chat, None)
+                    logger.warning("PRM: group %s…: the ack after the boss's ask did not go out; given up", chat[:8])
+                continue
+            self._acks_owed.pop(chat, None)
+            party_id = int(owed["party"])
+            deal = self._store.deal_of(party_id, now)
+            self._store.add_event(deal["id"], party_id, "holding_reply",
+                                  {"text": text, "chat": chat, "job": int(owed["job"]), BOSS_ASK: True},
+                                  actor="system", now=now)
+            item = {"at": _clock_text(now), "kind": "holding", "what": "sent", "where": "group",
+                    "text": self._mask(party_id, self.boss_groups.hide(text), now)[:OUTBOUND_CHARS]}
+            told = self._relay.store.edit_pending_meta(
+                int(owed["job"]), lambda m: {**m, "sent": [*(m.get("sent") or []), item][-OUTBOUND_TOLD:]})
+            said += 1
+            logger.info("PRM: group %s…: the ack after the boss's ask said (job #%d %s)", chat[:8], owed["job"],
+                        "told" if told else "taken already: the next job hears it")
+        return said
+
     def _answered(self, deal: dict, chat_id: str, since: float) -> bool:
         """Did the creator hear from us after her latest message (written at ``since``)?  An
         operator's own line written then or later (even one read late, that took no chat over:
@@ -10168,9 +10412,13 @@ def link_again(packet: dict, prefix: str) -> bool:
             and str((data.get("action") or {}).get("title_prefix") or "") != prefix)
 
 
-def wrong_uid_text(uid: str, known: str) -> str:
+def wrong_uid_text(uid: str, known: str, commission: bool = False) -> str:
     """A 专属链接 step of the chain that would bind another UID than its round's sample order's (``known``): refused at
-    approval (review 2026-11-09 F4)."""
+    approval (review 2026-11-09 F4).  ``commission`` (PRM_BOSS_ASKS): a step after a boss's ask, no sample order:
+    ``known`` is the UID its 专属佣金 was opened for."""
+    if commission:
+        return (f"链接要绑的 UID 不是刚开好专属佣金的那个（专属佣金开给的 UID：{known}；草稿写的是 {uid}）：这一份点「不发」；"
+                "要给另一个号建，等她在对话里要，或者在抖店手建")
     return (f"链接要绑的 UID 不是这一轮寄样单上的（寄样单上的 UID：{known}；草稿写的是 {uid}）：这一份点「不发」；"
             "要给另一个号建，等她在对话里要，或者在抖店手建")
 

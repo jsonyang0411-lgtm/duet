@@ -6,6 +6,7 @@ the real router with the real relay and admin handler.
 """
 
 import importlib.util
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -91,12 +92,13 @@ class TheBossGroupIsTheOneException(GatewayCase):
     BOSS_GROUP = "200000001@chatroom"
     HER = "wxid_creator01"
 
-    def boss_gateway(self, on=True):
+    def boss_gateway(self, on=True, asks=False):
         from test_prm_boss_groups import BOSS, BOSS_ID, ME, Backend
 
         router = self.gateway()
         cfg = SimpleNamespace(admin_wxid=ADMIN, claude_relay_wxids=[], prm_copilot="on",
-                              prm_boss_groups="on" if on else "off", prm_group_with=BOSS)
+                              prm_boss_groups="on" if on else "off", prm_group_with=BOSS,
+                              **({"prm_boss_asks": "on"} if asks else {}))
         self.prm = PrmService(cfg, self.relay, store=PrmStore(":memory:"), clock=lambda: NOW,
                               send=lambda chat, text: self.fail(f"nothing is sent ({chat})"))
         backend = Backend()
@@ -130,6 +132,25 @@ class TheBossGroupIsTheOneException(GatewayCase):
         [job] = self.drafts()
         assert job["chat_id"] == self.BOSS_GROUP and job["text"].endswith("老板好，你们家主要卖什么")
         assert self.stored(router, "b0") == 1 and self.stored(router, "o0") == 1     # read and kept, never answered
+
+    def test_with_boss_asks_on_the_bosss_at_of_us_there_is_one_more_silent_draft_job(self):
+        """PRM_BOSS_ASKS (老板在群里 @ 我们交代的事, 2026-11-23): in the group taken over, the boss's @ of this account (a
+        text line with an 「@」 the backend marks) becomes a silent draft job of the group, marked 〔老板交代〕, never an
+        answer; his other lines, the admin's @, a quote of our line alone, a join line, a picture, a voice stay as above;
+        his @ in every other group stays silent; nothing is sent anywhere."""
+        router = self.boss_gateway(asks=True)
+        for i, fields in enumerate(GROUP_MESSAGES):                     # the boss, the admin, anyone but her
+            fields = {"sender_id": self.boss_id, "sender_name": "老板测试", **fields}
+            assert router.handle(group_msg(f"b{i}", chat_id=self.BOSS_GROUP, **fields)) is None, fields
+        for i, fields in enumerate(GROUP_MESSAGES):                     # his lines in every other group
+            fields = {"sender_id": self.boss_id, "sender_name": "老板测试", **fields}
+            assert router.handle(group_msg(f"o{i}", **fields)) is None, fields
+            assert self.trace.notes["ended_by"] == "silence", fields
+        [job] = self.drafts()
+        assert job["chat_id"] == self.BOSS_GROUP and json.loads(job["meta"])["boss_ask"]
+        assert [line.split("] ", 1)[1] for line in job["text"].split("\n")] == [f"〔老板交代〕@{BOT} 你好",
+                                                                                f"〔老板交代〕@{BOT}"]
+        assert {j["kind"] for j in self.relay.store.list_jobs(limit=1000)} == {"prm"}    # (no cc task, no reply)
 
     def test_with_the_switch_off_the_boss_group_is_one_more_silent_group(self):
         router = self.boss_gateway(on=False)

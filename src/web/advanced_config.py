@@ -418,6 +418,21 @@ GROUPS: list[dict] = [
                      "自己接。要「认得出是谁的群自动接手」和「群里她那边的人说话也起草」一起开。改完要重启机器人。",
              "requires": [{"key": "PRM_GROUPS_AUTO_LINK", "is": "on", "text": "「认得出是谁的群自动接手」打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 老板在群里 @ 我们交代的事 (PrmService._asks_us; 2026-11-23; before PRM_AUTO_MODE_GROUPS: its place after it is
+            # PRM_GROUPS_REVIEW's)
+            {"key": "PRM_BOSS_ASKS", "type": "onoff", "default": "off", "label": "老板在群里 @ 我们交代的事也起草",
+             "platform": WCDB_ONLY,
+             "help": "打开以后，在机器人起草的群里（老板拉的群、手动接的群、自动接的群），老板（「拉三方群时一起拉进群的人」里的人）"
+                     "打字 @ 了这个号（引用回复也算；转发的聊天记录、图片、语音不算），就当她那边的话一样起草一份群里的草稿，"
+                     "老板交代的事（比如没寄样的达人要专属链接：先开专属佣金、再建链接）照 kb 办。老板这句话不算她说的话。"
+                     "草稿等你看过再发；「自动模式也管群里的话和她那边的人」打开、自动模式开着时照自动模式发（平台动作照旧等你回「执行」）。"
+                     "关着（默认）时老板的话和以前一样只当背景。改完要重启机器人。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
+            {"key": "PRM_BOSS_ASK_ACK", "type": "text", "default": "好的稍等", "empty_ok": True,
+             "label": "老板交代以后先回的一句", "platform": WCDB_ONLY,
+             "help": "老板在群里 @ 我们交代事情、这份草稿又能不等你直接发（自动模式开着）的时候，机器人先在群里回的这一句。"
+                     "最多 30 个字；空着就不回。同一个群 10 分钟最多回一次，我们这边已经在群里说过话的不回。改完要重启机器人。",
+             "requires": [{"key": "PRM_BOSS_ASKS", "is": "on", "text": "「老板在群里 @ 我们交代的事也起草」打开时才用"}]},
             # 自动模式也管群里的话和她那边的人 (PrmService._auto_lifts; 2026-11-23)
             {"key": "PRM_AUTO_MODE_GROUPS", "type": "onoff", "default": "off", "label": "自动模式也管群里的话和她那边的人",
              "platform": WCDB_ONLY,

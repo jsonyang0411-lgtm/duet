@@ -579,6 +579,14 @@ class BotConfig:
     # without prm_linked_groups_auto, the lines that waited at 接群).  自动模式 off (the 下班时段 too): both hold as
     # before.  "off" (the default): as before.
     prm_auto_mode_groups: str = "off"
+    # 老板在群里 @ 我们交代的事 (PrmService._asks_us, 2026-11-23; the boss hands work over in a group: the premise forwarded,
+    # then 「@<this account> 做下专属链接」): "on": in a group the bot drafts in, a text line of a boss (PRM_GROUP_WITH) that
+    # @-mentions this account is a draft job, as a line of her side's is (never her speaking); its draft waits for a
+    # person unless 自动模式 lifts the holds (prm_auto_mode_groups).  "off" (the default): as before (context only).
+    prm_boss_asks: str = "off"
+    # ... the line the bot itself says in the group at once when such a draft may go without a person (at most 30
+    # characters; "" none), at most once every 10 minutes a group
+    prm_boss_ask_ack: str = "好的稍等"
     # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
     # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
     # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
@@ -938,6 +946,11 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
     if kwargs.get("prm_auto_mode_groups", "off") not in ("off", "on"):
         errors.append(f"PRM_AUTO_MODE_GROUPS must be off or on, got {kwargs.get('prm_auto_mode_groups')}")
+    if kwargs.get("prm_boss_asks", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_ASKS must be off or on, got {kwargs.get('prm_boss_asks')}")
+    boss_ack = " ".join(str(kwargs.get("prm_boss_ask_ack", "好的稍等") or "").split())
+    if len(boss_ack) > 30:
+        errors.append(f"PRM_BOSS_ASK_ACK must be at most 30 characters (empty: none), got {len(boss_ack)}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
@@ -1152,6 +1165,8 @@ def load_config() -> BotConfig:
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
         "prm_auto_mode_groups": _parse_switch(os.getenv("PRM_AUTO_MODE_GROUPS", "off")),
+        "prm_boss_asks": _parse_switch(os.getenv("PRM_BOSS_ASKS", "off")),
+        "prm_boss_ask_ack": " ".join(os.getenv("PRM_BOSS_ASK_ACK", "好的稍等").split()),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),

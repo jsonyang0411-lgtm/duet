@@ -81,6 +81,18 @@ class MessageBurstBufferTests(unittest.TestCase):
         self.assertTrue(ready[0]["is_at_mentioned"])
         self.assertEqual(ready[0]["content"], "@商务助手\n推荐几首英文歌")
 
+    def test_an_at_of_this_account_itself_is_preserved_across_burst_and_absent_stays_absent(self):
+        """老板在群里 @ 我们交代的事 (2026-11-23): the WCDB backend's ``at_me`` survives a burst (any of its lines); a burst of
+        lines without the key (another backend's) gets none."""
+        buffer = MessageBurstBuffer(window_sec=1.0)
+        buffer.push({**_msg("@测试商务号 做下专属链接", message_id="m1", is_at=True), "at_me": True}, now=0.0)
+        buffer.push({**_msg("就是上面那款", message_id="m2"), "at_me": False}, now=0.2)
+        buffer.push(_msg("在吗", message_id="m3", sender_id="wxid_other"), now=0.2)
+        buffer.push(_msg("在的", message_id="m4", sender_id="wxid_other"), now=0.3)
+        ready = {msg["sender_id"]: msg for msg in buffer.flush_due(now=1.5)}
+        self.assertTrue(ready["wxid_ee"]["at_me"] and ready["wxid_ee"]["_burst_count"] == 2)
+        self.assertNotIn("at_me", ready["wxid_other"])
+
     def test_disabled_buffer_returns_immediately(self):
         buffer = MessageBurstBuffer(enabled=False)
         message = _msg("在吗")

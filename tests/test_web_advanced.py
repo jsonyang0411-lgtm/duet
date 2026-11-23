@@ -370,6 +370,39 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_AUTO_MODE_GROUPS": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_AUTO_MODE_GROUPS", "yes"), "on")
 
+    def test_boss_asks_and_its_ack_are_shown_right_before_the_auto_mode_groups(self):
+        """PRM_BOSS_ASKS (老板在群里 @ 我们交代的事, 2026-11-23): an on/off switch, off by default, Windows only, used with the
+        copilot on; PRM_BOSS_ASK_ACK right after it, 「好的稍等」 by default, empty saved = no ack (not the default), used
+        with PRM_BOSS_ASKS on; both right before PRM_AUTO_MODE_GROUPS (its place after it is PRM_GROUPS_REVIEW's); a bad
+        value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        at = keys.index("PRM_BOSS_ASKS")
+        self.assertEqual(keys[at:at + 3], ["PRM_BOSS_ASKS", "PRM_BOSS_ASK_ACK", "PRM_AUTO_MODE_GROUPS"])
+        asks, ack = prm["fields"][at], prm["fields"][at + 1]
+        self.assertEqual((asks["type"], asks["value"], asks["label"]), ("onoff", "off", "老板在群里 @ 我们交代的事也起草"))
+        self.assertEqual((ack["type"], ack["value"], ack["label"]), ("text", "好的稍等", "老板交代以后先回的一句"))
+        self.assertEqual((asks["platform"], ack["platform"]), (adv.WCDB_ONLY, adv.WCDB_ONLY))
+        self.assertEqual([r["key"] for r in asks["requires"]], ["PRM_COPILOT"])
+        self.assertEqual([r["key"] for r in ack["requires"]], ["PRM_BOSS_ASKS"])
+        self.assertTrue(ack["empty_ok"])
+        for said in ("@ 了这个号", "引用回复也算", "转发的聊天记录", "不算她说的话", "等你看过再发", "执行"):
+            self.assertIn(said, asks["help"])
+        for said in ("30 个字", "空着就不回", "10 分钟最多回一次"):
+            self.assertIn(said, ack["help"])
+        self.assertEqual(adv.normalize("PRM_BOSS_ASK_ACK", ""), "")              # (set but empty: none)
+        self.assertEqual(adv.normalize("PRM_BOSS_ASK_ACK", None), "好的稍等")     # (unset: the default)
+        self.assertEqual(adv.normalize("PRM_BOSS_ASKS", "yes"), "on")
+        for key, bad in (("PRM_BOSS_ASKS", "maybe"), ("PRM_BOSS_ASK_ACK", "好" * 31)):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_ASKS": "on", "PRM_BOSS_ASK_ACK": ""}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_ASK_ACK": "收到老师，马上弄"}, {}), {})
+
     def test_groups_auto_all_is_shown_after_the_wechat_pick_off_by_default(self):
         """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手, 2026-11-18): an on/off switch among the group switches, right after
         PRM_GROUPS_WECHAT_PICK (the places next to PRM_GROUPS_AUTO_LINK and PRM_BOSS_GROUP_PICK are taken by the order the
