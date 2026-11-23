@@ -1060,6 +1060,7 @@ PICK_UNCONFIRMED_HELD = ("机器人自己选人接手的老板拉的群，还没
                          "点「是她的群」以后，照老板拉的群的规矩）")
 # 群里的话都先审 (PRM_GROUPS_REVIEW, 2026-11-13; the user: 「群里的消息都经过审批再发…私信依旧可以自动回复」): every draft for a
 # group chat waits for a person, whatever the gates, 下班时段, 自动模式, 开场白自动发, 签收后问一句, PRM_LINKED_GROUPS_AUTO say
+# (but while 自动模式 is on with PRM_AUTO_MODE_GROUPS, 2026-11-23: ``_auto_lifts``; HER_SIDE_HELD likewise)
 GROUPS_REVIEW_HELD = "发在群里的话一律先审（「群里的话都先审」PRM_GROUPS_REVIEW 开着）；私聊照旧"
 # 群里亲手回话不转人工接管 (PRM_GROUP_KEEP_COPILOT, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊消息的，
 # 有时候我顺手回复他变成人工驾驶我还不知道」): an operator's line by hand in a group the bot drafts in is recorded
@@ -1958,6 +1959,11 @@ class PrmService:
         # ... PRM_GROUPS_REVIEW (off, the default; 2026-11-13): on, nothing goes into any group by itself: every draft for a
         # group chat waits for a person (``_hand_hold``: GROUPS_REVIEW_HELD); private chats as before
         self._groups_review = str(getattr(config, "prm_groups_review", "off") or "off").strip().lower() == "on"
+        # ... PRM_AUTO_MODE_GROUPS (off, the default; a config object without it: off; 2026-11-23): on, while 自动模式 is
+        # on (``_auto_lifts``) PRM_GROUPS_REVIEW holds no group draft and a job with a line of her side's other people
+        # is not held for it (HER_SIDE_HELD): they go as her own lines' do; 自动模式 off (the 下班时段 too): as before
+        self._auto_mode_groups = (str(getattr(config, "prm_auto_mode_groups", "off") or "off").strip().lower()
+                                  == "on")
         # ... PRM_GROUP_KEEP_COPILOT (off, the default; a config object without it: off; 2026-11-17): on, an operator's
         # line by hand in a group the bot drafts in never takes her deal over (``_kept_line``); her private chat as
         # before
@@ -2528,7 +2534,15 @@ class PrmService:
             return None, f"说到了「{said}」：寄样留到三方群由老板谈（kb 第 0.5 节），这份不自动发"
         return (now if self._night_active(now, auto_on) else now + self._opening_auto_sec), ""
 
-    def _hand_hold(self, chat_id: str, meta: Optional[dict] = None) -> str:
+    def _auto_lifts(self, auto_on: Optional[bool] = None) -> bool:
+        """自动模式也管群里的话和她那边的人 (PRM_AUTO_MODE_GROUPS, 2026-11-23; the boss wants the chats to run without a
+        person): does 自动模式 lift PRM_GROUPS_REVIEW's hold (``_hand_hold``) and HER_SIDE_HELD now?  The switch on and
+        自动模式 on (``auto_on``: as the caller read it for its judgement; None reads it now).  Off: never (nothing read)."""
+        if not self._auto_mode_groups:
+            return False
+        return bool(self.auto_mode["on"] if auto_on is None else auto_on)
+
+    def _hand_hold(self, chat_id: str, meta: Optional[dict] = None, auto_on: Optional[bool] = None) -> str:
         """Why a draft for this chat waits for a person whatever its kind's gate, the 下班时段, 自动模式, 开场白自动发 or
         签收后问一句 would do ("" = nothing of it holds it): the chat is a group linked by hand (接手任何合作群,
         ``BossGroups.by_hand``) and PRM_LINKED_GROUPS_AUTO is off (``HAND_GROUP_HELD``: everybody in it reads what goes
@@ -2538,9 +2552,11 @@ class PrmService:
         (PRM_BOSS_GROUP_PICK) until a person confirmed it (``PICK_UNCONFIRMED_HELD``).  PRM_GROUPS_REVIEW on: any group
         chat (``GROUPS_REVIEW_HELD``, before every other reason: they all wait then).  A private chat only when it is the
         creator's whom a group the scan linked with no registered creator in it hangs on and nobody confirmed that group
-        yet (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: ``BossGroups.hook_unconfirmed``, ALL_HOOK_HELD); else never."""
+        yet (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: ``BossGroups.hook_unconfirmed``, ALL_HOOK_HELD); else never.
+        PRM_AUTO_MODE_GROUPS on and 自动模式 on (``_auto_lifts``; ``auto_on``: the switch as the caller's judgement read
+        it): PRM_GROUPS_REVIEW is no reason; every other reason holds as ever."""
         chat = str(chat_id or "")
-        if self._groups_review and chat.endswith("@chatroom"):
+        if self._groups_review and chat.endswith("@chatroom") and not self._auto_lifts(auto_on):
             return GROUPS_REVIEW_HELD
         if not chat.endswith("@chatroom"):
             return ALL_HOOK_HELD if self.boss_groups.hook_unconfirmed(chat) else ""
@@ -2913,7 +2929,10 @@ class PrmService:
             # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): the scan took a group with no registered creator in it; how
             # its drafts go once confirmed is PRM_LINKED_GROUPS_AUTO's (PRM_GROUPS_REVIEW: they all wait)
             head = f"已自动接{group}{size}：群里没有登记过的达人"
-            go = ("在「待审批」里等你看（「群里的话都先审」开着）" if self._groups_review else
+            go = ("在「待审批」里等你看（「群里的话都先审」开着；确认以后自动模式开着时照自动模式发）"
+                  if self._groups_review and self._linked_groups_auto and self._auto_mode_groups else
+                  # (PRM_AUTO_MODE_GROUPS, 2026-11-23: 自动模式 lifts that hold once the group is confirmed)
+                  "在「待审批」里等你看（「群里的话都先审」开着）" if self._groups_review else
                   "确认以后照门槛、下班时段、自动模式发（「手动接的群也自动发」开着）" if self._linked_groups_auto else
                   "在「待审批」里等你看")
             said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草），{go}；私聊只算「{hook}」的"
@@ -3731,9 +3750,14 @@ class PrmService:
                 meta[LINK_FIRST] = True                # (the lines that waited at 接群 go along: it still waits)
         if carried or outdated:
             fresh = True
-        if (not any(isinstance(meta.get(k), dict) for k in ("late", "missed", "new_friend")) and self._night_active(now)
-                and not (group is not None and (side or self._hand_hold(chat_id, meta)))
-                and not (group is None and self._hand_hold(chat_id, meta))):
+        # 自动模式, read once: the night rules and the holds agree (PRM_AUTO_MODE_GROUPS: while it is on, a line of her
+        # side's is as hers, PRM_GROUPS_REVIEW holds no group: ``_auto_lifts``)
+        auto_on = self.auto_mode["on"]
+        side_held = side and not self._auto_lifts(auto_on)
+        if (not any(isinstance(meta.get(k), dict) for k in ("late", "missed", "new_friend"))
+                and self._night_active(now, auto_on)
+                and not (group is not None and (side_held or self._hand_hold(chat_id, meta, auto_on)))
+                and not (group is None and self._hand_hold(chat_id, meta, auto_on))):
             # 下班时段 (or 自动模式): the Mac writes by the kb's rules for it (worker.prm_prompt), its draft may go out by
             # itself (``_night_judge``).  Not for a job that always waits for a person (read late, a new friend's, a
             # group linked by hand's, the private chat of a hook of a group nobody confirmed: ``_hand_hold``).
@@ -4855,10 +4879,12 @@ class PrmService:
         signed = isinstance(meta.get(SIGNED), dict) and lane == LANE_REPLY      # a 签收后问一句's draft
         # 接手任何合作群: a draft for a group linked by hand waits for a person (PRM_LINKED_GROUPS_AUTO off; the lines that
         # waited at 接群 whatever it says)
-        hand_held = self._hand_hold(str(job.get("chat_id") or ""), meta)
+        hand_held = self._hand_hold(str(job.get("chat_id") or ""), meta, auto_on)
         # 她那边的人 (review 2026-11-11 #1): a line of her side's other people is anybody's not known to be ours: its draft
-        # always waits for a person, whatever the gate, the 下班时段, 自动模式 or PRM_LINKED_GROUPS_AUTO say
-        if self._side_line_in(job):
+        # always waits for a person, whatever the gate, the 下班时段, 自动模式 or PRM_LINKED_GROUPS_AUTO say; but while
+        # 自动模式 is on with PRM_AUTO_MODE_GROUPS (``_auto_lifts``, the same reading as the judgement below) it goes as a
+        # draft of her own lines does
+        if self._side_line_in(job) and not self._auto_lifts(auto_on):
             hand_held = HER_SIDE_HELD
         # the Mac's ``hold`` (a picture job the 备用起草模型 drafted, 2026-11-18): the same, its own reason on the card
         if draft.hold and not hand_held:
@@ -8448,8 +8474,9 @@ class PrmService:
         told = history_of(self._store.backlog(deal["id"]))
         if told:
             meta["history"] = told                     # told, not taken: her next draft job still hears of it
-        if (self._night_active(now) and not (group is not None and self._hand_hold(chat))
-                and not (group is None and self._hand_hold(chat))):
+        auto_on = self.auto_mode["on"]                 # (read once: the night rules and the holds agree)
+        if (self._night_active(now, auto_on) and not (group is not None and self._hand_hold(chat, auto_on=auto_on))
+                and not (group is None and self._hand_hold(chat, auto_on=auto_on))):
             meta["night"] = self._night_meta(now)      # the night window / 自动模式: its draft may go out by itself
             # (not in a group linked by hand that always waits, nor the private chat of a hook of a group nobody
             # confirmed: ``_hand_hold``)

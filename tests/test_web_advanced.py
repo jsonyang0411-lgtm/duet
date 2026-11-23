@@ -345,6 +345,31 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
 
+    def test_auto_mode_groups_is_shown_right_before_the_groups_review_off_by_default(self):
+        """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人, 2026-11-23): an on/off switch right before PRM_GROUPS_REVIEW
+        (its place right after it is PRM_REACH_LAST_SPOKE's: the order the other settings keep) and so after
+        PRM_GROUPS_AUTO_ALL, off by default, Windows only like the other group switches, used with the copilot on; a bad
+        value is refused on its own field; PRM_GROUPS_REVIEW's help says what it does to it."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_AUTO_MODE_GROUPS"), keys.index("PRM_GROUPS_REVIEW") - 1)
+        field = prm["fields"][keys.index("PRM_AUTO_MODE_GROUPS")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "自动模式也管群里的话和她那边的人"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("自动模式开着的时候", "群里的话都先审", "她那边的人", "还没人确认", "手动接的群也自动发", "接群那一刻"):
+            self.assertIn(said, field["help"])
+        self.assertIn("「自动模式也管群里的话和她那边的人」打开时", prm["fields"][keys.index("PRM_GROUPS_REVIEW")]["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_AUTO_MODE_GROUPS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_AUTO_MODE_GROUPS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_AUTO_MODE_GROUPS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_AUTO_MODE_GROUPS", "yes"), "on")
+
     def test_groups_auto_all_is_shown_after_the_wechat_pick_off_by_default(self):
         """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手, 2026-11-18): an on/off switch among the group switches, right after
         PRM_GROUPS_WECHAT_PICK (the places next to PRM_GROUPS_AUTO_LINK and PRM_BOSS_GROUP_PICK are taken by the order the

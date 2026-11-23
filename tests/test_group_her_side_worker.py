@@ -72,3 +72,14 @@ def test_the_line_reaches_claude_through_a_real_job(worker, bot, fake_claude, tm
     run_one(worker, bot, settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace)))
     prompt = json.dumps(fake_claude.calls(), ensure_ascii=False)
     assert prompt.count("都当成她这一方在问") == 1 and MARK + "帽子到了" in prompt
+
+
+def test_a_job_of_her_sides_lines_in_auto_mode_hears_both_the_auto_mode_and_the_her_side_line(worker):
+    """自动模式也管群里的话和她那边的人 (the bot's PRM_AUTO_MODE_GROUPS, 2026-11-23): such a job carries ``meta.night``
+    (自动模式) and ``meta.group.her_side``: its prompt has the 自动模式 sentence and the 她那边的人 line, each once (the
+    prompt builder as it was)."""
+    job = group_job(text=SIDE_TEXT, group={**BOSS_GROUP, "her_side": True}, night={"auto": True, "at": "14:30"})
+    prompt = worker.prm_prompt(job, 1, "小美", "deals/1.md", [], [])
+    said = worker.night_line(job["meta"])
+    assert said.startswith("现在是自动模式（本机时间 14:30）") and prompt.count(said) == 1
+    assert prompt.split("\n").count(worker.HER_SIDE_LINE) == 1 and MARK + "帽子到了" in prompt

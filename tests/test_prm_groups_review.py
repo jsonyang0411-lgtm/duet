@@ -239,3 +239,180 @@ def test_the_consoles_messages_and_the_next_steps_in_the_group_wait_as_before(cl
         assert b.prm.send_approved() == 0 and b.texts == []
     finally:
         stop(b)
+
+
+# ── 自动模式也管群里的话和她那边的人 (PRM_AUTO_MODE_GROUPS, 2026-11-23) ─────────────────────────────────────
+# With the switch on, while 自动模式 is on PRM_GROUPS_REVIEW holds no group draft (``_hand_hold``: at the job, at the
+# draft, before a send); every other reason holds as ever.  自动模式 off (the 下班时段 too): it holds as before.
+
+HOLDING = "好的～这个我记下啦，稍后跟负责人确认好第一时间回您哈！"      # (one safe holding line: test_prm_night's AUTO_LINE)
+
+
+def lifted(clock, tmp_path, *, auto=True, **prm):
+    """``boss`` with PRM_GROUPS_REVIEW and PRM_AUTO_MODE_GROUPS on, the console's 自动模式 as ``auto``."""
+    b = boss(clock, tmp_path, prm_auto_mode_groups="on", **prm)
+    if auto:
+        assert b.prm.set_auto_mode(True)["ok"]
+    return b
+
+
+def test_switched_off_auto_mode_and_the_review_switch_still_hold_a_group_draft(clock, tmp_path):
+    b = boss(clock, tmp_path, prm_auto_mode_groups="off")
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        assert b.prm._hand_hold(GROUP) == GROUPS_REVIEW_HELD
+        meta, packet = her_line(b)
+        assert "night" not in meta
+        assert packet["meta"]["night_held"] == GROUPS_REVIEW_HELD
+        waits(b, packet)
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_her_plain_group_draft_goes_by_auto_modes_rules(clock, tmp_path):
+    b = lifted(clock, tmp_path)
+    try:
+        assert b.prm._hand_hold(GROUP) == ""
+        meta, packet = her_line(b)
+        assert meta["night"]["auto"] is True
+        assert (packet["status"], packet["route"], packet["chat_id"]) == ("approved", "night", GROUP)
+        assert packet["meta"]["auto_mode"] is True and "hold" not in packet["meta"]
+        assert b.prm.send_approved() == 1 and b.texts == [(GROUP, REPLY)]
+        # 自动模式 off again: the switch's hold is back
+        assert b.prm.set_auto_mode(False)["ok"]
+        assert b.prm._hand_hold(GROUP) == GROUPS_REVIEW_HELD
+        meta, packet = her_line(b, "还在吗")
+        assert "night" not in meta and packet["meta"]["hold"] == GROUPS_REVIEW_HELD
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("words, goes", [(HOLDING, True), ("这个我跟老板申请一下哈～", False)],
+                         ids=["holding-line", "no-holding-line"])
+def test_with_the_switch_and_auto_mode_a_flagged_group_draft_goes_only_as_the_holding_line(clock, tmp_path, words,
+                                                                                           goes):
+    b = lifted(clock, tmp_path)
+    try:
+        b.clock.now += 30
+        b.prm.handle(gmsg(b, "在吗"))
+        job = job_of(b, GROUP)
+        b.clock.now += SETTLE_SEC + 1
+        assert b.relay.next_job(0, ("prm",))["id"] == job["id"]
+        b.finish(job["id"], draft(message_kind="other", reply_draft=words, slots={}, stage_proposal="",
+                                  needs_attention=True, reason="拿不准", attachments_to_send=[]))
+        packet = b.prm.store.packet_for_job(job["id"])
+        assert packet["meta"]["auto_mode"] is True and "hold" not in packet["meta"]
+        if goes:
+            assert (packet["status"], packet["route"]) == ("approved", "night")
+            assert b.prm.send_approved() == 1 and b.texts == [(GROUP, words)]
+            return
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert "没有说会记下" in packet["meta"]["night_held"]
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_the_template_shipping_notice_is_not_sent_back_by_the_review_switch(clock,
+                                                                                                          tmp_path):
+    b = lifted(clock, tmp_path)
+    try:
+        b.prm.store.set_gate("shipping_notice", "auto", clock.now)
+        deal_id = b.prm.store.boss_group(GROUP)["deal_id"]
+        out = b.prm.deal_action("shipment", {"deal_id": deal_id, "carrier": "顺丰", "waybill": "SF1234567890"})
+        notice = b.prm.store.packet(out["packet"])
+        assert notice["chat_id"] == GROUP and (notice["status"], notice["route"]) == ("approved", "auto")
+        assert b.prm.send_approved() == 1 and [c for c, _ in b.texts] == [GROUP]
+        assert b.prm.store.packet(notice["id"])["status"] == "sent"
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("how", ["gate", "night"])
+def test_with_the_switch_but_auto_mode_off_a_group_draft_waits_for_the_review_switch(clock, tmp_path, how):
+    b = lifted(clock, tmp_path, auto=False, **({"prm_night_auto_hours": "00:00-23:59"} if how == "night" else {}))
+    try:
+        if how == "gate":
+            b.prm.store.set_gate("faq", "auto", clock.now)
+        assert b.prm._hand_hold(GROUP) == GROUPS_REVIEW_HELD
+        meta, packet = her_line(b)
+        assert "night" not in meta
+        waits(b, packet)
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_a_shipping_notice_approved_by_its_gate_waits_once_auto_mode_is_off(clock,
+                                                                                                          tmp_path):
+    """The hold is decided when the notice goes too (``_held_by_hand_group``, 自动模式 read then): approved by its gate,
+    自动模式 switched off before the sender thread's round: back to 待审批 for the review switch, as before."""
+    b = lifted(clock, tmp_path)
+    try:
+        b.prm.store.set_gate("shipping_notice", "auto", clock.now)
+        deal_id = b.prm.store.boss_group(GROUP)["deal_id"]
+        out = b.prm.deal_action("shipment", {"deal_id": deal_id, "carrier": "顺丰", "waybill": "SF1234567890"})
+        assert b.prm.set_auto_mode(False)["ok"]
+        assert b.prm.send_approved() == 0 and b.texts == []
+        waits(b, b.prm.store.packet(out["packet"]))
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_a_group_nobody_confirmed_still_waits_for_that(clock, tmp_path):
+    b = auto_setup(clock, tmp_path, prm_linked_groups_auto="on", prm_groups_review="on", prm_auto_mode_groups="on")
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        b.prm.boss_groups.auto_scan()
+        assert b.prm._hand_hold(HAND) == AUTO_UNCONFIRMED_HELD           # (the review switch is no reason now)
+        meta, packet = her_line(b, chat=HAND)
+        assert "night" not in meta
+        assert (packet["status"], packet["meta"]["hold"], packet["meta"]["night_held"]) == (
+            "pending", AUTO_UNCONFIRMED_HELD, AUTO_UNCONFIRMED_HELD)
+        assert b.prm.send_approved() == 0 and [c for c, _ in b.texts if c == HAND] == []   # (the admin was told)
+        # confirmed: its drafts go by 自动模式 (PRM_LINKED_GROUPS_AUTO on), and the answer says so in a few words
+        b.prm.decide(packet["id"], "drop")
+        answer = b.say("确认接群 小美合作对接群")
+        assert "在「待审批」里等你看（「群里的话都先审」开着），自动模式开着时照自动模式发" in answer
+        _, packet = her_line(b, "还在吗", chat=HAND)
+        assert (packet["status"], packet["route"]) == ("approved", "night")
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("auto_link", [False, True])
+def test_with_the_switch_and_auto_mode_a_group_linked_by_hand_goes_only_with_prm_linked_groups_auto(clock, tmp_path,
+                                                                                                   auto_link):
+    from src.prm.service import HAND_GROUP_HELD
+
+    b = link_setup(clock, tmp_path, prm_groups_review="on", prm_auto_mode_groups="on",
+                   **({"prm_linked_groups_auto": "on"} if auto_link else {}))
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        answer = linked(b, member=1)
+        assert ("自动模式开着时照自动模式发；接群这一刻她在等的那几句的草稿在「待审批」里等你看" in answer) is auto_link
+        assert "在「待审批」里等你看（「群里的话都先审」开着）" in answer
+        _, packet = her_line(b, chat=HAND)
+        if auto_link:
+            assert (packet["status"], packet["route"]) == ("approved", "night")
+            return
+        assert (packet["status"], packet["meta"]["night_held"]) == ("pending", HAND_GROUP_HELD)
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_her_sides_line_goes_like_her_own_though_the_review_switch_is_on(clock, tmp_path):
+    from test_prm_group_her_side import BD
+
+    b = lifted(clock, tmp_path, prm_group_her_side="on")
+    try:
+        b.backend.groups[GROUP]["members"].append(BD)
+        b.clock.now += 30
+        b.prm.handle(gmsg(b, "帽子到了，上一下链接", sender=BD))
+        job = job_of(b, GROUP)
+        assert "〔她那边的人〕帽子到了" in job["text"] and json.loads(job["meta"])["night"]["auto"] is True
+        packet = writes(b, job["id"])
+        assert (packet["status"], packet["route"]) == ("approved", "night") and "hold" not in packet["meta"]
+        assert b.prm.send_approved() == 1 and b.texts == [(GROUP, REPLY)]
+    finally:
+        stop(b)
