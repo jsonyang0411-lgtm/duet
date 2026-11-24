@@ -534,9 +534,16 @@ Windows 上：`.env` 里 `PRM_HANDCARDS=on`（控制台「合作单」页下面�
   "cli_timeout_sec": 60, "match_timeout_sec": 120, "sheet_timeout_sec": 180,
   "budget_sec": 120, "gate_budget_sec": 240, "breaker_min": 10,
   "photo_min_score": 1.10, "photo_min_margin": 0.02, "colour_max_de": 15, "colour_min_gap": 3,
-  "stock": true, "stock_low": 3
+  "stock": true, "stock_low": 3, "model_pick": false
 }
 ```
+
+**模型比图**（`draft_context.model_pick`，默认 `false`；2026-11-24）：帽子图库现在很严（只在约 99.7% 对的时候才说「有把握」），说得少了。打开以后，任务里她的图（还有她或她那边的人发的聊天记录里的图；老板、我们发的从不）图库没说「有把握」、又排出了至少 2 款的，worker 把她的图和图库排的前 10 款的图（每款一张：`<hat_index>/entries.json` 里这款的 `main`，没有就第一张 `shop`、再没有就第一张 `sku`；路径在这台电脑上不在时到 `<hat_index>/images/<文件名>` 找）一起问 DeepSeek 是哪一款。一次比图是两个 HTTPS 请求（`https://api.deepseek.com/chat/completions`，OpenAI 的格式，模型是 `prm_provider.small_model`，`thinking` 关、`max_tokens` 300、`temperature` 0），两次候选的顺序不一样，每张图缩到短边 320 px 的 JPEG，只认严格的 JSON `{"pick": n, …}`（0 = 哪款都不是）；提示词和读答复照 `hat-index-next/ds_compare.py`。
+
+- 两次选的同一款：`<photo_matches>` 里那张图下面多一行「模型比图（把这张图和最像的 10 款的图放在一起比）：两次都选了款 <款号>「名字」（图库里排第 N，只是第一猜测）：颜色 编码（…）」；两次不一样写「两次选的不一样（款 …、款 …），只是参考」；两次都说不是、出错、超时、答复读不懂都没有这一行（出错的只记一行日志，下一份任务再问）。图库那一行的结论不变。比过的（两次都说不是也算）记在她的照片记忆里，同一张图以后不再问。
+- 规则多一行（`PICK_RULE`，只在开着时）：两次都选的那款可以在 reason 里当第一猜测告诉运营，她要寄样时也可以写进 `jst.sample_order`；对图那一步照样扣着它（「对图没把握（模型比图挑的，图库没把握）」，`photo_hats` 的 `why` 也是这句；图库对款有把握、只是颜色没把握的图，扣着的原因照旧写「颜色没比过」「同款别的颜色」，那些说得更清楚），扣着的对图单左边放的就是比图用的那张她的图，运营看过点「对过图了」（或微信里「对过图 N」）以后自动重新预览才能建。回她的话里不当成定了，`needs_attention` 设成 true。两次不一样的只在 reason 里列出来。为什么只是猜测：2026-11-24 量过，正确的那款在这 10 款里时它 40 次选对 37–40 次，可那款不在里面时它几乎总是硬选一款还说有把握。
+- 只在 `prm_provider` 打开、它的 `base_url` 的主机是 `api.deepseek.com`、密钥文件读得了（0600）、worker 的 Python 有 Pillow 时才用；不然 worker 每次启动在日志里写一行 WARNING（`draft_context.model_pick is on but not used: …`），`--check` 的 `model pick (draft_context.model_pick): …` 那一行写 `off` / `on: …` / `ON BUT NOT USED: <为什么>`（从不打印密钥）。关着（不写、`false`，或者开着却用不了）时提示、`<photo_matches>`、草稿、帽子图库的命令（`--top 8`）都和以前一字不差；开着时图库排前 10 款（`--top 10`）。
+- 多花的：每张没把握的图 2 个请求，一个请求 1 张她的图加最多 10 张款图（一张 320 px 的图约 190 个 token，一个请求约 2.3k token），不思考时一个约 1 秒；一份任务最多比 4 张图（8 个请求），一个请求最多 20 秒，都算在 `budget_sec` 里，剩不到 8 秒就不再比。只发她的图和我们自己图库的图，不经代理；密钥只放在请求的 Authorization 头里，不进日志、提示、草稿、任务结果。
 
 `draft_context` 里用不了的值（不是数、不在范围里、`stock` 不是 true / false、路径不是一行字、拼错的键）用默认值，worker 每次启动在日志里说一次是哪个键、写的什么（「draft context: config.json 的 draft_context.budget_sec 是 "120"，不能用…」）。
 
