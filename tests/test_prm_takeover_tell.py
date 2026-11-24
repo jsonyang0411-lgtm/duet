@@ -50,7 +50,7 @@ def line(count, at, *, command=False, name=NAME):
     back = f"要机器人接着起草：回「副驾驶 {name}」" if command else "要机器人接着起草：在控制台这张合作单上点「恢复副驾驶」"
     return (f"{name} 在人工接管期间说了话（{count} 句，最新一句 {hm(at)}），机器人没有起草。\n"
             f"· {back}\n"
-            "· 你自己回她：不用管这条")
+            "· 你自己回她、或者先放着：不用管这条（接管到期后机器人起草一份，等你看过才发）")
 
 
 def private(clock, tmp_path, on=True, name=NAME, **prm):
@@ -414,20 +414,57 @@ def test_a_takeover_that_runs_out_drafts_her_unanswered_lines_once(clock, tmp_pa
         stop(b)
 
 
-def test_the_drafts_of_those_lines_go_like_any_message_of_hers(clock, tmp_path):
-    """From then on her lines are a message of hers: the gates (faq earned auto: it goes out by itself)."""
-    b = private(clock, tmp_path)
+def test_the_draft_at_the_end_always_waits_for_a_person(clock, tmp_path):
+    """The takeover ran out by the clock, nobody asked for this draft (the operator may have left her lines on purpose,
+    2026-11-24): it waits for a person whatever the gate (faq earned auto) and 自动模式 say, its card says why, the job is
+    not told it may go by itself, no 「稍等」 follows; a person's 发送 sends it once."""
+    b = private(clock, tmp_path, prm_holding_min=10)
     try:
+        b.prm.store.set_gate("faq", "auto", b.clock.now)
+        b.prm.set_auto_mode(True)
         hand(b)
         b.clock.now += 30
         her(b, "你们家帽子多少钱")
         b.clock.now = deal(b)["mode_until"] + 1
         tick(b)
+        [job] = jobs(b)
+        meta = meta_of(job)
+        assert meta["takeover_end"] is True and meta["takeover_lines"] == 1 and "night" not in meta
+        took = b.worker_takes()
+        b.finish(took["id"], draft(message_kind="faq", reply_draft="两三百的都有，我发您看看", slots={},
+                                   stage_proposal="", reason="kb/合作政策.md"))
+        packet = b.prm.store.packet_for_job(took["id"])
+        assert packet["status"] == "pending" and packet["route"] == "review"
+        assert packet["meta"]["hold"] == tt.END_HELD
+        sent = len(b.texts)
+        for _ in range(8):                                                   # 20 min: nothing by itself, no 「稍等」
+            tick(b, 150)
+        assert [t for c, t in b.texts[sent:] if c == CREATOR] == []
+        assert b.prm.decide(packet["id"], "send")["ok"]
+        tick(b)
+        assert [t for c, t in b.texts if c == CREATOR].count("两三百的都有，我发您看看") == 1
+    finally:
+        stop(b)
+
+
+def test_the_draft_a_person_asked_for_by_switching_back_goes_like_any_message_of_hers(clock, tmp_path):
+    """The console's 恢复副驾驶 (or 「副驾驶 名字」) asked for the draft of her lines: the gates as for any message of hers
+    (faq earned auto: it goes out by itself); no ``takeover_end`` in its job."""
+    b = private(clock, tmp_path)
+    try:
         b.prm.store.set_gate("faq", "auto", b.clock.now)
-        job = b.worker_takes()
-        b.finish(job["id"], draft(message_kind="faq", reply_draft="两三百的都有，我发您看看", slots={},
-                                  stage_proposal="", reason="kb/合作政策.md"))
-        packet = b.prm.store.packet_for_job(job["id"])
+        hand(b)
+        b.clock.now += 30
+        her(b, "你们家帽子多少钱")
+        b.clock.now += 600
+        assert b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "copilot"})["ok"]
+        [job] = jobs(b)
+        meta = meta_of(job)
+        assert "takeover_end" not in meta and meta["takeover_lines"] == 1
+        took = b.worker_takes()
+        b.finish(took["id"], draft(message_kind="faq", reply_draft="两三百的都有，我发您看看", slots={},
+                                   stage_proposal="", reason="kb/合作政策.md"))
+        packet = b.prm.store.packet_for_job(took["id"])
         assert packet["status"] == "approved" and packet["route"] == "auto"
         tick(b)
         assert (CREATOR, "两三百的都有，我发您看看") in b.texts

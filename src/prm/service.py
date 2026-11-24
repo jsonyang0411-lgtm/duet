@@ -1118,7 +1118,7 @@ BOSS_ASK_ACK_GAP_SEC = 600
 BOSS_ASK_ACK_LATE_SEC = 120
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
 SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD,
-               BOSS_ASK_HELD)
+               BOSS_ASK_HELD, takeover_tell.END_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -3081,8 +3081,12 @@ class PrmService:
         creator's whom a group the scan linked with no registered creator in it hangs on and nobody confirmed that group
         yet (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: ``BossGroups.hook_unconfirmed``, ALL_HOOK_HELD); else never.
         PRM_AUTO_MODE_GROUPS on and 自动模式 on (``_auto_lifts``; ``auto_on``: the switch as the caller's judgement read
-        it): PRM_GROUPS_REVIEW is no reason; every other reason holds as ever."""
+        it): PRM_GROUPS_REVIEW is no reason; every other reason holds as ever.  Any chat: the job of her lines a
+        takeover that ran out left unanswered (PRM_TAKEOVER_TELL, ``meta.takeover_end``: ``takeover_tell.END_HELD``;
+        the operator may have left them on purpose)."""
         chat = str(chat_id or "")
+        if isinstance(meta, dict) and meta.get(takeover_tell.END) is True:
+            return takeover_tell.END_HELD              # (人工接管到期补起草的: a person decides, whatever the chat)
         if self._groups_review and chat.endswith("@chatroom") and not self._auto_lifts(auto_on):
             return GROUPS_REVIEW_HELD
         if not chat.endswith("@chatroom"):
@@ -4373,12 +4377,15 @@ class PrmService:
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
                 boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True,
-                record: Optional[list] = None, words: Optional[dict] = None, recorded: tuple = ()) -> None:
+                record: Optional[list] = None, words: Optional[dict] = None, recorded: tuple = (),
+                held_end: bool = False) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
         out of date, the deal hears of the message, the job is made or joined.  ``recorded`` (人工接管期间她说话时提醒管理员,
         ``sweep_takeover_ends``; ``line`` None): the events of her lines recorded while a person had the deal, whose
         takeover ran out unanswered: their texts (masked and stamped when recorded) are the job's text, the rest of the
-        backlog its ``meta.history``, a job of its own (as her next message's would have been, with her line in it).
+        backlog its ``meta.history``, a job of its own (as her next message's would have been, with her line in it;
+        ``meta.takeover_lines``: how many, no 「稍等」 for it).  ``held_end``: the takeover ran out by the clock (nobody
+        asked for this job): ``meta.takeover_end``, its draft waits for a person (``_hand_hold``).
         ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
         registered, one job of their own that waits for a person.  ``group``: she wrote in a 老板拉的群 the bot
@@ -4455,6 +4462,9 @@ class PrmService:
         if recorded:                                   # (her lines are the text: not told twice)
             told_ids = {int(ev["id"]) for ev in recorded}
             backlog = [ev for ev in backlog if int(ev["id"]) not in told_ids]
+            meta[takeover_tell.LINES] = len(recorded)  # (lines that old: no 「稍等」, ``send_holding_replies``)
+            if held_end:
+                meta[takeover_tell.END] = True         # (nobody asked for it: its draft waits, ``_hand_hold``)
         if unheard:
             have = {int(ev["id"]) for ev in backlog}
             backlog = sorted([*backlog, *(ev for ev in unheard if int(ev["id"]) not in have)],
@@ -5780,6 +5790,8 @@ class PrmService:
             packet_meta[OPENING] = True                # (the console's tag; no holding reply for it)
         if isinstance(meta.get(HUOPAN), dict):
             packet_meta[HUOPAN] = True                 # (the console's tag)
+        if meta.get(takeover_tell.LINES):
+            packet_meta[takeover_tell.LINES] = True    # (her lines of a takeover, drafted late: no holding reply)
         if isinstance(meta.get(SITE_LINK), dict):
             packet_meta[SITE_LINK] = True              # (选款链接: the console's tag; no holding reply for it)
         if cards is not None:                          # 直播手卡: the console's tag, the operator's note on the cards
@@ -8637,7 +8649,7 @@ class PrmService:
                                 "not running); her %d line(s) go with her next message", deal_id, (ended - until) / 60,
                                 len(lines))
                 return False
-            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, until))
+            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, until), held=True)
         if drafted:
             logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out with %d line(s) of hers unanswered; drafted",
                         deal_id, drafted)
@@ -8662,13 +8674,14 @@ class PrmService:
                         "unanswered; drafted", deal_id, drafted)
         return drafted
 
-    def _draft_takeover_lines(self, deal: dict, party: dict, now: float, said_key) -> int:
+    def _draft_takeover_lines(self, deal: dict, party: dict, now: float, said_key, held: bool = False) -> int:
         """(under ``_handle_lock``; the deal copilot again) her lines recorded in a takeover and not answered
         (``unanswered``: none after the operator's latest line; no reply draft sent to her chat since the newest of them):
         one draft job of them (``_submit`` with ``recorded``: her lines of the chat she wrote in last; that chat a group no
         longer linked to her: none).  Lines recorded before the switch was on (no ``chat`` kept) of a creator with a group:
-        none (where she said them is not known; ``said_key`` says so once in the log).  Returns how many lines the job
-        has, 0 for no job."""
+        none (where she said them is not known; ``said_key`` says so once in the log).  ``held``: the takeover ran out
+        by the clock, so the job's draft waits for a person (``takeover_tell.END``); a person's switch back asked for
+        it and it goes like any message of hers.  Returns how many lines the job has, 0 for no job."""
         deal_id = int(deal["id"])
         lines = takeover_tell.unanswered(self._store.backlog(deal_id))
         if not lines:
@@ -8693,7 +8706,7 @@ class PrmService:
                 return 0
         side = any(HER_SIDE_MARK in str((ev.get("detail") or {}).get("text") or "") for ev in mine)
         self._submit(party, chat, None, (), max(map(takeover_tell.written, mine)), 0.0, False, now, group=row,
-                     side=side, recorded=tuple(mine))
+                     side=side, recorded=tuple(mine), held_end=held)
         return len(mine)
 
     def sweep_owed_steps(self) -> int:
@@ -10714,6 +10727,8 @@ class PrmService:
                 continue                               # 老板拉的群: no 「稍等」 in a group (the boss reads it too)
             if self.boss_groups.hook_unconfirmed(str(packet.get("chat_id") or "")):
                 continue                               # (PRM_GROUPS_AUTO_ALL: nothing by itself before a person confirms)
+            if (packet.get("meta") or {}).get(takeover_tell.LINES):
+                continue                               # (人工接管提醒: her lines of a takeover, drafted late: none)
             if self._opening_auto_sec and "auto_at" in (packet.get("meta") or {}) and not packet["needs_attention"]:
                 continue                               # our first line goes out by itself soon (send_due_openings)
             if now - float(packet["created_at"]) < self._holding_sec:

@@ -28,9 +28,10 @@ With the switch on:
    next message, as before) while lines of hers recorded in it are unanswered (her ``creator_message`` events in the
    backlog after its latest ``operator_message``, no draft reply sent to that chat since the latest of them): one draft
    job, the same her next message would have made: her lines of the chat she wrote in last as the text, the rest of the
-   backlog (the takeover's records) in ``meta.history``; from then on handled like any message of hers.  Once: the job
-   takes the backlog.  A person who switches the deal back to copilot from 人工接管 (the console's 恢复副驾驶, the admin's
-   「副驾驶 <称呼>」 / 「恢复副驾驶 <称呼>」) gets the same job at once (``PrmService._switched_back``, from ``deal_action``;
+   backlog (the takeover's records) in ``meta.history``.  Its draft always waits for a person (END, END_HELD: the
+   operator may have left her lines on purpose; no 「稍等」 either).  Once: the job takes the backlog.  A person who switches the deal back to copilot from 人工接管 (the console's 恢复副驾驶, the admin's
+   「副驾驶 <称呼>」 / 「恢复副驾驶 <称呼>」) gets the same job at once, handled like any message of hers (the person asked
+   for it: the gates, the 下班时段, 自动模式; ``PrmService._switched_back``, from ``deal_action``;
    the command's answer then ends with ``admin_commands.TAKEOVER_LINES_TEXT``, the console's says nothing new), and the
    end's sweep finds nothing left (a person's ``mode`` event, the backlog taken).
 
@@ -69,7 +70,16 @@ ENDS_SEC = 15                         # the takeovers that ran out are looked fo
 HEAD = "{name} 在人工接管期间说了话（{count} 句，最新一句 {at}），机器人没有起草。"
 BACK = "要机器人接着起草：回「副驾驶 {name}」"
 BACK_CONSOLE = "要机器人接着起草：在控制台这张合作单上点「恢复副驾驶」"
-SELF = "你自己回她：不用管这条"
+SELF = "你自己回她、或者先放着：不用管这条（接管到期后机器人起草一份，等你看过才发）"
+# The draft of her recorded lines (part 2).  Both jobs say in their meta how many of her recorded lines their text is
+# (LINES: no 「稍等」 for lines that old, ``PrmService.send_holding_replies``).  The one a takeover's END makes (by the
+# clock, nobody asked for it) also says END, and its draft always waits for a person (``PrmService._hand_hold``:
+# END_HELD, on its card and in its notification, whatever the gates, the 下班时段 or 自动模式 say): the operator may have
+# left her lines unanswered on purpose (2026-11-24), so nothing goes to her by itself after a takeover.  The one a
+# person's switch back makes was asked for: it goes like any message of hers.
+LINES = "takeover_lines"
+END = "takeover_end"
+END_HELD = "人工接管到期补起草的（她接管期间说的话一直没人回）：这份草稿等你看过再发"
 
 
 def switch_on(config) -> bool:

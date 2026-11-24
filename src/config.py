@@ -625,7 +625,7 @@ class BotConfig:
     # after a hand-typed reply, one creator's four lines sat there unseen): "on": while her deal is in 人工接管 and she (or
     # her side in a group, when PRM_GROUP_HER_SIDE counts them) writes, the admin's own chat gets one line for that deal
     # (how many lines, when the latest; never her words), once per takeover; and when the takeover runs out by the clock
-    # while lines of hers from it are unanswered, one draft job of them (handled like any message of hers).  Not on the
+    # while lines of hers from it are unanswered, one draft job of them (its draft always waits for a person: she may have been left unanswered on purpose).  Not on the
     # Mac's edge side; the line only with an admin's own chat.  "off" (the default): nothing of it.
     prm_takeover_tell: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot

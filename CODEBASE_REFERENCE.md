@@ -1769,7 +1769,7 @@ worker（`tools/claude_relay/worker.py`）里接上的：`_load_sample_site()` �
 | 名称 | 描述 | 返回值 |
 |---|---|---|
 | `switch_on(config)` | `prm_takeover_tell` 是 on、不是 `WECHAT_BACKEND=edge`（配置对象上没有：关）；`BossGroups.__init__` 也用它决定重启后留不留 `TAG` 的排队行 | `bool` |
-| `tell_text(name, count, at, command)` | 管理员私聊里那一句（`service.notice_lines` 的排法）：「<称呼> 在人工接管期间说了话（N 句，最新一句 HH:MM），机器人没有起草。」「· 要机器人接着起草：回「副驾驶 <称呼>」」（`command` 假：「…在控制台这张合作单上点「恢复副驾驶」」）「· 你自己回她：不用管这条」 | `str` |
+| `tell_text(name, count, at, command)` | 管理员私聊里那一句（`service.notice_lines` 的排法）：「<称呼> 在人工接管期间说了话（N 句，最新一句 HH:MM），机器人没有起草。」「· 要机器人接着起草：回「副驾驶 <称呼>」」（`command` 假：「…在控制台这张合作单上点「恢复副驾驶」」）「· 你自己回她、或者先放着：不用管这条（接管到期后机器人起草一份，等你看过才发）」 | `str` |
 | `unanswered(backlog)` | 合作单待告诉下一份草稿的记录（`PrmStore.backlog`，旧的在前）里最新一句运营的话以后她的话（`creator_message`，不要 `missed`、`boss`） | `list` |
 | `written(ev)` / `chat_of(ev, default)` / `of_chat(lines, default)` | 那一句写的时间（事件的 `at`，没有就是记下的时间）/ 在哪个聊天（`chat`，没有就是她的私聊）/ 她最新一句的聊天和她在那里的几句（私聊的话从不成群任务的字） | `float` / `str` / `tuple` |
 | `until_of(events)` | 最近一次接管到什么时候（最新的 `takeover` 事件，或者转成 `human` 的 `mode` 事件的 `until`） | `float \| None` |
@@ -1788,7 +1788,7 @@ worker（`tools/claude_relay/worker.py`）里接上的：`_load_sample_site()` �
 | `PrmService.sweep_takeover_ends()` | 开着时每 `ENDS_SEC`：过了 `mode_until` 还是 `human` 的合作单，和最近 `EXPIRY_LATE_SEC` 里有 `mode_expired` 的合作单，各看一次（`_takeover_ended`）；出错只记日志 | `int`（起草了几份） |
 | `PrmService._takeover_ended(deal_id, now)` | 在 `_handle_lock` 里：还是 `human` 的先转回副驾驶（`_mode`，记「人工接管到期」）；已经是副驾驶的只认最新的模式事件是 `mode_expired`（人切回的在 `_switched_back` 里已经起草过了）；她停用了、到期以后过了 `EXPIRY_LATE_SEC` 才看到（机器人停过：留给她下一句，日志说一次）不起草；不然 `_draft_takeover_lines` | `bool` |
 | `PrmService._switched_back(deal_id, now)` | `deal_action` 在开关开着、合作单从人工接管切回副驾驶（控制台的恢复副驾驶、管理员的「副驾驶 名字」）以后调：马上 `_draft_takeover_lines`；`deal_action` 的回答多 `takeover_lines`（几句，起草了才有），`DealCommands._back` 的回答多 `TAKEOVER_LINES_TEXT`「；她接管期间说的 N 句这就起草」 | `int` |
-| `PrmService._draft_takeover_lines(deal, party, now, said_key)` | 在 `_handle_lock` 里：她没人回的接管期间的话（`unanswered`）；那以后给她那个聊天发过回复草稿、那个群不再接给她、开关打开以前记的话而她有群：不起草；不然 `_submit(…, recorded=她那个聊天的几句)` | `int`（几句，0 = 没起草） |
+| `PrmService._draft_takeover_lines(deal, party, now, said_key, held=False)` | （`held`：到期那一路是真，任务带 `meta.takeover_end`，草稿经 `_hand_hold` 一律等人（`takeover_tell.END_HELD`，进 `SHOWN_HOLDS`：卡片和微信里的通知写它、任务没有 `meta.night`）；人切回副驾驶那一路是假，照她别的话走门槛。两路的任务都带 `meta.takeover_lines`（几句），草稿的 meta 带它，`send_holding_replies` 见到就不回「稍等」。运营可能是故意先不回的，2026-11-24）在 `_handle_lock` 里：她没人回的接管期间的话（`unanswered`）；那以后给她那个聊天发过回复草稿、那个群不再接给她、开关打开以前记的话而她有群：不起草；不然 `_submit(…, recorded=她那个聊天的几句)` | `int`（几句，0 = 没起草） |
 | `PrmService._submit(…, recorded=())` | `recorded`：她那几句的事件，文字就是任务的字（记下时已经打码、带时间），从 `meta.history` 里去掉（其余接管记录照旧在里面），一定是新的任务，最近原话（`PRM_DRAFT_RECENT_CHAT`）从她第一句以前算 | — |
 | `PrmService._recorded_for_a_person(…, late=False)` | 多了 `late`（`_take` 给，新好友补交的给 True）；开着时事件多 `TakeoverTell.detail` 的键，人工接管时调 `heard` | `bool` |
 | `DealCommands.finds(name, party_id)`（`src/prm/admin_commands.py`） | 打「副驾驶 <name>」能不能找到她：开关开着、名字 2–20 个字、她在用的合作单在 `_find` 的整名里（或者名字的一部分、又没有停用的人整名对上） | `bool` |
