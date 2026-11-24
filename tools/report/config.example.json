@@ -14,6 +14,8 @@
   "_followup_warn_days": "寄样后跟进：签收后第几天还没出单就「该问一句」（1–89，要比下面那个小）",
   "followup_return_days": 45,
   "_followup_return_days": "签收后第几天还没出单就「该退样」（2–90；老板 2026-11-24 定的是 45 天）。出单看两个平台「近 7 天」的销量，每周记在 dest 的 followup-state.json",
+  "jst_max_pages": 5,
+  "_jst_max_pages": "寄样后跟进读聚水潭这个子账号的寄样单（jst samples --mine，只读）最多读几页（1–20）：每页是公司最新的 100 张（待发货、已发货、已签收）里这个子账号跟进的达人的；要 worker 的 config.json 的 platforms 里配了 jst 和 jst_expect_uid，没配就只有机器人自己知道的",
   "cli_lock_wait_seconds": 600,
   "_cli_lock_wait_seconds": "平台命令行的锁（和 worker 同一把）最多等几秒",
   "dy_max_pages": 30,

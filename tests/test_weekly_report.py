@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from platform_fakes import jst_mine
 
 from src.prm.store import APPROVED, DROPPED, FAILED, NO_REPLY, PENDING, SENT, SUPERSEDED, PrmStore
 
@@ -38,6 +39,7 @@ IN = T0 + timedelta(days=2, hours=10)                      # a Wednesday of the 
 BEFORE = T0 - timedelta(seconds=1)
 LAST = T1 - timedelta(seconds=1)
 SHOP = "7700112233"
+JST_SUB = "900012"                                          # the 聚水潭 sub-account the worker's config checks (79)
 
 
 def ts(moment: datetime) -> float:
@@ -62,7 +64,7 @@ class World:
         self.store = PrmStore(self.db_path)
         self.dest = tmp_path / "reports"
         self.clis = {}
-        for name, cli in (("dy", "bin/dy.mjs"), ("xhs", "bin/xhs.mjs")):
+        for name, cli in (("dy", "bin/dy.mjs"), ("xhs", "bin/xhs.mjs"), ("jst", "bin/jst.mjs")):
             folder = tmp_path / f"{name}-engineering"
             (folder / "bin").mkdir(parents=True)
             (folder / cli).write_text("// a stand-in: never run\n", encoding="utf-8")
@@ -72,11 +74,13 @@ class World:
         self.write_worker()
         self.told = []
 
-    def write_worker(self, platforms=None, **over):
+    def write_worker(self, platforms=None, jst=False, **over):
         settings = {"relay_url": "http://127.0.0.1:9", "token": self.token,
                     "platforms": platforms if platforms is not None else {
                         "node_bin": sys.executable, "dy": str(self.clis["dy"]), "xhs": str(self.clis["xhs"]),
                         "dy_expect_shop_id": SHOP}}
+        if jst:                                                  # (聚水潭: only when a test asks for it)
+            settings["platforms"].update(jst=str(self.clis["jst"]), jst_expect_uid=JST_SUB)
         settings.update(over)
         self.worker.write_text(json.dumps(settings), encoding="utf-8")
 
@@ -201,17 +205,24 @@ def xhs_answer(rows):
 
 
 class FakeCli:
-    """Stands in for ``platforms.run_cli``: ``answers[platform]`` is (exit code, JSON or text, stderr)."""
+    """Stands in for ``platforms.run_cli``: ``answers[platform]`` is (exit code, JSON or text, stderr), or a list of
+    them, one a call (the last again after that); a callable answer raises or gives one."""
 
-    def __init__(self, dy=None, xhs=None):
+    def __init__(self, dy=None, xhs=None, jst=None):
         self.answers = {"dy": dy if dy is not None else (0, dy_answer([]), ""),
-                        "xhs": xhs if xhs is not None else (0, xhs_answer([]), "")}
+                        "xhs": xhs if xhs is not None else (0, xhs_answer([]), ""),
+                        "jst": jst if jst is not None else (0, jst_mine(), "")}
         self.calls = []
 
     def __call__(self, argv, cwd, *, timeout, env=None, **kw):
-        platform = "dy" if argv[1] == plat.CLI_FILES["dy"] else "xhs"
+        platform = {plat.CLI_FILES["dy"]: "dy", plat.CLI_FILES["jst"]: "jst"}.get(argv[1], "xhs")
+        n = sum(1 for c in self.calls if c["platform"] == platform)
         self.calls.append({"platform": platform, "argv": list(argv), "cwd": str(cwd), "timeout": timeout, "env": env})
-        code, body, stderr = self.answers[platform]
+        answer = self.answers[platform]
+        answer = answer[min(n, len(answer) - 1)] if isinstance(answer, list) else answer
+        if callable(answer):
+            answer = answer()
+        code, body, stderr = answer
         stdout = json.dumps(body, ensure_ascii=False) if isinstance(body, (dict, list)) else str(body)
         return plat.CliRun(argv, code, stdout, stderr, 0.1)
 
@@ -801,9 +812,10 @@ def bot_order(world, p, d, no, *, signed=None, sent=None, platform="dy", account
 
 
 def holder(world, n, name, *, account=None, **order):
-    """Creator ``n`` (deal #n when made in order) with one bot sample order; her 抖音号 ``fu_dy_<n>`` unless given."""
+    """Creator ``n`` (deal #n when made in order) with one bot sample order ``YP5<n, 5 digits>`` (聚水潭's order numbers
+    have 6 characters or more after YP); her 抖音号 ``fu_dy_<n>`` unless given."""
     p, d = party(world.store, n, BEFORE - timedelta(days=120), name=name)
-    bot_order(world, p, d, f"YP5{n:04d}", account=account if account is not None else f"fu_dy_{n:02d}", **order)
+    bot_order(world, p, d, f"YP5{n:05d}", account=account if account is not None else f"fu_dy_{n:02d}", **order)
     return p, d
 
 
@@ -1245,11 +1257,261 @@ def test_followup_leaves_every_other_section_as_it_was_and_the_platforms_run_onc
     empty = World(world.root / "empty")
     try:
         s = section(build(empty, sections=["followup"])[0], "followup")
-        assert s.ok and s.md == ["- 现在没有达人拿着我们的样品（机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）"]
+        assert s.ok and s.md == ["- 现在没有达人拿着我们的样品（机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）",
+                                 "- 聚水潭的寄样单这次没读到（这台电脑没配聚水潭命令行（worker 的 config.json 的 "
+                                 "platforms.jst））：下面只有机器人自己知道的"]
         assert s.source == "" and s.lines == []
         assert "## 1. 寄样后跟进\n\n- 现在没有达人拿着我们的样品" in weekly.markdown([s], period, NOW)
     finally:
         empty.store.close()
+
+
+# ── 寄样后跟进 from 聚水潭 itself (2026-11-24, second round) ────────────────
+# The first real table had 3 creators, 聚水潭 20 sample orders of the sub-account: most are made by hand for creators
+# the bot does not know.  Rows below have the shape of `jst samples --mine` (tests/platform_fakes.py, projectSample:
+# no receiver); every nickname, number, id and waybill is made up.
+
+def jt(moment):
+    """A time as 聚水潭 writes it (Beijing time text)."""
+    return moment.astimezone(BJT).strftime("%Y-%m-%d %H:%M:%S") if moment is not None else None
+
+
+def jst_row(order, nick, no, *, platform="DY", status="SIGNED", sent=None, signed=None, applied=None, bills=("SF1",),
+            daren="D100", reject=None):
+    applied = applied or (sent or signed) - timedelta(days=2)
+    return {"orderNo": order, "status": status, "orderType": "SALES_APPLY", "platform": platform,
+            "applyTime": jt(applied), "sendTime": jt(sent), "signTime": jt(signed),
+            "daren": {"darenId": daren, "platform": platform, "platformNo": no, "nickName": nick},
+            "shop": {"shopId": "30000001", "shopName": "测试抖店"},
+            "items": [{"itemCode": "T100-RED-M", "styleCode": "T100", "name": "测试帽子", "sku": "红色/M", "count": 1,
+                       "sent": 1, "signed": 1 if status == "SIGNED" else 0, "price": 1, "status": status}],
+            "totalCount": 1,
+            "erpOrders": [{"erpOrderNo": f"E{n}", "logisticsCompany": "顺丰", "logisticsNo": b, "sendTime": jt(sent)}
+                          for n, b in enumerate(bills)],
+            "rejectReason": reject}
+
+
+def jst_world(world):
+    """The 20-orders case in small: one registered creator (her bot order is in 聚水潭 too), unregistered ones on 抖音 and
+    小红书, one who sold, an offline (SELF) one, one only partly sent; deleted, rejected and waiting orders."""
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10), "xhs": weeks_before(10)})
+    holder(world, 1, "测试登记的微信名", sent=day(52), account="fu_dy_01")
+    rows = [
+        jst_row("YP500001", "测试聚水潭里的她", "FU_DY_01", sent=day(52), signed=day(48)),        # (the bot's order: one)
+        jst_row("YP6000202", "测试没登记甲", "jst_dy_02", sent=day(50), signed=day(47), bills=("SF2000021", "SF2000022")),
+        jst_row("YP6000201", "测试没登记甲", "jst_dy_02", sent=day(63), signed=day(60)),
+        jst_row("YP6000300", "测试没登记乙", "77000003", platform="XHS", sent=day(38), signed=day(35)),
+        jst_row("YP6000400", "测试没登记丙", "jst_dy_04", sent=day(43), signed=day(40)),
+        jst_row("YP6000500", "测试工作室", "", platform="SELF", sent=day(53), signed=day(50), daren="D500"),
+        jst_row("YP6000600", "测试先发了一包", "jst_dy_06", status="WAITING_SEND", sent=day(10), bills=("SF2000061", "")),
+        jst_row("YP6000700", "测试删了的", "jst_dy_07", status="DELETED", sent=day(30)),
+        jst_row("YP6000800", "测试驳回的", "jst_dy_08", status="WAITING_SEND", applied=day(20), bills=(),
+                reject="测试原因"),
+        jst_row("YP6000900", "测试还没发的", "jst_dy_09", status="WAITING_SEND", applied=day(5), bills=()),
+    ]
+    cli = FakeCli(jst=(0, jst_mine(*rows), ""), dy=(0, dy_answer([dy_row(0, "测试没登记丙", "JST_DY_04", 8800, 1, 0)]), ""))
+    return rows, cli
+
+
+def test_followup_lists_every_creator_jst_sent_samples_to_registered_or_not(world):
+    """聚水潭's own sample orders of this sub-account are the first source: one row a creator (platform + number), her
+    several orders one row (an order in two packages is one order), registered ones with their deal number and the others
+    「未登记」, an offline (SELF) creator 不知道 with its reason; deleted, rejected and not-yet-sent orders left out; sales
+    matched by her number whether she is registered or not; the summary says how many are not in the bot."""
+    rows, cli = jst_world(world)
+    s, ctx = followup(world, runner=cli)
+    names = {r["name"]: r for r in s.data["rows"]}
+    assert [(r["name"], r["state"]) for r in s.data["rows"]] == [
+        ("测试聚水潭里的她", "该退样"), ("测试没登记甲", "该退样"), ("测试没登记乙", "该问一句"), ("测试工作室", "不知道"),
+        ("测试先发了一包", "正常"), ("测试没登记丙", "已出单")]
+    assert s.data["held"] == 6 and s.data["unregistered"] == 5
+    assert s.md[0] == ("- 拿着我们样品的 **6** 位（其中 5 位没在机器人里登记）：该退样 **2**、该问一句 **1**、不知道 1、正常 1、"
+                       "已出单 1（签收后第 30 天该问一句、第 45 天该退样；天数算到 11-16 00:00）")
+    md = "\n".join(s.md)
+    assert "| 该退样 | 测试聚水潭里的她 | #1 | 抖音 | 1 | 09-29 | 48 天 | 11-13 | 没有 |  |" in md   # (聚水潭's signTime)
+    assert "| 该退样 | 测试没登记甲 | 未登记 | 抖音 | 2 | 09-30 | 47 天 | 11-14 | 没有 |  |" in md
+    assert "| 该问一句 | 测试没登记乙 | 未登记 | 小红书 | 1 | 10-12 | 35 天 | 11-26 | 没有 |  |" in md
+    assert "| 不知道 | 测试工作室 | 未登记 | 线下 | 1 | 09-27 | 50 天 | 11-11 | 没看到 | 线下单：没有平台号，出单读不到 |" in md
+    assert ("| 正常 | 测试先发了一包 | 未登记 | 抖音 | 1 | 11-09（估） | 7 天 | 12-24 | 没有 | "
+            "签收日是估的：11-06 寄出 + 3 天 |") in md
+    assert "| 已出单 | 测试没登记丙 | 未登记 | 抖音 | 1 | 10-07 | 40 天 | 11-21 | 有（11-09～11-15） |  |" in md
+    for gone in ("测试删了的", "测试驳回的", "测试还没发的", "测试登记的微信名"):
+        assert gone not in md, gone
+    assert s.lines[0][0] == "寄样跟进：持样 6 位；该退样 2 位（测试聚水潭里的她、测试没登记甲）；该问一句 1 位（测试没登记乙）"
+    assert "jst samples --mine" in s.source and "未登记" in s.source
+    # the command lines: 聚水潭 once (read only, the sub-account checked), each shop once, never --execute
+    jst_calls = [c for c in cli.calls if c["platform"] == "jst"]
+    assert [c["platform"] for c in cli.calls] == ["jst", "dy", "xhs"]
+    assert jst_calls[0]["argv"][1:] == ["bin/jst.mjs", "samples", "--mine", "--status=WAITING_SEND,SENT,SIGNED",
+                                        "--page-size=100", f"--expect-uid={JST_SUB}"]
+    assert all("--execute" not in c["argv"] for c in cli.calls)
+    assert jst_calls[0]["cwd"] == os.path.realpath(world.clis["jst"])
+    # the unregistered creator who sold is kept in the state file by a hash of her number, never the number
+    state = ctx.followup_state
+    assert state["sold"] == {key("jst_dy_04"): [["2026-11-09", "2026-11-15"]]}
+    assert "jst_dy_04" not in json.dumps(state) and "测试" not in json.dumps(state)
+
+
+def test_followup_reads_jst_once_a_report_and_its_text_goes_out_masked(world):
+    rows, cli = jst_world(world)
+    rows[1]["daren"]["nickName"] = "小美13812345678"                    # (a phone in her 聚水潭 nickname)
+    rows[2]["daren"]["nickName"] = "小美13812345678"
+    rows[3]["daren"]["nickName"] = "抖音-77000003 微信: abc_xy12345"    # (her own 小红书号, a labelled WeChat id)
+    cli.answers["jst"] = (0, jst_mine(*rows), "")
+    code, out, err = world.run(runner=cli)
+    assert code == 0 and err == ""
+    assert [c["platform"] for c in cli.calls].count("jst") == 1
+    assert [c["platform"] for c in cli.calls].count("dy") == 1 and [c["platform"] for c in cli.calls].count("xhs") == 1
+    msg, report = world.told[-1], world.report()
+    assert "寄样跟进：持样 6 位；该退样 2 位（测试聚水潭里的她、小美〈手机〉）；该问一句 1 位（抖音-…0003 微信〈已隐去〉）" in msg
+    for text in (msg, report, (world.dest / weekly.FOLLOWUP_STATE).read_text(encoding="utf-8"), out):
+        for secret in ("13812345678", "77000003", "abc_xy12345", "jst_dy_02", "JST_DY_04", JST_SUB, "D500"):
+            assert secret not in text, secret
+    assert "| 小美〈手机〉 | 未登记 |" in report and "6/7 段读到了；没读到：邀约卡" in out      # (no invite ledger here)
+
+
+def test_followup_jst_pages_while_it_says_there_are_more(world):
+    """Up to ``jst_max_pages`` pages (each the company's newest 100), the worker's pause before each call, an empty
+    first page (nobody's order at all: 聚水潭 answers so when called too fast) asked once more after a longer pause; a
+    later page that cannot be read leaves what was read and says so; still more after the last page: said."""
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10)})
+    pages = [jst_mine(jst_row(f"YP61{n:05d}", f"测试第{n}页", f"jst_dy_p{n}", sent=day(20 + n), signed=day(17 + n)),
+                      has_next=n < 3) for n in (1, 2, 3)]
+    cli = FakeCli(jst=[(0, jst_mine(others=0), ""), *[(0, p, "") for p in pages]])
+    sleeps = []
+    cfg = weekly.load_config(str(world.config(sections=["followup"])))
+    ctx = weekly.Ctx(cfg, weekly.period_of(NOW), NOW, runner=cli, sleep=sleeps.append)
+    try:
+        s = weekly.build_section(ctx, "followup")
+    finally:
+        ctx.close()
+    assert s.ok and {r["name"] for r in s.data["rows"]} == {"测试第1页", "测试第2页", "测试第3页"}
+    argvs = [c["argv"][2:] for c in cli.calls if c["platform"] == "jst"]
+    base = ["samples", "--mine", "--status=WAITING_SEND,SENT,SIGNED", "--page-size=100", f"--expect-uid={JST_SUB}"]
+    assert argvs == [base, base, base + ["--page=2"], base + ["--page=3"]]
+    assert sleeps[:4] == [plat.PLAN_SAMPLES_GAP_SEC, plat.PLAN_SAMPLES_EMPTY_SEC, plat.PLAN_SAMPLES_GAP_SEC,
+                          plat.PLAN_SAMPLES_GAP_SEC]
+    assert not any(n.startswith("聚水潭") for n in s.data["notes"])
+    # two pages at most, and there are more: what was read, and a note
+    cli = FakeCli(jst=[(0, p, "") for p in pages])
+    s, _ = followup(world, runner=cli, jst_max_pages=2)
+    assert {r["name"] for r in s.data["rows"]} == {"测试第1页", "测试第2页"}
+    assert "- 聚水潭的寄样单只读了 2 页（jst_max_pages），更早的还有：更早寄的单这次没有" in s.md
+    # page 2 stops (login): page 1's rows stay, the note says so
+    cli = FakeCli(jst=[(0, pages[0], ""), (77, "", "[NOT_LOGGED_IN] x")])
+    s, _ = followup(world, runner=cli)
+    assert {r["name"] for r in s.data["rows"]} == {"测试第1页"}
+    assert "- 聚水潭的寄样单第 2 页没读到（平台没登录或登录失效（退出码 77））：更早的单这次没有" in s.md
+    # empty twice: 聚水潭 not read at all
+    cli = FakeCli(jst=(0, jst_mine(others=0), ""))
+    s, _ = followup(world, runner=cli)
+    assert "- 聚水潭的寄样单这次没读到（聚水潭给的寄样单列表是空的（可能是调得太快了））：下面只有机器人自己知道的" in s.md
+    assert len([c for c in cli.calls if c["platform"] == "jst"]) == 2
+    for bad, n in (({"jst_max_pages": 0}, "jst_max_pages 要是 1 到 20 的整数"), ({"jst_max_pages": 21}, None)):
+        assert world.run(config=world.config(**bad))[0] == weekly.EXIT_USAGE
+
+
+def test_followup_merges_jst_with_prm_db_and_never_counts_an_order_twice(world):
+    """The same order number is one order (聚水潭's times win); an order only prm.db knows stays; a waybill-only shipment
+    of a deal (the hand-made order the bot forgot) whose waybill is on one of her 聚水潭 orders is that order, and she is
+    that deal's creator even though her number is no longer known to the bot."""
+    st = world.store
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10)})
+    holder(world, 1, "测试一", sent=day(52), account="fu_dy_01")                 # (sent, not signed: an estimate)
+    holder(world, 2, "测试二", signed=day(46), account="fu_dy_02")               # (only prm.db knows it)
+    p3, d3 = party(st, 3, BEFORE - timedelta(days=120), name="测试三的微信名")
+    shipment = st.add_shipment(d3, "顺丰", "SF3000000003", ts(day(51)))
+    st.set_shipment_status(shipment["id"], "delivered", ts(day(49)))
+    p4, d4 = party(st, 4, BEFORE - timedelta(days=120), name="测试四")
+    st.add_hand_sample("YP710004", platform="DY", account="hand_fu_04", nickname="测试", applied_at=ts(day(40)),
+                       status="SENT", state="waiting", now=ts(day(40)))
+    st.update_hand_sample("YP710004", ts(day(38)), state="filled", sent_at=ts(day(38)), party_id=p4, deal_id=d4,
+                          waybill="SF4000000004")
+    cli = FakeCli(jst=(0, jst_mine(
+        jst_row("YP500001", "测试一在聚水潭", "fu_dy_01", sent=day(52), signed=day(49)),
+        jst_row("YP7000003", "测试三在聚水潭", "gone_dy_03", sent=day(51), signed=None, bills=("SF3000000003",)),
+        jst_row("YP710004", "测试四在聚水潭", "hand_fu_04", status="SENT", sent=day(38), bills=("SF4000000004",))), ""))
+    s, _ = followup(world, runner=cli)
+    rows = {r["deal"]: r for r in s.data["rows"]}
+    assert sorted(rows) == [1, 2, 3, 4] and s.data["unregistered"] == 0
+    assert (rows[1]["name"], rows[1]["orders"], rows[1]["estimate"], rows[1]["elapsed"]) == ("测试一在聚水潭", 1, False, 49)
+    assert (rows[2]["name"], rows[2]["orders"], rows[2]["state"]) == ("测试二", 1, "该退样")
+    assert (rows[3]["name"], rows[3]["orders"], rows[3]["elapsed"], rows[3]["estimate"]) == ("测试三在聚水潭", 1, 49, False)
+    assert (rows[4]["name"], rows[4]["orders"], rows[4]["estimate"]) == ("测试四在聚水潭", 1, True)
+    assert "| 测试三在聚水潭 | #3 | 抖音 | 1 | 09-28 | 49 天 |" in "\n".join(s.md)
+
+
+def test_followup_without_jst_falls_back_to_the_bots_own_table_with_one_note(world, monkeypatch):
+    """Whatever stops the 聚水潭 read (not configured, no worker config, login, risk, wrong sub-account, an old command
+    line, the lock, no JSON, no rows, a surprise): one note, and the table the bot alone knows, row for row."""
+    holder(world, 1, "测试登记的", signed=day(50))
+    write_state(world, read={"dy": weeks_before(10)})
+    base, _ = followup(world)
+    table = [line for line in base.md if line.startswith("| ")]
+    assert "这台电脑没配聚水潭命令行" in base.md[1]
+    world.write_worker(jst=True)
+    cases = [((77, "", "[NOT_LOGGED_IN] x"), "平台没登录或登录失效（退出码 77）"),
+             ((76, "", "[RISK] x"), "平台要验证码或限流（退出码 76）"),
+             ((79, "", f"[MISMATCH] logged in as 900099, expected {JST_SUB}"), "登录的不是指定的账号（退出码 79）"),
+             ((2, "", "[USAGE] unknown option --mine"), "命令行太旧"),
+             ((0, "not json", ""), "命令没有输出 JSON"),
+             ((0, {"total": 0}, ""), "聚水潭命令行的回答格式不对（没有 rows）"),
+             ((1, "", f"[PLATFORM_ERROR] uid {JST_SUB} st 6210006"), "退出码 1")]
+    for answer, said in cases:
+        s, _ = followup(world, runner=FakeCli(jst=answer))
+        note = next(n for n in s.data["notes"] if n.startswith("聚水潭的寄样单这次没读到（"))
+        assert said in note and note.endswith("：下面只有机器人自己知道的"), (answer, note)
+        assert JST_SUB not in "\n".join(s.md), answer
+        assert [line for line in s.md if line.startswith("| ")] == table, answer
+
+    def boom():
+        raise RuntimeError("test")
+    s, _ = followup(world, runner=FakeCli(jst=boom))
+    assert "- 聚水潭的寄样单这次没读到（出错了：RuntimeError）：下面只有机器人自己知道的" in s.md
+    with plat.CliLock(world.relay / "platform" / "cli.lock", wait=1):   # (the shops' reads wait for it too)
+        s, _ = followup(world)
+    assert "- 聚水潭的寄样单这次没读到（平台命令行的锁 1 秒没等到（worker 的平台命令在跑））：下面只有机器人自己知道的" in s.md
+    s, _ = followup(world, worker_config="")
+    assert "- 聚水潭的寄样单这次没读到（没配 worker 的 config.json：不知道平台命令行在哪）：下面只有机器人自己知道的" in s.md
+
+
+def test_followup_flag_reads_jst_too_and_still_writes_nothing(world):
+    rows, cli = jst_world(world)
+    before = (world.dest / weekly.FOLLOWUP_STATE).read_bytes()
+    code, out, _ = world.run("--followup", runner=cli)
+    assert code == 0 and "| 该退样 | 测试没登记甲 | 未登记 |" in out and "其中 5 位没在机器人里登记" in out
+    assert [c["platform"] for c in cli.calls] == ["jst", "dy", "xhs"]
+    assert (world.dest / weekly.FOLLOWUP_STATE).read_bytes() == before and world.told == []
+
+
+def test_followup_a_returned_creator_is_found_by_her_party_or_her_number(world):
+    """Returns stay the bot's verified 退样单 (the 聚水潭 command line lists them only by return waybill): one made for
+    her number after her latest samples makes her 已退样; one before a newer batch does not."""
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10)})
+    p1, d1 = holder(world, 1, "测试一", signed=day(50), account="fu_dy_01")
+    return_order(world, p1, d1, day(30))                                # (after her first batch, before the second)
+    first = jst_row("YP500001", "测试一在聚水潭", "fu_dy_01", sent=day(52), signed=day(50))
+    cli = FakeCli(jst=(0, jst_mine(first, jst_row("YP6100002", "测试一在聚水潭", "fu_dy_01", sent=day(9), signed=day(6))),
+                       ""))
+    s, _ = followup(world, runner=cli)
+    assert [(r["name"], r["state"], r["orders"]) for r in s.data["rows"]] == [("测试一在聚水潭", "正常", 2)]
+    s, _ = followup(world, runner=FakeCli(jst=(0, jst_mine(first), "")))
+    assert [(r["name"], r["state"]) for r in s.data["rows"]] == [("测试一在聚水潭", "已退样")]
+    assert "| 已退样 | 测试一在聚水潭 | #1 |" in "\n".join(s.md) and "退样单 10-17（退回中）" in "\n".join(s.md)
+    # registered in the bot, her number never verified there (no sample order of the bot's): 聚水潭 lists her as not
+    # registered, and the 退样单 the bot made for that number still makes her 已退样
+    p2, d2 = party(world.store, 2, BEFORE - timedelta(days=120), name="测试二")
+    packet(world.store, d2, p2, day(3), kind="other", tool="jst.return_order", text="收到", platform=verified(
+        {"action": "jst.return_order", "creator_platform_id": "JST_DY_77", "waybills": ["SF7700000077"]},
+        {"return_order_no": "TY8000077", "return_status": "退回中"}, day(3)))
+    s, _ = followup(world, runner=FakeCli(jst=(0, jst_mine(first, jst_row("YP6100077", "测试七七", "jst_dy_77",
+                                                                           sent=day(52), signed=day(50))), "")))
+    assert [(r["name"], r["state"], r["registered"]) for r in s.data["rows"]] == [
+        ("测试一在聚水潭", "已退样", True), ("测试七七", "已退样", False)]
 
 
 # ── every source missing or unreadable, one section at a time ────────────────
@@ -1452,6 +1714,13 @@ def test_the_bots_words_the_report_copies_are_still_the_bots():
     assert labels == service.HAND_PLATFORM_LABELS
     assert "delivered" in store.SHIPMENT_STATES
     assert service.HAND_KEEP_DAYS < weekly.DEFAULTS["followup_return_days"]
+    # 聚水潭's sample orders: read exactly as the worker reads them for a 口令 or a 退样单 (platforms._mine_rows)
+    cfg = {"node": "node", "jst_expect_uid": JST_SUB}
+    assert platforms.plan_samples_argv(cfg, 1) == platforms.samples_mine_argv(cfg)
+    assert platforms.plan_samples_argv(cfg, 2) == platforms.samples_mine_argv(cfg) + ["--page=2"]
+    assert weekly.OFFLINE == platforms.RETURN_OFFLINE and set(weekly.JST_PLATFORMS) <= set(platforms.SAMPLE_PLATFORMS)
+    assert callable(platforms._samples_empty) and callable(platforms.mine_sample_info) and callable(platforms._hide_uid)
+    assert platforms.PLAN_SAMPLES_GAP_SEC > 0 and platforms.PLAN_SAMPLES_EMPTY_SEC > 0
 
 
 def test_the_follow_runs_file_is_the_one_the_invite_tool_writes(tmp_path):
@@ -1491,7 +1760,20 @@ def test_macos_system_python_39_prints_the_followup_in_utf8_and_keeps_its_state(
     UTF-8): the tool makes its output UTF-8; it writes no state file, a ``run`` does (no platform CLI runs here: no
     worker config.json)."""
     holder(world, 1, "测试达人甲", signed=day(40))
-    cfg = world.config(worker_config="", sections=["samples", "followup"])
+    # 聚水潭 is a stand-in program here (the worker config's node_bin is this Python, bin/jst.mjs a script that notes its
+    # arguments and prints a `jst samples --mine` answer): the report's real run_cli path under Python 3.9
+    fake = world.clis["jst"] / "bin" / "jst.mjs"
+    fake.write_text("import json, sys, pathlib\nhere = pathlib.Path(__file__).resolve().parent\n"
+                    "with open(str(here / 'calls.txt'), 'a', encoding='utf-8') as f:\n"
+                    "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    "sys.stdout.buffer.write((here / 'answer.json').read_bytes())\n", encoding="utf-8")
+    (fake.parent / "answer.json").write_text(json.dumps(jst_mine(
+        jst_row("YP500001", "测试达人甲在聚水潭", "fu_dy_01", sent=day(42), signed=day(40)),
+        jst_row("YP6390001", "测试三九", "jst_dy_39", platform="XHS", sent=day(50), signed=day(47))),
+        ensure_ascii=False), encoding="utf-8")
+    world.write_worker(platforms={"node_bin": "/usr/bin/python3", "jst": str(world.clis["jst"]),
+                                  "jst_expect_uid": JST_SUB})
+    cfg = world.config(sections=["samples", "followup"])
     env = {**os.environ, "PYTHONIOENCODING": "ascii"}
     tool = str(ROOT / "tools" / "report" / "weekly.py")
     done = subprocess.run(["/usr/bin/python3", tool, "run", "--config", str(cfg), "--followup", "--week", "2026-W46"],
@@ -1499,8 +1781,14 @@ def test_macos_system_python_39_prints_the_followup_in_utf8_and_keeps_its_state(
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     out = done.stdout.decode("utf-8")
     assert out.startswith("## 寄样后跟进（截至 2026-11-16 00:00，北京时间）")
-    assert "| 该问一句 | 测试达人甲 | #1 | 抖音 | 1 | 10-07 | 40 天 | 11-21 | 没看到 | 还没读到过抖音的销量 |" in out
+    assert ("| 该问一句 | 测试达人甲在聚水潭 | #1 | 抖音 | 1 | 10-07 | 40 天 | 11-21 | 没看到 | 还没读到过抖音的销量 |"
+            in out)
+    assert "| 不知道 | 测试三九 | 未登记 | 小红书 | 1 | 09-30 | 47 天 | 11-14 | 没看到 |" in out
+    calls = [json.loads(line) for line in (fake.parent / "calls.txt").read_text(encoding="utf-8").splitlines()]
+    assert calls == [["samples", "--mine", "--status=WAITING_SEND,SENT,SIGNED", "--page-size=100",
+                      f"--expect-uid={JST_SUB}"]]
     assert not (world.dest / weekly.FOLLOWUP_STATE).exists()
+    cfg = world.config(worker_config="", sections=["samples", "followup"])
     done = subprocess.run(["/usr/bin/python3", tool, "run", "--config", str(cfg), "--week", "2026-W46", "--no-tell"],
                           capture_output=True, timeout=120, env=env)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
