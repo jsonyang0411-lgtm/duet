@@ -6,18 +6,25 @@ pictures in ``msg/attach/<md5 of the chat id>/<YYYY-MM>/Img``) and ``readable_im
 turns WeChat's ``.dat`` caches into an ordinary picture (``decode_wechat_dat_image``:
 WeChat 3's XOR, WeChat 4's AES + XOR through ``src/wechat/image_key.py``).  Decoded
 pictures go to ``data/media_cache``.
+
+Which file is a message's own: WeChat 4 writes the name of a picture's files into the message
+(``packed_names`` reads it out of ``packed_info_data``); with it the file is found by its name,
+without it by the time it was written, and then never one that is another message's.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import logging
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 from . import wxgf
 
@@ -33,6 +40,134 @@ MAX_SCANNED_FILES = 30000          # per search root
 MAX_PICTURES_TRIED = 6             # candidate pictures (not files) tried before giving up
 CACHE_DIR = Path("data") / "media_cache"
 _MONTH_DIR = re.compile(r"^(\d{4})-(\d{2})$")
+_NAME = re.compile(r"[0-9a-f]{32}")
+_NAME_IN_BYTES = re.compile(rb"(?<![0-9a-zA-Z])[0-9a-fA-F]{32}(?![0-9a-zA-Z])")
+PACKED_NAMES_MAX = 4               # names read out of one message
+PACKED_DEPTH = 6                   # messages inside messages that are opened
+CLAIMS_MAX = 4000                  # pictures remembered as some message's own (the oldest go first)
+
+# Which message a picture on disk belongs to, as far as this run has seen: (chat id, the picture's name) -> the
+# message's id.  A picture found by time is kept by the message that got it, so the next message of the same second
+# takes the next picture; the names a message carries are its own from the first look.
+_CLAIMS: dict[tuple[str, str], str] = {}
+_CLAIMS_LOCK = threading.Lock()
+_NAMES_WORK = [False]              # a name out of a message has named a file on this PC (this run)
+
+
+def _varint(data: bytes, at: int) -> tuple[int, int]:
+    """``(value, next position)`` of the protobuf varint at ``at``; value -1 when it is cut short."""
+    value = shift = 0
+    while at < len(data) and shift < 64:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, at
+        shift += 7
+    return -1, at
+
+
+def _packed_values(data: bytes, depth: int = 0) -> Iterator[bytes]:
+    """Every length-delimited value of the protobuf message ``data``, a nested message's own values right after it.
+    What is not protobuf ends the walk quietly (a string is tried as a message too, and seldom is one)."""
+    at = 0
+    while at < len(data):
+        tag, at = _varint(data, at)
+        if tag < 8:                                    # (cut short, or field number 0: not protobuf)
+            return
+        wire = tag & 7
+        if wire == 0:
+            value, at = _varint(data, at)
+            if value < 0:
+                return
+        elif wire == 1:
+            at += 8
+        elif wire == 5:
+            at += 4
+        elif wire == 2:
+            size, at = _varint(data, at)
+            if size < 0 or at + size > len(data):
+                return
+            value = data[at:at + size]
+            at += size
+            yield value
+            if depth < PACKED_DEPTH and len(value) > 2:
+                yield from _packed_values(value, depth + 1)
+        else:
+            return
+
+
+def _packed_bytes(value: Any) -> bytes:
+    """The column as bytes: WCDB hands a blob over as bytes, or as hex (as it does a compressed message) or base64
+    text."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    raw = str(value or "")
+    text = re.sub(r"\s+", "", raw)
+    if not text:
+        return b""
+    if len(text) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", text):
+        return bytes.fromhex(text)
+    try:
+        return base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return raw.encode("latin-1", errors="ignore")      # (the bytes as text: a length byte may be a space)
+
+
+def packed_names(value: Any) -> list[str]:
+    """The names WeChat 4 gave a picture message's files, out of the message's ``packed_info_data``: 32 hex
+    characters each, lower case, as in ``msg/attach/<md5 of the chat id>/<YYYY-MM>/Img/<name>[_h|_t].dat``.
+
+    The column is a small protobuf message; for a picture ``{1: 106, 2: 14, 3: {4: "<name>"}}``.  Read loosely, so
+    that a changed layout still gives the name: every length-delimited value that is exactly 32 hex characters
+    counts, nested ones too; only when the column is no protobuf at all are its bytes searched for such a run.
+    [] when there is none (an older WeChat, an empty column, a message that is not a picture).  The md5 in the
+    message's XML is NOT this name (2026-11-24, WeChat 4.1: none of 96 named a file)."""
+    try:
+        data = _packed_bytes(value)
+    except Exception:
+        return []
+    if not data:
+        return []
+    found = [v for v in _packed_values(data) if len(v) == 32]
+    if not found:
+        found = _NAME_IN_BYTES.findall(data)
+    names: list[str] = []
+    for raw in found:
+        try:
+            name = raw.decode("ascii").lower()
+        except UnicodeDecodeError:
+            continue
+        if _NAME.fullmatch(name) and name not in names:
+            names.append(name)
+    return names[:PACKED_NAMES_MAX]
+
+
+def _claimed(chat_id: str, stem: str) -> str:
+    with _CLAIMS_LOCK:
+        return _CLAIMS.get((chat_id, stem), "")
+
+
+def _claim(chat_id: str, stem: str, owner: str, sure: bool = False) -> None:
+    """``stem`` is ``owner``'s picture from now on: the first message to get one by time keeps it, and ``sure``
+    (the message names it) takes it from a message that only got it by time."""
+    if not owner or not stem:
+        return
+    with _CLAIMS_LOCK:
+        if sure:
+            _CLAIMS[(chat_id, stem)] = owner
+        else:
+            _CLAIMS.setdefault((chat_id, stem), owner)
+        if len(_CLAIMS) > CLAIMS_MAX:
+            for key in list(_CLAIMS)[:CLAIMS_MAX // 8]:
+                del _CLAIMS[key]
+
+
+def forget_claims() -> None:
+    """Forget which picture is whose, and that names work (a test starts clean)."""
+    with _CLAIMS_LOCK:
+        _CLAIMS.clear()
+        _NAMES_WORK[0] = False
 
 
 def find_existing_media_path_from_message(
@@ -92,11 +227,24 @@ def find_recent_image_path(config: Any, media_records: list[dict]) -> str:
                 media_hint=media_hint,
                 chat_id=str(record.get("chat_id", "") or ""),
                 allow_thumbnail=allow_thumbnail,
+                names=_names_of(record),
+                owner=str(record.get("message_id", "") or ""),
             )
             if located:
                 return located
 
     return ""
+
+
+def _names_of(record: dict) -> list[str]:
+    """The names the message carries for its picture's files (``media_names``, set by the backend from
+    ``packed_names``); a string of several, as a database row would keep them, is split."""
+    names = record.get("media_names") or []
+    if isinstance(names, str):
+        names = re.split(r"[^0-9a-zA-Z]+", names)
+    if not isinstance(names, (list, tuple)):
+        return []
+    return [n for n in dict.fromkeys(str(n).strip().lower() for n in names) if _NAME.fullmatch(n)]
 
 
 @dataclass
@@ -123,14 +271,17 @@ def _month_index(ts: float) -> int:
     return t.tm_year * 12 + t.tm_mon
 
 
-def _walk_pictures(root: Path, *, target_ts: int, lookback_sec: int, hint: str, budget: list[int]) -> list[_Picture]:
-    """The picture files below ``root`` that fit the message's time (or whose name carries its md5).
+def _walk_pictures(root: Path, *, target_ts: int, lookback_sec: int, hint: str, budget: list[int],
+                   names: Iterable[str] = ()) -> list[_Picture]:
+    """The picture files below ``root`` that fit the message's time (or whose name carries its md5, or is one of
+    the ``names`` the message gives its files: those whenever they were written).
 
     WeChat 4 keeps a month per folder (``2026-10``): months more than one away from the message's are
     not entered, so years of older pictures cannot use up the file budget before the new ones are seen.
     """
     found: list[_Picture] = []
     month = _month_index(target_ts)
+    wanted = set(names)
     for dirpath, dirnames, filenames in os.walk(root):
         keep = []
         for d in dirnames:
@@ -156,9 +307,9 @@ def _walk_pictures(root: Path, *, target_ts: int, lookback_sec: int, hint: str, 
             if stat.st_size < MIN_MEDIA_BYTES:
                 continue
             diff = abs(float(stat.st_mtime) - target_ts)
-            if not (hint and hint in path.name.lower()) and diff > lookback_sec:
-                continue
             stem, rank = _stem_and_rank(filename)
+            if not (hint and hint in path.name.lower()) and stem not in wanted and diff > lookback_sec:
+                continue
             found.append(_Picture(path, float(stat.st_mtime), diff, stem, rank))
     return found
 
@@ -173,6 +324,8 @@ def locate_recent_image_file(
     media_hint: str = "",
     chat_id: str = "",
     allow_thumbnail: bool = True,
+    names: Iterable[str] = (),
+    owner: str = "",
 ) -> str:
     """Find a recent image-like file in WeChat's local media cache and make it readable.
 
@@ -180,10 +333,25 @@ def locate_recent_image_file(
     With ``chat_id`` that folder is searched alone (another chat's picture that happens to be
     closer in time is never taken); only when no such folder exists, as with WeChat 3, is
     everything searched.  The files of one picture (``x_h.dat`` HD, ``x.dat``, ``x_t.dat``
-    thumbnail) are one candidate: the nearest in time (or the one whose name carries the message's
-    md5) is tried first, its best version first; a candidate that cannot be decoded (a sticker in
-    WeChat's own wxgf format, a missing key) is skipped for the next one.  ``allow_thumbnail=False``
-    never returns a thumbnail.
+    thumbnail) are one candidate, its best version first.  ``allow_thumbnail=False`` never
+    returns a thumbnail.
+
+    Which candidate is the message's own picture:
+
+    - the one the message names: its files are called one of ``names`` (``packed_names``), or their
+      name carries ``media_hint`` (the md5 in the message).  Only that picture is tried then,
+      whenever its files were written; when it cannot be read (only its thumbnail is there and none
+      is wanted, no key for it) the answer is "", never a neighbour's picture.
+    - ``names`` given and no file called so: once a name out of a message has named a file on this PC
+      (this run), the picture is not on this PC (not downloaded yet) and the answer is "".  Before
+      that (a WeChat whose names are not the files') the next rule decides.
+    - else the nearest in time, as before; a candidate that cannot be decoded (a sticker in WeChat's
+      own wxgf format, a missing key) is skipped for the next one.  With ``owner`` (the message's id)
+      the picture found is that message's from then on: asked again it gets the same one, another
+      message never gets it, and neither does it get a picture that carries another message's name.
+
+    (2026-11-24: six pictures sent within one second were all given the file nearest in time.  Named,
+    each gets its own; by time, taken in the order they were sent, each gets the next one.)
     """
     if not wechat_data_dir:
         return ""
@@ -192,6 +360,8 @@ def locate_recent_image_file(
         return ""
 
     hint = re.sub(r"[^0-9a-zA-Z]", "", media_hint).lower()
+    wanted = [n for n in dict.fromkeys(str(n).strip().lower() for n in names or ()) if _NAME.fullmatch(n)]
+    owner = str(owner or "")
     cache = cache_dir or CACHE_DIR
     base = Path(wechat_data_dir)
     budget = [MAX_SCANNED_FILES]
@@ -204,37 +374,64 @@ def locate_recent_image_file(
                         if (a / "msg" / "attach" / chat_md5).is_dir()]
     if chat_folders:
         for folder in chat_folders:
-            pictures += _walk_pictures(folder, target_ts=target_ts, lookback_sec=lookback_sec, hint=hint, budget=budget)
+            pictures += _walk_pictures(folder, target_ts=target_ts, lookback_sec=lookback_sec, hint=hint, budget=budget,
+                                       names=wanted)
         where = f"the chat's folder ({len(chat_folders)})"
     else:
         for root in _candidate_media_roots(base):
             if root.exists() and root.is_dir():
                 budget = [MAX_SCANNED_FILES]
                 pictures += _walk_pictures(root, target_ts=target_ts, lookback_sec=lookback_sec, hint=hint,
-                                           budget=budget)
+                                           budget=budget, names=wanted)
         where = "all of WeChat's media folders" + (" (this chat has no folder of its own)" if chat_id else "")
 
     groups: dict[str, list[_Picture]] = {}
     for picture in pictures:
         groups.setdefault(picture.stem, []).append(picture)
+    for name in wanted:                                # (what a message names is its own, on this PC yet or not)
+        _claim(chat_id, name, owner, sure=True)
 
-    def nearness(files: list[_Picture]) -> tuple[int, float]:
-        exact = bool(hint) and any(hint in f.path.name.lower() for f in files)
-        return (0 if exact else 1,
-                min(f.diff for f in files) + (30 if all(f.path.suffix.lower() in DAT_EXTS for f in files) else 0))
+    def nearness(files: list[_Picture]) -> float:
+        return min(f.diff for f in files) + (30 if all(f.path.suffix.lower() in DAT_EXTS for f in files) else 0)
+
+    own = [files for stem, files in groups.items()
+           if stem in wanted or (hint and any(hint in f.path.name.lower() for f in files))]
+    if any(stem in wanted for stem in groups):
+        with _CLAIMS_LOCK:
+            _NAMES_WORK[0] = True
+    absent = bool(wanted) and not own and _NAMES_WORK[0]
+    if own:
+        how = "named by the message"
+        candidates = sorted(own, key=nearness)
+    elif absent:
+        how = ""
+        candidates = []
+    else:
+        how = "the nearest in time"
+        kept = {stem: _claimed(chat_id, stem) for stem in groups} if owner else {}
+        candidates = sorted((files for stem, files in groups.items() if kept.get(stem, "") in ("", owner)),
+                            key=lambda files: (0 if owner and kept.get(files[0].stem) == owner else 1, nearness(files)))
 
     problems: list[str] = []
-    for files in sorted(groups.values(), key=nearness)[:MAX_PICTURES_TRIED]:
+    for files in candidates[:MAX_PICTURES_TRIED]:
         for picture in sorted(files, key=lambda f: (f.rank, f.diff)):
             if picture.rank == 2 and not allow_thumbnail:
                 problems.append(f"{picture.path.name}: only a thumbnail, not wanted")
                 continue
             prepared = readable_image(str(picture.path), cache_dir=cache, max_bytes=max_bytes)
             if prepared:
-                logger.info("Picture found in %s: %s (%s, %.0f s from the message)", where, picture.path.name,
-                            ("HD", "plain", "thumbnail")[picture.rank], picture.diff)
+                _claim(chat_id, picture.stem, owner, sure=bool(own))
+                logger.info("Picture found in %s: %s (%s, %.0f s from the message, %s)", where, picture.path.name,
+                            ("HD", "plain", "thumbnail")[picture.rank], picture.diff, how)
                 return prepared
             problems.append(f"{picture.path.name}: could not be read")
+    if absent:
+        problems.insert(0, "the message names its picture's file, and no file of that name is on this PC "
+                           "(not downloaded yet): no other picture is taken for it")
+    elif own:
+        problems.insert(0, "only the picture the message names is tried")
+    elif len(candidates) < len(groups):
+        problems.append(f"{len(groups) - len(candidates)} picture(s) left alone: they are other messages'")
     logger.info("No picture found in %s for %s (message time %d, window %d s): %d file(s) fit%s", where,
                 chat_id or "an unknown chat", target_ts, lookback_sec, len(pictures),
                 "; " + "; ".join(problems[:4]) if problems else "")

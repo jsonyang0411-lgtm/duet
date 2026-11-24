@@ -31,7 +31,7 @@ from .send_confirm import SEND_CONFIRM_RESENDS, SEND_CONFIRM_SEC, Pending, SendC
 from .window_controller import SendRefused, WeChatWindowController
 from .helpers import DedupSet, format_nontext_content, normalize_msg_type
 from src.pii import mask_pii
-from src.wechat.media import IMAGE_MSG_TYPES, find_existing_media_path_from_message
+from src.wechat.media import IMAGE_MSG_TYPES, find_existing_media_path_from_message, packed_names
 from ..relay.service import MAX_AGE_SEC
 from ..send.bubbles import get_sender
 from ..send.queue import SendQueue
@@ -259,6 +259,22 @@ def _extract_media_hint(content: str) -> str:
     text = str(content or "")
     match = _MEDIA_MD5_RE.search(text) or _MEDIA_MD5_RE.search(_decompress_zstd_hex(text))
     return match.group(1).lower() if match else ""
+
+
+def _shape_of(value) -> str:
+    """What a column held, for the log: its type and length, and the first bytes of a blob in hex (a protobuf's
+    field tags: no name, no text)."""
+    if value is None:
+        return "no such column"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "bytes, %d long, starts %s" % (len(bytes(value)), bytes(value)[:6].hex())
+    text = str(value)
+    if not text.strip():
+        return "empty"
+    compact = re.sub(r"\s+", "", text)
+    if re.fullmatch(r"[0-9a-fA-F]+", compact):
+        return "hex text, %d long, starts %s" % (len(compact), compact[:12].lower())
+    return "%s, %d long" % (type(value).__name__, len(text))
 
 
 def _message_local_type(msg: dict) -> int:
@@ -3855,13 +3871,20 @@ class WcdbBackend(AbstractWeChatBackend):
         media_path = ""
         media_base_dir = ""
         media_hint = _extract_media_hint(content)
+        # The name WeChat 4 gave this picture's files (src/wechat/media.py ``packed_names``): the md5 in the XML is
+        # not it (2026-11-24, WeChat 4.1), and by time alone six pictures of one second were one file.
+        media_names = (packed_names(msg.get("packed_info_data", msg.get("packedInfoData")))
+                       if local_type == 3 or _looks_like_wechat_blob(content) else [])
         # (not for a peek, ``quiet``: the poller's first pictures keep these three lines)
         if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3 and not quiet:
             # What WCDB gives for a picture decides how its file is found; names only, never content.
             _PICTURE_FIELD_LOGS[0] += 1
-            logger.info("Picture message: fields %s; content is %s; md5 of the picture %s",
+            logger.info("Picture message: fields %s; content is %s; md5 of the picture %s; the name of its file %s",
                         sorted(msg), "a hex blob" if _looks_like_wechat_blob(content) else "text",
-                        "found" if media_hint else "NOT found (files are matched by time only)")
+                        "found" if media_hint else "NOT found",
+                        "found in packed_info_data" if media_names
+                        else "NOT found in packed_info_data (%s; files are matched by time only)"
+                        % _shape_of(msg.get("packed_info_data", msg.get("packedInfoData"))))
         quote_info = (
             _extract_quote_appmsg(content, msg_subtype)
             if local_type == APPMSG_TYPE or msg_subtype == QUOTE_APPMSG_SUBTYPE
@@ -4062,9 +4085,11 @@ class WcdbBackend(AbstractWeChatBackend):
             "msg_subtype": msg_subtype,
             "server_id": str(msg.get("server_id", msg.get("serverId", "")) or ""),
             "media_base_dir": media_base_dir,
-            "media_hint": media_hint or str(
+            # (a picture's own file name first: it is what finds the file, and what the message store keeps)
+            "media_hint": (media_names[0] if media_names and media_kind == "image" else media_hint) or str(
                 msg.get("server_id", msg.get("serverId", "")) or ""
             ),
+            **({"media_names": media_names} if media_names and media_kind == "image" else {}),
             "media_kind": media_kind,
             "media_path": media_path,
             "file_name": file_info.get("name", ""),

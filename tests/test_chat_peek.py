@@ -397,6 +397,79 @@ def test_a_picture_message_gives_its_file_and_anything_else_none(tmp_path, db, c
     assert backend.chat_image(BOSS, picture["id"]) is None                  # (not on this PC)
 
 
+SENT = (0, 0, 1, 1, 2, 3)                   # 2026-11-24: six pictures, the seconds they were sent in
+
+
+def packed(name):
+    """A picture message's ``packed_info_data`` as WeChat 4 writes it ({1: 106, 2: 14, 3: {4: the name of the picture's
+    files}}), in hex as WCDB hands a blob over."""
+    return (b"\x08\x6a\x10\x0e\x1a\x22\x22\x20" + name.encode()).hex()
+
+
+def a_burst(tmp_path, db, clock, named):
+    """Six pictures one chat got within a second or two, their files written a little later in the order they came.
+    The files' names (made up, as WeChat's look), oldest message first; ``named``: each message carries its own."""
+    t = clock.now - 300
+    names = [hashlib.md5(b"burst %d" % i).hexdigest() for i in range(6)]
+    for i, name in enumerate(names):
+        db.say(BOSS, BOSS, picture_xml(), t + SENT[i], local_type=3)
+        if named:
+            max(db.chats[BOSS], key=lambda m: m["local_id"])["packed_info_data"] = packed(name)
+        put_picture(tmp_path, BOSS, t + 2 + 0.4 * i, data=JPEG + bytes([i]) * 8, name=f"{name}.jpg")
+    return names
+
+
+def test_pictures_sent_in_the_same_second_each_give_the_file_their_message_names(tmp_path, db, clock):
+    """2026-11-24, the production PC: five of six pictures someone sent at once came out as the same file: a picture
+    was matched to its file by time (the md5 in the XML names no file on WeChat 4.1)."""
+    names = a_burst(tmp_path, db, clock, named=True)
+    backend = backend_of(db, tmp_path)
+    lines = backend.chat_lines(BOSS)["lines"]
+    assert [line["kind"] for line in lines] == ["image"] * 6
+    for i in (4, 0, 5, 2, 1, 3, 0):                                          # in any order, and asked again
+        assert Path(backend.chat_image(BOSS, lines[i]["id"])).stem == names[i], i
+    picture = backend._peek_message(BOSS, lines[2]["id"])[0]
+    assert picture["media_names"] == [names[2]] and picture["media_hint"] == names[2]
+    Path(backend.chat_image(BOSS, lines[1]["id"])).unlink()                  # (not on this PC any more)
+    assert backend.chat_image(BOSS, lines[1]["id"]) is None                  # never a neighbour's picture
+
+
+def test_without_a_name_in_the_message_pictures_of_one_second_are_handed_out_in_the_order_they_came(tmp_path, db, clock):
+    names = a_burst(tmp_path, db, clock, named=False)
+    backend = backend_of(db, tmp_path)
+    lines = backend.chat_lines(BOSS)["lines"]
+    assert [Path(backend.chat_image(BOSS, line["id"])).stem for line in lines] == names
+    assert [Path(backend.chat_image(BOSS, line["id"])).stem for line in reversed(lines)] == names[::-1]
+    picture = backend._peek_message(BOSS, lines[2]["id"])[0]
+    assert "media_names" not in picture and picture["media_hint"] == PIC_MD5  # (as before)
+
+
+def test_only_a_picture_message_takes_a_file_name_from_the_packed_column(tmp_path, db, clock, caplog, monkeypatch):
+    name = hashlib.md5(b"one").hexdigest()
+    backend = backend_of(db, tmp_path)
+    row = {"sender_username": BOSS, "local_type": 3, "create_time": int(clock.now), "local_id": 1, "server_id": "svr1",
+           "message_content": picture_xml(), "packed_info_data": packed(name)}
+    monkeypatch.setattr(wcdb_backend, "_PICTURE_FIELD_LOGS", [0])
+    with caplog.at_level(logging.INFO):
+        picture = backend._standardize(dict(row), BOSS_NAME, BOSS, resolve_voice=False, is_group=False)
+        bare = backend._standardize({**row, "packed_info_data": ""}, BOSS_NAME, BOSS, resolve_voice=False, is_group=False)
+        none = backend._standardize({k: v for k, v in row.items() if k != "packed_info_data"}, BOSS_NAME, BOSS,
+                                    resolve_voice=False, is_group=False)
+    assert picture["media_names"] == [name] and picture["media_hint"] == name and picture["media_kind"] == "image"
+    assert "media_names" not in bare and bare["media_hint"] == PIC_MD5
+    assert "media_names" not in none and none["media_hint"] == PIC_MD5
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Picture message: fields")]
+    assert len(said) == 3 and "the name of its file found in packed_info_data" in said[0]
+    assert "NOT found in packed_info_data (empty;" in said[1] and "NOT found in packed_info_data (no such column;" in said[2]
+    assert name not in caplog.text and PIC_MD5 not in caplog.text            # (names of fields, never a value)
+    sticker = backend._standardize({**row, "local_type": 47, "message_content": f'<msg><emoji md5="{PIC_MD5}" /></msg>'},
+                                   BOSS_NAME, BOSS, resolve_voice=False, is_group=False)
+    words = backend._standardize({**row, "local_type": 1, "message_content": "你好"}, BOSS_NAME, BOSS,
+                                 resolve_voice=False, is_group=False)
+    assert "media_names" not in sticker and sticker["media_hint"] == PIC_MD5 and sticker["media_kind"] == "emoji"
+    assert "media_names" not in words and words["media_hint"] == "svr1"
+
+
 # ── a peek changes nothing ───────────────────────────────────────────────────
 
 def test_a_peek_marks_nothing_seen_the_poller_hands_the_same_messages_on_afterwards(tmp_path, db, clock):
