@@ -476,6 +476,20 @@ def test_a_picture_of_the_bosss_record_is_never_sent(worker, bot, mac, picky, tm
     assert not any("模型比图" in r for r in rows[boss:hers]) and any("模型比图" in r for r in rows[hers:])
 
 
+def test_a_picture_whose_style_is_sure_is_never_sent_for_its_colour(worker, bot, mac, picky):  # noqa: F811
+    """The index is sure of the style and only the colour is not (「款有把握，颜色没把握」): nothing is asked (the model
+    picks a style, and that one's is settled) and no line is written; the index's verdict stays as it is."""
+    style_sure = [hat(STYLE_1, "测试药盒帽", 1.30, ("驼色", CODE_A, 8.0), ("深棕", CODE_B, 9.0)),
+                  hat(F9, "测试贝雷帽", 1.10, ("黑色", "A7269901009A-M", 9.0))]
+    mac.hats.answers(match={"图片-1.jpg": style_sure})
+    picky.server.picks = [STYLE_1]
+    her_job(bot, mac)
+    run_one(worker, bot, picky.settings)
+    photos = matches(prompt_of(mac))
+    assert picky.server.requests == [] and pick_rows(prompt_of(mac)) == []
+    assert "图片-1.jpg" in photos and "款有把握，颜色没把握" in photos
+
+
 def test_a_pick_is_remembered_with_her_picture(worker, bot, mac, picky):  # noqa: F811
     """The same picture again (another job) asks nothing and shows the same line; a job without a picture shows it
     under her earlier picture (「这次看不到原图」); the photo memory keeps it."""

@@ -1906,7 +1906,7 @@ def model_pick_line(settings: dict) -> str:
         return "model pick (draft_context.model_pick): off"
     dc = draft_context
     return (f"model pick (draft_context.model_pick): on: {picker['label']} {picker['model']} at https://{picker['host']}"
-            f"/chat/completions (key file found); a picture of hers the hat index is not 有把握 of is shown with its top "
+            f"/chat/completions (key file found); a picture of hers whose style the hat index is not sure of is shown with its top "
             f"{dc.PICK_TOP} hats' pictures, two requests in two orders ({dc.PICK_TIMEOUT_SEC:g} s each at most), "
             f"{dc.PICK_MAX} pictures a job at most; a first guess for the operators, the gate holds the hat it names")
 

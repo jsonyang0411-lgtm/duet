@@ -34,7 +34,7 @@ share is not sent: the bot leaves it out), the item codes an operator confirmed 
    for it (so it was never compared), or the colours are close.
    模型比图 (config.json ``draft_context.model_pick``, 2026-11-24; off by default, and then all of this is as before,
    byte for byte): with the worker's ``picker`` (the 备用起草模型's DeepSeek host, its ``small_model`` and key), a
-   picture of this job the index is not 「有把握」 of (hers, or a 聊天记录's she or her side wrote) is shown to the model
+   picture of this job whose style the index is not sure of (「没把握」; hers, or a 聊天记录's she or her side wrote) is shown to the model
    with the pictures of its ranking's PICK_TOP hats, twice in two orders (``pick_photos``, PICK_MAX pictures a job,
    within the budget); the answer is one more line under the picture (``pick_line``: both picked the same hat, or two
    different ones), remembered with the picture.  It is a first guess, never a verdict (PICK_RULE): the gate holds a
@@ -1422,17 +1422,18 @@ def pick_picture(entry: dict, picker: dict, opts: dict, workspace: Path, *, cloc
 def pick_photos(entries: list, picker: dict, opts: dict, workspace: Path, job_id: int, *, beat=None,
                 clock: Callable[[], float] = time.time, deadline: Optional[float] = None) -> int:
     """模型比图 for this job's pictures (``entries``: ``match_photos``' current ones): each one of hers (a 聊天记录's only
-    when she or her side wrote it: ``hers``) that the index ranked with at least 2 hats and is not 「有把握」 of, and that
-    has no pick yet (one remembered is never asked again), PICK_MAX of them at most, while the job's budget lasts
-    (MIN_LEFT_SEC) and the job is not cancelled (``beat``).  A pick made is put on its entry (``pick``: remembered with
-    the picture) and on this process's ``_SEEN``; one not made is one log line (why, never the key or her words) and is
-    tried again by a later job.  Returns how many were made."""
+    when she or her side wrote it: ``hers``) that the index ranked with at least 2 hats and whose style it is not sure
+    of (「没把握」; one whose style is sure and only its colour is not is never asked: the model picks a style, and that
+    one's is settled), and that has no pick yet (one remembered is never asked again), PICK_MAX of them at most, while
+    the job's budget lasts (MIN_LEFT_SEC) and the job is not cancelled (``beat``).  A pick made is put on its entry
+    (``pick``: remembered with the picture) and on this process's ``_SEEN``; one not made is one log line (why, never
+    the key or her words) and is tried again by a later job.  Returns how many were made."""
     problem = pick_problem()
     if problem:
         _say_once("pick pillow", "draft context: 模型比图 not made: %s", problem)
         return 0
     wanted = [e for e in entries if e.get("now") and not e.get("error") and hers(e) and "pick" not in e
-              and len(e.get("hats") or []) >= 2 and verdict(e["hats"], opts) != SURE]
+              and len(e.get("hats") or []) >= 2 and verdict(e["hats"], opts).startswith("没把握")]
     if len(wanted) > PICK_MAX:
         log.info("draft context: job %s: %d pictures the index is not sure of, 模型比图 for the first %d", job_id,
                  len(wanted), PICK_MAX)
