@@ -148,6 +148,8 @@ from . import recent_chat
 from . import picture_text
 from . import premise
 from . import record_files
+from . import takeover_tell
+from .takeover_tell import TakeoverTell
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2131,6 +2133,13 @@ class PrmService:
         # 掉线提醒 (PRM_WECHAT_ALERTS, default off; src/prm/page_alerts.py): a platform round that could not read its
         # page (聚水潭, 百应私信, 选款网站) told once to the admin's chat, reminded, and told when it works again
         self.alerts = PageAlerts(self, config, clock=clock, sources_on=self._alert_sources)
+        # 人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL, default off; src/prm/takeover_tell.py): her lines while a
+        # person has her deal told once to the admin's chat (``_recorded_for_a_person``, the sender thread); a takeover
+        # that ran out by the clock with lines of hers unanswered drafts them (``sweep_takeover_ends``: when it last
+        # looked, the ends it said in the log it would not draft)
+        self.takeover_tell = TakeoverTell(self, config, clock=clock)
+        self._ends_looked = 0.0
+        self._ends_said: set = set()
         relay.register_kind(PRM, self.on_result)
 
     @property
@@ -4279,7 +4288,7 @@ class PrmService:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
             return
         with self._handle_lock:
-            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):
+            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss, late=late):
                 return
         files: tuple = ()
         words: dict = {}
@@ -4303,29 +4312,36 @@ class PrmService:
                                             if side else record_files.BY_HER, now) if self._record_pictures else []
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
-            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):   # (a
-                # person may have it now)
+            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
+                                               late=late):   # (a person may have it now)
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
                              ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
                              boss_ack=boss_ack, record=pictures, words=words)
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
-                               side: bool = False, boss: bool = False) -> bool:
+                               side: bool = False, boss: bool = False, late: bool = False) -> bool:
         """A person has the chat (taken over, paused): the message is recorded for the next draft,
         nothing queued; True then (under ``_handle_lock``).  ``chat_id``: where she wrote (her private chat when
         empty); ``side``: a line of her side's other people (``_wrote``); ``boss`` (PRM_BOSS_ASKS): a boss's ask, never
-        her speaking (her times stay as they were)."""
+        her speaking (her times stay as they were).  人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on): the event also
+        keeps where and when she wrote (``TakeoverTell.detail``; ``late``: read more than MAX_AGE_SEC after it was
+        written), and a line of hers while the deal is in 人工接管 (not paused, not a boss's) is told to the admin's chat
+        once (``TakeoverTell.heard``)."""
         deal = self._store.deal_of(party["id"], now)
         mode = self._mode(deal, now)
         if mode == COPILOT:
             return False
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now)
-        self._store.add_event(deal["id"], party["id"], "creator_message", {"text": text},
+        self._store.add_event(deal["id"], party["id"], "creator_message",
+                              {"text": text, **self.takeover_tell.detail(chat_id or party["wxid"], at, late=late,
+                                                                         boss=boss)},
                               actor="creator", forwarded=False, now=now)
         if not boss:
             self._store.update_deal(deal["id"], now, **_wrote(deal, chat_id or party["wxid"], at, side=side))
         self._store.supersede(deal["id"], now, lane=LANE_REPLY)
         logger.info("PRM: party %d writes while the deal is %s; recorded, not drafted", party["id"], mode)
+        if mode == HUMAN and not boss:
+            self.takeover_tell.heard(deal, late, now)
         return True
 
     def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
@@ -4357,9 +4373,13 @@ class PrmService:
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
                 boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True,
-                record: Optional[list] = None, words: Optional[dict] = None) -> None:
+                record: Optional[list] = None, words: Optional[dict] = None, recorded: tuple = ()) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
-        out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
+        out of date, the deal hears of the message, the job is made or joined.  ``recorded`` (人工接管期间她说话时提醒管理员,
+        ``sweep_takeover_ends``; ``line`` None): the events of her lines recorded while a person had the deal, whose
+        takeover ran out unanswered: their texts (masked and stamped when recorded) are the job's text, the rest of the
+        backlog its ``meta.history``, a job of its own (as her next message's would have been, with her line in it).
+        ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
         registered, one job of their own that waits for a person.  ``group``: she wrote in a 老板拉的群 the bot
         took over (``chat_id`` is the group's): the job says so (``meta.channel`` "group", ``meta.group``), a 开场白 of
@@ -4399,6 +4419,8 @@ class PrmService:
         question was never answered."""
         deal = self._store.deal_of(party["id"], now)
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now) if line is not None else ""
+        if recorded:
+            text = "\n".join(str((ev.get("detail") or {}).get("text") or "") for ev in recorded)
         # (an approved draft waiting for its group's name is put out of date as a pending one: ``name_waiting``)
         waiting = [p for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED))
                    if p["status"] == PENDING or name_waiting(p)]
@@ -4430,11 +4452,14 @@ class PrmService:
         if outbound:
             meta["sent"] = outbound
         backlog = self._store.take_backlog(deal["id"])
+        if recorded:                                   # (her lines are the text: not told twice)
+            told_ids = {int(ev["id"]) for ev in recorded}
+            backlog = [ev for ev in backlog if int(ev["id"]) not in told_ids]
         if unheard:
             have = {int(ev["id"]) for ev in backlog}
             backlog = sorted([*backlog, *(ev for ev in unheard if int(ev["id"]) not in have)],
                              key=lambda ev: int(ev["id"]))
-        fresh = bool(backlog)
+        fresh = bool(backlog) or bool(recorded)
         if backlog:
             meta["history"] = history_of(backlog)
             missed = [ev for ev in backlog if ev["kind"] == "creator_message" and ev["detail"].get("missed")]
@@ -4517,7 +4542,8 @@ class PrmService:
                 self._relay.store.cancel_if_pending(int(opening["id"]), now)
                 fresh = True
         self._with_recent(meta, chat_id, party, now, ids=ids if line is not None else (),
-                          until=at if line is not None else None,
+                          until=at if line is not None else (
+                              min(takeover_tell.written(ev) for ev in recorded) if recorded else None),
                           own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
         meta = self._reply_meta(self._with_note(meta, deal, now))
         # PRM_RECORD_PICTURES: a 聊天记录's pictures after her own files (a boss's ask in a group: the records he handed
@@ -4570,6 +4596,7 @@ class PrmService:
                                    into=job_id)
         logger.info("PRM: party %d %s -> job #%d (%s)%s%s%s%s", party["id"],
                     "message" if line is not None else
+                    f"{len(recorded)} line(s) recorded in a takeover that ran out" if recorded else
                     "group draft drafted again (a new line there it did not hear)" if group is not None else
                     "draft drafted again (the admin's own words it did not hear went out)",
                     job_id, how,
@@ -5153,7 +5180,10 @@ class PrmService:
         """An operator wrote to her by hand (at ``written``): a draft of hers that was not written, and
         her recall, are seen to by a person.  The first is shown no more (its lines still go with her next
         draft job: the case file must hear of them); the recall's notice goes, and so does the one asking
-        whether she needs a 开场白 (``OPENING_UNSURE``)."""
+        whether she needs a 开场白 (``OPENING_UNSURE``).  人工接管期间她说话时提醒管理员: the round of her lines ends (a line
+        not sent yet is not sent: ``TakeoverTell.answered``)."""
+        self.takeover_tell.answered(deal_id)
+
         def edit(notices):
             out = []
             for n in notices:
@@ -6315,7 +6345,7 @@ class PrmService:
                 elif not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
             with self._handle_lock:
-                if self._recorded_for_a_person(party, line, at, now):
+                if self._recorded_for_a_person(party, line, at, now, late=True):   # (from before she was registered)
                     continue
                 self._submit(party, chat_id, line, files, at, max(0.0, now - at), False, now, new_friend=info)
                 taken += 1
@@ -8535,6 +8565,100 @@ class PrmService:
         logger.info("PRM: packet %s done; job #%d drafts the next step", packet_id, job_id)
         return job_id
 
+    def sweep_takeover_ends(self) -> int:
+        """人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on; src/prm/takeover_tell.py, part two), every ENDS_SEC: each
+        takeover that ran out by the clock (a deal still ``human`` past its ``mode_until``, turned back to copilot here and
+        recorded as ``_mode`` does; or one ``_mode`` turned back elsewhere lately, its ``mode_expired`` the newest of its
+        mode events) is looked at once (``_takeover_ended``).  A person's switch back (the console's 恢复副驾驶, 「副驾驶
+        <称呼>」: a ``mode`` event) is not one: as before.  Returns how many draft jobs were made.  Never raises."""
+        if not self.takeover_tell.on:
+            return 0
+        now = self._clock()
+        if self._ends_looked and now - self._ends_looked < takeover_tell.ENDS_SEC:
+            return 0
+        self._ends_looked = now
+        made = 0
+        try:
+            ids = [int(d["id"]) for d in self._store.deals() if d.get("mode") == HUMAN and d.get("mode_until")
+                   and float(d["mode_until"]) <= now]
+            since = now - takeover_tell.EXPIRY_LATE_SEC - takeover_tell.ENDS_SEC
+            ids += [int(ev["deal_id"]) for ev in self._store.events(None, limit=200, kinds=("mode_expired",),
+                                                                    since=since)]
+            for deal_id in dict.fromkeys(ids):
+                try:
+                    made += int(self._takeover_ended(deal_id, now))
+                except Exception:
+                    logger.exception("PRM: 人工接管提醒: deal %d: its ended takeover could not be looked at", deal_id)
+        except Exception:
+            logger.exception("PRM: 人工接管提醒: the takeovers that ran out could not be looked for")
+        return made
+
+    def _takeover_ended(self, deal_id: int, now: float) -> bool:
+        """``sweep_takeover_ends`` for one deal (under ``_handle_lock``: her messages wait): a takeover that ran out by the
+        clock, seen at most EXPIRY_LATE_SEC after its end (later: a bot that was stopped then; her lines go with her next
+        message, as before, said once in the log), with lines of hers recorded and not answered (``unanswered``: none
+        after the operator's latest line; no reply draft sent to her chat since the newest of them): one draft job of
+        them (``_submit`` with ``recorded``: her lines of the chat she wrote in last; that chat a group no longer linked to
+        her: none).  True: a job was made."""
+        with self._handle_lock:
+            deal = self._store.deal(deal_id)
+            if deal is None or deal.get("purged_at"):
+                return False
+            if deal.get("mode") == HUMAN:
+                until = float(deal.get("mode_until") or 0)
+                if not until or until > now:
+                    return False
+                ended = now
+                self._mode(deal, now)                  # (copilot again, recorded: 人工接管到期)
+            elif deal.get("mode") == COPILOT:
+                last = self._store.events(deal_id, limit=1, kinds=("mode", "mode_expired", "takeover"))
+                if not last or last[0]["kind"] != "mode_expired":
+                    return False                       # (a person switched it back, or never one)
+                ended = float(last[0]["at"])
+                until = takeover_tell.until_of(self._store.events(deal_id, limit=20, kinds=("mode", "takeover")))
+                if until is None:
+                    return False
+            else:
+                return False                           # (paused: a person's)
+            party = self._store.party(deal["party_id"])
+            if party is None or not party.get("active"):
+                return False
+            lines = takeover_tell.unanswered(self._store.backlog(deal_id))
+            if not lines:
+                return False
+            if ended - until > takeover_tell.EXPIRY_LATE_SEC:
+                if (deal_id, until) not in self._ends_said:
+                    self._ends_said.add((deal_id, until))
+                    logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out %.0f min before it was seen (the bot was "
+                                "not running); her %d line(s) go with her next message", deal_id, (ended - until) / 60,
+                                len(lines))
+                return False
+            if (any("chat" not in (ev.get("detail") or {}) for ev in lines)
+                    and self.boss_groups.party_has_group(party["id"])):
+                # (recorded before the switch was on, by a creator with a group: where she said them is not known)
+                if (deal_id, until) not in self._ends_said:
+                    self._ends_said.add((deal_id, until))
+                    logger.info("PRM: 人工接管提醒: deal %d: her lines from before the switch was on may be in a group; "
+                                "they go with her next message", deal_id)
+                return False
+            chat, mine = takeover_tell.of_chat(lines, party["wxid"])
+            newest = max(float(ev["at"]) for ev in mine)
+            if any(p.get("job_id") is not None for p in self._store.sent_since(chat, newest)):
+                return False                           # (a person sent her a reply since: answered)
+            row = None
+            if chat != party["wxid"]:
+                row = self.boss_groups.linked(chat)
+                if row is None or int(row.get("party_id") or 0) != int(party["id"]):
+                    logger.info("PRM: 人工接管提醒: deal %d: her lines are in a group no longer linked to her; not "
+                                "drafted", deal_id)
+                    return False
+            side = any(HER_SIDE_MARK in str((ev.get("detail") or {}).get("text") or "") for ev in mine)
+            self._submit(party, chat, None, (), max(map(takeover_tell.written, mine)), 0.0, False, now, group=row,
+                         side=side, recorded=tuple(mine))
+        logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out with %d line(s) of hers unanswered; drafted",
+                    deal_id, len(mine))
+        return True
+
     def sweep_owed_steps(self) -> int:
         """The 专属佣金 (and 专属链接) steps owed (the step came up while a person had the deal, or the creator was off
         the list): asked for once the deal is back in copilot mode (the takeover ran out, an operator
@@ -10151,6 +10275,8 @@ class PrmService:
                 logger.exception("PRM: the acks after the boss's asks failed; tried again next round")
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
+        self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
+        self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
             self.friend_add_wechat.sweep()
         except Exception:

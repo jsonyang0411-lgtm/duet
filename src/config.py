@@ -621,6 +621,13 @@ class BotConfig:
     # held back, private chats are untouched.  0 (the default) = off: the 8 s of before.  0-300; a value under 8 is the
     # 8 s of before too.
     prm_group_settle_sec: int = 0
+    # 人工接管期间她说话时提醒管理员 (src/prm/takeover_tell.py, 2026-11-24; production data: 14 of 53 deals were in 人工接管
+    # after a hand-typed reply, one creator's four lines sat there unseen): "on": while her deal is in 人工接管 and she (or
+    # her side in a group, when PRM_GROUP_HER_SIDE counts them) writes, the admin's own chat gets one line for that deal
+    # (how many lines, when the latest; never her words), once per takeover; and when the takeover runs out by the clock
+    # while lines of hers from it are unanswered, one draft job of them (handled like any message of hers).  Not on the
+    # Mac's edge side; the line only with an admin's own chat.  "off" (the default): nothing of it.
+    prm_takeover_tell: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -975,6 +982,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_BOSS_PREMISE must be off or on, got {kwargs.get('prm_boss_premise')}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
+    if kwargs.get("prm_takeover_tell", "off") not in ("off", "on"):
+        errors.append(f"PRM_TAKEOVER_TELL must be off or on, got {kwargs.get('prm_takeover_tell')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1193,6 +1202,7 @@ def load_config() -> BotConfig:
         "prm_boss_premise": _parse_switch(os.getenv("PRM_BOSS_PREMISE", "off")),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
+        "prm_takeover_tell": _parse_switch(os.getenv("PRM_TAKEOVER_TELL", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),

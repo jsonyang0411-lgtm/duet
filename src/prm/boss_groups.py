@@ -187,6 +187,7 @@ from . import gates, pii
 from . import picture_text
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
+from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from ..wechat.new_friends import is_me
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -826,7 +827,9 @@ class BossGroups:
         if isinstance(raw, dict) and isinstance(raw.get("owed"), list) and raw["owed"]:
             tags = ({CARD_TAG} if self._card_wechat else set()) | (
                 {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
-                {ALERT_TAG} if alerts_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 群还没有群名: no switch)
+                {ALERT_TAG} if alerts_switch(config) else set()) | (
+                {TAKEOVER_TAG} if takeover_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
+            #                                                                      群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 

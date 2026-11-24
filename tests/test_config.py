@@ -1015,6 +1015,30 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_group_keep_copilot": "maybe"})
         self.assertIn("PRM_GROUP_KEEP_COPILOT must be off or on", str(ctx.exception))
 
+    def test_takeover_tell_is_off_by_default_and_only_off_or_on(self):
+        """PRM_TAKEOVER_TELL (人工接管期间她说话时提醒管理员), 2026-11-24: off by default, the usual yes / no spellings, anything
+        else refused; never on the Mac's edge side (src/prm/takeover_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.takeover_tell import switch_on
+
+        self.assertEqual(BotConfig().prm_takeover_tell, "off")
+        name = "PRM_TAKEOVER_TELL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_takeover_tell, want, env)
+        _validate_config({"prm_takeover_tell": "on"})
+        _validate_config({"prm_takeover_tell": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_takeover_tell": "maybe"})
+        self.assertIn("PRM_TAKEOVER_TELL must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_takeover_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_takeover_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_takeover_tell="off")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
     def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,
         anything else refused (on without PRM_GROUPS_REVIEW or PRM_GROUP_HER_SIDE is not refused: it only lifts nothing)."""

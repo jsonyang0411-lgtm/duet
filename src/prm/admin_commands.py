@@ -601,6 +601,18 @@ class DealCommands:
                 found.keys.setdefault(k, (party, deal))
         return found
 
+    def finds(self, name: str, party_id) -> bool:
+        """Would a command typed with ``name`` reach this creator (人工接管期间她说话时提醒管理员 offers 「副驾驶 <name>」 only
+        then, src/prm/takeover_tell.py)?  The switch on, NAME_MIN to NAME_MAX characters, and her live deal among the ones
+        it matches as ``_run`` takes them: her whole 称呼, or a piece of it with no stopped creator's whole name in the way
+        (listed, 「选 N」).  A name shown masked (a number in it) finds nobody: False."""
+        if not self.on or not NAME_MIN <= len(_key(name)) <= NAME_MAX:
+            return False
+        found = self._find(name)
+        if found.whole:
+            return any(int(p["id"]) == int(party_id) for p, _ in found.whole)
+        return not found.dead_whole and any(int(p["id"]) == int(party_id) for p, _ in found.piece)
+
     def _shown(self, party: dict, deal: dict) -> str:
         """Her 称呼 as the admin's chat shows it (``WechatReview._name_of``: her platform ids by their last characters,
         numbers masked, one line, 20 characters at most)."""
