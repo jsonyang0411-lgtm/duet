@@ -1444,6 +1444,76 @@ def test_followup_merges_jst_with_prm_db_and_never_counts_an_order_twice(world):
     assert "| 测试三在聚水潭 | #3 | 抖音 | 1 | 09-28 | 49 天 |" in "\n".join(s.md)
 
 
+def her_three_orders(nick="测试小红书她 66770001"):
+    """One 小红书 creator's three orders in 聚水潭 under one number (newest first, as 聚水潭 lists them)."""
+    return [jst_row("YP7100003", nick, "66770001", platform="XHS", sent=day(23), signed=day(20), bills=("SF8800000003",)),
+            jst_row("YP7100002", nick, "66770001", platform="XHS", sent=day(43), signed=day(40), bills=("SF8800000002",)),
+            jst_row("YP7100001", nick, "66770001", platform="XHS", sent=day(60), signed=day(58), bills=("SF8800000001",))]
+
+
+def test_followup_one_creator_is_one_row_when_one_of_her_orders_ties_her_to_a_deal(world):
+    """2026-11-24 dry run on real data: a 小红书 creator with three orders under one number the bot does not know
+    (registered under another name, only a waybill on her deal); her first order's waybill is that one.  The one order
+    joined the deal's row, the other two made a second 「未登记」 row with the same nickname, and both clocks were wrong.
+    Now every order of that (platform, number) is the deal's: one row, its deal number, three orders, the clock of the
+    newest, her number hers for the sales and the masking; the deal shows no bot-only row besides."""
+    st = world.store
+    world.write_worker(jst=True)
+    p1, d1 = party(st, 1, BEFORE - timedelta(days=120), name="测试她在微信里的名字")
+    st.add_shipment(d1, "顺丰", "SF8800000001", ts(day(60)))       # (her first order's waybill, typed into her deal)
+    write_state(world, read={"dy": weeks_before(10), "xhs": weeks_before(10)})
+    cli = FakeCli(jst=(0, jst_mine(*her_three_orders()), ""))
+    s, ctx = followup(world, runner=cli)
+    assert [(r["deal"], r["registered"], r["orders"], r["state"]) for r in s.data["rows"]] == [(1, True, 3, "正常")]
+    assert s.data["unregistered"] == 0 and s.data["held"] == 1
+    assert ("| 正常 | 测试小红书她 …0001 | #1 | 小红书 | 3 | 10-27 | 20 天 | 12-11 | 没有 |  |"
+            in s.md)                                         # (聚水潭's nickname, her number masked in it)
+    assert "66770001" not in "\n".join(s.md) and "测试她在微信里的名字" not in "\n".join(s.md)
+    assert [line for line in s.md if line.startswith("| ") and "未登记" in line] == []
+    # her 小红书号 is hers on that deal's row: a window of hers with orders after her newest samples makes it 已出单
+    write_state(world, read={"dy": weeks_before(10), "xhs": weeks_before(10)},
+                sold={key("66770001", "xhs"): [(date(2026, 11, 2), date(2026, 11, 8))]})
+    s, ctx = followup(world, runner=FakeCli(jst=(0, jst_mine(*her_three_orders()), "")))
+    assert [(r["deal"], r["state"], r["sold"]) for r in s.data["rows"]] == [(1, "已出单", "有（11-02～11-08）")]
+    assert key("66770001", "xhs") in ctx.followup_state["sold"]
+    # tied by an order number instead of a waybill (her hand-made order the bot read): the same one row
+    world2 = World(world.root / "by-number")
+    try:
+        world2.write_worker(jst=True)
+        p, d = party(world2.store, 1, BEFORE - timedelta(days=120), name="测试另一个名字")
+        world2.store.add_hand_sample("YP7100002", platform="XHS", account="hand_xhs_9", nickname="测试", applied_at=ts(day(45)),
+                                     status="SENT", state="waiting", now=ts(day(45)))
+        world2.store.update_hand_sample("YP7100002", ts(day(43)), state="filled", sent_at=ts(day(43)), party_id=p,
+                                        deal_id=d, waybill="SF8800000002")
+        s, _ = followup(world2, runner=FakeCli(jst=(0, jst_mine(*her_three_orders()), "")))
+        assert [(r["deal"], r["orders"], r["elapsed"]) for r in s.data["rows"]] == [(1, 3, 20)]
+    finally:
+        world2.store.close()
+
+
+def test_followup_her_orders_tied_to_two_deals_stay_apart_and_each_row_says_both(world):
+    """Her orders under one number tie to two different deals (one by a waybill, one by an order number): not merged,
+    not guessed; each order stays with the deal it ties to, the untied one is 「未登记」, and every one of those rows says
+    both deal numbers."""
+    st = world.store
+    world.write_worker(jst=True)
+    pa, da = party(st, 1, BEFORE - timedelta(days=120), name="测试甲")
+    st.add_shipment(da, "顺丰", "SF8800000001", ts(day(60)))
+    pb, db = party(st, 2, BEFORE - timedelta(days=120), name="测试乙")
+    st.add_hand_sample("YP7100002", platform="XHS", account="hand_xhs_8", nickname="测试", applied_at=ts(day(45)),
+                       status="SENT", state="waiting", now=ts(day(45)))
+    st.update_hand_sample("YP7100002", ts(day(43)), state="filled", sent_at=ts(day(43)), party_id=pb, deal_id=db,
+                          waybill="SF8800000002")
+    write_state(world, read={"xhs": weeks_before(10)})
+    s, _ = followup(world, runner=FakeCli(jst=(0, jst_mine(*her_three_orders("测试小红书她")), "")))
+    rows = sorted(s.data["rows"], key=lambda r: r["deal"] or 99)
+    assert [(r["deal"], r["registered"], r["orders"]) for r in rows] == [(1, True, 1), (2, True, 1), (None, False, 1)]
+    note = "聚水潭里她同一个号码的单连着 #1、#2 几张合作单：没有合在一起，请核对"
+    assert all(note in r["why"] for r in rows)
+    md = "\n".join(s.md)
+    assert md.count(note) == 3 and md.count("| 测试小红书她 |") == 3
+
+
 def test_followup_without_jst_falls_back_to_the_bots_own_table_with_one_note(world, monkeypatch):
     """Whatever stops the 聚水潭 read (not configured, no worker config, login, risk, wrong sub-account, an old command
     line, the lock, no JSON, no rows, a surprise): one note, and the table the bot alone knows, row for row."""

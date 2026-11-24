@@ -1353,6 +1353,10 @@ def followup_people(ctx: Ctx, notes: List[str]) -> List[dict]:
             notes.append(f"聚水潭的寄样单{read['why']}：更早的单这次没有")
         elif read["more"]:
             notes.append(f"聚水潭的寄样单只读了 {read['pages']} 页（jst_max_pages），更早的还有：更早寄的单这次没有")
+        # one creator = (platform, number): every order of hers goes to one row (2026-11-24 dry run on real data: one of
+        # her three orders carried the waybill on a deal, that one order joined the deal's row, the other two made a
+        # second 「未登记」 row with the same nickname and the wrong clock)
+        creators: Dict[tuple, dict] = {}
         for row in read["rows"]:
             got = jst_order(plat, row)
             if got is None:
@@ -1360,24 +1364,41 @@ def followup_people(ctx: Ctx, notes: List[str]) -> List[dict]:
             order, who = got
             kind = order["platform"] if order["platform"] in PLATFORM_NAMES else ""
             number = who["number"].lower()
+            tag = number or (f"id:{who['id']}" if who["id"] else f"nick:{who['nick']}" if who["nick"]
+                             else f"order:{order['no']}")
+            group = creators.setdefault((who["code"], tag), {"kind": kind, "number": number, "tag": tag,
+                                                             "code": who["code"], "items": []})
+            group["items"].append((order, who))
+        for group in creators.values():
+            kind, number = group["kind"], group["number"]
             deals = sorted(ours.get(kind, {}).get(number, set())) if kind and number else []
-            party = party_of.get(deals[0]) if len(deals) == 1 else None
-            if party is None and not deals:               # (her order number or waybill is one prm.db has)
+            tied: Dict[int, int] = {}                     # item -> the party prm.db ties it to (its number or waybill)
+            for n, (order, _) in enumerate(group["items"]):
                 party = by_no.get(order["no"]) or next((by_bill[b] for b in order["waybills"] if b in by_bill), None)
-            if party is not None and party in parties:
-                one = of_party(party)
-            else:
-                tag = number or (f"id:{who['id']}" if who["id"] else f"nick:{who['nick']}" if who["nick"]
-                                 else f"order:{order['no']}")
-                one = person(("jst", who["code"], tag), deals=deals)
-            if not one["named"] and who["nick"]:
-                one["name"], one["named"] = who["nick"], True   # (the newest order's first: 聚水潭 lists newest first)
-            if kind and number:
-                one["numbers"].add((kind, number))
-            one["own"] |= {v for v in (who["number"], who["id"]) if v}
-            one["jst"] = True
-            ctx.ids.update(v for v in (who["number"], who["id"]) if v)
-            merge_order(one["orders"], order)
+                if party is not None and party in parties:
+                    tied[n] = party
+            candidates = {party_of[d] for d in deals if party_of.get(d) in parties} | set(tied.values())
+            note = ""
+            if len(candidates) > 1:                       # (two deals: kept apart, never guessed; each row says so)
+                words = "、".join(f"#{parties[p]['deal']}" for p in sorted(candidates, key=lambda p: parties[p]["deal"]))
+                note = f"聚水潭里她同一个号码的单连着 {words} 几张合作单：没有合在一起，请核对"
+            for n, (order, who) in enumerate(group["items"]):
+                if len(candidates) == 1:
+                    one = of_party(next(iter(candidates)))
+                elif n in tied:
+                    one = of_party(tied[n])
+                else:
+                    one = person(("jst", group["code"], group["tag"]), deals=deals)
+                if note:
+                    one.setdefault("notes", set()).add(note)
+                if not one["named"] and who["nick"]:
+                    one["name"], one["named"] = who["nick"], True   # (her newest order's: 聚水潭 lists newest first)
+                if kind and number:
+                    one["numbers"].add((kind, number))
+                one["own"] |= {v for v in (who["number"], who["id"]) if v}
+                one["jst"] = True
+                ctx.ids.update(v for v in (who["number"], who["id"]) if v)
+                merge_order(one["orders"], order)
     return list(people.values())
 
 
@@ -1583,8 +1604,7 @@ def section_followup(ctx: Ctx) -> Section:
             why += unknown
         if back_at is not None:
             why.append(f"退样单 {mmdd(bjt_date(back_at['at']))}" + (f"（{back_at['status']}）" if back_at["status"] else ""))
-        if len(one["deals"]) > 1 and one["party"] is None:
-            why.append(f"她的号码在 {len(one['deals'])} 张合作单上")
+        why += sorted(one.get("notes") or ())
         if not one["active"]:
             why.append("达人已停用")
         sold_text = (f"有（{span(*sold_in[-1])}）" if sold_in else "没看到" if unknown else "没有")
