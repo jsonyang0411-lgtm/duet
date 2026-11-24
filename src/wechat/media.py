@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import wxgf
+
 logger = logging.getLogger(__name__)
 
 IMAGE_MSG_TYPES = {3, 47}
@@ -290,6 +292,11 @@ def decode_wechat_dat_image(path: Path, cache_dir: Path) -> Path | None:
             logger.exception("Decoding the WeChat 4 picture %s failed", path)
             decoded = None
         ext = _ext_from_magic(decoded or b"")
+        if not ext and wxgf.is_wxgf(decoded):
+            # (WeChat 4.1 keeps a received picture's plain file in its own wxgf format, an HEVC picture: src/wechat/wxgf.py)
+            picture = wxgf.to_jpeg(decoded)
+            if picture:
+                decoded, ext = picture, "jpg"
         if not ext:
             logger.info("WeChat 4 picture %s (V%d) not decoded: %s", path.name, dat_version(raw), _dat_problem(decoded))
             return None
@@ -317,7 +324,7 @@ def _dat_problem(decoded: bytes | None) -> str:
     if decoded is None:
         return "no key for it (V2: the AES key was not found) or the file is cut short"
     if decoded.startswith(b"wxgf"):
-        return "WeChat's own wxgf format (a sticker or an HEVC picture); not supported"
+        return f"WeChat's own wxgf format (a sticker or an HEVC picture); not supported: {wxgf.why_not(decoded)}"
     return f"decrypted, but it is not a picture it starts with {decoded[:4].hex()}"
 
 
