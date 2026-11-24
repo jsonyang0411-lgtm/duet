@@ -5,11 +5,12 @@
   python -X utf8 tools\\report\\weekly.py run --config <…> --week 2026-W46            指定的那一周（ISO 周）
   python -X utf8 tools\\report\\weekly.py run --config <…> --days 7                   到现在为止的 7 天
   … --no-tell                                                                          只写文件，不发微信
+  python -X utf8 tools\\report\\weekly.py run --config <…> --followup                 只看「寄样后跟进」那张表（打印出来）
 
 以前没人收这些数：运营要到四个后台里各看一遍，所以不知道漏斗该调哪一步。由 Windows 的计划任务每周一 09:30 起一次
 （``weekly-report.cmd``，windows-worker.md 第二节第 8 条），不靠电脑上的 AI 助手、不靠 worker。
 
-六段（``SECTIONS``），每段自己读、自己出错（读不了的一段写一行「××没读到：原因」，别的照出）：
+七段（``SECTIONS``），每段自己读、自己出错（读不了的一段写一行「××没读到：原因」，别的照出）：
 
 - 邀约卡：邀约工具的台账（``invite_home`` 的 invites.jsonl 的 attempt / result，follow.jsonl、follow-state.json 的回复和
   拒绝，plans/plan-*.json 里每位的 level）；
@@ -19,10 +20,16 @@
   config / cli_env / run_cli / CliLock，worker 的 config.json 的 platforms，平台命令行的锁 ``<relay_home>/platform/cli.lock``，
   抖音带 ``--expect-shop-id``）；只读，从不带 ``--execute``。哪几位是我们合作单上的达人按 prm.db 里记的抖音号 / 小红书号 /
   平台 ID 对。
+- 寄样后跟进（2026-11-24，老板：寄了样的达人要跟进，签收 45 天还没给我们出单的要退样）：拿着我们样品的每位达人一行，
+  签收第几天、哪天该退样、签收以后出过单没有、该做什么（``FOLLOWUP_STATES``）。样品从寄样那一段的源来（prm.db 的
+  sample_orders、hand_samples，再加合作单上的运单号 shipments：手动建的单 30 天后机器人就忘了），出单从销量那一段的
+  两条命令来（同一次读，不再跑一遍）；每次读到的「近 7 天」窗口和谁在哪个窗口出了单记在 ``dest`` 的
+  ``followup-state.json``（``FOLLOWUP_STATE``：只有号码的哈希和日子），窗口没盖住签收以后的每一天就不说她没出单。
+  微信里只有要做事的时候才有一行；从不给达人发任何东西。
 
 短的那份经机器人发到管理员自己的微信（``tools/creator_invite/invite.py`` 的 ``admin_teller``，机器人要 CLAUDE_RELAY_NOTIFY=on），
 详细的写成 Markdown（``dest``，默认 ``<relay_home>/reports``，0600）。微信和文件里可以有达人的昵称，从不写手机号、微信号、地址、
-完整的抖音号 / 小红书号（最多最后 4 位）、口令、UID；标准输出只有个数。
+完整的抖音号 / 小红书号（最多最后 4 位）、口令、UID；标准输出只有个数（``--followup`` 印的那张表和文件里的一样打码）。
 
 只用标准库，macOS 自带的 Python 3.9 能跑。退出码：0 好了；1 报告文件没写成；2 用法或配置不对；3 写好了、没告诉管理员。
 """
@@ -32,6 +39,7 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -40,7 +48,7 @@ import sqlite3
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -68,13 +76,19 @@ FOLLOW_STALE_SEC = 6 * 3600                # no follow run for longer than this 
 SAMPLE_SYNC_AT = "sample_sync_at"          # prm_meta: when the bot last asked 聚水潭 (service.sample_sync)
 SYNC_RECENT_SEC = 7 * 86400                # ... this recently: the sync runs
 
-SECTIONS = ("invites", "friends", "deals", "samples", "sales", "drafts")
-TITLES = {"invites": "邀约卡", "friends": "加微信", "deals": "合作单", "samples": "寄样", "sales": "销量", "drafts": "草稿"}
+SECTIONS = ("invites", "friends", "deals", "samples", "followup", "sales", "drafts")
+TITLES = {"invites": "邀约卡", "friends": "加微信", "deals": "合作单", "samples": "寄样", "followup": "寄样后跟进",
+          "sales": "销量", "drafts": "草稿"}
 PLATFORM_NAMES = {"dy": "抖音", "xhs": "小红书"}
 
-DEFAULTS = {"top": 10, "sections": list(SECTIONS), "cli_lock_wait_seconds": 600, "dy_max_pages": 30}
+DEFAULTS = {"top": 10, "sections": list(SECTIONS), "cli_lock_wait_seconds": 600, "dy_max_pages": 30,
+            "followup_warn_days": 30, "followup_return_days": 45}
 KEYS = {"bot_dir", "relay_home", "worker_config", "invite_home", "dest", "top", "sections", "cli_lock_wait_seconds",
-        "dy_max_pages"}
+        "dy_max_pages", "followup_warn_days", "followup_return_days"}
+# (key, low, high) of the whole-number settings.  The two follow-up days stay under FOLLOWUP_KEEP_DAYS: a creator past
+# the return day can only be told 该退样 while the sales windows since she signed are still kept.
+NUMBERS = (("top", 1, 50), ("cli_lock_wait_seconds", 1, 3600), ("dy_max_pages", 1, 50),
+           ("followup_warn_days", 1, 89), ("followup_return_days", 2, 90))
 
 # What the bot's code calls these (src/prm/service.py, gates.py, friend_adds.py, sample_site.py); not imported: the
 # bot's package pulls in the whole service.  tests/test_weekly_report.py checks they are the same.
@@ -279,10 +293,12 @@ def load_config(path: str) -> dict:
     cfg["worker_config"] = os.path.join(home, "config.json") if wc is None else text("worker_config", "")
     cfg["invite_home"] = text("invite_home", "") or os.path.join(home, "platform", "creator-invites")
     cfg["dest"] = text("dest", "") or os.path.join(home, "reports")
-    for key, low, high in (("top", 1, 50), ("cli_lock_wait_seconds", 1, 3600), ("dy_max_pages", 1, 50)):
+    for key, low, high in NUMBERS:
         value = cfg.get(key)
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ConfigError(f"{key} 要是 {low} 到 {high} 的整数")
+    if cfg["followup_warn_days"] >= cfg["followup_return_days"]:
+        raise ConfigError("followup_warn_days（该问一句）要比 followup_return_days（该退样）小")
     sections = cfg.get("sections")
     if sections in ("all", None):
         sections = list(SECTIONS)
@@ -399,6 +415,8 @@ class Ctx:
         self._ours: Optional[dict] = None
         self.ids: set = set()                     # every platform id seen: hidden in whatever leaves this computer
         self._platforms_used = False
+        self._sales: Dict[str, object] = {}       # platform -> sales_part's answer, or what it raised (read once)
+        self.followup_state: Optional[dict] = None   # what section_followup would keep (run_report writes it)
 
     # the bot's database, read only
     def db(self) -> sqlite3.Connection:
@@ -445,6 +463,20 @@ class Ctx:
             except Unread:
                 self._ours = {}
         return self._ours or None
+
+    # a platform's last 7 days, read once a run (the sales section and the follow-up both use it)
+    def sales(self, platform: str) -> dict:
+        """``sales_part(self, platform)``, run once: a second call gives the same answer, or raises again what the
+        first one raised (``Unread`` or another error), so the platform CLI runs once a report."""
+        if platform not in self._sales:
+            try:
+                self._sales[platform] = sales_part(self, platform)
+            except Exception as e:
+                self._sales[platform] = e
+        known = self._sales[platform]
+        if isinstance(known, Exception):
+            raise known
+        return known
 
 
 def open_db(bot_dir: str) -> sqlite3.Connection:
@@ -897,25 +929,38 @@ def _done_at(packet: dict, execution: dict) -> float:
     return 0.0
 
 
+def verified_actions(ctx: Ctx, tools: Tuple[str, ...]) -> List[dict]:
+    """The platform actions of ``tools`` whose execution was verified (or already so: ``DONE_OUTCOMES``), the way the
+    sample section counts sample and return orders: each ``{"id", "party", "tool", "action", "created", "at"}`` (``at``:
+    ``_done_at``; the action and the execution's ``created`` are {} when they are none)."""
+    marks = ", ".join("?" * len(tools))
+    out = []
+    for r in ctx.rows(f"SELECT id, party_id, tool, status, platform, created_at, decided_at FROM action_packets "
+                      f"WHERE tool IN ({marks})", tuple(tools)):
+        data = _json(r["platform"], {})
+        execution = data.get("execution") if isinstance(data.get("execution"), dict) else {}
+        if execution.get("outcome") not in DONE_OUTCOMES:
+            continue
+        out.append({"id": r["id"], "party": r["party_id"], "tool": r["tool"],
+                    "action": data.get("action") if isinstance(data.get("action"), dict) else {},
+                    "created": execution.get("created") if isinstance(execution.get("created"), dict) else {},
+                    "at": _done_at(r, execution)})
+    return out
+
+
 def section_samples(ctx: Ctx) -> Section:
     s = Section("samples")
     p = ctx.period
     made: Dict[str, str] = {}
     returns, return_states = 0, Counter()
     bot_ever = False                                      # (the bot made one itself, whenever)
-    for r in ctx.rows("SELECT id, tool, status, platform, created_at, decided_at FROM action_packets "
-                      "WHERE tool IN (?, ?)", (SAMPLE_TOOL, RETURN_TOOL)):
-        data = _json(r["platform"], {})
-        execution = data.get("execution") if isinstance(data.get("execution"), dict) else {}
-        if execution.get("outcome") not in DONE_OUTCOMES:
+    for v in verified_actions(ctx, (SAMPLE_TOOL, RETURN_TOOL)):
+        bot_ever = bot_ever or v["tool"] == SAMPLE_TOOL
+        if not p.has(v["at"]):
             continue
-        bot_ever = bot_ever or r["tool"] == SAMPLE_TOOL
-        if not p.has(_done_at(r, execution)):
-            continue
-        created = execution.get("created") if isinstance(execution.get("created"), dict) else {}
-        if r["tool"] == SAMPLE_TOOL:                     # (verified: the order is there, whether the reply went or not)
-            action = data.get("action") if isinstance(data.get("action"), dict) else {}
-            made[str(created.get("sample_order_no") or f"packet-{r['id']}")] = action.get("creator_platform") or "?"
+        created = v["created"]
+        if v["tool"] == SAMPLE_TOOL:                     # (verified: the order is there, whether the reply went or not)
+            made[str(created.get("sample_order_no") or f"packet-{v['id']}")] = v["action"].get("creator_platform") or "?"
         else:
             numbers = [n for n in str(created.get("return_order_no") or "").split("、") if n.strip()]
             returns += len(numbers) or 1
@@ -976,6 +1021,435 @@ def section_samples(ctx: Ctx) -> Section:
         md.append(f"- 这一周建了退样单 {returns} 张" + (f"（{joined((k or '状态没读到', v) for k, v in return_states.items())}）"
                                                     if return_states else ""))
     s.md = md
+    return s
+
+
+# ── 寄样后跟进 (after 4 寄样: who holds our samples, since when, has she sold since; a state file) ──
+#
+# The boss, 2026-11-24: creators who got samples are followed up; one who has not sold for us
+# ``followup_return_days`` after the samples were signed for sends them back.  Nothing goes to a creator: the
+# operators see who is due (the file's table, one line of the message).
+
+FOLLOWUP_STATE = "followup-state.json"     # in ``dest``: the sales windows read and who sold in which (no name, no id)
+FOLLOWUP_KIND, FOLLOWUP_VERSION = "webot-weekly-followup", 1
+FOLLOWUP_KEEP_DAYS = 120                   # windows that ended longer ago than this are dropped from the state file
+FOLLOWUP_ESTIMATE_DAYS = 3                 # no signed time: shipped + this many days (the row says it is an estimate)
+FOLLOWUP_SLACK_DAYS = 1                    # the platforms' 近7天 end yesterday, or a day earlier: that day is not needed
+FOLLOWUP_WINDOW_MAX_DAYS = 31              # a window longer than this is no 近7天 (not kept)
+NAMES_IN_MESSAGE = 3                       # names of one state in the message, then 「等 N 位」
+RETURN_DUE, ASK, UNKNOWN, NORMAL, SOLD, RETURNED = "该退样", "该问一句", "不知道", "正常", "已出单", "已退样"
+FOLLOWUP_STATES = (RETURN_DUE, ASK, UNKNOWN, NORMAL, SOLD, RETURNED)   # the table's order
+OTHER_PLATFORMS = {"KS": "快手", "WXSPH": "视频号"}                       # service.HAND_PLATFORM_LABELS: no sales read
+ID_WORDS = {"dy": "抖音号 / UID", "xhs": "小红书号 / 买手 ID"}
+_STATE_KEY = re.compile(r"^(dy|dy_uid|xhs|xhs_uid):[0-9a-f]{24}$")
+DAY = timedelta(days=1)
+
+
+def bjt_date(ts) -> date:
+    return datetime.fromtimestamp(float(ts), BJT).date()
+
+
+def _day(text) -> Optional[date]:
+    """A day the platforms write (``2026-11-09``, or ``20261109``); None when it is none."""
+    raw = str(text or "").strip()
+    if re.fullmatch(r"\d{8}", raw):
+        raw = f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw[:10]):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
+def _window(pair) -> Optional[Tuple[date, date]]:
+    """A window ``(begin, end)`` (both days in it) from a platform's answer or the state file; None when it is not one."""
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        return None
+    begin, end = _day(pair[0]), _day(pair[1])
+    if begin is None or end is None or end < begin or (end - begin).days > FOLLOWUP_WINDOW_MAX_DAYS:
+        return None
+    return begin, end
+
+
+def mmdd(day: date) -> str:
+    return f"{day:%m-%d}"
+
+
+def span(begin: date, end: date) -> str:
+    return mmdd(begin) if begin == end else f"{mmdd(begin)}～{mmdd(end)}"
+
+
+def followup_key(kind: str, value: str) -> str:
+    """A creator's key in the state file: the kind of id the report matches her by (``our_ids``: dy, dy_uid, xhs,
+    xhs_uid) and a hash of the id (never the 抖音号 / 小红书号 / UID itself)."""
+    digest = hashlib.sha256(f"webot-followup\n{kind}\n{value}".encode("utf-8")).hexdigest()
+    return f"{kind}:{digest[:24]}"
+
+
+def load_followup_state(path: Path) -> Tuple[Dict[str, set], Dict[str, set], str]:
+    """The state file: ``(read, sold, why)``: the windows read whole per platform, the windows each creator key had
+    orders of ours in, and why the file was not used ("" when it was, or is not there yet).  Unreadable, not JSON, or
+    of another shape: empty (it is written anew); a window or key not of its shape is left out."""
+    empty: Tuple[Dict[str, set], Dict[str, set]] = ({}, {})
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return (*empty, "")
+    except OSError as e:
+        return (*empty, f"读不了（{e.strerror or type(e).__name__}）")
+    try:
+        raw = json.loads(data.decode("utf-8-sig"))
+    except ValueError:                                    # (UnicodeDecodeError too)
+        return (*empty, "不是 JSON")
+    if (not isinstance(raw, dict) or raw.get("kind") != FOLLOWUP_KIND or raw.get("version") != FOLLOWUP_VERSION
+            or not isinstance(raw.get("read"), dict) or not isinstance(raw.get("sold"), dict)):
+        return (*empty, "不是周报写的样子")
+    read = {p: {w for w in map(_window, v) if w} for p, v in raw["read"].items()
+            if p in PLATFORM_NAMES and isinstance(v, list)}
+    sold = {k: {w for w in map(_window, v) if w} for k, v in raw["sold"].items()
+            if isinstance(k, str) and _STATE_KEY.match(k) and isinstance(v, list)}
+    return read, sold, ""
+
+
+def dump_followup_state(read: Dict[str, set], sold: Dict[str, set]) -> dict:
+    def windows(ws) -> list:
+        return [[a.isoformat(), b.isoformat()] for a, b in sorted(ws)]
+    return {"kind": FOLLOWUP_KIND, "version": FOLLOWUP_VERSION,
+            "read": {p: windows(ws) for p, ws in sorted(read.items()) if ws},
+            "sold": {k: windows(ws) for k, ws in sorted(sold.items()) if ws}}
+
+
+def row_sold(r: dict) -> bool:
+    """Did one sales row (``dy_rows`` / ``xhs_rows``) have orders?  Any figure it gives above 0; a row on the list with
+    no figure it can read (an amount written as text, 「1.2万」) is a sale; every figure 0: none."""
+    figures = [v for v in (r.get("orders"), r.get("gmv")) if v is not None]
+    return any(v > 0 for v in figures) if figures else True
+
+
+def row_keys(ours: dict, platform: str, r: dict) -> List[Tuple[str, str]]:
+    """The ids of ours a sales row matched by (as ``mark_ours`` matches: her account any case, her platform id)."""
+    out = []
+    account = str(r.get("account") or "").strip().lower()
+    if account and account in ours.get(platform, {}):
+        out.append((platform, account))
+    uid = str(r.get("uid") or "").strip()
+    if uid and uid in ours.get(platform + "_uid", {}):
+        out.append((platform + "_uid", uid))
+    return out
+
+
+def sample_holders(ctx: Ctx) -> Dict[int, dict]:
+    """Every creator our samples went to before the report's end, by her party: ``{party: {"deal", "name", "active",
+    "orders": [...], "platforms", "clock", "estimate", "sent", "went"}}``.  Her orders, from what the sample section
+    reads and the deal's waybills:
+
+    - ``sample_orders`` (the bot's own, verified): sent ``sent_at``, signed ``signed_at`` (an order kept as signed by
+      hand: the deal's ``delivered_at`` after it was made); a deleted one is none;
+    - ``hand_samples`` tied to her (``party_id``): sent ``sent_at``; signed only when 签收后问一句 noted it
+      (``signed_hellos``, ``hand`` 1);
+    - ``shipments`` (the waybills in her deal: the sync's, an operator's): the same waybill is the same order (one
+      without a waybill takes the deal's next waybill since it was made); one of no order is an order of its own (a
+      hand-made order the bot forgot after 30 days, a waybill typed in); marked 已签收 (``delivered``): signed then.
+
+    An order counts once it went out (sent or signed) before the end.  Her clock is the order whose signed time (else
+    its sent time + FOLLOWUP_ESTIMATE_DAYS: ``estimate``) is the latest; ``went``: when her latest order went out."""
+    end = ctx.period.t1
+    first_deal: Dict[int, int] = {}
+    party_of: Dict[int, int] = {}
+    deals: Dict[int, dict] = {}
+    for d in ctx.rows("SELECT d.*, p.name AS party_name, p.active AS party_active FROM deals d "
+                      "LEFT JOIN parties p ON p.id = d.party_id"):
+        party = int(d["party_id"])
+        party_of[int(d["id"])] = party
+        deals[int(d["id"])] = d
+        first_deal[party] = min(first_deal.get(party, int(d["id"])), int(d["id"]))
+    platform_of = {int(v["id"]): v["action"].get("creator_platform") for v in verified_actions(ctx, (SAMPLE_TOOL,))}
+    orders: Dict[int, List[dict]] = {}
+
+    def add(party, **order) -> None:
+        if party is not None and int(party) in first_deal:
+            orders.setdefault(int(party), []).append(order)
+
+    if ctx.has_table("sample_orders"):
+        for r in ctx.rows("SELECT order_no, packet_id, deal_id, party_id, made_at, status, waybill, sent_at, signed_at, "
+                          "done, applied FROM sample_orders"):
+            if r["done"] == "deleted" or r["status"] == "DELETED":
+                continue                                  # (deleted in 聚水潭: the samples never went)
+            signed = r["signed_at"]
+            if signed is None and _json(r["applied"], {}).get("signed") == "by_hand":
+                marked = (deals.get(int(r["deal_id"])) or {}).get("delivered_at")
+                signed = marked if marked is not None and float(marked) >= float(r["made_at"]) else None
+            add(r["party_id"], no=str(r["order_no"]), platform=platform_of.get(int(r["packet_id"])),
+                made=r["made_at"], sent=r["sent_at"], signed=signed, waybill=str(r["waybill"] or ""))
+    hellos = {}
+    if ctx.has_table("signed_hellos"):
+        hellos = {str(h["order_no"]): h["signed_at"]
+                  for h in ctx.rows("SELECT order_no, signed_at FROM signed_hellos WHERE hand = 1")}
+    if ctx.has_table("hand_samples"):
+        for r in ctx.rows("SELECT order_no, platform, account, waybill, sent_at, applied_at, party_id FROM hand_samples "
+                          "WHERE party_id IS NOT NULL"):
+            code = str(r["platform"] or "").upper()
+            add(r["party_id"], no=str(r["order_no"]), platform=HAND_PLATFORMS.get(code) or code or None,
+                made=r["applied_at"] if r["applied_at"] is not None else r["sent_at"], sent=r["sent_at"],
+                signed=hellos.get(str(r["order_no"])), waybill=str(r["waybill"] or ""), account=str(r["account"] or ""))
+    if ctx.has_table("shipments"):
+        for sh in ctx.rows("SELECT id, deal_id, waybill, status, created_at, updated_at FROM shipments ORDER BY id"):
+            party = party_of.get(int(sh["deal_id"]))
+            if party is None:
+                continue
+            delivered = sh["updated_at"] if sh["status"] == "delivered" else None
+            mine = orders.get(party, [])
+            same = next((o for o in mine if o["waybill"] and o["waybill"] == sh["waybill"]), None)
+            if same is None:
+                same = next((o for o in sorted(mine, key=lambda o: -float(o["made"] or 0))
+                             if not o["waybill"] and not o.get("shipment")
+                             and float(o["made"] or 0) <= float(sh["created_at"]) + 1), None)
+            if same is not None:
+                same["shipment"] = sh["id"]
+                same["sent"] = same["sent"] if same["sent"] is not None else sh["created_at"]
+                same["signed"] = same["signed"] if same["signed"] is not None else delivered
+                continue
+            add(party, no="", platform=None, made=sh["created_at"], sent=sh["created_at"], signed=delivered,
+                waybill=str(sh["waybill"] or ""), shipment=sh["id"])
+    out: Dict[int, dict] = {}
+    for party, mine in orders.items():
+        went = [o for o in mine if any(t is not None and float(t) < end for t in (o["sent"], o["signed"]))]
+        if not went:
+            continue
+        for o in went:
+            o["estimate"] = o["signed"] is None
+            o["clock"] = float(o["signed"]) if o["signed"] is not None else \
+                float(o["sent"]) + FOLLOWUP_ESTIMATE_DAYS * 86400
+        latest = max(went, key=lambda o: o["clock"])
+        deal = deals[first_deal[party]]
+        out[party] = {"deal": first_deal[party], "name": deal.get("party_name") or "", "active": bool(deal.get("party_active")),
+                      "orders": went, "platforms": {o["platform"] for o in went if o["platform"]},
+                      "accounts": {o["account"] for o in mine if o.get("account")},
+                      "clock": latest["clock"], "estimate": latest["estimate"], "sent": latest["sent"],
+                      "went": max(float(o["sent"] if o["sent"] is not None else o["signed"]) for o in went)}
+    return out
+
+
+def return_orders(ctx: Ctx) -> Dict[int, dict]:
+    """Her latest 退样单 by party, as the sample section counts them (a verified ``jst.return_order``) before the
+    report's end: ``{party: {"at", "status"}}``."""
+    out: Dict[int, dict] = {}
+    for v in verified_actions(ctx, (RETURN_TOOL,)):
+        if v["party"] is None or v["at"] >= ctx.period.t1:
+            continue
+        known = out.get(int(v["party"]))
+        if known is None or v["at"] > known["at"]:
+            out[int(v["party"])] = {"at": v["at"], "status": str(v["created"].get("return_status") or "")}
+    return out
+
+
+def missing_days(windows: Iterable[Tuple[date, date]], start: date, stop: date) -> List[Tuple[date, date]]:
+    """The runs of days from ``start`` to ``stop`` (both in) no window covers."""
+    if start > stop:
+        return []
+    covered = set()
+    for a, b in windows:
+        day = max(a, start)
+        while day <= min(b, stop):
+            covered.add(day)
+            day += DAY
+    runs, day = [], start
+    while day <= stop:
+        if day not in covered:
+            first = day
+            while day + DAY <= stop and day + DAY not in covered:
+                day += DAY
+            runs.append((first, day))
+        day += DAY
+    return runs
+
+
+def gap_words(name: str, runs: List[Tuple[date, date]], first_read: Optional[date], start: date,
+              horizon: date) -> str:
+    """Why a platform's sales since ``start`` are not all known: never read, the report began reading later (it says
+    since which day it watches), the windows kept do not go back that far, or the runs of days not read."""
+    if first_read is None:
+        return f"还没读到过{name}的销量"
+    if runs[0][0] == start and start < horizon:
+        head = f"签收以后的{name}销量只留最近 {FOLLOWUP_KEEP_DAYS} 天的记录，{span(start, runs[0][1])} 的不知道"
+    elif runs[0][0] == start and first_read > start:
+        head = f"周报从 {mmdd(first_read)} 起才记{name}的销量，{span(start, runs[0][1])} 的不知道"
+    else:
+        head = ""
+    rest = runs[1:] if head else runs
+    tail_text = ("、".join(span(a, b) for a, b in rest[:3]) + ("等" if len(rest) > 3 else "")
+                 + f" 的{name}销量没读到") if rest else ""
+    return "；".join(t for t in (head, tail_text) if t)
+
+
+_WXID = re.compile(r"wxid_[A-Za-z0-9_-]+", re.IGNORECASE)
+
+
+def party_name(name, own: Iterable[str], ids: Iterable[str] = (), limit: int = 24) -> str:
+    """A registered creator's name (the bot's ``parties.name``) for the report: her own ids (``own``, 4 characters or
+    more) by their last characters wherever they stand (the bot names a creator 「抖音-<抖音号>」 when her nickname is no
+    use: ``scrub`` leaves an id after a 「-」 as it is), any ``wxid_…`` hidden (「新好友 wxid_…」 of PRM_AUTO_REGISTER),
+    then ``clean_name``."""
+    text = str(name or "")
+    for value in sorted({str(v).strip() for v in own if v and len(str(v).strip()) >= 4}, key=len, reverse=True):
+        text = re.sub(re.escape(value), lambda m: tail(m.group(0)), text, flags=re.IGNORECASE)
+    return clean_name(_WXID.sub("〈微信id〉", text), ids, limit)
+
+
+def names_text(rows: List[dict], ids: Iterable[str]) -> str:
+    names = [party_name(r["name"], r["own"], ids, NAME_CHARS) for r in rows[:NAMES_IN_MESSAGE]]
+    return "、".join(names) + (f"等 {len(rows)} 位" if len(rows) > NAMES_IN_MESSAGE else "")
+
+
+def section_followup(ctx: Ctx) -> Section:
+    s = Section("followup")
+    cfg, p = ctx.cfg, ctx.period
+    warn, back = int(cfg["followup_warn_days"]), int(cfg["followup_return_days"])
+    holders = sample_holders(ctx)                         # (prm.db not read: the section is not, the state stays)
+    returned = return_orders(ctx)
+    ours = ctx.ours() or {}
+    keys_of: Dict[int, set] = {}                          # deal -> the ids of hers the report matches by
+    for kind, values in ours.items():
+        for value, deal_ids in values.items():
+            for deal_id in deal_ids:
+                keys_of.setdefault(deal_id, set()).add((kind, value))
+    read, sold, state_why = load_followup_state(Path(cfg["dest"]) / FOLLOWUP_STATE)
+    today = ctx.now.astimezone(BJT).date()
+    notes = []
+    if state_why:
+        notes.append(f"以前的跟进记录（{FOLLOWUP_STATE}）{state_why}：当作没有，这次重新记")
+    for platform in ("dy", "xhs"):                        # this run's windows: the sales section's reads (once)
+        name = PLATFORM_NAMES[platform]
+        try:
+            got = ctx.sales(platform)
+        except Unread as e:
+            notes.append(f"这次{name}的销量没读到（{e}）：出单只看以前记下的")
+            continue
+        except Exception as e:
+            notes.append(f"这次{name}的销量没读到（出错了：{type(e).__name__}）：出单只看以前记下的")
+            continue
+        window = _window(got.get("window"))
+        if window is None or window[1] > today:
+            notes.append(f"{name}命令行没说这次的销量是哪几天：这次的没记")
+            continue
+        if got.get("complete"):
+            read.setdefault(platform, set()).add(window)
+        else:
+            notes.append(f"{name} {span(*window)} 的列表没读全：读到的出单记下了，没读到的人这几天算不知道")
+        for r in got.get("rows") or []:
+            if row_sold(r):
+                for key in row_keys(ours, platform, r):
+                    sold.setdefault(followup_key(*key), set()).add(window)
+    horizon = today - timedelta(days=FOLLOWUP_KEEP_DAYS)
+    read = {k: {w for w in ws if w[1] >= horizon} for k, ws in read.items()}
+    sold = {k: {w for w in ws if w[1] >= horizon} for k, ws in sold.items()}
+
+    end_day = p.end.astimezone(BJT).date()
+    need_end = end_day - timedelta(days=1 + FOLLOWUP_SLACK_DAYS)
+    rows, keep = [], set()
+    for party, h in holders.items():
+        clock = bjt_date(h["clock"])
+        elapsed = (end_day - clock).days
+        keys = keys_of.get(h["deal"], set())
+        hashed = {followup_key(k, v) for k, v in keys}
+        sold_in = sorted(w for k in hashed for w in sold.get(k, ()) if w[1] >= clock and w[0] < end_day)
+        platforms = set(h["platforms"]) or {kind.split("_")[0] for kind, _ in keys}
+        unknown = []                                      # why "nothing sold" cannot be said
+        if not platforms:
+            unknown.append("不知道样品是哪个平台的（合作单上只有运单号），也没有她的抖音号 / 小红书号：对不上销量")
+        for plat in sorted(platforms):
+            if plat not in PLATFORM_NAMES:
+                unknown.append(f"{OTHER_PLATFORMS.get(plat, plat)}的销量周报读不到")
+            elif not any(kind in (plat, plat + "_uid") for kind, _ in keys):
+                unknown.append(f"没有她的{ID_WORDS[plat]}：对不上{PLATFORM_NAMES[plat]}的销量")
+            else:
+                windows = [w for w in read.get(plat, ()) if w[0] < end_day]
+                runs = missing_days(windows, clock, need_end)
+                if runs:
+                    first = min((w[0] for w in windows), default=None)
+                    unknown.append(gap_words(PLATFORM_NAMES[plat], runs, first, clock, horizon))
+        back_at = returned.get(party)
+        if back_at is not None and back_at["at"] < h["went"] - 1:
+            back_at = None                                # (an earlier batch came back; this one went out after it)
+        if back_at is not None:
+            state = RETURNED
+        elif sold_in:
+            state = SOLD
+        elif elapsed < warn:
+            state = NORMAL
+        elif elapsed < back:
+            state = ASK
+        elif not unknown:
+            state = RETURN_DUE
+        else:
+            state = UNKNOWN
+        if state != RETURNED:
+            keep |= hashed
+        why = []
+        if h["estimate"] and h["sent"] is not None:
+            why.append(f"签收日是估的：{mmdd(bjt_date(h['sent']))} 寄出 + {FOLLOWUP_ESTIMATE_DAYS} 天")
+        if state == UNKNOWN:
+            why.append("过了退样日，但" + "；".join(unknown) + "：不能说她没出单")
+        elif state in (NORMAL, ASK) and unknown:
+            why += unknown
+        if back_at is not None:
+            why.append(f"退样单 {mmdd(bjt_date(back_at['at']))}" + (f"（{back_at['status']}）" if back_at["status"] else ""))
+        if not h["active"]:
+            why.append("达人已停用")
+        sold_text = (f"有（{span(*sold_in[-1])}）" if sold_in else "没看到" if unknown else "没有")
+        rows.append({"party": party, "deal": h["deal"], "name": h["name"],
+                     "own": sorted({v for _, v in keys} | h["accounts"]),
+                     "state": state, "elapsed": elapsed,
+                     "clock": clock, "estimate": h["estimate"], "return_on": clock + timedelta(days=back),
+                     "orders": len(h["orders"]), "platforms": sorted(platforms), "sold": sold_text,
+                     "unknown": unknown, "why": why})
+    rows.sort(key=lambda r: (FOLLOWUP_STATES.index(r["state"]), -r["elapsed"], r["deal"]))
+    # what is kept: the windows read, and the windows of the creators who still hold samples (FOLLOWUP_KEEP_DAYS)
+    ctx.followup_state = dump_followup_state(read, {k: ws for k, ws in sold.items() if k in keep})
+
+    counts = Counter(r["state"] for r in rows)
+    held = len(rows) - counts[RETURNED]
+    s.data = {"rows": rows, "counts": dict(counts), "held": held, "notes": notes, "warn": warn, "return": back}
+    if not rows:
+        s.md = ["- 现在没有达人拿着我们的样品（机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）"]
+        s.md += [f"- {n}" for n in notes if n.startswith("以前的跟进记录")]
+        return s
+    s.source = ("prm.db：机器人建的寄样单（sample_orders：签收 signed_at、寄出 sent_at）、手动建的单（hand_samples 里关联到她的；"
+                "签收只有开着「签收后问一句」时 signed_hellos 记的）、她合作单上的运单号（shipments：手动建的单 30 天后机器人就忘了，"
+                "运单号还在合作单上；标了已签收的算签收）。一位达人几张单只看签收最晚的那张；没有签收时间按寄出 + "
+                f"{FOLLOWUP_ESTIMATE_DAYS} 天估。出单 = 两个平台命令行「近 7 天」的销量里有她（照销量那一段按号码、平台 ID 对；"
+                "成交金额或订单数不是 0），窗口到了她签收那天就算；每次读到的窗口和谁出了单记在 "
+                f"{FOLLOWUP_STATE}（和报告在一起，只有号码的哈希和日子，留 {FOLLOWUP_KEEP_DAYS} 天）。窗口没盖住签收以后的每一天，"
+                "就不说她没出单：过了退样日是「不知道」。已退样 = 她最近一次寄样以后有核验成功的聚水潭退样单（jst.return_order）")
+    states = "、".join((f"{st} **{counts[st]}**" if st in (RETURN_DUE, ASK) else f"{st} {counts[st]}")
+                       for st in FOLLOWUP_STATES[:-1] if counts[st])
+    md = [f"- 拿着我们样品的 **{held}** 位" + (f"（另有已退样 {counts[RETURNED]} 位）" if counts[RETURNED] else "")
+          + (f"：{states}" if states else "")
+          + f"（签收后第 {warn} 天该问一句、第 {back} 天该退样；天数算到 {p.end.astimezone(BJT):%m-%d %H:%M}）"]
+    md += [f"- {n}" for n in notes]
+    md += ["", "| 状态 | 达人 | 合作单 | 平台 | 寄样单 | 签收 | 签收后 | 退样日 | 出单 | 说明 |",
+           "|---|---|---|---|---:|---|---:|---|---|---|"]
+    for r in rows:
+        name = party_name(r["name"], r["own"], ctx.ids)
+        plats ="、".join(PLATFORM_NAMES.get(x) or OTHER_PLATFORMS.get(x, x) for x in r["platforms"]) or "?"
+        signed = mmdd(r["clock"]) + ("（估）" if r["estimate"] else "")
+        days = f"{r['elapsed']} 天" if r["elapsed"] >= 0 else "还没到"
+        why = "；".join(r["why"]).replace("|", "｜")
+        md.append(f"| {r['state']} | {name} | #{r['deal']} | {plats} | {r['orders']} | {signed} | {days} | "
+                  f"{mmdd(r['return_on'])} | {r['sold']} | {why} |")
+    s.md = md
+    due, ask = [r for r in rows if r["state"] == RETURN_DUE], [r for r in rows if r["state"] == ASK]
+    if due or ask:                                        # (the message has a line only when there is something to do)
+        head = f"寄样跟进：持样 {held} 位"
+
+        def part(label: str, group: List[dict], names: bool) -> str:
+            if not group:
+                return ""
+            return f"；{label} {len(group)} 位" + (f"（{names_text(group, ctx.ids)}）" if names else "")
+        s.line(head + part(RETURN_DUE, due, True) + part(ASK, ask, True),
+               head + part(RETURN_DUE, due, True) + part(ASK, ask, False),
+               head + part(RETURN_DUE, due, False) + part(ASK, ask, False))
     return s
 
 
@@ -1288,7 +1762,7 @@ def section_sales(ctx: Ctx) -> Section:
     for platform in ("dy", "xhs"):
         name = PLATFORM_NAMES[platform]
         try:
-            parts[platform] = got = sales_part(ctx, platform)
+            parts[platform] = got = ctx.sales(platform)
             read += 1
         except Unread as e:
             parts[platform] = {"why": str(e)}
@@ -1355,21 +1829,23 @@ def _sales_md(ctx: Ctx, name: str, got: dict, window: str) -> List[str]:
 # ── the report ──────────────────────────────────────────────────────────────
 
 BUILDERS = {"invites": section_invites, "friends": section_friends, "deals": section_deals,
-            "samples": section_samples, "sales": section_sales, "drafts": section_drafts}
-DEGRADE = ("sales", "drafts", "deals", "invites", "friends", "samples")    # who gives up words first when it is too long
+            "samples": section_samples, "followup": section_followup, "sales": section_sales, "drafts": section_drafts}
+DEGRADE = ("sales", "drafts", "followup", "deals", "invites", "friends", "samples")   # who gives up words first
+QUIET_UNREAD = ("followup",)               # its 「没读到」 stays in the file: the message has its line only when it is due
+DROPPABLE = ("followup",)                  # still too long once every section is at its shortest: this line goes first
+
+
+def build_section(ctx: Ctx, name: str) -> Section:
+    try:
+        return BUILDERS[name](ctx)
+    except Unread as e:
+        return Section(name).unread(str(e))
+    except Exception as e:                                # (a section's surprise: it alone is not read)
+        return Section(name).unread(f"出错了（{type(e).__name__}）")
 
 
 def build_sections(ctx: Ctx) -> List[Section]:
-    out = []
-    for name in ctx.cfg["sections"]:
-        try:
-            section = BUILDERS[name](ctx)
-        except Unread as e:
-            section = Section(name).unread(str(e))
-        except Exception as e:                            # (a section's surprise: it alone is not read)
-            section = Section(name).unread(f"出错了（{type(e).__name__}）")
-        out.append(section)
-    return out
+    return [build_section(ctx, name) for name in ctx.cfg["sections"]]
 
 
 def file_name(period: Period) -> str:
@@ -1403,8 +1879,9 @@ def funnel(sections: List[Section]) -> str:
 
 def message(sections: List[Section], period: Period, fname: str, ids: Iterable[str] = (),
             limit: int = MESSAGE_MAX) -> str:
-    """The short form for the admin's WeChat: a head, one or two lines a section (or 「××没读到：原因」), the file's
-    name.  At most ``limit`` characters: sections give up their longer variants (``DEGRADE`` order), then the end is cut."""
+    """The short form for the admin's WeChat: a head, one or two lines a section (or 「××没读到：原因」; not for
+    ``QUIET_UNREAD``), the file's name.  At most ``limit`` characters: sections give up their longer variants (``DEGRADE``
+    order), then the ``DROPPABLE`` lines go, then the end is cut (the funnel line, the first, stays)."""
     ids = list(ids)
     head = f"周报 {period.label}（北京时间）"
     foot = f"详细见 {fname}"
@@ -1414,7 +1891,8 @@ def message(sections: List[Section], period: Period, fname: str, ids: Iterable[s
         entries.append(["funnel", [line], 0])
     for s in sections:
         if not s.ok:
-            entries.append([s.name, [unread_line(s.title, s.why)], 0])
+            if s.name not in QUIET_UNREAD:
+                entries.append([s.name, [unread_line(s.title, s.why)], 0])
             continue
         for variants in s.lines:
             entries.append([s.name, variants, 0])
@@ -1431,6 +1909,9 @@ def message(sections: List[Section], period: Period, fname: str, ids: Iterable[s
             if e[0] == name and e[2] < len(e[1]) - 1 and len(out) > limit:
                 e[2] += 1
                 out = text()
+    if len(out) > limit and any(e[0] in DROPPABLE for e in entries):
+        entries[:] = [e for e in entries if e[0] not in DROPPABLE]
+        out = text()
     if len(out) > limit:
         out = out[:limit - 1] + "…"
     return out
@@ -1522,6 +2003,12 @@ def run_report(cfg: dict, period: Period, *, now: datetime, tell: bool = True, t
     except OSError as e:
         code = EXIT_FAILED
         print(f"周报文件没写成：{e.strerror or e}", file=err)
+    if ctx.followup_state is not None:                   # (the follow-up read prm.db: what it keeps for next week)
+        try:
+            write_private(Path(cfg["dest"]) / FOLLOWUP_STATE,
+                          json.dumps(ctx.followup_state, ensure_ascii=False, sort_keys=True) + "\n")
+        except OSError as e:                              # (never stops the report: next week reads what is there)
+            print(f"寄样跟进的记录没写成：{e.strerror or e}", file=err)
     text = message(sections, period, fname if written else "（报告文件没写成）", ctx.ids)
     read = [s for s in sections if s.ok]
     print(f"周报 {period.key}（{period.label}）：{len(read)}/{len(sections)} 段读到了"
@@ -1542,6 +2029,35 @@ def run_report(cfg: dict, period: Period, *, now: datetime, tell: bool = True, t
         return code
     print(f"没告诉管理员：{str(why)[:200]}", file=err)
     return code or EXIT_NOT_TOLD
+
+
+def followup_markdown(section: Section, period: Period, ids: Iterable[str] = ()) -> str:
+    """The follow-up section alone (``--followup``): its heading with the time it counts to, where the numbers come
+    from, its lines; ``scrub``-ed as the file is."""
+    lines = [f"## {section.title}（截至 {period.end.astimezone(BJT):%Y-%m-%d %H:%M}，北京时间）", ""]
+    if not section.ok:
+        lines += [f"{section.title}没读到：{section.why}", ""]
+    else:
+        if section.source:
+            lines += [f"> 数从哪来：{section.source}", ""]
+        lines += [*section.md, ""]
+    lines += ["只看了一眼：跟进记录没改，没告诉管理员。", ""]
+    return scrub("\n".join(lines), list(ids))
+
+
+def run_followup(cfg: dict, period: Period, *, now: datetime, runner=None, sleep: Callable[[float], None] = time.sleep,
+                 out=None) -> int:
+    """``--followup``: the follow-up section of the same sources (prm.db, the two platform CLIs read only, the state
+    file) printed; the state file is not written, no report file, nobody told.  Always 0 (what it could not read, it
+    says)."""
+    out = sys.stdout if out is None else out
+    ctx = Ctx(cfg, period, now, runner=runner, sleep=sleep)
+    try:
+        section = build_section(ctx, "followup")
+    finally:
+        ctx.close()
+    print(followup_markdown(section, period, ctx.ids), file=out)
+    return EXIT_OK
 
 
 # ── the command line ────────────────────────────────────────────────────────
@@ -1567,6 +2083,8 @@ def main(argv=None, *, now: Optional[datetime] = None, teller_for=default_teller
     which.add_argument("--week", help="哪一周（ISO 周，像 2026-W46）；不写是上一个整周")
     which.add_argument("--days", type=int, help="到现在为止的 N 天（1–366）")
     p_run.add_argument("--no-tell", action="store_true", help="只写文件，不发微信")
+    p_run.add_argument("--followup", action="store_true",
+                       help="只看「寄样后跟进」那张表（印出来，天数算到现在；不写文件、不改跟进记录、不发微信）")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -1577,10 +2095,15 @@ def main(argv=None, *, now: Optional[datetime] = None, teller_for=default_teller
     moment = (now or datetime.now(BJT)).astimezone(BJT)
     try:
         cfg = load_config(args.config)
-        period = period_of(moment, week=args.week, days=args.days)
+        if args.followup and args.week is None and args.days is None:
+            period = period_of(moment, days=7)            # (on demand: counted to now)
+        else:
+            period = period_of(moment, week=args.week, days=args.days)
     except ConfigError as e:
         print(f"周报的配置不对：{e}", file=err)
         return EXIT_USAGE
+    if args.followup:
+        return run_followup(cfg, period, now=moment, runner=runner, sleep=sleep, out=out)
     return run_report(cfg, period, now=moment, tell=not args.no_tell,
                       teller=None if args.no_tell else teller_for(cfg["worker_config"]), runner=runner, sleep=sleep,
                       out=out, err=err)

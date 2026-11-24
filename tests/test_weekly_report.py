@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -115,11 +115,11 @@ class World:
             return True, ""
         return tell
 
-    def run(self, *args, runner=None, config=None, teller_for=None, sections=None):
+    def run(self, *args, runner=None, config=None, teller_for=None, sections=None, now=NOW):
         if config is None:
             config = self.config(**({"sections": sections} if sections is not None else {}))
         out, err = Capture(), Capture()
-        code = weekly.main(["run", "--config", str(config), *args], now=NOW, runner=runner or FakeCli(),
+        code = weekly.main(["run", "--config", str(config), *args], now=now, runner=runner or FakeCli(),
                            teller_for=teller_for or self.teller_for, sleep=lambda s: None, out=out, err=err)
         return code, out.text, err.text
 
@@ -772,6 +772,486 @@ def test_sales_without_the_database_cannot_tell_ours_but_still_lists(world):
     assert "| 1 | 测试抖音达人00 | …r_00 | ¥1,000.00 | 20 | ¥0.00 | ? |" in "\n".join(s.md)
 
 
+# ── 寄样后跟进 (2026-11-24) ─────────────────────────────────────────────────
+
+END = T1                                                    # the week's end: the days are counted to it
+
+
+def day(k):
+    """Noon, ``k`` days before the week's end (Beijing time): signed then, she is on day ``k`` at the end."""
+    return END - timedelta(days=k) + timedelta(hours=12)
+
+
+def bot_order(world, p, d, no, *, signed=None, sent=None, platform="dy", account=None, uid=None, **fields):
+    """One verified sample order the bot made (its packet, its ``sample_orders`` row as the 聚水潭 sync keeps it)."""
+    st = world.store
+    made = min(t for t in (sent, signed) if t) - timedelta(days=2)
+    action = {"action": "jst.sample_order", "shop": platform, "creator_platform": platform}
+    action.update({k: v for k, v in (("creator_account", account), ("creator_uid", uid)) if v})
+    k = packet(st, d, p, made, kind="other", tool="jst.sample_order",
+               platform=verified(action, {"sample_order_no": no}, made))
+    st.add_sample_order(no, packet_id=k, deal_id=d, party_id=p, made_at=ts(made), now=ts(made))
+    if sent:
+        fields.update(status=fields.get("status", "SENT"), sent_at=ts(sent))
+    if signed:
+        fields.update(status="SIGNED", signed_at=ts(signed), done="signed")
+    if fields:
+        st.update_sample_order(no, ts(made), **fields)
+    return k
+
+
+def holder(world, n, name, *, account=None, **order):
+    """Creator ``n`` (deal #n when made in order) with one bot sample order; her 抖音号 ``fu_dy_<n>`` unless given."""
+    p, d = party(world.store, n, BEFORE - timedelta(days=120), name=name)
+    bot_order(world, p, d, f"YP5{n:04d}", account=account if account is not None else f"fu_dy_{n:02d}", **order)
+    return p, d
+
+
+def return_order(world, p, d, at, status="退回中"):
+    packet(world.store, d, p, at, kind="other", tool="jst.return_order", text="收到", platform=verified(
+        {"action": "jst.return_order", "creator_platform_id": f"fu_dy_{p:02d}"},
+        {"return_order_no": f"TY8{p:04d}", "return_status": status}, at))
+
+
+def weeks_before(n, first=T0.date()):
+    """The 近7天 windows of the ``n`` weekly runs before this one (each Monday's: the week before it)."""
+    return [(first - timedelta(days=7 * i), first - timedelta(days=7 * i - 6)) for i in range(n, 0, -1)]
+
+
+def write_state(world, read=None, sold=None, raw=None):
+    world.dest.mkdir(parents=True, exist_ok=True)
+    path = world.dest / weekly.FOLLOWUP_STATE
+    if raw is not None:
+        path.write_bytes(raw if isinstance(raw, bytes) else json.dumps(raw).encode("utf-8"))
+        return path
+
+    def pairs(ws):
+        return [[a.isoformat(), b.isoformat()] for a, b in ws]
+    path.write_text(json.dumps({"kind": weekly.FOLLOWUP_KIND, "version": weekly.FOLLOWUP_VERSION,
+                                "read": {p: pairs(ws) for p, ws in (read or {}).items()},
+                                "sold": {k: pairs(ws) for k, ws in (sold or {}).items()}}), encoding="utf-8")
+    return path
+
+
+def read_state(world):
+    return json.loads((world.dest / weekly.FOLLOWUP_STATE).read_text(encoding="utf-8"))
+
+
+def key(account, kind="dy"):
+    return weekly.followup_key(kind, account)
+
+
+def week_cli(monday, dy_rows=(), xhs_rows=(), dy_complete=True):
+    """The two CLIs as a weekly run on ``monday`` reads them: 近7天 = the seven days before it."""
+    end = (monday.astimezone(BJT) - timedelta(days=1)).date()
+    begin = end - timedelta(days=6)
+    dy = dy_answer(list(dy_rows), complete=dy_complete)
+    dy["window"].update(begin=begin.isoformat(), end=end.isoformat(), latestDate=end.isoformat())
+    xa = xhs_answer(list(xhs_rows))
+    xa["date"]["window"] = {"start": begin.isoformat(), "end": end.isoformat()}
+    return FakeCli(dy=(0, dy, ""), xhs=(0, xa, ""))
+
+
+def followup(world, now=NOW, runner=None, **over):
+    sections, ctx = build(world, now=now, runner=runner, sections=["followup"], **over)
+    s = section(sections, "followup")
+    assert s.ok, s.why
+    return s, ctx
+
+
+def states(s):
+    return [(r["deal"], r["state"]) for r in s.data["rows"]]
+
+
+def table_row(s, deal):
+    return next(line for line in s.md if line.startswith("| ") and f"| #{deal} |" in line)
+
+
+def test_followup_each_state_in_the_tables_order(world):
+    """Every state the boss's rule gives (``FOLLOWUP_STATES``): sold since (this week's window, an older one kept in
+    the state file; one before her latest samples does not count), before the warning day, on it, past the return day,
+    a 退样单 after her samples (one before a newer batch does not count), no id to match her sales by, a platform read
+    for one week only; the estimate from the shipped day; two orders of one creator.  Sorted by state, then days."""
+    st = world.store
+    holder(world, 1, "测试已出单", signed=day(40))
+    holder(world, 2, "测试正常", signed=day(10))
+    holder(world, 3, "测试该问", signed=day(35))
+    holder(world, 4, "测试该退", signed=day(50))
+    p5, d5 = holder(world, 5, "测试已退", signed=day(50))
+    return_order(world, p5, d5, day(5))
+    holder(world, 6, "测试没号码", signed=day(50), account="")
+    holder(world, 7, "测试估的", sent=day(52))
+    p8, d8 = holder(world, 8, "测试两张", signed=day(60))
+    bot_order(world, p8, d8, "YP58002", signed=day(20), account="fu_dy_08")
+    holder(world, 9, "测试早出单", signed=day(48))
+    holder(world, 10, "测试零单", signed=day(46))
+    holder(world, 11, "测试小红书", signed=day(47), platform="xhs", account="66001100")
+    p12, d12 = holder(world, 12, "测试又寄", signed=day(80))
+    return_order(world, p12, d12, day(70))                             # (the first batch came back)
+    bot_order(world, p12, d12, "YP51202", signed=day(15), account="fu_dy_12")
+    write_state(world, read={"dy": weeks_before(10)},
+                sold={key("fu_dy_08"): [(date(2026, 9, 21), date(2026, 9, 27))],     # (before her second batch)
+                      key("fu_dy_09"): [(date(2026, 10, 5), date(2026, 10, 11))]})
+    cli = FakeCli(dy=(0, dy_answer([dy_row(0, "测试已出单", "fu_dy_01", 30000, 2, 0),
+                                    dy_row(1, "测试零单", "FU_DY_10", 0, 0, 0),           # (listed, nothing sold)
+                                    dy_row(2, "测试老板那边的", "boss_side_01", 90000, 5, 0)]), ""))
+    s, ctx = followup(world, runner=cli)
+    assert states(s) == [(4, "该退样"), (7, "该退样"), (10, "该退样"), (3, "该问一句"), (6, "不知道"), (11, "不知道"),
+                         (8, "正常"), (12, "正常"), (2, "正常"), (9, "已出单"), (1, "已出单"), (5, "已退样")]
+    assert s.data["counts"] == {"该退样": 3, "该问一句": 1, "不知道": 2, "正常": 3, "已出单": 2, "已退样": 1}
+    assert s.data["held"] == 11
+    md = "\n".join(s.md)
+    assert s.md[0] == ("- 拿着我们样品的 **11** 位（另有已退样 1 位）：该退样 **3**、该问一句 **1**、不知道 2、正常 3、已出单 2"
+                       "（签收后第 30 天该问一句、第 45 天该退样；天数算到 11-16 00:00）")
+    assert "| 状态 | 达人 | 合作单 | 平台 | 寄样单 | 签收 | 签收后 | 退样日 | 出单 | 说明 |" in md
+    assert table_row(s, 4) == "| 该退样 | 测试该退 | #4 | 抖音 | 1 | 09-27 | 50 天 | 11-11 | 没有 |  |"
+    assert table_row(s, 7) == ("| 该退样 | 测试估的 | #7 | 抖音 | 1 | 09-28（估） | 49 天 | 11-12 | 没有 | "
+                               "签收日是估的：09-25 寄出 + 3 天 |")
+    assert table_row(s, 3) == "| 该问一句 | 测试该问 | #3 | 抖音 | 1 | 10-12 | 35 天 | 11-26 | 没有 |  |"
+    assert table_row(s, 6) == ("| 不知道 | 测试没号码 | #6 | 抖音 | 1 | 09-27 | 50 天 | 11-11 | 没看到 | "
+                               "过了退样日，但没有她的抖音号 / UID：对不上抖音的销量：不能说她没出单 |")
+    assert table_row(s, 11) == ("| 不知道 | 测试小红书 | #11 | 小红书 | 1 | 09-30 | 47 天 | 11-14 | 没看到 | 过了退样日，但"
+                                "周报从 11-09 起才记小红书的销量，09-30～11-08 的不知道：不能说她没出单 |")
+    assert table_row(s, 8) == "| 正常 | 测试两张 | #8 | 抖音 | 2 | 10-27 | 20 天 | 12-11 | 没有 |  |"
+    assert table_row(s, 12) == "| 正常 | 测试又寄 | #12 | 抖音 | 2 | 11-01 | 15 天 | 12-16 | 没有 |  |"
+    assert table_row(s, 9) == "| 已出单 | 测试早出单 | #9 | 抖音 | 1 | 09-29 | 48 天 | 11-13 | 有（10-05～10-11） |  |"
+    assert table_row(s, 1) == "| 已出单 | 测试已出单 | #1 | 抖音 | 1 | 10-07 | 40 天 | 11-21 | 有（11-09～11-15） |  |"
+    assert table_row(s, 5) == "| 已退样 | 测试已退 | #5 | 抖音 | 1 | 09-27 | 50 天 | 11-11 | 没有 | 退样单 11-11（退回中） |"
+    assert "老板那边的" not in md
+    assert len([x for x in s.md if x.startswith("| ")]) == 1 + 12              # (the head and one row each)
+    assert s.lines == [["寄样跟进：持样 11 位；该退样 3 位（测试该退、测试估的、测试零单）；该问一句 1 位（测试该问）",
+                        "寄样跟进：持样 11 位；该退样 3 位（测试该退、测试估的、测试零单）；该问一句 1 位",
+                        "寄样跟进：持样 11 位；该退样 3 位；该问一句 1 位"]]
+    assert "followup-state.json" in s.source and "jst.return_order" in s.source
+
+
+def test_followup_hand_made_orders_waybills_typed_in_and_what_is_not_held(world):
+    """Hand-made orders (``hand_samples``: no signed time, so shipped + 3 days, or the time 签收后问一句 noted), one the
+    bot forgot after 30 days (only the waybill in her deal is left: marked 已签收 there), a bot order sent without a
+    waybill and one typed in later (one order), a waybill typed in for nobody known, a 快手 order (no sales read);
+    not held: a deleted order, a hand-made one tied to nobody, one not shipped yet."""
+    st = world.store
+    write_state(world, read={"dy": weeks_before(10)})
+    p1, d1 = party(st, 1, BEFORE - timedelta(days=120), name="测试手动")
+    st.add_hand_sample("YP71021", platform="DY", account="hand_fu_21", nickname="测试", applied_at=ts(day(42)),
+                       status="SENT", state="waiting", now=ts(day(42)))
+    st.update_hand_sample("YP71021", ts(day(40)), state="filled", sent_at=ts(day(40)), party_id=p1, deal_id=d1,
+                          carrier="顺丰", waybill="SF100021")
+    st.add_shipment(d1, "顺丰", "SF100021", ts(day(40)))                # (the sync filled it in: the same order)
+    p2, d2 = party(st, 2, BEFORE - timedelta(days=120), name="测试忘了的单")
+    st.add_creator_link(p2, "link_fu_22", source="paste", now=ts(day(90)))
+    shipment = st.add_shipment(d2, "顺丰", "SF100022", ts(day(50)))      # (its hand_samples row is gone after 30 days)
+    st.set_shipment_status(shipment["id"], "delivered", ts(day(47)))
+    p3, d3 = party(st, 3, BEFORE - timedelta(days=120), name="测试问过一句")
+    st.add_hand_sample("YP71023", platform="DY", account="hand_fu_23", nickname="测试", applied_at=ts(day(51)),
+                       status="SIGNED", state="waiting", now=ts(day(51)))
+    st.update_hand_sample("YP71023", ts(day(49)), state="filled", sent_at=ts(day(49)), party_id=p3, deal_id=d3,
+                          waybill="SF100023")
+    st.add_signed_hello("YP71023", deal_id=d3, party_id=p3, signed_at=ts(day(46)), hand=True, state="skipped",
+                        now=ts(day(46)))
+    p4, d4 = party(st, 4, BEFORE - timedelta(days=120), name="测试补填运单")
+    bot_order(world, p4, d4, "YP52400", sent=day(45), account="fu_dy_24")      # (sent, no waybill from 聚水潭)
+    typed = st.add_shipment(d4, "圆通", "YT2400000024", ts(day(44)))
+    st.set_shipment_status(typed["id"], "delivered", ts(day(41)))
+    p5, d5 = party(st, 5, BEFORE - timedelta(days=120), name="测试只有运单")
+    st.add_shipment(d5, "中通", "ZT2500000025", ts(day(60)))
+    p6, d6 = party(st, 6, BEFORE - timedelta(days=120), name="测试快手")
+    st.add_hand_sample("YP71026", platform="KS", account="ks_fu_26", nickname="测试", applied_at=ts(day(62)),
+                       status="SENT", state="waiting", now=ts(day(62)))
+    st.update_hand_sample("YP71026", ts(day(60)), state="listed", sent_at=ts(day(60)), party_id=p6, deal_id=d6,
+                          waybill="SF100026")
+    p7, d7 = party(st, 7, BEFORE - timedelta(days=120), name="测试删了的单")
+    bot_order(world, p7, d7, "YP52700", sent=day(50), account="fu_dy_27", status="DELETED", done="deleted")
+    st.add_hand_sample("YP71028", platform="DY", account="hand_nobody", nickname="测试", applied_at=ts(day(50)),
+                       status="SENT", state="listed", now=ts(day(50)))
+    st.update_hand_sample("YP71028", ts(day(48)), sent_at=ts(day(48)))           # (tied to nobody)
+    p9, d9 = party(st, 9, BEFORE - timedelta(days=120), name="测试还没寄")
+    bot_order(world, p9, d9, "YP52900", sent=END + timedelta(hours=3), account="fu_dy_29")   # (after the end)
+    s, _ = followup(world)
+    assert states(s) == [(2, "该退样"), (3, "该退样"), (4, "该问一句"), (1, "该问一句"), (5, "不知道"), (6, "不知道")]
+    assert table_row(s, 1) == ("| 该问一句 | 测试手动 | #1 | 抖音 | 1 | 10-10（估） | 37 天 | 11-24 | 没有 | "
+                                "签收日是估的：10-07 寄出 + 3 天 |")
+    assert table_row(s, 2) == "| 该退样 | 测试忘了的单 | #2 | 抖音 | 1 | 09-30 | 47 天 | 11-14 | 没有 |  |"
+    assert table_row(s, 3) == "| 该退样 | 测试问过一句 | #3 | 抖音 | 1 | 10-01 | 46 天 | 11-15 | 没有 |  |"
+    assert table_row(s, 4) == "| 该问一句 | 测试补填运单 | #4 | 抖音 | 1 | 10-06 | 41 天 | 11-20 | 没有 |  |"
+    assert table_row(s, 5) == ("| 不知道 | 测试只有运单 | #5 | ? | 1 | 09-20（估） | 57 天 | 11-04 | 没看到 | "
+                                "签收日是估的：09-17 寄出 + 3 天；过了退样日，但不知道样品是哪个平台的（合作单上只有运单号），"
+                                "也没有她的抖音号 / 小红书号：对不上销量：不能说她没出单 |")
+    assert table_row(s, 6) == ("| 不知道 | 测试快手 | #6 | 快手 | 1 | 09-20（估） | 57 天 | 11-04 | 没看到 | "
+                                "签收日是估的：09-17 寄出 + 3 天；过了退样日，但快手的销量周报读不到：不能说她没出单 |")
+
+
+def test_followup_gap_rule_first_runs_and_a_missed_week(world):
+    """The windows read have to cover every day since she signed before the report says she sold nothing: the first
+    runs (the report watches from its first window on) and a week whose run never happened leave gaps; the row says
+    since which day the report watches / which days were not read; before the return day she is 正常 / 该问一句 with
+    that note, past it 不知道 (never 该退样).  The state file keeps the windows from run to run."""
+    st = world.store
+    a_p, a_d = party(st, 1, BEFORE - timedelta(days=120), name="测试早签")
+    bot_order(world, a_p, a_d, "YP53100", signed=datetime(2026, 9, 15, 12, tzinfo=BJT), account="fu_dy_31")
+    c_p, c_d = party(st, 2, BEFORE - timedelta(days=120), name="测试缺一周")
+    bot_order(world, c_p, c_d, "YP53200", signed=datetime(2026, 9, 22, 12, tzinfo=BJT), account="fu_dy_32")
+    e_p, e_d = party(st, 3, BEFORE - timedelta(days=120), name="测试缺的那周签")
+    bot_order(world, e_p, e_d, "YP53300", signed=datetime(2026, 10, 14, 12, tzinfo=BJT), account="fu_dy_33")
+    d_p, d_d = party(st, 4, BEFORE - timedelta(days=120), name="测试后签")
+    bot_order(world, d_p, d_d, "YP53400", signed=datetime(2026, 10, 20, 12, tzinfo=BJT), account="fu_dy_34")
+    first = datetime(2026, 9, 28, 9, 30, tzinfo=BJT)
+    s, _ = followup(world, now=first, runner=week_cli(first))
+    assert states(s) == [(1, "正常"), (2, "正常")]                     # (the other two got nothing yet)
+    assert [r["why"] for r in s.data["rows"]] == [["周报从 09-21 起才记抖音的销量，09-15～09-20 的不知道"], []]
+    for week in (0, 1, 2, 4, 5, 6, 7):                                   # (the run of 10-19 never happened)
+        monday = first + timedelta(days=7 * week)
+        code, _, _ = world.run("--no-tell", runner=week_cli(monday), sections=["followup"], now=monday)
+        assert code == 0
+        if week == 2:
+            s, _ = followup(world, now=monday + timedelta(minutes=1), runner=week_cli(monday))
+            row = next(r for r in s.data["rows"] if r["deal"] == 2)
+            assert (row["state"], row["why"]) == ("正常", [])                   # (09-22: covered so far)
+    assert [w for w in read_state(world)["read"]["dy"]] == [
+        [(first.date() + timedelta(days=7 * w - 7)).isoformat(), (first.date() + timedelta(days=7 * w - 1)).isoformat()]
+        for w in (0, 1, 2, 4, 5, 6, 7)]
+    s, _ = followup(world, runner=week_cli(NOW))
+    assert states(s) == [(3, "该问一句"), (1, "不知道"), (2, "不知道"), (4, "正常")]
+    rows = {r["deal"]: r for r in s.data["rows"]}
+    assert rows[1]["why"] == ["过了退样日，但周报从 09-21 起才记抖音的销量，09-15～09-20 的不知道；10-12～10-18 的抖音销量没读到"
+                               "：不能说她没出单"]
+    assert rows[2]["why"] == ["过了退样日，但10-12～10-18 的抖音销量没读到：不能说她没出单"]
+    assert rows[3]["why"] == ["10-14～10-18 的抖音销量没读到"] and rows[4]["why"] == []
+    assert s.lines == [["寄样跟进：持样 4 位；该问一句 1 位（测试缺的那周签）", "寄样跟进：持样 4 位；该问一句 1 位",
+                        "寄样跟进：持样 4 位；该问一句 1 位"]]
+    # the next week's dy list not read whole: what was read counts as sold, the rest of those days is not known
+    later = NOW + timedelta(days=7)
+    s, _ = followup(world, now=later, runner=week_cli(later, dy_rows=[dy_row(0, "测试后签", "fu_dy_34", 100, 1, 0)],
+                                                       dy_complete=False))
+    assert dict(states(s))[4] == "已出单"
+    assert "- 抖音 11-16～11-22 的列表没读全：读到的出单记下了，没读到的人这几天算不知道" in s.md
+    assert table_row(s, 3).endswith("| 没看到 | 10-14～10-18、11-16～11-21 的抖音销量没读到 |")
+    # a platform that stops this week: said so; nothing it gave is kept
+    s, _ = followup(world, runner=FakeCli(dy=(77, "", "[NOT_LOGGED_IN] x")))
+    assert "- 这次抖音的销量没读到（平台没登录或登录失效（退出码 77））：出单只看以前记下的" in s.md
+
+
+def test_followup_thresholds_come_from_the_config_and_are_checked(world):
+    write_state(world, read={"dy": weeks_before(4)})
+    holder(world, 1, "测试五天", signed=day(5))
+    holder(world, 2, "测试十二天", signed=day(12))
+    holder(world, 3, "测试二十五天", signed=day(25))
+    s, _ = followup(world, followup_warn_days=10, followup_return_days=20)
+    assert states(s) == [(3, "该退样"), (2, "该问一句"), (1, "正常")]
+    assert "（签收后第 10 天该问一句、第 20 天该退样；" in s.md[0] and table_row(s, 3).endswith("| 11-11 | 没有 |  |")
+    s, _ = followup(world)                                              # (the defaults: 30 and 45)
+    assert [st for _, st in states(s)] == ["正常"] * 3
+    cfg = weekly.load_config(str(world.config()))
+    assert (cfg["followup_warn_days"], cfg["followup_return_days"]) == (30, 45)
+    example = weekly.load_config(str(ROOT / "tools" / "report" / "config.example.json"))
+    assert (example["followup_warn_days"], example["followup_return_days"]) == (30, 45)
+    assert "followup" in example["sections"]
+    for over, said in (({"followup_warn_days": 0}, "followup_warn_days 要是 1 到 89 的整数"),
+                       ({"followup_warn_days": 90}, "followup_warn_days 要是 1 到 89 的整数"),
+                       ({"followup_warn_days": "30"}, "followup_warn_days 要是 1 到 89 的整数"),
+                       ({"followup_warn_days": True}, "followup_warn_days 要是 1 到 89 的整数"),
+                       ({"followup_warn_days": 30.5}, "followup_warn_days 要是 1 到 89 的整数"),
+                       ({"followup_return_days": 91}, "followup_return_days 要是 2 到 90 的整数"),
+                       ({"followup_return_days": None}, "followup_return_days 要是 2 到 90 的整数"),
+                       ({"followup_warn_days": 45, "followup_return_days": 45},
+                        "followup_warn_days（该问一句）要比 followup_return_days（该退样）小"),
+                       ({"followup_warn_days": 20}, None),
+                       ({"followup_warn_days": 40, "followup_return_days": 30},
+                        "followup_warn_days（该问一句）要比 followup_return_days（该退样）小")):
+        if said is None:
+            assert weekly.load_config(str(world.config(**over)))["followup_warn_days"] == 20
+            continue
+        code, out, err = world.run(config=world.config(**over))
+        assert code == weekly.EXIT_USAGE and err.strip() == f"周报的配置不对：{said}", over
+    assert world.told == [] and not list(world.dest.glob("weekly-*.md"))
+
+
+def test_followup_state_file_written_pruned_and_never_a_name_or_an_id(world):
+    """Written after every run that read prm.db (0600, next to the report): the windows read whole per platform, and
+    per creator key (the kind and a hash of the id the report matches her by) the windows she had orders in.  Pruned:
+    windows that ended over FOLLOWUP_KEEP_DAYS ago, keys of creators who hold no samples (never had, returned), keys
+    not of its shape.  No name, phone, wxid, 抖音号 / 小红书号 / UID in it."""
+    st = world.store
+    holder(world, 1, "小美13812345678", signed=day(20), account="fu_dy_secret01", uid="5000000000999")
+    p2, d2 = holder(world, 2, "测试退了", signed=day(50), account="fu_dy_secret02")
+    return_order(world, p2, d2, day(3))
+    old = (date(2026, 6, 1), date(2026, 6, 7))                          # (ended over 120 days before 11-16)
+    write_state(world, read={"dy": [old, *weeks_before(2)], "xhs": [old]},
+                sold={key("fu_dy_secret01"): [old, (date(2026, 11, 2), date(2026, 11, 8))],
+                      key("fu_dy_secret02"): [(date(2026, 11, 2), date(2026, 11, 8))],    # (returned: dropped)
+                      key("someone_gone"): [(date(2026, 11, 2), date(2026, 11, 8))],      # (holds nothing: dropped)
+                      "dy:fu_dy_secret01": [(date(2026, 11, 2), date(2026, 11, 8))]})     # (not its shape: dropped)
+    rows = [dy_row(0, "小美13812345678", "FU_DY_SECRET01", 30000, 2, 0)]
+    rows[0]["authorId"] = "5000000000999"
+    code, _, _ = world.run("--no-tell", runner=FakeCli(dy=(0, dy_answer(rows), ""), xhs=(0, xhs_answer(XHS_ROWS), "")))
+    assert code == 0
+    path = world.dest / weekly.FOLLOWUP_STATE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and not path.with_name(path.name + ".part").exists()
+    state = json.loads(path.read_text(encoding="utf-8"))
+    window = ["2026-11-09", "2026-11-15"]
+    assert state == {"kind": "webot-weekly-followup", "version": 1,
+                     "read": {"dy": [["2026-10-26", "2026-11-01"], ["2026-11-02", "2026-11-08"], window],
+                              "xhs": [window]},
+                     "sold": {key("fu_dy_secret01"): [["2026-11-02", "2026-11-08"], window],
+                              key("5000000000999", "dy_uid"): [window]}}
+    text = path.read_text(encoding="utf-8")
+    for secret in ("小美", "13812345678", "fu_dy_secret", "FU_DY_SECRET", "5000000000999", "wxid_test", "测试",
+                   *(r["redId"] for r in XHS_ROWS), *(r["userId"] for r in XHS_ROWS)):
+        assert secret not in text, secret
+    assert all(re.fullmatch(r"(dy|dy_uid|xhs|xhs_uid):[0-9a-f]{24}", k) for k in state["sold"])
+    report = world.report()
+    assert "小美〈手机〉" in report and "fu_dy_secret01" not in report.lower()
+    # the report could not read prm.db: the state file is left as it was (who holds samples is not known)
+    before = path.read_bytes()
+    code, _, _ = world.run("--no-tell", config=world.config(bot_dir=str(world.root / "elsewhere")))
+    assert code == 0 and path.read_bytes() == before
+    assert "寄样后跟进没读到：bot_dir 的 data 里没有 prm.db" in world.report()
+
+
+def test_followup_state_file_unreadable_or_of_another_shape_is_empty_and_written_anew(world):
+    holder(world, 1, "测试达人甲", signed=day(20))
+    for raw, why in ((b"\xff\xfe not json", "不是 JSON"), ([], "不是周报写的样子"),
+                     ({"kind": "something-else", "version": 1, "read": {}, "sold": {}}, "不是周报写的样子"),
+                     ({"kind": weekly.FOLLOWUP_KIND, "version": 2, "read": {}, "sold": {}}, "不是周报写的样子"),
+                     ({"kind": weekly.FOLLOWUP_KIND, "version": 1, "read": [], "sold": {}}, "不是周报写的样子")):
+        write_state(world, raw=raw)
+        code, _, err = world.run("--no-tell")
+        assert code == 0 and err == "", raw
+        assert f"- 以前的跟进记录（followup-state.json）{why}：当作没有，这次重新记" in world.report(), raw
+        assert read_state(world)["read"] == {"dy": [["2026-11-09", "2026-11-15"]], "xhs": [["2026-11-09", "2026-11-15"]]}
+    # windows not of its shape inside a good file: left out, the rest used
+    write_state(world, raw={"kind": weekly.FOLLOWUP_KIND, "version": 1, "sold": {},
+                            "read": {"dy": [["2026-11-02", "2026-11-08"], ["2026-11-08", "2026-11-02"], ["x", "y"],
+                                            ["2026-01-01", "2026-11-08"], "2026-11-02", ["2026-11-02"]],
+                                     "ks": [["2026-11-02", "2026-11-08"]]}})
+    world.run("--no-tell")
+    assert read_state(world)["read"]["dy"] == [["2026-11-02", "2026-11-08"], ["2026-11-09", "2026-11-15"]]
+    assert "以前的跟进记录" not in world.report()
+    # a folder where the file should be: the report still goes out, the state is said not written
+    (world.dest / weekly.FOLLOWUP_STATE).unlink()
+    (world.dest / weekly.FOLLOWUP_STATE).mkdir()
+    code, out, err = world.run()
+    assert code == 0 and "寄样跟进的记录没写成" in err and "已发到管理员微信" in out
+    assert "- 以前的跟进记录（followup-state.json）读不了" in world.report()
+
+
+def test_followup_flag_prints_only_the_section_counted_to_now_and_writes_nothing(world):
+    holder(world, 1, "测试该问", signed=day(40))
+    holder(world, 2, "测试正常", signed=day(3))
+    path = write_state(world, read={"dy": weeks_before(8, first=END.date())})    # (Monday's run read 11-09～11-15)
+    before = path.read_bytes()
+    thursday = NOW + timedelta(days=3)                                  # (on demand: the days to now, 11-19)
+    cli = week_cli(thursday)
+    code, out, err = world.run("--followup", runner=cli, now=thursday)
+    assert code == 0 and err == ""
+    assert out.startswith("## 寄样后跟进（截至 2026-11-19 09:30，北京时间）\n")
+    assert "| 该问一句 | 测试该问 | #1 | 抖音 | 1 | 10-07 | 43 天 | 11-21 | 没有 |  |" in out
+    assert "## 1. 邀约卡" not in out and "周报" not in out.split("\n")[0]
+    assert out.rstrip().endswith("只看了一眼：跟进记录没改，没告诉管理员。")
+    assert path.read_bytes() == before and world.told == [] and not list(world.dest.glob("weekly-*.md"))
+    assert [c["platform"] for c in cli.calls] == ["dy", "xhs"] and all("--execute" not in c["argv"] for c in cli.calls)
+    # --week counts to that week's end; nothing written either
+    code, out, _ = world.run("--followup", "--week", "2026-W46", runner=week_cli(NOW))
+    assert code == 0 and "（截至 2026-11-16 00:00，北京时间）" in out and "| 40 天 |" in out
+    assert path.read_bytes() == before
+    # no state file at all: none is made
+    path.unlink()
+    world.run("--followup")
+    assert not path.exists()
+    # prm.db not read: it says so, still 0
+    code, out, _ = world.run("--followup", config=world.config(bot_dir=str(world.root / "elsewhere")))
+    assert code == 0 and "寄样后跟进没读到：bot_dir 的 data 里没有 prm.db" in out
+
+
+def test_followup_message_line_only_when_due_masked_and_cut_before_the_funnel(world):
+    write_state(world, read={"dy": weeks_before(10)})
+    holder(world, 1, "测试正常", signed=day(3))
+    world.run()
+    assert "寄样跟进" not in world.told[-1]                               # (nothing to do: no line)
+    names = ["小美13812345678", "抖音-fu_dy_03", "微信: abc_xy12345 找我", "新好友 wxid_ab12cd", "测试第五位"]
+    for n, name in enumerate(names, 2):                                 # (the 2nd one's 抖音号 is fu_dy_03)
+        holder(world, n, name, signed=day(52 - n))
+    holder(world, 9, "测试该问", signed=day(35))
+    world.run()
+    msg = world.told[-1]
+    line = next(x for x in msg.split("\n") if x.startswith("寄样跟进："))
+    assert line == "寄样跟进：持样 7 位；该退样 5 位（小美〈手机〉、抖音-…y_03、微信〈已隐去〉 找我等 5 位）；该问一句 1 位（测试该问）"
+    report = world.report()
+    for secret in ("13812345678", "fu_dy_03", "abc_xy12345", "wxid_ab12cd"):
+        assert secret not in msg and secret not in report, secret
+    assert "| 新好友 〈微信id〉 |" in report and "| 抖音-…y_03 |" in report
+    assert msg.split("\n")[1].startswith("漏斗：") and msg.index("寄样：") < msg.index("寄样跟进：") < msg.index("草稿：")
+    # however long everything is: at most 600 characters, the funnel line kept, the follow-up line cut first
+    invite_world(world)
+    long = "测试一个特别特别特别长的达人名字" * 3
+    for n in range(10, 40):
+        holder(world, n, long + str(n), signed=day(46))
+    rows = [dy_row(i, long + str(i), f"dy_long_{i:03d}", 900000 - i, 5, 5) for i in range(40)]
+    xrows = [xhs_row(i, long + str(i), f"7700{i:04d}", 9000 - i, 5, 0) for i in range(40)]
+    world.run(runner=FakeCli(dy=(0, dy_answer(rows), ""), xhs=(0, xhs_answer(xrows), "")))
+    msg = world.told[-1]
+    assert len(msg) <= weekly.MESSAGE_MAX and msg.split("\n")[1].startswith("漏斗：发卡 2 → 回复 2")
+    follow = [x for x in msg.split("\n") if x.startswith("寄样跟进：")]
+    head = "寄样跟进：持样 37 位；该退样 35 位"
+    whole = (f"{head}（小美〈手机〉、抖音-…y_03、微信〈已隐去〉 找我等 35 位）；该问一句 1 位（测试该问）",
+             f"{head}（小美〈手机〉、抖音-…y_03、微信〈已隐去〉 找我等 35 位）；该问一句 1 位", f"{head}；该问一句 1 位")
+    assert follow == [] or follow[0] in whole                           # (one of its forms, never cut inside)
+    # a message whose other lines cannot shrink: the follow-up line goes, the funnel stays, then the end is cut
+    period = weekly.period_of(NOW)
+    samples = weekly.Section("samples")
+    samples.data = {"orders": 3, "orders_split": ""}
+    big = weekly.Section("drafts")
+    big.line("草稿：" + "很长" * 270)
+    due = weekly.Section("followup")
+    due.line("寄样跟进：持样 9 位；该退样 2 位（测试甲、测试乙）", "寄样跟进：持样 9 位；该退样 2 位")
+    text = weekly.message([samples, due, big], period, "weekly-2026-W46.md")
+    assert len(text) <= weekly.MESSAGE_MAX and "寄样跟进" not in text and text.split("\n")[1] == "漏斗：寄样单 3"
+    big.lines = [["草稿：" + "很长" * 240]]
+    text = weekly.message([samples, due, big], period, "weekly-2026-W46.md")
+    assert "寄样跟进：持样 9 位；该退样 2 位" in text and len(text) <= weekly.MESSAGE_MAX
+    # a follow-up that could not read prm.db: no line in the message (the file says so)
+    gone = weekly.Section("followup").unread("bot_dir 的 data 里没有 prm.db")
+    assert "寄样后跟进" not in weekly.message([samples, gone], period, "weekly-2026-W46.md")
+
+
+def test_followup_leaves_every_other_section_as_it_was_and_the_platforms_run_once(world):
+    """Added after 寄样 (section 5), it changes no other section's words: the other sections' lines, file text and
+    numbers are the same with and without it, the file only gains its block (the later sections' numbers move up by
+    one), and the message only its line when something is due.  The platform CLIs run once a report either way."""
+    invite_world(world)
+    ours_world(world)
+    holder(world, 9, "测试正常", signed=day(5))
+    without = [s for s in weekly.SECTIONS if s != "followup"]
+
+    def make(names):
+        cli = FakeCli(dy=(0, dy_answer(DY_ROWS), ""), xhs=(0, xhs_answer(XHS_ROWS), ""))
+        sections, ctx = build(world, runner=cli, sections=names)
+        return sections, ctx, cli
+    with_f, ctx_w, cli_w = make(list(weekly.SECTIONS))
+    plain, ctx_p, cli_p = make(without)
+    assert len(cli_w.calls) == len(cli_p.calls) == 2
+    others = [s for s in with_f if s.name != "followup"]
+    for a, b in zip(others, plain):
+        assert (a.name, a.ok, a.lines, a.md, a.source, a.data) == (b.name, b.ok, b.lines, b.md, b.source, b.data)
+    period = weekly.period_of(NOW)
+    text_w = weekly.markdown(with_f, period, NOW, ctx_w.ids)
+    text_p = weekly.markdown(plain, period, NOW, ctx_p.ids)
+    head, rest = text_w.split("## 5. 寄样后跟进\n", 1)
+    block, tail_text = rest.split("## 6. 销量\n", 1)
+    assert "- 拿着我们样品的 **1** 位：正常 1" in block
+    assert head + "## 5. 销量\n" + tail_text.replace("## 7. 草稿\n", "## 6. 草稿\n") == text_p
+    assert weekly.message(with_f, period, "x.md", ctx_w.ids) == weekly.message(plain, period, "x.md", ctx_p.ids)
+    # nobody holds samples: the section is its heading and one sentence
+    empty = World(world.root / "empty")
+    try:
+        s = section(build(empty, sections=["followup"])[0], "followup")
+        assert s.ok and s.md == ["- 现在没有达人拿着我们的样品（机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）"]
+        assert s.source == "" and s.lines == []
+        assert "## 1. 寄样后跟进\n\n- 现在没有达人拿着我们的样品" in weekly.markdown([s], period, NOW)
+    finally:
+        empty.store.close()
+
+
 # ── every source missing or unreadable, one section at a time ────────────────
 
 def test_each_section_says_what_it_could_not_read_and_the_others_still_go_out(world, monkeypatch):
@@ -842,7 +1322,7 @@ def test_no_phone_wechat_id_full_account_uid_or_token_leaves_this_computer(world
     assert "测试 换行｜管道'号" in texts[1]
     for stream in (out, err):                                # counts only on the console
         assert "测试" not in stream and "小美" not in stream and "dy_full" not in stream
-    assert re.search(r"6/6 段读到了；写在 .*weekly-2026-W46\.md；微信那条 \d+ 字", out)
+    assert re.search(r"7/7 段读到了；写在 .*weekly-2026-W46\.md；微信那条 \d+ 字", out)   # (寄样后跟进 is the 7th)
 
 
 def test_the_message_stays_short_however_long_the_names_and_lists(world):
@@ -966,6 +1446,12 @@ def test_the_bots_words_the_report_copies_are_still_the_bots():
     assert set(weekly.HAND_PLATFORMS) <= set(service.HAND_PLATFORM_LABELS)
     assert weekly.message_kinds() == __import__("src.prm.result", fromlist=["x"]).MESSAGE_KINDS
     assert weekly.store_module().STAGES == store.STAGES
+    # 寄样后跟进: the hand-made orders' platforms, a waybill marked 已签收, and why the deals' waybills are read too (the
+    # bot forgets a hand-made order HAND_KEEP_DAYS after it first saw it: before the return day)
+    labels = {**{k: weekly.PLATFORM_NAMES[v] for k, v in weekly.HAND_PLATFORMS.items()}, **weekly.OTHER_PLATFORMS}
+    assert labels == service.HAND_PLATFORM_LABELS
+    assert "delivered" in store.SHIPMENT_STATES
+    assert service.HAND_KEEP_DAYS < weekly.DEFAULTS["followup_return_days"]
 
 
 def test_the_follow_runs_file_is_the_one_the_invite_tool_writes(tmp_path):
@@ -997,3 +1483,29 @@ def test_macos_system_python_39_runs_the_report(world):
                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert done.returncode == 0, done.stderr
     assert "5/5 段读到了" in done.stdout and "发出 **2** 张" in world.report()
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python here")
+def test_macos_system_python_39_prints_the_followup_in_utf8_and_keeps_its_state(world):
+    """``--followup`` under the Mac's own Python 3.9, its console told to be ASCII (as a Windows console that is no
+    UTF-8): the tool makes its output UTF-8; it writes no state file, a ``run`` does (no platform CLI runs here: no
+    worker config.json)."""
+    holder(world, 1, "测试达人甲", signed=day(40))
+    cfg = world.config(worker_config="", sections=["samples", "followup"])
+    env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+    tool = str(ROOT / "tools" / "report" / "weekly.py")
+    done = subprocess.run(["/usr/bin/python3", tool, "run", "--config", str(cfg), "--followup", "--week", "2026-W46"],
+                          capture_output=True, timeout=120, env=env)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    out = done.stdout.decode("utf-8")
+    assert out.startswith("## 寄样后跟进（截至 2026-11-16 00:00，北京时间）")
+    assert "| 该问一句 | 测试达人甲 | #1 | 抖音 | 1 | 10-07 | 40 天 | 11-21 | 没看到 | 还没读到过抖音的销量 |" in out
+    assert not (world.dest / weekly.FOLLOWUP_STATE).exists()
+    done = subprocess.run(["/usr/bin/python3", tool, "run", "--config", str(cfg), "--week", "2026-W46", "--no-tell"],
+                          capture_output=True, timeout=120, env=env)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert "2/2 段读到了" in done.stdout.decode("utf-8")
+    path = world.dest / weekly.FOLLOWUP_STATE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text(encoding="utf-8")) == {"kind": weekly.FOLLOWUP_KIND,
+                                                             "version": weekly.FOLLOWUP_VERSION, "read": {}, "sold": {}}
