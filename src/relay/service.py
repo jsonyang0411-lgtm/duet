@@ -559,6 +559,27 @@ class ClaudeRelay:
         """Pictures and files for a job of another kind (see ``_collect``)."""
         return self._collect(held)
 
+    def keep_files(self, found: list) -> list[tuple[str, str, int]]:
+        """Files a job of another kind carries besides its messages' own (src/prm's PRM_RECORD_PICTURES: the pictures
+        inside a forwarded 聊天记录, found on this PC): each ``(path, name)`` copied into the bot's own folder as
+        ``_collect`` copies a picture (WeChat's cache comes and goes; the folder goes after KEEP_FILES_DAYS like any
+        other): ``[(name, copy, size)]`` in that order; one that cannot be copied is left out (logged without its path
+        or name)."""
+        out: list[tuple[str, str, int]] = []
+        if not found:
+            return out
+        folder = self._files_dir / "attachments" / f"{int(self._clock())}-{uuid.uuid4().hex[:8]}"
+        for path, name in found:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                copy = folder / name
+                shutil.copyfile(path, copy)
+                out.append((name, str(copy), copy.stat().st_size))
+            except Exception as e:
+                logger.warning("CLAUDE_RELAY: a file for a job could not be copied (%s)", type(e).__name__)
+        self._prune_attachments()
+        return out
+
     def outfile(self, job_id: int, name: str, read: Callable[[int], bytes], length: int) -> Optional[dict]:
         """A file a ``prm`` job's worker sends back: ``{"id", "size", "sha256"}``, or None when
         the job is not a running prm job, the file is too big, or the job has enough files."""

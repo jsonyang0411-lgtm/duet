@@ -184,6 +184,7 @@ from typing import Callable, Optional
 
 from ..edge import text as edge_text
 from . import gates, pii
+from . import picture_text
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from ..wechat.new_friends import is_me
@@ -419,8 +420,11 @@ def boss_call(raw) -> str:
 
 
 def line_chars(text) -> int:
-    """How long a kept line of the group may be: LINE_CHARS, a forwarded 聊天记录's RECORD_LINE_CHARS."""
-    return RECORD_LINE_CHARS if str(text or "").startswith(edge_text.RECORD_PREFIX) else LINE_CHARS
+    """How long a kept line of the group may be: LINE_CHARS, a forwarded 聊天记录's RECORD_LINE_CHARS (and the notes of
+    its pictures besides, PRM_PICTURE_TEXT: ``picture_text.notes_room``)."""
+    if str(text or "").startswith(edge_text.RECORD_PREFIX):
+        return RECORD_LINE_CHARS + picture_text.notes_room(text)
+    return LINE_CHARS
 
 
 def _hashes(wxid) -> set:
@@ -691,8 +695,10 @@ class BossGroups:
     ``on_close(chat, now)``: PrmService._close_group (a group's link ended, ``_drop``: its drafts not sent fail, its
     job not taken is cancelled); ``notice(kind, info)``: PrmService._auto_link_notice (群自己接上: the line for the
     admin's chat, names as that chat may show them) and ``tell(text)``: PrmService._tell_admin (True: sent; False: WeChat
-    did not take it now; None: there is no admin's chat to tell).  ``attach`` gives it the WeChat backend and the bot's
-    message store (Bot._start_prm, before PrmService.start)."""
+    did not take it now; None: there is no admin's chat to tell).  ``premise(party, row)``: PrmService._premise_at_link
+    (老板私聊转来的聊天记录也算前提, PRM_BOSS_PREMISE; None while it is off): told when the bot starts drafting in a group
+    with a boss in it (``_premise_of``).  ``attach`` gives it the WeChat backend and the bot's message store
+    (Bot._start_prm, before PrmService.start)."""
 
     def __init__(self, store, config=None, *, clock: Callable[[], float] = time.time, reserved=(),
                  register: Optional[Callable[..., dict]] = None,
@@ -705,8 +711,10 @@ class BossGroups:
                  notice: Optional[Callable[[str, dict], str]] = None,
                  tell: Optional[Callable[[str], Optional[bool]]] = None,
                  hook_busy: Optional[Callable[[dict], str]] = None,
-                 parties_changed: Optional[Callable[[], None]] = None):
+                 parties_changed: Optional[Callable[[], None]] = None,
+                 premise: Optional[Callable[[dict, dict], None]] = None):
         self._store = store
+        self._premise = premise
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
         self._hook_busy = hook_busy
@@ -1273,6 +1281,29 @@ class BossGroups:
         if record is None:
             return msg
         party, row = party or {}, row or {}
+        items, roles, spoken, _ = self._record_people(msg, record, party, row)
+        labels, others = {"boss": self._call, "her": HER_LABEL, "us": US_LABEL}, iter(OTHER_LABELS)
+        called = {key: labels[r] if r else next(others, OTHERS_LABEL) for key, r in roles.items()}
+        by_name = {n: called[key] for key, names in spoken.items() for n in names}
+        pattern = _names_re(by_name)
+        lookup = {"".join(n.split()).casefold(): label for n, label in by_name.items()}
+
+        def unnamed(words: str) -> str:
+            if pattern is None:
+                return words
+            return pattern.sub(lambda m: lookup.get("".join(m.group(0).split()).casefold(), m.group(0)), words)
+
+        told = [{"name": called.get(_key(i.get("name")), "") if _key(i.get("name")) else "",
+                 "text": unnamed(str(i.get("text") or "")), "ids": []} for i in items]
+        special = dict(msg.get("special") or {})
+        special["record"] = {**record, "title": "", "items": told}
+        return {**msg, "special": special}
+
+    def _record_people(self, msg: dict, record: dict, party: dict, row: dict) -> tuple:
+        """Who the people of a forwarded 聊天记录 are, as ``record_msg`` tells them: ``(items, roles, spoken, role)``: its
+        items (the dicts), each person's role by the key of the name the record gives ("boss", "her", "us", or "" for
+        anybody else; with two people of whom the other is known, one forwarded by a boss or by her: the one left is
+        who forwarded it), the names the record gives each, and ``role(item)``: one item's role by itself."""
         her = str(party.get("wxid") or "")
         bosses = ({str(b.get("wxid") or "") for b in row.get("boss") or []} | set(self._bosses)) - {""}
         boss_ids = set().union(*(_hashes(w) for w in bosses)) if bosses else set()
@@ -1316,33 +1347,73 @@ class BossGroups:
         unknown = [k for k, r in roles.items() if not r]
         if forwarded and len(roles) == 2 and len(unknown) == 1 and forwarded not in roles.values():
             roles[unknown[0]] = forwarded               # (her chat with him, forwarded by one of the two)
-        labels, others = {"boss": self._call, "her": HER_LABEL, "us": US_LABEL}, iter(OTHER_LABELS)
-        called = {key: labels[r] if r else next(others, OTHERS_LABEL) for key, r in roles.items()}
-        by_name = {n: called[key] for key, names in spoken.items() for n in names}
-        pattern = _names_re(by_name)
-        lookup = {"".join(n.split()).casefold(): label for n, label in by_name.items()}
+        return items, roles, spoken, role
 
-        def unnamed(words: str) -> str:
-            if pattern is None:
-                return words
-            return pattern.sub(lambda m: lookup.get("".join(m.group(0).split()).casefold(), m.group(0)), words)
+    def record_writers(self, msg: dict, party: Optional[dict] = None, row: Optional[dict] = None) -> dict:
+        """聊天记录里的图也交给起草 (PRM_RECORD_PICTURES): who wrote each item of a forwarded 聊天记录, by its place (1, 2 … in
+        the record's items, as PRM_PICTURE_TEXT's notes number them): "her", "boss", "us" as ``record_msg`` tells them
+        (one of our people of PRM_GROUP_OURS too), "side" (another member of ``row`` who is of her side, ``_side_people``:
+        by the name the record gives, or an id WeChat wrote of the line; or, with two people in it of whom the other is
+        known, the one left when one of her side forwarded it), or "" (anybody else); {} for any other message."""
+        record = edge_text.record_of(msg)
+        if record is None:
+            return {}
+        party, row = party or {}, row or {}
+        _, roles, _, role = self._record_people(msg, record, party, row)
+        side = self._side_people(row, party)
+        side_keys = {_key(m.get("name")) for m in side} - {""}
+        side_ids = set().union(*(_hashes(m.get("wxid")) for m in side)) if side else set()
+        ours_keys = {_key(n) for n in self._ours_ids.values()} - {""}
+        ours_ids = set().union(*(_hashes(w) for w in self._ours_ids)) if self._ours_ids else set()
+        unknown = [k for k, r in roles.items() if not r]
+        sender = str(msg.get("sender_id") or "")
+        if sender and any(m.get("wxid") == sender for m in side) and len(roles) == 2 and len(unknown) == 1:
+            roles[unknown[0]] = "side"                  # (her side's chat with her or a boss, forwarded by that one)
+        out: dict = {}
+        for n, item in enumerate(record.get("items") or [], 1):
+            if not isinstance(item, dict):
+                continue
+            key = _key(item.get("name"))
+            got = (roles.get(key) if key else "") or role(item)
+            ids = {str(i).lower() for i in item.get("ids") or []}
+            if not got and (ids & ours_ids or (key and key in ours_keys)):
+                got = "us"
+            if not got and (ids & side_ids or (key and key in side_keys)):
+                got = "side"
+            out[str(n)] = got
+        return out
 
-        told = [{"name": called.get(_key(i.get("name")), "") if _key(i.get("name")) else "",
-                 "text": unnamed(str(i.get("text") or "")), "ids": []} for i in items]
-        special = dict(msg.get("special") or {})
-        special["record"] = {**record, "title": "", "items": told}
-        return {**msg, "special": special}
+    def _side_people(self, row: dict, party: dict) -> list:
+        """The members of ``row`` of her side besides her (``her_people``), none of them a registered creator (a stopped
+        one too: another creator's words are never hers)."""
+        her = str((party or {}).get("wxid") or "")
+        return [m for m in self.her_people(row, party)
+                if m.get("wxid") and m["wxid"] != her
+                and self._store.party_by_wxid(m["wxid"], include_inactive=True) is None]
 
     def note_line(self, chat: str, written: float) -> None:
         """A line of the group was handled, ours too (where the watch starts after a restart: ``_since``)."""
         self._store.note_boss_group_line(chat, written)
 
-    def add_context(self, chat: str, who: str, text: str, at: float) -> Optional[int]:
+    def add_context(self, chat: str, who: str, text: str, at: float, ask: bool = False,
+                    pictures: Optional[list] = None) -> Optional[int]:
         """The boss's (or another member's) line, masked, for her next job (``job_group``); its number.  At most LINE_CHARS
-        (a forwarded 聊天记录: RECORD_LINE_CHARS, ``line_chars``)."""
+        (a forwarded 聊天记录: RECORD_LINE_CHARS, ``line_chars``).  ``ask`` (PRM_BOSS_ASKS: a record a boss handed over,
+        PrmService._record_ask): the kept line says so (``"ask": True``; never told to the Mac): the group's 开场白 answers
+        it (PrmService._kept_ask).  ``pictures`` (PRM_RECORD_PICTURES: the files of that record's pictures, src/prm/
+        record_files.py ``picture``): kept with the line (never told to the Mac as they are: ``kept_pictures``)."""
         text = str(text or "")
-        return self._store.add_boss_group_line(chat, {"who": who, "at": float(at), "text": text[:line_chars(text)]},
-                                               LINES_KEPT)
+        line = {"who": who, "at": float(at), "text": text[:line_chars(text)], **({"ask": True} if ask else {}),
+                **({"pictures": [dict(p) for p in pictures]} if pictures else {})}
+        return self._store.add_boss_group_line(chat, line, LINES_KEPT)
+
+    def kept_pictures(self, chat: str) -> list:
+        """PRM_RECORD_PICTURES: the record pictures kept with the lines a job of this group is told (``job_group``'s:
+        the newest LINES_TOLD, a group linked by hand's LINES_TOLD_MANUAL), oldest line first; [] for none."""
+        row = self._store.boss_group(str(chat or "")) or {}
+        lines = [x for x in row.get("lines") or [] if isinstance(x, dict)][
+            -(LINES_TOLD_MANUAL if row.get("manual") else LINES_TOLD):]
+        return [dict(p) for x in lines for p in x.get("pictures") or [] if isinstance(p, dict)]
 
     def job_group(self, chat: str) -> dict:
         """A group job's ``meta.group``: ``{"name", "boss", "lines"}``: the group's name and ``boss`` [PRM_BOSS_CALL] (the
@@ -1379,6 +1450,40 @@ class BossGroups:
         """Is a boss of PRM_GROUP_WITH among this group's members (``_bosses_in``)?  A group linked by hand without one
         is no 三方群 (``_link``) and its lines are no 三方群 lines (PrmService ``_group_line``, review 2026-11-09)."""
         return bool(self._bosses_in(row or {}))
+
+    def boss_ids(self, row: dict) -> set:
+        """The wxids of the bosses among a group's members (``_bosses_in``): whose private chats PRM_BOSS_PREMISE reads."""
+        return self._bosses_in(row or {})
+
+    def her_people(self, row: dict, party: dict) -> list:
+        """老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE): who of a linked group is of her side, as a record a boss forwarded
+        may name them: her (her 称呼, and her name as a member) and every other member who is neither us, a boss, one of
+        our people (PRM_GROUP_OURS), the admin nor a cc user (``[{"wxid", "name"}]``, names as this account sees them)."""
+        her = str((party or {}).get("wxid") or "")
+        own = self._own()
+        bosses = self._bosses_in(row or {})
+        out = [{"wxid": her, "name": str((party or {}).get("name") or "")}] if her else []
+        for member in (row or {}).get("members") or []:
+            wxid, name = str(member.get("wxid") or ""), str(member.get("name") or "")
+            if (not wxid or wxid in bosses or wxid in self._reserved or wxid.endswith("@chatroom")
+                    or (own and is_me(wxid, own)) or self.who(row, wxid, name) in (BOSS, US)):
+                continue
+            out.append({"wxid": wxid, "name": name})
+        return out
+
+    def _premise_of(self, party: dict, chat: str) -> None:
+        """PRM_BOSS_PREMISE (``premise``): the bot starts drafting in this group for her; a group with a boss in it has
+        what he forwarded to this account privately looked at (PrmService._premise_at_link) before its lines are read.
+        Never raises."""
+        if self._premise is None:
+            return
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or not self._bosses_in(row):
+            return
+        try:
+            self._premise(party, row)
+        except Exception:
+            logger.exception("PRM: group %s…: what a boss forwarded privately could not be looked at", str(chat)[:8])
 
     def _bosses_in(self, row: dict) -> set:
         """The wxids of the bosses (PRM_GROUP_WITH: by wxid, or a member named like one) among a group's members."""
@@ -2318,6 +2423,7 @@ class BossGroups:
                               {"name": row["name"], "chat": row["chat"], "new": made, **({"kept": True} if kept else {}),
                                **({"picked": picked} if picked else {})},
                               actor=actor if actor in PERSON_ACTORS else "system", now=now)
+        self._premise_of(party, row["chat"])   # (PRM_BOSS_PREMISE: before the group's lines, its 开场白 hears it)
         caught = None
         if picked:
             # (as a group the scan linked by itself: what was said there read once, her side's lines after our last one
@@ -2824,6 +2930,7 @@ class BossGroups:
                 return out
             self.withdraw(chat)
         party = out.pop("party")
+        self._premise_of(party, chat)          # (PRM_BOSS_PREMISE: a group with a boss in it, before its lines)
         caught = None
         if self._catch_up is not None:
             try:

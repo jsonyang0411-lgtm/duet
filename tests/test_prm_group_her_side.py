@@ -433,3 +433,227 @@ def test_her_own_line_joined_by_one_of_her_sides_waits_too(clock, tmp_path):
         assert (packet["status"], packet["meta"]["hold"]) == ("pending", HER_SIDE_HELD)
     finally:
         stop(b)
+
+
+# ── 自动模式也管群里的话和她那边的人 (PRM_AUTO_MODE_GROUPS, 2026-11-23) ─────────────────────────────────────
+# The operator: with 自动模式 on, her side's lines are handled as her own (the boss wants the chats to run without a
+# person).  Switch off: a draft of her side's line always waits, 自动模式 or not (the tests above).  Switch on: while
+# 自动模式 is on it goes as a draft of her own lines does (the kind's gate, the night rules, every other hold);
+# 自动模式 off (the 下班时段 too): it waits as before.  PRM_GROUPS_REVIEW under the same switch: test_prm_groups_review.
+
+HOLDING = "好的～这个我记下啦，稍后跟负责人确认好第一时间回您哈！"      # (one safe holding line: test_prm_night's AUTO_LINE)
+
+
+def boss_side(clock, tmp_path, *, switch=True, auto=True, **prm):
+    """A 老板拉的群 the scan took over (she, the boss and us), her assistant (BD) in it since; PRM_GROUP_HER_SIDE on,
+    PRM_AUTO_MODE_GROUPS (``switch``) and the console's 自动模式 (``auto``) as asked."""
+    b = make(clock, tmp_path, prm_group_her_side="on", **({"prm_auto_mode_groups": "on"} if switch else {}), **prm)
+    assert boss_makes(b) == 1
+    no_opening(b, BOSS_GROUP)
+    b.backend.groups[BOSS_GROUP]["members"].append(BD)
+    if auto:
+        assert b.prm.set_auto_mode(True)["ok"]
+    b.clock.now += 60
+    return b
+
+
+def answer(b, chat=BOSS_GROUP, **d):
+    """The Mac takes the newest job of ``chat`` and drafts it (a plain faq reply unless ``d`` says otherwise)."""
+    from test_prm import draft
+
+    job = job_of(b, chat)
+    b.clock.now += SETTLE_SEC + 1
+    assert b.relay.next_job(0, ("prm",))["id"] == job["id"]
+    b.finish(job["id"], draft(**{"message_kind": "faq", "reply_draft": "好的老师～链接这边马上安排", "slots": {},
+                                 "stage_proposal": "", "reason": "kb/合作政策.md", **d}))
+    return job, b.prm.store.packet_for_job(job["id"])
+
+
+def sent_record(b, packet):
+    """The deal's record of a draft the night rules sent (``_night_sent``)."""
+    [ev] = [e for e in b.prm.store.events(packet["deal_id"], limit=50, kinds=("night_send",))
+            if e["detail"].get("packet") == packet["id"]]
+    return ev
+
+
+def test_switched_off_auto_mode_still_holds_a_draft_of_her_sides_line(clock, tmp_path):
+    b = boss_side(clock, tmp_path, switch=False)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        job, packet = answer(b)
+        assert "night" not in json.loads(job["meta"]) and job["text"].endswith(f"{MARK}{ASK}")
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert packet["meta"]["hold"] == packet["meta"]["night_held"] == HER_SIDE_HELD
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_her_sides_plain_line_goes_as_her_own_does(clock, tmp_path):
+    b = boss_side(clock, tmp_path)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        job, side = answer(b)
+        meta = json.loads(job["meta"])
+        assert meta["night"]["auto"] is True and meta["group"]["her_side"] is True
+        assert job["text"].endswith(f"{MARK}{ASK}")
+        assert (side["status"], side["route"], side["chat_id"]) == ("approved", "night", BOSS_GROUP)
+        assert side["meta"]["auto_mode"] is True and "hold" not in side["meta"] and "night_held" not in side["meta"]
+        assert b.prm.send_approved() == 1 and b.texts == [(BOSS_GROUP, "好的老师～链接这边马上安排")]
+        # her own line there, the same way: the same route, tags and record
+        b.clock.now += 60
+        b.prm.handle(boss_gmsg(b, "在吗"))
+        job, own = answer(b, reply_draft="在的老师～")
+        assert json.loads(job["meta"])["night"]["auto"] is True
+        assert (own["status"], own["route"], own["chat_id"]) == (side["status"], side["route"], side["chat_id"])
+        keys = ("auto_mode", "hold", "night_held", "channel")
+        assert {k: own["meta"].get(k) for k in keys} == {k: side["meta"].get(k) for k in keys}
+        assert b.prm.send_approved() == 1 and b.texts[-1] == (BOSS_GROUP, "在的老师～")
+        assert sent_record(b, side)["detail"] == {**sent_record(b, own)["detail"], "packet": side["id"]}
+        assert sent_record(b, side)["detail"]["auto"] is True
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("words, goes, why", [
+    (HOLDING, True, ""),
+    ("这个我跟老板申请一下哈～", False, "没有说会记下"),
+], ids=["holding-line", "no-holding-line"])
+def test_with_the_switch_and_auto_mode_a_flagged_draft_of_her_sides_line_goes_only_as_the_holding_line(
+        clock, tmp_path, words, goes, why):
+    b = boss_side(clock, tmp_path)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        _, packet = answer(b, reply_draft=words, message_kind="other", needs_attention=True, reason="拿不准")
+        assert packet["meta"]["auto_mode"] is True and "hold" not in packet["meta"]
+        if goes:
+            assert (packet["status"], packet["route"]) == ("approved", "night")
+            assert b.prm.send_approved() == 1 and b.texts == [(BOSS_GROUP, words)]
+            assert sent_record(b, packet)["detail"]["holding"] is True
+            return
+        assert (packet["status"], packet["route"]) == ("pending", "review") and why in packet["meta"]["night_held"]
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_a_draft_of_her_sides_line_with_a_red_line_word_waits(clock, tmp_path):
+    b = boss_side(clock, tmp_path)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        _, packet = answer(b, reply_draft="好的老师～坑位费这边可以再谈")
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert packet["meta"]["night_held"] == "说到了「坑位」" and "hold" not in packet["meta"]
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_her_own_line_joined_by_her_sides_goes_too(clock, tmp_path):
+    b = boss_side(clock, tmp_path)
+    try:
+        b.prm.handle(boss_gmsg(b, "样品收到啦"))
+        b.clock.now += 5
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))                    # (joins her job)
+        job, packet = answer(b)
+        assert job["text"].split("\n")[1].endswith(f"{MARK}{ASK}") and json.loads(job["meta"])["night"]["auto"] is True
+        assert (packet["status"], packet["route"]) == ("approved", "night") and "hold" not in packet["meta"]
+        assert b.prm.send_approved() == 1 and b.texts == [(BOSS_GROUP, "好的老师～链接这边马上安排")]
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_but_auto_mode_off_her_sides_line_waits_in_the_night_window_as_before(clock, tmp_path):
+    b = boss_side(clock, tmp_path, auto=False, prm_night_auto_hours="00:00-23:59")
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        job, packet = answer(b)
+        assert "night" not in json.loads(job["meta"])
+        assert (packet["status"], packet["route"]) == ("pending", "review")
+        assert packet["meta"]["hold"] == packet["meta"]["night_held"] == HER_SIDE_HELD
+        assert b.prm.send_approved() == 0 and b.texts == []
+        # her own line there: by the night window, as ever
+        b.prm.decide(packet["id"], "drop")
+        b.clock.now += 60
+        b.prm.handle(boss_gmsg(b, "在吗"))
+        _, own = answer(b, reply_draft="在的老师～")
+        assert (own["status"], own["route"]) == ("approved", "night") and "hold" not in own["meta"]
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("auto_link", [False, True])
+def test_with_the_switch_and_auto_mode_a_hand_linked_groups_draft_goes_only_with_prm_linked_groups_auto(
+        clock, tmp_path, auto_link):
+    b = setup(clock, tmp_path, prm_auto_mode_groups="on", **({"prm_linked_groups_auto": "on"} if auto_link else {}))
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        linked(b, member=1)
+        b.clock.now += 30
+        b.prm.handle(gmsg(b, ASK, sender=BD))
+        job, packet = drafted(b, "好的老师～链接这边马上安排")
+        assert ("night" in json.loads(job["meta"])) is auto_link
+        if auto_link:
+            assert (packet["status"], packet["route"]) == ("approved", "night") and "hold" not in packet["meta"]
+            assert b.prm.send_approved() == 1 and b.texts == [(GROUP, "好的老师～链接这边马上安排")]
+            return
+        assert (packet["status"], packet["meta"]["night_held"]) == ("pending", HAND_GROUP_HELD)
+        assert "hold" not in packet["meta"]                           # (the group's own reason, not her side's)
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_and_auto_mode_a_group_the_scan_linked_waits_until_a_person_confirms_it(clock, tmp_path):
+    from src.prm.service import AUTO_UNCONFIRMED_HELD
+
+    b = auto_setup(clock, tmp_path, prm_group_her_side="on", prm_auto_mode_groups="on", prm_linked_groups_auto="on")
+    try:
+        assert b.prm.set_auto_mode(True)["ok"]
+        assert b.prm.boss_groups.auto_scan()["linked"] == 1 and b.prm.boss_groups.unconfirmed(GROUP)
+        b.clock.now += 60
+        b.prm.handle(gmsg(b, ASK, sender=BD))
+        job, packet = drafted(b, "好的老师～链接这边马上安排")
+        assert "night" not in json.loads(job["meta"])
+        assert (packet["status"], packet["meta"]["hold"], packet["meta"]["night_held"]) == (
+            "pending", AUTO_UNCONFIRMED_HELD, AUTO_UNCONFIRMED_HELD)
+        b.prm.send_approved()
+        assert [chat for chat, _ in b.texts if chat == GROUP] == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_auto_mode_switched_on_after_the_job_was_made_waits_as_for_her_own_line(clock, tmp_path):
+    b = boss_side(clock, tmp_path, auto=False)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        assert "night" not in json.loads(job_of(b, BOSS_GROUP)["meta"])
+        assert b.prm.set_auto_mode(True)["ok"]                        # (before the Mac's draft comes back)
+        _, packet = answer(b)
+        assert (packet["status"], packet["route"]) == ("pending", "review") and "hold" not in packet["meta"]
+        assert packet["meta"]["night_held"].startswith("草稿任务建的时候自动模式还没打开")
+        # her own line made the same way waits for the same reason
+        b.prm.decide(packet["id"], "drop")
+        assert b.prm.set_auto_mode(False)["ok"]
+        b.clock.now += 60
+        b.prm.handle(boss_gmsg(b, "在吗"))
+        assert b.prm.set_auto_mode(True)["ok"]
+        _, own = answer(b, reply_draft="在的老师～")
+        assert own["meta"]["night_held"] == packet["meta"]["night_held"] and own["status"] == "pending"
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)
+
+
+def test_with_the_switch_auto_mode_switched_off_between_the_job_and_its_draft_holds_her_sides_line(clock, tmp_path):
+    b = boss_side(clock, tmp_path)
+    try:
+        b.prm.handle(boss_gmsg(b, ASK, sender=BD))
+        assert json.loads(job_of(b, BOSS_GROUP)["meta"])["night"]["auto"] is True
+        assert b.prm.set_auto_mode(False)["ok"]                       # (before the Mac's draft comes back)
+        _, packet = answer(b)
+        assert (packet["status"], packet["route"], packet["meta"]["hold"]) == ("pending", "review", HER_SIDE_HELD)
+        assert "auto_mode" not in packet["meta"]
+        assert b.prm.send_approved() == 0 and b.texts == []
+    finally:
+        stop(b)

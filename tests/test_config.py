@@ -964,6 +964,40 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_wechat_alerts": "maybe"})
         self.assertIn("PRM_WECHAT_ALERTS must be off or on", str(ctx.exception))
 
+    def test_picture_text_is_off_by_default_and_only_off_or_on(self):
+        """PRM_PICTURE_TEXT (认出图片里的字给起草用), 2026-11-23: off by default, the usual yes / no spellings, anything else
+        refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_picture_text, "off")
+        name = "PRM_PICTURE_TEXT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_picture_text, want, env)
+        _validate_config({"prm_picture_text": "on"})
+        _validate_config({"prm_picture_text": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_picture_text": "maybe"})
+        self.assertIn("PRM_PICTURE_TEXT must be off or on", str(ctx.exception))
+
+    def test_record_pictures_is_off_by_default_and_only_off_or_on(self):
+        """PRM_RECORD_PICTURES (聊天记录里的图也交给起草), 2026-11-23: off by default, the usual yes / no spellings, anything
+        else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_record_pictures, "off")
+        name = "PRM_RECORD_PICTURES"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_record_pictures, want, env)
+        _validate_config({"prm_record_pictures": "on"})
+        _validate_config({"prm_record_pictures": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_record_pictures": "maybe"})
+        self.assertIn("PRM_RECORD_PICTURES must be off or on", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""
@@ -980,6 +1014,66 @@ class BossGroupsConfigTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             _validate_config({"prm_group_keep_copilot": "maybe"})
         self.assertIn("PRM_GROUP_KEEP_COPILOT must be off or on", str(ctx.exception))
+
+    def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
+        """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,
+        anything else refused (on without PRM_GROUPS_REVIEW or PRM_GROUP_HER_SIDE is not refused: it only lifts nothing)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_auto_mode_groups, "off")
+        name = "PRM_AUTO_MODE_GROUPS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_auto_mode_groups, want, env)
+        _validate_config({"prm_auto_mode_groups": "on"})
+        _validate_config({"prm_auto_mode_groups": "on", "prm_groups_review": "off", "prm_group_her_side": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_auto_mode_groups": "maybe"})
+        self.assertIn("PRM_AUTO_MODE_GROUPS must be off or on", str(ctx.exception))
+
+    def test_boss_asks_is_off_by_default_and_its_ack_is_a_short_line_or_none(self):
+        """PRM_BOSS_ASKS (老板在群里 @ 我们交代的事), 2026-11-23: off by default, the usual yes / no spellings, anything else
+        refused; PRM_BOSS_ASK_ACK 「好的稍等」 by default, spaces folded, empty = no ack at all (never the default then),
+        more than 30 characters refused on its own name."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual((BotConfig().prm_boss_asks, BotConfig().prm_boss_ask_ack), ("off", "好的稍等"))
+        name = "PRM_BOSS_ASKS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_asks, want, env)
+        for env, want in (({}, "好的稍等"), ({"PRM_BOSS_ASK_ACK": ""}, ""), ({"PRM_BOSS_ASK_ACK": "   "}, ""),
+                          ({"PRM_BOSS_ASK_ACK": " 收到  老师稍等 "}, "收到 老师稍等"), ({"PRM_BOSS_ASK_ACK": "好" * 30}, "好" * 30)):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_ask_ack, want, env)
+        _validate_config({"prm_boss_asks": "on", "prm_boss_ask_ack": ""})
+        _validate_config({"prm_boss_asks": "off", "prm_boss_ask_ack": "好" * 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_asks": "maybe"})
+        self.assertIn("PRM_BOSS_ASKS must be off or on", str(ctx.exception))
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_ask_ack": "好" * 31})
+        self.assertIn("PRM_BOSS_ASK_ACK must be at most 30 characters", str(ctx.exception))
+        with patch.dict(os.environ, {"PRM_BOSS_ASK_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
+            load_config()
+
+    def test_boss_premise_is_off_by_default_and_only_off_or_on(self):
+        """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提), 2026-11-23: off by default, the usual yes / no spellings, anything
+        else refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_boss_premise, "off")
+        name = "PRM_BOSS_PREMISE"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_premise, want, env)
+        _validate_config({"prm_boss_premise": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_premise": "maybe"})
+        self.assertIn("PRM_BOSS_PREMISE must be off or on", str(ctx.exception))
 
     def test_the_wechat_switches_of_friend_adds_and_boss_groups_are_off_by_default_and_only_off_or_on(self):
         """PRM_FRIEND_ADD_AUTO_LINK, PRM_FRIEND_ADD_WECHAT (加微信在微信里) and PRM_GROUPS_WECHAT_PICK (老板拉的群在微信里选),

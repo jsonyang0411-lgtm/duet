@@ -307,6 +307,55 @@ def _decompress_zstd_hex(text: str) -> str:
         return ""
 
 
+# An @ of this account in a group (``WcdbBackend._at_me``, 老板在群里 @ 我们交代的事 2026-11-23): WeChat writes the ids a line
+# mentions into the row's message source (<msgsource><atuserlist>wxid_a,wxid_b</atuserlist>); which field of the DLL's
+# row carries that source (if any) is to be seen on a real PC: the names below are WeChat 4's column and its spellings
+_SOURCE_KEYS = ("source", "msg_source", "msgsource", "msgSource", "MsgSource")
+_AT_LIST = re.compile(r"<atuserlist>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</atuserlist>", re.S)
+OWN_NAMES_SEC = 600                    # this account's own names (``_own_at_names``) are looked up again this seldom
+
+
+def _at_list(msg: dict) -> Optional[set]:
+    """The wxids a row's message source says the line @-mentions (``_SOURCE_KEYS``: text, zstd as hex, or bytes);
+    None when the row carries no source at all (the DLL gives none: then only the names in the words tell)."""
+    raw = next((msg.get(k) for k in _SOURCE_KEYS if msg.get(k)), None)
+    if raw is None:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw)
+        text = _decompress_zstd_hex(raw.hex()) or raw.decode("utf-8", errors="replace")
+    else:
+        text = _decompress_zstd_hex(str(raw)) or str(raw)
+    found = _AT_LIST.search(text)
+    if not found:
+        return set()
+    return {w.strip() for w in found.group(1).split(",") if w.strip()}
+
+
+def _names_mentioned(text: str, names) -> bool:
+    """Does ``text`` hold 「@」 + one of ``names`` as a whole name (WeChat puts a space, U+2005 most often, or the end
+    after it): 「@小美」 is not in 「@小美美」."""
+    text = str(text or "")
+    for name in names:
+        if not name:
+            continue
+        at = text.find("@" + name)
+        while at >= 0:
+            after = text[at + 1 + len(name):at + 2 + len(name)]
+            if not after or not after.isalnum():
+                return True
+            at = text.find("@" + name, at + 1)
+    return False
+
+
+def _own_ids(my_wxid: str) -> list:
+    """This account's ids: ``myWxid`` (WeChat 4's data folder, often with a 4-character suffix: wxid_abc_b6ce) and
+    the id its lines and member rows carry (wxid_abc)."""
+    my = str(my_wxid or "")
+    head, _, tail = my.rpartition("_")
+    return [my] + ([head] if head and len(tail) == 4 and tail.isalnum() else []) if my else []
+
+
 def _extract_xml_document(text: str) -> str:
     if not text:
         return ""
@@ -1392,6 +1441,9 @@ class WcdbBackend(AbstractWeChatBackend):
             "file_size": 0,
             "timestamp": timestamp,
             "is_at_mentioned": any(f"@{name}" in text for name in bot_names),
+            # (the same keys as a database message: ``_at_me``.  Read off the screen there is no message source and no
+            # sender id, so only BOT_DISPLAY_NAME as a whole name tells; PRM never takes such a line for a boss's ask)
+            "at_me": _names_mentioned(text, bot_names),
             "is_group": True,
             "is_system_join": False,
             "new_member_id": "",
@@ -2089,7 +2141,8 @@ class WcdbBackend(AbstractWeChatBackend):
         cannot be read now).  ``senders`` (PRM's draft jobs only, PRM_DRAFT_RECENT_CHAT, src/prm/recent_chat.py: never
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
-        ``quote_parts``, ``quote_sender``)."""
+        ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py)."""
         from .new_friends import is_me, is_person_chat
 
         chat = str(chat or "").strip()
@@ -2361,6 +2414,10 @@ class WcdbBackend(AbstractWeChatBackend):
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
         if senders:
             line["sender"] = sender if kind != "system" else ""
+            if kind == "record":
+                # (PRM_BOSS_PREMISE: the record as the poll loop hands it on, chat_record ``parse``: the ids WeChat wrote
+                # of each person besides the names, src/prm/premise.py)
+                line["parsed"] = special.get("record")
             if "quote" in line:
                 quoted_kind, quoted_words = edge_text.quote_parts(standardized)
                 line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],
@@ -3727,6 +3784,45 @@ class WcdbBackend(AbstractWeChatBackend):
 
     # ── Message standardization ──────────────────────────────────────
 
+    def _at_me(self, msg: dict, content: str, resolved: str, bot_names) -> bool:
+        """Does this group line @-mention this account (``at_me``, 2026-11-23)?  The row's message source says whom it
+        mentions (``_at_list``: this account's wxid, ``new_friends.is_me``; 「@所有人」's notify@all is nobody in
+        particular) when the DLL gives one; else the words: 「@」 + a name of this account as a whole name
+        (``_names_mentioned``): its own nickname (``_own_at_names``: what WeChat writes when somebody picks it in the
+        group's member list, unless it has a nickname of its own there) or BOT_DISPLAY_NAME (``bot_names``, as
+        ``is_at_mentioned`` has always read it).  Before, only BOT_DISPLAY_NAME (default 「群聊小助手」) was looked for,
+        and anywhere in the words: in a group where this account goes by its nickname an @ of it was never seen."""
+        from .new_friends import is_me
+
+        said = _at_list(msg)
+        my = str(getattr(self._client, "_config", {}).get("myWxid", "") or "") if self._client else ""
+        if said and my and any(is_me(w, my) for w in said):
+            return True
+        if "@" not in str(content or "") and "@" not in str(resolved or ""):
+            return False
+        names = set(bot_names) | self._own_at_names()
+        return _names_mentioned(content, names) or _names_mentioned(resolved, names)
+
+    def _own_at_names(self) -> set:
+        """This account's own nickname(s) as the database names it (each of ``_own_ids``), looked up once every
+        OWN_NAMES_SEC (a miss is the id itself: no name)."""
+        kept = getattr(self, "_own_names_kept", None)
+        now = time.monotonic()
+        if kept is not None and now - kept[0] < OWN_NAMES_SEC:
+            return kept[1]
+        names = set()
+        my = str(getattr(self._client, "_config", {}).get("myWxid", "") or "") if self._client else ""
+        for wxid in _own_ids(my):
+            try:
+                name = str(self._client.resolve_nickname(wxid) or "").strip()
+            except Exception:
+                logger.debug("This account's nickname could not be looked up", exc_info=True)
+                name = ""
+            if name and name != wxid:
+                names.add(name)
+        self._own_names_kept = (now, names)
+        return names
+
     def _standardize(self, msg: dict, group_name: str,
                      talker: str, resolve_voice: bool = True,
                      is_group: bool | None = None, *, watched: Optional[bool] = None,
@@ -3933,6 +4029,10 @@ class WcdbBackend(AbstractWeChatBackend):
                 )
             )
         )
+        # (老板在群里 @ 我们交代的事: an @ of this account itself, a quote of our line alone is none; BOT_DISPLAY_NAME is
+        # no name WeChat writes after the 「@」 unless someone set it so)
+        at_me = bool(is_group) and self._at_me(msg, content, resolved_content, bot_names)
+        is_at = is_at or at_me
         logger.debug(
             "Standardized message: content=%r resolved=%r bot=%r is_at=%s quote_bot=%s",
             mask_pii(content)[:100], mask_pii(resolved_content)[:100], self._bot_name, is_at,
@@ -3971,6 +4071,7 @@ class WcdbBackend(AbstractWeChatBackend):
             "file_size": file_info.get("size", 0),
             "timestamp": ts,
             "is_at_mentioned": is_at,
+            "at_me": at_me,
             "is_group": bool(is_group),
             "is_system_join": is_system_join,
             "new_member_id": new_member_id,

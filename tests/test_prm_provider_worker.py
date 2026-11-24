@@ -400,3 +400,176 @@ def test_the_provider_code_runs_on_the_macs_own_python(tmp_path, key_file):
         "print('ok')\n", encoding="utf-8")
     done = subprocess.run([python, str(script)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+
+
+# ── picture_hold "unseen" (2026-11-23): a job whose pictures of hers are all understood need not wait ─────────────
+
+def files_job(bot, names=("图片-1.jpg",), words=None, records=(), text="[11:05] 这顶有吗"):  # noqa: F811
+    """A draft job of hers with the files ``names`` (each a few bytes), as the bot queues one; ``words``: what its
+    PRM_PICTURE_TEXT read off her pictures (``meta.picture_words``); ``records``: a 聊天记录's pictures after them
+    (``meta.record_pictures``, src/prm/record_files.py)."""
+    from src.prm import record_files
+
+    files = []
+    for name in [*names, *records]:
+        path = Path(str(bot.relay._files_dir)) / f"sent-{time.time_ns()}-{name}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xd8\xff a picture " + name.encode())
+        files.append((name, str(path), 10))
+    party = bot.prm.store.party_by_wxid(CREATOR)
+    deal = bot.prm.store.deal_of(party["id"])
+    meta = bot.prm._reply_meta({"party_id": party["id"], "deal_id": deal["id"], "name": "小美"})
+    if words:
+        meta[record_files.WORDS_KEY] = dict(words)
+    if records:
+        meta[record_files.KEY] = [{"name": n, "place": "2", "who": "她", "by": "老板", "at": "11-23 15:00"}
+                                  for n in records]
+    _, job_id = bot.relay.submit(CREATOR, CREATOR, text, kind="prm", files=tuple(files), meta=meta, fresh=True)
+    return job_id
+
+
+def drafted(worker, bot, fake_claude, s, **job):  # noqa: F811
+    """One job by the worker: (the claude call, the packet), the job's number taken out of the prompt and the env."""
+    job_id = files_job(bot, **job)
+    run_one(worker, bot, s)
+    call = fake_claude.calls()[-1]
+    packet = bot.prm.store.packet_for_job(job_id)
+    env = {k: v for k, v in call["env"].items() if k != "PRM_JOB_ID"}
+    return {**call, "env": env, "prompt": call["prompt"].replace(f"job-{job_id}", "job-N")}, packet
+
+
+def test_picture_hold_always_written_or_not_and_unseen_with_a_picture_not_understood_are_the_same(  # noqa: F811
+        worker, bot, fake_claude, tmp_path, workspace, key_file):
+    """The default (no ``picture_hold``) and "always" give the same command line, environment, prompt and draft, and
+    so does "unseen" for a picture nothing understood (no words read, no hat index): today's line and hold."""
+    seen = []
+    for hold in (None, "always", "unseen", " Always "):
+        extra = {} if hold is None else {"picture_hold": hold}
+        s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace), prm_provider=provider(key_file, tmp_path,
+                                                                                                  **extra))
+        call, packet = drafted(worker, bot, fake_claude, s)
+        seen.append((call["args"], call["env"], call["prompt"], packet["text"], packet["needs_attention"],
+                     packet["reason"], packet["meta"].get("hold")))
+        assert worker.PROVIDER_PICTURE_LINE in call["prompt"] and worker.PROVIDER_PICTURE_SEEN_LINE not in call["prompt"]
+    assert seen[0] == seen[1] == seen[2] == seen[3]
+    assert seen[0][-1] == worker.PROVIDER_PICTURE_REASON.format(label="DeepSeek")
+    assert worker.provider_settings({"prm_provider": provider(key_file, tmp_path)})[0]["picture_hold"] == "always"
+
+
+@pytest.mark.parametrize("read, held", [(10, False), (42, False), (9, True), (0, True)])
+def test_unseen_a_picture_with_ten_characters_read_off_it_goes_by_the_gate(worker, bot, fake_claude, tmp_path,  # noqa: F811
+                                                                           workspace, key_file, read, held):
+    """「这顶有吗」 with her order screenshot the bot read 10 characters or more off: understood, no hold, the draft goes
+    by its kind's gate (auto here: out at once); fewer: as today, it waits."""
+    fake_claude.answer(reply_draft="确认一下，收件人是小美对吧～")
+    bot.prm.store.set_gate("address_confirm", "auto", time.time())
+    s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
+                 prm_provider=provider(key_file, tmp_path, picture_hold="unseen"))
+    call, packet = drafted(worker, bot, fake_claude, s, words={"图片-1.jpg": read} if read else None)
+    said = worker.PROVIDER_PICTURE_REASON.format(label="DeepSeek")
+    if held:
+        assert worker.PROVIDER_PICTURE_LINE in call["prompt"] and worker.PROVIDER_PICTURE_SEEN_LINE not in call["prompt"]
+        assert packet["status"] == "pending" and packet["meta"]["hold"] == said and packet["needs_attention"] is True
+    else:
+        assert worker.PROVIDER_PICTURE_SEEN_LINE in call["prompt"] and worker.PROVIDER_PICTURE_LINE not in call["prompt"]
+        lines = call["prompt"].split("\n")
+        assert lines[lines.index(worker.PROVIDER_PICTURE_SEEN_LINE) - 1].startswith("达人这次还发来了附件")
+        assert packet["status"] in ("approved", "sent") and packet["route"] == "auto"
+        assert "hold" not in packet["meta"] and packet["needs_attention"] is False and said not in packet["reason"]
+    for word in ("<photo_matches>", "图里的字：", "不要自己看图猜", "有没有货也不说", "也不要让她重拍、补图或发更清楚的"):
+        assert word in worker.PROVIDER_PICTURE_SEEN_LINE, word
+    assert "一定先给运营看" not in worker.PROVIDER_PICTURE_SEEN_LINE
+
+
+@pytest.mark.parametrize("names, words", [
+    (("报价单.pdf",), {"报价单.pdf": 99}),                       # (no picture: never understood, words or not)
+    (("图片-1.jpg", "图片-2.jpg"), {"图片-1.jpg": 30}),           # (one of two pictures not understood)
+    (("聊天截图-1.jpg",), {}),                                    # (the chat window's screenshot: nothing read off it)
+    (("图片-1.jpg", "图片-1.jpg"), {"图片-1.jpg": 30}),           # (two pictures of two messages joined: one name)
+])
+def test_unseen_a_file_not_understood_keeps_the_hold(worker, bot, fake_claude, tmp_path, workspace, key_file,  # noqa: F811
+                                                      names, words):
+    s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
+                 prm_provider=provider(key_file, tmp_path, picture_hold="unseen"))
+    call, packet = drafted(worker, bot, fake_claude, s, names=names, words=words)
+    assert worker.PROVIDER_PICTURE_LINE in call["prompt"]
+    assert packet["meta"]["hold"] == worker.PROVIDER_PICTURE_REASON.format(label="DeepSeek")
+
+
+@pytest.mark.parametrize("hold", ["always", "unseen"])
+def test_a_records_pictures_never_count_either_way(worker, bot, fake_claude, tmp_path, workspace, key_file, hold):  # noqa: F811
+    """A forwarded 聊天记录's pictures (the bot's PRM_RECORD_PICTURES) are no files of hers: a job with only them has
+    neither the other model's line nor its hold (both settings); with her picture understood besides, "unseen" lets it
+    go though the record's picture had no words read."""
+    s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
+                 prm_provider=provider(key_file, tmp_path, picture_hold=hold))
+    call, packet = drafted(worker, bot, fake_claude, s, names=(), records=("聊天记录图-2-a1b2c3.jpg",))
+    assert worker.PROVIDER_PICTURE_LINE not in call["prompt"] and worker.PROVIDER_PICTURE_SEEN_LINE not in call["prompt"]
+    assert "hold" not in packet["meta"] and packet["needs_attention"] is False
+    call, packet = drafted(worker, bot, fake_claude, s, words={"图片-1.jpg": 20}, records=("聊天记录图-2-a1b2c3.jpg",))
+    if hold == "unseen":
+        assert "hold" not in packet["meta"] and worker.PROVIDER_PICTURE_SEEN_LINE in call["prompt"]
+    else:
+        assert packet["meta"]["hold"] and worker.PROVIDER_PICTURE_LINE in call["prompt"]
+
+
+def test_unseen_a_night_picture_job_for_a_bot_that_does_not_know_hold_is_still_not_made(worker, bot, fake_claude,  # noqa: F811
+                                                                                         tmp_path, workspace, key_file):
+    """The check before anything is fetched stays as it is (whether her pictures will be understood is not known yet)."""
+    bot.relay.keeps_hold = False
+    assert bot.prm.set_auto_mode(True)["auto_mode"]["on"] is True
+    s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
+                 prm_provider=provider(key_file, tmp_path, picture_hold="unseen"))
+    job_id = picture_job(bot)
+    run_one(worker, bot, s)
+    assert fake_claude.calls() == [] and bot.relay.store.get(job_id)["status"] == "failed"
+
+
+def test_no_rule_line_asks_her_for_a_new_or_a_clearer_picture(worker):  # noqa: F811
+    """2026-11-24 (the operator's rule after a real draft asked for 「一张清楚的正面图」 of our own listing pictures): what she
+    sends is taken as right and clear; a picture the index cannot name is ours to sort out, a person names the style."""
+    dc = worker.draft_context
+    told = (worker.PROVIDER_PICTURE_LINE, worker.PROVIDER_PICTURE_SEEN_LINE, dc.PHOTO_RULE, dc.ORDER_RULE)
+    for text in told:
+        for asked in ("再发一张", "正面图", "拍全", "光线", "先问她"):
+            assert asked not in text, (asked, text[:40])
+    for text in (worker.PROVIDER_PICTURE_LINE, worker.PROVIDER_PICTURE_SEEN_LINE, dc.PHOTO_RULE):
+        assert "不要让她重拍、补图或发更清楚的" in text and "默认是对的、清楚的" in text, text[:40]
+    assert "请运营认款" in dc.PHOTO_RULE and "只写一句接住的话" in dc.PHOTO_RULE
+    # (the verdict a picture gets and the line under it say nothing of an unclear picture either)
+    low = dc.verdict([{"score": 0.1, "colours": []}], dc.DEFAULTS)
+    assert low.startswith("没把握") and "看不清" not in low and "图库里可能还没有" in low
+
+
+def test_check_says_what_picture_hold_does(worker, key_file, tmp_path):  # noqa: F811
+    always = worker.provider_line({"prm_provider": provider(key_file, tmp_path)})
+    assert "picture_hold always: a draft of a job with a file of hers always waits for a person" in always
+    unseen = worker.provider_line({"prm_provider": provider(key_file, tmp_path, picture_hold="UNSEEN")})
+    assert "picture_hold unseen: a draft of a job with her files waits for a person only when one of them is not " \
+           "understood" in unseen and "有把握" in unseen and "10+ characters" in unseen and "WARNING" not in unseen
+    odd = worker.provider_line({"prm_provider": provider(key_file, tmp_path, picture_hold="sometimes")})
+    assert "picture_hold always" in odd and 'WARNING: prm_provider.picture_hold is "sometimes"' in odd
+    assert worker.provider_settings({"prm_provider": provider(key_file, tmp_path, picture_hold=7)})[0][
+        "picture_hold"] == "always"
+    assert KEY not in unseen + odd
+
+
+def test_picture_hold_runs_on_the_macs_own_python(tmp_path, key_file):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('w', {str(ROOT / 'tools/claude_relay/worker.py')!r})\n"
+        "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
+        f"cfg, why = w.provider_settings({{'prm_provider': {provider(key_file, tmp_path, picture_hold='unseen')!r}}})\n"
+        "assert why == '' and cfg['picture_hold'] == 'unseen', cfg\n"
+        "job = {'id': 3, 'files': [{'id': 1, 'name': 'a.jpg'}, {'id': 2, 'name': 'b.jpg'}], 'meta': {}}\n"
+        "assert w.unseen_files(job, None, {'picture_words': {'a.jpg': 10, 'b.jpg': 9}}) == ['b.jpg']\n"
+        "assert w.unseen_files(job, None, {'picture_words': {'a.jpg': 10, 'b.jpg': 11}}) == []\n"
+        "assert 'picture_hold unseen' in w.provider_line({'prm_provider': "
+        f"{provider(key_file, tmp_path, picture_hold='unseen')!r}}})\n"
+        "print('ok')\n", encoding="utf-8")
+    done = subprocess.run([python, str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr

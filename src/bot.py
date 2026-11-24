@@ -651,6 +651,12 @@ class Bot:
         prm = PrmService(config, relay, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                          on_parties_changed=getattr(backend, "refresh_private_chats_soon", None),
                          scrub_messages=getattr(store, "rewrite_chat", None))
+        if getattr(config, "prm_picture_text", "off") == "on":
+            # 认出图片里的字给起草用 (src/prm/picture_text.py): her pictures' words for the draft, read by Windows.Media.Ocr
+            from .prm.picture_text import PictureText
+            prm.picture_text = PictureText()
+            logger.info("PRM_PICTURE_TEXT: on; %s", "the words in her pictures are read by Windows.Media.Ocr"
+                        if prm.picture_text.available else "no Windows OCR on this computer: nothing is read")
         if prm.wechat_review.on:                   # 微信里审批草稿: the last thing the bot said in the admin's chat, and when
             for name, hook in (("set_sent_hook", prm.wechat_review.note_sent),           # WeChat shows it
                                ("set_read_back_hook", prm.wechat_review.note_read_back)):

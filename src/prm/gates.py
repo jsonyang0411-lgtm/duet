@@ -10,7 +10,8 @@ always reviewed.  An operator marking a sent message "发错了" puts the kind b
 Even an ``auto`` kind waits for a person when the draft itself is not plain: the
 model asked for attention, the deal is not in copilot mode, a placeholder is
 unknown, an FAQ answer does not name its kb/ source, a shipping notice does not
-carry the system's waybill, fewer files came than the draft named, or material comes
+carry the system's waybill (any shipping_notice: a model's reply without it waits too, a
+person may send it, ``waybill_ok``'s ``own``), fewer files came than the draft named, or material comes
 without its files.
 
 下班时段 (``PRM_NIGHT_AUTO_HOURS``, 2026-10-29; empty = off, as before): inside the window a draft that
@@ -76,13 +77,18 @@ def earned(gate: dict, stats: dict) -> bool:
             and stats["unchanged"] >= gate["min_unchanged"] and not stats["key_changed"])
 
 
-def waybill_ok(text: str, waybill: str, others=()) -> bool:
+def waybill_ok(text: str, waybill: str, others=(), *, own: bool = True) -> bool:
     """A shipping notice carries the system's waybill, and no other number that looks like one but ``others``: the
-    other packages' waybills of an order the warehouse sent in several (the notice's ``more_waybills``, 2026-11-06)."""
-    if not waybill or waybill not in str(text):
+    other packages' waybills of an order the warehouse sent in several (the notice's ``more_waybills``, 2026-11-06).
+    ``own`` False (2026-11-23): a reply the model wrote under the kind shipping_notice (「寄出、物流通知」: where to send
+    the samples back, say) need not carry the system's waybill, with or without one; a number in it that looks like
+    a waybill must still be the system's (or one of ``others``).  ``own`` True (the default): the bot's own notice
+    (``deals.own_notice``), and ``plain_reason``'s auto gates for every shipping_notice: as before."""
+    text = str(text)
+    if own and (not waybill or waybill not in text):
         return False
-    allowed = {waybill, *others}
-    return all(m.group(0) in allowed for m in WAYBILL.finditer(str(text)))
+    allowed = {w for w in (waybill, *others) if w}
+    return all(m.group(0) in allowed for m in WAYBILL.finditer(text))
 
 
 def plain_reason(kind: str, *, needs_attention: bool, mode: str, unknown_tokens: list, reason: str,

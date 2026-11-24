@@ -1413,6 +1413,10 @@ class WechatReview:
         if meta.get("hold") == OUTDATED_EDIT_HELD:
             # (the admin's own words for an out-of-date draft went out while this one was being written: ``send_outdated``)
             lines.append(f"（{OUTDATED_EDIT_HELD}）")
+        if meta.get("boss_ask") and meta.get("hold") not in (ALL_HOOK_HELD, OUTDATED_EDIT_HELD):
+            # (PRM_BOSS_ASKS: a draft of the boss's @ of us in the group; why it waits, when a hold says so)
+            lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板转进群的聊天记录交代的事）"
+                         if meta.get("boss_record") else "（老板在群里 @ 我们交代的事）")
         said = self.her_words(packet, ids)
         if said:
             lines.append(f"她：{said}")
@@ -1422,7 +1426,14 @@ class WechatReview:
             lines.append("（运营点了「补发货盘」：我们主动补发的货盘）")
         elif meta.get("signed"):
             lines.append("（聚水潭显示样品签收了：问她一句拿到没有、合不合适）")
-        if packet.get("kind") == "shipping_notice":
+        if packet.get("kind") == "shipping_notice" and not deals.own_notice(packet):
+            # A reply the model wrote under this kind (2026-11-23: where to send the samples back): it need not name the
+            # waybill; no line when the deal has none (it is no notice of a shipment), else the number it may name
+            shipment = self._store.latest_shipment(packet["deal_id"]) if packet.get("deal_id") else None
+            if shipment and shipment.get("waybill"):
+                shown = " ".join(x for x in (shipment.get("carrier") or "", shipment["waybill"]) if x)
+                lines.append(f"运单：{shown}（回复里要是写了单号，必须是这个单号）")
+        elif packet.get("kind") == "shipping_notice":
             bills = [(meta.get("carrier") or "", meta.get("waybill") or "")]
             bills += [(b.get("carrier") or "", b.get("waybill") or "") for b in meta.get("more_waybills") or []
                       if isinstance(b, dict)]

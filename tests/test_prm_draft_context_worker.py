@@ -1035,7 +1035,7 @@ def test_a_code_only_in_an_unsure_picture_or_not_its_best_hat_is_not_taken(worke
     picture_job(bot, mac)
     run_one(worker, bot, mac.settings)
     photos = block(prompt_of(mac), "photo_matches")
-    assert "没把握" in photos and "这张图不能用来建寄样单：先问她，或者请运营确认" in photos
+    assert "没把握" in photos and "这张图不能用来建寄样单：请运营认款（不要让她重拍、补图）" in photos
     [packet] = bot.prm.store.packets()
     preview = packet["platform"]["preview"]
     assert preview["verdict"] == "blocked" and preview["problems"] == [
@@ -1999,3 +1999,72 @@ def test_check_says_where_the_photo_index_is(worker, bot, fake_claude, hats, tmp
     assert "对图出错（退出码 1） (the index fails on its own picture" in checked(hat_index=str(hats.dir))[1]
     line = checked(hat_index=str(hats.dir), canary=str(tmp_path / "no-such.jpg"))[1]
     assert line.startswith("draft context canary: none: 没有对图的参照图") and "never charged" in line
+
+
+# ── two pictures of hers joined in one job (2026-11-23) ─────────────────────────────────────────────────────────
+
+def her_pictures_in_one_job(bot, mac, bodies):  # noqa: F811
+    """She sends a picture a message, a few seconds apart: the relay names each 「图片-1.jpg」 (``_collect`` numbers the
+    pictures of one message) and the second joins the first one's job, as on the PC."""
+    from unittest.mock import patch
+
+    for n, body in enumerate(bodies):
+        path = mac.workspace.parent / f"wechat-{n}.jpg"
+        path.write_bytes(body)
+        with patch("src.relay.service.resolve", return_value=(str(path), "图片-1.jpg", "")):
+            bot.prm.handle({"message_id": f"pic{n}-{time.time_ns()}", "chat_id": CREATOR, "sender_id": CREATOR,
+                            "sender_name": "小美", "content": "[图片]", "msg_type": 3, "is_group": False,
+                            "timestamp": time.time()})
+    [job] = bot.relay.store.list_jobs(1)
+    with bot.relay.store._lock:                                  # (no need to wait SETTLE_SEC in a test)
+        bot.relay.store._conn.execute("UPDATE relay_jobs SET ready_at = NULL WHERE id = ?", (job["id"],))
+        bot.relay.store._conn.commit()
+    return job["id"]
+
+
+def test_two_pictures_of_hers_in_one_job_are_both_seen_under_names_of_their_own(worker, bot, mac):  # noqa: F811
+    """Both are 「图片-1.jpg」 in the job (the bot's names stay as they are); before, the second download overwrote the
+    first.  Now the second is saved as 「图片-1-2.jpg」: both are in the prompt's attachment line, both go to the hat
+    index, both are in her photo memory, and the sample order's photo check pairs the code with the one that stands for
+    it."""
+    first, second = b"\xff\xd8\xff the first hat", b"\xff\xd8\xff the second hat"
+    job_id = her_pictures_in_one_job(bot, mac, [first, second])
+    assert [f["name"] for f in bot.relay.store.files(job_id)] == ["图片-1.jpg", "图片-1.jpg"]
+    order_rules(mac, rows=[her_row(items=PINK)])                     # (her earlier order: another hat)
+    mac.hats.answers(match={"图片-1.jpg": CLOSE, "图片-1-2.jpg": SURE})
+    mac.claude.answers(message_kind="money", reply_draft="寄样单建好啦", platform_action=SAMPLE_ORDER)   # (CODE_A)
+    run_one(worker, bot, mac.settings)
+    folder = mac.workspace / "inbox" / f"job-{job_id}"
+    assert (folder / "图片-1.jpg").read_bytes() == first and (folder / "图片-1-2.jpg").read_bytes() == second
+    prompt = prompt_of(mac)
+    assert (f"达人这次还发来了附件（用 Read 打开，图片可以直接看）：inbox/job-{job_id}/图片-1.jpg、"
+            f"inbox/job-{job_id}/图片-1-2.jpg") in prompt.split("\n")
+    [match, sheet] = mac.hats.calls()
+    assert [os.path.basename(p) for p in match["args"][1:match["args"].index("--top")]] == ["图片-1.jpg", "图片-1-2.jpg"]
+    photos = block(prompt, "photo_matches")
+    assert f"图片-1.jpg（这次发的，inbox/job-{job_id}/图片-1.jpg）：没把握（最像的两款分数差不多）" in photos
+    assert f"图片-1-2.jpg（这次发的，inbox/job-{job_id}/图片-1-2.jpg）：有把握" in photos
+    memory = json.loads((mac.home / "platform" / "draft-context" / "photos" / f"party-{mac.party['id']}.json")
+                        .read_text(encoding="utf-8"))
+    assert sorted(p["name"] for p in memory["photos"]) == ["图片-1-2.jpg", "图片-1.jpg"]
+    assert sheet["args"][0] == "sheet" and sheet["args"][1].endswith(f"/图片-1-2.jpg={CODE_A}")
+    [packet] = bot.prm.store.packets()
+    preview = packet["platform"]["preview"]
+    assert preview["verdict"] == "ready", preview["problems"]
+    assert any(f["value"].startswith(f"{CODE_A} 驼色：对的是这次发的 图片-1-2.jpg") for f in preview["facts"])
+
+
+def test_a_jobs_files_keep_their_names_unless_one_was_taken_in_its_folder(worker):  # noqa: F811
+    """``local_names``: names that differ are as they were (``safe_name``); a later one taken already (case aside) gets
+    「-2」, 「-3」 …, still 120 characters at most; the record pictures after hers share the folder's names."""
+    files = [{"id": 1, "name": "图片-1.jpg"}, {"id": 2, "name": "报价单.pdf"}, {"id": 3, "name": "a/b.png"}]
+    assert worker.local_names(files) == ["图片-1.jpg", "报价单.pdf", "a_b.png"]
+    dup = [{"id": 1, "name": "图片-1.jpg"}, {"id": 2, "name": "图片-1.jpg"}, {"id": 3, "name": "图片-1.JPG"},
+           {"id": 4, "name": "图片-1-2.jpg"}, {"id": 5, "name": ""}, {"id": 6, "name": ""}]
+    assert worker.local_names(dup) == ["图片-1.jpg", "图片-1-2.jpg", "图片-1-3.JPG", "图片-1-2-2.jpg", "file-5", "file-6"]
+    long = [{"id": 1, "name": "长" * 116 + ".jpg"}] * 2                 # (120 characters: as long as safe_name keeps)
+    names = worker.local_names(long)
+    assert names == ["长" * 116 + ".jpg", "长" * 114 + "-2.jpg"] and all(len(n) == 120 for n in names)
+    used: set = set()
+    worker.local_names([{"id": 1, "name": "x.jpg"}], used)
+    assert worker.local_names([{"id": 2, "name": "X.jpg"}], used) == ["X-2.jpg"]

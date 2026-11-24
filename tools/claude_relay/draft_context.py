@@ -157,6 +157,15 @@ HAT_HELD_SHEET, HAT_PAIR_SHEET = "held", "pair"    # ``gate``'s ``hats``: which 
 HAT_WHY_CHARS = 80                  # ... and its short reason, at most
 SURE = "有把握"
 WHOLE_STYLE = "整款图"              # hat_match.py sheet: a SKU picture that is only the style's main photo
+# 聊天记录里的图也交给起草 (the bot's PRM_RECORD_PICTURES, 2026-11-23): a forwarded 聊天记录's pictures of a job are matched with
+# hers, each marked with which item of which record it is and who wrote that item (the bot's src/prm/record_files.py
+# words; the worker's RECORD_WHO / RECORD_BY); only one she or her side wrote counts as her photo for a sample order
+RECORD_WHO = ("她", "她那边", "老板", "我们", "别人")
+RECORD_HERS = ("她", "她那边")
+RECORD_BY = {"她": "她转来的聊天记录", "她那边": "她那边的人转来的聊天记录", "老板": "老板转进群里的聊天记录",
+             "老板私聊": "老板私聊转给我们的聊天记录"}
+_RECORD_PLACE = re.compile(r"^[0-9]{1,3}$")
+_RECORD_AT = re.compile(r"^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$")
 MAX_MATCH_TRIES = 3                 # a picture whose matching failed this often is not tried again
 WINDOW = f"只看得到聚水潭公司最新 {MINE_PAGE} 张寄样单里我们这个子账号的，加上合作单里记的单号"
 
@@ -179,13 +188,15 @@ SAMPLE_RULE = (f"<sample_status> 是{_HERE['this']}起草前从聚水潭读到�
                "（比如「好的老师，有消息第一时间跟您说～」），并把 needs_attention 设成 true。商品名是聚水潭（ERP）里的名字，常常和款式对不上，只当参考，认款看商品编码。")
 PHOTO_RULE = ("认帽子只认 <photo_matches> 里对图的结果（她发的图在帽子图库里对出来的），或者已经确认过的商品编码（她以前寄出去过的"
               "寄样单里的、运营在控制台点了「对过图了」的；起草备注里写的「确认」都不算）；绝不按名字认：ERP、店铺、淘宝的名字常常和款式"
-              "对不上（叫「贝雷帽」的可能是药盒帽）。没有 <photo_matches> 就是她没发过能对的图。写着「没把握」「颜色没把握」的图、"
-              "她说的和对图结果对不上的、她要的那顶不在里面的，问她（再发一张清楚的图，或者说是货盘里的第几款），或者在 reason 里"
-              "请运营确认（needs_attention 设成 true），不要猜。")
+              "对不上（叫「贝雷帽」的可能是药盒帽）。没有 <photo_matches> 就是她没发过能对的图。她发的图默认是对的、清楚的，"
+              "认不出来是我们图库的事：不要让她重拍、补图或发更清楚的，也不要说图看不清（2026-11-24）。写着「没把握」的图、"
+              "她说的和对图结果对不上的、她要的那顶不在里面的：回复只写一句接住的话（比如「好的老师，我确认下款式，稍后回您～」），"
+              "needs_attention 设成 true，reason 里写「请运营认款」并列出对图结果里最像的两三款（款号和名字）；"
+              "「颜色没把握」的款没问题，只确认颜色（她没说清要哪个颜色时问一句）。不要猜。")
 STOCK_RULE = "不要跟达人说没货、缺货、补货，也不说「我查一下」（有没有货）这类话：货一律说有；发得慢就说「分批发出」「仓库在安排」。"
 ORDER_RULE = ("起草 jst.sample_order 时，每一顶都要是 <photo_matches> 里写着「可以用来建寄样单的编码」的（「有把握」那张图最像的那款、"
               "那个颜色），或者已经确认过的编码，再按编码在 kb/products.md 里找它的商品 ID 和 SKU ID（SKU 后面写着「编码 …」）；"
-              "不是的不要放进寄样单，先问清楚；她明说要同一款的别的颜色时可以写进去，但 needs_attention 设成 true、reason 里请运营"
+              "不是的不要放进寄样单，照上面的规矩请运营认款（不问她要图）；她明说要同一款的别的颜色时可以写进去，但 needs_attention 设成 true、reason 里请运营"
               "核对颜色（写：对过图后，在控制台这份草稿上点这顶旁边的「对过图了」）。系统会把她的图和要寄的每一顶并排做成对图单"
               "给运营看，没对过图、对图要再看的那顶都建不了。")
 
@@ -821,7 +832,7 @@ def verdict(hats: list, opts: dict) -> str:
     top = hats[0].get("score")
     second = hats[1].get("score") if len(hats) > 1 else None
     if top is None or top < opts["photo_min_score"]:
-        return "没把握（最像的那款分数也偏低：可能不是我们的帽子，或者图里帽子看不清）"
+        return "没把握（最像的那款分数也偏低：图库里可能还没有这一款的这种照片，或者不是我们的帽子）"
     if second is not None and top - second < opts["photo_min_margin"]:
         return "没把握（最像的两款分数差不多）"
     colours = hats[0].get("colours") or []
@@ -894,11 +905,36 @@ def _given_up(entry: dict) -> bool:
 def _save_memory(home: Path, party_id: int, entries: list) -> None:
     path = _memory_path(home, party_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    keep = [{k: e[k] for k in ("sha256", "rel", "name", "job", "at", "verdict", "hats", "error", "tries", "final")
-             if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
+    keep = [{k: e[k] for k in ("sha256", "rel", "name", "job", "at", "verdict", "hats", "error", "tries", "final",
+                               "record") if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
     part = path.with_name(path.name + ".part")
     part.write_text(json.dumps({"version": 1, "photos": keep}, ensure_ascii=False), encoding="utf-8")
     os.replace(str(part), str(path))
+
+
+def record_mark(info) -> Optional[dict]:
+    """A picture's ``record`` (PRM_RECORD_PICTURES: a forwarded 聊天记录's): ``{"place", "who", "by", "at"}`` checked (a
+    ``who`` not known is 别人, a ``by`` not known "", a place or a time not of their shape ""), or None: no such
+    picture (hers)."""
+    if not isinstance(info, dict):
+        return None
+    place, who, by, at = (info.get(k) for k in ("place", "who", "by", "at"))
+    return {"place": place if isinstance(place, str) and _RECORD_PLACE.match(place) else "",
+            "who": who if who in RECORD_WHO else "别人", "by": by if by in RECORD_BY else "",
+            "at": at if isinstance(at, str) and _RECORD_AT.match(at) else ""}
+
+
+def hers(entry) -> bool:
+    """Does a picture count as hers (a sample order's photo check, the held hats' sheet, the 口令's sheet): one she
+    sent, or a 聊天记录's (``record_mark``) whose item she or her side wrote; never one a boss, we or anybody else did."""
+    mark = record_mark(entry.get("record")) if isinstance(entry, dict) else None
+    return mark is None or mark["who"] in RECORD_HERS
+
+
+def _record_what(mark: dict) -> str:
+    """「老板转进群里的聊天记录里第 3 条的图（她发的）」: which item of which record a picture is."""
+    place = f"里第 {mark['place']} 条的图" if mark.get("place") else "里的图"
+    return f"{RECORD_BY.get(mark.get('by')) or '转发的聊天记录'}{place}（{mark.get('who') or '别人'}发的）"
 
 
 _SEEN: dict = {}                    # sha256 -> {"hats", "verdict"}: pictures matched by this worker process
@@ -906,7 +942,7 @@ _SEEN: dict = {}                    # sha256 -> {"hats", "verdict"}: pictures ma
 
 def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: int, got: list, *, home: Path,
                  beat=None, env: Optional[dict] = None, clock: Callable[[], float] = time.time,
-                 deadline: Optional[float] = None) -> dict:
+                 deadline: Optional[float] = None, record: Optional[list] = None) -> dict:
     """Her pictures of this job (``got``: paths inside the workspace) matched against the hat index, and her earlier ones
     remembered: ``{"ok", "why", "photos": [entry …]}``, this job's first (``now`` True), each ``{"sha256", "rel",
     "name", "job", "at", "verdict", "hats", "error", "tries", "final"}``.  A picture is matched once: one seen before (her
@@ -914,11 +950,20 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
     load once); her pictures whose matching failed before (still in inbox/) each to a run of their own, so a failure
     can be told apart, MAX_RERUNS of them a job at most (this job's own first, then the oldest).  Not while the index is left alone (``tripped``: it timed out, or failed MAX_RUN_FAILURES runs in
     a row) or the job's budget is spent: then they say why and are tried again by a later job.  A picture is not tried
-    again once the index could not read it, or its own run failed MAX_MATCH_TRIES times (``_given_up``)."""
+    again once the index could not read it, or its own run failed MAX_MATCH_TRIES times (``_given_up``).  ``record``
+    (the bot's PRM_RECORD_PICTURES): ``[(path inside the workspace, {"place", "who", "by", "at"})]``, a forwarded 聊天记录's
+    pictures of the job, matched with hers after them; each entry of one has ``record`` (``record_mark``: which item,
+    who wrote it, remembered so), unless she sent that very picture herself before (it stays hers)."""
     now = clock()
     workspace = Path(workspace)
     memory = load_memory(home, party_id, workspace, now)
     pictures = [rel for rel in got or [] if Path(str(rel)).suffix.lower() in IMAGE_SUFFIXES]
+    marks: dict = {}                                 # (PRM_RECORD_PICTURES: rel -> which item of which record)
+    for rel, info in record or []:
+        mark = record_mark(info)
+        if mark is not None and Path(str(rel)).suffix.lower() in IMAGE_SUFFIXES and str(rel) not in marks:
+            marks[str(rel)] = mark
+    pictures += [rel for rel in marks if rel not in pictures]
     current, fresh, again = [], [], []
     for rel in pictures:
         try:
@@ -929,6 +974,8 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
         known = (remembered if remembered is not None and not remembered.get("error") else None) or _SEEN.get(sha)
         entry = {"sha256": sha, "rel": str(rel), "name": Path(str(rel)).name, "job": int(job_id), "at": now, "now": True,
                  "hats": [], "verdict": "", "error": ""}
+        if str(rel) in marks and not (remembered is not None and record_mark(remembered.get("record")) is None):
+            entry["record"] = marks[str(rel)]                           # (a 聊天记录's picture: never hers unless so)
         if known is not None:
             entry.update(hats=known["hats"], verdict=known.get("verdict") or verdict(known["hats"], opts))
         elif remembered is not None and _given_up(remembered):
@@ -1152,11 +1199,17 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
     photos = (result or {}).get("photos") or []
     if not photos:
         return ""
-    lines = [f"她发的图在{_HERE['this']}的帽子图库里对出来的结果（按图找货：分数是图像相似度，越高越像；色差是帽子颜色差多少，越小越像；"
-             "只是参考）："]
+    # (PRM_RECORD_PICTURES: a forwarded 聊天记录's pictures among them are named so; without one, as before)
+    records = any(record_mark(entry.get("record")) is not None for entry in photos[:MAX_PHOTOS_SHOWN])
+    lines = [f"她发的图{'（和转发的聊天记录里的图）' if records else ''}在{_HERE['this']}的帽子图库里对出来的结果（按图找货："
+             "分数是图像相似度，越高越像；色差是帽子颜色差多少，越小越像；只是参考）："]
     for entry in photos[:MAX_PHOTOS_SHOWN]:
         name = _clean(entry.get("name"), 40) or "图"
-        if entry.get("now"):
+        mark = record_mark(entry.get("record"))
+        if mark is not None:
+            where = (f"这次交来的{_record_what(mark)}，{entry.get('rel')}" if entry.get("now")
+                     else f"{_when(entry.get('at'))} 交来的{_record_what(mark)}，这次看不到原图")
+        elif entry.get("now"):
             where = f"这次发的，{entry.get('rel')}"
         else:
             where = f"她 {_when(entry.get('at'))} 发的，这次看不到原图"
@@ -1179,8 +1232,11 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
             lines.append(f"  {n}. 款 {hat.get('family') or '?'}「{hat.get('name') or ''}」分数 {score}："
                          + ("；".join(colours) if colours else "没有分颜色的图"))
         usable = sure_codes(entry, opts)
+        if not hers(entry):                          # (a 聊天记录's picture the boss, we or anybody else wrote)
+            lines.append(f"  这张图不能用来建寄样单（是聊天记录里{mark['who']}发的，不是她的图）：只用来认是哪一款")
+            continue
         lines.append("  可以用来建寄样单的编码：" + "、".join(usable) if usable
-                     else "  这张图不能用来建寄样单：先问她，或者请运营确认")
+                     else "  这张图不能用来建寄样单：请运营认款（不要让她重拍、补图）")
     if len(photos) > MAX_PHOTOS_SHOWN:
         lines.append(f"（还有 {len(photos) - MAX_PHOTOS_SHOWN} 张更早的图没列）")
     return "<photo_matches>\n" + "\n".join(_untagged(line) for line in lines) + "\n</photo_matches>"
@@ -1213,10 +1269,11 @@ class Context:
 
 def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: dict, meta: dict, got: list, home: Path,
           beat=None, reader: Optional[SampleReader] = None, scrub: Callable[[str], str] = lambda text: text,
-          catalog=None, pictures: bool = True) -> Optional[Context]:
+          catalog=None, pictures: bool = True, record: Optional[list] = None) -> Optional[Context]:
     """The context of a draft job whose meta asks for it (``wanted``), else None.  Never raises: what goes wrong is said
     in the blocks.  ``pictures`` False (a new preview): only her remembered pictures (a failed one tried again).  All of
-    it within ``budget_sec``."""
+    it within ``budget_sec``.  ``record`` (PRM_RECORD_PICTURES): a forwarded 聊天记录's pictures of the job
+    (``match_photos``)."""
     asked = wanted(meta)
     if asked is None:
         return None
@@ -1231,7 +1288,8 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
     try:
         env = platforms.cli_env(cfg) if platforms is not None and cfg and cfg.get("node") else None
         photos = match_photos(platforms, opts, workspace, party_id, int(job.get("id") or 0), got if pictures else [],
-                              home=home, beat=beat, env=env, clock=reader.clock, deadline=deadline)
+                              home=home, beat=beat, env=env, clock=reader.clock, deadline=deadline,
+                              **({"record": list(record)} if record and pictures else {}))
     except Exception as e:
         log.exception("draft context: her pictures were not matched")
         photos = {"ok": False, "why": f"{_HERE['it']}出错：{type(e).__name__}", "photos": []}
@@ -1269,7 +1327,7 @@ def photo_of(code: str, photos: list, opts: Optional[dict] = None) -> tuple:
     opts = opts or DEFAULTS
     best, seen_unsure = None, False
     for entry in photos or []:
-        if entry.get("error"):
+        if entry.get("error") or not hers(entry):    # (a 聊天记录's picture the boss or we wrote: never her photo)
             continue
         usable = sure_codes(entry, opts)
         for i, hat in enumerate(entry.get("hats") or []):
@@ -1302,7 +1360,7 @@ def candidate_of(code: str, photos: list) -> Optional[dict]:
     in none of her pictures' rankings); None when there is none."""
     best = None
     for entry in photos or []:
-        if entry.get("error"):
+        if entry.get("error") or not hers(entry):    # (a 聊天记录's picture the boss or we wrote: never hers)
             continue
         for i, hat in enumerate(entry.get("hats") or []):
             for j, c in enumerate(hat.get("colours") or []):
@@ -1312,7 +1370,7 @@ def candidate_of(code: str, photos: list) -> Optional[dict]:
                         best = (rank, {"entry": entry, "hat": i + 1, "colour": j + 1, "ranked": True})
     if best is not None:
         return best[1]
-    read = [e for e in photos or [] if not e.get("error") and e.get("hats")]
+    read = [e for e in photos or [] if not e.get("error") and e.get("hats") and hers(e)]
     if not read:
         return None
     newest = max(read, key=lambda e: (bool(e.get("now")), float(e.get("at") or 0)))
@@ -1497,8 +1555,14 @@ _NAME_BREAKS = re.compile("[；）\r\n\u2028\u2029]")
 
 def _whose(picture: dict) -> str:
     """Which picture of hers a fact names.  Its file name is hers (a picture sent as a file keeps it): 「；」「）」 and
-    line breaks are taken out, so that it never reads as the end of a fact's own words (2026-11-10)."""
+    line breaks are taken out, so that it never reads as the end of a fact's own words (2026-11-10).  A forwarded
+    聊天记录's picture (PRM_RECORD_PICTURES) says which item of which record it is and who wrote it."""
     name = _NAME_BREAKS.sub("", str(picture.get("name") or ""))
+    mark = record_mark(picture.get("record"))
+    if mark is not None:                         # (no 「）」 of ours either: 「…里第 3 条她发的图」)
+        what = (f"{RECORD_BY.get(mark['by']) or '转发的聊天记录'}里" + (f"第 {mark['place']} 条" if mark["place"] else "")
+                + f"{mark['who']}发的图")
+        return f"这次交来的{what} {name}" if picture.get("now") else f"{_when(picture.get('at'))} 交来的{what} {name}"
     return f"这次发的 {name}" if picture.get("now") else f"她 {_when(picture.get('at'))} 发的 {name}"
 
 
@@ -1529,8 +1593,9 @@ def _held_sheet(platforms, cfg: dict, opts: dict, workspace: Path, others: list,
         right = "没有这个编码的图" if missing else "这一款的整款图（没有这个颜色的单独图）" if row["whole"] else "这个编码自己的图"
         head = f"{code}：扣着（{why}）" if code in holds else f"{code}：运营在控制台点了「对过图了」"
         note = str(row.get("note") or "")
-        facts.append(f"{head}；扣着的那张对图单第 {i} 行，左边是她{_whose(candidate['entry'])}，右边是{right}"
-                     + (f"；图库说：{note}" if note.startswith("！") else ""))
+        left = candidate["entry"]                    # (a 聊天记录's picture she or her side wrote names itself)
+        facts.append(f"{head}；扣着的那张对图单第 {i} 行，左边是{'' if record_mark(left.get('record')) else '她'}"
+                     f"{_whose(left)}，右边是{right}" + (f"；图库说：{note}" if note.startswith("！") else ""))
         if missing and code in holds:
             holds[code]["no_photo"] = True
         if placed is not None:

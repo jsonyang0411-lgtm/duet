@@ -444,9 +444,12 @@ class GroupLinks:
         who = party["name"] if party else "她"
         if out.get("already"):
             return f"群「{row['name']}」早就确认过是 {who} 的群了"
+        goes = bool(out.get("picked") or getattr(self._service, "_linked_groups_auto", False))
         if getattr(self._service, "_groups_review", False):
             how = "之后群里的草稿照旧在「待审批」里等你看（「群里的话都先审」开着）"
-        elif out.get("picked") or getattr(self._service, "_linked_groups_auto", False):
+            if goes and getattr(self._service, "_auto_mode_groups", False):
+                how += "，自动模式开着时照自动模式发"    # (PRM_AUTO_MODE_GROUPS: 自动模式 lifts that hold, 2026-11-23)
+        elif goes:
             how = "之后的草稿和老板拉的群一样照门槛、下班时段、自动模式发"
         else:
             how = "之后的草稿照旧在「待审批」里等你看（「手动接的群也自动发」关着）"
@@ -557,6 +560,10 @@ class GroupLinks:
         who = "她和她那边的人（助理、商务）" if side else "她"
         if getattr(self._service, "_groups_review", False):
             bits = [f"之后{who}在群里说的话会起草，在「待审批」里等你看（「群里的话都先审」开着）"]
+            if getattr(self._service, "_linked_groups_auto", False) and getattr(self._service, "_auto_mode_groups",
+                                                                                  False):
+                # (PRM_AUTO_MODE_GROUPS, 2026-11-23: 自动模式 lifts that hold; the lines that waited at 接群 still wait)
+                bits[0] += "，自动模式开着时照自动模式发；接群这一刻她在等的那几句的草稿在「待审批」里等你看"
         elif getattr(self._service, "_linked_groups_auto", False):
             bits = [f"之后{who}在群里说的话会起草，和老板拉的群一样照门槛、下班时段、自动模式发（「手动接的群也自动发」开着）；"
                     "接群这一刻她在等的那几句的草稿在「待审批」里等你看"]

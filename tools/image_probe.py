@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.wechat import media  # noqa: E402
 from src.wechat import image_key as K  # noqa: E402
+from src.wechat import wxgf as W  # noqa: E402
 
 KINDS = ("HD (_h)", "plain", "thumbnail (_t)")
 
@@ -78,7 +79,15 @@ def describe(path: Path, keys: K.ImageKeys) -> str:
     if picture is None:
         return f"V{version}: could not be decoded (cut short?)"
     if picture.startswith(b"wxgf"):
-        return f"V{version}: wxgf (a sticker or an HEVC picture, not supported)"
+        decoded = W.to_jpeg(picture)                   # (WeChat 4.1's HEVC picture: src/wechat/wxgf.py)
+        if decoded is None:
+            return f"V{version}: wxgf (a sticker or an HEVC picture, not supported: {W.why_not(picture)})"
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(decoded)) as image:
+                return f"V{version}: OK {image.width}x{image.height} jpeg (wxgf, HEVC decoded)"
+        except Exception as e:                                       # noqa: BLE001 - only for the report
+            return f"V{version}: wxgf decoded, but not a picture ({type(e).__name__})"
     try:
         from PIL import Image
         with Image.open(io.BytesIO(picture)) as image:

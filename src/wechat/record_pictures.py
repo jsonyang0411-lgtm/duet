@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import image_key, media
+from . import image_key, media, wxgf
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +201,10 @@ def _picture_of(path: Path, scan_keys: bool) -> tuple[Optional[bytes], str, bool
             return data, ext, False, ""
         if data is None:
             return None, "", False, f"v{version}-no-key"
+        if wxgf.is_wxgf(data):                      # (WeChat 4.1's HEVC picture: src/wechat/wxgf.py)
+            picture = wxgf.to_jpeg(data)
+            if picture:
+                return picture, "jpg", False, ""
         return None, "", False, f"v{version}-" + ("wxgf" if data.startswith(b"wxgf") else "not-a-picture")
     ext = media._ext_from_magic(raw)
     if ext:

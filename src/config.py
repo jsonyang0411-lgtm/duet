@@ -436,6 +436,18 @@ class BotConfig:
     # and a message of hers that quotes another (WeChat 引用) says what it quotes.  0 (the default) = off: the jobs and
     # the Mac's prompts as before.  0-60.
     prm_draft_recent_chat: int = 0
+    # 认出图片里的字给起草用 (2026-11-23, PRM_PICTURE_TEXT): the words in a creator's pictures (and in the pictures inside a
+    # forwarded 聊天记录 of a chat the bot drafts in) read by Windows.Media.Ocr on this PC and put in the draft job,
+    # masked like her words: 「[图片]（图里的字：…）」 (src/prm/picture_text.py); for a text-only drafting model.  Windows
+    # only.  "off" (the default): nothing of it, the jobs as before.
+    prm_picture_text: str = "off"
+    # 聊天记录里的图也交给起草 (2026-11-23, PRM_RECORD_PICTURES): the draft job that answers a forwarded 聊天记录 (hers, her
+    # side's, a boss's record that is an ask, one a boss forwarded privately for a group's 开场白) also carries the files
+    # of the record's pictures (at most 4 a record, only a file proven to be that picture: WcdbBackend.record_picture),
+    # marked as context (``meta.record_pictures``: which item, who wrote it), never her attachments: the Mac's model may
+    # look at them and its hat index matches them (src/prm/record_files.py).  Windows only.  "off" (the default):
+    # nothing of it, the jobs as before.
+    prm_record_pictures: str = "off"
     # The 抖音百应 private messages (精选联盟私信) of the creators invited by 邀约带货: asked of the Mac once this many
     # minutes (0 = off, the default; the Mac's `dy buyin im-inbox`, read-only, is still to be written: until then the
     # console says it cannot be read).  A registered creator's new lines become a 百应 draft in 待审批 that an operator
@@ -571,6 +583,32 @@ class BotConfig:
     # / 专属链接 step, an opening, 补发货盘, 做手卡, 签收后问一句) waits in 待审批 whatever the gates, 下班时段, 自动模式,
     # 开场白自动发 and prm_linked_groups_auto say.  Private chats as before.  "off" (the default): as before.
     prm_groups_review: str = "off"
+    # 自动模式也管群里的话和她那边的人 (PrmService._auto_lifts, 2026-11-23; the boss wants the chats to run without a
+    # person): "on": while 自动模式 (the console's switch) is on, prm_groups_review holds no group draft, and a draft job
+    # with a line of her side's other people (prm_group_her_side) is not held for that: both go as a draft of her own
+    # lines does (the kind's gate, the night rules, and every other hold: a group nobody confirmed, one linked by hand
+    # without prm_linked_groups_auto, the lines that waited at 接群).  自动模式 off (the 下班时段 too): both hold as
+    # before.  "off" (the default): as before.
+    prm_auto_mode_groups: str = "off"
+    # 老板在群里 @ 我们交代的事 (PrmService._asks_us, 2026-11-23; the boss hands work over in a group: the premise forwarded,
+    # then 「@<this account> 做下专属链接」): "on": in a group the bot drafts in, a text line of a boss (PRM_GROUP_WITH) that
+    # @-mentions this account is a draft job, as a line of her side's is (never her speaking); its draft waits for a
+    # person unless 自动模式 lifts the holds (prm_auto_mode_groups).  A 聊天记录 a boss forwards into the group is his ask
+    # too, no @ needed; before this account has a line there it is the group's 开场白 that answers it (waits for a
+    # person, no ack).  "off" (the default): as before (context only).
+    prm_boss_asks: str = "off"
+    # ... the line the bot itself says in the group at once when such a draft may go without a person (at most 30
+    # characters; "" none), at most once every 10 minutes a group
+    prm_boss_ask_ack: str = "好的稍等"
+    # 老板私聊转来的聊天记录也算前提 (src/prm/premise.py, 2026-11-23; the boss forwards his chat with her side to this
+    # account privately, then makes the group): "on": when the bot starts drafting in a group with a boss in it (a 老板拉的群
+    # taken over, a group linked by hand or by the scan), the 聊天记录 a boss of it forwarded to this account in his private
+    # chat (the day before) that name somebody of her side are kept as the group's context, as if forwarded there; the
+    # 小红书号 / 抖音号 / 抖音 UID they name (their words, or a picture's with PRM_PICTURE_TEXT) are kept on her deal and
+    # told with each of her draft jobs (a deal linked before: looked for at a draft job, 14 days back, at most hourly).
+    # Only his forwarded records are read (the read-only reader of 读聊天), never his other words.  "off" (the default):
+    # as before.
+    prm_boss_premise: str = "off"
     # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
     # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
     # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
@@ -830,6 +868,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_DRAFT_CONTEXT must be off or on, got {kwargs.get('prm_draft_context')}")
     if not (0 <= int(kwargs.get("prm_draft_recent_chat", 0)) <= 60):
         errors.append(f"PRM_DRAFT_RECENT_CHAT must be between 0 (off) and 60, got {kwargs.get('prm_draft_recent_chat')}")
+    if kwargs.get("prm_picture_text", "off") not in ("off", "on"):
+        errors.append(f"PRM_PICTURE_TEXT must be off or on, got {kwargs.get('prm_picture_text')}")
+    if kwargs.get("prm_record_pictures", "off") not in ("off", "on"):
+        errors.append(f"PRM_RECORD_PICTURES must be off or on, got {kwargs.get('prm_record_pictures')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
     if hello_hours:                                    # (empty: the default, 10:00-20:00)
         from src.prm.gates import night_window
@@ -926,6 +968,15 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_REACH_LAST_SPOKE must be off or on, got {kwargs.get('prm_reach_last_spoke')}")
     if kwargs.get("prm_groups_review", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
+    if kwargs.get("prm_auto_mode_groups", "off") not in ("off", "on"):
+        errors.append(f"PRM_AUTO_MODE_GROUPS must be off or on, got {kwargs.get('prm_auto_mode_groups')}")
+    if kwargs.get("prm_boss_asks", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_ASKS must be off or on, got {kwargs.get('prm_boss_asks')}")
+    boss_ack = " ".join(str(kwargs.get("prm_boss_ask_ack", "好的稍等") or "").split())
+    if len(boss_ack) > 30:
+        errors.append(f"PRM_BOSS_ASK_ACK must be at most 30 characters (empty: none), got {len(boss_ack)}")
+    if kwargs.get("prm_boss_premise", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_PREMISE must be off or on, got {kwargs.get('prm_boss_premise')}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
@@ -1111,6 +1162,8 @@ def load_config() -> BotConfig:
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
         "prm_draft_context": _parse_switch(os.getenv("PRM_DRAFT_CONTEXT", "off")),
         "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
+        "prm_picture_text": _parse_switch(os.getenv("PRM_PICTURE_TEXT", "off")),
+        "prm_record_pictures": _parse_switch(os.getenv("PRM_RECORD_PICTURES", "off")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
         "prm_sample_site_auto": _parse_switch(os.getenv("PRM_SAMPLE_SITE_AUTO", "off")),
@@ -1139,6 +1192,10 @@ def load_config() -> BotConfig:
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
+        "prm_auto_mode_groups": _parse_switch(os.getenv("PRM_AUTO_MODE_GROUPS", "off")),
+        "prm_boss_asks": _parse_switch(os.getenv("PRM_BOSS_ASKS", "off")),
+        "prm_boss_ask_ack": " ".join(os.getenv("PRM_BOSS_ASK_ACK", "好的稍等").split()),
+        "prm_boss_premise": _parse_switch(os.getenv("PRM_BOSS_PREMISE", "off")),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),

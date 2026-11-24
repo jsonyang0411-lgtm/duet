@@ -253,10 +253,12 @@ class RelayStore:
             self._conn.commit()
             return int(row["id"])
 
-    def edit_pending_meta(self, job_id: int, edit: Callable[[dict], Optional[dict]]) -> bool:
+    def edit_pending_meta(self, job_id: int, edit: Callable[[dict], Optional[dict]], files: tuple = ()) -> bool:
         """The meta of a job no worker has taken yet becomes ``edit(its meta)`` (None: left as it is), in one step
         under the lock (src/prm's PRM_GROUP_SETTLE_SEC: a group's lines said while her job waits for a quiet moment).
-        True when it changed; False when a worker took the job first (or it is gone)."""
+        ``files`` (``(name, path, size)``; src/prm's PRM_RECORD_PICTURES: a record's pictures for a queued 开场白) go
+        with the job in the same step, only when its meta changed.  True when it changed; False when a worker took the
+        job first (or it is gone)."""
         with self._tx():
             row = self._conn.execute("SELECT meta FROM relay_jobs WHERE id = ? AND status = 'pending'",
                                      (int(job_id),)).fetchone()
@@ -267,6 +269,11 @@ class RelayStore:
                 return False
             self._conn.execute("UPDATE relay_jobs SET meta = ? WHERE id = ? AND status = 'pending'",
                                (json.dumps(new, ensure_ascii=False), int(job_id)))
+            if files:
+                self._conn.executemany(
+                    "INSERT INTO relay_files (job_id, name, path, size) VALUES (?, ?, ?, ?)",
+                    [(int(job_id), name, path, int(size)) for name, path, size in files],
+                )
             self._conn.commit()
             return True
 

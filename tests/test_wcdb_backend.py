@@ -535,5 +535,69 @@ class VoiceIsRecognisedOnceTests(unittest.TestCase):
         self.assertEqual([m["content"] for m in self.got], ["[语音]", "[语音] 明天下午三点到"])
         self.assertEqual(len({m["message_id"] for m in self.got}), 2)
 
+
+class AtOfThisAccountTests(unittest.TestCase):
+    """老板在群里 @ 我们交代的事 (2026-11-23): ``at_me`` is an @ of this account itself.  Before, ``is_at_mentioned`` looked
+    only for BOT_DISPLAY_NAME (default 「群聊小助手」), anywhere in the words: in a group where this account goes by its
+    WeChat nickname an @ of it was never seen.  Now: the row's <atuserlist> (when the DLL gives the message source) with
+    this account's wxid (the data folder's suffix or not), else 「@」 + its own nickname or BOT_DISPLAY_NAME as a whole
+    name.  A quote of our line alone stays ``is_at_mentioned`` (the route never answers a group anyway), never ``at_me``.
+    Names and ids are made up."""
+
+    class Client(FakeClient):
+        _config = {"myWxid": "wxid_me01_b6ce"}               # (WeChat 4's data folder: a suffix the lines do not carry)
+
+        def resolve_nickname(self, wxid):
+            return {"wxid_me01": "测试商务号", "wxid_boss01": "老板测试"}.get(wxid, wxid)
+
+    def backend(self):
+        b = WcdbBackend(bot_display_name="商务助手", groups=["测试群"])
+        b._client = self.Client()
+        return b
+
+    def line(self, text, *, is_group=True, **row):
+        msg = {"sender_username": "wxid_boss01", "message_content": f"wxid_boss01:\n{text}" if is_group else text,
+               "local_type": 1, "create_time": int(time.time()), "local_id": f"a{time.time_ns()}", **row}
+        chat = "room1@chatroom" if is_group else "wxid_boss01"
+        return self.backend()._standardize(msg, "测试群" if is_group else "老板测试", chat, is_group=is_group)
+
+    def test_an_at_of_its_own_nickname_is_seen(self):
+        got = self.line("@测试商务号 做下专属链接")
+        self.assertTrue(got["at_me"] and got["is_at_mentioned"])
+        self.assertTrue(self.line("@测试商务号 做下专属链接")["at_me"])
+        self.assertTrue(self.line("老板说 @测试商务号")["at_me"])                     # (the end of the words)
+        self.assertTrue(self.line("@商务助手 帮忙看一下")["at_me"])                     # BOT_DISPLAY_NAME as before
+
+    def test_another_name_that_starts_like_it_or_no_at_is_not(self):
+        for text in ("@测试商务号码 你好", "测试商务号 做下专属链接", "@小美 做下专属链接", "大家好"):
+            got = self.line(text)
+            self.assertFalse(got["at_me"], text)
+        self.assertTrue(self.line("@商务助手呀 你好")["is_at_mentioned"])               # (the old reading, kept)
+        self.assertFalse(self.line("@商务助手呀 你好")["at_me"])
+
+    def test_the_message_sources_atuserlist_says_whom_it_mentions(self):
+        source = "<msgsource><atuserlist><![CDATA[wxid_other02,wxid_me01]]></atuserlist></msgsource>"
+        self.assertTrue(self.line("@商务号 做下专属链接", source=source)["at_me"])      # (a name the bot does not know)
+        hexed = zstd.ZstdCompressor().compress(source.encode("utf-8")).hex()
+        self.assertTrue(self.line("@商务号 做下专属链接", source=hexed)["at_me"])
+        self.assertTrue(self.line("@商务号 做下专属链接", msg_source=source.encode("utf-8"))["at_me"])
+        other = "<msgsource><atuserlist>wxid_other02</atuserlist></msgsource>"
+        self.assertFalse(self.line("@另一位 做一下", source=other)["at_me"])
+        everyone = "<msgsource><atuserlist>notify@all</atuserlist></msgsource>"
+        self.assertFalse(self.line("@所有人 明天开会", source=everyone)["at_me"])
+
+    def test_a_quote_of_our_line_alone_or_a_private_chat_is_no_at_of_us(self):
+        xml = ("<?xml version=\"1.0\"?><msg><appmsg><title>你刚才说的不对</title><type>57</type><refermsg><type>1</type>"
+               "<svrid>9</svrid><fromusr>room1@chatroom</fromusr><chatusr>wxid_me01</chatusr><displayname>测试商务号"
+               "</displayname><content>上一句</content></refermsg></appmsg></msg>")
+        got = self.line(xml, local_type=str((57 << 32) | 49))
+        self.assertTrue(got["is_reply_to_bot"] and got["is_at_mentioned"])
+        self.assertFalse(got["at_me"])
+        quoted_at = xml.replace("<title>你刚才说的不对</title>", "<title>@测试商务号 这个也做一下</title>")
+        self.assertTrue(self.line(quoted_at, local_type=str((57 << 32) | 49))["at_me"])
+        private = self.line("@测试商务号 你好", is_group=False)
+        self.assertFalse(private["at_me"] or private["is_at_mentioned"])
+
+
 if __name__ == "__main__":
     unittest.main()

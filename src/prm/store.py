@@ -501,6 +501,9 @@ _ADDED_COLUMNS = (
     ("boss_groups", "line_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("boss_groups", "opening_due", "REAL"),
     ("deals", "last_by_chat", "TEXT NOT NULL DEFAULT '{}'"),
+    # 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, 2026-11-23, src/prm/premise.py): her platform accounts named in what
+    # a boss forwarded (``{"accounts", "conflict", "kept", "read"}``); cleared with her receiving details (8.2)
+    ("deals", "premise", "TEXT NOT NULL DEFAULT '{}'"),
     # 老板拉的群, second review 2026-10-31 (F4): WeChat's line that we were added (the scan's confidence rule)
     ("boss_groups", "joined_at", "REAL"),
     # 接手任何合作群 (2026-11-09, src/prm/group_link.py): a group an operator linked by hand
@@ -588,6 +591,7 @@ def deal_view(row: dict) -> dict:
     out["chain"] = _loads(row.get("chain"), {})
     out["three_party"] = _loads(row.get("three_party"), {})
     out["last_by_chat"] = _loads(row.get("last_by_chat"), {})
+    out["premise"] = _loads(row.get("premise"), {})
     return out
 
 
@@ -859,15 +863,16 @@ class PrmStore:
 
     def update_deal(self, deal_id: int, now: Optional[float] = None, *, merge_slots: Optional[dict] = None,
                     replace_slots: Optional[dict] = None, **fields) -> None:
-        """Set ``fields`` and merge (or replace) the slot values; ``chain``, ``three_party`` and ``last_by_chat`` are dicts
-        (stored as JSON), ``draft_note`` is kept as ``draft_note_text`` makes it.  (``attention`` is the notices' texts:
-        ``set_notice`` / ``drop_notices`` / ``edit_notices``.)"""
+        """Set ``fields`` and merge (or replace) the slot values; ``chain``, ``three_party``, ``last_by_chat`` and
+        ``premise`` are dicts (stored as JSON), ``draft_note`` is kept as ``draft_note_text`` makes it.  (``attention`` is
+        the notices' texts: ``set_notice`` / ``drop_notices`` / ``edit_notices``.)"""
         allowed = {"stage", "mode", "mode_until", "stage_proposal", "last_message_at",
-                   "delivered_at", "purged_at", "holding_round", "chain", "three_party", "draft_note", "last_by_chat"}
+                   "delivered_at", "purged_at", "holding_round", "chain", "three_party", "draft_note", "last_by_chat",
+                   "premise"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"not a deal field: {sorted(unknown)}")
-        for name in ("chain", "three_party", "last_by_chat"):
+        for name in ("chain", "three_party", "last_by_chat", "premise"):
             if name in fields:
                 fields[name] = json.dumps(fields[name] or {}, ensure_ascii=False)
         if "draft_note" in fields:

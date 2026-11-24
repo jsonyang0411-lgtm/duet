@@ -15,7 +15,7 @@ from test_prm import ADMIN, CREATOR, Bot, Clock, draft, pending_packet
 from src.config import BotConfig, _validate_config
 from src.db.schema import initialize_db
 from src.db.store import MessageStore
-from src.prm import gates, pii, retention, service
+from src.prm import deals, gates, pii, retention, service
 from src.prm.deals import notice_text
 from src.prm.service import HOLDING_TEXT, OWN_FILE_SEC, SETTLE_SEC, PrmService, apply_deal_action, reveal_numbers
 from src.prm.store import PrmStore
@@ -470,6 +470,146 @@ def test_a_model_written_shipping_notice_must_carry_the_systems_number(bot):
     packet = drafted(bot, draft(message_kind="shipping_notice", reply_draft="已寄出 SF9999999999999", slots={}))
     assert "单号和系统记录对不上" in bot.prm.store.deal(1)["attention"]
     assert bot.prm.decide(packet["id"], "send")["ok"] is False
+
+
+def _old_waybill_ok(text, waybill, others=()):
+    """``gates.waybill_ok`` as it was before 2026-11-23 (its ``own`` True must be exactly this)."""
+    if not waybill or waybill not in str(text):
+        return False
+    allowed = {waybill, *others}
+    return all(m.group(0) in allowed for m in gates.WAYBILL.finditer(str(text)))
+
+
+# (text, the system's waybill, the notice's other packages, own=False): the made-up texts of a shipping_notice
+WAYBILL_CASES = [
+    ("已寄出 SF123456789", "SF123456789", (), True),
+    ("已寄出 SF999999999", "SF123456789", (), False),                          # another number
+    ("单号 SF123456789，另一个 7700112233", "SF123456789", (), False),          # the right one and a stranger
+    ("单号 SF1234567890", "SF123456789", (), False),                           # ours with one digit more
+    ("寄回地址：测试路1号，电话〈手机1〉", "", (), True),                          # no number, no waybill
+    ("寄回地址：测试路1号，电话〈手机1〉", "SF123456789", (), True),               # no number, a waybill
+    ("单号 SF123456789", "", (), False),                                       # a number, no waybill yet
+    ("邮编 310000", "", (), False),                                            # six digits look like a waybill
+    ("", "", (), True),
+    ("SF123456789、ZT2222222222", "SF123456789", ("ZT2222222222",), True),     # 拆成两个包裹
+    ("ZT2222222222", "SF123456789", ("ZT2222222222",), True),                  # only the other package's
+    ("SF123456789、ZT3333333333", "SF123456789", ("ZT2222222222",), False),
+    ("单号 SF123456789", "SF123456789", ("",), True),
+]
+
+
+@pytest.mark.parametrize("text,waybill,others,loose", WAYBILL_CASES)
+def test_waybill_ok_own_is_the_old_rule_and_not_own_minds_only_the_numbers_named(text, waybill, others, loose):
+    """2026-11-23: ``own`` True (the default) is the old function word for word; ``own`` False (a reply the model wrote
+    under the kind shipping_notice) needs no waybill in the text, but a number like one must be the system's."""
+    assert gates.waybill_ok(text, waybill, others) is _old_waybill_ok(text, waybill, others)
+    assert gates.waybill_ok(text, waybill, others, own=True) is _old_waybill_ok(text, waybill, others)
+    assert gates.waybill_ok(text, waybill, others, own=False) is loose
+
+
+def test_which_packets_are_the_bots_own_shipping_notice():
+    assert deals.own_notice({"job_id": None, "meta": {"source": "system"}})          # deals.add_shipment's
+    assert deals.own_notice({"job_id": None, "meta": {}})
+    assert deals.own_notice({"job_id": 7, "meta": {"source": "system"}})
+    assert deals.own_notice({})                                                       # (nothing known: the strict rule)
+    assert not deals.own_notice({"job_id": 7, "meta": {"waybill": "SF123456789"}})   # the model's reply
+
+
+RETURN_REPLY = "老师样品寄回这里就行：测试市测试路1号 运营部收，电话〈手机1〉；寄出以后把单号发我一下哦～"
+
+
+def test_a_model_reply_of_the_kind_shipping_notice_needs_no_waybill(bot, clock):
+    """2026-11-23 (production): she asked where to send the samples back, the Mac's reply (kind shipping_notice: 「寄出、
+    物流通知」) gave the return address and asked for her waybill; the deal had no shipment, and 「发送」 was refused
+    「发货通知里的单号和系统记录对不上（系统记录：还没有运单号）」.  A reply the model wrote without any number like a
+    waybill is fine now: no attention line, sent (the number put back), an edit without numbers too."""
+    packet = drafted(bot, draft(message_kind="shipping_notice", reply_draft=RETURN_REPLY, slots={}),
+                     text="样品寄回哪里呀？我手机 13812345678")
+    assert packet["status"] == "pending" and bot.prm.store.latest_shipment(1) is None
+    attention = bot.prm.store.deal(1)["attention"]
+    assert "运单号" not in attention and "单号和系统记录对不上" not in attention
+    assert bot.prm.decide(packet["id"], "send") == {"ok": True, "status": "approved"}
+    assert bot.prm.send_approved() == 1
+    assert bot.texts[-1] == (CREATOR, RETURN_REPLY.replace("〈手机1〉", "13812345678"))
+    assert bot.prm.store.packet(packet["id"])["status"] == "sent"
+    # an operator's edit without numbers: as well
+    again = drafted(bot, draft(message_kind="shipping_notice", reply_draft=RETURN_REPLY, slots={}), text="收到地址了吗")
+    edited = "老师寄到测试路1号就行，电话〈手机1〉～"
+    assert bot.prm.decide(again["id"], "edit", edited)["ok"]
+    assert bot.prm.send_approved() == 1 and bot.texts[-1] == (CREATOR, edited.replace("〈手机1〉", "13812345678"))
+
+
+def test_a_model_reply_of_the_kind_shipping_notice_never_goes_by_a_gate_without_the_waybill(bot, clock):
+    """The auto gates stay as strict (``gates.plain_reason``): shipping notices earned ``auto``, a model's reply without
+    the system's waybill still waits for a person; one naming it goes by the gate as before."""
+    bot.prm.store.set_gate("shipping_notice", "auto", clock.now)
+    packet = drafted(bot, draft(message_kind="shipping_notice", reply_draft=RETURN_REPLY, slots={}),
+                     text="样品寄回哪里呀？我手机 13812345678")
+    assert (packet["status"], packet["route"]) == ("pending", "review")
+    bot.prm.deal_action("shipment", {"deal_id": 1, "carrier": "顺丰", "waybill": "SF1234567890123"})
+    named = drafted(bot, draft(message_kind="shipping_notice", reply_draft="老师顺丰 SF1234567890123 已经寄出啦", slots={}),
+                    text="寄了吗")
+    assert (named["status"], named["route"]) == ("approved", "auto")
+
+
+def test_a_model_reply_naming_a_waybill_the_system_does_not_have_is_flagged_and_refused(bot):
+    """No shipment on the deal, the reply names a number like a waybill: the deal's attention says so (in one sentence),
+    「发送」 and an edit naming one are refused with the words of before; an edit without it goes."""
+    packet = drafted(bot, draft(message_kind="shipping_notice", reply_draft="老师样品寄出啦，单号 SF5555555555", slots={}),
+                     text="样品寄了吗？我手机 13812345678")
+    assert service.WAYBILL_NOT_YET in bot.prm.store.deal(1)["attention"]
+    refused = {"ok": False, "error": "发货通知里的单号和系统记录对不上（系统记录：还没有运单号）"}
+    assert bot.prm.decide(packet["id"], "send") == refused
+    assert bot.prm.decide(packet["id"], "edit", "老师样品寄出啦，单号 SF6666666666") == refused
+    assert bot.prm.store.packet(packet["id"])["status"] == "pending" and bot.texts == []
+    assert bot.prm.decide(packet["id"], "edit", "老师样品明天寄出，电话〈手机1〉")["ok"]
+    assert bot.prm.send_approved() == 1 and bot.texts == [(CREATOR, "老师样品明天寄出，电话13812345678")]
+
+
+def test_a_model_reply_on_a_deal_with_a_waybill_need_not_name_it_but_names_no_other(bot):
+    """The deal has a waybill: a model's reply of the kind shipping_notice without any number goes, one with the right
+    number goes, one with another number is refused (attention and 「发送」); approved and then a new waybill: the one
+    naming the old number fails at delivery with the words of before, the one naming none is delivered."""
+    bot.prm.deal_action("shipment", {"deal_id": 1, "carrier": "顺丰", "waybill": "SF1234567890123"})
+    plain = drafted(bot, draft(message_kind="shipping_notice", reply_draft=RETURN_REPLY, slots={}),
+                    text="样品寄回哪里呀？我手机 13812345678")
+    assert "单号和系统记录对不上" not in bot.prm.store.deal(1)["attention"]
+    assert bot.prm.decide(plain["id"], "send")["ok"]                          # (approved, not sent yet)
+    named = drafted(bot, draft(message_kind="shipping_notice", reply_draft="老师顺丰 SF1234567890123 已经寄出啦", slots={}),
+                    text="寄了吗")
+    assert "单号和系统记录对不上" not in bot.prm.store.deal(1)["attention"]
+    assert bot.prm.decide(named["id"], "send")["ok"]
+    other = drafted(bot, draft(message_kind="shipping_notice", reply_draft="老师单号 SF9999999999999", slots={}),
+                    text="单号多少")
+    assert "单号和系统记录对不上" in bot.prm.store.deal(1)["attention"]
+    assert bot.prm.decide(other["id"], "send") == {
+        "ok": False, "error": "发货通知里的单号和系统记录对不上（系统记录：SF1234567890123）"}
+    bot.prm.deal_action("shipment", {"deal_id": 1, "carrier": "中通", "waybill": "ZT2222222222"})   # before they went
+    bot.prm.send_approved()
+    assert bot.prm.store.packet(plain["id"])["status"] == "sent"
+    failed = bot.prm.store.packet(named["id"])
+    assert failed["status"] == "failed" and failed["error"] == "发货通知里的单号和系统记录对不上"
+    assert bot.texts == [(CREATOR, RETURN_REPLY.replace("〈手机1〉", "13812345678"))]
+
+
+def test_the_bots_own_notice_must_still_carry_the_systems_waybill(bot, clock):
+    """The bot's own notice (``deals.add_shipment``: no job, ``meta.source`` system): an edit that drops the number is
+    refused; one made with no waybill on the deal cannot go (the words of before)."""
+    notice = bot.prm.deal_action("shipment", {"deal_id": 1, "carrier": "顺丰", "waybill": "SF1234567890123"})["packet"]
+    assert bot.prm.decide(notice, "edit", "老师样品寄出啦，签收之后跟我说一声哦～") == {
+        "ok": False, "error": "发货通知里的单号和系统记录对不上（系统记录：SF1234567890123）"}
+    assert bot.prm.store.packet(notice)["status"] == "pending"
+    # a notice of the bot's own (no job) on a deal without a waybill: never, with a number or without
+    bot.prm.register("wxid_creator02", "小雨")
+    [other] = [d for d in bot.prm.store.deals() if d["id"] != 1]
+    assert bot.prm.store.latest_shipment(other["id"]) is None
+    for text in ("老师样品寄出啦", "老师样品寄出啦：顺丰 SF1234567890123"):
+        bare = bot.prm.store.add_packet(
+            now=clock.now, deal_id=other["id"], party_id=other["party_id"], job_id=None, chat_id="wxid_creator02",
+            kind="shipping_notice", text=text, attachments=[], intent="", slots={}, stage_proposal="",
+            needs_attention=False, reason="", meta={"source": "system"})
+        assert bot.prm.decide(bare, "send") == {
+            "ok": False, "error": "发货通知里的单号和系统记录对不上（系统记录：还没有运单号）"}
 
 
 def test_the_shipping_notice_outlives_the_creators_messages_but_not_a_new_waybill(bot, clock):

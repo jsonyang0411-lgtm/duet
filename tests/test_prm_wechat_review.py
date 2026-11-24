@@ -720,6 +720,75 @@ def test_a_shipping_notice_edited_in_wechat_keeps_the_systems_waybill(desk):
     assert desk.admin("改 老师，样品寄出啦：中通快递 ZT1234567890", quote=head(desk, number)).endswith("正在发给 小美")
 
 
+RETURN_REPLY = "老师样品寄回这里就行：测试市测试路1号 运营部收，电话〈手机1〉；寄出以后把单号发我一下哦～"
+
+
+def test_a_model_reply_of_the_kind_shipping_notice_without_a_waybill_is_sent_by_a_1(desk):
+    """2026-11-23 (production): the Mac's reply of the kind shipping_notice gave the return address and no waybill, the
+    deal had none; quoting its notification with 1 answered 「没发：发货通知里的单号和系统记录对不上（系统记录：还没有
+    运单号）」.  Now it goes, the number put back; its notification has no 「运单：还没有运单号」 (it is no notice of a
+    shipment); an edit without numbers goes too."""
+    packet = waiting(desk, "样品寄回哪里呀？我手机 13812345678", message_kind="shipping_notice", reply_draft=RETURN_REPLY)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert not any(line.startswith("运单：") for line in lines)
+    assert f"草稿：{RETURN_REPLY}" in lines
+    assert desk.admin("1", quote=head(desk, number)) == f"#{number} 已批准，正在发给 小美"
+    desk.prm.send_approved()
+    assert desk.to()[-1] == RETURN_REPLY.replace("〈手机1〉", "13812345678")
+    again = waiting(desk, "收到地址了吗", message_kind="shipping_notice", reply_draft=RETURN_REPLY)
+    edited = "老师寄到测试路1号就行，电话〈手机1〉～"
+    assert desk.admin(f"改 {edited}", quote=head(desk, again["id"])).endswith("正在发给 小美")
+    desk.prm.send_approved()
+    assert desk.to()[-1] == edited.replace("〈手机1〉", "13812345678")
+
+
+def test_a_model_reply_naming_a_waybill_the_system_does_not_have_is_not_sent_from_wechat(desk):
+    """No shipment, the model's reply names a number like a waybill: 1 and an edit naming one are refused with the words
+    of before; an edit without it goes."""
+    packet = waiting(desk, "寄了吗？我手机 13812345678", message_kind="shipping_notice",
+                     reply_draft="老师样品寄出啦，单号 SF5555555555")
+    number = packet["id"]
+    assert not any(line.startswith("运单：") for line in notice_of(desk, number))
+    refused = f"#{number} 没发：发货通知里的单号和系统记录对不上（系统记录：还没有运单号）"
+    assert desk.admin("1", quote=head(desk, number)) == refused
+    assert desk.admin("改 老师单号 SF6666666666", quote=head(desk, number)) == refused
+    assert desk.prm.store.packet(number)["status"] == "pending"
+    assert desk.admin("改 老师样品明天寄出哈", quote=head(desk, number)).endswith("正在发给 小美")
+    desk.prm.send_approved()
+    assert desk.to() == ["老师样品明天寄出哈"]
+
+
+def test_a_model_reply_on_a_deal_with_a_waybill_says_which_number_it_may_name(desk):
+    """The deal has a waybill: the notification of the model's reply names it in words that fit (the number must be this
+    one if the text names one); a reply without a number goes, one with the right number goes, another number not."""
+    deals.add_shipment(desk.prm.store, 1, "中通快递", "ZT1234567890", now=desk.clock.now, review=True)
+    packet = waiting(desk, "样品寄回哪里呀？我手机 13812345678", message_kind="shipping_notice", reply_draft=RETURN_REPLY)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert [line for line in lines if line.startswith("运单：")] == ["运单：中通快递 ZT1234567890（回复里要是写了单号，必须是这个单号）"]
+    assert desk.admin("1", quote=head(desk, number)) == f"#{number} 已批准，正在发给 小美"
+    named = waiting(desk, "单号多少", message_kind="shipping_notice", reply_draft="老师中通 ZT1234567890 已经寄出啦")
+    assert desk.admin("1", quote=head(desk, named["id"])) == f"#{named['id']} 已批准，正在发给 小美"
+    other = waiting(desk, "到哪了", message_kind="shipping_notice", reply_draft="老师单号 ZT0000000000")
+    assert desk.admin("1", quote=head(desk, other["id"])) == (
+        f"#{other['id']} 没发：发货通知里的单号和系统记录对不上（系统记录：ZT1234567890）")
+    desk.prm.send_approved()
+    assert desk.to() == [RETURN_REPLY.replace("〈手机1〉", "13812345678"), "老师中通 ZT1234567890 已经寄出啦"]
+
+
+def test_the_bots_own_notice_without_a_waybill_keeps_its_line(desk):
+    """The bot's own notice (no job) on a deal without a waybill: 「运单：还没有运单号」 word for word, and it cannot go."""
+    number = desk.prm.store.add_packet(
+        now=desk.clock.now, deal_id=1, party_id=1, job_id=None, chat_id=CREATOR, kind="shipping_notice",
+        text="老师您好～样品已经寄出啦", attachments=[], intent="通知达人样品已寄出", slots={}, stage_proposal="",
+        needs_attention=False, reason="", meta={"source": "system"})
+    desk.review.sweep()
+    assert "运单：还没有运单号" in notice_of(desk, number)
+    assert desk.admin("1", quote=head(desk, number)) == (
+        f"#{number} 没发：发货通知里的单号和系统记录对不上（系统记录：还没有运单号）")
+
+
 def test_other_words_quoting_a_notification_are_its_proposed_edit_sent_by_a_1_quoting_that_question(desk):
     packet = waiting(desk)
     number = packet["id"]

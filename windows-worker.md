@@ -59,6 +59,7 @@
 - `claude_bin` 可以不写（worker 自己找 `claude.exe`），写的话一定是 `.exe`：写成 `claude.cmd` 时 worker 会说该写哪个。
 - 用记事本存这些文件没关系：开头带不带 BOM 都认。
 - Mac 的 config.json 里别的设置（`platforms` 的店铺号、`sample_site`、`draft_context`、`products_sync_hours`…）照抄，只改路径。
+- `prm_provider` 里可以再写一项 `"picture_hold"`（2026-11-23）：不写或 `"always"` 和以前一样，她发了图片或文件的草稿一律等你看过再发；`"unseen"`：只有她这次的图里有一张**没认出来**（或者发的是 pdf、表格这类不是图的文件）才等你。认出来是指帽子图库对这张图说「有把握」（要开着 `PRM_DRAFT_CONTEXT`），或者这台电脑从图上读出了至少 10 个字（要开着 `PRM_PICTURE_TEXT`）；都认出来时草稿照门槛、下班时段、自动模式走，提示里那一行改成「款式、颜色、编码只照对图结果和认出来的字说」。平台动作照旧一律等「执行」，别的等人规则照旧；转发的聊天记录里的图（`PRM_RECORD_PICTURES`）不算她发的，两种写法下都不让草稿等人。写错的值当 `"always"`，`--check` 那一行后面写着。先用 `"always"` 跑熟，再换成 `"unseen"`。
 
 ### 3. DeepSeek 的密钥文件
 
@@ -180,6 +181,7 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 | 7 | 试目录联接：`mklink /J C:\Users\<你>\prm_workspace\kb\testlink C:\Users\<你>\prm_workspace\deals`，第 3 步用 `kb/testlink/2.md` 跑一次，然后 `rmdir C:\Users\<你>\prm_workspace\kb\testlink` | `exit 2`；`rmdir` 只删联接，deals 里的文件还在 |
 | 8 | 用测试小号（登记成达人）在微信里发一句话 | 一两分钟内「待审批」里出现草稿；`worker-prm.log` 有 `prm start: party N … by DeepSeek deepseek-flash[1m]` 和 `prm finished ok=True`；任务管理器里任务结束后没有留下 claude.exe、bash.exe、python.exe |
 | 9 | 测试小号发一张帽子照片 | 草稿标「要注意」，原因开头是「这份是DeepSeek（备用起草模型）写的，她这次发了图片或文件…」；卡片上写着要你看过再发；`logs\prm\` 里那个任务的提示里有「【这一份由备用起草模型起草，她这次发了图片】…」 |
+| 9a | 只在 config.json 写了 `"picture_hold": "unseen"` 时：`--check` 那一行是 `picture_hold unseen: …`；测试小号发一张帽子图库认得出的帽子正面照（或者一张字多的订单截图，开着 `PRM_PICTURE_TEXT`），再发一张糊的照片 | 第一张：`worker-prm.log` 有 `every picture of hers is understood (picture_hold unseen)`，草稿不标「要注意」（除非模型自己标），提示里是「【这一份由备用起草模型起草，她这次发的图机器人都认出来了】…」；第二张：`… not understood (picture_hold unseen): the draft waits for a person`，和第 9 项一样等你 |
 | 10 | 在挑一个安静的时候（只有测试小号在说话），打开自动模式，测试小号再发一张照片，然后马上关掉自动模式 | 这份草稿没有自己发出去，在「待审批」里等；卡片写「自动模式没有自动发：这份是DeepSeek…」 |
 | 11 | 测试小号再发一句，草稿正在写的时候，在控制台「中转代理」页取消这个任务 | 几秒内日志 `stopping claude (cancelled)`，任务管理器里没有这个任务的 claude.exe / bash.exe / python.exe |
 | 12 | `type nul > "%USERPROFILE%\.claude-relay\restart-prm"` | 日志 `restart requested (restart-prm touched after this worker started)`、`restarting: the start script runs the worker again (exit 75)`，同一个窗口里马上又是 `worker started (prm)` |
