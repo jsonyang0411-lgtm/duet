@@ -1675,8 +1675,9 @@ HOLD_HEALTH_KEY = "hold"
 # this reason first, and ``hold``), and its prompt has one more line.
 PROVIDER_PICTURE_REASON = ("这份是{label}（备用起草模型）写的，她这次发了图片或文件：它看图可能认错款式、颜色，或者说错有没有货，"
                            "要人看过图再发")
-PROVIDER_PICTURE_LINE = ("【这一份由备用起草模型起草，她这次发了图片】看不清图、或者认不准是哪一款时，回复里只请她再发一张清楚的"
-                         "（整顶帽子、正面、光线亮一点），不说有没有、有没有货，也不说颜色；这份草稿一定先给运营看。")
+PROVIDER_PICTURE_LINE = ("【这一份由备用起草模型起草，她这次发了图片】她发的图默认是对的、清楚的：不要让她重拍、补图或发更清楚的，"
+                         "也不要说图看不清。认不准是哪一款时，回复只写一句接住的话（比如「好的老师，我确认下款式，稍后回您～」），"
+                         "不说有没有、有没有货，也不说颜色，reason 里请运营认款；这份草稿一定先给运营看。")
 # ``prm_provider.picture_hold`` (2026-11-23): "always" (the default: every job with a file of hers waits, as above) or
 # "unseen": only a job with a file of hers that is not understood waits.  A picture is understood when the hat index
 # said 「有把握」 of it (PRM_DRAFT_CONTEXT's <photo_matches>: its best style and colour) or the bot read at least
@@ -1690,7 +1691,8 @@ PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 PROVIDER_PICTURE_SEEN_LINE = (
     "【这一份由备用起草模型起草，她这次发的图机器人都认出来了】是哪一款、哪个颜色、商品编码，只照 <photo_matches> 里对图的结果"
     "和机器人从图上认出来的字（「图里的字：」）说，不要自己看图猜；它们没给的颜色不说，有没有货也不说；"
-    "只有什么都没认出来（没有对图结果，图里的字也说不清是哪一款）时，才请她再发一张清楚的（整顶帽子、正面、光线亮一点）。")
+    "什么都没认出来（没有对图结果，图里的字也说不清是哪一款）时，也不要让她重拍、补图或发更清楚的（她发的图默认是对的、清楚的）："
+    "回复只写一句接住的话，needs_attention 设成 true，reason 里请运营认款。")
 NO_GIT_BASH = ("这台 Windows 上没找到 Git Bash（Git for Windows）：Claude Code 没有它就用 PowerShell 跑守卫钩子，守卫不起作用，"
                "草稿不起草。装好 Git for Windows，或者设 CLAUDE_CODE_GIT_BASH_PATH 指向 bash.exe")
 PROVIDER_OLD_BOT = ("这一份带图片，是夜里 / 自动模式的任务，要交给{label}起草；Windows 上的机器人{why}，不知道会不会让它自己发出去："

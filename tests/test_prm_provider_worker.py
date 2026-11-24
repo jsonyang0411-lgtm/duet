@@ -476,7 +476,7 @@ def test_unseen_a_picture_with_ten_characters_read_off_it_goes_by_the_gate(worke
         assert lines[lines.index(worker.PROVIDER_PICTURE_SEEN_LINE) - 1].startswith("达人这次还发来了附件")
         assert packet["status"] in ("approved", "sent") and packet["route"] == "auto"
         assert "hold" not in packet["meta"] and packet["needs_attention"] is False and said not in packet["reason"]
-    for word in ("<photo_matches>", "图里的字：", "不要自己看图猜", "有没有货也不说", "才请她再发一张清楚的"):
+    for word in ("<photo_matches>", "图里的字：", "不要自己看图猜", "有没有货也不说", "也不要让她重拍、补图或发更清楚的"):
         assert word in worker.PROVIDER_PICTURE_SEEN_LINE, word
     assert "一定先给运营看" not in worker.PROVIDER_PICTURE_SEEN_LINE
 
@@ -523,6 +523,22 @@ def test_unseen_a_night_picture_job_for_a_bot_that_does_not_know_hold_is_still_n
     job_id = picture_job(bot)
     run_one(worker, bot, s)
     assert fake_claude.calls() == [] and bot.relay.store.get(job_id)["status"] == "failed"
+
+
+def test_no_rule_line_asks_her_for_a_new_or_a_clearer_picture(worker):  # noqa: F811
+    """2026-11-24 (the operator's rule after a real draft asked for 「一张清楚的正面图」 of our own listing pictures): what she
+    sends is taken as right and clear; a picture the index cannot name is ours to sort out, a person names the style."""
+    dc = worker.draft_context
+    told = (worker.PROVIDER_PICTURE_LINE, worker.PROVIDER_PICTURE_SEEN_LINE, dc.PHOTO_RULE, dc.ORDER_RULE)
+    for text in told:
+        for asked in ("再发一张", "正面图", "拍全", "光线", "先问她"):
+            assert asked not in text, (asked, text[:40])
+    for text in (worker.PROVIDER_PICTURE_LINE, worker.PROVIDER_PICTURE_SEEN_LINE, dc.PHOTO_RULE):
+        assert "不要让她重拍、补图或发更清楚的" in text and "默认是对的、清楚的" in text, text[:40]
+    assert "请运营认款" in dc.PHOTO_RULE and "只写一句接住的话" in dc.PHOTO_RULE
+    # (the verdict a picture gets and the line under it say nothing of an unclear picture either)
+    low = dc.verdict([{"score": 0.1, "colours": []}], dc.DEFAULTS)
+    assert low.startswith("没把握") and "看不清" not in low and "图库里可能还没有" in low
 
 
 def test_check_says_what_picture_hold_does(worker, key_file, tmp_path):  # noqa: F811

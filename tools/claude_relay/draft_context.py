@@ -188,13 +188,15 @@ SAMPLE_RULE = (f"<sample_status> 是{_HERE['this']}起草前从聚水潭读到�
                "（比如「好的老师，有消息第一时间跟您说～」），并把 needs_attention 设成 true。商品名是聚水潭（ERP）里的名字，常常和款式对不上，只当参考，认款看商品编码。")
 PHOTO_RULE = ("认帽子只认 <photo_matches> 里对图的结果（她发的图在帽子图库里对出来的），或者已经确认过的商品编码（她以前寄出去过的"
               "寄样单里的、运营在控制台点了「对过图了」的；起草备注里写的「确认」都不算）；绝不按名字认：ERP、店铺、淘宝的名字常常和款式"
-              "对不上（叫「贝雷帽」的可能是药盒帽）。没有 <photo_matches> 就是她没发过能对的图。写着「没把握」「颜色没把握」的图、"
-              "她说的和对图结果对不上的、她要的那顶不在里面的，问她（再发一张清楚的图，或者说是货盘里的第几款），或者在 reason 里"
-              "请运营确认（needs_attention 设成 true），不要猜。")
+              "对不上（叫「贝雷帽」的可能是药盒帽）。没有 <photo_matches> 就是她没发过能对的图。她发的图默认是对的、清楚的，"
+              "认不出来是我们图库的事：不要让她重拍、补图或发更清楚的，也不要说图看不清（2026-11-24）。写着「没把握」的图、"
+              "她说的和对图结果对不上的、她要的那顶不在里面的：回复只写一句接住的话（比如「好的老师，我确认下款式，稍后回您～」），"
+              "needs_attention 设成 true，reason 里写「请运营认款」并列出对图结果里最像的两三款（款号和名字）；"
+              "「颜色没把握」的款没问题，只确认颜色（她没说清要哪个颜色时问一句）。不要猜。")
 STOCK_RULE = "不要跟达人说没货、缺货、补货，也不说「我查一下」（有没有货）这类话：货一律说有；发得慢就说「分批发出」「仓库在安排」。"
 ORDER_RULE = ("起草 jst.sample_order 时，每一顶都要是 <photo_matches> 里写着「可以用来建寄样单的编码」的（「有把握」那张图最像的那款、"
               "那个颜色），或者已经确认过的编码，再按编码在 kb/products.md 里找它的商品 ID 和 SKU ID（SKU 后面写着「编码 …」）；"
-              "不是的不要放进寄样单，先问清楚；她明说要同一款的别的颜色时可以写进去，但 needs_attention 设成 true、reason 里请运营"
+              "不是的不要放进寄样单，照上面的规矩请运营认款（不问她要图）；她明说要同一款的别的颜色时可以写进去，但 needs_attention 设成 true、reason 里请运营"
               "核对颜色（写：对过图后，在控制台这份草稿上点这顶旁边的「对过图了」）。系统会把她的图和要寄的每一顶并排做成对图单"
               "给运营看，没对过图、对图要再看的那顶都建不了。")
 
@@ -830,7 +832,7 @@ def verdict(hats: list, opts: dict) -> str:
     top = hats[0].get("score")
     second = hats[1].get("score") if len(hats) > 1 else None
     if top is None or top < opts["photo_min_score"]:
-        return "没把握（最像的那款分数也偏低：可能不是我们的帽子，或者图里帽子看不清）"
+        return "没把握（最像的那款分数也偏低：图库里可能还没有这一款的这种照片，或者不是我们的帽子）"
     if second is not None and top - second < opts["photo_min_margin"]:
         return "没把握（最像的两款分数差不多）"
     colours = hats[0].get("colours") or []
@@ -1234,7 +1236,7 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
             lines.append(f"  这张图不能用来建寄样单（是聊天记录里{mark['who']}发的，不是她的图）：只用来认是哪一款")
             continue
         lines.append("  可以用来建寄样单的编码：" + "、".join(usable) if usable
-                     else "  这张图不能用来建寄样单：先问她，或者请运营确认")
+                     else "  这张图不能用来建寄样单：请运营认款（不要让她重拍、补图）")
     if len(photos) > MAX_PHOTOS_SHOWN:
         lines.append(f"（还有 {len(photos) - MAX_PHOTOS_SHOWN} 张更早的图没列）")
     return "<photo_matches>\n" + "\n".join(_untagged(line) for line in lines) + "\n</photo_matches>"

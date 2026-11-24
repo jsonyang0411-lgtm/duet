@@ -1035,7 +1035,7 @@ def test_a_code_only_in_an_unsure_picture_or_not_its_best_hat_is_not_taken(worke
     picture_job(bot, mac)
     run_one(worker, bot, mac.settings)
     photos = block(prompt_of(mac), "photo_matches")
-    assert "没把握" in photos and "这张图不能用来建寄样单：先问她，或者请运营确认" in photos
+    assert "没把握" in photos and "这张图不能用来建寄样单：请运营认款（不要让她重拍、补图）" in photos
     [packet] = bot.prm.store.packets()
     preview = packet["platform"]["preview"]
     assert preview["verdict"] == "blocked" and preview["problems"] == [
