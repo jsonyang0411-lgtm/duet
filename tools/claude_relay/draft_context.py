@@ -32,6 +32,14 @@ share is not sent: the bot leaves it out), the item codes an operator confirmed 
    top hats with their colours and item codes, the matcher's scores and a verdict: 「没把握」 when the best score is low
    or the best two are close, 「颜色没把握」 when the best colour has no photo of its own or the index no colour data
    for it (so it was never compared), or the colours are close.
+   模型比图 (config.json ``draft_context.model_pick``, 2026-11-24; off by default, and then all of this is as before,
+   byte for byte): with the worker's ``picker`` (the 备用起草模型's DeepSeek host, its ``small_model`` and key), a
+   picture of this job whose style the index is not sure of (「没把握」; hers, or a 聊天记录's she or her side wrote) is shown to the model
+   with the pictures of its ranking's PICK_TOP hats, twice in two orders (``pick_photos``, PICK_MAX pictures a job,
+   within the budget); the answer is one more line under the picture (``pick_line``: both picked the same hat, or two
+   different ones), remembered with the picture.  It is a first guess, never a verdict (PICK_RULE): the gate holds a
+   hat it named like any hat with no sure picture behind it, saying so (PICK_WHY), her picture of the pick on the left
+   of the held hats' sheet (``pick_of``).
 3. ``gate``: a draft's jst.sample_order.  Every SKU's 聚水潭 item code (kb/products.json's ``code``) must come from a
    picture of hers that is 「有把握」 (its best hat, its best colour), or have been confirmed: an item of an earlier order
    of hers that was shipped to her (聚水潭 says SENT / SIGNED, or it has a waybill; never one rejected or cancelled, nor
@@ -63,14 +71,20 @@ start (``options``).
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
+import io
 import json
 import logging
 import os
+import random
 import re
+import socket
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -115,6 +129,7 @@ DEFAULTS = {
     "colour_min_gap": 3.0,          # the second colour's ΔE less than this above the best one's: the colour is not sure
     "stock": True,                  # the matched styles' available stock as an operator fact of a sample order
     "stock_low": 3,                 # at or below this a colour is 「偏少」 in that fact
+    "model_pick": False,            # 模型比图 (2026-11-24): DeepSeek picks among the index's top hats (``pick_photos``)
 }
 RANGES = {"cache_min": (1, 120), "gap_sec": (0, 30), "empty_retry_sec": (0, 120), "lock_wait_sec": (1, 900),
           "cli_timeout_sec": (5, 900), "match_timeout_sec": (10, 1800), "sheet_timeout_sec": (10, 1800),
@@ -199,6 +214,15 @@ ORDER_RULE = ("起草 jst.sample_order 时，每一顶都要是 <photo_matches> 
               "不是的不要放进寄样单，照上面的规矩请运营认款（不问她要图）；她明说要同一款的别的颜色时可以写进去，但 needs_attention 设成 true、reason 里请运营"
               "核对颜色（写：对过图后，在控制台这份草稿上点这顶旁边的「对过图了」）。系统会把她的图和要寄的每一顶并排做成对图单"
               "给运营看，没对过图、对图要再看的那顶都建不了。")
+# 模型比图 (draft_context.model_pick, 2026-11-24): only with it on and usable (``build``'s ``picker``) one more rule line
+# goes after ORDER_RULE; off, the four lines above are all there is, as before
+PICK_RULE = ("<photo_matches> 里「模型比图」那一行，是另一个模型把她的图和图库里最像的几款的图放在一起比出来的（只比图库没把握的图）。"
+             "图库里根本没有她那一款时它也常常硬选一款、还说有把握，所以它只是给运营的第一猜测，不是认出来了：「两次都选了款 …」"
+             "的那一款，可以在 reason 里写成「模型比图挑的第一猜测：款 <款号>「名字」，图库没把握，请运营对图」；她要寄样时，"
+             "也可以把这一款（她说的颜色；没说就用那一行排第一的颜色）写进 jst.sample_order，系统会扣着它、给运营做对图单，"
+             "运营对过图才建。回复里不要只凭这一行就说定了是哪一款、有没有（不说「就是这款」「给您寄这款」），needs_attention "
+             "设成 true，reason 里写明是模型比图挑的。「两次选的不一样」的只在 reason 里列出来，不写进寄样单。不管哪种，都不要让她"
+             "重拍、补图。")
 
 
 _SAID: set = set()                  # what was logged already, once a worker start (the canary, a setting not taken)
@@ -249,10 +273,11 @@ def options(settings: dict) -> dict:
             out[key] = float(value) if isinstance(DEFAULTS[key], float) else int(value)
         elif value is not None:
             _not_taken(f"draft_context.{key}", value, f" {low:g} 到 {high:g} 之间的数", _shown(DEFAULTS[key]))
-    if isinstance(raw.get("stock"), bool):
-        out["stock"] = raw["stock"]
-    elif raw.get("stock") is not None:
-        _not_taken("draft_context.stock", raw["stock"], " true 或 false", _shown(DEFAULTS["stock"]))
+    for key in ("stock", "model_pick"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+        elif raw.get(key) is not None:
+            _not_taken(f"draft_context.{key}", raw[key], " true 或 false", _shown(DEFAULTS[key]))
     for key in raw:
         if key not in DEFAULTS:
             _say_once(f"setting {key}", "draft context: config.json 的 draft_context.%s 不是一项设置（拼错了？），没有用",
@@ -792,9 +817,10 @@ def _num(value, places: int = 3) -> Optional[float]:
     return round(number, places) if number == number else None
 
 
-def trimmed(hats) -> list:
-    """The part of a picture's ranking that is kept and shown: the best ``TOP_KEPT`` hats, each with its best
-    ``COLOURS_KEPT`` colours (item codes of their shape only)."""
+def trimmed(hats, keep: int = TOP_KEPT) -> list:
+    """The part of a picture's ranking that is kept and shown: the best ``keep`` hats (``TOP_KEPT``; PICK_TOP with
+    模型比图 on, which shows the model that many), each with its best ``COLOURS_KEPT`` colours (item codes of their
+    shape only)."""
     out = []
     for hat in hats if isinstance(hats, list) else []:
         if not isinstance(hat, dict):
@@ -811,7 +837,7 @@ def trimmed(hats) -> list:
                 break
         out.append({"family": _clean(hat.get("family"), 40), "name": _clean(hat.get("name"), 30),
                     "score": _num(hat.get("score")), "colours": colours})
-        if len(out) >= TOP_KEPT:
+        if len(out) >= keep:
             break
     return out
 
@@ -865,9 +891,10 @@ def _memory_path(home: Path, party_id: int) -> Path:
     return folder(home) / "photos" / f"party-{int(party_id)}.json"
 
 
-def load_memory(home: Path, party_id: int, workspace: Path, now: float) -> list:
+def load_memory(home: Path, party_id: int, workspace: Path, now: float, keep: int = TOP_KEPT) -> list:
     """Her remembered pictures (one whose matching failed too, ``error``, with its ``tries`` and ``final``): the ones
-    still in inbox/ and younger than KEEP_DAYS, newest first."""
+    still in inbox/ and younger than KEEP_DAYS, newest first; ``keep`` hats of each (``trimmed``).  A remembered
+    模型比图 (``pick``) stays as it was written (``pick_mark`` reads it)."""
     try:
         data = json.loads(_memory_path(home, party_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -886,8 +913,8 @@ def load_memory(home: Path, party_id: int, workspace: Path, now: float) -> list:
         if now - at > KEEP_DAYS * 86400 or not (Path(workspace) / rel).is_file():
             continue
         error = _clean(entry.get("error"), 120)
-        out.append({**entry, "at": at, "hats": [] if error else trimmed(entry.get("hats")), "error": error, "now": False,
-                    "tries": _tries(entry), "final": bool(entry.get("final"))})
+        out.append({**entry, "at": at, "hats": [] if error else trimmed(entry.get("hats"), keep), "error": error,
+                    "now": False, "tries": _tries(entry), "final": bool(entry.get("final"))})
     return sorted(out, key=lambda e: -e["at"])
 
 
@@ -906,7 +933,7 @@ def _save_memory(home: Path, party_id: int, entries: list) -> None:
     path = _memory_path(home, party_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     keep = [{k: e[k] for k in ("sha256", "rel", "name", "job", "at", "verdict", "hats", "error", "tries", "final",
-                               "record") if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
+                               "record", "pick") if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
     part = path.with_name(path.name + ".part")
     part.write_text(json.dumps({"version": 1, "photos": keep}, ensure_ascii=False), encoding="utf-8")
     os.replace(str(part), str(path))
@@ -942,7 +969,8 @@ _SEEN: dict = {}                    # sha256 -> {"hats", "verdict"}: pictures ma
 
 def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: int, got: list, *, home: Path,
                  beat=None, env: Optional[dict] = None, clock: Callable[[], float] = time.time,
-                 deadline: Optional[float] = None, record: Optional[list] = None) -> dict:
+                 deadline: Optional[float] = None, record: Optional[list] = None,
+                 picker: Optional[dict] = None) -> dict:
     """Her pictures of this job (``got``: paths inside the workspace) matched against the hat index, and her earlier ones
     remembered: ``{"ok", "why", "photos": [entry …]}``, this job's first (``now`` True), each ``{"sha256", "rel",
     "name", "job", "at", "verdict", "hats", "error", "tries", "final"}``.  A picture is matched once: one seen before (her
@@ -953,10 +981,14 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
     again once the index could not read it, or its own run failed MAX_MATCH_TRIES times (``_given_up``).  ``record``
     (the bot's PRM_RECORD_PICTURES): ``[(path inside the workspace, {"place", "who", "by", "at"})]``, a forwarded 聊天记录's
     pictures of the job, matched with hers after them; each entry of one has ``record`` (``record_mark``: which item,
-    who wrote it, remembered so), unless she sent that very picture herself before (it stays hers)."""
+    who wrote it, remembered so), unless she sent that very picture herself before (it stays hers).  ``picker``
+    (模型比图, the worker's ``model_pick_settings``; None: off, every run and line as before): the runs keep PICK_TOP hats,
+    and this job's pictures the index is not sure of are then shown to the model with those hats' pictures
+    (``pick_photos``); a picture's ``pick`` is remembered with it (and carried when it is sent again)."""
     now = clock()
     workspace = Path(workspace)
-    memory = load_memory(home, party_id, workspace, now)
+    keep = PICK_TOP if picker else TOP_KEPT
+    memory = load_memory(home, party_id, workspace, now, keep=keep)
     pictures = [rel for rel in got or [] if Path(str(rel)).suffix.lower() in IMAGE_SUFFIXES]
     marks: dict = {}                                 # (PRM_RECORD_PICTURES: rel -> which item of which record)
     for rel, info in record or []:
@@ -978,6 +1010,8 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
             entry["record"] = marks[str(rel)]                           # (a 聊天记录's picture: never hers unless so)
         if known is not None:
             entry.update(hats=known["hats"], verdict=known.get("verdict") or verdict(known["hats"], opts))
+            if isinstance(known.get("pick"), dict):                     # (模型比图 made before: never asked again)
+                entry["pick"] = known["pick"]
         elif remembered is not None and _given_up(remembered):
             entry.update(error=remembered["error"], tries=_tries(remembered), final=bool(remembered.get("final")))
         elif remembered is not None:                                  # (sent again after a failed match: its tries go on)
@@ -1004,9 +1038,11 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
         for entry in group:
             entry["error"] = ""
         outcome = _run_match(platforms, opts, workspace, group, home=home, beat=beat, env=env,
-                             timeout=min(opts["match_timeout_sec"], _left(deadline, clock())))
+                             timeout=min(opts["match_timeout_sec"], _left(deadline, clock())), top=keep)
         if outcome in ("failed", "timeout"):
             _settle(platforms, opts, group, outcome, home=home, beat=beat, env=env, clock=clock, deadline=deadline)
+    if picker:
+        pick_photos(current, picker, opts, workspace, job_id, beat=beat, clock=clock, deadline=deadline)
     _save_memory(home, party_id, [*current, *earlier])
     failed = [e["error"] for e in current if e.get("error")]
     return {"ok": not failed, "why": (why or failed[0]) if failed else "", "photos": [*current, *earlier]}
@@ -1118,16 +1154,16 @@ def _settle(platforms, opts: dict, group: list, outcome: str, **canary) -> None:
 
 
 def _run_match(platforms, opts: dict, workspace: Path, entries: list, *, home: Path, beat=None,
-               env: Optional[dict] = None, timeout: Optional[float] = None) -> str:
-    """One ``hat_match.py match <pictures…> --top 8 --no-stock --json`` run: each entry gets its ranking and verdict,
-    or ``error``.  Returns "ok", "failed" (as a whole: an exit code, no answer, the wrong number of answers),
-    "timeout" (the breaker trips at once) or "cancelled" (the job's: nobody's fault).  Who a failure is charged to is
-    ``_settle``'s.  A picture the index answers it cannot read is ``final`` (never again: its try); one read at last
-    loses its tries."""
+               env: Optional[dict] = None, timeout: Optional[float] = None, top: int = TOP_KEPT) -> str:
+    """One ``hat_match.py match <pictures…> --top 8 --no-stock --json`` run (``--top 10`` with 模型比图 on: ``top``):
+    each entry gets its ranking and verdict, or ``error``.  Returns "ok", "failed" (as a whole: an exit code, no answer,
+    the wrong number of answers), "timeout" (the breaker trips at once) or "cancelled" (the job's: nobody's fault).  Who
+    a failure is charged to is ``_settle``'s.  A picture the index answers it cannot read is ``final`` (never again: its
+    try); one read at last loses its tries."""
     sheets = folder(home) / "sheets"
     sheets.mkdir(parents=True, exist_ok=True)
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "match",
-            *(str(workspace / e["rel"]) for e in entries), "--top", str(TOP_KEPT), "--no-stock", "--json",
+            *(str(workspace / e["rel"]) for e in entries), "--top", str(top), "--no-stock", "--json",
             "--out", str(sheets)]
     run = platforms.run_cli(argv, opts["hat_index"], timeout=max(1.0, timeout or opts["match_timeout_sec"]),
                             env=_tool_env(env), heartbeat=beat, every=30, interruptible=True)
@@ -1155,7 +1191,7 @@ def _run_match(platforms, opts: dict, workspace: Path, entries: list, *, home: P
             continue
         entry.pop("tries", None)
         entry.pop("final", None)
-        entry["hats"] = trimmed(answer.get("hats"))
+        entry["hats"] = trimmed(answer.get("hats"), top)
         entry["verdict"] = verdict(entry["hats"], opts)
         _SEEN[entry["sha256"]] = {"hats": entry["hats"], "verdict": entry["verdict"]}
         if len(_SEEN) > 500:
@@ -1174,6 +1210,349 @@ def _tool_env(env: Optional[dict]) -> dict:
     return out
 
 
+# ── 2b. 模型比图 (config.json draft_context.model_pick, 2026-11-24) ──────────────────────────────────────────────
+# Measured 2026-11-24 (hat-index-next/REPORT.md, option (d)): the index is strict now (「有把握」 only when it is right
+# ~99.7 %), so it says it less often.  When it is not sure of a picture, DeepSeek shown her picture with the pictures of
+# the index's PICK_TOP closest hats picks the right one 37-40 times of 40 when that hat is among them; but it cannot tell
+# when the right one is missing (it nearly always picks one and calls it sure).  So its pick is a FIRST GUESS for the
+# operators, never a verdict: <photo_matches> lists it under the picture (the verdict line stays the index's), PICK_RULE
+# lets a hat both requests picked be named in ``reason`` and go into a sample order as a hat not confirmed (the gate
+# holds it, PICK_WHY, her picture the pick was made from on the left of the held hats' sheet: ``pick_of``), never said
+# to her as settled.  One pick = two requests, the candidates in two different orders (OpenAI-style chat/completions of
+# the 备用起草模型's host, its ``small_model``, thinking off).  The prompt and the parsing are ds_compare.py's, moved in.
+# Standard library + Pillow (no Pillow: no pick).  The key goes only into the Authorization header: never into a log,
+# the prompt, the job's result or an error's words.  Only her picture and our own index's pictures are sent.
+
+PICK_TOP = 10                       # the index's closest hats shown to the model (its run keeps this many with it on)
+PICK_MAX = 4                        # pictures of a job that get a pick, at most
+PICK_TIMEOUT_SEC = 20.0             # one request, at most (and within the job's budget_sec)
+PICK_SHORT = 320                    # px on the short side of every image sent (a smaller one is not enlarged)
+PICK_MAX_TOKENS = 300
+PICK_HOST = "api.deepseek.com"      # the only host it asks (the worker checks prm_provider.base_url's)
+PICK_URL: Optional[str] = None      # tests only (a fake server): the whole URL in place of https://<host>/chat/completions
+PICK_ANSWER_MAX = 1 << 20           # bytes of an answer read, at most
+PICK_HEAD = ("你是帽子品牌的商品核对员。第一张图是达人发来的图片（可能很小、可能是截图），"
+             "后面是我们店里 {k} 款候选帽子的图片，每款前面标着「候选 N」。只看帽子本身（形状、帽檐、帽顶、"
+             "材质纹理、装饰、logo、颜色），不看模特、衣服、背景、文字水印。")
+PICK_QUERY = "达人发来的图片："
+PICK_CAND = "候选 {n}："
+PICK_TAIL = ("请判断达人图里的帽子是哪一个候选（同一款帽子，颜色可以不同）。如果没有一个候选是同一款，pick 填 0。"
+             "same_colour：达人图里帽子的颜色和你选的候选图里的颜色是否相同（候选图里有多种颜色时，只要其中有同色就填 true；"
+             "pick 为 0 时填 null）。sure：只有在你非常确定是同一款时填 true；有两款很像、图太小看不清细节、"
+             "或者只是大概像，都填 false。只输出一行 JSON，不要别的文字，格式："
+             '{"pick": 0, "same_colour": null, "sure": false, "why": "不超过20个字"}')
+PICK_SAID = "  模型比图（把这张图和最像的 {k} 款的图放在一起比）："
+PICK_WHY = "模型比图挑的，图库没把握"   # a held hat of a sample order that a pick named (its hold, its sheet row)
+_PER_COLOUR = re.compile(r"^A72\d{6,}[A-Z]$")      # the index's hatlib.PER_COLOUR: one style per colour of a hat
+_HAT_PICTURES: dict = {}            # {"key": (entries.json, mtime, size), "map": {family: its path as written}}
+_INDEX_URLS: dict = {}              # (index picture, mtime) -> its data URL (the same hats come up again and again)
+
+
+def pick_problem() -> str:
+    """Why 模型比图 cannot run in this Python ("" when it can): it needs Pillow to shrink the pictures."""
+    try:
+        from PIL import Image  # noqa: F401
+    except Exception:                                # (ImportError, or a broken install)
+        return f"{_HERE['this']}的 Python 没有 Pillow（模型比图要先把图缩小）"
+    return ""
+
+
+def _family(style) -> str:
+    """One hat of the index (hat_match.py ``family``): a style, or all one-colour styles of it (A72509018A -> A72509018)."""
+    text = str(style or "")
+    return text[:-1] if _PER_COLOUR.match(text) else text
+
+
+def hat_pictures(opts: dict) -> dict:
+    """Each hat of the index (its family) -> the path ``entries.json`` writes for one picture of it: its ``main`` entry,
+    else its first ``shop``, else its first ``sku`` picture.  Read again when entries.json changes; {} without one."""
+    path = Path(opts["hat_index"]) / "entries.json"
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _HAT_PICTURES.get("key") != key:
+        order = {"main": 0, "shop": 1, "sku": 2}
+        found: dict = {}
+        for entry in index_entries(opts):
+            kind = entry.get("kind")
+            if kind not in order or not isinstance(entry.get("path"), str):
+                continue
+            styles = entry.get("styles") if isinstance(entry.get("styles"), list) and entry.get("styles") else [
+                entry.get("style")]
+            for style in styles:
+                family = _family(style) if isinstance(style, str) else ""
+                if family and (family not in found or order[kind] < found[family][0]):
+                    found[family] = (order[kind], entry["path"])
+        _HAT_PICTURES.clear()
+        _HAT_PICTURES.update(key=key, map={family: raw for family, (_, raw) in found.items()})
+    return _HAT_PICTURES["map"]
+
+
+def _jpeg_url(path) -> str:
+    """A picture as the request carries it: turned upright, RGB, PICK_SHORT px on its short side at most, JPEG."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as opened:
+        try:
+            im = ImageOps.exif_transpose(opened)
+        except Exception:                            # (an odd EXIF: as it is)
+            im = opened
+        im = im.convert("RGB")
+    if min(im.size) > PICK_SHORT:
+        f = PICK_SHORT / min(im.size)
+        im = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.BICUBIC)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _index_url(path: Path) -> str:
+    """``_jpeg_url`` of one of the index's own pictures, kept for this worker process (300 at most)."""
+    key = (str(path), path.stat().st_mtime_ns)
+    if key not in _INDEX_URLS:
+        if len(_INDEX_URLS) >= 300:
+            _INDEX_URLS.pop(next(iter(_INDEX_URLS)))
+        _INDEX_URLS[key] = _jpeg_url(path)
+    return _INDEX_URLS[key]
+
+
+def pick_content(query: str, candidates: list) -> list:
+    """The request's content blocks (ds_compare.py's ``build_content``): the head and her picture, then 「候选 n：」 and
+    a picture for each candidate (data URLs), then the tail asking for strict JSON."""
+    blocks = [{"type": "text", "text": PICK_HEAD.format(k=len(candidates)) + "\n" + PICK_QUERY},
+              {"type": "image_url", "image_url": {"url": query}}]
+    for n, url in enumerate(candidates, 1):
+        blocks.append({"type": "text", "text": PICK_CAND.format(n=n)})
+        blocks.append({"type": "image_url", "image_url": {"url": url}})
+    blocks.append({"type": "text", "text": PICK_TAIL})
+    return blocks
+
+
+def parse_pick(text, k: int) -> Optional[int]:
+    """The candidate an answer picks (ds_compare.py's ``parse_reply``): 1..k, 0 for none, None when it cannot be read
+    (no JSON object, no whole number, out of range)."""
+    m = re.search(r"\{.*\}", str(text or ""), re.S)
+    try:
+        data = json.loads(m.group(0)) if m else None
+    except ValueError:
+        data = None
+    pick = data.get("pick") if isinstance(data, dict) else None
+    if isinstance(pick, bool) or not isinstance(pick, (int, str)):
+        return None
+    try:
+        n = int(str(pick).strip())
+    except ValueError:
+        return None
+    return n if 0 <= n <= k else None
+
+
+def _ask(picker: dict, content: list, k: int, timeout: float) -> tuple:
+    """One request: ``(pick, "")`` (0 = none) or ``(None, why)``: an HTTP status, a timeout, no connection, an answer that
+    cannot be read.  ``why`` never holds the key or the URL; no proxy (the host is reached directly)."""
+    body = json.dumps({"model": picker["model"], "messages": [{"role": "user", "content": content}], "temperature": 0,
+                       "max_tokens": PICK_MAX_TOKENS, "thinking": {"type": "disabled"}}, ensure_ascii=False)
+    url = PICK_URL or f"https://{picker['host']}/chat/completions"
+    request = urllib.request.Request(url, data=body.encode("utf-8"), method="POST", headers={
+        "Authorization": "Bearer " + picker["key"], "Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=max(1.0, timeout)) as answer:
+            raw = answer.read(PICK_ANSWER_MAX + 1)
+    except urllib.error.HTTPError as e:
+        e.close()
+        return None, f"HTTP {e.code}"
+    except urllib.error.URLError as e:
+        timed_out = isinstance(e.reason, (socket.timeout, TimeoutError))
+        return None, "超时" if timed_out else f"连不上（{type(e.reason).__name__}）"
+    except (socket.timeout, TimeoutError):
+        return None, "超时"
+    except Exception as e:                           # (a dropped connection, a broken answer: http.client's)
+        return None, f"出错（{type(e).__name__}）"
+    try:
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= PICK_ANSWER_MAX else None
+        text = data["choices"][0]["message"]["content"]
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None, "答复读不懂"
+    n = parse_pick(text, k)
+    return (n, "") if n is not None else (None, "答复读不懂")
+
+
+def pick_picture(entry: dict, picker: dict, opts: dict, workspace: Path, *, clock: Callable[[], float] = time.time,
+                 deadline: Optional[float] = None) -> tuple:
+    """One pick for one picture of hers: her picture and the pictures of her ranking's first PICK_TOP hats (one each,
+    ``hat_pictures``; a hat without one is left out), asked twice with the candidates in two different orders.
+    ``(pick, "")``: ``{"k", "picks": [hat | None, hat | None], "at"}``, each hat ``{"family", "name", "rank"}`` (its place
+    in her ranking) or None (that request said none of them); ``(None, why)`` when it was not made (fewer than 2
+    candidates, her picture not opened, a request that failed)."""
+    pictures = hat_pictures(opts)
+    hats = []
+    for rank, hat in enumerate((entry.get("hats") or [])[:PICK_TOP], 1):
+        raw = pictures.get(str(hat.get("family") or ""))
+        path = index_picture(raw, opts["hat_index"]) if raw else None
+        if path is None:
+            continue
+        try:
+            url = _index_url(path)
+        except Exception:                            # (a picture of the index Pillow cannot open: left out)
+            continue
+        hats.append(({"family": hat.get("family"), "name": hat.get("name") or "", "rank": rank}, url))
+    if len(hats) < 2:
+        return None, "图库里能放上去比的款不到 2 款（没有图）"
+    try:
+        query = _jpeg_url(Path(workspace) / entry["rel"])
+    except Exception as e:
+        return None, f"她的图打不开（{type(e).__name__}）"
+    first = list(range(len(hats)))
+    random.Random(1).shuffle(first)
+    second = list(range(len(hats)))
+    random.Random(2).shuffle(second)
+    if second == first:                              # (the two orders always differ)
+        second.reverse()
+    picks = []
+    for order in (first, second):
+        n, why = _ask(picker, pick_content(query, [hats[i][1] for i in order]), len(order),
+                      min(PICK_TIMEOUT_SEC, _left(deadline, clock())))
+        if n is None:
+            return None, why
+        picks.append(dict(hats[order[n - 1]][0]) if n else None)
+    return {"k": len(hats), "picks": picks, "at": clock()}, ""
+
+
+def pick_photos(entries: list, picker: dict, opts: dict, workspace: Path, job_id: int, *, beat=None,
+                clock: Callable[[], float] = time.time, deadline: Optional[float] = None) -> int:
+    """模型比图 for this job's pictures (``entries``: ``match_photos``' current ones): each one of hers (a 聊天记录's only
+    when she or her side wrote it: ``hers``) that the index ranked with at least 2 hats and whose style it is not sure
+    of (「没把握」; one whose style is sure and only its colour is not is never asked: the model picks a style, and that
+    one's is settled), and that has no pick yet (one remembered is never asked again), PICK_MAX of them at most, while
+    the job's budget lasts (MIN_LEFT_SEC) and the job is not cancelled (``beat``).  A pick made is put on its entry
+    (``pick``: remembered with the picture) and on this process's ``_SEEN``; one not made is one log line (why, never
+    the key or her words) and is tried again by a later job.  Returns how many were made."""
+    problem = pick_problem()
+    if problem:
+        _say_once("pick pillow", "draft context: 模型比图 not made: %s", problem)
+        return 0
+    wanted = [e for e in entries if e.get("now") and not e.get("error") and hers(e) and "pick" not in e
+              and len(e.get("hats") or []) >= 2 and verdict(e["hats"], opts).startswith("没把握")]
+    if len(wanted) > PICK_MAX:
+        log.info("draft context: job %s: %d pictures the index is not sure of, 模型比图 for the first %d", job_id,
+                 len(wanted), PICK_MAX)
+    made = 0
+    for entry in wanted[:PICK_MAX]:
+        if _left(deadline, clock()) < MIN_LEFT_SEC:
+            log.info("draft context: job %s: no time left for 模型比图 (a later job tries again)", job_id)
+            break
+        try:
+            if beat is not None and beat():
+                break                                # (the job was cancelled)
+        except Exception:                            # (the heartbeat did not go: not a reason to stop)
+            pass
+        started = clock()
+        try:
+            pick, why = pick_picture(entry, picker, opts, workspace, clock=clock, deadline=deadline)
+        except Exception as e:                       # (never the draft's end)
+            pick, why = None, f"出错（{type(e).__name__}）"
+        if pick is None:
+            log.info("draft context: job %s: 模型比图 of a picture not made (%s)", job_id, why)
+            continue
+        entry["pick"] = pick
+        if entry["sha256"] in _SEEN:
+            _SEEN[entry["sha256"]]["pick"] = pick
+        made += 1
+        a, b = pick["picks"]
+        outcome = ("both requests picked the same hat" if a and b and a["family"] == b["family"]
+                   else "none of them, twice" if not a and not b else "two different answers")
+        log.info("draft context: job %s: 模型比图 of a picture (%d candidates): %s, 2 requests in %.1fs", job_id,
+                 pick["k"], outcome, clock() - started)
+    return made
+
+
+def pick_mark(entry) -> Optional[dict]:
+    """A picture's 模型比图 checked (as remembered: ``{"k", "picks": [hat | None, hat | None]}``, each hat ``{"family",
+    "name", "rank"}``), or None: none, or not of that shape."""
+    pick = entry.get("pick") if isinstance(entry, dict) else None
+    if not isinstance(pick, dict) or not isinstance(pick.get("picks"), list) or len(pick["picks"]) != 2:
+        return None
+    k = pick.get("k")
+    if not isinstance(k, int) or isinstance(k, bool) or not 2 <= k <= PICK_TOP:
+        return None
+    picks = []
+    for hat in pick["picks"]:
+        if hat is None:
+            picks.append(None)
+            continue
+        if not isinstance(hat, dict) or not _clean(hat.get("family"), 40):
+            return None
+        rank = hat.get("rank")
+        picks.append({"family": _clean(hat.get("family"), 40), "name": _clean(hat.get("name"), 30),
+                      "rank": rank if isinstance(rank, int) and not isinstance(rank, bool) and 0 < rank <= PICK_TOP
+                      else 0})
+    return {"k": k, "picks": picks}
+
+
+def agreed_hat(entry) -> Optional[dict]:
+    """The hat both requests of a picture's 模型比图 picked (``{"family", "name", "rank"}``), or None."""
+    mark = pick_mark(entry)
+    if mark is None:
+        return None
+    a, b = mark["picks"]
+    return a if a and b and a["family"] == b["family"] else None
+
+
+def pick_line(entry: dict, codes: dict) -> str:
+    """The line under a picture in <photo_matches> (PICK_SAID): both requests picked the same hat (with its colours'
+    codes, as the hat lines write them), or two different ones (or one said none); "" with no pick or none twice."""
+    mark = pick_mark(entry)
+    if mark is None or mark["picks"] == [None, None]:
+        return ""
+    a, b = mark["picks"]
+    head = PICK_SAID.format(k=mark["k"])
+    hat = agreed_hat(entry)
+    if hat is not None:
+        ranked = next((h for h in entry.get("hats") or [] if h.get("family") == hat["family"]), None)
+        colours = _colour_words(ranked, codes) if ranked else []
+        rank = f"（图库里排第 {hat['rank']}，只是第一猜测）" if hat["rank"] else "（只是第一猜测）"
+        return (head + f"两次都选了款 {hat['family']}「{hat['name']}」{rank}"
+                + ("：" + "；".join(colours) if colours else ""))
+    words = [f"款 {h['family']}「{h['name']}」" if h else "一次哪款都没选" for h in (a, b)]
+    return head + f"两次选的不一样（{'、'.join(words)}），只是参考"
+
+
+def pick_of(code: str, photos: list, opts: Optional[dict] = None) -> Optional[dict]:
+    """The picture of hers whose 模型比图 both requests agreed on a hat that has ``code`` among its colours (this job's
+    first, then the newest): ``{"entry", "hat", "colour", "ranked": True}`` as ``candidate_of`` gives it (the place of
+    that hat and colour in her ranking), else None.  Only a picture the index is not sure of the style of (「没把握」):
+    one whose style is sure and only its colour is not keeps its own reasons (``held_why``: the colour never compared,
+    another colour of it), which say more."""
+    best = None
+    for entry in photos or []:
+        hat = agreed_hat(entry) if not entry.get("error") and hers(entry) else None
+        if hat is None or not verdict(entry.get("hats") or [], opts or DEFAULTS).startswith("没把握"):
+            continue
+        for i, ranked in enumerate(entry.get("hats") or []):
+            if ranked.get("family") != hat["family"]:
+                continue
+            for j, c in enumerate(ranked.get("colours") or []):
+                if code in [str(k).upper() for k in c.get("codes") or []]:
+                    rank = (not entry.get("now"), -float(entry.get("at") or 0))
+                    if best is None or rank < best[0]:
+                        best = (rank, {"entry": entry, "hat": i + 1, "colour": j + 1, "ranked": True})
+                    break
+            break
+    return best[1] if best is not None else None
+
+
+def picked_why(candidate: dict) -> str:
+    """Why a hat a pick named is held (PICK_WHY), and when it is another colour of that hat than the one closest to her
+    picture, which one that is."""
+    if candidate.get("colour", 1) > 1:
+        hats = candidate["entry"].get("hats") or []
+        colours = hats[candidate["hat"] - 1].get("colours") or [{}] if len(hats) >= candidate["hat"] else [{}]
+        best = str(colours[0].get("colour") or "").strip() or "另一个颜色"
+        return f"{PICK_WHY}；同款别的颜色（这一款最像的是{best}）"
+    return PICK_WHY
+
+
 def catalog_codes(catalog) -> dict:
     """Item code (upper case) -> ``[(shop, item id, sku id, sku name)]`` of the catalogue's 抖店 / 小红书 SKUs."""
     out: dict = {}
@@ -1190,11 +1569,26 @@ def catalog_codes(catalog) -> dict:
     return out
 
 
-def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
+def _colour_words(hat: dict, codes: dict) -> list:
+    """A hat's best colours as <photo_matches> writes them: 「驼色 A…-F（色差 2；抖店 商品 … SKU …）」."""
+    colours = []
+    for c in (hat.get("colours") or [])[:COLOURS_SHOWN]:
+        code = c["codes"][0] if c.get("codes") else ""
+        listed = codes.get(code.upper()) if code else None
+        where_sold = ("；" + "、".join(f"{SHOP_NAMES.get(s, s)} 商品 {i} SKU {k}" for s, i, k, _ in listed[:2])
+                      if listed else "；店里目录没有" if code else "")
+        de = f"色差 {c['de']:.0f}" if c.get("de") is not None else "色差不明"
+        colours.append(f"{c.get('colour') or '颜色不明'} {code or c.get('style') or '?'}（{de}{where_sold}）"
+                       + ("" if c.get("own") else "（只有整款图）"))
+    return colours
+
+
+def photo_block(result: dict, codes: dict, opts: Optional[dict] = None, picking: bool = False) -> str:
     """<photo_matches> (``PHOTO_RULE`` goes before it): per picture (this job's first, then her earlier ones) its
     verdict and its best hats, each with its best colours: the item code, the colour, ΔE, and the catalogue's SKU of
     that code when the shop lists it; then which codes it can stand for in a sample order (``sure_codes``), or that it
-    cannot.  "" with no picture at all."""
+    cannot.  ``picking`` (模型比图 on): a picture's pick is one more line after its hats (``pick_line``); off, none
+    ever (a pick remembered from a day it was on included).  "" with no picture at all."""
     opts = opts or DEFAULTS
     photos = (result or {}).get("photos") or []
     if not photos:
@@ -1219,18 +1613,13 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
         lines.append(f"{name}（{where}）：{entry.get('verdict') or '没把握'}")
         top = TOP_SHOWN if entry.get("now") else TOP_SHOWN_EARLIER
         for n, hat in enumerate((entry.get("hats") or [])[:top], 1):
-            colours = []
-            for c in (hat.get("colours") or [])[:COLOURS_SHOWN]:
-                code = c["codes"][0] if c.get("codes") else ""
-                listed = codes.get(code.upper()) if code else None
-                where_sold = ("；" + "、".join(f"{SHOP_NAMES.get(s, s)} 商品 {i} SKU {k}" for s, i, k, _ in listed[:2])
-                              if listed else "；店里目录没有" if code else "")
-                de = f"色差 {c['de']:.0f}" if c.get("de") is not None else "色差不明"
-                colours.append(f"{c.get('colour') or '颜色不明'} {code or c.get('style') or '?'}（{de}{where_sold}）"
-                               + ("" if c.get("own") else "（只有整款图）"))
+            colours = _colour_words(hat, codes)
             score = f"{hat['score']:.3f}" if hat.get("score") is not None else "?"
             lines.append(f"  {n}. 款 {hat.get('family') or '?'}「{hat.get('name') or ''}」分数 {score}："
                          + ("；".join(colours) if colours else "没有分颜色的图"))
+        said = pick_line(entry, codes) if picking else ""
+        if said:                                     # (模型比图: a first guess; the verdict above stays the index's)
+            lines.append(said)
         usable = sure_codes(entry, opts)
         if not hers(entry):                          # (a 聊天记录's picture the boss, we or anybody else wrote)
             lines.append(f"  这张图不能用来建寄样单（是聊天记录里{mark['who']}发的，不是她的图）：只用来认是哪一款")
@@ -1243,11 +1632,11 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None) -> str:
 
 
 def context_text(samples: Optional[dict], photos: Optional[dict], codes: dict, opts: Optional[dict] = None,
-                 confirmed=()) -> str:
-    """What the prompt gets: the rule lines, then <photo_matches> (when she sent pictures), the codes the operators
-    confirmed in the console (when any) and <sample_status>."""
-    parts = [SAMPLE_RULE, PHOTO_RULE, STOCK_RULE, ORDER_RULE]
-    block = photo_block(photos or {}, codes, opts)
+                 confirmed=(), picking: bool = False) -> str:
+    """What the prompt gets: the rule lines (``picking``, 模型比图 on: PICK_RULE after them), then <photo_matches> (when
+    she sent pictures), the codes the operators confirmed in the console (when any) and <sample_status>."""
+    parts = [SAMPLE_RULE, PHOTO_RULE, STOCK_RULE, ORDER_RULE] + ([PICK_RULE] if picking else [])
+    block = photo_block(photos or {}, codes, opts, picking=picking)
     if block:
         parts.append(block)
     elif photos and not photos.get("ok") and photos.get("why"):
@@ -1260,20 +1649,25 @@ def context_text(samples: Optional[dict], photos: Optional[dict], codes: dict, o
 
 class Context:
     """What one draft job learned: ``text`` for the prompt, ``samples`` / ``photos`` / ``codes`` / ``confirmed`` (the
-    codes the operators confirmed in the console) for the gate."""
+    codes the operators confirmed in the console) for the gate; ``picking``: 模型比图 is on (the gate names a hat a
+    pick named so, ``pick_of``)."""
 
-    def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=()):
+    def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=(), picking: bool = False):
         self.text, self.samples, self.photos, self.codes = text, samples, photos, codes
         self.confirmed = [str(c).upper() for c in confirmed or ()]
+        self.picking = bool(picking)
 
 
 def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: dict, meta: dict, got: list, home: Path,
           beat=None, reader: Optional[SampleReader] = None, scrub: Callable[[str], str] = lambda text: text,
-          catalog=None, pictures: bool = True, record: Optional[list] = None) -> Optional[Context]:
+          catalog=None, pictures: bool = True, record: Optional[list] = None,
+          picker: Optional[dict] = None) -> Optional[Context]:
     """The context of a draft job whose meta asks for it (``wanted``), else None.  Never raises: what goes wrong is said
     in the blocks.  ``pictures`` False (a new preview): only her remembered pictures (a failed one tried again).  All of
     it within ``budget_sec``.  ``record`` (PRM_RECORD_PICTURES): a forwarded 聊天记录's pictures of the job
-    (``match_photos``)."""
+    (``match_photos``).  ``picker`` (模型比图, the worker's ``model_pick_settings``: ``{"host", "model", "key"}``; None:
+    off, all as before): this job's pictures the index is not sure of get a pick, the rules PICK_RULE, the gate
+    ``pick_of``."""
     asked = wanted(meta)
     if asked is None:
         return None
@@ -1285,17 +1679,19 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
         log.exception("draft context: the sample orders were not read")
         samples = {"ok": False, "why": f"{_HERE['it']}出错：{type(e).__name__}", "orders": []}
     party_id = int(meta.get("party_id") or 0)
+    picking = bool(picker) and not pick_problem()
     try:
         env = platforms.cli_env(cfg) if platforms is not None and cfg and cfg.get("node") else None
         photos = match_photos(platforms, opts, workspace, party_id, int(job.get("id") or 0), got if pictures else [],
                               home=home, beat=beat, env=env, clock=reader.clock, deadline=deadline,
-                              **({"record": list(record)} if record and pictures else {}))
+                              **({"record": list(record)} if record and pictures else {}),
+                              **({"picker": picker} if picking else {}))
     except Exception as e:
         log.exception("draft context: her pictures were not matched")
         photos = {"ok": False, "why": f"{_HERE['it']}出错：{type(e).__name__}", "photos": []}
     codes = catalog_codes(catalog)
-    return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"]), samples, photos, codes,
-                   asked["confirmed"])
+    return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"], picking=picking), samples,
+                   photos, codes, asked["confirmed"], picking=picking)
 
 
 # ── 3. the photo check of a sample order ──────────────────────────────────────────────────────────────────────
@@ -1452,6 +1848,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     earlier = confirmed_codes(context.samples)       # (her earlier orders shipped to her)
     noted = set(context.confirmed)                   # (the operators' 「对过图了」 in the console)
     photos = (context.photos or {}).get("photos") or []
+    # (模型比图 on: a hat both requests of a pick named is held as such, and its row of the held hats' sheet shows the
+    # picture the pick was made from; off, ``pick_of`` is never asked)
+    picking = bool(getattr(context, "picking", False))
     pairs, facts, styles, problems, holds, others = [], [], {}, [], {}, []
     held_at, used_at = [], []                        # (line, code): the console's buttons, what 「撤销」 holds
     looks: dict = {}                                 # code -> its row of the side-by-side sheet that says to look again
@@ -1467,15 +1866,24 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             pairs.append((n, code, seen))
             styles.setdefault(seen.get("style") or _style_guess(code), []).append(code)
             continue
+        picked = pick_of(code, photos, opts) if picking else None
         if code in noted:
             facts.append(f"{code}：运营在控制台点了「对过图了」（没有图对）")
             used_at.append((n, code))
-            candidate = candidate_of(code, photos)
+            candidate = picked or candidate_of(code, photos)
             if candidate is not None:                # (its row in the held hats' sheet, for whoever approves it)
                 others.append((code, candidate, ""))
         elif code in earlier:
             facts.append(f"{code}：她以前的寄样单 {earlier[code]['order']} 里寄过（"
                          + ("" if earlier[code]["status"] in SENT_STATES else "有运单号；") + "没有图对）")
+        elif picked is not None:                     # (模型比图's first guess: held until an operator looked)
+            name = line["name"] or line["sku"]
+            why_picked = picked_why(picked)
+            holds[code] = {"n": n, "what": f"{code}（{name}）对图没把握（{why_picked}）：先核对再建", "no_photo": False,
+                           "picked": True}
+            held_at.append((n, code))
+            others.append((code, picked, why_picked))
+            continue
         else:
             name = line["name"] or line["sku"]
             holds[code] = {"n": n, "what": f"{code}（{name}）对图没把握（{unsure}）：先核对再建" if unsure
@@ -1541,7 +1949,8 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
                          "no_photo": bool(placed[code]["no_photo"]), "why": _clean(reasons.get(code), HAT_WHY_CHARS)})
         elif code in holds:
             hats.append({"code": code, "sheet": "", "row": 0, "no_photo": bool(holds[code]["no_photo"]),
-                         "why": "对图没把握" if "对图没把握" in holds[code]["what"] else "没有照片对过"})
+                         "why": PICK_WHY if holds[code].get("picked")
+                         else "对图没把握" if "对图没把握" in holds[code]["what"] else "没有照片对过"})
         else:
             look = looks.get(code) or {"sheet": "", "row": 0, "no_photo": False, "why": "对图单说要再看"}
             hats.append({"code": code, **look, "why": _clean(look["why"], HAT_WHY_CHARS)})

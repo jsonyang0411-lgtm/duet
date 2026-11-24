@@ -47,6 +47,9 @@
       "huopan_stock": false
     }
   },
+  "draft_context": {
+    "model_pick": false
+  },
   "prm_provider": {
     "enabled": false,
     "label": "DeepSeek",

@@ -89,7 +89,10 @@ lines; a draft's jst.sample_order is then checked by photo (a hat with neither a
 it, an operator's 「对过图了」 or an earlier order of hers shipped to her, is not ready; the draft is marked
 ``draft_context: {"v": 3, "gated": true}``, and the bot holds a sample order
 without that mark) and its side-by-side sheet goes back on the relay's operator-only channel (``operator_files``; an
-older bot has none and says so, and the order is not ready), never to the creator.
+older bot has none and says so, and the order is not ready), never to the creator.  模型比图 (config.json
+``draft_context.model_pick``, 2026-11-24, off by default; ``model_pick_settings``): with the 备用起草模型's DeepSeek key, a
+picture the index is not sure of is shown to DeepSeek with its closest hats' pictures (two HTTPS requests); its pick is
+one more line of <photo_matches>, a first guess for the operators that the gate holds like any hat not confirmed.
 Which bot database the case files belong to (2026-11-19): a case file is ``deals/<party_id>.md``, and a bot started on
 an empty database numbers its creators from 1 again.  A newer bot puts its database's identity on every prm job
 (``meta.prm_db``: ``{"id", "max_party"}``) and in GET /relay/health; the worker keeps the id in
@@ -1849,6 +1852,63 @@ def _without_key(value, key: str):
     if isinstance(value, dict):
         return {k: _without_key(v, key) for k, v in value.items()}
     return value.replace(key, "***") if isinstance(value, str) else value
+
+
+# ── 模型比图 (config.json ``draft_context.model_pick``, 2026-11-24; draft_context.py ``pick_photos``) ──────────────
+# A picture of hers the hat index is not sure of, shown to DeepSeek with the pictures of the index's closest hats: its
+# pick is a first guess for the operators (the gate holds a hat it named).  Off by default; on, it is used only with the
+# 备用起草模型 enabled, its base_url's host api.deepseek.com (the OpenAI-style chat/completions there, its
+# ``small_model``) and its key file readable, and Pillow in this Python: otherwise one WARNING line a worker start (and
+# again when the reason changes) and ``--check`` say why, and nothing of it happens.
+
+def model_pick_settings(settings: dict) -> tuple:
+    """``(picker, why)``: ``(None, "")`` when ``draft_context.model_pick`` is not true (off: as before); ``(None, why)``
+    when it is on and cannot be used; ``({"host", "model", "key", "label"}, "")`` when it can.  ``why`` names files and
+    settings, never the key."""
+    if draft_context is None:
+        return None, ""
+    if not draft_context.options(settings).get("model_pick"):
+        return None, ""
+    provider, why = provider_settings(settings)
+    if provider is None:
+        return None, (f"prm_provider 没配好（{why}）" if why else
+                      "prm_provider 没打开（模型比图用备用起草模型的 DeepSeek 和它的密钥：prm_provider.enabled 要是 true）")
+    host = (urllib.parse.urlsplit(provider["base_url"]).hostname or "").lower()
+    if host != draft_context.PICK_HOST:
+        return None, f"prm_provider.base_url 的主机是 {host or '（没有）'}，不是 {draft_context.PICK_HOST}"
+    key, why = provider_key(provider)
+    if key is None:
+        return None, why
+    problem = draft_context.pick_problem()
+    if problem:
+        return None, problem
+    return {"host": host, "model": provider["small_model"], "key": key, "label": provider["label"]}, ""
+
+
+def model_picker(settings: dict) -> dict | None:
+    """``model_pick_settings``' picker, or None; when it is on and cannot be used, one WARNING line saying why (once a
+    worker start for each reason: ``_warn_once``)."""
+    try:
+        picker, why = model_pick_settings(settings)
+    except Exception as e:                               # (never a reason for a draft not to be written)
+        picker, why = None, f"出错（{type(e).__name__}）"
+    if why:
+        _warn_once(f"draft_context.model_pick is on but not used: {why}")
+    return picker
+
+
+def model_pick_line(settings: dict) -> str:
+    """``--check``'s line on 模型比图 (never the key)."""
+    picker, why = model_pick_settings(settings)
+    if why:
+        return f"model pick (draft_context.model_pick): ON BUT NOT USED: {why}"
+    if picker is None:
+        return "model pick (draft_context.model_pick): off"
+    dc = draft_context
+    return (f"model pick (draft_context.model_pick): on: {picker['label']} {picker['model']} at https://{picker['host']}"
+            f"/chat/completions (key file found); a picture of hers whose style the hat index is not sure of is shown with its top "
+            f"{dc.PICK_TOP} hats' pictures, two requests in two orders ({dc.PICK_TIMEOUT_SEC:g} s each at most), "
+            f"{dc.PICK_MAX} pictures a job at most; a first guess for the operators, the gate holds the hat it names")
 
 
 def address_kind(host: str) -> str:
@@ -4198,10 +4258,12 @@ def prm_context(settings: dict, job: dict, meta: dict, workspace: Path, got: lis
     except Exception:
         pass
     cfg = platforms.config(settings) if platforms is not None else None
+    picker = model_picker(settings)                      # (模型比图; None: off, or on and not usable: as before)
     return draft_context.build(platforms, cfg, draft_context.options(settings), workspace=workspace, job=job, meta=meta,
                                got=got, home=HOME_DIR, beat=beat, scrub=scrub_case,
                                catalog=platforms.load_catalog(workspace) if platforms is not None else None,
-                               pictures=pictures, **({"record": list(records)} if records else {}))
+                               pictures=pictures, **({"record": list(records)} if records else {}),
+                               **({"picker": picker} if picker else {}))
 
 
 # The mark of a draft (or a new preview) whose sample order this script checked.  v2 (2026-11-09): a colour never
@@ -5821,6 +5883,7 @@ def on_start(settings: dict, kinds: tuple) -> None:
         say_handcards(None)
     else:
         handcards_settings()                             # (says it: ``say_handcards``)
+    model_picker(settings)                               # (模型比图 on and not usable: one WARNING line says why)
 
 
 def setup_logging(name: str = "worker.log") -> None:
@@ -5928,6 +5991,7 @@ def main(argv: list[str] | None = None) -> int:
                     else f"{picture}: {why} (the index fails on its own picture: look at the hat index)"
                     if state == draft_context.CANARY_FAILED
                     else f"{picture or 'none'}: {why} (then a picture whose own run fails is never charged)"))
+            print(model_pick_line(settings))
         proxy = proxy_env()
         if proxy:
             print(f"prm jobs' proxy (from {claude_settings_path()}): "

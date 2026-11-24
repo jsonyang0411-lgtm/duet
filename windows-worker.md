@@ -60,6 +60,7 @@
 - 用记事本存这些文件没关系：开头带不带 BOM 都认。
 - Mac 的 config.json 里别的设置（`platforms` 的店铺号、`sample_site`、`draft_context`、`products_sync_hours`…）照抄，只改路径。
 - `prm_provider` 里可以再写一项 `"picture_hold"`（2026-11-23）：不写或 `"always"` 和以前一样，她发了图片或文件的草稿一律等你看过再发；`"unseen"`：只有她这次的图里有一张**没认出来**（或者发的是 pdf、表格这类不是图的文件）才等你。认出来是指帽子图库对这张图说「有把握」（要开着 `PRM_DRAFT_CONTEXT`），或者这台电脑从图上读出了至少 10 个字（要开着 `PRM_PICTURE_TEXT`）；都认出来时草稿照门槛、下班时段、自动模式走，提示里那一行改成「款式、颜色、编码只照对图结果和认出来的字说」。平台动作照旧一律等「执行」，别的等人规则照旧；转发的聊天记录里的图（`PRM_RECORD_PICTURES`）不算她发的，两种写法下都不让草稿等人。写错的值当 `"always"`，`--check` 那一行后面写着。先用 `"always"` 跑熟，再换成 `"unseen"`。
+- `draft_context` 里可以写 `"model_pick": true`（模型比图，2026-11-24，默认 `false`）：帽子图库连款都没把握的她的图（「没把握」；款有把握、只是颜色没把握的不问），worker 拿 DeepSeek（同一个密钥，`prm_provider.small_model`，`https://api.deepseek.com/chat/completions`）把它和图库最像的 10 款的图放在一起比两次，两次选的同一款写在 `<photo_matches>` 那张图下面，当给你的第一猜测：写进寄样单的这一款照样被对图扣着（「模型比图挑的，图库没把握」），扣着的对图单上看过、点「对过图了」（或微信里「对过图 N」）才建。要 `prm_provider` 开着、`base_url` 是 `api.deepseek.com` 的、密钥文件读得了、venv 里有 Pillow，不然启动时日志一行 WARNING、`--check` 一行 `model pick (draft_context.model_pick): ON BUT NOT USED: …`；能用时是 `… on: DeepSeek deepseek-flash at https://api.deepseek.com/chat/completions (key file found); …`。每张没把握的图多 2 个请求、约 2 秒，一份草稿最多 4 张。不写或 `false` 时什么都不变。细节在 `tools/claude_relay/README.md` 的「模型比图」。
 
 ### 3. DeepSeek 的密钥文件
 
