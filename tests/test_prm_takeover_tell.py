@@ -189,32 +189,87 @@ def test_a_burst_is_one_line_with_its_count_and_once_per_takeover(clock, tmp_pat
         stop(b)
 
 
-def test_with_deal_commands_on_the_answer_is_the_command_and_it_works_as_today(clock, tmp_path):
-    """合作单指令 on: 「副驾驶 小美」.  Typed, it switches her deal back as the console does: her lines go with her next
-    message (no job at the takeover's end: a person switched it back)."""
+ANSWER_BACK = "恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿"
+
+
+def test_with_deal_commands_on_the_answer_is_the_command_and_it_brings_the_draft(clock, tmp_path):
+    """合作单指令 on: 「副驾驶 小美」.  Typed, it switches her deal back as the console does and drafts her unanswered
+    lines of the takeover at once: the job the takeover's end would have made (her lines the text, the operator's line in
+    ``meta.history``); the answer says so in one more clause; the takeover's end later makes nothing."""
     b = private(clock, tmp_path, prm_wechat_commands="on")
     try:
         hand(b)
         t0 = b.clock.now + 600
+        until = deal(b)["mode_until"]
         b.clock.now = t0
         her(b, SAID[0])
+        b.clock.now = t0 + 10
+        her(b, SAID[1])
         tick(b, tt.SETTLE_SEC + 1)
-        assert admin(b) == [line(1, t0, command=True)]
+        assert admin(b) == [line(2, t0 + 10, command=True)]
         run = b.prm.deal_commands.admin_command(f"副驾驶 {NAME}")
-        assert run is not None and run().endswith("恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿")
+        assert run is not None and run() == f"{NAME}：{ANSWER_BACK}；她接管期间说的 2 句这就起草"
         assert deal(b)["mode"] == "copilot"
-        b.clock.now = t0 + TAKEOVER + 60
+        [job] = jobs(b)
+        meta = meta_of(job)
+        assert job["chat_id"] == CREATOR
+        assert job["text"] == f"[{stamp(t0)}] {SAID[0]}\n[{stamp(t0 + 10)}] {SAID[1]}"
+        assert meta["history"] == [{"who": "operator", "text": f"[{stamp(t0 - 600)}] {HAND}"}]
+        assert "late" not in meta
+        assert b.prm.store.backlog(deal(b)["id"]) == []
+        b.clock.now = until + 60                                             # the takeover's old end: nothing left
         for _ in range(3):
             tick(b, 20)
-        assert jobs(b) == []                                                 # (switched back by a person: as today)
-        her(b, "那几号能寄")
-        [job] = jobs(b)
-        assert [h["text"] for h in meta_of(job)["history"]] == [f"[{stamp(t0 - 600)}] {HAND}",
-                                                               f"[{stamp(t0)}] {SAID[0]}"]
+        assert len(jobs(b)) == 1
+        assert not any(e["kind"] == "mode_expired" for e in b.prm.store.events(deal(b)["id"]))
     finally:
         stop(b)
 
 
+def test_the_command_with_no_lines_waiting_answers_as_before_and_drafts_nothing(clock, tmp_path):
+    b = private(clock, tmp_path, prm_wechat_commands="on")
+    try:
+        hand(b)
+        tick(b, 60)
+        run = b.prm.deal_commands.admin_command(f"副驾驶 {NAME}")
+        assert run() == f"{NAME}：{ANSWER_BACK}"
+        assert deal(b)["mode"] == "copilot" and jobs(b) == []
+    finally:
+        stop(b)
+
+
+def test_the_command_after_a_hand_answer_answers_as_before_and_drafts_nothing(clock, tmp_path):
+    b = private(clock, tmp_path, prm_wechat_commands="on")
+    try:
+        hand(b)
+        b.clock.now += 30
+        her(b, SAID[0])
+        b.clock.now += 30
+        hand(b, "好的稍等哈")                                                # answered by hand after her line
+        run = b.prm.deal_commands.admin_command(f"副驾驶 {NAME}")
+        assert run() == f"{NAME}：{ANSWER_BACK}"
+        assert jobs(b) == []
+        assert len(b.prm.store.backlog(deal(b)["id"])) == 3                  # (they go with her next message)
+    finally:
+        stop(b)
+
+
+def test_switched_off_the_command_answers_and_does_as_before(clock, tmp_path):
+    b = private(clock, tmp_path, on=False, prm_wechat_commands="on")
+    try:
+        hand(b)
+        b.clock.now += 30
+        her(b, SAID[0])
+        run = b.prm.deal_commands.admin_command(f"副驾驶 {NAME}")
+        assert run() == f"{NAME}：{ANSWER_BACK}"
+        assert jobs(b) == []
+        result = b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "copilot"})
+        assert result == {"ok": True}                                        # (the console's answer as before)
+        her(b, "那几号能寄")                                                 # her next message hears them, as before
+        [job] = jobs(b)
+        assert [h["who"] for h in meta_of(job)["history"]] == ["operator", "creator"]
+    finally:
+        stop(b)
 def test_a_name_shown_masked_points_to_the_console_and_never_carries_the_number(clock, tmp_path):
     b = private(clock, tmp_path, name="小美13800001111", prm_wechat_commands="on")
     try:
@@ -288,7 +343,8 @@ def test_a_new_takeover_after_the_deal_went_back_to_copilot_is_told_again(clock,
         b.clock.now += 30
         her(b, SAID[1])
         tick(b, tt.SETTLE_SEC + 1)
-        assert admin(b)[1:] == [line(2, t0 + tt.SETTLE_SEC + 1 + 20 + 30)]   # her unanswered lines, both rounds'
+        assert len(jobs(b)) == 1                                             # (the switch back drafted the first)
+        assert admin(b)[1:] == [line(1, t0 + tt.SETTLE_SEC + 1 + 20 + 30)]   # her line of this round
     finally:
         stop(b)
 
@@ -396,24 +452,31 @@ def test_no_draft_when_a_person_answered_her_after_her_last_line(clock, tmp_path
         stop(b)
 
 
-def test_no_draft_when_a_person_switched_her_deal_back_to_copilot(clock, tmp_path):
+def test_the_consoles_switch_back_drafts_her_lines_at_once(clock, tmp_path):
+    """The console's 恢复副驾驶 (``deal_action`` mode copilot): the same job at once, nothing new said anywhere; the
+    takeover's end finds nothing left."""
     b = private(clock, tmp_path)
     try:
         hand(b)
+        t0 = b.clock.now
         until = deal(b)["mode_until"]
         b.clock.now += 30
         her(b, SAID[0])
-        assert b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "copilot"})["ok"]   # 恢复副驾驶
+        before = list(b.texts)
+        result = b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "copilot"})   # 恢复副驾驶
+        assert result["ok"] is True
+        assert b.texts == before                                             # (nothing told anybody)
+        [job] = jobs(b)
+        assert job["text"] == f"[{stamp(t0 + 30)}] {SAID[0]}"
+        assert meta_of(job)["history"] == [{"who": "operator", "text": f"[{stamp(t0)}] {HAND}"}]
         b.clock.now = until + 1
         for _ in range(3):
             tick(b, 20)
-        assert jobs(b) == []
-        her(b, "那几号能寄")                                                 # as today: her next message hears them
-        [job] = jobs(b)
-        assert [h["who"] for h in meta_of(job)["history"]] == ["operator", "creator"]
+        assert len(jobs(b)) == 1
+        result = b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "copilot"})   # (again: copilot already)
+        assert result == {"ok": True} and len(jobs(b)) == 1
     finally:
         stop(b)
-
 
 def test_a_restart_in_the_middle_tells_once_and_drafts_once(clock, tmp_path):
     b = private(clock, tmp_path)

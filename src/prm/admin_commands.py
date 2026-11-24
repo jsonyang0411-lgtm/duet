@@ -25,7 +25,8 @@ answered in one short line, 「<她>：<what happened>」 or the refusal the act
   「备注 <达人> 清空」 clears it; 「备注 <达人> 撤销」 puts back the note this command replaced last (in memory,
   UNDO_SEC, once); 「备注 <达人>」 shows it;
 - 「接管 <达人>」 / 「副驾驶 <达人>」 (or 「恢复副驾驶 <达人>」): ``mode`` human (PRM_TAKEOVER_MIN, the console's 人工接管) /
-  copilot (its 恢复副驾驶; already copilot: nothing done);
+  copilot (its 恢复副驾驶; already copilot: nothing done; PRM_TAKEOVER_TELL on and her lines of the takeover unanswered:
+  they are drafted at once, the answer says so in one more clause, TAKEOVER_LINES_TEXT);
 - 「合作单 <达人>」: read only: the stage and the mode, the waybill and her latest sample order, where her drafts go and
   where what the bot starts itself goes and why (the sends' own decision, ``PrmService._reaching``: PRM_REACH_LAST_SPOKE
   may send it to the group where her side last spoke), a group of hers the scan linked that nobody confirmed (how to:
@@ -167,6 +168,9 @@ NO_UNDO_TEXT = f"没有能撤销的起草备注（只能撤销 {UNDO_SEC // 3600
 # 「备注 名字 <words that ask or hesitate>」 (the blank form): nothing written; {name} the name as typed (masked)
 QUESTION_TEXT = "这句像是在问话，没改备注：要写成备注请用冒号「备注 {name}：…」"
 QUESTION_CC = "；要问 Claude 请在前面加 cc"
+# 「副驾驶 名字」 while her lines of the takeover were unanswered (PRM_TAKEOVER_TELL on, PrmService._switched_back): the
+# answer's last clause, only when a job was made (else the answer is as before)
+TAKEOVER_LINES_TEXT = "；她接管期间说的 {count} 句这就起草"
 
 
 @dataclass(frozen=True)
@@ -781,7 +785,11 @@ class DealCommands:
         out = self._action("mode", {"deal_id": deal["id"], "mode": COPILOT})
         if not out.get("ok"):
             return self._refused(party, deal, out, "恢复副驾驶")
-        return "恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿"
+        said = "恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿"
+        lines = out.get("takeover_lines")             # (人工接管期间她说话时提醒管理员: her unanswered lines, drafted now)
+        if isinstance(lines, int) and not isinstance(lines, bool) and lines > 0:
+            said += TAKEOVER_LINES_TEXT.format(count=lines)
+        return said
 
     def _status(self, typed: Typed, party: dict, deal: dict) -> str:
         """「合作单」: read only (nothing changes, nothing recorded).  Drafts by their numbers as the review's notices

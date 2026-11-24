@@ -21,8 +21,7 @@ With the switch on:
    for lines read late (``late``: more than MAX_AGE_SEC after they were written; older ones are ``_missed`` and never
    come here), for a boss's lines (PRM_BOSS_ASKS), for WeChat's own lines (they are never recorded so).  The answer it
    offers is 「副驾驶 <称呼>」 while 合作单指令 is on and that name finds her (``DealCommands.finds``), else the console's
-   「恢复副驾驶」: switching back by hand is as before (her lines go with her next message, ``PrmService.sweep_takeover_ends``
-   makes no job for it).
+   「恢复副驾驶」.  Either answer brings the draft: a person's switch back drafts her unanswered lines at once (part 2).
 
 2. The draft at the end (``PrmService.sweep_takeover_ends``; helpers ``unanswered``, ``of_chat``, ``until_of``).  A takeover
    that ran out by the clock (seen within EXPIRY_LATE_SEC of its end: a bot that was stopped then leaves her lines to her
@@ -30,7 +29,10 @@ With the switch on:
    backlog after its latest ``operator_message``, no draft reply sent to that chat since the latest of them): one draft
    job, the same her next message would have made: her lines of the chat she wrote in last as the text, the rest of the
    backlog (the takeover's records) in ``meta.history``; from then on handled like any message of hers.  Once: the job
-   takes the backlog.  Not when a person switched the deal back to copilot (the console, 「副驾驶 <称呼>」): as before.
+   takes the backlog.  A person who switches the deal back to copilot from 人工接管 (the console's 恢复副驾驶, the admin's
+   「副驾驶 <称呼>」 / 「恢复副驾驶 <称呼>」) gets the same job at once (``PrmService._switched_back``, from ``deal_action``;
+   the command's answer then ends with ``admin_commands.TAKEOVER_LINES_TEXT``, the console's says nothing new), and the
+   end's sweep finds nothing left (a person's ``mode`` event, the backlog taken).
 
 3. The line goes through the queue of the bot's own lines for the admin's chat (BossGroups ``owe``, TAG: AUTO_TELL_MAX a
    round, one WeChat did not take tried again, kept across a restart while this switch is on, dropped at a start with it

@@ -6874,7 +6874,9 @@ class PrmService:
         (``three_party``: 「拉三方群」, 「先试一下」, 「建好了」, 「没建成」); ``draft_note`` {text} keeps the deal's 起草备注
         (``set_draft_note``); ``photo_confirm`` {packet, code} / ``photo_unconfirm`` {code} are 「对过图了」 and its
         「撤销」 (PRM_DRAFT_CONTEXT: ``photo_confirm``).  ``actor`` ``ADMIN_ACTOR``: 合作单指令's (src/prm/admin_commands.py,
-        the admin's typed 「做手卡 <达人>」 …): the same as the console's, the events say who."""
+        the admin's typed 「做手卡 <达人>」 …): the same as the console's, the events say who.  ``mode`` back to copilot from
+        人工接管 with PRM_TAKEOVER_TELL on: her unanswered lines of the takeover are drafted at once (``_switched_back``;
+        the answer's ``takeover_lines``: how many, when a job was made)."""
         if action == OPENING:
             return self.ask_opening(data.get("deal_id"), actor=actor)
         if action == HUOPAN:
@@ -6914,6 +6916,12 @@ class PrmService:
             before = None
         result = apply_deal_action(self._store, action, data, now=now, takeover_sec=self._takeover_sec, actor=actor,
                                    review=review, notice=notice, note=note, more=more)
+        if (result.get("ok") and action == "mode" and before is not None and self.takeover_tell.on
+                and str(data.get("mode") or "") == COPILOT and deals.effective_mode(before, now) == HUMAN):
+            # (人工接管期间她说话时提醒管理员: a person switched it back: her unanswered lines of the takeover are drafted now)
+            drafted = self._switched_back(int(before["id"]), now)
+            if drafted:
+                result["takeover_lines"] = drafted
         if result.get("ok") and action == "shipment" and result.get("packet"):
             self._aim(self._store.packet(int(result["packet"])))   # 老板拉的群: the shipping notice goes where she is
         if result.get("ok"):
@@ -8596,10 +8604,8 @@ class PrmService:
     def _takeover_ended(self, deal_id: int, now: float) -> bool:
         """``sweep_takeover_ends`` for one deal (under ``_handle_lock``: her messages wait): a takeover that ran out by the
         clock, seen at most EXPIRY_LATE_SEC after its end (later: a bot that was stopped then; her lines go with her next
-        message, as before, said once in the log), with lines of hers recorded and not answered (``unanswered``: none
-        after the operator's latest line; no reply draft sent to her chat since the newest of them): one draft job of
-        them (``_submit`` with ``recorded``: her lines of the chat she wrote in last; that chat a group no longer linked to
-        her: none).  True: a job was made."""
+        message, as before, said once in the log): her unanswered lines of it drafted (``_draft_takeover_lines``).  True:
+        a job was made."""
         with self._handle_lock:
             deal = self._store.deal(deal_id)
             if deal is None or deal.get("purged_at"):
@@ -8613,7 +8619,7 @@ class PrmService:
             elif deal.get("mode") == COPILOT:
                 last = self._store.events(deal_id, limit=1, kinds=("mode", "mode_expired", "takeover"))
                 if not last or last[0]["kind"] != "mode_expired":
-                    return False                       # (a person switched it back, or never one)
+                    return False                       # (a person switched it back: ``_switched_back``; or never one)
                 ended = float(last[0]["at"])
                 until = takeover_tell.until_of(self._store.events(deal_id, limit=20, kinds=("mode", "takeover")))
                 if until is None:
@@ -8623,41 +8629,72 @@ class PrmService:
             party = self._store.party(deal["party_id"])
             if party is None or not party.get("active"):
                 return False
-            lines = takeover_tell.unanswered(self._store.backlog(deal_id))
-            if not lines:
-                return False
             if ended - until > takeover_tell.EXPIRY_LATE_SEC:
-                if (deal_id, until) not in self._ends_said:
+                lines = takeover_tell.unanswered(self._store.backlog(deal_id))
+                if lines and (deal_id, until) not in self._ends_said:
                     self._ends_said.add((deal_id, until))
                     logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out %.0f min before it was seen (the bot was "
                                 "not running); her %d line(s) go with her next message", deal_id, (ended - until) / 60,
                                 len(lines))
                 return False
-            if (any("chat" not in (ev.get("detail") or {}) for ev in lines)
-                    and self.boss_groups.party_has_group(party["id"])):
-                # (recorded before the switch was on, by a creator with a group: where she said them is not known)
-                if (deal_id, until) not in self._ends_said:
-                    self._ends_said.add((deal_id, until))
-                    logger.info("PRM: 人工接管提醒: deal %d: her lines from before the switch was on may be in a group; "
-                                "they go with her next message", deal_id)
-                return False
-            chat, mine = takeover_tell.of_chat(lines, party["wxid"])
-            newest = max(float(ev["at"]) for ev in mine)
-            if any(p.get("job_id") is not None for p in self._store.sent_since(chat, newest)):
-                return False                           # (a person sent her a reply since: answered)
-            row = None
-            if chat != party["wxid"]:
-                row = self.boss_groups.linked(chat)
-                if row is None or int(row.get("party_id") or 0) != int(party["id"]):
-                    logger.info("PRM: 人工接管提醒: deal %d: her lines are in a group no longer linked to her; not "
-                                "drafted", deal_id)
-                    return False
-            side = any(HER_SIDE_MARK in str((ev.get("detail") or {}).get("text") or "") for ev in mine)
-            self._submit(party, chat, None, (), max(map(takeover_tell.written, mine)), 0.0, False, now, group=row,
-                         side=side, recorded=tuple(mine))
-        logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out with %d line(s) of hers unanswered; drafted",
-                    deal_id, len(mine))
-        return True
+            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, until))
+        if drafted:
+            logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out with %d line(s) of hers unanswered; drafted",
+                        deal_id, drafted)
+        return bool(drafted)
+
+    def _switched_back(self, deal_id: int, now: float) -> int:
+        """人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on; ``deal_action``): a person switched the deal back to copilot
+        while it was in 人工接管 (the console's 恢复副驾驶, the admin's 「副驾驶 <称呼>」 / 「恢复副驾驶 <称呼>」): her unanswered
+        lines of the takeover are drafted at once, the job the takeover's end would have made (``_draft_takeover_lines``;
+        the end's sweep then finds a person's ``mode`` event, and nothing left).  Returns how many of her lines the job
+        has (0: none: no such lines, she was answered by hand after them, …)."""
+        with self._handle_lock:
+            deal = self._store.deal(deal_id)
+            if deal is None or deal.get("purged_at") or deal.get("mode") != COPILOT:
+                return 0
+            party = self._store.party(deal["party_id"])
+            if party is None or not party.get("active"):
+                return 0
+            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, "back"))
+        if drafted:
+            logger.info("PRM: 人工接管提醒: deal %d was switched back to copilot by a person with %d line(s) of hers "
+                        "unanswered; drafted", deal_id, drafted)
+        return drafted
+
+    def _draft_takeover_lines(self, deal: dict, party: dict, now: float, said_key) -> int:
+        """(under ``_handle_lock``; the deal copilot again) her lines recorded in a takeover and not answered
+        (``unanswered``: none after the operator's latest line; no reply draft sent to her chat since the newest of them):
+        one draft job of them (``_submit`` with ``recorded``: her lines of the chat she wrote in last; that chat a group no
+        longer linked to her: none).  Lines recorded before the switch was on (no ``chat`` kept) of a creator with a group:
+        none (where she said them is not known; ``said_key`` says so once in the log).  Returns how many lines the job
+        has, 0 for no job."""
+        deal_id = int(deal["id"])
+        lines = takeover_tell.unanswered(self._store.backlog(deal_id))
+        if not lines:
+            return 0
+        if (any("chat" not in (ev.get("detail") or {}) for ev in lines)
+                and self.boss_groups.party_has_group(party["id"])):
+            if said_key not in self._ends_said:
+                self._ends_said.add(said_key)
+                logger.info("PRM: 人工接管提醒: deal %d: her lines from before the switch was on may be in a group; they "
+                            "go with her next message", deal_id)
+            return 0
+        chat, mine = takeover_tell.of_chat(lines, party["wxid"])
+        newest = max(float(ev["at"]) for ev in mine)
+        if any(p.get("job_id") is not None for p in self._store.sent_since(chat, newest)):
+            return 0                                   # (a person sent her a reply since: answered)
+        row = None
+        if chat != party["wxid"]:
+            row = self.boss_groups.linked(chat)
+            if row is None or int(row.get("party_id") or 0) != int(party["id"]):
+                logger.info("PRM: 人工接管提醒: deal %d: her lines are in a group no longer linked to her; not drafted",
+                            deal_id)
+                return 0
+        side = any(HER_SIDE_MARK in str((ev.get("detail") or {}).get("text") or "") for ev in mine)
+        self._submit(party, chat, None, (), max(map(takeover_tell.written, mine)), 0.0, False, now, group=row,
+                     side=side, recorded=tuple(mine))
+        return len(mine)
 
     def sweep_owed_steps(self) -> int:
         """The 专属佣金 (and 专属链接) steps owed (the step came up while a person had the deal, or the creator was off
