@@ -7147,8 +7147,9 @@ class PrmService:
         if any(j.get("kind") == PRM and str(j.get("text") or "").strip() and not job_meta(j).get("op")
                for j in self._relay.store.recent(chat, limit=20)):
             return "她已经在群里说过话了：她的话会自己起草，不用开场白"
-        if any(p["chat_id"] == chat and p["id"] not in ignore
+        if any(p["chat_id"] == chat and p["id"] not in ignore and not (p.get("meta") or {}).get(boss_dm.SHIP_META)
                for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
+            # (PRM_BOSS_DM: her 寄样已安排 waiting there is no reason: the 开场白 is told of it, ``opening_meta``)
             return "「待审批」里已经有群里的草稿"
         return ""
 

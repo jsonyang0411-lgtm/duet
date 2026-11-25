@@ -521,3 +521,84 @@ def test_her_messages_never_put_it_out_of_date_and_it_never_joins_her_jobs(clock
                                   reason="kb/x.md"))
     assert b.prm.store.packet(packet["id"])["status"] == PENDING
     assert b.prm.store.packet_for_job(her_job["id"])["status"] == PENDING
+
+
+# ── the real WCDB backend ────────────────────────────────────────────────────
+
+def test_the_real_backend_reads_his_chat_says_the_ack_there_and_never_routes_it(tmp_path, monkeypatch):
+    """test_boss_groups_e2e's World (the real WcdbBackend over the fake WeChat 4 database, the real router): the boss
+    forwards a 聊天记录 (her card's screenshot in it, in HIS chat's attach folder) and writes his line; the sweep reads
+    his chat (read-only: the poll loop never hands it on), the ack is typed into his chat and read back as ours (no
+    operator's line), the job carries her 小红书号 read off the picture and the picture as a file; his lines that reach
+    the route once the bot has sent to his chat end in silence."""
+    import io
+
+    from PIL import Image
+
+    from test_boss_groups_e2e import BOSS as BOSS_WXID, BOSS_NAME, World
+    from test_chat_peek import record_msg, recordinfo
+    from test_chat_peek_records import md5, pic_item, put, text_item
+
+    from src.wechat import wcdb_backend
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(wcdb_backend, "VERIFY_PAUSE_SEC", 0)
+    world = World(tmp_path)
+    try:
+        run = world.run(wechat_data_dir=str(tmp_path / "wechat"), prm_boss_dm="on")
+        ocr = OcrBy(page=CARD)                                   # (the record's one picture is her card)
+        run.prm.picture_text = P.PictureText(ocr)
+        run.prm.boss_dm.sweep(world.clock.now)                   # (the baseline)
+        world.clock.now += 120
+        shot = io.BytesIO()
+        Image.new("RGB", (600, 1200), (230, 230, 230)).save(shot, "JPEG")
+        data = shot.getvalue()
+        at = world.clock.now - 60
+        info = recordinfo("群聊的聊天记录", [text_item("商务小王", "就这几款"), pic_item(name="商务小王", full=data)])
+        world.db.say(BOSS_WXID, BOSS_WXID, record_msg(info), at, local_type=49)
+        put(tmp_path, BOSS_WXID, "{m}/Img", f"{md5(data)}.jpg", data, at)
+        world.db.say(BOSS_WXID, BOSS_WXID, "按图给她建寄样单", at + 30)
+        run.poll()
+        run.prm.boss_dm.sweep(world.clock.now)
+        assert world.window.typed == [(BOSS_NAME, "好的老板")]
+        world.clock.now += D.SETTLE_SEC + 1
+        run.prm.boss_dm.sweep(world.clock.now)
+        [job] = [j for j in world.jobs() if j["chat_id"] == BOSS_WXID]
+        meta = json.loads(job["meta"])
+        assert meta[premise.KEY] == [{"kind": "xhs", "no": XHS, "source": "picture"}]
+        assert job["text"].startswith(D.MARK) and "按图给她建寄样单" in job["text"] and BOSS_NAME not in job["text"]
+        assert [p["by"] for p in meta[record_files.KEY]] == [D.BY_RECORD]
+        [entry] = run.prm.boss_dm.status()["asks"].values()
+        assert isinstance(entry["ack"], float)                   # (said once)
+        ours = D.our_lines(run.backend.chat_lines(BOSS_WXID, last=10)["lines"])
+        assert [o["text"] for o in ours] == ["好的老板"]
+        assert not run.prm.boss_dm._by_hand_after(BOSS_WXID, ours, at)    # (read back: the bot's own line)
+        # (the ack made the poll loop read his chat from then on, as any chat the bot sends to: his lines reach the
+        # route and end in silence there, no task, no reply, no draft of a creator's)
+        run.poll()
+        run.poll()
+        world.clock.now += 600
+        run.prm.boss_dm.sweep(world.clock.now)
+        run.tick()
+        assert {m["chat_id"] for m in run.routed} <= {BOSS_WXID}
+        assert [j["chat_id"] for j in world.jobs()] == [BOSS_WXID]
+        assert world.window.typed == [(BOSS_NAME, "好的老板")]
+    finally:
+        world.stop()
+
+
+def test_the_wechat_review_notice_says_the_reply_goes_to_him(clock, tmp_path, made):
+    """微信里审批草稿: the notice of such a draft says it goes to the boss's private chat, why it waits, and his words
+    (never 「她：」)."""
+    b = setup(clock, tmp_path, prm_wechat_review="on")
+    made(b)
+    first_look(b)
+    real_case(b, tmp_path, at=b.clock.now - 60)
+    look(b)
+    settle(b)
+    _, packet = drafted(b)
+    text = b.prm.wechat_review.notification_text(b.prm.store.packet(packet["id"]))
+    lines = text.split("\n")
+    assert lines[0] == f"#{packet['id']} 草稿 · 小美 · 发给老板（他的私聊，不是她的）"
+    assert f"（{D.HELD}）" in lines and any(x.startswith("老板：") for x in lines)
+    assert not any(x.startswith("她：") for x in lines) and XHS not in text
