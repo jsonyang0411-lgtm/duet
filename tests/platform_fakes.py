@@ -523,7 +523,8 @@ def xhs_group_view(group, name, status, items, *, raw=False, buyers=(XHS_BUYER,)
            "itemCount": sum(1 for _, s in rows if s != 4),
            "items": [{"planId": plan_row_id(n), "itemId": i, "itemName": "测试帽子", "ratePercent": "25.0",
                       "rateBasisPoints": 2500, "status": s, "statusLabel": "推广中",
-                      **({"coupons": coupons.get(i)} if coupons is not None else {})}
+                      **({"coupons": coupons.get(i), "hasSellingPoint": False, "hasContract": False, "buyable": True}
+                         if coupons is not None else {})}
                      for n, (i, s) in enumerate(rows)], "problems": []}
     if raw:
         out["raw"] = {"group": {"group_id": group}, "buyerIds": list(buyers), "inviteCode": code}
@@ -538,19 +539,34 @@ def plan_row_id(n: int) -> str:
 
 
 # ── 小红书 直播价券 (the 口令's 买手专属券: `xhs item`, `xhs api … batch-create-coupons`, `xhs coupons`) ─────────────
-# The shapes the brief of 2026-11-25 gives (key names as it says them); every name, number and id is invented.
+# The key names and shapes as real answers of 2026-11-25 had them (the coordinator ran them on the operator's machine);
+# every name, number and id is invented.
 
-def xhs_item_prices(*items) -> dict:
-    """What ``xhs item --item-id=a,b --raw`` prints: ``items`` are ``(item id, min 分, max 分, buyable)``."""
-    return {"items": [{"item": {"id": i, "name": "测试帽子", "min_price": low, "max_price": high, "buyable": buyable},
-                       "skus": [{"id": "sku" + i[-6:], "price": low}]} for i, low, high, buyable in items]}
+def xhs_item_prices(*items, not_found=()) -> dict:
+    """What ``xhs item --item-id=a,b --raw`` prints: ``items`` are ``(item id, min 分, max 分, buyable[, item_name])``;
+    inside ``item`` the id is ``item_id`` and the title ``item_name`` (no ``id`` / ``name`` / ``title``); ids it did not
+    find in ``notFound``."""
+    rows = []
+    for i, low, high, buyable, *name in items:
+        title = name[0] if name else "测试帽子"
+        rows.append({"item": {"item_id": i, "item_name": title, "item_name_with_brand_name": f"测试品牌 {title}",
+                              "min_price": low, "max_price": high, "buyable": buyable},
+                     "skus": [{"sku_id": "sku" + i[-6:], "price": low}]})
+    return {"site": "ark", "notFound": list(not_found), "items": rows}
 
 
-def xhs_api_answer(*, http=200, code=0, success=True, msg="ok", ok=None, risk=False, login=True, executed=True) -> dict:
-    """What ``xhs api --path … --method POST --body-file … --execute`` prints (exit 0: the platform answered)."""
+def xhs_api_answer(*, http=200, code=0, success=True, msg="ok", ok=None, risk=False, login=False, executed=True) -> dict:
+    """What ``xhs api --path … --method POST --body-file … --execute`` prints (exit 0: the platform answered).  The
+    envelope's ``login`` / ``riskControl`` are true only when the answer is a login / risk-control page: false on a
+    normal answer (the real success has ``"login": false``)."""
     ok = (http == 200 and code == 0 and success) if ok is None else ok
-    return {"executed": executed, "httpStatus": http,
-            "envelope": {"ok": ok, "code": code, "success": success, "riskControl": risk, "login": login},
+    return {"executed": executed, "site": "ark", "method": "POST",
+            "url": "https://ark.xiaohongshu.com/api/edith/distribution/plans/batch-create-coupons",
+            "wire": {"path": "/api/edith/distribution/plans/batch-create-coupons"}, "signedWith": {"kind": "page"},
+            "httpStatus": http, "finalUrl": "https://ark.xiaohongshu.com/api/edith/distribution/plans/batch-create-coupons",
+            "contentType": "application/json; charset=utf-8",
+            "envelope": {"code": code, "success": success, "message": msg, "ok": ok, "innerOk": None, "login": login,
+                         "riskControl": risk},
             "response": {"code": code, "success": success, "msg": msg}}
 
 
@@ -565,8 +581,12 @@ def xhs_coupon(item, threshold, discount, *, coupon_name, name="", status=2, sta
             "claim_limit": {"claim_amount_info": {"total_stock": stock}}}
 
 
-def xhs_coupons(*rows) -> dict:
-    return {"coupons": list(rows)}
+def xhs_coupons(*rows, complete=True) -> dict:
+    """What ``xhs coupons --channel=57 --name=<text> --all --raw`` prints (the platform filtered ``--name`` on the
+    activity name)."""
+    return {"complete": complete, "coupons": list(rows), "total": len(rows), "filters": {"channel": 57},
+            "filtersChecked": ["activity_name or template_name contains the text"], "pages": 1, "problems": [],
+            "read": len(rows), "site": "ark", "stop": None, "units": {"amounts": "fen"}}
 
 
 def xhs_plan_made(name, items, outcome="VERIFIED_SUCCESS", target=XHS_GROUP) -> dict:

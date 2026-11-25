@@ -185,7 +185,7 @@ def her_plan(coupons, items=(XHS_ITEM, XHS_ITEM2, XHS_ITEM3), *more):
 
 def test_her_plan_gets_only_the_coupons_it_lacks(node, cfg):
     node.rules([*her_plan({XHS_ITEM: 1, XHS_ITEM2: None, XHS_ITEM3: 0}),
-                rule(["coupons", "--channel=57", f"--name={CNAME}", "--raw"], xhs_coupons(coupon(XHS_ITEM, 39900, 4000, N1))),
+                rule(["coupons", "--channel=57", f"--name={NICK}", "--all", "--raw"], xhs_coupons(coupon(XHS_ITEM, 39900, 4000, N1))),
                 prices((XHS_ITEM2, 35900, 35900, True), (XHS_ITEM3, 19900, 19900, True))])
     block = preview(cfg)
     assert block["verdict"] == "ready", texts(block)
@@ -401,6 +401,126 @@ def test_the_code_not_read_leaves_the_coupons_alone(node, cfg, tmp_path):
     node.rules([rule([f"--group-id={XHS_GROUP}", "--raw"], {}, exit=77, stderr="[NOT_LOGGED_IN]\n")])
     out = execute(cfg, tmp_path, run=REPAIR)
     assert out["outcome"] == "FAILED" and creates(node) == [] and platforms.NO_COUPONS_YET in out["problems"]
+
+
+# ── the real answers (2026-11-25: run on the operator's machine, 15 coupons made by hand with this body) ─────────
+# Shapes as they came back; every name, number and id here is invented.
+
+REAL_OK = {"executed": True, "site": "ark", "method": "POST", "url": "https://ark.xiaohongshu.com/api/x", "wire": {},
+           "signedWith": {}, "httpStatus": 200, "finalUrl": "https://ark.xiaohongshu.com/api/x",
+           "contentType": "application/json; charset=utf-8",
+           "envelope": {"code": 0, "success": True, "message": "ok", "ok": True, "innerOk": None, "login": False,
+                        "riskControl": False},
+           "response": {"code": 0, "success": True, "msg": "ok"}}
+
+
+def api_run(exit_code=0):
+    return platforms.CliRun(["node", "bin/xhs.mjs", "api"], exit_code, "", "", 1.0)
+
+
+def test_a_normal_answer_says_login_false_and_stops_nothing():
+    """``envelope.login`` is true only on a login page: false (or missing) on every normal answer."""
+    assert platforms._coupon_answer(api_run(), REAL_OK) == ("ok", "", False)
+    bare = {**REAL_OK, "envelope": {k: v for k, v in REAL_OK["envelope"].items() if k not in ("login", "riskControl")}}
+    assert platforms._coupon_answer(api_run(), bare) == ("ok", "", False)
+    gone = {**REAL_OK, "envelope": {**REAL_OK["envelope"], "ok": False, "login": True, "code": -100, "success": False},
+            "response": {"code": -100, "success": False, "msg": "登录已过期"}}
+    assert platforms._coupon_answer(api_run(), gone) == ("refused", "千帆登录失效", True)
+    risk = {**REAL_OK, "envelope": {**REAL_OK["envelope"], "ok": False, "riskControl": True, "success": False},
+            "response": {"code": 300013, "success": False, "msg": "需要滑块验证"}}
+    kind, why, stop = platforms._coupon_answer(api_run(), risk)
+    assert kind == "refused" and stop and "风控" in why
+
+
+def test_after_a_real_success_the_next_items_are_sent_too(node, cfg, tmp_path):
+    three = [*SPEC2["make"], {"item_id": XHS_ITEM3, "price": 19900, "discount": 2000, "name": N3}]
+    run = {**RUN_C, "items": [*RUN_C["items"], {"item_id": XHS_ITEM3, "rate": "25"}], "coupons": {**SPEC2, "make": three}}
+    items = (XHS_ITEM, XHS_ITEM2, XHS_ITEM3)
+    node.rules(made_plan({}, {i: 1 for i in items},
+                         [coupon(XHS_ITEM, 39900, 4000, N1), coupon(XHS_ITEM2, 35900, 3600, N2),
+                          coupon(XHS_ITEM3, 19900, 2000, N3)], [("", REAL_OK, 0)], items=items))
+    out = execute(cfg, tmp_path, run=run)
+    assert len(creates(node)) == 3 and out["outcome"] == "VERIFIED_SUCCESS", out
+    assert "千帆登录失效" not in json.dumps(out, ensure_ascii=False)
+
+
+REAL_ITEMS = {"site": "ark", "notFound": [XHS_ITEM3], "items": [
+    {"item": {"item_id": XHS_ITEM, "item_name": "测试羊毛贝雷帽 复古款", "item_name_with_brand_name": "测试牌 测试羊毛贝雷帽 复古款",
+              "min_price": 39900, "max_price": 39900, "buyable": True}, "skus": [{"sku_id": "s1", "price": 39900}]},
+    {"item": {"item_id": XHS_ITEM2, "item_name": "测试小众药盒帽", "item_name_with_brand_name": "测试牌 测试小众药盒帽",
+              "min_price": 32900, "max_price": 35900, "buyable": False}, "skus": []}]}
+
+
+def test_the_item_answer_names_an_item_by_item_name_and_not_found_gives_no_price():
+    got = platforms._item_entries(REAL_ITEMS, [XHS_ITEM, XHS_ITEM2, XHS_ITEM3])
+    assert got[XHS_ITEM] == {"min": 39900, "max": 39900, "buyable": True, "title": "测试羊毛贝雷帽 复古款"}
+    assert got[XHS_ITEM2] == {"min": 32900, "max": 35900, "buyable": False, "title": "测试小众药盒帽"}
+    assert got[XHS_ITEM3]["min"] is None and got[XHS_ITEM3]["gone"]
+    branded = {"items": [{"item": {"item_id": XHS_ITEM, "item_name_with_brand_name": "测试牌 测试渔夫帽", "min_price": 100,
+                                   "buyable": True}}]}
+    assert platforms._item_entries(branded, [XHS_ITEM])[XHS_ITEM]["title"] == "测试牌 测试渔夫帽"
+
+
+def test_a_coupon_name_comes_from_the_items_own_name_when_the_catalogue_has_none(node, cfg):
+    cat = xhs_catalog()
+    cat["platforms"]["xhs"]["items"][2]["title"] = ""                            # (the third: in her plan, not her samples)
+    node.rules([*her_plan({XHS_ITEM: 1, XHS_ITEM2: None, XHS_ITEM3: None}),
+                rule(["coupons", "--channel=57"], xhs_coupons()),
+                rule(["item", f"--item-id={XHS_ITEM2},{XHS_ITEM3}", "--raw"],
+                     xhs_item_prices((XHS_ITEM3, 19900, 19900, True, "测试渔夫帽 夏季"), not_found=[XHS_ITEM2]))])
+    block = platforms.preview(ASK, cfg, catalog=cat, context={"party_id": 7, "coupons": True, "now": NOW})
+    spec = block["run"]["coupons"]
+    assert spec["make"] == [{"item_id": XHS_ITEM3, "price": 19900, "discount": 2000, "name": N3}]
+    assert spec["skip"] == [{"item_id": XHS_ITEM2, "why": "读不到这款现在的售价（千帆说找不到这个商品：notFound）：不建券"}]
+    assert "测试渔夫帽 夏季" in facts(block)["券 1"]
+
+
+def test_her_coupons_are_searched_by_her_nickname_the_start_of_the_activity_names(node, cfg):
+    node.rules([*her_plan({XHS_ITEM: None, XHS_ITEM2: None}, (XHS_ITEM, XHS_ITEM2)),
+                rule(["coupons", "--channel=57"], xhs_coupons()),
+                prices((XHS_ITEM, 39900, 39900, True), (XHS_ITEM2, 35900, 35900, True))])
+    preview(cfg)
+    (listing,) = argvs(node, "coupons")
+    assert listing[1:] == ["coupons", "--channel=57", f"--name={NICK}", "--all", "--raw"]
+    assert not argvs(node, f"--name={CNAME}")
+
+
+def test_a_listing_not_read_whole_stops_a_preview_that_would_make_one(node, cfg):
+    node.rules([*her_plan({XHS_ITEM: None, XHS_ITEM2: None}, (XHS_ITEM, XHS_ITEM2)),
+                rule(["coupons", "--channel=57"], xhs_coupons(complete=False))])
+    block = preview(cfg)
+    assert block["verdict"] == "error" and "没读完整" in texts(block) and block["run"] == {}
+
+
+OTHER = xhs_coupon(XHS_ITEM, 39900, 4000, coupon_name="测试买手呀专属券", name="测试买手呀-贝雷帽-9折", start=START, end=END,
+                   tid="T9")                                                    # (another buyer: her name holds our text)
+
+
+def test_another_buyers_coupon_on_the_same_item_is_never_taken_for_hers(node, cfg, tmp_path):
+    node.rules(made_plan({XHS_ITEM: None}, {XHS_ITEM: 1}, [OTHER], [("", REAL_OK, 0)], items=(XHS_ITEM,),
+                         listed_before=[]))
+    out = execute(cfg, tmp_path, run=REPAIR)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and "live_price" not in out["created"]
+    assert "券列表里没找到这一张" in " ".join(out["steps"][-2]["problems"])
+    node.rules(made_plan({XHS_ITEM: None}, {XHS_ITEM: 1}, [OTHER, coupon(XHS_ITEM, 39900, 4000, N1)], [("", REAL_OK, 0)],
+                         items=(XHS_ITEM,), listed_before=[]))
+    out = execute(cfg, tmp_path, run=REPAIR, key="c" * 32)
+    assert out["outcome"] == "VERIFIED_SUCCESS" and out["created"]["live_price"] == "359"
+    node.rules(made_plan({XHS_ITEM: None}, {XHS_ITEM: 1}, [], [("", REAL_OK, 0)], items=(XHS_ITEM,), listed_before=[]))
+    out = execute(cfg, tmp_path, run=REPAIR, key="d" * 32)                        # (an empty listing after a good create)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and "live_price" not in out["created"]
+
+
+def test_the_bosss_hand_made_coupon_counts_by_the_plan_and_is_never_looked_for_by_name(node, cfg, tmp_path):
+    boss = xhs_coupon(XHS_ITEM, 39900, 4000, coupon_name="老板的券", name="双12直播价", status=3, start=START, end=END)
+    run = {**REPAIR, "coupons": {**REPAIR["coupons"], "make": [], "have": [XHS_ITEM]}}
+    node.rules(made_plan({XHS_ITEM: 1}, {XHS_ITEM: 1}, [boss], [], items=(XHS_ITEM,)))
+    out = execute(cfg, tmp_path, run=run)
+    assert out["outcome"] == "VERIFIED_SUCCESS" and creates(node) == [] and "live_price" not in out["created"]
+    assert "老板手建的名字不一样时找不到：直播价没核验" in out["steps"][-2]["facts"][0]["value"]
+    node.rules(made_plan({XHS_ITEM: 1}, {XHS_ITEM: 1}, [OTHER], [], items=(XHS_ITEM,)))
+    out = execute(cfg, tmp_path, run=run, key="a" * 32)                           # (another buyer's: never her price)
+    assert out["outcome"] == "VERIFIED_SUCCESS" and "live_price" not in out["created"]
 
 
 def test_the_coupons_run_on_the_macs_python_3_9():

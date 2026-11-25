@@ -4353,15 +4353,19 @@ def _int_of(value) -> Optional[int]:
 
 
 def _item_entries(data, ids: list) -> dict:
-    """``xhs item --item-id=a,b --raw``'s answer, by item: ``{id: {"min", "max" (分), "buyable", "title"}}``; an entry
-    whose id is not asked for, or a second one of an id (``"twice"``), gives no price."""
+    """``xhs item --item-id=a,b --raw``'s answer, by item: ``{id: {"min", "max" (分), "buyable", "title"}}``.  The real
+    answer (2026-11-25): ``{"site", "notFound": [ids], "items": [{"item": {"item_id", "item_name",
+    "item_name_with_brand_name", "min_price", "max_price", "buyable", …}, "skus": […]}]}``.  An entry whose id is not
+    asked for, a second one of an id (``"twice"``), or an id the answer lists in ``notFound`` (``"gone"``) gives no
+    price."""
     entries = []
     if isinstance(data, list):
         entries = data
     elif isinstance(data, dict):
         entries = next((data[k] for k in ("items", "results", "data") if isinstance(data.get(k), list)),
                        [data] if isinstance(data.get("item"), dict) else [])
-    out: dict = {}
+    gone = {str(i) for i in data.get("notFound") or [] if isinstance(i, (str, int))} if isinstance(data, dict) else set()
+    out: dict = {i: {"min": None, "max": None, "buyable": None, "title": "", "gone": True} for i in ids if i in gone}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -4370,7 +4374,7 @@ def _item_entries(data, ids: list) -> dict:
                                        entry.get("item_id"), entry.get("id")) if v not in (None, "")), "")
         if not ident and len(ids) == 1 and len(entries) == 1:
             ident = ids[0]
-        if ident not in ids:
+        if ident not in ids or ident in gone:
             continue
         if ident in out:
             out[ident] = {"min": None, "max": None, "buyable": None, "title": "", "twice": True}
@@ -4379,7 +4383,8 @@ def _item_entries(data, ids: list) -> dict:
         low = low if low is not None and low > 0 else None
         out[ident] = {"min": low, "max": high if high is not None and low is not None and high >= low else low,
                       "buyable": item.get("buyable") if isinstance(item.get("buyable"), bool) else None,
-                      "title": _clip(item.get("name") or item.get("title") or "", 60)}
+                      "title": _clip(item.get("item_name") or item.get("name") or item.get("title")
+                                     or item.get("item_name_with_brand_name") or "", 60)}
     return out
 
 
@@ -4416,10 +4421,13 @@ def _coupon_view(raw: dict) -> dict:
             "channel": basic.get("promotion_channel"), "items": items}
 
 
-def _coupon_listing(cfg: dict, run_one, step: dict, coupon_name: str) -> Optional[list]:
-    """Her 买手专属券 (`xhs coupons --channel=57 --name=<昵称>专属券 --raw`, read only), as ``_coupon_view``s, run as part of
-    ``step``; None when not read (``step`` says why).  The step keeps how many and of which items, no other buyer's."""
-    run = run_one([cfg["node"], CLI_FILES["xhs"], "coupons", f"--channel={COUPON_CHANNEL}", f"--name={coupon_name}",
+def _coupon_listing(cfg: dict, run_one, step: dict, nick: str) -> Optional[list]:
+    """Her 买手专属券 (`xhs coupons --channel=57 --name=<昵称> --all --raw`, read only), as ``_coupon_view``s, run as part
+    of ``step``; None when not read, or not read whole (``complete`` false: ``step`` says why).  The platform filters
+    ``--name`` on the ACTIVITY name only (real tries, 2026-11-25: 「<昵称>专属券」, the template name, gives nothing), so
+    the search is her nickname, the start of every activity name this module gives (「<昵称>-<短名>-9折」); the boss's
+    hand-made coupons have other names and are not found so (her plan's ``coupons`` count is what says she has one)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "coupons", f"--channel={COUPON_CHANNEL}", f"--name={nick}", "--all",
                    "--raw"], "xhs", False)
     _note_run(step, run)
     data = parse_json(run.stdout)
@@ -4427,12 +4435,21 @@ def _coupon_listing(cfg: dict, run_one, step: dict, coupon_name: str) -> Optiona
     if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
         _read_failed(step, run, data, "她的买手专属券没读成")
         return None
+    if data.get("complete") is False:
+        _read_failed(step, run, data, "她的买手专属券没读完整")
+        step["problems"][-1] = "她的买手专属券没读完整（complete 是 false）：不知道哪几张在，先不下结论"
+        return None
     return [_coupon_view(c) for c in rows if isinstance(c, dict)]
 
 
-def _coupon_of(listed, item: str, names=None) -> Optional[dict]:
-    """The coupon of ``listed`` for this item (one of ``names`` when given), 领取中 first; None when there is none."""
-    found = [c for c in listed or [] if item in c["items"] and (names is None or c["names"] & set(names))]
+def _coupon_of(listed, item: str, names=(), prefix: str = "") -> Optional[dict]:
+    """The coupon of ``listed`` for this item (``use_limit.product_use_limit.item_id``) that is hers by its names: its
+    template or activity name one of ``names``, or (``prefix``, 「<昵称>-」) its activity name starting with it; 领取中
+    first; None when there is none.  Never by the item alone: the search finds any coupon whose activity name holds the
+    text, another buyer's on the same item too."""
+    wanted = set(names or ())
+    found = [c for c in listed or [] if item in c["items"]
+             and (c["names"] & wanted or (prefix and any(n.startswith(prefix) for n in c["names"])))]
     found.sort(key=lambda c: c["status"] != COUPON_LIVE_STATUS)
     return found[0] if found else None
 
@@ -4506,7 +4523,7 @@ def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tai
     if rows is not None:                         # her plan already: her coupons as they are (one not counted: not made)
         step = _note_step("coupon_list")
         block["steps"].append(step)
-        listed = _coupon_listing(cfg, run_one, step, coupon_name)
+        listed = _coupon_listing(cfg, run_one, step, nick)
         if listed is None and need:
             return None
         if listed is None:                       # (nothing to make: only what the read-back will say is not seen now)
@@ -4515,9 +4532,9 @@ def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tai
             step["facts"].append(_fact("她已有的券", f"没读到（{_clip(why, 200)}）：执行时会再读"))
         else:
             step["verdict"] = "ready"
-            step["raw"] = f"读到 {len(listed)} 张名字是「{coupon_name}」的买手专属券"
+            step["raw"] = f"按活动名「{nick}」读到 {len(listed)} 张买手专属券"
             for item in list(need):
-                found = _coupon_of(listed, item, {coupon_name})
+                found = _coupon_of(listed, item, {coupon_name}, f"{nick}-")
                 if _coupon_live(found) is not None:
                     need.remove(item)
                     skip.append({"item_id": item, "why": f"券列表里这款已经有一张{_coupon_state(found)}，她的计划里却没算上："
@@ -4539,7 +4556,8 @@ def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tai
             listed_price = _amount((catalog_item(context.get("catalog"), "xhs", item) or {}).get("price"))
             amounts = coupon_amounts(price.get("min"), ratio)
             if price.get("twice") or price.get("min") is None:
-                why = "读不到这款现在的售价" + ("（读到两行）" if price.get("twice") else "")
+                why = "读不到这款现在的售价" + ("（读到两行）" if price.get("twice") else
+                                         "（千帆说找不到这个商品：notFound）" if price.get("gone") else "")
             elif price.get("buyable") is not True:
                 why = "千帆说这款现在不能买（buyable 不是 true）"
             elif amounts is None:
@@ -4591,10 +4609,11 @@ def _coupon_facts(block: dict, spec: dict, titles: dict, notes: dict, listed, co
     dead = []
     for item in have:
         n += 1
-        found = _coupon_of(listed, item) if listed is not None else None
+        found = _coupon_of(listed, item, {coupon_name}, f"{spec['nick']}-") if listed is not None else None
         if found is not None and _coupon_live(found) is None:
             dead.append(item)
-        state = _coupon_state(found) or "券列表里没找到，名字可能不是「" + coupon_name + "」"
+        state = (_coupon_state(found) or f"按活动名「{spec['nick']}」在券列表里没找到它：老板手建的券名字不一样时找不到，"
+                                         "执行后它的直播价不报")
         block["facts"].append(_fact(f"券 {n}", f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）：已经有券"
                                              f"（{state}），不动"))
     for entry in skip:
@@ -4683,9 +4702,11 @@ def _coupon_answer(run: CliRun, data) -> tuple:
     """``(kind, why, stop)`` of one batch-create-coupons run: "ok" (the platform said yes: HTTP 200, the envelope ok,
     code 0, success), "refused" (it said no, plainly), "not_sent" (the CLI sent nothing), "unclear" (sent, its answer
     not clean or none: a timeout, an HTTP 5xx, a 「timeout」 in the answer …); ``stop``: no more creates after it (login,
-    risk control, another account)."""
+    risk control, another account).  The envelope's ``login`` / ``riskControl`` say whether the answer is a login page /
+    a risk-control page (true: the session is gone / a check is asked for); false or missing on a normal answer (real
+    answers, 2026-11-25: ``"login": false`` with every success)."""
     envelope = data.get("envelope") if isinstance(data, dict) and isinstance(data.get("envelope"), dict) else {}
-    stop = run.exit_code in (76, 77, 79) or bool(envelope.get("riskControl")) or envelope.get("login") is False
+    stop = run.exit_code in (76, 77, 79) or envelope.get("riskControl") is True or envelope.get("login") is True
     if not isinstance(data, dict):
         if run.exit_code == 2 or (stop and not _may_have_sent(run)):
             return "not_sent", _exit_problem(run), stop
@@ -4700,9 +4721,9 @@ def _coupon_answer(run: CliRun, data) -> tuple:
     if (run.exit_code == 0 and http == 200 and envelope.get("ok") is True and response is not None
             and response.get("code") == 0 and response.get("success") is True):
         return "ok", "", stop
-    if envelope.get("riskControl"):
+    if envelope.get("riskControl") is True:
         return "refused", "平台要验证（风控）" + (f"：{msg}" if msg else ""), True
-    if envelope.get("login") is False:
+    if envelope.get("login") is True:
         return "refused", "千帆登录失效", True
     timeout = re.search(r"timeout|超时|timed out", msg, re.I)
     if (http == 200 and response is not None and not timeout
@@ -4760,7 +4781,7 @@ def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str
         return
     listed = None
     if existing and spec["make"]:
-        listed = _coupon_listing(cfg, run_one, read, coupon_name)
+        listed = _coupon_listing(cfg, run_one, read, nick)
         if listed is None:
             give_up("建之前读不到她已有的券（上一步写了为什么），一张券都没发，平台没有动券")
             return
@@ -4774,7 +4795,7 @@ def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str
             results[item] = ("FAILED", "读不到这款在计划里的券数或编号：没建")
         elif row["coupons"] >= 1:
             results[item] = ("there", "")          # (made by someone since the preview: left alone)
-        elif _coupon_live(_coupon_of(listed, item, {coupon_name})) is not None:
+        elif _coupon_live(_coupon_of(listed, item, {coupon_name}, f"{nick}-")) is not None:
             results[item] = ("STATE_CONFLICT", "券列表里这款已经有一张（预览以后建的？），她的计划里却没算上：没再建，请运营在千帆核对")
         else:
             todo.append(entry)
@@ -4811,7 +4832,7 @@ def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str
     if answers:
         time.sleep(COUPON_READBACK_GAP_SEC)
     after = _plan_rows_read(cfg, run_one, check, group_id)
-    seen = _coupon_listing(cfg, run_one, check, coupon_name)
+    seen = _coupon_listing(cfg, run_one, check, nick)
     if after is not None and seen is not None:
         check["outcome"] = VERIFIED
     lives: dict = {}
@@ -4823,7 +4844,7 @@ def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str
             if results[item][0] == VERIFIED:
                 lives[item] = _coupon_live(found)
     for item in [*spec["have"], *(i for i, r in results.items() if r[0] == "there")]:
-        results[item], lives[item] = _coupon_kept(item, after, seen, coupon_name)
+        results[item], lives[item] = _coupon_kept(item, after, seen, nick)
     for entry in spec["skip"]:
         results[entry["item_id"]] = ("FAILED", entry["why"])
     _coupon_end(step, record, results, order, spec)
@@ -4861,17 +4882,20 @@ def _coupon_made(answer: tuple, entry: dict, spec: dict, after: Optional[dict], 
     return "INDETERMINATE", f"发出了，结果不明（{why}），读回没看到：不要再建，过一会儿到千帆「买手专属券」核对"
 
 
-def _coupon_kept(item: str, after: Optional[dict], seen: Optional[list], coupon_name: str) -> tuple:
+def _coupon_kept(item: str, after: Optional[dict], seen: Optional[list], nick: str) -> tuple:
     """``((outcome, text), live)`` of an item that had its coupon already (left alone): NO_CHANGE_NEEDED, its live price
-    when the read-back shows it 领取中; one not 领取中 is no live price (FAILED: nothing was written, a person looks)."""
+    when the read-back shows one of hers by its names (``_coupon_of``) 领取中; one of hers not 领取中 is no live price
+    (FAILED: nothing was written, a person looks); one the listing does not find (the boss's hand-made ones have other
+    names) is there all the same (her plan counts it), its price not said."""
     row = (after or {}).get(item) or {}
     if after is not None and row.get("known") and not row.get("coupons"):
         return ("FAILED", "预览时这款有券，现在她的计划里没有了：这次没补（点「重新预览」）"), None
-    found = _coupon_of(seen, item) if seen is not None else None
+    found = _coupon_of(seen, item, {f"{nick}专属券"}, f"{nick}-") if seen is not None else None
     if found is not None and _coupon_live(found) is None:
         return ("FAILED", f"已经有一张券{_coupon_state(found)}：这款还是没有能用的直播价；不会再建第二张，请运营在千帆看"), None
     if found is None:
-        return ("NO_CHANGE_NEEDED", "已经有券，没动（券列表里没找到它，名字可能不是「" + coupon_name + "」：直播价没核验）"), None
+        return ("NO_CHANGE_NEEDED", f"已经有券，没动（她的计划里算着；按活动名「{nick}」在券列表里没找到它，"
+                                    "老板手建的名字不一样时找不到：直播价没核验）"), None
     return ("NO_CHANGE_NEEDED", f"已经有券，没动：{_coupon_state(found)}"), _coupon_live(found)
 
 
