@@ -1,7 +1,7 @@
 {
   "_说明": "复制一份到仓库外（比如 C:/Users/<你>/.claude-relay/weekly-report.json）再填，路径用 / 最省事（\\ 要写成 \\\\）。以 _ 开头的键工具不读。windows-worker.md 第二节第 8 条。",
   "bot_dir": "C:/Users/<你>/webot/dist",
-  "_bot_dir": "webot.exe 所在的文件夹，旁边有 data/（prm.db 在里面）。加微信、合作单、寄样、草稿四段要它，不写这四段说没读到；只读，机器人开着也行。",
+  "_bot_dir": "webot.exe 所在的文件夹，旁边有 data/（prm.db 在里面）。加微信、合作单、寄样、草稿四段要它，不写这四段说没读到；只读，机器人开着也行。寄样后跟进的借样还读 data/messages.db（机器人的消息存档，只读）：读不了只说一句",
   "relay_home": "~/.claude-relay",
   "_worker_config": "不写就是 relay_home/config.json：平台命令行（platforms）从它来，微信也经它找到机器人（机器人要 CLAUDE_RELAY_NOTIFY=on）；写成空的就不读销量、不发微信",
   "_invite_home": "不写就是 relay_home/platform/creator-invites（邀约台账）",

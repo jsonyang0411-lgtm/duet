@@ -8,6 +8,7 @@ test/fixtures/datacenter-block-meta.json); no command ever runs.  Every name, �
 shop id and figure here is made up.
 """
 
+import functools
 import hashlib
 import importlib.util
 import json
@@ -17,12 +18,15 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import types
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from platform_fakes import jst_mine
 
+from src.db.schema import initialize_db
+from src.db.store import MessageStore
 from src.prm.store import APPROVED, DROPPED, FAILED, NO_REPLY, PENDING, SENT, SUPERSEDED, PrmStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +66,11 @@ class World:
         (self.bot / "data").mkdir(parents=True)
         self.db_path = self.bot / "data" / "prm.db"
         self.store = PrmStore(self.db_path)
+        # the bot's message archive, as the bot makes it (src/db/schema.py): empty until a test says something
+        self.archive_path = self.bot / "data" / "messages.db"
+        initialize_db(str(self.archive_path)).close()
+        self._archive = None
+        self._said = 0
         self.dest = tmp_path / "reports"
         self.clis = {}
         for name, cli in (("dy", "bin/dy.mjs"), ("xhs", "bin/xhs.mjs"), ("jst", "bin/jst.mjs")):
@@ -130,6 +139,20 @@ class World:
     def report(self, name="weekly-2026-W46.md") -> str:
         return (self.dest / name).read_text(encoding="utf-8")
 
+    def say(self, chat, sender, content, at, msg_type=1, name="测试成员"):
+        """One line in the bot's archive, stored the way the route stores it (``MessageStore.insert_message``)."""
+        if self._archive is None:
+            self._archive = MessageStore(initialize_db(str(self.archive_path)))
+        self._said += 1
+        assert self._archive.insert_message({"message_id": f"testmsg{self._said:05d}", "chat_id": chat,
+                                             "sender_id": sender, "sender_name": name, "content": content,
+                                             "msg_type": msg_type, "timestamp": int(ts(at))})
+
+    def close_archive(self):
+        if self._archive is not None:
+            self._archive.conn.close()
+            self._archive = None
+
 
 class Capture:
     def __init__(self):
@@ -146,6 +169,7 @@ class Capture:
 def world(tmp_path):
     w = World(tmp_path)
     yield w
+    w.close_archive()
     w.store.close()
 
 
@@ -1584,6 +1608,486 @@ def test_followup_a_returned_creator_is_found_by_her_party_or_her_number(world):
         ("测试一在聚水潭", "已退样", True), ("测试七七", "已退样", False)]
 
 
+# ── 借样 in 寄样后跟进 (2026-11-25) ──────────────────────────────────────────
+# A celebrity styling studio borrows pieces for an artist's shoot and sends them back.  Its request is a text in a chat
+# of the deal (her private chat, a group linked to the deal); the archive is the bot's own messages.db (World.say).
+# Every name, wxid, chat id, date and number below is made up.
+
+OUR_BOT = "wxid_testourbot9"          # this account, as its own lines carry it (the bot never keeps it among the members)
+BOSS = "wxid_testboss01"
+SF = "SF4477001122334"                # a waybill as a studio would type it (made up)
+BEFORE_LOANS = "d25e67f"              # weekly.py before 借样: a report with no loan in it reads the same as it did
+
+
+def on(day_text, hour=12, minute=0, second=0, year=2026):
+    month, day_ = (int(x) for x in day_text.split("-"))
+    return datetime(year, month, day_, hour, minute, second, tzinfo=BJT)
+
+
+def ask_text(shoot=None, back=None, *, shoot_label="拍摄时间", back_label="归还时间", sep="："):
+    """A studio's request as it looks in the chat: several lines, the dates among them (made up)."""
+    lines = ["测试艺人 测试杂志拍摄借样", f"Sample Arrival{sep}11/02", f"fitting时间{sep}11/03"]
+    if shoot:
+        lines.append(f"{shoot_label}{sep}{shoot}")
+    if back:
+        lines.append(f"{back_label}{sep}{back}")
+    lines.append("地址：测试市测试区测试路 8 号 测试工作室")
+    return "\n".join(lines)
+
+
+def lender(world, n, name, *, shoot=None, back=None, asked="11-01", pictures=(), texts=()):
+    """Creator ``n`` (deal #n when made in order) who asked in her private chat on ``asked``, then her pictures and
+    texts (``(time, text)``) there."""
+    p, d = party(world.store, n, BEFORE - timedelta(days=120), name=name)
+    chat = f"wxid_test{n:03d}"
+    if shoot or back:
+        world.say(chat, chat, ask_text(shoot, back), on(asked))
+    for at in pictures:
+        world.say(chat, chat, "[图片]", at, msg_type=3)
+    for at, text in texts:
+        world.say(chat, chat, text, at)
+    return p, d, chat
+
+
+def linked_group(world, chat, name, p, d, members, boss=()):
+    """A group the bot linked to deal ``d`` (``boss_groups``: its members as the bot keeps them, never this account)."""
+    world.store.add_boss_group(chat, name=name, found_at=ts(on("10-20")), state="linked", members=members,
+                               boss=list(boss), now=ts(on("10-20")))
+    world.store.update_boss_group(chat, ts(on("10-20")), party_id=p, deal_id=d)
+
+
+def loans(s):
+    return [(r["deal"], r["state"]) for r in s.data["loans"]]
+
+
+def loan_row(s, deal, n=0):
+    return [line for line in s.md if line.startswith("| ") and f"| #{deal} | 借样 |" in line][n]
+
+
+@functools.lru_cache(maxsize=None)
+def weekly_before_loans():
+    """weekly.py as it was before 借样 (git ``BEFORE_LOANS``), loaded as if it stood where it stands."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{BEFORE_LOANS}:tools/report/weekly.py"],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0:
+        pytest.skip("git cannot give weekly.py before 借样")
+    module = types.ModuleType("webot_weekly_report_before_loans")
+    module.__file__ = str(ROOT / "tools" / "report" / "weekly.py")
+    exec(compile(done.stdout.decode("utf-8"), module.__file__, "exec"), module.__dict__)
+    return module
+
+
+def both(world, cli, now=NOW, **over):
+    """``(markdown, message, sections)`` of this code and of the code before 借样, for the same data (``cli()``: a new
+    fake platform runner for each)."""
+    out = []
+    for mod in (weekly, weekly_before_loans()):
+        cfg = mod.load_config(str(world.config(**over)))
+        period = mod.period_of(now)
+        ctx = mod.Ctx(cfg, period, now, runner=cli(), sleep=lambda s: None)
+        try:
+            sections = mod.build_sections(ctx)
+        finally:
+            ctx.close()
+        out.append((mod.markdown(sections, period, now, ctx.ids), mod.message(sections, period, "x.md", ctx.ids),
+                    sections))
+    return out
+
+
+def test_loans_each_state_on_both_sides_of_each_boundary(world):
+    """Counted to the report's end (11-16 00:00: its day is 11-16).  还没到拍摄日 on the shoot day, 该返图 the day after
+    with no picture of hers since the shoot day began (one a second before does not count), 已返图 with one (from that
+    00:00; one at the report's end does not count); 该寄回 the day after the return date (it outranks the pictures, the
+    note says them), not on it; with no shoot date 还没到拍摄日 to the return date; 已寄回 by a verified 退样单 after her
+    request (one before it does not count) or a waybill she typed from the shoot day on (one a second before does not;
+    a phone number is none); pieces back, no picture: still 该返图.  Never the waybill, never a sale."""
+    lender(world, 1, "测试拍摄当天", shoot="11/16", back="11/20")
+    lender(world, 2, "测试拍完没图", shoot="11/15", back="11/20", pictures=[on("11-14", 23, 59, 59)])
+    lender(world, 3, "测试拍完有图", shoot="11/15", back="11/20", pictures=[on("11-15", 0)])
+    lender(world, 4, "测试今天归还", shoot="11/10", back="11/16", pictures=[on("11-12")])
+    lender(world, 5, "测试过了归还", shoot="11/10", back="11/15", pictures=[on("11-11"), on("11-12")],
+           texts=[(on("11-12"), "有事打我电话 13912345670")])
+    lender(world, 6, "测试没写拍摄", back="11/16")
+    lender(world, 7, "测试没写拍摄过了", back="11/15")
+    p8, d8, _ = lender(world, 8, "测试退样单", shoot="11/10", back="11/14", pictures=[on("11-11")])
+    return_order(world, p8, d8, on("11-13"))
+    p9, d9, _ = lender(world, 9, "测试退样单太早", shoot="11/10", back="11/14", pictures=[on("11-11")])
+    return_order(world, p9, d9, on("10-31"))                            # (before her request: not this loan's)
+    lender(world, 10, "测试发了运单", shoot="11/10", back="11/14", pictures=[on("11-12")],
+           texts=[(on("11-10", 0), f"已寄回 {SF}")])
+    lender(world, 11, "测试运单太早", shoot="11/10", back="11/14", pictures=[on("11-12")],
+           texts=[(on("11-09", 23, 59, 59), f"已寄回 {SF}")])
+    lender(world, 12, "测试寄回没图", shoot="11/10", back="11/20", texts=[(on("11-12"), f"顺丰 {SF} 已经寄回了")])
+    lender(world, 13, "测试最后一秒", shoot="11/14", back="11/20", pictures=[LAST, END])
+    s, _ = followup(world)
+    assert loans(s) == [(9, "该寄回"), (11, "该寄回"), (5, "该寄回"), (7, "该寄回"), (12, "该返图"), (2, "该返图"),
+                        (4, "已返图"), (13, "已返图"), (3, "已返图"), (1, "还没到拍摄日"), (6, "还没到拍摄日"),
+                        (8, "已寄回"), (10, "已寄回")]
+    assert s.data["loan_counts"] == {"该寄回": 4, "该返图": 2, "已返图": 3, "还没到拍摄日": 2, "已寄回": 2}
+    assert s.data["rows"] == [] and s.data["held"] == 0                 # (no sale to follow: no holder's row)
+    looked = "返图 1 张：要人看一眼是不是这次拍摄的图"
+    not_back = "没看到寄回（没有退样单，她那边也没发运单号）"
+    assert loan_row(s, 9) == f"| 该寄回 | 测试退样单太早 | #9 | 借样 | 11-01 | 11-10 | 11-14 | 1 张 | 没有 | 过了归还日 2 天，{not_back}；{looked} |"
+    assert loan_row(s, 11) == f"| 该寄回 | 测试运单太早 | #11 | 借样 | 11-01 | 11-10 | 11-14 | 1 张 | 没有 | 过了归还日 2 天，{not_back}；{looked} |"
+    assert loan_row(s, 5) == (f"| 该寄回 | 测试过了归还 | #5 | 借样 | 11-01 | 11-10 | 11-15 | 2 张 | 没有 | 过了归还日 1 天，"
+                              f"{not_back}；返图 2 张：要人看一眼是不是这次拍摄的图 |")
+    assert loan_row(s, 7) == f"| 该寄回 | 测试没写拍摄过了 | #7 | 借样 | 11-01 | — | 11-15 | 没有 | 没有 | 过了归还日 1 天，{not_back}；也还没返图 |"
+    assert loan_row(s, 12) == ("| 该返图 | 测试寄回没图 | #12 | 借样 | 11-01 | 11-10 | 11-20 | 没有 | 运单号 11-12 | "
+                               "拍摄日过了 6 天，她那边还没发过图；寄回：她那边 11-12 在聊天里发了运单号 |")
+    assert loan_row(s, 2) == "| 该返图 | 测试拍完没图 | #2 | 借样 | 11-01 | 11-15 | 11-20 | 没有 | — | 拍摄日过了 1 天，她那边还没发过图 |"
+    assert loan_row(s, 4) == f"| 已返图 | 测试今天归还 | #4 | 借样 | 11-01 | 11-10 | 11-16 | 1 张 | — | {looked} |"
+    assert loan_row(s, 13) == f"| 已返图 | 测试最后一秒 | #13 | 借样 | 11-01 | 11-14 | 11-20 | 1 张 | — | {looked} |"
+    assert loan_row(s, 3) == f"| 已返图 | 测试拍完有图 | #3 | 借样 | 11-01 | 11-15 | 11-20 | 1 张 | — | {looked} |"
+    assert loan_row(s, 1) == "| 还没到拍摄日 | 测试拍摄当天 | #1 | 借样 | 11-01 | 11-16 | 11-20 | — | — |  |"
+    assert loan_row(s, 6) == "| 还没到拍摄日 | 测试没写拍摄 | #6 | 借样 | 11-01 | — | 11-16 | — | — |  |"
+    assert loan_row(s, 8) == (f"| 已寄回 | 测试退样单 | #8 | 借样 | 11-01 | 11-10 | 11-14 | 1 张 | 退样单 11-13 | {looked}；"
+                              "寄回：11-13 核验成功的退样单（退回中） |")
+    assert loan_row(s, 10) == (f"| 已寄回 | 测试发了运单 | #10 | 借样 | 11-01 | 11-10 | 11-14 | 1 张 | 运单号 11-10 | {looked}；"
+                               "寄回：她那边 11-10 在聊天里发了运单号 |")
+    md = "\n".join(s.md)
+    assert s.md[0] == ("- 除了借样，现在没有达人拿着我们的样品（机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）")
+    assert s.md[1] == ("- 借样 **13** 笔：该寄回 **4**、该返图 **2**、已返图 3、还没到拍摄日 2、已寄回 2（明星工作室借去给艺人拍摄、"
+                       "拍完寄回，不卖货：看拍摄日以后返图没有、过了归还日寄回没有，不看出单；天数算到 11-16 00:00）")
+    assert "| 状态 | 达人 | 合作单 | 类型 | 提的那天 | 拍摄 | 归还 | 返图 | 寄回 | 说明 |" in md
+    assert "| 状态 | 达人 | 合作单 | 平台 |" not in md                       # (no holder: no holders' table)
+    for never in (SF, "13912345670", "出单", "退样日", "测试市"):
+        assert never not in md.replace("不看出单", ""), never
+    assert s.source.startswith("借样（") and "messages.db" in s.source
+    assert s.lines == [["借样：该寄回 4 笔（测试退样单太早、测试运单太早、测试过了归还等 4 位）；该返图 2 笔（测试寄回没图、测试拍完没图）",
+                        "借样：该寄回 4 笔（测试退样单太早、测试运单太早、测试过了归还等 4 位）；该返图 2 笔",
+                        "借样：该寄回 4 笔；该返图 2 笔"]]
+    # a weekly report: the same table in the file, the line in the message, nothing about sales
+    code, _, _ = world.run()
+    assert code == 0 and "| 该寄回 | 测试退样单太早 | #9 | 借样 |" in world.report()
+    assert "\n借样：该寄回 4 笔（测试退样单太早、测试运单太早、测试过了归还等 4 位）；该返图 2 笔（测试寄回没图、测试拍完没图）\n" in world.told[-1]
+
+
+def test_loan_requests_their_date_forms_labels_and_the_year_rule():
+    """The labels (归还时间 / 归还日期 / 还样时间 / 还样日期; 拍摄时间 / 拍摄日期) and their separators, the date forms,
+    a few words between a label and its date but never a line, the other dates of a request (Sample Arrival, fitting)
+    never its shoot date.  A date without a year: the first such day on or after the message's day minus 30 days."""
+    nov = date(2026, 11, 1)
+    shoot, back = date(2026, 12, 5), date(2026, 12, 8)
+    for text, want in ((ask_text("12/5", "12/8"), (shoot, back)),
+                       (ask_text("12.5", "12.8", sep=":"), (shoot, back)),
+                       (ask_text("12月5日", "12月8日", shoot_label="拍摄日期", back_label="归还日期", sep=" "), (shoot, back)),
+                       (ask_text("2026-12-05", "2026-12-08", back_label="还样时间", sep="： "), (shoot, back)),
+                       (ask_text("2026年12月5日", "12月8号", back_label="还样日期"), (shoot, back)),
+                       (ask_text("2026/12/5", "12-8", sep=""), (shoot, back)),
+                       ("拍摄时间：预计 12/5 14:00 开拍\n归还时间：12/8 前寄回", (shoot, back)),
+                       ("拍摄时间：12/5-12/6\n归还时间：12/8", (shoot, back)),
+                       ("归还时间：12/8", (None, back)),
+                       (ask_text(None, "12/8"), (None, back)),
+                       ("拍摄时间：待定\n归还时间：12/8", (None, back)),
+                       ("拍摄时间：\n12/5\n归还时间：12/8", (None, back)),
+                       ("归还时间：13/40\n还样时间：12/8", (None, back)),          # (no such day: the next label's)
+                       ("归还时间：2027-12-08", (None, date(2027, 12, 8)))):
+        assert weekly.loan_request(text, nov) == want, text
+    for text in ("拍摄时间：12/5", ask_text("12/5"), "归还时间：待定", "归还时间：\n12/8", "归还时间：13/40",
+                 "归还时间是哪天？", "还样 12/8", "Sample Arrival：12/8\nfitting时间：12/5", "", None):
+        assert weekly.loan_request(text, nov) is None, text
+    # the year rule: across New Year both ways, and its boundary (30 days back)
+    assert weekly.loan_request("拍摄时间：1/2\n归还时间：1/5", date(2026, 12, 28)) == (date(2027, 1, 2), date(2027, 1, 5))
+    assert weekly.loan_request("归还时间：12/30", date(2027, 1, 3)) == (None, date(2026, 12, 30))
+    assert weekly.loan_request("归还时间：11/28", date(2026, 12, 28)) == (None, date(2026, 11, 28))
+    assert weekly.loan_request("归还时间：11/27", date(2026, 12, 28)) == (None, date(2027, 11, 27))
+    assert weekly.loan_request("归还时间：2/29", date(2026, 12, 1)) == (None, date(2028, 2, 29))
+    # a waybill she types: letters and 10 digits or more, never a phone number, a postcode or a date
+    for text, said in ((f"已寄回 {SF}", True), ("中通 7730012345678", True), ("JT 0012345678", True),
+                       ("13912345670", False), ("+86 139 1234 5670", False), ("邮编 100020", False),
+                       ("20261205 寄的", False), ("单号还没有", False)):
+        assert weekly.waybill_said(text) is said, text
+    # the names an offline order is matched by
+    assert weekly.names_meet("ＭＯＳＳ Atelier", "测试帽子&moss atelier") and weekly.names_meet("测试工作室A", "测试工作室a")
+    assert not weekly.names_meet("测试工", "测试工作室") and not weekly.names_meet("", "")
+
+
+def test_loans_across_new_year_from_the_archive(world):
+    """A request written 12-28 for 「1/2」 and 「1/5」 means next January's: on the report of 2027-W02 it is overdue."""
+    lender(world, 1, "测试跨年借样", shoot="1/2", back="1/5", asked="12-28")
+    monday = datetime(2027, 1, 11, 9, 30, tzinfo=BJT)
+    s, _ = followup(world, now=monday)
+    assert loans(s) == [(1, "该寄回")]
+    assert loan_row(s, 1).startswith("| 该寄回 | 测试跨年借样 | #1 | 借样 | 12-28 | 01-02 | 01-05 | 没有 | 没有 | 过了归还日 6 天，")
+    # on demand the day before the shoot (counted to now, 2027-01-01): not yet
+    code, out, _ = world.run("--followup", now=datetime(2027, 1, 1, 9, 30, tzinfo=BJT))
+    assert code == 0 and "| 还没到拍摄日 | 测试跨年借样 | #1 | 借样 | 12-28 | 01-02 | 01-05 | — | — |  |" in out
+
+
+def test_loans_our_own_and_the_bosss_lines_are_never_a_request_or_a_picture_back(world):
+    """In a linked group her side is the members the bot keeps (never this account) and her: this account's lines, the
+    boss's (``boss_groups.boss``) and a member named like him are never a request, a picture back or a waybill; nor are
+    this account's lines in her private chat.  Her assistant's request is hers; the pictures counted are of that chat."""
+    p, d = party(world.store, 1, BEFORE - timedelta(days=120), name="测试工作室联系人")
+    her, aide, boss_two = "wxid_test001", "wxid_testaide01", "wxid_testboss02"
+    chat = "60000000001@chatroom"
+    linked_group(world, chat, "测试帽子&测试工作室", p, d,
+                 [{"wxid": her, "name": "测试工作室联系人"}, {"wxid": aide, "name": "测试助理"},
+                  {"wxid": BOSS, "name": "测试老板"}, {"wxid": boss_two, "name": "测试老板"}],
+                 boss=[{"wxid": BOSS, "name": "测试老板"}])
+    for sender, dates in ((OUR_BOT, ("11/08", "11/12")), (BOSS, ("11/09", "11/13")), (boss_two, ("11/09", "11/14"))):
+        world.say(chat, sender, ask_text(*dates), on("11-01"))
+    world.say(her, OUR_BOT, ask_text("11/10", "11/15"), on("11-01"))       # (ours, in her private chat)
+    world.say(chat, aide, ask_text("11/11", "11/20"), on("11-02"))         # (her side: her assistant)
+    for sender in (OUR_BOT, BOSS, boss_two):
+        world.say(chat, sender, "[图片]", on("11-12"), msg_type=3)
+        world.say(chat, sender, f"寄回了 {SF}", on("11-12"))
+    world.say(her, OUR_BOT, "[图片]", on("11-12"), msg_type=3)
+    world.say(her, OUR_BOT, f"寄回了 {SF}", on("11-12"))
+    s, _ = followup(world)
+    assert loans(s) == [(1, "该返图")]
+    x = s.data["loans"][0]
+    assert (x["asked"], x["shoot"], x["ret"], x["pictures"], x["back"]) == (
+        date(2026, 11, 2), date(2026, 11, 11), date(2026, 11, 20), 0, None)
+    world.say(chat, her, "[图片]", on("11-13"), msg_type=3)               # (hers, in that group)
+    world.say(her, her, "[图片]", on("11-14"), msg_type=3)                # (hers, in another chat: not counted)
+    s, _ = followup(world)
+    assert loans(s) == [(1, "已返图")] and s.data["loans"][0]["pictures"] == 1
+
+
+def test_loans_two_requests_in_one_chat_are_two_and_the_same_one_asked_again_is_one(world):
+    """Several requests in one chat are several loans, each its own dates; the same dates asked again within 3 days are
+    one loan (3 days and a second later: two).  What shows the pieces came back is the oldest loan's still out."""
+    p, d, chat = lender(world, 1, "测试借两回", shoot="10/20", back="10/25", asked="10-10")
+    world.say(chat, chat, ask_text("10/20", "10/25"), on("10-13"))        # (asked again 3 days later: the same)
+    world.say(chat, chat, "[图片]", on("10-21"), msg_type=3)
+    return_order(world, p, d, on("10-24"))
+    world.say(chat, chat, ask_text("11/20", "11/25"), on("11-08"))        # (another shoot)
+    _, _, chat2 = lender(world, 2, "测试又问一遍", shoot="10/20", back="10/25", asked="10-10")
+    world.say(chat2, chat2, ask_text("10/20", "10/25"), on("10-13", 12, 0, 1))
+    s, _ = followup(world)
+    assert [(r["deal"], r["state"], r["asked"]) for r in s.data["loans"]] == [
+        (2, "该寄回", date(2026, 10, 10)), (2, "该寄回", date(2026, 10, 13)), (1, "还没到拍摄日", date(2026, 11, 8)),
+        (1, "已寄回", date(2026, 10, 10))]
+    assert loan_row(s, 1, 1) == ("| 已寄回 | 测试借两回 | #1 | 借样 | 10-10 | 10-20 | 10-25 | 1 张 | 退样单 10-24 | "
+                                 "返图 1 张：要人看一眼是不是这次拍摄的图；寄回：10-24 核验成功的退样单（退回中） |")
+    assert s.lines == [["借样：该寄回 2 笔（测试又问一遍）", "借样：该寄回 2 笔（测试又问一遍）", "借样：该寄回 2 笔"]]
+
+
+def moss_world(world, *, group=True):
+    """A studio's loan in its linked group, 聚水潭's offline orders under its name, another studio arranged by phone,
+    offline orders that match no one (and one that matches two creators), and a creator who sells."""
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10)})
+    st = world.store
+    p1, d1 = party(st, 1, BEFORE - timedelta(days=120), name="测试小林")
+    chat = "60000000041@chatroom"
+    if group:
+        linked_group(world, chat, "测试帽子&MOSS ATELIER", p1, d1, [{"wxid": "wxid_test001", "name": "测试小林"}])
+        world.say(chat, "wxid_test001", ask_text("11/12", "11/18"), on("11-03"))
+    party(st, 2, BEFORE - timedelta(days=120), name="测试打电话借的工作室")
+    party(st, 3, BEFORE - timedelta(days=120), name="测试双胞胎工作室")
+    party(st, 4, BEFORE - timedelta(days=120), name="测试双胞胎工作室二号")
+    rows = [jst_row("YP6400002", "Moss Atelier", "", platform="SELF", status="SENT", sent=on("11-08"),
+                    bills=("SF6400000002",), daren="D640"),
+            jst_row("YP6400001", "Moss Atelier", "", platform="SELF", status="SENT", sent=on("11-05"),
+                    bills=("SF6400000001",), daren="D640"),
+            jst_row("YP6410001", "测试 打电话借的工作室！", "", platform="SELF", sent=on("10-25"), signed=on("10-27"),
+                    bills=("SF6410000001",), daren="D641"),
+            jst_row("YP6420001", "测试别的工作室", "", platform="SELF", sent=on("10-20"), signed=on("10-22"),
+                    bills=("SF6420000001",), daren="D642"),
+            jst_row("YP6430001", "测试双胞胎工作室二号", "", platform="SELF", sent=on("10-18"), signed=on("10-20"),
+                    bills=("SF6430000001",), daren="D643"),
+            jst_row("YP6440001", "测试抖音达人", "jst_dy_44", sent=day(12), signed=day(10), bills=("SF6440000001",),
+                    daren="D644")]
+    return rows, (lambda: FakeCli(jst=(0, jst_mine(*rows), "")))
+
+
+def test_loans_take_the_offline_orders_of_the_same_studio_and_leave_the_others_as_they_were(world):
+    """聚水潭's offline (SELF) orders whose nickname meets the creator's name or her group's name (letters, digits and
+    Chinese characters, lower case, one containing the other, 4 at least) are her loan's: gone from the holders' table,
+    the loan row says how many and when the latest went out.  A creator with such orders and no request in her chats
+    (arranged by phone): one 不知道 row.  Offline orders that meet no one, or two creators, stay exactly as they were."""
+    rows, cli = moss_world(world)
+    s, _ = followup(world, runner=cli())
+    assert loans(s) == [(1, "该返图"), (2, "不知道")]
+    assert loan_row(s, 1) == ("| 该返图 | 测试小林 | #1 | 借样 | 11-03 | 11-12 | 11-18 | 没有 | — | "
+                              "拍摄日过了 4 天，她那边还没发过图；线下单 2 张，最新一张 11-08 寄出 |")
+    assert loan_row(s, 2) == ("| 不知道 | 测试打电话借的工作室 | #2 | 借样 | — | — | — | — | — | "
+                              "聊天记录里没找到拍摄 / 归还时间；线下单 1 张，最新一张 10-25 寄出 |")
+    assert [(r["name"], r["state"]) for r in s.data["rows"]] == [
+        ("测试双胞胎工作室二号", "不知道"), ("测试别的工作室", "不知道"), ("测试抖音达人", "正常")]
+    assert s.md[0] == ("- 拿着我们样品的 **3** 位（其中 3 位没在机器人里登记）：不知道 2、正常 1"
+                       "（签收后第 30 天该问一句、第 45 天该退样；天数算到 11-16 00:00）")
+    assert s.md[1].startswith("- 借样 **2** 笔：该返图 **1**、不知道 1（")
+    md = "\n".join(s.md)
+    assert "Moss" not in md and "打电话借" not in md.split("**借样**")[0]
+    # the holders' table: the rows that stay are the rows the code before 借样 gave, word for word
+    (_, _, new), (_, _, old) = both(world, cli, sections=["followup"])
+    table = [line for line in section(old, "followup").md if line.startswith("| ") and "| 线下 |" in line]
+    assert len(table) == 4 and [line for line in table if "Moss" not in line and "打电话借" not in line] == [
+        line for line in section(new, "followup").md if line.startswith("| ") and "| 线下 |" in line]
+    assert s.lines == [["借样：该返图 1 笔（测试小林）", "借样：该返图 1 笔", "借样：该返图 1 笔"]]
+    # the 聚水潭 offline orders not read (no 聚水潭 here): the loan alone, from the chat
+    s, _ = followup(world, worker_config="")
+    assert loans(s) == [(1, "该返图")] and "线下单" not in loan_row(s, 1)
+    # an offline order tied to a deal by its waybill (typed into her deal): that deal's loan, whatever its nickname;
+    # tied to a deal with no loan and a nickname that meets nothing: a holder as before
+    world.store.add_shipment(1, "顺丰", "SF6460000001", ts(on("11-06")))
+    world.store.add_shipment(3, "顺丰", "SF6470000001", ts(on("10-16")))
+    rows += [jst_row("YP6460001", "测试另一个叫法", "", platform="SELF", status="SENT", sent=on("11-06"),
+                     bills=("SF6460000001",), daren="D646"),
+             jst_row("YP6470001", "测试另一个工作室", "", platform="SELF", sent=on("10-16"), signed=on("10-18"),
+                     bills=("SF6470000001",), daren="D647")]
+    s, _ = followup(world, runner=cli())
+    assert loans(s) == [(1, "该返图"), (2, "不知道")] and loan_row(s, 1).endswith("线下单 3 张，最新一张 11-08 寄出 |")
+    assert ("| 不知道 | 测试另一个工作室 | #3 | 线下 | 1 | 10-18 | 29 天 | 12-02 | 没看到 | 线下单：没有平台号，出单读不到 |"
+            in s.md)
+
+
+def test_loans_masked_like_the_holders_and_the_message_line_only_when_due(world):
+    """The creator's name in a loan row and in the message: masked by the holders' rules (a phone number, her own id,
+    a labelled WeChat id, a wxid); the message line only when one is due (该寄回 / 该返图), 600 characters at most, the
+    funnel line kept, the loans' line given up with the holders' one."""
+    st = world.store
+    write_state(world, read={"dy": weeks_before(10)})
+    lender(world, 1, "测试小林13912345670", shoot="11/10", back="11/14")
+    p2, _, _ = lender(world, 2, "抖音-fu_dy_loan2", shoot="11/10", back="11/20")
+    st.add_creator_link(p2, "fu_dy_loan2", source="paste", now=ts(on("10-01")))
+    lender(world, 3, "新好友 wxid_testab12cd", shoot="11/20", back="11/25")
+    s, _ = followup(world)
+    assert loans(s) == [(1, "该寄回"), (2, "该返图"), (3, "还没到拍摄日")]
+    assert "| 测试小林〈手机〉 | #1 |" in loan_row(s, 1) and "| 抖音-…oan2 | #2 |" in loan_row(s, 2)
+    assert "| 新好友 〈微信id〉 | #3 |" in loan_row(s, 3)
+    code, _, _ = world.run()
+    msg, report = world.told[-1], world.report()
+    assert "\n借样：该寄回 1 笔（测试小林〈手机〉）；该返图 1 笔（抖音-…oan2）\n" in msg
+    for secret in ("13912345670", "fu_dy_loan2", "wxid_testab12cd"):
+        assert secret not in msg and secret not in report, secret
+    # nothing due: no line
+    world2 = World(world.root / "not-due")
+    try:
+        lender(world2, 1, "测试还早", shoot="11/20", back="11/25")
+        world2.run(runner=FakeCli())
+        assert "借样" not in world2.told[-1] and "| 还没到拍摄日 | 测试还早 |" in world2.report()
+    finally:
+        world2.close_archive()
+        world2.store.close()
+    # however long: at most 600 characters, the funnel kept; the loans' line one of its forms or gone
+    invite_world(world)
+    long = "测试一个特别特别特别长的工作室名字" * 3
+    for n in range(10, 40):
+        lender(world, n, long + str(n), shoot="11/01", back="11/05")
+        holder(world, n + 100, long + str(n), signed=day(46))
+    rows = [dy_row(i, long + str(i), f"dy_long_{i:03d}", 900000 - i, 5, 5) for i in range(40)]
+    xrows = [xhs_row(i, long + str(i), f"7700{i:04d}", 9000 - i, 5, 0) for i in range(40)]
+
+    def cli():
+        return FakeCli(dy=(0, dy_answer(rows), ""), xhs=(0, xhs_answer(xrows), ""))
+    world.run(runner=cli())
+    msg = world.told[-1]
+    assert len(msg) <= weekly.MESSAGE_MAX and msg.split("\n")[1].startswith("漏斗：发卡 2 → 回复 2")
+    sections, ctx = build(world, runner=cli())
+    forms = [weekly.scrub(f, ctx.ids) for f in section(sections, "followup").lines[-1]]
+    assert forms[0].startswith("借样：该寄回 31 笔（") and forms[-1] == "借样：该寄回 31 笔；该返图 1 笔"
+    line = [x for x in msg.split("\n") if x.startswith("借样：")]
+    assert line == [] or line[0] in forms                              # (one of its forms, never cut inside)
+    period = weekly.period_of(NOW)
+    samples = weekly.Section("samples")
+    samples.data = {"orders": 3, "orders_split": ""}
+    big = weekly.Section("drafts")
+    big.line("草稿：" + "很长" * 270)
+    due = weekly.Section("followup")
+    due.line("借样：该寄回 2 笔（测试甲、测试乙）", "借样：该寄回 2 笔")
+    text = weekly.message([samples, due, big], period, "weekly-2026-W46.md")
+    assert len(text) <= weekly.MESSAGE_MAX and "借样" not in text and text.split("\n")[1] == "漏斗：寄样单 3"
+
+
+def test_a_report_without_a_loan_is_byte_for_byte_what_it_was(world):
+    """No loan in the archive (lines in her chats and her group but no request of her side; this account's request in her
+    chat; her request written too long ago or after the report's end), offline orders that meet no one: the whole
+    file, the message and --followup are what the code before 借样 gives for the same data."""
+    invite_world(world)
+    ours_world(world)
+    world.write_worker(jst=True)
+    write_state(world, read={"dy": weeks_before(10)})
+    holder(world, 9, "测试正常", signed=day(5))
+    holder(world, 10, "测试该退", signed=day(50))
+    p, d, chat = lender(world, 11, "测试只聊天", pictures=[on("11-12")], texts=[(on("11-10"), f"寄出了 {SF}"),
+                                                                               (on("11-11"), "归还时间还没定")])
+    world.say(chat, OUR_BOT, ask_text("11/10", "11/12"), on("11-01"))       # (ours: no loan)
+    world.say(chat, chat, ask_text("07/10", "07/12"), on("07-01"))          # (written over 120 days before the end)
+    world.say(chat, chat, ask_text("11/20", "11/22"), NOW + timedelta(hours=1))   # (after the report's end)
+    group_chat = "60000000011@chatroom"
+    linked_group(world, group_chat, "测试帽子&测试只聊天", p, d, [{"wxid": chat, "name": "测试只聊天"},
+                                                               {"wxid": BOSS, "name": "测试老板"}],
+                 boss=[{"wxid": BOSS, "name": "测试老板"}])
+    world.say(group_chat, BOSS, ask_text("11/10", "11/12"), on("11-01"))     # (the boss's: no loan)
+    world.say(group_chat, chat, "[图片]", on("11-12"), msg_type=3)
+    rows = [jst_row("YP6500001", "测试没人认识的工作室", "", platform="SELF", sent=day(30), signed=day(28), daren="D650"),
+            jst_row("YP6500002", "测试抖音别人", "jst_dy_65", sent=day(40), signed=day(38), daren="D651")]
+
+    def cli():
+        return FakeCli(jst=(0, jst_mine(*rows), ""), dy=(0, dy_answer(DY_ROWS), ""), xhs=(0, xhs_answer(XHS_ROWS), ""))
+    (md_new, msg_new, new), (md_old, msg_old, _) = both(world, cli)
+    assert section(new, "followup").data["loans"] == []
+    assert md_new == md_old and msg_new == msg_old
+    assert "| 不知道 | 测试没人认识的工作室 | 未登记 | 线下 |" in md_new and "借样" not in md_new
+    code, out_new, _ = world.run("--followup", runner=cli())
+    old = weekly_before_loans()
+    out = Capture()
+    assert old.main(["run", "--config", str(world.config()), "--followup"], now=NOW, runner=cli(),
+                    teller_for=world.teller_for, sleep=lambda s: None, out=out, err=Capture()) == 0
+    assert code == 0 and out_new == out.text
+
+
+def test_loans_with_the_archive_unreadable_one_note_and_the_section_as_it_was(world, monkeypatch):
+    """No messages.db, one that is no database, one without its messages table, a surprise: one note, and the section
+    is what the code before 借样 gives (the studio's offline orders stay offline holders), the message too; --followup
+    says the same and writes nothing.  Without bot_dir the section is not read at all, as before."""
+    rows, cli = moss_world(world)
+    s, _ = followup(world, runner=cli())
+    assert loans(s) == [(1, "该返图"), (2, "不知道")]
+    world.close_archive()
+
+    def check(why):
+        (md_new, msg_new, new), (md_old, msg_old, old) = both(world, cli)
+        note = f"- 机器人的消息存档这次没读到（{why}）：借样的拍摄 / 返图没法看"
+        fresh, before = section(new, "followup"), section(old, "followup")
+        assert fresh.data["loans"] == [] and note in fresh.md, why
+        assert [line for line in fresh.md if line != note] == before.md, why
+        assert md_new.replace(note + "\n", "") == md_old and msg_new == msg_old, why
+        return fresh
+    archive = world.archive_path
+    kept = archive.read_bytes()
+    archive.unlink()
+    fresh = check("bot_dir 的 data 里没有 messages.db")
+    assert "| 不知道 | Moss Atelier | 未登记 | 线下 |" in "\n".join(fresh.md)
+    archive.write_bytes(b"this is not sqlite" * 100)
+    check("messages.db 打不开：file is not a database")
+    archive.unlink()
+    conn = sqlite3.connect(str(archive))
+    conn.execute("CREATE TABLE something_else (x)")
+    conn.commit()
+    conn.close()
+    check("messages.db 里没有 messages")
+    archive.unlink()
+    archive.write_bytes(kept)
+    monkeypatch.setattr(weekly, "find_loans", lambda ctx, chats: 1 / 0)
+    check("出错了：ZeroDivisionError")
+    before = (world.dest / weekly.FOLLOWUP_STATE).read_bytes()
+    code, out, _ = world.run("--followup", runner=cli())
+    assert code == 0 and "- 机器人的消息存档这次没读到（出错了：ZeroDivisionError）" in out
+    assert (world.dest / weekly.FOLLOWUP_STATE).read_bytes() == before and world.told == []
+    monkeypatch.undo()
+    s = section(build(world, runner=cli(), sections=["followup"], bot_dir="")[0], "followup")
+    assert not s.ok and s.why.startswith("没配 bot_dir")
+
+
+def test_followup_flag_shows_the_loans_and_still_writes_nothing(world):
+    lender(world, 1, "测试该寄回的", shoot="11/10", back="11/14")
+    path = write_state(world, read={"dy": weeks_before(8)})
+    before = path.read_bytes()
+    code, out, err = world.run("--followup", "--week", "2026-W46")
+    assert code == 0 and err == ""
+    assert "| 该寄回 | 测试该寄回的 | #1 | 借样 | 11-01 | 11-10 | 11-14 | 没有 | 没有 |" in out
+    assert "- 借样 **1** 笔：该寄回 **1**（" in out
+    assert path.read_bytes() == before and world.told == [] and not list(world.dest.glob("weekly-*.md"))
+
+
 # ── every source missing or unreadable, one section at a time ────────────────
 
 def test_each_section_says_what_it_could_not_read_and_the_others_still_go_out(world, monkeypatch):
@@ -1867,3 +2371,32 @@ def test_macos_system_python_39_prints_the_followup_in_utf8_and_keeps_its_state(
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert json.loads(path.read_text(encoding="utf-8")) == {"kind": weekly.FOLLOWUP_KIND,
                                                              "version": weekly.FOLLOWUP_VERSION, "read": {}, "sold": {}}
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python here")
+def test_macos_system_python_39_reads_the_loans_from_the_archive(world):
+    """借样 under the Mac's own Python 3.9: the archive read only, the request's dates, a picture back, a 12-28 request
+    for next January's days; the console told to be ASCII."""
+    lender(world, 1, "测试三九借样", shoot="11/10", back="11/20", pictures=[on("11-11")])
+    lender(world, 2, "测试三九跨年", shoot="1/2", back="1/5", asked="12-28")
+    world.close_archive()
+    before = hashlib.sha256(world.archive_path.read_bytes()).hexdigest()
+    cfg = world.config(worker_config="", sections=["followup"])
+    tool = str(ROOT / "tools" / "report" / "weekly.py")
+    done = subprocess.run(["/usr/bin/python3", tool, "run", "--config", str(cfg), "--followup", "--week", "2026-W46"],
+                          capture_output=True, timeout=120, env={**os.environ, "PYTHONIOENCODING": "ascii"})
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    out = done.stdout.decode("utf-8")
+    assert ("| 已返图 | 测试三九借样 | #1 | 借样 | 11-01 | 11-10 | 11-20 | 1 张 | — | 返图 1 张：要人看一眼是不是这次拍摄的图 |"
+            in out)
+    assert "测试三九跨年" not in out                                       # (written after that week's end)
+    assert hashlib.sha256(world.archive_path.read_bytes()).hexdigest() == before
+    # the year rule and a loan's state across New Year (the week of 2027-01-11 has not begun: asked of the functions)
+    script = (f"import importlib.util, datetime\nspec = importlib.util.spec_from_file_location('w', {tool!a})\n"
+              "m = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n"
+              f"got = m.loan_request({'拍摄时间：1/2 归还时间：1/5'!a}, datetime.date(2026, 12, 28))\n"
+              "x = {'shoot': got[0], 'ret': got[1], 'back': None, 'pictures': 0}\n"
+              "print(got[0].isoformat(), got[1].isoformat(), ascii(m.loan_state(x, datetime.date(2027, 1, 11))))\n")
+    done = subprocess.run(["/usr/bin/python3", "-c", script], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "2027-01-02 2027-01-05 " + ascii(weekly.LOAN_BACK)

@@ -28,6 +28,9 @@
   按她的抖音号 / 小红书号对；每次读到的「近 7 天」窗口和谁在哪个窗口出了单记在 ``dest`` 的
   ``followup-state.json``（``FOLLOWUP_STATE``：只有号码的哈希和日子），窗口没盖住签收以后的每一天就不说她没出单。
   微信里只有要做事的时候才有一行；从不给达人发任何东西。
+  借样（2026-11-25，运营：明星工作室借去给艺人拍摄、拍完寄回，不卖货）：机器人的消息存档 ``<bot_dir>/data/messages.db``
+  （只读）里她的私聊和接手的群里她那边的人写的拍摄 / 归还时间，拍摄日以后返图没有、过了归还日寄回没有，自己一张表；
+  聚水潭里昵称对得上她的名字 / 群名的线下单（SELF）是她的借样。存档读不了时一句话，这一段和以前一样。
 
 短的那份经机器人发到管理员自己的微信（``tools/creator_invite/invite.py`` 的 ``admin_teller``，机器人要 CLAUDE_RELAY_NOTIFY=on），
 详细的写成 Markdown（``dest``，默认 ``<relay_home>/reports``，0600）。微信和文件里可以有达人的昵称，从不写手机号、微信号、地址、
@@ -49,6 +52,7 @@ import re
 import sqlite3
 import sys
 import time
+import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -414,6 +418,8 @@ class Ctx:
         self.runner, self.sleep = runner, sleep
         self._db: Optional[sqlite3.Connection] = None
         self._db_why = ""
+        self._archive: Optional[sqlite3.Connection] = None
+        self._archive_why = ""
         self._ours: Optional[dict] = None
         self.ids: set = set()                     # every platform id seen: hidden in whatever leaves this computer
         self._platforms_used = False
@@ -433,13 +439,28 @@ class Ctx:
             raise
         return self._db
 
+    # the bot's message archive, read only (寄样后跟进's 借样: the studios' requests, the pictures back)
+    def archive(self) -> sqlite3.Connection:
+        if self._archive is not None:
+            return self._archive
+        if self._archive_why:
+            raise Unread(self._archive_why)
+        try:
+            self._archive = open_archive(self.cfg.get("bot_dir") or "")
+        except Unread as e:
+            self._archive_why = str(e)
+            raise
+        return self._archive
+
     def close(self) -> None:
-        if self._db is not None:
-            try:
-                self._db.close()
-            except sqlite3.Error:
-                pass
-            self._db = None
+        for name in ("_db", "_archive"):
+            conn = getattr(self, name)
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+                setattr(self, name, None)
 
     def rows(self, sql: str, args: tuple = ()) -> List[dict]:
         try:
@@ -497,6 +518,45 @@ def open_db(bot_dir: str) -> sqlite3.Connection:
     except sqlite3.Error as e:
         raise Unread(f"prm.db 打不开：{str(e)[:80]}") from None
     return conn
+
+
+ARCHIVE = "messages.db"                    # <bot_dir>/data: the bot's message archive (src/db/schema.py ``messages``)
+
+
+def open_archive(bot_dir: str) -> sqlite3.Connection:
+    """``<bot_dir>/data/messages.db`` (the bot's message archive: every line the route stored, src/db/schema.py) opened
+    read only the way ``open_db`` opens prm.db.  A WAL database with no ``-shm`` beside it (nobody has it open: the bot
+    is not running) cannot be opened read only by an older SQLite (macOS's own Python 3.9: 3.43, "unable to open
+    database file"): then it is opened as immutable (nothing writes it meanwhile).  Unread when it is not there or not
+    a database."""
+    if not bot_dir:
+        raise Unread("没配 bot_dir")
+    path = Path(bot_dir) / "data" / ARCHIVE
+
+    def connect(query: str) -> sqlite3.Connection:
+        conn = sqlite3.connect(path.resolve().as_uri() + query, uri=True, timeout=15)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
+    if not path.is_file():
+        raise Unread(f"bot_dir 的 data 里没有 {ARCHIVE}")
+    try:
+        return connect("?mode=ro")
+    except sqlite3.OperationalError as e:
+        why = e
+        if not path.with_name(path.name + "-shm").exists():
+            try:
+                return connect("?mode=ro&immutable=1")
+            except sqlite3.Error:
+                pass
+    except sqlite3.Error as e:
+        why = e
+    raise Unread(f"{ARCHIVE} 打不开：{str(why)[:80]}")
 
 
 def _json(text, empty):
@@ -1327,7 +1387,7 @@ def followup_people(ctx: Ctx, notes: List[str]) -> List[dict]:
     def person(key: tuple, **fields) -> dict:
         if key not in people:
             people[key] = {"party": None, "deals": [], "name": "", "named": False, "active": True, "orders": [],
-                           "numbers": set(), "own": set(), "jst": False, **fields}
+                           "numbers": set(), "own": set(), "jst": False, "nicks": set(), **fields}
         return people[key]
 
     def of_party(party: int) -> dict:
@@ -1393,6 +1453,8 @@ def followup_people(ctx: Ctx, notes: List[str]) -> List[dict]:
                     one.setdefault("notes", set()).add(note)
                 if not one["named"] and who["nick"]:
                     one["name"], one["named"] = who["nick"], True   # (her newest order's: 聚水潭 lists newest first)
+                if who["nick"]:
+                    one["nicks"].add(who["nick"])                 # (借样: an offline order is a studio's by its name)
                 if kind and number:
                     one["numbers"].add((kind, number))
                 one["own"] |= {v for v in (who["number"], who["id"]) if v}
@@ -1495,6 +1557,331 @@ def names_text(rows: List[dict], ids: Iterable[str]) -> str:
 PLACE_NAMES = {**PLATFORM_NAMES, **OTHER_PLATFORMS, OFFLINE: "线下"}
 
 
+# ── 借样 (in 寄样后跟进, 2026-11-25): a celebrity styling studio borrows pieces for an artist's shoot ──
+#
+# The operator, 2026-11-25: one kind of offline order is a loan, not a sale.  The studio sends the pieces back; what
+# counts is in the chat: the shoot date and the return date its request wrote, pictures of the shoot back (返图) after
+# it, the pieces back by the return date (the boss lends again on exactly that).  A loan's row never says anything
+# about sales.  Read from the bot's message archive (``ARCHIVE``): the lines the route stored of the chats that belong
+# to a deal (her private chat, the groups linked to a deal); its text never leaves this computer, only days and counts.
+
+TEXT_TYPE, PICTURE_TYPE = 1, 3             # messages.msg_type: a text, a picture
+LOAN = "借样"
+LOAN_BACK, LOAN_PICTURES, LOAN_UNKNOWN, LOAN_SHOT, LOAN_NOT_YET, LOAN_RETURNED = (
+    "该寄回", "该返图", "不知道", "已返图", "还没到拍摄日", "已寄回")
+LOAN_STATES = (LOAN_BACK, LOAN_PICTURES, LOAN_UNKNOWN, LOAN_SHOT, LOAN_NOT_YET, LOAN_RETURNED)   # the table's order
+LOAN_YEAR_BACK_DAYS = 30                   # a date with no year: the first such day on or after the message's day - this
+LOAN_REPEAT_DAYS = 3                       # the same dates asked again within this many days: one loan
+LOAN_KEEP_DAYS = FOLLOWUP_KEEP_DAYS        # requests written at most this long before the report's end are read
+LOAN_NAME_MIN = 4                          # an offline order's nickname and her name / her group's: this much in common
+NO_REQUEST_WHY = "聊天记录里没找到拍摄 / 归还时间"
+ARCHIVE_WHY = "机器人的消息存档这次没读到（{}）：借样的拍摄 / 返图没法看"
+LOOK_AT_PICTURES = "要人看一眼是不是这次拍摄的图"
+# The labels of a request (labels and separators vary a little: 「归还时间：12/8」「还样时间 12月8日」「归还日期:2026-12-08」),
+# the date after one (with or without a year: 12/5, 12.5, 12-5, 12月5日, 2026-12-05, 2026年12月5日; a few words between
+# the label and the date, never a line), what a waybill looks like in her text (letters, then 10 digits or more: never
+# a phone number, a postcode, a date written 20261205).
+_LOAN_RETURN = re.compile(r"(?:归还|还样)(?:时间|日期)")
+_LOAN_SHOOT = re.compile(r"拍摄(?:时间|日期)")
+_LOAN_DATE = re.compile(r"[^\d\n]{0,8}?(?:(\d{4})\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?!\d)")
+_LOAN_WAYBILL = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{0,4}\d{10,}[A-Za-z0-9]*(?![A-Za-z0-9])")
+
+
+def loan_day(year, month: int, day: int, written: date) -> Optional[date]:
+    """The day a request means: as written when it has a year; else the first such day on or after the message's day
+    minus LOAN_YEAR_BACK_DAYS (written on 12-28, 「1/5」 is next January's).  None when it is no day."""
+    if year:
+        try:
+            return date(int(year), month, day)
+        except ValueError:
+            return None
+    floor = written - timedelta(days=LOAN_YEAR_BACK_DAYS)
+    for y in range(floor.year, floor.year + 5):           # (a 2/29: the next leap year's)
+        try:
+            found = date(y, month, day)
+        except ValueError:
+            continue
+        if found >= floor:
+            return found
+    return None
+
+
+def labelled_day(label, text: str, written: date) -> Optional[date]:
+    """The day after the first ``label`` of ``text`` that has one on its line (``_LOAN_DATE``)."""
+    for m in label.finditer(text):
+        found = _LOAN_DATE.match(text, m.end())
+        if found:
+            day = loan_day(found.group(1), int(found.group(2)), int(found.group(3)), written)
+            if day is not None:
+                return day
+    return None
+
+
+def loan_request(text, written: date) -> Optional[Tuple[Optional[date], date]]:
+    """``(shoot date or None, return date)`` of a studio's request (a text with a return date: 归还时间 / 归还日期 /
+    还样时间 / 还样日期 and a date; its shoot date after 拍摄时间 / 拍摄日期); None when it is none."""
+    text = str(text or "")
+    back = labelled_day(_LOAN_RETURN, text, written)
+    if back is None:
+        return None
+    return labelled_day(_LOAN_SHOOT, text, written), back
+
+
+def waybill_said(text) -> bool:
+    """Does her text carry a waybill-like number (``_LOAN_WAYBILL``, never a phone number)?"""
+    return any(not _PHONE.fullmatch(m.group(0)) for m in _LOAN_WAYBILL.finditer(str(text or "")))
+
+
+def name_key(text) -> str:
+    """A name reduced to its letters, digits and Chinese characters, lower case (full-width as half-width)."""
+    return "".join(ch for ch in unicodedata.normalize("NFKC", str(text or "")).lower() if ch.isalnum())
+
+
+def names_meet(a, b) -> bool:
+    """Two names the same once reduced (``name_key``): one contains the other, LOAN_NAME_MIN characters at least
+    (「MOSS ATELIER」 and a group 「测试帽子&moss atelier」: invented)."""
+    short, long_ = sorted((name_key(a), name_key(b)), key=len)
+    return len(short) >= LOAN_NAME_MIN and short in long_
+
+
+def day_start(day: date) -> float:
+    return datetime(day.year, day.month, day.day, tzinfo=BJT).timestamp()
+
+
+def loan_sources(ctx: Ctx) -> Tuple[Dict[int, dict], List[dict]]:
+    """Who and where (prm.db): the registered creators with a deal ``{party: {"wxid", "name", "active", "deal" (her
+    first, as the table writes her), "names" (hers and her groups': an offline order's nickname is matched to them)}}``,
+    and the chats that belong to a deal ``[{"chat", "party", "deal", "side"}]``: her private chat (``parties.wxid``: her
+    lines are hers, this account's are not), and every group linked to a deal (``boss_groups.deal_id``).  ``side``: who
+    of the chat is her side.  In a group that is its members as the bot keeps them (``boss_groups.members``: the bot
+    never keeps this account among them, ``boss_groups.clean_members``) and her own wxid, but the bosses
+    (``boss_groups.boss``: the bosses of PRM_GROUP_WITH the bot found there, and a member named like one of them)."""
+    parties: Dict[int, dict] = {}
+    for r in ctx.rows("SELECT p.id, p.wxid, p.name, p.active, MIN(d.id) AS deal FROM parties p "
+                      "JOIN deals d ON d.party_id = p.id GROUP BY p.id"):
+        name = str(r["name"] or "")
+        parties[int(r["id"])] = {"wxid": str(r["wxid"] or ""), "name": name, "active": bool(r["active"]),
+                                 "deal": int(r["deal"]), "names": [name] if name else []}
+    chats = [{"chat": info["wxid"], "party": party, "deal": info["deal"], "side": {info["wxid"]}}
+             for party, info in parties.items() if info["wxid"] and not info["wxid"].endswith("@chatroom")]
+    if not ctx.has_table("boss_groups"):
+        return parties, chats
+    party_of = {int(r["id"]): int(r["party_id"]) for r in ctx.rows("SELECT id, party_id FROM deals")}
+    for g in ctx.rows("SELECT chat, name, deal_id, members, boss FROM boss_groups WHERE deal_id IS NOT NULL"):
+        deal = int(g["deal_id"])
+        party = party_of.get(deal)
+        if party not in parties or not str(g["chat"] or ""):
+            continue
+        members = [m for m in _json(g["members"], []) if isinstance(m, dict)]
+        bosses = [b for b in _json(g["boss"], []) if isinstance(b, dict)]
+        boss_ids = {str(b.get("wxid") or "") for b in bosses}
+        boss_names = {name_key(b.get("name")) for b in bosses} - {""}
+        side = {str(m.get("wxid") or "") for m in members if name_key(m.get("name")) not in boss_names}
+        side = {w for w in (side | {parties[party]["wxid"]}) - boss_ids if w and not w.endswith("@chatroom")}
+        chats.append({"chat": str(g["chat"]), "party": party, "deal": deal, "side": side})
+        if g["name"]:
+            parties[party]["names"].append(str(g["name"]))
+    return parties, chats
+
+
+def archive_lines(ctx: Ctx, chat: str, since: float) -> List[dict]:
+    """A chat's lines in the archive from ``since`` to the report's end, oldest first."""
+    try:
+        rows = ctx.archive().execute(
+            "SELECT sender_id, content, msg_type, timestamp FROM messages WHERE chat_id = ? AND timestamp >= ? "
+            "AND timestamp < ? ORDER BY timestamp, id", (chat, since, ctx.period.t1)).fetchall()
+    except sqlite3.OperationalError as e:
+        missing = re.search(r"no such (table|column): (\S+)", str(e))
+        if missing:
+            raise Unread(f"{ARCHIVE} 里没有 {missing.group(2)}") from None
+        raise Unread(f"读 {ARCHIVE} 出错：{str(e)[:80]}") from None
+    except sqlite3.DatabaseError as e:
+        raise Unread(f"读 {ARCHIVE} 出错：{str(e)[:80]}") from None
+    return [dict(r) for r in rows]
+
+
+def find_loans(ctx: Ctx, chats: List[dict]) -> Dict[int, List[dict]]:
+    """Every creator's loans: one a request (``loan_request``) her side wrote in a chat of hers (``loan_sources``)
+    within LOAN_KEEP_DAYS before the report's end, the same dates asked again within LOAN_REPEAT_DAYS one loan (in any
+    chat of hers).  Each loan: when and where it was asked, its dates, ``pictures`` (picture messages of her side in
+    those chats from the shoot day on, 00:00 Beijing time, or from the request when it has no shoot date, to the
+    report's end) and ``back`` (what shows the pieces came back, ``{"how", "at", "status"}``: a verified 退样单 of hers
+    after the request, or a text of her side in those chats from the shoot day on with a waybill-like number; one such
+    thing is one loan's, the oldest one still out it can be)."""
+    p = ctx.period
+    since = p.t1 - LOAN_KEEP_DAYS * 86400
+    asked: List[dict] = []
+    heard: Dict[str, List[dict]] = {}                     # chat -> her side's lines
+    for c in chats:
+        lines = [r for r in archive_lines(ctx, c["chat"], since) if str(r["sender_id"] or "") in c["side"]]
+        heard[c["chat"]] = lines
+        for r in lines:
+            if r["msg_type"] != TEXT_TYPE:
+                continue
+            got = loan_request(r["content"], bjt_date(r["timestamp"]))
+            if got is not None:
+                r["request"] = True
+                asked.append({"party": c["party"], "deal": c["deal"], "chats": {c["chat"]}, "at": float(r["timestamp"]),
+                              "last": float(r["timestamp"]), "asked": bjt_date(r["timestamp"]), "shoot": got[0],
+                              "ret": got[1]})
+    loans: Dict[int, List[dict]] = {}
+    for q in sorted(asked, key=lambda q: q["at"]):
+        mine = loans.setdefault(q["party"], [])
+        same = next((x for x in mine if (x["shoot"], x["ret"]) == (q["shoot"], q["ret"])
+                     and q["at"] - x["last"] <= LOAN_REPEAT_DAYS * 86400), None)
+        if same is None:
+            mine.append(q)
+        else:
+            same["chats"] |= q["chats"]
+            same["last"] = q["at"]
+    returns: Dict[int, List[dict]] = {}
+    for v in verified_actions(ctx, (RETURN_TOOL,)) if loans else ():
+        if v["party"] is not None and v["at"] < p.t1:
+            returns.setdefault(int(v["party"]), []).append(
+                {"how": "return_order", "at": v["at"], "chat": None, "status": str(v["created"].get("return_status") or "")})
+    for party, mine in loans.items():
+        for x in mine:
+            x["from"] = day_start(x["shoot"]) if x["shoot"] else x["at"]
+            x["pictures"] = sum(1 for chat in x["chats"] for r in heard.get(chat, ())
+                                if r["msg_type"] == PICTURE_TYPE and float(r["timestamp"]) >= x["from"])
+            x["back"] = None
+        found = list(returns.get(party, []))
+        for chat in {chat for x in mine for chat in x["chats"]}:
+            found += [{"how": "waybill", "at": float(r["timestamp"]), "chat": chat, "status": ""}
+                      for r in heard.get(chat, ())
+                      if r["msg_type"] == TEXT_TYPE and not r.get("request") and waybill_said(r["content"])]
+        for thing in sorted(found, key=lambda t: t["at"]):
+            for x in mine:                                # (oldest first: pieces come back in the order they went)
+                start = x["at"] if thing["how"] == "return_order" else x["from"]
+                if x["back"] is None and thing["at"] >= start and (thing["chat"] is None or thing["chat"] in x["chats"]):
+                    x["back"] = thing
+                    break
+    return loans
+
+
+def loan_state(x: dict, end_day: date) -> str:
+    """One state of a loan on the report's end day.  Its 「拍摄日」 for the pictures is the shoot date, the return date
+    when the request has none.  该寄回 past the return date with nothing back (it outranks the pictures); 还没到拍摄日
+    on or before the shoot date (none: on or before the return date, no picture yet); 该返图 past it with no picture of
+    her side since; 已寄回 the pieces back (and the pictures, once owed); 已返图 pictures, the pieces not due yet."""
+    ref = x["shoot"] or x["ret"]
+    back, pictures = x["back"], x["pictures"]
+    if back is None and end_day > x["ret"]:
+        return LOAN_BACK
+    if back is None and end_day <= ref and (x["shoot"] or not pictures):
+        return LOAN_NOT_YET
+    if end_day > ref and not pictures:
+        return LOAN_PICTURES
+    return LOAN_RETURNED if back is not None else LOAN_SHOT
+
+
+def offline_party(one: dict, end: float, parties: Dict[int, dict], loans: Dict[int, list]) -> Optional[int]:
+    """The creator whose loan a holder's offline orders are: every order of hers that went out is 聚水潭's ``SELF``, and
+    one creator's names (``names_meet``: her name, her groups' names) meet the nickname of those orders (a holder
+    tied to a deal by an order number or a waybill: that creator's, when she has a loan or her names meet).  None
+    when no creator, or more than one, does."""
+    h = holder_clock(one["orders"], end)
+    if h is None or h["platforms"] != {OFFLINE}:
+        return None
+    nicks = set(one["nicks"])                             # (聚水潭's nicknames of her orders: never her name in the bot)
+
+    def meets(party: int) -> bool:
+        return any(names_meet(n, m) for n in nicks for m in parties[party]["names"])
+    if one["party"] is not None:
+        party = int(one["party"])
+        return party if party in parties and (party in loans or meets(party)) else None
+    found = [party for party in parties if meets(party)]
+    return found[0] if len(found) == 1 else None
+
+
+def loan_rows(ctx: Ctx, people: List[dict], keys_of: Dict[int, set]) -> Tuple[List[dict], List[dict]]:
+    """The loan rows, and the holders whose offline orders are a loan's (they leave the selling table).  Raises when
+    the archive cannot be read (the section then stays as it was)."""
+    p = ctx.period
+    end_day = p.end.astimezone(BJT).date()
+    parties, chats = loan_sources(ctx)
+    loans = find_loans(ctx, chats)
+    taken: Dict[int, List[dict]] = {}
+    for one in people:
+        party = offline_party(one, p.t1, parties, loans)
+        if party is not None:
+            taken.setdefault(party, []).append(one)
+    rows = []
+    for party in sorted(set(loans) | set(taken)):
+        info = parties[party]
+        mine = sorted(loans.get(party, []), key=lambda x: x["at"])
+        own = {v for _, v in keys_of.get(info["deal"], ())}
+        went = []                                         # her offline orders that went out
+        for one in taken.get(party, []):
+            own |= one["own"] | {v for _, v in one["numbers"]}
+            h = holder_clock(one["orders"], p.t1)
+            went += [float(o["sent"] if o["sent"] is not None else o["signed"]) for o in h["orders"]]
+        shares: Dict[int, List[float]] = {}               # each order: the latest loan asked before the day it went
+        for at in went:
+            n = max((i for i, x in enumerate(mine) if x["asked"] <= bjt_date(at)), default=0)
+            shares.setdefault(n, []).append(at)
+        base = {"party": party, "name": info["name"], "own": sorted(own), "active": info["active"]}
+        for n, x in enumerate(mine or [None]):
+            orders = shares.get(n, [])
+            why = []
+            if x is None:                                 # (offline orders, no request in her chats)
+                row = {**base, "deal": info["deal"], "state": LOAN_UNKNOWN, "asked": None, "shoot": None, "ret": None,
+                       "pictures": None, "back": None, "pictures_cell": "—", "back_cell": "—"}
+                why.append(NO_REQUEST_WHY)
+            else:
+                state = loan_state(x, end_day)
+                ref = x["shoot"] or x["ret"]
+                pictures, back = x["pictures"], x["back"]
+                looked = f"返图 {pictures} 张：{LOOK_AT_PICTURES}" if pictures else ""
+                if state == LOAN_BACK:
+                    why.append(f"过了归还日 {(end_day - x['ret']).days} 天，没看到寄回（没有退样单，她那边也没发运单号）")
+                    if end_day > ref:
+                        why.append(looked or "也还没返图")
+                elif state == LOAN_PICTURES:
+                    why.append(f"拍摄日过了 {(end_day - x['shoot']).days} 天，她那边还没发过图" if x["shoot"] else
+                               f"过了归还日 {(end_day - x['ret']).days} 天，她那边一张图都没发过（没写拍摄日）")
+                elif looked:
+                    why.append(looked)
+                if back is not None:
+                    why.append(f"寄回：{mmdd(bjt_date(back['at']))} 核验成功的退样单"
+                               + (f"（{back['status']}）" if back["status"] else "") if back["how"] == "return_order"
+                               else f"寄回：她那边 {mmdd(bjt_date(back['at']))} 在聊天里发了运单号")
+                row = {**base, "deal": x["deal"], "state": state, "asked": x["asked"], "shoot": x["shoot"],
+                       "ret": x["ret"], "pictures": pictures, "back": back,
+                       "pictures_cell": f"{pictures} 张" if pictures else "没有" if end_day > ref else "—",
+                       "back_cell": (("退样单 " if back["how"] == "return_order" else "运单号 ") + mmdd(bjt_date(back["at"])))
+                       if back is not None else "没有" if end_day > x["ret"] else "—"}
+            if orders:
+                why.append(f"线下单 {len(orders)} 张，最新一张 {mmdd(bjt_date(max(orders)))} 寄出")
+            if not info["active"]:
+                why.append("达人已停用")
+            row.update(why=why, orders=len(orders))
+            rows.append(row)
+
+    def due(r: dict):
+        return (r["ret"] if r["state"] == LOAN_BACK else r["shoot"] or r["ret"]) or date.max
+    rows.sort(key=lambda r: (LOAN_STATES.index(r["state"]), due(r), r["deal"], r["asked"] or date.max))
+    return rows, [one for ones in taken.values() for one in ones]
+
+
+def loan_names(rows: List[dict], ids: Iterable[str]) -> str:
+    """The creators of these loans for the message: each once, NAMES_IN_MESSAGE at most, then 「等 N 位」."""
+    seen, names = set(), []
+    for r in rows:
+        if r["party"] not in seen:
+            seen.add(r["party"])
+            names.append(party_name(r["name"], r["own"], ids, NAME_CHARS))
+    return "、".join(names[:NAMES_IN_MESSAGE]) + (f"等 {len(names)} 位" if len(names) > NAMES_IN_MESSAGE else "")
+
+
+LOAN_SOURCE = ("借样（明星工作室借去给艺人拍摄、拍完寄回，不卖货：不看出单）：机器人的消息存档（bot_dir 的 data/messages.db，只读）"
+               "里她的私聊和接手的群（prm.db 的 boss_groups）里她那边的人发的、带「归还时间 / 归还日期 / 还样时间 / 还样日期」和日子的那条"
+               "（不是我们：机器人记的群成员里没有这个号；不是老板：boss_groups.boss），拍摄日是「拍摄时间 / 拍摄日期」后面的，没写年份的"
+               f"是那条消息往前 {LOAN_YEAR_BACK_DAYS} 天以后的第一个这一天，同样的日子 {LOAN_REPEAT_DAYS} 天里又发一次算一笔；返图 = "
+               "拍摄那天（没写拍摄日：那条消息）起她那边在那个聊天里发的图片张数；寄回 = 那条以后核验成功的退样单，或者拍摄那天起她那边"
+               "发了像运单号的号码；聚水潭里昵称和她的名字 / 她的群名对得上的线下单（SELF）算她的借样，不再列在上面的表里")
+
+
 def section_followup(ctx: Ctx) -> Section:
     s = Section("followup")
     cfg, p = ctx.cfg, ctx.period
@@ -1508,6 +1895,15 @@ def section_followup(ctx: Ctx) -> Section:
         for value, deal_ids in values.items():
             for deal_id in deal_ids:
                 keys_of.setdefault(deal_id, set()).add((kind, value))
+    loans: List[dict] = []                                # 借样: the archive read, the offline orders of a loan moved
+    lent: List[dict] = []
+    try:
+        loans, lent = loan_rows(ctx, people, keys_of)
+    except Unread as e:                                   # (not read: one note, the section as it was)
+        notes.append(ARCHIVE_WHY.format(e))
+    except Exception as e:
+        notes.append(ARCHIVE_WHY.format(f"出错了：{type(e).__name__}"))
+    people = [one for one in people if not any(one is x for x in lent)]
     known: Dict[str, set] = {kind: set(values) for kind, values in ours.items()}
     for one in people:                                    # (her 聚水潭 number matches her sales, registered or not)
         for kind, value in one["numbers"]:
@@ -1616,6 +2012,11 @@ def section_followup(ctx: Ctx) -> Section:
                      "unknown": unknown, "why": why, "jst": one["jst"]})
     rows.sort(key=lambda r: (FOLLOWUP_STATES.index(r["state"]), -r["elapsed"],
                              r["deal"] if r["deal"] is not None else 10 ** 9, r["name"]))
+    for one in lent:                                      # (a loan's offline holder still holds: her windows stay)
+        keys = set(one["numbers"])
+        for deal_id in one["deals"]:
+            keys |= keys_of.get(deal_id, set())
+        keep |= {followup_key(k, v) for k, v in keys}
     # what is kept: the windows read, and the windows of the creators who still hold samples (FOLLOWUP_KEEP_DAYS)
     ctx.followup_state = dump_followup_state(read, {k: ws for k, ws in sold.items() if k in keep})
 
@@ -1623,12 +2024,19 @@ def section_followup(ctx: Ctx) -> Section:
     held = len(rows) - counts[RETURNED]
     unregistered = sum(1 for r in rows if not r["registered"] and r["state"] != RETURNED)
     s.data = {"rows": rows, "counts": dict(counts), "held": held, "unregistered": unregistered, "notes": notes,
-              "warn": warn, "return": back}
+              "warn": warn, "return": back, "loans": loans}
     jst_read = not any(n.startswith("聚水潭的寄样单这次没读到") for n in notes)
+    lent_md = loans_md(s, loans, ctx.ids, p) if loans else None
     if not rows:
-        s.md = ["- 现在没有达人拿着我们的样品（" + ("聚水潭里这个子账号的寄样单、" if jst_read else "")
+        s.md = [("- 除了借样，" if loans else "- ") + "现在没有达人拿着我们的样品（"
+                + ("聚水潭里这个子账号的寄样单、" if jst_read else "")
                 + "机器人建的寄样单、手动建的单、合作单上的运单号，都没有寄出去的）"]
-        s.md += [f"- {n}" for n in notes if n.startswith(("以前的跟进记录", "聚水潭的寄样单"))]
+        s.md += [f"- {n}" for n in notes if n.startswith(("以前的跟进记录", "聚水潭的寄样单", "机器人的消息存档"))]
+        if lent_md is not None:
+            s.md[1:1] = lent_md[:1]
+            s.md += lent_md[1:]
+            s.source = LOAN_SOURCE
+            loan_line(s, loans, ctx.ids)
         return s
     s.source = ("聚水潭：这个子账号的寄样单（jst samples --mine，只读、不带收件人、核对子账号；待发货、已发货、已签收的，"
                 "每页是公司最新的 100 张里这个子账号跟进的达人的，最多读 jst_max_pages 页：更早的单看不到），"
@@ -1661,6 +2069,10 @@ def section_followup(ctx: Ctx) -> Section:
         why = "；".join(r["why"]).replace("|", "｜")
         md.append(f"| {r['state']} | {name} | {deal} | {plats} | {r['orders']} | {signed} | {days} | "
                   f"{mmdd(r['return_on'])} | {r['sold']} | {why} |")
+    if lent_md is not None:                               # (借样: its count under the holders', its own table below)
+        md[1:1] = lent_md[:1]
+        md += lent_md[1:]
+        s.source += "。" + LOAN_SOURCE
     s.md = md
     due, ask = [r for r in rows if r["state"] == RETURN_DUE], [r for r in rows if r["state"] == ASK]
     if due or ask:                                        # (the message has a line only when there is something to do)
@@ -1673,7 +2085,45 @@ def section_followup(ctx: Ctx) -> Section:
         s.line(head + part(RETURN_DUE, due, True) + part(ASK, ask, True),
                head + part(RETURN_DUE, due, True) + part(ASK, ask, False),
                head + part(RETURN_DUE, due, False) + part(ASK, ask, False))
+    loan_line(s, loans, ctx.ids)
     return s
+
+
+def loans_md(s: Section, loans: List[dict], ids: Iterable[str], p: Period) -> List[str]:
+    """The loans in the file: the count line (it goes under the holders' one), then their own table (a loan says nothing
+    of sales: the holders' columns do not fit it).  ``s.data`` gets them."""
+    counts = Counter(r["state"] for r in loans)
+    s.data.update(loans=loans, loan_counts=dict(counts))
+    states = "、".join((f"{st} **{counts[st]}**" if st in (LOAN_BACK, LOAN_PICTURES) else f"{st} {counts[st]}")
+                       for st in LOAN_STATES if counts[st])
+    out = [f"- 借样 **{len(loans)}** 笔：{states}（明星工作室借去给艺人拍摄、拍完寄回，不卖货：看拍摄日以后返图没有、"
+           f"过了归还日寄回没有，不看出单；天数算到 {p.end.astimezone(BJT):%m-%d %H:%M}）",
+           "", f"**{LOAN}**（提的那天、拍摄、归还是她那边在聊天里写的；返图是拍摄那天起她那边发的图片张数）：", "",
+           "| 状态 | 达人 | 合作单 | 类型 | 提的那天 | 拍摄 | 归还 | 返图 | 寄回 | 说明 |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in loans:
+        cells = [mmdd(d) if d is not None else "—" for d in (r["asked"], r["shoot"], r["ret"])]
+        why = "；".join(r["why"]).replace("|", "｜")
+        out.append(f"| {r['state']} | {party_name(r['name'], r['own'], ids)} | #{r['deal']} | {LOAN} | "
+                   + " | ".join(cells) + f" | {r['pictures_cell']} | {r['back_cell']} | {why} |")
+    return out
+
+
+def loan_line(s: Section, loans: List[dict], ids: Iterable[str]) -> None:
+    """The message's line of the loans, only when one is due: 「借样：该寄回 1 笔（<name>）；该返图 1 笔（<name>）」
+    (names masked as the holders' line's; shorter forms first given up, like it)."""
+    back = [r for r in loans if r["state"] == LOAN_BACK]
+    pictures = [r for r in loans if r["state"] == LOAN_PICTURES]
+    if not back and not pictures:
+        return
+
+    def part(label: str, group: List[dict], names: bool) -> str:
+        return (f"{label} {len(group)} 笔" + (f"（{loan_names(group, ids)}）" if names else "")) if group else ""
+
+    def line(*names: bool) -> str:
+        return "借样：" + "；".join(x for x in (part(LOAN_BACK, back, names[0]), part(LOAN_PICTURES, pictures, names[1]))
+                                  if x)
+    s.line(line(True, True), line(True, False), line(False, False))
 
 
 # ── 6 草稿 (prm.db action_packets) ──────────────────────────────────────────
