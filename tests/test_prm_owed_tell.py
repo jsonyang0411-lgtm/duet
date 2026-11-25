@@ -691,3 +691,14 @@ def test_the_group_no_longer_drafted_in_for_her_settles_it(clock, tmp_path):
         assert told(b) == []
     finally:
         stop(b)
+
+
+@pytest.mark.parametrize("case", ["takeover", "boss_at"])
+def test_without_the_other_features_word_the_same_case_is_told(clock, tmp_path, monkeypatch, case):
+    """The two cases above say nothing because of ``told_elsewhere`` (not by chance): without it each is told."""
+    monkeypatch.setattr(ot.OwedTell, "told_elsewhere", lambda self, *a, **k: None)
+    with pytest.raises(AssertionError):
+        if case == "takeover":
+            test_a_takeover_line_about_her_first_means_no_line_of_this(clock, tmp_path)
+        else:
+            test_when_the_boss_at_line_told_the_group_first_this_says_nothing(clock, tmp_path)
