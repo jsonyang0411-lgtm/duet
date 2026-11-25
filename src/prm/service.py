@@ -153,6 +153,7 @@ from .takeover_tell import TakeoverTell
 from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
+from .owed_tell import OwedTell
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2181,6 +2182,10 @@ class PrmService:
         # account in any group that reaches the service (``_group_message``), looked at PRM_BOSS_AT_TELL_MIN minutes
         # later (the sender thread): nothing said there by us, no draft waiting: one line to the admin's chat
         self.boss_at_tell = BossAtTell(self, config, clock=clock)
+        # 说了「稍等」以后没下文时提醒管理员 (PRM_OWED_TELL, default off; src/prm/owed_tell.py): a promise of ours to come
+        # back (the bot's holding reply or ack, a draft that promises, a line by hand) with no real answer there
+        # PRM_OWED_TELL_MIN minutes later: one line to the admin's chat (the sender thread), a second one later
+        self.owed_tell = OwedTell(self, config, clock=clock)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -5435,6 +5440,8 @@ class PrmService:
             said = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party)))
         else:
             said = message_text(msg)
+        if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise by hand, or the answer to one)
+            self.owed_tell.own_line(party, deal, chat_id, said, self._local(sent_at) if sent_at else now, late, now)
         text = self._mask(party["id"], f"[{_clock_text(sent_at or now)}] {said}", now)
         if self._group_keep_copilot and chat_id != party["wxid"]:
             self._kept_line(party, deal, chat_id, text, sent_at or now, now)    # (PRM_GROUP_KEEP_COPILOT: no takeover)
@@ -10731,6 +10738,7 @@ class PrmService:
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
+        self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
@@ -11064,6 +11072,8 @@ class PrmService:
         # The backend says the keystrokes went through; seeing the line in WeChat confirms it
         # (often already, before the send returned).
         self._store.mark_sent(packet["id"], now)
+        if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise of ours, or the answer to one)
+            self.owed_tell.sent(packet, final, now)
         if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
             for part in parts:
                 self.boss_dm.sent_here(packet["chat_id"], part, now)
@@ -11192,6 +11202,8 @@ class PrmService:
             self._store.update_deal(deal["id"], now, holding_round=round_at)
             self._store.add_event(deal["id"], deal["party_id"], "holding_reply",
                                   {"text": text, "packet": packet["id"]}, actor="system", now=now)
+            if self.owed_tell.on:                      # (PRM_OWED_TELL: the bot promised to come back)
+                self.owed_tell.holding(deal, packet, text, now)
             sent += 1
             logger.info("PRM: draft %d waited %d min; holding reply sent", packet["id"], self._holding_sec // 60)
         return sent
@@ -11282,6 +11294,8 @@ class PrmService:
             self._store.add_event(deal["id"], party_id, "holding_reply",
                                   {"text": text, "chat": chat, "job": int(owed["job"]), BOSS_ASK: True},
                                   actor="system", now=now)
+            if self.owed_tell.on:                      # (PRM_OWED_TELL: the bot promised to come back)
+                self.owed_tell.ack(deal, chat, text, owed["job"], now)
             item = {"at": _clock_text(now), "kind": "holding", "what": "sent", "where": "group",
                     "text": self._mask(party_id, self.boss_groups.hide(text), now)[:OUTBOUND_CHARS]}
             told = self._relay.store.edit_pending_meta(

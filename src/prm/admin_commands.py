@@ -31,7 +31,11 @@ answered in one short line, 「<她>：<what happened>」 or the refusal the act
   where what the bot starts itself goes and why (the sends' own decision, ``PrmService._reaching``: PRM_REACH_LAST_SPOKE
   may send it to the group where her side last spoke), a group of hers the scan linked that nobody confirmed (how to:
   「确认接群 <群名>」), what of hers waits in 「待审批」 or is being written, whether a 起草备注 is set;
-- 「指令」: these commands (the admin's 「帮助」 names them in one line, ``HELP_LINE``).
+- 「不用提醒 <达人>」 (2026-11-25; only while PRM_OWED_TELL is on too, src/prm/owed_tell.py: else it is no command and
+  goes where it went before): the rounds of 说了「稍等」以后没下文时提醒 open for her deal are settled
+  (``OwedTell.dismiss``), nothing else is changed or sent;
+- 「指令」: these commands (the admin's 「帮助」 names them in one line, ``HELP_LINE``; 「不用提醒」 is listed only while
+  PRM_OWED_TELL is on, ``OWED_HELP``).
 
 Nothing here sends anything to a creator by itself: each command only makes what the console's button makes (a draft
 job, a note, a stage or a mode change), and a draft it brings waits or goes by the same rules as one clicked in the
@@ -112,8 +116,9 @@ ECHO_CHARS = 30                      # what the admin typed, as an answer repeat
 HANDCARDS, HUOPAN, OPENING, SIGN, NOTE, TAKEOVER, BACK, STATUS = (
     "handcards", "huopan", "opening", "sign", "note", "takeover", "copilot", "status")
 SITE_LINK = "site_link"              # 「选款链接」: the deal action of src/prm/sample_site.py (its LINK)
+OWED_DONE = "owed_done"              # 「不用提醒」: 说了「稍等」以后没下文时提醒's rounds settled (PRM_OWED_TELL on only)
 VERBS = {"做手卡": HANDCARDS, "补发货盘": HUOPAN, "写开场白": OPENING, "签收": SIGN, "备注": NOTE, "接管": TAKEOVER,
-         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK}
+         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK, "不用提醒": OWED_DONE}
 HELP_WORDS = ("指令",)
 CLEAR_WORDS = ("清空",)
 UNDO_WORDS = ("撤销",)
@@ -151,6 +156,10 @@ HELP_TEXT = (
     "接群、确认接群、不接群这些群的指令和别的管理命令：发「帮助」看\n"
     "要交给 Claude 的话前面加 cc"
 )
+# 「指令」's line for 「不用提醒」, after 「合作单 名字」's, only while PRM_OWED_TELL is on (``DealCommands._help``)
+OWED_HELP = "不用提醒 名字 — 她「在等我们的下文」的提醒这一轮不再说（她那边什么都不发）\n"
+OWED_DONE_TEXT = "不再提醒她在等下文的事了（{count} 件）：她那边什么都没发"
+OWED_NONE_TEXT = "现在没有她在等下文的提醒"
 # One line for the admin's 「帮助」 (src/admin.py ``help_text``: among its commands) while the switch is on, and the
 # relay's help (src/bot.py; CLAUDE_RELAY_ONLY), whose lines are written without the indent (merge 2026-11-11)
 HELP_LINE = "\n  做手卡 / 补发货盘 / 选款链接 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 + 名字   合作单指令（发「指令」看用法）"
@@ -379,6 +388,8 @@ class DealCommands:
         typed = parse(content)
         if typed is not None and typed.verb == NOTE and typed.asking and not self._note_named(typed):
             typed = None                               # (a question naming nobody: no command, it goes on)
+        if typed is not None and typed.verb == OWED_DONE and not self._owed_on():
+            typed = None                               # (「不用提醒」 is a command only while PRM_OWED_TELL is on)
         if typed is None:
             match = _CHOICE.fullmatch(_ended(content.strip()) or "") if "\n" not in content.strip() else None
             asked = self._asked
@@ -396,6 +407,17 @@ class DealCommands:
         if how:
             return lambda: self._refusal(how, example)
         return run
+
+    def _owed_on(self) -> bool:
+        """Is 说了「稍等」以后没下文时提醒 on (PRM_OWED_TELL, ``OwedTell.on``)?  「不用提醒」 is a command only then."""
+        return bool(getattr(getattr(self._service, "owed_tell", None), "on", False))
+
+    def _help(self) -> str:
+        """「指令」's answer: HELP_TEXT, with OWED_HELP after 「合作单 名字」's line while PRM_OWED_TELL is on."""
+        if not self._owed_on():
+            return HELP_TEXT
+        head, sep, rest = HELP_TEXT.partition("\n接群")
+        return head + "\n" + OWED_HELP.rstrip("\n") + sep + rest
 
     def _how(self, msg: Optional[dict]) -> Optional[str]:
         """What kind of message of the admin's ``msg`` is (``message_how``)."""
@@ -439,7 +461,7 @@ class DealCommands:
         if typed.more:
             return MORE_TEXT
         if typed.verb == "help":
-            return HELP_TEXT
+            return self._help()
         if self._asked is not None and not self._asked["done"]:
             self._asked["closed"] = True
         found = None
@@ -633,7 +655,7 @@ class DealCommands:
         who = self._shown(party, deal)
         handler = {HANDCARDS: self._handcards, HUOPAN: self._huopan, OPENING: self._opening, SIGN: self._sign,
                    NOTE: self._note, TAKEOVER: self._takeover, BACK: self._back, STATUS: self._status,
-                   SITE_LINK: self._site_link}[typed.verb]
+                   SITE_LINK: self._site_link, OWED_DONE: self._owed_done}[typed.verb]
         answer = handler(typed, party, deal)
         if typed.verb == STATUS:
             logger.info("PRM: 合作单指令 status: deal %d shown in WeChat", deal["id"])
@@ -687,6 +709,13 @@ class DealCommands:
         if not out.get("ok"):
             return self._refused(party, deal, out, "派写开场白")
         return "已派写开场白的任务，写好会进「待审批」，要你看过才发"
+
+    def _owed_done(self, typed: Typed, party: dict, deal: dict) -> str:
+        """「不用提醒」: 说了「稍等」以后没下文时提醒's rounds of her deal settled (``OwedTell.dismiss``); nothing else is
+        changed, nothing sent to her."""
+        count = self._service.owed_tell.dismiss(deal["id"])
+        logger.info("PRM: 合作单指令 不用提醒: deal %d: %d round(s) settled", deal["id"], count)
+        return OWED_DONE_TEXT.format(count=count) if count else OWED_NONE_TEXT
 
     def _has_samples(self, deal: dict) -> bool:
         """A sample order of her deal: one the 聚水潭 sync keeps, or a verified one the bot made (``sample_items``)."""

@@ -283,6 +283,9 @@ class TakeoverTell:
         command = svc.deal_commands.finds(name, party["id"])
         svc.boss_groups.owe(f"takeover:{deal['id']}", tell_text(name, len(lines), max(map(written, lines)), command),
                             TAG)
+        owed = getattr(svc, "owed_tell", None)         # (PRM_OWED_TELL on: a promise of ours to her is this matter
+        if owed is not None and owed.on:               # now, told once; off: nothing of it, as before)
+            owed.told_elsewhere(deal["id"], now)
         logger.info("PRM: 人工接管提醒: deal %d: %d line(s) of hers while a person has it; the admin's chat is told",
                     deal["id"], len(lines))
         return 1

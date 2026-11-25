@@ -1069,6 +1069,45 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
         self.assertEqual(minutes_of(SimpleNamespace(prm_boss_at_tell_min=7)), 7)
 
+    def test_owed_tell_is_off_by_default_its_minutes_5_to_240_and_again_0_or_30_to_720(self):
+        """PRM_OWED_TELL (说了「稍等」以后没下文时提醒管理员), 2026-11-25: off by default, the usual yes / no spellings,
+        anything else refused; PRM_OWED_TELL_MIN 20 by default, 5-240; PRM_OWED_TELL_AGAIN_MIN 120 by default, 0 (no
+        second line) or 30-720; never on the Mac's edge side (src/prm/owed_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.owed_tell import again_of, minutes_of, switch_on
+
+        config = BotConfig()
+        self.assertEqual((config.prm_owed_tell, config.prm_owed_tell_min, config.prm_owed_tell_again_min),
+                         ("off", 20, 120))
+        name = "PRM_OWED_TELL"
+        for env, want in (({}, ("off", 20, 120)), ({name: "on"}, ("on", 20, 120)),
+                          ({name: "yes", f"{name}_MIN": "5", f"{name}_AGAIN_MIN": "0"}, ("on", 5, 0)),
+                          ({name: "0", f"{name}_AGAIN_MIN": "720"}, ("off", 20, 720))):
+            with patch.dict(os.environ, env, clear=True):
+                loaded = load_config()
+                self.assertEqual((loaded.prm_owed_tell, loaded.prm_owed_tell_min, loaded.prm_owed_tell_again_min),
+                                 want, env)
+        _validate_config({"prm_owed_tell": "on", "prm_owed_tell_min": 5, "prm_owed_tell_again_min": 0})
+        _validate_config({"prm_owed_tell": "off", "prm_owed_tell_min": 240, "prm_owed_tell_again_min": 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_owed_tell": "maybe"})
+        self.assertIn("PRM_OWED_TELL must be off or on", str(ctx.exception))
+        for bad in (4, 241, 0):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_min": bad})
+            self.assertIn("PRM_OWED_TELL_MIN must be between 5 and 240 minutes", str(ctx.exception))
+        for bad in (1, 29, 721, -5):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_again_min": bad})
+            self.assertIn("PRM_OWED_TELL_AGAIN_MIN must be 0 (no second line) or between 30 and 720 minutes",
+                          str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_owed_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_owed_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+        self.assertEqual((minutes_of(SimpleNamespace(prm_owed_tell_min=7)), again_of(SimpleNamespace())), (7, 120))
+
     def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,
         anything else refused (on without PRM_GROUPS_REVIEW or PRM_GROUP_HER_SIDE is not refused: it only lifts nothing)."""

@@ -190,6 +190,7 @@ from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
 from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
+from .owed_tell import TAG as OWED_TAG, switch_on as owed_switch
 from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -846,8 +847,10 @@ class BossGroups:
                 {ALERT_TAG} if alerts_switch(config) else set()) | (
                 {TAKEOVER_TAG} if takeover_switch(config) else set()) | (
                 {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | (
-                {BOSS_AT_TAG} if boss_at_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
-            #                                              老板私聊交代; 老板在群里 @ 我们没人管时提醒; 群还没有群名: no switch)
+                {BOSS_AT_TAG} if boss_at_switch(config) else set()) | (
+                {OWED_TAG} if owed_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
+            #                                              老板私聊交代; 老板在群里 @ 我们没人管时提醒; 说了「稍等」以后没下文时
+            #                                              提醒; 群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 

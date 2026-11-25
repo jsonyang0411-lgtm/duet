@@ -579,6 +579,41 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_BOSS_AT_TELL": "on", "PRM_BOSS_AT_TELL_MIN": "30"}, {}), {})
         self.assertEqual(adv.normalize("PRM_BOSS_AT_TELL", "yes"), "on")
 
+    def test_owed_tell_and_its_two_minutes_follow_the_boss_at_tell_off_by_default(self):
+        """PRM_OWED_TELL (说了「稍等」以后没下文时提醒管理员, 2026-11-25): an on/off switch right after PRM_BOSS_AT_TELL_MIN,
+        off by default, Windows only, used with the copilot on; PRM_OWED_TELL_MIN (int 5-240, default 20) and
+        PRM_OWED_TELL_AGAIN_MIN (int, 0 or 30-720, default 120) right after it, used with the switch on; a bad value is
+        refused on its own field (1-29 for the second by the config's own check)."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_OWED_TELL"), keys.index("PRM_BOSS_AT_TELL_MIN") + 1)
+        self.assertEqual(keys.index("PRM_OWED_TELL_MIN"), keys.index("PRM_OWED_TELL") + 1)
+        self.assertEqual(keys.index("PRM_OWED_TELL_AGAIN_MIN"), keys.index("PRM_OWED_TELL_MIN") + 1)
+        field = prm["fields"][keys.index("PRM_OWED_TELL")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "说了「稍等」以后没下文时提醒管理员"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "从不发给达人和老板", "下班时段", "不用提醒 名字"):
+            self.assertIn(said, field["help"])
+        minutes = prm["fields"][keys.index("PRM_OWED_TELL_MIN")]
+        self.assertEqual((minutes["type"], minutes["value"], minutes["min"], minutes["max"]), ("int", "20", 5, 240))
+        again = prm["fields"][keys.index("PRM_OWED_TELL_AGAIN_MIN")]
+        self.assertEqual((again["type"], again["value"], again["min"], again["max"]), ("int", "120", 0, 720))
+        for f in (minutes, again):
+            self.assertEqual([r["key"] for r in f["requires"]], ["PRM_COPILOT", "PRM_OWED_TELL"])
+        for key, bad in (("PRM_OWED_TELL", "maybe"), ("PRM_OWED_TELL_MIN", "4"), ("PRM_OWED_TELL_MIN", "241"),
+                         ("PRM_OWED_TELL_AGAIN_MIN", "10"), ("PRM_OWED_TELL_AGAIN_MIN", "721")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL": "on", "PRM_OWED_TELL_MIN": "5",
+                                               "PRM_OWED_TELL_AGAIN_MIN": "0"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_OWED_TELL", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is

@@ -540,6 +540,9 @@ class BossAtTell:
         text = tell_text(where, left, (now - first) / 60, why, people)
         self._settle(chat, read, [], now)              # (forgotten before it is queued: a restart never tells it twice)
         svc.boss_groups.owe(f"boss_at:{chat}", text, TAG)
+        owed = getattr(svc, "owed_tell", None)         # (PRM_OWED_TELL on: a promise of ours in this group is this
+        if owed is not None and owed.on:               # matter now, told once; off: nothing of it, as before)
+            owed.told_elsewhere(None, now, chat=chat)
         logger.info("PRM: 老板艾特提醒: group %s…: %d ask(s) of the boss unanswered for %d min; the admin's chat is told",
                     chat[:8], len(left), int((now - first) // 60))
         return 1
