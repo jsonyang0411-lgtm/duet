@@ -24,9 +24,13 @@
   签收第几天、哪天该退样、签收以后出过单没有、该做什么（``FOLLOWUP_STATES``）。谁拿着样品先看聚水潭自己（这个子账号的
   寄样单，``jst samples --mine``，照 worker 读口令、退样单时的读法：只读、带 ``--expect-uid``、翻页；机器人里没登记的
   达人也在，写「未登记」），再加寄样那一段的源（prm.db 的 sample_orders、hand_samples，和合作单上的运单号 shipments：
-  手动建的单 30 天后机器人就忘了），同一个单号、运单号算一张；出单从销量那一段的两条命令来（同一次读，不再跑一遍），
-  按她的抖音号 / 小红书号对；每次读到的「近 7 天」窗口和谁在哪个窗口出了单记在 ``dest`` 的
-  ``followup-state.json``（``FOLLOWUP_STATE``：只有号码的哈希和日子），窗口没盖住签收以后的每一天就不说她没出单。
+  手动建的单 30 天后机器人就忘了），同一个单号、运单号算一张；出单从同样的两条命令的「近 30 天」来（2026-11-25，
+  ``followup_window_days``，默认 30：抖音 ``dy compass talent-list … --window=last30``，要 douyin-engineering 197cead
+  以后的命令行，小红书 ``--date recent_30``；每个平台为跟进多读一次，销量那一段照旧是近 7 天），按她的抖音号 / 小红书号对；
+  一个平台的近 30 天读不了（命令行太旧不认这个参数、超时、没读到、列表没读全）时跟进用销量那一段的近 7 天，表上面一句话说；
+  写成 7 就和以前一样只用销量那一段的近 7 天（同一次读，不再跑一遍）。每次读到的窗口和谁在哪个窗口出了单记在 ``dest`` 的
+  ``followup-state.json``（``FOLLOWUP_STATE``：只有号码的哈希和日子），窗口没盖住签收以后的每一天就不说她没出单；
+  出单的窗口在她签收前一周以上就开始的（近 30 天的窗口）照样是已出单，说明里写着可能是寄样以前卖的。
   微信里只有要做事的时候才有一行；从不给达人发任何东西。
   借样（2026-11-25，运营：明星工作室借去给艺人拍摄、拍完寄回，不卖货）：机器人的消息存档 ``<bot_dir>/data/messages.db``
   （只读）里她的私聊和接手的群里她那边的人写的拍摄 / 归还时间，拍摄日以后返图没有、过了归还日寄回没有，自己一张表；
@@ -88,9 +92,11 @@ TITLES = {"invites": "邀约卡", "friends": "加微信", "deals": "合作单", 
 PLATFORM_NAMES = {"dy": "抖音", "xhs": "小红书"}
 
 DEFAULTS = {"top": 10, "sections": list(SECTIONS), "cli_lock_wait_seconds": 600, "dy_max_pages": 30,
-            "followup_warn_days": 30, "followup_return_days": 45, "jst_max_pages": 5}
+            "followup_warn_days": 30, "followup_return_days": 45, "jst_max_pages": 5, "followup_window_days": 30}
 KEYS = {"bot_dir", "relay_home", "worker_config", "invite_home", "dest", "top", "sections", "cli_lock_wait_seconds",
-        "dy_max_pages", "followup_warn_days", "followup_return_days", "jst_max_pages"}
+        "dy_max_pages", "followup_warn_days", "followup_return_days", "jst_max_pages", "followup_window_days"}
+# 寄样后跟进 reads the platforms' 近 30 天 (2026-11-25) or, set to 7, only the sales section's 近 7 天 (as before).
+FOLLOWUP_WINDOWS = (7, 30)
 # (key, low, high) of the whole-number settings.  The two follow-up days stay under FOLLOWUP_KEEP_DAYS: a creator past
 # the return day can only be told 该退样 while the sales windows since she signed are still kept.
 NUMBERS = (("top", 1, 50), ("cli_lock_wait_seconds", 1, 3600), ("dy_max_pages", 1, 50),
@@ -126,6 +132,15 @@ class ConfigError(Exception):
 
 class Unread(Exception):
     """A source cannot be read: the section (or part) says 「××没读到：<this>」."""
+
+
+class PlatformStop(Unread):
+    """A platform command ran and gave no JSON: ``exit_code`` is its exit code (2: the command line did not know an
+    argument; 寄样后跟进 reads that of its 近 30 天 read as an older command line)."""
+
+    def __init__(self, why: str, exit_code=None):
+        super().__init__(why)
+        self.exit_code = exit_code
 
 
 # ── loading the repository's own modules by their paths ─────────────────────
@@ -305,6 +320,9 @@ def load_config(path: str) -> dict:
             raise ConfigError(f"{key} 要是 {low} 到 {high} 的整数")
     if cfg["followup_warn_days"] >= cfg["followup_return_days"]:
         raise ConfigError("followup_warn_days（该问一句）要比 followup_return_days（该退样）小")
+    days = cfg.get("followup_window_days")
+    if isinstance(days, bool) or not isinstance(days, int) or days not in FOLLOWUP_WINDOWS:
+        raise ConfigError("followup_window_days（寄样后跟进读平台的近几天）要是 7 或 30")
     sections = cfg.get("sections")
     if sections in ("all", None):
         sections = list(SECTIONS)
@@ -424,6 +442,7 @@ class Ctx:
         self.ids: set = set()                     # every platform id seen: hidden in whatever leaves this computer
         self._platforms_used = False
         self._sales: Dict[str, object] = {}       # platform -> sales_part's answer, or what it raised (read once)
+        self._sales30: Dict[str, object] = {}     # ... its 近 30 天 (寄样后跟进 only, followup_window_days 30)
         self.followup_state: Optional[dict] = None   # what section_followup would keep (run_report writes it)
 
     # the bot's database, read only
@@ -491,12 +510,20 @@ class Ctx:
     def sales(self, platform: str) -> dict:
         """``sales_part(self, platform)``, run once: a second call gives the same answer, or raises again what the
         first one raised (``Unread`` or another error), so the platform CLI runs once a report."""
-        if platform not in self._sales:
+        return self._once(self._sales, platform, 7)
+
+    # a platform's last 30 days, read once a run for the follow-up (the sales section stays on the 7 days)
+    def sales30(self, platform: str) -> dict:
+        """``sales_part(self, platform, days=30)``, run once as ``sales`` is."""
+        return self._once(self._sales30, platform, 30)
+
+    def _once(self, cache: Dict[str, object], platform: str, days: int) -> dict:
+        if platform not in cache:
             try:
-                self._sales[platform] = sales_part(self, platform)
+                cache[platform] = sales_part(self, platform, days)
             except Exception as e:
-                self._sales[platform] = e
-        known = self._sales[platform]
+                cache[platform] = e
+        known = cache[platform]
         if isinstance(known, Exception):
             raise known
         return known
@@ -1096,8 +1123,8 @@ FOLLOWUP_STATE = "followup-state.json"     # in ``dest``: the sales windows read
 FOLLOWUP_KIND, FOLLOWUP_VERSION = "webot-weekly-followup", 1
 FOLLOWUP_KEEP_DAYS = 120                   # windows that ended longer ago than this are dropped from the state file
 FOLLOWUP_ESTIMATE_DAYS = 3                 # no signed time: shipped + this many days (the row says it is an estimate)
-FOLLOWUP_SLACK_DAYS = 1                    # the platforms' 近7天 end yesterday, or a day earlier: that day is not needed
-FOLLOWUP_WINDOW_MAX_DAYS = 31              # a window longer than this is no 近7天 (not kept)
+FOLLOWUP_SLACK_DAYS = 1                    # the platforms' 近7天 / 近30天 end yesterday, or a day earlier: not needed
+FOLLOWUP_WINDOW_MAX_DAYS = 31              # a window longer than this is no 近7天 / 近30天 (not kept)
 NAMES_IN_MESSAGE = 3                       # names of one state in the message, then 「等 N 位」
 RETURN_DUE, ASK, UNKNOWN, NORMAL, SOLD, RETURNED = "该退样", "该问一句", "不知道", "正常", "已出单", "已退样"
 FOLLOWUP_STATES = (RETURN_DUE, ASK, UNKNOWN, NORMAL, SOLD, RETURNED)   # the table's order
@@ -1882,6 +1909,41 @@ LOAN_SOURCE = ("借样（明星工作室借去给艺人拍摄、拍完寄回，�
                "发了像运单号的号码；聚水潭里昵称和她的名字 / 她的群名对得上的线下单（SELF）算她的借样，不再列在上面的表里")
 
 
+FOLLOWUP_EARLY_DAYS = 6                    # a 近7天 window that reaches her signed day begins at most this many days before
+
+
+def followup_sales30(ctx: Ctx, platform: str, today: date) -> Tuple[Optional[dict], str, str, Optional[dict]]:
+    """A platform's 近 30 天 for the follow-up: ``(got, why, note, partial)``.  ``got`` the answer when it can be used
+    (a window, read whole); else None, ``why`` why not (short), ``note`` the line above the table when the 7 days are
+    used instead, and ``partial`` the answer of a list not read whole (used only when the 7 days cannot be read either).
+    An exit code 2 is the command line not knowing the 30 days' argument: an older command line on this computer."""
+    name = PLATFORM_NAMES[platform]
+    try:
+        got = ctx.sales30(platform)
+    except PlatformStop as e:
+        if e.exit_code == 2:
+            option = DY_WINDOW_30 if platform == "dy" else "--date=recent_30"
+            return (None, f"命令行是旧版本，不认 {option}",
+                    f"这台电脑上的{name}命令行是旧版本（不认 {option}，读不了近 30 天）：这次{name}只读了近 7 天", None)
+        why = str(e)
+    except Unread as e:
+        why = str(e)
+    except Exception as e:
+        why = f"出错了：{type(e).__name__}"
+    else:
+        window = _window(got.get("window"))
+        if window is None or window[1] > today:
+            why = "命令行没说近 30 天是哪几天"
+        elif not got.get("complete"):
+            count = got.get("count")
+            read = len(got.get("rows") or [])
+            seen = f"（平台说一共 {count} 位，读到 {read} 位）" if isinstance(count, int) and count > read else ""
+            return (None, "列表没读全", f"{name}近 30 天的列表没读全{seen}：这次{name}用的是近 7 天", got)
+        else:
+            return got, "", "", None
+    return None, why, f"{name}近 30 天的销量没读到（{why}）：这次{name}用的是近 7 天", None
+
+
 def section_followup(ctx: Ctx) -> Section:
     s = Section("followup")
     cfg, p = ctx.cfg, ctx.period
@@ -1912,16 +1974,25 @@ def section_followup(ctx: Ctx) -> Section:
     today = ctx.now.astimezone(BJT).date()
     if state_why:
         notes.append(f"以前的跟进记录（{FOLLOWUP_STATE}）{state_why}：当作没有，这次重新记")
-    for platform in ("dy", "xhs"):                        # this run's windows: the sales section's reads (once)
+    want30 = cfg["followup_window_days"] == 30
+    for platform in ("dy", "xhs"):                        # this run's windows: 近 30 天, else the sales section's 7
         name = PLATFORM_NAMES[platform]
-        try:
-            got = ctx.sales(platform)
-        except Unread as e:
-            notes.append(f"这次{name}的销量没读到（{e}）：出单只看以前记下的")
-            continue
-        except Exception as e:
-            notes.append(f"这次{name}的销量没读到（出错了：{type(e).__name__}）：出单只看以前记下的")
-            continue
+        got, why30, note30, partial = (followup_sales30(ctx, platform, today) if want30 else (None, "", "", None))
+        if got is None:                                   # (setting 7, or the 30 days not read: the 7 days, as before)
+            try:
+                got = ctx.sales(platform)
+            except Exception as e:
+                why = str(e) if isinstance(e, Unread) else f"出错了：{type(e).__name__}"
+                if partial is not None:                   # (part of the 30 days' list is still something)
+                    notes.append(f"{name}近 30 天的列表没读全，近 7 天的也没读到（{why}）：用读到的近 30 天")
+                    got = partial
+                else:
+                    also = f"；近 30 天的：{why30}" if why30 and why30 != why else ""
+                    notes.append(f"这次{name}的销量没读到（{why}{also}）：出单只看以前记下的")
+                    continue
+            else:
+                if note30:
+                    notes.append(note30)
         window = _window(got.get("window"))
         if window is None or window[1] > today:
             notes.append(f"{name}命令行没说这次的销量是哪几天：这次的没记")
@@ -1998,6 +2069,10 @@ def section_followup(ctx: Ctx) -> Section:
             why.append("过了退样日，但" + "；".join(unknown) + "：不能说她没出单")
         elif state in (NORMAL, ASK) and unknown:
             why += unknown
+        if state == SOLD and sold_in[-1][0] < clock - timedelta(days=FOLLOWUP_EARLY_DAYS):
+            # (a 近 30 天 window: she sells for us and is no return candidate, but the sale may be from before)
+            why.append(f"出单的那段 {span(*sold_in[-1])} 从签收前 {(clock - sold_in[-1][0]).days} 天就开始了："
+                       "可能是寄样以前卖的")
         if back_at is not None:
             why.append(f"退样单 {mmdd(bjt_date(back_at['at']))}" + (f"（{back_at['status']}）" if back_at["status"] else ""))
         why += sorted(one.get("notes") or ())
@@ -2045,8 +2120,12 @@ def section_followup(ctx: Ctx) -> Section:
                 "手动建的单（hand_samples 里关联到她的；签收只有开着「签收后问一句」时 signed_hellos 记的）、她合作单上的运单号"
                 "（shipments：手动建的单 30 天后机器人就忘了，运单号还在合作单上；标了已签收的算签收）；同一个单号、同一个运单号"
                 "算一张，时间以聚水潭的为准。一位达人几张单只看签收最晚的那张；没有签收时间按寄出 + "
-                f"{FOLLOWUP_ESTIMATE_DAYS} 天估。出单 = 两个平台命令行「近 7 天」的销量里有她（按她的抖音号 / 小红书号，登记了的"
-                "再加销量那一段认的号码、平台 ID；成交金额或订单数不是 0），窗口到了她签收那天就算；每次读到的窗口和谁出了单记在 "
+                f"{FOLLOWUP_ESTIMATE_DAYS} 天估。出单 = 两个平台命令行「近 {30 if want30 else 7} 天」的销量里有她（按她的抖音号 / 小红书号，"
+                "登记了的"
+                "再加销量那一段认的号码、平台 ID；成交金额或订单数不是 0），窗口到了她签收那天就算"
+                + ("（窗口在她签收前一周以上就开始的，说明里写着：可能是寄样以前卖的）；一个平台的近 30 天读不了"
+                   "（命令行太旧、没读到、列表没读全）时这次用销量那一段的近 7 天，表上面说一句"
+                   if want30 else "") + "；每次读到的窗口和谁出了单记在 "
                 f"{FOLLOWUP_STATE}（和报告在一起，只有号码的哈希和日子，留 {FOLLOWUP_KEEP_DAYS} 天）。窗口没盖住签收以后的每一天，"
                 "就不说她没出单：过了退样日是「不知道」。已退样 = 她最近一次寄样以后有核验成功的聚水潭退样单（jst.return_order：机器人"
                 "建的；手动在聚水潭建的退样单这里看不到）")
@@ -2299,17 +2378,25 @@ def run_platform(ctx: Ctx, platform: str, tail_args: List[str], pause: Optional[
         raise Unread("这台电脑上拿不了平台命令行的锁：什么都没跑") from None
     data = plat.parse_json(run.stdout) if run.exit_code == 0 and not run.error and not run.stopped else None
     if not isinstance(data, dict):
-        raise Unread(stop_reason(plat, run) if (run.exit_code or run.error or run.stopped) else "命令没有输出 JSON")
+        raise PlatformStop(stop_reason(plat, run) if (run.exit_code or run.error or run.stopped) else "命令没有输出 JSON",
+                           run.exit_code)
     return data
 
 
-def dy_argv(ctx: Ctx, pcfg_shop: str) -> List[str]:
+DY_WINDOW_30 = "--window=last30"           # dy compass talent-list's 近30天 (douyin-engineering 197cead and later)
+
+
+def dy_argv(ctx: Ctx, pcfg_shop: str, days: int = 7) -> List[str]:
+    """``dy compass talent-list``'s arguments: its 近7天 (the command line's default), or with ``days`` 30 the same
+    arguments and ``--window=last30``."""
     shop = [f"--expect-shop-id={pcfg_shop}"] if pcfg_shop else []
-    return ["compass", "talent-list", f"--max-pages={ctx.cfg['dy_max_pages']}", *shop]
+    return ["compass", "talent-list", f"--max-pages={ctx.cfg['dy_max_pages']}", *shop,
+            *([DY_WINDOW_30] if days == 30 else [])]
 
 
 XHS_ARGS = ["trade-data", "--view=cps", "--sections=distributors", "--date=recent_7", "--all", "--page-size=200",
             "--max-pages=5"]
+XHS_ARGS_30 = [("--date=recent_30" if a == "--date=recent_7" else a) for a in XHS_ARGS]   # (the same, 近30天)
 
 
 def _metric(metrics: dict, key: str) -> Tuple[Optional[int], str]:
@@ -2410,15 +2497,16 @@ def mark_ours(ctx: Ctx, platform: str, rows: List[dict]) -> Optional[bool]:
     return True
 
 
-def sales_part(ctx: Ctx, platform: str) -> dict:
-    """One platform's last 7 days: rows, totals, the top ``top`` by 成交金额, ours and not ours.  Unread on a stop."""
+def sales_part(ctx: Ctx, platform: str, days: int = 7) -> dict:
+    """One platform's last 7 days (``days`` 30: its last 30, for the follow-up): rows, totals, the top ``top`` by
+    成交金额, ours and not ours.  Unread on a stop."""
     plat = platforms_module()
     if platform == "dy":
         shop = plat.config(worker_settings(ctx)).get("dy_expect_shop_id") or ""
-        got = dy_rows(run_platform(ctx, "dy", dy_argv(ctx, shop)))
+        got = dy_rows(run_platform(ctx, "dy", dy_argv(ctx, shop, days)))
         got["shop_checked"] = bool(shop)
     else:
-        got = xhs_rows(run_platform(ctx, "xhs", list(XHS_ARGS)))
+        got = xhs_rows(run_platform(ctx, "xhs", list(XHS_ARGS_30 if days == 30 else XHS_ARGS)))
         got["shop_checked"] = None
     rows = got["rows"]
     known = mark_ours(ctx, platform, rows)

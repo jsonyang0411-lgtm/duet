@@ -1253,19 +1253,26 @@ def test_followup_message_line_only_when_due_masked_and_cut_before_the_funnel(wo
 def test_followup_leaves_every_other_section_as_it_was_and_the_platforms_run_once(world):
     """Added after 寄样 (section 5), it changes no other section's words: the other sections' lines, file text and
     numbers are the same with and without it, the file only gains its block (the later sections' numbers move up by
-    one), and the message only its line when something is due.  The platform CLIs run once a report either way."""
+    one), and the message only its line when something is due.  The sales section's 近 7 天 run once a report either
+    way; the follow-up's 近 30 天 (followup_window_days 30, the default) read each platform once more, before them, and
+    with followup_window_days 7 the follow-up runs no command of its own, as before."""
     invite_world(world)
     ours_world(world)
     holder(world, 9, "测试正常", signed=day(5))
     without = [s for s in weekly.SECTIONS if s != "followup"]
 
-    def make(names):
+    def make(names, **over):
         cli = FakeCli(dy=(0, dy_answer(DY_ROWS), ""), xhs=(0, xhs_answer(XHS_ROWS), ""))
-        sections, ctx = build(world, runner=cli, sections=names)
+        sections, ctx = build(world, runner=cli, sections=names, **over)
         return sections, ctx, cli
     with_f, ctx_w, cli_w = make(list(weekly.SECTIONS))
     plain, ctx_p, cli_p = make(without)
-    assert len(cli_w.calls) == len(cli_p.calls) == 2
+    assert [c["argv"][2:] for c in cli_w.calls] == [
+        ["compass", "talent-list", "--max-pages=30", f"--expect-shop-id={SHOP}", "--window=last30"], weekly.XHS_ARGS_30,
+        ["compass", "talent-list", "--max-pages=30", f"--expect-shop-id={SHOP}"], weekly.XHS_ARGS]
+    assert [c["argv"][2:] for c in cli_p.calls] == [c["argv"][2:] for c in cli_w.calls[2:]]
+    _, _, cli_7 = make(list(weekly.SECTIONS), followup_window_days=7)
+    assert [c["argv"] for c in cli_7.calls] == [c["argv"] for c in cli_p.calls]
     others = [s for s in with_f if s.name != "followup"]
     for a, b in zip(others, plain):
         assert (a.name, a.ok, a.lines, a.md, a.source, a.data) == (b.name, b.ok, b.lines, b.md, b.source, b.data)
@@ -1386,7 +1393,10 @@ def test_followup_reads_jst_once_a_report_and_its_text_goes_out_masked(world):
     code, out, err = world.run(runner=cli)
     assert code == 0 and err == ""
     assert [c["platform"] for c in cli.calls].count("jst") == 1
-    assert [c["platform"] for c in cli.calls].count("dy") == 1 and [c["platform"] for c in cli.calls].count("xhs") == 1
+    # each shop once for the follow-up's 近 30 天 and once for the sales section's 近 7 天
+    assert [c["platform"] for c in cli.calls] == ["jst", "dy", "xhs", "dy", "xhs"]
+    assert [weekly.DY_WINDOW_30 in c["argv"] or "--date=recent_30" in c["argv"] for c in cli.calls] == [
+        False, True, True, False, False]
     msg, report = world.told[-1], world.report()
     assert "寄样跟进：持样 6 位；该退样 2 位（测试聚水潭里的她、小美〈手机〉）；该问一句 1 位（抖音-…0003 微信〈已隐去〉）" in msg
     for text in (msg, report, (world.dest / weekly.FOLLOWUP_STATE).read_text(encoding="utf-8"), out):
@@ -1682,10 +1692,11 @@ def weekly_before_loans():
 
 def both(world, cli, now=NOW, **over):
     """``(markdown, message, sections)`` of this code and of the code before 借样, for the same data (``cli()``: a new
-    fake platform runner for each)."""
+    fake platform runner for each).  This code runs with followup_window_days 7 (the code before knows no such key, and
+    its follow-up read the 近 7 天): the 近 30 天 are tested on their own."""
     out = []
     for mod in (weekly, weekly_before_loans()):
-        cfg = mod.load_config(str(world.config(**over)))
+        cfg = mod.load_config(str(world.config(**over, **({"followup_window_days": 7} if mod is weekly else {}))))
         period = mod.period_of(now)
         ctx = mod.Ctx(cfg, period, now, runner=cli(), sleep=lambda s: None)
         try:
@@ -2026,7 +2037,7 @@ def test_a_report_without_a_loan_is_byte_for_byte_what_it_was(world):
     assert section(new, "followup").data["loans"] == []
     assert md_new == md_old and msg_new == msg_old
     assert "| 不知道 | 测试没人认识的工作室 | 未登记 | 线下 |" in md_new and "借样" not in md_new
-    code, out_new, _ = world.run("--followup", runner=cli())
+    code, out_new, _ = world.run("--followup", runner=cli(), config=world.config(followup_window_days=7))
     old = weekly_before_loans()
     out = Capture()
     assert old.main(["run", "--config", str(world.config()), "--followup"], now=NOW, runner=cli(),
@@ -2086,6 +2097,343 @@ def test_followup_flag_shows_the_loans_and_still_writes_nothing(world):
     assert "| 该寄回 | 测试该寄回的 | #1 | 借样 | 11-01 | 11-10 | 11-14 | 没有 | 没有 |" in out
     assert "- 借样 **1** 笔：该寄回 **1**（" in out
     assert path.read_bytes() == before and world.told == [] and not list(world.dest.glob("weekly-*.md"))
+
+
+# ── 寄样后跟进 reads 近 30 天 (2026-11-25, followup_window_days) ─────────────────
+# The record of 近 7 天 windows began after the earliest samples were signed: those rows could only say 不知道 at the
+# return day.  The follow-up now reads each platform's 近 30 天 once more (抖音 ``--window=last30``, douyin-engineering
+# 197cead; 小红书 ``--date=recent_30``) and records THAT window; the sales section keeps its 近 7 天.  Every name, 抖音号,
+# 小红书号 and figure below is made up.
+
+BEFORE_30 = "bcc2153"                 # weekly.py before the follow-up read 近 30 天: followup_window_days 7 reads the same
+DY_30 = ["compass", "talent-list", "--max-pages=30", f"--expect-shop-id={SHOP}", "--window=last30"]
+DY_7 = ["compass", "talent-list", "--max-pages=30", f"--expect-shop-id={SHOP}"]
+OLD_DY = (2, "", "[USAGE] unknown option --window\nhint: Run the command with --help for its options.")
+OLD_XHS = (2, "", "[USAGE] --date must be recent_7, yesterday or a day (got \"recent_30\")")
+
+
+def month_window(monday):
+    """The 近 30 天 a weekly run on ``monday`` reads: the thirty days before it."""
+    end = (monday.astimezone(BJT) - timedelta(days=1)).date()
+    return end - timedelta(days=29), end
+
+
+def month_dy(monday, rows=(), complete=True):
+    begin, end = month_window(monday)
+    answer = dy_answer(list(rows), complete=complete)
+    answer["window"].update({"dateType": "23", "dateTypeName": "近30天", "begin": begin.isoformat(),
+                             "end": end.isoformat(), "latestDate": end.isoformat(), "from": "data_range_map 23"})
+    return answer
+
+
+def month_xhs(monday, rows=(), complete=True):
+    begin, end = month_window(monday)
+    answer = xhs_answer(list(rows))
+    answer["date"].update(asked="recent_30", mode="recent_30", days=30,
+                          window={"start": begin.isoformat(), "end": end.isoformat()})
+    if not complete:
+        answer["complete"] = False
+        answer["sections"][0]["blocks"][0]["paging"].update(complete=False, count=len(rows) + 4)
+    return answer
+
+
+def thirty(call):
+    return weekly.DY_WINDOW_30 in call["argv"] or "--date=recent_30" in call["argv"]
+
+
+class MonthCli(FakeCli):
+    """``FakeCli`` with each platform's 近 30 天 answered apart: a call that carries ``--window=last30`` (抖音) or
+    ``--date=recent_30`` (小红书) gets ``dy30`` / ``xhs30`` ((exit code, JSON or text, stderr), or "timeout": the
+    command stopped at its time limit); the others what ``FakeCli`` gives."""
+
+    def __init__(self, dy30=None, xhs30=None, **answers):
+        super().__init__(**answers)
+        self.month = {"dy": dy30, "xhs": xhs30}
+
+    def __call__(self, argv, cwd, *, timeout, env=None, **kw):
+        platform = {plat.CLI_FILES["dy"]: "dy", plat.CLI_FILES["jst"]: "jst"}.get(argv[1], "xhs")
+        answer = self.month.get(platform)
+        if answer is None or not (weekly.DY_WINDOW_30 in argv or "--date=recent_30" in argv):
+            return super().__call__(argv, cwd, timeout=timeout, env=env, **kw)
+        self.calls.append({"platform": platform, "argv": list(argv), "cwd": str(cwd), "timeout": timeout, "env": env})
+        if answer == "timeout":
+            return plat.CliRun(argv, None, "", "", float(timeout), stopped="timeout")
+        code, body, stderr = answer
+        stdout = json.dumps(body, ensure_ascii=False) if isinstance(body, (dict, list)) else str(body)
+        return plat.CliRun(argv, code, stdout, stderr, 0.1)
+
+
+def month_cli(monday, dy30=(), xhs30=(), dy7=(), xhs7=()):
+    """The weekly run on ``monday``: its 近 30 天 (``dy30`` / ``xhs30`` rows) and its 近 7 天 (``week_cli``)."""
+    seven = week_cli(monday, dy7, xhs7)
+    return MonthCli(dy30=(0, month_dy(monday, dy30), ""), xhs30=(0, month_xhs(monday, xhs30), ""),
+                    dy=seven.answers["dy"], xhs=seven.answers["xhs"])
+
+
+def md_line(text, deal):
+    return next(line for line in text.splitlines() if line.startswith("| ") and f"| #{deal} |" in line)
+
+
+def test_followup_reads_the_30_days_records_that_window_and_the_sales_section_keeps_its_7(world):
+    """followup_window_days 30, the default: each platform's 近 30 天 read once more for the follow-up, before the sales
+    section (the same arguments and ``--window=last30`` / ``--date=recent_30``, read only); THAT window is recorded in
+    the state file and gives the rows (a creator in the 30 days only is 已出单; the 7 days' list is not looked at by the
+    follow-up); the sales section is the 7 days' and word for word what followup_window_days 7 gives; --followup reads
+    the 30 days too and writes nothing."""
+    holder(world, 1, "测试三十天里卖了", signed=day(20))
+    holder(world, 2, "测试七天里卖了", signed=day(20))
+    holder(world, 3, "测试小红书三十天", signed=day(20), platform="xhs", account="66770011")
+    write_state(world, read={"dy": weeks_before(4), "xhs": weeks_before(4)})
+
+    def cli():
+        return month_cli(NOW, dy30=[dy_row(0, "测试三十天里卖了", "fu_dy_01", 50000, 3, 0)],
+                         xhs30=[xhs_row(0, "测试小红书三十天", "66770011", 120.0, 1, 0)],
+                         dy7=[dy_row(1, "测试七天里卖了", "fu_dy_02", 30000, 2, 0)])
+    assert weekly.load_config(str(world.config()))["followup_window_days"] == 30
+    run = cli()
+    code, _, err = world.run("--no-tell", runner=run)
+    assert code == 0 and err == ""
+    assert [c["argv"][2:] for c in run.calls] == [DY_30, weekly.XHS_ARGS_30, DY_7, weekly.XHS_ARGS]
+    assert weekly.XHS_ARGS_30 == [("--date=recent_30" if a == "--date=recent_7" else a) for a in weekly.XHS_ARGS]
+    assert all("--execute" not in c["argv"] for c in run.calls)
+    month, week = ["2026-10-17", "2026-11-15"], ["2026-11-09", "2026-11-15"]
+    state = read_state(world)
+    for platform in ("dy", "xhs"):
+        assert month in state["read"][platform] and week not in state["read"][platform], platform
+    assert state["sold"] == {key("fu_dy_01"): [month], key("66770011", "xhs"): [month]}
+    report = world.report()
+    early = "出单的那段 10-17～11-15 从签收前 10 天就开始了：可能是寄样以前卖的"
+    assert md_line(report, 1) == f"| 已出单 | 测试三十天里卖了 | #1 | 抖音 | 1 | 10-27 | 20 天 | 12-11 | 有（10-17～11-15） | {early} |"
+    assert md_line(report, 2) == "| 正常 | 测试七天里卖了 | #2 | 抖音 | 1 | 10-27 | 20 天 | 12-11 | 没有 |  |"
+    assert md_line(report, 3) == (f"| 已出单 | 测试小红书三十天 | #3 | 小红书 | 1 | 10-27 | 20 天 | 12-11 | 有（10-17～11-15） | "
+                                   f"{early} |")
+    follow = report.split("## 5. 寄样后跟进\n", 1)[1].split("## 6. 销量\n", 1)[0]
+    assert "两个平台命令行「近 30 天」的销量里有她" in follow and "近 7 天" in follow and "followup-state.json" in follow
+    assert [line for line in follow.splitlines() if line.startswith("- ") and "近 30 天" in line] == []
+    # the sales section: the 7 days' rows only, the same as with followup_window_days 7
+    sales = report.split("## 6. 销量\n", 1)[1].split("## 7. 草稿\n", 1)[0]
+    assert "测试七天里卖了" in sales and "测试三十天里卖了" not in sales and "近 30 天" not in sales
+    new, _ = build(world, runner=cli())
+    old, _ = build(world, runner=cli(), followup_window_days=7)
+    a, b = section(new, "sales"), section(old, "sales")
+    assert (a.ok, a.lines, a.md, a.source, a.data) == (b.ok, b.lines, b.md, b.source, b.data)
+    # --followup: the 30 days, read only, nothing written
+    before = (world.dest / weekly.FOLLOWUP_STATE).read_bytes()
+    look = cli()
+    code, out, _ = world.run("--followup", runner=look)
+    assert code == 0 and [c["argv"][2:] for c in look.calls] == [DY_30, weekly.XHS_ARGS_30]
+    assert "| 已出单 | 测试三十天里卖了 | #1 |" in out and "「近 30 天」" in out
+    assert (world.dest / weekly.FOLLOWUP_STATE).read_bytes() == before and world.told == []
+
+
+def test_followup_a_creator_signed_before_the_7_day_record_began_is_known_by_the_30_days(world):
+    """The case that asked for it: the 近 7 天 record began (11-16) after the earliest samples were signed (11-04).  With 7
+    those rows say the days before 11-16 are not known, and at the return day 不知道.  The 近 30 天 of the Mondays from
+    11-30 on cover every day since she signed: 正常 then with no gap words, 该退样 / 已出单 at the return day.  A sale in
+    a 30-day window that began more than 6 days before she signed is 已出单 with the note; the note goes once a later
+    window that has her begins at most 6 days before she signed."""
+    holder(world, 1, "测试早签没卖", signed=datetime(2026, 11, 4, 12, tzinfo=BJT))
+    holder(world, 2, "测试早签卖了", signed=datetime(2026, 11, 4, 12, tzinfo=BJT))
+    holder(world, 3, "测试后签", signed=datetime(2026, 11, 20, 12, tzinfo=BJT))
+    write_state(world, read={"dy": [(date(2026, 11, 16), date(2026, 11, 22))]})
+    mondays = [datetime(2026, 11, 30, 9, 30, tzinfo=BJT) + timedelta(days=7 * i) for i in range(4)]
+    sold_early = [dy_row(0, "测试早签卖了", "fu_dy_02", 40000, 2, 0), dy_row(1, "测试后签", "fu_dy_03", 20000, 1, 0)]
+    first = mondays[0]
+    # the first Monday: with 7 the days before the record are not known; with 30 every day since she signed is read
+    s7, _ = followup(world, now=first, runner=week_cli(first), followup_window_days=7)
+    assert [r["why"] for r in s7.data["rows"] if r["deal"] == 1] == [["周报从 11-16 起才记抖音的销量，11-04～11-15 的不知道"]]
+    s30, _ = followup(world, now=first, runner=month_cli(first, dy30=sold_early))
+    assert states(s30) == [(1, "正常"), (2, "已出单"), (3, "已出单")]
+    rows = {r["deal"]: r for r in s30.data["rows"]}
+    assert rows[1]["why"] == [] and rows[1]["sold"] == "没有"
+    assert rows[2]["why"] == [] and rows[2]["sold"] == "有（10-31～11-29）"   # (that window began 4 days before: no note)
+    assert rows[3]["sold"] == "有（10-31～11-29）"
+    assert rows[3]["why"] == ["出单的那段 10-31～11-29 从签收前 20 天就开始了：可能是寄样以前卖的"]
+    # the weekly runs (the third Monday's 30 days have her again, from 6 days before she signed)
+    for i, monday in enumerate(mondays[:3]):
+        dy30 = sold_early if i == 0 else ([dy_row(1, "测试后签", "fu_dy_03", 9000, 1, 0)] if i == 2 else [])
+        code, _, _ = world.run("--no-tell", runner=month_cli(monday, dy30=dy30), sections=["followup"], now=monday)
+        assert code == 0
+    assert read_state(world)["read"]["dy"] == [["2026-10-31", "2026-11-29"], ["2026-11-07", "2026-12-06"],
+                                               ["2026-11-14", "2026-12-13"], ["2026-11-16", "2026-11-22"]]
+    last = mondays[3]
+    s, _ = followup(world, now=last, runner=month_cli(last))
+    assert states(s) == [(1, "该退样"), (2, "已出单"), (3, "已出单")]
+    assert table_row(s, 1) == "| 该退样 | 测试早签没卖 | #1 | 抖音 | 1 | 11-04 | 47 天 | 12-19 | 没有 |  |"
+    assert table_row(s, 2) == "| 已出单 | 测试早签卖了 | #2 | 抖音 | 1 | 11-04 | 47 天 | 12-19 | 有（10-31～11-29） |  |"
+    assert table_row(s, 3) == "| 已出单 | 测试后签 | #3 | 抖音 | 1 | 11-20 | 31 天 | 01-04 | 有（11-14～12-13） |  |"
+    assert s.lines[0][0] == "寄样跟进：持样 3 位；该退样 1 位（测试早签没卖）"
+    # the same Monday with only the 近 7 天 ever read (followup_window_days 7 all along): she is 不知道
+    write_state(world, read={"dy": [(date(2026, 11, 16) + timedelta(days=7 * i), date(2026, 11, 22) + timedelta(days=7 * i))
+                                    for i in range(4)]})
+    s, _ = followup(world, now=last, runner=week_cli(last), followup_window_days=7)
+    assert dict(states(s))[1] == "不知道"
+    assert table_row(s, 1) == ("| 不知道 | 测试早签没卖 | #1 | 抖音 | 1 | 11-04 | 47 天 | 12-19 | 没看到 | 过了退样日，但"
+                                "周报从 11-16 起才记抖音的销量，11-04～11-15 的不知道：不能说她没出单 |")
+
+
+def test_followup_a_7_day_window_that_reaches_the_signed_day_carries_no_note(world):
+    """The note is for windows that began more than 6 days before she signed: a 近7天 window that ends on her signed day
+    began 6 days before it, and says nothing, as before (both settings); a 30-day one that began 6 days before neither."""
+    holder(world, 1, "测试当天签", signed=day(1))                                 # clock 11-15: the window's last day
+    write_state(world, read={"dy": weeks_before(2)})
+    seller = [dy_row(0, "测试当天签", "fu_dy_01", 100, 1, 0)]
+    for over in ({"followup_window_days": 7}, {}):
+        cli = FakeCli(dy=(0, dy_answer(seller), ""))                          # (the 7 days' window, 11-09～11-15)
+        s, _ = followup(world, runner=cli, **over)
+        assert table_row(s, 1) == "| 已出单 | 测试当天签 | #1 | 抖音 | 1 | 11-15 | 1 天 | 12-30 | 有（11-09～11-15） |  |", over
+    window = month_dy(NOW, seller)
+    window["window"].update(begin="2026-11-09")                               # (a 30 days' answer that began 6 days before)
+    s, _ = followup(world, runner=MonthCli(dy30=(0, window, "")))
+    assert table_row(s, 1).endswith("| 有（11-09～11-15） |  |")
+
+
+def test_followup_falls_back_to_the_7_days_per_platform_and_says_so_under_the_table(world):
+    """A platform whose 近 30 天 cannot be used - the command line on this computer is older and does not know the
+    argument (exit code 2), it timed out, it stopped, its list was not read whole, it named no window - gives the
+    follow-up its 近 7 天 instead (the sales section's read: once), with one plain note above the table; the other
+    platform still uses its 30 days; the table is there whatever happens."""
+    holder(world, 1, "测试抖音的她", signed=day(20))
+    holder(world, 2, "测试小红书的她", signed=day(20), platform="xhs", account="66770022")
+    write_state(world, read={"dy": weeks_before(4), "xhs": weeks_before(4)})
+    dy7 = [dy_row(0, "测试抖音的她", "fu_dy_01", 100, 1, 0)]
+    xhs7 = [xhs_row(0, "测试小红书的她", "66770022", 1.0, 1, 0)]
+    month, week = ("2026-10-17", "2026-11-15"), ("2026-11-09", "2026-11-15")
+    no_window = month_dy(NOW)
+    no_window["window"].update(begin="", end="")
+    cases = [
+        ("dy", OLD_DY, "这台电脑上的抖音命令行是旧版本（不认 --window=last30，读不了近 30 天）：这次抖音只读了近 7 天"),
+        ("dy", "timeout", "抖音近 30 天的销量没读到（命令超时，被停下了）：这次抖音用的是近 7 天"),
+        ("dy", (77, "", "[NOT_LOGGED_IN] x"), "抖音近 30 天的销量没读到（平台没登录或登录失效（退出码 77））：这次抖音用的是近 7 天"),
+        ("dy", (0, month_dy(NOW, [dy_row(i, f"测试别人{i}", f"dy_other_{i:02d}", 100, 1, 0) for i in range(3)],
+                             complete=False), ""),
+         "抖音近 30 天的列表没读全（平台说一共 8 位，读到 3 位）：这次抖音用的是近 7 天"),
+        ("dy", (0, no_window, ""), "抖音近 30 天的销量没读到（命令行没说近 30 天是哪几天）：这次抖音用的是近 7 天"),
+        ("dy", (0, "not json", ""), "抖音近 30 天的销量没读到（命令没有输出 JSON）：这次抖音用的是近 7 天"),
+        ("xhs", OLD_XHS, "这台电脑上的小红书命令行是旧版本（不认 --date=recent_30，读不了近 30 天）：这次小红书只读了近 7 天"),
+        ("xhs", "timeout", "小红书近 30 天的销量没读到（命令超时，被停下了）：这次小红书用的是近 7 天"),
+        ("xhs", (0, month_xhs(NOW, [xhs_row(5, "测试别的买手", "66005500", 3.0, 1, 0)], complete=False), ""),
+         "小红书近 30 天的列表没读全（平台说一共 5 位，读到 1 位）：这次小红书用的是近 7 天"),
+    ]
+    for platform, answer, note in cases:
+        cli = month_cli(NOW, dy30=dy7, xhs30=xhs7, dy7=dy7, xhs7=xhs7)      # (the other platform: its 30 days have her)
+        cli.month[platform] = answer
+        s, ctx = followup(world, runner=cli)
+        assert [line for line in s.md if line.startswith("- ") and not line.startswith(("- 拿着", "- 聚水潭"))] == [
+            f"- {note}"], (platform, s.md[:4])                                # (one note: no 聚水潭 here)
+        assert table_row(s, 1).endswith("| 有（11-09～11-15） |  |" if platform == "dy" else "| 有（10-17～11-15） | "
+                                        "出单的那段 10-17～11-15 从签收前 10 天就开始了：可能是寄样以前卖的 |"), note
+        assert ("有（11-09～11-15）" if platform == "xhs" else "有（10-17～11-15）") in table_row(s, 2), note
+        read = ctx.followup_state["read"]
+        other = "xhs" if platform == "dy" else "dy"
+        assert list(week) in read[platform] and list(month) not in read[platform], note
+        assert list(month) in read[other] and list(week) not in read[other], note
+        assert [(c["platform"], thirty(c)) for c in cli.calls] == (
+            [("dy", True), ("dy", False), ("xhs", True)] if platform == "dy" else [("dy", True), ("xhs", True), ("xhs", False)])
+    # a whole report with the older 抖音 command line: the note in the file, the sales section's 7 days read once
+    cli = month_cli(NOW, dy7=dy7, xhs7=xhs7)
+    cli.month["dy"] = OLD_DY
+    code, _, err = world.run("--no-tell", runner=cli)
+    assert code == 0 and err == ""
+    assert [(c["platform"], thirty(c)) for c in cli.calls] == [("dy", True), ("dy", False), ("xhs", True), ("xhs", False)]
+    report = world.report()
+    assert "- 这台电脑上的抖音命令行是旧版本（不认 --window=last30，读不了近 30 天）：这次抖音只读了近 7 天" in report
+    assert "| 已出单 | 测试抖音的她 | #1 |" in report and "| 1 | 测试抖音的她 |" in report       # (the table; the sales top)
+
+
+def test_followup_when_the_7_days_cannot_be_read_either(world):
+    """The 30 days not usable and the 7 days not read: one note as before - both reasons when they differ - and only
+    what was kept counts; the 30 days' list read in part is used then (its sellers count, its days do not)."""
+    holder(world, 1, "测试抖音的她", signed=day(20))
+    write_state(world, read={"dy": weeks_before(4)})
+    login = (77, "", "[NOT_LOGGED_IN] x")
+    cli = month_cli(NOW)
+    cli.month["dy"], cli.answers["dy"] = OLD_DY, login
+    s, ctx = followup(world, runner=cli)
+    assert ("- 这次抖音的销量没读到（平台没登录或登录失效（退出码 77）；近 30 天的：命令行是旧版本，不认 --window=last30）"
+            "：出单只看以前记下的") in s.md
+    assert table_row(s, 1) == "| 正常 | 测试抖音的她 | #1 | 抖音 | 1 | 10-27 | 20 天 | 12-11 | 没看到 | 11-09～11-14 的抖音销量没读到 |"
+    cli = month_cli(NOW)
+    cli.month["dy"], cli.answers["dy"] = login, login
+    s, _ = followup(world, runner=cli)
+    assert "- 这次抖音的销量没读到（平台没登录或登录失效（退出码 77））：出单只看以前记下的" in s.md   # (the words of before)
+    cli = month_cli(NOW)
+    cli.month["dy"] = (0, month_dy(NOW, [dy_row(0, "测试抖音的她", "fu_dy_01", 100, 1, 0)], complete=False), "")
+    cli.answers["dy"] = login
+    s, ctx = followup(world, runner=cli)
+    assert "- 抖音近 30 天的列表没读全，近 7 天的也没读到（平台没登录或登录失效（退出码 77））：用读到的近 30 天" in s.md
+    assert "- 抖音 10-17～11-15 的列表没读全：读到的出单记下了，没读到的人这几天算不知道" in s.md
+    assert dict(states(s))[1] == "已出单"
+    assert ["2026-10-17", "2026-11-15"] not in ctx.followup_state["read"]["dy"]
+    assert ctx.followup_state["sold"] == {key("fu_dy_01"): [["2026-10-17", "2026-11-15"]]}
+
+
+@functools.lru_cache(maxsize=None)
+def weekly_before_30():
+    """weekly.py as it was before the follow-up read 近 30 天 (git ``BEFORE_30``), loaded as if it stood where it stands."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{BEFORE_30}:tools/report/weekly.py"],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0:
+        pytest.skip("git cannot give weekly.py before 近 30 天")
+    module = types.ModuleType("webot_weekly_report_before_30")
+    module.__file__ = str(ROOT / "tools" / "report" / "weekly.py")
+    exec(compile(done.stdout.decode("utf-8"), module.__file__, "exec"), module.__dict__)
+    return module
+
+
+def test_followup_window_days_7_is_the_report_as_it_was(world):
+    """followup_window_days 7: the whole file, the message, the state file, --followup and every command line are what
+    the code before (``BEFORE_30``) gives for the same data - and no 近 30 天 is asked.  The setting is 7 or 30 only."""
+    invite_world(world)
+    ours_world(world)
+    world.write_worker(jst=True)
+    holder(world, 11, "测试已出单", signed=day(40))                          # (ours_world has creators 1 to 5)
+    holder(world, 12, "测试正常", signed=day(10))
+    holder(world, 13, "测试该退", signed=day(50))
+    holder(world, 14, "测试小红书", signed=day(47), platform="xhs", account="66001100")
+    write_state(world, read={"dy": weeks_before(10), "xhs": weeks_before(1)},
+                sold={key("fu_dy_13"): [(date(2026, 11, 2), date(2026, 11, 8))]})
+    state = (world.dest / weekly.FOLLOWUP_STATE).read_bytes()
+    jst = [jst_row("YP6600001", "测试聚水潭的她", "jst_dy_66", sent=day(42), signed=day(40), daren="D660")]
+
+    def cli():
+        return MonthCli(dy30=(0, month_dy(NOW, [dy_row(9, "测试不该看到", "fu_dy_12", 100, 1, 0)]), ""),
+                        xhs30=(0, month_xhs(NOW), ""), jst=(0, jst_mine(*jst), ""),
+                        dy=(0, dy_answer(DY_ROWS + [dy_row(20, "测试已出单", "fu_dy_11", 30000, 2, 0)]), ""),
+                        xhs=(0, xhs_answer(XHS_ROWS), ""))
+    old = weekly_before_30()
+    got = {}
+    for name, mod, over in (("new", weekly, {"followup_window_days": 7}), ("old", old, {})):
+        dest = world.root / f"dest-{name}"
+        dest.mkdir()
+        (dest / weekly.FOLLOWUP_STATE).write_bytes(state)
+        run, told = cli(), []
+        config = world.config(dest=str(dest), **over)
+
+        def teller_for(_worker_config, told=told):
+            return lambda text: (told.append(text), (True, ""))[1]
+        code = mod.main(["run", "--config", str(config)], now=NOW, runner=run, teller_for=teller_for,
+                        sleep=lambda s: None, out=Capture(), err=Capture())
+        look = cli()
+        out = Capture()
+        assert mod.main(["run", "--config", str(config), "--followup"], now=NOW, runner=look, teller_for=teller_for,
+                        sleep=lambda s: None, out=out, err=Capture()) == 0
+        got[name] = (code, (dest / "weekly-2026-W46.md").read_text(encoding="utf-8"), told,
+                     (dest / weekly.FOLLOWUP_STATE).read_bytes(), [c["argv"] for c in run.calls], out.text,
+                     [c["argv"] for c in look.calls])
+    assert got["new"] == got["old"]
+    assert got["new"][0] == 0 and "| 已出单 | 测试已出单 | #" in got["new"][1] and "测试不该看到" not in got["new"][1]
+    assert not any(weekly.DY_WINDOW_30 in a or "--date=recent_30" in a for a in got["new"][4] + got["new"][6])
+    # the setting: 7 or 30, nothing else
+    assert weekly.load_config(str(ROOT / "tools" / "report" / "config.example.json"))["followup_window_days"] == 30
+    for value in (7, 30):
+        assert weekly.load_config(str(world.config(followup_window_days=value)))["followup_window_days"] == value
+    for value in (14, 0, 31, "30", True, 30.0, None, [30]):
+        code, _, err = world.run(config=world.config(followup_window_days=value))
+        assert code == weekly.EXIT_USAGE and err.strip() == "周报的配置不对：followup_window_days（寄样后跟进读平台的近几天）要是 7 或 30", value
 
 
 # ── every source missing or unreadable, one section at a time ────────────────
