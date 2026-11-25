@@ -699,7 +699,10 @@ class Bot:
             return
         from .influencer.store import INBOX_DRAFT
         store = influencer_store
-        backend.add_parties_source(lambda: [c["chat_id"] for c in store.list_contacts() if c["enabled"]])
+        from .wechat.new_friends import is_wecom
+        # (a 企业微信 contact lives in her groups: Windows never reads her id as a private chat)
+        backend.add_parties_source(lambda: [c["chat_id"] for c in store.list_contacts() if c["enabled"]
+                                            and not is_wecom(c["chat_id"])])
         backend.set_reply_sink(lambda chat_id, reply, msg: store.add_inbox_item(chat_id, INBOX_DRAFT, reply))
 
     @staticmethod
@@ -737,7 +740,7 @@ class Bot:
 
         backend.add_event_hook(chat_notice)
         if influencer_store is None:
-            backend.add_parties_source(prm.store.active_wxids)
+            backend.add_parties_source(prm.private_wxids)     # (never one who lives in groups only)
             return None
         from .influencer.prm_bridge import PartyListSync
         sync = PartyListSync(influencer_store, prm)

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from src.prm.store import PartyError
+from src.wechat.new_friends import is_wecom
 
 from .store import InfluencerStore
 
@@ -136,7 +137,8 @@ class PartyListSync:
                     self._prm.set_active(party["id"], False)
                     logger.info("名单合一：%s 在名单里停用了，PRM 取消登记", chat_id[:20])
             self._snapshot()
-            return sorted(self._prm.store.active_wxids())
+            # （企业微信联系人只在群里：Windows 不读她的私聊）
+            return sorted(w for w in self._prm.store.active_wxids() if not is_wecom(w))
 
     def refresh_profiles(self, now: Optional[float] = None) -> None:
         """达人资料：最多重查一位到期的达人（聚水潭会限流），再把资料文件写进业务资料目录。

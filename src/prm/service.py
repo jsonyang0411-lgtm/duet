@@ -121,7 +121,7 @@ from ..relay.attachments import KINDS as ATTACHMENT_KINDS, Held, attachment_kind
 from ..relay.service import KEEP_FILES_DAYS, MAX_AGE_SEC, PRM_DB_FEATURE, job_meta
 from ..relay.store import PRM
 from ..send.bubbles import typing_delay
-from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat
+from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat, is_wecom
 from . import contact, deals, draft_context, gates, handcards, pii, platforms, retention
 from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, CARD_NOTICE, mask_name,
                           CHANNEL as GROUP_CHANNEL, EVENT as BOSS_EVENT, GONE as BOSS_GONE,
@@ -361,15 +361,27 @@ def _queued(msg: dict) -> bool:
     return msg.get("edge_event_id") not in (None, "")
 
 
+WXID_SHAPE_WHY = "wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）"
+
+
+def group_only(wxid) -> bool:
+    """A creator who lives in groups only: no private chat of hers with this account is read, nothing is sent to one,
+    whatever the bot starts goes to a group of hers or nowhere (``_reaching``).  The creator 老板私聊交代的事 registered
+    with a placeholder wxid (``boss_dm.is_placeholder``: she has no chat with us yet), and a 企业微信 contact (her id
+    digits and 「@openim」, ``new_friends.is_wecom``: a member of a group, never a private chat the bot reads)."""
+    return boss_dm.is_placeholder(wxid) or is_wecom(wxid)
+
+
 def check_wxid(wxid: str, reserved: set) -> str:
-    """The wxid as registered, or PartyError (in Chinese) why it cannot be a creator."""
+    """The wxid as registered, or PartyError (in Chinese) why it cannot be a creator.  A 企业微信 contact's id (digits and
+    「@openim」, ``is_wecom``) is one too: she lives in her groups only (``group_only``)."""
     wxid = str(wxid or "").strip()
     if not wxid:
         raise PartyError("要填达人的 wxid")
     if wxid.endswith("@chatroom"):
         raise PartyError("这是群聊的 id，达人要登记私聊的 wxid")
-    if not _WXID.match(wxid):
-        raise PartyError("wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）")
+    if not _WXID.match(wxid) and not is_wecom(wxid):
+        raise PartyError(WXID_SHAPE_WHY)
     if wxid in reserved:
         raise PartyError("这是管理员或能用 cc 中转的人，不能同时登记成达人")
     return wxid
@@ -1037,6 +1049,9 @@ SIGNED_DAY_NOTE = "签收后问一句：白天要人看过再发"
 # left the group) nothing is sent and the deal's notice (``UNREACHABLE``) says so until she writes to us again.
 UNREACHABLE = "unreachable"
 UNREACHABLE_TEXT = "她不是我们的微信好友，也不在老板拉的群里了：机器人发不了消息给她"
+# A creator who lives in groups only (``group_only``: a 企业微信 contact, a placeholder of 老板私聊交代的事): a packet that
+# would go to her id as a private chat all the same is never handed to WeChat (``_deliver``, the last guard)
+GROUP_ONLY_TEXT = "她只在群里（企业微信的联系人，或者还没和我们说过话）：机器人不往她的私聊发，没有发"
 # ... PRM_REACH_LAST_SPOKE (off, the default; 2026-11-11, a real case: a creator's team talks only in their group, the
 # deal also has an old private chat, 「做手卡」's cards went to the private chat where nobody looks): "on": what the bot
 # starts itself goes to a linked group she is still in (one it drafts in: never a deal's read-only 三方群) when the
@@ -2097,7 +2112,7 @@ class PrmService:
         self._auto_register = str(getattr(config, "prm_auto_register", "off") or "off").strip().lower() == "on"
         self._found: deque = deque()
         self._found_lock = threading.Lock()
-        self._wxids = self._store.active_wxids()
+        self._wxids = self.private_wxids()
         # What the bot itself sent lately, per chat: (normalized text, when, packet id); each file
         # (kind, when, packet id, n): one own row of its kind each (win review F4 (b)).
         self._sent_lines: dict[str, deque] = {}
@@ -3500,10 +3515,18 @@ class PrmService:
 
     # ── from WeChat (the route step) ──────────────────────────────────────
 
+    def private_wxids(self) -> set:
+        """The active creators' wxids whose private chats are hers (``is_party_chat``, ``handle``, ``on_own_message``; the
+        Mac's edge side: the list Windows reads): not one who lives in groups only (``group_only``: a 企业微信 contact, a
+        placeholder of 老板私聊交代的事).  Such a chat is never read, a line in it is nobody's here, a line of ours there
+        takes nothing over."""
+        return {w for w in self._store.active_wxids() if not group_only(w)}
+
     def is_party_chat(self, chat_id: str) -> bool:
-        """Is this private chat a registered creator's? (the WeChat backend reads such chats)"""
+        """Is this private chat a registered creator's? (the WeChat backend reads such chats; never one of a creator who
+        lives in groups only: ``private_wxids``)"""
         if str(chat_id) not in self._wxids:
-            self._wxids = self._store.active_wxids()
+            self._wxids = self.private_wxids()
         return str(chat_id) in self._wxids
 
     def _mask(self, party_id: int, text: str, now: float) -> str:
@@ -5003,9 +5026,9 @@ class PrmService:
         aimed the first time): with PRM_REACH_LAST_SPOKE on, a linked group she is still in where the latest line of her
         side on the deal was written (``_spoke``) comes first (why REACH_LAST_SPOKE); her private chat by that rule is
         why REACH_PRIVATE.  ``why`` is "" otherwise (the rule as before).  ``deal``: hers, when the caller has it."""
-        if boss_dm.is_placeholder(party.get("wxid")):
-            # (PRM_BOSS_DM: a creator registered from a boss's private chat has no chat with us: a group of hers, or
-            # nowhere; never the placeholder)
+        if group_only(party.get("wxid")):
+            # (PRM_BOSS_DM: a creator registered from a boss's private chat has no chat with us; a 企业微信 contact lives
+            # in her groups: a group of hers, or nowhere; never the placeholder, never her id as a private chat)
             row = self.boss_groups.reach_group(party["id"])
             return (row["chat"], row, "") if row is not None else (None, None, "")
         if not self.boss_groups.party_has_group(party["id"]):
@@ -5083,7 +5106,10 @@ class PrmService:
 
     def _private_known(self, party: dict) -> Optional[bool]:
         """Has she a private chat with us: a draft job of her lines there, or the backend lists it (``knows_private``)?
-        None: the backend could not say now (re-review 2026-11-11 N1: never read as "no", ``_reaching``)."""
+        None: the backend could not say now (re-review 2026-11-11 N1: never read as "no", ``_reaching``).  A creator who
+        lives in groups only (``group_only``) has none, whatever the backend says."""
+        if group_only(party.get("wxid")):
+            return False
         if any(job.get("kind") == PRM and str(job.get("text") or "").strip() and not job_meta(job).get("op")
                for job in self._relay.store.recent(party["wxid"], limit=50)):
             return True
@@ -6501,7 +6527,8 @@ class PrmService:
         else:
             logger.info("PRM: party %d registered", party["id"])
         caught = False
-        if self.on_registered is not None and catch_up:
+        if self.on_registered is not None and catch_up and not group_only(wxid):
+            # (a 企业微信 contact has no private chat to catch up on: she lives in her groups, ``group_only``)
             try:
                 caught = bool(self.on_registered(wxid) if opening else self.on_registered(wxid, opening=False))
             except Exception:
@@ -7225,7 +7252,7 @@ class PrmService:
         return party
 
     def _parties_changed(self) -> None:
-        self._wxids = self._store.active_wxids()
+        self._wxids = self.private_wxids()
         if self.on_parties_changed is not None:
             try:
                 self.on_parties_changed()
@@ -10941,7 +10968,9 @@ class PrmService:
         final = packet["final_text"] if packet["final_text"] is not None else packet["text"]
         text = pii.unmask(final, tokens)
         problem = ""
-        if pii.unknown_tokens(final, tokens):
+        if group_only(packet["chat_id"]):              # (never her id as a private chat: her groups, or nowhere)
+            problem = GROUP_ONLY_TEXT
+        elif pii.unknown_tokens(final, tokens):
             problem = "草稿里有对不上的占位符（号码可能已按规定清除）"
         elif packet["kind"] == "shipping_notice" and not gates.waybill_ok(final, self._waybill(packet),
                                                                           _more_waybills(packet),

@@ -581,6 +581,15 @@ def _session_last_at(session: dict) -> Optional[float]:
     return at if at is not None else session_time(session)
 
 
+def _log_id(chat) -> str:
+    """A chat's id as a log line names it: its first 20 characters; a 企业微信 contact's (digits and 「@openim」,
+    new_friends ``is_wecom``) never whole: its last 4 digits (「…5059@openim」)."""
+    from .new_friends import is_wecom
+
+    chat = str(chat or "")
+    return "…" + chat.strip().split("@")[0][-4:] + "@openim" if is_wecom(chat) else chat[:20]
+
+
 def _is_private_talker(username: str) -> bool:
     lowered = str(username or "").strip().lower()
     if not lowered or lowered.endswith("@chatroom"):
@@ -1070,13 +1079,13 @@ class WcdbBackend(AbstractWeChatBackend):
                 if auto_private_chats and not wanted and not username.lower().startswith("wxid_"):
                     logger.debug(
                         "Skipping private chat %s: not an ordinary wxid contact",
-                        username[:20],
+                        _log_id(username),
                     )
                     continue
                 if not display or (display == username and username.startswith("wxid_")):
                     logger.debug(
                         "Skipping private chat %s: display name unresolved",
-                        username[:20],
+                        _log_id(username),
                     )
                     continue
                 if not wanted and self._bot_name and (
@@ -1231,7 +1240,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if namesake:
             logger.warning(
                 "Chat '%s' (%s) has the same name as %s: both are read; the bot sends to neither "
-                "(WeChat's search could open the other one)", chat_name, talker[:20], namesake[:20],
+                "(WeChat's search could open the other one)", chat_name, _log_id(talker), _log_id(namesake),
             )
 
         self._chat_names[talker] = chat_name
@@ -1360,7 +1369,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if other:
             refused = SendRefused(NAMESAKE.format(name=name))
             logger.warning("Not using the WeChat window for %s: %s (the other chat: %s)",
-                           talker[:20], refused.reason, other[:20])
+                           _log_id(talker), refused.reason, _log_id(other))
             return name, refused
         return name, None
 
@@ -2442,13 +2451,16 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def _peek_names(self, lines: list) -> None:
         """The senders ``_peek_line`` found no name for: get_display_names, else 「（没有名字）…<wxid 最后 4 位>」 (the
-        wxid itself never goes out)."""
+        wxid itself never goes out; a 企业微信 member's by the last 4 of its digits: new_friends ``is_wecom``)."""
+        from .new_friends import is_wecom
+
         unnamed = list(dict.fromkeys(line["_sender"] for line in lines if line.get("_sender")))
         names = (self._display_names(unnamed) or {}) if unnamed else {}
         for line in lines:
             sender = line.pop("_sender", "")
             if sender:
-                line["who"] = names.get(sender) or f"（没有名字）…{sender[-4:]}"
+                tail = sender.split("@")[0] if is_wecom(sender) else sender
+                line["who"] = names.get(sender) or f"（没有名字）…{tail[-4:]}"
 
     def _people(self) -> Optional[dict]:
         """wxid -> name of everyone the database shows with a name (``contact_ids``): the private chats of the session
@@ -2976,7 +2988,7 @@ class WcdbBackend(AbstractWeChatBackend):
         try:
             return bool(accept(username))
         except Exception:
-            logger.exception("The private chat filter failed for %s", username[:20])
+            logger.exception("The private chat filter failed for %s", _log_id(username))
             return False
 
     def _refresh_private_chats_if_due(self) -> None:
@@ -3078,10 +3090,10 @@ class WcdbBackend(AbstractWeChatBackend):
             if talker not in self._unreadable:
                 self._unreadable[talker] = str(e)
                 logger.warning("WCDB could not read %s (%s): skipped until it can be; the other chats "
-                               "are read", talker[:20], e)
+                               "are read", _log_id(talker), e)
             return None
         if self._unreadable.pop(talker, None) is not None:
-            logger.info("WCDB reads %s again", talker[:20])
+            logger.info("WCDB reads %s again", _log_id(talker))
         return messages
 
     def _known_set(self, talker: str) -> DedupSet:

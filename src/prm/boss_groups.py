@@ -189,7 +189,7 @@ from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
-from ..wechat.new_friends import is_me
+from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
 
@@ -248,6 +248,11 @@ NO_LINES_WHY = "群里还没有消息：有了以后再看是不是新拉的群"
 QUIET_WHY = f"{BOSS_WAIT_DAYS} 天里群里一直没有消息，不再看这个群"
 MAKING_WHY = "她的三方群正在建（合作单上的「拉三方群」）：建完以后再看这个群"
 UNKNOWN_WHY = "PRM_GROUP_WITH 里的{names}在这个微信里找不到 / 有重名"
+# A group pending with exactly this reason (2026-11-25: a 企业微信 member's id, digits and 「@openim」, was refused by
+# PrmService check_wxid then: its WXID_SHAPE_WHY after 「没登记成：」) is looked at again once with the rule of now
+# (``_relook_refused``); the chats looked at so are kept in prm_meta (RELOOKED, a JSON list), never twice.
+REFUSED_WHY = "没登记成：wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）"
+RELOOKED = "boss_groups_relooked"
 # A forwarded 聊天记录 where the bosses' names never go to the Mac (``record_msg``): who said each line
 HER_LABEL, US_LABEL = "她", "我们"
 OTHER_LABELS = "甲乙丙丁戊己庚辛壬癸"      # anybody else, in the order they first speak; past ten of them: OTHERS_LABEL
@@ -513,8 +518,12 @@ def title_has(parts, name, drop=()) -> bool:
 
 def her_name(name, wxid: str, fallback: str = "老板介绍") -> str:
     """The 称呼 she is registered with: her name as this account sees her (white space and fillers collapsed, at most 30
-    characters), 「老板介绍 <wxid 前 8 位>」 without one (``fallback``: a group linked by hand, MANUAL_FALLBACK)."""
+    characters), 「老板介绍 <wxid 前 8 位>」 without one (``fallback``: a group linked by hand, MANUAL_FALLBACK); a 企业微信
+    contact's (digits and 「@openim」, ``is_wecom``: their first digits are alike) 「老板介绍 …<最后 4 位>」, as the
+    admin's chat shows such an id (src/prm/group_link.py ``_nameless``)."""
     text = " ".join(str(name or "").replace(FILLER, " ").split())[:NAME_MAX].strip()
+    if not text and is_wecom(wxid):
+        return f"{fallback} …{str(wxid).strip().split('@')[0][-4:]}"
     return text or f"{fallback} {str(wxid or '')[:8]}"
 
 
@@ -1771,6 +1780,7 @@ class BossGroups:
         taken = 0
         for group in reversed(list(found)):    # (newest first from the backend: the oldest is seen to first)
             taken += self._found(group, own, now) if isinstance(group, dict) else 0
+        taken += self._relook_refused(own, now)   # (once: a 企业微信 member refused by the rule of before, REFUSED_WHY)
         taken += self._look_again(own, now)
         taken += self._pick_pending(own, now)  # 老板拉的群里机器人自己选人 (PRM_BOSS_GROUP_PICK)
         self._look_at_linked(own, now)
@@ -2024,6 +2034,58 @@ class BossGroups:
         if row is None:
             return self._store.add_boss_group(chat, found_at=now, now=now, **fields)
         return self._store.update_boss_group(chat, now, states=(WAITING,), **fields)
+
+    def _relook_refused(self, own: str, now: float) -> int:
+        """The pending groups whose ``why`` is REFUSED_WHY (registering the one who may be her failed on her 企业微信 id,
+        refused before 2026-11-25), each looked at once (RELOOKED) at the first scan that can read its members, without
+        waiting for anybody to speak: decided as a group kept waiting is (``_look_again``'s ``_decide``) with the rule
+        of now.  One person who may be her, nothing in the way: taken over (``take_over``).  Else it waits on the card
+        with the reason of now (none: PRM_BOSS_GROUP_PICK's ``_pick_pending`` may take it in this same scan), and
+        PRM_GROUPS_WECHAT_PICK tells the admin of it as of a group that starts waiting (``_card_notices``: it forgets it
+        told the old reason).  Returns how many were taken over."""
+        rows = [r for r in self._store.boss_groups((PENDING,)) if r.get("why") == REFUSED_WHY]
+        if not rows:
+            return 0
+        try:
+            done = set(json.loads(self._store.meta_value(RELOOKED) or "[]"))
+        except (TypeError, ValueError):
+            done = set()
+        read = getattr(self._backend, "group_members", None)
+        taken = 0
+        for row in rows:
+            chat = row["chat"]
+            if chat in done or not callable(read) or float(row.get("updated_at") or 0) >= now:
+                continue                       # (once; one held in this very scan: at the next one)
+            raw = read(chat)
+            if raw is None:
+                continue                       # (not readable now: at the next scan)
+            members = clean_members(raw, own)
+            self._ask_again(members)
+            ids, names = self._not_her(row)
+            people = candidates(members, ids, self._reserved, names)
+            state, why, note = self._decide(people, self._sure(row))
+            done.add(chat)
+            self._store.set_meta_value(RELOOKED, json.dumps(sorted(done)))
+            # (one that waits now, a 三方群 being made for her or nobody there: its BOSS_WAIT_DAYS count from now)
+            self._store.update_boss_group(chat, now, states=(PENDING,), state=state, members=members,
+                                          boss=self._present(members) or row["boss"], why=why,
+                                          **({"found_at": now} if state == WAITING else {}))
+            self._card_forget(chat)
+            logger.info("PRM: boss group %s…: looked at again (registering failed on a 企业微信 id before): %d may be "
+                        "her now%s", chat[:8], len(people), note)
+            if state == PENDING and len(people) == 1 and not why:
+                taken += int(bool(self.take_over(chat, people[0]["wxid"], people[0]["name"], actor="system").get("ok")))
+        return taken
+
+    def _card_forget(self, chat: str) -> None:
+        """老板拉的群在微信里选 (CARD_STATE): a group decided again (``_relook_refused``) is told as one that starts waiting
+        for 「是她」 now: neither told nor among the ones waiting when the switch first ran."""
+        kept = self._card_state()
+        if kept["at"] is None or (chat not in kept["told"] and chat not in kept["base"]):
+            return
+        kept["told"].pop(chat, None)
+        kept["base"] = [c for c in kept["base"] if c != chat]
+        self._store.set_meta_value(CARD_STATE, json.dumps(kept, ensure_ascii=False, sort_keys=True))
 
     def _look_again(self, own: str, now: float) -> int:
         """The groups kept waiting: after BOSS_WAIT_DAYS they are ignored.  One with no line yet is handed back by the
