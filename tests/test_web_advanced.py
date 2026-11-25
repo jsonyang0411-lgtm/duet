@@ -551,6 +551,34 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_TAKEOVER_TELL": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_TAKEOVER_TELL", "yes"), "on")
 
+    def test_boss_at_tell_and_its_minutes_follow_the_takeover_tell_off_by_default(self):
+        """PRM_BOSS_AT_TELL (老板在群里 @ 我们没人管时提醒管理员, 2026-11-25): an on/off switch right after PRM_TAKEOVER_TELL,
+        off by default, Windows only, used with the copilot on; PRM_BOSS_AT_TELL_MIN right after it (int 2-120, default 10,
+        used with the switch on); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_BOSS_AT_TELL"), keys.index("PRM_TAKEOVER_TELL") + 1)
+        self.assertEqual(keys.index("PRM_BOSS_AT_TELL_MIN"), keys.index("PRM_BOSS_AT_TELL") + 1)
+        field = prm["fields"][keys.index("PRM_BOSS_AT_TELL")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "老板在群里 @ 我们没人管时提醒管理员"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "好的稍等", "从不发给老板和达人", "半小时"):
+            self.assertIn(said, field["help"])
+        minutes = prm["fields"][keys.index("PRM_BOSS_AT_TELL_MIN")]
+        self.assertEqual((minutes["type"], minutes["value"], minutes["min"], minutes["max"]), ("int", "10", 2, 120))
+        self.assertEqual([r["key"] for r in minutes["requires"]], ["PRM_COPILOT", "PRM_BOSS_AT_TELL"])
+        for key, bad in (("PRM_BOSS_AT_TELL", "maybe"), ("PRM_BOSS_AT_TELL_MIN", "1"), ("PRM_BOSS_AT_TELL_MIN", "121")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_AT_TELL": "on", "PRM_BOSS_AT_TELL_MIN": "30"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_BOSS_AT_TELL", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is

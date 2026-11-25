@@ -152,6 +152,7 @@ from . import takeover_tell
 from .takeover_tell import TakeoverTell
 from . import boss_dm
 from .boss_dm import BossDm
+from .boss_at_tell import BossAtTell
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2176,6 +2177,10 @@ class PrmService:
         # (read on the sender thread, read-only), its ack, its draft for him, her group's 寄样已安排; with it off nothing
         # of it is read, said or made (BossGroups' hooks stay None)
         self.boss_dm = BossDm(self, config, clock=clock)
+        # 老板在群里 @ 我们没人管时提醒管理员 (PRM_BOSS_AT_TELL, default off; src/prm/boss_at_tell.py): a boss's @ of this
+        # account in any group that reaches the service (``_group_message``), looked at PRM_BOSS_AT_TELL_MIN minutes
+        # later (the sender thread): nothing said there by us, no draft waiting: one line to the admin's chat
+        self.boss_at_tell = BossAtTell(self, config, clock=clock)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -3586,6 +3591,8 @@ class PrmService:
         (``BossGroups.her_side``: her assistant, her 商务) is drafted as her own is (``_take`` with ``side``: the same
         job, gates, 下班时段, 自动模式, redrafts and what counts as answered; marked HER_SIDE_MARK in the job's text), and
         a recall of such a member's is hers; with the switch off it is context only, as before."""
+        if self.boss_at_tell.on:                       # (PRM_BOSS_AT_TELL: a boss's @ of us in any group, before all)
+            self.boss_at_tell.heard(msg)
         chat_id = str(msg.get("chat_id", ""))
         row = self.boss_groups.linked(chat_id)
         if row is None:
@@ -3699,11 +3706,23 @@ class PrmService:
 
     def _asks_us(self, msg: dict, now: float) -> bool:
         """PRM_BOSS_ASKS (``_group_message``, a boss's line in a group the bot drafts in): is it an ask of this account?
-        A text line (a quote reply's words count; a forwarded 聊天记录, a picture, a voice message, a file never) that
-        @-mentions this account (``mentions_us``), by none of the admin and the cc users (``_reserved``: whatever
-        PRM_GROUP_WITH says of them), read in time to be drafted (``_take``'s rule: within MAX_AGE_SEC, else within
-        PRM_CATCHUP_HOURS; with that 0 only a line the edge queued).  Not one an older line of WeChat's own (those never
-        get here)."""
+        A text line @-mentioning this account by none of the admin and the cc users (``at_us``), read in time to be
+        drafted (``_take``'s rule: within MAX_AGE_SEC, else within PRM_CATCHUP_HOURS; with that 0 only a line the edge
+        queued).  Not one an older line of WeChat's own (those never get here)."""
+        if not self.at_us(msg):
+            return False
+        sent_at = float(msg.get("timestamp", 0) or 0)
+        age = now - self._local(sent_at) if sent_at else 0.0
+        if age <= MAX_AGE_SEC:
+            return True
+        return age <= self._catchup_sec if self._catchup_sec else _queued(msg)
+
+    def at_us(self, msg: dict) -> bool:
+        """Is this group line, by what it is, an @ of this account by somebody who may ask us (PRM_BOSS_ASKS'
+        ``_asks_us``, PRM_BOSS_AT_TELL's ``BossAtTell.heard``)?  A text line (a quote reply's words count; a forwarded
+        聊天记录, a picture, a voice message, a file never) that @-mentions this account (``mentions_us``), by none of the
+        admin and the cc users (``_reserved``: whatever PRM_GROUP_WITH says of them), not one of ours.  When it was
+        written is the caller's to judge."""
         sender = str(msg.get("sender_id") or "")
         if not sender or msg.get("is_own") or sender in self._reserved or attachment_kind(msg):
             return False
@@ -3711,13 +3730,7 @@ class PrmService:
             kind, sub = int(msg.get("msg_type", 1) or 1), int(msg.get("msg_subtype", 0) or 0)
         except (TypeError, ValueError):
             return False
-        if not (kind == 1 or (kind == 49 and (sub == QUOTE_SUBTYPE or edge_text.is_reply(msg)))) or not mentions_us(msg):
-            return False
-        sent_at = float(msg.get("timestamp", 0) or 0)
-        age = now - self._local(sent_at) if sent_at else 0.0
-        if age <= MAX_AGE_SEC:
-            return True
-        return age <= self._catchup_sec if self._catchup_sec else _queued(msg)
+        return (kind == 1 or (kind == 49 and (sub == QUOTE_SUBTYPE or edge_text.is_reply(msg)))) and mentions_us(msg)
 
     def _record_ask(self, msg: dict, now: float) -> bool:
         """PRM_BOSS_ASKS (``_group_message``, a boss's line in a group the bot drafts in): is it a forwarded 聊天记录 he
@@ -5376,6 +5389,8 @@ class PrmService:
         (``_sent_part``).
         """
         chat_id = str(msg.get("chat_id", ""))
+        if self.boss_at_tell.on and msg.get("is_group"):    # (PRM_BOSS_AT_TELL: a line of ours there answers the boss)
+            self.boss_at_tell.own_line(msg)
         group = bool(msg.get("is_group")) and self.boss_groups.is_linked(chat_id)
         if msg.get("is_group") and not group:
             deal = self.three_party.deal_of_chat(chat_id)
@@ -10715,6 +10730,7 @@ class PrmService:
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
+        self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)

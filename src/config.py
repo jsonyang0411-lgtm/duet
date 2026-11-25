@@ -638,6 +638,15 @@ class BotConfig:
     # while lines of hers from it are unanswered, one draft job of them (its draft always waits for a person: she may have been left unanswered on purpose).  Not on the
     # Mac's edge side; the line only with an admin's own chat.  "off" (the default): nothing of it.
     prm_takeover_tell: str = "off"
+    # 老板在群里 @ 我们没人管时提醒管理员 (src/prm/boss_at_tell.py, 2026-11-25; a real case 2026-11-24: the boss @-mentioned
+    # this account twice in a group the bot had not linked yet, nothing came of it, nobody was told): "on": a boss's @ of
+    # this account in any group whose lines reach the PRM service, read on time, is looked at prm_boss_at_tell_min
+    # minutes later (2-120, default 10); nothing said there by us since (the bot's ack alone is none), no draft of it
+    # waiting for a person or sent: one line in the admin's own chat (the group, when, his first words, why as far as the
+    # bot knows).  Whatever PRM_BOSS_ASKS says.  Not on the Mac's edge side; only with an admin's own chat.  "off" (the
+    # default): nothing of it.
+    prm_boss_at_tell: str = "off"
+    prm_boss_at_tell_min: int = 10
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -999,6 +1008,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
     if kwargs.get("prm_takeover_tell", "off") not in ("off", "on"):
         errors.append(f"PRM_TAKEOVER_TELL must be off or on, got {kwargs.get('prm_takeover_tell')}")
+    if kwargs.get("prm_boss_at_tell", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_AT_TELL must be off or on, got {kwargs.get('prm_boss_at_tell')}")
+    if not (2 <= int(kwargs.get("prm_boss_at_tell_min", 10)) <= 120):
+        errors.append(f"PRM_BOSS_AT_TELL_MIN must be between 2 and 120 minutes, got {kwargs.get('prm_boss_at_tell_min')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1220,6 +1233,8 @@ def load_config() -> BotConfig:
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
         "prm_takeover_tell": _parse_switch(os.getenv("PRM_TAKEOVER_TELL", "off")),
+        "prm_boss_at_tell": _parse_switch(os.getenv("PRM_BOSS_AT_TELL", "off")),
+        "prm_boss_at_tell_min": int(os.getenv("PRM_BOSS_AT_TELL_MIN", "10")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),

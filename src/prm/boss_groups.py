@@ -189,6 +189,7 @@ from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
+from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
 from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -844,8 +845,9 @@ class BossGroups:
                 {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
                 {ALERT_TAG} if alerts_switch(config) else set()) | (
                 {TAKEOVER_TAG} if takeover_switch(config) else set()) | (
-                {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员; 老板私聊交代;
-            #                                                                      群还没有群名: no switch)
+                {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | (
+                {BOSS_AT_TAG} if boss_at_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
+            #                                              老板私聊交代; 老板在群里 @ 我们没人管时提醒; 群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
@@ -1235,6 +1237,18 @@ class BossGroups:
         if sender in self._ours_ids:           # (re-review 2026-11-11 N6: our people by their resolved contact only)
             return US
         return MEMBER
+
+    def is_boss(self, chat: str, sender: str, name: str = "") -> Optional[bool]:
+        """老板在群里 @ 我们没人管时提醒管理员 (PRM_BOSS_AT_TELL, src/prm/boss_at_tell.py): is ``sender`` (``name``: as the
+        message gives it) who wrote in this group a boss, as ``who`` tells one (his wxid as last read, a member named like
+        a boss of PRM_GROUP_WITH; the group's row, linked or not, when there is one)?  None: not known yet (PRM_GROUP_WITH
+        names bosses whose wxids were never read: ``boss_wxids`` reads them).  False with no boss named, or no sender."""
+        sender = str(sender or "")
+        if not sender or not self._with:
+            return False
+        if self.who(self._store.boss_group(str(chat or "")) or {}, sender, name) == BOSS:
+            return True
+        return False if self._bosses_at else None
 
     def boss_said(self, row: dict, line: str) -> bool:
         """Does one of WeChat's own lines of the group name a boss (「"老板测试" 撤回了一条消息」: not hers)?"""

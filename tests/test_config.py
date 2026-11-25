@@ -1039,6 +1039,36 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(SimpleNamespace(prm_takeover_tell="off")))
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
 
+    def test_boss_at_tell_is_off_by_default_and_its_minutes_2_to_120(self):
+        """PRM_BOSS_AT_TELL (老板在群里 @ 我们没人管时提醒管理员), 2026-11-25: off by default, the usual yes / no spellings,
+        anything else refused; PRM_BOSS_AT_TELL_MIN 10 by default, 2-120; never on the Mac's edge side
+        (src/prm/boss_at_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.boss_at_tell import minutes_of, switch_on
+
+        self.assertEqual((BotConfig().prm_boss_at_tell, BotConfig().prm_boss_at_tell_min), ("off", 10))
+        name = "PRM_BOSS_AT_TELL"
+        for env, want in (({}, ("off", 10)), ({name: "on"}, ("on", 10)), ({name: "yes", f"{name}_MIN": "5"}, ("on", 5)),
+                          ({name: "0"}, ("off", 10)), ({name: "OFF", f"{name}_MIN": "120"}, ("off", 120))):
+            with patch.dict(os.environ, env, clear=True):
+                config = load_config()
+                self.assertEqual((config.prm_boss_at_tell, config.prm_boss_at_tell_min), want, env)
+        _validate_config({"prm_boss_at_tell": "on", "prm_boss_at_tell_min": 2})
+        _validate_config({"prm_boss_at_tell": "off", "prm_boss_at_tell_min": 120})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_at_tell": "maybe"})
+        self.assertIn("PRM_BOSS_AT_TELL must be off or on", str(ctx.exception))
+        for bad in (1, 121, 0):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_boss_at_tell_min": bad})
+            self.assertIn("PRM_BOSS_AT_TELL_MIN must be between 2 and 120 minutes", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_boss_at_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_boss_at_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+        self.assertEqual(minutes_of(SimpleNamespace(prm_boss_at_tell_min=7)), 7)
+
     def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,
         anything else refused (on without PRM_GROUPS_REVIEW or PRM_GROUP_HER_SIDE is not refused: it only lifts nothing)."""
