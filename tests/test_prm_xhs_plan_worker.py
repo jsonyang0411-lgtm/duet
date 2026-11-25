@@ -132,6 +132,85 @@ def test_a_bot_that_does_not_know_the_shape_gets_none_of_it(worker, bot, xmac, m
                             {**ASK, "items_from": None, "item_id": XHS_ITEM}) == ""      # (the old shape: as before)
 
 
+# ── 直播价券 (2026-11-25: platforms.xhs_plan_coupons) ──────────────────────────────────────────────────────────
+
+ONE = "她的计划 1款"
+FIXED = "老师，直播价设好啦，是 {直播价} 元～"
+
+
+@pytest.fixture
+def cmac(bot, fake_claude, node, tmp_path, workspace, worker, monkeypatch):   # noqa: F811
+    """The 口令 with its coupons on: her running plan of one item that has none (the repair), and the answers of the
+    preview and the execution (her coupons none, then hers)."""
+    from platform_fakes import xhs_api_answer, xhs_coupon, xhs_coupons, xhs_group_row, xhs_item_prices
+    monkeypatch.setattr(worker.platforms, "PLAN_SAMPLES_GAP_SEC", 0)
+    monkeypatch.setattr(worker.platforms, "COUPON_READBACK_GAP_SEC", 0)
+    (workspace / "kb" / "products.json").write_text(json.dumps(xhs_catalog(), ensure_ascii=False), encoding="utf-8")
+    s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
+                 **node.settings(jst_expect_uid=JST_UID, xhs_plan_coupons=True))
+    start, end = platforms.coupon_window(time.time())
+    hers = xhs_coupon(XHS_ITEM, 39900, 4000, coupon_name="测试买手专属券", name="测试买手-贝雷帽-9折", start=start, end=end)
+    view = lambda **kw: xhs_group_view(XHS_GROUP, ONE, 2, [XHS_ITEM], **kw)          # noqa: E731
+    node.rules([rule([f"--group-id={XHS_GROUP}", "--raw"], view(raw=True)),
+                rule([f"--group-id={XHS_GROUP}"], view(coupons={XHS_ITEM: None}), max=2),   # (the preview, before)
+                rule([f"--group-id={XHS_GROUP}"], view(coupons={XHS_ITEM: 1})),             # (after)
+                rule(["samples", "--mine"], jst_mine(ORDERS[0])),
+                rule([f"--find-buyer={XHS_NO}", "--raw"], xhs_buyers((XHS_BUYER, "测试买手"))),
+                rule(["direct-plans", "--all", "--raw"], xhs_groups(xhs_group_row(XHS_GROUP, ONE, 2, [XHS_BUYER], [XHS_ITEM]))),
+                rule(["coupons", "--channel=57"], xhs_coupons(), max=2),
+                rule(["coupons", "--channel=57"], xhs_coupons(hers)),
+                rule(["item"], xhs_item_prices((XHS_ITEM, 39900, 39900, True))),
+                rule(["api"], xhs_api_answer(), execute=True)])
+    fake_claude.answers(platform_action=ASK, reply_draft=FIXED, intent="直播价没有了", slots={}, stage_proposal="",
+                        reason="kb/合作政策.md 2.2")
+    return SimpleNamespace(settings=s, node=node, claude=fake_claude)
+
+
+def test_the_coupon_note_is_said_only_with_the_switch_on(worker, cmac, xmac):  # noqa: F811
+    on, off = worker.prm_system_note(cmac.settings), worker.prm_system_note(xmac.settings)
+    assert worker.PRM_COUPON_NOTE in on and worker.PRM_COUPON_NOTE not in off and worker.PRM_PLATFORM_NOTE in off
+    note = worker.PRM_COUPON_NOTE
+    assert "直播价没了" in note and "显示的是原价" in note and "{直播价}" in note and 'coupon_discount = "8.5"' in note
+    assert "不写几折" in note and "比 8.5 折更低的不做" in note
+    assert worker.coupons_on(cmac.settings) and not worker.coupons_on(xmac.settings)
+    new = SimpleNamespace(bot_features=lambda **kw: [platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE])
+    old = SimpleNamespace(bot_features=lambda **kw: [platforms.PLAN_FEATURE])
+    assert worker.coupons_ready(cmac.settings, new, ASK) and not worker.coupons_ready(cmac.settings, old, ASK)
+    assert not worker.coupons_ready(xmac.settings, new, ASK)                     # (the switch off: the 口令 as before)
+    assert worker.older_bot(old, {**ASK, "coupon_discount": "8.5"}) == worker.OLDER_BOT_COUPON_NOTE
+
+
+def test_the_live_price_repair_end_to_end(worker, bot, cmac):  # noqa: F811
+    creator_says(bot, "老师 我这边上播了 怎么没有直播价呀 还是原价")
+    run_one(worker, bot, cmac.settings)
+    [packet] = bot.prm.store.packets()
+    preview = packet["platform"]["preview"]
+    assert packet["status"] == "pending" and preview["verdict"] == "ready", preview
+    assert preview["run"]["steps"] == ["code", "coupons"] and len(preview["run"]["coupons"]["make"]) == 1
+    assert not any("--execute" in c["argv"] for c in cmac.node.calls())
+    assert bot.prm.decide(packet["id"], "execute")["ok"]
+    run_one(worker, bot, cmac.settings)
+    [create] = [c for c in cmac.node.calls() if "api" in c["argv"]]
+    assert "--execute" in create["argv"] and create["body"]["coupons"][0]["grads"] == [{"threshold": 39900, "discount": 4000}]
+    done = bot.prm.store.packet(packet["id"])
+    assert done["status"] == "approved", done["error"]
+    sent = []
+    bot.prm._send = lambda chat, text: sent.append((chat, text)) or True
+    bot.prm.send_approved()
+    assert sent == [(CREATOR, "老师，直播价设好啦，是 359 元～")]
+
+
+def test_a_bot_that_does_not_know_the_coupons_gets_no_such_draft(worker, bot, cmac, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(worker.RelayClient, "bot_features", lambda self, **kw: [platforms.PLAN_FEATURE])
+    cmac.claude.answers(platform_action=ASK, reply_draft="老师，直播价设好啦，您刷新一下再看看～", intent="直播价没有了",
+                        slots={}, stage_proposal="", reason="kb/合作政策.md 2.2")
+    creator_says(bot, "直播价怎么没有了")
+    run_one(worker, bot, cmac.settings)
+    [packet] = bot.prm.store.packets()
+    assert packet["tool"] == "message.send" and not packet["platform"] and packet["text"] == ""   # (no placeholder: gone too)
+    assert packet["reason"].startswith(worker.OLDER_BOT_COUPON_NOTE) and cmac.node.calls() == []
+
+
 def test_without_pillow_there_is_no_sheet_and_the_plan_stays_approvable(worker, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setitem(sys.modules, "PIL", None)
     made, why = worker.draft_context.plan_sheet({"rows": [{"item_id": XHS_ITEM, "codes": []}]}, workspace=tmp_path,

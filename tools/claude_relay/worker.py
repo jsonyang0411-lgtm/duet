@@ -531,6 +531,19 @@ PRM_PLATFORM_NOTE = (
     "dy.designated_commission、dy.creator_invite 和 jst.return_order 没有。"
     "不要用别的占位符，也不要自己编链接或编号。带平台动作的回复 message_kind 用 money。"
 )
+# Added after it when this Mac makes the 口令's 直播价券 (config.json ``platforms.xhs_plan_coupons``, 2026-11-25).
+PRM_COUPON_NOTE = (
+    "\n【直播价券】这台电脑开了直播价券：小红书达人的直播价是她定向计划里每款的买手专属券（店里的规矩是 9 折：满售价减到 9 折、"
+    "取整到元）。xhs.direct_plan 的 ① 那种写法执行时，系统在同一次批准里给她计划里还没有券的每款建好券（已经有券的不动，"
+    "不会建第二张），每张都读回核验；所以她要口令时照 ① 写，reply_draft 里可以加一句「直播价也设好了」。"
+    "她或她那边的人说直播价没了、没设、不对、上播看不到直播价、显示的是原价（或者问直播价设好没有）时，也填同一个动作："
+    "creator_platform_id = 她的小红书号、items_from = \"samples\"，别的都不填；她已经有计划时系统不新建，只补没有的券。"
+    "这时 reply_draft 写成补好以后发给她的一句短话，比如「老师，直播价设好啦，您刷新一下再看看～」，不用再报口令（要报就写 {口令}）；"
+    "不要回「好的稍等」「我去设一下」。她只有一款时可以写 {直播价}（系统填读回核验过的直播价，只是数字，比如「直播价是 {直播价} 元」），"
+    "几款的不写价格。任何价格都不要自己写：不写原价、不写几折、不写减多少。"
+    "只有起草备注（<operator_note>）里运营或老板明确说这位给 8.5 折时，才加 coupon_discount = \"8.5\"；比 8.5 折更低的不做："
+    "不填平台动作，回复「我确认一下再回复您」并把 needs_attention 设为 true。"
+)
 
 log = logging.getLogger("claude_relay.worker")
 
@@ -2003,8 +2016,28 @@ def prm_platforms(settings: dict):
 
 
 def prm_system_note(settings: dict) -> str:
-    """The prm system note; with platform CLIs, how to name a platform action too."""
-    return PRM_SYSTEM_NOTE + (PRM_PLATFORM_NOTE if prm_platforms(settings) is not None else "")
+    """The prm system note; with platform CLIs, how to name a platform action too; with the 口令's 直播价券 on
+    (``coupons_on``), how they go (PRM_COUPON_NOTE)."""
+    if prm_platforms(settings) is None:
+        return PRM_SYSTEM_NOTE
+    return PRM_SYSTEM_NOTE + PRM_PLATFORM_NOTE + (PRM_COUPON_NOTE if coupons_on(settings) else "")
+
+
+def coupons_on(settings: dict) -> bool:
+    """Does this Mac make the 口令's 直播价券 (config.json ``platforms.xhs_plan_coupons`` true, and 小红书's CLI there)?"""
+    if platforms is None:
+        return False
+    cfg = platforms.config(settings)
+    return bool(cfg.get("xhs_plan_coupons")) and "xhs" in cfg.get("dirs", {})
+
+
+def coupons_ready(settings: dict, client, raw_action) -> bool:
+    """A new preview (重新预览) of a 口令 plans its 直播价券: this Mac makes them (``coupons_on``) and the bot announces
+    ``platforms.PLAN_COUPON_FEATURE`` (``older_bot``).  Not so: the preview says why in one fact and reads only the 口令
+    (one asking 8.5 折 stops there), never a preview an older bot would refuse whole."""
+    if platforms is None or not platforms.plan_from_samples(raw_action) or not coupons_on(settings):
+        return False
+    return older_bot(client, raw_action, coupons=True) == ""
 
 
 def prm_schema(cards: bool = False) -> dict:
@@ -3952,7 +3985,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             pass                                         # no preview: the bot drops a 百应 draft's action unrun
         elif draft.get("platform_action") is not None:
             raw = draft.pop("platform_action")
-            older = older_bot(client, raw)
+            coupons = platforms is not None and platforms.plan_from_samples(raw) and coupons_on(settings)
+            older = older_bot(client, raw, coupons=coupons)
             if older:
                 log.warning("#%s the bot is older than this worker: the draft's %s is left out", job["id"],
                             raw.get("action"))
@@ -3960,7 +3994,7 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             else:
                 try:
                     draft["platform"] = platform_preview(settings, workspace, raw, client, int(job["id"]), party_id,
-                                                         creator=meta.get("creator"))
+                                                         creator=meta.get("creator"), coupons=coupons)
                 except Exception as e:                   # never lose the draft over its preview
                     log.exception("#%s platform preview failed", job["id"])
                     draft["platform"] = preview_failed(raw, f"Mac 上预览出错：{e}")
@@ -4175,10 +4209,11 @@ def invite_context(settings: dict, creator=None) -> dict:
 
 
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
-                     party_id: int = 0, creator=None, audit: bool = False) -> dict:
+                     party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False) -> dict:
     """The Mac's verdict on a draft's platform action (the bot gets it as ``platform``).  ``creator``: the job's
     ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单 only): the sample order's approval also audits it
-    (``platforms.PLANS``: ``("create", "audit")``)."""
+    (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this Mac's 直播价券 on and the bot known to
+    know them: ``older_bot``): the preview plans them too (the context's ``coupons``)."""
     if platforms is None:
         return {"version": 1, "action": None, "requested": raw_action if isinstance(raw_action, dict) else None,
                 "verdict": "unavailable", "problems": ["这台 Mac 的 worker 没有平台模块（src/prm/platforms.py）"],
@@ -4191,6 +4226,7 @@ def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayC
             block = platforms.preview(raw_action, cfg, catalog=platforms.load_catalog(workspace), heartbeat=beat,
                                       context={"party_id": party_id, "job_id": job_id,
                                                **({"audit": True} if audit else {}),
+                                               **({"coupons": True} if coupons else {}),
                                                **invite_context(settings, creator)})
     except (TimeoutError, platforms.Cancelled) as e:
         block = platforms.failed_preview(raw_action, cfg, str(e))
@@ -4227,6 +4263,14 @@ OLDER_BOT_PLAN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认�
                        "平台动作没给它，带 {口令} 的回复也去掉了。先更新 Windows 上的机器人；这一份请人工回她")
 UNASKED_PLAN_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识系统挑商品的口令（网络不通？）：这一份的平台动作没给它，"
                      "带 {口令} 的回复也去掉了；这一份请人工回她")
+# The 口令 with its 直播价券 (``platforms.xhs_plan_coupons``, 2026-11-25) for a bot that does not announce
+# ``platforms.PLAN_COUPON_FEATURE``: such a bot refuses a preview with coupons whole (the draft would be lost) and has no
+# {直播价}; the reply was written for coupons being made, so it goes too.
+OLDER_BOT_COUPON_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识口令的直播价券（xhs.direct_plan 带券的批准、{直播价}）：这一份的"
+                         "平台动作没给它，回复也去掉了。先更新 Windows 上的机器人（或者把 config.json 的 platforms.xhs_plan_coupons "
+                         "关掉）；这一份请人工回她")
+UNASKED_COUPON_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识口令的直播价券（网络不通？）：这一份的平台动作没给它，"
+                       "回复也去掉了；这一份请人工回她")
 # 退样单 (jst.return_order, 2026-11-20) for a bot that does not know it: such a bot refuses the action and would keep her
 # 「收到」 as a plain draft, the waybill registered nowhere.  The draft waits for a person, the waybills in its reason.
 OLDER_BOT_RETURN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识退样单（jst.return_order）：这一份的平台动作没给它。"
@@ -4246,19 +4290,22 @@ def return_waybills(raw_action) -> str:
         return "、".join(_short(w, 40) for w in given[:5] if isinstance(w, (str, int))) or "（草稿里没写清楚，看她的消息）"
 
 
-def older_bot(client: RelayClient, raw_action) -> str:
+def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
     """Why a draft's action may not go to this bot ("" = it may): a dy.channel_goods for a bot that does not announce
     ``platforms.CHANNEL_FEATURE`` (GET /relay/health ``features``: one from before 2026-11-09), a xhs.direct_plan of
     the 口令 shape (``platforms.plan_from_samples``) for one that does not announce ``platforms.PLAN_FEATURE``
-    (``OLDER_BOT_PLAN_NOTE``), a jst.return_order for one that does not announce ``platforms.RETURN_FEATURE``
-    (``OLDER_BOT_RETURN_NOTE``, her waybills in it: a person registers them), or that cannot be asked now
-    (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE`` / ``UNASKED_RETURN_NOTE``: not knowing is never a yes; an old answer
-    kept from before is not knowing either, ``bot_features(require=…)``: on upgrade day the bot restarts while a draft is
-    in flight, review M4)."""
+    (``OLDER_BOT_PLAN_NOTE``) — with ``coupons`` (this Mac makes the 直播价券: ``coupons_on``) or a ``coupon_discount``,
+    ``platforms.PLAN_COUPON_FEATURE`` (``OLDER_BOT_COUPON_NOTE``) —, a jst.return_order for one that does not announce
+    ``platforms.RETURN_FEATURE`` (``OLDER_BOT_RETURN_NOTE``, her waybills in it: a person registers them), or that cannot
+    be asked now (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE`` / ``UNASKED_COUPON_NOTE`` / ``UNASKED_RETURN_NOTE``: not
+    knowing is never a yes; an old answer kept from before is not knowing either, ``bot_features(require=…)``: on upgrade
+    day the bot restarts while a draft is in flight, review M4)."""
     if not isinstance(raw_action, dict) or platforms is None:
         return ""
     if raw_action.get("action") == "dy.channel_goods":
         need, older, unasked = platforms.CHANNEL_FEATURE, OLDER_BOT_NOTE, UNASKED_BOT_NOTE
+    elif platforms.plan_from_samples(raw_action) and (coupons or raw_action.get("coupon_discount") not in (None, "")):
+        need, older, unasked = platforms.PLAN_COUPON_FEATURE, OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE
     elif platforms.plan_from_samples(raw_action):
         need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
     elif raw_action.get("action") == platforms.RETURN_ACTION:
@@ -4280,7 +4327,8 @@ def hold_for_older_bot(draft: dict, why: str) -> None:
     placeholder ({链接} …: nothing would fill it in), and the reason says why first; one for a bot that could not be
     asked says so (``platform_held``: ``UNASKED``; an older bot reads no such field)."""
     reply = str(draft.get("reply_draft") or "")
-    if platforms is None or any(key in reply for key in platforms.PLACEHOLDER_LABELS):
+    if (platforms is None or any(key in reply for key in platforms.PLACEHOLDER_LABELS)
+            or why in (OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE)):   # (written for coupons being made: never sent so)
         draft["reply_draft"] = ""
     draft["needs_attention"] = True
     draft["reason"] = "；".join(r for r in (why, str(draft.get("reason") or "").strip()) if r)[:300]
@@ -4466,7 +4514,8 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
         by_site = isinstance(meta.get("site_order"), dict)      # 选款网站的单: she picked our own codes herself
         block = platform_preview(settings, workspace, meta.get("action"), client, int(job["id"]),
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
-                                 audit=by_site and site_audit(settings))
+                                 audit=by_site and site_audit(settings),
+                                 coupons=coupons_ready(settings, client, meta.get("action")))
         action = meta.get("action") if isinstance(meta.get("action"), dict) else {}
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
@@ -6057,6 +6106,11 @@ def main(argv: list[str] | None = None) -> int:
                 knows = features is not None and platforms.CHANNEL_FEATURE in features
                 print(f"bot knows 专属链接 the shop's way ({platforms.CHANNEL_FEATURE}): "
                       + ("yes" if knows else "no: drafts get no dy.channel_goods (update the bot on Windows first)"))
+                if coupons_on(settings):                 # (platforms.xhs_plan_coupons: the 口令's 直播价券)
+                    knows = features is not None and platforms.PLAN_COUPON_FEATURE in features
+                    print(f"bot knows the 口令's 直播价券 ({platforms.PLAN_COUPON_FEATURE}): "
+                          + ("yes" if knows else "no: a 口令 draft is held for a person (update the bot on Windows, "
+                                                 "or turn platforms.xhs_plan_coupons off)"))
             if provider_settings(settings)[0] is not None:
                 older = provider_hold_problem(client)
                 print(f"bot keeps the other model's picture drafts waiting (health {HOLD_HEALTH_KEY!r}): "
