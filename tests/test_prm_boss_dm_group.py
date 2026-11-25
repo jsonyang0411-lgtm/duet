@@ -105,9 +105,13 @@ def test_the_ten_people_group_named_after_her_lands_on_her_when_the_admin_picks_
     _, party = asked(b, tmp_path)
     boss_makes(b, members=TEN, name="ACE7CN&小美 合作群")
     assert b.prm.boss_groups.linked_party(GROUP) is None                 # (it waits: who is she?)
+    verified(b, party)                                                  # (the order made before she is told apart)
+    assert ships(b) == []
     out = b.prm.boss_groups.pick(GROUP, AGENT)
     assert out["ok"] and out["party_id"] == party["id"]
     assert b.prm.store.party(party["id"])["wxid"] == AGENT and len(b.prm.store.parties()) == 1
+    [ship] = ships(b)                                                    # (her 寄样已安排 lands with the pick)
+    assert ship["chat_id"] == GROUP and ship["status"] == PENDING and to(b, AGENT) == []
 
 
 def test_a_group_naming_nobody_of_hers_registers_a_creator_of_its_own(clock, tmp_path, made):

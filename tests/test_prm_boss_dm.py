@@ -602,3 +602,29 @@ def test_the_wechat_review_notice_says_the_reply_goes_to_him(clock, tmp_path, ma
     assert lines[0] == f"#{packet['id']} 草稿 · 小美 · 发给老板（他的私聊，不是她的）"
     assert f"（{D.HELD}）" in lines and any(x.startswith("老板：") for x in lines)
     assert not any(x.startswith("她：") for x in lines) and XHS not in text
+
+
+def test_a_job_that_gives_no_draft_tells_the_admin_once_and_never_joins_her_next_job(clock, tmp_path, made):
+    b = setup(clock, tmp_path)
+    made(b)
+    party = b.prm.register(CREATOR, "小美", "")
+    deal = b.prm.store.deal_of(party["id"])
+    b.prm.store.update_deal(deal["id"], b.clock.now, premise={"accounts": {"xhs": {"no": XHS, "source": "text",
+                                                                                     "at": 1}}})
+    first_look(b)
+    real_case(b, tmp_path, at=b.clock.now - 60)
+    look(b)
+    settle(b)
+    [job] = dm_jobs(b)
+    b.clock.now += 1
+    b.relay.next_job(0, ("prm",))
+    b.finish(job["id"], ok=False, text="")
+    said = told_admin(b)
+    assert len(said) == 1 and said[0].startswith("老板 在私聊里交代了一件事（带一份聊天记录和 1 张图），机器人接不了：草稿没写成（")
+    notice = next(n for n in b.prm.store.deal_of(party["id"])["notices"] if n["key"] == D.FAILED_KEY + str(job["id"]))
+    assert not notice.get("lines") and notice.get("lane") == D.META
+    b.prm.handle(b.msg("老师在吗"))
+    her_job = b.relay.store.latest_open(CREATOR, drafts_only=True, system=False)
+    assert D.MARK not in her_job["text"] and "按图" not in her_job["text"]
+    b.relay.tick()
+    assert told_admin(b) == said
