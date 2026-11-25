@@ -4220,7 +4220,12 @@ _LIVE_PRICE = re.compile(r"^[1-9]\d{0,6}(?:\.\d{1,2})?$")     # {直播价} as t
 # The kinds of the shop's products a short name is made of (the first one in the title; else the title's start).
 _HAT_WORDS = ("贝雷帽", "药盒帽", "渔夫帽", "棒球帽", "鸭舌帽", "报童帽", "八角帽", "礼帽", "盆帽", "针织帽", "毛线帽",
               "毛呢帽", "草帽", "遮阳帽", "空顶帽", "护耳帽", "雷锋帽", "毡帽", "爵士帽", "牛仔帽", "水桶帽", "堆堆帽",
-              "头巾", "发箍", "围巾")
+              "头巾", "发箍", "围巾",
+              # (2026-11-25, the shop's real 小红书 titles: 129 of 1003 named none of the above and fell back to the
+              #  brand's letters)
+              "马术帽", "骑士帽", "前进帽", "平顶帽", "包头帽", "画家帽", "冷帽", "海军帽", "套头帽", "扁帽", "雪地帽",
+              "南瓜帽", "蓓蕾帽", "钟形帽", "巴拿马帽", "飞行帽", "小礼帽", "宽檐帽", "大檐帽", "皮草帽")
+_BRAND_HEAD = re.compile(r"^[\s]*[A-Za-z0-9]+[\s]*")              # a title's leading brand in Latin letters
 
 
 def coupon_window(now: float) -> tuple:
@@ -4274,12 +4279,13 @@ def coupon_nick(nick, fallback: str = "") -> str:
 
 def coupon_short(title, item_id: str) -> str:
     """A short name of an item for its coupon's name: the first kind of hat (``_HAT_WORDS``) its title says, else the
-    title's first four letters (brackets and what is in them left out), else 「商品」 and its id's last four; letters,
-    digits and Han characters only."""
+    title's first four letters after its leading brand in Latin letters (brackets and what is in them left out), else
+    「商品」 and its id's last four; letters, digits and Han characters only."""
     text = re.sub(r"【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)", "", str(title or ""))
     hits = [(text.find(w), -len(w), w) for w in _HAT_WORDS if w in text]
     if hits:
         return min(hits)[2]
+    text = _BRAND_HEAD.sub("", text)                  # (never the brand's own letters as an item's name)
     return _cut_u16("".join(ch for ch in text if ch.isalnum()), 4) or f"商品{str(item_id)[-4:]}"
 
 

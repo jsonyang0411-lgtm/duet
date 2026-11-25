@@ -94,6 +94,13 @@ def test_the_names_are_her_nickname_and_a_short_name_of_the_item():
     assert platforms.coupon_short("测试羊毛贝雷帽 复古款", XHS_ITEM) == "贝雷帽"
     assert platforms.coupon_short("【新品】秋冬小众高级感帽子", XHS_ITEM) == "秋冬小众"
     assert platforms.coupon_short("", XHS_ITEM) == "商品c0d1"
+    # (2026-11-25: the shop's titles begin with its brand in Latin letters and often name a kind of hat the first list
+    #  lacked: 129 of 1003 real titles came out as the brand's first four letters)
+    assert platforms.coupon_short("TESTBRAND 100%羊毛毡立体造型马术帽 小众骑士帽", XHS_ITEM) == "马术帽"
+    assert platforms.coupon_short("TESTBRAND 设计款针织冷帽 彩色纽扣堆堆造型帽子", XHS_ITEM) == "冷帽"
+    assert platforms.coupon_short("TESTBRAND 复古药盒帽无檐圆顶小礼帽", XHS_ITEM) == "药盒帽"
+    assert platforms.coupon_short("TESTBRAND 秋冬新款上架", XHS_ITEM) == "秋冬新款"
+    assert platforms.coupon_short("TESTBRAND", XHS_ITEM) == "商品c0d1"
     names = platforms.coupon_names(NICK, [(XHS_ITEM, "测试羊毛贝雷帽"), (XHS_ITEM2, "测试贝雷帽 黑"), (XHS_ITEM3, "测试渔夫帽")], "9")
     assert names == {XHS_ITEM: "测试买手-贝雷帽c0d1-9折", XHS_ITEM2: "测试买手-贝雷帽c0e1-9折", XHS_ITEM3: N3}
 
