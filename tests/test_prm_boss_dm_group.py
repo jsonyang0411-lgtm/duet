@@ -154,7 +154,7 @@ def test_a_group_already_linked_gets_the_notice_at_once_held_and_only_once(clock
     [ship] = ships(b)
     assert ship["chat_id"] == GROUP and ship["status"] == PENDING and ship["job_id"] is None
     assert ship["meta"]["hold"] == D.SHIP_HELD and ship["route"] == D.SHIP_ROUTE
-    assert ship["text"] == "老师好～老板交代的样品已经安排仓库寄出了：复古棒球帽（黑色）。快递走顺丰速运，单号一出来就发群里～"
+    assert ship["text"] == "老师好～样品已经安排仓库寄出了：复古棒球帽（黑色）。快递走顺丰速运，单号一出来就发群里～"
     assert "YP0000000001" not in ship["text"] and XHS not in ship["text"]
     assert debt(b, b.prm.store.party(party["id"])) is None
     verified(b, b.prm.store.party(party["id"]), job)                      # (a second verification: nothing more)

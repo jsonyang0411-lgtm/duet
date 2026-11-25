@@ -103,7 +103,7 @@ SHIP_HATS = 10
 
 HELD = "老板在私聊里交代的事：回复发到老板的私聊（不是发给她），这份草稿等你看过再发"
 SHIP_HELD = "老板私聊交代的样品寄出去了：这条寄样通知发在她的群里，等你看过再发"
-SHIP_TEXT = "老师好～老板交代的样品已经安排仓库寄出了：{hats}。{courier}单号一出来就发群里～"
+SHIP_TEXT = "老师好～样品已经安排仓库寄出了：{hats}。{courier}单号一出来就发群里～"
 ADMIN_TEXT = "{call} 在私聊里交代了一件事（带{what}），机器人接不了：{why}。请看他的私聊"
 SHIP_LATE_TEXT = "{name} 的寄样通知还没发：没有她的群。要发请在微信里找她"
 LATE_WHY = "机器人没在读的时候发来的（晚读到了），没有起草，也没有回他"
@@ -302,7 +302,7 @@ def _hats_of(value: str) -> list:
 
 
 def ship_text(hats: list, courier: str) -> str:
-    return SHIP_TEXT.format(hats="、".join(hats) or "老板选的那几款",
+    return SHIP_TEXT.format(hats="、".join(hats) or "选好的那几款",
                             courier=f"快递走{courier}，" if courier else "")
 
 

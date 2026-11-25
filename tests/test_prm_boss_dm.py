@@ -225,7 +225,7 @@ def test_the_ship_facts_are_names_and_colours_never_a_code():
                         {"label": "快递", "value": "顺丰速运（SF）"}]}
     hats, courier = D.ship_facts(record, {})
     assert hats == ["复古棒球帽（黑色）", "复古棒球帽（白色）"] and courier == "顺丰速运"
-    assert D.ship_text(hats, courier) == ("老师好～老板交代的样品已经安排仓库寄出了：复古棒球帽（黑色）、复古棒球帽（白色）。"
+    assert D.ship_text(hats, courier) == ("老师好～样品已经安排仓库寄出了：复古棒球帽（黑色）、复古棒球帽（白色）。"
                                           "快递走顺丰速运，单号一出来就发群里～")
 
 

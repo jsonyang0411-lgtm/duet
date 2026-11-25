@@ -3316,7 +3316,7 @@ class PrmService:
                 **({"group_manual": True} if row.get("manual") else {})}
         return self._store.add_packet(
             deal_id=deal["id"], party_id=deal["party_id"], job_id=None, chat_id=str(row["chat"]), kind="other",
-            text=text, attachments=[], intent="告诉她那边：老板交代的样品已经安排寄出", slots={}, stage_proposal="",
+            text=text, attachments=[], intent="告诉她那边：样品已经安排寄出", slots={}, stage_proposal="",
             needs_attention=False, reason="老板私聊交代的寄样单核验成功了：按模板写的寄样通知，发在她的群里",
             status=PENDING, route=boss_dm.SHIP_ROUTE, meta=meta, now=now)
 
