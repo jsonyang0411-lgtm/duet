@@ -2295,6 +2295,16 @@ def test_the_bots_words_the_report_copies_are_still_the_bots():
     assert weekly.OFFLINE == platforms.RETURN_OFFLINE and set(weekly.JST_PLATFORMS) <= set(platforms.SAMPLE_PLATFORMS)
     assert callable(platforms._samples_empty) and callable(platforms.mine_sample_info) and callable(platforms._hide_uid)
     assert platforms.PLAN_SAMPLES_GAP_SEC > 0 and platforms.PLAN_SAMPLES_EMPTY_SEC > 0
+    # 借样: the archive is the bot's default one, its text and picture types; the members the bot keeps of a group are
+    # never this account (how the report tells our own lines from hers there)
+    from src.config import BotConfig
+    from src.prm.boss_groups import clean_members
+    from src.wechat.helpers import MSG_TYPE_MAP
+    assert Path(BotConfig().db_path).parts == ("data", weekly.ARCHIVE)
+    assert (weekly.TEXT_TYPE, weekly.PICTURE_TYPE) == (MSG_TYPE_MAP["text"], MSG_TYPE_MAP["image"])
+    assert clean_members([{"wxid": "wxid_testme", "name": "我们"}, {"wxid": "wxid_testher", "name": "她"}],
+                         "wxid_testme") == [{"wxid": "wxid_testher", "name": "她"}]
+    assert weekly.RETURN_TOOL == platforms.RETURN_ACTION and weekly.OFFLINE == platforms.RETURN_OFFLINE
 
 
 def test_the_follow_runs_file_is_the_one_the_invite_tool_writes(tmp_path):
