@@ -12,11 +12,11 @@ With the switch on:
    chat (her private chat, or a group the bot drafts in: ``BossGroups.is_linked``) and
    - is the bot's own holding reply (``send_holding_replies``: 「收到，我确认一下马上回您」, the 下班时段's and 自动模式's
      words; whatever they say) or the ack after a boss's ask (``send_boss_ask_acks``, PRM_BOSS_ASK_ACK), or
-   - is a sent draft (``_deliver``) that answers lines of hers (its notification would quote them: ``her_words``) and
-     was marked ``needs_attention`` and went out as the Mac wrote it (the 下班时段 / 自动模式 send such a draft only as a
-     过渡的话; a person's own words, ``edited``, are judged by their words alone), or whose words read as one
-     (``promise_words``: a small, conservative list), or
+   - is a sent draft (``_deliver``) whose words read as one (``promise_words``: a small, conservative list), or
    - was typed by hand (``on_own_message``, an operator's line) and reads as one by its words.
+   Only words make a draft a promise (2026-11-25, the coordinator: many drafts on the PC are marked for a person for
+   reasons that have nothing to do with stalling, the fallback model's picture hold, a gate's note; approved with 「1」
+   such a draft is a real answer): ``needs_attention`` and its reason only show in the line's detail.
    A line that carries a real answer is never one (``answer_signs``): a platform action's reply (it is sent only once
    the action is verified), a file or a picture with it, a shipping notice's waybill, a link.  Never one: a 开场白, a
    draft to a boss's private chat (PRM_BOSS_DM), a 百应 draft, a line read late (typed while the bot was not reading).
@@ -32,9 +32,12 @@ With the switch on:
    the newest promise of the round (this PC's clock): still open: one line for the admin's own chat (``first_text``,
    laid out as the other notices: ``notice_lines``); PRM_OWED_TELL_AGAIN_MIN minutes later (0 never, else
    AGAIN_LOW..AGAIN_HIGH; default DEFAULT_AGAIN) still open: one shorter line (``again_text``); then the round is
-   dropped.  Inside the 下班时段 (PRM_NIGHT_AUTO_HOURS, when one is set) no line goes: it waits until the window ends
-   (looked at every NIGHT_RECHECK_SEC; the night's own holding line promises 「明早」).  A round kept longer than
-   STALE_SEC (a bot stopped a long time) is dropped unsaid.
+   dropped.  A line due inside the quiet hours (PRM_OWED_TELL_QUIET, default DEFAULT_QUIET, this PC's clock; empty:
+   never held) is held and goes when they end (``quiet_end``): the first line and the second alike, the second's
+   minutes counted from when the first went.  The 下班时段 and 自动模式 change nothing of it (creators go live in the
+   evening: a promise at 18:30 is told at 18:50).  A round is dropped unsaid STALE_SEC after its newest promise or, held
+   by the quiet hours, after the end it was held to, whichever is later (a bot stopped a long time; a round held
+   overnight is never dropped for its hold).
 4. The line: who (her 称呼 masked as the draft notices mask it: ``WechatReview.creator_name``) and where (私聊, or the
    group as the other notices name one, masked), since when (HH:MM) and how many minutes, what we said (our words cut to
    WORDS_CHARS, masked: ``WechatReview._hide``), what she asked (``WechatReview.her_words``, exactly as the draft
@@ -70,11 +73,13 @@ AGAIN_SWITCH = "prm_owed_tell_again_min"
 DEFAULT_MIN, MIN_LOW, MIN_HIGH = 20, 5, 240
 DEFAULT_AGAIN, AGAIN_LOW, AGAIN_HIGH = 120, 30, 720    # (0: no second line)
 STATE = "owed_tell"                    # prm_meta: {chat: {"deal", "party", "first", "last", "count", "who", "words",
-#                                        "packet", "job", "boss", "due", "told", "elsewhere"}}
+#                                        "packet", "job", "boss", "due", "told", "held", "elsewhere"}}
 TAG = "owed_tell"                      # BossGroups ``owe``: the lines of this feature (kept while it is on)
 WORDS_CHARS = 40                       # our words, her words, the reason: each cut to this many characters
-NIGHT_RECHECK_SEC = 600                # inside the 下班时段 a round due is looked at again this often
-STALE_SEC = 24 * 3600                  # a round kept this long after its newest promise is dropped unsaid
+QUIET_SWITCH = "prm_owed_tell_quiet"   # PRM_OWED_TELL_QUIET: no line inside these hours (held until they end)
+DEFAULT_QUIET = "23:00-08:00"
+STALE_SEC = 24 * 3600                  # a round kept this long after its newest promise (or the end of the quiet hours
+#                                        it was held to) is dropped unsaid
 ASKED_BACK_SEC = 24 * 3600             # a line by hand: her words are those of the chat's newest draft this recent
 STOPPED_STAGES = ("hold", "closed")    # 搁置, 结案: nothing is owed any more
 PROMISE, ANSWER = "promise", "answer"  # ``judge_*``: what a line of ours is (None: neither)
@@ -154,6 +159,28 @@ def again_of(config) -> int:
     return min(max(value, AGAIN_LOW), AGAIN_HIGH)
 
 
+def quiet_of(config) -> Optional[tuple]:
+    """PRM_OWED_TELL_QUIET as minutes of the day ``(start, end)`` (``gates.night_window``: HH:MM-HH:MM, may pass
+    midnight); None when it is set empty (never held).  A config object without it, or a bad value: DEFAULT_QUIET."""
+    raw = getattr(config, QUIET_SWITCH, DEFAULT_QUIET)
+    try:
+        return gates.night_window(DEFAULT_QUIET if raw is None else str(raw))
+    except ValueError:
+        return gates.night_window(DEFAULT_QUIET)
+
+
+def quiet_end(window, now: float) -> float:
+    """When the quiet hours ``window`` that ``now`` is inside end (this PC's local clock): their end today, or
+    tomorrow when today's has passed."""
+    end = window[1]
+    local = time.localtime(now)
+    for day in (0, 1, 2):
+        at = time.mktime((local.tm_year, local.tm_mon, local.tm_mday + day, end // 60, end % 60, 0, 0, 0, -1))
+        if at > now:
+            return at
+    return now + 3600
+
+
 def promise_words(text) -> bool:
     """Do these words promise to come back (``_PROMISES``)?"""
     return bool(_PROMISES.search(" ".join(str(text or "").split())))
@@ -169,9 +196,9 @@ def judge_packet(packet: dict, text: str, her: bool) -> Optional[str]:
     """What a draft that went out is (``_deliver``): PROMISE, ANSWER or None (neither: it opens and settles nothing).
     ``text``: what went out (its final words, masked); ``her``: it answers lines of hers (``her_words``).  A 开场白, a
     draft to a boss's private chat, a 百应 draft: None.  A platform action's reply (sent once the action is verified),
-    a file with it, a waybill or a link in it: ANSWER.  Words that promise: PROMISE.  Answering her, marked for a
-    person and sent as the Mac wrote it: PROMISE ("when in doubt").  Our own initiative with nothing of hers in it (a
-    补发货盘, a 签收后问一句 …): None.  Else ANSWER."""
+    a file with it, a waybill or a link in it: ANSWER.  Words that promise: PROMISE (only words: a draft marked for a
+    person is no promise for that, as a line by hand is not).  Our own initiative with nothing of hers in it (a 补发货盘,
+    a 签收后问一句 …): None.  Else ANSWER."""
     from .service import OPENING, is_boss_dm, is_buyin        # (the service imports this module)
     meta = packet.get("meta") or {}
     if meta.get(OPENING) or is_boss_dm(packet) or is_buyin(packet):
@@ -181,8 +208,6 @@ def judge_packet(packet: dict, text: str, her: bool) -> Optional[str]:
     if not str(text or "").strip():
         return None
     if promise_words(text):
-        return PROMISE
-    if her and packet.get("needs_attention") and not packet.get("edited"):
         return PROMISE
     return ANSWER if her else None
 
@@ -240,7 +265,7 @@ def _num(value) -> Optional[float]:
 
 class OwedTell:
     """说了「稍等」以后没下文时提醒管理员 of one PRM service (see the module's doc).  ``service``: the PrmService (its store,
-    relay, ``boss_groups``, ``wechat_review``, ``deal_commands``, ``admin_chat_ok``, ``_in_window``)."""
+    relay, ``boss_groups``, ``wechat_review``, ``deal_commands``, ``admin_chat_ok``)."""
 
     def __init__(self, service, config=None, *, clock: Callable[[], float] = time.time):
         self._service = service
@@ -248,6 +273,7 @@ class OwedTell:
         self.on = switch_on(config)
         self._min_sec = minutes_of(config) * 60
         self._again_sec = again_of(config) * 60
+        self._quiet = quiet_of(config)
         self._lock = threading.Lock()
         self._state: Optional[dict] = None
         store = service.store
@@ -375,6 +401,7 @@ class OwedTell:
                              "told": None}
                 entry.update({"last": float(at), "count": int(entry.get("count") or 0) + 1, "who": who,
                               "words": words, "due": float(at) + self._min_sec})
+                entry.pop("held", None)                # (a new promise: its own minutes, held again only if due so)
                 if packet is not None:
                     entry["packet"], entry["job"] = int(packet), None
                 elif job is not None:
@@ -403,8 +430,8 @@ class OwedTell:
     # ── the sender thread (PrmService.tick) ───────────────────────────────
 
     def sweep(self, now: Optional[float] = None) -> int:
-        """Each round due is looked at (``_look``): settled (dropped), put off (the 下班时段), or told.  Returns how many
-        lines were queued.  Never raises."""
+        """Each round due is looked at (``_look``): settled (dropped), held (the quiet hours), or told.  Returns how
+        many lines were queued.  Never raises."""
         if not self.on:
             return 0
         now = self._clock() if now is None else now
@@ -450,12 +477,13 @@ class OwedTell:
                 return "the group is not drafted in for her any more"
         elif chat != party["wxid"]:
             return "not her chat"
-        if now - float(entry["last"]) > STALE_SEC:
+        if now - max(float(entry["last"]), _num(entry.get("held")) or 0.0) > STALE_SEC:
             return "kept too long (the bot was stopped)"
         return ""
 
     def _look(self, chat: str, entry: dict, now: float) -> int:
-        """One round's check: settled (forgotten), put off inside the 下班时段, or its line queued (the first, or the
+        """One round's check: settled (forgotten), held inside the quiet hours (due at their end, ``held`` that end:
+        the stale clock counts from it too), or its line queued (the first: the second's minutes from now; or the
         second: then forgotten).  Marked before it is queued (a restart in between never tells it twice)."""
         svc = self._service
         why = self._why_settled(chat, entry, now)
@@ -465,12 +493,14 @@ class OwedTell:
                     self._save()
             logger.info("PRM: 没下文提醒: deal %s: %s; not told", entry.get("deal"), why)
             return 0
-        if svc._in_window(now):
+        if self._quiet is not None and gates.in_night(self._quiet, now):
+            end = quiet_end(self._quiet, now)
             with self._lock:
                 kept = self._load().get(chat)
-                if kept is not None:
-                    kept["due"] = now + NIGHT_RECHECK_SEC
+                if kept is not None and float(kept["due"]) <= now:
+                    kept["due"] = kept["held"] = end
                     self._save()
+            logger.info("PRM: 没下文提醒: deal %s: due inside the quiet hours; held until they end", entry.get("deal"))
             return 0
         party = svc.store.party(int(entry["party"]))
         deal_id = int(entry["deal"])
@@ -486,6 +516,7 @@ class OwedTell:
                 return 0                               # (settled or renewed meanwhile)
             if first and self._again_sec:
                 kept["told"], kept["due"] = now, now + self._again_sec
+                kept.pop("held", None)
             else:
                 del self._load()[chat]
             self._save()

@@ -597,16 +597,25 @@ class AdvancedPostTests(_TempEnv):
                          ("onoff", "off", "说了「稍等」以后没下文时提醒管理员"))
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
         self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
-        for said in ("管理员 wxid", "从不发给达人和老板", "下班时段", "不用提醒 名字"):
+        for said in ("管理员 wxid", "从不发给达人和老板", "这段时间不提醒", "不用提醒 名字", "草稿只按字面算"):
             self.assertIn(said, field["help"])
         minutes = prm["fields"][keys.index("PRM_OWED_TELL_MIN")]
         self.assertEqual((minutes["type"], minutes["value"], minutes["min"], minutes["max"]), ("int", "20", 5, 240))
         again = prm["fields"][keys.index("PRM_OWED_TELL_AGAIN_MIN")]
         self.assertEqual((again["type"], again["value"], again["min"], again["max"]), ("int", "120", 0, 720))
-        for f in (minutes, again):
+        quiet = prm["fields"][keys.index("PRM_OWED_TELL_QUIET")]
+        self.assertEqual(keys.index("PRM_OWED_TELL_QUIET"), keys.index("PRM_OWED_TELL_AGAIN_MIN") + 1)
+        self.assertEqual((quiet["type"], quiet["value"], quiet.get("empty_ok")), ("text", "23:00-08:00", True))
+        self.assertIn("下班时段自动回复", quiet["help"])
+        self.assertEqual(adv.normalize("PRM_OWED_TELL_QUIET", ""), "")          # (set empty: never held)
+        self.assertEqual(adv.normalize("PRM_OWED_TELL_QUIET", None), "23:00-08:00")
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL_QUIET": ""}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL_QUIET": "22:30-07:30"}, {}), {})
+        for f in (minutes, again, quiet):
             self.assertEqual([r["key"] for r in f["requires"]], ["PRM_COPILOT", "PRM_OWED_TELL"])
         for key, bad in (("PRM_OWED_TELL", "maybe"), ("PRM_OWED_TELL_MIN", "4"), ("PRM_OWED_TELL_MIN", "241"),
-                         ("PRM_OWED_TELL_AGAIN_MIN", "10"), ("PRM_OWED_TELL_AGAIN_MIN", "721")):
+                         ("PRM_OWED_TELL_AGAIN_MIN", "10"), ("PRM_OWED_TELL_AGAIN_MIN", "721"),
+                         ("PRM_OWED_TELL_QUIET", "25:00-08:00"), ("PRM_OWED_TELL_QUIET", "23:00")):
             status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
             self.assertFalse(body["ok"])
             self.assertEqual(list(body["errors"]), [key], body)

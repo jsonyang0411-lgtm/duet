@@ -1107,6 +1107,18 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(SimpleNamespace(prm_owed_tell="on", wechat_backend="edge")))
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
         self.assertEqual((minutes_of(SimpleNamespace(prm_owed_tell_min=7)), again_of(SimpleNamespace())), (7, 120))
+        # PRM_OWED_TELL_QUIET: 23:00-08:00 by default, set empty = never held, HH:MM-HH:MM or refused
+        self.assertEqual(BotConfig().prm_owed_tell_quiet, "23:00-08:00")
+        for env, want in (({}, "23:00-08:00"), ({"PRM_OWED_TELL_QUIET": ""}, ""),
+                          ({"PRM_OWED_TELL_QUIET": " 22:00-07:00 "}, "22:00-07:00")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_owed_tell_quiet, want, env)
+        _validate_config({"prm_owed_tell_quiet": ""})
+        _validate_config({"prm_owed_tell_quiet": "00:00-06:00"})
+        for bad in ("23:00", "25:00-08:00", "08:00-08:00", "nonsense"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_quiet": bad})
+            self.assertIn("PRM_OWED_TELL_QUIET must be HH:MM-HH:MM", str(ctx.exception))
 
     def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,

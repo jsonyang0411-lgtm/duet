@@ -172,8 +172,9 @@ def test_what_a_draft_that_went_out_is():
     assert judge(packet(kind="shipping_notice"), "已寄出，顺丰 SF1234567890123", False) == ot.ANSWER
     assert judge(packet(), PROMISE, True) == ot.PROMISE                                       # its words
     assert judge(packet(), PROMISE, False) == ot.PROMISE                                      # (ours: words count)
-    assert judge(packet(needs_attention=1), "这款是羊毛的", True) == ot.PROMISE                 # marked, as written
-    assert judge(packet(needs_attention=1, edited=1), "这款是羊毛的", True) == ot.ANSWER       # a person's words
+    assert judge(packet(needs_attention=1), "这款是羊毛的", True) == ot.ANSWER                  # only words promise
+    assert judge(packet(needs_attention=1, edited=1), "这款是羊毛的", True) == ot.ANSWER
+    assert judge(packet(needs_attention=1), PROMISE, True) == ot.PROMISE
     assert judge(packet(needs_attention=1), "这款是羊毛的", False) is None                     # nothing of hers
     assert judge(packet(), "这款是羊毛的", True) == ot.ANSWER
     assert judge(packet(), "拿到了吗？合适吗？", False) is None                                 # our own initiative
@@ -197,6 +198,14 @@ def test_the_settings_as_used():
     assert (ot.minutes_of(NS(prm_owed_tell_min=1)), ot.minutes_of(NS(prm_owed_tell_min=999))) == (5, 240)
     assert (ot.again_of(NS(prm_owed_tell_again_min=0)), ot.again_of(NS(prm_owed_tell_again_min=10))) == (0, 30)
     assert (ot.minutes_of(NS(prm_owed_tell_min="x")), ot.again_of(NS(prm_owed_tell_again_min=None))) == (20, 120)
+    assert ot.quiet_of(NS()) == ot.quiet_of(NS(prm_owed_tell_quiet="23:00-08:00")) == (23 * 60, 8 * 60)
+    assert ot.quiet_of(NS(prm_owed_tell_quiet="")) is None                    # (set empty: never held)
+    assert ot.quiet_of(NS(prm_owed_tell_quiet="nonsense")) == (23 * 60, 8 * 60)
+    assert ot.quiet_of(NS(prm_owed_tell_quiet="12:30-13:30")) == (750, 810)
+    at = time.mktime((2026, 11, 25, 23, 10, 0, 0, 0, -1))
+    assert ot.quiet_end((23 * 60, 8 * 60), at) == time.mktime((2026, 11, 26, 8, 0, 0, 0, 0, -1))
+    at = time.mktime((2026, 11, 26, 2, 0, 0, 0, 0, -1))
+    assert ot.quiet_end((23 * 60, 8 * 60), at) == time.mktime((2026, 11, 26, 8, 0, 0, 0, 0, -1))
 
 
 # ── the switch off: as before ─────────────────────────────────────────────
@@ -325,6 +334,30 @@ def test_a_draft_a_person_sent_that_promises_is_one(clock, tmp_path):
         stop(b)
 
 
+@pytest.mark.parametrize("before", [False, True], ids=["no-round", "a-holding-round-open"])
+def test_a_draft_marked_for_a_person_without_promise_words_approved_as_written_is_an_answer(clock, tmp_path, before):
+    """The false alarm that must not be: a draft marked for a person for another reason (a picture, a gate's note),
+    no promise in its words, approved unchanged with 「1」: a real answer, no round (and one open before is settled)."""
+    answer = "好的老师，这款现在有现货，明天就能安排"
+    b = private(clock, tmp_path)
+    try:
+        her(b)
+        packet = write(b, message_kind="faq", reply_draft=answer, reason="她发了图片，模型看不到")
+        if before:                                                      # (it waited: the holding reply went)
+            run_to(b, b.clock.now + HOLD_MIN)
+            assert (CREATOR, HOLDING_TEXT) in b.texts and b.prm.owed_tell.status()["rounds"]
+        said = b.clock.now
+        assert b.prm.store.packet(packet["id"])["needs_attention"]
+        assert b.prm.decide(packet["id"], "send")["ok"]
+        tick(b)
+        assert (CREATOR, answer) in b.texts and b.prm.store.packet(packet["id"])["edited"] == 0
+        assert b.prm.owed_tell.status()["rounds"] == {}
+        run_to(b, said + MIN + AGAIN + 60, step=300)
+        assert told(b) == []
+    finally:
+        stop(b)
+
+
 def test_in_auto_mode_the_transition_line_that_went_by_itself_is_one(clock, tmp_path):
     b = private(clock, tmp_path)
     try:
@@ -409,18 +442,100 @@ def test_a_stopped_paused_or_shelved_deal_is_told_nothing(clock, tmp_path, how):
         stop(b)
 
 
-def test_inside_the_night_window_the_line_waits_until_it_ends(clock, tmp_path):
+def at(day, hour, minute=0):
+    return time.mktime((2026, 11, day, hour, minute, 0, 0, 0, -1))
+
+
+def promise_at(b, when):
+    """A promise by hand at ``when`` (this PC's clock): its round's check is due PRM_OWED_TELL_MIN later."""
+    b.clock.now = when
+    b.prm.on_own_message(own_private(b, "这个我问一下老板哈"))
+    assert b.prm.owed_tell.status()["rounds"]
+
+
+def test_due_just_before_the_quiet_hours_goes_at_once(clock, tmp_path):
+    b = private(clock, tmp_path)
+    try:
+        promise_at(b, at(25, 22, 30))                                   # due 22:50
+        run_to(b, at(25, 22, 50))
+        assert len(told(b)) == 1 and "22:30 你说了" in told(b)[0]
+    finally:
+        stop(b)
+
+
+def test_due_inside_the_quiet_hours_goes_when_they_end_and_the_second_counts_from_then(clock, tmp_path):
+    b = private(clock, tmp_path)
+    try:
+        promise_at(b, at(25, 22, 50))                                   # due 23:10: held
+        run_to(b, at(26, 7, 59), step=600)
+        assert told(b) == []
+        run_to(b, at(26, 8, 0))
+        assert len(told(b)) == 1 and "，550 分钟了还没回她" in told(b)[0]          # (22:50 → 08:00)
+        run_to(b, at(26, 9, 59))
+        assert len(told(b)) == 1
+        run_to(b, at(26, 10, 0))                                        # (120 min after the first went)
+        assert len(told(b)) == 2 and "到现在 670 分钟了" in told(b)[1]
+    finally:
+        stop(b)
+
+
+def test_the_second_line_due_inside_the_quiet_hours_is_held_too(clock, tmp_path):
+    b = private(clock, tmp_path)
+    try:
+        promise_at(b, at(25, 21, 0))                                    # first 21:20, second due 23:20: held
+        run_to(b, at(25, 21, 20))
+        assert len(told(b)) == 1
+        run_to(b, at(26, 7, 59), step=600)
+        assert len(told(b)) == 1
+        run_to(b, at(26, 8, 0))
+        assert len(told(b)) == 2 and b.prm.owed_tell.status()["rounds"] == {}
+    finally:
+        stop(b)
+
+
+def test_set_empty_the_quiet_hours_hold_nothing(clock, tmp_path):
+    b = private(clock, tmp_path, prm_owed_tell_quiet="")
+    try:
+        promise_at(b, at(25, 23, 30))
+        run_to(b, at(25, 23, 50))
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_the_night_window_and_auto_mode_change_nothing(clock, tmp_path):
+    """PRM_NIGHT_AUTO_HOURS 18:00-09:00, 自动模式 on: a promise at 18:30 is told at 18:50 (creators go live then)."""
     b = private(clock, tmp_path, prm_night_auto_hours="18:00-09:00")
     try:
-        b.clock.now = time.mktime((2026, 11, 25, 17, 30, 0, 0, 0, -1))
-        _, said = held(b)
-        assert hm(said) == "17:40"
-        run_to(b, time.mktime((2026, 11, 26, 8, 59, 0, 0, 0, -1)), step=600)
+        assert b.prm.set_auto_mode(True)["ok"]
+        promise_at(b, at(25, 18, 30))
+        run_to(b, at(25, 18, 50))
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_a_round_held_past_a_day_from_its_promise_still_goes_but_not_a_day_after_its_hold(clock, tmp_path):
+    """Held by the quiet hours (20:00-19:00 here, MIN 240): due 20:00, held till 19:00 the next day, 27 h after the
+    promise: it goes (never dropped for its hold).  A bot that does not look again for more than a day after the end it
+    was held to drops it unsaid."""
+    b = private(clock, tmp_path, prm_owed_tell_min=240, prm_owed_tell_quiet="20:00-19:00")
+    try:
+        promise_at(b, at(25, 16, 0))
+        run_to(b, at(26, 18, 50), step=1800)
         assert told(b) == []
-        morning = time.mktime((2026, 11, 26, 9, 10, 0, 0, 0, -1))
-        run_to(b, morning, step=60)
-        [line] = told(b)
-        assert line.startswith(f"{NAME}（私聊）在等我们的下文：17:40 机器人说了「{HOLDING_TEXT}」，")
+        run_to(b, at(26, 19, 0))
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+    b = private(clock, tmp_path / "again", prm_owed_tell_min=240, prm_owed_tell_quiet="20:00-19:00")
+    try:
+        promise_at(b, at(25, 16, 0))
+        run_to(b, at(25, 20, 5))                                        # held till 19:00 on the 26th
+        assert b.prm.owed_tell.status()["rounds"]
+        b.clock.now = at(27, 19, 30)                                    # (the bot was not running meanwhile)
+        b.prm.tick()
+        assert told(b) == [] and b.prm.owed_tell.status()["rounds"] == {}
     finally:
         stop(b)
 

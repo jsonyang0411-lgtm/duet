@@ -650,8 +650,8 @@ class BotConfig:
     # 说了「稍等」以后没下文时提醒管理员 (src/prm/owed_tell.py, 2026-11-25; the operator: with automatic replies on, does
     # the bot say 「稍等」 and then nothing follows?  A real case of that day: the bot's ack went out in a group, its draft
     # (a promise to check with the boss) waited for a person, nothing knew we had promised to come back): "on": a line
-    # of ours that promises to come back (the bot's holding reply or ack, a sent draft marked for a person or whose
-    # words promise, a line typed by hand that promises) with no real answer there prm_owed_tell_min minutes later
+    # of ours that promises to come back (the bot's holding reply or ack whatever it says, a sent draft or a line typed
+    # by hand whose words promise: words only) with no real answer there prm_owed_tell_min minutes later
     # (5-240, default 20):
     # one line in the admin's own chat (who, since when, our words, hers, what draft waits for the admin);
     # prm_owed_tell_again_min minutes later (0 = never, else 30-720; default 120) still open: one shorter line, then
@@ -660,6 +660,10 @@ class BotConfig:
     prm_owed_tell: str = "off"
     prm_owed_tell_min: int = 20
     prm_owed_tell_again_min: int = 120
+    # ... and its quiet hours (this PC's clock, HH:MM-HH:MM, may pass midnight): a line due inside them is held and goes
+    # when they end (the first and the second alike).  "" = never held.  Not the 下班时段 (PRM_NIGHT_AUTO_HOURS: creators
+    # go live in the evening).
+    prm_owed_tell_quiet: str = "23:00-08:00"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -1032,6 +1036,15 @@ def _validate_config(kwargs: dict) -> None:
     again = int(kwargs.get("prm_owed_tell_again_min", 120))
     if again != 0 and not (30 <= again <= 720):
         errors.append(f"PRM_OWED_TELL_AGAIN_MIN must be 0 (no second line) or between 30 and 720 minutes, got {again}")
+    quiet = str(kwargs.get("prm_owed_tell_quiet", "23:00-08:00") or "").strip()
+    if quiet:                                          # (empty: never held)
+        from src.prm.gates import night_window
+
+        try:
+            night_window(quiet)
+        except ValueError:
+            errors.append("PRM_OWED_TELL_QUIET must be HH:MM-HH:MM (like 23:00-08:00, may pass midnight; empty = "
+                          f"never held), got {quiet}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1258,6 +1271,7 @@ def load_config() -> BotConfig:
         "prm_owed_tell": _parse_switch(os.getenv("PRM_OWED_TELL", "off")),
         "prm_owed_tell_min": int(os.getenv("PRM_OWED_TELL_MIN", "20")),
         "prm_owed_tell_again_min": int(os.getenv("PRM_OWED_TELL_AGAIN_MIN", "120")),
+        "prm_owed_tell_quiet": os.getenv("PRM_OWED_TELL_QUIET", "23:00-08:00").strip(),   # (set empty: never held)
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
