@@ -605,6 +605,16 @@ class BotConfig:
     # Only his forwarded records are read (the read-only reader of 读聊天), never his other words.  "off" (the default):
     # as before.
     prm_boss_premise: str = "off"
+    # 老板私聊交代的事 (src/prm/boss_dm.py, 2026-11-25; the boss hands a creator over in his PRIVATE chat with this account:
+    # a forwarded 聊天记录 / pictures, then one line 「照图给她建寄样单」, and only afterwards makes the group): "on": his
+    # private chat is read (the read-only reader of 读聊天, nothing marked read, never routed); a text line of his with
+    # material of his (15 minutes before to 5 after) is an ask: one ack in his chat (prm_boss_dm_ack), her creator found
+    # (or registered) by the platform account the material names, one draft job whose draft always waits for a person
+    # and whose reply goes to HIM; what cannot be a task is one line in the admin's chat.  Once its sample order is
+    # verified her side is owed one 「寄样已安排」 notice in her group (always reviewed).  "off" (the default): as before.
+    prm_boss_dm: str = "off"
+    # ... the line said in his chat at once (at most 30 characters; "" none)
+    prm_boss_dm_ack: str = "好的老板"
     # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
     # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
     # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
@@ -980,6 +990,11 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_BOSS_ASK_ACK must be at most 30 characters (empty: none), got {len(boss_ack)}")
     if kwargs.get("prm_boss_premise", "off") not in ("off", "on"):
         errors.append(f"PRM_BOSS_PREMISE must be off or on, got {kwargs.get('prm_boss_premise')}")
+    if kwargs.get("prm_boss_dm", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_DM must be off or on, got {kwargs.get('prm_boss_dm')}")
+    dm_ack = " ".join(str(kwargs.get("prm_boss_dm_ack", "好的老板") or "").split())
+    if len(dm_ack) > 30:
+        errors.append(f"PRM_BOSS_DM_ACK must be at most 30 characters (empty: none), got {len(dm_ack)}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
     if kwargs.get("prm_takeover_tell", "off") not in ("off", "on"):
@@ -1200,6 +1215,8 @@ def load_config() -> BotConfig:
         "prm_boss_asks": _parse_switch(os.getenv("PRM_BOSS_ASKS", "off")),
         "prm_boss_ask_ack": " ".join(os.getenv("PRM_BOSS_ASK_ACK", "好的稍等").split()),
         "prm_boss_premise": _parse_switch(os.getenv("PRM_BOSS_PREMISE", "off")),
+        "prm_boss_dm": _parse_switch(os.getenv("PRM_BOSS_DM", "off")),
+        "prm_boss_dm_ack": " ".join(os.getenv("PRM_BOSS_DM_ACK", "好的老板").split()),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
         "prm_takeover_tell": _parse_switch(os.getenv("PRM_TAKEOVER_TELL", "off")),

@@ -188,6 +188,7 @@ from . import picture_text
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
+from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
 from ..wechat.new_friends import is_me
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -716,6 +717,11 @@ class BossGroups:
                  premise: Optional[Callable[[dict, dict], None]] = None):
         self._store = store
         self._premise = premise
+        # 老板私聊交代的事 (PRM_BOSS_DM, src/prm/boss_dm.py; None while it is off): ``adopt(wxid, name, group name)``, right
+        # before a member is registered as her (a creator the boss's private chat registered with a placeholder wxid
+        # becomes that member: the same deal), ``landed(party, row)`` once a group lands on her deal (her 寄样已安排)
+        self.adopt_hook: Optional[Callable[[str, str, str], Optional[dict]]] = None
+        self.landed_hook: Optional[Callable[[dict, dict], None]] = None
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
         self._hook_busy = hook_busy
@@ -828,7 +834,8 @@ class BossGroups:
             tags = ({CARD_TAG} if self._card_wechat else set()) | (
                 {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
                 {ALERT_TAG} if alerts_switch(config) else set()) | (
-                {TAKEOVER_TAG} if takeover_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
+                {TAKEOVER_TAG} if takeover_switch(config) else set()) | (
+                {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员; 老板私聊交代;
             #                                                                      群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
@@ -1487,6 +1494,43 @@ class BossGroups:
             self._premise(party, row)
         except Exception:
             logger.exception("PRM: group %s…: what a boss forwarded privately could not be looked at", str(chat)[:8])
+
+    def boss_wxids(self) -> dict:
+        """老板私聊交代的事 (PRM_BOSS_DM): the bosses' wxids -> their names (PRM_GROUP_WITH, each a name exactly one contact
+        has: ``contact_ids``; read again when due, ``_read_bosses``); {} while none is known or the backend cannot say."""
+        if not callable(getattr(self._backend, "contact_ids", None)):
+            return {}
+        with self._lock:
+            self._read_bosses(self._names(), self._clock())
+            return dict(self._bosses)
+
+    def wechat_time(self, now: float) -> float:
+        """This PC's time ``now`` on WeChat's clock (``_wechat_time``)."""
+        return self._wechat_time(now)
+
+    def _adopted(self, wxid: str, name: str, row: dict) -> Optional[dict]:
+        """PRM_BOSS_DM's ``adopt_hook`` (None off, or nothing of it fits): the creator registered from the boss's private
+        chat this member stands for, re-keyed to the member's wxid.  Never raises."""
+        if self.adopt_hook is None:
+            return None
+        try:
+            return self.adopt_hook(wxid, name, str(row.get("name") or ""))
+        except Exception:
+            logger.exception("PRM: group %s…: a creator of the boss's private chat could not be looked for",
+                             str(row.get("chat") or "")[:8])
+            return None
+
+    def _landed(self, party: dict, chat: str) -> None:
+        """PRM_BOSS_DM's ``landed_hook``: a group landed on her deal.  Never raises."""
+        if self.landed_hook is None:
+            return
+        row = self._store.boss_group(str(chat or ""))
+        if row is None:
+            return
+        try:
+            self.landed_hook(party, row)
+        except Exception:
+            logger.exception("PRM: group %s…: what is owed her group could not be looked at", str(chat)[:8])
 
     def _bosses_in(self, row: dict) -> set:
         """The wxids of the bosses (PRM_GROUP_WITH: by wxid, or a member named like one) among a group's members."""
@@ -2388,6 +2432,8 @@ class BossGroups:
         now = self._clock()
         party = self._store.party_by_wxid(wxid)
         made = False
+        if party is None and self._store.party_by_wxid(wxid, include_inactive=True) is None:
+            party = self._adopted(wxid, name, row)     # (PRM_BOSS_DM: the creator the boss's private chat registered)
         if party is None:
             if actor not in PERSON_ACTORS and self._store.party_by_wxid(wxid, include_inactive=True) is not None:
                 return self._held(row, STOPPED_WHY, "a stopped creator", now)
@@ -2427,6 +2473,7 @@ class BossGroups:
                                **({"picked": picked} if picked else {})},
                               actor=actor if actor in PERSON_ACTORS else "system", now=now)
         self._premise_of(party, row["chat"])   # (PRM_BOSS_PREMISE: before the group's lines, its 开场白 hears it)
+        self._landed(party, row["chat"])       # (PRM_BOSS_DM: her 寄样已安排 owed to her group)
         caught = None
         if picked:
             # (as a group the scan linked by itself: what was said there read once, her side's lines after our last one
@@ -2934,6 +2981,7 @@ class BossGroups:
             self.withdraw(chat)
         party = out.pop("party")
         self._premise_of(party, chat)          # (PRM_BOSS_PREMISE: a group with a boss in it, before its lines)
+        self._landed(party, chat)              # (PRM_BOSS_DM: her 寄样已安排 owed to her group)
         caught = None
         if self._catch_up is not None:
             try:
@@ -2962,6 +3010,9 @@ class BossGroups:
         chat = offer["chat"]
         party = self._store.party_by_wxid(her["wxid"])
         made = False
+        if party is None and (not auto or picked) and self._store.party_by_wxid(her["wxid"], include_inactive=True) is None:
+            # (PRM_BOSS_DM: the creator the boss's private chat registered, when this member stands for her)
+            party = self._adopted(her["wxid"], str(her.get("name") or ""), offer)
         if party is None and auto and (not picked or self._store.party_by_wxid(her["wxid"], include_inactive=True)):
             return {"ok": False, "error": AUTO_GONE_WHY}
         if party is None and picked:

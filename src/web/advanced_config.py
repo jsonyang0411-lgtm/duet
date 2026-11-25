@@ -440,6 +440,26 @@ GROUPS: list[dict] = [
                      "自己接。要「认得出是谁的群自动接手」和「群里她那边的人说话也起草」一起开。改完要重启机器人。",
              "requires": [{"key": "PRM_GROUPS_AUTO_LINK", "is": "on", "text": "「认得出是谁的群自动接手」打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 老板私聊交代的事 (src/prm/boss_dm.py; 2026-11-25; before PRM_BOSS_PREMISE, which keeps its place before
+            # PRM_BOSS_ASKS)
+            {"key": "PRM_BOSS_DM", "type": "onoff", "default": "off",
+             "label": "老板在私聊里交代的事也起草（回复发给老板）", "platform": WCDB_ONLY,
+             "help": "老板有时在他和这个号的私聊里交代事情：先转来一份聊天记录、发几张图，再写一句（比如「照图给她建寄样单」）。"
+                     "打开以后，机器人看老板（「三方群里拉谁」里认出来的那位，按 wxid 认，同名的别人不算）和这个号的私聊："
+                     "他写的一句话，前 15 分钟到后 5 分钟里他还发了聊天记录或图，就算一件交代的事。只有话没有材料、只有材料没有话、"
+                     "运营自己说的话都不算。认出来马上在他的私聊里回一句（下面那一项，你先亲手回了他就不回）；从材料里的小红书号 / "
+                     "抖音号 / 抖音 UID 找到达人（图上的号要「认出图片里的字给起草用」开着），没登记的机器人登记她；起草一份，"
+                     "回复是发给老板的一句短话、发在老板的私聊里，一律等你看过再发（平台动作照旧先预览、你点「执行」）。"
+                     "认不出是谁、草稿写不成、机器人停着时他交代的，都在管理员的微信里说一句。寄样单建好以后，机器人在她的群里"
+                     "（老板拉的群接手以后）起草一条「寄样已安排」，也等你看过再发；48 小时还没有她的群就告诉你。"
+                     "他私聊里别的话照旧不回、不起草、不建 cc 任务；管理员 wxid 就是老板的时候不看。关着（默认）时和以前一样，"
+                     "不读他的私聊。改完要重启机器人；Mac 上的 worker 也要更新、重启一次。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
+            {"key": "PRM_BOSS_DM_ACK", "type": "text", "default": "好的老板", "empty_ok": True,
+             "label": "老板私聊交代以后先回他的一句", "platform": WCDB_ONLY,
+             "help": "认出老板在私聊里交代了一件事时，机器人马上在他的私聊里回的这一句。最多 30 个字；空着就不回。"
+                     "你先亲手回了他、或者已经过了 10 分钟就不回。改完要重启机器人。",
+             "requires": [{"key": "PRM_BOSS_DM", "is": "on", "text": "「老板在私聊里交代的事也起草」打开时才用"}]},
             # 老板私聊转来的聊天记录也算前提 (src/prm/premise.py; 2026-11-23; before PRM_BOSS_ASKS: PRM_BOSS_ASKS,
             # PRM_BOSS_ASK_ACK and PRM_AUTO_MODE_GROUPS keep their places next to each other)
             {"key": "PRM_BOSS_PREMISE", "type": "onoff", "default": "off",

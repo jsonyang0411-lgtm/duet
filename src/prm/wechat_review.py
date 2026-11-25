@@ -1393,8 +1393,11 @@ class WechatReview:
         group = meta.get("channel") == GROUP_CHANNEL
         platform = self._platform(packet)
         which = f"（第 {again['notice']} 次通知）" if again else ""
+        # (老板私聊交代的事, PRM_BOSS_DM: its reply goes to the boss's private chat, never hers)
+        dm = meta.get("boss_dm") if isinstance(meta.get("boss_dm"), dict) else None
         lines = [f"#{number} 草稿{which} · {name} · "
-                 + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group else "私聊")]
+                 + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group
+                    else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None else "私聊")]
         if again:
             lines.append(f"上一条 #{number} 的通知以后有变化：{again['change']}。上一条作废了，请看这一条再回")
         if group:
@@ -1417,8 +1420,12 @@ class WechatReview:
             # (PRM_BOSS_ASKS: a draft of the boss's @ of us in the group; why it waits, when a hold says so)
             lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板转进群的聊天记录交代的事）"
                          if meta.get("boss_record") else "（老板在群里 @ 我们交代的事）")
+        if dm is not None or meta.get("boss_dm_ship"):
+            lines.append(f"（{meta.get('hold')}）" if meta.get("hold") else "（老板在私聊里交代的事）")
         said = self.her_words(packet, ids)
-        if said:
+        if said and dm is not None:
+            lines.append(f"{dm.get('boss') or '老板'}：{said.replace('〔老板私聊交代〕', '')}")
+        elif said:
             lines.append(f"她：{said}")
         elif meta.get("opening"):
             lines.append("（开场白：她还没跟我们说过话，这是我们先打招呼）")

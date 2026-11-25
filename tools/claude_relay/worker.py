@@ -2417,7 +2417,11 @@ RECORD_PICTURES_MAX = 40                      # entries of the key looked at
 RECORD_WHO = ("她", "她那边", "老板", "我们", "别人")
 RECORD_ELSE = "别人"
 RECORD_BY = {"她": "她转来的聊天记录", "她那边": "她那边的人转来的聊天记录", "老板": "老板转进群里的聊天记录",
-             "老板私聊": "老板私聊转给我们的聊天记录"}
+             "老板私聊": "老板私聊转给我们的聊天记录",
+             # (老板私聊交代的事, the bot's PRM_BOSS_DM: what he handed over in his private chat with an ask; he vouches
+             # for these pictures, they count for a sample order's photo check: ``RECORD_VOUCHED``)
+             "老板私聊交代": "老板私聊交代时转来的聊天记录", "老板私聊交代图": "老板私聊交代时自己发的图"}
+RECORD_VOUCHED = ("老板私聊交代", "老板私聊交代图")
 RECORD_PICTURES_LINE = ("机器人还交来了转发的聊天记录里的图（不是她这次发的附件，只是参考；可以用 Read 打开看）：{pictures}。"
                         "看图时分清是谁发的：她（或她那边的人）发的才可能是她要的那一款，老板或我们发的只是参考；"
                         "回复里不要说成她这次发的图，也不要把它们放进 attachments_to_send 发回给她。")
@@ -2496,6 +2500,9 @@ def record_pictures_line(records) -> str:
         what = RECORD_BY.get(entry.get("by")) or "转发的聊天记录"
         place = f"里第 {entry['place']} 条" if entry.get("place") else "里"
         when = f"{entry['at']} " if entry.get("at") else ""
+        if entry.get("by") == RECORD_VOUCHED[1]:           # (PRM_BOSS_DM: a picture he sent himself, no record)
+            said.append(f"{rel}（{when}{what}）")
+            continue
         said.append(f"{rel}（{when}{what}{place}，{entry.get('who') or RECORD_ELSE}发的）")
     return RECORD_PICTURES_LINE.format(pictures="、".join(said)) if said else ""
 
@@ -3052,6 +3059,39 @@ BOSS_ASK_RECORD_LINE = (
     "它要等专属佣金核验成功以后才发出去；这一句里不写链接，也不写任何号码。")
 
 
+# 老板私聊交代的事 (the bot's PRM_BOSS_DM, 2026-11-25): in his PRIVATE chat with this account the boss forwarded a 聊天记录
+# and / or sent pictures and wrote a line (「照图给她建寄样单」): a draft job of its own (``meta.boss_dm``: {"at", "boss"};
+# a bot without the switch sends no such key: the prompt as before), his words after BOSS_DM_MARK in <creator_message>
+# (the bot's src/prm/boss_dm.py MARK: a test keeps them in step), the material after them, its pictures as files
+# (``meta.record_pictures``, ``by`` 老板私聊交代 / 老板私聊交代图: they count for the photo check).  The reply goes to HIM.
+BOSS_DM_MARK = "〔老板私聊交代〕"
+BOSS_DM_LINE = (
+    f"这一份是老板在他和我们的私聊里交代的事（上面「只回她说的」这一份不算）：<creator_message> 里前面标着「{BOSS_DM_MARK}」"
+    "的那几行是老板的原话，后面是他转来的聊天记录和图（附的图也是他给的）。他要的事平台动作做得了就做：照图给她建寄样单就填 "
+    "jst.sample_order（她的平台号在上面「合作单上记着她的平台号」那一行或材料里；对款、对图照常，老板给的图就当她要的款来对，"
+    "对不上的照常扣着；收件信息没给就不写 receiver）。reply_draft 是发给老板的一句短话（不是发给她，也不发在群里）："
+    "说清准备好了什么（比如「老板，寄样单准备好了，核对完就建」），不称呼「老师」、不写号码。他要的事平台动作做不了、"
+    "或者图对不上款，就不填平台动作，在 reply_draft 里直接跟老板说清楚做不了什么、要他补什么，needs_attention 标 true。")
+
+
+def boss_dm_line(meta: dict) -> str:
+    """The prompt's line for the draft of a boss's ask in his private chat (``meta.boss_dm`` a dict): BOSS_DM_LINE; ""
+    for every other job (an older bot's, the switch off, anything that is not a dict: the prompt as before)."""
+    return BOSS_DM_LINE if isinstance(meta.get("boss_dm"), dict) else ""
+
+
+# 老板私聊交代的事 (the bot's PRM_BOSS_DM): her group's 开场白 after the boss had her samples sent (``meta.boss_dm_ship``):
+# the bot drafts the 「寄样已安排」 notice for the group itself, the opening never asks her what she wants
+BOSS_DM_SHIP_LINE = ("老板已经让我们给她寄了样（老板在私聊里交代的），「样品已经安排寄出」的通知另有一条，运营看过以后发在群里："
+                     "这份开场白不要问她要哪几款、不要让她选款、不要发货盘让她挑，也不要再说寄样、单号的事。")
+
+
+def boss_dm_ship_line(meta: dict) -> str:
+    """The prompt's line for a group's 开场白 whose 寄样已安排 is a draft of its own (``meta.boss_dm_ship`` a dict); ""
+    otherwise."""
+    return BOSS_DM_SHIP_LINE if isinstance(meta.get("boss_dm_ship"), dict) else ""
+
+
 def boss_ask_line(meta: dict) -> str:
     """The prompt's line for a draft in a linked group whose job is a boss's ask there (``meta.channel == "group"`` and
     ``meta.boss_ask`` a dict): ``BOSS_ASK_LINE``; ``BOSS_ASK_RECORD_LINE`` when the ask is a 聊天记录 he forwarded
@@ -3349,6 +3389,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     if meta.get("channel") == "buyin":
         return buyin_prompt(job, party_id, name, case_rel, invite=invite)
+    dm = boss_dm_line(meta)                              # (the bot's PRM_BOSS_DM: a boss's ask in his private chat)
+    if dm:
+        lines.append(dm)
     in_group = meta.get("channel") == GROUP_CHANNEL
     text = str(job.get("text") or "")
     opening = opening_line(meta)
@@ -3408,6 +3451,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
                      "起草时想到已经隔了一阵，运营会先看过再发。")
     if opening:
         lines.append(opening)
+        shipped = boss_dm_ship_line(meta)                # (the bot's PRM_BOSS_DM: her samples arranged already)
+        if shipped:
+            lines.append(shipped)
     if huopan:
         lines.append(huopan)
     if signed:

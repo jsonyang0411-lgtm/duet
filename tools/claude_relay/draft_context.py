@@ -178,7 +178,11 @@ WHOLE_STYLE = "整款图"              # hat_match.py sheet: a SKU picture that 
 RECORD_WHO = ("她", "她那边", "老板", "我们", "别人")
 RECORD_HERS = ("她", "她那边")
 RECORD_BY = {"她": "她转来的聊天记录", "她那边": "她那边的人转来的聊天记录", "老板": "老板转进群里的聊天记录",
-             "老板私聊": "老板私聊转给我们的聊天记录"}
+             "老板私聊": "老板私聊转给我们的聊天记录",
+             # (老板私聊交代的事, the bot's PRM_BOSS_DM: what he handed over in his private chat with an ask; he vouches
+             # for these pictures, they count for a sample order's photo check: ``RECORD_VOUCHED``)
+             "老板私聊交代": "老板私聊交代时转来的聊天记录", "老板私聊交代图": "老板私聊交代时自己发的图"}
+RECORD_VOUCHED = ("老板私聊交代", "老板私聊交代图")
 _RECORD_PLACE = re.compile(r"^[0-9]{1,3}$")
 _RECORD_AT = re.compile(r"^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$")
 MAX_MATCH_TRIES = 3                 # a picture whose matching failed this often is not tried again
@@ -955,7 +959,8 @@ def hers(entry) -> bool:
     """Does a picture count as hers (a sample order's photo check, the held hats' sheet, the 口令's sheet): one she
     sent, or a 聊天记录's (``record_mark``) whose item she or her side wrote; never one a boss, we or anybody else did."""
     mark = record_mark(entry.get("record")) if isinstance(entry, dict) else None
-    return mark is None or mark["who"] in RECORD_HERS
+    # (one the boss handed over with an ask in his private chat, PRM_BOSS_DM: he vouches for it, whoever wrote it)
+    return mark is None or mark["who"] in RECORD_HERS or mark["by"] in RECORD_VOUCHED
 
 
 def _record_what(mark: dict) -> str:

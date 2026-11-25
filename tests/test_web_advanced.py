@@ -403,6 +403,37 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASKS": "on", "PRM_BOSS_ASK_ACK": ""}, {}), {})
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASK_ACK": "收到老师，马上弄"}, {}), {})
 
+    def test_boss_dm_and_its_ack_are_shown_right_before_the_boss_premise_off_by_default(self):
+        """PRM_BOSS_DM and PRM_BOSS_DM_ACK (老板私聊交代的事, 2026-11-25): an on/off switch (off) and its ack (「好的老板」,
+        empty allowed), Windows only, right before PRM_BOSS_PREMISE (which keeps its place before PRM_BOSS_ASKS); the
+        switch needs the copilot, the ack the switch; the help says what is read, what is said, where the reply goes;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        at = keys.index("PRM_BOSS_DM")
+        self.assertEqual(keys[at:at + 4], ["PRM_BOSS_DM", "PRM_BOSS_DM_ACK", "PRM_BOSS_PREMISE", "PRM_BOSS_ASKS"])
+        dm, ack = prm["fields"][at], prm["fields"][at + 1]
+        self.assertEqual((dm["type"], dm["value"], dm["label"]), ("onoff", "off", "老板在私聊里交代的事也起草（回复发给老板）"))
+        self.assertEqual((ack["type"], ack["value"], ack["label"]), ("text", "好的老板", "老板私聊交代以后先回他的一句"))
+        self.assertEqual((dm["platform"], ack["platform"]), (adv.WCDB_ONLY, adv.WCDB_ONLY))
+        self.assertEqual([r["key"] for r in dm["requires"]], ["PRM_COPILOT"])
+        self.assertEqual([r["key"] for r in ack["requires"]], ["PRM_BOSS_DM"])
+        self.assertTrue(ack["empty_ok"])
+        for said in ("按 wxid 认", "前 15 分钟到后 5 分钟", "只有话没有材料", "发在老板的私聊里", "一律等你看过再发",
+                     "管理员的微信里说一句", "寄样已安排", "48 小时", "不建 cc 任务", "管理员 wxid 就是老板的时候不看"):
+            self.assertIn(said, dm["help"])
+        self.assertEqual(adv.normalize("PRM_BOSS_DM", "yes"), "on")
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_BOSS_DM": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_BOSS_DM"], body)
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_BOSS_DM_ACK": "好" * 31}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_BOSS_DM_ACK"], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_DM": "on", "PRM_BOSS_DM_ACK": ""}, {}), {})
+
     def test_boss_premise_is_shown_right_before_the_boss_asks_off_by_default(self):
         """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提, 2026-11-23): an on/off switch, off by default, Windows only, used
         with the copilot on; right before PRM_BOSS_ASKS (PRM_BOSS_ASKS, PRM_BOSS_ASK_ACK and PRM_AUTO_MODE_GROUPS keep

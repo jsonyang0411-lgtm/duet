@@ -1046,7 +1046,7 @@ class PrmStore:
             rows = self._conn.execute(
                 "SELECT * FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?)"
                 " AND (decided_at IS NOT NULL OR (status = ? AND sent_at IS NOT NULL))"
-                " AND tool != ? ORDER BY COALESCE(sent_at, decided_at) DESC, id DESC LIMIT ?",
+                " AND tool != ? AND route != 'boss_dm' ORDER BY COALESCE(sent_at, decided_at) DESC, id DESC LIMIT ?",
                 (deal_id, SENT, DROPPED, FAILED, FAILED, BUYIN_TOOL, int(limit)),
             ).fetchall()
         return [packet_view(dict(r)) for r in rows]
@@ -1057,7 +1057,8 @@ class PrmStore:
         only) and a 百应 private-message draft (sent there by hand) are no answer (「写开场白」, 2026-11-02)."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?) AND tool != ? LIMIT 1",
+                "SELECT 1 FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?) AND tool != ?"
+                " AND route != 'boss_dm' LIMIT 1",
                 (deal_id, SENT, SENDING, EXECUTING, BUYIN_TOOL),
             ).fetchone() or self._conn.execute(
                 "SELECT 1 FROM deal_events WHERE deal_id = ? AND kind = 'operator_message' LIMIT 1", (deal_id,),
@@ -1402,7 +1403,8 @@ class PrmStore:
                 which += " AND tool = ?"
                 args.append(BUYIN_TOOL)
             else:
-                which += " AND meta NOT LIKE '%\"lane\": \"system\"%' AND tool != ?"
+                # (a draft of a boss's private ask, route ``boss_dm``, PRM_BOSS_DM: never hers, never put out of date by her)
+                which += " AND meta NOT LIKE '%\"lane\": \"system\"%' AND tool != ? AND route != 'boss_dm'"
                 args.append(BUYIN_TOOL)
         if chat_id is not None:
             which += " AND chat_id = ?"
@@ -1426,7 +1428,7 @@ class PrmStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, status, reason FROM action_packets WHERE deal_id = ? AND job_id IS NOT NULL"
-                " AND tool != ? AND (status = ? OR (status = ? AND route IN ('auto', 'night', 'opening') AND tool = ?))",
+                " AND tool != ? AND route != 'boss_dm' AND (status = ? OR (status = ? AND route IN ('auto', 'night', 'opening') AND tool = ?))",
                 (deal_id, BUYIN_TOOL, PENDING, APPROVED, MESSAGE_TOOL),
             ).fetchall()
             held = 0

@@ -1083,6 +1083,27 @@ class BossGroupsConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"PRM_BOSS_ASK_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
             load_config()
 
+    def test_boss_dm_is_off_by_default_and_its_ack_at_most_30_characters(self):
+        """PRM_BOSS_DM (老板私聊交代的事, 2026-11-25): off by default, the usual yes / no spellings, anything else refused;
+        PRM_BOSS_DM_ACK 「好的老板」 by default, white space folded, empty allowed (none), over 30 characters refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual((BotConfig().prm_boss_dm, BotConfig().prm_boss_dm_ack), ("off", "好的老板"))
+        name = "PRM_BOSS_DM"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_dm, want, env)
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": "  收到   老板 "}, clear=True):
+            self.assertEqual(load_config().prm_boss_dm_ack, "收到 老板")
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": ""}, clear=True):
+            self.assertEqual(load_config().prm_boss_dm_ack, "")
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
+            load_config()
+        _validate_config({"prm_boss_dm": "on", "prm_boss_dm_ack": "好" * 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_dm": "maybe"})
+        self.assertIn("PRM_BOSS_DM must be off or on", str(ctx.exception))
+
     def test_boss_premise_is_off_by_default_and_only_off_or_on(self):
         """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提), 2026-11-23: off by default, the usual yes / no spellings, anything
         else refused."""
