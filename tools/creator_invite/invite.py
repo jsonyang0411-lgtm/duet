@@ -111,6 +111,15 @@ DY_PAGE_BUDGET_MAX = 200                                   # find.dy_page_budget
 DY_PAGE_MAX = 500                                          # douyin-engineering's --page-from: at most this (past it: page 1 again)
 DY_CURSOR_FILE = "dy-cursor.json"                          # the 抖音 searches' cursor, in the day folder (the 聚水潭 one: cursor.json)
 DY_OLD_CLI = "unknown option --page-from"                  # what an older douyin-engineering says to it (exit 2)
+# find.named (2026-11-25, ``find_named``): the 抖音号 the operator names (the boss hands her strong sellers he found himself,
+# most of whom no search of the tool ever finds).  Each is looked up as a creator the 抖音 search found, before the searches,
+# listed first whatever the list's rules say (not taking any of --count's places), and sent first by the day run whatever
+# the pick rules say; the ledger, rules.drop_ids, her button and every cap and stop still hold.
+NAMED_MAX = 50                                              # find.named: at most this many (duplicates collapsed)
+NAMED_SOURCE = "点名"                                       # a named creator's 「来源」 on the list
+NAMED_WHY = "运营点名要发（find.named）"                     # the pick's reason for her
+NAMED_FINAL_FILE = "named-final.json"                       # the named ones never looked up again (the ledger folder)
+ADDED_WHY = "已经在聚水潭「我的达人」里（有人在跟），不进"
 
 AWEME_ID = re.compile(r"^[A-Za-z0-9_.-]{2,64}$")          # what douyin-engineering's author-invite takes
 WECHAT = re.compile(r"^[a-zA-Z_-][a-zA-Z\d_-]{5,19}$")      # the drawer's own patterns
@@ -496,6 +505,9 @@ def load_config(path: Optional[str]) -> dict:
                     if a.split("=", 1)[0] == "--pages" and not (re.match(r"^--pages=\d{1,3}$", a) and 1 <= int(a[8:]) <= 50):
                         raise ToolError(f"find.dy_page_budget 开着时，find.dy_queries 每组的 --pages 要写成 --pages=页数（1 到 50：一次最多读几页），"
                                         f"现在是 {a[:60]}", EXIT_USAGE)
+    # 运营点名的抖音号（2026-11-25，``find_named``）：只在配置里写了才记进 find（没写时清单的 settings 一个字都不变）
+    if "named" in find:
+        find["named"] = check_named(find["named"])
     cfg["find"] = find
     rules = dict(DEFAULT_RULES)
     rules.update(raw.get("rules") or {})
@@ -574,6 +586,30 @@ def load_config(path: Optional[str]) -> dict:
     cfg["picks"] = load_picks(raw.get("picks"))
     cfg["day"] = load_day(raw.get("day"))
     return cfg
+
+
+def check_named(value) -> List[str]:
+    """find.named: a list of 抖音号 (the tool's AWEME_ID), at most NAMED_MAX once a duplicate (also one that differs only in
+    case) is dropped; the first spelling is kept, in the order written."""
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ToolError("配置 find.named 要是抖音号的列表（运营点名要发的达人，一个一个写）", EXIT_USAGE)
+    bad = [x for x in value if not AWEME_ID.match(x)]
+    if bad:
+        raise ToolError(f"配置 find.named 要是抖音号的列表（这些不像抖音号：{'、'.join(x[:40] for x in bad[:5])}）", EXIT_USAGE)
+    out: List[str] = []
+    seen: set = set()
+    for x in value:
+        if x.casefold() not in seen:
+            seen.add(x.casefold())
+            out.append(x)
+    if len(out) > NAMED_MAX:
+        raise ToolError(f"配置 find.named 最多写 {NAMED_MAX} 个抖音号（现在 {len(out)} 个，重复的不算）", EXIT_USAGE)
+    return out
+
+
+def named_ids(cfg: dict) -> List[str]:
+    """The 抖音号 of find.named (none when it is not written)."""
+    return list(cfg["find"].get("named") or [])
 
 
 def worker_cli_lock() -> Path:
@@ -1134,8 +1170,9 @@ def check_stock(cfg: dict, clis: Clis) -> List[dict]:
     return out
 
 
-def find_creators(cfg: dict, clis: Clis) -> List[dict]:
-    find, rows = cfg["find"], []
+def find_creators(cfg: dict, clis: Clis, into: Optional[List[dict]] = None) -> List[dict]:
+    """``into``: the rows are put there as they are read (what was read before a wall is still there when it raises)."""
+    find, rows = cfg["find"], ([] if into is None else into)
     for q in find["queries"]:
         args = ["find", "--platform=DY", f"--goods-category={find['goods_category']}", f"--price-min={find['price_min']}",
                 f"--price-max={find['price_max']}", "--not-added"]
@@ -1273,8 +1310,10 @@ class DyPager:
             saved = {}
         return cls(cfg["find"]["dy_queries"], cfg["find"]["dy_page_budget"], saved)
 
-    def read(self, run: Callable[[List[str]], CliResult]) -> List[dict]:
-        """The searches' answers, in the order asked (``run(args)``: one search command, the tool's own args added)."""
+    def read(self, run: Callable[[List[str]], CliResult], have: bool = False) -> List[dict]:
+        """The searches' answers, in the order asked (``run(args)``: one search command, the tool's own args added).
+        ``have``: the list already has creators of its own (find.named's): a rate limit at the first search ends the
+        searching too, as one after rows does."""
         answers: List[dict] = []
         left = self.budget
         for step in range(len(self.queries)):
@@ -1284,7 +1323,7 @@ class DyPager:
             q = self.queries[i]
             start, want = self.cursor[q["key"]], min(q["pages"], left)
             result = run([*q["base"], f"--page-from={start}", f"--pages={want}"])
-            if result.exit_code == EXIT_WALL and result.wall() == RATE_LIMIT and any(a.get("rows") for a in answers):
+            if result.exit_code == EXIT_WALL and result.wall() == RATE_LIMIT and (have or any(a.get("rows") for a in answers)):
                 self.turn = i                                 # (its cursor as it was: the same pages again next time)
                 self.stopped = {"group": i + 1, "from": start, "said": result.said()[:120]}
                 break
@@ -1328,7 +1367,70 @@ class DyPager:
         private_write(folder / DY_CURSOR_FILE, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
 
 
-def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = frozenset(), pager: Optional[DyPager] = None) -> dict:
+def douyin_out() -> dict:
+    """What ``find_on_douyin`` (and ``find_named``) count and gather."""
+    return {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None,
+            "skipped": 0, "in_ledger": 0, "status_checked": 0, "status_out": 0, "status_unknown": 0,
+            "status_failed": None, "status": {}, "quotas": [], "names": {}}
+
+
+def look_up(cfg: dict, clis: Clis, queue: List[str], stubs: Dict[str, dict], out: dict, budget: int, *,
+            source: str = "抖音", price_check: bool = True, go_on: bool = False) -> None:
+    """The look-ups of ``queue`` (in order) into ``out``: one batch (≤ STATUS_BATCH, ≤ what ``budget`` still allows) of
+    buttons read first (``early_status``), then one ``jst lookup`` each for the ones still 邀约带货 (or not read);
+    a 聚水潭 rate limit ends the look-ups (``stopped``), 76 / 77 / 79 of the button read and 77 / 79 of a look-up stop
+    the plan (StopRun).  ``price_check``: a 件单价 outside find.price_min～price_max keeps her out (the searches' rule;
+    not for find.named).  ``go_on``: the list has creators already (find.named's): a button read the command line
+    names a rate limit ends the look-ups instead (``stopped``), as a 聚水潭 one does."""
+    at = 0
+    while at < len(queue) and out["looked_up"] < budget and not out["stopped"]:
+        # 一批最多还能查的位数：按钮是 1 的一批里全都查得了，不白查按钮
+        batch = queue[at:at + min(STATUS_BATCH, budget - out["looked_up"])]
+        at += len(batch)
+        try:
+            look = list(batch) if out["status_failed"] else early_status(cfg, clis, batch, stubs, out)
+        except StopRun as e:
+            if not (go_on and e.wall == RATE_LIMIT):
+                raise
+            at -= len(batch)                               # (not read, not looked up: counted below)
+            out["stopped"] = f"先查百应按钮时平台限流（{str(e)[:120]}）：后面 {len(queue) - at} 位没查，过一会儿重新出清单再查"
+            break
+        for index, aweme in enumerate(look):
+            stub = stubs[aweme]
+            found = clis.run("jst", ["lookup", "--platform=DY", f"--no={aweme}", f"--expect-uid={cfg['jst_expect_uid']}"], 300)
+            if found.exit_code == EXIT_WALL:
+                # 聚水潭限流：不再往下查（不绕过；百应的按钮也不再先查），已经查到的照常进清单，没查的记个数——一份清单不因为这个作废
+                left = min(budget - out["looked_up"], len(look) - index + len(queue) - at)
+                out["not_looked_up"] += len(look) - index
+                out["stopped"] = (f"聚水潭按抖音号查到第 {out['looked_up'] + 1} 位时限流（{found.said()[:120]}）：后面 {left} 位没查，"
+                                  "过一会儿重新出清单再查")
+                break
+            out["looked_up"] += 1
+            if found.exit_code in STOP_EXITS:
+                raise StopRun(f"聚水潭按抖音号查达人：{STOP_EXITS[found.exit_code]}，立刻停下。命令行说：{found.said()}", found.exit_code)
+            if found.exit_code != 0 or found.data is None:
+                out["excluded"].append({**stub, "reason": f"聚水潭查这个号出错（退出码 {found.exit_code}）：{found.said()[:120]}"})
+                continue
+            daren = found.data.get("daren") if found.data.get("found") else None
+            if not isinstance(daren, dict):
+                out["excluded"].append({**stub, "reason": "聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进"})
+                continue
+            if daren.get("added"):
+                out["excluded"].append({**stub, "reason": ADDED_WHY})
+                continue
+            price = daren.get("avgPrice")
+            lo, hi = cfg["find"]["price_min"], cfg["find"]["price_max"]
+            if price_check and isinstance(price, (int, float)) and not isinstance(price, bool) and not lo <= price <= hi:
+                out["excluded"].append({**creator_view({**daren, "platformNo": aweme}), "source": source,
+                                        "reason": f"件单价 {price} 元不在 {lo:g}～{hi:g} 元（和聚水潭那边一样的条件）"})
+                continue
+            out["rows"].append({**daren, "platformNo": aweme, "_source": source})
+    out["not_looked_up"] += len(queue) - at
+
+
+def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = frozenset(), pager: Optional[DyPager] = None, *,
+                   named: frozenset = frozenset(), go_on: bool = False, search: bool = True,
+                   jst_stopped: Optional[str] = None) -> dict:
     """百应达人广场那边找到的人（find.dy_queries 每组一条只读搜索）：聚水潭那边已经有的只记一笔「两边都有」；行上的按钮已经不是
     「邀约带货」（imStatus 不是 1：本店沟通过、禁用）的、已经在本店百应达人库里（inCrm）的不查也不进；find.dy_skip_file 里的人
     （以前的清单里看过的）不查也不进，只数一下（``skipped``）：查询名额留给没看过的人。其余的（``new``）：抖音号格式命令行不收的、
@@ -1340,21 +1442,32 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = froze
     ``status``：先查到是 1 的那几位的答案（build_plan 进清单前不再查她们）；``quotas``：先查时浮层里的本周次数；``names``：先查掉的、
     台账里的这几位在达人广场的昵称（店铺矩阵号照样算上她们：以前她们到聚水潭查过、在行里）。
     ``pager``（day 里 find.dy_page_budget 开着时的 ``DyPager``）：搜索由它跑（每组从游标那页起、一份清单一共最多读那么多页）；
-    没有它时每组照配置写的跑一次，和以前一样。"""
-    out = {"rows": [], "both": set(), "excluded": [], "found": 0, "new": 0, "looked_up": 0, "not_looked_up": 0, "stopped": None,
-           "skipped": 0, "in_ledger": 0, "status_checked": 0, "status_out": 0, "status_unknown": 0,
-           "status_failed": None, "status": {}, "quotas": [], "names": {}}
+    没有它时每组照配置写的跑一次，和以前一样。
+    运营点名的（find.named，2026-11-25，``find_named`` 在搜索之前查过）：``named``（她们的抖音号 casefold）里的人搜索又找到时只数进
+    ``found``、不再查（清单里只有点名那一行）；``go_on``（点名的人已经有进得了清单的）：搜索、先查的按钮被命令行说是限流的墙停下时
+    不停清单，停在那里（``search_stopped`` / ``stopped``），用读到的人出清单；``search`` False：不搜（前面聚水潭的搜索已经被限流）；
+    ``jst_stopped``：点名的人到聚水潭查时已经限流，这边一位都不查。都不给时和以前一模一样。"""
+    out = douyin_out()
     queries = cfg["find"].get("dy_queries") or []
-    if not queries:
+    if not queries or not search:
         return out
     skip = skip_ids(cfg)                       # （读不了这个文件：还没搜就停下）
     order: List[str] = []
     names: Dict[str, dict] = {}
     tail = [f"--expect-shop-id={cfg['dy_expect_shop_id']}", "--no-open"]
     if pager is not None:                      # find.dy_page_budget 开着的 day：每组从哪页起、读几页由它定（DyPager）
-        answers = pager.read(lambda args: clis.run("dy", [*args, *tail], 900))
-    else:                                      # （每组照写的跑一次：和以前一样）
+        answers = pager.read(lambda args: clis.run("dy", [*args, *tail], 900), have=go_on)
+    elif not go_on:                            # （每组照写的跑一次：和以前一样）
         answers = (must_read(clis.run("dy", [*q["args"], *tail], 900), "抖音达人广场找达人") for q in queries)
+    else:                                      # 清单里已经有点名的人（find.named）：搜索被限流就停在那里，用读到的人出清单
+        answers = []
+        for index, q in enumerate(queries):
+            result = clis.run("dy", [*q["args"], *tail], 900)
+            if result.exit_code == EXIT_WALL and result.wall() == RATE_LIMIT:
+                out["search_stopped"] = (f"抖音达人广场第 {index + 1} 组搜索被限流（{result.said()[:120]}）：后面的组这次不搜，"
+                                         "用点名的达人和已经读到的人出清单")
+                break
+            answers.append(must_read(result, "抖音达人广场找达人"))
     for data in answers:
         for r in data.get("rows") or []:
             aweme = str(r.get("awemeId") or "") if isinstance(r, dict) else ""
@@ -1362,6 +1475,8 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = froze
                 continue
             names[aweme] = r
             out["found"] += 1
+            if aweme.casefold() in named:
+                continue                       # 运营点名的（find.named）：find_named 已经查过她，清单里只有她一行
             if aweme in known:
                 out["both"].add(aweme)
             elif r.get("imStatus") not in (None, NOT_INVITED):
@@ -1388,44 +1503,98 @@ def find_on_douyin(cfg: dict, clis: Clis, known: set, invited: frozenset = froze
             out["excluded"].append({**stubs[aweme], "reason": "台账里已经邀约过（或不知道上次发出去没有）"})
         else:
             queue.append(aweme)
-    budget = cfg["find"]["dy_lookup_max"]
-    at = 0
-    while at < len(queue) and out["looked_up"] < budget and not out["stopped"]:
-        # 一批最多还能查的位数：按钮是 1 的一批里全都查得了，不白查按钮
-        batch = queue[at:at + min(STATUS_BATCH, budget - out["looked_up"])]
-        at += len(batch)
-        look = list(batch) if out["status_failed"] else early_status(cfg, clis, batch, stubs, out)
-        for index, aweme in enumerate(look):
-            stub = stubs[aweme]
-            found = clis.run("jst", ["lookup", "--platform=DY", f"--no={aweme}", f"--expect-uid={cfg['jst_expect_uid']}"], 300)
-            if found.exit_code == EXIT_WALL:
-                # 聚水潭限流：不再往下查（不绕过；百应的按钮也不再先查），已经查到的照常进清单，没查的记个数——一份清单不因为这个作废
-                left = min(budget - out["looked_up"], len(look) - index + len(queue) - at)
-                out["not_looked_up"] += len(look) - index
-                out["stopped"] = (f"聚水潭按抖音号查到第 {out['looked_up'] + 1} 位时限流（{found.said()[:120]}）：后面 {left} 位没查，"
-                                  "过一会儿重新出清单再查")
-                break
-            out["looked_up"] += 1
-            if found.exit_code in STOP_EXITS:
-                raise StopRun(f"聚水潭按抖音号查达人：{STOP_EXITS[found.exit_code]}，立刻停下。命令行说：{found.said()}", found.exit_code)
-            if found.exit_code != 0 or found.data is None:
-                out["excluded"].append({**stub, "reason": f"聚水潭查这个号出错（退出码 {found.exit_code}）：{found.said()[:120]}"})
-                continue
-            daren = found.data.get("daren") if found.data.get("found") else None
-            if not isinstance(daren, dict):
-                out["excluded"].append({**stub, "reason": "聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进"})
-                continue
-            if daren.get("added"):
-                out["excluded"].append({**stub, "reason": "已经在聚水潭「我的达人」里（有人在跟），不进"})
-                continue
-            price = daren.get("avgPrice")
-            lo, hi = cfg["find"]["price_min"], cfg["find"]["price_max"]
-            if isinstance(price, (int, float)) and not isinstance(price, bool) and not lo <= price <= hi:
-                out["excluded"].append({**creator_view({**daren, "platformNo": aweme}), "source": "抖音",
-                                        "reason": f"件单价 {price} 元不在 {lo:g}～{hi:g} 元（和聚水潭那边一样的条件）"})
-                continue
-            out["rows"].append({**daren, "platformNo": aweme, "_source": "抖音"})
-    out["not_looked_up"] += len(queue) - at
+    if jst_stopped:                            # 点名的人到聚水潭查时已经限流：这些人这次一个都不查
+        out["stopped"] = jst_stopped
+    look_up(cfg, clis, queue, stubs, out, cfg["find"]["dy_lookup_max"], go_on=go_on)
+    return out
+
+
+# ── find.named: the creators the operator names (2026-11-25) ─────────────────
+# The boss hands the operator strong sellers by 抖音号; most never come up in the tool's searches, and picks.force_ids only
+# works for one already on a list.  A named one is looked up the way one the 抖音 search found is (her button first, in
+# the same batches, then ``jst lookup``: ``look_up``), before any search and whatever the searches return; she does not
+# use up dy_lookup_max (the searches' budget) nor any search page (dy_page_budget), and find.dy_skip_file does not keep
+# her from being looked up.  The ledger (never a second card; compared without case), rules.drop_ids and her button hold;
+# no rule of the list keeps her off it (a rule that would have is shown as a flag), she takes none of --count's places
+# (the count balances the searched categories; the caps bound what a day sends), and the day sends her first whatever
+# the pick rules say.  One who got her card is never looked up again (the ledger says it); one kept off for a final
+# reason (her button is not 邀约带货: the shop contacted her already; she is in my creators already) is remembered in the
+# ledger folder's NAMED_FINAL_FILE (written once the plan's file is), not looked up again; a passing reason (a look-up
+# error, 聚水潭 not knowing her, a rate limit) is tried again by the next plan.
+
+def remembered_named(folder: Path) -> Dict[str, dict]:
+    """{抖音号 casefold: what kept her off for good}: NAMED_FINAL_FILE in the ledger folder; {} when there is none or it
+    cannot be read (she is then looked up once more: nothing is sent for it)."""
+    try:
+        data = json.loads((folder / NAMED_FINAL_FILE).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    creators = data.get("creators") if isinstance(data, dict) else None
+    return {str(k): v for k, v in creators.items() if isinstance(v, dict)} if isinstance(creators, dict) else {}
+
+
+def remember_named(folder: Path, plan: dict) -> int:
+    """After a plan's file was written: its named ones kept off for a final reason go into NAMED_FINAL_FILE (0600, written
+    whole then moved into place; the first word on her is kept).  How many were added."""
+    final = [e for e in plan.get("excluded") or [] if e.get("named") and e.get("final") and not e.get("remembered")]
+    if not final:
+        return 0
+    store = remembered_named(folder)
+    added = 0
+    for e in final:
+        key = str(e.get("aweme_id") or "").casefold()
+        if not key or key in store:
+            continue
+        store[key] = {"aweme_id": e["aweme_id"], "nickname": str(e.get("nickname") or ""), "reason": str(e.get("reason") or "")[:300],
+                      **({"status": e["status"]} if isinstance(e.get("status"), int) else {}),
+                      "plan_id": plan.get("plan_id"), "at": plan.get("created_at")}
+        added += 1
+    if added:
+        tmp = folder / (NAMED_FINAL_FILE + ".tmp")
+        private_write(tmp, json.dumps({"kind": "creator-invite-named-final", "creators": store}, ensure_ascii=False, indent=1) + "\n")
+        replace_file(tmp, folder / NAMED_FINAL_FILE)
+    return added
+
+
+def named_final(entry: dict) -> bool:
+    """A named one kept off for good: remembered, her button not 邀约带货, or in my creators already."""
+    status = entry.get("status")
+    return bool(entry.get("remembered")) or (isinstance(status, int) and not isinstance(status, bool) and status != NOT_INVITED) \
+        or entry.get("reason") == ADDED_WHY
+
+
+def find_named(cfg: dict, clis: Clis, invited: set, remembered: Dict[str, dict]) -> dict:
+    """The look-ups of find.named (``douyin_out``'s fields; ``rows`` as ``find_on_douyin`` gives them, source NAMED_SOURCE):
+    the ledger's (``invited``, compared without case), rules.drop_ids' and the ``remembered`` ones are not looked up and
+    are kept off with their reason; the others are looked up (``look_up``: their buttons first, then 聚水潭, every one of
+    them, the price range not applied); one left without an answer after a 聚水潭 rate limit is kept off with that
+    reason.  Every entry carries ``named: true``."""
+    out = douyin_out()
+    ids = named_ids(cfg)
+    never = {str(a).casefold() for a in invited}
+    drop = {a.casefold() for a in cfg["rules"]["drop_ids"]}
+    stubs = {a: {"aweme_id": a, "nickname": "", "fans": None, "hat_share": None, "female_share": None, "source": NAMED_SOURCE,
+                 "named": True} for a in ids}
+    queue: List[str] = []
+    for a in ids:
+        fold = a.casefold()
+        if fold in never:
+            out["in_ledger"] += 1
+            out["excluded"].append({**stubs[a], "reason": "台账里已经邀约过（或不知道上次发出去没有）"})
+        elif fold in drop:
+            out["excluded"].append({**stubs[a], "reason": "手动排除（配置 rules.drop_ids）"})
+        elif fold in remembered:
+            known = remembered[fold]
+            out["excluded"].append({**stubs[a], "nickname": str(known.get("nickname") or ""), "remembered": True,
+                                    **({"status": known["status"]} if isinstance(known.get("status"), int) else {}),
+                                    "reason": f"以前的清单 {known.get('plan_id')} 查过：{known.get('reason')}；不再查"})
+        else:
+            queue.append(a)
+    look_up(cfg, clis, queue, stubs, out, len(queue), source=NAMED_SOURCE, price_check=False)
+    answered = {str(r.get("platformNo") or "") for r in out["rows"]} | {str(e.get("aweme_id") or "") for e in out["excluded"]}
+    for a in queue:
+        if a not in answered:                  # （聚水潭限流以后没查的：下次出清单再查）
+            out["excluded"].append({**stubs[a], "reason": "聚水潭限流，这次没查：下次出清单再查"})
     return out
 
 
@@ -1570,24 +1739,71 @@ def make_plan_id(moment: datetime) -> str:
     return f"P{moment.strftime('%Y%m%d-%H%M')}-{secrets.token_hex(2)}"
 
 
+def list_rule(row: dict, view: dict, rules: dict, stems: Dict[str, int]):
+    """The list's rules for one row past the ledger and rules.drop_ids, in their order: (why she is kept off or None, the
+    extra fields of that exclusion, her category or None)."""
+    if view["hat_share"] is not None and view["hat_share"] >= rules["suspect_hat_share"]:
+        return f"疑似同行自播号（帽子占比 {view['hat_share']}% ≥ {rules['suspect_hat_share']}%）", {"suspect": True}, None
+    if view["female_share"] is not None and view["female_share"] < rules["female_min"]:
+        return f"女性粉丝 {view['female_share']}%（低于 {rules['female_min']}%）", {}, None
+    if rules["fans_price_min"] and view["fans_price_low"] is not None and view["fans_price_low"] < rules["fans_price_min"]:
+        return f"粉丝客单价 {view['fans_price']}（低于 {rules['fans_price_min']:g} 元）：她的粉丝平时一单花得少", {}, None
+    if view["aweme_id"] not in rules["keep_ids"]:
+        why = own_brand_reason(view, rules, stems)
+        if why:
+            return why, {"group": "own_brand"}, None
+        why = sample_risk_reason(row, view, rules)
+        if why:
+            return why, {"group": "sample_risk"}, None
+    category, why = classify(row, rules)
+    if category is None:
+        return why, {}, None
+    if category not in rules["categories"]:
+        return f"{CATEGORY_NAMES[category]}：这阵子不发（配置 rules.categories）", {}, category
+    return None, {}, category
+
+
+NAMED_FLAG = "运营点名（find.named）：清单的规则不看"
+
+
 def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Optional[datetime] = None,
                dy_pager: Optional[DyPager] = None) -> dict:
-    """``dy_pager``: the day run's ``DyPager`` (find.dy_page_budget on); the plan's ``douyin.pages`` then says what it read."""
+    """``dy_pager``: the day run's ``DyPager`` (find.dy_page_budget on); the plan's ``douyin.pages`` then says what it read.
+    find.named (``find_named``): looked up before the searches, first on the list, not counted in ``count``; while one of
+    them can be listed, a search (or a button read) the command line names a rate limit ends the searching instead of
+    the plan, which goes on with what it has (a note says so).  Without find.named: as before, byte for byte."""
     moment = moment or now_bjt()
     rules = cfg["rules"]
     products = check_stock(cfg, clis)
     usable = [p for p in products if p["in_stock"]]
     if not usable:
         raise ToolError(f"配置的商品没有一款可用库存 ≥ {cfg['min_stock']}：不出清单")
-    rows = find_creators(cfg, clis)
     invited = ledger.never_again()
-    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows}, frozenset(invited), pager=dy_pager)
+    named_list = named_ids(cfg)
+    named_fold = frozenset(a.casefold() for a in named_list)
+    named = find_named(cfg, clis, invited, remembered_named(ledger.folder)) if named_list else None
+    go_on = bool(named and named["rows"])                # (one of them can be listed: a rate limit no longer ends the plan)
+    rows: List[dict] = []
+    search_stopped = None
+    try:
+        find_creators(cfg, clis, into=rows)
+    except StopRun as e:
+        if not (go_on and e.wall == RATE_LIMIT):
+            raise
+        search_stopped = f"聚水潭找达人被限流（{str(e)[:160]}）：搜索停在这里（抖音达人广场这次不搜），用点名的达人和已经读到的人出清单"
+    if named_fold:                                        # (one the searches also found: her named row only)
+        rows = [r for r in rows if str(r.get("platformNo") or "").casefold() not in named_fold]
+    jst_stopped = ("聚水潭查点名的达人时已经限流：抖音那边找到的人这次一位都没到聚水潭查，过一会儿重新出清单再查"
+                   if named and named["stopped"] else None)
+    douyin = find_on_douyin(cfg, clis, {str(r.get("platformNo") or "") for r in rows}, frozenset(invited), pager=dy_pager,
+                            named=named_fold, go_on=go_on, search=search_stopped is None, jst_stopped=jst_stopped)
     for r in rows:
         if str(r.get("platformNo") or "") in douyin["both"]:
             r["_source"] = "两边都有"
-    rows = rows + douyin["rows"]
-    excluded: List[dict] = list(douyin["excluded"])
+    rows = (named["rows"] if named else []) + rows + douyin["rows"]
+    excluded: List[dict] = (list(named["excluded"]) if named else []) + list(douyin["excluded"])
     candidates: List[dict] = []
+    named_candidates: List[dict] = []
     category_flags: Dict[str, str] = {}                   # 抖音号 → 按品类猜的「可能只带一个牌子」那条提醒
     stems: Dict[str, int] = {}
     nicknames = {str(r.get("platformNo") or ""): str(r.get("nickName") or "") for r in rows}
@@ -1603,6 +1819,7 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         if not aweme or aweme in seen:
             continue
         seen.add(aweme)
+        is_named = row.get("_source") == NAMED_SOURCE
         if not AWEME_ID.match(aweme):
             excluded.append({**view, "reason": "抖音号格式命令行不收"})
             continue
@@ -1612,32 +1829,13 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         if aweme in rules["drop_ids"]:
             excluded.append({**view, "reason": "手动排除（配置 rules.drop_ids）"})
             continue
-        if view["hat_share"] is not None and view["hat_share"] >= rules["suspect_hat_share"]:
-            excluded.append({**view, "reason": f"疑似同行自播号（帽子占比 {view['hat_share']}% ≥ {rules['suspect_hat_share']}%）", "suspect": True})
+        why, extra, category = list_rule(row, view, rules, stems)
+        if is_named:                                      # 运营点名的：清单的规则不看，本来不要她的那一条只写进提醒
+            category = category or classify(row, rules)[0] or "small"
+        elif why:
+            excluded.append({**view, "reason": why, **extra})
             continue
-        if view["female_share"] is not None and view["female_share"] < rules["female_min"]:
-            excluded.append({**view, "reason": f"女性粉丝 {view['female_share']}%（低于 {rules['female_min']}%）"})
-            continue
-        if rules["fans_price_min"] and view["fans_price_low"] is not None and view["fans_price_low"] < rules["fans_price_min"]:
-            excluded.append({**view, "reason": f"粉丝客单价 {view['fans_price']}（低于 {rules['fans_price_min']:g} 元）：她的粉丝平时一单花得少"})
-            continue
-        if aweme not in rules["keep_ids"]:
-            why = own_brand_reason(view, rules, stems)
-            if why:
-                excluded.append({**view, "reason": why, "group": "own_brand"})
-                continue
-            why = sample_risk_reason(row, view, rules)
-            if why:
-                excluded.append({**view, "reason": why, "group": "sample_risk"})
-                continue
-        category, why = classify(row, rules)
-        if category is None:
-            excluded.append({**view, "reason": why})
-            continue
-        if category not in rules["categories"]:
-            excluded.append({**view, "reason": f"{CATEGORY_NAMES[category]}：这阵子不发（配置 rules.categories）"})
-            continue
-        flags = []
+        flags = [NAMED_FLAG] + ([f"清单的规则本来不要她：{why}"] if why else []) if is_named else []
         if view["hat_share"] is not None and view["hat_share"] < rules["low_hat_share"]:
             flags.append(f"帽子占比只有 {view['hat_share']}%")
         if view["female_share"] is None:
@@ -1651,21 +1849,22 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
             # 只是猜：查到品牌集中度以后去掉（那才是准的），查不到才留着
             category_flags[aweme] = f"近 30 天 {share:g}% 是{cat}：可能只带一个牌子，看一眼"
             flags.append(category_flags[aweme])
-        candidates.append({**view, "category": category, "flags": flags})
+        if is_named:
+            named_candidates.append({**view, "category": category, "flags": flags, "named": True})
+        else:
+            candidates.append({**view, "category": category, "flags": flags})
     candidates = mix_categories(candidates)
     picked: List[dict] = []
     spare: List[dict] = []
-    quotas: List[dict] = list(douyin["quotas"])
-    early = douyin["status"]                              # 抖音那边先查过、是 1 的：不再查，用那一次的答案
+    quotas: List[dict] = list(named["quotas"]) if named else []
+    quotas += [q for q in douyin["quotas"] if q not in quotas]
+    early = {**(named["status"] if named else {}), **douyin["status"]}   # 先查过、是 1 的：不再查，用那一次的答案
     brand = {"on": bool(rules["single_brand_max"]), "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0,
              "missing": False, "stopped": None, "failed": None}
-    checked = 0
-    limit_checks = count + STATUS_BATCH
-    for start in range(0, len(candidates), STATUS_BATCH):
-        if len(picked) >= count or checked >= limit_checks or brand["stopped"]:
-            break
-        chunk = candidates[start:start + STATUS_BATCH]
-        checked += len(chunk)
+
+    def screen(chunk: List[dict], named_ones: bool) -> List[dict]:
+        """One batch: the buttons not read yet (one status read), then the brand concentration of the invitable ones
+        (not for the named ones: no brand rule is theirs); the entries of the list, in order."""
         ask = [c["aweme_id"] for c in chunk if c["aweme_id"] not in early]
         by_id: Dict[str, dict] = {}
         if ask:
@@ -1686,7 +1885,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
             else:
                 invitable.append((c, s))
         # 过了别的每一条规则、平台上也能邀约的这几位，才问品牌集中度（一批一次）
-        portraits = brand_portraits(cfg, clis, [c["aweme_id"] for c, _ in invitable], brand)
+        portraits = {} if named_ones else brand_portraits(cfg, clis, [c["aweme_id"] for c, _ in invitable], brand)
+        entries = []
         for c, s in invitable:
             seen_brand = brand_view(portraits.get(c["aweme_id"]))
             flags = list(c["flags"])
@@ -1703,12 +1903,34 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
                                                    f"（品牌集中度 ≥ {rules['single_brand_max']:g}%）"})
                         continue
                     flags.append(f"近 30 天 {top_share:g}% 是同一个牌子（{top}）：rules.keep_ids 留下的，看一眼")
-            elif brand["on"] and not brand["missing"]:
+            elif brand["on"] and not brand["missing"] and not named_ones:
                 flags.append(BRAND_UNKNOWN)               # 没找到、列表空、出错、限流：不去掉，标出来
             chosen = assign_products(c.get("avg_price"), usable)
-            entry = {**c, **seen_brand, "flags": flags, "status": s.get("status"), "button": s.get("button"),
-                     "weekly_quota": s.get("weeklyQuota"), "products": {"main": chosen[0]["id"], "extras": [p["id"] for p in chosen[1:]]},
-                     "content": cfg["templates"][c["category"]]}
+            entries.append({**c, **seen_brand, "flags": flags, "status": s.get("status"), "button": s.get("button"),
+                            "weekly_quota": s.get("weeklyQuota"), "products": {"main": chosen[0]["id"], "extras": [p["id"] for p in chosen[1:]]},
+                            "content": cfg["templates"][c["category"]]})
+        return entries
+
+    listed: List[dict] = []                               # 点名的：都在清单上、在最前、不占 --count 的名额
+    for start in range(0, len(named_candidates), STATUS_BATCH):
+        listed += screen(named_candidates[start:start + STATUS_BATCH], True)
+    checked = 0
+    limit_checks = count + STATUS_BATCH
+    status_stopped = None
+    for start in range(0, len(candidates), STATUS_BATCH):
+        if len(picked) >= count or checked >= limit_checks or brand["stopped"]:
+            break
+        chunk = candidates[start:start + STATUS_BATCH]
+        checked += len(chunk)
+        try:
+            entries = screen(chunk, False)
+        except StopRun as e:
+            if not (listed and e.wall == RATE_LIMIT):     # (named ones on the list: they are kept, the reading ends)
+                raise
+            checked -= len(chunk)
+            status_stopped = f"进清单前查百应按钮时平台限流（{str(e)[:160]}）：不再往下查，用点名的达人和已经查好的人出清单"
+            break
+        for entry in entries:
             (picked if len(picked) < count else spare).append(entry)
     not_checked = candidates[checked:]
     order = {k: i for i, k in enumerate(CATEGORY_ORDER)}
@@ -1720,7 +1942,16 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     paged = dy_pager is not None and bool(cfg["find"].get("dy_queries"))
     if paged and dy_pager.stopped:
         notes.insert(0, dy_pager.note())
-    return {
+    if named:                                             # (said first: what ended the searching, what failed for the named)
+        said = [f"点名的达人：{named['stopped']}" if named["stopped"] else None,
+                f"点名的达人先查百应按钮时出错（{named['status_failed']}）：照以前的先后，先到聚水潭查、进清单前再查按钮，谁都没去掉"
+                if named["status_failed"] else None,
+                search_stopped, douyin.get("search_stopped"), status_stopped]
+        notes[:0] = [n for n in said if n]
+        for e in excluded:
+            if e.get("named"):
+                e["final"] = named_final(e)
+    plan = {
         "kind": "creator-invite-plan", "version": 1, "plan_id": make_plan_id(moment), "created_at": moment.isoformat(timespec="seconds"),
         "settings": {
             "commission_rate": cfg["commission_rate"], "rights": cfg["rights"],
@@ -1729,7 +1960,7 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         },
         "products": [{k: p[k] for k in ("id", "name", "price", "styles", "stock", "missing_styles", "in_stock")} for p in products],
         "weekly_quotas": quotas, "ledger_sent_this_week": ledger.sent_this_week(moment),
-        "templates": cfg["templates"], "creators": picked, "spare": spare, "excluded": excluded,
+        "templates": cfg["templates"], "creators": listed + picked, "spare": spare, "excluded": excluded,
         "not_checked": len(not_checked), "requests": clis.requests(),
         "douyin": {k: douyin[k] for k in ("found", "new", "looked_up", "not_looked_up", "stopped", "in_ledger", "status_checked",
                                           "status_out", "status_unknown", "status_failed")}
@@ -1740,6 +1971,63 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
                   **{k: brand[k] for k in ("asked", "known", "excluded", "calls", "requests", "stopped", "failed")}},
         "notes": notes,
     }
+    if named:
+        plan["named"] = named_summary(named_list, listed, excluded, named)
+        cut = ("聚水潭的搜索被限流" if search_stopped else "抖音达人广场的搜索被限流"
+               if douyin.get("search_stopped") or (paged and dy_pager.stopped and go_on) else
+               "进清单前查按钮被限流" if status_stopped else None)
+        if cut:                                           # (the WeChat line says it; the notes say it at length)
+            plan["named"]["cut"] = cut
+    return plan
+
+
+def mask_ci(text: str, ids) -> str:
+    """``text`` with each of these 抖音号 (in any case) by its last 4 characters (``_tail``)."""
+    for aweme in sorted({str(a) for a in ids if a}, key=len, reverse=True):
+        text = re.sub(re.escape(aweme), lambda m, a=aweme: _tail(a), text, flags=re.I)
+    return text
+
+
+def named_summary(ids: List[str], listed: List[dict], excluded: List[dict], found: dict) -> dict:
+    """The plan's ``named``: how many were named, looked up and listed, and each one not listed (in find.named's order)
+    with her 抖音号's last 4 characters only (``tail``; also inside the reason), her nickname when known, the reason and
+    whether the next plan looks her up again (``next``: 「不再查」 final, 「再查」 passing, "" kept off by the ledger or
+    rules.drop_ids, which decide it each time)."""
+    on = {c["aweme_id"] for c in listed}
+    by = {e.get("aweme_id"): e for e in excluded if e.get("named")}
+    out = []
+    for a in ids:
+        if a in on:
+            continue
+        e = by.get(a) or {}
+        reason = mask_ci(str(e.get("reason") or "没进清单"), ids)
+        in_ledger = reason.startswith("台账里") or reason.startswith("手动排除")
+        out.append({"tail": _tail(a), "nickname": str(e.get("nickname") or ""), "reason": reason,
+                    "next": "" if in_ledger else "不再查" if e.get("final") else "再查"})
+    return {"asked": len(ids), "listed": len(on), "looked_up": found["looked_up"], "status_checked": found["status_checked"],
+            "out": out}
+
+
+def named_line(summary: dict) -> str:
+    """The one line of the plan's ``.md`` and the day's report on find.named (抖音号 only by their last 4 characters)."""
+    text = (f"运营点名（find.named：清单和挑人的规则不看、排在最前、不占 --count；台账、rules.drop_ids、按钮、上限照旧）："
+            f"点名 {summary.get('asked', 0)} 位，进清单 {summary.get('listed', 0)} 位")
+    out = summary.get("out") or []
+    if out:
+        text += f"；没进的 {len(out)} 位：" + "；".join(_named_item(x) for x in out)
+    return text
+
+
+def _named_item(x: dict, cut: Optional[int] = None) -> str:
+    reason = str(x.get("reason") or "")
+    if x.get("next") == "不再查" and "不再查" not in reason:
+        reason += "（以后不再查她）"
+    elif x.get("next") == "再查" and "再查" not in reason:
+        reason += "（下次出清单再查）"
+    if cut:
+        reason = reason[:cut].rstrip()
+    who = f"{str(x.get('nickname'))[:12]}（{x.get('tail')}）" if x.get("nickname") else str(x.get("tail"))
+    return f"{who}：{reason}"
 
 
 def fans_range(q: dict) -> str:
@@ -1789,6 +2077,8 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
       + ("" if len(cats) == len(CATEGORY_ORDER) else f"只要{'、'.join(CATEGORY_NAMES[c] for c in cats)}（rules.categories），")
       + "没加进达人库；"
       + "；".join(f"粉丝 {fans_range(q)}，第 {q.get('page', 1)} 页起读 {q.get('pages', 1)} 页" for q in f["queries"]) + "\n")
+    if plan.get("named"):                                       # find.named（2026-11-25）
+        w(f"- {named_line(plan['named'])}\n")
     dy = plan.get("douyin") or {}
     if f.get("dy_queries"):
         early = ""                                              # 2026-11-18 以前生成的清单没有这几项
@@ -1977,7 +2267,9 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
     ledger.append({"event": "run-start", "plan_id": plan["plan_id"]})
     previews_failed = 0
     first = True
-    creators = mix_categories(plan["creators"]) if cfg["send_order"] == "mixed" else plan["creators"]
+    creators = plan["creators"]
+    if cfg["send_order"] == "mixed":                         # (find.named's first, as the plan lists them; then mixed)
+        creators = [c for c in creators if c.get("named")] + mix_categories([c for c in creators if not c.get("named")])
     if only is not None:                                     # 用户从清单里挑的这几位（--only），照发的先后
         missing = sorted(only - {c.get("aweme_id") for c in creators})
         if missing:
@@ -2003,10 +2295,12 @@ def run_plan(cfg: dict, plan: dict, confirm: str, clis: Clis, ledger: Ledger, *,
         if not isinstance(aweme, str) or not AWEME_ID.match(aweme):
             summary["skipped"].append({"aweme_id": aweme, "why": "抖音号格式不对"})
             continue
-        if aweme in ledger.never_again():
+        never = ledger.never_again()
+        if aweme in never or (creator.get("named") and aweme.casefold() in {str(a).casefold() for a in never}):
             summary["skipped"].append({"aweme_id": aweme, "why": "台账里已经发过（或不知道发出去没有）：绝不再发"})
             continue
-        if aweme in cfg["rules"]["drop_ids"]:                # 清单出了以后用户又说不要的
+        if aweme in cfg["rules"]["drop_ids"] or (creator.get("named") and aweme.casefold() in
+                                                 {d.casefold() for d in cfg["rules"]["drop_ids"]}):   # 清单出了以后用户又说不要的
             summary["skipped"].append({"aweme_id": aweme, "why": "手动排除（配置 rules.drop_ids）"})
             continue
         week = ledger.sent_this_week(clock())
@@ -2398,13 +2692,18 @@ def proposal_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> tuple:
     return "", ""
 
 
-def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), asked_again=frozenset()) -> tuple:
+def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), asked_again=frozenset(),
+           named=frozenset()) -> tuple:
     """(decision, rule, why) for one creator of a plan; ``asked_again``: the ones whose brand concentration this day
-    run asked for once more already."""
+    run asked for once more already; ``named``: find.named's 抖音号 (casefold): sent, never last, whatever the rules below
+    say (rules.drop_ids still keeps her out, compared without case as well)."""
     aweme = str(c.get("aweme_id") or "")
     late = is_late(c, picks)
-    if aweme in drop_ids:
+    is_named = aweme.casefold() in named
+    if aweme in drop_ids or (is_named and aweme.casefold() in {str(d).casefold() for d in drop_ids}):
         return "out", "drop_ids", "手动排除（rules.drop_ids）"
+    if is_named:
+        return "send", "named", NAMED_WHY
     if aweme in picks["force_ids"]:
         return ("late" if late else "send"), "force_ids", "运营指定要发（picks.force_ids）"
     why = why_out(c, picks, portraits)
@@ -2425,25 +2724,36 @@ def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), ask
 
 
 def pick_day(plans: List[dict], never: set, picks: dict, portraits: Dict[str, dict], *, drop_ids=(),
-             asked_again=frozenset()) -> dict:
+             asked_again=frozenset(), named=frozenset()) -> dict:
     """The decisions for every creator of ``plans`` (earlier plans first; a creator of an earlier plan is left out of
     the later ones, as make_only did) and the send order: the ones to send of the earlier plans first, inside a plan
     make_only's groups in turn (dy, lv3, jst, then lv2 when it is not held) and the higher score first; then the late
-    ones the same way.  A creator the ledger says never again is ``out`` (rule ``ledger``).
+    ones the same way.  A creator the ledger says never again is ``out`` (rule ``ledger``).  ``named`` (find.named's
+    抖音号, casefold): sent first of all (in the order of the plans and of each plan), whatever the rules say; the ledger
+    keeps one out also when it writes her 抖音号 in another case.
     ``{"decisions": {抖音号: {...}}, "order": [抖音号, …]}``."""
     decisions: Dict[str, dict] = {}
     rows = []
+    never_fold = {str(a).casefold() for a in never} if named else set()
+    named_seen: set = set()                                  # (a named one written in two cases on two plans: one row)
     for rank, plan in enumerate(plans):
         for index, c in enumerate(plan.get("creators") or []):
             aweme = c.get("aweme_id") if isinstance(c, dict) else None
             if not isinstance(aweme, str) or not aweme or aweme in decisions:
                 continue
+            if aweme.casefold() in named:
+                if aweme.casefold() in named_seen:
+                    continue
+                named_seen.add(aweme.casefold())
             entry = {"plan_id": plan.get("plan_id"), "nickname": str(c.get("nickname") or ""), "level": c.get("level"),
                      "group": pick_group(c), "score": pick_score(c), "late": is_late(c, picks)}
-            if aweme in never:
+            is_named = aweme.casefold() in named
+            if is_named:
+                entry["named"] = True
+            if aweme in never or (is_named and aweme.casefold() in never_fold):
                 entry.update(decision="out", rule="ledger", why="台账里发过（或不知道发出去没有）：不再发")
             else:
-                decision, rule, why = decide(c, picks, portraits, drop_ids=drop_ids, asked_again=asked_again)
+                decision, rule, why = decide(c, picks, portraits, drop_ids=drop_ids, asked_again=asked_again, named=named)
                 entry.update(decision=decision, rule=rule, why=why)
             decisions[aweme] = entry
             rows.append((rank, index, aweme, entry))
@@ -2451,7 +2761,8 @@ def pick_day(plans: List[dict], never: set, picks: dict, portraits: Dict[str, di
     order = []
     for wanted in ("send", "late"):
         chosen = [r for r in rows if r[3]["decision"] == wanted]
-        chosen.sort(key=lambda r: (r[0], groups[r[3]["group"]], -r[3]["score"], r[1]))
+        # (the named ones first, as their plans list them: find.named's order; the others as make_only ordered them)
+        chosen.sort(key=lambda r: (False, r[0], r[1]) if r[3].get("named") else (True, r[0], groups[r[3]["group"]], -r[3]["score"], r[1]))
         order += [r[2] for r in chosen]
     return {"decisions": decisions, "order": order}
 
@@ -2652,6 +2963,7 @@ RATE_RETRY_ROOM_MIN = 30                                   # the retry only when
 LEDGER_BUSY_SEC = 60                                      # another run holds the ledger: looked at again this often
 WINDOW_MARGIN_SEC = 60                                     # a card leaves the rolling 24 h this long after its 24 hours
 REPORT_HELD_MAX = 6                                        # held creators named in the WeChat report
+REPORT_NAMED_MAX = 6                                       # find.named's ones not listed, named in the WeChat report
 
 
 def day_folder(cfg: dict) -> Path:
@@ -3007,6 +3319,7 @@ class DayRun:
             self.say(str(self.state["plan"]["failed"]))
             return
         paths = write_plan(plan, plans_dir)
+        remember_named(self.ledger.folder, plan)            # (find.named: only once the plan's file is there)
         if self.cfg["day"]["advance_pages"]:
             advance_queries(self.folder, queries)
         if pager is not None:                               # (only now: a list that failed or was stopped moves nothing on)
@@ -3021,6 +3334,8 @@ class DayRun:
             p = pager.summary()
             self.state["plan"]["dy_pages"] = {"budget": p["budget"], "read": p["read"], "next_group": p["next_group"],
                                               "stopped": (p["stopped"] or {}).get("group")}
+        if plan.get("named"):                               # find.named (2026-11-25): its line in the report
+            self.state["plan"]["named"] = plan["named"]
         self.save()
         self.say(f"清单 {plan['plan_id']}：{len(plan['creators'])} 位")
 
@@ -3029,7 +3344,8 @@ class DayRun:
         self.plans, problems = day_plans(self.cfg, self.folder, self.clock())
         asked = set(((self.state.get("brand_retry") or {}).get("asked")) or [])
         self.picked = pick_day(self.plans, self.ledger.never_again(), self.cfg["picks"], load_portraits(self.portraits_path),
-                               drop_ids=set(self.cfg["rules"]["drop_ids"]), asked_again=asked)
+                               drop_ids=set(self.cfg["rules"]["drop_ids"]), asked_again=asked,
+                               named=frozenset(a.casefold() for a in named_ids(self.cfg)))
         self.state["picks"] = self.picked["decisions"]
         self.state["plan_problems"] = problems
         self.state["plans_used"] = [p["plan_id"] for p in self.plans]
@@ -3241,6 +3557,8 @@ class DayRun:
                              + f"；下次从第 {dp.get('next_group')} 组起")
             for note in plan.get("notes") or []:
                 lines.append(f"  - {note}")
+            if plan.get("named"):                          # find.named（2026-11-25）
+                lines.append(f"- {named_line(plan['named'])}")
         else:
             lines.append(f"- 清单：{plan.get('failed') or '今天没出新清单'}")
         lines.append(f"- 一起挑的清单：{'、'.join(self.state.get('plans_used') or []) or '没有'}")
@@ -3282,6 +3600,8 @@ class DayRun:
         private_write(path, text)
         wechat = mask_awemes(self.wechat_text(counts, held, ended, plan), set(decisions) | self.ledger.never_again()
                              | set(self.state.get("tried") or {}))
+        if plan.get("named"):                              # (find.named's, in any case)
+            wechat = mask_ci(wechat, named_ids(self.cfg))
         same = [ended.get("why"), counts["today"], counts["left"]]
         if self.state.get("rate_retry"):                   # (the same stop again after the retry is another report)
             same += [ended.get("kind"), bool(ended.get("after_retry"))]
@@ -3340,6 +3660,13 @@ class DayRun:
         if dp:                                              # find.dy_page_budget 开着时（2026-11-23）
             lines.append(f"· 抖音搜索读了 {dp.get('read', 0)}/{dp.get('budget')} 页"
                          + (f"（第 {dp['stopped']} 组被限流，停在那里）" if dp.get("stopped") else ""))
+        named = plan.get("named") if plan.get("plan_id") else None
+        if named:                                           # find.named（2026-11-25）
+            out = named.get("out") or []
+            lines.append(f"· 点名 {named.get('asked', 0)} 位，进清单 {named.get('listed', 0)} 位"
+                         + (f"（{named['cut']}：这份清单只有点名的和已经读到的人）" if named.get("cut") else "")
+                         + ("；没进：" + "；".join(_named_item(x, cut=24) for x in out[:REPORT_NAMED_MAX]) if out else "")
+                         + (f"；另 {len(out) - REPORT_NAMED_MAX} 位见日报" if len(out) > REPORT_NAMED_MAX else ""))
         lines.append(f"· 挑人：发 {by['send']}、最后发 {by['late']}、等人定 {by['held']}、不发 {by['out']}"
                      + (f"（另 {counts['done']} 位发过）" if counts["done"] else ""))
         lines.append(f"· 今天发出 {t['sent']} 张：核实到了 {t['verified']}、没送到 {t['not_delivered']}、不知道 {t['unknown']}")
@@ -3609,9 +3936,11 @@ def main(argv: Optional[List[str]] = None, *, runner: Callable = subprocess.run,
             clis = Clis(cfg, private_dir(out_dir) / f"work-{moment.strftime('%Y%m%d-%H%M%S')}", runner=runner, stamp=ledger.folder / "last-request")
             plan = build_plan(cfg, clis, ledger, args.count, moment=moment)
             paths = write_plan(plan, out_dir)
+            remember_named(ledger.folder, plan)                  # (find.named: only once the plan's file is there)
             by_cat = {CATEGORY_NAMES[k]: sum(1 for c in plan["creators"] if c["category"] == k) for k in CATEGORY_ORDER}
             stdout.write(json.dumps({"plan_id": plan["plan_id"], "files": {k: str(v) for k, v in paths.items()}, "creators": len(plan["creators"]),
                                      "by_category": by_cat, "excluded": len(plan["excluded"]), "requests": plan["requests"],
+                                     **({"named": {k: plan["named"][k] for k in ("asked", "listed")}} if plan.get("named") else {}),
                                      **({"notes": plan["notes"]} if plan["notes"] else {}),
                                      "next": f"用户确认后：{tool_command()} run --config <配置> --plan {paths['json']} --confirm {plan['plan_id']}"},
                                     ensure_ascii=False, indent=1) + "\n")
