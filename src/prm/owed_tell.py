@@ -181,9 +181,18 @@ def quiet_end(window, now: float) -> float:
     return now + 3600
 
 
+# What follows once the samples have been sent is no promise of minutes (「单号一出来就发您」「寄出后把单号同步给您」:
+# the waybill may take a day, and the shipment is watched elsewhere): such a clause is left out before the words are read.
+_CLAUSE = re.compile(r"[，,。；;！!？?～~\n]+")
+_WAYBILL_LATER = re.compile(r"单号.{0,4}(?:出来|出了|下来|有了|生成).{0,10}(?:发|给|同步|告诉)"
+                            r"|(?:寄出|发出|发货|揽收|出库)(?:了|以)?后.{0,14}(?:发|给|同步|告诉)")
+
+
 def promise_words(text) -> bool:
-    """Do these words promise to come back (``_PROMISES``)?"""
-    return bool(_PROMISES.search(" ".join(str(text or "").split())))
+    """Do these words promise to come back (``_PROMISES``, read clause by clause)?  A clause that only says the waybill
+    follows once the samples have been sent (``_WAYBILL_LATER``) is none."""
+    return any(_PROMISES.search(" ".join(clause.split())) for clause in _CLAUSE.split(str(text or ""))
+               if clause.strip() and not _WAYBILL_LATER.search(clause))
 
 
 def answer_signs(text) -> bool:

@@ -142,9 +142,19 @@ def held(b):
 @pytest.mark.parametrize("text", [
     "好的稍等", "请稍候", HOLDING_TEXT, "收到～您说的我都记下啦，明早第一时间回复您哈～",
     "收到～您说的我都记下啦，稍后确认好第一时间回复您哈～", PROMISE, "这边核实下哈", "我问问仓库", "问一下老板再说",
-    "帮您查一下", "晚点告诉您", "一会儿给您回复", "确认好了马上发您", "等我确认", "我跟同事商量下"])
+    "帮您查一下", "晚点告诉您", "一会儿给您回复", "确认好了马上发您", "等我确认", "我跟同事商量下",
+    "发货的事稍等，我问一下同事", "单号我确认一下，稍后回您"])
 def test_words_that_promise_to_come_back(text):
     assert ot.promise_words(text)
+
+
+@pytest.mark.parametrize("text", [
+    "小美，这一包是 3 顶，另外 2 顶还在配货，单号一出来马上发您",
+    "另外一顶还在配货，单号出来第一时间发您", "样品今天安排寄出，寄出后第一时间把单号同步给您",
+    "样品发出后马上告诉您"])
+def test_the_waybill_that_follows_the_shipping_is_no_promise_of_minutes(text):
+    # (samples leave within the day or the next: twenty minutes later nobody is "waiting for us")
+    assert not ot.promise_words(text)
 
 
 @pytest.mark.parametrize("text", [
