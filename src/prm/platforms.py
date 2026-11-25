@@ -55,12 +55,16 @@ LINK = "{链接}"            # in a reply: the link the platform made, filled in
 # her sampled products are in it.  Only that shape fills them (``reply_fields``).
 CODE = "{口令}"
 COUNT = "{款数}"
+# 直播价券 (2026-11-25): with the coupons on, the 口令 shape also makes her plan's 买手专属券; {直播价} is the live price read
+# back from the coupon, only when her plan has one item (``_execute_coupons``: never a price nobody verified).
+LIVE = "{直播价}"
 PLAN_FROM_SAMPLES = "samples"      # xhs.direct_plan's ``items_from``: the products are hers by her sample orders
 _BRACED = re.compile(r"\{[^{}\s]{1,12}\}")
 # What a reply may name, per action: placeholder -> the field of the execution's ``created``
 # that replaces it after VERIFIED_SUCCESS.
 REPLY_FIELDS = {
-    "xhs.direct_plan": {"{计划名}": "plan_name", "{计划ID}": "group_id", CODE: "invite_code", COUNT: "item_count"},
+    "xhs.direct_plan": {"{计划名}": "plan_name", "{计划ID}": "group_id", CODE: "invite_code", COUNT: "item_count",
+                        LIVE: "live_price"},
     "xhs.channel_item": {"{渠道商品ID}": "item_id"},
     "dy.designated_commission": {},
     "dy.channel_goods": {LINK: "link", "{渠道品ID}": "channel_id"},
@@ -71,7 +75,8 @@ REPLY_FIELDS = {
 }
 PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道品 ID", "{渠道商品ID}": "小红书渠道商品 ID",
                       "{计划名}": "计划名", "{计划ID}": "计划 ID", "{寄样单号}": "聚水潭寄样单号",
-                      CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数"}
+                      CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数",
+                      LIVE: "读回核验过的直播价（元；她的计划只有一款时才有）"}
 
 PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭"}
 CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs"}
@@ -143,11 +148,12 @@ ACTIONS = {
         # ``items_from`` "samples" (the 口令 shape, ``plan_from_samples``): no item_id, the products are hers by her
         # 聚水潭 sample orders, the rate the cap unless given; required then only creator_platform_id (``check_action``)
         "platform": "xhs", "label": "小红书 · 定向计划（给达人专属佣金）",
-        "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("items_from",),
+        "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("items_from", "coupon_discount"),
         "link": False,
         "effect": "新建一个长期有效的定向计划：指定这位买手带这个商品，按这个佣金率结算（买手可见，对买手有约束力；停止后不能恢复）。"
                   "要口令时（items_from）商品由系统按她的小红书寄样单挑、全放进一个计划，执行后读出口令填进回复；"
-                  "她已经有在跑的计划包含这些商品时不新建，只读出它的口令",
+                  "她已经有在跑的计划包含这些商品时不新建，只读出它的口令。这台电脑开了直播价券时，同一次批准还给她计划里"
+                  "还没有券的每款建一张买手专属券（直播价，默认 9 折），已经有券的不动；每张都读回核验",
         "caveat": "",
     },
     "xhs.channel_item": {
@@ -225,7 +231,7 @@ PARAM_LABELS = {
     "shop": "发货店铺", "items": "寄样商品：SKU × 数量", "skus": "寄样 SKU × 数量", "creator_platform": "达人平台",
     "creator_uid": "达人 UID",
     "creator_account": "达人号码（抖音号 / 小红书号）", "receiver": "收货信息", "logistics": "快递",
-    "items_from": "商品",
+    "items_from": "商品", "coupon_discount": "直播价券的折扣",
     "waybills": "她寄回的运单号", "comments": "退样单备注（写进聚水潭）",
 }
 SHOPS = ("dy", "xhs")                                   # a sample order sends one of this Mac's two shops' products
@@ -285,6 +291,7 @@ ACTION_SCHEMA = {
                      "required": ["name", "phone", "province", "city", "address"], "additionalProperties": False},
         "logistics": {"type": "string"},
         "items_from": {"type": "string", "enum": [PLAN_FROM_SAMPLES]},
+        "coupon_discount": {"type": "string", "enum": ["9", "8.5"]},
         "waybills": {"type": "array", "items": {"type": "string"}},
         "comments": {"type": "string"},
         "note": {"type": "string"},
@@ -376,6 +383,10 @@ CHANNEL_FEATURE = f"dy.channel_goods:{CHANNEL_CONVENTION}"
 # ... and that it knows the 口令 shape of xhs.direct_plan (``items_from``, 2026-11-20): a worker puts none into a draft for
 # a bot that does not say so (an older bot refuses the action and keeps the reply with {口令} as a plain draft).
 PLAN_FEATURE = "xhs.direct_plan:2"
+# ... and that it knows the 口令's 直播价券 (2026-11-25: the run's ``coupons`` step, ``coupon_discount``, {直播价}, the record's
+# ``live_price``): a worker with the coupons on puts no 口令 into a draft for a bot that does not say so (an older bot
+# refuses such a preview whole, ``check_plan``, and would lose the draft), and previews none with coupons for it.
+PLAN_COUPON_FEATURE = "xhs.direct_plan:3"
 # ... and that it knows jst.return_order (退样单, 2026-11-20): a worker puts none into a draft for a bot that does not say
 # so (an older bot refuses the action and keeps the reply as a plain draft: her waybill would go unregistered); the
 # draft then waits for a person, the waybills in its reason.
@@ -491,6 +502,8 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         raise _err("not_in_catalog", f"商品 {out['item_id']} 不在{PLATFORMS[platform]}的商品目录里（kb/products.md），"
                                      "先在 Mac 上同步商品目录，或者换目录里的商品")
     if name == "xhs.direct_plan":
+        if raw.get("coupon_discount") not in (None, ""):
+            raise _err("bad_coupon", "直播价券只跟要口令的写法（items_from = \"samples\"）一起建：只给一款单独开的计划不建券")
         # A user id (24 characters) is used as it is; a 小红书号 or nickname is looked up in the preview.
         out["creator_platform_id"] = _free_text(raw["creator_platform_id"], "bad_creator",
                                                 "达人的小红书 userId、小红书号或昵称", 40)
@@ -638,7 +651,33 @@ def _sampled_plan(raw: dict, lim: dict) -> dict:
     if not (Decimal(0) < rate <= Decimal(80)):
         raise _err("bad_rate", f"小红书定向计划的佣金率要大于 0、最多 80（%），收到 {_plain(rate)}")
     _cap_rate(rate, lim)
-    return {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
+    out = {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
+    ratio = coupon_ratio_of(raw.get("coupon_discount"), lim)
+    if ratio != COUPON_DEFAULT:                 # (the default 9 折 is not written: the action stays as it was)
+        out["coupon_discount"] = ratio
+    return out
+
+
+def coupon_ratio_of(value, lim: Optional[dict] = None) -> str:
+    """A 口令's ``coupon_discount`` as the shop takes it: "9" (9 折, the default: also when not given) or "8.5"; anything
+    else, a lower one above all, is refused (``bad_coupon``), and so is one below the Mac's ``min_price_ratio`` (the floor
+    the other prices are held to: ``over_limit``)."""
+    if value in (None, ""):
+        return COUPON_DEFAULT
+    text = str(value).strip().rstrip("折").strip() if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+    try:
+        number = Decimal(text)
+    except (InvalidOperation, ValueError):
+        number = None
+    ratio = next((k for k, v in COUPON_RATIOS.items() if number is not None and number.is_finite()
+                  and number == Decimal(k)), None)
+    if ratio is None:
+        raise _err("bad_coupon", f"直播价券只能 9 折（默认，不用写）或 8.5 折（coupon_discount = \"8.5\"，老板或运营明说的才用），"
+                                 f"收到 {_clip(value, 20)}；比 8.5 折更低的不做")
+    floor = Decimal(str((lim or DEFAULT_LIMITS)["min_price_ratio"]))
+    if COUPON_RATIOS[ratio] < floor:
+        raise _err("over_limit", f"{ratio} 折的直播价低于这台电脑设的最低价比例 {_plain(floor)}（min_price_ratio），不能用")
+    return ratio
 
 
 def _return_order(raw: dict) -> dict:
@@ -991,35 +1030,63 @@ def catalog_item(catalog: Optional[dict], platform: str, item_id: str) -> Option
 QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan")
 
 
-def reply_fields(action) -> dict:
+def reply_fields(action, run=None) -> dict:
     """The placeholders a reply with this action may say (``REPLY_FIELDS``; ``action`` the action or its name):
-    {口令} and {款数} only with xhs.direct_plan's 口令 shape (``plan_from_samples``: nothing else reads a code back)."""
+    {口令}, {款数} and {直播价} only with xhs.direct_plan's 口令 shape (``plan_from_samples``: nothing else reads a code or
+    a coupon back); with ``run`` (the preview's: what an approval runs) {直播价} only when it makes the coupons."""
     name = action.get("action") if isinstance(action, dict) else action
     fields = dict(REPLY_FIELDS.get(name, {}))
     if name == "xhs.direct_plan" and not plan_from_samples(action):
-        for key in (CODE, COUNT):
+        for key in (CODE, COUNT, LIVE):
             fields.pop(key, None)
+    if isinstance(run, dict) and not coupon_run(run):
+        fields.pop(LIVE, None)
     return fields
 
 
-def reply_problems(text: str, action: Optional[dict]) -> list:
+def coupon_run(run) -> bool:
+    """Does this approval (a preview's ``run``) make the 口令's 直播价券 (its ``coupons`` step)?"""
+    return isinstance(run, dict) and "coupons" in (run.get("steps") or ())
+
+
+def repair_run(run) -> bool:
+    """Is this the 口令's repair (``("code", "coupons")``: her plan is there, only its missing coupons are made): its reply
+    needs no {口令} (she has it; she asked for the live price)."""
+    return isinstance(run, dict) and list(run.get("steps") or ()) == ["code", "coupons"]
+
+
+def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     """Why this reply cannot go with this action ([] = it can): it says something (a
     ``QUIET_ACTIONS`` one may be empty, never the 口令 shape), its placeholders are the action's own
-    (``reply_fields``), and the 口令 shape's says {口令} (the code is what she asked for)."""
+    (``reply_fields``; with ``run``, the approval's: {直播价} only when it makes the coupons), and the 口令 shape's says
+    {口令} (the code is what she asked for) unless the approval is the coupons' repair (``repair_run``)."""
     text = str(text or "")
     out = []
     name = (action or {}).get("action")
     sampled = plan_from_samples(action)
     if not text.strip() and (name not in QUIET_ACTIONS or sampled):
         out.append("回复是空的：执行成功以后要发给达人的话要写上")
-    fields = reply_fields(action or name)
+    fields = reply_fields(action or name, run)
     others = sorted({m.group(0) for m in _BRACED.finditer(text)} - set(fields))
     if others:
         allowed = "、".join(fields) or "没有"
-        out.append(f"回复里有{label(name)}用不了的占位符：{'、'.join(others)}（能用的：{allowed}）")
-    if sampled and text.strip() and CODE not in text:
+        why = ("（这一份不建直播价券：{直播价} 没有值）" if LIVE in others and sampled else "")
+        out.append(f"回复里有{label(name)}用不了的占位符：{'、'.join(others)}（能用的：{allowed}）{why}")
+    if sampled and text.strip() and CODE not in text and not repair_run(run):
         out.append(f"回复里要有 {CODE}：执行成功以后系统把读到的口令填进去发给她（比如「老师，口令是 {CODE}，{COUNT} 款都加进去了～」）")
+    count = coupon_count(run)
+    if sampled and LIVE in text and count is not None and count != 1:
+        out.append(f"她的计划有 {count} 款：{LIVE} 只有一款时才有值（几款的直播价不一样），回复里改成不带价格的话，"
+                   "比如「直播价都设好啦」")
     return out
+
+
+def coupon_count(run) -> Optional[int]:
+    """How many items of her plan an approval's 直播价券 are about (made, there, not made), or None (it has none)."""
+    spec = run.get("coupons") if coupon_run(run) and isinstance(run.get("coupons"), dict) else None
+    if spec is None:
+        return None
+    return sum(len(spec.get(k) or []) for k in ("make", "have", "skip"))
 
 
 def fill_reply(text: str, action: dict, created: Optional[dict]) -> tuple:
@@ -1083,6 +1150,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             value = f"{PLATFORMS.get(value, value)}（{value}）"
         elif key == "items_from":
             value = "系统按她的小红书寄样单挑（她拿过的每一款，预览里列出来），全放进一个计划"
+        elif key == "coupon_discount":
+            value = f"{value} 折（直播价券；平常是 9 折）"
         out.append({"label": PARAM_LABELS.get(key, key), "value": str(value)})
     if action.get("action") == "dy.channel_goods":        # what the shop's way fills in (the preview has the numbers)
         if "price" not in action:
@@ -1171,7 +1240,11 @@ def config(settings: dict) -> dict:
          "limits": {…}, "env": {…}, "dy_expect_shop_id": "…", "dy_invite_phone": "…", "dy_invite_wechat": "…",
          "tb_shop": "…",
          "jst_expect_uid": "…", "jst_shops": {"dy": "…", "xhs": "…"}, "jst_logistics": ["SF", …],
-         "preview_timeout_sec": 300, "execute_timeout_sec": 900}
+         "xhs_plan_coupons": False, "preview_timeout_sec": 300, "execute_timeout_sec": 900}
+
+    ``xhs_plan_coupons`` (default off; only a JSON ``true`` turns it on): the 口令 shape of xhs.direct_plan also makes
+    her plan's 直播价券 (``_coupon_spec`` / ``_execute_coupons``); off, it is the 口令 as before 2026-11-25, and an
+    approval made with coupons is not run (switched off since its preview).
 
     聚水潭 (jst): several people send samples from one company account, each with a sub-account
     of their own and their own shops; ``jst_shops`` are this Mac's (聚水潭's shop ids, not the
@@ -1186,6 +1259,7 @@ def config(settings: dict) -> dict:
            "dy_expect_shop_id": "", "dy_invite_phone": "", "dy_invite_wechat": "", "dy_invite_invalid": [],
            "dy_invite_ledger": "",
            "tb_shop": "", "jst_expect_uid": "", "jst_shops": {}, "jst_logistics": [],
+           "xhs_plan_coupons": raw.get("xhs_plan_coupons") is True,      # 口令's 直播价券 (2026-11-25): only a plain true
            "preview_timeout_sec": PREVIEW_TIMEOUT_SEC, "execute_timeout_sec": EXECUTE_TIMEOUT_SEC}
     for key in ("preview_timeout_sec", "execute_timeout_sec"):
         value = raw.get(key)
@@ -2606,8 +2680,10 @@ def covered_of(value, action: Optional[dict] = None) -> Optional[dict]:
 # What an approval may run, per action (the preview picks one and hands it back as ``run``).
 PLANS = {
     # ("create", "code") / ("code",): the 口令 shape (``plan_from_samples``) — a new plan with all her sampled products
-    # and its invite code read back, or only the code of the running plan she has already (nothing written)
-    "xhs.direct_plan": (("create",), ("create", "code"), ("code",)),
+    # and its invite code read back, or only the code of the running plan she has already (nothing written); with
+    # "coupons" (2026-11-25, ``platforms.xhs_plan_coupons``): then the 直播价券 of every item of her plan that has none
+    # (``("code", "coupons")`` is also the repair: she says the live price is missing)
+    "xhs.direct_plan": (("create",), ("create", "code"), ("code",), ("create", "code", "coupons"), ("code", "coupons")),
     "xhs.channel_item": (("create",),),
     "dy.designated_commission": (("designated",), ("promotion", "designated")),
     "dy.channel_goods": (("create", "bind"),),
@@ -2724,9 +2800,11 @@ def check_plan(action: dict, plan) -> dict:
         out["buyer_id"] = _text_id(plan.get("buyer_id"), _HEX24, "bad_plan", "买手 userId")
         out["name"] = _plan_name(plan.get("name"))
         if plan_from_samples(action):
-            out["items"] = _plan_items(plan.get("items"), action, made=steps == ("create", "code"))
-            if steps == ("code",):
+            out["items"] = _plan_items(plan.get("items"), action, made=steps[0] == "create")
+            if steps[0] == "code":
                 out["group_id"] = _text_id(plan.get("group_id"), _HEX24, "bad_plan", "计划 ID")
+            if "coupons" in steps:
+                out["coupons"] = _coupon_plan(plan.get("coupons"), action, out["items"], made=steps[0] == "create")
     elif action["action"] == "tb.campaign":
         out["name"] = _tb_name(plan.get("name"))
     elif action["action"] == "dy.creator_invite":
@@ -3049,6 +3127,8 @@ def check_record(value) -> dict:
         created["invite_code"] = str(created_in["invite_code"])
     if re.fullmatch(r"[1-9]\d{0,2}", str(created_in.get("item_count") or "")):
         created["item_count"] = str(created_in["item_count"])
+    if _LIVE_PRICE.match(str(created_in.get("live_price") or "")):           # {直播价}: read back from her coupon
+        created["live_price"] = str(created_in["live_price"])
     if isinstance(created_in.get("strategy_ids"), list):
         created["strategy_ids"] = [_clip(s, 40) for s in created_in["strategy_ids"][:10]]
     returns = [n.strip() for n in str(created_in.get("return_order_no") or "").split("、")]     # 退样单
@@ -3376,6 +3456,13 @@ XHS_STEPS = {
     "plan_items": "千帆 · 她已有的定向计划里有哪些商品（只读）",
     "recheck": "千帆 · 建之前再看一次她有没有在跑的定向计划（只读）",
     "code": "千帆 · 读出定向计划的口令（只读，不写平台）",
+    # the 口令's 直播价券 (2026-11-25, ``_coupon_spec`` / ``_execute_coupons``)
+    "coupon_setting": "这台电脑 · 直播价券（买手专属券）",
+    "coupon_prices": "千帆 · 读每款现在的售价（只读，算直播价券）",
+    "coupon_list": "千帆 · 读她已有的买手专属券（只读）",
+    "coupon_read": "千帆 · 建券之前再读一次：计划里每款的券数、售价、她的券（只读）",
+    "coupons": "千帆 · 给她计划里没有券的每款建买手专属券（每款一条，只发一次）",
+    "coupon_check": "千帆 · 读回：计划里每款的券数、她的券（只读）",
 }
 _LOGIN_CODES = ("NOT_LOGGED_IN", "SESSION_EXPIRED", "AUTH_REQUIRED")
 _WALL_CODES = ("RISK_CONTROL",)
@@ -3785,7 +3872,8 @@ def _her_live(groups: list, buyer_id: str) -> list:
 
 def _plan_items_read(cfg: dict, run_one, block: dict, group: dict) -> Optional[dict]:
     """One plan group's products (`xhs direct-plans --group-id …`, read-only, no --raw: neither its buyers nor its
-    口令): ``{"items": {item id: rate percent text}, "has_code"}`` of the rows not removed; None when not read."""
+    口令): ``{"items": {item id: rate percent text}, "rows": {item id: row (``_plan_rows``: its plan id and coupons)},
+    "has_code"}`` of the rows not removed; None when not read."""
     run = run_one([cfg["node"], CLI_FILES["xhs"], "direct-plans", f"--group-id={group['id']}"], "xhs", False)
     data = parse_json(run.stdout)
     rec = _step("plan_items", XHS_STEPS["plan_items"], run, False)
@@ -3797,13 +3885,29 @@ def _plan_items_read(cfg: dict, run_one, block: dict, group: dict) -> Optional[d
         rec["problems"].append(f"她已有的定向计划「{group['name']}」的商品没读成：" +
                                (_exit_problem(run) if failed else "读到的不是这个计划"))
         return None
-    items = {}
-    for row in data.get("items") if isinstance(data.get("items"), list) else []:
-        if (isinstance(row, dict) and _XHS_ID.match(str(row.get("itemId") or ""))
-                and row.get("status") != PLAN_DELETED_ITEM):
-            items[str(row["itemId"])] = str(row.get("ratePercent") or "")
+    rows = _plan_rows(data)
     rec["verdict"] = "ready"
-    return {"items": items, "has_code": head.get("hasInviteCode") is not False}
+    return {"items": {item: row["rate"] for item, row in rows.items()}, "rows": rows,
+            "has_code": head.get("hasInviteCode") is not False}
+
+
+def _plan_rows(data) -> dict:
+    """The item rows of a `direct-plans --group-id …` answer not removed: ``{item id: {"rate", "plan_id", "coupons",
+    "known"}}`` in its order: ``plan_id`` the item's own plan id inside the group (what a coupon binds to; "" when it
+    is not one), ``coupons`` how many coupons the item has there (``coupons`` null: none), ``known`` False when the row
+    says nothing of them (no ``coupons`` key: a CLI from before it; such an item gets no coupon, it may have one)."""
+    out: dict = {}
+    for row in data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), list) else []:
+        if (not isinstance(row, dict) or not _XHS_ID.match(str(row.get("itemId") or ""))
+                or row.get("status") == PLAN_DELETED_ITEM):
+            continue
+        count = row.get("coupons")
+        known = "coupons" in row and (count is None or (_is_int(count) and count >= 0) or isinstance(count, list))
+        out[str(row["itemId"])] = {
+            "rate": str(row.get("ratePercent") or ""),
+            "plan_id": str(row.get("planId")) if _PLAN_ROW_ID.match(str(row.get("planId") or "")) else "",
+            "coupons": (len(count) if isinstance(count, list) else count or 0) if known else None, "known": known}
+    return out
 
 
 def _rate_text(value, fallback: str) -> str:
@@ -3829,6 +3933,9 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     what the worker's comparison sheet shows (the bot never keeps it)."""
     who = action["creator_platform_id"]
     tail, rate = who[-4:], action["commission_rate"]
+    coupons = _coupon_mode(action, cfg, context, block)     # (the 直播价券: on, off, or a reason it stops here)
+    if coupons is None:
+        return
     orders = _her_samples(cfg, run_one, who, block)
     if orders is None:
         return
@@ -3869,7 +3976,8 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     mine = [p["item_id"] for p in products]
     hers = _her_live(groups, buyer["id"])
     if hers:
-        _existing_plan(action, cfg, run_one, block, buyer, hers, products, sheet)
+        _existing_plan(action, cfg, run_one, block, buyer, hers, products, sheet,
+                       coupons={**context, "on": coupons == "on", "tail": tail})
         return
     name = sampled_plan_name(buyer["nick"], len(products), rate, {g["name"] for g in groups},
                              fallback=_system_plan_name(context))
@@ -3879,13 +3987,23 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     block["facts"].append(_fact("口令", f"她还没有在跑的定向计划：新建「{name}」（长期有效，{len(mine)} 款，每款 {rate}%），"
                                        "执行成功后读出它的口令填进回复"))
     block["facts"].extend(_product_fact(n, p, rate) for n, p in enumerate(products, 1))
+    if coupons == "on":                           # her new plan's 直播价券: every item of it, none there yet
+        spec = _coupon_spec(action, cfg, run_one, block, buyer, tail, [(p["item_id"], p["title"]) for p in products],
+                            None, context)
+        if spec is None:
+            return
+        plan["steps"].append("coupons")
+        plan["coupons"] = spec
     _xhs_dry_run(action, cfg, run_one, block, plan)
 
 
 def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, hers: list, products: list,
-                   sheet: dict) -> None:
+                   sheet: dict, coupons: Optional[dict] = None) -> None:
     """She has running plans: the newest one that holds every product of hers and has a 口令 is the action (run
-    ("code",): its 口令 read when approved, nothing written); none such: blocked, saying which products each lacks."""
+    ("code",): its 口令 read when approved, nothing written); none such: blocked, saying which products each lacks.
+    ``coupons`` (the preview's context, ``on`` with the 直播价券, ``tail`` her number's last four): run ("code",
+    "coupons"), the coupons every item of that plan lacks (``_coupon_spec``: an item that has one is left alone)."""
+    coupons = coupons or {}
     mine = [p["item_id"] for p in products]
     if len(hers) > PLAN_READ_MAX:
         rec = _note_step("plan_items")
@@ -3909,8 +4027,17 @@ def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, h
                 row["rate"] = rates.get(row["item_id"]) or "?"
             block["facts"].append(_fact("口令", f"她已经有在跑的定向计划「{group['name']}」（{PLAN_LIVE[group['status']]}，"
                                                f"{len(got['items'])} 款，含她寄样拿过的全部 {len(mine)} 款）：不新建，"
-                                               "执行时只读出它的口令填进回复（不写平台）"))
+                                               "执行时只读出它的口令填进回复" + ("" if coupons.get("on") else "（不写平台）")))
             block["facts"].extend(_product_fact(n, p, rates.get(p["item_id"]) or "?") for n, p in enumerate(products, 1))
+            if coupons.get("on"):                 # her plan's 直播价券: every item of it that has none
+                titles = {p["item_id"]: p["title"] for p in products}
+                spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
+                                    [(item, titles.get(item, "")) for item in got["rows"]], got["rows"], coupons)
+                if spec is None:
+                    block["run"] = {}
+                    return
+                block["run"]["steps"].append("coupons")
+                block["run"]["coupons"] = spec
             return
     rec = block["steps"][-1]
     rec["verdict"] = "blocked"
@@ -3984,9 +4111,20 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
     """The 口令, approved.  ("create", "code"): the shop's plans read once more first (``recheck``: one that designates
     her now, made by hand since the preview, or not knowing: nothing is written, NOT_RUN), then the one create with
     every product, then its 口令 read back (``_read_code``: none read is not a success: PARTIAL, the plan's id kept so
-    nobody makes a second one).  ("code",): only her running plan's 口令 (nothing written)."""
-    if plan["steps"] == ["code"]:
+    nobody makes a second one).  ("code",): only her running plan's 口令 (nothing written).  With "coupons" (the
+    直播价券, 2026-11-25): once the 口令 is read, the coupons (``_execute_coupons``); not at all while this Mac's switch
+    (``xhs_plan_coupons``) is off now: NOT_RUN, nothing written."""
+    coupons = "coupons" in plan["steps"]
+    if coupons and not cfg.get("xhs_plan_coupons"):
+        record["problems"].append("没有执行：这一份批准里带着直播价券，可这台电脑的直播价券开关（config.json 的 platforms."
+                                  "xhs_plan_coupons）现在关着，平台没有动；要建券就打开它，不要就点「重新预览」（预览会不带券）")
+        return
+    if plan["steps"][0] == "code":
         _read_code(cfg, run_one, record, plan["group_id"], plan, existing=True)
+        if coupons and record["steps"][-1].get("outcome") in _DONE:
+            _execute_coupons(cfg, plan, run_one, record, plan["group_id"])
+        elif coupons:
+            record["problems"].append(NO_COUPONS_YET)
         return
     groups = _plan_groups(cfg, run_one, record, "recheck")
     if groups is None:
@@ -4009,6 +4147,10 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
         record["problems"].append("计划建好了，但没读回它的 ID：口令读不了，请到千帆「定向计划」里找到它，把口令复制给她")
         return
     _read_code(cfg, run_one, record, record["created"]["group_id"], plan, existing=False)
+    if coupons and record["steps"][-1].get("outcome") in _DONE:
+        _execute_coupons(cfg, plan, run_one, record, record["created"]["group_id"])
+    elif coupons:
+        record["problems"].append(NO_COUPONS_YET)
 
 
 def without_code(record):
@@ -4043,6 +4185,729 @@ def _plan_items(value, action: dict, made: bool) -> list:
             row["rate"] = _plain(rate)
         out.append(row)
     return out
+
+
+# ── 小红书 直播价券 (2026-11-25): the 口令's 买手专属券 ─────────────────────────────────────────────────────────
+# On 小红书 a creator's 直播价 is a 买手专属券: an exclusive coupon bound to one item of her 定向计划 (the boss's own plans
+# carry one per item, 9 折 as a rule; the 口令 made none until 2026-11-25, and a creator on her live day found the live
+# price missing).  With this Mac's ``xhs_plan_coupons`` on and a bot that knows it (the worker says so: the preview's
+# context ``coupons``), the 口令's preview also plans one coupon for every item of her plan that has none
+# (``_coupon_spec``): 满 <price> 减 <price − live>, live = floor(price 元 × 0.9) (8.5 折 only when the action says so:
+# ``coupon_discount``), on the item's lowest SKU price, from today 00:00 Beijing time to the same day a year later,
+# unlimited, channel 57; an item that has one is left alone (never a second one), one whose price cannot be read or that
+# cannot be bought gets none (said, the others go on).  The same approval runs it once the 口令 is read
+# (``_execute_coupons``): each create sent once (`xhs api … batch-create-coupons --execute`), never again; whatever its
+# answer, the coupons are read back (her plan's coupon counts and `xhs coupons --channel=57 --name=…`), and that read
+# decides each item (the page once answered HTTP 500 「batchBindCoupons timeout」 while the coupon was made, 2026-11-17).
+# A price is said to her ({直播价}) only as that read shows it, and only when her plan has one item.
+
+COUPON_CHANNEL = 57                 # 买手专属券's promotion channel
+COUPON_TYPE = 200
+COUPON_PATH = "/api/edith/distribution/plans/batch-create-coupons"
+COUPON_DEFAULT = "9"
+COUPON_RATIOS = {"9": Decimal("0.9"), "8.5": Decimal("0.85")}     # the shop's: 9 折, 8.5 折 when asked; nothing lower
+COUPON_LIVE_STATUS = 2              # basic_info.display_status 领取中
+COUPON_NICK_MAX = 10                # UTF-16 units of her nickname in a coupon's names
+COUPON_SHORT_MAX = 6                # ... of an item's short name in it (its id's last four more when two share one)
+COUPON_READBACK_GAP_SEC = 4.0       # after the creates, before the read-back
+COUPON_WINDOW_SLACK_SEC = 86400     # a read-back time this close to the one sent counts as it
+# A coupon step's outcomes that leave a coupon not known (it may be there): a later approval checks first (the bot).
+COUPON_UNSURE = ("INDETERMINATE", "UNKNOWN", "ACCEPTED_UNVERIFIED", "CHANGED_WITH_SIDE_EFFECT", "OBSERVED_DESIRED_STATE")
+COUPON_OLD_BOT = "这台电脑开了直播价券，但这次预览没确认 Windows 上的机器人认得它（机器人旧，或者问不到）"
+NO_COUPONS_YET = "直播价券没有动：口令没读成，先不建券"
+_PLAN_ROW_ID = re.compile(r"^[0-9A-Za-z_-]{1,64}$")          # an item's own plan id inside a group (planId)
+_LIVE_PRICE = re.compile(r"^[1-9]\d{0,6}(?:\.\d{1,2})?$")     # {直播价} as the record carries it (元)
+# The kinds of the shop's products a short name is made of (the first one in the title; else the title's start).
+_HAT_WORDS = ("贝雷帽", "药盒帽", "渔夫帽", "棒球帽", "鸭舌帽", "报童帽", "八角帽", "礼帽", "盆帽", "针织帽", "毛线帽",
+              "毛呢帽", "草帽", "遮阳帽", "空顶帽", "护耳帽", "雷锋帽", "毡帽", "爵士帽", "牛仔帽", "水桶帽", "堆堆帽",
+              "头巾", "发箍", "围巾")
+
+
+def coupon_window(now: float) -> tuple:
+    """``(start, end)`` in seconds of a coupon made at ``now``: today 00:00 Beijing time, and the same day a year later
+    00:00 (a 29 February: the 28th)."""
+    day = datetime.fromtimestamp(float(now), _BEIJING).date()
+    start = datetime(day.year, day.month, day.day, tzinfo=_BEIJING)
+    try:
+        end = start.replace(year=day.year + 1)
+    except ValueError:
+        end = start.replace(year=day.year + 1, day=28)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+def coupon_amounts(price, ratio: str) -> Optional[tuple]:
+    """``(threshold, discount, live)`` in 分 of a coupon on a price of ``price`` 分 at ``ratio`` ("9" / "8.5" 折): live =
+    floor(price 元 × 0.9) whole 元, discount = price − live, threshold = the price (39900 → 满 39900 减 4000, live 35900).
+    None when it makes no coupon (no price, a live price under 1 元, nothing off)."""
+    if not _is_int(price) or price <= 0 or ratio not in COUPON_RATIOS:
+        return None
+    live = int((Decimal(price) / 100 * COUPON_RATIOS[ratio]).to_integral_value(rounding=ROUND_FLOOR)) * 100
+    if live < 100 or live >= price:
+        return None
+    return price, price - live, live
+
+
+def _fen_text(fen) -> str:
+    """分 as 元 for a person: 39900 → "399", 39950 → "399.50"."""
+    if not _is_int(fen):
+        return "?"
+    return str(fen // 100) if fen % 100 == 0 else format(Decimal(fen) / 100, ".2f")
+
+
+def _cut_u16(text: str, limit: int) -> str:
+    out, used = "", 0
+    for ch in text:
+        if used + _u16(ch) > limit:
+            break
+        out, used = out + ch, used + _u16(ch)
+    return out
+
+
+def coupon_nick(nick, fallback: str = "") -> str:
+    """Her nickname as a coupon's names carry it: without spaces, control and format characters, braces, quotes, angle
+    brackets and 「-」 (the names' separator), cut to COUPON_NICK_MAX UTF-16 units; ``fallback`` when nothing is left.
+    Running it again changes nothing (the bot checks an approval's nickname so)."""
+    text = "".join(ch for ch in str(nick or "") if not (ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+                                                         or ch in "{}-\"'“”‘’<>《》〈〉"))
+    return _cut_u16(text, COUPON_NICK_MAX) or fallback
+
+
+def coupon_short(title, item_id: str) -> str:
+    """A short name of an item for its coupon's name: the first kind of hat (``_HAT_WORDS``) its title says, else the
+    title's first four letters (brackets and what is in them left out), else 「商品」 and its id's last four; letters,
+    digits and Han characters only."""
+    text = re.sub(r"【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)", "", str(title or ""))
+    hits = [(text.find(w), -len(w), w) for w in _HAT_WORDS if w in text]
+    if hits:
+        return min(hits)[2]
+    return _cut_u16("".join(ch for ch in text if ch.isalnum()), 4) or f"商品{str(item_id)[-4:]}"
+
+
+def coupon_names(nick: str, items: list, ratio: str) -> dict:
+    """``{item id: name}`` of her coupons, 「<昵称>-<短名>-9折」 (``items``: ``(item id, title)``); two items with one short
+    name each get their id's last four after it."""
+    shorts = {item: coupon_short(title, item) for item, title in items}
+    seen: dict = {}
+    for short in shorts.values():
+        seen[short] = seen.get(short, 0) + 1
+    return {item: f"{nick}-{short + item[-4:] if seen[short] > 1 else short}-{ratio}折" for item, short in shorts.items()}
+
+
+def coupon_body(spec: dict, entry: dict, plan_id: str) -> dict:
+    """The body of one batch-create-coupons request: her coupon on one item of her plan (``plan_id``: the item's own
+    plan id there), as the page sends it."""
+    return {"coupons": [{
+        "coupon_type": COUPON_TYPE, "seller_member_ship_levels": [1], "coupon_name": f"{spec['nick']}专属券",
+        "name": entry["name"], "channel": COUPON_CHANNEL,
+        "use_time_config": {"type": 1, "start_ts": spec["start"], "end_ts": spec["end"]},
+        "grads": [{"threshold": entry["price"], "discount": entry["discount"]}],
+        "limit": [{"op": "IN", "type": 11, "values": [entry["item_id"]]}],
+        "amount_config": {"amount": 0, "user_amount": 0, "user_day_amount": 0},
+        "claim_start_ts": spec["start"], "claim_end_ts": spec["end"]}],
+        "target_id": entry["item_id"], "distribution_plan_id": plan_id}
+
+
+def _coupon_mode(action: dict, cfg: dict, context: dict, block: dict) -> Optional[str]:
+    """Does this 口令's preview plan the 直播价券: "on" (the Mac's ``xhs_plan_coupons`` and the context's ``coupons``: the
+    worker heard the bot knows them), "off" (one fact when the switch is on and the bot not known to), or None: the
+    action asks for 8.5 折 coupons that this preview does not make (blocked, said)."""
+    if cfg.get("xhs_plan_coupons") and (context or {}).get("coupons") is True:
+        return "on"
+    why = COUPON_OLD_BOT if cfg.get("xhs_plan_coupons") else ""
+    if action.get("coupon_discount"):
+        step = _note_step("coupon_setting")
+        step["verdict"] = "blocked"
+        step["problems"].append(f"这一份要 {action['coupon_discount']} 折的直播价券，"
+                                + (why or "这台电脑没开直播价券（config.json 的 platforms.xhs_plan_coupons）")
+                                + "：不建；请运营在千帆手动建券，或者开了以后点「重新预览」")
+        block["steps"].append(step)
+        return None
+    if why:
+        block["facts"].append(_fact("直播价券", why + "：这一份只读口令、不建券（更新机器人以后点「重新预览」）"))
+    return "off"
+
+
+def _note_run(step: dict, run: CliRun) -> None:
+    """One more command of a step that runs several (the 直播价券's reads): its command line after the others, its exit
+    code when the ones before ended 0, the seconds added."""
+    command = _masked(run.command())
+    step["command"] = _clip(f"{step['command']} ； {command}" if step["command"] else command, 1000)
+    if step["exit_code"] in (None, 0):
+        step["exit_code"] = run.exit_code
+    step["seconds"] = round(float(step["seconds"] or 0) + float(run.seconds or 0), 1)
+
+
+def _read_failed(step: dict, run: CliRun, data, what: str) -> None:
+    step["verdict"] = _EXIT_VERDICT.get(run.exit_code) or _code_verdict(_code_of(data, run.stderr)) or "error"
+    step["outcome"] = "FAILED"
+    failed = run.exit_code or run.error or run.stopped
+    step["problems"].append(f"{what}：" + (_exit_problem(run) if failed else "命令没有输出能用的结果"))
+
+
+def _int_of(value) -> Optional[int]:
+    if _is_int(value):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d{1,15}", value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _item_entries(data, ids: list) -> dict:
+    """``xhs item --item-id=a,b --raw``'s answer, by item: ``{id: {"min", "max" (分), "buyable", "title"}}``; an entry
+    whose id is not asked for, or a second one of an id (``"twice"``), gives no price."""
+    entries = []
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        entries = next((data[k] for k in ("items", "results", "data") if isinstance(data.get(k), list)),
+                       [data] if isinstance(data.get("item"), dict) else [])
+    out: dict = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item = entry.get("item") if isinstance(entry.get("item"), dict) else entry
+        ident = next((str(v) for v in (item.get("id"), item.get("item_id"), item.get("itemId"), entry.get("itemId"),
+                                       entry.get("item_id"), entry.get("id")) if v not in (None, "")), "")
+        if not ident and len(ids) == 1 and len(entries) == 1:
+            ident = ids[0]
+        if ident not in ids:
+            continue
+        if ident in out:
+            out[ident] = {"min": None, "max": None, "buyable": None, "title": "", "twice": True}
+            continue
+        low, high = _int_of(item.get("min_price")), _int_of(item.get("max_price"))
+        low = low if low is not None and low > 0 else None
+        out[ident] = {"min": low, "max": high if high is not None and low is not None and high >= low else low,
+                      "buyable": item.get("buyable") if isinstance(item.get("buyable"), bool) else None,
+                      "title": _clip(item.get("name") or item.get("title") or "", 60)}
+    return out
+
+
+def _coupon_prices(cfg: dict, run_one, step: dict, ids: list) -> Optional[dict]:
+    """The prices of these items now (`xhs item --item-id=a,b --raw`, read only), run as part of ``step``
+    (``_item_entries``); None when it could not be read (``step`` says why)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "item", "--item-id=" + ",".join(ids), "--raw"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    if run.exit_code != 0 or run.error or run.stopped or data is None:
+        _read_failed(step, run, data, "每款的售价没读成")
+        return None
+    return _item_entries(data, ids)
+
+
+def _coupon_view(raw: dict) -> dict:
+    """One coupon of `xhs coupons --raw`, as it is checked: its template id, names, status, threshold and discount (分),
+    claim and use windows (seconds), stock (-1 unlimited), channel, the items it is for."""
+    basic = raw.get("basic_info") if isinstance(raw.get("basic_info"), dict) else {}
+    money = raw.get("discount_info") if isinstance(raw.get("discount_info"), dict) else {}
+    limit = (raw.get("use_limit") or {}).get("product_use_limit") if isinstance(raw.get("use_limit"), dict) else None
+    items = (limit or {}).get("item_id") if isinstance(limit, dict) else None
+    items = [str(i) for i in items] if isinstance(items, list) else [str(items)] if items not in (None, "") else []
+    claim = basic.get("claim_time_config") if isinstance(basic.get("claim_time_config"), dict) else {}
+    use = basic.get("use_time_config") if isinstance(basic.get("use_time_config"), dict) else {}
+    amount = ((raw.get("claim_limit") or {}).get("claim_amount_info") or {}) if isinstance(raw.get("claim_limit"), dict) else {}
+    return {"id": _clip(basic.get("template_id") or "", 40),
+            "names": {str(basic.get(k) or "") for k in ("template_name", "activity_name")} - {""},
+            "status": _int_of(basic.get("display_status")),
+            "threshold": _int_of(money.get("threshold_amount_fen")), "discount": _int_of(money.get("discount_amount_fen")),
+            "claim": (_int_of(claim.get("claim_start_ts_second")), _int_of(claim.get("claim_end_ts_second"))),
+            "use": (_int_of(use.get("use_start_ts_second")), _int_of(use.get("use_end_ts_second"))),
+            "stock": _int_of(amount.get("total_stock")) if isinstance(amount, dict) else None,
+            "channel": basic.get("promotion_channel"), "items": items}
+
+
+def _coupon_listing(cfg: dict, run_one, step: dict, coupon_name: str) -> Optional[list]:
+    """Her 买手专属券 (`xhs coupons --channel=57 --name=<昵称>专属券 --raw`, read only), as ``_coupon_view``s, run as part of
+    ``step``; None when not read (``step`` says why).  The step keeps how many and of which items, no other buyer's."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "coupons", f"--channel={COUPON_CHANNEL}", f"--name={coupon_name}",
+                   "--raw"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    rows = data.get("coupons") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+        _read_failed(step, run, data, "她的买手专属券没读成")
+        return None
+    return [_coupon_view(c) for c in rows if isinstance(c, dict)]
+
+
+def _coupon_of(listed, item: str, names=None) -> Optional[dict]:
+    """The coupon of ``listed`` for this item (one of ``names`` when given), 领取中 first; None when there is none."""
+    found = [c for c in listed or [] if item in c["items"] and (names is None or c["names"] & set(names))]
+    found.sort(key=lambda c: c["status"] != COUPON_LIVE_STATUS)
+    return found[0] if found else None
+
+
+def _coupon_live(coupon: Optional[dict]) -> Optional[int]:
+    """The live price (分) a coupon gives, when it is 领取中 and its threshold and discount make one; else None."""
+    if not coupon or coupon["status"] != COUPON_LIVE_STATUS:
+        return None
+    threshold, discount = coupon["threshold"], coupon["discount"]
+    return threshold - discount if threshold and discount and 0 < discount < threshold else None
+
+
+def _coupon_state(coupon: Optional[dict]) -> str:
+    if coupon is None:
+        return ""
+    live = _coupon_live(coupon)
+    money = f"满 {_fen_text(coupon['threshold'])} 减 {_fen_text(coupon['discount'])}"
+    if live is not None:
+        return f"「{'、'.join(sorted(coupon['names']))[:40]}」，{money}，直播价 {_fen_text(live)} 元，领取中"
+    return f"「{'、'.join(sorted(coupon['names']))[:40]}」，{money}，不在领取中（状态 {coupon['status']}）"
+
+
+def _coupon_mismatch(coupon: dict, entry: dict, spec: dict) -> list:
+    """What a coupon read back says otherwise than the one sent ([] = it is that one)."""
+    out = []
+    if coupon["threshold"] != entry["price"] or coupon["discount"] != entry["discount"]:
+        out.append(f"满 {_fen_text(coupon['threshold'])} 减 {_fen_text(coupon['discount'])}"
+                   f"（发的是满 {_fen_text(entry['price'])} 减 {_fen_text(entry['discount'])}）")
+    if coupon["status"] != COUPON_LIVE_STATUS:
+        out.append(f"状态 {coupon['status']}（不是领取中）")
+    for key, what in (("claim", "领取时间"), ("use", "使用时间")):
+        got = coupon[key]
+        if any(g is None or abs(g - want) > COUPON_WINDOW_SLACK_SEC for g, want in zip(got, (spec["start"], spec["end"]))):
+            out.append(f"{what}和发的不一样")
+    if coupon["stock"] not in (None, -1):
+        out.append(f"限量 {coupon['stock']} 张（发的是不限量）")
+    if coupon["channel"] not in (None, COUPON_CHANNEL, str(COUPON_CHANNEL)):
+        out.append(f"渠道 {coupon['channel']}")
+    return out
+
+
+def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tail: str, targets: list,
+                 rows: Optional[dict], context: dict) -> Optional[dict]:
+    """The 直播价券 of her plan, for the approval (``run["coupons"]``): ``{"nick", "ratio", "start", "end", "make": [{item_id,
+    price, discount, name}], "have": [item id], "skip": [{item_id, why}]}``.  ``targets`` (``(item id, title)``): every
+    item of her plan; ``rows`` (``_plan_rows``) of her running plan, None for a new one.  An item with a coupon there is
+    left alone (``have``); one whose coupons the plan does not say, without its own plan id, with a coupon of hers 领取中
+    the plan does not count, whose price is not read, that cannot be bought, under the Mac's price floor: ``skip``
+    (said; the others go on); the rest are read for their price (``_coupon_prices``) and made at ``ratio``.  Facts for
+    the operator: the rule, each item, what will lack one.  None when a read failed (its step says why)."""
+    ratio = action.get("coupon_discount") or COUPON_DEFAULT
+    lim = cfg.get("limits") or _limits(None)
+    floor = Decimal(str(lim["min_price_ratio"]))
+    start, end = coupon_window(float(context.get("now") or time.time()))
+    nick = coupon_nick(buyer.get("nick")) or coupon_nick(f"达人{tail}") or "达人"
+    coupon_name = f"{nick}专属券"
+    titles = {item: title or (catalog_item(context.get("catalog"), "xhs", item) or {}).get("title") or ""
+              for item, title in targets}
+    have, need, skip = [], [], []
+    for item, _ in targets:
+        row = (rows or {}).get(item) if rows is not None else {"known": True, "coupons": 0, "plan_id": "new"}
+        if row is None or not row["known"]:
+            skip.append({"item_id": item, "why": "读不到这款在她计划里有没有券：不建，免得建出第二张"})
+        elif row["coupons"] >= 1:
+            have.append(item)
+        elif not row["plan_id"]:
+            skip.append({"item_id": item, "why": "读不到这款在计划里的编号（planId）：券绑不上，不建"})
+        else:
+            need.append(item)
+    listed = None
+    if rows is not None:                         # her plan already: her coupons as they are (one not counted: not made)
+        step = _note_step("coupon_list")
+        block["steps"].append(step)
+        listed = _coupon_listing(cfg, run_one, step, coupon_name)
+        if listed is None and need:
+            return None
+        if listed is None:                       # (nothing to make: only what the read-back will say is not seen now)
+            why = "；".join(step["problems"])
+            step["verdict"], step["outcome"], step["problems"] = "ready", "", []
+            step["facts"].append(_fact("她已有的券", f"没读到（{_clip(why, 200)}）：执行时会再读"))
+        else:
+            step["verdict"] = "ready"
+            step["raw"] = f"读到 {len(listed)} 张名字是「{coupon_name}」的买手专属券"
+            for item in list(need):
+                found = _coupon_of(listed, item, {coupon_name})
+                if _coupon_live(found) is not None:
+                    need.remove(item)
+                    skip.append({"item_id": item, "why": f"券列表里这款已经有一张{_coupon_state(found)}，她的计划里却没算上："
+                                                         "不再建，请运营在千帆核对"})
+    make, notes = [], {}
+    if need:
+        step = _note_step("coupon_prices")
+        block["steps"].append(step)
+        prices = _coupon_prices(cfg, run_one, step, need)
+        if prices is None:
+            return None
+        step["verdict"] = "ready"
+        step["raw"] = json.dumps({i[-4:]: {k: v for k, v in (prices.get(i) or {}).items() if k != "title"} for i in need},
+                                 ensure_ascii=False)
+        entries = []
+        for item in need:
+            price = prices.get(item) or {}
+            titles[item] = titles.get(item) or price.get("title") or ""
+            listed_price = _amount((catalog_item(context.get("catalog"), "xhs", item) or {}).get("price"))
+            amounts = coupon_amounts(price.get("min"), ratio)
+            if price.get("twice") or price.get("min") is None:
+                why = "读不到这款现在的售价" + ("（读到两行）" if price.get("twice") else "")
+            elif price.get("buyable") is not True:
+                why = "千帆说这款现在不能买（buyable 不是 true）"
+            elif amounts is None:
+                why = f"售价 {_fen_text(price['min'])} 元算不出直播价"
+            elif (Decimal(amounts[2]) < Decimal(price["min"]) * floor
+                  or (listed_price is not None and Decimal(amounts[2]) / 100 < listed_price * floor)):
+                why = (f"直播价 {_fen_text(amounts[2])} 元低于售价 / 商品目录价的 {int(floor * 100)}%"
+                       "（这台电脑的 min_price_ratio），不能用")
+            else:
+                why = ""
+            if why:
+                skip.append({"item_id": item, "why": why + "：不建券"})
+                continue
+            entries.append({"item_id": item, "price": amounts[0], "discount": amounts[1]})
+            said = []
+            if price["max"] != price["min"]:
+                said.append(f"各 SKU 价格不一样（最低 {_fen_text(price['min'])}、最高 {_fen_text(price['max'])} 元），"
+                            "门槛和直播价按最低价算")
+            if listed_price is not None and abs(listed_price * 100 - price["min"]) >= 1:
+                said.append(f"商品目录里记的是 {_plain_price(listed_price)} 元（目录旧了？券按千帆现在的价）")
+            notes[item] = "；".join(said)
+        names = coupon_names(nick, [(e["item_id"], titles.get(e["item_id"], "")) for e in entries], ratio)
+        make = [{**e, "name": names[e["item_id"]]} for e in entries]
+    spec = {"nick": nick, "ratio": ratio, "start": start, "end": end, "make": make, "have": have, "skip": skip}
+    _coupon_facts(block, spec, titles, notes, listed, coupon_name)
+    return spec
+
+
+def _coupon_facts(block: dict, spec: dict, titles: dict, notes: dict, listed, coupon_name: str) -> None:
+    """What the operator reads of a 口令's 直播价券 before approving: the rule and the names, each item, what will lack
+    one (the execution then is no plain success: the reply waits for a person)."""
+    when = (f"{datetime.fromtimestamp(spec['start'], _BEIJING):%Y-%m-%d} 0 点起到 "
+            f"{datetime.fromtimestamp(spec['end'], _BEIJING):%Y-%m-%d} 0 点（一年）")
+    made, have, skip = spec["make"], spec["have"], spec["skip"]
+    head = (f"执行时给她计划里 {len(made)} 款各建一张买手专属券（{spec['ratio']} 折：满售价减到 {spec['ratio']} 折、取整到元；"
+            f"{when}，不限量，渠道 {COUPON_CHANNEL}），券名「{coupon_name}」，每张建完读回核验" if made else
+            "这一份不用建券：执行时只读回她每款的券")
+    if have:
+        head += f"；已经有券的 {len(have)} 款不动"
+    block["facts"].append(_fact("直播价券", head))
+    n = 0
+    for entry in made:
+        n += 1
+        item = entry["item_id"]
+        text = (f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）：售价 {_fen_text(entry['price'])} 元 → "
+                f"满 {_fen_text(entry['price'])} 减 {_fen_text(entry['discount'])}，直播价 "
+                f"{_fen_text(entry['price'] - entry['discount'])} 元；券「{entry['name']}」")
+        block["facts"].append(_fact(f"券 {n}", text + (f"（{notes[item]}）" if notes.get(item) else "")))
+    dead = []
+    for item in have:
+        n += 1
+        found = _coupon_of(listed, item) if listed is not None else None
+        if found is not None and _coupon_live(found) is None:
+            dead.append(item)
+        state = _coupon_state(found) or "券列表里没找到，名字可能不是「" + coupon_name + "」"
+        block["facts"].append(_fact(f"券 {n}", f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）：已经有券"
+                                             f"（{state}），不动"))
+    for entry in skip:
+        n += 1
+        item = entry["item_id"]
+        block["facts"].append(_fact(f"券 {n}", f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）："
+                                             f"{entry['why']}"))
+    if skip or dead:
+        block["facts"].append(_fact("直播价券（注意）", f"有 {len(skip) + len(dead)} 款执行以后还是没有能用的直播价券"
+                                                    "（上面写了为什么；已经有券的不会再建第二张）：执行结果不会算成功，回复不会自动发出，"
+                                                    "要运营自己回她"))
+
+
+def _coupon_plan(value, action: dict, items: list, made: bool) -> dict:
+    """The 直播价券 of an approval (``check_plan``; the Mac's preview wrote it, ``_coupon_spec``), held to the shop's rule:
+    its 折 the action's (9 unless ``coupon_discount``), each coupon's discount exactly that 折 of its price
+    (``coupon_amounts``), the window today 00:00 Beijing to the same day a year later (``coupon_window``), the names
+    「<昵称>专属券」 / 「<昵称>-<短名>-<折>折」, each item once; a new plan's coupons are its items exactly, nothing there yet;
+    her plan's cover every product of hers in it."""
+    if not isinstance(value, dict) or set(value) - {"nick", "ratio", "start", "end", "make", "have", "skip"}:
+        raise _err("bad_plan", "直播价券的批准格式不对")
+    ratio = action.get("coupon_discount") or COUPON_DEFAULT
+    if value.get("ratio") != ratio:
+        raise _err("bad_plan", f"直播价券的折扣和动作对不上（动作是 {ratio} 折）")
+    nick = value.get("nick")
+    if not isinstance(nick, str) or not nick or coupon_nick(nick) != nick:
+        raise _err("bad_plan", "直播价券名字里的昵称不对")
+    start, end = value.get("start"), value.get("end")
+    if not (_is_int(start) and _is_int(end)) or coupon_window(start) != (start, end):
+        raise _err("bad_plan", "直播价券的时间不对（要从北京时间 0 点起，到一年后的同一天）")
+    lists = {k: value.get(k) if value.get(k) is not None else [] for k in ("make", "have", "skip")}
+    if not all(isinstance(v, list) for v in lists.values()):
+        raise _err("bad_plan", "直播价券的批准格式不对")
+    seen, make, skip = [], [], []
+    suffix = f"-{ratio}折"
+    for entry in lists["make"]:
+        if not isinstance(entry, dict) or set(entry) != {"item_id", "price", "discount", "name"}:
+            raise _err("bad_plan", "每张直播价券写成 {item_id, price, discount, name}")
+        item = _text_id(entry.get("item_id"), _XHS_ID, "bad_plan", "商品 ID")
+        amounts = coupon_amounts(entry.get("price"), ratio)
+        if amounts is None or entry.get("discount") != amounts[1]:
+            raise _err("bad_plan", f"商品 {item} 的直播价券不是 {ratio} 折：满 {entry.get('price')} 减 {entry.get('discount')}（分）")
+        name = entry.get("name")
+        short = name[len(nick) + 1:-len(suffix)] if isinstance(name, str) and name.startswith(f"{nick}-") \
+            and name.endswith(suffix) else ""
+        if not short or _u16(short) > COUPON_SHORT_MAX + 4 or not all(ch.isalnum() for ch in short):
+            raise _err("bad_plan", f"商品 {item} 的直播价券名字不对：{_clip(name, 40)}")
+        seen.append(item)
+        make.append({"item_id": item, "price": amounts[0], "discount": amounts[1], "name": name})
+    have = [_text_id(i, _XHS_ID, "bad_plan", "商品 ID") for i in lists["have"]]
+    seen += have
+    for entry in lists["skip"]:
+        if not isinstance(entry, dict) or set(entry) != {"item_id", "why"}:
+            raise _err("bad_plan", "不建券的商品写成 {item_id, why}")
+        item = _text_id(entry.get("item_id"), _XHS_ID, "bad_plan", "商品 ID")
+        seen.append(item)
+        skip.append({"item_id": item, "why": _clip(_CONTROL.sub(" ", str(entry.get("why") or "")), 160)})
+    if len(set(seen)) != len(seen) or not (1 <= len(seen) <= PLAN_ITEMS_MAX):
+        raise _err("bad_plan", "直播价券的商品要各写一次，1–80 款")
+    hers = {i["item_id"] for i in items}
+    if made and (have or set(seen) != hers):
+        raise _err("bad_plan", "新计划的直播价券要正好是计划里的这几款")
+    if not made and not hers <= set(seen):
+        raise _err("bad_plan", "她计划里的商品有的没在直播价券的批准里")
+    return {"nick": nick, "ratio": ratio, "start": start, "end": end, "make": make, "have": have, "skip": skip}
+
+
+def _plan_rows_read(cfg: dict, run_one, step: dict, group_id: str) -> Optional[dict]:
+    """Her plan's item rows now (`xhs direct-plans --group-id …`, read only, no --raw: ``_plan_rows``), run as part of
+    ``step``; None when not read, another plan, or one not running any more (``step`` says why)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "direct-plans", f"--group-id={group_id}"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    head = data.get("group") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(head, dict) or head.get("groupId") != group_id:
+        _read_failed(step, run, data, "她计划里每款的券数没读成")
+        return None
+    if head.get("status") not in PLAN_LIVE:
+        step["outcome"] = "FAILED"
+        step["problems"].append(f"她的定向计划不在推广中了（{head.get('statusLabel') or head.get('status')}）：不建券")
+        return None
+    return _plan_rows(data)
+
+
+def _coupon_answer(run: CliRun, data) -> tuple:
+    """``(kind, why, stop)`` of one batch-create-coupons run: "ok" (the platform said yes: HTTP 200, the envelope ok,
+    code 0, success), "refused" (it said no, plainly), "not_sent" (the CLI sent nothing), "unclear" (sent, its answer
+    not clean or none: a timeout, an HTTP 5xx, a 「timeout」 in the answer …); ``stop``: no more creates after it (login,
+    risk control, another account)."""
+    envelope = data.get("envelope") if isinstance(data, dict) and isinstance(data.get("envelope"), dict) else {}
+    stop = run.exit_code in (76, 77, 79) or bool(envelope.get("riskControl")) or envelope.get("login") is False
+    if not isinstance(data, dict):
+        if run.exit_code == 2 or (stop and not _may_have_sent(run)):
+            return "not_sent", _exit_problem(run), stop
+        return "unclear", _exit_problem(run) if (run.exit_code or run.error or run.stopped) else "命令没有输出", stop
+    if data.get("executed") is not True:
+        if run.exit_code in (0, 2) and not _may_have_sent(run):
+            return "not_sent", "命令说没有发（executed 不是 true）", stop
+        return "unclear", _exit_problem(run), stop
+    response = data.get("response") if isinstance(data.get("response"), dict) else None
+    http = data.get("httpStatus")
+    msg = _clip((response or {}).get("msg") or envelope.get("message") or "", 120)
+    if (run.exit_code == 0 and http == 200 and envelope.get("ok") is True and response is not None
+            and response.get("code") == 0 and response.get("success") is True):
+        return "ok", "", stop
+    if envelope.get("riskControl"):
+        return "refused", "平台要验证（风控）" + (f"：{msg}" if msg else ""), True
+    if envelope.get("login") is False:
+        return "refused", "千帆登录失效", True
+    timeout = re.search(r"timeout|超时|timed out", msg, re.I)
+    if (http == 200 and response is not None and not timeout
+            and (response.get("success") is False or (_is_int(response.get("code")) and response["code"] != 0))):
+        return "refused", f"平台没建：{msg or response.get('code')}", stop
+    return "unclear", f"平台的答复不清楚（HTTP {http}{'：' + msg if msg else ''}）", stop
+
+
+def _coupon_create(cfg: dict, run_one, body: dict) -> CliRun:
+    """One batch-create-coupons request, WITH --execute (sent once: never again), its body in a private temp file (0600:
+    ``mkstemp``) removed afterwards."""
+    import tempfile
+
+    fd, path = tempfile.mkstemp(prefix="webot-xhs-coupon-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False)
+        return run_one([cfg["node"], CLI_FILES["xhs"], "api", f"--path={COUPON_PATH}", "--method=POST",
+                        f"--body-file={path}", "--execute"], "xhs", True)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str) -> None:
+    """The approval's 直播价券 (its 口令 read: ``_execute_sampled_plan``).  Read first (``coupon_read``): her plan's rows
+    now (an item not in it any more, or with a coupon since: not made), her coupons (her plan already: one 领取中 the plan
+    does not count: not made), the prices now (one changed since the preview, or not buyable now: STATE_CONFLICT, not
+    made); then each coupon sent once (``coupons``: a login or risk-control answer stops the ones after it); then, after
+    COUPON_READBACK_GAP_SEC, the read-back (``coupon_check``: her plan's counts and her coupons), which decides each
+    item whatever the create's answer said.  The ``coupons`` step's outcome: VERIFIED_SUCCESS / NO_CHANGE_NEEDED when
+    every item of hers has its coupon, else PARTIAL / FAILED / the unsure one (``COUPON_UNSURE``: it may be there);
+    ``created.live_price`` only when her plan has one item and its coupon was read back 领取中."""
+    spec = plan["coupons"]
+    nick = spec["nick"]
+    coupon_name = f"{nick}专属券"
+    existing = plan["steps"][0] == "code"
+    order = [*(e["item_id"] for e in spec["make"]), *spec["have"], *(s["item_id"] for s in spec["skip"])]
+    results: dict = {}                            # item -> (outcome, text)
+    read = _note_step("coupon_read")
+    record["steps"].append(read)
+    step = _note_step("coupons")
+
+    def give_up(why: str) -> None:
+        step["outcome"] = "FAILED"
+        step["problems"].append(why)
+        record["steps"].append(step)
+        record["problems"].append(f"直播价券没建：{why}")
+
+    rows = _plan_rows_read(cfg, run_one, read, group_id)
+    if rows is None:
+        give_up("建之前读不到她的计划（上一步写了为什么），一张券都没发，平台没有动券")
+        return
+    listed = None
+    if existing and spec["make"]:
+        listed = _coupon_listing(cfg, run_one, read, coupon_name)
+        if listed is None:
+            give_up("建之前读不到她已有的券（上一步写了为什么），一张券都没发，平台没有动券")
+            return
+    todo = []
+    for entry in spec["make"]:
+        item = entry["item_id"]
+        row = rows.get(item)
+        if row is None:
+            results[item] = ("STATE_CONFLICT", "不在她的计划里了（预览以后移出去了？）：没建")
+        elif not row["known"] or not row["plan_id"]:
+            results[item] = ("FAILED", "读不到这款在计划里的券数或编号：没建")
+        elif row["coupons"] >= 1:
+            results[item] = ("there", "")          # (made by someone since the preview: left alone)
+        elif _coupon_live(_coupon_of(listed, item, {coupon_name})) is not None:
+            results[item] = ("STATE_CONFLICT", "券列表里这款已经有一张（预览以后建的？），她的计划里却没算上：没再建，请运营在千帆核对")
+        else:
+            todo.append(entry)
+    prices = _coupon_prices(cfg, run_one, read, [e["item_id"] for e in todo]) if todo else {}
+    if prices is None:
+        give_up("建之前读不到每款的售价（上一步写了为什么），一张券都没发，平台没有动券")
+        return
+    read["outcome"] = VERIFIED
+    record["steps"].append(step)
+    stop, answers, sent = "", {}, []
+    for entry in todo:
+        item = entry["item_id"]
+        price = prices.get(item) or {}
+        if price.get("min") != entry["price"] or price.get("buyable") is not True:
+            now = "读不到" if price.get("min") is None else f"{_fen_text(price['min'])} 元"
+            results[item] = ("STATE_CONFLICT", (f"售价变了（预览时 {_fen_text(entry['price'])} 元，现在 {now}）"
+                                                if price.get("min") != entry["price"] else "千帆说这款现在不能买")
+                             + "：没建；点「重新预览」")
+            continue
+        if stop:
+            results[item] = ("FAILED", f"没有发：前面一张遇到{stop}，停下了")
+            continue
+        run = _coupon_create(cfg, run_one, coupon_body(spec, entry, rows[item]["plan_id"]))
+        _note_run(step, run)
+        step["execute"] = True
+        kind, why, halt = _coupon_answer(run, parse_json(run.stdout))
+        answers[item] = (kind, why)
+        sent.append({"item": item[-4:], "answer": kind, "why": why, "exit": run.exit_code})
+        if halt:
+            stop = why or "登录或验证的问题"
+    step["raw"] = json.dumps(sent, ensure_ascii=False)
+    check = _note_step("coupon_check")
+    record["steps"].append(check)
+    if answers:
+        time.sleep(COUPON_READBACK_GAP_SEC)
+    after = _plan_rows_read(cfg, run_one, check, group_id)
+    seen = _coupon_listing(cfg, run_one, check, coupon_name)
+    if after is not None and seen is not None:
+        check["outcome"] = VERIFIED
+    lives: dict = {}
+    for entry in spec["make"]:
+        item = entry["item_id"]
+        if item in answers:
+            results[item] = _coupon_made(answers[item], entry, spec, after, seen, coupon_name)
+            found = _coupon_of(seen, item, {coupon_name, entry["name"]})
+            if results[item][0] == VERIFIED:
+                lives[item] = _coupon_live(found)
+    for item in [*spec["have"], *(i for i, r in results.items() if r[0] == "there")]:
+        results[item], lives[item] = _coupon_kept(item, after, seen, coupon_name)
+    for entry in spec["skip"]:
+        results[entry["item_id"]] = ("FAILED", entry["why"])
+    _coupon_end(step, record, results, order, spec)
+    if len(order) == 1 and results[order[0]][0] in _DONE and lives.get(order[0]) is not None:
+        record["created"]["live_price"] = _fen_text(lives[order[0]])
+
+
+def _coupon_made(answer: tuple, entry: dict, spec: dict, after: Optional[dict], seen: Optional[list],
+                 coupon_name: str) -> tuple:
+    """``(outcome, text)`` of a coupon sent, by the read-back (the create's own answer only where the read shows none)."""
+    kind, why = answer
+    item = entry["item_id"]
+    if after is None or seen is None:
+        return ("ACCEPTED_UNVERIFIED" if kind == "ok" else "INDETERMINATE",
+                f"发出了（{'平台说建好了' if kind == 'ok' else why}），读回没读成：不要再建，过一会儿到千帆「买手专属券」核对")
+    found = _coupon_of(seen, item, {coupon_name, entry["name"]})
+    row = after.get(item) or {}
+    count = row.get("coupons") if row.get("known") else None
+    unclean = "" if kind == "ok" else f"（平台的答复是：{why}，可读回看到了）"
+    if found is not None:
+        wrong = _coupon_mismatch(found, entry, spec)
+        if wrong:
+            return "CHANGED_WITH_SIDE_EFFECT", "券建了，但读回的和发的不一样：" + "；".join(wrong)
+        if count == 1:
+            return VERIFIED, f"建好了，读回核验通过：{_coupon_state(found)}{unclean}"
+        if count and count > 1:
+            return "CHANGED_WITH_SIDE_EFFECT", f"券建了，可她的计划里这款现在有 {count} 张券：请运营在千帆看一下"
+        return "ACCEPTED_UNVERIFIED", "券列表里有了，可她的计划里这款还没显示有券：过一会儿到千帆核对，不要再建"
+    if count and count >= 1:
+        return "ACCEPTED_UNVERIFIED", "她的计划里这款有券了，可券列表里没找到这一张（名字对不上？）：直播价没核验"
+    if kind == "ok":
+        return "ACCEPTED_UNVERIFIED", "平台说建好了，读回还没看到：不要再建，过一会儿到千帆「买手专属券」核对"
+    if kind in ("refused", "not_sent"):
+        return "FAILED", ("平台没建" if kind == "refused" else "没有发出去") + f"：{why}"
+    return "INDETERMINATE", f"发出了，结果不明（{why}），读回没看到：不要再建，过一会儿到千帆「买手专属券」核对"
+
+
+def _coupon_kept(item: str, after: Optional[dict], seen: Optional[list], coupon_name: str) -> tuple:
+    """``((outcome, text), live)`` of an item that had its coupon already (left alone): NO_CHANGE_NEEDED, its live price
+    when the read-back shows it 领取中; one not 领取中 is no live price (FAILED: nothing was written, a person looks)."""
+    row = (after or {}).get(item) or {}
+    if after is not None and row.get("known") and not row.get("coupons"):
+        return ("FAILED", "预览时这款有券，现在她的计划里没有了：这次没补（点「重新预览」）"), None
+    found = _coupon_of(seen, item) if seen is not None else None
+    if found is not None and _coupon_live(found) is None:
+        return ("FAILED", f"已经有一张券{_coupon_state(found)}：这款还是没有能用的直播价；不会再建第二张，请运营在千帆看"), None
+    if found is None:
+        return ("NO_CHANGE_NEEDED", "已经有券，没动（券列表里没找到它，名字可能不是「" + coupon_name + "」：直播价没核验）"), None
+    return ("NO_CHANGE_NEEDED", f"已经有券，没动：{_coupon_state(found)}"), _coupon_live(found)
+
+
+def _coupon_end(step: dict, record: dict, results: dict, order: list, spec: dict) -> None:
+    """The ``coupons`` step's facts (each item: made / there / not, and why), outcome and the record's one line when not
+    every item of hers has her coupon now."""
+    names = {e["item_id"]: e["name"] for e in spec["make"]}
+    words = {VERIFIED: "建好了", "NO_CHANGE_NEEDED": "本来就有"}
+    for n, item in enumerate(order, 1):
+        outcome, text = results[item]
+        head = f"「{names[item]}」" if item in names else f"ID 尾号 {item[-4:]}"
+        step["facts"].append(_fact(f"券 {n}", f"{head}：{text}" if text else f"{head}：{words.get(outcome, outcome)}"))
+        if outcome not in _DONE:
+            step["problems"].append(_clip(f"{head}：{text or outcome}", 300))
+    outs = [results[i][0] for i in order]
+    unsure = [o for o in outs if o in COUPON_UNSURE]
+    if unsure:
+        step["outcome"] = worst(unsure)
+    elif all(o in _DONE for o in outs):
+        step["outcome"] = VERIFIED if VERIFIED in outs else "NO_CHANGE_NEEDED"
+    elif any(o in _DONE for o in outs):
+        step["outcome"] = "PARTIAL"
+    else:
+        step["outcome"] = worst(outs)
+    made = sum(1 for o in outs if o == VERIFIED)
+    kept = sum(1 for o in outs if o == "NO_CHANGE_NEEDED")
+    if step["outcome"] not in _DONE:
+        bad = [f"{names.get(i) or '尾号 ' + i[-4:]}（{outcomes_word(results[i][0])}）" for i in order if results[i][0] not in _DONE]
+        record["problems"].append(_clip(f"直播价券：{len(order)} 款里建好 {made} 款、本来就有 {kept} 款；"
+                                        f"{len(bad)} 款没有核验过的券：{'、'.join(bad[:5])}{' 等' if len(bad) > 5 else ''}", 400))
+
+
+def outcomes_word(outcome: str) -> str:
+    """A coupon's outcome in a few words (the record's line)."""
+    return {"FAILED": "没建成", "STATE_CONFLICT": "情况变了、没建", "INDETERMINATE": "结果不明",
+            "ACCEPTED_UNVERIFIED": "没核验上", "CHANGED_WITH_SIDE_EFFECT": "和发的不一样"}.get(outcome, outcome)
 
 
 def _preview_xhs_channel_item(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:

@@ -1325,7 +1325,7 @@ def platform_out(p: dict) -> Optional[dict]:
         "caveat": (platforms.ACTIONS.get(name) or {}).get("caveat", ""),
         "makes_link": bool((platforms.ACTIONS.get(name) or {}).get("link")),
         "placeholders": [{"name": k, "label": platforms.PLACEHOLDER_LABELS.get(k, k)}
-                         for k in platforms.reply_fields(action or name)],
+                         for k in platforms.reply_fields(action or name, preview.get("run") or None)],
         "params": platforms.describe(action, preview.get("catalog")),
         "requested": preview.get("requested"),
         "verdict": verdict, "verdict_label": platforms.VERDICTS.get(verdict, verdict),
@@ -1877,6 +1877,9 @@ class PrmService:
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_FEATURE not in features:
             features.append(platforms.PLAN_FEATURE)
+        # ... and its 直播价券 (2026-11-25: the run's ``coupons`` step, {直播价}; an older bot refuses such a preview whole)
+        if isinstance(features, list) and platforms.PLAN_COUPON_FEATURE not in features:
+            features.append(platforms.PLAN_COUPON_FEATURE)
         # ... and jst.return_order (退样单, 2026-11-20: an older bot would refuse the action and keep her 「收到」 as a plain
         # draft, her waybill registered nowhere)
         if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
@@ -8410,7 +8413,7 @@ class PrmService:
             return {"ok": False, "error": CARDS_GONE_TEXT}        # (as in ``decide``)
         if len(final) > MAX_DRAFT_CHARS:
             return {"ok": False, "error": f"最多 {MAX_DRAFT_CHARS} 个字"}
-        problems = platforms.reply_problems(final, action)
+        problems = platforms.reply_problems(final, action, run=preview.get("run") or {})
         if problems:
             return {"ok": False, "error": "；".join(problems)}
         tokens = self._store.tokens(packet["party_id"])
@@ -8507,21 +8510,30 @@ class PrmService:
         name = action.get("action")
         if name == SAMPLE_TOOL:
             return self._second_order(packet)
-        if name not in ONCE_ACTIONS or reads_only(data):
-            return "", []                        # (the 口令 of a plan she has: nothing is written)
+        mine = plan_writes(data) if name in ONCE_ACTIONS else set()
+        if not mine:
+            return "", []                        # (the 口令 of a plan she has, nothing to make: nothing is written)
         item, creators = action_target(action, data)
-        what = f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」"
+        what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
+                else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
         unsure = []
         for other in self._store.deal_packets(packet["deal_id"], tools=(name,),
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
             theirs = other["platform"] or {}
             their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
-            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or reads_only(theirs):
+            shared = mine & plan_writes(theirs)
+            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or not shared:
                 continue
             state = platform_state(other)
             if state == "running":
                 at = float(theirs.get("approved_at") or other.get("decided_at") or other["created_at"])
                 return f"{what}正在执行（#{other['id']}，{_date_text(at)} 批准），不能再开一次。{REOPEN_HINT}", []
+            if "plan" not in shared:
+                # 直播价券 only (2026-11-25): one verified before is no reason (the Mac reads her coupons again and leaves
+                # the ones there alone); one whose coupon may be there unseen is checked first
+                if state == "uncertain" and coupons_unsure(theirs) and not _released(other, packet["id"]):
+                    unsure.append(other)
+                continue
             if state == "verified":
                 at = float(other.get("sent_at") or other.get("decided_at") or other["created_at"])
                 return f"{what}已经在 #{other['id']}（{_date_text(at)}）开过了，平台上核验成功，不能再开一次。{REOPEN_HINT}", []
@@ -8881,6 +8893,9 @@ class PrmService:
         elif action.get("action") == LINK_ACTION and leftover_of({"platform": executed}):
             # the channel product is there and not bound: which one, and the two ways back (review 2026-11-09 F3)
             error = leftover_text(outcome, why, record.get("created") or {})
+        elif platforms.plan_from_samples(action) and (record.get("created") or {}).get("invite_code"):
+            # the 口令 read, her 直播价券 not all verified (2026-11-25): which, and never a second one
+            error = plan_coupon_text(outcome, why, record.get("created") or {})
         elif platforms.plan_from_samples(action) and ((record.get("created") or {}).get("group_id")
                                                        or reads_only(packet.get("platform"))):
             # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one; only the
@@ -11723,6 +11738,46 @@ def reads_only(data: Optional[dict]) -> bool:
     Such a draft opens nothing: ``_opened_before`` neither stops it nor counts it."""
     run = (((data or {}).get("preview") or {}).get("run") or {})
     return platforms.plan_from_samples((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
+
+
+def plan_writes(data: Optional[dict]) -> set:
+    """What a 专属 draft's approval (``ONCE_ACTIONS``; ``data`` the packet's ``platform``) may write for its creator:
+    ``{"plan"}`` (it opens its product for her: a 百应 strategy, a 渠道品, a 千帆 plan; a 口令 whose run makes the plan, or
+    whose run is not known), ``{"coupons"}`` (the 口令's 直播价券 of a plan she has, 2026-11-25: no plan), both, or none
+    (``reads_only``, or her plan's coupons all there: only read)."""
+    action = (data or {}).get("action") or {}
+    if not platforms.plan_from_samples(action):
+        return {"plan"}
+    run = ((data or {}).get("preview") or {}).get("run") or {}
+    steps = list(run.get("steps") or [])
+    out = set()
+    if not steps or "create" in steps:
+        out.add("plan")
+    if "coupons" in steps and ((run.get("coupons") or {}).get("make")):
+        out.add("coupons")
+    return out
+
+
+def coupons_unsure(data: Optional[dict]) -> bool:
+    """Could this 口令 draft's execution have left a 直播价券 nobody saw (``data`` its packet's ``platform``): its
+    ``coupons`` step sent a create and ended not known (``platforms.COUPON_UNSURE``), or it has no such step and the
+    record does not say it stopped before (its plan or 口令 step not done)?"""
+    steps = [s for s in ((data or {}).get("execution") or {}).get("steps") or [] if isinstance(s, dict)]
+    step = next((s for s in steps if s.get("name") == "coupons"), None)
+    if step is not None:
+        return bool(step.get("execute")) and step.get("outcome") in platforms.COUPON_UNSURE
+    return not any(s.get("name") in ("create", "code") and s.get("outcome") not in (platforms.VERIFIED, "NO_CHANGE_NEEDED")
+                   for s in steps)
+
+
+def plan_coupon_text(outcome: str, why: str, created: dict) -> str:
+    """Why a 口令's reply did not go although its 口令 was read: her 直播价券 are not all verified (2026-11-25): which plan,
+    that no item gets a second coupon, what to do now."""
+    name = f"「{created['plan_name']}」" if created.get("plan_name") else ""
+    return (f"定向计划{name}的口令读到了，但直播价券没有全部核验成功（{outcome}：{platforms.outcome_text(outcome)}"
+            + (f"：{why}" if why else "") + "），回复没有自动发出。已经有券的款不会再建第二张：结果不明的先到千帆「买手专属券」"
+            "按款核对；她再说直播价没有、或者重新起草时，系统只补还没有券的款。口令在千帆「商品合作 › 定向计划」里这个计划上，"
+            "可以先复制给她")[:500]
 
 
 def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False) -> str:

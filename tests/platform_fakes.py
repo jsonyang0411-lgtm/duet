@@ -47,14 +47,25 @@ FAKE_NODE = textwrap.dedent("""\
             entry["agreement"] = json.load(open(path, encoding="utf-8"))
             entry["agreement_mode"] = oct(os.stat(path).st_mode & 0o777)
             entry["agreement_path"] = path
+        if a.startswith("--body-file="):
+            path = a[len("--body-file="):]
+            entry["body"] = json.load(open(path, encoding="utf-8"))
+            entry["body_mode"] = oct(os.stat(path).st_mode & 0o777)
+            entry["body_path"] = path
     with open(os.environ["FAKE_NODE_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\\n")
     rules = json.load(open(os.environ["FAKE_NODE_RULES"], encoding="utf-8"))
+    used_file = os.environ["FAKE_NODE_RULES"] + ".used"
+    used = json.load(open(used_file, encoding="utf-8")) if os.path.exists(used_file) else {}
     executing = any(a in ("--execute", "--execute=true") for a in argv)
     agreed = any(a.startswith("--agreement=") for a in argv)
-    for rule in rules:
+    body = json.dumps(entry.get("body"), ensure_ascii=False)
+    for n, rule in enumerate(rules):
         if (all(token in argv for token in rule["match"]) and rule.get("execute", executing) == executing
-                and rule.get("agreement", agreed) == agreed):
+                and rule.get("agreement", agreed) == agreed and rule.get("body", "") in body
+                and used.get(str(n), 0) < rule.get("max", 10 ** 9)):
+            used[str(n)] = used.get(str(n), 0) + 1
+            json.dump(used, open(used_file, "w", encoding="utf-8"))
             time.sleep(rule.get("sleep", 0))
             out = rule.get("stdout")
             if out is not None:
@@ -91,6 +102,7 @@ class FakeNode:
 
     def rules(self, rules: list) -> None:
         self.rules_file.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+        Path(str(self.rules_file) + ".used").unlink(missing_ok=True)     # (a rule's ``max`` counts from here)
 
     def calls(self) -> list:
         if not self.log.exists():
@@ -104,12 +116,19 @@ class FakeNode:
         return {"platforms": values}
 
 
-def rule(match, stdout=None, *, execute=None, stderr="", exit=0, sleep=0, agreement=None) -> dict:
+def rule(match, stdout=None, *, execute=None, stderr="", exit=0, sleep=0, agreement=None, body=None,
+         max=None) -> dict:
+    """``body``: answers only a run whose ``--body-file=`` JSON has this text; ``max``: answers at most so many runs
+    (the next rule that matches answers the later ones: a read before and after a write)."""
     out = {"match": list(match), "stdout": stdout, "stderr": stderr, "exit": exit, "sleep": sleep}
     if execute is not None:
         out["execute"] = execute
     if agreement is not None:
         out["agreement"] = agreement
+    if body is not None:
+        out["body"] = body
+    if max is not None:
+        out["max"] = max
     return out
 
 
@@ -491,22 +510,63 @@ def xhs_groups(*rows, complete=True) -> dict:
             "filters": {}, "filtersChecked": [], "groups": list(rows)}
 
 
-def xhs_group_view(group, name, status, items, *, raw=False, buyers=(XHS_BUYER,), code=XHS_INVITE) -> dict:
+def xhs_group_view(group, name, status, items, *, raw=False, buyers=(XHS_BUYER,), code=XHS_INVITE,
+                   coupons=None) -> dict:
     """What ``xhs direct-plans --group-id … [--raw]`` prints: the header, every item row (``items``: item ids, or
-    ``(item id, status)``), with --raw the buyers' ids and the 口令."""
+    ``(item id, status)``), with --raw the buyers' ids and the 口令.  ``coupons`` ({item id: count, None = null}): each
+    row's ``coupons`` (an item not in it: null); without it the rows have no such key (a CLI from before it)."""
     rows = [i if isinstance(i, tuple) else (i, 2) for i in items]
     out = {"site": "ark", "view": "group",
            "group": {"groupId": group, "name": name, "status": status, "statusLabel": {1: "待开始", 2: "推广中", 3: "已结束"}
                      .get(status), "start": "2026-11-13 10:00:00", "end": "长期有效", "longTerm": True, "buyers": len(buyers),
                      "items": None, "itemsShown": None, "createdByAgent": True, "hasInviteCode": code is not None},
            "itemCount": sum(1 for _, s in rows if s != 4),
-           "items": [{"planId": f"p{n}", "itemId": i, "itemName": "测试帽子", "ratePercent": "25.0", "rateBasisPoints": 2500,
-                      "status": s, "statusLabel": "推广中"} for n, (i, s) in enumerate(rows)], "problems": []}
+           "items": [{"planId": plan_row_id(n), "itemId": i, "itemName": "测试帽子", "ratePercent": "25.0",
+                      "rateBasisPoints": 2500, "status": s, "statusLabel": "推广中",
+                      **({"coupons": coupons.get(i)} if coupons is not None else {})}
+                     for n, (i, s) in enumerate(rows)], "problems": []}
     if raw:
         out["raw"] = {"group": {"group_id": group}, "buyerIds": list(buyers), "inviteCode": code}
     else:
         out["withheld"] = ["the buyers (ids, nicknames, avatars)", "the invite code"]
     return out
+
+
+def plan_row_id(n: int) -> str:
+    """An item's own plan id inside a plan group (``planId``; invented)."""
+    return f"88000000000000{n:02d}"
+
+
+# ── 小红书 直播价券 (the 口令's 买手专属券: `xhs item`, `xhs api … batch-create-coupons`, `xhs coupons`) ─────────────
+# The shapes the brief of 2026-11-25 gives (key names as it says them); every name, number and id is invented.
+
+def xhs_item_prices(*items) -> dict:
+    """What ``xhs item --item-id=a,b --raw`` prints: ``items`` are ``(item id, min 分, max 分, buyable)``."""
+    return {"items": [{"item": {"id": i, "name": "测试帽子", "min_price": low, "max_price": high, "buyable": buyable},
+                       "skus": [{"id": "sku" + i[-6:], "price": low}]} for i, low, high, buyable in items]}
+
+
+def xhs_api_answer(*, http=200, code=0, success=True, msg="ok", ok=None, risk=False, login=True, executed=True) -> dict:
+    """What ``xhs api --path … --method POST --body-file … --execute`` prints (exit 0: the platform answered)."""
+    ok = (http == 200 and code == 0 and success) if ok is None else ok
+    return {"executed": executed, "httpStatus": http,
+            "envelope": {"ok": ok, "code": code, "success": success, "riskControl": risk, "login": login},
+            "response": {"code": code, "success": success, "msg": msg}}
+
+
+def xhs_coupon(item, threshold, discount, *, coupon_name, name="", status=2, start=0, end=0, stock=-1, tid="T1") -> dict:
+    """One coupon of ``xhs coupons --channel 57 --name … --raw``."""
+    return {"basic_info": {"template_id": tid, "template_name": coupon_name, "activity_name": name, "display_status": status,
+                           "claim_time_config": {"claim_start_ts_second": start, "claim_end_ts_second": end},
+                           "use_time_config": {"use_start_ts_second": start, "use_end_ts_second": end},
+                           "promotion_channel": 57},
+            "discount_info": {"threshold_amount_fen": threshold, "discount_amount_fen": discount},
+            "use_limit": {"product_use_limit": {"item_id": item}},
+            "claim_limit": {"claim_amount_info": {"total_stock": stock}}}
+
+
+def xhs_coupons(*rows) -> dict:
+    return {"coupons": list(rows)}
 
 
 def xhs_plan_made(name, items, outcome="VERIFIED_SUCCESS", target=XHS_GROUP) -> dict:
