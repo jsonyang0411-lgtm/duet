@@ -2148,7 +2148,7 @@ class WcdbBackend(AbstractWeChatBackend):
         return out
 
     def chat_lines(self, chat: str, last: int = 30, before: Optional[float] = None,
-                   senders: bool = False) -> Optional[dict]:
+                   senders: bool = False, mentions: bool = False) -> Optional[dict]:
         """A chat's latest ``last`` lines (1..PEEK_LAST_MAX) written before ``before`` (a time, WeChat's clock; None:
         now), oldest first, and whether older ones are there: ``{"lines": [...], "more": bool}``.  Each line::
 
@@ -2167,7 +2167,10 @@ class WcdbBackend(AbstractWeChatBackend):
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
         ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
-        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py)."""
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py).  ``mentions`` (PRM only,
+        老板在群里 @ 我们没人管时提醒管理员, src/prm/boss_at_tell.py: the boss groups the route does not read): each line of a
+        group also has ``at_me``, the poller's own test of an @ of this account (``_at_me``: the message source, else
+        「@」 + this account's nickname or BOT_DISPLAY_NAME as a whole name); nothing else changes."""
         from .new_friends import is_me, is_person_chat
 
         chat = str(chat or "").strip()
@@ -2194,7 +2197,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
                                                  watched=True if is_group else None, quiet=True)
                 if standardized is not None:
-                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders))
+                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders, mentions=mentions))
             self._peek_names(lines)
         except Exception:
             logger.warning("读聊天: the lines of %s… could not be read", chat[:8], exc_info=True)
@@ -2395,9 +2398,10 @@ class WcdbBackend(AbstractWeChatBackend):
             offset += size
         return got[:want], True
 
-    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False) -> dict:
+    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False,
+                   mentions: bool = False) -> dict:
         """One line of ``chat_lines`` from the standardized message (and its row: a 聊天记录's XML); ``senders``: with
-        its sender's wxid and what a reply quotes (``chat_lines``)."""
+        its sender's wxid and what a reply quotes; ``mentions``: a group line with its ``at_me`` (``chat_lines``)."""
         msg_type = int(standardized.get("msg_type") or 0)
         sender = str(standardized.get("sender_id") or "")
         special = standardized.get("special") if isinstance(standardized.get("special"), dict) else {}
@@ -2437,6 +2441,8 @@ class WcdbBackend(AbstractWeChatBackend):
             line["_sender"] = sender
         line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        if mentions and standardized.get("is_group"):
+            line["at_me"] = bool(standardized.get("at_me"))
         if senders:
             line["sender"] = sender if kind != "system" else ""
             if kind == "record":

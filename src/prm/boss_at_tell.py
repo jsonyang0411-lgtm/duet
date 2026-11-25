@@ -15,12 +15,21 @@ With the switch on:
    is kept as ``maybe`` and the sweep reads them, ``boss_wxids``, before it counts), read on time (at most MAX_AGE_SEC
    after it was written: a line read late is none).  Never a line of the boss's private chat (PRM_BOSS_DM has its own
    way), never one heard twice (the route and a takeover's replay: by message id, ``done``).  It works whatever
-   PRM_BOSS_ASKS says (with it off there is simply never a job for the ask).  Only the lines the WeChat backend reads
-   get here (src/wechat/wcdb_backend.py): the groups the bot watches (linked to a deal, her 三方群) at once; with
+   PRM_BOSS_ASKS says (with it off there is simply never a job for the ask).  The route carries the lines the WeChat
+   backend reads (src/wechat/wcdb_backend.py): the groups the bot watches (linked to a deal, her 三方群) at once; with
    WECHAT_GROUPS=* every group of WeChat's session list as it was when the bot started (or the database was opened
-   again: a group made since, a 老板拉的群 still waiting for 「是她」 too, is read after a restart); with WECHAT_GROUPS
-   naming groups, those only; in a group it does not watch a line with a word of GROUP_FILTER_KEYWORDS (「邀请」 …)
-   is dropped before the route.
+   again); with WECHAT_GROUPS naming groups, those only; in a group it does not watch a line with a word of
+   GROUP_FILTER_KEYWORDS (「邀请」 …) is dropped before the route.  So the 老板拉的群 rows the bot does not read and draft
+   in (pending, waiting, ignored, gone, a row linked once and not read now: a group made after the start, the 11-24
+   case) are looked into as well (``_look_into``, the sweep's thread): the newest LOOK_GROUPS with something within
+   LOOK_DAYS, each at most every LOOK_SEC, LOOK_PER_ROUND a round and none started after LOOK_BUDGET_SEC, LOOK_LINES of
+   their latest lines through the read-only reader of 读聊天 (``chat_lines`` with ``senders`` and ``mentions``: each
+   line's sender and the poller's own ``at_me``; an older reader without ``mentions``: 「@」 + BOT_DISPLAY_NAME as a
+   whole name), only the lines from the group's high-water mark on (``marks``, WeChat's time; the first look starts
+   MAX_AGE_SEC before now); an @ found there is an ask exactly as a routed one (``_hear``), heard once by its message
+   id (the reader gives the poller's own; a burst the backend merged carries the ids of its lines).  A group that is
+   neither watched, nor named by WECHAT_GROUPS (nor read since the start with it *), nor a 老板拉的群 row is still not
+   seen.
 
 2. The check (``sweep``, PRM's sender thread), PRM_BOSS_AT_TELL_MIN minutes (MIN_LOW..MIN_HIGH, default DEFAULT_MIN)
    after his line (this PC's clock: ``PrmService._local`` of WeChat's time).  The ask is answered (``_answered``) once,
@@ -71,7 +80,8 @@ logger = logging.getLogger(__name__)
 SWITCH = "prm_boss_at_tell"            # the config's fields (PRM_BOSS_AT_TELL, PRM_BOSS_AT_TELL_MIN)
 MIN_SWITCH = "prm_boss_at_tell_min"
 DEFAULT_MIN, MIN_LOW, MIN_HIGH = 10, 2, 120
-STATE = "boss_at_tell"                 # prm_meta: {"groups": {chat: {"asks", "due", "name", "party"}}, "done": [...]}
+STATE = "boss_at_tell"                 # prm_meta: {"groups": {chat: {"asks", "due", "name", "party"}}, "done": [...],
+#                                        "marks": {chat: WeChat's time of the newest line looked at}}
 TAG = "boss_at_tell"                   # BossGroups ``owe``: the lines of this feature (kept while it is on)
 WAIT_MAX_SEC = 30 * 60                 # a draft still being written: looked at again until this long after his line
 RECHECK_SEC = 60                       # ... this often
@@ -83,6 +93,15 @@ LINES_READ = 200                       # the group's latest lines read for one o
 OWN_KEPT = 10                          # our lines in a group remembered this run (``own_line``)
 SEEN_KEPT = 500                        # asks heard this run, by message (the route and a replay hand one on once)
 DONE_SEC = 2 * MAX_AGE_SEC             # an ask told or answered is remembered this long (one heard again: none)
+# The boss groups the route may not deliver (``_look_into``): a 老板拉的群 row the bot does not read and draft in, looked
+# into with the read-only reader of 读聊天 (``chat_lines``)
+LOOK_SEC = 60                          # ... each one at most this often
+LOOK_ROUND_SEC = 10                    # ... the look runs at most this often (the sender thread's rounds are 5 s apart)
+LOOK_GROUPS = 20                       # ... the newest this many rows
+LOOK_PER_ROUND = 4                     # ... at most this many read a round
+LOOK_BUDGET_SEC = 2.0                  # ... and no read started once a round took this long (a slow database)
+LOOK_LINES = 30                        # ... each read: the group's latest this many lines
+LOOK_DAYS = 14                         # ... only a row found, made, written in or updated this recently
 # what a person or a gate decided on, or what went out: the group is not left alone with it
 DONE_STATES = (SENT, SENDING, APPROVED, EXECUTING, DROPPED)
 
@@ -146,6 +165,35 @@ def words_of(text) -> str:
     return text.replace("@", "＠")
 
 
+def names_mentioned(text, names) -> bool:
+    """Does ``text`` hold 「@」 + one of ``names`` as a whole name (src/wechat/wcdb_backend.py ``_names_mentioned``, the
+    backend's own test of a line with no message source: what follows the name is no letter or digit)?"""
+    text = str(text or "")
+    for name in names:
+        name = str(name or "")
+        if not name:
+            continue
+        at = text.find("@" + name)
+        while at >= 0:
+            after = text[at + 1 + len(name):at + 2 + len(name)]
+            if not after or not after.isalnum():
+                return True
+            at = text.find("@" + name, at + 1)
+    return False
+
+
+def msg_keys(msg: dict) -> list:
+    """The ids an ask is known by: its message id and, a burst merged by the backend (src/wechat/burst.py), the ids of
+    the lines merged (``_burst_message_ids``: the reader of 读聊天 gives each line by its own id, the poller's); a
+    line with no id: its sender, WeChat's time and a hash of its words."""
+    keys = [str(msg.get("message_id") or "")] + [str(i) for i in msg.get("_burst_message_ids") or [] if i]
+    keys = [k for k in dict.fromkeys(keys) if k]
+    if keys:
+        return keys
+    said = f"{msg.get('sender_id')}|{int(_num(msg.get('timestamp')) or 0)}|{msg.get('content')}"
+    return [hashlib.sha1(said.encode("utf-8", "replace")).hexdigest()[:16]]
+
+
 def cut(text: str, limit: int = WORDS_CHARS) -> str:
     text = str(text or "")
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
@@ -198,6 +246,10 @@ class BossAtTell:
         self._state: Optional[dict] = None
         self._seen: OrderedDict = OrderedDict()       # (chat, key) of the asks heard this run
         self._own: dict[str, list] = {}               # group -> when our lines there were written (this PC's clock)
+        self._looked: dict[str, float] = {}           # boss group -> when it was last looked into (``_look_into``)
+        self._look_round = 0.0                        # ... when the look last ran
+        self._reader_kw: Optional[dict] = None        # ... what the reader takes (``_read``; None: not asked yet)
+        self._said: set = set()                       # what the log said once (a reader missing, failing)
         store = service.store
         if store.meta_value(STATE) and not self._active():
             store.set_meta_value(STATE, "")            # (switched off, no admin's chat: what an earlier run kept goes)
@@ -209,57 +261,66 @@ class BossAtTell:
 
     def heard(self, msg: dict) -> None:
         """A group line reached the PRM service (``_group_message``, before anything else).  A boss's @ of this account
-        read on time opens (or joins) the group's round: its check is due PRM_BOSS_AT_TELL_MIN minutes after his line.
-        Never raises."""
-        if not self.on:
-            return
+        read on time opens (or joins) the group's round (``_hear``).  Never raises."""
+        if self.on:
+            self._hear(msg)
+
+    def _hear(self, msg: dict, group_name: str = "", how: str = "the route") -> bool:
+        """A boss's @ of this account read on time (the route's line, or one ``_look_into`` found) opens or joins its
+        group's round: its check is due PRM_BOSS_AT_TELL_MIN minutes after his line.  An ask is heard once, by any of
+        its ids (``msg_keys``: the route and the reader give a line the same id).  True when it is a new ask.  Never
+        raises."""
         try:
             chat = str(msg.get("chat_id") or "")
             if not msg.get("is_group") or not chat.endswith("@chatroom") or not self._service.at_us(msg):
-                return
+                return False
             now = self._clock()
             written = _num(msg.get("timestamp")) or 0.0
             at = self._service._local(written) if written else now
             if now - at > MAX_AGE_SEC:
-                return                                 # (read late: the bot was not reading WeChat then)
+                return False                           # (read late: the bot was not reading WeChat then)
             sender, name = str(msg.get("sender_id") or ""), str(msg.get("sender_name") or "")
             boss = self._service.boss_groups.is_boss(chat, sender, name)
             if boss is False or not self._active():
-                return
-            key = str(msg.get("message_id") or "") or hashlib.sha1(
-                f"{sender}|{int(written)}|{msg.get('content')}".encode("utf-8", "replace")).hexdigest()[:16]
+                return False
+            keys = msg_keys(msg)
             row = self._service.boss_groups.linked(chat)
             party = self._service.store.party(int(row["party_id"])) if row and row.get("party_id") else None
             review = self._service.wechat_review
             words = cut(review.shown(words_of(edge_text.message_text(msg)), party))
+            group_name = str(group_name or msg.get("group_name") or "")
             with self._lock:
-                if (chat, key) in self._seen:
-                    return
-                self._seen[(chat, key)] = now
+                if any((chat, k) in self._seen for k in keys):
+                    return False
+                for k in keys:
+                    self._seen[(chat, k)] = now
                 while len(self._seen) > SEEN_KEPT:
                     self._seen.popitem(last=False)
                 state = self._load()
-                if any(d[0] == chat and d[1] == key for d in state["done"]):
-                    return
-                entry = state["groups"].setdefault(chat, {"asks": [], "due": at + self._min_sec})
-                if any(a.get("key") == key for a in entry["asks"]):
-                    return
-                ask = {"key": key, "at": at, "wat": written or now, "words": words}
+                done = {d[1] for d in state["done"] if d[0] == chat}
+                entry = state["groups"].get(chat) or {"asks": [], "due": at + self._min_sec}
+                heard = {k for a in entry["asks"] for k in a.get("ids") or [a.get("key")]}
+                if done & set(keys) or heard & set(keys):
+                    return False
+                ask = {"key": keys[0], "ids": keys, "at": at, "wat": written or now, "words": words}
                 if boss is None:
                     ask["maybe"] = {"sender": sender, "name": name}   # (the bosses' wxids not read yet: the sweep)
                 entry["asks"] = sorted([*entry["asks"], ask], key=lambda a: a["at"])[-ASKS_KEPT:]
                 entry["due"] = min(float(entry.get("due") or at + self._min_sec), at + self._min_sec)
-                group_name = str(msg.get("group_name") or "")
                 if group_name and group_name != chat and not group_name.endswith("@chatroom"):
                     entry["name"] = review.shown(group_name, party)
                 if party is not None:
                     entry["party"] = int(party["id"])
+                state["groups"][chat] = entry
                 count = len(entry["asks"])
                 self._save()
-            logger.info("PRM: 老板艾特提醒: group %s…: the boss @-mentions us (%d in this round%s); looked at in %d min",
-                        chat[:8], count, ", the bosses not read yet" if boss is None else "", self._min_sec // 60)
+            logger.info("PRM: 老板艾特提醒: group %s…: the boss @-mentions us (%s; %d in this round%s); looked at in "
+                        "%d min", chat[:8], how, count, ", the bosses not read yet" if boss is None else "",
+                        self._min_sec // 60)
+            return True
         except Exception:
             logger.exception("PRM: 老板艾特提醒: a group line could not be looked at")
+            return False
 
     def own_line(self, msg: dict) -> None:
         """A line of this account in a group the backend reads (PrmService ``on_own_message``): when it was written, unless
@@ -284,12 +345,17 @@ class BossAtTell:
     # ── the sender thread (PrmService.tick) ───────────────────────────────
 
     def sweep(self, now: Optional[float] = None) -> int:
-        """Each round: every group whose check is due is looked at (``_look``).  Returns how many lines were queued.
-        Never raises."""
+        """Each round: the boss groups the route may not deliver are looked into (``_look_into``, every LOOK_ROUND_SEC),
+        then every group whose check is due is looked at (``_look``).  Returns how many lines were queued.  Never
+        raises."""
         if not self.on:
             return 0
         now = self._clock() if now is None else now
         try:
+            if not self._look_round or now - self._look_round >= LOOK_ROUND_SEC:
+                self._look_round = now
+                if self._active():
+                    self._look_into(now)
             with self._lock:
                 state = self._load()
                 self._prune(state, now)
@@ -308,6 +374,139 @@ class BossAtTell:
         except Exception:
             logger.exception("PRM: 老板艾特提醒: the rounds due could not be looked at")
             return 0
+
+    # ── the boss groups the route may not deliver ─────────────────────────
+
+    def _look_into(self, now: float) -> int:
+        """The 老板拉的群 rows the bot does not read and draft in (any state: pending, waiting, ignored, gone, and a row
+        linked once that is not read now; ``BossGroups.is_linked`` no), found, made, written in, updated or looked into
+        with lines within LOOK_DAYS, the newest LOOK_GROUPS: each one at most every LOOK_SEC, the longest unlooked
+        first, LOOK_PER_ROUND a round and none started after LOOK_BUDGET_SEC, through the read-only reader of 读聊天
+        (``_read``: its latest LOOK_LINES lines).  Only the lines from its high-water mark on (``marks``: WeChat's time of
+        the newest line looked at; the first look starts MAX_AGE_SEC before now, never the whole history) are taken; a
+        boss's @ of this account among them is an ask as the route's would be (``_hear``: the same tests, heard once by
+        its message id).  A reader missing or failing changes nothing (the log says so once).  Returns how many asks
+        were new.  Never raises."""
+        svc = self._service
+        groups = svc.boss_groups
+        read = getattr(groups.backend, "chat_lines", None)
+        if not callable(read):
+            self._once("reader", "PRM: 老板艾特提醒: the WeChat backend has no reader of 读聊天: the boss groups it does "
+                                 "not read are not looked into")
+            return 0
+        try:
+            rows = self._look_rows(now)
+        except Exception:
+            logger.exception("PRM: 老板艾特提醒: the boss groups could not be listed")
+            return 0
+        due = sorted((r for r in rows if now - self._looked.get(r["chat"], 0.0) >= LOOK_SEC),
+                     key=lambda r: self._looked.get(r["chat"], 0.0))
+        started, found = time.monotonic(), 0
+        for n, row in enumerate(due[:LOOK_PER_ROUND]):
+            if n and time.monotonic() - started > LOOK_BUDGET_SEC:
+                break                                  # (a slow database: the rest at the next rounds)
+            chat = row["chat"]
+            self._looked[chat] = now
+            lines = self._read(read, chat)
+            if lines is None:
+                continue
+            with self._lock:
+                mark = _num(self._load()["marks"].get(chat))
+            if mark is None:
+                mark = groups.wechat_time(now) - MAX_AGE_SEC
+            newest = mark
+            for line in lines:
+                at = _num(line.get("at")) if isinstance(line, dict) else None
+                if at is None or at < mark:
+                    continue
+                newest = max(newest, at)
+                msg = self._line_msg(chat, line)
+                if msg is not None and self._hear(msg, group_name=str(row.get("name") or ""), how="looked into"):
+                    found += 1
+            with self._lock:
+                marks = self._load()["marks"]
+                if marks.get(chat) != newest:
+                    marks[chat] = newest
+                    self._save()
+        with self._lock:
+            marks = self._load()["marks"]
+            kept = {r["chat"] for r in rows}
+            if any(c not in kept for c in marks):
+                self._load()["marks"] = {c: at for c, at in marks.items() if c in kept}
+                self._save()
+        return found
+
+    def _look_rows(self, now: float) -> list:
+        """The rows ``_look_into`` looks into: not read and drafted in by the bot now, something of them within
+        LOOK_DAYS (found, made, its last line, updated; or a line the look saw: its mark), the newest LOOK_GROUPS."""
+        svc = self._service
+        since = now - LOOK_DAYS * 86400
+        with self._lock:
+            marks = dict(self._load()["marks"])
+        out = []
+        for row in svc.store.boss_groups():
+            chat = str(row.get("chat") or "")
+            if not chat.endswith("@chatroom") or svc.boss_groups.is_linked(chat):
+                continue
+            seen = _num(marks.get(chat))
+            times = [_num(row.get(k)) for k in ("found_at", "made_at", "last_line_at", "updated_at")]
+            times.append(svc._local(seen) if seen else None)
+            if max([t for t in times if t is not None] or [0.0]) >= since:
+                out.append(row)
+            if len(out) >= LOOK_GROUPS:
+                break
+        return out
+
+    def _read(self, read, chat: str) -> Optional[list]:
+        """A group's latest LOOK_LINES lines through the reader (with each line's sender and its ``at_me``:
+        ``senders``, ``mentions``; a reader without ``mentions``: with senders only, the @ told by the words; one
+        without ``senders`` either: none of it, said once).  None when it cannot be read now (said once)."""
+        if self._reader_kw == {}:
+            return None                                # (a reader that gives no senders: never looked into this run)
+        tries = [self._reader_kw] if self._reader_kw else [{"senders": True, "mentions": True}, {"senders": True}]
+        for kw in tries:
+            try:
+                got = read(chat, last=LOOK_LINES, **kw)
+            except TypeError:
+                continue                               # (an older reader: the next way of asking)
+            except Exception:
+                self._once("read", "PRM: 老板艾特提醒: a boss group could not be read (the reader failed); again later",
+                           warning=True)
+                return None
+            self._reader_kw = kw
+            if not isinstance(got, dict) or not isinstance(got.get("lines"), list):
+                self._once("none", "PRM: 老板艾特提醒: a boss group could not be read now (the database); again later")
+                return None
+            return got["lines"]
+        self._reader_kw = {}                           # (never again this run)
+        self._once("senders", "PRM: 老板艾特提醒: the reader of 读聊天 gives no senders: the boss groups it does not read "
+                              "are not looked into")
+        return None
+
+    def _line_msg(self, chat: str, line: dict) -> Optional[dict]:
+        """A line of the reader as the route hands a group line on, for ``_hear``: a text line (a quote reply's words
+        too) with its sender; its @ of this account the reader's ``at_me`` (the backend's own test), else 「@」 + this
+        account's BOT_DISPLAY_NAME as a whole name (the backend's test of a line with no message source; this
+        account's own nickname is the backend's to know).  None for anything else (ours, WeChat's, a picture …)."""
+        if not isinstance(line, dict) or line.get("kind") != "text" or line.get("who") in ("me", ""):
+            return None
+        sender = str(line.get("sender") or "")
+        if not sender:
+            return None
+        text = str(line.get("text") or "")
+        if "at_me" in line:
+            at_me = bool(line.get("at_me"))
+        else:
+            name = str(getattr(self._service._config, "bot_display_name", "") or "").strip()
+            at_me = names_mentioned(text, {name} if name else set())
+        return {"message_id": str(line.get("id") or ""), "chat_id": chat, "is_group": True, "sender_id": sender,
+                "sender_name": str(line.get("who") or ""), "content": text, "msg_type": 1, "at_me": at_me,
+                "timestamp": _num(line.get("at")) or 0.0}
+
+    def _once(self, key: str, text: str, warning: bool = False) -> None:
+        if key not in self._said:
+            self._said.add(key)
+            (logger.warning if warning else logger.info)(text)
 
     def _look(self, chat: str, now: float) -> int:
         """One group's check: its asks a boss's (the ``maybe`` ones looked at again), answered or not, looked at again
@@ -539,7 +738,8 @@ class BossAtTell:
             looked = {a["key"] for a in read}
             fresh = [a for a in entry.get("asks") or [] if a.get("key") not in looked]
             kept_keys = {a["key"] for a in keep}
-            state["done"].extend([chat, a["key"], a["at"]] for a in read if a["key"] not in kept_keys)
+            state["done"].extend([chat, k, a["at"]] for a in read if a["key"] not in kept_keys
+                                 for k in a.get("ids") or [a["key"]])
             asks = sorted([*keep, *fresh], key=lambda a: a["at"])[-ASKS_KEPT:]
             if asks:
                 times = ([due] if keep and due is not None else []) + [a["at"] + self._min_sec for a in fresh]
@@ -572,16 +772,20 @@ class BossAtTell:
             if asks and _num(entry.get("due")) is not None:
                 kept[str(chat)] = {**entry, "asks": asks}
         done = [d for d in raw.get("done") or [] if isinstance(d, list) and len(d) == 3 and _num(d[2]) is not None]
-        self._state = {"groups": kept, "done": done}
+        marks = raw.get("marks") if isinstance(raw.get("marks"), dict) else {}
+        marks = {str(c): float(at) for c, at in marks.items() if str(c).endswith("@chatroom") and _num(at) is not None}
+        self._state = {"groups": kept, "done": done, "marks": marks}
         return self._state
 
     def _save(self) -> None:
         state = self._state or {}
         self._service.store.set_meta_value(STATE, json.dumps(state, ensure_ascii=False, sort_keys=True)
-                                           if state.get("groups") or state.get("done") else "")
+                                           if state.get("groups") or state.get("done") or state.get("marks") else "")
 
     def status(self) -> dict:
-        """``{"groups": {chat: {"asks": how many, "due"}}}``: the rounds kept now (tests, the log)."""
+        """``{"groups": {chat: {"asks": how many, "due"}}, "marks": {chat: WeChat's time}}``: the rounds kept now and the
+        boss groups' high-water marks (tests, the log)."""
         with self._lock:
-            state = self._load() if self.on else {"groups": {}}
-            return {"groups": {c: {"asks": len(e["asks"]), "due": e.get("due")} for c, e in state["groups"].items()}}
+            state = self._load() if self.on else {"groups": {}, "marks": {}}
+            return {"groups": {c: {"asks": len(e["asks"]), "due": e.get("due")} for c, e in state["groups"].items()},
+                    "marks": dict(state["marks"])}

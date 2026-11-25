@@ -37,24 +37,50 @@ MIN = 10 * 60
 
 class AtBackend(Backend):
     """test_prm_boss_groups' backend with the read-only reader of 读聊天 (``chat_lines``: the lines a test puts in
-    ``lines``, ours with ``who`` 「me」) and the names WeChat gives the groups (``group_name``: its ``groups``')."""
+    ``lines``, ours with ``who`` 「me」; with ``senders`` each line's ``sender``, with ``mentions`` its ``at_me`` as the
+    WCDB backend gives them) and the names WeChat gives the groups (``group_name``: its ``groups``').  ``reader``: "new"
+    (both), "old" (no ``mentions``), "bare" (neither), "fails" (it raises), "none" (it cannot read now).  ``reads``:
+    the chats read, in order."""
 
-    def __init__(self, **kw):
+    def __init__(self, *, reader="new", **kw):
         super().__init__(**kw)
+        self.reader = reader
         self.lines: dict = {}
-        self.reads = 0
+        self.reads: list = []
 
-    def chat_lines(self, chat, last=30, before=None, senders=False):
-        self.reads += 1
-        return {"lines": [dict(x) for x in self.lines.get(chat, [])][-last:], "more": False}
+    def chat_lines(self, chat, last=30, before=None, senders=False, mentions=False):
+        if (mentions and self.reader in ("old", "bare")) or (senders and self.reader == "bare"):
+            raise TypeError("chat_lines() got an unexpected keyword argument")
+        self.reads.append(chat)
+        if self.reader == "fails":
+            raise RuntimeError("the database cannot be read now")
+        if self.reader == "none":
+            return None
+        out = []
+        for x in self.lines.get(chat, [])[-last:]:
+            line = {k: v for k, v in x.items() if k not in ("sender", "at_me")}
+            if senders:
+                line["sender"] = x.get("sender", "")
+            if mentions and "at_me" in x:
+                line["at_me"] = x["at_me"]
+            out.append(line)
+        return {"lines": out, "more": False}
 
     def group_name(self, chat):
         g = self.groups.get(chat)
         return g["name"] if g else ""
 
-    def says(self, chat, text, at, who="me"):
-        self.lines.setdefault(chat, []).append({"id": f"l{len(self.lines.get(chat, []))}", "at": at, "who": who,
-                                                "kind": "text", "text": text, "has_image": False})
+    def says(self, chat, text, at, who="me", sender=ME, at_me=None, mid=None):
+        """A line of the group as the database has it (ours by default)."""
+        line = {"id": mid or f"l{chat[:4]}{len(self.lines.get(chat, []))}", "at": at, "who": who, "kind": "text",
+                "text": text, "has_image": False, "sender": sender}
+        if at_me is not None:
+            line["at_me"] = at_me
+        self.lines.setdefault(chat, []).append(line)
+
+    def boss_says(self, chat, text, at, **kw):
+        """The boss's @ of this account there, as the database has it."""
+        self.says(chat, text, at, who=BOSS, sender=BOSS_ID, at_me=True, **kw)
 
 
 @pytest.fixture
@@ -164,7 +190,7 @@ def test_off_nothing_is_kept_or_said(clock, tmp_path):
             tick(b, t0 + n * 300)
         assert told(b) == [] and admin(b) == []
         assert kept(b) is None and owed(b) == []
-        assert b.backend.reads == 0                                          # (nothing read for it)
+        assert b.backend.reads == []                                         # (nothing read for it)
     finally:
         stop(b)
 
@@ -240,7 +266,7 @@ def test_the_bots_own_ack_alone_is_no_answer(clock, tmp_path):
         t0 = b.clock.now
         ask(b)
         b.backend.says(GROUP, ACK, t0 + 5)
-        b.backend.says(GROUP, "收到", t0 + 30, who="小美")                   # (hers: no answer of ours either)
+        b.backend.says(GROUP, "收到", t0 + 30, who="小美", sender=CREATOR)   # (hers: no answer of ours either)
         tick(b, t0 + MIN)
         assert len(told(b)) == 1
     finally:
@@ -343,7 +369,7 @@ def test_what_is_no_ask(clock, tmp_path, what):
         b.prm.handle(gmsg(b, ASK, **msg))
         for n in range(1, 5):
             tick(b, t0 + n * MIN)
-        assert told(b) == [] and kept(b) is None
+        assert told(b) == [] and rounds(b) == {}
     finally:
         stop(b)
 
@@ -570,6 +596,212 @@ def test_without_boss_asks_her_draft_since_his_line_waiting_is_enough(clock, tmp
         stop(b)
 
 
+# ── the boss groups the route does not deliver (looked into) ──────────────
+
+def test_an_ask_in_a_boss_group_the_route_never_delivers_is_found_and_told(clock, tmp_path):
+    """The 11-24 case: a 老板拉的群 made while the bot runs, waiting for 「是她」: the backend does not read it, nothing
+    reaches the route.  The look reads it (the reader of 读聊天) and his @ is an ask as a routed one would be."""
+    b = pending(clock, tmp_path)
+    try:
+        t0 = b.clock.now
+        b.backend.boss_says(GROUP, ASK, t0)
+        tick(b, t0 + 15)
+        assert b.prm.boss_at_tell.status()["groups"][GROUP]["asks"] == 1 and GROUP in b.backend.reads
+        tick(b, t0 + MIN - 1)
+        assert told(b) == []
+        tick(b, t0 + MIN)
+        assert told(b) == [line(WHERE, [(t0, SAID)], 10, PENDING_WHY)]
+        for n in range(1, 4):
+            tick(b, t0 + MIN + n * 300)
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_a_line_of_ours_after_his_in_a_group_looked_into_is_an_answer(clock, tmp_path):
+    b = pending(clock, tmp_path)
+    try:
+        t0 = b.clock.now
+        b.backend.boss_says(GROUP, ASK, t0)
+        tick(b, t0 + 15)
+        b.backend.says(GROUP, "收到老板", t0 + 60)
+        for n in range(1, 4):
+            tick(b, t0 + n * MIN)
+        assert told(b) == [] and rounds(b) == {}
+    finally:
+        stop(b)
+
+
+def test_what_the_look_finds_is_no_ask_unless_it_is_the_bosss_at(clock, tmp_path):
+    """Another member's @, a line of his without an @ of us, ours, his picture: none."""
+    b = pending(clock, tmp_path)
+    try:
+        t0 = b.clock.now
+        b.backend.says(GROUP, ASK, t0, who="测试达人", sender=MEMBER, at_me=True)
+        b.backend.says(GROUP, "大家好", t0 + 1, who=BOSS, sender=BOSS_ID, at_me=False)
+        b.backend.says(GROUP, ASK, t0 + 2, at_me=True)
+        b.backend.lines[GROUP].append({"id": "pic1", "at": t0 + 3, "who": BOSS, "sender": BOSS_ID, "kind": "image",
+                                       "text": "[图片]", "has_image": True, "at_me": True})
+        for n in range(1, 5):
+            tick(b, t0 + n * 300)
+        assert told(b) == [] and rounds(b) == {}
+    finally:
+        stop(b)
+
+
+def test_a_line_both_the_route_and_the_look_see_is_one_ask(clock, tmp_path):
+    """A group the route also delivers (WECHAT_GROUPS=*, read since the start): the reader gives the line the
+    poller's own message id; a burst the backend merged carries the ids of its lines (``_burst_message_ids``)."""
+    b = pending(clock, tmp_path)
+    try:
+        t0 = b.clock.now
+        ask(b, message_id="same01")
+        b.backend.boss_says(GROUP, ASK, t0, mid="same01")
+        b.clock.now = t0 + 20
+        ask(b, AGAIN, message_id="burst01", _burst_message_ids=["part01", "part02"])
+        b.backend.boss_says(GROUP, "@商务号 在吗", t0 + 18, mid="part01")
+        b.backend.boss_says(GROUP, "@商务号 在不在", t0 + 20, mid="part02")
+        tick(b, t0 + 30)
+        assert b.prm.boss_at_tell.status()["groups"][GROUP]["asks"] == 2
+        tick(b, t0 + MIN)
+        assert told(b) == [line(WHERE, [(t0, SAID), (t0 + 20, "在吗")], 10, PENDING_WHY)]
+        b.clock.now = t0 + MIN + 30
+        ask(b, message_id="same01")                                         # (handed on once more: still told once)
+        tick(b, t0 + 3 * MIN)
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_the_first_look_starts_max_age_before_now_and_the_mark_moves_on(clock, tmp_path):
+    """The high-water mark (``marks``, WeChat's time): the first look at a group takes the lines from MAX_AGE_SEC
+    before now (never the whole history), each later look the lines from the newest it saw; a line older than the mark
+    that turns up later is not taken; the mark is kept across a restart while the switch is on."""
+    b = pending(clock, tmp_path)
+    try:
+        t0 = b.clock.now
+        b.backend.boss_says(GROUP, ASK, t0 - MAX_AGE_SEC - 60)                # (history)
+        b.backend.says(GROUP, "早", t0 - 30, who="小美", sender=CREATOR)
+        tick(b, t0)
+        tell = b.prm.boss_at_tell
+        assert tell.status()["groups"] == {} and tell.status()["marks"] == {GROUP: t0 - 30}
+        b.backend.boss_says(GROUP, ASK, t0 - 60)                            # (older than the mark, turning up late)
+        tick(b, t0 + bat.LOOK_SEC)
+        assert tell.status()["groups"] == {} and tell.status()["marks"] == {GROUP: t0 - 30}
+        b.backend.boss_says(GROUP, AGAIN, t0 + 70)
+        restart(b, b.backend)
+        assert b.prm.boss_at_tell.status()["marks"] == {GROUP: t0 - 30}
+        tick(b, t0 + 80)
+        assert b.prm.boss_at_tell.status()["groups"][GROUP]["asks"] == 1
+        assert b.prm.boss_at_tell.status()["marks"] == {GROUP: t0 + 70}
+        tick(b, t0 + 70 + MIN)
+        assert told(b) == [line(WHERE, [(t0 + 70, "在吗")], 10, PENDING_WHY)]
+    finally:
+        stop(b)
+
+
+def _rows(b, count, *, found=None, state="pending", first=700000000):
+    """``count`` 老板拉的群 rows of the given state, found a second apart (the newest last)."""
+    found = b.clock.now if found is None else found
+    chats = [f"{first + n}@chatroom" for n in range(count)]
+    for n, chat in enumerate(chats):
+        assert b.prm.store.add_boss_group(chat, name=f"测试群{n}", found_at=found + n, state=state,
+                                          members=[], boss=[], now=found + n)
+    return chats
+
+
+def test_the_look_is_bounded_per_round_per_group_and_by_age(clock, tmp_path):
+    """The newest LOOK_GROUPS rows only, LOOK_PER_ROUND reads a round, each group at most every LOOK_SEC, rows older
+    than LOOK_DAYS never; groups the bot reads (linked) never.  Each read asks for LOOK_LINES lines."""
+    b = bot(clock, tmp_path, groups=False)
+    try:
+        now = b.clock.now
+        old = _rows(b, 3, found=now - (bat.LOOK_DAYS + 1) * 86400, first=710000000)
+        chats = _rows(b, 25)
+        tell = b.prm.boss_at_tell
+        asked = []
+        reader = b.backend.chat_lines
+        b.backend.chat_lines = lambda chat, last=30, **kw: asked.append(last) or reader(chat, last=last, **kw)
+        for n in range(8):
+            tell._look_into(now + n)
+        assert len(b.backend.reads) == len(set(b.backend.reads)) == bat.LOOK_GROUPS
+        assert set(b.backend.reads) == set(chats[-bat.LOOK_GROUPS:])          # (the newest; the old ones never)
+        assert b.backend.reads[:bat.LOOK_PER_ROUND] == list(reversed(chats))[:bat.LOOK_PER_ROUND]
+        assert set(asked) == {bat.LOOK_LINES} and not set(old) & set(b.backend.reads)
+        tell._look_into(now + bat.LOOK_SEC + 1)
+        assert len(b.backend.reads) == bat.LOOK_GROUPS + bat.LOOK_PER_ROUND   # (due again after LOOK_SEC)
+    finally:
+        stop(b)
+
+
+def test_a_slow_database_stops_the_rounds_reads(clock, tmp_path, monkeypatch):
+    b = bot(clock, tmp_path, groups=False)
+    try:
+        _rows(b, 5)
+        ticks = iter(range(0, 1000, 3))                                     # (each look at the clock 3 s later)
+        monkeypatch.setattr(bat.time, "monotonic", lambda: float(next(ticks)))
+        b.prm.boss_at_tell._look_into(b.clock.now)
+        assert len(b.backend.reads) == 1
+    finally:
+        stop(b)
+
+
+def test_a_linked_group_is_not_looked_into(clock, tmp_path):
+    b = linked(clock, tmp_path)
+    try:
+        b.prm.boss_at_tell._look_into(b.clock.now)
+        assert GROUP not in b.backend.reads
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("reader", ["missing", "fails", "none", "bare"])
+def test_a_reader_missing_or_failing_changes_nothing_and_logs_once(clock, tmp_path, caplog, reader):
+    """No reader (another backend), one that raises, one that cannot read now, one that gives no senders: nothing is
+    found by looking, nothing breaks, the log says so once; an ask the route delivers is told as before."""
+    caplog.set_level(logging.INFO)
+    if reader == "missing":
+        b = make(clock, tmp_path, backend=Backend(), prm_boss_at_tell="on")
+    else:
+        b = make(clock, tmp_path, backend=AtBackend(reader=reader), prm_boss_at_tell="on")
+    try:
+        assert boss_makes(b, members=(ME, BOSS_ID, CREATOR, MEMBER)) == 0
+        b.clock.now = round(b.clock.now / 60) * 60 + 60
+        t0 = b.clock.now
+        if reader != "missing":
+            b.backend.boss_says(GROUP, AGAIN, t0)
+        for n in range(1, 6):
+            tick(b, t0 + n * bat.LOOK_SEC)
+        assert told(b) == [] and rounds(b) == {}
+        said = [r.getMessage() for r in caplog.records if "老板艾特提醒" in r.getMessage()
+                and ("reader" in r.getMessage() or "could not be read" in r.getMessage())]
+        assert len(said) == 1, said
+        b.clock.now = t0 + 400
+        ask(b)                                                              # (the route's line)
+        tick(b, t0 + 400 + MIN)
+        assert len(told(b)) == 1
+    finally:
+        stop(b)
+
+
+def test_an_older_reader_without_at_me_falls_back_to_bot_display_name(clock, tmp_path):
+    """A reader that gives senders but no ``at_me``: the @ is 「@」 + BOT_DISPLAY_NAME as a whole name (the backend's
+    test of a line with no message source; this account's nickname is the backend's to know)."""
+    b = make(clock, tmp_path, backend=AtBackend(reader="old"), prm_boss_at_tell="on", bot_display_name="商务号")
+    try:
+        assert boss_makes(b, members=(ME, BOSS_ID, CREATOR, MEMBER)) == 0
+        b.clock.now = round(b.clock.now / 60) * 60 + 60
+        t0 = b.clock.now
+        b.backend.says(GROUP, "@商务号号 不是我们", t0, who=BOSS, sender=BOSS_ID)
+        b.backend.says(GROUP, ASK, t0 + 1, who=BOSS, sender=BOSS_ID)
+        tick(b, t0 + 15)
+        assert b.prm.boss_at_tell.status()["groups"][GROUP]["asks"] == 1
+        assert bat.names_mentioned("@商务号\u2005在吗", {"商务号"}) and not bat.names_mentioned("@商务号号", {"商务号"})
+        assert not bat.names_mentioned("@商务号", set())
+    finally:
+        stop(b)
+
+
 # ── a restart, the queue ──────────────────────────────────────────────────
 
 def test_a_restart_keeps_the_round_while_on(clock, tmp_path):
@@ -660,37 +892,44 @@ def _e2e_world(tmp_path, monkeypatch):
 ADMIN_NAME = "管理员测试"
 
 
-def _pending_e2e(e2e, world, groups=("*",), restart=True):
-    """The boss makes a group with two people who may be her while the bot runs (it waits for 「是她」); with
-    ``restart`` the bot is started again afterwards (the backend reads the groups WECHAT_GROUPS names as it starts)."""
-    run = world.run(groups=groups, prm_boss_at_tell="on")
-    assert run.prm.boss_groups.scan() == 0
+def _pending_e2e(e2e, world, groups=("*",), restart=False, on=True):
+    """The boss makes a group with two people who may be her while the bot runs (with PRM_BOSS_GROUPS, ``on``, it
+    waits for 「是她」); with ``restart`` the bot is started again afterwards (the backend lists the groups
+    WECHAT_GROUPS=* reads as it starts: the route delivers that group from then on)."""
+    run = world.run(groups=groups, on=on, prm_boss_at_tell="on")
+    if on:
+        assert run.prm.boss_groups.scan() == 0
     e2e.boss_makes(world, members=(e2e.BOSS, e2e.HER, e2e.TESTER, e2e.ME_SENDER))
     run.poll()
-    assert run.scan() == 0 and world.prm_store.boss_group(e2e.GROUP)["state"] == "pending"
+    if on:
+        assert run.scan() == 0 and world.prm_store.boss_group(e2e.GROUP)["state"] == "pending"
+    else:
+        world.clock.now += 61
     if restart:
         run.stop()
-        run = world.run(groups=groups, prm_boss_at_tell="on")
+        run = world.run(groups=groups, on=on, prm_boss_at_tell="on")
         run.poll()
     world.clock.now += 60
     return run
 
 
-@pytest.mark.parametrize("how", ["every group", "every group, made after the start", "another group named"])
-def test_end_to_end_the_real_backend_tells_the_bosss_ask_in_a_pending_group(tmp_path, monkeypatch, how):
-    """The boss @-mentions this account by its WeChat nickname in a 老板拉的群 waiting for 「是她」.  WECHAT_GROUPS=*: the
-    line reaches the service once the backend reads the group, ten minutes later the admin's own chat gets the line,
-    typed into the admin's chat only.  What the backend does not read never reaches the service, so nothing is told:
-    a group made after the bot started (WECHAT_GROUPS=* resolves the groups as the bot starts, or the database is
-    opened again; a watched group is read at once), a group WECHAT_GROUPS does not name (the limits of the feature: it
-    covers the lines that arrive)."""
+@pytest.mark.parametrize("how", ["made after the start", "another group named", "read by the route"])
+def test_end_to_end_the_bosss_ask_in_a_pending_group_is_told_once(tmp_path, monkeypatch, how):
+    """The boss @-mentions this account by its WeChat nickname in a 老板拉的群 waiting for 「是她」 (the 11-24 case).
+    Made after the bot started, or with WECHAT_GROUPS naming another group, the route never gets the line: the look
+    finds it (the reader's ``at_me``, the poller's own test).  After a restart with WECHAT_GROUPS=* the route gets it
+    too: one ask, not two.  Ten minutes later one line, typed into the admin's chat only, with the pending reason."""
     e2e, world = _e2e_world(tmp_path, monkeypatch)
     try:
-        run = _pending_e2e(e2e, world, groups=("*",) if how.startswith("every") else (e2e.NOTICE_NAME,),
-                           restart=how != "every group, made after the start")
+        run = _pending_e2e(e2e, world, groups=(e2e.NOTICE_NAME,) if how == "another group named" else ("*",),
+                           restart=how == "read by the route")
         t0 = world.clock.now
         world.db.line(e2e.GROUP, e2e.BOSS, f"@{e2e.OWN_NAME}\u2005{SAID}", t0)
         run.poll()
+        assert run.lines() == ([(e2e.BOSS, f"@{e2e.OWN_NAME}\u2005{SAID}")] if how == "read by the route" else [])
+        world.clock.now = t0 + 15
+        run.tick()
+        assert run.prm.boss_at_tell.status()["groups"][e2e.GROUP]["asks"] == 1
         before = len(world.window.typed)
         world.clock.now = t0 + MIN - 1
         run.tick()
@@ -698,26 +937,32 @@ def test_end_to_end_the_real_backend_tells_the_bosss_ask_in_a_pending_group(tmp_
         world.clock.now = t0 + MIN
         run.tick()
         typed = world.window.typed[before:]
-        if how == "every group":
-            assert run.lines()[-1] == (e2e.BOSS, f"@{e2e.OWN_NAME}\u2005{SAID}")
-            assert typed == [(ADMIN_NAME, line(f"群「{e2e.GROUP_NAME}」", [(t0, SAID)], 10, PENDING_WHY))]
-        else:
-            assert typed == [] and run.lines() == []
+        assert typed == [(ADMIN_NAME, line(f"群「{e2e.GROUP_NAME}」", [(t0, SAID)], 10, PENDING_WHY))]
         world.clock.now += 3 * MIN
         run.tick()
         assert world.window.typed[before:] == typed                          # (once; never into the group)
+        # (the reader's ``mentions``: each group line's ``at_me``, the poller's own test; without it not a key more)
+        plain = run.backend.chat_lines(e2e.GROUP, last=5, senders=True)["lines"]
+        marked = run.backend.chat_lines(e2e.GROUP, last=5, senders=True, mentions=True)["lines"]
+        assert all("at_me" not in x for x in plain)
+        assert [{k: v for k, v in x.items() if k != "at_me"} for x in marked] == plain
+        assert [(x["sender"], x["at_me"]) for x in marked if x["kind"] == "text"][-2:] == [
+            (e2e.BOSS, False), (e2e.BOSS, True)]
     finally:
         world.stop()
 
 
-def test_end_to_end_a_line_of_ours_typed_by_hand_in_that_group_is_an_answer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True], ids=["looked into", "read by the route"])
+def test_end_to_end_a_line_of_ours_typed_by_hand_in_that_group_is_an_answer(tmp_path, monkeypatch, restart):
     """Read by the reader of 读聊天 from the database (the group is not watched: its own lines reach no hook)."""
     e2e, world = _e2e_world(tmp_path, monkeypatch)
     try:
-        run = _pending_e2e(e2e, world)
+        run = _pending_e2e(e2e, world, restart=restart)
         t0 = world.clock.now
         world.db.line(e2e.GROUP, e2e.BOSS, f"@{e2e.OWN_NAME}\u2005{SAID}", t0)
         run.poll()
+        world.clock.now = t0 + 15
+        run.tick()
         assert run.prm.boss_at_tell.status()["groups"][e2e.GROUP]["asks"] == 1
         world.db.line(e2e.GROUP, e2e.ME_SENDER, "收到老板", t0 + 90)          # (an operator, on the phone)
         run.poll()
@@ -725,5 +970,25 @@ def test_end_to_end_a_line_of_ours_typed_by_hand_in_that_group_is_an_answer(tmp_
         world.clock.now = t0 + MIN
         run.tick()
         assert world.window.typed[before:] == [] and run.prm.boss_at_tell.status()["groups"] == {}
+    finally:
+        world.stop()
+
+
+def test_end_to_end_a_group_neither_watched_nor_a_boss_group_made_after_the_start_is_not_seen(tmp_path, monkeypatch):
+    """The limit that stays: with PRM_BOSS_GROUPS off there is no 老板拉的群 row to look into; a group made after the
+    bot started is not read (WECHAT_GROUPS=* lists the groups as the bot starts) and nothing is told."""
+    e2e, world = _e2e_world(tmp_path, monkeypatch)
+    try:
+        run = _pending_e2e(e2e, world, on=False)
+        assert world.prm_store.boss_groups() == []
+        t0 = world.clock.now
+        world.db.line(e2e.GROUP, e2e.BOSS, f"@{e2e.OWN_NAME}\u2005{SAID}", t0)
+        run.poll()
+        before = len(world.window.typed)
+        for n in range(1, 5):
+            world.clock.now = t0 + n * 300
+            run.tick()
+        assert run.lines() == [] and world.window.typed[before:] == []
+        assert run.prm.boss_at_tell.status()["groups"] == {}
     finally:
         world.stop()
