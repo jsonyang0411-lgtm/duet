@@ -101,7 +101,8 @@ ROUND_SEC = 5
 SETTLE_SEC = 8.0                      # the drafting job's (PrmService SETTLE_SEC): a burst is one judgement
 CONTEXT_LINES, CONTEXT_SEC = 12, 6 * 3600
 WINDOW_SEC = 20 * 60                  # a task's lines start this long before the first line that opened it
-LINES_KEPT, LINES_DAYS = 80, 7
+LINES_KEPT = 40                       # lines kept a deal for the next judgement (a task keeps its own: ``lines``)
+LINES_SEC = CONTEXT_SEC + WINDOW_SEC  # ... and this long (prm_meta is written at every line: kept small)
 LINE_CHARS = 600
 TASK_LINES = 40
 TASK_FILES = 9
@@ -310,7 +311,7 @@ class Tasks:
                 if kept_msg:
                     item["msg"] = kept_msg
                 entry = self._entry(deal["id"])
-                lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_DAYS * 86400]
+                lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_SEC]
                 entry["lines"] = (lines + [item])[-LINES_KEPT:]
                 live = self._live(deal["id"], "sample_order")
                 if live is not None:
@@ -367,6 +368,9 @@ class Tasks:
             with self._lock:
                 state = self._load()
                 self._expire(state, now)
+                for key in [k for k, e in state["deals"].items()
+                            if all(now - float(x.get("heard") or 0) >= LINES_SEC for x in e.get("lines") or [])]:
+                    del state["deals"][key]            # (nothing of hers left to judge or to open a task with)
                 if now >= float(state.get("pause") or 0):
                     if state.get("spot") is None:
                         self._queue_spot(state, now)
