@@ -16,8 +16,10 @@
 //    page would not.
 //
 // GRADE OF THE EVIDENCE: B — built from the page's own front-end code, read and cited; not seen on the wire. Assumptions the code alone does not settle, said here so
-// that the first real run can be checked against them: (1) orderChannel is Local (1): the resolver (module 26911, index~107 @64166) answers another value only for a
-// session that entered from 百应; (2) orderSourceTag.Extension.SelfCreateAdTrace is JSON.stringify of the create page's URL query, taken as { aavid } (the page's
+// that the first real run can be checked against them: (1) orderChannel is Local (1): the resolver (module 26911; uni-creation as served 2026-11-25: index~111.8c6922b0.js
+// @66644, its test @66790) answers another value only for a session whose user/info userInfo.enterFrom or loginFrom is "buyin" — since 2026-11-25 no longer assumed: the
+// command checks it on the user/info answer it reads and blocks such a session (create-reads-live.mjs liveOrderChannel); (2) orderSourceTag.Extension.SelfCreateAdTrace is
+// JSON.stringify of the create page's URL query, taken as { aavid } (the page's
 // URL carries the account); (3) the browser's clock is Beijing time for the plan name; (4) the account has no whitelist flag that adds a field to the live form beyond
 // the ones read (default_open_material_type, inFrozenStarWhiteList).
 

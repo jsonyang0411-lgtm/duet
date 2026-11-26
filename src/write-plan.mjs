@@ -233,7 +233,9 @@ export function classifyWriteAnswer(r, { siteId = null, requestUrl = '', nested 
     }
     if (env.ok === true) return { kind: 'ok', sent: true, stop: null, message: '', data: innerData(env.json), envelope: env.json, status: r.status };
     if (env.ok === false) {
-        return { kind: 'refused', sent: true, stop: null, message: `${env.codeField ?? 'code'} ${env.code ?? '(none)'}${env.message ? ` — ${env.message}` : ''}`, platformCode: env.code };
+        // `data`: what the refusal's own `data` member holds (an object, else {}). Words for a command to REPORT (a per-item reason the page shows beside the refusal, such as the
+        // failedReason of a 素材追投 create), never what decides the outcome: a refusal is a refusal whatever it carries.
+        return { kind: 'refused', sent: true, stop: null, message: `${env.codeField ?? 'code'} ${env.code ?? '(none)'}${env.message ? ` — ${env.message}` : ''}`, platformCode: env.code, data: innerData(env.json) };
     }
     // Parsed JSON without any recognisable business code: not a success, and not a refusal either.
     return { kind: 'unknown', sent: true, stop: null, message: 'the answer carries no business code, so it is neither a success nor a refusal' };
@@ -248,6 +250,10 @@ export class WriteSendError extends Error {
         this.sent = classification.sent;
         this.stop = classification.stop;
         this.platformCode = classification.platformCode ?? null;
+        // A refusal's `data` (classifyWriteAnswer), frozen and not enumerable: a command may read it to report the platform's per-item words; nothing in the base reads it.
+        if (classification.kind === 'refused' && classification.data !== null && typeof classification.data === 'object') {
+            Object.defineProperty(this, 'refusedData', { value: deepFreeze(classification.data), enumerable: false });
+        }
     }
 }
 

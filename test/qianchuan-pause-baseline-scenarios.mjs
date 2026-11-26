@@ -2,7 +2,8 @@
 // option against their fake platforms, and the digest of everything each run did — the exit code, stdout, stderr and every request that left (method, URL with its query, headers, body).
 //
 // The digests in test/qianchuan-pause-baseline.fixture.json were recorded from the commands as they were at main 0a6d2bc, BEFORE the option existed — except the `product/*` entries that reach the product
-// picker, which were recorded again when its check was added and once more when its evidence sentence was corrected (see the header of qianchuan-pause-after-create-baseline.test.mjs). The test that compares them
+// picker, which were recorded again when its check was added and once more when its evidence sentence was corrected, and the `live/*` entries, recorded again when the 推直播间 command added the
+// page's two suggestion reads (see the header of qianchuan-pause-after-create-baseline.test.mjs). The test that compares them
 // (qianchuan-pause-after-create-baseline.test.mjs) is the proof that adding the option left a run without it byte-identical: same requests, same result, same stderr.
 //
 // To see WHAT differs when a digest does not match, record again from the old code: check out 0a6d2bc into a scratch tree, copy this file there and run

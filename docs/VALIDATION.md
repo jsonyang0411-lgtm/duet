@@ -2683,3 +2683,45 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 **测试**：`test/fxg-products-tab.test.mjs` 的逐字段断言加上这两项，另加一条：带图的行照抄、没有 `img` 和 `pics` 不是列表的行是 null。
 
 **没验**：HTTP 传输下的这两个字段（第九节的对账是 14 个字段的时候做的）；`pics` 的顺序是否就是商品详情页的顺序；已下架、封禁中页签的行有没有图（只看了在售的一行）。
+
+## 八十三、推直播间：素材追投四条新命令（`heat-start` / `heat-tasks` / `heat-stop` / `heat-bid`）、直播计划的一键起量、建直播计划前的建议读（2026-11-25；真实平台只读；业务写 0）
+
+**起因**：运营 2026-11-25 说，两天内要按合作方投手给的打法投一场直播专场——一条高 ROI 目标的全域「推直播间」计划，开播后不断新建小额的素材追投（控成本追投按成交出价、带达人 / 性别 / 年龄定向；放量追投小预算、拉长时长），花了二三十元不出单的就结束重建，一场三四十条——要工具能做这些，而且不想先在页面里手动建一条来抓包。此前工具对「推直播间」只有读计划列表和建计划两条命令，都没在线上跑过；素材追投和直播的一键调速没有命令。
+
+**证据从哪来**：没有抓包（账户从没有过推直播间计划，追投的弹窗只在投放中的计划上能开）。全部来自页面自己的前端代码，2026-11-25 从公开 CDN 取下当天页面加载的脚本：计划表应用 uni-pmc（179 个）、计划详情「调控」页签的 28 个异步块 `async/AdDetailTabs~*`、创建页应用 uni-creation（122 个）。这一批放在仓库外 `~/.douyin-engineering/evidence-2026-11-25/`（`bundles/`、读法记录 `notes/A`–`F`、当天真实只读的结果 `live/`）——没有放进 `~/Desktop/douyin-engineering-evidence/`，因为那天这个目录在 VSCode 会话里读不了（见本节末）。代码里的引用都是「uni-pmc as served 2026-11-25」的 `<文件> @<字符偏移>`。请求的证据等级是 **B**（页面代码，线上未见）；只有任务列表的列配置读是 **A**（当天真实读到一次）。
+
+**命令与请求**（账户都只在 query；写命令照旧只走页面传输、预览不写、只发一次不重试、读回再判）：
+
+| 命令 | 请求 |
+|---|---|
+| `qianchuan heat-start`（写，**花钱**） | 计划表「调控工具 → 素材/人群追投 → 创建」：`POST /ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task`。放量追投：`{ MarGoal: 2, PrimaryAID, Scene: 2, SmartBidType: 7, <素材>, Budget, Duration, Name }`；控成本追投 + 直播间成交：`{ …, SmartBidType: 0, <素材>, ExternalAction: 169, DeepExternalAction: 0, Budget, Bid, Name, [Audience] }`。素材：直播间画面 `AggregateCids: [行的 aggregateCid]`，或视频 `Mids` + `VideoLegoMids`（同一组 materialId，最多 20）。金额 × 100000，时长小时 × 3600。定向人群（性别、年龄段、抖音达人粉丝按账号 / 类目 + 行为 + 天数、排除本号粉丝）只在控成本追投、且账户开关 `roi2_live_add_assist_audience` 为真时可给。`--goal roi` 没做（拒绝） |
+| `qianchuan heat-tasks`（读） | 计划详情「调控」页签、素材追投：先读列配置 `POST /ad/api/data/v1/common/getUserConfAndDataSet { ModuleId: "7396885770868359178" }`（数据集键与指标名），再 `POST /ad/api/pmc/v1/uni-promotion/ad/list-required`，体 `{ UseNewChain: true, Params: { SophonxDataSetKey, AdFilter: { MarGoal: 2, [筛选], DataTimeRange, AssistTaskFilter: { PrimaryAID, AssistTaskScene: 2 } }, OrderBy, PageParams, Metrics, ListAdsModules: [10, 31, 9, 30, 7, 36, 44], [HavingFilter] } }`（请求层的 origin 通道：体里另有 `_origin_ajax_` 与 `aavid`）。每条任务：状态、追投方式、预算、出价、起止时间、素材，和**当天**的数字（消耗、成交订单数、成交金额、支付 ROI、成交订单成本、展示、点击；取自 `adStatsMap[id].metrics.<camelCase>`） |
+| `qianchuan heat-stop`（写，**不可恢复**） | 「结束调控」：一条任务发行对话框的 `POST /ad/api/pmc/v1/batch_update_operation { objects: [{ objectID, type: 1 }], optType: 6 }`；2–10 条发批量栏「停止」的 `{ OptType: 6, Objects: [{ type: 1, objectID }, …] }` |
+| `qianchuan heat-bid`（写） | 任务列表行内「出价」：`POST /ad/api/promotion/v1/batch_update_bid { updateBidInfos: [{ id, value: 元 × 100000 }] }` |
+| `qianchuan boost-start` 接受推直播间计划 | 「一键调速」的起量模式：`{ MarGoal: 2, PrimaryAID, Scene: 1, InterfereType: 1, ExternalAction: 169 \| 492, DeepExternalAction: 0, Budget, Duration, Name }`，新选项 `--target buy\|popularity`（起量探索目标）。一键控量（另一个端点）不做；`boost-stop` / `boost-tasks` 说明了直播计划的情形 |
+| `qianchuan plan-create-uni-live` 写前多两个读 | 创建页自己的两个建议读：`GET /ad/api/creation/v1/uni_prom/get-suggested-budget` 与 `POST /ad/api/creation/v1/roi2-goal/batch-get-suggestion`。ROI 目标高于平台给的 `roi2UpperBound`、预算在平台给的范围之外：按页面的原话拦下；高于建议值：警告。会话是从百应进来的（orderChannel 不是 Local）：拦。合作达人-直播的抖音号：响亮警告（页面可能多发两个空的屏蔽素材键，代码定不下来）。**发出的创建体一个字节没变**（原有的逐字对照测试没改） |
+
+**页面的规矩，命令照做的几条**：控成本追投的预算是**日预算**、没有时长——任务不结束，开播的每一天都接着花（预览和帮助里写明）；放量追投是总预算 + 时长（0.5–24 小时，步长 0.5）。预算至少 100 元；账户开关 `live_r2_assist_task_material_heat_quota` 为真时预算不得低于 5 倍出价（页面用浮点算，命令照页面的算式）。建追投前读计划行的 `assistTaskInfoMap["2"]`（list-required 之后的 list-optional，页面的单元格读的就是它）：`showStatus` 2 或「创建」不可见 / 不可点就拦，带平台的原因；页面只在控成本视图里要这个模块，所以**放量的主计划建不了素材追投**（页面也不给「创建」）。页面的结束对话框在请求被拒时照样弹「操作成功」，行内改出价只看 `status_code`：命令两处都逐条看 `results[].flag`。页面从创建的应答里拿不到任务 id：`heat-start` 写前读一次任务列表作基线，写后（耐心）再读，名字相同的新任务逐字段对上才判 `VERIFIED_SUCCESS`，结果里给任务 id 和 `heat-stop` 的那一行。
+
+**真实平台只读（2026-11-25，页面传输；业务写 0）**：
+
+1. `qianchuan aweme-accounts --goal live`：推直播间的抖音号选择器只给一个官方号；合作达人的号要先授权进来才建得了它直播间的计划。
+2. `qianchuan uni-live-campaigns`：这条命令第一次真实运行，两种出价方式都答了空表——账户没有推直播间计划，行的形状仍然没见过。
+3. `qianchuan account-features --raw`：与本节有关的开关——`roi2_live_add_assist_audience`、`live_r2_assist_task_material_heat_quota`、`hitLiveNobidAllowList`、`uni_net_roi_nobid_adv`、`pureroi_full_cut_switch`、`default_open_material_type`、`overallMvpWhiteListValue` 为真；`inFrozenStarWhiteList`、`Hit24PurPayROI` 为假；`assist_pure_roi_allcut` 没有。
+4. 列配置读（上表 `heat-tasks` 的第一个请求）一次：数据集键 `site_promotion_live_combine_heat`，三组 34 个指标；`heat-tasks` 用的指标名与单位取自这一次应答。
+5. `qianchuan plan-create-uni-live` 预览一次（官方号、不带 `--execute`，`platformWrites` 0，退出 0）：账户事实、风控读、抖音号、orderChannel 都答了，**两个新读第一次在线上回答**——建议预算（没有给上下限）、两种 ROI 的建议值与上限，形状与命令读的一致。数值在仓库外的记录里。
+
+**两轮独立复核**（两个复核各自从页面代码出发，不看实现者的结论）：
+
+- **请求逐字段复核**：把七种写请求（追投三种、结束两种、改出价、直播一键起量）从页面代码重新推一遍，与命令和测试钉住的体逐键比对——**全部相同**；三条写路径都不走 origin 通道（只有列表读走）。补了页面有、命令没有的检查：直播计划的 `boost-start` 现在先读计划行（行在起量 / 控量中、`assistTaskInfoMap["1"]` 不给创建、预算高于行预算都拦）；`heat-bid` 的 5 倍规则改用页面的浮点算式。
+- **误报与契约复核**：改了六处会说错话的地方——任务没有统计条目时数字是「未知」不是 0（`known: false`、`tasksWithoutStats`；要的指标缺、同时又有对不上的键则 `SCHEMA_MISMATCH`）；总数落后于行数不再让整条读失败（标 `complete: false`，行保留）；任务不在列表里的说法改成「现在读到的列表里没有（可能是别的计划的，也可能还没列出来）」；结束开关与页面一样要 `visible` 且 `editable`；一行要有自己的素材、追投方式是 0 / 7 才认作任务（否则不写）；直播 `boost-start` 读不回起量目标时不判 `VERIFIED_SUCCESS`。写入底座的一处小改动（拒绝应答的 `data` 留在 `WriteSendError.refusedData` 上，供命令报告每个视频被拒的原因；不可枚举、冻结、底座自己不读）补了底座层的测试。
+
+**没验证的，和第一次真实执行之前要做的**：
+
+- 没有一个写请求、也没有任务列表的应答在线上见过。第一次真实建追投之前，先在工具自己开的后台标签页里用页面驱动点一遍页面的「创建」并把写请求拦下（`capture --script --block-writes`），把页面自己的体与命令预览的体逐键比一次；合作达人抖音号的建计划同样先比。
+- 任务行属于哪条计划，从应答里证明不了（应答里没有主计划字段；嵌套的 `AssistTaskFilter` 服务端是否照办没见过）：第一次真实 `heat-tasks` 的结果要和页面「调控」页签对一遍，之后才跑 `heat-stop`；工具建的任务用统一的名字前缀，只结束带前缀的。
+- 仍未知：应答里有没有 `pagination.totalNum`、每页 100 是否被接受、`DataTimeRange` 会不会把当天没数据的任务排除、`valueStr` 的格式、任务行上带不带操作开关（不带时 `heat-stop` 只警告、照发行对话框的体）、结束后的状态码是否 51、创建应答的形状、平台的 ID 是文本还是数字（数字会被解析器拒掉，不会发错）。
+- 追投视频的选择器没有做成读命令（它的指标列配置不在代码里）：`--videos` 的 materialId 要从页面拿，命令只用 list-optional 的 `canMaterialHeat` 逐个核对。
+- 没做：一键控量、追投的暂停 / 开启 / 删除、整表编辑（`update-uni-prom-assist-task`）、ROI 目标的控成本追投。
+
+**数**：平台请求只有上面的只读；业务写 0。这条分支上 399 条平台命令（263 读、136 写；千川 116）。离线测试：`test/qianchuan-heat-start.test.mjs` 30、`qianchuan-heat-tasks` 17、`qianchuan-heat-stop` 21、`qianchuan-heat-bid` 15、`qianchuan-boost-live` 21、`qianchuan-create-live-suggest` 16、`write-plan-refused-data` 4（七个新文件 124 条，全过）；直播计划建单的基线夹具重录了 `live/*` 十条（多两个读），`product/*`、`shop/*` 的摘要一字未变；变异检查表 `tools/qc-overall-scene-mutants.mjs` 的 B01、B03 跟着 `boost-start` 的新行改了，仍被杀死。这条分支上的整套离线测试 11694 条（11687 通过、6 失败、1 跳过，540 个测试文件；6 条失败是核对旧引用的测试读不了开发机桌面上的旧脚本库 `~/Desktop/douyin-engineering-evidence/`——当天被 macOS 隐私设置挡着，与这次改动无关，改动没有碰这些测试文件）。**在 GitHub 上的 main `4b70cbc` 之上重放（2026-11-26），推到分支 `live-heat`，等合并**（第七十七至八十二节在开发主线和别的分支上，这条分支没有）。

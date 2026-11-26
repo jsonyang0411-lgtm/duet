@@ -7,7 +7,7 @@
 //
 // WHICH PAGE FUNCTION. The plan table's column 调控工具 (container `InterfereTool`, index~31.06859b53.js module 838100 @48235) shows, for a 推商品 plan (marGoal 1), the assist-task cell
 // `UniAssistTaskCell` (index~30.997c778d.js module 592352 @61117, component @61526) with `taskType` ROI2Raise (AssistTaskScene 1): its name is 「一键起量」 (for a 推直播间 plan the same cell is named
-// 「一键调速」 and its modal has more fields: not covered). The cell lists the operations the platform allows for the plan — `assistTaskInfoMap[1].operation.{statistics,start,pause,finish,create}`
+// 「一键调速」 and its modal has more fields: point 4 below, read in a later build). The cell lists the operations the platform allows for the plan — `assistTaskInfoMap[1].operation.{statistics,start,pause,finish,create}`
 // each `{ visible, editable, reason }` — and a click on an editable one does:
 //   create  → the 「创建」 modal (index~157.0b50d0af.js module 572330 @7709, field components index~27.8a6becfc.js / index~28.d4df6cf3.js) and its submit → POST create-uni-prom-assist-task;
 //   finish  → the confirm dialog 「确定要结束调控吗？」 (index~28.d4df6cf3.js module 117122 @51538, texts @52072, for ROI2Raise it shows the 调控预算 and 调控时间 of the task) → batch_update_operation;
@@ -65,6 +65,41 @@
 // page reads them from the plan-table row (point 3), this code from the plan detail (the inference above). If the platform lists a task only on the row, the detail never shows one: `boost-stop` then
 // finds no task to end and SENDS NOTHING (a task running now is caught through the 起量任务 list and BLOCKS the plan — it is never called finished; end it in the page), and `boost-start` confirms
 // only by the 起量任务 list. Reading the row's own `assistTaskInfoMap` as a second source (and blocking on a disagreement of row and detail) is not done.
+//
+// 4. THE 推直播间 CASE — 「一键调速」 in its RAISE mode (一键起量) only. Read 2026-11-25 in uni-pmc AS SERVED 2026-11-25 (that day's bundle store; the citations of this point are `<file> @<offset>`
+//    of THAT build — chunk names differ from the 2026-09-30 build cited above — and the offset is a JS string index). Evidence grade B as above: no request seen on the wire, no answer captured, no
+//    account of the operator ever had a live plan with a task. In that build the 推商品 body above is built the same way (the visibility tests below hide InterfereType / ExternalAction for marGoal 1).
+//    WHICH CODE. The 调控工具 container (index~31.e7b95d8e.js module 838100 @26644) shows, for a 推直播间 row (marGoal 2), the assist-task cell of scene ROI2Raise, named 「一键调速」
+//    (index~30.ab181971.js @39358), UNLESS the row's `interfereToolInfo.interfereToolStatusForShow` reads Raising 3 / Slowing 9 (@27343): then an older 一键调速 panel (module 918053) is shown instead,
+//    whose only actions are 查看数据 and 停止 (another request: boost-stop's header). 「创建」 opens the same assist-task modal as for 推商品 (logic hook 572330, index~160.c061ef5c.js @11865;
+//    content 368145, index~28.12f9e809.js @67656, which mounts every field component for ROI2Raise — ExternalAction at the second place).
+//    THE TWO FIELDS A LIVE PLAN ADDS. 调控方式 `interfereType` (module 297337, index~28 @6971): visible for marGoal 2 and scene ROI2Raise (@7988); 一键起量 Raise 1 / 一键控量 Slow 2 (@7815); default
+//    Raise (index~160 `T` @13670). 起量探索目标 `externalAction` (module 554850, index~28 @3503): visible for live && ROI2Raise && Raise (`_` @4524) — and for live material heat, not used here; the
+//    options 直播间购买 LiveSuccessPayAction 169 and 直播间人气 BrandLiveBoost 492 (@5623; values index~145.945322cf.js @23746, @24383); default 169 (index~160 `_` @12779, its last return @13635).
+//    Every other field keeps the visibility it has for 推商品: Scene (always), Budget (always), Duration (live: scene ROI2Raise, index~27.9718cc4a.js @51507), Name (hidden only for live ROI2Raise
+//    SLOW, index~28 @30989) are sent; SmartBidType (live material heat), MaterialState, SafMaterialState, EcpRoi2Goal (the modal's smartBidType STATE is NO_BID for ROI2Raise, index~160 `P`
+//    @14275), Bid (live material heat CUSTOM) are not, and Audience formats to {} for ROI2Raise (index~160 @25890).
+//    THE BODY. The submit `eX` (index~160 @23658) keeps the keys of the form object `eV` (@21612: AssistTaskScene, SmartBidType, MaterialState, SafMaterialState, InterfereType, ExternalAction,
+//    EcpRoi2Goal, Budget, Bid, Duration, Name, Audience — in that order) whose mounted field does not answer visible() false, starts from `{ MarGoal, PrimaryAID }` (@26405) and merges each
+//    format in that order; ExternalAction's format (@24766) is `{ ExternalAction, DeepExternalAction: 0 }` for live && ROI2Raise && Raise. So, through the same wrapper (index~144.002a806f.js `y`
+//    @58487, POST create-uni-prom-assist-task, account in the query only):
+//      { MarGoal: 2, PrimaryAID: "<plan id>", Scene: 1, InterfereType: 1, ExternalAction: 169 | 492, DeepExternalAction: 0, Budget: <units>, Duration: <seconds>, Name: "<text>" }.
+//    The type of PrimaryAID is the row's id as the row holds it (the code passes it untouched; no live row was captured, the captured 推商品 rows carry it as text): sent as text, as for 推商品.
+//    The SLOW mode (一键控量) is NOT built: the same submit reroutes it (@26626) to POST /ad/ecom/marketing/api/v1/uni/prom/set_roi2_budget_slow with lower-case copies of the keys
+//    (`adId`, `interfereOptType` 1, `budget`, `duration`), no Name, the duration forced to 0.5 h — and its budget is a CAP on the main plan's spend, not extra money.
+//    THE VALIDATORS for the live raise form (module 572330) are the 推商品 ones: budget `G` (@17089) = `V` (@16009: 「请正确填写预算」 and two decimals), `z` (@16114: 「预算需大于100元」, 100 itself
+//    passes), and for a live plan that is not material heat CUSTOM `B` (@16776: 「不得超出全域投放预算」 against primaryAdInfo.budget — the same check 推商品 gets); duration `j` (@17422: 0.5-24 h in
+//    steps of 0.5); name `U` (@19437) = Z (@18821: trimmed, not empty, weight ≤ 50 in the page's halves), H (emoji), $ (check-text), W (isOrderNameExist) — all the same. Where the live form DIFFERS is
+//    only in words: the budget's label is 「调控总预算」 (index~27 @48085), the page's default name is `YYYYMMDD_一键起量_直播间购买_HH:mm:ss` (直播间人气 for 492; index~160 module 264963 @29150) and the
+//    cell's disabled text is 「仅在投放中状态下支持开启一键调速」 (index~30 @39273). The page's budget limit is the ROW's budget (index~165.2d07fdb8.js @24252); this tool reads the plan's detail, as for
+//    推商品 (the modal opened from the plan's detail page takes the detail's budget, @24844).
+//    THE READ-BACK is point 3's, with the same inference about the detail; what a live task carries beyond it, compared when present: the modal's edit mode reads the task's `externalAction`
+//    (index~160 @13603), and the live 一键调速 data view reads `RaiseTarget` and `ChildAdID` of the 起量任务 list (index~31 @20191; its request @19424 is the one above) and filters external_action 492
+//    for RaiseTarget LiveRoomHeat 2 (index~161.6390d57d.js @24426) — so 2 ↔ 492 is code, 1 ↔ 169 the other choice (an inference). NOT KNOWN (the notes of 2026-11-25, unknown 1): after a create,
+//    whether the platform fills the row's `assistTaskInfoMap["1"]` (the cell; finished by batch_update_operation) or flags the row Raising (the older panel; stopped by set-roi2-raise) — the page's
+//    code supports both, no capture decides it, and this tool reads neither row field of a live plan. Not covered either: a live plan of the 乘方 scene (adlabScene 1) — the Vue 乘方 table's
+//    column builder has a 调控工具 column and a live variant (index~161 module 987951 @11972, the column @13021, dropped for 全店托管 @14669; its cell was not traced to the container in this build),
+//    and the React 乘方 table's create was never read: boost-start blocks such a plan.
 
 import { usageError } from '../../errors.mjs';
 import { readJson } from '../../read.mjs';
@@ -75,7 +110,7 @@ import { assistInfo } from './boost-plans.mjs';
 import { OBJECT_TYPE_AD, OPERATION_PATH } from './plan-common.mjs';
 import { parseYuan } from './plan-budget.mjs';
 import { nameWeight } from './plan-rename.mjs';
-import { PLAN_DETAIL_PATH, planStateFrom } from './plan-state.mjs';
+import { MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, PLAN_DETAIL_PATH, planStateFrom } from './plan-state.mjs';
 import { BIDS, VIEWS, uniBody } from './uni-campaigns.mjs';
 import { beijingDate } from '../../read.mjs';
 
@@ -99,6 +134,22 @@ export const BUDGET_MIN_UNITS = 100 * UNITS_PER_YUAN;
 export const NAME_MAX_WEIGHT = 100;
 export const DURATION_MIN_HALF_HOURS = 1;
 export const DURATION_MAX_HALF_HOURS = 48;
+/** The modal's 调控方式 of a 推直播间 plan (`dZ`, uni-pmc as served 2026-11-25 index~160 @30618): only Raise (一键起量) is built; Slow (一键控量) is another request (header, point 4). */
+export const INTERFERE_TYPES = Object.freeze({ Raise: 1, Slow: 2 });
+/**
+ * The 起量探索目标 of a 推直播间 plan's 一键起量, by this tool's word for it (--target): the ExternalAction the modal sends (index~28 @5623), the RaiseTarget code the 起量任务 list shows for it
+ * (2 ↔ 492 is the live data view's own filter, index~161 @24426; 1 ↔ 169 is the other choice, an inference) and the page's label. `buy` is the page's default.
+ */
+export const LIVE_TARGETS = Object.freeze({
+    buy: Object.freeze({ externalAction: 169, raiseTarget: 1, label: '直播间购买' }),
+    popularity: Object.freeze({ externalAction: 492, raiseTarget: 2, label: '直播间人气' }),
+});
+export const DEFAULT_LIVE_TARGET = 'buy';
+/**
+ * The row's `interfereToolInfo.interfereToolStatusForShow` values for which the 调控工具 container of a 推直播间 row shows the OLDER 一键调速 panel instead of the assist-task cell — and so no
+ * 「创建」 (`D1` Raising 3 / Slowing 9: uni-pmc as served 2026-11-25 index~162.9832bfc9.js @55407; the container index~36.24862dc9.js @27355, its twin index~31 @27343).
+ */
+export const INTERFERE_SHOW = Object.freeze({ Raising: 3, Slowing: 9 });
 const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -140,16 +191,42 @@ export function checkTaskName(value, label = '--name') {
     return value;
 }
 
+/**
+ * --target: the 起量探索目标 of a 推直播间 plan's 一键起量 — `buy` (直播间购买, ExternalAction 169, the page's default) or `popularity` (直播间人气, 492). Not given: null (the caller applies the default
+ * to a live plan; whether the plan is live is known only once its detail is read, so a target given for a 推商品 plan is the caller's block, not a usage error).
+ */
+export function parseLiveTarget(value, label = '--target') {
+    if (value === undefined) return null;
+    if (typeof value !== 'string' || !Object.hasOwn(LIVE_TARGETS, value)) {
+        const shown = typeof value === 'string' ? JSON.stringify(value.length > 20 ? `${value.slice(0, 20)}…` : value) : typeof value;
+        throw usageError(`${label} must be buy (直播间购买, the page's default) or popularity (直播间人气) (got ${shown})`, 'The 起量探索目标 of a 推直播间 plan\'s 一键起量; a 推商品 plan has no such field.');
+    }
+    return value;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The requests
 
-/** The body of create-uni-prom-assist-task for a 推商品 plan, scene ROI2Raise: the page's keys in the page's order (see the header). */
-export function createBody({ planId, marGoal, budgetUnits, durationSeconds, name }) {
+/**
+ * The body of create-uni-prom-assist-task, scene ROI2Raise: the page's keys in the page's order (see the header). A 推商品 plan (marGoal 1): { MarGoal, PrimaryAID, Scene, Budget, Duration, Name }
+ * (point 1). A 推直播间 plan (marGoal 2), raise mode (point 4): { MarGoal, PrimaryAID, Scene, InterfereType: 1, ExternalAction, DeepExternalAction: 0, Budget, Duration, Name } — `externalAction` is
+ * then required (169 or 492) and it is refused for any other plan. Any other marGoal is refused: the page's form for it was not read.
+ */
+export function createBody({ planId, marGoal, budgetUnits, durationSeconds, name, externalAction = null }) {
     if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('createBody: planId must be an id as text');
     if (!Number.isSafeInteger(marGoal) || !Number.isSafeInteger(budgetUnits) || budgetUnits <= 0 || !Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) {
         throw new TypeError('createBody: marGoal, budgetUnits and durationSeconds must be whole numbers (the last two above 0)');
     }
     if (typeof name !== 'string' || name === '') throw new TypeError('createBody: name must be text');
+    if (marGoal === MAR_GOAL_LIVE) {
+        if (!Object.values(LIVE_TARGETS).some((t) => t.externalAction === externalAction)) throw new TypeError('createBody: a 推直播间 plan needs externalAction 169 or 492 (its 起量探索目标)');
+        return {
+            MarGoal: marGoal, PrimaryAID: planId, Scene: SCENE_RAISE, InterfereType: INTERFERE_TYPES.Raise, ExternalAction: externalAction, DeepExternalAction: 0,
+            Budget: budgetUnits, Duration: durationSeconds, Name: name,
+        };
+    }
+    if (externalAction !== null) throw new TypeError('createBody: externalAction is the 起量探索目标 of a 推直播间 plan; a 推商品 plan\'s form has no such field');
+    if (marGoal !== MAR_GOAL_PRODUCT) throw new TypeError(`createBody: marGoal ${marGoal} is neither 推商品 (1) nor 推直播间 (2): the page's form for it was not read`);
     return { MarGoal: marGoal, PrimaryAID: planId, Scene: SCENE_RAISE, Budget: budgetUnits, Duration: durationSeconds, Name: name };
 }
 
@@ -181,8 +258,10 @@ function operationOf(op, key, what) {
 
 /**
  * One scene's entry of `assistTaskInfoMap` as the page reads it. A TASK is an entry that carries an `id`; its other fields are checked only when present (none was ever seen): `name` text,
- * `budget` digits or a whole number (1/100000 yuan), `startTime` / `endTime` digits or a whole number (Unix seconds), `showStatus` a whole number, `operation` an object of the operations.
- * @returns {{ isTask: boolean, id: string|null, name: string|null, budgetUnits: string|null, startTime: string|null, endTime: string|null, showStatus: number|null, operation: object }}
+ * `budget` digits or a whole number (1/100000 yuan), `startTime` / `endTime` digits or a whole number (Unix seconds), `showStatus` a whole number, `operation` an object of the operations,
+ * `externalAction` a whole number (the 起量探索目标 of a live task, read by the modal's edit mode: uni-pmc as served 2026-11-25 index~160 @13603) — the result has the key `externalAction` only
+ * when the entry carries one (a 推商品 entry is not known to).
+ * @returns {{ isTask: boolean, id: string|null, name: string|null, budgetUnits: string|null, startTime: string|null, endTime: string|null, showStatus: number|null, operation: object, externalAction?: number }}
  */
 export function taskOf(entry, what) {
     if (!isObject(entry)) throw mismatch(what, '"assistTaskInfoMap" holds an entry that is not an object');
@@ -200,6 +279,8 @@ export function taskOf(entry, what) {
     };
     if (entry.name !== undefined && entry.name !== null && typeof entry.name !== 'string') throw mismatch(what, 'the task\'s "name" is not text');
     if (entry.showStatus !== undefined && entry.showStatus !== null && !Number.isSafeInteger(entry.showStatus)) throw mismatch(what, 'the task\'s "showStatus" is not a whole number');
+    const hasAction = entry.externalAction !== undefined && entry.externalAction !== null;
+    if (hasAction && !Number.isSafeInteger(entry.externalAction)) throw mismatch(what, 'the task\'s "externalAction" is not a whole number');
     const ops = entry.operation;
     if (ops !== undefined && ops !== null && !isObject(ops)) throw mismatch(what, 'the task\'s "operation" is not an object');
     const operation = {};
@@ -208,8 +289,27 @@ export function taskOf(entry, what) {
     }
     return {
         isTask: id !== null, id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : null, budgetUnits: numeric('budget'),
-        startTime: numeric('startTime'), endTime: numeric('endTime'), showStatus: entry.showStatus ?? null, operation,
+        startTime: numeric('startTime'), endTime: numeric('endTime'), showStatus: entry.showStatus ?? null, operation, ...(hasAction ? { externalAction: entry.externalAction } : {}),
     };
+}
+
+/**
+ * What boost-start reads of a 推直播间 plan's ROW (the list-optional row heat-common.mjs readHeatRow returns, the row the page's cell is drawn from) beside its assistTaskInfoMap entry: the older
+ * panel's state `interfereToolInfo.interfereToolStatusForShow` (a whole number, or null when the row does not carry it — the container then shows the cell, as the page's lodash get reads
+ * undefined) and the row's `budget` (1/100000 yuan as digits; the page's 「不得超出全域投放预算」 compares with `Cn3(row.budget)`, index~165.2d07fdb8.js @24252), null when it is not digits.
+ */
+export function liveRowFacts(row, what) {
+    const info = row?.interfereToolInfo;
+    let statusForShow = null;
+    if (info !== undefined && info !== null) {
+        if (!isObject(info)) throw mismatch(what, '"interfereToolInfo" is not an object');
+        const v = info.interfereToolStatusForShow;
+        if (v !== undefined && v !== null) {
+            if (!Number.isSafeInteger(v)) throw mismatch(what, '"interfereToolInfo.interfereToolStatusForShow" is not a whole number');
+            statusForShow = v;
+        }
+    }
+    return { statusForShow, budgetUnits: digitsText(row?.budget) };
 }
 
 /**
@@ -323,14 +423,25 @@ export async function readDangerWords(t, account, text) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The plan's 起量任务 list (get-ad-lab-interfere-list)
 
-/** One entry of InterfereInfos as the page reads it: StartTime / EndTime text, Budget digits or a number (1/100000 yuan), RaiseTarget a whole number or absent. */
+/**
+ * One entry of InterfereInfos as the page reads it: StartTime / EndTime text, Budget digits or a number (1/100000 yuan), RaiseTarget a whole number or absent — and ChildAdID, which the live
+ * 一键调速 data view reads (uni-pmc as served 2026-11-25 index~31 @20191, passed on as `String(childAdId)` when it is truthy, index~161 @30345): an id as text or a safe whole number; absent, null,
+ * '' or 0 is none. The result has the key `childAdId` only when the entry carries one (no entry was ever seen; a 推商品 entry is not known to carry it), and a ChildAdID of another type — a number
+ * beyond 2^53 included, whose digits cannot be trusted — is SCHEMA_MISMATCH, as an id is everywhere else in this file.
+ */
 export function interfereEntry(e, what) {
     if (!isObject(e)) throw mismatch(what, 'an entry of InterfereInfos is not an object');
     for (const f of ['StartTime', 'EndTime']) if (typeof e[f] !== 'string' || e[f] === '') throw mismatch(what, `an entry's "${f}" is missing or not text`);
     const budget = digitsText(e.Budget);
     if (budget === null) throw mismatch(what, 'an entry\'s "Budget" is missing or not digits / a whole number');
     if (e.RaiseTarget !== undefined && e.RaiseTarget !== null && !Number.isSafeInteger(e.RaiseTarget)) throw mismatch(what, 'an entry\'s "RaiseTarget" is not a whole number');
-    return { startTime: e.StartTime, endTime: e.EndTime, budgetUnits: budget, raiseTarget: e.RaiseTarget ?? null };
+    const child = e.ChildAdID;
+    const hasChild = child !== undefined && child !== null && child !== '' && child !== 0;
+    const childAdId = hasChild ? idText(child) : null;
+    if (hasChild && childAdId === null) {
+        throw mismatch(what, `an entry's "ChildAdID" is ${typeof child === 'number' ? 'a number that is not a safe whole number above 0' : typeof child === 'string' ? 'text that is not an id' : `a ${typeof child}`}`);
+    }
+    return { startTime: e.StartTime, endTime: e.EndTime, budgetUnits: budget, raiseTarget: e.RaiseTarget ?? null, ...(hasChild ? { childAdId } : {}) };
 }
 
 /** The answer of get-ad-lab-interfere-list: the entries and the platform's page count. `InterfereInfos` may be absent only when the platform reports no page (the page treats it so). */
@@ -449,8 +560,12 @@ Availability: registered and previewable; the execution path is implemented and 
 code reads; NOT authorized for real execution and never run against the real platform. Evidence grade B (the plan table's own code, cited in the source): no request of this command
 has been seen on the wire, no answer of its endpoints has been captured, and no account of the operator has ever had an 一键起量 task, so what the platform answers to the create, to the
 finish, and what a plan's detail shows afterwards are unknown. A result that cannot be confirmed by a read-back is ACCEPTED_UNVERIFIED or INDETERMINATE, never VERIFIED_SUCCESS.
-Scope: 一键起量 (assist task scene ROI2Raise) of a 全域推广 · 推商品 plan (marGoal 1). Not covered: the same tool on a 推直播间 plan (「一键调速」: more fields, and a second mode 一键控量 with another
-request), the other tool cards (素材追投, 搜索抢首屏, 看后搜一键投), pausing / resuming / deleting / editing a task, and the account-level 账户起量 (its create request is not in the front-end code store).
+Scope: 一键起量 (assist task scene ROI2Raise) of a 全域推广 plan — a 推商品 plan (marGoal 1; page code of 2026-09-30, the same in the code served 2026-11-25) and a 推直播间 plan (marGoal 2),
+where the tool is named 「一键调速」 and only its RAISE mode (一键起量, with its 起量探索目标) is covered (page code as served 2026-11-25; never run either, evidence grade B as well).
+Not covered: 一键控量, the SLOW mode of a live plan's 一键调速 (another request, set_roi2_budget_slow, whose budget caps the main plan's spend for a fixed 0.5 hour instead of adding money: no option
+offers it); a live row that the plan table shows in its older 一键调速 panel (interfereToolInfo Raising / Slowing: stopped by set-roi2-raise / set_roi2_budget_slow on the plan id — end it in the
+page); a live plan of the 乘方 scene (adlabScene 1); the other tool cards (素材追投, 搜索抢首屏, 看后搜一键投); pausing / resuming / deleting / editing a task; and the account-level 账户起量 (its create
+request is not in the front-end code store).
 `;
 
 // ---------------------------------------------------------------------------------------------------------------------------------

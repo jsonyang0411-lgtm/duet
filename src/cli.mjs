@@ -361,7 +361,11 @@ import * as qcAssetUploadAudio from './commands/qianchuan/asset-upload-audio.mjs
 import * as qcBoostPlans from './commands/qianchuan/boost-plans.mjs';
 import * as qcBoostStart from './commands/qianchuan/boost-start.mjs';
 import * as qcBoostStop from './commands/qianchuan/boost-stop.mjs';
+import * as qcHeatStart from './commands/qianchuan/heat-start.mjs';
 import * as qcBoostTasks from './commands/qianchuan/boost-tasks.mjs';
+import * as qcHeatTasks from './commands/qianchuan/heat-tasks.mjs';
+import * as qcHeatStop from './commands/qianchuan/heat-stop.mjs';
+import * as qcHeatBid from './commands/qianchuan/heat-bid.mjs';
 import * as qcDictAudienceEstimate from './commands/qianchuan/dict-audience-estimate.mjs';
 import * as qcDictFanTargets from './commands/qianchuan/dict-fan-targets.mjs';
 import * as qcPlanProductCandidates from './commands/qianchuan/plan-product-candidates.mjs';
@@ -433,6 +437,9 @@ export const SITE_COMMANDS = {
         'asset-create-atlas': qcAssetCreateAtlas, 'asset-upload-image': qcAssetUploadImage, 'asset-upload-video': qcAssetUploadVideo, 'asset-upload-audio': qcAssetUploadAudio,
         'boost-plans': qcBoostPlans,
         'boost-start': qcBoostStart, 'boost-stop': qcBoostStop, 'boost-tasks': qcBoostTasks,
+        'heat-start': qcHeatStart,
+        'heat-tasks': qcHeatTasks,
+        'heat-stop': qcHeatStop, 'heat-bid': qcHeatBid,
         'dict-audience-estimate': qcDictAudienceEstimate, 'dict-fan-targets': qcDictFanTargets,
         'plan-product-candidates': qcPlanProductCandidates,
         'shop-plan-excluded': qcShopPlanExcluded,

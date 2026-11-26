@@ -4,7 +4,9 @@
 // (data.productInfos / productChannelInfos / desc, as the page's code reads them), isOrderNameExist (data.isExisted), check-text (data.dangerWords),
 // list-products (the product picker's rows, in the shape the page's code reads — product-picker.mjs; one row per product the fake knows, available unless a test marks it),
 // ad/create (status_code, data.adId / data.orderId) and ad-detail-plus (the captured detail fields); for a 放量 plan also get-suggested-budget and get-suggested-estimate
-// (data as the page's code reads it: no capture holds those two answers) and enable-nobid-aigc (data a boolean, the captured shape). Every id, name and number here is made up.
+// (data as the page's code reads it: no capture holds those two answers) and enable-nobid-aigc (data a boolean, the captured shape); for a 推直播间 plan get-suggested-budget with
+// marGoal 2 and roi2-goal/batch-get-suggestion with marGoal 2 inputs (create-reads-live.mjs: data as the page's code reads it, two outputs for the two inputs; no capture holds either).
+// Every id, name and number here is made up.
 import assert from 'node:assert/strict';
 import { main } from '../src/cli.mjs';
 import {
@@ -124,6 +126,17 @@ export function fresh(over = {}) {
         suggestedAnswer: undefined, estimateAnswer: undefined, nobidAigcAnswer: undefined,
         // the ROI suggestion the page asks for the 抖音号 and the products (the data the page's code reads; made-up numbers): the platform's suggested goal and the account's cap. *Answer, when set, is the whole JSON answer.
         roiOutput: { ecpRoi2Goal: 2.2, roi2UpperBound: 7.5, whiteListMap: { dualCommissionCreationDeliveryLogic: false } }, roiAnswer: undefined, roiRefuse: false, suggestionBodies: [],
+        // the 推直播间 page's two reads (made-up numbers that neither block nor warn the default live flags: budget 300.5, roi 2.5): get-suggested-budget for marGoal 2, and the two outputs
+        // (整体支付ROI 326, 净成交ROI 576) of roi2-goal/batch-get-suggestion for marGoal 2 inputs. *Answer, when set, is the platform's whole JSON answer; liveRoiRefuse answers a business refusal.
+        liveBudget: { budget: 300, budgetMin: 300, budgetMax: 999999999.99, budgetDanger: 0, isNobidCompensateInvalid: false, suggestedBudgetList: [], estimateTransCostList: [], uuid: 'ceshi-uuid-3' },
+        liveBudgetAnswer: undefined,
+        liveRoiOutputs: [
+            { ecpRoi2Goal: 2.4, roi2UpperBound: 9.6, orderPayRate: '0.9', roi2GoalEstimationList: [] },
+            { ecpRoi2Goal: 3.1, roi2UpperBound: 12.5, orderPayRate: '0.8', roi2GoalEstimationList: [] },
+        ],
+        liveRoiAnswer: undefined, liveRoiRefuse: false,
+        // more fields of user/info's userInfo (enterFrom / loginFrom: the 推直播间 page's orderChannel rule)
+        userInfo: {},
         awemes: [awemeRow()],
         awemesLive: [awemeLiveRow()],
         // the product picker (list-products): by product id, `{ info, row }` changes the row (see pickerRow), null = the picker lists nothing for that id; *Answer, when set, is the platform's
@@ -181,7 +194,7 @@ export function platform(state) {
         state.queries.push({ method, path: p, query: Object.fromEntries(url.searchParams) });
         if (method === 'GET' && p === P.userInfo) {
             return ok({
-                shopInfo: { shopId: state.shop }, accountInfo: { advId: state.aavid, ecpAccountType: 1, ...state.accountInfo }, userInfo: { userId: state.user },
+                shopInfo: { shopId: state.shop }, accountInfo: { advId: state.aavid, ecpAccountType: 1, ...state.accountInfo }, userInfo: { userId: state.user, ...state.userInfo },
                 abInfo: state.abParams === undefined ? undefined : { parameters: typeof state.abParams === 'string' ? state.abParams : JSON.stringify(state.abParams), rspType: 1 },
             });
         }
@@ -219,12 +232,19 @@ export function platform(state) {
         }
         if (method === 'POST' && p === P.nameExists) return ok({ isExisted: state.takenNames.has(body.name) });
         if (method === 'GET' && p === P.checkText) return ok({ dangerWords: state.dangerWords });
-        if (method === 'GET' && p === P.suggestedBudget) return state.suggestedAnswer ?? ok(state.suggested);
+        if (method === 'GET' && p === P.suggestedBudget) {
+            if (url.searchParams.get('marGoal') === '2') return state.liveBudgetAnswer ?? ok(state.liveBudget);
+            return state.suggestedAnswer ?? ok(state.suggested);
+        }
         if (method === 'GET' && p === P.suggestedEstimate) return state.estimateAnswer ?? ok(state.estimate);
         if (method === 'GET' && p === P.nobidAigc) return state.nobidAigcAnswer ?? ok(state.nobidAigc);
         if (method === 'POST' && p === P.roiSuggestion) {
             state.suggestionBodies.push(body);
             state.onSuggestion?.();
+            if (body.getSuggestedRoiGoalInputs?.[0]?.marGoal === 2) {
+                if (state.liveRoiRefuse) return { status_code: 40002, message: '建议服务暂不可用' };
+                return state.liveRoiAnswer ?? ok({ getSuggestedRoiGoalOutputs: state.liveRoiOutputs });
+            }
             if (state.roiRefuse) return { status_code: 40002, message: '建议服务暂不可用' };
             return state.roiAnswer ?? ok({ getSuggestedRoiGoalOutputs: [state.roiOutput] });
         }

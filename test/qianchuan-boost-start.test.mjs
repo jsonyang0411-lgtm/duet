@@ -30,7 +30,8 @@ const EXEC = ['--execute', '--expect-shop-id', SHOP, '--expect-aavid', AAVID];
 
 test('the help names the platform function, what it spends, the four availability levels and the way back', () => {
     const help = boostStart.help;
-    assert.match(help.split('\n')[0], /^dy qianchuan boost-start — create a 一键起量 task on a 推商品 plan \(WRITE: a preview unless --execute\)$/);
+    // changed 2026-11-25 (qc-live-raise): the command now covers a 推直播间 plan too (its 一键调速 in raise mode), so its first line no longer says 推商品 only
+    assert.match(help.split('\n')[0], /^dy qianchuan boost-start — create a 一键起量 task on a 推商品 or 推直播间 plan \(WRITE: a preview unless --execute\)$/);
     assert.match(help, /Platform function: the plan table's 调控工具 → 一键起量 「创建」/);
     assert.match(help, /This SPENDS MONEY/);
     assert.match(help, /create-uni-prom-assist-task/);
@@ -203,9 +204,11 @@ test('exact units at the boundaries: yuan × 100000 and hours × 3600 are intege
     assert.deepEqual(over.seen, [get(DETAIL_PATH)], 'a plan-level block needs no name check or flag read');
 });
 
-test('blocks: a 推直播间 plan, a deleted plan and a budget above the plan\'s own are refused (nothing sent, FAILED notSent), and each says why', async () => {
+// Changed 2026-11-25 (qc-live-raise): a 推直播间 plan is no longer blocked (qianchuan-boost-live.test.mjs covers it); the kind block is kept, shown with a plan of a third kind (marGoal 3).
+test('blocks: a plan of another kind (neither 推商品 nor 推直播间), a deleted plan and a budget above the plan\'s own are refused (nothing sent, FAILED notSent), and each says why', async () => {
+    const OTHER = '1000000000000000005';
     const cases = [
-        [LIVE, freshBoost(), /推直播间 plan \(marGoal 2\).*推商品 form of 一键起量 only.*一键调速/s],
+        [OTHER, freshBoost('ok', { plans: { [OTHER]: plan({ marGoal: 3, smartBidType: 0, budget: '50000000', view: 1 }) } }), /a plan of another kind \(marGoal 3\).*a 推商品 plan \(marGoal 1\) and of a 推直播间 plan \(marGoal 2\) only/s],
         [A, freshBoost('ok', { plans: { [A]: plan({ smartBidType: 0, budget: '50000000', ...DELETED }) } }), /reads as deleted \(adDeliveryType 4\)/],
         [C, freshBoost(), /调控预算 123\.45 yuan is above the plan's own daily budget 80 yuan/],
     ];
