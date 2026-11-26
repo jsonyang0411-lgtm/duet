@@ -1137,6 +1137,23 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: a hand-made order could not be matched to a task")
 
+    def site_order(self, deal_id: int, now: float) -> None:
+        """4.5: a 选款网站 order of hers became a draft (``SampleSite.on_order``: prepared already, no task): her live
+        sample-order task is done (its own prepared draft, if one waits, is dropped)."""
+        if not self.on:
+            return
+        try:
+            task = self._live(deal_id, "sample_order")
+            if task is None:
+                return
+            if task.get("packet_id"):
+                packet = self._service.store.packet(int(task["packet_id"]))
+                if packet is not None and packet["status"] == PENDING:
+                    self._service.decide(packet["id"], "drop")
+            self._close(task, "done", now, why="site_order")
+        except Exception:
+            logger.exception("PRM: 「做事」: a 选款网站 order could not close its task")
+
     # ── owed_tell (说了「稍等」以后没下文) ─────────────────────────────────
 
     def owed_point(self, deal_id) -> str:

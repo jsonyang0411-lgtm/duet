@@ -839,3 +839,14 @@ def test_an_order_approved_meanwhile_is_never_prepared_a_second_time(clock, tmp_
         assert b.prm.store.task(task["id"])["state"] == "executing"
     finally:
         stop(b)
+
+
+def test_a_site_order_of_hers_closes_her_sample_task(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        b.prm.tasks.site_order(task["deal_id"], clock.now)
+        assert b.prm.store.task(task["id"])["state"] == "done"
+        assert b.prm.store.packet(task["packet_id"])["status"] == "dropped"
+    finally:
+        stop(b)
