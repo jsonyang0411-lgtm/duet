@@ -3393,6 +3393,63 @@ def premise_line(meta: dict) -> str:
     return PREMISE_LINE.format(accounts="；".join(said)) if said else ""
 
 
+# 达人的平台号自己找 (the bot's PRM_ACCOUNT_FIND, 2026-11-26): what the bot knows of her platform accounts besides the
+# verified sources (``meta.account_find``; ACCOUNT_FIND_KEY is the bot's src/prm/account_find.py META: a test keeps them in
+# step): ``found``: [{"kind": "xhs" | "douyin", "no", "uid"}] an admin confirmed in WeChat (聚水潭 found them by her name);
+# ``typed``: [{"kind", "no"}] she or her side typed in a chat, not verified; ``wanted``: true, nothing found: the reply
+# asks her once.  A bot without the switch, or with it off, sends no such key: the prompt as before.
+ACCOUNT_FIND_KEY = "account_find"
+ACCOUNT_FOUND_LINE = ("合作单上记着她的平台号（机器人在聚水潭里按她的名字找到、运营确认过是她的）：{accounts}。要用平台号时就用它"
+                      "（寄样单有 UID 就填 creator_uid，没有就填 creator_account），不要再问她。")
+ACCOUNT_TYPED_LINE = ("她（或她那边的人）在聊天里打过平台号：{accounts}（还没在聚水潭里核实）。要用平台号时先用它，不要再问她；"
+                      "平台预览说找不到这个号时再问她。")
+ACCOUNT_WANTED_LINE = ("合作单上还没有她的小红书号或抖音号（机器人按她的名字在聚水潭里没找到）。这条消息要我们做具体的事（寄样、口令、"
+                       "链接）时，回复里顺便问一次她的小红书号或抖音号：称呼「老师」「您」，不用感叹号，一句话；只是闲聊、没有要我们做的事时"
+                       "不问，开场白里不问。")
+_ACCOUNT_LABELS = {"xhs": "小红书号", "douyin": "抖音号"}
+_ACCOUNT_NO = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")
+_ACCOUNT_UID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
+
+
+def account_find_lines(meta: dict) -> list:
+    """The prompt's lines of ``meta.account_find`` (the bot's PRM_ACCOUNT_FIND): the accounts an admin confirmed
+    (``ACCOUNT_FOUND_LINE``, with their UIDs), else the ones she typed (``ACCOUNT_TYPED_LINE``), else, when nothing was
+    found and the job is no 开场白, the line that asks her once (``ACCOUNT_WANTED_LINE``); each of its shape (anything else
+    is left out); [] for none (the prompt as before)."""
+    info = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta, dict) else None
+    if not isinstance(info, dict):
+        return []
+
+    def said(items, with_uid: bool) -> list:
+        out, seen = [], set()
+        for item in items[:6] if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            kind, number = item.get("kind"), item.get("no")
+            if (kind == "uid" and isinstance(number, str) and number.isdigit() and 6 <= len(number) <= 25
+                    and kind not in seen):
+                seen.add(kind)
+                out.append(f"抖音 UID {number}")
+                continue
+            if kind not in _ACCOUNT_LABELS or kind in seen or not isinstance(number, str) or not _ACCOUNT_NO.match(number):
+                continue
+            seen.add(kind)
+            uid = item.get("uid") if with_uid else None
+            out.append(f"{_ACCOUNT_LABELS[kind]} {number}" + (
+                f"（UID {uid}）" if isinstance(uid, str) and _ACCOUNT_UID.match(uid) else ""))
+        return out
+
+    found = said(info.get("found"), True)
+    if found:
+        return [ACCOUNT_FOUND_LINE.format(accounts="；".join(found))]
+    typed = said(info.get("typed"), False)
+    if typed:
+        return [ACCOUNT_TYPED_LINE.format(accounts="；".join(typed))]
+    if info.get("wanted") is True and not isinstance(meta.get("opening"), dict):
+        return [ACCOUNT_WANTED_LINE]
+    return []
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
                record_note: str = "") -> str:
@@ -3512,6 +3569,7 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
     if named:
         lines.append(named)
+    lines += account_find_lines(meta)                    # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
     if mac_context:
         lines.append(mac_context)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):
@@ -3787,6 +3845,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_site_pull_job(settings, job, client, meta)
     if meta.get("op") == "tier_lookup":          # 选款网站按档位: one account's 档位 in 聚水潭; no creator, no model
         return do_tier_lookup_job(settings, job, client, meta)
+    if meta.get("op") == "account_find":         # 达人的平台号自己找: 聚水潭's 达人广场 by a name; no creator, no model
+        return do_account_find_job(settings, job, client, meta)
     if meta.get("op") == "login_check":          # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no model
         return do_login_check_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
@@ -4628,6 +4688,45 @@ def do_tier_lookup_job(settings: dict, job: dict, client: RelayClient, meta: dic
     log.info("#%s tier lookup (%s): %s", job["id"], result.get("platform"),
              f"stopped ({stopped.get('verdict')}, exit {stopped.get('exit_code')})" if stopped
              else "found" if result.get("found") else "not found")
+    return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+def account_find_check_line(settings: dict) -> str:
+    """``--check``'s line on the bot's PRM_ACCOUNT_FIND: can `jst find` be called here (聚水潭's command line
+    configured, node found), and whether the sub-account is checked."""
+    head = "account find (PRM_ACCOUNT_FIND, `jst find`): "
+    if platforms is None:
+        return head + f"no ({PLATFORMS_FILE} not loaded)"
+    cfg = platforms.config(settings)
+    if "jst" not in cfg["dirs"]:
+        return head + "no: " + (cfg["missing"].get("jst") or "platforms.jst is not configured in config.json")
+    if not cfg["node"]:
+        return head + "no: node not found"
+    return head + f"yes ({cfg['dirs']['jst']}" + ("" if cfg.get("jst_expect_uid") else
+                                                  "; WARNING: no jst_expect_uid, the sub-account is not checked") + ")"
+
+
+def do_account_find_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "account_find"`` (the bot's PRM_ACCOUNT_FIND, 2026-11-26): a creator's platform account looked up in
+    聚水潭's 达人广场 by the name she goes by (or the number she typed), without the model: each of ``meta.searches``
+    (``{"platform": "XHS" | "DY", "query", "by": "name" | "no" | "uid"}``, nothing else of her comes) one `jst find
+    --platform=… --query=… --page=1 --pages=1` (read-only, ``--expect-uid``) under the platform CLI lock, the pause the CLI
+    needs between two outside it (``platforms.daren_find``).  The answer keeps only the exact matches (``find_matches``:
+    the nickname equal to the name, case, width, white space and a 「抖音-」 prefix aside; the number or UID she typed), at
+    most ``platforms.FIND_MAX`` a search, each only what the admin's question shows; a login lapsed (77), a risk wall
+    (76), another sub-account (79), the lock not had: ``stopped`` (the rest of the job not run); nothing is tried again
+    here.  The log has the platforms and how many matched, never a name or an account."""
+    if platforms is None:
+        return {"ok": False, "text": "", "error": "这台电脑的 worker 没有平台模块（src/prm/platforms.py）",
+                "duration_s": 0}
+    started = time.monotonic()
+    cfg = platforms.config(settings)
+    beat = _platform_heartbeat(client, int(job["id"]), "找达人的平台号")
+    result = platforms.daren_find(cfg, meta.get("searches"), heartbeat=beat, hold=lambda: _cli_lock(beat))
+    log.info("#%s account find: %s", job["id"], ", ".join(
+        f"{s['platform']} by {s['by']}: " + (f"stopped ({s['stopped'].get('verdict')}, exit {s['stopped'].get('exit_code')})"
+                                             if s.get("stopped") else f"{len(s['candidates'])} of {s['rows']} row(s)")
+        for s in result["searches"]) or "nothing to search")
     return {"ok": True, "text": json.dumps(result, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
 
 
@@ -6095,6 +6194,7 @@ def main(argv: list[str] | None = None) -> int:
             mine = [k for k in PROXY_KEYS if os.environ.get(k) or os.environ.get(k.lower())]
             print("prm jobs' proxy: " + (f"this shell's ({', '.join(mine)})" if mine else "none"))
         print(provider_line(settings))
+        print(account_find_check_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()

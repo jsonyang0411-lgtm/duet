@@ -6285,6 +6285,231 @@ def check_lookup_result(value, platform: str, account: str) -> dict:
     return out
 
 
+# ── 达人的平台号 (`jst find --query`, read-only; the bot's PRM_ACCOUNT_FIND, 2026-11-26) ──
+# A sample order, a 口令, a 专属佣金 all need her 小红书号 / 抖音号 (and UID); nothing in the bot ever obtained it.  For a
+# creator it drafts for whose account it does not know, the bot asks the worker to search 聚水潭's 达人广场 by the name she
+# goes by (op "account_find": the names or numbers to search and the platforms, nothing else of her); the worker runs
+# this without the model, each search one `jst find --platform=… --query=…` (one page: 20 rows, the platform's fuzzy
+# match; read-only, ``--expect-uid``) under the platform CLI lock, FIND_GAP_SEC between two (the CLI's requests are rate
+# limited), and keeps only the rows whose nickname EQUALS the name (``find_key``: case, full / half width, white space,
+# a leading 「抖音-」-style prefix aside; never a part of it), or whose number / UID is the one she typed.  At most
+# FIND_MAX a search, of each only what the admin's question shows (``find_candidate``).  The CLI's projection of a row
+# (jushuitan-engineering src/daren.mjs ``projectDaren``) is one for both platforms: ``platformNo``, ``uid`` (its
+# ``referrerId``, may be null), ``nickName``, ``fansNum``, ``level``, ``sales30d`` (抖音) / ``liveAvg`` (小红书) bands,
+# ``added``; a row of another shape (no number of the shape 聚水潭 takes, no nickname) is never a candidate.
+
+FIND_OP = "account_find"
+FIND_PLATFORMS = ("XHS", "DY")
+FIND_BY = ("name", "no", "uid")     # a search's query: the name she goes by, a 小红书号 / 抖音号 she typed, an 抖音 UID
+FIND_MAX = 3                        # candidates kept of a search (exact matches only)
+FIND_SEARCHES = 4                   # searches of one job at most
+FIND_GAP_SEC = 5.0                  # between two `jst find` runs (its own pages wait 4 s: "请求太频繁" otherwise)
+FIND_QUERY_CHARS = 40
+FIND_NAME_CHARS = 40
+# a stop that holds for every search (the rest of the job is not run): 77, 76, 79, no 聚水潭 CLI, the lock not had, a cancel
+FIND_HALTS = ("login", "wall", "wrong_account", "unavailable", "busy", "cancelled")
+FIND_BANDS = {"DY": ("sales30d", "近 30 天销售额"), "XHS": ("liveAvg", "直播场均")}
+# A leading 「抖音-」 / 「小红书：」 / 「dy_」 (the remark 加百应达人微信 gives a friend, 「抖音-<昵称>」): not part of her name
+_FIND_PREFIX = re.compile(r"^(?:抖音|小红书|红书|快手|视频号|douyin|dy|xhs)\s*[-_—–~:·•|/]+\s*", re.IGNORECASE)
+_FIND_UID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
+
+
+def find_key(text) -> str:
+    """A name as two are compared (``find_matches``): NFKC (full-width letters, digits and signs as half-width), a leading
+    「抖音-」-style prefix taken off, no white space nor invisible format character, case folded.  "" for nothing left."""
+    text = unicodedata.normalize("NFKC", str(text or "")).strip()
+    text = _FIND_PREFIX.sub("", text, count=1)
+    return "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) != "Cf").casefold()
+
+
+def find_query(text) -> str:
+    """What a search by name sends as ``--query``: the name with its leading 「抖音-」-style prefix off and its white space
+    collapsed (as written otherwise: the platform matches loosely), at most FIND_QUERY_CHARS; "" when no name of two
+    characters or more is left, or it has a control character."""
+    text = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    text = _FIND_PREFIX.sub("", text, count=1).strip()
+    if len(find_key(text)) < 2 or _CONTROL.search(text) or len(text) > FIND_QUERY_CHARS:
+        return ""
+    return text
+
+
+def find_argv(cfg: dict, platform: str, query: str) -> list:
+    """One read of `jst find` (the 达人广场, one page of 20 rows) for ``query``, the sub-account checked (79)."""
+    who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+    return [cfg["node"], CLI_FILES["jst"], "find", f"--platform={platform}", f"--query={query}", "--page=1", "--pages=1",
+            *who]
+
+
+def find_matches(row, by: str, query: str) -> bool:
+    """Is this row of `jst find` the one a search asked for: its nickname EQUALS the name (``find_key``), or its
+    platform number (any case) / its UID IS the one she typed?  Never a part of either."""
+    if not isinstance(row, dict):
+        return False
+    if by == "name":
+        key = find_key(query)
+        return len(key) >= 2 and find_key(row.get("nickName", row.get("nickname"))) == key
+    if by == "no":
+        number = str(row.get("platformNo", row.get("account")) or "").strip()
+        return bool(number) and number.casefold() == str(query or "").strip().casefold()
+    if by == "uid":
+        uid = str(row.get("uid") or "").strip()
+        return bool(uid) and uid == str(query or "").strip()
+    return False
+
+
+def _whole(value) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and value >= 0 and value == value:
+        return int(value)
+    return None
+
+
+def find_candidate(row: dict, platform: str) -> Optional[dict]:
+    """What the bot is told of a matching row: ``{"platform", "account", "uid", "nickname", "fans", "level", "band",
+    "added"}`` (``band``: the 抖音 30-day sales' / the 小红书 live average's label, as 聚水潭 shows it; ``added``: already
+    in 我的达人, None when the row does not say), or None for a row with no number of the shape 聚水潭 takes or no
+    nickname.  Nothing else of the row (its region, fans' portrait, goods, contact) ever leaves the worker."""
+    account = str(row.get("platformNo", row.get("account")) or "").strip()
+    nickname = _clip(_CONTROL.sub(" ", str(row.get("nickName", row.get("nickname")) or "")), FIND_NAME_CHARS)
+    if not creator_account_ok(account) or not nickname:
+        return None
+    uid = str(row.get("uid") or "").strip()
+    key, _ = FIND_BANDS.get(platform, ("", ""))
+    band = row.get(key) if key and key in row else row.get("band")     # (a row of the CLI's; a candidate checked again)
+    label = band.get("label") if isinstance(band, dict) else band if isinstance(band, str) else ""
+    added = row.get("added")
+    return {"platform": platform, "account": account, "uid": uid if _FIND_UID.match(uid) else "", "nickname": nickname,
+            "fans": _whole(row.get("fansNum", row.get("fans"))), "level": _whole(row.get("level")),
+            "band": _clip(label or "", LOOKUP_LABEL_CHARS), "added": added if isinstance(added, bool) else None}
+
+
+def find_searches(value) -> list:
+    """The searches of a job (``meta.searches``), each ``{"platform", "query", "by"}`` of the shapes taken, at most
+    FIND_SEARCHES; anything else left out."""
+    out = []
+    for s in value if isinstance(value, list) else []:
+        if not isinstance(s, dict):
+            continue
+        platform, by = str(s.get("platform") or "").strip().upper(), str(s.get("by") or "")
+        query = str(s.get("query") or "").strip()
+        if platform not in FIND_PLATFORMS or by not in FIND_BY or not query or len(query) > FIND_QUERY_CHARS:
+            continue
+        if _CONTROL.search(query) or (by == "name" and not find_query(query)) or (
+                by != "name" and not creator_account_ok(query)):
+            continue
+        if {"platform": platform, "query": query, "by": by} not in out:
+            out.append({"platform": platform, "query": query, "by": by})
+    return out[:FIND_SEARCHES]
+
+
+def find_one(cfg: dict, search: dict, *, heartbeat=None) -> dict:
+    """One search (``find_searches``' shape): ``{**search, "candidates": [...], "rows": how many rows came,
+    "stopped": None | {"verdict", "exit_code", "message"}}``.  One `jst find` (read-only, interrupted when the job is
+    cancelled); 77 / 76 / 79 / 2 / any failure go back in ``stopped`` as they are; nothing is tried again here."""
+    out = {**search, "candidates": [], "rows": 0, "stopped": None}
+    if "jst" not in cfg.get("dirs", {}):
+        out["stopped"] = {"verdict": "unavailable", "exit_code": None,
+                          "message": cfg.get("missing", {}).get("jst")
+                          or "这台电脑的 config.json 里没有配置聚水潭的命令行项目（platforms.jst）"}
+        return out
+    run = run_cli(find_argv(cfg, search["platform"], search["query"]), cfg["dirs"]["jst"],
+                  timeout=cfg.get("preview_timeout_sec", PREVIEW_TIMEOUT_SEC), env=cli_env(cfg), heartbeat=heartbeat,
+                  interruptible=True)
+    data = parse_json(run.stdout)
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+        if run.stopped == "cancelled":
+            verdict = "cancelled"
+        else:
+            verdict = _EXIT_VERDICT.get(run.exit_code) or ("invalid" if run.exit_code == 2 else "error")
+        failed = run.exit_code or run.error or run.stopped
+        out["stopped"] = {"verdict": verdict, "exit_code": run.exit_code,
+                          "message": _exit_problem(run) if failed else "命令没有输出达人列表"}
+        return out
+    if not rows and data.get("stopped"):              # (the page itself rate limited: the CLI's own words)
+        out["stopped"] = {"verdict": "wall", "exit_code": 0, "message": _clip(data["stopped"], 300)}
+        return out
+    out["rows"] = len(rows)
+    for row in rows:
+        if find_matches(row, search["by"], search["query"]):
+            candidate = find_candidate(row, search["platform"])
+            if candidate is not None and all(c["account"].casefold() != candidate["account"].casefold()
+                                             for c in out["candidates"]):
+                out["candidates"].append(candidate)
+        if len(out["candidates"]) >= FIND_MAX:
+            break
+    return out
+
+
+def daren_find(cfg: dict, searches, *, heartbeat=None, hold=None, sleep=time.sleep) -> dict:
+    """The answer of an account-find job (the bot reads it with ``check_find_result``): each search of ``searches``
+    (``find_searches``) by ``find_one``, each under ``hold()`` (the worker's platform CLI lock; a TimeoutError or a
+    Cancelled from it is that search's ``busy`` / ``cancelled``), FIND_GAP_SEC between two runs, outside the lock.  A
+    stop that holds for all (FIND_HALTS) leaves the rest not run: each says so in its ``stopped``."""
+    searches = find_searches(searches)
+    results, halted = [], None
+    for n, search in enumerate(searches):
+        if halted is not None:
+            results.append({**search, "candidates": [], "rows": 0,
+                            "stopped": {**halted, "message": "前一个查询停下了，这个没有查：" + halted["message"]}})
+            continue
+        if n:
+            sleep(FIND_GAP_SEC)
+        try:
+            if hold is None:
+                result = find_one(cfg, search, heartbeat=heartbeat)
+            else:
+                with hold():
+                    result = find_one(cfg, search, heartbeat=heartbeat)
+        except (TimeoutError, Cancelled) as e:
+            result = {**search, "candidates": [], "rows": 0,
+                      "stopped": {"verdict": "cancelled" if isinstance(e, Cancelled) else "busy", "exit_code": None,
+                                  "message": _clip(str(e) or type(e).__name__, 300)}}
+        results.append(result)
+        stopped = result.get("stopped")
+        if stopped and stopped.get("verdict") in FIND_HALTS:
+            halted = {"verdict": stopped["verdict"], "exit_code": stopped.get("exit_code"),
+                      "message": _clip(stopped.get("message") or "", 200)}
+    return {"version": 1, "op": FIND_OP, "searches": results, "checked_at": time.time()}
+
+
+def check_find_result(value, searches) -> dict:
+    """The worker's answer to an account-find job, checked against the searches the job asked for (``ActionError`` when
+    it is none, or answers other searches): each search's candidates again only the exact matches (``find_matches`` on
+    what came back), of ``find_candidate``'s shape, at most FIND_MAX; a stop's verdict one of LOOKUP_STOPS (else
+    "error").  A search the answer does not have is ``stopped`` "error"."""
+    asked = find_searches(searches)
+    if not isinstance(value, dict) or value.get("op") != FIND_OP or not isinstance(value.get("searches"), list):
+        raise _err("bad_result", "找平台号的结果格式不对")
+    given = [s for s in value["searches"] if isinstance(s, dict)]
+    out = []
+    for search in asked:
+        same = [g for g in given if str(g.get("platform") or "") == search["platform"]
+                and str(g.get("by") or "") == search["by"] and str(g.get("query") or "") == search["query"]]
+        if not same:
+            out.append({**search, "candidates": [], "rows": 0,
+                        "stopped": {"verdict": "error", "exit_code": None, "message": "结果里没有这个查询"}})
+            continue
+        got = same[0]
+        stopped = None
+        if isinstance(got.get("stopped"), dict):
+            code = got["stopped"].get("exit_code")
+            stopped = {"verdict": got["stopped"].get("verdict") if got["stopped"].get("verdict") in LOOKUP_STOPS
+                       else "error", "exit_code": code if _is_int(code) else None,
+                       "message": _clip(got["stopped"].get("message") or "", 300)}
+        candidates = []
+        for c in got.get("candidates") if isinstance(got.get("candidates"), list) and stopped is None else []:
+            if not isinstance(c, dict) or not find_matches(c, search["by"], search["query"]):
+                continue
+            clean = find_candidate(c, search["platform"])
+            if clean is not None and all(x["account"].casefold() != clean["account"].casefold() for x in candidates):
+                candidates.append(clean)
+        out.append({**search, "candidates": candidates[:FIND_MAX], "rows": _whole(got.get("rows")) or 0,
+                    "stopped": stopped})
+    return {"version": 1, "op": FIND_OP, "searches": out}
+
+
 # ── 抖音百应私信 (精选联盟 IM; `dy buyin im-inbox`, read-only; the bot's PRM_BUYIN_SYNC_MIN) ──
 # Creators invited by 邀约带货 may answer in 百应's own private messages, not in WeChat.  The bot asks now and then
 # (op "buyin_inbox"); the worker runs this without the model, under the CLI lock.  The command is douyin-engineering's
