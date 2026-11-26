@@ -1,0 +1,815 @@
+"""「做事」这一段, the worker's side (the bot's PRM_TASKS, 2026-11-26; tools/claude_relay/task_stage.py, worker.py
+``tasks_settings`` / ``do_task_spot_job`` / ``do_task_prepare_job`` and the optional ``task`` field of a drafting answer).
+
+The design (~/.claude-relay/platform/task-stage/design.md) fixes the steps in code and gives DeepSeek only narrow one-shot
+judgements; the replay measured where it cannot be trusted: bare account numbers (a regex instead), the colour of a
+one-colour picture (the hat index's instead), the first candidate in a picture comparison (two shuffled orders, only the
+hats the shop sells, both answers equal, and still held for a person).  These tests run the real worker against: a fake
+HTTP server on 127.0.0.1 standing in for api.deepseek.com (``task_stage.ASK_URL``, ``draft_context.PICK_URL``: tests
+only), the fake ``node`` of tests/platform_fakes.py for `jst find` and `jst sample-create`, the fake hat_match.py of
+tests/test_prm_draft_context_worker.py.  The relay and the PRM service are real (shadow and on).  Nothing calls a real
+network or platform; every name, account, code and line here is made up.
+
+What these cannot prove: how DeepSeek itself answers (replay.md measured it), and the real `jst` CLI's preview of an order
+this module builds (the action is the one ``platforms.preview`` checks for any draft).
+"""
+
+import http.server
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+from test_prm_worker import CREATOR, ROOT, TOKEN, run_one, worker  # noqa: F401
+from test_prm_platform_worker import fake_claude, node  # noqa: F401
+from test_prm_draft_context_worker import CODE_A, CODE_B, CODE_C, FAKE_HAT, STYLE_1, coded_catalog, hat
+
+from platform_fakes import DY_ITEM2, DY_ITEM3, DY_SKU2, DY_SKU2B, DY_SKU3, JST_SHOP_DY, JST_UID, jst_preview, rule
+
+from src.prm import tasks as ts
+from src.prm.service import PrmService, _job_error
+from src.prm.store import PrmStore
+from src.relay.service import ClaudeRelay, job_meta
+from src.relay.store import RelayStore
+
+KEY = "sk-task" + "0123456789abcdef" * 2          # a made-up key: only ever in the Authorization header
+ADMIN = "wxid_admin"
+ACCOUNT = "test_daren_01"                          # her 抖音号 (made up)
+UID = "5100000000000077"
+RECEIVER_LINE = "收件人 王小美 〈手机1〉 广东省 佛山市 南海区 某某路100号1栋101"
+STYLE_2 = "ACE7CN202699010002"                     # CODE_C's style
+SKUS = {"A7269901001": [{"code": CODE_A, "colour": "颜色:米白"}, {"code": CODE_B, "colour": "颜色:咖啡"}],
+        "A7269901002": [{"code": CODE_C, "colour": "颜色:粉色"}]}
+
+
+# ── a fake DeepSeek ───────────────────────────────────────────────────────────────────────────────────────────
+
+class FakeDeepSeek:
+    """chat/completions on 127.0.0.1: each request answered by the first of ``answers`` whose key is in its text
+    (``spot``, ``extract``, ``pick``, ``colour``, ``grid``, ``title``): a dict (sent as JSON), a string (sent as it is),
+    an int (that HTTP status), "slow" (sleeps past the client's timeout), or a list (one item a request, the last kept)."""
+
+    KEYS = {"spot": "只判断一件事", "extract": "只从这些话里摘出建寄样单要用的字段", "pick": "候选 1",
+            "colour": "她说的是其中哪一个", "grid": "图里出现了这一款的哪几个颜色", "title": "说的是哪一款"}
+
+    def __init__(self):
+        self.requests: list = []
+        self.answers: dict = {}
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+                content = body["messages"][0]["content"]
+                text = content if isinstance(content, str) else " ".join(
+                    b.get("text", "") for b in content if b.get("type") == "text")
+                kind = next((k for k, w in FakeDeepSeek.KEYS.items() if w in text), "?")
+                fake.requests.append({"kind": kind, "body": body, "text": text, "auth": self.headers.get("Authorization")})
+                answer = fake.answers.get(kind, {"tasks": []} if kind == "spot" else {})
+                if kind == "pick" and isinstance(answer, tuple):
+                    answer = {"pick": fake.shown_as(content, answer), "same_colour": True, "sure": True, "why": "像"}
+                if isinstance(answer, list):
+                    answer = answer.pop(0) if len(answer) > 1 else answer[0]
+                if answer == "slow":
+                    time.sleep(2.5)
+                    answer = {}
+                if isinstance(answer, int):
+                    self.send_response(answer)
+                    self.end_headers()
+                    return
+                said = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+                raw = json.dumps({"choices": [{"message": {"content": said}}]}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d/chat/completions" % self.server.server_address[1]
+
+    @staticmethod
+    def shown_as(content, rgb):
+        """The candidate number (1..k) whose picture is closest to ``rgb`` (the index pictures here are one colour)."""
+        import base64
+        import io
+        from PIL import Image
+        urls = [b["image_url"]["url"] for b in content if b.get("type") == "image_url"][1:]
+        seen = [Image.open(io.BytesIO(base64.b64decode(u.split(",", 1)[1]))).convert("RGB").resize((1, 1)).getpixel(
+            (0, 0)) for u in urls]
+        return 1 + min(range(len(seen)), key=lambda i: sum((a - b) ** 2 for a, b in zip(seen[i], rgb)))
+
+    def of(self, kind):
+        return [r for r in self.requests if r["kind"] == kind]
+
+    def stop(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def deepseek(worker, monkeypatch):  # noqa: F811
+    fake = FakeDeepSeek()
+    monkeypatch.setattr(worker.task_stage, "ASK_URL", fake.url)
+    monkeypatch.setattr(worker.draft_context, "PICK_URL", fake.url)
+    monkeypatch.setattr(worker.task_stage, "ASK_TIMEOUT_SEC", 1.0)
+    yield fake
+    fake.stop()
+
+
+# ── the bot (the real relay over HTTP and the PRM service, PRM_TASKS on or shadow) ────────────────────────────────
+
+def make_bot(tmp_path, mode="on", **extra):
+    cfg = types.SimpleNamespace(
+        claude_relay="on", claude_relay_token=TOKEN, claude_relay_host="127.0.0.1", claude_relay_port=0,
+        claude_relay_prefix="cc", claude_relay_wxids=[], claude_relay_db=":memory:", claude_relay_max_chars=1500,
+        admin_wxid=ADMIN, prm_copilot="on", prm_db=":memory:", prm_tasks=mode, prm_draft_context="on", **extra)
+    texts = []
+    relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), files_dir=tmp_path / "relay",
+                        send=lambda c, t: texts.append((c, t)) or True)
+    prm = PrmService(cfg, relay, store=PrmStore(":memory:"), send=lambda c, t: texts.append((c, t)) or True,
+                     send_file=lambda c, p: True)
+    prm.register(CREATOR, "小美")
+    relay.start()
+    host, port = relay.address
+    return types.SimpleNamespace(relay=relay, prm=prm, url=f"http://{host}:{port}", texts=texts)
+
+
+@pytest.fixture
+def hats(tmp_path):
+    index = tmp_path / "hat-index"
+    index.mkdir()
+    (index / "hat_match.py").write_text(FAKE_HAT, encoding="utf-8")
+    (index / "skus.json").write_text(json.dumps(SKUS, ensure_ascii=False), encoding="utf-8")
+
+    def answers(**values):
+        (index / "answers.json").write_text(json.dumps({"match": {}, **values}, ensure_ascii=False), encoding="utf-8")
+
+    answers()
+    return types.SimpleNamespace(dir=index, answers=answers)
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    ws = tmp_path / "biz"
+    for sub in ("kb", "assets"):
+        (ws / sub).mkdir(parents=True)
+    (ws / "kb" / "合作政策.md").write_text("佣金 20%", encoding="utf-8")
+    (ws / "kb" / "products.json").write_text(json.dumps(coded_catalog(), ensure_ascii=False), encoding="utf-8")
+    return ws
+
+
+def mac_settings(bot, node, hats, tmp_path, workspace, *, tasks=True, couriers=("ZTO", "SF")):  # noqa: F811
+    key_file = tmp_path / "deepseek.key"
+    key_file.write_text(KEY + "\n", encoding="utf-8")
+    key_file.chmod(0o600)
+    values = dict(relay_url=bot.url, token=TOKEN, projects={}, default_project=str(tmp_path),
+                  claude_bin=str(tmp_path / "no-claude"), permission_mode="auto", max_budget_usd=0, timeout_min=60,
+                  model="", extra_args=[], prm_workspace=str(workspace), prm_model="", prm_timeout_min=5,
+                  prm_max_budget_usd=0,
+                  prm_provider={"enabled": True, "base_url": "https://api.deepseek.com/anthropic",
+                                "key_file": str(key_file), "config_dir": str(tmp_path / "claude-deepseek")},
+                  draft_context={"hat_index": str(hats.dir), "hat_python": sys.executable, "gap_sec": 0,
+                                 "empty_retry_sec": 0},
+                  **node.settings(jst_expect_uid=JST_UID, jst_shops={"dy": JST_SHOP_DY}, jst_logistics=list(couriers)))
+    if tasks:
+        values["tasks"] = {"enabled": True}
+    return values
+
+
+def find_out(platform, rows):
+    return {"platform": platform, "total": len(rows), "pagesRead": 1, "hasNext": False, "stopped": None, "rows": rows}
+
+
+def frow(no, nick, *, uid="", platform="DY"):
+    none = {"available": False, "min": None, "max": None, "label": "无数据"}
+    return {"id": f"id-{no}", "platform": platform, "platformNo": no, "uid": uid or None, "nickName": nick,
+            "fansNum": 12345, "level": 3, "sales30d": none, "liveAvg": none, "added": False}
+
+
+def says(bot, text, *, picture=None):
+    """A line of hers as the WCDB backend hands it on (a picture: the relay's file already, as ``collect`` gives it)."""
+    msg = {"message_id": f"m{time.time_ns()}", "chat_id": CREATOR, "sender_id": CREATOR, "sender_name": "小美",
+           "content": text, "msg_type": 1, "is_group": False, "timestamp": time.time()}
+    if picture is None:
+        bot.prm.handle(msg)
+        return
+    path = Path(str(bot.relay._files_dir)) / f"in-{time.time_ns()}-{picture}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xd8\xff a picture " + picture.encode())
+    party = bot.prm.store.party_by_wxid(CREATOR)
+    bot.prm.tasks.heard(party, "[图片]", time.time(), chat_id=CREATOR, files=((picture, str(path), path.stat().st_size),))
+
+
+def settle(bot, secs=ts.SETTLE_SEC + 1):
+    """The lines kept SETTLE_SEC ago (no waiting in a test): the sweep's round may queue."""
+    with bot.prm.tasks._lock:
+        state = bot.prm.tasks._load()
+        for entry in state["deals"].values():
+            for x in entry["lines"]:
+                x["heard"] = float(x["heard"]) - secs
+        for k in list(state["due"]):
+            state["due"][k] = 0.0
+        bot.prm.tasks._save()
+    bot.prm.tasks._last = 0.0
+    bot.prm.tasks.sweep()
+
+
+def drafting_jobs_done(bot):
+    """Her ordinary draft jobs are not this module's: answered as a plain draft would be, out of the way."""
+    for j in bot.relay.store.list_jobs(limit=50):
+        meta = job_meta(j)
+        if j["status"] == "pending" and not str(meta.get("op") or "").startswith("task_"):
+            bot.relay.store.cancel(int(j["id"]))
+
+
+def tasks_jobs(bot):
+    return [{**j, "meta": job_meta(j)} for j in bot.relay.store.list_jobs(limit=50)
+            if str(job_meta(j).get("op") or "").startswith("task_")]
+
+
+def admin_lines(bot):
+    bot.prm.boss_groups._told_at = 0.0
+    bot.prm.boss_groups.sweep()
+    return [t for c, t in bot.texts if c == ADMIN]
+
+
+SPOT = {"tasks": [{"kind": "sample_order", "who": "她", "asked": "要寄样", "quote": "能寄两顶吗"}]}
+
+
+def extract(receiver=None, **extra):
+    out = {"receiver": receiver, "same_address": False, "colours": [], "all_colours": False, "picks_text": [],
+           "exclude": [], "accounts": [], "offline": {"loan": False, "boss_offline": False, "no_account": False,
+                                                     "return_date": ""}, "courier": "", "count": None}
+    out.update(extra)
+    return out
+
+
+REC = {"name": "王小美", "phone": "〈手机1〉", "province": "广东省", "city": "佛山市", "district": "南海区",
+       "address": "某某路100号1栋101", "line": "收件人 王小美"}
+
+
+@pytest.fixture
+def stage(tmp_path, node, hats, workspace, deepseek, monkeypatch):  # noqa: F811
+    """A bot with PRM_TASKS on, her 抖音号 linked on her deal, a Mac that answers task jobs."""
+    monkeypatch.setattr(ts, "SETTLE_SEC", 0.0)
+    bot = make_bot(tmp_path)
+    party = bot.prm.store.party_by_wxid(CREATOR)
+    bot.prm.store.add_creator_link(party["id"], ACCOUNT, platform="dy", source="register")
+    s = mac_settings(bot, node, hats, tmp_path, workspace)
+    node.rules([rule(["sample-create"], jst_preview(), execute=False)])
+    yield types.SimpleNamespace(bot=bot, s=s, node=node, hats=hats, ds=deepseek, party=party, workspace=workspace)
+    bot.prm.stop()
+    bot.relay.stop()
+
+
+def run(worker, st):  # noqa: F811
+    drafting_jobs_done(st.bot)
+    run_one(worker, st.bot, st.s)
+
+
+def spot_and_prepare(worker, st):  # noqa: F811
+    settle(st.bot)
+    run(worker, st)                                 # (the spot)
+    settle(st.bot)
+    run(worker, st)                                 # (the preparation)
+
+
+# ── the keys and words both sides share ───────────────────────────────────────────────────────────────────────
+
+def test_both_sides_name_the_ops_and_the_note_key_alike(worker):  # noqa: F811
+    assert (worker.TASK_SPOT_OP, worker.TASK_PREPARE_OP) == (ts.SPOT_OP, ts.PREPARE_OP)
+    assert (worker.task_stage.SPOT_OP, worker.task_stage.PREPARE_OP) == (ts.SPOT_OP, ts.PREPARE_OP)
+    assert worker.TASK_NOTE_KEY == ts.NOTE_KEY
+    assert all(w in worker.TASKS_OFF + worker.TASKS_NOT_READY for w in ts.NOT_READY_WORDS)
+    assert set(worker.task_stage.KINDS) == set(ts.KINDS)
+
+
+def test_the_spot_prompt_is_the_measured_one_with_the_configured_brand_or_none(worker):  # noqa: F811
+    stage_ = worker.task_stage
+    measured = Path(os.path.expanduser("~/.claude-relay/platform/task-stage/proto/steps.py"))
+    if measured.exists():
+        text = measured.read_text(encoding="utf-8")
+        start = text.index('SPOT_PROMPT = """') + len('SPOT_PROMPT = """')
+        proto = text[start:text.index('"""', start)]
+        brand = proto.split("帽子品牌 ", 1)[1].split(" 的", 1)[0]
+        assert stage_.spot_prompt(brand) == proto                           # (the measured prompt, word for word)
+        start = text.index('EXTRACT_PROMPT = """') + len('EXTRACT_PROMPT = """')
+        assert stage_.EXTRACT_PROMPT == text[start:text.index('"""', start)]
+    assert stage_.spot_prompt("").startswith("你在帮一个帽子品牌的商务团队看微信。")
+    assert stage_.spot_prompt("某品牌").startswith("你在帮帽子品牌 某品牌 的商务团队看微信。")
+    assert "ACE7CN" not in stage_.spot_prompt("") + stage_.EXTRACT_PROMPT
+
+
+# ── the spot ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_spot_is_one_narrow_request_and_opens_her_sample_task(worker, stage):  # noqa: F811
+    st = stage
+    st.ds.answers["spot"] = SPOT
+    says(st.bot, "老师能寄两顶吗 我的电话 13812345678")
+    settle(st.bot)
+    [job] = tasks_jobs(st.bot)
+    assert job["chat_id"] == ts.SPOT_CHAT and "party_id" not in job["meta"]       # (an older worker says no party)
+    run(worker, st)
+    [req] = st.ds.of("spot")
+    body = req["body"]
+    assert (body["temperature"], body["max_tokens"], body["thinking"]) == (0, 600, {"type": "disabled"})
+    assert req["auth"] == f"Bearer {KEY}" and KEY not in json.dumps(job["meta"])
+    assert "【新】[" in req["text"] and "她：老师能寄两顶吗" in req["text"]
+    assert "13812345678" not in req["text"] and "〈手机1〉" in req["text"]       # (phones as the bot's placeholders)
+    [task] = st.bot.prm.store.tasks()
+    assert (task["kind"], task["state"], task["opened_by"], task["chat_id"]) == ("sample_order", "open", "her", CREATOR)
+    assert task["window_from"] <= time.time() - ts.WINDOW_SEC + 5
+    assert [e["kind"] for e in st.bot.prm.store.events(task["deal_id"], kinds=("task_open",))] == ["task_open"]
+
+
+@pytest.mark.parametrize("answer", ["不是 JSON", {"tasks": "sample_order"}, 500, "slow"])
+def test_a_failed_judgement_is_never_a_guessed_one(worker, stage, answer):  # noqa: F811
+    st = stage
+    st.ds.answers["spot"] = answer
+    says(st.bot, "老师能寄样吗")
+    settle(st.bot)
+    run(worker, st)
+    assert st.bot.prm.store.tasks() == []
+    [job] = tasks_jobs(st.bot)
+    assert job["status"] == "done"
+    assert json.loads(job["result_text"])["ok"] is False and json.loads(job["result_text"])["tasks"] == []
+
+
+def test_other_kinds_are_one_event_each_and_no_task(worker, stage):  # noqa: F811
+    st = stage
+    st.ds.answers["spot"] = {"tasks": [{"kind": "koulin", "who": "她", "asked": "要口令", "quote": "口令发我"},
+                                       {"kind": "form", "who": "她那边", "asked": "填表", "quote": "表填一下"},
+                                       {"kind": "nonsense", "who": "她"}]}
+    says(st.bot, "口令发我一下 表也填一下")
+    settle(st.bot)
+    run(worker, st)
+    assert st.bot.prm.store.tasks() == []
+    deal = st.bot.prm.store.deal_of(st.party["id"])
+    assert sorted(e["detail"]["kind"] for e in st.bot.prm.store.events(deal["id"], kinds=(ts.SEEN_EVENT,))) == [
+        "form", "koulin"]
+
+
+def test_a_worker_without_tasks_enabled_answers_so_and_the_bot_pauses(worker, stage):  # noqa: F811
+    st = stage
+    st.s.pop("tasks")
+    says(st.bot, "老师能寄样吗")
+    settle(st.bot)
+    run(worker, st)
+    [job] = tasks_jobs(st.bot)
+    assert job["status"] == "failed" and worker.TASKS_OFF in _job_error(job)
+    assert st.ds.requests == []
+    assert st.bot.prm.tasks.status()["pause"] > time.time() + 3000         # (an hour: never a loop)
+    says(st.bot, "在吗")
+    settle(st.bot)
+    assert len(tasks_jobs(st.bot)) == 1
+
+
+def test_the_check_line_says_whether_task_jobs_can_run(worker, stage):  # noqa: F811
+    assert worker.tasks_check_line(stage.s).startswith("tasks (PRM_TASKS, task_spot / task_prepare): on: ")
+    assert KEY not in worker.tasks_check_line(stage.s)
+    assert worker.tasks_check_line({**stage.s, "tasks": {}}).endswith(": off")
+    off = worker.tasks_check_line({**stage.s, "prm_provider": {"enabled": False}})
+    assert "NOT USED" in off and "prm_provider" in off
+
+
+# ── the preparation, end to end ───────────────────────────────────────────────────────────────────────────────
+
+def test_a_sure_picture_her_receiver_and_her_account_give_a_previewed_draft_waiting_for_execute(worker, stage):  # noqa: F811
+    st = stage
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0), ("咖啡", CODE_B, 12.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC))
+    says(st.bot, "老师能寄这顶吗")
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    prep = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]
+    assert prep and prep[-1]["status"] == "done", prep
+    assert "party_id" not in prep[-1]["meta"] and prep[-1]["meta"]["task"]["party"] == st.party["id"]
+    [create] = [c for c in st.node.calls() if "sample-create" in c["argv"]]
+    assert "--execute" not in create["argv"]
+    [task] = st.bot.prm.store.tasks()
+    assert task["state"] == "ready", task
+    packet = st.bot.prm.store.packet(task["packet_id"])
+    action = packet["platform"]["action"]
+    assert (action["shop"], action["creator_platform"], action["creator_account"]) == ("dy", "dy", ACCOUNT)
+    assert action["items"] == [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}]
+    assert action["logistics"] == "ZTO"                                       # (中通 unless she names another)
+    assert action["receiver"]["phone"] == "〈手机1〉" and action["receiver"]["district"] == "南海区"
+    assert packet["status"] == "pending" and packet["job_id"] is None
+    assert packet["text"] == worker.task_stage.REPLY_READY
+    assert packet["meta"]["task"]["id"] == task["id"]
+    assert packet["meta"]["draft_context"]["gated"] is True
+    assert [f["name"] for f in packet["meta"].get("operator_files") or []] == [f"对图单-{prep[-1]['id']}.jpg"]
+    assert task["items"][0]["code"] == CODE_A and task["items"][0]["held"] is False
+    assert task["account"]["source"] == "deal"
+    assert [r["kind"] for r in st.ds.requests] == ["spot", "extract"]          # (a sure picture: no pick, no colour)
+
+
+def test_shadow_prepares_the_same_and_puts_nothing_in_review(worker, tmp_path, node, hats, workspace, deepseek,  # noqa: F811
+                                                            monkeypatch):
+    monkeypatch.setattr(ts, "SETTLE_SEC", 0.0)
+    bot = make_bot(tmp_path, mode="shadow")
+    try:
+        party = bot.prm.store.party_by_wxid(CREATOR)
+        bot.prm.store.add_creator_link(party["id"], ACCOUNT, platform="dy", source="register")
+        s = mac_settings(bot, node, hats, tmp_path, workspace)
+        node.rules([rule(["sample-create"], jst_preview(), execute=False)])
+        hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                           hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+        deepseek.answers.update(spot=SPOT, extract=extract(REC))
+        st = types.SimpleNamespace(bot=bot, s=s)
+        says(bot, "老师能寄这顶吗")
+        says(bot, "[图片]", picture="图片-1.jpg")
+        says(bot, RECEIVER_LINE)
+        spot_and_prepare(worker, st)
+        [task] = bot.prm.store.tasks()
+        assert task["state"] == "ready" and task["packet_id"] is None
+        assert [p for p in bot.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+        [line] = [t for t in admin_lines(bot) if "任务" in t]
+        assert line.startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了（试运行：不建单、不进待审批）")
+        assert "13812345678" not in line and "某某路" not in line and "〈手机" not in line
+        assert "收件：广东省佛山市（电话、地址照她发的，不在这里写）" in line
+        assert f"平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in line
+        assert "快递：中通" in line
+    finally:
+        bot.prm.stop()
+        bot.relay.stop()
+
+
+def test_a_bare_number_on_a_line_is_found_by_the_regex_and_checked_in_jushuitan(worker, stage, monkeypatch):  # noqa: F811
+    st = stage
+    monkeypatch.setattr(worker.platforms, "FIND_GAP_SEC", 0)
+    st.bot.prm.store._conn.execute("DELETE FROM creator_links")
+    st.bot.prm.store._conn.commit()
+    st.node.rules([rule(["find", "--platform=XHS"], find_out("XHS", [])),
+                   rule(["find", "--platform=DY"], find_out("DY", [frow(ACCOUNT, "测试达人", uid=UID)])),
+                   rule(["sample-create"], jst_preview(), execute=False)])
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC))           # (the model's accounts: none, as measured)
+    says(st.bot, "老师能寄这顶吗")
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, ACCOUNT)
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    finds = [c["argv"] for c in st.node.calls() if "find" in c["argv"]]
+    assert any(f"--query={ACCOUNT}" in a for argv in finds for a in argv)
+    [task] = st.bot.prm.store.tasks()
+    assert task["account"]["source"] == "typed" and task["account"]["uid"] == UID
+    action = st.bot.prm.store.packet(task["packet_id"])["platform"]["action"]
+    assert action["creator_uid"] == UID and "creator_account" not in action    # (a UID when there is one)
+
+
+def test_an_invented_receiver_piece_counts_as_missing_and_she_is_asked_one_line(worker, stage):  # noqa: F811
+    st = stage
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    st.ds.answers.update(spot=SPOT, extract=extract({**REC, "phone": "13900000000", "address": "编出来的路 9 号"}))
+    says(st.bot, "老师能寄这顶吗")
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, "收件人 王小美 广东省 佛山市 南海区")
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert task["state"] == "waiting_creator" and [g["name"] for g in task["gaps"]] == ["receiver"]
+    assert not [c for c in st.node.calls() if "sample-create" in c["argv"]]       # (no preview while a gap stays)
+    ask = st.bot.prm.store.packet(task["packet_id"])
+    assert ask["text"] == "好的老师～麻烦发一下收件人、手机和地址哈～" and ask["status"] == "pending"
+    assert ask["meta"][ts.ASK_KEY] == "receiver" and ask["tool"] == "message.send"
+
+
+def test_her_named_colour_wins_and_is_held_and_a_model_pick_of_a_sold_hat_is_held_too(worker, stage):  # noqa: F811
+    st = stage
+    unsure = [hat("ACE7CN202699019999", "老款不卖了", 1.19, ("黑色", "A7269901999A-F", 2.0)),
+              hat(STYLE_2, "测试药盒帽二", 1.185, ("粉色", CODE_C, 2.0)),
+              hat(STYLE_1, "测试药盒帽", 1.18, ("驼色", CODE_A, 2.0))]
+    sure = [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0), ("咖啡", CODE_B, 12.0)),
+            hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]
+    st.hats.answers(match={"图片-1.jpg": sure, "图片-2.jpg": unsure})
+    # her picture 2: the index is not sure; the model is shown only the hats the shop sells and names the same twice
+    pictures = {}
+    for family in (STYLE_1, STYLE_2, "ACE7CN202699019999", "ACE7CN202699010009"):
+        p = st.hats.dir / "images" / f"{family}.jpg"
+        p.parent.mkdir(exist_ok=True)
+        from PIL import Image
+        Image.new("RGB", (64, 64), (len(pictures) * 60, 20, 20)).save(p)
+        pictures[family] = p
+    (st.hats.dir / "entries.json").write_text(json.dumps(
+        [{"kind": "main", "style": f, "path": str(p)} for f, p in pictures.items()]), encoding="utf-8")
+    st.ds.answers.update(spot=SPOT, extract=extract(REC, colours=[{"colour": "棕色", "of": ""}]),
+                         pick=(60, 20, 20))                    # (STYLE_2's picture, wherever it is shown)
+    from PIL import Image
+    says(st.bot, "老师这两顶都要 棕色的")
+    for name in ("图片-1.jpg", "图片-2.jpg"):
+        path = Path(str(st.bot.relay._files_dir)) / f"in-{time.time_ns()}-{name}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (80, 80), (200, 100, 50)).save(path, "JPEG")
+        st.bot.prm.tasks.heard(st.party, "[图片]", time.time(), chat_id=CREATOR,
+                               files=((name, str(path), path.stat().st_size),))
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    picks = st.ds.of("pick")
+    assert len(picks) == 2                                                     # (two shuffled orders)
+    for p in picks:
+        assert "老款不卖了" not in json.dumps(p["body"], ensure_ascii=False)        # (only the hats the shop sells)
+        assert sum(1 for b in p["body"]["messages"][0]["content"] if b["type"] == "image_url") == 3
+    [task] = st.bot.prm.store.tasks()
+    by_code = {i["code"]: i for i in task["items"]}
+    assert by_code[CODE_B]["how"] == "对图有把握" and by_code[CODE_B]["held"] is True    # (「棕色」 → 咖啡: named, held)
+    assert CODE_A not in by_code                                                       # (her named colour wins)
+    picked = [i for i in task["items"] if i["style"] != "A7269901001"]
+    assert picked and all(i["held"] for i in picked)                                   # (a model pick: held)
+
+
+def test_two_different_picks_leave_the_hat_to_a_person_with_the_closest_three(worker, stage):  # noqa: F811
+    st = stage
+    unsure = [hat(STYLE_2, "测试药盒帽二", 1.19, ("粉色", CODE_C, 2.0)),
+              hat(STYLE_1, "测试药盒帽", 1.185, ("驼色", CODE_A, 2.0))]
+    st.hats.answers(match={"图片-1.jpg": unsure})
+    from PIL import Image
+    paths = {}
+    for i, family in enumerate((STYLE_1, STYLE_2)):
+        p = st.hats.dir / "images" / f"{family}.jpg"
+        p.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (64, 64), (i * 120, 40, 40)).save(p)
+        paths[family] = p
+    (st.hats.dir / "entries.json").write_text(json.dumps(
+        [{"kind": "main", "style": f, "path": str(p)} for f, p in paths.items()]), encoding="utf-8")
+    st.ds.answers.update(spot=SPOT, extract=extract(REC), pick=[{"pick": 1}, {"pick": 0}])   # (the second: none)
+    says(st.bot, "老师能寄这顶吗")
+    path = Path(str(st.bot.relay._files_dir)) / "in-pic-图片-1.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (80, 80), (10, 100, 50)).save(path, "JPEG")
+    st.bot.prm.tasks.heard(st.party, "[图片]", time.time(), chat_id=CREATOR,
+                           files=(("图片-1.jpg", str(path), path.stat().st_size),))
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert [g["name"] for g in task["gaps"]] == ["pictures"] and task["state"] == "waiting_admin"
+    [u] = task["fields"]["unresolved"]
+    assert [t["style"] for t in u["top"]] == ["A7269901002", "A7269901001"]
+    [line] = [t for t in admin_lines(st.bot) if "认不准" in t]
+    assert line.startswith(f"任务 {task['id']} 小美要寄 1 顶，1 顶我认不准，别的都准备好了")
+    assert f"回「任务 {task['id']} 1 编码」：第 1 顶用这个编码（几顶就写几行）" in line
+
+
+def test_she_names_shunfeng_and_the_order_goes_by_this_pcs_sf_code(worker, stage):  # noqa: F811
+    st = stage
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC, courier="顺丰"))
+    says(st.bot, "老师寄顺丰哈")
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert st.bot.prm.store.packet(task["packet_id"])["platform"]["action"]["logistics"] == "SF"
+
+
+@pytest.mark.parametrize("case", ["loan", "boss"])
+def test_an_offline_case_ends_in_the_boss_word_gap_and_builds_nothing(worker, stage, monkeypatch, case):  # noqa: F811
+    st = stage
+    monkeypatch.setattr(worker.platforms, "FIND_GAP_SEC", 0)
+    st.bot.prm.store._conn.execute("DELETE FROM creator_links")
+    st.bot.prm.store._conn.commit()
+    st.node.rules([rule(["find"], find_out("DY", []))])
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    off = {"loan": case == "loan", "boss_offline": False, "no_account": False, "return_date": "12 月 8 号"}
+    st.ds.answers.update(spot=SPOT, extract=extract(REC, offline=off))
+    says(st.bot, "剧组借两顶 12 月 8 号还" if case == "loan" else "老师能寄这顶吗")
+    if case == "boss":
+        st.bot.prm.tasks.heard(st.party, "这个选择线下寄", time.time(), chat_id=CREATOR, boss=True)
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert [g["name"] for g in task["gaps"]] == ["boss_word"]
+    assert not [c for c in st.node.calls() if "sample-create" in c["argv"]]
+    assert [p for p in st.bot.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+    [line] = [t for t in admin_lines(st.bot) if "线下" in t]
+    assert "这一单要手动建成线下单" in line and "机器人这一版不建线下单" in line
+    assert ("借样" if case == "loan" else "老板说「这个选择线下寄」") in line
+
+
+def test_without_loan_or_the_boss_s_word_no_account_is_the_account_gap(worker, stage, monkeypatch):  # noqa: F811
+    st = stage
+    monkeypatch.setattr(worker.platforms, "FIND_GAP_SEC", 0)
+    st.bot.prm.store._conn.execute("DELETE FROM creator_links")
+    st.bot.prm.store._conn.commit()
+    st.node.rules([rule(["find"], find_out("DY", []))])
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    off = {"loan": False, "boss_offline": True, "no_account": True, "return_date": ""}
+    st.ds.answers.update(spot=SPOT, extract=extract(REC, offline=off))       # (「先下单」: no 「线下」 in his words)
+    says(st.bot, "老师能寄这顶吗，我没有带货号")
+    st.bot.prm.tasks.heard(st.party, "建个先下单", time.time(), chat_id=CREATOR, boss=True)
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert [g["name"] for g in task["gaps"]] == ["account"]
+    [line] = [t for t in admin_lines(st.bot) if "只差她的平台号" in t]
+    assert line.startswith(f"任务 {task['id']} 小美要寄样，只差她的平台号")
+    assert f"回「任务 {task['id']} 线下」" in line
+
+
+# ── the steps on their own (no network) ───────────────────────────────────────────────────────────────────────
+
+def catalogue(worker):  # noqa: F811
+    return worker.task_stage.Catalog(coded_catalog(), SKUS, ())
+
+
+def test_the_colour_rule_in_its_order(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = catalogue(worker)
+    style = "A7269901001"
+    notes = []
+    # 1. the colours she named win: 「白色和棕色」 -> 米白 and 咖啡 (C36), a word that fits none is said
+    assert t.colours_for(style, "dy", ["白色", "棕色"], False, None, CODE_A, cat, None, notes) == (
+        [CODE_A, CODE_B], "named")
+    assert t.colours_for(style, "dy", ["红色", "棕色"], False, None, CODE_A, cat, None, notes) == ([CODE_B], "named")
+    assert any("她说的「红色」对不上" in n for n in notes)
+    # 2. 齐色 (a 图片色 is no colour named)
+    assert t.colours_for(style, "dy", ["图片色"], True, None, CODE_A, cat, None, []) == ([CODE_A, CODE_B], "all")
+    # 3. a grid picture: its colours
+    assert t.colours_for(style, "dy", [], False, lambda: ["米白", "咖啡"], CODE_B, cat, None, []) == (
+        [CODE_A, CODE_B], "grid")
+    assert t.colours_for(style, "dy", [], False, lambda: [], CODE_B, cat, None, []) == ([CODE_B], "index")
+    assert t.colours_for(style, "dy", [], False, None, "", cat, None, []) == ([], "gap")
+    assert cat.colour_by_word(style, "棕", "dy") == "咖啡"
+    two = t.Catalog(coded_catalog(), {"A7269901001": [{"code": CODE_A, "colour": "颜色:驼色"},
+                                                      {"code": CODE_B, "colour": "颜色:咖啡"}]}, ())
+    assert two.colour_by_word(style, "棕色", "dy") is None                 # (驼 and 咖啡 both fit 棕: the model's M4)
+
+
+def test_a_one_colour_picture_never_takes_the_models_colour(worker, deepseek):  # noqa: F811
+    t = worker.task_stage
+    asker = {"host": "api.deepseek.com", "model": "m", "key": KEY}
+    deepseek.answers["grid"] = {"colours": ["咖啡"], "grid": False}
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", ["米白", "咖啡"]) == []
+    deepseek.answers["grid"] = [{"colours": ["米白", "咖啡"], "grid": True}, {"colours": ["米白"], "grid": True}]
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", ["米白", "咖啡"]) == []   # (two differ)
+    deepseek.answers["grid"] = {"colours": ["米白", "咖啡"], "grid": True}
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", ["米白", "咖啡"]) == ["咖啡", "米白"]
+
+
+def test_the_regex_finds_bare_and_labelled_numbers_and_never_a_phone(worker):  # noqa: F811
+    t = worker.task_stage
+    lines = [{"at": 1, "who": "her", "text": "abc_123456"}, {"at": 2, "who": "her", "text": "13812345678"},
+             {"at": 3, "who": "her_side", "text": "她的小红书号：xm_test_99 麻烦了"},
+             {"at": 4, "who": "us", "text": "our_side_000001"}, {"at": 5, "who": "her", "text": "UID 1234567890"},
+             {"at": 6, "who": "her", "text": "02"}]
+    assert t.typed_accounts(lines) == [{"kind": "unknown", "no": "abc_123456"}, {"kind": "xhs", "no": "xm_test_99"},
+                                       {"kind": "uid", "no": "1234567890"}]
+
+
+def test_the_receiver_is_kept_only_where_it_is_her_own_words(worker):  # noqa: F811
+    t = worker.task_stage
+    lines = [{"at": 1, "who": "her", "text": "王小美，〈手机1〉，广东省佛山市南海区 某某路100号1栋101"}]
+    rec, missing = t.verbatim_receiver(REC, lines)
+    assert missing == [] and rec["address"] == "某某路100号1栋101"
+    rec, missing = t.verbatim_receiver({**REC, "address": "别的路 1 号", "name": "李四"}, lines)
+    assert missing == ["name", "address"]
+    assert t.receiver_question(["district"]) == "老师，地址是哪个区呀？"
+    assert t.receiver_question(["name", "phone"]) == "好的老师～麻烦发一下收件人、手机和地址哈～"
+
+
+def test_the_courier_is_zto_by_default_and_hers_when_this_pc_has_it(worker):  # noqa: F811
+    t = worker.task_stage
+    assert t.courier_code("", ["SF", "ZTO"]) == ("ZTO", "")
+    assert t.courier_code("顺丰", ["SF", "ZTO"]) == ("SF", "")
+    code, note = t.courier_code("京东", ["SF", "ZTO"])
+    assert code == "ZTO" and "京东" in note
+    assert t.courier_code("", ["SF"])[0] == "SF"
+
+
+def test_a_number_on_the_huopan_is_its_style(worker):  # noqa: F811
+    t = worker.task_stage
+    kb = ("### 3.1 测试药盒帽\n抖店商品 `%s`\n\n### 3.2 测试药盒帽二\n抖店商品 `%s`\n\n"
+          "**货盘（11-16 版）的序号：**说明\n\n| 01 | 3.1 | 药盒帽 |\n| 02 | 3.2 | 药盒帽二 |\n\n") % (DY_ITEM2, DY_ITEM3)
+    cat = t.Catalog(coded_catalog(), SKUS, (kb,))
+    assert cat.huopan_ref("02") == "A7269901002" and cat.huopan_ref("第 1 款") == "A7269901001"
+    assert cat.huopan_ref("09") == "" and cat.code_ref("要 A7269901002A-F 这个") == "A7269901002"
+
+
+# ── the drafting answer's ``task`` (PRM_TASKS on) ────────────────────────────────────────────────────────────
+
+def test_without_the_note_key_the_schema_and_the_system_note_are_as_before(worker, node):  # noqa: F811
+    s = node.settings(jst_expect_uid=JST_UID, jst_shops={"dy": JST_SHOP_DY}, jst_logistics=["SF"])
+    assert worker.prm_platforms(s) is not None
+    assert worker.prm_schema() is worker.PRM_SCHEMA and "task" not in json.dumps(worker.prm_schema(cards=True))
+    assert worker.prm_system_note(s) == worker.prm_system_note(s, task=False)
+    with_task = worker.prm_schema(task=True)
+    assert with_task["properties"]["task"] == worker.TASK_FIELD_SCHEMA
+    assert with_task["required"] == worker.PRM_SCHEMA["required"]             # (optional: an old answer is as good)
+    assert worker.prm_system_note(s, task=True).endswith(worker.PRM_TASK_NOTE)
+    assert "【要我们办的事 task】" in worker.PRM_TASK_NOTE
+
+
+def _old_worker():
+    """worker.py of c0376f6 (git), its neighbours (platforms, draft_context …) read where they are now; None when git
+    cannot give it."""
+    try:
+        source = subprocess.run(["git", "show", "c0376f6:tools/claude_relay/worker.py"], cwd=ROOT, capture_output=True,
+                                text=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    module = types.ModuleType("old_worker_c0376f6")
+    module.__file__ = str(ROOT / "tools/claude_relay/worker.py")
+    sys.modules["old_worker_c0376f6"] = module
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    return module
+
+
+def test_off_the_drafting_command_schema_note_and_prompt_are_byte_identical_to_c0376f6(worker, tmp_path):  # noqa: F811
+    old = _old_worker()
+    if old is None:
+        pytest.skip("git cannot give c0376f6's worker")
+    for s in ({}, {"platforms": {"jst": str(tmp_path)}}, {"platforms": {"jst": str(tmp_path)}, "xhs_plan_coupons": True}):
+        assert worker.prm_system_note(s) == old.prm_system_note(s)
+        for cards in (False, True):
+            assert json.dumps(worker.prm_schema(cards), ensure_ascii=False) == json.dumps(old.prm_schema(cards),
+                                                                                       ensure_ascii=False)
+    base = {"claude_bin": sys.executable, "platforms": {"jst": str(tmp_path)}}
+    assert worker.prm_claude_command(base) == old.prm_claude_command(base)
+    job = {"id": 3, "text": "老师能寄样吗", "meta": {"party_id": 1, "deal_id": 1, "name": "小美"}}
+    assert worker.prm_prompt(job, 1, "小美", "deals/1.md", [], []) == old.prm_prompt(job, 1, "小美", "deals/1.md", [], [])
+
+
+# ── the system Python 3.9 ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_worker_part_runs_on_the_system_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    key = tmp_path / "k.key"
+    key.write_text(KEY + "\n", encoding="utf-8")
+    key.chmod(0o600)
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, json, sys, threading, http.server\n"
+        f"spec = importlib.util.spec_from_file_location('w', {str(ROOT / 'tools/claude_relay/worker.py')!r})\n"
+        "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_POST(self):\n"
+        "        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))\n"
+        "        said = json.dumps({'tasks': [{'kind': 'sample_order', 'who': 'x', 'asked': 'a', 'quote': 'q'}]})\n"
+        "        raw = json.dumps({'choices': [{'message': {'content': said}}]}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(raw))); self.end_headers()\n"
+        "        self.wfile.write(raw)\n"
+        "srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n"
+        "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+        "w.task_stage.ASK_URL = 'http://127.0.0.1:%d/chat/completions' % srv.server_address[1]\n"
+        "class Client:\n"
+        "    def heartbeat(self, job_id, progress=None):\n"
+        "        return {'cancel': False}\n"
+        f"settings = {{'tasks': {{'enabled': True}}, 'prm_provider': {{'enabled': True, "
+        f"'base_url': 'https://api.deepseek.com/anthropic', 'key_file': {str(key)!r}}}}}\n"
+        "job = {'id': 8, 'kind': 'prm', 'meta': {'op': 'task_spot', 'lines': [{'at': 1, 'who': 'her', 'text': 'x', "
+        "'new': True}]}}\n"
+        "out = w.do_job(settings, job, Client(), w.Stopper(), ('prm',))\n"
+        "answer = json.loads(out['text'])\n"
+        "assert out['ok'] and answer['ok'] and answer['tasks'][0]['kind'] == 'sample_order', out\n"
+        "t = w.task_stage\n"
+        "assert t.typed_accounts([{'at': 1, 'who': 'her', 'text': 'abc_123456'}]) == [{'kind': 'unknown', 'no': "
+        "'abc_123456'}]\n"
+        "cat = t.Catalog({'platforms': {'dy': {'items': [{'id': '1', 'title': 'x', 'skus': [{'id': '2', 'code': "
+        "'A7269901001A-F', 'name': 'a'}]}]}}}, {'A7269901001': [{'code': 'A7269901001A-F', 'colour': '颜色:咖啡'}]}, ())\n"
+        "assert t.colours_for('A7269901001', 'dy', ['棕色'], False, None, '', cat, None, []) == (['A7269901001A-F'], "
+        "'named')\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
+    run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert run_.returncode == 0, run_.stderr
+    assert run_.stdout.startswith("ok")
+
+
+def test_a_number_the_admin_gave_that_jushuitan_does_not_know_asks_again_and_builds_nothing(worker):  # noqa: F811
+    t = worker.task_stage
+    asked = []
+
+    def find(searches):
+        asked.append(searches)
+        return {"searches": [{**s, "candidates": [], "rows": 0, "stopped": None} for s in searches]}
+
+    out = t.find_account(find, {"answered": {"account": {"kind": "xhs", "no": "xm_none_0001"}},
+                                "deal_accounts": [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}]},
+                         [], ["小美"])
+    assert out["account"] is None and out["why"] == "你给的号在聚水潭里没查到"
+    assert asked == [[{"platform": "XHS", "query": "xm_none_0001", "by": "no"}]]     # (only the number she was given)
+    stopped = t.find_account(lambda s: {"searches": [{**x, "candidates": [], "stopped": {"verdict": "login",
+                                                                                          "message": "登录失效"}}
+                                                     for x in s]}, {}, [], ["小美"])
+    assert stopped["account"] is None and stopped["why"] == "登录失效" and stopped["candidates"] == []

@@ -470,6 +470,34 @@ CREATE TABLE IF NOT EXISTS photo_confirmations (
     at REAL NOT NULL,
     PRIMARY KEY (deal_id, code)
 );
+-- 「做事」这一段 (PRM_TASKS, 2026-11-26, src/prm/tasks.py): one thing a creator (her side, a boss) asked us to do in the
+-- back office, which lives longer than a draft: its lines (``lines``: what was said, masked), what the worker made of
+-- them (``fields``, ``account``, ``items``), what is missing (``gaps``: ``[{"name", "who", "asked_at"}]``), the draft it
+-- prepared (``packet_id``).  At most one live task a deal and kind (``Tasks.open``).  Made even with the switch off
+-- (the migration adds a table), never a row then.
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INTEGER NOT NULL,
+    party_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    opened_by TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    opened_at REAL NOT NULL,
+    window_from REAL NOT NULL,
+    lines TEXT NOT NULL DEFAULT '[]',
+    fields TEXT NOT NULL DEFAULT '{}',
+    account TEXT NOT NULL DEFAULT '{}',
+    items TEXT NOT NULL DEFAULT '[]',
+    gaps TEXT NOT NULL DEFAULT '[]',
+    packet_id INTEGER,
+    notice_at REAL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    closed_at REAL,
+    close_why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tasks_deal ON tasks(deal_id, state);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -1792,6 +1820,94 @@ class PrmStore:
         """Forget the hand-made orders first seen before ``before`` (their lines go too); returns how many."""
         with self._lock:
             cur = self._conn.execute("DELETE FROM hand_samples WHERE created_at < ?", (before,))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 「做事」这一段 (PRM_TASKS, src/prm/tasks.py) ──────────────────────────
+
+    TASK_JSON = ("lines", "fields", "account", "items", "gaps")
+    TASK_FIELDS = ("state", "chat_id", "window_from", "lines", "fields", "account", "items", "gaps", "packet_id",
+                   "notice_at", "attempts", "closed_at", "close_why", "opened_by")
+
+    @classmethod
+    def _task_view(cls, row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        for key in cls.TASK_JSON:
+            try:
+                out[key] = json.loads(out.get(key) or ("[]" if key in ("lines", "items", "gaps") else "{}"))
+            except ValueError:
+                out[key] = [] if key in ("lines", "items", "gaps") else {}
+        return out
+
+    def add_task(self, *, deal_id: int, party_id: int, kind: str, opened_by: str, chat_id: str, window_from: float,
+                 lines: Optional[list] = None, now: Optional[float] = None) -> int:
+        """A new task (state ``open``); returns its id (the notices' 「任务 T」)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO tasks (deal_id, party_id, kind, state, opened_by, chat_id, opened_at, window_from, lines,"
+                " updated_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+                (int(deal_id), int(party_id), str(kind), str(opened_by), str(chat_id), now, float(window_from),
+                 json.dumps(lines or [], ensure_ascii=False), now))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def task(self, task_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+        return self._task_view(row)
+
+    def tasks(self, states: Optional[tuple] = None, deal_id: Optional[int] = None, kind: Optional[str] = None,
+              limit: int = 500) -> list[dict]:
+        """Tasks, the newest first: of these ``states``, of one deal, of one kind (each when given)."""
+        sql, where, args = "SELECT * FROM tasks", [], []
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if deal_id is not None:
+            where.append("deal_id = ?")
+            args.append(int(deal_id))
+        if kind is not None:
+            where.append("kind = ?")
+            args.append(str(kind))
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, int(limit))).fetchall()
+        return [self._task_view(r) for r in rows]
+
+    def task_of_packet(self, packet_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE packet_id = ? ORDER BY id DESC LIMIT 1",
+                                     (int(packet_id),)).fetchone()
+        return self._task_view(row)
+
+    def update_task(self, task_id: int, now: Optional[float] = None, **fields) -> Optional[dict]:
+        """Write some of a task's ``TASK_FIELDS`` (the JSON ones as Python values); returns the row."""
+        unknown = set(fields) - set(self.TASK_FIELDS)
+        if unknown:
+            raise ValueError(f"not a task field: {sorted(unknown)}")
+        now = time.time() if now is None else now
+        values = {k: (json.dumps(v, ensure_ascii=False) if k in self.TASK_JSON else v) for k, v in fields.items()}
+        values["updated_at"] = now
+        names = sorted(values)
+        with self._lock:
+            self._conn.execute(f"UPDATE tasks SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                               (*[values[n] for n in names], int(task_id)))
+            self._conn.commit()
+        return self.task(task_id)
+
+    def scrub_tasks(self, deal_id: int, now: Optional[float] = None) -> int:
+        """8.2 clean-up of a deal: its tasks keep their states, kinds and times; their lines, fields (the receiver),
+        account and items go.  Returns how many rows held something."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE tasks SET lines = '[]', fields = '{}', account = '{}', items = '[]', updated_at = ?"
+                " WHERE deal_id = ? AND (lines != '[]' OR fields != '{}' OR account != '{}' OR items != '[]')",
+                (now, int(deal_id)))
             self._conn.commit()
             return cur.rowcount
 

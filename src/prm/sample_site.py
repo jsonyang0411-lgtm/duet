@@ -909,6 +909,9 @@ class SampleSite:
             status=PENDING, route=gates.REVIEW, meta=packet_meta, tool="jst.sample_order",
             platform={"action": action, "preview": block}, now=now)
         store.save_site_order(site_id, now, state="drafted", packet_id=packet_id, tries=tries, why="")
+        tasks = getattr(svc, "tasks", None)
+        if tasks is not None and tasks.on:              # (PRM_TASKS: her sample-order task is done by this one, 4.5)
+            tasks.site_order(deal["id"], now)
         store.add_event(deal["id"], party["id"], ORDER, {"packet": packet_id, "site": site_id,
                                                          "hats": int(row["hats"] or 0)}, actor="mac", now=now)
         store.set_notice(deal["id"], f"site:{site_id}", "；".join(t for t in (

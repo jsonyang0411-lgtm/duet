@@ -530,7 +530,8 @@ class OwedTell:
                 del self._load()[chat]
             self._save()
         if first:
-            points = [self._asked(entry, waiting), self._reason(entry, waiting), waits]
+            points = [self._asked(entry, waiting), self._reason(entry, waiting), waits,
+                      svc.tasks.owed_point(deal_id) if getattr(svc, "tasks", None) is not None else ""]
             answers = [DONE_HOW]
             if svc.deal_commands.finds(name, party["id"]):
                 answers.append(DISMISS.format(name=name))

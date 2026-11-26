@@ -722,6 +722,9 @@ class WechatReview:
         self._edge = str(getattr(config, "wechat_backend", "") or "") == "edge"
         self._switch = str(getattr(config, "prm_wechat_review", "off") or "off").strip().lower() == "on"
         self.on = self._switch and not self._edge     # (the route step and the sweep do nothing otherwise)
+        # 「做事」这一段 (PRM_TASKS, src/prm/tasks.py ``Tasks``; set by the service only while it is on): an answer quoting
+        # one of its 「任务 T」 notices is its own (``answer``); None: every answer as before
+        self.task_answers = None
         self._relay_only = str(getattr(config, "claude_relay_only", "off") or "off").strip().lower() == "on"
         # PRM_DRAFT_CONTEXT (as the service reads it): a sample order its photo check holds is the console's
         self._draft_context = str(getattr(config, "prm_draft_context", "off") or "off").strip().lower() == "on"
@@ -1398,6 +1401,18 @@ class WechatReview:
         lines = [f"#{number} 草稿{which} · {name} · "
                  + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group
                     else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None else "私聊")]
+        task = meta.get("task") if isinstance(meta.get("task"), dict) else None
+        if task is not None and task.get("head"):
+            # 「做事」这一段 (PRM_TASKS on, src/prm/tasks.py): a sample order it prepared: its first line and points (who
+            # asked, her platform account by its last characters, the hats, the receiver's province and city, the
+            # courier), then the draft notice as ever; a newer preparation says which one it replaced
+            # (「#N 草稿」 stays first: a quote of the notice and the bare 1 / 2 are recognised by it, ``_HEAD``)
+            lines = [f"#{number} 草稿{which} · {str(task['head']).replace('{n}', str(number))}"]
+            if task.get("replaced"):
+                lines.append(f"上一条 #{task['replaced']} 以后她又说了话，我重新准备了：上一条作废了")
+            lines += [f"· {p}" for p in task.get("points") or [] if str(p or "").strip()]
+            lines.append("发到" + (f"群里「{meta.get('group_name') or '群'}」" if group else "她的私聊")
+                         + "：建好以后才发下面这句")
         if again:
             lines.append(f"上一条 #{number} 的通知以后有变化：{again['change']}。上一条作废了，请看这一条再回")
         if group:
@@ -1949,6 +1964,10 @@ class WechatReview:
         (``AdminCommandHandler.is_command``): such a line is never an answer."""
         if not self.is_admin_line(msg):
             return False, None, None
+        if self.task_answers is not None:              # (PRM_TASKS: quoting a 「任务 T」 notice: never a draft's answer)
+            reply = self.task_answers.quoted(msg)
+            if reply is not None:
+                return True, reply, None
         said = read(msg)
         if said is None:
             return False, None, None
