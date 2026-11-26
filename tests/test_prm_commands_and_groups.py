@@ -313,6 +313,61 @@ def test_the_friend_add_answers_and_the_cards_question_never_cross_the_other_com
         d.stop()
 
 
+def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """达人的平台号自己找 (PRM_ACCOUNT_FIND, 2026-11-26) on with everything else, 加微信在微信里 too: 「是这个号 N」 /
+    「不是这个号 N …」 reach its answers only (never the review, a group's 「是 N」, 加微信's 「是她 N」, a deal's 「选 N」, the
+    Mac), the others' lines never reach it, and 「是这个号 N？」, 「是这个号」 alone, 「这个号 1」 are no command of anybody's."""
+    from src.prm import account_find as af
+    from src.prm import platforms
+
+    d = make(clock, tmp_path, prm_account_find="on", prm_friend_add="on", prm_friend_add_wechat="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        d.router._admin.set_account_find_answers(d.prm.account_find)
+        found = d.prm.account_find
+        found.job_meta({"deal_id": deal_id(d)})                          # (a draft job of hers noted her deal)
+        job_id = found.sweep()
+        d.clock.now += SETTLE_SEC + 1
+        job = d.relay.next_job(0, ("prm",))
+        assert job["id"] == job_id
+        rows = [{"platformNo": "xm_test_0427", "uid": "5f0a1b2c3d4e5f6a7b8c9d0e", "nickName": "小美", "fansNum": 100}]
+        searches = [{**s, "candidates": [platforms.find_candidate(r, s["platform"]) for r in rows
+                                         if platforms.find_matches(r, s["by"], s["query"])], "rows": 1, "stopped": None}
+                    for s in job["meta"]["searches"]]
+        d.relay.finish(job_id, {"ok": True, "text": json.dumps({"version": 1, "op": af.OP, "searches": searches}),
+                                "duration_s": 1})
+        d.relay.tick()
+        d.prm.boss_groups._tell_owed(d.clock.now)
+        assert any(text.startswith("小美的平台号机器人还不知道") for _, text in d.sent)
+        hits = spy(d, monkeypatch)
+        for obj, label in ((found, "found"), (d.prm.friend_add_wechat, "friend")):
+            for name in ("admin_yes", "admin_no"):
+                real = getattr(obj, name)
+                monkeypatch.setattr(obj, name, lambda n, real=real, name=name, label=label:
+                                    hits.append(f"{label}:{name[6:]}") or real(n))
+        cases = [
+            ("是这个号 1？", [], None),
+            ("是这个号", [], None),
+            ("这个号 1", [], None),
+            ("是这个号 1 吗", [], None),
+            ("是 1", [], None),
+            ("选 1", [], None),
+            ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
+            ("是这个号 1", ["found:yes"], "好的，记到小美的合作单上了：小红书号 …0427"),
+            ("不是这个号 1", ["found:no"], "1 已经记到她的合作单上了"),
+            ("不是这个号 9、10", ["found:no"], "没有编号 9、10 的平台号问题"),
+            ("不是她 1", ["friend:no"], "没有加微信 #1 这一条"),
+        ]
+        for line, want, said in cases:
+            who, reply = handled(d, hits, line)
+            assert who == want, (line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (line, reply)
+        helped = d.admin("帮助")
+        assert helped.count("是这个号 <编号> / 不是这个号 <编号>") == 1 and helped.count("是她 <编号> / 不是她 <编号>") == 1
+    finally:
+        d.stop()
+
+
 # ── (b) 「合作单」 tells where from the sends' own decision; the commands go where the console's click goes ──
 
 @pytest.mark.parametrize("reach", ["on", "off"])

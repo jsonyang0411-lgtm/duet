@@ -1069,6 +1069,28 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
         self.assertEqual(minutes_of(SimpleNamespace(prm_boss_at_tell_min=7)), 7)
 
+    def test_account_find_is_off_by_default_on_or_off_and_never_on_the_edge_side(self):
+        """PRM_ACCOUNT_FIND (达人的平台号自己找, 2026-11-26): off by default, on / off (yes / 1 read as on), anything else
+        refused; never on the Mac's edge side, nor without the copilot (src/prm/account_find.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.account_find import switch_on
+
+        self.assertEqual(BotConfig().prm_account_find, "off")
+        for env, want in (({}, "off"), ({"PRM_ACCOUNT_FIND": "on"}, "on"), ({"PRM_ACCOUNT_FIND": "yes"}, "on"),
+                          ({"PRM_ACCOUNT_FIND": "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_account_find, want, env)
+        _validate_config({"prm_account_find": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_account_find": "maybe"})
+        self.assertIn("PRM_ACCOUNT_FIND must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_account_find="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", prm_copilot="off")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
     def test_owed_tell_is_off_by_default_its_minutes_5_to_240_and_again_0_or_30_to_720(self):
         """PRM_OWED_TELL (说了「稍等」以后没下文时提醒管理员), 2026-11-25: off by default, the usual yes / no spellings,
         anything else refused; PRM_OWED_TELL_MIN 20 by default, 5-240; PRM_OWED_TELL_AGAIN_MIN 120 by default, 0 (no

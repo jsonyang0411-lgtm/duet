@@ -623,6 +623,28 @@ class AdvancedPostTests(_TempEnv):
                                                "PRM_OWED_TELL_AGAIN_MIN": "0"}, {}), {})
         self.assertEqual(adv.normalize("PRM_OWED_TELL", "yes"), "on")
 
+    def test_account_find_follows_the_owed_tell_quiet_hours_off_by_default(self):
+        """PRM_ACCOUNT_FIND (达人的平台号自己找, 2026-11-26): an on/off switch right after PRM_OWED_TELL_QUIET, off by
+        default, Windows only, used with the copilot on; its help names the two answers and that nothing goes to her;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_ACCOUNT_FIND"), keys.index("PRM_OWED_TELL_QUIET") + 1)
+        field = prm["fields"][keys.index("PRM_ACCOUNT_FIND")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "达人的平台号机器人自己找"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("是这个号 编号", "不是这个号 编号", "管理员 wxid", "什么都不会发给达人或群", "最后 4 位"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_ACCOUNT_FIND": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_ACCOUNT_FIND"], body)
+        self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_FIND": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_ACCOUNT_FIND", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is
