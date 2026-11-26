@@ -609,6 +609,19 @@ worker 做四种任务，都不用模型：
 
 安全（2026-11-13 评审）：管理接口的请求从不跟着跳转走（urllib 默认会把 `Authorization` 带到跳转去的地方，别的主机、明文 http 也带）：网站答 3xx 就报「答了一个跳转」，把 `sample_site.url` 改成最终的 https 地址。通用链接来的提交，抖音号是提交的人自己填的：机器人那边一律要人批、不自动建（见 `sample-site.md` 第三节）。
 
+### 达人的平台号自己找（Windows 的 `PRM_ACCOUNT_FIND`，默认关；2026-11-26）
+
+寄样单、口令、专属佣金都要她的小红书号 / 抖音号（和 UID），以前机器人从来不知道。机器人为一位达人起草、却不知道她的号时，排一个不用模型的任务（`meta.op` `account_find`，聊天编号 `prm:account-find`）：`meta.searches` = `[{"platform": "XHS" | "DY", "query": <她的名字或她打的号>, "by": "name" | "no" | "uid"}]`，除了要搜的字和平台什么都没有（没有合作单编号：旧 worker 失败成「任务里没有达人编号」，机器人当旧 worker、一小时以后再问）。
+
+worker（`do_account_find_job` → `platforms.daren_find`）每个查询在平台命令行的锁里跑一次只读的 `node bin/jst.mjs find --platform=XHS|DY --query=<字> --page=1 --pages=1 [--expect-uid=<子账号>]`（一页 20 行，平台的模糊搜索），两次之间在锁外停 5 秒（`FIND_GAP_SEC`：命令行的请求会被限流）。只留**一模一样**的：按名字找的，昵称去掉大小写、全角半角、空白、开头的「抖音-」这类前缀以后和名字一样（`find_matches` / `find_key`，从不认一部分）；按号找的，平台号（不分大小写）或者 UID 一样。每个查询最多 3 个，每个只有 `{platform, account, uid, nickname, fans, level, band, added}`（`band` 是抖音近 30 天销售额 / 小红书直播场均的区间），地区、粉丝画像、带货、联系方式不出这台电脑。答复是 `{"version": 1, "op": "account_find", "searches": [{platform, query, by, candidates, rows, stopped}], "checked_at"}`；77（登录）、76（限流 / 验证）、79（子账号不对）、没配聚水潭命令行、锁没等到、取消写在 `stopped` 里，后面的查询不跑（「前一个查询停下了，这个没有查」），这里不重试（机器人一小时以后再问）。日志只有平台和几个对上，没有名字和号码。`--check` 多一行 `account find (PRM_ACCOUNT_FIND, \`jst find\`): yes / no …`（没配 `jst_expect_uid` 时 WARNING）。
+
+草稿任务（机器人开着这个开关时）可能带 `meta.account_find`，worker 在「合作单上记着她的平台号（老板转来的…）」那一行后面、<creator_message> 前面加一行（`account_find_lines`）：
+
+- `found`（运营在微信里回「是这个号 N」确认过的，`[{kind: xhs | douyin, no, uid}]`）：`ACCOUNT_FOUND_LINE`「合作单上记着她的平台号（机器人在聚水潭里按她的名字找到、运营确认过是她的）：小红书号 …（UID …）。要用平台号时就用它（寄样单有 UID 就填 creator_uid，没有就填 creator_account），不要再问她。」
+- 没有 `found` 时 `typed`（她或她那边的人在聊天里打的，没核实）：`ACCOUNT_TYPED_LINE`。
+- 都没有、`wanted: true`（按名字没找到）、不是开场白：`ACCOUNT_WANTED_LINE`：这条消息要我们做具体的事（寄样、口令、链接）时，回复里顺便问一次她的小红书号或抖音号（「老师」「您」，不用感叹号，一句话）；闲聊不问，开场白里不问。问过的那份发出去以后，机器人不再带 `wanted`。
+- 没有这个键、写错的：提示一字不差。和 Windows 一起更新、`kill -USR1` 重启；旧 worker 遇到新机器人只是不加这一行（找号的任务失败、机器人一小时后再问）。
+
 ### 两端的版本
 
 旧版 worker 不会说自己能做 prm 任务（请求里没有 `X-Relay-Kinds`），机器人就不会把 prm 任务交给它：达人的话永远不会被当成 cc 任务执行。升级时先升级 Mac 端，再在 Windows 上打开 `PRM_COPILOT`。
