@@ -569,6 +569,16 @@ class RelayStore:
             self._conn.commit()
             return cur.rowcount == 1
 
+    def replace_meta(self, job_id: int, meta: dict) -> bool:
+        """Put ``meta`` in place of an ended job's (the PRM's 「做事」 jobs: once the answer is handled, the lines of a
+        creator the bot sent the worker are not kept here, only a summary; ``replace_result`` for the answer).  A job
+        still queued or running keeps its own (its worker needs it).  True when one was written."""
+        with self._tx():
+            cur = self._conn.execute("UPDATE relay_jobs SET meta = ? WHERE id = ? AND status NOT IN ('pending', 'running')",
+                                     (json.dumps(meta if isinstance(meta, dict) else {}, ensure_ascii=False), job_id))
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def take_leftovers(self, job_id: int) -> list[dict]:
         """Follow-ups the worker never handed on (the job ended first); they count as taken."""
         with self._tx():

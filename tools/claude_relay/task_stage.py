@@ -644,7 +644,7 @@ SHOP_OF = {"XHS": "xhs", "DY": "dy"}
 
 
 def name_words(title: str, brand: str = "") -> list:
-    """The words of a group's name a creator may go by (「11.25 ACE7CN x 某某」 -> 「某某」): split at signs, ``x`` and dates,
+    """The words of a group's name a creator may go by (「12.01 某牌 x 某某」 -> 「某某」): split at signs, ``x`` and dates,
     the brand left out, two characters or more."""
     text = unicodedata.normalize("NFKC", str(title or ""))
     if brand:

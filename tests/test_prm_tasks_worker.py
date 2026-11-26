@@ -342,7 +342,11 @@ def test_a_failed_judgement_is_never_a_guessed_one(worker, stage, answer):  # no
     assert st.bot.prm.store.tasks() == []
     [job] = tasks_jobs(st.bot)
     assert job["status"] == "done"
-    assert json.loads(job["result_text"])["ok"] is False and json.loads(job["result_text"])["tasks"] == []
+    # (the worker answered ``ok`` false and no task; of an ended job the relay keeps that summary only, and the bot asks
+    # again a little later, three times in all: tests/test_prm_tasks.py)
+    assert json.loads(job["result_text"]) == {"op": ts.SPOT_OP, "summary": {"ok": False, "kinds": []}}
+    deal = st.bot.prm.store.deal_of(st.party["id"])
+    assert st.bot.prm.tasks._entry(deal["id"]).get("tries") == 1
 
 
 def test_other_kinds_are_one_event_each_and_no_task(worker, stage):  # noqa: F811
@@ -392,10 +396,15 @@ def test_a_sure_picture_her_receiver_and_her_account_give_a_previewed_draft_wait
     says(st.bot, "老师能寄这顶吗")
     says(st.bot, "[图片]", picture="图片-1.jpg")
     says(st.bot, RECEIVER_LINE)
-    spot_and_prepare(worker, st)
+    settle(st.bot)
+    run(worker, st)                                 # (the spot)
+    settle(st.bot)
+    [queued] = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]     # (as the worker will get it)
+    assert "party_id" not in queued["meta"] and queued["meta"]["task"]["party"] == st.party["id"]
+    run(worker, st)                                 # (the preparation)
     prep = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]
     assert prep and prep[-1]["status"] == "done", prep
-    assert "party_id" not in prep[-1]["meta"] and prep[-1]["meta"]["task"]["party"] == st.party["id"]
+    assert set(prep[-1]["meta"]) == {"op", "summary"}                           # (ended: a summary, no line of hers)
     [create] = [c for c in st.node.calls() if "sample-create" in c["argv"]]
     assert "--execute" not in create["argv"]
     [task] = st.bot.prm.store.tasks()

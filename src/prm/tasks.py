@@ -404,6 +404,11 @@ class Tasks:
                     self._service._relay.store.cancel(int(job["id"]), now)
                 except Exception:
                     logger.exception("PRM: 「做事」: job #%s could not be cancelled", job.get("id"))
+                try:                                   # (cancelled while queued: no answer will come: ``_forget``)
+                    self._service._relay.store.replace_meta(int(job["id"]), {
+                        "op": SPOT_OP if key == "spot" else PREPARE_OP, "summary": {"cancelled": True}})
+                except Exception:
+                    logger.exception("PRM: 「做事」: what job #%s held could not be cut", job.get("id"))
                 state[key] = None
                 if retry and job.get("task"):
                     state["due"][str(job["task"])] = now + RETRY_SEC
@@ -545,16 +550,49 @@ class Tasks:
 
     def on_result(self, job: dict, meta: dict) -> bool:
         status = job["status"]
-        if status in ("pending", "running") or not self.on:
+        if status in ("pending", "running"):
             return True
-        try:
-            if meta.get("op") == SPOT_OP:
-                self._on_spot(job, status)
-            else:
-                self._on_prepare(job, status, meta)
-        except Exception:
-            logger.exception("PRM: 「做事」: the answer of job #%s could not be used", job.get("id"))
+        if self.on:
+            try:
+                if meta.get("op") == SPOT_OP:
+                    self._on_spot(job, status)
+                else:
+                    self._on_prepare(job, status, meta)
+            except Exception:
+                logger.exception("PRM: 「做事」: the answer of job #%s could not be used", job.get("id"))
+        self._forget(job, meta)
         return True
+
+    def _forget(self, job: dict, meta: dict) -> None:
+        """A task job that ended keeps a summary only (as the 百应 inbox job and the 选款网站 pull do): the lines the bot
+        sent the worker and what it answered (a receiver, her accounts) live in the bot's own state and the ``tasks``
+        row, where the 8.2 clean-up of her deal reaches them; the relay's shared chats (SPOT_CHAT, PREPARE_CHAT) it never
+        would.  A job that failed keeps its error (the worker's own words: no line of hers)."""
+        try:
+            store, op = self._service._relay.store, str(meta.get("op") or "")
+            task = meta.get("task") if isinstance(meta.get("task"), dict) else {}
+            lines = meta.get("lines") if isinstance(meta.get("lines"), list) else []
+            store.replace_meta(int(job["id"]), {"op": op, "summary": {"lines": len(lines), **(
+                {"task": task["id"]} if isinstance(task.get("id"), int) else {})}})
+            if job.get("status") != "done":
+                return
+            try:
+                answer = json.loads(job.get("result_text") or "")
+            except ValueError:
+                answer = None
+            said: dict = {}
+            if isinstance(answer, dict) and op == SPOT_OP:
+                said = {"ok": answer.get("ok") is True,
+                        "kinds": [str(t.get("kind"))[:20] for t in answer.get("tasks") or [] if isinstance(t, dict)][:8]}
+            elif isinstance(answer, dict):
+                draft = answer.get("draft") if isinstance(answer.get("draft"), dict) else {}
+                block = draft.get("platform") if isinstance(draft.get("platform"), dict) else {}
+                said = {"gaps": [str(g)[:20] for g in answer.get("gaps") or []][:8],
+                        "hats": len(answer.get("items") or []) if isinstance(answer.get("items"), list) else 0,
+                        "verdict": str(block.get("verdict") or "")[:20]}
+            store.replace_result(int(job["id"]), json.dumps({"op": op, "summary": said}, ensure_ascii=False))
+        except Exception:
+            logger.exception("PRM: 「做事」: what job #%s held could not be cut to a summary", job.get("id"))
 
     def _failed(self, job: dict, status: str) -> tuple:
         """``(why, pause)`` of a job that gave no result: an older worker (its answer to a job without a party id) or

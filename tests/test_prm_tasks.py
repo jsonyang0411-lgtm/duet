@@ -1070,3 +1070,51 @@ def test_shadow_a_trial_question_nobody_answered_is_over_two_days_later_without_
         assert admin(b)[before:] == []
     finally:
         stop(b)
+
+
+def test_an_ended_task_job_keeps_only_a_summary_in_the_relay(clock, tmp_path):
+    """The relay's two shared chats of this feature are out of the 8.2 clean-up's reach (it rewrites a creator's own
+    chats): once an answer is handled, the job keeps no line of hers, no receiver, no account: a summary.  What the
+    task needs is in its own row (which her deal's clean-up scrubs)."""
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        her(b, ADDRESS_LINE)
+        spot = answer_spot(b)
+        assert any("某某路" in x["text"] for x in spot["meta"]["lines"])       # (as the worker got it)
+        prep = answer_prepare(b, draft_block=preview_block())
+        assert any("某某路" in x["text"] for x in prep["meta"]["lines"])
+        for job, op in ((spot, ts.SPOT_OP), (prep, ts.PREPARE_OP)):
+            row = b.relay.store.get(job["id"])
+            held = json.dumps([row["text"], row["meta"], row["result_text"], row.get("result_json")], ensure_ascii=False)
+            for bad in ("某某路", "王小美", "能寄这顶", ACCOUNT, "手机1", "佛山"):
+                assert bad not in held, (op, bad)
+            assert job_meta(row)["op"] == op and set(job_meta(row)) == {"op", "summary"}
+        assert json.loads(b.relay.store.get(spot["id"])["result_text"]) == {
+            "op": ts.SPOT_OP, "summary": {"ok": True, "kinds": ["sample_order"]}}
+        assert json.loads(b.relay.store.get(prep["id"])["result_text"]) == {
+            "op": ts.PREPARE_OP, "summary": {"gaps": [], "hats": 1, "verdict": "ready"}}
+        [task] = b.prm.store.tasks()
+        assert task["state"] == "ready" and task["fields"]["extracted"]["receiver"]["name"] == "王小美"
+    finally:
+        stop(b)
+
+
+def test_a_task_job_that_failed_keeps_its_error_and_one_nobody_took_is_cancelled_without_her_lines(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗，寄到某某路100号")
+        tick(b)
+        job = take(b, ts.SPOT_OP)
+        b.finish(job["id"], ok=False, text="出错了：KeyError")
+        row = b.relay.store.get(job["id"])
+        assert "某某路" not in row["meta"] and "KeyError" in json.dumps(row, ensure_ascii=False, default=str)
+        tick(b, ts.SPOT_RETRY_SEC + 5)                                       # (asked again: queued, nobody takes it)
+        waiting = [j for j in _spots(b) if j["status"] == "pending"]
+        assert len(waiting) == 1 and "某某路" in waiting[0]["meta"]
+        tick(b, ts.WAIT_SEC + 5)
+        gone = b.relay.store.get(waiting[0]["id"])
+        assert gone["status"] == "cancelled" and "某某路" not in gone["meta"]
+        assert job_meta(gone) == {"op": ts.SPOT_OP, "summary": {"cancelled": True}}
+    finally:
+        stop(b)
