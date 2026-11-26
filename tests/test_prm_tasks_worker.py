@@ -794,3 +794,22 @@ def test_the_worker_part_runs_on_the_system_python(tmp_path):
     run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert run_.returncode == 0, run_.stderr
     assert run_.stdout.startswith("ok")
+
+
+def test_a_number_the_admin_gave_that_jushuitan_does_not_know_asks_again_and_builds_nothing(worker):  # noqa: F811
+    t = worker.task_stage
+    asked = []
+
+    def find(searches):
+        asked.append(searches)
+        return {"searches": [{**s, "candidates": [], "rows": 0, "stopped": None} for s in searches]}
+
+    out = t.find_account(find, {"answered": {"account": {"kind": "xhs", "no": "xm_none_0001"}},
+                                "deal_accounts": [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}]},
+                         [], ["小美"])
+    assert out["account"] is None and out["why"] == "你给的号在聚水潭里没查到"
+    assert asked == [[{"platform": "XHS", "query": "xm_none_0001", "by": "no"}]]     # (only the number she was given)
+    stopped = t.find_account(lambda s: {"searches": [{**x, "candidates": [], "stopped": {"verdict": "login",
+                                                                                          "message": "登录失效"}}
+                                                     for x in s]}, {}, [], ["小美"])
+    assert stopped["account"] is None and stopped["why"] == "登录失效" and stopped["candidates"] == []
