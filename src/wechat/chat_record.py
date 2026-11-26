@@ -32,10 +32,13 @@ import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
+from ..edge import profile_links
+
 logger = logging.getLogger(__name__)
 
 RECORD_APPMSG = "19"            # the appmsg <type> of a forwarded 聊天记录
 NESTED = "17"                   # an item that is a 聊天记录 itself
+LINK_ITEM = "5"                 # an item that is a link (a creator's profile link: ``_profile``)
 RECORD_ITEMS = 50               # the items kept of one record (the first ones)
 RECORD_XML_MAX = 400_000        # a longer <recorditem> is not parsed (its <des> preview is read)
 TITLE_CHARS = 60
@@ -83,10 +86,25 @@ def _text(node: Optional[ET.Element], path: str) -> str:
     return str(node.findtext(path, default="") or "").strip()
 
 
+def _profile(item: ET.Element) -> Optional[dict]:
+    """A link item that is a creator's profile link of 小红书 or 抖音 (src/edge/profile_links.py ``classify``: by its
+    address in ``<link>`` or ``<weburlitem>``; its title ``<datatitle>``, else ``<weburlitem><title>``): the platform,
+    the title, a 小红书 user id; None for any other item.  The address itself goes nowhere."""
+    if str(item.get("datatype") or "").strip() != LINK_ITEM:
+        return None
+    url = _text(item, "link") or _text(item, "weburlitem/link") or _text(item, "weburlitem/url")
+    title = _text(item, "datatitle") or _text(item, "weburlitem/title")
+    return profile_links.classify(url, _clean(title, profile_links.TITLE_CHARS))
+
+
 def _item_words(item: ET.Element) -> str:
     """What one forwarded message says: a text's words; 「[图片]」, 「[链接] 标题」, 「[文件：名字]」 …; 「[消息]」 for a
-    message with nothing to tell."""
+    message with nothing to tell.  A creator's profile link (``_profile``): 「[链接：小红书主页「<标题>」]」, never its
+    address."""
     kind = str(item.get("datatype") or "").strip()
+    profile = _profile(item)
+    if profile is not None:
+        return profile_links.line(profile)
     desc = _clean(_text(item, "datadesc"), ITEM_CHARS)
     title = _clean(_text(item, "datatitle"), ITEM_CHARS)
     if kind == "1":
@@ -177,11 +195,21 @@ def _log_once(appmsg: ET.Element, said: str) -> None:
     logger.info("A forwarded 聊天记录 could not be read whole (%s): %s", _shape(appmsg), said)
 
 
+def _parsed_item(node: ET.Element) -> dict:
+    """One item of ``parse``: ``{"name", "text", "ids"}``, and ``"profile"`` (``_profile``: platform, title, a 小红书 user
+    id) only for a creator's profile link: every other item as before."""
+    item = {"name": _clean(_text(node, "sourcename"), NAME_CHARS), "text": _item_words(node), "ids": _ids(node)}
+    profile = _profile(node)
+    if profile is not None:
+        item["profile"] = profile
+    return item
+
+
 def parse(appmsg: Optional[ET.Element]) -> Optional[dict]:
     """A forwarded 聊天记录's contents from its ``<appmsg>`` (of type RECORD_APPMSG): ``{"title", "count", "items":
     [{"name", "text", "ids"}], "partial"}`` (``count``: how many messages it holds, ``items`` the first RECORD_ITEMS;
-    ``partial``: only the ``<des>`` preview was readable).  None for another appmsg, or a record with nothing readable.
-    Never raises."""
+    ``partial``: only the ``<des>`` preview was readable; an item that is a creator's profile link also has
+    ``profile``).  None for another appmsg, or a record with nothing readable.  Never raises."""
     try:
         if appmsg is None or _text(appmsg, "type") != RECORD_APPMSG:
             return None
@@ -190,8 +218,7 @@ def parse(appmsg: Optional[ET.Element]) -> Optional[dict]:
         if info is not None:
             data = info.find("datalist")
             nodes = [n for n in (list(data) if data is not None else []) if n.tag == "dataitem"]
-            items = [{"name": _clean(_text(n, "sourcename"), NAME_CHARS), "text": _item_words(n), "ids": _ids(n)}
-                     for n in nodes[:RECORD_ITEMS]]
+            items = [_parsed_item(n) for n in nodes[:RECORD_ITEMS]]
             try:
                 count = int(str(data.get("count") or "").strip()) if data is not None else 0
             except ValueError:

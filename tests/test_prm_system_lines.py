@@ -173,9 +173,10 @@ CARD_XML = '<msg username="wxid_other" nickname="另一个达人"/>'
 
 
 def test_what_she_shares_reaches_the_draft_job_by_its_title(world):
-    """Read by the real WCDB backend: the job says 「[链接] 我的小红书主页 https://…」, 「[转账]」, 「[位置] 某某大厦」…,
+    """Read by the real WCDB backend: the job says 「[链接：小红书主页「我的小红书主页」]」, 「[转账]」, 「[位置] 某某大厦」…,
     as the edge's events do (src/edge/text.py), not 「[文件]」 or 「[消息类型:48]」.  The link's address comes out
-    of the XML (wcdb_backend._special_info), so the Mac can open her page."""
+    of the XML (wcdb_backend._special_info); a creator's profile link is told by its platform and title only, never
+    its address (2026-11-26, src/edge/profile_links.py; any other link keeps its address)."""
     world.register()
     run = world.run()
     t = world.clock.now
@@ -185,5 +186,5 @@ def test_what_she_shares_reaches_the_draft_job_by_its_title(world):
     run.poll()
     [job] = world.jobs()
     assert [line.split("] ", 1)[1] for line in job["text"].split("\n")] == [
-        "[链接] 我的小红书主页 https://www.xiaohongshu.com/user/profile/abc", "[转账]", "[红包]", "[位置] 某某大厦",
+        "[链接：小红书主页「我的小红书主页」]", "[转账]", "[红包]", "[位置] 某某大厦",
         "[名片] 另一个达人"]

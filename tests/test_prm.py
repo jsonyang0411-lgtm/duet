@@ -546,8 +546,10 @@ LINK_SPECIAL = {"kind": "appmsg", "type": "5", "title": "我的小红书主页",
 
 
 @pytest.mark.parametrize("msg, line", [
-    ({"msg_type": 49, "content": "[文件]", "special": LINK_SPECIAL},
-     "[链接] 我的小红书主页 https://www.xiaohongshu.com/user/profile/abc"),
+    ({"msg_type": 49, "content": "[文件]", "special": LINK_SPECIAL}, "[链接：小红书主页「我的小红书主页」]"),
+    ({"msg_type": 49, "content": "[文件]", "special": {**LINK_SPECIAL, "title": "新品测评",
+                                                        "url": "https://www.xiaohongshu.com/explore/abc"}},
+     "[链接] 新品测评 https://www.xiaohongshu.com/explore/abc"),
     ({"msg_type": 49, "content": "[文件]", "special": {"kind": "appmsg", "type": "5", "title": "新品测评"}}, "[链接] 新品测评"),
     ({"msg_type": 49, "content": "[文件]", "special": {**LINK_SPECIAL, "url": "javascript:alert(1)"}}, "[链接] 我的小红书主页"),
     ({"msg_type": 49, "content": "[文件]", "special": {"kind": "appmsg", "type": "33", "title": "店铺"}}, "[小程序] 店铺"),
@@ -557,7 +559,7 @@ LINK_SPECIAL = {"kind": "appmsg", "type": "5", "title": "我的小红书主页",
     ({"msg_type": 48, "content": "[消息类型:48]", "special": {"kind": "location", "title": "某某大厦"}}, "[位置] 某某大厦"),
     ({"msg_type": 42, "content": "[消息类型:42]", "special": {"kind": "card", "title": "另一个达人"}}, "[名片] 另一个达人"),
     ({"msg_type": 49, "content": "[文件]", "file_name": " brief.pdf "}, "[文件] brief.pdf"),
-], ids=["link-url", "link", "link-not-web", "mini-program", "channels", "transfer", "red-packet", "location", "card", "file"])
+], ids=["profile-link", "link-url", "link", "link-not-web", "mini-program", "channels", "transfer", "red-packet", "location", "card", "file"])
 def test_message_text_is_the_edges_line(msg, line):
     """win review F2: links, mini programs, 视频号, transfers and red packets were all 「[文件]」 here, a
     location and a card 「[消息类型:48/42]」; now the copilot's draft job says what the edge's event says."""

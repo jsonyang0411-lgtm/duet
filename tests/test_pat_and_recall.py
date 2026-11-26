@@ -115,8 +115,8 @@ def test_other_kinds_of_appmsg_with_high_bits_are_still_her_words(world):
         world.wechat.say(CREATOR, CREATOR, content, t + n, local_type=local_type)
     run.poll()
     [job] = world.jobs()
-    assert text_lines(job) == ["这个颜色还有吗", "[链接] 我的小红书主页 https://www.xiaohongshu.com/user/profile/abc",
-                               "[转账]"]
+    # (a creator's profile link: its platform and title, never its address: 2026-11-26, src/edge/profile_links.py)
+    assert text_lines(job) == ["这个颜色还有吗", "[链接：小红书主页「我的小红书主页」]", "[转账]"]
 
 
 # ── 边缘（PRM_EDGE）：真的 WCDB 后端 + EdgeService ──────────────────────────
