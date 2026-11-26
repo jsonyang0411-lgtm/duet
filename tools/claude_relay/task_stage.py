@@ -718,7 +718,10 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     "searched": [names]}``.  In order, stopping at the first that answers: the admin's answer (checked in 聚水潭 by its
     number: one match only), the accounts on her deal (one platform), the numbers typed in the chat (D2), each name
     (exact nicknames only, ``platforms.find_matches``).  Several: no account, the candidates for the admin.  A look-up
-    that stopped (login, risk wall …): no account, ``why`` says so.  Never "no account": nothing found is the gap."""
+    that stopped (login, risk wall …): no account, ``why`` says so (``stopped`` True).  Never "no account": nothing found
+    is the gap.  ``meta.looked`` (the bot's: ``{"names", "candidates", "why"}`` of this task's earlier preparations that
+    found no account): those names are not looked up again (every line of hers prepares again; 聚水潭's search has its
+    limits and the invitations use it too), what they found then stands; a name that is new is looked up."""
     answered = meta.get("answered") if isinstance(meta.get("answered"), dict) else {}
     given = answered.get("account") if isinstance(answered.get("account"), dict) else None
     if given and given.get("no"):
@@ -727,7 +730,8 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
         plat = "DY" if kind in ("uid", "douyin") else "XHS"
         got = _run_find(find, [{"platform": plat, "query": str(given["no"]), "by": by}])
         if got["stopped"]:
-            return {"account": None, "candidates": [], "how": "admin", "why": got["stopped"], "searched": []}
+            return {"account": None, "candidates": [], "how": "admin", "why": got["stopped"], "searched": [],
+                    "stopped": True}
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
             return {"account": {**_cand(c), "source": "admin"}, "candidates": [], "how": "admin", "why": "",
@@ -750,15 +754,23 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
         return {"account": None, "candidates": [{"platform": a["platform"], "account": a.get("account") or "",
                                                  "uid": a.get("uid") or ""} for a in have][:5],
                 "how": "deal", "why": "合作单上她有两个平台的号", "searched": []}
-    searched = []
-    for group in account_searches(numbers, names):
+    looked = meta.get("looked") if isinstance(meta.get("looked"), dict) else {}
+    before = [n for n in looked.get("names") or [] if isinstance(n, str) and n.strip()]
+    kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))]
+    searched = list(before)
+    for group in [*account_searches(numbers, []), None, *account_searches([], [n for n in names if n not in before])]:
+        if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
+            if kept:                                 # the candidates an earlier look-up found are the question that stands
+                return {"account": None, "candidates": kept[:5], "how": "name", "why": str(looked.get("why") or "")[:80],
+                        "searched": searched}
+            continue
         got = _run_find(find, group)
         query = group[0]["query"]
         if group[0]["by"] == "name":
             searched.append(query)
         if got["stopped"]:
             return {"account": None, "candidates": [], "how": group[0]["by"], "why": got["stopped"],
-                    "searched": searched}
+                    "searched": searched, "stopped": True}
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
             source = "typed" if group[0]["by"] != "name" else "name"
@@ -848,7 +860,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if boss:
             offline = f"老板说「{boss}」"
         elif (fields.get("offline") or {}).get("loan") and found["how"] != "admin" and not found["candidates"] \
-                and not found["why"].startswith("查"):
+                and not found.get("stopped"):        # (a look-up that could not run found nothing out: the account gap)
             offline = "借样" + (f"，{fields['offline']['return_date']}还" if fields["offline"].get("return_date") else "")
     shop = SHOP_OF.get((account or {}).get("platform") or "", "")
     # D5–D9: the pictures
@@ -1008,7 +1020,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if code:
             action["logistics"] = code
     return {"fields": fields, "extracted": extracted, "account": account, "candidates": found["candidates"],
-            "account_why": found["why"], "searched": found["searched"], "items": items, "unresolved": unresolved,
+            "account_why": found["why"], "searched": found["searched"], "find_stopped": found.get("stopped") is True,
+            "items": items, "unresolved": unresolved,
             "lost": lost, "gaps": gaps, "notes": notes[:20], "action": action, "receiver_missing": missing,
             "ask_her": ask_her, "offline": offline}
 

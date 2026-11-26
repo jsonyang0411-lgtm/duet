@@ -822,3 +822,74 @@ def test_a_number_the_admin_gave_that_jushuitan_does_not_know_asks_again_and_bui
                                                                                           "message": "登录失效"}}
                                                      for x in s]}, {}, [], ["小美"])
     assert stopped["account"] is None and stopped["why"] == "登录失效" and stopped["candidates"] == []
+
+
+def test_a_name_this_task_looked_up_already_is_not_asked_of_jushuitan_again(worker):  # noqa: F811
+    """Every line of hers about the same thing prepares again; 聚水潭's search has its limits (the invitations use it
+    too): the bot sends what the earlier preparations of the task looked up (``meta.looked``), those names are not
+    searched again, what they found stands; a new name is searched; a look-up that stopped is no finding."""
+    t = worker.task_stage
+    asked = []
+    two = [{"platform": "DY", "account": "dy_mei_8821", "nickname": "小美", "fans": 12000},
+           {"platform": "XHS", "account": "xhs_mei_7731", "nickname": "小美", "fans": 800}]
+
+    def find(searches, hits=None):
+        asked.append([s["query"] for s in searches])
+        return {"searches": [{**s, "candidates": [c for c in (hits or {}).get(s["query"], []) if c["platform"] ==
+                                                  s["platform"]], "stopped": None} for s in searches]}
+
+    # nothing found for three names: the next preparation searches none of them, only the new one (a profile link's)
+    first = t.find_account(find, {}, [], ["甲甲", "乙乙", "丙丙"])
+    assert first["searched"] == ["甲甲", "乙乙", "丙丙"] and first["why"] == "没查到" and not first.get("stopped")
+    looked = {"names": first["searched"], "candidates": first["candidates"], "why": first["why"]}
+    asked.clear()
+    again = t.find_account(find, {"looked": looked}, [], ["甲甲", "乙乙", "丙丙"])
+    assert asked == [] and again["why"] == "没查到" and again["searched"] == ["甲甲", "乙乙", "丙丙"]
+    one = [{"platform": "XHS", "account": "xhs_ding_0001", "uid": "5f0a1b2c3d4e5f6a7b8c9d0e", "nickname": "丁丁"}]
+    new = t.find_account(lambda s: find(s, {"丁丁": one}), {"looked": looked}, [], ["丁丁", "甲甲", "乙乙", "丙丙"])
+    assert asked == [["丁丁", "丁丁"]] and new["account"]["account"] == "xhs_ding_0001" and new["account"]["source"] == "name"
+    assert new["searched"] == ["甲甲", "乙乙", "丙丙", "丁丁"]
+
+    # two candidates for a name: that question stands; no other name is tried past it, the number she types still is
+    asked.clear()
+    q = t.find_account(lambda s: find(s, {"小美": two}), {}, [], ["小美", "乙乙"])
+    assert [c["account"] for c in q["candidates"]] == ["xhs_mei_7731", "dy_mei_8821"] and asked == [["小美", "小美"]]
+    looked = {"names": q["searched"], "candidates": q["candidates"], "why": q["why"]}
+    asked.clear()
+    same = t.find_account(lambda s: find(s, {"乙乙": one}), {"looked": looked}, [], ["小美", "乙乙"])
+    assert asked == [] and same["candidates"] == q["candidates"] and same["why"] == q["why"] == "按「小美」查到 2 位"
+    typed = t.find_account(lambda s: find(s, {"dy_typed_0009": [{"platform": "DY", "account": "dy_typed_0009"}]}),
+                           {"looked": looked}, [{"kind": "douyin", "no": "dy_typed_0009"}], ["小美", "乙乙"])
+    assert asked == [["dy_typed_0009"]] and typed["account"]["source"] == "typed"
+
+    # a look-up that stopped says so (the bot keeps nothing of it: asked again next time), and is no "nothing found"
+    stopped = t.find_account(lambda s: {"searches": [{**x, "candidates": [], "stopped": {"verdict": "wall",
+                                                                                          "message": "聚水潭要验证"}}
+                                                     for x in s]}, {}, [], ["小美"])
+    assert stopped["stopped"] is True and stopped["why"] == "聚水潭要验证"
+
+
+def test_a_loan_whose_look_up_could_not_run_is_the_account_gap_never_an_offline_order(worker):  # noqa: F811
+    """「借样 + 没查到号」 ends in the offline line; a look-up that stopped (a login lapsed, a wall) found nothing OUT:
+    the account gap, with why."""
+    t = worker.task_stage
+    lines = [{"at": time.time(), "who": "her", "text": "剧组借两顶 12 月 8 号还", "new": False}]
+    loan = {"version": 1}
+
+    def run(find):
+        t_extract = t.extract
+        t.extract = lambda asker, ls: (extract(None, offline={"loan": True, "boss_offline": False, "no_account": False,
+                                                              "return_date": "12 月 8 号"}), True)
+        try:
+            return t.prepare({"lines": lines, "names": ["小美"]}, asker={"host": "h", "model": "m", "key": "k"},
+                             find=find, photos=[], sure=lambda e: False, sure_codes=lambda e: [], pick=None,
+                             picture_url=None, cat=catalogue(worker), couriers=["ZTO"])
+        finally:
+            t.extract = t_extract
+
+    nothing = run(lambda s: {"searches": [{**x, "candidates": [], "stopped": None} for x in s]})
+    assert nothing["gaps"][0] == "boss_word" and nothing["offline"].startswith("借样") and not nothing["find_stopped"]
+    stopped = run(lambda s: {"searches": [{**x, "candidates": [], "stopped": {"verdict": "login", "message": "登录失效"}}
+                                          for x in s]})
+    assert stopped["gaps"][0] == "account" and stopped["offline"] == "" and stopped["find_stopped"] is True
+    assert stopped["account_why"] == "登录失效"

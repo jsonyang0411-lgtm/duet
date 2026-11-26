@@ -1118,3 +1118,33 @@ def test_a_task_job_that_failed_keeps_its_error_and_one_nobody_took_is_cancelled
         assert job_meta(gone) == {"op": ts.SPOT_OP, "summary": {"cancelled": True}}
     finally:
         stop(b)
+
+
+def test_what_a_preparation_looked_up_goes_with_the_next_one_and_a_look_up_that_stopped_does_not(clock, tmp_path):
+    """The names a task's preparation searched in 聚水潭 and what they found are kept on the task and sent with its next
+    preparations (the worker does not search them again); a look-up that stopped at a wall is no finding."""
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        assert "looked" not in job["meta"]
+        answer = prepared(job, gaps=["account"], account=None, searched=["小美"])
+        answer.update(find_stopped=True, account_why="聚水潭要验证")
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        her(b, "老师这顶什么时候能寄呀")
+        answer_spot(b)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        assert "looked" not in job["meta"]                                    # (it stopped: asked again)
+        cands = [{"platform": "DY", "account": "dy_mei_8821", "nickname": "小美", "fans": 12000}]
+        answer = prepared(job, gaps=["account"], account=None, searched=["小美", "美美"], candidates=cands)
+        answer["account_why"] = "按「美美」查到 1 位"
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        her(b, "两顶都要哈")
+        answer_spot(b)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        assert job["meta"]["looked"] == {"names": ["小美", "美美"], "candidates": cands, "why": "按「美美」查到 1 位"}
+    finally:
+        stop(b)

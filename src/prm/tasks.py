@@ -479,13 +479,15 @@ class Tasks:
                     files.append(f)
         context = svc._draft_context_meta(task["deal_id"])
         answered = (task["fields"] or {}).get("answered") or {}
+        looked = (task["fields"] or {}).get("looked")
         meta = {"op": PREPARE_OP,
                 "task": {"id": task["id"], "party": task["party_id"], "deal": task["deal_id"], "kind": task["kind"]},
                 "lines": [{"at": x["at"], "who": x["who"], "text": x["text"]} for x in lines],
                 "lost": sum(int(x.get("lost") or 0) for x in lines),
                 "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
                 "answered": answered, "same_address_ok": self._had_order(task["deal_id"]),
-                "draft_context": context, **({"brand": self._brand} if self._brand else {})}
+                "draft_context": context, **({"brand": self._brand} if self._brand else {}),
+                **({"looked": looked} if isinstance(looked, dict) else {})}
         creator = svc._creator_ids(task["deal_id"])
         if creator:
             meta["creator"] = creator
@@ -803,11 +805,16 @@ class Tasks:
                           unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:9],
                           candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
                           account_why=str(answer.get("account_why") or "")[:80],
-                          searched=[str(s)[:40] for s in answer.get("searched") or []][:4],
+                          searched=[str(s)[:40] for s in answer.get("searched") or []][:12],
                           lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
                           ask_her=str(answer.get("ask_her") or "")[:120],
                           titles={str(k): str(v)[:30] for k, v in (answer.get("titles") or {}).items()} if isinstance(
                               answer.get("titles"), dict) else {})
+            if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
+                # (the names looked up and what they found: the next preparations of this task do not ask 聚水潭 the same
+                # again, ``_prepare_meta``; a look-up that stopped at a wall or a login is no finding)
+                fields["looked"] = {"names": fields["searched"], "candidates": fields["candidates"],
+                                    "why": fields["account_why"]}
             store.update_task(task["id"], now, fields=fields, account=account, items=items,
                               gaps=[{"name": g, "who": "admin" if g in ADMIN_GAPS else "her", "asked_at": None}
                                     for g in gaps])
@@ -1112,7 +1119,7 @@ class Tasks:
         if gap == "account":
             cands = fields.get("candidates") or []
             searched = "、".join(f"「{self._service.wechat_review.shown(s, party, task['deal_id'])}」"
-                                for s in fields.get("searched") or [])
+                                for s in (fields.get("searched") or [])[:4])
             why = str(fields.get("account_why") or "")
             points = [self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
                       (f"在聚水潭按{searched}查了：" + (f"有 {len(cands)} 位：" if cands else "没有完全一样的"))
