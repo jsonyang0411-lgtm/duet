@@ -40,6 +40,19 @@ share is not sent: the bot leaves it out), the item codes an operator confirmed 
    different ones), remembered with the picture.  It is a first guess, never a verdict (PICK_RULE): the gate holds a
    hat it named like any hat with no sure picture behind it, saying so (PICK_WHY), her picture of the pick on the left
    of the held hats' sheet (``pick_of``).
+   A screenshot of her own table (2026-11-26: an agency's rows, each a small listing photo of ours and its 参考价 / 直播价 /
+   现货 / 预售, asking whether price and stock changed): the index MAY give a picture ``cells``, its small product pictures
+   in reading order (at most MAX_CELLS, each ``{"n", "box", "crop", "hats", "same"}``: ``hats`` shaped as a picture's,
+   ``same`` the hat whose own shop picture the cell is, an exact-photo check, or null), only for a screenshot that is
+   not itself a sure match; an index without it sends no such key, and then every line here is as before, byte for byte.
+   They are kept like the picture's hats (``trimmed_cells``, remembered with it), each with its own verdict (``same``:
+   sure of the hat, CELL_SAME; else ``verdict``) and written under the picture (``_cell_lines``): its best hat(s) with
+   their codes and the shop's current price of each on the catalogue's platforms (``catalog_prices`` / ``hat_price``:
+   the price as kb/products.json has it, its 9 折 rounded down to whole 元, the catalogue's sync day), and CELLS_RULE
+   tells the draft how to answer 「价格 / 库存有没有变化」 (only when a picture shown has cells).  模型比图 asks for a cell that is not
+   sure as for a picture (its crop the picture, its own hats the candidates, counted against PICK_MAX); a screenshot's
+   own ranking is never sent.  A cell never makes a code usable for a sample order: the gate, ``photo_of``,
+   ``candidate_of`` and ``pick_of`` look at a picture's own hats only.
 3. ``gate``: a draft's jst.sample_order.  Every SKU's 聚水潭 item code (kb/products.json's ``code``) must come from a
    picture of hers that is 「有把握」 (its best hat, its best colour), or have been confirmed: an item of an earlier order
    of hers that was shipped to her (聚水潭 says SENT / SIGNED, or it has a waybill; never one rejected or cancelled, nor
@@ -85,6 +98,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -227,6 +241,35 @@ PICK_RULE = ("<photo_matches> 里「模型比图」那一行，是另一个模�
              "运营对过图才建。回复里不要只凭这一行就说定了是哪一款、有没有（不说「就是这款」「给您寄这款」），needs_attention "
              "设成 true，reason 里写明是模型比图挑的。「两次选的不一样」的只在 reason 里列出来，不写进寄样单。不管哪种，都不要让她"
              "重拍、补图。")
+# A screenshot of her own table (2026-11-26): only when <photo_matches> shows a picture with ``cells`` does this rule
+# line go after the others (``context_text``); without one, the rule lines are the ones above, as before
+CELLS_HEAD = "是一张截图，里面有 {n} 张商品小图（整张图本身对不上哪一款，下面从上到下、从左到右一张一张对）"
+CELLS_RULE = ("<photo_matches> 里写着「是一张截图，里面有 N 张商品小图」的，多半是她（或她那边的人）发来的她们自己的表："
+              "一行一顶帽子，每行一张我们店的商品小图和几列数（参考价是店里的售价，直播价是参考价的 9 折，还有现货、预售）。"
+              "她问这几款价格、库存有没有变化时：先从图上读出每一行的数（任务里「图里的字：」后面是机器人从图上认出来的字，"
+              "可以帮你读），按顺序对上第几张小图；每一行拿她的参考价比那张小图下面「店里现在的价格」（用那张截图「比价：」"
+              "说的那个平台的价；不知道她是哪个平台的，回复里说清是哪个平台的价），拿她的直播价比那个价后面写的 9 折取整到元的数。"
+              "每一张小图都写着「认准了」、要比的那个平台写着一个价、她表里每一行的参考价和直播价都读得出也都一样：回复只写"
+              "一句短话，说这几款没有变化、报出每款的参考价和直播价，库存只说「现货和预售也按表里的来」，不说我们的库存数，"
+              "也不说哪款没货、缺货。有一张写着「没认准」、有一个数对不上或者读不出、要比的那个平台没写价或者写着几个价："
+              "回复照上面的规矩只写一句接住的话（比如「好的老师，我核对下价格稍后回您～」），needs_attention 设成 true，"
+              "reason 里一行一句写清，比如「第1行 款号「名字」店里239/215 表里239/219」：第几行、认出来是哪一款（没认准就写"
+              "没认准）、店里现在的价和 9 折、她表里的参考价和直播价（读不出就写读不出），让运营几秒钟就能回她。"
+              "这两种都是讲价格的回复，message_kind 用 money。截图里的小图只用来认款、对价格，不能用来建寄样单。")
+CELL_SAME = "有把握（和店里这一款自己的商品图是同一张）"     # a cell whose ``same`` names a hat: the exact-photo check
+CELL_SURE = "    认准了："
+CELL_PICKED = "    认准了（模型比图两次都选了这一款，只拿来对价格）："
+CELL_UNSURE = "    没认准是哪一款：这一行请运营认款、核对价格"
+CELLS_NO_ORDER = "  这张截图和里面的小图都不能用来建寄样单（小图只用来认款、对价格）"
+SHOP_SAY = {"dy": "她是抖音的达人，用抖店的价", "xhs": "她是小红书的达人，用小红书店的价",
+            "both": "她有抖音号也有小红书号：看她这张表是哪个平台的就用哪个店的价，回复里说清是哪个平台的价",
+            "": "不知道她是哪个平台的（合作单里没有她的抖音号 / 小红书号）：回复里说清是哪个平台的价"}
+NO_CATALOGUE = f"{_HERE['this']}没有商品目录（kb/products.json），不知道店里现在的价格"
+NO_PRICE = "商品目录里没有这一款的价格（目录里没有它的编码）"
+NO_CODES = "图库里没有这一款的编码，查不到价格"
+LIVE_RATE = Decimal("0.9")          # 直播价 = 参考价的 9 折, rounded down to whole 元 (the shop's rule, as the 手卡's)
+MAX_CELLS = 6                       # small pictures of one screenshot kept (the index sends at most this many)
+CELL_TOP_SHOWN = 2                  # hats shown under a cell that is not sure (each with its price)
 
 
 _SAID: set = set()                  # what was logged already, once a worker start (the canary, a setting not taken)
@@ -846,6 +889,52 @@ def trimmed(hats, keep: int = TOP_KEPT) -> list:
     return out
 
 
+def _crop_of(value, sheets: Optional[Path]) -> str:
+    """A cell's crop as kept: the absolute path of an image file inside ``sheets`` (the --out folder the index wrote it
+    into), resolved; "" for anything else (no text, another folder, not there): only such a file is ever opened (模型比图
+    sends it)."""
+    if not isinstance(value, str) or not value or _CONTROL.search(value) or sheets is None:
+        return ""
+    try:
+        path, root = Path(value).resolve(), Path(sheets).resolve()
+        path.relative_to(root)
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    return str(path) if path.suffix.lower() in IMAGE_SUFFIXES and path.is_file() else ""
+
+
+def trimmed_cells(cells, keep: int = TOP_KEPT, sheets: Optional[Path] = None) -> list:
+    """A screenshot's small product pictures as kept (the index's ``cells``, 2026-11-26): at most MAX_CELLS, in the
+    order given (reading order), each ``{"n", "box", "crop", "hats", "same"}``: ``n`` the index's numbers when they
+    are whole numbers going up, else their places; ``hats`` ``trimmed`` like a picture's; ``crop`` ``_crop_of``;
+    ``same`` ``{"family", "score"}`` (a score from 0 to 1), else None.  [] for no list."""
+    out = []
+    for cell in cells if isinstance(cells, list) else []:
+        if not isinstance(cell, dict):
+            continue
+        box = cell.get("box")
+        box = ([int(round(float(v))) for v in box] if isinstance(box, list) and len(box) == 4 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 for v in box) else None)
+        same = cell.get("same")
+        family = _clean(same.get("family"), 40) if isinstance(same, dict) else ""
+        score = _num(same.get("score")) if isinstance(same, dict) and not isinstance(same.get("score"), bool) else None
+        out.append({"n": cell.get("n"), "box": box, "crop": _crop_of(cell.get("crop"), sheets),
+                    "hats": trimmed(cell.get("hats"), keep),
+                    "same": {"family": family, "score": score} if family and score is not None and 0 <= score <= 1
+                    else None,
+                    # (a 模型比图 of the cell, remembered with it: read by ``pick_mark`` as a picture's)
+                    **({"pick": cell["pick"]} if isinstance(cell.get("pick"), dict) else {})})
+        if len(out) >= MAX_CELLS:
+            break
+    numbers = [c["n"] for c in out]
+    whole = all(isinstance(n, int) and not isinstance(n, bool) and 0 < n < 100 for n in numbers)
+    if not (whole and all(a < b for a, b in zip(numbers, numbers[1:]))):
+        numbers = list(range(1, len(out) + 1))
+    for cell, n in zip(out, numbers):
+        cell["n"] = n
+    return out
+
+
 NO_OWN_COLOUR = "款有把握，颜色没把握（图库里没有这个颜色的单独图，颜色对不了）"
 NO_COLOUR_DATA = "款有把握，颜色没把握（图库的颜色数据和图对不上，要重建（build.py），颜色对不了）"
 
@@ -917,8 +1006,13 @@ def load_memory(home: Path, party_id: int, workspace: Path, now: float, keep: in
         if now - at > KEEP_DAYS * 86400 or not (Path(workspace) / rel).is_file():
             continue
         error = _clean(entry.get("error"), 120)
-        out.append({**entry, "at": at, "hats": [] if error else trimmed(entry.get("hats"), keep), "error": error,
-                    "now": False, "tries": _tries(entry), "final": bool(entry.get("final"))})
+        kept = {**entry, "at": at, "hats": [] if error else trimmed(entry.get("hats"), keep), "error": error,
+                "now": False, "tries": _tries(entry), "final": bool(entry.get("final"))}
+        kept.pop("cells", None)
+        cells = [] if error else trimmed_cells(entry.get("cells"), keep, folder(home) / "sheets")
+        if cells:                                    # (a screenshot's small pictures: only when there were any)
+            kept["cells"] = cells
+        out.append(kept)
     return sorted(out, key=lambda e: -e["at"])
 
 
@@ -937,7 +1031,7 @@ def _save_memory(home: Path, party_id: int, entries: list) -> None:
     path = _memory_path(home, party_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     keep = [{k: e[k] for k in ("sha256", "rel", "name", "job", "at", "verdict", "hats", "error", "tries", "final",
-                               "record", "pick") if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
+                               "record", "pick", "cells") if k in e} for e in entries[:MAX_PHOTOS_KEPT]]
     part = path.with_name(path.name + ".part")
     part.write_text(json.dumps({"version": 1, "photos": keep}, ensure_ascii=False), encoding="utf-8")
     os.replace(str(part), str(path))
@@ -989,7 +1083,9 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
     who wrote it, remembered so), unless she sent that very picture herself before (it stays hers).  ``picker``
     (模型比图, the worker's ``model_pick_settings``; None: off, every run and line as before): the runs keep PICK_TOP hats,
     and this job's pictures the index is not sure of are then shown to the model with those hats' pictures
-    (``pick_photos``); a picture's ``pick`` is remembered with it (and carried when it is sent again)."""
+    (``pick_photos``); a picture's ``pick`` is remembered with it (and carried when it is sent again).  An entry has
+    ``cells`` (``trimmed_cells``) only when the index gave the picture a screenshot's small pictures: kept, remembered
+    and carried like its hats (an index without them: no such key, the memory file as before)."""
     now = clock()
     workspace = Path(workspace)
     keep = PICK_TOP if picker else TOP_KEPT
@@ -1017,6 +1113,8 @@ def match_photos(platforms, opts: dict, workspace: Path, party_id: int, job_id: 
             entry.update(hats=known["hats"], verdict=known.get("verdict") or verdict(known["hats"], opts))
             if isinstance(known.get("pick"), dict):                     # (模型比图 made before: never asked again)
                 entry["pick"] = known["pick"]
+            if known.get("cells"):                                      # (a screenshot's small pictures, as matched)
+                entry["cells"] = known["cells"]
         elif remembered is not None and _given_up(remembered):
             entry.update(error=remembered["error"], tries=_tries(remembered), final=bool(remembered.get("final")))
         elif remembered is not None:                                  # (sent again after a failed match: its tries go on)
@@ -1161,10 +1259,11 @@ def _settle(platforms, opts: dict, group: list, outcome: str, **canary) -> None:
 def _run_match(platforms, opts: dict, workspace: Path, entries: list, *, home: Path, beat=None,
                env: Optional[dict] = None, timeout: Optional[float] = None, top: int = TOP_KEPT) -> str:
     """One ``hat_match.py match <pictures…> --top 8 --no-stock --json`` run (``--top 10`` with 模型比图 on: ``top``):
-    each entry gets its ranking and verdict, or ``error``.  Returns "ok", "failed" (as a whole: an exit code, no answer,
-    the wrong number of answers), "timeout" (the breaker trips at once) or "cancelled" (the job's: nobody's fault).  Who
-    a failure is charged to is ``_settle``'s.  A picture the index answers it cannot read is ``final`` (never again: its
-    try); one read at last loses its tries."""
+    each entry gets its ranking and verdict (and a screenshot's small pictures, ``cells``, when the index gives them:
+    each crop only from the ``--out`` folder, ``_crop_of``), or ``error``.  Returns "ok", "failed" (as a whole: an
+    exit code, no answer, the wrong number of answers), "timeout" (the breaker trips at once) or "cancelled" (the
+    job's: nobody's fault).  Who a failure is charged to is ``_settle``'s.  A picture the index answers it cannot read
+    is ``final`` (never again: its try); one read at last loses its tries."""
     sheets = folder(home) / "sheets"
     sheets.mkdir(parents=True, exist_ok=True)
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "match",
@@ -1198,7 +1297,12 @@ def _run_match(platforms, opts: dict, workspace: Path, entries: list, *, home: P
         entry.pop("final", None)
         entry["hats"] = trimmed(answer.get("hats"), top)
         entry["verdict"] = verdict(entry["hats"], opts)
-        _SEEN[entry["sha256"]] = {"hats": entry["hats"], "verdict": entry["verdict"]}
+        cells = trimmed_cells(answer.get("cells"), top, sheets)     # (a screenshot's small pictures: an index's
+        entry.pop("cells", None)                                    # answer without the key, none, as before)
+        if cells:
+            entry["cells"] = cells
+        _SEEN[entry["sha256"]] = {"hats": entry["hats"], "verdict": entry["verdict"],
+                                  **({"cells": cells} if cells else {})}
         if len(_SEEN) > 500:
             _SEEN.pop(next(iter(_SEEN)))
     log.info("draft context: %d picture(s) matched against the hat index in %ss", len(entries), run.seconds)
@@ -1384,12 +1488,13 @@ def _ask(picker: dict, content: list, k: int, timeout: float) -> tuple:
 
 
 def pick_picture(entry: dict, picker: dict, opts: dict, workspace: Path, *, clock: Callable[[], float] = time.time,
-                 deadline: Optional[float] = None) -> tuple:
+                 deadline: Optional[float] = None, picture: Optional[Path] = None) -> tuple:
     """One pick for one picture of hers: her picture and the pictures of her ranking's first PICK_TOP hats (one each,
     ``hat_pictures``; a hat without one is left out), asked twice with the candidates in two different orders.
     ``(pick, "")``: ``{"k", "picks": [hat | None, hat | None], "at"}``, each hat ``{"family", "name", "rank"}`` (its place
     in her ranking) or None (that request said none of them); ``(None, why)`` when it was not made (fewer than 2
-    candidates, her picture not opened, a request that failed)."""
+    candidates, her picture not opened, a request that failed).  ``picture``: the file shown as hers in place of
+    ``workspace / entry["rel"]`` (a screenshot's small picture: its crop, ``entry`` the cell)."""
     pictures = hat_pictures(opts)
     hats = []
     for rank, hat in enumerate((entry.get("hats") or [])[:PICK_TOP], 1):
@@ -1405,7 +1510,7 @@ def pick_picture(entry: dict, picker: dict, opts: dict, workspace: Path, *, cloc
     if len(hats) < 2:
         return None, "图库里能放上去比的款不到 2 款（没有图）"
     try:
-        query = _jpeg_url(Path(workspace) / entry["rel"])
+        query = _jpeg_url(picture if picture is not None else Path(workspace) / entry["rel"])
     except Exception as e:
         return None, f"她的图打不开（{type(e).__name__}）"
     first = list(range(len(hats)))
@@ -1432,18 +1537,35 @@ def pick_photos(entries: list, picker: dict, opts: dict, workspace: Path, job_id
     one's is settled), and that has no pick yet (one remembered is never asked again), PICK_MAX of them at most, while
     the job's budget lasts (MIN_LEFT_SEC) and the job is not cancelled (``beat``).  A pick made is put on its entry
     (``pick``: remembered with the picture) and on this process's ``_SEEN``; one not made is one log line (why, never
-    the key or her words) and is tried again by a later job.  Returns how many were made."""
+    the key or her words) and is tried again by a later job.  A screenshot's small pictures (``cells``, 2026-11-26):
+    each one not sure (no ``same``, 「没把握」 by its own hats, at least 2 of them, its crop there) is asked as a picture is,
+    its crop shown as hers and its own hats as the candidates, in the pictures' order and within the same PICK_MAX; the
+    pick goes on the cell (remembered with it).  A screenshot's own ranking is never asked (its small pictures are).
+    Returns how many were made."""
     problem = pick_problem()
     if problem:
         _say_once("pick pillow", "draft context: 模型比图 not made: %s", problem)
         return 0
-    wanted = [e for e in entries if e.get("now") and not e.get("error") and hers(e) and "pick" not in e
-              and len(e.get("hats") or []) >= 2 and verdict(e["hats"], opts).startswith("没把握")]
+    wanted = []                                      # (what gets the pick, its crop | None for her picture itself)
+    for e in entries:
+        if not (e.get("now") and not e.get("error") and hers(e)):
+            continue
+        if e.get("cells"):
+            wanted += [(cell, Path(cell["crop"])) for cell in e["cells"]
+                       if "pick" not in cell and not cell.get("same") and cell.get("crop")
+                       and len(cell.get("hats") or []) >= 2 and verdict(cell["hats"], opts).startswith("没把握")]
+        elif "pick" not in e and len(e.get("hats") or []) >= 2 and verdict(e["hats"], opts).startswith("没把握"):
+            wanted.append((e, None))
     if len(wanted) > PICK_MAX:
-        log.info("draft context: job %s: %d pictures the index is not sure of, 模型比图 for the first %d", job_id,
-                 len(wanted), PICK_MAX)
+        if any(crop is not None for _, crop in wanted):
+            log.info("draft context: job %s: %d pictures (or small pictures of a screenshot) the index is not sure of, "
+                     "模型比图 for the first %d", job_id, len(wanted), PICK_MAX)
+        else:
+            log.info("draft context: job %s: %d pictures the index is not sure of, 模型比图 for the first %d", job_id,
+                     len(wanted), PICK_MAX)
     made = 0
-    for entry in wanted[:PICK_MAX]:
+    for entry, crop in wanted[:PICK_MAX]:
+        what = "a small picture of a screenshot" if crop is not None else "a picture"
         if _left(deadline, clock()) < MIN_LEFT_SEC:
             log.info("draft context: job %s: no time left for 模型比图 (a later job tries again)", job_id)
             break
@@ -1454,20 +1576,21 @@ def pick_photos(entries: list, picker: dict, opts: dict, workspace: Path, job_id
             pass
         started = clock()
         try:
-            pick, why = pick_picture(entry, picker, opts, workspace, clock=clock, deadline=deadline)
+            pick, why = pick_picture(entry, picker, opts, workspace, clock=clock, deadline=deadline,
+                                     **({"picture": crop} if crop is not None else {}))
         except Exception as e:                       # (never the draft's end)
             pick, why = None, f"出错（{type(e).__name__}）"
         if pick is None:
-            log.info("draft context: job %s: 模型比图 of a picture not made (%s)", job_id, why)
+            log.info("draft context: job %s: 模型比图 of %s not made (%s)", job_id, what, why)
             continue
         entry["pick"] = pick
-        if entry["sha256"] in _SEEN:
+        if crop is None and entry["sha256"] in _SEEN:
             _SEEN[entry["sha256"]]["pick"] = pick
         made += 1
         a, b = pick["picks"]
         outcome = ("both requests picked the same hat" if a and b and a["family"] == b["family"]
                    else "none of them, twice" if not a and not b else "two different answers")
-        log.info("draft context: job %s: 模型比图 of a picture (%d candidates): %s, 2 requests in %.1fs", job_id,
+        log.info("draft context: job %s: 模型比图 of %s (%d candidates): %s, 2 requests in %.1fs", job_id, what,
                  pick["k"], outcome, clock() - started)
     return made
 
@@ -1574,6 +1697,103 @@ def catalog_codes(catalog) -> dict:
     return out
 
 
+def catalog_prices(catalog) -> dict:
+    """What a screenshot's small pictures are told of the shop's current prices (2026-11-26), from the catalogue
+    (kb/products.json, ``platforms.load_catalog``): ``{"have": a catalogue was read, "codes": item code (upper case) ->
+    [(shop, item id, title, price, on sale)], "days": shop -> (when that part was synced | None, its last sync went)}``,
+    the 抖店 / 小红书 SKUs with a code; ``price`` the SKU's as the catalogue writes it (yuan, "239.00"), else its
+    product's."""
+    platforms_part = catalog.get("platforms") if isinstance(catalog, dict) else None
+    out: dict = {"have": isinstance(platforms_part, dict), "codes": {}, "days": {}}
+    whole = catalog.get("synced_at") if isinstance(catalog, dict) else None
+    for shop in ("dy", "xhs"):
+        part = platforms_part.get(shop) if isinstance(platforms_part, dict) else None
+        if not isinstance(part, dict):
+            continue
+        at = next((t for t in (part.get("synced_at"), whole)
+                   if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0), None)
+        out["days"][shop] = (at, part.get("ok") is not False)
+        for item in part.get("items") or [] if isinstance(part.get("items"), list) else []:
+            if not isinstance(item, dict):
+                continue
+            for sku in item.get("skus") or [] if isinstance(item.get("skus"), list) else []:
+                if isinstance(sku, dict) and _CODE.match(str(sku.get("code") or "")):
+                    price = _clean(sku.get("price"), 20) or _clean(item.get("price"), 20)
+                    out["codes"].setdefault(str(sku["code"]).upper(), []).append(
+                        (shop, str(item.get("id")), _clean(item.get("title"), 120), price,
+                         sku.get("on_sale") is not False))
+    return out
+
+
+def live_price(price) -> Optional[int]:
+    """A price's 9 折 rounded down to whole 元 (LIVE_RATE: 239 -> 215, 319 -> 287, 99.9 -> 89), or None when it is no
+    price."""
+    try:
+        value = Decimal(str(price).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not value.is_finite() or value <= 0:
+        return None
+    return int((value * LIVE_RATE).to_integral_value(rounding=ROUND_FLOOR))
+
+
+def _day(at) -> str:
+    try:
+        return time.strftime("%m-%d", time.localtime(float(at)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def hat_price(codes, prices: Optional[dict]) -> str:
+    """The shop's current price of a hat (its item ``codes``) on each platform the catalogue lists it on, as a cell's
+    line writes it: 「抖店 239.00 元（9 折取整到元 215 元；商品目录 11-20 同步的）」; a 【…专属】 listing or a SKU not on sale
+    only when the hat has no other on that platform; several prices on one platform are all said.  NO_CATALOGUE without
+    a catalogue, NO_CODES without a code, NO_PRICE when the catalogue lists none of them."""
+    if not prices or not prices.get("have"):
+        return NO_CATALOGUE
+    wanted = list(dict.fromkeys(str(c).upper() for c in codes or [] if c))
+    if not wanted:
+        return NO_CODES
+    parts = []                                       # (what, the catalogue's day of it)
+    for shop in ("dy", "xhs"):
+        rows = [r for code in wanted for r in prices["codes"].get(code) or [] if r[0] == shop]
+        if not rows:
+            continue
+        plain = [r for r in rows if "专属" not in r[2] and r[4]]
+        values = list(dict.fromkeys(r[3] for r in (plain or rows) if r[3]))
+        name = SHOP_NAMES.get(shop, shop)
+        at, went = prices["days"].get(shop) or (None, True)
+        day = _day(at)
+        when = (f"商品目录 {day} 同步的" if went else f"商品目录这部分上次没同步成功，这是 {day} 同步的，可能已经变了") if day \
+            else "商品目录哪天同步的不知道"
+        if not values:
+            parts.append((f"{name}目录里没写价", when))
+            continue
+        lives = [live_price(v) for v in values]
+        nine = "、".join(f"{v} 元的 9 折取整到元 {n} 元" if n is not None else f"{v} 元算不了 9 折"
+                         for v, n in zip(values, lives)) if len(values) > 1 else (
+            f"9 折取整到元 {lives[0]} 元" if lives[0] is not None else "9 折算不了")
+        head = (f"{name} {values[0]} 元" if len(values) == 1
+                else f"{name}有 {len(values)} 个价：" + "、".join(f"{v} 元" for v in values))
+        parts.append((f"{head}（{nine}" + ("；只有专属链接或不在售的" if not plain else "") + "）", when))
+    if not parts:
+        return NO_PRICE
+    if len({when for _, when in parts}) == 1:        # (one day for all: said once, at the end)
+        return "；".join(what for what, _ in parts) + f"（{parts[0][1]}）"
+    return "；".join(f"{what}（{when}）" for what, when in parts)
+
+
+def her_shop(accounts) -> str:
+    """Which shop's price a screenshot of hers is compared with (SHOP_SAY's key): "dy" / "xhs" when all her accounts
+    the bot sent (``wanted``'s) are of that platform, "both" with both, "" with none."""
+    kinds = {str(p).upper() for p, _ in accounts or []}
+    if kinds == {"DY"}:
+        return "dy"
+    if kinds == {"XHS"}:
+        return "xhs"
+    return "both" if kinds >= {"DY", "XHS"} else ""
+
+
 def _colour_words(hat: dict, codes: dict) -> list:
     """A hat's best colours as <photo_matches> writes them: 「驼色 A…-F（色差 2；抖店 商品 … SKU …）」."""
     colours = []
@@ -1588,12 +1808,105 @@ def _colour_words(hat: dict, codes: dict) -> list:
     return colours
 
 
-def photo_block(result: dict, codes: dict, opts: Optional[dict] = None, picking: bool = False) -> str:
+def _hat_codes(hat: Optional[dict]) -> list:
+    """Every item code of a ranked hat's colours (its listings in the catalogue are found by them)."""
+    return [code for c in (hat or {}).get("colours") or [] for code in c.get("codes") or []]
+
+
+def _hat_words(hat: dict, codes: dict) -> str:
+    """A ranked hat as <photo_matches> writes it: 「款 …「名字」分数 1.250：驼色 A…（色差 2；抖店 商品 … SKU …）」."""
+    colours = _colour_words(hat, codes)
+    score = f"{hat['score']:.3f}" if hat.get("score") is not None else "?"
+    return (f"款 {hat.get('family') or '?'}「{hat.get('name') or ''}」分数 {score}："
+            + ("；".join(colours) if colours else "没有分颜色的图"))
+
+
+_INDEX_FAMILIES: dict = {}          # {"key": (entries.json, mtime, size), "map": {family: {"name", "codes"}}}
+
+
+def index_families(opts: dict) -> dict:
+    """Each hat of the index (its family) -> ``{"name", "codes"}`` from entries.json (its SKU pictures' item codes):
+    for a cell whose ``same`` names a hat its own ranking does not hold.  Read again when entries.json changes."""
+    path = Path(opts["hat_index"]) / "entries.json"
+    try:
+        stat = path.stat()
+    except (OSError, KeyError, TypeError):
+        return {}
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _INDEX_FAMILIES.get("key") != key:
+        found: dict = {}
+        for entry in index_entries(opts):
+            styles = entry.get("styles") if isinstance(entry.get("styles"), list) and entry.get("styles") else [
+                entry.get("style")]
+            for style in styles:
+                family = _family(style) if isinstance(style, str) else ""
+                if not family:
+                    continue
+                info = found.setdefault(family, {"name": "", "codes": []})
+                info["name"] = info["name"] or _clean(entry.get("name"), 30)
+                if entry.get("kind") == "sku":
+                    info["codes"] += [str(c).upper() for c in entry.get("codes") or []
+                                      if isinstance(c, str) and _CODE.match(c) and str(c).upper() not in info["codes"]]
+        _INDEX_FAMILIES.clear()
+        _INDEX_FAMILIES.update(key=key, map=found)
+    return _INDEX_FAMILIES["map"]
+
+
+def cell_verdict(cell: dict, opts: dict) -> str:
+    """A screenshot's small picture's verdict: CELL_SAME when the index's exact-photo check named its hat (``same``),
+    else ``verdict`` of its own hats (the score / margin rule of a picture)."""
+    return CELL_SAME if cell.get("same") else verdict(cell.get("hats") or [], opts)
+
+
+def _cell_lines(cell: dict, codes: dict, opts: dict, prices: Optional[dict], picking: bool) -> list:
+    """One small picture of a screenshot in <photo_matches>: its number and verdict, then 「认准了：」 and its hat
+    (``same``'s; else the best one when the style is sure; else, 模型比图 on, the one both requests picked: only to
+    compare prices) with the shop's current price (``hat_price``), or its best CELL_TOP_SHOWN hats each with its price,
+    its pick's line, and CELL_UNSURE."""
+    hats = cell.get("hats") or []
+    said = cell_verdict(cell, opts)
+    lines = [f"  第 {cell.get('n')} 张小图：{said}"]
+    same = cell.get("same")
+    if same:
+        hat = next((h for h in hats if h.get("family") == same["family"]), None)
+        if hat is not None:
+            return lines + [CELL_SURE + _hat_words(hat, codes), f"    店里现在的价格：{hat_price(_hat_codes(hat), prices)}"]
+        info = index_families(opts).get(same["family"]) or {}
+        return lines + [f"{CELL_SURE}款 {same['family']}「{info.get('name') or ''}」",
+                        f"    店里现在的价格：{hat_price(info.get('codes') or [], prices)}"]
+    if hats and not said.startswith("没把握"):
+        return lines + [CELL_SURE + _hat_words(hats[0], codes),
+                        f"    店里现在的价格：{hat_price(_hat_codes(hats[0]), prices)}"]
+    for n, hat in enumerate(hats[:CELL_TOP_SHOWN], 1):
+        lines += [f"    {n}. {_hat_words(hat, codes)}", f"       店里现在的价格：{hat_price(_hat_codes(hat), prices)}"]
+    said_pick = pick_line(cell, codes) if picking else ""
+    if said_pick:                                    # (模型比图 of the small picture)
+        lines.append("    " + said_pick.strip().replace("把这张图", "把这张小图", 1))
+    picked = agreed_hat(cell) if picking else None
+    if picked is None:
+        return lines + [CELL_UNSURE]
+    ranked = next((h for h in hats if h.get("family") == picked["family"]), None)
+    return lines + [f"{CELL_PICKED}款 {picked['family']}「{picked['name']}」",
+                    f"    店里现在的价格：{hat_price(_hat_codes(ranked), prices)}"]
+
+
+def has_cells(result: Optional[dict]) -> bool:
+    """Does <photo_matches> show a screenshot's small pictures (a picture it lists, read, with ``cells``)?"""
+    return any(entry.get("cells") and not entry.get("error")
+               for entry in ((result or {}).get("photos") or [])[:MAX_PHOTOS_SHOWN])
+
+
+def photo_block(result: dict, codes: dict, opts: Optional[dict] = None, picking: bool = False,
+                prices: Optional[dict] = None, shop: str = "") -> str:
     """<photo_matches> (``PHOTO_RULE`` goes before it): per picture (this job's first, then her earlier ones) its
     verdict and its best hats, each with its best colours: the item code, the colour, ΔE, and the catalogue's SKU of
     that code when the shop lists it; then which codes it can stand for in a sample order (``sure_codes``), or that it
     cannot.  ``picking`` (模型比图 on): a picture's pick is one more line after its hats (``pick_line``); off, none
-    ever (a pick remembered from a day it was on included).  "" with no picture at all."""
+    ever (a pick remembered from a day it was on included).  A screenshot with small pictures (``cells``, 2026-11-26)
+    says so (CELLS_HEAD) in place of its own ranking, which shop's price hers is compared with (``shop``, SHOP_SAY),
+    each small picture (``_cell_lines``, the prices from ``prices``: ``catalog_prices``) and that none of it is for a
+    sample order (CELLS_NO_ORDER); a picture without them is written as before, byte for byte.  "" with no picture at
+    all."""
     opts = opts or DEFAULTS
     photos = (result or {}).get("photos") or []
     if not photos:
@@ -1614,6 +1927,19 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None, picking:
             where = f"她 {_when(entry.get('at'))} 发的，这次看不到原图"
         if entry.get("error"):
             lines.append(f"{name}（{where}）：对不了图（{entry['error']}）")
+            continue
+        cells = entry.get("cells") or []
+        if cells:                                    # (a screenshot of her table: its small pictures, one by one)
+            lines.append(f"{name}（{where}）：{CELLS_HEAD.format(n=len(cells))}")
+            lines.append(f"  比价：{SHOP_SAY.get(shop) or SHOP_SAY['']}")
+            for cell in cells:
+                lines += _cell_lines(cell, codes, opts, prices, picking)
+            if not hers(entry):
+                lines.append(f"  这张图不能用来建寄样单（是聊天记录里{mark['who']}发的，不是她的图）：只用来认是哪一款")
+            elif sure_codes(entry, opts):            # (the index sends small pictures only for a screenshot not sure)
+                lines.append("  可以用来建寄样单的编码：" + "、".join(sure_codes(entry, opts)) + "（里面的小图不能）")
+            else:
+                lines.append(CELLS_NO_ORDER)
             continue
         lines.append(f"{name}（{where}）：{entry.get('verdict') or '没把握'}")
         top = TOP_SHOWN if entry.get("now") else TOP_SHOWN_EARLIER
@@ -1637,11 +1963,14 @@ def photo_block(result: dict, codes: dict, opts: Optional[dict] = None, picking:
 
 
 def context_text(samples: Optional[dict], photos: Optional[dict], codes: dict, opts: Optional[dict] = None,
-                 confirmed=(), picking: bool = False) -> str:
-    """What the prompt gets: the rule lines (``picking``, 模型比图 on: PICK_RULE after them), then <photo_matches> (when
-    she sent pictures), the codes the operators confirmed in the console (when any) and <sample_status>."""
-    parts = [SAMPLE_RULE, PHOTO_RULE, STOCK_RULE, ORDER_RULE] + ([PICK_RULE] if picking else [])
-    block = photo_block(photos or {}, codes, opts, picking=picking)
+                 confirmed=(), picking: bool = False, prices: Optional[dict] = None, shop: str = "") -> str:
+    """What the prompt gets: the rule lines (``picking``, 模型比图 on: PICK_RULE after them; CELLS_RULE last when
+    <photo_matches> shows a screenshot's small pictures, ``has_cells``), then <photo_matches> (when she sent pictures;
+    ``prices`` / ``shop`` for the small pictures), the codes the operators confirmed in the console (when any) and
+    <sample_status>."""
+    parts = [SAMPLE_RULE, PHOTO_RULE, STOCK_RULE, ORDER_RULE] + ([PICK_RULE] if picking else []) + (
+        [CELLS_RULE] if has_cells(photos) else [])
+    block = photo_block(photos or {}, codes, opts, picking=picking, prices=prices, shop=shop)
     if block:
         parts.append(block)
     elif photos and not photos.get("ok") and photos.get("why"):
@@ -1672,7 +2001,8 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
     it within ``budget_sec``.  ``record`` (PRM_RECORD_PICTURES): a forwarded 聊天记录's pictures of the job
     (``match_photos``).  ``picker`` (模型比图, the worker's ``model_pick_settings``: ``{"host", "model", "key"}``; None:
     off, all as before): this job's pictures the index is not sure of get a pick, the rules PICK_RULE, the gate
-    ``pick_of``."""
+    ``pick_of``.  A screenshot's small pictures shown (``has_cells``): their prices come from ``catalog``
+    (``catalog_prices``), compared with the shop of her accounts the bot sent (``her_shop``)."""
     asked = wanted(meta)
     if asked is None:
         return None
@@ -1695,8 +2025,12 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
         log.exception("draft context: her pictures were not matched")
         photos = {"ok": False, "why": f"{_HERE['it']}出错：{type(e).__name__}", "photos": []}
     codes = catalog_codes(catalog)
-    return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"], picking=picking), samples,
-                   photos, codes, asked["confirmed"], picking=picking)
+    # (a screenshot's small pictures are told the shop's current prices, compared with her platform's: only then read)
+    cells = has_cells(photos)
+    return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"], picking=picking,
+                                **({"prices": catalog_prices(catalog), "shop": her_shop(asked["accounts"])}
+                                   if cells else {})),
+                   samples, photos, codes, asked["confirmed"], picking=picking)
 
 
 # ── 3. the photo check of a sample order ──────────────────────────────────────────────────────────────────────
