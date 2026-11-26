@@ -25,6 +25,12 @@ nearest to the record message or to now first, the full picture's md5 before the
 proving one and no key searched for.  Budget: DECODE_MAX for the whole request; the size passes use it as before, the
 fallback pass stops at DECODE_MAX - LAYOUT_KEEP decodes in all, the rest is the layout proof's.
 
+A wxgf (WeChat 4.1's HEVC picture inside a ``.dat``) is compared AS STORED (``_stored_wxgf``) wherever an md5 proves a
+file (the size passes, the fallback pass, the layout proof): the md5 a record names can only be the stored file's,
+never the md5 of the JPEG this program makes of it (until 2026-11-26 that JPEG's md5 was compared: no stored wxgf could
+ever be proven, and each candidate cost an HEVC decode, an ffmpeg run on the PC).  Now a wxgf that is not it is only
+read; one that is it is made a JPEG once, to be handed over.
+
 (c) The layout proof (``layout_pick``, ``_layout_proof``): inside ONE ``Rec`` folder, its files named by a number N
 (``N`` the full picture, ``N_t`` the thumbnail) are the record's N-th picture (counted by pictures, or by items: both
 tried, ``_indexings``) when the folder is PROVEN to be this record's: ANOTHER picture of the same record has, at its own
@@ -269,6 +275,29 @@ def _picture_of(path: Path, scan_keys: bool) -> tuple[Optional[bytes], str, bool
     return None, "", False, "unknown"
 
 
+def _stored_wxgf(path: Path) -> Optional[bytes]:
+    """The picture a WeChat 4 ``.dat`` holds AS WECHAT STORED IT when that is a wxgf (WeChat 4.1's HEVC picture) and
+    its key is known (never searched for): its bytes, else None (any other file: ``_picture_of`` tells what it is).
+    For an md5 proof: the md5 a record names can only be the stored file's, never the md5 of the JPEG this program
+    makes of it (``wxgf.to_jpeg``: another file every time the decoder changes), so a wxgf is compared as it is
+    stored and made a JPEG only once it is proven (one HEVC decode, by PyAV or an ffmpeg run, costs far more than
+    reading the file)."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    version = image_key.dat_version(raw)
+    account = image_key.account_dir_of(path) if version else None
+    if account is None:
+        return None
+    try:
+        aes, xor = image_key._keys.keys(account, need_aes=version == 2, allow_scan=False)
+        data = image_key.decode_v4(raw, aes, xor)
+    except Exception:
+        return None
+    return data if data and not media._ext_from_magic(data) and wxgf.is_wxgf(data) else None
+
+
 def _readable(f: _File, data: bytes, ext: str, plain: bool, cache_dir: Path) -> str:
     """The file to hand over: a plain picture with a picture's extension as it is, else its picture written to
     ``cache_dir`` (as src/wechat/media.py writes a decoded ``.dat``: named by its sha1)."""
@@ -332,6 +361,12 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
             if not md5:
                 found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": "too-big"})
             return None
+        stored = _stored_wxgf(f.path) if md5 else None
+        if stored is not None:
+            # (a wxgf: proven by the md5 of the file WeChat stored; one that is not it is never made a JPEG)
+            digests[f.path] = hashlib.md5(stored).hexdigest()
+            if digests[f.path] != md5:
+                return None
         data, ext, plain, problem = _picture_of(f.path, scan_keys)
         if data is None:
             bad.add(f.path)
@@ -341,9 +376,10 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
             else:
                 found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": problem})
             return None
-        digests[f.path] = hashlib.md5(data).hexdigest()
-        if md5 and digests[f.path] != md5:
-            return None
+        if stored is None:
+            digests[f.path] = hashlib.md5(data).hexdigest()
+            if md5 and digests[f.path] != md5:
+                return None
         if len(data) > max_bytes:
             bad.add(f.path)
             found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": "too-big"})
@@ -426,6 +462,10 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
             fb[1] = True
             return None
         fb[0] += 1
+        stored = _stored_wxgf(f.path)
+        if stored is not None:                      # (a wxgf: the md5 of the file as stored, never of our JPEG of it)
+            digests[f.path] = hashlib.md5(stored).hexdigest()
+            return digests[f.path]
         data, _, _, problem = _picture_of(f.path, False)
         if data is None:
             bad.add(f.path)

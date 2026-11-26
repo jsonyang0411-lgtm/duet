@@ -191,6 +191,69 @@ def test_the_fallback_pass_is_bounded_and_leaves_its_share_to_the_layout_proof(t
     assert len(seen) == DECODE_MAX - LAYOUT_KEEP and not any(scan for _, scan in seen)
 
 
+def wxgf_of(seed: str, size: int) -> bytes:
+    """A made-up wxgf file (WeChat 4.1's HEVC picture, by its first bytes): what WeChat stores of such a picture."""
+    return b"wxgf" + jpeg(seed, size - 4)
+
+
+def test_a_wxgf_is_proven_by_the_md5_of_the_stored_file_and_made_a_jpeg_once(tmp_path, db, clock, monkeypatch):
+    """The md5 a record names is the stored file's, never the md5 of the JPEG this program makes of it: a wxgf of
+    another size than ``datasize`` whose own md5 is ``fullmd5`` is found (the fallback pass), handed over as its
+    JPEG, with one HEVC decode."""
+    t = clock.now - 600
+    stored, picture = wxgf_of("hers", 5600), jpeg("what the decoder gives", 9000)
+    forward(db, BOSS, [item(stored, jpeg("t", 600), datasize=3000)], t)         # (fullmd5 is the wxgf's own)
+    put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", "0", v2(stored), t + 49)
+    made = []
+    monkeypatch.setattr(R.wxgf, "to_jpeg", lambda raw: made.append(raw) or (picture if raw == stored else None))
+    backend = backend_of(db, tmp_path)
+    report = {}
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1", report=report)
+    assert diag is None and Path(path).read_bytes() == picture and Path(path).suffix == ".jpg"
+    assert report["how"] == "md5 (full, another size)" and made == [stored]
+
+
+def test_a_wxgf_of_the_stated_size_is_proven_the_same_way(tmp_path, db, clock, monkeypatch):
+    """The size pass too (before 2026-11-26 it compared the md5 of our own JPEG: no stored wxgf could ever be it)."""
+    t = clock.now - 600
+    stored, picture = wxgf_of("hers", 3000), jpeg("what the decoder gives", 9000)
+    forward(db, BOSS, [item(stored, jpeg("t", 600))], t)
+    put(tmp_path, BOSS, "{m}/Img", "a1.dat", v2(stored), t + 5)                 # (datasize + 31: the size pass)
+    monkeypatch.setattr(R.wxgf, "to_jpeg", lambda raw: picture if raw == stored else None)
+    backend = backend_of(db, tmp_path)
+    report = {}
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1", report=report)
+    assert diag is None and Path(path).read_bytes() == picture and report["how"] == "md5 (full)"
+
+
+def test_a_wxgf_that_is_not_the_picture_is_never_decoded(tmp_path, db, clock, monkeypatch):
+    """A 「Rec」 folder full of other records' wxgf pictures: each is read and compared as stored, not one HEVC
+    decode is run for an md5 that could not be the item's (an ffmpeg run each, on the bot's own thread)."""
+    t = clock.now - 600
+    forward(db, BOSS, [item(jpeg("sent", 3000), jpeg("t", 600))], t)
+    for n in range(8):
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + f"/Img{n}", "0", v2(wxgf_of(f"other{n}", 5000 + n)), t + 10 + n)
+    made = []
+    monkeypatch.setattr(R.wxgf, "to_jpeg", lambda raw: made.append(raw) or jpeg("decoded", 7000))
+    backend = backend_of(db, tmp_path)
+    seen = decodes(monkeypatch)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and made == [] and seen == []
+    assert diag["fallback"]["decoded"] == 8 and diag["fallback"]["undecoded"] == {}
+    assert [f["got"] for f in diag["fallback"]["files"]] == ["other-md5"] * 8
+
+
+def test_a_proven_wxgf_no_decoder_reads_is_told_and_not_handed_over(tmp_path, db, clock, monkeypatch):
+    t = clock.now - 600
+    stored = wxgf_of("hers", 5600)
+    forward(db, BOSS, [item(stored, jpeg("t", 600), datasize=3000)], t)
+    put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", "0", v2(stored), t + 49)
+    monkeypatch.setattr(R.wxgf, "to_jpeg", lambda raw: None)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["fallback"]["undecoded"] == {"v2-wxgf": 1}
+
+
 # ── Part 2: 「there but not proven」 ────────────────────────────────────────────────────────────────────────────
 
 def test_the_production_case_is_unproven_not_absent(tmp_path, db, clock):
