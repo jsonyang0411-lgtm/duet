@@ -43,7 +43,8 @@ from platform_fakes import DY_ITEM2, DY_ITEM3, DY_SKU2, DY_SKU2B, DY_SKU3, XHS_S
 BEFORE = "e99a3e8"                                # the commit before this feature
 F9_CODE = "A7269901009A-M"                        # 测试贝雷帽's one colour (not in the catalogue)
 SPECIAL_ITEM, SPECIAL_SKU = "3000000000000000177", "3100000000000000277"   # a 【…专属】 listing of CODE_A
-SYNCED = 1763500000.0                             # when the catalogue below was synced
+SYNCED = float(int(time.time()) - 3600)           # when the catalogue below was synced: an hour ago (the worker says
+#                                                   of a part synced more than STALE_HOURS ago that it may have changed)
 DAY = time.strftime("%m-%d", time.localtime(SYNCED))
 
 # a cell's own ranking: the index sure of the style (the exact-photo check does not say) / not sure
@@ -172,6 +173,27 @@ def test_a_screenshot_is_written_cell_by_cell_with_the_shops_current_prices(work
     assert len(bot.prm.store.packets()) == 1                                  # the draft as ever
 
 
+def test_an_old_catalogue_is_said_under_every_price_of_the_block(worker, bot, mac, cells):  # noqa: F811
+    """The nightly sync did not run for three days: the block the draft gets says so after each price (the job's own
+    clock is what the builder compares with), and the rule line sends such a row to a person."""
+    old = priced_catalog()
+    old["synced_at"] = SYNCED - 3 * 86400
+    for part in old["platforms"].values():
+        part.pop("synced_at", None)
+    (mac.workspace / "kb" / "products.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    mac.node.rules([mine_rows(her_row())])
+    mac.hats.answers(match={"图片-1.jpg": WHOLE}, cells={"图片-1.jpg": two_cells(cells)})
+    picture_job(bot, mac, text="[11:05] 麻烦对下这两款的价和货 [图片]")
+    run_one(worker, bot, mac.settings)
+    prompt = prompt_of(mac)
+    day = time.strftime("%m-%d", time.localtime(SYNCED - 3 * 86400))
+    said = [r for r in rows(prompt) if "店里现在的价格：" in r]
+    assert said[0] == ("    店里现在的价格：抖店 239.00 元（9 折取整到元 215 元）；小红书 229.00 元（9 折取整到元 206 元）"
+                       f"（商品目录 {day} 同步的，已经 3 天没同步，可能已经变了）")
+    assert said[1].endswith(f"（商品目录 {day} 同步的，已经 3 天没同步，可能已经变了）")
+    assert "可能已经变了" in worker.draft_context.CELLS_RULE and prompt.count(worker.draft_context.CELLS_RULE) == 1
+
+
 def test_the_prices_are_the_catalogues_with_its_day_and_say_when_there_is_none(worker):  # noqa: F811
     """``hat_price`` straight: one price a platform, several, a part whose last sync failed (its own day, said), a
     product's price when its SKU has none, a SKU not on sale only when nothing else is, no catalogue, no code, codes the
@@ -207,6 +229,21 @@ def test_the_prices_are_the_catalogues_with_its_day_and_say_when_there_is_none(w
     c["platforms"]["dy"]["items"][3]["skus"][0]["price"] = c["platforms"]["dy"]["items"][3]["price"] = ""
     del c["synced_at"]
     assert dc.hat_price([CODE_A], dc.catalog_prices(c)) == "抖店目录里没写价（商品目录哪天同步的不知道）"
+    assert dc.hat_price([CODE_A], dc.catalog_prices(c, now=SYNCED)) == (
+        "抖店目录里没写价（商品目录哪天同步的不知道，可能已经变了）")
+    # a catalogue the job's clock finds old (the nightly sync did not run): said, so that no row is answered from it
+    fresh = dc.catalog_prices(priced_catalog(), now=SYNCED + dc.STALE_HOURS * 3600)
+    assert fresh["now"] == SYNCED + dc.STALE_HOURS * 3600 and dc.hat_price([CODE_C], fresh) == C_PRICE
+    stale = dc.catalog_prices(priced_catalog(), now=SYNCED + 3 * 86400 + 60)
+    assert dc.hat_price([CODE_C], stale) == (
+        f"抖店 319.00 元（9 折取整到元 287 元）（商品目录 {DAY} 同步的，已经 3 天没同步，可能已经变了）")
+    c = priced_catalog()
+    c["platforms"]["xhs"].update(ok=False)                                             # (a failed sync says so, old or not)
+    assert dc.hat_price([CODE_A], dc.catalog_prices(c, now=SYNCED + 3 * 86400 + 60)) == (
+        f"抖店 239.00 元（9 折取整到元 215 元）（商品目录 {DAY} 同步的，已经 3 天没同步，可能已经变了）；"
+        f"小红书 229.00 元（9 折取整到元 206 元）（商品目录这部分上次没同步成功，这是 {DAY} 同步的，可能已经变了）")
+    assert [dc.catalog_prices(priced_catalog(), now=bad)["now"] for bad in (None, True, 0, -5, "1")] == [None] * 5
+    assert "可能已经变了" in dc.CELLS_RULE
     assert [dc.her_shop(a) for a in ([("DY", "x1")], [("XHS", "x2")], [("DY", "x1"), ("XHS", "x2")], [])] == [
         "dy", "xhs", "both", ""]
 

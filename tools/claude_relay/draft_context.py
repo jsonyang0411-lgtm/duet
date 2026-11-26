@@ -251,7 +251,8 @@ CELLS_RULE = ("<photo_matches> 里写着「是一张截图，里面有 N 张商�
               "说的那个平台的价；不知道她是哪个平台的，回复里说清是哪个平台的价），拿她的直播价比那个价后面写的 9 折取整到元的数。"
               "每一张小图都写着「认准了」、要比的那个平台写着一个价、她表里每一行的参考价和直播价都读得出也都一样：回复只写"
               "一句短话，说这几款没有变化、报出每款的参考价和直播价，库存只说「现货和预售也按表里的来」，不说我们的库存数，"
-              "也不说哪款没货、缺货。有一张写着「没认准」、有一个数对不上或者读不出、要比的那个平台没写价或者写着几个价："
+              "也不说哪款没货、缺货。有一张写着「没认准」、有一个数对不上或者读不出、要比的那个平台没写价、写着几个价"
+              "或者价格后面写着「可能已经变了」（商品目录太旧、上次没同步成功）："
               "回复照上面的规矩只写一句接住的话（比如「好的老师，我核对下价格稍后回您～」），needs_attention 设成 true，"
               "reason 里一行一句写清，比如「第1行 款号「名字」店里239/215 表里239/219」：第几行、认出来是哪一款（没认准就写"
               "没认准）、店里现在的价和 9 折、她表里的参考价和直播价（读不出就写读不出），让运营几秒钟就能回她。"
@@ -268,6 +269,8 @@ NO_CATALOGUE = f"{_HERE['this']}没有商品目录（kb/products.json），不�
 NO_PRICE = "商品目录里没有这一款的价格（目录里没有它的编码）"
 NO_CODES = "图库里没有这一款的编码，查不到价格"
 LIVE_RATE = Decimal("0.9")          # 直播价 = 参考价的 9 折, rounded down to whole 元 (the shop's rule, as the 手卡's)
+STALE_HOURS = 48                    # a catalogue part synced longer ago than this is said to be old (the nightly sync
+#                                     is every 24 h): CELLS_RULE then never answers 「没有变化」 from it
 MAX_CELLS = 6                       # small pictures of one screenshot kept (the index sends at most this many)
 CELL_TOP_SHOWN = 2                  # hats shown under a cell that is not sure (each with its price)
 
@@ -1697,14 +1700,16 @@ def catalog_codes(catalog) -> dict:
     return out
 
 
-def catalog_prices(catalog) -> dict:
+def catalog_prices(catalog, now: Optional[float] = None) -> dict:
     """What a screenshot's small pictures are told of the shop's current prices (2026-11-26), from the catalogue
     (kb/products.json, ``platforms.load_catalog``): ``{"have": a catalogue was read, "codes": item code (upper case) ->
-    [(shop, item id, title, price, on sale)], "days": shop -> (when that part was synced | None, its last sync went)}``,
-    the 抖店 / 小红书 SKUs with a code; ``price`` the SKU's as the catalogue writes it (yuan, "239.00"), else its
-    product's."""
+    [(shop, item id, title, price, on sale)], "days": shop -> (when that part was synced | None, its last sync went),
+    "now": ``now``}``, the 抖店 / 小红书 SKUs with a code; ``price`` the SKU's as the catalogue writes it (yuan,
+    "239.00"), else its product's.  ``now`` (the job's clock; None: not looked at): ``hat_price`` says of a part synced
+    more than STALE_HOURS before it that it may have changed."""
     platforms_part = catalog.get("platforms") if isinstance(catalog, dict) else None
-    out: dict = {"have": isinstance(platforms_part, dict), "codes": {}, "days": {}}
+    out: dict = {"have": isinstance(platforms_part, dict), "codes": {}, "days": {},
+                 "now": float(now) if isinstance(now, (int, float)) and not isinstance(now, bool) and now > 0 else None}
     whole = catalog.get("synced_at") if isinstance(catalog, dict) else None
     for shop in ("dy", "xhs"):
         part = platforms_part.get(shop) if isinstance(platforms_part, dict) else None
@@ -1747,10 +1752,13 @@ def _day(at) -> str:
 def hat_price(codes, prices: Optional[dict]) -> str:
     """The shop's current price of a hat (its item ``codes``) on each platform the catalogue lists it on, as a cell's
     line writes it: 「抖店 239.00 元（9 折取整到元 215 元；商品目录 11-20 同步的）」; a 【…专属】 listing or a SKU not on sale
-    only when the hat has no other on that platform; several prices on one platform are all said.  NO_CATALOGUE without
-    a catalogue, NO_CODES without a code, NO_PRICE when the catalogue lists none of them."""
+    only when the hat has no other on that platform; several prices on one platform are all said.  A part whose last
+    sync failed, or (``prices["now"]`` given) synced more than STALE_HOURS ago, says 「可能已经变了」: CELLS_RULE then
+    treats the row as one that does not match.  NO_CATALOGUE without a catalogue, NO_CODES without a code, NO_PRICE
+    when the catalogue lists none of them."""
     if not prices or not prices.get("have"):
         return NO_CATALOGUE
+    now = prices.get("now")
     wanted = list(dict.fromkeys(str(c).upper() for c in codes or [] if c))
     if not wanted:
         return NO_CODES
@@ -1764,8 +1772,13 @@ def hat_price(codes, prices: Optional[dict]) -> str:
         name = SHOP_NAMES.get(shop, shop)
         at, went = prices["days"].get(shop) or (None, True)
         day = _day(at)
-        when = (f"商品目录 {day} 同步的" if went else f"商品目录这部分上次没同步成功，这是 {day} 同步的，可能已经变了") if day \
-            else "商品目录哪天同步的不知道"
+        days_old = int((now - at) // 86400) if now is not None and at is not None and now - at > STALE_HOURS * 3600 \
+            else 0
+        when = "商品目录哪天同步的不知道，可能已经变了" if not day and now is not None else (
+            "商品目录哪天同步的不知道" if not day
+            else f"商品目录这部分上次没同步成功，这是 {day} 同步的，可能已经变了" if not went
+            else f"商品目录 {day} 同步的，已经 {days_old} 天没同步，可能已经变了" if days_old
+            else f"商品目录 {day} 同步的")
         if not values:
             parts.append((f"{name}目录里没写价", when))
             continue
@@ -2028,8 +2041,8 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
     # (a screenshot's small pictures are told the shop's current prices, compared with her platform's: only then read)
     cells = has_cells(photos)
     return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"], picking=picking,
-                                **({"prices": catalog_prices(catalog), "shop": her_shop(asked["accounts"])}
-                                   if cells else {})),
+                                **({"prices": catalog_prices(catalog, now=reader.clock()),
+                                    "shop": her_shop(asked["accounts"])} if cells else {})),
                    samples, photos, codes, asked["confirmed"], picking=picking)
 
 
