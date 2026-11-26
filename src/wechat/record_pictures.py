@@ -16,6 +16,39 @@ A record that does not say how big the picture is (no ``datasize`` / ``thumbsize
 folder (where a record's files would be) are decoded instead, the ones written nearest to the record message or to now
 first (still DECODE_MAX at most, still only an equal md5 proves one).
 
+2026-11-26, a record that states a size WeChat did not store (the production PC: a record's three pictures as
+``<month>/Rec/<16 hex>/Img/0`` … ``2`` of about 1.85 x ``datasize`` and ``0_t`` … ``2_t`` of exactly ``thumbsize`` +
+31; no file near ``datasize``, so (b) decoded nothing): only after every step above found nothing, so that whatever they
+find is found as before and at the same cost, (b) looks again as for a record without sizes (the fallback pass): the
+files of a ``Rec`` folder not decoded yet, the ones named as that kind (a full picture's without ``_t``) and written
+nearest to the record message or to now first, the full picture's md5 before the thumbnail's, still only an equal md5
+proving one and no key searched for.  Budget: DECODE_MAX for the whole request; the size passes use it as before, the
+fallback pass stops at DECODE_MAX - LAYOUT_KEEP decodes in all, the rest is the layout proof's.
+
+A wxgf (WeChat 4.1's HEVC picture inside a ``.dat``) is compared AS STORED (``_stored_wxgf``) wherever an md5 proves a
+file (the size passes, the fallback pass, the layout proof): the md5 a record names can only be the stored file's,
+never the md5 of the JPEG this program makes of it (until 2026-11-26 that JPEG's md5 was compared: no stored wxgf could
+ever be proven, and each candidate cost an HEVC decode, an ffmpeg run on the PC).  Now a wxgf that is not it is only
+read; one that is it is made a JPEG once, to be handed over.
+
+(c) The layout proof (``layout_pick``, ``_layout_proof``): inside ONE ``Rec`` folder, its files named by a number N
+(``N`` the full picture, ``N_t`` the thumbnail) are the record's N-th picture (counted by pictures, or by items: both
+tried, ``_indexings``) when the folder is PROVEN to be this record's: ANOTHER picture of the same record has, at its own
+number in it, a file whose picture's md5 is that picture's ``fullmd5`` / ``thumbfullmd5``, every numbered thumbnail of
+the folder is the ``thumbsize`` of the picture its number stands for plus one constant of THUMB_OVERHEADS (what the
+file format adds alike to each), and no file of it with a known md5 is another picture's than its number's.  This
+keeps the principle: the folder is proven by an md5, as (b) proves a file; numbers and sizes then only line its files
+up with the record's own items, and a folder of another record that shares that one picture would also need as many
+pictures, the same one at the same number and every thumbnail of exactly the same size.  It is never nearness in time,
+and never order or size alone: a folder no md5 proves gives nothing.  (The other proof of a folder, a derivation rule
+naming it from the record's own ids, is ready but NOT WIRED: ``pick_by_rule``, until the probe shows one.)  The file
+handed over is file N, else ``N_t``, decoded without a key search.
+
+Not found but files that may be it are here (``diag``'s ``unproven``, ``stored``: a file of a ``Rec`` folder written
+after the record message of exactly the item's ``thumbsize`` plus one of THUMB_OVERHEADS, or a ``Rec`` folder written
+within REC_AFTER_SEC after it): the relay, the Mac tool and the draft say so instead of 「not downloaded yet」 (opening
+the record again changes nothing).
+
 Never by nearness in time, by order in a folder or by size alone, and never by ``head256md5`` /
 ``thumbhead256md5``: an md5 of the first 256 bytes only, which two screenshots of one phone can share (HINT_IDS: only
 told in ``diag``'s ``seen``, where a name carries one).  The full picture before a thumbnail (a thumbnail
@@ -38,7 +71,18 @@ its local id, server id, time) a folder or a file is named by, as written or in 
 identifiers and other long field values (a CDN address …) a name carries or is a part of.  Asked for (``survey``: the
 route's ``diag=1``): ``elsewhere``, what the account's other chats' folders hold of it (the same months,
 ELSEWHERE_FILES_MAX files at most): how many files carry one of its proof identifiers in their name or are of its size,
-and a few of them as shapes; nothing of them is decoded or ever handed over.  Never a file's own name, a wxid, a chat
+and a few of them as shapes; nothing of them is decoded or ever handed over.  2026-11-26, for the next rule: ``fallback``
+(the fallback pass: how many decoded, whether its share ran out, and each file it decoded: its shape, what came of it
+and, with ``survey`` or ``report``, decoded again to say what it is: format, bytes, whether that is ``datasize`` /
+``thumbsize``, pixels, whether its md5 or its first 256 bytes' is the item's; ``_payload_facts``); ``record`` (how many
+pictures the item's level has, its index among them and among the items); ``rec`` (the ``Rec`` folders written within
+REC_AFTER_SEC after the record message, lined up with the item or named by a derivation rule: how many files of which
+name shapes, when, and each numbered pair's sizes, the thumbnail's bytes beyond the ``thumbsize`` of the picture its
+number stands for, the full file's size over that picture's ``datasize``, whether its md5 is known to be that picture's;
+``_rec_facts``); ``layout`` (folders with numbered files seen, lined up); ``derive`` (``rules``: how many derivation
+rules were tried: md5 / sha1 / sha256 / as-is of each of the record message's ids, the item's and the first picture's
+fields, the record's own values, as written and in hex: ``derive_rules``; ``matched``: the names of the rules whose
+answer is a ``Rec`` folder's name, never a value); ``stored`` / ``unproven``.  Never a file's own name, a wxid, a chat
 id or a word.
 """
 
@@ -82,6 +126,19 @@ LITERAL_FOLDERS = frozenset({"Img", "Rec", "F", "V", "Thumb", "Image", "Video", 
 PROOF_IDS = ("fullmd5", "dataid", "thumbfullmd5")             # (a): a name carrying one of these is that picture
 HINT_IDS = ("head256md5", "thumbhead256md5")                  # an md5 of 256 bytes: looked for in names for diag only
 THUMB_IDS = frozenset({"thumbfullmd5"})
+# 2026-11-26 (the production PC: a record's three pictures stored at another size than its items say: each full file
+# about 1.85 x ``datasize``, each thumbnail exactly ``thumbsize`` + 31 bytes, in ``<month>/Rec/<16 hex>/Img/`` as
+# ``0`` ``1`` ``2`` and ``0_t`` ``1_t`` ``2_t``)
+LAYOUT_KEEP = 4                     # of DECODE_MAX: what the fallback pass leaves to the layout proof
+REC_AFTER_SEC = 300                 # a Rec folder written this soon after the record message may hold its pictures …
+CLOCK_SLACK_SEC = 60                # … (a file this much before the record message still counts as after it)
+THUMB_OVERHEADS = (0, 31)           # a thumbnail file's bytes beyond the item's ``thumbsize``: a WeChat 4 .dat (V1 /
+                                    # V2: a 15-byte head, 16 of AES padding) 31, a plain one or WeChat 3's XOR 0
+DERIVED_MIN = 12                    # a derivation rule's answer is compared with a folder's name this long or longer
+DIAG_FALLBACK_MAX = 12              # diag: the files the fallback pass decoded, told
+DIAG_REC_MAX = 6                    # diag: the Rec folders that may hold the record's pictures, told …
+DIAG_PAIRS_MAX = 12                 # … and of each, its numbered files
+DIAG_DERIVED_MAX = 4                # diag: the folders a derivation rule names, told
 MD5 = re.compile(r"^[0-9a-f]{32}$")
 _MONTH = re.compile(r"^(\d{4})-(\d{2})$")
 _HEX = re.compile(r"^[0-9a-fA-F]+$")
@@ -218,6 +275,29 @@ def _picture_of(path: Path, scan_keys: bool) -> tuple[Optional[bytes], str, bool
     return None, "", False, "unknown"
 
 
+def _stored_wxgf(path: Path) -> Optional[bytes]:
+    """The picture a WeChat 4 ``.dat`` holds AS WECHAT STORED IT when that is a wxgf (WeChat 4.1's HEVC picture) and
+    its key is known (never searched for): its bytes, else None (any other file: ``_picture_of`` tells what it is).
+    For an md5 proof: the md5 a record names can only be the stored file's, never the md5 of the JPEG this program
+    makes of it (``wxgf.to_jpeg``: another file every time the decoder changes), so a wxgf is compared as it is
+    stored and made a JPEG only once it is proven (one HEVC decode, by PyAV or an ffmpeg run, costs far more than
+    reading the file)."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    version = image_key.dat_version(raw)
+    account = image_key.account_dir_of(path) if version else None
+    if account is None:
+        return None
+    try:
+        aes, xor = image_key._keys.keys(account, need_aes=version == 2, allow_scan=False)
+        data = image_key.decode_v4(raw, aes, xor)
+    except Exception:
+        return None
+    return data if data and not media._ext_from_magic(data) and wxgf.is_wxgf(data) else None
+
+
 def _readable(f: _File, data: bytes, ext: str, plain: bool, cache_dir: Path) -> str:
     """The file to hand over: a plain picture with a picture's extension as it is, else its picture written to
     ``cache_dir`` (as src/wechat/media.py writes a decoded ``.dat``: named by its sha1)."""
@@ -232,14 +312,19 @@ def _readable(f: _File, data: bytes, ext: str, plain: bool, cache_dir: Path) -> 
 
 def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = None,
          cache_dir: Optional[Path] = None, max_bytes: int = 20 * 1024 * 1024, hints: Optional[dict] = None,
-         survey: Optional[list] = None) -> tuple:
+         survey: Optional[list] = None, record: Optional[dict] = None, report: Optional[dict] = None) -> tuple:
     """``(picture, source, diag)`` of the picture ``item`` (chat_record ``picture_item``) of a record message written
     at ``record_at`` (seconds), looked for below ``folders`` (the chat's own attach folders) only: ``picture`` the
     readable file (``source`` itself, or its picture decoded into ``cache_dir``, data/media_cache), ``source`` the file
     on WeChat's disk, ``diag`` {} — or ``(None, None, diag)`` when no file is proven to be it (see the module's
     docstring).  At most ``max_bytes``.  ``hints``: the record message's own ids (``local_id``, ``server_id``,
-    ``create_time``), for ``diag``'s ``msg`` only; ``survey``: WeChat's ``msg/attach`` folders whose other chats'
-    folders ``diag`` also looks at (``elsewhere``), None or empty: not."""
+    ``create_time``; ``chat``: the chat's id), for ``diag``'s ``msg`` and ``derive`` only; ``survey``: WeChat's
+    ``msg/attach`` folders whose other chats' folders ``diag`` also looks at (``elsewhere``), None or empty: not.
+    ``record``: the level of the record the item is in (chat_record ``record_context``: its pictures in order, the
+    item's place among them, the record's own values), for the layout proof (``layout_pick``) and ``diag``'s ``rec`` /
+    ``derive``; None: neither.  ``report``: a dict told how a file found was found (``how``, its shape, its folder's
+    layout: tools/record_picture_probe.py); with it or ``survey`` a ``diag`` also describes each file the fallback pass
+    decoded (``fallback.files``: decoded again, to say what it is)."""
     now = time.time() if now is None else float(now)
     cache = Path(cache_dir) if cache_dir is not None else media.CACHE_DIR
     record_at = float(record_at or 0) or now
@@ -260,27 +345,41 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
     tried: list = []                # (b)'s files that were not it: (which, file)
     decoded = [0, False]            # (b)'s decodes, and whether DECODE_MAX left some undecoded
     named_left = [NAMED_TRIED_MAX]  # (a)'s
+    record = record if isinstance(record, dict) and isinstance(record.get("pictures"), list) else None
+    fb = [0, False]                 # the fallback and layout passes' decodes, and whether their share ran out
+    fb_near: dict = {}              # the fallback pass's files, per which
+    fb_tried: list = []             # the fallback pass's files that were not it: (which, file)
+    fb_undecoded: collections.Counter = collections.Counter()
+    layout_seen = {"folders": 0, "lined_up": 0}
 
-    def use(f: _File, how: str, scan_keys: bool, md5: str = "") -> Optional[str]:
-        """The readable file of ``f`` (proven by its name, or by ``md5``: its picture's md5 must be that)."""
+    def use(f: _File, how: str, scan_keys: bool, md5: str = "", undecodable=None) -> Optional[str]:
+        """The readable file of ``f`` (proven by its name or the layout, or by ``md5``: its picture's md5 must be
+        that)."""
         if f.size > max_bytes:
             bad.add(f.path)
             problems[f.path] = "too-big"
             if not md5:
                 found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": "too-big"})
             return None
+        stored = _stored_wxgf(f.path) if md5 else None
+        if stored is not None:
+            # (a wxgf: proven by the md5 of the file WeChat stored; one that is not it is never made a JPEG)
+            digests[f.path] = hashlib.md5(stored).hexdigest()
+            if digests[f.path] != md5:
+                return None
         data, ext, plain, problem = _picture_of(f.path, scan_keys)
         if data is None:
             bad.add(f.path)
             problems[f.path] = problem
             if md5:
-                undecoded[problem] += 1
+                (undecoded if undecodable is None else undecodable)[problem] += 1
             else:
                 found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": problem})
             return None
-        digests[f.path] = hashlib.md5(data).hexdigest()
-        if md5 and digests[f.path] != md5:
-            return None
+        if stored is None:
+            digests[f.path] = hashlib.md5(data).hexdigest()
+            if md5 and digests[f.path] != md5:
+                return None
         if len(data) > max_bytes:
             bad.add(f.path)
             found.append({"how": how, "ext": _ext(f.name), "size": f.size, "problem": "too-big"})
@@ -310,51 +409,547 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
                 return got, f, f"name ({hit})"
         return None
 
-    def by_md5(which: str) -> Optional[tuple]:
+    def by_md5(which: str, fallback: bool = False) -> Optional[tuple]:
         """(b): the files of a size near the full picture's (``datasize``) or the thumbnail's, whose picture's md5
-        is the item's ``fullmd5`` / ``thumbfullmd5``."""
+        is the item's ``fullmd5`` / ``thumbfullmd5``.  ``fallback`` (the item states the size and no file near it
+        was it): the files of a 「Rec」 folder instead, as when it states none, the ones named as that kind
+        (``_t``: a thumbnail) first, within DECODE_MAX - LAYOUT_KEEP decodes in all."""
         size = int(item.get("thumbsize" if which == "thumb" else "datasize") or 0)
         md5 = str(ids.get("thumbfullmd5" if which == "thumb" else "fullmd5") or "")
         if not MD5.match(md5):
             return None
-        if size > 0:
+        if size > 0 and not fallback:
             fits = [f for f in scan.files if size - SIZE_BELOW <= f.size <= size + SIZE_ABOVE and f.path not in bad
                     and digests.get(f.path, md5) == md5]
             fits.sort(key=lambda f: (abs(f.size - size), abs(f.mtime - record_at), f.name))
         else:
-            # the record does not say how big it is: the files of a 「Rec」 folder, the ones written nearest to the
-            # record message or to now (a record's pictures may be written only when it is opened) first
-            fits = [f for f in scan.files if any(part.lower() == REC_FOLDER for part in f.folders)
+            # the record does not say how big it is (or WeChat stored it at another size): the files of a 「Rec」
+            # folder, the ones written nearest to the record message or to now (a record's pictures may be written
+            # only when it is opened) first
+            fits = [f for f in scan.files if _in_rec(f)
                     and media.MIN_MEDIA_BYTES <= f.size <= max_bytes and f.path not in bad
                     and digests.get(f.path, md5) == md5]
-            fits.sort(key=lambda f: (min(abs(f.mtime - record_at), abs(f.mtime - now)), f.name))
-        near[which] = len(fits)
+            if fallback:
+                fits.sort(key=lambda f: ((_stem(f.name)[1] == "_t") != (which == "thumb"),
+                                         min(abs(f.mtime - record_at), abs(f.mtime - now)), f.name))
+            else:
+                fits.sort(key=lambda f: (min(abs(f.mtime - record_at), abs(f.mtime - now)), f.name))
+        (fb_near if fallback else near)[which] = len(fits)
         for f in fits:
-            if decoded[0] >= DECODE_MAX:
-                decoded[1] = True
-                break
-            decoded[0] += 1
-            got = use(f, f"md5:{which}", scan_keys=False, md5=md5)
+            if fallback:
+                if decoded[0] + fb[0] >= DECODE_MAX - LAYOUT_KEEP:
+                    fb[1] = True
+                    break
+                fb[0] += 1
+            else:
+                if decoded[0] >= DECODE_MAX:
+                    decoded[1] = True
+                    break
+                decoded[0] += 1
+            got = use(f, f"md5:{which}", scan_keys=False, md5=md5, undecodable=fb_undecoded if fallback else None)
             if got:
-                return got, f, f"md5 ({which})"
-            tried.append((which, f))
+                return got, f, f"md5 ({which}{', another size' if fallback else ''})"
+            (fb_tried if fallback else tried).append((which, f))
         return None
 
-    for attempt in (lambda: by_name(False), lambda: by_md5("full"), lambda: by_name(True), lambda: by_md5("thumb")):
+    def digest(f: _File) -> Optional[str]:
+        """The md5 of ``f``'s picture for the layout proof: known already, else decoded (within DECODE_MAX)."""
+        if f.path in digests:
+            return digests[f.path]
+        if f.path in bad or not media.MIN_MEDIA_BYTES <= f.size <= max_bytes:
+            return None
+        if decoded[0] + fb[0] >= DECODE_MAX:
+            fb[1] = True
+            return None
+        fb[0] += 1
+        stored = _stored_wxgf(f.path)
+        if stored is not None:                      # (a wxgf: the md5 of the file as stored, never of our JPEG of it)
+            digests[f.path] = hashlib.md5(stored).hexdigest()
+            return digests[f.path]
+        data, _, _, problem = _picture_of(f.path, False)
+        if data is None:
+            bad.add(f.path)
+            problems[f.path] = problem
+            fb_undecoded[problem] += 1
+            return None
+        digests[f.path] = hashlib.md5(data).hexdigest()
+        return digests[f.path]
+
+    def by_layout() -> Optional[tuple]:
+        """The layout proof (``layout_pick``, the module's docstring): inside a 「Rec」 folder where ANOTHER picture
+        of the same record is proven by its md5 at its own number and every numbered thumbnail is its item's
+        ``thumbsize`` plus one constant, file N is the N-th picture."""
+        if record is None or len(record["pictures"]) < 2:
+            return None
+        index = record.get("index")
+        for _, files in _rec_groups(scan.files, record_at):
+            numbered = _numbered(files)
+            if not numbered:
+                continue
+            layout_seen["folders"] += 1
+            for kind, slots in _indexings(record):
+                if index not in slots:
+                    continue
+                n = slots.index(index)
+                pick = layout_pick(files, _slot_sizes(record, slots), n)
+                if pick is None:
+                    continue
+                layout_seen["lined_up"] += 1
+                proof = _layout_proof(numbered, slots, record["pictures"], index, digest, digests)
+                if proof is None:
+                    continue
+                for f in [pick[0]] + ([numbered[n]["thumb"]] if pick[1] == "full" else []):
+                    if decoded[0] + fb[0] >= DECODE_MAX:
+                        fb[1] = True
+                        return None
+                    fb[0] += 1
+                    got = use(f, f"layout:{kind}", scan_keys=False)
+                    if got:
+                        return got, f, f"layout ({kind}: picture {proof + 1} of the record proven by its md5)"
+                return None                         # (proven, not usable: told in ``found``)
+        return None
+
+    attempts = [lambda: by_name(False), lambda: by_md5("full"), lambda: by_name(True), lambda: by_md5("thumb")]
+    # (only when everything above found nothing, so whatever it finds is found as before and at the same cost)
+    if int(item.get("datasize") or 0) > 0:
+        attempts.append(lambda: by_md5("full", fallback=True))
+    if int(item.get("thumbsize") or 0) > 0:
+        attempts.append(lambda: by_md5("thumb", fallback=True))
+    attempts.append(by_layout)
+    for attempt in attempts:
         got = attempt()
         if got:
             picture, f, how = got
             logger.debug("读聊天: the picture of a 聊天记录 is a file proven by its %s (%d file(s) looked at, %d "
-                         "decoded)", how, len(scan.files), decoded[0])
+                         "decoded)", how, len(scan.files), decoded[0] + fb[0])
+            if report is not None:
+                report.update(_found_report(scan, f, how, record, item, hints, record_at, record_m, digests))
             return picture, str(f.path), {}
     diag = _diag(scan, item, told, record_at, now, record_m, found, undecoded, decoded, near)
     diag["near"] = [{"which": which, **_told(f, record_at, record_m),
                      "got": "other-md5" if f.path in digests else problems.get(f.path, "?")}
                     for which, f in tried[:DIAG_NEAR_MAX]]
     diag["msg"] = _hints_seen(scan, hints)
+    explain = bool(survey) or report is not None
+    diag["fallback"] = {"decoded": fb[0], "cap_hit": fb[1], "near": fb_near, "undecoded": dict(fb_undecoded),
+                        "files": [{"which": which, **_told(f, record_at, record_m),
+                                   "got": "other-md5" if f.path in digests else problems.get(f.path, "?"),
+                                   **(_payload_facts(f.path, ids, item) if explain else {})}
+                                  for which, f in fb_tried[:DIAG_FALLBACK_MAX]]}
+    diag["layout"] = dict(layout_seen)
+    diag.update(_layout_diag(scan, item, record, hints, record_at, record_m, digests))
     if survey:
         diag["elsewhere"] = _elsewhere(survey, folders, months, told, item, record_at, record_m)
     return None, None, diag
+
+
+# ── the layout of a record's 「Rec」 folder (2026-11-26) ─────────────────────────────────────────────────────────────
+
+def _in_rec(f: _File) -> bool:
+    """Is ``f`` below a 「Rec」 folder (REC_FOLDER, any case)?"""
+    return any(part.lower() == REC_FOLDER for part in f.folders)
+
+
+def _rec_name(parts: tuple) -> str:
+    """The name of the folder right below a 「Rec」 folder in ``parts`` ("" when none)."""
+    for k, part in enumerate(parts[:-1]):
+        if part.lower() == REC_FOLDER:
+            return parts[k + 1]
+    return ""
+
+
+def _rec_groups(files: list, record_at: float) -> list:
+    """``[(folders, [files])]``: the files below 「Rec」 folders, per folder, the one with a file written nearest to
+    the record message first."""
+    groups: dict = {}
+    for f in files:
+        if _in_rec(f):
+            groups.setdefault(f.folders, []).append(f)
+    return sorted(groups.items(), key=lambda kv: (min(abs(f.mtime - record_at) for f in kv[1]), kv[0]))
+
+
+def _numbered(files: list) -> dict:
+    """``{N: {"full": file, "thumb": file}}`` of the files of ONE folder named by a number (at most SHORT_NUMBER
+    digits, any extension or none) and that number with WeChat's ``_t`` (a thumbnail).  {} when a number names two
+    files of one kind (a folder no layout can be read from)."""
+    out: dict = {}
+    for f in files:
+        _, end, bare = _stem(f.name)
+        if not (bare.isascii() and bare.isdigit() and len(bare) <= SHORT_NUMBER) or end not in ("", "_t"):
+            continue
+        part = "thumb" if end == "_t" else "full"
+        pair = out.setdefault(int(bare), {})
+        if part in pair:
+            return {}
+        pair[part] = f
+    return out
+
+
+def _indexings(record: dict) -> list:
+    """The ways a folder's numbers may count the record's pictures: ``[(kind, slots)]``, ``slots[N]`` the picture
+    (its index in ``record["pictures"]``) number N stands for, None for no picture: ``picture`` (N-th picture) and,
+    when the level holds other items too, ``position`` (N-th item)."""
+    count = len(record.get("pictures") or [])
+    by_picture = list(range(count))
+    out = [("picture", by_picture)]
+    positions = record.get("positions") or []
+    if len(positions) == count and positions != by_picture and all(isinstance(p, int) and p >= 0 for p in positions):
+        slots: list = [None] * max(int(record.get("items") or 0), max(positions) + 1)
+        for k, p in enumerate(positions):
+            slots[p] = k
+        out.append(("position", slots))
+    return out
+
+
+def _slot_sizes(record: dict, slots: list) -> list:
+    """``layout_pick``'s ``sizes``: the ``thumbsize`` of the picture each number stands for (0: none, or unknown)."""
+    pictures = record.get("pictures") or []
+    return [int(pictures[k].get("thumbsize") or 0) if k is not None else 0 for k in slots]
+
+
+def layout_pick(files: list, sizes: list, n: int) -> Optional[tuple]:
+    """The structural rule, inside ONE folder ALREADY PROVEN to be the record's (``files``: its files; see the module's
+    docstring for the proofs): ``(file, "full" | "thumb", offset)`` of the picture number ``n`` stands for.  ``sizes``:
+    the ``thumbsize`` of the record's picture each number stands for (0 where none is, or it states none), in the
+    indexing tried (``_indexings``).  Only when every numbered thumbnail ``N_t`` of the folder (``_numbered``) is the
+    ``thumbsize`` at its number plus ONE constant of THUMB_OVERHEADS (the folder's ``offset``: what WeChat's file adds
+    to every thumbnail of a folder alike), no numbered file stands where no picture with a ``thumbsize`` is, and ``n``
+    has its own ``n_t`` so checked: then file ``n`` (the full picture), else ``n_t``.  None otherwise.  On its own it
+    proves nothing: sizes and order line a folder's files up with the record's pictures; only a folder proven by an md5
+    (or, unwired, by a derivation rule: ``pick_by_rule``) makes file ``n`` the picture."""
+    numbered = _numbered(files)
+    if n is None or n not in numbered or "thumb" not in numbered[n]:
+        return None
+    offset = None
+    for number, pair in numbered.items():
+        if number >= len(sizes) or not sizes[number]:
+            return None
+        if "thumb" not in pair:
+            continue
+        extra = pair["thumb"].size - sizes[number]
+        if extra not in THUMB_OVERHEADS or (offset is not None and extra != offset):
+            return None
+        offset = extra
+    pair = numbered[n]
+    return (pair["full"], "full", offset) if "full" in pair else (pair["thumb"], "thumb", offset)
+
+
+def _md5s(picture: dict) -> dict:
+    """A picture item's md5s that prove a file: ``{"full": fullmd5, "thumb": thumbfullmd5}``, the valid ones."""
+    ids = picture.get("ids") if isinstance(picture.get("ids"), dict) else {}
+    return {part: str(ids.get(field) or "") for part, field in (("full", "fullmd5"), ("thumb", "thumbfullmd5"))
+            if MD5.match(str(ids.get(field) or ""))}
+
+
+def _layout_proof(numbered: dict, slots: list, pictures: list, index: int, digest, digests: dict) -> Optional[int]:
+    """The proof that a lined-up folder (``layout_pick``) is this record's: the index of ANOTHER picture (not
+    ``index``) whose own file in it, at its own number (``N`` for the full picture, ``N_t`` for the thumbnail), has
+    that picture's md5 (``digest``: known, else decoded); None when none has, or when a file of the folder whose md5
+    is known is another picture's than the one its number stands for (it is no folder of this record's layout)."""
+    proof = None
+    for number in sorted(numbered):
+        k = slots[number] if number < len(slots) else None
+        if k is None or k == index:
+            continue
+        wanted = _md5s(pictures[k])
+        for part in ("full", "thumb"):
+            f = numbered[number].get(part)
+            if f is not None and part in wanted and digest(f) == wanted[part]:
+                proof = k
+                break
+        if proof is not None:
+            break
+    if proof is None:
+        return None
+    owners: dict = {}
+    for k, picture in enumerate(pictures):
+        for value in _md5s(picture).values():
+            owners.setdefault(value, set()).add(k)
+    for number, pair in numbered.items():
+        here = slots[number] if number < len(slots) else None
+        for f in pair.values():
+            known = digests.get(f.path)
+            if known in owners and here not in owners[known]:
+                return None
+    return proof
+
+
+# ── how a 「Rec」 folder's name may be derived (2026-11-26, diag only; ``pick_by_rule`` is not wired) ────────────────
+
+_DIGITS = re.compile(r"^-?[0-9]{1,25}$")
+_HASHES = ("md5", "sha1", "sha256")
+
+
+def _clean_name(name) -> str:
+    return re.sub(r"[^0-9A-Za-z_@.]", "", str(name or ""))[:40]
+
+
+def derive_sources(item: dict, record: Optional[dict], hints: Optional[dict]) -> dict:
+    """The values a 「Rec」 folder's name might be derived from, by name (``msg.server_id``, ``item.fromnewmsgid``,
+    ``pic1.messageuuid``, ``rec.favcreatetime``, ``chat+msg.server_id`` …): the record message's ids (``hints``), the
+    item's fields and identifiers, the first picture's of its level, the record's own values (``record["ids"]``), and
+    the chat's id joined to each message id.  Never told: only hashed (``derive_rules``)."""
+    out: dict = {}
+
+    def put(name: str, value) -> None:
+        value = str(value if value is not None else "").strip()
+        if value and not _HELD.match(value) and name not in out:
+            out[name] = value
+
+    hints = hints if isinstance(hints, dict) else {}
+    for key in ("local_id", "server_id", "create_time"):
+        put(f"msg.{key}", hints.get(key))
+    for name, value in (item.get("fields") or {}).items():
+        put(f"item.{_clean_name(name)}", value)
+    for name, value in (item.get("ids") or {}).items():
+        put(f"item.{_clean_name(name)}", value)
+    if record:
+        first = (record.get("pictures") or [None])[0]
+        if isinstance(first, dict):
+            for name, value in (first.get("fields") or {}).items():
+                put(f"pic1.{_clean_name(name)}", value)
+        for name, value in (record.get("ids") or {}).items():
+            put(_clean_name(name), value)
+    chat = str(hints.get("chat") or "").strip()
+    if chat:
+        for key in ("local_id", "server_id", "create_time"):
+            if out.get(f"msg.{key}"):
+                put(f"chat+msg.{key}", chat + out[f"msg.{key}"])
+                put(f"chat_msg.{key}", chat + "_" + out[f"msg.{key}"])
+    return out
+
+
+def _forms(value: str) -> dict:
+    """A value as it is written (``dec`` for a number) and, a whole number, in hex (``hex``) and as WeChat's 64-bit
+    id in 16 hex digits (``hex64``: two's complement)."""
+    forms = {"": value}
+    if _DIGITS.match(value):
+        number = int(value)
+        forms[":hex"] = format(number, "x") if number >= 0 else format(number & 0xFFFFFFFFFFFFFFFF, "x")
+        forms[":hex64"] = format(number & 0xFFFFFFFFFFFFFFFF, "016x")
+    return forms
+
+
+def derive_rules(sources: dict) -> dict:
+    """``{answer: [rule names]}``: each source value (``derive_sources``), in each of its forms (``_forms``), as it is
+    and as the first / middle / last 16 hex digits of its md5, sha1 and sha256 (``md5[8:24]`` the 「16 位 md5」), lower
+    case; only answers of DERIVED_MIN characters or more (a shorter folder name could match by accident).  A rule's
+    name says which (``md5[:16](msg.server_id:hex)``), never a value."""
+    out: dict = {}
+    for source, value in sources.items():
+        for form, text in _forms(value).items():
+            answers = {"as-is": text.lower()}
+            data = text.encode("utf-8")
+            for algo in _HASHES:
+                digest = hashlib.new(algo, data).hexdigest()
+                answers[f"{algo}[:16]"], answers[f"{algo}[-16:]"] = digest[:16], digest[-16:]
+            answers["md5[8:24]"] = hashlib.md5(data).hexdigest()[8:24]
+            for how, answer in answers.items():
+                if len(answer) >= DERIVED_MIN:
+                    out.setdefault(answer, []).append(f"{how}({source}{form})")
+    return out
+
+
+def rules_count(sources: dict) -> int:
+    """How many rules ``derive_rules`` tries over ``sources`` (an answer too short to compare counts too)."""
+    return sum(len(_forms(value)) * (2 + 2 * len(_HASHES)) for value in sources.values())
+
+
+def derive(rule: str, sources: dict) -> str:
+    """The answer of the rule named ``rule`` (as ``derive_rules`` names it) over ``sources``, "" when it gives none."""
+    for answer, names in derive_rules(sources).items():
+        if rule in names:
+            return answer
+    return ""
+
+
+def pick_by_rule(files: list, item: dict, record: dict, hints: Optional[dict], rule: str) -> Optional[tuple]:
+    """NOT WIRED (2026-11-26): the structural rule in the folder a derivation rule names.  ``files``: the files
+    looked at (``_Scan.files``); ``rule``: a rule's name, once the probe (tools/record_picture_probe.py) has shown
+    WeChat names a record's 「Rec」 folder so.  The one 「Rec」 folder whose name is that rule's answer over this
+    record's own values (``derive``: 64 bits of an md5 or an id: no other record's folder has that name) is this
+    record's; inside it ``layout_pick`` gives the picture's file (``(file, "full" | "thumb", offset)``), under the one
+    indexing (``_indexings``) its sizes line up with.  None when no folder with numbered files or several are named
+    so, or none or both indexings line up.  To wire it: try it in ``find`` after ``by_layout``, with the rule as a
+    constant, and say so in the module's docstring."""
+    answer = derive(rule, derive_sources(item, record, hints))
+    if not answer or not record or not isinstance(record.get("pictures"), list):
+        return None
+    groups = [(parts, fs) for parts, fs in _rec_groups(files, 0)
+              if _rec_name(parts).lower() == answer and _numbered(fs)]
+    if len(groups) != 1:
+        return None
+    picks = []
+    for _, slots in _indexings(record):
+        if record.get("index") in slots:
+            pick = layout_pick(groups[0][1], _slot_sizes(record, slots), slots.index(record.get("index")))
+            if pick is not None:
+                picks.append(pick)
+    return picks[0] if len(picks) == 1 else None
+
+
+# ── what diag (and the probe's report) says of the layout ───────────────────────────────────────────────────────
+
+def _payload_facts(path: Path, ids: dict, item: dict) -> dict:
+    """What a decoded file is (diag's ``fallback.files``; decoded again, no key ever searched for): ``fmt`` its
+    picture's format as stored (jpg / png / gif / webp / bmp / wxgf / other), ``bytes`` its length, ``is`` whether that
+    is the item's ``datasize`` / ``thumbsize`` (else ""), ``px`` its pixel size when cheaply known, ``md5`` whether its
+    md5 is the item's ``fullmd5`` / ``thumbfullmd5`` (else ``other``), ``head256`` whether the md5 of its first 256
+    bytes is the item's ``head256md5`` / ``thumbhead256md5`` (None: the item has neither).  {} when it cannot be read."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return {}
+    data = raw
+    version = image_key.dat_version(raw)
+    if version:
+        account = image_key.account_dir_of(path)
+        data = None
+        if account is not None:
+            try:
+                aes, xor = image_key._keys.keys(account, need_aes=version == 2, allow_scan=False)
+                data = image_key.decode_v4(raw, aes, xor)
+            except Exception:
+                data = None
+    elif not media._ext_from_magic(raw):
+        key = media._infer_xor_key(raw)
+        data = bytes(b ^ key for b in raw) if key is not None else None
+    if not data:
+        return {}
+    fmt = media._ext_from_magic(data) or ("wxgf" if data.startswith(b"wxgf") else "other")
+    sizes = {int(item.get("datasize") or 0): "datasize", int(item.get("thumbsize") or 0): "thumbsize"}
+    digest = hashlib.md5(data).hexdigest()
+    md5 = next((name for name in ("fullmd5", "thumbfullmd5") if ids.get(name) == digest), "other")
+    heads = [ids.get(name) for name in HINT_IDS if MD5.match(str(ids.get(name) or ""))]
+    out = {"fmt": fmt, "bytes": len(data), "is": sizes.get(len(data), "") if len(data) else "", "px": None,
+           "md5": md5, "head256": (hashlib.md5(data[:256]).hexdigest() in heads) if heads else None}
+    if fmt in ("jpg", "png", "gif", "webp", "bmp"):
+        try:
+            import io
+
+            from PIL import Image
+            with Image.open(io.BytesIO(data)) as picture:
+                out["px"] = f"{picture.width}x{picture.height}"
+        except Exception:
+            pass
+    return out
+
+
+def _rec_facts(parts: tuple, files: list, record: Optional[dict], item: dict, record_at: float, record_m: int,
+               digests: dict, rules: dict) -> dict:
+    """One 「Rec」 folder as diag tells it (shapes and sizes only): its shape, how many files and of which name shapes
+    (``#n`` a number, ``#n_t`` one with ``_t``), when they were written (seconds from the record message), each
+    numbered pair (``N``, ``N_t``: their sizes, the thumbnail's bytes beyond the ``thumbsize`` of the picture number
+    N stands for counted by pictures ``t_off`` and by items ``t_off_item``, the full file's size over that picture's
+    ``datasize`` ``ratio``, whether the full file's md5 is known to be that picture's ``md5``: ``item`` / ``another``
+    (another picture's of the record) / ``no`` / None not decoded), the indexings this item lines up in
+    (``layout_pick``) and the derivation rules naming it."""
+    numbered = _numbered(files)
+    pictures = (record or {}).get("pictures") or []
+    kinds = dict(_indexings(record)) if record else {}
+    owners: dict = {}
+    for k, picture in enumerate(pictures):
+        for value in _md5s(picture).values():
+            owners.setdefault(value, set()).add(k)
+    names: collections.Counter = collections.Counter()
+    for f in files:
+        _, end, bare = _stem(f.name)
+        names[("#n" if bare.isascii() and bare.isdigit() and len(bare) <= SHORT_NUMBER else shape(bare)) + end] += 1
+    rows = []
+    for number in sorted(numbered)[:DIAG_PAIRS_MAX]:
+        pair = numbered[number]
+        full, thumb = pair.get("full"), pair.get("thumb")
+        row = {"n": number, "size": full.size if full else None, "t": thumb.size if thumb else None}
+        for key, kind in (("t_off", "picture"), ("t_off_item", "position")):
+            slots = kinds.get(kind)
+            if slots is None:
+                continue
+            k = slots[number] if number < len(slots) else None
+            thumbsize = int(pictures[k].get("thumbsize") or 0) if k is not None else 0
+            row[key] = thumb.size - thumbsize if thumb and thumbsize else None
+            if kind == "picture":
+                datasize = int(pictures[k].get("datasize") or 0) if k is not None else 0
+                row["ratio"] = round(full.size / datasize, 3) if full and datasize else None
+                known = digests.get(full.path) if full else None
+                row["md5"] = (None if not known else "item" if k is not None and k in owners.get(known, ())
+                              else "another" if known in owners else "no")
+        rows.append(row)
+    lined = []
+    if record and record.get("index") is not None:
+        for kind, slots in _indexings(record):
+            if record["index"] in slots and layout_pick(files, _slot_sizes(record, slots),
+                                                        slots.index(record["index"])) is not None:
+                lined.append(kind)
+    times = [f.mtime - record_at for f in files]
+    return {"in": _where(parts, record_m), "files": len(files), "names": dict(names.most_common(DIAG_EXTS_MAX)),
+            "dt": [int(min(times)), int(max(times))], "pairs": rows, "pairs_n": len(numbered),
+            "lined_up": lined, "derived": sorted(rules.get(_rec_name(parts).lower(), []))[:DIAG_DERIVED_MAX]}
+
+
+def _stored(scan_files: list, item: dict, record_at: float) -> list:
+    """Why a picture not proven may still be on this PC (diag's ``stored``; ``unproven``: any): ``thumb-size`` a file
+    of a 「Rec」 folder written after the record message is the item's ``thumbsize`` plus one of THUMB_OVERHEADS (its
+    thumbnail, by its exact size); ``rec-after`` a 「Rec」 folder had files written within REC_AFTER_SEC after the
+    record message (WeChat wrote a record's pictures then)."""
+    thumbsize = int(item.get("thumbsize") or 0)
+    after = [f for f in scan_files if _in_rec(f) and f.mtime >= record_at - CLOCK_SLACK_SEC]
+    out = []
+    if thumbsize > 0 and any(f.size - thumbsize in THUMB_OVERHEADS for f in after):
+        out.append("thumb-size")
+    if any(f.mtime <= record_at + REC_AFTER_SEC for f in after):
+        out.append("rec-after")
+    return out
+
+
+def _layout_diag(scan: _Scan, item: dict, record: Optional[dict], hints: Optional[dict], record_at: float,
+                 record_m: int, digests: dict) -> dict:
+    """diag's ``stored`` / ``unproven``, ``record`` (the item's place: how many pictures its level has, its index
+    among them and among the items), ``rec`` (the 「Rec」 folders written within REC_AFTER_SEC after the record message,
+    or lined up with this item, or named by a derivation rule: ``_rec_facts``, the nearest DIAG_REC_MAX) and ``derive``
+    (``rules`` tried, the folders a rule names: ``matched``)."""
+    stored = _stored(scan.files, item, record_at)
+    out: dict = {"stored": stored, "unproven": bool(stored)}
+    if record:
+        index = record.get("index")
+        positions = record.get("positions") or []
+        out["record"] = {"pictures": len(record["pictures"]), "index": index, "items": record.get("items"),
+                         "position": positions[index] if isinstance(index, int) and index < len(positions) else None}
+    sources = derive_sources(item, record, hints)
+    rules = derive_rules(sources)
+    rows, matched = [], []
+    for parts, files in _rec_groups(scan.files, record_at):
+        facts = _rec_facts(parts, files, record, item, record_at, record_m, digests, rules)
+        soon = any(record_at - CLOCK_SLACK_SEC <= f.mtime <= record_at + REC_AFTER_SEC for f in files)
+        if soon or facts["lined_up"] or facts["derived"]:
+            rows.append(facts)
+        for rule in facts["derived"]:
+            matched.append({"rule": rule, "in": facts["in"], "dt": facts["dt"][0], "files": facts["files"]})
+    out["rec"] = rows[:DIAG_REC_MAX]
+    out["derive"] = {"rules": rules_count(sources), "matched": matched[:DIAG_DERIVED_MAX]}
+    return out
+
+
+def _found_report(scan: _Scan, f: _File, how: str, record: Optional[dict], item: dict, hints: Optional[dict],
+                  record_at: float, record_m: int, digests: dict) -> dict:
+    """``find``'s ``report`` of a file found: ``how``, the file's shape (``_told``), its number when it is named by
+    one (``n``, ``thumb``), the item's place (``record``) and, below a 「Rec」 folder, that folder's ``_rec_facts``
+    (``folder``) and the derivation rules tried (``rules``)."""
+    _, end, bare = _stem(f.name)
+    out = {"how": how, **_told(f, record_at, record_m),
+           "n": int(bare) if bare.isascii() and bare.isdigit() and len(bare) <= SHORT_NUMBER else None,
+           "thumb": end == "_t"}
+    if record:
+        index = record.get("index")
+        positions = record.get("positions") or []
+        out["record"] = {"pictures": len(record["pictures"]), "index": index, "items": record.get("items"),
+                         "position": positions[index] if isinstance(index, int) and index < len(positions) else None}
+    if _in_rec(f):
+        sources = derive_sources(item, record, hints)
+        files = [g for g in scan.files if g.folders == f.folders]
+        out["folder"] = _rec_facts(f.folders, files, record, item, record_at, record_m, digests,
+                                   derive_rules(sources))
+        out["rules"] = rules_count(sources)
+    return out
 
 
 def _told(f: _File, record_at: float, record_m: int) -> dict:

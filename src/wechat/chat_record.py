@@ -451,3 +451,57 @@ def picture_item(appmsg: Optional[ET.Element], place: str) -> Optional[dict]:
     except Exception:
         logger.debug("A picture of a forwarded 聊天记录 could not be read", exc_info=True)
         return None
+
+
+CONTEXT_VALUES_MAX = 60              # ``record_context``'s ``ids``: at most this many values …
+CONTEXT_VALUE_CHARS = 400            # … each at most this long (record_pictures only hashes them, never tells one)
+
+
+def _leaves(node: Optional[ET.Element], prefix: str, out: dict, skip=frozenset()) -> None:
+    """``out[prefix + tag]`` (``prefix + "@" + attribute``) = the value of each attribute and childless child of
+    ``node`` written with a value (the first of a tag), at most CONTEXT_VALUES_MAX in ``out``."""
+    if node is None:
+        return
+    pairs = [("@" + str(name), value) for name, value in node.attrib.items()]
+    pairs += [(str(child.tag or ""), child.text) for child in node if not len(child) and child.tag not in skip]
+    for name, value in pairs:
+        value = str(value or "").strip()
+        if value and name and prefix + name not in out and len(out) < CONTEXT_VALUES_MAX:
+            out[prefix + name] = value[:CONTEXT_VALUE_CHARS]
+
+
+def record_context(appmsg: Optional[ET.Element], place: str) -> Optional[dict]:
+    """读聊天 (2026-11-26, src/wechat/record_pictures.py's layout facts and rule): the level of a forwarded 聊天记录 that
+    the picture at ``place`` (``picture_item``'s) is in::
+
+        {"pictures": [picture_item's answer of each picture item of that level, in order],
+         "index": this picture's place among them (0-based),
+         "positions": each picture's place among that level's dataitems (0-based), "items": how many dataitems it has,
+         "ids": {"appmsg.<tag>" | "rec.<tag>" | "holder.<tag>": value}}
+
+    ``ids``: the record's own values, for record_pictures to test whether a folder's name is derived from one (only
+    hashed there, never told): the appmsg's (its ``<recorditem>`` and ``<des>`` aside), the level's ``<recordinfo>``'s
+    (its ``<datalist>`` aside) and, a record deep, the item holding that level's (``holder``).  Counted as
+    ``picture_item`` counts; None where it gives None.  Never raises."""
+    try:
+        place = str(place or "").strip()
+        if picture_item(appmsg, place) is None:
+            return None
+        info = _recordinfo(appmsg)
+        ids: dict = {}
+        _leaves(appmsg, "appmsg.", ids, skip=frozenset({"recorditem", "des"}))
+        holder = None
+        steps = [int(step) for step in place.split(".")]
+        for number in steps[:-1]:
+            holder = _dataitems(info)[number - 1]
+            info = _nested_info(holder)
+        _leaves(info, "rec.", ids, skip=frozenset({"datalist"}))
+        _leaves(holder, "holder.", ids, skip=UNTOLD_TAGS)
+        nodes = _dataitems(info)[:WHOLE_ITEMS]
+        dataids = _all_dataids(_recordinfo(appmsg))
+        positions = [n for n, node in enumerate(nodes) if str(node.get("datatype") or "").strip() == PICTURE]
+        return {"pictures": [_picture_ids(nodes[n], dataids) for n in positions],
+                "index": positions.index(steps[-1] - 1), "positions": positions, "items": len(nodes), "ids": ids}
+    except Exception:
+        logger.debug("The level of a picture of a forwarded 聊天记录 could not be read", exc_info=True)
+        return None

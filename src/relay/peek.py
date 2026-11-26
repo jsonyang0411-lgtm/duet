@@ -26,8 +26,11 @@ never a name or a word.
 
 A picture inside a forwarded 聊天记录 (2026-11-16, ``item``): the reader's ``record_picture`` hands over only a file
 proven to be that picture (src/wechat/record_pictures.py); when none is, the 404 says so (``absent``: its file is not on
-this PC, most likely not downloaded yet) and carries ``diag``, the shapes of what was looked at (no file's name, no id,
-no word), for the next rule to be designed from.
+this PC, most likely not downloaded yet: ABSENT_WHY) and carries ``diag``, the shapes of what was looked at (no file's
+name, no id, no word), for the next rule to be designed from.  2026-11-26: when files that may be it ARE on this PC
+(the diag's ``unproven``: its thumbnail's exact size, or a 「Rec」 folder written just after the record came) and none
+is proven, the 404 has ``unproven`` instead of ``absent`` and UNPROVEN_WHY (opening the record again changes nothing:
+send the picture on as a picture message).
 """
 
 from __future__ import annotations
@@ -63,6 +66,10 @@ UNREADABLE = {"error": "unreadable", "why": "Windows 上的机器人现在读不
 ITEM = re.compile(r"^[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,2}$")
 ABSENT_WHY = ("聊天记录里的这张图片在 Windows 上没找到（多半是还没下载）：在电脑微信里打开这份聊天记录、点开这张图片，"
               "再读一次")
+# 2026-11-26: files that may be it are on this PC (record_pictures' ``unproven``), none proven to be it: opening the
+# record again changes nothing
+UNPROVEN_WHY = ("聊天记录里的这张图片在 Windows 上有文件，可是认不准是不是它（微信存的大小和记录里写的不一样）：不用再去点开；"
+                "现在就要用的话，请把这张图片单独当图片消息发过来")
 
 
 @dataclass(frozen=True)
@@ -236,12 +243,17 @@ class ChatPeek:
             return 404, {"error": "not found", "why": "聊天记录里的这张图片超过 20 MB"}, None
         if not isinstance(diag, dict):
             return 404, {"error": "not found", "why": f"这条消息里没有这张图片（不是聊天记录，或者它的第 {item} 条不是图片）"}, None
-        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, picture %s of the 聊天记录 in message %s… is not on this PC "
+        unproven = diag.get("unproven") is True and not diag.get("found")
+        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, picture %s of the 聊天记录 in message %s… is %s "
                     "(%s file(s) looked at, %s decoded) for %s", chat[:8], item, message_id[:12],
+                    "none of the files that may be it on this PC" if unproven else "not on this PC",
                     diag.get("scanned", "?"), diag.get("decoded", "?"), client or "?")
         if diag.get("found"):
             return 404, {"error": "not found", "why": "聊天记录里的这张图片在 Windows 上找到了，可是读不出来（详见 --diag）",
                          "diag": diag}, None
+        if unproven:
+            # (no ``absent``: an older Mac tool prints this why under the picture instead of 「open it again」)
+            return 404, {"error": "not found", "unproven": True, "why": UNPROVEN_WHY, "diag": diag}, None
         return 404, {"error": "not found", "absent": True, "why": ABSENT_WHY, "diag": diag}, None
 
     # ── helpers ──────────────────────────────────────────────────────────

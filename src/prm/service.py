@@ -2633,7 +2633,8 @@ class PrmService:
                       budget: Optional[picture_text.Budget] = None) -> str:
         """PRM_PICTURE_TEXT: what the pictures inside a forwarded 聊天记录 say, as lines after the record's line
         (``picture_text.record_notes``: each 「\\n（聊天记录里第 N 条的图，图里的字：…）」, or 「…这台电脑上还没有，读不了」 when
-        WeChat has not downloaded it yet), their words masked (``_picture_mask``).  The backend finds a picture's file
+        WeChat has not downloaded it yet, 「…这台电脑上有文件，可是认不准是哪个，读不了」 when files that may be it are here
+        but none proven), their words masked (``_picture_mask``).  The backend finds a picture's file
         (``WcdbBackend.record_picture``: only a file proven to be that picture); the pictures are never the job's
         attachments.  The same record (chat, message id) is looked at once: ``_group_message`` and ``_take`` both ask.
         "" when off, for any other message, a record of which only the preview was read, or a backend without
@@ -2659,7 +2660,7 @@ class PrmService:
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", chat[:8], exc_info=True)
                 return None, False
-            return path, not path and diag is not None
+            return path, picture_text.absence(path, diag)
 
         notes = picture_text.record_notes(record.get("items") or [], find, lambda path: reader.read(path, budget),
                                           lambda words: self._picture_mask(party["id"], words, hidden, now))
@@ -2678,7 +2679,8 @@ class PrmService:
 
     def _record_find(self, look: Callable, chat: str, message_id: str, place: str, now: float) -> tuple:
         """``(path, absent)`` of the picture at ``place`` of the 聊天记录 ``message_id`` of ``chat`` (the backend's
-        ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here), the answer
+        ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here, or
+        picture_text.UNPROVEN: files that may be it are here, none proven: ``picture_text.absence``), the answer
         kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  Never raises."""
         key = (str(chat), str(message_id), str(place))
         with self._picture_lock:
@@ -2690,7 +2692,7 @@ class PrmService:
         except Exception:
             logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", str(chat)[:8], exc_info=True)
             return None, False
-        answer = (str(path) if path else None, not path and diag is not None)
+        answer = (str(path) if path else None, picture_text.absence(path, diag))
         with self._picture_lock:
             self._record_found.pop(key, None)
             self._record_found[key] = (now, *answer)
@@ -2926,7 +2928,7 @@ class PrmService:
                 return None, False
             if not path and diag is not None:
                 missing.append(place)
-            return path, not path and diag is not None
+            return path, picture_text.absence(path, diag)
 
         def read(path: str) -> str:
             said = reader.read(path, budget)

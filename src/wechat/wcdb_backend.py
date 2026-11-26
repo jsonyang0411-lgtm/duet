@@ -2237,17 +2237,21 @@ class WcdbBackend(AbstractWeChatBackend):
             return None
         return path or None
 
-    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False) -> tuple:
+    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False,
+                       report: Optional[dict] = None) -> tuple:
         """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
         forwarded 聊天记录 ``message_id`` of this chat (among its latest PEEK_SCAN_MAX rows): ``path`` a readable file
         proven to be that picture (src/wechat/record_pictures.py ``find``: its name carries one of the item's md5s or
-        its dataid, or its picture's md5 is the item's; looked for in this chat's attach folder only), at most
-        PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is a picture of that record whose file is
-        not found (``diag``: record_pictures' facts, shapes only); ``(None, None)`` when there is no such picture (no
+        its dataid, or its picture's md5 is the item's, or the layout of its record's 「Rec」 folder; looked for in
+        this chat's attach folder only), at most PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is
+        a picture of that record whose file is not found (``diag``: record_pictures' facts, shapes only; its
+        ``unproven``: files that may be it are there, none proven); ``(None, None)`` when there is no such picture (no
         such message, not a 聊天记录, ``item`` names nothing or no picture of it) or the chat cannot be read.  A
         verified answer is remembered (PEEK_PICTURES_KEEP) while its file is there: the same picture is not searched
         twice.  ``survey``: a ``diag`` also says what the account's other chats' folders hold of it (record_pictures
-        ``elsewhere``: slower; the Mac tool's ``--diag``).  Read-only, as ``chat_lines``."""
+        ``elsewhere``: slower; the Mac tool's ``--diag``).  ``report`` (tools/record_picture_probe.py): a dict told how
+        a file found was found (record_pictures ``find``'s), the picture always looked for afresh.  Read-only, as
+        ``chat_lines``."""
         from . import record_pictures
         from .media import CACHE_DIR
         from .new_friends import is_person_chat
@@ -2260,7 +2264,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if memo is None:
             memo = self._peek_pictures = {}
         key = (chat, wanted, item)
-        if key in memo:
+        if key in memo and report is None:
             source, path = memo[key]
             try:
                 if os.path.isfile(source) and 0 < os.path.getsize(path) <= PEEK_PICTURE_MAX_BYTES:
@@ -2275,17 +2279,19 @@ class WcdbBackend(AbstractWeChatBackend):
             message, row = found
             if int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.record_of(message) is None:
                 return None, None
-            picture = chat_record.picture_item(_appmsg_of(str(row.get("message_content", row.get("content", "")))),
-                                               item)
+            appmsg = _appmsg_of(str(row.get("message_content", row.get("content", ""))))
+            picture = chat_record.picture_item(appmsg, item)
             if picture is None:
                 return None, None
             hints = {"local_id": row.get("local_id", row.get("localId")),
-                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row)}
+                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row),
+                     "chat": chat}
             path, source, diag = record_pictures.find(self._peek_attach_folders(chat), picture,
                                                       record_at=float(message.get("timestamp") or 0),
                                                       cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
                                                       hints=hints,
-                                                      survey=self._peek_attach_roots() if survey else None)
+                                                      survey=self._peek_attach_roots() if survey else None,
+                                                      record=chat_record.record_context(appmsg, item), report=report)
         except Exception:
             logger.warning("读聊天: a picture of a 聊天记录 of %s… could not be looked for", chat[:8], exc_info=True)
             return None, None
