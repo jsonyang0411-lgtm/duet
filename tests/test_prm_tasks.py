@@ -1,0 +1,774 @@
+"""「做事」这一段 (PRM_TASKS off / shadow / on, 2026-11-26; src/prm/tasks.py and its hooks in the PRM service, the draft
+notice, 说了「稍等」以后没下文, the admin's answers).
+
+Measured on four weeks of production: 156 drafts and zero platform actions; after 「好的稍等~」 a person did every one of the
+56 real jobs by hand.  With the switch on, a narrow judgement (the worker's ``task_spot``) spots her request, a sample
+order's task is prepared by the worker (``task_prepare``) to a previewed draft waiting for 「执行」 or to one exact question.
+Here the relay and the PRM service are real (test_prm's Bot: a fake WeChat records every message the bot sends); the
+worker's answers are written by hand in the shapes tests/test_prm_tasks_worker.py proves the real worker gives.  Every
+name, account, code, address and line here is made up.
+
+What these cannot prove: the real WeChat reading the lines (the same ``_take`` hooks every draft goes through), DeepSeek's
+own answers (replay.md), the real 聚水潭 preview of an order.
+"""
+
+import json
+import subprocess
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+from test_prm import ADMIN, CREATOR, Bot, Clock, draft
+
+from platform_fakes import DY_ITEM2, DY_SKU2
+from src.prm import platforms
+from src.prm import tasks as ts
+from src.prm.service import SETTLE_SEC
+from src.relay.service import job_meta
+
+ROOT = Path(__file__).resolve().parents[1]
+ACCOUNT = "test_daren_01"                     # her 抖音号 (made up)
+CODE_A = "A7269901001A-F"
+REC = {"name": "王小美", "phone": "〈手机1〉", "province": "广东省", "city": "佛山市", "district": "南海区",
+       "address": "某某路100号1栋101", "line": "收件人 王小美"}
+ADDRESS_LINE = "收件人 王小美 13812345678 广东省 佛山市 南海区 某某路100号1栋101"
+SPOT = {"version": 1, "op": "task_spot", "ok": True, "why": "",
+        "tasks": [{"kind": "sample_order", "who": "她", "asked": "要寄样", "quote": "能寄这顶吗"}]}
+
+
+@pytest.fixture
+def clock():
+    return Clock(time.mktime((2026, 11, 26, 14, 0, 0, 0, 0, -1)))
+
+
+def make(clock, tmp_path, mode="on", account=True, **prm):
+    b = Bot(clock, tmp_path, prm_tasks=mode, prm_draft_context="on", **prm)
+    b.prm.register(CREATOR, "小美", "测试达人")
+    if account:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_creator_link(party["id"], ACCOUNT, platform="dy", source="register")
+    return b
+
+
+def stop(b):
+    b.prm.stop()
+    b.relay.stop()
+
+
+def her(b, text, **kw):
+    b.prm.handle(b.msg(text, **kw))
+
+
+def deal(b):
+    return b.prm.store.deal_of(b.prm.store.party_by_wxid(CREATOR, include_inactive=True)["id"])
+
+
+def tick(b, secs=SETTLE_SEC + 2):
+    b.clock.now += secs
+    b.prm.tasks._last = 0.0
+    b.prm.tick()
+
+
+def admin(b):
+    b.prm.boss_groups._told_at = 0.0
+    b.prm.boss_groups.sweep()
+    return [t for c, t in b.texts if c == ADMIN]
+
+
+def take(b, op):
+    """The worker takes the next job of ``op`` (her ordinary draft jobs before it answered as plain drafts)."""
+    for _ in range(8):
+        job = b.relay.next_job(0, ("prm",))
+        assert job is not None, f"no {op} job"
+        meta = job["meta"]
+        if meta.get("op") == op:
+            return job
+        b.finish(job["id"], draft(reply_draft="好的稍等~", message_kind="greeting"))
+    raise AssertionError(op)
+
+
+def answer_spot(b, tasks=None, ok=True):
+    tick(b)
+    job = take(b, ts.SPOT_OP)
+    b.finish(job["id"], text=json.dumps({**SPOT, "ok": ok, **({"tasks": tasks} if tasks is not None else {})},
+                                        ensure_ascii=False))
+    return job
+
+
+def preview_block(verdict="ready", held=False):
+    action = platforms.check_action({"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy",
+                                     "creator_account": ACCOUNT, "logistics": "ZTO",
+                                     "items": [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}],
+                                     "receiver": {k: REC[k] for k in platforms.RECEIVER_KEYS}})
+    return {"version": 1, "action": action, "requested": None, "verdict": verdict,
+            "problems": [] if verdict == "ready" else ["A7269901001B-F 对图没把握：先核对再建"],
+            "facts": [{"label": "收货", "value": "广东省 佛山市"}], "steps": [], "run": {"steps": ["create"]},
+            "catalog": {"synced_at": 1761400000.0, "title": "测试药盒帽"}, "previewed_at": 1761400000.0}
+
+
+def prepared(job, *, gaps=(), draft_block=None, account="deal", items=None, candidates=(), unresolved=(),
+             receiver=REC, ask_her="", searched=(), offline="", lost=0):
+    acct = {"platform": "DY", "account": ACCOUNT, "uid": "", "source": account} if account else None
+    answer = {"version": 1, "op": ts.PREPARE_OP, "task": job["meta"]["task"]["id"],
+              "fields": {"receiver": receiver, "same_address": False, "colours": [], "all_colours": False,
+                         "picks_text": [], "exclude": [], "accounts": [], "offline": {}, "courier": "", "count": None},
+              "extracted": True, "account": acct, "candidates": list(candidates), "account_why": "",
+              "searched": list(searched),
+              "items": items if items is not None else [{"no": 1, "code": CODE_A, "style": "A7269901001",
+                                                         "how": "对图有把握", "colour": "index", "held": False,
+                                                         "picture": "图片-1.jpg"}],
+              "unresolved": list(unresolved), "lost": lost, "gaps": list(gaps), "notes": [], "receiver_missing": [],
+              "ask_her": ask_her, "offline": offline, "titles": {}, "draft": None}
+    if draft_block is not None:
+        answer["draft"] = {"intent": "「做事」任务", "slots": {}, "stage_proposal": "", "message_kind": "other",
+                           "reply_draft": "谢谢老师～已经给老师安排上啦，审核后尽快安排寄出，寄出后第一时间把物流单号发您～",
+                           "attachments_to_send": [], "attachments_named": [], "needs_attention": False,
+                           "reason": "", "platform": draft_block, "draft_context": {"v": 3, "gated": True}}
+    return answer
+
+
+def answer_prepare(b, **kw):
+    tick(b)
+    job = take(b, ts.PREPARE_OP)
+    b.finish(job["id"], text=json.dumps(prepared(job, **kw), ensure_ascii=False))
+    return job
+
+
+def opened(b, text="老师能寄这顶吗"):
+    her(b, text)
+    answer_spot(b)
+    [task] = b.prm.store.tasks()
+    return task
+
+
+def ready(b):
+    task = opened(b)
+    her(b, ADDRESS_LINE)
+    answer_prepare(b, draft_block=preview_block())
+    return b.prm.store.task(task["id"])
+
+
+# ── off: nothing of it ───────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_switch_reads_off_shadow_on_and_stays_off_without_its_needs():
+    from src.config import BotConfig, _validate_config, load_config
+    import os
+    from unittest.mock import patch
+    assert BotConfig().prm_tasks == "off"
+    for env, want in (({}, "off"), ({"PRM_TASKS": "shadow"}, "shadow"), ({"PRM_TASKS": "on"}, "on"),
+                      ({"PRM_TASKS": "yes"}, "on"), ({"PRM_TASKS": "0"}, "off")):
+        with patch.dict(os.environ, env, clear=True):
+            assert load_config().prm_tasks == want, env
+    _validate_config({"prm_tasks": "shadow"})
+    with pytest.raises(RuntimeError, match="PRM_TASKS must be off, shadow or on"):
+        _validate_config({"prm_tasks": "maybe"})
+    on = dict(prm_tasks="on", prm_draft_context="on")
+    assert ts.mode_of(types.SimpleNamespace(**on)) == "on"
+    assert ts.mode_of(types.SimpleNamespace(**{**on, "prm_tasks": "shadow"})) == "shadow"
+    assert ts.mode_of(types.SimpleNamespace(**{**on, "wechat_backend": "edge"})) == "off"
+    assert ts.mode_of(types.SimpleNamespace(**{**on, "prm_copilot": "off"})) == "off"
+    assert ts.mode_of(types.SimpleNamespace(prm_tasks="on")) == "off"           # (no photo gate: off)
+    assert ts.mode_of(types.SimpleNamespace()) == "off"
+
+
+def test_the_setting_is_an_enum_right_after_the_account_find_one():
+    from src.web import advanced_config as adv
+    keys = [f["key"] for g in adv.GROUPS for f in g["fields"]]
+    assert keys.index("PRM_TASKS") == keys.index("PRM_ACCOUNT_FIND") + 1
+    field = adv.FIELDS["PRM_TASKS"]
+    assert (field["type"], field["options"], field["default"]) == ("enum", ["off", "shadow", "on"], "off")
+    assert field["platform"] == adv.WCDB_ONLY
+    assert [r["key"] for r in field["requires"]] == ["PRM_COPILOT", "PRM_DRAFT_CONTEXT"]
+    for said in ("试运行", "（试运行）", "试运行不执行，请照常手动建单", "执行 N", "任务 T", "最后 4 位", "省市",
+                 '"tasks": {"enabled": true}'):
+        assert said in field["help"], said
+    assert adv.check_value("PRM_TASKS", "maybe") and not adv.check_value("PRM_TASKS", "shadow")
+    assert adv.validate_updates({"PRM_TASKS": "shadow"}, {}) == {}
+
+
+def test_off_keeps_nothing_queues_nothing_and_her_draft_job_is_as_before(clock, tmp_path):
+    b = make(clock, tmp_path, mode="off")
+    try:
+        assert b.prm.tasks.mode == "off" and not b.prm.tasks.on
+        her(b, "老师能寄这顶吗")
+        her(b, ADDRESS_LINE)
+        tick(b, 60)
+        jobs = [{**j, "meta": job_meta(j)} for j in b.relay.store.list_jobs(limit=50)]
+        assert [j["meta"].get("op") for j in jobs if str(j["meta"].get("op") or "").startswith("task")] == []
+        assert all(ts.NOTE_KEY not in j["meta"] for j in jobs)
+        assert b.prm.store.meta_value(ts.STATE) in (None, "")
+        assert b.prm.store.tasks() == []
+        assert b.prm.tasks.owed_point(deal(b)["id"]) == ""
+        assert b.prm.wechat_review.task_answers is None
+        assert b.prm.tasks.admin_command("任务 1 不办", None) is None
+    finally:
+        stop(b)
+
+
+def _old(path: str, name: str):
+    """A module of c0376f6 (git), its relative imports the package's modules now; None when git cannot give it."""
+    try:
+        source = subprocess.run(["git", "show", f"c0376f6:{path}"], cwd=ROOT, capture_output=True, text=True,
+                                timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    module = types.ModuleType(name)
+    module.__package__ = "src.prm"
+    module.__file__ = str(ROOT / path)
+    sys.modules[name] = module
+    exec(compile(source, str(ROOT / path), "exec"), module.__dict__)
+    return module
+
+
+def test_off_every_draft_job_notice_and_reminder_is_byte_identical_to_c0376f6(clock, tmp_path):
+    """The same conversation through c0376f6's PrmService (git) and this one, the switch off: every job the relay holds
+    (its text and meta), every packet, every line to WeChat are the same; and a draft's notification and a 没下文 reminder
+    are word for word c0376f6's."""
+    old_service = _old("src/prm/service.py", "src.prm.old_service_c0376f6")
+    if old_service is None:
+        pytest.skip("git cannot give c0376f6's modules")
+    from src.prm.store import PrmStore
+    from src.relay.service import ClaudeRelay
+    from src.relay.store import RelayStore
+    from test_prm import config as relay_config
+
+    def run(service_class):
+        c = Clock(clock.now)
+        texts = []
+        relay = ClaudeRelay(relay_config(), store=RelayStore(":memory:"), clock=c, files_dir=tmp_path / "relay",
+                            send=lambda chat, t: True)
+        prm = service_class(relay_config(prm_owed_tell="on", prm_wechat_review="on"), relay, store=PrmStore(":memory:"),
+                            clock=c, send=lambda chat, t: texts.append((chat, t)) or True, send_file=None)
+        prm.register(CREATOR, "小美", "测试达人")
+        out = []
+        for line in ("老师能寄这顶吗", ADDRESS_LINE):
+            prm.handle({"message_id": f"m{len(out)}", "chat_id": CREATOR, "sender_id": CREATOR, "sender_name": "小美",
+                        "content": line, "msg_type": 1, "is_group": False, "timestamp": c.now})
+            c.now += 30
+        c.now += SETTLE_SEC + 1
+        prm.tick()
+        job = relay.next_job(0, ("prm",))
+        out.append((job["text"], json.dumps(job_meta(job), ensure_ascii=False, sort_keys=True)))
+        assert relay.finish(job["id"], {"ok": True, "text": json.dumps(draft(reply_draft="好的稍等~我确认一下马上回您",
+                                                                              message_kind="greeting"),
+                                                                        ensure_ascii=False), "duration_s": 1})
+        relay.tick()
+        for _ in range(3):
+            c.now += 25 * 60
+            prm.tick()
+        out += [(p["text"], p["status"], json.dumps(p["meta"], sort_keys=True)) for p in prm.store.packets()]
+        prm.stop()
+        relay.stop()
+        return out, texts
+
+    from src.prm.service import PrmService
+    new, new_texts = run(PrmService)
+    old, old_texts = run(old_service.PrmService)
+    assert new == old
+    assert new_texts == old_texts and any("#" in t for _, t in new_texts)     # (the draft notice came, the same)
+
+
+# ── the spot ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_spotted_request_opens_one_task_with_who_and_the_window(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师好")
+        b.clock.now += 120
+        her(b, "老师能寄这顶吗")
+        job = answer_spot(b)
+        assert "party_id" not in job["meta"] and "deal_id" not in job["meta"]
+        assert [x["new"] for x in job["meta"]["lines"]] == [True, True]
+        [task] = b.prm.store.tasks()
+        assert (task["kind"], task["opened_by"], task["state"], task["chat_id"]) == ("sample_order", "her", "open",
+                                                                                    CREATOR)
+        assert task["window_from"] == pytest.approx(clock.now - 9 - 2 - 120 - ts.WINDOW_SEC, abs=30)
+        assert [x["text"] for x in task["lines"]][-1] == "老师能寄这顶吗"
+        her(b, "两顶都要")
+        answer_spot(b)
+        assert len(b.prm.store.tasks()) == 1                                  # (one live task a deal and kind)
+    finally:
+        stop(b)
+
+
+def test_a_receipt_within_ten_days_of_a_shipped_order_is_no_sample_request(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        b.prm.store._conn.execute("INSERT INTO shipments (deal_id, carrier, waybill, status, created_at, updated_at)"
+                                  " VALUES (?, '中通', 'ZT0000000001', 'signed', ?, ?)",
+                                  (deal(b)["id"], clock.now - 3 * 86400, clock.now - 3 * 86400))
+        b.prm.store._conn.commit()
+        her(b, "收样 5 顶都到了")
+        answer_spot(b)
+        assert b.prm.store.tasks() == []
+        her(b, "收到了，能再寄一顶黑色吗")
+        answer_spot(b)
+        assert len(b.prm.store.tasks()) == 1                                  # (再寄: a request after all)
+    finally:
+        stop(b)
+
+
+def test_shadow_never_touches_the_drafting_job_and_on_adds_the_note_key(clock, tmp_path):
+    for mode in ("shadow", "on"):
+        b = make(clock, tmp_path / mode, mode=mode)
+        try:
+            her(b, "老师能寄这顶吗")
+            tick(b)
+            job = b.relay.next_job(0, ("prm",))
+            meta = job["meta"]
+            assert (ts.NOTE_KEY in meta) is (mode == "on")
+        finally:
+            stop(b)
+
+
+def test_on_the_drafting_answers_task_is_a_second_vote(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        tick(b)
+        job = b.relay.next_job(0, ("prm",))
+        assert job["meta"].get(ts.NOTE_KEY) is True
+        b.finish(job["id"], draft(reply_draft="好的稍等~", task={"kind": "sample_order", "who": "她", "saw": "要寄这顶",
+                                                                    "missing": ["receiver"]}))
+        [task] = b.prm.store.tasks()
+        assert task["kind"] == "sample_order"
+        assert b.prm.store.events(task["deal_id"], kinds=("task_open",))[0]["detail"]["by"] == "draft"
+    finally:
+        stop(b)
+
+
+def test_lines_she_writes_in_a_takeover_join_the_task_and_nothing_is_drafted_or_sent(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["receiver"], ask_her="", draft_block=None)
+        b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "human"})
+        sent = list(b.texts)
+        her(b, ADDRESS_LINE)
+        row = b.prm.store.task(task["id"])
+        assert row["lines"][-1]["text"].startswith("收件人 王小美 〈手机") and "13812345678" not in json.dumps(row)
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)                                          # (prepared again from D1)
+        assert prep["meta"]["lines"][-1]["text"] == row["lines"][-1]["text"]
+        assert [t for c, t in b.texts if c == CREATOR] == [t for c, t in sent if c == CREATOR]
+        drafts = [j for j in b.relay.store.list_jobs(limit=50) if j["chat_id"] == CREATOR and j["status"] == "pending"]
+        assert drafts == []                                                    # (no draft of hers while a person has it)
+    finally:
+        stop(b)
+
+
+# ── a prepared order ──────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_prepared_order_waits_in_review_and_its_notice_has_the_tasks_lines(clock, tmp_path):
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = ready(b)
+        assert task["state"] == "ready"
+        packet = b.prm.store.packet(task["packet_id"])
+        assert (packet["status"], packet["job_id"], packet["tool"]) == ("pending", None, "jst.sample_order")
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
+        head = notice.splitlines()[0]
+        assert head == f"#{packet['id']} 小美的寄样单准备好了：回「执行 {packet['id']}」就建单"
+        assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in notice
+        assert "· 收件：广东省佛山市（电话、地址照她发的，不在这里写）" in notice
+        assert "· 快递：中通" in notice
+        assert f"· 寄 1 顶：{CODE_A}（1 顶对图有把握，0 顶要你看一眼）" in notice
+        assert "某某路" not in notice and "13812345678" not in notice and ACCOUNT not in notice
+        assert "引用这条回「执行」" in notice                                   # (the draft notice's own answers)
+    finally:
+        stop(b)
+
+
+def test_without_the_wechat_review_one_line_says_it_waits_in_the_console(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        [line] = [t for t in admin(b) if "准备好了" in t]
+        assert line.splitlines()[0] == f"#{task['packet_id']} 小美的寄样单准备好了：回「执行 {task['packet_id']}」就建单"
+        assert line.splitlines()[-1] == f"在控制台「待审批」里看对图单、批准并执行 #{task['packet_id']}"
+    finally:
+        stop(b)
+
+
+def test_not_sending_it_drops_the_task(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        assert b.prm.decide(task["packet_id"], "drop")["ok"]
+        tick(b, 6)
+        assert b.prm.store.task(task["id"])["state"] == "dropped"
+    finally:
+        stop(b)
+
+
+def test_an_operators_own_ok_neither_closes_the_task_nor_supersedes_its_draft(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        b.prm.on_own_message({"message_id": "own-1", "chat_id": CREATOR, "sender_id": "wxid_bot", "sender_name": "我",
+                              "content": "好的", "msg_type": 1, "is_group": False, "timestamp": b.clock.now})
+        assert deal(b)["mode"] == "human"                                      # (an operator's line: a takeover)
+        tick(b, 6)
+        assert b.prm.store.packet(task["packet_id"])["status"] == "pending"
+        assert b.prm.store.task(task["id"])["state"] == "ready"
+    finally:
+        stop(b)
+
+
+def test_her_later_line_prepares_again_and_the_new_draft_supersedes_the_old(clock, tmp_path):
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = ready(b)
+        old = task["packet_id"]
+        her(b, "地址改成 某某路200号")
+        answer_prepare(b, draft_block=preview_block())
+        new = b.prm.store.task(task["id"])
+        assert new["packet_id"] != old
+        assert b.prm.store.packet(old)["status"] == "superseded"
+        assert b.prm.store.packet(new["packet_id"])["meta"]["task"]["replaced"] == old
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{new['packet_id']}")]
+        assert notice.splitlines()[1] == f"上一条 #{old} 以后她又说了话，我重新准备了：上一条作废了"
+    finally:
+        stop(b)
+
+
+def test_a_preview_that_keeps_failing_ends_the_task_with_one_honest_line(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        for _ in range(ts.MAX_ATTEMPTS):
+            b.prm.tasks._load()["due"][str(task["id"])] = 0
+            block = {**preview_block("blocked"), "problems": ["聚水潭登录失效"]}
+            answer_prepare(b, draft_block=block)
+        row = b.prm.store.task(task["id"])
+        assert row["state"] == "ended" and row["close_why"] == "preview"
+        lines = admin(b)
+        [end] = [t for t in lines if "办不了" in t]
+        assert end.startswith(f"任务 {task['id']} 小美的寄样我办不了：平台预览一直不过：聚水潭登录失效")
+        assert end.splitlines()[-1] == "这件事交给你了：回她请直接在微信里回（不用回我）"
+    finally:
+        stop(b)
+
+
+def test_a_week_old_order_of_hers_makes_the_notice_say_it_is_one_more(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        b.prm.store._conn.execute("INSERT INTO shipments (deal_id, carrier, waybill, status, created_at, updated_at)"
+                                  " VALUES (?, '中通', 'ZT0000000001', 'shipped', ?, ?)",
+                                  (deal(b)["id"], clock.now - 3 * 86400, clock.now - 3 * 86400))
+        b.prm.store._conn.commit()
+        task = ready(b)
+        packet = b.prm.store.packet(task["packet_id"])
+        day = time.strftime("%m-%d", time.localtime(clock.now - 3 * 86400))
+        assert f"注意：她 {day} 已经寄过一单，这是加寄" in packet["meta"]["task"]["points"]
+    finally:
+        stop(b)
+
+
+# ── shadow ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_shadow_puts_no_draft_in_review_and_execute_on_its_notice_is_refused(clock, tmp_path):
+    b = make(clock, tmp_path, mode="shadow", prm_wechat_review="on")
+    try:
+        task = ready(b)
+        assert task["state"] == "ready" and task["packet_id"] is None
+        assert [p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+        [line] = [t for t in admin(b) if "准备好了" in t]
+        assert line.splitlines()[0].startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了")
+        quoted = {**b.msg("执行", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
+        assert b.prm.wechat_review.answer(quoted) == (True, ts.TRIAL_EXECUTE, None)
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 执行", {**b.msg(f"任务 {task['id']} 执行", chat=ADMIN),
+                                                                     "sender_id": ADMIN})() == ts.TRIAL_EXECUTE
+        assert [t for c, t in b.texts if c == CREATOR] == []                  # (nothing ever to her)
+    finally:
+        stop(b)
+
+
+def test_shadow_tells_a_gap_to_the_admin_and_never_asks_her(clock, tmp_path):
+    b = make(clock, tmp_path, mode="shadow")
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["receiver"], ask_her="好的老师～麻烦发一下收件人、手机和地址哈～")
+        assert b.prm.store.packets() == [p for p in b.prm.store.packets() if p["tool"] != "message.send"
+                                         or ts.ASK_KEY not in p["meta"]]
+        [line] = [t for t in admin(b) if "还差" in t]
+        assert line.startswith(f"（试运行）任务 {task['id']} 小美要寄样，还差收件信息（要她答）")
+        assert "正式开着时会起草一句问她：「好的老师～麻烦发一下收件人、手机和地址哈～」" in line
+    finally:
+        stop(b)
+
+
+# ── gaps and the admin's answers ──────────────────────────────────────────────────────────────────────────────
+
+def test_the_account_gap_lists_the_candidates_and_task_t_1_links_her_and_prepares_again(clock, tmp_path):
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        cands = [{"platform": "DY", "account": "dy_mei_8821", "uid": "5100000000000088", "nickname": "小美", "fans": 12000},
+                 {"platform": "XHS", "account": "xhs_mei_7731", "nickname": "小美", "fans": 800}]
+        answer_prepare(b, gaps=["account"], account=None, candidates=cands, searched=["小美"])
+        [line] = [t for t in admin(b) if "只差她的平台号" in t]
+        rows = line.splitlines()
+        assert rows[0] == f"任务 {task['id']} 小美要寄样，只差她的平台号"
+        assert "· 在聚水潭按「小美」查了：有 2 位：" in rows
+        assert "· 1. 抖音号 …8821（小美，粉丝 12000）" in rows and "dy_mei_8821" not in line
+        assert f"回「任务 {task['id']} 1」：就是第 1 位" in rows
+        assert f"回「任务 {task['id']} 不办」：这件事不办了" in rows
+        msg = {**b.msg(f"任务 {task['id']} 1", chat=ADMIN), "sender_id": ADMIN}
+        reply = b.prm.tasks.admin_command(msg["content"], msg)()
+        assert reply.startswith(f"好的，任务 {task['id']} 用第 1 位（抖音号 …8821）")
+        [link] = [l for l in b.prm.store.creator_links(task["party_id"]) if l["source"] == ts.SOURCE]
+        assert (link["account"], link["uid"], link["confirmed_by"]) == ("dy_mei_8821", "5100000000000088", "admin")
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)
+        assert prep["meta"]["answered"]["candidate"]["account"] == "dy_mei_8821"
+        assert any(a["account"] == "dy_mei_8821" for a in prep["meta"]["deal_accounts"])
+    finally:
+        stop(b)
+
+
+def test_a_number_the_admin_types_is_checked_by_the_next_preparation(clock, tmp_path):
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        msg = {**b.msg(f"任务 {task['id']} 小红书 xm_test_0427", chat=ADMIN), "sender_id": ADMIN}
+        assert b.prm.tasks.admin_command(msg["content"], msg)() == (
+            f"好的，任务 {task['id']} 用小红书 …0427：我在聚水潭核一下再预览")
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)
+        assert prep["meta"]["answered"]["account"] == {"kind": "xhs", "no": "xm_test_0427"}
+    finally:
+        stop(b)
+
+
+def test_while_account_find_asks_about_her_the_task_asks_nothing_of_its_own(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_find="on")
+    try:
+        task = opened(b)
+        finder = b.prm.account_find
+        with finder._lock:
+            state = finder._load()
+            state["questions"]["1"] = {"deal": task["deal_id"], "c": {"platform": "DY", "account": "x"},
+                                       "state": "open", "at": clock.now, "first": 1, "how": {}}
+            finder._save()
+        assert finder.busy(task["deal_id"])
+        answer_prepare(b, gaps=["account"], account=None)
+        assert [t for t in admin(b) if "只差她的平台号" in t] == []
+        assert b.prm.store.task(task["id"])["state"] == "waiting_admin"
+    finally:
+        stop(b)
+
+
+def test_the_candidates_a_task_asks_about_are_never_asked_again_by_account_find(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_find="on")
+    try:
+        task = opened(b)
+        cands = [{"platform": "DY", "account": "dy_mei_8821", "nickname": "小美"}]
+        answer_prepare(b, gaps=["account"], account=None, candidates=cands, searched=["小美"])
+        admin(b)
+        entry = b.prm.account_find._entry(task["deal_id"])
+        assert "DY:dy_mei_8821" in entry["asked"]
+    finally:
+        stop(b)
+
+
+def test_unsure_hats_get_a_question_and_the_admin_names_a_code_or_drops_one(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["pictures"], items=[],
+                       unresolved=[{"no": 1, "picture": "图片-1.jpg", "top": [
+                           {"style": "A7269901002", "name": "测试药盒帽二"}, {"style": "A7269901001", "name": "测试药盒帽"}]}])
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert line.splitlines()[0] == f"任务 {task['id']} 小美要寄 1 顶，1 顶我认不准，别的都准备好了"
+        assert "· 第 1 顶：她的第 1 张图，像 A7269901002「测试药盒帽二」，也像 A7269901001「测试药盒帽」" in line
+        quoted = {**b.msg("1 A7269901002A-F", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
+        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F，再准备一次"
+        assert [r["code"] for r in b.prm.store.photo_confirmations(task["deal_id"])] == ["A7269901002A-F"]
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 去掉 2", None)() == f"好的，任务 {task['id']} 第 2 顶不寄了，再准备一次"
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)
+        assert prep["meta"]["answered"] == {"codes": {"1": "A7269901002A-F"}, "drop": [2]}
+    finally:
+        stop(b)
+
+
+def test_a_lost_picture_and_task_t_ok(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["picture_lost"], items=[], lost=2)
+        [line] = [t for t in admin(b) if "没到电脑上" in t]
+        assert line.splitlines()[0] == f"任务 {task['id']} 小美发的 2 张图没到电脑上，认不了款"
+        assert f"回「任务 {task['id']} 好了」：你在电脑微信里点开过那几张图了，我再认一次" in line
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 好了", None)() == f"好的，任务 {task['id']} 我再认一次图"
+    finally:
+        stop(b)
+
+
+def test_she_is_asked_one_line_by_an_ordinary_draft_that_waits_for_a_person(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["receiver"], ask_her="好的老师～麻烦发一下收件人、手机和地址哈～")
+        row = b.prm.store.task(task["id"])
+        packet = b.prm.store.packet(row["packet_id"])
+        assert (packet["status"], packet["text"], packet["chat_id"]) == ("pending", "好的老师～麻烦发一下收件人、手机和地址哈～",
+                                                                          CREATOR)
+        assert row["state"] == "waiting_creator"
+        tick(b, 600)
+        assert not any("麻烦发一下" in t for c, t in b.texts if c == CREATOR)  # (nothing goes out by itself)
+        assert b.prm.store.packet(row["packet_id"])["status"] == "pending"
+    finally:
+        stop(b)
+
+
+def test_the_answers_parse_only_their_shapes():
+    assert ts.parse_answer("任务 12 1") == ("pick", 12, ("1",))
+    assert ts.parse_answer("任务12 小红书 xm_test_0427。") == ("given", 12, ("小红书", "xm_test_0427"))
+    assert ts.parse_answer("任务 12 抖音 dy_1234") == ("given", 12, ("抖音", "dy_1234"))
+    assert ts.parse_answer("任务 12 不办！") == ("word", 12, ("不办",))
+    assert ts.parse_answer("任务 12 去掉 3") == ("drop", 12, ("3",))
+    assert ts.parse_answer("任务 12 2 A7269901002A-F") == ("code", 12, ("2", "A7269901002A-F"))
+    for no in ("任务 12", "任务 12 1？", "任务 12 不办…", "任务 12 1\n谢谢", "任务", "任务 12 线下吗", "1", "是 1", "是她 1",
+               "是这个号 1", "选 1", "执行 12", "不发 12"):
+        assert ts.parse_answer(no) is None, no
+
+
+def test_not_doing_it_drops_the_waiting_draft_and_closes_the_task(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 不办", None)() == f"好的，任务 {task['id']} 不办了"
+        assert b.prm.store.packet(task["packet_id"])["status"] == "dropped"
+        assert b.prm.store.task(task["id"])["state"] == "dropped"
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 1", None)() == f"任务 {task['id']} 已经结束了"
+    finally:
+        stop(b)
+
+
+# ── a hand-made order, 48 hours, 没下文, an old worker, a restart ─────────────────────────────────────────────
+
+def test_an_order_made_by_hand_closes_the_task_attaches_it_and_drops_the_draft(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        b.prm.store.add_hand_sample("YP2611260000123", platform="DY", account=ACCOUNT, nickname="测试达人",
+                                    applied_at=clock.now, status="INIT", state="waiting", now=clock.now)
+        info = {"daren": {"platform": "DY", "platform_no": ACCOUNT}, "applied_at": clock.now, "status": "INIT",
+                "items": [{"code": CODE_A}, {"code": "A7269901001B-F"}]}
+        b.prm.tasks.hand_order("YP2611260000123", info, {"keys": {}}, clock.now)
+        row = b.prm.store.task(task["id"])
+        assert row["state"] == "done_by_hand"
+        assert b.prm.store.hand_sample("YP2611260000123")["deal_id"] == task["deal_id"]
+        assert b.prm.store.packet(task["packet_id"])["status"] == "dropped"
+        [line] = [t for t in admin(b) if "你已经在聚水潭建好了" in t]
+        assert line == (f"任务 {task['id']} 小美的寄样单你已经在聚水潭建好了（{time.strftime('%m-%d %H:%M', time.localtime(clock.now))}"
+                        "，2 顶），我把它挂到她的合作单上了，发货通知照常")
+        assert "YP2611260000123" not in line
+    finally:
+        stop(b)
+
+
+def test_an_order_made_before_she_asked_is_not_this_tasks(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        info = {"daren": {"platform": "DY", "platform_no": ACCOUNT}, "applied_at": clock.now - 86400, "status": "SENT"}
+        b.prm.tasks.hand_order("YP2611250000001", info, {"keys": {}}, clock.now)
+        assert b.prm.store.task(task["id"])["state"] == "ready"
+    finally:
+        stop(b)
+
+
+def test_48_hours_without_an_answer_end_the_task_once_and_owed_tell_still_reminds(clock, tmp_path):
+    b = make(clock, tmp_path, prm_owed_tell="on")
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        assert b.prm.tasks.owed_point(task["deal_id"]) == f"任务 {task['id']} 在准备：差她的平台号"
+        tick(b, ts.END_SEC + 60)
+        row = b.prm.store.task(task["id"])
+        assert row["state"] == "ended"
+        ends = [t for t in admin(b) if "办不了" in t]
+        assert len(ends) == 1 and ends[0].startswith(f"任务 {task['id']} 小美的寄样我办不了：48 小时没等到你的回答")
+        tick(b, 600)
+        assert len([t for t in admin(b) if "办不了" in t]) == 1
+        assert b.prm.tasks.owed_point(task["deal_id"]) == ""
+    finally:
+        stop(b)
+
+
+def test_an_older_worker_pauses_every_task_job_for_an_hour(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        tick(b)
+        job = take(b, ts.SPOT_OP)
+        b.finish(job["id"], ok=False, text="任务里没有达人编号")
+        assert b.prm.tasks.status()["pause"] >= clock.now + ts.PAUSE_SEC - 5
+        her(b, "在吗")
+        tick(b)
+        tick(b, 600)
+        jobs = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == ts.SPOT_OP]
+        assert len(jobs) == 1
+        tick(b, ts.PAUSE_SEC)
+        jobs = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == ts.SPOT_OP]
+        assert len(jobs) == 2
+    finally:
+        stop(b)
+
+
+def test_a_restart_in_the_middle_keeps_the_job_in_flight_and_its_answer_counts(clock, tmp_path):
+    from src.prm.service import PrmService
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        tick(b)
+        job = take(b, ts.SPOT_OP)
+        store = b.prm.store
+        b.prm.stop()
+        b.prm = PrmService(types.SimpleNamespace(**{**vars(b.prm._config)}), b.relay, store=store, clock=clock,
+                           send=b._send, send_file=None)
+        b.finish(job["id"], text=json.dumps(SPOT, ensure_ascii=False))
+        assert len(store.tasks()) == 1
+    finally:
+        stop(b)
+
+
+# ── masking ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_no_notice_holds_a_phone_an_address_or_a_whole_account(clock, tmp_path):
+    b = make(clock, tmp_path, account=False)
+    try:
+        her(b, ADDRESS_LINE)
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None, candidates=[
+            {"platform": "XHS", "account": "xhs_mei_7731", "uid": "5f0a1b2c3d4e5f6a7b8c9d0e", "nickname": "小美"}])
+        b.prm.tasks._end(b.prm.store.task(task["id"]), "timeout_admin", clock.now)
+        for line in admin(b):
+            for bad in ("13812345678", "某某路", "xhs_mei_7731", "5f0a1b2c3d4e5f6a7b8c9d0e", "南海区"):
+                assert bad not in line, (bad, line)
+        for p in b.prm.store.packets():
+            for word in ("库存", "没货", "缺货", "重拍", "补图", "更清楚", "！"):
+                assert word not in p["text"], (word, p["text"])
+    finally:
+        stop(b)
+
+
+def test_the_8_2_clean_up_drops_the_lines_and_fields(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        assert b.prm.tasks.purge(task["deal_id"]) >= 1
+        row = b.prm.store.task(task["id"])
+        assert (row["lines"], row["fields"], row["account"], row["items"]) == ([], {}, {}, [])
+        assert row["state"] == "ready"
+    finally:
+        stop(b)

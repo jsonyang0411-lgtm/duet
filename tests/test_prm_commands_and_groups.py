@@ -368,6 +368,58 @@ def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, mon
         d.stop()
 
 
+def test_the_task_answers_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """「做事」这一段 (PRM_TASKS on, 2026-11-26) with everything else, 达人的平台号自己找 and 加微信在微信里 too: 「任务 T …」
+    reaches the task answers only (never the review, a group's 「是 N」, 加微信's 「是她 N」, 「是这个号 N」, a deal's 「选 N」,
+    the Mac), the others' lines never reach it, and 「任务 T」 alone, 「任务 T 1？」, 「任务 T 不办…」 are no command of
+    anybody's; 「帮助」 names it once."""
+    from src.prm import tasks as ts
+
+    d = make(clock, tmp_path, prm_tasks="on", prm_draft_context="on", prm_account_find="on", prm_friend_add="on",
+             prm_friend_add_wechat="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        d.router._admin.set_account_find_answers(d.prm.account_find)
+        d.router._admin.set_task_answers(d.prm.tasks)
+        deal = d.prm.store.deal(deal_id(d))
+        line = {"n": 1, "at": d.clock.now, "heard": d.clock.now, "who": "her", "text": "老师能寄样吗", "chat": CREATOR,
+                "files": [], "lost": 0, "spotted": True}
+        task_id = d.prm.tasks.spotted(deal, {"kind": "sample_order", "quote": "能寄样吗"}, [line], d.clock.now)
+        assert task_id is not None
+        hits = spy(d, monkeypatch)
+        real = d.prm.tasks._answer
+        monkeypatch.setattr(d.prm.tasks, "_answer", lambda *a: hits.append("task") or real(*a))
+        for obj, label in ((d.prm.account_find, "found"), (d.prm.friend_add_wechat, "friend")):
+            for name in ("admin_yes", "admin_no"):
+                real_one = getattr(obj, name)
+                monkeypatch.setattr(obj, name, lambda n, real_one=real_one, name=name, label=label:
+                                    hits.append(f"{label}:{name[6:]}") or real_one(n))
+        cases = [
+            (f"任务 {task_id}", [], None),
+            (f"任务 {task_id} 1？", [], None),
+            (f"任务 {task_id} 不办…", [], None),
+            (f"任务 {task_id} 线下吗", [], None),
+            ("任务", [], None),
+            ("是 1", [], None),
+            ("选 1", [], None),
+            ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
+            ("是这个号 1", ["found:yes"], "没有编号 1 的平台号问题"),
+            (f"任务 {task_id} 1", ["task"], f"任务 {task_id} 没有第 1 位"),
+            (f"任务 {task_id} 去掉 2", ["task"], f"好的，任务 {task_id} 第 2 顶不寄了"),
+            (f"任务 {task_id} 抖音 dy_mei_8821", ["task"], f"好的，任务 {task_id} 用抖音 …8821"),
+            (f"任务 {task_id} 不办", ["task"], f"好的，任务 {task_id} 不办了"),
+            ("任务 999 1", ["task"], "没有任务 999"),
+        ]
+        for said_line, want, said in cases:
+            who, reply = handled(d, hits, said_line)
+            assert who == want, (said_line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (said_line, reply)
+        helped = d.admin("帮助")
+        assert helped.count(ts.HELP_LINE.strip().split("   ")[0]) == 1
+    finally:
+        d.stop()
+
+
 # ── (b) 「合作单」 tells where from the sends' own decision; the commands go where the console's click goes ──
 
 @pytest.mark.parametrize("reach", ["on", "off"])
