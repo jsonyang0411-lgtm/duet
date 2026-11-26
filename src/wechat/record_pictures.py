@@ -44,12 +44,33 @@ and never order or size alone: a folder no md5 proves gives nothing.  (The other
 naming it from the record's own ids, is ready but NOT WIRED: ``pick_by_rule``, until the probe shows one.)  The file
 handed over is file N, else ``N_t``, decoded without a key search.
 
+(d) The thumbnail proof (``thumbs_pick``; 2026-11-26, after the probe's first run on the production PC: 12 records, 39
+pictures).  What it measured: a record's files sit in one ``Rec/<16 hex>/Img`` folder named by the number of the ITEM
+(28 of 28; by the picture's own count only 21 of 28); every thumbnail ``N_t`` is exactly the item's ``thumbsize`` + 31
+bytes (26 of 26); and the five pictures no md5 could prove (two records) had, as file ``N``, a JPEG 1.8 to 2.6 times
+the item's ``datasize`` with another md5: WeChat stored a bigger rendition than the record describes, so ``fullmd5``
+can never prove it, and the item has no ``thumbfullmd5``.  (Both records came again in the same chat, 47 s and 14 min
+later, forwarded with items that DO match those stored files by md5, in the same folders: so the folder that lined up
+was the right one, and for each of the five exactly one of 13 numbered folders lined up.)  So, only after everything
+above found nothing: a ``Rec`` folder is taken as this record's when it holds EXACTLY the record's pictures: every
+picture of the item's level has its thumbnail there at its own number (both countings tried) with exactly its
+``thumbsize`` plus one constant of THUMB_OVERHEADS, the same for all, each ``thumbsize`` stated and at least
+THUMB_PROOF_MIN_BYTES, and no numbered file stands at any other number.  A record of THUMBS_MIN pictures or more: that
+is enough (two exact sizes of a few thousand possible each, at given numbers, in a chat's few hundred folders: an
+accident is not expected in the life of this program; and another folder with exactly these thumbnails at these numbers
+holds these very pictures).  A record of ONE picture: one exact size is no proof, so also every file of the folder
+must have been written within THUMBS_ALONE_SEC after the record message (WeChat wrote it when the record was opened
+then).  Several folders lining up so: taken only when file N is the same size in each (the same pictures stored twice),
+else nothing; a folder where a file with a known md5 holds another picture of the record than its number's
+(``_misplaced``) is refused, as (c) refuses it.  This is a proof by exact sizes and numbers, not by an md5: the one place where this module takes a file
+no md5 names, because the record gives no md5 of what WeChat stored.  The file handed over is file N, else ``N_t``.
+
 Not found but files that may be it are here (``diag``'s ``unproven``, ``stored``: a file of a ``Rec`` folder written
 after the record message of exactly the item's ``thumbsize`` plus one of THUMB_OVERHEADS, or a ``Rec`` folder written
 within REC_AFTER_SEC after it): the relay, the Mac tool and the draft say so instead of 「not downloaded yet」 (opening
 the record again changes nothing).
 
-Never by nearness in time, by order in a folder or by size alone, and never by ``head256md5`` /
+Never by nearness in time, by order in a folder or by ONE size alone, and never by ``head256md5`` /
 ``thumbhead256md5``: an md5 of the first 256 bytes only, which two screenshots of one phone can share (HINT_IDS: only
 told in ``diag``'s ``seen``, where a name carries one).  The full picture before a thumbnail (a thumbnail
 is allowed, as for a picture message: WcdbBackend.chat_image).  Bounded: only the folders ``find`` is given (the chat's
@@ -134,6 +155,9 @@ REC_AFTER_SEC = 300                 # a Rec folder written this soon after the r
 CLOCK_SLACK_SEC = 60                # … (a file this much before the record message still counts as after it)
 THUMB_OVERHEADS = (0, 31)           # a thumbnail file's bytes beyond the item's ``thumbsize``: a WeChat 4 .dat (V1 /
                                     # V2: a 15-byte head, 16 of AES padding) 31, a plain one or WeChat 3's XOR 0
+THUMBS_MIN = 2                      # the thumbnail proof: a record of this many pictures needs nothing else …
+THUMBS_ALONE_SEC = 300              # … one of a single picture: its folder written this soon after the record message
+THUMB_PROOF_MIN_BYTES = 1024        # … and every ``thumbsize`` at least this (a real thumbnail: sizes that tell apart)
 DERIVED_MIN = 12                    # a derivation rule's answer is compared with a folder's name this long or longer
 DIAG_FALLBACK_MAX = 12              # diag: the files the fallback pass decoded, told
 DIAG_REC_MAX = 6                    # diag: the Rec folders that may hold the record's pictures, told …
@@ -350,7 +374,7 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
     fb_near: dict = {}              # the fallback pass's files, per which
     fb_tried: list = []             # the fallback pass's files that were not it: (which, file)
     fb_undecoded: collections.Counter = collections.Counter()
-    layout_seen = {"folders": 0, "lined_up": 0}
+    layout_seen = {"folders": 0, "lined_up": 0, "thumbs": 0}
 
     def use(f: _File, how: str, scan_keys: bool, md5: str = "", undecodable=None) -> Optional[str]:
         """The readable file of ``f`` (proven by its name or the layout, or by ``md5``: its picture's md5 must be
@@ -509,6 +533,38 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
                 return None                         # (proven, not usable: told in ``found``)
         return None
 
+    def by_thumbs() -> Optional[tuple]:
+        """The thumbnail proof (``thumbs_pick``, the module's docstring (d)): the one 「Rec」 folder that holds exactly
+        the record's pictures, every thumbnail at its own number of exactly its ``thumbsize`` plus one constant."""
+        if record is None or not record["pictures"]:
+            return None
+        if any(int(p.get("thumbsize") or 0) < THUMB_PROOF_MIN_BYTES for p in record["pictures"]):
+            return None                             # (a picture that states none: the folder cannot be read whole)
+        index = record.get("index")
+        hits = []
+        for _, files in _rec_groups(scan.files, record_at):
+            for kind, slots in _indexings(record):
+                if index not in slots:
+                    continue
+                pick = thumbs_pick(files, _slot_sizes(record, slots), slots.index(index), record_at)
+                if pick is not None and not _misplaced(_numbered(files), slots, record["pictures"], digests):
+                    hits.append((kind, pick, _numbered(files)[slots.index(index)]))
+                    break
+        layout_seen["thumbs"] = len(hits)
+        if not hits or len({pick[0].size for _, pick, _ in hits}) > 1:
+            return None                             # (none; or several folders that do not hold the same file)
+        kind, pick, pair = hits[0]
+        for f in [pick[0]] + ([pair["thumb"]] if pick[1] == "full" else []):
+            if decoded[0] + fb[0] >= DECODE_MAX:
+                fb[1] = True
+                return None
+            fb[0] += 1
+            got = use(f, f"thumbs:{kind}", scan_keys=False)
+            if got:
+                return got, f, (f"thumbs ({kind}: the {len(record['pictures'])} thumbnail(s) of the record at their "
+                                f"own numbers, +{pick[2]} bytes)")
+        return None                                 # (proven, not usable: told in ``found``)
+
     attempts = [lambda: by_name(False), lambda: by_md5("full"), lambda: by_name(True), lambda: by_md5("thumb")]
     # (only when everything above found nothing, so whatever it finds is found as before and at the same cost)
     if int(item.get("datasize") or 0) > 0:
@@ -516,6 +572,7 @@ def find(folders: list, item: dict, *, record_at: float, now: Optional[float] = 
     if int(item.get("thumbsize") or 0) > 0:
         attempts.append(lambda: by_md5("thumb", fallback=True))
     attempts.append(by_layout)
+    attempts.append(by_thumbs)
     for attempt in attempts:
         got = attempt()
         if got:
@@ -634,6 +691,37 @@ def layout_pick(files: list, sizes: list, n: int) -> Optional[tuple]:
     return (pair["full"], "full", offset) if "full" in pair else (pair["thumb"], "thumb", offset)
 
 
+def thumbs_pick(files: list, sizes: list, n: int, record_at: float) -> Optional[tuple]:
+    """The thumbnail proof (the module's docstring, (d)), inside ONE folder (``files``: its files):
+    ``(file, "full" | "thumb", offset)`` of the picture number ``n`` stands for, when the folder holds EXACTLY the
+    record's pictures.  ``sizes``: the ``thumbsize`` of the record's picture each number stands for (0 where no picture
+    is), in the counting tried (``_indexings``); the caller has checked that every picture of the level states one.
+    Every number with a picture has its ``N_t`` here, of exactly that ``thumbsize`` (at least THUMB_PROOF_MIN_BYTES)
+    plus ONE constant of THUMB_OVERHEADS; no numbered file stands at another number; and the record has THUMBS_MIN
+    pictures or more, or every file of the folder was written within THUMBS_ALONE_SEC after ``record_at``
+    (CLOCK_SLACK_SEC before it at most).  Then file ``n``, else ``n_t``.  None otherwise."""
+    numbered = _numbered(files)
+    wanted = [number for number, size in enumerate(sizes) if size]
+    if n is None or n not in wanted or set(numbered) != set(wanted):
+        return None
+    offset = None
+    for number in wanted:
+        thumb = numbered[number].get("thumb")
+        if thumb is None or sizes[number] < THUMB_PROOF_MIN_BYTES:
+            return None
+        extra = thumb.size - sizes[number]
+        if extra not in THUMB_OVERHEADS or (offset is not None and extra != offset):
+            return None
+        offset = extra
+    if len(wanted) < THUMBS_MIN:
+        times = [f.mtime for pair in numbered.values() for f in pair.values()]
+        if (len(wanted) != 1 or THUMBS_ALONE_SEC <= 0 or min(times) < record_at - CLOCK_SLACK_SEC
+                or max(times) > record_at + THUMBS_ALONE_SEC):
+            return None
+    pair = numbered[n]
+    return (pair["full"], "full", offset) if "full" in pair else (pair["thumb"], "thumb", offset)
+
+
 def _md5s(picture: dict) -> dict:
     """A picture item's md5s that prove a file: ``{"full": fullmd5, "thumb": thumbfullmd5}``, the valid ones."""
     ids = picture.get("ids") if isinstance(picture.get("ids"), dict) else {}
@@ -659,8 +747,15 @@ def _layout_proof(numbered: dict, slots: list, pictures: list, index: int, diges
                 break
         if proof is not None:
             break
-    if proof is None:
+    if proof is None or _misplaced(numbered, slots, pictures, digests):
         return None
+    return proof
+
+
+def _misplaced(numbered: dict, slots: list, pictures: list, digests: dict) -> bool:
+    """Does a numbered file of the folder whose md5 is known hold ANOTHER picture of the record than the one its number
+    stands for?  Such a folder is not laid out as this record (both the layout proof and the thumbnail proof refuse
+    it)."""
     owners: dict = {}
     for k, picture in enumerate(pictures):
         for value in _md5s(picture).values():
@@ -670,8 +765,8 @@ def _layout_proof(numbered: dict, slots: list, pictures: list, index: int, diges
         for f in pair.values():
             known = digests.get(f.path)
             if known in owners and here not in owners[known]:
-                return None
-    return proof
+                return True
+    return False
 
 
 # ── how a 「Rec」 folder's name may be derived (2026-11-26, diag only; ``pick_by_rule`` is not wired) ────────────────
@@ -823,6 +918,13 @@ def _payload_facts(path: Path, ids: dict, item: dict) -> dict:
     heads = [ids.get(name) for name in HINT_IDS if MD5.match(str(ids.get(name) or ""))]
     out = {"fmt": fmt, "bytes": len(data), "is": sizes.get(len(data), "") if len(data) else "", "px": None,
            "md5": md5, "head256": (hashlib.md5(data[:256]).hexdigest() in heads) if heads else None}
+    # the NAMES (never a value) of the item's fields that are this stored file's length, its md5 or its first 256
+    # bytes' md5: does the record name the rendition WeChat stored under another tag?  (2026-11-26, for the next rule)
+    same = {str(len(data)), str(len(raw)), digest, hashlib.md5(data[:256]).hexdigest()}
+    named = sorted(_clean_name(name) for name, value in (item.get("fields") or {}).items()
+                   if str(value or "").strip().lower() in same)
+    if named:
+        out["fields"] = named[:6]
     if fmt in ("jpg", "png", "gif", "webp", "bmp"):
         try:
             import io

@@ -92,7 +92,7 @@ def item(sent: bytes = b"", thumb: bytes = b"", *, datasize=None, thumbsize=None
             f"<sourcetime>2026-11-26 10:21</sourcetime></dataitem>")
 
 
-def production(tmp_path, db, t, *, stored=None, folder=FOLDER, chat=BOSS, count=3, thumb_extra=31):
+def production(tmp_path, db, t, *, stored=None, folder=FOLDER, chat=BOSS, count=3, thumb_extra=31, after=49):
     """The production PC's record: ``count`` pictures (``sent[k]`` what the item says, ``thumbs[k]`` its
     thumbnail), forwarded at ``t``; in ``<m>/Rec/<folder>/Img/`` the file ``k`` (``stored[k]``: by default another,
     bigger picture) and ``k_t`` (the thumbnail, a V2 file: thumbsize + 31: over 1024 bytes, as WeChat's), written 49–50 s later."""
@@ -101,10 +101,19 @@ def production(tmp_path, db, t, *, stored=None, folder=FOLDER, chat=BOSS, count=
     stored = stored or [jpeg(f"bigger{k}", 7400 + 10 * k) for k in range(count)]
     forward(db, chat, [item(sent[k], thumbs[k], dataid=DATAIDS[k % 3]) for k in range(count)], t)
     for k in range(count):
-        put(tmp_path, chat, "{m}/Rec/" + folder + "/Img", str(k), v2(stored[k]), t + 49)
+        put(tmp_path, chat, "{m}/Rec/" + folder + "/Img", str(k), v2(stored[k]), t + after)
         thumb = v2(thumbs[k]) if thumb_extra == 31 else thumbs[k] + b"\0" * thumb_extra
-        put(tmp_path, chat, "{m}/Rec/" + folder + "/Img", f"{k}_t", thumb, t + 50)
+        put(tmp_path, chat, "{m}/Rec/" + folder + "/Img", f"{k}_t", thumb, t + after + 1)
     return SimpleNamespace(sent=sent, thumbs=thumbs, stored=stored)
+
+
+@pytest.fixture
+def no_thumbs(monkeypatch):
+    """The thumbnail proof (record_pictures (d), added after the probe's first run) out of the way: what is said and
+    told of a picture NO proof holds for (a single picture opened long after, a folder that is not whole) is tested
+    on the production PC's three-picture shape, as it was first seen."""
+    monkeypatch.setattr(R, "THUMBS_MIN", 10 ** 9)
+    monkeypatch.setattr(R, "THUMBS_ALONE_SEC", 0)
 
 
 def decodes(monkeypatch):
@@ -256,7 +265,7 @@ def test_a_proven_wxgf_no_decoder_reads_is_told_and_not_handed_over(tmp_path, db
 
 # ── Part 2: 「there but not proven」 ────────────────────────────────────────────────────────────────────────────
 
-def test_the_production_case_is_unproven_not_absent(tmp_path, db, clock):
+def test_the_production_case_is_unproven_not_absent(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     production(tmp_path, db, t)
     backend = backend_of(db, tmp_path)
@@ -280,7 +289,7 @@ def test_nothing_written_after_the_record_is_absent_as_before(tmp_path, db, cloc
     assert PT.absence(None, {"unproven": True, "found": [{"problem": "v2-no-key"}]}) is True   # (found: not that)
 
 
-def test_the_route_says_the_files_are_there_but_not_proven(tmp_path, db, clock):
+def test_the_route_says_the_files_are_there_but_not_proven(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     production(tmp_path, db, t)
     bot = Bot(db, tmp_path)
@@ -317,7 +326,7 @@ def test_the_mac_tools_lines_for_unproven_pictures():
 
 
 @pytest.mark.parametrize("python", PYTHONS, ids=lambda p: "system-python" if p == "/usr/bin/python3" else "venv")
-def test_the_mac_tool_reads_the_production_case(tmp_path, db, clock, python):
+def test_the_mac_tool_reads_the_production_case(tmp_path, db, clock, python, no_thumbs):
     t = clock.now - 600
     production(tmp_path, db, t)
     bot = Bot(db, tmp_path)
@@ -375,7 +384,7 @@ def test_prms_draft_job_says_unproven_through_the_service(tmp_path):
 
 # ── Part 3: the diagnostics ─────────────────────────────────────────────────────────────────────────────────────
 
-def test_the_diag_of_the_production_case_settles_the_shapes(tmp_path, db, clock):
+def test_the_diag_of_the_production_case_settles_the_shapes(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     case = production(tmp_path, db, t)
     backend = backend_of(db, tmp_path)
@@ -395,7 +404,7 @@ def test_the_diag_of_the_production_case_settles_the_shapes(tmp_path, db, clock)
     assert [(r["n"], r["t_off"], r["md5"]) for r in folder["pairs"]] == [(0, 31, "no"), (1, 31, "no"), (2, 31, "no")]
     assert [r["ratio"] for r in folder["pairs"]] == [round((len(case.stored[k]) + 31) / len(case.sent[k]), 3)
                                                      for k in range(3)]
-    assert diag["layout"] == {"folders": 1, "lined_up": 1}
+    assert diag["layout"] == {"folders": 1, "lined_up": 1, "thumbs": 0}       # (the thumbnail proof is off here)
     assert diag["derive"]["rules"] > 100 and diag["derive"]["matched"] == []
     told = json.dumps(diag, ensure_ascii=False)
     for secret in [FOLDER, *DATAIDS, *(md5(p) for p in case.sent), HER_NAME, BOSS, str(tmp_path),
@@ -403,7 +412,7 @@ def test_the_diag_of_the_production_case_settles_the_shapes(tmp_path, db, clock)
         assert secret not in told, secret
 
 
-def test_the_diag_counts_the_pairs_by_items_when_the_record_has_texts_too(tmp_path, db, clock):
+def test_the_diag_counts_the_pairs_by_items_when_the_record_has_texts_too(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     sent = [jpeg(f"s{k}", 3000 + k) for k in range(2)]
     thumbs = [jpeg(f"t{k}", 1600 + 9 * k) for k in range(2)]
@@ -420,7 +429,7 @@ def test_the_diag_counts_the_pairs_by_items_when_the_record_has_texts_too(tmp_pa
     assert [(r["n"], r["t_off_item"]) for r in folder["pairs"]] == [(1, 31), (3, 31)]
 
 
-def test_the_diag_names_the_rule_a_folder_is_derived_by_and_never_its_value(tmp_path, db, clock):
+def test_the_diag_names_the_rule_a_folder_is_derived_by_and_never_its_value(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     server_id = 7234567890123456789
     case_folder = format(server_id, "016x")
@@ -492,7 +501,7 @@ def test_another_picture_proven_in_the_folder_makes_file_n_the_n_th_picture(tmp_
     assert not any(scan for _, scan in seen) and len(seen) <= 2 * DECODE_MAX
 
 
-def test_no_layout_without_a_proof_or_when_the_thumbnails_do_not_line_up(tmp_path, db, clock):
+def test_no_layout_without_a_proof_or_when_the_thumbnails_do_not_line_up(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     production(tmp_path, db, t)                                               # (no picture proven by its md5)
     backend = backend_of(db, tmp_path)
@@ -519,12 +528,150 @@ def test_a_folder_that_does_not_line_up_with_the_record_gives_nothing(tmp_path, 
     assert path is None and diag["layout"]["folders"] == 1, spoil
 
 
-def test_a_record_of_one_picture_has_no_layout_proof(tmp_path, db, clock):
+def test_a_record_of_one_picture_has_no_layout_proof(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     production(tmp_path, db, t, count=1)
     backend = backend_of(db, tmp_path)
     path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
-    assert path is None and diag["layout"] == {"folders": 0, "lined_up": 0}
+    assert path is None and diag["layout"] == {"folders": 0, "lined_up": 0, "thumbs": 0}
+
+
+# ── Part 4b: the thumbnail proof (after the probe's first run on the production PC) ─────────────────────────────
+
+def test_the_production_case_is_found_by_its_thumbnails(tmp_path, db, clock, monkeypatch):
+    """The PC's record: three pictures WeChat stored bigger than the record says (no md5 can prove them), every
+    thumbnail exactly ``thumbsize`` + 31 at its own number: each picture is the file at its number."""
+    t = clock.now - 600
+    case = production(tmp_path, db, t)
+    backend = backend_of(db, tmp_path)
+    line = record_line(backend, BOSS)
+    for place, k in (("1", 0), ("2", 1), ("3", 2)):
+        report = {}
+        path, diag = backend.record_picture(BOSS, line["id"], place, report=report)
+        assert diag is None and Path(path).read_bytes() == case.stored[k], place
+        assert report["how"] == "thumbs (picture: the 3 thumbnail(s) of the record at their own numbers, +31 bytes)"
+        assert (report["n"], report["thumb"]) == (k, False)
+    assert PT.absence(path, None) is False
+
+
+def test_the_thumbnail_proof_counts_by_items_when_the_record_has_texts_too(tmp_path, db, clock):
+    """Files are numbered by the ITEM's place (the probe: 28 of 28), not by the picture's own count."""
+    t = clock.now - 600
+    sent = [jpeg(f"s{k}", 3000 + k) for k in range(2)]
+    thumbs = [jpeg(f"t{k}", 1600 + 9 * k) for k in range(2)]
+    stored = [jpeg(f"b{k}", 5000 + k) for k in range(2)]
+    forward(db, BOSS, [text_item(HER_NAME, "要这两顶"), item(sent[0], thumbs[0]), text_item(HER_NAME, "还有"),
+                       item(sent[1], thumbs[1])], t)
+    for n, k in ((1, 0), (3, 1)):
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", str(n), v2(stored[k]), t + 49)
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", f"{n}_t", v2(thumbs[k]), t + 49)
+    backend = backend_of(db, tmp_path)
+    line = record_line(backend, BOSS)
+    report = {}
+    path, _ = backend.record_picture(BOSS, line["id"], "4", report=report)
+    assert Path(path).read_bytes() == stored[1] and report["how"].startswith("thumbs (position: the 2 thumbnail(s)")
+    assert Path(backend.record_picture(BOSS, line["id"], "2")[0]).read_bytes() == stored[0]
+
+
+@pytest.mark.parametrize("spoil", ["a thumbnail a byte off", "a picture's files missing", "a numbered file too many",
+                                   "another constant for one", "a thumbnail under a kilobyte"])
+def test_a_folder_that_is_not_the_whole_record_is_no_thumbnail_proof(tmp_path, db, clock, spoil):
+    t = clock.now - 600
+    kw = {}
+    if spoil == "a thumbnail under a kilobyte":
+        sent = [jpeg(f"sent{k}", 4000 + 10 * k) for k in range(3)]
+        thumbs = [jpeg("tiny", 600)] + [jpeg(f"thumb{k}", 1600 + 7 * k) for k in (1, 2)]
+        forward(db, BOSS, [item(sent[k], thumbs[k], dataid=DATAIDS[k]) for k in range(3)], t)
+        for k in range(3):
+            put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", str(k), v2(jpeg(f"bigger{k}", 7400 + k)), t + 49)
+            put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", f"{k}_t", thumbs[k] + b"\0" * 31, t + 50)
+    else:
+        production(tmp_path, db, t, **kw)
+    img = chat_folder(tmp_path, BOSS) / month_of(t) / "Rec" / FOLDER / "Img"
+    if spoil == "a thumbnail a byte off":
+        (img / "2_t").write_bytes(v2(jpeg("thumb2", 1600 + 7 * 2 + 1)))
+    elif spoil == "a picture's files missing":                # (its thumbnail was never written: not the whole record)
+        (img / "1").unlink()
+        (img / "1_t").unlink()
+    elif spoil == "a numbered file too many":
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", "3", v2(jpeg("fourth", 5000)), t + 50)
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", "3_t", v2(jpeg("fourth t", 1640)), t + 50)
+    elif spoil == "another constant for one":                 # (two of 31 bytes more, one plain: not one constant)
+        (img / "0_t").write_bytes(jpeg("thumb0", 1600))
+    backend = backend_of(db, tmp_path)
+    line = record_line(backend, BOSS)
+    for place in ("1", "3"):
+        path, diag = backend.record_picture(BOSS, line["id"], place)
+        assert path is None and diag["layout"]["thumbs"] == 0, (spoil, place)
+
+
+def test_one_picture_is_proven_by_its_thumbnail_only_when_its_folder_was_written_just_after_the_record(tmp_path, db,
+                                                                                                       clock):
+    """One exact size is no proof by itself: a single-picture record's folder also has to have been written within
+    THUMBS_ALONE_SEC after the record message (the record was opened then)."""
+    t = clock.now - 20000
+    soon = production(tmp_path, db, t, count=1)                                    # (written 49 s after it)
+    backend = backend_of(db, tmp_path)
+    report = {}
+    path, _ = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1", report=report)
+    assert Path(path).read_bytes() == soon.stored[0]
+    assert report["how"] == "thumbs (picture: the 1 thumbnail(s) of the record at their own numbers, +31 bytes)"
+
+
+@pytest.mark.parametrize("after", [R.THUMBS_ALONE_SEC + 2, 9000, -200])
+def test_one_picture_opened_long_after_stays_unproven(tmp_path, db, clock, after):
+    t = clock.now - 20000
+    production(tmp_path, db, t, count=1, after=after)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["layout"]["thumbs"] == 0
+    if after > 0:
+        assert diag["unproven"] is True and "thumb-size" in diag["stored"] and PT.absence(path, diag) == PT.UNPROVEN
+
+
+def test_two_folders_whole_by_their_thumbnails(tmp_path, db, clock):
+    """The same pictures stored twice (file N the same size in both): taken.  Two folders that line up with other
+    files at N: nothing (it cannot be told which)."""
+    t = clock.now - 600
+    case = production(tmp_path, db, t)
+    img = chat_folder(tmp_path, BOSS) / month_of(t) / "Rec"
+    for k in range(3):                                                         # a second folder, the same files
+        put(tmp_path, BOSS, "{m}/Rec/" + "d" * 16 + "/Img", str(k), v2(case.stored[k]), t + 900)
+        put(tmp_path, BOSS, "{m}/Rec/" + "d" * 16 + "/Img", f"{k}_t", v2(case.thumbs[k]), t + 900)
+    backend = backend_of(db, tmp_path)
+    line = record_line(backend, BOSS)
+    assert Path(backend.record_picture(BOSS, line["id"], "2")[0]).read_bytes() == case.stored[1]
+    (img / ("d" * 16) / "Img" / "1").write_bytes(v2(jpeg("another picture", 9100)))     # (now they differ at 1)
+    backend._peek_pictures.clear()
+    path, diag = backend.record_picture(BOSS, line["id"], "2")
+    assert path is None and diag["layout"]["thumbs"] == 2 and diag["unproven"] is True
+    assert Path(backend.record_picture(BOSS, line["id"], "1")[0]).read_bytes() == case.stored[0]   # (the same in both)
+
+
+def test_a_picture_without_a_stated_thumbsize_leaves_the_record_unproven(tmp_path, db, clock):
+    t = clock.now - 600
+    sent = [jpeg(f"sent{k}", 4000 + 10 * k) for k in range(2)]
+    thumb = jpeg("thumb0", 1600)
+    forward(db, BOSS, [item(sent[0], thumb, dataid=DATAIDS[0]), item(sent[1], dataid=DATAIDS[1])], t)   # (no thumbsize)
+    for k in range(2):
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", str(k), v2(jpeg(f"bigger{k}", 7400 + k)), t + 49)
+        put(tmp_path, BOSS, "{m}/Rec/" + FOLDER + "/Img", f"{k}_t", v2(thumb), t + 50)
+    backend = backend_of(db, tmp_path)
+    path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
+    assert path is None and diag["layout"]["thumbs"] == 0
+
+
+def test_thumbs_pick_by_itself(tmp_path):
+    def f(name, size, at=50.0):
+        return R._File(Path(name), ("2026-11", "Rec", FOLDER, "Img"), name, size, at)
+
+    files = [f("0", 9000), f("0_t", 1631), f("1", 9100), f("1_t", 1638)]
+    assert R.thumbs_pick(files, [1600, 1607], 1, 0.0) == (files[2], "full", 31)
+    assert R.thumbs_pick(files, [1600, 0, 1607], 0, 0.0) is None                       # (file 1 where no picture is)
+    assert R.thumbs_pick(files, [1600, 1607, 1614], 0, 0.0) is None                    # (the third picture's missing)
+    assert R.thumbs_pick([files[0], files[1]], [1600], 0, 0.0) == (files[0], "full", 31)            # (one, written soon)
+    assert R.thumbs_pick([f("0", 9000, 400.0), f("0_t", 1631, 400.0)], [1600], 0, 0.0) is None      # (one, written late)
+    assert R.thumbs_pick([f("0_t", 1631), f("1_t", 1638)], [1600, 1607], 0, 0.0)[1] == "thumb"      # (no full file)
 
 
 def test_layout_pick_alone_lines_a_folder_up_and_proves_nothing(tmp_path):
@@ -543,7 +690,7 @@ def test_layout_pick_alone_lines_a_folder_up_and_proves_nothing(tmp_path):
     assert R.layout_pick([f("0", 9000)], [600], 0) is None                    # (no thumbnail to check it by)
 
 
-def test_the_derivation_rule_variant_is_ready_and_not_wired(tmp_path, db, clock):
+def test_the_derivation_rule_variant_is_ready_and_not_wired(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     server_id = "88001122334455"
     rule = "md5[8:24](msg.server_id)"
@@ -603,7 +750,7 @@ def probe_module():
     return module
 
 
-def test_the_probe_prints_shapes_and_one_line_per_hypothesis(tmp_path, db, clock):
+def test_the_probe_prints_shapes_and_one_line_per_hypothesis(tmp_path, db, clock, no_thumbs):
     t = clock.now - 600
     case = production(tmp_path, db, t)                                        # (the boss's chat: three unproven)
     sent = [jpeg(f"g{k}", 2000 + k) for k in range(2)]
