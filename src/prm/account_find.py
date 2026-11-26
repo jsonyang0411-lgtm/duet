@@ -835,6 +835,29 @@ class AccountFind:
             logger.info("PRM: 找平台号: %d candidate(s) are not hers (the admin)", len(done))
         return "；".join(bits)
 
+    # ── 「做事」这一段 (PRM_TASKS, src/prm/tasks.py): one question about her account, not two ──
+
+    def busy(self, deal_id) -> bool:
+        """Is a question about her account open here, or a look-up of hers in flight?  A task then waits for it instead
+        of asking its own (its answer is a known account at the task's next round)."""
+        if not self.on:
+            return False
+        with self._lock:
+            state = self._load()
+            job = state.get("job") or {}
+            return bool(self._open_of(state, deal_id)) or int(job.get("deal") or 0) == int(deal_id)
+
+    def note_asked(self, deal_id, candidates: list) -> None:
+        """The candidates a task asked the admin about (``tasks.Tasks._gap_text``): never asked about here again."""
+        if not self.on:
+            return
+        with self._lock:
+            entry = self._entry(deal_id)
+            keys = [self._key(c) for c in candidates if isinstance(c, dict) and c.get("account")]
+            entry["asked"] = [*(entry.get("asked") or []), *(k for k in keys if k not in (entry.get("asked") or []))
+                              ][-200:]
+            self._save()
+
     # ── clean-up, status ──────────────────────────────────────────────────
 
     def purge(self, deal_id: int) -> int:

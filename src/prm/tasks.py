@@ -1,0 +1,1311 @@
+"""「做事」这一段：说了「稍等」以后，由谁把事办到只差「执行」 (PRM_TASKS off / shadow / on, default off; 2026-11-26; Windows
+copilot only, never the Mac's edge side; phase 1: sample orders).
+
+Why (measured on four weeks of production): 156 drafts, zero platform actions.  The bot answered 「好的稍等~」 and then
+nothing did the work; a person did all 56 real jobs by hand.  The owner decided: a "do the work" stage whose STEPS are
+fixed in code, DeepSeek used only for narrow one-shot judgements, running on the Windows PC (the design:
+~/.claude-relay/platform/task-stage/design.md; the replay behind it: replay.md).  This module is the bot's half; the
+worker's half is tools/claude_relay/task_stage.py (worker.py ``do_task_spot_job`` / ``do_task_prepare_job``).
+
+1. A task (store ``tasks``, design 1.1–1.4): one thing she (her side, a boss) asked us to do in the back office, which
+   lives longer than a draft; at most one live task a deal and kind (LIVE).  Its events go to ``deal_events`` (EVENTS), so
+   the 进度表 and 「为什么没回」 read them as before.
+
+2. What opens one (2.1–2.3): every line of hers, her side's or a boss's the bot reads for a creator (drafted, recorded
+   for a person in a takeover, read late: ``heard``, called from ``PrmService._take`` / ``_missed``) is kept (masked by
+   the bot's 〈手机N〉, at most LINES_KEPT, LINES_DAYS) and, once SETTLE_SEC passed with no newer one, sent with up to
+   CONTEXT_LINES lines of CONTEXT_SEC before as ONE narrow judgement (SPOT_OP, the worker's DeepSeek request, no drafting
+   model).  Its ``sample_order`` opens (or joins) the deal's task, unless the code-side guard says it is a receipt
+   (``receipt``: 收到 / 收样 / 到了 within RECEIPT_DAYS of a shipped order of hers and no 再寄 / 补寄 / 换: measured as
+   the one false positive, 3/3).  Any other kind (phase 1) is one deal event (SEEN_EVENT) for the trial week to count,
+   nothing else.  In ``on`` the drafting answer's optional ``task`` field (worker PRM_TASK_NOTE, ``drafted``) is a
+   second vote: it opens the same task.  In ``shadow`` only the spot opens one (the drafting job is byte-identical).
+
+3. The preparation (3.1–3.8, PREPARE_OP): the task's lines from ``window_from`` up to the newest (at most TASK_LINES),
+   her pictures (the files of those lines), the accounts the deal knows (``_deal_accounts``), the names she goes by,
+   what the admin answered (``answered``), the deal's draft context (the photo gate's ``confirmed`` codes): the worker
+   does D1–D13 and answers ``fields`` / ``account`` / ``items`` / ``gaps`` and, with nothing missing, a ``draft`` whose
+   jst.sample_order was previewed and checked by photo (the existing preview, gate and comparison sheets).  Every new
+   line of hers prepares again from D1, keeping only what the admin answered.  One preparation at a time; a job nobody
+   answered in WAIT_SEC is cancelled and tried again; a worker too old (「任务里没有达人编号」: the job has no party id on
+   purpose) or not configured for it (the worker's TASKS_OFF / not ready) pauses every task job PAUSE_SEC, logged once:
+   never a loop.
+
+4. What the admin is told (3.8, 1.3), always in the admin's own chat (``BossGroups.owe``, TAG), masked (an account by its
+   last TAIL characters, a receiver by province and city, no phone, no address, no order number):
+   - ready, ``on``: the draft (``jst.sample_order``, job_id None: no reply lane, so an operator's own 「好的」 never
+     supersedes it, 4.2) waits in 待审批 for the existing 「执行 N」 / 「不发 N」 / 「对过图 N」; with PRM_WECHAT_REVIEW
+     its notification's first line and points are the task's (``packet meta.task``, wechat_review ``_notice``);
+     without it one line says it waits in the console.  ``shadow``: no draft enters 待审批; one trial notice, first line
+     TRIAL, its sheets deleted; 「执行」 on it (quoted, or 「任务 T 执行」) answers TRIAL_EXECUTE.
+   - a gap that a person answers (account, pictures, picture_lost, items, boss_word): a 「任务 T」 notice (no draft
+     number) answered by 「任务 T 1」 / 「任务 T 小红书 号码」 / 「任务 T 线下」 / 「任务 T 不办」 / 「任务 T j 编码」 / 「任务 T 去掉
+     j」 / 「任务 T 好了」, or the second half of these quoting the notice (``admin_command``, ``quoted``).
+   - receiver / colour (she answers): ``on``: one ordinary draft to her chat with the one question (pending: a person
+     sends it); in a takeover, or in ``shadow``, the admin is told instead.
+   - the account gap and PRM_ACCOUNT_FIND (least duplication): while 达人的平台号自己找 has a question open or a look-up
+     in flight for the deal (``AccountFind.busy``), the task asks nothing of its own and waits; its answer (a creator
+     link) is a known account at the next round, which prepares again.  When the task does ask, the candidates it lists
+     are noted as asked in 达人的平台号自己找 (``AccountFind.note_asked``): it never asks about them a second time.  An
+     account the admin picks here is linked on her deal (``creator_links``, source SOURCE): the next task needs no look-up.
+   - no offline (线下) order is built in phase 1: a loan to somebody with no platform account found, or a boss's own
+     「线下」, ends in the ``boss_word`` gap saying the order has to be made by hand as an offline one, and why; the bot
+     never concludes on its own that she has no account (nothing found is the ``account`` gap).
+
+5. The cases (4): a takeover blocks drafting to her, never the task (lines recorded for a person are heard; its notices
+   go to the admin only); an operator's own words neither close a task nor supersede its draft (no reply lane); her later
+   lines join and prepare again (a ready draft is superseded, the new notice names the old one; while it executes the
+   admin hears 「已经在建了」 once); a hand-made order the sync reads for her (``hand_order``) closes the task
+   ``done_by_hand``, is attached to her deal, the prepared draft is dropped and the admin told once; END_SEC without an
+   answer ends a waiting task with one honest line; ``owed_tell`` keeps reminding and adds 「任务 T 在准备：差 …」
+   (``owed_point``).
+
+Modes: ``off``: nothing of this exists at run time (no line kept, no job, no notice, no prompt or schema change, no word
+to a creator: tests compare with c0376f6 from git); the table exists, empty.  ``shadow``: as above, the notices trial
+ones, nothing in 待审批, nothing to her.  ``on``: as the design says.  The log has ids, counts and kinds, never a name, an
+account or words.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+import unicodedata
+from typing import Callable, Optional
+
+from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
+
+logger = logging.getLogger(__name__)
+
+SWITCH = "prm_tasks"
+MODES = ("off", "shadow", "on")
+STATE = "tasks"                       # prm_meta: the lines kept, the jobs in flight, the pause
+TAG = "tasks"                         # BossGroups ``owe``: this feature's lines (kept while it is on)
+SPOT_OP, PREPARE_OP = "task_spot", "task_prepare"   # the worker's ops (worker.TASK_SPOT_OP / TASK_PREPARE_OP)
+SPOT_CHAT, PREPARE_CHAT = "prm:task-spot", "prm:task"   # their chat ids: no WeChat chat, no creator, never a draft
+NOTE_KEY = "task_note"                # a draft job's meta in ``on``: the worker's TASK_NOTE_KEY (schema + PRM_TASK_NOTE)
+PACKET_KEY = "task"                   # a packet's meta: {"id", "head", "points"} (wechat_review's notice reads it)
+ASK_KEY = "task_ask"                  # a packet's meta: the one question to her a task made (receiver / colour)
+SOURCE = "task"                       # creator_links.source of an account the admin picked for a task
+KINDS = ("sample_order", "koulin", "live_price", "commission_link", "form", "price_check", "return_order", "other_work")
+PREPARED = ("sample_order",)          # the kinds phase 1 prepares; the others are counted (SEEN_EVENT)
+LIVE = ("open", "preparing", "ready", "waiting_admin", "waiting_creator", "executing")
+EVENTS = ("task_open", "task_line", "task_gap", "task_ready", "task_done", "task_end")
+SEEN_EVENT = "task_seen"              # a kind phase 1 does not prepare, spotted (counted in the trial week)
+WHO = {"her": "她", "her_side": "她那边的人", "boss": "老板", "us": "我们"}
+OPENED_BY = {"her": "her", "her_side": "her_side", "boss": "boss_at", "boss_record": "boss_record", "boss_dm": "boss_dm"}
+ROUND_SEC = 5
+SETTLE_SEC = 8.0                      # the drafting job's (PrmService SETTLE_SEC): a burst is one judgement
+CONTEXT_LINES, CONTEXT_SEC = 12, 6 * 3600
+WINDOW_SEC = 20 * 60                  # a task's lines start this long before the first line that opened it
+LINES_KEPT, LINES_DAYS = 80, 7
+LINE_CHARS = 600
+TASK_LINES = 40
+TASK_FILES = 9
+SPOT_STALE_SEC = 6 * 3600             # lines not judged this long after (a paused worker): never judged
+WAIT_SEC = 600
+PAUSE_SEC = 3600
+RETRY_SEC = 600
+END_SEC = 48 * 3600
+MAX_ATTEMPTS = 3                      # preparations in a row whose preview did not pass (or that failed): ended
+RECEIPT_DAYS = 10
+RECEIPT_WORDS = ("收到", "收样", "到了")
+AGAIN_WORDS = ("再寄", "补寄", "换")
+EXTRA_DAYS = 7                        # 4.4: an order of hers this recent: the notice says it is one more
+TAIL = 4
+TRIAL = "（试运行）"
+TRIAL_EXECUTE = "试运行不执行，请照常手动建单"
+OLD_WORKER = "达人编号"                # an older worker's answer to a job without a party id
+NOT_READY_WORDS = ("没开「做事」", "做不了「做事」")   # the worker's TASKS_OFF / TASKS_NOT_READY
+GAP_WORDS = {"account": "她的平台号", "receiver": "收件信息", "pictures": "认不准的帽子", "picture_lost": "没到电脑上的图",
+             "colour": "颜色", "items": "寄哪几款", "boss_word": "老板点头（线下单）"}
+ADMIN_GAPS = ("account", "pictures", "picture_lost", "items", "boss_word")
+HER_GAPS = ("receiver", "colour")
+ACCOUNT_LABELS = {"XHS": "小红书", "DY": "抖音"}
+SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "她的主页链接", "admin": "你给的、在聚水潭核过",
+                "name": "按「{name}」在聚水潭查到"}
+END_REASONS = {"timeout_her": "48 小时没等到她的收件信息", "timeout_admin": "48 小时没等到你的回答",
+               "preview": "平台预览一直不过：{why}", "worker": "Windows 上的 worker 一直没准备好：{why}",
+               "lost": "她的图在电脑上打不开"}
+HELP_LINE = ("\n  任务 <编号> 1 / 任务 <编号> 小红书 <号码> / 任务 <编号> 不办 …   机器人在准备的「任务」缺的那一样"
+             "（谁的号、哪一款、去掉哪一顶）")
+RELAY_LINE = "\n任务 编号 …（机器人在准备的事缺的那一样：号、款、不办）"
+_NUM = r"(\d{1,6})"
+_ANSWERS = (
+    ("pick", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})$")),
+    ("given", re.compile(rf"^任务\s*{_NUM}\s+(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{{4,40}})$")),
+    ("word", re.compile(rf"^任务\s*{_NUM}\s+(线下|不办|好了|执行)$")),
+    ("drop", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*(\d{{1,2}})$")),
+    ("code", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})\s+(A7[0-9A-Z\-]{{6,20}})$")),
+)
+_QUOTED_HEAD = re.compile(rf"^\s*(?:{re.escape(TRIAL)})?任务\s*{_NUM}\s")
+_QUOTED_READY = re.compile(r"^\s*#(\d{1,9})\s")
+_BARE = (
+    ("pick", re.compile(r"^(\d{1,2})$")),
+    ("given", re.compile(r"^(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{4,40})$")),
+    ("word", re.compile(r"^(线下|不办|好了|执行)$")),
+    ("drop", re.compile(r"^去掉\s*(\d{1,2})$")),
+    ("code", re.compile(r"^(\d{1,2})\s+(A7[0-9A-Z\-]{6,20})$")),
+)
+_LOST = re.compile(r"没取到）|读不了）")
+_WARNED: set = set()
+_QUOTE_PREFIX = re.compile(r"^\s*(?:wxid_[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)\s*[:：]\s*")
+
+
+def mode_of(config) -> str:
+    """PRM_TASKS as this bot runs it: off / shadow / on.  Off: a config object without it, an unknown value, the copilot
+    off, the Mac's edge side, or PRM_DRAFT_CONTEXT off (the photo gate and its 「对过图」 a prepared order needs)."""
+    value = str(getattr(config, SWITCH, "off") or "off").strip().lower()
+    if value not in MODES or value == "off":
+        return "off"
+    if (str(getattr(config, "prm_copilot", "on") or "on").strip().lower() == "off"
+            or str(getattr(config, "wechat_backend", "") or "") == "edge"):
+        return "off"
+    if str(getattr(config, "prm_draft_context", "off") or "off").strip().lower() != "on":
+        if value not in _WARNED:
+            _WARNED.add(value)
+            logger.warning("PRM: 「做事」: PRM_TASKS=%s needs PRM_DRAFT_CONTEXT=on (the photo gate): off", value)
+        return "off"
+    return value
+
+
+def tail(value) -> str:
+    value = str(value or "").strip()
+    return value if len(value) <= TAIL else "…" + value[-TAIL:]
+
+
+def hm(at) -> str:
+    try:
+        return time.strftime("%m-%d %H:%M", time.localtime(float(at)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "--"
+
+
+def receipt(lines: list) -> bool:
+    """The guard (2.1): a line of the batch says 收到 / 收样 / 到了 and none says 再寄 / 补寄 / 换."""
+    said = " ".join(str(line.get("text") or "") for line in lines)
+    return any(w in said for w in RECEIPT_WORDS) and not any(w in said for w in AGAIN_WORDS)
+
+
+def parse_answer(text) -> Optional[tuple]:
+    """``(verb, task, args)`` of a typed 「任务 T …」 (one 「。」 and any 「！!～~」 after it), or None."""
+    line = _ended(text)
+    if line is None:
+        return None
+    for verb, pattern in _ANSWERS:
+        m = pattern.fullmatch(line)
+        if m:
+            return verb, int(m.group(1)), m.groups()[1:]
+    return None
+
+
+def parse_bare(text) -> Optional[tuple]:
+    """``(verb, args)`` of the second half of an answer (what quoting a 「任务 T」 notice needs), or None."""
+    line = _ended(text)
+    if line is None:
+        return None
+    for verb, pattern in _BARE:
+        m = pattern.fullmatch(line)
+        if m:
+            return verb, m.groups()
+    return None
+
+
+def _ended(text) -> Optional[str]:
+    lines = [ln for ln in str(text or "").replace("　", " ").strip().split("\n") if ln.strip()]
+    if len(lines) != 1:
+        return None
+    line = unicodedata.normalize("NFKC", lines[0]).strip()
+    line = re.sub(r"[!！~～]+$", "", line)
+    line = re.sub(r"。$", "", line).strip()
+    if not line or re.search(r"[?？…]|\.\.|\.$", line):
+        return None
+    return " ".join(line.split())
+
+
+class Tasks:
+    """「做事」这一段 of one PRM service (see the module's doc).  ``service``: the PrmService (its store, relay, masking,
+    ``boss_groups`` (the admin's queue, the groups' names), ``wechat_review`` (names as the admin's chat shows them),
+    ``account_find``, ``decide``, ``_draft_context_meta``, ``_creator_ids``, ``_verified_accounts``)."""
+
+    help_line = HELP_LINE
+
+    def __init__(self, service, config=None, *, clock: Callable[[], float] = time.time):
+        self._service = service
+        self._clock = clock
+        self.mode = mode_of(config)
+        self.on = self.mode != "off"
+        self._admin = str(getattr(config, "admin_wxid", "") or "").strip()
+        self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())[:20]
+        self._lock = threading.RLock()
+        self._state: Optional[dict] = None
+        self._last = 0.0
+        self._said: set = set()
+        if service.store.meta_value(STATE) and not self.on:
+            service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
+
+    @property
+    def shadow(self) -> bool:
+        return self.mode == "shadow"
+
+    # ── the state (prm_meta) ──────────────────────────────────────────────
+
+    def _load(self) -> dict:
+        if self._state is not None:
+            return self._state
+        try:
+            raw = json.loads(self._service.store.meta_value(STATE) or "{}")
+        except ValueError:
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        deals = raw.get("deals") if isinstance(raw.get("deals"), dict) else {}
+        self._state = {"deals": {str(k): v for k, v in deals.items() if str(k).isdigit() and isinstance(v, dict)},
+                       "spot": raw.get("spot") if isinstance(raw.get("spot"), dict) else None,
+                       "prep": raw.get("prep") if isinstance(raw.get("prep"), dict) else None,
+                       "due": {str(k): float(v) for k, v in (raw.get("due") or {}).items()
+                               if str(k).isdigit() and isinstance(v, (int, float))},
+                       "pause": float(raw.get("pause") or 0), "next": int(raw.get("next") or 1)}
+        return self._state
+
+    def _save(self) -> None:
+        state = self._state or {}
+        empty = not state.get("deals") and not state.get("spot") and not state.get("prep") and not state.get("due")
+        self._service.store.set_meta_value(STATE, "" if empty and not state.get("pause") else
+                                           json.dumps(state, ensure_ascii=False, sort_keys=True))
+
+    def _entry(self, deal_id) -> dict:
+        return self._load()["deals"].setdefault(str(int(deal_id)), {"lines": []})
+
+    # ── her lines (PrmService._take, _missed, _own_line, sent drafts) ─────
+
+    def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False, boss: bool = False,
+              files: tuple = (), msg: Optional[dict] = None, ours: bool = False) -> None:
+        """A line in a chat of hers the bot reads (drafted or not): kept masked for the next judgement (``ours``: a
+        line of ours, context only, never judged) and joined to a live task of her deal (which prepares again; one
+        executing gets one admin line, 4.3).  Never raises."""
+        if not self.on:
+            return
+        try:
+            store, now = self._service.store, self._clock()
+            deal = store.deal_of(party["id"], now)
+            who = "us" if ours else "boss" if boss else "her_side" if side else "her"
+            text = self._service._mask(party["id"], " ".join(str(line or "").split()), now)[:LINE_CHARS]
+            if not text:
+                return
+            lost = len(_LOST.findall(text))
+            kept_msg = None
+            if lost and isinstance(msg, dict) and not files:
+                kept_msg = {k: msg.get(k) for k in ("message_id", "chat_id", "sender_id", "msg_type", "content",
+                                                    "timestamp", "special", "is_group") if k in msg}
+            with self._lock:
+                state = self._load()
+                n = int(state["next"])
+                state["next"] = n + 1
+                item = {"n": n, "at": float(at or now), "heard": now, "who": who, "text": text,
+                        "chat": str(chat_id or party["wxid"]), "files": [list(f) for f in files][:TASK_FILES],
+                        "lost": lost, "spotted": ours}
+                if kept_msg:
+                    item["msg"] = kept_msg
+                entry = self._entry(deal["id"])
+                lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_DAYS * 86400]
+                entry["lines"] = (lines + [item])[-LINES_KEPT:]
+                live = self._live(deal["id"], "sample_order")
+                if live is not None:
+                    self._join(live, [item], now)
+                self._save()
+        except Exception:
+            logger.exception("PRM: 「做事」: a line could not be kept")
+
+    def _join(self, task: dict, items: list, now: float) -> None:
+        """Lines joined to a live task: kept on it (up to the newest), and it prepares again from D1 (a ready draft is
+        superseded when the new one comes); one executing is not touched, the admin hears it once (4.3)."""
+        store = self._service.store
+        have = {int(x.get("n") or 0) for x in task["lines"]}
+        new = [x for x in items if int(x.get("n") or 0) not in have]
+        if not new:
+            return
+        lines = (task["lines"] + [self._task_line(x) for x in new])[-TASK_LINES:]
+        theirs = [x for x in new if x["who"] != "us"]
+        if task["state"] == "executing":
+            store.update_task(task["id"], now, lines=lines)
+            if theirs:
+                self._tell(f"task:{task['id']}:late", self._executing_text(task, theirs[-1]))
+            return
+        store.update_task(task["id"], now, lines=lines, **({"state": "open"} if theirs else {}))
+        if theirs:
+            store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "lines": len(theirs)},
+                            actor="system", now=now)
+            self._load()["due"][str(task["id"])] = now + SETTLE_SEC
+
+    @staticmethod
+    def _task_line(x: dict) -> dict:
+        return {k: x[k] for k in ("n", "at", "who", "text", "chat", "files", "lost", "msg") if k in x}
+
+    def _live(self, deal_id, kind: str) -> Optional[dict]:
+        rows = self._service.store.tasks(LIVE, deal_id=int(deal_id), kind=kind, limit=1)
+        return rows[0] if rows else None
+
+    # ── the sweep (PrmService.tick) ───────────────────────────────────────
+
+    def sweep(self, now: Optional[float] = None) -> None:
+        """One round when due (ROUND_SEC): the jobs nobody answered cancelled; then (not while paused) one spot of the
+        deal whose newest unjudged line is SETTLE_SEC old, one preparation of a task due, the tasks the prepared drafts
+        moved on (``_follow``), the ones waiting too long ended.  Never raises."""
+        if not self.on:
+            return
+        now = self._clock() if now is None else now
+        if self._last and now - self._last < ROUND_SEC:
+            return
+        self._last = now
+        try:
+            with self._lock:
+                state = self._load()
+                self._expire(state, now)
+                if now >= float(state.get("pause") or 0):
+                    if state.get("spot") is None:
+                        self._queue_spot(state, now)
+                    if state.get("prep") is None:
+                        self._queue_prepare(state, now)
+                self._save()
+            self._follow(now)
+            self._end_waiting(now)
+        except Exception:
+            logger.exception("PRM: 「做事」: the round failed; again in %d s", ROUND_SEC)
+
+    def _expire(self, state: dict, now: float) -> None:
+        for key, retry in (("spot", False), ("prep", True)):
+            job = state.get(key)
+            if job and now - float(job.get("at") or now) >= WAIT_SEC:
+                try:
+                    self._service._relay.store.cancel(int(job["id"]), now)
+                except Exception:
+                    logger.exception("PRM: 「做事」: job #%s could not be cancelled", job.get("id"))
+                state[key] = None
+                if retry and job.get("task"):
+                    state["due"][str(job["task"])] = now + RETRY_SEC
+                logger.warning("PRM: 「做事」: job #%s had no answer in %d s; cancelled", job.get("id"), WAIT_SEC)
+
+    def _queue_spot(self, state: dict, now: float) -> None:
+        best = None
+        for deal_id, entry in state["deals"].items():
+            lines = entry.get("lines") or []
+            fresh = [x for x in lines if not x.get("spotted")]
+            for x in fresh:
+                if now - float(x.get("heard") or 0) > SPOT_STALE_SEC:
+                    x["spotted"] = True                # (too old to judge: a worker was away)
+            fresh = [x for x in fresh if not x.get("spotted")]
+            if not fresh or now - max(float(x.get("heard") or 0) for x in fresh) < SETTLE_SEC:
+                continue
+            first = min(float(x.get("heard") or 0) for x in fresh)
+            if best is None or first < best[0]:
+                best = (first, deal_id, fresh)
+        if best is None:
+            return
+        _, deal_id, fresh = best
+        lines = state["deals"][deal_id]["lines"]
+        start = min(float(x["at"]) for x in fresh)
+        context = [x for x in lines if x.get("spotted") and start - CONTEXT_SEC <= float(x["at"]) < start
+                   and x not in fresh][-CONTEXT_LINES:]
+        sent = [{"at": x["at"], "who": x["who"], "text": x["text"], "new": x in fresh} for x in context + fresh]
+        _, job_id = self._service._relay.submit(SPOT_CHAT, SPOT_CHAT, "认事", kind="prm",
+                                                meta={"op": SPOT_OP, "lines": sent,
+                                                      **({"brand": self._brand} if self._brand else {})},
+                                                fresh=True, input_closed=True)
+        state["spot"] = {"id": int(job_id), "deal": int(deal_id), "upto": max(int(x["n"]) for x in fresh), "at": now}
+        logger.info("PRM: 「做事」: job #%d judges deal %s (%d new line(s), %d of context)", job_id, deal_id, len(fresh),
+                    len(context))
+
+    def _queue_prepare(self, state: dict, now: float) -> None:
+        due = sorted((t, int(k)) for k, t in state["due"].items() if t <= now)
+        for _, task_id in due:
+            task = self._service.store.task(task_id)
+            if task is None or task["state"] not in ("open", "preparing", "waiting_admin", "waiting_creator", "ready"):
+                state["due"].pop(str(task_id), None)
+                continue
+            if task["kind"] not in PREPARED:
+                state["due"].pop(str(task_id), None)
+                continue
+            meta, files = self._prepare_meta(task, now)
+            _, job_id = self._service._relay.submit(PREPARE_CHAT, PREPARE_CHAT, f"准备任务 {task_id}", kind="prm",
+                                                    meta=meta, files=tuple(tuple(f) for f in files), fresh=True,
+                                                    input_closed=True)
+            state["due"].pop(str(task_id), None)
+            state["prep"] = {"id": int(job_id), "task": task_id, "at": now}
+            self._service.store.update_task(task_id, now, state="preparing")
+            logger.info("PRM: 「做事」: job #%d prepares task %d (%d line(s), %d file(s))", job_id, task_id,
+                        len(meta["lines"]), len(files))
+            return
+
+    def _prepare_meta(self, task: dict, now: float) -> tuple:
+        svc, store = self._service, self._service.store
+        deal = store.deal(task["deal_id"])
+        party = store.party(task["party_id"]) or {}
+        lines = [x for x in task["lines"] if float(x.get("at") or 0) >= float(task["window_from"])][-TASK_LINES:]
+        files = []
+        for x in lines:
+            for f in x.get("files") or []:
+                if len(files) < TASK_FILES and isinstance(f, list) and len(f) == 3:
+                    files.append(f)
+        context = svc._draft_context_meta(task["deal_id"])
+        answered = (task["fields"] or {}).get("answered") or {}
+        meta = {"op": PREPARE_OP,
+                "task": {"id": task["id"], "party": task["party_id"], "deal": task["deal_id"], "kind": task["kind"]},
+                "lines": [{"at": x["at"], "who": x["who"], "text": x["text"]} for x in lines],
+                "lost": sum(int(x.get("lost") or 0) for x in lines),
+                "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
+                "answered": answered, "same_address_ok": self._had_order(task["deal_id"]),
+                "draft_context": context, **({"brand": self._brand} if self._brand else {})}
+        creator = svc._creator_ids(task["deal_id"])
+        if creator:
+            meta["creator"] = creator
+        return meta, files
+
+    def _deal_accounts(self, deal: Optional[dict], party: dict) -> list:
+        """The accounts her deal knows from a source the bot trusts (PrmService ``_verified_accounts``, the creator
+        links with their UIDs): ``[{"platform": "XHS" | "DY", "account", "uid", "source"}]``."""
+        if not deal or not party:
+            return []
+        out = []
+        try:
+            known = self._service._verified_accounts(deal, party)
+        except Exception:
+            logger.exception("PRM: 「做事」: the accounts of deal %s could not be read", deal.get("id"))
+            known = {}
+        links = self._service.store.creator_links(party["id"])
+        for account in sorted(known.get("xhs") or ()):
+            link = next((l for l in links if l.get("platform") == "xhs"
+                         and str(l.get("account") or "").casefold() == account), {})
+            out.append({"platform": "XHS", "account": str(link.get("account") or account),
+                        "uid": str(link.get("uid") or ""), "source": "deal"})
+        uids = sorted(known.get("uid") or ())
+        for account in sorted(known.get("douyin") or ()):
+            link = next((l for l in links if l.get("platform") == "dy"
+                         and str(l.get("account") or "").casefold() == account), {})
+            out.append({"platform": "DY", "account": str(link.get("account") or account),
+                        "uid": str(link.get("uid") if link.get("uid_source") != "buyin_im" else "") or
+                        (uids[0] if uids else ""), "source": "deal"})
+        if not any(a["platform"] == "DY" for a in out) and uids:
+            out.append({"platform": "DY", "account": "", "uid": uids[0], "source": "deal"})
+        return out[:6]
+
+    def _names(self, deal: Optional[dict], party: dict) -> list:
+        """The names she goes by for a look-up: her groups' names (BossGroups ``title_names``), her 称呼."""
+        out = []
+        try:
+            out += list(self._service.boss_groups.title_names(deal["id"])) if deal else []
+        except Exception:
+            logger.exception("PRM: 「做事」: the names of deal %s's groups could not be read", (deal or {}).get("id"))
+        name = " ".join(str(party.get("name") or "").split())
+        if name and name not in out and not name.startswith(("新好友", "群里的达人")):
+            out.append(name)
+        return [n for n in out if len(n) >= 2][:4]
+
+    def _had_order(self, deal_id: int) -> bool:
+        store = self._service.store
+        if store.shipments(int(deal_id)):
+            return True
+        return any(r.get("deal_id") == int(deal_id) for r in store.hand_samples(limit=500))
+
+    def _recent_order(self, deal_id: int, days: float, now: float) -> Optional[float]:
+        """When an order of hers went out within ``days`` (a shipment of her deal, a hand-made order in it), else None."""
+        store = self._service.store
+        times = [float(s["created_at"]) for s in store.shipments(int(deal_id))]
+        times += [float(r.get("sent_at") or r.get("applied_at") or 0) for r in store.hand_samples(limit=500)
+                  if r.get("deal_id") == int(deal_id)]
+        recent = [t for t in times if t and now - t <= days * 86400]
+        return max(recent) if recent else None
+
+    # ── the worker's answers (PrmService.on_result) ───────────────────────
+
+    def on_result(self, job: dict, meta: dict) -> bool:
+        status = job["status"]
+        if status in ("pending", "running") or not self.on:
+            return True
+        try:
+            if meta.get("op") == SPOT_OP:
+                self._on_spot(job, status)
+            else:
+                self._on_prepare(job, status, meta)
+        except Exception:
+            logger.exception("PRM: 「做事」: the answer of job #%s could not be used", job.get("id"))
+        return True
+
+    def _failed(self, job: dict, status: str) -> tuple:
+        """``(why, pause)`` of a job that gave no result: an older worker (its answer to a job without a party id) or
+        one not configured for this pauses every task job PAUSE_SEC."""
+        from .service import _job_error                  # (the service imports this module)
+        why = {"lost": "worker 失联了", "cancelled": "任务被取消了"}.get(status) or _job_error(job)
+        pause = OLD_WORKER in why or any(w in why for w in NOT_READY_WORDS)
+        return why, pause
+
+    def _on_spot(self, job: dict, status: str) -> None:
+        now = self._clock()
+        with self._lock:
+            state = self._load()
+            mine = state.get("spot")
+            if not mine or int(mine.get("id") or 0) != int(job["id"]):
+                return
+            state["spot"] = None
+            entry = state["deals"].get(str(mine["deal"])) or {"lines": []}
+            if status != "done":
+                why, pause = self._failed(job, status)
+                if pause:
+                    state["pause"] = now + PAUSE_SEC
+                    if why not in self._said:
+                        self._said.add(why)
+                        logger.warning("PRM: 「做事」: the worker cannot judge (%s); task jobs paused for %d s", why,
+                                       PAUSE_SEC)
+                self._save()
+                return
+            batch = [x for x in entry["lines"] if not x.get("spotted") and int(x["n"]) <= int(mine["upto"])]
+            for x in batch:
+                x["spotted"] = True
+            try:
+                result = json.loads(job.get("result_text") or "")
+            except ValueError:
+                result = None
+            tasks = [t for t in (result or {}).get("tasks") or [] if isinstance(t, dict) and t.get("kind") in KINDS] \
+                if isinstance(result, dict) and result.get("ok") is True else []
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                logger.info("PRM: 「做事」: job #%d could not judge deal %s (nothing spotted)", job["id"], mine["deal"])
+            self._save()
+        deal = self._service.store.deal(int(mine["deal"]))
+        if deal is None or not batch:
+            return
+        theirs = [x for x in batch if x["who"] != "us"]
+        for t in tasks:
+            self.spotted(deal, t, theirs or batch, now)
+        if tasks:
+            logger.info("PRM: 「做事」: job #%d: deal %d: %s", job["id"], deal["id"], ", ".join(t["kind"] for t in tasks))
+
+    def spotted(self, deal: dict, t: dict, batch: list, now: float, by_draft: bool = False) -> Optional[int]:
+        """One spotted kind of a batch: a sample order (past the receipt guard) opens or joins her task; any other kind is
+        one deal event.  Returns the task's id."""
+        store = self._service.store
+        kind = str(t.get("kind") or "")
+        if kind not in PREPARED:
+            store.add_event(deal["id"], deal["party_id"], SEEN_EVENT, {"kind": kind, "by": "draft" if by_draft else
+                                                                        "spot"}, actor="system", now=now)
+            return None
+        if self._recent_order(deal["id"], RECEIPT_DAYS, now) is not None and receipt(batch):
+            logger.info("PRM: 「做事」: deal %d: a receipt of shipped samples, not a request (the guard)", deal["id"])
+            return None
+        with self._lock:
+            live = self._live(deal["id"], kind)
+            entry = self._entry(deal["id"])
+            if live is not None:
+                self._join(live, batch, now)
+                self._load()["due"][str(live["id"])] = now + SETTLE_SEC
+                self._save()
+                return live["id"]
+            first = min(float(x["at"]) for x in batch)
+            window = first - WINDOW_SEC
+            lines = [self._task_line(x) for x in entry.get("lines") or [] if float(x["at"]) >= window][-TASK_LINES:]
+            who = next((x["who"] for x in batch if x["who"] != "us"), "her")
+            chat = next((x["chat"] for x in batch if x["who"] != "us"), "")
+            task_id = store.add_task(deal_id=deal["id"], party_id=deal["party_id"], kind=kind,
+                                     opened_by=OPENED_BY.get(who, "her"), chat_id=chat, window_from=window,
+                                     lines=lines, now=now)
+            fields = {"asked": {"who": who, "at": first, "quote": str(t.get("quote") or "")[:20]}}
+            store.update_task(task_id, now, fields=fields)
+            store.add_event(deal["id"], deal["party_id"], "task_open", {"task": task_id, "kind": kind,
+                                                                        "by": "draft" if by_draft else "spot"},
+                            actor="system", now=now)
+            self._load()["due"][str(task_id)] = now
+            self._save()
+        logger.info("PRM: 「做事」: task %d opened for deal %d (%s)", task_id, deal["id"], kind)
+        return task_id
+
+    def drafted(self, job: dict, meta: dict) -> None:
+        """``on``: the drafting answer's optional ``task`` (PRM_TASK_NOTE): a second vote, it opens the same task."""
+        if self.mode != "on":
+            return
+        try:
+            data = json.loads(job.get("result_text") or "")
+            t = data.get("task") if isinstance(data, dict) else None
+            if not isinstance(t, dict) or t.get("kind") not in KINDS:
+                return
+            deal = self._service.store.deal(int(meta.get("deal_id")))
+            if deal is None:
+                return
+            now = self._clock()
+            with self._lock:
+                lines = [x for x in self._entry(deal["id"]).get("lines") or []
+                         if x["who"] != "us" and now - float(x.get("heard") or 0) < CONTEXT_SEC][-6:]
+            if lines:
+                self.spotted(deal, {"kind": t["kind"], "quote": str(t.get("saw") or "")[:20]}, lines, now,
+                             by_draft=True)
+        except Exception:
+            logger.exception("PRM: 「做事」: a draft's task could not be read")
+
+    def _on_prepare(self, job: dict, status: str, meta: dict) -> None:
+        now = self._clock()
+        with self._lock:
+            state = self._load()
+            mine = state.get("prep")
+            if not mine or int(mine.get("id") or 0) != int(job["id"]):
+                self._drop_files(job["id"])
+                return
+            state["prep"] = None
+            self._save()
+        store = self._service.store
+        task = store.task(int(mine["task"]))
+        if task is None or task["state"] not in LIVE:
+            self._drop_files(job["id"])
+            return
+        if status != "done":
+            why, pause = self._failed(job, status)
+            with self._lock:
+                if pause:
+                    self._load()["pause"] = now + PAUSE_SEC
+                    if why not in self._said:
+                        self._said.add(why)
+                        logger.warning("PRM: 「做事」: the worker cannot prepare (%s); task jobs paused for %d s", why,
+                                       PAUSE_SEC)
+                self._load()["due"][str(task["id"])] = now + (PAUSE_SEC if pause else RETRY_SEC)
+                self._save()
+            if not pause:
+                attempts = int(task["attempts"]) + 1
+                store.update_task(task["id"], now, attempts=attempts, state="open")
+                if attempts >= MAX_ATTEMPTS:
+                    self._end(task, "worker", now, why=why[:60])
+            else:
+                store.update_task(task["id"], now, state="open")
+            return
+        try:
+            answer = json.loads(job.get("result_text") or "")
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict) or answer.get("op") != PREPARE_OP or int(answer.get("task") or 0) != task["id"]:
+            self._drop_files(job["id"])
+            store.update_task(task["id"], now, attempts=int(task["attempts"]) + 1, state="open")
+            with self._lock:
+                self._load()["due"][str(task["id"])] = now + RETRY_SEC
+                self._save()
+            return
+        self._prepared(task, answer, job, now)
+
+    def _drop_files(self, job_id) -> None:
+        try:
+            from . import draft_context
+            draft_context.delete_files([f["path"] for f in self._service._relay.store.operator_files(int(job_id))])
+        except Exception:
+            logger.exception("PRM: 「做事」: the sheets of job #%s could not be deleted", job_id)
+
+    # ── a preparation's answer ────────────────────────────────────────────
+
+    def _prepared(self, task: dict, answer: dict, job: dict, now: float) -> None:
+        store = self._service.store
+        fields = dict(task["fields"] or {})
+        fields.update(extracted=dict(answer.get("fields") or {}) if isinstance(answer.get("fields"), dict) else {},
+                      notes=[str(n)[:120] for n in answer.get("notes") or []][:20],
+                      unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:9],
+                      candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
+                      account_why=str(answer.get("account_why") or "")[:80],
+                      searched=[str(s)[:40] for s in answer.get("searched") or []][:4],
+                      lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
+                      ask_her=str(answer.get("ask_her") or "")[:120],
+                      titles={str(k): str(v)[:30] for k, v in (answer.get("titles") or {}).items()} if isinstance(
+                          answer.get("titles"), dict) else {})
+        account = answer.get("account") if isinstance(answer.get("account"), dict) else {}
+        items = [i for i in answer.get("items") or [] if isinstance(i, dict)][:20]
+        gaps = [g for g in answer.get("gaps") or [] if g in GAP_WORDS]
+        store.update_task(task["id"], now, fields=fields, account=account, items=items,
+                          gaps=[{"name": g, "who": "admin" if g in ADMIN_GAPS else "her", "asked_at": None}
+                                for g in gaps])
+        task = store.task(task["id"])
+        party = store.party(task["party_id"]) or {}
+        if account.get("source") == "admin" and account.get("account"):
+            self._link(task, party, account, now)
+        draft = answer.get("draft") if isinstance(answer.get("draft"), dict) else None
+        if draft is not None and not gaps:
+            self._ready(task, party, draft, job, now)
+            return
+        self._drop_files(job["id"])
+        self._gaps(task, party, gaps, now)
+
+    def _link(self, task: dict, party: dict, account: dict, now: float) -> None:
+        """An account the admin picked (or gave, checked in 聚水潭) is hers: a creator link (SOURCE), so the next task
+        needs no look-up."""
+        store = self._service.store
+        platform = "xhs" if account.get("platform") == "XHS" else "dy"
+        if any(str(l.get("account") or "").casefold() == str(account["account"]).casefold()
+               and l.get("platform") == platform for l in store.creator_links(party["id"])):
+            return
+        store.add_creator_link(party["id"], str(account["account"]), platform=platform, uid=str(account.get("uid") or ""),
+                               uid_source="jst_find" if account.get("uid") else "",
+                               nickname=str(account.get("nickname") or ""), source=SOURCE, confirmed_by="admin",
+                               now=now)
+        store.add_event(task["deal_id"], task["party_id"], "account_found",
+                        {"platform": platform, "tail": tail(account["account"]), "task": task["id"]}, actor="admin",
+                        now=now)
+
+    def _name(self, task: dict, party: Optional[dict] = None) -> str:
+        party = party or self._service.store.party(task["party_id"]) or {}
+        return self._service.wechat_review.creator_name(party, task["deal_id"])
+
+    def _asked_point(self, task: dict) -> str:
+        asked = (task.get("fields") or {}).get("asked") or {}
+        who = WHO.get(asked.get("who"), "她")
+        quote = self._service.wechat_review.shown(str(asked.get("quote") or ""),
+                                                  self._service.store.party(task["party_id"]), task["deal_id"])
+        return f"谁要的：{who} {hm(asked.get('at'))}" + (f"「{quote[:20]}」" if quote else "")
+
+    def _items_text(self, task: dict) -> tuple:
+        items = [i for i in task["items"] if i.get("code") and not i.get("missing")]
+        sure = [i for i in items if not i.get("held")]
+        held = [i for i in items if i.get("held")]
+        names = "、".join(f"{i['code']}" for i in items[:8]) + ("……" if len(items) > 8 else "")
+        return items, sure, held, names
+
+    def _receiver_text(self, task: dict) -> str:
+        rec = ((task.get("fields") or {}).get("extracted") or {}).get("receiver") or {}
+        if (task.get("fields") or {}).get("extracted", {}).get("same_address"):
+            return "收件：聚水潭里她名下的地址"
+        where = f"{rec.get('province') or ''}{rec.get('city') or ''}"
+        return f"收件：{where or '（省市没写）'}（电话、地址照她发的，不在这里写）"
+
+    def _platform_text(self, task: dict) -> str:
+        acct = task.get("account") or {}
+        label = ACCOUNT_LABELS.get(acct.get("platform"), "")
+        number = acct.get("account") or acct.get("uid") or ""
+        how = SOURCE_WORDS.get(acct.get("source"), "")
+        if acct.get("source") == "name":
+            how = how.format(name=self._service.wechat_review.shown(str(acct.get("name") or ""),
+                                                                    self._service.store.party(task["party_id"]),
+                                                                    task["deal_id"]))
+        return f"平台：{label}号 {tail(number)}" + (f"（{how}）" if how else "")
+
+    def _extra_point(self, task: dict, now: float) -> str:
+        at = self._recent_order(task["deal_id"], EXTRA_DAYS, now)
+        return f"注意：她 {hm(at)[:5]} 已经寄过一单，这是加寄" if at else ""
+
+    def _ready(self, task: dict, party: dict, draft: dict, job: dict, now: float) -> None:
+        """A previewed order: ``on``: a draft of the bot's own in 待审批 (job_id None: no reply lane), the task ``ready``;
+        ``shadow``: one trial notice, no draft, its sheets deleted."""
+        from . import draft_context, platforms
+        from .result import DraftError, parse_draft
+        svc, store = self._service, self._service.store
+        try:
+            parsed = svc._mask_draft(party["id"], parse_draft(json.dumps(draft, ensure_ascii=False)), now)
+        except DraftError as e:
+            logger.warning("PRM: 「做事」: task %d: the prepared draft cannot be read (%s)", task["id"], e.code)
+            self._drop_files(job["id"])
+            self._preview_failed(task, f"Mac 交回的草稿格式不对（{e.code}）", now)
+            return
+        block = parsed.platform or {}
+        action = block.get("action")
+        if not isinstance(action, dict) or action.get("action") != "jst.sample_order":
+            self._drop_files(job["id"])
+            self._preview_failed(task, "；".join(block.get("problems") or []) or parsed.platform_refused or
+                                 "没有寄样单", now)
+            return
+        ready = block.get("verdict") == "ready"
+        photo = bool(parsed.photo_held) or not ready and any("对图" in str(p) for p in block.get("problems") or [])
+        if not ready and not photo:
+            self._drop_files(job["id"])
+            self._preview_failed(task, "；".join(block.get("problems") or [])[:120] or
+                                 platforms.VERDICTS.get(block.get("verdict"), "没通过"), now)
+            return
+        items, sure, held, names = self._items_text(task)
+        name = self._name(task, party)
+        points = [self._asked_point(task), self._platform_text(task),
+                  f"寄 {len(items)} 顶：{names}（{len(sure)} 顶对图有把握，{len(held)} 顶要你看一眼）",
+                  self._receiver_text(task),
+                  f"快递：{_courier(action.get('logistics'))}", self._extra_point(task, now)]
+        if self.shadow:
+            self._drop_files(job["id"])
+            head = f"{TRIAL}任务 {task['id']} {name}的寄样单准备好了（试运行：不建单、不进待审批）"
+            verdict = "预览通过" if ready else "预览扣着要对图的帽子"
+            text = _lines(head, [*points, f"聚水潭预览：{verdict}", *self._note_points(task)],
+                          ["试运行：回「执行」也不执行，请照常手动建单；这条只是用来和人建的单比一比"])
+            store.update_task(task["id"], now, state="ready", notice_at=now, attempts=0)
+            store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "trial": True,
+                                                                              "verdict": block.get("verdict")},
+                            actor="system", now=now)
+            self._tell(f"task:{task['id']}:ready:{int(now)}", text)
+            return
+        _, sheets, extra = draft_context.take_operator_files(svc._relay.store.operator_files(job["id"]),
+                                                             parsed.operator_files, [])
+        draft_context.delete_files(extra)
+        old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+        replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
+                                                                                decided_at=now)
+        packet_meta = {PACKET_KEY: {"id": task["id"], "points": [p for p in points if p][:7],
+                                    **({"replaced": old["id"]} if replaced else {})}}
+        if sheets:
+            packet_meta[draft_context.OPERATOR_FILES] = sheets
+        if parsed.gated:
+            packet_meta[draft_context.KEY] = draft_context.mark(True)
+            for key, codes in ((draft_context.PHOTO_HELD, parsed.photo_held),
+                               (draft_context.PHOTO_CONFIRMED, parsed.photo_confirmed)):
+                if codes:
+                    packet_meta[key] = list(codes)
+            if parsed.photo_held and parsed.photo_hats is not None:
+                packet_meta[draft_context.PHOTO_HATS] = list(parsed.photo_hats)
+        packet_id = store.add_packet(
+            deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
+            kind="other", text=parsed.reply_draft, attachments=[], intent=parsed.intent, slots={}, stage_proposal="",
+            needs_attention=not ready, reason="" if ready else "寄样单扣着要对图的帽子：先「对过图」再「执行」",
+            status=PENDING, route="review", meta=packet_meta, tool="jst.sample_order",
+            platform={"action": action, "preview": block}, now=now)
+        head = f"{name}的寄样单准备好了：回「执行 {packet_id}」就建单"
+        packet_meta[PACKET_KEY]["head"] = head
+        store.move(packet_id, (PENDING,), PENDING, meta=packet_meta)
+        store.update_task(task["id"], now, state="ready", packet_id=packet_id, notice_at=now, attempts=0)
+        store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "packet": packet_id,
+                                                                          "verdict": block.get("verdict")},
+                        actor="system", now=now)
+        logger.info("PRM: 「做事」: task %d ready: packet %d (%s)", task["id"], packet_id, block.get("verdict"))
+        if not svc.wechat_review.ready:
+            self._tell(f"task:{task['id']}:ready:{packet_id}",
+                       _lines(f"#{packet_id} {head}", points, [f"在控制台「待审批」里看对图单、批准并执行 #{packet_id}"]))
+
+    def _note_points(self, task: dict) -> list:
+        return [str(n) for n in ((task.get("fields") or {}).get("notes") or [])[:3]]
+
+    def _preview_failed(self, task: dict, why: str, now: float) -> None:
+        attempts = int(task["attempts"]) + 1
+        store = self._service.store
+        store.update_task(task["id"], now, attempts=attempts, state="waiting_admin")
+        if attempts >= MAX_ATTEMPTS:
+            self._end(task, "preview", now, why=why[:80])
+            return
+        self._tell(f"task:{task['id']}:preview:{attempts}",
+                   _lines(f"{self._trial()}任务 {task['id']} {self._name(task)}的寄样单预览没通过", [
+                       self._asked_point(task), f"预览说：{why[:120]}"],
+                       [f"回「任务 {task['id']} 不办」：这件事不办了；她再说话我会重新准备"]))
+
+    def _trial(self) -> str:
+        return TRIAL if self.shadow else ""
+
+    def _gaps(self, task: dict, party: dict, gaps: list, now: float) -> None:
+        """What is missing: a question to the admin (ADMIN_GAPS, one notice), or one to her (HER_GAPS: ``on``, not in a
+        takeover: an ordinary draft to her chat, pending; else the admin is told)."""
+        svc, store = self._service, self._service.store
+        admin = [g for g in gaps if g in ADMIN_GAPS]
+        her = [g for g in gaps if g in HER_GAPS]
+        state = "waiting_admin" if admin else "waiting_creator" if her else "waiting_admin"
+        store.update_task(task["id"], now, state=state)
+        store.add_event(task["deal_id"], task["party_id"], "task_gap", {"task": task["id"], "gaps": gaps},
+                        actor="system", now=now)
+        task = store.task(task["id"])
+        if admin:
+            if admin == ["account"] and self._account_busy(task):
+                logger.info("PRM: 「做事」: task %d waits for 达人的平台号自己找's question (no question of its own)",
+                            task["id"])
+                return
+            text = self._gap_text(task, party, admin[0])
+            if text:
+                self._tell(f"task:{task['id']}:{admin[0]}:{int(now)}", text)
+                store.update_task(task["id"], now, notice_at=now)
+            return
+        if her:
+            ask = str((task.get("fields") or {}).get("ask_her") or "")
+            deal = store.deal(task["deal_id"])
+            in_takeover = deal is not None and svc._mode(deal, now) != "copilot"
+            if self.mode == "on" and ask and not in_takeover:
+                self._ask_her(task, party, ask, her[0], now)
+            else:
+                self._tell(f"task:{task['id']}:{her[0]}:{int(now)}", _lines(
+                    f"{self._trial()}任务 {task['id']} {self._name(task, party)}要寄样，还差{GAP_WORDS[her[0]]}"
+                    "（要她答）", [self._asked_point(task), "她在人工接管：要问她请你直接在微信里问" if in_takeover else
+                                  f"正式开着时会起草一句问她：「{ask}」" if ask else ""],
+                    [f"回「任务 {task['id']} 不办」：这件事不办了"]))
+
+    def _account_busy(self, task: dict) -> bool:
+        finder = getattr(self._service, "account_find", None)
+        try:
+            return bool(finder is not None and finder.on and finder.busy(task["deal_id"]))
+        except Exception:
+            return False
+
+    def _ask_her(self, task: dict, party: dict, ask: str, gap: str, now: float) -> None:
+        store = self._service.store
+        old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+        if old is not None and old["status"] == PENDING and (old.get("meta") or {}).get(ASK_KEY) == gap \
+                and old["text"] == ask:
+            return                                     # (the same question waits already)
+        if old is not None and old["status"] == PENDING:
+            store.move(old["id"], (PENDING,), SUPERSEDED, decided_at=now)
+        packet_id = store.add_packet(
+            deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
+            kind="other", text=ask, attachments=[], intent=f"「做事」任务 {task['id']}：问她{GAP_WORDS[gap]}", slots={},
+            stage_proposal="", needs_attention=False, reason="", status=PENDING, route="review",
+            meta={ASK_KEY: gap, PACKET_KEY: {"id": task["id"], "ask": True}}, now=now)
+        store.update_task(task["id"], now, packet_id=packet_id)
+        logger.info("PRM: 「做事」: task %d asks her one thing (%s): packet %d", task["id"], gap, packet_id)
+
+    def _gap_text(self, task: dict, party: dict, gap: str) -> str:
+        fields = task.get("fields") or {}
+        name, n, trial = self._name(task, party), task["id"], self._trial()
+        items, sure, held, names = self._items_text(task)
+        done = []
+        if (fields.get("extracted") or {}).get("receiver"):
+            rec = fields["extracted"]["receiver"]
+            done.append(f"收件（{rec.get('province') or ''}{rec.get('city') or ''}）")
+        if items:
+            done.append(f"{len(items)} 顶（{names}）")
+        stop = f"回「任务 {n} 不办」：这件事不办了"
+        if gap == "account":
+            cands = fields.get("candidates") or []
+            searched = "、".join(f"「{self._service.wechat_review.shown(s, party, task['deal_id'])}」"
+                                for s in fields.get("searched") or [])
+            why = str(fields.get("account_why") or "")
+            points = [self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
+                      (f"在聚水潭按{searched}查了：" + (f"有 {len(cands)} 位：" if cands else "没有完全一样的"))
+                      if searched else (f"在聚水潭查：{why}" if why else "")]
+            for i, c in enumerate(cands, 1):
+                points.append(f"{i}. {ACCOUNT_LABELS.get(c.get('platform'), '')}号 {tail(c.get('account') or c.get('uid'))}"
+                              f"（{self._service.wechat_review.shown(str(c.get('nickname') or ''), party, task['deal_id'])}"
+                              + (f"，粉丝 {c['fans']}" if c.get("fans") is not None else "") + "）")
+            finder = getattr(self._service, "account_find", None)
+            if cands and finder is not None and getattr(finder, "on", False):
+                try:
+                    finder.note_asked(task["deal_id"], cands)
+                except Exception:
+                    logger.exception("PRM: 「做事」: the candidates could not be noted for 达人的平台号自己找")
+            answers = ([f"回「任务 {n} 1」：就是第 1 位"] if cands else []) + [
+                f"回「任务 {n} 小红书 号码」或「任务 {n} 抖音 号码」：用这个号（我在聚水潭核一下再预览）",
+                f"回「任务 {n} 线下」：她没有带货号，老板同意建线下单（这一版要你手动建）", stop]
+            return _lines(f"{trial}任务 {n} {name}要寄样，只差她的平台号", points, answers)
+        if gap == "pictures":
+            unresolved = fields.get("unresolved") or []
+            points = [f"第 {i.get('no')} 顶：{i['code']}（{'对图有把握' if not i.get('held') else i.get('how') or '要你看'}）"
+                      for i in items if i.get("no")]
+            for u in unresolved:
+                top = u.get("top") or []
+                if top:
+                    points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，像 " + "，也像 ".join(
+                        f"{t.get('style')}「{t.get('name')}」" for t in top[:3]))
+                else:
+                    points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，图库里没有像的")
+            j = next((u.get("no") for u in unresolved), 1)
+            return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
+                          "别的都准备好了", points,
+                          [f"回「任务 {n} {j} 编码」：第 {j} 顶用这个编码（几顶就写几行）",
+                           f"回「任务 {n} 去掉 {j}」：这一顶不寄", stop])
+        if gap == "picture_lost":
+            return _lines(f"{trial}任务 {n} {name}发的 {fields.get('lost') or 1} 张图没到电脑上，认不了款",
+                          [self._asked_point(task)],
+                          [f"回「任务 {n} 好了」：你在电脑微信里点开过那几张图了，我再认一次", stop])
+        if gap == "items":
+            return _lines(f"{trial}任务 {n} {name}要寄样，我不知道寄哪几款", [
+                self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
+                *[str(x) for x in (fields.get("notes") or [])[:2]]],
+                [f"回「任务 {n} 1 编码」：第 1 顶用这个编码（几顶就写几行）", stop])
+        if gap == "boss_word":
+            why = str(fields.get("offline") or "")
+            return _lines(f"{trial}任务 {n} {name}要寄样，这一单要手动建成线下单", [
+                self._asked_point(task), f"为什么是线下：{why}（聚水潭里没查到她的平台号）" if why else "",
+                f"已经准备好：{'、'.join(done)}" if done else "",
+                "机器人这一版不建线下单：请在聚水潭手动建（建好以后机器人会把单挂到她的合作单上）"],
+                [f"她其实有平台号：回「任务 {n} 小红书 号码」或「任务 {n} 抖音 号码」", stop])
+        return ""
+
+    # ── what the prepared drafts did (the sweep) ──────────────────────────
+
+    def _follow(self, now: float) -> None:
+        """A task's prepared draft moved on: sent after a verified execution → ``done``; 「不发」 → ``dropped``;
+        executing → ``executing``; superseded by something else (her new draft is no reason) → prepared again."""
+        store = self._service.store
+        for task in store.tasks(("ready", "executing", "waiting_creator"), limit=200):
+            if not task.get("packet_id"):
+                continue
+            packet = store.packet(int(task["packet_id"]))
+            if packet is None:
+                continue
+            asking = bool((packet.get("meta") or {}).get(ASK_KEY))
+            status = packet["status"]
+            if asking:
+                continue                               # (a question to her: her answer joins the task)
+            if status == EXECUTING and task["state"] != "executing":
+                store.update_task(task["id"], now, state="executing")
+            elif status in (SENT, SENDING, APPROVED) and _verified(packet):
+                self._close(task, "done", now, why="executed")
+            elif status == DROPPED:
+                self._close(task, "dropped", now, why="不发")
+            elif status == FAILED and task["state"] == "executing":
+                store.update_task(task["id"], now, state="waiting_admin")
+
+    def _end_waiting(self, now: float) -> None:
+        for task in self._service.store.tasks(("waiting_admin", "waiting_creator"), limit=200):
+            if now - float(task["updated_at"]) >= END_SEC:
+                self._end(task, "timeout_her" if task["state"] == "waiting_creator" else "timeout_admin", now)
+
+    def _close(self, task: dict, state: str, now: float, why: str = "") -> None:
+        store = self._service.store
+        store.update_task(task["id"], now, state=state, closed_at=now, close_why=why[:60])
+        store.add_event(task["deal_id"], task["party_id"], "task_done" if state in ("done", "done_by_hand") else
+                        "task_end", {"task": task["id"], "state": state}, actor="system", now=now)
+        with self._lock:
+            self._load()["due"].pop(str(task["id"]), None)
+            self._save()
+        logger.info("PRM: 「做事」: task %d %s", task["id"], state)
+
+    def _end(self, task: dict, reason: str, now: float, why: str = "") -> None:
+        """4.6: the task cannot be done: ``ended``, one honest line to the admin (once)."""
+        task = self._service.store.task(task["id"]) or task
+        if task["state"] not in LIVE:
+            return
+        self._close(task, "ended", now, why=reason)
+        text = END_REASONS.get(reason, reason).format(why=why or "没说原因")
+        last = next((x for x in reversed(task["lines"]) if x.get("who") != "us"), None)
+        party = self._service.store.party(task["party_id"]) or {}
+        points = []
+        if last is not None:
+            quote = self._service.wechat_review.shown(str(last.get("text") or "")[:20], party, task["deal_id"])
+            points.append(f"她最后一句：{hm(last.get('at'))}「{quote}」，{int((now - float(last['at'])) // 60)} 分钟了还没人回她")
+        items, _, _, _ = self._items_text(task)
+        did = [x for x in ("收件齐了" if not any(g.get("name") == "receiver" for g in task["gaps"]) else "",
+                           f"认出 {len(items)} 顶" if items else "",
+                           "账号没查到" if not (task.get("account") or {}).get("platform") else "") if x]
+        if did:
+            points.append("我做到了哪：" + " / ".join(did))
+        self._tell(f"task:{task['id']}:end", _lines(f"{self._trial()}任务 {task['id']} {self._name(task, party)}的寄样我办不了：{text}",
+                                                    points, ["这件事交给你了：回她请直接在微信里回（不用回我）"]))
+
+    # ── a hand-made order (PrmService._hand_answer) ───────────────────────
+
+    def hand_order(self, number: str, info: dict, index: dict, now: float) -> None:
+        """The sync read one of our hand-made orders (4.2): it is for a live sample-order task when its platform number
+        is the task's account, or names her (``_hand_index``) and it was applied while the task was open: the task is
+        ``done_by_hand``, the order attached to her deal, the prepared draft dropped, the admin told once."""
+        if not self.on:
+            return
+        try:
+            daren = info.get("daren") or {}
+            platform, account = str(daren.get("platform") or "").upper(), str(daren.get("platform_no") or "").strip()
+            applied = info.get("applied_at")
+            store = self._service.store
+            for task in store.tasks(LIVE, kind="sample_order", limit=200):
+                if applied is None or float(applied) < float(task["window_from"]) - 600:
+                    continue                           # (an order made before she asked is not this task's)
+                mine = str((task.get("account") or {}).get("account") or "").casefold()
+                party = store.party(task["party_id"]) or {}
+                wxids = set((index or {}).get("keys", {}).get((platform, account.lower()), ())) if account else set()
+                if not ((mine and account and mine == account.casefold()) or party.get("wxid") in wxids):
+                    continue
+                self._close(task, "done_by_hand", now, why="hand")
+                row = store.hand_sample(number)
+                if row is not None and not row.get("deal_id"):
+                    store.update_hand_sample(number, now, party_id=task["party_id"], deal_id=task["deal_id"])
+                if task.get("packet_id"):
+                    packet = store.packet(int(task["packet_id"]))
+                    if packet is not None and packet["status"] == PENDING:
+                        self._service.decide(packet["id"], "drop")
+                count = len(info.get("items") or []) if isinstance(info.get("items"), list) else 0
+                self._tell(f"task:{task['id']}:hand", f"{self._trial()}任务 {task['id']} {self._name(task, party)}的寄样单你已经在"
+                           f"聚水潭建好了（{hm(applied or now)}" + (f"，{count} 顶" if count else "") +
+                           "），我把它挂到她的合作单上了，发货通知照常")
+                logger.info("PRM: 「做事」: task %d done by hand (a hand-made order of hers)", task["id"])
+        except Exception:
+            logger.exception("PRM: 「做事」: a hand-made order could not be matched to a task")
+
+    # ── owed_tell (说了「稍等」以后没下文) ─────────────────────────────────
+
+    def owed_point(self, deal_id) -> str:
+        """「任务 T 在准备：差 …」 for the 没下文 reminder of a deal with a live task (a ready one waits for 「执行」:
+        owed_tell's own words say so); "" otherwise."""
+        if not self.on:
+            return ""
+        try:
+            task = next((t for t in self._service.store.tasks(LIVE, deal_id=int(deal_id), limit=5)
+                         if t["state"] != "ready"), None)
+        except Exception:
+            return ""
+        if task is None:
+            return ""
+        missing = "、".join(GAP_WORDS[g["name"]] for g in task["gaps"] if g.get("name") in GAP_WORDS)
+        return f"任务 {task['id']} 在准备" + (f"：差{missing}" if missing else "")
+
+    # ── the admin's answers (src/admin.py, wechat_review) ─────────────────
+
+    def quoted(self, msg: dict) -> Optional[str]:
+        """An answer quoting a 「任务 T」 notice (or, ``shadow``, the trial one): its reply, or None when the quote is no
+        such notice.  ``shadow``: 「执行」 on it answers TRIAL_EXECUTE."""
+        if not self.on:
+            return None
+        quote = _QUOTE_PREFIX.sub("", str((msg or {}).get("quoted_content") or "")).strip()
+        m = _QUOTED_HEAD.match(quote)
+        if not m:
+            return None
+        bare = parse_bare(str((msg or {}).get("content") or ""))
+        if bare is None:
+            return f"引用「任务 {m.group(1)}」这条通知时只回后半截：比如「1」「小红书 号码」「不办」「去掉 2」「好了」"
+        verb, args = bare
+        return self._run(lambda: self._answer(int(m.group(1)), verb, args))
+
+    def admin_command(self, text, msg: Optional[dict] = None) -> Optional[Callable[[], str]]:
+        """The command ``text`` is (``run()`` answers it), or None: a typed 「任务 T …」 in the admin's own chat, or the
+        second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count."""
+        if not self.on:
+            return None
+        from .admin_commands import message_how
+        how = message_how(msg, self._admin, self._service.store)
+        if how is None:
+            return None
+        if how == "quote":
+            reply = self.quoted(msg)
+            return (lambda: reply) if reply is not None else None
+        parsed = parse_answer(text)
+        if parsed is None:
+            return None
+        if how:
+            return lambda: f"「任务 {parsed[1]} …」要打字发（语音不算，免得听错）"
+        verb, task_id, args = parsed
+        return lambda: self._run(lambda: self._answer(task_id, verb, args))
+
+    def _run(self, fn: Callable[[], str]) -> str:
+        try:
+            with self._lock:
+                return fn()
+        except Exception:
+            logger.exception("PRM: 「做事」: the admin's answer failed")
+            return "处理「任务 …」的时候出错了（详见日志）：请到控制台看一下她的合作单"
+
+    def _answer(self, task_id: int, verb: str, args: tuple) -> str:
+        store, now = self._service.store, self._clock()
+        task = store.task(task_id)
+        if task is None:
+            return f"没有任务 {task_id}"
+        if verb == "word" and args[-1] == "执行":
+            if self.shadow:
+                return TRIAL_EXECUTE
+            return (f"任务 {task_id} 的寄样单是草稿 #{task['packet_id']}：回「执行 {task['packet_id']}」"
+                    if task.get("packet_id") else f"任务 {task_id} 还没有准备好的寄样单")
+        if task["state"] not in LIVE:
+            return f"任务 {task_id} 已经{'办完' if task['state'] in ('done', 'done_by_hand') else '结束'}了"
+        fields = dict(task["fields"] or {})
+        answered = dict(fields.get("answered") or {})
+        party = store.party(task["party_id"]) or {}
+        reply = ""
+        if verb == "word":
+            word = args[-1]
+            if word == "不办":
+                if task.get("packet_id"):
+                    packet = store.packet(int(task["packet_id"]))
+                    if packet is not None and packet["status"] == PENDING:
+                        self._service.decide(packet["id"], "drop")
+                self._close(task, "dropped", now, why="admin")
+                return f"好的，任务 {task_id} 不办了"
+            if word == "线下":
+                # (phase 1 builds no offline order: a person makes it; the sync attaches it to her deal when it can)
+                if task.get("packet_id"):
+                    packet = store.packet(int(task["packet_id"]))
+                    if packet is not None and packet["status"] == PENDING:
+                        self._service.decide(packet["id"], "drop")
+                self._close(task, "ended", now, why="offline")
+                return (f"好的。线下单这一版机器人不建：请在聚水潭手动建一张线下寄样单；任务 {task_id} 交给你了"
+                        f"（{self._name(task, party)}那边我不回）")
+            if word == "好了":
+                self._recollect(task, now)
+                reply = f"好的，任务 {task_id} 我再认一次图"
+        elif verb == "pick":
+            n = int(args[0])
+            cands = fields.get("candidates") or []
+            if not 1 <= n <= len(cands):
+                return f"任务 {task_id} 没有第 {n} 位：回「任务 {task_id} 小红书 号码」直接给号"
+            answered["candidate"] = cands[n - 1]
+            answered.pop("account", None)
+            c = cands[n - 1]
+            reply = (f"好的，任务 {task_id} 用第 {n} 位（{ACCOUNT_LABELS.get(c.get('platform'), '')}号 "
+                     f"{tail(c.get('account') or c.get('uid'))}），记到她的合作单上，再准备一次")
+            if c.get("account"):
+                self._link(task, party, {**c, "source": "admin"}, now)
+        elif verb == "given":
+            label, number = args
+            kind = "uid" if label.lower() == "uid" else "xhs" if label == "小红书" else "douyin"
+            answered["account"] = {"kind": kind, "no": number}
+            answered.pop("candidate", None)
+            reply = f"好的，任务 {task_id} 用{label} {tail(number)}：我在聚水潭核一下再预览"
+        elif verb == "drop":
+            j = int(args[0])
+            answered["drop"] = sorted(set(answered.get("drop") or []) | {j})
+            reply = f"好的，任务 {task_id} 第 {j} 顶不寄了，再准备一次"
+        elif verb == "code":
+            j, code = int(args[0]), args[1].upper()
+            codes = dict(answered.get("codes") or {})
+            codes[str(j)] = code
+            answered["codes"] = codes
+            store.confirm_photo(task["deal_id"], code, None, now)     # (a person named it: the photo gate takes it)
+            reply = f"好的，任务 {task_id} 第 {j} 顶用 {code}，再准备一次"
+        fields["answered"] = answered
+        store.update_task(task_id, now, fields=fields, state="open")
+        self._load()["due"][str(task_id)] = now
+        self._save()
+        store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task_id, "admin": verb},
+                        actor="admin", now=now)
+        return reply
+
+    def _recollect(self, task: dict, now: float) -> None:
+        """「任务 T 好了」: the pictures that did not reach this PC are fetched again from their messages."""
+        from ..relay.attachments import Held, attachment_kind
+        lines = task["lines"]
+        for x in lines:
+            msg = x.get("msg")
+            if not isinstance(msg, dict) or x.get("files"):
+                continue
+            kind = attachment_kind(msg)
+            if not kind:
+                continue
+            try:
+                collected, problems = self._service._relay.collect([Held(kind, msg, now)])
+            except Exception:
+                logger.exception("PRM: 「做事」: a picture of task %d could not be fetched again", task["id"])
+                continue
+            if collected:
+                x["files"] = [list(f) for f in collected][:TASK_FILES]
+                x["lost"] = 0
+                x["text"] = _LOST.sub("）", x["text"])
+        self._service.store.update_task(task["id"], now, lines=lines)
+
+    # ── the admin's chat ──────────────────────────────────────────────────
+
+    def _tell(self, key: str, text: str) -> None:
+        if not text or not self._service.admin_chat_ok():
+            return
+        self._service.boss_groups.owe(key, text, TAG)
+
+    def _executing_text(self, task: dict, line: dict) -> str:
+        party = self._service.store.party(task["party_id"]) or {}
+        quote = self._service.wechat_review.shown(str(line.get("text") or "")[:30], party, task["deal_id"])
+        return (f"#{task.get('packet_id')} 已经在建了，{self._name(task, party)}刚才又说了：「{quote}」。"
+                "要改请到聚水潭改（待审核的单能改）")
+
+    # ── clean-up, status ──────────────────────────────────────────────────
+
+    def purge(self, deal_id: int) -> int:
+        """8.2 clean-up of a deal: its lines kept here and its tasks' lines, fields, account and items."""
+        dropped = self._service.store.scrub_tasks(int(deal_id), self._clock())
+        if self._service.store.meta_value(STATE):
+            with self._lock:
+                if self._load()["deals"].pop(str(int(deal_id)), None) is not None:
+                    dropped += 1
+                    self._save()
+        return dropped
+
+    def status(self) -> dict:
+        with self._lock:
+            state = self._load() if self.on else {"spot": None, "prep": None, "pause": 0}
+            return {"mode": self.mode, "spot": (state.get("spot") or {}).get("id"),
+                    "prep": (state.get("prep") or {}).get("id"), "pause": state.get("pause") or 0}
+
+
+def _lines(head: str, points=(), answers=()) -> str:
+    from .service import notice_lines                  # (the service imports this module)
+    return notice_lines(head, points, answers)
+
+
+def _courier(code) -> str:
+    return {"ZTO": "中通", "SF": "顺丰", "YTO": "圆通", "STO": "申通", "YUNDA": "韵达", "JD": "京东", "EMS": "邮政"}.get(
+        str(code or "").upper(), str(code or "") or "照这台电脑配的")
+
+
+def _verified(packet: dict) -> bool:
+    from . import platforms
+    execution = (packet.get("platform") or {}).get("execution") or {}
+    return execution.get("outcome") == platforms.VERIFIED

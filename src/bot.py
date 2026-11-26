@@ -531,6 +531,10 @@ class Bot:
         found = getattr(prm, "account_find", None)
         if found is not None and found.on:
             admin_handler.set_account_find_answers(found)
+        # 「做事」这一段 (src/prm/tasks.py, PRM_TASKS shadow / on): 任务 T …; off: not handed over
+        task_answers = getattr(prm, "tasks", None)
+        if task_answers is not None and task_answers.on:
+            admin_handler.set_task_answers(task_answers)
 
     @staticmethod
     def _wire_send_confirm(config, backend, prm):
@@ -599,6 +603,10 @@ class Bot:
             from .prm.account_find import RELAY_LINE as found_help, switch_on as account_find_on
             if account_find_on(config):
                 deal_help += found_help
+            # 「做事」这一段 (src/prm/tasks.py): 任务 T … named too while PRM_TASKS is shadow / on
+            from .prm.tasks import RELAY_LINE as task_help, mode_of as tasks_mode
+            if tasks_mode(config) != "off":
+                deal_help += task_help
         relay = ClaudeRelay(config, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                             reserved=is_command, extra_help=RELAY_HELP + deal_help if is_command else "")
         # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads chats through the backend; nothing while

@@ -105,6 +105,7 @@ class AdminCommandHandler:
         self._deal_commands = None
         self._friend_add_answers = None
         self._account_find_answers = None
+        self._task_answers = None
 
     def set_friend_manager(self, friend_manager, auto_friend_service=None) -> None:
         """Attach or update the FriendManager and AutoFriendService instances."""
@@ -133,6 +134,10 @@ class AdminCommandHandler:
         """达人的平台号自己找 (src/prm/account_find.py ``AccountFind``, PRM_ACCOUNT_FIND on) for 是这个号 N / 不是这个号 N."""
         self._account_find_answers = answers
 
+    def set_task_answers(self, answers) -> None:
+        """「做事」这一段 (src/prm/tasks.py ``Tasks``, PRM_TASKS shadow / on) for 任务 T 1 / 任务 T 小红书 号码 / 任务 T 不办 …"""
+        self._task_answers = answers
+
     def set_deal_commands(self, deal_commands) -> None:
         """合作单指令 (src/prm/admin_commands.py ``DealCommands``, PRM_WECHAT_COMMANDS on) for 做手卡 <达人> … / 指令 / 选 N."""
         self._deal_commands = deal_commands
@@ -156,7 +161,7 @@ class AdminCommandHandler:
         content = content.strip()
         if content in HELP_COMMANDS:
             return help_text("".join(handler.help_line for handler in (self._deal_commands, self._friend_add_answers,
-                                                                       self._account_find_answers)
+                                                                       self._account_find_answers, self._task_answers)
                                      if handler is not None))
         command = self._command(content, msg)
         return command() if command is not None else None
@@ -206,6 +211,10 @@ class AdminCommandHandler:
                 return command
         if self._account_find_answers is not None:  # 是这个号 N / 不是这个号 N (达人的平台号自己找; typed text only)
             command = self._account_find_answers.admin_command(content, msg)
+            if command is not None:
+                return command
+        if self._task_answers is not None:         # 任务 T … (「做事」这一段; typed text, or quoting its notice)
+            command = self._task_answers.admin_command(content, msg)
             if command is not None:
                 return command
         if self._deal_commands is not None:        # (「选 N」 only while its list is open)

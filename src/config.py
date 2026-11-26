@@ -672,6 +672,17 @@ class BotConfig:
     # verified) and looked up the same way.  Not on the Mac's edge side; only with an admin's own chat; nothing ever sent
     # to a creator or a group.  "off" (the default): nothing of it.
     prm_account_find: str = "off"
+    # 「做事」这一段 (src/prm/tasks.py, 2026-11-26; measured on four weeks of production: 156 drafts, zero platform
+    # actions, a person did all 56 real jobs by hand after the bot's 「好的稍等~」): "shadow": a narrow DeepSeek judgement
+    # (the worker's ``task_spot``) spots a request of hers that we must do in the back office; a sample order's is
+    # prepared to a previewed 聚水潭 order or one exact question (the worker's ``task_prepare``: steps in code, DeepSeek
+    # only for one-shot judgements); every notice goes to the admin's own chat only, its first line 「（试运行）」, no
+    # draft enters 待审批 and nothing is ever executed: for a trial week against what people do by hand.  "on": the
+    # prepared order is a draft waiting for 「执行 N」, the gaps are 「任务 T」 questions, the drafting answer may carry
+    # ``task``.  "off" (the default): nothing of it exists at run time.  Phase 1: sample orders only (other kinds are
+    # counted, not prepared).  Windows copilot only, never on the Mac's edge side; without PRM_DRAFT_CONTEXT on (the photo
+    # gate and its 「对过图」) it stays off and the log says why once.
+    prm_tasks: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -1055,6 +1066,8 @@ def _validate_config(kwargs: dict) -> None:
                           f"never held), got {quiet}")
     if kwargs.get("prm_account_find", "off") not in ("off", "on"):
         errors.append(f"PRM_ACCOUNT_FIND must be off or on, got {kwargs.get('prm_account_find')}")
+    if kwargs.get("prm_tasks", "off") not in ("off", "shadow", "on"):
+        errors.append(f"PRM_TASKS must be off, shadow or on, got {kwargs.get('prm_tasks')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1116,6 +1129,12 @@ def _validate_config(kwargs: dict) -> None:
     if errors:
         msg = "配置值无效:\n" + "\n".join(f"  - {err}" for err in errors)
         raise RuntimeError(msg)
+
+
+def _parse_tasks(raw: str) -> str:
+    """PRM_TASKS: off / shadow / on (the usual yes / no spellings of on and off; anything else is left for validation)."""
+    value = str(raw or "").strip().lower()
+    return "shadow" if value == "shadow" else _parse_switch(value)
 
 
 def _parse_switch(raw: str) -> str:
@@ -1283,6 +1302,7 @@ def load_config() -> BotConfig:
         "prm_owed_tell_again_min": int(os.getenv("PRM_OWED_TELL_AGAIN_MIN", "120")),
         "prm_owed_tell_quiet": os.getenv("PRM_OWED_TELL_QUIET", "23:00-08:00").strip(),   # (set empty: never held)
         "prm_account_find": _parse_switch(os.getenv("PRM_ACCOUNT_FIND", "off")),
+        "prm_tasks": _parse_tasks(os.getenv("PRM_TASKS", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),

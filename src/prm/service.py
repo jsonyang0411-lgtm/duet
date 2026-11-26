@@ -156,6 +156,8 @@ from .boss_at_tell import BossAtTell
 from .owed_tell import OwedTell
 from . import account_find
 from .account_find import AccountFind
+from . import tasks as task_stage
+from .tasks import Tasks
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2195,6 +2197,12 @@ class PrmService:
         # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
         # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
         self.account_find = AccountFind(self, config, clock=clock)
+        # 「做事」这一段 (PRM_TASKS off / shadow / on, default off; src/prm/tasks.py): her request spotted by one narrow
+        # DeepSeek judgement, a sample order prepared by the worker to a previewed draft or one exact question; off:
+        # nothing of it at run time (the drafting job, its notes and every word to a creator as before)
+        self.tasks = Tasks(self, config, clock=clock)
+        if self.tasks.on:
+            self.wechat_review.task_answers = self.tasks      # (a quoted 「任务 T」 notice: its answers, never a draft's)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -2401,6 +2409,8 @@ class PrmService:
                 meta[premise.KEY] = told
         if self.account_find.on:                       # (PRM_ACCOUNT_FIND: her account found / typed / to be asked)
             self.account_find.job_meta(meta)
+        if self.tasks.mode == "on":                    # (PRM_TASKS on: the answer's optional ``task``, PRM_TASK_NOTE)
+            meta[task_stage.NOTE_KEY] = True
         return meta
 
     def _draft_context_meta(self, deal_id) -> dict:
@@ -4699,10 +4709,16 @@ class PrmService:
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
+            if self.tasks.on:                          # (PRM_TASKS: a line read late is judged all the same)
+                self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, msg=msg)
             return
         with self._handle_lock:
-            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss, late=late):
-                return
+            recorded = self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
+                                                   late=late)
+        if recorded:
+            if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
+                self._task_heard(party, msg, line, at, chat_id, side, boss, now)
+            return
         files: tuple = ()
         words: dict = {}
         kind = attachment_kind(msg)
@@ -4724,6 +4740,8 @@ class PrmService:
         pictures = self._record_pictures_of(msg, party, group, record_files.BY_BOSS if boss else record_files.BY_SIDE
                                             if side else record_files.BY_HER, now) if self._record_pictures else []
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
+        if self.tasks.on:                              # (PRM_TASKS: the line as the draft gets it, her pictures too)
+            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=files, msg=msg)
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
                                                late=late):   # (a person may have it now)
@@ -4756,6 +4774,22 @@ class PrmService:
         if mode == HUMAN and not boss:
             self.takeover_tell.heard(deal, late, now)
         return True
+
+    def _task_heard(self, party: dict, msg: dict, line: str, at: float, chat_id: str, side: bool, boss: bool,
+                    now: float) -> None:
+        """PRM_TASKS: a line a person has (人工接管, paused) is heard by the task stage all the same (design 4.1), her
+        picture fetched for it (outside the lock, as ``_take`` fetches one for a draft): nothing is drafted or sent."""
+        files: tuple = ()
+        kind = attachment_kind(msg)
+        if kind:
+            try:
+                collected, problems = self._relay.collect([Held(kind, msg, now)])
+                files = tuple(collected)
+                if problems or not files:
+                    line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
+            except Exception:
+                logger.exception("PRM: 「做事」: a picture of party %d could not be fetched", party["id"])
+        self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=files, msg=msg)
 
     def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
         """How long a draft job ``_submit`` makes waits for more of her lines before the Mac may take it: SETTLE_SEC (8 s);
@@ -5459,6 +5493,8 @@ class PrmService:
             said = message_text(msg)
         if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise by hand, or the answer to one)
             self.owed_tell.own_line(party, deal, chat_id, said, self._local(sent_at) if sent_at else now, late, now)
+        if self.tasks.on:                              # (PRM_TASKS: our words are a task's context; never a close, 4.2)
+            self.tasks.heard(party, said, self._local(sent_at) if sent_at else now, chat_id=chat_id, ours=True)
         text = self._mask(party["id"], f"[{_clock_text(sent_at or now)}] {said}", now)
         if self._group_keep_copilot and chat_id != party["wxid"]:
             self._kept_line(party, deal, chat_id, text, sent_at or now, now)    # (PRM_GROUP_KEEP_COPILOT: no takeover)
@@ -5910,6 +5946,8 @@ class PrmService:
             return self.sample_site.on_pull(job, meta)
         if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
             return self.account_find.on_result(job, meta)
+        if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP):   # 「做事」这一段: a judgement, a preparation
+            return self.tasks.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)
         try:
@@ -5930,6 +5968,9 @@ class PrmService:
             return self._boss_dm_result(job, meta, deal, now)   # (PRM_BOSS_DM: a boss's private ask, his reply)
         if meta.get("op") in PLATFORM_OPS:
             return self._on_platform_job(job, meta, now)
+        if (status == "done" and self.tasks.mode == "on" and not meta.get("op")
+                and isinstance(meta.get(task_stage.NOTE_KEY), bool)):
+            self.tasks.drafted(job, meta)              # (PRM_TASKS on: the answer's ``task`` is a second vote)
         if meta.get("op") == "purge":                       # the Mac's case file was cleaned (or not)
             if status in ("done", "failed", "lost"):
                 # (a failed one says why: the worker refused another bot database's clean-up, say)
@@ -9406,6 +9447,8 @@ class PrmService:
                 self._hand_sample(number, info, index, baseline, now)
             except Exception:                          # one order's trouble does not stop the others
                 logger.exception("PRM: hand-made sample order %s could not be applied", number)
+            if self.tasks.on and not baseline:         # (PRM_TASKS: an order made by hand closes her task, 4.2)
+                self.tasks.hand_order(number, info, index, now)
         if baseline:
             self._store.set_meta_value(HAND_BASELINE, now)
         gone = self._store.purge_hand_samples(now - HAND_KEEP_DAYS * 86400)
@@ -10773,6 +10816,7 @@ class PrmService:
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
+        self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
@@ -11110,6 +11154,10 @@ class PrmService:
             self.owed_tell.sent(packet, final, now)
         if self.account_find.on:                       # (PRM_ACCOUNT_FIND: the draft that asks her account went out)
             self.account_find.sent(packet, final, now)
+        if self.tasks.on and not is_boss_dm(packet):   # (PRM_TASKS: what we sent is a task's context)
+            sent_party = self._store.party(packet["party_id"])
+            if sent_party is not None:
+                self.tasks.heard(sent_party, final, now, chat_id=packet["chat_id"], ours=True)
         if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
             for part in parts:
                 self.boss_dm.sent_here(packet["chat_id"], part, now)
@@ -11413,6 +11461,9 @@ class PrmService:
         found = self.account_find.purge(deal["id"])     # (PRM_ACCOUNT_FIND: the names, typed numbers, questions kept)
         if found:
             counts["account_find"] = found
+        scrubbed = self.tasks.purge(deal["id"])         # (PRM_TASKS: the lines kept, the tasks' fields and accounts)
+        if scrubbed:
+            counts["tasks"] = scrubbed
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})
