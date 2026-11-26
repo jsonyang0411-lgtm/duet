@@ -2033,6 +2033,8 @@ worker（`tools/claude_relay/worker.py`）里接上的：`_load_sample_site()` �
 | `Tasks.purge(deal_id)` / `status()` | 8.2 清理：`STATE` 里这张合作单的话、`tasks` 的 lines / fields / account / items（`PrmStore.scrub_tasks`）/ `{"mode", "spot", "prep", "pause"}` | `int` / `dict` |
 | `STATE` / `TAG` / `SPOT_OP` / `PREPARE_OP` / `SPOT_CHAT` / `PREPARE_CHAT` / `NOTE_KEY` / `PACKET_KEY` / `ASK_KEY` / `SOURCE` / `LIVE` / `EVENTS` / `SEEN_EVENT` / `TRIAL` / `TRIAL_EXECUTE` | `"tasks"` / `"tasks"` / `"task_spot"` / `"task_prepare"` / `"prm:task-spot"` / `"prm:task"` / `"task_note"`（worker 的 `TASK_NOTE_KEY`）/ `"task"` / `"task_ask"` / `"task"` / 六种在办的状态 / `task_open` … `task_end` / `"task_seen"` / 「（试运行）」/ 「试运行不执行，请照常手动建单」 | — |
 
+评审以后改的（2026-11-26，同一天）：认事没读成的那一批（任务失败、失联，DeepSeek 报错或答复读不懂）`SPOT_RETRY_SEC` 后再认、一共 `SPOT_TRIES` 次，之后这几句算认过、什么都没有（`Tasks._again`：以前任务失败会一轮一轮重排、读不懂的答复当场就算没有）；关于一件任务的同一句话只告诉管理员一次（`_tell_once`，记在 `fields.told`：她再说一句、重新准备出一样的结果不再发第二条；管理员回了话就清掉，下一次准备的结果一定说）；引用她的话、worker 的备注先把地址剪到省市再截字数（`_quote`，`retention.scrub`）；按名字或她打的号查到的账号在「平台：」那一行写粉丝数；`_follow`：核验成功的（回复发没发出去都算）`done`，执行了没核验成功的 `ended`（不再另说一句：标红那条已经说了），`shadow` 的试运行单通知 `END_SEC` 以后安静地结束；`shadow` 里 48 小时没答的缺口也安静结束（`on` 照旧说「办不了」），没下文提醒那一行带「（试运行）」；没到电脑上的图只留认得出文件的那几项（`MSG_KEPT`，要有 `media_names`，从不留原文），「任务 T 好了」只按文件名重取；管理员的回话读晚了（`admin_commands.message_age`）不照做（`TOO_OLD_TEXT`）；「不办」「线下」先在锁外面把草稿不发（`_drop_draft`：`decide` 是服务的，服务拿着自己的锁调 `heard`）、别的回答在 `_lock` 里读改写 `fields`（`_prepared` 也是）。
+
 `tools/claude_relay/task_stage.py`（worker 按路径加载成 `webot_task_stage`；只用标准库（M5 的图要 Pillow）、Python 3.9）：
 
 | 名称 | 描述 | 返回值 |

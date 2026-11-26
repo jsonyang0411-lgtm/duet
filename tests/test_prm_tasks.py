@@ -86,7 +86,10 @@ def take(b, op):
         meta = job["meta"]
         if meta.get("op") == op:
             return job
-        b.finish(job["id"], draft(reply_draft="好的稍等~", message_kind="greeting"))
+        if meta.get("op") == ts.SPOT_OP:               # (a judgement that is not this step's point: nothing in its lines)
+            b.finish(job["id"], text=json.dumps({**SPOT, "tasks": []}, ensure_ascii=False))
+        else:
+            b.finish(job["id"], draft(reply_draft="好的稍等~", message_kind="greeting"))
     raise AssertionError(op)
 
 
@@ -848,5 +851,222 @@ def test_a_site_order_of_hers_closes_her_sample_task(clock, tmp_path):
         b.prm.tasks.site_order(task["deal_id"], clock.now)
         assert b.prm.store.task(task["id"])["state"] == "done"
         assert b.prm.store.packet(task["packet_id"])["status"] == "dropped"
+    finally:
+        stop(b)
+
+
+# ── review 2026-11-26: retries without a loop, one notice a thing, a trial that ends, what is kept of a picture ──────
+
+def _spots(b):
+    return [j for j in b.relay.store.list_jobs(limit=80) if job_meta(j).get("op") == ts.SPOT_OP]
+
+
+def _unread(why="HTTP 500"):
+    return json.dumps({**SPOT, "ok": False, "tasks": [], "why": why}, ensure_ascii=False)
+
+
+def test_a_judgement_that_gave_nothing_to_read_is_asked_again_a_minute_later_and_then_counts(clock, tmp_path):
+    """DeepSeek answers an error once, the job itself fails once: her lines are judged again SPOT_RETRY_SEC later each
+    time (not at the next round: no loop of jobs), and the third answer opens her task: one hiccup loses nothing."""
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        tick(b)
+        b.finish(take(b, ts.SPOT_OP)["id"], text=_unread())
+        tick(b)
+        tick(b)
+        assert len(_spots(b)) == 1 and b.prm.store.tasks() == []             # (not asked again at once)
+        tick(b, ts.SPOT_RETRY_SEC)
+        job = take(b, ts.SPOT_OP)
+        assert [(x["text"], x["new"]) for x in job["meta"]["lines"]] == [("老师能寄这顶吗", True)]
+        b.finish(job["id"], ok=False, text="出错了：KeyError")               # (the job failed: counted the same way)
+        tick(b)
+        assert len(_spots(b)) == 2 and b.prm.tasks.status()["pause"] == 0     # (no pause: this worker can judge)
+        tick(b, ts.SPOT_RETRY_SEC)
+        b.finish(take(b, ts.SPOT_OP)["id"], text=json.dumps(SPOT, ensure_ascii=False))
+        [task] = b.prm.store.tasks()
+        assert task["kind"] == "sample_order"
+    finally:
+        stop(b)
+
+
+def test_three_judgements_with_nothing_to_read_and_her_lines_count_as_judged_never_a_guess_never_a_loop(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        her(b, "老师能寄这顶吗")
+        tick(b)
+        for n in range(ts.SPOT_TRIES):
+            b.finish(take(b, ts.SPOT_OP)["id"], text=_unread("超时"))
+            tick(b, ts.SPOT_RETRY_SEC + 5)
+        tick(b, 600)
+        tick(b, 3600)
+        assert len(_spots(b)) == ts.SPOT_TRIES and b.prm.store.tasks() == []  # (no fourth job, no task guessed)
+        her(b, "两顶都要哈")
+        tick(b)
+        job = take(b, ts.SPOT_OP)                                             # (her next line is judged as ever,
+        assert [x["new"] for x in job["meta"]["lines"]] == [False, True]      # the lines given up on its context)
+    finally:
+        stop(b)
+
+
+def test_the_same_gap_is_told_once_and_an_answer_of_the_admins_always_gets_its_answer(clock, tmp_path):
+    """She writes about the same thing again: the preparation runs again and finds the same gap: the admin is not told
+    the same words twice.  The admin answers with a number that changes nothing: that is said (never 「我核一下」 and
+    then silence)."""
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        told = lambda: [t for t in admin(b) if "只差她的平台号" in t]
+        assert len(told()) == 1
+        her(b, "老师这顶什么时候能寄呀")
+        answer_spot(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        assert len(told()) == 1
+        assert b.prm.store.task(task["id"])["state"] == "waiting_admin"
+        msg = {**b.msg(f"任务 {task['id']} 小红书 xm_test_0427", chat=ADMIN), "sender_id": ADMIN}
+        assert b.prm.tasks.admin_command(msg["content"], msg)().startswith("好的")
+        answer_prepare(b, gaps=["account"], account=None)
+        assert len(told()) == 2
+    finally:
+        stop(b)
+
+
+def test_shadow_the_same_trial_order_is_told_once_and_is_over_two_days_later_quietly(clock, tmp_path):
+    """A trial order nobody can execute: prepared again to the same order it is not told twice; END_SEC after its
+    notice it is over without a line, and her next request, days later, is a task of its own (not that one's lines
+    prepared again)."""
+    b = make(clock, tmp_path, mode="shadow")
+    try:
+        task = ready(b)
+        ready_lines = lambda: [t for t in admin(b) if "准备好了" in t]
+        assert len(ready_lines()) == 1
+        her(b, "老师麻烦尽快寄哈")
+        answer_spot(b)
+        answer_prepare(b, draft_block=preview_block())
+        assert len(ready_lines()) == 1 and b.prm.store.task(task["id"])["state"] == "ready"
+        tick(b, ts.END_SEC - 3600)
+        assert b.prm.store.task(task["id"])["state"] == "ready"
+        tick(b, 2 * 3600)
+        row = b.prm.store.task(task["id"])
+        assert (row["state"], row["close_why"]) == ("ended", "trial")
+        assert [t for t in admin(b) if "办不了" in t] == []
+        her(b, "老师新款那顶也想要")
+        answer_spot(b)
+        new, old = b.prm.store.tasks()
+        assert (old["id"], new["state"]) == (task["id"], "open")
+        assert [x["text"] for x in new["lines"]] == ["老师新款那顶也想要"]
+        assert [p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+        assert [t for c, t in b.texts if c == CREATOR and "安排上" in t] == []
+    finally:
+        stop(b)
+
+
+def test_an_order_made_and_verified_is_done_and_one_executed_without_that_ends_the_task_without_a_line(clock, tmp_path):
+    """After 「执行」 the platform flow owns the draft: verified (its reply sent or not: the order is there) the task is
+    done; not verified (the red alert told the admin what to do) the task is over, without a second line about it."""
+    b = make(clock, tmp_path)
+    try:
+        for outcome, status, want in ((platforms.VERIFIED, "failed", "done"), ("INDETERMINATE", "failed", "ended"),
+                                      (platforms.VERIFIED, "sent", "done")):
+            for row in b.prm.store.tasks(ts.LIVE):
+                b.prm.tasks._close(row, "dropped", clock.now, why="test")
+            her(b, "老师能寄这顶吗")
+            answer_spot(b)
+            her(b, ADDRESS_LINE)
+            answer_prepare(b, draft_block=preview_block())
+            task = b.prm.store.tasks(ts.LIVE)[0]
+            packet = b.prm.store.packet(task["packet_id"])
+            before = len(admin(b))
+            assert b.prm.store.move(packet["id"], ("pending",), status,
+                                    platform={**packet["platform"], "execution": {"outcome": outcome}})
+            tick(b)
+            row = b.prm.store.task(task["id"])
+            assert row["state"] == want, (outcome, status, row["state"])
+            assert row["close_why"] == ("executed" if want == "done" else "execution")
+            assert [t for t in admin(b)[before:] if f"任务 {task['id']}" in t] == []
+            tick(b, 7 * 86400)                                               # (far apart: no 「这是加寄」 between them)
+    finally:
+        stop(b)
+
+
+def test_an_answer_read_long_after_it_was_written_is_not_acted_on(clock, tmp_path):
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = ready(b)
+        old = {**b.msg(f"任务 {task['id']} 不办", chat=ADMIN, ts=clock.now - 3600), "sender_id": ADMIN}
+        said = b.prm.tasks.admin_command(old["content"], old)()
+        assert said == ts.TOO_OLD_TEXT.format(task=task["id"], minutes=60)
+        [notice] = [t for t in admin(b) if "准备好了" in t] or [f"任务 {task['id']} x"]
+        quoted = {**b.msg("不办", chat=ADMIN, ts=clock.now - 3600), "sender_id": ADMIN,
+                  "quoted_content": f"任务 {task['id']} 小美要寄样，只差她的平台号"}
+        assert b.prm.tasks.quoted(quoted) == said
+        assert b.prm.store.task(task["id"])["state"] == "ready"
+        assert b.prm.store.packet(task["packet_id"])["status"] == "pending"
+        now = {**b.msg(f"任务 {task['id']} 不办", chat=ADMIN), "sender_id": ADMIN}
+        assert b.prm.tasks.admin_command(now["content"], now)() == f"好的，任务 {task['id']} 不办了"
+    finally:
+        stop(b)
+
+
+def test_a_notice_that_quotes_her_line_cuts_its_address_first_and_a_found_account_says_its_followers(clock, tmp_path):
+    b = make(clock, tmp_path, mode="shadow", account=False)
+    try:
+        her(b, "老师能寄这顶吗")
+        answer_spot(b)
+        her(b, ADDRESS_LINE)                                                  # (her last line is the receiver itself)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block(), account="name")
+        answer["account"].update(name="小美", fans=12000, nickname="小美")
+        answer["notes"] = ["她说的「某某路100号1栋101那顶」没认出来"]
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        task = b.prm.store.tasks()[0]
+        [line] = [t for t in admin(b) if "准备好了" in t]
+        assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（按「小美」在聚水潭查到，粉丝 12000）" in line.splitlines()
+        b.prm.tasks._tell("x", b.prm.tasks._executing_text({**task, "packet_id": 7}, task["lines"][-1]))
+        b.prm.tasks._end(task, "timeout_admin", clock.now)
+        lines = admin(b)
+        assert any("她最后一句" in t for t in lines) and any("已经在建了" in t for t in lines)
+        for said in lines:
+            for bad in ("13812345678", "某某路", "100号", "1栋101", "南海区", ACCOUNT):
+                assert bad not in said, (bad, said)
+    finally:
+        stop(b)
+
+
+def test_of_a_picture_that_is_not_on_this_pc_only_what_names_its_file_is_kept(clock, tmp_path):
+    """「任务 T 好了」 fetches a lost picture again by the names WeChat gave its file, or not at all: a message that names
+    none is not kept (by its time alone another picture of the chat could come back), and never its raw content."""
+    b = make(clock, tmp_path)
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        raw = {"message_id": "m1", "chat_id": CREATOR, "sender_id": CREATOR, "msg_type": 3, "content": "<msg>raw</msg>",
+               "timestamp": clock.now, "special": {"x": "raw"}, "is_group": False, "media_hint": "abc"}
+        b.prm.tasks.heard(party, "[图片]（图片没取到）", clock.now, chat_id=CREATOR, msg=raw)
+        b.prm.tasks.heard(party, "[图片]（图片没取到）", clock.now, chat_id=CREATOR,
+                          msg={**raw, "message_id": "m2", "media_names": ["0123456789abcdef0123456789abcdef"]})
+        first, second = b.prm.tasks._entry(deal(b)["id"])["lines"]
+        assert "msg" not in first and first["lost"] == 1
+        assert set(second["msg"]) <= set(ts.MSG_KEPT) and second["msg"]["media_names"]
+        assert "content" not in second["msg"] and "special" not in second["msg"]
+        assert "raw" not in (b.prm.store.meta_value(ts.STATE) or "")
+    finally:
+        stop(b)
+
+
+def test_shadow_a_trial_question_nobody_answered_is_over_two_days_later_without_a_line(clock, tmp_path):
+    """``on`` says 「办不了」 once after 48 hours (the admin was asked for real); a trial question was nobody's to answer:
+    over quietly, and the 没下文 reminder names the trial task as one."""
+    b = make(clock, tmp_path, mode="shadow", account=False)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        assert b.prm.tasks.owed_point(task["deal_id"]) == f"（试运行）任务 {task['id']} 在准备：差她的平台号"
+        before = len(admin(b))
+        tick(b, ts.END_SEC + 60)
+        row = b.prm.store.task(task["id"])
+        assert (row["state"], row["close_why"]) == ("ended", "timeout_admin")
+        assert admin(b)[before:] == []
     finally:
         stop(b)
