@@ -789,6 +789,18 @@ def _run_find(find: Callable, searches: list) -> dict:
     return {"candidates": cands[:5], "stopped": stopped[:80] if not cands else ""}
 
 
+def _grid(asker: dict, picture_url: Callable, entry: dict, name: str, options: list) -> list:
+    """M5 for one picture of hers, or [] when it cannot be asked (fewer than two colours, a picture Pillow cannot
+    open): then the index's colour (rule 4)."""
+    if len(options) < 2:
+        return []
+    try:
+        url = picture_url(entry)
+    except Exception:
+        return []
+    return picture_colours(asker, url, name, options)
+
+
 def boss_said_offline(lines) -> str:
     """5.1 (2): a line of the boss's with the two characters 「线下」 (「建个先下单」 has none): its words, else ""."""
     for line in clean_lines(lines, PREPARE_LINES):
@@ -891,8 +903,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         grid = None
         if not mine and not fields.get("all_colours") and picture_url is not None and asker is not None:
             options = list(cat.style_colours(style, shop or None))
-            grid = (lambda e=entry, o=options, s=style: picture_colours(asker, picture_url(e), cat.title_of(s), o)
-                    if len(o) >= 2 else [])
+            grid = (lambda e=entry, o=options, s=style: _grid(asker, picture_url, e, cat.title_of(s), o))
         codes, chow = colours_for(style, shop or None, mine, bool(fields.get("all_colours")), grid, index_code, cat,
                                   asker, notes)
         if not codes:

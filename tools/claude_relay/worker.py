@@ -4883,10 +4883,10 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
     context = None
-    if draft_context is not None and isinstance(meta.get(draft_context.KEY), dict):
+    if draft_context is not None and isinstance(meta.get("draft_context"), dict):
         try:
             context = draft_context.build(platforms, cfg, opts, workspace=workspace, job=job,
-                                          meta={"party_id": party_id, draft_context.KEY: meta[draft_context.KEY]},
+                                          meta={"party_id": party_id, "draft_context": meta["draft_context"]},
                                           got=got, home=HOME_DIR, beat=beat, scrub=scrub_case, catalog=catalog)
         except Exception:
             log.exception("#%s task prepare: her pictures were not matched", job_id)
