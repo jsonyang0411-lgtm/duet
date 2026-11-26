@@ -152,7 +152,7 @@ _BARE = (
 )
 _LOST = re.compile(r"没取到）|读不了）")
 _WARNED: set = set()
-_QUOTE_PREFIX = re.compile(r"^\s*(?:wxid_[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)\s*[:：]\s*")
+_QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's: a quote's sender before it)
 
 
 def mode_of(config) -> str:
@@ -852,7 +852,8 @@ class Tasks:
         draft_context.delete_files(extra)
         replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
                                                                                 decided_at=now)
-        packet_meta = {PACKET_KEY: {"id": task["id"], "points": [p for p in points if p][:7],
+        head = f"{name}的寄样单准备好了：回「执行 {{n}}」就建单"     # (``{n}``: the draft's number, the notice puts it in)
+        packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "points": [p for p in points if p][:7],
                                     **({"replaced": old["id"]} if replaced and not (old.get("meta") or {}).get(ASK_KEY)
                                        else {})}, **self._group_meta(task)}
         if sheets:
@@ -871,9 +872,7 @@ class Tasks:
             needs_attention=not ready, reason="" if ready else "寄样单扣着要对图的帽子：先「对过图」再「执行」",
             status=PENDING, route="review", meta=packet_meta, tool="jst.sample_order",
             platform={"action": action, "preview": block}, now=now)
-        head = f"{name}的寄样单准备好了：回「执行 {packet_id}」就建单"
-        packet_meta[PACKET_KEY]["head"] = head
-        store.move(packet_id, (PENDING,), PENDING, meta=packet_meta)
+        head = head.replace("{n}", str(packet_id))
         store.update_task(task["id"], now, state="ready", packet_id=packet_id, notice_at=now, attempts=0)
         store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "packet": packet_id,
                                                                           "verdict": block.get("verdict")},

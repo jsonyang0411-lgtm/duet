@@ -372,13 +372,18 @@ def test_a_prepared_order_waits_in_review_and_its_notice_has_the_tasks_lines(clo
         tick(b, 5)
         [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
         head = notice.splitlines()[0]
-        assert head == f"#{packet['id']} 小美的寄样单准备好了：回「执行 {packet['id']}」就建单"
+        assert head == f"#{packet['id']} 草稿 · 小美的寄样单准备好了：回「执行 {packet['id']}」就建单"
         assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in notice
         assert "· 收件：广东省佛山市（电话、地址照她发的，不在这里写）" in notice
         assert "· 快递：中通" in notice
         assert f"· 寄 1 顶：{CODE_A}（1 顶对图有把握，0 顶要你看一眼）" in notice
         assert "某某路" not in notice and "13812345678" not in notice and ACCOUNT not in notice
         assert "引用这条回「执行」" in notice                                   # (the draft notice's own answers)
+        quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
+        matched, reply, _ = b.prm.wechat_review.answer(quoted)
+        assert matched and b.prm.store.packet(packet["id"])["status"] == "executing", reply   # (the existing 「执行」)
+        tick(b, 6)
+        assert b.prm.store.task(task["id"])["state"] == "executing"
     finally:
         stop(b)
 

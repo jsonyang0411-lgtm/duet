@@ -1406,7 +1406,8 @@ class WechatReview:
             # 「做事」这一段 (PRM_TASKS on, src/prm/tasks.py): a sample order it prepared: its first line and points (who
             # asked, her platform account by its last characters, the hats, the receiver's province and city, the
             # courier), then the draft notice as ever; a newer preparation says which one it replaced
-            lines = [f"#{number}{which} {task['head']}"]
+            # (「#N 草稿」 stays first: a quote of the notice and the bare 1 / 2 are recognised by it, ``_HEAD``)
+            lines = [f"#{number} 草稿{which} · {str(task['head']).replace('{n}', str(number))}"]
             if task.get("replaced"):
                 lines.append(f"上一条 #{task['replaced']} 以后她又说了话，我重新准备了：上一条作废了")
             lines += [f"· {p}" for p in task.get("points") or [] if str(p or "").strip()]
