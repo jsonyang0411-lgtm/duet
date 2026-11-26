@@ -80,6 +80,8 @@ class AdminCommandHandler:
                                  （src/prm/admin_commands.py，PRM_WECHAT_COMMANDS 开着时；「选 N」只在问着的时候算命令）
       是她 N / 不是她 N           → 加微信在微信里（src/prm/friend_add_wechat.py，PRM_FRIEND_ADD_AUTO_LINK 或
                                  PRM_FRIEND_ADD_WECHAT 开着时）：登记并关联 / 不是她（自动关联的：撤销）
+      是这个号 N / 不是这个号 N …  → 达人的平台号自己找（src/prm/account_find.py，PRM_ACCOUNT_FIND 开着时）：
+                                 聚水潭里找到的号是她的（记到合作单上）/ 不是她的（不再问）
       帮助 / help / 命令        → show help text
 
     Usage:
@@ -102,6 +104,7 @@ class AdminCommandHandler:
         self._group_links = None
         self._deal_commands = None
         self._friend_add_answers = None
+        self._account_find_answers = None
 
     def set_friend_manager(self, friend_manager, auto_friend_service=None) -> None:
         """Attach or update the FriendManager and AutoFriendService instances."""
@@ -126,6 +129,10 @@ class AdminCommandHandler:
         on) for 是她 N / 不是她 N."""
         self._friend_add_answers = answers
 
+    def set_account_find_answers(self, answers) -> None:
+        """达人的平台号自己找 (src/prm/account_find.py ``AccountFind``, PRM_ACCOUNT_FIND on) for 是这个号 N / 不是这个号 N."""
+        self._account_find_answers = answers
+
     def set_deal_commands(self, deal_commands) -> None:
         """合作单指令 (src/prm/admin_commands.py ``DealCommands``, PRM_WECHAT_COMMANDS on) for 做手卡 <达人> … / 指令 / 选 N."""
         self._deal_commands = deal_commands
@@ -148,7 +155,8 @@ class AdminCommandHandler:
         """
         content = content.strip()
         if content in HELP_COMMANDS:
-            return help_text("".join(handler.help_line for handler in (self._deal_commands, self._friend_add_answers)
+            return help_text("".join(handler.help_line for handler in (self._deal_commands, self._friend_add_answers,
+                                                                       self._account_find_answers)
                                      if handler is not None))
         command = self._command(content, msg)
         return command() if command is not None else None
@@ -194,6 +202,10 @@ class AdminCommandHandler:
             return lambda: self._cmd_friend_add(add, add_id)
         if self._friend_add_answers is not None:   # 是她 N / 不是她 N (加微信在微信里; typed text only)
             command = self._friend_add_answers.admin_command(content, msg)
+            if command is not None:
+                return command
+        if self._account_find_answers is not None:  # 是这个号 N / 不是这个号 N (达人的平台号自己找; typed text only)
+            command = self._account_find_answers.admin_command(content, msg)
             if command is not None:
                 return command
         if self._deal_commands is not None:        # (「选 N」 only while its list is open)

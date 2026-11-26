@@ -45,7 +45,8 @@
 ``friend_add_attempts``  every add_friend call made for a record (who, with which number kind, what came of it): the
                     audit, the day's count and the gap between two adds; no number in it
 ``creator_links``   who a registered creator is on 抖音 (her 抖音号, as an operator confirmed it): ``_creator_ids``
-                    reads it
+                    reads it; also on 小红书 (``platform`` xhs) and from 达人的平台号自己找 (PRM_ACCOUNT_FIND: source
+                    account_find, ``confirmed_by`` admin, the UID 聚水潭 gave)
 ``boss_groups``     老板拉的群 (PRM_BOSS_GROUPS, src/prm/boss_groups.py): each group a boss of PRM_GROUP_WITH made with us
                     that the scan found (not in prm_meta's ``boss_groups_baseline``): when found and its oldest line
                     (``made_at``), where it stands (``state``: pending / waiting / linked / ignored / gone), her party
@@ -396,6 +397,7 @@ CREATE TABLE IF NOT EXISTS creator_links (
     source TEXT NOT NULL,
     add_id INTEGER,
     created_at REAL NOT NULL,
+    confirmed_by TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (party_id, platform, account)
 );
 CREATE TABLE IF NOT EXISTS boss_groups (
@@ -506,6 +508,9 @@ _ADDED_COLUMNS = (
     ("deals", "premise", "TEXT NOT NULL DEFAULT '{}'"),
     # 老板拉的群, second review 2026-10-31 (F4): WeChat's line that we were added (the scan's confidence rule)
     ("boss_groups", "joined_at", "REAL"),
+    # 达人的平台号自己找 (PRM_ACCOUNT_FIND, 2026-11-26, src/prm/account_find.py): who confirmed a link ("admin": 「是这个号
+    # N」; "" for the links of before, an operator's in the console or 加百应达人微信's)
+    ("creator_links", "confirmed_by", "TEXT NOT NULL DEFAULT ''"),
     # 接手任何合作群 (2026-11-09, src/prm/group_link.py): a group an operator linked by hand
     ("boss_groups", "manual", "INTEGER NOT NULL DEFAULT 0"),
     # 群自己接上 (2026-11-11, review #2): when a person confirmed a group the scan linked by itself (a draft there sent by
@@ -2173,16 +2178,16 @@ class PrmStore:
 
     def add_creator_link(self, party_id: int, account: str, *, platform: str = "dy", uid: str = "",
                          uid_source: str = "", nickname: str = "", source: str, add_id: Optional[int] = None,
-                         now: Optional[float] = None) -> bool:
-        """Who a registered creator is on 抖音 (an operator confirmed it); the first link of an account stays.  True
-        when it is new."""
+                         now: Optional[float] = None, confirmed_by: str = "") -> bool:
+        """Who a registered creator is on 抖音 / 小红书 (``platform`` dy / xhs; an operator or the admin confirmed it:
+        ``confirmed_by``); the first link of an account stays.  True when it is new."""
         now = time.time() if now is None else now
         with self._lock:
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO creator_links (party_id, platform, account, uid, uid_source, nickname, source,"
-                " add_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " add_id, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(party_id), platform, str(account), str(uid or ""), str(uid_source or ""), str(nickname or ""),
-                 str(source), add_id, now))
+                 str(source), add_id, now, str(confirmed_by or "")))
             self._conn.commit()
             return cur.rowcount == 1
 

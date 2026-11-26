@@ -664,6 +664,14 @@ class BotConfig:
     # when they end (the first and the second alike).  "" = never held.  Not the 下班时段 (PRM_NIGHT_AUTO_HOURS: creators
     # go live in the evening).
     prm_owed_tell_quiet: str = "23:00-08:00"
+    # 达人的平台号自己找 (src/prm/account_find.py, 2026-11-26; measured: 156 drafts and not one platform action, 13 of the
+    # 16 creators holding samples linked to no account): "on": a creator the bot drafts for whose 小红书号 / 抖音号 it does
+    # not know is looked up in 聚水潭's 达人广场 by the name she goes by (the worker's `jst find`, no model; one name at
+    # most once a week), only exact nickname matches kept, and the admin's own chat asked ONE question (「是这个号 N」 /
+    # 「不是这个号 N」); nothing found: her next draft asks her once.  An account she types in a chat is kept (not
+    # verified) and looked up the same way.  Not on the Mac's edge side; only with an admin's own chat; nothing ever sent
+    # to a creator or a group.  "off" (the default): nothing of it.
+    prm_account_find: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -1045,6 +1053,8 @@ def _validate_config(kwargs: dict) -> None:
         except ValueError:
             errors.append("PRM_OWED_TELL_QUIET must be HH:MM-HH:MM (like 23:00-08:00, may pass midnight; empty = "
                           f"never held), got {quiet}")
+    if kwargs.get("prm_account_find", "off") not in ("off", "on"):
+        errors.append(f"PRM_ACCOUNT_FIND must be off or on, got {kwargs.get('prm_account_find')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1272,6 +1282,7 @@ def load_config() -> BotConfig:
         "prm_owed_tell_min": int(os.getenv("PRM_OWED_TELL_MIN", "20")),
         "prm_owed_tell_again_min": int(os.getenv("PRM_OWED_TELL_AGAIN_MIN", "120")),
         "prm_owed_tell_quiet": os.getenv("PRM_OWED_TELL_QUIET", "23:00-08:00").strip(),   # (set empty: never held)
+        "prm_account_find": _parse_switch(os.getenv("PRM_ACCOUNT_FIND", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),

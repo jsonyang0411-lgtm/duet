@@ -154,6 +154,8 @@ from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
 from .owed_tell import OwedTell
+from . import account_find
+from .account_find import AccountFind
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2189,6 +2191,10 @@ class PrmService:
         # back (the bot's holding reply or ack, a draft that promises, a line by hand) with no real answer there
         # PRM_OWED_TELL_MIN minutes later: one line to the admin's chat (the sender thread), a second one later
         self.owed_tell = OwedTell(self, config, clock=clock)
+        # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
+        # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
+        # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
+        self.account_find = AccountFind(self, config, clock=clock)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -2393,6 +2399,8 @@ class PrmService:
             told = self._premise_told(meta.get("deal_id"))
             if told:
                 meta[premise.KEY] = told
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: her account found / typed / to be asked)
+            self.account_find.job_meta(meta)
         return meta
 
     def _draft_context_meta(self, deal_id) -> dict:
@@ -2410,6 +2418,8 @@ class PrmService:
                 if self._premise_on:                   # (PRM_BOSS_PREMISE: her orders found by a number the boss sent)
                     accounts += [("XHS" if a["kind"] == "xhs" else "DY", a["no"]) for a in self._premise_told(deal["id"])
                                  if a["kind"] in ("xhs", "douyin")]
+                if self.account_find.on:               # (PRM_ACCOUNT_FIND: a number she typed, not verified yet)
+                    accounts += self.account_find.typed_accounts(deal["id"])
                 accounts = draft_context.unambiguous(accounts, self._hand_index()["keys"], party["wxid"])
                 return draft_context.job_context(self._store, deal["id"], accounts)
         except Exception:
@@ -4682,6 +4692,8 @@ class PrmService:
             line = HER_SIDE_MARK + line
         if boss and group is not None:
             line = BOSS_ASK_MARK + line
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: an account she typed, a profile link, her name)
+            self.account_find.heard(msg, party, line, side=side, boss=boss)
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
@@ -5894,6 +5906,8 @@ class PrmService:
             return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
+        if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
+            return self.account_find.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)
         try:
@@ -6201,6 +6215,8 @@ class PrmService:
             packet_meta[HUOPAN] = True                 # (the console's tag)
         if meta.get(takeover_tell.LINES):
             packet_meta[takeover_tell.LINES] = True    # (her lines of a takeover, drafted late: no holding reply)
+        if AccountFind.wanted_of(meta):
+            packet_meta[account_find.WANTED] = True    # (PRM_ACCOUNT_FIND: sent and asking her account: never again)
         if isinstance(meta.get(SITE_LINK), dict):
             packet_meta[SITE_LINK] = True              # (选款链接: the console's tag; no holding reply for it)
         if cards is not None:                          # 直播手卡: the console's tag, the operator's note on the cards
@@ -10754,6 +10770,7 @@ class PrmService:
         self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
+        self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
@@ -11089,6 +11106,8 @@ class PrmService:
         self._store.mark_sent(packet["id"], now)
         if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise of ours, or the answer to one)
             self.owed_tell.sent(packet, final, now)
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: the draft that asks her account went out)
+            self.account_find.sent(packet, final, now)
         if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
             for part in parts:
                 self.boss_dm.sent_here(packet["chat_id"], part, now)
@@ -11389,6 +11408,9 @@ class PrmService:
         if kept.get("accounts") or kept.get("conflict"):   # (PRM_BOSS_PREMISE: her accounts a boss's records named)
             counts["premise"] = len(kept.get("accounts") or {})
             self._store.update_deal(deal["id"], now, premise={k: kept[k] for k in ("kept", "read") if k in kept})
+        found = self.account_find.purge(deal["id"])     # (PRM_ACCOUNT_FIND: the names, typed numbers, questions kept)
+        if found:
+            counts["account_find"] = found
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})

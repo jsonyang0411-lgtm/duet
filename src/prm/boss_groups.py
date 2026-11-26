@@ -191,6 +191,7 @@ from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
 from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
 from .owed_tell import TAG as OWED_TAG, switch_on as owed_switch
+from .account_find import TAG as ACCOUNT_FIND_TAG, switch_on as account_find_switch
 from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -848,9 +849,11 @@ class BossGroups:
                 {TAKEOVER_TAG} if takeover_switch(config) else set()) | (
                 {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | (
                 {BOSS_AT_TAG} if boss_at_switch(config) else set()) | (
-                {OWED_TAG} if owed_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间她说话时提醒管理员;
-            #                                              老板私聊交代; 老板在群里 @ 我们没人管时提醒; 说了「稍等」以后没下文时
-            #                                              提醒; 群还没有群名: no switch)
+                {OWED_TAG} if owed_switch(config) else set()) | (
+                {ACCOUNT_FIND_TAG} if account_find_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
+            #                                              她说话时提醒管理员; 老板私聊交代; 老板在群里 @ 我们没人管时提醒;
+            #                                              说了「稍等」以后没下文时提醒; 达人的平台号自己找; 群还没有群名:
+            #                                              no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
@@ -2200,6 +2203,20 @@ class BossGroups:
         named = [m.get("name") for m in members if m.get("wxid") in ids or m.get("wxid") in self._reserved]
         return [self._brand, *self._with, *self._ours_names, *(b.get("name") for b in row.get("boss") or []),
                 own_name, *named]
+
+    def title_names(self, deal_id) -> list:
+        """达人的平台号自己找 (PRM_ACCOUNT_FIND, src/prm/account_find.py): the names the groups linked to this deal give her
+        by their name, as the pick reads one (``title_parts`` cleaned of our brand, the bosses', our own people's and the
+        names of the members who are not hers: ``_drop_words``; pieces of one character left out): the 称呼 the whole name
+        gives (``title_call``), then each piece of it when there are several; each once.  [] for none."""
+        out: list = []
+        for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
+            parts = [p for p in title_parts(row.get("name"), self._drop_words(row, row.get("members") or []))
+                     if len(p) >= 2]               # (a single 「x」 between two names is no part of hers)
+            for name in [title_call(parts), *(parts if len(parts) > 1 else [])]:
+                if name and name not in out:
+                    out.append(name)
+        return out
 
     def _pick_one(self, row: dict, info: Optional[dict], own: str, now: float) -> int:
         """One such group (``info``: the session list's ``{"name", "last_at"}`` of it, or None): its members read now
