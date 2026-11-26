@@ -228,7 +228,8 @@ def picture_rows(result: dict) -> list:
             f"{diag.get('decoded')} decoded near its size, {fallback.get('decoded', 0)} in the fallback"
             f"{' (its share ran out)' if fallback.get('cap_hit') else ''}; layout: "
             f"{(diag.get('layout') or {}).get('folders', 0)} numbered folder(s), "
-            f"{(diag.get('layout') or {}).get('lined_up', 0)} lined up"]
+            f"{(diag.get('layout') or {}).get('lined_up', 0)} lined up, "
+            f"{(diag.get('layout') or {}).get('thumbs', 0)} whole by its thumbnails"]
     for folder in diag.get("rec") or []:
         rows += folder_rows(folder, "      ")
     for f in fallback.get("files") or []:
@@ -237,7 +238,8 @@ def picture_rows(result: dict) -> list:
                     f"{f.get('got')}; {f.get('fmt', '?')} {f.get('bytes', '?')} B"
                     f"{' ' + f['px'] if f.get('px') else ''}, its length is {f.get('is') or 'neither size'}, "
                     f"md5 {f.get('md5', '?')}, first 256 bytes' md5 "
-                    f"{'-' if head256 is None else 'the item' + chr(39) + 's' if head256 else 'other'}")
+                    f"{'-' if head256 is None else 'the item' + chr(39) + 's' if head256 else 'other'}"
+                    + (f"; item fields that are its length or md5: {', '.join(f['fields'])}" if f.get("fields") else ""))
     derive = diag.get("derive") or {}
     matched = derive.get("matched") or []
     rows.append("      derivation: " + ("; ".join(f"{m.get('rule')} names {m.get('in')}" for m in matched)
