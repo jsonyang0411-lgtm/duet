@@ -506,6 +506,77 @@ def test_an_account_another_active_creator_has_is_neither_asked_about_nor_kept(c
         stop(b)
 
 
+def test_a_name_that_only_finds_another_creators_account_asks_her(clock, tmp_path):
+    """The one account of her name is another active creator's: nothing of hers was found, her next draft asks her."""
+    b = make(clock, tmp_path)
+    try:
+        other = b.prm.register("wxid_creator02", "另一位", "测试达人")
+        b.prm.store.add_creator_link(other["id"], XHS_NO, platform="xhs", source="register")
+        assert asked_once(b, {"XHS": [frow(XHS_NO, "小美")]}) == []
+        her(b, "那寄两顶吧")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert job["meta"][af.META] == {"wanted": True}
+    finally:
+        stop(b)
+
+
+def test_she_is_not_asked_while_another_name_is_still_to_search_nor_while_the_admin_is_asked(clock, tmp_path):
+    """Nothing found by the first of her two names: she is not asked yet (the second is searched first); the second
+    finds an account: the admin is asked and she is not, until the admin says it is not hers."""
+    b = make(clock, tmp_path, prm_friend_add_brand="测试品牌")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_boss_group("400000001@chatroom", name="测试品牌 x 小美呀", found_at=clock.now, state="linked",
+                                   members=[{"wxid": CREATOR, "name": "小美"}], boss=[])
+        b.prm.store.update_boss_group("400000001@chatroom", clock.now, party_id=party["id"], deal_id=deal(b)["id"])
+        b.prm.handle(link_msg(b, "美美子的个人主页", XHS_URL))
+        take_draft(b)
+        tick(b)
+        answer_find(b, {})                                                   # (「小美呀」: nobody)
+        her(b, "那寄两顶吧")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert af.META not in job["meta"]                                    # (「美美子」 is still to search)
+        tick(b)
+        answer_find(b, {"XHS": [frow(XHS_NO, "美美子", uid=XHS_UID)]})
+        before = len(admin(b))
+        tick(b)
+        assert len(admin(b)) == before + 1                                   # (the question)
+        her(b, "好的")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert af.META not in job["meta"]                                    # (the admin is asked: she is not)
+        take_draft(b)
+        assert admin_says(b, "不是这个号 1").startswith("好的：1 不是她的号")
+        her(b, "在吗")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert job["meta"][af.META] == {"wanted": True}                      # (refused: now she is asked)
+    finally:
+        stop(b)
+
+
+def test_a_question_that_opens_later_drops_the_earlier_nothing_found(clock, tmp_path):
+    """Nothing found a week ago (her drafts were to ask her), now an account of her name: the admin is asked first."""
+    b = make(clock, tmp_path)
+    try:
+        asked_once(b, {})
+        her(b, "那寄两顶吧")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert job["meta"][af.META] == {"wanted": True}
+        take_draft(b)
+        b.clock.now += af.AGAIN_SEC
+        her(b, "在吗")
+        take_draft(b)
+        tick(b)
+        answer_find(b, {"XHS": [frow(XHS_NO, "小美", uid=XHS_UID)]})
+        before = len(admin(b))
+        tick(b)
+        assert len(admin(b)) == before + 1
+        her(b, "那寄两顶吧")
+        [job] = [j for j in drafts(b) if j["status"] == "pending"]
+        assert af.META not in job["meta"]
+    finally:
+        stop(b)
+
+
 @pytest.mark.parametrize("line, reply", [
     ("是这个号 1 2", af.ONE_YES_TEXT),
     ("是这个号 1\n谢谢", af.MORE_TEXT),

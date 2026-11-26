@@ -31,9 +31,11 @@ linked to no account.  This module looks it up and asks the admin ONE question; 
    SOURCE, ``confirmed_by`` the admin), an EVENT on her deal (the account's last characters only); from then on every
    draft job carries it (``job_meta``: ``found``; the worker's line), ``draft_context`` and ``_creator_ids`` read the link
    as every link.  「不是这个号 N …」 (``admin_no``): remembered, never asked again.  No answer: nothing; the question is
-   never repeated.  Nothing found (every search answered, no candidate but refused ones): no notice; her next draft jobs
-   carry ``wanted`` and the worker adds one line (ask her once, politely, when her message asks us for something
-   concrete; never in a 开场白), until a draft that asks it is sent (``sent``: kept on her deal, ``ASKED_EVENT``).
+   never repeated.  Nothing found (every search answered, no candidate but refused ones or another active creator's,
+   no other name of hers still to search, no question open): no notice; her next draft jobs carry ``wanted`` and the
+   worker adds one line (ask her once, politely, when her message asks us for something concrete; never in a 开场白),
+   until a draft that asks it is sent (``sent``: kept on her deal, ``ASKED_EVENT``).  A question that opens later takes
+   ``wanted`` away again (the admin first; she is asked when every candidate is refused).
 
 4. What she or her side types (``heard``: 「小红书号 12345678」, 「抖音号：abc_123」, 「UID 1234567890」; premise's
    patterns, ``premise.accounts_in``): kept with its source (``typed``), told to the model as typed and not verified
@@ -590,9 +592,17 @@ class AccountFind:
                 entry.get("retry", {}).pop(mine["key"], None)
             candidates = [c for s in result["searches"] for c in s["candidates"]]
             asked = self._ask(state, mine, candidates, now)
-            if not asked and not stops and not mine["how"].get("typed"):
-                fresh = [c for c in candidates if self._key(c) not in set(entry.get("no") or [])]
-                if not fresh and not self._open_of(state, mine["deal"]):
+            if asked:
+                entry.pop("wanted", None)              # (a question is open: the admin first, she is not asked meanwhile)
+            elif not stops and not mine["how"].get("typed"):
+                deal = self._service.store.deal(int(mine["deal"]))
+                refused = set(entry.get("no") or [])
+                left = [c for c in candidates if self._key(c) not in refused
+                        and not (deal and self._taken(c, deal["party_id"]))]
+                # nothing of hers left to ask about (none found, every one refused or another creator's), no question
+                # open and no other name of hers still to search: her next draft asks her
+                if (not left and not self._open_of(state, mine["deal"])
+                        and self._due(str(int(mine["deal"])), entry, now) is None):
                     entry["wanted"] = entry.get("wanted") or now
             self._save()
         logger.info("PRM: 找平台号: job #%d: %d match(es), %d asked about, %s", job["id"], len(candidates), asked,
@@ -648,6 +658,12 @@ class AccountFind:
     def _active(self, party_id) -> bool:
         party = self._service.store.party(int(party_id))
         return bool(party and party.get("active"))
+
+    def _taken(self, c: dict, party_id) -> bool:
+        """Is this candidate's account linked to another active creator (never asked about for her: ``_ask``)?"""
+        platform = LINK_PLATFORM.get(c.get("platform"), "")
+        return any(l.get("platform") == platform and l["party_id"] != int(party_id) and self._active(l["party_id"])
+                   for l in self._service.store.creator_links(account=c.get("account")))
 
     # ── what the admin's chat is told ─────────────────────────────────────
 
