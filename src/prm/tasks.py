@@ -314,14 +314,17 @@ class Tasks:
                 entry["lines"] = (lines + [item])[-LINES_KEPT:]
                 live = self._live(deal["id"], "sample_order")
                 if live is not None:
-                    self._join(live, [item], now)
+                    # (her answer to the one question asked of her prepares at once; any other line only when the next
+                    # judgement says it is about the same thing: a 「谢谢」 never prepares a ready order again)
+                    self._join(live, [item], now, prepare=live["state"] == "waiting_creator")
                 self._save()
         except Exception:
             logger.exception("PRM: 「做事」: a line could not be kept")
 
-    def _join(self, task: dict, items: list, now: float) -> None:
-        """Lines joined to a live task: kept on it (up to the newest), and it prepares again from D1 (a ready draft is
-        superseded when the new one comes); one executing is not touched, the admin hears it once (4.3)."""
+    def _join(self, task: dict, items: list, now: float, prepare: bool = True) -> None:
+        """Lines joined to a live task: kept on it (up to the newest), and (``prepare``) it prepares again from D1 (a
+        ready draft is superseded when a different one comes); one executing is not touched, the admin hears it once
+        (4.3)."""
         store = self._service.store
         have = {int(x.get("n") or 0) for x in task["lines"]}
         new = [x for x in items if int(x.get("n") or 0) not in have]
@@ -334,8 +337,8 @@ class Tasks:
             if theirs:
                 self._tell(f"task:{task['id']}:late", self._executing_text(task, theirs[-1]))
             return
-        store.update_task(task["id"], now, lines=lines, **({"state": "open"} if theirs else {}))
-        if theirs:
+        store.update_task(task["id"], now, lines=lines, **({"state": "open"} if theirs and prepare else {}))
+        if theirs and prepare:
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "lines": len(theirs)},
                             actor="system", now=now)
             self._load()["due"][str(task["id"])] = now + SETTLE_SEC
@@ -597,8 +600,10 @@ class Tasks:
             live = self._live(deal["id"], kind)
             entry = self._entry(deal["id"])
             if live is not None:
-                self._join(live, batch, now)
-                self._load()["due"][str(live["id"])] = now + SETTLE_SEC
+                self._join(live, batch, now, prepare=True)
+                if live["state"] != "executing":
+                    self._load()["due"][str(live["id"])] = now + SETTLE_SEC
+                    self._service.store.update_task(live["id"], now, state="open")
                 self._save()
                 return live["id"]
             first = min(float(x["at"]) for x in batch)
@@ -828,14 +833,28 @@ class Tasks:
                             actor="system", now=now)
             self._tell(f"task:{task['id']}:ready:{int(now)}", text)
             return
+        old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+        if old is not None and old["status"] in (APPROVED, EXECUTING, SENDING, SENT):
+            # (approved meanwhile: that order is under way; a second one is never prepared, 4.3)
+            self._drop_files(job["id"])
+            store.update_task(task["id"], now, state="executing" if old["status"] != SENT else "ready")
+            return
+        if (old is not None and old["status"] == PENDING and not (old.get("meta") or {}).get(ASK_KEY)
+                and _same((old.get("platform") or {}).get("action"), action)):
+            # (her later lines changed nothing of the order: the draft that waits stays, no second notice)
+            self._drop_files(job["id"])
+            store.update_task(task["id"], now, state="ready", attempts=0)
+            logger.info("PRM: 「做事」: task %d prepared again: the same order, packet %d still waits", task["id"],
+                        old["id"])
+            return
         _, sheets, extra = draft_context.take_operator_files(svc._relay.store.operator_files(job["id"]),
                                                              parsed.operator_files, [])
         draft_context.delete_files(extra)
-        old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
         replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
                                                                                 decided_at=now)
         packet_meta = {PACKET_KEY: {"id": task["id"], "points": [p for p in points if p][:7],
-                                    **({"replaced": old["id"]} if replaced else {})}}
+                                    **({"replaced": old["id"]} if replaced and not (old.get("meta") or {}).get(ASK_KEY)
+                                       else {})}, **self._group_meta(task)}
         if sheets:
             packet_meta[draft_context.OPERATOR_FILES] = sheets
         if parsed.gated:
@@ -863,6 +882,16 @@ class Tasks:
         if not svc.wechat_review.ready:
             self._tell(f"task:{task['id']}:ready:{packet_id}",
                        _lines(f"#{packet_id} {head}", points, [f"在控制台「待审批」里看对图单、批准并执行 #{packet_id}"]))
+
+    def _group_meta(self, task: dict) -> dict:
+        """A draft for her group goes as the group's drafts go (``channel``, the group's name for the console and the
+        notice); her private chat's: nothing."""
+        chat = str(task.get("chat_id") or "")
+        if not chat.endswith("@chatroom"):
+            return {}
+        row = self._service.store.boss_group(chat) or {}
+        return {"channel": "group", "group_name": str(row.get("name") or "")[:60],
+                **({"group_manual": True} if row.get("manual") else {})}
 
     def _note_points(self, task: dict) -> list:
         return [str(n) for n in ((task.get("fields") or {}).get("notes") or [])[:3]]
@@ -935,7 +964,7 @@ class Tasks:
             deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
             kind="other", text=ask, attachments=[], intent=f"「做事」任务 {task['id']}：问她{GAP_WORDS[gap]}", slots={},
             stage_proposal="", needs_attention=False, reason="", status=PENDING, route="review",
-            meta={ASK_KEY: gap, PACKET_KEY: {"id": task["id"], "ask": True}}, now=now)
+            meta={ASK_KEY: gap, PACKET_KEY: {"id": task["id"], "ask": True}, **self._group_meta(task)}, now=now)
         store.update_task(task["id"], now, packet_id=packet_id)
         logger.info("PRM: 「做事」: task %d asks her one thing (%s): packet %d", task["id"], gap, packet_id)
 
@@ -1303,6 +1332,13 @@ def _lines(head: str, points=(), answers=()) -> str:
 def _courier(code) -> str:
     return {"ZTO": "中通", "SF": "顺丰", "YTO": "圆通", "STO": "申通", "YUNDA": "韵达", "JD": "京东", "EMS": "邮政"}.get(
         str(code or "").upper(), str(code or "") or "照这台电脑配的")
+
+
+def _same(a, b) -> bool:
+    try:
+        return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(b, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return False
 
 
 def _verified(packet: dict) -> bool:

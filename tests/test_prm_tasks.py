@@ -419,13 +419,36 @@ def test_an_operators_own_ok_neither_closes_the_task_nor_supersedes_its_draft(cl
         stop(b)
 
 
+def test_a_thanks_never_prepares_a_ready_order_again_and_the_same_order_keeps_its_draft(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        her(b, "谢谢老师")
+        answer_spot(b, tasks=[])
+        tick(b, 30)
+        assert [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == ts.PREPARE_OP
+                and j["status"] == "pending"] == []
+        her(b, "对了还是寄这顶")
+        answer_spot(b)                                                        # (the same request: prepared again)
+        answer_prepare(b, draft_block=preview_block())                       # (... to the same order)
+        row = b.prm.store.task(task["id"])
+        assert row["packet_id"] == task["packet_id"] and row["state"] == "ready"
+        assert b.prm.store.packet(task["packet_id"])["status"] == "pending"
+        assert len([t for t in admin(b) if "准备好了" in t]) == 1
+    finally:
+        stop(b)
+
+
 def test_her_later_line_prepares_again_and_the_new_draft_supersedes_the_old(clock, tmp_path):
     b = make(clock, tmp_path, prm_wechat_review="on")
     try:
         task = ready(b)
         old = task["packet_id"]
         her(b, "地址改成 某某路200号")
-        answer_prepare(b, draft_block=preview_block())
+        answer_spot(b)
+        moved = preview_block()
+        moved["action"] = {**moved["action"], "receiver": {**moved["action"]["receiver"], "address": "某某路200号"}}
+        answer_prepare(b, draft_block=moved)
         new = b.prm.store.task(task["id"])
         assert new["packet_id"] != old
         assert b.prm.store.packet(old)["status"] == "superseded"
@@ -770,5 +793,44 @@ def test_the_8_2_clean_up_drops_the_lines_and_fields(clock, tmp_path):
         row = b.prm.store.task(task["id"])
         assert (row["lines"], row["fields"], row["account"], row["items"]) == ([], {}, {}, [])
         assert row["state"] == "ready"
+    finally:
+        stop(b)
+
+
+def test_a_held_hat_of_a_prepared_order_is_confirmed_as_any_and_the_order_previewed_again(clock, tmp_path):
+    """The existing gate, unchanged: a hat the worker held waits for 「对过图了」 (the console's, or 微信里「对过图 N」);
+    the last one confirmed, the bot asks for the new preview itself, its job a platform preview of the same action."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block("blocked"))
+        answer["draft"].update(photo_held=["A7269901001B-F"], needs_attention=True)
+        answer["items"][0].update(code="A7269901001B-F", held=True)
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        row = b.prm.store.task(task["id"])
+        packet = b.prm.store.packet(row["packet_id"])
+        assert packet["meta"]["photo_held"] == ["A7269901001B-F"] and packet["needs_attention"]
+        assert "1 顶要你看一眼" in packet["meta"]["task"]["points"][2]
+        out = b.prm.photo_confirm(task["deal_id"], packet["id"], "A7269901001B-F")
+        assert out["ok"] and out["repreview"], out
+        again = take(b, "platform_preview")
+        assert again["meta"]["action"] == packet["platform"]["action"]
+    finally:
+        stop(b)
+
+
+def test_an_order_approved_meanwhile_is_never_prepared_a_second_time(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        assert b.prm.store.move(task["packet_id"], ("pending",), "executing")
+        b.prm.tasks._load()["due"][str(task["id"])] = 0
+        b.prm.store.update_task(task["id"], clock.now, state="open")
+        answer_prepare(b, draft_block=preview_block())
+        assert [p["id"] for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == [task["packet_id"]]
+        assert b.prm.store.task(task["id"])["state"] == "executing"
     finally:
         stop(b)
