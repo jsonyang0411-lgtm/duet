@@ -171,6 +171,9 @@ logger = logging.getLogger(__name__)
 SETTLE_SEC = 8               # messages within this time of each other are one job
 PICTURE_NOTES_KEPT = 32      # PRM_PICTURE_TEXT: the records whose pictures' notes are kept (``_record_notes``) ...
 PICTURE_NOTES_SEC = 120      # ... this long (WeChat may download a record's pictures later: then looked for again)
+CARD_WAIT_SEC = 45           # PRM_CARD_WAYBILL: a courier card's job waits this long at most for the card's picture
+CARD_WAITS_MAX = 16          # ... for this many cards at a time
+CARD_NOT_HERE = "its picture is not on this PC"     # (``_card_words``: what makes a card's job wait)
 OUTBOUND_TOLD = 6            # a draft job is told the deal's last this many replies (what really went out)
 OUTBOUND_CHARS = 500
 APPROVED_EXPIRE_SEC = 1800   # an approved draft not sent by then (the bot was stopped) is not sent
@@ -2018,6 +2021,10 @@ class PrmService:
         self._card_waybill = card_waybill.switch_on(config)
         self.card_reader: Optional[picture_text.PictureText] = None
         self._card_lines: dict = {}
+        # ... a courier card whose picture is not on this PC yet (WeChat 4.1 writes it some seconds after the card:
+        # 10 s on the PC, 2026-11-27): its draft job waits CARD_WAIT_SEC at most while each round looks again
+        # (``sweep_card_waits``); {(chat, message id, hidden): what it needs}
+        self._card_waits: dict = {}
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2709,7 +2716,9 @@ class PrmService:
         (``_card_words``) and those words, masked as her picture's are (``_picture_mask``); a courier's card with none
         found says so; never WeChat's fallback address.  ``hidden``: the bosses' names as PRM_BOSS_CALL (``_take``'s).
         The same card (chat, message id) is looked at once a while (``_group_message`` and ``_take`` both ask:
-        PICTURE_NOTES_SEC).  One log line (counts only).  "" when off, for any other message, a line Windows' edge
+        PICTURE_NOTES_SEC).  A courier's card whose picture is not on this PC yet is noted (``_card_waits``): when the
+        line goes into her draft job (``_take``'s ``_hold_card``) the job waits while each round looks again
+        (``sweep_card_waits``).  One log line (counts only).  "" when off, for any other message, a line Windows' edge
         wrote already (the Mac's side): the line as before."""
         if not self._card_waybill or _queued(msg) or not card_waybill.is_card(msg):
             return ""
@@ -2739,7 +2748,87 @@ class PrmService:
                 self._card_lines[key] = (now, line)
                 while len(self._card_lines) > PICTURE_NOTES_KEPT:
                     self._card_lines.pop(next(iter(self._card_lines)))
+                if how == CARD_NOT_HERE and key not in self._card_waits:
+                    self._card_waits[key] = {"party": party["id"], "head": head, "line": line, "since": now,
+                                             "job_chat": ""}
+                    while len(self._card_waits) > CARD_WAITS_MAX:
+                        self._card_waits.pop(next(iter(self._card_waits)))
         return line
+
+    def _hold_card(self, msg: dict, hidden: bool, job_chat: str) -> None:
+        """PRM_CARD_WAYBILL: her draft job holding the line of a courier card whose picture is not on this PC yet (just
+        queued by ``_submit``, or one it joined) waits CARD_WAIT_SEC from the card at most (``RelayStore.hold_pending``):
+        ``sweep_card_waits`` looks again each round meanwhile.  Nothing when there is no such card (or no such job: a
+        person has the chat)."""
+        key = (str(msg.get("chat_id") or ""), str(msg.get("message_id") or ""), bool(hidden))
+        with self._picture_lock:
+            wait = self._card_waits.get(key)
+            if wait is None or wait["job_chat"]:
+                return
+        line = self._mask(wait["party"], wait["line"], self._clock())   # (as ``_submit`` wrote it into the job)
+        with self._picture_lock:
+            wait.update(job_chat=job_chat, line=line)
+            until = wait["since"] + CARD_WAIT_SEC
+        try:
+            self._relay.store.hold_pending(job_chat, PRM, line, until)
+        except Exception:
+            logger.warning("PRM: the job of a card could not be held for its picture", exc_info=True)
+
+    def sweep_card_waits(self) -> int:
+        """PRM_CARD_WAYBILL, each round: the courier cards whose picture was not on this PC when their line was made
+        (``_card_waits``) looked for again (``_card_words``).  Its picture came: the line becomes what it says (its
+        waybills, its words masked) in her draft job no worker has taken yet (``RelayStore.edit_pending_text``), handed
+        out at once (never before SETTLE_SEC after the card).  Not yet and CARD_WAIT_SEC not over: the job held again
+        (a later line of hers that joined it set its time anew).  Over, or the job handed out already: let go (the job
+        goes as it is, 「没读到」).  One log line each (counts only).  How many lines changed."""
+        with self._picture_lock:
+            waits = list(self._card_waits.items())
+        changed = 0
+        now = self._clock()
+        for key, wait in waits:
+            chat, message_id, hidden = key
+            job_chat = wait.get("job_chat") or ""
+            if not job_chat:                           # (in no draft job: someone else's line in a group, a line a
+                if now - wait["since"] >= CARD_WAIT_SEC:   # person has, one read late: never looked at again)
+                    with self._picture_lock:
+                        self._card_waits.pop(key, None)
+                continue
+            try:                                       # (still queued? held again: a later line of hers reset its time)
+                held = self._relay.store.hold_pending(job_chat, PRM, wait["line"], wait["since"] + CARD_WAIT_SEC)
+            except Exception:
+                logger.warning("PRM: the job of a card could not be held for its picture", exc_info=True)
+                held = None
+            if held is None:                           # (a worker took it; none was queued: a person had the chat)
+                with self._picture_lock:
+                    self._card_waits.pop(key, None)
+                continue
+            read, how = self._card_words(chat, message_id)
+            if how == CARD_NOT_HERE and now - wait["since"] < CARD_WAIT_SEC:
+                continue
+            with self._picture_lock:
+                self._card_waits.pop(key, None)
+            if how == CARD_NOT_HERE:
+                logger.info("PRM: party %d: a card's picture did not come in %d s; its job goes as it is",
+                            wait["party"], int(now - wait["since"]))
+                continue
+            numbers = card_waybill.in_words(read) if read else []
+            words = self._picture_mask(wait["party"], read, hidden, now) if read else ""
+            line = self._mask(wait["party"], wait["head"] + card_waybill.notes(numbers, words, True), now)
+            try:
+                job_id = self._relay.store.edit_pending_text(job_chat, PRM, wait["line"], line,
+                                                             ready_at=max(now, wait["since"] + SETTLE_SEC))
+            except Exception:
+                logger.warning("PRM: the job of a card could not be told what its picture says", exc_info=True)
+                job_id = None
+            if job_id is not None and line != wait["line"]:
+                changed += 1
+                with self._picture_lock:
+                    if key in self._card_lines:
+                        self._card_lines[key] = (self._card_lines[key][0], line)
+            logger.info("PRM: party %d: a card's picture came %d s later: %d waybill(s); its job %s", wait["party"],
+                        int(now - wait["since"]), len(numbers),
+                        f"#{job_id} told" if job_id is not None else "was handed out already")
+        return changed
 
     def _card_words(self, chat: str, message_id: str) -> tuple:
         """``(words, how)``: what a card's own picture says (``PictureText.read``: one line, not masked yet, "" for nothing)
@@ -2758,7 +2847,7 @@ class PrmService:
             logger.warning("PRM: the picture of a card in %s… could not be looked for", chat[:8], exc_info=True)
             return "", "its picture could not be looked for"
         if not path:
-            return "", "its picture is not on this PC"
+            return "", CARD_NOT_HERE
         words = reader.read(path, reader.budget())
         return words, f"its picture read ({len(words)} character(s))"
 
@@ -4771,7 +4860,8 @@ class PrmService:
             late = False                   # Windows' queue never replays history: drafted as it always was
         at = sent_at or now
         hidden = group is not None or self.boss_groups.masks(party)
-        # (PRM_CARD_WAYBILL: a card's line with its waybills, read here, outside the lock: its picture may be read too)
+        # (PRM_CARD_WAYBILL: a card's line with its waybills, read here, outside the lock: its picture may be read too;
+        # not there yet: its job waits a while for it, ``_hold_card`` below)
         card = self._card_line(msg, party, hidden, now)
         if card:
             line = card
@@ -4831,6 +4921,8 @@ class PrmService:
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
                              ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
                              boss_ack=boss_ack, record=pictures, words=words)
+        if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
+            self._hold_card(msg, hidden, chat_id)
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
                                side: bool = False, boss: bool = False, late: bool = False) -> bool:
@@ -10908,6 +11000,11 @@ class PrmService:
             except Exception:
                 logger.exception("PRM: the acks after the boss's asks failed; tried again next round")
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
+        if self._card_waits:                           # PRM_CARD_WAYBILL: a courier card's picture that came late
+            try:
+                self.sweep_card_waits()
+            except Exception:
+                logger.exception("PRM: looking again for the pictures of cards failed; tried again next round")
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)

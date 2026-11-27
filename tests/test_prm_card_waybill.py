@@ -523,6 +523,100 @@ def test_on_a_couriers_card_with_nothing_found_says_so_and_another_card_says_not
     assert backend.asked == [(CREATOR, "c0")]                                    # (only a courier's card is looked at)
 
 
+def test_on_a_cards_picture_that_comes_late_is_read_into_her_job_while_it_waits(clock, tmp_path, made, caplog):
+    """The PC (2026-11-27): WeChat wrote the card's picture 10 s after the card, after her job's SETTLE_SEC.  Her job
+    waits for it (CARD_WAIT_SEC from the card at most), each round looks again; once it is there her line says what it
+    says and the job is handed out at once."""
+    from src.prm import service as S
+
+    backend, ocr = Cards(), Ocr(CARD_WORDS)
+    b = bot(clock, tmp_path, made, ocr=ocr, backend=backend)
+    since = b.clock.now
+    b.prm.handle(card(b))
+    job = b.relay.store.latest_open(CREATOR, drafts_only=True, system=False)
+    assert lines_of(b) == [f"[小程序·顺丰速运+] {TITLE}（卡片上的运单号：没读到）"]
+    assert job["ready_at"] == pytest.approx(since + S.CARD_WAIT_SEC)              # (held: not SETTLE_SEC)
+    assert b.relay.store.claim_next(now=since + S.SETTLE_SEC + 1, kinds=("prm",)) is None
+    b.clock.now = since + 5                                                       # (a round: not there yet)
+    assert b.prm.sweep_card_waits() == 0 and backend.asked == [(CREATOR, "card1")] * 2
+    backend.files["card1"] = picture(tmp_path, "card.png")                       # (it came: 10 s after the card)
+    b.clock.now = since + 10
+    with caplog.at_level(logging.INFO):
+        assert b.prm.sweep_card_waits() == 1
+    assert lines_of(b) == [f"[小程序·顺丰速运+] {TITLE}（卡片上的运单号：{WAYBILL}）（卡片上的字：{CARD_TOLD}）"]
+    job = b.relay.store.get(job["id"])
+    assert job["ready_at"] == pytest.approx(since + 10) and PHONE not in job["text"] and len(ocr.calls) == 1
+    [said] = [r.getMessage() for r in caplog.records if "picture came" in r.getMessage()]
+    assert said == f"PRM: party 1: a card's picture came 10 s later: 1 waybill(s); its job #{job['id']} told"
+    b.clock.now += 5
+    assert b.prm.sweep_card_waits() == 0 and len(backend.asked) == 3              # (looked for no more)
+    assert b.relay.store.claim_next(now=b.clock.now, kinds=("prm",))["id"] == job["id"]
+    # her reply repeating it goes (the gate knows it is hers)
+    assert C.her_waybills([job["text"]]) == [WAYBILL]
+
+
+def test_on_a_cards_picture_that_never_comes_lets_her_job_go_as_it_is(clock, tmp_path, made, caplog):
+    from src.prm import service as S
+
+    backend = Cards()
+    b = bot(clock, tmp_path, made, ocr=Ocr(CARD_WORDS), backend=backend)
+    since = b.clock.now
+    b.prm.handle(card(b))
+    job = b.relay.store.latest_open(CREATOR, drafts_only=True, system=False)
+    b.clock.now = since + 3                                                       # (another line of hers joins it:
+    b.prm.handle(b.msg("寄回去了", message_id="m2"))                              # its time set anew, held again)
+    b.clock.now = since + 5
+    b.prm.sweep_card_waits()
+    assert b.relay.store.get(job["id"])["ready_at"] == pytest.approx(since + S.CARD_WAIT_SEC)
+    with caplog.at_level(logging.INFO):
+        while b.clock.now < since + S.CARD_WAIT_SEC:
+            b.clock.now += 5
+            b.prm.sweep_card_waits()
+    assert lines_of(b) == [f"[小程序·顺丰速运+] {TITLE}（卡片上的运单号：没读到）", "寄回去了"]
+    assert "a card's picture did not come in 45 s; its job goes as it is" in caplog.text
+    asked = len(backend.asked)
+    b.clock.now += 5
+    b.prm.sweep_card_waits()
+    assert len(backend.asked) == asked and not b.prm._card_waits                 # (let go)
+    assert b.relay.store.claim_next(now=b.clock.now, kinds=("prm",))["id"] == job["id"]
+
+
+def test_on_a_cards_job_a_worker_took_or_a_person_has_is_left_as_it_is(clock, tmp_path, made):
+    from src.prm import service as S
+
+    backend = Cards()
+    b = bot(clock, tmp_path, made, ocr=Ocr(CARD_WORDS), backend=backend)
+    since = b.clock.now
+    b.prm.handle(card(b))
+    taken = b.relay.store.claim_next(now=since + S.CARD_WAIT_SEC, kinds=("prm",))  # (a worker took it all the same)
+    backend.files["card1"] = picture(tmp_path, "card.png")
+    b.clock.now = since + 10
+    assert b.prm.sweep_card_waits() == 0 and not b.prm._card_waits
+    assert C.NOT_READ in b.relay.store.get(taken["id"])["text"]
+    assert backend.asked == [(CREATOR, "card1")]                                  # (not looked for again)
+    # a person has the chat: the line is recorded, no job; nothing is looked for again either
+    deal = b.prm.store.deal_of(1, b.clock.now)
+    b.prm.store.update_deal(deal["id"], b.clock.now, mode=HUMAN, mode_until=b.clock.now + 3600)
+    del backend.files["card1"]
+    b.prm.handle(card(b, message_id="card2"))
+    for _ in range(int(S.CARD_WAIT_SEC // 5) + 2):
+        b.clock.now += 5
+        b.prm.sweep_card_waits()
+    assert backend.asked == [(CREATOR, "card1"), (CREATOR, "card2")] and not b.prm._card_waits
+
+
+def test_her_card_in_the_group_whose_picture_comes_late_is_read_into_her_job(group, tmp_path):
+    from test_group_link import GROUP
+
+    group.prm.handle(gcard(group))
+    assert lines_of(group, GROUP)[-1] == f"[小程序·顺丰速运+] {TITLE}（卡片上的运单号：没读到）"
+    group.cards.files["g-card"] = picture(tmp_path, "card.png")
+    group.clock.now += 10
+    assert group.prm.sweep_card_waits() == 1
+    assert lines_of(group, GROUP)[-1] == f"[小程序·顺丰速运+] {TITLE}（卡片上的运单号：{WAYBILL}）（卡片上的字：{CARD_TOLD}）"
+    assert group.cards.asked == [(GROUP, "g-card")] * 2 and len(group.ocr.calls) == 1
+
+
 @pytest.mark.parametrize("words, said", [
     (["待上门", f"寄件人 小美 {PHONE}"], "（卡片上的运单号：没读到）（卡片上的字：待上门 / 寄件人 小美 〈手机1〉）"),
     ([f"运单号 {WAYBILL}", f"子单号 {WAYBILL2}"], f"（卡片上的运单号：{WAYBILL}、{WAYBILL2}）"
