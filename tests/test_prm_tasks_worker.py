@@ -690,6 +690,16 @@ def test_the_receiver_is_kept_only_where_it_is_her_own_words(worker):  # noqa: F
     assert missing == [] and rec["address"] == "某某路100号1栋101"
     rec, missing = t.verbatim_receiver({**REC, "address": "别的路 1 号", "name": "李四"}, lines)
     assert missing == ["name", "address"]
+    # 2026-11-27 (PC): a shop's 「复制地址」 puts 「详细地址」 between the street and the rest; the model joins them
+    copied = [{"at": 1, "who": "her", "text": "【收货地址】：收件人: 王小美 手机号码: 〈手机1〉 所在地区: 广东省佛山市南海区"
+                                            "桂城街道详细地址某某路100号1栋101室"}]
+    joined = {**REC, "address": "桂城街道某某路100号1栋101室"}
+    rec, missing = t.verbatim_receiver(joined, copied)
+    assert missing == [] and rec["address"] == "桂城街道某某路100号1栋101室"
+    assert t.verbatim_receiver({**REC, "address": "广东省佛山市南海区桂城街道某某路100号1栋101室"}, copied)[1] == []
+    for made_up in ("桂城街道别的路1号", "详细地址", "某某路100号1栋102室"):
+        assert t.verbatim_receiver({**REC, "address": made_up}, copied)[1] == ["address"]
+    assert t.verbatim_receiver({**joined, "name": "地址王小美"}, copied)[1] == ["name"]   # (the name: never without labels)
     assert t.receiver_question(["district"]) == "老师，地址是哪个区呀？"
     assert t.receiver_question(["name", "phone"]) == "好的老师～麻烦发一下收件人、手机和地址哈～"
 

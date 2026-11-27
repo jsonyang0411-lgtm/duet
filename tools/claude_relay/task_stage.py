@@ -297,15 +297,29 @@ def _flat(text) -> str:
     return "".join(ch for ch in text if not ch.isspace() and not unicodedata.category(ch).startswith("P")).casefold()
 
 
+# The labels a shop's 「复制地址」 puts between the pieces of one address (2026-11-27, PC: 「所在地区: …省…市…区…街道详细地址
+# …路…号…室」: the model wrote 「…街道…路…号…室」 without the label, the address was not her words, and she was asked again
+# for all of it).  The address alone is compared without them, on both sides; name and phone never.
+ADDRESS_LABELS = ("详细地址", "所在地区", "收货地址", "收件地址", "具体地址", "街道地址", "门牌号", "地址", "地区")
+_ADDRESS_LABEL = re.compile("|".join(sorted(ADDRESS_LABELS, key=len, reverse=True)))
+
+
 def verbatim_receiver(receiver, lines) -> tuple:
     """3.3's rule: each of name, phone and address must be a piece of the lines (``_flat``); one that is not counts as
-    missing.  Province, city, district need not be (a city said once).  ``(receiver or None, missing keys)``."""
+    missing (the address also when it is one without ADDRESS_LABELS).  Province, city, district need not be (a city said
+    once).  ``(receiver or None, missing keys)``."""
     if not isinstance(receiver, dict):
         return None, list(RECEIVER_KEYS)
     said = _flat(" ".join(line["text"] for line in clean_lines(lines, PREPARE_LINES)))
     out = {k: str(receiver.get(k) or "").strip() for k in RECEIVER_KEYS}
     for key in ("name", "phone", "address"):
-        if out[key] and _flat(out[key]) not in said:
+        piece = _flat(out[key])
+        if key == "address":
+            bare = _ADDRESS_LABEL.sub("", piece)
+            ok = bool(bare) and (piece in said or bare in _ADDRESS_LABEL.sub("", said))
+        else:
+            ok = not piece or piece in said
+        if not ok:
             out[key] = ""
     missing = [k for k in RECEIVER_KEYS if not out[k]]
     if out["phone"] and not re.fullmatch(r"〈手机\d+〉|1[3-9]\d{9}", out["phone"].replace(" ", "")):
