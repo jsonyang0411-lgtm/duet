@@ -4366,9 +4366,10 @@ def invite_context(settings: dict, creator=None) -> dict:
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
                      party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False) -> dict:
     """The Mac's verdict on a draft's platform action (the bot gets it as ``platform``).  ``creator``: the job's
-    ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单 only): the sample order's approval also audits it
-    (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this Mac's 直播价券 on and the bot known to
-    know them: ``older_bot``): the preview plans them too (the context's ``coupons``)."""
+    ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单, and the orders 「做事」 prepares: 2026-11-27): the
+    sample order's approval also audits it (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this
+    Mac's 直播价券 on and the bot known to know them: ``older_bot``): the preview plans them too (the context's
+    ``coupons``)."""
     if platforms is None:
         return {"version": 1, "action": None, "requested": raw_action if isinstance(raw_action, dict) else None,
                 "verdict": "unavailable", "problems": ["这台 Mac 的 worker 没有平台模块（src/prm/platforms.py）"],
@@ -4667,11 +4668,14 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
     started = time.monotonic()
     if meta.get("op") == "platform_preview":
         by_site = isinstance(meta.get("site_order"), dict)      # 选款网站的单: she picked our own codes herself
+        action = meta.get("action") if isinstance(meta.get("action"), dict) else {}
+        # (「做事」, the bot's PRM_TASKS, 2026-11-27: an order a task prepared is audited right after it is made, its new
+        # preview too: the bot's ``meta.audit``)
+        task_audit = meta.get("audit") is True and action.get("action") == "jst.sample_order"
         block = platform_preview(settings, workspace, meta.get("action"), client, int(job["id"]),
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
-                                 audit=by_site and site_audit(settings),
+                                 audit=(by_site and site_audit(settings)) or task_audit,
                                  coupons=coupons_ready(settings, client, meta.get("action")))
-        action = meta.get("action") if isinstance(meta.get("action"), dict) else {}
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
         # (a 选款网站 order is never checked by photo: there is no picture of hers to match, the codes are ours)
@@ -4947,8 +4951,10 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""))
     draft = None
     if out["action"] is not None:
+        # (planned ("create", "audit"), 2026-11-27: the owner's rule, every sample order made is audited right away;
+        # 「执行」 makes it and audits it, an audit refused is PARTIAL with the order's number)
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
-                                 creator=meta.get("creator"))
+                                 creator=meta.get("creator"), audit=True)
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
         draft = task_stage.ready_draft(block, files, marks, f"「做事」任务 {task_id}：寄样单")
     out.pop("action", None)

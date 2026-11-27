@@ -2700,7 +2700,8 @@ PLANS = {
     "dy.creator_invite": (("invite",),),
     "tb.campaign": (("create",),),
     # ("create", "audit"): 选款网站的单 (2026-11-13) — 建好以后接着审核通过（`jst sample-audit`）。只有 Mac 的预览会给出这个
-    # 计划（``context["audit"]``：worker 的 do_site_order_job），起草的模型给不出来：计划不在动作的参数里
+    # 计划（``context["audit"]``：worker 的 do_site_order_job；「做事」准备的单也是：do_task_prepare_job 和机器人
+    # ``meta.audit`` 的重新预览，2026-11-27），起草的模型给不出来：计划不在动作的参数里
     "jst.sample_order": (("create",), ("create", "audit")),
     # 退样单: the one create (the CLI reads its list back itself; the execution reads it back by the waybills once more)
     RETURN_ACTION: (("create",),),
@@ -5323,7 +5324,7 @@ def _jst_facts(data: dict, rec: dict) -> None:
 
 
 def _preview_jst(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
-    # ``context["audit"]`` (选款网站的单): the approval also audits the new order (``_jst_audit``)
+    # ``context["audit"]`` (选款网站的单, 「做事」's orders): the approval also audits the new order (``_jst_audit``)
     block["run"] = {"steps": ["create", "audit"] if context.get("audit") is True else ["create"]}
     if context.get("audit") is True:
         block["facts"].append(_fact("执行时还会做", AUDIT_FACT))
@@ -5386,11 +5387,11 @@ def _jst_outcome(run: CliRun, data, rec: dict) -> str:
 
 
 def _jst_audit(cfg: dict, number: str, run_one, record: dict) -> None:
-    """The plan's second step (``("create", "audit")``, 选款网站的单): `jst sample-audit --order-no <YP…> --execute`,
-    sent once, for the order the step before made and verified.  Its outcome is the CLI's (``ALREADY_DONE``: nothing
-    to do); one the platform refused is ``PARTIAL`` here (the order IS made, only not audited: 「平台拒绝了，或者没有发出」
-    would read as if nothing had happened), and the record says the order's number and to audit it in the page, never
-    to make a second order."""
+    """The plan's second step (``("create", "audit")``, 选款网站的单 and 「做事」's orders): `jst sample-audit --order-no
+    <YP…> --execute`, sent once, for the order the step before made and verified.  Its outcome is the CLI's
+    (``ALREADY_DONE``: nothing to do); one the platform refused is ``PARTIAL`` here (the order IS made, only not
+    audited: 「平台拒绝了，或者没有发出」 would read as if nothing had happened), and the record says the order's number
+    and to audit it in the page, never to make a second order."""
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
     run = run_one([cfg["node"], CLI_FILES["jst"], "sample-audit", f"--order-no={number}", *who, "--execute"], "jst", True)
     data = parse_json(run.stdout)

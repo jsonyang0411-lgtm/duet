@@ -407,6 +407,16 @@ def test_the_task_answers_never_cross_the_other_commands(clock, tmp_path, monkey
             (f"任务 {task_id} 1", ["task"], f"任务 {task_id} 没有第 1 位"),
             (f"任务 {task_id} 去掉 2", ["task"], f"好的，任务 {task_id} 第 2 顶不寄了"),
             (f"任务 {task_id} 抖音 dy_mei_8821", ["task"], f"好的，任务 {task_id} 用抖音 …8821"),
+            # (2026-11-27: one picture's several colours, a hat added, a hat removed by its code)
+            (f"任务 {task_id} 1 A7269901002A-F A7269901002B-F", ["task"], f"好的，任务 {task_id} 第 1 张图寄这 2 顶"),
+            (f"任务 {task_id} 加 A7269901003A-F", ["task"], f"好的，任务 {task_id} 加上 A7269901003A-F（不跟图）"),
+            (f"任务 {task_id} 去掉 A7269901002B-F", ["task"], f"好的，任务 {task_id} 不寄 A7269901002B-F 了"),
+            (f"任务 {task_id} 加 A7269901003A-F？", [], None),
+            (f"任务 {task_id} 加 A7269901003A-F…", [], None),
+            (f"任务 {task_id} 加", [], None),
+            (f"任务 {task_id} 1 A7269901002A-F 黑色", [], None),
+            (f"任务 {task_id} 去掉 A72699", [], None),
+            ("加 A7269901003A-F", [], None),
             (f"任务 {task_id} 不办", ["task"], f"好的，任务 {task_id} 不办了"),
             ("任务 999 1", ["task"], "没有任务 999"),
         ]

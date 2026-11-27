@@ -569,7 +569,7 @@ def test_two_different_picks_leave_the_hat_to_a_person_with_the_closest_three(wo
     assert [t["style"] for t in u["top"]] == ["A7269901002", "A7269901001"]
     [line] = [t for t in admin_lines(st.bot) if "认不准" in t]
     assert line.startswith(f"任务 {task['id']} 小美要寄 1 顶，1 顶我认不准，别的都准备好了")
-    assert f"回「任务 {task['id']} 1 编码」：第 1 顶用这个编码（几顶就写几行）" in line
+    assert f"回「任务 {task['id']} 1 编码」：第 1 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）" in line
 
 
 def test_she_names_shunfeng_and_the_order_goes_by_this_pcs_sf_code(worker, stage):  # noqa: F811
@@ -893,3 +893,183 @@ def test_a_loan_whose_look_up_could_not_run_is_the_account_gap_never_an_offline_
                                           for x in s]})
     assert stopped["gaps"][0] == "account" and stopped["offline"] == "" and stopped["find_stopped"] is True
     assert stopped["account_why"] == "登录失效"
+
+
+# ── 2026-11-27: the audit, the admin's colours, the accounts a boss forwarded ────────────────────────────────────────
+
+AUDITED = {"command": "sample-audit", "outcome": "VERIFIED_SUCCESS", "willAudit": ["YP2610260000001"],
+           "note": "读回 1 张都是待发货（或之后的状态）：审核通过了，仓库会发货"}
+
+
+def _writes(node):  # noqa: F811
+    return [next(w for w in ("sample-create", "sample-audit") if w in c["argv"]) for c in node.calls()
+            if "--execute" in c["argv"]]
+
+
+def _sure_order(worker, st):  # noqa: F811
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0), ("咖啡", CODE_B, 12.0)),
+                                          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC))
+    says(st.bot, "老师能寄这顶吗")
+    says(st.bot, "[图片]", picture="图片-1.jpg")
+    says(st.bot, RECEIVER_LINE.replace("〈手机1〉", "13812345678"))   # (a real number: 「执行」 puts it back)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    return task, st.bot.prm.store.packet(task["packet_id"])
+
+
+@pytest.mark.parametrize("audit", ["ok", "refused"])
+def test_an_order_a_task_prepared_is_made_and_audited_by_one_execute(worker, stage, audit):  # noqa: F811
+    """The owner's rule (every sample order made is audited right away): the task's order is previewed with the plan
+    ("create", "audit") as a 选款网站 one; 「执行」 runs `sample-create --execute` then `sample-audit --execute`; an
+    audit refused is PARTIAL with the order's number (``platforms._jst_audit`` as it is)."""
+    from platform_fakes import JST_ORDER, jst_done
+    st = stage
+    answer = AUDITED if audit == "ok" else {"outcome": "FAILED", "note": "平台没有审核通过：没有审核权限"}
+    st.node.rules([rule(["sample-create"], jst_preview(), execute=False), rule(["sample-create"], jst_done(), execute=True),
+                   rule(["sample-audit", f"--order-no={JST_ORDER}"], answer, execute=True, exit=0 if audit == "ok" else 1)])
+    task, packet = _sure_order(worker, st)
+    preview = packet["platform"]["preview"]
+    assert preview["verdict"] == "ready" and preview["run"] == {"steps": ["create", "audit"]}
+    assert {"label": "执行时还会做", "value": worker.platforms.AUDIT_FACT} in preview["facts"]
+    assert _writes(st.node) == []                                              # (previewed only)
+    assert task["items"][0]["colour_name"] == "米白" and task["fields"]["sold"] == {"A7269901001": 2}
+    decided = st.bot.prm.decide(packet["id"], "execute")
+    assert decided["ok"], decided
+    run_one(worker, st.bot, st.s)
+    assert _writes(st.node) == ["sample-create", "sample-audit"]
+    [audited] = [c["argv"] for c in st.node.calls() if "sample-audit" in c["argv"]]
+    assert f"--order-no={JST_ORDER}" in audited and f"--expect-uid={JST_UID}" in audited
+    execution = st.bot.prm.store.packet(packet["id"])["platform"]["execution"]
+    assert [s["name"] for s in execution["steps"]] == ["create", "audit"]
+    if audit == "ok":
+        assert execution["outcome"] == worker.platforms.VERIFIED
+    else:
+        assert execution["outcome"] == "PARTIAL"
+        assert any(f"聚水潭寄样单 {JST_ORDER} 已经建好，审核没做成" in p and "不要再建一张" in p
+                   for p in execution["problems"])
+
+
+def test_a_new_preview_of_a_tasks_order_plans_the_audit_again(worker, stage):  # noqa: F811
+    st = stage
+    task, packet = _sure_order(worker, st)
+    out = st.bot.prm._repreview(packet, time.time())
+    assert out["ok"], out
+    [job] = [j for j in st.bot.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+    assert job_meta(job)["audit"] is True
+    run_one(worker, st.bot, st.s)
+    again = st.bot.prm.store.packet(packet["id"])["platform"]["preview"]
+    assert again["run"] == {"steps": ["create", "audit"]} and not again.get("previewing")
+    assert again["previewed_at"] > packet["platform"]["preview"]["previewed_at"]
+
+
+def _prepared(worker, answered, *, all_colours=False, photos=None, premise=None, find=None):  # noqa: F811
+    """``task_stage.prepare`` on its own: her two pictures (the first not sure, the second sure of CODE_C), her
+    receiver, her 抖音号 on the deal; the extraction stands in (no network)."""
+    t = worker.task_stage
+    lines = [{"at": 1, "who": "her", "text": "老师这两款全部样品需齐色"}, {"at": 2, "who": "her", "text": RECEIVER_LINE}]
+    photos = photos if photos is not None else [
+        {"name": "图片-1.jpg", "hats": []},
+        {"name": "图片-2.jpg", "hats": [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))]}]
+    real = t.extract
+    t.extract = lambda asker, ls: (extract(REC, all_colours=all_colours), True)
+    try:
+        meta = {"lines": lines, "answered": answered,
+                "deal_accounts": [] if premise else [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}],
+                **({"premise_accounts": premise} if premise else {})}
+        return t.prepare(meta, asker={"host": "h", "model": "m", "key": "k"},
+                         find=find or (lambda s: {"searches": [{**x, "candidates": [], "stopped": None} for x in s]}),
+                         photos=photos, sure=lambda e: e["name"] == "图片-2.jpg",
+                         sure_codes=lambda e: [CODE_C] if e["name"] == "图片-2.jpg" else [], pick=None, picture_url=None,
+                         cat=catalogue(worker), couriers=["ZTO"])
+    finally:
+        t.extract = real
+
+
+def test_the_admins_codes_are_a_pictures_hats_exactly_added_ones_join_and_a_removed_one_never_goes(worker):  # noqa: F811
+    def hats(out):
+        return [(i["no"], i["code"], i["how"], i["colour"], i["held"], i.get("colour_name")) for i in out["items"]]
+
+    # picture 1: both colours the admin named (a list), picture 2 as the hat index saw it; nothing held of his
+    out = _prepared(worker, {"codes": {"1": [CODE_A, CODE_B]}})
+    assert hats(out) == [(1, CODE_A, "你给的编码", "admin", False, "米白"), (1, CODE_B, "你给的编码", "admin", False, "咖啡"),
+                         (2, CODE_C, "对图有把握", "index", False, "粉色")]
+    assert out["gaps"] == [] and out["action"]["items"] == [
+        {"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}, {"sku_id": DY_SKU2B, "qty": 1}]},
+        {"item_id": DY_ITEM3, "skus": [{"sku_id": DY_SKU3, "qty": 1}]}]
+    assert out["sold"] == {"A7269901001": 2, "A7269901002": 1}
+    # an older bot's one code as a string; 齐色 does not touch the admin's picture
+    assert [i["code"] for i in _prepared(worker, {"codes": {"1": CODE_A}}, all_colours=True)["items"]] == [CODE_A, CODE_C]
+    # added (tied to no picture), removed (picture 2's own hat never goes), a picture number with no picture
+    out = _prepared(worker, {"codes": {"1": [CODE_A]}, "added": [CODE_B], "removed": [CODE_C]})
+    assert hats(out) == [(1, CODE_A, "你给的编码", "admin", False, "米白"), (0, CODE_B, "你加的", "added", False, "咖啡")]
+    assert f"{CODE_C}：你说去掉" in out["notes"]
+    out = _prepared(worker, {"codes": {"1": [CODE_A], "3": [CODE_B]}})
+    assert (0, CODE_B, "你给的编码", "admin", False, "咖啡") in hats(out)
+    assert "第 3 张图不在这台电脑上：你给的编码照寄" in out["notes"]
+    # removed wins over given; codes of another shape are not the admin's
+    out = _prepared(worker, {"codes": {"1": [CODE_A, CODE_B, "B7269901001A-F", 5]}, "removed": [CODE_B]})
+    assert [i["code"] for i in out["items"]] == [CODE_A, CODE_C]
+    # no picture of hers at all: 「任务 T 加 编码」 is the order
+    out = _prepared(worker, {"added": [CODE_A, CODE_C]}, photos=[])
+    assert [(i["no"], i["code"]) for i in out["items"]] == [(0, CODE_A), (0, CODE_C)] and out["gaps"] == []
+
+
+def test_the_accounts_a_boss_forwarded_are_checked_in_jushuitan_after_the_ones_she_typed(worker):  # noqa: F811
+    t = worker.task_stage
+    premise = [{"kind": "xhs", "no": "xm_premise_01"}, {"kind": "uid", "no": "13812345678"},
+               {"kind": "douyin", "no": "x"}, "nonsense", {"kind": "qq", "no": "123456"}]
+    assert t.premise_numbers(premise) == [{"kind": "xhs", "no": "xm_premise_01", "from": "premise"}]
+    asked = []
+
+    def find(searches):
+        asked.append([(s["platform"], s["query"], s["by"]) for s in searches])
+        rows = [{"platform": "XHS", "account": "xm_premise_01", "uid": "5f0a1b2c3d4e5f6a7b8c9d0e", "nickname": "小美",
+                 "fans": 900}]
+        return {"searches": [{**s, "candidates": [c for c in rows if c["account"] == s["query"]], "stopped": None}
+                             for s in searches]}
+
+    out = _prepared(worker, {"codes": {"1": [CODE_A]}}, premise=premise[:1], find=find)
+    assert asked[0] == [("XHS", "xm_premise_01", "no")]
+    assert out["account"]["source"] == "premise" and out["account"]["account"] == "xm_premise_01"
+    typed = t.find_account(find, {}, [{"kind": "douyin", "no": "dy_typed_0009"}, *t.premise_numbers(premise[:1])], [])
+    assert asked[-2:] == [[("DY", "dy_typed_0009", "no")], [("XHS", "xm_premise_01", "no")]]   # (hers first)
+    assert typed["account"]["source"] == "premise"
+
+
+def test_the_bot_reads_a_typed_account_as_the_worker_does(worker):  # noqa: F811
+    samples = ["UID：5100000000000099", "【链接需求】 达人昵称：小美 UID：5100000000000099 需要的款：02", "抖音号：dy_mei_0042",
+               "小红书号 xm_test_99 麻烦了", "红书ID: abc_1234", "dy_mei_0042", "abc_123456", "13812345678", "〈手机1〉",
+               "02", "12345", "谢谢老师", "uid 12345", "我的抖音号是 13812345678", "UID 1234567890", "abcdef",
+               "〔她那边的人〕UID：5100000000000099", "〔她那边的人〕dy_mei_0042", "...___", "A7269901002A-F"]
+    for text in samples:
+        worker_says = bool(worker.task_stage.typed_accounts([{"at": 1, "who": "her", "text": text}]))
+        assert ts.typed_account(text) is worker_says, text
+
+
+def test_the_new_steps_run_on_the_system_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('t', {str(ROOT / 'tools/claude_relay/task_stage.py')!a})\n"
+        "t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)\n"
+        "assert t.admin_codes(['a7269901001a-f', 'A7269901001A-F', 'x', 3]) == ['A7269901001A-F']\n"
+        "assert t.admin_codes('A7269901001B-F') == ['A7269901001B-F']\n"
+        "assert t.premise_numbers([{'kind': 'xhs', 'no': 'xm_1234'}]) == [{'kind': 'xhs', 'no': 'xm_1234', "
+        "'from': 'premise'}]\n"
+        "cat = t.Catalog({'platforms': {'dy': {'items': [{'id': '1', 'title': 'x', 'skus': [{'id': '2', 'code': "
+        "'A7269901001A-F', 'name': 'a'}]}]}}}, {'A7269901001': [{'code': 'A7269901001A-F', 'colour': '颜色:咖啡'}]}, ())\n"
+        "out = t.prepare({'lines': [], 'answered': {'added': ['A7269901001A-F']}, 'deal_accounts': [{'platform': 'DY', "
+        "'account': 'dy_x_0001', 'uid': '', 'source': 'deal'}]}, asker=None, find=lambda s: {'searches': []}, photos=[], "
+        "sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None, cat=cat, couriers=['ZTO'])\n"
+        "assert [(i['code'], i['how'], i['colour_name']) for i in out['items']] == [('A7269901001A-F', '你加的', "
+        "'咖啡')], out\n"
+        "assert out['sold'] == {'A7269901001': 1}\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert run_.returncode == 0, run_.stderr
+    assert run_.stdout.startswith("ok")
