@@ -90,6 +90,15 @@ def job_of_ask(b):
     return dm_jobs(b)
 
 
+def till_the_wait_ends(b, line):
+    """No group yet: the ask waits for one he pulls in the 10 minutes after his line (and one more round of the groups'
+    scan); a round just before that ends says nothing, the next one after it decides."""
+    b.clock.now = line["at"] + D.AHEAD_SEC + D.NONE_GRACE_SEC - 2 * D.LOOK_SEC
+    look(b)
+    assert told_admin(b) == [] and dm_jobs(b) == []
+    look(b)
+
+
 def agent(b):
     return b.prm.store.party_by_wxid(AGENT)
 
@@ -117,7 +126,7 @@ def test_when_he_pulled_a_group_is_when_we_were_added_else_its_oldest_line_else_
 def test_the_two_groups_line_names_them_masked_and_at_most_three():
     rows = [{"name": "小美 13812345678"}, {"name": ""}, {"name": "C"}, {"name": "D"}]
     said = D.two_groups_why(rows)
-    assert said.startswith("没认出她的平台号，老板前后半小时拉了 4 个群（") and "13812345678" not in said
+    assert said.startswith("没认出她的平台号，这件事前后老板拉了 4 个群（") and "13812345678" not in said
     assert D.NO_GROUP_NAME in said and "「C」" in said and "「D」" not in said and said.endswith("等），分不出是哪个群的")
 
 
@@ -192,9 +201,9 @@ def test_a_group_pulled_more_than_half_an_hour_before_is_none_and_the_line_is_to
     boss_makes(b, members=(ME, BOSS_ID, AGENT))
     b.clock.now += D.LINK_SEC + 120                       # (pulled 31 minutes before his line, and more)
     forwards(b, tmp_path)                                 # (his record names her agency's person all the same)
-    asks(b)
-    assert job_of_ask(b) == [] and told_admin(b) == []    # (a group he pulls a moment later is looked for first)
-    look(b, D.NONE_GRACE_SEC)
+    line = asks(b)
+    assert job_of_ask(b) == [] and told_admin(b) == []    # (a group he pulls after his line is waited for first)
+    till_the_wait_ends(b, line)
     assert told_admin(b) == [D.admin_text("老板", [{"kind": "record"}], D.NO_NUMBER_WHY)]
     assert placeholders(b) == [] and dm_jobs(b) == []
 
@@ -210,26 +219,87 @@ def test_a_record_of_another_creators_older_group_is_no_link_to_the_one_group_he
     boss_makes(b, members=(ME, BOSS_ID, AGENT))
     b.clock.now += 60
     forwards(b, tmp_path, [("测试达人", "上次那两顶再寄一次", []), ("测试达人", "[图片]", [])])
-    asks(b)
+    line = asks(b)
     assert job_of_ask(b) == []
-    look(b, D.NONE_GRACE_SEC)
+    till_the_wait_ends(b, line)
     assert told_admin(b) == [D.admin_text("老板", [{"kind": "record"}], D.NO_NUMBER_WHY)] and dm_jobs(b) == []
 
 
-def test_no_group_at_all_is_the_line_of_before_once_the_groups_scan_ran(clock, tmp_path, made):
-    """No group at the job's time: looked for a little longer (the groups' scan runs once a minute, after this sweep),
-    then the line of before, once."""
-    assert D.NONE_GRACE_SEC >= bg.BOSS_SCAN_SEC + D.LOOK_SEC
+def test_no_group_at_all_is_the_line_of_before_only_after_ten_minutes(clock, tmp_path, made):
+    """His ask may come before the group (the order of 2026-11-25): with no group the ask waits 10 minutes after his
+    line for one he pulls (and one more round of the groups' scan, which runs after this sweep), then the line of
+    before, once."""
+    assert D.AHEAD_SEC == 10 * 60 and D.NONE_GRACE_SEC >= bg.BOSS_SCAN_SEC + D.LOOK_SEC
     b = setup(clock, tmp_path)
     made(b)
     first_look(b)
     forwards(b, tmp_path)
-    asks(b)
+    line = asks(b)
     assert job_of_ask(b) == [] and told_admin(b) == []
-    look(b, D.NONE_GRACE_SEC)
+    b.clock.now = line["at"] + 9 * 60
+    look(b)
+    assert told_admin(b) == [] and b.prm.boss_dm.status()["asks"] and dm_jobs(b) == []
+    till_the_wait_ends(b, line)
     assert told_admin(b) == [D.admin_text("老板", [{"kind": "record"}], D.NO_NUMBER_WHY)]
     look(b, 600)
     assert len(told_admin(b)) == 1 and dm_jobs(b) == []
+
+
+def test_a_group_he_pulls_within_ten_minutes_after_his_line_is_the_asks_across_a_restart(clock, tmp_path, made):
+    """His ask first, the group six minutes on (taken over at once), a restart between: that group's deal."""
+    b = setup(clock, tmp_path)
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    line = asks(b)
+    assert job_of_ask(b) == []
+    restart(b, b.backend)
+    b.prm.picture_text = P.PictureText(OcrBy())
+    b.clock.now = line["at"] + 6 * 60
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))
+    look(b)
+    [job] = dm_jobs(b)
+    assert meta_of(job)["party_id"] == agent(b)["id"] and told_admin(b) == [] and placeholders(b) == []
+    assert to(b, BOSS_ID) == ["好的老板"]
+
+
+def test_a_group_he_pulls_more_than_ten_minutes_after_his_line_is_not_the_asks(clock, tmp_path, made):
+    """Pulled 10½ minutes after his line, found by the scan before the wait ends: not in the window; the line of
+    before, and nothing for that group later."""
+    b = setup(clock, tmp_path)
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    line = asks(b)
+    job_of_ask(b)
+    b.clock.now = line["at"] + D.AHEAD_SEC + 30
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))           # (we were added at 10 min 30 s, the scan a minute on)
+    assert agent(b) is not None
+    look(b)
+    assert dm_jobs(b) == []
+    assert told_admin(b) == [D.admin_text("老板", [{"kind": "record"}], D.NO_NUMBER_WHY)]
+    look(b, 600)
+    assert dm_jobs(b) == [] and len(told_admin(b)) == 1
+
+
+def test_a_group_he_pulls_after_his_line_that_waits_on_the_card_is_waited_for_till_its_takeover(clock, tmp_path, made):
+    """Pulled 8 minutes after his line, two people may be her: the ask waits for the card (30 minutes after his line at
+    most), the pick at 15 minutes makes the job."""
+    b = setup(clock, tmp_path)
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    line = asks(b)
+    job_of_ask(b)
+    b.clock.now = line["at"] + 8 * 60
+    assert boss_makes(b, members=(ME, BOSS_ID, AGENT, MEMBER)) == 0
+    b.clock.now = line["at"] + 15 * 60
+    look(b)
+    assert dm_jobs(b) == [] and told_admin(b) == []
+    assert b.prm.boss_groups.pick(GROUP, AGENT)["ok"]
+    look(b)
+    [job] = dm_jobs(b)
+    assert meta_of(job)["party_id"] == agent(b)["id"] and told_admin(b) == []
 
 
 def test_a_group_he_pulls_right_after_his_line_is_found_by_the_next_scan(clock, tmp_path, made):

@@ -431,7 +431,7 @@ def test_when_nobody_can_be_told_the_admin_gets_one_line(clock, tmp_path, made, 
     real_case(b, tmp_path, at=b.clock.now - 60)
     look(b)
     settle(b)
-    look(b, 120)
+    look(b, D.AHEAD_SEC + D.NONE_GRACE_SEC)              # (no number: a group he pulls after his line is waited for)
     assert dm_jobs(b) == [] and to(b, BOSS_ID) == ["好的老板"]
     why = {"no_number": D.NO_NUMBER_WHY, "no_ocr": D.NO_NUMBER_WHY + D.NO_PICTURE_TEXT,
            "two_numbers": D.TWO_NUMBERS_WHY.format(label="小红书号", tails="…i_01、…r_02"),

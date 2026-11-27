@@ -48,17 +48,17 @@ route), on PRM's sender thread, and makes only what is said here.
    「这几款暂定12.17上」, a picture, an xlsx; then two hat pictures and 「这两顶能来吗」), pulled a group with her side the
    same minute (the bot took it over, the deal on her side's first speaker), and two minutes on wrote 「这个达人，你来跟进
    …他又要新寄两个，你帮他建一下单」: no account in his material, so 「机器人接不了」.  Now an ask with no account in it
-   (``link_of``) belongs to the deal of a group the boss pulled within LINK_SEC before or after his line
+   (``link_of``) belongs to the deal of a group the boss pulled at most LINK_SEC before his line or AHEAD_SEC after it
    (``pulled_at``) that the bot took over, when the link is clear: a record of his in that window is that group's
    premise (PRM_BOSS_PREMISE kept it as its context, or its people name somebody of her side there:
    ``premise.of_her_side``), else he pulled exactly one such group (unless his record is the premise of another group
    the bot drafts in: then it is none).  Its job is the one of an ask with a known creator
    (that deal, no placeholder); her account stays the draft's and the task's gap.  Two groups (the record no help):
-   ADMIN_TEXT with TWO_GROUPS_WHY naming them; none: NO_NUMBER_WHY as before, once the groups' scan ran after the job's
-   time (NONE_GRACE_SEC: a group he pulls a moment after his line is found).  A group of it that still waits on the
-   card (pending, waiting): the ask waits (LINKING, kept across a restart) until it is taken over, at most LINK_SEC
-   after his line.  With PRM_TASKS on (shadow / on) the job tells the task stage his records and lines as the boss's
-   in that group (PrmService ``_boss_dm_heard``); a record's pictures not on this PC are remembered
+   ADMIN_TEXT with TWO_GROUPS_WHY naming them; none: the ask waits (LINKING, kept across a restart) for a group he
+   pulls in the AHEAD_SEC after his line (and one more round of the groups' scan, NONE_GRACE_SEC), then NO_NUMBER_WHY
+   as before.  A group of it that still waits on the card (pending, waiting): the ask waits until it is taken over, at
+   most LINK_SEC after his line.  With PRM_TASKS on (shadow / on) the job tells the task stage his records and lines
+   as the boss's in that group (PrmService ``_boss_dm_heard``); a record's pictures not on this PC are remembered
    (``lost_pictures``) and 「任务 T 好了」 looks for them again (``pictures_again``).
 
 A creator registered with a PLACEHOLDER wxid is found by the group features once a member of a group stands for her
@@ -118,11 +118,13 @@ FILES_MAX = 9                                # a job's files (the relay's MAX_OU
 SHIP_DAYS_SEC = 48 * 3600                    # no group this long after the order: the admin is told, the debt ends
 SHIP_HATS = 10
 LINK_SEC = 30 * 60                           # an ask without her account, a group the boss pulled this long before
-                                             # or after his line, taken over by the bot: its deal (``link_of``)
+                                             # his line, taken over by the bot: its deal (``link_of``)
 LINKING = "linking"                          # an ask's state while the group it belongs to waits for its take-over
 LINK_LOST_SEC = 5 * LOOK_SEC                 # a linking ask past its time and not read this long: told all the same
-NONE_GRACE_SEC = 60 + LOOK_SEC               # no group at all at the job's time: looked for this much longer (the
-                                             # groups' scan runs once a BOSS_SCAN_SEC, after this sweep in a round)
+AHEAD_SEC = 10 * 60                          # ... and a group he pulls this long after his line at most (the ask was
+                                             # written first): no group at the job's time is waited for so long
+NONE_GRACE_SEC = 60 + LOOK_SEC               # ... and one more round of the groups' scan after it (it runs once a
+                                             # BOSS_SCAN_SEC, after this sweep in a round)
 WAIT = "wait"                                # PrmService._boss_dm_job's ``why`` while that group waits on the card
 PICTURES_KEPT = 40                           # record pictures not on this PC remembered for 「任务 T 好了」
 
@@ -136,7 +138,7 @@ NO_NUMBER_WHY = "没认出她的平台号（小红书号 / 抖音号 / 抖音 UI
 NO_PICTURE_TEXT = "（「认出图片里的字给起草用」关着，图上的号读不了）"
 TWO_NUMBERS_WHY = "她的{label}有两个不一样的（{tails}）"
 TWO_CREATORS_WHY = "这个号对上了不止一位登记的达人"
-TWO_GROUPS_WHY = "没认出她的平台号，老板前后半小时拉了 {n} 个群（{names}），分不出是哪个群的"
+TWO_GROUPS_WHY = "没认出她的平台号，这件事前后老板拉了 {n} 个群（{names}），分不出是哪个群的"
 NO_GROUP_NAME = "（一个没有群名的群）"
 STOPPED_WHY = "这个号的达人停用了"
 QUEUE_WHY = "草稿任务排不进 Mac 的队列"
@@ -600,15 +602,25 @@ class BossDm:
             # (the group it belongs to waits on the card, or none was found yet: only that is looked for, each round,
             # from the store)
             link = self._link_safe(boss, ask, messages, now, final=now >= float(entry.get("until") or 0))
+            waits = "group" if link["how"] == "wait" else "pull" if link["how"] == "none" else ""
+            if waits and entry.get("waits") != waits:
+                with self._lock:
+                    entry["waits"] = waits
+                    self._save()
             if link["how"] == "wait" or (link["how"] == "none" and now < float(entry.get("grace") or 0)):
                 return 0
         with self._lock:
             entry.update(state="making")
             self._save()
-        job_id, why = None, ""
+        job_id, why, first = None, "", {}
+
+        def look_first() -> dict:
+            first.update(self._link_first(boss, ask, messages, now))
+            return first
+
         try:
-            job_id, why = svc._boss_dm_job(boss, name, ask, now, link=(
-                (lambda: link) if link is not None else (lambda: self._link_first(boss, ask, messages, now))))
+            job_id, why = svc._boss_dm_job(boss, name, ask, now,
+                                           link=(lambda: link) if link is not None else look_first)
         except Exception:
             logger.exception("PRM: 老板私聊交代: the ask's job could not be made")
             why = QUEUE_WHY
@@ -616,7 +628,8 @@ class BossDm:
             if why == WAIT:
                 entry.update(state=LINKING, looked=now,
                              until=float(entry.get("until") or svc._local(float(ask["at"])) + LINK_SEC),
-                             grace=float(entry.get("grace") or now + NONE_GRACE_SEC))
+                             grace=float(entry.get("grace") or self.grace_of(ask)),
+                             waits="pull" if first.get("pull") else "group")
                 self._save()
                 logger.info("PRM: 老板私聊交代: an ask of a boss (%s…) without her account waits for the group it "
                             "may belong to", boss[:6])
@@ -655,9 +668,10 @@ class BossDm:
     def link_of(self, boss: str, ask: dict, messages, now: float, final: bool = False) -> dict:
         """Which group's deal an ask without her account belongs to (the module's doc, 6): ``{"how", "rows", "row",
         "records"}``.  The candidates: the groups (``boss_groups`` rows) with this boss among their members that he
-        pulled (``pulled_at``) at most LINK_SEC before or after his line, either taken over (linked, read and drafted
-        in by the bot now: ``BossGroups.is_linked``) or waiting on the card (pending, waiting).  His records of that
-        window (``messages``) that are a candidate's premise (``_is_premise``) say which; else the one candidate.
+        pulled (``pulled_at``) at most LINK_SEC before his line or AHEAD_SEC after it, either taken over (linked, read
+        and drafted in by the bot now: ``BossGroups.is_linked``) or waiting on the card (pending, waiting).  His records
+        of that window (``messages``) that are a candidate's premise (``_is_premise``) say which; else the one
+        candidate.
         ``how``: "deal" (``row`` taken over, ``records`` its premise of them), "wait" (the one it is waits on the card;
         never with ``final``: then "none"), "two" (``rows``: two or more, nothing tells them apart), "none"."""
         from .boss_groups import LINKED, PENDING, WAITING     # (that module imports this one)
@@ -669,7 +683,7 @@ class BossDm:
             if boss not in groups.boss_ids(row):
                 continue
             pulled = pulled_at(row, svc._local)
-            if pulled is None or abs(pulled - at) > LINK_SEC:
+            if pulled is None or pulled - at > AHEAD_SEC or at - pulled > LINK_SEC:
                 continue
             taken = (row["state"] == LINKED and groups.is_linked(row["chat"]) and bool(row.get("party_id"))
                      and bool(row.get("deal_id")))
@@ -703,10 +717,18 @@ class BossDm:
         return {"how": "none" if final else "wait", "rows": [row]}
 
     def _link_first(self, boss: str, ask: dict, messages, now: float) -> dict:
-        """``link_of`` at the job's time: no group at all yet is waited for NONE_GRACE_SEC more ("wait"; the groups'
-        scan may not have seen one he pulled a moment ago), as one on the card is waited for."""
+        """``link_of`` at the job's time: no group at all yet is waited for ("wait" with ``pull``: he may pull one in
+        the AHEAD_SEC after his line, and the groups' scan may not have seen it yet: ``grace_of``), as one on the card
+        is."""
         link = self._link_safe(boss, ask, messages, now)
-        return {**link, "how": "wait"} if link["how"] == "none" else link
+        if link["how"] == "none" and now < self.grace_of(ask):
+            return {**link, "how": "wait", "pull": True}
+        return link
+
+    def grace_of(self, ask: dict) -> float:
+        """Until when an ask without her account and without any group waits for a group he pulls after his line
+        (this PC's clock): AHEAD_SEC after it, and one more round of the groups' scan (NONE_GRACE_SEC)."""
+        return self._service._local(float(ask["at"])) + AHEAD_SEC + NONE_GRACE_SEC
 
     def _link_safe(self, boss: str, ask: dict, messages, now: float, final: bool = False) -> dict:
         """``link_of``; whatever goes wrong in it: no group (the line of before), logged."""
@@ -745,13 +767,14 @@ class BossDm:
         return False
 
     def _linking_lost(self, now: float) -> int:
-        """An ask that waited for its group's take-over past its time and was not read since (his chat moved on, he is
-        no boss any more): the admin is told as for one with nothing to link (NO_NUMBER_WHY), once."""
+        """An ask that waited past its time (for its group's take-over: ``until``; for a group he pulls: ``grace``) and
+        was not read since (his chat moved on, he is no boss any more): the admin is told as for one with nothing to
+        link (NO_NUMBER_WHY), once."""
         with self._lock:
             state = self._load()
             lost = [(k, v) for k, v in state["asks"].items() if v.get("state") == LINKING
-                    and now >= float(v.get("until") or 0) + LINK_LOST_SEC
-                    and now - float(v.get("looked") or 0) >= LINK_LOST_SEC]
+                    and now >= float((v.get("grace") if v.get("waits") == "pull" else v.get("until")) or 0)
+                    + LINK_LOST_SEC and now - float(v.get("looked") or 0) >= LINK_LOST_SEC]
             for _, entry in lost:
                 entry.update(state="done", done=now, why=NO_NUMBER_WHY[:60])
             if lost:
