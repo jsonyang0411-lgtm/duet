@@ -44,6 +44,23 @@ route), on PRM's sender thread, and makes only what is said here.
 5. An admin line (``_owe``: BossGroups ``owe`` with TAG, retried, kept across a restart while this is on) whenever an
    ask cannot be a task, never more than one per ask, naming no number whole (ADMIN_TEXT).
 
+6. The group of an ask (2026-11-27, a real case, details invented): he forwarded a group's 聊天记录 (her agency's person:
+   「这几款暂定12.17上」, a picture, an xlsx; then two hat pictures and 「这两顶能来吗」), pulled a group with her side the
+   same minute (the bot took it over, the deal on her side's first speaker), and two minutes on wrote 「这个达人，你来跟进
+   …他又要新寄两个，你帮他建一下单」: no account in his material, so 「机器人接不了」.  Now an ask with no account in it
+   (``link_of``) belongs to the deal of a group the boss pulled within LINK_SEC before or after his line
+   (``pulled_at``) that the bot took over, when the link is clear: a record of his in that window is that group's
+   premise (PRM_BOSS_PREMISE kept it as its context, or its people name somebody of her side there:
+   ``premise.of_her_side``), else he pulled exactly one such group (unless his record is the premise of another group
+   the bot drafts in: then it is none).  Its job is the one of an ask with a known creator
+   (that deal, no placeholder); her account stays the draft's and the task's gap.  Two groups (the record no help):
+   ADMIN_TEXT with TWO_GROUPS_WHY naming them; none: NO_NUMBER_WHY as before, once the groups' scan ran after the job's
+   time (NONE_GRACE_SEC: a group he pulls a moment after his line is found).  A group of it that still waits on the
+   card (pending, waiting): the ask waits (LINKING, kept across a restart) until it is taken over, at most LINK_SEC
+   after his line.  With PRM_TASKS on (shadow / on) the job tells the task stage his records and lines as the boss's
+   in that group (PrmService ``_boss_dm_heard``); a record's pictures not on this PC are remembered
+   (``lost_pictures``) and 「任务 T 好了」 looks for them again (``pictures_again``).
+
 A creator registered with a PLACEHOLDER wxid is found by the group features once a member of a group stands for her
 (``adopt``, BossGroups' hook before it registers a member: her nickname is that member's name, or the group's name
 names her): the placeholder party takes that member's wxid, the SAME party and deal go on.
@@ -61,7 +78,7 @@ import unicodedata
 from typing import Callable, Optional
 
 from ..relay.service import MAX_AGE_SEC
-from . import premise
+from . import picture_text, premise, record_files
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +117,14 @@ OURS_KEPT = 30
 FILES_MAX = 9                                # a job's files (the relay's MAX_OUTFILES)
 SHIP_DAYS_SEC = 48 * 3600                    # no group this long after the order: the admin is told, the debt ends
 SHIP_HATS = 10
+LINK_SEC = 30 * 60                           # an ask without her account, a group the boss pulled this long before
+                                             # or after his line, taken over by the bot: its deal (``link_of``)
+LINKING = "linking"                          # an ask's state while the group it belongs to waits for its take-over
+LINK_LOST_SEC = 5 * LOOK_SEC                 # a linking ask past its time and not read this long: told all the same
+NONE_GRACE_SEC = 60 + LOOK_SEC               # no group at all at the job's time: looked for this much longer (the
+                                             # groups' scan runs once a BOSS_SCAN_SEC, after this sweep in a round)
+WAIT = "wait"                                # PrmService._boss_dm_job's ``why`` while that group waits on the card
+PICTURES_KEPT = 40                           # record pictures not on this PC remembered for 「任务 T 好了」
 
 HELD = "老板在私聊里交代的事：回复发到老板的私聊（不是发给她），这份草稿等你看过再发"
 SHIP_HELD = "老板私聊交代的样品寄出去了：这条寄样通知发在她的群里，等你看过再发"
@@ -111,6 +136,8 @@ NO_NUMBER_WHY = "没认出她的平台号（小红书号 / 抖音号 / 抖音 UI
 NO_PICTURE_TEXT = "（「认出图片里的字给起草用」关着，图上的号读不了）"
 TWO_NUMBERS_WHY = "她的{label}有两个不一样的（{tails}）"
 TWO_CREATORS_WHY = "这个号对上了不止一位登记的达人"
+TWO_GROUPS_WHY = "没认出她的平台号，老板前后半小时拉了 {n} 个群（{names}），分不出是哪个群的"
+NO_GROUP_NAME = "（一个没有群名的群）"
 STOPPED_WHY = "这个号的达人停用了"
 QUEUE_WHY = "草稿任务排不进 Mac 的队列"
 NOT_WRITTEN_WHY = "草稿没写成（{why}）"
@@ -234,6 +261,32 @@ def admin_text(call: str, material: list, why: str) -> str:
     return ADMIN_TEXT.format(call=call or "老板", what=what_of(material), why=why)
 
 
+def pulled_at(row: dict, local: Callable[[float], float]) -> Optional[float]:
+    """When the boss pulled a group (a ``boss_groups`` row), on this PC's clock: WeChat's line that we were added
+    (``joined_at``), else its oldest line (``made_at``; both on WeChat's clock: ``local``), else when the bot found it
+    (``found_at``: a group linked by hand or by the scan, the time of its link); None for none."""
+    for key in ("joined_at", "made_at"):
+        try:
+            value = float(row.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value:
+            return float(local(value))
+    try:
+        return float(row.get("found_at") or 0) or None
+    except (TypeError, ValueError):
+        return None
+
+
+def two_groups_why(rows: list) -> str:
+    """TWO_GROUPS_WHY for the groups an ask could belong to: their names as the admin's chat shows a group's
+    (``boss_groups.mask_name``: no number whole), at most three."""
+    from .boss_groups import mask_name           # (that module imports this one)
+    shown = [f"「{mask_name(row.get('name'))[:30]}」" if str(row.get("name") or "").strip() else NO_GROUP_NAME
+             for row in rows[:3]]
+    return TWO_GROUPS_WHY.format(n=len(rows), names="、".join(shown) + ("等" if len(rows) > 3 else ""))
+
+
 def nickname_near(texts, number: str) -> str:
     """The nickname the material gives next to her account (her ERP card: 「达人昵称：小美 / 小红书号：xiaomei_01」): a value
     after a nickname's label, else the part of the same read just before the account's label (the recognizer's lines
@@ -337,6 +390,9 @@ class BossDm:
         raw = raw if isinstance(raw, dict) else {}
         self._state = {"since": raw.get("since"), "asks": dict(raw.get("asks") or {}),
                        "ours": [o for o in raw.get("ours") or [] if isinstance(o, dict)][-OURS_KEPT:]}
+        pictures = [p for p in raw.get("pictures") or [] if isinstance(p, dict)][-PICTURES_KEPT:]
+        if pictures:                               # (a linked ask's record pictures not on this PC: ``lost_pictures``)
+            self._state["pictures"] = pictures
         return self._state
 
     def _save(self) -> None:
@@ -439,6 +495,10 @@ class BossDm:
                 logger.info("PRM: 老板私聊交代: the bosses' private chats are read from now on (nothing earlier counts)")
             for key in [k for k, v in state["asks"].items() if now - float(v.get("seen") or 0) > KEEP_SEC]:
                 del state["asks"][key]
+            if state.get("pictures"):
+                state["pictures"] = [p for p in state["pictures"] if now - float(p.get("seen") or 0) <= KEEP_SEC]
+                if not state["pictures"]:
+                    del state["pictures"]
             self._save()
         moved = 0
         for boss in sorted(bosses):
@@ -463,16 +523,19 @@ class BossDm:
             except Exception:
                 own = ""
             ours = our_lines(lines, own)
-            for ask in find_asks(his_lines(lines, boss, self._prefix), boss):
+            messages = his_lines(lines, boss, self._prefix)
+            for ask in find_asks(messages, boss):
                 try:
-                    moved += self._handle(boss, bosses[boss], ask, ours, now)
+                    moved += self._handle(boss, bosses[boss], ask, ours, now, messages)
                 except Exception:
                     logger.exception("PRM: 老板私聊交代: an ask of %s… could not be handled", boss[:6])
             if len(self._first) > 2000:
                 self._first = dict(list(self._first.items())[-1000:])
-        return moved
+        return moved + self._linking_lost(now)
 
-    def _handle(self, boss: str, name: str, ask: dict, ours: list, now: float) -> int:
+    def _handle(self, boss: str, name: str, ask: dict, ours: list, now: float, messages: tuple = ()) -> int:
+        """One ask as far as it can go now (``messages``: his messages of the chat as read, ``his_lines``: the records
+        of the window an ask without her account may belong to a group by, ``link_of``)."""
         svc = self._service
         with self._lock:
             state = self._load()
@@ -528,15 +591,36 @@ class BossDm:
             # the job, once his messages of the ask settled
             if now < svc._local(float(ask["last"])) + SETTLE_SEC and now < svc._local(float(ask["at"])) + AFTER_SEC:
                 return 0
+            linking = entry.get("state") == LINKING
+            if linking:
+                entry["looked"] = now
+                self._save()
+        link = None
+        if linking:
+            # (the group it belongs to waits on the card, or none was found yet: only that is looked for, each round,
+            # from the store)
+            link = self._link_safe(boss, ask, messages, now, final=now >= float(entry.get("until") or 0))
+            if link["how"] == "wait" or (link["how"] == "none" and now < float(entry.get("grace") or 0)):
+                return 0
+        with self._lock:
             entry.update(state="making")
             self._save()
         job_id, why = None, ""
         try:
-            job_id, why = svc._boss_dm_job(boss, name, ask, now)
+            job_id, why = svc._boss_dm_job(boss, name, ask, now, link=(
+                (lambda: link) if link is not None else (lambda: self._link_first(boss, ask, messages, now))))
         except Exception:
             logger.exception("PRM: 老板私聊交代: the ask's job could not be made")
             why = QUEUE_WHY
         with self._lock:
+            if why == WAIT:
+                entry.update(state=LINKING, looked=now,
+                             until=float(entry.get("until") or svc._local(float(ask["at"])) + LINK_SEC),
+                             grace=float(entry.get("grace") or now + NONE_GRACE_SEC))
+                self._save()
+                logger.info("PRM: 老板私聊交代: an ask of a boss (%s…) without her account waits for the group it "
+                            "may belong to", boss[:6])
+                return 0
             entry.update(state="done", done=now, **({"job": int(job_id)} if job_id else {}),
                          **({"why": why[:60]} if why else {}))
             self._save()
@@ -565,6 +649,195 @@ class BossDm:
             self._save()
         self._owe(key, ADMIN_TEXT.format(call=self._service.boss_groups.call or "老板", what=what,
                                          why=NOT_WRITTEN_WHY.format(why=why[:60])))
+
+    # ── the group of an ask without her account (2026-11-27) ──────────────
+
+    def link_of(self, boss: str, ask: dict, messages, now: float, final: bool = False) -> dict:
+        """Which group's deal an ask without her account belongs to (the module's doc, 6): ``{"how", "rows", "row",
+        "records"}``.  The candidates: the groups (``boss_groups`` rows) with this boss among their members that he
+        pulled (``pulled_at``) at most LINK_SEC before or after his line, either taken over (linked, read and drafted
+        in by the bot now: ``BossGroups.is_linked``) or waiting on the card (pending, waiting).  His records of that
+        window (``messages``) that are a candidate's premise (``_is_premise``) say which; else the one candidate.
+        ``how``: "deal" (``row`` taken over, ``records`` its premise of them), "wait" (the one it is waits on the card;
+        never with ``final``: then "none"), "two" (``rows``: two or more, nothing tells them apart), "none"."""
+        from .boss_groups import LINKED, PENDING, WAITING     # (that module imports this one)
+        svc = self._service
+        store, groups = svc.store, svc.boss_groups
+        at = svc._local(float(ask["at"]))
+        candidates = []
+        for row in store.boss_groups((LINKED, PENDING, WAITING)):
+            if boss not in groups.boss_ids(row):
+                continue
+            pulled = pulled_at(row, svc._local)
+            if pulled is None or abs(pulled - at) > LINK_SEC:
+                continue
+            taken = (row["state"] == LINKED and groups.is_linked(row["chat"]) and bool(row.get("party_id"))
+                     and bool(row.get("deal_id")))
+            if row["state"] == LINKED and not taken:
+                continue                       # (a 老板拉的群 the bot does not read now: its switch is off)
+            candidates.append((row, taken))
+        records = []
+        for m in messages or ():
+            if m.get("kind") != "record" or abs(svc._local(float(m["at"])) - at) > LINK_SEC:
+                continue
+            record = premise.record_of_line(m.get("line"))
+            if record is not None:
+                records.append((m, record))
+        matched = [(row, taken, mine) for row, taken in candidates
+                   for mine in [[(m, r) for m, r in records if self._is_premise(boss, m, r, row, taken)]] if mine]
+        if not matched and records and self._elsewhere(boss, records, {row["chat"] for row, _ in candidates}):
+            return {"how": "none", "rows": []}     # (his record is another group's the bot drafts in: not this one's)
+        pool, deals = [], set()
+        for row, taken, mine in matched or [(row, taken, []) for row, taken in candidates]:
+            if taken and int(row["deal_id"]) in deals:
+                continue                       # (two groups of one deal: one deal, its newest group)
+            deals |= {int(row["deal_id"])} if taken else set()
+            pool.append((row, taken, mine))
+        if len(pool) > 1:
+            return {"how": "two", "rows": [row for row, _, _ in pool]}
+        if not pool:
+            return {"how": "none", "rows": []}
+        row, taken, mine = pool[0]
+        if taken:
+            return {"how": "deal", "rows": [row], "row": row, "records": mine}
+        return {"how": "none" if final else "wait", "rows": [row]}
+
+    def _link_first(self, boss: str, ask: dict, messages, now: float) -> dict:
+        """``link_of`` at the job's time: no group at all yet is waited for NONE_GRACE_SEC more ("wait"; the groups'
+        scan may not have seen one he pulled a moment ago), as one on the card is waited for."""
+        link = self._link_safe(boss, ask, messages, now)
+        return {**link, "how": "wait"} if link["how"] == "none" else link
+
+    def _link_safe(self, boss: str, ask: dict, messages, now: float, final: bool = False) -> dict:
+        """``link_of``; whatever goes wrong in it: no group (the line of before), logged."""
+        try:
+            return self.link_of(boss, ask, messages, now, final=final)
+        except Exception:
+            logger.exception("PRM: 老板私聊交代: the group of an ask could not be looked for")
+            return {"how": "none", "rows": []}
+
+    def _is_premise(self, boss: str, m: dict, record: dict, row: dict, taken: bool) -> bool:
+        """Is his record ``m`` that group's premise: PRM_BOSS_PREMISE kept it as the context of the group's deal
+        (``premise.key`` in its ``kept``), or its people name somebody of her side there (``premise.of_her_side``, as
+        PRM_BOSS_PREMISE decides; a group waiting on the card: anybody in it but us, the bosses, the admin, cc
+        users)?"""
+        from .boss_groups import _hashes           # (that module imports this one)
+        store, groups = self._service.store, self._service.boss_groups
+        party: dict = {}
+        if taken:
+            deal = store.deal(int(row["deal_id"])) or {}
+            if premise.key(boss, m.get("id")) in ((deal.get("premise") or {}).get("kept") or []):
+                return True
+            party = store.party(int(row["party_id"])) or {}
+        return premise.of_her_side(record, groups.her_people(row, party), _hashes)
+
+    def _elsewhere(self, boss: str, records: list, chats: set) -> bool:
+        """Is one of his records (none of them any candidate's premise) the premise of another group the bot drafts in
+        (``_is_premise``; not one of ``chats``)?  Then the one group he pulled lately is no clear link."""
+        from .boss_groups import LINKED             # (that module imports this one)
+        groups = self._service.boss_groups
+        for row in self._service.store.boss_groups((LINKED,)):
+            if (row["chat"] in chats or not groups.is_linked(row["chat"]) or not row.get("party_id")
+                    or not row.get("deal_id")):
+                continue
+            if any(self._is_premise(boss, m, r, row, True) for m, r in records):
+                return True
+        return False
+
+    def _linking_lost(self, now: float) -> int:
+        """An ask that waited for its group's take-over past its time and was not read since (his chat moved on, he is
+        no boss any more): the admin is told as for one with nothing to link (NO_NUMBER_WHY), once."""
+        with self._lock:
+            state = self._load()
+            lost = [(k, v) for k, v in state["asks"].items() if v.get("state") == LINKING
+                    and now >= float(v.get("until") or 0) + LINK_LOST_SEC
+                    and now - float(v.get("looked") or 0) >= LINK_LOST_SEC]
+            for _, entry in lost:
+                entry.update(state="done", done=now, why=NO_NUMBER_WHY[:60])
+            if lost:
+                self._save()
+        for key, entry in lost:
+            self._owe(key, ADMIN_TEXT.format(call=self._service.boss_groups.call or "老板",
+                                             what=str(entry.get("what") or "材料"), why=NO_NUMBER_WHY))
+        return len(lost)
+
+    # ── 「做事」: a linked ask's record pictures not on this PC ──────────────
+
+    def lost_pictures(self, deal_id: int, at: float, chat: str, message_id: str, places: list) -> None:
+        """PrmService ``_boss_dm_heard``: the pictures (``places``) of the record ``message_id`` in the boss's chat
+        ``chat`` that are not on this PC, told to the task stage of the deal as the line of ``at``: kept (prm_meta,
+        KEEP_SEC) for 「任务 T 好了」 (``pictures_again``)."""
+        if not self.on or not places:
+            return
+        with self._lock:
+            state = self._load()
+            kept = [p for p in state.get("pictures") or []
+                    if not (p.get("deal") == int(deal_id) and p.get("id") == str(message_id))]
+            state["pictures"] = [*kept, {"deal": int(deal_id), "at": float(at), "chat": str(chat),
+                                         "id": str(message_id), "places": [str(p) for p in places],
+                                         "seen": float(self._clock())}][-PICTURES_KEPT:]
+            self._save()
+
+    def pictures_again(self, task: dict, line: dict, now: float) -> Optional[tuple]:
+        """「任务 T 好了」 (Tasks ``_recollect_kept`` through PrmService ``task_pictures_again``): the pictures of a record
+        line of the task (``lost_pictures``: the same deal, the line's time) looked for again in the boss's chat
+        (``record_picture``: only a file proven to be that picture), the ones found copied into the relay's folder:
+        ``(files, words)``, ``files`` as a task line keeps them (name, path, size), ``words`` the line's words without
+        the notes of those pictures; None when none is on this PC yet, or the line is none of these.  Never raises."""
+        if not self.on:
+            return None
+        svc = self._service
+        look = getattr(svc.boss_groups.backend, "record_picture", None)
+        keep = getattr(svc._relay, "keep_files", None)
+        if not callable(look) or not callable(keep):
+            return None
+        try:
+            at = float(line.get("at") or 0)
+            with self._lock:
+                refs = [dict(p) for p in self._load().get("pictures") or []
+                        if p.get("deal") == int(task["deal_id"]) and float(p.get("at") or 0) == at]
+            if not refs:
+                return None
+            found, words = [], str(line.get("text") or "")
+            for ref in refs:
+                for place in ref["places"]:
+                    try:
+                        path, _ = look(ref["chat"], ref["id"], place)
+                    except Exception:
+                        logger.warning("PRM: 老板私聊交代: a picture of a 聊天记录 could not be looked for again",
+                                       exc_info=True)
+                        continue
+                    if path:
+                        found.append((ref, place, str(path), record_files.name_for(ref["chat"], ref["id"], place,
+                                                                                     path)))
+            if not found:
+                return None
+            copies = {name: (copy, size) for name, copy, size in keep([(path, name) for _, _, path, name in found])}
+            files, here = [], set()
+            for ref, place, _, name in found:
+                if name not in copies:
+                    continue
+                files.append((name, copies[name][0], copies[name][1]))
+                here.add((ref["id"], place))
+                for note in (picture_text.RECORD_ABSENT, picture_text.RECORD_UNPROVEN):
+                    words = words.replace(note.format(n=place), "")
+            if not files:
+                return None
+            with self._lock:
+                state = self._load()
+                for p in state.get("pictures") or []:
+                    if p.get("deal") == int(task["deal_id"]) and float(p.get("at") or 0) == at:
+                        p["places"] = [x for x in p.get("places") or [] if (p.get("id"), x) not in here]
+                state["pictures"] = [p for p in state.get("pictures") or [] if p.get("places")]
+                if not state["pictures"]:
+                    del state["pictures"]
+                self._save()
+            logger.info("PRM: 老板私聊交代: task %s: %d picture(s) of a 聊天记录 are on this PC now", task.get("id"),
+                        len(files))
+            return files, " ".join(words.split())
+        except Exception:
+            logger.exception("PRM: 老板私聊交代: the pictures of a 聊天记录 could not be looked for again")
+            return None
 
     # ── her creator ───────────────────────────────────────────────────────
 

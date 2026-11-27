@@ -3211,13 +3211,17 @@ class PrmService:
 
     # ── 老板私聊交代的事 (PRM_BOSS_DM, src/prm/boss_dm.py) ───────────────────────────────────────────────────────
 
-    def _boss_dm_job(self, boss: str, boss_name: str, ask: dict, now: float) -> tuple:
+    def _boss_dm_job(self, boss: str, boss_name: str, ask: dict, now: float,
+                     link: Optional[Callable[[], dict]] = None) -> tuple:
         """BossDm's job of an ask (``boss_dm.find_asks``) of the boss ``boss`` (his wxid: his private chat): ``(job id,
         "")``, or ``(None, why it cannot be a task)``.  The material read (a 聊天记录's pictures as his chat has them,
         ``record_picture``; his own pictures, ``chat_image``; their words with PRM_PICTURE_TEXT, as read: her account is
         found in them before any masking), her account (``premise.of_record``: his lines and the records' typed words
         first), her creator (``_boss_dm_creator``), the account kept on her deal (``premise.merge``), then one draft job
-        of its own (chat id his wxid: its packet goes to him; ``_boss_dm_submit``)."""
+        of its own (chat id his wxid: its packet goes to him; ``_boss_dm_submit``).  No account in it (2026-11-27):
+        ``link()`` (``BossDm.link_of``) says the group it belongs to: that group's deal has the job (her account stays
+        its gap; with PRM_TASKS the task stage hears it, ``_boss_dm_heard``), ``(None, boss_dm.WAIT)`` while the group
+        waits on the card for its take-over, two groups: TWO_GROUPS_WHY naming them; none: NO_NUMBER_WHY."""
         backend = self.boss_groups.backend
         reader = self.picture_text
         budget = reader.budget() if reader is not None else None
@@ -3265,7 +3269,22 @@ class PrmService:
             return None, boss_dm.TWO_NUMBERS_WHY.format(label=premise.LABELS.get(kind, "平台号"),
                                                         tails="、".join(premise.tail(n) for n in doubt[kind]))
         if not found:
-            return None, boss_dm.NO_NUMBER_WHY + ("" if reader is not None else boss_dm.NO_PICTURE_TEXT)
+            # (2026-11-27: the group he pulled around his line, when it is clear which: its deal, BossDm.link_of)
+            decided = link() if callable(link) else {"how": "none"}
+            if decided.get("how") == "wait":
+                return None, boss_dm.WAIT
+            if decided.get("how") == "two":
+                return None, boss_dm.two_groups_why(decided.get("rows") or [])
+            if decided.get("how") != "deal":
+                return None, boss_dm.NO_NUMBER_WHY + ("" if reader is not None else boss_dm.NO_PICTURE_TEXT)
+            row = decided["row"]
+            party = self._store.party(int(row["party_id"]))
+            if party is None or not party.get("active"):
+                return None, boss_dm.STOPPED_WHY
+            logger.info("PRM: 老板私聊交代: an ask without her account belongs to group %s… (party %d)",
+                        str(row["chat"])[:8], party["id"])
+            return self._boss_dm_submit(boss, ask, party, {}, records, pictures, found_files, words_of, budget, now,
+                                        row=row)
         party, why = self._boss_dm_creator(found, [*typed, *words], now)
         if party is None:
             return None, why
@@ -3333,19 +3352,24 @@ class PrmService:
         return party, ""
 
     def _boss_dm_submit(self, boss: str, ask: dict, party: dict, found: dict, records: list, pictures: list,
-                        found_files: list, words_of: Callable, budget, now: float) -> tuple:
+                        found_files: list, words_of: Callable, budget, now: float,
+                        row: Optional[dict] = None) -> tuple:
         """The draft job of an ask for her (``_boss_dm_job``): its text MARK and his lines, the records as the bot renders
         them (``BossGroups.record_msg``: the bosses as PRM_BOSS_CALL, she 她; the notes of their pictures with
         PRM_PICTURE_TEXT), his pictures' lines, all masked as her words are; its files the pictures (a record's first, then
         his; ``meta.record_pictures``, ``by`` BY_RECORD / BY_OWN); ``meta.boss_dm``; her accounts (``meta.premise_accounts``,
         and PRM_DRAFT_CONTEXT's ``accounts``); never her history, her lines, ``meta.sent`` nor the night's rules.  A job
-        of its own, closed to her messages (chat id his wxid)."""
+        of its own, closed to her messages (chat id his wxid).  ``row`` (2026-11-27): the group an ask without her
+        account belongs to (``found`` empty: nothing goes on her deal; the records' people as that group has them,
+        ``meta.boss_dm.linked``; PRM_TASKS hears it, ``_boss_dm_heard``)."""
         deal = self._store.deal_of(party["id"], now)
-        before = deal.get("premise") or {}
-        stored, new, clashed = premise.merge(before, found, (), now)
-        if stored != before:
-            self._store.update_deal(deal["id"], now, premise=stored)
-            self._premise_events(deal, party, stored, dict(before.get("accounts") or {}), found, {}, new, clashed, now)
+        if found:
+            before = deal.get("premise") or {}
+            stored, new, clashed = premise.merge(before, found, (), now)
+            if stored != before:
+                self._store.update_deal(deal["id"], now, premise=stored)
+                self._premise_events(deal, party, stored, dict(before.get("accounts") or {}), found, {}, new, clashed,
+                                     now)
 
         def mask(text: str) -> str:
             return self._picture_mask(party["id"], text, True, now)
@@ -3356,7 +3380,7 @@ class PrmService:
                    "msg_type": edge_text.APPMSG_TYPE, "content": "[文件]",
                    "special": {"type": edge_text.RECORD_KIND, "title": str(record.get("title") or ""), "record": record},
                    "timestamp": m["at"], "is_group": False}
-            line = message_text(self.boss_groups.record_msg(msg, party, None))
+            line = message_text(self.boss_groups.record_msg(msg, party, row))
             places = {p: path for r, mm, p, path in found_files if r is record}
             notes = picture_text.record_notes(record.get("items") or [], lambda place: (places.get(place), False),
                                               lambda path: words_of(str(path)), mask) if self.picture_text else []
@@ -3384,7 +3408,7 @@ class PrmService:
             if record is not None:
                 msg = {"message_id": m["id"], "chat_id": boss, "sender_id": boss, "msg_type": edge_text.APPMSG_TYPE,
                        "special": {"type": edge_text.RECORD_KIND, "record": record}, "is_group": False}
-                writer = self.boss_groups.record_writers(msg, party, None).get(place) or ""
+                writer = self.boss_groups.record_writers(msg, party, row).get(place) or ""
                 who, by = record_files.WHO.get(writer, record_files.ELSE), boss_dm.BY_RECORD
             else:
                 who, by = record_files.BOSS, boss_dm.BY_OWN
@@ -3393,13 +3417,15 @@ class PrmService:
         files, entries = record_files.attach(kept, boss_dm.FILES_MAX)
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"],
                 boss_dm.META: {"at": float(ask["at"]), "boss": self.boss_groups.call, "lines": len(ask["lines"]),
-                               "records": len(records), "pictures": len(pictures)}}
+                               "records": len(records), "pictures": len(pictures),
+                               **({"linked": True} if row is not None else {})}}
         creator = self._creator_ids(deal["id"])
         if creator:
             meta["creator"] = creator
         meta = self._reply_meta(self._with_note(meta, deal, now))
         accounts = [{"kind": k, "no": found[k][0], "source": found[k][1]} for k in premise.KINDS if k in found]
-        meta[premise.KEY] = [*accounts, *(a for a in meta.get(premise.KEY) or [] if a.get("kind") not in found)]
+        if accounts:
+            meta[premise.KEY] = [*accounts, *(a for a in meta.get(premise.KEY) or [] if a.get("kind") not in found)]
         if isinstance(meta.get(draft_context.KEY), dict):
             have = list(meta[draft_context.KEY].get("accounts") or [])
             for a in accounts:
@@ -3416,14 +3442,76 @@ class PrmService:
         except Exception:
             logger.exception("PRM: 老板私聊交代: party %d: the job could not be queued", party["id"])
             return None, boss_dm.QUEUE_WHY
-        kind = next(k for k in premise.KINDS if k in found)
+        kind = next((k for k in premise.KINDS if k in found), "")
         self._store.add_event(deal["id"], party["id"], boss_dm.EVENT,
                               {"job": job_id, "lines": len(ask["lines"]), "records": len(records),
-                               "pictures": len(pictures), "kind": kind, "tail": premise.tail(found[kind][0])},
+                               "pictures": len(pictures),
+                               **({"kind": kind, "tail": premise.tail(found[kind][0])} if kind else {}),
+                               **({"linked": True} if row is not None else {})},
                               actor="system", now=now)
         logger.info("PRM: 老板私聊交代: party %d: job #%d drafts the reply to the boss (%d file(s))", party["id"], job_id,
                     len(files))
+        if row is not None and self.tasks.on:          # (PRM_TASKS: the task stage of that group's deal hears it)
+            self._boss_dm_heard(boss, ask, party, row, records, copies, now)
         return job_id, ""
+
+    def _boss_dm_heard(self, boss: str, ask: dict, party: dict, row: dict, records: list, copies: dict,
+                       now: float) -> None:
+        """「做事」 (PRM_TASKS shadow / on) of an ask that belongs to a group's deal (``BossDm.link_of``): his records and
+        his lines are lines of a boss in that group for its task stage (``Tasks.heard``, ``chat_id`` the group: what the
+        task prepares or asks her goes there), in the order he sent them.  A record as the group's context shows one he
+        forwarded privately (``_premise_keep``: ``record_msg``, premise.MARK after its head, the bosses' names
+        hidden), cut to leave room for its notes; its pictures (``boss_dm_places``) the line's files when this PC has a
+        file proven to be one (the job's copies, ``copies``; another copied here), each other one a note
+        (RECORD_ABSENT / RECORD_UNPROVEN: the task counts it lost, and BossDm ``lost_pictures`` keeps where to look
+        again for 「任务 T 好了」).  His lines with MARK before them.  Never raises."""
+        try:
+            look = getattr(self.boss_groups.backend, "record_picture", None)
+            keep = getattr(self._relay, "keep_files", None)
+            heard = []
+            for m, record in records:
+                msg = {"message_id": m["id"], "chat_id": boss, "sender_id": boss,
+                       "sender_name": str(m["line"].get("who") or ""), "msg_type": edge_text.APPMSG_TYPE,
+                       "content": "[文件]",
+                       "special": {"type": edge_text.RECORD_KIND, "title": str(record.get("title") or ""),
+                                   "record": record}, "timestamp": m["at"], "is_group": False}
+                line = self.boss_groups.hide(premise.marked(message_text(self.boss_groups.record_msg(msg, party, row))))
+                files, notes, lost, extra = [], [], [], []
+                if callable(look) and not record.get("partial"):
+                    for place in boss_dm_places(record)[:task_stage.TASK_FILES]:
+                        path, absent = self._record_find(look, boss, m["id"], place, now)
+                        name = record_files.name_for(boss, m["id"], place, path) if path else ""
+                        if path and name in copies:
+                            files.append((name, copies[name][0], copies[name][1]))
+                        elif path:
+                            extra.append((str(path), name))
+                        elif absent:
+                            notes.append((picture_text.RECORD_UNPROVEN if absent == picture_text.UNPROVEN
+                                          else picture_text.RECORD_ABSENT).format(n=place))
+                            lost.append(place)
+                if extra and callable(keep):
+                    files += [(name, copy, size) for name, copy, size in keep(extra)]
+                tail = "".join(" " + note for note in notes)
+                room = max(40, task_stage.LINE_CHARS - len(tail) - 4)
+                heard.append((float(m["at"]), picture_text.cut(line, room) + tail,
+                              tuple(files[:task_stage.TASK_FILES]), (m["id"], lost)))
+            for m in ask["lines"]:
+                heard.append((float(m["at"]), self.boss_groups.hide(boss_dm.MARK + m["text"]), (), None))
+            deal_id = self._store.deal_of(party["id"], now)["id"]
+            for at, line, files, lost in sorted(heard, key=lambda h: h[0]):
+                if lost and lost[1]:
+                    self.boss_dm.lost_pictures(deal_id, at, boss, lost[0], lost[1])
+                self.tasks.heard(party, line, at, chat_id=str(row["chat"]), boss=True, files=files)
+            logger.info("PRM: 老板私聊交代: party %d: the task stage hears the ask (%d record(s), %d line(s)) as the "
+                        "boss's in group %s…", party["id"], len(records), len(ask["lines"]), str(row["chat"])[:8])
+        except Exception:
+            logger.exception("PRM: 老板私聊交代: party %d: the task stage could not hear the ask", party["id"])
+
+    def task_pictures_again(self, task: dict, line: dict, now: float) -> Optional[tuple]:
+        """「做事」's 「任务 T 好了」 (Tasks ``_recollect_kept``): the pictures of a 聊天记录 the boss forwarded privately for
+        an ask of a group's deal that were not on this PC, looked for again (BossDm ``pictures_again``): ``(files,
+        words)`` or None."""
+        return self.boss_dm.pictures_again(task, line, now)
 
     def _boss_dm_result(self, job: dict, meta: dict, deal: dict, now: float) -> bool:
         """``on_result`` for the job of a boss's ask (``meta.boss_dm``): its draft becomes a packet of its own

@@ -1155,6 +1155,9 @@ class Tasks:
                           [f"回「任务 {n} {j} 编码」：第 {j} 顶用这个编码（几顶就写几行）",
                            f"回「任务 {n} 去掉 {j}」：这一顶不寄", stop])
         if gap == "picture_lost":
+            kept = self._record_lost_text(task, party)     # (老板私聊交代的事: the pictures are a 聊天记录's)
+            if kept:
+                return kept
             return _lines(f"{trial}任务 {n} {name}发的 {fields.get('lost') or 1} 张图没到电脑上，认不了款",
                           [self._asked_point(task)],
                           [f"回「任务 {n} 好了」：你在电脑微信里点开过那几张图了，我再认一次", stop])
@@ -1171,6 +1174,22 @@ class Tasks:
                 "机器人这一版不建线下单：请在聚水潭手动建（建好以后机器人会把单挂到她的合作单上）"],
                 [f"她其实有平台号：回「任务 {n} 小红书 号码」或「任务 {n} 抖音 号码」", stop])
         return ""
+
+    def _record_lost_text(self, task: dict, party: dict) -> str:
+        """The picture_lost notice when the pictures not on this PC are in a 聊天记录 the boss forwarded privately
+        (老板私聊交代的事, PRM_BOSS_DM: its line carries premise.MARK; WeChat downloads a record's pictures only when
+        someone opens it): how many, and that the admin opens that record in WeChat on this PC; "" for any other."""
+        from .premise import MARK
+        lines = [x for x in task["lines"] if float(x.get("at") or 0) >= float(task["window_from"])]
+        kept = sum(int(x.get("lost") or 0) for x in lines if MARK in str(x.get("text") or ""))
+        if not kept:
+            return ""
+        n = task["id"]
+        others = max(0, int((task.get("fields") or {}).get("lost") or 0) - kept)
+        return _lines(f"{self._trial()}任务 {n} {self._name(task, party)}要寄样：老板私聊转来的聊天记录里 {kept} 张图"
+                      "没到这台电脑上，认不了款", [self._asked_point(task), f"另外 {others} 张图也没到电脑上" if others else ""],
+                      [f"在这台电脑的微信里打开老板私聊里的那份聊天记录（点开那几张图），再回「任务 {n} 好了」：我再认一次",
+                       f"回「任务 {n} 不办」：这件事不办了"])
 
     # ── what the prepared drafts did (the sweep) ──────────────────────────
 
@@ -1473,7 +1492,30 @@ class Tasks:
                 x["files"] = [list(f) for f in collected][:TASK_FILES]
                 x["lost"] = 0
                 x["text"] = _LOST.sub("）", x["text"])
+        self._recollect_kept(task, lines, now)        # (老板私聊交代的事: a 聊天记录's pictures, the service looks again)
         self._service.store.update_task(task["id"], now, lines=lines)
+
+    def _recollect_kept(self, task: dict, lines: list, now: float) -> None:
+        """「任务 T 好了」 for a boss's line whose pictures the service knows where to look for again (老板私聊交代的事,
+        PRM_BOSS_DM: a 聊天记录 he forwarded privately, ``PrmService.task_pictures_again``): the files found now join the
+        line, its words lose the notes of those pictures, its lost ones are counted again."""
+        again = getattr(self._service, "task_pictures_again", None)
+        if not callable(again):
+            return
+        for x in lines:
+            if not int(x.get("lost") or 0) or x.get("who") != "boss":
+                continue
+            try:
+                got = again(task, x, now)
+            except Exception:
+                logger.exception("PRM: 「做事」: the pictures of a line of task %d could not be looked for again",
+                                 task["id"])
+                continue
+            if got:
+                files, text = got
+                x["files"] = [*(x.get("files") or []), *(list(f) for f in files)][:TASK_FILES]
+                x["text"] = str(text)[:LINE_CHARS]
+                x["lost"] = len(_LOST.findall(x["text"]))
 
     # ── the admin's chat ──────────────────────────────────────────────────
 
