@@ -3418,7 +3418,9 @@ class PrmService:
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"],
                 boss_dm.META: {"at": float(ask["at"]), "boss": self.boss_groups.call, "lines": len(ask["lines"]),
                                "records": len(records), "pictures": len(pictures),
-                               **({"linked": True} if row is not None else {})}}
+                               **({"linked": True} if row is not None else {}),
+                               # (PRM_TASKS=on: the task stage makes the sample order, the worker fills none)
+                               **({boss_dm.TASKS_KEY: True} if self.tasks.mode == "on" else {})}}
         creator = self._creator_ids(deal["id"])
         if creator:
             meta["creator"] = creator
@@ -3451,15 +3453,24 @@ class PrmService:
                               actor="system", now=now)
         logger.info("PRM: 老板私聊交代: party %d: job #%d drafts the reply to the boss (%d file(s))", party["id"], job_id,
                     len(files))
-        if row is not None and self.tasks.on:          # (PRM_TASKS: the task stage of that group's deal hears it)
-            self._boss_dm_heard(boss, ask, party, row, records, copies, now)
+        if self.tasks.on:                              # (PRM_TASKS: the task stage of her deal hears it)
+            own = {m["id"]: (name, *copies[name]) for record, m, _, _, name in named
+                   if record is None and name in copies}
+            self._boss_dm_heard(boss, ask, party, row, records, copies, now, pictures=pictures, own=own, found=found,
+                                words_of=words_of)
         return job_id, ""
 
-    def _boss_dm_heard(self, boss: str, ask: dict, party: dict, row: dict, records: list, copies: dict,
-                       now: float) -> None:
-        """「做事」 (PRM_TASKS shadow / on) of an ask that belongs to a group's deal (``BossDm.link_of``): his records and
-        his lines are lines of a boss in that group for its task stage (``Tasks.heard``, ``chat_id`` the group: what the
-        task prepares or asks her goes there), in the order he sent them.  A record as the group's context shows one he
+    def _boss_dm_heard(self, boss: str, ask: dict, party: dict, row: Optional[dict], records: list, copies: dict,
+                       now: float, *, pictures: list = (), own: Optional[dict] = None, found: Optional[dict] = None,
+                       words_of: Optional[Callable] = None) -> None:
+        """「做事」 (PRM_TASKS shadow / on) of an ask with her deal: one that belongs to a group's deal (``row``,
+        ``BossDm.link_of``), or whose creator his account named (``row`` None): his records, his pictures and his lines
+        are lines of a boss for its task stage (``Tasks.heard``; ``chat_id`` the group, or her own chat: what the task
+        prepares or asks her goes there, re-aimed where she can be reached as anything the bot starts), in the order he
+        sent them; the accounts his material named (``found``) one line after them, as a person would type them (the
+        worker's D2 reads them, 聚水潭 checks them).  A picture of his (``pictures``) is a 「[图片]」 line with its file
+        (``own``: the job's copy) unless an account was read off it (``words_of``: her card, no hat).  A record as the
+        group's context shows one he
         forwarded privately (``_premise_keep``: ``record_msg``, premise.MARK after its head, the bosses' names
         hidden), cut to leave room for its notes; its pictures (``boss_dm_places``) the line's files when this PC has a
         file proven to be one (the job's copies, ``copies``; another copied here), each other one a note
@@ -3495,15 +3506,27 @@ class PrmService:
                 room = max(40, task_stage.LINE_CHARS - len(tail) - 4)
                 heard.append((float(m["at"]), picture_text.cut(line, room) + tail,
                               tuple(files[:task_stage.TASK_FILES]), (m["id"], lost)))
+            for m, path in pictures:
+                card = bool(path and callable(words_of) and premise.accounts_in(words_of(path)))
+                file = (own or {}).get(m["id"]) if path and not card else None
+                heard.append((float(m["at"]), "[图片]" + (boss_dm.CARD_NOTE if card else ""),
+                              (tuple(file),) if file else (), None))
             for m in ask["lines"]:
                 heard.append((float(m["at"]), self.boss_groups.hide(boss_dm.MARK + m["text"]), (), None))
+            said = [f"{premise.LABELS.get(k, '平台号')}：{(found or {})[k][0]}" for k in premise.KINDS
+                    if k in (found or {})]
+            if said:
+                heard.append((max(h[0] for h in heard) if heard else now,
+                              boss_dm.FOUND_NOTE.format(accounts="；".join(said)), (), None))
             deal_id = self._store.deal_of(party["id"], now)["id"]
+            chat = str(row["chat"]) if row is not None else ""
             for at, line, files, lost in sorted(heard, key=lambda h: h[0]):
                 if lost and lost[1]:
                     self.boss_dm.lost_pictures(deal_id, at, boss, lost[0], lost[1])
-                self.tasks.heard(party, line, at, chat_id=str(row["chat"]), boss=True, files=files)
-            logger.info("PRM: 老板私聊交代: party %d: the task stage hears the ask (%d record(s), %d line(s)) as the "
-                        "boss's in group %s…", party["id"], len(records), len(ask["lines"]), str(row["chat"])[:8])
+                self.tasks.heard(party, line, at, chat_id=chat, boss=True, files=files)
+            logger.info("PRM: 老板私聊交代: party %d: the task stage hears the ask (%d record(s), %d picture(s), %d "
+                        "line(s)) as the boss's%s", party["id"], len(records), len(pictures), len(ask["lines"]),
+                        f" in group {chat[:8]}…" if chat else "")
         except Exception:
             logger.exception("PRM: 老板私聊交代: party %d: the task stage could not hear the ask", party["id"])
 
@@ -3553,15 +3576,25 @@ class PrmService:
         """The draft of a boss's ask: always waiting for a person (``meta.hold`` boss_dm.HELD; route boss_dm.ROUTE: no
         gate counts it, no 下班时段 / 自动模式 / 开场白自动发 sends it, her messages never put it out of date nor does it
         hers, no 「稍等」), its chat his (the reply goes to him), its platform action as any draft's (PRM_DRAFT_CONTEXT's
-        photo marks and sheets kept).  Her deal's slots and stage stay as they are (the reply is his, not hers)."""
+        photo marks and sheets kept).  Her deal's slots and stage stay as they are (the reply is his, not hers).
+        PRM_TASKS=on (``meta.boss_dm.tasks``): the task stage makes the sample order; a jst.sample_order the draft
+        brings all the same (an older worker, a model that did not listen) is left out with its sheets (TASKS_WHY)."""
         party_id, deal_id = int(meta["party_id"]), int(deal["id"])
         if self._draft_context and draft.platform is not None:
             draft = dataclasses.replace(draft, platform=draft_context.ungated(draft.platform, draft.gated))
         if draft.platform is not None and (draft.platform or {}).get("covered"):
             draft = dataclasses.replace(draft, platform=None)
+        owned = (draft.platform is not None and ((meta.get(boss_dm.META) or {}).get(boss_dm.TASKS_KEY) is True)
+                 and ((draft.platform or {}).get("action") or {}).get("action") == "jst.sample_order")
+        if owned:                                      # (PRM_TASKS=on: one order, the task stage's)
+            draft = dataclasses.replace(draft, platform=None)
+            logger.info("PRM: 老板私聊交代: job #%d brought a sample order; the task stage makes it, left out", job["id"])
         files, operator_files, extra_sheets = draft_context.take_operator_files(
             self._relay.store.operator_files(job["id"]), draft.operator_files, self._relay.store.outfiles(job["id"]))
         draft_context.delete_files(extra_sheets)
+        if owned and operator_files:
+            draft_context.delete_files([f["path"] for f in operator_files])
+            operator_files = []
         attachments = [{"name": f["name"], "path": f["path"], "size": f["size"], "sha256": f["sha256"]} for f in files]
         named = draft.attachments_named if draft.attachments_named is not None else draft.attachments_to_send
         refused = (f"平台动作没过机器人这边的检查（{draft.platform_refused}），草稿里去掉了它，平台上什么都不会做"
@@ -3602,7 +3635,8 @@ class PrmService:
             text=draft.reply_draft, attachments=attachments, intent=draft.intent, slots=draft.slots,
             stage_proposal=draft.stage_proposal,
             needs_attention=draft.needs_attention or bool(short) or bool(refused),
-            reason="；".join(r for r in (refused, short, draft.reason) if r)[:500], status=state, route=boss_dm.ROUTE,
+            reason="；".join(r for r in (refused, short, boss_dm.TASKS_WHY if owned else "", draft.reason) if r)[:500],
+            status=state, route=boss_dm.ROUTE,
             meta=packet_meta, tool=tool, platform=platform, now=now)
         if draft.needs_attention and draft.reason:
             attention.append(draft.reason)

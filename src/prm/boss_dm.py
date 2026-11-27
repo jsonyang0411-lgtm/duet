@@ -57,9 +57,12 @@ route), on PRM's sender thread, and makes only what is said here.
    ADMIN_TEXT with TWO_GROUPS_WHY naming them; none: the ask waits (LINKING, kept across a restart) for a group he
    pulls in the AHEAD_SEC after his line (and one more round of the groups' scan, NONE_GRACE_SEC), then NO_NUMBER_WHY
    as before.  A group of it that still waits on the card (pending, waiting): the ask waits until it is taken over, at
-   most LINK_SEC after his line.  With PRM_TASKS on (shadow / on) the job tells the task stage his records and lines
-   as the boss's in that group (PrmService ``_boss_dm_heard``); a record's pictures not on this PC are remembered
-   (``lost_pictures``) and 「任务 T 好了」 looks for them again (``pictures_again``).
+   most LINK_SEC after his line.  With PRM_TASKS on (shadow / on) the job tells the task stage his records, pictures
+   and lines as the boss's in that group, or in her chat for an ask whose creator his account named (PrmService
+   ``_boss_dm_heard``); a record's pictures not on this PC are remembered (``lost_pictures``) and 「任务 T 好了」 looks
+   for them again (``pictures_again``).  With PRM_TASKS=on the task stage owns the sample order: the job says so
+   (``meta.boss_dm.tasks``, TASKS_KEY: the worker fills no jst.sample_order, the reply to him is a short
+   acknowledgement) and a jst.sample_order it brings back all the same is left out of its draft (TASKS_WHY).
 
 A creator registered with a PLACEHOLDER wxid is found by the group features once a member of a group stands for her
 (``adopt``, BossGroups' hook before it registers a member: her nickname is that member's name, or the group's name
@@ -126,6 +129,8 @@ AHEAD_SEC = 10 * 60                          # ... and a group he pulls this lon
 NONE_GRACE_SEC = 60 + LOOK_SEC               # ... and one more round of the groups' scan after it (it runs once a
                                              # BOSS_SCAN_SEC, after this sweep in a round)
 WAIT = "wait"                                # PrmService._boss_dm_job's ``why`` while that group waits on the card
+TASKS_KEY = "tasks"                          # meta.boss_dm's: PRM_TASKS=on, the task stage makes the sample order (the
+                                             # worker's BOSS_DM_TASKS_KEY: a test keeps them in step)
 PICTURES_KEPT = 40                           # record pictures not on this PC remembered for 「任务 T 好了」
 
 HELD = "老板在私聊里交代的事：回复发到老板的私聊（不是发给她），这份草稿等你看过再发"
@@ -139,6 +144,9 @@ NO_PICTURE_TEXT = "（「认出图片里的字给起草用」关着，图上的�
 TWO_NUMBERS_WHY = "她的{label}有两个不一样的（{tails}）"
 TWO_CREATORS_WHY = "这个号对上了不止一位登记的达人"
 TWO_GROUPS_WHY = "没认出她的平台号，这件事前后老板拉了 {n} 个群（{names}），分不出是哪个群的"
+TASKS_WHY = "这件事的寄样单由「做事」那一段准备（这一份草稿里去掉了寄样单，不在这里建）"
+CARD_NOTE = "（她的资料图：上面认出的号在后面一行）"       # 「做事」: a picture of his an account was read off (no hat)
+FOUND_NOTE = "（老板交来的材料里她的{accounts}）"            # 「做事」: the accounts his material named, as typed
 NO_GROUP_NAME = "（一个没有群名的群）"
 STOPPED_WHY = "这个号的达人停用了"
 QUEUE_WHY = "草稿任务排不进 Mac 的队列"

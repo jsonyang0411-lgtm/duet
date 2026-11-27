@@ -3169,6 +3169,23 @@ def boss_dm_line(meta: dict) -> str:
     return BOSS_DM_LINE if isinstance(meta.get("boss_dm"), dict) else ""
 
 
+# ... and with the bot's PRM_TASKS=on (2026-11-27; ``meta.boss_dm.tasks`` true, the bot's src/prm/boss_dm.py TASKS_KEY:
+# a test keeps them in step) the bot's own task stage makes the sample order of the ask from what he sent (it hears it
+# too): this draft fills none, its reply to him is a short acknowledgement.  Without the key the prompt is as before.
+BOSS_DM_TASKS_KEY = "tasks"
+BOSS_DM_TASKS_LINE = (
+    "这一件的寄样单由机器人的「做事」那一段准备（它也拿到了老板的这几句话和转来的材料）：这一份不要填 jst.sample_order，"
+    "也不要为寄样单对款、对图；reply_draft 只写给老板的一句短话，说收到了、寄样单准备好以后会给他看（比如「好的老板，寄样单"
+    "我这边准备，好了给您看」），不说已经建好，不写号码。他交代的别的事照上一行做。")
+
+
+def boss_dm_tasks_line(meta: dict) -> str:
+    """The rule after BOSS_DM_LINE when the bot's task stage makes the ask's sample order (``meta.boss_dm.tasks`` is
+    true): BOSS_DM_TASKS_LINE; "" otherwise (the prompt as before)."""
+    ask = meta.get("boss_dm")
+    return BOSS_DM_TASKS_LINE if isinstance(ask, dict) and ask.get(BOSS_DM_TASKS_KEY) is True else ""
+
+
 # 老板私聊交代的事 (the bot's PRM_BOSS_DM): her group's 开场白 after the boss had her samples sent (``meta.boss_dm_ship``):
 # the bot drafts the 「寄样已安排」 notice for the group itself, the opening never asks her what she wants
 BOSS_DM_SHIP_LINE = ("老板已经让我们给她寄了样（老板在私聊里交代的），「样品已经安排寄出」的通知另有一条，运营看过以后发在群里："
@@ -3569,6 +3586,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     dm = boss_dm_line(meta)                              # (the bot's PRM_BOSS_DM: a boss's ask in his private chat)
     if dm:
         lines.append(dm)
+        owned = boss_dm_tasks_line(meta)                 # (... and its PRM_TASKS=on: the task stage's sample order)
+        if owned:
+            lines.append(owned)
     in_group = meta.get("channel") == GROUP_CHANNEL
     text = str(job.get("text") or "")
     opening = opening_line(meta)
