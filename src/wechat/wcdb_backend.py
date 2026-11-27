@@ -2312,11 +2312,13 @@ class WcdbBackend(AbstractWeChatBackend):
         """卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py): a readable picture file (WeChat's ``.dat`` decoded into
         media's cache, at most PEEK_PICTURE_MAX_BYTES) of the link or mini program card ``message_id`` of this chat (an
         appmsg of src/wechat/cards.py CARD_KINDS among its latest PEEK_SCAN_MAX rows): the card's own picture WeChat
-        stored for THIS message, proven by its name only (``cards.find_picture``: a file of this chat's attach folders
-        named by a name of the row's ``packed_info_data`` or by the thumbnail md5 of its XML; a file of WeChat's cache
-        named by its local id and time).  None when there is no such card or no such file on this PC, or the chat
-        cannot be read.  Never a file by its time alone, nothing on the screen.  Read-only, as ``chat_lines``; one log
-        line of how it went (the chat's first 8 characters, shapes and counts)."""
+        stored for THIS message, proven by its name or by what it is (``cards.find_picture``: a file of this chat's
+        attach folders named by a name of the row's ``packed_info_data`` or by the thumbnail md5 of its XML; a file of
+        WeChat's cache named by its local id and time; a file of those attach folders of about the thumbnail length of
+        its XML whose decoded picture has the XML's thumbnail md5, as WeChat 4.1 keeps it: 2026-11-27).  None when there
+        is no such card or no such file on this PC, or the chat cannot be read.  Never a file by its time alone, nothing
+        on the screen.  Read-only, as ``chat_lines``; one log line of how it went (the chat's first 8 characters, shapes
+        and counts)."""
         from .media import CACHE_DIR
         from .new_friends import is_person_chat
 
@@ -2339,7 +2341,7 @@ class WcdbBackend(AbstractWeChatBackend):
                                            cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
                                            accounts=[root.parent.parent for root in self._peek_attach_roots()],
                                            chat=chat, local_id=row.get("local_id", row.get("localId")),
-                                           create_time=_row_time(row))
+                                           create_time=_row_time(row), lengths=cards.thumb_lengths(appmsg))
         except Exception:
             logger.warning("卡片上的运单号: the picture of a card of %s… could not be looked for", chat[:8], exc_info=True)
             return None

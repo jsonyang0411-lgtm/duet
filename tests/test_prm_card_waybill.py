@@ -58,14 +58,17 @@ CARD_TOLD = (f"待上门 / 明天08:00-09:00 快递待上门 / 运单号 {WAYBIL
 
 
 def card_xml(title=TITLE, kind="33", app="顺丰速运+", pagepath="pages/share/index?shareId=a1b2c3", des="", url=WAERR,
-             extra=""):
-    """A card's XML as WeChat 4 writes a mini program's (made up after its fields; a link's with ``kind`` 4 / 5)."""
+             extra="", thumb_length="21234", thumb_md5=""):
+    """A card's XML as WeChat 4 writes a mini program's (made up after its fields; a link's with ``kind`` 4 / 5):
+    ``thumb_length`` its ``cdnthumblength`` ("" none), ``thumb_md5`` a ``cdnthumbmd5`` (none by default)."""
     weapp = (f"<weappinfo><pagepath><![CDATA[{pagepath}]]></pagepath><username>gh_00000000000a@app</username>"
              f"<appid>{APPID}</appid><version>12</version><type>2</type></weappinfo>") if kind in ("33", "36") else ""
     source = f"<sourcedisplayname>{escape(app)}</sourcedisplayname>" if app else ""
+    length = f"<cdnthumblength>{thumb_length}</cdnthumblength>" if thumb_length != "" else ""
+    md5 = f"<cdnthumbmd5>{thumb_md5}</cdnthumbmd5>" if thumb_md5 else ""
     return (f'<msg><appmsg appid="" sdkver="0"><title>{escape(title)}</title><des>{escape(des)}</des>'
             f"<type>{kind}</type><url>{escape(url)}</url><appattach><cdnthumburl>3057020100044b304902010002"
-            f"{'ab' * 20}</cdnthumburl><cdnthumblength>21234</cdnthumblength><cdnthumbheight>576</cdnthumbheight>"
+            f"{'ab' * 20}</cdnthumburl>{md5}{length}<cdnthumbheight>576</cdnthumbheight>"
             f"<cdnthumbwidth>720</cdnthumbwidth></appattach>{source}{weapp}{extra}</appmsg>"
             "<appinfo><version>1</version><appname></appname></appinfo></msg>")
 
@@ -302,6 +305,71 @@ def test_the_thumbnail_md5_of_its_xml_and_wechats_cache_named_by_its_id_and_time
     appmsg = ET.fromstring(card_xml(extra=f"<thumbmd5>{md5.upper()}</thumbmd5><x><cdnthumbmd5>{md5}</cdnthumbmd5></x>"
                                           "<thumbfullmd5>not hex</thumbfullmd5><md5>" + "a" * 32 + "</md5>")).find("appmsg")
     assert cards.thumb_md5s(appmsg) == [md5]                                    # (each once; a thumbnail's md5 only)
+
+
+@pytest.fixture
+def v2(tmp_path):
+    """WeChat 4 V2 ``.dat`` files (31 bytes more than the picture), their key known to the bot for the account folder
+    「wechat」 (data/wechat_image_keys.json, as test_chat_peek_record_layout writes it)."""
+    from test_chat_peek_record_layout import AES, XOR
+    from src.wechat import image_key
+
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "wechat_image_keys.json").write_text(
+        json.dumps({"wechat": {"aes": AES.decode(), "xor": XOR}}), encoding="utf-8")
+    return lambda data: image_key.encode_v4(data, AES, XOR)
+
+
+def test_a_thumbnail_no_name_proves_is_proven_by_its_decoded_md5(peek, tmp_path, v2, caplog):
+    """The PC (2026-11-27, WeChat 4.1, 顺丰速运+'s card): nothing names the card's picture; it is ``<month>/Img/<another
+    name>_t.dat``, the XML's ``cdnthumblength`` + 31 bytes, written 10 s after the card, its decoded JPEG's md5 the
+    XML's ``cdnthumbmd5``.  Another file of that length in the same second (another md5) is decoded in memory only:
+    nothing of it is written; never one by its time."""
+    from test_chat_peek_records import put
+
+    thumb = jpeg((200, 30, 30), (520, 416))
+    md5 = hashlib.md5(thumb).hexdigest()
+    peek.db.say(peek.her, peek.her, card_xml(thumb_length=str(len(thumb)), thumb_md5=md5.upper()), peek.at, local_type=49)
+    put(tmp_path, peek.her, "{m}/Img", f"{hashlib.md5(b'theirs').hexdigest()}_t.dat", v2(thumb), peek.at + 10)
+    decoy = thumb[:-1] + b"\x00"                                                 # (its length, another md5)
+    put(tmp_path, peek.her, "{m}/Img", f"{hashlib.md5(b'other').hexdigest()}_t.dat", v2(decoy), peek.at)
+    put(tmp_path, peek.her, "{m}/Img", f"{hashlib.md5(b'small').hexdigest()}.dat", v2(jpeg((1, 1, 1), (60, 48))), peek.at)
+    backend = peek.backend()
+    card_line = backend.chat_lines(peek.her)["lines"][0]
+    with caplog.at_level(logging.INFO):
+        got = backend.card_picture(peek.her, card_line["id"])
+    assert got and Path(got).read_bytes() == thumb and Image.open(got).size == (520, 416)
+    assert "its decoded picture has the thumbnail md5 of its XML (thumbnail)" in caplog.text
+    assert md5 not in caplog.text.lower() and peek.her not in caplog.text          # (shapes and counts only)
+    cache = tmp_path / "data" / "media_cache"
+    assert [p.name for p in cache.iterdir()] == [f"{hashlib.sha1(thumb).hexdigest()}.jpg"]   # (nothing of the other)
+    # one decode at most: the other (nearer in time) is tried first, and nothing is proven
+    for p in cache.iterdir():
+        p.unlink()
+    with pytest.MonkeyPatch.context() as mp, caplog.at_level(logging.INFO):
+        mp.setattr(cards, "CONTENT_DECODES_MAX", 1)
+        assert backend.card_picture(peek.her, card_line["id"]) is None
+    assert "2 file(s) of its thumbnail's length, 1 decoded, none with its md5" in caplog.text
+    assert not list(cache.iterdir())
+    # no md5 in the XML, or no length: no file is proven by what it is
+    for n, xml in enumerate((card_xml(thumb_length=str(len(thumb))), card_xml(thumb_length="", thumb_md5=md5))):
+        peek.db.say(peek.her, peek.her, xml, peek.at + 1 + n, local_type=49)
+        newest = peek.backend().chat_lines(peek.her)["lines"][-1]
+        assert newest["id"] != card_line["id"] and peek.backend().card_picture(peek.her, newest["id"]) is None
+
+
+def test_the_thumbnail_lengths_of_a_cards_xml():
+    import xml.etree.ElementTree as ET
+
+    appmsg = ET.fromstring(card_xml(thumb_length="29360", extra=(
+        "<x><cdnthumblength>29360</cdnthumblength></x><thumblength>1200</thumblength><length>99</length>"
+        "<y><cdnthumblength>12 kb</cdnthumblength><cdnthumblength>0</cdnthumblength>"
+        "<cdnthumblength>99999999999</cdnthumblength><cdnthumblength>１２</cdnthumblength></y>"))).find("appmsg")
+    assert cards.thumb_lengths(appmsg) == [29360, 1200]                           # (each once; a thumbnail's only)
+    assert cards.thumb_lengths(None) == []
+    folder = Path("/nowhere")
+    assert cards.find_picture([folder], [("a" * 32, "md5")], 0.0, cache_dir=folder, max_bytes=1,
+                              lengths=[True, "12", -1, 0])[1] == "1 name(s) of it, 0 file(s) named so"
 
 
 def test_the_backends_search_is_bounded_and_never_by_time(tmp_path, monkeypatch):
