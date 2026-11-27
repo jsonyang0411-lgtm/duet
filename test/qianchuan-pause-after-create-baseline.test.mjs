@@ -12,10 +12,15 @@ import { SCENARIOS, recordAll } from './qianchuan-pause-baseline-scenarios.mjs';
 // RE-RECORDED twice: the twelve `product/*` entries that reach the product picker (the check of product-precheck.mjs adds one list-products GET per product to the first reads and again before the send) were
 // recorded again with the commit that added the check — their request counts (`requests`), the result (`out`) and what was sent (`sent`, the list-products GETs among it) changed for that reason; their
 // stderr (`err`), exit codes and verdicts did NOT: a run whose products the picker lets through without a word says the same on stderr as before (a product held by the 全店托管 plan, or one the picker
-// has a sentence about, adds a note; none does here). The entries of the 推直播间 and 全店托管 commands and the two `product/*` entries that stop before any read (a usage error, an identity mismatch)
-// are the digests of main 0a6d2bc, unchanged. The second time was the commit that corrected the check's evidence sentence (PRECHECK_EVIDENCE, which the result prints as reads.picker.evidence) after the
+// has a sentence about, adds a note; none does here). The entries of the 全店托管 command and the two `product/*` entries that stop before any read (a usage error, an identity mismatch)
+// are the digests of main 0a6d2bc, unchanged; the 推直播间 entries were, until the third re-recording below. The second time was the commit that corrected the check's evidence sentence (PRECHECK_EVIDENCE, which the result prints as reads.picker.evidence) after the
 // sweep of docs/VALIDATION.md section 36 had shown the unavailable state on the wire: only the `out` digest of those same twelve entries changed (put the old sentence back in a scratch tree and the
 // recorder gives the earlier digests again, byte for byte).
+// A THIRD re-recording, 2026-11-25, changed the ten `live/*` entries only (every `product/*` and `shop/*` digest is byte-identical to before): the 推直播间 command now makes the two reads
+// its page makes once it has the 抖音号 (get-suggested-budget and roi2-goal/batch-get-suggestion, create-reads-live.mjs) — two requests more in each entry that finds the 抖音号 (`requests`,
+// `sent`) — its result carries them (reads.budgetSuggestion / roiSuggestion / orderChannel, `warnings`: `out`), and its evidence sentence now says orderChannel is checked on user/info
+// (`err` of every entry that reaches the body). Exit codes and verdicts did not change; the fake's default answers neither block nor warn. What the create request ITSELF carries is
+// unchanged byte for byte (qianchuan-create-live.test.mjs FIDELITY).
 // What the check changed and did not change in what the product command SENDS is pinned by qianchuan-precheck-differential.test.mjs: the write requests and every request but the picker's lookups are
 // byte-identical to main 5dcba61.
 //

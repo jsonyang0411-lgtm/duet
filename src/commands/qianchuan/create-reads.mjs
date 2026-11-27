@@ -69,8 +69,8 @@ export const PATHS = Object.freeze({
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const kind = (v) => (v === undefined ? 'missing' : v === null ? 'null' : Array.isArray(v) ? 'a list' : typeof v === 'object' ? 'an object' : `a ${typeof v}`);
-/** A flag the page reads with `window.whiteList.x`: absent is false, a boolean is itself, anything else is a changed answer. */
-function flagOf(obj, name, what) {
+/** A flag the page reads with `window.whiteList.x`: absent is false, a boolean is itself, anything else is a changed answer. (Exported for create-reads-live.mjs, which reads one more flag of the same answer.) */
+export function flagOf(obj, name, what) {
     const v = obj[name];
     if (v === undefined || v === null) return false;
     if (typeof v !== 'boolean') throw schemaMismatch(what, `"${name}" is ${kind(v)}, not a boolean`);

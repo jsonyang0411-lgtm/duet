@@ -15,6 +15,13 @@
 // a RaiseTarget, when present, a whole number. `InterfereInfos` may be absent only when the platform reports no page (TotalPage 0 or absent; the panel reads it so) — otherwise it is SCHEMA_MISMATCH,
 // never an empty list. A row listed twice (same start, end and budget) ends the listing as not complete and is counted. Units: budget 1/100000 yuan (returned as digits and as yuan text).
 // Not seen: a non-empty answer, a second page, the answer for a plan that never had a task. The HTTP form has not been sampled.
+//
+// A 推直播间 PLAN (read 2026-11-25 in uni-pmc AS SERVED 2026-11-25; citations of that build): its 一键调速 data view sends this very request — the task filter of the live raise report
+// (index~31.e7b95d8e.js module 755424 @19424: `{ AdID, InterfereType: Riase 1, OrderBy, PageParams: { Page, PageSize: 1 | 100 }, StartTimeRange }`) — and reads, beyond the fields above, each entry's
+// `ChildAdID` (@20191, handed on as `String(childAdId)` when it is truthy, index~161.6390d57d.js @30345) and shows the RaiseTarget with its own words: 1 购买 / 2 人气 (module 528826 `mu`
+// @30872, which also shows 0 as 购买) — the older stop dialog shows 1 直播间购买 / 2 直播间人气 (index~31 @13958, 0 as nothing). So a row carries `childAdId` (text) when the entry has one, and a
+// result whose rows carry the code 1 or 2 has `raiseTargetLabels`, the page's words for them (only 1 and 2: the two maps disagree on 0). Both are unverified shapes (`rowShape` says so): no
+// live entry was ever seen. The list is asked for RAISE tasks only (InterfereType 1): no code of the page asks for a 一键控量 history (InterfereType 2), and neither does this command.
 
 import { positiveInt } from '../../args.mjs';
 import { usageError } from '../../errors.mjs';
@@ -28,8 +35,10 @@ import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, mismatch } from './c
 import { ID_HINT } from './plan-common.mjs';
 import { qianchuanContext } from '../../qianchuan-account.mjs';
 
-/** The front end's RaiseTarget enum (uni-pmc index~158.c8810c57.js @24200, module 656068 `tD`). */
+/** The front end's RaiseTarget enum (uni-pmc index~158.c8810c57.js @24200, module 656068 `tD`; the same in the build served 2026-11-25, index~162.9832bfc9.js @55714). */
 export const RAISE_TARGETS = Object.freeze({ 0: 'UnKnow', 1: 'LiveRoomBuy', 2: 'LiveRoomHeat' });
+/** The page's own words for the RaiseTarget codes both of its maps agree on (header: 1 购买 / 2 人气 in the live data view, 直播间购买 / 直播间人气 in the older stop dialog). */
+export const RAISE_TARGET_LABELS = Object.freeze({ 1: '购买 (直播间购买)', 2: '人气 (直播间人气)' });
 const PAGE_SIZE = 100;
 
 export const options = {
@@ -48,17 +57,27 @@ ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
 The plan's 一键起量 tasks as the plan table's own data panel lists them: POST ${PATHS.interfereList} { AdID, InterfereType: 1, OrderBy, PageParams, StartTimeRange }. Without --date the newest task is asked for first
 (PageSize 1) and its start day is listed in full, page after page until the platform's own page count. Each entry: startTime and endTime (text, as the platform sent them), budgetUnits (1/100000 yuan, digits)
-and budgetYuan, raiseTarget (the platform's code) and its front-end name. An empty result means "the platform lists no 起量任务 for this plan (on that day)". EVIDENCE GRADE B: the request is read from the page's
+and budgetYuan, raiseTarget (the platform's code) and its front-end name, and childAdId when the platform sends a ChildAdID. An empty result means "the platform lists no 起量任务 for this plan (on that day)". EVIDENCE GRADE B: the request is read from the page's
 code; no request of this command has been captured and no answer seen, so a non-empty answer may differ from what is checked here (an answer of another shape is SCHEMA_MISMATCH, never "no tasks"). The HTTP form has
 not been sampled.
+A 推直播间 plan is asked the same way (its 一键调速 data view sends this request, page code as served 2026-11-25); its entries are read to carry a ChildAdID (shown as childAdId) and a
+RaiseTarget 1 / 2, for which the result adds raiseTargetLabels, the page's words: 1 购买 (直播间购买), 2 人气 (直播间人气). Only 一键起量 tasks are listed (InterfereType 1): a 一键控量 task of a
+live plan is not in this list (no code of the page asks for one). No live entry was ever seen: these are unverified shapes too.
 `;
 
-/** One entry as this command shows it (the platform's words for times; the budget in units and yuan; the target's code and front-end name). */
+/** One entry as this command shows it (the platform's words for times; the budget in units and yuan; the target's code and front-end name; the live data view's ChildAdID when the entry has one). */
 export function projectEntry(entry) {
     return {
         startTime: entry.startTime, endTime: entry.endTime, budgetUnits: entry.budgetUnits, budgetYuan: unitsYuan(entry.budgetUnits),
         raiseTarget: entry.raiseTarget, raiseTargetName: entry.raiseTarget !== null && Object.hasOwn(RAISE_TARGETS, entry.raiseTarget) ? RAISE_TARGETS[entry.raiseTarget] : null,
+        ...(entry.childAdId === undefined ? {} : { childAdId: entry.childAdId }),
     };
+}
+
+/** The page's words for the RaiseTarget codes the projected rows carry, for a result (null when no row carries 1 or 2). */
+export function raiseTargetLabels(rows) {
+    const codes = [...new Set(rows.map((r) => r.raiseTarget).filter((c) => c === 1 || c === 2))].sort();
+    return codes.length === 0 ? null : Object.fromEntries(codes.map((c) => [c, RAISE_TARGET_LABELS[c]]));
 }
 
 export async function run(opts, ctx) {
@@ -108,12 +127,14 @@ export async function run(opts, ctx) {
             if (answer.entries.length === 0 && totalPage > page) throw mismatch(what, `the platform reports ${totalPage} pages but page ${page} has no entries`);
             if (page >= totalPage) { complete = repeated === 0; break; }
         }
+        const labels = raiseTargetLabels(newest === null ? rows : [newest, ...rows]);
         return {
             result: {
                 site: site.id, command: 'boost-tasks', planId: id, day, ...(newest === null ? {} : { newest }),
                 total: null, totalPages: totalPage, returned: rows.length, complete, pages, ...(repeated > 0 ? { repeatedRows: repeated } : {}),
                 rows: opts.raw ? rawRows : rows,
                 ...(rows.length > 0 ? { rowShape: 'unverified' } : {}),
+                ...(labels === null ? {} : { raiseTargetLabels: labels }),
             },
         };
     } finally {

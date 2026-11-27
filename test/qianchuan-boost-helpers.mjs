@@ -2,7 +2,13 @@
 // qianchuan-write-helpers.mjs): it answers only in shapes the plan table's own code reads (status_code, data.results[{ flag, object: { objectId }, error: { errorMessage } }], the detail's
 // assistTaskInfoMap entries, data.isExisted, data.dangerWords, data.InterfereInfos / data.Pagination.TotalPage) or a capture shows (ad-detail-plus, list-required rows with
 // assistTaskAggInfo). Nothing of it was ever seen for a plan that HAS a task: it is the page's reading, not a recording. Every id, name and number here is made up.
+// A 推直播间 create (MarGoal 2) is answered as the page code served 2026-11-25 reads a live task: the task entry carries the body's ExternalAction as `externalAction` (the modal's edit mode
+// reads it, uni-pmc index~160 @13603) and the 起量任务 entry a RaiseTarget (2 for 492 — the live data view's own filter, index~161 @24426 —, 1 for 169) and a ChildAdID (index~31 @20191).
+// A 推直播间 plan's ROW (boost-start reads it through heat-common.mjs readHeatRow, as the plan table builds it): get-whitelist (the account's flags, a flat map), the live view's list-required
+// search (mar_goal 2, the plan id as search_keyword; qianchuan-live-helpers rows) and list-optional, whose row carries `liveRows[id]` — its assistTaskInfoMap["1"] ONLY when the request asks
+// for module 29 (AssistTaskROI2Raise), which the page asks in a 控成本 view only (uni-pmc index~163 @41610) — so a 放量 plan's row has no entry "1".
 import assert from 'node:assert/strict';
+import { liveAd, liveAnswer, roomEntry } from './qianchuan-live-helpers.mjs';
 import { A, B, DELETED, DETAIL_PATH, OFF, ON, OP_PATH, assertSignedPost, detailOf, plan } from './qianchuan-plan-helpers.mjs';
 import { AAVID, GFVERSION, OTHER_AAVID, OTHER_SHOP, SHOP, identityAnswer, lostConnection, pageFactory, raw, runCommand, seenOf } from './qianchuan-write-helpers.mjs';
 import { watch } from './qianchuan-watch-helpers.mjs';
@@ -19,8 +25,16 @@ export const LATEST_PATH = '/ad/api/data/agw/uni/prom/get-ad-lab-interfere-list'
 export const WRITE_PATHS = [CREATE_PATH, OP_PATH];
 export const C = '1000000000000000003';
 export const LIVE = '1000000000000000004';
+/** A 放量 推直播间 plan (smartBidType 7): its row is listed without module 29, so it carries no assistTaskInfoMap["1"]. */
+export const LIVE_NOBID = '1000000000000000006';
+export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
+export const OPTIONAL_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-optional';
 export const TASK = '2000000000000000101';
 export const TASK_2 = '2000000000000000102';
+/** The ChildAdID the fake gives a live task's 起量任务 entry (made up, like every id here). */
+export const CHILD = '3100000000000000201';
+/** The paths of the requests this tool must NEVER send (一键控量's create and the older 一键调速 panel's stop: set_roi2_budget_slow, set-roi2-raise, set_roi2_raise). */
+export const OTHER_TOOL_PATHS = /roi2_budget_slow|roi2[-_]raise/;
 
 /** "YYYY-MM-DD HH:mm:ss" in Beijing time for Unix seconds. */
 export const bj = (seconds) => new Date(seconds * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
@@ -32,6 +46,13 @@ export const taskEntry = (over = {}) => ({
     id: TASK, name: '测试起量任务', budget: '23450000', startTime: '1790000000', endTime: '1790005400', showStatus: 2,
     operation: { statistics: { ...allowed }, pause: { ...allowed }, finish: { visible: true, editable: true, reason: '' } }, ...over,
 });
+
+/** The account's flags (get-whitelist) unless a test gives its own: none that adds or drops a list-optional module beyond the plain ones (hitAssisTaskRisk absent: module 28 is asked). */
+export const LIVE_FLAGS = Object.freeze({ inOverallMarketingWhiteList: false, isHitLiveCofundedAdWhiteList: false, live_r2_assist_task_material_heat_quota: false });
+/** A live row's assistTaskInfoMap["1"] as the 一键调速 cell reads it: showStatus 1 and create offered (each field its own value). */
+export const raiseEntry = (over = {}) => ({ showStatus: 1, reason: '', operation: { create: { ...allowed }, statistics: { visible: true, editable: true, reason: '' } }, ...over });
+/** The list-optional extras of a live plan's row: the 一键调速 entry, its own budget (1/100000 yuan, digits) and the older panel's state (1: Can, not Raising / Slowing). */
+export const liveRow = (over = {}) => ({ assistTaskInfoMap: { 1: raiseEntry() }, budget: '50000000', interfereToolInfo: { interfereToolStatusForShow: 1 }, ...over });
 
 /** A 起量任务 list entry as the data panel reads it (StartTime / EndTime as "YYYY-MM-DD HH:mm:ss", Budget in 1/100000 yuan, RaiseTarget). */
 export const historyEntry = (over = {}) => ({ StartTime: '2026-09-20 09:10:11', EndTime: '2026-09-20 10:40:11', Budget: 34560000, RaiseTarget: 0, ...over });
@@ -45,6 +66,9 @@ export const historyEntry = (over = {}) => ({ StartTime: '2026-09-20 09:10:11', 
  *   finish: what a finished task looks like afterwards: 'gone' (the entry is removed) | 'flag' (the entry stays, operation.finish.visible false) | 'stay' (unchanged) | 'bare' (the entry stays without operation)
  *   detail: 'map' (the detail carries assistTaskInfoMap) | 'nomap' (it never does) ;  latest: 'ok' | 'error' (business error) | 'garbled' (InterfereInfos is not a list) | 'empty'
  *   createData: (body) => the `data` of an 'ok' create's answer (the create is applied as usual; only what it answers differs — the real answer was never seen)
+ *   liveEcho: false makes a live create's task entry carry no externalAction and its 起量任务 entry no RaiseTarget / ChildAdID (what the page reads there was never seen either)
+ *   liveRows[id]: the list-optional extras of a live plan's row (`undefined` values are left out; assistTaskInfoMap["1"] only when module 29 is asked); flags: get-whitelist's map;
+ *   liveHidden: ids the live search does not find; optionalBroken(body): replaces list-optional's answer when it returns one
  */
 export function freshBoost(write = 'ok', over = {}) {
     return {
@@ -53,9 +77,11 @@ export function freshBoost(write = 'ok', over = {}) {
             [B]: plan({ name: '测试计划B', smartBidType: 7, budget: '30000000', view: 2 }),
             [C]: plan({ name: '测试计划C', smartBidType: 0, budget: '8000000', view: 1 }),
             [LIVE]: plan({ name: '测试直播计划', marGoal: 2, smartBidType: 0, budget: '50000000', view: 1 }),
+            [LIVE_NOBID]: plan({ name: '测试直播计划N', marGoal: 2, smartBidType: 7, budget: '50000000', view: 1 }),
         },
+        liveRows: { [LIVE]: liveRow(), [LIVE_NOBID]: liveRow() }, flags: { ...LIVE_FLAGS },
         tasks: {}, gate: {}, history: {}, taken: new Set(), flagged: [], write, finish: 'gone', detail: 'map', latest: 'ok', nextTask: 103,
-        bodies: [], reads: [], texts: [], names: [], latests: [], rowReads: [], ...over,
+        bodies: [], reads: [], texts: [], names: [], latests: [], rowReads: [], liveSearches: [], optionalBodies: [], whitelistReads: 0, ...over,
     };
 }
 
@@ -86,6 +112,39 @@ export function boostPlatform(state) {
             if (state.detail === 'state' && !task) out.data.adDetailInfo.assistTaskInfoMap = { 1: { showStatus: 1, operation: { create: { ...allowed } } } };
             if (state.mapOverride !== undefined) out.data.adDetailInfo.assistTaskInfoMap = state.mapOverride;
             return out;
+        }
+        if (p === WHITELIST_PATH) { state.whitelistReads += 1; return okBody(state.flags); }
+        if (p === LIST_PATH && body.mar_goal === 2) {
+            // the live view's own search by plan id (readHeatRow): the plan's row when its kind and bid type are the view's
+            state.liveSearches.push(body);
+            state.lastSearch = body.search_keyword;
+            const rows = Object.entries(state.plans)
+                .filter(([id, pl]) => id === body.search_keyword && pl.marGoal === 2 && pl.smartBidType === body.smartBidType && !state.liveHidden?.includes(id))
+                // (list-required's own row is only searched: the row read is list-optional's, whose budget is liveRows[id].budget; a detail without a budget still lists a valid row)
+                .map(([id, pl]) => liveAd(id, { smartBidType: pl.smartBidType, budget: typeof pl.budget === 'string' ? pl.budget : '50000000', adOptType: pl.adOptType, adDeliveryType: pl.adDeliveryType }));
+            return liveAnswer(rows, { pageSize: body.page_size });
+        }
+        if (p === OPTIONAL_PATH) {
+            state.optionalBodies.push(body);
+            if (state.optionalBroken) { const out = state.optionalBroken(body); if (out !== undefined) return out; }
+            const rid = state.lastSearch;
+            const extra = state.liveRows?.[rid];
+            const rows = [];
+            if (extra !== undefined) {
+                const { aggregateCid, ...base } = liveAd(rid, { smartBidType: state.plans[rid].smartBidType });
+                void aggregateCid;
+                // a key the test sets to undefined is left out of the row altogether (liveAd's own value of it included)
+                const row = { ...base };
+                for (const [k, v] of Object.entries(extra)) { if (v === undefined) delete row[k]; else row[k] = v; }
+                // the 一键调速 entry comes with module 29 (AssistTaskROI2Raise) only
+                if (row.assistTaskInfoMap && !body.ListAdsModules.includes(29)) {
+                    const { 1: raise, ...rest } = row.assistTaskInfoMap;
+                    void raise;
+                    row.assistTaskInfoMap = rest;
+                }
+                rows.push(row);
+            }
+            return okBody({ adInfos: rows, adRoomInfoMap: Object.fromEntries(rows.map((r) => [r.id, roomEntry(1)])), moduleErrors: {} });
         }
         if (p === LIST_PATH) {
             state.rowReads.push(body);
@@ -128,8 +187,13 @@ export function boostPlatform(state) {
             if (state.write !== 'ignored') {
                 const now = Math.floor(Date.now() / 1000);
                 const id = String(2000000000000000000n + BigInt(state.nextTask++));
-                state.tasks[body.PrimaryAID] = taskEntry({ id, name: body.Name, budget: String(body.Budget), startTime: String(now), endTime: String(now + body.Duration) });
-                state.history[body.PrimaryAID] = [historyEntry({ StartTime: bj(now), EndTime: bj(now + body.Duration), Budget: body.Budget }), ...(state.history[body.PrimaryAID] ?? [])];
+                const live = body.MarGoal === 2 && state.liveEcho !== false;
+                state.tasks[body.PrimaryAID] = taskEntry({
+                    id, name: body.Name, budget: String(body.Budget), startTime: String(now), endTime: String(now + body.Duration), ...(live ? { externalAction: body.ExternalAction } : {}),
+                });
+                const entry = historyEntry({ StartTime: bj(now), EndTime: bj(now + body.Duration), Budget: body.Budget, ...(live ? { RaiseTarget: body.ExternalAction === 492 ? 2 : 1, ChildAdID: CHILD } : {}) });
+                if (body.MarGoal === 2 && state.liveEcho === false) delete entry.RaiseTarget;
+                state.history[body.PrimaryAID] = [entry, ...(state.history[body.PrimaryAID] ?? [])];
                 if (state.tamper) state.tasks[body.PrimaryAID] = state.tamper(state.tasks[body.PrimaryAID]);
                 if (state.historyTamper) state.history[body.PrimaryAID][0] = state.historyTamper(state.history[body.PrimaryAID][0]);
             }

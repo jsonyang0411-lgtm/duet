@@ -60,6 +60,7 @@ export const HELD = {
     'compass index-config': 'requires an explicit scene identity (the indicator drawer of the page names it; 18 scenes were captured)',
     'qianchuan report-download-fetch': 'writes a local file the operator names and needs a finished export task of the operator\'s own: it is exercised by the written acceptance of the export chain, not by the sampler',
     'qianchuan report-file-parse': 'a local command: it reads a file on disk and sends nothing, so there is no platform to sample',
+    'qianchuan heat-tasks': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
 };
 
 /** Why every write command is held back: found by its --execute option, so a newly registered write command needs no entry here. */

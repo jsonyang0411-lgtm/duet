@@ -21,7 +21,9 @@ import {
 const go = makeGo(cmd, 'plan-create-uni-live');
 const goRec = makeGoRecordingStderr(cmd, 'plan-create-uni-live');
 const writes = writesOf;
-const LIVE_READS = [`GET ${P.userInfo}`, `GET ${P.whitelist}`, `GET ${P.riskDefense}`, `GET ${P.awemeList}`];
+// Since the 推直播间 command reads what the page reads once it has the 抖音号 (create-reads-live.mjs), a run also asks get-suggested-budget and roi2-goal/batch-get-suggestion, in that order,
+// after the 抖音号 list: the list of reads a preview makes (and a run makes before the send) grew by these two.
+const LIVE_READS = [`GET ${P.userInfo}`, `GET ${P.whitelist}`, `GET ${P.riskDefense}`, `GET ${P.awemeList}`, `GET ${P.suggestedBudget}`, `POST ${P.roiSuggestion}`];
 const liveFlags = (over = {}) => {
     const merged = { '--aweme': AWEME, '--budget': '300.5', '--roi': '2.5', '--qcpx': 'off', ...over };
     return Object.entries(merged).flatMap(([k, v]) => (v === null ? [] : [k, v]));
@@ -158,7 +160,7 @@ test('defaultAigcLive: true, except a 合作达人 (3), a 合作达人-直播 (5
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-test('a preview READS (account facts, the 抖音号 list of 推直播间) and writes nothing: no create POST, platformWrites 0, exit 0, the request in the result with the account hidden everywhere', async () => {
+test('a preview READS (account facts, the 抖音号 list of 推直播间, the suggested budget and the ROI suggestion) and writes nothing: no create POST, platformWrites 0, exit 0, the request in the result with the account hidden everywhere', async () => {
     const r = await go(liveFlags(), fresh());
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(r.seen, LIVE_READS);

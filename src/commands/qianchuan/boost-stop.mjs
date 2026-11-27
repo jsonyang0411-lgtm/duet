@@ -27,8 +27,18 @@
 // the target is then ACCEPTED_UNVERIFIED — never VERIFIED_SUCCESS on a guess.
 //
 // The plan's kind is not tested: the finish dialog does not depend on it (module 117122 reads only the scene, the operation and the task), so a task that a 推直播间 plan's detail lists under scene 1 is finished
-// by the same request. Not covered: a live plan's 一键调速 that runs through its own tool (set-roi2-raise / set_roi2_budget_slow with interfereOptType Stop: index~31 @52973 — no detail field that shows it
-// was ever seen), pause / resume / delete of a task, HTTP (a write never goes over it).
+// by the same request. Read again 2026-11-25 in uni-pmc AS SERVED 2026-11-25 for a 推直播间 plan (citations of that build): the live row's 一键调速 cell offers the same 结束调控 (the cell reads
+// `assistTaskInfoMap["1"]` of the row, index~30.ab181971.js @39581), its dialog sends `{ [Finish]: Frozen }` with the task's id (index~28.12f9e809.js @33892) through module 203714
+// (index~160.c061ef5c.js @10315: `rcU({objects:[{objectID:e,type:1}],optType:t})`) — this command's body, unchanged. (That dialog toasts 「操作成功」 even when status_code is not 0 — the wrapper then
+// returns no msg; this command reads the status and the per-object flags itself.)
+// THE OLDER PATH, NOT SENT: a live row whose `interfereToolInfo.interfereToolStatusForShow` reads Raising 3 / Slowing 9 is shown by the 调控工具 container in an older 一键调速 panel instead of the
+// cell (index~31.e7b95d8e.js module 838100 @27343), and that panel stops it with POST /ad/api/pmc/agw/bff/uni-promotion/set-roi2-raise (Raising) or POST
+// /ad/ecom/marketing/api/v1/uni/prom/set_roi2_budget_slow (Slowing), body { adId: <PLAN id>, interfereOptType: 2 } (index~31 @31733; endpoints index~145.945322cf.js @9165, index~144.002a806f.js @5439).
+// Which of the two paths a live task created today gets is NOT known (no capture; the page supports both), this tool reads neither row field, and so it does NOT send that request: such a task is
+// ended in the page. What protects the live plan here is the corroboration above: a detail that lists no task is called "nothing to stop" only when the 起量任务 list shows no task whose window holds
+// the present moment (a running one BLOCKS the plan). Note that list is asked with InterfereType 1 (raise) only — no code of the page asks for a 一键控量 history (InterfereType 2), so a running
+// 一键控量 is seen by neither read: the result's note says so for a live plan.
+// Not covered: the older path above, a 一键控量 task, pause / resume / delete of a task, HTTP (a write never goes over it).
 
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
@@ -47,6 +57,13 @@ import { addSceneNotes } from './plan-state.mjs';
 
 export const NO_TASK = '(no boost task)';
 export const FINISHED = 'finished';
+/**
+ * What the result says of a 推直播间 plan (outcome.notes, preview and run alike): which of the two ways the page ends a live task this command takes, and what neither of its reads can see
+ * (header: THE OLDER PATH, NOT SENT).
+ */
+export const LIVE_STOP_NOTE = 'the plan is a 推直播间 plan: this command ends only a 一键起量 task that the plan\'s detail lists (the 结束调控 of the live 一键调速 cell: batch_update_operation optType 6 on the '
+    + 'task id). A row the plan table shows in its older 一键调速 panel (interfereToolInfo Raising / Slowing) is stopped by another request (set-roi2-raise / set_roi2_budget_slow on the plan id) '
+    + 'that this tool does not send — end it in the page; and a 一键控量 task is in neither read here (the 起量任务 list is asked for raise tasks only), so what this run says of "no task" is said of 一键起量 only';
 
 export const options = {
     id: { type: 'string' }, from: { type: 'string' },
@@ -55,7 +72,8 @@ export const options = {
 
 export const help = `dy qianchuan boost-stop — END the 一键起量 task of a 推商品 plan (结束调控) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-campaigns (全域推广 · 推商品); its task is the one its detail lists
+  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-campaigns (全域推广 · 推商品) or qianchuan uni-live-campaigns (推直播间);
+                       its task is the one its detail lists
   --from <task id>     (optional) the id of the task you expect the plan to have NOW (digits): a plan whose task is another one, or has none, is not written
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
@@ -70,8 +88,11 @@ the detail lists none: the two reads disagree, and the plan is BLOCKED (nothing 
 format was never seen, so the entry cannot be placed against the present moment) and when the list cannot be read at all: no corroboration, no "nothing to stop". A task whose own finish flag
 (operation.finish) reads false is WARNED of (stderr, "warnings", the preview's detail), not blocked: the platform decides. The read-back is the plan's detail again: finished = no task with that id is listed any more, or its finish is not
 offered (visible false) although it was offered before; an entry that says nothing about it leaves the target ACCEPTED_UNVERIFIED.
-The plan's kind is not tested (the finish dialog does not depend on it): a task that a 推直播间 plan's detail lists under scene 1 is finished the same way; a live plan's 一键调速 that runs through its own tool
-(set-roi2-raise / set_roi2_budget_slow) is another operation and is NOT covered.
+The plan's kind is not tested (the finish dialog does not depend on it): a task that a 推直播间 plan's detail lists under scene 1 is finished the same way — the 结束调控 of the live 一键调速 cell
+(page code as served 2026-11-25). NOT covered, and never sent: a live row that the plan table shows in its older 一键调速 panel (interfereToolInfo.interfereToolStatusForShow Raising 3 / Slowing 9)
+is stopped by another request (POST set-roi2-raise or set_roi2_budget_slow with { adId: <plan id>, interfereOptType: 2 }); which path a live task gets is not known and this tool reads neither row
+field — end it in the page. A live plan whose detail lists no task is still never called "nothing to stop" while its 起量任务 list shows a task running now (BLOCKED, as above); a 一键控量 task is in
+neither read (the list is asked for raise tasks only), so for a live plan "nothing to stop" speaks of 一键起量 only (the result's notes say so).
 A 乘方 plan (adlabScene 1) has the same 调控工具 column in its own table: the command runs as for a 全域 plan and says the scene (plan.adlabScene, plan.scene and one note).
 ${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
 
@@ -180,6 +201,7 @@ export async function run(opts, ctx) {
             restorable: false, maxTargets: 1,
         });
         addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; ${COMMAND_UNRUN} — this command promises no way back`);
+        if (before.state.kind === 'live') outcome.notes = [...(outcome.notes ?? []), LIVE_STOP_NOTE];
         const item = outcome.items[0];
         const wrote = outcome.platformWrites > 0;
         return finishWrite({

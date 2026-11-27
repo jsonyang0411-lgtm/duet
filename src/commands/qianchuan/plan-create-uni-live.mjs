@@ -3,14 +3,18 @@
 // AVAILABILITY (the four levels, stated as they are): (1) registered-ready and previewable — yes; (2) execution path implemented and verified OFFLINE against a fake
 // platform that answers only in shapes the page's code or a capture shows — yes; (3) real execution authorized — no; (4) really executed and independently read back —
 // no. EVIDENCE GRADE of the request: B (built from the page's own front-end code, cited in create-body-live.mjs), NOT A: no create request has been seen on the wire, and
-// four things the code does not settle are ASSUMED (create-body-live.mjs header: orderChannel Local, the URL trace { aavid }, the browser clock on Beijing time, no extra
-// whitelist field). A 推直播间 plan is created per 抖音号: the page refuses an account that already has one (its own rule, applied here).
+// three things the code does not settle are ASSUMED (create-body-live.mjs header: the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field); the
+// fourth, orderChannel Local, is CHECKED on the user/info answer since 2026-11-25 (create-reads-live.mjs liveOrderChannel: a session that entered from 百应 is blocked). For a
+// 合作达人-直播 抖音号 the body is UNVERIFIED on one more point (two empty block-material lists the page may add; create-reads-live.mjs header): the result and stderr say so loudly.
+// A 推直播间 plan is created per 抖音号: the page refuses an account that already has one (its own rule, applied here).
 //
 // WHAT IT DOES: one POST /ad/api/creation/v1/ad/create per run with the body the page's form engine merges (create-body-live.mjs), signed as the page signs a POST
 // (create-signing.mjs), query aavid + gfversion (the body itself carries no aavid on this page). It creates ONE plan; the platform starts it by its own rules: it spends the
 // budget, a real write with real cost. The plan name is the page's own (the page has no name field): "<YYYY-MM-DD>_直播全域投放_<HH:mm:ss>" of the run's clock.
-// Before it sends it reads what the page reads (create-reads.mjs): the account's A/B parameters and feature flags and the chosen 抖音号 (with the page's eligibility rule).
-// A page rule the plan breaks BLOCKS the target (FAILED, nothing sent, the page's words as the reason). After the send it reads the plan by the adId the answer names
+// Before it sends it reads what the page reads (create-reads.mjs): the account's A/B parameters and feature flags and the chosen 抖音号 (with the page's eligibility rule); and,
+// as checked against uni-creation as served 2026-11-25, the two reads whose answers make the page refuse a value (create-reads-live.mjs): the suggested budget (the platform's
+// budgetMin / budgetMax) and the ROI suggestion (the 净成交ROI cap roi2UpperBound). A page rule the plan breaks BLOCKS the target (FAILED, nothing sent, the page's words as the
+// reason); what the page only warns about is a warning (the result's `warnings` and stderr); a bound that was not read is said in the warnings, never passed over in silence. After the send it reads the plan by the adId the answer names
 // (ad-detail-plus) and compares what the platform holds with what was asked. Unlike 推商品 there is no lookup by name: the 推直播间 plan table's own list request has not
 // been captured, so a create whose answer names no adId stays INDETERMINATE and the operator looks at the plan table.
 //
@@ -34,7 +38,11 @@ import {
 } from './create-body-live.mjs';
 import { readPlanFile } from './create-plan-file.mjs';
 import { PATHS, readAccountFacts, readAwemeRow, readCreatedPlan, readSubmitGates } from './create-reads.mjs';
+import {
+    buyinBlockReason, cooperatorLiveWarning, liveBudgetCheck, liveDeaDefault, liveOrderChannel, liveRoiCheck, readLiveRoiSuggestion, readLiveSuggestedBudget,
+} from './create-reads-live.mjs';
 import { buildSignedPost } from './create-signing.mjs';
+import { SUGGESTION_PATH } from './create-shop-roi.mjs';
 import { PAUSE_HELP, PAUSE_OPTIONS, PAUSE_OPTION_HELP, makePauseAfterCreate, pauseRequested } from './pause-after-create.mjs';
 import { createdIds, parseCreateAnswer } from './plan-create-uni-product.mjs';
 
@@ -57,9 +65,11 @@ use qianchuan plan-switch --to off (a pause). qianchuan plan-delete supports pro
 
   --aweme <id>         the 抖音号 whose live room is promoted (its user id: the "userId" of qianchuan aweme-accounts --goal live; required). One plan per 抖音号: the page refuses
                        an account that already has a 直播全域投放 (or a 直播乘方) plan, and so does this command
-  --budget <yuan>      日预算 in yuan (required; 300 ~ 999999999.99 for 控成本; at most two decimals; the platform may hold a tighter range for the account)
+  --budget <yuan>      日预算 in yuan (required; 300 ~ 999999999.99 for 控成本; at most two decimals). The platform may hold a tighter range for the account: the page reads it
+                       (get-suggested-budget, below) and so does this command — outside it BLOCKS, below the suggested budget is only a warning
   --roi <n>            净成交ROI目标 (required; 0.01 ~ 10000, at most two decimals; the ROI type sent is 净成交ROI (${EXTERNAL_ACTION_PURE_PAY_ROI}), as the page's default does — this is not the 整体支付ROI目标,
-                       a different goal that this command does not offer)
+                       a different goal that this command does not offer). The platform may cap it for the 抖音号 (roi2UpperBound of roi2-goal/batch-get-suggestion, below):
+                       above the cap BLOCKS, above the 净成交ROI suggestion is only a warning
   --start / --end      投放时间 "YYYY-MM-DD" or "YYYY-MM-DD HH:mm" in Beijing time; both or neither (neither = a long-running plan from now). A date alone is the day as the page's
                        date picker stores it: a start is 00:00:00 and an END IS 23:59:59 of that day (--end 2026-10-07 runs through the 7th); a time is used as given (the picker has no
                        time field, so the platform decides what it does with one). The latest end day is 2038-01-01
@@ -74,10 +84,31 @@ budget mode per day, materials = the 直播间 (plus 智能优选 on an account 
 room alone: "合作达人-直播仅支持选择投放直播间画面"), no self-selected material, the 抖音主页 visibility default.
 An account that has the 千川星选素材 block on this page (whitelist inFrozenStarWhiteList) is blocked: its fields are not modelled here. Not offered: 放量投放, 综合营销ROI, self-selected
 materials, 转投 / 复制. What publishing does to other objects (the page's own dialog; the result's platformEffects repeats it): the 抖音号's standard live plans are paused (resumable) and
-its 小店随心推 live orders are ended (they cannot be resumed); running with --execute is the confirmation the page asks for. Reads before the send (a preview makes them too): account
-facts (user/info, get-whitelist) and the 抖音号 list. The request is printed in the result ("request",
+its 小店随心推 live orders are ended (they cannot be resumed); running with --execute is the confirmation the page asks for. The request is printed in the result ("request",
 digit runs masked by the write base) and as "bodyPreview" (only the account is hidden).
-Evidence: grade B — the request is what the page's code builds (create-body-live.mjs cites it and lists four assumptions); it has not been seen on the wire. Availability: previewable,
+
+What is read before the write (a preview makes the same reads and writes nothing), in this order: user/info and get-whitelist (the account's facts), get-account-risk-defense
+(order_create), the 抖音号 list (get-aweme-list-v2, marGoal 2), then the two reads the page makes once it has the 抖音号 (uni-creation as served 2026-11-25):
+  GET ${PATHS.suggestedBudget}   awemeId, smartBidType 0, marGoal 2, externalAction 169, deepExternalAction (576 on an account with the
+                       whitelist flag uni_net_roi_nobid_adv, else 326), with aavid and gfversion
+  POST ${SUGGESTION_PATH}   { getSuggestedRoiGoalInputs: [ { marGoal 2, authorId <the 抖音号>, deepExternalAction 326, adId 0 },
+                       { …, deepExternalAction 576, adId 0 } ] }, signed, aavid and gfversion in the query (not asked for an account with the 千川星选素材 block, which is blocked)
+and with --execute the risk decision once more right before the create. Neither suggestion read changes the request; their answers decide, as the page's validators do, whether
+it may be sent. The suggestions and bounds are in the result (reads.budgetSuggestion, reads.roiSuggestion), in a preview too.
+BLOCKED (FAILED, nothing sent, the page's words): a goal above the 净成交ROI roi2UpperBound ("支持范围：0.01 ~ <cap>，最多两位小数"); a budget outside the platform's
+budgetMin ~ budgetMax ("预算不少于<min>元，不超过<max>元，请正确输入"); a session that entered from 百应 (user/info userInfo.enterFrom or loginFrom "buyin": the page would send
+another orderChannel, which this command does not model — otherwise reads.orderChannel says the channel 1 it sends was checked).
+A WARNING only (the page lets the plan be published; the result's "warnings" and stderr, in a preview too): a goal above the 净成交ROI suggestion ("超过建议值<s>，可能会带来
+净成交金额下降"; the page may word it with an estimated drop after one more read that this command does not make), a budget below the suggested budget ("预算偏低，…").
+NOT READ: a suggestion read the platform refuses, or an answer without the entry or the bound, is not a block — the page then holds only its own range (0.01 ~ 10000,
+300 ~ 999999999.99), and so does this command — but the warnings say that the bound was NOT read. An answer of another shape stops the run (SCHEMA_MISMATCH, nothing sent),
+a wall stops it at exit 76 and a lost login at 77.
+A 合作达人-直播 抖音号 (authTypes contains 5) gets a LOUD WARNING: the request for it is UNVERIFIED on one point — the page may also send
+proceduralCreative.blockVideoMaterial: [] and blockImageMaterials: [] (a reaction whose timing the code does not settle); this command does not send them. Compare the body with
+the page's own blocked request before the first real run of such an account.
+
+Evidence: grade B — the request is what the page's code builds (create-body-live.mjs cites it and lists three assumptions; orderChannel is checked on user/info); it has not been
+seen on the wire, nor has either suggestion read. Availability: previewable,
 execution path verified offline against a fake platform; not really executed. The write is sent once and never retried; --transport http is refused (writes go over the page).
 A create whose answer names no adId is INDETERMINATE (look at the plan table before creating again). Restore: none — see the way back above.
 ${PAUSE_HELP}`;
@@ -159,8 +190,22 @@ export function platformEffects() {
 export function evidenceOf() {
     return {
         grade: 'B',
-        basis: 'the body is what the page\'s own form engine merges from its transformers (create-body-live.mjs cites each); no create request has been captured on the wire; four things the code does not settle are assumed (orderChannel Local, the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field)',
+        basis: 'the body is what the page\'s own form engine merges from its transformers (create-body-live.mjs cites each); no create request has been captured on the wire; three things the code does not settle are assumed (the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field), and orderChannel Local is checked on user/info (a session that entered from 百应 is blocked)',
     };
+}
+
+const NOT_ASKED_NO_AWEME = 'the 抖音号 was not found: the page asks only once the 抖音号 has a userId';
+const NOT_ASKED_STAR = 'the account has the 千川星选素材 block (blocked): its page asks with a third, 综合营销 input (成本优化范围 OVERALL) that this command does not model';
+
+/**
+ * A suggestion read as the result shows it (create-reads-live.mjs): what the platform answered and the range the page holds with it, with the page's verdict on this run's value
+ * (`check.verdict`: ok, warning or blocked; the words are in `blocked` and `warnings`). A read that was not made says why.
+ */
+export function suggestionView(read, check, whyNotAsked) {
+    if (read === null) return { asked: false, why: whyNotAsked };
+    const { budgetMinText, ...answered } = read;
+    const { blocked, warning, unread, ...limits } = check;
+    return { asked: true, ...answered, check: limits };
 }
 
 export async function run(opts, ctx) {
@@ -174,9 +219,22 @@ export async function run(opts, ctx) {
     try {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
-        const facts = await readAccountFacts(t, account);
+        const startUp = {}; // the two start-up answers as read (user/info, get-whitelist): the order channel and the DEA flag are read from them, nothing is asked twice
+        const facts = await readAccountFacts(t, account, startUp);
+        const channel = liveOrderChannel(startUp.info);
         const gates = await readSubmitGates(t, account, { page: 'live', facts });
         const { row: awemeRow, complete: awemeListComplete } = await readAwemeRow(t, account, req.aweme, { goal: 'live' });
+        // The two reads the page makes once the 抖音号 has a userId (create-reads-live.mjs), in the page's order: the budget field's reaction asks at once, the ROI field's after its
+        // 300 ms debounce. Neither changes the body; their answers decide, as the page's validators do, whether the goal and the budget may be sent.
+        let budgetRead = null;
+        if (awemeRow !== null) {
+            const deepExternalAction = liveDeaDefault(startUp.white); // the DEA field's create default, which the page's budget read carries
+            budgetRead = { deepExternalAction, ...await readLiveSuggestedBudget(t, account, { userId: awemeRow.userId, deepExternalAction }) };
+        }
+        // an account with the 千川星选素材 block is blocked below: its page asks with a third, 综合营销 input (成本优化范围 OVERALL) that this command does not model
+        const roiRead = awemeRow === null || facts.inFrozenStarWhiteList ? null : await readLiveRoiSuggestion(t, account, awemeRow.userId);
+        const roiCheck = roiRead === null ? null : liveRoiCheck(req.roi, roiRead);
+        const budgetCheck = budgetRead === null ? null : liveBudgetCheck(req.budget.units, budgetRead);
 
         // The page's own rules; a rule the plan breaks blocks the target.
         const blocked = [];
@@ -186,6 +244,15 @@ export async function run(opts, ctx) {
             if (why) blocked.push(`抖音号校验失败：${why}`);
         }
         if (facts.inFrozenStarWhiteList) blocked.push('这个账户的直播全域创建页带有「千川星选素材」区块（白名单 inFrozenStarWhiteList），它的字段本工具没有建模，不发页面不会发的请求');
+        if (channel.fromBuyin.length > 0) blocked.push(buyinBlockReason(channel));
+        if (roiCheck?.blocked) {
+            blocked.push(`ROI目标校验失败：${roiCheck.blocked}（${roiCheck.boundFromPlatform ? '上限是平台给这个抖音号的净成交ROI roi2UpperBound，roi2-goal/batch-get-suggestion' : '页面自己的范围'}）`);
+        }
+        if (budgetCheck?.blocked) {
+            blocked.push(`日预算校验失败：${budgetCheck.blocked}（${budgetCheck.minFromPlatform || budgetCheck.maxFromPlatform ? '范围是平台的 budgetMin / budgetMax，get-suggested-budget' : '页面自己的范围'}）`);
+        }
+        // What the page only warns about, what could not be read, and the point of the body that is not verified for this 抖音号: in the result and on stderr, in a preview too.
+        const warnings = [roiCheck?.warning, roiCheck?.unread, budgetCheck?.warning, budgetCheck?.unread, cooperatorLiveWarning(awemeRow?.authTypes)].filter((w) => typeof w === 'string');
 
         const name = liveOrderName(Date.now());
         const aigc = req.aigc === 'off' ? false : (awemeRow === null ? null : defaultAigcLive({ authTypes: awemeRow.authTypes, highestAuthType: awemeRow.highestAuthType }));
@@ -213,6 +280,7 @@ export async function run(opts, ctx) {
         // What a reader of stderr needs BEFORE the create is sent, not after the effects have happened: what the request rests on, and what publishing does to other objects (the
         // page's confirmation this run's --execute stands for).
         if (evidence) ctx.note?.(`note: evidence grade ${evidence.grade} for this request (${evidence.basis}).`);
+        for (const w of warnings) ctx.note?.(`note: ${w}`);
         if (opts.execute && body !== null && blocked.length === 0) ctx.note?.(`note: ${platformEffects()[0]}`);
         if (pause !== null && body !== null && blocked.length === 0) pause.announce();
         const sendCreate = () => sendWrite(t, site, buildSignedPost(account, PATHS.create, body));
@@ -239,8 +307,13 @@ export async function run(opts, ctx) {
                 plan: { name, aweme: req.aweme, bid: 'custom', budgetYuan: req.budget.yuan, budgetUnits: req.budget.units, roi: req.roi, schedule: req.schedule, qcpx: req.qcpx, aigc: { requested: req.aigc, sent: aigc }, note: req.note },
                 created: created.adId === null && created.orderId === null && created.orderIdUnreadable !== true ? null
                     : { adId: created.adId, orderId: created.orderId, ...(created.orderIdUnreadable === true ? { orderIdUnreadable: true } : {}) },
-                reads: { accountFacts: facts, submitGates: gates, awemeFound: awemeRow !== null, ...(awemeRow === null ? { awemeListComplete } : {}) },
-                evidence, bodyPreview: shown, blocked, platformEffects: platformEffects(),
+                reads: {
+                    accountFacts: facts, submitGates: gates, awemeFound: awemeRow !== null, ...(awemeRow === null ? { awemeListComplete } : {}),
+                    orderChannel: { sent: channel.sent, pageSends: channel.pageSends, checked: true, fromBuyin: channel.fromBuyin },
+                    budgetSuggestion: suggestionView(budgetRead, budgetCheck, awemeRow === null ? NOT_ASKED_NO_AWEME : null),
+                    roiSuggestion: suggestionView(roiRead, roiCheck, awemeRow === null ? NOT_ASKED_NO_AWEME : NOT_ASKED_STAR),
+                },
+                warnings, evidence, bodyPreview: shown, blocked, platformEffects: platformEffects(),
                 wayBack: created.adId === null ? null : {
                     pause: `qianchuan plan-switch --id ${created.adId} --to off`,
                     delete: null,

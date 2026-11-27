@@ -15,7 +15,8 @@
 //  - 商品自选 form (推商品): ValidatorForUniPromProduct (index~103 @58885) takes `getSuggestedRoiGoalOutputs[0]` of a request for the products (input below) and, for the deep conversion goal 净成交ROI
 //    (576), makes the same message an ERROR when `whiteListMap.dualCommissionCreationDeliveryLogic` is true and `roi2UpperBound` is set and the goal is above it. That is productRoiCapProblem below;
 //    plan-create-uni-product.mjs does not call it yet (a shared-change request in the handoff carries the patch).
-//  - 推直播间 form: its range rule takes `roi2UpperBound || 10000` as the maximum for a live goal (module 28184 `f`, marGoal LivePromGoods); not modelled here (qc-live's command).
+//  - 推直播间 form: its range rule takes `roi2UpperBound || 10000` as the maximum for a live goal (module 28184 `f`, marGoal LivePromGoods); not modelled here: create-reads-live.mjs
+//    reads the live page's two-input suggestion and applies that rule (uni-creation as served 2026-11-25: module 28184 `y`, index~107.78a35031.js @19298).
 //  - whole-shop form of the 全域 generation (ValidatorForUniPromShop, index~103 @62498): the reaction that feeds it (SuggestRoi2GoalForUniPromShop, @32722) puts only ecpRoi2Goal, pureEcpRoi2Goal and
 //    pureOrderPayRate into suggestInfo — no roi2UpperBound — so that form has NO cap error: the fixed 0.01 ~ 10000 range only.
 
