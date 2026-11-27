@@ -3447,6 +3447,27 @@ def card_waybill_line(job: dict) -> str:
     return CARD_WAYBILL_LINE if any(isinstance(t, str) and CARD_WAYBILL_MARK in t for t in _told_texts(job)) else ""
 
 
+# 聊天记录里的图还没到这台电脑上 (2026-11-27): the bot writes 「（聊天记录里第 N 条的图这台电脑上还没有，读不了）」 after a
+# forwarded 聊天记录 whose picture is not on its PC yet (src/prm/picture_text.py RECORD_ABSENT; WeChat downloads a
+# record's pictures only when somebody opens that record in WeChat on the PC).  Real case (2026-11-27): the draft asked her
+# side to post those pictures again.  The owner's standing rule: never ask a creator (or her side) to re-shoot, re-send or
+# send clearer pictures.  RECORD_ABSENT_MARK: the end of the bot's RECORD_ABSENT (a test keeps them in step).
+RECORD_ABSENT_MARK = "这台电脑上还没有，读不了"
+RECORD_ABSENT_LINE = (
+    "「（聊天记录里第 N 条的图这台电脑上还没有，读不了）」是转发的聊天记录里的图还没下载到机器人那台电脑上"
+    "（微信只在有人在那台电脑的微信里点开这份聊天记录时才下载里面的图），不是她没发、也不是图有问题：不要请她、她那边的人或者老板"
+    "重发、补发、再截这些图，也不要说图看不到；回复照别的内容写，要看这些图才能定的事先不说定，needs_attention 设为 true，"
+    "reason 写「聊天记录里有图还没下载到机器人那台电脑上：请在那台电脑的微信里点开这份聊天记录看图（点开才会下载），不用请她重发」。")
+
+
+def record_absent_line(job: dict) -> str:
+    """The prompt's rule for a forwarded 聊天记录's pictures not on the bot's PC yet (RECORD_ABSENT_LINE: never ask anyone
+    to send them again, flag it, tell the operator to open the record in WeChat on that PC), when the job's text or the
+    part of its context the prompt tells holds RECORD_ABSENT_MARK (``_told_texts``).  "" for every other job (the
+    prompt as before)."""
+    return RECORD_ABSENT_LINE if any(isinstance(t, str) and RECORD_ABSENT_MARK in t for t in _told_texts(job)) else ""
+
+
 # 老板私聊转来的聊天记录也算前提 (the bot's PRM_BOSS_PREMISE, 2026-11-23): her platform accounts named in the 聊天记录 a boss
 # forwarded to us (typed in it, or read off a picture in it) are kept on her deal, and every draft job of hers carries
 # them (``meta.premise_accounts``: [{"kind": "xhs" | "douyin" | "uid", "no", "source": "text" | "picture"}], only the
@@ -3556,8 +3577,10 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
     is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
     one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before), the waybills it read
-    off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise).  Her platform
-    accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come right after that, before
+    off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise), a forwarded
+    聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
+    likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
+    right after that, before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before)."""
@@ -3656,6 +3679,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     waybill = card_waybill_line(job)                     # (the bot's PRM_CARD_WAYBILL: 「（卡片上的运单号：…）」 in the job)
     if waybill:
         lines.append(waybill)
+    absent = record_absent_line(job)                     # (a record's picture not on the bot's PC: never ask for it)
+    if absent:
+        lines.append(absent)
     named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
     if named:
         lines.append(named)
