@@ -426,7 +426,7 @@ def look(backend, card: dict, reader, now: float, read_words: bool) -> tuple:
     folders = backend._peek_attach_folders(card["chat"])
     months = months_of(at, now)
     budget = [SCAN_FILES_MAX]
-    named, near = [], {}
+    named, near, near_files = [], {}, []
     for folder, path, stat in walk(folders, months, budget):
         stem, end = _end(path.stem.lower())
         if stem in names:
@@ -434,6 +434,7 @@ def look(backend, card: dict, reader, now: float, read_words: bool) -> tuple:
         if abs(stat.st_mtime - at) <= NEAR_SEC:
             key = f"{folder_shape(path.parent.relative_to(folder), at)} {end or 'plain'}{path.suffix.lower()}"
             near.setdefault(key, []).append(stat.st_size)
+            near_files.append((key, path, stat))
     named.sort(key=lambda n: (n[0], str(n[2])))
     lines.append("  files named by them: " + ("; ".join(
         f"{folder_shape(p.parent.relative_to(f), at)} {end_word(rank)}{p.suffix.lower()} {s.st_size} B "
@@ -462,6 +463,7 @@ def look(backend, card: dict, reader, now: float, read_words: bool) -> tuple:
     if not picture:
         lines.append("  picture: " + ("none decoded of " + str(len(candidates)) if candidates else "no file proven to be it"))
         facts["found"] = "none" if not candidates else facts["found"] or candidates[0][0].split(",")[0]
+    lines += near_checks(near_files, attach, at, reader, read_words, facts)
     if not picture:
         lines.append("  ocr: not run (no picture)")
     elif not read_words:
@@ -481,6 +483,84 @@ def look(backend, card: dict, reader, now: float, read_words: bool) -> tuple:
                      + (", ".join(mask(g) for g in got[:LISTED_MAX]) if got else "none")
                      + (f" ({result.error})" if result.error else ""))
     return lines, facts
+
+
+NEAR_CHECKED_MAX = 4                 # (2026-11-27, second run) files written near a card that are decoded and compared
+
+
+def near_checks(near_files, attach, at: float, reader, read_words: bool, facts: dict) -> list:
+    """Second run (2026-11-27: the first found no file proven by name, and one ``Img/<name>_t.dat`` of the chat written
+    within NEAR_SEC of the card): for each such file (NEAR_CHECKED_MAX at most, the closest in time first) whether it
+    can be proven to be the card's picture by what it IS: decoded, is its md5 the XML's ``cdnthumbmd5``; is its size the
+    XML's ``cdnthumblength`` (+ 0 or + 31, the V2 .dat's overhead seen for a record's thumbnails); are its pixels the
+    XML's ``cdnthumbwidth`` x ``cdnthumbheight``; and what Windows' recognizer finds on it (a waybill, masked).  Shapes,
+    sizes and yes / no only.  ``facts`` gets ``near_md5`` / ``near_size`` / ``near_ocr`` (counts)."""
+    import hashlib
+    from src.wechat import media
+
+    def tag(name: str) -> str:
+        return str(attach.findtext(name) or "").strip() if attach is not None else ""
+
+    want_md5 = tag("cdnthumbmd5").lower()
+    try:
+        want_len = int(tag("cdnthumblength") or 0)
+    except ValueError:
+        want_len = 0
+    want_dims = (tag("cdnthumbwidth"), tag("cdnthumbheight"))
+    out = [f"  XML thumbnail: md5 {'there' if want_md5 else 'none'}, length {want_len or 'none'}, "
+           f"pixels {'x'.join(want_dims) if all(want_dims) else 'none'}"]
+    facts.update(near_md5=0, near_size=0, near_ocr=0, near_decoded=0)
+    ordered = sorted(near_files, key=lambda f: abs(f[2].st_mtime - at))[:NEAR_CHECKED_MAX]
+    for key, path, stat in ordered:
+        said = [f"  near file {key} {stat.st_size} B ({'+' if stat.st_mtime >= at else '-'}"
+                f"{abs(int(stat.st_mtime - at))} s)"]
+        extra = stat.st_size - want_len if want_len else None
+        size_ok = extra in (0, 31)
+        said.append("size = XML length" + (f" + {extra}" if extra else "") + (" (match)" if size_ok else "")
+                    if extra is not None else "size: no XML length")
+        facts["near_size"] += 1 if size_ok else 0
+        try:
+            picture = media.readable_image(str(path), cache_dir=media.CACHE_DIR, max_bytes=PICTURE_MAX_BYTES)
+        except Exception as e:                            # noqa: BLE001 - only reported
+            picture, why = None, type(e).__name__
+        else:
+            why = "not decoded"
+        if not picture:
+            said.append(why)
+            out.append("; ".join(said))
+            continue
+        facts["near_decoded"] += 1
+        try:
+            with open(picture, "rb") as f:
+                digest = hashlib.md5(f.read()).hexdigest()
+        except OSError:
+            digest = ""
+        md5_ok = bool(want_md5) and digest == want_md5
+        facts["near_md5"] += 1 if md5_ok else 0
+        said.append(f"decoded {picture_facts(picture)}; md5 = XML md5: {'yes' if md5_ok else 'no'}")
+        try:
+            from PIL import Image
+            with Image.open(picture) as img:
+                dims_ok = all(want_dims) and (str(img.size[0]), str(img.size[1])) == want_dims
+        except Exception:                                 # noqa: BLE001 - only reported
+            dims_ok = False
+        said.append(f"pixels = XML's: {'yes' if dims_ok else 'no'}")
+        if not read_words:
+            said.append("ocr: not run (--no-ocr)")
+        elif reader is None or not getattr(reader, "available", False):
+            said.append("ocr: not run (no Windows.Media.Ocr)")
+        else:
+            result = reader.attempt(picture, cached=False)
+            text = result.text or ""
+            got = waybills(text, params=False)
+            facts["near_ocr"] += 1 if got else 0
+            courier_seen = any(w.upper() in text.upper() for w in COURIER_WORDS)
+            said.append(f"ocr: {result.how}, {len(text)} character(s), courier words {'yes' if courier_seen else 'no'}, "
+                        "waybill: " + (", ".join(mask(g) for g in got[:LISTED_MAX]) if got else "none"))
+        out.append("; ".join(said))
+    if not ordered:
+        out.append("  near files checked: none")
+    return out
 
 
 def end_word(rank: int) -> str:
@@ -543,6 +623,9 @@ def summary(all_facts: list) -> list:
         f"{sum(1 for f in courier if not f['xml'] and not f['ocr'])})",
         "its picture: " + ", ".join(f"{k} {v}" for k, v in sorted(found.items())) + f"; decoded "
         f"{sum(1 for f in all_facts if f['decoded'])} of {len(all_facts)}",
+        f"files written near a card: decoded {sum(f.get('near_decoded', 0) for f in all_facts)}, md5 = the XML's "
+        f"{sum(f.get('near_md5', 0) for f in all_facts)}, size = the XML's length (+0 / +31) "
+        f"{sum(f.get('near_size', 0) for f in all_facts)}, a waybill read on it {sum(f.get('near_ocr', 0) for f in all_facts)}",
     ]
 
 

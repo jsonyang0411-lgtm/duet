@@ -117,10 +117,15 @@ def test_the_probe_prints_shapes_per_card_and_where_the_waybills_were(pc, tmp_pa
     assert any(line.startswith("  picture: decoded (packed, _t): jpeg 600x480") for line in said)
     assert any(line.startswith("  ocr: ok in ") and line.endswith("courier words yes, waybill: YT…0987") for line in said)
     assert "  ocr: not run (no picture)" in said
-    assert said[-3:] == [
+    assert said[-4:-1] == [
         "summary: 4 card(s) (33: 3, 5: 1); a waybill in the XML: 1; only on the picture: 1; nowhere: 2",
         "courier cards: 2 (in the XML: 1, only on the picture: 1, nowhere: 0)",
         "its picture: none 3, packed 1; decoded 1 of 4"]
+    # (second run, 2026-11-27: the packed-named file is also written 2 s after its card: checked as a near file too)
+    assert said[-1].startswith("files written near a card: decoded 1, md5 = the XML's 0, ")
+    assert said[-1].endswith("a waybill read on it 1")
+    assert any(line.startswith("  near file m0/Img _t.dat ") and "md5 = XML md5: no" in line
+               and line.endswith("waybill: YT…0987") for line in said)
     for secret in [WAYBILL, WAYBILL2, OTHER, PHONE, TITLE, "新品测评", "春季新品", "某某商城", "顺丰速运+", "小美", pc.her,
                    pc.group, name, str(tmp_path), "example.com", "waerrpage?appid"]:
         assert secret not in out, secret
@@ -131,7 +136,7 @@ def test_the_probe_without_ocr_or_a_recognizer_and_by_kind_of_chat(pc):
     probe = probe_module()
     said = []
     assert probe.run(pc.backend(), kind="group", say=said.append, now=pc.now) == 0
-    assert said[0].endswith(": 0 found") and said[-3].startswith("summary: 0 card(s)")
+    assert said[0].endswith(": 0 found") and said[-4].startswith("summary: 0 card(s)")
     said.clear()
     assert probe.run(pc.backend(), say=said.append, now=pc.now, read_words=False) == 0
     assert "  ocr: not run (no picture)" in said                                  # (nothing named it: no file)
@@ -237,5 +242,35 @@ def test_the_probe_runs_on_the_code_the_pc_has_c0376f6(tmp_path):
     lines = run.stdout.splitlines()
     assert lines[0].endswith(": 1 found") and "[1] kind 33 (mini program), private chat, 1 min old" in lines
     assert any(line.startswith("  picture: decoded (packed, _t): jpeg 640x512") for line in lines)
-    assert lines[-3] == "summary: 1 card(s) (33: 1); a waybill in the XML: 0; only on the picture: 1; nowhere: 0"
+    assert lines[-4] == "summary: 1 card(s) (33: 1); a waybill in the XML: 0; only on the picture: 1; nowhere: 0"
+    assert lines[-1].startswith("files written near a card: decoded 1, ")      # (the second run's checks run there too)
     assert WAYBILL not in run.stdout and name not in run.stdout and str(tmp_path) not in run.stdout
+
+
+def test_the_second_run_proves_a_near_file_by_the_md5_its_card_gives(pc, tmp_path):
+    """2026-11-27, the PC's first run: no file named by the card (its packed_info_data names none, no file is named by
+    its thumbnail md5), one ``Img/<name>_t.dat`` of the chat written 2 s after it.  The second run decodes such a file and
+    says whether its md5 is the XML's ``cdnthumbmd5`` (and its size, pixels, the waybill on it): shapes and yes / no."""
+    from test_chat_peek_records import put
+
+    t = pc.now
+    picture = jpeg((30, 40, 50), (720, 576))
+    xml = card_xml().replace("</appattach>",
+                             f"<cdnthumbmd5>{hashlib.md5(picture).hexdigest()}</cdnthumbmd5></appattach>")
+    pc.db.say(pc.her, pc.her, xml, t - 600, local_type=49)
+    other = hashlib.md5(b"some file of the chat").hexdigest()
+    put(tmp_path, pc.her, "{m}/Img", f"{other}_t.dat", xor(picture), t - 598)
+    probe = probe_module()
+    said = []
+    assert probe.run(pc.backend(), reader=P.PictureText(Ocr(["待上门", f"运单号 {WAYBILL}"])), say=said.append,
+                     now=t) == 0
+    out = "\n".join(said)
+    assert "  files named by them: none" in said and "  picture: no file proven to be it" in said
+    assert "  XML thumbnail: md5 there, length 21234, pixels 720x576" in said
+    near = [line for line in said if line.startswith("  near file m0/Img _t.dat ")]
+    assert len(near) == 1 and "(+2 s)" in near[0] and "md5 = XML md5: yes" in near[0]
+    assert "pixels = XML's: yes" in near[0] and near[0].endswith("waybill: SF…0123")
+    assert said[-1].startswith("files written near a card: decoded 1, md5 = the XML's 1, ")
+    assert said[-1].endswith("a waybill read on it 1")
+    for secret in [WAYBILL, other, pc.her, str(tmp_path), hashlib.md5(picture).hexdigest()]:
+        assert secret not in out, secret
