@@ -3399,11 +3399,10 @@ PICTURE_TEXT_LINE = (
     "没有这一句的图照旧当作看不到。")
 
 
-def picture_text_line(job: dict) -> str:
-    """The prompt's rule for the words the bot read off pictures (PICTURE_TEXT_LINE), when the job's text or the part
-    of its context the prompt tells holds PICTURE_TEXT_MARK: her lines recorded while a person had the chat
+def _told_texts(job: dict) -> list:
+    """The job's text and the parts of its context the prompt tells: her lines recorded while a person had the chat
     (``meta.history``), a group job's lines of the others (``meta.group.lines``), a private job's lines of her 三方群
-    (``meta.three_party_chat``).  "" for every other job (the prompt as before)."""
+    (``meta.three_party_chat``)."""
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     texts = [job.get("text")]
     history = meta.get("history")
@@ -3414,7 +3413,38 @@ def picture_text_line(job: dict) -> str:
     else:
         told = meta.get("three_party_chat")
     texts += [item.get("text") for item in told if isinstance(item, dict)] if isinstance(told, list) else []
-    return PICTURE_TEXT_LINE if any(isinstance(t, str) and PICTURE_TEXT_MARK in t for t in texts) else ""
+    return texts
+
+
+def picture_text_line(job: dict) -> str:
+    """The prompt's rule for the words the bot read off pictures (PICTURE_TEXT_LINE), when the job's text or the part
+    of its context the prompt tells holds PICTURE_TEXT_MARK (``_told_texts``).  "" for every other job (the prompt as
+    before)."""
+    return PICTURE_TEXT_LINE if any(isinstance(t, str) and PICTURE_TEXT_MARK in t for t in _told_texts(job)) else ""
+
+
+# 卡片上的运单号 (the bot's PRM_CARD_WAYBILL on Windows, 2026-11-27): the line of a link or mini program card says the waybills
+# the bot found on it, 「[小程序·顺丰速运+] 您的好友分享了一条快递信息（卡片上的运单号：SF…）」 (out of the card's XML, or read off
+# its picture: then 「（卡片上的字：…）」 follows), or 「（卡片上的运单号：没读到）」 for a courier's card it found none on.  Real case
+# (2026-11-26): she shared the courier's card after we asked for the waybill of her samples sent back, and the draft asked
+# her for it again.  CARD_WAYBILL_MARK: the bot's src/prm/card_waybill.py MARK (a test keeps them in step).
+CARD_WAYBILL_MARK = "卡片上的运单号："
+CARD_WAYBILL_LINE = (
+    "「（卡片上的运单号：…）」是机器人从她（或她那边的人）分享的快递小程序卡片上读出来的运单号（卡片自己的数据里的，"
+    "或者从卡片的图上认出来的）：这就是她发来的运单号。不要再请她发、补发或者核对运单号，也不要说没看到单号"
+    "（「图里的字」那条说的复述核对不用于它）；她把样品寄回给我们时，照 jst.return_order 的规则把它照抄进 waybills"
+    "（几个就写几个），reply_draft 照 kb/ 写（一般就是「收到」），不用复述单号；同一行有「（卡片上的字：…）」时，"
+    "单号是从卡片的图上认出来的，可能认错一两个字：note 里写一句「单号是从快递卡片的图上认出来的，批准前请对一下卡片」。"
+    "写着「（卡片上的运单号：没读到）」的是机器人没读出单号的快递卡片：也不要请她再发；她寄回样品时不填 jst.return_order，"
+    "回复照样只说收到，needs_attention 设为 true，reason 写「她分享了快递卡片，机器人没读出运单号：请在微信里打开卡片看单号，"
+    "到聚水潭「退样管理」手动建退样单」。")
+
+
+def card_waybill_line(job: dict) -> str:
+    """The prompt's rule for the waybills the bot read off a courier card (CARD_WAYBILL_LINE), when the job's text or the
+    part of its context the prompt tells holds CARD_WAYBILL_MARK (``_told_texts``).  "" for every other job (the
+    prompt as before)."""
+    return CARD_WAYBILL_LINE if any(isinstance(t, str) and CARD_WAYBILL_MARK in t for t in _told_texts(job)) else ""
 
 
 # 老板私聊转来的聊天记录也算前提 (the bot's PRM_BOSS_PREMISE, 2026-11-23): her platform accounts named in the 聊天记录 a boss
@@ -3525,7 +3555,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     invite background and a group's context, before the record of a takeover and her message.  An operator's line by
     hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
     is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
-    one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before).  Her platform
+    one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before), the waybills it read
+    off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise).  Her platform
     accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come right after that, before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
@@ -3622,6 +3653,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     read = picture_text_line(job)                        # (the bot's PRM_PICTURE_TEXT: 「（图里的字：…）」 in the job)
     if read:
         lines.append(read)
+    waybill = card_waybill_line(job)                     # (the bot's PRM_CARD_WAYBILL: 「（卡片上的运单号：…）」 in the job)
+    if waybill:
+        lines.append(waybill)
     named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
     if named:
         lines.append(named)

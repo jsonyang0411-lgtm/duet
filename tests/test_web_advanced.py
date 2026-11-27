@@ -692,6 +692,30 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_RECORD_PICTURES": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_RECORD_PICTURES", "yes"), "on")
 
+    def test_card_waybill_is_shown_right_after_the_record_pictures_off_by_default(self):
+        """PRM_CARD_WAYBILL (读快递小程序卡片上的运单号, 2026-11-27): an on/off switch right after PRM_RECORD_PICTURES, off by
+        default, Windows only, used with the copilot on; the help says what the line becomes, that only the card's own
+        picture is read and what the drafting model is told; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_RECORD_PICTURES") + 1)
+        field = prm["fields"][keys.index("PRM_CARD_WAYBILL")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "读快递小程序卡片上的运单号"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "（卡片上的运单号：SF…）", "不截屏", "（卡片上的字：…）",
+                     "（卡片上的运单号：没读到）", "waerrpage", "不要再请她发", "jst.return_order", "8 秒",
+                     "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_CARD_WAYBILL": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_CARD_WAYBILL"], body)
+        self.assertEqual(adv.validate_updates({"PRM_CARD_WAYBILL": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_CARD_WAYBILL", "yes"), "on")
+
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
         default, used with the copilot on (the site's own switches are .env only: the help says it needs

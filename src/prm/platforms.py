@@ -695,8 +695,8 @@ def _return_order(raw: dict) -> dict:
     for value in given:
         if isinstance(value, bool) or not isinstance(value, (str, int)):
             raise _err("bad_waybill", "退回运单号要是文字")
-        text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
-        if not _RETURN_WAYBILL.match(text):
+        text = return_waybill(value)
+        if not text:
             raise _err("bad_waybill", f"「{_clip(value, 30)}」不像快递运单号（要 8–30 位字母或数字）：照她发来的退回单号抄；"
                                       "她没发单号就不填平台动作")
         if text not in waybills:
@@ -708,6 +708,16 @@ def _return_order(raw: dict) -> dict:
     if comments:
         out["comments"] = comments
     return out
+
+
+def return_waybill(value) -> str:
+    """One 退回运单号 as the CLI takes it (``--lid``; ``_return_order``'s rule): the spaces and dashes typed between its
+    parts out, full-width characters as ASCII, upper case; "" when it is not 8–30 letters or digits then, or not text
+    (卡片上的运单号, src/prm/card_waybill.py: a number found on a courier card is one only when it passes this too)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
+    return text if _RETURN_WAYBILL.match(text) else ""
 
 
 def _return_comments(value) -> str:

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..edge import text as edge_text
-from . import chat_record
+from . import cards, chat_record
 from .base import AbstractWeChatBackend, MessageCallback
 from .burst import MessageBurstBuffer
 from .wcdb_client import WcdbCallError, WcdbNativeClient
@@ -486,7 +486,9 @@ def _system_text(content: str) -> str:
 def _special_info(content: str, local_type: int) -> dict:
     """What a link, mini program, card, location or system line is, for the WeChat edge
     (src/edge/text.py writes "[链接] 标题"); a forwarded 聊天记录 (appmsg type 19) also what is in it
-    (``record``: src/wechat/chat_record.py, when its XML can be read); {} for anything else."""
+    (``record``: src/wechat/chat_record.py, when its XML can be read); a link or mini program card (appmsg 4 / 5 / 33 /
+    36) more of its XML (``card``: its mini program's name, its other texts; src/wechat/cards.py ``info``: only when it
+    has more than a title, a type and an address; 卡片上的运单号, src/prm/card_waybill.py); {} for anything else."""
     if local_type == 10000:                      # a system line: plain text, or XML (a recall)
         return {"kind": "system", "title": _system_text(content)[:200]}
     decoded = _decompress_zstd_hex(content) or str(content or "")
@@ -516,6 +518,10 @@ def _special_info(content: str, local_type: int) -> dict:
             record = chat_record.parse(appmsg)   # a forwarded 聊天记录: what is in it (src/edge/text.py record_line)
             if record is not None:
                 info["record"] = record
+        elif info["type"] in cards.CARD_KINDS:
+            card = cards.info(appmsg, root)      # a link / mini program card: its app's name, its other texts
+            if card:
+                info["card"] = card
         return info
     return {}
 
@@ -2301,6 +2307,45 @@ class WcdbBackend(AbstractWeChatBackend):
             memo.clear()
         memo[key] = (source, path)
         return path, None
+
+    def card_picture(self, chat: str, message_id: str) -> Optional[str]:
+        """卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py): a readable picture file (WeChat's ``.dat`` decoded into
+        media's cache, at most PEEK_PICTURE_MAX_BYTES) of the link or mini program card ``message_id`` of this chat (an
+        appmsg of src/wechat/cards.py CARD_KINDS among its latest PEEK_SCAN_MAX rows): the card's own picture WeChat
+        stored for THIS message, proven by its name only (``cards.find_picture``: a file of this chat's attach folders
+        named by a name of the row's ``packed_info_data`` or by the thumbnail md5 of its XML; a file of WeChat's cache
+        named by its local id and time).  None when there is no such card or no such file on this PC, or the chat
+        cannot be read.  Never a file by its time alone, nothing on the screen.  Read-only, as ``chat_lines``; one log
+        line of how it went (the chat's first 8 characters, shapes and counts)."""
+        from .media import CACHE_DIR
+        from .new_friends import is_person_chat
+
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        if not wanted or not (chat.endswith("@chatroom") or is_person_chat(chat, self.own_wxid())):
+            return None
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None
+            message, row = found
+            special = message.get("special") if isinstance(message.get("special"), dict) else {}
+            if (int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.is_reply(message)
+                    or str(special.get("type") or "") not in cards.CARD_KINDS):
+                return None
+            appmsg = _appmsg_of(str(row.get("message_content", row.get("content", ""))))
+            names = [(name, "packed") for name in packed_names(row.get("packed_info_data", row.get("packedInfoData")))]
+            names += [(md5, "md5") for md5 in cards.thumb_md5s(appmsg)]
+            path, how = cards.find_picture(self._peek_attach_folders(chat), names, float(_row_time(row)),
+                                           cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
+                                           accounts=[root.parent.parent for root in self._peek_attach_roots()],
+                                           chat=chat, local_id=row.get("local_id", row.get("localId")),
+                                           create_time=_row_time(row))
+        except Exception:
+            logger.warning("卡片上的运单号: the picture of a card of %s… could not be looked for", chat[:8], exc_info=True)
+            return None
+        logger.info("卡片上的运单号: the picture of a card of %s…: %s", chat[:8],
+                    f"found, {how}" if path else f"not found ({how})")
+        return path or None
 
     def _peek_message(self, chat: str, wanted: str) -> Optional[tuple]:
         """``(standardized, row)`` of the message ``wanted`` among the chat's latest PEEK_SCAN_MAX rows (as

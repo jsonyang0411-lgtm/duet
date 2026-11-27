@@ -146,6 +146,7 @@ from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LIN
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from . import recent_chat
 from . import picture_text
+from . import card_waybill
 from . import premise
 from . import record_files
 from . import takeover_tell
@@ -870,6 +871,15 @@ def _more_waybills(packet: dict) -> list:
     ``more_waybills``, an order the warehouse sent in several, 2026-11-06): the notice may carry them too."""
     more = (packet.get("meta") or {}).get("more_waybills")
     return [str(m["waybill"]) for m in more if isinstance(m, dict) and m.get("waybill")] if isinstance(more, list) else []
+
+
+def _allowed_waybills(packet: dict) -> list:
+    """The numbers a shipping notice may name besides the deal's waybill (``gates.waybill_ok``'s ``others``): the other
+    packages' (``_more_waybills``); and in a reply the model wrote (never the bot's own notice: ``deals.own_notice``)
+    the numbers like a waybill of her own lines its job had (卡片上的运单号, PRM_CARD_WAYBILL on when it was drafted:
+    ``card_waybill.HER_WAYBILLS`` on the packet; a packet without it: as before)."""
+    more = _more_waybills(packet)
+    return more if deals.own_notice(packet) else more + card_waybill.kept_waybills(packet.get("meta"))
 
 
 # A reply the model wrote under the kind shipping_notice (2026-11-23: where to send the samples back, the return address
@@ -2002,6 +2012,12 @@ class PrmService:
         self._record_pictures = (str(getattr(config, "prm_record_pictures", "off") or "off").strip().lower() == "on")
         self._record_found: dict = {}
         self._record_made: dict = {}
+        # 卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py; off, the default, a config object without it, the Mac's
+        # edge side: off): the line of a link or mini program card says its waybills (``_card_line``); its picture is read
+        # by PRM_PICTURE_TEXT's reader, else by ``card_reader`` (Bot._start_prm gives one while that switch is off)
+        self._card_waybill = card_waybill.switch_on(config)
+        self.card_reader: Optional[picture_text.PictureText] = None
+        self._card_lines: dict = {}
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2684,6 +2700,67 @@ class PrmService:
             while len(self._picture_notes) > PICTURE_NOTES_KEPT:
                 self._picture_notes.pop(next(iter(self._picture_notes)))
         return said
+
+    # ── 卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py) ───────────────────────────────────────────────────
+
+    def _card_line(self, msg: dict, party: dict, hidden: bool, now: float) -> str:
+        """PRM_CARD_WAYBILL: the line of a link or mini program card (``card_waybill.head`` + ``notes``): the waybills in
+        its XML (``in_card``); none there and a courier's card, the ones in the words read off the card's own picture
+        (``_card_words``) and those words, masked as her picture's are (``_picture_mask``); a courier's card with none
+        found says so; never WeChat's fallback address.  ``hidden``: the bosses' names as PRM_BOSS_CALL (``_take``'s).
+        The same card (chat, message id) is looked at once a while (``_group_message`` and ``_take`` both ask:
+        PICTURE_NOTES_SEC).  One log line (counts only).  "" when off, for any other message, a line Windows' edge
+        wrote already (the Mac's side): the line as before."""
+        if not self._card_waybill or _queued(msg) or not card_waybill.is_card(msg):
+            return ""
+        chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
+        key = (chat, message_id, bool(hidden))
+        with self._picture_lock:
+            kept = self._card_lines.get(key) if message_id else None
+            if kept is not None and now - kept[0] < PICTURE_NOTES_SEC:
+                return kept[1]
+        head = card_waybill.head(msg, message_text(msg))
+        if hidden:
+            head = self.boss_groups.hide(head)
+        numbers = card_waybill.in_card(msg)
+        courier = card_waybill.courier(msg)
+        words, how = "", "in its XML" if numbers else "not a courier's card"
+        if not numbers and courier:
+            read, how = self._card_words(chat, message_id)
+            if read:
+                numbers = card_waybill.in_words(read)
+                words = self._picture_mask(party["id"], read, hidden, now)
+        line = head + card_waybill.notes(numbers, words, courier)
+        logger.info("PRM: party %d: a card (kind %s): %d waybill(s), %s", party["id"],
+                    str((msg.get("special") or {}).get("type") or ""), len(numbers), how)
+        if message_id:
+            with self._picture_lock:
+                self._card_lines.pop(key, None)
+                self._card_lines[key] = (now, line)
+                while len(self._card_lines) > PICTURE_NOTES_KEPT:
+                    self._card_lines.pop(next(iter(self._card_lines)))
+        return line
+
+    def _card_words(self, chat: str, message_id: str) -> tuple:
+        """``(words, how)``: what a card's own picture says (``PictureText.read``: one line, not masked yet, "" for nothing)
+        and how it went, for the log line.  The picture: the backend's ``card_picture`` (only a file proven to be this
+        message's, never the screen); the reader: PRM_PICTURE_TEXT's, else ``card_reader`` (neither on the Mac: nothing
+        read).  Never raises."""
+        reader = self.picture_text if self.picture_text is not None else self.card_reader
+        look = getattr(self.boss_groups.backend, "card_picture", None)
+        if reader is None or not reader.available:
+            return "", "no reader of pictures on this computer"
+        if not callable(look) or not chat or not message_id:
+            return "", "its picture cannot be looked for here"
+        try:
+            path = look(chat, message_id)
+        except Exception:
+            logger.warning("PRM: the picture of a card in %s… could not be looked for", chat[:8], exc_info=True)
+            return "", "its picture could not be looked for"
+        if not path:
+            return "", "its picture is not on this PC"
+        words = reader.read(path, reader.budget())
+        return words, f"its picture read ({len(words)} character(s))"
 
     # ── 聊天记录里的图也交给起草 (PRM_RECORD_PICTURES, src/prm/record_files.py) ────────────────────────────────────
 
@@ -3658,7 +3735,8 @@ class PrmService:
             else:
                 logger.info("PRM: a WeChat system line in boss group %s…; not drafted", chat_id[:8])
             return True
-        said = message_text(self.boss_groups.record_msg(msg, party, row))   # (a 聊天记录: no boss's name in it)
+        said = (self._card_line(msg, party, True, now)       # (PRM_CARD_WAYBILL: a card's waybills; her line's too)
+                or message_text(self.boss_groups.record_msg(msg, party, row)))   # (a 聊天记录: no boss's name in it)
         said += self._record_notes(msg, party, True, now)    # (PRM_PICTURE_TEXT: what the pictures in a 聊天记录 say)
         if self._three_party_lines(row, chat_id, party):
             sender = str(msg.get("sender_id") or "")
@@ -4484,8 +4562,9 @@ class PrmService:
         said_by = self.boss_groups.who({}, sender, str(msg.get("sender_name") or ""))
         who = ("creator" if sender == party["wxid"] else "boss" if said_by == BOSS_WHO
                else "us" if said_by == GROUP_US else "member")     # (us: one of ours, PRM_GROUP_OURS)
-        self._group_line(party, chat_id, who, message_text(self.boss_groups.record_msg(msg, party)),
-                         self._local(written) if written else now, now)
+        said = (self._card_line(msg, party, True, now)      # (PRM_CARD_WAYBILL: a card's waybills)
+                or message_text(self.boss_groups.record_msg(msg, party)))
+        self._group_line(party, chat_id, who, said, self._local(written) if written else now, now)
         logger.info("PRM: a line in party %d's 三方群 %s… kept for her private drafts (read only, not answered)",
                     party["id"], chat_id[:8])
         return True
@@ -4692,7 +4771,11 @@ class PrmService:
             late = False                   # Windows' queue never replays history: drafted as it always was
         at = sent_at or now
         hidden = group is not None or self.boss_groups.masks(party)
-        if hidden:
+        # (PRM_CARD_WAYBILL: a card's line with its waybills, read here, outside the lock: its picture may be read too)
+        card = self._card_line(msg, party, hidden, now)
+        if card:
+            line = card
+        elif hidden:
             # 老板拉的群: the bosses' names never go to the Mac (PRM_BOSS_CALL), a 聊天记录 she forwards included
             line = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party, group)))
         else:
@@ -6119,6 +6202,10 @@ class PrmService:
         mode = self._mode(deal, now)
         shipment = self._store.latest_shipment(deal_id)
         waybill = shipment["waybill"] if shipment else ""
+        # 卡片上的运单号 (PRM_CARD_WAYBILL): a reply under shipping_notice may repeat a waybill of her own lines (the card's
+        # she shared, one she typed): never refused for it, here nor when it is sent (the packet keeps them)
+        hers = (self._her_waybills(job, meta) if self._card_waybill and draft.message_kind == "shipping_notice"
+                else [])
         unknown = pii.unknown_tokens(draft.reply_draft, self._store.tokens(party_id))
         # Two lanes: the creator's replies and the bot's own next steps (meta.system_note); a newer
         # job of the other lane does not make a draft out of date, nor does a draft supersede the other's.
@@ -6238,6 +6325,8 @@ class PrmService:
                         if state == PENDING and route == gates.REVIEW and cards is None and not hand_held
                         and not unheard and not edits else None)
         packet_meta = {"waybill": waybill} if draft.message_kind == "shipping_notice" and waybill else {}
+        if hers:
+            packet_meta[card_waybill.HER_WAYBILLS] = hers      # (``_allowed_waybills``: her numbers may be repeated)
         if opening_auto is not None:
             due, held = opening_auto
             if held:
@@ -6391,8 +6480,9 @@ class PrmService:
         if doubts and state == PENDING:
             attention.append(f"#{job['id']} {doubts}")
         if (draft.message_kind == "shipping_notice" and draft.reply_draft
-                and not gates.waybill_ok(draft.reply_draft, waybill, own=False)):
-            # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine)
+                and not gates.waybill_ok(draft.reply_draft, waybill, hers, own=False)):
+            # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine; one of
+            # her own lines is fine with PRM_CARD_WAYBILL, ``hers``)
             attention.append("发货通知里的单号和系统记录对不上" if waybill else WAYBILL_NOT_YET)
         if draft.platform is not None and draft.platform.get("verdict") != "ready" and not cover:
             why = "；".join(draft.platform.get("problems") or []) or platforms.VERDICTS.get(draft.platform.get("verdict"), "")
@@ -6515,6 +6605,12 @@ class PrmService:
                     rows = rows[:-n]
                     break
         return "\n".join(t for t in [str(job.get("text") or ""), *rows] if t.strip())
+
+    def _her_waybills(self, job: dict, meta: dict) -> list:
+        """卡片上的运单号 (PRM_CARD_WAYBILL): the numbers like a waybill in her own lines a draft job had (``_job_lines``, and
+        her lines recorded while a person had the chat that it was told, ``meta.history``): ``card_waybill.her_waybills``."""
+        told = [h.get("text") for h in meta.get("history") or [] if isinstance(h, dict) and h.get("who") == "creator"]
+        return card_waybill.her_waybills([self._job_lines(job), *told])
 
     def _cancelled(self, job_id) -> bool:
         """Was this job cancelled (an operator, in the console; one cancelled before the Mac took it is
@@ -8193,9 +8289,10 @@ class PrmService:
         if unknown:
             return f"草稿里有对不上的占位符：{'、'.join(unknown)}"
         if packet["kind"] == "shipping_notice":
-            # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``)
+            # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``;
+            # it may repeat her own: ``_allowed_waybills``)
             waybill = self._waybill(packet)
-            if not gates.waybill_ok(text, waybill, _more_waybills(packet), own=deals.own_notice(packet)):
+            if not gates.waybill_ok(text, waybill, _allowed_waybills(packet), own=deals.own_notice(packet)):
                 return f"发货通知里的单号和系统记录对不上（系统记录：{waybill or '还没有运单号'}）"
         return ""
 
@@ -11075,7 +11172,7 @@ class PrmService:
         elif pii.unknown_tokens(final, tokens):
             problem = "草稿里有对不上的占位符（号码可能已按规定清除）"
         elif packet["kind"] == "shipping_notice" and not gates.waybill_ok(final, self._waybill(packet),
-                                                                          _more_waybills(packet),
+                                                                          _allowed_waybills(packet),
                                                                           own=deals.own_notice(packet)):
             problem = "发货通知里的单号和系统记录对不上"
         # The text as PRM_REPLY_PARTS messages (``reply_parts``), each noted before it goes, a typing pause apart; a part

@@ -998,6 +998,29 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_record_pictures": "maybe"})
         self.assertIn("PRM_RECORD_PICTURES must be off or on", str(ctx.exception))
 
+    def test_card_waybill_is_off_by_default_and_only_off_or_on(self):
+        """PRM_CARD_WAYBILL (卡片上的运单号), 2026-11-27: off by default, the usual yes / no spellings, anything else refused;
+        the Mac's edge side never has it on (src/prm/card_waybill.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.card_waybill import switch_on
+
+        self.assertEqual(BotConfig().prm_card_waybill, "off")
+        name = "PRM_CARD_WAYBILL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_card_waybill, want, env)
+        _validate_config({"prm_card_waybill": "on"})
+        _validate_config({"prm_card_waybill": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_card_waybill": "maybe"})
+        self.assertIn("PRM_CARD_WAYBILL must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(BotConfig(prm_card_waybill="on")))
+        self.assertFalse(switch_on(BotConfig(prm_card_waybill="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

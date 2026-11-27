@@ -653,6 +653,16 @@ class Bot:
             prm.picture_text = PictureText()
             logger.info("PRM_PICTURE_TEXT: on; %s", "the words in her pictures are read by Windows.Media.Ocr"
                         if prm.picture_text.available else "no Windows OCR on this computer: nothing is read")
+        from .prm.card_waybill import switch_on as card_waybill_on
+        if card_waybill_on(config):
+            # 卡片上的运单号 (src/prm/card_waybill.py): a courier card's picture is read by PRM_PICTURE_TEXT's reader, else its own
+            from .prm.picture_text import PictureText
+            if prm.picture_text is None:
+                prm.card_reader = PictureText()
+            reader = prm.picture_text or prm.card_reader
+            logger.info("PRM_CARD_WAYBILL: on; %s", "a courier card without a waybill in its XML has its picture read by "
+                        "Windows.Media.Ocr" if reader.available else "no Windows OCR on this computer: only a card's XML "
+                        "is read")
         if prm.wechat_review.on:                   # 微信里审批草稿: the last thing the bot said in the admin's chat, and when
             for name, hook in (("set_sent_hook", prm.wechat_review.note_sent),           # WeChat shows it
                                ("set_read_back_hook", prm.wechat_review.note_read_back)):
