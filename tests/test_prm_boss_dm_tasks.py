@@ -4,8 +4,10 @@ With PRM_TASKS=on the task stage owns the sample order of a boss's ask that has 
 in his material, or the group he pulled: test_prm_boss_dm_link): the ask's job says so (``meta.boss_dm.tasks``: the
 worker's BOSS_DM_TASKS_LINE, tests/test_boss_dm_tasks_worker.py), a jst.sample_order its draft brings all the same is
 left out (TASKS_WHY), and the task stage, which hears his record, his pictures (a card an account was read off: no
-file), his words and the account found, prepares the one order.  Off and shadow: the ask's job and its draft are those of
-9279894 (git), byte for byte; shadow's task stage hears the ask too (its trial notices only).
+file), his words and the account found, prepares the one order; once that order is verified her group is owed the
+「寄样已安排」 as the ask's own order owed it (``BossDm.from_task``: once, held, a group found later gets it, 48 hours).  Off
+and shadow: the ask's job and its draft are those of 9279894 (git), byte for byte; shadow's task stage hears the ask too
+(its trial notices only).
 
 Fakes as tests/test_prm_boss_dm.py's; the worker's answers of the task stage are written by hand as tests/test_prm_tasks.py
 writes them.  Every name, id and number is made up: she is 小美, her agency's person 商务小王, the boss 老板测试.
@@ -22,17 +24,18 @@ from pathlib import Path
 import pytest
 
 import test_prm_boss_dm
-from test_prm import Clock, draft
+from test_prm import CREATOR, Clock, draft
 from test_prm_boss_dm import OcrBy, XHS, dm_jobs, first_look, look, meta_of, real_case, settle, setup, to, told_admin
 from test_prm_boss_dm_link import AGENT, agent, asks, forwards, kept_lines
-from test_prm_boss_groups import BOSS_ID, ME, boss_makes, on_wechats_clock
+from test_prm_boss_groups import BOSS_ID, GROUP, ME, boss_makes, on_wechats_clock
 from test_prm_tasks import SPOT, prepared, preview_block, take, tick
 
 from src.prm import boss_dm as D
 from src.prm import picture_text as P
+from src.prm import platforms
 from src.prm import premise
 from src.prm import tasks as ts
-from src.prm.store import MESSAGE_TOOL, PENDING
+from src.prm.store import APPROVED, MESSAGE_TOOL, PENDING
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "9279894"                         # what runs on the production PC (the branch's base)
@@ -238,3 +241,116 @@ def test_off_and_shadow_the_asks_job_and_its_draft_are_byte_identical_to_9279894
             b.relay.stop()
 
     assert run(PrmService, "new") == run(old, "old")
+
+
+# ── on: the task stage's order owes her group the 「寄样已安排」 as the ask's own order did ───────────────────────────
+
+ORDER_FACTS = [{"label": "商品", "value": "复古棒球帽（测试店）：HAT-001-BK 黑色 × 1（售价 199，平台库存 9）"},
+               {"label": "快递", "value": "顺丰速运（SF）"}]
+SHIP_TEXT = "老师好～样品已经安排仓库寄出了：复古棒球帽（黑色）。快递走顺丰速运，单号一出来就发群里～"
+
+
+def task_order(b):
+    """The task stage, after the ask's job was drafted: its judgement (a sample order), its preparation (an order ready
+    for 「执行」): the order's packet."""
+    tick(b)
+    spot = take(b, ts.SPOT_OP)
+    b.finish(spot["id"], text=json.dumps({**SPOT, "tasks": SPOT_ORDER}, ensure_ascii=False))
+    tick(b)
+    prep = take(b, ts.PREPARE_OP)
+    b.finish(prep["id"], text=json.dumps(prepared(prep, draft_block=preview_block()), ensure_ascii=False))
+    [order] = orders(b)
+    return order
+
+
+def verified(b, packet):
+    """The order executed and verified on the platform, as the flow leaves it (``_after_platform``)."""
+    record = {"outcome": platforms.VERIFIED, "facts": ORDER_FACTS, "created": {"sample_order_no": "YP0000000002"}}
+    assert b.prm.store.move(packet["id"], (PENDING,), APPROVED, decided_at=b.clock.now)
+    assert b.prm.store.set_platform(packet["id"], {**packet["platform"], "execution": record}, (APPROVED,))
+    b.prm._after_platform(packet["id"], record, b.clock.now)
+
+
+def ships(b):
+    return [p for p in b.prm.store.packets(limit=200) if (p.get("meta") or {}).get(D.SHIP_META)]
+
+
+def debt(b, party_id):
+    return next((n for n in b.prm.store.deal_of(party_id)["notices"] if n["key"] == D.SHIP_KEY), None)
+
+
+def test_on_the_task_stages_order_of_an_ask_owes_her_group_the_notice_once_and_the_group_found_later_gets_it(
+        clock, tmp_path, made):
+    """The 2026-11-25 case with PRM_TASKS=on: the creator his card named has no group yet; the task stage's order is
+    verified: her deal owes the 「寄样已安排」 (the hats and the courier of the order); the group he makes later gets it,
+    held, once; nothing more goes to him than 「好的老板」."""
+    b = setup(clock, tmp_path, prm_tasks="on", prm_draft_context="on")
+    made(b)
+    first_look(b)
+    real_case(b, tmp_path, at=b.clock.now - 90)
+    look(b)
+    settle(b)
+    [job] = dm_jobs(b)
+    party_id = meta_of(job)["party_id"]
+    drafted(b, answer())
+    order = task_order(b)
+    assert b.prm.boss_dm.from_task(order)
+    verified(b, order)
+    owed = debt(b, party_id)
+    assert owed["hats"] == ["复古棒球帽（黑色）"] and owed["courier"] == "顺丰速运" and ships(b) == []
+    b.prm.boss_dm.order_verified(b.prm.store.packet(order["id"]), {"outcome": platforms.VERIFIED}, b.clock.now)
+    assert debt(b, party_id) == owed                                  # (once)
+    assert boss_makes(b, members=(ME, BOSS_ID, CREATOR)) == 1          # (her group: the creator his card named)
+    [ship] = ships(b)
+    assert ship["chat_id"] == GROUP and ship["text"] == SHIP_TEXT and ship["status"] == PENDING
+    assert ship["meta"]["hold"] == D.SHIP_HELD and ship["route"] == D.SHIP_ROUTE and debt(b, party_id) is None
+    assert to(b, BOSS_ID) == ["好的老板"] and to(b, CREATOR) == []
+
+
+def test_on_a_linked_asks_task_order_puts_the_notice_into_her_group_at_once(clock, tmp_path, made):
+    b = setup(clock, tmp_path, prm_tasks="on", prm_draft_context="on")
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))
+    b.clock.now += 60
+    asks(b)
+    look(b)
+    settle(b)
+    drafted(b, answer())
+    verified(b, task_order(b))
+    [ship] = ships(b)
+    assert ship["chat_id"] == GROUP and ship["text"] == SHIP_TEXT and ship["meta"]["hold"] == D.SHIP_HELD
+    assert debt(b, agent(b)["id"]) is None and to(b, BOSS_ID) == ["好的老板"]
+
+
+def test_on_no_group_in_48_hours_after_the_task_stages_order_the_admin_is_told_once_and_the_debt_ends(
+        clock, tmp_path, made):
+    b = setup(clock, tmp_path, prm_tasks="on", prm_draft_context="on")
+    made(b)
+    first_look(b)
+    real_case(b, tmp_path, at=b.clock.now - 90)
+    look(b)
+    settle(b)
+    [job] = dm_jobs(b)
+    party_id = meta_of(job)["party_id"]
+    drafted(b, answer())
+    verified(b, task_order(b))
+    assert debt(b, party_id) is not None
+    b.clock.now += D.SHIP_DAYS_SEC + 60
+    look(b)
+    assert debt(b, party_id) is None
+    assert [t for t in told_admin(b) if t.endswith("的寄样通知还没发：没有她的群。要发请在微信里找她")] == [
+        "小美 的寄样通知还没发：没有她的群。要发请在微信里找她"]
+
+
+def test_a_task_order_no_ask_of_a_boss_opened_owes_nothing(clock, tmp_path, made):
+    """Her own request in her private chat (no line of a boss's ask in the task): its verified order owes no notice."""
+    b = setup(clock, tmp_path, prm_tasks="on", prm_draft_context="on")
+    made(b)
+    party = b.prm.register(CREATOR, "小美", "")
+    b.prm.handle(b.msg("老师能寄这顶吗"))
+    order = task_order(b)
+    assert not b.prm.boss_dm.from_task(order)
+    verified(b, order)
+    assert debt(b, party["id"]) is None and ships(b) == []

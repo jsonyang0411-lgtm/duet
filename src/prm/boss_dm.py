@@ -911,8 +911,8 @@ class BossDm:
     def order_verified(self, packet: dict, record: dict, now: float) -> None:
         """The sample order of an ask was verified (``_after_platform``): her side is owed one notice in her group
         (SHIP_KEY on her deal: the hats, the courier, when); made at once when a group the bot drafts in is linked to her
-        deal (``_ship_now``)."""
-        if not self.on or not (packet.get("meta") or {}).get(META):
+        deal (``_ship_now``).  PRM_TASKS=on: the order the task stage made for an ask (``from_task``) the same way."""
+        if not self.on or not ((packet.get("meta") or {}).get(META) or self.from_task(packet)):
             return
         svc = self._service
         deal = svc.store.deal(int(packet["deal_id"]))
@@ -929,6 +929,19 @@ class BossDm:
             boss_rows = [r for r in rows if svc.boss_groups.has_boss(r)]
             row = max(boss_rows or rows, key=lambda r: float(r.get("found_at") or 0))
             self._ship_now(svc.store.deal(deal["id"]), row, now)
+
+    def from_task(self, packet: dict) -> bool:
+        """PRM_TASKS=on (2026-11-27: the task stage makes an ask's sample order, the ask's draft none): is ``packet``
+        the jst.sample_order the task stage prepared (``meta.task``) for a task an ask of a boss opened or joined (one
+        of its lines his words as ``PrmService._boss_dm_heard`` tells them: MARK first, who boss)?"""
+        tasks = getattr(self._service, "tasks", None)
+        ref = (packet.get("meta") or {}).get("task")
+        if (not self.on or tasks is None or tasks.mode != "on" or packet.get("tool") != "jst.sample_order"
+                or not isinstance(ref, dict) or not isinstance(ref.get("id"), int)):
+            return False
+        task = self._service.store.task(int(ref["id"]))
+        return task is not None and any(isinstance(x, dict) and x.get("who") == "boss"
+                                        and str(x.get("text") or "").startswith(MARK) for x in task.get("lines") or [])
 
     def landed(self, party: dict, row: dict) -> None:
         """BossGroups' hook: a group the bot drafts in landed on her deal (taken over, picked, 接群): the notice owed is

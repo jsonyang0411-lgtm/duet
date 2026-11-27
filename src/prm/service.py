@@ -8185,7 +8185,7 @@ class PrmService:
         name = action.get("action")
         try:
             if name == "jst.sample_order":
-                if written_state(record) == "verified" and is_boss_dm(packet):
+                if written_state(record) == "verified" and (is_boss_dm(packet) or self.boss_dm.from_task(packet)):
                     self.boss_dm.order_verified(packet, record, now)   # (PRM_BOSS_DM: her group's 寄样已安排 owed)
                 if not late and self._commission_after == "created" and written_state(record) == "verified":
                     self._start_chain(packet, now)
