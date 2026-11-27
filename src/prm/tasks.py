@@ -171,20 +171,20 @@ _ANSWERS = (
     ("pick", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})$")),
     ("given", re.compile(rf"^任务\s*{_NUM}\s+(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{{4,40}})$")),
     ("word", re.compile(rf"^任务\s*{_NUM}\s+(线下|不办|好了|执行)$")),
-    ("drop", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*(\d{{1,2}})$")),
+    ("drop", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*([1-9]\d?)$")),        # (a picture: from 1)
     ("remove", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*{_HATS}$", re.I)),
     ("add", re.compile(rf"^任务\s*{_NUM}\s+加\s*{_HATS}$", re.I)),
-    ("code", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})\s+{_HATS}$", re.I)),
+    ("code", re.compile(rf"^任务\s*{_NUM}\s+([1-9]\d?)\s+{_HATS}$", re.I)),
 )
 _QUOTED_HEAD = re.compile(rf"^\s*(?:{re.escape(TRIAL)})?任务\s*{_NUM}\s")
 _BARE = (
     ("pick", re.compile(r"^(\d{1,2})$")),
     ("given", re.compile(r"^(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{4,40})$")),
     ("word", re.compile(r"^(线下|不办|好了|执行)$")),
-    ("drop", re.compile(r"^去掉\s*(\d{1,2})$")),
+    ("drop", re.compile(r"^去掉\s*([1-9]\d?)$")),
     ("remove", re.compile(rf"^去掉\s*{_HATS}$", re.I)),
     ("add", re.compile(rf"^加\s*{_HATS}$", re.I)),
-    ("code", re.compile(rf"^(\d{{1,2}})\s+{_HATS}$", re.I)),
+    ("code", re.compile(rf"^([1-9]\d?)\s+{_HATS}$", re.I)),
 )
 QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如「1」「小红书 号码」「1 编码」「加 编码」「去掉 2」「去掉 编码」"
                "「不办」「好了」")
@@ -407,6 +407,11 @@ class Tasks:
                     # at once too, whatever the spot makes of it: 2026-11-27 her UID inside her side's 「链接需求」
                     # template was judged another kind and the task waited on)
                     account = who != "us" and self._waits_account(live) and typed_account(text)
+                    if account:
+                        fields = live["fields"] or {}
+                        forgot = self._forget_given(fields)
+                        if forgot is not fields:       # (the admin's number that settled nothing: hers is tried now)
+                            store.update_task(live["id"], now, fields=forgot)
                     self._join(live, [item], now, prepare=live["state"] == "waiting_creator" or account)
                     if account:
                         logger.info("PRM: 「做事」: task %d: a line with an account of hers; prepared again", live["id"])
@@ -519,10 +524,21 @@ class Tasks:
             if not known or (isinstance(seen, list) and not set(known) - set(seen)):
                 continue
             state["due"][str(task["id"])] = now
-            store.update_task(task["id"], now, state="open")
+            store.update_task(task["id"], now, state="open", fields=self._forget_given(task["fields"] or {}))
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "account": "known"},
                             actor="system", now=now)
             logger.info("PRM: 「做事」: task %d: an account of hers is known now; prepared again", task["id"])
+
+    @staticmethod
+    def _forget_given(fields: dict) -> dict:
+        """``fields`` without the number the admin gave for her account when its last look-up did not settle it (none or
+        several found, never one that stopped at a wall or a login: ``account_how`` admin): an account of hers that comes
+        later (from elsewhere, or typed by her) is then what the next preparation tries; the worker would try the admin's
+        number first and stop there (review 2026-11-27)."""
+        answered = fields.get("answered") if isinstance(fields.get("answered"), dict) else {}
+        if not answered.get("account") or fields.get("account_how") != "admin" or fields.get("find_stopped"):
+            return fields
+        return {**fields, "answered": {k: v for k, v in answered.items() if k != "account"}}
 
     @staticmethod
     def _known(deal_accounts: list, premise: list) -> list:
@@ -597,9 +613,11 @@ class Tasks:
                                                     input_closed=True)
             state["due"].pop(str(task_id), None)
             state["prep"] = {"id": int(job_id), "task": task_id, "at": now}
-            # (what it was told of her accounts: a new one known later prepares it again, ``_wake_accounts``)
+            # (what it was told of her accounts: a new one known later prepares it again, ``_wake_accounts``; the newest
+            # line it was given: a judgement of lines no newer prepares nothing again, ``spotted``)
             fields = {**(task["fields"] or {}), "known": self._known(meta["deal_accounts"],
-                                                                      meta.get("premise_accounts") or [])}
+                                                                      meta.get("premise_accounts") or []),
+                      "upto": max((int(x.get("n") or 0) for x in task["lines"]), default=0)}
             self._service.store.update_task(task_id, now, state="preparing", fields=fields)
             logger.info("PRM: 「做事」: job #%d prepares task %d (%d line(s), %d file(s))", job_id, task_id,
                         len(meta["lines"]), len(files))
@@ -832,7 +850,11 @@ class Tasks:
             entry = self._entry(deal["id"])
             if live is not None:
                 self._join(live, batch, now, prepare=True)
-                if live["state"] != "executing":
+                # (lines a preparation was given already, her account's line say, which ``heard`` prepared at once: not
+                # prepared a second time for them, review 2026-11-27; ``fields.upto``, ``_queue_prepare``)
+                upto = int((live.get("fields") or {}).get("upto") or 0)
+                fresh = any(int(x.get("n") or 0) > upto for x in batch if x.get("who") != "us")
+                if live["state"] != "executing" and fresh:
                     self._load()["due"][str(live["id"])] = now + SETTLE_SEC
                     self._service.store.update_task(live["id"], now, state="open")
                 self._save()
@@ -947,6 +969,9 @@ class Tasks:
                           unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:9],
                           candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
                           account_why=str(answer.get("account_why") or "")[:80],
+                          # (where the look-up for her account stopped, and whether it stopped at a wall: ``_forget_given``)
+                          account_how=str(answer.get("account_how") or "")[:10],
+                          find_stopped=answer.get("find_stopped") is True,
                           searched=[str(s)[:40] for s in answer.get("searched") or []][:12],
                           lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
                           ask_her=str(answer.get("ask_her") or "")[:120],
@@ -1548,14 +1573,17 @@ class Tasks:
         m = _QUOTED_HEAD.match(quote)
         if not m:
             return None
-        bare = parse_bare(str((msg or {}).get("content") or ""))
-        if bare is None:
+        content = str((msg or {}).get("content") or "")
+        bare = parse_bare(content)
+        whole = parse_answer(content) if bare is None else None
+        if bare is None and whole is None:
             return QUOTED_HELP.format(task=m.group(1))
-        old = self._too_old(msg, int(m.group(1)))
+        # (the whole 「任务 T …」 typed while quoting it is that answer: it names its task itself)
+        task_id, verb, args = (int(m.group(1)), *bare) if bare is not None else (whole[1], whole[0], whole[2])
+        old = self._too_old(msg, task_id)
         if old:
             return old
-        verb, args = bare
-        return self._run(lambda: self._answer(int(m.group(1)), verb, args))
+        return self._run(lambda: self._answer(task_id, verb, args))
 
     def _too_old(self, msg: Optional[dict], task_id: int) -> str:
         """An answer WeChat handed over long after it was written (a re-login, a restart: ``admin_commands.message_age``,
@@ -1569,7 +1597,9 @@ class Tasks:
 
     def admin_command(self, text, msg: Optional[dict] = None) -> Optional[Callable[[], str]]:
         """The command ``text`` is (``run()`` answers it), or None: a typed 「任务 T …」 in the admin's own chat, or the
-        second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count."""
+        second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count.  A whole
+        「任务 T …」 typed while quoting another message (2026-11-27: the ready order's draft notice, whose colour line
+        says 「任务 T 加 编码」) is typed text all the same: it names its task itself."""
         if not self.on:
             return None
         from .admin_commands import message_how
@@ -1578,7 +1608,9 @@ class Tasks:
             return None
         if how == "quote":
             reply = self.quoted(msg)
-            return (lambda: reply) if reply is not None else None
+            if reply is not None:
+                return lambda: reply
+            how = ""
         parsed = parse_answer(text)
         if parsed is None:
             return None

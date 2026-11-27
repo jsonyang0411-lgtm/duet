@@ -963,7 +963,7 @@ def test_a_new_preview_of_a_tasks_order_plans_the_audit_again(worker, stage):  #
     assert again["previewed_at"] > packet["platform"]["preview"]["previewed_at"]
 
 
-def _prepared(worker, answered, *, all_colours=False, photos=None, premise=None, find=None):  # noqa: F811
+def _prepared(worker, answered, *, all_colours=False, photos=None, premise=None, find=None, said=None):  # noqa: F811
     """``task_stage.prepare`` on its own: her two pictures (the first not sure, the second sure of CODE_C), her
     receiver, her 抖音号 on the deal; the extraction stands in (no network)."""
     t = worker.task_stage
@@ -972,7 +972,7 @@ def _prepared(worker, answered, *, all_colours=False, photos=None, premise=None,
         {"name": "图片-1.jpg", "hats": []},
         {"name": "图片-2.jpg", "hats": [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))]}]
     real = t.extract
-    t.extract = lambda asker, ls: (extract(REC, all_colours=all_colours), True)
+    t.extract = lambda asker, ls: (extract(REC, all_colours=all_colours, **(said or {})), True)
     try:
         meta = {"lines": lines, "answered": answered,
                 "deal_accounts": [] if premise else [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}],
@@ -1012,6 +1012,11 @@ def test_the_admins_codes_are_a_pictures_hats_exactly_added_ones_join_and_a_remo
     # removed wins over given; codes of another shape are not the admin's
     out = _prepared(worker, {"codes": {"1": [CODE_A, CODE_B, "B7269901001A-F", 5]}, "removed": [CODE_B]})
     assert [i["code"] for i in out["items"]] == [CODE_A, CODE_C]
+    # a hat her own picture found that the admin names too is his: never held, never left out as a style she did not want
+    gone = _prepared(worker, {"codes": {"1": [CODE_A]}}, said={"exclude": ["A7269901002"]})
+    assert [i["code"] for i in gone["items"]] == [CODE_A]                        # (her 「那款不要了」)
+    kept = _prepared(worker, {"codes": {"1": [CODE_A]}, "added": [CODE_C]}, said={"exclude": ["A7269901002"]})
+    assert hats(kept) == [(1, CODE_A, "你给的编码", "admin", False, "米白"), (2, CODE_C, "你加的", "added", False, "粉色")]
     # no picture of hers at all: 「任务 T 加 编码」 is the order
     out = _prepared(worker, {"added": [CODE_A, CODE_C]}, photos=[])
     assert [(i["no"], i["code"]) for i in out["items"]] == [(0, CODE_A), (0, CODE_C)] and out["gaps"] == []

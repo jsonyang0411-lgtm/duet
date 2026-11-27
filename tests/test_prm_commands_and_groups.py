@@ -394,6 +394,10 @@ def test_the_task_answers_never_cross_the_other_commands(clock, tmp_path, monkey
                 real_one = getattr(obj, name)
                 monkeypatch.setattr(obj, name, lambda n, real_one=real_one, name=name, label=label:
                                     hits.append(f"{label}:{name[6:]}") or real_one(n))
+        # (typed whole while quoting another message, the ready order's draft notice say: that answer, 2026-11-27)
+        who, reply = handled(d, hits, f"任务 {task_id} 加 A7269901004A-F",
+                             quote="#9 草稿 · 小美的寄样单准备好了：回「执行 9」就建单")
+        assert who == ["task"] and f"好的，任务 {task_id} 加上 A7269901004A-F" in (reply or ""), (who, reply)
         cases = [
             (f"任务 {task_id}", [], None),
             (f"任务 {task_id} 1？", [], None),

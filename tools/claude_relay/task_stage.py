@@ -865,9 +865,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     one entry whose hats were cut to the ones the shop sells (``draft_context.pick_picture``: two shuffled orders;
     ``(pick, why)``); ``picture_url`` (entry -> a data URL, M5).  The admin's answers (2026-11-27): ``answered.codes``
     {picture number: [codes]} (one code as a string too) are that picture's hats exactly, ``added`` hats tied to no
-    picture, ``removed`` codes never go, ``drop`` picture numbers; none of the admin's is held.  Returns ``{"fields",
-    "extracted", "account", "candidates", "account_why", "searched", "items", "unresolved", "lost", "gaps", "notes",
-    "action", "receiver_missing", "ask_her", "offline", "sold"}``: each item with its ``colour_name`` (the catalogue's),
+    picture, ``removed`` codes never go, ``drop`` picture numbers; none of the admin's is held (one an earlier picture
+    put in the order already becomes his).  Returns ``{"fields", "extracted", "account", "candidates", "account_why",
+    "account_how", "searched", "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her",
+    "offline", "sold"}`` (``account_how``: where the look-up for her account ended, ``find_account``'s ``how``): each
+    item with its ``colour_name`` (the catalogue's),
     ``sold`` the colours the shop sells of each style; ``action`` is the jst.sample_order to preview, None while a gap
     stays."""
     lines = clean_lines(meta.get("lines"), PREPARE_LINES)
@@ -913,10 +915,18 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     named = [c["colour"] for c in fields.get("colours") or [] if not c.get("of")]
     hat_no = 0
 
+    def admin_hat(code: str, how: str, colour: str) -> bool:
+        """A hat the admin named that an earlier picture put in the order already: his now (never held, never left out
+        as a style she did not want; review 2026-11-27).  True when there was one."""
+        had = next((i for i in items if i.get("code") == code), None)
+        if had is not None and had.get("colour") not in ("admin", "added"):
+            had.update(how=how, colour=colour, held=False)
+        return had is not None
+
     def take_given(no: int, codes: list, picture: str) -> None:
         for code in codes:
-            if code in removed or any(i.get("code") == code for i in items):
-                continue                             # (never; or in the order already, by an earlier picture)
+            if code in removed or admin_hat(code, "你给的编码", "admin"):
+                continue                             # (never; or in the order already: his now)
             items.append({"no": no, "code": code, "style": style_of(code), "how": "你给的编码", "colour": "admin",
                           "held": False, "picture": picture})
             if style_of(code) not in styles:
@@ -1010,12 +1020,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         for code in codes:
             items.append({"no": 0, "code": code, "style": style, "how": how, "held": True, "colour": chow,
                           "picture": ""})
-    have = {i.get("code") for i in items}
     for code in added:                               # (the admin's 「任务 T 加 编码」: tied to no picture)
-        if code not in removed and code not in have:
+        if code not in removed and not admin_hat(code, "你加的", "added"):
             items.append({"no": 0, "code": code, "style": style_of(code), "how": "你加的", "colour": "added",
                           "held": False, "picture": ""})
-            have.add(code)
+    have = {i.get("code") for i in items}
     for code in sorted(removed & have):
         notes.append(f"{code}：你说去掉")
     # (a style she said she does not want goes; never a hat the admin named; never one the admin removed)
@@ -1092,7 +1101,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if item.get("style") and item["style"] not in sold:
             sold[item["style"]] = len(cat.style_colours(item["style"], shop or None))
     return {"fields": fields, "extracted": extracted, "account": account, "candidates": found["candidates"],
-            "account_why": found["why"], "searched": found["searched"], "find_stopped": found.get("stopped") is True,
+            "account_why": found["why"], "account_how": found["how"], "searched": found["searched"],
+            "find_stopped": found.get("stopped") is True,
             "items": items, "unresolved": unresolved,
             "lost": lost, "gaps": gaps, "notes": notes[:20], "action": action, "receiver_missing": missing,
             "ask_her": ask_her, "offline": offline, "sold": sold}
