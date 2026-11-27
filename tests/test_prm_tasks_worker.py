@@ -1007,6 +1007,8 @@ def test_the_admins_codes_are_a_pictures_hats_exactly_added_ones_join_and_a_remo
     out = _prepared(worker, {"codes": {"1": [CODE_A], "3": [CODE_B]}})
     assert (0, CODE_B, "你给的编码", "admin", False, "咖啡") in hats(out)
     assert "第 3 张图不在这台电脑上：你给的编码照寄" in out["notes"]
+    out = _prepared(worker, {"codes": {"1": [CODE_A], "3": [CODE_C]}})             # (picture 2's hat already: once)
+    assert [i["code"] for i in out["items"]] == [CODE_A, CODE_C]
     # removed wins over given; codes of another shape are not the admin's
     out = _prepared(worker, {"codes": {"1": [CODE_A, CODE_B, "B7269901001A-F", 5]}, "removed": [CODE_B]})
     assert [i["code"] for i in out["items"]] == [CODE_A, CODE_C]

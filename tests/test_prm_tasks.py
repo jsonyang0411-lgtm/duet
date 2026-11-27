@@ -1376,3 +1376,48 @@ def test_a_console_link_or_a_bosss_forwarded_account_wakes_the_task_and_the_work
                 assert prep["meta"]["premise_accounts"] == [{"kind": "xhs", "no": "xm_premise_01"}]
         finally:
             stop(b)
+
+
+def test_a_long_order_lists_at_most_sixteen_hats_and_keeps_the_receiver_and_the_courier(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [hat_item(f"A72699010{n:02d}{x}-F", "米白", no=n) for n in range(1, 11) for x in "AB"]   # (20 hats)
+        b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block(), items=items), ensure_ascii=False))
+        points = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])["meta"]["task"]["points"]
+        assert len([p for p in points if p.startswith("A7")]) == ts.HAT_LINES and "……还有 4 顶" in points
+        assert "收件：广东省佛山市（电话、地址照她发的，不在这里写）" in points and "快递：中通" in points
+        assert points[2] == "寄 20 顶（20 顶对图有把握，0 顶要你看一眼）："
+    finally:
+        stop(b)
+
+
+def test_a_notice_with_several_hats_can_still_be_executed_from_wechat(clock, tmp_path):
+    """The hat lines take room in the notification (NOTICE_CHARS): an order of six hats in two styles still has every
+    line of its preview listed, and 「执行」 quoting it still runs it."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [hat_item(f"A7269901001{x}-F", name, how="对图有把握", colour="all")
+                 for x, name in zip("ABCD", ("米白", "咖啡", "黑色", "灰色"))]
+        items += [hat_item(f"A7269901002{x}-F", name, no=2, how="对图有把握", colour="index", style="A7269901002")
+                  for x, name in zip("AB", ("粉色", "雾蓝"))]
+        answer = prepared(job, draft_block=preview_block(), items=items)
+        answer["sold"] = {"A7269901001": 4, "A7269901002": 5}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
+        assert all(i["code"] in notice for i in items) and "引用这条回「执行」" in notice
+        assert "· 颜色是照她的图认的，A7269901002 寄了 2/5 色：要加颜色回「任务" in notice
+        quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
+        matched, reply, _ = b.prm.wechat_review.answer(quoted)
+        assert matched and b.prm.store.packet(packet["id"])["status"] == "executing", reply
+    finally:
+        stop(b)

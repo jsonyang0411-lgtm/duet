@@ -915,8 +915,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
 
     def take_given(no: int, codes: list, picture: str) -> None:
         for code in codes:
-            if code in removed:
-                continue
+            if code in removed or any(i.get("code") == code for i in items):
+                continue                             # (never; or in the order already, by an earlier picture)
             items.append({"no": no, "code": code, "style": style_of(code), "how": "你给的编码", "colour": "admin",
                           "held": False, "picture": picture})
             if style_of(code) not in styles:

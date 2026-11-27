@@ -192,8 +192,9 @@ QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如
 HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "模型比图", "你给的编码": "你给的编码", "你加的": "你加的",
              "货盘序号或款名": "她说的款", "款名对标题（模型两次一致）": "她说的款名"}
 COLOUR_WORDS = {"named": "她点名的颜色", "all": "她要齐色", "grid": "拼图上的颜色", "index": "颜色照图"}
-HATS_SHOWN = 16                       # hats a notice lists (more: 「……还有 N 顶」)
-POINTS_MAX = 14                       # points a prepared order's notice keeps (``meta.task.points``)
+HATS_SHOWN = 16                       # hats a notice lists (more: 「……还有 N 顶」) ...
+HAT_LINES = 8                         # ... on this many lines at most
+POINTS_MAX = 16                       # points a prepared order's notice keeps (``meta.task.points``: every one of them)
 ITEMS_KEPT = 40                       # hats a task row keeps of a preparation's answer
 WAKE_SEC = 60                         # a task waiting for her account looks this often for one known from elsewhere
 # The shapes the worker's task_stage.typed_accounts takes (2026-11-27; a test keeps them in step): 「小红书号 / 抖音号 /
@@ -1028,21 +1029,26 @@ class Tasks:
     def _hat_lines(self, task: dict) -> list:
         """The hats of the task's last preparation as a notice lists them (2026-11-27): each with its code, its colour's
         name and how it was chosen (``_hat_line``), the hats of one picture chosen alike on one line; one the shop does
-        not sell is said so (not sent).  At most HATS_SHOWN, then 「……还有 N 顶」."""
+        not sell is said so (not sent).  At most HATS_SHOWN hats on HAT_LINES lines, then 「……还有 N 顶」 (the
+        receiver's and the courier's points always fit in POINTS_MAX after them)."""
         items = [i for i in task["items"] if isinstance(i, dict) and i.get("code")]
-        lines, group, key = [], [], None
-        for item in items[:HATS_SHOWN]:
+        groups: list = []
+        for item in items:
             same = (item.get("no"), item.get("style"), item.get("how"), item.get("colour"), bool(item.get("held")),
                     bool(item.get("missing")))
-            if group and same != key:
-                lines.append(self._hat_line(group))
-                group = []
-            key = same
-            group.append(item)
-        if group:
-            lines.append(self._hat_line(group))
-        if len(items) > HATS_SHOWN:
-            lines.append(f"……还有 {len(items) - HATS_SHOWN} 顶")
+            if groups and groups[-1][0] == same:
+                groups[-1][1].append(item)
+            else:
+                groups.append((same, [item]))
+        lines, shown = [], 0
+        for _, group in groups:
+            if len(lines) >= HAT_LINES or shown >= HATS_SHOWN:
+                break
+            part = group[:HATS_SHOWN - shown]
+            lines.append(self._hat_line(part))
+            shown += len(part)
+        if shown < len(items):
+            lines.append(f"……还有 {len(items) - shown} 顶")
         return lines
 
     @staticmethod
