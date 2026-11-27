@@ -43,15 +43,25 @@ worker's half is tools/claude_relay/task_stage.py (worker.py ``do_task_spot_job`
      its notification's first line and points are the task's (``packet meta.task``, wechat_review ``_notice``);
      without it one line says it waits in the console.  ``shadow``: no draft enters 待审批; one trial notice, first line
      TRIAL, its sheets deleted; 「执行」 on it (quoted, or 「任务 T 执行」) answers TRIAL_EXECUTE.  Such a trial order is over END_SEC
-     after its notice, quietly (``_follow``).
+     after its notice, quietly (``_follow``).  The worker previews such an order with the plan ``("create", "audit")``
+     (2026-11-27, the owner's rule for every sample order: audited right after it is made), its new preview too
+     (``PrmService._repreview`` asks for it: ``meta.audit``); an audit refused is the existing PARTIAL with the order's
+     number.  Its hats are listed each with its code, its colour's name and how it was chosen (``_hat_lines``), and one
+     line says when the colours may not be all she wants and how to add one (``_colour_point``).
    - a gap that a person answers (account, pictures, picture_lost, items, boss_word): a 「任务 T」 notice (no draft
-     number) answered by 「任务 T 1」 / 「任务 T 小红书 号码」 / 「任务 T 线下」 / 「任务 T 不办」 / 「任务 T j 编码」 / 「任务 T 去掉
-     j」 / 「任务 T 好了」, or the second half of these quoting the notice (``admin_command``, ``quoted``).
+     number) answered by 「任务 T 1」 / 「任务 T 小红书 号码」 / 「任务 T 线下」 / 「任务 T 不办」 / 「任务 T j 编码 [编码 …]」
+     (picture j's hats are exactly these) / 「任务 T 加 编码 [编码 …]」 (hats tied to no picture) / 「任务 T 去掉 编码」 /
+     「任务 T 去掉 j」 / 「任务 T 好了」, or the second half of these quoting the notice (``admin_command``, ``quoted``).
+     The hat answers (``_hats_answered``) are kept for every next preparation and may come at any time, also once an
+     order is ready (it is prepared again; one being made is not changed).
    - receiver / colour (she answers): ``on``: one ordinary draft to her chat with the one question (pending: a person
      sends it); in a takeover, or in ``shadow``, the admin is told instead.
    - the account gap and PRM_ACCOUNT_FIND (least duplication): while 达人的平台号自己找 has a question open or a look-up
      in flight for the deal (``AccountFind.busy``), the task asks nothing of its own and waits; its answer (a creator
-     link) is a known account at the next round, which prepares again.  When the task does ask, the candidates it lists
+     link) is a known account, and the task waiting for her account is prepared again by itself (``_wake_accounts``,
+     2026-11-27: any account her deal comes to know from elsewhere, the console's link and PRM_BOSS_PREMISE's too, which
+     its last preparation was not told: ``fields.known``).  A line of hers with an account she typed (``typed_account``)
+     prepares such a task at once, whatever the spot makes of it.  When the task does ask, the candidates it lists
      are noted as asked in 达人的平台号自己找 (``AccountFind.note_asked``): it never asks about them a second time.  An
      account the admin picks here is linked on her deal (``creator_links``, source SOURCE): the next task needs no look-up.
    - no offline (线下) order is built in phase 1: a loan to somebody with no platform account found, or a boss's own
@@ -141,29 +151,65 @@ ADMIN_GAPS = ("account", "pictures", "picture_lost", "items", "boss_word")
 HER_GAPS = ("receiver", "colour")
 ACCOUNT_LABELS = {"XHS": "小红书", "DY": "抖音"}
 SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "她的主页链接", "admin": "你给的、在聚水潭核过",
-                "name": "按「{name}」在聚水潭查到"}
+                "name": "按「{name}」在聚水潭查到", "premise": "老板转来的聊天记录里的、在聚水潭核过"}
 END_REASONS = {"timeout_her": "48 小时没等到她的收件信息", "timeout_admin": "48 小时没等到你的回答",
                "preview": "平台预览一直不过：{why}", "worker": "Windows 上的 worker 一直没准备好：{why}",
                "lost": "她的图在电脑上打不开"}
-HELP_LINE = ("\n  任务 <编号> 1 / 任务 <编号> 小红书 <号码> / 任务 <编号> 不办 …   机器人在准备的「任务」缺的那一样"
-             "（谁的号、哪一款、去掉哪一顶）")
-RELAY_LINE = "\n任务 编号 …（机器人在准备的事缺的那一样：号、款、不办）"
+HELP_LINE = ("\n  任务 <编号> 1 / 任务 <编号> 小红书 <号码> / 任务 <编号> 1 <编码…> / 任务 <编号> 加 <编码…> / "
+             "任务 <编号> 不办 …   机器人在准备的「任务」缺的那一样（谁的号、哪几款哪几个颜色、去掉哪一顶）")
+RELAY_LINE = "\n任务 编号 …（机器人在准备的事缺的那一样：号、款、颜色、不办）"
 _NUM = r"(\d{1,6})"
+# A hat's code as the worker's task_stage.CODE takes it (the style A7…, its colour letter, an optional size: A7260727023C-F;
+# typed in any case, kept in upper case), one or several (2026-11-27: a picture of a style with 13 colours, the owner
+# wants 4 of them): a space, 「、」, a comma, 「;」 or 「/」 between two
+_HAT = r"A7\d{6,14}[A-Z](?:-[A-Z0-9]{1,10})?"
+_HATS = rf"({_HAT}(?:[ 、,;/]+{_HAT})*)"
+HAT_VERBS = ("code", "add", "remove")  # the answers whose last part is codes (``_hat_args``: one argument a code)
+CODES_MAX = 20                        # codes one answer may give (more: said, nothing changed)
+ANSWERED_MAX = 30                     # codes the admin added / removed a task keeps (the newest)
 _ANSWERS = (
     ("pick", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})$")),
     ("given", re.compile(rf"^任务\s*{_NUM}\s+(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{{4,40}})$")),
     ("word", re.compile(rf"^任务\s*{_NUM}\s+(线下|不办|好了|执行)$")),
-    ("drop", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*(\d{{1,2}})$")),
-    ("code", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})\s+(A7[0-9A-Z\-]{{6,20}})$")),
+    ("drop", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*([1-9]\d?)$")),        # (a picture: from 1)
+    ("remove", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*{_HATS}$", re.I)),
+    ("add", re.compile(rf"^任务\s*{_NUM}\s+加\s*{_HATS}$", re.I)),
+    ("code", re.compile(rf"^任务\s*{_NUM}\s+([1-9]\d?)\s+{_HATS}$", re.I)),
 )
 _QUOTED_HEAD = re.compile(rf"^\s*(?:{re.escape(TRIAL)})?任务\s*{_NUM}\s")
 _BARE = (
     ("pick", re.compile(r"^(\d{1,2})$")),
     ("given", re.compile(r"^(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{4,40})$")),
     ("word", re.compile(r"^(线下|不办|好了|执行)$")),
-    ("drop", re.compile(r"^去掉\s*(\d{1,2})$")),
-    ("code", re.compile(r"^(\d{1,2})\s+(A7[0-9A-Z\-]{6,20})$")),
+    ("drop", re.compile(r"^去掉\s*([1-9]\d?)$")),
+    ("remove", re.compile(rf"^去掉\s*{_HATS}$", re.I)),
+    ("add", re.compile(rf"^加\s*{_HATS}$", re.I)),
+    ("code", re.compile(rf"^([1-9]\d?)\s+{_HATS}$", re.I)),
 )
+QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如「1」「小红书 号码」「1 编码」「加 编码」「去掉 2」「去掉 编码」"
+               "「不办」「好了」")
+# How a hat of a prepared order was chosen, as a notice says it (the worker's ``how`` of its style; ``colour`` of its colour)
+HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "模型比图", "你给的编码": "你给的编码", "你加的": "你加的",
+             "货盘序号或款名": "她说的款", "款名对标题（模型两次一致）": "她说的款名"}
+COLOUR_WORDS = {"named": "她点名的颜色", "all": "她要齐色", "grid": "拼图上的颜色", "index": "颜色照图"}
+HATS_SHOWN = 16                       # hats a notice lists (more: 「……还有 N 顶」) ...
+HAT_LINES = 8                         # ... on this many lines at most
+POINTS_MAX = 16                       # points a prepared order's notice keeps (``meta.task.points``: every one of them)
+ITEMS_KEPT = 40                       # hats a task row keeps of a preparation's answer
+WAKE_SEC = 60                         # a task waiting for her account looks this often for one known from elsewhere
+# The shapes the worker's task_stage.typed_accounts takes (2026-11-27; a test keeps them in step): 「小红书号 / 抖音号 /
+# UID：…」 anywhere in a line, or a line that is nothing but an account-like token; never a phone.  A line of this kind
+# joined to a task waiting for her account prepares it again whatever the spot says (``heard``)
+_TOKEN = "A-Za-z0-9_.\\-"
+_SEP = r"[\s:：]*(?:是|为)?[\s:：]*(?:/\s*)?"
+_LABELLED = (
+    re.compile(r"(?:小\s*红\s*书|红书)\s*(?:号|账号|ID|id)" + _SEP + rf"([{_TOKEN}]{{4,30}})(?![{_TOKEN}])"),
+    re.compile(r"抖\s*音\s*(?:号|账号|ID|id)" + _SEP + rf"([{_TOKEN}]{{4,30}})(?![{_TOKEN}])"),
+    re.compile(r"(?<![A-Za-z])(?i:u\s?i\s?d)" + _SEP + r"([0-9]{6,25})(?![0-9])"),
+)
+_BARE_TOKEN = re.compile(rf"(?:(?:小红书号|抖音号|红书号|UID|uid|账号|ID)\s*[:：]?\s*)?([{_TOKEN}]{{6,30}})")
+_PHONE = re.compile(r"^(?:\+?86)?1[3-9][0-9]{9}$")
+_COLOUR_LETTER = re.compile(r"^A7\d+?([A-Z])")
 _LOST = re.compile(r"没取到）|读不了）")
 _WARNED: set = set()
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's: a quote's sender before it)
@@ -205,14 +251,15 @@ def receipt(lines: list) -> bool:
 
 
 def parse_answer(text) -> Optional[tuple]:
-    """``(verb, task, args)`` of a typed 「任务 T …」 (one 「。」 and any 「！!～~」 after it), or None."""
+    """``(verb, task, args)`` of a typed 「任务 T …」 (one 「。」 and any 「！!～~」 after it), or None.  Of HAT_VERBS each
+    code is one argument (upper case, each once): 「任务 T 2 A… B…」 is ``("code", T, ("2", "A…", "B…"))``."""
     line = _ended(text)
     if line is None:
         return None
     for verb, pattern in _ANSWERS:
         m = pattern.fullmatch(line)
         if m:
-            return verb, int(m.group(1)), m.groups()[1:]
+            return verb, int(m.group(1)), _hat_args(verb, m.groups()[1:])
     return None
 
 
@@ -224,8 +271,32 @@ def parse_bare(text) -> Optional[tuple]:
     for verb, pattern in _BARE:
         m = pattern.fullmatch(line)
         if m:
-            return verb, m.groups()
+            return verb, _hat_args(verb, m.groups())
     return None
+
+
+def _hat_args(verb: str, groups: tuple) -> tuple:
+    """The arguments of an answer: of HAT_VERBS the codes of its last group one by one (upper case, each once)."""
+    if verb not in HAT_VERBS:
+        return tuple(groups)
+    codes = tuple(dict.fromkeys(c.upper() for c in re.findall(_HAT, str(groups[-1] or ""), re.I)))
+    return (*groups[:-1], *codes)
+
+
+def typed_account(text) -> bool:
+    """Does a line carry an account she (her side, a boss) typed, as the worker's task_stage.typed_accounts reads one: a
+    labelled 小红书号 / 抖音号 / UID anywhere, or nothing but an account-like token of 6–30 letters and digits (one digit
+    at least, not 1–5 digits alone); never a phone (the bot's 〈手机N〉 is none either)."""
+    line = unicodedata.normalize("NFKC", " ".join(str(text or "").split())[:LINE_CHARS])
+
+    def fits(value: str) -> bool:
+        return not _PHONE.match(value) and bool(value.strip(".-_"))
+
+    if any(fits(m.group(1)) for pattern in _LABELLED for m in pattern.finditer(line)):
+        return True
+    bare = _BARE_TOKEN.fullmatch(line.strip())
+    return bool(bare and not re.fullmatch(r"\d{1,5}", bare.group(1)) and re.search(r"\d", bare.group(1))
+                and fits(bare.group(1)))
 
 
 def _ended(text) -> Optional[str]:
@@ -257,6 +328,7 @@ class Tasks:
         self._lock = threading.RLock()
         self._state: Optional[dict] = None
         self._last = 0.0
+        self._woke = 0.0                               # (the last look for an account known from elsewhere, WAKE_SEC)
         self._said: set = set()
         if service.store.meta_value(STATE) and not self.on:
             service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
@@ -330,8 +402,19 @@ class Tasks:
                 live = self._live(deal["id"], "sample_order")
                 if live is not None:
                     # (her answer to the one question asked of her prepares at once; any other line only when the next
-                    # judgement says it is about the same thing: a 「谢谢」 never prepares a ready order again)
-                    self._join(live, [item], now, prepare=live["state"] == "waiting_creator")
+                    # judgement says it is about the same thing: a 「谢谢」 never prepares a ready order again.  A line of
+                    # hers with an account she typed (``typed_account``) while the task waits for her account prepares
+                    # at once too, whatever the spot makes of it: 2026-11-27 her UID inside her side's 「链接需求」
+                    # template was judged another kind and the task waited on)
+                    account = who != "us" and self._waits_account(live) and typed_account(text)
+                    if account:
+                        fields = live["fields"] or {}
+                        forgot = self._forget_given(fields)
+                        if forgot is not fields:       # (the admin's number that settled nothing: hers is tried now)
+                            store.update_task(live["id"], now, fields=forgot)
+                    self._join(live, [item], now, prepare=live["state"] == "waiting_creator" or account)
+                    if account:
+                        logger.info("PRM: 「做事」: task %d: a line with an account of hers; prepared again", live["id"])
                 self._save()
         except Exception:
             logger.exception("PRM: 「做事」: a line could not be kept")
@@ -366,6 +449,11 @@ class Tasks:
         rows = self._service.store.tasks(LIVE, deal_id=int(deal_id), kind=kind, limit=1)
         return rows[0] if rows else None
 
+    @staticmethod
+    def _waits_account(task: dict) -> bool:
+        """Did the task's last preparation miss her platform account (the ``account`` gap)?"""
+        return any(isinstance(g, dict) and g.get("name") == "account" for g in task.get("gaps") or [])
+
     # ── the sweep (PrmService.tick) ───────────────────────────────────────
 
     def sweep(self, now: Optional[float] = None) -> None:
@@ -385,6 +473,7 @@ class Tasks:
                 for key in [k for k, e in state["deals"].items()
                             if all(now - float(x.get("heard") or 0) >= LINES_SEC for x in e.get("lines") or [])]:
                     del state["deals"][key]            # (nothing of hers left to judge or to open a task with)
+                self._wake_accounts(state, now)
                 if now >= float(state.get("pause") or 0):
                     if state.get("spot") is None:
                         self._queue_spot(state, now)
@@ -413,6 +502,68 @@ class Tasks:
                 if retry and job.get("task"):
                     state["due"][str(job["task"])] = now + RETRY_SEC
                 logger.warning("PRM: 「做事」: job #%s had no answer in %d s; cancelled", job.get("id"), WAIT_SEC)
+
+    def _wake_accounts(self, state: dict, now: float) -> None:
+        """A task waiting for her account (the ``account`` gap) is prepared again once her deal knows an account of hers
+        its last preparation did not have (``_known``: a creator link PRM_ACCOUNT_FIND's 「是这个号 N」 or the console
+        made, the 达人名单, a verified order, PRM_BOSS_PREMISE's accounts), from wherever it came: one round in WAKE_SEC,
+        under ``_lock``.  2026-11-27: the admin confirmed the account PRM_ACCOUNT_FIND found and the task did nothing
+        until he typed it again for the task.  Its preparation's answer is the one notice."""
+        if self._woke and now - self._woke < WAKE_SEC:
+            return
+        self._woke = now
+        store = self._service.store
+        for task in store.tasks(("waiting_admin",), kind="sample_order", limit=50):
+            if not self._waits_account(task):
+                continue
+            deal, party = store.deal(task["deal_id"]), store.party(task["party_id"]) or {}
+            if deal is None or not party:
+                continue
+            known = self._known(self._deal_accounts(deal, party), self._premise_accounts(task["deal_id"]))
+            seen = (task.get("fields") or {}).get("known")
+            if not known or (isinstance(seen, list) and not set(known) - set(seen)):
+                continue
+            state["due"][str(task["id"])] = now
+            store.update_task(task["id"], now, state="open", fields=self._forget_given(task["fields"] or {}))
+            store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "account": "known"},
+                            actor="system", now=now)
+            logger.info("PRM: 「做事」: task %d: an account of hers is known now; prepared again", task["id"])
+
+    @staticmethod
+    def _forget_given(fields: dict) -> dict:
+        """``fields`` without the number the admin gave for her account when its last look-up did not settle it (none or
+        several found, never one that stopped at a wall or a login: ``account_how`` admin): an account of hers that comes
+        later (from elsewhere, or typed by her) is then what the next preparation tries; the worker would try the admin's
+        number first and stop there (review 2026-11-27)."""
+        answered = fields.get("answered") if isinstance(fields.get("answered"), dict) else {}
+        if not answered.get("account") or fields.get("account_how") != "admin" or fields.get("find_stopped"):
+            return fields
+        return {**fields, "answered": {k: v for k, v in answered.items() if k != "account"}}
+
+    @staticmethod
+    def _known(deal_accounts: list, premise: list) -> list:
+        """What a preparation is told of her accounts (``meta.deal_accounts``, ``meta.premise_accounts``) as short hashes,
+        each once, sorted: kept on the task (``fields.known``) to see a new one come (never an account as it is)."""
+        keys = [f"{a.get('platform')}:{str(a.get('account') or '').casefold()}:{a.get('uid') or ''}"
+                for a in deal_accounts or [] if isinstance(a, dict)]
+        keys += [f"premise:{a.get('kind')}:{str(a.get('no') or '').casefold()}" for a in premise or []
+                 if isinstance(a, dict)]
+        return sorted({hashlib.sha1(k.encode("utf-8")).hexdigest()[:12] for k in keys})
+
+    def _premise_accounts(self, deal_id) -> list:
+        """PRM_BOSS_PREMISE on: her accounts named in what a boss forwarded and not known from a verified source
+        (``PrmService._premise_told``), ``[{"kind": "xhs" | "douyin" | "uid", "no"}]``: the worker checks them in 聚水潭
+        as numbers typed in the chat (a picture's may be misread).  [] when off or none."""
+        svc = self._service
+        if not getattr(svc, "_premise_on", False):
+            return []
+        try:
+            told = svc._premise_told(int(deal_id))
+        except Exception:
+            logger.exception("PRM: 「做事」: the accounts a boss forwarded for deal %s could not be read", deal_id)
+            return []
+        return [{"kind": a["kind"], "no": str(a["no"])} for a in told
+                if isinstance(a, dict) and a.get("kind") in ("xhs", "douyin", "uid") and a.get("no")][:3]
 
     def _queue_spot(self, state: dict, now: float) -> None:
         best = None
@@ -462,7 +613,12 @@ class Tasks:
                                                     input_closed=True)
             state["due"].pop(str(task_id), None)
             state["prep"] = {"id": int(job_id), "task": task_id, "at": now}
-            self._service.store.update_task(task_id, now, state="preparing")
+            # (what it was told of her accounts: a new one known later prepares it again, ``_wake_accounts``; the newest
+            # line it was given: a judgement of lines no newer prepares nothing again, ``spotted``)
+            fields = {**(task["fields"] or {}), "known": self._known(meta["deal_accounts"],
+                                                                      meta.get("premise_accounts") or []),
+                      "upto": max((int(x.get("n") or 0) for x in task["lines"]), default=0)}
+            self._service.store.update_task(task_id, now, state="preparing", fields=fields)
             logger.info("PRM: 「做事」: job #%d prepares task %d (%d line(s), %d file(s))", job_id, task_id,
                         len(meta["lines"]), len(files))
             return
@@ -491,6 +647,9 @@ class Tasks:
         creator = svc._creator_ids(task["deal_id"])
         if creator:
             meta["creator"] = creator
+        premise = self._premise_accounts(task["deal_id"])
+        if premise:                                    # (PRM_BOSS_PREMISE: checked in 聚水潭 like a number she typed)
+            meta["premise_accounts"] = premise
         return meta, files
 
     def _deal_accounts(self, deal: Optional[dict], party: dict) -> list:
@@ -691,7 +850,11 @@ class Tasks:
             entry = self._entry(deal["id"])
             if live is not None:
                 self._join(live, batch, now, prepare=True)
-                if live["state"] != "executing":
+                # (lines a preparation was given already, her account's line say, which ``heard`` prepared at once: not
+                # prepared a second time for them, review 2026-11-27; ``fields.upto``, ``_queue_prepare``)
+                upto = int((live.get("fields") or {}).get("upto") or 0)
+                fresh = any(int(x.get("n") or 0) > upto for x in batch if x.get("who") != "us")
+                if live["state"] != "executing" and fresh:
                     self._load()["due"][str(live["id"])] = now + SETTLE_SEC
                     self._service.store.update_task(live["id"], now, state="open")
                 self._save()
@@ -795,8 +958,9 @@ class Tasks:
     def _prepared(self, task: dict, answer: dict, job: dict, now: float) -> None:
         store = self._service.store
         account = answer.get("account") if isinstance(answer.get("account"), dict) else {}
-        items = [i for i in answer.get("items") or [] if isinstance(i, dict)][:20]
+        items = [i for i in answer.get("items") or [] if isinstance(i, dict)][:ITEMS_KEPT]
         gaps = [g for g in answer.get("gaps") or [] if g in GAP_WORDS]
+        sold = answer.get("sold") if isinstance(answer.get("sold"), dict) else {}
         with self._lock:                               # (an answer of the admin's writes ``fields`` too: one at a time)
             task = store.task(task["id"]) or task
             fields = dict(task["fields"] or {})
@@ -805,11 +969,17 @@ class Tasks:
                           unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:9],
                           candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
                           account_why=str(answer.get("account_why") or "")[:80],
+                          # (where the look-up for her account stopped, and whether it stopped at a wall: ``_forget_given``)
+                          account_how=str(answer.get("account_how") or "")[:10],
+                          find_stopped=answer.get("find_stopped") is True,
                           searched=[str(s)[:40] for s in answer.get("searched") or []][:12],
                           lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
                           ask_her=str(answer.get("ask_her") or "")[:120],
                           titles={str(k): str(v)[:30] for k, v in (answer.get("titles") or {}).items()} if isinstance(
-                              answer.get("titles"), dict) else {})
+                              answer.get("titles"), dict) else {},
+                          # (how many colours the shop sells of each style: a notice says 「寄了 4/13 色」)
+                          sold={str(k)[:20]: v for k, v in list(sold.items())[:20]
+                                if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 200})
             if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
                 # (the names looked up and what they found: the next preparations of this task do not ask 聚水潭 the same
                 # again, ``_prepare_meta``; a look-up that stopped at a wall or a login is no finding)
@@ -881,6 +1051,86 @@ class Tasks:
         names = "、".join(f"{i['code']}" for i in items[:8]) + ("……" if len(items) > 8 else "")
         return items, sure, held, names
 
+    def _hat_lines(self, task: dict) -> list:
+        """The hats of the task's last preparation as a notice lists them (2026-11-27): each with its code, its colour's
+        name and how it was chosen (``_hat_line``), the hats of one picture chosen alike on one line; one the shop does
+        not sell is said so (not sent).  At most HATS_SHOWN hats on HAT_LINES lines, then 「……还有 N 顶」 (the
+        receiver's and the courier's points always fit in POINTS_MAX after them)."""
+        items = [i for i in task["items"] if isinstance(i, dict) and i.get("code")]
+        groups: list = []
+        for item in items:
+            same = (item.get("no"), item.get("style"), item.get("how"), item.get("colour"), bool(item.get("held")),
+                    bool(item.get("missing")))
+            if groups and groups[-1][0] == same:
+                groups[-1][1].append(item)
+            else:
+                groups.append((same, [item]))
+        lines, shown = [], 0
+        for _, group in groups:
+            if len(lines) >= HAT_LINES or shown >= HATS_SHOWN:
+                break
+            part = group[:HATS_SHOWN - shown]
+            lines.append(self._hat_line(part))
+            shown += len(part)
+        if shown < len(items):
+            lines.append(f"……还有 {len(items) - shown} 顶")
+        return lines
+
+    @staticmethod
+    def _hat_line(group: list) -> str:
+        """「A7…A-F 米白、A7…B-F 咖啡（第 1 张图，对图有把握，她要齐色）」: the codes and colours of hats chosen alike."""
+        first = group[0]
+        named = "、".join(str(i["code"]) + (f" {colour}" if colour else "") for i in group
+                         for colour in [" ".join(str(i.get("colour_name") or "").split())[:10]])
+        why = []
+        try:
+            if int(first.get("no") or 0) > 0:
+                why.append(f"第 {int(first['no'])} 张图")
+        except (TypeError, ValueError):
+            pass
+        how = str(first.get("how") or "")
+        if HOW_WORDS.get(how, how[:12]):
+            why.append(HOW_WORDS.get(how, how[:12]))
+        if COLOUR_WORDS.get(str(first.get("colour") or "")):
+            why.append(COLOUR_WORDS[str(first["colour"])])
+        if first.get("missing"):
+            why.append("店里没在卖，不寄")
+        elif first.get("held"):
+            why.append("要你看一眼")
+        return named + (f"（{'，'.join(why)}）" if why else "")
+
+    def _colour_point(self, task: dict) -> str:
+        """One line when the colours may not be all she wants (2026-11-27): she asked 齐色 and a style has fewer of its
+        colours than the shop sells (``fields.sold``, the worker's count); else when a style's colours were read off her
+        picture and the shop sells more of it.  It says how to add one: 「任务 T 加 编码」.  "" otherwise."""
+        fields = task.get("fields") or {}
+        sold = fields.get("sold") if isinstance(fields.get("sold"), dict) else {}
+        items = [i for i in task["items"] if isinstance(i, dict) and i.get("code") and not i.get("missing")]
+        taken: dict = {}
+        for i in items:
+            letter = _COLOUR_LETTER.match(str(i["code"]))
+            taken.setdefault(str(i.get("style") or ""), set()).add(letter.group(1) if letter else str(i["code"]))
+        taken.pop("", None)
+
+        def counted(style: str) -> int:
+            n = sold.get(style)
+            return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+        def said(styles: list) -> str:
+            return "；".join(f"{s} 寄了 {len(taken[s])}/{counted(s)} 色" if counted(s) else f"{s} 寄了 {len(taken[s])} 色"
+                            for s in styles[:2]) + ("……" if len(styles) > 2 else "")
+
+        add = f"要加颜色回「任务 {task['id']} 加 编码」"
+        if ((fields.get("extracted") or {}).get("all_colours")) is True:
+            short = [s for s in taken if counted(s) and len(taken[s]) < counted(s)]
+            if short:
+                return f"她说要齐色，{said(short)}：{add}"
+        pictured = [s for s in taken if any(i.get("style") == s and i.get("colour") in ("index", "grid") for i in items)
+                    and not (counted(s) and len(taken[s]) >= counted(s))]
+        if pictured:
+            return f"颜色是照她的图认的，{said(pictured)}：{add}"
+        return ""
+
     def _receiver_text(self, task: dict) -> str:
         rec = ((task.get("fields") or {}).get("extracted") or {}).get("receiver") or {}
         if (task.get("fields") or {}).get("extracted", {}).get("same_address"):
@@ -897,7 +1147,7 @@ class Tasks:
             how = how.format(name=self._service.wechat_review.shown(str(acct.get("name") or ""),
                                                                     self._service.store.party(task["party_id"]),
                                                                     task["deal_id"]))
-        if acct.get("source") in ("name", "typed") and acct.get("fans") is not None and how:
+        if acct.get("source") in ("name", "typed", "premise") and acct.get("fans") is not None and how:
             # (found by a look-up, not known before: its followers say at a glance whether it can be hers; a wrong one
             # is answered 「任务 T 小红书 号码」, the gap notice's own words)
             how += f"，粉丝 {acct['fans']}"
@@ -937,8 +1187,8 @@ class Tasks:
         items, sure, held, names = self._items_text(task)
         name = self._name(task, party)
         points = [self._asked_point(task), self._platform_text(task),
-                  f"寄 {len(items)} 顶：{names}（{len(sure)} 顶对图有把握，{len(held)} 顶要你看一眼）",
-                  self._receiver_text(task),
+                  f"寄 {len(items)} 顶（{len(sure)} 顶对图有把握，{len(held)} 顶要你看一眼）：",
+                  *self._hat_lines(task), self._colour_point(task), self._receiver_text(task),
                   f"快递：{_courier(action.get('logistics'))}", self._extra_point(task, now)]
         if self.shadow:
             self._drop_files(job["id"])
@@ -973,7 +1223,7 @@ class Tasks:
         replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
                                                                                 decided_at=now)
         head = f"{name}的寄样单准备好了：回「执行 {{n}}」就建单"     # (``{n}``: the draft's number, the notice puts it in)
-        packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "points": [p for p in points if p][:7],
+        packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "points": [p for p in points if p][:POINTS_MAX],
                                     **({"replaced": old["id"]} if replaced and not (old.get("meta") or {}).get(ASK_KEY)
                                        else {})}, **self._group_meta(task)}
         if sheets:
@@ -1140,8 +1390,7 @@ class Tasks:
             return _lines(f"{trial}任务 {n} {name}要寄样，只差她的平台号", points, answers)
         if gap == "pictures":
             unresolved = fields.get("unresolved") or []
-            points = [f"第 {i.get('no')} 顶：{i['code']}（{'对图有把握' if not i.get('held') else i.get('how') or '要你看'}）"
-                      for i in items if i.get("no")]
+            points = self._hat_lines(task)             # (the hats it is sure of: code, colour, how; 2026-11-27)
             for u in unresolved:
                 top = u.get("top") or []
                 if top:
@@ -1149,11 +1398,13 @@ class Tasks:
                         f"{t.get('style')}「{t.get('name')}」" for t in top[:3]))
                 else:
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，图库里没有像的")
+            points.append(self._colour_point(task))
             j = next((u.get("no") for u in unresolved), 1)
             return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
                           "别的都准备好了", points,
-                          [f"回「任务 {n} {j} 编码」：第 {j} 顶用这个编码（几顶就写几行）",
-                           f"回「任务 {n} 去掉 {j}」：这一顶不寄", stop])
+                          [f"回「任务 {n} {j} 编码」：第 {j} 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）",
+                           f"回「任务 {n} 加 编码」：再加一顶（不跟图）",
+                           f"回「任务 {n} 去掉 {j}」：这张图的都不寄", stop])
         if gap == "picture_lost":
             kept = self._record_lost_text(task, party)     # (老板私聊交代的事: the pictures are a 聊天记录's)
             if kept:
@@ -1165,7 +1416,7 @@ class Tasks:
             return _lines(f"{trial}任务 {n} {name}要寄样，我不知道寄哪几款", [
                 self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
                 *self._note_points(task, 2)],
-                [f"回「任务 {n} 1 编码」：第 1 顶用这个编码（几顶就写几行）", stop])
+                [f"回「任务 {n} 加 编码」：寄这几个编码（几个颜色写几个编码，空格隔开）", stop])
         if gap == "boss_word":
             why = str(fields.get("offline") or "")
             return _lines(f"{trial}任务 {n} {name}要寄样，这一单要手动建成线下单", [
@@ -1341,14 +1592,17 @@ class Tasks:
         m = _QUOTED_HEAD.match(quote)
         if not m:
             return None
-        bare = parse_bare(str((msg or {}).get("content") or ""))
-        if bare is None:
-            return f"引用「任务 {m.group(1)}」这条通知时只回后半截：比如「1」「小红书 号码」「不办」「去掉 2」「好了」"
-        old = self._too_old(msg, int(m.group(1)))
+        content = str((msg or {}).get("content") or "")
+        bare = parse_bare(content)
+        whole = parse_answer(content) if bare is None else None
+        if bare is None and whole is None:
+            return QUOTED_HELP.format(task=m.group(1))
+        # (the whole 「任务 T …」 typed while quoting it is that answer: it names its task itself)
+        task_id, verb, args = (int(m.group(1)), *bare) if bare is not None else (whole[1], whole[0], whole[2])
+        old = self._too_old(msg, task_id)
         if old:
             return old
-        verb, args = bare
-        return self._run(lambda: self._answer(int(m.group(1)), verb, args))
+        return self._run(lambda: self._answer(task_id, verb, args))
 
     def _too_old(self, msg: Optional[dict], task_id: int) -> str:
         """An answer WeChat handed over long after it was written (a re-login, a restart: ``admin_commands.message_age``,
@@ -1362,7 +1616,9 @@ class Tasks:
 
     def admin_command(self, text, msg: Optional[dict] = None) -> Optional[Callable[[], str]]:
         """The command ``text`` is (``run()`` answers it), or None: a typed 「任务 T …」 in the admin's own chat, or the
-        second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count."""
+        second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count.  A whole
+        「任务 T …」 typed while quoting another message (2026-11-27: the ready order's draft notice, whose colour line
+        says 「任务 T 加 编码」) is typed text all the same: it names its task itself."""
         if not self.on:
             return None
         from .admin_commands import message_how
@@ -1371,7 +1627,9 @@ class Tasks:
             return None
         if how == "quote":
             reply = self.quoted(msg)
-            return (lambda: reply) if reply is not None else None
+            if reply is not None:
+                return lambda: reply
+            how = ""
         parsed = parse_answer(text)
         if parsed is None:
             return None
@@ -1422,6 +1680,10 @@ class Tasks:
             self._close(task, "ended", now, why="offline")
             return (f"好的。线下单这一版机器人不建：请在聚水潭手动建一张线下寄样单；任务 {task_id} 交给你了"
                     f"（{self._name(task, party)}那边我不回）")
+        if task["state"] == "executing":               # (its order is being made: a change would prepare nothing, 4.3)
+            return f"任务 {task_id} 的寄样单 #{task.get('packet_id')} 已经在建了，这一单不再改：{self._change_note(task)}"
+        if verb in HAT_VERBS and len(args) - (verb == "code") > CODES_MAX:
+            return f"任务 {task_id}：一次最多给 {CODES_MAX} 个编码，分几次发"
         with self._lock:                               # (a preparation's answer writes ``fields`` too: one at a time)
             task = store.task(task_id)
             if task is None or task["state"] not in LIVE:
@@ -1453,14 +1715,10 @@ class Tasks:
             elif verb == "drop":
                 j = int(args[0])
                 answered["drop"] = sorted(set(answered.get("drop") or []) | {j})
+                _keep(answered, "codes", {k: v for k, v in (answered.get("codes") or {}).items() if str(k) != str(j)})
                 reply = f"好的，任务 {task_id} 第 {j} 顶不寄了，再准备一次"
-            elif verb == "code":
-                j, code = int(args[0]), args[1].upper()
-                codes = dict(answered.get("codes") or {})
-                codes[str(j)] = code
-                answered["codes"] = codes
-                store.confirm_photo(task["deal_id"], code, None, now)     # (a person named it: the photo gate takes it)
-                reply = f"好的，任务 {task_id} 第 {j} 顶用 {code}，再准备一次"
+            elif verb in HAT_VERBS:
+                reply = self._hats_answered(task, answered, verb, args, now)
             fields["answered"] = answered
             fields.pop("told", None)                   # (the admin answered: what the next preparation finds is told,
             #                                            the same words as before too: never 「我核一下」 and then silence)
@@ -1470,6 +1728,50 @@ class Tasks:
         store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task_id, "admin": verb},
                         actor="admin", now=now)
         return reply
+
+    def _hats_answered(self, task: dict, answered: dict, verb: str, args: tuple, now: float) -> str:
+        """The admin's hats (2026-11-27), kept in ``answered`` for every next preparation, the last answer winning:
+        ``code`` (「任务 T N 编码 …」: picture N's hats are exactly these codes, ``codes[N]``; the picture no longer
+        dropped), ``add`` (「任务 T 加 编码 …」: hats tied to no picture, ``added``), ``remove`` (「任务 T 去掉 编码」:
+        never this hat, ``removed``; given or added before, it goes there too).  A code given or added is confirmed for the
+        deal's photo gate (a person named it, as ever); none of them is held by the worker.  Under ``_lock``; the reply."""
+        n = task["id"]
+        codes = list(args[1:] if verb == "code" else args)
+        given = {str(k): _codes_of(v) for k, v in (answered.get("codes") or {}).items() if str(k).isdigit()}
+        added, removed = _codes_of(answered.get("added")), _codes_of(answered.get("removed"))
+        if verb == "remove":
+            removed = list(dict.fromkeys([*removed, *codes]))[-ANSWERED_MAX:]
+            added = [c for c in added if c not in codes]
+            given = {k: [c for c in v if c not in codes] for k, v in given.items()}
+            had = {str(i.get("code")) for i in task["items"] if isinstance(i, dict) and i.get("code")}
+            reply = (f"好的，任务 {n} 不寄 {'、'.join(codes)} 了" + (
+                "（上次准备的单里本来就没有它）" if had and not set(codes) & had else "") + "，再准备一次")
+        else:
+            removed = [c for c in removed if c not in codes]
+            for code in codes:                         # (a person named it: the photo gate takes it)
+                self._service.store.confirm_photo(task["deal_id"], code, None, now)
+            if verb == "code":
+                j = int(args[0])
+                given[str(j)] = codes
+                _keep(answered, "drop", [x for x in answered.get("drop") or [] if x != j])
+                reply = (f"好的，任务 {n} 第 {j} 顶用 {codes[0]}，再准备一次" if len(codes) == 1 else
+                         f"好的，任务 {n} 第 {j} 张图寄这 {len(codes)} 顶：{'、'.join(codes)}，再准备一次")
+            else:
+                added = list(dict.fromkeys([*added, *codes]))[-ANSWERED_MAX:]
+                reply = f"好的，任务 {n} 加上 {'、'.join(codes)}（不跟图），再准备一次"
+        _keep(answered, "codes", {k: v for k, v in given.items() if v})
+        _keep(answered, "added", added)
+        _keep(answered, "removed", removed)
+        return reply
+
+    def _change_note(self, task: dict) -> str:
+        """What the admin can still do about an order being made: an order a task prepared is audited right after it is
+        made (its preview's plan ``("create", "audit")``, 2026-11-27): no time to change it while it waits for an audit."""
+        packet = self._service.store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+        run = (((packet or {}).get("platform") or {}).get("preview") or {}).get("run") or {}
+        if "audit" in (run.get("steps") or []):
+            return "要改请马上到聚水潭看（建好接着就审核，审过仓库就发货）"
+        return "要改请到聚水潭改（待审核的单能改）"
 
     def _recollect(self, task: dict, now: float) -> None:
         """「任务 T 好了」: the pictures that did not reach this PC are fetched again from their messages: only one whose
@@ -1528,7 +1830,7 @@ class Tasks:
         party = self._service.store.party(task["party_id"]) or {}
         quote = self._quote(line.get("text"), task, party, 30)
         return (f"#{task.get('packet_id')} 已经在建了，{self._name(task, party)}刚才又说了：「{quote}」。"
-                "要改请到聚水潭改（待审核的单能改）")
+                + self._change_note(task))
 
     # ── clean-up, status ──────────────────────────────────────────────────
 
@@ -1552,6 +1854,22 @@ class Tasks:
 def _lines(head: str, points=(), answers=()) -> str:
     from .service import notice_lines                  # (the service imports this module)
     return notice_lines(head, points, answers)
+
+
+def _codes_of(value) -> list:
+    """The codes an answer kept: a list (an older bot's one code of a picture: a string), each of _HAT's shape, upper
+    case, each once."""
+    values = value if isinstance(value, list) else [value]
+    return list(dict.fromkeys(str(v).strip().upper() for v in values
+                              if isinstance(v, str) and re.fullmatch(_HAT, v.strip(), re.I)))
+
+
+def _keep(answered: dict, key: str, value) -> None:
+    """``answered[key] = value``, the key left out when it is empty (a preparation is told what the admin said only)."""
+    if value:
+        answered[key] = value
+    else:
+        answered.pop(key, None)
 
 
 def _courier(code) -> str:

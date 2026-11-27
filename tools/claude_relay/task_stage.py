@@ -357,6 +357,26 @@ def typed_accounts(lines) -> list:
     return out
 
 
+_PREMISE_NO = {"xhs": re.compile(rf"^[{_TOKEN}]{{4,30}}$"), "douyin": re.compile(rf"^[{_TOKEN}]{{4,30}}$"),
+               "uid": re.compile(r"^[0-9]{6,25}$")}
+
+
+def premise_numbers(value) -> list:
+    """The bot's ``meta.premise_accounts`` (its PRM_BOSS_PREMISE, 2026-11-27: her accounts named in the 聊天记录 a boss
+    forwarded, one read off a picture maybe misread) as D2's numbers, checked in 聚水潭 like the ones she typed:
+    ``[{"kind": "xhs" | "douyin" | "uid", "no", "from": "premise"}]``, each of its shape (never a phone), once, at most
+    3."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        kind, no = str(item.get("kind") or ""), str(item.get("no") or "").strip()
+        if (kind in _PREMISE_NO and _PREMISE_NO[kind].match(no) and not _PHONE.match(no) and no.strip(".-_")
+                and no.casefold() not in {x["no"].casefold() for x in out}):
+            out.append({"kind": kind, "no": no, "from": "premise"})
+    return out[:3]
+
+
 # ── the catalogue: codes, styles, colours, 货盘 numbers (no model) ─────────────────────────────────────────────
 
 CODE = re.compile(r"^(A7\d+?)([A-Z])(?:-([A-Z0-9]+))?$")
@@ -370,6 +390,17 @@ COLOUR_ROOTS = {
 def style_of(code) -> str:
     m = CODE.match(str(code or "").upper())
     return m.group(1) if m else ""
+
+
+def admin_codes(value, limit: int = 20) -> list:
+    """Codes the admin gave (the bot's ``answered``): a list, or one code as a string (an older bot's one code of a
+    picture); each of CODE's shape, upper case, once, at most ``limit``."""
+    out = []
+    for v in value if isinstance(value, list) else [value]:
+        code = v.strip().upper() if isinstance(v, str) else ""
+        if CODE.match(code) and code not in out:
+            out.append(code)
+    return out[:limit]
 
 
 def _norm(text) -> str:
@@ -758,7 +789,10 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     before = [n for n in looked.get("names") or [] if isinstance(n, str) and n.strip()]
     kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))]
     searched = list(before)
-    for group in [*account_searches(numbers, []), None, *account_searches([], [n for n in names if n not in before])]:
+    # (each number's group with where it came from: she typed it, or a boss's forwarded record named it, ``from``)
+    typed = list(zip(account_searches(numbers, []), [n.get("from") or "typed" for n in numbers]))
+    by_name = [(g, "name") for g in account_searches([], [n for n in names if n not in before])]
+    for group, source in [*typed, (None, ""), *by_name]:
         if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
             if kept:                                 # the candidates an earlier look-up found are the question that stands
                 return {"account": None, "candidates": kept[:5], "how": "name", "why": str(looked.get("why") or "")[:80],
@@ -773,13 +807,12 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
                     "searched": searched, "stopped": True}
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
-            source = "typed" if group[0]["by"] != "name" else "name"
             return {"account": {**_cand(c), "source": source, **({"name": query} if source == "name" else {})},
                     "candidates": [], "how": group[0]["by"], "why": "", "searched": searched}
         if got["candidates"]:
             return {"account": None, "candidates": got["candidates"], "how": group[0]["by"],
-                    "why": f"按「{query}」查到 {len(got['candidates'])} 位" if group[0]["by"] == "name" else
-                    "她打的号对上了几位", "searched": searched}
+                    "why": f"按「{query}」查到 {len(got['candidates'])} 位" if source == "name" else
+                    "老板转来的号对上了几位" if source == "premise" else "她打的号对上了几位", "searched": searched}
     return {"account": None, "candidates": [], "how": "none", "why": "没查到", "searched": searched}
 
 
@@ -827,12 +860,18 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     """D1–D10 of a sample order (no preview: the worker does D11 with the existing preview and photo gate).
 
     ``meta``: the bot's job (``lines``, ``pictures`` lost count, ``deal_accounts``, ``names``, ``answered``,
-    ``same_address_ok``); ``photos``: draft_context's entries of this task's pictures (``match_photos``); ``sure`` /
-    ``sure_codes``: draft_context's verdict and its codes; ``pick(entry)``: the model pick of one entry whose hats were cut
-    to the ones the shop sells (``draft_context.pick_picture``: two shuffled orders; ``(pick, why)``); ``picture_url``
-    (entry -> a data URL, M5).  Returns ``{"fields", "extracted", "account", "candidates", "account_why", "searched",
-    "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her", "offline"}``; ``action`` is
-    the jst.sample_order to preview, None while a gap stays."""
+    ``same_address_ok``, ``premise_accounts``); ``photos``: draft_context's entries of this task's pictures
+    (``match_photos``); ``sure`` / ``sure_codes``: draft_context's verdict and its codes; ``pick(entry)``: the model pick of
+    one entry whose hats were cut to the ones the shop sells (``draft_context.pick_picture``: two shuffled orders;
+    ``(pick, why)``); ``picture_url`` (entry -> a data URL, M5).  The admin's answers (2026-11-27): ``answered.codes``
+    {picture number: [codes]} (one code as a string too) are that picture's hats exactly, ``added`` hats tied to no
+    picture, ``removed`` codes never go, ``drop`` picture numbers; none of the admin's is held (one an earlier picture
+    put in the order already becomes his).  Returns ``{"fields", "extracted", "account", "candidates", "account_why",
+    "account_how", "searched", "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her",
+    "offline", "sold"}`` (``account_how``: where the look-up for her account ended, ``find_account``'s ``how``): each
+    item with its ``colour_name`` (the catalogue's),
+    ``sold`` the colours the shop sells of each style; ``action`` is the jst.sample_order to preview, None while a gap
+    stays."""
     lines = clean_lines(meta.get("lines"), PREPARE_LINES)
     answered = meta.get("answered") if isinstance(meta.get("answered"), dict) else {}
     notes: list = []
@@ -843,8 +882,10 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     if fields.get("same_address") and missing and meta.get("same_address_ok") is True:
         receiver, missing = None, []
         notes.append("收件：她说照原来的地址：用聚水潭里她名下的地址")
-    # D2 + D3
+    # D2 + D3 (the accounts a boss's forwarded records named after hers: checked in 聚水潭 the same way)
     numbers = typed_accounts(lines)
+    numbers += [n for n in premise_numbers(meta.get("premise_accounts"))
+                if n["no"].casefold() not in {x["no"].casefold() for x in numbers}]
     names = [n for _, n in profile_names(lines)]
     for n in meta.get("names") or []:
         if isinstance(n, str) and n.strip() and n.strip() not in names:
@@ -866,10 +907,31 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     # D5–D9: the pictures
     items, unresolved, styles = [], [], []
     drop = {int(x) for x in answered.get("drop") or [] if isinstance(x, int) and not isinstance(x, bool)}
-    given = {int(k): str(v).upper() for k, v in (answered.get("codes") or {}).items()
-             if str(k).isdigit() and CODE.match(str(v).upper())}
+    # the admin's hats (2026-11-27): picture N's are exactly ``codes[N]`` (a list; one code as a string from an older
+    # bot), ``added`` ones are tied to no picture, ``removed`` ones never go; none of them is held (a person named it)
+    codes_in = answered.get("codes") if isinstance(answered.get("codes"), dict) else {}
+    given = {int(k): v for k, v in ((k, admin_codes(v)) for k, v in codes_in.items() if str(k).isdigit()) if v}
+    added, removed = admin_codes(answered.get("added"), 30), set(admin_codes(answered.get("removed"), 30))
     named = [c["colour"] for c in fields.get("colours") or [] if not c.get("of")]
     hat_no = 0
+
+    def admin_hat(code: str, how: str, colour: str) -> bool:
+        """A hat the admin named that an earlier picture put in the order already: his now (never held, never left out
+        as a style she did not want; review 2026-11-27).  True when there was one."""
+        had = next((i for i in items if i.get("code") == code), None)
+        if had is not None and had.get("colour") not in ("admin", "added"):
+            had.update(how=how, colour=colour, held=False)
+        return had is not None
+
+    def take_given(no: int, codes: list, picture: str) -> None:
+        for code in codes:
+            if code in removed or admin_hat(code, "你给的编码", "admin"):
+                continue                             # (never; or in the order already: his now)
+            items.append({"no": no, "code": code, "style": style_of(code), "how": "你给的编码", "colour": "admin",
+                          "held": False, "picture": picture})
+            if style_of(code) not in styles:
+                styles.append(style_of(code))
+
     for entry in photos:
         if entry.get("error") or entry.get("record"):
             continue
@@ -878,10 +940,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             notes.append(f"第 {hat_no} 顶：你说去掉")
             continue
         if hat_no in given:
-            code = given[hat_no]
-            items.append({"no": hat_no, "code": code, "style": style_of(code), "how": "你给的编码", "held": False,
-                          "picture": entry.get("name") or ""})
-            styles.append(style_of(code))
+            take_given(hat_no, given[hat_no], entry.get("name") or "")
             continue
         hats = entry.get("hats") or []
         sold = [h for h in hats if cat.sells(family_style(h.get("family")), shop or None)]
@@ -926,6 +985,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         for code in codes:
             items.append({"no": hat_no, "code": code, "style": style, "how": how, "colour": chow,
                           "held": held or code not in sure_set, "picture": entry.get("name") or ""})
+    for no in sorted(k for k in given if k > hat_no):
+        # (codes the admin gave for a picture that is not here: a lost one, or 「任务 T 1 编码」 with no picture at all;
+        # sent all the same, tied to no picture)
+        notes.append(f"第 {no} 张图不在这台电脑上：你给的编码照寄")
+        take_given(0, given[no], "")
     # D7 / M3: styles named in the words
     excluded = set()
     for ref in fields.get("exclude") or []:
@@ -956,7 +1020,19 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         for code in codes:
             items.append({"no": 0, "code": code, "style": style, "how": how, "held": True, "colour": chow,
                           "picture": ""})
-    items = [i for i in items if i["style"] not in excluded]
+    for code in added:                               # (the admin's 「任务 T 加 编码」: tied to no picture)
+        if code not in removed and not admin_hat(code, "你加的", "added"):
+            items.append({"no": 0, "code": code, "style": style_of(code), "how": "你加的", "colour": "added",
+                          "held": False, "picture": ""})
+    have = {i.get("code") for i in items}
+    for code in sorted(removed & have):
+        notes.append(f"{code}：你说去掉")
+    # (a style she said she does not want goes; never a hat the admin named; never one the admin removed)
+    items = [i for i in items if (i["style"] not in excluded or i.get("colour") in ("admin", "added"))
+             and not (i.get("code") and i["code"] in removed)]
+    for item in items:                               # (each hat's colour as the shop names it: the notice says it)
+        if item.get("code"):
+            item["colour_name"] = cat.colour.get(item["code"], "")
     # D10: the codes -> the shop's product and SKU ids, one each
     lost = int(meta.get("lost") or 0)
     gaps = []
@@ -1019,11 +1095,17 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             action["receiver"] = {k: receiver[k] for k in RECEIVER_KEYS}
         if code:
             action["logistics"] = code
+    # (how many colours the shop sells of each style the order has: the notice says 「寄了 4/13 色」 when she asked 齐色)
+    sold = {}
+    for item in items:
+        if item.get("style") and item["style"] not in sold:
+            sold[item["style"]] = len(cat.style_colours(item["style"], shop or None))
     return {"fields": fields, "extracted": extracted, "account": account, "candidates": found["candidates"],
-            "account_why": found["why"], "searched": found["searched"], "find_stopped": found.get("stopped") is True,
+            "account_why": found["why"], "account_how": found["how"], "searched": found["searched"],
+            "find_stopped": found.get("stopped") is True,
             "items": items, "unresolved": unresolved,
             "lost": lost, "gaps": gaps, "notes": notes[:20], "action": action, "receiver_missing": missing,
-            "ask_her": ask_her, "offline": offline}
+            "ask_her": ask_her, "offline": offline, "sold": sold}
 
 
 def jpeg_url(path, short: int = 448) -> str:

@@ -122,7 +122,7 @@ def prepared(job, *, gaps=(), draft_block=None, account="deal", items=None, cand
               "searched": list(searched),
               "items": items if items is not None else [{"no": 1, "code": CODE_A, "style": "A7269901001",
                                                          "how": "对图有把握", "colour": "index", "held": False,
-                                                         "picture": "图片-1.jpg"}],
+                                                         "picture": "图片-1.jpg", "colour_name": "米白"}],
               "unresolved": list(unresolved), "lost": lost, "gaps": list(gaps), "notes": [], "receiver_missing": [],
               "ask_her": ask_her, "offline": offline, "titles": {}, "draft": None}
     if draft_block is not None:
@@ -379,7 +379,8 @@ def test_a_prepared_order_waits_in_review_and_its_notice_has_the_tasks_lines(clo
         assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in notice
         assert "· 收件：广东省佛山市（电话、地址照她发的，不在这里写）" in notice
         assert "· 快递：中通" in notice
-        assert f"· 寄 1 顶：{CODE_A}（1 顶对图有把握，0 顶要你看一眼）" in notice
+        assert "· 寄 1 顶（1 顶对图有把握，0 顶要你看一眼）：" in notice
+        assert f"· {CODE_A} 米白（第 1 张图，对图有把握，颜色照图）" in notice     # (code, colour, how: 2026-11-27)
         assert "某某路" not in notice and "13812345678" not in notice and ACCOUNT not in notice
         assert "引用这条回「执行」" in notice                                   # (the draft notice's own answers)
         quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
@@ -625,7 +626,7 @@ def test_unsure_hats_get_a_question_and_the_admin_names_a_code_or_drops_one(cloc
         assert b.prm.tasks.admin_command(f"任务 {task['id']} 去掉 2", None)() == f"好的，任务 {task['id']} 第 2 顶不寄了，再准备一次"
         tick(b)
         prep = take(b, ts.PREPARE_OP)
-        assert prep["meta"]["answered"] == {"codes": {"1": "A7269901002A-F"}, "drop": [2]}
+        assert prep["meta"]["answered"] == {"codes": {"1": ["A7269901002A-F"]}, "drop": [2]}   # (a list since 11-27)
     finally:
         stop(b)
 
@@ -826,6 +827,7 @@ def test_a_held_hat_of_a_prepared_order_is_confirmed_as_any_and_the_order_previe
         assert out["ok"] and out["repreview"], out
         again = take(b, "platform_preview")
         assert again["meta"]["action"] == packet["platform"]["action"]
+        assert again["meta"]["audit"] is True                  # (its new preview plans the audit again: 2026-11-27)
     finally:
         stop(b)
 
@@ -1146,5 +1148,355 @@ def test_what_a_preparation_looked_up_goes_with_the_next_one_and_a_look_up_that_
         tick(b)
         job = take(b, ts.PREPARE_OP)
         assert job["meta"]["looked"] == {"names": ["小美", "美美"], "candidates": cands, "why": "按「美美」查到 1 位"}
+    finally:
+        stop(b)
+
+
+# ── 2026-11-27: the admin's colours, the audit, the wake-ups on her account ───────────────────────────────────────────
+# What happened on the PC (PRM_TASKS=shadow): a style with 13 colours, 「全部样品需齐色」, the owner wanted the 4 on the 货盘
+# picture, and an answer could give one code a picture; her UID in her side's 「链接需求」 template was judged another
+# kind and the task waited on; PRM_ACCOUNT_FIND's account confirmed with 「是这个号 31」 changed nothing either.
+
+HAT_A, HAT_B, HAT_C, HAT_D = (f"A7269901001{x}-F" for x in "ABCD")
+HAT_E = "A7269901002A-F"
+
+
+def say(b, text):
+    msg = {**b.msg(text, chat=ADMIN), "sender_id": ADMIN}
+    command = b.prm.tasks.admin_command(text, msg)
+    return None if command is None else command()
+
+
+def pending_preps(b):
+    return [j for j in b.relay.store.list_jobs(limit=80) if job_meta(j).get("op") == ts.PREPARE_OP
+            and j["status"] == "pending"]
+
+
+def hat_item(code, colour_name, *, no=1, how="你给的编码", colour="admin", held=False, style="A7269901001"):
+    return {"no": no, "code": code, "style": style, "how": how, "colour": colour, "held": held,
+            "picture": f"图片-{no}.jpg" if no else "", "colour_name": colour_name}
+
+
+def test_the_hat_answers_parse_one_or_several_codes_and_nothing_else():
+    assert ts.parse_answer(f"任务 12 2 {HAT_A}") == ("code", 12, ("2", HAT_A))            # (one code, as before)
+    assert ts.parse_answer(f"任务 12 2 {HAT_A} {HAT_B}") == ("code", 12, ("2", HAT_A, HAT_B))
+    assert ts.parse_answer(f"任务12 2 {HAT_A}、{HAT_B}，{HAT_C}。") == ("code", 12, ("2", HAT_A, HAT_B, HAT_C))
+    assert ts.parse_answer(f"任务 12 2 {HAT_A.lower()} {HAT_A}") == ("code", 12, ("2", HAT_A))   # (any case, once)
+    assert ts.parse_answer(f"任务 12 加 {HAT_E}") == ("add", 12, (HAT_E,))
+    assert ts.parse_answer(f"任务 12 加{HAT_A} {HAT_E}！") == ("add", 12, (HAT_A, HAT_E))
+    assert ts.parse_answer(f"任务 12 去掉 {HAT_B}") == ("remove", 12, (HAT_B,))
+    assert ts.parse_answer("任务 12 去掉 3") == ("drop", 12, ("3",))                      # (picture 3's hats, as before)
+    assert ts.parse_bare(f"2 {HAT_A} {HAT_B}") == ("code", ("2", HAT_A, HAT_B))
+    assert ts.parse_bare(f"加 {HAT_E}") == ("add", (HAT_E,)) and ts.parse_bare(f"去掉 {HAT_B}") == ("remove", (HAT_B,))
+    for no in (f"任务 12 加 {HAT_E}？", f"任务 12 加 {HAT_E}…", f"任务 12 2 {HAT_A}\n{HAT_B}", "任务 12 加", "任务 12 去掉",
+               f"任务 12 2 {HAT_A} 黑色", "任务 12 2 A72699", "任务 12 加 B7269901002A-F", "任务 12 加 A7269901002",
+               f"任务 12 2 {HAT_A}{HAT_B}", f"任务 12 加 {HAT_E} 吗", f"任务 12 去掉 {HAT_B} 吧", f"任务 12 {HAT_A}",
+               f"任务 12 加 {HAT_E}..", f"加 {HAT_E}", f"去掉 {HAT_B}", "是 1", "是她 1", "选 1", "执行 12",
+               f"任务 12 0 {HAT_A}", "任务 12 去掉 0"):                                # (pictures count from 1)
+        assert ts.parse_answer(no) is None, no
+    for no in (f"加 {HAT_E}？", f"2 {HAT_A}…", "加", HAT_A, f"加 {HAT_E}\n谢谢", "是 1", "是她 1", "选 1", "执行 12",
+               f"2 {HAT_A} 黑色", f"去掉 {HAT_B} 吗", f"0 {HAT_A}", "去掉 0"):
+        assert ts.parse_bare(no) is None, no
+
+
+def test_the_admin_sets_a_pictures_colours_adds_and_removes_hats_and_the_next_preparation_is_told(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        n = task["id"]
+        answer_prepare(b, gaps=["pictures"], items=[], unresolved=[{"no": 1, "picture": "图片-1.jpg", "top": [
+            {"style": "A7269901001", "name": "测试药盒帽"}]}])
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert f"回「任务 {n} 1 编码」：第 1 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）" in line
+        assert f"回「任务 {n} 加 编码」：再加一顶（不跟图）" in line
+        assert say(b, f"任务 {n} 1 {HAT_A} {HAT_B} {HAT_C} {HAT_D}") == (
+            f"好的，任务 {n} 第 1 张图寄这 4 顶：{HAT_A}、{HAT_B}、{HAT_C}、{HAT_D}，再准备一次")
+        quoted = {**b.msg(f"加 {HAT_E}", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}   # (quoting it)
+        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {n} 加上 {HAT_E}（不跟图），再准备一次"
+        assert say(b, f"任务 {n} 去掉 {HAT_B}") == f"好的，任务 {n} 不寄 {HAT_B} 了，再准备一次"
+        assert b.prm.tasks.quoted({**quoted, "content": "加 编码"}) == ts.QUOTED_HELP.format(task=n)
+        assert say(b, f"任务 {n} 加 " + " ".join(f"A72699010{i:02d}A-F" for i in range(21))) == (
+            f"任务 {n}：一次最多给 20 个编码，分几次发")                      # (nothing changed by it)
+        assert {r["code"] for r in b.prm.store.photo_confirmations(task["deal_id"])} == {HAT_A, HAT_B, HAT_C, HAT_D, HAT_E}
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)
+        assert prep["meta"]["answered"] == {"codes": {"1": [HAT_A, HAT_C, HAT_D]}, "added": [HAT_E],
+                                            "removed": [HAT_B]}
+        items = [hat_item(HAT_A, "米白"), hat_item(HAT_C, "黑色"), hat_item(HAT_D, "灰色"),
+                 hat_item(HAT_E, "粉色", no=0, how="你加的", colour="added", style="A7269901002")]
+        answer = prepared(prep, draft_block=preview_block(), items=items)
+        answer["fields"]["all_colours"] = True                                   # (「全部样品需齐色」)
+        answer["sold"] = {"A7269901001": 13, "A7269901002": 2}
+        b.finish(prep["id"], text=json.dumps(answer, ensure_ascii=False))
+        row = b.prm.store.task(n)
+        points = b.prm.store.packet(row["packet_id"])["meta"]["task"]["points"]
+        assert points[2] == "寄 4 顶（4 顶对图有把握，0 顶要你看一眼）："
+        assert f"{HAT_A} 米白、{HAT_C} 黑色、{HAT_D} 灰色（第 1 张图，你给的编码）" in points
+        assert f"{HAT_E} 粉色（你加的）" in points
+        assert (f"她说要齐色，A7269901001 寄了 3/13 色；A7269901002 寄了 1/2 色：要加颜色回「任务 {n} 加 编码」"
+                in points)
+        [ready_line] = [t for t in admin(b) if "寄样单准备好了" in t]
+        assert f"· {HAT_E} 粉色（你加的）" in ready_line and "！" not in ready_line
+        # the last answer wins: a code removed comes back when it is given again; 「去掉 1」 drops picture 1's codes too
+        assert say(b, f"任务 {n} 去掉 {HAT_E}") == f"好的，任务 {n} 不寄 {HAT_E} 了，再准备一次"
+        assert say(b, f"任务 {n} 去掉 A7269901009Z-F") == (
+            f"好的，任务 {n} 不寄 A7269901009Z-F 了（上次准备的单里本来就没有它），再准备一次")
+        assert say(b, f"任务 {n} 去掉 1") == f"好的，任务 {n} 第 1 顶不寄了，再准备一次"
+        assert say(b, f"任务 {n} 1 {HAT_B}") == f"好的，任务 {n} 第 1 顶用 {HAT_B}，再准备一次"
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)
+        assert prep["meta"]["answered"] == {"codes": {"1": [HAT_B]}, "removed": [HAT_E, "A7269901009Z-F"]}
+    finally:
+        stop(b)
+
+
+def test_the_notices_say_how_each_hat_was_chosen_and_when_its_colours_came_from_her_picture(clock, tmp_path):
+    """Shadow and on alike: a hat line with its code, its colour and how; one line when the colours came from her
+    picture and the shop sells more (how to add one), none when it sells only that colour; no phone, no address."""
+    for mode in ("shadow", "on"):
+        b = make(clock, tmp_path / mode, mode=mode)
+        try:
+            task = opened(b)
+            her(b, ADDRESS_LINE)
+            tick(b)
+            job = take(b, ts.PREPARE_OP)
+            answer = prepared(job, draft_block=preview_block(), items=[
+                hat_item(CODE_A, "米白", how="对图有把握", colour="index"),
+                hat_item("A7269901002A-F", "粉色", no=2, how="模型比图两次一致", colour="named", held=True,
+                         style="A7269901002")])
+            answer["sold"] = {"A7269901001": 3, "A7269901002": 1}
+            b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+            [line] = [t for t in admin(b) if "准备好了" in t]
+            rows = line.splitlines()
+            assert "· 寄 2 顶（1 顶对图有把握，1 顶要你看一眼）：" in rows
+            assert f"· {CODE_A} 米白（第 1 张图，对图有把握，颜色照图）" in rows
+            assert "· A7269901002A-F 粉色（第 2 张图，模型比图，她点名的颜色，要你看一眼）" in rows
+            assert f"· 颜色是照她的图认的，A7269901001 寄了 1/3 色：要加颜色回「任务 {task['id']} 加 编码」" in rows
+            for bad in ("13812345678", "某某路", ACCOUNT, "！"):
+                assert bad not in line, (mode, bad)
+            answer["sold"] = {"A7269901001": 1, "A7269901002": 1}              # (only that colour in the shop: no line)
+            assert b.prm.tasks._colour_point({**b.prm.store.task(task["id"]), "fields": {
+                **b.prm.store.task(task["id"])["fields"], "sold": answer["sold"]}}) == ""
+        finally:
+            stop(b)
+
+
+def test_a_change_while_its_order_is_made_and_audited_is_said_and_changes_nothing(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = ready(b)
+        packet = b.prm.store.packet(task["packet_id"])
+        preview = {**packet["platform"]["preview"], "run": {"steps": ["create", "audit"]}}
+        assert b.prm.store.move(packet["id"], ("pending",), "executing", platform={**packet["platform"],
+                                                                                   "preview": preview})
+        tick(b)
+        assert b.prm.store.task(task["id"])["state"] == "executing"
+        assert say(b, f"任务 {task['id']} 加 {HAT_E}") == (
+            f"任务 {task['id']} 的寄样单 #{packet['id']} 已经在建了，这一单不再改：要改请马上到聚水潭看"
+            "（建好接着就审核，审过仓库就发货）")
+        assert "added" not in (b.prm.store.task(task["id"])["fields"].get("answered") or {})
+        her(b, "老师再加一顶黑色")
+        [late] = [t for t in admin(b) if "已经在建了" in t]
+        assert late.endswith("要改请马上到聚水潭看（建好接着就审核，审过仓库就发货）")
+    finally:
+        stop(b)
+
+
+def test_a_line_with_her_account_prepares_a_task_waiting_for_it_whatever_the_spot_says(clock, tmp_path):
+    """Her UID inside her side's 「链接需求」 template (the spot judges it another kind): the task waiting for her account
+    is prepared again at once; a 「谢谢」, a phone number are not such lines."""
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        assert b.prm.store.task(task["id"])["state"] == "waiting_admin"
+        her(b, "谢谢老师")
+        her(b, "13812345678")
+        tick(b)
+        assert pending_preps(b) == [] and b.prm.store.task(task["id"])["state"] == "waiting_admin"
+        her(b, "【链接需求】\n达人昵称：小美\nUID：5100000000000099\n需要的款：02")
+        assert b.prm.store.task(task["id"])["state"] == "open"
+        tick(b)
+        prep = take(b, ts.PREPARE_OP)                  # (the spot's answers: nothing, here)
+        assert "UID：5100000000000099" in prep["meta"]["lines"][-1]["text"]
+        assert ts.typed_account("抖音号：dy_mei_0042") and ts.typed_account("dy_mei_0042")
+        assert not ts.typed_account("〈手机1〉") and not ts.typed_account("02") and not ts.typed_account("谢谢")
+    finally:
+        stop(b)
+
+
+def test_an_account_confirmed_with_是这个号_prepares_the_waiting_task_again_once(clock, tmp_path):
+    """PRM_ACCOUNT_FIND asks about her (the task asks nothing of its own), the admin answers 「是这个号 1」: the task
+    waiting for her account is prepared again by itself, with that account, and says its result once."""
+    b = make(clock, tmp_path, account=False, prm_account_find="on")
+    try:
+        task = opened(b)
+        finder = b.prm.account_find
+        with finder._lock:
+            state = finder._load()
+            state["questions"]["1"] = {"deal": task["deal_id"], "c": {"platform": "DY", "account": "dy_found_0042",
+                                                                      "uid": "5100000000000042", "nickname": "小美"},
+                                       "state": "open", "at": clock.now, "first": 1, "how": {}}
+            finder._save()
+        answer_prepare(b, gaps=["account"], account=None)
+        assert [t for t in admin(b) if "只差她的平台号" in t] == []           # (its question stands: none of the task's)
+        tick(b, ts.WAKE_SEC + 5)
+        assert pending_preps(b) == []                                         # (nothing new known: nothing prepared)
+        assert finder.admin_yes(1).startswith("好的，记到小美的合作单上了")
+        tick(b, ts.WAKE_SEC + 5)
+        prep = take(b, ts.PREPARE_OP)
+        assert [a["account"] for a in prep["meta"]["deal_accounts"]] == ["dy_found_0042"]
+        b.finish(prep["id"], text=json.dumps(prepared(prep, draft_block=preview_block()), ensure_ascii=False))
+        assert b.prm.store.task(task["id"])["state"] == "ready"
+        for _ in range(3):
+            tick(b, ts.WAKE_SEC + 5)
+        assert pending_preps(b) == [] and len([t for t in admin(b) if "准备好了" in t]) == 1
+        assert "dy_found_0042" not in json.dumps(b.prm.store.task(task["id"])["fields"], ensure_ascii=False)
+    finally:
+        stop(b)
+
+
+def test_a_console_link_or_a_bosss_forwarded_account_wakes_the_task_and_the_worker_checks_the_latter(clock, tmp_path):
+    for how in ("console", "premise"):
+        b = make(clock, tmp_path / how, account=False, prm_boss_premise="on")
+        try:
+            task = opened(b)
+            answer_prepare(b, gaps=["account"], account=None)
+            if how == "console":
+                b.prm.store.add_creator_link(task["party_id"], "dy_console_0007", platform="dy", source="console")
+            else:
+                b.prm.store.update_deal(task["deal_id"], clock.now, premise={
+                    "accounts": {"xhs": {"no": "xm_premise_01", "source": "picture", "at": clock.now}}, "conflict": {}})
+            tick(b, ts.WAKE_SEC + 5)
+            prep = take(b, ts.PREPARE_OP)
+            if how == "console":
+                assert [a["account"] for a in prep["meta"]["deal_accounts"]] == ["dy_console_0007"]
+                assert "premise_accounts" not in prep["meta"]
+            else:
+                assert prep["meta"]["deal_accounts"] == []
+                assert prep["meta"]["premise_accounts"] == [{"kind": "xhs", "no": "xm_premise_01"}]
+        finally:
+            stop(b)
+
+
+def test_a_long_order_lists_at_most_sixteen_hats_and_keeps_the_receiver_and_the_courier(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [hat_item(f"A72699010{n:02d}{x}-F", "米白", no=n) for n in range(1, 11) for x in "AB"]   # (20 hats)
+        b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block(), items=items), ensure_ascii=False))
+        points = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])["meta"]["task"]["points"]
+        assert len([p for p in points if p.startswith("A7")]) == ts.HAT_LINES and "……还有 4 顶" in points
+        assert "收件：广东省佛山市（电话、地址照她发的，不在这里写）" in points and "快递：中通" in points
+        assert points[2] == "寄 20 顶（20 顶对图有把握，0 顶要你看一眼）："
+    finally:
+        stop(b)
+
+
+def test_a_notice_with_several_hats_can_still_be_executed_from_wechat(clock, tmp_path):
+    """The hat lines take room in the notification (NOTICE_CHARS): an order of six hats in two styles still has every
+    line of its preview listed, and 「执行」 quoting it still runs it."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [hat_item(f"A7269901001{x}-F", name, how="对图有把握", colour="all")
+                 for x, name in zip("ABCD", ("米白", "咖啡", "黑色", "灰色"))]
+        items += [hat_item(f"A7269901002{x}-F", name, no=2, how="对图有把握", colour="index", style="A7269901002")
+                  for x, name in zip("AB", ("粉色", "雾蓝"))]
+        answer = prepared(job, draft_block=preview_block(), items=items)
+        answer["sold"] = {"A7269901001": 4, "A7269901002": 5}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
+        assert all(i["code"] in notice for i in items) and "引用这条回「执行」" in notice
+        assert "· 颜色是照她的图认的，A7269901002 寄了 2/5 色：要加颜色回「任务" in notice
+        quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
+        matched, reply, _ = b.prm.wechat_review.answer(quoted)
+        assert matched and b.prm.store.packet(packet["id"])["status"] == "executing", reply
+    finally:
+        stop(b)
+
+
+# ── review 2026-11-27: quoting the ready notice, the admin's unsettled number, one preparation a line ────────────────
+
+def test_a_whole_task_answer_typed_while_quoting_the_ready_notice_or_a_task_notice_is_that_answer(clock, tmp_path):
+    """The ready order's colour line says 「任务 T 加 编码」: the admin quotes that notice (a draft notice, 「#N 草稿」) and
+    types it whole; or quotes a 「任务 T」 notice and types the whole answer instead of its second half."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = ready(b)
+        n = task["id"]
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{task['packet_id']}")]
+        assert f"要加颜色回「任务 {n} 加 编码」" in notice
+        msg = {**b.msg(f"任务 {n} 加 {HAT_E}", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
+        is_command = lambda line: b.prm.tasks.admin_command(line, None) is not None
+        assert b.prm.wechat_review.answer(msg, is_command=is_command)[0] is False      # (never the draft's answer)
+        assert b.prm.tasks.admin_command(msg["content"], msg)() == f"好的，任务 {n} 加上 {HAT_E}（不跟图），再准备一次"
+        assert b.prm.store.task(n)["fields"]["answered"] == {"added": [HAT_E]}
+        gap = {**msg, "content": f"任务 {n} 去掉 {HAT_E}", "quoted_content": f"任务 {n} 小美要寄样，只差她的平台号"}
+        assert b.prm.tasks.quoted(gap) == f"好的，任务 {n} 不寄 {HAT_E} 了（上次准备的单里本来就没有它），再准备一次"
+    finally:
+        stop(b)
+
+
+def test_an_account_from_elsewhere_beats_a_number_the_admin_gave_that_found_nobody(clock, tmp_path):
+    """The admin typed a number 聚水潭 did not know (the worker tries it first and stops there): an account confirmed
+    later (a console link here), or one she types, is what the next preparation is given; a look-up that stopped at a
+    wall keeps his number."""
+    for later in ("link", "typed", "stopped"):
+        b = make(clock, tmp_path / later, account=False)
+        try:
+            task = opened(b)
+            n = task["id"]
+            answer_prepare(b, gaps=["account"], account=None)
+            assert say(b, f"任务 {n} 小红书 xm_typo_0001").startswith("好的")
+            tick(b)
+            job = take(b, ts.PREPARE_OP)
+            answer = prepared(job, gaps=["account"], account=None)
+            answer.update(account_why="你给的号在聚水潭里没查到", account_how="admin", find_stopped=later == "stopped")
+            b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+            if later == "typed":
+                her(b, "抖音号：dy_mei_0042")
+                tick(b)
+            else:
+                b.prm.store.add_creator_link(task["party_id"], "dy_console_0007", platform="dy", source="console")
+                tick(b, ts.WAKE_SEC + 5)
+            prep = take(b, ts.PREPARE_OP)
+            if later == "stopped":
+                assert prep["meta"]["answered"] == {"account": {"kind": "xhs", "no": "xm_typo_0001"}}
+            else:
+                assert "account" not in prep["meta"]["answered"], later
+        finally:
+            stop(b)
+
+
+def test_a_line_with_her_account_is_prepared_once_whatever_the_spot_says_of_it_later(clock, tmp_path):
+    b = make(clock, tmp_path, account=False)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["account"], account=None)
+        her(b, "UID：5100000000000099")
+        tick(b)                                         # (its judgement and its preparation queued in one round)
+        spot = take(b, ts.SPOT_OP)
+        b.finish(spot["id"], text=json.dumps(SPOT, ensure_ascii=False))      # (the spot says: a sample order, too)
+        prep = take(b, ts.PREPARE_OP)
+        tick(b)
+        assert pending_preps(b) == [] and b.prm.store.task(task["id"])["state"] == "preparing"
+        b.finish(prep["id"], text=json.dumps(prepared(prep, gaps=["account"], account=None), ensure_ascii=False))
+        tick(b)
+        tick(b, 600)
+        assert pending_preps(b) == [] and b.prm.store.task(task["id"])["state"] == "waiting_admin"
+        her(b, "两顶都要")                              # (a new line about it: prepared again, as ever)
+        answer_spot(b)
+        tick(b)
+        assert len(pending_preps(b)) == 1
     finally:
         stop(b)

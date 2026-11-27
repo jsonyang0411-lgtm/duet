@@ -9041,6 +9041,11 @@ class PrmService:
             deal = self._store.deal(packet["deal_id"])
             if deal is not None:
                 self._with_note(meta, deal, now)
+        if (action.get("action") == "jst.sample_order" and not site_picked(packet)
+                and isinstance((packet.get("meta") or {}).get(task_stage.PACKET_KEY), dict)):
+            # 「做事」 (PRM_TASKS, 2026-11-27): an order a task prepared is audited right after it is made (the owner's
+            # rule for every sample order; the plan ("create", "audit") a 选款网站 order has): its new preview plans it again
+            meta["audit"] = True
         try:
             _, job_id = self._relay.submit(packet["chat_id"], packet["chat_id"], "", kind=PRM, meta=meta,
                                            fresh=True, input_closed=True)

@@ -133,3 +133,100 @@ def test_the_rule_and_the_rows_work_on_the_macs_own_python(tmp_path):
     run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert run.returncode == 0, run.stderr
     assert run.stdout.startswith("ok")
+
+
+# ── 2026-11-27: a record's picture not on the bot's PC yet: never ask anyone to send it again ────────────────────────
+# Real case: the draft asked her side to post again the pictures that were inside a forwarded 聊天记录 (WeChat downloads
+# a record's pictures only when somebody opens it in WeChat on that PC).  The owner's rule: never ask a creator (or her
+# side) to re-shoot, re-send or send clearer pictures.  Without the marker the prompt is 9279894's to the byte.
+
+ABSENT_BASE = "9279894"
+
+
+def test_a_record_picture_not_on_the_bots_pc_brings_one_rule_never_to_ask_for_it_again(worker):
+    assert worker.RECORD_ABSENT_MARK in P.RECORD_ABSENT and worker.RECORD_ABSENT_MARK not in P.RECORD_UNPROVEN
+    assert worker.RECORD_ABSENT_MARK not in P.RECORD_READ and worker.RECORD_ABSENT_MARK not in worker.PICTURE_TEXT_LINE
+    for word in ("不要请她、她那边的人或者老板重发、补发、再截这些图", "不是她没发", "needs_attention 设为 true",
+                 "请在那台电脑的微信里点开这份聊天记录看图", "点开才会下载", "不用请她重发"):
+        assert word in worker.RECORD_ABSENT_LINE, word
+    assert "\n" not in worker.RECORD_ABSENT_LINE and "！" not in worker.RECORD_ABSENT_LINE
+    for text in ("[11-27 10:00] " + RECORD + ABSENT, "[11-27 10:00] " + RECORD + NOTES):
+        lines = worker.prm_prompt(private_job(text), 1, "小美", "deals/1.md", [], []).split("\n")
+        assert lines.count(worker.RECORD_ABSENT_LINE) == 1, text
+        at = lines.index(worker.RECORD_ABSENT_LINE)
+        assert at < lines.index("<creator_message>")
+        if worker.PICTURE_TEXT_LINE in lines:
+            assert lines.index(worker.PICTURE_TEXT_LINE) == at - 1               # (right after the picture words' rule)
+        said = lines[lines.index("<creator_message>") + 1:lines.index("</creator_message>")]
+        assert said == text.split("\n")                                         # (her message as it is)
+
+
+def test_the_rule_comes_with_the_mark_in_the_groups_lines_her_history_or_her_three_party_chat(worker):
+    group = {**BOSS_GROUP, "lines": [{"who": "老板", "at": "11-27 09:58", "text": RECORD + ABSENT}]}
+    opening = group_job(text="", group=group, opening={"at": "11-27 10:00"})
+    assert worker.record_absent_line(opening) == worker.RECORD_ABSENT_LINE
+    assert worker.prm_prompt(opening, 1, "小美", "deals/1.md", [], []).count(worker.RECORD_ABSENT_LINE) == 1
+    history = private_job(text="[11-27 10:05] 在吗", history=[{"who": "creator", "text": RECORD + ABSENT}])
+    assert worker.record_absent_line(history) == worker.RECORD_ABSENT_LINE
+    told = private_job(text="[11-27 10:05] 在吗", three_party_chat=[{"who": "她那边", "at": "11-27 09:58",
+                                                                    "text": RECORD + ABSENT}])
+    assert worker.record_absent_line(told) == worker.RECORD_ABSENT_LINE
+    # (the mark only in a part of the meta this job's prompt does not show: no rule)
+    assert worker.record_absent_line(private_job(text="[11-27 10:05] 在吗",
+                                                 group={"lines": [{"text": RECORD + ABSENT}]})) == ""
+
+
+def _absent_base_worker():
+    """9279894's worker.py (git), its neighbours read where they are now; None when git cannot give it."""
+    import sys
+    import types
+    try:
+        source = subprocess.run(["git", "show", f"{ABSENT_BASE}:tools/claude_relay/worker.py"], cwd=ROOT,
+                                capture_output=True, text=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    module = types.ModuleType("old_worker_absent_base")
+    module.__file__ = os.path.join(ROOT, "tools", "claude_relay", "worker.py")
+    sys.modules["old_worker_absent_base"] = module
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    return module
+
+
+def test_without_the_mark_the_prompt_is_word_for_word_the_old_workers(worker):
+    """No 「这台电脑上还没有，读不了」 anywhere the prompt tells (a plain job, a picture's words, a record whose picture
+    was read, one whose files could not be told apart, a group's): no rule, the prompt 9279894's to the byte."""
+    old = _absent_base_worker()
+    if old is None:
+        pytest.skip("git cannot give 9279894's worker")
+    unproven = "\n" + P.RECORD_UNPROVEN.format(n=2)
+    jobs = [private_job("[11-27 10:00] 老师能寄样吗"), private_job(), private_job("[11-27 10:00] " + RECORD + NOTES[:NOTES.index(
+        "\n（聊天记录里第 3 条")]), private_job("[11-27 10:00] " + RECORD + unproven), group_job(group=BOSS_GROUP),
+            private_job("[11-27 10:00] 在吗", history=[{"who": "creator", "text": RECORD + unproven}]),
+            {"id": 8, "text": "", "meta": None}]
+    for job in jobs:
+        assert worker.record_absent_line(job) == ""
+        for got, failed in (([], []), (["图片-1.jpg"], ["文件.pdf"])):
+            assert worker.prm_prompt(job, 1, "小美", "deals/1.md", got, failed) == old.prm_prompt(
+                job, 1, "小美", "deals/1.md", got, failed)
+    assert worker.prm_system_note({}) == old.prm_system_note({})
+
+
+def test_the_absent_rule_works_on_the_macs_own_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    worker_py = os.path.join(ROOT, "tools", "claude_relay", "worker.py")
+    script.write_text(
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('w', {worker_py!a})\n"
+        "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
+        f"job = {{'id': 7, 'text': {(RECORD + ABSENT)!a}, 'meta': {{'party_id': 1, 'deal_id': 1, 'name': 'x'}}}}\n"
+        "assert w.prm_prompt(job, 1, 'x', 'deals/1.md', [], []).count(w.RECORD_ABSENT_LINE) == 1\n"
+        "plain = {'id': 8, 'text': '[11-27 10:00] hi', 'meta': {'party_id': 1}}\n"
+        "assert w.record_absent_line(plain) == '' and w.RECORD_ABSENT_LINE not in w.prm_prompt(plain, 1, 'x', 'd', [], [])\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
+    run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("ok")

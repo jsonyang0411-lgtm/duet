@@ -3464,6 +3464,27 @@ def card_waybill_line(job: dict) -> str:
     return CARD_WAYBILL_LINE if any(isinstance(t, str) and CARD_WAYBILL_MARK in t for t in _told_texts(job)) else ""
 
 
+# 聊天记录里的图还没到这台电脑上 (2026-11-27): the bot writes 「（聊天记录里第 N 条的图这台电脑上还没有，读不了）」 after a
+# forwarded 聊天记录 whose picture is not on its PC yet (src/prm/picture_text.py RECORD_ABSENT; WeChat downloads a
+# record's pictures only when somebody opens that record in WeChat on the PC).  Real case (2026-11-27): the draft asked her
+# side to post those pictures again.  The owner's standing rule: never ask a creator (or her side) to re-shoot, re-send or
+# send clearer pictures.  RECORD_ABSENT_MARK: the end of the bot's RECORD_ABSENT (a test keeps them in step).
+RECORD_ABSENT_MARK = "这台电脑上还没有，读不了"
+RECORD_ABSENT_LINE = (
+    "「（聊天记录里第 N 条的图这台电脑上还没有，读不了）」是转发的聊天记录里的图还没下载到机器人那台电脑上"
+    "（微信只在有人在那台电脑的微信里点开这份聊天记录时才下载里面的图），不是她没发、也不是图有问题：不要请她、她那边的人或者老板"
+    "重发、补发、再截这些图，也不要说图看不到；回复照别的内容写，要看这些图才能定的事先不说定，needs_attention 设为 true，"
+    "reason 写「聊天记录里有图还没下载到机器人那台电脑上：请在那台电脑的微信里点开这份聊天记录看图（点开才会下载），不用请她重发」。")
+
+
+def record_absent_line(job: dict) -> str:
+    """The prompt's rule for a forwarded 聊天记录's pictures not on the bot's PC yet (RECORD_ABSENT_LINE: never ask anyone
+    to send them again, flag it, tell the operator to open the record in WeChat on that PC), when the job's text or the
+    part of its context the prompt tells holds RECORD_ABSENT_MARK (``_told_texts``).  "" for every other job (the
+    prompt as before)."""
+    return RECORD_ABSENT_LINE if any(isinstance(t, str) and RECORD_ABSENT_MARK in t for t in _told_texts(job)) else ""
+
+
 # 老板私聊转来的聊天记录也算前提 (the bot's PRM_BOSS_PREMISE, 2026-11-23): her platform accounts named in the 聊天记录 a boss
 # forwarded to us (typed in it, or read off a picture in it) are kept on her deal, and every draft job of hers carries
 # them (``meta.premise_accounts``: [{"kind": "xhs" | "douyin" | "uid", "no", "source": "text" | "picture"}], only the
@@ -3573,8 +3594,10 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     hand in the group with the copilot on (``meta.hand_reply``, 群里亲手回话不转人工接管): the sentence after that record
     is ``hand_reply_line``'s, not 「人工接管结束了…」.  The words the bot read off her pictures (its PRM_PICTURE_TEXT) bring
     one rule after ``picture_note`` (``picture_text_line``; a job without them: the prompt as before), the waybills it read
-    off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise).  Her platform
-    accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come right after that, before
+    off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise), a forwarded
+    聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
+    likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
+    right after that, before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before)."""
@@ -3676,6 +3699,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     waybill = card_waybill_line(job)                     # (the bot's PRM_CARD_WAYBILL: 「（卡片上的运单号：…）」 in the job)
     if waybill:
         lines.append(waybill)
+    absent = record_absent_line(job)                     # (a record's picture not on the bot's PC: never ask for it)
+    if absent:
+        lines.append(absent)
     named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
     if named:
         lines.append(named)
@@ -4386,9 +4412,10 @@ def invite_context(settings: dict, creator=None) -> dict:
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
                      party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False) -> dict:
     """The Mac's verdict on a draft's platform action (the bot gets it as ``platform``).  ``creator``: the job's
-    ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单 only): the sample order's approval also audits it
-    (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this Mac's 直播价券 on and the bot known to
-    know them: ``older_bot``): the preview plans them too (the context's ``coupons``)."""
+    ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单, and the orders 「做事」 prepares: 2026-11-27): the
+    sample order's approval also audits it (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this
+    Mac's 直播价券 on and the bot known to know them: ``older_bot``): the preview plans them too (the context's
+    ``coupons``)."""
     if platforms is None:
         return {"version": 1, "action": None, "requested": raw_action if isinstance(raw_action, dict) else None,
                 "verdict": "unavailable", "problems": ["这台 Mac 的 worker 没有平台模块（src/prm/platforms.py）"],
@@ -4687,11 +4714,14 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
     started = time.monotonic()
     if meta.get("op") == "platform_preview":
         by_site = isinstance(meta.get("site_order"), dict)      # 选款网站的单: she picked our own codes herself
+        action = meta.get("action") if isinstance(meta.get("action"), dict) else {}
+        # (「做事」, the bot's PRM_TASKS, 2026-11-27: an order a task prepared is audited right after it is made, its new
+        # preview too: the bot's ``meta.audit``)
+        task_audit = meta.get("audit") is True and action.get("action") == "jst.sample_order"
         block = platform_preview(settings, workspace, meta.get("action"), client, int(job["id"]),
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
-                                 audit=by_site and site_audit(settings),
+                                 audit=(by_site and site_audit(settings)) or task_audit,
                                  coupons=coupons_ready(settings, client, meta.get("action")))
-        action = meta.get("action") if isinstance(meta.get("action"), dict) else {}
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
         # (a 选款网站 order is never checked by photo: there is no picture of hers to match, the codes are ours)
@@ -4967,8 +4997,10 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""))
     draft = None
     if out["action"] is not None:
+        # (planned ("create", "audit"), 2026-11-27: the owner's rule, every sample order made is audited right away;
+        # 「执行」 makes it and audits it, an audit refused is PARTIAL with the order's number)
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
-                                 creator=meta.get("creator"))
+                                 creator=meta.get("creator"), audit=True)
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
         draft = task_stage.ready_draft(block, files, marks, f"「做事」任务 {task_id}：寄样单")
     out.pop("action", None)
