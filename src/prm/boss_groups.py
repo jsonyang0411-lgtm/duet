@@ -232,6 +232,9 @@ CHANNEL = "group"                  # a group job's and packet's ``meta.channel``
 # ... and its ``meta.reach`` when PRM_REACH_LAST_SPOKE sent what the bot started itself there (PrmService ``_reaching``:
 # the latest line of her side on the deal was in that group, though she may have a private chat with us)
 REACH_LAST_SPOKE = "last_spoke"
+# ... and when PRM_LOGISTICS_GROUP sent a shipping notice or a 签收后问一句 there (物流消息发在她的群里, 2026-11-29: her
+# linked group though she has a private chat with us)
+REACH_LOGISTICS = "logistics"
 OPENING_HOW = "boss_group"         # the group 开场白's ``meta.opening`` ({"how", "by"} both this)
 EVENT = "boss_group"               # the deal's record 「老板拉群介绍（群名）」
 LEFT_NOTICE = "boss_group_left:"   # + the group id: the deal's notice while she is not in the group

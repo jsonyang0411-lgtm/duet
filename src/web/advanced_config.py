@@ -292,6 +292,15 @@ GROUPS: list[dict] = [
             {"key": "PRM_NIGHT_HOLDING_TEXT", "type": "text", "default": "收到～您说的我都记下啦，明早第一时间回复您哈～",
              "label": "下班时段先回的那句话",
              "help": "1–60 个字。下班时段里草稿等了「草稿等多久先回一句」那么久还没人处理，先回达人这一句（上班时段还是上面那句）。"},
+            # 不发托底回复 (gates.night_reason ``holding``, PrmService.send_holding_replies; 2026-11-29)
+            {"key": "PRM_NO_HOLDING", "type": "onoff", "default": "off", "label": "不发托底回复",
+             "platform": WCDB_ONLY,
+             "help": "打开以后，机器人不再替你先回达人一句「稍等 / 我记下啦，确认好第一时间回您」：模型拿不准、要你注意的草稿，"
+                     "下班时段和自动模式里也不自己发出去（以前会发一句过渡的话），一律在「待审批」里等你（微信里审批草稿开着时，"
+                     "管理员微信里照常收到通知）；草稿等多久也不先回「稍等」（上面两句都不发）。Mac / 这台电脑起草时也知道这一条，"
+                     "会照常把给她的回复写完整。别的草稿照旧按门槛、下班时段、自动模式发。关着（默认）时和以前一样。"
+                     "改完要重启机器人；worker 也要重启一次。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             {"key": "PRM_OPENING_AUTO_MIN", "type": "int", "min": 0, "max": 1440, "default": "0",
              "label": "开场白没人处理多久自动发", "unit": "分钟",
              "help": "给新好友的第一句话（她通过了我们的申请、没说话时的开场白；她加我们时只说了一句「我是…」的第一份回复；"
@@ -538,6 +547,15 @@ GROUPS: list[dict] = [
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
             # 老板私聊交代的事 (src/prm/boss_dm.py; 2026-11-25; before PRM_BOSS_PREMISE, which keeps its place before
             # PRM_BOSS_ASKS)
+            # 物流消息发在她的群里 (PrmService._reaching ``logistics``; 2026-11-29)
+            {"key": "PRM_LOGISTICS_GROUP", "type": "onoff", "default": "off", "label": "物流消息发在她的群里",
+             "platform": WCDB_ONLY,
+             "help": "打开以后，机器人自己发的发货通知（寄出了、运单号）和签收后问一句，发在她接手的群里（机器人在起草的群；"
+                     "有几个就发她那边最近说话的那个，没有就发最新接手的那个；超过「老板拉的群最多几个人」的大群不算），"
+                     "哪怕她有私聊，不发到私聊去。她没有这样的群（只读的三方群、她退了的群不算）照旧发私聊。"
+                     "发在群里的照群的规矩（手动接的群照「手动接的群也自动发」，「群里的话都先审」开着就先审）。"
+                     "关着（默认）时和以前一样。改完要重启机器人。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             {"key": "PRM_BOSS_DM", "type": "onoff", "default": "off",
              "label": "老板在私聊里交代的事也起草（回复发给老板）", "platform": WCDB_ONLY,
              "help": "老板有时在他和这个号的私聊里交代事情：先转来一份聊天记录、发几张图，再写一句（比如「照图给她建寄样单」）。"

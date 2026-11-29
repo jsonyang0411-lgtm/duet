@@ -129,7 +129,8 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
                           HER as GROUP_HER, HER_SIDE as GROUP_HER_SIDE, HER_SIDE_MARK, LINES_KEPT as GROUP_LINES_KEPT,
                           LINKED as BOSS_LINKED, LINKED_NOTICE, MEMBER as GROUP_MEMBER, NAMED_NOTICE, NEW_NOTICE,
                           NO_NAME_WHY, NONAME_NOTICE, NONAME_TAG,
-                          OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, RECORD_LINE_CHARS,
+                          OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, REACH_LOGISTICS,
+                          RECORD_LINE_CHARS,
                           REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _hashes as wxid_hashes, _num,
                           told_lines)
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
@@ -954,8 +955,9 @@ def _wrote(deal: dict, chat_id: str, at: float, side: bool = False) -> dict:
 
 def reach_meta(why: str) -> dict:
     """A group job's (and its packet's) ``meta.reach`` when PRM_REACH_LAST_SPOKE sent it there (``_reaching``'s why
-    REACH_LAST_SPOKE): ``{"reach": "last_spoke"}``; else nothing (a group job as before)."""
-    return {"reach": REACH_LAST_SPOKE} if why == REACH_LAST_SPOKE else {}
+    REACH_LAST_SPOKE): ``{"reach": "last_spoke"}``; PRM_LOGISTICS_GROUP (REACH_LOGISTICS) ``{"reach": "logistics"}``;
+    else nothing (a group job as before)."""
+    return {"reach": why} if why in (REACH_LAST_SPOKE, REACH_LOGISTICS) else {}
 
 
 # 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py): the deal's record of an account kept from what a
@@ -1528,8 +1530,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
             **({"group_manual": True} if p["meta"].get("group_manual") else {}),   # 接手任何合作群: no 老板 need be there
             **({"hold": str(p["meta"]["hold"])} if p["meta"].get("hold") else {}),   # (review 2026-11-11 #1, #2)
             # ... PRM_REACH_LAST_SPOKE: one the bot started goes to the group because her side last spoke there
-            **({"reach": REACH_LAST_SPOKE} if p["meta"].get("channel") == GROUP_CHANNEL
-               and p["meta"].get("reach") == REACH_LAST_SPOKE else {}),
+            **({"reach": p["meta"]["reach"]} if p["meta"].get("channel") == GROUP_CHANNEL
+               and p["meta"].get("reach") in (REACH_LAST_SPOKE, REACH_LOGISTICS) else {}),   # (PRM_LOGISTICS_GROUP too)
             # ... the group's lines her waiting draft did not hear (REDRAFT_MAX automatic redrafts done)
             **({"unheard": int(p["meta"]["unheard"])} if isinstance(p["meta"].get("unheard"), int)
                and p["meta"]["unheard"] > 0 else {}),
@@ -1969,6 +1971,10 @@ class PrmService:
             self._night = None
         self._night_holding_text = (str(getattr(config, "prm_night_holding_text", "") or NIGHT_HOLDING_TEXT).strip()
                                     or NIGHT_HOLDING_TEXT)
+        # 不发托底回复 (PRM_NO_HOLDING, off by default; a config object without it: off): a draft the model flagged waits
+        # in the window and 自动模式 too (``_night_judge``), no holding reply at all (``send_holding_replies``), the jobs
+        # say so (``_night_meta``: ``flagged_wait``)
+        self._no_holding = (str(getattr(config, "prm_no_holding", "off") or "off").strip().lower() == "on")
         self._retention_days = int(getattr(config, "prm_retention_days", retention.RETENTION_DAYS)
                                    or retention.RETENTION_DAYS)
         # created | delivered: when a sample order's 专属佣金 is drafted (next_step_note)
@@ -2131,6 +2137,9 @@ class PrmService:
         # ... PRM_REACH_LAST_SPOKE (off, the default; a config object without it: off): what the bot starts itself goes
         # where her side last spoke (``_reaching``, REACH_LAST_SPOKE)
         self._reach_last_spoke = (str(getattr(config, "prm_reach_last_spoke", "off") or "off").strip().lower() == "on")
+        # ... PRM_LOGISTICS_GROUP (off, the default; a config object without it: off): the shipping notice and 签收后问一句
+        # go to her linked group even when she has a private chat (``_reaching`` ``logistics``, REACH_LOGISTICS)
+        self._logistics_group = (str(getattr(config, "prm_logistics_group", "off") or "off").strip().lower() == "on")
         # ... a group linked by hand: when her waiting group draft was last drafted again, and the groups where one is
         # owed (``_group_message``, ``sweep_owed_redrafts``: REDRAFT_GAP_SEC)
         self._redrafted: dict[str, float] = {}
@@ -3662,9 +3671,10 @@ class PrmService:
         """A draft job's ``meta.night`` (``_submit``): inside the window ``{"window": "18:00-09:00", "at": "21:30"}``,
         自动模式 by day ``{"auto": True, "at": "14:30"}`` (worker.night_line words each)."""
         at = time.strftime("%H:%M", time.localtime(now))
+        wait = {"flagged_wait": True} if self._no_holding else {}   # (不发托底回复: a flagged draft waits, worker.night_line)
         if self._in_window(now):
-            return {"window": gates.night_window_text(self._night, "-"), "at": at}
-        return {"auto": True, "at": at}
+            return {"window": gates.night_window_text(self._night, "-"), "at": at, **wait}
+        return {"auto": True, "at": at, **wait}
 
     def _night_status(self, now: float) -> dict:
         auto = self.auto_mode["on"]
@@ -3708,7 +3718,8 @@ class PrmService:
             return short
         return gates.night_reason(draft.message_kind, needs_attention=draft.needs_attention, mode=mode,
                                   unknown_tokens=unknown, reason=draft.reason, text=draft.reply_draft, waybill=waybill,
-                                  attachments=attachments, files_named=named, when="自动模式下" if auto else "夜里")
+                                  attachments=attachments, files_named=named, when="自动模式下" if auto else "夜里",
+                                  holding=not self._no_holding)   # (不发托底回复: a flagged draft always waits)
 
     def _opening_auto(self, meta: dict, draft, *, refused: str, short: str, unknown: list, waybill: str,
                       attachments: list, named: int, mode: str, recall: str, lane: str, now: float,
@@ -5383,7 +5394,7 @@ class PrmService:
         chat, group, _ = self._reaching(party, made=made, deal=deal)
         return chat, group
 
-    def _reaching(self, party: dict, made: bool = False, deal: Optional[dict] = None) -> tuple:
+    def _reaching(self, party: dict, made: bool = False, deal: Optional[dict] = None, logistics: bool = False) -> tuple:
         """The one place that decides where what the bot starts itself goes: ``(chat id, the linked group's row or None,
         why)``.  Her private chat, as before; for a creator with a linked group (a 老板拉的群, one linked by hand or by the
         scan) only when she ever wrote to us there or the backend knows it (she is our friend), else that group (the
@@ -5391,7 +5402,9 @@ class PrmService:
         sent (``UNREACHABLE``).  ``made``: the message is being made now (a job about to be asked for, a shipping notice
         aimed the first time): with PRM_REACH_LAST_SPOKE on, a linked group she is still in where the latest line of her
         side on the deal was written (``_spoke``) comes first (why REACH_LAST_SPOKE); her private chat by that rule is
-        why REACH_PRIVATE.  ``why`` is "" otherwise (the rule as before).  ``deal``: hers, when the caller has it."""
+        why REACH_PRIVATE.  ``why`` is "" otherwise (the rule as before).  ``deal``: hers, when the caller has it.
+        ``logistics`` (物流消息: a shipping notice, a 签收后问一句): with PRM_LOGISTICS_GROUP on, her linked group
+        (``_logistics_row``) comes first, whatever her private chat (why REACH_LOGISTICS); none: the rules above."""
         if group_only(party.get("wxid")):
             # (PRM_BOSS_DM: a creator registered from a boss's private chat has no chat with us; a 企业微信 contact lives
             # in her groups: a group of hers, or nowhere; never the placeholder, never her id as a private chat)
@@ -5399,6 +5412,10 @@ class PrmService:
             return (row["chat"], row, "") if row is not None else (None, None, "")
         if not self.boss_groups.party_has_group(party["id"]):
             return party["wxid"], None, REACH_PRIVATE if made and self._reach_last_spoke else ""
+        if logistics and self._logistics_group:
+            row = self._logistics_row(party, deal)
+            if row is not None:
+                return row["chat"], row, REACH_LOGISTICS
         if made and self._reach_last_spoke:
             row = self._spoke(party, deal)
             if row is not None:
@@ -5411,6 +5428,35 @@ class PrmService:
             return party["wxid"], None, REACH_PRIVATE if made and self._reach_last_spoke else ""
         row = self.boss_groups.reach_group(party["id"])
         return (row["chat"], row, "") if row is not None else (None, None, "")
+
+    def _logistics_row(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
+        """PRM_LOGISTICS_GROUP: the linked group a shipping notice or a 签收后问一句 goes to: of the groups she is still in
+        that the bot drafts in with at most PRM_BOSS_GROUP_MAX members (``_spoke_groups``, never a read-only 三方群), the
+        one with the latest line of her side (``last_by_chat``; her side's other people's only with PRM_GROUP_HER_SIDE
+        on, as ``_last_spoken``), else the newest; None: there is none (as before)."""
+        groups = self._spoke_groups(party)              # (the newest first: a tie, or no line anywhere, is the newest)
+        if not groups:
+            return None
+        deal = (self._store.deal(int(deal["id"])) if deal and deal.get("id") else None) or self._store.deal_of(
+            party["id"], self._clock()) or {}
+        by_chat = deal.get("last_by_chat") or {}
+        side = self.boss_groups.her_side_on
+
+        def latest(chat: str) -> float:
+            best = 0.0
+            for key in (chat, SIDE_SPOKE + chat) if side else (chat,):
+                try:
+                    best = max(best, float(by_chat.get(key) or 0))
+                except (TypeError, ValueError):
+                    continue
+            return best
+
+        return max(groups, key=lambda row: latest(row["chat"]))
+
+    def _is_logistics(self, packet: dict) -> bool:
+        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice) or a 签收后问一句."""
+        return ((packet.get("job_id") is None and packet.get("kind") == "shipping_notice")
+                or bool((packet.get("meta") or {}).get(SIGNED)))
 
     def _spoke(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
         """PRM_REACH_LAST_SPOKE: the linked group she is still in (``BossGroups.reach_groups``: one the bot drafts in,
@@ -5506,17 +5552,18 @@ class PrmService:
         party = self._store.party(packet["party_id"])
         if party is None:
             return packet
+        logistics = self._logistics_group and self._is_logistics(packet)   # (PRM_LOGISTICS_GROUP: her group first)
         if packet["chat_id"] != party["wxid"]:
-            if (sending and (packet.get("meta") or {}).get("reach") == REACH_LAST_SPOKE
+            if (sending and (packet.get("meta") or {}).get("reach") in (REACH_LAST_SPOKE, REACH_LOGISTICS)
                     and packet["chat_id"] not in {row["chat"] for row in self._spoke_groups(party)}):
-                chat, group, why = self._reaching(party)
+                chat, group, why = self._reaching(party, logistics=logistics)
                 if chat is None:
                     return self._unreachable(packet, party)
                 return self._retarget(packet, chat, group, why)
             return packet
         fresh = self._reach_last_spoke and packet.get("job_id") is None and not (packet.get("meta") or {}).get("reach")
         chat, group, why = self._reaching(party, made=fresh, deal=self._store.deal(int(packet["deal_id"] or 0)) if fresh
-                                          else None)
+                                          else None, logistics=logistics)
         if chat == party["wxid"]:
             if fresh and self._store.aim_packet(packet["id"], chat, {"reach": REACH_PRIVATE}):
                 return self._store.packet(packet["id"])        # (decided: it stays in her private chat)
@@ -5535,7 +5582,8 @@ class PrmService:
                                                     **({"hold": f"发送对象变了：现在会发到群「{group['name'] or '（没有群名）'}」，"
                                                                 "请再看一眼"} if moved else {})})
         logger.info("PRM: packet %d goes to boss group %s… (party %d %s)", packet["id"], chat[:8], party["id"],
-                    "last wrote there: PRM_REACH_LAST_SPOKE" if why == REACH_LAST_SPOKE else "has no private chat with us")
+                    {REACH_LAST_SPOKE: "last wrote there: PRM_REACH_LAST_SPOKE",
+                     REACH_LOGISTICS: "a logistics message: PRM_LOGISTICS_GROUP"}.get(why, "has no private chat with us"))
         return self._store.packet(packet["id"])
 
     def _unreachable(self, packet: dict, party: dict) -> None:
@@ -10247,8 +10295,10 @@ class PrmService:
         """The draft job of one 签收后问一句 (``meta.signed``: the order and its signature, MM-DD HH:MM; told what we sent
         her, ``meta.sent``, what an operator wrote to her by hand, ``meta.history``, her 三方群's and the deal's 起草备注,
         ``meta.note``; in the night window or 自动模式 ``meta.night``: its draft goes by those rules, ``_night_judge``),
-        to her private chat or the 老板拉的群 she is reached in (``_reach``); returns its id."""
-        chat, group, reach = self._reaching(party, made=True, deal=deal)   # (PRM_REACH_LAST_SPOKE: where her side spoke)
+        to her private chat or the 老板拉的群 she is reached in (``_reach``; PRM_LOGISTICS_GROUP: her group first); returns
+        its id."""
+        chat, group, reach = self._reaching(party, made=True, deal=deal,   # (PRM_REACH_LAST_SPOKE: where her side spoke)
+                                            logistics=True)                # (PRM_LOGISTICS_GROUP: a 物流消息, her group)
         signed = {"order": row["order_no"], "at": time.strftime("%m-%d %H:%M", time.localtime(float(row["signed_at"])))}
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], SIGNED: signed}
         if group is not None:
@@ -11538,8 +11588,9 @@ class PrmService:
         补发货盘 or a 签收后问一句 with no line of hers in its job (we started it: her last line may be an unanswered 「好滴」).
         In the 下班时段 (``_night_active``) it says PRM_NIGHT_HOLDING_TEXT; 自动模式 by day (``_auto_by_day``: no
         「明早」) AUTO_HOLDING_TEXT.  A creator with a 老板拉的群 (she writes there and in private): a round is the draft's
-        own chat's lines (``last_by_chat``): her line in the group starts no round in her private chat."""
-        if self._send is None or self._holding_sec <= 0:
+        own chat's lines (``last_by_chat``): her line in the group starts no round in her private chat.
+        不发托底回复 (PRM_NO_HOLDING on): none at all, by day, in the window and in 自动模式 alike."""
+        if self._send is None or self._holding_sec <= 0 or self._no_holding:
             return 0
         now = self._clock()
         sent, done = 0, set()

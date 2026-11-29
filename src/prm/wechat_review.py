@@ -161,7 +161,7 @@ from ..relay.commands import ALLOW_WORDS, DENY_WORDS, prefix_pattern
 from ..relay.service import MAX_AGE_SEC
 from . import contact, deals, draft_context, handcards, pii, platforms, retention
 from .sample_site import picked as site_picked
-from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE
+from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE, REACH_LOGISTICS
 from .store import (APPROVED, BUYIN_TOOL, COPILOT, DROPPED, EXECUTING, FAILED, MESSAGE_TOOL, NO_REPLY, PENDING, SENDING,
                     SENT, SUPERSEDED, PrmStore, name_waiting)
 
@@ -1422,6 +1422,9 @@ class WechatReview:
             if meta.get("reach") == REACH_LAST_SPOKE:
                 # (PRM_REACH_LAST_SPOKE: one the bot started goes there because her side last spoke there)
                 lines.append("（她那边最近是在这个群里说的话，所以机器人主动发的这一条也发在群里）")
+            elif meta.get("reach") == REACH_LOGISTICS:
+                # (PRM_LOGISTICS_GROUP: a shipping notice / 签收后问一句 goes to her group though she has a private chat)
+                lines.append("（物流消息发在她的群里，不发私聊）")
             unnamed = self._unnamed_line(packet)
             if unnamed:
                 lines.append(unnamed)                  # (群还没有群名: approved, it cannot go in, or it waits for the name)

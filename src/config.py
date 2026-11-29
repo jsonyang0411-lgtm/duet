@@ -388,6 +388,13 @@ class BotConfig:
     # draft only as one holding line); holding replies inside it say prm_night_holding_text.
     prm_night_auto_hours: str = ""
     prm_night_holding_text: str = "收到～您说的我都记下啦，明早第一时间回复您哈～"
+    # 不发托底回复 (2026-11-29, the user: 自动模式下机器人两次发了一模一样的托底回复，「遇到不懂的就直接发信息给我」):
+    # "on": a draft the model flagged (needs_attention) never goes out by itself, in the 下班时段 and 自动模式 too (no
+    # holding line of the model's: gates.night_reason ``holding``), and no holding reply 「稍等」 is sent at all
+    # (prm_holding_min's, the night's and 自动模式's words alike): it waits in 待审批 (PRM_WECHAT_REVIEW tells the admin).
+    # The draft jobs say so (``meta.night.flagged_wait``: the Mac writes the full reply, not one holding line).  "off"
+    # (the default): as before.
+    prm_no_holding: str = "off"
     # A delivered deal's receiving details (address, phone and ID numbers) are cleared
     # everywhere this many days after delivery (8.2).
     prm_retention_days: int = 90
@@ -580,6 +587,11 @@ class BotConfig:
     # her latest line in private, or none: as before.  Decided when the message is made.  "off" (the default): her private
     # chat when she has one, else the group, as before.
     prm_reach_last_spoke: str = "off"
+    # 物流消息发在她的群里 (PrmService._reaching ``logistics``, 2026-11-29, the user: 「物流消息这些提醒也直接发在群里面，不要发到
+    # 私信去」): "on": the shipping notice (发货通知) and 签收后问一句 go to a linked group she is still in (one the bot
+    # drafts in, at most prm_boss_group_max members; the one her side last spoke in, else the newest), even when she
+    # has a private chat with us; no such group: as before.  "off" (the default): as before.
+    prm_logistics_group: str = "off"
     # 群里的话都先审 (PrmService._hand_hold, 2026-11-13; the user: 「群里的消息都经过审批再发…私信依旧可以自动回复」): "on":
     # nothing goes into a group chat by itself: every draft for a group (a 老板拉的群, one linked by hand or by the scan,
     # confirmed or not, her own line's or her side's, and what the bot starts itself there: a shipping notice, a 专属佣金
@@ -1033,6 +1045,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append("PRM_GROUP_OURS: each name must be 1-20 characters with a letter, a digit or a Chinese character")
     if kwargs.get("prm_reach_last_spoke", "off") not in ("off", "on"):
         errors.append(f"PRM_REACH_LAST_SPOKE must be off or on, got {kwargs.get('prm_reach_last_spoke')}")
+    if kwargs.get("prm_logistics_group", "off") not in ("off", "on"):
+        errors.append(f"PRM_LOGISTICS_GROUP must be off or on, got {kwargs.get('prm_logistics_group')}")
+    if kwargs.get("prm_no_holding", "off") not in ("off", "on"):
+        errors.append(f"PRM_NO_HOLDING must be off or on, got {kwargs.get('prm_no_holding')}")
     if kwargs.get("prm_groups_review", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
     if kwargs.get("prm_auto_mode_groups", "off") not in ("off", "on"):
@@ -1295,6 +1311,8 @@ def load_config() -> BotConfig:
         "prm_groups_auto_all": _parse_switch(os.getenv("PRM_GROUPS_AUTO_ALL", "off")),
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
+        "prm_logistics_group": _parse_switch(os.getenv("PRM_LOGISTICS_GROUP", "off")),
+        "prm_no_holding": _parse_switch(os.getenv("PRM_NO_HOLDING", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
         "prm_auto_mode_groups": _parse_switch(os.getenv("PRM_AUTO_MODE_GROUPS", "off")),
         "prm_boss_asks": _parse_switch(os.getenv("PRM_BOSS_ASKS", "off")),

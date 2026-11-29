@@ -2745,14 +2745,23 @@ def night_line(meta: dict) -> str:
     at = str(night.get("at") or "").strip()
     if _NIGHT_AT.fullmatch(at):
         when.append(f"本机时间 {at}")
+    # 不发托底回复 (PRM_NO_HOLDING on the bot, 2026-11-29: ``flagged_wait`` true): a flagged draft waits for a person
+    wait = NO_HOLDING_LINE if night.get("flagged_wait") is True else ""
     if night.get("auto") is True:
         return ("现在是自动模式" + (f"（{when[0]}）" if when else "")
-                + "：运营暂时不在电脑前，满足条件的回复会直接发给达人，按 kb/ 里自动模式的规则写，过渡的话不说「明早」。")
+                + "：运营暂时不在电脑前，满足条件的回复会直接发给达人，按 kb/ 里自动模式的规则写，过渡的话不说「明早」。"
+                + wait)
     window = _NIGHT_WINDOW.fullmatch(str(night.get("window") or "").strip())
     if window:
         when.append(f"下班时段 {window.group(1)}–{window.group(2)}")
     return ("现在是下班时段" + (f"（{'，'.join(when)}）" if when else "")
-            + "：运营不在，满足条件的回复会直接发给达人，按 kb/ 里下班时段的规则写。")
+            + "：运营不在，满足条件的回复会直接发给达人，按 kb/ 里下班时段的规则写。" + wait)
+
+
+# ... the bot does not send holding lines (PRM_NO_HOLDING, ``meta.night.flagged_wait``): what the night line adds
+NO_HOLDING_LINE = ("但 needs_attention 为 true 的草稿不会自己发出去，一律等运营看过再发：照常把给达人的回复写完整，"
+                   "不要只写一句过渡安抚的话（上面那条和 kb/ 里下班时段、自动模式那两节说的「只写一句过渡的话」这时都不用），"
+                   "reason 里写清要运营看什么。")
 
 
 # How a new friend came (the bot's ``meta.opening.how``, its new-friend scan's words): who spoke last.
