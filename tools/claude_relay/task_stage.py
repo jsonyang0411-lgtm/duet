@@ -22,6 +22,20 @@ What the replay measured and the code does instead of trusting the model:
   and such a hat is still held for a person's 「对过图」 (the existing photo gate, never changed here);
 - a receiver: each of name, phone and address must be a piece of the lines (white space and punctuation aside), else that
   piece counts as missing (measured: 21/21 verbatim, 0 invented; this makes an invention impossible to use).
+
+2026-11-28 (the PC, a burst of 8 pictures, 7 of them screenshots of our own 小红书 item pages; picture 8, the beige one of
+picture 7's style, was in neither the notice nor the order): ``prepare`` left out, without a word, every picture whose
+style an earlier picture had put in, and every picture the index could not match.  Now every picture of hers is a hat of
+the order or a line of the notice: two pictures of one style in two colours are two hats, the very same hat twice is
+sent once (a note says so), a picture the index could not match, the worker could not fetch, or the bot could not fit in
+the job (``meta.left_out``) is a 「认不准」 of its own that says why, and a picture's number is its place among the job's
+pictures (``picture_places``, ``place_photos``).  A screenshot of a shop page is read from the words the bot read off it
+(its PRM_PICTURE_TEXT 「（图里的字：…）」: no request of ours): its ¥ prices and the SKU chip's colour next to a size
+(「均码 白色」: ``shop_page``, ``chip_colour``).  They settle a picture the index is not sure of (``text_pick``: no model
+pick, not 「认不准」, held for 「对过图」 as any such hat) only when exactly one of its candidates the shop sells has the
+chip's colour and sells at one of the page's prices, and no other one with that colour sells at a price the page's could
+be a sale of (SALE_FLOOR); the chip's colour wins over the photo's (``colours_for``).  A colour or a style the extraction
+found only in such words, never in what was typed, is none she named (``only_read``).
 """
 
 from __future__ import annotations
@@ -34,6 +48,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -58,11 +73,33 @@ ASK_DISTRICT = "老师，地址是哪个区呀？"
 ASK_COLOUR = "老师，{name}要哪个颜色呀？有{colours}～"
 PICTURE_WORDS = ("图片色", "图片上的颜色", "图上的颜色", "同图", "图片同款色", "照片色", "图里的颜色", "图片颜色")
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
+# The bot's notes in a line (src/prm/picture_text.py HER_NOTE / RECORD_NOTE_HEAD; a test keeps them in step): the words it
+# read off her picture, 「[图片]（图里的字：…）」 at the end of the picture's line, and a 聊天记录's pictures' notes after the
+# record's line.  Neither is her typing (``typed_text``).
+PICTURE_NOTE = "（图里的字："
+RECORD_NOTE_HEAD = "（聊天记录里第 "
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")     # (draft_context.IMAGE_SUFFIXES: what the index matches)
+# A picture that could not be matched keeps its number and is asked about (2026-11-28): its line of the notice says why
+UNMATCHED_WHY = "图库没对成（{why}）"
+NOT_MATCHED = "没对图"               # (a picture of the job without an entry of the index's: ``place_photos``)
+NOT_FETCHED_WHY = "worker 没把这张图下载下来（下一次准备再试）"
+LEFT_OUT_WHY = "这次没带上（一次最多认 {n} 张图）"
+LEFT_OUT_MAX = 20                   # pictures the bot left out asked about one by one, at most (the last says the rest)
+# A screenshot's price is no proof against a candidate whose listing sells higher by no more than a sale takes off (9折
+# 直播价, the boss's 8.5折 at most, a 双11 0.9 × 0.9): such a page price may be that one's on sale (``text_pick``)
+SALE_FLOOR = Decimal("0.8")
 
 # ── the prompts (proto/steps.py, the ones the replay measured; the brand is the configured one or none) ───────────
 
 SPOT_HEAD = ("你在帮{brand}商务团队看微信。下面是和一位达人的聊天（私聊或群里）。「她」是达人本人，「她那边」是她的助理、商务或机构的人，"
              "「老板」是我们老板，「我们」是我们的运营号。标着【新】的是刚来的几句，前面的只是背景。")
+# 2026-11-28 (the PC: her side sent a long order number and 「能帮忙加急发货不」 about goods they had bought, the boss
+# answered that the warehouse was shipping it by air; the spot opened a sample order and the admin had to answer 不办): the
+# one line this prompt has more than the measured one (proto/steps.py's SPOT_PROMPT; the test compares them with this
+# line taken out), right before its 「寒暄、道谢…」 line.  The bot's code-side guard (src/prm/tasks.py ``order_question``)
+# catches the plainest of these besides.
+SPOT_ORDER_LINE = ("问已经下好的单（她们买的货、建好的寄样单）发没发货、物流到哪了、能不能加急、改快递：都不是 sample_order"
+                   "（没有要新寄的样品、款式或颜色）；要我们去催仓库、改快递的写 other_work。\n")
 SPOT_BODY = """
 
 只判断一件事：【新】这几句里，有没有人要我们去后台办一件具体的事。可选的事（kind）：
@@ -74,7 +111,7 @@ SPOT_BODY = """
 - price_check：问某款价格或库存有没有变、要锁库存
 - return_order：发来寄回样品的运单号、要退样地址
 - other_work：别的要我们去后台办的事（在 asked 里写清楚）
-寒暄、道谢、只回「好的」、只是在问一个回一句话就够的问题、在跟老板或她自己那边说话：都不算，返回空列表。同一件事只写一次。
+""" + SPOT_ORDER_LINE + """寒暄、道谢、只回「好的」、只是在问一个回一句话就够的问题、在跟老板或她自己那边说话：都不算，返回空列表。同一件事只写一次。
 
 只输出一行 JSON，不要别的文字：
 {"tasks": [{"kind": "sample_order", "who": "她", "asked": "不超过20字：要我们办什么", "quote": "【新】里最能说明的原话，不超过15字"}]}
@@ -115,7 +152,8 @@ PICTURE_COLOURS_PROMPT = """图里是我们店的一款帽子（{name}）。这�
 
 def spot_prompt(brand: str = "") -> str:
     """The spotting prompt (SPOT_PROMPT of proto/steps.py, measured): its first sentence names the configured brand (the
-    bot's PRM_FRIEND_ADD_BRAND), or a hat brand without a name; the rest word for word."""
+    bot's PRM_FRIEND_ADD_BRAND), or a hat brand without a name; the rest word for word, one line more (SPOT_ORDER_LINE,
+    2026-11-28: a question about an order placed already is no sample order)."""
     brand = " ".join(str(brand or "").split())[:20]
     return SPOT_HEAD.format(brand=f"帽子品牌 {brand} 的" if brand else "一个帽子品牌的") + SPOT_BODY
 
@@ -427,6 +465,283 @@ def family_style(family) -> str:
     return f"A7{m.group(1)}{m.group(2)}{m.group(3)}{m.group(4)}" if m else str(family or "")
 
 
+def price_of(value) -> Optional[Decimal]:
+    """A price as the catalogue or a page writes it ("399.00", "399", 399) in yuan to the fen, or None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        price = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not price.is_finite() or not 0 < price < 100000:
+        return None
+    return price.quantize(Decimal("0.01"))
+
+
+# ── a screenshot of a shop's item page (2026-11-28): its words, as the bot read them off it ─────────────────────────
+# The PC (PRM_PICTURE_TEXT) reads a picture's words with Windows OCR and writes them after its line (PICTURE_NOTE, NFKC
+# here: 「（」 is 「(」, 「￥」 is 「¥」).  A 小红书 or 抖音 item page shows its price (「¥399」) and the SKU she chose as a chip
+# with its size (「均码 白色」, 「近期热销 均码 米色 手工装饰每顶样式不固定」, 「M(56-58cm) 黑色」).
+_SIZE_WORD = r"(?:均码|大码|中码|小码|(?<![A-Za-z])(?:X{0,3}[SML]|F)码?(?![A-Za-z]))(?:\s*\([^)]{0,16}\))?"
+_SHIP_PROMISE = re.compile(r"[0-9]+\s*(?:小时|天)内?(?:发货|发)?|现货|预售")
+_PAGE_PRICE = re.compile(r"¥\s*([0-9]{1,5}(?:\.[0-9]{1,2})?)(?![0-9])")
+_PAGE_TOKEN = re.compile(rf"(?P<size>{_SIZE_WORD})|(?P<cjk>(?:(?!均码|大码|中码|小码)[\u4e00-\u9fff])+)"
+                         r"|(?P<sep>[\s/|·,、]+)|(?P<other>.)", re.I)
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+TEXT_HOW = "截图上的价格"            # an item's ``how`` when a screenshot's price (and its chip's colour) chose the style
+CHIP = "chip"                        # an item's ``colour`` when the chip's colour was the one sent
+
+
+def _spec_words(name, title) -> set:
+    """The words of a SKU's name that are not its listing's title, a size or a shipping promise: 「<标题> 白色 均码 7天内发货」
+    -> {白色}, 「均码黑色」 -> {黑色}, 「黑色/M」 -> {黑色}."""
+    text, head = (unicodedata.normalize("NFKC", str(v or "")) for v in (name, title))
+    if head and text.startswith(head):
+        text = text[len(head):]
+    out = set()
+    for part in re.split(r"[\s,;/|·、]+", text):
+        part = _SHIP_PROMISE.sub("", re.sub(_SIZE_WORD, "", part, flags=re.I)).strip("()[]【】-_ ")
+        if _CJK.search(part) and len(part) <= 16:
+            out.add(part)
+    return out
+
+
+def picture_words(text) -> str:
+    """The words the bot read off a picture: what follows PICTURE_NOTE at the end of its line (its closing 「）」 off), or
+    "" (no such note: the bot did not read it, or reads none)."""
+    text = str(text or "")
+    at = text.find(PICTURE_NOTE)
+    if at < 0:
+        return ""
+    words = text[at + len(PICTURE_NOTE):].strip()
+    return words[:-1] if words.endswith("）") else words
+
+
+def shop_page(words) -> Optional[dict]:
+    """A picture's words (``picture_words``) as a shop page is read: ``{"prices": {Decimal} (each ¥ price on it),
+    "tokens": [(kind, text)]}`` (the words in order as sizes, runs of Chinese characters and the rest, one character a
+    token; the separators between them dropped), None without words."""
+    text = " ".join(unicodedata.normalize("NFKC", str(words or "")).split())
+    if not text:
+        return None
+    prices = {p for p in (price_of(m.group(1)) for m in _PAGE_PRICE.finditer(text)) if p is not None}
+    return {"prices": prices,
+            "tokens": [(m.lastgroup, m.group(0)) for m in _PAGE_TOKEN.finditer(text) if m.lastgroup != "sep"]}
+
+
+def _run_colours(run: str, colours: dict) -> set:
+    """The colours (of ``colours``) whose words of two characters or more are in a run, read from its start, the longest
+    word at each place (「米白色」 is 米白's, never 白色's too): a run with two of them is a row of colour chips (Windows OCR
+    joins 「白色 咖啡 黑色」 on one line to 「白色咖啡黑色」), never the one she chose."""
+    words = sorted(((w, name) for name, ws in colours.items() for w in ws if len(w) > 1), key=lambda x: -len(x[0]))
+    found, i = set(), 0
+    while i < len(run):
+        hit = next(((w, name) for w, name in words if run.startswith(w, i)), None)
+        if hit is None:
+            i += 1
+            continue
+        found.add(hit[1])
+        i += len(hit[0])
+    return found
+
+
+def _chip_word(run: str, colours: dict, after: bool) -> str:
+    """The colour (of ``colours``: ``Catalog.colour_words``) a run of Chinese characters next to a size names: it starts
+    (after the size) or ends (before it) with one of its words, the longest word winning (米白色 is no 白色), a
+    one-character word only as the whole run; "\\0" when two colours fit alike or the run names two (a row of chips,
+    ``_run_colours``), "" when none does."""
+    if len(_run_colours(run, colours)) > 1:
+        return "\0"
+    hits = []
+    for name, words in colours.items():
+        for w in words:                              # (longest first)
+            if (run == w) if len(w) == 1 else (run.startswith(w) if after else run.endswith(w)):
+                hits.append((len(w), name))
+                break
+    if not hits:
+        return ""
+    top = max(n for n, _ in hits)
+    names = {name for n, name in hits if n == top}
+    return names.pop() if len(names) == 1 else "\0"
+
+
+def chip_colour(page: Optional[dict], style: str, shop: Optional[str], cat: "Catalog") -> str:
+    """The colour of a style the page's SKU chip shows (``shop_page``): a run of Chinese characters right next to a size
+    (「均码 白色」, 「白色 均码」, 「M(56-58cm) 黑色」) that names one of the style's colours (``_chip_word``), not one of a row
+    of colours (the run past it another colour's: the list of all of them); a chip's word the catalogue does not write for
+    any of its SKUs is still one colour when ``Catalog.colour_by_word`` maps it to exactly one.  "" unless exactly one
+    colour is so (none on the page, or two chips)."""
+    if not page:
+        return ""
+    colours = cat.colour_words(style, shop)
+    if not colours:
+        return ""
+    tokens = page["tokens"]
+    found, loose = set(), set()
+    for i, (kind, _) in enumerate(tokens):
+        if kind != "size":
+            continue
+        for j, k, after in ((i + 1, i + 2, True), (i - 1, i - 2, False)):
+            if not 0 <= j < len(tokens) or tokens[j][0] != "cjk":
+                continue
+            colour = _chip_word(tokens[j][1], colours, after)
+            if not colour and after:                 # (the chip's own word for it: 「白色」 for the index's 米白)
+                word = re.match(r"^[\u4e00-\u9fff]{1,3}色", tokens[j][1])
+                colour = cat.colour_by_word(style, word.group(0), shop) or "" if word else ""
+                if colour:
+                    loose.add(colour)
+                continue
+            if not colour or colour == "\0":
+                continue
+            if 0 <= k < len(tokens) and tokens[k][0] == "cjk" and _chip_word(tokens[k][1], colours, after) not in (
+                    "", colour):
+                continue                             # (a row of colours: not the one she chose)
+            found.add(colour)
+    hits = found or loose
+    return next(iter(hits)) if len(hits) == 1 else ""
+
+
+def _yuan(price: Decimal) -> str:
+    return str(price.quantize(Decimal("1"))) if price == price.to_integral_value() else str(price)
+
+
+def text_pick(page: Optional[dict], hats: list, cat: "Catalog", shop: Optional[str]) -> tuple:
+    """``(hat, colour, why)``: of a picture's candidate hats (``hats``: the index's ranking cut to the styles the shop
+    sells) the one a screenshot of a shop page settles, and the chip's colour of it (``chip_colour``).  Only when exactly
+    one candidate with the chip's colour sells at one of the page's ¥ prices (``Catalog.style_prices``, any platform's
+    listing, to the fen) and no other candidate with that colour could be the page's on sale: its listing's price above a
+    page's price by less than a sale takes off (SALE_FLOOR), or not known; else ``(None, "", why)``: ``why`` says what
+    left it open ("" when nothing on the page fits: no price, no chip, no price of theirs)."""
+    if not page or not page["prices"]:
+        return None, "", ""
+    chips, seen = {}, set()
+    for hat in hats:
+        style = family_style(hat.get("family"))
+        if not style or style in seen:
+            continue
+        seen.add(style)
+        colour = chip_colour(page, style, shop, cat)
+        if colour:
+            chips[style] = (hat, colour)
+    priced = [s for s in chips if cat.style_prices(s) & page["prices"]]
+    if len(priced) > 1:
+        return None, "", f"截图上的价格和颜色对得上 {len(priced)} 款（{'、'.join(priced[:3])}）"
+    if not priced:
+        return None, "", ""
+    style = priced[0]
+    for other in chips:
+        prices = cat.style_prices(other)
+        if other == style:
+            continue
+        if not prices:
+            return None, "", f"{other} 在商品目录里没有价格，截图上的价格定不了是哪一款"
+        sale = next(((p, q) for p in sorted(prices) for q in sorted(page["prices"]) if SALE_FLOOR * p <= q < p), None)
+        if sale is not None:
+            return None, "", (f"截图上的 ¥{_yuan(sale[1])} 也可能是 {other}（¥{_yuan(sale[0])}）打折后的价，"
+                              "没用价格定")
+    hat, colour = chips[style]
+    return hat, colour, ""
+
+
+def price_fits(page: Optional[dict], style: str, cat: "Catalog") -> bool:
+    """Can a screenshot be of this style by its prices?  Yes when it shows no ¥ price, or the catalogue knows none of the
+    style's; else one of the page's is a price the style's listings sell at, or one a sale may make of one (SALE_FLOOR)."""
+    if not page or not page["prices"]:
+        return True
+    prices = cat.style_prices(style)
+    return not prices or any(q == p or SALE_FLOOR * p <= q < p for p in prices for q in page["prices"])
+
+
+def picture_places(rels: list, lines) -> dict:
+    """The job's pictures (``rels``: where the worker saved each of the job's files, in the job's order; a picture by its
+    suffix) as ``{rel: {"no": its place among the job's pictures, from 1, "words": what the bot read off it}}``.  The
+    words: the bot's ``meta.lines`` say how many of the job's files each line brought (``files``, in that order; a line
+    of one picture has that picture's words, ``picture_words``); a job whose lines do not add up to its files (an older
+    bot: no such key) has none.  A picture whose file did not come keeps its number all the same (it is left out)."""
+    owners: list = []
+    for line in lines if isinstance(lines, list) else []:
+        n = line.get("files") if isinstance(line, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            owners += [str(line.get("text") or "") if n == 1 else ""] * n
+    if len(owners) != len(rels):
+        owners = [""] * len(rels)
+    out, no = {}, 0
+    for rel, text in zip(rels, owners):
+        if Path(str(rel)).suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        no += 1
+        out[str(rel)] = {"no": no, "words": picture_words(text)}
+    return out
+
+
+def place_photos(photos: list, places: dict, failed: list, left, cap: int) -> list:
+    """This job's photo entries (draft_context's, ``now``) as ``prepare`` takes them (2026-11-28): each with its number
+    and its words (``places``: ``picture_places``), in the job's order.  A picture of the job with no entry is one all the
+    same, never left out: the worker did not fetch its file (``failed``: its place) or the index did not get it
+    (NOT_MATCHED).  Then the pictures the bot could not fit in the job (``left``: its ``meta.left_out``; ``cap``: how
+    many files the job had) after the last one, LEFT_OUT_MAX at most (the last one says how many more).  An entry the
+    places do not know (none should be) is numbered after them."""
+    rest = [e for e in photos or [] if isinstance(e, dict)]
+    out = []
+    for rel, place in sorted(places.items(), key=lambda kv: kv[1]["no"]):
+        entry = next((e for e in rest if str(e.get("rel")) == rel), None)
+        if entry is not None:
+            rest.remove(entry)
+        elif rel in failed:
+            entry = {"rel": rel, "name": Path(rel).name, "hats": [], "error": "not fetched", "why": NOT_FETCHED_WHY}
+        else:
+            entry = {"rel": rel, "name": Path(rel).name, "hats": [], "error": NOT_MATCHED}
+        out.append({**entry, **place})
+    no = len(places)
+    for entry in rest:
+        no += 1
+        out.append({**entry, "no": no})
+    left = left if isinstance(left, int) and not isinstance(left, bool) and left > 0 else 0
+    for k in range(min(left, LEFT_OUT_MAX)):
+        more = left - LEFT_OUT_MAX if k == LEFT_OUT_MAX - 1 and left > LEFT_OUT_MAX else 0
+        out.append({"no": no + k + 1, "name": "", "hats": [], "error": "left out",
+                    "why": LEFT_OUT_WHY.format(n=cap) + (f"，后面还有 {more} 张也没带上" if more else "")})
+    return out
+
+
+def typed_text(lines) -> str:
+    """What she, her side or a boss typed in the lines: each line up to the first note the bot added to it (PICTURE_NOTE,
+    RECORD_NOTE_HEAD): what it read off a picture is no word of theirs (nor is a line of ours)."""
+    out = []
+    for line in clean_lines(lines, PREPARE_LINES):
+        if line["who"] == "us":
+            continue
+        text = line["text"]
+        for head in (PICTURE_NOTE, RECORD_NOTE_HEAD):
+            at = text.find(head)
+            if at >= 0:
+                text = text[:at]
+        out.append(text)
+    return " ".join(out)
+
+
+def read_text(lines) -> str:
+    """The words the bot read off the pictures in the lines: each line from the first note it added (PICTURE_NOTE,
+    RECORD_NOTE_HEAD) on; "" when it read none (PRM_PICTURE_TEXT off, on the Mac, nothing on them)."""
+    out = []
+    for line in clean_lines(lines, PREPARE_LINES):
+        at = min((i for i in (line["text"].find(h) for h in (PICTURE_NOTE, RECORD_NOTE_HEAD)) if i >= 0), default=-1)
+        if at >= 0:
+            out.append(line["text"][at:])
+    return " ".join(out)
+
+
+def only_read(word, lines) -> bool:
+    """Did the extraction take ``word`` (a colour or a style she named, as it copied it) only from the words the bot read
+    off her pictures (2026-11-28: a screenshot's 「均码 米色」 is the colour of that picture's hat, never of every one)?
+    Its letters (a trailing 色 / 的 aside) are in those words (``read_text``) and in nothing she, her side or a boss
+    typed (``typed_text``).  Lines with no such words: never (the extraction as before)."""
+    flat = _flat(word)
+    stem = re.sub(r"[色的]+$", "", flat) or flat
+    read = _flat(read_text(lines))
+    return bool(stem and read) and stem in read and stem not in _flat(typed_text(lines))
+
+
 class Catalog:
     """The shop's products (kb/products.json, ``platforms.load_catalog``): code -> its listings; the colour names (the hat
     index's skus.json when there is one, else the 小红书 SKU names, else the SKU name's first word); the 货盘 numbers of
@@ -447,7 +762,10 @@ class Catalog:
                     if CODE.match(code):
                         self.by_code.setdefault(code, []).append(
                             {"shop": shop, "item_id": str(it.get("id")), "sku_id": str(s.get("id")),
-                             "name": str(s.get("name") or ""), "title": str(it.get("title") or "")})
+                             "name": str(s.get("name") or ""), "title": str(it.get("title") or ""),
+                             # (the SKU's price as the catalogue writes it, yuan, else its product's: a shop page
+                             # screenshot's ¥ price is compared with it, ``style_prices``)
+                             "price": price_of(s.get("price")) or price_of(it.get("price"))})
         self.colour: dict = {}
         for rows in (skus or {}).values() if isinstance(skus, dict) else []:
             for r in rows if isinstance(rows, list) else []:
@@ -504,6 +822,26 @@ class Catalog:
     def listing(self, code: str, shop: str) -> Optional[dict]:
         rows = [r for r in self.by_code.get(str(code).upper(), []) if r["shop"] == shop]
         return rows[0] if rows else None
+
+    def style_prices(self, style: str) -> set:
+        """The prices the shop's listings of a style sell its SKUs at, on any platform (a screenshot of a 小红书 page and
+        her 抖音 account: the 小红书 listing's price): ``{Decimal}``."""
+        return {r["price"] for code in self.style_codes(style) for r in self.by_code.get(code) or [] if r.get("price")}
+
+    def colour_words(self, style: str, shop: Optional[str] = None) -> dict:
+        """{colour name: words} of a style's colours (``style_colours``), each colour's words the ones that tell it from
+        the style's other colours: its name with and without 色, and the words of its SKUs' names in the catalogue with
+        the listing's title, the sizes and the shipping promises taken out (「<标题> 白色 均码 7天内发货」 -> 白色, 「均码黑色」
+        -> 黑色).  A word two colours share (「手工装饰每顶样式不固定」 on all of them) is neither's."""
+        words: dict = {}
+        for name, codes in self.style_colours(style, shop).items():
+            mine = {name, name[:-1] if name.endswith("色") and len(name) > 1 else name + "色"}
+            for code in codes:
+                for r in self.by_code.get(code) or []:
+                    mine.update(_spec_words(r["name"], r["title"]))
+            words[name] = {w for w in mine if w}
+        shared = {w for name in words for w in words[name] if sum(w in other for other in words.values()) > 1}
+        return {name: sorted(ws - shared, key=lambda w: (-len(w), w)) for name, ws in words.items()}
 
     def title_of(self, style: str) -> str:
         for code in self.style_codes(style):
@@ -645,11 +983,12 @@ def picture_colours(asker: dict, url: str, name: str, options: list) -> list:
 # ── 3.5 the colour rule (the owner's, 2026-11-26) ─────────────────────────────────────────────────────────────
 
 def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool, grid: Callable[[], list], index_code: str,
-                cat: Catalog, asker: Optional[dict], notes: list) -> tuple:
+                cat: Catalog, asker: Optional[dict], notes: list, chip: str = "") -> tuple:
     """``(codes, how)``: 1. the colours she (her side, the boss) named win (a word to exactly one catalogue colour, else
-    M4 asked twice); 2. 齐色 = every colour the shop sells of it; 3. a grid picture (M5, ``grid()``) its colours; 4. one
-    colour: the hat index's (``index_code``); 5. nothing: ``([], "gap")``.  One code a colour (its first size).  Stock is
-    never a condition."""
+    M4 asked twice); 2. 齐色 = every colour the shop sells of it; 3. the colour a screenshot of the shop page shows on
+    its SKU chip (``chip``, a colour name of the style: ``chip_colour``; 2026-11-28, it wins over the photo's colour);
+    4. a grid picture (M5, ``grid()``) its colours; 5. one colour: the hat index's (``index_code``); 6. nothing:
+    ``([], "gap")``.  One code a colour (its first size).  Stock is never a condition."""
     options = cat.style_colours(style, shop)
     if not options:
         return [], "no_sku"
@@ -670,6 +1009,8 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
             return list(dict.fromkeys(codes)), "named"
     if all_colours:
         return [codes[0] for codes in options.values()], "all"
+    if chip and chip in options:
+        return [options[chip][0]], CHIP
     shown = grid() if grid is not None else []
     if shown:
         return [options[c][0] for c in shown if c in options], "grid"
@@ -880,7 +1221,13 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     ``(pick, why)``); ``picture_url`` (entry -> a data URL, M5).  The admin's answers (2026-11-27): ``answered.codes``
     {picture number: [codes]} (one code as a string too) are that picture's hats exactly, ``added`` hats tied to no
     picture, ``removed`` codes never go, ``drop`` picture numbers; none of the admin's is held (one an earlier picture
-    put in the order already becomes his).  Returns ``{"fields", "extracted", "account", "candidates", "account_why",
+    put in the order already becomes his).  2026-11-28: every picture is a hat of the order (two pictures of one style in
+    two colours two hats; the very same hat twice once, with a note) or one of ``unresolved`` (one with an ``error``:
+    not matched, not fetched, left out of the job, with its ``why``); a photo entry's ``no`` (``place_photos``) is its
+    number; its ``words`` (the bot's 「图里的字」) read as a shop page settle a hat the index is not sure of
+    (``text_pick``, how TEXT_HOW, held all the same), veto a model pick its prices cannot be (``price_fits``) and give a
+    hat's colour (``chip_colour``, colour CHIP); colours and styles the extraction found only in such words are not hers
+    (``only_read``).  Returns ``{"fields", "extracted", "account", "candidates", "account_why",
     "account_how", "searched", "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her",
     "offline", "sold"}`` (``account_how``: where the look-up for her account ended, ``find_account``'s ``how``): each
     item with its ``colour_name`` (the catalogue's),
@@ -926,8 +1273,15 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     codes_in = answered.get("codes") if isinstance(answered.get("codes"), dict) else {}
     given = {int(k): v for k, v in ((k, admin_codes(v)) for k, v in codes_in.items() if str(k).isdigit()) if v}
     added, removed = admin_codes(answered.get("added"), 30), set(admin_codes(answered.get("removed"), 30))
-    named = [c["colour"] for c in fields.get("colours") or [] if not c.get("of")]
+    # (2026-11-28: a colour the extraction found only in the words the bot read off her pictures, 「（图里的字：…）」, is
+    # none she named: a screenshot's chip says the colour of that picture's hat, never of every picture's)
+    said = [c for c in fields.get("colours") or [] if not only_read(c.get("colour"), lines)]
+    for c in fields.get("colours") or []:
+        if c not in said:
+            notes.append(f"「{c.get('colour')}」只在她的图上的字里，不当她点名的颜色")
+    named = [c["colour"] for c in said if not c.get("of")]
     hat_no = 0
+    numbered: set = set()                            # (the picture numbers of this job: an admin's code for another one)
 
     def admin_hat(code: str, how: str, colour: str) -> bool:
         """A hat the admin named that an earlier picture put in the order already: his now (never held, never left out
@@ -947,35 +1301,60 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                 styles.append(style_of(code))
 
     for entry in photos:
-        if entry.get("error") or entry.get("record"):
+        if entry.get("record"):
             continue
-        hat_no += 1
+        # (its place among the job's pictures, the worker's ``picture_places``: a picture whose file did not come keeps
+        # the others' numbers; without one, counted as before)
+        no = entry.get("no")
+        hat_no = no if isinstance(no, int) and not isinstance(no, bool) and no > 0 else hat_no + 1
+        numbered.add(hat_no)
+        picture = entry.get("name") or ""
         if hat_no in drop:
             notes.append(f"第 {hat_no} 顶：你说去掉")
             continue
         if hat_no in given:
-            take_given(hat_no, given[hat_no], entry.get("name") or "")
+            take_given(hat_no, given[hat_no], picture)
+            continue
+        if entry.get("error"):
+            # (the index did not match it, or the bot left it out of the job: asked about, never left out; 2026-11-28)
+            unresolved.append({"no": hat_no, "picture": picture, "top": [],
+                               "why": str(entry.get("why") or UNMATCHED_WHY.format(why=str(entry["error"])[:40]))})
             continue
         hats = entry.get("hats") or []
         sold = [h for h in hats if cat.sells(family_style(h.get("family")), shop or None)]
-        how, held, hat = "", True, None
+        page = shop_page(entry.get("words"))         # (a screenshot of a shop page: the words the bot read off it)
+        how, held, hat, chip = "", True, None, ""
         if sure(entry):
             hat, how, held = hats[0], "对图有把握", False
-        elif pick is not None and len(sold) >= 2:
-            got, _why = pick({**entry, "hats": sold})
-            picks = (got or {}).get("picks") or []
-            if len(picks) == 2 and picks[0] and picks[1] and picks[0].get("family") == picks[1].get("family"):
-                hat = next((h for h in sold if h.get("family") == picks[0]["family"]), None)
-                how = "模型比图两次一致"
+        else:
+            hat, chip, why = text_pick(page, sold, cat, shop or None)
+            if hat is not None:
+                how = TEXT_HOW                       # (its price and its chip's colour: no model pick needed)
+            elif pick is not None and len(sold) >= 2:
+                got, _why = pick({**entry, "hats": sold})
+                picks = (got or {}).get("picks") or []
+                if len(picks) == 2 and picks[0] and picks[1] and picks[0].get("family") == picks[1].get("family"):
+                    hat = next((h for h in sold if h.get("family") == picks[0]["family"]), None)
+                    how = "模型比图两次一致"
+                if hat is not None and not price_fits(page, family_style(hat.get("family")), cat):
+                    # (a pick the screenshot's own price says is not it: the index's candidates for a person, 11-28)
+                    why = (f"模型比图挑的 {family_style(hat.get('family'))} 和截图上的价格对不上，不用它"
+                           + (f"；{why}" if why else ""))
+                    hat, how = None, ""
+            if why:
+                notes.append(f"第 {hat_no} 张图：{why}")
         if hat is None:
-            unresolved.append({"no": hat_no, "picture": entry.get("name") or "",
+            unresolved.append({"no": hat_no, "picture": picture,
                                "top": [{"style": family_style(h.get("family")), "name": str(h.get("name") or "")[:20]}
                                        for h in (sold or hats)[:3]]})
             continue
         style = family_style(hat.get("family"))
-        if style in styles:
-            continue
-        styles.append(style)
+        if style not in styles:
+            styles.append(style)                     # (another picture of a style already in: its own colour, 2026-11-28)
+        if how != TEXT_HOW:
+            chip = chip_colour(page, style, shop or None, cat)       # (the chip's colour wins over the photo's)
+            if chip and not price_fits(page, style, cat):
+                notes.append(f"第 {hat_no} 张图：截图上的价格和图库认出的这一款（{style}）对不上，颜色照截图")
         index_code = ""
         if how == "对图有把握":
             codes = sure_codes(entry)
@@ -983,23 +1362,28 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         else:
             first = ((hat.get("colours") or [{}])[0].get("codes") or [""])
             index_code = str(first[0] or "").upper()
-        mine = named + [c["colour"] for c in fields.get("colours") or [] if c.get("of") and c["of"] in (
+        mine = named + [c["colour"] for c in said if c.get("of") and c["of"] in (
             str(hat.get("name") or ""), style, f"第{hat_no}张", f"第 {hat_no} 张")]
         grid = None
-        if not mine and not fields.get("all_colours") and picture_url is not None and asker is not None:
+        if not mine and not chip and not fields.get("all_colours") and picture_url is not None and asker is not None:
             options = list(cat.style_colours(style, shop or None))
             grid = (lambda e=entry, o=options, s=style: _grid(asker, picture_url, e, cat.title_of(s), o))
         codes, chow = colours_for(style, shop or None, mine, bool(fields.get("all_colours")), grid, index_code, cat,
-                                  asker, notes)
+                                  asker, notes, chip=chip)
         if not codes:
             items.append({"no": hat_no, "code": None, "style": style, "how": how, "held": True, "colour": chow,
-                          "picture": entry.get("name") or ""})
+                          "picture": picture})
             continue
         sure_set = set(sure_codes(entry)) if how == "对图有把握" else set()
-        for code in codes:
+        fresh = [code for code in codes if all(i.get("code") != code for i in items)]
+        for had in (i for i in items if i.get("code") in codes and i.get("code") not in fresh):
+            had.setdefault("also", []).append(hat_no)     # (the very hat an earlier picture put in: once in the order,
+        if not fresh:                                     # this picture's number with it)
+            notes.append(f"第 {hat_no} 张图和前面的图是同一顶（{codes[0]}），寄一顶")
+        for code in fresh:
             items.append({"no": hat_no, "code": code, "style": style, "how": how, "colour": chow,
-                          "held": held or code not in sure_set, "picture": entry.get("name") or ""})
-    for no in sorted(k for k in given if k > hat_no):
+                          "held": held or code not in sure_set, "picture": picture})
+    for no in sorted(k for k in given if k not in numbered):
         # (codes the admin gave for a picture that is not here: a lost one, or 「任务 T 1 编码」 with no picture at all;
         # sent all the same, tied to no picture)
         notes.append(f"第 {no} 张图不在这台电脑上：你给的编码照寄")
@@ -1012,6 +1396,9 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             excluded.add(st)
     for p in fields.get("picks_text") or []:
         ref = p["ref"]
+        if only_read(ref, lines):                    # (a title, a 货盘 number read off one of her pictures: 2026-11-28)
+            notes.append(f"「{ref[:12]}」只在她的图上的字里，不当她点名的款")
+            continue
         style = cat.code_ref(ref) or (cat.huopan_ref(ref) if re.search(r"\d", ref) else "") or cat.name_ref(ref)
         how = "货盘序号或款名"
         if not style and asker is not None:
@@ -1042,6 +1429,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     for code in sorted(removed & have):
         notes.append(f"{code}：你说去掉")
     # (a style she said she does not want goes; never a hat the admin named; never one the admin removed)
+    for style in dict.fromkeys(i["style"] for i in items if i["style"] in excluded
+                               and i.get("colour") not in ("admin", "added")):
+        nos = sorted({int(n) for i in items if i["style"] == style and i.get("colour") not in ("admin", "added")
+                      for n in [i.get("no"), *(i.get("also") or [])] if n})
+        notes.append(f"{style}：她说不要这款，不寄" + (f"（第 {'、'.join(map(str, nos))} 张图）" if nos else ""))
     items = [i for i in items if (i["style"] not in excluded or i.get("colour") in ("admin", "added"))
              and not (i.get("code") and i["code"] in removed)]
     for item in items:                               # (each hat's colour as the shop names it: the notice says it)

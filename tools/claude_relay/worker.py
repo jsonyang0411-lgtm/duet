@@ -4984,6 +4984,15 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         except Exception:
             log.exception("#%s task prepare: her pictures were not matched", job_id)
     photos = [e for e in ((context.photos if context is not None else {}) or {}).get("photos") or [] if e.get("now")]
+    # (2026-11-28: every picture of the job is one entry, numbered by its place among the job's pictures and with the
+    # words the bot read off it, its line's 「（图里的字：…）」; one not fetched or not matched, and the ones the bot could
+    # not fit in the job (``meta.left_out``), asked about by their numbers: task_stage.place_photos)
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
+    photos = task_stage.place_photos(photos, task_stage.picture_places(rels, meta.get("lines")),
+                                     [r for r in rels if r.rsplit("/", 1)[-1] in failed], meta.get("left_out"),
+                                     len(files))
+    failed = [n for n in failed if Path(n).suffix.lower() not in task_stage.IMAGE_SUFFIXES]   # (pictures: just above)
     picker = {k: asker[k] for k in ("host", "model", "key")}
 
     def find(searches):
@@ -4992,6 +5001,10 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     def pick(entry):
         if draft_context is None or draft_context.pick_problem():
             return None, "没有模型比图"
+        try:
+            beat()                                   # (two requests a picture, 20 pictures a job: kept alive, 11-28)
+        except Exception:
+            pass
         return draft_context.pick_picture(entry, picker, opts, workspace)
 
     def picture_url(entry):

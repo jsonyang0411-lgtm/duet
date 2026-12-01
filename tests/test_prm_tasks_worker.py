@@ -292,19 +292,34 @@ def test_both_sides_name_the_ops_and_the_note_key_alike(worker):  # noqa: F811
     assert worker.TASK_NOTE_KEY == ts.NOTE_KEY
     assert all(w in worker.TASKS_OFF + worker.TASKS_NOT_READY for w in ts.NOT_READY_WORDS)
     assert set(worker.task_stage.KINDS) == set(ts.KINDS)
+    # (2026-11-28: the bot's notes of a picture's words, the words of a hat off a screenshot, what is a picture)
+    from src.prm import picture_text
+    stage_ = worker.task_stage
+    assert stage_.PICTURE_NOTE + "{text}）" == picture_text.HER_NOTE
+    assert stage_.RECORD_NOTE_HEAD == picture_text.RECORD_NOTE_HEAD
+    assert stage_.TEXT_HOW in ts.HOW_WORDS and stage_.CHIP in ts.COLOUR_WORDS
+    assert stage_.IMAGE_SUFFIXES == worker.draft_context.IMAGE_SUFFIXES == ts.PICTURE_SUFFIXES
 
 
 def test_the_spot_prompt_is_the_measured_one_with_the_configured_brand_or_none(worker):  # noqa: F811
+    """The measured prompt word for word, and one line more (2026-11-28, SPOT_ORDER_LINE: a question about an order
+    placed already is no sample order), right before its 「寒暄、道谢…」 line."""
     stage_ = worker.task_stage
+    line = stage_.SPOT_ORDER_LINE
     measured = Path(os.path.expanduser("~/.claude-relay/platform/task-stage/proto/steps.py"))
     if measured.exists():
         text = measured.read_text(encoding="utf-8")
         start = text.index('SPOT_PROMPT = """') + len('SPOT_PROMPT = """')
         proto = text[start:text.index('"""', start)]
         brand = proto.split("帽子品牌 ", 1)[1].split(" 的", 1)[0]
-        assert stage_.spot_prompt(brand) == proto                           # (the measured prompt, word for word)
+        assert stage_.spot_prompt(brand).replace(line, "", 1) == proto      # (the measured prompt, word for word)
         start = text.index('EXTRACT_PROMPT = """') + len('EXTRACT_PROMPT = """')
         assert stage_.EXTRACT_PROMPT == text[start:text.index('"""', start)]
+    for brand in ("", "某品牌"):
+        prompt = stage_.spot_prompt(brand)
+        assert prompt.count(line) == 1 and line + "寒暄、道谢、只回「好的」" in prompt
+        assert "- other_work：别的要我们去后台办的事（在 asked 里写清楚）\n" + line in prompt
+    assert line.endswith("\n") and line.count("\n") == 1 and "sample_order" in line and "加急" in line
     assert stage_.spot_prompt("").startswith("你在帮一个帽子品牌的商务团队看微信。")
     assert stage_.spot_prompt("某品牌").startswith("你在帮帽子品牌 某品牌 的商务团队看微信。")
     assert "ACE7CN" not in stage_.spot_prompt("") + stage_.EXTRACT_PROMPT
@@ -1085,8 +1100,433 @@ def test_the_new_steps_run_on_the_system_python(tmp_path):
         "assert [(i['code'], i['how'], i['colour_name']) for i in out['items']] == [('A7269901001A-F', '你加的', "
         "'咖啡')], out\n"
         "assert out['sold'] == {'A7269901001': 1}\n"
+        # (2026-11-28: a shop page's words, the candidate they settle, the pictures' places and entries, her typed words)
+        f"cat = t.Catalog({burst_catalog()!a}, {burst_skus()!a}, ())\n"
+        f"page = t.shop_page({'¥399 / 均码 白色'!a})\n"
+        f"assert t.chip_colour(page, {BURST_STYLES[1]!a}, 'dy', cat) == {'米白'!a}\n"
+        f"hats = {[bhat(2, 1.16, 'A'), bhat(1, 1.155, 'A')]!a}\n"
+        f"assert t.text_pick(page, hats, cat, 'dy')[1:] == ({'米白'!a}, '')\n"
+        f"assert t.text_pick(t.shop_page({'¥240 / 均码 白色'!a}), hats, cat, 'dy')[0] is None\n"
+        f"lines = [{{'at': 1, 'who': 'her', 'text': {'[图片]（图里的字：均码 黑色）'!a}, 'files': 1}}]\n"
+        "places = t.picture_places(['inbox/job-1/a.jpg', 'inbox/job-1/b.jpg'], lines + lines)\n"
+        "assert [p['no'] for p in places.values()] == [1, 2]\n"
+        "got = t.place_photos([{'rel': 'inbox/job-1/a.jpg', 'hats': []}], places, ['inbox/job-1/b.jpg'], 1, 2)\n"
+        "assert [(e['no'], e.get('error', '')) for e in got] == [(1, ''), (2, 'not fetched'), (3, 'left out')], got\n"
+        f"assert {'黑色'!a} not in t.typed_text(lines) and t.only_read({'黑色'!a}, lines)\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert run_.returncode == 0, run_.stderr
     assert run_.stdout.startswith("ok")
+
+
+# ── 2026-11-28: a burst of 8 pictures (screenshots of our own item pages); a question about an order placed already ──
+# What happened on the PC (details made up here): 8 pictures in one second, the same file name; 7 were screenshots of the
+# shop's 小红书 item pages (the model photo, 「¥399」, the SKU chip 「均码 白色」 at the bottom), one a grid photo.  Pictures
+# 1–3 were one style in three colours (two model picks named wrong styles, the third was 「认不准」), picture 8 the beige
+# one of picture 7's style: it was in neither the notice nor the order (``prepare`` left out every picture whose style an
+# earlier one had put in).
+
+BURST_STYLES = {n: f"A72699020{n:02d}" for n in range(1, 8)}
+BURST_FAMILY = {n: f"ACE7CN2026990200{n:02d}" for n in range(1, 8)}
+# n: (index name, price, [(colour letter, index colour, the shop's SKU name)])
+BURST_HATS = {1: ("测试贝雷帽", "399.00", [("A", "米白", "均码白色"), ("B", "咖啡", "均码咖啡"), ("C", "黑色", "均码黑色")]),
+              2: ("测试药盒帽", "260.00", [("A", "白色", "均码白色"), ("B", "黑色", "均码黑色")]),
+              3: ("测试八角帽", "270.00", [("A", "棕咖", "均码棕咖"), ("B", "白色", "均码白色")]),
+              4: ("测试毛线帽", "199.00", [("A", "黑色", "均码黑色"), ("B", "白色", "均码白色")]),
+              5: ("测试渔夫帽", "220.00", [("A", "卡其", "均码卡其")]),
+              6: ("测试鸭舌帽", "239.00", [("A", "灰色", "均码灰色")]),
+              7: ("测试报童帽", "172.00", [("A", "咖啡", "均码咖啡"), ("B", "米色", "均码米色 手工装饰每顶样式不固定")])}
+
+
+def burst_code(n, letter):
+    return f"{BURST_STYLES[n]}{letter}-F"
+
+
+def burst_sku(n, letter):
+    return f"31000000000000003{n}{'ABC'.index(letter)}"
+
+
+def burst_catalog():
+    """Seven styles of the shop's 抖店 (made up), each its price and colours (codes, SKU ids)."""
+    items = [{"id": f"30000000000000002{n:02d}", "title": name, "price": price,
+              "skus": [{"id": burst_sku(n, letter), "code": burst_code(n, letter), "name": sku, "price": price}
+                       for letter, _, sku in colours]}
+             for n, (name, price, colours) in BURST_HATS.items()]
+    return {"version": 1, "synced_at": time.time(), "platforms": {"dy": {"ok": True, "items": items}}}
+
+
+def burst_skus():
+    return {BURST_STYLES[n]: [{"code": burst_code(n, letter), "colour": f"颜色:{colour}"} for letter, colour, _ in colours]
+            for n, (_, _, colours) in BURST_HATS.items()}
+
+
+def bhat(n, score, *letters):
+    """A hat of the index's ranking: style n with its colours ``letters`` in that order (the first one's ΔE 2)."""
+    name, _, colours = BURST_HATS[n]
+    by = {letter: colour for letter, colour, _ in colours}
+    return hat(BURST_FAMILY[n], name, score, *((by[x], burst_code(n, x), 2.0 + 15 * i) for i, x in enumerate(letters)))
+
+
+def burst_ranking(pick8_wrong_colour):
+    """The index on the burst's 8 pictures (the worker saves them as 图片-1.jpg, 图片-1-2.jpg … 图片-1-8.jpg): 1–3 not
+    sure (the two best ones 0.005 apart; style 1, the right one, first only on picture 3), 4–8 sure; picture 8's best
+    colour is 咖啡 when ``pick8_wrong_colour`` (the photo misread), else 米色."""
+    out = {1: [bhat(2, 1.16, "A"), bhat(1, 1.155, "A"), bhat(3, 1.15, "B")],      # (style 1 白 / 米白)
+           2: [bhat(3, 1.16, "A"), bhat(1, 1.155, "B"), bhat(2, 1.15, "A")],      # (style 1 咖啡)
+           3: [bhat(1, 1.16, "C"), bhat(2, 1.155, "B"), bhat(3, 1.15, "A")]}      # (style 1 黑色)
+    out[4] = [bhat(4, 1.30, "A", "B"), bhat(5, 1.0, "A")]
+    out[5] = [bhat(5, 1.30, "A"), bhat(6, 1.0, "A")]
+    out[6] = [bhat(6, 1.30, "A"), bhat(5, 1.0, "A")]
+    out[7] = [bhat(7, 1.30, "A", "B"), bhat(6, 1.0, "A")]
+    out[8] = [bhat(7, 1.30, *("A", "B") if pick8_wrong_colour else ("B", "A")), bhat(6, 1.0, "A")]
+    return {("图片-1.jpg" if no == 1 else f"图片-1-{no}.jpg"): hats for no, hats in out.items()}
+
+
+def burst(st, words):
+    """She sends 8 pictures in one second, every file named 图片-1.jpg (the relay's name for each), each a line of its
+    own; ``words`` {picture number: what the bot read off it (PRM_PICTURE_TEXT)}."""
+    from PIL import Image
+    says(st.bot, "老师这几款都想要")
+    for no in range(1, 9):
+        path = Path(str(st.bot.relay._files_dir)) / f"in-{time.time_ns()}-{no}" / "图片-1.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (90, 90), (25 * no, 120, 60)).save(path, "JPEG")
+        line = "[图片]" + (f"（图里的字：{words[no]}）" if words.get(no) else "")
+        st.bot.prm.tasks.heard(st.party, line, time.time(), chat_id=CREATOR,
+                               files=(("图片-1.jpg", str(path), path.stat().st_size),))
+    says(st.bot, RECEIVER_LINE)
+
+
+def burst_stage(st, pick8_wrong_colour=False, colours=()):
+    """The catalogue and the index of the burst; ``colours``: what the extraction says she named (one taken off a
+    picture's words, as DeepSeek may: those are on the lines it reads)."""
+    (st.workspace / "kb" / "products.json").write_text(json.dumps(burst_catalog(), ensure_ascii=False), encoding="utf-8")
+    (st.hats.dir / "skus.json").write_text(json.dumps(burst_skus(), ensure_ascii=False), encoding="utf-8")
+    st.hats.answers(match=burst_ranking(pick8_wrong_colour))
+    st.ds.answers.update(spot=SPOT, grid={"colours": ["黑色", "白色"], "grid": True},
+                         extract=extract(REC, colours=[{"colour": c, "of": ""} for c in colours]))
+
+
+def every_picture(task):
+    """Each picture number of the task's last preparation: the hats of the order (a hat two pictures showed: both) and
+    the 「认不准」 ones."""
+    return sorted({int(i["no"]) for i in task["items"] if i.get("no")}
+                  | {int(n) for i in task["items"] for n in i.get("also") or []}
+                  | {int(u["no"]) for u in task["fields"].get("unresolved") or []})
+
+
+def test_a_burst_of_8_same_name_pictures_puts_each_in_the_order_or_the_notice(worker, stage):  # noqa: F811
+    """The real case's shape, no words read off the pictures (PRM_PICTURE_TEXT off): 8 pictures in one second, every file
+    「图片-1.jpg」; pictures 1–3 are 「认不准」 (no model pick can be made: the index has no pictures of its candidates),
+    4–8 hats of their own, picture 8 the beige one of picture 7's style too (c998eb0's ``prepare`` left it out: its
+    style was in already).  The job carries all 8, each line saying it brought one."""
+    st = stage
+    burst_stage(st)
+    burst(st, {})
+    settle(st.bot)
+    run(worker, st)                                                           # (the spot)
+    settle(st.bot)
+    [prep] = [j for j in tasks_jobs(st.bot) if j["meta"].get("op") == ts.PREPARE_OP]
+    assert [f["name"] for f in st.bot.relay.store.files(prep["id"])] == ["图片-1.jpg"] * 8
+    assert [x.get("files") for x in prep["meta"]["lines"]] == [None] + [1] * 8 + [None]
+    assert "left_out" not in prep["meta"]
+    run(worker, st)                                                           # (the preparation)
+    [task] = st.bot.prm.store.tasks()
+    assert every_picture(task) == list(range(1, 9)), task
+    assert [g["name"] for g in task["gaps"]] == ["pictures"] and task["state"] == "waiting_admin"
+    assert [u["no"] for u in task["fields"]["unresolved"]] == [1, 2, 3]
+    hats_ = [(i["no"], i["code"]) for i in task["items"]]
+    assert hats_ == [(4, burst_code(4, "B")), (4, burst_code(4, "A")), (5, burst_code(5, "A")), (6, burst_code(6, "A")),
+                     (7, burst_code(7, "A")), (8, burst_code(7, "B"))]           # (picture 8: its own colour of 7's style)
+    [line] = [t for t in admin_lines(st.bot) if "认不准" in t]
+    assert line.splitlines()[0] == f"任务 {task['id']} 小美要寄 9 顶，3 顶我认不准，别的都准备好了"
+    assert all(code in line for _, code in hats_) and "第 8 张图" in line
+    assert [r["kind"] for r in st.ds.requests if r["kind"] == "pick"] == []
+
+
+def test_a_screenshot_of_our_item_page_settles_its_hat_by_its_price_and_its_chip(worker, stage):  # noqa: F811
+    """The words the bot read off the screenshots: pictures 1–3 are style 1 by their ¥399 and white / coffee / black by
+    their chips (no model pick, not 「认不准」, held for 「对过图」 all the same); picture 8's chip says 米色 though its photo
+    looks 咖啡 (the chip wins); the 米色 the extraction took off picture 8's words is no colour she named."""
+    st = stage
+    burst_stage(st, pick8_wrong_colour=True, colours=("米色",))
+    burst(st, {1: "11:42 / 测试贝雷帽 法式复古 / ¥399 / 已售 1000+ / 均码 白色 / 加入购物车",
+               2: "¥399 / 测试贝雷帽 / 近期热销 均码 咖啡",
+               3: "￥ 399 / 均码 黑色 / 立即购买",
+               5: "¥220 / 测试渔夫帽", 6: "¥239 / 测试鸭舌帽",
+               7: "¥172 / 近期热销 均码 咖啡",
+               8: "¥172 / 近期热销均码米色手工装饰每顶样式不固定"})    # (Windows OCR: no space between Chinese words)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert every_picture(task) == list(range(1, 9)) and task["gaps"] == [], task
+    by_no = {}
+    for i in task["items"]:
+        by_no.setdefault(i["no"], []).append(i)
+    for no, letter in ((1, "A"), (2, "B"), (3, "C")):
+        [i] = by_no[no]
+        assert (i["code"], i["how"], i["colour"], i["held"]) == (burst_code(1, letter), "截图上的价格", "chip", True)
+    assert sorted(i["code"] for i in by_no[4]) == [burst_code(4, "A"), burst_code(4, "B")]   # (a grid: M5, two colours)
+    [seven] = by_no[7]
+    [eight] = by_no[8]
+    assert (seven["code"], seven["colour"], seven["held"]) == (burst_code(7, "A"), "chip", False)
+    assert (eight["code"], eight["colour"], eight["held"]) == (burst_code(7, "B"), "chip", True)   # (the chip wins)
+    assert [r["kind"] for r in st.ds.requests] == ["spot", "extract", "grid", "grid"]   # (no pick; a chip: no M5)
+    assert any("「米色」只在她的图上的字里" in n for n in task["fields"]["notes"])
+    packet = st.bot.prm.store.packet(task["packet_id"])
+    sent = sorted(s["sku_id"] for item in packet["platform"]["action"]["items"] for s in item["skus"])
+    assert sent == sorted(burst_sku(int(c[9:11]), c[11]) for c in (i["code"] for i in task["items"]))
+    assert len(sent) == 9
+    held = set(packet["meta"].get("photo_held") or [])
+    assert held == {burst_code(1, "A"), burst_code(1, "B"), burst_code(1, "C"), burst_code(4, "B"), burst_code(7, "B")}
+    assert task["state"] == "ready" and packet["status"] == "pending"
+
+
+def test_a_sale_price_or_a_price_two_candidates_share_settles_nothing(worker, stage):  # noqa: F811
+    """Wrong certainty: picture 1's screenshot shows ¥359 (style 1 on sale, listed at ¥399) and style 2 is listed at
+    ¥359 with a white of its own: the price settles nothing, the picture stays 「认不准」 with the index's candidates (the
+    right one among them).  Picture 3's ¥399 with 黑色: style 1 only (style 2 sells no higher), settled."""
+    st = stage
+    catalog = burst_catalog()
+    for item in catalog["platforms"]["dy"]["items"]:
+        if item["title"] == "测试药盒帽":
+            item["price"] = "359.00"
+            for sku in item["skus"]:
+                sku["price"] = "359.00"
+    burst_stage(st)
+    (st.workspace / "kb" / "products.json").write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+    burst(st, {1: "¥359 / 均码 白色", 2: "¥399 / ¥359 / 均码 白色", 3: "¥399 / 均码 黑色"})
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert every_picture(task) == list(range(1, 9))
+    assert [u["no"] for u in task["fields"]["unresolved"]] == [1, 2]
+    assert [t["style"] for t in task["fields"]["unresolved"][0]["top"]][:2] == [BURST_STYLES[2], BURST_STYLES[1]]
+    [three] = [i for i in task["items"] if i["no"] == 3]
+    assert (three["code"], three["how"]) == (burst_code(1, "C"), "截图上的价格")
+    notes = task["fields"]["notes"]
+    assert any(n.startswith("第 1 张图：截图上的 ¥359 也可能是 A7269902001（¥399）打折后的价") for n in notes), notes
+    assert any(n.startswith("第 2 张图：截图上的价格和颜色对得上 2 款") for n in notes), notes
+
+
+def test_pictures_not_fetched_not_matched_or_past_the_bots_cap_are_asked_about(worker, stage, monkeypatch):  # noqa: F811
+    """A picture the index cannot read keeps its number and is a 「认不准」 of its own (c998eb0 left it out, and the later
+    pictures' numbers moved), so is one the worker could not download (it was counted as 「没到电脑上」), and the pictures
+    the bot could not fit in the job are asked about by their numbers after the last one."""
+    st = stage
+    monkeypatch.setattr(ts, "TASK_FILES", 3)
+    burst_stage(st)
+    ranking = burst_ranking(False)
+    ranking.pop("图片-1-2.jpg")                                               # (the fake index: 「OSError」 for it)
+    st.hats.answers(match=ranking)
+    burst(st, {})
+    settle(st.bot)
+    run(worker, st)                                                           # (the spot)
+    settle(st.bot)
+    [prep] = [j for j in tasks_jobs(st.bot) if j["meta"].get("op") == ts.PREPARE_OP]
+    Path(st.bot.relay.store.files(prep["id"])[2]["path"]).unlink()           # (picture 3: not downloaded)
+    run(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert every_picture(task) == list(range(1, 9))
+    unresolved = {u["no"]: u for u in task["fields"]["unresolved"]}
+    assert sorted(unresolved) == [1, 2, 3, 4, 5, 6, 7, 8] and task["fields"]["lost"] == 0
+    assert unresolved[2]["top"] == [] and unresolved[2]["why"].startswith("图库没对成（")
+    assert unresolved[3]["why"] == worker.task_stage.NOT_FETCHED_WHY
+    assert all(unresolved[n]["why"] == worker.task_stage.LEFT_OUT_WHY.format(n=3) for n in range(4, 9))
+    [line] = [t for t in admin_lines(st.bot) if "认不准" in t]
+    assert "第 2 顶：她的第 2 张图，图库没对成" in line and "第 3 顶：她的第 3 张图，worker 没把这张图下载下来" in line
+    assert "第 8 顶：她的第 8 张图，这次没带上（一次最多认 3 张图）" in line
+
+
+def test_a_shop_pages_words_give_its_prices_and_the_colour_on_its_chip(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = t.Catalog(burst_catalog(), burst_skus(), ())
+    s1, s7 = BURST_STYLES[1], BURST_STYLES[7]
+
+    def chip(words, style=s1):
+        return t.chip_colour(t.shop_page(words), style, "dy", cat)
+
+    page = t.shop_page("¥399 / 券后 ￥359 / 均码 白色")
+    assert page["prices"] == {t.Decimal("399.00"), t.Decimal("359.00")}
+    assert chip("均码 白色") == "米白"                         # (the shop's SKU word 白色 is the index's 米白)
+    assert chip("白色 均码 / 加入购物车") == chip("均码白色") == chip("均码 / 白色") == "米白"
+    assert chip("M（56-58cm） 黑色") == "黑色" and chip("近期热销 均码 咖啡") == chip("均码 咖啡色") == "咖啡"
+    assert chip("均码 米白色") == "米白"
+    assert chip("黑色百搭贝雷帽 / ¥399 / 均码 白色") == "米白"   # (a colour of the title: not next to a size)
+    for none in ("均码 / 白色 / 咖啡 / 黑色",                   # (the row of all its colours: not the one she chose)
+                 "均码 / 白色咖啡黑色", "白色咖啡黑色 / 均码",     # (... read as one line by Windows OCR)
+                 "均码 白色 / 均码 黑色",                       # (two chips)
+                 "颜色 / 白色 / 咖啡 / 黑色 / 尺码 / 均码",     # (the SKU picker: which one is chosen is not read)
+                 "白色 咖啡 黑色", "均码 红色", "", "¥399"):
+        assert chip(none) == "", none
+    assert chip("近期热销 均码 米色 手工装饰每顶样式不固定", s7) == chip("近期热销均码米色手工装饰每顶样式不固定", s7) == "米色"
+    assert t.chip_colour(None, s1, "dy", cat) == ""
+    assert t.picture_words("[图片]（图里的字：¥399 / 均码 M（56-58cm） 白色）") == "¥399 / 均码 M（56-58cm） 白色"
+    assert t.picture_words("[图片]") == "" and t.picture_words("[图片]（图片没取到）") == ""
+
+
+def test_the_price_and_the_chip_settle_one_candidate_only(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = t.Catalog(burst_catalog(), burst_skus(), ())
+    hats_ = [bhat(2, 1.16, "A"), bhat(1, 1.155, "A"), bhat(3, 1.15, "B")]
+    got, colour, why = t.text_pick(t.shop_page("¥399 / 均码 白色"), hats_, cat, "dy")
+    assert (got["family"], colour, why) == (BURST_FAMILY[1], "米白", "")
+    # 260 is style 2's price and 白色 its colour, but style 3 sells white at 270 (260 may be 270 on sale): nothing, said;
+    # 270 with 黑色: nobody (style 3 has no 黑色, style 2 sells at 260); no price, no chip: nothing, nothing said
+    got, _, why = t.text_pick(t.shop_page("¥260 / 均码 白色"), hats_, cat, "dy")
+    assert got is None and why == "截图上的 ¥260 也可能是 A7269902003（¥270）打折后的价，没用价格定"
+    assert t.text_pick(t.shop_page("¥270 / 均码 黑色"), hats_, cat, "dy") == (None, "", "")
+    assert t.text_pick(t.shop_page("均码 白色"), hats_, cat, "dy") == (None, "", "")
+    assert t.text_pick(t.shop_page("¥399 / 均码 红色"), hats_, cat, "dy") == (None, "", "")
+    # two candidates at the screenshot's prices with the chip's colour: neither (said)
+    assert t.text_pick(t.shop_page("¥399 / ¥270 / 均码 白色"), hats_, cat, "dy") == (
+        None, "", "截图上的价格和颜色对得上 2 款（A7269902001、A7269902003）")
+    # a sale: the right one listed at 399 shows 359, the other one's listing is 359: the price proves nothing; one sold
+    # far higher (a 9折 never makes 399 of 570) or lower proves nothing against it
+    sale = burst_catalog()
+    for item in sale["platforms"]["dy"]["items"]:
+        if item["title"] in ("测试药盒帽", "测试八角帽"):
+            for sku in item["skus"]:
+                sku["price"] = "359.00" if item["title"] == "测试药盒帽" else "570.00"
+    sale_cat = t.Catalog(sale, burst_skus(), ())
+    got, _, why = t.text_pick(t.shop_page("¥359 / 均码 白色"), hats_, sale_cat, "dy")
+    assert got is None and why == "截图上的 ¥359 也可能是 A7269902001（¥399）打折后的价，没用价格定"
+    assert t.text_pick(t.shop_page("¥399 / 均码 白色"), hats_, sale_cat, "dy")[0]["family"] == BURST_FAMILY[1]
+    # a candidate with the chip's colour whose price the catalogue does not know: nothing
+    unknown = burst_catalog()
+    for item in unknown["platforms"]["dy"]["items"]:
+        if item["title"] == "测试八角帽":
+            item.pop("price")
+            for sku in item["skus"]:
+                sku.pop("price")
+    got, _, why = t.text_pick(t.shop_page("¥399 / 均码 白色"), hats_, t.Catalog(unknown, burst_skus(), ()), "dy")
+    assert got is None and why == "A7269902003 在商品目录里没有价格，截图上的价格定不了是哪一款"
+    # a price of another platform's listing counts (her account is 抖音, the screenshot 小红书)
+    xhs = burst_catalog()
+    xhs["platforms"]["xhs"] = {"ok": True, "items": [{"id": "64f1a2b3c4d5e6f7a8b9c9a1", "title": "测试报童帽 秋冬",
+                                                       "price": "189.00", "skus": [
+        {"id": "64f1a2b3c4d5e6f7a8b9c9a2", "code": burst_code(7, "B"), "name": "测试报童帽 秋冬 米色 均码 7天内发货",
+         "price": "189.00"}]}]}
+    seven = t.Catalog(xhs, burst_skus(), ())
+    got = t.text_pick(t.shop_page("¥189 / 均码 米色"), [bhat(7, 1.18, "A", "B"), bhat(6, 1.17, "A")], seven, "dy")
+    assert (got[0]["family"], got[1]) == (BURST_FAMILY[7], "米色")
+    assert seven.colour_words(BURST_STYLES[7], "dy")["米色"][:2] == ["手工装饰每顶样式不固定", "米色"]
+    # what a page's prices allow of a style (a model pick's veto, ``price_fits``)
+    page = t.shop_page("¥399 / 均码 白色")
+    assert t.price_fits(page, BURST_STYLES[1], cat) and not t.price_fits(page, BURST_STYLES[2], cat)
+    assert t.price_fits(t.shop_page("¥239 / 均码 白色"), BURST_STYLES[3], cat)          # (0.885 of 270: a sale)
+    assert t.price_fits(t.shop_page("均码 白色"), BURST_STYLES[2], cat) and t.price_fits(None, BURST_STYLES[2], cat)
+
+
+def test_each_picture_keeps_its_place_and_its_lines_words(worker):  # noqa: F811
+    t = worker.task_stage
+    rels = ["inbox/job-9/图片-1.jpg", "inbox/job-9/报价.pdf", "inbox/job-9/图片-1-2.jpg", "inbox/job-9/图片-1-3.png"]
+    lines = [{"at": 1, "who": "her", "text": "[图片]（图里的字：¥399 / 均码 白色）", "files": 1},
+             {"at": 2, "who": "her", "text": "[文件] 报价.pdf", "files": 1},
+             {"at": 3, "who": "her", "text": "老师这几款"},
+             {"at": 4, "who": "her", "text": "[图片]", "files": 1},
+             {"at": 5, "who": "her", "text": "[图片]（图里的字：均码 黑色）", "files": 1}]
+    places = t.picture_places(rels, lines)
+    assert places == {rels[0]: {"no": 1, "words": "¥399 / 均码 白色"}, rels[2]: {"no": 2, "words": ""},
+                      rels[3]: {"no": 3, "words": "均码 黑色"}}
+    # an older bot (no ``files``), or lines that do not add up to the files: the numbers, no words
+    for told in ([{k: v for k, v in x.items() if k != "files"} for x in lines], lines[:2]):
+        assert {r: v["words"] for r, v in t.picture_places(rels, told).items()} == {rels[0]: "", rels[2]: "", rels[3]: ""}
+    # a 聊天记录's line that brought two pictures: no words for either (which is which is not known)
+    two = [{"at": 1, "who": "boss", "text": "[聊天记录]（图里的字：x）", "files": 2}]
+    assert t.picture_places(rels[2:], two) == {rels[2]: {"no": 1, "words": ""}, rels[3]: {"no": 2, "words": ""}}
+    # the entries ``prepare`` gets: the index's (its keys kept), one not fetched and one with no entry each its own,
+    # numbered by place; the left-out ones after them, LEFT_OUT_MAX one by one, the last one saying the rest
+    got = t.place_photos([{"rel": rels[3], "hats": [1], "sha256": "x"}], places, [rels[0]], 0, 4)
+    assert [(e["no"], e["rel"], e.get("error"), e.get("why"), e["words"]) for e in got] == [
+        (1, rels[0], "not fetched", t.NOT_FETCHED_WHY, "¥399 / 均码 白色"), (2, rels[2], t.NOT_MATCHED, None, ""),
+        (3, rels[3], None, None, "均码 黑色")]
+    assert got[2]["hats"] == [1] and got[2]["sha256"] == "x"
+    many = t.place_photos([], {}, [], t.LEFT_OUT_MAX + 3, 20)
+    assert [e["no"] for e in many] == list(range(1, t.LEFT_OUT_MAX + 1))
+    assert many[-1]["why"] == t.LEFT_OUT_WHY.format(n=20) + "，后面还有 3 张也没带上"
+    assert t.place_photos([], {}, [], True, 20) == t.place_photos([], {}, [], "3", 20) == []
+
+
+def test_a_colour_or_a_style_only_read_off_her_pictures_is_none_she_named(worker):  # noqa: F811
+    t = worker.task_stage
+    lines = [{"at": 1, "who": "her", "text": "[图片]（图里的字：¥399 / 测试贝雷帽 / 均码 白色）"},
+             {"at": 2, "who": "her", "text": "老师要黑的那顶"},
+             {"at": 3, "who": "us", "text": "老师要米色吗"},
+             {"at": 4, "who": "boss", "text": "[聊天记录] 她：要02（聊天记录里第 2 条的图，图里的字：03 米色 测试药盒帽）"}]
+    typed = t.typed_text(lines)
+    assert "白色" not in typed and "03" not in typed and "黑的" in typed and "要02" in typed and "米色" not in typed
+    assert t.only_read("白色", lines) and t.only_read("测试贝雷帽", lines) and t.only_read("03", lines)
+    assert t.only_read("米色", lines)                                  # (we asked it; she did not say it)
+    assert not t.only_read("黑色", lines) and not t.only_read("02", lines) and not t.only_read("红色", lines)
+    # no words read off any picture (PRM_PICTURE_TEXT off, the Mac): never, whatever the extraction wrote
+    plain = [{"at": 1, "who": "her", "text": "[图片]"}, {"at": 2, "who": "her", "text": "要咖色的"}]
+    assert t.read_text(plain) == "" and not t.only_read("咖啡色", plain) and not t.only_read("白色", plain)
+
+
+def test_every_picture_is_a_hat_or_a_question_the_same_hat_twice_once(worker):  # noqa: F811
+    """``prepare`` on its own: a picture the index could not match (``error``) is a question with its number, the very
+    same hat twice is sent once (a note, the earlier hat names the picture too: ``also``), the photo entries' ``no`` are
+    the numbers (the admin's codes for a picture that is not here are sent all the same)."""
+    t = worker.task_stage
+    cat = t.Catalog(burst_catalog(), burst_skus(), ())
+    photos = [{"name": "图片-1.jpg", "no": 1, "hats": [bhat(5, 1.3, "A")]},
+              {"name": "图片-1-2.jpg", "no": 2, "hats": [], "error": "对图超时"},
+              {"name": "图片-1-4.jpg", "no": 4, "hats": [bhat(5, 1.3, "A")]},             # (picture 3's file: lost)
+              {"name": "图片-1-5.jpg", "no": 5, "hats": [bhat(7, 1.3, "A", "B")],
+               "words": "¥172 / 均码 米色"},
+              {"name": "图片-1-6.jpg", "no": 6, "hats": [bhat(7, 1.3, "A", "B")]}]
+    out = _prepare_alone(t, cat, photos, {"codes": {"3": [burst_code(6, "A")]}})
+    assert [(i["no"], i["code"], i["colour"], i.get("also")) for i in out["items"]] == [
+        (1, burst_code(5, "A"), "index", [4]), (5, burst_code(7, "B"), "chip", None),
+        (6, burst_code(7, "A"), "index", None), (0, burst_code(6, "A"), "admin", None)]
+    assert out["unresolved"] == [{"no": 2, "picture": "图片-1-2.jpg", "top": [], "why": "图库没对成（对图超时）"}]
+    assert "第 4 张图和前面的图是同一顶（%s），寄一顶" % burst_code(5, "A") in out["notes"]
+    assert "第 3 张图不在这台电脑上：你给的编码照寄" in out["notes"]
+    assert out["gaps"] == ["pictures"] and out["action"] is None
+    # a style she said she does not want goes, and the pictures that showed it are said
+    out = _prepare_alone(t, cat, photos[:3], exclude=[BURST_STYLES[5]])
+    assert [i["code"] for i in out["items"]] == [] and "A7269902005：她说不要这款，不寄（第 1、4 张图）" in out["notes"]
+
+
+def _prepare_alone(t, cat, photos, answered=None, pick=None, sure=None, **fields):
+    real = t.extract
+    t.extract = lambda asker, ls: (extract(REC, **fields), True)
+    try:
+        return t.prepare({"lines": [{"at": 1, "who": "her", "text": RECEIVER_LINE}], "answered": answered or {},
+                          "deal_accounts": [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}]},
+                         asker={"host": "h", "model": "m", "key": "k"}, find=lambda s: {"searches": []}, photos=photos,
+                         sure=sure or (lambda e: bool(e.get("hats")) and not e.get("error")),
+                         sure_codes=lambda e: [e["hats"][0]["colours"][0]["codes"][0]], pick=pick, picture_url=None,
+                         cat=cat, couriers=["ZTO"])
+    finally:
+        t.extract = real
+
+
+def test_a_model_pick_the_screenshots_price_cannot_be_is_not_used_and_its_chip_gives_a_picks_colour(worker):  # noqa: F811
+    """Today's path where the words settle nothing (no chip read): the model pick.  A pick of a style the page's price
+    cannot be (the real case's two wrong picks: a ¥260 style for a ¥399 page) is not used: 「认不准」 with the index's
+    candidates; a pick its price allows is used, the chip's colour (when there is one) its colour."""
+    t = worker.task_stage
+    cat = t.Catalog(burst_catalog(), burst_skus(), ())
+    hats_ = [bhat(2, 1.16, "A"), bhat(1, 1.155, "A", "C"), bhat(3, 1.15, "B")]
+
+    def picked(n):
+        return lambda entry: ({"picks": [{"family": BURST_FAMILY[n]}, {"family": BURST_FAMILY[n]}]}, "")
+
+    not_sure = (lambda e: False)
+    wrong = _prepare_alone(t, cat, [{"name": "a.jpg", "no": 1, "hats": hats_, "words": "¥399 / 测试贝雷帽"}],
+                           pick=picked(2), sure=not_sure)
+    assert wrong["items"] == [] and [u["no"] for u in wrong["unresolved"]] == [1]
+    assert [x["style"] for x in wrong["unresolved"][0]["top"]] == [BURST_STYLES[2], BURST_STYLES[1], BURST_STYLES[3]]
+    assert "第 1 张图：模型比图挑的 A7269902002 和截图上的价格对不上，不用它" in wrong["notes"]
+    right = _prepare_alone(t, cat, [{"name": "a.jpg", "no": 1, "hats": hats_, "words": "¥399 / 测试贝雷帽 / 均码黑色"}],
+                           pick=picked(1), sure=not_sure)
+    assert [(i["code"], i["how"], i["colour"], i["held"]) for i in right["items"]] == [
+        (burst_code(1, "C"), "截图上的价格", "chip", True)]                   # (the chip read: the words settled it)
+    plain = _prepare_alone(t, cat, [{"name": "a.jpg", "no": 1, "hats": hats_, "words": "¥399 / 测试贝雷帽"}],
+                           pick=picked(1), sure=not_sure)
+    assert [(i["code"], i["how"], i["colour"]) for i in plain["items"]] == [
+        (burst_code(1, "A"), "模型比图两次一致", "index")]
+    # no words (PRM_PICTURE_TEXT off): the pick as before
+    off = _prepare_alone(t, cat, [{"name": "a.jpg", "no": 1, "hats": hats_}], pick=picked(2), sure=not_sure)
+    assert [(i["code"], i["how"]) for i in off["items"]] == [(burst_code(2, "A"), "模型比图两次一致")]

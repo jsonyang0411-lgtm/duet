@@ -5015,15 +5015,15 @@ class PrmService:
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
-            if self.tasks.on:                          # (PRM_TASKS: a line read late is judged all the same)
-                self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, msg=msg)
+            if self.tasks.on:                          # (PRM_TASKS: a line read late is judged all the same, her
+                self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)   # picture fetched)
             return
         with self._handle_lock:
             recorded = self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
                                                    late=late)
         if recorded:
             if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
-                self._task_heard(party, msg, line, at, chat_id, side, boss, now)
+                self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
             return
         files: tuple = ()
         words: dict = {}
@@ -5084,9 +5084,12 @@ class PrmService:
         return True
 
     def _task_heard(self, party: dict, msg: dict, line: str, at: float, chat_id: str, side: bool, boss: bool,
-                    now: float) -> None:
-        """PRM_TASKS: a line a person has (人工接管, paused) is heard by the task stage all the same (design 4.1), her
-        picture fetched for it (outside the lock, as ``_take`` fetches one for a draft): nothing is drafted or sent."""
+                    now: float, hidden: bool = False) -> None:
+        """PRM_TASKS: a line a person has (人工接管, paused), or one read too late to draft, is heard by the task stage all
+        the same (design 4.1), her picture fetched for it (outside the lock, as ``_take`` fetches one for a draft: one
+        not fetched is said, 「（图片没取到）」, and counted, never a bare 「[图片]」 the task cannot see), with the words
+        PRM_PICTURE_TEXT reads off it as a draft's line has them (2026-11-28: a screenshot of a shop page settles its hat
+        by them): nothing is drafted or sent."""
         files: tuple = ()
         kind = attachment_kind(msg)
         if kind:
@@ -5095,8 +5098,13 @@ class PrmService:
                 files = tuple(collected)
                 if problems or not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
+                else:
+                    budget = self.picture_text.budget() if self.picture_text is not None else None
+                    line += self._picture_words(kind, files, party, hidden, now, budget)[0]
             except Exception:
                 logger.exception("PRM: 「做事」: a picture of party %d could not be fetched", party["id"])
+                if not files:
+                    line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
         self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=files, msg=msg)
 
     def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
