@@ -181,7 +181,16 @@ OPERATOR_HELD_WHY = "扣着的那几顶（和运营点了「对过图了」的�
 HELD_LABEL = "对图（扣着的那几顶）"
 CONFIRMED_LABEL = "已点「对过图了」"   # a row of the held hats' sheet an operator confirmed (the others: 「扣着：<why>」)
 NO_CODE_PHOTO = "没有这个编码的图，请自己找图核对"
-MAX_HELD_ROWS = 6                   # rows of the held hats' sheet (each a hat_match run's row: a few seconds)
+MAX_HELD_ROWS = 6                   # rows of one held hats' sheet (each a hat_match run's row: a few seconds); more held
+                                    # hats: several sheets of at most this many (``_held_sheets``, 2026-11-28: two of nine
+                                    # hats were only a fact, the admin counted seven)
+OPERATOR_FILES_MAX = 4              # files one job sends on the operator-only channel (the relay's MAX_OPERATOR_FILES, the
+                                    # bot's draft_context.MAX_OPERATOR_FILES): rows that would need more sheets make each
+                                    # sheet longer (``_parts``), never a hat left out
+SHEET_PART_MIN_SEC = 30             # a held hats' sheet after the first, or a question's sheet, starts only with this much
+                                    # of the budget left (a run its budget cut short does not leave the index alone)
+NO_HER_PICTURE = "左边没有她的图"   # a held sheet's row of a hat no picture of hers goes with (「任务 T 加 编码」)
+NO_PICTURE_FILE = "no-picture.png"  # ... its left side: a grey crossed square (``_blank_picture``, next to sheets/)
 HAT_HELD_SHEET, HAT_PAIR_SHEET = "held", "pair"    # ``gate``'s ``hats``: which sheet shows a held hat (the bot's names too)
 HAT_WHY_CHARS = 80                  # ... and its short reason, at most
 SURE = "有把握"
@@ -1997,12 +2006,16 @@ def context_text(samples: Optional[dict], photos: Optional[dict], codes: dict, o
 class Context:
     """What one draft job learned: ``text`` for the prompt, ``samples`` / ``photos`` / ``codes`` / ``confirmed`` (the
     codes the operators confirmed in the console) for the gate; ``picking``: 模型比图 is on (the gate names a hat a
-    pick named so, ``pick_of``)."""
+    pick named so, ``pick_of``); ``given`` (a 「做事」 preparation's, 2026-11-28: task_stage ``admin_pictures``): the
+    hats the admin named, each with the picture of hers he named it for, ``{code: {"no", "rel"}}`` (``rel`` "": none,
+    「任务 T 加 编码」): its row of the held hats' sheet shows that picture, never one the index ranks; {} for a draft."""
 
-    def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=(), picking: bool = False):
+    def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=(), picking: bool = False,
+                 given: Optional[dict] = None):
         self.text, self.samples, self.photos, self.codes = text, samples, photos, codes
         self.confirmed = [str(c).upper() for c in confirmed or ()]
         self.picking = bool(picking)
+        self.given = dict(given or {})
 
 
 def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: dict, meta: dict, got: list, home: Path,
@@ -2146,28 +2159,51 @@ def held_why(candidate: Optional[dict], opts: dict) -> str:
     return f"她的图{said}" if said.startswith("没把握") else "对图没把握"
 
 
+def _given_words(given: dict) -> str:
+    """How a hat the admin named (``Context.given``) is said in a fact and on its sheet's row: 「你给的编码（第 N 张图）」,
+    「你给的编码（第 N 张图不在这台电脑上）」, or 「你加的（不跟图）」 (「任务 T 加 编码」)."""
+    try:
+        no = int(given.get("no") or 0)
+    except (TypeError, ValueError):
+        no = 0
+    if no <= 0:
+        return "你加的（不跟图）"
+    return f"你给的编码（第 {no} 张图）" if given.get("rel") else f"你给的编码（第 {no} 张图不在{_HERE['this']}上）"
+
+
+def _given_candidate(given: dict, photos: list) -> dict:
+    """The held hats' sheet's left side for a hat the admin named (``Context.given``): her picture he named it for (by
+    its place in the job's inbox, ``rel``), ``entry`` None for none (「加」, a picture not on this PC): then the row has
+    no picture of hers (NO_HER_PICTURE)."""
+    rel = str(given.get("rel") or "")
+    entry = next((e for e in photos or [] if rel and str(e.get("rel") or "") == rel), None) if rel else None
+    return {"entry": entry, "hat": None, "colour": None, "ranked": False, "given": dict(given)}
+
+
 def gate(block: dict, context: Context, *, platforms, cfg: Optional[dict], opts: dict, catalog, workspace: Path,
          home: Path, beat=None, sleep: Callable[[float], None] = time.sleep,
          clock: Callable[[], float] = time.time) -> dict:
     """The photo check of a previewed jst.sample_order (any other action: as it is, ``gated`` False).  ``{"block",
-    "sheet", "why", "held_sheet", "held_why", "gated", "held", "used", "hats"}``: the preview with the check's facts and
-    problems in the order's line order (not ready when a SKU has no 聚水潭 code, a code has neither a sure picture of
-    hers nor a confirmation, the sheet could not be made, or a row of it says to look again or has no SKU photo and no
-    operator confirmed that code), the sheet's path when one was made (the worker sends it back on the operator-only
-    channel) and its ``why``; ``held_sheet`` / ``held_why``: the held hats' sheet (``_held_sheet``: her picture next to
-    each held, or operator-confirmed, code's own photo; never needed for the order); ``gated`` True: the check ran (the
-    worker marks the draft so; the bot holds a sample order the Mac did not check); ``held``: the codes it held for photo
-    reasons (no sure picture, a sheet row to look again at), which the console offers 「对过图了」 for; ``used``: the codes
-    it let go only by such a confirmation (taken back, the bot holds the draft); ``hats``: where an operator sees each
-    held code, ``[{"code", "sheet", "row", "no_photo", "why"}]`` in ``held``'s order (``sheet``: HAT_HELD_SHEET, the
-    held hats' sheet, HAT_PAIR_SHEET, the side-by-side one, or "" with ``row`` 0 when it is on neither; ``no_photo``:
-    nothing shows that code's own picture; ``why``: the short reason.  The bot numbers the hats for 微信里「对过图」 by
-    it, 2026-11-10: as data, never read back out of the facts' words, which carry her picture's file name).  Within
-    ``gate_budget_sec``.  Never raises."""
+    "sheet", "why", "held_sheet", "held_sheets", "held_why", "gated", "held", "used", "hats"}``: the preview with the
+    check's facts and problems in the order's line order (not ready when a SKU has no 聚水潭 code, a code has neither a
+    sure picture of hers nor a confirmation, the sheet could not be made, or a row of it says to look again or has no SKU
+    photo and no operator confirmed that code), the sheet's path when one was made (the worker sends it back on the
+    operator-only channel) and its ``why``; ``held_sheets`` / ``held_why``: the held hats' sheets (``_held_sheets``: her
+    picture next to each held, or operator-confirmed, code's own photo, MAX_HELD_ROWS rows a sheet; never needed for the
+    order), ``[{"part", "path"}]`` of the ones made (``held_sheet``: the first one's path, or None); ``gated`` True: the
+    check ran (the worker marks the draft so; the bot holds a sample order the Mac did not check); ``held``: the codes
+    it held for photo reasons (no sure picture, a sheet row to look again at), which the console offers 「对过图了」 for;
+    ``used``: the codes it let go only by such a confirmation (taken back, the bot holds the draft); ``hats``: where an
+    operator sees each held code, ``[{"code", "sheet", "row", "no_photo", "why"}]`` in ``held``'s order (``sheet``:
+    HAT_HELD_SHEET, a held hats' sheet, then ``part`` too when it is not the first (2, 3 …), HAT_PAIR_SHEET, the
+    side-by-side one, or "" with ``row`` 0 when it is on neither; ``no_photo``: nothing shows that code's own picture;
+    ``why``: the short reason.  The bot numbers the hats for 微信里「对过图」 by it, 2026-11-10: as data, never read back
+    out of the facts' words, which carry her picture's file name).  A hat the admin named for a picture of hers
+    (``Context.given``, 「做事」) shows that picture on its held row.  Within ``gate_budget_sec``.  Never raises."""
     action = block.get("action") if isinstance(block, dict) else None
     if not isinstance(action, dict) or action.get("action") != "jst.sample_order":
-        return {"block": block, "sheet": None, "why": "", "held_sheet": None, "held_why": "", "gated": False,
-                "held": [], "used": [], "hats": []}
+        return {"block": block, "sheet": None, "why": "", "held_sheet": None, "held_sheets": [], "held_why": "",
+                "gated": False, "held": [], "used": [], "hats": []}
     out = copy.deepcopy(block)
     out.setdefault("facts", [])
     out.setdefault("problems", [])
@@ -2178,8 +2214,8 @@ def gate(block: dict, context: Context, *, platforms, cfg: Optional[dict], opts:
     except Exception as e:
         log.exception("draft context: the sample order's photo check failed")
         _block(out, f"{_HERE['it']}对图时出错（{type(e).__name__}）：先核对再建")
-        result = {"block": out, "sheet": None, "why": "", "held_sheet": None, "held_why": "", "held": [], "used": [],
-                  "hats": []}
+        result = {"block": out, "sheet": None, "why": "", "held_sheet": None, "held_sheets": [], "held_why": "",
+                  "held": [], "used": [], "hats": []}
     return {**result, "gated": True}
 
 
@@ -2203,6 +2239,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     # (模型比图 on: a hat both requests of a pick named is held as such, and its row of the held hats' sheet shows the
     # picture the pick was made from; off, ``pick_of`` is never asked)
     picking = bool(getattr(context, "picking", False))
+    # (「做事」, 2026-11-28: the admin's 「任务 T N 编码」 hats show her picture N, his 「加」 ones no picture of hers;
+    # before, each showed the picture whose ranking had the code, the same one for three colours of one style)
+    givens = getattr(context, "given", None) or {}
     pairs, facts, styles, problems, holds, others = [], [], {}, [], {}, []
     held_at, used_at = [], []                        # (line, code): the console's buttons, what 「撤销」 holds
     looks: dict = {}                                 # code -> its row of the side-by-side sheet that says to look again
@@ -2218,11 +2257,13 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             pairs.append((n, code, seen))
             styles.setdefault(seen.get("style") or _style_guess(code), []).append(code)
             continue
-        picked = pick_of(code, photos, opts) if picking else None
+        given = givens.get(code) if isinstance(givens.get(code), dict) else None
+        picked = pick_of(code, photos, opts) if picking and given is None else None
         if code in noted:
-            facts.append(f"{code}：运营在控制台点了「对过图了」（没有图对）")
+            facts.append(f"{code}：{_given_words(given)}，没有图对" if given is not None
+                         else f"{code}：运营在控制台点了「对过图了」（没有图对）")
             used_at.append((n, code))
-            candidate = picked or candidate_of(code, photos)
+            candidate = _given_candidate(given, photos) if given is not None else picked or candidate_of(code, photos)
             if candidate is not None:                # (its row in the held hats' sheet, for whoever approves it)
                 others.append((code, candidate, ""))
         elif code in earlier:
@@ -2241,6 +2282,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             holds[code] = {"n": n, "what": f"{code}（{name}）对图没把握（{unsure}）：先核对再建" if unsure
                            else f"{code}（{name}）这顶没有照片对过，先核对再建", "no_photo": False}
             held_at.append((n, code))
+            if given is not None:                    # (his, its 「对过图了」 taken back since: still his picture)
+                others.append((code, _given_candidate(given, photos), f"{_given_words(given)}，还没确认"))
+                continue
             candidate = candidate_of(code, photos)
             if candidate is not None:
                 others.append((code, candidate, held_why(candidate, opts)))
@@ -2274,9 +2318,11 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
                                             "why": f"对图单说要再看：{str(why_row).lstrip('！!')}"})
         why = OPERATOR_SHEET_WHY if sheet else ""
     held_facts: list = []
-    placed: dict = {}                                # code -> its row of the held hats' sheet
-    held_sheet = (_held_sheet(platforms, cfg, opts, workspace, others, holds, held_facts, home=home, beat=beat,
-                              sleep=sleep, deadline=deadline, clock=clock, placed=placed) if others else None)
+    placed: dict = {}                                # code -> its row of the held hats' sheets (and which one)
+    # (the held hats' sheets: as many as their rows take, with the side-by-side one never more than the job may send)
+    held_sheets = _held_sheets(platforms, cfg, opts, workspace, others, holds, held_facts, home=home, beat=beat,
+                               sleep=sleep, deadline=deadline, clock=clock, placed=placed,
+                               most=OPERATOR_FILES_MAX - (1 if sheet else 0)) if others else []
     for code, hold in holds.items():
         problems.append((hold["n"], f"{hold['what']}；" + (f"{NO_CODE_PHOTO}；" if hold["no_photo"] else "") + CONFIRM_HOW))
     for _, text in sorted(problems, key=lambda p: p[0]):      # (in the order's line order)
@@ -2297,7 +2343,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     hats = []
     for code in held:                                # (where an operator sees each held hat: for the bot, as data)
         if code in placed and code in holds:
+            part = int(placed[code].get("part") or 1)
             hats.append({"code": code, "sheet": HAT_HELD_SHEET, "row": placed[code]["row"],
+                         **({"part": part} if part > 1 else {}),
                          "no_photo": bool(placed[code]["no_photo"]), "why": _clean(reasons.get(code), HAT_WHY_CHARS)})
         elif code in holds:
             hats.append({"code": code, "sheet": "", "row": 0, "no_photo": bool(holds[code]["no_photo"]),
@@ -2306,8 +2354,8 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
         else:
             look = looks.get(code) or {"sheet": "", "row": 0, "no_photo": False, "why": "对图单说要再看"}
             hats.append({"code": code, **look, "why": _clean(look["why"], HAT_WHY_CHARS)})
-    return {"block": block, "sheet": sheet, "why": why, "held_sheet": held_sheet,
-            "held_why": OPERATOR_HELD_WHY if held_sheet else "", "held": held,
+    return {"block": block, "sheet": sheet, "why": why, "held_sheet": held_sheets[0]["path"] if held_sheets else None,
+            "held_sheets": held_sheets, "held_why": OPERATOR_HELD_WHY if held_sheets else "", "held": held,
             "used": list(dict.fromkeys(code for _, code in sorted(used_at, key=lambda h: h[0]))), "hats": hats}
 
 
@@ -2327,67 +2375,151 @@ def _whose(picture: dict) -> str:
     return f"这次发的 {name}" if picture.get("now") else f"她 {_when(picture.get('at'))} 发的 {name}"
 
 
-def _held_sheet(platforms, cfg: dict, opts: dict, workspace: Path, others: list, holds: dict, facts: list, *,
-                home: Path, beat, sleep, deadline: float, clock: Callable[[], float],
-                placed: Optional[dict] = None) -> Optional[Path]:
-    """The held hats' sheet (2026-11-10): her picture (``candidate_of``) next to each held code's own photo, and next to
-    each code an operator let go by 「对过图了」 (``hat_match.py sheet``: the SKU's own photo, else the style's main photo,
-    「（整款图…）」), MAX_HELD_ROWS rows at most, within the job's budget (``_make_sheet``).  Every row carries a label
-    the sheet shows in red in place of hat_match's own check (``--labels``): 「扣着：<why>」, or CONFIRMED_LABEL; a held
-    hat never reads 「√ 图对得上」 (hat_match judges only the colours with a photo of their own).  Each row is a fact in
-    ``facts`` saying why the code is held, which picture of hers is on the left and what is on the right; a held code
-    with no photo at all gets NO_CODE_PHOTO on its hold (``holds``).  It is never needed for the order (those hats are
-    held anyway, or confirmed): a sheet not made is only a fact.  ``placed`` (when given): filled with each code's row
-    on the sheet that was made, ``{code: {"row", "no_photo"}}``.  Its path, or None."""
-    kept = others[:MAX_HELD_ROWS]
-    for code, _, _ in others[MAX_HELD_ROWS:]:
-        facts.append(f"{code}：扣着的那张对图单最多 {MAX_HELD_ROWS} 行，这一顶放不下了，请自己找图核对")
-    # (every row says in red why it is held, or that an operator confirmed it: a held hat never reads 「√ 图对得上」)
-    labels = [f"扣着：{why}" if code in holds else CONFIRMED_LABEL for code, _, why in kept]
-    path, rows, problem = _make_sheet(platforms, cfg, opts, workspace, [(code, cand) for code, cand, _ in kept],
-                                      home=home, beat=beat, sleep=sleep, deadline=deadline, clock=clock, labels=labels)
-    if problem:
-        facts.append(f"扣着的那几顶的对图单没做成（{problem}），请自己找图核对")
+def _parts(rows: list, most: int = OPERATOR_FILES_MAX) -> list:
+    """``rows`` as the sheets they go on, in order: MAX_HELD_ROWS rows each, or as many more each as it takes to need no
+    more than ``most`` sheets (the files a job may send back): never a row left out."""
+    size = max(MAX_HELD_ROWS, -(-len(rows) // max(1, int(most))))
+    return [rows[i:i + size] for i in range(0, len(rows), size)]
+
+
+def _held_label(code: str, candidate: dict, why: str, holds: dict) -> str:
+    """A held hats' sheet's red text of one row (in place of hat_match's √ / ！): 「扣着：<why>」, a hat the admin named
+    (``Context.given``: 「你给的编码（第 N 张图）」, 「你加的（不跟图）：左边没有她的图」), or CONFIRMED_LABEL."""
+    if code in holds:
+        return f"扣着：{why}"
+    given = candidate.get("given")
+    if isinstance(given, dict):
+        return _given_words(given) + ("" if candidate.get("entry") else f"：{NO_HER_PICTURE}")
+    return CONFIRMED_LABEL
+
+
+def _held_sheets(platforms, cfg: dict, opts: dict, workspace: Path, others: list, holds: dict, facts: list, *,
+                 home: Path, beat, sleep, deadline: float, clock: Callable[[], float],
+                 placed: Optional[dict] = None, most: int = OPERATOR_FILES_MAX) -> list:
+    """The held hats' sheets (2026-11-10): her picture (``candidate_of``; a hat the admin named: the picture of hers he
+    named it for, ``_given_candidate``, or none) next to each held code's own photo, and next to each code an operator
+    let go by 「对过图了」 (``hat_match.py sheet``: the SKU's own photo, else the style's main photo, 「（整款图…）」),
+    MAX_HELD_ROWS rows a sheet, as many sheets as the rows take (2026-11-28; longer ones past ``most``: ``_parts``),
+    each within what is left of the job's budget (``_make_sheet``; one after the first only with SHEET_PART_MIN_SEC
+    left).  Every row carries a label the sheet shows in red in place of hat_match's own check (``--labels``,
+    ``_held_label``); a held hat never reads 「√ 图对得上」 (hat_match judges only the colours with a photo of their own).
+    Each row is a fact in ``facts`` saying why the code is held (or who let it go), which picture of hers is on the left
+    (NO_HER_PICTURE: none, a grey crossed square there) and what is on the right, on which sheet (「扣着的那张对图单」;
+    several: 「扣着的第 2 张对图单」); a held code with no photo at all gets NO_CODE_PHOTO on its hold (``holds``).  They
+    are never needed for the order (those hats are held anyway, or confirmed): a sheet not made is only a fact, its rows
+    named in it.  ``placed`` (when given): filled with each code's row on a sheet that was made, ``{code: {"row",
+    "part", "no_photo"}}``.  ``[{"part", "path"}]`` of the sheets made (``part`` 1 the first)."""
+    if not others:
+        return []
+    parts = _parts(others, most)
+    several = len(parts) > 1
+    made = []
+    for part, kept in enumerate(parts, 1):
+        where = f"扣着的第 {part} 张对图单" if several else "扣着的那张对图单"
+        # (every row says in red why it is held, or who let it go: a held hat never reads 「√ 图对得上」)
+        labels = [_held_label(code, cand, why, holds) for code, cand, why in kept]
+        blank = _blank_picture(home) if any(cand.get("entry") is None for _, cand, _ in kept) else None
+        pairs = [(code, cand if cand.get("entry") is not None else {"file": blank}) for code, cand, _ in kept]
+        path, rows, problem = _make_sheet(platforms, cfg, opts, workspace, pairs, home=home, beat=beat, sleep=sleep,
+                                          deadline=deadline, clock=clock, labels=labels,
+                                          **({"least": SHEET_PART_MIN_SEC, "trip_any": False} if part > 1 else {}))
+        if problem:
+            facts.append(f"{where}没做成（{problem}）：{'、'.join(code for code, _, _ in kept)} 请自己找图核对" if several
+                         else f"扣着的那几顶的对图单没做成（{problem}），请自己找图核对")
+            continue
+        for i, ((code, candidate, why), row) in enumerate(zip(kept, rows), 1):
+            missing = not row["sku_photo"] and not row["whole"]
+            right = "没有这个编码的图" if missing else "这一款的整款图（没有这个颜色的单独图）" if row["whole"] else "这个编码自己的图"
+            given = candidate.get("given") if isinstance(candidate.get("given"), dict) else None
+            head = (f"{code}：扣着（{why}）" if code in holds else f"{code}：{_given_words(given)}" if given is not None
+                    else f"{code}：运营在控制台点了「对过图了」")
+            note = str(row.get("note") or "")
+            left = candidate["entry"]                # (a 聊天记录's picture she or her side wrote names itself)
+            if left is None:                         # (no picture of hers: the index's word on the grey square is none)
+                facts.append(f"{head}；{where}第 {i} 行，{NO_HER_PICTURE}，右边是{right}")
+            else:
+                facts.append(f"{head}；{where}第 {i} 行，左边是{'' if record_mark(left.get('record')) else '她'}"
+                             f"{_whose(left)}，右边是{right}" + (f"；图库说：{note}" if note.startswith("！") else ""))
+            if missing and code in holds:
+                holds[code]["no_photo"] = True
+            if placed is not None:
+                placed.setdefault(code, {"row": i, "part": part, "no_photo": missing})
+        made.append({"part": part, "path": path})
+    return made
+
+
+def _png(width: int, height: int, pixel: Callable[[int, int], bytes]) -> bytes:
+    """A plain RGB PNG of ``pixel(x, y)`` (3 bytes each), standard library only (the worker may have no Pillow)."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + b"".join(pixel(x, y) for x in range(width)) for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _blank_picture(home: Path) -> Optional[Path]:
+    """The left side of a sheet's row with no picture of hers (NO_PICTURE_FILE next to the sheets: a grey square, crossed
+    and framed, 360 px like a sheet's tile), written once; None when it cannot be."""
+    path = folder(home) / NO_PICTURE_FILE
+    if path.is_file():
+        return path
+    size, back, line = 360, bytes((243, 243, 243)), bytes((185, 185, 185))
+
+    def pixel(x: int, y: int) -> bytes:
+        edge = min(x, y, size - 1 - x, size - 1 - y) < 6
+        cross = abs(x - y) < 3 or abs(x + y - (size - 1)) < 3
+        return line if edge or cross else back
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(_png(size, size, pixel))
+        os.replace(str(part), str(path))
+    except OSError as e:
+        log.warning("draft context: the no-picture square could not be written (%s)", type(e).__name__)
         return None
-    for i, ((code, candidate, why), row) in enumerate(zip(kept, rows), 1):
-        missing = not row["sku_photo"] and not row["whole"]
-        right = "没有这个编码的图" if missing else "这一款的整款图（没有这个颜色的单独图）" if row["whole"] else "这个编码自己的图"
-        head = f"{code}：扣着（{why}）" if code in holds else f"{code}：运营在控制台点了「对过图了」"
-        note = str(row.get("note") or "")
-        left = candidate["entry"]                    # (a 聊天记录's picture she or her side wrote names itself)
-        facts.append(f"{head}；扣着的那张对图单第 {i} 行，左边是{'' if record_mark(left.get('record')) else '她'}"
-                     f"{_whose(left)}，右边是{right}" + (f"；图库说：{note}" if note.startswith("！") else ""))
-        if missing and code in holds:
-            holds[code]["no_photo"] = True
-        if placed is not None:
-            placed.setdefault(code, {"row": i, "no_photo": missing})
     return path
+
+
+def _left_file(workspace: Path, seen: dict) -> Path:
+    """The picture on the left of a sheet's row: hers (``entry``'s place in the workspace) or ``file`` (NO_PICTURE_FILE);
+    a missing one is a path that is no file."""
+    if "file" in seen:
+        return Path(str(seen.get("file") or "")) if seen.get("file") else Path(workspace) / ".no-picture-missing"
+    return Path(workspace) / seen["entry"]["rel"]
 
 
 def _make_sheet(platforms, cfg: dict, opts: dict, workspace: Path, pairs: list, *, home: Path, beat, sleep,
                 deadline: Optional[float] = None, clock: Callable[[], float] = time.time,
-                labels: Optional[list] = None) -> tuple:
+                labels: Optional[list] = None, least: float = MIN_LEFT_SEC, trip_any: bool = True) -> tuple:
     """``hat_match.py sheet <her photo>=<code> … --json`` under the CLI lock (it may ask 聚水潭 for a SKU photo or a
     colour, read-only), ``labels`` (a text per pair, or None) shown in red in place of a row's √ / ！ check:
     ``(sheet path | None, rows, problem)``; each row ``{"ok", "sku_photo", "whole", "note"}`` (a row
-    whose SKU picture is only the whole style's, 「（整款图…」, counts as none: ``sku_photo`` False, ``whole`` True).  Not
-    when the index timed out lately or the budget is spent; a run that times out trips the breaker."""
+    whose SKU picture is only the whole style's, 「（整款图…」, counts as none: ``sku_photo`` False, ``whole`` True).  A
+    pair's picture is her ``entry``'s, or a ``file`` (``_left_file``: NO_PICTURE_FILE).  Not when the index timed out
+    lately or less than ``least`` of the budget is left; a run that times out trips the breaker (``trip_any`` False:
+    only one that had the whole ``sheet_timeout_sec``, not one the budget cut short)."""
     why = (tool_problem(opts) if platforms is not None else f"{_HERE['this']}的 worker 没有平台模块") or tripped("hat")
-    if not why and _left(deadline, clock()) < MIN_LEFT_SEC:
+    if not why and _left(deadline, clock()) < least:
         why = "这次没时间做了"
     if why:
         return None, [], why
-    missing = [code for code, seen in pairs if not (workspace / seen["entry"]["rel"]).is_file()]
+    missing = [code for code, seen in pairs if not _left_file(workspace, seen).is_file()]
     if missing:
         return None, [], f"{'、'.join(missing)} 对的那张图已经清掉了"
     sheets = folder(home) / "sheets"
     sheets.mkdir(parents=True, exist_ok=True)
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "sheet",
-            *(f"{workspace / seen['entry']['rel']}={code}" for code, seen in pairs), "--json", "--out", str(sheets)]
+            *(f"{_left_file(workspace, seen)}={code}" for code, seen in pairs), "--json", "--out", str(sheets)]
     if labels is not None:                       # (each row's text in place of its √ / ！ check: hat_match 2026-11-10)
         argv += ["--labels", json.dumps([str(x)[:80] if x else None for x in labels], ensure_ascii=False)]
     env = platforms.cli_env(cfg) if cfg.get("node") else None
     left = _left(deadline, clock())
+    timeout = float(opts["sheet_timeout_sec"])
     try:
         with platforms.CliLock(Path(home) / "platform" / "cli.lock", wait=min(opts["lock_wait_sec"], left),
                                heartbeat=beat, every=30):
@@ -2405,7 +2537,7 @@ def _make_sheet(platforms, cfg: dict, opts: dict, workspace: Path, pairs: list, 
     rows = data.get("rows") if isinstance(data, dict) and isinstance(data.get("rows"), list) else None
     path = Path(str(data.get("sheet") or "")) if isinstance(data, dict) and data.get("sheet") else None
     if run.exit_code != 0 or rows is None or len(rows) != len(pairs) or path is None or not path.is_file():
-        if run.stopped == "timeout":
+        if run.stopped == "timeout" and (trip_any or timeout >= float(opts["sheet_timeout_sec"])):
             trip("hat", opts)
         log.warning("draft context: hat_match.py sheet -> exit %s%s", run.exit_code,
                     f", {run.stopped}" if run.stopped else "")
@@ -2474,13 +2606,49 @@ def sheet_lost(block: dict, why: str, retry: bool = False) -> dict:
     return out
 
 
-def held_sheet_lost(block: dict, why: str) -> dict:
-    """The preview once the held hats' sheet could not go to the bot: only a fact (those hats are held anyway, or an
-    operator confirmed them)."""
+def held_sheet_lost(block: dict, why: str, part: int = 0) -> dict:
+    """The preview once a held hats' sheet could not go to the bot: only a fact (those hats are held anyway, or an
+    operator confirmed them); ``part``: which of several (0: the only one)."""
     out = copy.deepcopy(block)
     out.setdefault("facts", [])
-    _fact(out, HELD_LABEL, f"扣着的那张对图单没传到 Windows（{why}），请自己找图核对")
+    where = f"扣着的第 {part} 张对图单" if part else "扣着的那张对图单"
+    _fact(out, HELD_LABEL, f"{where}没传到 Windows（{why}），请自己找图核对")
     return out
+
+
+# ── 3b. the sheet of a 「做事」 question about her pictures (the bot's 「任务 T」 notice, 2026-11-28) ───────────────
+# The admin answers 「任务 T N 编码」 on the phone, from a notice of words alone (「第 3 顶：她的第 3 张图，像 A，也像 B」):
+# 「他微信转发命令给我的时候，对图单也带上」.  Each picture of hers the question is about, next to the shop's photo of each
+# hat the notice names for it, every row's red label saying it the notice's way (task_stage ``question_rows``).
+QUESTION_WHY = "她的图和店里的图并排，每一行写着第几张图、像哪一款；和「任务」通知里的说法一样；只给运营看，不发给达人"
+
+
+def question_sheets(platforms, cfg: Optional[dict], opts: dict, workspace: Path, rows: list, *, home: Path, beat=None,
+                    sleep: Callable[[float], None] = time.sleep, deadline: Optional[float] = None,
+                    clock: Callable[[], float] = time.time, most: int = OPERATOR_FILES_MAX) -> tuple:
+    """The sheets of a question about her pictures: ``rows`` ``[{"entry", "code", "label"}]`` (task_stage
+    ``question_rows``: her picture, a hat's code, its words) as ``hat_match.py sheet`` rows, her picture on the left, the
+    code's own photo on the right (``_make_sheet``), the label in red in place of the index's check; MAX_HELD_ROWS rows a
+    sheet (longer past ``most``: ``_parts``), each within ``deadline`` (SHEET_PART_MIN_SEC left at least; a run the budget
+    cut short leaves the index as it is).  ``([{"part", "path"}], problem)``: the sheets made, the first problem met
+    ("" none).  Never raises."""
+    made, problem = [], ""
+    try:
+        good = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("entry"), dict) and r.get("code")]
+        for part, kept in enumerate(_parts(good, most), 1):
+            path, _, why = _make_sheet(platforms, cfg or {}, opts, Path(workspace),
+                                       [(str(r["code"]), {"entry": r["entry"]}) for r in kept], home=home, beat=beat,
+                                       sleep=sleep, deadline=deadline, clock=clock,
+                                       labels=[str(r.get("label") or "")[:80] for r in kept], least=SHEET_PART_MIN_SEC,
+                                       trip_any=False)
+            if why:
+                problem = problem or why
+                continue
+            made.append({"part": part, "path": path})
+    except Exception as e:
+        log.exception("draft context: the question's sheet failed")
+        problem = problem or type(e).__name__
+    return made, problem
 
 
 # ── 4. the 口令's comparison sheet (xhs.direct_plan's ``items_from``, 2026-11-20) ─────────────────────────────────

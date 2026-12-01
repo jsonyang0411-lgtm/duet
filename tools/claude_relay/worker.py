@@ -4576,6 +4576,10 @@ def prm_context(settings: dict, job: dict, meta: dict, workspace: Path, got: lis
 # ``confirmed``), never words in the 起草备注.  The bot takes no older mark (a worker before a rule is held like one that
 # checks nothing).
 GATED = {"v": 3, "gated": True}
+# 「做事」 (the bot's PRM_TASKS, 2026-11-28): a task's draft names the hats the admin gave, each with the picture of hers he
+# gave it for (``task_stage.admin_pictures``); the bot keeps it (its draft_context.PHOTO_GIVEN) and sends it back with a
+# new preview of that order, whose held hats' sheet shows the same pictures
+PHOTO_GIVEN = "photo_given"
 
 
 OLD_BOT = "Windows 的机器人还是旧版"   # (no operator-only channel: the sheet never goes as an attachment instead)
@@ -4603,8 +4607,9 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
     the console offers 「对过图了」 for), ``photo_confirmed`` (the codes it let go only by an operator's 「对过图了」:
     taken back, the bot holds the draft) and ``photo_hats`` (2026-11-10, with ``photo_held``: where an operator sees
     each held code, ``draft_context.gate``'s ``hats``, ``[{"code", "sheet", "row", "no_photo", "why"}]``; a hat whose
-    sheet did not get to the bot has no sheet and no row there: the bot numbers the held hats for 微信里「对过图」 by it).  The side-by-side sheet (``对图单-<job>.jpg``) and the held hats' sheet
-    (``对图单-<job>-扣着的.jpg``, 2026-11-10) go back on the operator-only channel (POST .../operator-files: the bot keeps
+    sheet did not get to the bot has no sheet and no row there: the bot numbers the held hats for 微信里「对过图」 by it).  The side-by-side sheet (``对图单-<job>.jpg``) and the held hats' sheets
+    (``对图单-<job>-扣着的.jpg``, 2026-11-10; more rows than one takes: ``…-扣着的-2.jpg`` …, 2026-11-28, their hats'
+    ``part``) go back on the operator-only channel (POST .../operator-files: the bot keeps
     them on the draft, never sends them to the creator) as ``[{"name", "why", "sha256"}]``, once the bot's /relay/health
     says it has that channel (``operator_files_ok``).  A side-by-side sheet that does not get there leaves the preview not
     ready: ``OLD_BOT`` when the bot says it has no such channel or answers 404, 「连接断了」 / 「超时了」 with 「重新预览再
@@ -4624,9 +4629,14 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
                  **({"photo_hats": [dict(h) for h in checked.get("hats") or []]} if checked.get("held") else {}),
                  **({"photo_confirmed": list(checked["used"])} if checked.get("used") else {})}
     block = checked["block"]
-    sheets = [(path, why, name, needed) for path, why, name, needed in (
-        (checked.get("sheet"), checked.get("why") or "", f"对图单-{job_id}.jpg", True),
-        (checked.get("held_sheet"), checked.get("held_why") or "", f"对图单-{job_id}-扣着的.jpg", False)) if path]
+    held = checked.get("held_sheets")
+    if not isinstance(held, list):                       # (a gate of before 2026-11-28: one held sheet at most)
+        held = [{"part": 1, "path": checked["held_sheet"]}] if checked.get("held_sheet") else []
+    several = any(int(h.get("part") or 1) > 1 for h in held)
+    sheets = [(path, why, name, needed, part) for path, why, name, needed, part in (
+        (checked.get("sheet"), checked.get("why") or "", f"对图单-{job_id}.jpg", True, 1),
+        *((h.get("path"), checked.get("held_why") or "", held_sheet_name(job_id, int(h.get("part") or 1)), False,
+           int(h.get("part") or 1)) for h in held)) if path]
     if not sheets:
         return block, [], marks
     try:
@@ -4635,7 +4645,7 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
         log.info("#%s the bot's health not read before the photo sheet: %s", job_id, e)
         able = None
     files = []
-    for path, why, name, needed in sheets:
+    for path, why, name, needed, part in sheets:
         lost, answer = None, None
         if able is False:
             log.warning("#%s the photo sheet %s of a sample order not sent: the bot has no operator-only channel",
@@ -4654,17 +4664,75 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
                     lost = (_short(e, 120), False)
         if lost is not None:
             block = (draft_context.sheet_lost(block, lost[0], retry=lost[1]) if needed
-                     else draft_context.held_sheet_lost(block, lost[0]))
+                     else draft_context.held_sheet_lost(block, lost[0], part=part if several else 0))
             continue
         files.append({"name": name, "why": why, "sha256": str((answer or {}).get("sha256") or "")})
     if "photo_hats" in marks:                            # (a sheet that did not get there shows the bot's side no hat)
-        there = {"pair" if needed else "held" for path, why, name, needed in sheets
+        there = {("pair" if needed else "held", part) for path, why, name, needed, part in sheets
                  if any(f["name"] == name for f in files)}
-        marks["photo_hats"] = [hat if hat.get("sheet") in there else {**hat, "sheet": "", "row": 0}
+        marks["photo_hats"] = [hat if (hat.get("sheet"), int(hat.get("part") or 1)) in there else
+                               {**{k: v for k, v in hat.items() if k != "part"}, "sheet": "", "row": 0}
                                for hat in marks["photo_hats"]]
     log.info("#%s sample order checked by photo: verdict %s, %d sheet(s) sent back", job_id, block.get("verdict"),
              len(files))
     return block, files, marks
+
+
+def held_sheet_name(job_id: int, part: int = 1) -> str:
+    """The name a held hats' sheet goes back under: 「对图单-<job>-扣着的.jpg」, the second of them 「…-扣着的-2.jpg」 …
+    (the bot's draft_context ``held_part`` reads which one)."""
+    suffix = "" if int(part) <= 1 else f"-{int(part)}"
+    return f"对图单-{int(job_id)}-扣着的{suffix}.jpg"
+
+
+QUESTION_SHEET_NAME = "对图单-{job}-认款{part}.jpg"   # the sheet(s) of a 「做事」 question about her pictures
+QUESTION_BUDGET_SEC = 120            # ... made within this (and the photo check's own budget), at most ...
+QUESTION_BY_SEC = 420                # ... while the preparation runs no longer than this (the bot waits 10 minutes)
+
+
+def question_sheet_files(settings: dict, workspace: Path, rows: list, client: RelayClient, job_id: int, beat,
+                         started: float) -> list:
+    """「做事」 (2026-11-28): the sheet(s) that go with the task's question about her pictures (``task_stage.question_rows``;
+    ``draft_context.question_sheets``: her pictures next to the hats the notice names, labelled its way), made within
+    QUESTION_BUDGET_SEC (none once the preparation ran QUESTION_BY_SEC: the bot cancels one that takes 10 minutes) and
+    sent back on the operator-only channel as ``对图单-<job>-认款.jpg`` (``-认款-2.jpg`` …): ``[{"name", "why",
+    "sha256"}]`` (the answer's ``sheets``; the bot sends them right after its 「任务 T」 notice).  One not made or not
+    sent is only logged: the question goes as words.  Never raises."""
+    if draft_context is None or platforms is None or not rows:
+        return []
+    opts = draft_context.options(settings)
+    room = min(float(opts["gate_budget_sec"]), QUESTION_BUDGET_SEC, QUESTION_BY_SEC - (time.monotonic() - started))
+    if room < draft_context.SHEET_PART_MIN_SEC:
+        log.info("#%s the question's sheet not made: no time left", job_id)
+        return []
+    try:
+        made, problem = draft_context.question_sheets(platforms, platforms.config(settings), opts, workspace, rows,
+                                                      home=HOME_DIR, beat=beat, deadline=time.time() + room)
+    except Exception as e:                               # (the sheet is a help, never a reason to lose the answer)
+        log.warning("#%s the question's sheet failed: %s", job_id, _short(e, 120))
+        return []
+    if problem:
+        log.info("#%s the question's sheet: %s", job_id, problem)
+    files = []
+    if made:
+        try:
+            able = client.operator_files_ok()
+        except Exception:                                # (not known: the upload itself says)
+            able = None
+        for sheet in made:
+            name = QUESTION_SHEET_NAME.format(job=int(job_id), part="" if sheet["part"] <= 1 else f"-{sheet['part']}")
+            if able is False:
+                log.warning("#%s the question's sheet not sent: the bot has no operator-only channel", job_id)
+                break
+            try:
+                answer = client.upload_operator(int(job_id), Path(sheet["path"]), name)
+            except Exception as e:
+                log.warning("#%s the question's sheet %s did not go back: %s", job_id, name, _short(e, 120))
+                continue
+            files.append({"name": name, "why": draft_context.QUESTION_WHY,
+                          "sha256": str((answer or {}).get("sha256") or "")})
+    log.info("#%s the question about her pictures: %d row(s), %d sheet(s) sent back", job_id, len(rows), len(files))
+    return files
 
 
 PLAN_SHEET_NAME = "对图单-{job}-定向计划.jpg"
@@ -4737,6 +4805,10 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
         context = (prm_context(settings, job, meta, workspace, [], client, pictures=False)
                    if action.get("action") == "jst.sample_order" and not by_site else None)
         files, marks = [], {}
+        if context is not None and task_audit and task_stage is not None:
+            # (「做事」, 2026-11-28: the hats the admin named, next to the pictures of hers he named them for, as when it
+            # was prepared: the bot sends the draft's ``photo_given`` back)
+            context.given = task_stage.given_of(meta.get(PHOTO_GIVEN))
         if context is not None:
             block, files, marks = sample_order_gate(settings, workspace, block, context, client, int(job["id"]))
         # the 口令: its comparison sheet, on the same channel
@@ -5004,20 +5076,32 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     out = task_stage.prepare({**meta, "lost": int(meta.get("lost") or 0) + len(failed)}, asker=asker, find=find,
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""))
-    draft = None
+    draft, sheets = None, []
     if out["action"] is not None:
         # (planned ("create", "audit"), 2026-11-27: the owner's rule, every sample order made is audited right away;
         # 「执行」 makes it and audits it, an audit refused is PARTIAL with the order's number)
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
                                  creator=meta.get("creator"), audit=True)
+        given = task_stage.admin_pictures(meta.get("answered"), photos)
+        if context is not None:                          # (the admin's hats: her picture N on their held rows, 11-28)
+            context.given = given
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
+        if given and marks:                              # (kept with the draft: its new preview shows them so again)
+            marks = {**marks, PHOTO_GIVEN: given}
         draft = task_stage.ready_draft(block, files, marks, f"「做事」任务 {task_id}：寄样单")
+    elif task_stage.asks_pictures(out["gaps"]):
+        # (the question about her pictures, 2026-11-28: its sheet goes right after the 「任务 T」 notice, the admin on
+        # the phone sees each picture next to the hats the notice names)
+        sheets = question_sheet_files(settings, workspace, task_stage.question_rows(out, photos, cat), client, job_id,
+                                      beat, started)
     out.pop("action", None)
     answer = {"version": 1, "op": TASK_PREPARE_OP, "task": task_id, **out, "draft": draft,
-              "titles": {i["style"]: cat.title_of(i["style"]) for i in out["items"] if i.get("style")}}
+              "titles": {i["style"]: cat.title_of(i["style"]) for i in out["items"] if i.get("style")},
+              **({"sheets": sheets} if sheets else {})}
     log.info("#%s task %s prepared: %d hat(s), %d unresolved, gaps %s, %s", job_id, task_id, len(out["items"]),
              len(out["unresolved"]), ",".join(out["gaps"]) or "none",
-             f"preview {draft['platform'].get('verdict')}" if draft else "no preview")
+             f"preview {draft['platform'].get('verdict')}" if draft else
+             f"no preview, {len(sheets)} question sheet(s)" if sheets else "no preview")
     return {"ok": True, "text": json.dumps(answer, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
 
 

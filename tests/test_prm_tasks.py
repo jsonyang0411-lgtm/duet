@@ -12,6 +12,7 @@ What these cannot prove: the real WeChat reading the lines (the same ``_take`` h
 own answers (replay.md), the real 聚水潭 preview of an order.
 """
 
+import io
 import json
 import subprocess
 import sys
@@ -1476,6 +1477,299 @@ def test_an_account_from_elsewhere_beats_a_number_the_admin_gave_that_found_nobo
                 assert "account" not in prep["meta"]["answered"], later
         finally:
             stop(b)
+
+
+# ── 2026-11-28: the 对图单 go with the notices (the question about her pictures, the trial order) ─────────────────
+# The admin was on the phone and the question came as words only (「第 3 顶：她的第 3 张图，像 A，也像 B」); the user:
+# 「他微信转发命令给我的时候，对图单也带上」.
+
+QUESTION_WHY = "她的图和店里的图并排，每一行写着第几张图、像哪一款；和「任务」通知里的说法一样；只给运营看，不发给达人"
+UNSURE = [{"no": 1, "picture": "图片-1.jpg", "top": [{"style": "A7269901002", "name": "测试药盒帽二"},
+                                                    {"style": "A7269901001", "name": "测试药盒帽"}]}]
+
+
+def with_sheets(b, job, names, why=QUESTION_WHY):
+    """The worker sends a preparation's sheets back on the operator-only channel while its job runs: the answer's
+    entries for them."""
+    out = []
+    for name in names:
+        body = b"\xff\xd8\xff sheet " + name.encode()
+        row = b.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+        out.append({"name": name, "why": why, "sha256": row["sha256"]})
+    return out
+
+
+def order_of(b) -> list:
+    """What the bot sends from now on, texts and files, in its order (the fake WeChat's two lists joined)."""
+    log, send, send_file = [], b.prm._send, b.prm._send_file
+
+    def text(chat, words):
+        log.append(("text", chat, words))
+        return send(chat, words)
+
+    def picture(chat, path):
+        log.append(("file", chat, Path(path).name))
+        return send_file(chat, path)
+
+    b.prm._send = text
+    if send_file is not None:
+        b.prm._send_file = picture
+    return log
+
+
+def question(b, names=("对图单-{job}-认款.jpg",), gaps=("pictures",)):
+    """A preparation whose question is about her pictures (one she sent the index could not tell), its sheets sent
+    back: the job and the sheets' files."""
+    tick(b)
+    job = take(b, ts.PREPARE_OP)
+    named = with_sheets(b, job, [n.format(job=job["id"]) for n in names])
+    answer = {**prepared(job, gaps=list(gaps), items=[], unresolved=UNSURE,
+                         account=None if "account" in gaps else "deal"), "sheets": named}
+    b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+    return job, [Path(r["path"]) for r in b.relay.store.operator_files(job["id"])]
+
+
+def pics(b) -> dict:
+    return json.loads(b.prm.store.meta_value(ts.STATE) or "{}").get(ts.PICS) or {}
+
+
+def test_the_question_about_her_pictures_carries_its_sheets_right_after_its_notice(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        log = order_of(b)
+        task = opened(b)
+        job, paths = question(b, names=("对图单-{job}-认款.jpg", "对图单-{job}-认款-2.jpg"))
+        assert len(paths) == 2 and all(p.exists() for p in paths)              # (kept for its notice)
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert line.splitlines()[0] == f"任务 {task['id']} 小美要寄 1 顶，1 顶我认不准，别的都准备好了"
+        assert line.splitlines()[-1] == "（后面附 2 张对图单：她的图和店里的图并排，每一行写着第几张图、像哪一款）"
+        at = log.index(("text", ADMIN, line))
+        assert log[at + 1:] == [("file", ADMIN, f"对图单-{job['id']}-认款.jpg"),
+                                ("file", ADMIN, f"对图单-{job['id']}-认款-2.jpg")]
+        assert not any(p.exists() for p in paths) and pics(b) == {}            # (sent: deleted, her photo on them)
+        # the admin's answer quoting the notice works as ever (the pictures line is the notice's own)
+        quoted = {**b.msg("1 A7269901002A-F", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
+        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F，再准备一次"
+    finally:
+        stop(b)
+
+
+def test_a_sheet_wechat_did_not_take_goes_again_and_one_line_says_it_came(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        log = order_of(b)
+        task = opened(b)
+        job, paths = question(b)
+        b.files_ok = False
+        [line] = [t for t in admin(b) if "认不准" in t]
+        [entry] = pics(b).values()
+        assert entry["told"] and entry["tries"] == 1 and entry["sent"] == 0 and paths[0].exists()
+        assert log[-1] == ("file", ADMIN, paths[0].name)                       # (tried right after its notice)
+        tick(b, 5)                                                              # (not yet: 10 s after)
+        assert log[-1] == ("file", ADMIN, paths[0].name) and pics(b)[next(iter(pics(b)))]["tries"] == 1
+        b.files_ok = True
+        tick(b, 6)
+        assert pics(b) == {} and not paths[0].exists()
+        assert [t for t in admin(b) if "补发过来了" in t] == [f"任务 {task['id']} 的对图单补发过来了（在上面）"]
+        kinds = [(kind, value) for kind, chat, value in log if chat == ADMIN]
+        assert kinds.index(("text", f"任务 {task['id']} 的对图单补发过来了（在上面）")) > kinds.index(("file", paths[0].name))
+    finally:
+        stop(b)
+
+
+def test_sheets_wechat_never_takes_are_given_up_with_one_line_and_deleted(clock, tmp_path):
+    from src.prm.wechat_review import SEND_TRIES
+    b = make(clock, tmp_path)
+    try:
+        log = order_of(b)
+        task = opened(b)
+        job, paths = question(b)
+        b.files_ok = False
+        admin(b)
+        for _ in range(SEND_TRIES + 2):
+            tick(b, 130)
+        assert pics(b) == {} and not paths[0].exists()
+        assert sum(1 for kind, chat, value in log if kind == "file") == SEND_TRIES
+        assert [t for t in admin(b) if "没发过来" in t] == [
+            f"任务 {task['id']} 的对图单没发过来（微信几次都没收下）：照上面通知里的话回就行"]
+    finally:
+        stop(b)
+
+
+def test_only_the_question_about_her_pictures_takes_its_sheets_and_the_same_words_twice_none(clock, tmp_path):
+    b = make(clock, tmp_path, account=False)
+    try:
+        log = order_of(b)
+        task = opened(b)
+        # her account is asked first (the pictures wait their turn): no sheet with that notice, deleted
+        job, paths = question(b, gaps=("account", "pictures"))
+        [line] = [t for t in admin(b) if "只差她的平台号" in t]
+        assert "对图单" not in line and not any(p.exists() for p in paths)
+        assert [x for x in log if x[0] == "file"] == [] and pics(b) == {}
+        msg = {**b.msg(f"任务 {task['id']} 抖音 dy_mei_0042", chat=ADMIN), "sender_id": ADMIN}
+        b.prm.tasks.admin_command(msg["content"], msg)()
+        job, paths = question(b)                                               # (then the question about her pictures)
+        assert [t for t in admin(b) if "认不准" in t]
+        assert [x[2] for x in log if x[0] == "file"] == [paths[0].name]
+        # prepared again to the very same question: no second notice, its new sheet deleted, nothing sent
+        her(b, "就是这顶")
+        answer_spot(b)
+        again, more = question(b)
+        assert len([t for t in admin(b) if "认不准" in t]) == 1                  # (the one notice of these words)
+        assert not any(p.exists() for p in more) and pics(b) == {}
+        assert [x[2] for x in log if x[0] == "file"] == [paths[0].name]
+    finally:
+        stop(b)
+
+
+def test_without_a_file_sender_the_notice_says_its_sheets_cannot_come(clock, tmp_path):
+    b = Bot(clock, tmp_path, prm_tasks="on", prm_draft_context="on", with_files=False)
+    b.prm.register(CREATOR, "小美", "测试达人")
+    party = b.prm.store.party_by_wxid(CREATOR)
+    b.prm.store.add_creator_link(party["id"], ACCOUNT, platform="dy", source="register")
+    try:
+        opened(b)
+        job, paths = question(b)
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert line.splitlines()[-1] == "（对图单发不过来：这台电脑发不了图）"
+        assert not any(p.exists() for p in paths) and pics(b) == {}
+    finally:
+        stop(b)
+
+
+def test_shadow_sends_the_trial_orders_sheets_right_after_its_notice(clock, tmp_path):
+    b = make(clock, tmp_path, mode="shadow")
+    try:
+        log = order_of(b)
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        named = with_sheets(b, job, [f"对图单-{job['id']}.jpg", f"对图单-{job['id']}-扣着的.jpg"],
+                            why="寄样单里每一顶和她发的图并排对比（√ 图对得上 / ！要再看）；只给运营看，不发给达人")
+        answer = prepared(job, draft_block=preview_block())
+        answer["draft"]["operator_files"] = named
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        paths = [Path(r["path"]) for r in b.relay.store.operator_files(job["id"])]
+        [line] = [t for t in admin(b) if "准备好了" in t]
+        assert line.startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了")
+        assert line.splitlines()[-1] == "（后面附 2 张对图单：寄样单里每一顶和她发的图并排对比（√ 图对得上 / ！要再看））"
+        at = log.index(("text", ADMIN, line))
+        assert log[at + 1:] == [("file", ADMIN, p.name) for p in paths]
+        assert not any(p.exists() for p in paths)
+        assert [t for c, t in b.texts if c == CREATOR] == [] and not [x for x in log if x[1] == CREATOR]
+    finally:
+        stop(b)
+
+
+def test_the_admins_pictures_go_with_the_task_s_draft_and_its_new_preview(clock, tmp_path):
+    """The worker names the hats the admin gave, each with the picture of hers he gave it for (``photo_given``): the
+    packet keeps it (only what is of its shape) and a new preview of the order sends it back."""
+    b = make(clock, tmp_path)
+    try:
+        opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block())
+        answer["draft"]["photo_given"] = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg"},
+                                          "A7269901002A-F": {"no": 0, "rel": ""}, "x": {"no": 1, "rel": ""},
+                                          "A7269901003A-F": {"no": 2, "rel": "../evil.jpg"}}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        task = b.prm.store.tasks()[0]
+        packet = b.prm.store.packet(task["packet_id"])
+        given = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg"}, "A7269901002A-F": {"no": 0, "rel": ""}}
+        assert packet["meta"]["photo_given"] == given
+        assert b.prm._repreview(packet, clock.now)["ok"]
+        [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+        assert job_meta(again)["photo_given"] == given and job_meta(again)["audit"] is True
+    finally:
+        stop(b)
+
+
+def test_a_deals_clean_up_deletes_the_sheets_waiting_to_go(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        order_of(b)
+        task = opened(b)
+        job, paths = question(b)
+        assert len(pics(b)) == 1 and paths[0].exists()
+        b.prm.tasks.purge(task["deal_id"])
+        assert pics(b) == {} and not paths[0].exists()
+    finally:
+        stop(b)
+
+
+def test_shadow_sends_the_sheets_of_its_question_about_her_pictures_too(clock, tmp_path):
+    b = make(clock, tmp_path, mode="shadow")
+    try:
+        log = order_of(b)
+        task = opened(b)
+        job, paths = question(b)
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert line.startswith(f"（试运行）任务 {task['id']} 小美要寄") and line.splitlines()[-1].startswith("（后面附 1 张对图单")
+        at = log.index(("text", ADMIN, line))
+        assert log[at + 1:] == [("file", ADMIN, paths[0].name)] and not paths[0].exists() and pics(b) == {}
+        assert not [x for x in log if x[1] == CREATOR]
+    finally:
+        stop(b)
+
+
+def test_a_notice_wechat_never_takes_takes_its_sheets_with_it(clock, tmp_path):
+    from src.prm.boss_groups import AUTO_TELL_TRIES
+    b = make(clock, tmp_path)
+    try:
+        opened(b)
+        job, paths = question(b)
+        b.send_ok = False
+        for _ in range(AUTO_TELL_TRIES):
+            admin(b)
+        assert b.files == [] and pics(b) == {} and not paths[0].exists()
+    finally:
+        stop(b)
+
+
+def restarted(b, **changes):
+    """The bot stops and starts again on the same database (``changes``: settings changed meanwhile)."""
+    from src.prm.service import PrmService
+    store, config = b.prm.store, types.SimpleNamespace(**{**vars(b.prm._config), **changes})
+    b.prm.stop()
+    b.prm = PrmService(config, b.relay, store=store, clock=b.clock, send=b._send, send_file=b._send_file)
+    return b.prm
+
+
+def test_the_sheets_still_owed_go_after_a_restart(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        job, paths = question(b)
+        b.files_ok = False
+        admin(b)                                                                # (the notice went; its sheet did not)
+        assert pics(b) and paths[0].exists() and len(b.files) == 1
+        restarted(b)
+        b.files_ok = True
+        tick(b, 11)
+        assert pics(b) == {} and not paths[0].exists() and len(b.files) == 2
+        assert [t for t in admin(b) if "补发过来了" in t] == [f"任务 {task['id']} 的对图单补发过来了（在上面）"]
+    finally:
+        stop(b)
+
+
+def test_a_restart_with_the_switch_off_deletes_the_sheets_still_owed(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        opened(b)
+        job, paths = question(b)
+        b.files_ok = False
+        admin(b)
+        assert pics(b) and paths[0].exists()
+        restarted(b, prm_tasks="off")
+        assert not paths[0].exists() and b.prm.store.meta_value(ts.STATE) == ""
+        b.files_ok = True
+        tick(b, 300)
+        assert len(b.files) == 1                                                # (never sent again)
+    finally:
+        stop(b)
 
 
 def test_a_line_with_her_account_is_prepared_once_whatever_the_spot_says_of_it_later(clock, tmp_path):

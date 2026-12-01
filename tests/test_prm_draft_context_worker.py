@@ -908,16 +908,35 @@ def test_every_held_hat_gets_a_sheet_row_that_says_why_it_is_held(worker, tmp_pa
     assert dc.held_why(dc.candidate_of(CODE_A, [{**entry, "hats": dc.trimmed(CLOSE)}]), opts) == \
         "她的图没把握（最像的两款分数差不多）"
     assert dc.held_why(None, opts) == "她没发过能对的图" and dc.candidate_of(CODE_A, [{**entry, "error": "x"}]) is None
-    # at most MAX_HELD_ROWS rows; the rest say so, and nothing is said about their photo
+    # more held hats than one sheet takes (2026-11-28: nine hats, two of them only a fact): several sheets of at most
+    # MAX_HELD_ROWS rows each, every hat on one, its row and which sheet as data and in its fact
     monkeypatch.setattr(dc, "MAX_HELD_ROWS", 1)
     capped = gated()
-    assert capped["block"]["problems"][1] == f"{CODE_C}（均码粉色）这顶没有照片对过，先核对再建；{HOW}"
-    assert f"{CODE_C}：扣着的那张对图单最多 1 行，这一顶放不下了，请自己找图核对" in [
-        f["value"] for f in capped["block"]["facts"]]
-    assert as_the_bot_reads(capped)[1] == {"code": CODE_C, "why": "没有照片对过", "sheet": "", "row": 0, "no_photo": False}
+    runs = [c["args"] for c in calls() if c["args"][0] == "sheet"][-2:]
+    assert [[a.rpartition("=")[2] for a in r[1:r.index("--json")]] for r in runs] == [[CODE_B], [CODE_C]]
+    assert [h["part"] for h in capped["held_sheets"]] == [1, 2] and capped["held_sheet"] == capped["held_sheets"][0]["path"]
+    assert all(Path(h["path"]).is_file() for h in capped["held_sheets"])
+    assert capped["block"]["problems"] == out["block"]["problems"]           # (the holds as with one sheet)
+    assert [f["value"] for f in capped["block"]["facts"] if f["label"] == dc.HELD_LABEL] == [
+        f"{CODE_B}：扣着（同款别的颜色（她的图最像的是驼色））；扣着的第 1 张对图单第 1 行，左边是她这次发的 图片-1.jpg，"
+        f"右边是这一款的整款图（没有这个颜色的单独图）",
+        f"{CODE_C}：扣着（她的图里都没对出这一款，左边放的是她最新发的那张）；扣着的第 2 张对图单第 1 行，左边是她这次发的 "
+        f"图片-1.jpg，右边是没有这个编码的图"]
+    assert not any("放不下" in f["value"] for f in capped["block"]["facts"])
     assert capped["hats"] == [
         {"code": CODE_B, "sheet": "held", "row": 1, "no_photo": False, "why": "同款别的颜色（她的图最像的是驼色）"},
-        {"code": CODE_C, "sheet": "", "row": 0, "no_photo": False, "why": "没有照片对过"}]
+        {"code": CODE_C, "sheet": "held", "row": 1, "part": 2, "no_photo": True,
+         "why": "她的图里都没对出这一款，左边放的是她最新发的那张"}]
+    for old_worker in (False, True):                  # (an older bot's way, its words, reads the same rows)
+        assert [(h["code"], h["sheet"], h.get("part", 1), h["row"]) for h in as_the_bot_reads(capped, old_worker)] == [
+            (CODE_B, "held", 1, 1), (CODE_C, "held", 2, 1)]
+    # ... past the files one job may send (OPERATOR_FILES_MAX) a sheet takes more rows: still every hat on one
+    monkeypatch.setattr(dc, "OPERATOR_FILES_MAX", 1)
+    merged = gated()
+    assert [h["part"] for h in merged["held_sheets"]] == [1]
+    assert [(h["code"], h["sheet"], h["row"], "part" in h) for h in merged["hats"]] == [
+        (CODE_B, "held", 1, False), (CODE_C, "held", 2, False)]
+    monkeypatch.setattr(dc, "OPERATOR_FILES_MAX", 4)
     monkeypatch.setattr(dc, "MAX_HELD_ROWS", 6)
     # the held sheet not made (the index fails on it, or no time left): a fact, the holds as they were
     answers(match={"图片-1.jpg": SURE}, sheet={}, fail_with=f"={CODE_B}")
@@ -926,10 +945,20 @@ def test_every_held_hat_gets_a_sheet_row_that_says_why_it_is_held(worker, tmp_pa
     assert "扣着的那几顶的对图单没做成（退出码 1），请自己找图核对" in [f["value"] for f in failed["block"]["facts"]]
     assert [(h["code"], h["sheet"], h["row"]) for h in as_the_bot_reads(failed)] == [(CODE_B, "", 0), (CODE_C, "", 0)]
     facts: list = []
-    assert dc._held_sheet(worker.platforms, {}, opts, ws, [(CODE_B, dc.candidate_of(CODE_B, [entry]), "x")], {}, facts,
-                          home=tmp_path / "home", beat=None, sleep=lambda _: None, deadline=time.time() + 1,
-                          clock=time.time) is None
+    assert dc._held_sheets(worker.platforms, {}, opts, ws, [(CODE_B, dc.candidate_of(CODE_B, [entry]), "x")], {}, facts,
+                           home=tmp_path / "home", beat=None, sleep=lambda _: None, deadline=time.time() + 1,
+                           clock=time.time) == []
     assert facts == ["扣着的那几顶的对图单没做成（这次没时间做了），请自己找图核对"]
+    # a second sheet starts only with SHEET_PART_MIN_SEC left: its rows say so, the first one's hats keep their rows
+    monkeypatch.setattr(dc, "MAX_HELD_ROWS", 1)
+    answers(match={"图片-1.jpg": SURE}, sheet={})
+    facts, placed = [], {}
+    made = dc._held_sheets(worker.platforms, {}, opts, ws, [(CODE_B, dc.candidate_of(CODE_B, [entry]), "x"),
+                                                            (CODE_C, dc.candidate_of(CODE_C, [entry]), "y")],
+                           {}, facts, home=tmp_path / "home", beat=None, sleep=lambda _: None,
+                           deadline=time.time() + dc.SHEET_PART_MIN_SEC - 1, clock=time.time, placed=placed)
+    assert [m["part"] for m in made] == [1] and list(placed) == [CODE_B]
+    assert facts[-1] == f"扣着的第 2 张对图单没做成（这次没时间做了）：{CODE_C} 请自己找图核对"
 
 
 def test_the_held_hats_sheet_goes_back_too_and_never_holds_the_order_itself(worker, bot, mac, monkeypatch):  # noqa: F811

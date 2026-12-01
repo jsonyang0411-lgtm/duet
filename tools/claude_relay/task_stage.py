@@ -1122,6 +1122,146 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             "ask_her": ask_her, "offline": offline, "sold": sold}
 
 
+# ── the pictures the admin is shown (2026-11-28: the question came as words only, the held sheet showed one picture for
+# three colours the admin had given three pictures for) ────────────────────────────────────────────────────────────
+
+QUESTION_TOP = 3                    # a picture's candidates the question names (``prepare``'s unresolved ``top``)
+# The gaps the bot tells before 「认不准的帽子」 (src/prm/tasks.py ``_gaps``: the first of ADMIN_GAPS in ``prepare``'s order;
+# a test keeps the two in step): only with none of them is the question about her pictures the one the admin gets
+TOLD_BEFORE_PICTURES = ("account", "boss_word", "picture_lost")
+
+
+def picture_numbers(photos) -> dict:
+    """Her pictures as a task numbers them (``prepare``'s 「第 N 张图」, the admin's 「任务 T N 编码」): ``{N: entry}``, this
+    job's pictures the index read in the job's order, a forwarded 聊天记录's left out; an entry that carries its own
+    number (``no``, a positive int: its place among the job's pictures) is that number, the others counted on as
+    ``prepare`` counts them.  A test keeps the two in step."""
+    out: dict = {}
+    n = 0
+    for entry in photos or []:
+        if not isinstance(entry, dict) or entry.get("record"):
+            continue
+        no = entry.get("no")
+        if isinstance(no, int) and not isinstance(no, bool) and no > 0:
+            n = no
+        elif entry.get("error"):
+            continue                                 # (counted as ``prepare`` counts it: not)
+        else:
+            n += 1
+        if not entry.get("error"):
+            out.setdefault(n, entry)
+    return out
+
+
+def admin_pictures(answered, photos) -> dict:
+    """The hats the admin named (the bot's ``answered``), each with the picture of hers he named it for: ``{code: {"no",
+    "rel"}}``, ``rel`` her picture N's place in the job's inbox (``picture_numbers``), "" when there is none (「任务 T 加
+    编码」: ``no`` 0; a picture N not on this PC).  The photo gate shows that picture next to the code on the held hats'
+    sheet (draft_context ``Context.given``), never the one whose ranking has the code; a code he removed is none of
+    them."""
+    answered = answered if isinstance(answered, dict) else {}
+    shown = picture_numbers(photos)
+    removed = set(admin_codes(answered.get("removed"), 30))
+    out: dict = {}
+    codes = answered.get("codes") if isinstance(answered.get("codes"), dict) else {}
+    for key in sorted((k for k in codes if str(k).isdigit()), key=lambda k: int(k)):
+        no = int(key)
+        entry = shown.get(no)
+        for code in admin_codes(codes[key]):
+            if code not in removed:
+                out.setdefault(code, {"no": no, "rel": str((entry or {}).get("rel") or "")})
+    for code in admin_codes(answered.get("added"), 30):
+        if code not in removed:
+            out.setdefault(code, {"no": 0, "rel": ""})
+    return out
+
+
+def given_of(value) -> dict:
+    """``admin_pictures``' mapping as it comes back with a new preview of the order (the bot keeps the draft's
+    ``photo_given`` and sends it as the job's ``meta.photo_given``): each code of CODE's shape, ``no`` 0–99, ``rel`` a plain
+    path inside inbox/ or ""; anything else left out."""
+    out: dict = {}
+    for key, entry in (value.items() if isinstance(value, dict) else []):
+        code = str(key or "").strip().upper()
+        if not CODE.match(code) or not isinstance(entry, dict) or code in out or len(out) >= 50:
+            continue
+        no, rel = entry.get("no"), entry.get("rel")
+        if not isinstance(no, int) or isinstance(no, bool) or not 0 <= no <= 99 or not isinstance(rel, str):
+            continue
+        if rel and (not rel.startswith("inbox/") or ".." in rel.split("/") or re.search(r"[\x00-\x1f\x7f]", rel)):
+            continue
+        out[code] = {"no": no, "rel": rel}
+    return out
+
+
+def asks_pictures(gaps) -> bool:
+    """Is the admin's question of this preparation the one about her pictures (「认不准的帽子」, the bot's ``pictures``
+    gap told first): then its sheet is made (``question_rows``)."""
+    gaps = [str(g) for g in gaps or []]
+    return "pictures" in gaps and not any(g in gaps for g in TOLD_BEFORE_PICTURES)
+
+
+def _candidate_code(entry: dict, style: str, cat: Optional["Catalog"], shop: Optional[str]) -> str:
+    """The code whose photo stands for a candidate style next to her picture: the colour the index ranks first for her
+    picture among that style's (its best colour), else the first code the shop sells of it; "" for none."""
+    for hat in entry.get("hats") or []:
+        if family_style(hat.get("family")) == style:
+            for colour in hat.get("colours") or []:
+                for code in colour.get("codes") or []:
+                    if CODE.match(str(code or "").upper()):
+                        return str(code).upper()
+            break
+    codes = cat.style_codes(style, shop) if cat is not None and style else []
+    return codes[0] if codes else ""
+
+
+def question_rows(prepared: dict, photos, cat: Optional["Catalog"] = None) -> list:
+    """The rows of the sheet that goes with the question about her pictures (``asks_pictures``), in the notice's order:
+    each picture the task could not tell (``unresolved``) next to each hat the notice names for it, labelled as it says
+    them (「第 3 张图：像 A7…「名字」」, 「第 3 张图：也像 B…」), then each hat it chose from a picture that the notice says
+    要你看一眼 (``held``, never one the admin named).  ``[{"entry", "code", "label"}]``: her picture (the one the line
+    names, by its file name, else by its number: ``picture_numbers``), the code whose photo goes on the right
+    (``_candidate_code``), the row's red words (at most 80 characters).  A candidate with no code to show is left out."""
+    shown = picture_numbers(photos)
+    by_name = {str(e.get("name")): e for e in shown.values() if e.get("name")}
+    shop = SHOP_OF.get(((prepared.get("account") or {}).get("platform") or ""), "") or None
+
+    def picture(no, name="") -> Optional[dict]:
+        if name and str(name) in by_name:
+            return by_name[str(name)]
+        try:
+            n = int(no)
+        except (TypeError, ValueError):
+            return None
+        return shown.get(n) if n > 0 else None
+
+    rows = []
+    for u in prepared.get("unresolved") or []:
+        entry = picture(u.get("no"), u.get("picture")) if isinstance(u, dict) else None
+        if entry is None:
+            continue
+        for k, top in enumerate([t for t in u.get("top") or [] if isinstance(t, dict)][:QUESTION_TOP]):
+            style = str(top.get("style") or "")
+            code = _candidate_code(entry, style, cat, shop)
+            if code:
+                name = " ".join(str(top.get("name") or "").split())[:20]
+                rows.append({"entry": entry, "code": code,
+                             "label": f"第 {u['no']} 张图：{'像' if k == 0 else '也像'} {style}" + (f"「{name}」" if name else "")})
+    for item in prepared.get("items") or []:
+        if (not isinstance(item, dict) or not item.get("held") or not item.get("code") or item.get("missing")
+                or item.get("colour") in ("admin", "added")):
+            continue
+        entry = picture(item.get("no"), item.get("picture"))
+        if entry is None:
+            continue
+        colour = " ".join(str(item.get("colour_name") or "").split())[:10]
+        rows.append({"entry": entry, "code": str(item["code"]),
+                     "label": f"第 {item['no']} 张图：{item['code']}" + (f" {colour}" if colour else "") + "（要你看一眼）"})
+    for row in rows:
+        row["label"] = row["label"][:80]
+    return rows
+
+
 def jpeg_url(path, short: int = 448) -> str:
     """A picture as M5's request carries it (proto/steps.py ``jpeg_url``): upright, RGB, ``short`` px on its short side at
     most, JPEG, a data URL.  Raises when Pillow cannot open it (the caller then asks nothing)."""
