@@ -4797,11 +4797,12 @@ def do_sample_status_job(settings: dict, job: dict, client: RelayClient, meta: d
     started = time.monotonic()
     asked = [str(n) for n in meta.get("orders") or [] if isinstance(n, str)]
     mine = meta.get("mine") is True
+    items = {"items": True} if meta.get("items") is True else {}   # (PRM_SHIP_EACH_PACKAGE: each order's items too)
     cfg = platforms.config(settings)
     beat = _platform_heartbeat(client, int(job["id"]), "查聚水潭寄样单状态")
     try:
         with _cli_lock(beat):
-            result = platforms.sample_statuses(cfg, asked, heartbeat=beat, mine=mine)
+            result = platforms.sample_statuses(cfg, asked, heartbeat=beat, mine=mine, **items)
     except (TimeoutError, platforms.Cancelled) as e:     # another platform command kept the lock, or a cancel
         verdict = "cancelled" if isinstance(e, platforms.Cancelled) else "busy"
         stopped = {"verdict": verdict, "exit_code": None, "message": str(e)}

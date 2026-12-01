@@ -143,34 +143,100 @@ def add_shipment(store: PrmStore, deal_id, carrier: str, waybill: str, *, now: f
     if not _WAYBILL.match(waybill):
         raise DealError("运单号只能是 6–30 位字母、数字或短横线")
     more = _more_packages(more, waybill)
-    party = store.party(deal["party_id"]) or {}
     shipment = store.add_shipment(deal["id"], carrier, waybill, now)
     store.add_event(deal["id"], deal["party_id"], "shipment", {"carrier": carrier, "waybill": waybill, **(note or {})},
                     actor=actor, now=now)
     set_stage(store, deal["id"], "shipped", now=now, actor=actor, note=note)
     if not notice:
         return shipment, None
-    text = notice_text(carrier, waybill, more)
+    packet_id = _notice_packet(store, deal, carrier, waybill, more, notice_text(carrier, waybill, more),
+                               review=review, note=note, shipment=shipment, now=now)
+    store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice")   # an earlier waybill's
+    return shipment, packet_id
+
+
+def _notice_packet(store: PrmStore, deal: dict, carrier: str, waybill: str, more: list, text: str, *, review: bool,
+                   note: Optional[dict], shipment: dict, now: float, reason: str = "",
+                   meta: Optional[dict] = None) -> int:
+    """The shipping notice's draft (``add_shipment``'s; ``add_packages``' with its own ``reason`` and ``meta``): no relay
+    job, kind shipping_notice, the system's carrier and waybill and the other packages' in ``meta``."""
+    party = store.party(deal["party_id"]) or {}
     if review:
         route, status, decided_at = gates.REVIEW, PENDING, None
     else:
         route, status, decided_at = route_for(store, "shipping_notice", deal=store.deal(deal["id"]), now=now,
                                               text=text, waybill=waybill)
     order = str((note or {}).get("order") or "")
-    packet_id = store.add_packet(
+    return store.add_packet(
         deal_id=deal["id"], party_id=deal["party_id"], job_id=None, chat_id=party.get("wxid", ""),
         kind="shipping_notice", text=text, attachments=[], intent="通知达人样品已寄出",
         slots={"快递公司": carrier, "运单号": waybill, **({"其余包裹": "、".join(f"{c} {w}" for c, w in more)} if more else {})},
         stage_proposal="", needs_attention=False,
-        reason=(f"聚水潭寄样单 {order} 有了运单号，系统自动填上、按模板生成，要人看过再发" if order
-                else "运营在控制台填了运单号，系统按模板生成"),
+        reason=reason or (f"聚水潭寄样单 {order} 有了运单号，系统自动填上、按模板生成，要人看过再发" if order
+                          else "运营在控制台填了运单号，系统按模板生成"),
         status=status, route=route, decided_at=decided_at,
         meta={"waybill": waybill, "carrier": carrier, "source": "system", "shipment_id": shipment["id"],
               **({"sample_order": order} if order else {}),
-              **({"more_waybills": [{"carrier": c, "waybill": w} for c, w in more]} if more else {})}, now=now,
+              **({"more_waybills": [{"carrier": c, "waybill": w} for c, w in more]} if more else {}),
+              **(meta or {})}, now=now,
     )
-    store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice")   # an earlier waybill's
-    return shipment, packet_id
+
+
+# 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): a batch's notice says ``meta.package``
+# (``{"order", "batch", "last"}``); its waybill is its own package's (``package_waybill``), never put out of date by a
+# later package's.
+PACKAGE = "package"
+
+
+def add_packages(store: PrmStore, deal_id, ships, text: Optional[str], *, now: float, first: bool,
+                 note: Optional[dict] = None, batch: int = 1, last: bool = False) -> tuple[list, Optional[int]]:
+    """分包的单号一包一包告诉达人 (the 聚水潭 sync, actor system): the waybills of the packages of a split order that left
+    since its last batch (``ships``: ``(carrier, waybill)`` each) into the deal, and one shipping notice for them that
+    waits for a person (``text``: ``parcels.notice_text``; None: none, its waybills recorded only).  ``first``: no
+    package of the order was in the deal yet: the first waybill goes in the console's way (``add_shipment``: 已寄出);
+    every other waybill, and every one of a later batch, is a shipment of its own and an event, the stage as it is (no
+    second sample stage, no notice put out of date: each batch's stands).  ``(shipments, packet_id)``."""
+    deal = _deal(store, deal_id)
+    pairs = []
+    for carrier, waybill in ships:
+        carrier, waybill = str(carrier or "").strip() or "快递", str(waybill or "").strip()
+        if len(carrier) > 20 or "\n" in carrier or not _WAYBILL.match(waybill) or waybill in {w for _, w in pairs}:
+            continue
+        pairs.append((carrier, waybill))
+    if not pairs:
+        raise DealError("运单号只能是 6–30 位字母、数字或短横线")
+    rows = []
+    for n, (carrier, waybill) in enumerate(pairs):
+        if first and n == 0:
+            shipment, _ = add_shipment(store, deal["id"], carrier, waybill, now=now, actor="system", review=True,
+                                       notice=False, note=note)
+        else:
+            shipment = store.add_shipment(deal["id"], carrier, waybill, now)
+            store.add_event(deal["id"], deal["party_id"], "shipment",
+                            {"carrier": carrier, "waybill": waybill, **(note or {})}, actor="system", now=now)
+        rows.append(shipment)
+    if text is None:
+        return rows, None
+    order = str((note or {}).get("order") or "")
+    packet_id = _notice_packet(
+        store, store.deal(deal["id"]) or deal, pairs[0][0], pairs[0][1], pairs[1:], text, review=True, note=note,
+        shipment=rows[0], now=now,
+        reason=(f"聚水潭寄样单 {order} 拆成了几个包裹，第 {batch} 批发出了{'（最后一批）' if last else ''}："
+                "系统自动填上、按模板生成这一批的发货通知，要人看过再发"),
+        meta={PACKAGE: {"order": order, "batch": batch, "last": bool(last)}})
+    if first:
+        store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice")   # an earlier order's
+    return rows, packet_id
+
+
+def package_waybill(store: PrmStore, packet: dict) -> str:
+    """A batch's notice (``meta.package``): the waybill of its own shipment (each batch's notice stands when a later
+    package goes into the deal); "" for any other packet, or when that shipment is not the deal's."""
+    meta = packet.get("meta") or {}
+    if not isinstance(meta.get(PACKAGE), dict) or not packet.get("deal_id"):
+        return ""
+    shipment = next((s for s in store.shipments(int(packet["deal_id"])) if s["id"] == meta.get("shipment_id")), None)
+    return str(shipment["waybill"]) if shipment else ""
 
 
 def set_shipment_status(store: PrmStore, deal_id, status: str, *, now: float, actor: str = "console",

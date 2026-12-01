@@ -565,6 +565,9 @@ _ADDED_COLUMNS = (
     ("wechat_reviews", "hats", "TEXT NOT NULL DEFAULT ''"),
     # ... and which new preview the admin was told is taking long (its ``preview_key``: told once, PREVIEW_WAIT_SEC)
     ("wechat_reviews", "waited", "TEXT NOT NULL DEFAULT ''"),
+    # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): what was told of a hand-made order
+    # split into packages (its batches: the waybills and ERP orders told, the items' sent counts then); "{}" when none
+    ("hand_samples", "parcels", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 # What the creators wrote, or our side's own words, waiting for the next draft job.
@@ -1780,10 +1783,12 @@ class PrmStore:
 
     def update_hand_sample(self, order_no: str, now: Optional[float] = None, **fields) -> None:
         allowed = {"status", "carrier", "waybill", "sent_at", "party_id", "deal_id", "state", "why", "nickname",
-                   "dismissed_at"}
+                   "dismissed_at", "parcels"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"not a hand sample field: {sorted(unknown)}")
+        if "parcels" in fields:                        # (PRM_SHIP_EACH_PACKAGE: kept as JSON)
+            fields["parcels"] = json.dumps(fields["parcels"] or {}, ensure_ascii=False)
         fields["updated_at"] = time.time() if now is None else now
         names = sorted(fields)
         with self._lock:
