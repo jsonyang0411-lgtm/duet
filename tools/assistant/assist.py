@@ -1895,6 +1895,8 @@ PLAN_SENDS = {"huopan": "发货盘", "handcards": "发手卡", "site_link": "发
 PLAN_PLATFORMS = {"dy": "抖音", "xhs": "小红书"}
 PLAN_DRAFTS = {SAMPLE: "寄样单", RETURN: "退样单", "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接",
                "xhs.direct_plan": "口令", "xhs.channel_item": "小红书渠道品", "dy.creator_invite": "邀约卡片"}
+PLAN_ASSETS = {"huopan": "货盘", "handcards": "手卡", "site_link": "选款链接", "files": "文件"}   # old.draft.assets
+# ("" or no key, an older row: words only)
 
 
 def material(value, limit: int = 0) -> str:
@@ -2003,7 +2005,10 @@ def plan_old_words(old: dict) -> str:
         number_ = draft.get("id")
         name = f"草稿 #{number_}" if isinstance(number_, int) and not isinstance(number_, bool) else "草稿"
         action = str(draft.get("action") or "")
-        parts.append(f"{name} 带{PLAN_DRAFTS.get(action) or material(label(action), 30)}" if action else f"{name}（只回话）")
+        assets = PLAN_ASSETS.get(draft.get("assets")) if isinstance(draft.get("assets"), str) else None
+        carried = [f"带{w}" for w in ((PLAN_DRAFTS.get(action) or material(label(action), 30)) if action else "",
+                                      assets or "") if w]
+        parts.append(f"{name} {'、'.join(carried)}" if carried else f"{name}（只回话）")
     if old.get("account_find"):
         parts.append("问了她的平台号")
     return "，".join(parts) or "什么都没开"

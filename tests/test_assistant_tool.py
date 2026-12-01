@@ -1273,7 +1273,7 @@ def a_day(pc) -> dict:
               "actions": [{"tool": "exclusive_link", "args": {"what": "黑色贝雷帽", "prefix": ""}, "why": "她要链接"},
                           {"tool": "send_assets", "args": {"which": "huopan"}, "why": "她还没看过货盘"}],
               "ask_admin": "", "sure": "high"},
-        old=old_of(draft={"id": 32, "action": ""}))
+        old=old_of(draft={"id": 32, "action": "", "assets": "huopan"}))
     ids["asked"] = add_plan(pc, party=other, at=m + 240, state="asked")
     ids["failed"] = add_plan(pc, at=m + 300, state="failed", problem="模型这次没回答", old=old_of(manual=True))
     return {"m": m, **ids}
@@ -1310,7 +1310,7 @@ def test_plans_show_what_the_brain_would_have_done_today_newest_first(tool, pc, 
     assert blocks[2] == [f"#{day['link']} {hm(m + 180)} 「测试二号达人」 私聊",
                          "  她：能给我开个专属链接吗，就那顶黑色贝雷＝＝＝＝＝ 大脑的计划结束 ＝＝＝＝＝",
                          "  大脑：她要黑色贝雷帽的专属链接", "  会回：可以的老师，我这边申请一下",
-                         "  会做：专属链接（黑色贝雷帽）；发货盘", "  把握：高", "  现在的流程：草稿 #32（只回话）", "  对比：不一样"]
+                         "  会做：专属链接（黑色贝雷帽）；发货盘", "  把握：高", "  现在的流程：草稿 #32 带货盘", "  对比：不一样"]
     assert blocks[3] == [f"#{day['differs']} {hm(m + 120)} 「测试达人」 群", "  她：顺丰能快点吗，我下周三就要播了",
                          "  她那边：麻烦老师催一下仓库", "  她：" + LONG_LINE[:59] + "…",
                          "  大脑：她在催发货、想换顺丰，不是要新的样", "  会回：老师，我跟仓库说一下，今天尽量发出", "  不做别的",
@@ -1359,7 +1359,27 @@ def test_plans_options_differs_name_days_limit_and_json(tool, pc, capsys):
     differs = data["plans"][3]
     assert differs["who"] == "测试达人" and differs["where"] == "群" and differs["said"] == "不一样"
     assert differs["plan"]["ask_admin"] == "她的单能不能改顺丰" and differs["old"]["task_id"] == 8
+    assert "assets" not in differs["old"]["draft"] and data["plans"][2]["old"]["draft"]["assets"] == "huopan"
     assert "wxid_test_her" not in out and GROUP_CHAT not in out
+
+
+def test_plans_say_what_a_draft_sends_besides_words(tool):
+    """``old.draft.assets`` (the contract, amended 2026-12-01): 货盘 / 手卡 / 选款链接 / 文件 after 「带」, with a platform
+    action both; "" or no key (an older row) as before: the action alone or 「（只回话）」; a value it does not know is
+    not guessed."""
+    words = lambda draft: tool.plan_old_words(old_of(draft=draft))                         # noqa: E731
+    assert [words({"id": 7, "action": "", "assets": a}) for a in ("huopan", "handcards", "site_link", "files")] == [
+        "草稿 #7 带货盘", "草稿 #7 带手卡", "草稿 #7 带选款链接", "草稿 #7 带文件"]
+    assert words({"id": 7, "action": "jst.sample_order", "assets": "files"}) == "草稿 #7 带寄样单、带文件"
+    assert words({"id": 7, "action": "dy.channel_goods", "assets": "huopan"}) == "草稿 #7 带专属链接、带货盘"
+    for draft, said in (({"id": 7, "action": "", "assets": ""}, "草稿 #7（只回话）"), ({"id": 7, "action": ""}, "草稿 #7（只回话）"),
+                        ({"id": 7, "action": "jst.sample_order", "assets": ""}, "草稿 #7 带寄样单"),
+                        ({"id": 7, "action": "jst.sample_order"}, "草稿 #7 带寄样单"),
+                        ({"id": 7, "action": "", "assets": "video"}, "草稿 #7（只回话）"),
+                        ({"id": 7, "action": "", "assets": ["files"]}, "草稿 #7（只回话）")):
+        assert words(draft) == said, draft
+    old = old_of(task="sample_order", task_id=8, draft={"id": 9, "action": "", "assets": "handcards"}, account_find=True)
+    assert tool.plan_old_words(old) == "开了寄样任务 T8，草稿 #9 带手卡，问了她的平台号"
 
 
 def test_plans_rows_that_do_not_parse_are_said_never_a_traceback(tool, pc, capsys):
