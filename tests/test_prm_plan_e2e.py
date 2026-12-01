@@ -208,7 +208,7 @@ def test_the_whole_path_from_her_lines_to_the_owners_line(worker, model, fake_cl
         "· 它会回：「好的老师，这就给您建专属链接」",
         "· 它会做：专属链接（贝雷帽）",
         "· 要问你：她的抖音号还不知道，要先找吗",
-        "· 现在的流程：什么都没开",
+        "· 现在的流程：只起草了回复（草稿 #1）",
         "这条只是给你看，什么都没做"])]
     # nothing went to her, and everything else sent is the same conversation's with PRM_PLAN=off
     assert [c for c, _ in b.texts if c != ADMIN] == [] and b.files == []

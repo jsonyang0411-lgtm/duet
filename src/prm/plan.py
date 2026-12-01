@@ -124,6 +124,7 @@ NOW_DRAFT = "草稿 #{id} 带{what}"
 NOW_ACCOUNT = "问了她的平台号"
 NOW_MANUAL = "人工接管中，没起草"
 NOW_NOTHING = "什么都没开"
+NOW_REPLY = "只起草了回复（草稿 #{id}）"     # (a plain reply draft: no action, nothing attached)
 # A row's problem when no answer came (``_expire``, ``_answer``)
 NOBODY = "没有 worker 接（{minutes} 分钟）"
 TOO_LONG = "worker 做了 {minutes} 分钟还没答"
@@ -311,6 +312,8 @@ def now_text(old: dict) -> list:
         words = [DRAFT_ACTION_WORDS.get(str(draft.get("action") or ""), str(draft.get("action") or ""))]
         words.append(DRAFT_ASSET_WORDS.get(str(draft.get("assets") or ""), ""))
         said.append(NOW_DRAFT.format(id=draft.get("id"), what="和".join(w for w in words if w)))
+    elif draft:
+        said.append(NOW_REPLY.format(id=draft.get("id")))
     if old.get("account_find"):
         said.append(NOW_ACCOUNT)
     if old.get("manual") and not draft:

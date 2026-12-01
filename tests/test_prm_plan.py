@@ -688,7 +688,7 @@ def test_differs_when_she_only_pressed_for_a_faster_courier_and_the_task_opened(
             "（试运行）大脑看 小美 这几句：她催上次的样品快点发",
             "· 它会回：「好的老师，我这边催一下仓库」",
             "· 它不做别的",
-            f"· 现在的流程：开了寄样任务 T{task['id']}",
+            f"· 现在的流程：开了寄样任务 T{task['id']}、只起草了回复（草稿 #1）",
             "这条只是给你看，什么都没做"])]
     finally:
         stop(b)
@@ -708,7 +708,7 @@ def test_differs_when_the_plan_wants_an_exclusive_link_and_nothing_was_started(c
             "· 它会回：「好的老师，这就给您建专属链接，建好发您」",
             "· 它会做：专属链接（贝雷帽）",
             "· 要问你：她的抖音号还不知道，要问她吗",
-            "· 现在的流程：什么都没开",
+            "· 现在的流程：只起草了回复（草稿 #1）",
             "这条只是给你看，什么都没做"])]
         assert [c for c, _ in b.texts if c != ADMIN] == []
     finally:
