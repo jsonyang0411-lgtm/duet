@@ -314,6 +314,12 @@ HAND_SPLIT = "split"                        # a hand-made order's line: only par
 # ... the bot's own order only part of which went out: ``[out, of]`` in its ``applied`` while it is so (``_sample_answer``),
 # for the 合作单 page's 进度表 (``sample_out``, 2026-11-16); gone once the order is whole, signed for or deleted
 SAMPLE_PACKAGES = "packages"
+# 已出单号、还没发出（2026-11-28）：聚水潭在仓库打面单时就给包裹运单号，包裹真的出库才有发货时间（这个仓库一般 18:00 左右发，
+# 有时第二天，面单还可能撤掉）。有运单号、也有发货时间的包裹才算发出（或者聚水潭说已签收，``platforms.sample_ships``）：只打了
+# 面单的不填合作单、不起草发货通知、不算进「发了货还没给运单号」，进度表和「合作单 名字」写「已出单号、还没发出」。
+# ... the bot's own order's waybills only printed: ``[{carrier, waybill}]`` in its ``applied`` while it is so
+# (``_sample_answer``), for the 进度表 and 「合作单 名字」 (``sample_out``); gone once they left, signed for or deleted
+SAMPLE_LABELS = "labels"
 HAND_PROBLEMS = {
     "old_worker": "Mac 上的 worker 还是旧版本，查不了手动建的寄样单：在 Mac 上重启 worker（手动建的单发货了先不会提醒）",
     "unavailable": "查不了手动建的寄样单（{message}）：手动建的单发货了先不会提醒",
@@ -1226,7 +1232,8 @@ def event_out(ev: dict) -> dict:
     elif ev["kind"] == "sample_status" and detail.get("order"):
         status = str(detail.get("status") or "")
         name = (f"聚水潭寄样单 {detail['order']}：{platforms.SAMPLE_STATES.get(status, status)}"
-                + (f"（{detail['waybill']}）" if detail.get("waybill") else "")
+                + (f"（{detail['waybill']}）" if detail.get("waybill") else
+                   f"（{detail['label']} {platforms.LABEL_WORDS}）" if detail.get("label") else "")   # (2026-11-28)
                 + (f"，原因：{detail['reason']}" if detail.get("reason") else ""))
     elif ev["kind"] == "platform_result" and detail.get("return_order_no"):
         # 退样单 (jst.return_order): its number and status are the result an operator looks for
@@ -1684,13 +1691,26 @@ def sample_items(store: PrmStore, deal_id: int) -> Optional[dict]:
     return None
 
 
+def labels_text(labels) -> str:
+    """「中通 ZT…、顺丰 SF… 已出单号、还没发出」 (2026-11-28): a sample order's waybills only printed (``platforms.
+    sample_ships``'s ``labels``)."""
+    return "、".join(f"{s.get('carrier') or '快递'} {s.get('waybill')}" for s in labels) + f" {platforms.LABEL_WORDS}"
+
+
+def rest_text(labels) -> str:
+    """What a note of an order sent in part says of its other packages: none has a waybill, or some only printed."""
+    return f"另外的还没发出（{labels_text(labels)}）" if labels else "另外的还没有运单号"
+
+
 def sample_out(row: Optional[dict]) -> Optional[dict]:
     """Her newest sample order the bot keeps (a ``sample_orders`` row: one the bot made and saw verified in 聚水潭, kept
     while PRM_SAMPLE_SYNC_MIN is on) as the 合作单 page's 进度表 shows it (2026-11-16, display only): its number, 聚水潭's
     status and its words (``platforms.SAMPLE_STATES``), the courier and waybill the sync read, when it was made, sent and
     signed for, and while only part of it went out how many packages of how many (``packages`` {out, of}: the order's
-    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  None without one; an order made by hand is never here
-    (its waybill goes into the deal's shipment)."""
+    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  Nothing of it left yet and a label printed
+    (2026-11-28, ``applied`` SAMPLE_LABELS): its words are 「已出单号、还没发出」 (``platforms.LABEL_WORDS``), the courier
+    and waybill the label's, ``label`` True (the page shows the words and the waybill as they come).  None without
+    one; an order made by hand is never here (its waybill goes into the deal's shipment)."""
     if row is None:
         return None
     out = {"order": row["order_no"], "status": row["status"],
@@ -1701,6 +1721,11 @@ def sample_out(row: Optional[dict]) -> Optional[dict]:
     if (isinstance(split, list) and len(split) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in split)
             and 0 < split[0] < split[1]):
         out["packages"] = {"out": split[0], "of": split[1]}
+    labels = (row.get("applied") or {}).get(SAMPLE_LABELS)
+    label = next((x for x in labels if isinstance(x, dict) and x.get("waybill")), None) if isinstance(labels, list) else None
+    if label is not None and not row["waybill"] and row["status"] not in ("SIGNED", "DELETED"):
+        out.update(status_label=platforms.LABEL_WORDS, carrier=str(label.get("carrier") or ""),
+                   waybill=str(label["waybill"]), label=True)
     return out
 
 
@@ -9829,16 +9854,18 @@ class PrmService:
         HAND_WAYBILL_WAIT_SEC from its send time (the shipping notice needs one); when the waybill comes after all, it
         is acted on then (a line seen to already comes back with the waybill).  Only part of it went out
         (``platforms.sample_split``): nothing yet, a line after PRM_SAMPLE_WAYBILL_DAYS (``_hand_split``); acted on
-        once the rest has waybills too (or 聚水潭 says it is signed for)."""
+        once the rest left too (or 聚水潭 says it is signed for).  A waybill counts once its package left (2026-11-28,
+        ``platforms.sample_ships``: a waybill and a send time): an order with its labels only printed (「已出单号、还没
+        发出」) waits like one not sent, whatever 聚水潭's status, and is never 「发了货没给运单号」."""
         if self._store.sample_order(number) is not None:
             return                                     # the bot's own order: its sync has it
         applied = info.get("applied_at")
         if applied is not None and now - float(applied) > SAMPLE_GIVE_UP_DAYS * 86400:
             return
         daren = info.get("daren") or {}
-        ships = info.get("ships") or []
+        ships, labels = platforms.sample_ships(info)   # (``ships``: the ones that left)
         ship = ships[0] if ships else None
-        shipped = ship is not None or info.get("status") in ("SENT", "SIGNED")
+        shipped = ship is not None or (not labels and info.get("status") in ("SENT", "SIGNED"))
         split = platforms.sample_split(info)
         row = self._store.hand_sample(number)
         if row is None:
@@ -9872,7 +9899,7 @@ class PrmService:
             logger.info("PRM: hand-made sample order %s sent without a waybill: the 待审批 page says so", number)
             return
         if split is not None:
-            self._hand_split(number, row, ships, split, fields, now)
+            self._hand_split(number, row, ships, split, fields, now, labels)
             return
         fields.update(carrier=ship["carrier"], waybill=ship["waybill"],
                       sent_at=ship.get("sent_at") or info.get("sent_at") or row["sent_at"] or now)
@@ -9887,11 +9914,13 @@ class PrmService:
         if state == "filled" and info.get("status") == "SIGNED":
             self._hand_signed(number, self._store.hand_sample(number) or {}, info, now)   # signed at first sight
 
-    def _hand_split(self, number: str, row: dict, ships: list, split: tuple, fields: dict, now: float) -> None:
-        """A hand-made order only part of which went out (``platforms.sample_split``, ``(out, of)``): nothing goes
-        into her deal and no line is shown yet; when the first package went is kept (``sent_at``: its time in
-        聚水潭, else now); PRM_SAMPLE_WAYBILL_DAYS after it a 「待审批」 line (``HAND_SPLIT``, the first waybill, ``why``
-        says how many went and to look in 聚水潭) until 「知道了」; the rest going out later still acts on it."""
+    def _hand_split(self, number: str, row: dict, ships: list, split: tuple, fields: dict, now: float,
+                    labels: tuple = ()) -> None:
+        """A hand-made order only part of which went out (``platforms.sample_split``, ``(out, of)``; ``ships``: the
+        waybills that left, ``labels``: the ones only printed, 2026-11-28): nothing goes into her deal and no line is
+        shown yet; when the first package went is kept (``sent_at``: its time in 聚水潭, else now);
+        PRM_SAMPLE_WAYBILL_DAYS after it a 「待审批」 line (``HAND_SPLIT``, the first waybill, ``why`` says how many went
+        and to look in 聚水潭) until 「知道了」; the rest going out later still acts on it."""
         out, of = split
         went = row["sent_at"] or ships[0].get("sent_at") or now
         if now - float(went) < self._waybill_days * 86400:
@@ -9899,7 +9928,7 @@ class PrmService:
                 self._store.update_hand_sample(number, now, sent_at=went, **fields)
             return
         bills = "、".join(f"{s['carrier'] or '快递'} {s['waybill']}" for s in ships)
-        why = (f"拆成了 {of} 个包裹，{int((now - float(went)) // 86400)} 天了只发出 {out} 个（{bills}），另外的还没有运单号："
+        why = (f"拆成了 {of} 个包裹，{int((now - float(went)) // 86400)} 天了只发出 {out} 个（{bills}），{rest_text(labels)}："
                "请到聚水潭寄样管理看一下；要先给达人发货通知，就在她的合作单上填运单号")
         if row["state"] == HAND_SPLIT and row["why"] == why and fields.get("status") == row["status"]:
             return                                     # nothing new to say (the line keeps its place)
@@ -9998,7 +10027,9 @@ class PrmService:
         - a waybill the deal has none of since the order was made is filled in the console's way (``deal_action``
           ``shipment``, actor system): 已寄出 and a shipping notice from the template that always waits for a person
           (none when 聚水潭 says it is signed for already); a waybill an operator typed that is not 聚水潭's is kept,
-          the deal says so;
+          the deal says so.  Only a package that left counts (2026-11-28, ``platforms.sample_ships``: a waybill and a
+          send time, or signed for): a label only printed (``SAMPLE_LABELS``) is shown, never filled in, and an order
+          with one left and one only printed waits like one sent in part;
         - 已签收 marks the deal 已签收 the console's way (``shipment_status``; ``stage`` when the deal has no
           shipment of this order): the 专属佣金 chain starts, a step owed while a person has the deal or the creator
           is off the list, as ever;
@@ -10020,27 +10051,33 @@ class PrmService:
         applied = dict(row["applied"])
         before, rank = SAMPLE_RANK.get(row["status"], 0), SAMPLE_RANK.get(info["status"], 0)
         status = info["status"] if info["status"] and rank >= before else row["status"]
-        ships = info["ships"]
-        ship = ships[0] if ships else None
+        # the packages that left (2026-11-28: a waybill and a send time, or signed for) and the labels only printed
+        out, labels = platforms.sample_ships({**info, "status": status})
+        ship = out[0] if out else None
         split = platforms.sample_split({**info, "status": status})     # only part of it went out: wait for the rest
         # (the 合作单 page's 进度表, 2026-11-16: how many of its packages went out while only part did; shown, not acted on)
         if split is not None:
             applied[SAMPLE_PACKAGES] = list(split)
         else:
             applied.pop(SAMPLE_PACKAGES, None)
+        if labels and status != "DELETED":             # (进度表: 已出单号、还没发出, shown, never a shipping notice)
+            applied[SAMPLE_LABELS] = [{"carrier": s["carrier"], "waybill": s["waybill"]} for s in labels]
+        else:
+            applied.pop(SAMPLE_LABELS, None)
         made = float(row["made_at"])
         fields = {"status": status, "checked_at": now, "misses": 0, "reason": info["reason"]}
         if ship:
             fields.update(carrier=ship["carrier"], waybill=ship["waybill"])
             if row["waybill"] != ship["waybill"] or row["sent_at"] is None:
-                fields["sent_at"] = ship["sent_at"] or info["sent_at"] or now
-        elif row["sent_at"] is None and (info["sent_at"] or status == "SENT"):
+                fields["sent_at"] = ship.get("sent_at") or info["sent_at"] or now
+        elif not labels and row["sent_at"] is None and (info["sent_at"] or status == "SENT"):
             fields["sent_at"] = info["sent_at"] or now     # sent without a waybill (SAMPLE_ASK): 聚水潭's own time
         if status == "SIGNED":
             fields["signed_at"] = info["signed_at"] or row["signed_at"] or now
         if info["status"] and rank > before:
             self._store.add_event(deal["id"], row["party_id"], "sample_status", {
-                "order": number, "status": info["status"], **({"waybill": ship["waybill"]} if ship else {}),
+                "order": number, "status": info["status"],
+                **({"waybill": ship["waybill"]} if ship else {"label": labels[0]["waybill"]} if labels else {}),
                 **({"reason": info["reason"]} if info["reason"] else {})}, actor="system", now=now)
         newest = self._chain_order(deal["id"])
         latest = newest is not None and newest["id"] == row["packet_id"]
@@ -10070,16 +10107,16 @@ class PrmService:
                 notes.append(f"聚水潭寄样单 {number} 有了运单号 {ship['carrier'] or '快递'} {ship['waybill']}，但它不是这张合作单"
                              "最新的寄样单，系统没有填进合作单")
             elif deal["stage"] in deals.BEFORE_DELIVERY and split is not None:
-                notes.append(self._split_note(number, ships, split, applied, now))
+                notes.append(self._split_note(number, out, split, applied, now, labels))
             elif deal["stage"] in deals.BEFORE_DELIVERY:
-                filled = self._sample_shipment(deal, number, ships, signed=status == "SIGNED")
+                filled = self._sample_shipment(deal, number, out, signed=status == "SIGNED")
                 if filled is not None:
                     applied.update(waybill=ship["waybill"], shipment=filled["id"])
                     applied.pop("split_since", None)
                     deal = self._store.deal(deal["id"]) or deal
-            if len(ships) > 1:
-                notes.append(f"聚水潭寄样单 {number} 有 {len(ships)} 个运单号（"
-                             + "、".join(f"{s['carrier']} {s['waybill']}".strip() for s in ships)
+            if len(out) > 1 and split is None:
+                notes.append(f"聚水潭寄样单 {number} 有 {len(out)} 个运单号（"
+                             + "、".join(f"{s['carrier']} {s['waybill']}".strip() for s in out)
                              + f"），合作单上记的是 {ship['waybill']}")
         ask = ""
         if status == "SIGNED":
@@ -10096,22 +10133,28 @@ class PrmService:
                     self._signed_seen(number, deal, int(row["party_id"]), fields["signed_at"], hand=False, now=now,
                                       skip=_moved_on(deal))
         elif latest and deal["stage"] in deals.BEFORE_DELIVERY:
-            late, ask = self._sample_late(number, status, ship, row, deal, made, fields, now)
+            late, ask = self._sample_late(number, status, ship, row, deal, made, fields, now, labels)
             notes += late
         self._store.update_sample_order(number, now, applied=applied, **fields)
         self._store.set_notice(deal["id"], f"sample:{number}", "；".join(notes), now)
         self._store.set_notice(deal["id"], f"{SAMPLE_ASK}{number}", ask, now)
 
     def _sample_late(self, number: str, status: str, ship, row: dict, deal: dict, made: float, fields: dict,
-                     now: float) -> tuple:
+                     now: float, labels: tuple = ()) -> tuple:
         """The deal's reminders for an order not signed for, and its ask for the waybill: ``(notes, ask)``.  Not sent
-        (no waybill, none typed in either) PRM_SAMPLE_WAYBILL_DAYS after it was made; sent in 聚水潭 without a waybill
-        and none typed in: ``ask`` (``SAMPLE_ASK``); sent PRM_SAMPLE_SIGN_DAYS ago (聚水潭's time when it gave no
-        waybill) and not signed for."""
+        (no waybill, none typed in either) PRM_SAMPLE_WAYBILL_DAYS after it was made; its labels only printed then
+        (``labels``, 2026-11-28: 「已出单号、还没发出」) say so, never the ask; sent in 聚水潭 without a waybill and none
+        typed in: ``ask`` (``SAMPLE_ASK``); sent PRM_SAMPLE_SIGN_DAYS ago (when its package left; 聚水潭's time of the
+        order when it gave no waybill) and not signed for."""
         typed = self._sample_shipment_of(deal["id"], made)
         went = fields.get("sent_at") or row.get("sent_at")
         ask = ""
         if ship is None and typed is None:
+            if labels:                                 # the label printed, nothing left yet: not 「已发货没给运单号」
+                if now - made >= self._waybill_days * 86400:
+                    return [f"聚水潭寄样单 {number} 建好 {int((now - made) // 86400)} 天了：{labels_text(labels)}，"
+                            "请到聚水潭寄样管理看一下"], ""
+                return [], ""
             if not went:
                 if now - made >= self._waybill_days * 86400:
                     state = platforms.SAMPLE_STATES.get(status, status or "状态不明")
@@ -10127,12 +10170,12 @@ class PrmService:
             return [f"聚水潭寄样单 {number} 发货 {int((now - sent) // 86400)} 天了还没签收（{which}）：请查一下物流"], ask
         return [], ask
 
-    def _split_note(self, number: str, ships: list, split: tuple, applied: dict, now: float) -> str:
-        """What the deal says of an order only part of which went out (``platforms.sample_split``, ``(out, of)``):
-        nothing goes into the deal and no shipping notice is drafted until every package has a waybill; when the
-        first was seen so is kept in the order's ``applied`` (``split_since``, so a restart keeps the count); from
-        PRM_SAMPLE_WAYBILL_DAYS after it the note asks for a look in 聚水潭 (a waybill typed on the deal still sends a
-        notice the console's way)."""
+    def _split_note(self, number: str, ships: list, split: tuple, applied: dict, now: float, labels: tuple = ()) -> str:
+        """What the deal says of an order only part of which went out (``platforms.sample_split``, ``(out, of)``;
+        ``ships``: the waybills that left, ``labels``: the ones only printed, 2026-11-28): nothing goes into the deal
+        and no shipping notice is drafted until every package left; when the first was seen so is kept in the order's
+        ``applied`` (``split_since``, so a restart keeps the count); from PRM_SAMPLE_WAYBILL_DAYS after it the note
+        asks for a look in 聚水潭 (a waybill typed on the deal still sends a notice the console's way)."""
         out, of = split
         since = _float(applied.get("split_since"))
         if since is None:
@@ -10140,8 +10183,10 @@ class PrmService:
         bills = "、".join(f"{s['carrier'] or '快递'} {s['waybill']}" for s in ships)
         if now - since >= self._waybill_days * 86400:
             return (f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，{int((now - since) // 86400)} 天了只发出 {out} 个（{bills}），"
-                    "另外的还没有运单号：请到聚水潭寄样管理看一下；要先给达人发货通知，就在合作单上填运单号")
-        return f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，先发了 {out} 个（{bills}）：等全部发出，系统再给达人发货通知"
+                    f"{rest_text(labels)}：请到聚水潭寄样管理看一下；要先给达人发货通知，就在合作单上填运单号")
+        printed = f"，{labels_text(labels)}" if labels else ""
+        return (f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，先发了 {out} 个（{bills}）{printed}："
+                "等全部发出，系统再给达人发货通知")
 
     def _sample_shipment_of(self, deal_id: int, made: float) -> Optional[dict]:
         """The deal's newest shipment since the order was made (one of an earlier order is not this one's)."""

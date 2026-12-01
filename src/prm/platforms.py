@@ -5862,8 +5862,18 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
 # (`jst samples --mine`, the CLI keeps the rows whose 跟进人 is this account and prints no uid and no staff names)
 # made by hand (with the CLI, or in the page), the ones it did not ask about: of those also when one was made and
 # her platform, account (抖音号 / 小红书号) and nickname, for the bot to know whose order it is.
+# When a package is out (2026-11-28): 聚水潭 gives an ERP order (a package) its waybill (``logisticsNo``) when the
+# warehouse PRINTS the label, and its ``sendTime`` when the package really leaves, often hours later (this warehouse
+# ships around 18:00, sometimes the next day; a printed label can even be withdrawn, seen 2026-11-11).  A package
+# counts as out only with a waybill AND a send time, or when 聚水潭 says the order is signed for (``sample_ships``); a
+# waybill without a send time is 「已出单号、还没发出」 (``LABEL_WORDS``): shown so, never a shipping notice.  Every worker
+# answer since the first one (2026-10-29) gives each waybill's ``sent_at`` (null: no send time), so an older worker's
+# answer is read the same way; only its count of such packages (``labelled``) is missing (``sample_split`` counts its
+# waybills only printed instead).  A ship without ``sent_at`` at all (no worker of ours sends one: nothing that read
+# the send times) keeps the rule before it: its waybill counts as out (``ship_out``).
 
 SAMPLE_STATES = {"INIT": "待审核", "WAITING_SEND": "待发货", "SENT": "已发货", "SIGNED": "已签收", "DELETED": "已删除"}
+LABEL_WORDS = "已出单号、还没发出"   # a waybill 聚水潭 gives no send time yet: the label printed, the package not left
 # Why a sample-status job stopped (``stopped.verdict``): the CLI's exit (77 / 76 / 79, 2), a CLI that is not
 # there, the CLI lock not to be had, the job cancelled while it waited, anything else.
 SAMPLE_STOPS = ("login", "wall", "wrong_account", "invalid", "unavailable", "busy", "cancelled", "error")
@@ -5930,51 +5940,87 @@ def _carrier(value) -> str:
 
 def sample_info(row) -> Optional[dict]:
     """What the bot needs of one row of `jst samples` (the CLI's projectSample): ``{"order_no", "status", "ships":
-    [{"carrier", "waybill", "sent_at"}], "packages", "unshipped", "sent_at", "signed_at", "reason"}``, the waybills
-    that look like one, each once, the earliest sent first; ``packages``: how many ERP orders (packages) the order
-    went to the warehouse as, ``unshipped``: how many of them have no waybill yet (2026-11-06: the warehouse sends
-    what is in stock first, the shipping notice waits for every package: ``sample_split``); None for a row without
-    an order number.  The creator, the products and the shop of the row are left out."""
+    [{"carrier", "waybill", "sent_at"}], "packages", "unshipped", "labelled", "sent_at", "signed_at", "reason"}``, the
+    waybills that look like one, each once (when the first of its packages left: ``sent_at``, None while only its
+    label is printed), the earliest sent first and the labels only printed last; ``packages``: how many ERP orders
+    (packages) the order went to the warehouse as, ``unshipped``: how many of them have no waybill yet (2026-11-06:
+    the warehouse sends what is in stock first, the shipping notice waits for every package: ``sample_split``),
+    ``labelled``: how many have a waybill and no send time (2026-11-28: the label printed, the package not left,
+    ``LABEL_WORDS``); None for a row without an order number.  The creator, the products and the shop of the row are
+    left out."""
     if not isinstance(row, dict):
         return None
     number = str(row.get("orderNo") or "").strip()
     if not _ORDER_NO.match(number):
         return None
     status = str(row.get("status") or "").strip().upper()
-    ships, seen, packages, unshipped = [], set(), 0, 0
+    by_bill: dict = {}           # a waybill -> its ship (its first package's courier, the earliest send time of them)
+    bills = []                   # each package's waybill ("" without one)
     for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
         if not isinstance(erp, dict):
             continue
-        packages += 1
         waybill = str(erp.get("logisticsNo") or "").strip()
         if not _WAYBILL.match(waybill):
-            unshipped += 1
+            bills.append("")
             continue
-        if waybill in seen:
-            continue
-        seen.add(waybill)
-        ships.append({"carrier": _carrier(erp.get("logisticsCompany")), "waybill": waybill,
-                      "sent_at": jst_time(erp.get("sendTime"))})
-    ships.sort(key=lambda s: (s["sent_at"] is None, s["sent_at"] or 0))
+        bills.append(waybill)
+        sent = jst_time(erp.get("sendTime"))
+        ship = by_bill.get(waybill)
+        if ship is None:
+            by_bill[waybill] = {"carrier": _carrier(erp.get("logisticsCompany")), "waybill": waybill, "sent_at": sent}
+        elif sent is not None and (ship["sent_at"] is None or sent < ship["sent_at"]):
+            ship["sent_at"] = sent              # two packages under one waybill: it left when the first of them did
+    ships = sorted(by_bill.values(), key=lambda s: (s["sent_at"] is None, s["sent_at"] or 0))
+    packages = min(len(bills), SAMPLE_PACKAGES_MAX)
+    unshipped = min(bills.count(""), SAMPLE_PACKAGES_MAX)
+    labelled = sum(1 for b in bills if b and by_bill[b]["sent_at"] is None)
     return {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
-            "ships": ships[:MAX_SAMPLE_SHIPS], "packages": min(packages, SAMPLE_PACKAGES_MAX),
-            "unshipped": min(unshipped, SAMPLE_PACKAGES_MAX), "sent_at": jst_time(row.get("sendTime")),
+            "ships": ships[:MAX_SAMPLE_SHIPS], "packages": packages, "unshipped": unshipped,
+            "labelled": min(labelled, packages - unshipped), "sent_at": jst_time(row.get("sendTime")),
             "signed_at": jst_time(row.get("signTime")),
             "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
 
 
+def ship_out(ship) -> bool:
+    """Did this package (one waybill of a sample order) leave the warehouse: 聚水潭 gave it a send time (``sent_at``;
+    None: only its label is printed, 「已出单号、还没发出」, 2026-11-28).  A ship without ``sent_at`` at all (no worker
+    of ours sends one: nothing that read the send times) keeps the rule before it: its waybill counts as out."""
+    return isinstance(ship, dict) and ("sent_at" not in ship or ship["sent_at"] is not None)
+
+
+def sample_ships(info) -> tuple:
+    """``(out, labels)`` of a sample order (``sample_info``, ``check_sample_result``): its waybills whose package left
+    (``ship_out``; every one when 聚水潭 says the order is signed for) and the ones only printed (2026-11-28,
+    ``LABEL_WORDS``: never a shipping notice), each in the order given (the earliest sent first)."""
+    if not isinstance(info, dict) or not isinstance(info.get("ships"), list):
+        return [], []
+    ships = [s for s in info["ships"] if isinstance(s, dict) and s.get("waybill")]
+    if info.get("status") == "SIGNED":
+        return ships, []
+    return [s for s in ships if ship_out(s)], [s for s in ships if not ship_out(s)]
+
+
 def sample_split(info) -> Optional[tuple]:
-    """``(out, of)`` when only part of a sample order went out: the warehouse sent it as ``of`` packages (ERP orders)
-    and ``out`` of them have a waybill, the others none yet (``check_sample_result``'s ``packages`` /
-    ``unshipped``); None when it is whole: every package has a waybill, none has, 聚水潭 says it is signed for (or
-    deleted), or an old worker's answer says nothing of packages.  The creator's shipping notice waits for every
-    package (2026-11-06, the user: 「等发货单全了再说」)."""
-    if not isinstance(info, dict) or not info.get("ships") or info.get("status") in ("SIGNED", "DELETED"):
+    """``(out, of)`` when only part of a sample order went out: of the ``of`` packages (ERP orders) the warehouse sent it
+    as, ``out`` left (a waybill and a send time: ``sample_ships``), the others have no waybill or only a label printed
+    yet (``check_sample_result``'s ``packages`` / ``unshipped`` / ``labelled``; an answer without ``labelled``, from a
+    worker before 2026-11-28: its waybills only printed, each once; one without the counts, from a worker before
+    2026-11-06: its waybills alone); None when it is whole (every package left), when none left yet, or when 聚水潭
+    says it is signed for (or deleted).  The creator's shipping notice waits for every package (2026-11-06, the
+    user: 「等发货单全了再说」)."""
+    if not isinstance(info, dict) or info.get("status") in ("SIGNED", "DELETED"):
         return None
-    packages, unshipped = info.get("packages"), info.get("unshipped")
-    if not (_is_count(packages) and _is_count(unshipped) and 0 < unshipped < packages):
+    out, labels = sample_ships(info)
+    if not out:
         return None
-    return packages - unshipped, packages
+    packages, unshipped, labelled = info.get("packages"), info.get("unshipped"), info.get("labelled")
+    if _is_count(packages) and _is_count(unshipped):
+        rest = max(unshipped + (labelled if _is_count(labelled) else len(labels)), len(labels))
+        if 0 < rest < packages:
+            return packages - rest, packages
+        if rest == 0:
+            return None                         # every package left
+    return (len(out), len(out) + len(labels)) if labels else None
 
 
 def _is_count(value) -> bool:
@@ -6128,9 +6174,10 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
 def check_sample_result(value, asked=None) -> dict:
     """The Mac's answer to a sample-status job, checked and cut to what the bot uses (``ActionError`` when it is
     none): only order numbers it asked about (``asked``), statuses as words, waybills as deals.py takes them, each
-    once, times as numbers, reasons short, ``packages`` / ``unshipped`` as counts (None both, from an old worker or
-    when they make no sense: the order is taken whole, ``sample_split``); ``stopped`` with a known verdict (else
-    ``error``)."""
+    once, times as numbers (a ship's ``sent_at`` kept only when the answer gave one, null too: ``ship_out``), reasons
+    short, ``packages`` / ``unshipped`` / ``labelled`` as counts (None all three, from an old worker or when they make
+    no sense: the order is taken by its waybills alone, ``sample_split``; ``labelled`` None alone, from a worker before
+    2026-11-28: its waybills only printed are counted instead); ``stopped`` with a known verdict (else ``error``)."""
     if not isinstance(value, dict) or value.get("op") != "sample_status":
         raise _err("bad_result", "寄样单状态的结果格式不对")
     wanted = None if asked is None else {str(n) for n in asked}
@@ -6149,12 +6196,17 @@ def check_sample_result(value, asked=None) -> dict:
             waybill = str(ship.get("waybill") or "").strip() if isinstance(ship, dict) else ""
             if not _WAYBILL.match(waybill) or any(s["waybill"] == waybill for s in ships):
                 continue
-            ships.append({"carrier": _carrier(ship.get("carrier")), "waybill": waybill, "sent_at": when(ship.get("sent_at"))})
-        packages, unshipped = info.get("packages"), info.get("unshipped")
+            kept = {"carrier": _carrier(ship.get("carrier")), "waybill": waybill}
+            if "sent_at" in ship:                      # (2026-11-28: None = only its label printed, ``ship_out``)
+                kept["sent_at"] = when(ship.get("sent_at"))
+            ships.append(kept)
+        packages, unshipped, labelled = info.get("packages"), info.get("unshipped"), info.get("labelled")
         if not (_is_count(packages) and _is_count(unshipped) and unshipped <= packages):
-            packages = unshipped = None                # an old worker (or nonsense): the order is taken whole
+            packages = unshipped = labelled = None     # an old worker (or nonsense): the order goes by its waybills
+        elif not (_is_count(labelled) and unshipped + labelled <= packages):
+            labelled = None                            # (a worker from before 2026-11-28: ``sample_split`` counts)
         return {"status": status if _SAMPLE_STATUS.match(status) else "", "ships": ships[:MAX_SAMPLE_SHIPS],
-                "packages": packages, "unshipped": unshipped,
+                "packages": packages, "unshipped": unshipped, "labelled": labelled,
                 "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
                 "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
 

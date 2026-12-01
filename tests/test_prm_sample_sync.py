@@ -1,6 +1,7 @@
 """聚水潭寄样单状态自动同步（PRM_SAMPLE_SYNC_MIN，src/prm/service.py）：机器人定时把核验成功、还没签收、没被删的
 寄样单攒成一个任务交给 Mac（不跑模型，Mac 端见 tests/test_prm_platform_worker.py），答复按控制台的路改合作单：
-有了运单号照「填运单号」填上、发货通知一律等人审；已签收照「标已签收」标上、开专属佣金的链条照常（人工接管、停用
+有了运单号照「填运单号」填上、发货通知一律等人审（2026-11-28 起包裹发出了才算：有运单号、聚水潭也给了发货时间，这里的
+包裹默认是 LEFT 发出的；只打了面单的在 tests/test_prm_sample_labels.py）；已签收照「标已签收」标上、开专属佣金的链条照常（人工接管、停用
 时欠着）；删除、驳回、运单号对不上、太久没运单号 / 没签收、聚水潭登录失效都写进合作单的提醒；状态只往前走，
 同一个变化只处理一次，重启也一样。Mac 交回来的是 ``platforms.sample_result`` 的形状。"""
 
@@ -25,6 +26,9 @@ HOUR, DAY = 3600, 86400
 ORDER2 = "YP2610260000002"
 WAYBILL = "SF1234567890"
 EPOCH = 1_790_000_000.0     # 2026-09-21: the tests' clock starts near 0, and 聚水潭's times before 2001 are dropped
+# When the tests' packages left the warehouse unless they say (2026-11-28: a package counts as out only once 聚水潭 gives
+# it a send time; a real date, as the near-0 clock's times would be dropped)
+LEFT = EPOCH
 
 
 @pytest.fixture
@@ -98,9 +102,15 @@ def next_round(b, clock, advance=HOUR + 1):
     return new[0] if new else None
 
 
-def info(status="WAITING_SEND", waybill=None, carrier="顺丰速运", sent=None, signed=None, reason="", more=()):
-    ships = ([{"carrier": carrier, "waybill": waybill, "sent_at": sent}] if waybill else []) + [
-        {"carrier": c, "waybill": w, "sent_at": None} for c, w in more]
+def info(status="WAITING_SEND", waybill=None, carrier="顺丰速运", sent=None, signed=None, reason="", more=(),
+         label=False):
+    """One order as the Mac answers it (``sent``: 聚水潭's send time of the order and of ``waybill``'s package).  A
+    package with a waybill left at ``sent``, or at LEFT when it is not said (2026-11-28: only a package 聚水潭 gives a
+    send time counts as out); ``label``: only its label printed (no send time: 「已出单号、还没发出」).  ``more``: the
+    other packages, ``(carrier, waybill)`` left at LEFT, or ``(carrier, waybill, None)`` only printed."""
+    ships = ([{"carrier": carrier, "waybill": waybill, "sent_at": None if label else LEFT if sent is None else sent}]
+             if waybill else []) + [{"carrier": m[0], "waybill": m[1], "sent_at": m[2] if len(m) > 2 else LEFT}
+                                    for m in more]
     return {"status": status, "ships": ships, "sent_at": sent, "signed_at": signed, "reason": reason}
 
 
@@ -183,6 +193,7 @@ def test_a_deal_marked_signed_by_hand_before_the_first_round_is_not_asked_about(
 # ── a waybill ─────────────────────────────────────────────────────────────
 
 def test_a_waybill_is_filled_like_the_console_and_its_shipping_notice_always_waits_for_a_person(bot, clock):
+    clock.now = EPOCH                       # (the package left 10 minutes before the round: 聚水潭's time, a real date)
     bot.prm.store.set_gate("shipping_notice", "auto", clock.now)               # even a kind that goes out on its own
     order = made(bot, clock)
     round_says(bot, clock, (JST_ORDER, info("SENT", WAYBILL, sent=clock.now - 600)))
@@ -231,6 +242,7 @@ def test_a_waybill_jushuitan_changed_after_the_sync_filled_one_is_filled_again(b
 
 
 def test_several_waybills_fill_the_first_and_name_the_others(bot, clock):
+    clock.now = EPOCH                       # (聚水潭's send times count only as real dates)
     order = made(bot, clock)
     round_says(bot, clock, (JST_ORDER, info("SENT", WAYBILL, sent=clock.now, more=[("中通", "ZT0000000002")])))
     assert bot.prm.store.latest_shipment(order["deal_id"])["waybill"] == WAYBILL
@@ -383,6 +395,7 @@ def test_an_order_jushuitan_does_not_find_twice_is_said(bot, clock):
 # ── reminders ─────────────────────────────────────────────────────────────
 
 def test_no_waybill_days_after_the_order_and_no_signature_days_after_sending_are_said(bot, clock):
+    clock.now = EPOCH                       # (the signature's days count from when the package left: a real date)
     order = made(bot, clock)
     round_says(bot, clock, (JST_ORDER, info("WAITING_SEND")))
     assert "还没发货" not in attention(bot, order)
