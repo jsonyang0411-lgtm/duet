@@ -1054,6 +1054,28 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_task_words": "maybe"})
         self.assertIn("PRM_TASK_WORDS must be off or on", str(ctx.exception))
 
+    def test_plan_is_off_by_default_takes_shadow_and_refuses_on_with_its_sentence(self):
+        """PRM_PLAN (大脑试运行, 2026-12-01): off by default, shadow the trial; on is not built: refused with the
+        trial's sentence word for word; anything else refused too (tests/test_prm_plan.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_plan, "off")
+        for env, want in (({}, "off"), ({"PRM_PLAN": "shadow"}, "shadow"), ({"PRM_PLAN": "Shadow"}, "shadow"),
+                          ({"PRM_PLAN": "0"}, "off"), ({"PRM_PLAN": ""}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_plan, want, env)
+        with patch.dict(os.environ, {"PRM_PLAN": "on"}, clear=True), self.assertRaises(RuntimeError) as ctx:
+            load_config()                                  # (a .env saying on: the bot does not start)
+        self.assertIn("PRM_PLAN 这一版只有 off 和 shadow（试运行）", str(ctx.exception))
+        _validate_config({"prm_plan": "off"})
+        _validate_config({"prm_plan": "shadow"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_plan": "on"})
+        self.assertIn("  - PRM_PLAN 这一版只有 off 和 shadow（试运行）\n", str(ctx.exception) + "\n")
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_plan": "maybe"})
+        self.assertIn("PRM_PLAN 这一版只有 off 和 shadow（试运行），got maybe", str(ctx.exception))
+
     def test_followup_daily_is_off_by_default_its_time_a_morning_one(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): off by default, the usual yes / no spellings, anything else
         refused; PRM_FOLLOWUP_DAILY_AT 09:30 by default (empty too), HH:MM from 05:00 to 11:59 only (a config object

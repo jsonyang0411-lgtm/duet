@@ -729,6 +729,15 @@ class BotConfig:
     # changes then go through the fixed answers' own path.  Ten minutes, another answer, a new preparation: out of date.
     # "off" (the default): such words get the help line as before.
     prm_task_words: str = "off"
+    # 大脑试运行 (src/prm/plan.py, 2026-12-01; the owner: 「我们没有一个大脑去控制我们做的这些工具」): "shadow": every burst of
+    # her lines (her side's while PRM_GROUP_HER_SIDE makes them hers, a boss's ask in a group the bot drafts in) is also
+    # sent, with what the bot knows of her deal (orders, the open 「做事」 task, drafts waiting, 专属佣金 / 专属链接, 口令,
+    # 退样单, what went to her, masked), to ONE deciding step on the worker (``plan``) that says what it would reply and do;
+    # the plan is only recorded (table ``plans``), compared ten minutes later with what the existing flows did, and where
+    # the two disagree one line goes to the admin's own chat (「（试运行）大脑看 …」, at most one a creator per 30 minutes
+    # and six an hour).  Nothing is ever started, sent to her or changed in the existing flows.  "on" is not built (the
+    # config refuses it).  "off" (the default): nothing of it.  Windows copilot only, never on the Mac's edge side.
+    prm_plan: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -1132,6 +1141,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_TASKS must be off, shadow or on, got {kwargs.get('prm_tasks')}")
     if kwargs.get("prm_task_words", "off") not in ("off", "on"):
         errors.append(f"PRM_TASK_WORDS must be off or on, got {kwargs.get('prm_task_words')}")
+    if kwargs.get("prm_plan", "off") not in ("off", "shadow"):
+        # (2026-12-01: 「on」 is not built; the trial's sentence, word for word, src/prm/plan.py ON_REFUSED)
+        errors.append("PRM_PLAN 这一版只有 off 和 shadow（试运行）" + (
+            "" if kwargs.get("prm_plan") == "on" else f"，got {kwargs.get('prm_plan')}"))
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1374,6 +1387,7 @@ def load_config() -> BotConfig:
         "prm_account_find": _parse_switch(os.getenv("PRM_ACCOUNT_FIND", "off")),
         "prm_tasks": _parse_tasks(os.getenv("PRM_TASKS", "off")),
         "prm_task_words": _parse_switch(os.getenv("PRM_TASK_WORDS", "off")),
+        "prm_plan": _parse_tasks(os.getenv("PRM_PLAN", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
