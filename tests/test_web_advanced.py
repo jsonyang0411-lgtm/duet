@@ -738,6 +738,37 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_SHIP_EACH_PACKAGE": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_SHIP_EACH_PACKAGE", "yes"), "on")
 
+    def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
+        """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,
+        Windows only, used with the copilot on; its time right after it (09:30, needs the switch); the help says what is
+        listed, how to answer, what the bot cannot see and that nothing goes to her by itself; a bad value is refused on
+        its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_FOLLOWUP_DAILY"), keys.index("PRM_SHIP_EACH_PACKAGE") + 1)
+        self.assertEqual(keys.index("PRM_FOLLOWUP_DAILY_AT"), keys.index("PRM_FOLLOWUP_DAILY") + 1)
+        field = prm["fields"][keys.index("PRM_FOLLOWUP_DAILY")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "每天早上发到样跟进名单"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("没说收到", "收到了没下文", "快到 45 天", "到 45 天", "跟进 1 3", "跟进 2 改 你的话", "跟进 2 不用",
+                     "看不到她开没开播", "不回就什么都不发", "管理员 wxid", "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        when = prm["fields"][keys.index("PRM_FOLLOWUP_DAILY_AT")]
+        self.assertEqual((when["type"], when["value"]), ("text", "09:30"))
+        self.assertEqual([r["key"] for r in when["requires"]], ["PRM_COPILOT", "PRM_FOLLOWUP_DAILY"])
+        self.assertEqual(adv.normalize("PRM_FOLLOWUP_DAILY_AT", ""), "09:30")
+        for key, bad in (("PRM_FOLLOWUP_DAILY", "maybe"), ("PRM_FOLLOWUP_DAILY_AT", "12:30"),
+                         ("PRM_FOLLOWUP_DAILY_AT", "4:00"), ("PRM_FOLLOWUP_DAILY_AT", "早上")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_FOLLOWUP_DAILY": "on", "PRM_FOLLOWUP_DAILY_AT": "08:00"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_FOLLOWUP_DAILY", "yes"), "on")
+
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
         default, used with the copilot on (the site's own switches are .env only: the help says it needs

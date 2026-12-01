@@ -157,6 +157,8 @@ from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
 from .owed_tell import OwedTell
+from . import followup_daily
+from .followup_daily import FollowupDaily
 from . import account_find
 from .account_find import AccountFind
 from . import tasks as task_stage
@@ -1002,6 +1004,7 @@ EVENT_NAMES = {
     "photo_confirm": "对过图了", "photo_unconfirm": "撤销「对过图了」",
     OUTDATED_EDIT: "过时的草稿照运营在微信里改的话发出",
     PREMISE_EVENT: "老板转来的聊天记录里记下她的平台号",
+    followup_daily.EVENT: followup_daily.EVENT_NAME,
 }
 # 三方群 (src/prm/three_party.py): the console's deal actions (「拉三方群」, 「先试一下」, 「建好了」, 「没建成」) and how the
 # deal's record names each step
@@ -2287,6 +2290,9 @@ class PrmService:
         # back (the bot's holding reply or ack, a draft that promises, a line by hand) with no real answer there
         # PRM_OWED_TELL_MIN minutes later: one line to the admin's chat (the sender thread), a second one later
         self.owed_tell = OwedTell(self, config, clock=clock)
+        # 到样跟进名单 (PRM_FOLLOWUP_DAILY, default off; src/prm/followup_daily.py): every morning one list in the admin's
+        # chat of the creators holding samples who went quiet, each with a line; 「跟进 1 3」 sends those (the sender thread)
+        self.followup_daily = FollowupDaily(self, config, clock=clock)
         # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
         # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
         # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
@@ -10600,6 +10606,7 @@ class PrmService:
         """One of ours made by hand, its waybill in her deal (``filled``: ``row``'s deal and party), signed for in 聚水潭:
         noted like the bot's own (``_signed_seen``), skipped when the deal is past the sample already (a person marked
         it, or moved it on).  The deal itself is never marked 已签收 (hand-made orders: as before)."""
+        self.followup_daily.hand_signed(number, row, info, now)   # (PRM_FOLLOWUP_DAILY: its signature kept there)
         if not self._signed_hello or not row.get("deal_id") or self._store.signed_hello(number) is not None:
             return
         deal = self._store.deal(int(row["deal_id"]))
@@ -11610,6 +11617,7 @@ class PrmService:
         self.sweep_deliveries()
         self.sweep_sample_status()
         self.sweep_signed_hellos()                     # PRM_SIGNED_HELLO: the 签收后问一句 owed (inside its hours)
+        self.followup_daily.sweep()                    # PRM_FOLLOWUP_DAILY: the morning's 到样跟进 list (once a day)
         self.sweep_buyin()
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
