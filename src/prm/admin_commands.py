@@ -31,6 +31,10 @@ answered in one short line, 「<她>：<what happened>」 or the refusal the act
   where what the bot starts itself goes and why (the sends' own decision, ``PrmService._reaching``: PRM_REACH_LAST_SPOKE
   may send it to the group where her side last spoke), a group of hers the scan linked that nobody confirmed (how to:
   「确认接群 <群名>」), what of hers waits in 「待审批」 or is being written, whether a 起草备注 is set;
+- 「建链接 <达人> [编码 / 货盘序号 …] [抖音|小红书]」 (2026-12-01, src/prm/link_cmd.py): her 专属佣金 and 专属链接 (抖音)
+  or her 口令 plan (小红书) asked for as the chain asks for a step (one draft job of the system lane: the worker previews
+  it, nothing is written before 「执行 N」); the products: the codes typed after her name, else her 起草备注's, else
+  her newest sample order the bot knows; something of hers under way: nothing new, the answer names it;
 - 「不用提醒 <达人>」 (2026-11-25; only while PRM_OWED_TELL is on too, src/prm/owed_tell.py: else it is no command and
   goes where it went before): the rounds of 说了「稍等」以后没下文时提醒 open for her deal are settled
   (``OwedTell.dismiss``), nothing else is changed or sent;
@@ -95,6 +99,7 @@ from ..relay.service import MAX_AGE_SEC
 from . import contact, deals, platforms
 from .result import MESSAGE_KINDS
 from .store import COPILOT, HUMAN, MODES, PENDING, SHIPMENT_STATES, STAGES
+from .link_cmd import readings as link_readings
 from .wechat_review import admin_problem
 
 logger = logging.getLogger(__name__)
@@ -117,8 +122,10 @@ HANDCARDS, HUOPAN, OPENING, SIGN, NOTE, TAKEOVER, BACK, STATUS = (
     "handcards", "huopan", "opening", "sign", "note", "takeover", "copilot", "status")
 SITE_LINK = "site_link"              # 「选款链接」: the deal action of src/prm/sample_site.py (its LINK)
 OWED_DONE = "owed_done"              # 「不用提醒」: 说了「稍等」以后没下文时提醒's rounds settled (PRM_OWED_TELL on only)
+LINKS = "links"                      # 「建链接」: her 专属佣金 / 专属链接 or 口令 step (src/prm/link_cmd.py)
 VERBS = {"做手卡": HANDCARDS, "补发货盘": HUOPAN, "写开场白": OPENING, "签收": SIGN, "备注": NOTE, "接管": TAKEOVER,
-         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK, "不用提醒": OWED_DONE}
+         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK, "不用提醒": OWED_DONE,
+         "建链接": LINKS}
 HELP_WORDS = ("指令",)
 CLEAR_WORDS = ("清空",)
 UNDO_WORDS = ("撤销",)
@@ -149,6 +156,8 @@ HELP_TEXT = (
     "补发货盘 名字 — 写一份补发货盘的草稿，进「待审批」等你看\n"
     "选款链接 名字 — 给她建一个选款网站的链接，带链接的那句话进「待审批」等你看（要先打开选款网站）\n"
     "写开场白 名字 — 写一份开场白，进「待审批」等你看\n"
+    "建链接 名字 — 抖音：开专属佣金、建专属链接；小红书：建口令计划。款和前缀照起草备注写的（名字后面写了编码就照编码，"
+    "都没写就按她最近的寄样单），预览好了等你回「执行」才建\n"
     "签收 名字 — 合作单标「已签收」（和控制台「更新物流 → 已签收」一样）\n"
     "备注 名字 文字 — 换掉她的起草备注（「备注 名字 清空」清掉，「备注 名字 撤销」放回刚才换掉的，「备注 名字」看现在的）\n"
     "接管 名字 / 副驾驶 名字 — 人工接管 / 恢复副驾驶\n"
@@ -162,8 +171,9 @@ OWED_DONE_TEXT = "不再提醒她在等下文的事了（{count} 件）：她那
 OWED_NONE_TEXT = "现在没有她在等下文的提醒"
 # One line for the admin's 「帮助」 (src/admin.py ``help_text``: among its commands) while the switch is on, and the
 # relay's help (src/bot.py; CLAUDE_RELAY_ONLY), whose lines are written without the indent (merge 2026-11-11)
-HELP_LINE = "\n  做手卡 / 补发货盘 / 选款链接 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 + 名字   合作单指令（发「指令」看用法）"
-RELAY_LINE = "\n做手卡 / 补发货盘 / 选款链接 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 名字（合作单指令：发「指令」看用法）"
+HELP_LINE = ("\n  做手卡 / 补发货盘 / 选款链接 / 写开场白 / 建链接 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 + 名字   合作单指令"
+             "（发「指令」看用法）")
+RELAY_LINE = "\n做手卡 / 补发货盘 / 选款链接 / 写开场白 / 建链接 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 名字（合作单指令：发「指令」看用法）"
 VOICE_TEXT = "合作单指令要打字发（语音不算，免得听错）：比如「{example}」"
 QUOTE_TEXT = "引用的消息不算合作单指令：不引用，直接打字发「{example}」"
 OTHER_TEXT = "只认打字发的合作单指令：比如「{example}」"
@@ -196,6 +206,7 @@ class Typed:
     word: str = ""                   # the word as typed (「恢复副驾驶」, 「副驾驶」 …): what the answers repeat
     readings: tuple = ()
     asking: bool = False
+    refs: tuple = ()                 # 建链接: the codes / 货盘 numbers / platform word typed after her name
 
 
 @dataclass
@@ -298,6 +309,12 @@ def parse(text) -> Optional[Typed]:
     m = _VERB.fullmatch(bare)
     if m is None or VERBS[m.group(1)] == NOTE:
         return None
+    if VERBS[m.group(1)] == LINKS:
+        # (建链接: the words after her name that are codes are her products: every reading, the longest name first;
+        # ``DealCommands._links_reading`` takes the longest that matches a creator, else the name without them)
+        read = link_readings(m.group(2))
+        name, refs = read[-1]
+        return Typed(LINKS, name, None, more, m.group(1), read, refs=refs)
     return Typed(VERBS[m.group(1)], m.group(2).strip(), None, more, m.group(1))
 
 
@@ -436,7 +453,8 @@ class DealCommands:
         """The command as an answer repeats it: the word and the name (masked), never a note's words."""
         if typed.verb == "help":
             return typed.word
-        return f"{typed.word} {_echo(typed.name)}" + (" …" if typed.verb == NOTE and typed.text is not None else "")
+        return f"{typed.word} {_echo(typed.name)}" + (" …" if (typed.verb == NOTE and typed.text is not None)
+                                                      or (typed.verb == LINKS and typed.refs) else "")
 
     @staticmethod
     def _refusal(how: str, example: str) -> str:
@@ -465,6 +483,8 @@ class DealCommands:
         if self._asked is not None and not self._asked["done"]:
             self._asked["closed"] = True
         found = None
+        if typed.verb == LINKS:
+            typed = self._links_reading(typed)
         if typed.verb == NOTE:
             typed, found, by_colon = self._note_reading(typed)
             if found is not None and found.live and typed.asking and not by_colon and typed.text is not None:
@@ -522,6 +542,17 @@ class DealCommands:
         name, words, found, by_colon = best
         return replace(typed, name=name, text=words), found, by_colon
 
+    def _links_reading(self, typed: Typed) -> Typed:
+        """建链接: the reading whose name is a creator's (``link_cmd.readings``: the longest name first): her whole name,
+        else a piece of a live one, else a stopped creator's or a cleaned deal's whole name (refused so); none: the name
+        without the codes (``parse``'s)."""
+        names = [(name, refs) for name, refs in typed.readings if NAME_MIN <= len(_key(name)) <= NAME_MAX]
+        for test in (lambda f: f.whole, lambda f: f.live, lambda f: f.dead_whole):
+            for name, refs in names:
+                if test(self._find(name)):
+                    return replace(typed, name=name, refs=tuple(refs))
+        return typed
+
     def _dead(self, typed: Typed, rows: list) -> str:
         """The name matches only a stopped creator or a cleaned deal: said so, the console's."""
         asked = _echo(typed.name)
@@ -571,7 +602,8 @@ class DealCommands:
         if typed.verb == NOTE and typed.text is None:
             return "看备注"
         return {HANDCARDS: "做手卡", HUOPAN: "补发货盘", OPENING: "写开场白", SIGN: "标签收", NOTE: "改备注",
-                TAKEOVER: "人工接管", BACK: "恢复副驾驶", STATUS: "看合作单", SITE_LINK: "发选款链接"}.get(typed.verb, "")
+                TAKEOVER: "人工接管", BACK: "恢复副驾驶", STATUS: "看合作单", SITE_LINK: "发选款链接",
+                LINKS: "建链接"}.get(typed.verb, "")
 
     def _choose(self, number: int) -> str:
         """「选 N」: the open list's N-th deal, the command run once."""
@@ -655,7 +687,7 @@ class DealCommands:
         who = self._shown(party, deal)
         handler = {HANDCARDS: self._handcards, HUOPAN: self._huopan, OPENING: self._opening, SIGN: self._sign,
                    NOTE: self._note, TAKEOVER: self._takeover, BACK: self._back, STATUS: self._status,
-                   SITE_LINK: self._site_link, OWED_DONE: self._owed_done}[typed.verb]
+                   SITE_LINK: self._site_link, OWED_DONE: self._owed_done, LINKS: self._links}[typed.verb]
         answer = handler(typed, party, deal)
         if typed.verb == STATUS:
             logger.info("PRM: 合作单指令 status: deal %d shown in WeChat", deal["id"])
@@ -709,6 +741,14 @@ class DealCommands:
         if not out.get("ok"):
             return self._refused(party, deal, out, "派写开场白")
         return "已派写开场白的任务，写好会进「待审批」，要你看过才发"
+
+    def _links(self, typed: Typed, party: dict, deal: dict) -> str:
+        """「建链接」: her 专属佣金 / 专属链接 (抖音) or 口令 (小红书) step, as the chain asks for one (``LinkCommand.ask``,
+        src/prm/link_cmd.py); nothing is written to a platform before 「执行 N」.  One line: what is prepared and from
+        which products, or why nothing was (something of hers under way: its draft's number)."""
+        out = self._service.link_cmd.ask(deal["id"], list(typed.refs), actor=ACTOR)
+        logger.info("PRM: 合作单指令 建链接: deal %d: %s", deal["id"], out.get("code") or "")
+        return self._hide(party, deal, str(out.get("text") or ERROR_TEXT))
 
     def _owed_done(self, typed: Typed, party: dict, deal: dict) -> str:
         """「不用提醒」: 说了「稍等」以后没下文时提醒's rounds of her deal settled (``OwedTell.dismiss``); nothing else is

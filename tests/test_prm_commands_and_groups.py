@@ -189,6 +189,7 @@ def test_with_every_switch_on_each_line_goes_to_its_own_handler_only(desk, monke
         (f"确认接群 {SIGN_GROUP_NAME}", ["group:confirm"], "没有机器人自动接的"),   # (linked by hand: nothing to confirm)
         (f"不接群 {SIGN_GROUP_NAME}", ["group:stop"], "不接了"),
         (f"做手卡 {HELPER_NAME}", ["deal"], f"{HELPER_NAME}："),
+        (f"建链接 {HELPER_NAME}", ["deal"], f"{HELPER_NAME}：不知道她的抖音 UID"),   # (2026-12-01: nothing known)
         (f"备注 {HELPER_NAME} 只发链接", ["deal"], "起草备注换好了"),
         ("接管 备注小", ["deal"], "选 1"),                                 # (a piece of her name: listed)
         ("选 1", ["deal:choose"], "人工接管了"),
@@ -473,6 +474,26 @@ def test_where_the_status_says_and_where_the_commands_go_is_the_consoles_decisio
         assert line.endswith("发私聊（她最近是在私聊里说的话）" if reach == "on" else "发私聊"), line
         assert "已派" in d.admin("补发货盘 小美")
         assert open_job(d, CREATOR) is not None and open_job(d, GROUP) is None
+    finally:
+        d.stop()
+
+
+@pytest.mark.parametrize("reach", ["on", "off"])
+def test_a_建链接_step_goes_where_the_bots_own_steps_go(clock, tmp_path, reach):
+    """「建链接」 (2026-12-01, src/prm/link_cmd.py): its step is a 专属佣金 step of the system lane, sent where the bot's
+    own steps go (``_reaching``: with PRM_REACH_LAST_SPOKE the group her side last spoke in), as the chain's would."""
+    d = make(clock, tmp_path, prm_reach_last_spoke=reach)
+    try:
+        link_by_hand(d)
+        deal = deal_id(d)
+        spoke(d, "private")
+        spoke(d, "group", sender=BD)
+        assert d.prm.deal_action("draft_note", {"deal_id": deal, "text": "开 A7260727023，UID 5100000000000002"})["ok"]
+        assert d.admin("建链接 小美").startswith("小美：准备开专属佣金、建专属链接")
+        want = GROUP if reach == "on" else CREATOR
+        job = d.relay.store.latest_open(want, drafts_only=True, system=True)
+        assert job is not None and "system_note" in json.loads(job["meta"])
+        assert d.prm._step_job(d.prm.store.party(d.her_party["id"]))["id"] == job["id"]
     finally:
         d.stop()
 

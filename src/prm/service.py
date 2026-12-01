@@ -142,6 +142,7 @@ from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, Three
 from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, hats_of, outdated_edits,
                             preview_stamp)
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
+from .link_cmd import LinkCommand
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
@@ -2256,6 +2257,9 @@ class PrmService:
         # 合作单指令 (PRM_WECHAT_COMMANDS, default off; src/prm/admin_commands.py): the console's deal buttons typed in the
         # admin's chat, 「做手卡 <达人>」 … (Bot._wire_friend_adds hands them over from src/admin.py while it is on)
         self.deal_commands = DealCommands(self, config, clock=clock)
+        # 建链接 (2026-12-01, one of them; src/prm/link_cmd.py): her 专属佣金 / 专属链接 or 口令 step asked for from WeChat; the
+        # sender thread tells the admin of a step that brought no preview of what it asked for (``LinkCommand.sweep``)
+        self.link_cmd = LinkCommand(self, clock=clock)
         # 加微信在微信里 (PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT, default off; src/prm/friend_add_wechat.py): a
         # candidate the bot is sure of linked by itself, the others asked about in the admin's chat (the sender thread,
         # ``tick``), the admin's 「是她 N」 / 「不是她 N」 (Bot._wire_friend_adds hands them over while it is on)
@@ -11607,6 +11611,7 @@ class PrmService:
             logger.exception("PRM: telling the admin's chat of the drafts failed; tried again next round")
         self.send_holding_replies()
         self.sweep_owed_steps()
+        self.link_cmd.sweep()                          # 建链接: a step that brought no preview (PRM_WECHAT_COMMANDS)
         self.sweep_deliveries()
         self.sweep_sample_status()
         self.sweep_signed_hellos()                     # PRM_SIGNED_HELLO: the 签收后问一句 owed (inside its hours)
