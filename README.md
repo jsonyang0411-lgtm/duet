@@ -6,7 +6,7 @@
 
 | 分支 | 用途 |
 |---|---|
-| `merge-platforms` | **我们正在用的主线**：已合入同事 main（到 192d813）和 win-worker，以及我们自己的改动（达人资料、kb 位置、加好友带备注） |
+| `merge-platforms` | **我们正在用的主线**：已合入同事 main（到 cfa50be，12-01 最新），以及我们自己的改动（达人资料、kb 位置、加好友带备注） |
 | `main` / `merge-edge` | 10 月的旧版本，不再用 |
 | `branch-notes` | 就是这份说明 |
 
@@ -15,7 +15,7 @@
 ### 最新主线
 | 分支 | 解决的问题 |
 |---|---|
-| `colleague/main` | 同事的最新主线（12-01）：找平台号（PRM_ACCOUNT_FIND）、「做事」自动准备寄样单（PRM_TASKS）、店里电脑的只读助手（tools/assistant）、Windows 原生 worker。比我们的 merge-platforms 多 123 个提交 |
+| `colleague/main` | 同事的最新主线（12-01）：找平台号（PRM_ACCOUNT_FIND）、「做事」自动准备寄样单（PRM_TASKS）、店里电脑的只读助手（tools/assistant）、Windows 原生 worker，已全部合进 merge-platforms |
 | `colleague/win-worker` | 和 main 相同，是 Windows 原生运行 worker 的开发线 |
 
 ### 已经合进 main 的阶段分支（看历史用）
