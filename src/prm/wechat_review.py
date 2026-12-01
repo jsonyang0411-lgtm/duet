@@ -1666,7 +1666,8 @@ class WechatReview:
         if previewing:
             stop = PREVIEWING_STOP
         elif numbered:
-            held, stop = self._task_hats(numbered, task.get("colours") or {}, below=bool(pictures))
+            held, stop = self._task_hats(numbered, task.get("colours") or {}, below=bool(pictures),
+                                         several=draft_context.several_held(packet, numbered))
             hats = [{"code": h["code"], "ok": bool(h["ok"])} for h in numbered]
         elif photo:
             stop = photo
@@ -1713,15 +1714,18 @@ class WechatReview:
         return notice, stamp, pictures, hats
 
     @staticmethod
-    def _task_hats(hats: list, colours: dict, *, below: bool) -> tuple[str, str]:
+    def _task_hats(hats: list, colours: dict, *, below: bool, several: Optional[bool] = None) -> tuple[str, str]:
         """The compact notice's line of the held hats it numbers (``_hats``: 「要你看一眼的 2 顶（对上了才能建单）：第 1 顶
         <编码> <颜色>（「扣着的」第 4 行）、第 2 顶 …」: where on which sheet, or 「已确认」, or the console's) and its last
         line: how to confirm them quoting it (「对过图」 when it numbers one hat, as ``_photo_parts`` takes it, else the
         numbers and 「对过图 全部」).  ``colours``: each held hat's colour (``meta.task.colours``); ``below``: its pictures
-        go right after it (else they went with an earlier notice)."""
+        go right after it (else they went with an earlier notice); ``several``: the draft has more than one 「扣着的」
+        sheet (``draft_context.several_held``: also when the held hats are all on the first, the second carrying only
+        confirmed or admin-given rows), so each line says which sheet, as ``_hat_lines`` does."""
         waiting = [h for h in hats if not h["confirmed"]]
         able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
-        several = any(int(h.get("part") or 1) > 1 for h in hats)   # (more than one held hats' sheet: which one)
+        if several is None:
+            several = any(int(h.get("part") or 1) > 1 for h in hats)   # (more than one held hats' sheet: which one)
         named = []
         for i, hat in enumerate(hats, 1):
             if hat["confirmed"]:

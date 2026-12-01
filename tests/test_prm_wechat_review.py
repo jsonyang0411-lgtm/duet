@@ -4806,3 +4806,19 @@ def test_a_task_stage_order_of_an_older_draft_without_its_check_runs_nothing_fro
     packet = task_waiting(desk, goods=None)
     assert notice_of(desk, packet["id"])[-1] == wr.ORDER_UNKNOWN
     assert desk.prm.store.wechat_review(packet["id"])["preview"] == ""
+
+
+def test_the_compact_notice_names_the_sheet_whenever_the_draft_has_two_held_sheets():
+    """Merge of 2026-12-01 (``several_held`` is the rule for both kinds of notice): the 「做事」 notice's compact line of
+    held hats says which 「扣着的」 sheet also when its held hats are all on the first (the second sheet carries only
+    confirmed or admin-given rows and has a row 1 of its own); one held sheet keeps the short words."""
+    hats = [{"code": CODE, "confirmed": False, "ok": True, "no_photo": False, "sheet": draft_context.HELD_SHEET,
+             "row": 1, "part": 1},
+            {"code": CODE_2, "confirmed": False, "ok": True, "no_photo": False, "sheet": draft_context.HELD_SHEET,
+             "row": 2, "part": 1}]
+    two, _ = wr.WechatReview._task_hats(hats, {}, below=True, several=True)
+    assert f"第 1 顶 {CODE}（「扣着的」第 1 张第 1 行）" in two and f"第 2 顶 {CODE_2}（「扣着的」第 1 张第 2 行）" in two
+    one, _ = wr.WechatReview._task_hats(hats, {}, below=True, several=False)
+    assert f"第 1 顶 {CODE}（「扣着的」第 1 行）" in one and "张" not in one
+    assert wr.WechatReview._task_hats(hats, {}, below=True) == wr.WechatReview._task_hats(hats, {}, below=True,
+                                                                                         several=False)
