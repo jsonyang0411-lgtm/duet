@@ -961,6 +961,83 @@ def test_every_held_hat_gets_a_sheet_row_that_says_why_it_is_held(worker, tmp_pa
     assert facts[-1] == f"扣着的第 2 张对图单没做成（这次没时间做了）：{CODE_C} 请自己找图核对"
 
 
+def test_the_admins_hats_find_her_picture_by_its_bytes_and_say_so_in_one_line(worker, tmp_path, monkeypatch):  # noqa: F811
+    """Review 2026-12-01.  (B2) The draft keeps ``photo_given`` with the picture's place in the inbox of the job that
+    prepared it; the photo memory keeps one entry a picture (its sha256), moved to the newest job that fetched it again:
+    a new preview finds her picture 1 by its bytes (``sha``), not 「左边没有她的图」; a picture the index never got is
+    found as a file.  (C) A hat the admin gave is one fact, never 「运营在控制台点了」: its held row, else
+    「你给的编码…，没有图对」; one he gave whose picture this job does not know (``named``) 「你给的编码」; a code really
+    confirmed in the console keeps today's words.  The grey square not written says so."""
+    dc = worker.draft_context
+    hats_dir = tmp_path / "hat-index"
+    hats_dir.mkdir()
+    (hats_dir / "hat_match.py").write_text(FAKE_HAT, encoding="utf-8")
+    (hats_dir / "answers.json").write_text(json.dumps({"match": {}, "sheet": {}}), encoding="utf-8")
+    opts = {**dc.options({"draft_context": {"hat_index": str(hats_dir), "hat_python": sys.executable}}), "stock": False,
+            "gap_sec": 0.0}
+
+    def calls():
+        log = hats_dir / "calls.jsonl"
+        return [json.loads(x)["args"] for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    ws, old_rel = picture_in(tmp_path, job=5)                # (the preparation's job fetched it)
+    new_rel = picture_in(tmp_path, job=9)[1]                 # (… a later job fetched the very same picture again)
+    sha = "5a" * 32
+    memory = [{"sha256": sha, "rel": new_rel, "name": "图片-1.jpg", "job": 9, "at": time.time(), "now": False,
+               "hats": dc.trimmed(SURE), "verdict": dc.SURE, "error": ""}]
+    action = {"action": "jst.sample_order", "shop": "dy", "items": [
+        {"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2B, "qty": 1}]},           # CODE_B: he gave it for picture 1
+        {"item_id": DY_ITEM3, "skus": [{"sku_id": DY_SKU3, "qty": 1}]}]}           # CODE_C: see below
+
+    def gated(context):
+        return dc.gate({"verdict": "ready", "action": action, "facts": [], "problems": []}, context,
+                       platforms=worker.platforms, cfg={"dirs": {}}, opts=opts, catalog=coded_catalog(), workspace=ws,
+                       home=tmp_path / "home")
+
+    def facts(out, code):
+        return [f["value"] for f in out["block"]["facts"] if f["value"].startswith(f"{code}：")]
+
+    given = {CODE_B: {"no": 1, "rel": old_rel, "sha": sha}, CODE_C: {"no": 0, "rel": "", "sha": ""}}
+    out = gated(dc.Context("", {"ok": True, "orders": []}, {"photos": memory}, {}, confirmed=[CODE_B, CODE_C],
+                           given=given))
+    [run] = [a for a in calls() if a[0] == "sheet"][-1:]
+    assert [a.rpartition("=")[0].replace(str(ws) + "/", "") for a in run[1:3]] == [new_rel, str(
+        tmp_path / "home" / "platform" / dc.FOLDER / dc.NO_PICTURE_FILE).replace(str(ws) + "/", "")]
+    assert facts(out, CODE_B) == [f"{CODE_B}：你给的编码（第 1 张图）；扣着的那张对图单第 1 行，左边是她 "
+                                  f"{dc._when(memory[0]['at'])} 发的 图片-1.jpg，右边是这个编码自己的图"]
+    assert facts(out, CODE_C) == [f"{CODE_C}：你加的（不跟图）；扣着的那张对图单第 2 行，左边没有她的图，右边是这个编码自己的图"]
+    # (an older draft's mapping, no sha: the old inbox's file is still there, it shows; gone: 「不在这台电脑上」)
+    out = gated(dc.Context("", {"ok": True, "orders": []}, {"photos": memory}, {}, confirmed=[CODE_B],
+                           given={CODE_B: {"no": 1, "rel": old_rel}}))
+    assert facts(out, CODE_B)[0].startswith(f"{CODE_B}：你给的编码（第 1 张图）；扣着的那张对图单第 1 行，左边是她 ")
+    (ws / old_rel).unlink()
+    out = gated(dc.Context("", {"ok": True, "orders": []}, {"photos": memory}, {}, confirmed=[CODE_B],
+                           given={CODE_B: {"no": 1, "rel": old_rel}}))
+    assert facts(out, CODE_B) == [f"{CODE_B}：你给的编码（第 1 张图不在{dc._HERE['this']}上）；扣着的那张对图单第 1 行，左边没有她的图，"
+                                  f"右边是这个编码自己的图"]
+    # (no mapping, but the bot says he gave it in a 「任务 T」 answer: today's picture, his words; the console's keep theirs)
+    out = gated(dc.Context("", {"ok": True, "orders": []}, {"photos": memory}, {}, confirmed=[CODE_B, CODE_C],
+                           named=[CODE_B]))
+    assert facts(out, CODE_B) == [f"{CODE_B}：你给的编码；扣着的那张对图单第 1 行，左边是她 {dc._when(memory[0]['at'])} 发的 "
+                                  f"图片-1.jpg，右边是这个编码自己的图"]
+    assert facts(out, CODE_C)[0] == f"{CODE_C}：运营在控制台点了「对过图了」（没有图对）" and len(facts(out, CODE_C)) == 2
+    assert dc.wanted({"draft_context": {"confirmed": [CODE_B, CODE_C], "named": [CODE_B.lower(), CODE_A, 7]}}) == {
+        "orders": [], "accounts": [], "confirmed": [CODE_B, CODE_C], "named": [CODE_B]}
+    assert "named" not in dc.wanted({"draft_context": {"confirmed": [CODE_B]}})
+    # (his hat with no sheet made: still one line, 「…，没有图对」)
+    monkeypatch.setattr(dc, "_make_sheet", lambda *a, **k: (None, [], "这次没时间做了"))
+    out = gated(dc.Context("", {"ok": True, "orders": []}, {"photos": memory}, {}, confirmed=[CODE_B], given=given))
+    assert facts(out, CODE_B) == [f"{CODE_B}：你给的编码（第 1 张图），没有图对"]
+    monkeypatch.undo()
+    # (the grey square not written: said so, never 「对的那张图已经清掉了」)
+    monkeypatch.setattr(dc, "_blank_picture", lambda home: None)
+    held: list = []
+    assert dc._held_sheets(worker.platforms, {}, opts, ws, [(CODE_C, dc._given_candidate(given[CODE_C], memory, ws), "")],
+                           {}, held, home=tmp_path / "home", beat=None, sleep=lambda _: None,
+                           deadline=time.time() + 60, clock=time.time) == []
+    assert held == ["扣着的那几顶的对图单没做成（左边空着的那几行要的灰色方块没写成），请自己找图核对"]
+
+
 def test_the_held_hats_sheet_goes_back_too_and_never_holds_the_order_itself(worker, bot, mac, monkeypatch):  # noqa: F811
     """A sample order with a sure hat (CODE_A) and a held one (CODE_B, the other colour): both sheets go back on the
     operator-only channel, the held hats' one as 「对图单-<任务>-扣着的.jpg」; when that one does not get there (404, an

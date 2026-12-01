@@ -1765,8 +1765,9 @@ class WechatReview:
             return pair if hat["sheet"] == draft_context.PAIR_SHEET else False
 
         confirmed = self._confirmed(packet)
+        several = draft_context.several_held(packet, hats)        # (say which 「扣着的」 sheet: 2026-12-01)
         out = [{**h, "ok": bool(h["sheet"]) and h["row"] > 0 and there(h) and not h["no_photo"],
-                "confirmed": h["code"] in confirmed} for h in hats]
+                "confirmed": h["code"] in confirmed, "several": several} for h in hats]
         return out if any(h["ok"] and not h["confirmed"] for h in out) else []
 
     @staticmethod
@@ -1777,7 +1778,8 @@ class WechatReview:
         waiting = [h for h in hats if not h["confirmed"]]
         able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
         lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建这张寄样单："]
-        several = any(int(h.get("part") or 1) > 1 for h in hats)      # (more than one held hats' sheet, 2026-11-28)
+        # (more than one 「扣着的」 sheet, 2026-11-28; also when the held hats are all on the first one, 12-01)
+        several = any(int(h.get("part") or 1) > 1 or h.get("several") for h in hats)
         for i, hat in enumerate(hats, 1):
             why = _cut(_mask_ids(hat["why"], ids), HAT_WHY_CHARS)
             if hat["confirmed"]:

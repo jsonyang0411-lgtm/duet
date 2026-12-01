@@ -1544,7 +1544,7 @@ def question(b, names=("对图单-{job}-认款.jpg",), gaps=("pictures",)):
 
 
 def pics(b) -> dict:
-    return json.loads(b.prm.store.meta_value(ts.STATE) or "{}").get(ts.PICS) or {}
+    return json.loads(b.prm.store.meta_value(ts.PICS_STATE) or "{}")
 
 
 def test_the_question_about_her_pictures_carries_its_sheets_right_after_its_notice(clock, tmp_path):
@@ -1665,8 +1665,8 @@ def test_shadow_sends_the_trial_orders_sheets_right_after_its_notice(clock, tmp_
         answer["draft"]["operator_files"] = named
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         paths = [Path(r["path"]) for r in b.relay.store.operator_files(job["id"])]
-        [line] = [t for t in admin(b) if "准备好了" in t]
-        assert line.startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了")
+        [line] = ready_notices(b)                       # (the compact trial notice, 2026-11-28: the sheets after it)
+        assert line.startswith(f"（试运行）任务 {task['id']} 小美的寄样单：1 顶 · ") and ts.TRIAL_READY in line
         assert line.splitlines()[-1] == "（后面附 2 张对图单：寄样单里每一顶和她发的图并排对比（√ 图对得上 / ！要再看））"
         at = log.index(("text", ADMIN, line))
         assert log[at + 1:] == [("file", ADMIN, p.name) for p in paths]
@@ -1686,13 +1686,15 @@ def test_the_admins_pictures_go_with_the_task_s_draft_and_its_new_preview(clock,
         tick(b)
         job = take(b, ts.PREPARE_OP)
         answer = prepared(job, draft_block=preview_block())
-        answer["draft"]["photo_given"] = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg"},
+        answer["draft"]["photo_given"] = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg", "sha": "abababababababababababababababababababababababababababababababab"},
                                           "A7269901002A-F": {"no": 0, "rel": ""}, "x": {"no": 1, "rel": ""},
-                                          "A7269901003A-F": {"no": 2, "rel": "../evil.jpg"}}
+                                          "A7269901003A-F": {"no": 2, "rel": "../evil.jpg"},
+                                          "A7269901004A-F": {"no": 3, "rel": "", "sha": "not a sha"}}
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         task = b.prm.store.tasks()[0]
         packet = b.prm.store.packet(task["packet_id"])
-        given = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg"}, "A7269901002A-F": {"no": 0, "rel": ""}}
+        given = {CODE_A: {"no": 1, "rel": "inbox/job-3/图片-1.jpg", "sha": "abababababababababababababababababababababababababababababababab"},
+                 "A7269901002A-F": {"no": 0, "rel": "", "sha": ""}, "A7269901004A-F": {"no": 3, "rel": "", "sha": ""}}
         assert packet["meta"]["photo_given"] == given
         assert b.prm._repreview(packet, clock.now)["ok"]
         [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
@@ -1778,10 +1780,93 @@ def test_a_restart_with_the_switch_off_deletes_the_sheets_still_owed(clock, tmp_
         admin(b)
         assert pics(b) and paths[0].exists()
         restarted(b, prm_tasks="off")
-        assert not paths[0].exists() and b.prm.store.meta_value(ts.STATE) == ""
+        assert not paths[0].exists() and b.prm.store.meta_value(ts.PICS_STATE) == ""
         b.files_ok = True
         tick(b, 300)
         assert len(b.files) == 1                                                # (never sent again)
+    finally:
+        stop(b)
+
+
+def test_a_scan_telling_its_lines_and_her_line_on_an_executing_task_never_hang_each_other(clock, tmp_path):
+    """Review 2026-12-01 (proved by a test that hung): ``told`` ran under the BossGroups lock (a scan's ``_auto_tell``)
+    and took the Tasks lock, while ``heard`` held the Tasks lock and its ``_tell`` (her line on a task being made) took
+    the BossGroups lock: the two threads waited for each other, the bot neither sent nor read.  Now ``told`` takes only
+    the pictures' own lock: both finish, the notice's sheet right after it."""
+    import threading
+    b = make(clock, tmp_path)
+    try:
+        log = order_of(b)
+        task = opened(b)
+        job, paths = question(b)                                                 # (its notice and sheet owed)
+        b.prm.store.update_task(task["id"], clock.now, state="executing")
+        bg, tasks = b.prm.boss_groups, b.prm.tasks
+        bg.owe("friend_add:1", "别的功能的一行", "friend_add")
+        send, started = b.prm._send, threading.Event()
+
+        def slow(chat, text):
+            if chat == ADMIN:
+                started.set()
+                time.sleep(0.3)
+            return send(chat, text)
+
+        b.prm._send = slow
+
+        def scan_like():                      # (scan(): ``with self._lock: self._scan()`` … ``self._auto_tell(...)``)
+            with bg._lock:
+                bg._auto_tell(bg._auto_state())
+
+        a = threading.Thread(target=scan_like, daemon=True)
+        a.start()
+        assert started.wait(2)
+        party = b.prm.store.party_by_wxid(CREATOR)
+        h = threading.Thread(target=lambda: tasks.heard(party, "好的谢谢老师", clock.now, chat_id=CREATOR), daemon=True)
+        h.start()
+        a.join(6)
+        h.join(6)
+        assert not a.is_alive() and not h.is_alive()
+        [line] = [t for c, t in b.texts if c == ADMIN and "认不准" in t]
+        at = log.index(("text", ADMIN, line))
+        assert log[at + 1] == ("file", ADMIN, paths[0].name) and not paths[0].exists()
+    finally:
+        stop(b)
+
+
+def test_a_task_over_stops_its_sheets_and_two_notices_never_share_a_key(clock, tmp_path):
+    """Review 2026-12-01: after 「任务 T 不办」 the sheets WeChat did not take are not tried again nor said to have come;
+    two notices with pictures under one key (one second) keep their own pictures; the lines about the pictures have keys
+    of their own."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        job, paths = question(b)
+        b.files_ok = False
+        admin(b)                                                                  # (the notice went, its sheet did not)
+        assert pics(b) and paths[0].exists() and len(b.files) == 1
+        msg = {**b.msg(f"任务 {task['id']} 不办", chat=ADMIN), "sender_id": ADMIN}
+        b.prm.tasks.admin_command(msg["content"], msg)()
+        b.files_ok = True
+        tick(b, 300)
+        assert len(b.files) == 1 and pics(b) == {} and not paths[0].exists()
+        assert not [t for t in admin(b) if "对图单补发过来了" in t or "对图单没发过来" in t]
+        # two notices with pictures under the same key: each its own
+        sheets = []
+        for n in (1, 2):
+            path = Path(str(b.relay._files_dir)) / f"对图单-9{n}-认款.jpg"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\xff\xd8\xff sheet %d" % n)
+            sheets.append({"name": path.name, "path": str(path), "why": QUESTION_WHY})
+        live = b.prm.store.task(task["id"])
+        b.prm.store.update_task(task["id"], clock.now, state="waiting_admin")
+        for n, sheet in enumerate(sheets, 1):
+            b.prm.tasks._tell("task:%d:pictures:%d" % (task["id"], int(clock.now)), f"通知 {n}", files=[sheet], task=live)
+        assert len(pics(b)) == 2 and len({k for k in pics(b)}) == 2
+        log = order_of(b)
+        admin(b)
+        texts = [x for x in log if x[0] == "text"]
+        assert [x[2].split("\n")[0] for x in texts] == ["通知 1", "通知 2"]
+        assert log == [texts[0], ("file", ADMIN, sheets[0]["name"]), texts[1], ("file", ADMIN, sheets[1]["name"])]
+        assert ts.Tasks._sheets_key({"task": 4}) != ts.Tasks._sheets_key({"task": 4})
     finally:
         stop(b)
 

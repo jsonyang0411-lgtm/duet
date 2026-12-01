@@ -153,7 +153,8 @@ def test_a_new_preview_of_a_sample_order_carries_it_and_the_draft_note(bot):
     action's does not."""
     deal = deal_of(bot)
     assert bot.prm.deal_action("draft_note", {"deal_id": deal["id"], "text": "确认 A7269901001B-F（她要深棕）"})["ok"]
-    assert bot.prm.store.confirm_photo(deal["id"], "A7269901001A-F", None, 1.0)
+    assert bot.prm.store.confirm_photo(deal["id"], "A7269901001A-F", None, 1.0)     # (a 「任务 T」 answer's: no draft)
+    assert bot.prm.store.confirm_photo(deal["id"], "A7269901002A-F", 7, 2.0)        # (the console's, on draft #7)
     job = her_job(bot)
     action = {"action": "jst.sample_order", "shop": "dy", "items": [{"item_id": "3000000000000000102",
               "skus": [{"sku_id": "3100000000000000202", "qty": 1}]}], "creator_platform": "dy",
@@ -165,8 +166,10 @@ def test_a_new_preview_of_a_sample_order_carries_it_and_the_draft_note(bot):
     out = bot.prm.decide(packet["id"], "repreview")
     assert out["ok"], out
     meta = json.loads(bot.relay.store.get(out["job"])["meta"])
+    # (``named``, 2026-12-01: the ones the admin gave in a 「任务 T」 answer, which the Mac calls 「你给的编码」)
     assert meta["op"] == "platform_preview" and meta["draft_context"] == {
-        "orders": [], "verified": [], "accounts": [], "confirmed": ["A7269901001A-F"]}
+        "orders": [], "verified": [], "accounts": [], "confirmed": ["A7269901001A-F", "A7269901002A-F"],
+        "named": ["A7269901001A-F"]}
     assert meta["note"] == "确认 A7269901001B-F（她要深棕）"            # (her note as written: it confirms nothing)
 
 

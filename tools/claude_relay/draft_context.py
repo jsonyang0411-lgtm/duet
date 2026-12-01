@@ -356,7 +356,8 @@ def _venv_python(path: str) -> str:
 
 def wanted(meta) -> Optional[dict]:
     """What the job asks this module to read: ``{"orders": [...], "accounts": [(platform, no)], "confirmed": [item codes
-    the operators confirmed for the deal in the console, 「对过图了」]}``, or None for a job without
+    the operators confirmed for the deal in the console, 「对过图了」]}`` (and ``named``: the ones of them the admin gave in a
+    「任务 T」 answer, when any), or None for a job without
     ``meta.draft_context`` (the switch off, an older bot) and for a 百应 draft.  Only order numbers and accounts of their
     shapes, and only the accounts the bot sent (it leaves out one two creators share; the job's ``meta.creator`` is not
     looked at).  The bot's ``verified`` (the orders it made itself) is not taken: such an order confirms no hat until it
@@ -378,7 +379,11 @@ def wanted(meta) -> Optional[dict]:
               if _ORDER_NO.match(o)][:MAX_ORDERS_ASKED]
     confirmed = [c for c in dict.fromkeys(str(x).strip().upper() for x in ctx.get("confirmed") or [] if isinstance(x, str))
                  if _CODE.match(c)][:MAX_CONFIRMED]
-    return {"orders": orders, "accounts": accounts[:MAX_ACCOUNTS], "confirmed": confirmed}
+    # (2026-12-01: which of them the admin gave in a 「任务 T」 answer, ``Context.named``; a bot before it sends none)
+    named = [c for c in dict.fromkeys(str(x).strip().upper() for x in ctx.get("named") or [] if isinstance(x, str))
+             if c in confirmed]
+    return {"orders": orders, "accounts": accounts[:MAX_ACCOUNTS], "confirmed": confirmed,
+            **({"named": named} if named else {})}
 
 
 def folder(home: Path) -> Path:
@@ -2018,15 +2023,18 @@ class Context:
     """What one draft job learned: ``text`` for the prompt, ``samples`` / ``photos`` / ``codes`` / ``confirmed`` (the
     codes the operators confirmed in the console) for the gate; ``picking``: 模型比图 is on (the gate names a hat a
     pick named so, ``pick_of``); ``given`` (a 「做事」 preparation's, 2026-11-28: task_stage ``admin_pictures``): the
-    hats the admin named, each with the picture of hers he named it for, ``{code: {"no", "rel"}}`` (``rel`` "": none,
-    「任务 T 加 编码」): its row of the held hats' sheet shows that picture, never one the index ranks; {} for a draft."""
+    hats the admin named, each with the picture of hers he named it for, ``{code: {"no", "rel", "sha"}}`` (``rel`` "":
+    none, 「任务 T 加 编码」): its row of the held hats' sheet shows that picture, never one the index ranks; {} for a
+    draft.  ``named`` (2026-12-01, the job's ``draft_context.named``): the confirmed codes the admin gave in 「任务 T」
+    answers, not clicked in the console: 「你给的编码」 when ``given`` does not say which picture."""
 
     def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=(), picking: bool = False,
-                 given: Optional[dict] = None):
+                 given: Optional[dict] = None, named=()):
         self.text, self.samples, self.photos, self.codes = text, samples, photos, codes
         self.confirmed = [str(c).upper() for c in confirmed or ()]
         self.picking = bool(picking)
         self.given = dict(given or {})
+        self.named = [str(c).upper() for c in named or ()]
 
 
 def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: dict, meta: dict, got: list, home: Path,
@@ -2067,7 +2075,7 @@ def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: d
     return Context(context_text(samples, photos, codes, opts, confirmed=asked["confirmed"], picking=picking,
                                 **({"prices": catalog_prices(catalog, now=reader.clock()),
                                     "shop": her_shop(asked["accounts"])} if cells else {})),
-                   samples, photos, codes, asked["confirmed"], picking=picking)
+                   samples, photos, codes, asked["confirmed"], picking=picking, named=asked.get("named") or ())
 
 
 # ── 3. the photo check of a sample order ──────────────────────────────────────────────────────────────────────
@@ -2172,7 +2180,10 @@ def held_why(candidate: Optional[dict], opts: dict) -> str:
 
 def _given_words(given: dict) -> str:
     """How a hat the admin named (``Context.given``) is said in a fact and on its sheet's row: 「你给的编码（第 N 张图）」,
-    「你给的编码（第 N 张图不在这台电脑上）」, or 「你加的（不跟图）」 (「任务 T 加 编码」)."""
+    「你给的编码（第 N 张图不在这台电脑上）」, or 「你加的（不跟图）」 (「任务 T 加 编码」); a code he gave in a 「任务 T」
+    answer whose picture this job does not know (``Context.named``, 2026-12-01): 「你给的编码」."""
+    if given.get("named"):
+        return "你给的编码"
     try:
         no = int(given.get("no") or 0)
     except (TypeError, ValueError):
@@ -2182,13 +2193,35 @@ def _given_words(given: dict) -> str:
     return f"你给的编码（第 {no} 张图）" if given.get("rel") else f"你给的编码（第 {no} 张图不在{_HERE['this']}上）"
 
 
-def _given_candidate(given: dict, photos: list) -> dict:
-    """The held hats' sheet's left side for a hat the admin named (``Context.given``): her picture he named it for (by
-    its place in the job's inbox, ``rel``), ``entry`` None for none (「加」, a picture not on this PC): then the row has
-    no picture of hers (NO_HER_PICTURE)."""
-    rel = str(given.get("rel") or "")
-    entry = next((e for e in photos or [] if rel and str(e.get("rel") or "") == rel), None) if rel else None
+def _given_candidate(given: dict, photos: list, workspace: Optional[Path] = None) -> dict:
+    """The held hats' sheet's left side for a hat the admin named (``Context.given``): her picture he named it for, by
+    its bytes (``sha``: the photo memory keeps one entry a picture, its ``rel`` the job that fetched it last, 2026-12-01),
+    else by its place in an inbox (``rel``: an entry of it, else the file itself, a picture the index never got);
+    ``entry`` None for none (「加」, a picture not on this PC: then its words say so): the row has no picture of hers
+    (NO_HER_PICTURE)."""
+    sha, rel = str(given.get("sha") or ""), str(given.get("rel") or "")
+    entry = next((e for e in photos or [] if sha and str(e.get("sha256") or "") == sha), None) if sha else None
+    if entry is None and rel:
+        entry = next((e for e in photos or [] if str(e.get("rel") or "") == rel), None)
+    if entry is None and rel and workspace is not None:
+        try:
+            path = Path(workspace) / rel
+            if path.is_file():
+                entry = {"rel": rel, "name": path.name, "at": path.stat().st_mtime}
+        except OSError:
+            entry = None
+    if entry is None and rel:
+        given = {**given, "rel": ""}                 # (「第 N 张图不在这台电脑上」)
     return {"entry": entry, "hat": None, "colour": None, "ranked": False, "given": dict(given)}
+
+
+def _given_left(code: str, given: dict, photos: list, workspace: Path, picked: Optional[dict]) -> Optional[dict]:
+    """The left side of the held hats' sheet's row of a code the admin gave: ``_given_candidate``; one whose picture
+    this job does not know (``named``): today's choice (``picked`` or ``candidate_of``) under his words."""
+    if not given.get("named"):
+        return _given_candidate(given, photos, workspace)
+    candidate = picked or candidate_of(code, photos)
+    return {**candidate, "given": dict(given)} if candidate is not None else None
 
 
 def gate(block: dict, context: Context, *, platforms, cfg: Optional[dict], opts: dict, catalog, workspace: Path,
@@ -2253,6 +2286,10 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     # (「做事」, 2026-11-28: the admin's 「任务 T N 编码」 hats show her picture N, his 「加」 ones no picture of hers;
     # before, each showed the picture whose ranking had the code, the same one for three colours of one style)
     givens = getattr(context, "given", None) or {}
+    # (2026-12-01: a code he gave in a 「任务 T」 answer is 「你给的编码」 also where its picture is not known here, never
+    # 「运营在控制台点了」; one line a hat: its row of a held hats' sheet, else one fact, ``alone``)
+    named = set(getattr(context, "named", None) or ())
+    alone: list = []                                 # (fact's place, code, given): filled once the held sheets are made
     pairs, facts, styles, problems, holds, others = [], [], {}, [], {}, []
     held_at, used_at = [], []                        # (line, code): the console's buttons, what 「撤销」 holds
     looks: dict = {}                                 # code -> its row of the side-by-side sheet that says to look again
@@ -2268,13 +2305,17 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             pairs.append((n, code, seen))
             styles.setdefault(seen.get("style") or _style_guess(code), []).append(code)
             continue
-        given = givens.get(code) if isinstance(givens.get(code), dict) else None
-        picked = pick_of(code, photos, opts) if picking and given is None else None
+        given = givens.get(code) if isinstance(givens.get(code), dict) else {"named": True} if code in named else None
+        picked = pick_of(code, photos, opts) if picking and (given is None or given.get("named")) else None
         if code in noted:
-            facts.append(f"{code}：{_given_words(given)}，没有图对" if given is not None
-                         else f"{code}：运营在控制台点了「对过图了」（没有图对）")
+            if given is None:
+                facts.append(f"{code}：运营在控制台点了「对过图了」（没有图对）")
+            else:
+                alone.append((len(facts), code, given))
+                facts.append("")
             used_at.append((n, code))
-            candidate = _given_candidate(given, photos) if given is not None else picked or candidate_of(code, photos)
+            candidate = (_given_left(code, given, photos, workspace, picked) if given is not None
+                         else picked or candidate_of(code, photos))
             if candidate is not None:                # (its row in the held hats' sheet, for whoever approves it)
                 others.append((code, candidate, ""))
         elif code in earlier:
@@ -2294,7 +2335,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
                            else f"{code}（{name}）这顶没有照片对过，先核对再建", "no_photo": False}
             held_at.append((n, code))
             if given is not None:                    # (his, its 「对过图了」 taken back since: still his picture)
-                others.append((code, _given_candidate(given, photos), f"{_given_words(given)}，还没确认"))
+                candidate = _given_left(code, given, photos, workspace, None)
+                if candidate is not None:
+                    others.append((code, candidate, f"{_given_words(given)}，还没确认"))
                 continue
             candidate = candidate_of(code, photos)
             if candidate is not None:
@@ -2334,6 +2377,9 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     held_sheets = _held_sheets(platforms, cfg, opts, workspace, others, holds, held_facts, home=home, beat=beat,
                                sleep=sleep, deadline=deadline, clock=clock, placed=placed,
                                most=OPERATOR_FILES_MAX - (1 if sheet else 0)) if others else []
+    for at, code, given in alone:                    # (one line a hat he gave: its held row says it, else this)
+        facts[at] = "" if code in placed else f"{code}：{_given_words(given)}，没有图对"
+    facts = [text for text in facts if text]
     for code, hold in holds.items():
         problems.append((hold["n"], f"{hold['what']}；" + (f"{NO_CODE_PHOTO}；" if hold["no_photo"] else "") + CONFIRM_HOW))
     for _, text in sorted(problems, key=lambda p: p[0]):      # (in the order's line order)
@@ -2449,8 +2495,10 @@ def _held_sheets(platforms, cfg: dict, opts: dict, workspace: Path, others: list
             if left is None:                         # (no picture of hers: the index's word on the grey square is none)
                 facts.append(f"{head}；{where}第 {i} 行，{NO_HER_PICTURE}，右边是{right}")
             else:
-                facts.append(f"{head}；{where}第 {i} 行，左边是{'' if record_mark(left.get('record')) else '她'}"
-                             f"{_whose(left)}，右边是{right}" + (f"；图库说：{note}" if note.startswith("！") else ""))
+                whose = _whose(left)                 # (「她 11-27 10:00 发的 …」 says 「她」 itself: never 「她她」)
+                facts.append(f"{head}；{where}第 {i} 行，左边是"
+                             f"{'' if record_mark(left.get('record')) or whose.startswith('她') else '她'}{whose}，"
+                             f"右边是{right}" + (f"；图库说：{note}" if note.startswith("！") else ""))
             if missing and code in holds:
                 holds[code]["no_photo"] = True
             if placed is not None:
@@ -2519,6 +2567,8 @@ def _make_sheet(platforms, cfg: dict, opts: dict, workspace: Path, pairs: list, 
         why = "这次没时间做了"
     if why:
         return None, [], why
+    if any("file" in seen and not seen.get("file") for _, seen in pairs):
+        return None, [], "左边空着的那几行要的灰色方块没写成"    # (``_blank_picture``: nothing of hers was cleared, 12-01)
     missing = [code for code, seen in pairs if not _left_file(workspace, seen).is_file()]
     if missing:
         return None, [], f"{'、'.join(missing)} 对的那张图已经清掉了"

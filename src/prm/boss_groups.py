@@ -740,7 +740,8 @@ class BossGroups:
         self.landed_hook: Optional[Callable[[dict, dict], None]] = None
         # 「做事」 (PRM_TASKS, src/prm/tasks.py ``Tasks.told``; None while it is off): ``told(key, went)`` once a line owed
         # (``owe``) left the queue, ``went`` True when the admin's chat took it: a 「任务 T」 notice's pictures go right
-        # after it (2026-11-28), and are dropped with a line dropped
+        # after it (2026-11-28), and are dropped with a line dropped.  It must never take the Tasks lock: the Tasks code
+        # holds that one when it calls ``owe`` (the lock order is Tasks → BossGroups, 2026-12-01)
         self.told_hook: Optional[Callable[[str, bool], None]] = None
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
@@ -3784,7 +3785,8 @@ class BossGroups:
                 self._auto_save(kept)
             self._auto_tries.pop(("tell", chat), None)
             sent += int(went is True)
-            if self.told_hook is not None:     # (what goes right after the line: 「做事」's pictures; never in the lock)
+            if self.told_hook is not None:     # (what goes right after the line: 「做事」's pictures; it may run under
+                # this lock (a scan's): Tasks.told takes no Tasks lock, only its pictures' own, 2026-12-01)
                 try:
                     self.told_hook(str(chat), went is True)
                 except Exception:

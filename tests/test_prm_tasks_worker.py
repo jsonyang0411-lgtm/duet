@@ -473,7 +473,10 @@ def test_shadow_prepares_the_same_and_puts_nothing_in_review(worker, tmp_path, n
         # (the compact notice, 2026-11-28: her account by its last characters, the courier, the city in its first line)
         assert line.split("\n")[0] == f"（试运行）任务 {task['id']} 小美的寄样单：1 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
         assert "13812345678" not in line and "某某路" not in line and "〈手机" not in line and ACCOUNT not in line
-        assert line.split("\n")[-1] == ts.TRIAL_READY
+        # (its sheet goes right after it, the notice's last line says so: 2026-11-28)
+        assert line.split("\n")[-2:] == [ts.TRIAL_READY, "（后面附 1 张对图单：寄样单里每一顶和她发的图并排对比（√ 图对得上 / ！要再看））"]
+        sent = [(kind, value) for kind, chat, value in bot.order if chat == ADMIN]
+        assert sent[sent.index(("text", line)) + 1][0] == "file"
     finally:
         bot.prm.stop()
         bot.relay.stop()
@@ -1187,11 +1190,16 @@ def test_the_admins_hats_show_his_pictures_every_hat_gets_a_row_and_the_question
         f"{CODE_A}：你给的编码（第 1 张图）；扣着的第 1 张对图单第 1 行，左边是她这次发的 图片-1.jpg，右边是这个编码自己的图",
         f"{CODE_B}：你给的编码（第 2 张图）；扣着的第 1 张对图单第 2 行，左边是她这次发的 图片-1-2.jpg，右边是这个编码自己的图",
         f"{CODE_D}：你加的（不跟图）；扣着的第 2 张对图单第 1 行，左边没有她的图，右边是这个编码自己的图"]
-    assert f"{CODE_A}：你给的编码（第 1 张图），没有图对" in [f["value"] for f in preview["facts"]]
+    # (C, 2026-12-01: one line a hat he gave, its held row; never 「运营在控制台点了」: he clicked nothing)
+    for code in (CODE_A, CODE_B, CODE_D):
+        assert len([f for f in preview["facts"] if f["value"].startswith(f"{code}：")]) == 1, code
+    assert not any("运营在控制台点了" in f["value"] for f in preview["facts"])
     assert not any("放不下" in f["value"] for f in preview["facts"]) and preview["verdict"] == "ready"
+    sha = {e["name"]: e["sha256"] for e in memory}
     assert packet["meta"]["photo_given"] == {
-        CODE_A: {"no": 1, "rel": f"inbox/job-{job}/图片-1.jpg"}, CODE_B: {"no": 2, "rel": f"inbox/job-{job}/图片-1-2.jpg"},
-        CODE_D: {"no": 0, "rel": ""}}
+        CODE_A: {"no": 1, "rel": f"inbox/job-{job}/图片-1.jpg", "sha": sha["图片-1.jpg"]},
+        CODE_B: {"no": 2, "rel": f"inbox/job-{job}/图片-1-2.jpg", "sha": sha["图片-1-2.jpg"]},
+        CODE_D: {"no": 0, "rel": "", "sha": ""}}
     # a new preview of it shows the same pictures (her remembered ones)
     assert st.bot.prm._repreview(packet, time.time())["ok"]
     [again] = [j for j in st.bot.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
@@ -1202,44 +1210,82 @@ def test_the_admins_hats_show_his_pictures_every_hat_gets_a_row_and_the_question
 
 
 def test_the_task_numbers_her_pictures_as_the_admin_does(worker):  # noqa: F811
-    """The admin's 「任务 T N 编码」 is the N-th picture of hers the task numbered (``prepare``'s 「第 N 张图」: a picture
-    the index could not read and a forwarded 聊天记录's are not counted), by its place in the job's inbox; 「加」 is no
-    picture; a removed code is none; a picture N that is not here gives no place."""
+    """The admin's 「任务 T N 编码」 is picture N as ``prepare`` numbers it: ONE definition (``numbered_pictures``,
+    2026-12-01) that ``prepare``, ``admin_pictures`` (the held sheet's left picture) and ``question_rows`` (the question's
+    sheet) all take: a forwarded 聊天记录's picture is not one; a picture with its place (``no``, the worker's
+    ``place_photos``) is that number, one the index could not read, one not fetched, one left out of the job included;
+    others count on.  「加」 is no picture; a removed code is none; a picture N that is not here gives no place."""
     t = worker.task_stage
     photos = [{"name": "图片-1.jpg", "rel": "inbox/job-9/图片-1.jpg", "hats": []},
               {"name": "图片-1-2.jpg", "rel": "inbox/job-9/图片-1-2.jpg", "hats": [], "error": "OSError"},
               {"name": "聊天记录图-3-ab12cd.jpg", "rel": "inbox/job-9/聊天记录图-3-ab12cd.jpg", "hats": [],
                "record": {"place": "3", "who": "她", "by": "她"}},
-              {"name": "图片-1-3.jpg", "rel": "inbox/job-9/图片-1-3.jpg", "hats": []}]
-    assert {n: e["name"] for n, e in t.picture_numbers(photos).items()} == {1: "图片-1.jpg", 2: "图片-1-3.jpg"}
-    answered = {"codes": {"2": [CODE_B, CODE_A.lower()], "1": CODE_A, "7": [CODE_C], "x": [CODE_D]},
+              {"name": "图片-1-3.jpg", "rel": "inbox/job-9/图片-1-3.jpg", "hats": [], "sha256": "ab" * 32}]
+    assert {n: e["name"] for n, e in t.picture_numbers(photos).items()} == {
+        1: "图片-1.jpg", 2: "图片-1-2.jpg", 3: "图片-1-3.jpg"}
+    answered = {"codes": {"3": [CODE_B, CODE_A.lower()], "1": CODE_A, "7": [CODE_C], "x": [CODE_D]},
                 "added": [CODE_D, CODE_B], "removed": [CODE_C]}
     assert t.admin_pictures(answered, photos) == {
-        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, CODE_B: {"no": 2, "rel": "inbox/job-9/图片-1-3.jpg"},
-        CODE_D: {"no": 0, "rel": ""}}
-    assert t.admin_pictures({"codes": {"3": [CODE_A]}}, photos) == {CODE_A: {"no": 3, "rel": ""}}
+        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": ""},
+        CODE_B: {"no": 3, "rel": "inbox/job-9/图片-1-3.jpg", "sha": "ab" * 32}, CODE_D: {"no": 0, "rel": "", "sha": ""}}
+    assert t.admin_pictures({"codes": {"4": [CODE_A]}}, photos) == {CODE_A: {"no": 4, "rel": "", "sha": ""}}
     assert t.admin_pictures(None, photos) == {} and t.admin_pictures({"codes": "x"}, []) == {}
-    # (prepare numbers them so: the admin's code for picture N is the picture prepare counts N, whichever it is)
-    pictures = [{"name": "图片-1.jpg", "hats": []}, {"name": "图片-1-2.jpg", "hats": [], "error": "x"},
-                {"name": "聊天记录图-2-ab12cd.jpg", "hats": [], "record": {"place": "2", "who": "她", "by": "她"}},
-                {"name": "图片-2.jpg", "hats": [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))]}]
-    out = _prepared(worker, {"codes": {"1": [CODE_A], "2": [CODE_C]}}, photos=pictures)
-    numbers = t.picture_numbers(pictures)
-    assert [(i["no"], i["picture"]) for i in out["items"] if i["code"] in (CODE_A, CODE_C)] == [
-        (n, numbers[n]["name"]) for n in (1, 2)] == [(1, "图片-1.jpg"), (2, "图片-2.jpg")]
-    # (an entry that carries its own number, its place among the job's pictures, is that number)
-    placed = [{"name": "a.jpg", "rel": "inbox/a.jpg", "no": 1}, {"name": "b.jpg", "rel": "inbox/b.jpg", "no": 2,
-                                                                   "error": "x"},
-              {"name": "c.jpg", "rel": "inbox/c.jpg", "no": 3}, {"name": "d.jpg", "rel": "inbox/d.jpg"}]
-    assert {n: e["name"] for n, e in t.picture_numbers(placed).items()} == {1: "a.jpg", 3: "c.jpg", 4: "d.jpg"}
-    assert t.admin_pictures({"codes": {"2": [CODE_A], "3": [CODE_B]}}, placed) == {
-        CODE_A: {"no": 2, "rel": ""}, CODE_B: {"no": 3, "rel": "inbox/c.jpg"}}
+    # the reviewer's case (2026-12-01): a(1), b(2, the index could not read it), c(3), d (no place): picture 3 is c
+    placed = [{"name": "a.jpg", "rel": "inbox/a.jpg", "no": 1, "hats": []},
+              {"name": "b.jpg", "rel": "inbox/b.jpg", "no": 2, "error": "x", "hats": []},
+              {"name": "c.jpg", "rel": "inbox/c.jpg", "no": 3, "hats": []}, {"name": "d.jpg", "rel": "inbox/d.jpg",
+                                                                           "hats": []}]
+    out = _prepared(worker, {"codes": {"3": [CODE_A]}}, photos=placed)
+    assert [(i["no"], i["picture"]) for i in out["items"] if i["code"] == CODE_A] == [(3, "c.jpg")]
+    assert t.admin_pictures({"codes": {"3": [CODE_A]}}, placed)[CODE_A]["rel"] == "inbox/c.jpg"
     # what the bot sends back with a new preview: only what the worker wrote
-    assert t.given_of({CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, "nope": {"no": 1, "rel": ""},
+    assert t.given_of({CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "ab" * 32}, "nope": {"no": 1, "rel": ""},
                        CODE_B: {"no": 1, "rel": "../x.jpg"}, CODE_C: {"no": True, "rel": ""},
-                       CODE_D: {"no": 0, "rel": ""}, "A7269901003A-F": {"no": 2, "rel": "inbox/a/../b.jpg"}}) == {
-        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, CODE_D: {"no": 0, "rel": ""}}
+                       CODE_D: {"no": 0, "rel": "", "sha": "x"}, "A7269901003A-F": {"no": 2, "rel": "inbox/a/../b.jpg"}}
+                      ) == {CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "ab" * 32},
+                            CODE_D: {"no": 0, "rel": "", "sha": ""}}
     assert t.given_of("x") == {} and t.given_of(None) == {}
+
+
+def test_picture_n_is_one_thing_for_prepare_the_admins_answers_and_the_question_sheet(worker):  # noqa: F811
+    """A burst as the worker places it (``place_photos``): picture 1 sure, 2 not fetched, 3 unsure, a duplicate of 3's
+    number, 4 the index failed on, 5 not matched, a 聊天记录's picture, then two the bot left out of the job.  For every
+    N, the admin's code for picture N lands in ``prepare``'s order on the very picture ``admin_pictures`` gives the held
+    sheet, and the question's sheet shows that picture for 「第 N 张图」: they drift apart, this fails."""
+    t = worker.task_stage
+    rels = [f"inbox/job-9/图片-1{'' if n == 1 else f'-{n}'}.jpg" for n in range(1, 6)] + [
+        "inbox/job-9/聊天记录图-2-ab12cd.jpg"]
+    pink = hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))
+    unsure = [hat(STYLE_1, "测试药盒帽", 1.19, ("咖啡", CODE_B, 9.0)), {**pink, "score": 1.18}]
+    entries = [{"name": "图片-2.jpg", "rel": rels[0], "hats": [pink], "sha256": "01" * 32, "now": True},
+               {"name": "图片-1-3.jpg", "rel": rels[2], "hats": unsure, "sha256": "03" * 32, "now": True},
+               {"name": "图片-1-4.jpg", "rel": rels[3], "hats": [], "error": "OSError", "now": True},
+               {"name": "聊天记录图-2-ab12cd.jpg", "rel": rels[5], "hats": [], "now": True,
+                "record": {"place": "2", "who": "她", "by": "她"}}]
+    photos = t.place_photos(entries, t.picture_places(rels, None), [rels[1]], 2, 6)
+    at = next(i for i, e in enumerate(photos) if e.get("rel") == rels[2])
+    photos.insert(at + 1, {**photos[at], "name": "图片-dup.jpg", "rel": "inbox/job-9/图片-dup.jpg",
+                           "sha256": "0d" * 32})            # (two entries of one number: the first is picture 3)
+    numbers = t.picture_numbers(photos)
+    assert sorted(numbers) == [1, 2, 3, 4, 5, 7, 8]          # (6: the 聊天记录's picture, never one of hers)
+    assert numbers[3]["name"] == "图片-1-3.jpg" and numbers[2].get("error") and numbers[7]["error"] == "left out"
+    for n, entry in numbers.items():
+        out = _prepared(worker, {"codes": {str(n): [CODE_A]}}, photos=photos)
+        [item] = [i for i in out["items"] if i["code"] == CODE_A]
+        given = t.admin_pictures({"codes": {str(n): [CODE_A]}}, photos)[CODE_A]
+        assert (item["no"], item["picture"]) == (n, entry.get("name") or ""), n
+        assert (given["no"], given["rel"], given["sha"]) == (n, str(entry.get("rel") or ""),
+                                                              str(entry.get("sha256") or "")), n
+    out = _prepared(worker, None, photos=photos)
+    rows = t.question_rows(out, photos, catalogue(worker))
+    assert {u["no"] for u in out["unresolved"]} >= {2, 3, 4, 5, 7, 8}
+    for row in rows:                                         # (each 「第 N 张图」 row: a picture numbered N, the line's)
+        no = int(row["label"].split(" ")[1])
+        assert row["entry"]["name"] in [u["picture"] for u in out["unresolved"] if u["no"] == no], row["label"]
+        assert any(e is row["entry"] for k, e in t.numbered_pictures(photos) if k == no), row["label"]
+    # (picture 3's own rows come first and show picture 3; the duplicate's line, its own picture, as the notice lists it)
+    assert [r["entry"]["name"] for r in rows if r["label"].startswith("第 3 张图")] == [
+        "图片-1-3.jpg", "图片-1-3.jpg", "图片-dup.jpg", "图片-dup.jpg"]
 
 
 def test_the_question_rows_follow_the_notice(worker):  # noqa: F811
@@ -1317,18 +1363,22 @@ def test_the_pictures_steps_run_on_the_system_python(tmp_path):
         "photos = [{'name': 'a.jpg', 'rel': 'inbox/job-1/a.jpg', 'hats': [{'family': 'ACE7CN202699010002', "
         "'colours': [{'codes': ['A7269901002A-F']}]}]}]\n"
         "assert t.admin_pictures({'codes': {'1': ['A7269901002A-F']}, 'added': ['A7269901002B-F']}, photos) == {"
-        "'A7269901002A-F': {'no': 1, 'rel': 'inbox/job-1/a.jpg'}, 'A7269901002B-F': {'no': 0, 'rel': ''}}\n"
+        "'A7269901002A-F': {'no': 1, 'rel': 'inbox/job-1/a.jpg', 'sha': ''}, 'A7269901002B-F': {'no': 0, 'rel': '', "
+        "'sha': ''}}\n"
+        "assert [n for n, e in t.numbered_pictures([{'no': 2}, {'record': {'place': '1'}}, {}])] == [2, 3]\n"
         "rows = t.question_rows({'unresolved': [{'no': 1, 'top': [{'style': 'A7269901002', 'name': 'x'}]}]}, photos)\n"
         "assert [(r['code'], r['label']) for r in rows] == [('A7269901002A-F', '\\u7b2c 1 \\u5f20\\u56fe\\uff1a\\u50cf "
         "A7269901002\\u300cx\\u300d')], rows\n"
         "assert t.asks_pictures(['pictures']) and not t.asks_pictures(['account', 'pictures'])\n"
         "assert t.given_of({'A7269901002A-F': {'no': 1, 'rel': 'inbox/a.jpg'}}) == {'A7269901002A-F': {'no': 1, "
-        "'rel': 'inbox/a.jpg'}}\n"
+        "'rel': 'inbox/a.jpg', 'sha': ''}}\n"
         "home = pathlib.Path(sys.argv[1])\n"
         "p = d._blank_picture(home)\n"
         "assert p is not None and p.read_bytes()[:8] == b'\\x89PNG\\r\\n\\x1a\\n'\n"
         "assert [len(x) for x in d._parts(list(range(7)))] == [6, 1]\n"
-        "c = d._given_candidate({'no': 0, 'rel': ''}, photos)\n"
+        "c = d._given_candidate({'no': 0, 'rel': ''}, photos, home)\n"
+        "assert d._given_candidate({'no': 1, 'rel': 'inbox/b.jpg', 'sha': 'f' * 64}, [{**photos[0], 'sha256': 'f' * 64}], "
+        "home)['entry']['rel'] == 'inbox/job-1/a.jpg'\n"
         "assert c['entry'] is None and d._held_label('X', c, '', {}).endswith(d.NO_HER_PICTURE)\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}

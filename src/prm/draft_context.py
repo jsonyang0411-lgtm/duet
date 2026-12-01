@@ -124,7 +124,9 @@ def job_context(store, deal_id: int, accounts) -> dict:
     """``meta.draft_context`` of a draft job of the deal: ``{"orders": ["YP…"], "verified": ["YP…"], "accounts":
     [{"platform", "no"}], "confirmed": [item codes]}``, the newest orders first (the bot's own, which are also
     ``verified``, then ours made by hand that went into her deal), each once, of their shapes; ``confirmed``: the codes
-    an operator confirmed for the deal in the console (「对过图了」, ``PrmStore.photo_confirmations``)."""
+    an operator confirmed for the deal in the console (「对过图了」, ``PrmStore.photo_confirmations``); ``named``
+    (2026-12-01, only when there is one): the ones of them the admin gave in a 「任务 T」 answer (src/prm/tasks.py: a
+    confirmation of no draft), which the Mac's facts call 「你给的编码」, never 「运营在控制台点了」."""
     made = [str(row.get("order_no") or "").strip() for row in reversed(store.sample_orders(deal_id=deal_id))]
     orders = list(made)
     for row in store.hand_samples(limit=500):
@@ -137,9 +139,11 @@ def job_context(store, deal_id: int, accounts) -> dict:
         if platform in ACCOUNT_PLATFORMS and _ACCOUNT.match(number) and (platform, number.lower()) not in seen:
             seen.add((platform, number.lower()))
             out.append({"platform": platform, "no": number})
-    confirmed = [str(r["code"]) for r in store.photo_confirmations(deal_id)][-MAX_CONFIRMED:]
+    rows = store.photo_confirmations(deal_id)[-MAX_CONFIRMED:]
+    confirmed = [str(r["code"]) for r in rows]
+    named = [str(r["code"]) for r in rows if r.get("packet_id") is None]
     return {"orders": orders, "verified": [o for o in orders if o in made], "accounts": out[:MAX_ACCOUNTS],
-            "confirmed": confirmed}
+            "confirmed": confirmed, **({"named": named} if named else {})}
 
 
 def gated_of(value) -> bool:
@@ -277,10 +281,23 @@ def held_part(name) -> int:
     return int(m.group(1) or 1) if m else 0
 
 
+def several_held(packet: Optional[dict], hats=None) -> bool:
+    """Is there more than one 「扣着的」 sheet with this draft (2026-12-01)?  A held hat on a sheet after the first
+    (``part``), or two held sheets among its operator files (``held_part``; the second may carry only confirmed or
+    admin-given rows, each sheet with its own row 1).  Then a notice says which sheet each held hat is on: 「「扣着的」第 K
+    张对图单第 N 行」 (wechat_review ``_hat_lines`` and the 「做事」 notice's compact lines alike), never 「那张」."""
+    hats = held_hats(packet) if hats is None else hats
+    if any(int(h.get("part") or 1) > 1 for h in hats or []):
+        return True
+    return len({held_part(f["name"]) for f in files_of(packet or {})} - {0}) > 1
+
+
 def given_of(value) -> dict:
-    """The Mac's ``photo_given`` of a task's order (``{code: {"no", "rel"}}``: picture ``no`` of the task, ``rel`` its
-    place in the Mac's inbox, "" none) as the bot keeps and sends it back with a new preview: each code of its shape,
-    ``no`` 0–99, ``rel`` a plain inbox path or ""; anything else left out, at most MAX_HELD codes."""
+    """The Mac's ``photo_given`` of a task's order (``{code: {"no", "rel", "sha"}}``: picture ``no`` of the task, ``rel``
+    its place in the Mac's inbox, "" none, ``sha`` its bytes' sha256, "" none: 2026-12-01, the Mac finds the picture by
+    it once a later job fetched it again) as the bot keeps and sends it back with a new preview: each code of its shape,
+    ``no`` 0–99, ``rel`` a plain inbox path or "", ``sha`` a sha256 or ""; anything else left out, at most MAX_HELD
+    codes."""
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -295,8 +312,9 @@ def given_of(value) -> dict:
         if not isinstance(no, int) or isinstance(no, bool) or not 0 <= no <= 99:
             continue
         rel = rel if isinstance(rel, str) and (not rel or (_GIVEN_REL.match(rel) and ".." not in rel.split("/"))) else None
+        sha = str(entry.get("sha") or "").lower() if isinstance(entry.get("sha"), str) else ""
         if rel is not None:
-            out[code] = {"no": no, "rel": rel}
+            out[code] = {"no": no, "rel": rel, "sha": sha if _SHA.match(sha) else ""}
     return out
 
 

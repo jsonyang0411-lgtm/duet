@@ -4313,10 +4313,11 @@ def parted_held_row(code, part, row, why="颜色没把握"):
             "value": f"{code}：扣着（{why}）；扣着的第 {part} 张对图单第 {row} 行，左边是她这次发的 图片-1.jpg，右边是这个编码自己的图"}
 
 
-def parted_order(desk, parts=(1, 2), *, hats=True) -> dict:
+def parted_order(desk, parts=(1, 2), *, hats=True, third_held=True) -> dict:
     """Three hats held: two on the first held hats' sheet, one on the second; the Mac sends back the held sheets of
     ``parts`` (one that did not get to the bot is not among them).  ``hats``: the Mac's ``photo_hats`` (else the bot reads
-    the facts, as from an older worker)."""
+    the facts, as from an older worker).  ``third_held`` False: the second sheet's hat is one an operator confirmed (not
+    held: the held hats are all on the first sheet)."""
     desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
     desk.her("好的，寄吧")
     desk.clock.now += SETTLE_SEC + 1
@@ -4328,14 +4329,19 @@ def parted_order(desk, parts=(1, 2), *, hats=True) -> dict:
         sent = desk.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
         files.append({"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]})
     facts = [parted_held_row(CODE, 1, 1, why="同款别的颜色（她的图最像的是驼色）"), parted_held_row(CODE_2, 1, 2),
-             parted_held_row(CODE_3, 2, 1)]
+             parted_held_row(CODE_3, 2, 1) if third_held else {
+                 "label": "对图（扣着的那几顶）", "value": f"{CODE_3}：运营在控制台点了「对过图了」；扣着的第 2 张对图单第 1 行，"
+                                                    "左边是她这次发的 图片-1.jpg，右边是这个编码自己的图"}]
     marks = [{"code": CODE, "sheet": "held", "row": 1, "no_photo": False, "why": "同款别的颜色（她的图最像的是驼色）"},
              {"code": CODE_2, "sheet": "held", "row": 2, "no_photo": False, "why": "颜色没把握"},
-             {"code": CODE_3, "sheet": "held", "row": 1, "part": 2, "no_photo": False, "why": "颜色没把握"}]
+             {"code": CODE_3, "sheet": "held", "row": 1, "part": 2, "no_photo": False, "why": "颜色没把握"}][
+        :3 if third_held else 2]
+    held = [CODE, CODE_2, CODE_3] if third_held else [CODE, CODE_2]
     preview = {**jst_block(), "verdict": "blocked", "facts": facts,
-               "problems": [hold(CODE), hold(CODE_2, "均码粉色"), hold(CODE_3, "均码黑色")], "run": {}}
+               "problems": [hold(CODE), hold(CODE_2, "均码粉色"), hold(CODE_3, "均码黑色")][:len(held)], "run": {}}
     body = reply_draft(text="寄样单建好啦，单号 {寄样单号}～", message_kind="money", platform=preview, draft_context=GATED,
-                       photo_held=[CODE, CODE_2, CODE_3], operator_files=files, **({"photo_hats": marks} if hats else {}))
+                       photo_held=held, operator_files=files, **({"photo_hats": marks} if hats else {}),
+                       **({} if third_held else {"photo_confirmed": [CODE_3]}))
     desk.relay.finish(job["id"], {"ok": True, "text": json.dumps(body, ensure_ascii=False), "duration_s": 3})
     desk.relay.tick()
     packet = desk.prm.store.packet_for_job(job["id"])
@@ -4375,6 +4381,22 @@ def test_a_hat_on_a_held_sheet_that_never_reached_the_bot_is_the_consoles(pdesk)
                             f"第 3 顶 {CODE_3}（颜色没把握；对图单上没有这一顶，要到控制台确认）"]
     assert CONSOLE in pdesk.admin("对过图 3", quote=head(pdesk, number)) and confirmed_codes(pdesk) == []
     assert pdesk.admin("对过图 2", quote=head(pdesk, number)).startswith(f"#{number} 已确认第 2 顶 {CODE_2}")
+
+
+@pytest.mark.parametrize("hats", [True, False])
+def test_two_held_sheets_name_the_sheet_also_when_the_held_hats_are_all_on_the_first(pdesk, hats):
+    """Review 2026-12-01: the held hats all on the first sheet, the second only a confirmed hat's row: both sheets go,
+    each with its own row 1, so the notice says 「「扣着的」第 1 张对图单第 N 行」, never 「那张」 (``several_held``)."""
+    packet = parted_order(pdesk, hats=hats, third_held=False)
+    number, job = packet["id"], packet["job_id"]
+    assert draft_context.several_held(packet) and not draft_context.several_held(
+        {"meta": {draft_context.OPERATOR_FILES: [packet["meta"][draft_context.OPERATOR_FILES][0]]}}, [])
+    assert notice_of(pdesk, number)[-4:-1] == [
+        "有 2 顶帽子扣着（没对上图），对上了才能建这张寄样单：",
+        f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+        f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）"]
+    assert [path.rsplit("/", 1)[-1] for kind, chat, path in pdesk.order if kind == "file"] == [
+        f"对图单-{job}-扣着的.jpg", f"对图单-{job}-扣着的-2.jpg"]
 
 
 def test_with_the_photo_switch_off_对过图_confirms_nothing(clock, tmp_path):

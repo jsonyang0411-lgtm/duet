@@ -1523,34 +1523,39 @@ QUESTION_TOP = 3                    # a picture's candidates the question names 
 TOLD_BEFORE_PICTURES = ("account", "boss_word", "picture_lost")
 
 
-def picture_numbers(photos) -> dict:
-    """Her pictures as a task numbers them (``prepare``'s 「第 N 张图」, the admin's 「任务 T N 编码」): ``{N: entry}``, this
-    job's pictures the index read in the job's order, a forwarded 聊天记录's left out; an entry that carries its own
-    number (``no``, a positive int: its place among the job's pictures) is that number, the others counted on as
-    ``prepare`` counts them.  A test keeps the two in step."""
-    out: dict = {}
+def numbered_pictures(photos) -> list:
+    """Her picture N as the admin's answers (``admin_pictures``: the held hats' sheet's left picture) and the question's
+    sheet (``question_rows``) read it, ``[(N, entry)]`` in the job's order (2026-12-01).  The numbers are not made here:
+    each entry's ``no`` (``picture_places`` / ``place_photos``, the one place they come from) is its number; an entry with
+    none (none should be) counts on from the one before it, an errored one included, as ``prepare`` does; a forwarded
+    聊天记录's picture is none of hers.  ``prepare`` numbers them by the same rule (a test holds the two together)."""
+    out: list = []
     n = 0
     for entry in photos or []:
         if not isinstance(entry, dict) or entry.get("record"):
             continue
         no = entry.get("no")
-        if isinstance(no, int) and not isinstance(no, bool) and no > 0:
-            n = no
-        elif entry.get("error"):
-            continue                                 # (counted as ``prepare`` counts it: not)
-        else:
-            n += 1
-        if not entry.get("error"):
-            out.setdefault(n, entry)
+        n = no if isinstance(no, int) and not isinstance(no, bool) and no > 0 else n + 1
+        out.append((n, entry))
+    return out
+
+
+def picture_numbers(photos) -> dict:
+    """``{N: entry}`` of ``numbered_pictures`` (two entries of one number: the first, as ``prepare`` gives the admin's
+    codes for N to the first and the second finds them in the order already)."""
+    out: dict = {}
+    for n, entry in numbered_pictures(photos):
+        out.setdefault(n, entry)
     return out
 
 
 def admin_pictures(answered, photos) -> dict:
     """The hats the admin named (the bot's ``answered``), each with the picture of hers he named it for: ``{code: {"no",
-    "rel"}}``, ``rel`` her picture N's place in the job's inbox (``picture_numbers``), "" when there is none (「任务 T 加
-    编码」: ``no`` 0; a picture N not on this PC).  The photo gate shows that picture next to the code on the held hats'
-    sheet (draft_context ``Context.given``), never the one whose ranking has the code; a code he removed is none of
-    them."""
+    "rel", "sha"}}``, ``rel`` her picture N's place in the job's inbox (``picture_numbers``) and ``sha`` its bytes'
+    sha256 (the photo memory's key: a later job that fetched the same picture again moves its ``rel``, 2026-12-01), ""
+    when there is none (「任务 T 加 编码」: ``no`` 0; a picture N not on this PC).  The photo gate shows that picture next
+    to the code on the held hats' sheet (draft_context ``Context.given``), never the one whose ranking has the code; a
+    code he removed is none of them."""
     answered = answered if isinstance(answered, dict) else {}
     shown = picture_numbers(photos)
     removed = set(admin_codes(answered.get("removed"), 30))
@@ -1561,17 +1566,25 @@ def admin_pictures(answered, photos) -> dict:
         entry = shown.get(no)
         for code in admin_codes(codes[key]):
             if code not in removed:
-                out.setdefault(code, {"no": no, "rel": str((entry or {}).get("rel") or "")})
+                out.setdefault(code, {"no": no, "rel": str((entry or {}).get("rel") or ""), "sha": _sha_of(entry)})
     for code in admin_codes(answered.get("added"), 30):
         if code not in removed:
-            out.setdefault(code, {"no": 0, "rel": ""})
+            out.setdefault(code, {"no": 0, "rel": "", "sha": ""})
     return out
+
+
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sha_of(entry) -> str:
+    sha = str((entry or {}).get("sha256") or "").lower()
+    return sha if _SHA.match(sha) else ""
 
 
 def given_of(value) -> dict:
     """``admin_pictures``' mapping as it comes back with a new preview of the order (the bot keeps the draft's
     ``photo_given`` and sends it as the job's ``meta.photo_given``): each code of CODE's shape, ``no`` 0–99, ``rel`` a plain
-    path inside inbox/ or ""; anything else left out."""
+    path inside inbox/ or "", ``sha`` a sha256 or "" (an older draft's: none); anything else left out."""
     out: dict = {}
     for key, entry in (value.items() if isinstance(value, dict) else []):
         code = str(key or "").strip().upper()
@@ -1582,7 +1595,8 @@ def given_of(value) -> dict:
             continue
         if rel and (not rel.startswith("inbox/") or ".." in rel.split("/") or re.search(r"[\x00-\x1f\x7f]", rel)):
             continue
-        out[code] = {"no": no, "rel": rel}
+        sha = entry.get("sha")
+        out[code] = {"no": no, "rel": rel, "sha": sha if isinstance(sha, str) and _SHA.match(sha) else ""}
     return out
 
 
@@ -1612,20 +1626,19 @@ def question_rows(prepared: dict, photos, cat: Optional["Catalog"] = None) -> li
     each picture the task could not tell (``unresolved``) next to each hat the notice names for it, labelled as it says
     them (「第 3 张图：像 A7…「名字」」, 「第 3 张图：也像 B…」), then each hat it chose from a picture that the notice says
     要你看一眼 (``held``, never one the admin named).  ``[{"entry", "code", "label"}]``: her picture (the one the line
-    names, by its file name, else by its number: ``picture_numbers``), the code whose photo goes on the right
-    (``_candidate_code``), the row's red words (at most 80 characters).  A candidate with no code to show is left out."""
-    shown = picture_numbers(photos)
-    by_name = {str(e.get("name")): e for e in shown.values() if e.get("name")}
+    names: its number in ``numbered_pictures``, its file name between two of one number), the code whose photo goes on
+    the right (``_candidate_code``), the row's red words (at most 80 characters).  A candidate with no code to show is
+    left out."""
+    shown = numbered_pictures(photos)
     shop = SHOP_OF.get(((prepared.get("account") or {}).get("platform") or ""), "") or None
 
     def picture(no, name="") -> Optional[dict]:
-        if name and str(name) in by_name:
-            return by_name[str(name)]
         try:
             n = int(no)
         except (TypeError, ValueError):
             return None
-        return shown.get(n) if n > 0 else None
+        these = [e for k, e in shown if k == n and n > 0]
+        return next((e for e in these if name and str(e.get("name") or "") == str(name)), these[0] if these else None)
 
     rows = []
     for u in prepared.get("unresolved") or []:
