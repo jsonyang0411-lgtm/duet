@@ -240,6 +240,37 @@ def test_orders_for_a_creator_are_exact_matches_or_a_list_to_ask(tool, pc, capsy
     assert "YP2611" not in out
 
 
+def test_returns_says_whether_a_parcel_has_its_return_order(tool, pc, capsys):
+    """returns (read only, `jst returns`: 聚水潭's 退样管理): by a return waybill (``--lid``), by her account (exact, as
+    orders), the newest; each its number, status in the bot's words, whose (her account by its tail), the waybills,
+    when, what the warehouse got back; never a write, the sub-account checked, the read counted in the pacing."""
+    from platform_fakes import RET_NO, RET_ORDER, RET_WAYBILL, RET_WAYBILL2, ret_list, ret_row
+    got = {**ret_row(lids=RET_WAYBILL2, order="TY0000000000077"), "applyTime": "2026-11-28 09:00:00",
+           "items": [{"itemCode": "A7260000000A-F", "name": "测试贝雷帽", "sku": "黑色 均码", "count": 1}],
+           "afterSale": [{"no": "AS0001", "status": "已入库", "logisticsNo": RET_WAYBILL2, "sendTime": None}]}
+    other = ret_row(order="TY0000000000099", lids="JD0000000000001", no="someone_else_9", nick="测试别人")
+    pc.node.rules([rule(["returns", f"--lid={RET_WAYBILL}"], ret_list(ret_row())),
+                   rule(["returns", "--lid=SF0000000000777"], ret_list()),
+                   rule(["returns"], ret_list(ret_row(), got, other))])
+    code, out = run(tool, capsys, "returns", "--waybill", RET_WAYBILL.lower()[:6] + " " + RET_WAYBILL[6:])
+    assert code == 0, out
+    assert f"{RET_ORDER} · 退回中 · …{RET_NO[-4:]} 测试退样达人 · 退回单号 {RET_WAYBILL}" in out
+    assert "仓库还没收到" in out and RET_NO not in out
+    argv = pc.node.calls()[0]["argv"]
+    assert argv[1] == "returns" and f"--lid={RET_WAYBILL}" in argv and f"--expect-uid={JST_UID}" in argv
+    code, out = run(tool, capsys, "returns", "--waybill", "SF0000000000777")
+    assert code == 0 and "没有退回单号 SF0000000000777 的退样单" in out and "照 rules/退样.md 建一张" in out
+    code, out = run(tool, capsys, "returns", "--creator", RET_NO.lower())
+    assert out.index("TY0000000000077") < out.index(RET_ORDER) and "TY0000000000099" not in out
+    assert "仓库收到的：A7260000000A-F 测试贝雷帽 黑色 均码 × 1" in out and "售后单 AS0001（已入库）" in out
+    code, out = run(tool, capsys, "returns", "--creator", "测试")
+    assert code == 1 and "测试别人、测试退样达人" in out
+    assert run(tool, capsys, "returns", "--waybill", "单号")[0] == 1
+    assert executes(pc) == [] and all(c["argv"][1] == "returns" for c in pc.node.calls())
+    reads = json.loads((pc.home / "assistant" / "reads.json").read_text(encoding="utf-8"))["at"]
+    assert len(reads) == len(pc.node.calls()) == 4
+
+
 def test_an_empty_answer_is_never_read_as_none(tool, pc, capsys):
     """聚水潭's empty answer when called too fast: asked once more, then said, never 「没有寄样单」."""
     pc.node.rules([rule(["samples", "--mine"], jst_mine(others=0))])
