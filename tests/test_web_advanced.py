@@ -738,6 +738,31 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_SHIP_EACH_PACKAGE": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_SHIP_EACH_PACKAGE", "yes"), "on")
 
+    def test_task_words_is_shown_right_after_the_task_stage_off_by_default(self):
+        """PRM_TASK_WORDS (「做事」：管理员说大白话改任务, 2026-12-01): an on/off switch right after PRM_TASKS, off by default,
+        Windows only, used with the copilot on and PRM_TASKS not off (shadow or on); the help says how to quote, that
+        nothing changes before 「确认」, that a bare 1 is no confirmation, what is out of date; a bad value is refused on
+        its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_TASK_WORDS"), keys.index("PRM_TASKS") + 1)
+        field = prm["fields"][keys.index("PRM_TASK_WORDS")]
+        self.assertEqual((field["type"], field["value"]), ("onoff", "off"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT", "PRM_TASKS"])
+        self.assertEqual(field["requires"][1].get("not"), "off")
+        for said in ("引用「任务 T」那条通知", "「#N 草稿」通知", "我理解为", "回「确认」", "回 1 不算确认", "10 分钟",
+                     "DeepSeek 不能编编码", "关着（默认）时和以前一模一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_TASK_WORDS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_TASK_WORDS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_TASK_WORDS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_TASK_WORDS", "yes"), "on")
+
     def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,
         Windows only, used with the copilot on; its time right after it (09:30, needs the switch); the help says what is

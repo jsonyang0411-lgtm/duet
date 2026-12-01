@@ -220,7 +220,7 @@ class AdminCommandHandler:
             if command is not None:
                 return command
         if self._task_answers is not None:         # 任务 T … (「做事」这一段; typed text, or quoting its notice)
-            command = self._task_answers.admin_command(content, msg)
+            command = self._task_answers.admin_command(content, msg, is_command=self.is_command)
             if command is not None:
                 return command
         if self._followup_answers is not None:     # 跟进 … (到样跟进名单; typed text, or quoting the list)

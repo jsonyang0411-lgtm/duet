@@ -113,6 +113,8 @@ import uuid
 from typing import Callable, Optional
 
 from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
+from .task_words import WORDS_OP, TaskWords
+from .task_words import HELP_LINE as WORDS_HELP
 
 logger = logging.getLogger(__name__)
 
@@ -596,6 +598,10 @@ class Tasks:
                 self._pics_state = {}
                 self._pics_save()
             self._drop_pictures(files)
+        # (PRM_TASK_WORDS, 2026-12-01: the admin's own words understood, applied only once he confirms; src/prm/task_words.py)
+        self.words = TaskWords(self, config, clock)
+        if self.words.on:
+            self.help_line = HELP_LINE + WORDS_HELP
 
     @property
     def shadow(self) -> bool:
@@ -885,6 +891,7 @@ class Tasks:
             self._pictures_due(now)                    # (a notice's pictures WeChat did not take: again when due)
         except Exception:
             logger.exception("PRM: 「做事」: the round failed; again in %d s", ROUND_SEC)
+        self.words.sweep(now)                          # (PRM_TASK_WORDS: an understanding nobody answered; never raises)
 
     def _expire(self, state: dict, now: float) -> list:
         """The task jobs nobody answered, cancelled: a spot WAIT_SEC after it was queued; a preparation WAIT_SEC after it
@@ -1211,6 +1218,8 @@ class Tasks:
             try:
                 if meta.get("op") == SPOT_OP:
                     self._on_spot(job, status)
+                elif meta.get("op") == WORDS_OP:       # (PRM_TASK_WORDS: the admin's words understood)
+                    self.words.on_result(job, status)
                 else:
                     self._on_prepare(job, status, meta)
             except Exception:
@@ -1239,6 +1248,10 @@ class Tasks:
             if isinstance(answer, dict) and op == SPOT_OP:
                 said = {"ok": answer.get("ok") is True,
                         "kinds": [str(t.get("kind"))[:20] for t in answer.get("tasks") or [] if isinstance(t, dict)][:8]}
+            elif isinstance(answer, dict) and op == WORDS_OP:     # (the admin's words: never kept here, only counts)
+                said = {"ok": answer.get("ok") is True,
+                        "verbs": [str(c.get("verb"))[:10] for c in answer.get("changes") or [] if isinstance(c, dict)][:12],
+                        "unclear": len(answer.get("unclear") or []) if isinstance(answer.get("unclear"), list) else 0}
             elif isinstance(answer, dict):
                 draft = answer.get("draft") if isinstance(answer.get("draft"), dict) else {}
                 block = draft.get("platform") if isinstance(draft.get("platform"), dict) else {}
@@ -2554,11 +2567,15 @@ class Tasks:
 
     # ── the admin's answers (src/admin.py, wechat_review) ─────────────────
 
-    def quoted(self, msg: dict) -> Optional[str]:
+    def quoted(self, msg: dict, is_command=None) -> Optional[str]:
         """An answer quoting a 「任务 T」 notice (or, ``shadow``, the trial one): its reply, or None when the quote is no
         such notice.  ``shadow``: 「执行」 on it answers TRIAL_EXECUTE.  2026-12-01: quoting the ready order's own draft
         notice (「#N 草稿 · …」 of an order a task prepared), a courier alone (「顺丰」) is that task's answer
-        (``_draft_quoted``); any other word there stays the draft's."""
+        (``_draft_quoted``); any other word there stays the draft's.  PRM_TASK_WORDS (src/prm/task_words.py): quoting one
+        of its 「我理解为」 lines, the reply is that line's alone (before the fixed answers: 「确认」 applies it, 「不对」 drops
+        it, anything else, a bare 「1」 too, is one line saying so: never a pick, never new words); words quoting a 「任务 T」
+        notice that no fixed answer takes are understood (``is_command``: the admin handler's, such a line never is), else
+        as before."""
         if not self.on:
             return None
         quote = _QUOTE_PREFIX.sub("", str((msg or {}).get("quoted_content") or "")).strip()
@@ -2566,10 +2583,14 @@ class Tasks:
         if not m:
             return self._draft_quoted(msg, quote)
         content = str((msg or {}).get("content") or "")
+        mine = self.words.on_mine(int(m.group(1)), quote, content, msg) if self.words.on else None
+        if mine is not None:
+            return mine
         bare = parse_bare(content)
         whole = parse_answer(content) if bare is None else None
         if bare is None and whole is None:
-            return QUOTED_HELP.format(task=m.group(1))
+            words = self.words.on_notice(int(m.group(1)), content, msg, is_command) if self.words.on else None
+            return words if words is not None else QUOTED_HELP.format(task=m.group(1))
         # (the whole 「任务 T …」 typed while quoting it is that answer: it names its task itself)
         task_id, verb, args = (int(m.group(1)), *bare) if bare is not None else (whole[1], whole[0], whole[2])
         old = self._too_old(msg, task_id)
@@ -2604,11 +2625,13 @@ class Tasks:
         logger.info("PRM: 「做事」: an answer read %.0f s after it was written; not acted on", age)
         return TOO_OLD_TEXT.format(task=task_id, minutes=max(1, int(round(age / 60))))
 
-    def admin_command(self, text, msg: Optional[dict] = None) -> Optional[Callable[[], str]]:
+    def admin_command(self, text, msg: Optional[dict] = None, is_command=None) -> Optional[Callable[[], str]]:
         """The command ``text`` is (``run()`` answers it), or None: a typed 「任务 T …」 in the admin's own chat, or the
         second half of one quoting a 「任务 T」 notice; without ``msg`` (the relay asking) only the words count.  A whole
         「任务 T …」 typed while quoting another message (2026-11-27: the ready order's draft notice, whose colour line
-        says 「任务 T 加 编码」) is typed text all the same: it names its task itself."""
+        says 「任务 T 加 编码」) is typed text all the same: it names its task itself.  PRM_TASK_WORDS: 「任务 T <words>」
+        that no fixed answer takes is understood (``TaskWords.on_typed``); ``is_command`` (the admin handler's): what a
+        quote's words may not be."""
         if not self.on:
             return None
         from .admin_commands import message_how
@@ -2616,13 +2639,22 @@ class Tasks:
         if how is None:
             return None
         if how == "quote":
-            reply = self.quoted(msg)
+            reply = self.quoted(msg, is_command)
             if reply is not None:
                 return lambda: reply
             how = ""
         parsed = parse_answer(text)
         if parsed is None:
-            return None
+            heard = re.sub(r"^\[语音\]\s*", "", str(text or "").strip()) if how == "voice" else text
+            named = self.words.on_typed(heard) if self.words.on else None
+            if named is None:
+                return None
+            if how:
+                return lambda: f"「任务 {named[0]} …」要打字发（语音不算，免得听错）"
+            old = self._too_old(msg, named[0])
+            if old:
+                return lambda: old
+            return lambda: self._run(lambda: self.words.start(named[0], named[1], msg))
         if how:
             return lambda: f"「任务 {parsed[1]} …」要打字发（语音不算，免得听错）"
         verb, task_id, args = parsed
@@ -3029,7 +3061,11 @@ class Tasks:
         """BossGroups' ``told_hook``: a line owed left the queue (``went``: the admin's chat took it).  A 「任务 T」 notice
         with pictures (PICS_STATE): they go now, right after it (``_send_pictures``); its line dropped (never taken, or no
         admin's chat): they are deleted.  Any other line: nothing.  It may run under the BossGroups lock (a scan's
-        ``_auto_tell``): it takes ``_pics_lock`` alone, never the Tasks lock (PICS_STATE).  Never raises."""
+        ``_auto_tell``): it takes ``_pics_lock`` alone, never the Tasks lock (PICS_STATE).  Never raises.  PRM_TASK_WORDS:
+        an understanding's line (「任务 T 我理解为：」) is confirmable from when it reached the chat, never when it did not
+        (``TaskWords.told``: its own lock alone, too)."""
+        if self.words.on:
+            self.words.told(key, went)
         try:
             with self._pics_lock:
                 entry = self._pics().get(str(key)) if self.on else None
@@ -3166,6 +3202,7 @@ class Tasks:
     def purge(self, deal_id: int) -> int:
         """8.2 clean-up of a deal: its lines kept here and its tasks' lines, fields, account and items."""
         dropped = self._service.store.scrub_tasks(int(deal_id), self._clock())
+        self.words.purge(int(deal_id))                 # (PRM_TASK_WORDS: its understandings of her tasks)
         if self._service.store.meta_value(STATE):
             with self._lock:
                 if self._load()["deals"].pop(str(int(deal_id)), None) is not None:
