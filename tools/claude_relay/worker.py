@@ -940,6 +940,9 @@ class RelayClient:
                 "X-Relay-Default": json.dumps(str(settings.get("default_project") or "")),   # ASCII-safe
                 "X-Relay-Kinds": ",".join(worker_kinds(settings, kinds)),
             }
+            ops = worker_ops(settings, kinds)
+            if ops:                                      # (contract amendment 2: the bot asks only who announced)
+                headers["X-Relay-Ops"] = ",".join(ops)
         status, data = self._call("GET", f"/relay/next?wait={wait}", timeout=wait + 15, headers=headers)
         return data if status == 200 else None
 
@@ -1699,6 +1702,14 @@ def worker_kinds(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     if "prm" in kinds and prm_workspace_dir(settings)[0] is None:
         kinds.remove("prm")
     return kinds
+
+
+def worker_ops(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
+    """The prm ops this worker announces with every GET /relay/next (``X-Relay-Ops``, lower case, comma-separated;
+    2026-12-01, the plan contract's amendment 2): ``plan`` when it serves prm jobs and plan_stage.py is loaded, else
+    nothing (an older worker sends no such header, and the bot then never hands it a plan job, which it would run as
+    an ordinary draft)."""
+    return [PLAN_OP] if plan_stage is not None and "prm" in worker_kinds(settings, allowed) else []
 
 
 def claude_settings_path() -> Path:

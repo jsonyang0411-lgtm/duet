@@ -23,6 +23,8 @@ from test_prm_tasks_worker import KEY, FakeDeepSeek, deepseek  # noqa: F401
 PLAN_KEY = "【怎么回答】只输出一个 JSON 对象"
 OTHER_ID = "0123456789abcdef0123456789abcdef"       # another bot database's id (made up)
 T0 = time.mktime((2026, 12, 1, 9, 30, 0, 0, 0, -1))
+NOW = T0 + 120                                     # (the worker's clock in these tests: 12-01 09:32, a Tuesday)
+NOW_LINE = "- 现在：12-01 09:32（周二）"
 OFFERED = ["sample_order", "exclusive_link", "return_order", "send_assets", "find_account"]   # (no xhs_code)
 
 STATE = {"mode": "copilot", "stage": "待寄出",
@@ -42,6 +44,7 @@ STATE = {"mode": "copilot", "stage": "待寄出",
          "group": {"kind": "boss", "has_boss": True},
          "last_ours": {"at": T0 - 3600, "text": "好的老师，审核后尽快安排寄出"}}
 STATE_LINES = [
+    NOW_LINE,
     "- 在哪里说的：群里",
     "- 合作单的模式：副驾驶（机器人起草，运营看了再发）",
     "- 合作阶段：待寄出",
@@ -102,6 +105,7 @@ class Client:
 def ds(deepseek, worker, monkeypatch):  # noqa: F811
     monkeypatch.setitem(FakeDeepSeek.KEYS, "plan", PLAN_KEY)
     monkeypatch.setattr(worker.plan_stage, "PLAN_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(worker.plan_stage, "clock", lambda: NOW)
     return deepseek
 
 
@@ -202,16 +206,18 @@ def test_one_request_with_the_rules_her_state_the_chat_and_the_tools(worker, ds,
 
 
 def test_a_key_the_request_does_not_carry_is_not_printed(worker):  # noqa: F811
-    """Absent: the bot knows nothing of it, so nothing is said; present and empty: the bot's record of none."""
+    """Absent: the bot knows nothing of it, so nothing is said; present and empty: the bot's record of none.  The
+    time now (this computer's clock) is always the first line."""
     p = worker.plan_stage
     rules = "规则"
-    bare = p.plan_prompt(request(state={}, where="nowhere"), rules)
-    assert "【她现在的情况】" not in bare and "没有" not in bare.split("【规则】\n规则", 1)[1].split(PLAN_KEY)[0]
+    bare = p.plan_prompt(request(state={}, where="nowhere"), rules, now=NOW)
+    assert bare.split("【她现在的情况】", 1)[1].split("\n\n", 1)[0].split("\n")[1:] == [NOW_LINE]
+    assert "没有" not in bare.split(p.STATE_HEAD, 1)[1].split(PLAN_KEY)[0]
     empty = p.plan_prompt(request(state={"accounts": [], "samples": [], "drafts": [], "commissions": [], "links": [],
                                          "codes": [], "returns": [], "sent": {"huopan": None}}, where="private"),
-                          rules)
+                          rules, now=NOW)
     state = empty.split("【她现在的情况】", 1)[1].split("\n\n", 1)[0].split("\n")[1:]
-    assert state == ["- 在哪里说的：私聊", "- 她的平台号：机器人这里一个都没有", "- 寄样单：机器人这里没有她的寄样单",
+    assert state == [NOW_LINE, "- 在哪里说的：私聊", "- 她的平台号：机器人这里一个都没有", "- 寄样单：机器人这里没有她的寄样单",
                      "- 等着的草稿：没有", "- 专属佣金：机器人这里没有开过的", "- 专属链接：机器人这里没有建过的",
                      "- 小红书口令：机器人这里没有发过的", "- 退样单：机器人这里没有",
                      "- 货盘：机器人这里没有发过的记录"]
@@ -220,9 +226,47 @@ def test_a_key_the_request_does_not_carry_is_not_printed(worker):  # noqa: F811
         "【新来的话】")[0]
     # (odd values are left out, never guessed; a line with a newline stays one line)
     odd = p.plan_prompt(request(state={"mode": "autopilot", "stage": "待\n寄出", "group": {"kind": "x"},
-                                       "samples": "none", "task": [], "sent": []}), rules)
+                                       "samples": "none", "task": [], "sent": []}), rules, now=NOW)
     facts = odd.split("【她现在的情况】", 1)[1].split("\n\n", 1)[0].split("\n")[1:]
-    assert facts == ["- 在哪里说的：群里", "- 合作阶段：待 寄出"]
+    assert facts == [NOW_LINE, "- 在哪里说的：群里", "- 合作阶段：待 寄出"]
+
+
+def test_the_time_now_is_the_workers_own_clock_with_its_weekday(worker, monkeypatch):  # noqa: F811
+    p = worker.plan_stage
+    days = [time.mktime((2026, 11, d, 23, 59, 0, 0, 0, -1)) for d in range(23, 30)]      # (11-23 is a Monday)
+    assert [p.now_line(t) for t in days] == [f"现在：11-{d} 23:59（周{w}）" for d, w in zip(range(23, 30), "一二三四五六日")]
+    monkeypatch.setattr(p, "clock", lambda: NOW)
+    assert p.now_line() == NOW_LINE[2:] and NOW_LINE in p.plan_prompt(request(), "规则")
+    assert p.plan_prompt(request(), "规则", now=days[0]).count("- 现在：11-23 23:59（周一）\n") == 1
+
+
+# ── the op is announced (contract amendment 2) ──────────────────────────────────────────────────────────────────
+
+def _asks(worker, monkeypatch, s, kinds):  # noqa: F811
+    """The headers of one GET /relay/next of a worker doing ``kinds``."""
+    seen = []
+    client = worker.RelayClient("http://127.0.0.1:9", "t" * 32)
+    monkeypatch.setattr(client, "_call", lambda method, path, body=None, timeout=15, headers=None: (
+        seen.append((method, path.split("?")[0], headers)) or (204, None)))
+    client.next_job(0, s, kinds)
+    [(method, path, headers)] = seen
+    assert (method, path) == ("GET", "/relay/next")
+    return headers
+
+
+def test_a_worker_serving_prm_jobs_announces_the_plan_op_and_no_other_does(worker, tmp_path, ws, monkeypatch):  # noqa
+    s = mac(tmp_path, ws)
+    prm = _asks(worker, monkeypatch, s, ("prm",))
+    assert prm["X-Relay-Ops"] == "plan" and prm["X-Relay-Kinds"] == "prm"
+    both = _asks(worker, monkeypatch, s, ("admin", "prm"))
+    assert both["X-Relay-Ops"] == "plan" and both["X-Relay-Kinds"] == "admin,prm"
+    admin = _asks(worker, monkeypatch, s, ("admin",))                    # (an admin-only worker: no such header)
+    assert "X-Relay-Ops" not in admin and admin["X-Relay-Kinds"] == "admin"
+    nowhere = _asks(worker, monkeypatch, {**s, "prm_workspace": ""}, ("admin", "prm"))   # (no usable workspace)
+    assert "X-Relay-Ops" not in nowhere and nowhere["X-Relay-Kinds"] == "admin"
+    monkeypatch.setattr(worker, "plan_stage", None)                     # (a worker without the module)
+    assert "X-Relay-Ops" not in _asks(worker, monkeypatch, s, ("prm",))
+    assert worker.worker_ops(s, ("prm",)) == []
 
 
 def test_the_lines_are_the_newest_twenty_cut_and_without_an_unknown_speaker(worker):  # noqa: F811

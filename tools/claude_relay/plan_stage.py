@@ -92,6 +92,9 @@ ANSWER_SHAPE = ('{"read": "一句话：她这几句在要什么，不超过 60 �
                 '"sure": "high 或 low"}')
 ANSWER_FOOT = "actions 最多 3 件，没有要办的就写 []。拿不准就写 \"low\"，并在 ask_admin 里问。"
 
+WEEKDAYS = "一二三四五六日"                # (time.struct_time.tm_wday: 0 is Monday)
+clock = time.time                       # the worker's own clock (tests put another one here)
+
 PLATFORM_WORDS = {"dy": "抖音", "xhs": "小红书"}
 MODE_WORDS = {"copilot": "副驾驶（机器人起草，运营看了再发）", "manual": "人工接管（运营在亲自跟她聊）",
               "paused": "暂停（这位先不处理）"}
@@ -184,10 +187,17 @@ def clean_request(request) -> tuple:
             "brand": _one(request.get("brand"), 20)}, ""
 
 
-def state_lines(state: dict, where: str = "") -> list:
-    """Her state as plain Chinese lines, one fact a line.  A key the request does not carry is not printed (the bot
-    knows nothing of it); a key it carries empty is said as the bot's record of none."""
-    out = []
+def now_line(now: Optional[float] = None) -> str:
+    """「现在：MM-DD HH:MM（周X）」 by this computer's clock (``clock`` unless given): what 「7 天内发过」 and 「还没签收几天了」
+    are judged against."""
+    t = time.localtime(clock() if now is None else float(now))
+    return f"现在：{time.strftime('%m-%d %H:%M', t)}（周{WEEKDAYS[t.tm_wday]}）"
+
+
+def state_lines(state: dict, where: str = "", now: Optional[float] = None) -> list:
+    """Her state as plain Chinese lines, one fact a line, the time now first.  A key the request does not carry is not
+    printed (the bot knows nothing of it); a key it carries empty is said as the bot's record of none."""
+    out = [now_line(now)]
     state = state if isinstance(state, dict) else {}
     if where in WHERE_WORDS:
         out.append(f"在哪里说的：{WHERE_WORDS[where]}")
@@ -294,19 +304,19 @@ def _render(lines: list) -> str:
     return "\n".join(f"[{_hm(line['at'])}] {line['who']}：{line['text']}" for line in lines)
 
 
-def plan_prompt(request, rules: str) -> str:
-    """The text for the model: the rules file, her state as plain lines, the earlier chat, the new lines, the tools
-    this bot offers and the exact JSON shape.  The request is the bot's, masked already: printed as it is (one line
-    each), nothing added of ours.  A request ``clean_request`` refuses gives "" (``decide`` never asks then)."""
+def plan_prompt(request, rules: str, now: Optional[float] = None) -> str:
+    """The text for the model: the rules file, her state as plain lines (the time now by this computer's clock first),
+    the earlier chat, the new lines, the tools this bot offers and the exact JSON shape.  The request is the bot's,
+    masked already: printed as it is (one line each), nothing added of ours.  A request ``clean_request`` refuses gives
+    "" (``decide`` never asks then)."""
     req, _ = clean_request(request)
     if req is None:
         return ""
     brand = req["brand"]
     parts = [HEAD.format(brand=f"帽子品牌 {brand} 的" if brand else "一个帽子品牌的"),
              "【规则】\n" + str(rules or "").strip()[:RULES_MAX]]
-    facts = state_lines(req["state"], req["where"])
-    if facts:
-        parts.append(STATE_HEAD + "\n" + "\n".join(f"- {f}" for f in facts))
+    facts = state_lines(req["state"], req["where"], now)
+    parts.append(STATE_HEAD + "\n" + "\n".join(f"- {f}" for f in facts))
     parts.append(WHO_LINE)
     if req["recent"]:
         parts.append(RECENT_HEAD + "\n" + _render(req["recent"]))
@@ -453,7 +463,8 @@ def read_rules(path=None) -> tuple:
     return text[:RULES_MAX], ""
 
 
-def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, timeout: Optional[float] = None) -> dict:
+def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, timeout: Optional[float] = None,
+           now: Optional[float] = None) -> dict:
     """ONE request over the bot's request (``task_stage.ask``: ``asker`` = ``{"host", "model", "key"[, "label"]}``,
     temperature 0, thinking disabled, PLAN_TOKENS, PLAN_TIMEOUT_SEC) and its answer read by ``read_answer``.  The
     contract's answer: a plan, or a problem: ``old`` (a request this worker cannot read: nothing asked), ``model`` (an
@@ -462,7 +473,7 @@ def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, tim
     if req is None:
         return problem("old", why)
     ask = ask or _sibling_ask()
-    text, why = ask(asker, plan_prompt(req, rules), PLAN_TOKENS, PLAN_TIMEOUT_SEC if timeout is None else timeout)
+    text, why = ask(asker, plan_prompt(req, rules, now), PLAN_TOKENS, PLAN_TIMEOUT_SEC if timeout is None else timeout)
     if text is None:
         return problem("model", MODEL_FAILED.format(label=_one(asker.get("label"), 20) or "模型", why=why or "没有答复"))
     return read_answer(text, req)
