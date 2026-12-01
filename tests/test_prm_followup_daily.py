@@ -617,13 +617,17 @@ def test_which_list_the_numbers_are_of(bot):
     # quoting the older list: nothing is done
     assert say(bot, "跟进 1", quoted_content=first, msg_type=49) == (
         "你引用的是 12-02 的名单，12-03 的新名单已经发了：编号照新名单，请对着新名单回（什么都没发）")
-    # not quoting, within the 10 minutes around the newest list going out: never a guess (review 2026-12-01 #2)
-    for written in (at(9, 25, day=3), at(9, 30, day=3), at(9, 39, day=3)):
+    # not quoting, within the 2 minutes around the newest list going out (MARGIN_SEC: this PC's clock may be up to a
+    # minute off WeChat's): never a guess (review 2026-12-01 #2); written clearly before it: not its numbers either
+    for written in (at(9, 29, day=3), at(9, 30, day=3), at(9, 31, day=3)):
         bot.clock.now = written + 30
         assert say(bot, "跟进 1", ts=written) == (
-            "12-03 的新名单刚发出不到 10 分钟，分不清这句回的是哪一份，什么都没发：请引用要回的那份名单再回「跟进 …」")
+            "12-03 的新名单刚发出不到 2 分钟，分不清这句回的是哪一份，什么都没发：请引用要回的那份名单再回「跟进 …」")
+    bot.clock.now = at(9, 25, day=3) + 30
+    assert say(bot, "跟进 1", ts=at(9, 25, day=3)) == (
+        "这句写在 12-03 的新名单发出以前，分不清回的是哪一份，什么都没发：请引用要回的那份名单再回「跟进 …」")
     assert not [p for p in bot.prm.store.packets(limit=50) if (p.get("meta") or {}).get(fd.META)]
-    # quoting the newest: the newest; not quoting, 10 minutes after it went: the newest
+    # quoting the newest: the newest; not quoting, 2 minutes or more after it went: the newest
     bot.clock.now = at(9, 35, day=3)
     assert say(bot, "跟进 1", quoted_content=second, msg_type=49).startswith("1. 小红：")
     bot.clock.now = at(9, 40, day=3)
@@ -819,7 +823,7 @@ def test_an_answer_just_after_a_new_list_is_never_put_on_the_older_one(bot):
     assert bot.prm._skew == 0.0
     bot.clock.now = at(9, 30, day=3) + 20               # (read 20 s after the list came; WeChat stamps it 25 s before)
     assert say(bot, "跟进 1", ts=at(9, 30, day=3) + 20 - 45) == (
-        "12-03 的新名单刚发出不到 10 分钟，分不清这句回的是哪一份，什么都没发：请引用要回的那份名单再回「跟进 …」")
+        "12-03 的新名单刚发出不到 2 分钟，分不清这句回的是哪一份，什么都没发：请引用要回的那份名单再回「跟进 …」")
     bot.prm.tick()
     assert lines_of(bot) == [] and sent_to(bot) == [] and sent_to(bot, OTHER) == []
     assert quoted(bot, "跟进 1", second) == "1. 小红：发到她的私聊"          # (quoting it: at once)
