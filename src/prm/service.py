@@ -1077,6 +1077,8 @@ QUIET_WRONG = "这一份没给她发消息（寄样单建好了，回复是空�
 # waiting, and both ran): approving one while another of the deal runs, was verified within this many days or waits in
 # 待审批 too is refused once, until an operator says 「我已处理」 on that one (``_second_order``; a 补寄 stays possible)
 SECOND_ORDER_DAYS = 7
+# ... a sample order made by hand within them that is hers counts too (2026-12-01): who may have made it, as said
+HAND_ORDER_WHO = "不是机器人建的：店里电脑上的助手，或者有人在聚水潭页面建的"
 # 签收后问一句 (PRM_SIGNED_HELLO, 2026-11-07, the user: 「可以加」; kb 场景 D2 「聚水潭显示签收」): a sample order the 聚水潭 sync
 # sees signed for (the bot's own, or ours made by hand whose waybill went into her deal) while her deal had not been
 # marked 已签收 by a person: one draft job with no line of hers asks her how the samples suit her (``meta.signed``
@@ -9123,7 +9125,11 @@ class PrmService:
         be in 聚水潭: final check 2026-11-10 A2), or waits in 待审批 too (another lane: her private chat and a group
         linked by hand), each one an operator has not said 「我已处理」 on for this draft since it was refused
         (``_released``).  ``others`` are asked about (``_ask_recheck``: red on 待审批 with 「我已处理」; an uncertain one
-        says to look in 聚水潭 first); after that this draft runs, a genuine 补寄 too."""
+        says to look in 聚水潭 first); after that this draft runs, a genuine 补寄 too.
+        A sample order made by hand within SECOND_ORDER_DAYS that is hers counts too (2026-12-01, review of the assistant
+        tool #2: one made on this PC by tools/assistant or on the 聚水潭 page was invisible here until it shipped;
+        ``_hand_orders``): then this draft itself is the one asked about (``others`` holds it with ``hand_orders``: red on
+        待审批, its 「我已处理」 lets it run; a hand-made order that comes after that asks again)."""
         now = self._clock()
         made, running, waiting, uncertain = [], [], [], []
         for other in self._store.deal_packets(packet["deal_id"], tools=(SAMPLE_TOOL,),
@@ -9142,7 +9148,14 @@ class PrmService:
                     uncertain.append(other)
             elif other["status"] == PENDING:
                 waiting.append(other)
+        hand = self._hand_orders(packet, now)
+        recheck = (packet.get("platform") or {}).get("recheck") or {}
+        if hand and _released(packet, packet["id"]):
+            # (an operator said 「我已处理」 on this draft for the hand-made orders known then: only a newer one asks again)
+            hand = [(number, at) for number, at in hand if at > float(recheck.get("at") or 0)]
         others = [*running, *made, *uncertain, *waiting]
+        if hand:
+            others.append({**packet, "hand_orders": [number for number, _ in hand]})
         if not others:
             return "", []
 
@@ -9154,9 +9167,46 @@ class PrmService:
                 *([f"有寄样单 {ids(uncertain)} 的结果不确定（聚水潭里可能已经建了：先到聚水潭寄样管理核对）"]
                   if uncertain else []),
                 *([f"还有一份寄样单 {ids(waiting)} 在等" if len(waiting) == 1 else
-                   f"还有 {len(waiting)} 份寄样单 {ids(waiting)} 在等"] if waiting else [])]
-        return (f"这位达人{' ' if made else ''}{'，'.join(said)}：确定要再建一张，先在「待审批」最上面 {ids(others)} 的红色提醒上"
-                "点「我已处理」，再回来批准这一份；不用再建，点这一份的「不发」"), others
+                   f"还有 {len(waiting)} 份寄样单 {ids(waiting)} 在等"] if waiting else []),
+                *([f"{SECOND_ORDER_DAYS} 天内有手动建的寄样单 {'、'.join(number for number, _ in hand)}"
+                   f"（{HAND_ORDER_WHO}）"] if hand else [])]
+        return (f"这位达人{' ' if said[0][:1].isdigit() else ''}{'，'.join(said)}：确定要再建一张，先在「待审批」最上面 "
+                f"{ids(others)} 的红色提醒上点「我已处理」，再回来批准这一份；不用再建，点这一份的「不发」"), others
+
+    def _hand_orders(self, packet: dict, now: float) -> list:
+        """``_second_order``'s sample orders made by hand (``hand_samples``: the 聚水潭 sync's ``mine``, ours made on the
+        page or by the assistant tool on this PC) applied within SECOND_ORDER_DAYS and not cancelled that are hers:
+        tied to this deal already, or with a platform account of hers (the draft's own ``creator_account``, her
+        ``accounts_of``: the 抖音号 of her verified orders and links, the 达人名单's of her wxid, her 小红书 links; any
+        case).  ``[(order number, applied at)]``, the newest first; what cannot be read is only logged ([])."""
+        keys = set()
+        action = (packet.get("platform") or {}).get("action") or {}
+        if str(action.get("creator_account") or "").strip():
+            keys.add((str(action.get("creator_platform") or "").strip().upper(),
+                      str(action["creator_account"]).strip().lower()))
+        out = []
+        try:
+            deal = self._store.deal(packet["deal_id"])
+            party = self._store.party(deal["party_id"]) if deal else None
+            if party:
+                for platform, number in draft_context.accounts_of(self._store, party, self._creator_ids(deal["id"]),
+                                                                  self.creator_directory):
+                    if str(number or "").strip():
+                        keys.add((str(platform or "").strip().upper(), str(number).strip().lower()))
+            for row in self._store.hand_samples(limit=1000):
+                at = row.get("applied_at") or row.get("created_at")
+                if at is None or now - float(at) > SECOND_ORDER_DAYS * 86400:
+                    continue
+                if str(row.get("status") or "").upper() == "DELETED":
+                    continue
+                key = (str(row.get("platform") or "").strip().upper(), str(row.get("account") or "").strip().lower())
+                if row.get("deal_id") == packet["deal_id"] or (key[1] and key in keys):
+                    out.append((str(row["order_no"]), float(at)))
+        except Exception:
+            logger.exception("PRM: the hand-made sample orders of deal %s could not be looked at", packet.get("deal_id"))
+            return []
+        out.sort(key=lambda h: -h[1])
+        return out
 
     def _ask_recheck(self, packet: dict, unsure: list, now: float) -> None:
         """This draft was refused for the uncertain result of ``unsure`` (``_opened_before``): each of them is
@@ -9168,7 +9218,12 @@ class PrmService:
         second = ((packet.get("platform") or {}).get("action") or {}).get("action") == SAMPLE_TOOL
         for other in unsure:
             channel = leftover_of(other)
-            ask = (f"#{asking} 要给她再建一张寄样单：先到聚水潭寄样管理核对这一张建了没有。确实没有、或者要补寄，点这里的"
+            hand = other.get("hand_orders") if other["id"] == asking else None
+            ask = (f"#{asking} 要给她建寄样单，可她 {SECOND_ORDER_DAYS} 天内已经有手动建的寄样单 {'、'.join(hand)}"
+                   f"（{HAND_ORDER_WHO}）：先到聚水潭寄样管理看一下。确定要再寄（补寄、多寄），点这里的「我已处理」，"
+                   f"再去批准 #{asking}；不用再建，点 #{asking} 的「不发」"
+                   if hand else                                          # (2026-12-01: a hand-made one, this draft asked)
+                   f"#{asking} 要给她再建一张寄样单：先到聚水潭寄样管理核对这一张建了没有。确实没有、或者要补寄，点这里的"
                    f"「我已处理」，再去批准 #{asking}；已经有了、不用再建，先点 #{asking} 的「不发」，再点这里的「我已处理」"
                    if second and other["status"] == FAILED else          # (its result not known: final check A2)
                    f"#{asking} 要给她再建一张寄样单：确定要再寄（补寄、多寄），点这里的「我已处理」，再去批准 #{asking}；"
@@ -12736,8 +12791,9 @@ def order_items(action: dict) -> list:
     return ids
 
 
-# The results of an execution that wrote nothing on the platform, when no step of it wrote either.
-NOT_WRITTEN = ("FAILED", "STATE_CONFLICT", "NOT_RUN")
+# What an execution left on the platform (``platforms.written_state``, 2026-12-01: in the module the assistant tool on
+# this PC loads too, so both read a draft's result the same way); kept under these names here.
+NOT_WRITTEN = platforms.NOT_WRITTEN
 
 
 def version_changed(packet: dict, version: Optional[str]) -> str:
@@ -12765,20 +12821,7 @@ def _same_json(a, b) -> bool:
     return dump(a) == dump(b)
 
 
-def written_state(execution: Optional[dict], packet_outcome: str = "") -> str:
-    """What an execution (its record) left on the platform: "verified" (VERIFIED_SUCCESS); "not_done"
-    (FAILED, STATE_CONFLICT or NOT_RUN, and no step of it that ran with --execute wrote: the platform
-    refused, nothing was sent, nothing ran); else "uncertain": it may be there (ACCEPTED_UNVERIFIED,
-    INDETERMINATE, UNKNOWN, PARTIAL, OBSERVED_DESIRED_STATE …, or a step that wrote before a later one
-    failed: a 渠道品 made, its binding refused).  No record at all is NOT_RUN only for a job that never
-    reached the Mac (``platform_not_run``)."""
-    execution = execution or {}
-    outcome = execution.get("outcome") or ("NOT_RUN" if packet_outcome == "platform_not_run" else "UNKNOWN")
-    if outcome == platforms.VERIFIED:
-        return "verified"
-    wrote = any(isinstance(step, dict) and step.get("execute") and step.get("outcome") not in NOT_WRITTEN
-                for step in execution.get("steps") or [])
-    return "not_done" if outcome in NOT_WRITTEN and not wrote else "uncertain"
+written_state = platforms.written_state
 
 
 def platform_state(packet: dict) -> str:

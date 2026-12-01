@@ -1,0 +1,68 @@
+# 助手命令行（`tools/assistant/assist.py`）
+
+店里 Windows 电脑上的 Claude Code（跑在 DeepSeek 上）当「助手」用的命令行，人也能直接用。它查、预览，建单要人说「建」。
+给 Claude Code 的工作目录（规矩、权限设置、给店主和装电脑的人的说明）在 `workfolder/`，装法见 `workfolder/安装.md`。
+
+```
+python -X utf8 tools/assistant/assist.py <命令> …
+```
+
+| 命令 | 做什么 | 写不写 |
+|---|---|---|
+| `doctor [--offline] [--config 文件]` | 配置、各平台命令行、子账号核对、店铺和快递、商品目录多旧、帽子图库、机器人的数据库、执行台账；不带 `--offline` 再各读一行看登录 | 只读 |
+| `orders [--creator X] [--limit N] [--json]` | `jst samples --mine`：我们子账号在公司最新 100 张里的寄样单，机器人 `<sample_status>` 的说法（只打了面单的「已出单号、还没发出」）；`--creator` 只认一模一样的号或昵称，只对上名字的一部分时列出那几个昵称、请人认 | 只读 |
+| `order YP… [--json]` | 一张单：状态、几个包裹、每个运单号发没发出、帽子 | 只读 |
+| `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码） | 只读 |
+| `products 编码\|款号\|字 [--shop dy\|xhs\|tb]` | 商品目录（`kb/products.json`）：编码、颜色、每家店的价和 9 折直播价，从不说库存 | 只读 |
+| `sheet 图=编码 …` | `hat_match.py sheet`（她的图、店里这一款的模特图、这个颜色的图） | 只写自己的文件夹 |
+| `preview 单子.json [--json]` | 寄样单（`hats` 按编码）或机器人的任何平台动作：`platforms.preview`（不带 `--execute`），寄样单还出对图单、查重；能建的给一个指纹（她 7 天内已经有寄样单时不给，指到 `preview-again`） | 只写自己的文件夹 |
+| `preview-again 单子.json [--json]` | 她 7 天内已经有寄样单、老板 / 店主明说再寄一张：同样的预览，列出她已有的单，给 `create-again` 的指纹（指纹记着这几张单：之后她又多了单就不建） | 只写自己的文件夹 |
+| `create 单子.json --yes-i-read-this 指纹` | 只有寄样单（建好接着审核、读回）和退样单；没有放宽的参数 | 写平台 |
+| `create-again 单子.json --yes-i-read-this 指纹` | 只认 `preview-again` 的指纹 | 写平台 |
+| `settle 编号 made YP… \| settle 编号 not-made` | 结果不确定（或者「开始建」以后停了）的那一次：店主到聚水潭看过以后记下；`made` 先读聚水潭核对这张单在、是她的 | 只写自己的记录 |
+| `template sample\|return\|commission\|link\|koulin` | 单子的样子（编的值） | 不写 |
+
+## 它用的是机器人自己的东西
+
+- `tools/claude_relay/worker.py`（按路径加载，和 worker 自己加载邻居一样）：`HOME_DIR`、`DEFAULTS`、`platform_ledger()`、`save_platform_log`、`invite_context`、`read_prm_db_marker`、`_cli_lock`，还有它加载好的 `platforms`（`src/prm/platforms.py`）和 `draft_context`。
+- 平台命令行在哪、node：`platforms.config(settings)`（worker 的 `config.json` 的 `platforms`）。
+- 一次一个平台命令：`platforms.CliLock(~/.claude-relay/platform/cli.lock)`，和 worker、邀约工具同一把锁；等不到就说「平台命令锁一直被占着」。
+- 预览：`platforms.preview`（寄样单带 `context["audit"]`：批准是「建好接着审核」）；电话在预览里是〈手机1〉（「预览不带电话」）。
+- 执行：`platforms.execute`，`ledger=worker.platform_ledger()`：同一个执行台账；批准号由这张单本身算（检查过的动作的哈希：她、帽子、收件、快递；`create-again` 再加上预览时她已有的那几张单），同一张单不管预览几次只建一次。上一次确定什么都没写（`written_state` 是 not_done，或者 `settle … not-made`）才用下一个批准号再试。
+- 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
+- 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`。
+
+## 建单的两把锁
+
+第一把是 Claude Code 的权限确认（`workfolder/.claude/settings.json`：`create`、`create-again`、`settle` 在 `ask` 里，每次都弹框，人点「允许」= 说了「建」；PreToolUse 钩子 `assist_hook.py` 对这几条（和带 `--yes` 的任何一条）一律 ask，放到后台、时限不到 10 分钟的建单命令拒绝，不是照抄写法的助手命令和起解释器的命令拒绝）。第二把是这个工具自己：
+
+1. **指纹**：`preview` 能建时才给 12 位指纹（`previews/<指纹>.json` 在助手自己的文件夹，0600，不存电话和地址，她的号只存哈希）；`create` 要 `--yes-i-read-this <指纹>`，预览在 `preview_minutes`（默认 30）分钟内、单子一个字没改（执行时用的动作和预览时的哈希一样）、预览是「可以执行」、指纹是同一种预览给的（`preview` 的给 `create`，`preview-again` 的给 `create-again`）。没有指纹只打印要建什么。
+2. **写之前，在平台命令锁里，把每一道检查再做一遍**（审查 2026-12-01 #1：另一个窗口、放到后台的那一条、这中间批准的机器人草稿，这时都看得到），顺序是：
+   1. 机器人的数据库（只读打开 `assistant.json` 的 `bot_db`：`mode=ro` + `query_only`，业务资料目录的 `.prm_db` 必须在、必须和它的 `db_id` 对得上，案卷编号不能比它的达人多（旧拷贝））：她（草稿动作里的号、`creator_links`、`hand_samples`）有同一种单的草稿在「待审批」里等、正在执行、结果不确定（`written_state`：ALREADY_RUN 也算），「做事」（`PRM_TASKS`）正在给她准备寄样单，一律不建；7 天内机器人建过、它看到的手动建的单，算她已有的单。读不了数据库就不建。
+   2. 助手自己的记录（`made.jsonl`，她的号只记哈希）：7 天内结果不确定的、说了「开始建」却没写下结果的，一直挡着，直到 `settle`；建好的算她已有的单。
+   3. 聚水潭：`samples`（不带 `--mine`：全公司每个子账号最新的单，一页 100 张，最多 3 页，到 7 天以前为止；`jst samples` 不能按达人查），按她的平台和平台号对（不按昵称）。第一页空的再问一次，还空、或者 3 页还没到 7 天以前：不建。
+   4. 她已有的单：`create` 一张都不许；`create-again` 只许预览时列出的那几张（之后多出来的不建）。
+   5. 执行台账：这张单的批准号已经用过（建好了、结果不确定、开始了没结束）：不建；确定什么都没写的才用下一个。
+   6. 说「开始建（只发一次，不重试）…」，记下「started」，`platforms.execute`。
+   等锁最多 `create_lock_wait_sec`（默认 45 秒，远小于 Claude Code 一条命令的 2 分钟默认时限）：等不到就「机器人那边正在用平台…过一分钟照原样再跑这一条 create，不要重新预览」，什么都没建。预览那一边每一步各拿一次锁、马上放开（平台预览、读聚水潭、对图单各一次）。
+3. **对图单**：单子里写了她的图的那几顶，对图单做不成（图不在、图库出错）就不给指纹；没写图的编码算老板 / 店主亲口给的，预览里列出来。
+
+结果：核验通过的说「建好了」；有单号而审核没做成（PARTIAL）的说「单已经建好（YP…），审核没做成：请店主到聚水潭点「审核通过」；不要再建一张」；什么都没写的说原因；别的（不确定）说「不要再建一张，先到聚水潭核对」和 `settle` 的两种写法。说了「开始建」以后出了任何 Python 异常（或者 Ctrl+C）：「可能已经建了」和 `settle` 的写法（退出码 2）。
+
+## 屏幕上看得到什么
+
+- 从不打印 `config.json` / `.env` 的内容、token、cookie。
+- 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
+- 只读的命令只写助手自己的文件夹（`~/.claude-relay/assistant/`：`previews/`、`sheets/`、`made.jsonl`、`specs.json`、`reads.json`；`sheets_dir` 可以改到工作目录里）和那把共用的锁文件。
+- 每次启动先清旧的：预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
+- 10 分钟里最多跑 `reads_per_10min`（默认 30）次平台命令（每一次 `platforms.run_cli` 记在 `reads.json`）：多了只读的命令说「先停一下」（建单不受它管）。
+
+## 设置
+
+`~/.claude-relay/assistant.json`（和 worker 的 `config.json` 放在一起；`CLAUDE_RELAY_HOME` 和 worker 一样）：`bot_db`（建单必须）、`preview_minutes`（5–240）、`lock_wait_sec`（1–300，默认 60）、`create_lock_wait_sec`（1–90，默认 45）、`reads_per_10min`（5–200，默认 30）、`sheets_dir`。只有 `doctor --config` 能另给一个 `config.json`。
+
+## 没做的
+
+- 线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人。
+- 写机构的 Excel / 在线表、读淘宝、现读链接上的最新标题和价。
+- 测试：`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。

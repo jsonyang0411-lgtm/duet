@@ -1200,6 +1200,27 @@ def outcome_text(outcome: str) -> str:
     return OUTCOMES.get(outcome, outcome)
 
 
+# The results of an execution that wrote nothing on the platform, when no step of it wrote either.
+NOT_WRITTEN = ("FAILED", "STATE_CONFLICT", "NOT_RUN")
+
+
+def written_state(execution: Optional[dict], packet_outcome: str = "") -> str:
+    """What an execution (its record) left on the platform: "verified" (VERIFIED_SUCCESS); "not_done"
+    (FAILED, STATE_CONFLICT or NOT_RUN, and no step of it that ran with --execute wrote: the platform
+    refused, nothing was sent, nothing ran); else "uncertain": it may be there (ACCEPTED_UNVERIFIED,
+    INDETERMINATE, UNKNOWN, PARTIAL, OBSERVED_DESIRED_STATE, ALREADY_RUN …, or a step that wrote before a later one
+    failed: a 渠道品 made, its binding refused).  No record at all is NOT_RUN only for a job that never
+    reached the Mac (``platform_not_run``).  The bot's (src/prm/service.py ``written_state``) and the assistant tool's
+    (tools/assistant/assist.py) reading of a draft's result: one function (moved here 2026-12-01)."""
+    execution = execution or {}
+    outcome = execution.get("outcome") or ("NOT_RUN" if packet_outcome == "platform_not_run" else "UNKNOWN")
+    if outcome == VERIFIED:
+        return "verified"
+    wrote = any(isinstance(step, dict) and step.get("execute") and step.get("outcome") not in NOT_WRITTEN
+                for step in execution.get("steps") or [])
+    return "not_done" if outcome in NOT_WRITTEN and not wrote else "uncertain"
+
+
 def worst(outcomes) -> str:
     """The worst of several outcomes (``UNKNOWN`` when there are none)."""
     found = [o for o in outcomes if o]
