@@ -2191,7 +2191,7 @@ class WechatReview:
         if not self.is_admin_line(msg):
             return False, None, None
         if self.task_answers is not None:              # (PRM_TASKS: quoting a 「任务 T」 notice: never a draft's answer)
-            reply = self.task_answers.quoted(msg)
+            reply = self.task_answers.quoted(msg, is_command)
             if reply is not None:
                 return True, reply, None
         said = read(msg)
@@ -2690,7 +2690,11 @@ class WechatReview:
         if word in ("改", "改成") or (letters.startswith("改") and len(letters) <= SHORT_CHARS):
             return f"#{number} 要改成什么？引用通知回「改 你的话」，或者回「改 {number} 你的话」"
         if self._platform(packet):
-            return self._platform_hint(packet)
+            # (PRM_TASK_WORDS, 2026-12-01: words no answer above took, quoting the notice of an order the 「做事」 stage
+            # prepared, are understood for its task, applied only once the admin confirms; else the hint, as before)
+            words = getattr(self.task_answers, "words", None) if head == "草稿" else None
+            said = words.on_draft(packet, text) if words is not None and words.on else None
+            return said if said is not None else self._platform_hint(packet)
         if _not_words(text) or _yes_like(text) or _short(text) or not _letters(text):
             return self._help(packet, head)                # (「👍…」「[强]。。」「…」「？」: no words for her)
         return self._propose(row, packet, text.strip())

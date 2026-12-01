@@ -1038,6 +1038,22 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_ship_each_package": "maybe"})
         self.assertIn("PRM_SHIP_EACH_PACKAGE must be off or on", str(ctx.exception))
 
+    def test_task_words_is_off_by_default_and_takes_on_or_off_only(self):
+        """PRM_TASK_WORDS (「做事」：管理员说大白话改任务, 2026-12-01): off by default, the usual yes / no spellings, anything
+        else refused (only meaningful with PRM_TASKS shadow / on: tests/test_prm_task_words.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_task_words, "off")
+        for env, want in (({}, "off"), ({"PRM_TASK_WORDS": "on"}, "on"), ({"PRM_TASK_WORDS": "yes"}, "on"),
+                          ({"PRM_TASK_WORDS": "0"}, "off"), ({"PRM_TASK_WORDS": ""}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_task_words, want, env)
+        _validate_config({"prm_task_words": "on"})
+        _validate_config({"prm_task_words": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_task_words": "maybe"})
+        self.assertIn("PRM_TASK_WORDS must be off or on", str(ctx.exception))
+
     def test_followup_daily_is_off_by_default_its_time_a_morning_one(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): off by default, the usual yes / no spellings, anything else
         refused; PRM_FOLLOWUP_DAILY_AT 09:30 by default (empty too), HH:MM from 05:00 to 11:59 only (a config object

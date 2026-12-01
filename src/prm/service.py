@@ -6398,7 +6398,8 @@ class PrmService:
             return self.sample_site.on_pull(job, meta)
         if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
             return self.account_find.on_result(job, meta)
-        if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP):   # 「做事」这一段: a judgement, a preparation
+        if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP, task_stage.WORDS_OP):   # 「做事」: a judgement, a
+            # preparation, the admin's words understood (PRM_TASK_WORDS)
             return self.tasks.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)

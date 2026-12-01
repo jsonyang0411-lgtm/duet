@@ -3998,6 +3998,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_task_spot_job(settings, job, client, meta)
     if meta.get("op") == TASK_PREPARE_OP:        # ... a sample order prepared to a preview or a gap (no drafting model)
         return do_task_prepare_job(settings, job, client, meta)
+    if meta.get("op") == TASK_WORDS_OP:          # ... the admin's own words understood (one DeepSeek request)
+        return do_task_words_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
     if workspace is None:
         log.warning("#%s prm job not run: %s", job["id"], problem)
@@ -4958,6 +4960,7 @@ def do_account_find_job(settings: dict, job: dict, client: RelayClient, meta: di
 
 
 TASK_SPOT_OP, TASK_PREPARE_OP = "task_spot", "task_prepare"   # (task_stage's SPOT_OP / PREPARE_OP; a test keeps them)
+TASK_WORDS_OP = "task_words"                   # (task_stage's WORDS_OP, the bot's task_words.WORDS_OP: PRM_TASK_WORDS)
 # A task preparation's pictures are compared within this, from the job's start (2026-12-01: the bot's PREP_MAX_SEC, 1500 s,
 # leaves room for the preview and the photo check after it; a test keeps them in that order)
 TASK_PICTURES_SEC = 900
@@ -5148,6 +5151,44 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
              f"preview {draft['platform'].get('verdict')}" if draft else
              f"no preview, {len(sheets)} question sheet(s)" if sheets else "no preview")
     return {"ok": True, "text": json.dumps(answer, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+def do_task_words_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "task_words"`` (the bot's PRM_TASK_WORDS, 2026-12-01): the admin's own words about a task
+    (``meta.said``: masked, no name, phone, address or account of hers) and what the task knows (its pictures by number
+    with their hats and lettered candidates, the hats tied to no picture, the courier, the platform: ``meta.pictures``,
+    ``extra``, ``courier``, ``platform``, ``titles``) translated by ONE DeepSeek request into the fixed answers' operations
+    and checked against the catalogue and the task here (``task_stage.understand``: the model never gives a code).  No
+    drafting model, no platform command, no file.  Not set up for 「做事」: ``TASKS_OFF`` / ``TASKS_NOT_READY`` (the bot says
+    so once).  The answer: ``{"version", "op", "task", "ok", "changes", "unclear", "why"}``.  The log has counts and
+    verbs, never the words or a code."""
+    started = time.monotonic()
+    asker, why = tasks_settings(settings)
+    if asker is None:
+        log.warning("#%s task words not run: %s", job["id"], why)
+        return {"ok": False, "text": "", "error": why, "duration_s": 0}
+    task = meta.get("task") if isinstance(meta.get("task"), dict) else {}
+    try:
+        task_id = int(task.get("id"))
+    except (TypeError, ValueError):
+        return {"ok": False, "text": "", "error": "任务里没有任务号", "duration_s": 0}
+    try:
+        client.heartbeat(int(job["id"]), {"steps": 0, "doing": "理解管理员的话", "plan": ""})
+    except Exception:
+        pass
+    workspace, _ = prm_workspace_dir(settings)
+    catalog = platforms.load_catalog(workspace) if platforms is not None and workspace is not None else None
+    opts = draft_context.options(settings) if draft_context is not None else {}
+    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")),
+                             task_stage.kb_texts(workspace) if workspace is not None else ())
+    couriers = (platforms.config(settings).get("jst_logistics") or []) if platforms is not None else []
+    result = task_stage.understand(asker, meta, cat, couriers=couriers)
+    log.info("#%s task %s words: %s, %d not understood", job["id"], task_id,
+             ", ".join(c["verb"] for c in result["changes"]) or ("nothing" if result["ok"]
+                                                                  else f"not judged ({result['why']})"),
+             len(result["unclear"]))
+    return {"ok": True, "text": json.dumps({"version": 1, "op": TASK_WORDS_OP, "task": task_id, **result},
+                                           ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
 
 
 def do_login_check_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
