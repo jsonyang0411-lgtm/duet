@@ -1092,12 +1092,15 @@ class PrmStore:
     def has_answer(self, deal_id: int) -> bool:
         """Has the creator had a real line from us in WeChat: a draft that went out (or is going out, or waits on
         its platform action), or a line an operator typed by hand?  The bot's own holding replies (稍等, events
-        only) and a 百应 private-message draft (sent there by hand) are no answer (「写开场白」, 2026-11-02)."""
+        only) and a 百应 private-message draft (sent there by hand) are no answer (「写开场白」, 2026-11-02); nor a sample
+        order approved with its reply emptied (made, or being made, she was told nothing: NOTHING_SENT, 2026-12-01)."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT 1 FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?) AND tool != ?"
-                " AND route != 'boss_dm' LIMIT 1",
-                (deal_id, SENT, SENDING, EXECUTING, BUYIN_TOOL),
+                " AND route != 'boss_dm' AND outcome != ?"
+                " AND NOT (status = ? AND tool = 'jst.sample_order' AND final_text = '' AND attachments = '[]')"
+                " LIMIT 1",
+                (deal_id, SENT, SENDING, EXECUTING, BUYIN_TOOL, NOTHING_SENT, EXECUTING),
             ).fetchone() or self._conn.execute(
                 "SELECT 1 FROM deal_events WHERE deal_id = ? AND kind = 'operator_message' LIMIT 1", (deal_id,),
             ).fetchone()

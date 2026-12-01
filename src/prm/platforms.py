@@ -1067,6 +1067,16 @@ def repair_run(run) -> bool:
     return isinstance(run, dict) and list(run.get("steps") or ()) == ["code", "coupons"]
 
 
+# What a reply is that says nothing at all (2026-12-01): only white space and invisible marks (a zero-width space, a
+# BOM: the console counts them as nothing too, so a reply of them shows as empty there and must be empty here)
+_BLANK = re.compile(r"[\s\u200b-\u200f\u2060-\u2064\ufeff]+")
+
+
+def blank_reply(text) -> bool:
+    """Is ``text`` nothing to send (white space and invisible marks only)?"""
+    return not _BLANK.sub("", str(text or ""))
+
+
 def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     """Why this reply cannot go with this action ([] = it can): it says something (a
     ``QUIET_ACTIONS`` one may be empty, never the 口令 shape), its placeholders are the action's own
@@ -1076,7 +1086,7 @@ def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     out = []
     name = (action or {}).get("action")
     sampled = plan_from_samples(action)
-    if not text.strip() and (name not in QUIET_ACTIONS or sampled):
+    if blank_reply(text) and (name not in QUIET_ACTIONS or sampled):
         out.append("回复是空的：执行成功以后要发给达人的话要写上")
     fields = reply_fields(action or name, run)
     others = sorted({m.group(0) for m in _BRACED.finditer(text)} - set(fields))
