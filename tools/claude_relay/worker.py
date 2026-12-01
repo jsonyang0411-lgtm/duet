@@ -4957,6 +4957,9 @@ def do_account_find_job(settings: dict, job: dict, client: RelayClient, meta: di
 
 
 TASK_SPOT_OP, TASK_PREPARE_OP = "task_spot", "task_prepare"   # (task_stage's SPOT_OP / PREPARE_OP; a test keeps them)
+# A task preparation's pictures are compared within this, from the job's start (2026-12-01: the bot's PREP_MAX_SEC, 1500 s,
+# leaves room for the preview and the photo check after it; a test keeps them in that order)
+TASK_PICTURES_SEC = 900
 TASKS_OFF = "这台电脑的 worker 没开「做事」（config.json 的 tasks.enabled）"   # (the bot's tasks.NOT_READY reads it)
 TASKS_NOT_READY = "这台电脑的 worker 做不了「做事」："
 
@@ -5056,16 +5059,23 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         except Exception:
             log.exception("#%s task prepare: her pictures were not matched", job_id)
     photos = [e for e in ((context.photos if context is not None else {}) or {}).get("photos") or [] if e.get("now")]
-    # (2026-11-28: every picture of the job is one entry, numbered by its place among the job's pictures and with the
-    # words the bot read off it, its line's 「（图里的字：…）」; one not fetched or not matched, and the ones the bot could
-    # not fit in the job (``meta.left_out``), asked about by their numbers: task_stage.place_photos)
+    # (2026-11-28: every picture of the job is one entry with the words the bot read off it, its line's 「（图里的字：…）」;
+    # one not fetched or not matched, and the ones the bot could not fit in the job, asked about by their numbers:
+    # task_stage.place_photos.  2026-12-01: the numbers are the bot's, ``meta.pictures``, kept for the task's life; the
+    # pictures not on that PC are entries of their own: task_stage.absent_pictures)
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
     rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
-    photos = task_stage.place_photos(photos, task_stage.picture_places(rels, meta.get("lines")),
+    table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
+    photos = task_stage.place_photos(photos, task_stage.picture_places(rels, meta.get("lines"), table),
                                      [r for r in rels if r.rsplit("/", 1)[-1] in failed], meta.get("left_out"),
-                                     len(files))
-    failed = [n for n in failed if Path(n).suffix.lower() not in task_stage.IMAGE_SUFFIXES]   # (pictures: just above)
+                                     len(files), task_stage.absent_pictures(table, task_id, len(files))
+                                     if table is not None else None)
+    failed = [n for n in failed if Path(n).suffix.lower() not in task_stage.PICTURE_SUFFIXES]   # (pictures: above)
     picker = {k: asker[k] for k in ("host", "model", "key")}
+    # (2026-12-01: the pictures are compared within a budget, the bot's cancel stops them; the bot gives a preparation
+    # PREP_MAX_SEC in all, its heartbeats keeping it: a picture there was no time for is 「认不准（没来得及比）」)
+    until = started + TASK_PICTURES_SEC
+    cancelled: list = []
 
     def find(searches):
         return platforms.daren_find(cfg, searches, heartbeat=beat, hold=lambda: _cli_lock(beat))
@@ -5074,10 +5084,19 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         if draft_context is None or draft_context.pick_problem():
             return None, "没有模型比图"
         try:
-            beat()                                   # (two requests a picture, 20 pictures a job: kept alive, 11-28)
+            if beat():                               # (two requests a picture, 20 pictures a job: kept alive, 11-28;
+                cancelled.append(True)               # the bot's cancel is its answer, 12-01)
         except Exception:
             pass
-        return draft_context.pick_picture(entry, picker, opts, workspace)
+        if cancelled:
+            return None, "任务取消了"
+        if until - time.monotonic() < task_stage.PICK_LEFT_SEC:
+            return None, task_stage.NO_TIME
+        return draft_context.pick_picture(entry, picker, opts, workspace,
+                                          deadline=time.time() + (until - time.monotonic()))
+
+    def time_left() -> float:
+        return 0.0 if cancelled else until - time.monotonic()
 
     def picture_url(entry):
         return task_stage.jpeg_url(workspace / entry["rel"])
@@ -5088,7 +5107,11 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace))
     out = task_stage.prepare({**meta, "lost": int(meta.get("lost") or 0) + len(failed)}, asker=asker, find=find,
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
-                             cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""))
+                             cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),
+                             time_left=time_left)
+    if cancelled:                                        # (the bot cancelled it: nothing previewed, nothing sent)
+        log.info("#%s task %s: cancelled by the bot while its pictures were compared", job_id, task_id)
+        return {"ok": False, "text": "", "error": "任务取消了", "duration_s": round(time.monotonic() - started, 1)}
     draft, sheets = None, []
     if out["action"] is not None:
         # (planned ("create", "audit"), 2026-11-27: the owner's rule, every sample order made is audited right away;

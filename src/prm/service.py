@@ -3564,25 +3564,26 @@ class PrmService:
                 tail = "".join(" " + note for note in notes)
                 room = max(40, task_stage.LINE_CHARS - len(tail) - 4)
                 heard.append((float(m["at"]), picture_text.cut(line, room) + tail,
-                              tuple(files[:task_stage.TASK_FILES]), (m["id"], lost)))
+                              tuple(files[:task_stage.TASK_FILES]), (m["id"], lost), len(lost)))
             for m, path in pictures:
                 card = bool(path and callable(words_of) and premise.accounts_in(words_of(path)))
                 file = (own or {}).get(m["id"]) if path and not card else None
+                # (his picture not on this PC: counted, 2026-12-01; her card with the account is no hat)
                 heard.append((float(m["at"]), "[图片]" + (boss_dm.CARD_NOTE if card else ""),
-                              (tuple(file),) if file else (), None))
+                              (tuple(file),) if file else (), None, 0 if card or file else 1))
             for m in ask["lines"]:
-                heard.append((float(m["at"]), self.boss_groups.hide(boss_dm.MARK + m["text"]), (), None))
+                heard.append((float(m["at"]), self.boss_groups.hide(boss_dm.MARK + m["text"]), (), None, 0))
             said = [f"{premise.LABELS.get(k, '平台号')}：{(found or {})[k][0]}" for k in premise.KINDS
                     if k in (found or {})]
             if said:
                 heard.append((max(h[0] for h in heard) if heard else now,
-                              boss_dm.FOUND_NOTE.format(accounts="；".join(said)), (), None))
+                              boss_dm.FOUND_NOTE.format(accounts="；".join(said)), (), None, 0))
             deal_id = self._store.deal_of(party["id"], now)["id"]
             chat = str(row["chat"]) if row is not None else ""
-            for at, line, files, lost in sorted(heard, key=lambda h: h[0]):
+            for at, line, files, lost, missing in sorted(heard, key=lambda h: h[0]):
                 if lost and lost[1]:
                     self.boss_dm.lost_pictures(deal_id, at, boss, lost[0], lost[1])
-                self.tasks.heard(party, line, at, chat_id=chat, boss=True, files=files)
+                self.tasks.heard(party, line, at, chat_id=chat, boss=True, files=files, lost=missing)
             logger.info("PRM: 老板私聊交代: party %d: the task stage hears the ask (%d record(s), %d picture(s), %d "
                         "line(s)) as the boss's%s", party["id"], len(records), len(pictures), len(ask["lines"]),
                         f" in group {chat[:8]}…" if chat else "")
@@ -5097,7 +5098,8 @@ class PrmService:
                                             if side else record_files.BY_HER, now) if self._record_pictures else []
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
         if self.tasks.on:                              # (PRM_TASKS: the line as the draft gets it, her pictures too)
-            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=files, msg=msg)
+            mine, lost = self._task_files(kind, files)
+            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
                                                late=late):   # (a person may have it now)
@@ -5155,7 +5157,19 @@ class PrmService:
                 logger.exception("PRM: 「做事」: a picture of party %d could not be fetched", party["id"])
                 if not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
-        self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=files, msg=msg)
+        mine, lost = self._task_files(kind, files)
+        self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
+
+    @staticmethod
+    def _task_files(kind: str, files: tuple) -> tuple:
+        """PRM_TASKS: ``(files, lost)`` of a message as the task stage takes it (2026-12-01): a picture message's own
+        file, else the picture counted as not on this PC (``lost``, as data: a relay problem's words were not read as
+        one, and such a picture had no number and no count), the chat window's screenshot the relay falls back on (the
+        whole chat, never her picture: picture_text.PICTURE_NAME) included; any other message's files as they are."""
+        if kind != "image":
+            return files, 0
+        mine = tuple(f for f in files if str(f[0]).startswith(picture_text.PICTURE_NAME))
+        return mine, 0 if mine else 1
 
     def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
         """How long a draft job ``_submit`` makes waits for more of her lines before the Mac may take it: SETTLE_SEC (8 s);
