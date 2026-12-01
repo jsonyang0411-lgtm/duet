@@ -1021,6 +1021,23 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(BotConfig(prm_card_waybill="on", wechat_backend="edge")))
         self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
 
+    def test_ship_each_package_is_off_by_default_and_only_off_or_on(self):
+        """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人), 2026-12-01: off by default, the usual yes / no spellings, anything
+        else refused (a config object without it is off: tests/test_prm_ship_each_package.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_ship_each_package, "off")
+        name = "PRM_SHIP_EACH_PACKAGE"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_ship_each_package, want, env)
+        _validate_config({"prm_ship_each_package": "on"})
+        _validate_config({"prm_ship_each_package": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_ship_each_package": "maybe"})
+        self.assertIn("PRM_SHIP_EACH_PACKAGE must be off or on", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

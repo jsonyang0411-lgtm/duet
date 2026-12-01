@@ -716,6 +716,28 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_CARD_WAYBILL": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_CARD_WAYBILL", "yes"), "on")
 
+    def test_ship_each_package_is_shown_right_after_the_card_waybill_off_by_default(self):
+        """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人, 2026-12-01): an on/off switch right after PRM_CARD_WAYBILL, off by
+        default, used with the copilot on; the help says it needs the 聚水潭 sync, what a batch's notice says, that a
+        label only printed never counts, and what happens to 已签收; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_SHIP_EACH_PACKAGE"), keys.index("PRM_CARD_WAYBILL") + 1)
+        field = prm["fields"][keys.index("PRM_SHIP_EACH_PACKAGE")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "分包的单号一包一包告诉达人"))
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("PRM_SAMPLE_SYNC_MIN", "只打了面单的不算", "还剩几顶", "最后一批说都发出了", "同一包从不说两次",
+                     "先不标已签收", "关着（默认）时和以前一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_SHIP_EACH_PACKAGE": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_SHIP_EACH_PACKAGE"], body)
+        self.assertEqual(adv.validate_updates({"PRM_SHIP_EACH_PACKAGE": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_SHIP_EACH_PACKAGE", "yes"), "on")
+
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
         default, used with the copilot on (the site's own switches are .env only: the help says it needs

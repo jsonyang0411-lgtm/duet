@@ -415,6 +415,14 @@ class BotConfig:
     prm_sample_sync_min: int = 60
     prm_sample_waybill_days: int = 3
     prm_sample_sign_days: int = 10
+    # 分包的单号一包一包告诉达人 (src/prm/parcels.py, 2026-12-01, the owner: 「分包的单号一包一包告诉达人」): "on": an order the
+    # warehouse sends in several packages is told one batch at a time as its packages really leave (a waybill and a
+    # send time): the first makes the deal 已寄出, each batch one shipping notice (waits for a person) with its waybills,
+    # how many hats and which when 聚水潭's items tell it, how many are still to come; the last says everything is out.
+    # 聚水潭's 已签收 counts for the deal (已签收, 专属佣金, 签收后问一句) only once every package left and every hat is
+    # signed for.  The sync's job asks the Mac for the items (``meta.items``).  "off" (the default): the notice waits
+    # for every package, as before (2026-11-06, 「等发货单全了再说」).
+    prm_ship_each_package: str = "off"
     # 签收后问一句 (2026-11-07, the user: 「可以加」): an order the sync above sees signed for in 聚水潭 (the bot's own, or one
     # of ours made by hand whose waybill went into her deal) and she has not said she got it: one draft job asks her how
     # the samples suit her (kb 场景 D2, 「聚水潭显示签收」), only inside PRM_SIGNED_HELLO_HOURS by this PC's clock (a
@@ -939,6 +947,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_SAMPLE_SIGN_DAYS must be between 1 and 60, got {kwargs.get('prm_sample_sign_days')}")
     if kwargs.get("prm_signed_hello", "off") not in ("off", "on"):
         errors.append(f"PRM_SIGNED_HELLO must be off or on, got {kwargs.get('prm_signed_hello')}")
+    if kwargs.get("prm_ship_each_package", "off") not in ("off", "on"):
+        errors.append(f"PRM_SHIP_EACH_PACKAGE must be off or on, got {kwargs.get('prm_ship_each_package')}")
     if kwargs.get("prm_handcards", "off") not in ("off", "on"):
         errors.append(f"PRM_HANDCARDS must be off or on, got {kwargs.get('prm_handcards')}")
     if kwargs.get("prm_draft_context", "off") not in ("off", "on"):
@@ -1276,6 +1286,7 @@ def load_config() -> BotConfig:
         "prm_sample_sync_min": int(os.getenv("PRM_SAMPLE_SYNC_MIN", "60")),
         "prm_sample_waybill_days": int(os.getenv("PRM_SAMPLE_WAYBILL_DAYS", "3")),
         "prm_sample_sign_days": int(os.getenv("PRM_SAMPLE_SIGN_DAYS", "10")),
+        "prm_ship_each_package": _parse_switch(os.getenv("PRM_SHIP_EACH_PACKAGE", "off")),
         "prm_signed_hello": _parse_switch(os.getenv("PRM_SIGNED_HELLO", "off")),
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),

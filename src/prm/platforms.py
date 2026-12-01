@@ -4249,6 +4249,8 @@ _HAT_WORDS = ("贝雷帽", "药盒帽", "渔夫帽", "棒球帽", "鸭舌帽", "
               "马术帽", "骑士帽", "前进帽", "平顶帽", "包头帽", "画家帽", "冷帽", "海军帽", "套头帽", "扁帽", "雪地帽",
               "南瓜帽", "蓓蕾帽", "钟形帽", "巴拿马帽", "飞行帽", "小礼帽", "宽檐帽", "大檐帽", "皮草帽")
 _BRAND_HEAD = re.compile(r"^[\s]*[A-Za-z0-9]+[\s]*")              # a title's leading brand in Latin letters
+# ... the hat types alone (PRM_SHIP_EACH_PACKAGE: a hat in a notice to her is its type and colour, src/prm/parcels.py)
+HAT_WORDS = tuple(w for w in _HAT_WORDS if w.endswith("帽"))
 
 
 def coupon_window(now: float) -> tuple:
@@ -5899,8 +5901,19 @@ MAX_MINE_ORDERS = 100       # of ours one answer gives at most
 SAMPLE_PLATFORMS = ("DY", "XHS", "KS", "WXSPH")               # 聚水潭's platforms of a creator
 SAMPLE_NICK_CHARS = 40      # a creator's nickname as the bot keeps it
 MAX_SAMPLE_SHIPS = 5        # waybills kept of one order
+MAX_SAMPLE_SHIPS_EACH = 12  # ... when the job asks for the items (PRM_SHIP_EACH_PACKAGE: every package is told; more: ``ships_cut``)
 SAMPLE_PACKAGES_MAX = 50    # packages (ERP orders) of one order counted at most (an order has 50 SKUs at most)
 SAMPLE_REASON_CHARS = 200
+# 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01): only when the bot's job asks (``meta.items``), an order's
+# answer also gives its items (``sample_items``: code, the ERP's name and SKU words, count, sent, signed, status) and each
+# waybill's ERP orders (``erp``): which hats a package holds is told by the items that turned sent since the last
+# notice, a waybill that changes under one ERP order is the same package.  Never asked: the answer as before.
+SAMPLE_ITEMS_MAX = 50
+SAMPLE_ITEM_CHARS = 40      # (2026-12-01 review: never shown to her; the bot names a hat by a type word and its colour)
+SAMPLE_ITEM_COUNT_MAX = 999
+SAMPLE_ERPS_MAX = 10
+_ERP_NO = re.compile(r"^[0-9A-Za-z_-]{1,40}$")
+_ITEM_CODE = re.compile(r"^[0-9A-Za-z_.-]{1,64}$")
 _WAYBILL = re.compile(r"^[A-Za-z0-9-]{6,30}$")              # a waybill as deals.py takes one
 _SAMPLE_STATUS = re.compile(r"^[A-Z][A-Z_]{0,29}$")
 _BEIJING = timezone(timedelta(hours=8))                      # 聚水潭's times without a zone
@@ -5950,7 +5963,7 @@ def _carrier(value) -> str:
     return "" if _CONTROL.search(text) else text[:20]
 
 
-def sample_info(row) -> Optional[dict]:
+def sample_info(row, items: bool = False) -> Optional[dict]:
     """What the bot needs of one row of `jst samples` (the CLI's projectSample): ``{"order_no", "status", "ships":
     [{"carrier", "waybill", "sent_at"}], "packages", "unshipped", "labelled", "sent_at", "signed_at", "reason"}``, the
     waybills that look like one, each once (when the first of its packages left: ``sent_at``, None while only its
@@ -5959,7 +5972,8 @@ def sample_info(row) -> Optional[dict]:
     the warehouse sends what is in stock first, the shipping notice waits for every package: ``sample_split``),
     ``labelled``: how many have a waybill and no send time (2026-11-28: the label printed, the package not left,
     ``LABEL_WORDS``); None for a row without an order number.  The creator, the products and the shop of the row are
-    left out."""
+    left out.  ``items`` (PRM_SHIP_EACH_PACKAGE, the bot's job asks: ``meta.items``): also the order's items
+    (``sample_items``) and each waybill's ERP orders (``erp``, their numbers)."""
     if not isinstance(row, dict):
         return None
     number = str(row.get("orderNo") or "").strip()
@@ -5968,6 +5982,7 @@ def sample_info(row) -> Optional[dict]:
     status = str(row.get("status") or "").strip().upper()
     by_bill: dict = {}           # a waybill -> its ship (its first package's courier, the earliest send time of them)
     bills = []                   # each package's waybill ("" without one)
+    erps: dict = {}              # a waybill -> its ERP orders' numbers (``items`` only)
     for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
         if not isinstance(erp, dict):
             continue
@@ -5976,6 +5991,9 @@ def sample_info(row) -> Optional[dict]:
             bills.append("")
             continue
         bills.append(waybill)
+        erp_no = str(erp.get("erpOrderNo") or "").strip()
+        if _ERP_NO.match(erp_no) and erp_no not in erps.setdefault(waybill, []):
+            erps[waybill].append(erp_no)
         sent = jst_time(erp.get("sendTime"))
         ship = by_bill.get(waybill)
         if ship is None:
@@ -5986,11 +6004,58 @@ def sample_info(row) -> Optional[dict]:
     packages = min(len(bills), SAMPLE_PACKAGES_MAX)
     unshipped = min(bills.count(""), SAMPLE_PACKAGES_MAX)
     labelled = sum(1 for b in bills if b and by_bill[b]["sent_at"] is None)
-    return {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
-            "ships": ships[:MAX_SAMPLE_SHIPS], "packages": packages, "unshipped": unshipped,
-            "labelled": min(labelled, packages - unshipped), "sent_at": jst_time(row.get("sendTime")),
-            "signed_at": jst_time(row.get("signTime")),
-            "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
+    keep = MAX_SAMPLE_SHIPS_EACH if items else MAX_SAMPLE_SHIPS
+    if items:
+        for ship in ships:
+            ship["erp"] = erps.get(ship["waybill"], [])[:SAMPLE_ERPS_MAX]
+    out = {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
+           "ships": ships[:keep], "packages": packages, "unshipped": unshipped,
+           "labelled": min(labelled, packages - unshipped), "sent_at": jst_time(row.get("sendTime")),
+           "signed_at": jst_time(row.get("signTime")),
+           "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
+    if items:
+        out["items"] = sample_items(row)
+        out["ships_cut"] = max(0, len(ships) - keep)   # (waybills left out of the answer: the deal says so)
+    return out
+
+
+def _item_count(value) -> Optional[int]:
+    """A count of an item as 聚水潭 gives it (itemCount / sentCount / signCount), or None."""
+    return value if _is_int(value) and 0 <= value <= SAMPLE_ITEM_COUNT_MAX else None
+
+
+def _item_words(value) -> str:
+    """An item's ERP name or SKU words, one line, no control characters, short."""
+    text = _CONTROL.sub("", str(value if isinstance(value, (str, int)) and not isinstance(value, bool) else ""))
+    return _clip(text, SAMPLE_ITEM_CHARS)
+
+
+def sample_items(row) -> Optional[list]:
+    """PRM_SHIP_EACH_PACKAGE (2026-12-01): an order's items as the bot tells a package's hats by them: ``[{"code",
+    "name", "sku", "count", "sent", "signed", "status"}]`` (``count`` / ``sent`` / ``signed``: 聚水潭's itemCount /
+    sentCount / signCount, None when it gave none; ``status`` WAITING_SEND / SENT / SIGNED as it gives it; ``name``: the
+    ERP's, ``sku``: its words such as 黑色/均码); None when the row lists none, more than SAMPLE_ITEMS_MAX, an item
+    without a count, or not all of them (its ``totalCount`` is neither how many it lists nor how many hats they are)."""
+    items = row.get("items") if isinstance(row, dict) else None
+    if not isinstance(items, list) or not items or len(items) > SAMPLE_ITEMS_MAX:
+        return None
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        count = _item_count(item.get("count"))
+        if not count:
+            return None
+        code = str(item.get("itemCode") or "").strip()
+        status = str(item.get("status") or "").strip().upper()
+        out.append({"code": code if _ITEM_CODE.match(code) else "", "name": _item_words(item.get("name")),
+                    "sku": _item_words(item.get("sku")), "count": count, "sent": _item_count(item.get("sent")),
+                    "signed": _item_count(item.get("signed")),
+                    "status": status if _SAMPLE_STATUS.match(status) else ""})
+    total = row.get("totalCount")
+    if _is_int(total) and total not in (len(out), sum(i["count"] for i in out)):
+        return None                             # (the list is not all of them: no hat is told by part of it)
+    return out
 
 
 def ship_out(ship) -> bool:
@@ -6040,6 +6105,28 @@ def _is_count(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= SAMPLE_PACKAGES_MAX
 
 
+def checked_items(value) -> Optional[list]:
+    """An answer's ``items`` (``sample_items``) as the bot keeps them: each with a count of 1 or more, its sent and
+    signed counts within it (None when not given), its words one short line; None when there are none, too many, or
+    one does not fit (a hat is never told by part of an order's items)."""
+    if not isinstance(value, list) or not value or len(value) > SAMPLE_ITEMS_MAX:
+        return None
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        count = _item_count(item.get("count"))
+        sent, signed = _item_count(item.get("sent")), _item_count(item.get("signed"))
+        if not count or (sent is not None and sent > count) or (signed is not None and signed > count):
+            return None
+        code = str(item.get("code") or "").strip()
+        status = str(item.get("status") or "").strip().upper()
+        out.append({"code": code if _ITEM_CODE.match(code) else "", "name": _item_words(item.get("name")),
+                    "sku": _item_words(item.get("sku")), "count": count, "sent": sent, "signed": signed,
+                    "status": status if _SAMPLE_STATUS.match(status) else ""})
+    return out
+
+
 def samples_argv(cfg: dict, order_nos: list) -> list:
     """One read of `jst samples`: these order numbers (no --raw: no receiver), the sub-account checked (79)."""
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
@@ -6070,10 +6157,11 @@ def _sample_daren(daren, platform="") -> dict:
             "nickname": _clip(nick, SAMPLE_NICK_CHARS)}
 
 
-def mine_sample_info(row) -> Optional[dict]:
-    """One of our orders for ``mine``: ``sample_info`` and when it was made (``applied_at``) and whose it is
-    (``daren``, ``_sample_daren``); None for a row without an order number."""
-    info = sample_info(row)
+def mine_sample_info(row, items: bool = False) -> Optional[dict]:
+    """One of our orders for ``mine``: ``sample_info`` (``items``: with its items and ERP orders, PRM_SHIP_EACH_PACKAGE)
+    and when it was made (``applied_at``) and whose it is (``daren``, ``_sample_daren``); None for a row without an
+    order number."""
+    info = sample_info(row, items)
     if info is None:
         return None
     info["applied_at"] = jst_time(row.get("applyTime"))
@@ -6081,7 +6169,7 @@ def mine_sample_info(row) -> Optional[dict]:
     return info
 
 
-def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None) -> None:
+def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None, items: bool = False) -> None:
     """``mine`` of a sample-status answer: one `jst samples --mine` (``samples_mine_argv``), the orders it gives that
     were not asked about (``mine_sample_info``, at most MAX_MINE_ORDERS), or None and why (``mine_stopped``).  A CLI
     from before --mine answers a usage error (exit 2): ``unavailable``; the asked orders' answer stands either way."""
@@ -6106,7 +6194,7 @@ def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None) -> None:
         return
     mine: dict = {}
     for row in data["rows"]:
-        info = mine_sample_info(row)
+        info = mine_sample_info(row, items)
         if info is None or info["order_no"] in asked or info["order_no"] in mine:
             continue
         mine[info.pop("order_no")] = info
@@ -6126,14 +6214,15 @@ def sample_result(asked: list, **fields) -> dict:
 
 
 def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Callable[[float], None]] = None,
-                    gap: Optional[float] = None, mine: bool = False) -> dict:
+                    gap: Optional[float] = None, mine: bool = False, items: bool = False) -> dict:
     """Where these sample orders stand in 聚水潭 (``sample_result``): `jst samples --order-no=…` (read-only, no
     receiver) for ``SAMPLES_BATCH`` of them at a time, ``gap`` seconds (``SAMPLES_GAP_SEC``) between two calls, each
     call interrupted when the job is cancelled (``heartbeat``).  A call that ends in 77 (login), 76 (risk), 79
     (another sub-account), 2 or any other failure stops it there, as it is: ``stopped`` says why, the orders not
     asked yet are ``not_asked``; nothing is tried again (the bot asks again in its next round).  ``mine``: then one
     read more, our hand-made orders (``_samples_mine``: ``mine`` / ``mine_stopped``; not read when the asked ones
-    stopped: ``mine_stopped`` is that stop)."""
+    stopped: ``mine_stopped`` is that stop).  ``items`` (PRM_SHIP_EACH_PACKAGE, ``meta.items``): every order with its
+    items and ERP orders (``sample_info``)."""
     sleep = sleep or time.sleep
     gap = SAMPLES_GAP_SEC if gap is None else gap
     asked = list(dict.fromkeys(str(n).strip() for n in order_nos or [] if _ORDER_NO.match(str(n).strip())))
@@ -6168,7 +6257,7 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
             out["not_asked"] = [no for rest in batches[n:] for no in rest]
             break
         for row in data["rows"]:
-            info = sample_info(row)
+            info = sample_info(row, items)
             if info is not None and info["order_no"] in batch:
                 out["orders"][info.pop("order_no")] = info
         out["missing"] += [no for no in batch if no not in out["orders"]]
@@ -6178,7 +6267,7 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
         else:
             if out["calls"]:
                 sleep(gap)
-            _samples_mine(cfg, out, set(asked), heartbeat)
+            _samples_mine(cfg, out, set(asked), heartbeat, items)
     out["checked_at"] = time.time()
     return out
 
@@ -6189,7 +6278,9 @@ def check_sample_result(value, asked=None) -> dict:
     once, times as numbers (a ship's ``sent_at`` kept only when the answer gave one, null too: ``ship_out``), reasons
     short, ``packages`` / ``unshipped`` / ``labelled`` as counts (None all three, from an old worker or when they make
     no sense: the order is taken by its waybills alone, ``sample_split``; ``labelled`` None alone, from a worker before
-    2026-11-28: its waybills only printed are counted instead); ``stopped`` with a known verdict (else ``error``)."""
+    2026-11-28: its waybills only printed are counted instead); ``stopped`` with a known verdict (else ``error``).
+    PRM_SHIP_EACH_PACKAGE (2026-12-01): an order's ``items`` (``checked_items``) and a waybill's ``erp`` are kept only
+    when the answer has them (the job asked: ``meta.items``); an answer without them comes out as before."""
     if not isinstance(value, dict) or value.get("op") != "sample_status":
         raise _err("bad_result", "寄样单状态的结果格式不对")
     wanted = None if asked is None else {str(n) for n in asked}
@@ -6211,16 +6302,26 @@ def check_sample_result(value, asked=None) -> dict:
             kept = {"carrier": _carrier(ship.get("carrier")), "waybill": waybill}
             if "sent_at" in ship:                      # (2026-11-28: None = only its label printed, ``ship_out``)
                 kept["sent_at"] = when(ship.get("sent_at"))
+            if isinstance(ship.get("erp"), list):      # (PRM_SHIP_EACH_PACKAGE: its ERP orders, when the job asked)
+                kept["erp"] = [str(e) for e in ship["erp"] if isinstance(e, str) and _ERP_NO.match(e)][:SAMPLE_ERPS_MAX]
             ships.append(kept)
         packages, unshipped, labelled = info.get("packages"), info.get("unshipped"), info.get("labelled")
         if not (_is_count(packages) and _is_count(unshipped) and unshipped <= packages):
             packages = unshipped = labelled = None     # an old worker (or nonsense): the order goes by its waybills
         elif not (_is_count(labelled) and unshipped + labelled <= packages):
             labelled = None                            # (a worker from before 2026-11-28: ``sample_split`` counts)
-        return {"status": status if _SAMPLE_STATUS.match(status) else "", "ships": ships[:MAX_SAMPLE_SHIPS],
-                "packages": packages, "unshipped": unshipped, "labelled": labelled,
-                "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
-                "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
+        each = "items" in info                         # (PRM_SHIP_EACH_PACKAGE's answer: up to MAX_SAMPLE_SHIPS_EACH)
+        out = {"status": status if _SAMPLE_STATUS.match(status) else "",
+               "ships": ships[:MAX_SAMPLE_SHIPS_EACH if each else MAX_SAMPLE_SHIPS],
+               "packages": packages, "unshipped": unshipped, "labelled": labelled,
+               "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
+               "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
+        if each:                                       # (PRM_SHIP_EACH_PACKAGE: the job asked; None: not all listed)
+            out["items"] = checked_items(info["items"])
+            cut = info.get("ships_cut")
+            out["ships_cut"] = cut + max(0, len(ships) - MAX_SAMPLE_SHIPS_EACH) if _is_count(cut) else max(
+                0, len(ships) - MAX_SAMPLE_SHIPS_EACH)
+        return out
 
     def stop(value) -> Optional[dict]:
         if not isinstance(value, dict):
