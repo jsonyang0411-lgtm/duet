@@ -185,18 +185,30 @@ def code_of(value) -> str:
     return code if _CODE.match(code) else ""
 
 
+def picked_of(packet: Optional[dict]) -> list:
+    """「做事」 (2026-12-01, review of b737566 #5): the hats of this draft's order that the admin's picks let go (a candidate
+    he picked by its letter, in the colour her picture shows: ``meta.task.picked``, src/prm/tasks.py ``_ready``): a
+    confirmation of this order only, never of the deal's; its preview's gate let them go as confirmed ones."""
+    task = ((packet or {}).get("meta") or {}).get("task")
+    return codes_of(task, "picked") if isinstance(task, dict) else []
+
+
 def confirmable(packet: Optional[dict]) -> list:
     """The codes 「对过图了」 may confirm on this draft: the ones its last preview held for photo reasons, or let go only
-    by a confirmation (taken back, it may be given again)."""
+    by a confirmation (taken back, it may be given again); never one its own picks let go (``picked_of``)."""
     meta = (packet or {}).get("meta") or {}
-    return list(dict.fromkeys(codes_of(meta, PHOTO_HELD) + codes_of(meta, PHOTO_CONFIRMED)))
+    own = set(picked_of(packet))
+    return [c for c in dict.fromkeys(codes_of(meta, PHOTO_HELD) + codes_of(meta, PHOTO_CONFIRMED))
+            if c not in own or c in codes_of(meta, PHOTO_HELD)]
 
 
 def withdrawn(packet: Optional[dict], confirmed) -> list:
     """The codes the draft's last preview let go only by an operator's 「对过图了」 that is not there any more
-    (``confirmed``: the deal's confirmed codes now): then it waits for a new preview."""
+    (``confirmed``: the deal's confirmed codes now): then it waits for a new preview.  The ones the admin's picks let go
+    for this order (``picked_of``) are its own: never withdrawn."""
     meta = (packet or {}).get("meta") or {}
-    return [c for c in codes_of(meta, PHOTO_CONFIRMED) if c not in confirmed]
+    own = set(picked_of(packet))
+    return [c for c in codes_of(meta, PHOTO_CONFIRMED) if c not in confirmed and c not in own]
 
 
 def withdrawn_reason(codes) -> str:

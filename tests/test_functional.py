@@ -896,6 +896,33 @@ class TestPrmPages:
         assert card.locator("textarea[aria-label='修改要发的内容']").input_value() == edited
         assert card.locator(".prm-kept-edit").count() == 0
 
+    def test_review_page_refuses_a_decision_for_what_the_card_showed_once_the_draft_changed(self, page, prm):
+        """2026-12-01 (review of b737566 #1: a 「做事」 order prepared again keeps its number, so a card opened before ran
+        an order it never showed): every decision on a draft's content sends back the ``version`` the card showed when
+        its box opened; the draft previewed again meanwhile: refused in one line (「这份草稿的内容刚换过…」), the edit
+        box and the dialog close, the draft still waits, and the card of now runs it."""
+        packet = self._platform_draft(prm)
+        page.goto(f"{BASE_URL}/#/review", timeout=10000)
+        card = page.locator(".prm-draft", has_text="平台动作")
+        card.wait_for()
+        card.locator("button:has-text('改了再执行')").click()
+        card.locator("textarea[aria-label='修改要发的内容']").fill("专属佣金 20% 设好啦，明天生效～")
+        # (meanwhile its content changes on the same number: a new preview's answer)
+        assert prm.service.store.edit_platform(packet["id"], lambda d: {**d, "previews": 1, "preview": {
+            **d["preview"], "previewed_at": d["preview"]["previewed_at"] + 60}}, ("pending",))
+        card.locator("button:has-text('确认并执行')").click()
+        page.locator("[role=dialog] button:has-text('执行')").click()
+        page.get_by_text("这份草稿的内容刚换过（重新预览了），看过新的内容再点").first.wait_for()
+        page.wait_for_timeout(1000)                       # (the card reloads)
+        assert page.locator("[role=dialog]").count() == 0
+        assert card.locator("textarea[aria-label='修改要发的内容']").count() == 0
+        assert prm.service.store.packet(packet["id"])["status"] == "pending"
+        assert prm.service.store.packet(packet["id"])["final_text"] is None
+        card.locator("button:has-text('批准并执行')").click()
+        page.locator("[role=dialog] button:has-text('执行')").click()
+        page.get_by_text("已批准，Mac 正在平台上执行").first.wait_for()
+        assert prm.service.store.packet(packet["id"])["status"] == "executing"
+
     def test_review_page_runs_a_sample_order_with_an_empty_reply_and_sends_her_nothing(self, page, prm):
         """「改了再执行」 with every word taken out (2026-11-28, the user: make and audit the order, send her nothing): the
         dialog says nothing goes to her, the order runs, the card says so while it runs; verified, nothing is sent and

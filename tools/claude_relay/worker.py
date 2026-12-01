@@ -5119,9 +5119,15 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         # 「执行」 makes it and audits it, an audit refused is PARTIAL with the order's number)
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
                                  creator=meta.get("creator"), audit=True)
-        given = task_stage.admin_pictures(meta.get("answered"), photos)
+        given = task_stage.admin_pictures(meta.get("answered"), photos, out["items"])
         if context is not None:                          # (the admin's hats: her picture N on their held rows, 11-28)
             context.given = given
+            # (2026-12-01: a candidate he picked, in the colour her picture shows of it, goes as a photo-sure match's
+            # would: this job's gate lets it go, the bot keeps it with this draft only; any other colour is held)
+            picked = task_stage.picked_codes(out["items"])
+            if picked:
+                context.confirmed = list(dict.fromkeys([*context.confirmed, *picked]))
+                context.named = list(dict.fromkeys([*context.named, *picked]))
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
         if given and marks:                              # (kept with the draft: its new preview shows them so again)
             marks = {**marks, PHOTO_GIVEN: given}
@@ -5134,6 +5140,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     out.pop("action", None)
     answer = {"version": 1, "op": TASK_PREPARE_OP, "task": task_id, **out, "draft": draft,
               "titles": {i["style"]: cat.title_of(i["style"]) for i in out["items"] if i.get("style")},
+              # (the couriers this PC's sample orders may use, codes: the bot refuses 「任务 T 顺丰」 when SF is none)
+              "couriers": [str(c) for c in cfg.get("jst_logistics") or []][:10],
               **({"sheets": sheets} if sheets else {})}
     log.info("#%s task %s prepared: %d hat(s), %d unresolved, gaps %s, %s", job_id, task_id, len(out["items"]),
              len(out["unresolved"]), ",".join(out["gaps"]) or "none",

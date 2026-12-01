@@ -1302,6 +1302,23 @@ class PrmStore:
             self._conn.commit()
             return new
 
+    def refill_packet(self, packet_id: int, states: tuple, *, text: str, intent: str, platform: dict, meta: dict,
+                      needs_attention: bool, reason: str) -> bool:
+        """A draft still in one of ``states`` takes another content in one step under the lock, its number kept: its
+        words, intent, platform JSON, meta, 要注意 (「做事」, 2026-12-01: a task's order prepared again is the same draft,
+        told again on its number); an edited reply kept for it (``final_text``, ``edited``: written for the order it had)
+        cleared.  True when it changed."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE action_packets SET text = ?, intent = ?, platform = ?, meta = ?, needs_attention = ?, reason = ?,"
+                " final_text = NULL, edited = 0"
+                f" WHERE id = ? AND status IN ({', '.join('?' * len(states))})",
+                (str(text), str(intent), json.dumps(platform or {}, ensure_ascii=False),
+                 json.dumps(meta or {}, ensure_ascii=False), int(bool(needs_attention)), str(reason or ""),
+                 int(packet_id), *states))
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def reword_packet(self, packet_id: int, states: tuple, text: str, *, clear_final: bool = False) -> bool:
         """The draft's words (``text``) while it is in one of ``states``; ``clear_final``: its ``final_text`` and ``edited``
         cleared with them.  Only the target-change rule uses it (PrmService ``_retarget``: the words a person approved

@@ -139,8 +139,8 @@ from .friend_add_wechat import FriendAddWechat
 from .page_alerts import LOGIN_OP as ALERT_LOGIN_OP, PageAlerts, dy_reason, jst_reason
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
-from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, hats_of, outdated_edits,
-                            preview_stamp)
+from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, draft_version, hats_of,
+                            outdated_edits, preview_stamp)
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
 from .link_cmd import ASKED as LINK_ASKED, LinkCommand
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
@@ -259,6 +259,9 @@ UNSURE_ERROR = "发送时机器人停了，不确定发出去没有；请到微�
 # console's 「改了再执行」), one it is not known whether the relay queued (red as a result not known, its key kept: a late
 # result is marked late; never 「再批准一次」)
 PREVIEW_CHANGED = "预览刚刚变过（重新预览了）：请看了新的预览再批准"
+# A console card's decision for a content the draft does not have any more (2026-12-01, review of b737566 #1: a 「做事」
+# order keeps its number when it is prepared again): refused, the card reloads (``version_changed``)
+VERSION_CHANGED = "这份草稿的内容刚换过（{why}），看过新的内容再点"
 PREVIEWING = "正在重新预览，等结果出来再批准"
 QUEUE_FAILED = "没能排进 Mac 的任务队列，平台没有动：可以再批准一次"
 QUEUE_UNKNOWN = "排进 Mac 的任务队列时出了错，不知道排进去没有：平台上可能已经写了，请先到平台后台核对，别再批准一次"
@@ -1587,6 +1590,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 for hat in hats_of(told[p["id"]].get("hats")) for h in held) else {}),
             "operator_files": draft_context.operator_files_out(p),    # PRM_DRAFT_CONTEXT: the operators' only
             "photo_held": held,
+            # (which content this card shows: its decisions send it back, ``decide``'s ``version``; 2026-12-01)
+            "version": draft_version(p),
         }
 
     def unanswered(deal: dict) -> bool:
@@ -8537,17 +8542,28 @@ class PrmService:
     def reveal(self, party_id: int, actor: str = "console") -> dict:
         return reveal_numbers(self._store, int(party_id), now=self._clock(), actor=actor)
 
-    def decide(self, packet_id: int, action: str, text: Optional[str] = None, *, stamp: Optional[str] = None) -> dict:
+    def decide(self, packet_id: int, action: str, text: Optional[str] = None, *, stamp: Optional[str] = None,
+               version: Optional[str] = None, console: bool = False) -> dict:
         """An operator's choice: send | edit (send ``text``) | drop a pending draft (or an approved one waiting for its
         group's name: ``name_waiting``), redraft (a group draft waiting:
         「重新起草」, ``_redraft_by_hand``), or
         wrong (a sent one should not have gone out: its kind is reviewed again, from zero; one the night
         window or 自动模式 sent the same, its record says so).  A 抖音百应 draft (``BUYIN_TOOL``) has its own: copy |
         manual_sent | drop (``_decide_buyin``); copy / manual_sent are refused for any other draft.  ``stamp`` (execute,
-        微信里审批草稿): the fingerprint of the preview the admin was shown (``preview_stamp``): only that one runs."""
+        微信里审批草稿): the fingerprint of the preview the admin was shown (``preview_stamp``): only that one runs.
+        ``version`` (the console's card, 2026-12-01, review of b737566 #1: a 「做事」 order keeps its number when it is
+        prepared again): the content the card showed (``draft_version``); a decision that acts on the content (send,
+        edit, execute) is refused when the draft has another one now (``VERSION_CHANGED``), and, from the console
+        (``console``) with no version at all (a page loaded before it), when the draft was prepared again or previewed
+        again since it was made."""
         packet = self._store.packet(int(packet_id))
         if packet is None:
             return {"ok": False, "error": f"没有找到草稿 {packet_id}"}
+        if action in ("send", "edit", "execute") and (version is not None or console):
+            changed = version_changed(packet, version)
+            if changed:
+                logger.info("PRM: packet %d: a console decision for another version of it; refused", packet["id"])
+                return {"ok": False, "error": changed, "code": "version_changed"}
         now = self._clock()
         if is_buyin(packet):
             return self._decide_buyin(packet, action, text, now)
@@ -9180,16 +9196,19 @@ class PrmService:
         the last held hat of a sample order was confirmed (``photo_confirm``): its event says so."""
         if packet.get("tool", MESSAGE_TOOL) == MESSAGE_TOOL:
             return {"ok": False, "error": "这条草稿没有平台动作"}
-        data = packet["platform"]
-        action = data.get("action")
-        if not action:
+        if not (packet["platform"] or {}).get("action"):
             return {"ok": False, "error": "这个平台动作的参数不对，预览不了；等达人再发消息时的新草稿"}
         # ``preview_key``: only the answer of this, the latest new preview, counts (an earlier one lost on the way may
-        # answer late: it never overwrites a newer preview, its sheet, its mark; _on_platform_job)
+        # answer late: it never overwrites a newer preview, its sheet, its mark; _on_platform_job).  Marked on the
+        # platform data as it is in the store (2026-12-01, review of b737566 #4: a 「做事」 order refilled since this
+        # packet was read is never written back over; the action previewed is the one it holds now)
         key = uuid.uuid4().hex
-        if not self._store.set_platform(packet["id"], {**data, "previewing": now, "preview_key": key}, (PENDING,),
-                                        expect=lambda current: not current.get("previewing")):
+        data = self._store.edit_platform(packet["id"], lambda current: None if current.get("previewing") else {
+            **current, "previewing": now, "preview_key": key}, (PENDING,))
+        if data is None:
             return {"ok": False, "error": "这条草稿已经处理过了，或者已经在重新预览"}
+        action = data.get("action")
+        packet = self._store.packet(packet["id"]) or packet
         meta = {"op": "platform_preview", "party_id": packet["party_id"], "deal_id": packet["deal_id"],
                 "packet_id": packet["id"], "action": action, "preview_key": key}
         creator = self._creator_ids(packet["deal_id"])
@@ -9213,12 +9232,20 @@ class PrmService:
             given = draft_context.given_of((packet.get("meta") or {}).get(draft_context.PHOTO_GIVEN))
             if given:                                  # (2026-11-28: the admin's hats next to his pictures again)
                 meta[draft_context.PHOTO_GIVEN] = given
+            picked = draft_context.picked_of(packet)
+            if picked and isinstance(meta.get(draft_context.KEY), dict):
+                # (2026-12-01, review of b737566 #5: what the admin's picks let go for this order, again for its gate;
+                # never a confirmation of the deal's)
+                ctx = meta[draft_context.KEY]
+                for key_ in ("confirmed", "named"):
+                    ctx[key_] = list(dict.fromkeys([*(ctx.get(key_) or []), *picked]))
         try:
             _, job_id = self._relay.submit(packet["chat_id"], packet["chat_id"], "", kind=PRM, meta=meta,
                                            fresh=True, input_closed=True)
         except Exception:
             logger.exception("PRM: a new preview of packet %d could not be queued", packet["id"])
-            self._store.set_platform(packet["id"], {**data, "previewing": None}, (PENDING,))
+            self._store.edit_platform(packet["id"], lambda current: {**current, "previewing": None} if str(
+                current.get("preview_key") or "") == key else None, (PENDING,))
             return {"ok": False, "error": "没能排进 Mac 的任务队列"}
         self._store.add_event(packet["deal_id"], packet["party_id"], "platform_preview",
                               {"packet": packet["id"], "job": job_id, **({"auto": True} if auto else {})},
@@ -9329,7 +9356,11 @@ class PrmService:
             old = ([f["path"] for f in draft_context.files_of(packet) if f["path"] not in {g["path"] for g in files}]
                    if answered and not by_site else [])
             sheets = {draft_context.OPERATOR_FILES: files} if answered and (files or old) else {}
+            # (written only while the draft still waits for this very preview: 2026-12-01, review of b737566 #4, a
+            # 「做事」 order refilled meanwhile has another action and no such key, and is never written back over)
             written = self._store.set_platform(packet["id"], new, (PENDING,),
+                                               expect=lambda current: str(current.get("preview_key") or "")
+                                               == str(meta.get("preview_key") or ""),
                                                meta={**(marks or {}), **sheets} if marks is not None or sheets else None)
             draft_context.delete_files(extra_sheets)
             if sheets:
@@ -12693,6 +12724,23 @@ def order_items(action: dict) -> list:
 
 # The results of an execution that wrote nothing on the platform, when no step of it wrote either.
 NOT_WRITTEN = ("FAILED", "STATE_CONFLICT", "NOT_RUN")
+
+
+def version_changed(packet: dict, version: Optional[str]) -> str:
+    """Why a console decision for ``version`` of a draft's content does not act (VERSION_CHANGED), "" when it may: the
+    card showed another content than the draft has now (``draft_version``); a request with no version at all (a page
+    loaded before 2026-12-01) only for a draft whose content changed since it was made (prepared again, previewed
+    again: ``platform.previews``)."""
+    data = packet.get("platform") if isinstance(packet.get("platform"), dict) else {}
+    task = (packet.get("meta") or {}).get("task")
+    redo = task.get("redo") if isinstance(task, dict) else None
+    previews = int(data.get("previews") or 0)
+    # (prepared again: its last new content is the refill's own preview, ``redo.n``; previewed again after it: that)
+    why = ("重新准备了" if isinstance(redo, dict) and int(redo.get("n") or 0) == previews else
+           "重新预览了" if previews else "内容改了")
+    if version is None:
+        return VERSION_CHANGED.format(why=why) if previews > 0 else ""
+    return "" if str(version) == draft_version(packet) else VERSION_CHANGED.format(why=why)
 
 
 def _same_json(a, b) -> bool:
