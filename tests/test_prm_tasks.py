@@ -1692,3 +1692,172 @@ def test_an_empty_reply_order_with_no_holding_and_owed_tell_on_settles_the_round
         assert b.prm.store.task(task["id"])["state"] == "done"
     finally:
         stop(b)
+
+
+# ── 2026-11-28: a question about an order placed already; her pictures, their words, their numbers ───────────────────
+# What happened on the PC (the lines here are made up): her side sent a long order number and 「能帮忙加急发货不」 about
+# goods they had bought (the boss then told them the warehouse was shipping it by air); the spot said sample_order and the
+# admin got 「任务 3 …要寄样，我不知道寄哪几款」 and answered 不办.  And a burst of 8 pictures, screenshots of the shop's own
+# item pages: the worker side is tests/test_prm_tasks_worker.py.
+
+ORDER_SPOT = [{"kind": "sample_order", "who": "她那边", "asked": "要加急", "quote": "能帮忙加急发货不"}]
+
+
+@pytest.mark.parametrize("said", [("2611280000123456789", "能帮忙加急发货不"), ("订单什么时候发货呀",),
+                                  ("我们的单子物流到哪了",), ("这个订单怎么样了 能催一下吗",), ("已经付款了，能加急发货吗",),
+                                  ("麻烦改空运",)])
+def test_a_question_about_an_order_placed_already_opens_no_sample_task(clock, tmp_path, said):
+    b = make(clock, tmp_path)
+    try:
+        for text in said:
+            her(b, text)
+        answer_spot(b, tasks=ORDER_SPOT)
+        assert b.prm.store.tasks() == []
+    finally:
+        stop(b)
+
+
+def test_hats_pictures_or_a_live_task_go_past_the_order_guard_and_the_drafts_vote_meets_it_too(clock, tmp_path):
+    for case, lines in (("hats", ("能加急寄两顶黑色的吗",)), ("sample", ("样品能加急发货吗",)), ("style", ("这款能加急发货吗",)),
+                        ("picture", ("[图片]", "能加急发货吗")), ("boss", ("他又要新寄两个，你帮他建一下单，加急发货",)),
+                        ("ship", ("选好了这两个，麻烦发货",)), ("courier", ("快递发中通哈", "这几个都要")),
+                        ("when", ("这两个可以安排吗，什么时候发货",))):
+        b = make(clock, tmp_path / case)
+        try:
+            for text in lines:
+                her(b, text)
+            answer_spot(b, tasks=ORDER_SPOT)
+            assert len(b.prm.store.tasks()) == 1, case                      # (the guard leaves it to the judgement)
+        finally:
+            stop(b)
+    b = make(clock, tmp_path / "live")
+    try:
+        task = opened(b)                                                    # (her request: a live task)
+        her(b, "能帮忙加急发货不")
+        answer_spot(b, tasks=ORDER_SPOT)
+        [same] = b.prm.store.tasks()
+        assert same["id"] == task["id"] and same["lines"][-1]["text"] == "能帮忙加急发货不"
+    finally:
+        stop(b)
+    b = make(clock, tmp_path / "draft")
+    try:
+        her(b, "能帮忙加急发货不")
+        tick(b)
+        job = b.relay.next_job(0, ("prm",))
+        while job["meta"].get("op"):                                        # (the spot first: nothing in it)
+            b.finish(job["id"], text=json.dumps({**SPOT, "tasks": []}, ensure_ascii=False))
+            job = b.relay.next_job(0, ("prm",))
+        b.finish(job["id"], draft(reply_draft="好的稍等~", task={"kind": "sample_order", "who": "她那边",
+                                                                 "saw": "要加急发货", "missing": ["items"]}))
+        assert b.prm.store.tasks() == []                                    # (the drafting answer's vote: the same guard)
+    finally:
+        stop(b)
+    assert ts.order_question([{"text": "能帮忙加急发货不"}]) and not ts.order_question([{"text": "老师好"}])
+    assert not ts.order_question([{"text": "能加急吗", "files": [["图片-1.jpg", "/x", 1]]}])
+
+
+def test_a_preparation_says_which_line_brought_each_picture_and_counts_the_ones_past_its_cap(clock, tmp_path,
+                                                                                              monkeypatch):
+    monkeypatch.setattr(ts, "TASK_FILES", 2)
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        party = b.prm.store.party_by_wxid(CREATOR)
+        for n in range(3):
+            path = tmp_path / f"p{n}.jpg"
+            path.write_bytes(b"\xff\xd8\xff" + bytes([n]))
+            b.prm.tasks.heard(party, f"[图片]（图里的字：均码 黑色 {n}）", clock.now, chat_id=CREATOR,
+                              files=(("图片-1.jpg", str(path), 4),))
+        b.prm.tasks.heard(party, "[文件]", clock.now, chat_id=CREATOR, files=(("报价.pdf", str(tmp_path / "q.pdf"), 3),))
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        lines = job["meta"]["lines"]
+        assert [(x["text"][:4], x.get("files")) for x in lines] == [
+            ("老师能寄", None), ("[图片]", 1), ("[图片]", 1), ("[图片]", None), ("[文件]", None)]
+        assert job["meta"]["left_out"] == 1                                 # (the third picture; a pdf is none)
+        assert [f["name"] for f in b.relay.store.files(job["id"])] == ["图片-1.jpg", "图片-1.jpg"]
+        assert task["id"] == job["meta"]["task"]["id"]
+    finally:
+        stop(b)
+
+
+def test_a_busy_chat_never_pushes_her_pictures_out_of_a_task(clock, tmp_path):
+    """TASK_LINES keeps a task's newest lines: the oldest lines that brought no file go first, so 45 later lines (a busy
+    group, the task waiting for the admin) never take her 8 pictures out of the next preparation without a word."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        party = b.prm.store.party_by_wxid(CREATOR)
+        for n in range(8):
+            b.prm.tasks.heard(party, "[图片]", clock.now, chat_id=CREATOR,
+                              files=(("图片-1.jpg", str(tmp_path / f"p{n}.jpg"), 4),))
+        for n in range(45):
+            b.prm.tasks.heard(party, f"群里的第 {n} 句", clock.now, chat_id=CREATOR, ours=n % 2 == 0)
+        lines = b.prm.store.task(task["id"])["lines"]
+        assert len(lines) == ts.TASK_LINES and sum(1 for x in lines if x.get("files")) == 8
+        assert lines[-1]["text"] == "群里的第 44 句" and "老师能寄这顶吗" not in [x["text"] for x in lines]
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        assert len(b.relay.store.files(job["id"])) == 8
+        assert [x.get("files") for x in job["meta"]["lines"]][:8] == [1] * 8
+    finally:
+        stop(b)
+    with_files = [{"n": n, "files": [["a.jpg", "/x", 1]] if n in (0, 3) else []} for n in range(6)]
+    assert [x["n"] for x in ts.newest(with_files, 4)] == [0, 3, 4, 5]
+    assert [x["n"] for x in ts.newest(with_files, 1)] == [3] and ts.newest(with_files, 9) == with_files
+
+
+def test_her_picture_in_a_takeover_reaches_the_task_with_the_words_read_off_it(clock, tmp_path):
+    """A takeover blocks drafting, never the task (4.1): the picture's line has the words PRM_PICTURE_TEXT reads off it,
+    as a draft's line has them (a screenshot of a shop page is settled by them)."""
+    from test_picture_text import Ocr, her_picture
+    from src.prm import picture_text
+    b = make(clock, tmp_path)
+    try:
+        b.prm.picture_text = picture_text.PictureText(Ocr(["测试贝雷帽", "¥399", "均码 白色"]))
+        task = opened(b)
+        b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "human"})
+        her_picture(b, tmp_path)
+        line = b.prm.store.task(task["id"])["lines"][-1]
+        assert line["text"] == "[图片]（图里的字：测试贝雷帽 / ¥399 / 均码 白色）" and line["files"][0][0] == "图片-1.jpg"
+    finally:
+        stop(b)
+
+
+def test_her_picture_read_too_late_to_draft_reaches_the_task_or_is_counted(clock, tmp_path):
+    """A line read later than PRM_CATCHUP_HOURS is judged all the same: its picture is fetched for the task (once a bare
+    「[图片]」 with no file, no number, not counted); one that cannot be fetched is 「（图片没取到）」, counted as lost."""
+    from unittest.mock import patch
+    from test_picture_text import picture
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        old = clock.now - b.prm._catchup_sec - 3600
+        path = picture(tmp_path, "wechat-old.png")
+        with patch("src.relay.service.resolve", return_value=(str(path), "图片-1.jpg", "")):
+            b.prm.handle(b.msg("[图片]", msg_type=3, ts=old))
+        with patch("src.relay.service.resolve", return_value=("", "", "这台电脑上没有")):
+            b.prm.handle(b.msg("[图片]", msg_type=3, ts=old + 1))
+        first, second = b.prm.store.task(task["id"])["lines"][-2:]
+        assert first["text"] == "[图片]" and first["files"][0][0] == "图片-1.jpg" and first["lost"] == 0
+        assert second["text"] == "[图片]（图片没取到）" and not second.get("files") and second["lost"] == 1
+    finally:
+        stop(b)
+
+
+def test_a_picture_asked_about_says_why_and_a_hat_off_her_screenshot_says_so(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        answer_prepare(b, gaps=["pictures"], items=[], unresolved=[
+            {"no": 2, "picture": "图片-1-2.jpg", "top": [], "why": "图库没对成（对图超时）"},
+            {"no": 3, "picture": "", "top": []}])
+        [line] = [t for t in admin(b) if "认不准" in t]
+        assert "· 第 2 顶：她的第 2 张图，图库没对成（对图超时）" in line
+        assert "· 第 3 顶：她的第 3 张图，图库里没有像的" in line                  # (no why: as before)
+        assert task["id"] == b.prm.store.task(task["id"])["id"]
+    finally:
+        stop(b)
+    said = ts.Tasks._hat_line([{"no": 1, "code": "A7269902001A-F", "colour_name": "米白", "how": "截图上的价格",
+                                "colour": "chip", "held": True}])
+    assert "截图上的价格" in said and "截图上选的颜色" in said and "第 1 张图" in said

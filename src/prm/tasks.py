@@ -130,7 +130,12 @@ LINES_KEPT = 40                       # lines kept a deal for the next judgement
 LINES_SEC = CONTEXT_SEC + WINDOW_SEC  # ... and this long (prm_meta is written at every line: kept small)
 LINE_CHARS = 600
 TASK_LINES = 40
-TASK_FILES = 9
+# Her pictures a preparation takes at most (2026-11-28: 9, the drafts' number, until then: a burst of more lost its newest
+# ones without a word; the ones past this go as ``meta.left_out`` and the worker asks about each by its number)
+TASK_FILES = 20
+UNRESOLVED_KEPT = 40                  # hats 「认不准」 a task row keeps of a preparation's answer (one a picture; the
+                                      # worker's: TASK_FILES and its LEFT_OUT_MAX)
+PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")   # (the worker's task_stage.IMAGE_SUFFIXES: a picture)
 SPOT_STALE_SEC = 6 * 3600             # lines not judged this long after (a paused worker): never judged
 SPOT_TRIES = 3                        # a batch is judged at most this often (a job that failed, an answer not readable)
 SPOT_RETRY_SEC = 60                   # ... this long apart; then its lines count as judged with nothing in them
@@ -146,6 +151,19 @@ MAX_ATTEMPTS = 3                      # preparations in a row whose preview did 
 RECEIPT_DAYS = 10
 RECEIPT_WORDS = ("收到", "收样", "到了")
 AGAIN_WORDS = ("再寄", "补寄", "换")
+# The second guard (2026-11-28, the PC: her side sent a long order number and 「能帮忙加急发货不」 about goods they had
+# bought; the spot said sample_order and the admin had to answer 不办): a batch about an order placed already (its
+# shipping, an expedite, its waybill) that says no word of samples, styles, colours or hats and brings no picture opens no
+# sample task (``order_question``; a live one it joins as ever).  The worker's spot prompt says so too (SPOT_ORDER_LINE).
+ORDER_WORDS = ("加急", "催", "物流", "到哪", "单号", "运单", "订单", "发了吗", "发了没", "发没发", "还没发", "空运",
+               "改快递")
+# (never a plain 「发货」 or 「快递」: 「选好了这两个，麻烦发货」, 「…快递发中通」 ask for samples; nor 「什么时候发」:
+# 「这两个可以安排吗，什么时候发货」 may be a new request, the spot's to judge.  样 only as a sample's: 「怎么样」 is none;
+# 款 never a payment's: 付款 / 货款 / 退款 …; a new order: 建单, 再寄两个, 给她寄)
+_SAMPLE_WORDS = re.compile(r"样品|样衣|样单|[寄拿借申补换要送选试]样|(?<![付货退打汇尾定余欠贷存提取放现])款|[色顶帽]"
+                           r"|建.{0,4}单|[新再补多]寄|寄给|给[她他你我]寄|寄[一两二三四五六七八九十几0-9]"
+                           r"|发[一两二三四五六七八九十几0-9]+[个顶件款套]")
+_ATTACHED = ("[图片]", "[视频]", "[文件]", "[聊天记录")
 EXTRA_DAYS = 7                        # 4.4: an order of hers this recent: the notice says it is one more
 TAIL = 4
 TRIAL = "（试运行）"
@@ -231,6 +249,10 @@ _NO_CITY = ("市辖区", "县", "省直辖县级行政区划", "自治区直辖�
 _LOST = re.compile(r"没取到）|读不了）")
 _WARNED: set = set()
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's: a quote's sender before it)
+# (2026-11-28: a hat her screenshot of our item page settled, its price and its SKU chip: the worker's task_stage.TEXT_HOW
+# and CHIP, as a notice says them; a test keeps them in step)
+HOW_WORDS["截图上的价格"] = "截图上的价格"
+COLOUR_WORDS["chip"] = "截图上选的颜色"
 
 
 def mode_of(config) -> str:
@@ -266,6 +288,31 @@ def receipt(lines: list) -> bool:
     """The guard (2.1): a line of the batch says 收到 / 收样 / 到了 and none says 再寄 / 补寄 / 换."""
     said = " ".join(str(line.get("text") or "") for line in lines)
     return any(w in said for w in RECEIPT_WORDS) and not any(w in said for w in AGAIN_WORDS)
+
+
+def order_question(lines: list) -> bool:
+    """The second guard (2026-11-28): the batch asks about an order placed already (ORDER_WORDS) and no line of it says a
+    word of samples, styles, colours or hats (``_SAMPLE_WORDS``) or brings a picture, a file, a 聊天记录."""
+    said = " ".join(str(line.get("text") or "") for line in lines)
+    if any(line.get("files") for line in lines) or any(w in said for w in _ATTACHED):
+        return False
+    return any(w in said for w in ORDER_WORDS) and not _SAMPLE_WORDS.search(said)
+
+
+def newest(lines: list, n: int) -> list:
+    """The newest ``n`` of ``lines`` (oldest first), the oldest lines that brought no file going first (2026-11-28: a busy
+    chat's later lines never push her pictures out of a task without a word); more lines with files than ``n``: their
+    newest."""
+    drop = len(lines) - n
+    if drop <= 0:
+        return list(lines)
+    kept = []
+    for x in lines:
+        if drop > 0 and not x.get("files"):
+            drop -= 1
+            continue
+        kept.append(x)
+    return kept[-n:]
 
 
 def parse_answer(text) -> Optional[tuple]:
@@ -416,7 +463,7 @@ class Tasks:
                     item["msg"] = kept_msg
                 entry = self._entry(deal["id"])
                 lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_SEC]
-                entry["lines"] = (lines + [item])[-LINES_KEPT:]
+                entry["lines"] = newest(lines + [item], LINES_KEPT)
                 live = self._live(deal["id"], "sample_order")
                 if live is not None:
                     # (her answer to the one question asked of her prepares at once; any other line only when the next
@@ -446,7 +493,7 @@ class Tasks:
         new = [x for x in items if int(x.get("n") or 0) not in have]
         if not new:
             return
-        lines = (task["lines"] + [self._task_line(x) for x in new])[-TASK_LINES:]
+        lines = newest(task["lines"] + [self._task_line(x) for x in new], TASK_LINES)
         theirs = [x for x in new if x["who"] != "us"]
         if task["state"] == "executing":
             store.update_task(task["id"], now, lines=lines)
@@ -645,18 +692,29 @@ class Tasks:
         svc, store = self._service, self._service.store
         deal = store.deal(task["deal_id"])
         party = store.party(task["party_id"]) or {}
-        lines = [x for x in task["lines"] if float(x.get("at") or 0) >= float(task["window_from"])][-TASK_LINES:]
-        files = []
+        lines = newest([x for x in task["lines"] if float(x.get("at") or 0) >= float(task["window_from"])], TASK_LINES)
+        # (2026-11-28: each line says how many of the job's files it brought, in their order: the worker pairs a picture
+        # with its line's words, 「[图片]（图里的字：…）」, and numbers her pictures; the ones past TASK_FILES are counted)
+        files, brought, left = [], [], 0
         for x in lines:
+            n = 0
             for f in x.get("files") or []:
-                if len(files) < TASK_FILES and isinstance(f, list) and len(f) == 3:
+                if not (isinstance(f, list) and len(f) == 3):
+                    continue
+                if len(files) < TASK_FILES:
                     files.append(f)
+                    n += 1
+                elif str(f[0]).lower().endswith(PICTURE_SUFFIXES):
+                    left += 1
+            brought.append(n)
         context = svc._draft_context_meta(task["deal_id"])
         answered = (task["fields"] or {}).get("answered") or {}
         looked = (task["fields"] or {}).get("looked")
         meta = {"op": PREPARE_OP,
                 "task": {"id": task["id"], "party": task["party_id"], "deal": task["deal_id"], "kind": task["kind"]},
-                "lines": [{"at": x["at"], "who": x["who"], "text": x["text"]} for x in lines],
+                "lines": [{"at": x["at"], "who": x["who"], "text": x["text"], **({"files": n} if n else {})}
+                          for x, n in zip(lines, brought)],
+                **({"left_out": left} if left else {}),
                 "lost": sum(int(x.get("lost") or 0) for x in lines),
                 "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
                 "answered": answered, "same_address_ok": self._had_order(task["deal_id"]),
@@ -863,6 +921,10 @@ class Tasks:
         if self._recent_order(deal["id"], RECEIPT_DAYS, now) is not None and receipt(batch):
             logger.info("PRM: 「做事」: deal %d: a receipt of shipped samples, not a request (the guard)", deal["id"])
             return None
+        if order_question(batch) and self._live(deal["id"], kind) is None:
+            logger.info("PRM: 「做事」: deal %d: a question about an order placed already (shipping, an expedite), not a "
+                        "sample request (the guard)", deal["id"])
+            return None
         with self._lock:
             live = self._live(deal["id"], kind)
             entry = self._entry(deal["id"])
@@ -879,7 +941,8 @@ class Tasks:
                 return live["id"]
             first = min(float(x["at"]) for x in batch)
             window = first - WINDOW_SEC
-            lines = [self._task_line(x) for x in entry.get("lines") or [] if float(x["at"]) >= window][-TASK_LINES:]
+            lines = newest([self._task_line(x) for x in entry.get("lines") or [] if float(x["at"]) >= window],
+                           TASK_LINES)
             who = next((x["who"] for x in batch if x["who"] != "us"), "her")
             chat = next((x["chat"] for x in batch if x["who"] != "us"), "")
             task_id = store.add_task(deal_id=deal["id"], party_id=deal["party_id"], kind=kind,
@@ -984,7 +1047,7 @@ class Tasks:
             fields = dict(task["fields"] or {})
             fields.update(extracted=dict(answer.get("fields") or {}) if isinstance(answer.get("fields"), dict) else {},
                           notes=[str(n)[:120] for n in answer.get("notes") or []][:20],
-                          unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:9],
+                          unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:UNRESOLVED_KEPT],
                           candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
                           account_why=str(answer.get("account_why") or "")[:80],
                           # (where the look-up for her account stopped, and whether it stopped at a wall: ``_forget_given``)
@@ -1478,8 +1541,9 @@ class Tasks:
                 if top:
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，像 " + "，也像 ".join(
                         f"{t.get('style')}「{t.get('name')}」" for t in top[:3]))
-                else:
-                    points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，图库里没有像的")
+                else:                                  # (2026-11-28: one the index did not match, or left out: why)
+                    points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，"
+                                  + (" ".join(str(u.get("why") or "").split())[:60] or "图库里没有像的"))
             points.append(self._colour_point(task))
             j = next((u.get("no") for u in unresolved), 1)
             return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
