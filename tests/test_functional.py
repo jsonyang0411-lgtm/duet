@@ -896,6 +896,60 @@ class TestPrmPages:
         assert card.locator("textarea[aria-label='修改要发的内容']").input_value() == edited
         assert card.locator(".prm-kept-edit").count() == 0
 
+    def test_review_page_runs_a_sample_order_with_an_empty_reply_and_sends_her_nothing(self, page, prm):
+        """「改了再执行」 with every word taken out (2026-11-28, the user: make and audit the order, send her nothing): the
+        dialog says nothing goes to her, the order runs, the card says so while it runs; verified, nothing is sent and
+        「最近处理过的」 says 已执行 · 没发消息 (no 「标为发错了」: nothing went out)."""
+        import json as _json
+        from platform_fakes import DY_ITEM2, DY_SKU2
+        from src.prm import platforms
+        from src.prm.service import SETTLE_SEC
+
+        action = platforms.check_action({
+            "action": "jst.sample_order", "shop": "dy", "creator_platform": "dy", "creator_account": "test_daren_01",
+            "logistics": "ZTO", "items": [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}],
+            "receiver": {"name": "小美", "phone": "〈手机1〉", "province": "广东省", "city": "佛山市", "district": "南海区",
+                         "address": "某某路100号"}})
+        preview = {"version": 1, "action": action, "requested": None, "verdict": "ready", "problems": [],
+                   "facts": [{"label": "快递", "value": "中通"}], "steps": [], "run": {"steps": ["create", "audit"]},
+                   "catalog": {"synced_at": 1.0, "title": "测试药盒帽"}, "previewed_at": prm.clock.now}
+        prm.service.handle({"chat_id": "wxid_creator01", "sender_id": "wxid_creator01", "content": "能寄这顶吗",
+                            "msg_type": 1, "is_group": False, "timestamp": prm.clock.now})
+        prm.clock.now += SETTLE_SEC + 1
+        job = prm.relay.next_job(0, ("prm",))
+        d = {"intent": "要寄样", "slots": {}, "stage_proposal": "", "message_kind": "other",
+             "reply_draft": "谢谢老师～已经给老师安排上啦", "attachments_to_send": [], "needs_attention": False,
+             "reason": "kb/寄样.md", "platform": preview}
+        prm.relay.finish(job["id"], {"ok": True, "text": _json.dumps(d, ensure_ascii=False)})
+        prm.relay.tick()
+        packet = prm.service.store.packet_for_job(job["id"])
+        page.goto(f"{BASE_URL}/#/review", timeout=10000)
+        card = page.locator(".prm-draft", has_text=f"DRAFT #{packet['id']}")     # (its words are taken out below)
+        card.wait_for()
+        assert "谢谢老师～已经给老师安排上啦" in card.inner_text()
+        card.locator("button:has-text('改了再执行')").click()
+        card.locator("textarea[aria-label='修改要发的内容']").fill("")
+        card.locator("button:has-text('确认并执行')").click()
+        dialog = page.locator("[role=dialog]")
+        assert "回复是空的：平台读回核验成功（VERIFIED_SUCCESS）以后什么都不发给达人" in dialog.inner_text()
+        dialog.locator("button:has-text('执行')").click()
+        page.get_by_text("回复是空的，核验成功后什么都不发给达人").first.wait_for()
+        assert (prm.service.store.packet(packet["id"])["status"], prm.service.store.packet(packet["id"])["final_text"]
+                ) == ("executing", "")
+        mac_job = prm.relay.next_job(0, ("prm",))
+        assert mac_job["meta"]["op"] == "platform_execute" and mac_job["meta"]["run"]["steps"] == ["create", "audit"]
+        rec = {"version": 1, "op": "platform_execute", "outcome": "VERIFIED_SUCCESS", "key": mac_job["meta"]["key"],
+               "problems": [], "facts": [], "steps": [], "created": {"sample_order_no": "YP2611280000001"},
+               "finished_at": prm.clock.now}
+        prm.relay.finish(mac_job["id"], {"ok": True, "text": _json.dumps(rec, ensure_ascii=False)})
+        prm.relay.tick()
+        assert prm.service.store.packet(packet["id"])["outcome"] == "nothing_sent" and prm.sent == []
+        page.reload()
+        row = page.locator(".prm-recent tr", has_text=f"#{packet['id']}")
+        row.wait_for()
+        assert "已执行 · 没发消息" in row.inner_text() and row.locator("button:has-text('标为发错了')").count() == 0
+        assert prm.sent == []
+
     def test_review_page_drops_a_draft_after_asking(self, page, prm):
         page.goto(f"{BASE_URL}/#/review", timeout=10000)
         page.wait_for_timeout(1500)

@@ -354,3 +354,42 @@ def test_a_task_order_no_ask_of_a_boss_opened_owes_nothing(clock, tmp_path, made
     assert not b.prm.boss_dm.from_task(order)
     verified(b, order)
     assert debt(b, party["id"]) is None and ships(b) == []
+
+
+def test_on_a_task_order_executed_with_an_empty_reply_still_owes_her_group_the_notice_and_says_nothing_else(
+        clock, tmp_path, made):
+    """「批准并执行」 with the reply emptied (2026-11-28, the user: make the order, send her nothing): the order of his
+    ask is made for real; verified, nothing goes from it (no 「已经给老师安排上啦」 in her group), the task is done, and
+    her group still gets its 「寄样已安排」 as a draft that waits for a person (the notice the operator wants there)."""
+    b = setup(clock, tmp_path, prm_tasks="on", prm_draft_context="on")
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))
+    b.clock.now += 60
+    asks(b)
+    look(b)
+    settle(b)
+    drafted(b, answer())
+    order = task_order(b)
+    b.prm.store.token_for(order["party_id"], "phone", "手机", "13900001111", b.clock.now)   # (its receiver's 〈手机1〉)
+    before = list(b.texts)
+    out = b.prm.decide(order["id"], "execute", "")
+    assert out["ok"], out
+    for _ in range(6):                                       # (the Mac takes the execution, other jobs answered first)
+        job = b.relay.next_job(0, ("prm",))
+        if job["meta"].get("op") == "platform_execute":
+            break
+        b.finish(job["id"], draft(message_kind="greeting", reply_draft="", slots={}, stage_proposal=""))
+    record = {**platforms.record(platforms.VERIFIED, []), "facts": ORDER_FACTS, "key": job["meta"]["key"],
+              "created": {"sample_order_no": "YP0000000002"}}
+    b.finish(job["id"], text=json.dumps(record, ensure_ascii=False))
+    packet = b.prm.store.packet(order["id"])
+    assert (packet["status"], packet["outcome"]) == ("sent", "nothing_sent")
+    assert b.prm.send_approved() == 0 and b.texts == before            # (nothing from the order, anywhere)
+    tick(b)
+    [task] = [t for t in b.prm.store.tasks() if t.get("packet_id") == order["id"]]
+    assert task["state"] == "done"
+    [ship] = ships(b)
+    assert ship["chat_id"] == GROUP and ship["text"] == SHIP_TEXT and ship["status"] == PENDING
+    assert ship["meta"]["hold"] == D.SHIP_HELD and debt(b, agent(b)["id"]) is None

@@ -163,7 +163,7 @@ from .tasks import Tasks
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
-    DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NAME_WAIT, NO_REPLY, NOTICE_CHARS, PAUSED, PENDING,
+    DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NAME_WAIT, NO_REPLY, NOTHING_SENT, NOTICE_CHARS, PAUSED, PENDING,
     SENDING, SENT, SHIPMENT_STATES, STAGES, SUPERSEDED, PartyError, PrmStore, draft_note_text, name_waiting,
 )
 
@@ -1232,6 +1232,9 @@ def event_out(ev: dict) -> dict:
         # 退样单 (jst.return_order): its number and status are the result an operator looks for
         name = (f"{name}：聚水潭退样单 {detail['return_order_no']}"
                 + (f"（{detail['return_status']}）" if detail.get("return_status") else ""))
+    elif ev["kind"] == "platform_result" and detail.get("quiet"):
+        # (a sample order approved with an empty reply, 2026-11-28: made, nothing went to her)
+        name = f"{name}：回复是空的，没给她发消息"
     elif ev["kind"] == OUTDATED_EDIT and detail.get("packet"):
         # 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20): what went out is the draft's record
         name = (f"#{detail['packet']} 已过时，照运营在微信里改的话发出"
@@ -9248,7 +9251,8 @@ class PrmService:
         return True
 
     def _platform_finished(self, packet: dict, record: dict, now: float, cancelled: bool = False) -> None:
-        """VERIFIED_SUCCESS: the reply, link filled in, is approved for the sender; else red."""
+        """VERIFIED_SUCCESS: the reply, link filled in, is approved for the sender (a sample order whose reply is empty,
+        with no file: ``sent`` at once, NOTHING_SENT, nothing to her; 2026-11-28); else red."""
         data = packet["platform"]
         action = data.get("action") or {}
         outcome = record["outcome"]
@@ -9290,6 +9294,20 @@ class PrmService:
             final, missing = platforms.fill_reply(
                 packet["final_text"] if packet["final_text"] is not None else packet["text"], action,
                 record.get("created"))
+            if not missing and action.get("action") == SAMPLE_TOOL and not final.strip() and not packet["attachments"]:
+                # 「批准并执行」 with an empty reply (2026-11-28, the user: make and audit the order, send her nothing):
+                # done here, never handed to the sender (nothing to send, nowhere to aim it, nothing read back)
+                if self._store.move(packet["id"], (EXECUTING,), SENT, final_text=final, decided_at=now, sent_at=now,
+                                    outcome=NOTHING_SENT, platform=executed):
+                    self._store.add_event(packet["deal_id"], packet["party_id"], "platform_result",
+                                          {**event, "quiet": True}, actor="mac", now=now)
+                    logger.info("PRM: packet %d %s verified on the platform; its reply is empty: nothing sent",
+                                packet["id"], action.get("action"))
+                    if self.owed_tell.on:          # (PRM_OWED_TELL: a person decided on her order: as its reply would)
+                        self.owed_tell.sent(packet, final, now)
+                    self._after_platform(packet["id"], record, now)
+                    self._creator_ids_notice(packet["deal_id"], now)   # her 抖音号 as the order found it
+                return
             if not missing:
                 if self._store.move(packet["id"], (EXECUTING,), APPROVED, final_text=final, decided_at=now,
                                     platform=executed):

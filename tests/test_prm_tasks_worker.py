@@ -446,11 +446,10 @@ def test_shadow_prepares_the_same_and_puts_nothing_in_review(worker, tmp_path, n
         assert task["state"] == "ready" and task["packet_id"] is None
         assert [p for p in bot.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
         [line] = [t for t in admin_lines(bot) if "任务" in t]
-        assert line.startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了（试运行：不建单、不进待审批）")
-        assert "13812345678" not in line and "某某路" not in line and "〈手机" not in line
-        assert "收件：广东省佛山市（电话、地址照她发的，不在这里写）" in line
-        assert f"平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in line
-        assert "快递：中通" in line
+        # (the compact notice, 2026-11-28: her account by its last characters, the courier, the city in its first line)
+        assert line.split("\n")[0] == f"（试运行）任务 {task['id']} 小美的寄样单：1 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
+        assert "13812345678" not in line and "某某路" not in line and "〈手机" not in line and ACCOUNT not in line
+        assert line.split("\n")[-1] == ts.TRIAL_READY
     finally:
         bot.prm.stop()
         bot.relay.stop()

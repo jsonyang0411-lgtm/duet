@@ -40,14 +40,21 @@ worker's half is tools/claude_relay/task_stage.py (worker.py ``do_task_spot_job`
      has an address cut to its province and city first (``_quote``).
    - ready, ``on``: the draft (``jst.sample_order``, job_id None: no reply lane, so an operator's own 「好的」 never
      supersedes it, 4.2) waits in 待审批 for the existing 「执行 N」 / 「不发 N」 / 「对过图 N」; with PRM_WECHAT_REVIEW
-     its notification's first line and points are the task's (``packet meta.task``, wechat_review ``_notice``);
+     its notification is the task's compact one (``packet meta.task``, wechat_review ``_task_notice``);
      without it one line says it waits in the console.  ``shadow``: no draft enters 待审批; one trial notice, first line
      TRIAL, its sheets deleted; 「执行」 on it (quoted, or 「任务 T 执行」) answers TRIAL_EXECUTE.  Such a trial order is over END_SEC
      after its notice, quietly (``_follow``).  The worker previews such an order with the plan ``("create", "audit")``
      (2026-11-27, the owner's rule for every sample order: audited right after it is made), its new preview too
      (``PrmService._repreview`` asks for it: ``meta.audit``); an audit refused is the existing PARTIAL with the order's
-     number.  Its hats are listed each with its code, its colour's name and how it was chosen (``_hat_lines``), and one
+     number.  Its hats are listed by style, each by its colour part and colour's name (``_hats_compact``), and one
      line says when the colours may not be all she wants and how to add one (``_colour_point``).
+     The ready notices are compact (2026-11-28, the user: 「一下子发这么大一段文字过来，我看的特别不方便」; a 9-hat
+     order's notice ran to 45 lines, was cut, and 「执行」 was refused for it): a head (``_ready_head``: 「<称呼>的寄样单：
+     9 顶 · 小红书 …7731 · 中通 · 北京」), the hats on one or two lines (the admin's own 「你给的编码」 / 「你加的」, never
+     a 对图 line of theirs), the colour line, how her account was found when it was looked up (``_account_line``),
+     「这是加寄」 (``_extra_point``); then the held hats, the reply that goes out once the order is made (``reply_line``:
+     nothing for an empty one), where it goes and the commands; the rest (the preview's lines, who asked, the
+     receiver) stays in the console.
    - a gap that a person answers (account, pictures, picture_lost, items, boss_word): a 「任务 T」 notice (no draft
      number) answered by 「任务 T 1」 / 「任务 T 小红书 号码」 / 「任务 T 线下」 / 「任务 T 不办」 / 「任务 T j 编码 [编码 …]」
      (picture j's hats are exactly these) / 「任务 T 加 编码 [编码 …]」 (hats tied to no picture) / 「任务 T 去掉 编码」 /
@@ -104,7 +111,8 @@ TAG = "tasks"                         # BossGroups ``owe``: this feature's lines
 SPOT_OP, PREPARE_OP = "task_spot", "task_prepare"   # the worker's ops (worker.TASK_SPOT_OP / TASK_PREPARE_OP)
 SPOT_CHAT, PREPARE_CHAT = "prm:task-spot", "prm:task"   # their chat ids: no WeChat chat, no creator, never a draft
 NOTE_KEY = "task_note"                # a draft job's meta in ``on``: the worker's TASK_NOTE_KEY (schema + PRM_TASK_NOTE)
-PACKET_KEY = "task"                   # a packet's meta: {"id", "head", "points"} (wechat_review's notice reads it)
+PACKET_KEY = "task"                   # a packet's meta: {"id", "head", "lines", "colours", "replaced"} (wechat_review's
+#                                       compact notice reads it; a draft from before 2026-11-28 has "points" instead)
 ASK_KEY = "task_ask"                  # a packet's meta: the one question to her a task made (receiver / colour)
 SOURCE = "task"                       # creator_links.source of an account the admin picked for a task
 KINDS = ("sample_order", "koulin", "live_price", "commission_link", "form", "price_check", "return_order", "other_work")
@@ -194,7 +202,15 @@ HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "
 COLOUR_WORDS = {"named": "她点名的颜色", "all": "她要齐色", "grid": "拼图上的颜色", "index": "颜色照图"}
 HATS_SHOWN = 16                       # hats a notice lists (more: 「……还有 N 顶」) ...
 HAT_LINES = 8                         # ... on this many lines at most
-POINTS_MAX = 16                       # points a prepared order's notice keeps (``meta.task.points``: every one of them)
+COMPACT_LINE_CHARS = 60               # a ready notice's hats on one line up to this long, else on two (``_hats_compact``)
+HELD_SHOWN = 8                        # held hats a trial / console ready notice names (``_held_line``)
+NOTES_SHOWN, NOTE_CHARS = 2, 60       # the worker's notes a trial ready notice shows, each cut to this
+ADMIN_HOWS = {"你给的编码": "你给的", "你加的": "你加的"}   # the admin's own hats, as a ready notice marks them
+# The reason of a prepared order that holds hats for photos (``_ready``; wechat_review's compact notice says the held
+# hats on a line of their own and does not repeat it)
+HELD_REASON = "寄样单扣着要对图的帽子：先「对过图」再「执行」"
+CONSOLE_READY = "在控制台「待审批」里看对图单、批准并执行 #{n}"
+TRIAL_READY = "试运行：不建单、不进待审批，回「执行」也不执行；请照常手动建单，这条只是用来和人建的单比一比"
 ITEMS_KEPT = 40                       # hats a task row keeps of a preparation's answer
 WAKE_SEC = 60                         # a task waiting for her account looks this often for one known from elsewhere
 # The shapes the worker's task_stage.typed_accounts takes (2026-11-27; a test keeps them in step): 「小红书号 / 抖音号 /
@@ -210,6 +226,8 @@ _LABELLED = (
 _BARE_TOKEN = re.compile(rf"(?:(?:小红书号|抖音号|红书号|UID|uid|账号|ID)\s*[:：]?\s*)?([{_TOKEN}]{{6,30}})")
 _PHONE = re.compile(r"^(?:\+?86)?1[3-9][0-9]{9}$")
 _COLOUR_LETTER = re.compile(r"^A7\d+?([A-Z])")
+_STYLE_CODE = re.compile(r"^(A7\d+?)([A-Z].*)$")       # a hat's code: its style, then its colour letter and size
+_NO_CITY = ("市辖区", "县", "省直辖县级行政区划", "自治区直辖县级行政区划")
 _LOST = re.compile(r"没取到）|读不了）")
 _WARNED: set = set()
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's: a quote's sender before it)
@@ -1052,10 +1070,10 @@ class Tasks:
         return items, sure, held, names
 
     def _hat_lines(self, task: dict) -> list:
-        """The hats of the task's last preparation as a notice lists them (2026-11-27): each with its code, its colour's
-        name and how it was chosen (``_hat_line``), the hats of one picture chosen alike on one line; one the shop does
-        not sell is said so (not sent).  At most HATS_SHOWN hats on HAT_LINES lines, then 「……还有 N 顶」 (the
-        receiver's and the courier's points always fit in POINTS_MAX after them)."""
+        """The hats of the task's last preparation as the 「认不准」 gap notice lists the ones it is sure of (2026-11-27):
+        each with its code, its colour's name and how it was chosen (``_hat_line``), the hats of one picture chosen alike
+        on one line; one the shop does not sell is said so (not sent).  At most HATS_SHOWN hats on HAT_LINES lines, then
+        「……还有 N 顶」.  A ready notice lists them compactly (``_hats_compact``)."""
         items = [i for i in task["items"] if isinstance(i, dict) and i.get("code")]
         groups: list = []
         for item in items:
@@ -1131,31 +1149,95 @@ class Tasks:
             return f"颜色是照她的图认的，{said(pictured)}：{add}"
         return ""
 
-    def _receiver_text(self, task: dict) -> str:
-        rec = ((task.get("fields") or {}).get("extracted") or {}).get("receiver") or {}
-        if (task.get("fields") or {}).get("extracted", {}).get("same_address"):
-            return "收件：聚水潭里她名下的地址"
-        where = f"{rec.get('province') or ''}{rec.get('city') or ''}"
-        return f"收件：{where or '（省市没写）'}（电话、地址照她发的，不在这里写）"
-
-    def _platform_text(self, task: dict) -> str:
+    def _ready_head(self, task: dict, name: str, action: dict) -> str:
+        """A ready notice's first words (2026-11-28): 「小美的寄样单：9 顶 · 小红书 …7731 · 中通 · 北京」: how many hats go,
+        her platform and account by its last characters, the courier (「默认快递」: the one this PC's worker has), the
+        receiver's city (``city_of``; 「寄到她名下的地址」: 聚水潭's own address of hers); never a phone, a street, a whole
+        account."""
+        count = len([i for i in task["items"] if isinstance(i, dict) and i.get("code") and not i.get("missing")])
         acct = task.get("account") or {}
-        label = ACCOUNT_LABELS.get(acct.get("platform"), "")
-        number = acct.get("account") or acct.get("uid") or ""
-        how = SOURCE_WORDS.get(acct.get("source"), "")
-        if acct.get("source") == "name":
+        label = (ACCOUNT_LABELS.get(acct.get("platform"))
+                 or {"xhs": "小红书", "dy": "抖音"}.get(str(action.get("creator_platform") or ""), ""))
+        number = str(acct.get("account") or acct.get("uid") or action.get("creator_account")
+                     or action.get("creator_uid") or "")
+        receiver = action.get("receiver")
+        parts = [f"{count} 顶", " ".join(x for x in (label, tail(number) if number else "") if x),
+                 _courier(action.get("logistics")) if action.get("logistics") else "默认快递",
+                 city_of(receiver) if isinstance(receiver, dict) else "寄到她名下的地址"]
+        return f"{name}的寄样单：" + " · ".join(p for p in parts if p)
+
+    def _hats_compact(self, task: dict, most: int = HATS_SHOWN) -> list:
+        """The hats of a ready order as its notice lists them (2026-11-28, the user: the notice was far too long): by
+        style, each hat by its colour part and its colour's name (``_style_segment``: 「A7260727023：A-F 白色、C-F 米白」,
+        the admin's own hats marked 「你给的编码」 / 「你加的」, never a 对图 line of theirs; one the shop does not sell
+        said so), the styles on one line, on two when longer than COMPACT_LINE_CHARS; at most ``most`` hats, then
+        「……还有 N 顶」."""
+        items = [i for i in task["items"] if isinstance(i, dict) and i.get("code")]
+        styles: dict = {}
+        for item in items:
+            style, rest = style_parts(str(item["code"]), str(item.get("style") or ""))
+            styles.setdefault(style, []).append((rest, item))
+        segments, shown = [], 0
+        for style, hats in styles.items():
+            part = hats[:max(0, most - shown)]
+            if not part:
+                break
+            shown += len(part)
+            segments.append(_style_segment(style, part))
+        if not segments:
+            return []
+        lines = ["；".join(segments)]
+        if len(lines[0]) > COMPACT_LINE_CHARS and len(segments) > 1:
+            cut = min(range(1, len(segments)),
+                      key=lambda k: abs(len("；".join(segments[:k])) - len("；".join(segments[k:]))))
+            lines = ["；".join(segments[:cut]), "；".join(segments[cut:])]
+        if shown < len(items):
+            lines[-1] += f"……还有 {len(items) - shown} 顶"
+        return lines
+
+    def _account_line(self, task: dict) -> str:
+        """How her account was found when the preparation looked it up (the head says which, by its last characters):
+        「这个号：按「小美」在聚水潭查到，粉丝 12000」 (its followers say at a glance whether it can be hers; a wrong one is
+        answered 「任务 T 小红书 号码」, the gap notice's own words); "" for one her deal knew."""
+        acct = task.get("account") or {}
+        source = acct.get("source")
+        how = SOURCE_WORDS.get(source, "")
+        if not how or source == "deal":
+            return ""
+        if source == "name":
             how = how.format(name=self._service.wechat_review.shown(str(acct.get("name") or ""),
                                                                     self._service.store.party(task["party_id"]),
                                                                     task["deal_id"]))
-        if acct.get("source") in ("name", "typed", "premise") and acct.get("fans") is not None and how:
-            # (found by a look-up, not known before: its followers say at a glance whether it can be hers; a wrong one
-            # is answered 「任务 T 小红书 号码」, the gap notice's own words)
+        if source in ("name", "typed", "premise") and acct.get("fans") is not None:
             how += f"，粉丝 {acct['fans']}"
-        return f"平台：{label}号 {tail(number)}" + (f"（{how}）" if how else "")
+        return f"这个号：{how}"
 
     def _extra_point(self, task: dict, now: float) -> str:
         at = self._recent_order(task["deal_id"], EXTRA_DAYS, now)
         return f"注意：她 {hm(at)[:5]} 已经寄过一单，这是加寄" if at else ""
+
+    def _ready_lines(self, task: dict, now: float) -> list:
+        """A ready notice's lines from the task (``meta.task.lines``; wechat_review adds the held hats, the reply, where
+        it goes and the commands): the hats (``_hats_compact``), the colour line (``_colour_point``), how her account was
+        found (``_account_line``), 「这是加寄」 (``_extra_point``)."""
+        return [x for x in (*self._hats_compact(task), self._colour_point(task), self._account_line(task),
+                            self._extra_point(task, now)) if x]
+
+    def _held_line(self, task: dict) -> str:
+        """The hats a ready order holds for a look, as a notice with no numbered hats names them (the trial one, the
+        console's one): 「要你看一眼：A7…B-F 粉色、…」 (HELD_SHOWN at most); "" for none."""
+        held = [i for i in task["items"] if isinstance(i, dict) and i.get("code") and i.get("held")
+                and not i.get("missing")]
+        if not held:
+            return ""
+        named = "、".join(f"{i['code']} {colour}".strip() for i in held[:HELD_SHOWN]
+                         for colour in [" ".join(str(i.get("colour_name") or "").split())[:10]])
+        return f"要你看一眼：{named}" + (f"……还有 {len(held) - HELD_SHOWN} 顶" if len(held) > HELD_SHOWN else "")
+
+    def _group_line(self, task: dict) -> str:
+        """「发在群「…」里，不是她的私聊」 for an order whose reply goes to her group; "" for her private chat."""
+        meta = self._group_meta(task)
+        return f"发在群「{meta.get('group_name') or '群'}」里，不是她的私聊" if meta else ""
 
     def _ready(self, task: dict, party: dict, draft: dict, job: dict, now: float) -> None:
         """A previewed order: ``on``: a draft of the bot's own in 待审批 (job_id None: no reply lane), the task ``ready``;
@@ -1184,18 +1266,15 @@ class Tasks:
             self._preview_failed(task, "；".join(block.get("problems") or [])[:120] or
                                  platforms.VERDICTS.get(block.get("verdict"), "没通过"), now)
             return
-        items, sure, held, names = self._items_text(task)
-        name = self._name(task, party)
-        points = [self._asked_point(task), self._platform_text(task),
-                  f"寄 {len(items)} 顶（{len(sure)} 顶对图有把握，{len(held)} 顶要你看一眼）：",
-                  *self._hat_lines(task), self._colour_point(task), self._receiver_text(task),
-                  f"快递：{_courier(action.get('logistics'))}", self._extra_point(task, now)]
+        # (the compact notice, 2026-11-28: the head and the task's lines, the rest in the console)
+        head = self._ready_head(task, self._name(task, party), action)
+        lines = self._ready_lines(task, now)
         if self.shadow:
             self._drop_files(job["id"])
-            head = f"{TRIAL}任务 {task['id']} {name}的寄样单准备好了（试运行：不建单、不进待审批）"
             verdict = "预览通过" if ready else "预览扣着要对图的帽子"
-            text = _lines(head, [*points, f"聚水潭预览：{verdict}", *self._note_points(task)],
-                          ["试运行：回「执行」也不执行，请照常手动建单；这条只是用来和人建的单比一比"])
+            text = _lines(f"{TRIAL}任务 {task['id']} {head}",
+                          [*lines, self._held_line(task), f"聚水潭预览：{verdict}",
+                           *self._note_points(task, NOTES_SHOWN, NOTE_CHARS)], [TRIAL_READY])
             store.update_task(task["id"], now, state="ready", attempts=0)
             if self._tell_once(task, "ready", text, now):    # (prepared again to the same order: no second notice)
                 store.update_task(task["id"], now, notice_at=now)
@@ -1222,8 +1301,11 @@ class Tasks:
         draft_context.delete_files(extra)
         replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
                                                                                 decided_at=now)
-        head = f"{name}的寄样单准备好了：回「执行 {{n}}」就建单"     # (``{n}``: the draft's number, the notice puts it in)
-        packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "points": [p for p in points if p][:POINTS_MAX],
+        # (``colours``: the colour of each held hat, for the line of the held hats the notification numbers)
+        colours = {str(i["code"]): " ".join(str(i.get("colour_name") or "").split())[:10] for i in task["items"]
+                   if isinstance(i, dict) and i.get("code") and i.get("held") and str(i.get("colour_name") or "").strip()}
+        packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "lines": lines,
+                                    **({"colours": colours} if colours else {}),
                                     **({"replaced": old["id"]} if replaced and not (old.get("meta") or {}).get(ASK_KEY)
                                        else {})}, **self._group_meta(task)}
         if sheets:
@@ -1239,10 +1321,9 @@ class Tasks:
         packet_id = store.add_packet(
             deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
             kind="other", text=parsed.reply_draft, attachments=[], intent=parsed.intent, slots={}, stage_proposal="",
-            needs_attention=not ready, reason="" if ready else "寄样单扣着要对图的帽子：先「对过图」再「执行」",
+            needs_attention=not ready, reason="" if ready else HELD_REASON,
             status=PENDING, route="review", meta=packet_meta, tool="jst.sample_order",
             platform={"action": action, "preview": block}, now=now)
-        head = head.replace("{n}", str(packet_id))
         store.update_task(task["id"], now, state="ready", packet_id=packet_id, notice_at=now, attempts=0)
         store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "packet": packet_id,
                                                                           "verdict": block.get("verdict")},
@@ -1250,7 +1331,8 @@ class Tasks:
         logger.info("PRM: 「做事」: task %d ready: packet %d (%s)", task["id"], packet_id, block.get("verdict"))
         if not svc.wechat_review.ready:
             self._tell(f"task:{task['id']}:ready:{packet_id}",
-                       _lines(f"#{packet_id} {head}", points, [f"在控制台「待审批」里看对图单、批准并执行 #{packet_id}"]))
+                       _lines(f"#{packet_id} {head}", [*lines, self._held_line(task), reply_line(parsed.reply_draft),
+                                                       self._group_line(task)], [CONSOLE_READY.format(n=packet_id)]))
 
     def _group_meta(self, task: dict) -> dict:
         """A draft for her group goes as the group's drafts go (``channel``, the group's name for the console and the
@@ -1262,9 +1344,9 @@ class Tasks:
         return {"channel": "group", "group_name": str(row.get("name") or "")[:60],
                 **({"group_manual": True} if row.get("manual") else {})}
 
-    def _note_points(self, task: dict, most: int = 3) -> list:
+    def _note_points(self, task: dict, most: int = 3, limit: int = 120) -> list:
         """The worker's notes of a preparation as a notice shows them (they quote her words: ``_quote``)."""
-        return [self._quote(n, task, limit=120) for n in ((task.get("fields") or {}).get("notes") or [])[:most]]
+        return [self._quote(n, task, limit=limit) for n in ((task.get("fields") or {}).get("notes") or [])[:most]]
 
     def _tell_once(self, task: dict, what: str, text: str, now: float) -> bool:
         """A notice about a task (``what``: ready, a gap's name) goes to the admin unless these very words were the last
@@ -1875,6 +1957,52 @@ def _keep(answered: dict, key: str, value) -> None:
 def _courier(code) -> str:
     return {"ZTO": "中通", "SF": "顺丰", "YTO": "圆通", "STO": "申通", "YUNDA": "韵达", "JD": "京东", "EMS": "邮政"}.get(
         str(code or "").upper(), str(code or "") or "照这台电脑配的")
+
+
+def reply_line(text) -> str:
+    """A ready notice's line of what goes to her once the order is made and verified: the reply, whole (what the admin
+    approves); or, for an empty one, that nothing goes (2026-11-28, the user: 「批准并执行」 with no words makes and audits
+    the order and sends her nothing)."""
+    text = str(text or "").strip()
+    return f"建好以后发给她：「{text}」" if text else "建好以后什么都不发给她（回复是空的）"
+
+
+def style_parts(code: str, style: str = "") -> tuple:
+    """``(style, rest)`` of a hat's code as a ready notice groups it (``_hats_compact``): the style the worker named when
+    the code starts with it, else the code's own (A7 and its digits), the rest its colour letter and size
+    (「A7260727023C-F」: ``("A7260727023", "C-F")``); a code of no such shape is a style of its own, with no rest."""
+    code, style = str(code or "").strip(), str(style or "").strip()
+    if style and code.startswith(style) and len(code) > len(style):
+        return style, code[len(style):]
+    m = _STYLE_CODE.match(code)
+    return (m.group(1), m.group(2)) if m else (code, "")
+
+
+def _style_segment(style: str, hats: list) -> str:
+    """「A7260727023：A-F 白色、C-F 米白（你给的编码）」: one style's hats (``[(rest, item)]``) by their colour part and
+    colour; the admin's own marked once for the style when all of them are his, else each (「（你给的）」); one the shop
+    does not sell said so."""
+    hows = {str(item.get("how") or "") for _, item in hats}
+    whole = next(iter(hows)) if len(hows) == 1 and next(iter(hows)) in ADMIN_HOWS else ""
+    words = []
+    for rest, item in hats:
+        colour = " ".join(str(item.get("colour_name") or "").split())[:10]
+        word = " ".join(x for x in (rest, colour) if x) or str(item["code"])
+        if item.get("missing"):
+            word += "（没在卖，不寄）"
+        elif not whole and str(item.get("how") or "") in ADMIN_HOWS:
+            word += f"（{ADMIN_HOWS[str(item['how'])]}）"
+        words.append(word)
+    return f"{style}：{'、'.join(words)}" + (f"（{whole}）" if whole else "")
+
+
+def city_of(receiver: dict) -> str:
+    """Where a receiver is, as a ready notice's head says it: her city without 「市」 (「北京市」: 北京, 「佛山市」: 佛山),
+    else her province; never more of an address."""
+    city = " ".join(str(receiver.get("city") or "").split())
+    if not city or city in _NO_CITY:
+        city = " ".join(str(receiver.get("province") or "").split())
+    return re.sub(r"(?<=.)[市省]$", "", city)[:12]
 
 
 def _same(a, b) -> bool:

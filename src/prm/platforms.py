@@ -1036,8 +1036,10 @@ def catalog_item(catalog: Optional[dict], platform: str, item_id: str) -> Option
 # ── replies ───────────────────────────────────────────────────────────────
 
 # A 专属佣金 may go without a word: a creator sent several products is told once, with the last
-# one (kb/合作政策.md); every other action says something when it is done.
-QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan")
+# one (kb/合作政策.md); so may a sample order (2026-11-28, the user: 「批准并执行」 with the reply emptied makes and
+# audits the order and sends her nothing: PrmService ``_platform_finished``); every other action says something when
+# it is done (the 口令 shape of xhs.direct_plan too: the code is what she asked for).
+QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "jst.sample_order")
 
 
 def reply_fields(action, run=None) -> dict:
