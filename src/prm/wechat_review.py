@@ -164,6 +164,8 @@ from .sample_site import picked as site_picked
 from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPOKE, REACH_LOGISTICS
 from .store import (APPROVED, BUYIN_TOOL, COPILOT, DROPPED, EXECUTING, FAILED, MESSAGE_TOOL, NO_REPLY, PENDING, SENDING,
                     SENT, SUPERSEDED, PrmStore, name_waiting)
+from .store import NOTHING_SENT
+from .tasks import HELD_REASON as TASK_HELD_REASON, reply_line
 
 logger = logging.getLogger(__name__)
 
@@ -1343,6 +1345,9 @@ class WechatReview:
             return f"#{number} 没发出去：{_cut(error or '发送出错', NOTE_CHARS)}；需要的话请在微信里手动发给 {name}"
         if execution.get("late"):
             return self._late_text(row)
+        if status == SENT and outcome == NOTHING_SENT:
+            # (a sample order whose reply was empty, 2026-11-28: done on the platform, nothing went to her)
+            return f"#{number} 已执行：{self._done(row, execution)}；回复是空的，什么都没发给她"
         if status == SENT:
             return f"#{number} 已执行：{self._done(row, execution)}，回复已发出"
         state = self._state(execution, outcome)
@@ -1398,12 +1403,15 @@ class WechatReview:
         which = f"（第 {again['notice']} 次通知）" if again else ""
         # (老板私聊交代的事, PRM_BOSS_DM: its reply goes to the boss's private chat, never hers)
         dm = meta.get("boss_dm") if isinstance(meta.get("boss_dm"), dict) else None
+        task = meta.get("task") if isinstance(meta.get("task"), dict) else None
+        if platform and task is not None and task.get("head") and isinstance(task.get("lines"), list):
+            # 「做事」这一段 (PRM_TASKS on): a sample order it prepared, its compact notice (2026-11-28)
+            return self._task_notice(packet, task, ids, addresses, log=log, again=again)
         lines = [f"#{number} 草稿{which} · {name} · "
                  + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group
                     else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None else "私聊")]
-        task = meta.get("task") if isinstance(meta.get("task"), dict) else None
         if task is not None and task.get("head"):
-            # 「做事」这一段 (PRM_TASKS on, src/prm/tasks.py): a sample order it prepared: its first line and points (who
+            # 「做事」这一段, a draft of a bot from before 2026-11-28 (``meta.task.points``): its first line and points (who
             # asked, her platform account by its last characters, the hats, the receiver's province and city, the
             # courier), then the draft notice as ever; a newer preparation says which one it replaced
             # (「#N 草稿」 stays first: a quote of the notice and the bare 1 / 2 are recognised by it, ``_HEAD``)
@@ -1475,7 +1483,10 @@ class WechatReview:
             lines.append(f"（群里后来又有 {unheard} 句话这份草稿没听到：发之前请核对；要按群里的新话重写，到控制台点"
                          "「重新起草」）")
         text = str(packet.get("text") or "")
-        lines.append(f"草稿：{text}" if text.strip() else "草稿：（只发附件，没有文字）")
+        # (a sample order with no words and no file: nothing goes to her once it is made, 2026-11-28)
+        quiet = self._says_nothing(packet, text)
+        lines.append(f"草稿：{text}" if text.strip() else "草稿：（回复是空的：执行成功以后什么都不发给她）" if quiet
+                     else "草稿：（只发附件，没有文字）")
         count = self._parts(text) if self._parts is not None and text.strip() else 1
         if count > 1:
             lines.append(f"（会分 {count} 条发）")
@@ -1516,7 +1527,8 @@ class WechatReview:
         if platform:
             runnable = self._runnable(packet)
             photo = self._photo_stop(packet)
-            go = ["引用这条回「执行」在平台上执行（核验成功才把上面的回复发给她）｜2 不发",
+            go = ["引用这条回「执行」在平台上执行（" + ("回复是空的：核验成功以后什么都不发给她" if quiet
+                                                  else "核验成功才把上面的回复发给她") + "）｜2 不发",
                   f"（发在群里：一定要引用这条回「执行」；不发也可以回「不发 {number}」）" if group
                   else f"（不引用就回「执行 {number}」「不发 {number}」）"]
             previewing = bool((packet.get("platform") or {}).get("previewing"))
@@ -1557,6 +1569,150 @@ class WechatReview:
             lines.append(f"（发在群里：要引用这条回；不发也可以回「不发 {number}」）" if group
                          else f"（引用这条回；不引用就回「发 {number}」「不发 {number}」「改 {number} 你的话」）")
         return "\n".join(lines), stamp, pictures, hats
+
+    def _task_notice(self, packet: dict, task: dict, ids: list, addresses: list, *, log: bool,
+                     again: Optional[dict]) -> tuple[str, str, list, list]:
+        """``_notice`` of a sample order the 「做事」 stage prepared (PRM_TASKS on: ``meta.task`` with ``head`` and
+        ``lines``; 2026-11-28, the user: 「一下子发这么大一段文字过来，我看的特别不方便」: a 9-hat order's notice ran to
+        45 lines, was cut, and 「执行」 was refused for it).  A few short lines, never cut, and listing the order whole as
+        far as WeChat goes: its stamp lets 「执行」 run (``preview_stamp``, as a whole notice's), everything else (the
+        preview's lines, who asked, the receiver) is the console's.  「#N 草稿 · <head>」 first (a quote and the bare
+        1 / 2 know it by that, ``_HEAD``; a fresh notice's number right after 草稿, ``_AGAIN``), what changed (a fresh
+        notice) or which draft it replaced, the task's lines (``Tasks._ready_lines``: the hats by style, the colour line,
+        how her account was found, 「这是加寄」), the held hats it numbers for 「对过图 1」 with their sheet rows
+        (``_hats``: the same numbering, the row's ``hats``; ``_task_hats``), its 要注意 unless it is the task's own
+        (TASK_HELD_REASON: the held hats say it), what goes to her once the order is made, or that nothing does
+        (``reply_line``), the numbers of its placeholders masked, where it goes, its files and pictures (as ``_notice``
+        has them: none again with a fresh notice unless they are others now), then the commands (「执行 N」, quote +
+        「对过图 …」, 2 不发) or why it cannot run from here (previewed again, held hats, a 要注意 too long, a preview
+        that did not pass, pictures that cannot come)."""
+        number = packet["id"]
+        meta = packet.get("meta") or {}
+        data = packet.get("platform") or {}
+        preview = data.get("preview") or {}
+        group = meta.get("channel") == GROUP_CHANNEL
+        which = f"（第 {again['notice']} 次通知）" if again else ""
+        lines = [f"#{number} 草稿{which} · {str(task['head']).replace('{n}', str(number))}"]
+        if again:
+            lines.append(f"上一条 #{number} 的通知以后有变化：{again['change']}。上一条作废了，请看这一条再回")
+        elif task.get("replaced"):
+            lines.append(f"上一条 #{task['replaced']} 作废了（重新准备过）")
+        facts = [str(x).strip() for x in task.get("lines") or [] if str(x or "").strip()]
+        reason, reason_cut = "", False
+        if packet.get("needs_attention") and packet.get("reason"):
+            reason = " ".join(self._reason(packet, ids, addresses).split())
+            reason_cut = len(reason) > NOTE_CHARS
+        attention = (f"要注意：{_cut(reason, NOTE_CHARS)}"
+                     if reason and str(packet.get("reason") or "").strip() != TASK_HELD_REASON else "")
+        text = str(packet.get("text") or "")
+        count = self._parts(text) if self._parts is not None and text.strip() else 1
+        said = reply_line(text)
+        if count > 1:
+            said = said.replace("建好以后发给她", f"建好以后分 {count} 条发给她", 1)
+        legend = pii.legend(text, pii.display(self._store.token_rows(packet["party_id"])))
+        numbers = ("号码：" + "；".join(f"{x['token']} = {x['masked']}" for x in legend) + "（发出时换成真实号码）"
+                   if legend else "")
+        where = ""
+        if group:
+            where = (f"发在群「{meta.get('group_name') or '群'}」里，不是她的私聊"
+                     + ("（她那边最近在这个群里说话）" if meta.get("reach") == REACH_LAST_SPOKE else ""))
+        unnamed = self._unnamed_line(packet) if group else ""
+        files = [str(a.get("name") or "文件") for a in packet.get("attachments") or []]
+        attached = (f"附 {len(files)} 个文件：{'、'.join(files[:FILES_NAMED])}{'…' if len(files) > FILES_NAMED else ''}"
+                    if files else "")
+        pictures = self._pictures(packet, log=log and again is None)
+        every = list(pictures)                             # (all it is to be looked at with, sent now or before)
+        if again is not None and not again.get("resend"):
+            # (a fresh notice: its pictures went with an earlier one, the same ones, or did not and go as before)
+            missing = bool(pictures) and int(again.get("pictures_ok", 1)) == 0
+            seen = (f"要看的 {len(pictures)} 张图还没发过来" if missing else
+                    f"要看的 {len(pictures)} 张图在前面的 #{number} 通知后面，没有变" if pictures else "")
+            pictures = []
+        elif any(not p["ok"] for p in pictures):
+            missing = True
+            seen = f"要看的图 {len(pictures)} 张：{'、'.join(_cut(p['name'], 40) for p in pictures)}"
+        else:
+            missing = False
+            sheets = all(not p["card"] and Path(p["path"]).name.startswith(draft_context.SHEET_PREFIX)
+                         for p in pictures)
+            seen = (f"后面附 {len(pictures)} 张{'对图单' if sheets else '图给你看'}" if pictures else "")
+        runnable = self._runnable(packet)
+        photo = self._photo_stop(packet)
+        previewing = bool(data.get("previewing"))
+        numbered = self._hats(packet, every) if photo and not previewing and not missing else []
+        held, hats = "", []
+        if previewing:
+            stop = PREVIEWING_STOP
+        elif numbered:
+            held, stop = self._task_hats(numbered, task.get("colours") or {}, below=bool(pictures))
+            hats = [{"code": h["code"], "ok": bool(h["ok"])} for h in numbered]
+        elif photo:
+            stop = photo
+        elif runnable and reason_cut:
+            stop = f"{REASON_LONG}；不要的话回 2"
+        else:
+            problem = next((str(p) for p in [*(preview.get("problems") or []),
+                                             *(p for s in preview.get("steps") or [] if isinstance(s, dict)
+                                               for p in s.get("problems") or [])] if str(p or "").strip()), "")
+            problem = _cut(self._masked("", problem, ids, addresses)[1], 60) if problem else ""
+            stop = ("预览没通过" + (f"（{problem}）" if problem else "")
+                    + "，微信里不能执行：请到控制台处理（「重新预览」）；不要的话回 2")
+        stamp = preview_stamp(preview) if runnable and not photo and not reason_cut else ""
+        made = "建单并审核" if "audit" in ((preview.get("run") or {}).get("steps") or []) else "建单"
+        if stamp and not missing:
+            end = (f"引用这条回「执行」{made}（群里的一定要引用）｜2 不发" if group
+                   else f"回「执行 {number}」{made}（或者引用这条回「执行」）｜2 不发")
+        elif stamp:
+            end = f"{PICTURES_MISSING}；不要的话回 2"
+        else:
+            end = stop
+        rest = [held, attention, said, numbers, where, unnamed, attached, seen]
+
+        def written(shown: list) -> str:
+            points = [*shown, "其余的见控制台" if len(shown) < len(facts) else "", *rest]
+            return "\n".join([*lines, *(f"· {p}" for p in points if p), end])
+
+        kept = list(facts)
+        notice = written(kept)
+        while len(notice) > NOTICE_CHARS and len(kept) > 1:
+            kept = kept[:-1]                               # (never cut by the send limit: the rest is the console's)
+            notice = written(kept)
+        if len(notice) > NOTICE_CHARS:
+            # (a reply too long to show whole: nothing of it runs from here, no hat is numbered)
+            stamp, hats = "", []
+            notice = "\n".join([*lines, f"· {said[:NOTE_CHARS]}…",
+                                "通知放不下，微信里不能执行：请到控制台看了再「批准并执行」；不要的话回 2"])
+        return notice, stamp, pictures, hats
+
+    @staticmethod
+    def _task_hats(hats: list, colours: dict, *, below: bool) -> tuple[str, str]:
+        """The compact notice's line of the held hats it numbers (``_hats``: 「要你看一眼的 2 顶（对上了才能建单）：第 1 顶
+        <编码> <颜色>（「扣着的」第 4 行）、第 2 顶 …」: where on which sheet, or 「已确认」, or the console's) and its last
+        line: how to confirm them quoting it (「对过图」 when it numbers one hat, as ``_photo_parts`` takes it, else the
+        numbers and 「对过图 全部」).  ``colours``: each held hat's colour (``meta.task.colours``); ``below``: its pictures
+        go right after it (else they went with an earlier notice)."""
+        waiting = [h for h in hats if not h["confirmed"]]
+        able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
+        several = any(int(h.get("part") or 1) > 1 for h in hats)   # (more than one held hats' sheet: which one)
+        named = []
+        for i, hat in enumerate(hats, 1):
+            if hat["confirmed"]:
+                where = "已确认"
+            elif hat["ok"]:
+                where = ((f"「扣着的」第 {int(hat.get('part') or 1)} 张第 " if several else "「扣着的」第 ")
+                         if hat["sheet"] == draft_context.HELD_SHEET else "对图单第 ") + f"{hat['row']} 行"
+            else:
+                where = "没有能对的图，到控制台确认" if hat["no_photo"] else "到控制台确认"
+            colour = " ".join(str(colours.get(hat["code"]) or "").split())[:10]
+            named.append(f"第 {i} 顶 {hat['code']}" + (f" {colour}" if colour else "") + f"（{where}）")
+        if len(hats) == 1:
+            how = "引用这条回「对过图」"
+        elif len(able) == 1:
+            how = f"引用这条回「对过图 {able[0]}」"
+        else:
+            how = f"引用这条回「对过图 {' '.join(map(str, able[:4]))}」（都对上了回「对过图 全部」）"
+        return (f"要你看一眼的 {len(waiting)} 顶（对上了才能建单）：{'、'.join(named)}",
+                f"看过{'下面' if below else '前面发过'}的对图单，对上了就{how}：确认完我重新预览、再发一条通知｜2 不发")
 
     def her_words(self, packet: dict, ids: Optional[list] = None) -> str:
         """Her last line(s) the draft answers, short (SAID_LINES, SAID_CHARS each): from its job's lines without their
@@ -2676,6 +2832,16 @@ class WechatReview:
         return packet.get("tool", MESSAGE_TOOL) not in (MESSAGE_TOOL, BUYIN_TOOL)
 
     @staticmethod
+    def _says_nothing(packet: dict, text: Optional[str] = None) -> bool:
+        """A sample order whose reply (``text``; else as approved, ``final_text``, else as drafted) is empty, with no
+        file (2026-11-28, the user: 「批准并执行」 with no words makes the order and sends her nothing): once it is made
+        nothing goes to her (PrmService ``_platform_finished``: NOTHING_SENT).  Other platform drafts: their notices
+        as before."""
+        if text is None:
+            text = packet.get("final_text") if packet.get("final_text") is not None else packet.get("text")
+        return packet.get("tool") == SAMPLE_TOOL and not str(text or "").strip() and not packet.get("attachments")
+
+    @staticmethod
     def _group(packet: dict) -> bool:
         return (packet.get("meta") or {}).get("channel") == GROUP_CHANNEL
 
@@ -2861,6 +3027,8 @@ class WechatReview:
         if action == "drop":
             return f"#{number} 不发了（她再发消息时会有新的草稿）"
         if action == "execute":
+            if self._says_nothing(self._store.packet(number) or packet):
+                return f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（回复是空的：做完了什么都不发给她）"
             return f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（核验成功才把回复发给她）"
         meta = packet.get("meta") or {}
         name = self._name_of(packet)

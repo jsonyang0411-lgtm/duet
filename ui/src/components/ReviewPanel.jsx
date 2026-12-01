@@ -204,6 +204,13 @@ function wechatTitle(p) {
   return `${at}：在微信里${p.platform ? '引用通知回「执行」/ 2' : '回 1 / 2 / 改'} 也行，和这里点是同一个决定`
 }
 
+// A sample order whose reply is empty, with no file (2026-11-28, the user: 「批准并执行」 with no words makes the order
+// and sends her nothing): its card and the execute dialog say nothing goes to her. ``text``: the words it runs with
+// (undefined: the draft's own, as approved when it has run: ``final_text``).
+const EMPTY_REPLY = '（回复是空的：执行成功以后什么都不发给她）'
+const saysNothing = (p, text) => p.platform?.name === 'jst.sample_order' && !p.attachments?.length
+  && !String((text === undefined ? (p.final_text ?? p.text) : text) || '').trim()
+
 /** A draft the 下班时段 window (or 自动模式 by day: ``auto_mode``) sent by itself. */
 function NightTag({ p }) {
   if (p.route !== 'night') return null
@@ -552,7 +559,7 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
         {kept != null && !editing && <div className="f-hint prm-kept-edit">上次「改了再执行」没排进 Mac 的任务队列，改过的回复还留着：点「改了再执行」接着用；直接点「批准并执行」发的是下面的原稿</div>}
         {editing
           ? <TextArea value={text} onChange={setText} rows={5} aria-label="修改要发的内容" />
-          : <div className="prm-text" style={{ whiteSpace: 'pre-wrap' }}>{p.text || <span className="dim">（只发附件，没有文字）</span>}</div>}
+          : <div className="prm-text" style={{ whiteSpace: 'pre-wrap' }}>{p.text || <span className="dim">{saysNothing(p, p.text) ? EMPTY_REPLY : '（只发附件，没有文字）'}</span>}</div>}
         {replyParts > 1 && (editing || parts > 1) && (
           <div className="f-hint prm-parts">{parts > 1 ? `会分 ${parts} 条发` : '整段一条发'}（空一行就是分开发，最多 {replyParts} 条）</div>
         )}
@@ -565,7 +572,7 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
         )}
         {p.handcards && <HandcardsNote p={p} />}
         {p.status === 'executing' && (
-          <Note kind="warn">平台执行中（Mac 任务 #{pf?.job_id ?? '—'}）：核验成功后自动把回复发给达人；没核验成功就不发，在页面上方标红。
+          <Note kind="warn">平台执行中（Mac 任务 #{pf?.job_id ?? '—'}）：{saysNothing(p) ? '回复是空的，核验成功后什么都不发给达人' : '核验成功后自动把回复发给达人'}；没核验成功就不发，在页面上方标红。
             {pf?.lost_at ? ` Mac 从 ${fmtClock(pf.lost_at)} 起失联，等它回来；30 分钟还没回来就算结果未知。` : ''}</Note>
         )}
         {!waiting && pf && (
@@ -634,7 +641,9 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
             <div>这会在平台上真实写入：<b>{pf.label}</b>。{pf.effect}</div>
             {pf.caveat && <div className="f-err">{pf.caveat}</div>}
             {pf.params.map((x) => <div key={x.label} className="f-hint">{x.label}：<span className="mono">{x.value}</span></div>)}
-            <div>只执行一次，不会自动重试；平台读回核验成功（VERIFIED_SUCCESS）才把回复发给达人，否则不发，并在这一页上方标红。</div>
+            <div>{saysNothing(p, executing === undefined ? p.text : executing)
+              ? '只执行一次，不会自动重试；回复是空的：平台读回核验成功（VERIFIED_SUCCESS）以后什么都不发给达人，没核验成功就在这一页上方标红。'
+              : '只执行一次，不会自动重试；平台读回核验成功（VERIFIED_SUCCESS）才把回复发给达人，否则不发，并在这一页上方标红。'}</div>
             {group && <div>{p.group_manual ? `回复发在群「${p.group_name || '（没有群名）'}」里，不是她的私聊：群里的人都看得到。`
               : `回复发在老板拉的群「${p.group_name || '（没有群名）'}」里，不是她的私聊：老板和群里的人都看得到。`}{reachWhy(p)}</div>}
           </div>
@@ -762,6 +771,7 @@ function RecentCard({ d, onDone }) {
               const shown = p.final_text ?? p.text
               const confirmed = p.outcome === 'sent_confirmed'
               const buyin = p.channel === 'buyin'
+              const quiet = p.status === 'sent' && p.outcome === 'nothing_sent'   // (made on the platform, no word to her)
               return (
                 <tr key={p.id}>
                   <td className="num">#{p.id}</td>
@@ -772,6 +782,8 @@ function RecentCard({ d, onDone }) {
                   <td>
                     {buyin && p.status === 'sent' ? (
                       <span className="tag ok" title="运营在百应里手动发的（机器人没有发）">已在百应手动发{p.edited ? ' · 改过' : ''}</span>
+                    ) : quiet ? (
+                      <span className="tag ok prm-quiet" title="平台上核验成功；回复是空的，没给达人发消息">已执行 · 没发消息</span>
                     ) : (
                       <span className={`tag ${kind}`} title={p.status === 'sent' ? (confirmed ? '在微信里看到了这条' : '按键已发出，还没在微信里看到') : undefined}>
                         {label}{p.status === 'sent' ? (confirmed ? ' · 已确认' : ' · 未确认') : ''}{p.edited ? ' · 改过' : ''}
@@ -790,7 +802,7 @@ function RecentCard({ d, onDone }) {
                   <td className="ellipsis" style={{ maxWidth: 360 }} title={shown}>{shown || '—'}</td>
                   <td className="num">{fmtClock(p.sent_at || p.decided_at || p.created_at)}</td>
                   <td>
-                    {p.status === 'sent' && !p.wrong && !buyin && (
+                    {p.status === 'sent' && !p.wrong && !buyin && !quiet && (
                       <button type="button" className="btn sm ghost" onClick={() => setAsking(p)}><Flag />标为发错了</button>
                     )}
                   </td>

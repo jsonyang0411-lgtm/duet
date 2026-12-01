@@ -91,6 +91,8 @@ the action, the Mac's preview, the execution; src/prm/platforms.py) is always re
 ``pending`` -> ``executing`` (an operator said 批准并执行; the Mac runs the platform CLI
 with --execute, once) -> ``approved`` (read back VERIFIED_SUCCESS: the reply, with the
 link filled in, goes out) | ``failed`` (anything less: nothing is sent to the creator).
+A sample order whose reply is empty (2026-11-28) goes ``executing`` -> ``sent`` (outcome ``nothing_sent``) once it is
+verified: nothing is sent to her, and nothing waits for the sender.
 """
 
 from __future__ import annotations
@@ -107,6 +109,9 @@ from typing import Callable, Optional
 PENDING, APPROVED, SENDING, SENT, FAILED = "pending", "approved", "sending", "sent", "failed"
 DROPPED, SUPERSEDED, NO_REPLY = "dropped", "superseded", "no_reply"
 EXECUTING = "executing"      # a platform action an operator approved, running on the Mac
+# ``outcome`` of a sample order verified on the platform whose reply was empty (2026-11-28: 「批准并执行」 with no words):
+# ``sent`` at once, nothing went to WeChat (PrmService ``_platform_finished``)
+NOTHING_SENT = "nothing_sent"
 PACKET_STATES = (PENDING, APPROVED, SENDING, SENT, FAILED, DROPPED, SUPERSEDED, NO_REPLY, EXECUTING)
 LANE_SYSTEM, LANE_REPLY = "system", "reply"   # supersede(lane=): the bot's next steps, the replies
 LANE_BUYIN = "buyin"         # supersede(lane=): the 抖音百应 private-message drafts (never a WeChat reply's lane)

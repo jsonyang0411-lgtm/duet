@@ -12,6 +12,7 @@ What these cannot prove: the real WeChat reading the lines (the same ``_take`` h
 own answers (replay.md), the real 聚水潭 preview of an order.
 """
 
+import io
 import json
 import subprocess
 import sys
@@ -152,6 +153,11 @@ def ready(b):
     her(b, ADDRESS_LINE)
     answer_prepare(b, draft_block=preview_block())
     return b.prm.store.task(task["id"])
+
+
+def ready_notices(b):
+    """The admin's ready-order notices (2026-11-28: compact; their first line 「…<称呼>的寄样单：N 顶 · …」)."""
+    return [t for t in admin(b) if "的寄样单：" in t.split("\n")[0]]
 
 
 # ── off: nothing of it ───────────────────────────────────────────────────────────────────────────────────────
@@ -374,15 +380,14 @@ def test_a_prepared_order_waits_in_review_and_its_notice_has_the_tasks_lines(clo
         assert (packet["status"], packet["job_id"], packet["tool"]) == ("pending", None, "jst.sample_order")
         tick(b, 5)
         [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
-        head = notice.splitlines()[0]
-        assert head == f"#{packet['id']} 草稿 · 小美的寄样单准备好了：回「执行 {packet['id']}」就建单"
-        assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（合作单上记着的）" in notice
-        assert "· 收件：广东省佛山市（电话、地址照她发的，不在这里写）" in notice
-        assert "· 快递：中通" in notice
-        assert "· 寄 1 顶（1 顶对图有把握，0 顶要你看一眼）：" in notice
-        assert f"· {CODE_A} 米白（第 1 张图，对图有把握，颜色照图）" in notice     # (code, colour, how: 2026-11-27)
+        # (compact, 2026-11-28: 「#N 草稿」 first, the order in one line, the hats by style, the reply, the commands)
+        assert notice.splitlines() == [
+            f"#{packet['id']} 草稿 · 小美的寄样单：1 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山",
+            "· A7269901001：A-F 米白",
+            "· 颜色是照她的图认的，A7269901001 寄了 1 色：要加颜色回「任务 1 加 编码」",
+            "· 建好以后发给她：「谢谢老师～已经给老师安排上啦，审核后尽快安排寄出，寄出后第一时间把物流单号发您～」",
+            f"回「执行 {packet['id']}」建单（或者引用这条回「执行」）｜2 不发"]
         assert "某某路" not in notice and "13812345678" not in notice and ACCOUNT not in notice
-        assert "引用这条回「执行」" in notice                                   # (the draft notice's own answers)
         quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
         matched, reply, _ = b.prm.wechat_review.answer(quoted)
         assert matched and b.prm.store.packet(packet["id"])["status"] == "executing", reply   # (the existing 「执行」)
@@ -396,8 +401,9 @@ def test_without_the_wechat_review_one_line_says_it_waits_in_the_console(clock, 
     b = make(clock, tmp_path)
     try:
         task = ready(b)
-        [line] = [t for t in admin(b) if "准备好了" in t]
-        assert line.splitlines()[0] == f"#{task['packet_id']} 小美的寄样单准备好了：回「执行 {task['packet_id']}」就建单"
+        [line] = ready_notices(b)
+        assert line.splitlines()[0] == f"#{task['packet_id']} 小美的寄样单：1 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
+        assert "· 建好以后发给她：「谢谢老师～已经给老师安排上啦，审核后尽快安排寄出，寄出后第一时间把物流单号发您～」" in line
         assert line.splitlines()[-1] == f"在控制台「待审批」里看对图单、批准并执行 #{task['packet_id']}"
     finally:
         stop(b)
@@ -443,7 +449,7 @@ def test_a_thanks_never_prepares_a_ready_order_again_and_the_same_order_keeps_it
         row = b.prm.store.task(task["id"])
         assert row["packet_id"] == task["packet_id"] and row["state"] == "ready"
         assert b.prm.store.packet(task["packet_id"])["status"] == "pending"
-        assert len([t for t in admin(b) if "准备好了" in t]) == 1
+        assert len(ready_notices(b)) == 1
     finally:
         stop(b)
 
@@ -464,7 +470,7 @@ def test_her_later_line_prepares_again_and_the_new_draft_supersedes_the_old(cloc
         assert b.prm.store.packet(new["packet_id"])["meta"]["task"]["replaced"] == old
         tick(b, 5)
         [notice] = [t for t in admin(b) if t.startswith(f"#{new['packet_id']}")]
-        assert notice.splitlines()[1] == f"上一条 #{old} 以后她又说了话，我重新准备了：上一条作废了"
+        assert notice.splitlines()[1] == f"上一条 #{old} 作废了（重新准备过）"
     finally:
         stop(b)
 
@@ -497,7 +503,7 @@ def test_a_week_old_order_of_hers_makes_the_notice_say_it_is_one_more(clock, tmp
         task = ready(b)
         packet = b.prm.store.packet(task["packet_id"])
         day = time.strftime("%m-%d", time.localtime(clock.now - 3 * 86400))
-        assert f"注意：她 {day} 已经寄过一单，这是加寄" in packet["meta"]["task"]["points"]
+        assert f"注意：她 {day} 已经寄过一单，这是加寄" in packet["meta"]["task"]["lines"]
     finally:
         stop(b)
 
@@ -510,8 +516,9 @@ def test_shadow_puts_no_draft_in_review_and_execute_on_its_notice_is_refused(clo
         task = ready(b)
         assert task["state"] == "ready" and task["packet_id"] is None
         assert [p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
-        [line] = [t for t in admin(b) if "准备好了" in t]
-        assert line.splitlines()[0].startswith(f"（试运行）任务 {task['id']} 小美的寄样单准备好了")
+        [line] = ready_notices(b)
+        assert line.splitlines()[0] == f"（试运行）任务 {task['id']} 小美的寄样单：1 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
+        assert line.splitlines()[-1] == ts.TRIAL_READY and "· 聚水潭预览：预览通过" in line.splitlines()
         quoted = {**b.msg("执行", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
         assert b.prm.wechat_review.answer(quoted) == (True, ts.TRIAL_EXECUTE, None)
         assert b.prm.tasks.admin_command(f"任务 {task['id']} 执行", {**b.msg(f"任务 {task['id']} 执行", chat=ADMIN),
@@ -822,7 +829,8 @@ def test_a_held_hat_of_a_prepared_order_is_confirmed_as_any_and_the_order_previe
         row = b.prm.store.task(task["id"])
         packet = b.prm.store.packet(row["packet_id"])
         assert packet["meta"]["photo_held"] == ["A7269901001B-F"] and packet["needs_attention"]
-        assert "1 顶要你看一眼" in packet["meta"]["task"]["points"][2]
+        assert packet["reason"] == ts.HELD_REASON
+        assert packet["meta"]["task"]["colours"] == {"A7269901001B-F": "米白"}   # (the held hat's, for its notice)
         out = b.prm.photo_confirm(task["deal_id"], packet["id"], "A7269901001B-F")
         assert out["ok"] and out["repreview"], out
         again = take(b, "platform_preview")
@@ -941,7 +949,7 @@ def test_shadow_the_same_trial_order_is_told_once_and_is_over_two_days_later_qui
     b = make(clock, tmp_path, mode="shadow")
     try:
         task = ready(b)
-        ready_lines = lambda: [t for t in admin(b) if "准备好了" in t]
+        ready_lines = lambda: ready_notices(b)
         assert len(ready_lines()) == 1
         her(b, "老师麻烦尽快寄哈")
         answer_spot(b)
@@ -1024,8 +1032,9 @@ def test_a_notice_that_quotes_her_line_cuts_its_address_first_and_a_found_accoun
         answer["notes"] = ["她说的「某某路100号1栋101那顶」没认出来"]
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         task = b.prm.store.tasks()[0]
-        [line] = [t for t in admin(b) if "准备好了" in t]
-        assert f"· 平台：抖音号 …{ACCOUNT[-4:]}（按「小美」在聚水潭查到，粉丝 12000）" in line.splitlines()
+        [line] = ready_notices(b)
+        assert f"抖音 …{ACCOUNT[-4:]}" in line.splitlines()[0]
+        assert "· 这个号：按「小美」在聚水潭查到，粉丝 12000" in line.splitlines()
         b.prm.tasks._tell("x", b.prm.tasks._executing_text({**task, "packet_id": 7}, task["lines"][-1]))
         b.prm.tasks._end(task, "timeout_admin", clock.now)
         lines = admin(b)
@@ -1229,14 +1238,16 @@ def test_the_admin_sets_a_pictures_colours_adds_and_removes_hats_and_the_next_pr
         answer["sold"] = {"A7269901001": 13, "A7269901002": 2}
         b.finish(prep["id"], text=json.dumps(answer, ensure_ascii=False))
         row = b.prm.store.task(n)
-        points = b.prm.store.packet(row["packet_id"])["meta"]["task"]["points"]
-        assert points[2] == "寄 4 顶（4 顶对图有把握，0 顶要你看一眼）："
-        assert f"{HAT_A} 米白、{HAT_C} 黑色、{HAT_D} 灰色（第 1 张图，你给的编码）" in points
-        assert f"{HAT_E} 粉色（你加的）" in points
+        packet = b.prm.store.packet(row["packet_id"])
+        lines = packet["meta"]["task"]["lines"]
+        # (the admin's own hats say so, compactly, never a 对图 line of theirs: 2026-11-28)
+        assert lines[:2] == ["A7269901001：A-F 米白、C-F 黑色、D-F 灰色（你给的编码）", "A7269901002：A-F 粉色（你加的）"]
         assert (f"她说要齐色，A7269901001 寄了 3/13 色；A7269901002 寄了 1/2 色：要加颜色回「任务 {n} 加 编码」"
-                in points)
-        [ready_line] = [t for t in admin(b) if "寄样单准备好了" in t]
-        assert f"· {HAT_E} 粉色（你加的）" in ready_line and "！" not in ready_line
+                in lines)
+        assert packet["meta"]["task"]["head"].startswith("小美的寄样单：4 顶 · ")
+        [ready_line] = ready_notices(b)
+        assert "· A7269901002：A-F 粉色（你加的）" in ready_line and "！" not in ready_line
+        assert "运营在控制台点了" not in ready_line and "对图：" not in ready_line
         # the last answer wins: a code removed comes back when it is given again; 「去掉 1」 drops picture 1's codes too
         assert say(b, f"任务 {n} 去掉 {HAT_E}") == f"好的，任务 {n} 不寄 {HAT_E} 了，再准备一次"
         assert say(b, f"任务 {n} 去掉 A7269901009Z-F") == (
@@ -1250,9 +1261,10 @@ def test_the_admin_sets_a_pictures_colours_adds_and_removes_hats_and_the_next_pr
         stop(b)
 
 
-def test_the_notices_say_how_each_hat_was_chosen_and_when_its_colours_came_from_her_picture(clock, tmp_path):
-    """Shadow and on alike: a hat line with its code, its colour and how; one line when the colours came from her
-    picture and the shop sells more (how to add one), none when it sells only that colour; no phone, no address."""
+def test_the_notices_say_each_hat_by_style_the_held_ones_and_when_its_colours_came_from_her_picture(clock, tmp_path):
+    """Shadow and on alike (2026-11-28: compact): the hats by style, each by its colour part and colour; the held ones
+    on a line of their own; one line when the colours came from her picture and the shop sells more (how to add one),
+    none when it sells only that colour; no phone, no address."""
     for mode in ("shadow", "on"):
         b = make(clock, tmp_path / mode, mode=mode)
         try:
@@ -1266,11 +1278,11 @@ def test_the_notices_say_how_each_hat_was_chosen_and_when_its_colours_came_from_
                          style="A7269901002")])
             answer["sold"] = {"A7269901001": 3, "A7269901002": 1}
             b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
-            [line] = [t for t in admin(b) if "准备好了" in t]
+            [line] = ready_notices(b)
             rows = line.splitlines()
-            assert "· 寄 2 顶（1 顶对图有把握，1 顶要你看一眼）：" in rows
-            assert f"· {CODE_A} 米白（第 1 张图，对图有把握，颜色照图）" in rows
-            assert "· A7269901002A-F 粉色（第 2 张图，模型比图，她点名的颜色，要你看一眼）" in rows
+            assert "2 顶" in rows[0] and len(rows) <= 10
+            assert "· A7269901001：A-F 米白；A7269901002：A-F 粉色" in rows
+            assert "· 要你看一眼：A7269901002A-F 粉色" in rows
             assert f"· 颜色是照她的图认的，A7269901001 寄了 1/3 色：要加颜色回「任务 {task['id']} 加 编码」" in rows
             for bad in ("13812345678", "某某路", ACCOUNT, "！"):
                 assert bad not in line, (mode, bad)
@@ -1350,7 +1362,7 @@ def test_an_account_confirmed_with_是这个号_prepares_the_waiting_task_again_
         assert b.prm.store.task(task["id"])["state"] == "ready"
         for _ in range(3):
             tick(b, ts.WAKE_SEC + 5)
-        assert pending_preps(b) == [] and len([t for t in admin(b) if "准备好了" in t]) == 1
+        assert pending_preps(b) == [] and len(ready_notices(b)) == 1
         assert "dy_found_0042" not in json.dumps(b.prm.store.task(task["id"])["fields"], ensure_ascii=False)
     finally:
         stop(b)
@@ -1379,7 +1391,7 @@ def test_a_console_link_or_a_bosss_forwarded_account_wakes_the_task_and_the_work
             stop(b)
 
 
-def test_a_long_order_lists_at_most_sixteen_hats_and_keeps_the_receiver_and_the_courier(clock, tmp_path):
+def test_a_long_order_lists_at_most_sixteen_hats_on_two_lines_and_keeps_the_courier_and_the_city(clock, tmp_path):
     b = make(clock, tmp_path)
     try:
         task = opened(b)
@@ -1388,17 +1400,18 @@ def test_a_long_order_lists_at_most_sixteen_hats_and_keeps_the_receiver_and_the_
         job = take(b, ts.PREPARE_OP)
         items = [hat_item(f"A72699010{n:02d}{x}-F", "米白", no=n) for n in range(1, 11) for x in "AB"]   # (20 hats)
         b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block(), items=items), ensure_ascii=False))
-        points = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])["meta"]["task"]["points"]
-        assert len([p for p in points if p.startswith("A7")]) == ts.HAT_LINES and "……还有 4 顶" in points
-        assert "收件：广东省佛山市（电话、地址照她发的，不在这里写）" in points and "快递：中通" in points
-        assert points[2] == "寄 20 顶（20 顶对图有把握，0 顶要你看一眼）："
+        task_meta = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])["meta"]["task"]
+        hats = [x for x in task_meta["lines"] if x.startswith("A7")]
+        assert len(hats) == 2 and hats[-1].endswith("……还有 4 顶")
+        assert "A7269901008：A-F 米白、B-F 米白" in hats[-1] and "A7269901009" not in "".join(hats)
+        assert task_meta["head"] == f"小美的寄样单：20 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
     finally:
         stop(b)
 
 
 def test_a_notice_with_several_hats_can_still_be_executed_from_wechat(clock, tmp_path):
-    """The hat lines take room in the notification (NOTICE_CHARS): an order of six hats in two styles still has every
-    line of its preview listed, and 「执行」 quoting it still runs it."""
+    """An order of six hats in two styles: its compact notice lists every hat (by style), and 「执行」 quoting it runs it
+    (the notice counts as listing it whole: the preview's own lines are the console's)."""
     b = make(clock, tmp_path, prm_wechat_review="on")
     try:
         task = opened(b)
@@ -1415,7 +1428,9 @@ def test_a_notice_with_several_hats_can_still_be_executed_from_wechat(clock, tmp
         packet = b.prm.store.packet(b.prm.store.task(task["id"])["packet_id"])
         tick(b, 5)
         [notice] = [t for t in admin(b) if t.startswith(f"#{packet['id']}")]
-        assert all(i["code"] in notice for i in items) and "引用这条回「执行」" in notice
+        assert ("· A7269901001：A-F 米白、B-F 咖啡、C-F 黑色、D-F 灰色" in notice.splitlines()
+                and "· A7269901002：A-F 粉色、B-F 雾蓝" in notice.splitlines())
+        assert notice.splitlines()[-1] == f"回「执行 {packet['id']}」建单（或者引用这条回「执行」）｜2 不发"
         assert "· 颜色是照她的图认的，A7269901002 寄了 2/5 色：要加颜色回「任务" in notice
         quoted = {**b.msg("执行", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
         matched, reply, _ = b.prm.wechat_review.answer(quoted)
@@ -1498,5 +1513,182 @@ def test_a_line_with_her_account_is_prepared_once_whatever_the_spot_says_of_it_l
         answer_spot(b)
         tick(b)
         assert len(pending_preps(b)) == 1
+    finally:
+        stop(b)
+
+
+# ── 2026-11-28: the ready notice is a few short lines; an empty reply makes the order and sends her nothing ──────────
+
+STYLE_1, STYLE_2, STYLE_3 = "A7260727023", "A7260727024", "A7260727025"       # made-up styles
+
+
+def nine_hats():
+    """The real case's shape (made up): three hats of one style the admin gave (「任务 T 1 编码 …」), three of another
+    she sent a sure picture of, three a model's pick chose, two of them held for a look."""
+    given = [hat_item(f"{STYLE_1}{x}-F", c, style=STYLE_1) for x, c in zip("ABC", ("白色", "黑色", "米白"))]
+    sure = [hat_item(f"{STYLE_2}{x}-F", c, no=2, how="对图有把握", colour="index", style=STYLE_2)
+            for x, c in zip("ABC", ("咖啡", "黑色", "灰色"))]
+    picked = [hat_item(f"{STYLE_3}{x}-F", c, no=3, how="模型比图两次一致", colour="grid", style=STYLE_3, held=x in "AB")
+              for x, c in zip("ABD", ("米白", "粉色", "蓝色"))]
+    return given + sure + picked
+
+
+def held_sheet(b, job):
+    """The Mac's held hats' sheet of a preparation, sent back on the operator-only channel (``operator_files``)."""
+    name = f"对图单-{job['id']}-扣着的.jpg"
+    body = f"\xff\xd8 held sheet of job {job['id']}".encode()
+    sent = b.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+    return {"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]}
+
+
+def quoting(b, content, notice):
+    return {**b.msg(content, chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
+
+
+def mac_executes(b, packet_id, outcome=platforms.VERIFIED, **created):
+    """The Mac takes the execution of ``packet_id`` (a draft job before it answered as a plain draft) and answers."""
+    for _ in range(8):
+        job = b.relay.next_job(0, ("prm",))
+        assert job is not None, "no execution job"
+        if job["meta"].get("op") == "platform_execute":
+            assert job["meta"]["packet_id"] == packet_id
+            rec = {**platforms.record(outcome, []), "key": job["meta"]["key"], "created": created}
+            b.finish(job["id"], text=json.dumps(rec, ensure_ascii=False))
+            return job
+        b.finish(job["id"], draft(reply_draft="好的稍等~", message_kind="greeting"))
+    raise AssertionError("no execution job")
+
+
+def test_a_nine_hat_orders_notice_is_a_few_short_lines_its_held_hats_numbered_and_执行_runs_it(clock, tmp_path):
+    """The real case of 2026-11-28 (details made up): a 9-hat order's notice ran to ~45 lines, the send limit cut it,
+    and 「执行」 was refused (「通知里没列全」).  Now: 「#N 草稿」 first, the order in one line, the hats by style (the
+    admin's own 「你给的编码」, never a 对图 line of theirs nor 「运营在控制台点了」), the two held hats numbered with their
+    rows on the held hats' sheet, the reply, the commands; the preview's own lines stay in the console.  Quoting it,
+    「对过图 1 2」 confirms both and asks for the new preview; that is told compactly on the same number (「第 2 次通知」),
+    and 「执行」 quoting the fresh notice makes the order and audits it."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        held = [f"{STYLE_3}A-F", f"{STYLE_3}B-F"]
+        answer = prepared(job, draft_block=preview_block("blocked"), items=nine_hats())
+        answer["draft"].update(photo_held=held, needs_attention=True, operator_files=[held_sheet(b, job)],
+                               photo_hats=[{"code": c, "sheet": "held", "row": n, "no_photo": False,
+                                            "why": "模型比图挑的"} for n, c in enumerate(held, 1)])
+        answer["sold"] = {STYLE_1: 3, STYLE_2: 3, STYLE_3: 3}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        number = b.prm.store.task(task["id"])["packet_id"]
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{number} 草稿")]
+        assert notice.splitlines() == [
+            f"#{number} 草稿 · 小美的寄样单：9 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山",
+            f"· {STYLE_1}：A-F 白色、B-F 黑色、C-F 米白（你给的编码）",
+            f"· {STYLE_2}：A-F 咖啡、B-F 黑色、C-F 灰色；{STYLE_3}：A-F 米白、B-F 粉色、D-F 蓝色",
+            f"· 要你看一眼的 2 顶（对上了才能建单）：第 1 顶 {held[0]} 米白（「扣着的」第 1 行）、"
+            f"第 2 顶 {held[1]} 粉色（「扣着的」第 2 行）",
+            "· 建好以后发给她：「谢谢老师～已经给老师安排上啦，审核后尽快安排寄出，寄出后第一时间把物流单号发您～」",
+            "· 后面附 1 张对图单",
+            "看过下面的对图单，对上了就引用这条回「对过图 1 2」（都对上了回「对过图 全部」）：确认完我重新预览、再发一条通知"
+            "｜2 不发"]
+        for bad in ("平台动作", "对图：", "运营在控制台点了", "谁要的", "某某路", "13812345678", ACCOUNT, "没列全"):
+            assert bad not in notice, bad
+        row = b.prm.store.wechat_review(number)
+        assert json.loads(row["hats"]) == [{"code": held[0], "ok": True}, {"code": held[1], "ok": True}]
+        assert row["preview"] == "" and row["pictures_ok"] == 1          # (hats held: nothing runs from it yet)
+        assert [path.rsplit("/", 1)[-1] for chat, path in b.files if chat == ADMIN] == [f"对图单-{job['id']}-扣着的.jpg"]
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "对过图 1 2", notice))
+        assert matched and reply.startswith(f"#{number} 已确认第 1 顶 {held[0]}、第 2 顶 {held[1]}"), reply
+        again = take(b, "platform_preview")
+        block = {**preview_block(), "run": {"steps": ["create", "audit"]}, "draft_context": {"v": 3, "gated": True},
+                 "photo_confirmed": held}
+        b.finish(again["id"], text=json.dumps(block, ensure_ascii=False))
+        tick(b, 5)
+        [fresh] = [t for t in admin(b) if t.startswith(f"#{number} 草稿（第 2 次通知）")]
+        lines = fresh.splitlines()
+        assert lines[0] == f"#{number} 草稿（第 2 次通知） · 小美的寄样单：9 顶 · 抖音 …{ACCOUNT[-4:]} · 中通 · 佛山"
+        assert lines[1] == f"上一条 #{number} 的通知以后有变化：重新预览过了（下面是新的预览）。上一条作废了，请看这一条再回"
+        assert lines[-1] == f"回「执行 {number}」建单并审核（或者引用这条回「执行」）｜2 不发" and len(lines) <= 10
+        assert not any("要你看一眼" in line or "要注意" in line for line in lines)
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "执行", fresh))
+        assert matched and b.prm.store.packet(number)["status"] == "executing", reply
+        run = next(j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_execute")
+        assert job_meta(run)["run"]["steps"] == ["create", "audit"]
+    finally:
+        stop(b)
+
+
+def test_an_empty_reply_makes_and_audits_the_order_sends_her_nothing_and_the_task_is_done(clock, tmp_path):
+    """「批准并执行」 with the reply emptied (2026-11-28, the user: make the order, send her nothing): the order goes to
+    the Mac as any (its audit with it); verified, the draft is sent at once with nothing in it (NOTHING_SENT: never
+    handed to the sender), her chat gets nothing, the task is done, her deal's record says no word went, and a second
+    order of hers is asked about first as after any.  自动模式 never made the order go by itself."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        block = {**preview_block(), "run": {"steps": ["create", "audit"]}}
+        answer_prepare(b, draft_block=block)
+        number = b.prm.store.task(task["id"])["packet_id"]
+        b.prm.set_auto_mode(True)
+        for _ in range(3):
+            tick(b, 600)
+        assert b.prm.store.packet(number)["status"] == "pending"           # (a platform action waits for a person)
+        said = lambda: [t for c, t in b.texts if c == CREATOR]
+        before = said()                                 # (自动模式's holding line for her other draft, as ever)
+        out = b.prm.decide(number, "execute", "")
+        assert out["ok"] and out["status"] == "executing", out
+        job = mac_executes(b, number, sample_order_no="YP2611280000001")
+        assert job["meta"]["run"]["steps"] == ["create", "audit"]
+        packet = b.prm.store.packet(number)
+        assert (packet["status"], packet["outcome"], packet["final_text"]) == ("sent", "nothing_sent", "")
+        assert b.prm.send_approved() == 0 and said() == before
+        tick(b)
+        row = b.prm.store.task(task["id"])
+        assert (row["state"], row["close_why"]) == ("done", "executed")
+        from src.prm.service import event_out
+        [ev] = b.prm.store.events(task["deal_id"], kinds=("platform_result",))
+        assert ev["detail"]["quiet"] is True and event_out(ev)["name"] == "平台动作结果：回复是空的，没给她发消息"
+        [recent] = [p for p in b.prm.snapshot()["recent"] if p["id"] == number]
+        assert recent["outcome"] == "nothing_sent" and recent["final_text"] == ""
+        second = b.prm.store.add_packet(
+            deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=CREATOR, kind="other",
+            text="好的老师～", attachments=[], intent="", slots={}, stage_proposal="", needs_attention=False, reason="",
+            status="pending", route="review", meta={"draft_context": {"v": 3, "gated": True}}, tool="jst.sample_order",
+            platform={"action": packet["platform"]["action"], "preview": preview_block()}, now=b.clock.now)
+        refused = b.prm.decide(second, "execute")
+        assert not refused["ok"] and refused["error"].startswith("这位达人 7 天内已经建过寄样单"), refused
+        assert said() == before
+    finally:
+        stop(b)
+
+
+def test_an_empty_reply_order_with_no_holding_and_owed_tell_on_settles_the_round_and_says_nothing(clock, tmp_path):
+    """PRM_NO_HOLDING (1880b40) and PRM_OWED_TELL on, 自动模式 on: the bot sends her no 「稍等」 of its own; her other
+    draft's 「好的稍等~」 (自动模式 sent it) opens a 没下文提醒 round; the order made with its reply emptied settles it as
+    its reply would have (a person decided on her order): no reminder later, nothing to her from the order."""
+    b = make(clock, tmp_path, prm_no_holding="on", prm_owed_tell="on")
+    try:
+        b.prm.set_auto_mode(True)
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        answer_prepare(b, draft_block={**preview_block(), "run": {"steps": ["create", "audit"]}})
+        number = b.prm.store.task(task["id"])["packet_id"]
+        for _ in range(3):
+            tick(b, 300)
+        assert b.prm.store.packet(number)["status"] == "pending"           # (自动模式 never makes an order)
+        assert b.prm.store.events(task["deal_id"], kinds=("holding_reply",)) == []     # (PRM_NO_HOLDING)
+        assert CREATOR in b.prm.owed_tell.status()["rounds"]                # (her draft's 「好的稍等~」 went out)
+        said = [t for c, t in b.texts if c == CREATOR]
+        assert b.prm.decide(number, "execute", "")["ok"]
+        mac_executes(b, number, sample_order_no="YP2611280000002")
+        assert b.prm.store.packet(number)["outcome"] == "nothing_sent"
+        assert b.prm.owed_tell.status()["rounds"] == {}
+        for _ in range(4):
+            tick(b, 15 * 60)
+        assert [t for c, t in b.texts if c == CREATOR] == said
+        assert not any("在等我们的下文" in t for t in admin(b))
+        assert b.prm.store.task(task["id"])["state"] == "done"
     finally:
         stop(b)

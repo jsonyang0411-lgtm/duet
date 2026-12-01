@@ -4535,3 +4535,112 @@ def test_a_long_wait_line_wechat_does_not_take_is_tried_again_and_a_plain_draft_
     assert pdesk.prm.decide(number, "drop")["ok"]
     pdesk.clock.now += 3600
     assert pdesk.review.sweep() == 0
+
+
+# ── 2026-11-28: the 「做事」 stage's orders are told in a few lines; an empty reply makes the order and says nothing ────
+
+TASK_HEAD = "小美的寄样单：3 顶 · 抖音 …0002 · 顺丰 · 杭州"        # (made up, as src/prm/tasks.py writes them)
+TASK_LINES = ["A7269901001：A-F 红色；A7269901002：A-F 灰色、B-F 黑色"]
+
+
+def task_waiting(desk, *, text="寄样单建好啦，单号 {寄样单号}～", group=False, files=None, task=None) -> dict:
+    """A sample order the 「做事」 stage prepared, waiting and told: ``meta.task`` with ``head`` and ``lines`` (``task``:
+    another one, an older bot's with ``points``).  The Mac's draft stands in for the task's own packet: the notice
+    reads the packet only."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    packet = desk.mac(text=text, message_kind="money", platform=jst_block())
+    meta = {"task": task or {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES)},
+            **({"channel": "group", "group_name": "小美合作群"} if group else {}),
+            **({"operator_files": files} if files is not None else {})}
+    desk.prm.store.aim_packet(packet["id"], GROUP if group else CREATOR, meta)
+    desk.review.sweep()
+    return desk.prm.store.packet(packet["id"])
+
+
+def test_a_task_stage_order_is_told_in_a_few_lines_and_执行_quoting_it_runs_it(desk):
+    """Its compact notice (src/prm/tasks.py writes the head and the lines): 「#N 草稿」 first, the hats, the reply, the
+    commands; none of the preview's own lines (the console has them), and still listed whole as far as WeChat goes:
+    its stamp is the preview's, 「执行」 quoting it runs the order."""
+    packet = task_waiting(desk)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines == [f"#{number} 草稿 · {TASK_HEAD}", f"· {TASK_LINES[0]}",
+                     "· 建好以后发给她：「寄样单建好啦，单号 {寄样单号}～」",
+                     f"回「执行 {number}」建单（或者引用这条回「执行」）｜2 不发"]
+    for private in ("13900001111", "测试路", "西湖区", "xm_test01", DY_UID, "平台动作", "售价"):
+        assert private not in "\n".join(lines), private
+    assert desk.prm.store.wechat_review(number)["preview"] == wr.preview_stamp(packet["platform"]["preview"])
+    assert desk.admin("执行", quote=head(desk, number)) == (
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（核验成功才把回复发给她）")
+    assert desk.prm.store.packet(number)["status"] == "executing"
+
+
+def test_a_task_stage_order_for_her_group_says_so_in_one_line_and_its_empty_reply_says_nothing_goes(desk):
+    packet = task_waiting(desk, text="", group=True)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines == [f"#{number} 草稿 · {TASK_HEAD}", f"· {TASK_LINES[0]}", "· 建好以后什么都不发给她（回复是空的）",
+                     "· 发在群「小美合作群」里，不是她的私聊", "引用这条回「执行」建单（群里的一定要引用）｜2 不发"]
+    assert desk.admin(f"执行 {number}") == f"#{number} 是发在群「小美合作群」里的，请引用那条通知回「执行」确认"
+    assert desk.admin("执行", quote=head(desk, number)) == (
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（回复是空的：做完了什么都不发给她）")
+    mac_runs(desk, record(sample_order_no=JST_ORDER))
+    desk.prm.tick()
+    assert desk.to(GROUP) == [] and desk.to(CREATOR) == []
+    assert desk.told()[-1] == (f"#{number} 已执行：聚水潭 · 达人寄样单（平台核验成功；寄样单号 {JST_ORDER}）；"
+                               "回复是空的，什么都没发给她")
+
+
+def test_a_task_stage_orders_picture_that_cannot_come_is_said_in_one_line_and_runs_nothing_from_here(desk):
+    folder = desk.relay.files_dir / "outfiles" / "job-1"
+    folder.mkdir(parents=True)
+    gone = folder / "对图单-1.jpg"                                     # (not on this PC)
+    packet = task_waiting(desk, files=[{"name": "对图单-1.jpg", "path": str(gone), "why": "并排对比"}])
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert "· 要看的图 1 张：对图单-1.jpg" in lines and lines[-1] == f"{PICTURES_MISSING}；不要的话回 2"
+    assert desk.prm.store.wechat_review(number)["pictures_ok"] == 0
+    assert desk.admin("执行", quote=head(desk, number)) == f"#{number} {PICTURES_MISSING}"
+    assert desk.prm.store.packet(number)["status"] == "pending"
+
+
+def test_a_task_stage_draft_of_an_older_bot_is_told_as_it_was(desk):
+    """A draft an older bot made (``meta.task.points``, no ``lines``) keeps the notice of before: its head and points,
+    then the draft notice with the platform lines."""
+    packet = task_waiting(desk, task={"id": 7, "head": "小美的寄样单准备好了：回「执行 {n}」就建单",
+                                      "points": ["寄 3 顶（3 顶对图有把握，0 顶要你看一眼）："]})
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines[0] == f"#{number} 草稿 · 小美的寄样单准备好了：回「执行 {number}」就建单"
+    assert lines[1:3] == ["· 寄 3 顶（3 顶对图有把握，0 顶要你看一眼）：", "发到她的私聊：建好以后才发下面这句"]
+    assert "平台动作：聚水潭 · 达人寄样单（预览通过，可以批准执行）" in lines
+
+
+def test_a_sample_order_with_an_empty_reply_says_nothing_goes_to_her_and_执行_makes_it_quietly(desk):
+    """Any sample order (2026-11-28): an empty reply may go with 「执行」; its notice says nothing goes to her, the answer
+    to 「执行」 and the line when it is done say so too; nothing goes to her chat."""
+    packet = platform_waiting(desk, text="")
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert "草稿：（回复是空的：执行成功以后什么都不发给她）" in lines
+    assert "引用这条回「执行」在平台上执行（回复是空的：核验成功以后什么都不发给她）｜2 不发" in lines
+    assert desk.admin(f"执行 {number}") == (                            # (not quoting it: her private chat's)
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（回复是空的：做完了什么都不发给她）")
+    mac_runs(desk, record(sample_order_no=JST_ORDER))
+    desk.prm.tick()
+    assert desk.to(CREATOR) == []
+    done = f"已执行：聚水潭 · 达人寄样单（平台核验成功；寄样单号 {JST_ORDER}）；回复是空的，什么都没发给她"
+    assert desk.told()[-1] == f"#{number} {done}"
+    assert desk.admin(f"执行 {number} 了吗") == f"#{number}（小美）{done}"
+    assert desk.prm.store.packet(number)["outcome"] == "nothing_sent"
+
+
+def test_an_empty_reply_of_another_platform_draft_keeps_its_notice(desk):
+    """Only a sample order's empty reply says so (2026-11-28); a 专属佣金's empty one (several products: the last one
+    says something) is told as before."""
+    packet = platform_waiting(desk, block(DESIGNATED), text="")
+    lines = notice_of(desk, packet["id"])
+    assert "草稿：（只发附件，没有文字）" in lines
+    assert "引用这条回「执行」在平台上执行（核验成功才把上面的回复发给她）｜2 不发" in lines
+    assert not any("回复是空的" in line for line in lines)
