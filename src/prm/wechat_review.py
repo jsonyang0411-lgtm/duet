@@ -1490,6 +1490,9 @@ class WechatReview:
             reason = " ".join(self._reason(packet, ids, addresses).split())
             reason_cut = len(reason) > NOTE_CHARS
             lines.append(f"要注意：{_cut(reason, NOTE_CHARS)}")
+        if meta.get("link_asked"):
+            # (建链接, src/prm/link_cmd.py: the product the admin asked for next to the one drafted, to compare)
+            lines.append(_cut(_mask_ids(str(meta["link_asked"]), ids), 80))
         unheard = meta.get("unheard")
         if isinstance(unheard, int) and not isinstance(unheard, bool) and unheard > 0:
             # (接手任何合作群: the group's lines that came after the last redraft allowed, the console's card says so too)

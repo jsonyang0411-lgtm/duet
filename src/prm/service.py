@@ -142,6 +142,7 @@ from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, Three
 from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, hats_of, outdated_edits,
                             preview_stamp)
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
+from .link_cmd import ASKED as LINK_ASKED, LinkCommand
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
@@ -2256,6 +2257,9 @@ class PrmService:
         # 合作单指令 (PRM_WECHAT_COMMANDS, default off; src/prm/admin_commands.py): the console's deal buttons typed in the
         # admin's chat, 「做手卡 <达人>」 … (Bot._wire_friend_adds hands them over from src/admin.py while it is on)
         self.deal_commands = DealCommands(self, config, clock=clock)
+        # 建链接 (2026-12-01, one of them; src/prm/link_cmd.py): her 专属佣金 / 专属链接 or 口令 step asked for from WeChat; the
+        # sender thread tells the admin of a step that brought no preview of what it asked for (``LinkCommand.sweep``)
+        self.link_cmd = LinkCommand(self, clock=clock)
         # 加微信在微信里 (PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT, default off; src/prm/friend_add_wechat.py): a
         # candidate the bot is sure of linked by itself, the others asked about in the admin's chat (the sender thread,
         # ``tick``), the admin's 「是她 N」 / 「不是她 N」 (Bot._wire_friend_adds hands them over while it is on)
@@ -6582,6 +6586,10 @@ class PrmService:
                       if draft.platform is not None and (draft.platform.get("action") or {}).get("action") == LINK_ACTION
                       else "")
         doubts = "；".join(d for d in (convention, doubts) if d)
+        # 建链接 (src/prm/link_cmd.py): which product the admin asked for, next to the one drafted; not it, or no
+        # mapping from the Mac: a person looks
+        link_asked, asked_doubt = self.link_cmd.asked(job, meta, draft) if lane == LANE_SYSTEM else ("", "")
+        doubts = "；".join(d for d in (doubts, asked_doubt) if d)
         # She took a message back after this job was made (the draft may answer what she recalled), or
         # nobody has seen to her recall yet: a person decides.
         recalled = self._recalled_since(deal, float(job.get("created_at") or 0)) if lane == LANE_REPLY else None
@@ -6687,6 +6695,8 @@ class PrmService:
             packet_meta["lane"] = LANE_SYSTEM
         if chain_uid:
             packet_meta["chain_uid"] = chain_uid       # (its link binds this UID or none: ``_approve_execute``)
+        if link_asked:
+            packet_meta[LINK_ASKED] = link_asked       # (建链接: the review's notice shows it)
         if asked or by_ask:
             packet_meta[BOSS_ASK] = True               # (PRM_BOSS_ASKS: a step after it goes to its group, ``_boss_ask_group``)
         if asked and isinstance(meta.get(BOSS_ASK), dict) and meta[BOSS_ASK].get("record") is True:
@@ -6844,7 +6854,9 @@ class PrmService:
         wish_before, wish = link_wish(deal.get("slots")), link_wish({**(deal.get("slots") or {}), **slots})
         self._store.update_deal(deal_id, now, merge_slots=slots, stage_proposal=draft.stage_proposal)
         self._store.set_notice(deal_id, DRAFT_NOTES + lane, "；".join(attention), now)   # its own notes: replaced
-        if lane == LANE_SYSTEM and state == NO_REPLY:
+        if self.link_cmd.drafted(job, deal_id, now):
+            pass                                       # (建链接: a step of the admin's run: the run looks at it, not the round)
+        elif lane == LANE_SYSTEM and state == NO_REPLY:
             self._chain_go(deal, now)                  # the step drafted nothing: the chain goes on
         elif state == DROPPED:
             self._chain_go(deal, now, after=self._store.packet(packet_id))    # opened by the invite card: the next one
@@ -8119,7 +8131,10 @@ class PrmService:
 
     def _chain_decided(self, packet: dict, now: float) -> None:
         """An operator decided on a draft of the chain (a 专属佣金 or 专属链接 draft, or a step's draft without the
-        action): the chain goes on (「不发」: that product is not opened, or its link not made, in this round)."""
+        action): the chain goes on (「不发」: that product is not opened, or its link not made, in this round).  A 建链接
+        step's: its run's (src/prm/link_cmd.py), never the round's."""
+        if self.link_cmd.decided(packet, now):
+            return
         if packet.get("tool") in CHAIN_TOOLS or (packet.get("meta") or {}).get("lane") == LANE_SYSTEM:
             deal = self._store.deal(packet["deal_id"])
             if deal is not None:
@@ -8321,6 +8336,8 @@ class PrmService:
         action = (packet["platform"] or {}).get("action") or {}
         name = action.get("action")
         try:
+            if self.link_cmd.after_platform(packet, record, now, late):
+                return                                 # (建链接: a step of the admin's run goes on with it, never the round)
             if name == "jst.sample_order":
                 if written_state(record) == "verified" and (is_boss_dm(packet) or self.boss_dm.from_task(packet)):
                     self.boss_dm.order_verified(packet, record, now)   # (PRM_BOSS_DM: her group's 寄样已安排 owed)
@@ -9710,7 +9727,8 @@ class PrmService:
                     self._store.set_notice(deal["id"], "step", f"{owed['head']}：{why}", now)
                 continue
             with self._chain_lock:                     # (the chain does not ask another meanwhile)
-                stale = owed_out_of_date(owed, link_wish(deal.get("slots")))
+                # (a 建链接 step: the run says whether links are wanted, not the deal: sent again as it was)
+                stale = "" if self.link_cmd.owns(owed.get("note")) else owed_out_of_date(owed, link_wish(deal.get("slots")))
                 if self._store.drop_notices(deal["id"], lambda n: n["key"] == "step", now):
                     if stale:
                         # a link step whose note asks for a prefix she has given since (or another one), or links
@@ -11607,6 +11625,7 @@ class PrmService:
             logger.exception("PRM: telling the admin's chat of the drafts failed; tried again next round")
         self.send_holding_replies()
         self.sweep_owed_steps()
+        self.link_cmd.sweep()                          # 建链接: a step that brought no preview (PRM_WECHAT_COMMANDS)
         self.sweep_deliveries()
         self.sweep_sample_status()
         self.sweep_signed_hellos()                     # PRM_SIGNED_HELLO: the 签收后问一句 owed (inside its hours)
