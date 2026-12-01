@@ -6,7 +6,10 @@
 第一批让合作单变成已寄出（控制台的路），后面的只把运单号加进合作单（不再走一遍寄样阶段），每一批的通知都留着能发。
 机器人只在这个开关开着时请 Mac 带上每张单的商品和 ERP 单号（``meta.items``）；旧 worker 不给就只写运单号。
 聚水潭说已签收、可还有包裹没发出（或者帽子没都签收）：先不标已签收、不开专属佣金、不问签收后那一句，那一包发出照样通知，
-都发出、都签收了才标，只一次。手动建的单、物流消息发在她的群里（PRM_LOGISTICS_GROUP）也一样；关着和以前一字不差。
+都发出、都签收了才标，只一次；聚水潭从不给每顶的签收数时，最后一包发出 PRM_SAMPLE_SIGN_DAYS 天以后照整张的已签收标；
+人先标了已签收就结束。手动建的单、物流消息发在她的群里（PRM_LOGISTICS_GROUP）也一样；关着和以前一字不差。
+评审 2026-12-01 的九条（第 6 个以后的包裹、手动建的单重复说和漏说、人标了签收提醒不走、手填的运单号顶掉别的批、
+旧 worker 签收太早、加寄以后旧单剩下的包裹、换了运单号、帽子的叫法）和四条小的各有用例，在文件后半。
 名字、号码、单号、运单号、商品编码都是编的。"""
 
 import json
@@ -17,12 +20,12 @@ from pathlib import Path
 import pytest
 
 from test_prm import CREATOR, Bot, Clock, config
-from test_prm_hand_samples import H2, a_round, lines
+from test_prm_hand_samples import H2, H3, a_round, lines
 from test_prm_hand_samples import deal as hand_deal
 from test_prm_hand_samples import notices as hand_notices
 from test_prm_platform_flow import system_jobs
-from test_prm_sample_sync import (DAY, EPOCH, LEFT, FileBot, asked_in, attention, made, mac_answers, next_round,
-                                  round_says, shipping_notices, syncing, verified_order)
+from test_prm_sample_sync import (DAY, EPOCH, HOUR, LEFT, ORDER2, FileBot, asked_in, attention, made, mac_answers,
+                                  next_round, round_says, shipping_notices, syncing, verified_order)
 
 from platform_fakes import JST_ORDER, JST_SHOP_DY, JST_SHOP_XHS, JST_UID, FakeNode, jst_sample_row, jst_samples, rule
 from src.prm import parcels, platforms
@@ -33,9 +36,11 @@ from src.relay.store import RelayStore
 
 ROOT = Path(__file__).resolve().parent.parent
 ZT1, ZT2, ZT3, ZT9 = "ZT0000000011", "ZT0000000012", "ZT0000000013", "ZT0000000019"
-BERET = ("T100-BLK-F", "贝雷帽", "黑色")
-TOP = ("T300-CAM-F", "礼帽", "驼色")
-BUCKET = ("T200-WHT-F", "渔夫帽", "米白")
+# (the ERP names are listing titles, a brand word and all, and the SKU words come in two shapes: the notice says only the
+# hat's type and colour, review 2026-12-01 #9)
+BERET = ("T100-BLK-F", "TESTBRAND 秋冬羊毛贝雷帽 法式复古百搭", "颜色:黑色;尺码:F(54-58cm)")
+TOP = ("T300-CAM-F", "TESTBRAND 英伦复古礼帽 宴会款 A7", "驼色 均码")
+BUCKET = ("T200-WHT-F", "TESTBRAND 加厚针织渔夫帽", "米白 均码")
 
 FIRST = f"老师，这次的帽子是分批发的，先发出 1 顶：贝雷帽 黑色（中通 {ZT1}），剩下 2 顶仓库在安排哈"
 LAST = f"老师，最后一批也发出啦～中通 {ZT2}，这批是 2 顶：渔夫帽 米白，帽子都发出了。签收之后跟我说一声哦～"
@@ -49,12 +54,14 @@ def item(hat, count=1, sent=0, signed=0):
     return {"code": code, "name": name, "sku": sku, "count": count, "sent": sent, "signed": signed, "status": status}
 
 
-def answer(status="SENT", *, left=(), printed=(), waiting=0, items=None, erps=None, labelled=True, signed=None):
-    """The bot's own order as a worker answers it: the packages ``left`` (中通, their waybills, left at LEFT), ``printed``
-    (a label only), ``waiting`` (no waybill yet); ``items`` (a worker the job asked for them); ``erps`` {waybill: its
-    ERP order}; ``labelled`` False: a worker from before 2026-11-28."""
-    erps = erps or {}
-    ships = [{"carrier": "中通", "waybill": w, "sent_at": LEFT, **({"erp": [erps[w]]} if w in erps else {})}
+def answer(status="SENT", *, left=(), printed=(), waiting=0, items=None, erps=None, labelled=True, signed=None,
+           at=None, cut=None):
+    """The bot's own order as a worker answers it: the packages ``left`` (中通, their waybills, left at LEFT or ``at``
+    {waybill: send time}), ``printed`` (a label only), ``waiting`` (no waybill yet); ``items`` (a worker the job asked
+    for them); ``erps`` {waybill: its ERP order}; ``labelled`` False: a worker from before 2026-11-28; ``cut``: how many
+    waybills the worker left out (``ships_cut``)."""
+    erps, at = erps or {}, at or {}
+    ships = [{"carrier": "中通", "waybill": w, "sent_at": at.get(w, LEFT), **({"erp": [erps[w]]} if w in erps else {})}
              for w in left] + [{"carrier": "中通", "waybill": w, "sent_at": None} for w in printed]
     out = {"status": status, "ships": ships, "packages": len(left) + len(printed) + waiting, "unshipped": waiting,
            "sent_at": None, "signed_at": signed, "reason": ""}
@@ -62,6 +69,8 @@ def answer(status="SENT", *, left=(), printed=(), waiting=0, items=None, erps=No
         out["labelled"] = len(printed)
     if items is not None:
         out["items"] = items
+    if cut is not None:
+        out["ships_cut"] = cut
     return out
 
 
@@ -141,10 +150,13 @@ def test_the_mac_gives_the_items_and_erp_orders_only_when_the_job_asks(node, jcf
     assert "T100" not in text and "贝雷帽" not in text and "items" not in text and "erp" not in text   # (as before)
     got = asked["orders"][JST_ORDER]
     base = plain["orders"][JST_ORDER]
-    assert {k: v for k, v in got.items() if k != "items"} == {**base, "ships": [{**base["ships"][0], "erp": ["E1"]}]}
+    assert {k: v for k, v in got.items() if k not in ("items", "ships_cut")} == {
+        **base, "ships": [{**base["ships"][0], "erp": ["E1"]}]}
+    assert got["ships_cut"] == 0
     assert got["items"] == [
-        {"code": BERET[0], "name": "贝雷帽", "sku": "黑色", "count": 1, "sent": 1, "signed": 0, "status": "SENT"},
-        {"code": BUCKET[0], "name": "渔夫帽", "sku": "米白", "count": 2, "sent": 0, "signed": 0, "status": "WAITING_SEND"}]
+        {"code": BERET[0], "name": BERET[1], "sku": BERET[2], "count": 1, "sent": 1, "signed": 0, "status": "SENT"},
+        {"code": BUCKET[0], "name": BUCKET[1], "sku": BUCKET[2], "count": 2, "sent": 0, "signed": 0,
+         "status": "WAITING_SEND"}]
     assert asked["mine"][H2]["items"] == got["items"]
     for kept_out in ("测试达人", "test_daren_01", "测试抖店"):
         assert kept_out not in json.dumps(asked["orders"], ensure_ascii=False)
@@ -228,12 +240,26 @@ def test_the_notice_words():
             assert ("签收之后跟我说一声哦～" in text) == last
 
 
-def test_an_item_is_named_only_when_its_words_fit():
-    assert parcels.label({"name": "贝雷帽", "sku": "黑色/均码"}) == "贝雷帽 黑色/均码"
-    assert parcels.label({"name": "", "sku": "黑色"}) == ""                       # (no name: not named)
-    assert parcels.label({"name": "帽子 7712345678", "sku": "黑色"}) == ""        # (looks like a waybill)
-    assert parcels.label({"name": "超好看！", "sku": "黑色"}) == ""
-    assert parcels.label({"name": "复古羊毛贝雷帽女秋冬百搭款式加厚", "sku": "黑色"}) == "复古羊毛贝雷帽女秋冬百搭款式 黑色"
+def test_a_hat_is_named_by_its_type_and_colour_never_by_the_erp_name():
+    """Review 2026-12-01 #9: the ERP names are listing titles (a brand word, a long marketing title, model words in Latin
+    letters, a price or a stall now and then): she is told the hat's type (the shop's list, the longest that fits) and
+    the SKU's colour (both shapes 聚水潭 writes), nothing else; no type word: not named (how many only)."""
+    for name, sku, said in (
+            ("TESTBRAND 设计款针织冷帽 彩色纽扣堆堆造型帽子", "沙陀 均码", "冷帽 沙陀"),
+            ("TESTBRAND 加厚针织渔夫帽 秋冬", "颜色:卡其色;尺码:F(52-60cm)", "渔夫帽 卡其色"),
+            ("A7123 贝雷帽 进价38元", "黑色", "贝雷帽 黑色"),
+            ("贝雷帽 档口3号", "黑色/M", "贝雷帽 黑色"),
+            ("贝雷帽-A7-01", "颜色：酒红色", "贝雷帽 酒红色"),
+            ("复古药盒帽无檐圆顶小礼帽", "黑色", "药盒帽 黑色"),           # (two of one length: the first)
+            ("TESTBRAND 小礼帽 宴会款", "米白", "小礼帽 米白"),            # (the longest: 小礼帽, not 礼帽)
+            ("TESTBRAND 针织帽", "均码", "针织帽"),                        # (no colour: the type alone)
+            ("TESTBRAND 冷帽", "F(52-60cm)", "冷帽"),
+            ("TESTBRAND 冷帽", "Black/M", "冷帽"),
+            ("TESTBRAND 秋冬新款上架", "黑色", ""),                        # (no type word: not named)
+            ("围巾", "黑色", ""), ("", "黑色", "")):
+        assert parcels.label({"name": name, "sku": sku}) == said, (name, sku)
+        for leak in ("TESTBRAND", "进价", "38", "档口", "A7", "设计款"):
+            assert leak not in parcels.label({"name": name, "sku": sku})
 
 
 # ── the bot's own orders ───────────────────────────────────────────────────
@@ -375,16 +401,42 @@ def test_more_kinds_than_a_line_holds_are_counted_only(bot, clock):
     assert notice["text"] == f"老师，这次的帽子是分批发的，先发出 5 顶（中通 {ZT1}），剩下 1 顶仓库在安排哈"
 
 
-def test_a_waybill_that_changes_under_the_same_erp_order_is_not_told_again(bot, clock):
-    made(bot, clock)
+def test_a_waybill_that_changes_under_the_same_erp_order_is_not_told_twice_and_its_waiting_notice_follows(bot, clock):
+    """Review 2026-12-01 #8: 聚水潭 gives the first package (ERP order E1) a new waybill.  The package is not told again;
+    the new waybill goes into the deal; its notice still waiting is drafted again with the new number (the old one
+    out of date), so she is never sent the waybill 聚水潭 no longer has."""
+    order = made(bot, clock)
     hats = [item(BERET, sent=1), item(BUCKET, 2)]
     round_says(bot, clock, (JST_ORDER, answer(left=[ZT1], waiting=1, items=hats, erps={ZT1: "E1"})))
+    [first] = shipping_notices(bot)
     round_says(bot, clock, (JST_ORDER, answer(left=[ZT9], waiting=1, items=hats, erps={ZT9: "E1"})))
-    assert [p["text"] for p in shipping_notices(bot)] == [FIRST]
+    assert bot.prm.store.packet(first["id"])["status"] == "superseded"
+    [again] = [p for p in shipping_notices(bot) if p["status"] == "pending"]
+    assert again["text"] == FIRST.replace(ZT1, ZT9) and again["meta"]["package"]["batch"] == 1
+    assert ZT9 in [s["waybill"] for s in bot.prm.store.shipments(order["deal_id"])]
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT9], waiting=1, items=hats, erps={ZT9: "E1"})))
+    assert len(shipping_notices(bot)) == 2                                       # (the same again: nothing more)
+    assert sent_out(bot, again) == [(CREATOR, FIRST.replace(ZT1, ZT9))]          # (its own waybill: ZT9)
     done = [item(BERET, sent=1), item(BUCKET, 2, sent=2)]
     round_says(bot, clock, (JST_ORDER, answer(left=[ZT9, ZT2], items=done, erps={ZT9: "E1", ZT2: "E2"})))
     last = max(shipping_notices(bot), key=lambda p: p["id"])
-    assert last["text"] == LAST and len(shipping_notices(bot)) == 2
+    assert last["text"] == LAST and len(shipping_notices(bot)) == 3
+    assert "换了运单号" not in attention(bot, order)
+
+
+def test_a_waybill_that_changes_after_its_notice_went_out_is_a_note_for_a_person(bot, clock):
+    """Review #8: the notice with the old waybill went to her already: a note on the deal, nothing sent to her."""
+    order = made(bot, clock)
+    hats = [item(BERET, sent=1), item(BUCKET, 2)]
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT1], waiting=1, items=hats, erps={ZT1: "E1"})))
+    [first] = shipping_notices(bot)
+    assert sent_out(bot, first) == [(CREATOR, FIRST)]
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT9], waiting=1, items=hats, erps={ZT9: "E1"})))
+    assert len(shipping_notices(bot)) == 1 and len(bot.texts) == 1
+    said = attention(bot, order)
+    assert f"聚水潭寄样单 {JST_ORDER} 有包裹换了运单号（{ZT1} → 中通 {ZT9}），发给达人的通知里是原来的单号" in said
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT9], waiting=1, items=hats, erps={ZT9: "E1"})))
+    assert said == attention(bot, order) and len(shipping_notices(bot)) == 1
 
 
 def test_the_rest_not_out_after_the_waybill_days_asks_for_a_look_without_typing_a_waybill(bot, clock):
@@ -402,7 +454,7 @@ def test_the_rest_not_out_after_the_waybill_days_asks_for_a_look_without_typing_
 def test_signed_for_while_a_package_is_still_in_the_warehouse(clock, tmp_path):
     """The real quirk: 聚水潭 calls the order 已签收 while one package has not left.  The deal is not marked, no 专属佣金,
     no 签收后问一句; the order is read on; that package leaving still gets its notice; once every package left and
-    every hat is signed for, the deal is marked 已签收 once, the chain and the hello once."""
+    every hat is signed for, the deal is marked 已签收 once, the chain and the hello once (its time: now)."""
     b = make(clock, tmp_path, prm_signed_hello="on")
     try:
         order = made(b, clock)
@@ -420,20 +472,24 @@ def test_signed_for_while_a_package_is_still_in_the_warehouse(clock, tmp_path):
         assert b.prm.store.signed_hello(JST_ORDER) is None and len(shipping_notices(b)) == 2
         job = next_round(b, clock)
         assert JST_ORDER in asked_in(job)                                       # still read
-        mac_answers(b, job, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 0, 0)))))
+        left = clock.now                                                        # (the third leaves now)
+        mac_answers(b, job, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 0, 0)),
+                                               at={ZT3: left})))
         last = max(shipping_notices(b), key=lambda p: p["id"])
         assert last["text"] == f"老师，最后一批也发出啦～中通 {ZT3}，这批是 2 顶：渔夫帽 米白，帽子都发出了。签收之后跟我说一声哦～"
         d = b.prm.store.deal(order["deal_id"])
         assert d["stage"] == "shipped" and system_jobs(b) == [] and b.prm.store.signed_hello(JST_ORDER) is None
-        clock.now += 10 * DAY
-        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 1, 0)))))
-        assert "显示已签收，可最后一批发出 10 天了还有 2 顶没签收：请查一下物流；她都收到了就在合作单上标已签收" in attention(b, order)
-        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 1, 2)))))
+        clock.now = left + 2 * DAY
+        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 1, 0)),
+                                                at={ZT3: left})))
+        assert b.prm.store.deal(order["deal_id"])["stage"] == "shipped" and "签收" not in attention(b, order)
+        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2, ZT3], items=hats(1, 1, 2, (1, 1, 2)),
+                                                at={ZT3: left})))
         d = b.prm.store.deal(order["deal_id"])
         assert d["stage"] == "delivered" and len(system_jobs(b)) == 1
         hello = b.prm.store.signed_hello(JST_ORDER)
         assert hello["state"] == "owed" and hello["signed_at"] == clock.now     # (signed for in full: now)
-        assert "显示已签收" not in attention(b, order) and len(shipping_notices(b)) == 3
+        assert len(shipping_notices(b)) == 3
         assert asked_in(next_round(b, clock)) == []                             # done: not asked again
         assert len(system_jobs(b)) == 1
     finally:
@@ -441,15 +497,79 @@ def test_signed_for_while_a_package_is_still_in_the_warehouse(clock, tmp_path):
         b.relay.stop()
 
 
-def test_an_old_worker_signed_for_once_every_package_left(bot, clock):
-    """Without the items only the packages tell: 已签收 counts once every package left."""
+def test_per_hat_signatures_that_never_come_end_by_the_order_after_the_sign_days(bot, clock):
+    """Review #4: 聚水潭 may never fill the per-hat signed counts.  No reminder nags for ever: PRM_SAMPLE_SIGN_DAYS after
+    the last package left, the order-level 已签收 counts (once; the order is not asked about again)."""
     order = made(bot, clock)
-    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1], waiting=1, signed=clock.now)))
-    assert bot.prm.store.deal(order["deal_id"])["stage"] == "shipped" and shipping_notices(bot) == []  # (signed: quiet)
-    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=clock.now)))
-    [notice] = shipping_notices(bot)
-    assert notice["text"] == f"老师，最后一批也发出啦～中通 {ZT2}，帽子都发出了。签收之后跟我说一声哦～"
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2)])))
+    left = clock.now
+    unsigned = [item(BERET, sent=1), item(BUCKET, 2, sent=2)]                   # (signed counts stay 0)
+    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=clock.now, items=unsigned,
+                                              at={ZT2: left})))
+    clock.now = left + 9 * DAY
+    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=left, items=unsigned, at={ZT2: left})))
+    assert bot.prm.store.deal(order["deal_id"])["stage"] == "shipped" and attention(bot, order) == ""
+    clock.now = left + 10 * DAY
+    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=left, items=unsigned, at={ZT2: left})))
     assert bot.prm.store.deal(order["deal_id"])["stage"] == "delivered" and len(system_jobs(bot)) == 1
+    assert bot.prm.store.sample_order(JST_ORDER)["done"] == "signed" and asked_in(next_round(bot, clock)) == []
+
+
+def test_a_person_marking_the_deal_signed_ends_it(bot, clock):
+    """Review #4: the person marks the deal 已签收 while 聚水潭's hats are not all signed for: the order is finished for
+    this (no note, not asked about again, no second chain)."""
+    order = made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, two(1)))
+    unsigned = [item(BERET, sent=1, signed=1), item(BUCKET, 2, sent=2, signed=0)]
+    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=clock.now, items=unsigned,
+                                              at={ZT2: clock.now})))
+    assert bot.prm.store.sample_order(JST_ORDER)["done"] == ""
+    assert bot.prm.deal_action("shipment_status", {"deal_id": order["deal_id"], "status": "delivered"})["ok"]
+    chain = len(system_jobs(bot))
+    for job in system_jobs(bot):                     # (the 专属佣金 step the person's marking started: not this test's)
+        bot.relay.store.cancel_if_pending(job["id"])
+    round_says(bot, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=clock.now, items=unsigned,
+                                              at={ZT2: clock.now})))
+    assert bot.prm.store.sample_order(JST_ORDER)["done"] == "signed" and "签收" not in attention(bot, order)
+    assert asked_in(next_round(bot, clock)) == [] and len(system_jobs(bot)) == chain
+
+
+def test_an_old_worker_signed_before_its_last_package_left_waits_the_sign_days(clock, tmp_path):
+    """Review #6: without per-hat states, 聚水潭 said 已签收 (the first package arrived) and the second leaves two hours
+    later: the deal is not marked in that round (no 专属佣金, no 签收后问一句) while 「最后一批…」 waits to tell her; the
+    order-level 已签收 counts PRM_SAMPLE_SIGN_DAYS after the last package left.  A sign time after the last package left
+    counts at once."""
+    b = make(clock, tmp_path, prm_signed_hello="on")
+    try:
+        order = made(b, clock)
+        signed = clock.now
+        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1], waiting=1, signed=signed)))
+        assert b.prm.store.deal(order["deal_id"])["stage"] == "shipped" and shipping_notices(b) == []   # (quiet)
+        clock.now += 2 * HOUR
+        left = clock.now
+        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=signed, at={ZT2: left})))
+        [notice] = shipping_notices(b)
+        assert notice["text"] == f"老师，最后一批也发出啦～中通 {ZT2}，帽子都发出了。签收之后跟我说一声哦～"
+        assert b.prm.store.deal(order["deal_id"])["stage"] == "shipped" and system_jobs(b) == []
+        assert b.prm.store.signed_hello(JST_ORDER) is None
+        clock.now = left + 10 * DAY
+        round_says(b, clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=signed, at={ZT2: left})))
+        assert b.prm.store.deal(order["deal_id"])["stage"] == "delivered" and len(system_jobs(b)) == 1
+        assert b.prm.store.signed_hello(JST_ORDER)["state"] == "skipped"        # (聚水潭's sign time: days ago)
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+    again = make(Clock(EPOCH), tmp_path / "again", prm_signed_hello="on")
+    try:
+        order = made(again, again.clock)
+        round_says(again, again.clock, (JST_ORDER, answer(left=[ZT1], waiting=1)))
+        left = again.clock.now
+        round_says(again, again.clock, (JST_ORDER, answer("SIGNED", left=[ZT1, ZT2], signed=left + HOUR,
+                                                          at={ZT2: left})))
+        assert again.prm.store.deal(order["deal_id"])["stage"] == "delivered" and len(system_jobs(again)) == 1
+    finally:
+        again.prm.stop()
+        again.relay.stop()
 
 
 def test_off_is_as_before_whatever_the_answer_carries(clock, tmp_path):
@@ -602,3 +722,290 @@ def test_her_group_gets_each_batch_when_the_logistics_go_there(tmp_path):
         assert b.texts == [(GROUP, FIRST), (GROUP, LAST)]
     finally:
         stop(b)
+
+
+# ── review 2026-12-01: the nine findings and the smaller four ───────────────────
+
+BILLS = [f"ZT00000002{i:02d}" for i in range(1, 15)]
+
+
+def many(n_left, of=6, items=True):
+    """An order of ``of`` packages, one hat each; the first ``n_left`` left one second apart (earliest first, as the
+    worker sorts them), the others have no waybill yet."""
+    hats = [item((f"K{i}-BLK-F", f"TESTBRAND 冷帽 款{i}", "黑色"), sent=1 if i < n_left else 0) for i in range(of)]
+    return answer(left=BILLS[:n_left], waiting=of - n_left, items=hats if items else None,
+                  at={b: LEFT + i for i, b in enumerate(BILLS[:n_left])})
+
+
+def test_the_worker_carries_twelve_waybills_when_asked_five_as_before_and_says_how_many_it_left_out():
+    """Review #1 (HIGH): a real order of this shop had 6 packages; the answer kept 5, earliest sent first, so the newest
+    was never told.  Asked for the items, up to 12 on both sides and ``ships_cut`` for the rest; not asked: 5, the answer
+    as before byte for byte."""
+    def row(n):
+        return jst_sample_row(JST_ORDER, "SENT", waybills=[("中通速递", b, f"2026-12-01 {8 + i:02d}:00:00")
+                                                           for i, b in enumerate(BILLS[:n])])
+    plain = platforms.sample_info(row(6))
+    assert [s["waybill"] for s in plain["ships"]] == BILLS[:5] and "ships_cut" not in plain   # (as before)
+    asked = platforms.sample_info(row(6), items=True)
+    assert [s["waybill"] for s in asked["ships"]] == BILLS[:6] and asked["ships_cut"] == 0
+    full = platforms.sample_info(row(14), items=True)
+    assert len(full["ships"]) == platforms.MAX_SAMPLE_SHIPS_EACH == 12 and full["ships_cut"] == 2
+    wire = {"op": "sample_status", "orders": {JST_ORDER: {k: v for k, v in full.items() if k != "order_no"}}}
+    checked = platforms.check_sample_result(json.loads(json.dumps(wire)), [JST_ORDER])["orders"][JST_ORDER]
+    assert len(checked["ships"]) == 12 and checked["ships_cut"] == 2
+    old = {"op": "sample_status", "orders": {JST_ORDER: {k: v for k, v in full.items()
+                                                         if k not in ("order_no", "items", "ships_cut")}}}
+    assert len(platforms.check_sample_result(old, [JST_ORDER])["orders"][JST_ORDER]["ships"]) == 5
+
+
+def test_a_six_package_order_tells_every_package_the_last_saying_all_is_out(bot, clock):
+    order = made(bot, clock)
+    for n in range(1, 7):
+        round_says(bot, clock, (JST_ORDER, many(n)))
+    texts = [p["text"] for p in sorted(shipping_notices(bot), key=lambda p: p["id"])]
+    assert len(texts) == 6 and BILLS[5] in texts[-1]
+    assert texts[-1] == f"老师，最后一批也发出啦～中通 {BILLS[5]}，这批是 1 顶：冷帽 黑色，帽子都发出了。签收之后跟我说一声哦～"
+    assert texts[4].startswith("老师，第五批发出啦～")
+    assert sorted(s["waybill"] for s in bot.prm.store.shipments(order["deal_id"])) == BILLS[:6]
+    assert "没读到" not in attention(bot, order)
+
+
+def test_waybills_the_answer_could_not_carry_are_a_note_for_a_person(bot, clock):
+    """Never a package dropped in silence: more than 12 (the worker says ``ships_cut``), or an old worker's five of more
+    packages with a waybill (a guess: 「可能」)."""
+    order = made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, {**many(12, of=15), "ships_cut": 2}))
+    assert ("聚水潭寄样单 YP2610260000001 拆成了 15 个包裹，有 2 个运单号这次没读到（一次最多读 12 个）："
+            "这几个包裹系统不会告诉达人，请到聚水潭寄样管理看一下，手动告诉她") in attention(bot, order)
+
+
+def test_an_old_workers_five_of_more_packages_is_a_note_for_a_person(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        order = made(b, clock)
+        for n in range(1, 7):                                                   # (an old worker: no items, five ships)
+            old = many(n, of=7, items=False)
+            old["ships"] = old["ships"][:5]
+            round_says(b, clock, (JST_ORDER, old))
+        assert len(shipping_notices(b)) == 5
+        assert ("聚水潭寄样单 YP2610260000001 拆成了 7 个包裹，可能有运单号没读到（Mac 上的 worker 旧，一次只给 5 个）："
+                "没读到的包裹系统不会告诉达人，请到聚水潭寄样管理看一下；更新 worker 以后就读得到") in attention(b, order)
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+
+
+def test_a_hand_made_batch_is_never_told_twice_after_a_stop_between_its_writes(bot, clock):
+    """Review #2a: the batch's shipment and notice were written, the row's ``parcels`` not (a restart, any error): the
+    next round sees the waybill on her deal and tells nothing again."""
+    a_round(bot, clock, {H2: hand(status="WAITING_SEND", waiting=2)})
+    a_round(bot, clock, {H2: hand(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2)])})
+    store = bot.prm._store
+    real, calls = store.update_hand_sample, {"n": 0}
+
+    def stops_once(number, now=None, **fields):                                 # (the bot stops right here, once)
+        if "parcels" in fields and ZT2 in (fields["parcels"] or {}).get("bills", []) and not calls["n"]:
+            calls["n"] += 1
+            raise RuntimeError("stopped between the writes")
+        return real(number, now, **fields)
+
+    store.update_hand_sample = stops_once
+    both = hand(left=[ZT1, ZT2], items=[item(BERET, sent=1), item(BUCKET, 2, sent=2)])
+    a_round(bot, clock, {H2: both})
+    a_round(bot, clock, {H2: both})
+    assert calls["n"] == 1
+    assert [s["waybill"] for s in bot.prm.store.shipments(hand_deal(bot)["id"])].count(ZT2) == 1
+    assert len([p for p in hand_notices(bot) if ZT2 in p["text"]]) == 1
+    assert ZT2 in json.loads(bot.prm.store.hand_sample(H2)["parcels"])["bills"]
+
+
+def test_a_later_hand_made_package_a_person_typed_is_not_told_again(bot, clock):
+    """Review #2b: she asked, a person typed the second package's waybill on her deal and the console's notice went to
+    her: the sync neither adds it again nor drafts 「最后一批…」 for it; the first batch's notice stays."""
+    a_round(bot, clock, {H2: hand(status="WAITING_SEND", waiting=2)})
+    a_round(bot, clock, {H2: hand(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2)])})
+    [first] = hand_notices(bot)
+    d = hand_deal(bot)
+    assert bot.prm.deal_action("shipment", {"deal_id": d["id"], "carrier": "中通", "waybill": ZT2})["ok"]
+    console = max(hand_notices(bot), key=lambda p: p["id"])
+    assert bot.prm.store.packet(first["id"])["status"] == "pending"            # (review #5: not put out of date)
+    assert sent_out(bot, console) == [(CREATOR, f"老师您好～样品已经寄出啦：中通 {ZT2}。签收之后跟我说一声哦～")]
+    a_round(bot, clock, {H2: hand(left=[ZT1, ZT2], items=[item(BERET, sent=1), item(BUCKET, 2, sent=2)])})
+    assert [s["waybill"] for s in bot.prm.store.shipments(d["id"])].count(ZT2) == 1
+    assert len([p for p in hand_notices(bot) if ZT2 in p["text"]]) == 1
+    assert sent_out(bot, bot.prm.store.packet(first["id"])) == [(CREATOR, FIRST)]
+
+
+def test_a_package_that_left_with_a_hand_typed_one_is_still_told(bot, clock):
+    """Review #3: a person typed ZT1; the first read sees ZT1 and ZT2 out (2 of 3): ZT1 counts as told, ZT2 goes into her
+    deal with its own notice (after the console's: the second batch), ZT3 later is the last."""
+    a_round(bot, clock, {H2: hand(status="WAITING_SEND", waiting=3)})
+    d = hand_deal(bot)
+    assert bot.prm.deal_action("shipment", {"deal_id": d["id"], "carrier": "中通", "waybill": ZT1})["ok"]
+    hats = [item(BERET, sent=1), item(TOP, sent=1), item(BUCKET, 2)]
+    a_round(bot, clock, {H2: hand(left=[ZT1, ZT2], waiting=1, items=hats)})
+    texts = [p["text"] for p in sorted(hand_notices(bot), key=lambda p: p["id"])]
+    assert texts == [f"老师您好～样品已经寄出啦：中通 {ZT1}。签收之后跟我说一声哦～",
+                     f"老师，第二批发出啦～中通 {ZT2}，剩下的仓库在安排，分批发出哈"]
+    assert sorted(s["waybill"] for s in bot.prm.store.shipments(d["id"])) == [ZT1, ZT2]
+    assert len(stage_events(bot, d["id"], "shipped")) == 1
+    a_round(bot, clock, {H2: hand(left=[ZT1, ZT2, ZT3], items=[item(BERET, sent=1), item(TOP, sent=1),
+                                                               item(BUCKET, 2, sent=2)])})
+    last = max(hand_notices(bot), key=lambda p: p["id"])
+    assert last["text"] == f"老师，最后一批也发出啦～中通 {ZT3}，这批是 2 顶：渔夫帽 米白，帽子都发出了。签收之后跟我说一声哦～"
+
+
+def test_the_bots_own_batch_is_never_told_twice_after_a_stop_between_its_writes(bot, clock):
+    made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, two(1)))
+    store = bot.prm._store
+    real, calls = store.update_sample_order, {"n": 0}
+
+    def stops_once(number, now=None, **fields):
+        each = (fields.get("applied") or {}).get("each") or {}
+        if ZT2 in (each.get("bills") or []) and not calls["n"]:
+            calls["n"] += 1
+            raise RuntimeError("stopped")
+        return real(number, now, **fields)
+
+    store.update_sample_order = stops_once
+    round_says(bot, clock, (JST_ORDER, two(2)))
+    round_says(bot, clock, (JST_ORDER, two(2)))
+    assert calls["n"] == 1 and len([p for p in shipping_notices(bot) if ZT2 in p["text"]]) == 1
+
+
+def test_typing_another_packages_waybill_leaves_the_waiting_batch_notice(bot, clock):
+    """Review #5: batch 1's notice waits; a person types package 2's waybill: her first package's notice stays (nothing
+    she is owed vanishes), the sync counts package 2 as told (the console's notice)."""
+    order = made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, two(1)))
+    [first] = shipping_notices(bot)
+    assert bot.prm.deal_action("shipment", {"deal_id": order["deal_id"], "carrier": "中通", "waybill": ZT2})["ok"]
+    round_says(bot, clock, (JST_ORDER, two(2)))
+    assert bot.prm.store.packet(first["id"])["status"] == "pending"
+    assert [p["text"] for p in sorted(shipping_notices(bot), key=lambda p: p["id"])] == [
+        FIRST, f"老师您好～样品已经寄出啦：中通 {ZT2}。签收之后跟我说一声哦～"]
+    assert sent_out(bot, first) == [(CREATOR, FIRST)]
+    typed = bot.prm.deal_action("shipment", {"deal_id": order["deal_id"], "carrier": "中通", "waybill": ZT1})
+    assert typed["ok"] and len(shipping_notices(bot)) == 3                    # (the same package typed: replaced)
+
+
+def test_a_newer_order_does_not_silence_the_rest_of_one_told_batch_by_batch(bot, clock):
+    """Review #7: a 加寄 order came after the first batch was told 「剩下 2 顶仓库在安排」: the old order's last package
+    is still told, without touching the deal's stage for the newer order; the newer order's own waybill later goes in
+    as ever (the old order's later waybill is not taken for a typed one)."""
+    order = made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, two(1)))
+    made(bot, clock, ORDER2)                                                     # (a 加寄 order verified)
+    round_says(bot, clock, (JST_ORDER, two(2)), (ORDER2, answer("WAITING_SEND", waiting=1)))
+    texts = [p["text"] for p in sorted(shipping_notices(bot), key=lambda p: p["id"])]
+    assert texts == [FIRST, LAST]
+    assert "不是这张合作单最新的寄样单" not in attention(bot, order)
+    shipped = len(stage_events(bot, order["deal_id"], "shipped"))
+    round_says(bot, clock, (ORDER2, answer(left=[ZT3])))
+    assert max(shipping_notices(bot), key=lambda p: p["id"])["text"] == \
+        f"老师您好～样品已经寄出啦：中通 {ZT3}。签收之后跟我说一声哦～"
+    assert "对不上" not in attention(bot, order) and len(stage_events(bot, order["deal_id"], "shipped")) == shipped + 1
+
+
+def test_off_a_newer_order_leaves_the_older_ones_waybill_as_before(clock, tmp_path):
+    b = make(clock, tmp_path, on=False)
+    try:
+        order = made(b, clock)
+        round_says(b, clock, (JST_ORDER, two(1)))
+        made(b, clock, ORDER2)
+        round_says(b, clock, (JST_ORDER, two(2)), (ORDER2, answer("WAITING_SEND", waiting=1)))
+        assert shipping_notices(b) == []
+        assert f"聚水潭寄样单 {JST_ORDER} 有了运单号 中通 {ZT1}，但它不是这张合作单最新的寄样单" in attention(b, order)
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+
+
+def test_an_item_sent_in_part_is_never_named_in_a_batch(bot, clock):
+    """The smaller ones: one hat type in two packages (or 聚水潭's count updated in part): that batch says the waybill
+    only; nothing is named in the wrong batch."""
+    made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2, sent=1)])))
+    round_says(bot, clock, (JST_ORDER, answer(left=[ZT1, ZT2], items=[item(BERET, sent=1), item(BUCKET, 2, sent=2)])))
+    assert [p["text"] for p in sorted(shipping_notices(bot), key=lambda p: p["id"])] == [
+        f"老师，这次的帽子是分批发的，先发出一批（中通 {ZT1}），剩下的仓库在安排哈",
+        f"老师，最后一批也发出啦～中通 {ZT2}，帽子都发出了。签收之后跟我说一声哦～"]
+
+
+def test_a_reply_may_name_an_earlier_batchs_waybill(bot, clock):
+    """The smaller ones: a reply the model wrote under shipping_notice (「第一个包裹到哪了」) names the first batch's
+    waybill after the second went into the deal: a known one, it goes; a number of no package still does not."""
+    order = made(bot, clock)
+    round_says(bot, clock, (JST_ORDER, two(1)))
+    round_says(bot, clock, (JST_ORDER, two(2)))
+    deal = bot.prm.store.deal(order["deal_id"])
+    packet_id = bot.prm.store.add_packet(
+        deal_id=deal["id"], party_id=deal["party_id"], job_id=990, chat_id=CREATOR, kind="shipping_notice",
+        text="老师第一个包裹是中通 ZT0000000011 哦", attachments=[], intent="", slots={}, stage_proposal="",
+        needs_attention=False, reason="", status="pending", now=clock.now)
+    bad = bot.prm.decide(packet_id, "edit", "老师第一个包裹是中通 ZT0000000077 哦")
+    assert bad["ok"] is False and "对不上" in bad["error"]
+    assert bot.prm.decide(packet_id, "edit", f"老师第一个包裹是中通 {ZT1}，第二个是 {ZT2} 哦")["ok"]
+    before = len(bot.texts)
+    bot.prm.send_approved()
+    assert bot.texts[before:] == [(CREATOR, f"老师第一个包裹是中通 {ZT1}，第二个是 {ZT2} 哦")]
+
+
+def test_a_second_hand_made_order_is_not_listed_for_the_first_ones_later_waybills(bot, clock):
+    """The smaller ones: her first hand-made order told batch by batch put ZT1 and ZT2 on her deal; a second one (加寄)
+    leaving whole is not 「对不上」 for them; the first order's waiting notices stay."""
+    a_round(bot, clock, {H2: hand(status="WAITING_SEND", waiting=2)})
+    a_round(bot, clock, {H2: hand(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2)])})
+    a_round(bot, clock, {H2: hand(left=[ZT1, ZT2], items=[item(BERET, sent=1), item(BUCKET, 2, sent=2)]),
+                         H3: hand(status="WAITING_SEND", waiting=1)})
+    waiting = [p["id"] for p in hand_notices(bot)]
+    a_round(bot, clock, {H2: hand(left=[ZT1, ZT2], items=[item(BERET, sent=1), item(BUCKET, 2, sent=2)]),
+                         H3: hand(left=[ZT3])})
+    assert bot.prm.store.hand_sample(H3)["state"] == "filled" and lines(bot) == []
+    assert max(hand_notices(bot), key=lambda p: p["id"])["text"] == f"老师您好～样品已经寄出啦：中通 {ZT3}。签收之后跟我说一声哦～"
+    assert [bot.prm.store.packet(i)["status"] for i in waiting] == ["pending", "pending"]
+
+
+def test_the_switch_turned_on_over_a_split_line_seen_to_does_not_bring_it_back(clock, tmp_path):
+    b = make(clock, tmp_path, on=False)
+    try:
+        a_round(b, clock, {H2: hand(status="WAITING_SEND", waiting=2)})
+        first = hand(left=[ZT1], waiting=1, items=[item(BERET, sent=1), item(BUCKET, 2)])
+        a_round(b, clock, {H2: first})
+        clock.now += 3 * DAY
+        a_round(b, clock, {H2: first})
+        assert [x["order_no"] for x in lines(b)] == [H2]
+        assert b.prm.hand_sample_seen(H2)["ok"] and lines(b) == []
+        b.prm._ship_each = True                                                  # (switched on, restarted)
+        a_round(b, clock, {H2: first})
+        assert lines(b) == [] and len(hand_notices(b)) == 1                      # (told her, the line stays seen to)
+        clock.now += DAY
+        a_round(b, clock, {H2: first})
+        assert lines(b) == []
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+
+
+def test_an_old_database_gets_the_parcels_column_once(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "prm.db"
+    PrmStore(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE hand_samples DROP COLUMN parcels")                # (a database from before 2026-12-01)
+    conn.execute("INSERT INTO hand_samples (order_no, state, created_at, updated_at) VALUES ('YP2611050000009', 'filled',"
+                 " 1, 1)")
+    conn.commit()
+    conn.close()
+    store = PrmStore(path)
+    row = store.hand_sample("YP2611050000009")
+    assert row["parcels"] == "{}" and parcels.state(row["parcels"]) == {}
+    store.update_hand_sample("YP2611050000009", 2.0, parcels={"bills": [ZT1]})
+    store.close()
+    again = PrmStore(path)
+    assert parcels.state(again.hand_sample("YP2611050000009")["parcels"])["bills"] == [ZT1]
+    again.close()
+    columns = [r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(hand_samples)")]
+    assert columns.count("parcels") == 1

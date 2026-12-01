@@ -321,8 +321,11 @@ SAMPLE_PACKAGES = "packages"
 # ... the bot's own order's waybills only printed: ``[{carrier, waybill}]`` in its ``applied`` while it is so
 # (``_sample_answer``), for the 进度表 and 「合作单 名字」 (``sample_out``); gone once they left, signed for or deleted
 SAMPLE_LABELS = "labels"
+# ... and a deal's notice of one of ours made by hand told so: waybills the answer could not carry, a waybill changed
+# after its notice went out (``parcels.cut_note`` / ``swapped_note``; the bot's own orders say them in ``sample:<order>``)
+EACH_NOTE = "parcels:"
 # ... 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): when 聚水潭 first said 已签收 while a
-# package had not left or a hat was not signed for (the deal is marked once ``parcels.signed_ok``)
+# package had not left or a hat was not signed for (the deal is marked once ``parcels.signed_due``)
 EACH_HELD = "each_held"
 HAND_PROBLEMS = {
     "old_worker": "Mac 上的 worker 还是旧版本，查不了手动建的寄样单：在 Mac 上重启 worker（手动建的单发货了先不会提醒）",
@@ -6777,7 +6780,8 @@ class PrmService:
         if doubts and state == PENDING:
             attention.append(f"#{job['id']} {doubts}")
         if (draft.message_kind == "shipping_notice" and draft.reply_draft
-                and not gates.waybill_ok(draft.reply_draft, waybill, hers, own=False)):
+                and not gates.waybill_ok(draft.reply_draft, waybill, hers + sorted(self._each_bills(deal_id)),
+                                         own=False)):
             # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine; one of
             # her own lines is fine with PRM_CARD_WAYBILL, ``hers``)
             attention.append("发货通知里的单号和系统记录对不上" if waybill else WAYBILL_NOT_YET)
@@ -8589,7 +8593,8 @@ class PrmService:
             # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``;
             # it may repeat her own: ``_allowed_waybills``)
             waybill = self._waybill(packet)
-            if not gates.waybill_ok(text, waybill, _allowed_waybills(packet), own=deals.own_notice(packet)):
+            if not gates.waybill_ok(text, waybill, _allowed_waybills(packet) + self._each_known(packet),
+                                    own=deals.own_notice(packet)):
                 return f"发货通知里的单号和系统记录对不上（系统记录：{waybill or '还没有运单号'}）"
         return ""
 
@@ -9934,8 +9939,13 @@ class PrmService:
         there already, or a 「待审批」 line saying why not) and is told (``_each_tell``: into her deal, one notice;
         none when 聚水潭 said 已签收 before); later batches go into the same deal and are told however far the deal went;
         PRM_SAMPLE_WAYBILL_DAYS after the first package the ones still in the warehouse are a 「待审批」 line
-        (``_hand_split``, ``told``) until 「知道了」 or the last left.  签收后问一句 (``_hand_signed``) only once
-        ``parcels.signed_ok``.  What was told is the row's ``parcels``."""
+        (``_hand_split``, ``told``) until 「知道了」 or the last left (a line acknowledged before the switch went on does not
+        come back).  A package whose waybill her deal holds already is never told again (``_each_tell``: a person typed
+        it, or the bot stopped between writing it and this row).  签收后问一句 (``_hand_signed``) only once
+        ``parcels.signed_due``, or once a person marked her deal 已签收 (then noted as not to be asked: ``_hand_signed``).
+        Her deal's notes of the order
+        (``EACH_NOTE``): waybills the answer could not carry, a waybill changed after its notice went out.  What was told
+        is the row's ``parcels``."""
         st = parcels.state(row.get("parcels"))
         if not (self._ship_each or st):
             return False
@@ -9964,7 +9974,9 @@ class PrmService:
                                            deal_id=deal["id"] if deal else None, carrier=ship["carrier"],
                                            waybill=ship["waybill"], parcels=told,
                                            sent_at=ship.get("sent_at") or info.get("sent_at") or row["sent_at"] or now,
-                                           **({"dismissed_at": None} if state == "listed" else {}), **fields)
+                                           **({"dismissed_at": None} if state == "listed" and not (
+                                               row["state"] == HAND_SPLIT and row.get("dismissed_at")) else {}),
+                                           **fields)
             logger.info("PRM: hand-made sample order %s: its first batch out (%s): %s", number, ship["waybill"],
                         f"into deal {deal['id']}" if state == "filled" else "listed on 待审批")
             if state != "filled":
@@ -9981,14 +9993,19 @@ class PrmService:
             self._hand_split(number, row, each["out"], each["split"], fields, now, each["labels"], told=True)
         elif row["state"] == HAND_SPLIT or row["why"]:
             self._store.update_hand_sample(number, now, state="filled", why="", **fields)   # (the last left: no line)
+        row = self._store.hand_sample(number) or row
+        st = parcels.state(row.get("parcels"))
+        deal = self._store.deal(int(row["deal_id"])) if row.get("deal_id") else None
+        if deal is not None:
+            self._store.set_notice(deal["id"], f"{EACH_NOTE}{number}", "；".join(
+                n for n in (parcels.cut_note(number, each), parcels.swapped_note(number, st)) if n), now)
         if status == "SIGNED":
-            row = self._store.hand_sample(number) or row
-            st = parcels.state(row.get("parcels"))
-            if not parcels.signed_ok(each):
+            if (deal is not None and deal["stage"] in deals.BEFORE_DELIVERY
+                    and not parcels.signed_due(each, now=now, wait_sec=self._sign_days * 86400)):
                 if st and not st.get("held"):          # (not yet: when it was first said, as the bot's own EACH_HELD)
                     self._store.update_hand_sample(number, now, parcels={**st, "held": now})
             else:
-                if st.get("held") and each["items"] is not None:
+                if st.get("held") and parcels.hats_signed(each):
                     info = {**info, "signed_at": now}  # (every hat signed for only now: the signature is now)
                 self._hand_signed(number, row, info, now)
         return True
@@ -10013,7 +10030,8 @@ class PrmService:
                "请到聚水潭寄样管理看一下" + ("" if told else "；要先给达人发货通知，就在她的合作单上填运单号"))
         if row["state"] == HAND_SPLIT and row["why"] == why and fields.get("status") == row["status"]:
             return                                     # nothing new to say (the line keeps its place)
-        first = row["state"] != HAND_SPLIT
+        # (a line seen to before PRM_SHIP_EACH_PACKAGE placed the order stays seen to: review 2026-12-01)
+        first = row["state"] != HAND_SPLIT and not (told and row.get("dismissed_at"))
         self._store.update_hand_sample(number, now, state=HAND_SPLIT, why=why, carrier=ships[0]["carrier"],
                                        waybill=ships[0]["waybill"], sent_at=went,
                                        **({"dismissed_at": None} if first else {}), **fields)
@@ -10043,9 +10061,13 @@ class PrmService:
         if deal["stage"] not in deals.BEFORE_DELIVERY:
             return "listed", f"{party['name']} 的合作单已经过了寄样这一步，系统没有填", party, deal
         made = float(applied) if applied is not None else 0.0     # (when 聚水潭 did not say: any shipment of hers)
-        current = self._sample_shipment_of(deal["id"], made)
+        current = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
         if current is not None:
             if current["waybill"] == ship["waybill"]:
+                if tell is not None:                   # (PRM_SHIP_EACH_PACKAGE: the others of its first batch still go in)
+                    why = tell(deal)
+                    if why:
+                        return "listed", f"运单号没能填进 {party['name']} 的合作单（{why[:80]}）", party, deal
                 return "filled", "", party, deal          # typed in already: nothing more
             return ("listed", f"{party['name']} 的合作单上填的是 {current['carrier']} {current['waybill']}，对不上，"
                               "系统没有改", party, deal)
@@ -10143,7 +10165,7 @@ class PrmService:
         ship = out[0] if out else None
         split = platforms.sample_split({**info, "status": status})     # only part of it went out: wait for the rest
         # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01): a split order told one batch at a time (``_each_view``:
-        # a package out counts whatever 聚水潭's status; its batches ``_each_round``, 已签收 only once ``parcels.signed_ok``)
+        # a package out counts whatever 聚水潭's status; its batches ``_each_round``, 已签收 only once ``parcels.signed_due``)
         each = self._each_view(applied, info, status)
         if each is not None:
             out, labels, split = each["out"], each["labels"], each["split"]
@@ -10190,9 +10212,10 @@ class PrmService:
             applied["dead"] = f"REJECTED|{info['reason']}"
         if ship:
             # the deal's shipment of this order (the newest one since it was made): the sync's own, or one an operator typed
-            current = self._sample_shipment_of(deal["id"], made)
-            if each is not None and latest:            # (PRM_SHIP_EACH_PACKAGE: the batches that left since the last)
-                notes += self._each_round(number, deal, applied, each, made, now)
+            current = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
+            if each is not None and (latest or parcels.state(applied.get(parcels.STATE))):
+                # (PRM_SHIP_EACH_PACKAGE: the batches that left since the last; an order begun so goes on, 加寄 or not)
+                notes += self._each_round(number, deal, applied, each, made, now, latest=latest)
                 deal = self._store.deal(deal["id"]) or deal
             elif current is not None and current["waybill"] == ship["waybill"]:
                 applied["waybill"] = ship["waybill"]
@@ -10215,13 +10238,14 @@ class PrmService:
                              + "、".join(f"{s['carrier']} {s['waybill']}".strip() for s in out)
                              + f"），合作单上记的是 {ship['waybill']}")
         ask = ""
-        # (PRM_SHIP_EACH_PACKAGE: 聚水潭 says 已签收 while a package has not left, or a hat is not signed for: not yet)
-        held = each is not None and status == "SIGNED" and not parcels.signed_ok(each)
+        # (PRM_SHIP_EACH_PACKAGE: 聚水潭 says 已签收 before it counts for the deal, ``parcels.signed_due``: not yet; a person
+        # who marked the deal 已签收, or moved it on, ends it)
+        held = (each is not None and status == "SIGNED" and deal["stage"] in deals.BEFORE_DELIVERY
+                and not parcels.signed_due(each, now=now, wait_sec=self._sign_days * 86400))
         if held:
             applied.setdefault(EACH_HELD, now)
-            notes += self._each_unsigned(number, each, applied, now)
         elif status == "SIGNED":
-            if applied.pop(EACH_HELD, None) is not None and each is not None and each["items"] is not None:
+            if applied.pop(EACH_HELD, None) is not None and each is not None and parcels.hats_signed(each):
                 fields["signed_at"] = now              # (every hat signed for only now: the signature is now)
             fields["done"] = "signed"
             notes = []                                 # signed for: what was missing or did not match is moot now
@@ -10249,7 +10273,7 @@ class PrmService:
         (``labels``, 2026-11-28: 「已出单号、还没发出」) say so, never the ask; sent in 聚水潭 without a waybill and none
         typed in: ``ask`` (``SAMPLE_ASK``); sent PRM_SAMPLE_SIGN_DAYS ago (when its package left; 聚水潭's time of the
         order when it gave no waybill) and not signed for."""
-        typed = self._sample_shipment_of(deal["id"], made)
+        typed = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
         went = fields.get("sent_at") or row.get("sent_at")
         ask = ""
         if ship is None and typed is None:
@@ -10312,58 +10336,71 @@ class PrmService:
             return None
         return each
 
-    def _each_round(self, number: str, deal: dict, applied: dict, each: dict, made: float, now: float) -> list:
-        """The bot's own order told one batch at a time (``_each_view``; the deal's newest order): the packages that left
-        since the last batch (``parcels.fresh``) are told (``_each_tell``: into the deal, one notice): the first batch
-        makes the deal 已寄出 the console's way while it waits for the sample (``deals.BEFORE_DELIVERY``, as a whole
-        order); a later one goes in however far the deal went.  A waybill a person typed on the deal for this order is
-        told already (the console's notice); one that is none of the order's: the deal says so and nothing is told.
-        What was told is ``applied[parcels.STATE]``.  The deal's notes of the order: from PRM_SAMPLE_WAYBILL_DAYS after
-        the first package, the ones still in the warehouse (``_split_note``, ``told``)."""
+    def _each_round(self, number: str, deal: dict, applied: dict, each: dict, made: float, now: float,
+                    latest: bool = True) -> list:
+        """The bot's own order told one batch at a time (``_each_view``): the packages that left since the last batch
+        (``parcels.fresh``) are told (``_each_tell``: into the deal, one notice): the first batch, only of the deal's
+        newest order, makes the deal 已寄出 the console's way while it waits for the sample (``deals.BEFORE_DELIVERY``, as
+        a whole order); a later one goes in however far the deal went, also when a newer order (加寄) came since (review
+        2026-12-01 #7: she was told 「剩下 N 顶仓库在安排」).  A waybill on the deal already (a person typed it: the
+        console's notice; written before a stop) is told already; before anything was told, one a person typed that is
+        none of the order's (another order's told packages aside): the deal says so and nothing is told.  What was told is
+        ``applied[parcels.STATE]``.  The deal's notes of the order: from PRM_SAMPLE_WAYBILL_DAYS after the first package,
+        the ones still in the warehouse (``_split_note``, ``told``); waybills the answer could not carry
+        (``parcels.cut_note``); a waybill changed after its notice went out (``parcels.swapped_note``)."""
         st = parcels.state(applied.get(parcels.STATE))
+        others = self._each_bills(deal["id"], but=number)
         typed = [s for s in self._store.shipments(deal["id"])
-                 if float(s["created_at"]) >= made - 1 and s["id"] not in st.get("rows", [])]
+                 if float(s["created_at"]) >= made - 1 and s["id"] not in st.get("rows", [])
+                 and s["waybill"] not in others]
         known = {s["waybill"] for s in each["out"] + each["labels"]}
         odd = next((s for s in typed if s["waybill"] not in known), None)
-        if odd is not None:
+        if odd is not None and latest and not st:
             ship = each["out"][0]
             return [f"聚水潭寄样单 {number} 的运单号是 {ship['carrier'] or '快递'} {ship['waybill']}，合作单上填的是 "
                     f"{odd['carrier']} {odd['waybill']}：对不上，系统没有改，请核对"]
-        if not (st or typed or deal["stage"] in deals.BEFORE_DELIVERY):
+        if not (st or (latest and (typed or deal["stage"] in deals.BEFORE_DELIVERY))):
             return []                                  # (nothing of it in the deal, the deal past the sample: as before)
         new, moved = parcels.fresh(each, st)
         if new or moved:
-            told, _ = self._each_tell(deal, number, each, st, new, moved, now, first=not st and not typed, typed=typed,
+            told, _ = self._each_tell(deal, number, each, st, new, moved, now,
+                                      first=not st and not any(s["waybill"] in known for s in typed),
                                       quiet=not st and each["status"] == "SIGNED")
             if told is not None:
-                applied[parcels.STATE] = told
+                applied[parcels.STATE] = st = told
+        notes = [n for n in (parcels.cut_note(number, each), parcels.swapped_note(number, st)) if n]
         if each["split"] is None:
             applied.pop("split_since", None)
-            return []
+            return notes
         note = self._split_note(number, each["out"], each["split"], applied, now, each["labels"], told=True)
-        return [note] if note else []
+        return ([note] if note else []) + notes
 
     def _each_tell(self, deal: dict, number: str, each: dict, st: dict, new: list, moved: list, now: float, *,
-                   first: bool, typed=(), quiet: bool = False, hand: bool = False) -> tuple:
+                   first: bool, quiet: bool = False, hand: bool = False) -> tuple:
         """One batch of a split order (PRM_SHIP_EACH_PACKAGE): the packages that left since the last (``new``) into her
         deal (``deals.add_packages``; ``first``: the deal goes to 已寄出 the console's way) and one shipping notice for
         them that waits for a person (``parcels.notice_text``: its waybills, how many hats and which when ``parcels.hats``
         knows, how many are still to come; the last says everything is out), aimed where the bot's shipping notice goes
-        (``_aim``: her group with PRM_LOGISTICS_GROUP).  Not the ones a person typed in already (``typed``: told the
-        console's way); ``quiet`` (聚水潭 said 已签收 before anything of it was told): their waybills only, no notice (as a
-        whole order signed for at first sight); ``moved`` (told already under another waybill: one ERP order): kept
-        so.  ``(state, error)``: the order's state now (``parcels.next_state``), or None and why nothing could go in
-        (tried again next round)."""
-        bills = {s["waybill"] for s in typed}
-        mine = [s for s in new if s["waybill"] not in bills]
-        batch = int(st.get("batches") or 0) + (1 if new else 0)
+        (``_aim``: her group with PRM_LOGISTICS_GROUP).  A package whose waybill her deal holds already is told already
+        (a person typed it, the console's notice; or it went in before a stop): never in again, never a second notice
+        (review 2026-12-01 #2, #3), and the deal is 已寄出 already.  ``quiet`` (聚水潭 said 已签收 before anything of it was
+        told): their waybills only, no notice (as a whole order signed for at first sight).  ``moved`` (``(ship, old)``: a
+        waybill 聚水潭 changed under one ERP order, review #8): the new one goes into the deal; a notice of the old one
+        still waiting is drafted again with the new number (``deals.swap_package``), one sent already is a note for a
+        person (``parcels.swapped_note``).  ``(state, error)``: the order's state now (``parcels.next_state``), or None
+        and why nothing could go in (tried again next round)."""
+        on_deal = {s["waybill"] for s in self._store.shipments(deal["id"])}
+        mine = [s for s in new if s["waybill"] not in on_deal]
+        first = first and len(mine) == len(new)
+        # (a package a person told in this batch counts as a batch of its own: what is told now comes after it)
+        batch = int(st.get("batches") or 0) + (1 if new else 0) + (1 if mine and len(mine) < len(new) else 0)
         last = each["rest"] == 0
         said = parcels.hats(each, st, new)
         rows, packet_id = [], None
+        note = {"source": "jst", "order": number, **({"hand": True} if hand else {}), deals.PACKAGE: batch}
         if mine:
             pairs = [(s["carrier"] or "快递", s["waybill"]) for s in mine]
             text = None if quiet else parcels.notice_text(batch, last, pairs, said if len(mine) == len(new) else None)
-            note = {"source": "jst", "order": number, **({"hand": True} if hand else {}), deals.PACKAGE: batch}
             try:
                 rows, packet_id = deals.add_packages(self._store, deal["id"], pairs, text, now=now, first=first,
                                                      note=note, batch=batch, last=last)
@@ -10371,32 +10408,53 @@ class PrmService:
                 logger.warning("PRM: sample order %s: batch %d of its packages could not go into deal %d (%s)", number,
                                batch, deal["id"], e)
                 return None, str(e)
+        swapped, again = [], []
+        for ship, old in moved:
+            out = deals.swap_package(self._store, deal["id"], number, old, ship["carrier"] or "快递", ship["waybill"],
+                                     now=now, note=note)
+            if out.get("row"):
+                rows.append(out["row"])
+            if out.get("packet"):
+                again.append(out["packet"])
+            elif out.get("sent"):
+                swapped.append({"old": old, "new": ship["waybill"], "carrier": ship["carrier"] or "快递"})
         told = parcels.next_state(st, new, moved, rows=[r["id"] for r in rows], sent=said["sent"],
-                                  clean=said["clean"], done=last, now=now)
-        if packet_id is not None:
-            self._aim(self._store.packet(int(packet_id)))   # (老板拉的群, PRM_LOGISTICS_GROUP: where the notice goes)
-        if new:
-            logger.info("PRM: sample order %s: batch %d (%d package(s)%s) into deal %d%s", number, batch, len(new),
-                        ", the last" if last else "", deal["id"],
-                        f"; shipping notice #{packet_id} waits for a person" if packet_id else "; no notice")
+                                  clean=said["clean"], done=last, now=now, swapped=swapped)
+        told["batches"] = batch if new else told["batches"]
+        for one in ([packet_id] if packet_id is not None else []) + again:
+            self._aim(self._store.packet(int(one)))    # (老板拉的群, PRM_LOGISTICS_GROUP: where the notice goes)
+        if new or moved:
+            logger.info("PRM: sample order %s: batch %d (%d package(s)%s%s) into deal %d%s", number, batch, len(new),
+                        ", the last" if last else "", f", {len(moved)} waybill(s) changed" if moved else "",
+                        deal["id"], f"; shipping notice #{packet_id} waits for a person" if packet_id else "; no notice")
         self._wake.set()
         return told, ""
 
-    def _each_unsigned(self, number: str, each: dict, applied: dict, now: float) -> list:
-        """What the deal says of an order 聚水潭 calls 已签收 that is not yet for the deal (``parcels.signed_ok``): a package
-        still in the warehouse is the split note's (PRM_SAMPLE_WAYBILL_DAYS); every package out but hats not signed for,
-        PRM_SAMPLE_SIGN_DAYS after the last batch left: a look at the logistics, or a person marks it."""
-        st = parcels.state(applied.get(parcels.STATE))
-        if each["rest"] > 0 or not st.get("at") or now - float(st["at"]) < self._sign_days * 86400:
-            return []
-        left = parcels.unsigned(each)
-        return [f"聚水潭寄样单 {number} 显示已签收，可最后一批发出 {int((now - float(st['at'])) // 86400)} 天了"
-                + (f"还有 {left} 顶没签收" if left else "还没全部签收")
-                + "：请查一下物流；她都收到了就在合作单上标已签收"]
+    def _each_bills(self, deal_id: int, but: str = "") -> set:
+        """PRM_SHIP_EACH_PACKAGE: the waybills the deal's orders told package by package (``parcels.state``: the bot's own
+        and ours made by hand), but ``but``'s: another order's later packages are not this order's (review 2026-12-01: a
+        加寄 order, a second hand-made one, a reply naming an earlier batch's waybill).  Empty when none was told so."""
+        out: set = set()
+        for row in self._store.sample_orders(deal_id=deal_id):
+            if row["order_no"] != but:
+                out.update(parcels.state((row.get("applied") or {}).get(parcels.STATE)).get("bills") or [])
+        for row in self._store.hand_samples(limit=500):
+            if row.get("deal_id") == deal_id and row["order_no"] != but:
+                out.update(parcels.state(row.get("parcels")).get("bills") or [])
+        return out
 
-    def _sample_shipment_of(self, deal_id: int, made: float) -> Optional[dict]:
-        """The deal's newest shipment since the order was made (one of an earlier order is not this one's)."""
-        return next((s for s in self._store.shipments(deal_id) if float(s["created_at"]) >= made - 1), None)
+    def _each_known(self, packet: dict) -> list:
+        """A reply the model wrote under the kind shipping_notice may name any waybill an order of the deal told package
+        by package (review 2026-12-01: 「第一个包裹到哪了」); the bot's own notices: none more ([])."""
+        if deals.own_notice(packet) or not packet.get("deal_id"):
+            return []
+        return sorted(self._each_bills(int(packet["deal_id"])))
+
+    def _sample_shipment_of(self, deal_id: int, made: float, skip=()) -> Optional[dict]:
+        """The deal's newest shipment since the order was made (one of an earlier order is not this one's; ``skip``: the
+        waybills another order told package by package, PRM_SHIP_EACH_PACKAGE)."""
+        return next((s for s in self._store.shipments(deal_id)
+                     if float(s["created_at"]) >= made - 1 and s["waybill"] not in skip), None)
 
     def _sample_shipment(self, deal: dict, number: str, ships: list, *, signed: bool) -> Optional[dict]:
         """The order's waybill into the deal the console's way (``deal_action`` ``shipment``, actor system): the
@@ -11701,7 +11759,8 @@ class PrmService:
         elif pii.unknown_tokens(final, tokens):
             problem = "草稿里有对不上的占位符（号码可能已按规定清除）"
         elif packet["kind"] == "shipping_notice" and not gates.waybill_ok(final, self._waybill(packet),
-                                                                          _allowed_waybills(packet),
+                                                                          _allowed_waybills(packet)
+                                                                          + self._each_known(packet),
                                                                           own=deals.own_notice(packet)):
             problem = "发货通知里的单号和系统记录对不上"
         # The text as PRM_REPLY_PARTS messages (``reply_parts``), each noted before it goes, a typing pause apart; a part

@@ -1420,7 +1420,7 @@ class PrmStore:
 
     def supersede(self, deal_id: int, now: Optional[float] = None, keep: Optional[int] = None,
                   system_kind: Optional[str] = None, lane: Optional[str] = None,
-                  chat_id: Optional[str] = None) -> int:
+                  chat_id: Optional[str] = None, spare=()) -> int:
         """Pending drafts of this deal (but ``keep``) are out of date: ``superseded``; returns how many.
         The Mac's drafts (they answer the creator), or with ``system_kind`` the system's own drafts of
         that kind (a shipping notice is not out of date because the creator wrote).  ``lane``: only the
@@ -1428,10 +1428,15 @@ class PrmStore:
         ``LANE_BUYIN`` (the 百应 private-message drafts, ``BUYIN_TOOL``) or ``LANE_REPLY`` (the WeChat
         replies: neither of those): a reply, a 专属佣金 step and a 百应 draft never put each other out of
         date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own).  An approved draft waiting for its
-        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent."""
+        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent.  ``spare``: these packets
+        stay (PRM_SHIP_EACH_PACKAGE: another package's waiting notice, ``deals._other_batches``)."""
         now = time.time() if now is None else now
         which = "job_id IS NOT NULL" if system_kind is None else "job_id IS NULL AND kind = ?"
         args: list = []
+        spare = [int(p) for p in spare or ()]
+        if spare:
+            which += f" AND id NOT IN ({', '.join('?' * len(spare))})"
+            args += spare
         if system_kind is None and lane is not None:
             if lane == LANE_SYSTEM:
                 which += " AND meta LIKE '%\"lane\": \"system\"%'"

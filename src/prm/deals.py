@@ -23,7 +23,7 @@ import re
 from typing import Optional
 
 from . import gates
-from .store import APPROVED, COPILOT, HUMAN, MODES, PENDING, SHIPMENT_STATES, STAGES, PrmStore
+from .store import APPROVED, COPILOT, HUMAN, MODES, PENDING, SENDING, SENT, SHIPMENT_STATES, STAGES, SUPERSEDED, PrmStore
 
 _WAYBILL = re.compile(r"^[A-Za-z0-9-]{6,30}$")
 # Stages before the sample arrived: going back to one means it has not been delivered (8.2 waits).
@@ -151,7 +151,8 @@ def add_shipment(store: PrmStore, deal_id, carrier: str, waybill: str, *, now: f
         return shipment, None
     packet_id = _notice_packet(store, deal, carrier, waybill, more, notice_text(carrier, waybill, more),
                                review=review, note=note, shipment=shipment, now=now)
-    store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice")   # an earlier waybill's
+    store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice",   # an earlier waybill's
+                    spare=_other_batches(store, deal["id"], [waybill, *(w for _, w in more)]))
     return shipment, packet_id
 
 
@@ -225,8 +226,73 @@ def add_packages(store: PrmStore, deal_id, ships, text: Optional[str], *, now: f
                 "系统自动填上、按模板生成这一批的发货通知，要人看过再发"),
         meta={PACKAGE: {"order": order, "batch": batch, "last": bool(last)}})
     if first:
-        store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice")   # an earlier order's
+        store.supersede(deal["id"], now, keep=packet_id, system_kind="shipping_notice",   # an earlier order's
+                        spare=_other_batches(store, deal["id"], [w for _, w in pairs]))
     return rows, packet_id
+
+
+def _package_bills(meta: dict) -> list:
+    """A shipping notice's ``(carrier, waybill)`` pairs: its own and its other packages' (``more_waybills``)."""
+    pairs = [(str(meta.get("carrier") or "快递"), str(meta.get("waybill") or ""))]
+    pairs += [(str(m.get("carrier") or "快递"), str(m.get("waybill") or "")) for m in meta.get("more_waybills") or []
+              if isinstance(m, dict)]
+    return [(c, w) for c, w in pairs if w]
+
+
+def _other_batches(store: PrmStore, deal_id: int, waybills) -> list:
+    """The waiting batch notices (``meta.package``) of a split order that name none of ``waybills``: a newer waybill
+    put on the deal (a person typed one, a whole order filled) never puts them out of date (review 2026-12-01 #5: the
+    first package's notice was superseded when a person typed the second's; nothing she is owed may vanish).  None
+    without the switch's notices (as before)."""
+    named = set(waybills)
+    return [p["id"] for p in store.deal_packets(deal_id, statuses=(PENDING,))
+            if p.get("kind") == "shipping_notice" and p.get("job_id") is None
+            and isinstance((p.get("meta") or {}).get(PACKAGE), dict)
+            and not named & {w for _, w in _package_bills(p["meta"])}]
+
+
+def swap_package(store: PrmStore, deal_id, order: str, old: str, carrier: str, new: str, *, now: float,
+                 note: Optional[dict] = None) -> dict:
+    """分包的单号一包一包告诉达人 (review 2026-12-01 #8): 聚水潭 changed a told package's waybill under the same ERP order
+    (``old`` → ``new``).  The new one goes into the deal (a shipment of its own and an event, the stage as it is; once);
+    the order's batch notice naming ``old`` that still waits is out of date and drafted again with the new number (the
+    same batch and words otherwise, waiting for a person: ``packet``); one that went out or is going (approved,
+    sending, sent) answers ``sent``: a note for a person, nothing goes to her by itself.  ``{"row", "packet",
+    "sent"}``."""
+    deal = _deal(store, deal_id)
+    out: dict = {"row": None, "packet": None, "sent": False}
+    if not _WAYBILL.match(str(new or "")):
+        return out
+    held = {s["waybill"]: s for s in store.shipments(deal["id"])}
+    if new not in held:
+        out["row"] = held[new] = store.add_shipment(deal["id"], carrier, new, now)
+        store.add_event(deal["id"], deal["party_id"], "shipment",
+                        {"carrier": carrier, "waybill": new, **(note or {}), "replaces": old}, actor="system", now=now)
+    if not old:
+        return out
+    for packet in store.deal_packets(deal["id"]):
+        meta = packet.get("meta") or {}
+        if (packet.get("kind") != "shipping_notice" or packet.get("job_id") is not None
+                or not isinstance(meta.get(PACKAGE), dict) or meta[PACKAGE].get("order") != order):
+            continue
+        bills = _package_bills(meta)
+        if old not in [w for _, w in bills]:
+            continue
+        if packet["status"] in (APPROVED, SENDING, SENT):
+            out["sent"] = True
+            continue
+        if packet["status"] != PENDING or not store.move(packet["id"], (PENDING,), SUPERSEDED, decided_at=now):
+            continue
+        before = next(c for c, w in bills if w == old)
+        pairs = [(carrier, new) if w == old else (c, w) for c, w in bills]
+        text = str(packet["text"]).replace(f"{before} {old}", f"{carrier} {new}").replace(old, new)
+        out["packet"] = _notice_packet(
+            store, store.deal(deal["id"]) or deal, pairs[0][0], pairs[0][1], pairs[1:], text, review=True, note=note,
+            shipment=held.get(pairs[0][1]) or {"id": meta.get("shipment_id")}, now=now,
+            reason=str(packet.get("reason") or ""), meta={PACKAGE: meta[PACKAGE]})
+        out["sent"] = False
+        break
+    return out
 
 
 def package_waybill(store: PrmStore, packet: dict) -> str:

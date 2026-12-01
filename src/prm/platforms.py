@@ -4237,6 +4237,8 @@ _HAT_WORDS = ("贝雷帽", "药盒帽", "渔夫帽", "棒球帽", "鸭舌帽", "
               "马术帽", "骑士帽", "前进帽", "平顶帽", "包头帽", "画家帽", "冷帽", "海军帽", "套头帽", "扁帽", "雪地帽",
               "南瓜帽", "蓓蕾帽", "钟形帽", "巴拿马帽", "飞行帽", "小礼帽", "宽檐帽", "大檐帽", "皮草帽")
 _BRAND_HEAD = re.compile(r"^[\s]*[A-Za-z0-9]+[\s]*")              # a title's leading brand in Latin letters
+# ... the hat types alone (PRM_SHIP_EACH_PACKAGE: a hat in a notice to her is its type and colour, src/prm/parcels.py)
+HAT_WORDS = tuple(w for w in _HAT_WORDS if w.endswith("帽"))
 
 
 def coupon_window(now: float) -> tuple:
@@ -5887,6 +5889,7 @@ MAX_MINE_ORDERS = 100       # of ours one answer gives at most
 SAMPLE_PLATFORMS = ("DY", "XHS", "KS", "WXSPH")               # 聚水潭's platforms of a creator
 SAMPLE_NICK_CHARS = 40      # a creator's nickname as the bot keeps it
 MAX_SAMPLE_SHIPS = 5        # waybills kept of one order
+MAX_SAMPLE_SHIPS_EACH = 12  # ... when the job asks for the items (PRM_SHIP_EACH_PACKAGE: every package is told; more: ``ships_cut``)
 SAMPLE_PACKAGES_MAX = 50    # packages (ERP orders) of one order counted at most (an order has 50 SKUs at most)
 SAMPLE_REASON_CHARS = 200
 # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01): only when the bot's job asks (``meta.items``), an order's
@@ -5894,7 +5897,7 @@ SAMPLE_REASON_CHARS = 200
 # waybill's ERP orders (``erp``): which hats a package holds is told by the items that turned sent since the last
 # notice, a waybill that changes under one ERP order is the same package.  Never asked: the answer as before.
 SAMPLE_ITEMS_MAX = 50
-SAMPLE_ITEM_CHARS = 40
+SAMPLE_ITEM_CHARS = 40      # (2026-12-01 review: never shown to her; the bot names a hat by a type word and its colour)
 SAMPLE_ITEM_COUNT_MAX = 999
 SAMPLE_ERPS_MAX = 10
 _ERP_NO = re.compile(r"^[0-9A-Za-z_-]{1,40}$")
@@ -5989,16 +5992,18 @@ def sample_info(row, items: bool = False) -> Optional[dict]:
     packages = min(len(bills), SAMPLE_PACKAGES_MAX)
     unshipped = min(bills.count(""), SAMPLE_PACKAGES_MAX)
     labelled = sum(1 for b in bills if b and by_bill[b]["sent_at"] is None)
+    keep = MAX_SAMPLE_SHIPS_EACH if items else MAX_SAMPLE_SHIPS
     if items:
         for ship in ships:
             ship["erp"] = erps.get(ship["waybill"], [])[:SAMPLE_ERPS_MAX]
     out = {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
-           "ships": ships[:MAX_SAMPLE_SHIPS], "packages": packages, "unshipped": unshipped,
+           "ships": ships[:keep], "packages": packages, "unshipped": unshipped,
            "labelled": min(labelled, packages - unshipped), "sent_at": jst_time(row.get("sendTime")),
            "signed_at": jst_time(row.get("signTime")),
            "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
     if items:
         out["items"] = sample_items(row)
+        out["ships_cut"] = max(0, len(ships) - keep)   # (waybills left out of the answer: the deal says so)
     return out
 
 
@@ -6293,12 +6298,17 @@ def check_sample_result(value, asked=None) -> dict:
             packages = unshipped = labelled = None     # an old worker (or nonsense): the order goes by its waybills
         elif not (_is_count(labelled) and unshipped + labelled <= packages):
             labelled = None                            # (a worker from before 2026-11-28: ``sample_split`` counts)
-        out = {"status": status if _SAMPLE_STATUS.match(status) else "", "ships": ships[:MAX_SAMPLE_SHIPS],
+        each = "items" in info                         # (PRM_SHIP_EACH_PACKAGE's answer: up to MAX_SAMPLE_SHIPS_EACH)
+        out = {"status": status if _SAMPLE_STATUS.match(status) else "",
+               "ships": ships[:MAX_SAMPLE_SHIPS_EACH if each else MAX_SAMPLE_SHIPS],
                "packages": packages, "unshipped": unshipped, "labelled": labelled,
                "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
                "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
-        if "items" in info:                            # (PRM_SHIP_EACH_PACKAGE: the job asked; None: not all listed)
+        if each:                                       # (PRM_SHIP_EACH_PACKAGE: the job asked; None: not all listed)
             out["items"] = checked_items(info["items"])
+            cut = info.get("ships_cut")
+            out["ships_cut"] = cut + max(0, len(ships) - MAX_SAMPLE_SHIPS_EACH) if _is_count(cut) else max(
+                0, len(ships) - MAX_SAMPLE_SHIPS_EACH)
         return out
 
     def stop(value) -> Optional[dict]:
