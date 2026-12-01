@@ -32,10 +32,13 @@ import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
+from ..edge import profile_links
+
 logger = logging.getLogger(__name__)
 
 RECORD_APPMSG = "19"            # the appmsg <type> of a forwarded 聊天记录
 NESTED = "17"                   # an item that is a 聊天记录 itself
+LINK_ITEM = "5"                 # an item that is a link (a creator's profile link: ``_profile``)
 RECORD_ITEMS = 50               # the items kept of one record (the first ones)
 RECORD_XML_MAX = 400_000        # a longer <recorditem> is not parsed (its <des> preview is read)
 TITLE_CHARS = 60
@@ -83,10 +86,25 @@ def _text(node: Optional[ET.Element], path: str) -> str:
     return str(node.findtext(path, default="") or "").strip()
 
 
+def _profile(item: ET.Element) -> Optional[dict]:
+    """A link item that is a creator's profile link of 小红书 or 抖音 (src/edge/profile_links.py ``classify``: by its
+    address in ``<link>`` or ``<weburlitem>``; its title ``<datatitle>``, else ``<weburlitem><title>``): the platform,
+    the title, a 小红书 user id; None for any other item.  The address itself goes nowhere."""
+    if str(item.get("datatype") or "").strip() != LINK_ITEM:
+        return None
+    url = _text(item, "link") or _text(item, "weburlitem/link") or _text(item, "weburlitem/url")
+    title = _text(item, "datatitle") or _text(item, "weburlitem/title")
+    return profile_links.classify(url, _clean(title, profile_links.TITLE_CHARS))
+
+
 def _item_words(item: ET.Element) -> str:
     """What one forwarded message says: a text's words; 「[图片]」, 「[链接] 标题」, 「[文件：名字]」 …; 「[消息]」 for a
-    message with nothing to tell."""
+    message with nothing to tell.  A creator's profile link (``_profile``): 「[链接：小红书主页「<标题>」]」, never its
+    address."""
     kind = str(item.get("datatype") or "").strip()
+    profile = _profile(item)
+    if profile is not None:
+        return profile_links.line(profile)
     desc = _clean(_text(item, "datadesc"), ITEM_CHARS)
     title = _clean(_text(item, "datatitle"), ITEM_CHARS)
     if kind == "1":
@@ -177,11 +195,21 @@ def _log_once(appmsg: ET.Element, said: str) -> None:
     logger.info("A forwarded 聊天记录 could not be read whole (%s): %s", _shape(appmsg), said)
 
 
+def _parsed_item(node: ET.Element) -> dict:
+    """One item of ``parse``: ``{"name", "text", "ids"}``, and ``"profile"`` (``_profile``: platform, title, a 小红书 user
+    id) only for a creator's profile link: every other item as before."""
+    item = {"name": _clean(_text(node, "sourcename"), NAME_CHARS), "text": _item_words(node), "ids": _ids(node)}
+    profile = _profile(node)
+    if profile is not None:
+        item["profile"] = profile
+    return item
+
+
 def parse(appmsg: Optional[ET.Element]) -> Optional[dict]:
     """A forwarded 聊天记录's contents from its ``<appmsg>`` (of type RECORD_APPMSG): ``{"title", "count", "items":
     [{"name", "text", "ids"}], "partial"}`` (``count``: how many messages it holds, ``items`` the first RECORD_ITEMS;
-    ``partial``: only the ``<des>`` preview was readable).  None for another appmsg, or a record with nothing readable.
-    Never raises."""
+    ``partial``: only the ``<des>`` preview was readable; an item that is a creator's profile link also has
+    ``profile``).  None for another appmsg, or a record with nothing readable.  Never raises."""
     try:
         if appmsg is None or _text(appmsg, "type") != RECORD_APPMSG:
             return None
@@ -190,8 +218,7 @@ def parse(appmsg: Optional[ET.Element]) -> Optional[dict]:
         if info is not None:
             data = info.find("datalist")
             nodes = [n for n in (list(data) if data is not None else []) if n.tag == "dataitem"]
-            items = [{"name": _clean(_text(n, "sourcename"), NAME_CHARS), "text": _item_words(n), "ids": _ids(n)}
-                     for n in nodes[:RECORD_ITEMS]]
+            items = [_parsed_item(n) for n in nodes[:RECORD_ITEMS]]
             try:
                 count = int(str(data.get("count") or "").strip()) if data is not None else 0
             except ValueError:
@@ -423,4 +450,58 @@ def picture_item(appmsg: Optional[ET.Element], place: str) -> Optional[dict]:
         return _picture_ids(node, dataids)
     except Exception:
         logger.debug("A picture of a forwarded 聊天记录 could not be read", exc_info=True)
+        return None
+
+
+CONTEXT_VALUES_MAX = 60              # ``record_context``'s ``ids``: at most this many values …
+CONTEXT_VALUE_CHARS = 400            # … each at most this long (record_pictures only hashes them, never tells one)
+
+
+def _leaves(node: Optional[ET.Element], prefix: str, out: dict, skip=frozenset()) -> None:
+    """``out[prefix + tag]`` (``prefix + "@" + attribute``) = the value of each attribute and childless child of
+    ``node`` written with a value (the first of a tag), at most CONTEXT_VALUES_MAX in ``out``."""
+    if node is None:
+        return
+    pairs = [("@" + str(name), value) for name, value in node.attrib.items()]
+    pairs += [(str(child.tag or ""), child.text) for child in node if not len(child) and child.tag not in skip]
+    for name, value in pairs:
+        value = str(value or "").strip()
+        if value and name and prefix + name not in out and len(out) < CONTEXT_VALUES_MAX:
+            out[prefix + name] = value[:CONTEXT_VALUE_CHARS]
+
+
+def record_context(appmsg: Optional[ET.Element], place: str) -> Optional[dict]:
+    """读聊天 (2026-11-26, src/wechat/record_pictures.py's layout facts and rule): the level of a forwarded 聊天记录 that
+    the picture at ``place`` (``picture_item``'s) is in::
+
+        {"pictures": [picture_item's answer of each picture item of that level, in order],
+         "index": this picture's place among them (0-based),
+         "positions": each picture's place among that level's dataitems (0-based), "items": how many dataitems it has,
+         "ids": {"appmsg.<tag>" | "rec.<tag>" | "holder.<tag>": value}}
+
+    ``ids``: the record's own values, for record_pictures to test whether a folder's name is derived from one (only
+    hashed there, never told): the appmsg's (its ``<recorditem>`` and ``<des>`` aside), the level's ``<recordinfo>``'s
+    (its ``<datalist>`` aside) and, a record deep, the item holding that level's (``holder``).  Counted as
+    ``picture_item`` counts; None where it gives None.  Never raises."""
+    try:
+        place = str(place or "").strip()
+        if picture_item(appmsg, place) is None:
+            return None
+        info = _recordinfo(appmsg)
+        ids: dict = {}
+        _leaves(appmsg, "appmsg.", ids, skip=frozenset({"recorditem", "des"}))
+        holder = None
+        steps = [int(step) for step in place.split(".")]
+        for number in steps[:-1]:
+            holder = _dataitems(info)[number - 1]
+            info = _nested_info(holder)
+        _leaves(info, "rec.", ids, skip=frozenset({"datalist"}))
+        _leaves(holder, "holder.", ids, skip=UNTOLD_TAGS)
+        nodes = _dataitems(info)[:WHOLE_ITEMS]
+        dataids = _all_dataids(_recordinfo(appmsg))
+        positions = [n for n, node in enumerate(nodes) if str(node.get("datatype") or "").strip() == PICTURE]
+        return {"pictures": [_picture_ids(nodes[n], dataids) for n in positions],
+                "index": positions.index(steps[-1] - 1), "positions": positions, "items": len(nodes), "ids": ids}
+    except Exception:
+        logger.debug("The level of a picture of a forwarded 聊天记录 could not be read", exc_info=True)
         return None

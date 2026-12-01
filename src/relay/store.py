@@ -277,6 +277,48 @@ class RelayStore:
             self._conn.commit()
             return True
 
+    def _pending_with(self, chat_id: str, kind: str, part: str):
+        """(under the lock) The newest job of ``kind`` in this chat no worker has taken yet whose text has ``part``."""
+        rows = self._conn.execute(
+            "SELECT id, text, ready_at FROM relay_jobs WHERE chat_id = ? AND kind = ? AND status = 'pending'"
+            " ORDER BY id DESC", (chat_id, kind),
+        ).fetchall()
+        return next((row for row in rows if part and part in (row["text"] or "")), None)
+
+    def hold_pending(self, chat_id: str, kind: str, part: str, until: float) -> Optional[int]:
+        """This chat's newest job of ``kind`` no worker has taken yet whose text has ``part`` is handed out no sooner than
+        ``until`` (its ``ready_at`` only ever later here); its id, None when there is no such job (a worker took it).
+        src/prm's 卡片上的运单号: a courier card's job waits while the card's picture is not on this PC yet."""
+        with self._tx():
+            row = self._pending_with(chat_id, kind, part)
+            if row is None:
+                return None
+            if row["ready_at"] is None or float(row["ready_at"]) < float(until):
+                self._conn.execute("UPDATE relay_jobs SET ready_at = ? WHERE id = ? AND status = 'pending'",
+                                   (float(until), row["id"]))
+                self._conn.commit()
+            return int(row["id"])
+
+    def edit_pending_text(self, chat_id: str, kind: str, old: str, new: str,
+                          ready_at: Optional[float] = None) -> Optional[int]:
+        """In this chat's newest job of ``kind`` no worker has taken yet whose text has ``old``, the first ``old``
+        becomes ``new``, and it is handed out from ``ready_at`` on (when given); its id, None when there is no such job
+        (a worker took it first).  One step under the lock.  src/prm's 卡片上的运单号: the card's line once its picture
+        came and its waybill was read off it."""
+        with self._tx():
+            row = self._pending_with(chat_id, kind, old)
+            if row is None:
+                return None
+            text = (row["text"] or "").replace(old, new, 1)
+            if ready_at is None:
+                self._conn.execute("UPDATE relay_jobs SET text = ? WHERE id = ? AND status = 'pending'",
+                                   (text, row["id"]))
+            else:
+                self._conn.execute("UPDATE relay_jobs SET text = ?, ready_at = ? WHERE id = ? AND status = 'pending'",
+                                   (text, float(ready_at), row["id"]))
+            self._conn.commit()
+            return int(row["id"])
+
     def get(self, job_id: int) -> Optional[dict]:
         with self._tx():
             row = self._conn.execute("SELECT * FROM relay_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -566,6 +608,16 @@ class RelayStore:
         only a summary stays, not the creators' words as they wrote them).  True when the job is there."""
         with self._tx():
             cur = self._conn.execute("UPDATE relay_jobs SET result_text = ? WHERE id = ?", (str(text), job_id))
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def replace_meta(self, job_id: int, meta: dict) -> bool:
+        """Put ``meta`` in place of an ended job's (the PRM's 「做事」 jobs: once the answer is handled, the lines of a
+        creator the bot sent the worker are not kept here, only a summary; ``replace_result`` for the answer).  A job
+        still queued or running keeps its own (its worker needs it).  True when one was written."""
+        with self._tx():
+            cur = self._conn.execute("UPDATE relay_jobs SET meta = ? WHERE id = ? AND status NOT IN ('pending', 'running')",
+                                     (json.dumps(meta if isinstance(meta, dict) else {}, ensure_ascii=False), job_id))
             self._conn.commit()
             return cur.rowcount == 1
 

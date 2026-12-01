@@ -392,6 +392,13 @@ class BotConfig:
     # draft only as one holding line); holding replies inside it say prm_night_holding_text.
     prm_night_auto_hours: str = ""
     prm_night_holding_text: str = "收到～您说的我都记下啦，明早第一时间回复您哈～"
+    # 不发托底回复 (2026-11-29, the user: 自动模式下机器人两次发了一模一样的托底回复，「遇到不懂的就直接发信息给我」):
+    # "on": a draft the model flagged (needs_attention) never goes out by itself, in the 下班时段 and 自动模式 too (no
+    # holding line of the model's: gates.night_reason ``holding``), and no holding reply 「稍等」 is sent at all
+    # (prm_holding_min's, the night's and 自动模式's words alike): it waits in 待审批 (PRM_WECHAT_REVIEW tells the admin).
+    # The draft jobs say so (``meta.night.flagged_wait``: the Mac writes the full reply, not one holding line).  "off"
+    # (the default): as before.
+    prm_no_holding: str = "off"
     # A delivered deal's receiving details (address, phone and ID numbers) are cleared
     # everywhere this many days after delivery (8.2).
     prm_retention_days: int = 90
@@ -412,6 +419,14 @@ class BotConfig:
     prm_sample_sync_min: int = 60
     prm_sample_waybill_days: int = 3
     prm_sample_sign_days: int = 10
+    # 分包的单号一包一包告诉达人 (src/prm/parcels.py, 2026-12-01, the owner: 「分包的单号一包一包告诉达人」): "on": an order the
+    # warehouse sends in several packages is told one batch at a time as its packages really leave (a waybill and a
+    # send time): the first makes the deal 已寄出, each batch one shipping notice (waits for a person) with its waybills,
+    # how many hats and which when 聚水潭's items tell it, how many are still to come; the last says everything is out.
+    # 聚水潭's 已签收 counts for the deal (已签收, 专属佣金, 签收后问一句) only once every package left and every hat is
+    # signed for.  The sync's job asks the Mac for the items (``meta.items``).  "off" (the default): the notice waits
+    # for every package, as before (2026-11-06, 「等发货单全了再说」).
+    prm_ship_each_package: str = "off"
     # 签收后问一句 (2026-11-07, the user: 「可以加」): an order the sync above sees signed for in 聚水潭 (the bot's own, or one
     # of ours made by hand whose waybill went into her deal) and she has not said she got it: one draft job asks her how
     # the samples suit her (kb 场景 D2, 「聚水潭显示签收」), only inside PRM_SIGNED_HELLO_HOURS by this PC's clock (a
@@ -419,6 +434,16 @@ class BotConfig:
     # night window or 自动模式 the night's rules judge it, like a reply draft's.  "off" (the default): nothing of it.
     prm_signed_hello: str = "off"
     prm_signed_hello_hours: str = "10:00-20:00"
+    # 到样跟进名单 (src/prm/followup_daily.py, 2026-12-01, the owner 2026-11-28: 「每天早上在微信里给你到样跟进名单（没说收到、
+    # 没开播），附起草好的话」): "on": once a day at PRM_FOLLOWUP_DAILY_AT (this PC's clock, 05:00-11:59; a bot off then: once
+    # when it comes up that morning, never after noon) the admin's own chat gets one list, built from the bot's own store
+    # (no model, no platform): the creators whose samples were signed for (or went out 5 days ago with no signed state)
+    # and who went quiet (没说收到 / 收到了没下文 / 快到 45 天 / 到 45 天: the return), at most 8, each with a fixed line;
+    # 「跟进 1 3」 sends those lines through the normal send path, 「跟进 2 改 <你的话>」 the admin's own words, 「跟进 2
+    # 不用」 lists her no more for those samples.  Nothing goes to a creator by itself.  Not on the Mac's edge side; only
+    # with an admin's own chat.  "off" (the default): nothing of it.
+    prm_followup_daily: str = "off"
+    prm_followup_daily_at: str = "09:30"
     # 直播手卡 (2026-11-09, the user: the bot makes the cards itself, a person still looks first): every WeChat draft job
     # tells the Mac it may make cards when she asks for them (``meta.handcards_ok``; the Mac's handcards.json and the
     # skill live-handcard make them, src/prm/handcards.py), and each deal has 「做手卡」.  A draft with cards always waits
@@ -448,6 +473,13 @@ class BotConfig:
     # look at them and its hat index matches them (src/prm/record_files.py).  Windows only.  "off" (the default):
     # nothing of it, the jobs as before.
     prm_record_pictures: str = "off"
+    # 卡片上的运单号 (2026-11-27, PRM_CARD_WAYBILL): the line of a link or mini program card a creator shares (a courier's:
+    # 「您的好友分享了一条快递信息」) says its waybills, 「[小程序·顺丰速运+] …（卡片上的运单号：SF…）」: out of the card's XML, else
+    # read off the card's own picture on this PC (Windows.Media.Ocr; only a file proven to be that message's), with the
+    # words read 「（卡片上的字：…）」 masked like 图里的字; WeChat's useless fallback address is left out; the Mac's rule says
+    # never to ask her for the waybill again, and it goes into jst.return_order (src/prm/card_waybill.py).  Windows only.
+    # "off" (the default): nothing of it, the jobs as before.
+    prm_card_waybill: str = "off"
     # The 抖音百应 private messages (精选联盟私信) of the creators invited by 邀约带货: asked of the Mac once this many
     # minutes (0 = off, the default; the Mac's `dy buyin im-inbox`, read-only, is still to be written: until then the
     # console says it cannot be read).  A registered creator's new lines become a 百应 draft in 待审批 that an operator
@@ -577,6 +609,11 @@ class BotConfig:
     # her latest line in private, or none: as before.  Decided when the message is made.  "off" (the default): her private
     # chat when she has one, else the group, as before.
     prm_reach_last_spoke: str = "off"
+    # 物流消息发在她的群里 (PrmService._reaching ``logistics``, 2026-11-29, the user: 「物流消息这些提醒也直接发在群里面，不要发到
+    # 私信去」): "on": the shipping notice (发货通知) and 签收后问一句 go to a linked group she is still in (one the bot
+    # drafts in, at most prm_boss_group_max members; the one her side last spoke in, else the newest), even when she
+    # has a private chat with us; no such group: as before.  "off" (the default): as before.
+    prm_logistics_group: str = "off"
     # 群里的话都先审 (PrmService._hand_hold, 2026-11-13; the user: 「群里的消息都经过审批再发…私信依旧可以自动回复」): "on":
     # nothing goes into a group chat by itself: every draft for a group (a 老板拉的群, one linked by hand or by the scan,
     # confirmed or not, her own line's or her side's, and what the bot starts itself there: a shipping notice, a 专属佣金
@@ -609,6 +646,16 @@ class BotConfig:
     # Only his forwarded records are read (the read-only reader of 读聊天), never his other words.  "off" (the default):
     # as before.
     prm_boss_premise: str = "off"
+    # 老板私聊交代的事 (src/prm/boss_dm.py, 2026-11-25; the boss hands a creator over in his PRIVATE chat with this account:
+    # a forwarded 聊天记录 / pictures, then one line 「照图给她建寄样单」, and only afterwards makes the group): "on": his
+    # private chat is read (the read-only reader of 读聊天, nothing marked read, never routed); a text line of his with
+    # material of his (15 minutes before to 5 after) is an ask: one ack in his chat (prm_boss_dm_ack), her creator found
+    # (or registered) by the platform account the material names, one draft job whose draft always waits for a person
+    # and whose reply goes to HIM; what cannot be a task is one line in the admin's chat.  Once its sample order is
+    # verified her side is owed one 「寄样已安排」 notice in her group (always reviewed).  "off" (the default): as before.
+    prm_boss_dm: str = "off"
+    # ... the line said in his chat at once (at most 30 characters; "" none)
+    prm_boss_dm_ack: str = "好的老板"
     # 群里亲手回话不转人工接管 (PrmService._own_line, 2026-11-17; the user: 「把群的副驾驶一直打开吧，下班了我是管不了群聊
     # 消息的，有时候我顺手回复他变成人工驾驶我还不知道」): "on": a line an operator types by hand in a group the bot drafts
     # in (a 老板拉的群 it took over, one linked by hand or by the scan) never takes her deal over (no 人工接管, a takeover
@@ -625,6 +672,67 @@ class BotConfig:
     # held back, private chats are untouched.  0 (the default) = off: the 8 s of before.  0-300; a value under 8 is the
     # 8 s of before too.
     prm_group_settle_sec: int = 0
+    # 人工接管期间她说话时提醒管理员 (src/prm/takeover_tell.py, 2026-11-24; production data: 14 of 53 deals were in 人工接管
+    # after a hand-typed reply, one creator's four lines sat there unseen): "on": while her deal is in 人工接管 and she (or
+    # her side in a group, when PRM_GROUP_HER_SIDE counts them) writes, the admin's own chat gets one line for that deal
+    # (how many lines, when the latest; never her words), once per takeover; and when the takeover runs out by the clock
+    # while lines of hers from it are unanswered, one draft job of them (its draft always waits for a person: she may have been left unanswered on purpose).  Not on the
+    # Mac's edge side; the line only with an admin's own chat.  "off" (the default): nothing of it.
+    prm_takeover_tell: str = "off"
+    # 老板在群里 @ 我们没人管时提醒管理员 (src/prm/boss_at_tell.py, 2026-11-25; a real case 2026-11-24: the boss @-mentioned
+    # this account twice in a group the bot had not linked yet, nothing came of it, nobody was told): "on": a boss's @ of
+    # this account in any group whose lines reach the PRM service, read on time, is looked at prm_boss_at_tell_min
+    # minutes later (2-120, default 10); nothing said there by us since (the bot's ack alone is none), no draft of it
+    # waiting for a person or sent: one line in the admin's own chat (the group, when, his first words, why as far as the
+    # bot knows).  Whatever PRM_BOSS_ASKS says.  Not on the Mac's edge side; only with an admin's own chat.  "off" (the
+    # default): nothing of it.
+    prm_boss_at_tell: str = "off"
+    prm_boss_at_tell_min: int = 10
+    # 说了「稍等」以后没下文时提醒管理员 (src/prm/owed_tell.py, 2026-11-25; the operator: with automatic replies on, does
+    # the bot say 「稍等」 and then nothing follows?  A real case of that day: the bot's ack went out in a group, its draft
+    # (a promise to check with the boss) waited for a person, nothing knew we had promised to come back): "on": a line
+    # of ours that promises to come back (the bot's holding reply or ack whatever it says, a sent draft or a line typed
+    # by hand whose words promise: words only) with no real answer there prm_owed_tell_min minutes later
+    # (5-240, default 20):
+    # one line in the admin's own chat (who, since when, our words, hers, what draft waits for the admin);
+    # prm_owed_tell_again_min minutes later (0 = never, else 30-720; default 120) still open: one shorter line, then
+    # silence.  Not on the Mac's edge side; only with an admin's own chat; nothing ever to a creator or a boss.  "off"
+    # (the default): nothing of it.
+    prm_owed_tell: str = "off"
+    prm_owed_tell_min: int = 20
+    prm_owed_tell_again_min: int = 120
+    # ... and its quiet hours (this PC's clock, HH:MM-HH:MM, may pass midnight): a line due inside them is held and goes
+    # when they end (the first and the second alike).  "" = never held.  Not the 下班时段 (PRM_NIGHT_AUTO_HOURS: creators
+    # go live in the evening).
+    prm_owed_tell_quiet: str = "23:00-08:00"
+    # 达人的平台号自己找 (src/prm/account_find.py, 2026-11-26; measured: 156 drafts and not one platform action, 13 of the
+    # 16 creators holding samples linked to no account): "on": a creator the bot drafts for whose 小红书号 / 抖音号 it does
+    # not know is looked up in 聚水潭's 达人广场 by the name she goes by (the worker's `jst find`, no model; one name at
+    # most once a week), only exact nickname matches kept, and the admin's own chat asked ONE question (「是这个号 N」 /
+    # 「不是这个号 N」); nothing found: her next draft asks her once.  An account she types in a chat is kept (not
+    # verified) and looked up the same way.  Not on the Mac's edge side; only with an admin's own chat; nothing ever sent
+    # to a creator or a group.  "off" (the default): nothing of it.
+    prm_account_find: str = "off"
+    # 「做事」这一段 (src/prm/tasks.py, 2026-11-26; measured on four weeks of production: 156 drafts, zero platform
+    # actions, a person did all 56 real jobs by hand after the bot's 「好的稍等~」): "shadow": a narrow DeepSeek judgement
+    # (the worker's ``task_spot``) spots a request of hers that we must do in the back office; a sample order's is
+    # prepared to a previewed 聚水潭 order or one exact question (the worker's ``task_prepare``: steps in code, DeepSeek
+    # only for one-shot judgements); every notice goes to the admin's own chat only, its first line 「（试运行）」, no
+    # draft enters 待审批 and nothing is ever executed: for a trial week against what people do by hand.  "on": the
+    # prepared order is a draft waiting for 「执行 N」, the gaps are 「任务 T」 questions, the drafting answer may carry
+    # ``task``.  "off" (the default): nothing of it exists at run time.  Phase 1: sample orders only (other kinds are
+    # counted, not prepared).  Windows copilot only, never on the Mac's edge side; without PRM_DRAFT_CONTEXT on (the photo
+    # gate and its 「对过图」) it stays off and the log says why once.
+    prm_tasks: str = "off"
+    # 「做事」：管理员说大白话改任务 (src/prm/task_words.py, 2026-12-01; the owner: 「在微信里说话就能改」): "on" while PRM_TASKS is
+    # shadow / on: the admin quotes a 「任务 T」 notice, or the 「#N 草稿」 notice of an order a task prepared, and writes
+    # what is wrong in his own words (or types 「任务 T <words>」); words no fixed answer takes go to ONE worker job
+    # (``task_words``): DeepSeek translates them into operations of a fixed vocabulary (picture N is these codes / this
+    # candidate, its colour, add, remove, courier, prepare again, give up), the worker checks each against the catalogue
+    # and the task, the bot answers 「任务 T 我理解为：…」 and changes nothing until he quotes that line with 「确认」; the
+    # changes then go through the fixed answers' own path.  Ten minutes, another answer, a new preparation: out of date.
+    # "off" (the default): such words get the help line as before.
+    prm_task_words: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
     # group the bot drafts in that WeChat gives no name waits up to this many hours for the name (kept in prm.db: a
@@ -862,6 +970,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_SAMPLE_SIGN_DAYS must be between 1 and 60, got {kwargs.get('prm_sample_sign_days')}")
     if kwargs.get("prm_signed_hello", "off") not in ("off", "on"):
         errors.append(f"PRM_SIGNED_HELLO must be off or on, got {kwargs.get('prm_signed_hello')}")
+    if kwargs.get("prm_ship_each_package", "off") not in ("off", "on"):
+        errors.append(f"PRM_SHIP_EACH_PACKAGE must be off or on, got {kwargs.get('prm_ship_each_package')}")
     if kwargs.get("prm_handcards", "off") not in ("off", "on"):
         errors.append(f"PRM_HANDCARDS must be off or on, got {kwargs.get('prm_handcards')}")
     if kwargs.get("prm_draft_context", "off") not in ("off", "on"):
@@ -872,6 +982,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_PICTURE_TEXT must be off or on, got {kwargs.get('prm_picture_text')}")
     if kwargs.get("prm_record_pictures", "off") not in ("off", "on"):
         errors.append(f"PRM_RECORD_PICTURES must be off or on, got {kwargs.get('prm_record_pictures')}")
+    if kwargs.get("prm_card_waybill", "off") not in ("off", "on"):
+        errors.append(f"PRM_CARD_WAYBILL must be off or on, got {kwargs.get('prm_card_waybill')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
     if hello_hours:                                    # (empty: the default, 10:00-20:00)
         from src.prm.gates import night_window
@@ -880,6 +992,14 @@ def _validate_config(kwargs: dict) -> None:
             night_window(hello_hours)
         except ValueError:
             errors.append(f"PRM_SIGNED_HELLO_HOURS must be HH:MM-HH:MM (like 10:00-20:00), got {hello_hours}")
+    if kwargs.get("prm_followup_daily", "off") not in ("off", "on"):
+        errors.append(f"PRM_FOLLOWUP_DAILY must be off or on, got {kwargs.get('prm_followup_daily')}")
+    daily_at = str(kwargs.get("prm_followup_daily_at", "09:30") or "").strip()
+    if daily_at:                                       # (empty: the default, 09:30)
+        hm = re.fullmatch(r"(\d{1,2}):(\d{2})", daily_at)
+        if not hm or int(hm.group(2)) > 59 or not (5 * 60 <= int(hm.group(1)) * 60 + int(hm.group(2)) < 12 * 60):
+            errors.append("PRM_FOLLOWUP_DAILY_AT must be HH:MM between 05:00 and 11:59 (the list goes in the morning), "
+                          f"got {daily_at}")
     buyin_min = int(kwargs.get("prm_buyin_sync_min", 0))
     if not (buyin_min == 0 or 5 <= buyin_min <= 1440):
         errors.append(f"PRM_BUYIN_SYNC_MIN must be 0 (off) or between 5 and 1440, got {kwargs.get('prm_buyin_sync_min')}")
@@ -966,6 +1086,10 @@ def _validate_config(kwargs: dict) -> None:
         errors.append("PRM_GROUP_OURS: each name must be 1-20 characters with a letter, a digit or a Chinese character")
     if kwargs.get("prm_reach_last_spoke", "off") not in ("off", "on"):
         errors.append(f"PRM_REACH_LAST_SPOKE must be off or on, got {kwargs.get('prm_reach_last_spoke')}")
+    if kwargs.get("prm_logistics_group", "off") not in ("off", "on"):
+        errors.append(f"PRM_LOGISTICS_GROUP must be off or on, got {kwargs.get('prm_logistics_group')}")
+    if kwargs.get("prm_no_holding", "off") not in ("off", "on"):
+        errors.append(f"PRM_NO_HOLDING must be off or on, got {kwargs.get('prm_no_holding')}")
     if kwargs.get("prm_groups_review", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUPS_REVIEW must be off or on, got {kwargs.get('prm_groups_review')}")
     if kwargs.get("prm_auto_mode_groups", "off") not in ("off", "on"):
@@ -977,8 +1101,41 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_BOSS_ASK_ACK must be at most 30 characters (empty: none), got {len(boss_ack)}")
     if kwargs.get("prm_boss_premise", "off") not in ("off", "on"):
         errors.append(f"PRM_BOSS_PREMISE must be off or on, got {kwargs.get('prm_boss_premise')}")
+    if kwargs.get("prm_boss_dm", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_DM must be off or on, got {kwargs.get('prm_boss_dm')}")
+    dm_ack = " ".join(str(kwargs.get("prm_boss_dm_ack", "好的老板") or "").split())
+    if len(dm_ack) > 30:
+        errors.append(f"PRM_BOSS_DM_ACK must be at most 30 characters (empty: none), got {len(dm_ack)}")
     if kwargs.get("prm_group_keep_copilot", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_KEEP_COPILOT must be off or on, got {kwargs.get('prm_group_keep_copilot')}")
+    if kwargs.get("prm_takeover_tell", "off") not in ("off", "on"):
+        errors.append(f"PRM_TAKEOVER_TELL must be off or on, got {kwargs.get('prm_takeover_tell')}")
+    if kwargs.get("prm_boss_at_tell", "off") not in ("off", "on"):
+        errors.append(f"PRM_BOSS_AT_TELL must be off or on, got {kwargs.get('prm_boss_at_tell')}")
+    if not (2 <= int(kwargs.get("prm_boss_at_tell_min", 10)) <= 120):
+        errors.append(f"PRM_BOSS_AT_TELL_MIN must be between 2 and 120 minutes, got {kwargs.get('prm_boss_at_tell_min')}")
+    if kwargs.get("prm_owed_tell", "off") not in ("off", "on"):
+        errors.append(f"PRM_OWED_TELL must be off or on, got {kwargs.get('prm_owed_tell')}")
+    if not (5 <= int(kwargs.get("prm_owed_tell_min", 20)) <= 240):
+        errors.append(f"PRM_OWED_TELL_MIN must be between 5 and 240 minutes, got {kwargs.get('prm_owed_tell_min')}")
+    again = int(kwargs.get("prm_owed_tell_again_min", 120))
+    if again != 0 and not (30 <= again <= 720):
+        errors.append(f"PRM_OWED_TELL_AGAIN_MIN must be 0 (no second line) or between 30 and 720 minutes, got {again}")
+    quiet = str(kwargs.get("prm_owed_tell_quiet", "23:00-08:00") or "").strip()
+    if quiet:                                          # (empty: never held)
+        from src.prm.gates import night_window
+
+        try:
+            night_window(quiet)
+        except ValueError:
+            errors.append("PRM_OWED_TELL_QUIET must be HH:MM-HH:MM (like 23:00-08:00, may pass midnight; empty = "
+                          f"never held), got {quiet}")
+    if kwargs.get("prm_account_find", "off") not in ("off", "on"):
+        errors.append(f"PRM_ACCOUNT_FIND must be off or on, got {kwargs.get('prm_account_find')}")
+    if kwargs.get("prm_tasks", "off") not in ("off", "shadow", "on"):
+        errors.append(f"PRM_TASKS must be off, shadow or on, got {kwargs.get('prm_tasks')}")
+    if kwargs.get("prm_task_words", "off") not in ("off", "on"):
+        errors.append(f"PRM_TASK_WORDS must be off or on, got {kwargs.get('prm_task_words')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")
@@ -1040,6 +1197,12 @@ def _validate_config(kwargs: dict) -> None:
     if errors:
         msg = "配置值无效:\n" + "\n".join(f"  - {err}" for err in errors)
         raise RuntimeError(msg)
+
+
+def _parse_tasks(raw: str) -> str:
+    """PRM_TASKS: off / shadow / on (the usual yes / no spellings of on and off; anything else is left for validation)."""
+    value = str(raw or "").strip().lower()
+    return "shadow" if value == "shadow" else _parse_switch(value)
 
 
 def _parse_switch(raw: str) -> str:
@@ -1157,13 +1320,17 @@ def load_config() -> BotConfig:
         "prm_sample_sync_min": int(os.getenv("PRM_SAMPLE_SYNC_MIN", "60")),
         "prm_sample_waybill_days": int(os.getenv("PRM_SAMPLE_WAYBILL_DAYS", "3")),
         "prm_sample_sign_days": int(os.getenv("PRM_SAMPLE_SIGN_DAYS", "10")),
+        "prm_ship_each_package": _parse_switch(os.getenv("PRM_SHIP_EACH_PACKAGE", "off")),
         "prm_signed_hello": _parse_switch(os.getenv("PRM_SIGNED_HELLO", "off")),
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
+        "prm_followup_daily": _parse_switch(os.getenv("PRM_FOLLOWUP_DAILY", "off")),
+        "prm_followup_daily_at": os.getenv("PRM_FOLLOWUP_DAILY_AT", "").strip() or "09:30",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
         "prm_draft_context": _parse_switch(os.getenv("PRM_DRAFT_CONTEXT", "off")),
         "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
         "prm_picture_text": _parse_switch(os.getenv("PRM_PICTURE_TEXT", "off")),
         "prm_record_pictures": _parse_switch(os.getenv("PRM_RECORD_PICTURES", "off")),
+        "prm_card_waybill": _parse_switch(os.getenv("PRM_CARD_WAYBILL", "off")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
         "prm_sample_site_auto": _parse_switch(os.getenv("PRM_SAMPLE_SITE_AUTO", "off")),
@@ -1191,13 +1358,27 @@ def load_config() -> BotConfig:
         "prm_groups_auto_all": _parse_switch(os.getenv("PRM_GROUPS_AUTO_ALL", "off")),
         "prm_group_her_side": _parse_switch(os.getenv("PRM_GROUP_HER_SIDE", "off")),
         "prm_reach_last_spoke": _parse_switch(os.getenv("PRM_REACH_LAST_SPOKE", "off")),
+        "prm_logistics_group": _parse_switch(os.getenv("PRM_LOGISTICS_GROUP", "off")),
+        "prm_no_holding": _parse_switch(os.getenv("PRM_NO_HOLDING", "off")),
         "prm_groups_review": _parse_switch(os.getenv("PRM_GROUPS_REVIEW", "off")),
         "prm_auto_mode_groups": _parse_switch(os.getenv("PRM_AUTO_MODE_GROUPS", "off")),
         "prm_boss_asks": _parse_switch(os.getenv("PRM_BOSS_ASKS", "off")),
         "prm_boss_ask_ack": " ".join(os.getenv("PRM_BOSS_ASK_ACK", "好的稍等").split()),
         "prm_boss_premise": _parse_switch(os.getenv("PRM_BOSS_PREMISE", "off")),
+        "prm_boss_dm": _parse_switch(os.getenv("PRM_BOSS_DM", "off")),
+        "prm_boss_dm_ack": " ".join(os.getenv("PRM_BOSS_DM_ACK", "好的老板").split()),
         "prm_group_keep_copilot": _parse_switch(os.getenv("PRM_GROUP_KEEP_COPILOT", "off")),
         "prm_group_settle_sec": int(os.getenv("PRM_GROUP_SETTLE_SEC", "0")),
+        "prm_takeover_tell": _parse_switch(os.getenv("PRM_TAKEOVER_TELL", "off")),
+        "prm_boss_at_tell": _parse_switch(os.getenv("PRM_BOSS_AT_TELL", "off")),
+        "prm_boss_at_tell_min": int(os.getenv("PRM_BOSS_AT_TELL_MIN", "10")),
+        "prm_owed_tell": _parse_switch(os.getenv("PRM_OWED_TELL", "off")),
+        "prm_owed_tell_min": int(os.getenv("PRM_OWED_TELL_MIN", "20")),
+        "prm_owed_tell_again_min": int(os.getenv("PRM_OWED_TELL_AGAIN_MIN", "120")),
+        "prm_owed_tell_quiet": os.getenv("PRM_OWED_TELL_QUIET", "23:00-08:00").strip(),   # (set empty: never held)
+        "prm_account_find": _parse_switch(os.getenv("PRM_ACCOUNT_FIND", "off")),
+        "prm_tasks": _parse_tasks(os.getenv("PRM_TASKS", "off")),
+        "prm_task_words": _parse_switch(os.getenv("PRM_TASK_WORDS", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),

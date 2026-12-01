@@ -31,7 +31,13 @@ export function usePrm(intervalMs = 5000) {
   return { data, err, reload: load }
 }
 
-export const decide = (id, action, text) => post('/api/prm/packets', text === undefined ? { id, action } : { id, action, text })
+// ``version``: the content the card showed (/api/prm's ``version`` of the draft, 2026-12-01): a decision for another one is
+// refused (``code`` version_changed: a 「做事」 order prepared again keeps its number), the card reloads
+export const decide = (id, action, text, version) => post('/api/prm/packets', {
+  id, action, ...(text === undefined ? {} : { text }), ...(version === undefined ? {} : { version }),
+})
+/** The draft's content changed after its card was shown (``decide``'s refusal): its dialogs close, the page reloads. */
+export const versionChanged = (e) => e?.data?.code === 'version_changed'
 
 // Platform actions (src/prm/platforms.py): the Mac's preview verdict and an execution's outcome.
 export const VERDICT_TAGS = {
@@ -40,7 +46,7 @@ export const VERDICT_TAGS = {
 }
 export const outcomeTag = (outcome) => (outcome === 'VERIFIED_SUCCESS' ? 'ok' : 'need')
 /** 批准并执行 (text: the reply as edited; undefined = as drafted). */
-export const executePlatform = (id, text) => decide(id, 'execute', text)
+export const executePlatform = (id, text, version) => decide(id, 'execute', text, version)
 export const repreview = (id) => decide(id, 'repreview')
 // 抖音百应私信的草稿（PRM_BUYIN_SYNC_MIN）：机器人发不了，运营复制以后自己到百应里发。
 /** The reply with the full numbers (text: as edited; undefined = as drafted); every copy is written down. */

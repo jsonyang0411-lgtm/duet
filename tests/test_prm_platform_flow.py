@@ -644,12 +644,34 @@ def test_the_reply_is_checked_before_the_platform_is_touched(bot, text, why):
     assert bot.prm.store.packet(packet["id"])["status"] == "pending" and len(bot.relay.store.list_jobs()) == 1
 
 
-def test_an_empty_reply_is_refused_except_for_a_commission(bot):
+def test_an_empty_reply_is_refused_except_for_a_commission_and_a_sample_order(bot):
     channel = drafted(bot, block(CHANNEL), reply="链接：{链接}")
     out = bot.prm.decide(channel["id"], "execute", "")
     assert not out["ok"] and "回复是空的" in out["error"]
     commission = drafted(bot, reply="")              # several products: only the last one says something
     assert bot.prm.decide(commission["id"], "execute", "")["ok"]
+    # (2026-11-28, the user: 「批准并执行」 with the reply emptied makes the order and sends her nothing: the next test)
+    assert platforms.reply_problems("", platforms.check_action(SAMPLE)) == []
+
+
+def test_a_sample_order_approved_with_an_empty_reply_is_made_and_nothing_goes_to_her(bot, clock):
+    """「改了再执行」 with every word taken out (2026-11-28): the order runs as any; verified, the draft is sent at once with
+    nothing in it (NOTHING_SENT): no message, nothing for the sender thread; its result is recorded and the chain goes
+    on as after any verified order (PRM_COMMISSION_AFTER=created: her 专属佣金's draft is asked for)."""
+    from src.prm.service import platform_state
+    bot.prm._commission_after = "created"
+    packet = ordered(bot, clock, reply="寄样单建好啦，单号 {寄样单号}～")
+    job = approve(bot, packet, "  ")
+    assert bot.prm.store.packet(packet["id"])["final_text"] == ""
+    mac_runs(bot, job, record(sample_order_no=JST_ORDER))
+    done = bot.prm.store.packet(packet["id"])
+    assert (done["status"], done["outcome"], done["final_text"]) == ("sent", "nothing_sent", "")
+    assert platform_state(done) == "verified" and done["platform"]["execution"]["outcome"] == "VERIFIED_SUCCESS"
+    assert bot.prm.send_approved() == 0 and bot.texts == []
+    [ev] = [e for e in bot.prm.store.events(packet["deal_id"], limit=20) if e["kind"] == "platform_result"]
+    assert ev["detail"]["quiet"] is True and ev["detail"]["sample_order_no"] == JST_ORDER
+    step = bot.worker_takes()
+    assert JST_ORDER in step["meta"]["system_note"] and "dy.designated_commission" in step["meta"]["system_note"]
 
 
 def test_nothing_runs_when_the_reply_could_not_go_out(clock, tmp_path):

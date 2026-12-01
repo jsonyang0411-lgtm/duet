@@ -45,7 +45,8 @@
 ``friend_add_attempts``  every add_friend call made for a record (who, with which number kind, what came of it): the
                     audit, the day's count and the gap between two adds; no number in it
 ``creator_links``   who a registered creator is on 抖音 (her 抖音号, as an operator confirmed it): ``_creator_ids``
-                    reads it
+                    reads it; also on 小红书 (``platform`` xhs) and from 达人的平台号自己找 (PRM_ACCOUNT_FIND: source
+                    account_find, ``confirmed_by`` admin, the UID 聚水潭 gave)
 ``boss_groups``     老板拉的群 (PRM_BOSS_GROUPS, src/prm/boss_groups.py): each group a boss of PRM_GROUP_WITH made with us
                     that the scan found (not in prm_meta's ``boss_groups_baseline``): when found and its oldest line
                     (``made_at``), where it stands (``state``: pending / waiting / linked / ignored / gone), her party
@@ -90,6 +91,8 @@ the action, the Mac's preview, the execution; src/prm/platforms.py) is always re
 ``pending`` -> ``executing`` (an operator said 批准并执行; the Mac runs the platform CLI
 with --execute, once) -> ``approved`` (read back VERIFIED_SUCCESS: the reply, with the
 link filled in, goes out) | ``failed`` (anything less: nothing is sent to the creator).
+A sample order whose reply is empty (2026-11-28) goes ``executing`` -> ``sent`` (outcome ``nothing_sent``) once it is
+verified: nothing is sent to her, and nothing waits for the sender.
 """
 
 from __future__ import annotations
@@ -106,6 +109,9 @@ from typing import Callable, Optional
 PENDING, APPROVED, SENDING, SENT, FAILED = "pending", "approved", "sending", "sent", "failed"
 DROPPED, SUPERSEDED, NO_REPLY = "dropped", "superseded", "no_reply"
 EXECUTING = "executing"      # a platform action an operator approved, running on the Mac
+# ``outcome`` of a sample order verified on the platform whose reply was empty (2026-11-28: 「批准并执行」 with no words):
+# ``sent`` at once, nothing went to WeChat (PrmService ``_platform_finished``)
+NOTHING_SENT = "nothing_sent"
 PACKET_STATES = (PENDING, APPROVED, SENDING, SENT, FAILED, DROPPED, SUPERSEDED, NO_REPLY, EXECUTING)
 LANE_SYSTEM, LANE_REPLY = "system", "reply"   # supersede(lane=): the bot's next steps, the replies
 LANE_BUYIN = "buyin"         # supersede(lane=): the 抖音百应 private-message drafts (never a WeChat reply's lane)
@@ -396,6 +402,7 @@ CREATE TABLE IF NOT EXISTS creator_links (
     source TEXT NOT NULL,
     add_id INTEGER,
     created_at REAL NOT NULL,
+    confirmed_by TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (party_id, platform, account)
 );
 CREATE TABLE IF NOT EXISTS boss_groups (
@@ -468,6 +475,34 @@ CREATE TABLE IF NOT EXISTS photo_confirmations (
     at REAL NOT NULL,
     PRIMARY KEY (deal_id, code)
 );
+-- 「做事」这一段 (PRM_TASKS, 2026-11-26, src/prm/tasks.py): one thing a creator (her side, a boss) asked us to do in the
+-- back office, which lives longer than a draft: its lines (``lines``: what was said, masked), what the worker made of
+-- them (``fields``, ``account``, ``items``), what is missing (``gaps``: ``[{"name", "who", "asked_at"}]``), the draft it
+-- prepared (``packet_id``).  At most one live task a deal and kind (``Tasks.open``).  Made even with the switch off
+-- (the migration adds a table), never a row then.
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INTEGER NOT NULL,
+    party_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    opened_by TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    opened_at REAL NOT NULL,
+    window_from REAL NOT NULL,
+    lines TEXT NOT NULL DEFAULT '[]',
+    fields TEXT NOT NULL DEFAULT '{}',
+    account TEXT NOT NULL DEFAULT '{}',
+    items TEXT NOT NULL DEFAULT '[]',
+    gaps TEXT NOT NULL DEFAULT '[]',
+    packet_id INTEGER,
+    notice_at REAL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    closed_at REAL,
+    close_why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tasks_deal ON tasks(deal_id, state);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -506,6 +541,9 @@ _ADDED_COLUMNS = (
     ("deals", "premise", "TEXT NOT NULL DEFAULT '{}'"),
     # 老板拉的群, second review 2026-10-31 (F4): WeChat's line that we were added (the scan's confidence rule)
     ("boss_groups", "joined_at", "REAL"),
+    # 达人的平台号自己找 (PRM_ACCOUNT_FIND, 2026-11-26, src/prm/account_find.py): who confirmed a link ("admin": 「是这个号
+    # N」; "" for the links of before, an operator's in the console or 加百应达人微信's)
+    ("creator_links", "confirmed_by", "TEXT NOT NULL DEFAULT ''"),
     # 接手任何合作群 (2026-11-09, src/prm/group_link.py): a group an operator linked by hand
     ("boss_groups", "manual", "INTEGER NOT NULL DEFAULT 0"),
     # 群自己接上 (2026-11-11, review #2): when a person confirmed a group the scan linked by itself (a draft there sent by
@@ -532,6 +570,9 @@ _ADDED_COLUMNS = (
     ("wechat_reviews", "hats", "TEXT NOT NULL DEFAULT ''"),
     # ... and which new preview the admin was told is taking long (its ``preview_key``: told once, PREVIEW_WAIT_SEC)
     ("wechat_reviews", "waited", "TEXT NOT NULL DEFAULT ''"),
+    # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): what was told of a hand-made order
+    # split into packages (its batches: the waybills and ERP orders told, the items' sent counts then); "{}" when none
+    ("hand_samples", "parcels", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 # What the creators wrote, or our side's own words, waiting for the next draft job.
@@ -1046,7 +1087,7 @@ class PrmStore:
             rows = self._conn.execute(
                 "SELECT * FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?)"
                 " AND (decided_at IS NOT NULL OR (status = ? AND sent_at IS NOT NULL))"
-                " AND tool != ? ORDER BY COALESCE(sent_at, decided_at) DESC, id DESC LIMIT ?",
+                " AND tool != ? AND route != 'boss_dm' ORDER BY COALESCE(sent_at, decided_at) DESC, id DESC LIMIT ?",
                 (deal_id, SENT, DROPPED, FAILED, FAILED, BUYIN_TOOL, int(limit)),
             ).fetchall()
         return [packet_view(dict(r)) for r in rows]
@@ -1054,11 +1095,15 @@ class PrmStore:
     def has_answer(self, deal_id: int) -> bool:
         """Has the creator had a real line from us in WeChat: a draft that went out (or is going out, or waits on
         its platform action), or a line an operator typed by hand?  The bot's own holding replies (稍等, events
-        only) and a 百应 private-message draft (sent there by hand) are no answer (「写开场白」, 2026-11-02)."""
+        only) and a 百应 private-message draft (sent there by hand) are no answer (「写开场白」, 2026-11-02); nor a sample
+        order approved with its reply emptied (made, or being made, she was told nothing: NOTHING_SENT, 2026-12-01)."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?) AND tool != ? LIMIT 1",
-                (deal_id, SENT, SENDING, EXECUTING, BUYIN_TOOL),
+                "SELECT 1 FROM action_packets WHERE deal_id = ? AND status IN (?, ?, ?) AND tool != ?"
+                " AND route != 'boss_dm' AND outcome != ?"
+                " AND NOT (status = ? AND tool = 'jst.sample_order' AND final_text = '' AND attachments = '[]')"
+                " LIMIT 1",
+                (deal_id, SENT, SENDING, EXECUTING, BUYIN_TOOL, NOTHING_SENT, EXECUTING),
             ).fetchone() or self._conn.execute(
                 "SELECT 1 FROM deal_events WHERE deal_id = ? AND kind = 'operator_message' LIMIT 1", (deal_id,),
             ).fetchone()
@@ -1257,6 +1302,23 @@ class PrmStore:
             self._conn.commit()
             return new
 
+    def refill_packet(self, packet_id: int, states: tuple, *, text: str, intent: str, platform: dict, meta: dict,
+                      needs_attention: bool, reason: str) -> bool:
+        """A draft still in one of ``states`` takes another content in one step under the lock, its number kept: its
+        words, intent, platform JSON, meta, 要注意 (「做事」, 2026-12-01: a task's order prepared again is the same draft,
+        told again on its number); an edited reply kept for it (``final_text``, ``edited``: written for the order it had)
+        cleared.  True when it changed."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE action_packets SET text = ?, intent = ?, platform = ?, meta = ?, needs_attention = ?, reason = ?,"
+                " final_text = NULL, edited = 0"
+                f" WHERE id = ? AND status IN ({', '.join('?' * len(states))})",
+                (str(text), str(intent), json.dumps(platform or {}, ensure_ascii=False),
+                 json.dumps(meta or {}, ensure_ascii=False), int(bool(needs_attention)), str(reason or ""),
+                 int(packet_id), *states))
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def reword_packet(self, packet_id: int, states: tuple, text: str, *, clear_final: bool = False) -> bool:
         """The draft's words (``text``) while it is in one of ``states``; ``clear_final``: its ``final_text`` and ``edited``
         cleared with them.  Only the target-change rule uses it (PrmService ``_retarget``: the words a person approved
@@ -1383,7 +1445,7 @@ class PrmStore:
 
     def supersede(self, deal_id: int, now: Optional[float] = None, keep: Optional[int] = None,
                   system_kind: Optional[str] = None, lane: Optional[str] = None,
-                  chat_id: Optional[str] = None) -> int:
+                  chat_id: Optional[str] = None, spare=()) -> int:
         """Pending drafts of this deal (but ``keep``) are out of date: ``superseded``; returns how many.
         The Mac's drafts (they answer the creator), or with ``system_kind`` the system's own drafts of
         that kind (a shipping notice is not out of date because the creator wrote).  ``lane``: only the
@@ -1391,10 +1453,15 @@ class PrmStore:
         ``LANE_BUYIN`` (the 百应 private-message drafts, ``BUYIN_TOOL``) or ``LANE_REPLY`` (the WeChat
         replies: neither of those): a reply, a 专属佣金 step and a 百应 draft never put each other out of
         date.  ``chat_id``: only the drafts of that chat (a 百应 conversation's own).  An approved draft waiting for its
-        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent."""
+        group's name (``NAME_WAIT``) is out of date as a pending one is: it was never sent.  ``spare``: these packets
+        stay (PRM_SHIP_EACH_PACKAGE: another package's waiting notice, ``deals._other_batches``)."""
         now = time.time() if now is None else now
         which = "job_id IS NOT NULL" if system_kind is None else "job_id IS NULL AND kind = ?"
         args: list = []
+        spare = [int(p) for p in spare or ()]
+        if spare:
+            which += f" AND id NOT IN ({', '.join('?' * len(spare))})"
+            args += spare
         if system_kind is None and lane is not None:
             if lane == LANE_SYSTEM:
                 which += " AND meta LIKE '%\"lane\": \"system\"%'"
@@ -1402,7 +1469,8 @@ class PrmStore:
                 which += " AND tool = ?"
                 args.append(BUYIN_TOOL)
             else:
-                which += " AND meta NOT LIKE '%\"lane\": \"system\"%' AND tool != ?"
+                # (a draft of a boss's private ask, route ``boss_dm``, PRM_BOSS_DM: never hers, never put out of date by her)
+                which += " AND meta NOT LIKE '%\"lane\": \"system\"%' AND tool != ? AND route != 'boss_dm'"
                 args.append(BUYIN_TOOL)
         if chat_id is not None:
             which += " AND chat_id = ?"
@@ -1426,7 +1494,7 @@ class PrmStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, status, reason FROM action_packets WHERE deal_id = ? AND job_id IS NOT NULL"
-                " AND tool != ? AND (status = ? OR (status = ? AND route IN ('auto', 'night', 'opening') AND tool = ?))",
+                " AND tool != ? AND route != 'boss_dm' AND (status = ? OR (status = ? AND route IN ('auto', 'night', 'opening') AND tool = ?))",
                 (deal_id, BUYIN_TOOL, PENDING, APPROVED, MESSAGE_TOOL),
             ).fetchall()
             held = 0
@@ -1745,10 +1813,12 @@ class PrmStore:
 
     def update_hand_sample(self, order_no: str, now: Optional[float] = None, **fields) -> None:
         allowed = {"status", "carrier", "waybill", "sent_at", "party_id", "deal_id", "state", "why", "nickname",
-                   "dismissed_at"}
+                   "dismissed_at", "parcels"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"not a hand sample field: {sorted(unknown)}")
+        if "parcels" in fields:                        # (PRM_SHIP_EACH_PACKAGE: kept as JSON)
+            fields["parcels"] = json.dumps(fields["parcels"] or {}, ensure_ascii=False)
         fields["updated_at"] = time.time() if now is None else now
         names = sorted(fields)
         with self._lock:
@@ -1785,6 +1855,94 @@ class PrmStore:
         """Forget the hand-made orders first seen before ``before`` (their lines go too); returns how many."""
         with self._lock:
             cur = self._conn.execute("DELETE FROM hand_samples WHERE created_at < ?", (before,))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 「做事」这一段 (PRM_TASKS, src/prm/tasks.py) ──────────────────────────
+
+    TASK_JSON = ("lines", "fields", "account", "items", "gaps")
+    TASK_FIELDS = ("state", "chat_id", "window_from", "lines", "fields", "account", "items", "gaps", "packet_id",
+                   "notice_at", "attempts", "closed_at", "close_why", "opened_by")
+
+    @classmethod
+    def _task_view(cls, row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        for key in cls.TASK_JSON:
+            try:
+                out[key] = json.loads(out.get(key) or ("[]" if key in ("lines", "items", "gaps") else "{}"))
+            except ValueError:
+                out[key] = [] if key in ("lines", "items", "gaps") else {}
+        return out
+
+    def add_task(self, *, deal_id: int, party_id: int, kind: str, opened_by: str, chat_id: str, window_from: float,
+                 lines: Optional[list] = None, now: Optional[float] = None) -> int:
+        """A new task (state ``open``); returns its id (the notices' 「任务 T」)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO tasks (deal_id, party_id, kind, state, opened_by, chat_id, opened_at, window_from, lines,"
+                " updated_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+                (int(deal_id), int(party_id), str(kind), str(opened_by), str(chat_id), now, float(window_from),
+                 json.dumps(lines or [], ensure_ascii=False), now))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def task(self, task_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+        return self._task_view(row)
+
+    def tasks(self, states: Optional[tuple] = None, deal_id: Optional[int] = None, kind: Optional[str] = None,
+              limit: int = 500) -> list[dict]:
+        """Tasks, the newest first: of these ``states``, of one deal, of one kind (each when given)."""
+        sql, where, args = "SELECT * FROM tasks", [], []
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if deal_id is not None:
+            where.append("deal_id = ?")
+            args.append(int(deal_id))
+        if kind is not None:
+            where.append("kind = ?")
+            args.append(str(kind))
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, int(limit))).fetchall()
+        return [self._task_view(r) for r in rows]
+
+    def task_of_packet(self, packet_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE packet_id = ? ORDER BY id DESC LIMIT 1",
+                                     (int(packet_id),)).fetchone()
+        return self._task_view(row)
+
+    def update_task(self, task_id: int, now: Optional[float] = None, **fields) -> Optional[dict]:
+        """Write some of a task's ``TASK_FIELDS`` (the JSON ones as Python values); returns the row."""
+        unknown = set(fields) - set(self.TASK_FIELDS)
+        if unknown:
+            raise ValueError(f"not a task field: {sorted(unknown)}")
+        now = time.time() if now is None else now
+        values = {k: (json.dumps(v, ensure_ascii=False) if k in self.TASK_JSON else v) for k, v in fields.items()}
+        values["updated_at"] = now
+        names = sorted(values)
+        with self._lock:
+            self._conn.execute(f"UPDATE tasks SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                               (*[values[n] for n in names], int(task_id)))
+            self._conn.commit()
+        return self.task(task_id)
+
+    def scrub_tasks(self, deal_id: int, now: Optional[float] = None) -> int:
+        """8.2 clean-up of a deal: its tasks keep their states, kinds and times; their lines, fields (the receiver),
+        account and items go.  Returns how many rows held something."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE tasks SET lines = '[]', fields = '{}', account = '{}', items = '[]', updated_at = ?"
+                " WHERE deal_id = ? AND (lines != '[]' OR fields != '{}' OR account != '{}' OR items != '[]')",
+                (now, int(deal_id)))
             self._conn.commit()
             return cur.rowcount
 
@@ -2171,16 +2329,16 @@ class PrmStore:
 
     def add_creator_link(self, party_id: int, account: str, *, platform: str = "dy", uid: str = "",
                          uid_source: str = "", nickname: str = "", source: str, add_id: Optional[int] = None,
-                         now: Optional[float] = None) -> bool:
-        """Who a registered creator is on 抖音 (an operator confirmed it); the first link of an account stays.  True
-        when it is new."""
+                         now: Optional[float] = None, confirmed_by: str = "") -> bool:
+        """Who a registered creator is on 抖音 / 小红书 (``platform`` dy / xhs; an operator or the admin confirmed it:
+        ``confirmed_by``); the first link of an account stays.  True when it is new."""
         now = time.time() if now is None else now
         with self._lock:
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO creator_links (party_id, platform, account, uid, uid_source, nickname, source,"
-                " add_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " add_id, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(party_id), platform, str(account), str(uid or ""), str(uid_source or ""), str(nickname or ""),
-                 str(source), add_id, now))
+                 str(source), add_id, now, str(confirmed_by or "")))
             self._conn.commit()
             return cur.rowcount == 1
 

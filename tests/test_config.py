@@ -998,6 +998,87 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_record_pictures": "maybe"})
         self.assertIn("PRM_RECORD_PICTURES must be off or on", str(ctx.exception))
 
+    def test_card_waybill_is_off_by_default_and_only_off_or_on(self):
+        """PRM_CARD_WAYBILL (卡片上的运单号), 2026-11-27: off by default, the usual yes / no spellings, anything else refused;
+        the Mac's edge side never has it on (src/prm/card_waybill.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.card_waybill import switch_on
+
+        self.assertEqual(BotConfig().prm_card_waybill, "off")
+        name = "PRM_CARD_WAYBILL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_card_waybill, want, env)
+        _validate_config({"prm_card_waybill": "on"})
+        _validate_config({"prm_card_waybill": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_card_waybill": "maybe"})
+        self.assertIn("PRM_CARD_WAYBILL must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(BotConfig(prm_card_waybill="on")))
+        self.assertFalse(switch_on(BotConfig(prm_card_waybill="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
+
+    def test_ship_each_package_is_off_by_default_and_only_off_or_on(self):
+        """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人), 2026-12-01: off by default, the usual yes / no spellings, anything
+        else refused (a config object without it is off: tests/test_prm_ship_each_package.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_ship_each_package, "off")
+        name = "PRM_SHIP_EACH_PACKAGE"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_ship_each_package, want, env)
+        _validate_config({"prm_ship_each_package": "on"})
+        _validate_config({"prm_ship_each_package": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_ship_each_package": "maybe"})
+        self.assertIn("PRM_SHIP_EACH_PACKAGE must be off or on", str(ctx.exception))
+
+    def test_task_words_is_off_by_default_and_takes_on_or_off_only(self):
+        """PRM_TASK_WORDS (「做事」：管理员说大白话改任务, 2026-12-01): off by default, the usual yes / no spellings, anything
+        else refused (only meaningful with PRM_TASKS shadow / on: tests/test_prm_task_words.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_task_words, "off")
+        for env, want in (({}, "off"), ({"PRM_TASK_WORDS": "on"}, "on"), ({"PRM_TASK_WORDS": "yes"}, "on"),
+                          ({"PRM_TASK_WORDS": "0"}, "off"), ({"PRM_TASK_WORDS": ""}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_task_words, want, env)
+        _validate_config({"prm_task_words": "on"})
+        _validate_config({"prm_task_words": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_task_words": "maybe"})
+        self.assertIn("PRM_TASK_WORDS must be off or on", str(ctx.exception))
+
+    def test_followup_daily_is_off_by_default_its_time_a_morning_one(self):
+        """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): off by default, the usual yes / no spellings, anything else
+        refused; PRM_FOLLOWUP_DAILY_AT 09:30 by default (empty too), HH:MM from 05:00 to 11:59 only (a config object
+        without them: off, 09:30: tests/test_prm_followup_daily.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        config = BotConfig()
+        self.assertEqual((config.prm_followup_daily, config.prm_followup_daily_at), ("off", "09:30"))
+        for env, want in (({}, ("off", "09:30")), ({"PRM_FOLLOWUP_DAILY": "on"}, ("on", "09:30")),
+                          ({"PRM_FOLLOWUP_DAILY": "yes", "PRM_FOLLOWUP_DAILY_AT": " 08:15 "}, ("on", "08:15")),
+                          ({"PRM_FOLLOWUP_DAILY": "0", "PRM_FOLLOWUP_DAILY_AT": ""}, ("off", "09:30"))):
+            with patch.dict(os.environ, env, clear=True):
+                loaded = load_config()
+                self.assertEqual((loaded.prm_followup_daily, loaded.prm_followup_daily_at), want, env)
+        for good in ({"prm_followup_daily": "on"}, {"prm_followup_daily": "off"}, {"prm_followup_daily_at": "05:00"},
+                     {"prm_followup_daily_at": "11:59"}, {"prm_followup_daily_at": "7:30"}, {"prm_followup_daily_at": ""}):
+            _validate_config(good)
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_followup_daily": "maybe"})
+        self.assertIn("PRM_FOLLOWUP_DAILY must be off or on", str(ctx.exception))
+        for bad in ("04:59", "12:00", "18:00", "09:60", "9", "09:30-10:00", "nine"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_followup_daily_at": bad})
+            self.assertIn("PRM_FOLLOWUP_DAILY_AT must be HH:MM between 05:00 and 11:59", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""
@@ -1014,6 +1095,133 @@ class BossGroupsConfigTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             _validate_config({"prm_group_keep_copilot": "maybe"})
         self.assertIn("PRM_GROUP_KEEP_COPILOT must be off or on", str(ctx.exception))
+
+    def test_takeover_tell_is_off_by_default_and_only_off_or_on(self):
+        """PRM_TAKEOVER_TELL (人工接管期间她说话时提醒管理员), 2026-11-24: off by default, the usual yes / no spellings, anything
+        else refused; never on the Mac's edge side (src/prm/takeover_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.takeover_tell import switch_on
+
+        self.assertEqual(BotConfig().prm_takeover_tell, "off")
+        name = "PRM_TAKEOVER_TELL"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_takeover_tell, want, env)
+        _validate_config({"prm_takeover_tell": "on"})
+        _validate_config({"prm_takeover_tell": "off"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_takeover_tell": "maybe"})
+        self.assertIn("PRM_TAKEOVER_TELL must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_takeover_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_takeover_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_takeover_tell="off")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
+    def test_boss_at_tell_is_off_by_default_and_its_minutes_2_to_120(self):
+        """PRM_BOSS_AT_TELL (老板在群里 @ 我们没人管时提醒管理员), 2026-11-25: off by default, the usual yes / no spellings,
+        anything else refused; PRM_BOSS_AT_TELL_MIN 10 by default, 2-120; never on the Mac's edge side
+        (src/prm/boss_at_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.boss_at_tell import minutes_of, switch_on
+
+        self.assertEqual((BotConfig().prm_boss_at_tell, BotConfig().prm_boss_at_tell_min), ("off", 10))
+        name = "PRM_BOSS_AT_TELL"
+        for env, want in (({}, ("off", 10)), ({name: "on"}, ("on", 10)), ({name: "yes", f"{name}_MIN": "5"}, ("on", 5)),
+                          ({name: "0"}, ("off", 10)), ({name: "OFF", f"{name}_MIN": "120"}, ("off", 120))):
+            with patch.dict(os.environ, env, clear=True):
+                config = load_config()
+                self.assertEqual((config.prm_boss_at_tell, config.prm_boss_at_tell_min), want, env)
+        _validate_config({"prm_boss_at_tell": "on", "prm_boss_at_tell_min": 2})
+        _validate_config({"prm_boss_at_tell": "off", "prm_boss_at_tell_min": 120})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_at_tell": "maybe"})
+        self.assertIn("PRM_BOSS_AT_TELL must be off or on", str(ctx.exception))
+        for bad in (1, 121, 0):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_boss_at_tell_min": bad})
+            self.assertIn("PRM_BOSS_AT_TELL_MIN must be between 2 and 120 minutes", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_boss_at_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_boss_at_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+        self.assertEqual(minutes_of(SimpleNamespace(prm_boss_at_tell_min=7)), 7)
+
+    def test_account_find_is_off_by_default_on_or_off_and_never_on_the_edge_side(self):
+        """PRM_ACCOUNT_FIND (达人的平台号自己找, 2026-11-26): off by default, on / off (yes / 1 read as on), anything else
+        refused; never on the Mac's edge side, nor without the copilot (src/prm/account_find.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.account_find import switch_on
+
+        self.assertEqual(BotConfig().prm_account_find, "off")
+        for env, want in (({}, "off"), ({"PRM_ACCOUNT_FIND": "on"}, "on"), ({"PRM_ACCOUNT_FIND": "yes"}, "on"),
+                          ({"PRM_ACCOUNT_FIND": "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_account_find, want, env)
+        _validate_config({"prm_account_find": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_account_find": "maybe"})
+        self.assertIn("PRM_ACCOUNT_FIND must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_account_find="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", prm_copilot="off")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
+    def test_owed_tell_is_off_by_default_its_minutes_5_to_240_and_again_0_or_30_to_720(self):
+        """PRM_OWED_TELL (说了「稍等」以后没下文时提醒管理员), 2026-11-25: off by default, the usual yes / no spellings,
+        anything else refused; PRM_OWED_TELL_MIN 20 by default, 5-240; PRM_OWED_TELL_AGAIN_MIN 120 by default, 0 (no
+        second line) or 30-720; never on the Mac's edge side (src/prm/owed_tell.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.owed_tell import again_of, minutes_of, switch_on
+
+        config = BotConfig()
+        self.assertEqual((config.prm_owed_tell, config.prm_owed_tell_min, config.prm_owed_tell_again_min),
+                         ("off", 20, 120))
+        name = "PRM_OWED_TELL"
+        for env, want in (({}, ("off", 20, 120)), ({name: "on"}, ("on", 20, 120)),
+                          ({name: "yes", f"{name}_MIN": "5", f"{name}_AGAIN_MIN": "0"}, ("on", 5, 0)),
+                          ({name: "0", f"{name}_AGAIN_MIN": "720"}, ("off", 20, 720))):
+            with patch.dict(os.environ, env, clear=True):
+                loaded = load_config()
+                self.assertEqual((loaded.prm_owed_tell, loaded.prm_owed_tell_min, loaded.prm_owed_tell_again_min),
+                                 want, env)
+        _validate_config({"prm_owed_tell": "on", "prm_owed_tell_min": 5, "prm_owed_tell_again_min": 0})
+        _validate_config({"prm_owed_tell": "off", "prm_owed_tell_min": 240, "prm_owed_tell_again_min": 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_owed_tell": "maybe"})
+        self.assertIn("PRM_OWED_TELL must be off or on", str(ctx.exception))
+        for bad in (4, 241, 0):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_min": bad})
+            self.assertIn("PRM_OWED_TELL_MIN must be between 5 and 240 minutes", str(ctx.exception))
+        for bad in (1, 29, 721, -5):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_again_min": bad})
+            self.assertIn("PRM_OWED_TELL_AGAIN_MIN must be 0 (no second line) or between 30 and 720 minutes",
+                          str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_owed_tell="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_owed_tell="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+        self.assertEqual((minutes_of(SimpleNamespace(prm_owed_tell_min=7)), again_of(SimpleNamespace())), (7, 120))
+        # PRM_OWED_TELL_QUIET: 23:00-08:00 by default, set empty = never held, HH:MM-HH:MM or refused
+        self.assertEqual(BotConfig().prm_owed_tell_quiet, "23:00-08:00")
+        for env, want in (({}, "23:00-08:00"), ({"PRM_OWED_TELL_QUIET": ""}, ""),
+                          ({"PRM_OWED_TELL_QUIET": " 22:00-07:00 "}, "22:00-07:00")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_owed_tell_quiet, want, env)
+        _validate_config({"prm_owed_tell_quiet": ""})
+        _validate_config({"prm_owed_tell_quiet": "00:00-06:00"})
+        for bad in ("23:00", "25:00-08:00", "08:00-08:00", "nonsense"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_owed_tell_quiet": bad})
+            self.assertIn("PRM_OWED_TELL_QUIET must be HH:MM-HH:MM", str(ctx.exception))
 
     def test_auto_mode_groups_is_off_by_default_and_only_off_or_on(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人), 2026-11-23: off by default, the usual yes / no spellings,
@@ -1058,6 +1266,27 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertIn("PRM_BOSS_ASK_ACK must be at most 30 characters", str(ctx.exception))
         with patch.dict(os.environ, {"PRM_BOSS_ASK_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
             load_config()
+
+    def test_boss_dm_is_off_by_default_and_its_ack_at_most_30_characters(self):
+        """PRM_BOSS_DM (老板私聊交代的事, 2026-11-25): off by default, the usual yes / no spellings, anything else refused;
+        PRM_BOSS_DM_ACK 「好的老板」 by default, white space folded, empty allowed (none), over 30 characters refused."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual((BotConfig().prm_boss_dm, BotConfig().prm_boss_dm_ack), ("off", "好的老板"))
+        name = "PRM_BOSS_DM"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_boss_dm, want, env)
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": "  收到   老板 "}, clear=True):
+            self.assertEqual(load_config().prm_boss_dm_ack, "收到 老板")
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": ""}, clear=True):
+            self.assertEqual(load_config().prm_boss_dm_ack, "")
+        with patch.dict(os.environ, {"PRM_BOSS_DM_ACK": "好" * 31}, clear=True), self.assertRaises(RuntimeError):
+            load_config()
+        _validate_config({"prm_boss_dm": "on", "prm_boss_dm_ack": "好" * 30})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_boss_dm": "maybe"})
+        self.assertIn("PRM_BOSS_DM must be off or on", str(ctx.exception))
 
     def test_boss_premise_is_off_by_default_and_only_off_or_on(self):
         """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提), 2026-11-23: off by default, the usual yes / no spellings, anything

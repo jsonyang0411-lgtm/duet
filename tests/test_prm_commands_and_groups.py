@@ -189,6 +189,7 @@ def test_with_every_switch_on_each_line_goes_to_its_own_handler_only(desk, monke
         (f"确认接群 {SIGN_GROUP_NAME}", ["group:confirm"], "没有机器人自动接的"),   # (linked by hand: nothing to confirm)
         (f"不接群 {SIGN_GROUP_NAME}", ["group:stop"], "不接了"),
         (f"做手卡 {HELPER_NAME}", ["deal"], f"{HELPER_NAME}："),
+        (f"建链接 {HELPER_NAME}", ["deal"], f"{HELPER_NAME}：不知道她的抖音 UID"),   # (2026-12-01: nothing known)
         (f"备注 {HELPER_NAME} 只发链接", ["deal"], "起草备注换好了"),
         ("接管 备注小", ["deal"], "选 1"),                                 # (a piece of her name: listed)
         ("选 1", ["deal:choose"], "人工接管了"),
@@ -313,6 +314,127 @@ def test_the_friend_add_answers_and_the_cards_question_never_cross_the_other_com
         d.stop()
 
 
+def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """达人的平台号自己找 (PRM_ACCOUNT_FIND, 2026-11-26) on with everything else, 加微信在微信里 too: 「是这个号 N」 /
+    「不是这个号 N …」 reach its answers only (never the review, a group's 「是 N」, 加微信's 「是她 N」, a deal's 「选 N」, the
+    Mac), the others' lines never reach it, and 「是这个号 N？」, 「是这个号」 alone, 「这个号 1」 are no command of anybody's."""
+    from src.prm import account_find as af
+    from src.prm import platforms
+
+    d = make(clock, tmp_path, prm_account_find="on", prm_friend_add="on", prm_friend_add_wechat="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        d.router._admin.set_account_find_answers(d.prm.account_find)
+        found = d.prm.account_find
+        found.job_meta({"deal_id": deal_id(d)})                          # (a draft job of hers noted her deal)
+        job_id = found.sweep()
+        d.clock.now += SETTLE_SEC + 1
+        job = d.relay.next_job(0, ("prm",))
+        assert job["id"] == job_id
+        rows = [{"platformNo": "xm_test_0427", "uid": "5f0a1b2c3d4e5f6a7b8c9d0e", "nickName": "小美", "fansNum": 100}]
+        searches = [{**s, "candidates": [platforms.find_candidate(r, s["platform"]) for r in rows
+                                         if platforms.find_matches(r, s["by"], s["query"])], "rows": 1, "stopped": None}
+                    for s in job["meta"]["searches"]]
+        d.relay.finish(job_id, {"ok": True, "text": json.dumps({"version": 1, "op": af.OP, "searches": searches}),
+                                "duration_s": 1})
+        d.relay.tick()
+        d.prm.boss_groups._tell_owed(d.clock.now)
+        assert any(text.startswith("小美的平台号机器人还不知道") for _, text in d.sent)
+        hits = spy(d, monkeypatch)
+        for obj, label in ((found, "found"), (d.prm.friend_add_wechat, "friend")):
+            for name in ("admin_yes", "admin_no"):
+                real = getattr(obj, name)
+                monkeypatch.setattr(obj, name, lambda n, real=real, name=name, label=label:
+                                    hits.append(f"{label}:{name[6:]}") or real(n))
+        cases = [
+            ("是这个号 1？", [], None),
+            ("是这个号", [], None),
+            ("这个号 1", [], None),
+            ("是这个号 1 吗", [], None),
+            ("是 1", [], None),
+            ("选 1", [], None),
+            ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
+            ("是这个号 1", ["found:yes"], "好的，记到小美的合作单上了：小红书号 …0427"),
+            ("不是这个号 1", ["found:no"], "1 已经记到她的合作单上了"),
+            ("不是这个号 9、10", ["found:no"], "没有编号 9、10 的平台号问题"),
+            ("不是她 1", ["friend:no"], "没有加微信 #1 这一条"),
+        ]
+        for line, want, said in cases:
+            who, reply = handled(d, hits, line)
+            assert who == want, (line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (line, reply)
+        helped = d.admin("帮助")
+        assert helped.count("是这个号 <编号> / 不是这个号 <编号>") == 1 and helped.count("是她 <编号> / 不是她 <编号>") == 1
+    finally:
+        d.stop()
+
+
+def test_the_task_answers_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """「做事」这一段 (PRM_TASKS on, 2026-11-26) with everything else, 达人的平台号自己找 and 加微信在微信里 too: 「任务 T …」
+    reaches the task answers only (never the review, a group's 「是 N」, 加微信's 「是她 N」, 「是这个号 N」, a deal's 「选 N」,
+    the Mac), the others' lines never reach it, and 「任务 T」 alone, 「任务 T 1？」, 「任务 T 不办…」 are no command of
+    anybody's; 「帮助」 names it once."""
+    from src.prm import tasks as ts
+
+    d = make(clock, tmp_path, prm_tasks="on", prm_draft_context="on", prm_account_find="on", prm_friend_add="on",
+             prm_friend_add_wechat="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        d.router._admin.set_account_find_answers(d.prm.account_find)
+        d.router._admin.set_task_answers(d.prm.tasks)
+        deal = d.prm.store.deal(deal_id(d))
+        line = {"n": 1, "at": d.clock.now, "heard": d.clock.now, "who": "her", "text": "老师能寄样吗", "chat": CREATOR,
+                "files": [], "lost": 0, "spotted": True}
+        task_id = d.prm.tasks.spotted(deal, {"kind": "sample_order", "quote": "能寄样吗"}, [line], d.clock.now)
+        assert task_id is not None
+        hits = spy(d, monkeypatch)
+        real = d.prm.tasks._answer
+        monkeypatch.setattr(d.prm.tasks, "_answer", lambda *a: hits.append("task") or real(*a))
+        for obj, label in ((d.prm.account_find, "found"), (d.prm.friend_add_wechat, "friend")):
+            for name in ("admin_yes", "admin_no"):
+                real_one = getattr(obj, name)
+                monkeypatch.setattr(obj, name, lambda n, real_one=real_one, name=name, label=label:
+                                    hits.append(f"{label}:{name[6:]}") or real_one(n))
+        # (typed whole while quoting another message, the ready order's draft notice say: that answer, 2026-11-27)
+        who, reply = handled(d, hits, f"任务 {task_id} 加 A7269901004A-F",
+                             quote="#9 草稿 · 小美的寄样单准备好了：回「执行 9」就建单")
+        assert who == ["task"] and f"好的，任务 {task_id} 加上 A7269901004A-F" in (reply or ""), (who, reply)
+        cases = [
+            (f"任务 {task_id}", [], None),
+            (f"任务 {task_id} 1？", [], None),
+            (f"任务 {task_id} 不办…", [], None),
+            (f"任务 {task_id} 线下吗", [], None),
+            ("任务", [], None),
+            ("是 1", [], None),
+            ("选 1", [], None),
+            ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
+            ("是这个号 1", ["found:yes"], "没有编号 1 的平台号问题"),
+            (f"任务 {task_id} 1", ["task"], f"任务 {task_id} 没有第 1 位"),
+            (f"任务 {task_id} 去掉 2", ["task"], f"好的，任务 {task_id} 第 2 顶不寄了"),
+            (f"任务 {task_id} 抖音 dy_mei_8821", ["task"], f"好的，任务 {task_id} 用抖音 …8821"),
+            # (2026-11-27: one picture's several colours, a hat added, a hat removed by its code)
+            (f"任务 {task_id} 1 A7269901002A-F A7269901002B-F", ["task"], f"好的，任务 {task_id} 第 1 张图寄这 2 顶"),
+            (f"任务 {task_id} 加 A7269901003A-F", ["task"], f"好的，任务 {task_id} 加上 A7269901003A-F（不跟图）"),
+            (f"任务 {task_id} 去掉 A7269901002B-F", ["task"], f"好的，任务 {task_id} 不寄 A7269901002B-F 了"),
+            (f"任务 {task_id} 加 A7269901003A-F？", [], None),
+            (f"任务 {task_id} 加 A7269901003A-F…", [], None),
+            (f"任务 {task_id} 加", [], None),
+            (f"任务 {task_id} 1 A7269901002A-F 黑色", [], None),
+            (f"任务 {task_id} 去掉 A72699", [], None),
+            ("加 A7269901003A-F", [], None),
+            (f"任务 {task_id} 不办", ["task"], f"好的，任务 {task_id} 不办了"),
+            ("任务 999 1", ["task"], "没有任务 999"),
+        ]
+        for said_line, want, said in cases:
+            who, reply = handled(d, hits, said_line)
+            assert who == want, (said_line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (said_line, reply)
+        helped = d.admin("帮助")
+        assert helped.count(ts.HELP_LINE.strip().split("   ")[0]) == 1
+    finally:
+        d.stop()
+
+
 # ── (b) 「合作单」 tells where from the sends' own decision; the commands go where the console's click goes ──
 
 @pytest.mark.parametrize("reach", ["on", "off"])
@@ -352,6 +474,26 @@ def test_where_the_status_says_and_where_the_commands_go_is_the_consoles_decisio
         assert line.endswith("发私聊（她最近是在私聊里说的话）" if reach == "on" else "发私聊"), line
         assert "已派" in d.admin("补发货盘 小美")
         assert open_job(d, CREATOR) is not None and open_job(d, GROUP) is None
+    finally:
+        d.stop()
+
+
+@pytest.mark.parametrize("reach", ["on", "off"])
+def test_a_建链接_step_goes_where_the_bots_own_steps_go(clock, tmp_path, reach):
+    """「建链接」 (2026-12-01, src/prm/link_cmd.py): its step is a 专属佣金 step of the system lane, sent where the bot's
+    own steps go (``_reaching``: with PRM_REACH_LAST_SPOKE the group her side last spoke in), as the chain's would."""
+    d = make(clock, tmp_path, prm_reach_last_spoke=reach)
+    try:
+        link_by_hand(d)
+        deal = deal_id(d)
+        spoke(d, "private")
+        spoke(d, "group", sender=BD)
+        assert d.prm.deal_action("draft_note", {"deal_id": deal, "text": "开 A7260727023，UID 5100000000000002"})["ok"]
+        assert d.admin("建链接 小美").startswith("小美：准备开专属佣金、建专属链接")
+        want = GROUP if reach == "on" else CREATOR
+        job = d.relay.store.latest_open(want, drafts_only=True, system=True)
+        assert job is not None and "system_note" in json.loads(job["meta"])
+        assert d.prm._step_job(d.prm.store.party(d.her_party["id"]))["id"] == job["id"]
     finally:
         d.stop()
 

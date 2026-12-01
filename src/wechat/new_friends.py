@@ -136,6 +136,18 @@ def is_me(sender: str, me: str) -> bool:
     return bool(sender and me) and (sender == me or me.startswith(sender + "_") or sender.startswith(me + "_"))
 
 
+# A 企业微信 (WeCom) contact as WeChat's database names it: a run of digits and 「@openim」 (16888500000005059@openim:
+# invented).  Its length stays within any wxid's (PrmService ``_WXID``: 4 to 64 characters in all).  It is never a
+# private chat of this account's that the bot reads (``is_person_chat``: an id with an @); in a group it is a member like
+# any other (its lines carry it as their sender).
+_WECOM_ID = re.compile(r"^[0-9]{4,57}@openim$")
+
+
+def is_wecom(username) -> bool:
+    """Is this a 企业微信 contact's id (``_WECOM_ID``: digits and 「@openim」)?"""
+    return bool(_WECOM_ID.match(str(username or "").strip()))
+
+
 def is_person_chat(username: str, me: str = "") -> bool:
     """A one-to-one chat with a person: not a group (@chatroom), WeCom (@openim) or any other id with
     an @, an official account (gh_), one of WeChat's own chats (filehelper, weixin, ...) or this

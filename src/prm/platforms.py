@@ -55,12 +55,16 @@ LINK = "{链接}"            # in a reply: the link the platform made, filled in
 # her sampled products are in it.  Only that shape fills them (``reply_fields``).
 CODE = "{口令}"
 COUNT = "{款数}"
+# 直播价券 (2026-11-25): with the coupons on, the 口令 shape also makes her plan's 买手专属券; {直播价} is the live price read
+# back from the coupon, only when her plan has one item (``_execute_coupons``: never a price nobody verified).
+LIVE = "{直播价}"
 PLAN_FROM_SAMPLES = "samples"      # xhs.direct_plan's ``items_from``: the products are hers by her sample orders
 _BRACED = re.compile(r"\{[^{}\s]{1,12}\}")
 # What a reply may name, per action: placeholder -> the field of the execution's ``created``
 # that replaces it after VERIFIED_SUCCESS.
 REPLY_FIELDS = {
-    "xhs.direct_plan": {"{计划名}": "plan_name", "{计划ID}": "group_id", CODE: "invite_code", COUNT: "item_count"},
+    "xhs.direct_plan": {"{计划名}": "plan_name", "{计划ID}": "group_id", CODE: "invite_code", COUNT: "item_count",
+                        LIVE: "live_price"},
     "xhs.channel_item": {"{渠道商品ID}": "item_id"},
     "dy.designated_commission": {},
     "dy.channel_goods": {LINK: "link", "{渠道品ID}": "channel_id"},
@@ -71,7 +75,8 @@ REPLY_FIELDS = {
 }
 PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道品 ID", "{渠道商品ID}": "小红书渠道商品 ID",
                       "{计划名}": "计划名", "{计划ID}": "计划 ID", "{寄样单号}": "聚水潭寄样单号",
-                      CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数"}
+                      CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数",
+                      LIVE: "读回核验过的直播价（元；她的计划只有一款时才有）"}
 
 PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭"}
 CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs"}
@@ -143,11 +148,12 @@ ACTIONS = {
         # ``items_from`` "samples" (the 口令 shape, ``plan_from_samples``): no item_id, the products are hers by her
         # 聚水潭 sample orders, the rate the cap unless given; required then only creator_platform_id (``check_action``)
         "platform": "xhs", "label": "小红书 · 定向计划（给达人专属佣金）",
-        "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("items_from",),
+        "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("items_from", "coupon_discount"),
         "link": False,
         "effect": "新建一个长期有效的定向计划：指定这位买手带这个商品，按这个佣金率结算（买手可见，对买手有约束力；停止后不能恢复）。"
                   "要口令时（items_from）商品由系统按她的小红书寄样单挑、全放进一个计划，执行后读出口令填进回复；"
-                  "她已经有在跑的计划包含这些商品时不新建，只读出它的口令",
+                  "她已经有在跑的计划包含这些商品时不新建，只读出它的口令。这台电脑开了直播价券时，同一次批准还给她计划里"
+                  "还没有券的每款建一张买手专属券（直播价，默认 9 折），已经有券的不动；每张都读回核验",
         "caveat": "",
     },
     "xhs.channel_item": {
@@ -225,7 +231,7 @@ PARAM_LABELS = {
     "shop": "发货店铺", "items": "寄样商品：SKU × 数量", "skus": "寄样 SKU × 数量", "creator_platform": "达人平台",
     "creator_uid": "达人 UID",
     "creator_account": "达人号码（抖音号 / 小红书号）", "receiver": "收货信息", "logistics": "快递",
-    "items_from": "商品",
+    "items_from": "商品", "coupon_discount": "直播价券的折扣",
     "waybills": "她寄回的运单号", "comments": "退样单备注（写进聚水潭）",
 }
 SHOPS = ("dy", "xhs")                                   # a sample order sends one of this Mac's two shops' products
@@ -285,6 +291,7 @@ ACTION_SCHEMA = {
                      "required": ["name", "phone", "province", "city", "address"], "additionalProperties": False},
         "logistics": {"type": "string"},
         "items_from": {"type": "string", "enum": [PLAN_FROM_SAMPLES]},
+        "coupon_discount": {"type": "string", "enum": ["9", "8.5"]},
         "waybills": {"type": "array", "items": {"type": "string"}},
         "comments": {"type": "string"},
         "note": {"type": "string"},
@@ -376,6 +383,10 @@ CHANNEL_FEATURE = f"dy.channel_goods:{CHANNEL_CONVENTION}"
 # ... and that it knows the 口令 shape of xhs.direct_plan (``items_from``, 2026-11-20): a worker puts none into a draft for
 # a bot that does not say so (an older bot refuses the action and keeps the reply with {口令} as a plain draft).
 PLAN_FEATURE = "xhs.direct_plan:2"
+# ... and that it knows the 口令's 直播价券 (2026-11-25: the run's ``coupons`` step, ``coupon_discount``, {直播价}, the record's
+# ``live_price``): a worker with the coupons on puts no 口令 into a draft for a bot that does not say so (an older bot
+# refuses such a preview whole, ``check_plan``, and would lose the draft), and previews none with coupons for it.
+PLAN_COUPON_FEATURE = "xhs.direct_plan:3"
 # ... and that it knows jst.return_order (退样单, 2026-11-20): a worker puts none into a draft for a bot that does not say
 # so (an older bot refuses the action and keeps the reply as a plain draft: her waybill would go unregistered); the
 # draft then waits for a person, the waybills in its reason.
@@ -491,6 +502,8 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         raise _err("not_in_catalog", f"商品 {out['item_id']} 不在{PLATFORMS[platform]}的商品目录里（kb/products.md），"
                                      "先在 Mac 上同步商品目录，或者换目录里的商品")
     if name == "xhs.direct_plan":
+        if raw.get("coupon_discount") not in (None, ""):
+            raise _err("bad_coupon", "直播价券只跟要口令的写法（items_from = \"samples\"）一起建：只给一款单独开的计划不建券")
         # A user id (24 characters) is used as it is; a 小红书号 or nickname is looked up in the preview.
         out["creator_platform_id"] = _free_text(raw["creator_platform_id"], "bad_creator",
                                                 "达人的小红书 userId、小红书号或昵称", 40)
@@ -638,7 +651,33 @@ def _sampled_plan(raw: dict, lim: dict) -> dict:
     if not (Decimal(0) < rate <= Decimal(80)):
         raise _err("bad_rate", f"小红书定向计划的佣金率要大于 0、最多 80（%），收到 {_plain(rate)}")
     _cap_rate(rate, lim)
-    return {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
+    out = {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
+    ratio = coupon_ratio_of(raw.get("coupon_discount"), lim)
+    if ratio != COUPON_DEFAULT:                 # (the default 9 折 is not written: the action stays as it was)
+        out["coupon_discount"] = ratio
+    return out
+
+
+def coupon_ratio_of(value, lim: Optional[dict] = None) -> str:
+    """A 口令's ``coupon_discount`` as the shop takes it: "9" (9 折, the default: also when not given) or "8.5"; anything
+    else, a lower one above all, is refused (``bad_coupon``), and so is one below the Mac's ``min_price_ratio`` (the floor
+    the other prices are held to: ``over_limit``)."""
+    if value in (None, ""):
+        return COUPON_DEFAULT
+    text = str(value).strip().rstrip("折").strip() if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+    try:
+        number = Decimal(text)
+    except (InvalidOperation, ValueError):
+        number = None
+    ratio = next((k for k, v in COUPON_RATIOS.items() if number is not None and number.is_finite()
+                  and number == Decimal(k)), None)
+    if ratio is None:
+        raise _err("bad_coupon", f"直播价券只能 9 折（默认，不用写）或 8.5 折（coupon_discount = \"8.5\"，老板或运营明说的才用），"
+                                 f"收到 {_clip(value, 20)}；比 8.5 折更低的不做")
+    floor = Decimal(str((lim or DEFAULT_LIMITS)["min_price_ratio"]))
+    if COUPON_RATIOS[ratio] < floor:
+        raise _err("over_limit", f"{ratio} 折的直播价低于这台电脑设的最低价比例 {_plain(floor)}（min_price_ratio），不能用")
+    return ratio
 
 
 def _return_order(raw: dict) -> dict:
@@ -656,8 +695,8 @@ def _return_order(raw: dict) -> dict:
     for value in given:
         if isinstance(value, bool) or not isinstance(value, (str, int)):
             raise _err("bad_waybill", "退回运单号要是文字")
-        text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
-        if not _RETURN_WAYBILL.match(text):
+        text = return_waybill(value)
+        if not text:
             raise _err("bad_waybill", f"「{_clip(value, 30)}」不像快递运单号（要 8–30 位字母或数字）：照她发来的退回单号抄；"
                                       "她没发单号就不填平台动作")
         if text not in waybills:
@@ -669,6 +708,16 @@ def _return_order(raw: dict) -> dict:
     if comments:
         out["comments"] = comments
     return out
+
+
+def return_waybill(value) -> str:
+    """One 退回运单号 as the CLI takes it (``--lid``; ``_return_order``'s rule): the spaces and dashes typed between its
+    parts out, full-width characters as ASCII, upper case; "" when it is not 8–30 letters or digits then, or not text
+    (卡片上的运单号, src/prm/card_waybill.py: a number found on a courier card is one only when it passes this too)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
+    return text if _RETURN_WAYBILL.match(text) else ""
 
 
 def _return_comments(value) -> str:
@@ -987,39 +1036,79 @@ def catalog_item(catalog: Optional[dict], platform: str, item_id: str) -> Option
 # ── replies ───────────────────────────────────────────────────────────────
 
 # A 专属佣金 may go without a word: a creator sent several products is told once, with the last
-# one (kb/合作政策.md); every other action says something when it is done.
-QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan")
+# one (kb/合作政策.md); so may a sample order (2026-11-28, the user: 「批准并执行」 with the reply emptied makes and
+# audits the order and sends her nothing: PrmService ``_platform_finished``); every other action says something when
+# it is done (the 口令 shape of xhs.direct_plan too: the code is what she asked for).
+QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "jst.sample_order")
 
 
-def reply_fields(action) -> dict:
+def reply_fields(action, run=None) -> dict:
     """The placeholders a reply with this action may say (``REPLY_FIELDS``; ``action`` the action or its name):
-    {口令} and {款数} only with xhs.direct_plan's 口令 shape (``plan_from_samples``: nothing else reads a code back)."""
+    {口令}, {款数} and {直播价} only with xhs.direct_plan's 口令 shape (``plan_from_samples``: nothing else reads a code or
+    a coupon back); with ``run`` (the preview's: what an approval runs) {直播价} only when it makes the coupons."""
     name = action.get("action") if isinstance(action, dict) else action
     fields = dict(REPLY_FIELDS.get(name, {}))
     if name == "xhs.direct_plan" and not plan_from_samples(action):
-        for key in (CODE, COUNT):
+        for key in (CODE, COUNT, LIVE):
             fields.pop(key, None)
+    if isinstance(run, dict) and not coupon_run(run):
+        fields.pop(LIVE, None)
     return fields
 
 
-def reply_problems(text: str, action: Optional[dict]) -> list:
+def coupon_run(run) -> bool:
+    """Does this approval (a preview's ``run``) make the 口令's 直播价券 (its ``coupons`` step)?"""
+    return isinstance(run, dict) and "coupons" in (run.get("steps") or ())
+
+
+def repair_run(run) -> bool:
+    """Is this the 口令's repair (``("code", "coupons")``: her plan is there, only its missing coupons are made): its reply
+    needs no {口令} (she has it; she asked for the live price)."""
+    return isinstance(run, dict) and list(run.get("steps") or ()) == ["code", "coupons"]
+
+
+# What a reply is that says nothing at all (2026-12-01): only white space and invisible marks (a zero-width space, a
+# BOM: the console counts them as nothing too, so a reply of them shows as empty there and must be empty here)
+_BLANK = re.compile(r"[\s\u200b-\u200f\u2060-\u2064\ufeff]+")
+
+
+def blank_reply(text) -> bool:
+    """Is ``text`` nothing to send (white space and invisible marks only)?"""
+    return not _BLANK.sub("", str(text or ""))
+
+
+def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     """Why this reply cannot go with this action ([] = it can): it says something (a
     ``QUIET_ACTIONS`` one may be empty, never the 口令 shape), its placeholders are the action's own
-    (``reply_fields``), and the 口令 shape's says {口令} (the code is what she asked for)."""
+    (``reply_fields``; with ``run``, the approval's: {直播价} only when it makes the coupons), and the 口令 shape's says
+    {口令} (the code is what she asked for) unless the approval is the coupons' repair (``repair_run``)."""
     text = str(text or "")
     out = []
     name = (action or {}).get("action")
     sampled = plan_from_samples(action)
-    if not text.strip() and (name not in QUIET_ACTIONS or sampled):
+    if blank_reply(text) and (name not in QUIET_ACTIONS or sampled):
         out.append("回复是空的：执行成功以后要发给达人的话要写上")
-    fields = reply_fields(action or name)
+    fields = reply_fields(action or name, run)
     others = sorted({m.group(0) for m in _BRACED.finditer(text)} - set(fields))
     if others:
         allowed = "、".join(fields) or "没有"
-        out.append(f"回复里有{label(name)}用不了的占位符：{'、'.join(others)}（能用的：{allowed}）")
-    if sampled and text.strip() and CODE not in text:
+        why = ("（这一份不建直播价券：{直播价} 没有值）" if LIVE in others and sampled else "")
+        out.append(f"回复里有{label(name)}用不了的占位符：{'、'.join(others)}（能用的：{allowed}）{why}")
+    if sampled and text.strip() and CODE not in text and not repair_run(run):
         out.append(f"回复里要有 {CODE}：执行成功以后系统把读到的口令填进去发给她（比如「老师，口令是 {CODE}，{COUNT} 款都加进去了～」）")
+    count = coupon_count(run)
+    if sampled and LIVE in text and count is not None and count != 1:
+        out.append(f"她的计划有 {count} 款：{LIVE} 只有一款时才有值（几款的直播价不一样），回复里改成不带价格的话，"
+                   "比如「直播价都设好啦」")
     return out
+
+
+def coupon_count(run) -> Optional[int]:
+    """How many items of her plan an approval's 直播价券 are about (made, there, not made), or None (it has none)."""
+    spec = run.get("coupons") if coupon_run(run) and isinstance(run.get("coupons"), dict) else None
+    if spec is None:
+        return None
+    return sum(len(spec.get(k) or []) for k in ("make", "have", "skip"))
 
 
 def fill_reply(text: str, action: dict, created: Optional[dict]) -> tuple:
@@ -1083,6 +1172,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             value = f"{PLATFORMS.get(value, value)}（{value}）"
         elif key == "items_from":
             value = "系统按她的小红书寄样单挑（她拿过的每一款，预览里列出来），全放进一个计划"
+        elif key == "coupon_discount":
+            value = f"{value} 折（直播价券；平常是 9 折）"
         out.append({"label": PARAM_LABELS.get(key, key), "value": str(value)})
     if action.get("action") == "dy.channel_goods":        # what the shop's way fills in (the preview has the numbers)
         if "price" not in action:
@@ -1107,6 +1198,27 @@ def label(name: str) -> str:
 
 def outcome_text(outcome: str) -> str:
     return OUTCOMES.get(outcome, outcome)
+
+
+# The results of an execution that wrote nothing on the platform, when no step of it wrote either.
+NOT_WRITTEN = ("FAILED", "STATE_CONFLICT", "NOT_RUN")
+
+
+def written_state(execution: Optional[dict], packet_outcome: str = "") -> str:
+    """What an execution (its record) left on the platform: "verified" (VERIFIED_SUCCESS); "not_done"
+    (FAILED, STATE_CONFLICT or NOT_RUN, and no step of it that ran with --execute wrote: the platform
+    refused, nothing was sent, nothing ran); else "uncertain": it may be there (ACCEPTED_UNVERIFIED,
+    INDETERMINATE, UNKNOWN, PARTIAL, OBSERVED_DESIRED_STATE, ALREADY_RUN …, or a step that wrote before a later one
+    failed: a 渠道品 made, its binding refused).  No record at all is NOT_RUN only for a job that never
+    reached the Mac (``platform_not_run``).  The bot's (src/prm/service.py ``written_state``) and the assistant tool's
+    (tools/assistant/assist.py) reading of a draft's result: one function (moved here 2026-12-01)."""
+    execution = execution or {}
+    outcome = execution.get("outcome") or ("NOT_RUN" if packet_outcome == "platform_not_run" else "UNKNOWN")
+    if outcome == VERIFIED:
+        return "verified"
+    wrote = any(isinstance(step, dict) and step.get("execute") and step.get("outcome") not in NOT_WRITTEN
+                for step in execution.get("steps") or [])
+    return "not_done" if outcome in NOT_WRITTEN and not wrote else "uncertain"
 
 
 def worst(outcomes) -> str:
@@ -1171,7 +1283,11 @@ def config(settings: dict) -> dict:
          "limits": {…}, "env": {…}, "dy_expect_shop_id": "…", "dy_invite_phone": "…", "dy_invite_wechat": "…",
          "tb_shop": "…",
          "jst_expect_uid": "…", "jst_shops": {"dy": "…", "xhs": "…"}, "jst_logistics": ["SF", …],
-         "preview_timeout_sec": 300, "execute_timeout_sec": 900}
+         "xhs_plan_coupons": False, "preview_timeout_sec": 300, "execute_timeout_sec": 900}
+
+    ``xhs_plan_coupons`` (default off; only a JSON ``true`` turns it on): the 口令 shape of xhs.direct_plan also makes
+    her plan's 直播价券 (``_coupon_spec`` / ``_execute_coupons``); off, it is the 口令 as before 2026-11-25, and an
+    approval made with coupons is not run (switched off since its preview).
 
     聚水潭 (jst): several people send samples from one company account, each with a sub-account
     of their own and their own shops; ``jst_shops`` are this Mac's (聚水潭's shop ids, not the
@@ -1186,6 +1302,7 @@ def config(settings: dict) -> dict:
            "dy_expect_shop_id": "", "dy_invite_phone": "", "dy_invite_wechat": "", "dy_invite_invalid": [],
            "dy_invite_ledger": "",
            "tb_shop": "", "jst_expect_uid": "", "jst_shops": {}, "jst_logistics": [],
+           "xhs_plan_coupons": raw.get("xhs_plan_coupons") is True,      # 口令's 直播价券 (2026-11-25): only a plain true
            "preview_timeout_sec": PREVIEW_TIMEOUT_SEC, "execute_timeout_sec": EXECUTE_TIMEOUT_SEC}
     for key in ("preview_timeout_sec", "execute_timeout_sec"):
         value = raw.get(key)
@@ -2606,15 +2723,18 @@ def covered_of(value, action: Optional[dict] = None) -> Optional[dict]:
 # What an approval may run, per action (the preview picks one and hands it back as ``run``).
 PLANS = {
     # ("create", "code") / ("code",): the 口令 shape (``plan_from_samples``) — a new plan with all her sampled products
-    # and its invite code read back, or only the code of the running plan she has already (nothing written)
-    "xhs.direct_plan": (("create",), ("create", "code"), ("code",)),
+    # and its invite code read back, or only the code of the running plan she has already (nothing written); with
+    # "coupons" (2026-11-25, ``platforms.xhs_plan_coupons``): then the 直播价券 of every item of her plan that has none
+    # (``("code", "coupons")`` is also the repair: she says the live price is missing)
+    "xhs.direct_plan": (("create",), ("create", "code"), ("code",), ("create", "code", "coupons"), ("code", "coupons")),
     "xhs.channel_item": (("create",),),
     "dy.designated_commission": (("designated",), ("promotion", "designated")),
     "dy.channel_goods": (("create", "bind"),),
     "dy.creator_invite": (("invite",),),
     "tb.campaign": (("create",),),
     # ("create", "audit"): 选款网站的单 (2026-11-13) — 建好以后接着审核通过（`jst sample-audit`）。只有 Mac 的预览会给出这个
-    # 计划（``context["audit"]``：worker 的 do_site_order_job），起草的模型给不出来：计划不在动作的参数里
+    # 计划（``context["audit"]``：worker 的 do_site_order_job；「做事」准备的单也是：do_task_prepare_job 和机器人
+    # ``meta.audit`` 的重新预览，2026-11-27），起草的模型给不出来：计划不在动作的参数里
     "jst.sample_order": (("create",), ("create", "audit")),
     # 退样单: the one create (the CLI reads its list back itself; the execution reads it back by the waybills once more)
     RETURN_ACTION: (("create",),),
@@ -2724,9 +2844,11 @@ def check_plan(action: dict, plan) -> dict:
         out["buyer_id"] = _text_id(plan.get("buyer_id"), _HEX24, "bad_plan", "买手 userId")
         out["name"] = _plan_name(plan.get("name"))
         if plan_from_samples(action):
-            out["items"] = _plan_items(plan.get("items"), action, made=steps == ("create", "code"))
-            if steps == ("code",):
+            out["items"] = _plan_items(plan.get("items"), action, made=steps[0] == "create")
+            if steps[0] == "code":
                 out["group_id"] = _text_id(plan.get("group_id"), _HEX24, "bad_plan", "计划 ID")
+            if "coupons" in steps:
+                out["coupons"] = _coupon_plan(plan.get("coupons"), action, out["items"], made=steps[0] == "create")
     elif action["action"] == "tb.campaign":
         out["name"] = _tb_name(plan.get("name"))
     elif action["action"] == "dy.creator_invite":
@@ -3049,6 +3171,8 @@ def check_record(value) -> dict:
         created["invite_code"] = str(created_in["invite_code"])
     if re.fullmatch(r"[1-9]\d{0,2}", str(created_in.get("item_count") or "")):
         created["item_count"] = str(created_in["item_count"])
+    if _LIVE_PRICE.match(str(created_in.get("live_price") or "")):           # {直播价}: read back from her coupon
+        created["live_price"] = str(created_in["live_price"])
     if isinstance(created_in.get("strategy_ids"), list):
         created["strategy_ids"] = [_clip(s, 40) for s in created_in["strategy_ids"][:10]]
     returns = [n.strip() for n in str(created_in.get("return_order_no") or "").split("、")]     # 退样单
@@ -3376,6 +3500,13 @@ XHS_STEPS = {
     "plan_items": "千帆 · 她已有的定向计划里有哪些商品（只读）",
     "recheck": "千帆 · 建之前再看一次她有没有在跑的定向计划（只读）",
     "code": "千帆 · 读出定向计划的口令（只读，不写平台）",
+    # the 口令's 直播价券 (2026-11-25, ``_coupon_spec`` / ``_execute_coupons``)
+    "coupon_setting": "这台电脑 · 直播价券（买手专属券）",
+    "coupon_prices": "千帆 · 读每款现在的售价（只读，算直播价券）",
+    "coupon_list": "千帆 · 读她已有的买手专属券（只读）",
+    "coupon_read": "千帆 · 建券之前再读一次：计划里每款的券数、售价、她的券（只读）",
+    "coupons": "千帆 · 给她计划里没有券的每款建买手专属券（每款一条，只发一次）",
+    "coupon_check": "千帆 · 读回：计划里每款的券数、她的券（只读）",
 }
 _LOGIN_CODES = ("NOT_LOGGED_IN", "SESSION_EXPIRED", "AUTH_REQUIRED")
 _WALL_CODES = ("RISK_CONTROL",)
@@ -3785,7 +3916,8 @@ def _her_live(groups: list, buyer_id: str) -> list:
 
 def _plan_items_read(cfg: dict, run_one, block: dict, group: dict) -> Optional[dict]:
     """One plan group's products (`xhs direct-plans --group-id …`, read-only, no --raw: neither its buyers nor its
-    口令): ``{"items": {item id: rate percent text}, "has_code"}`` of the rows not removed; None when not read."""
+    口令): ``{"items": {item id: rate percent text}, "rows": {item id: row (``_plan_rows``: its plan id and coupons)},
+    "has_code"}`` of the rows not removed; None when not read."""
     run = run_one([cfg["node"], CLI_FILES["xhs"], "direct-plans", f"--group-id={group['id']}"], "xhs", False)
     data = parse_json(run.stdout)
     rec = _step("plan_items", XHS_STEPS["plan_items"], run, False)
@@ -3797,13 +3929,29 @@ def _plan_items_read(cfg: dict, run_one, block: dict, group: dict) -> Optional[d
         rec["problems"].append(f"她已有的定向计划「{group['name']}」的商品没读成：" +
                                (_exit_problem(run) if failed else "读到的不是这个计划"))
         return None
-    items = {}
-    for row in data.get("items") if isinstance(data.get("items"), list) else []:
-        if (isinstance(row, dict) and _XHS_ID.match(str(row.get("itemId") or ""))
-                and row.get("status") != PLAN_DELETED_ITEM):
-            items[str(row["itemId"])] = str(row.get("ratePercent") or "")
+    rows = _plan_rows(data)
     rec["verdict"] = "ready"
-    return {"items": items, "has_code": head.get("hasInviteCode") is not False}
+    return {"items": {item: row["rate"] for item, row in rows.items()}, "rows": rows,
+            "has_code": head.get("hasInviteCode") is not False}
+
+
+def _plan_rows(data) -> dict:
+    """The item rows of a `direct-plans --group-id …` answer not removed: ``{item id: {"rate", "plan_id", "coupons",
+    "known"}}`` in its order: ``plan_id`` the item's own plan id inside the group (what a coupon binds to; "" when it
+    is not one), ``coupons`` how many coupons the item has there (``coupons`` null: none), ``known`` False when the row
+    says nothing of them (no ``coupons`` key: a CLI from before it; such an item gets no coupon, it may have one)."""
+    out: dict = {}
+    for row in data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), list) else []:
+        if (not isinstance(row, dict) or not _XHS_ID.match(str(row.get("itemId") or ""))
+                or row.get("status") == PLAN_DELETED_ITEM):
+            continue
+        count = row.get("coupons")
+        known = "coupons" in row and (count is None or (_is_int(count) and count >= 0) or isinstance(count, list))
+        out[str(row["itemId"])] = {
+            "rate": str(row.get("ratePercent") or ""),
+            "plan_id": str(row.get("planId")) if _PLAN_ROW_ID.match(str(row.get("planId") or "")) else "",
+            "coupons": (len(count) if isinstance(count, list) else count or 0) if known else None, "known": known}
+    return out
 
 
 def _rate_text(value, fallback: str) -> str:
@@ -3829,6 +3977,9 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     what the worker's comparison sheet shows (the bot never keeps it)."""
     who = action["creator_platform_id"]
     tail, rate = who[-4:], action["commission_rate"]
+    coupons = _coupon_mode(action, cfg, context, block)     # (the 直播价券: on, off, or a reason it stops here)
+    if coupons is None:
+        return
     orders = _her_samples(cfg, run_one, who, block)
     if orders is None:
         return
@@ -3869,7 +4020,8 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     mine = [p["item_id"] for p in products]
     hers = _her_live(groups, buyer["id"])
     if hers:
-        _existing_plan(action, cfg, run_one, block, buyer, hers, products, sheet)
+        _existing_plan(action, cfg, run_one, block, buyer, hers, products, sheet,
+                       coupons={**context, "on": coupons == "on", "tail": tail})
         return
     name = sampled_plan_name(buyer["nick"], len(products), rate, {g["name"] for g in groups},
                              fallback=_system_plan_name(context))
@@ -3879,13 +4031,23 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     block["facts"].append(_fact("口令", f"她还没有在跑的定向计划：新建「{name}」（长期有效，{len(mine)} 款，每款 {rate}%），"
                                        "执行成功后读出它的口令填进回复"))
     block["facts"].extend(_product_fact(n, p, rate) for n, p in enumerate(products, 1))
+    if coupons == "on":                           # her new plan's 直播价券: every item of it, none there yet
+        spec = _coupon_spec(action, cfg, run_one, block, buyer, tail, [(p["item_id"], p["title"]) for p in products],
+                            None, context)
+        if spec is None:
+            return
+        plan["steps"].append("coupons")
+        plan["coupons"] = spec
     _xhs_dry_run(action, cfg, run_one, block, plan)
 
 
 def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, hers: list, products: list,
-                   sheet: dict) -> None:
+                   sheet: dict, coupons: Optional[dict] = None) -> None:
     """She has running plans: the newest one that holds every product of hers and has a 口令 is the action (run
-    ("code",): its 口令 read when approved, nothing written); none such: blocked, saying which products each lacks."""
+    ("code",): its 口令 read when approved, nothing written); none such: blocked, saying which products each lacks.
+    ``coupons`` (the preview's context, ``on`` with the 直播价券, ``tail`` her number's last four): run ("code",
+    "coupons"), the coupons every item of that plan lacks (``_coupon_spec``: an item that has one is left alone)."""
+    coupons = coupons or {}
     mine = [p["item_id"] for p in products]
     if len(hers) > PLAN_READ_MAX:
         rec = _note_step("plan_items")
@@ -3909,8 +4071,17 @@ def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, h
                 row["rate"] = rates.get(row["item_id"]) or "?"
             block["facts"].append(_fact("口令", f"她已经有在跑的定向计划「{group['name']}」（{PLAN_LIVE[group['status']]}，"
                                                f"{len(got['items'])} 款，含她寄样拿过的全部 {len(mine)} 款）：不新建，"
-                                               "执行时只读出它的口令填进回复（不写平台）"))
+                                               "执行时只读出它的口令填进回复" + ("" if coupons.get("on") else "（不写平台）")))
             block["facts"].extend(_product_fact(n, p, rates.get(p["item_id"]) or "?") for n, p in enumerate(products, 1))
+            if coupons.get("on"):                 # her plan's 直播价券: every item of it that has none
+                titles = {p["item_id"]: p["title"] for p in products}
+                spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
+                                    [(item, titles.get(item, "")) for item in got["rows"]], got["rows"], coupons)
+                if spec is None:
+                    block["run"] = {}
+                    return
+                block["run"]["steps"].append("coupons")
+                block["run"]["coupons"] = spec
             return
     rec = block["steps"][-1]
     rec["verdict"] = "blocked"
@@ -3984,9 +4155,20 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
     """The 口令, approved.  ("create", "code"): the shop's plans read once more first (``recheck``: one that designates
     her now, made by hand since the preview, or not knowing: nothing is written, NOT_RUN), then the one create with
     every product, then its 口令 read back (``_read_code``: none read is not a success: PARTIAL, the plan's id kept so
-    nobody makes a second one).  ("code",): only her running plan's 口令 (nothing written)."""
-    if plan["steps"] == ["code"]:
+    nobody makes a second one).  ("code",): only her running plan's 口令 (nothing written).  With "coupons" (the
+    直播价券, 2026-11-25): once the 口令 is read, the coupons (``_execute_coupons``); not at all while this Mac's switch
+    (``xhs_plan_coupons``) is off now: NOT_RUN, nothing written."""
+    coupons = "coupons" in plan["steps"]
+    if coupons and not cfg.get("xhs_plan_coupons"):
+        record["problems"].append("没有执行：这一份批准里带着直播价券，可这台电脑的直播价券开关（config.json 的 platforms."
+                                  "xhs_plan_coupons）现在关着，平台没有动；要建券就打开它，不要就点「重新预览」（预览会不带券）")
+        return
+    if plan["steps"][0] == "code":
         _read_code(cfg, run_one, record, plan["group_id"], plan, existing=True)
+        if coupons and record["steps"][-1].get("outcome") in _DONE:
+            _execute_coupons(cfg, plan, run_one, record, plan["group_id"])
+        elif coupons:
+            record["problems"].append(NO_COUPONS_YET)
         return
     groups = _plan_groups(cfg, run_one, record, "recheck")
     if groups is None:
@@ -4009,6 +4191,10 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
         record["problems"].append("计划建好了，但没读回它的 ID：口令读不了，请到千帆「定向计划」里找到它，把口令复制给她")
         return
     _read_code(cfg, run_one, record, record["created"]["group_id"], plan, existing=False)
+    if coupons and record["steps"][-1].get("outcome") in _DONE:
+        _execute_coupons(cfg, plan, run_one, record, record["created"]["group_id"])
+    elif coupons:
+        record["problems"].append(NO_COUPONS_YET)
 
 
 def without_code(record):
@@ -4043,6 +4229,761 @@ def _plan_items(value, action: dict, made: bool) -> list:
             row["rate"] = _plain(rate)
         out.append(row)
     return out
+
+
+# ── 小红书 直播价券 (2026-11-25): the 口令's 买手专属券 ─────────────────────────────────────────────────────────
+# On 小红书 a creator's 直播价 is a 买手专属券: an exclusive coupon bound to one item of her 定向计划 (the boss's own plans
+# carry one per item, 9 折 as a rule; the 口令 made none until 2026-11-25, and a creator on her live day found the live
+# price missing).  With this Mac's ``xhs_plan_coupons`` on and a bot that knows it (the worker says so: the preview's
+# context ``coupons``), the 口令's preview also plans one coupon for every item of her plan that has none
+# (``_coupon_spec``): 满 <price> 减 <price − live>, live = floor(price 元 × 0.9) (8.5 折 only when the action says so:
+# ``coupon_discount``), on the item's lowest SKU price, from today 00:00 Beijing time to the same day a year later,
+# unlimited, channel 57; an item that has one is left alone (never a second one), one whose price cannot be read or that
+# cannot be bought gets none (said, the others go on).  The same approval runs it once the 口令 is read
+# (``_execute_coupons``): each create sent once (`xhs api … batch-create-coupons --execute`), never again; whatever its
+# answer, the coupons are read back (her plan's coupon counts and `xhs coupons --channel=57 --name=…`), and that read
+# decides each item (the page once answered HTTP 500 「batchBindCoupons timeout」 while the coupon was made, 2026-11-17).
+# A price is said to her ({直播价}) only as that read shows it, and only when her plan has one item.
+
+COUPON_CHANNEL = 57                 # 买手专属券's promotion channel
+COUPON_TYPE = 200
+COUPON_PATH = "/api/edith/distribution/plans/batch-create-coupons"
+COUPON_DEFAULT = "9"
+COUPON_RATIOS = {"9": Decimal("0.9"), "8.5": Decimal("0.85")}     # the shop's: 9 折, 8.5 折 when asked; nothing lower
+COUPON_LIVE_STATUS = 2              # basic_info.display_status 领取中
+COUPON_NICK_MAX = 10                # UTF-16 units of her nickname in a coupon's names
+COUPON_SHORT_MAX = 6                # ... of an item's short name in it (its id's last four more when two share one)
+COUPON_READBACK_GAP_SEC = 4.0       # after the creates, before the read-back
+COUPON_WINDOW_SLACK_SEC = 86400     # a read-back time this close to the one sent counts as it
+# A coupon step's outcomes that leave a coupon not known (it may be there): a later approval checks first (the bot).
+COUPON_UNSURE = ("INDETERMINATE", "UNKNOWN", "ACCEPTED_UNVERIFIED", "CHANGED_WITH_SIDE_EFFECT", "OBSERVED_DESIRED_STATE")
+COUPON_OLD_BOT = "这台电脑开了直播价券，但这次预览没确认 Windows 上的机器人认得它（机器人旧，或者问不到）"
+NO_COUPONS_YET = "直播价券没有动：口令没读成，先不建券"
+_PLAN_ROW_ID = re.compile(r"^[0-9A-Za-z_-]{1,64}$")          # an item's own plan id inside a group (planId)
+_LIVE_PRICE = re.compile(r"^[1-9]\d{0,6}(?:\.\d{1,2})?$")     # {直播价} as the record carries it (元)
+# The kinds of the shop's products a short name is made of (the first one in the title; else the title's start).
+_HAT_WORDS = ("贝雷帽", "药盒帽", "渔夫帽", "棒球帽", "鸭舌帽", "报童帽", "八角帽", "礼帽", "盆帽", "针织帽", "毛线帽",
+              "毛呢帽", "草帽", "遮阳帽", "空顶帽", "护耳帽", "雷锋帽", "毡帽", "爵士帽", "牛仔帽", "水桶帽", "堆堆帽",
+              "头巾", "发箍", "围巾",
+              # (2026-11-25, the shop's real 小红书 titles: 129 of 1003 named none of the above and fell back to the
+              #  brand's letters)
+              "马术帽", "骑士帽", "前进帽", "平顶帽", "包头帽", "画家帽", "冷帽", "海军帽", "套头帽", "扁帽", "雪地帽",
+              "南瓜帽", "蓓蕾帽", "钟形帽", "巴拿马帽", "飞行帽", "小礼帽", "宽檐帽", "大檐帽", "皮草帽")
+_BRAND_HEAD = re.compile(r"^[\s]*[A-Za-z0-9]+[\s]*")              # a title's leading brand in Latin letters
+# ... the hat types alone (PRM_SHIP_EACH_PACKAGE: a hat in a notice to her is its type and colour, src/prm/parcels.py)
+HAT_WORDS = tuple(w for w in _HAT_WORDS if w.endswith("帽"))
+
+
+def coupon_window(now: float) -> tuple:
+    """``(start, end)`` in seconds of a coupon made at ``now``: today 00:00 Beijing time, and the same day a year later
+    00:00 (a 29 February: the 28th)."""
+    day = datetime.fromtimestamp(float(now), _BEIJING).date()
+    start = datetime(day.year, day.month, day.day, tzinfo=_BEIJING)
+    try:
+        end = start.replace(year=day.year + 1)
+    except ValueError:
+        end = start.replace(year=day.year + 1, day=28)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+def coupon_amounts(price, ratio: str) -> Optional[tuple]:
+    """``(threshold, discount, live)`` in 分 of a coupon on a price of ``price`` 分 at ``ratio`` ("9" / "8.5" 折): live =
+    floor(price 元 × 0.9) whole 元, discount = price − live, threshold = the price (39900 → 满 39900 减 4000, live 35900).
+    None when it makes no coupon (no price, a live price under 1 元, nothing off)."""
+    if not _is_int(price) or price <= 0 or ratio not in COUPON_RATIOS:
+        return None
+    live = int((Decimal(price) / 100 * COUPON_RATIOS[ratio]).to_integral_value(rounding=ROUND_FLOOR)) * 100
+    if live < 100 or live >= price:
+        return None
+    return price, price - live, live
+
+
+def _fen_text(fen) -> str:
+    """分 as 元 for a person: 39900 → "399", 39950 → "399.50"."""
+    if not _is_int(fen):
+        return "?"
+    return str(fen // 100) if fen % 100 == 0 else format(Decimal(fen) / 100, ".2f")
+
+
+def _cut_u16(text: str, limit: int) -> str:
+    out, used = "", 0
+    for ch in text:
+        if used + _u16(ch) > limit:
+            break
+        out, used = out + ch, used + _u16(ch)
+    return out
+
+
+def coupon_nick(nick, fallback: str = "") -> str:
+    """Her nickname as a coupon's names carry it: without spaces, control and format characters, braces, quotes, angle
+    brackets and 「-」 (the names' separator), cut to COUPON_NICK_MAX UTF-16 units; ``fallback`` when nothing is left.
+    Running it again changes nothing (the bot checks an approval's nickname so)."""
+    text = "".join(ch for ch in str(nick or "") if not (ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+                                                         or ch in "{}-\"'“”‘’<>《》〈〉"))
+    return _cut_u16(text, COUPON_NICK_MAX) or fallback
+
+
+def coupon_short(title, item_id: str) -> str:
+    """A short name of an item for its coupon's name: the first kind of hat (``_HAT_WORDS``) its title says, else the
+    title's first four letters after its leading brand in Latin letters (brackets and what is in them left out), else
+    「商品」 and its id's last four; letters, digits and Han characters only."""
+    text = re.sub(r"【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)", "", str(title or ""))
+    hits = [(text.find(w), -len(w), w) for w in _HAT_WORDS if w in text]
+    if hits:
+        return min(hits)[2]
+    text = _BRAND_HEAD.sub("", text)                  # (never the brand's own letters as an item's name)
+    return _cut_u16("".join(ch for ch in text if ch.isalnum()), 4) or f"商品{str(item_id)[-4:]}"
+
+
+def coupon_names(nick: str, items: list, ratio: str) -> dict:
+    """``{item id: name}`` of her coupons, 「<昵称>-<短名>-9折」 (``items``: ``(item id, title)``); two items with one short
+    name each get their id's last four after it."""
+    shorts = {item: coupon_short(title, item) for item, title in items}
+    seen: dict = {}
+    for short in shorts.values():
+        seen[short] = seen.get(short, 0) + 1
+    return {item: f"{nick}-{short + item[-4:] if seen[short] > 1 else short}-{ratio}折" for item, short in shorts.items()}
+
+
+def coupon_body(spec: dict, entry: dict, plan_id: str) -> dict:
+    """The body of one batch-create-coupons request: her coupon on one item of her plan (``plan_id``: the item's own
+    plan id there), as the page sends it."""
+    return {"coupons": [{
+        "coupon_type": COUPON_TYPE, "seller_member_ship_levels": [1], "coupon_name": f"{spec['nick']}专属券",
+        "name": entry["name"], "channel": COUPON_CHANNEL,
+        "use_time_config": {"type": 1, "start_ts": spec["start"], "end_ts": spec["end"]},
+        "grads": [{"threshold": entry["price"], "discount": entry["discount"]}],
+        "limit": [{"op": "IN", "type": 11, "values": [entry["item_id"]]}],
+        "amount_config": {"amount": 0, "user_amount": 0, "user_day_amount": 0},
+        "claim_start_ts": spec["start"], "claim_end_ts": spec["end"]}],
+        "target_id": entry["item_id"], "distribution_plan_id": plan_id}
+
+
+def _coupon_mode(action: dict, cfg: dict, context: dict, block: dict) -> Optional[str]:
+    """Does this 口令's preview plan the 直播价券: "on" (the Mac's ``xhs_plan_coupons`` and the context's ``coupons``: the
+    worker heard the bot knows them), "off" (one fact when the switch is on and the bot not known to), or None: the
+    action asks for 8.5 折 coupons that this preview does not make (blocked, said)."""
+    if cfg.get("xhs_plan_coupons") and (context or {}).get("coupons") is True:
+        return "on"
+    why = COUPON_OLD_BOT if cfg.get("xhs_plan_coupons") else ""
+    if action.get("coupon_discount"):
+        step = _note_step("coupon_setting")
+        step["verdict"] = "blocked"
+        step["problems"].append(f"这一份要 {action['coupon_discount']} 折的直播价券，"
+                                + (why or "这台电脑没开直播价券（config.json 的 platforms.xhs_plan_coupons）")
+                                + "：不建；请运营在千帆手动建券，或者开了以后点「重新预览」")
+        block["steps"].append(step)
+        return None
+    if why:
+        block["facts"].append(_fact("直播价券", why + "：这一份只读口令、不建券（更新机器人以后点「重新预览」）"))
+    return "off"
+
+
+def _note_run(step: dict, run: CliRun) -> None:
+    """One more command of a step that runs several (the 直播价券's reads): its command line after the others, its exit
+    code when the ones before ended 0, the seconds added."""
+    command = _masked(run.command())
+    step["command"] = _clip(f"{step['command']} ； {command}" if step["command"] else command, 1000)
+    if step["exit_code"] in (None, 0):
+        step["exit_code"] = run.exit_code
+    step["seconds"] = round(float(step["seconds"] or 0) + float(run.seconds or 0), 1)
+
+
+def _read_failed(step: dict, run: CliRun, data, what: str) -> None:
+    step["verdict"] = _EXIT_VERDICT.get(run.exit_code) or _code_verdict(_code_of(data, run.stderr)) or "error"
+    step["outcome"] = "FAILED"
+    failed = run.exit_code or run.error or run.stopped
+    step["problems"].append(f"{what}：" + (_exit_problem(run) if failed else "命令没有输出能用的结果"))
+
+
+def _int_of(value) -> Optional[int]:
+    if _is_int(value):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d{1,15}", value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _item_entries(data, ids: list) -> dict:
+    """``xhs item --item-id=a,b --raw``'s answer, by item: ``{id: {"min", "max" (分), "buyable", "title"}}``.  The real
+    answer (2026-11-25): ``{"site", "notFound": [ids], "items": [{"item": {"item_id", "item_name",
+    "item_name_with_brand_name", "min_price", "max_price", "buyable", …}, "skus": […]}]}``.  An entry whose id is not
+    asked for, a second one of an id (``"twice"``), or an id the answer lists in ``notFound`` (``"gone"``) gives no
+    price."""
+    entries = []
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        entries = next((data[k] for k in ("items", "results", "data") if isinstance(data.get(k), list)),
+                       [data] if isinstance(data.get("item"), dict) else [])
+    gone = {str(i) for i in data.get("notFound") or [] if isinstance(i, (str, int))} if isinstance(data, dict) else set()
+    out: dict = {i: {"min": None, "max": None, "buyable": None, "title": "", "gone": True} for i in ids if i in gone}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item = entry.get("item") if isinstance(entry.get("item"), dict) else entry
+        ident = next((str(v) for v in (item.get("id"), item.get("item_id"), item.get("itemId"), entry.get("itemId"),
+                                       entry.get("item_id"), entry.get("id")) if v not in (None, "")), "")
+        if not ident and len(ids) == 1 and len(entries) == 1:
+            ident = ids[0]
+        if ident not in ids or ident in gone:
+            continue
+        if ident in out:
+            out[ident] = {"min": None, "max": None, "buyable": None, "title": "", "twice": True}
+            continue
+        low, high = _int_of(item.get("min_price")), _int_of(item.get("max_price"))
+        low = low if low is not None and low > 0 else None
+        out[ident] = {"min": low, "max": high if high is not None and low is not None and high >= low else low,
+                      "buyable": item.get("buyable") if isinstance(item.get("buyable"), bool) else None,
+                      "title": _clip(item.get("item_name") or item.get("name") or item.get("title")
+                                     or item.get("item_name_with_brand_name") or "", 60)}
+    return out
+
+
+def _coupon_prices(cfg: dict, run_one, step: dict, ids: list) -> Optional[dict]:
+    """The prices of these items now (`xhs item --item-id=a,b --raw`, read only), run as part of ``step``
+    (``_item_entries``); None when it could not be read (``step`` says why)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "item", "--item-id=" + ",".join(ids), "--raw"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    if run.exit_code != 0 or run.error or run.stopped or data is None:
+        _read_failed(step, run, data, "每款的售价没读成")
+        return None
+    return _item_entries(data, ids)
+
+
+def _coupon_view(raw: dict) -> dict:
+    """One coupon of `xhs coupons --raw`, as it is checked: its template id, names, status, threshold and discount (分),
+    claim and use windows (seconds), stock (-1 unlimited), channel, the items it is for."""
+    basic = raw.get("basic_info") if isinstance(raw.get("basic_info"), dict) else {}
+    money = raw.get("discount_info") if isinstance(raw.get("discount_info"), dict) else {}
+    limit = (raw.get("use_limit") or {}).get("product_use_limit") if isinstance(raw.get("use_limit"), dict) else None
+    items = (limit or {}).get("item_id") if isinstance(limit, dict) else None
+    items = [str(i) for i in items] if isinstance(items, list) else [str(items)] if items not in (None, "") else []
+    claim = basic.get("claim_time_config") if isinstance(basic.get("claim_time_config"), dict) else {}
+    use = basic.get("use_time_config") if isinstance(basic.get("use_time_config"), dict) else {}
+    amount = ((raw.get("claim_limit") or {}).get("claim_amount_info") or {}) if isinstance(raw.get("claim_limit"), dict) else {}
+    return {"id": _clip(basic.get("template_id") or "", 40),
+            "names": {str(basic.get(k) or "") for k in ("template_name", "activity_name")} - {""},
+            "status": _int_of(basic.get("display_status")),
+            "threshold": _int_of(money.get("threshold_amount_fen")), "discount": _int_of(money.get("discount_amount_fen")),
+            "claim": (_int_of(claim.get("claim_start_ts_second")), _int_of(claim.get("claim_end_ts_second"))),
+            "use": (_int_of(use.get("use_start_ts_second")), _int_of(use.get("use_end_ts_second"))),
+            "stock": _int_of(amount.get("total_stock")) if isinstance(amount, dict) else None,
+            "channel": basic.get("promotion_channel"), "items": items}
+
+
+def _coupon_listing(cfg: dict, run_one, step: dict, nick: str) -> Optional[list]:
+    """Her 买手专属券 (`xhs coupons --channel=57 --name=<昵称> --all --raw`, read only), as ``_coupon_view``s, run as part
+    of ``step``; None when not read, or not read whole (``complete`` false: ``step`` says why).  The platform filters
+    ``--name`` on the ACTIVITY name only (real tries, 2026-11-25: 「<昵称>专属券」, the template name, gives nothing), so
+    the search is her nickname, the start of every activity name this module gives (「<昵称>-<短名>-9折」); the boss's
+    hand-made coupons have other names and are not found so (her plan's ``coupons`` count is what says she has one)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "coupons", f"--channel={COUPON_CHANNEL}", f"--name={nick}", "--all",
+                   "--raw"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    rows = data.get("coupons") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+        _read_failed(step, run, data, "她的买手专属券没读成")
+        return None
+    if data.get("complete") is False:
+        _read_failed(step, run, data, "她的买手专属券没读完整")
+        step["problems"][-1] = "她的买手专属券没读完整（complete 是 false）：不知道哪几张在，先不下结论"
+        return None
+    return [_coupon_view(c) for c in rows if isinstance(c, dict)]
+
+
+def _coupon_of(listed, item: str, names=(), prefix: str = "") -> Optional[dict]:
+    """The coupon of ``listed`` for this item (``use_limit.product_use_limit.item_id``) that is hers by its names: its
+    template or activity name one of ``names``, or (``prefix``, 「<昵称>-」) its activity name starting with it; 领取中
+    first; None when there is none.  Never by the item alone: the search finds any coupon whose activity name holds the
+    text, another buyer's on the same item too."""
+    wanted = set(names or ())
+    found = [c for c in listed or [] if item in c["items"]
+             and (c["names"] & wanted or (prefix and any(n.startswith(prefix) for n in c["names"])))]
+    found.sort(key=lambda c: c["status"] != COUPON_LIVE_STATUS)
+    return found[0] if found else None
+
+
+def _coupon_live(coupon: Optional[dict]) -> Optional[int]:
+    """The live price (分) a coupon gives, when it is 领取中 and its threshold and discount make one; else None."""
+    if not coupon or coupon["status"] != COUPON_LIVE_STATUS:
+        return None
+    threshold, discount = coupon["threshold"], coupon["discount"]
+    return threshold - discount if threshold and discount and 0 < discount < threshold else None
+
+
+def _coupon_state(coupon: Optional[dict]) -> str:
+    if coupon is None:
+        return ""
+    live = _coupon_live(coupon)
+    money = f"满 {_fen_text(coupon['threshold'])} 减 {_fen_text(coupon['discount'])}"
+    if live is not None:
+        return f"「{'、'.join(sorted(coupon['names']))[:40]}」，{money}，直播价 {_fen_text(live)} 元，领取中"
+    return f"「{'、'.join(sorted(coupon['names']))[:40]}」，{money}，不在领取中（状态 {coupon['status']}）"
+
+
+def _coupon_mismatch(coupon: dict, entry: dict, spec: dict) -> list:
+    """What a coupon read back says otherwise than the one sent ([] = it is that one)."""
+    out = []
+    if coupon["threshold"] != entry["price"] or coupon["discount"] != entry["discount"]:
+        out.append(f"满 {_fen_text(coupon['threshold'])} 减 {_fen_text(coupon['discount'])}"
+                   f"（发的是满 {_fen_text(entry['price'])} 减 {_fen_text(entry['discount'])}）")
+    if coupon["status"] != COUPON_LIVE_STATUS:
+        out.append(f"状态 {coupon['status']}（不是领取中）")
+    for key, what in (("claim", "领取时间"), ("use", "使用时间")):
+        got = coupon[key]
+        if any(g is None or abs(g - want) > COUPON_WINDOW_SLACK_SEC for g, want in zip(got, (spec["start"], spec["end"]))):
+            out.append(f"{what}和发的不一样")
+    if coupon["stock"] not in (None, -1):
+        out.append(f"限量 {coupon['stock']} 张（发的是不限量）")
+    if coupon["channel"] not in (None, COUPON_CHANNEL, str(COUPON_CHANNEL)):
+        out.append(f"渠道 {coupon['channel']}")
+    return out
+
+
+def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tail: str, targets: list,
+                 rows: Optional[dict], context: dict) -> Optional[dict]:
+    """The 直播价券 of her plan, for the approval (``run["coupons"]``): ``{"nick", "ratio", "start", "end", "make": [{item_id,
+    price, discount, name}], "have": [item id], "skip": [{item_id, why}]}``.  ``targets`` (``(item id, title)``): every
+    item of her plan; ``rows`` (``_plan_rows``) of her running plan, None for a new one.  An item with a coupon there is
+    left alone (``have``); one whose coupons the plan does not say, without its own plan id, with a coupon of hers 领取中
+    the plan does not count, whose price is not read, that cannot be bought, under the Mac's price floor: ``skip``
+    (said; the others go on); the rest are read for their price (``_coupon_prices``) and made at ``ratio``.  Facts for
+    the operator: the rule, each item, what will lack one.  None when a read failed (its step says why)."""
+    ratio = action.get("coupon_discount") or COUPON_DEFAULT
+    lim = cfg.get("limits") or _limits(None)
+    floor = Decimal(str(lim["min_price_ratio"]))
+    start, end = coupon_window(float(context.get("now") or time.time()))
+    nick = coupon_nick(buyer.get("nick")) or coupon_nick(f"达人{tail}") or "达人"
+    coupon_name = f"{nick}专属券"
+    titles = {item: title or (catalog_item(context.get("catalog"), "xhs", item) or {}).get("title") or ""
+              for item, title in targets}
+    have, need, skip = [], [], []
+    for item, _ in targets:
+        row = (rows or {}).get(item) if rows is not None else {"known": True, "coupons": 0, "plan_id": "new"}
+        if row is None or not row["known"]:
+            skip.append({"item_id": item, "why": "读不到这款在她计划里有没有券：不建，免得建出第二张"})
+        elif row["coupons"] >= 1:
+            have.append(item)
+        elif not row["plan_id"]:
+            skip.append({"item_id": item, "why": "读不到这款在计划里的编号（planId）：券绑不上，不建"})
+        else:
+            need.append(item)
+    listed = None
+    if rows is not None:                         # her plan already: her coupons as they are (one not counted: not made)
+        step = _note_step("coupon_list")
+        block["steps"].append(step)
+        listed = _coupon_listing(cfg, run_one, step, nick)
+        if listed is None and need:
+            return None
+        if listed is None:                       # (nothing to make: only what the read-back will say is not seen now)
+            why = "；".join(step["problems"])
+            step["verdict"], step["outcome"], step["problems"] = "ready", "", []
+            step["facts"].append(_fact("她已有的券", f"没读到（{_clip(why, 200)}）：执行时会再读"))
+        else:
+            step["verdict"] = "ready"
+            step["raw"] = f"按活动名「{nick}」读到 {len(listed)} 张买手专属券"
+            for item in list(need):
+                found = _coupon_of(listed, item, {coupon_name}, f"{nick}-")
+                if _coupon_live(found) is not None:
+                    need.remove(item)
+                    skip.append({"item_id": item, "why": f"券列表里这款已经有一张{_coupon_state(found)}，她的计划里却没算上："
+                                                         "不再建，请运营在千帆核对"})
+    make, notes = [], {}
+    if need:
+        step = _note_step("coupon_prices")
+        block["steps"].append(step)
+        prices = _coupon_prices(cfg, run_one, step, need)
+        if prices is None:
+            return None
+        step["verdict"] = "ready"
+        step["raw"] = json.dumps({i[-4:]: {k: v for k, v in (prices.get(i) or {}).items() if k != "title"} for i in need},
+                                 ensure_ascii=False)
+        entries = []
+        for item in need:
+            price = prices.get(item) or {}
+            titles[item] = titles.get(item) or price.get("title") or ""
+            listed_price = _amount((catalog_item(context.get("catalog"), "xhs", item) or {}).get("price"))
+            amounts = coupon_amounts(price.get("min"), ratio)
+            if price.get("twice") or price.get("min") is None:
+                why = "读不到这款现在的售价" + ("（读到两行）" if price.get("twice") else
+                                         "（千帆说找不到这个商品：notFound）" if price.get("gone") else "")
+            elif price.get("buyable") is not True:
+                why = "千帆说这款现在不能买（buyable 不是 true）"
+            elif amounts is None:
+                why = f"售价 {_fen_text(price['min'])} 元算不出直播价"
+            elif (Decimal(amounts[2]) < Decimal(price["min"]) * floor
+                  or (listed_price is not None and Decimal(amounts[2]) / 100 < listed_price * floor)):
+                why = (f"直播价 {_fen_text(amounts[2])} 元低于售价 / 商品目录价的 {int(floor * 100)}%"
+                       "（这台电脑的 min_price_ratio），不能用")
+            else:
+                why = ""
+            if why:
+                skip.append({"item_id": item, "why": why + "：不建券"})
+                continue
+            entries.append({"item_id": item, "price": amounts[0], "discount": amounts[1]})
+            said = []
+            if price["max"] != price["min"]:
+                said.append(f"各 SKU 价格不一样（最低 {_fen_text(price['min'])}、最高 {_fen_text(price['max'])} 元），"
+                            "门槛和直播价按最低价算")
+            if listed_price is not None and abs(listed_price * 100 - price["min"]) >= 1:
+                said.append(f"商品目录里记的是 {_plain_price(listed_price)} 元（目录旧了？券按千帆现在的价）")
+            notes[item] = "；".join(said)
+        names = coupon_names(nick, [(e["item_id"], titles.get(e["item_id"], "")) for e in entries], ratio)
+        make = [{**e, "name": names[e["item_id"]]} for e in entries]
+    spec = {"nick": nick, "ratio": ratio, "start": start, "end": end, "make": make, "have": have, "skip": skip}
+    _coupon_facts(block, spec, titles, notes, listed, coupon_name)
+    return spec
+
+
+def _coupon_facts(block: dict, spec: dict, titles: dict, notes: dict, listed, coupon_name: str) -> None:
+    """What the operator reads of a 口令's 直播价券 before approving: the rule and the names, each item, what will lack
+    one (the execution then is no plain success: the reply waits for a person)."""
+    when = (f"{datetime.fromtimestamp(spec['start'], _BEIJING):%Y-%m-%d} 0 点起到 "
+            f"{datetime.fromtimestamp(spec['end'], _BEIJING):%Y-%m-%d} 0 点（一年）")
+    made, have, skip = spec["make"], spec["have"], spec["skip"]
+    head = (f"执行时给她计划里 {len(made)} 款各建一张买手专属券（{spec['ratio']} 折：满售价减到 {spec['ratio']} 折、取整到元；"
+            f"{when}，不限量，渠道 {COUPON_CHANNEL}），券名「{coupon_name}」，每张建完读回核验" if made else
+            "这一份不用建券：执行时只读回她每款的券")
+    if have:
+        head += f"；已经有券的 {len(have)} 款不动"
+    block["facts"].append(_fact("直播价券", head))
+    n = 0
+    for entry in made:
+        n += 1
+        item = entry["item_id"]
+        text = (f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）：售价 {_fen_text(entry['price'])} 元 → "
+                f"满 {_fen_text(entry['price'])} 减 {_fen_text(entry['discount'])}，直播价 "
+                f"{_fen_text(entry['price'] - entry['discount'])} 元；券「{entry['name']}」")
+        block["facts"].append(_fact(f"券 {n}", text + (f"（{notes[item]}）" if notes.get(item) else "")))
+    dead = []
+    for item in have:
+        n += 1
+        found = _coupon_of(listed, item, {coupon_name}, f"{spec['nick']}-") if listed is not None else None
+        if found is not None and _coupon_live(found) is None:
+            dead.append(item)
+        state = (_coupon_state(found) or f"按活动名「{spec['nick']}」在券列表里没找到它：老板手建的券名字不一样时找不到，"
+                                         "执行后它的直播价不报")
+        block["facts"].append(_fact(f"券 {n}", f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）：已经有券"
+                                             f"（{state}），不动"))
+    for entry in skip:
+        n += 1
+        item = entry["item_id"]
+        block["facts"].append(_fact(f"券 {n}", f"{titles.get(item) or '（目录里没有标题）'}（ID 尾号 {item[-4:]}）："
+                                             f"{entry['why']}"))
+    if skip or dead:
+        block["facts"].append(_fact("直播价券（注意）", f"有 {len(skip) + len(dead)} 款执行以后还是没有能用的直播价券"
+                                                    "（上面写了为什么；已经有券的不会再建第二张）：执行结果不会算成功，回复不会自动发出，"
+                                                    "要运营自己回她"))
+
+
+def _coupon_plan(value, action: dict, items: list, made: bool) -> dict:
+    """The 直播价券 of an approval (``check_plan``; the Mac's preview wrote it, ``_coupon_spec``), held to the shop's rule:
+    its 折 the action's (9 unless ``coupon_discount``), each coupon's discount exactly that 折 of its price
+    (``coupon_amounts``), the window today 00:00 Beijing to the same day a year later (``coupon_window``), the names
+    「<昵称>专属券」 / 「<昵称>-<短名>-<折>折」, each item once; a new plan's coupons are its items exactly, nothing there yet;
+    her plan's cover every product of hers in it."""
+    if not isinstance(value, dict) or set(value) - {"nick", "ratio", "start", "end", "make", "have", "skip"}:
+        raise _err("bad_plan", "直播价券的批准格式不对")
+    ratio = action.get("coupon_discount") or COUPON_DEFAULT
+    if value.get("ratio") != ratio:
+        raise _err("bad_plan", f"直播价券的折扣和动作对不上（动作是 {ratio} 折）")
+    nick = value.get("nick")
+    if not isinstance(nick, str) or not nick or coupon_nick(nick) != nick:
+        raise _err("bad_plan", "直播价券名字里的昵称不对")
+    start, end = value.get("start"), value.get("end")
+    if not (_is_int(start) and _is_int(end)) or coupon_window(start) != (start, end):
+        raise _err("bad_plan", "直播价券的时间不对（要从北京时间 0 点起，到一年后的同一天）")
+    lists = {k: value.get(k) if value.get(k) is not None else [] for k in ("make", "have", "skip")}
+    if not all(isinstance(v, list) for v in lists.values()):
+        raise _err("bad_plan", "直播价券的批准格式不对")
+    seen, make, skip = [], [], []
+    suffix = f"-{ratio}折"
+    for entry in lists["make"]:
+        if not isinstance(entry, dict) or set(entry) != {"item_id", "price", "discount", "name"}:
+            raise _err("bad_plan", "每张直播价券写成 {item_id, price, discount, name}")
+        item = _text_id(entry.get("item_id"), _XHS_ID, "bad_plan", "商品 ID")
+        amounts = coupon_amounts(entry.get("price"), ratio)
+        if amounts is None or entry.get("discount") != amounts[1]:
+            raise _err("bad_plan", f"商品 {item} 的直播价券不是 {ratio} 折：满 {entry.get('price')} 减 {entry.get('discount')}（分）")
+        name = entry.get("name")
+        short = name[len(nick) + 1:-len(suffix)] if isinstance(name, str) and name.startswith(f"{nick}-") \
+            and name.endswith(suffix) else ""
+        if not short or _u16(short) > COUPON_SHORT_MAX + 4 or not all(ch.isalnum() for ch in short):
+            raise _err("bad_plan", f"商品 {item} 的直播价券名字不对：{_clip(name, 40)}")
+        seen.append(item)
+        make.append({"item_id": item, "price": amounts[0], "discount": amounts[1], "name": name})
+    have = [_text_id(i, _XHS_ID, "bad_plan", "商品 ID") for i in lists["have"]]
+    seen += have
+    for entry in lists["skip"]:
+        if not isinstance(entry, dict) or set(entry) != {"item_id", "why"}:
+            raise _err("bad_plan", "不建券的商品写成 {item_id, why}")
+        item = _text_id(entry.get("item_id"), _XHS_ID, "bad_plan", "商品 ID")
+        seen.append(item)
+        skip.append({"item_id": item, "why": _clip(_CONTROL.sub(" ", str(entry.get("why") or "")), 160)})
+    if len(set(seen)) != len(seen) or not (1 <= len(seen) <= PLAN_ITEMS_MAX):
+        raise _err("bad_plan", "直播价券的商品要各写一次，1–80 款")
+    hers = {i["item_id"] for i in items}
+    if made and (have or set(seen) != hers):
+        raise _err("bad_plan", "新计划的直播价券要正好是计划里的这几款")
+    if not made and not hers <= set(seen):
+        raise _err("bad_plan", "她计划里的商品有的没在直播价券的批准里")
+    return {"nick": nick, "ratio": ratio, "start": start, "end": end, "make": make, "have": have, "skip": skip}
+
+
+def _plan_rows_read(cfg: dict, run_one, step: dict, group_id: str) -> Optional[dict]:
+    """Her plan's item rows now (`xhs direct-plans --group-id …`, read only, no --raw: ``_plan_rows``), run as part of
+    ``step``; None when not read, another plan, or one not running any more (``step`` says why)."""
+    run = run_one([cfg["node"], CLI_FILES["xhs"], "direct-plans", f"--group-id={group_id}"], "xhs", False)
+    _note_run(step, run)
+    data = parse_json(run.stdout)
+    head = data.get("group") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(head, dict) or head.get("groupId") != group_id:
+        _read_failed(step, run, data, "她计划里每款的券数没读成")
+        return None
+    if head.get("status") not in PLAN_LIVE:
+        step["outcome"] = "FAILED"
+        step["problems"].append(f"她的定向计划不在推广中了（{head.get('statusLabel') or head.get('status')}）：不建券")
+        return None
+    return _plan_rows(data)
+
+
+def _coupon_answer(run: CliRun, data) -> tuple:
+    """``(kind, why, stop)`` of one batch-create-coupons run: "ok" (the platform said yes: HTTP 200, the envelope ok,
+    code 0, success), "refused" (it said no, plainly), "not_sent" (the CLI sent nothing), "unclear" (sent, its answer
+    not clean or none: a timeout, an HTTP 5xx, a 「timeout」 in the answer …); ``stop``: no more creates after it (login,
+    risk control, another account).  The envelope's ``login`` / ``riskControl`` say whether the answer is a login page /
+    a risk-control page (true: the session is gone / a check is asked for); false or missing on a normal answer (real
+    answers, 2026-11-25: ``"login": false`` with every success)."""
+    envelope = data.get("envelope") if isinstance(data, dict) and isinstance(data.get("envelope"), dict) else {}
+    stop = run.exit_code in (76, 77, 79) or envelope.get("riskControl") is True or envelope.get("login") is True
+    if not isinstance(data, dict):
+        if run.exit_code == 2 or (stop and not _may_have_sent(run)):
+            return "not_sent", _exit_problem(run), stop
+        return "unclear", _exit_problem(run) if (run.exit_code or run.error or run.stopped) else "命令没有输出", stop
+    if data.get("executed") is not True:
+        if run.exit_code in (0, 2) and not _may_have_sent(run):
+            return "not_sent", "命令说没有发（executed 不是 true）", stop
+        return "unclear", _exit_problem(run), stop
+    response = data.get("response") if isinstance(data.get("response"), dict) else None
+    http = data.get("httpStatus")
+    msg = _clip((response or {}).get("msg") or envelope.get("message") or "", 120)
+    if (run.exit_code == 0 and http == 200 and envelope.get("ok") is True and response is not None
+            and response.get("code") == 0 and response.get("success") is True):
+        return "ok", "", stop
+    if envelope.get("riskControl") is True:
+        return "refused", "平台要验证（风控）" + (f"：{msg}" if msg else ""), True
+    if envelope.get("login") is True:
+        return "refused", "千帆登录失效", True
+    timeout = re.search(r"timeout|超时|timed out", msg, re.I)
+    if (http == 200 and response is not None and not timeout
+            and (response.get("success") is False or (_is_int(response.get("code")) and response["code"] != 0))):
+        return "refused", f"平台没建：{msg or response.get('code')}", stop
+    return "unclear", f"平台的答复不清楚（HTTP {http}{'：' + msg if msg else ''}）", stop
+
+
+def _coupon_create(cfg: dict, run_one, body: dict) -> CliRun:
+    """One batch-create-coupons request, WITH --execute (sent once: never again), its body in a private temp file (0600:
+    ``mkstemp``) removed afterwards."""
+    import tempfile
+
+    fd, path = tempfile.mkstemp(prefix="webot-xhs-coupon-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False)
+        return run_one([cfg["node"], CLI_FILES["xhs"], "api", f"--path={COUPON_PATH}", "--method=POST",
+                        f"--body-file={path}", "--execute"], "xhs", True)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str) -> None:
+    """The approval's 直播价券 (its 口令 read: ``_execute_sampled_plan``).  Read first (``coupon_read``): her plan's rows
+    now (an item not in it any more, or with a coupon since: not made), her coupons (her plan already: one 领取中 the plan
+    does not count: not made), the prices now (one changed since the preview, or not buyable now: STATE_CONFLICT, not
+    made); then each coupon sent once (``coupons``: a login or risk-control answer stops the ones after it); then, after
+    COUPON_READBACK_GAP_SEC, the read-back (``coupon_check``: her plan's counts and her coupons), which decides each
+    item whatever the create's answer said.  The ``coupons`` step's outcome: VERIFIED_SUCCESS / NO_CHANGE_NEEDED when
+    every item of hers has its coupon, else PARTIAL / FAILED / the unsure one (``COUPON_UNSURE``: it may be there);
+    ``created.live_price`` only when her plan has one item and its coupon was read back 领取中."""
+    spec = plan["coupons"]
+    nick = spec["nick"]
+    coupon_name = f"{nick}专属券"
+    existing = plan["steps"][0] == "code"
+    order = [*(e["item_id"] for e in spec["make"]), *spec["have"], *(s["item_id"] for s in spec["skip"])]
+    results: dict = {}                            # item -> (outcome, text)
+    read = _note_step("coupon_read")
+    record["steps"].append(read)
+    step = _note_step("coupons")
+
+    def give_up(why: str) -> None:
+        step["outcome"] = "FAILED"
+        step["problems"].append(why)
+        record["steps"].append(step)
+        record["problems"].append(f"直播价券没建：{why}")
+
+    rows = _plan_rows_read(cfg, run_one, read, group_id)
+    if rows is None:
+        give_up("建之前读不到她的计划（上一步写了为什么），一张券都没发，平台没有动券")
+        return
+    listed = None
+    if existing and spec["make"]:
+        listed = _coupon_listing(cfg, run_one, read, nick)
+        if listed is None:
+            give_up("建之前读不到她已有的券（上一步写了为什么），一张券都没发，平台没有动券")
+            return
+    todo = []
+    for entry in spec["make"]:
+        item = entry["item_id"]
+        row = rows.get(item)
+        if row is None:
+            results[item] = ("STATE_CONFLICT", "不在她的计划里了（预览以后移出去了？）：没建")
+        elif not row["known"] or not row["plan_id"]:
+            results[item] = ("FAILED", "读不到这款在计划里的券数或编号：没建")
+        elif row["coupons"] >= 1:
+            results[item] = ("there", "")          # (made by someone since the preview: left alone)
+        elif _coupon_live(_coupon_of(listed, item, {coupon_name}, f"{nick}-")) is not None:
+            results[item] = ("STATE_CONFLICT", "券列表里这款已经有一张（预览以后建的？），她的计划里却没算上：没再建，请运营在千帆核对")
+        else:
+            todo.append(entry)
+    prices = _coupon_prices(cfg, run_one, read, [e["item_id"] for e in todo]) if todo else {}
+    if prices is None:
+        give_up("建之前读不到每款的售价（上一步写了为什么），一张券都没发，平台没有动券")
+        return
+    read["outcome"] = VERIFIED
+    record["steps"].append(step)
+    stop, answers, sent = "", {}, []
+    for entry in todo:
+        item = entry["item_id"]
+        price = prices.get(item) or {}
+        if price.get("min") != entry["price"] or price.get("buyable") is not True:
+            now = "读不到" if price.get("min") is None else f"{_fen_text(price['min'])} 元"
+            results[item] = ("STATE_CONFLICT", (f"售价变了（预览时 {_fen_text(entry['price'])} 元，现在 {now}）"
+                                                if price.get("min") != entry["price"] else "千帆说这款现在不能买")
+                             + "：没建；点「重新预览」")
+            continue
+        if stop:
+            results[item] = ("FAILED", f"没有发：前面一张遇到{stop}，停下了")
+            continue
+        run = _coupon_create(cfg, run_one, coupon_body(spec, entry, rows[item]["plan_id"]))
+        _note_run(step, run)
+        step["execute"] = True
+        kind, why, halt = _coupon_answer(run, parse_json(run.stdout))
+        answers[item] = (kind, why)
+        sent.append({"item": item[-4:], "answer": kind, "why": why, "exit": run.exit_code})
+        if halt:
+            stop = why or "登录或验证的问题"
+    step["raw"] = json.dumps(sent, ensure_ascii=False)
+    check = _note_step("coupon_check")
+    record["steps"].append(check)
+    if answers:
+        time.sleep(COUPON_READBACK_GAP_SEC)
+    after = _plan_rows_read(cfg, run_one, check, group_id)
+    seen = _coupon_listing(cfg, run_one, check, nick)
+    if after is not None and seen is not None:
+        check["outcome"] = VERIFIED
+    lives: dict = {}
+    for entry in spec["make"]:
+        item = entry["item_id"]
+        if item in answers:
+            results[item] = _coupon_made(answers[item], entry, spec, after, seen, coupon_name)
+            found = _coupon_of(seen, item, {coupon_name, entry["name"]})
+            if results[item][0] == VERIFIED:
+                lives[item] = _coupon_live(found)
+    for item in [*spec["have"], *(i for i, r in results.items() if r[0] == "there")]:
+        results[item], lives[item] = _coupon_kept(item, after, seen, nick)
+    for entry in spec["skip"]:
+        results[entry["item_id"]] = ("FAILED", entry["why"])
+    _coupon_end(step, record, results, order, spec)
+    if len(order) == 1 and results[order[0]][0] in _DONE and lives.get(order[0]) is not None:
+        record["created"]["live_price"] = _fen_text(lives[order[0]])
+
+
+def _coupon_made(answer: tuple, entry: dict, spec: dict, after: Optional[dict], seen: Optional[list],
+                 coupon_name: str) -> tuple:
+    """``(outcome, text)`` of a coupon sent, by the read-back (the create's own answer only where the read shows none)."""
+    kind, why = answer
+    item = entry["item_id"]
+    if after is None or seen is None:
+        return ("ACCEPTED_UNVERIFIED" if kind == "ok" else "INDETERMINATE",
+                f"发出了（{'平台说建好了' if kind == 'ok' else why}），读回没读成：不要再建，过一会儿到千帆「买手专属券」核对")
+    found = _coupon_of(seen, item, {coupon_name, entry["name"]})
+    row = after.get(item) or {}
+    count = row.get("coupons") if row.get("known") else None
+    unclean = "" if kind == "ok" else f"（平台的答复是：{why}，可读回看到了）"
+    if found is not None:
+        wrong = _coupon_mismatch(found, entry, spec)
+        if wrong:
+            return "CHANGED_WITH_SIDE_EFFECT", "券建了，但读回的和发的不一样：" + "；".join(wrong)
+        if count == 1:
+            return VERIFIED, f"建好了，读回核验通过：{_coupon_state(found)}{unclean}"
+        if count and count > 1:
+            return "CHANGED_WITH_SIDE_EFFECT", f"券建了，可她的计划里这款现在有 {count} 张券：请运营在千帆看一下"
+        return "ACCEPTED_UNVERIFIED", "券列表里有了，可她的计划里这款还没显示有券：过一会儿到千帆核对，不要再建"
+    if count and count >= 1:
+        return "ACCEPTED_UNVERIFIED", "她的计划里这款有券了，可券列表里没找到这一张（名字对不上？）：直播价没核验"
+    if kind == "ok":
+        return "ACCEPTED_UNVERIFIED", "平台说建好了，读回还没看到：不要再建，过一会儿到千帆「买手专属券」核对"
+    if kind in ("refused", "not_sent"):
+        return "FAILED", ("平台没建" if kind == "refused" else "没有发出去") + f"：{why}"
+    return "INDETERMINATE", f"发出了，结果不明（{why}），读回没看到：不要再建，过一会儿到千帆「买手专属券」核对"
+
+
+def _coupon_kept(item: str, after: Optional[dict], seen: Optional[list], nick: str) -> tuple:
+    """``((outcome, text), live)`` of an item that had its coupon already (left alone): NO_CHANGE_NEEDED, its live price
+    when the read-back shows one of hers by its names (``_coupon_of``) 领取中; one of hers not 领取中 is no live price
+    (FAILED: nothing was written, a person looks); one the listing does not find (the boss's hand-made ones have other
+    names) is there all the same (her plan counts it), its price not said."""
+    row = (after or {}).get(item) or {}
+    if after is not None and row.get("known") and not row.get("coupons"):
+        return ("FAILED", "预览时这款有券，现在她的计划里没有了：这次没补（点「重新预览」）"), None
+    found = _coupon_of(seen, item, {f"{nick}专属券"}, f"{nick}-") if seen is not None else None
+    if found is not None and _coupon_live(found) is None:
+        return ("FAILED", f"已经有一张券{_coupon_state(found)}：这款还是没有能用的直播价；不会再建第二张，请运营在千帆看"), None
+    if found is None:
+        return ("NO_CHANGE_NEEDED", f"已经有券，没动（她的计划里算着；按活动名「{nick}」在券列表里没找到它，"
+                                    "老板手建的名字不一样时找不到：直播价没核验）"), None
+    return ("NO_CHANGE_NEEDED", f"已经有券，没动：{_coupon_state(found)}"), _coupon_live(found)
+
+
+def _coupon_end(step: dict, record: dict, results: dict, order: list, spec: dict) -> None:
+    """The ``coupons`` step's facts (each item: made / there / not, and why), outcome and the record's one line when not
+    every item of hers has her coupon now."""
+    names = {e["item_id"]: e["name"] for e in spec["make"]}
+    words = {VERIFIED: "建好了", "NO_CHANGE_NEEDED": "本来就有"}
+    for n, item in enumerate(order, 1):
+        outcome, text = results[item]
+        head = f"「{names[item]}」" if item in names else f"ID 尾号 {item[-4:]}"
+        step["facts"].append(_fact(f"券 {n}", f"{head}：{text}" if text else f"{head}：{words.get(outcome, outcome)}"))
+        if outcome not in _DONE:
+            step["problems"].append(_clip(f"{head}：{text or outcome}", 300))
+    outs = [results[i][0] for i in order]
+    unsure = [o for o in outs if o in COUPON_UNSURE]
+    if unsure:
+        step["outcome"] = worst(unsure)
+    elif all(o in _DONE for o in outs):
+        step["outcome"] = VERIFIED if VERIFIED in outs else "NO_CHANGE_NEEDED"
+    elif any(o in _DONE for o in outs):
+        step["outcome"] = "PARTIAL"
+    else:
+        step["outcome"] = worst(outs)
+    made = sum(1 for o in outs if o == VERIFIED)
+    kept = sum(1 for o in outs if o == "NO_CHANGE_NEEDED")
+    if step["outcome"] not in _DONE:
+        bad = [f"{names.get(i) or '尾号 ' + i[-4:]}（{outcomes_word(results[i][0])}）" for i in order if results[i][0] not in _DONE]
+        record["problems"].append(_clip(f"直播价券：{len(order)} 款里建好 {made} 款、本来就有 {kept} 款；"
+                                        f"{len(bad)} 款没有核验过的券：{'、'.join(bad[:5])}{' 等' if len(bad) > 5 else ''}", 400))
+
+
+def outcomes_word(outcome: str) -> str:
+    """A coupon's outcome in a few words (the record's line)."""
+    return {"FAILED": "没建成", "STATE_CONFLICT": "情况变了、没建", "INDETERMINATE": "结果不明",
+            "ACCEPTED_UNVERIFIED": "没核验上", "CHANGED_WITH_SIDE_EFFECT": "和发的不一样"}.get(outcome, outcome)
 
 
 def _preview_xhs_channel_item(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
@@ -4418,7 +5359,7 @@ def _jst_facts(data: dict, rec: dict) -> None:
 
 
 def _preview_jst(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
-    # ``context["audit"]`` (选款网站的单): the approval also audits the new order (``_jst_audit``)
+    # ``context["audit"]`` (选款网站的单, 「做事」's orders): the approval also audits the new order (``_jst_audit``)
     block["run"] = {"steps": ["create", "audit"] if context.get("audit") is True else ["create"]}
     if context.get("audit") is True:
         block["facts"].append(_fact("执行时还会做", AUDIT_FACT))
@@ -4481,11 +5422,11 @@ def _jst_outcome(run: CliRun, data, rec: dict) -> str:
 
 
 def _jst_audit(cfg: dict, number: str, run_one, record: dict) -> None:
-    """The plan's second step (``("create", "audit")``, 选款网站的单): `jst sample-audit --order-no <YP…> --execute`,
-    sent once, for the order the step before made and verified.  Its outcome is the CLI's (``ALREADY_DONE``: nothing
-    to do); one the platform refused is ``PARTIAL`` here (the order IS made, only not audited: 「平台拒绝了，或者没有发出」
-    would read as if nothing had happened), and the record says the order's number and to audit it in the page, never
-    to make a second order."""
+    """The plan's second step (``("create", "audit")``, 选款网站的单 and 「做事」's orders): `jst sample-audit --order-no
+    <YP…> --execute`, sent once, for the order the step before made and verified.  Its outcome is the CLI's
+    (``ALREADY_DONE``: nothing to do); one the platform refused is ``PARTIAL`` here (the order IS made, only not
+    audited: 「平台拒绝了，或者没有发出」 would read as if nothing had happened), and the record says the order's number
+    and to audit it in the page, never to make a second order."""
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
     run = run_one([cfg["node"], CLI_FILES["jst"], "sample-audit", f"--order-no={number}", *who, "--execute"], "jst", True)
     data = parse_json(run.stdout)
@@ -4956,8 +5897,18 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
 # (`jst samples --mine`, the CLI keeps the rows whose 跟进人 is this account and prints no uid and no staff names)
 # made by hand (with the CLI, or in the page), the ones it did not ask about: of those also when one was made and
 # her platform, account (抖音号 / 小红书号) and nickname, for the bot to know whose order it is.
+# When a package is out (2026-11-28): 聚水潭 gives an ERP order (a package) its waybill (``logisticsNo``) when the
+# warehouse PRINTS the label, and its ``sendTime`` when the package really leaves, often hours later (this warehouse
+# ships around 18:00, sometimes the next day; a printed label can even be withdrawn, seen 2026-11-11).  A package
+# counts as out only with a waybill AND a send time, or when 聚水潭 says the order is signed for (``sample_ships``); a
+# waybill without a send time is 「已出单号、还没发出」 (``LABEL_WORDS``): shown so, never a shipping notice.  Every worker
+# answer since the first one (2026-10-29) gives each waybill's ``sent_at`` (null: no send time), so an older worker's
+# answer is read the same way; only its count of such packages (``labelled``) is missing (``sample_split`` counts its
+# waybills only printed instead).  A ship without ``sent_at`` at all (no worker of ours sends one: nothing that read
+# the send times) keeps the rule before it: its waybill counts as out (``ship_out``).
 
 SAMPLE_STATES = {"INIT": "待审核", "WAITING_SEND": "待发货", "SENT": "已发货", "SIGNED": "已签收", "DELETED": "已删除"}
+LABEL_WORDS = "已出单号、还没发出"   # a waybill 聚水潭 gives no send time yet: the label printed, the package not left
 # Why a sample-status job stopped (``stopped.verdict``): the CLI's exit (77 / 76 / 79, 2), a CLI that is not
 # there, the CLI lock not to be had, the job cancelled while it waited, anything else.
 SAMPLE_STOPS = ("login", "wall", "wrong_account", "invalid", "unavailable", "busy", "cancelled", "error")
@@ -4971,8 +5922,19 @@ MAX_MINE_ORDERS = 100       # of ours one answer gives at most
 SAMPLE_PLATFORMS = ("DY", "XHS", "KS", "WXSPH")               # 聚水潭's platforms of a creator
 SAMPLE_NICK_CHARS = 40      # a creator's nickname as the bot keeps it
 MAX_SAMPLE_SHIPS = 5        # waybills kept of one order
+MAX_SAMPLE_SHIPS_EACH = 12  # ... when the job asks for the items (PRM_SHIP_EACH_PACKAGE: every package is told; more: ``ships_cut``)
 SAMPLE_PACKAGES_MAX = 50    # packages (ERP orders) of one order counted at most (an order has 50 SKUs at most)
 SAMPLE_REASON_CHARS = 200
+# 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01): only when the bot's job asks (``meta.items``), an order's
+# answer also gives its items (``sample_items``: code, the ERP's name and SKU words, count, sent, signed, status) and each
+# waybill's ERP orders (``erp``): which hats a package holds is told by the items that turned sent since the last
+# notice, a waybill that changes under one ERP order is the same package.  Never asked: the answer as before.
+SAMPLE_ITEMS_MAX = 50
+SAMPLE_ITEM_CHARS = 40      # (2026-12-01 review: never shown to her; the bot names a hat by a type word and its colour)
+SAMPLE_ITEM_COUNT_MAX = 999
+SAMPLE_ERPS_MAX = 10
+_ERP_NO = re.compile(r"^[0-9A-Za-z_-]{1,40}$")
+_ITEM_CODE = re.compile(r"^[0-9A-Za-z_.-]{1,64}$")
 _WAYBILL = re.compile(r"^[A-Za-z0-9-]{6,30}$")              # a waybill as deals.py takes one
 _SAMPLE_STATUS = re.compile(r"^[A-Z][A-Z_]{0,29}$")
 _BEIJING = timezone(timedelta(hours=8))                      # 聚水潭's times without a zone
@@ -5022,58 +5984,168 @@ def _carrier(value) -> str:
     return "" if _CONTROL.search(text) else text[:20]
 
 
-def sample_info(row) -> Optional[dict]:
+def sample_info(row, items: bool = False) -> Optional[dict]:
     """What the bot needs of one row of `jst samples` (the CLI's projectSample): ``{"order_no", "status", "ships":
-    [{"carrier", "waybill", "sent_at"}], "packages", "unshipped", "sent_at", "signed_at", "reason"}``, the waybills
-    that look like one, each once, the earliest sent first; ``packages``: how many ERP orders (packages) the order
-    went to the warehouse as, ``unshipped``: how many of them have no waybill yet (2026-11-06: the warehouse sends
-    what is in stock first, the shipping notice waits for every package: ``sample_split``); None for a row without
-    an order number.  The creator, the products and the shop of the row are left out."""
+    [{"carrier", "waybill", "sent_at"}], "packages", "unshipped", "labelled", "sent_at", "signed_at", "reason"}``, the
+    waybills that look like one, each once (when the first of its packages left: ``sent_at``, None while only its
+    label is printed), the earliest sent first and the labels only printed last; ``packages``: how many ERP orders
+    (packages) the order went to the warehouse as, ``unshipped``: how many of them have no waybill yet (2026-11-06:
+    the warehouse sends what is in stock first, the shipping notice waits for every package: ``sample_split``),
+    ``labelled``: how many have a waybill and no send time (2026-11-28: the label printed, the package not left,
+    ``LABEL_WORDS``); None for a row without an order number.  The creator, the products and the shop of the row are
+    left out.  ``items`` (PRM_SHIP_EACH_PACKAGE, the bot's job asks: ``meta.items``): also the order's items
+    (``sample_items``) and each waybill's ERP orders (``erp``, their numbers)."""
     if not isinstance(row, dict):
         return None
     number = str(row.get("orderNo") or "").strip()
     if not _ORDER_NO.match(number):
         return None
     status = str(row.get("status") or "").strip().upper()
-    ships, seen, packages, unshipped = [], set(), 0, 0
+    by_bill: dict = {}           # a waybill -> its ship (its first package's courier, the earliest send time of them)
+    bills = []                   # each package's waybill ("" without one)
+    erps: dict = {}              # a waybill -> its ERP orders' numbers (``items`` only)
     for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
         if not isinstance(erp, dict):
             continue
-        packages += 1
         waybill = str(erp.get("logisticsNo") or "").strip()
         if not _WAYBILL.match(waybill):
-            unshipped += 1
+            bills.append("")
             continue
-        if waybill in seen:
-            continue
-        seen.add(waybill)
-        ships.append({"carrier": _carrier(erp.get("logisticsCompany")), "waybill": waybill,
-                      "sent_at": jst_time(erp.get("sendTime"))})
-    ships.sort(key=lambda s: (s["sent_at"] is None, s["sent_at"] or 0))
-    return {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
-            "ships": ships[:MAX_SAMPLE_SHIPS], "packages": min(packages, SAMPLE_PACKAGES_MAX),
-            "unshipped": min(unshipped, SAMPLE_PACKAGES_MAX), "sent_at": jst_time(row.get("sendTime")),
-            "signed_at": jst_time(row.get("signTime")),
-            "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
+        bills.append(waybill)
+        erp_no = str(erp.get("erpOrderNo") or "").strip()
+        if _ERP_NO.match(erp_no) and erp_no not in erps.setdefault(waybill, []):
+            erps[waybill].append(erp_no)
+        sent = jst_time(erp.get("sendTime"))
+        ship = by_bill.get(waybill)
+        if ship is None:
+            by_bill[waybill] = {"carrier": _carrier(erp.get("logisticsCompany")), "waybill": waybill, "sent_at": sent}
+        elif sent is not None and (ship["sent_at"] is None or sent < ship["sent_at"]):
+            ship["sent_at"] = sent              # two packages under one waybill: it left when the first of them did
+    ships = sorted(by_bill.values(), key=lambda s: (s["sent_at"] is None, s["sent_at"] or 0))
+    packages = min(len(bills), SAMPLE_PACKAGES_MAX)
+    unshipped = min(bills.count(""), SAMPLE_PACKAGES_MAX)
+    labelled = sum(1 for b in bills if b and by_bill[b]["sent_at"] is None)
+    keep = MAX_SAMPLE_SHIPS_EACH if items else MAX_SAMPLE_SHIPS
+    if items:
+        for ship in ships:
+            ship["erp"] = erps.get(ship["waybill"], [])[:SAMPLE_ERPS_MAX]
+    out = {"order_no": number, "status": status if _SAMPLE_STATUS.match(status) else "",
+           "ships": ships[:keep], "packages": packages, "unshipped": unshipped,
+           "labelled": min(labelled, packages - unshipped), "sent_at": jst_time(row.get("sendTime")),
+           "signed_at": jst_time(row.get("signTime")),
+           "reason": _clip(row.get("rejectReason") or "", SAMPLE_REASON_CHARS)}
+    if items:
+        out["items"] = sample_items(row)
+        out["ships_cut"] = max(0, len(ships) - keep)   # (waybills left out of the answer: the deal says so)
+    return out
+
+
+def _item_count(value) -> Optional[int]:
+    """A count of an item as 聚水潭 gives it (itemCount / sentCount / signCount), or None."""
+    return value if _is_int(value) and 0 <= value <= SAMPLE_ITEM_COUNT_MAX else None
+
+
+def _item_words(value) -> str:
+    """An item's ERP name or SKU words, one line, no control characters, short."""
+    text = _CONTROL.sub("", str(value if isinstance(value, (str, int)) and not isinstance(value, bool) else ""))
+    return _clip(text, SAMPLE_ITEM_CHARS)
+
+
+def sample_items(row) -> Optional[list]:
+    """PRM_SHIP_EACH_PACKAGE (2026-12-01): an order's items as the bot tells a package's hats by them: ``[{"code",
+    "name", "sku", "count", "sent", "signed", "status"}]`` (``count`` / ``sent`` / ``signed``: 聚水潭's itemCount /
+    sentCount / signCount, None when it gave none; ``status`` WAITING_SEND / SENT / SIGNED as it gives it; ``name``: the
+    ERP's, ``sku``: its words such as 黑色/均码); None when the row lists none, more than SAMPLE_ITEMS_MAX, an item
+    without a count, or not all of them (its ``totalCount`` is neither how many it lists nor how many hats they are)."""
+    items = row.get("items") if isinstance(row, dict) else None
+    if not isinstance(items, list) or not items or len(items) > SAMPLE_ITEMS_MAX:
+        return None
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        count = _item_count(item.get("count"))
+        if not count:
+            return None
+        code = str(item.get("itemCode") or "").strip()
+        status = str(item.get("status") or "").strip().upper()
+        out.append({"code": code if _ITEM_CODE.match(code) else "", "name": _item_words(item.get("name")),
+                    "sku": _item_words(item.get("sku")), "count": count, "sent": _item_count(item.get("sent")),
+                    "signed": _item_count(item.get("signed")),
+                    "status": status if _SAMPLE_STATUS.match(status) else ""})
+    total = row.get("totalCount")
+    if _is_int(total) and total not in (len(out), sum(i["count"] for i in out)):
+        return None                             # (the list is not all of them: no hat is told by part of it)
+    return out
+
+
+def ship_out(ship) -> bool:
+    """Did this package (one waybill of a sample order) leave the warehouse: 聚水潭 gave it a send time (``sent_at``;
+    None: only its label is printed, 「已出单号、还没发出」, 2026-11-28).  A ship without ``sent_at`` at all (no worker
+    of ours sends one: nothing that read the send times) keeps the rule before it: its waybill counts as out."""
+    return isinstance(ship, dict) and ("sent_at" not in ship or ship["sent_at"] is not None)
+
+
+def sample_ships(info) -> tuple:
+    """``(out, labels)`` of a sample order (``sample_info``, ``check_sample_result``): its waybills whose package left
+    (``ship_out``; every one when 聚水潭 says the order is signed for) and the ones only printed (2026-11-28,
+    ``LABEL_WORDS``: never a shipping notice), each in the order given (the earliest sent first)."""
+    if not isinstance(info, dict) or not isinstance(info.get("ships"), list):
+        return [], []
+    ships = [s for s in info["ships"] if isinstance(s, dict) and s.get("waybill")]
+    if info.get("status") == "SIGNED":
+        return ships, []
+    return [s for s in ships if ship_out(s)], [s for s in ships if not ship_out(s)]
 
 
 def sample_split(info) -> Optional[tuple]:
-    """``(out, of)`` when only part of a sample order went out: the warehouse sent it as ``of`` packages (ERP orders)
-    and ``out`` of them have a waybill, the others none yet (``check_sample_result``'s ``packages`` /
-    ``unshipped``); None when it is whole: every package has a waybill, none has, 聚水潭 says it is signed for (or
-    deleted), or an old worker's answer says nothing of packages.  The creator's shipping notice waits for every
-    package (2026-11-06, the user: 「等发货单全了再说」)."""
-    if not isinstance(info, dict) or not info.get("ships") or info.get("status") in ("SIGNED", "DELETED"):
+    """``(out, of)`` when only part of a sample order went out: of the ``of`` packages (ERP orders) the warehouse sent it
+    as, ``out`` left (a waybill and a send time: ``sample_ships``), the others have no waybill or only a label printed
+    yet (``check_sample_result``'s ``packages`` / ``unshipped`` / ``labelled``; an answer without ``labelled``, from a
+    worker before 2026-11-28: its waybills only printed, each once; one without the counts, from a worker before
+    2026-11-06: its waybills alone); None when it is whole (every package left), when none left yet, or when 聚水潭
+    says it is signed for (or deleted).  The creator's shipping notice waits for every package (2026-11-06, the
+    user: 「等发货单全了再说」)."""
+    if not isinstance(info, dict) or info.get("status") in ("SIGNED", "DELETED"):
         return None
-    packages, unshipped = info.get("packages"), info.get("unshipped")
-    if not (_is_count(packages) and _is_count(unshipped) and 0 < unshipped < packages):
+    out, labels = sample_ships(info)
+    if not out:
         return None
-    return packages - unshipped, packages
+    packages, unshipped, labelled = info.get("packages"), info.get("unshipped"), info.get("labelled")
+    if _is_count(packages) and _is_count(unshipped):
+        rest = max(unshipped + (labelled if _is_count(labelled) else len(labels)), len(labels))
+        if 0 < rest < packages:
+            return packages - rest, packages
+        if rest == 0:
+            return None                         # every package left
+    return (len(out), len(out) + len(labels)) if labels else None
 
 
 def _is_count(value) -> bool:
     """A number of packages as an answer may give one (``SAMPLE_PACKAGES_MAX`` at most)."""
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= SAMPLE_PACKAGES_MAX
+
+
+def checked_items(value) -> Optional[list]:
+    """An answer's ``items`` (``sample_items``) as the bot keeps them: each with a count of 1 or more, its sent and
+    signed counts within it (None when not given), its words one short line; None when there are none, too many, or
+    one does not fit (a hat is never told by part of an order's items)."""
+    if not isinstance(value, list) or not value or len(value) > SAMPLE_ITEMS_MAX:
+        return None
+    out = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        count = _item_count(item.get("count"))
+        sent, signed = _item_count(item.get("sent")), _item_count(item.get("signed"))
+        if not count or (sent is not None and sent > count) or (signed is not None and signed > count):
+            return None
+        code = str(item.get("code") or "").strip()
+        status = str(item.get("status") or "").strip().upper()
+        out.append({"code": code if _ITEM_CODE.match(code) else "", "name": _item_words(item.get("name")),
+                    "sku": _item_words(item.get("sku")), "count": count, "sent": sent, "signed": signed,
+                    "status": status if _SAMPLE_STATUS.match(status) else ""})
+    return out
 
 
 def samples_argv(cfg: dict, order_nos: list) -> list:
@@ -5106,10 +6178,11 @@ def _sample_daren(daren, platform="") -> dict:
             "nickname": _clip(nick, SAMPLE_NICK_CHARS)}
 
 
-def mine_sample_info(row) -> Optional[dict]:
-    """One of our orders for ``mine``: ``sample_info`` and when it was made (``applied_at``) and whose it is
-    (``daren``, ``_sample_daren``); None for a row without an order number."""
-    info = sample_info(row)
+def mine_sample_info(row, items: bool = False) -> Optional[dict]:
+    """One of our orders for ``mine``: ``sample_info`` (``items``: with its items and ERP orders, PRM_SHIP_EACH_PACKAGE)
+    and when it was made (``applied_at``) and whose it is (``daren``, ``_sample_daren``); None for a row without an
+    order number."""
+    info = sample_info(row, items)
     if info is None:
         return None
     info["applied_at"] = jst_time(row.get("applyTime"))
@@ -5117,7 +6190,7 @@ def mine_sample_info(row) -> Optional[dict]:
     return info
 
 
-def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None) -> None:
+def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None, items: bool = False) -> None:
     """``mine`` of a sample-status answer: one `jst samples --mine` (``samples_mine_argv``), the orders it gives that
     were not asked about (``mine_sample_info``, at most MAX_MINE_ORDERS), or None and why (``mine_stopped``).  A CLI
     from before --mine answers a usage error (exit 2): ``unavailable``; the asked orders' answer stands either way."""
@@ -5142,7 +6215,7 @@ def _samples_mine(cfg: dict, out: dict, asked: set, heartbeat=None) -> None:
         return
     mine: dict = {}
     for row in data["rows"]:
-        info = mine_sample_info(row)
+        info = mine_sample_info(row, items)
         if info is None or info["order_no"] in asked or info["order_no"] in mine:
             continue
         mine[info.pop("order_no")] = info
@@ -5162,14 +6235,15 @@ def sample_result(asked: list, **fields) -> dict:
 
 
 def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Callable[[float], None]] = None,
-                    gap: Optional[float] = None, mine: bool = False) -> dict:
+                    gap: Optional[float] = None, mine: bool = False, items: bool = False) -> dict:
     """Where these sample orders stand in 聚水潭 (``sample_result``): `jst samples --order-no=…` (read-only, no
     receiver) for ``SAMPLES_BATCH`` of them at a time, ``gap`` seconds (``SAMPLES_GAP_SEC``) between two calls, each
     call interrupted when the job is cancelled (``heartbeat``).  A call that ends in 77 (login), 76 (risk), 79
     (another sub-account), 2 or any other failure stops it there, as it is: ``stopped`` says why, the orders not
     asked yet are ``not_asked``; nothing is tried again (the bot asks again in its next round).  ``mine``: then one
     read more, our hand-made orders (``_samples_mine``: ``mine`` / ``mine_stopped``; not read when the asked ones
-    stopped: ``mine_stopped`` is that stop)."""
+    stopped: ``mine_stopped`` is that stop).  ``items`` (PRM_SHIP_EACH_PACKAGE, ``meta.items``): every order with its
+    items and ERP orders (``sample_info``)."""
     sleep = sleep or time.sleep
     gap = SAMPLES_GAP_SEC if gap is None else gap
     asked = list(dict.fromkeys(str(n).strip() for n in order_nos or [] if _ORDER_NO.match(str(n).strip())))
@@ -5204,7 +6278,7 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
             out["not_asked"] = [no for rest in batches[n:] for no in rest]
             break
         for row in data["rows"]:
-            info = sample_info(row)
+            info = sample_info(row, items)
             if info is not None and info["order_no"] in batch:
                 out["orders"][info.pop("order_no")] = info
         out["missing"] += [no for no in batch if no not in out["orders"]]
@@ -5214,7 +6288,7 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
         else:
             if out["calls"]:
                 sleep(gap)
-            _samples_mine(cfg, out, set(asked), heartbeat)
+            _samples_mine(cfg, out, set(asked), heartbeat, items)
     out["checked_at"] = time.time()
     return out
 
@@ -5222,9 +6296,12 @@ def sample_statuses(cfg: dict, order_nos, *, heartbeat=None, sleep: Optional[Cal
 def check_sample_result(value, asked=None) -> dict:
     """The Mac's answer to a sample-status job, checked and cut to what the bot uses (``ActionError`` when it is
     none): only order numbers it asked about (``asked``), statuses as words, waybills as deals.py takes them, each
-    once, times as numbers, reasons short, ``packages`` / ``unshipped`` as counts (None both, from an old worker or
-    when they make no sense: the order is taken whole, ``sample_split``); ``stopped`` with a known verdict (else
-    ``error``)."""
+    once, times as numbers (a ship's ``sent_at`` kept only when the answer gave one, null too: ``ship_out``), reasons
+    short, ``packages`` / ``unshipped`` / ``labelled`` as counts (None all three, from an old worker or when they make
+    no sense: the order is taken by its waybills alone, ``sample_split``; ``labelled`` None alone, from a worker before
+    2026-11-28: its waybills only printed are counted instead); ``stopped`` with a known verdict (else ``error``).
+    PRM_SHIP_EACH_PACKAGE (2026-12-01): an order's ``items`` (``checked_items``) and a waybill's ``erp`` are kept only
+    when the answer has them (the job asked: ``meta.items``); an answer without them comes out as before."""
     if not isinstance(value, dict) or value.get("op") != "sample_status":
         raise _err("bad_result", "寄样单状态的结果格式不对")
     wanted = None if asked is None else {str(n) for n in asked}
@@ -5243,14 +6320,29 @@ def check_sample_result(value, asked=None) -> dict:
             waybill = str(ship.get("waybill") or "").strip() if isinstance(ship, dict) else ""
             if not _WAYBILL.match(waybill) or any(s["waybill"] == waybill for s in ships):
                 continue
-            ships.append({"carrier": _carrier(ship.get("carrier")), "waybill": waybill, "sent_at": when(ship.get("sent_at"))})
-        packages, unshipped = info.get("packages"), info.get("unshipped")
+            kept = {"carrier": _carrier(ship.get("carrier")), "waybill": waybill}
+            if "sent_at" in ship:                      # (2026-11-28: None = only its label printed, ``ship_out``)
+                kept["sent_at"] = when(ship.get("sent_at"))
+            if isinstance(ship.get("erp"), list):      # (PRM_SHIP_EACH_PACKAGE: its ERP orders, when the job asked)
+                kept["erp"] = [str(e) for e in ship["erp"] if isinstance(e, str) and _ERP_NO.match(e)][:SAMPLE_ERPS_MAX]
+            ships.append(kept)
+        packages, unshipped, labelled = info.get("packages"), info.get("unshipped"), info.get("labelled")
         if not (_is_count(packages) and _is_count(unshipped) and unshipped <= packages):
-            packages = unshipped = None                # an old worker (or nonsense): the order is taken whole
-        return {"status": status if _SAMPLE_STATUS.match(status) else "", "ships": ships[:MAX_SAMPLE_SHIPS],
-                "packages": packages, "unshipped": unshipped,
-                "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
-                "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
+            packages = unshipped = labelled = None     # an old worker (or nonsense): the order goes by its waybills
+        elif not (_is_count(labelled) and unshipped + labelled <= packages):
+            labelled = None                            # (a worker from before 2026-11-28: ``sample_split`` counts)
+        each = "items" in info                         # (PRM_SHIP_EACH_PACKAGE's answer: up to MAX_SAMPLE_SHIPS_EACH)
+        out = {"status": status if _SAMPLE_STATUS.match(status) else "",
+               "ships": ships[:MAX_SAMPLE_SHIPS_EACH if each else MAX_SAMPLE_SHIPS],
+               "packages": packages, "unshipped": unshipped, "labelled": labelled,
+               "sent_at": when(info.get("sent_at")), "signed_at": when(info.get("signed_at")),
+               "reason": _clip(info.get("reason") or "", SAMPLE_REASON_CHARS)}
+        if each:                                       # (PRM_SHIP_EACH_PACKAGE: the job asked; None: not all listed)
+            out["items"] = checked_items(info["items"])
+            cut = info.get("ships_cut")
+            out["ships_cut"] = cut + max(0, len(ships) - MAX_SAMPLE_SHIPS_EACH) if _is_count(cut) else max(
+                0, len(ships) - MAX_SAMPLE_SHIPS_EACH)
+        return out
 
     def stop(value) -> Optional[dict]:
         if not isinstance(value, dict):
@@ -5388,6 +6480,231 @@ def check_lookup_result(value, platform: str, account: str) -> dict:
     if stopped is None and found is None:
         out["stopped"] = {"verdict": "error", "exit_code": None, "message": "查档位的结果没说查到没有"}
     return out
+
+
+# ── 达人的平台号 (`jst find --query`, read-only; the bot's PRM_ACCOUNT_FIND, 2026-11-26) ──
+# A sample order, a 口令, a 专属佣金 all need her 小红书号 / 抖音号 (and UID); nothing in the bot ever obtained it.  For a
+# creator it drafts for whose account it does not know, the bot asks the worker to search 聚水潭's 达人广场 by the name she
+# goes by (op "account_find": the names or numbers to search and the platforms, nothing else of her); the worker runs
+# this without the model, each search one `jst find --platform=… --query=…` (one page: 20 rows, the platform's fuzzy
+# match; read-only, ``--expect-uid``) under the platform CLI lock, FIND_GAP_SEC between two (the CLI's requests are rate
+# limited), and keeps only the rows whose nickname EQUALS the name (``find_key``: case, full / half width, white space,
+# a leading 「抖音-」-style prefix aside; never a part of it), or whose number / UID is the one she typed.  At most
+# FIND_MAX a search, of each only what the admin's question shows (``find_candidate``).  The CLI's projection of a row
+# (jushuitan-engineering src/daren.mjs ``projectDaren``) is one for both platforms: ``platformNo``, ``uid`` (its
+# ``referrerId``, may be null), ``nickName``, ``fansNum``, ``level``, ``sales30d`` (抖音) / ``liveAvg`` (小红书) bands,
+# ``added``; a row of another shape (no number of the shape 聚水潭 takes, no nickname) is never a candidate.
+
+FIND_OP = "account_find"
+FIND_PLATFORMS = ("XHS", "DY")
+FIND_BY = ("name", "no", "uid")     # a search's query: the name she goes by, a 小红书号 / 抖音号 she typed, an 抖音 UID
+FIND_MAX = 3                        # candidates kept of a search (exact matches only)
+FIND_SEARCHES = 4                   # searches of one job at most
+FIND_GAP_SEC = 5.0                  # between two `jst find` runs (its own pages wait 4 s: "请求太频繁" otherwise)
+FIND_QUERY_CHARS = 40
+FIND_NAME_CHARS = 40
+# a stop that holds for every search (the rest of the job is not run): 77, 76, 79, no 聚水潭 CLI, the lock not had, a cancel
+FIND_HALTS = ("login", "wall", "wrong_account", "unavailable", "busy", "cancelled")
+FIND_BANDS = {"DY": ("sales30d", "近 30 天销售额"), "XHS": ("liveAvg", "直播场均")}
+# A leading 「抖音-」 / 「小红书：」 / 「dy_」 (the remark 加百应达人微信 gives a friend, 「抖音-<昵称>」): not part of her name
+_FIND_PREFIX = re.compile(r"^(?:抖音|小红书|红书|快手|视频号|douyin|dy|xhs)\s*[-_—–~:·•|/]+\s*", re.IGNORECASE)
+_FIND_UID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
+
+
+def find_key(text) -> str:
+    """A name as two are compared (``find_matches``): NFKC (full-width letters, digits and signs as half-width), a leading
+    「抖音-」-style prefix taken off, no white space nor invisible format character, case folded.  "" for nothing left."""
+    text = unicodedata.normalize("NFKC", str(text or "")).strip()
+    text = _FIND_PREFIX.sub("", text, count=1)
+    return "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) != "Cf").casefold()
+
+
+def find_query(text) -> str:
+    """What a search by name sends as ``--query``: the name with its leading 「抖音-」-style prefix off and its white space
+    collapsed (as written otherwise: the platform matches loosely), at most FIND_QUERY_CHARS; "" when no name of two
+    characters or more is left, or it has a control character."""
+    text = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    text = _FIND_PREFIX.sub("", text, count=1).strip()
+    if len(find_key(text)) < 2 or _CONTROL.search(text) or len(text) > FIND_QUERY_CHARS:
+        return ""
+    return text
+
+
+def find_argv(cfg: dict, platform: str, query: str) -> list:
+    """One read of `jst find` (the 达人广场, one page of 20 rows) for ``query``, the sub-account checked (79)."""
+    who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+    return [cfg["node"], CLI_FILES["jst"], "find", f"--platform={platform}", f"--query={query}", "--page=1", "--pages=1",
+            *who]
+
+
+def find_matches(row, by: str, query: str) -> bool:
+    """Is this row of `jst find` the one a search asked for: its nickname EQUALS the name (``find_key``), or its
+    platform number (any case) / its UID IS the one she typed?  Never a part of either."""
+    if not isinstance(row, dict):
+        return False
+    if by == "name":
+        key = find_key(query)
+        return len(key) >= 2 and find_key(row.get("nickName", row.get("nickname"))) == key
+    if by == "no":
+        number = str(row.get("platformNo", row.get("account")) or "").strip()
+        return bool(number) and number.casefold() == str(query or "").strip().casefold()
+    if by == "uid":
+        uid = str(row.get("uid") or "").strip()
+        return bool(uid) and uid == str(query or "").strip()
+    return False
+
+
+def _whole(value) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and value >= 0 and value == value:
+        return int(value)
+    return None
+
+
+def find_candidate(row: dict, platform: str) -> Optional[dict]:
+    """What the bot is told of a matching row: ``{"platform", "account", "uid", "nickname", "fans", "level", "band",
+    "added"}`` (``band``: the 抖音 30-day sales' / the 小红书 live average's label, as 聚水潭 shows it; ``added``: already
+    in 我的达人, None when the row does not say), or None for a row with no number of the shape 聚水潭 takes or no
+    nickname.  Nothing else of the row (its region, fans' portrait, goods, contact) ever leaves the worker."""
+    account = str(row.get("platformNo", row.get("account")) or "").strip()
+    nickname = _clip(_CONTROL.sub(" ", str(row.get("nickName", row.get("nickname")) or "")), FIND_NAME_CHARS)
+    if not creator_account_ok(account) or not nickname:
+        return None
+    uid = str(row.get("uid") or "").strip()
+    key, _ = FIND_BANDS.get(platform, ("", ""))
+    band = row.get(key) if key and key in row else row.get("band")     # (a row of the CLI's; a candidate checked again)
+    label = band.get("label") if isinstance(band, dict) else band if isinstance(band, str) else ""
+    added = row.get("added")
+    return {"platform": platform, "account": account, "uid": uid if _FIND_UID.match(uid) else "", "nickname": nickname,
+            "fans": _whole(row.get("fansNum", row.get("fans"))), "level": _whole(row.get("level")),
+            "band": _clip(label or "", LOOKUP_LABEL_CHARS), "added": added if isinstance(added, bool) else None}
+
+
+def find_searches(value) -> list:
+    """The searches of a job (``meta.searches``), each ``{"platform", "query", "by"}`` of the shapes taken, at most
+    FIND_SEARCHES; anything else left out."""
+    out = []
+    for s in value if isinstance(value, list) else []:
+        if not isinstance(s, dict):
+            continue
+        platform, by = str(s.get("platform") or "").strip().upper(), str(s.get("by") or "")
+        query = str(s.get("query") or "").strip()
+        if platform not in FIND_PLATFORMS or by not in FIND_BY or not query or len(query) > FIND_QUERY_CHARS:
+            continue
+        if _CONTROL.search(query) or (by == "name" and not find_query(query)) or (
+                by != "name" and not creator_account_ok(query)):
+            continue
+        if {"platform": platform, "query": query, "by": by} not in out:
+            out.append({"platform": platform, "query": query, "by": by})
+    return out[:FIND_SEARCHES]
+
+
+def find_one(cfg: dict, search: dict, *, heartbeat=None) -> dict:
+    """One search (``find_searches``' shape): ``{**search, "candidates": [...], "rows": how many rows came,
+    "stopped": None | {"verdict", "exit_code", "message"}}``.  One `jst find` (read-only, interrupted when the job is
+    cancelled); 77 / 76 / 79 / 2 / any failure go back in ``stopped`` as they are; nothing is tried again here."""
+    out = {**search, "candidates": [], "rows": 0, "stopped": None}
+    if "jst" not in cfg.get("dirs", {}):
+        out["stopped"] = {"verdict": "unavailable", "exit_code": None,
+                          "message": cfg.get("missing", {}).get("jst")
+                          or "这台电脑的 config.json 里没有配置聚水潭的命令行项目（platforms.jst）"}
+        return out
+    run = run_cli(find_argv(cfg, search["platform"], search["query"]), cfg["dirs"]["jst"],
+                  timeout=cfg.get("preview_timeout_sec", PREVIEW_TIMEOUT_SEC), env=cli_env(cfg), heartbeat=heartbeat,
+                  interruptible=True)
+    data = parse_json(run.stdout)
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+        if run.stopped == "cancelled":
+            verdict = "cancelled"
+        else:
+            verdict = _EXIT_VERDICT.get(run.exit_code) or ("invalid" if run.exit_code == 2 else "error")
+        failed = run.exit_code or run.error or run.stopped
+        out["stopped"] = {"verdict": verdict, "exit_code": run.exit_code,
+                          "message": _exit_problem(run) if failed else "命令没有输出达人列表"}
+        return out
+    if not rows and data.get("stopped"):              # (the page itself rate limited: the CLI's own words)
+        out["stopped"] = {"verdict": "wall", "exit_code": 0, "message": _clip(data["stopped"], 300)}
+        return out
+    out["rows"] = len(rows)
+    for row in rows:
+        if find_matches(row, search["by"], search["query"]):
+            candidate = find_candidate(row, search["platform"])
+            if candidate is not None and all(c["account"].casefold() != candidate["account"].casefold()
+                                             for c in out["candidates"]):
+                out["candidates"].append(candidate)
+        if len(out["candidates"]) >= FIND_MAX:
+            break
+    return out
+
+
+def daren_find(cfg: dict, searches, *, heartbeat=None, hold=None, sleep=time.sleep) -> dict:
+    """The answer of an account-find job (the bot reads it with ``check_find_result``): each search of ``searches``
+    (``find_searches``) by ``find_one``, each under ``hold()`` (the worker's platform CLI lock; a TimeoutError or a
+    Cancelled from it is that search's ``busy`` / ``cancelled``), FIND_GAP_SEC between two runs, outside the lock.  A
+    stop that holds for all (FIND_HALTS) leaves the rest not run: each says so in its ``stopped``."""
+    searches = find_searches(searches)
+    results, halted = [], None
+    for n, search in enumerate(searches):
+        if halted is not None:
+            results.append({**search, "candidates": [], "rows": 0,
+                            "stopped": {**halted, "message": "前一个查询停下了，这个没有查：" + halted["message"]}})
+            continue
+        if n:
+            sleep(FIND_GAP_SEC)
+        try:
+            if hold is None:
+                result = find_one(cfg, search, heartbeat=heartbeat)
+            else:
+                with hold():
+                    result = find_one(cfg, search, heartbeat=heartbeat)
+        except (TimeoutError, Cancelled) as e:
+            result = {**search, "candidates": [], "rows": 0,
+                      "stopped": {"verdict": "cancelled" if isinstance(e, Cancelled) else "busy", "exit_code": None,
+                                  "message": _clip(str(e) or type(e).__name__, 300)}}
+        results.append(result)
+        stopped = result.get("stopped")
+        if stopped and stopped.get("verdict") in FIND_HALTS:
+            halted = {"verdict": stopped["verdict"], "exit_code": stopped.get("exit_code"),
+                      "message": _clip(stopped.get("message") or "", 200)}
+    return {"version": 1, "op": FIND_OP, "searches": results, "checked_at": time.time()}
+
+
+def check_find_result(value, searches) -> dict:
+    """The worker's answer to an account-find job, checked against the searches the job asked for (``ActionError`` when
+    it is none, or answers other searches): each search's candidates again only the exact matches (``find_matches`` on
+    what came back), of ``find_candidate``'s shape, at most FIND_MAX; a stop's verdict one of LOOKUP_STOPS (else
+    "error").  A search the answer does not have is ``stopped`` "error"."""
+    asked = find_searches(searches)
+    if not isinstance(value, dict) or value.get("op") != FIND_OP or not isinstance(value.get("searches"), list):
+        raise _err("bad_result", "找平台号的结果格式不对")
+    given = [s for s in value["searches"] if isinstance(s, dict)]
+    out = []
+    for search in asked:
+        same = [g for g in given if str(g.get("platform") or "") == search["platform"]
+                and str(g.get("by") or "") == search["by"] and str(g.get("query") or "") == search["query"]]
+        if not same:
+            out.append({**search, "candidates": [], "rows": 0,
+                        "stopped": {"verdict": "error", "exit_code": None, "message": "结果里没有这个查询"}})
+            continue
+        got = same[0]
+        stopped = None
+        if isinstance(got.get("stopped"), dict):
+            code = got["stopped"].get("exit_code")
+            stopped = {"verdict": got["stopped"].get("verdict") if got["stopped"].get("verdict") in LOOKUP_STOPS
+                       else "error", "exit_code": code if _is_int(code) else None,
+                       "message": _clip(got["stopped"].get("message") or "", 300)}
+        candidates = []
+        for c in got.get("candidates") if isinstance(got.get("candidates"), list) and stopped is None else []:
+            if not isinstance(c, dict) or not find_matches(c, search["by"], search["query"]):
+                continue
+            clean = find_candidate(c, search["platform"])
+            if clean is not None and all(x["account"].casefold() != clean["account"].casefold() for x in candidates):
+                candidates.append(clean)
+        out.append({**search, "candidates": candidates[:FIND_MAX], "rows": _whole(got.get("rows")) or 0,
+                    "stopped": stopped})
+    return {"version": 1, "op": FIND_OP, "searches": out}
 
 
 # ── 抖音百应私信 (精选联盟 IM; `dy buyin im-inbox`, read-only; the bot's PRM_BUYIN_SYNC_MIN) ──

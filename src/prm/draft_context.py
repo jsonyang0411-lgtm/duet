@@ -124,7 +124,9 @@ def job_context(store, deal_id: int, accounts) -> dict:
     """``meta.draft_context`` of a draft job of the deal: ``{"orders": ["YP…"], "verified": ["YP…"], "accounts":
     [{"platform", "no"}], "confirmed": [item codes]}``, the newest orders first (the bot's own, which are also
     ``verified``, then ours made by hand that went into her deal), each once, of their shapes; ``confirmed``: the codes
-    an operator confirmed for the deal in the console (「对过图了」, ``PrmStore.photo_confirmations``)."""
+    an operator confirmed for the deal in the console (「对过图了」, ``PrmStore.photo_confirmations``); ``named``
+    (2026-12-01, only when there is one): the ones of them the admin gave in a 「任务 T」 answer (src/prm/tasks.py: a
+    confirmation of no draft), which the Mac's facts call 「你给的编码」, never 「运营在控制台点了」."""
     made = [str(row.get("order_no") or "").strip() for row in reversed(store.sample_orders(deal_id=deal_id))]
     orders = list(made)
     for row in store.hand_samples(limit=500):
@@ -137,9 +139,11 @@ def job_context(store, deal_id: int, accounts) -> dict:
         if platform in ACCOUNT_PLATFORMS and _ACCOUNT.match(number) and (platform, number.lower()) not in seen:
             seen.add((platform, number.lower()))
             out.append({"platform": platform, "no": number})
-    confirmed = [str(r["code"]) for r in store.photo_confirmations(deal_id)][-MAX_CONFIRMED:]
+    rows = store.photo_confirmations(deal_id)[-MAX_CONFIRMED:]
+    confirmed = [str(r["code"]) for r in rows]
+    named = [str(r["code"]) for r in rows if r.get("packet_id") is None]
     return {"orders": orders, "verified": [o for o in orders if o in made], "accounts": out[:MAX_ACCOUNTS],
-            "confirmed": confirmed}
+            "confirmed": confirmed, **({"named": named} if named else {})}
 
 
 def gated_of(value) -> bool:
@@ -181,18 +185,30 @@ def code_of(value) -> str:
     return code if _CODE.match(code) else ""
 
 
+def picked_of(packet: Optional[dict]) -> list:
+    """「做事」 (2026-12-01, review of b737566 #5): the hats of this draft's order that the admin's picks let go (a candidate
+    he picked by its letter, in the colour her picture shows: ``meta.task.picked``, src/prm/tasks.py ``_ready``): a
+    confirmation of this order only, never of the deal's; its preview's gate let them go as confirmed ones."""
+    task = ((packet or {}).get("meta") or {}).get("task")
+    return codes_of(task, "picked") if isinstance(task, dict) else []
+
+
 def confirmable(packet: Optional[dict]) -> list:
     """The codes 「对过图了」 may confirm on this draft: the ones its last preview held for photo reasons, or let go only
-    by a confirmation (taken back, it may be given again)."""
+    by a confirmation (taken back, it may be given again); never one its own picks let go (``picked_of``)."""
     meta = (packet or {}).get("meta") or {}
-    return list(dict.fromkeys(codes_of(meta, PHOTO_HELD) + codes_of(meta, PHOTO_CONFIRMED)))
+    own = set(picked_of(packet))
+    return [c for c in dict.fromkeys(codes_of(meta, PHOTO_HELD) + codes_of(meta, PHOTO_CONFIRMED))
+            if c not in own or c in codes_of(meta, PHOTO_HELD)]
 
 
 def withdrawn(packet: Optional[dict], confirmed) -> list:
     """The codes the draft's last preview let go only by an operator's 「对过图了」 that is not there any more
-    (``confirmed``: the deal's confirmed codes now): then it waits for a new preview."""
+    (``confirmed``: the deal's confirmed codes now): then it waits for a new preview.  The ones the admin's picks let go
+    for this order (``picked_of``) are its own: never withdrawn."""
     meta = (packet or {}).get("meta") or {}
-    return [c for c in codes_of(meta, PHOTO_CONFIRMED) if c not in confirmed]
+    own = set(picked_of(packet))
+    return [c for c in codes_of(meta, PHOTO_CONFIRMED) if c not in confirmed and c not in own]
 
 
 def withdrawn_reason(codes) -> str:
@@ -242,17 +258,76 @@ NO_CODE_PHOTO = "没有这个编码的图"   # a held hat nothing on a sheet sho
 HELD_SHEET = "held"                 # ``held_hats``'s ``sheet``: the held hats' sheet (「对图单-<任务>-扣着的.jpg」)
 PAIR_SHEET = "pair"                 # ... the side-by-side sheet (「对图单-<任务>.jpg」)
 HELD_SHEET_END = "-扣着的"          # how the held hats' sheet's name ends (worker.sample_order_gate)
+# More held hats than one sheet takes (2026-11-28: the Mac's MAX_HELD_ROWS, 6; nine hats, two of them only a fact): several
+# held hats' sheets, 「对图单-<任务>-扣着的.jpg」 the first, 「…-扣着的-2.jpg」 the second (``held_part``); a hat on one
+# after the first has its ``part`` (``hat_marks``)
+HELD_PARTS = 9
+_HELD_PART = re.compile(r"-扣着的(?:-([1-9]))?(?:\(\d+\))?$")
 _CODE_PART = r"[0-9A-Za-z][0-9A-Za-z_-]{2,63}"
-# (the reason is the Mac's own, and so is the first 「；扣着的那张对图单第 N 行，」 after it: not greedy, review 2026-11-10)
-_HELD_ROW = re.compile(rf"^(?P<code>{_CODE_PART})：扣着（(?P<why>.+?)）；扣着的那张对图单第 (?P<row>\d{{1,2}}) 行，", re.S)
+# (the reason is the Mac's own, and so is the first 「；扣着的那张对图单第 N 行，」 after it (several sheets: 「；扣着的第 K 张
+# 对图单第 N 行，」): not greedy, review 2026-11-10)
+_HELD_ROW = re.compile(rf"^(?P<code>{_CODE_PART})：扣着（(?P<why>.+?)）；扣着的(?:那张|第 (?P<part>[1-9]) 张)对图单第 "
+                       rf"(?P<row>\d{{1,2}}) 行，", re.S)
 PAIR_ROW_WORDS = "：对的是"         # a fact of the side-by-side sheet's row: 「<编码> <颜色>：对的是<她的哪张图>…」
 _LOOK_AGAIN = re.compile(rf"^(?P<code>{_CODE_PART}) 对图要再看（(?P<why>.+)）：先核对再建", re.S)
+# 「做事」 (PRM_TASKS, 2026-11-28): the hats the admin named for a task's order, each with the picture of hers he named it
+# for (the Mac's ``photo_given``, kept with the draft): a new preview of it shows those pictures again (``given_of``)
+PHOTO_GIVEN = "photo_given"
+_GIVEN_REL = re.compile(r"^inbox/[^\x00-\x1f\x7f]{1,240}$")
 
 
 def is_held_sheet(name) -> bool:
-    """Is an operator file's name the held hats' sheet's (「对图单-<任务>-扣着的.jpg」; the relay may add 「(2)」)?"""
+    """Is an operator file's name a held hats' sheet's (「对图单-<任务>-扣着的.jpg」, 「…-扣着的-2.jpg」; the relay may
+    add 「(2)」)?"""
     stem = Path(str(name or "")).stem
     return stem.startswith(SHEET_PREFIX) and HELD_SHEET_END in stem
+
+
+def held_part(name) -> int:
+    """Which of a preview's held hats' sheets an operator file is: 1 for 「对图单-<任务>-扣着的.jpg」, 2 for
+    「…-扣着的-2.jpg」 … (a 「(2)」 the relay added aside); 0 for any other file."""
+    stem = Path(str(name or "")).stem
+    if not stem.startswith(SHEET_PREFIX):
+        return 0
+    m = _HELD_PART.search(stem)
+    return int(m.group(1) or 1) if m else 0
+
+
+def several_held(packet: Optional[dict], hats=None) -> bool:
+    """Is there more than one 「扣着的」 sheet with this draft (2026-12-01)?  A held hat on a sheet after the first
+    (``part``), or two held sheets among its operator files (``held_part``; the second may carry only confirmed or
+    admin-given rows, each sheet with its own row 1).  Then a notice says which sheet each held hat is on: 「「扣着的」第 K
+    张对图单第 N 行」 (wechat_review ``_hat_lines`` and the 「做事」 notice's compact lines alike), never 「那张」."""
+    hats = held_hats(packet) if hats is None else hats
+    if any(int(h.get("part") or 1) > 1 for h in hats or []):
+        return True
+    return len({held_part(f["name"]) for f in files_of(packet or {})} - {0}) > 1
+
+
+def given_of(value) -> dict:
+    """The Mac's ``photo_given`` of a task's order (``{code: {"no", "rel", "sha"}}``: picture ``no`` of the task, ``rel``
+    its place in the Mac's inbox, "" none, ``sha`` its bytes' sha256, "" none: 2026-12-01, the Mac finds the picture by
+    it once a later job fetched it again) as the bot keeps and sends it back with a new preview: each code of its shape,
+    ``no`` 0–99, ``rel`` a plain inbox path or "", ``sha`` a sha256 or ""; anything else left out, at most MAX_HELD
+    codes."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    out: dict = {}
+    for key, entry in (value.items() if isinstance(value, dict) else []):
+        code = code_of(key)
+        if not code or not isinstance(entry, dict) or code in out or len(out) >= MAX_HELD:
+            continue
+        no, rel = entry.get("no"), entry.get("rel")
+        if not isinstance(no, int) or isinstance(no, bool) or not 0 <= no <= 99:
+            continue
+        rel = rel if isinstance(rel, str) and (not rel or (_GIVEN_REL.match(rel) and ".." not in rel.split("/"))) else None
+        sha = str(entry.get("sha") or "").lower() if isinstance(entry.get("sha"), str) else ""
+        if rel is not None:
+            out[code] = {"no": no, "rel": rel, "sha": sha if _SHA.match(sha) else ""}
+    return out
 
 
 def is_pair_sheet(name) -> bool:
@@ -274,9 +349,10 @@ def _preview_lines(packet: Optional[dict]) -> tuple:
 def hat_marks(value) -> Optional[list]:
     """The held hats as the Mac names them next to ``photo_held`` (2026-11-10: its answer's, or a packet meta's,
     ``photo_hats``; ``value`` a dict or its JSON text): ``[{"code", "sheet", "row", "no_photo", "why"}]``, each code
-    once (upper case, of its shape), ``sheet`` HELD_SHEET / PAIR_SHEET with ``row`` 1–99, else "" and 0; ``no_photo``
-    True unless the Mac says False; ``why`` one short line.  None when there is no such list (an older worker: the
-    bot reads its preview's words instead, ``held_hats``)."""
+    once (upper case, of its shape), ``sheet`` HELD_SHEET / PAIR_SHEET with ``row`` 1–99, else "" and 0 (and ``part``
+    2–HELD_PARTS for a row of a held hats' sheet after the first, 2026-11-28; a part that is no such number: no row);
+    ``no_photo`` True unless the Mac says False; ``why`` one short line.  None when there is no such list (an older
+    worker: the bot reads its preview's words instead, ``held_hats``)."""
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -291,10 +367,13 @@ def hat_marks(value) -> Optional[list]:
         if not code or code in seen:
             continue
         seen.add(code)
-        sheet, row = entry.get("sheet"), entry.get("row")
+        sheet, row, part = entry.get("sheet"), entry.get("row"), entry.get("part", 1)
+        whole = isinstance(part, int) and not isinstance(part, bool) and 1 <= part <= (
+            HELD_PARTS if sheet == HELD_SHEET else 1)
         placed = (sheet in (HELD_SHEET, PAIR_SHEET) and isinstance(row, int) and not isinstance(row, bool)
-                  and 1 <= row <= 99)
+                  and 1 <= row <= 99 and whole)
         out.append({"code": code, "sheet": sheet if placed else "", "row": row if placed else 0,
+                    **({"part": part} if placed and part > 1 else {}),
                     "no_photo": entry.get("no_photo") is not False,
                     "why": " ".join(str(entry.get("why") or "").split())[:120]})
     return out
@@ -302,10 +381,11 @@ def hat_marks(value) -> Optional[list]:
 
 def held_hats(packet: Optional[dict]) -> list:
     """The hats a sample order's last preview held for photos (``photo_held``), each with where an operator sees it:
-    ``[{"code", "why", "sheet", "row", "no_photo"}]``, the rows of the held hats' sheet first (in its order), then the
-    side-by-side sheet's rows that say to look again, then the hats on neither (as ``photo_held`` has them).  ``why``:
-    the Mac's short reason; ``sheet`` / ``row``: HELD_SHEET or PAIR_SHEET and the row there (1 the first), "" / 0 when
-    the preview names no row for it; ``no_photo``: its hold says there is no picture of this code (NO_CODE_PHOTO: the
+    ``[{"code", "why", "sheet", "row", "no_photo"}]``, the rows of the held hats' sheets first (in their order: the
+    first sheet's, then a ``part`` 2's …), then the side-by-side sheet's rows that say to look again, then the hats on
+    neither (as ``photo_held`` has them).  ``why``: the Mac's short reason; ``sheet`` / ``row``: HELD_SHEET or
+    PAIR_SHEET and the row there (1 the first), "" / 0 when the preview names no row for it (``part``: which held hats'
+    sheet, when not the first); ``no_photo``: its hold says there is no picture of this code (NO_CODE_PHOTO: the
     right side of its row is empty).  From the Mac's own data next to ``photo_held`` (``photo_hats``, ``hat_marks``:
     review 2026-11-10, a row is never read out of words that carry her picture's file name); two hats given one row
     have none.  Only for a preview without it (an older worker) from the preview's facts and problems as the Mac
@@ -322,13 +402,15 @@ def held_hats(packet: Optional[dict]) -> list:
         named = {h["code"]: h for h in marks}
         out = [{"code": code, "why": "", "sheet": "", "row": 0, "no_photo": True, **named.get(code, {})}
                for code in held]
-        spots = [(h["sheet"], h["row"]) for h in out if h["sheet"]]
+        spots = [(h["sheet"], h.get("part", 1), h["row"]) for h in out if h["sheet"]]
         for hat in out:
-            if hat["sheet"] and spots.count((hat["sheet"], hat["row"])) > 1:
+            if hat["sheet"] and spots.count((hat["sheet"], hat.get("part", 1), hat["row"])) > 1:
                 hat.update(sheet="", row=0)          # (two hats on one row: neither is gone by)
+                hat.pop("part", None)
             hat["why"] = hat["why"] or "没对上图"
     order = {HELD_SHEET: 0, PAIR_SHEET: 1, "": 2}
-    return sorted(out, key=lambda h: (order[h["sheet"]], h["row"] if h["sheet"] else held.index(h["code"])))
+    return sorted(out, key=lambda h: (order[h["sheet"]], h.get("part", 1) if h["sheet"] else 0,
+                                      h["row"] if h["sheet"] else held.index(h["code"])))
 
 
 def _read_hats(packet: Optional[dict], held: list) -> list:
@@ -345,7 +427,9 @@ def _read_hats(packet: Optional[dict], held: list) -> list:
             code = m.group("code").upper() if m else ""
             if m and code in held and code not in rows:
                 right = value.rpartition("，右边是")[2].split("；")[0]
+                part = int(m.group("part") or 1)
                 rows[code] = {"why": m.group("why"), "sheet": HELD_SHEET, "row": int(m.group("row")),
+                              **({"part": part} if part > 1 else {}),
                               "no_photo": right.strip().startswith(NO_CODE_PHOTO)}
         elif label == PAIR_LABEL and PAIR_ROW_WORDS in value:
             pair_row += 1                            # (the side-by-side sheet's rows, in the facts' order: every one

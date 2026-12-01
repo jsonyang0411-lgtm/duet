@@ -525,7 +525,8 @@ class Bot:
     def _wire_friend_adds(self, config, backend, admin_handler, prm) -> None:
         """加百应达人微信 (src/prm/friend_adds.py): the admin handler (``add_friend_checked``; no friend manager, as on the
         Mac: nothing is added there, the number can be copied), the auto-accept service (its pause stops every add)
-        and the admin's notifier; the admin's commands (加微信在微信里's 是她 N / 不是她 N while its switches count).  三方群 (src/prm/three_party.py): the admin handler
+        and the admin's notifier; the admin's commands (加微信在微信里's 是她 N / 不是她 N while its switches count; 达人的平台号自己找's
+        是这个号 N / 不是这个号 N while PRM_ACCOUNT_FIND is on).  三方群 (src/prm/three_party.py): the admin handler
         (``create_group_checked``), the auto-accept service and the backend.  接手任何合作群 (src/prm/group_link.py): the
         admin's 「接群」 commands.  Without the PRM nothing is wired."""
         if prm is None:
@@ -547,6 +548,18 @@ class Bot:
         answers = getattr(prm, "friend_add_wechat", None)
         if answers is not None and answers.on:
             admin_handler.set_friend_add_answers(answers)
+        # 达人的平台号自己找 (src/prm/account_find.py, PRM_ACCOUNT_FIND): 是这个号 N / 不是这个号 N; off: not handed over
+        found = getattr(prm, "account_find", None)
+        if found is not None and found.on:
+            admin_handler.set_account_find_answers(found)
+        # 「做事」这一段 (src/prm/tasks.py, PRM_TASKS shadow / on): 任务 T …; off: not handed over
+        task_answers = getattr(prm, "tasks", None)
+        if task_answers is not None and task_answers.on:
+            admin_handler.set_task_answers(task_answers)
+        # 到样跟进名单 (src/prm/followup_daily.py, PRM_FOLLOWUP_DAILY): 跟进 1 3 / 跟进 2 改 … / 跟进 2 不用; off: not handed over
+        followup = getattr(prm, "followup_daily", None)
+        if followup is not None and followup.on:
+            admin_handler.set_followup_answers(followup)
 
     @staticmethod
     def _wire_send_confirm(config, backend, prm):
@@ -611,6 +624,14 @@ class Bot:
             if any(wechat_switches(config)):
                 from .prm.friend_add_wechat import RELAY_LINE as friend_help
                 deal_help += friend_help
+            # 达人的平台号自己找 (src/prm/account_find.py): 是这个号 N / 不是这个号 N named too while PRM_ACCOUNT_FIND is on
+            from .prm.account_find import RELAY_LINE as found_help, switch_on as account_find_on
+            if account_find_on(config):
+                deal_help += found_help
+            # 「做事」这一段 (src/prm/tasks.py): 任务 T … named too while PRM_TASKS is shadow / on
+            from .prm.tasks import RELAY_LINE as task_help, mode_of as tasks_mode
+            if tasks_mode(config) != "off":
+                deal_help += task_help
         relay = ClaudeRelay(config, send=backend.send_text, send_file=getattr(backend, "send_file", None),
                             reserved=is_command, extra_help=RELAY_HELP + deal_help if is_command else "")
         # 读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): the Mac reads chats through the backend; nothing while
@@ -657,6 +678,16 @@ class Bot:
             prm.picture_text = PictureText()
             logger.info("PRM_PICTURE_TEXT: on; %s", "the words in her pictures are read by Windows.Media.Ocr"
                         if prm.picture_text.available else "no Windows OCR on this computer: nothing is read")
+        from .prm.card_waybill import switch_on as card_waybill_on
+        if card_waybill_on(config):
+            # 卡片上的运单号 (src/prm/card_waybill.py): a courier card's picture is read by PRM_PICTURE_TEXT's reader, else its own
+            from .prm.picture_text import PictureText
+            if prm.picture_text is None:
+                prm.card_reader = PictureText()
+            reader = prm.picture_text or prm.card_reader
+            logger.info("PRM_CARD_WAYBILL: on; %s", "a courier card without a waybill in its XML has its picture read by "
+                        "Windows.Media.Ocr" if reader.available else "no Windows OCR on this computer: only a card's XML "
+                        "is read")
         if prm.wechat_review.on:                   # 微信里审批草稿: the last thing the bot said in the admin's chat, and when
             for name, hook in (("set_sent_hook", prm.wechat_review.note_sent),           # WeChat shows it
                                ("set_read_back_hook", prm.wechat_review.note_read_back)):
@@ -720,7 +751,10 @@ class Bot:
             return
         from .influencer.store import INBOX_DRAFT
         store = influencer_store
-        backend.add_parties_source(lambda: [c["chat_id"] for c in store.list_contacts() if c["enabled"]])
+        from .wechat.new_friends import is_wecom
+        # (a 企业微信 contact lives in her groups: Windows never reads her id as a private chat)
+        backend.add_parties_source(lambda: [c["chat_id"] for c in store.list_contacts() if c["enabled"]
+                                            and not is_wecom(c["chat_id"])])
         backend.set_reply_sink(lambda chat_id, reply, msg: store.add_inbox_item(chat_id, INBOX_DRAFT, reply))
 
     @staticmethod
@@ -766,7 +800,7 @@ class Bot:
         backend.add_event_hook(friend_added)
         prm.resume_found()                  # 重启前排了队、还没登记的新好友
         if influencer_store is None:
-            backend.add_parties_source(prm.store.active_wxids)
+            backend.add_parties_source(prm.private_wxids)     # (never one who lives in groups only)
             return None
         from .influencer.prm_bridge import PartyListSync
         sync = PartyListSync(influencer_store, prm)

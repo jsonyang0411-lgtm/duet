@@ -48,6 +48,15 @@ def _isolate_runtime_files(request, tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_picture_is_anybodys_yet():
+    """src/wechat/media.py remembers for the run which picture file is which message's (and that the names in
+    messages work): tests make up the same file names and message ids again and again, so each starts without it."""
+    from src.wechat import media
+    media.forget_claims()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_jushuitan_cli(monkeypatch, tmp_path):
     """达人模块会调聚水潭命令行（~/jushuitan-engineering，真实账号、真实请求）。测试一律指到一个
     不存在的目录：没替身的调用只会得到"找不到命令行"，不会碰真实的聚水潭。"""

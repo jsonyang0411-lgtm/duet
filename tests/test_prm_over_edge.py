@@ -153,6 +153,7 @@ def test_a_send_windows_could_not_make_marks_the_draft_failed(mac, fake):
     _, packet = drafted(mac, fake)
     mac.prm.decide(packet["id"], "send")
     mac.prm.send_approved()
+    assert wait_for(lambda: fake.sends)                    # (the send reaches the fake Windows a moment later)
     [send] = fake.sends
     fake.complete(send["send_id"], P.FAILED, "找不到聊天窗口")
     assert wait_for(lambda: mac.prm.store.packet(packet["id"])["status"] == "failed")

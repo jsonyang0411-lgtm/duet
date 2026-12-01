@@ -14,7 +14,9 @@ indented block, one entry a line, a record inside it indented again), and each p
 ``~/.claude-relay/peek/<YYYYmmdd-HHMMSS>/NN.<ext>`` (folder 0700, files 0600; its path printed after its line;
 folders older than KEEP_DAYS are deleted at the start).  A picture inside a forwarded 聊天记录 too (its entry's
 ``pic``: /relay/chat/image with ``item``), its path under its entry; the ones Windows does not have yet are counted
-in one line per record that says what to do (open the record in the PC WeChat, click the pictures, read again);
+in one line per record that says what to do (open the record in the PC WeChat, click the pictures, read again), the
+ones it has files of but cannot prove (2026-11-26: WeChat stored them at another size) in another line (no use
+opening them again: have them sent as picture messages);
 ``--diag`` prints what the bot saw of them (shapes only, for whoever designs how they are found).  An older bot
 gives no ``pic``: nothing is fetched, nothing said.  ``--no-images`` fetches no picture at all.  A name is compared
 as WeChat's search would (no spaces, no case); two chats of the name are listed with their refs to choose from.
@@ -69,6 +71,12 @@ ABSENT_SAID = ("（这份聊天记录里有 {n} 张图片还不在 Windows 上�
                "点开{these}，再用这个命令读一次）")
 NESTED_ABSENT_SAID = ("（里面这份聊天记录有 {n} 张图片还不在 Windows 上（多半是还没下载）：在电脑微信里打开外面那份、"
                       "再打开这份，点开{these}，再用这个命令读一次）")
+# 2026-11-26: the bot has files that may be them, none proven (its 404 says ``unproven``): opening them again is no use
+UNPROVEN_SAID = ("（这份聊天记录里有 {n} 张图片在 Windows 上有文件，可是认不准是不是{these}（微信存的大小和记录里写的不一样）："
+                 "不用再去点开；现在就要用的话，请把{these}单独当图片消息发过来，再用这个命令读一次）")
+NESTED_UNPROVEN_SAID = ("（里面这份聊天记录有 {n} 张图片在 Windows 上有文件，可是认不准是不是{these}（微信存的大小和记录里写的"
+                        "不一样）：不用再去点开；现在就要用的话，请把{these}单独当图片消息发过来，再用这个命令读一次）")
+NOT_PROVEN = object()                # ``record_picture``'s line for such a picture: counted, not printed
 
 
 class Stop(Exception):
@@ -217,9 +225,9 @@ def said(head: str, text: str, indent: str) -> list:
 def record_rows(record: dict, indent: str, fetch=None, nested: bool = False):
     """A forwarded 聊天记录's entries, one a line (``at who: text``), a record inside one indented again, yielded as
     they come (a picture's fetch can take a while).  ``fetch``: a picture entry's ``pic`` is fetched (``fetch(pic)``:
-    the line printed under it, or None when Windows does not have it yet: counted, one line at the record's end says
-    how many and what to do)."""
-    absent = 0
+    the line printed under it, or None when Windows does not have it yet, or NOT_PROVEN when Windows has files that
+    may be it and none proven: each counted, one line of each at the record's end says how many and what to do)."""
+    absent = unproven = 0
     entries = [e for e in record.get("entries") or [] if isinstance(e, dict)]
     for e in entries:
         at = str(e.get("at") or "")
@@ -230,6 +238,8 @@ def record_rows(record: dict, indent: str, fetch=None, nested: bool = False):
             got = fetch(pic)
             if got is None:
                 absent += 1
+            elif got is NOT_PROVEN:
+                unproven += 1
             else:
                 yield indent + INDENT + got
         if isinstance(e.get("record"), dict):
@@ -245,6 +255,9 @@ def record_rows(record: dict, indent: str, fetch=None, nested: bool = False):
     if absent:
         yield indent + (NESTED_ABSENT_SAID if nested else ABSENT_SAID).format(
             n=absent, these="这张图片" if absent == 1 else "这几张图片")
+    if unproven:
+        yield indent + (NESTED_UNPROVEN_SAID if nested else UNPROVEN_SAID).format(
+            n=unproven, these="这张图片" if unproven == 1 else "这几张图片")
 
 
 def prune(root: Path, now: float | None = None) -> None:
@@ -375,8 +388,9 @@ def fetcher(bot: Bot, pictures: Pictures, ref: str, line: dict, diags: list, sur
 
 def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic: str, survey: bool = False) -> tuple:
     """Fetch one picture inside the forwarded 聊天记录 ``message_id`` (its ``pic``) and save it: ``(the line printed
-    under its entry, diag)``; the line None when Windows does not have that picture yet (``absent``), ``diag`` what the
-    bot says it saw (None when it says nothing).  The bot not answering in time is told on that line and ends only
+    under its entry, diag)``; the line None when Windows does not have that picture yet (``absent``), NOT_PROVEN when it
+    has files that may be it and none proven (``unproven``), ``diag`` what the bot says it saw (None when it says
+    nothing).  The bot not answering in time is told on that line and ends only
     the fetching of record pictures (the read goes on): one slow answer (WeChat's picture key looked for on Windows)
     must not throw the whole read away."""
     if getattr(bot, "pictures_down", ""):
@@ -399,6 +413,8 @@ def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic:
     diag = body.get("diag") if isinstance(body.get("diag"), dict) else None
     if status == 404 and body.get("absent") is True:
         return None, diag
+    if status == 404 and body.get("unproven") is True:
+        return NOT_PROVEN, diag
     return "图片没拿到：" + refusal(status, body), diag
 
 

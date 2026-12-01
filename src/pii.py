@@ -16,11 +16,14 @@ _LABELED_NAME_RE = re.compile(r"((?:收件人|收货人|联系人|姓名)\s*[:�
 # 紧挨着手机号的两到四个汉字，多半是姓名："张三 13812345678"
 _NAME_BY_PHONE_RE = re.compile(r"(?<![一-龥])[一-龥·]{2,4}(?=\s*[:：]?\s*1[3-9]\d{9}(?!\d))")
 _PHONE_LABELS = ("电话", "手机", "手机号", "联系电话", "号码", "电话号码", "联系方式", "微信")
+# 企业微信联系人的 id（一串数字加「@openim」，src/wechat/new_friends.py is_wecom）：只留最后 4 位数字
+_WECOM_ID_RE = re.compile(r"(?<![0-9A-Za-z_])[0-9]*([0-9]{4})@openim\b")
 
 
 def mask_pii(text: object) -> str:
-    """把一段文字里的手机号、身份证号、地址和带标签的姓名遮住。"""
+    """把一段文字里的手机号、身份证号、企业微信联系人的 id、地址和带标签的姓名遮住。"""
     masked = "" if text is None else str(text)
+    masked = _WECOM_ID_RE.sub(r"…\1@openim", masked)
     masked = _ID_CARD_RE.sub(lambda m: f"{m.group(1)}{'*' * 13}{m.group(2)[-2:]}", masked)
     masked = _NAME_BY_PHONE_RE.sub(lambda m: m.group(0) if m.group(0) in _PHONE_LABELS else "〔姓名〕", masked)
     masked = _LABELED_NAME_RE.sub(r"\1〔姓名〕", masked)

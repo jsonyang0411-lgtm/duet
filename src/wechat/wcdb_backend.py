@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..edge import text as edge_text
-from . import chat_record
+from . import cards, chat_record
 from .base import AbstractWeChatBackend, MessageCallback
 from .burst import MessageBurstBuffer
 from .wcdb_client import WcdbCallError, WcdbNativeClient
@@ -31,7 +31,7 @@ from .send_confirm import SEND_CONFIRM_RESENDS, SEND_CONFIRM_SEC, Pending, SendC
 from .window_controller import SendRefused, WeChatWindowController
 from .helpers import DedupSet, format_nontext_content, normalize_msg_type
 from src.pii import mask_pii
-from src.wechat.media import IMAGE_MSG_TYPES, find_existing_media_path_from_message
+from src.wechat.media import IMAGE_MSG_TYPES, find_existing_media_path_from_message, packed_names
 from ..relay.service import MAX_AGE_SEC
 from ..send.bubbles import get_sender
 from ..send.queue import SendQueue
@@ -261,6 +261,22 @@ def _extract_media_hint(content: str) -> str:
     return match.group(1).lower() if match else ""
 
 
+def _shape_of(value) -> str:
+    """What a column held, for the log: its type and length, and the first bytes of a blob in hex (a protobuf's
+    field tags: no name, no text)."""
+    if value is None:
+        return "no such column"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "bytes, %d long, starts %s" % (len(bytes(value)), bytes(value)[:6].hex())
+    text = str(value)
+    if not text.strip():
+        return "empty"
+    compact = re.sub(r"\s+", "", text)
+    if re.fullmatch(r"[0-9a-fA-F]+", compact):
+        return "hex text, %d long, starts %s" % (len(compact), compact[:12].lower())
+    return "%s, %d long" % (type(value).__name__, len(text))
+
+
 def _message_local_type(msg: dict) -> int:
     """The message type: the low 32 bits of WCDB's ``local_type``.  WeChat 4 packs an app message's
     kind into the high 32 bits (a reply (57 << 32) | 49, 拍一拍 (62 << 32) | 49 = 266287972401); that
@@ -470,7 +486,9 @@ def _system_text(content: str) -> str:
 def _special_info(content: str, local_type: int) -> dict:
     """What a link, mini program, card, location or system line is, for the WeChat edge
     (src/edge/text.py writes "[链接] 标题"); a forwarded 聊天记录 (appmsg type 19) also what is in it
-    (``record``: src/wechat/chat_record.py, when its XML can be read); {} for anything else."""
+    (``record``: src/wechat/chat_record.py, when its XML can be read); a link or mini program card (appmsg 4 / 5 / 33 /
+    36) more of its XML (``card``: its mini program's name, its other texts; src/wechat/cards.py ``info``: only when it
+    has more than a title, a type and an address; 卡片上的运单号, src/prm/card_waybill.py); {} for anything else."""
     if local_type == 10000:                      # a system line: plain text, or XML (a recall)
         return {"kind": "system", "title": _system_text(content)[:200]}
     decoded = _decompress_zstd_hex(content) or str(content or "")
@@ -500,6 +518,10 @@ def _special_info(content: str, local_type: int) -> dict:
             record = chat_record.parse(appmsg)   # a forwarded 聊天记录: what is in it (src/edge/text.py record_line)
             if record is not None:
                 info["record"] = record
+        elif info["type"] in cards.CARD_KINDS:
+            card = cards.info(appmsg, root)      # a link / mini program card: its app's name, its other texts
+            if card:
+                info["card"] = card
         return info
     return {}
 
@@ -563,6 +585,15 @@ def _session_last_at(session: dict) -> Optional[float]:
 
     at = session_time({key: session[key] for key in ("last_timestamp", "lastTimestamp") if key in session})
     return at if at is not None else session_time(session)
+
+
+def _log_id(chat) -> str:
+    """A chat's id as a log line names it: its first 20 characters; a 企业微信 contact's (digits and 「@openim」,
+    new_friends ``is_wecom``) never whole: its last 4 digits (「…5059@openim」)."""
+    from .new_friends import is_wecom
+
+    chat = str(chat or "")
+    return "…" + chat.strip().split("@")[0][-4:] + "@openim" if is_wecom(chat) else chat[:20]
 
 
 def _is_private_talker(username: str) -> bool:
@@ -1054,13 +1085,13 @@ class WcdbBackend(AbstractWeChatBackend):
                 if auto_private_chats and not wanted and not username.lower().startswith("wxid_"):
                     logger.debug(
                         "Skipping private chat %s: not an ordinary wxid contact",
-                        username[:20],
+                        _log_id(username),
                     )
                     continue
                 if not display or (display == username and username.startswith("wxid_")):
                     logger.debug(
                         "Skipping private chat %s: display name unresolved",
-                        username[:20],
+                        _log_id(username),
                     )
                     continue
                 if not wanted and self._bot_name and (
@@ -1215,7 +1246,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if namesake:
             logger.warning(
                 "Chat '%s' (%s) has the same name as %s: both are read; the bot sends to neither "
-                "(WeChat's search could open the other one)", chat_name, talker[:20], namesake[:20],
+                "(WeChat's search could open the other one)", chat_name, _log_id(talker), _log_id(namesake),
             )
 
         self._chat_names[talker] = chat_name
@@ -1344,7 +1375,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if other:
             refused = SendRefused(NAMESAKE.format(name=name))
             logger.warning("Not using the WeChat window for %s: %s (the other chat: %s)",
-                           talker[:20], refused.reason, other[:20])
+                           _log_id(talker), refused.reason, _log_id(other))
             return name, refused
         return name, None
 
@@ -2123,7 +2154,7 @@ class WcdbBackend(AbstractWeChatBackend):
         return out
 
     def chat_lines(self, chat: str, last: int = 30, before: Optional[float] = None,
-                   senders: bool = False) -> Optional[dict]:
+                   senders: bool = False, mentions: bool = False) -> Optional[dict]:
         """A chat's latest ``last`` lines (1..PEEK_LAST_MAX) written before ``before`` (a time, WeChat's clock; None:
         now), oldest first, and whether older ones are there: ``{"lines": [...], "more": bool}``.  Each line::
 
@@ -2142,7 +2173,10 @@ class WcdbBackend(AbstractWeChatBackend):
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
         ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
-        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py)."""
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py).  ``mentions`` (PRM only,
+        老板在群里 @ 我们没人管时提醒管理员, src/prm/boss_at_tell.py: the boss groups the route does not read): each line of a
+        group also has ``at_me``, the poller's own test of an @ of this account (``_at_me``: the message source, else
+        「@」 + this account's nickname or BOT_DISPLAY_NAME as a whole name); nothing else changes."""
         from .new_friends import is_me, is_person_chat
 
         chat = str(chat or "").strip()
@@ -2169,7 +2203,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
                                                  watched=True if is_group else None, quiet=True)
                 if standardized is not None:
-                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders))
+                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders, mentions=mentions))
             self._peek_names(lines)
         except Exception:
             logger.warning("读聊天: the lines of %s… could not be read", chat[:8], exc_info=True)
@@ -2209,17 +2243,21 @@ class WcdbBackend(AbstractWeChatBackend):
             return None
         return path or None
 
-    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False) -> tuple:
+    def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False,
+                       report: Optional[dict] = None) -> tuple:
         """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
         forwarded 聊天记录 ``message_id`` of this chat (among its latest PEEK_SCAN_MAX rows): ``path`` a readable file
         proven to be that picture (src/wechat/record_pictures.py ``find``: its name carries one of the item's md5s or
-        its dataid, or its picture's md5 is the item's; looked for in this chat's attach folder only), at most
-        PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is a picture of that record whose file is
-        not found (``diag``: record_pictures' facts, shapes only); ``(None, None)`` when there is no such picture (no
+        its dataid, or its picture's md5 is the item's, or the layout of its record's 「Rec」 folder; looked for in
+        this chat's attach folder only), at most PEEK_PICTURE_MAX_BYTES, ``diag`` None; or ``(None, diag)`` when it is
+        a picture of that record whose file is not found (``diag``: record_pictures' facts, shapes only; its
+        ``unproven``: files that may be it are there, none proven); ``(None, None)`` when there is no such picture (no
         such message, not a 聊天记录, ``item`` names nothing or no picture of it) or the chat cannot be read.  A
         verified answer is remembered (PEEK_PICTURES_KEEP) while its file is there: the same picture is not searched
         twice.  ``survey``: a ``diag`` also says what the account's other chats' folders hold of it (record_pictures
-        ``elsewhere``: slower; the Mac tool's ``--diag``).  Read-only, as ``chat_lines``."""
+        ``elsewhere``: slower; the Mac tool's ``--diag``).  ``report`` (tools/record_picture_probe.py): a dict told how
+        a file found was found (record_pictures ``find``'s), the picture always looked for afresh.  Read-only, as
+        ``chat_lines``."""
         from . import record_pictures
         from .media import CACHE_DIR
         from .new_friends import is_person_chat
@@ -2232,7 +2270,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if memo is None:
             memo = self._peek_pictures = {}
         key = (chat, wanted, item)
-        if key in memo:
+        if key in memo and report is None:
             source, path = memo[key]
             try:
                 if os.path.isfile(source) and 0 < os.path.getsize(path) <= PEEK_PICTURE_MAX_BYTES:
@@ -2247,17 +2285,19 @@ class WcdbBackend(AbstractWeChatBackend):
             message, row = found
             if int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.record_of(message) is None:
                 return None, None
-            picture = chat_record.picture_item(_appmsg_of(str(row.get("message_content", row.get("content", "")))),
-                                               item)
+            appmsg = _appmsg_of(str(row.get("message_content", row.get("content", ""))))
+            picture = chat_record.picture_item(appmsg, item)
             if picture is None:
                 return None, None
             hints = {"local_id": row.get("local_id", row.get("localId")),
-                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row)}
+                     "server_id": row.get("server_id", row.get("serverId")), "create_time": _row_time(row),
+                     "chat": chat}
             path, source, diag = record_pictures.find(self._peek_attach_folders(chat), picture,
                                                       record_at=float(message.get("timestamp") or 0),
                                                       cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
                                                       hints=hints,
-                                                      survey=self._peek_attach_roots() if survey else None)
+                                                      survey=self._peek_attach_roots() if survey else None,
+                                                      record=chat_record.record_context(appmsg, item), report=report)
         except Exception:
             logger.warning("读聊天: a picture of a 聊天记录 of %s… could not be looked for", chat[:8], exc_info=True)
             return None, None
@@ -2267,6 +2307,47 @@ class WcdbBackend(AbstractWeChatBackend):
             memo.clear()
         memo[key] = (source, path)
         return path, None
+
+    def card_picture(self, chat: str, message_id: str) -> Optional[str]:
+        """卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py): a readable picture file (WeChat's ``.dat`` decoded into
+        media's cache, at most PEEK_PICTURE_MAX_BYTES) of the link or mini program card ``message_id`` of this chat (an
+        appmsg of src/wechat/cards.py CARD_KINDS among its latest PEEK_SCAN_MAX rows): the card's own picture WeChat
+        stored for THIS message, proven by its name or by what it is (``cards.find_picture``: a file of this chat's
+        attach folders named by a name of the row's ``packed_info_data`` or by the thumbnail md5 of its XML; a file of
+        WeChat's cache named by its local id and time; a file of those attach folders of about the thumbnail length of
+        its XML whose decoded picture has the XML's thumbnail md5, as WeChat 4.1 keeps it: 2026-11-27).  None when there
+        is no such card or no such file on this PC, or the chat cannot be read.  Never a file by its time alone, nothing
+        on the screen.  Read-only, as ``chat_lines``; one log line of how it went (the chat's first 8 characters, shapes
+        and counts)."""
+        from .media import CACHE_DIR
+        from .new_friends import is_person_chat
+
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        if not wanted or not (chat.endswith("@chatroom") or is_person_chat(chat, self.own_wxid())):
+            return None
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None
+            message, row = found
+            special = message.get("special") if isinstance(message.get("special"), dict) else {}
+            if (int(message.get("msg_type") or 0) != APPMSG_TYPE or edge_text.is_reply(message)
+                    or str(special.get("type") or "") not in cards.CARD_KINDS):
+                return None
+            appmsg = _appmsg_of(str(row.get("message_content", row.get("content", ""))))
+            names = [(name, "packed") for name in packed_names(row.get("packed_info_data", row.get("packedInfoData")))]
+            names += [(md5, "md5") for md5 in cards.thumb_md5s(appmsg)]
+            path, how = cards.find_picture(self._peek_attach_folders(chat), names, float(_row_time(row)),
+                                           cache_dir=CACHE_DIR, max_bytes=PEEK_PICTURE_MAX_BYTES,
+                                           accounts=[root.parent.parent for root in self._peek_attach_roots()],
+                                           chat=chat, local_id=row.get("local_id", row.get("localId")),
+                                           create_time=_row_time(row), lengths=cards.thumb_lengths(appmsg))
+        except Exception:
+            logger.warning("卡片上的运单号: the picture of a card of %s… could not be looked for", chat[:8], exc_info=True)
+            return None
+        logger.info("卡片上的运单号: the picture of a card of %s…: %s", chat[:8],
+                    f"found, {how}" if path else f"not found ({how})")
+        return path or None
 
     def _peek_message(self, chat: str, wanted: str) -> Optional[tuple]:
         """``(standardized, row)`` of the message ``wanted`` among the chat's latest PEEK_SCAN_MAX rows (as
@@ -2370,9 +2451,10 @@ class WcdbBackend(AbstractWeChatBackend):
             offset += size
         return got[:want], True
 
-    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False) -> dict:
+    def _peek_line(self, standardized: dict, row: dict, me: str, is_me, senders: bool = False,
+                   mentions: bool = False) -> dict:
         """One line of ``chat_lines`` from the standardized message (and its row: a 聊天记录's XML); ``senders``: with
-        its sender's wxid and what a reply quotes (``chat_lines``)."""
+        its sender's wxid and what a reply quotes; ``mentions``: a group line with its ``at_me`` (``chat_lines``)."""
         msg_type = int(standardized.get("msg_type") or 0)
         sender = str(standardized.get("sender_id") or "")
         special = standardized.get("special") if isinstance(standardized.get("special"), dict) else {}
@@ -2412,6 +2494,8 @@ class WcdbBackend(AbstractWeChatBackend):
             line["_sender"] = sender
         line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        if mentions and standardized.get("is_group"):
+            line["at_me"] = bool(standardized.get("at_me"))
         if senders:
             line["sender"] = sender if kind != "system" else ""
             if kind == "record":
@@ -2426,13 +2510,16 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def _peek_names(self, lines: list) -> None:
         """The senders ``_peek_line`` found no name for: get_display_names, else 「（没有名字）…<wxid 最后 4 位>」 (the
-        wxid itself never goes out)."""
+        wxid itself never goes out; a 企业微信 member's by the last 4 of its digits: new_friends ``is_wecom``)."""
+        from .new_friends import is_wecom
+
         unnamed = list(dict.fromkeys(line["_sender"] for line in lines if line.get("_sender")))
         names = (self._display_names(unnamed) or {}) if unnamed else {}
         for line in lines:
             sender = line.pop("_sender", "")
             if sender:
-                line["who"] = names.get(sender) or f"（没有名字）…{sender[-4:]}"
+                tail = sender.split("@")[0] if is_wecom(sender) else sender
+                line["who"] = names.get(sender) or f"（没有名字）…{tail[-4:]}"
 
     def _people(self) -> Optional[dict]:
         """wxid -> name of everyone the database shows with a name (``contact_ids``): the private chats of the session
@@ -2960,7 +3047,7 @@ class WcdbBackend(AbstractWeChatBackend):
         try:
             return bool(accept(username))
         except Exception:
-            logger.exception("The private chat filter failed for %s", username[:20])
+            logger.exception("The private chat filter failed for %s", _log_id(username))
             return False
 
     def _refresh_private_chats_if_due(self) -> None:
@@ -3062,10 +3149,10 @@ class WcdbBackend(AbstractWeChatBackend):
             if talker not in self._unreadable:
                 self._unreadable[talker] = str(e)
                 logger.warning("WCDB could not read %s (%s): skipped until it can be; the other chats "
-                               "are read", talker[:20], e)
+                               "are read", _log_id(talker), e)
             return None
         if self._unreadable.pop(talker, None) is not None:
-            logger.info("WCDB reads %s again", talker[:20])
+            logger.info("WCDB reads %s again", _log_id(talker))
         return messages
 
     def _known_set(self, talker: str) -> DedupSet:
@@ -3855,13 +3942,20 @@ class WcdbBackend(AbstractWeChatBackend):
         media_path = ""
         media_base_dir = ""
         media_hint = _extract_media_hint(content)
+        # The name WeChat 4 gave this picture's files (src/wechat/media.py ``packed_names``): the md5 in the XML is
+        # not it (2026-11-24, WeChat 4.1), and by time alone six pictures of one second were one file.
+        media_names = (packed_names(msg.get("packed_info_data", msg.get("packedInfoData")))
+                       if local_type == 3 or _looks_like_wechat_blob(content) else [])
         # (not for a peek, ``quiet``: the poller's first pictures keep these three lines)
         if (local_type == 3 or _looks_like_wechat_blob(content)) and _PICTURE_FIELD_LOGS[0] < 3 and not quiet:
             # What WCDB gives for a picture decides how its file is found; names only, never content.
             _PICTURE_FIELD_LOGS[0] += 1
-            logger.info("Picture message: fields %s; content is %s; md5 of the picture %s",
+            logger.info("Picture message: fields %s; content is %s; md5 of the picture %s; the name of its file %s",
                         sorted(msg), "a hex blob" if _looks_like_wechat_blob(content) else "text",
-                        "found" if media_hint else "NOT found (files are matched by time only)")
+                        "found" if media_hint else "NOT found",
+                        "found in packed_info_data" if media_names
+                        else "NOT found in packed_info_data (%s; files are matched by time only)"
+                        % _shape_of(msg.get("packed_info_data", msg.get("packedInfoData"))))
         quote_info = (
             _extract_quote_appmsg(content, msg_subtype)
             if local_type == APPMSG_TYPE or msg_subtype == QUOTE_APPMSG_SUBTYPE
@@ -4062,9 +4156,11 @@ class WcdbBackend(AbstractWeChatBackend):
             "msg_subtype": msg_subtype,
             "server_id": str(msg.get("server_id", msg.get("serverId", "")) or ""),
             "media_base_dir": media_base_dir,
-            "media_hint": media_hint or str(
+            # (a picture's own file name first: it is what finds the file, and what the message store keeps)
+            "media_hint": (media_names[0] if media_names and media_kind == "image" else media_hint) or str(
                 msg.get("server_id", msg.get("serverId", "")) or ""
             ),
+            **({"media_names": media_names} if media_names and media_kind == "image" else {}),
             "media_kind": media_kind,
             "media_path": media_path,
             "file_name": file_info.get("name", ""),

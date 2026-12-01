@@ -409,7 +409,12 @@ def test_the_names_and_the_words_are_the_workers():
     assert (worker.RECORD_PICTURES_KEY, worker.PICTURE_WORDS_KEY, worker.RECORD_JOB_FILES) == (R.KEY, R.WORDS_KEY,
                                                                                               R.JOB_FILES)
     assert set(worker.RECORD_WHO) == {*R.WHO.values(), R.ELSE} and worker.RECORD_ELSE == R.ELSE
-    assert set(worker.RECORD_BY) == {R.BY_HER, R.BY_SIDE, R.BY_BOSS, R.BY_PRIVATE}
+    # (老板私聊交代的事, PRM_BOSS_DM 2026-11-25: what he hands over with an ask in his private chat, two more; they are
+    # the pictures he vouches for: ``RECORD_VOUCHED``)
+    assert set(worker.RECORD_BY) == {R.BY_HER, R.BY_SIDE, R.BY_BOSS, R.BY_PRIVATE, R.BY_DM, R.BY_DM_OWN}
+    from src.prm import boss_dm
+    assert (boss_dm.BY_RECORD, boss_dm.BY_OWN) == (R.BY_DM, R.BY_DM_OWN) == worker.RECORD_VOUCHED
     dc = worker.draft_context
+    assert dc.RECORD_VOUCHED == worker.RECORD_VOUCHED
     assert dc.RECORD_WHO == worker.RECORD_WHO and dc.RECORD_BY == worker.RECORD_BY and dc.RECORD_HERS == R.HERS
     assert R.JOB_FILES == 9 and bg.LINES_TOLD == 10

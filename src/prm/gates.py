@@ -116,6 +116,8 @@ def plain_reason(kind: str, *, needs_attention: bool, mode: str, unknown_tokens:
 
 NIGHT_MAX_PERCENT = 25          # the user's red line: a commission up to 25 % (kb: 佣金 25% 封顶)
 NIGHT_HOLDING_CHARS = 120       # a holding line is short
+# 不发托底回复 (PRM_NO_HOLDING on, 2026-11-29): why a draft the model flagged waits in the night window and 自动模式 too
+NO_HOLDING_WHY = "模型要求注意：不发托底回复（PRM_NO_HOLDING），等你看过再发"
 # Words a draft sent at night must not say (money beyond the commission, refunds, guarantees …).
 NIGHT_RED_WORDS = ("坑位", "保底", "保量", "包量", "对赌", "返现", "定金", "预付", "打款", "转账", "赔付", "赔偿",
                    "退款", "红包", "专属价", "现金", "补贴")
@@ -270,11 +272,12 @@ def night_holding_ok(text: str) -> bool:
 
 
 def night_reason(kind: str, *, needs_attention: bool, mode: str, unknown_tokens: list, reason: str, text: str,
-                 waybill: str, attachments: list, files_named: int = 0, when: str = "夜里") -> str:
+                 waybill: str, attachments: list, files_named: int = 0, when: str = "夜里", holding: bool = True) -> str:
     """Why a draft that waits for a person must not go out by itself in the night window either ("" = it may):
     a complaint never; everything ``plain_reason`` checks but the model's attention; ``night_red_line``; and a
     draft the model flagged goes only as one safe holding line without files (``night_holding_problem``).
-    ``when``: how the reasons name the time (自动模式 by day: 「自动模式下」)."""
+    ``when``: how the reasons name the time (自动模式 by day: 「自动模式下」).  ``holding`` False (不发托底回复,
+    PRM_NO_HOLDING on): a draft the model flagged never goes, holding line or not (NO_HOLDING_WHY)."""
     if kind == "complaint":
         return "投诉一律等运营"
     why = plain_reason(kind, needs_attention=False, mode=mode, unknown_tokens=unknown_tokens, reason=reason,
@@ -285,6 +288,8 @@ def night_reason(kind: str, *, needs_attention: bool, mode: str, unknown_tokens:
     if red:
         return red
     if needs_attention:
+        if not holding:
+            return NO_HOLDING_WHY
         if attachments:
             return f"模型要求注意，草稿还带着文件（{when}只发一句过渡的话）"
         problem = night_holding_problem(text)

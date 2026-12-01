@@ -69,9 +69,10 @@ MAX_OUTFILE_BYTES = 100 * 1024 * 1024   # one file a prm job's worker sends back
 MAX_OUTFILES = 9                        # files per prm job
 MAX_OPERATOR_FILES = 4                  # files per prm job for the operators only (not counted with MAX_OUTFILES)
 OPERATOR_PREFIX = "对图单-"             # every such file's name starts so (src/prm/draft_context.py SHEET_PREFIX)
-# The prm jobs that may send one: a draft's, a new preview's of its action, and a 选款网站 order's (``site_order``,
-# src/prm/sample_site.py: its 选款单, named ``SITE_SHEET_PREFIX``…, the only other name such a file may keep)
-OPERATOR_OPS = ("", "platform_preview", "site_order")
+# The prm jobs that may send one: a draft's, a new preview's of its action, a 选款网站 order's (``site_order``,
+# src/prm/sample_site.py: its 选款单, named ``SITE_SHEET_PREFIX``…, the only other name such a file may keep), and a
+# 「做事」 preparation's (``task_prepare``, src/prm/tasks.py, PRM_TASKS: the photo sheets of the order it previewed)
+OPERATOR_OPS = ("", "platform_preview", "site_order", "task_prepare")
 SITE_SHEET_PREFIX = "选款单-"
 # 管理员通知 (CLAUDE_RELAY_NOTIFY, POST /relay/notify): a worker-side tool's short text to ADMIN_WXID's own chat
 NOTIFY_FEATURE = "admin_notify:1"       # in GET /relay/health ``features`` while the switch is on

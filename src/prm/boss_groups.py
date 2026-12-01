@@ -187,7 +187,13 @@ from . import gates, pii
 from . import picture_text
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
-from ..wechat.new_friends import is_me
+from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
+from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
+from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
+from .owed_tell import TAG as OWED_TAG, switch_on as owed_switch
+from .account_find import TAG as ACCOUNT_FIND_TAG, switch_on as account_find_switch
+from .tasks import TAG as TASKS_TAG, mode_of as tasks_mode
+from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
 
@@ -226,6 +232,9 @@ CHANNEL = "group"                  # a group job's and packet's ``meta.channel``
 # ... and its ``meta.reach`` when PRM_REACH_LAST_SPOKE sent what the bot started itself there (PrmService ``_reaching``:
 # the latest line of her side on the deal was in that group, though she may have a private chat with us)
 REACH_LAST_SPOKE = "last_spoke"
+# ... and when PRM_LOGISTICS_GROUP sent a shipping notice or a 签收后问一句 there (物流消息发在她的群里, 2026-11-29: her
+# linked group though she has a private chat with us)
+REACH_LOGISTICS = "logistics"
 OPENING_HOW = "boss_group"         # the group 开场白's ``meta.opening`` ({"how", "by"} both this)
 EVENT = "boss_group"               # the deal's record 「老板拉群介绍（群名）」
 LEFT_NOTICE = "boss_group_left:"   # + the group id: the deal's notice while she is not in the group
@@ -246,6 +255,11 @@ NO_LINES_WHY = "群里还没有消息：有了以后再看是不是新拉的群"
 QUIET_WHY = f"{BOSS_WAIT_DAYS} 天里群里一直没有消息，不再看这个群"
 MAKING_WHY = "她的三方群正在建（合作单上的「拉三方群」）：建完以后再看这个群"
 UNKNOWN_WHY = "PRM_GROUP_WITH 里的{names}在这个微信里找不到 / 有重名"
+# A group pending with exactly this reason (2026-11-25: a 企业微信 member's id, digits and 「@openim」, was refused by
+# PrmService check_wxid then: its WXID_SHAPE_WHY after 「没登记成：」) is looked at again once with the rule of now
+# (``_relook_refused``); the chats looked at so are kept in prm_meta (RELOOKED, a JSON list), never twice.
+REFUSED_WHY = "没登记成：wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）"
+RELOOKED = "boss_groups_relooked"
 # A forwarded 聊天记录 where the bosses' names never go to the Mac (``record_msg``): who said each line
 HER_LABEL, US_LABEL = "她", "我们"
 OTHER_LABELS = "甲乙丙丁戊己庚辛壬癸"      # anybody else, in the order they first speak; past ten of them: OTHERS_LABEL
@@ -511,8 +525,12 @@ def title_has(parts, name, drop=()) -> bool:
 
 def her_name(name, wxid: str, fallback: str = "老板介绍") -> str:
     """The 称呼 she is registered with: her name as this account sees her (white space and fillers collapsed, at most 30
-    characters), 「老板介绍 <wxid 前 8 位>」 without one (``fallback``: a group linked by hand, MANUAL_FALLBACK)."""
+    characters), 「老板介绍 <wxid 前 8 位>」 without one (``fallback``: a group linked by hand, MANUAL_FALLBACK); a 企业微信
+    contact's (digits and 「@openim」, ``is_wecom``: their first digits are alike) 「老板介绍 …<最后 4 位>」, as the
+    admin's chat shows such an id (src/prm/group_link.py ``_nameless``)."""
     text = " ".join(str(name or "").replace(FILLER, " ").split())[:NAME_MAX].strip()
+    if not text and is_wecom(wxid):
+        return f"{fallback} …{str(wxid).strip().split('@')[0][-4:]}"
     return text or f"{fallback} {str(wxid or '')[:8]}"
 
 
@@ -715,6 +733,16 @@ class BossGroups:
                  premise: Optional[Callable[[dict, dict], None]] = None):
         self._store = store
         self._premise = premise
+        # 老板私聊交代的事 (PRM_BOSS_DM, src/prm/boss_dm.py; None while it is off): ``adopt(wxid, name, group name)``, right
+        # before a member is registered as her (a creator the boss's private chat registered with a placeholder wxid
+        # becomes that member: the same deal), ``landed(party, row)`` once a group lands on her deal (her 寄样已安排)
+        self.adopt_hook: Optional[Callable[[str, str, str], Optional[dict]]] = None
+        self.landed_hook: Optional[Callable[[dict, dict], None]] = None
+        # 「做事」 (PRM_TASKS, src/prm/tasks.py ``Tasks.told``; None while it is off): ``told(key, went)`` once a line owed
+        # (``owe``) left the queue, ``went`` True when the admin's chat took it: a 「任务 T」 notice's pictures go right
+        # after it (2026-11-28), and are dropped with a line dropped.  It must never take the Tasks lock: the Tasks code
+        # holds that one when it calls ``owe`` (the lock order is Tasks → BossGroups, 2026-12-01)
+        self.told_hook: Optional[Callable[[str, bool], None]] = None
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
         self._hook_busy = hook_busy
@@ -826,7 +854,16 @@ class BossGroups:
         if isinstance(raw, dict) and isinstance(raw.get("owed"), list) and raw["owed"]:
             tags = ({CARD_TAG} if self._card_wechat else set()) | (
                 {FRIEND_ADD_TAG} if any(friend_add_switches(config)) else set()) | (
-                {ALERT_TAG} if alerts_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 群还没有群名: no switch)
+                {ALERT_TAG} if alerts_switch(config) else set()) | (
+                {TAKEOVER_TAG} if takeover_switch(config) else set()) | (
+                {BOSS_DM_TAG} if boss_dm_switch(config) else set()) | (
+                {BOSS_AT_TAG} if boss_at_switch(config) else set()) | (
+                {OWED_TAG} if owed_switch(config) else set()) | (
+                {ACCOUNT_FIND_TAG} if account_find_switch(config) else set()) | (
+                {TASKS_TAG} if tasks_mode(config) != "off" else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
+            #                                              她说话时提醒管理员; 老板私聊交代; 老板在群里 @ 我们没人管时提醒;
+            #                                              说了「稍等」以后没下文时提醒; 达人的平台号自己找; 群还没有群名:
+            #                                              no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
@@ -1217,6 +1254,18 @@ class BossGroups:
             return US
         return MEMBER
 
+    def is_boss(self, chat: str, sender: str, name: str = "") -> Optional[bool]:
+        """老板在群里 @ 我们没人管时提醒管理员 (PRM_BOSS_AT_TELL, src/prm/boss_at_tell.py): is ``sender`` (``name``: as the
+        message gives it) who wrote in this group a boss, as ``who`` tells one (his wxid as last read, a member named like
+        a boss of PRM_GROUP_WITH; the group's row, linked or not, when there is one)?  None: not known yet (PRM_GROUP_WITH
+        names bosses whose wxids were never read: ``boss_wxids`` reads them).  False with no boss named, or no sender."""
+        sender = str(sender or "")
+        if not sender or not self._with:
+            return False
+        if self.who(self._store.boss_group(str(chat or "")) or {}, sender, name) == BOSS:
+            return True
+        return False if self._bosses_at else None
+
     def boss_said(self, row: dict, line: str) -> bool:
         """Does one of WeChat's own lines of the group name a boss (「"老板测试" 撤回了一条消息」: not hers)?"""
         names = {str(b.get("name") or "") for b in row.get("boss") or []} | set(self._with)
@@ -1485,6 +1534,43 @@ class BossGroups:
         except Exception:
             logger.exception("PRM: group %s…: what a boss forwarded privately could not be looked at", str(chat)[:8])
 
+    def boss_wxids(self) -> dict:
+        """老板私聊交代的事 (PRM_BOSS_DM): the bosses' wxids -> their names (PRM_GROUP_WITH, each a name exactly one contact
+        has: ``contact_ids``; read again when due, ``_read_bosses``); {} while none is known or the backend cannot say."""
+        if not callable(getattr(self._backend, "contact_ids", None)):
+            return {}
+        with self._lock:
+            self._read_bosses(self._names(), self._clock())
+            return dict(self._bosses)
+
+    def wechat_time(self, now: float) -> float:
+        """This PC's time ``now`` on WeChat's clock (``_wechat_time``)."""
+        return self._wechat_time(now)
+
+    def _adopted(self, wxid: str, name: str, row: dict) -> Optional[dict]:
+        """PRM_BOSS_DM's ``adopt_hook`` (None off, or nothing of it fits): the creator registered from the boss's private
+        chat this member stands for, re-keyed to the member's wxid.  Never raises."""
+        if self.adopt_hook is None:
+            return None
+        try:
+            return self.adopt_hook(wxid, name, str(row.get("name") or ""))
+        except Exception:
+            logger.exception("PRM: group %s…: a creator of the boss's private chat could not be looked for",
+                             str(row.get("chat") or "")[:8])
+            return None
+
+    def _landed(self, party: dict, chat: str) -> None:
+        """PRM_BOSS_DM's ``landed_hook``: a group landed on her deal.  Never raises."""
+        if self.landed_hook is None:
+            return
+        row = self._store.boss_group(str(chat or ""))
+        if row is None:
+            return
+        try:
+            self.landed_hook(party, row)
+        except Exception:
+            logger.exception("PRM: group %s…: what is owed her group could not be looked at", str(chat)[:8])
+
     def _bosses_in(self, row: dict) -> set:
         """The wxids of the bosses (PRM_GROUP_WITH: by wxid, or a member named like one) among a group's members."""
         keys = {_key(n) for n in self._with} - {""}
@@ -1724,6 +1810,7 @@ class BossGroups:
         taken = 0
         for group in reversed(list(found)):    # (newest first from the backend: the oldest is seen to first)
             taken += self._found(group, own, now) if isinstance(group, dict) else 0
+        taken += self._relook_refused(own, now)   # (once: a 企业微信 member refused by the rule of before, REFUSED_WHY)
         taken += self._look_again(own, now)
         taken += self._pick_pending(own, now)  # 老板拉的群里机器人自己选人 (PRM_BOSS_GROUP_PICK)
         self._look_at_linked(own, now)
@@ -1978,6 +2065,58 @@ class BossGroups:
             return self._store.add_boss_group(chat, found_at=now, now=now, **fields)
         return self._store.update_boss_group(chat, now, states=(WAITING,), **fields)
 
+    def _relook_refused(self, own: str, now: float) -> int:
+        """The pending groups whose ``why`` is REFUSED_WHY (registering the one who may be her failed on her 企业微信 id,
+        refused before 2026-11-25), each looked at once (RELOOKED) at the first scan that can read its members, without
+        waiting for anybody to speak: decided as a group kept waiting is (``_look_again``'s ``_decide``) with the rule
+        of now.  One person who may be her, nothing in the way: taken over (``take_over``).  Else it waits on the card
+        with the reason of now (none: PRM_BOSS_GROUP_PICK's ``_pick_pending`` may take it in this same scan), and
+        PRM_GROUPS_WECHAT_PICK tells the admin of it as of a group that starts waiting (``_card_notices``: it forgets it
+        told the old reason).  Returns how many were taken over."""
+        rows = [r for r in self._store.boss_groups((PENDING,)) if r.get("why") == REFUSED_WHY]
+        if not rows:
+            return 0
+        try:
+            done = set(json.loads(self._store.meta_value(RELOOKED) or "[]"))
+        except (TypeError, ValueError):
+            done = set()
+        read = getattr(self._backend, "group_members", None)
+        taken = 0
+        for row in rows:
+            chat = row["chat"]
+            if chat in done or not callable(read) or float(row.get("updated_at") or 0) >= now:
+                continue                       # (once; one held in this very scan: at the next one)
+            raw = read(chat)
+            if raw is None:
+                continue                       # (not readable now: at the next scan)
+            members = clean_members(raw, own)
+            self._ask_again(members)
+            ids, names = self._not_her(row)
+            people = candidates(members, ids, self._reserved, names)
+            state, why, note = self._decide(people, self._sure(row))
+            done.add(chat)
+            self._store.set_meta_value(RELOOKED, json.dumps(sorted(done)))
+            # (one that waits now, a 三方群 being made for her or nobody there: its BOSS_WAIT_DAYS count from now)
+            self._store.update_boss_group(chat, now, states=(PENDING,), state=state, members=members,
+                                          boss=self._present(members) or row["boss"], why=why,
+                                          **({"found_at": now} if state == WAITING else {}))
+            self._card_forget(chat)
+            logger.info("PRM: boss group %s…: looked at again (registering failed on a 企业微信 id before): %d may be "
+                        "her now%s", chat[:8], len(people), note)
+            if state == PENDING and len(people) == 1 and not why:
+                taken += int(bool(self.take_over(chat, people[0]["wxid"], people[0]["name"], actor="system").get("ok")))
+        return taken
+
+    def _card_forget(self, chat: str) -> None:
+        """老板拉的群在微信里选 (CARD_STATE): a group decided again (``_relook_refused``) is told as one that starts waiting
+        for 「是她」 now: neither told nor among the ones waiting when the switch first ran."""
+        kept = self._card_state()
+        if kept["at"] is None or (chat not in kept["told"] and chat not in kept["base"]):
+            return
+        kept["told"].pop(chat, None)
+        kept["base"] = [c for c in kept["base"] if c != chat]
+        self._store.set_meta_value(CARD_STATE, json.dumps(kept, ensure_ascii=False, sort_keys=True))
+
     def _look_again(self, own: str, now: float) -> int:
         """The groups kept waiting: after BOSS_WAIT_DAYS they are ignored.  One with no line yet is handed back by the
         backend at each scan (``_found``); the others' members are read again, and each is decided again (``_decide``:
@@ -2074,6 +2213,20 @@ class BossGroups:
         named = [m.get("name") for m in members if m.get("wxid") in ids or m.get("wxid") in self._reserved]
         return [self._brand, *self._with, *self._ours_names, *(b.get("name") for b in row.get("boss") or []),
                 own_name, *named]
+
+    def title_names(self, deal_id) -> list:
+        """达人的平台号自己找 (PRM_ACCOUNT_FIND, src/prm/account_find.py): the names the groups linked to this deal give her
+        by their name, as the pick reads one (``title_parts`` cleaned of our brand, the bosses', our own people's and the
+        names of the members who are not hers: ``_drop_words``; pieces of one character left out): the 称呼 the whole name
+        gives (``title_call``), then each piece of it when there are several; each once.  [] for none."""
+        out: list = []
+        for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
+            parts = [p for p in title_parts(row.get("name"), self._drop_words(row, row.get("members") or []))
+                     if len(p) >= 2]               # (a single 「x」 between two names is no part of hers)
+            for name in [title_call(parts), *(parts if len(parts) > 1 else [])]:
+                if name and name not in out:
+                    out.append(name)
+        return out
 
     def _pick_one(self, row: dict, info: Optional[dict], own: str, now: float) -> int:
         """One such group (``info``: the session list's ``{"name", "last_at"}`` of it, or None): its members read now
@@ -2385,6 +2538,8 @@ class BossGroups:
         now = self._clock()
         party = self._store.party_by_wxid(wxid)
         made = False
+        if party is None and self._store.party_by_wxid(wxid, include_inactive=True) is None:
+            party = self._adopted(wxid, name, row)     # (PRM_BOSS_DM: the creator the boss's private chat registered)
         if party is None:
             if actor not in PERSON_ACTORS and self._store.party_by_wxid(wxid, include_inactive=True) is not None:
                 return self._held(row, STOPPED_WHY, "a stopped creator", now)
@@ -2424,6 +2579,7 @@ class BossGroups:
                                **({"picked": picked} if picked else {})},
                               actor=actor if actor in PERSON_ACTORS else "system", now=now)
         self._premise_of(party, row["chat"])   # (PRM_BOSS_PREMISE: before the group's lines, its 开场白 hears it)
+        self._landed(party, row["chat"])       # (PRM_BOSS_DM: her 寄样已安排 owed to her group)
         caught = None
         if picked:
             # (as a group the scan linked by itself: what was said there read once, her side's lines after our last one
@@ -2931,6 +3087,7 @@ class BossGroups:
             self.withdraw(chat)
         party = out.pop("party")
         self._premise_of(party, chat)          # (PRM_BOSS_PREMISE: a group with a boss in it, before its lines)
+        self._landed(party, chat)              # (PRM_BOSS_DM: her 寄样已安排 owed to her group)
         caught = None
         if self._catch_up is not None:
             try:
@@ -2959,6 +3116,9 @@ class BossGroups:
         chat = offer["chat"]
         party = self._store.party_by_wxid(her["wxid"])
         made = False
+        if party is None and (not auto or picked) and self._store.party_by_wxid(her["wxid"], include_inactive=True) is None:
+            # (PRM_BOSS_DM: the creator the boss's private chat registered, when this member stands for her)
+            party = self._adopted(her["wxid"], str(her.get("name") or ""), offer)
         if party is None and auto and (not picked or self._store.party_by_wxid(her["wxid"], include_inactive=True)):
             return {"ok": False, "error": AUTO_GONE_WHY}
         if party is None and picked:
@@ -3625,6 +3785,12 @@ class BossGroups:
                 self._auto_save(kept)
             self._auto_tries.pop(("tell", chat), None)
             sent += int(went is True)
+            if self.told_hook is not None:     # (what goes right after the line: 「做事」's pictures; it may run under
+                # this lock (a scan's): Tasks.told takes no Tasks lock, only its pictures' own, 2026-12-01)
+                try:
+                    self.told_hook(str(chat), went is True)
+                except Exception:
+                    logger.exception("PRM: %s: what goes after its line could not be sent", self._owed_shown(chat))
         return sent
 
     # ── clean-ups (PrmService.purge / purge_due) ─────────────────────────

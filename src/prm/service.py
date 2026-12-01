@@ -121,7 +121,7 @@ from ..relay.attachments import KINDS as ATTACHMENT_KINDS, Held, attachment_kind
 from ..relay.service import KEEP_FILES_DAYS, MAX_AGE_SEC, PRM_DB_FEATURE, job_meta
 from ..relay.store import PRM
 from ..send.bubbles import typing_delay
-from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat
+from ..wechat.new_friends import FILLER, is_friend_notice, is_person_chat, is_wecom
 from . import contact, deals, draft_context, gates, handcards, pii, platforms, retention
 from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_AUTO, AUTO_WHY, BOSS as BOSS_WHO, CARD_NOTICE, mask_name,
                           CHANNEL as GROUP_CHANNEL, EVENT as BOSS_EVENT, GONE as BOSS_GONE,
@@ -129,7 +129,8 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
                           HER as GROUP_HER, HER_SIDE as GROUP_HER_SIDE, HER_SIDE_MARK, LINES_KEPT as GROUP_LINES_KEPT,
                           LINKED as BOSS_LINKED, LINKED_NOTICE, MEMBER as GROUP_MEMBER, NAMED_NOTICE, NEW_NOTICE,
                           NO_NAME_WHY, NONAME_NOTICE, NONAME_TAG,
-                          OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, RECORD_LINE_CHARS,
+                          OPENING_HOW as BOSS_OPENING, PICK_HOW, PICKED_NOTICE, REACH_LAST_SPOKE, REACH_LOGISTICS,
+                          RECORD_LINE_CHARS,
                           REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _hashes as wxid_hashes, _num,
                           told_lines)
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
@@ -138,20 +139,35 @@ from .friend_add_wechat import FriendAddWechat
 from .page_alerts import LOGIN_OP as ALERT_LOGIN_OP, PageAlerts, dy_reason, jst_reason
 from .result import MAX_DRAFT_CHARS, MESSAGE_KINDS, PLATFORM_UNASKED, DraftError, parse_draft
 from .three_party import EVENT as GROUP_EVENT, TAKEN_BY as GROUP_TAKEN_BY, ThreeParty, state_out as group_state_out
-from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, hats_of, outdated_edits,
-                            preview_stamp)
+from .wechat_review import (OUTDATED_EDIT, OUTDATED_EDIT_HELD, WechatReview, admin_problem, draft_version, hats_of,
+                            outdated_edits, preview_stamp)
 from .admin_commands import ACTOR as ADMIN_ACTOR, DealCommands
+from .link_cmd import ASKED as LINK_ASKED, LinkCommand
 from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LINK as SITE_NO_LINK, ORDER as SITE_ORDER,
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from . import recent_chat
 from . import picture_text
+from . import parcels
+from . import card_waybill
 from . import premise
 from . import record_files
+from . import takeover_tell
+from .takeover_tell import TakeoverTell
+from . import boss_dm
+from .boss_dm import BossDm
+from .boss_at_tell import BossAtTell
+from .owed_tell import OwedTell
+from . import followup_daily
+from .followup_daily import FollowupDaily
+from . import account_find
+from .account_find import AccountFind
+from . import tasks as task_stage
+from .tasks import Tasks
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
-    DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NAME_WAIT, NO_REPLY, NOTICE_CHARS, PAUSED, PENDING,
+    DRAFT_NOTE_CHARS, MESSAGE_TOOL, MODES, NAME_WAIT, NO_REPLY, NOTHING_SENT, NOTICE_CHARS, PAUSED, PENDING,
     SENDING, SENT, SHIPMENT_STATES, STAGES, SUPERSEDED, PartyError, PrmStore, draft_note_text, name_waiting,
 )
 
@@ -160,6 +176,9 @@ logger = logging.getLogger(__name__)
 SETTLE_SEC = 8               # messages within this time of each other are one job
 PICTURE_NOTES_KEPT = 32      # PRM_PICTURE_TEXT: the records whose pictures' notes are kept (``_record_notes``) ...
 PICTURE_NOTES_SEC = 120      # ... this long (WeChat may download a record's pictures later: then looked for again)
+CARD_WAIT_SEC = 45           # PRM_CARD_WAYBILL: a courier card's job waits this long at most for the card's picture
+CARD_WAITS_MAX = 16          # ... for this many cards at a time
+CARD_NOT_HERE = "its picture is not on this PC"     # (``_card_words``: what makes a card's job wait)
 OUTBOUND_TOLD = 6            # a draft job is told the deal's last this many replies (what really went out)
 OUTBOUND_CHARS = 500
 APPROVED_EXPIRE_SEC = 1800   # an approved draft not sent by then (the bot was stopped) is not sent
@@ -242,6 +261,9 @@ UNSURE_ERROR = "发送时机器人停了，不确定发出去没有；请到微�
 # console's 「改了再执行」), one it is not known whether the relay queued (red as a result not known, its key kept: a late
 # result is marked late; never 「再批准一次」)
 PREVIEW_CHANGED = "预览刚刚变过（重新预览了）：请看了新的预览再批准"
+# A console card's decision for a content the draft does not have any more (2026-12-01, review of b737566 #1: a 「做事」
+# order keeps its number when it is prepared again): refused, the card reloads (``version_changed``)
+VERSION_CHANGED = "这份草稿的内容刚换过（{why}），看过新的内容再点"
 PREVIEWING = "正在重新预览，等结果出来再批准"
 QUEUE_FAILED = "没能排进 Mac 的任务队列，平台没有动：可以再批准一次"
 QUEUE_UNKNOWN = "排进 Mac 的任务队列时出了错，不知道排进去没有：平台上可能已经写了，请先到平台后台核对，别再批准一次"
@@ -299,6 +321,18 @@ HAND_SPLIT = "split"                        # a hand-made order's line: only par
 # ... the bot's own order only part of which went out: ``[out, of]`` in its ``applied`` while it is so (``_sample_answer``),
 # for the 合作单 page's 进度表 (``sample_out``, 2026-11-16); gone once the order is whole, signed for or deleted
 SAMPLE_PACKAGES = "packages"
+# 已出单号、还没发出（2026-11-28）：聚水潭在仓库打面单时就给包裹运单号，包裹真的出库才有发货时间（这个仓库一般 18:00 左右发，
+# 有时第二天，面单还可能撤掉）。有运单号、也有发货时间的包裹才算发出（或者聚水潭说已签收，``platforms.sample_ships``）：只打了
+# 面单的不填合作单、不起草发货通知、不算进「发了货还没给运单号」，进度表和「合作单 名字」写「已出单号、还没发出」。
+# ... the bot's own order's waybills only printed: ``[{carrier, waybill}]`` in its ``applied`` while it is so
+# (``_sample_answer``), for the 进度表 and 「合作单 名字」 (``sample_out``); gone once they left, signed for or deleted
+SAMPLE_LABELS = "labels"
+# ... and a deal's notice of one of ours made by hand told so: waybills the answer could not carry, a waybill changed
+# after its notice went out (``parcels.cut_note`` / ``swapped_note``; the bot's own orders say them in ``sample:<order>``)
+EACH_NOTE = "parcels:"
+# ... 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): when 聚水潭 first said 已签收 while a
+# package had not left or a hat was not signed for (the deal is marked once ``parcels.signed_due``)
+EACH_HELD = "each_held"
 HAND_PROBLEMS = {
     "old_worker": "Mac 上的 worker 还是旧版本，查不了手动建的寄样单：在 Mac 上重启 worker（手动建的单发货了先不会提醒）",
     "unavailable": "查不了手动建的寄样单（{message}）：手动建的单发货了先不会提醒",
@@ -357,15 +391,27 @@ def _queued(msg: dict) -> bool:
     return msg.get("edge_event_id") not in (None, "")
 
 
+WXID_SHAPE_WHY = "wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）"
+
+
+def group_only(wxid) -> bool:
+    """A creator who lives in groups only: no private chat of hers with this account is read, nothing is sent to one,
+    whatever the bot starts goes to a group of hers or nowhere (``_reaching``).  The creator 老板私聊交代的事 registered
+    with a placeholder wxid (``boss_dm.is_placeholder``: she has no chat with us yet), and a 企业微信 contact (her id
+    digits and 「@openim」, ``new_friends.is_wecom``: a member of a group, never a private chat the bot reads)."""
+    return boss_dm.is_placeholder(wxid) or is_wecom(wxid)
+
+
 def check_wxid(wxid: str, reserved: set) -> str:
-    """The wxid as registered, or PartyError (in Chinese) why it cannot be a creator."""
+    """The wxid as registered, or PartyError (in Chinese) why it cannot be a creator.  A 企业微信 contact's id (digits and
+    「@openim」, ``is_wecom``) is one too: she lives in her groups only (``group_only``)."""
     wxid = str(wxid or "").strip()
     if not wxid:
         raise PartyError("要填达人的 wxid")
     if wxid.endswith("@chatroom"):
         raise PartyError("这是群聊的 id，达人要登记私聊的 wxid")
-    if not _WXID.match(wxid):
-        raise PartyError("wxid 只能是字母开头的字母、数字、下划线或短横线（形如 wxid_xxx）")
+    if not _WXID.match(wxid) and not is_wecom(wxid):
+        raise PartyError(WXID_SHAPE_WHY)
     if wxid in reserved:
         raise PartyError("这是管理员或能用 cc 中转的人，不能同时登记成达人")
     return wxid
@@ -850,6 +896,15 @@ def _more_waybills(packet: dict) -> list:
     return [str(m["waybill"]) for m in more if isinstance(m, dict) and m.get("waybill")] if isinstance(more, list) else []
 
 
+def _allowed_waybills(packet: dict) -> list:
+    """The numbers a shipping notice may name besides the deal's waybill (``gates.waybill_ok``'s ``others``): the other
+    packages' (``_more_waybills``); and in a reply the model wrote (never the bot's own notice: ``deals.own_notice``)
+    the numbers like a waybill of her own lines its job had (卡片上的运单号, PRM_CARD_WAYBILL on when it was drafted:
+    ``card_waybill.HER_WAYBILLS`` on the packet; a packet without it: as before)."""
+    more = _more_waybills(packet)
+    return more if deals.own_notice(packet) else more + card_waybill.kept_waybills(packet.get("meta"))
+
+
 # A reply the model wrote under the kind shipping_notice (2026-11-23: where to send the samples back, the return address
 # and 〈手机1〉) need not carry a waybill (``deals.own_notice``, ``gates.waybill_ok`` ``own``); one that names a number
 # like a waybill on a deal that has none: the deal's attention says so (refused at the decision, as ever)
@@ -877,6 +932,18 @@ def is_group_packet(packet: dict) -> bool:
     group an operator linked by hand (接手任何合作群: ``BossGroups.by_hand``, whatever the switch says)."""
     return ((packet.get("meta") or {}).get("channel") == GROUP_CHANNEL
             or str(packet.get("chat_id") or "").endswith("@chatroom"))
+
+
+def is_boss_dm(packet: dict) -> bool:
+    """A draft of a boss's ask in his private chat (PRM_BOSS_DM: its reply goes to him; ``meta.boss_dm``)."""
+    return isinstance((packet.get("meta") or {}).get(boss_dm.META), dict) or packet.get("route") == boss_dm.ROUTE
+
+
+def boss_dm_places(record: dict) -> list:
+    """PRM_BOSS_DM: every picture of a forwarded 聊天记录 he handed over (its items' places, 1, 2 …), at most a job's
+    files: the pictures are what he asks about (PRM_RECORD_PICTURES takes the first few only)."""
+    return [str(n) for n, item in enumerate(record.get("items") or [], 1)
+            if isinstance(item, dict) and str(item.get("text") or "").strip() == picture_text.PICTURE][:boss_dm.FILES_MAX]
 
 
 def is_buyin(packet: dict) -> bool:
@@ -907,8 +974,9 @@ def _wrote(deal: dict, chat_id: str, at: float, side: bool = False) -> dict:
 
 def reach_meta(why: str) -> dict:
     """A group job's (and its packet's) ``meta.reach`` when PRM_REACH_LAST_SPOKE sent it there (``_reaching``'s why
-    REACH_LAST_SPOKE): ``{"reach": "last_spoke"}``; else nothing (a group job as before)."""
-    return {"reach": REACH_LAST_SPOKE} if why == REACH_LAST_SPOKE else {}
+    REACH_LAST_SPOKE): ``{"reach": "last_spoke"}``; PRM_LOGISTICS_GROUP (REACH_LOGISTICS) ``{"reach": "logistics"}``;
+    else nothing (a group job as before)."""
+    return {"reach": why} if why in (REACH_LAST_SPOKE, REACH_LOGISTICS) else {}
 
 
 # 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py): the deal's record of an account kept from what a
@@ -940,6 +1008,7 @@ EVENT_NAMES = {
     "photo_confirm": "对过图了", "photo_unconfirm": "撤销「对过图了」",
     OUTDATED_EDIT: "过时的草稿照运营在微信里改的话发出",
     PREMISE_EVENT: "老板转来的聊天记录里记下她的平台号",
+    followup_daily.EVENT: followup_daily.EVENT_NAME,
 }
 # 三方群 (src/prm/three_party.py): the console's deal actions (「拉三方群」, 「先试一下」, 「建好了」, 「没建成」) and how the
 # deal's record names each step
@@ -996,10 +1065,20 @@ HUOPAN = "huopan"
 # notice of one the Mac did not make (``handcards``).
 HANDCARDS = "handcards"
 SAMPLE_TOOL = "jst.sample_order"
+# A sample order approved with its reply emptied (2026-11-28): made, she is told nothing.  What its red results say
+# (2026-12-01): verified while its job was cancelled, or a result that came late; a draft job hears it was made and that
+# she was told nothing (``_outbound``: the worker's 「运营没发这份草稿，达人没看到」, QUIET_OUTBOUND first)
+QUIET_CANCELLED = ("平台上已经核验成功（寄样单建好了），但执行任务中途被取消了；回复是空的，本来就什么都不发给她："
+                   "请到聚水潭核对一下这张单")
+QUIET_LATE = "回复是空的，本来就什么都不发给她：请到聚水潭核对一下这张单"
+QUIET_OUTBOUND = "（这张寄样单已经建好了；运营让机器人什么都不跟她说，下面这句没发给她）"
+QUIET_WRONG = "这一份没给她发消息（寄样单建好了，回复是空的），没有可以标为发错了的"
 # A second sample order for one deal (review 2026-11-10 A-L5: 接群 gives her a private and a group lane, each may have one
 # waiting, and both ran): approving one while another of the deal runs, was verified within this many days or waits in
 # 待审批 too is refused once, until an operator says 「我已处理」 on that one (``_second_order``; a 补寄 stays possible)
 SECOND_ORDER_DAYS = 7
+# ... a sample order made by hand within them that is hers counts too (2026-12-01): who may have made it, as said
+HAND_ORDER_WHO = "不是机器人建的：店里电脑上的助手，或者有人在聚水潭页面建的"
 # 签收后问一句 (PRM_SIGNED_HELLO, 2026-11-07, the user: 「可以加」; kb 场景 D2 「聚水潭显示签收」): a sample order the 聚水潭 sync
 # sees signed for (the bot's own, or ours made by hand whose waybill went into her deal) while her deal had not been
 # marked 已签收 by a person: one draft job with no line of hers asks her how the samples suit her (``meta.signed``
@@ -1021,6 +1100,9 @@ SIGNED_DAY_NOTE = "签收后问一句：白天要人看过再发"
 # left the group) nothing is sent and the deal's notice (``UNREACHABLE``) says so until she writes to us again.
 UNREACHABLE = "unreachable"
 UNREACHABLE_TEXT = "她不是我们的微信好友，也不在老板拉的群里了：机器人发不了消息给她"
+# A creator who lives in groups only (``group_only``: a 企业微信 contact, a placeholder of 老板私聊交代的事): a packet that
+# would go to her id as a private chat all the same is never handed to WeChat (``_deliver``, the last guard)
+GROUP_ONLY_TEXT = "她只在群里（企业微信的联系人，或者还没和我们说过话）：机器人不往她的私聊发，没有发"
 # ... PRM_REACH_LAST_SPOKE (off, the default; 2026-11-11, a real case: a creator's team talks only in their group, the
 # deal also has an old private chat, 「做手卡」's cards went to the private chat where nobody looks): "on": what the bot
 # starts itself goes to a linked group she is still in (one it drafts in: never a deal's read-only 三方群) when the
@@ -1116,7 +1198,7 @@ BOSS_ASK_ACK_GAP_SEC = 600
 BOSS_ASK_ACK_LATE_SEC = 120
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
 SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD,
-               BOSS_ASK_HELD)
+               BOSS_ASK_HELD, takeover_tell.END_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -1243,12 +1325,16 @@ def event_out(ev: dict) -> dict:
     elif ev["kind"] == "sample_status" and detail.get("order"):
         status = str(detail.get("status") or "")
         name = (f"聚水潭寄样单 {detail['order']}：{platforms.SAMPLE_STATES.get(status, status)}"
-                + (f"（{detail['waybill']}）" if detail.get("waybill") else "")
+                + (f"（{detail['waybill']}）" if detail.get("waybill") else
+                   f"（{detail['label']} {platforms.LABEL_WORDS}）" if detail.get("label") else "")   # (2026-11-28)
                 + (f"，原因：{detail['reason']}" if detail.get("reason") else ""))
     elif ev["kind"] == "platform_result" and detail.get("return_order_no"):
         # 退样单 (jst.return_order): its number and status are the result an operator looks for
         name = (f"{name}：聚水潭退样单 {detail['return_order_no']}"
                 + (f"（{detail['return_status']}）" if detail.get("return_status") else ""))
+    elif ev["kind"] == "platform_result" and detail.get("quiet"):
+        # (a sample order approved with an empty reply, 2026-11-28: made, nothing went to her)
+        name = f"{name}：回复是空的，没给她发消息"
     elif ev["kind"] == OUTDATED_EDIT and detail.get("packet"):
         # 「改 + 你的话」 on a draft out of date (微信里审批草稿, 2026-11-20): what went out is the draft's record
         name = (f"#{detail['packet']} 已过时，照运营在微信里改的话发出"
@@ -1339,9 +1425,18 @@ def event_out(ev: dict) -> dict:
             evidence = "；".join(str(e) for e in detail.get("evidence") or [])
             name += "：机器人确定是她，自己关联的" + (f"（{evidence}）" if evidence else "")
     elif ev["kind"] in ("shipment", "shipment_status", "stage") and detail.get("source") == "jst":
-        name = f"{name}（聚水潭同步{' · 手动建的单' if detail.get('hand') else ''}）"
+        batch = detail.get(deals.PACKAGE)              # (PRM_SHIP_EACH_PACKAGE: which batch of a split order)
+        name = (f"{name}（聚水潭同步{' · 手动建的单' if detail.get('hand') else ''}"
+                f"{f' · 第 {batch} 批' if isinstance(batch, int) and not isinstance(batch, bool) else ''}）")
     return {"id": ev["id"], "kind": ev["kind"], "name": name,
             "actor": ev.get("actor", ""), "at": ev["at"], "detail": detail}
+
+
+def quiet_order(packet: dict) -> bool:
+    """Is it a sample order whose reply (as approved, else as drafted) says nothing, with no file: made, nothing goes to
+    her (2026-11-28)?"""
+    final = packet.get("final_text") if packet.get("final_text") is not None else packet.get("text")
+    return packet.get("tool") == SAMPLE_TOOL and platforms.blank_reply(final) and not packet.get("attachments")
 
 
 def platform_out(p: dict) -> Optional[dict]:
@@ -1361,7 +1456,7 @@ def platform_out(p: dict) -> Optional[dict]:
         "caveat": (platforms.ACTIONS.get(name) or {}).get("caveat", ""),
         "makes_link": bool((platforms.ACTIONS.get(name) or {}).get("link")),
         "placeholders": [{"name": k, "label": platforms.PLACEHOLDER_LABELS.get(k, k)}
-                         for k in platforms.reply_fields(action or name)],
+                         for k in platforms.reply_fields(action or name, preview.get("run") or None)],
         "params": platforms.describe(action, preview.get("catalog")),
         "requested": preview.get("requested"),
         "verdict": verdict, "verdict_label": platforms.VERDICTS.get(verdict, verdict),
@@ -1419,7 +1514,7 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
              group_of: Callable[[dict], dict] = group_state_out, photo_check: bool = False,
              reach_of: Optional[Callable[[dict, dict], Optional[dict]]] = None,
              site_tier_of: Optional[Callable[[dict], dict]] = None,
-             friend_add_notes: Optional[dict] = None) -> dict:
+             friend_add_notes: Optional[dict] = None, task_stop: Optional[Callable[[dict], str]] = None) -> dict:
     """What the console shows (GET /api/prm); also built from the database when the bot is stopped.
     Numbers appear only masked (``legend``); the full ones need ``reveal``.  ``night_alerts``: the deals' notices
     of holding lines the night window (``auto``: 自动模式 by day) sent (``NIGHT_NOTICE``), each until 「已处理」
@@ -1435,7 +1530,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     ``site_tier_of(party)`` (the running bot's, with PRM_SAMPLE_SITE_TIERS on: ``SampleSite.tier_out``): her 档位 and how
     many hats a 选款链接 of hers may carry, or why none, a deal's ``site_tier`` (never from the stopped console).
     ``friend_add_notes`` (the running bot's ``FriendAdds.auto_notes``, 自动加): each 加微信 record waiting for the bot's
-    own add and why it waits; None (the stopped console): what the database says (``friend_adds.auto_line``)."""
+    own add and why it waits; None (the stopped console): what the database says (``friend_adds.auto_line``).
+    ``task_stop(packet)`` (the running bot's with PRM_TASKS on: ``Tasks.stop_text``): why a 「做事」 order cannot run now,
+    its 「批准并执行」 off and why (2026-12-01)."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1512,6 +1609,10 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
         if photo_check and not by_site and platform and platform["can_execute"] and draft_context.unchecked(p):
             platform = {**platform, "can_execute": False,
                         "problems": [*platform["problems"], draft_context.unchecked_reason(p)]}
+        if task_stop is not None and platform and platform["can_execute"] and p["status"] == PENDING:
+            why = task_stop(p)                         # (「做事」: its task is prepared again, 2026-12-01)
+            if why:
+                platform = {**platform, "can_execute": False, "problems": [*platform["problems"], why]}
         return {
             "id": p["id"], "deal_id": p["deal_id"], "party_id": p["party_id"],
             "party_name": party.get("name", "?"), "job_id": p["job_id"], "status": p["status"],
@@ -1537,15 +1638,18 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
             "handcards": ({**p["meta"][HANDCARDS], "expired": cards_expired(p, now)}
                           if isinstance(p["meta"].get(HANDCARDS), dict) else None),
             "channel": BUYIN_CHANNEL if is_buyin(p) else GROUP_CHANNEL if p["meta"].get("channel") == GROUP_CHANNEL
-            else "wechat", "group_name": str(p["meta"].get("group_name") or ""), "buyin": buyin_packet_out(store, p),
+            else boss_dm.CHANNEL if is_boss_dm(p) else "wechat",
+            # (PRM_BOSS_DM: its reply goes to the boss's private chat, never hers: who he is called)
+            **({"boss_dm": {"to": str((p["meta"].get(boss_dm.META) or {}).get("boss") or "老板")}} if is_boss_dm(p)
+               else {}), "group_name": str(p["meta"].get("group_name") or ""), "buyin": buyin_packet_out(store, p),
             "auto_mode": bool(p["meta"].get(AUTO_MODE)),
             "auto_at": p["meta"].get("auto_at") if isinstance(p["meta"].get("auto_at"), (int, float)) else None,
             "auto_held": str(p["meta"].get("auto_held") or ""),
             **({"group_manual": True} if p["meta"].get("group_manual") else {}),   # 接手任何合作群: no 老板 need be there
             **({"hold": str(p["meta"]["hold"])} if p["meta"].get("hold") else {}),   # (review 2026-11-11 #1, #2)
             # ... PRM_REACH_LAST_SPOKE: one the bot started goes to the group because her side last spoke there
-            **({"reach": REACH_LAST_SPOKE} if p["meta"].get("channel") == GROUP_CHANNEL
-               and p["meta"].get("reach") == REACH_LAST_SPOKE else {}),
+            **({"reach": p["meta"]["reach"]} if p["meta"].get("channel") == GROUP_CHANNEL
+               and p["meta"].get("reach") in (REACH_LAST_SPOKE, REACH_LOGISTICS) else {}),   # (PRM_LOGISTICS_GROUP too)
             # ... the group's lines her waiting draft did not hear (REDRAFT_MAX automatic redrafts done)
             **({"unheard": int(p["meta"]["unheard"])} if isinstance(p["meta"].get("unheard"), int)
                and p["meta"]["unheard"] > 0 else {}),
@@ -1560,6 +1664,8 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 for hat in hats_of(told[p["id"]].get("hats")) for h in held) else {}),
             "operator_files": draft_context.operator_files_out(p),    # PRM_DRAFT_CONTEXT: the operators' only
             "photo_held": held,
+            # (which content this card shows: its decisions send it back, ``decide``'s ``version``; 2026-12-01)
+            "version": draft_version(p),
         }
 
     def unanswered(deal: dict) -> bool:
@@ -1698,13 +1804,26 @@ def sample_items(store: PrmStore, deal_id: int) -> Optional[dict]:
     return None
 
 
+def labels_text(labels) -> str:
+    """「中通 ZT…、顺丰 SF… 已出单号、还没发出」 (2026-11-28): a sample order's waybills only printed (``platforms.
+    sample_ships``'s ``labels``)."""
+    return "、".join(f"{s.get('carrier') or '快递'} {s.get('waybill')}" for s in labels) + f" {platforms.LABEL_WORDS}"
+
+
+def rest_text(labels) -> str:
+    """What a note of an order sent in part says of its other packages: none has a waybill, or some only printed."""
+    return f"另外的还没发出（{labels_text(labels)}）" if labels else "另外的还没有运单号"
+
+
 def sample_out(row: Optional[dict]) -> Optional[dict]:
     """Her newest sample order the bot keeps (a ``sample_orders`` row: one the bot made and saw verified in 聚水潭, kept
     while PRM_SAMPLE_SYNC_MIN is on) as the 合作单 page's 进度表 shows it (2026-11-16, display only): its number, 聚水潭's
     status and its words (``platforms.SAMPLE_STATES``), the courier and waybill the sync read, when it was made, sent and
     signed for, and while only part of it went out how many packages of how many (``packages`` {out, of}: the order's
-    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  None without one; an order made by hand is never here
-    (its waybill goes into the deal's shipment)."""
+    ``applied`` SAMPLE_PACKAGES, written by ``_sample_answer``).  Nothing of it left yet and a label printed
+    (2026-11-28, ``applied`` SAMPLE_LABELS): its words are 「已出单号、还没发出」 (``platforms.LABEL_WORDS``), the courier
+    and waybill the label's, ``label`` True (the page shows the words and the waybill as they come).  None without
+    one; an order made by hand is never here (its waybill goes into the deal's shipment)."""
     if row is None:
         return None
     out = {"order": row["order_no"], "status": row["status"],
@@ -1715,6 +1834,11 @@ def sample_out(row: Optional[dict]) -> Optional[dict]:
     if (isinstance(split, list) and len(split) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in split)
             and 0 < split[0] < split[1]):
         out["packages"] = {"out": split[0], "of": split[1]}
+    labels = (row.get("applied") or {}).get(SAMPLE_LABELS)
+    label = next((x for x in labels if isinstance(x, dict) and x.get("waybill")), None) if isinstance(labels, list) else None
+    if label is not None and not row["waybill"] and row["status"] not in ("SIGNED", "DELETED"):
+        out.update(status_label=platforms.LABEL_WORDS, carrier=str(label.get("carrier") or ""),
+                   waybill=str(label["waybill"]), label=True)
     return out
 
 
@@ -1910,6 +2034,9 @@ class PrmService:
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_FEATURE not in features:
             features.append(platforms.PLAN_FEATURE)
+        # ... and its 直播价券 (2026-11-25: the run's ``coupons`` step, {直播价}; an older bot refuses such a preview whole)
+        if isinstance(features, list) and platforms.PLAN_COUPON_FEATURE not in features:
+            features.append(platforms.PLAN_COUPON_FEATURE)
         # ... and jst.return_order (退样单, 2026-11-20: an older bot would refuse the action and keep her 「收到」 as a plain
         # draft, her waybill registered nowhere)
         if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
@@ -1982,6 +2109,10 @@ class PrmService:
             self._night = None
         self._night_holding_text = (str(getattr(config, "prm_night_holding_text", "") or NIGHT_HOLDING_TEXT).strip()
                                     or NIGHT_HOLDING_TEXT)
+        # 不发托底回复 (PRM_NO_HOLDING, off by default; a config object without it: off): a draft the model flagged waits
+        # in the window and 自动模式 too (``_night_judge``), no holding reply at all (``send_holding_replies``), the jobs
+        # say so (``_night_meta``: ``flagged_wait``)
+        self._no_holding = (str(getattr(config, "prm_no_holding", "off") or "off").strip().lower() == "on")
         self._retention_days = int(getattr(config, "prm_retention_days", retention.RETENTION_DAYS)
                                    or retention.RETENTION_DAYS)
         # created | delivered: when a sample order's 专属佣金 is drafted (next_step_note)
@@ -1994,6 +2125,10 @@ class PrmService:
             self._sign_days = max(1, int(getattr(config, "prm_sample_sign_days", 10) or 10))
         except (TypeError, ValueError):
             self._sample_sync_sec, self._waybill_days, self._sign_days = 0, 3, 10
+        # PRM_SHIP_EACH_PACKAGE (off, the default; a config object without it: off; 2026-12-01, src/prm/parcels.py): a split
+        # order's packages are told one batch at a time as they leave (``_each_round``, ``_hand_each``), the sync's job
+        # asks for the items (``meta.items``)
+        self._ship_each = str(getattr(config, "prm_ship_each_package", "off") or "off").strip().lower() == "on"
         # PRM_SIGNED_HELLO (off: nothing of it; a config object without it, an older caller's: off): a signature the
         # sync sees is noted (``_signed_seen``) and asked about inside PRM_SIGNED_HELLO_HOURS (``sweep_signed_hellos``)
         self._signed_hello = str(getattr(config, "prm_signed_hello", "off") or "off").strip().lower() == "on"
@@ -2028,6 +2163,16 @@ class PrmService:
         self._record_pictures = (str(getattr(config, "prm_record_pictures", "off") or "off").strip().lower() == "on")
         self._record_found: dict = {}
         self._record_made: dict = {}
+        # 卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py; off, the default, a config object without it, the Mac's
+        # edge side: off): the line of a link or mini program card says its waybills (``_card_line``); its picture is read
+        # by PRM_PICTURE_TEXT's reader, else by ``card_reader`` (Bot._start_prm gives one while that switch is off)
+        self._card_waybill = card_waybill.switch_on(config)
+        self.card_reader: Optional[picture_text.PictureText] = None
+        self._card_lines: dict = {}
+        # ... a courier card whose picture is not on this PC yet (WeChat 4.1 writes it some seconds after the card:
+        # 10 s on the PC, 2026-11-27): its draft job waits CARD_WAIT_SEC at most while each round looks again
+        # (``sweep_card_waits``); {(chat, message id, hidden): what it needs}
+        self._card_waits: dict = {}
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -2134,6 +2279,9 @@ class PrmService:
         # ... PRM_REACH_LAST_SPOKE (off, the default; a config object without it: off): what the bot starts itself goes
         # where her side last spoke (``_reaching``, REACH_LAST_SPOKE)
         self._reach_last_spoke = (str(getattr(config, "prm_reach_last_spoke", "off") or "off").strip().lower() == "on")
+        # ... PRM_LOGISTICS_GROUP (off, the default; a config object without it: off): the shipping notice and 签收后问一句
+        # go to her linked group even when she has a private chat (``_reaching`` ``logistics``, REACH_LOGISTICS)
+        self._logistics_group = (str(getattr(config, "prm_logistics_group", "off") or "off").strip().lower() == "on")
         # ... a group linked by hand: when her waiting group draft was last drafted again, and the groups where one is
         # owed (``_group_message``, ``sweep_owed_redrafts``: REDRAFT_GAP_SEC)
         self._redrafted: dict[str, float] = {}
@@ -2148,7 +2296,7 @@ class PrmService:
         self._invite_ledger = str(getattr(config, "prm_invite_ledger", "") or "")
         self._found: deque = deque()
         self._found_lock = threading.Lock()
-        self._wxids = self._store.active_wxids()
+        self._wxids = self.private_wxids()
         # What the bot itself sent lately, per chat: (normalized text, when, packet id); each file
         # (kind, when, packet id, n): one own row of its kind each (win review F4 (b)).
         self._sent_lines: dict[str, deque] = {}
@@ -2189,6 +2337,9 @@ class PrmService:
         # 合作单指令 (PRM_WECHAT_COMMANDS, default off; src/prm/admin_commands.py): the console's deal buttons typed in the
         # admin's chat, 「做手卡 <达人>」 … (Bot._wire_friend_adds hands them over from src/admin.py while it is on)
         self.deal_commands = DealCommands(self, config, clock=clock)
+        # 建链接 (2026-12-01, one of them; src/prm/link_cmd.py): her 专属佣金 / 专属链接 or 口令 step asked for from WeChat; the
+        # sender thread tells the admin of a step that brought no preview of what it asked for (``LinkCommand.sweep``)
+        self.link_cmd = LinkCommand(self, clock=clock)
         # 加微信在微信里 (PRM_FRIEND_ADD_AUTO_LINK / PRM_FRIEND_ADD_WECHAT, default off; src/prm/friend_add_wechat.py): a
         # candidate the bot is sure of linked by itself, the others asked about in the admin's chat (the sender thread,
         # ``tick``), the admin's 「是她 N」 / 「不是她 N」 (Bot._wire_friend_adds hands them over while it is on)
@@ -2201,6 +2352,42 @@ class PrmService:
         # 掉线提醒 (PRM_WECHAT_ALERTS, default off; src/prm/page_alerts.py): a platform round that could not read its
         # page (聚水潭, 百应私信, 选款网站) told once to the admin's chat, reminded, and told when it works again
         self.alerts = PageAlerts(self, config, clock=clock, sources_on=self._alert_sources)
+        # 人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL, default off; src/prm/takeover_tell.py): her lines while a
+        # person has her deal told once to the admin's chat (``_recorded_for_a_person``, the sender thread); a takeover
+        # that ran out by the clock with lines of hers unanswered drafts them (``sweep_takeover_ends``: when it last
+        # looked, the ends it said in the log it would not draft)
+        self.takeover_tell = TakeoverTell(self, config, clock=clock)
+        self._ends_looked = 0.0
+        self._ends_said: set = set()
+        # 老板私聊交代的事 (PRM_BOSS_DM, default off; src/prm/boss_dm.py): a boss's ask in his private chat with this account
+        # (read on the sender thread, read-only), its ack, its draft for him, her group's 寄样已安排; with it off nothing
+        # of it is read, said or made (BossGroups' hooks stay None)
+        self.boss_dm = BossDm(self, config, clock=clock)
+        # 老板在群里 @ 我们没人管时提醒管理员 (PRM_BOSS_AT_TELL, default off; src/prm/boss_at_tell.py): a boss's @ of this
+        # account in any group that reaches the service (``_group_message``), looked at PRM_BOSS_AT_TELL_MIN minutes
+        # later (the sender thread): nothing said there by us, no draft waiting: one line to the admin's chat
+        self.boss_at_tell = BossAtTell(self, config, clock=clock)
+        # 说了「稍等」以后没下文时提醒管理员 (PRM_OWED_TELL, default off; src/prm/owed_tell.py): a promise of ours to come
+        # back (the bot's holding reply or ack, a draft that promises, a line by hand) with no real answer there
+        # PRM_OWED_TELL_MIN minutes later: one line to the admin's chat (the sender thread), a second one later
+        self.owed_tell = OwedTell(self, config, clock=clock)
+        # 到样跟进名单 (PRM_FOLLOWUP_DAILY, default off; src/prm/followup_daily.py): every morning one list in the admin's
+        # chat of the creators holding samples who went quiet, each with a line; 「跟进 1 3」 sends those (the sender thread)
+        self.followup_daily = FollowupDaily(self, config, clock=clock)
+        # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
+        # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
+        # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
+        self.account_find = AccountFind(self, config, clock=clock)
+        # 「做事」这一段 (PRM_TASKS off / shadow / on, default off; src/prm/tasks.py): her request spotted by one narrow
+        # DeepSeek judgement, a sample order prepared by the worker to a previewed draft or one exact question; off:
+        # nothing of it at run time (the drafting job, its notes and every word to a creator as before)
+        self.tasks = Tasks(self, config, clock=clock)
+        if self.tasks.on:
+            self.wechat_review.task_answers = self.tasks      # (a quoted 「任务 T」 notice: its answers, never a draft's)
+            self.boss_groups.told_hook = self.tasks.told      # (... and its 对图单 right after it, 2026-11-28)
+        if self.boss_dm.on:
+            self.boss_groups.adopt_hook = self.boss_dm.adopt
+            self.boss_groups.landed_hook = self.boss_dm.landed
         relay.register_kind(PRM, self.on_result)
 
     @property
@@ -2402,6 +2589,10 @@ class PrmService:
             told = self._premise_told(meta.get("deal_id"))
             if told:
                 meta[premise.KEY] = told
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: her account found / typed / to be asked)
+            self.account_find.job_meta(meta)
+        if self.tasks.mode == "on":                    # (PRM_TASKS on: the answer's optional ``task``, PRM_TASK_NOTE)
+            meta[task_stage.NOTE_KEY] = True
         return meta
 
     def _draft_context_meta(self, deal_id) -> dict:
@@ -2419,6 +2610,8 @@ class PrmService:
                 if self._premise_on:                   # (PRM_BOSS_PREMISE: her orders found by a number the boss sent)
                     accounts += [("XHS" if a["kind"] == "xhs" else "DY", a["no"]) for a in self._premise_told(deal["id"])
                                  if a["kind"] in ("xhs", "douyin")]
+                if self.account_find.on:               # (PRM_ACCOUNT_FIND: a number she typed, not verified yet)
+                    accounts += self.account_find.typed_accounts(deal["id"])
                 accounts = draft_context.unambiguous(accounts, self._hand_index()["keys"], party["wxid"])
                 return draft_context.job_context(self._store, deal["id"], accounts)
         except Exception:
@@ -2632,7 +2825,8 @@ class PrmService:
                       budget: Optional[picture_text.Budget] = None) -> str:
         """PRM_PICTURE_TEXT: what the pictures inside a forwarded 聊天记录 say, as lines after the record's line
         (``picture_text.record_notes``: each 「\\n（聊天记录里第 N 条的图，图里的字：…）」, or 「…这台电脑上还没有，读不了」 when
-        WeChat has not downloaded it yet), their words masked (``_picture_mask``).  The backend finds a picture's file
+        WeChat has not downloaded it yet, 「…这台电脑上有文件，可是认不准是哪个，读不了」 when files that may be it are here
+        but none proven), their words masked (``_picture_mask``).  The backend finds a picture's file
         (``WcdbBackend.record_picture``: only a file proven to be that picture); the pictures are never the job's
         attachments.  The same record (chat, message id) is looked at once: ``_group_message`` and ``_take`` both ask.
         "" when off, for any other message, a record of which only the preview was read, or a backend without
@@ -2658,7 +2852,7 @@ class PrmService:
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", chat[:8], exc_info=True)
                 return None, False
-            return path, not path and diag is not None
+            return path, picture_text.absence(path, diag)
 
         notes = picture_text.record_notes(record.get("items") or [], find, lambda path: reader.read(path, budget),
                                           lambda words: self._picture_mask(party["id"], words, hidden, now))
@@ -2673,11 +2867,155 @@ class PrmService:
                 self._picture_notes.pop(next(iter(self._picture_notes)))
         return said
 
+    # ── 卡片上的运单号 (PRM_CARD_WAYBILL, src/prm/card_waybill.py) ───────────────────────────────────────────────────
+
+    def _card_line(self, msg: dict, party: dict, hidden: bool, now: float) -> str:
+        """PRM_CARD_WAYBILL: the line of a link or mini program card (``card_waybill.head`` + ``notes``): the waybills in
+        its XML (``in_card``); none there and a courier's card, the ones in the words read off the card's own picture
+        (``_card_words``) and those words, masked as her picture's are (``_picture_mask``); a courier's card with none
+        found says so; never WeChat's fallback address.  ``hidden``: the bosses' names as PRM_BOSS_CALL (``_take``'s).
+        The same card (chat, message id) is looked at once a while (``_group_message`` and ``_take`` both ask:
+        PICTURE_NOTES_SEC).  A courier's card whose picture is not on this PC yet is noted (``_card_waits``): when the
+        line goes into her draft job (``_take``'s ``_hold_card``) the job waits while each round looks again
+        (``sweep_card_waits``).  One log line (counts only).  "" when off, for any other message, a line Windows' edge
+        wrote already (the Mac's side): the line as before."""
+        if not self._card_waybill or _queued(msg) or not card_waybill.is_card(msg):
+            return ""
+        chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
+        key = (chat, message_id, bool(hidden))
+        with self._picture_lock:
+            kept = self._card_lines.get(key) if message_id else None
+            if kept is not None and now - kept[0] < PICTURE_NOTES_SEC:
+                return kept[1]
+        head = card_waybill.head(msg, message_text(msg))
+        if hidden:
+            head = self.boss_groups.hide(head)
+        numbers = card_waybill.in_card(msg)
+        courier = card_waybill.courier(msg)
+        words, how = "", "in its XML" if numbers else "not a courier's card"
+        if not numbers and courier:
+            read, how = self._card_words(chat, message_id)
+            if read:
+                numbers = card_waybill.in_words(read)
+                words = self._picture_mask(party["id"], read, hidden, now)
+        line = head + card_waybill.notes(numbers, words, courier)
+        logger.info("PRM: party %d: a card (kind %s): %d waybill(s), %s", party["id"],
+                    str((msg.get("special") or {}).get("type") or ""), len(numbers), how)
+        if message_id:
+            with self._picture_lock:
+                self._card_lines.pop(key, None)
+                self._card_lines[key] = (now, line)
+                while len(self._card_lines) > PICTURE_NOTES_KEPT:
+                    self._card_lines.pop(next(iter(self._card_lines)))
+                if how == CARD_NOT_HERE and key not in self._card_waits:
+                    self._card_waits[key] = {"party": party["id"], "head": head, "line": line, "since": now,
+                                             "job_chat": ""}
+                    while len(self._card_waits) > CARD_WAITS_MAX:
+                        self._card_waits.pop(next(iter(self._card_waits)))
+        return line
+
+    def _hold_card(self, msg: dict, hidden: bool, job_chat: str) -> None:
+        """PRM_CARD_WAYBILL: her draft job holding the line of a courier card whose picture is not on this PC yet (just
+        queued by ``_submit``, or one it joined) waits CARD_WAIT_SEC from the card at most (``RelayStore.hold_pending``):
+        ``sweep_card_waits`` looks again each round meanwhile.  Nothing when there is no such card (or no such job: a
+        person has the chat)."""
+        key = (str(msg.get("chat_id") or ""), str(msg.get("message_id") or ""), bool(hidden))
+        with self._picture_lock:
+            wait = self._card_waits.get(key)
+            if wait is None or wait["job_chat"]:
+                return
+        line = self._mask(wait["party"], wait["line"], self._clock())   # (as ``_submit`` wrote it into the job)
+        with self._picture_lock:
+            wait.update(job_chat=job_chat, line=line)
+            until = wait["since"] + CARD_WAIT_SEC
+        try:
+            self._relay.store.hold_pending(job_chat, PRM, line, until)
+        except Exception:
+            logger.warning("PRM: the job of a card could not be held for its picture", exc_info=True)
+
+    def sweep_card_waits(self) -> int:
+        """PRM_CARD_WAYBILL, each round: the courier cards whose picture was not on this PC when their line was made
+        (``_card_waits``) looked for again (``_card_words``).  Its picture came: the line becomes what it says (its
+        waybills, its words masked) in her draft job no worker has taken yet (``RelayStore.edit_pending_text``), handed
+        out at once (never before SETTLE_SEC after the card).  Not yet and CARD_WAIT_SEC not over: the job held again
+        (a later line of hers that joined it set its time anew).  Over, or the job handed out already: let go (the job
+        goes as it is, 「没读到」).  One log line each (counts only).  How many lines changed."""
+        with self._picture_lock:
+            waits = list(self._card_waits.items())
+        changed = 0
+        now = self._clock()
+        for key, wait in waits:
+            chat, message_id, hidden = key
+            job_chat = wait.get("job_chat") or ""
+            if not job_chat:                           # (in no draft job: someone else's line in a group, a line a
+                if now - wait["since"] >= CARD_WAIT_SEC:   # person has, one read late: never looked at again)
+                    with self._picture_lock:
+                        self._card_waits.pop(key, None)
+                continue
+            try:                                       # (still queued? held again: a later line of hers reset its time)
+                held = self._relay.store.hold_pending(job_chat, PRM, wait["line"], wait["since"] + CARD_WAIT_SEC)
+            except Exception:
+                logger.warning("PRM: the job of a card could not be held for its picture", exc_info=True)
+                held = None
+            if held is None:                           # (a worker took it; none was queued: a person had the chat)
+                with self._picture_lock:
+                    self._card_waits.pop(key, None)
+                continue
+            read, how = self._card_words(chat, message_id)
+            if how == CARD_NOT_HERE and now - wait["since"] < CARD_WAIT_SEC:
+                continue
+            with self._picture_lock:
+                self._card_waits.pop(key, None)
+            if how == CARD_NOT_HERE:
+                logger.info("PRM: party %d: a card's picture did not come in %d s; its job goes as it is",
+                            wait["party"], int(now - wait["since"]))
+                continue
+            numbers = card_waybill.in_words(read) if read else []
+            words = self._picture_mask(wait["party"], read, hidden, now) if read else ""
+            line = self._mask(wait["party"], wait["head"] + card_waybill.notes(numbers, words, True), now)
+            try:
+                job_id = self._relay.store.edit_pending_text(job_chat, PRM, wait["line"], line,
+                                                             ready_at=max(now, wait["since"] + SETTLE_SEC))
+            except Exception:
+                logger.warning("PRM: the job of a card could not be told what its picture says", exc_info=True)
+                job_id = None
+            if job_id is not None and line != wait["line"]:
+                changed += 1
+                with self._picture_lock:
+                    if key in self._card_lines:
+                        self._card_lines[key] = (self._card_lines[key][0], line)
+            logger.info("PRM: party %d: a card's picture came %d s later: %d waybill(s); its job %s", wait["party"],
+                        int(now - wait["since"]), len(numbers),
+                        f"#{job_id} told" if job_id is not None else "was handed out already")
+        return changed
+
+    def _card_words(self, chat: str, message_id: str) -> tuple:
+        """``(words, how)``: what a card's own picture says (``PictureText.read``: one line, not masked yet, "" for nothing)
+        and how it went, for the log line.  The picture: the backend's ``card_picture`` (only a file proven to be this
+        message's, never the screen); the reader: PRM_PICTURE_TEXT's, else ``card_reader`` (neither on the Mac: nothing
+        read).  Never raises."""
+        reader = self.picture_text if self.picture_text is not None else self.card_reader
+        look = getattr(self.boss_groups.backend, "card_picture", None)
+        if reader is None or not reader.available:
+            return "", "no reader of pictures on this computer"
+        if not callable(look) or not chat or not message_id:
+            return "", "its picture cannot be looked for here"
+        try:
+            path = look(chat, message_id)
+        except Exception:
+            logger.warning("PRM: the picture of a card in %s… could not be looked for", chat[:8], exc_info=True)
+            return "", "its picture could not be looked for"
+        if not path:
+            return "", CARD_NOT_HERE
+        words = reader.read(path, reader.budget())
+        return words, f"its picture read ({len(words)} character(s))"
+
     # ── 聊天记录里的图也交给起草 (PRM_RECORD_PICTURES, src/prm/record_files.py) ────────────────────────────────────
 
     def _record_find(self, look: Callable, chat: str, message_id: str, place: str, now: float) -> tuple:
         """``(path, absent)`` of the picture at ``place`` of the 聊天记录 ``message_id`` of ``chat`` (the backend's
-        ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here), the answer
+        ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here, or
+        picture_text.UNPROVEN: files that may be it are here, none proven: ``picture_text.absence``), the answer
         kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  Never raises."""
         key = (str(chat), str(message_id), str(place))
         with self._picture_lock:
@@ -2689,7 +3027,7 @@ class PrmService:
         except Exception:
             logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", str(chat)[:8], exc_info=True)
             return None, False
-        answer = (str(path) if path else None, not path and diag is not None)
+        answer = (str(path) if path else None, picture_text.absence(path, diag))
         with self._picture_lock:
             self._record_found.pop(key, None)
             self._record_found[key] = (now, *answer)
@@ -2925,7 +3263,7 @@ class PrmService:
                 return None, False
             if not path and diag is not None:
                 missing.append(place)
-            return path, not path and diag is not None
+            return path, picture_text.absence(path, diag)
 
         def read(path: str) -> str:
             said = reader.read(path, budget)
@@ -3030,13 +3368,464 @@ class PrmService:
                 out["uid"].add(str(row["platform_uid"]).strip())
         return out
 
+    # ── 老板私聊交代的事 (PRM_BOSS_DM, src/prm/boss_dm.py) ───────────────────────────────────────────────────────
+
+    def _boss_dm_job(self, boss: str, boss_name: str, ask: dict, now: float,
+                     link: Optional[Callable[[], dict]] = None) -> tuple:
+        """BossDm's job of an ask (``boss_dm.find_asks``) of the boss ``boss`` (his wxid: his private chat): ``(job id,
+        "")``, or ``(None, why it cannot be a task)``.  The material read (a 聊天记录's pictures as his chat has them,
+        ``record_picture``; his own pictures, ``chat_image``; their words with PRM_PICTURE_TEXT, as read: her account is
+        found in them before any masking), her account (``premise.of_record``: his lines and the records' typed words
+        first), her creator (``_boss_dm_creator``), the account kept on her deal (``premise.merge``), then one draft job
+        of its own (chat id his wxid: its packet goes to him; ``_boss_dm_submit``).  No account in it (2026-11-27):
+        ``link()`` (``BossDm.link_of``) says the group it belongs to: that group's deal has the job (her account stays
+        its gap; with PRM_TASKS the task stage hears it, ``_boss_dm_heard``), ``(None, boss_dm.WAIT)`` while the group
+        waits on the card for its take-over, two groups: TWO_GROUPS_WHY naming them; none: NO_NUMBER_WHY."""
+        backend = self.boss_groups.backend
+        reader = self.picture_text
+        budget = reader.budget() if reader is not None else None
+        look = getattr(backend, "record_picture", None)
+        image = getattr(backend, "chat_image", None)
+        records, pictures = [], []
+        for m in ask["material"]:
+            if m["kind"] == "record":
+                record = premise.record_of_line(m["line"])
+                if record is not None:
+                    records.append((m, record))
+                continue
+            path = None
+            if callable(image):
+                try:
+                    path = image(boss, m["id"])
+                except Exception:
+                    logger.warning("PRM: 老板私聊交代: a picture of a boss's chat could not be found", exc_info=True)
+            pictures.append((m, str(path) if path else ""))
+        read: dict = {}
+
+        def words_of(path: str) -> str:
+            if reader is None or not path:
+                return ""
+            if path not in read:
+                read[path] = reader.read(path, budget) or ""
+            return read[path]
+
+        found_files: list = []                         # (record or None, message, place, path)
+        for m, record in records:
+            if record.get("partial") or not callable(look):
+                continue
+            for place in boss_dm_places(record):
+                path, _ = self._record_find(look, boss, m["id"], place, now)
+                if path:
+                    found_files.append((record, m, place, path))
+        for m, path in pictures:
+            if path:
+                found_files.append((None, m, "", path))
+        words = [w for w in (words_of(p) for _, _, _, p in found_files) if w]
+        typed = [m["text"] for m in ask["lines"]] + [w for _, r in records for w in premise.typed_words(r)]
+        found, doubt = premise.of_record(typed, words)
+        if doubt:
+            kind = next(iter(doubt))
+            return None, boss_dm.TWO_NUMBERS_WHY.format(label=premise.LABELS.get(kind, "平台号"),
+                                                        tails="、".join(premise.tail(n) for n in doubt[kind]))
+        if not found:
+            # (2026-11-27: the group he pulled around his line, when it is clear which: its deal, BossDm.link_of)
+            decided = link() if callable(link) else {"how": "none"}
+            if decided.get("how") == "wait":
+                return None, boss_dm.WAIT
+            if decided.get("how") == "two":
+                return None, boss_dm.two_groups_why(decided.get("rows") or [])
+            if decided.get("how") != "deal":
+                return None, boss_dm.NO_NUMBER_WHY + ("" if reader is not None else boss_dm.NO_PICTURE_TEXT)
+            row = decided["row"]
+            party = self._store.party(int(row["party_id"]))
+            if party is None or not party.get("active"):
+                return None, boss_dm.STOPPED_WHY
+            logger.info("PRM: 老板私聊交代: an ask without her account belongs to group %s… (party %d)",
+                        str(row["chat"])[:8], party["id"])
+            return self._boss_dm_submit(boss, ask, party, {}, records, pictures, found_files, words_of, budget, now,
+                                        row=row)
+        party, why = self._boss_dm_creator(found, [*typed, *words], now)
+        if party is None:
+            return None, why
+        return self._boss_dm_submit(boss, ask, party, found, records, pictures, found_files, words_of, budget, now)
+
+    def _boss_dm_creator(self, found: dict, texts: list, now: float) -> tuple:
+        """``(party, "")`` of the creator an ask's accounts (``found``: ``{kind: (account, source)}``) name, or ``(None,
+        why)``: a party that has one of them (verified: ``_verified_accounts``; or kept on her deal, PRM_BOSS_PREMISE's
+        and this feature's ``premise``), exactly one, active (a stopped one: STOPPED_WHY; two: TWO_CREATORS_WHY); else the
+        达人名单's one wxid with it (registered so, no catch-up of her chat); else a new creator the bot registers with a
+        placeholder wxid (``boss_dm.placeholder_of``: she has no chat with us yet), named by the nickname next to the
+        account in the material (``boss_dm.nickname_near``) or 「老板介绍 …<last 4>」.  Her deal's record says so."""
+        wanted = {kind: str(no).casefold() for kind, (no, _) in found.items()}
+        hits, stopped = [], []
+        for party in self._store.parties(include_inactive=True):
+            deal = self._store.deal_of(party["id"], now)
+            known = {k: {str(x).casefold() for x in v} for k, v in self._verified_accounts(deal, party).items()}
+            for kind, kept in ((deal.get("premise") or {}).get("accounts") or {}).items():
+                if isinstance(kept, dict) and kept.get("no"):
+                    known.setdefault(kind, set()).add(str(kept["no"]).casefold())
+            if any(no in known.get(kind, set()) for kind, no in wanted.items()):
+                (hits if party.get("active") else stopped).append(party)
+        if len(hits) > 1:
+            return None, boss_dm.TWO_CREATORS_WHY
+        if hits:
+            return hits[0], ""
+        if stopped:
+            return None, boss_dm.STOPPED_WHY
+        kind = next(k for k in premise.KINDS if k in found)
+        number = found[kind][0]
+        nick = boss_dm.nickname_near(texts, number)[:30]
+        name = nick or boss_dm.NAME_FALLBACK.format(tail=premise.tail(number))
+        note = boss_dm.NOTE.format(label=premise.LABELS.get(kind, "平台号"), tail=premise.tail(number))
+        rows: list = []
+        if self.creator_directory is not None:
+            try:
+                rows = list(self.creator_directory() or [])
+            except Exception:
+                logger.exception("PRM: 老板私聊交代: the creator list could not be read")
+        platform = {"xhs": "XHS", "douyin": "DY"}.get(kind, "")
+        wxids = {str(r.get("wxid") or "") for r in rows if isinstance(r, dict) and str(r.get("wxid") or "")
+                 and ((platform and str(r.get("platform") or "").strip().upper() == platform
+                       and str(r.get("platform_no") or "").strip().casefold() == number.casefold())
+                      or (kind == "uid" and str(r.get("platform_uid") or "").strip() == number))}
+        if len(wxids) == 1 and next(iter(wxids)) not in self._reserved:
+            try:
+                party = self._register(next(iter(wxids)), name, note, catch_up=False)
+                deal = self._store.deal_of(party["id"], now)
+                self._store.add_event(deal["id"], party["id"], boss_dm.EVENT,
+                                      {"registered": True, "kind": kind, "tail": premise.tail(number), "list": True},
+                                      actor="system", now=now)
+                return party, ""
+            except PartyError as e:
+                logger.info("PRM: 老板私聊交代: the creator list's wxid could not be registered: %s", e)
+        wxid = boss_dm.placeholder_of(kind, number)
+        old = self._store.party_by_wxid(wxid, include_inactive=True)
+        if old is not None:
+            return (old, "") if old.get("active") else (None, boss_dm.STOPPED_WHY)
+        party = self._store.add_party(wxid, name, note, now)
+        deal = self._store.deal_of(party["id"], now)
+        self._store.add_event(deal["id"], party["id"], boss_dm.EVENT,
+                              {"registered": True, "kind": kind, "tail": premise.tail(number)}, actor="system", now=now)
+        self._parties_changed()
+        logger.info("PRM: 老板私聊交代: party %d registered from a boss's private chat (no chat of hers yet)", party["id"])
+        return party, ""
+
+    def _boss_dm_submit(self, boss: str, ask: dict, party: dict, found: dict, records: list, pictures: list,
+                        found_files: list, words_of: Callable, budget, now: float,
+                        row: Optional[dict] = None) -> tuple:
+        """The draft job of an ask for her (``_boss_dm_job``): its text MARK and his lines, the records as the bot renders
+        them (``BossGroups.record_msg``: the bosses as PRM_BOSS_CALL, she 她; the notes of their pictures with
+        PRM_PICTURE_TEXT), his pictures' lines, all masked as her words are; its files the pictures (a record's first, then
+        his; ``meta.record_pictures``, ``by`` BY_RECORD / BY_OWN); ``meta.boss_dm``; her accounts (``meta.premise_accounts``,
+        and PRM_DRAFT_CONTEXT's ``accounts``); never her history, her lines, ``meta.sent`` nor the night's rules.  A job
+        of its own, closed to her messages (chat id his wxid).  ``row`` (2026-11-27): the group an ask without her
+        account belongs to (``found`` empty: nothing goes on her deal; the records' people as that group has them,
+        ``meta.boss_dm.linked``; PRM_TASKS hears it, ``_boss_dm_heard``)."""
+        deal = self._store.deal_of(party["id"], now)
+        if found:
+            before = deal.get("premise") or {}
+            stored, new, clashed = premise.merge(before, found, (), now)
+            if stored != before:
+                self._store.update_deal(deal["id"], now, premise=stored)
+                self._premise_events(deal, party, stored, dict(before.get("accounts") or {}), found, {}, new, clashed,
+                                     now)
+
+        def mask(text: str) -> str:
+            return self._picture_mask(party["id"], text, True, now)
+
+        said = [f"[{_clock_text(m['at'])}] {m['text']}" for m in ask["lines"]]
+        for m, record in records:
+            msg = {"message_id": m["id"], "chat_id": boss, "sender_id": boss, "sender_name": str(m["line"].get("who") or ""),
+                   "msg_type": edge_text.APPMSG_TYPE, "content": "[文件]",
+                   "special": {"type": edge_text.RECORD_KIND, "title": str(record.get("title") or ""), "record": record},
+                   "timestamp": m["at"], "is_group": False}
+            line = message_text(self.boss_groups.record_msg(msg, party, row))
+            places = {p: path for r, mm, p, path in found_files if r is record}
+            notes = picture_text.record_notes(record.get("items") or [], lambda place: (places.get(place), False),
+                                              lambda path: words_of(str(path)), mask) if self.picture_text else []
+            said.append(f"[{_clock_text(m['at'])}] {line}" + "".join("\n" + n for n in notes))
+        for m, path in pictures:
+            words = words_of(path)
+            said.append(f"[{_clock_text(m['at'])}] [图片]" + (f"（{picture_text.MARK}{mask(words)}）" if words else ""))
+        text = self._mask(party["id"], self.boss_groups.hide(boss_dm.MARK + "\n".join(said)), now)
+        # the pictures, as PRM_RECORD_PICTURES hands a record's over (whatever it says: they are what he asks about)
+        keep = getattr(self._relay, "keep_files", None)
+        named = []
+        for n, (record, m, place, path) in enumerate(found_files[:boss_dm.FILES_MAX], 1):
+            if record is not None:
+                named.append((record, m, place, path, record_files.name_for(boss, m["id"], place, path)))
+            else:
+                suffix = Path(path).suffix.lower()
+                named.append((None, m, "", path, f"老板私聊图-{n}-{record_files.tag(boss, m['id'])}"
+                                                  f"{suffix if suffix in record_files.SUFFIXES else '.jpg'}"))
+        copies = {name: (copy, size) for name, copy, size in
+                  (keep([(path, name) for _, _, _, path, name in named]) if named and callable(keep) else [])}
+        kept = []
+        for record, m, place, path, name in named:
+            if name not in copies:
+                continue
+            if record is not None:
+                msg = {"message_id": m["id"], "chat_id": boss, "sender_id": boss, "msg_type": edge_text.APPMSG_TYPE,
+                       "special": {"type": edge_text.RECORD_KIND, "record": record}, "is_group": False}
+                writer = self.boss_groups.record_writers(msg, party, row).get(place) or ""
+                who, by = record_files.WHO.get(writer, record_files.ELSE), boss_dm.BY_RECORD
+            else:
+                who, by = record_files.BOSS, boss_dm.BY_OWN
+            kept.append(record_files.picture(name, copies[name][0], copies[name][1], place, who, by,
+                                             self._local(float(m["at"]))))
+        files, entries = record_files.attach(kept, boss_dm.FILES_MAX)
+        meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"],
+                boss_dm.META: {"at": float(ask["at"]), "boss": self.boss_groups.call, "lines": len(ask["lines"]),
+                               "records": len(records), "pictures": len(pictures),
+                               **({"linked": True} if row is not None else {}),
+                               # (PRM_TASKS=on: the task stage makes the sample order, the worker fills none)
+                               **({boss_dm.TASKS_KEY: True} if self.tasks.mode == "on" else {})}}
+        creator = self._creator_ids(deal["id"])
+        if creator:
+            meta["creator"] = creator
+        meta = self._reply_meta(self._with_note(meta, deal, now))
+        accounts = [{"kind": k, "no": found[k][0], "source": found[k][1]} for k in premise.KINDS if k in found]
+        if accounts:
+            meta[premise.KEY] = [*accounts, *(a for a in meta.get(premise.KEY) or [] if a.get("kind") not in found)]
+        if isinstance(meta.get(draft_context.KEY), dict):
+            have = list(meta[draft_context.KEY].get("accounts") or [])
+            for a in accounts:
+                platform = {"xhs": "XHS", "douyin": "DY"}.get(a["kind"])
+                if platform and not any(h.get("platform") == platform and str(h.get("no")).lower() == a["no"].lower()
+                                        for h in have):
+                    have.append({"platform": platform, "no": a["no"]})
+            meta[draft_context.KEY]["accounts"] = have[:draft_context.MAX_ACCOUNTS]
+        if entries:
+            meta[record_files.KEY] = entries
+        try:
+            _, job_id = self._relay.submit(boss, boss, text, kind=PRM, files=tuple(files), meta=meta, fresh=True,
+                                           input_closed=True)
+        except Exception:
+            logger.exception("PRM: 老板私聊交代: party %d: the job could not be queued", party["id"])
+            return None, boss_dm.QUEUE_WHY
+        kind = next((k for k in premise.KINDS if k in found), "")
+        self._store.add_event(deal["id"], party["id"], boss_dm.EVENT,
+                              {"job": job_id, "lines": len(ask["lines"]), "records": len(records),
+                               "pictures": len(pictures),
+                               **({"kind": kind, "tail": premise.tail(found[kind][0])} if kind else {}),
+                               **({"linked": True} if row is not None else {})},
+                              actor="system", now=now)
+        logger.info("PRM: 老板私聊交代: party %d: job #%d drafts the reply to the boss (%d file(s))", party["id"], job_id,
+                    len(files))
+        if self.tasks.on:                              # (PRM_TASKS: the task stage of her deal hears it)
+            own = {m["id"]: (name, *copies[name]) for record, m, _, _, name in named
+                   if record is None and name in copies}
+            self._boss_dm_heard(boss, ask, party, row, records, copies, now, pictures=pictures, own=own, found=found,
+                                words_of=words_of)
+        return job_id, ""
+
+    def _boss_dm_heard(self, boss: str, ask: dict, party: dict, row: Optional[dict], records: list, copies: dict,
+                       now: float, *, pictures: list = (), own: Optional[dict] = None, found: Optional[dict] = None,
+                       words_of: Optional[Callable] = None) -> None:
+        """「做事」 (PRM_TASKS shadow / on) of an ask with her deal: one that belongs to a group's deal (``row``,
+        ``BossDm.link_of``), or whose creator his account named (``row`` None): his records, his pictures and his lines
+        are lines of a boss for its task stage (``Tasks.heard``; ``chat_id`` the group, or her own chat: what the task
+        prepares or asks her goes there, re-aimed where she can be reached as anything the bot starts), in the order he
+        sent them; the accounts his material named (``found``) one line after them, as a person would type them (the
+        worker's D2 reads them, 聚水潭 checks them).  A picture of his (``pictures``) is a 「[图片]」 line with its file
+        (``own``: the job's copy) unless an account was read off it (``words_of``: her card, no hat).  A record as the
+        group's context shows one he
+        forwarded privately (``_premise_keep``: ``record_msg``, premise.MARK after its head, the bosses' names
+        hidden), cut to leave room for its notes; its pictures (``boss_dm_places``) the line's files when this PC has a
+        file proven to be one (the job's copies, ``copies``; another copied here), each other one a note
+        (RECORD_ABSENT / RECORD_UNPROVEN: the task counts it lost, and BossDm ``lost_pictures`` keeps where to look
+        again for 「任务 T 好了」).  His lines with MARK before them.  Never raises."""
+        try:
+            look = getattr(self.boss_groups.backend, "record_picture", None)
+            keep = getattr(self._relay, "keep_files", None)
+            heard = []
+            for m, record in records:
+                msg = {"message_id": m["id"], "chat_id": boss, "sender_id": boss,
+                       "sender_name": str(m["line"].get("who") or ""), "msg_type": edge_text.APPMSG_TYPE,
+                       "content": "[文件]",
+                       "special": {"type": edge_text.RECORD_KIND, "title": str(record.get("title") or ""),
+                                   "record": record}, "timestamp": m["at"], "is_group": False}
+                line = self.boss_groups.hide(premise.marked(message_text(self.boss_groups.record_msg(msg, party, row))))
+                files, notes, lost, extra = [], [], [], []
+                if callable(look) and not record.get("partial"):
+                    for place in boss_dm_places(record)[:task_stage.TASK_FILES]:
+                        path, absent = self._record_find(look, boss, m["id"], place, now)
+                        name = record_files.name_for(boss, m["id"], place, path) if path else ""
+                        if path and name in copies:
+                            files.append((name, copies[name][0], copies[name][1]))
+                        elif path:
+                            extra.append((str(path), name))
+                        elif absent:
+                            notes.append((picture_text.RECORD_UNPROVEN if absent == picture_text.UNPROVEN
+                                          else picture_text.RECORD_ABSENT).format(n=place))
+                            lost.append(place)
+                if extra and callable(keep):
+                    files += [(name, copy, size) for name, copy, size in keep(extra)]
+                tail = "".join(" " + note for note in notes)
+                room = max(40, task_stage.LINE_CHARS - len(tail) - 4)
+                heard.append((float(m["at"]), picture_text.cut(line, room) + tail,
+                              tuple(files[:task_stage.TASK_FILES]), (m["id"], lost), len(lost)))
+            for m, path in pictures:
+                card = bool(path and callable(words_of) and premise.accounts_in(words_of(path)))
+                file = (own or {}).get(m["id"]) if path and not card else None
+                # (his picture not on this PC: counted, 2026-12-01; her card with the account is no hat)
+                heard.append((float(m["at"]), "[图片]" + (boss_dm.CARD_NOTE if card else ""),
+                              (tuple(file),) if file else (), None, 0 if card or file else 1))
+            for m in ask["lines"]:
+                heard.append((float(m["at"]), self.boss_groups.hide(boss_dm.MARK + m["text"]), (), None, 0))
+            said = [f"{premise.LABELS.get(k, '平台号')}：{(found or {})[k][0]}" for k in premise.KINDS
+                    if k in (found or {})]
+            if said:
+                heard.append((max(h[0] for h in heard) if heard else now,
+                              boss_dm.FOUND_NOTE.format(accounts="；".join(said)), (), None, 0))
+            deal_id = self._store.deal_of(party["id"], now)["id"]
+            chat = str(row["chat"]) if row is not None else ""
+            for at, line, files, lost, missing in sorted(heard, key=lambda h: h[0]):
+                if lost and lost[1]:
+                    self.boss_dm.lost_pictures(deal_id, at, boss, lost[0], lost[1])
+                self.tasks.heard(party, line, at, chat_id=chat, boss=True, files=files, lost=missing)
+            logger.info("PRM: 老板私聊交代: party %d: the task stage hears the ask (%d record(s), %d picture(s), %d "
+                        "line(s)) as the boss's%s", party["id"], len(records), len(pictures), len(ask["lines"]),
+                        f" in group {chat[:8]}…" if chat else "")
+        except Exception:
+            logger.exception("PRM: 老板私聊交代: party %d: the task stage could not hear the ask", party["id"])
+
+    def task_pictures_again(self, task: dict, line: dict, now: float) -> Optional[tuple]:
+        """「做事」's 「任务 T 好了」 (Tasks ``_recollect_kept``): the pictures of a 聊天记录 the boss forwarded privately for
+        an ask of a group's deal that were not on this PC, looked for again (BossDm ``pictures_again``): ``(files,
+        words)`` or None."""
+        return self.boss_dm.pictures_again(task, line, now)
+
+    def _boss_dm_result(self, job: dict, meta: dict, deal: dict, now: float) -> bool:
+        """``on_result`` for the job of a boss's ask (``meta.boss_dm``): its draft becomes a packet of its own
+        (``_boss_dm_packet``); one that gave none says so on her deal (never with lines of hers for her next job: none
+        are his) and the admin's chat once (``BossDm.told_failed``)."""
+        party_id, deal_id, status = int(meta["party_id"]), int(meta["deal_id"]), job["status"]
+        key = boss_dm.FAILED_KEY + str(job["id"])
+        if status == "cancelled":
+            self._drop_job_sheets(job["id"])
+            return True
+        if status in ("failed", "lost"):
+            try:
+                extra = json.loads(job.get("result_json") or "{}")
+            except ValueError:
+                extra = {}
+            extra = extra if isinstance(extra, dict) else {}
+            why = "Mac 失联了" if status == "lost" else str(extra.get("error") or job.get("result_text") or "没有返回内容")
+            if status == "failed":
+                self._drop_job_sheets(job["id"])
+            self._store.set_notice(deal_id, key, f"#{job['id']} 老板私聊交代的草稿没写成：{why[:120]}", now,
+                                   job=int(job["id"]), lane=boss_dm.META)
+            self.boss_dm.told_failed(int(job["id"]), why)
+            return True
+        if self._store.packet_for_job(job["id"]) is not None:
+            return True
+        try:
+            draft = parse_draft(job.get("result_text") or "")
+        except DraftError as e:
+            self._drop_job_sheets(job["id"])
+            self._store.set_notice(deal_id, key, f"#{job['id']} 老板私聊交代的草稿格式不对（{e.code}）", now,
+                                   job=int(job["id"]), lane=boss_dm.META)
+            self.boss_dm.told_failed(int(job["id"]), f"格式不对：{e.code}")
+            return True
+        self._store.drop_notices(deal_id, lambda n: n["key"] == key, now)    # (lost, then answered after all)
+        self._boss_dm_packet(job, meta, deal, self._mask_draft(party_id, draft, now), now)
+        return True
+
+    def _boss_dm_packet(self, job: dict, meta: dict, deal: dict, draft, now: float) -> int:
+        """The draft of a boss's ask: always waiting for a person (``meta.hold`` boss_dm.HELD; route boss_dm.ROUTE: no
+        gate counts it, no 下班时段 / 自动模式 / 开场白自动发 sends it, her messages never put it out of date nor does it
+        hers, no 「稍等」), its chat his (the reply goes to him), its platform action as any draft's (PRM_DRAFT_CONTEXT's
+        photo marks and sheets kept).  Her deal's slots and stage stay as they are (the reply is his, not hers).
+        PRM_TASKS=on (``meta.boss_dm.tasks``): the task stage makes the sample order; a jst.sample_order the draft
+        brings all the same (an older worker, a model that did not listen) is left out with its sheets (TASKS_WHY)."""
+        party_id, deal_id = int(meta["party_id"]), int(deal["id"])
+        if self._draft_context and draft.platform is not None:
+            draft = dataclasses.replace(draft, platform=draft_context.ungated(draft.platform, draft.gated))
+        if draft.platform is not None and (draft.platform or {}).get("covered"):
+            draft = dataclasses.replace(draft, platform=None)
+        owned = (draft.platform is not None and ((meta.get(boss_dm.META) or {}).get(boss_dm.TASKS_KEY) is True)
+                 and ((draft.platform or {}).get("action") or {}).get("action") == "jst.sample_order")
+        if owned:                                      # (PRM_TASKS=on: one order, the task stage's)
+            draft = dataclasses.replace(draft, platform=None)
+            logger.info("PRM: 老板私聊交代: job #%d brought a sample order; the task stage makes it, left out", job["id"])
+        files, operator_files, extra_sheets = draft_context.take_operator_files(
+            self._relay.store.operator_files(job["id"]), draft.operator_files, self._relay.store.outfiles(job["id"]))
+        draft_context.delete_files(extra_sheets)
+        if owned and operator_files:
+            draft_context.delete_files([f["path"] for f in operator_files])
+            operator_files = []
+        attachments = [{"name": f["name"], "path": f["path"], "size": f["size"], "sha256": f["sha256"]} for f in files]
+        named = draft.attachments_named if draft.attachments_named is not None else draft.attachments_to_send
+        refused = (f"平台动作没过机器人这边的检查（{draft.platform_refused}），草稿里去掉了它，平台上什么都不会做"
+                   if draft.platform_refused else "")
+        if draft.platform_held == PLATFORM_UNASKED and not refused:
+            refused = "Mac 问不到机器人，平台动作没放进草稿：要做的话请运营处理"
+        unfilled = unfilled_placeholders(draft.reply_draft) if draft.platform is None else []
+        if unfilled and not refused:
+            refused = unfilled_text(unfilled)
+        short = (f"草稿要附 {len(named)} 个文件，只收到 {len(attachments)} 个" if len(named) > len(attachments) else "")
+        state = PENDING if (draft.platform is not None or draft.reply_draft or attachments) else NO_REPLY
+        call = self.boss_groups.call
+        packet_meta = {boss_dm.META: {"boss": call, "at": (meta.get(boss_dm.META) or {}).get("at")},
+                       "channel": boss_dm.CHANNEL, "hold": boss_dm.HELD}
+        if operator_files and state == PENDING:
+            packet_meta[draft_context.OPERATOR_FILES] = operator_files
+        elif operator_files:
+            draft_context.delete_files([f["path"] for f in operator_files])
+        if draft.gated:
+            packet_meta[draft_context.KEY] = draft_context.mark(True)
+            for k, codes in ((draft_context.PHOTO_HELD, draft.photo_held),
+                             (draft_context.PHOTO_CONFIRMED, draft.photo_confirmed)):
+                if codes and draft.platform is not None:
+                    packet_meta[k] = list(codes)
+            if draft.photo_held and draft.photo_hats is not None and draft.platform is not None:
+                packet_meta[draft_context.PHOTO_HATS] = list(draft.photo_hats)
+        tool, platform = MESSAGE_TOOL, None
+        if draft.platform is not None:
+            action = draft.platform.get("action")
+            tool = (action or {}).get("action") or "platform.unchecked"
+            platform = {"action": action, "preview": draft.platform}
+        attention = [a for a in (short, refused) if a]
+        if draft.platform is not None and draft.platform.get("verdict") != "ready":
+            why = "；".join(draft.platform.get("problems") or []) or platforms.VERDICTS.get(draft.platform.get("verdict"), "")
+            attention.append(f"平台动作预览没通过：{why}"[:200])
+        packet_id = self._store.add_packet(
+            deal_id=deal_id, party_id=party_id, job_id=job["id"], chat_id=str(job["chat_id"]), kind=draft.message_kind,
+            text=draft.reply_draft, attachments=attachments, intent=draft.intent, slots=draft.slots,
+            stage_proposal=draft.stage_proposal,
+            needs_attention=draft.needs_attention or bool(short) or bool(refused),
+            reason="；".join(r for r in (refused, short, boss_dm.TASKS_WHY if owned else "", draft.reason) if r)[:500],
+            status=state, route=boss_dm.ROUTE,
+            meta=packet_meta, tool=tool, platform=platform, now=now)
+        if draft.needs_attention and draft.reason:
+            attention.append(draft.reason)
+        self._store.set_notice(deal_id, DRAFT_NOTES + boss_dm.META,
+                               "；".join(f"#{packet_id} 老板私聊交代的草稿：{a}" for a in attention), now)
+        logger.info("PRM: 老板私聊交代: job #%d -> packet %d (%s; its reply goes to the boss)", job["id"], packet_id, state)
+        return packet_id
+
+    def _boss_dm_ship_packet(self, deal: dict, row: dict, text: str, now: float) -> int:
+        """Her group's 「寄样已安排」 (BossDm ``_ship_now``): the bot's own template draft for the group (no job: what the
+        bot starts itself, aimed at that group), always waiting for a person (``meta.hold`` SHIP_HELD; route SHIP_ROUTE:
+        no gate counts it)."""
+        meta = {"source": "system", boss_dm.SHIP_META: True, "channel": GROUP_CHANNEL,
+                "group_name": str(row.get("name") or "")[:60], "group_told": [], "hold": boss_dm.SHIP_HELD,
+                **({"group_manual": True} if row.get("manual") else {})}
+        return self._store.add_packet(
+            deal_id=deal["id"], party_id=deal["party_id"], job_id=None, chat_id=str(row["chat"]), kind="other",
+            text=text, attachments=[], intent="告诉她那边：样品已经安排寄出", slots={}, stage_proposal="",
+            needs_attention=False, reason="老板私聊交代的寄样单核验成功了：按模板写的寄样通知，发在她的群里",
+            status=PENDING, route=boss_dm.SHIP_ROUTE, meta=meta, now=now)
+
     def _night_meta(self, now: float) -> dict:
         """A draft job's ``meta.night`` (``_submit``): inside the window ``{"window": "18:00-09:00", "at": "21:30"}``,
         自动模式 by day ``{"auto": True, "at": "14:30"}`` (worker.night_line words each)."""
         at = time.strftime("%H:%M", time.localtime(now))
+        wait = {"flagged_wait": True} if self._no_holding else {}   # (不发托底回复: a flagged draft waits, worker.night_line)
         if self._in_window(now):
-            return {"window": gates.night_window_text(self._night, "-"), "at": at}
-        return {"auto": True, "at": at}
+            return {"window": gates.night_window_text(self._night, "-"), "at": at, **wait}
+        return {"auto": True, "at": at, **wait}
 
     def _night_status(self, now: float) -> dict:
         auto = self.auto_mode["on"]
@@ -3080,7 +3869,8 @@ class PrmService:
             return short
         return gates.night_reason(draft.message_kind, needs_attention=draft.needs_attention, mode=mode,
                                   unknown_tokens=unknown, reason=draft.reason, text=draft.reply_draft, waybill=waybill,
-                                  attachments=attachments, files_named=named, when="自动模式下" if auto else "夜里")
+                                  attachments=attachments, files_named=named, when="自动模式下" if auto else "夜里",
+                                  holding=not self._no_holding)   # (不发托底回复: a flagged draft always waits)
 
     def _opening_auto(self, meta: dict, draft, *, refused: str, short: str, unknown: list, waybill: str,
                       attachments: list, named: int, mode: str, recall: str, lane: str, now: float,
@@ -3142,8 +3932,12 @@ class PrmService:
         creator's whom a group the scan linked with no registered creator in it hangs on and nobody confirmed that group
         yet (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: ``BossGroups.hook_unconfirmed``, ALL_HOOK_HELD); else never.
         PRM_AUTO_MODE_GROUPS on and 自动模式 on (``_auto_lifts``; ``auto_on``: the switch as the caller's judgement read
-        it): PRM_GROUPS_REVIEW is no reason; every other reason holds as ever."""
+        it): PRM_GROUPS_REVIEW is no reason; every other reason holds as ever.  Any chat: the job of her lines a
+        takeover that ran out left unanswered (PRM_TAKEOVER_TELL, ``meta.takeover_end``: ``takeover_tell.END_HELD``;
+        the operator may have left them on purpose)."""
         chat = str(chat_id or "")
+        if isinstance(meta, dict) and meta.get(takeover_tell.END) is True:
+            return takeover_tell.END_HELD              # (人工接管到期补起草的: a person decides, whatever the chat)
         if self._groups_review and chat.endswith("@chatroom") and not self._auto_lifts(auto_on):
             return GROUPS_REVIEW_HELD
         if not chat.endswith("@chatroom"):
@@ -3206,10 +4000,18 @@ class PrmService:
 
     # ── from WeChat (the route step) ──────────────────────────────────────
 
+    def private_wxids(self) -> set:
+        """The active creators' wxids whose private chats are hers (``is_party_chat``, ``handle``, ``on_own_message``; the
+        Mac's edge side: the list Windows reads): not one who lives in groups only (``group_only``: a 企业微信 contact, a
+        placeholder of 老板私聊交代的事).  Such a chat is never read, a line in it is nobody's here, a line of ours there
+        takes nothing over."""
+        return {w for w in self._store.active_wxids() if not group_only(w)}
+
     def is_party_chat(self, chat_id: str) -> bool:
-        """Is this private chat a registered creator's? (the WeChat backend reads such chats)"""
+        """Is this private chat a registered creator's? (the WeChat backend reads such chats; never one of a creator who
+        lives in groups only: ``private_wxids``)"""
         if str(chat_id) not in self._wxids:
-            self._wxids = self._store.active_wxids()
+            self._wxids = self.private_wxids()
         return str(chat_id) in self._wxids
 
     def _mask(self, party_id: int, text: str, now: float) -> str:
@@ -3269,6 +4071,8 @@ class PrmService:
         (``BossGroups.her_side``: her assistant, her 商务) is drafted as her own is (``_take`` with ``side``: the same
         job, gates, 下班时段, 自动模式, redrafts and what counts as answered; marked HER_SIDE_MARK in the job's text), and
         a recall of such a member's is hers; with the switch off it is context only, as before."""
+        if self.boss_at_tell.on:                       # (PRM_BOSS_AT_TELL: a boss's @ of us in any group, before all)
+            self.boss_at_tell.heard(msg)
         chat_id = str(msg.get("chat_id", ""))
         row = self.boss_groups.linked(chat_id)
         if row is None:
@@ -3304,7 +4108,8 @@ class PrmService:
             else:
                 logger.info("PRM: a WeChat system line in boss group %s…; not drafted", chat_id[:8])
             return True
-        said = message_text(self.boss_groups.record_msg(msg, party, row))   # (a 聊天记录: no boss's name in it)
+        said = (self._card_line(msg, party, True, now)       # (PRM_CARD_WAYBILL: a card's waybills; her line's too)
+                or message_text(self.boss_groups.record_msg(msg, party, row)))   # (a 聊天记录: no boss's name in it)
         said += self._record_notes(msg, party, True, now)    # (PRM_PICTURE_TEXT: what the pictures in a 聊天记录 say)
         if self._three_party_lines(row, chat_id, party):
             sender = str(msg.get("sender_id") or "")
@@ -3382,11 +4187,23 @@ class PrmService:
 
     def _asks_us(self, msg: dict, now: float) -> bool:
         """PRM_BOSS_ASKS (``_group_message``, a boss's line in a group the bot drafts in): is it an ask of this account?
-        A text line (a quote reply's words count; a forwarded 聊天记录, a picture, a voice message, a file never) that
-        @-mentions this account (``mentions_us``), by none of the admin and the cc users (``_reserved``: whatever
-        PRM_GROUP_WITH says of them), read in time to be drafted (``_take``'s rule: within MAX_AGE_SEC, else within
-        PRM_CATCHUP_HOURS; with that 0 only a line the edge queued).  Not one an older line of WeChat's own (those never
-        get here)."""
+        A text line @-mentioning this account by none of the admin and the cc users (``at_us``), read in time to be
+        drafted (``_take``'s rule: within MAX_AGE_SEC, else within PRM_CATCHUP_HOURS; with that 0 only a line the edge
+        queued).  Not one an older line of WeChat's own (those never get here)."""
+        if not self.at_us(msg):
+            return False
+        sent_at = float(msg.get("timestamp", 0) or 0)
+        age = now - self._local(sent_at) if sent_at else 0.0
+        if age <= MAX_AGE_SEC:
+            return True
+        return age <= self._catchup_sec if self._catchup_sec else _queued(msg)
+
+    def at_us(self, msg: dict) -> bool:
+        """Is this group line, by what it is, an @ of this account by somebody who may ask us (PRM_BOSS_ASKS'
+        ``_asks_us``, PRM_BOSS_AT_TELL's ``BossAtTell.heard``)?  A text line (a quote reply's words count; a forwarded
+        聊天记录, a picture, a voice message, a file never) that @-mentions this account (``mentions_us``), by none of the
+        admin and the cc users (``_reserved``: whatever PRM_GROUP_WITH says of them), not one of ours.  When it was
+        written is the caller's to judge."""
         sender = str(msg.get("sender_id") or "")
         if not sender or msg.get("is_own") or sender in self._reserved or attachment_kind(msg):
             return False
@@ -3394,13 +4211,7 @@ class PrmService:
             kind, sub = int(msg.get("msg_type", 1) or 1), int(msg.get("msg_subtype", 0) or 0)
         except (TypeError, ValueError):
             return False
-        if not (kind == 1 or (kind == 49 and (sub == QUOTE_SUBTYPE or edge_text.is_reply(msg)))) or not mentions_us(msg):
-            return False
-        sent_at = float(msg.get("timestamp", 0) or 0)
-        age = now - self._local(sent_at) if sent_at else 0.0
-        if age <= MAX_AGE_SEC:
-            return True
-        return age <= self._catchup_sec if self._catchup_sec else _queued(msg)
+        return (kind == 1 or (kind == 49 and (sub == QUOTE_SUBTYPE or edge_text.is_reply(msg)))) and mentions_us(msg)
 
     def _record_ask(self, msg: dict, now: float) -> bool:
         """PRM_BOSS_ASKS (``_group_message``, a boss's line in a group the bot drafts in): is it a forwarded 聊天记录 he
@@ -4124,8 +4935,9 @@ class PrmService:
         said_by = self.boss_groups.who({}, sender, str(msg.get("sender_name") or ""))
         who = ("creator" if sender == party["wxid"] else "boss" if said_by == BOSS_WHO
                else "us" if said_by == GROUP_US else "member")     # (us: one of ours, PRM_GROUP_OURS)
-        self._group_line(party, chat_id, who, message_text(self.boss_groups.record_msg(msg, party)),
-                         self._local(written) if written else now, now)
+        said = (self._card_line(msg, party, True, now)      # (PRM_CARD_WAYBILL: a card's waybills)
+                or message_text(self.boss_groups.record_msg(msg, party)))
+        self._group_line(party, chat_id, who, said, self._local(written) if written else now, now)
         logger.info("PRM: a line in party %d's 三方群 %s… kept for her private drafts (read only, not answered)",
                     party["id"], chat_id[:8])
         return True
@@ -4332,7 +5144,12 @@ class PrmService:
             late = False                   # Windows' queue never replays history: drafted as it always was
         at = sent_at or now
         hidden = group is not None or self.boss_groups.masks(party)
-        if hidden:
+        # (PRM_CARD_WAYBILL: a card's line with its waybills, read here, outside the lock: its picture may be read too;
+        # not there yet: its job waits a while for it, ``_hold_card`` below)
+        card = self._card_line(msg, party, hidden, now)
+        if card:
+            line = card
+        elif hidden:
             # 老板拉的群: the bosses' names never go to the Mac (PRM_BOSS_CALL), a 聊天记录 she forwards included
             line = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party, group)))
         else:
@@ -4344,13 +5161,21 @@ class PrmService:
             line = HER_SIDE_MARK + line
         if boss and group is not None:
             line = BOSS_ASK_MARK + line
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: an account she typed, a profile link, her name)
+            self.account_find.heard(msg, party, line, side=side, boss=boss)
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
+            if self.tasks.on:                          # (PRM_TASKS: a line read late is judged all the same, her
+                self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)   # picture fetched)
             return
         with self._handle_lock:
-            if self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):
-                return
+            recorded = self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
+                                                   late=late)
+        if recorded:
+            if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
+                self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
+            return
         files: tuple = ()
         words: dict = {}
         kind = attachment_kind(msg)
@@ -4372,31 +5197,79 @@ class PrmService:
         pictures = self._record_pictures_of(msg, party, group, record_files.BY_BOSS if boss else record_files.BY_SIDE
                                             if side else record_files.BY_HER, now) if self._record_pictures else []
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
+        if self.tasks.on:                              # (PRM_TASKS: the line as the draft gets it, her pictures too)
+            mine, lost = self._task_files(kind, files)
+            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
-            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss):   # (a
-                # person may have it now)
+            if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
+                                               late=late):   # (a person may have it now)
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
                              ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
                              boss_ack=boss_ack, record=pictures, words=words)
+        if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
+            self._hold_card(msg, hidden, chat_id)
 
     def _recorded_for_a_person(self, party: dict, line: str, at: float, now: float, chat_id: str = "",
-                               side: bool = False, boss: bool = False) -> bool:
+                               side: bool = False, boss: bool = False, late: bool = False) -> bool:
         """A person has the chat (taken over, paused): the message is recorded for the next draft,
         nothing queued; True then (under ``_handle_lock``).  ``chat_id``: where she wrote (her private chat when
         empty); ``side``: a line of her side's other people (``_wrote``); ``boss`` (PRM_BOSS_ASKS): a boss's ask, never
-        her speaking (her times stay as they were)."""
+        her speaking (her times stay as they were).  人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on): the event also
+        keeps where and when she wrote (``TakeoverTell.detail``; ``late``: read more than MAX_AGE_SEC after it was
+        written), and a line of hers while the deal is in 人工接管 (not paused, not a boss's) is told to the admin's chat
+        once (``TakeoverTell.heard``)."""
         deal = self._store.deal_of(party["id"], now)
         mode = self._mode(deal, now)
         if mode == COPILOT:
             return False
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now)
-        self._store.add_event(deal["id"], party["id"], "creator_message", {"text": text},
+        self._store.add_event(deal["id"], party["id"], "creator_message",
+                              {"text": text, **self.takeover_tell.detail(chat_id or party["wxid"], at, late=late,
+                                                                         boss=boss)},
                               actor="creator", forwarded=False, now=now)
         if not boss:
             self._store.update_deal(deal["id"], now, **_wrote(deal, chat_id or party["wxid"], at, side=side))
         self._store.supersede(deal["id"], now, lane=LANE_REPLY)
         logger.info("PRM: party %d writes while the deal is %s; recorded, not drafted", party["id"], mode)
+        if mode == HUMAN and not boss:
+            self.takeover_tell.heard(deal, late, now)
         return True
+
+    def _task_heard(self, party: dict, msg: dict, line: str, at: float, chat_id: str, side: bool, boss: bool,
+                    now: float, hidden: bool = False) -> None:
+        """PRM_TASKS: a line a person has (人工接管, paused), or one read too late to draft, is heard by the task stage all
+        the same (design 4.1), her picture fetched for it (outside the lock, as ``_take`` fetches one for a draft: one
+        not fetched is said, 「（图片没取到）」, and counted, never a bare 「[图片]」 the task cannot see), with the words
+        PRM_PICTURE_TEXT reads off it as a draft's line has them (2026-11-28: a screenshot of a shop page settles its hat
+        by them): nothing is drafted or sent."""
+        files: tuple = ()
+        kind = attachment_kind(msg)
+        if kind:
+            try:
+                collected, problems = self._relay.collect([Held(kind, msg, now)])
+                files = tuple(collected)
+                if problems or not files:
+                    line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
+                else:
+                    budget = self.picture_text.budget() if self.picture_text is not None else None
+                    line += self._picture_words(kind, files, party, hidden, now, budget)[0]
+            except Exception:
+                logger.exception("PRM: 「做事」: a picture of party %d could not be fetched", party["id"])
+                if not files:
+                    line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
+        mine, lost = self._task_files(kind, files)
+        self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
+
+    @staticmethod
+    def _task_files(kind: str, files: tuple) -> tuple:
+        """PRM_TASKS: ``(files, lost)`` of a message as the task stage takes it (2026-12-01): a picture message's own
+        file, else the picture counted as not on this PC (``lost``, as data: a relay problem's words were not read as
+        one, and such a picture had no number and no count), the chat window's screenshot the relay falls back on (the
+        whole chat, never her picture: picture_text.PICTURE_NAME) included; any other message's files as they are."""
+        if kind != "image":
+            return files, 0
+        mine = tuple(f for f in files if str(f[0]).startswith(picture_text.PICTURE_NAME))
+        return mine, 0 if mine else 1
 
     def _settle_sec(self, group: Optional[dict], line: Optional[str], at_link: bool) -> float:
         """How long a draft job ``_submit`` makes waits for more of her lines before the Mac may take it: SETTLE_SEC (8 s);
@@ -4427,9 +5300,16 @@ class PrmService:
                 late: bool, now: float, new_friend: Optional[dict] = None, group: Optional[dict] = None,
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
                 boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True,
-                record: Optional[list] = None, words: Optional[dict] = None) -> None:
+                record: Optional[list] = None, words: Optional[dict] = None, recorded: tuple = (),
+                held_end: bool = False) -> None:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
-        out of date, the deal hears of the message, the job is made or joined.  ``new_friend``
+        out of date, the deal hears of the message, the job is made or joined.  ``recorded`` (人工接管期间她说话时提醒管理员,
+        ``sweep_takeover_ends``; ``line`` None): the events of her lines recorded while a person had the deal, whose
+        takeover ran out unanswered: their texts (masked and stamped when recorded) are the job's text, the rest of the
+        backlog its ``meta.history``, a job of its own (as her next message's would have been, with her line in it;
+        ``meta.takeover_lines``: how many, no 「稍等」 for it).  ``held_end``: the takeover ran out by the clock (nobody
+        asked for this job): ``meta.takeover_end``, its draft waits for a person (``_hand_hold``).
+        ``new_friend``
         (``{"from", "count"}``, take_new_friend): a new friend's messages from before she was
         registered, one job of their own that waits for a person.  ``group``: she wrote in a 老板拉的群 the bot
         took over (``chat_id`` is the group's): the job says so (``meta.channel`` "group", ``meta.group``), a 开场白 of
@@ -4469,6 +5349,8 @@ class PrmService:
         question was never answered."""
         deal = self._store.deal_of(party["id"], now)
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now) if line is not None else ""
+        if recorded:
+            text = "\n".join(str((ev.get("detail") or {}).get("text") or "") for ev in recorded)
         # (an approved draft waiting for its group's name is put out of date as a pending one: ``name_waiting``)
         waiting = [p for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED))
                    if p["status"] == PENDING or name_waiting(p)]
@@ -4500,11 +5382,17 @@ class PrmService:
         if outbound:
             meta["sent"] = outbound
         backlog = self._store.take_backlog(deal["id"])
+        if recorded:                                   # (her lines are the text: not told twice)
+            told_ids = {int(ev["id"]) for ev in recorded}
+            backlog = [ev for ev in backlog if int(ev["id"]) not in told_ids]
+            meta[takeover_tell.LINES] = len(recorded)  # (lines that old: no 「稍等」, ``send_holding_replies``)
+            if held_end:
+                meta[takeover_tell.END] = True         # (nobody asked for it: its draft waits, ``_hand_hold``)
         if unheard:
             have = {int(ev["id"]) for ev in backlog}
             backlog = sorted([*backlog, *(ev for ev in unheard if int(ev["id"]) not in have)],
                              key=lambda ev: int(ev["id"]))
-        fresh = bool(backlog)
+        fresh = bool(backlog) or bool(recorded)
         if backlog:
             meta["history"] = history_of(backlog)
             missed = [ev for ev in backlog if ev["kind"] == "creator_message" and ev["detail"].get("missed")]
@@ -4587,7 +5475,8 @@ class PrmService:
                 self._relay.store.cancel_if_pending(int(opening["id"]), now)
                 fresh = True
         self._with_recent(meta, chat_id, party, now, ids=ids if line is not None else (),
-                          until=at if line is not None else None,
+                          until=at if line is not None else (
+                              min(takeover_tell.written(ev) for ev in recorded) if recorded else None),
                           own_from=recent_chat.earliest_stamp("\n".join(l for _, l in earlier), now) if earlier else None)
         meta = self._reply_meta(self._with_note(meta, deal, now))
         # PRM_RECORD_PICTURES: a 聊天记录's pictures after her own files (a boss's ask in a group: the records he handed
@@ -4640,6 +5529,7 @@ class PrmService:
                                    into=job_id)
         logger.info("PRM: party %d %s -> job #%d (%s)%s%s%s%s", party["id"],
                     "message" if line is not None else
+                    f"{len(recorded)} line(s) recorded in a takeover that ran out" if recorded else
                     "group draft drafted again (a new line there it did not hear)" if group is not None else
                     "draft drafted again (the admin's own words it did not hear went out)",
                     job_id, how,
@@ -4676,7 +5566,7 @@ class PrmService:
         chat, group, _ = self._reaching(party, made=made, deal=deal)
         return chat, group
 
-    def _reaching(self, party: dict, made: bool = False, deal: Optional[dict] = None) -> tuple:
+    def _reaching(self, party: dict, made: bool = False, deal: Optional[dict] = None, logistics: bool = False) -> tuple:
         """The one place that decides where what the bot starts itself goes: ``(chat id, the linked group's row or None,
         why)``.  Her private chat, as before; for a creator with a linked group (a 老板拉的群, one linked by hand or by the
         scan) only when she ever wrote to us there or the backend knows it (she is our friend), else that group (the
@@ -4684,9 +5574,20 @@ class PrmService:
         sent (``UNREACHABLE``).  ``made``: the message is being made now (a job about to be asked for, a shipping notice
         aimed the first time): with PRM_REACH_LAST_SPOKE on, a linked group she is still in where the latest line of her
         side on the deal was written (``_spoke``) comes first (why REACH_LAST_SPOKE); her private chat by that rule is
-        why REACH_PRIVATE.  ``why`` is "" otherwise (the rule as before).  ``deal``: hers, when the caller has it."""
+        why REACH_PRIVATE.  ``why`` is "" otherwise (the rule as before).  ``deal``: hers, when the caller has it.
+        ``logistics`` (物流消息: a shipping notice, a 签收后问一句): with PRM_LOGISTICS_GROUP on, her linked group
+        (``_logistics_row``) comes first, whatever her private chat (why REACH_LOGISTICS); none: the rules above."""
+        if group_only(party.get("wxid")):
+            # (PRM_BOSS_DM: a creator registered from a boss's private chat has no chat with us; a 企业微信 contact lives
+            # in her groups: a group of hers, or nowhere; never the placeholder, never her id as a private chat)
+            row = self.boss_groups.reach_group(party["id"])
+            return (row["chat"], row, "") if row is not None else (None, None, "")
         if not self.boss_groups.party_has_group(party["id"]):
             return party["wxid"], None, REACH_PRIVATE if made and self._reach_last_spoke else ""
+        if logistics and self._logistics_group:
+            row = self._logistics_row(party, deal)
+            if row is not None:
+                return row["chat"], row, REACH_LOGISTICS
         if made and self._reach_last_spoke:
             row = self._spoke(party, deal)
             if row is not None:
@@ -4699,6 +5600,37 @@ class PrmService:
             return party["wxid"], None, REACH_PRIVATE if made and self._reach_last_spoke else ""
         row = self.boss_groups.reach_group(party["id"])
         return (row["chat"], row, "") if row is not None else (None, None, "")
+
+    def _logistics_row(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
+        """PRM_LOGISTICS_GROUP: the linked group a shipping notice or a 签收后问一句 goes to: of the groups she is still in
+        that the bot drafts in with at most PRM_BOSS_GROUP_MAX members (``_spoke_groups``, never a read-only 三方群), the
+        one with the latest line of her side (``last_by_chat``; her side's other people's only with PRM_GROUP_HER_SIDE
+        on, as ``_last_spoken``), else the newest; None: there is none (as before)."""
+        groups = self._spoke_groups(party)              # (the newest first: a tie, or no line anywhere, is the newest)
+        if not groups:
+            return None
+        deal = (self._store.deal(int(deal["id"])) if deal and deal.get("id") else None) or self._store.deal_of(
+            party["id"], self._clock()) or {}
+        by_chat = deal.get("last_by_chat") or {}
+        side = self.boss_groups.her_side_on
+
+        def latest(chat: str) -> float:
+            best = 0.0
+            for key in (chat, SIDE_SPOKE + chat) if side else (chat,):
+                try:
+                    best = max(best, float(by_chat.get(key) or 0))
+                except (TypeError, ValueError):
+                    continue
+            return best
+
+        return max(groups, key=lambda row: latest(row["chat"]))
+
+    def _is_logistics(self, packet: dict) -> bool:
+        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice), a 签收后问一句, or a
+        line of the 到样跟进 list (it goes where the 签收后问一句 goes)."""
+        return ((packet.get("job_id") is None and packet.get("kind") == "shipping_notice")
+                or bool((packet.get("meta") or {}).get(SIGNED))
+                or bool((packet.get("meta") or {}).get(followup_daily.META)))
 
     def _spoke(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
         """PRM_REACH_LAST_SPOKE: the linked group she is still in (``BossGroups.reach_groups``: one the bot drafts in,
@@ -4760,7 +5692,10 @@ class PrmService:
 
     def _private_known(self, party: dict) -> Optional[bool]:
         """Has she a private chat with us: a draft job of her lines there, or the backend lists it (``knows_private``)?
-        None: the backend could not say now (re-review 2026-11-11 N1: never read as "no", ``_reaching``)."""
+        None: the backend could not say now (re-review 2026-11-11 N1: never read as "no", ``_reaching``).  A creator who
+        lives in groups only (``group_only``) has none, whatever the backend says."""
+        if group_only(party.get("wxid")):
+            return False
         if any(job.get("kind") == PRM and str(job.get("text") or "").strip() and not job_meta(job).get("op")
                for job in self._relay.store.recent(party["wxid"], limit=50)):
             return True
@@ -4791,17 +5726,18 @@ class PrmService:
         party = self._store.party(packet["party_id"])
         if party is None:
             return packet
+        logistics = self._logistics_group and self._is_logistics(packet)   # (PRM_LOGISTICS_GROUP: her group first)
         if packet["chat_id"] != party["wxid"]:
-            if (sending and (packet.get("meta") or {}).get("reach") == REACH_LAST_SPOKE
+            if (sending and (packet.get("meta") or {}).get("reach") in (REACH_LAST_SPOKE, REACH_LOGISTICS)
                     and packet["chat_id"] not in {row["chat"] for row in self._spoke_groups(party)}):
-                chat, group, why = self._reaching(party)
+                chat, group, why = self._reaching(party, logistics=logistics)
                 if chat is None:
                     return self._unreachable(packet, party)
                 return self._retarget(packet, chat, group, why)
             return packet
         fresh = self._reach_last_spoke and packet.get("job_id") is None and not (packet.get("meta") or {}).get("reach")
         chat, group, why = self._reaching(party, made=fresh, deal=self._store.deal(int(packet["deal_id"] or 0)) if fresh
-                                          else None)
+                                          else None, logistics=logistics)
         if chat == party["wxid"]:
             if fresh and self._store.aim_packet(packet["id"], chat, {"reach": REACH_PRIVATE}):
                 return self._store.packet(packet["id"])        # (decided: it stays in her private chat)
@@ -4820,7 +5756,8 @@ class PrmService:
                                                     **({"hold": f"发送对象变了：现在会发到群「{group['name'] or '（没有群名）'}」，"
                                                                 "请再看一眼"} if moved else {})})
         logger.info("PRM: packet %d goes to boss group %s… (party %d %s)", packet["id"], chat[:8], party["id"],
-                    "last wrote there: PRM_REACH_LAST_SPOKE" if why == REACH_LAST_SPOKE else "has no private chat with us")
+                    {REACH_LAST_SPOKE: "last wrote there: PRM_REACH_LAST_SPOKE",
+                     REACH_LOGISTICS: "a logistics message: PRM_LOGISTICS_GROUP"}.get(why, "has no private chat with us"))
         return self._store.packet(packet["id"])
 
     def _unreachable(self, packet: dict, party: dict) -> None:
@@ -4850,6 +5787,8 @@ class PrmService:
         Mac's own words are kept in ``meta.drafted`` and put back with the next decision (``decide``: ``edited`` and the
         gates' count still compare what was sent with what the Mac wrote).  The night window's and 自动模式's words of
         that approval (``night_held``, ``auto_mode``) go: a person decides now."""
+        if self.followup_daily.retargeted(packet, chat, group):   # (到样跟进: dropped, the admin told, never 待审批)
+            return None
         name = str((group or {}).get("name") or "")
         where = f"群「{name or '（没有群名）'}」" if group is not None else "她的私聊"
         hold = f"发送对象变了：现在会发到{where}，请再看一眼"
@@ -4962,7 +5901,10 @@ class PrmService:
             final = p["final_text"] if p.get("final_text") is not None else p["text"]
             at = float(p.get("sent_at") or p.get("decided_at") or 0)
             item = {"at": at, "kind": p["kind"], **place(p)}
-            if p["status"] == SENT:
+            if p["status"] == SENT and p.get("outcome") == NOTHING_SENT:
+                # (a sample order made with its reply emptied: she was told nothing, its draft was not sent, 2026-12-01)
+                item.update(what="dropped", draft=QUIET_OUTBOUND + str(p["text"] or ""))
+            elif p["status"] == SENT:
                 item.update(what="sent", text=final)
                 files = [str(a.get("name") or "") for a in p.get("attachments") or [] if a.get("name")]
                 if files:
@@ -5027,6 +5969,8 @@ class PrmService:
         (``_sent_part``).
         """
         chat_id = str(msg.get("chat_id", ""))
+        if self.boss_at_tell.on and msg.get("is_group"):    # (PRM_BOSS_AT_TELL: a line of ours there answers the boss)
+            self.boss_at_tell.own_line(msg)
         group = bool(msg.get("is_group")) and self.boss_groups.is_linked(chat_id)
         if msg.get("is_group") and not group:
             deal = self.three_party.deal_of_chat(chat_id)
@@ -5071,6 +6015,10 @@ class PrmService:
             said = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party)))
         else:
             said = message_text(msg)
+        if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise by hand, or the answer to one)
+            self.owed_tell.own_line(party, deal, chat_id, said, self._local(sent_at) if sent_at else now, late, now)
+        if self.tasks.on:                              # (PRM_TASKS: our words are a task's context; never a close, 4.2)
+            self.tasks.heard(party, said, self._local(sent_at) if sent_at else now, chat_id=chat_id, ours=True)
         text = self._mask(party["id"], f"[{_clock_text(sent_at or now)}] {said}", now)
         if self._group_keep_copilot and chat_id != party["wxid"]:
             self._kept_line(party, deal, chat_id, text, sent_at or now, now)    # (PRM_GROUP_KEEP_COPILOT: no takeover)
@@ -5223,7 +6171,10 @@ class PrmService:
         """An operator wrote to her by hand (at ``written``): a draft of hers that was not written, and
         her recall, are seen to by a person.  The first is shown no more (its lines still go with her next
         draft job: the case file must hear of them); the recall's notice goes, and so does the one asking
-        whether she needs a 开场白 (``OPENING_UNSURE``)."""
+        whether she needs a 开场白 (``OPENING_UNSURE``).  人工接管期间她说话时提醒管理员: the round of her lines ends (a line
+        not sent yet is not sent: ``TakeoverTell.answered``)."""
+        self.takeover_tell.answered(deal_id)
+
         def edit(notices):
             out = []
             for n in notices:
@@ -5517,6 +6468,11 @@ class PrmService:
             return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
+        if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
+            return self.account_find.on_result(job, meta)
+        if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP, task_stage.WORDS_OP):   # 「做事」: a judgement, a
+            # preparation, the admin's words understood (PRM_TASK_WORDS)
+            return self.tasks.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)
         try:
@@ -5533,8 +6489,13 @@ class PrmService:
             return self.sample_site.on_order(job, meta, deal, now)
         if meta.get("channel") == BUYIN_CHANNEL:        # a 百应 private-message draft: its own way, never WeChat's
             return self._on_buyin_draft(job, meta, deal, now)
+        if isinstance(meta.get(boss_dm.META), dict) and meta.get("op") not in PLATFORM_OPS:
+            return self._boss_dm_result(job, meta, deal, now)   # (PRM_BOSS_DM: a boss's private ask, his reply)
         if meta.get("op") in PLATFORM_OPS:
             return self._on_platform_job(job, meta, now)
+        if (status == "done" and self.tasks.mode == "on" and not meta.get("op")
+                and isinstance(meta.get(task_stage.NOTE_KEY), bool)):
+            self.tasks.drafted(job, meta)              # (PRM_TASKS on: the answer's ``task`` is a second vote)
         if meta.get("op") == "purge":                       # the Mac's case file was cleaned (or not)
             if status in ("done", "failed", "lost"):
                 # (a failed one says why: the worker refused another bot database's clean-up, say)
@@ -5683,6 +6644,10 @@ class PrmService:
         mode = self._mode(deal, now)
         shipment = self._store.latest_shipment(deal_id)
         waybill = shipment["waybill"] if shipment else ""
+        # 卡片上的运单号 (PRM_CARD_WAYBILL): a reply under shipping_notice may repeat a waybill of her own lines (the card's
+        # she shared, one she typed): never refused for it, here nor when it is sent (the packet keeps them)
+        hers = (self._her_waybills(job, meta) if self._card_waybill and draft.message_kind == "shipping_notice"
+                else [])
         unknown = pii.unknown_tokens(draft.reply_draft, self._store.tokens(party_id))
         # Two lanes: the creator's replies and the bot's own next steps (meta.system_note); a newer
         # job of the other lane does not make a draft out of date, nor does a draft supersede the other's.
@@ -5709,6 +6674,10 @@ class PrmService:
                       if draft.platform is not None and (draft.platform.get("action") or {}).get("action") == LINK_ACTION
                       else "")
         doubts = "；".join(d for d in (convention, doubts) if d)
+        # 建链接 (src/prm/link_cmd.py): which product the admin asked for, next to the one drafted; not it, or no
+        # mapping from the Mac: a person looks
+        link_asked, asked_doubt = self.link_cmd.asked(job, meta, draft) if lane == LANE_SYSTEM else ("", "")
+        doubts = "；".join(d for d in (doubts, asked_doubt) if d)
         # She took a message back after this job was made (the draft may answer what she recalled), or
         # nobody has seen to her recall yet: a person decides.
         recalled = self._recalled_since(deal, float(job.get("created_at") or 0)) if lane == LANE_REPLY else None
@@ -5802,6 +6771,8 @@ class PrmService:
                         if state == PENDING and route == gates.REVIEW and cards is None and not hand_held
                         and not unheard and not edits else None)
         packet_meta = {"waybill": waybill} if draft.message_kind == "shipping_notice" and waybill else {}
+        if hers:
+            packet_meta[card_waybill.HER_WAYBILLS] = hers      # (``_allowed_waybills``: her numbers may be repeated)
         if opening_auto is not None:
             due, held = opening_auto
             if held:
@@ -5812,6 +6783,8 @@ class PrmService:
             packet_meta["lane"] = LANE_SYSTEM
         if chain_uid:
             packet_meta["chain_uid"] = chain_uid       # (its link binds this UID or none: ``_approve_execute``)
+        if link_asked:
+            packet_meta[LINK_ASKED] = link_asked       # (建链接: the review's notice shows it)
         if asked or by_ask:
             packet_meta[BOSS_ASK] = True               # (PRM_BOSS_ASKS: a step after it goes to its group, ``_boss_ask_group``)
         if asked and isinstance(meta.get(BOSS_ASK), dict) and meta[BOSS_ASK].get("record") is True:
@@ -5820,6 +6793,10 @@ class PrmService:
             packet_meta[OPENING] = True                # (the console's tag; no holding reply for it)
         if isinstance(meta.get(HUOPAN), dict):
             packet_meta[HUOPAN] = True                 # (the console's tag)
+        if meta.get(takeover_tell.LINES):
+            packet_meta[takeover_tell.LINES] = True    # (her lines of a takeover, drafted late: no holding reply)
+        if AccountFind.wanted_of(meta):
+            packet_meta[account_find.WANTED] = True    # (PRM_ACCOUNT_FIND: sent and asking her account: never again)
         if isinstance(meta.get(SITE_LINK), dict):
             packet_meta[SITE_LINK] = True              # (选款链接: the console's tag; no holding reply for it)
         if cards is not None:                          # 直播手卡: the console's tag, the operator's note on the cards
@@ -5951,8 +6928,10 @@ class PrmService:
         if doubts and state == PENDING:
             attention.append(f"#{job['id']} {doubts}")
         if (draft.message_kind == "shipping_notice" and draft.reply_draft
-                and not gates.waybill_ok(draft.reply_draft, waybill, own=False)):
-            # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine)
+                and not gates.waybill_ok(draft.reply_draft, waybill, hers + sorted(self._each_bills(deal_id)),
+                                         own=False)):
+            # (the model's reply: only a number like a waybill that is not the system's, 2026-11-23; none is fine; one of
+            # her own lines is fine with PRM_CARD_WAYBILL, ``hers``)
             attention.append("发货通知里的单号和系统记录对不上" if waybill else WAYBILL_NOT_YET)
         if draft.platform is not None and draft.platform.get("verdict") != "ready" and not cover:
             why = "；".join(draft.platform.get("problems") or []) or platforms.VERDICTS.get(draft.platform.get("verdict"), "")
@@ -5963,7 +6942,9 @@ class PrmService:
         wish_before, wish = link_wish(deal.get("slots")), link_wish({**(deal.get("slots") or {}), **slots})
         self._store.update_deal(deal_id, now, merge_slots=slots, stage_proposal=draft.stage_proposal)
         self._store.set_notice(deal_id, DRAFT_NOTES + lane, "；".join(attention), now)   # its own notes: replaced
-        if lane == LANE_SYSTEM and state == NO_REPLY:
+        if self.link_cmd.drafted(job, deal_id, now):
+            pass                                       # (建链接: a step of the admin's run: the run looks at it, not the round)
+        elif lane == LANE_SYSTEM and state == NO_REPLY:
             self._chain_go(deal, now)                  # the step drafted nothing: the chain goes on
         elif state == DROPPED:
             self._chain_go(deal, now, after=self._store.packet(packet_id))    # opened by the invite card: the next one
@@ -6076,6 +7057,12 @@ class PrmService:
                     break
         return "\n".join(t for t in [str(job.get("text") or ""), *rows] if t.strip())
 
+    def _her_waybills(self, job: dict, meta: dict) -> list:
+        """卡片上的运单号 (PRM_CARD_WAYBILL): the numbers like a waybill in her own lines a draft job had (``_job_lines``, and
+        her lines recorded while a person had the chat that it was told, ``meta.history``): ``card_waybill.her_waybills``."""
+        told = [h.get("text") for h in meta.get("history") or [] if isinstance(h, dict) and h.get("who") == "creator"]
+        return card_waybill.her_waybills([self._job_lines(job), *told])
+
     def _cancelled(self, job_id) -> bool:
         """Was this job cancelled (an operator, in the console; one cancelled before the Mac took it is
         never handed back: ``RelayStore.cancel``)?"""
@@ -6172,7 +7159,8 @@ class PrmService:
         else:
             logger.info("PRM: party %d registered", party["id"])
         caught = False
-        if self.on_registered is not None and catch_up:
+        if self.on_registered is not None and catch_up and not group_only(wxid):
+            # (a 企业微信 contact has no private chat to catch up on: she lives in her groups, ``group_only``)
             try:
                 caught = bool(self.on_registered(wxid) if opening else self.on_registered(wxid, opening=False))
             except Exception:
@@ -6415,7 +7403,7 @@ class PrmService:
                 elif not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
             with self._handle_lock:
-                if self._recorded_for_a_person(party, line, at, now):
+                if self._recorded_for_a_person(party, line, at, now, late=True):   # (from before she was registered)
                     continue
                 self._submit(party, chat_id, line, files, at, max(0.0, now - at), False, now, new_friend=info)
                 taken += 1
@@ -6820,6 +7808,7 @@ class PrmService:
             if told:
                 meta["history"] = told
             meta = self._reply_meta(self._with_note(meta, deal, now))
+            meta = self.boss_dm.opening_meta(meta, deal, chat)   # (PRM_BOSS_DM: her 寄样已安排 is a draft of its own)
             # (PRM_RECORD_PICTURES: the pictures of the records a boss handed over that it is told, kept with their lines)
             files, entries = record_files.attach(self.boss_groups.kept_pictures(chat) if self._record_pictures else [],
                                                  record_files.JOB_FILES)
@@ -6846,8 +7835,9 @@ class PrmService:
         if any(j.get("kind") == PRM and str(j.get("text") or "").strip() and not job_meta(j).get("op")
                for j in self._relay.store.recent(chat, limit=20)):
             return "她已经在群里说过话了：她的话会自己起草，不用开场白"
-        if any(p["chat_id"] == chat and p["id"] not in ignore
+        if any(p["chat_id"] == chat and p["id"] not in ignore and not (p.get("meta") or {}).get(boss_dm.SHIP_META)
                for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
+            # (PRM_BOSS_DM: her 寄样已安排 waiting there is no reason: the 开场白 is told of it, ``opening_meta``)
             return "「待审批」里已经有群里的草稿"
         return ""
 
@@ -6923,7 +7913,7 @@ class PrmService:
         return party
 
     def _parties_changed(self) -> None:
-        self._wxids = self._store.active_wxids()
+        self._wxids = self.private_wxids()
         if self.on_parties_changed is not None:
             try:
                 self.on_parties_changed()
@@ -6944,7 +7934,9 @@ class PrmService:
         (``three_party``: 「拉三方群」, 「先试一下」, 「建好了」, 「没建成」); ``draft_note`` {text} keeps the deal's 起草备注
         (``set_draft_note``); ``photo_confirm`` {packet, code} / ``photo_unconfirm`` {code} are 「对过图了」 and its
         「撤销」 (PRM_DRAFT_CONTEXT: ``photo_confirm``).  ``actor`` ``ADMIN_ACTOR``: 合作单指令's (src/prm/admin_commands.py,
-        the admin's typed 「做手卡 <达人>」 …): the same as the console's, the events say who."""
+        the admin's typed 「做手卡 <达人>」 …): the same as the console's, the events say who.  ``mode`` back to copilot from
+        人工接管 with PRM_TAKEOVER_TELL on: her unanswered lines of the takeover are drafted at once (``_switched_back``;
+        the answer's ``takeover_lines``: how many, when a job was made)."""
         if action == OPENING:
             return self.ask_opening(data.get("deal_id"), actor=actor)
         if action == HUOPAN:
@@ -6984,6 +7976,12 @@ class PrmService:
             before = None
         result = apply_deal_action(self._store, action, data, now=now, takeover_sec=self._takeover_sec, actor=actor,
                                    review=review, notice=notice, note=note, more=more)
+        if (result.get("ok") and action == "mode" and before is not None and self.takeover_tell.on
+                and str(data.get("mode") or "") == COPILOT and deals.effective_mode(before, now) == HUMAN):
+            # (人工接管期间她说话时提醒管理员: a person switched it back: her unanswered lines of the takeover are drafted now)
+            drafted = self._switched_back(int(before["id"]), now)
+            if drafted:
+                result["takeover_lines"] = drafted
         if result.get("ok") and action == "shipment" and result.get("packet"):
             self._aim(self._store.packet(int(result["packet"])))   # 老板拉的群: the shipping notice goes where she is
         if result.get("ok"):
@@ -7251,7 +8249,10 @@ class PrmService:
 
     def _chain_decided(self, packet: dict, now: float) -> None:
         """An operator decided on a draft of the chain (a 专属佣金 or 专属链接 draft, or a step's draft without the
-        action): the chain goes on (「不发」: that product is not opened, or its link not made, in this round)."""
+        action): the chain goes on (「不发」: that product is not opened, or its link not made, in this round).  A 建链接
+        step's: its run's (src/prm/link_cmd.py), never the round's."""
+        if self.link_cmd.decided(packet, now):
+            return
         if packet.get("tool") in CHAIN_TOOLS or (packet.get("meta") or {}).get("lane") == LANE_SYSTEM:
             deal = self._store.deal(packet["deal_id"])
             if deal is not None:
@@ -7453,7 +8454,11 @@ class PrmService:
         action = (packet["platform"] or {}).get("action") or {}
         name = action.get("action")
         try:
+            if self.link_cmd.after_platform(packet, record, now, late):
+                return                                 # (建链接: a step of the admin's run goes on with it, never the round)
             if name == "jst.sample_order":
+                if written_state(record) == "verified" and (is_boss_dm(packet) or self.boss_dm.from_task(packet)):
+                    self.boss_dm.order_verified(packet, record, now)   # (PRM_BOSS_DM: her group's 寄样已安排 owed)
                 if not late and self._commission_after == "created" and written_state(record) == "verified":
                     self._start_chain(packet, now)
             elif name in CHAIN_TOOLS:
@@ -7650,23 +8655,36 @@ class PrmService:
     def reveal(self, party_id: int, actor: str = "console") -> dict:
         return reveal_numbers(self._store, int(party_id), now=self._clock(), actor=actor)
 
-    def decide(self, packet_id: int, action: str, text: Optional[str] = None, *, stamp: Optional[str] = None) -> dict:
+    def decide(self, packet_id: int, action: str, text: Optional[str] = None, *, stamp: Optional[str] = None,
+               version: Optional[str] = None, console: bool = False) -> dict:
         """An operator's choice: send | edit (send ``text``) | drop a pending draft (or an approved one waiting for its
         group's name: ``name_waiting``), redraft (a group draft waiting:
         「重新起草」, ``_redraft_by_hand``), or
         wrong (a sent one should not have gone out: its kind is reviewed again, from zero; one the night
         window or 自动模式 sent the same, its record says so).  A 抖音百应 draft (``BUYIN_TOOL``) has its own: copy |
         manual_sent | drop (``_decide_buyin``); copy / manual_sent are refused for any other draft.  ``stamp`` (execute,
-        微信里审批草稿): the fingerprint of the preview the admin was shown (``preview_stamp``): only that one runs."""
+        微信里审批草稿): the fingerprint of the preview the admin was shown (``preview_stamp``): only that one runs.
+        ``version`` (the console's card, 2026-12-01, review of b737566 #1: a 「做事」 order keeps its number when it is
+        prepared again): the content the card showed (``draft_version``); a decision that acts on the content (send,
+        edit, execute) is refused when the draft has another one now (``VERSION_CHANGED``), and, from the console
+        (``console``) with no version at all (a page loaded before it), when the draft was prepared again or previewed
+        again since it was made."""
         packet = self._store.packet(int(packet_id))
         if packet is None:
             return {"ok": False, "error": f"没有找到草稿 {packet_id}"}
+        if action in ("send", "edit", "execute") and (version is not None or console):
+            changed = version_changed(packet, version)
+            if changed:
+                logger.info("PRM: packet %d: a console decision for another version of it; refused", packet["id"])
+                return {"ok": False, "error": changed, "code": "version_changed"}
         now = self._clock()
         if is_buyin(packet):
             return self._decide_buyin(packet, action, text, now)
         if action in ("copy", "manual_sent"):
             return {"ok": False, "error": "只有百应私信的草稿能复制、标为已在百应发了"}
         if action == "wrong":
+            if packet.get("outcome") == NOTHING_SENT:
+                return {"ok": False, "error": QUIET_WRONG}     # (nothing went to her: 2026-12-01)
             if not self._store.mark_wrong(packet["id"]):
                 return {"ok": False, "error": "只有已发出的消息能标为发错了（或已经标过）"}
             self._store.set_gate(packet["kind"], gates.REVIEW, now, reset=True)
@@ -7770,9 +8788,11 @@ class PrmService:
         if unknown:
             return f"草稿里有对不上的占位符：{'、'.join(unknown)}"
         if packet["kind"] == "shipping_notice":
-            # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``)
+            # (the bot's own notice carries the system's waybill; a reply the model wrote need not: ``deals.own_notice``;
+            # it may repeat her own: ``_allowed_waybills``)
             waybill = self._waybill(packet)
-            if not gates.waybill_ok(text, waybill, _more_waybills(packet), own=deals.own_notice(packet)):
+            if not gates.waybill_ok(text, waybill, _allowed_waybills(packet) + self._each_known(packet),
+                                    own=deals.own_notice(packet)):
                 return f"发货通知里的单号和系统记录对不上（系统记录：{waybill or '还没有运单号'}）"
         return ""
 
@@ -8000,6 +9020,11 @@ class PrmService:
             return {"ok": False, "error": f"预览没通过，不能执行：{why}"}
         if data.get("previewing"):
             return {"ok": False, "error": PREVIEWING, "code": "previewing"}
+        # 「做事」这一段 (2026-12-01): an order whose task is being prepared again (the admin changed its hats, she said
+        # more), whose newer preparation asks something, or whose task has a newer order or is over, never runs
+        stop = self.tasks.execute_stop(packet) if self.tasks.on else ""
+        if stop:
+            return {"ok": False, "error": stop, "code": "task_again"}
         # 选款网站的单 (src/prm/sample_site.py): she picked our own codes in our own catalogue, there is no picture of
         # hers to tell a hat from: none of the photo checks below applies (no mark, no 对图单, no held hat)
         by_site = site_picked(packet)
@@ -8041,6 +9066,8 @@ class PrmService:
                 self._ask_recheck(packet, unsure, now)
             return {"ok": False, "error": opened}
         final = packet["text"] if text is None else str(text).strip()
+        if platforms.blank_reply(final):
+            final = ""                                 # (white space and invisible marks: nothing to send, 2026-12-01)
         if cards_expired(packet, now):
             return {"ok": False, "error": handcards.EXPIRED_TEXT}
         if cards_failed(packet) and final == packet["text"]:
@@ -8049,7 +9076,7 @@ class PrmService:
             return {"ok": False, "error": CARDS_GONE_TEXT}        # (as in ``decide``)
         if len(final) > MAX_DRAFT_CHARS:
             return {"ok": False, "error": f"最多 {MAX_DRAFT_CHARS} 个字"}
-        problems = platforms.reply_problems(final, action)
+        problems = platforms.reply_problems(final, action, run=preview.get("run") or {})
         if problems:
             return {"ok": False, "error": "；".join(problems)}
         tokens = self._store.tokens(packet["party_id"])
@@ -8146,21 +9173,30 @@ class PrmService:
         name = action.get("action")
         if name == SAMPLE_TOOL:
             return self._second_order(packet)
-        if name not in ONCE_ACTIONS or reads_only(data):
-            return "", []                        # (the 口令 of a plan she has: nothing is written)
+        mine = plan_writes(data) if name in ONCE_ACTIONS else set()
+        if not mine:
+            return "", []                        # (the 口令 of a plan she has, nothing to make: nothing is written)
         item, creators = action_target(action, data)
-        what = f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」"
+        what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
+                else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
         unsure = []
         for other in self._store.deal_packets(packet["deal_id"], tools=(name,),
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
             theirs = other["platform"] or {}
             their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
-            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or reads_only(theirs):
+            shared = mine & plan_writes(theirs)
+            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or not shared:
                 continue
             state = platform_state(other)
             if state == "running":
                 at = float(theirs.get("approved_at") or other.get("decided_at") or other["created_at"])
                 return f"{what}正在执行（#{other['id']}，{_date_text(at)} 批准），不能再开一次。{REOPEN_HINT}", []
+            if "plan" not in shared:
+                # 直播价券 only (2026-11-25): one verified before is no reason (the Mac reads her coupons again and leaves
+                # the ones there alone); one whose coupon may be there unseen is checked first
+                if state == "uncertain" and coupons_unsure(theirs) and not _released(other, packet["id"]):
+                    unsure.append(other)
+                continue
             if state == "verified":
                 at = float(other.get("sent_at") or other.get("decided_at") or other["created_at"])
                 return f"{what}已经在 #{other['id']}（{_date_text(at)}）开过了，平台上核验成功，不能再开一次。{REOPEN_HINT}", []
@@ -8190,7 +9226,11 @@ class PrmService:
         be in 聚水潭: final check 2026-11-10 A2), or waits in 待审批 too (another lane: her private chat and a group
         linked by hand), each one an operator has not said 「我已处理」 on for this draft since it was refused
         (``_released``).  ``others`` are asked about (``_ask_recheck``: red on 待审批 with 「我已处理」; an uncertain one
-        says to look in 聚水潭 first); after that this draft runs, a genuine 补寄 too."""
+        says to look in 聚水潭 first); after that this draft runs, a genuine 补寄 too.
+        A sample order made by hand within SECOND_ORDER_DAYS that is hers counts too (2026-12-01, review of the assistant
+        tool #2: one made on this PC by tools/assistant or on the 聚水潭 page was invisible here until it shipped;
+        ``_hand_orders``): then this draft itself is the one asked about (``others`` holds it with ``hand_orders``: red on
+        待审批, its 「我已处理」 lets it run; a hand-made order that comes after that asks again)."""
         now = self._clock()
         made, running, waiting, uncertain = [], [], [], []
         for other in self._store.deal_packets(packet["deal_id"], tools=(SAMPLE_TOOL,),
@@ -8209,7 +9249,14 @@ class PrmService:
                     uncertain.append(other)
             elif other["status"] == PENDING:
                 waiting.append(other)
+        hand = self._hand_orders(packet, now)
+        recheck = (packet.get("platform") or {}).get("recheck") or {}
+        if hand and _released(packet, packet["id"]):
+            # (an operator said 「我已处理」 on this draft for the hand-made orders known then: only a newer one asks again)
+            hand = [(number, at) for number, at in hand if at > float(recheck.get("at") or 0)]
         others = [*running, *made, *uncertain, *waiting]
+        if hand:
+            others.append({**packet, "hand_orders": [number for number, _ in hand]})
         if not others:
             return "", []
 
@@ -8221,9 +9268,46 @@ class PrmService:
                 *([f"有寄样单 {ids(uncertain)} 的结果不确定（聚水潭里可能已经建了：先到聚水潭寄样管理核对）"]
                   if uncertain else []),
                 *([f"还有一份寄样单 {ids(waiting)} 在等" if len(waiting) == 1 else
-                   f"还有 {len(waiting)} 份寄样单 {ids(waiting)} 在等"] if waiting else [])]
-        return (f"这位达人{' ' if made else ''}{'，'.join(said)}：确定要再建一张，先在「待审批」最上面 {ids(others)} 的红色提醒上"
-                "点「我已处理」，再回来批准这一份；不用再建，点这一份的「不发」"), others
+                   f"还有 {len(waiting)} 份寄样单 {ids(waiting)} 在等"] if waiting else []),
+                *([f"{SECOND_ORDER_DAYS} 天内有手动建的寄样单 {'、'.join(number for number, _ in hand)}"
+                   f"（{HAND_ORDER_WHO}）"] if hand else [])]
+        return (f"这位达人{' ' if said[0][:1].isdigit() else ''}{'，'.join(said)}：确定要再建一张，先在「待审批」最上面 "
+                f"{ids(others)} 的红色提醒上点「我已处理」，再回来批准这一份；不用再建，点这一份的「不发」"), others
+
+    def _hand_orders(self, packet: dict, now: float) -> list:
+        """``_second_order``'s sample orders made by hand (``hand_samples``: the 聚水潭 sync's ``mine``, ours made on the
+        page or by the assistant tool on this PC) applied within SECOND_ORDER_DAYS and not cancelled that are hers:
+        tied to this deal already, or with a platform account of hers (the draft's own ``creator_account``, her
+        ``accounts_of``: the 抖音号 of her verified orders and links, the 达人名单's of her wxid, her 小红书 links; any
+        case).  ``[(order number, applied at)]``, the newest first; what cannot be read is only logged ([])."""
+        keys = set()
+        action = (packet.get("platform") or {}).get("action") or {}
+        if str(action.get("creator_account") or "").strip():
+            keys.add((str(action.get("creator_platform") or "").strip().upper(),
+                      str(action["creator_account"]).strip().lower()))
+        out = []
+        try:
+            deal = self._store.deal(packet["deal_id"])
+            party = self._store.party(deal["party_id"]) if deal else None
+            if party:
+                for platform, number in draft_context.accounts_of(self._store, party, self._creator_ids(deal["id"]),
+                                                                  self.creator_directory):
+                    if str(number or "").strip():
+                        keys.add((str(platform or "").strip().upper(), str(number).strip().lower()))
+            for row in self._store.hand_samples(limit=1000):
+                at = row.get("applied_at") or row.get("created_at")
+                if at is None or now - float(at) > SECOND_ORDER_DAYS * 86400:
+                    continue
+                if str(row.get("status") or "").upper() == "DELETED":
+                    continue
+                key = (str(row.get("platform") or "").strip().upper(), str(row.get("account") or "").strip().lower())
+                if row.get("deal_id") == packet["deal_id"] or (key[1] and key in keys):
+                    out.append((str(row["order_no"]), float(at)))
+        except Exception:
+            logger.exception("PRM: the hand-made sample orders of deal %s could not be looked at", packet.get("deal_id"))
+            return []
+        out.sort(key=lambda h: -h[1])
+        return out
 
     def _ask_recheck(self, packet: dict, unsure: list, now: float) -> None:
         """This draft was refused for the uncertain result of ``unsure`` (``_opened_before``): each of them is
@@ -8235,7 +9319,12 @@ class PrmService:
         second = ((packet.get("platform") or {}).get("action") or {}).get("action") == SAMPLE_TOOL
         for other in unsure:
             channel = leftover_of(other)
-            ask = (f"#{asking} 要给她再建一张寄样单：先到聚水潭寄样管理核对这一张建了没有。确实没有、或者要补寄，点这里的"
+            hand = other.get("hand_orders") if other["id"] == asking else None
+            ask = (f"#{asking} 要给她建寄样单，可她 {SECOND_ORDER_DAYS} 天内已经有手动建的寄样单 {'、'.join(hand)}"
+                   f"（{HAND_ORDER_WHO}）：先到聚水潭寄样管理看一下。确定要再寄（补寄、多寄），点这里的「我已处理」，"
+                   f"再去批准 #{asking}；不用再建，点 #{asking} 的「不发」"
+                   if hand else                                          # (2026-12-01: a hand-made one, this draft asked)
+                   f"#{asking} 要给她再建一张寄样单：先到聚水潭寄样管理核对这一张建了没有。确实没有、或者要补寄，点这里的"
                    f"「我已处理」，再去批准 #{asking}；已经有了、不用再建，先点 #{asking} 的「不发」，再点这里的「我已处理」"
                    if second and other["status"] == FAILED else          # (its result not known: final check A2)
                    f"#{asking} 要给她再建一张寄样单：确定要再寄（补寄、多寄），点这里的「我已处理」，再去批准 #{asking}；"
@@ -8273,16 +9362,19 @@ class PrmService:
         the last held hat of a sample order was confirmed (``photo_confirm``): its event says so."""
         if packet.get("tool", MESSAGE_TOOL) == MESSAGE_TOOL:
             return {"ok": False, "error": "这条草稿没有平台动作"}
-        data = packet["platform"]
-        action = data.get("action")
-        if not action:
+        if not (packet["platform"] or {}).get("action"):
             return {"ok": False, "error": "这个平台动作的参数不对，预览不了；等达人再发消息时的新草稿"}
         # ``preview_key``: only the answer of this, the latest new preview, counts (an earlier one lost on the way may
-        # answer late: it never overwrites a newer preview, its sheet, its mark; _on_platform_job)
+        # answer late: it never overwrites a newer preview, its sheet, its mark; _on_platform_job).  Marked on the
+        # platform data as it is in the store (2026-12-01, review of b737566 #4: a 「做事」 order refilled since this
+        # packet was read is never written back over; the action previewed is the one it holds now)
         key = uuid.uuid4().hex
-        if not self._store.set_platform(packet["id"], {**data, "previewing": now, "preview_key": key}, (PENDING,),
-                                        expect=lambda current: not current.get("previewing")):
+        data = self._store.edit_platform(packet["id"], lambda current: None if current.get("previewing") else {
+            **current, "previewing": now, "preview_key": key}, (PENDING,))
+        if data is None:
             return {"ok": False, "error": "这条草稿已经处理过了，或者已经在重新预览"}
+        action = data.get("action")
+        packet = self._store.packet(packet["id"]) or packet
         meta = {"op": "platform_preview", "party_id": packet["party_id"], "deal_id": packet["deal_id"],
                 "packet_id": packet["id"], "action": action, "preview_key": key}
         creator = self._creator_ids(packet["deal_id"])
@@ -8298,12 +9390,28 @@ class PrmService:
             deal = self._store.deal(packet["deal_id"])
             if deal is not None:
                 self._with_note(meta, deal, now)
+        if (action.get("action") == "jst.sample_order" and not site_picked(packet)
+                and isinstance((packet.get("meta") or {}).get(task_stage.PACKET_KEY), dict)):
+            # 「做事」 (PRM_TASKS, 2026-11-27): an order a task prepared is audited right after it is made (the owner's
+            # rule for every sample order; the plan ("create", "audit") a 选款网站 order has): its new preview plans it again
+            meta["audit"] = True
+            given = draft_context.given_of((packet.get("meta") or {}).get(draft_context.PHOTO_GIVEN))
+            if given:                                  # (2026-11-28: the admin's hats next to his pictures again)
+                meta[draft_context.PHOTO_GIVEN] = given
+            picked = draft_context.picked_of(packet)
+            if picked and isinstance(meta.get(draft_context.KEY), dict):
+                # (2026-12-01, review of b737566 #5: what the admin's picks let go for this order, again for its gate;
+                # never a confirmation of the deal's)
+                ctx = meta[draft_context.KEY]
+                for key_ in ("confirmed", "named"):
+                    ctx[key_] = list(dict.fromkeys([*(ctx.get(key_) or []), *picked]))
         try:
             _, job_id = self._relay.submit(packet["chat_id"], packet["chat_id"], "", kind=PRM, meta=meta,
                                            fresh=True, input_closed=True)
         except Exception:
             logger.exception("PRM: a new preview of packet %d could not be queued", packet["id"])
-            self._store.set_platform(packet["id"], {**data, "previewing": None}, (PENDING,))
+            self._store.edit_platform(packet["id"], lambda current: {**current, "previewing": None} if str(
+                current.get("preview_key") or "") == key else None, (PENDING,))
             return {"ok": False, "error": "没能排进 Mac 的任务队列"}
         self._store.add_event(packet["deal_id"], packet["party_id"], "platform_preview",
                               {"packet": packet["id"], "job": job_id, **({"auto": True} if auto else {})},
@@ -8414,7 +9522,11 @@ class PrmService:
             old = ([f["path"] for f in draft_context.files_of(packet) if f["path"] not in {g["path"] for g in files}]
                    if answered and not by_site else [])
             sheets = {draft_context.OPERATOR_FILES: files} if answered and (files or old) else {}
+            # (written only while the draft still waits for this very preview: 2026-12-01, review of b737566 #4, a
+            # 「做事」 order refilled meanwhile has another action and no such key, and is never written back over)
             written = self._store.set_platform(packet["id"], new, (PENDING,),
+                                               expect=lambda current: str(current.get("preview_key") or "")
+                                               == str(meta.get("preview_key") or ""),
                                                meta={**(marks or {}), **sheets} if marks is not None or sheets else None)
             draft_context.delete_files(extra_sheets)
             if sheets:
@@ -8452,7 +9564,8 @@ class PrmService:
         return True
 
     def _platform_finished(self, packet: dict, record: dict, now: float, cancelled: bool = False) -> None:
-        """VERIFIED_SUCCESS: the reply, link filled in, is approved for the sender; else red."""
+        """VERIFIED_SUCCESS: the reply, link filled in, is approved for the sender (a sample order whose reply is empty,
+        with no file: ``sent`` at once, NOTHING_SENT, nothing to her; 2026-11-28); else red."""
         data = packet["platform"]
         action = data.get("action") or {}
         outcome = record["outcome"]
@@ -8463,7 +9576,8 @@ class PrmService:
                 record["late"] = True
                 self._store.set_platform(packet["id"], {**executed, "acked_at": None}, (FAILED,))
                 self._store.set_notice(packet["deal_id"], f"platform:{packet['id']}", (
-                    f"#{packet['id']} 平台动作的结果晚到了：{platforms.outcome_text(outcome)}；回复没有自动发，请运营处理"), now)
+                    f"#{packet['id']} 平台动作的结果晚到了：{platforms.outcome_text(outcome)}；"
+                    + (QUIET_LATE if quiet_order(packet) else "回复没有自动发，请运营处理")), now)
                 self._after_platform(packet["id"], record, now, late=True)
             return
         event = {"packet": packet["id"], "action": action.get("action"), "outcome": outcome,
@@ -8494,6 +9608,21 @@ class PrmService:
             final, missing = platforms.fill_reply(
                 packet["final_text"] if packet["final_text"] is not None else packet["text"], action,
                 record.get("created"))
+            if not missing and action.get("action") == SAMPLE_TOOL and platforms.blank_reply(final) \
+                    and not packet["attachments"]:
+                # 「批准并执行」 with an empty reply (2026-11-28, the user: make and audit the order, send her nothing):
+                # done here, never handed to the sender (nothing to send, nowhere to aim it, nothing read back)
+                if self._store.move(packet["id"], (EXECUTING,), SENT, final_text=final, decided_at=now, sent_at=now,
+                                    outcome=NOTHING_SENT, platform=executed):
+                    self._store.add_event(packet["deal_id"], packet["party_id"], "platform_result",
+                                          {**event, "quiet": True}, actor="mac", now=now)
+                    logger.info("PRM: packet %d %s verified on the platform; its reply is empty: nothing sent",
+                                packet["id"], action.get("action"))
+                    if self.owed_tell.on:          # (PRM_OWED_TELL: a person decided on her order: as its reply would)
+                        self.owed_tell.sent(packet, final, now)
+                    self._after_platform(packet["id"], record, now)
+                    self._creator_ids_notice(packet["deal_id"], now)   # her 抖音号 as the order found it
+                return
             if not missing:
                 if self._store.move(packet["id"], (EXECUTING,), APPROVED, final_text=final, decided_at=now,
                                     platform=executed):
@@ -8510,6 +9639,10 @@ class PrmService:
         if outcome == platforms.VERIFIED and missing:
             error = (f"平台上已经核验成功，但回复里的 {'、'.join(missing)} 平台没有给出，回复没有自动发出；"
                      "请核对后自己回达人")
+        elif outcome == platforms.VERIFIED and quiet_order(packet):
+            # (verified, the job cancelled on the way, a sample order whose reply was empty: nothing was to go to her,
+            # 2026-12-01)
+            error = QUIET_CANCELLED
         elif outcome == platforms.VERIFIED:        # verified, but the job was cancelled on the way
             error = "平台上已经核验成功，但执行任务中途被取消了，回复没有自动发出；请核对后自己回达人"
         elif outcome == "NOT_RUN" and written_state(record, packet.get("outcome", "")) == "not_done":
@@ -8520,6 +9653,9 @@ class PrmService:
         elif action.get("action") == LINK_ACTION and leftover_of({"platform": executed}):
             # the channel product is there and not bound: which one, and the two ways back (review 2026-11-09 F3)
             error = leftover_text(outcome, why, record.get("created") or {})
+        elif platforms.plan_from_samples(action) and (record.get("created") or {}).get("invite_code"):
+            # the 口令 read, her 直播价券 not all verified (2026-11-25): which, and never a second one
+            error = plan_coupon_text(outcome, why, record.get("created") or {})
         elif platforms.plan_from_samples(action) and ((record.get("created") or {}).get("group_id")
                                                        or reads_only(packet.get("platform"))):
             # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one; only the
@@ -8635,6 +9771,130 @@ class PrmService:
         logger.info("PRM: packet %s done; job #%d drafts the next step", packet_id, job_id)
         return job_id
 
+    def sweep_takeover_ends(self) -> int:
+        """人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on; src/prm/takeover_tell.py, part two), every ENDS_SEC: each
+        takeover that ran out by the clock (a deal still ``human`` past its ``mode_until``, turned back to copilot here and
+        recorded as ``_mode`` does; or one ``_mode`` turned back elsewhere lately, its ``mode_expired`` the newest of its
+        mode events) is looked at once (``_takeover_ended``).  A person's switch back (the console's 恢复副驾驶, 「副驾驶
+        <称呼>」: a ``mode`` event) is not one: as before.  Returns how many draft jobs were made.  Never raises."""
+        if not self.takeover_tell.on:
+            return 0
+        now = self._clock()
+        if self._ends_looked and now - self._ends_looked < takeover_tell.ENDS_SEC:
+            return 0
+        self._ends_looked = now
+        made = 0
+        try:
+            ids = [int(d["id"]) for d in self._store.deals() if d.get("mode") == HUMAN and d.get("mode_until")
+                   and float(d["mode_until"]) <= now]
+            since = now - takeover_tell.EXPIRY_LATE_SEC - takeover_tell.ENDS_SEC
+            ids += [int(ev["deal_id"]) for ev in self._store.events(None, limit=200, kinds=("mode_expired",),
+                                                                    since=since)]
+            for deal_id in dict.fromkeys(ids):
+                try:
+                    made += int(self._takeover_ended(deal_id, now))
+                except Exception:
+                    logger.exception("PRM: 人工接管提醒: deal %d: its ended takeover could not be looked at", deal_id)
+        except Exception:
+            logger.exception("PRM: 人工接管提醒: the takeovers that ran out could not be looked for")
+        return made
+
+    def _takeover_ended(self, deal_id: int, now: float) -> bool:
+        """``sweep_takeover_ends`` for one deal (under ``_handle_lock``: her messages wait): a takeover that ran out by the
+        clock, seen at most EXPIRY_LATE_SEC after its end (later: a bot that was stopped then; her lines go with her next
+        message, as before, said once in the log): her unanswered lines of it drafted (``_draft_takeover_lines``).  True:
+        a job was made."""
+        with self._handle_lock:
+            deal = self._store.deal(deal_id)
+            if deal is None or deal.get("purged_at"):
+                return False
+            if deal.get("mode") == HUMAN:
+                until = float(deal.get("mode_until") or 0)
+                if not until or until > now:
+                    return False
+                ended = now
+                self._mode(deal, now)                  # (copilot again, recorded: 人工接管到期)
+            elif deal.get("mode") == COPILOT:
+                last = self._store.events(deal_id, limit=1, kinds=("mode", "mode_expired", "takeover"))
+                if not last or last[0]["kind"] != "mode_expired":
+                    return False                       # (a person switched it back: ``_switched_back``; or never one)
+                ended = float(last[0]["at"])
+                until = takeover_tell.until_of(self._store.events(deal_id, limit=20, kinds=("mode", "takeover")))
+                if until is None:
+                    return False
+            else:
+                return False                           # (paused: a person's)
+            party = self._store.party(deal["party_id"])
+            if party is None or not party.get("active"):
+                return False
+            if ended - until > takeover_tell.EXPIRY_LATE_SEC:
+                lines = takeover_tell.unanswered(self._store.backlog(deal_id))
+                if lines and (deal_id, until) not in self._ends_said:
+                    self._ends_said.add((deal_id, until))
+                    logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out %.0f min before it was seen (the bot was "
+                                "not running); her %d line(s) go with her next message", deal_id, (ended - until) / 60,
+                                len(lines))
+                return False
+            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, until), held=True)
+        if drafted:
+            logger.info("PRM: 人工接管提醒: deal %d: its takeover ran out with %d line(s) of hers unanswered; drafted",
+                        deal_id, drafted)
+        return bool(drafted)
+
+    def _switched_back(self, deal_id: int, now: float) -> int:
+        """人工接管期间她说话时提醒管理员 (PRM_TAKEOVER_TELL on; ``deal_action``): a person switched the deal back to copilot
+        while it was in 人工接管 (the console's 恢复副驾驶, the admin's 「副驾驶 <称呼>」 / 「恢复副驾驶 <称呼>」): her unanswered
+        lines of the takeover are drafted at once, the job the takeover's end would have made (``_draft_takeover_lines``;
+        the end's sweep then finds a person's ``mode`` event, and nothing left).  Returns how many of her lines the job
+        has (0: none: no such lines, she was answered by hand after them, …)."""
+        with self._handle_lock:
+            deal = self._store.deal(deal_id)
+            if deal is None or deal.get("purged_at") or deal.get("mode") != COPILOT:
+                return 0
+            party = self._store.party(deal["party_id"])
+            if party is None or not party.get("active"):
+                return 0
+            drafted = self._draft_takeover_lines(deal, party, now, (deal_id, "back"))
+        if drafted:
+            logger.info("PRM: 人工接管提醒: deal %d was switched back to copilot by a person with %d line(s) of hers "
+                        "unanswered; drafted", deal_id, drafted)
+        return drafted
+
+    def _draft_takeover_lines(self, deal: dict, party: dict, now: float, said_key, held: bool = False) -> int:
+        """(under ``_handle_lock``; the deal copilot again) her lines recorded in a takeover and not answered
+        (``unanswered``: none after the operator's latest line; no reply draft sent to her chat since the newest of them):
+        one draft job of them (``_submit`` with ``recorded``: her lines of the chat she wrote in last; that chat a group no
+        longer linked to her: none).  Lines recorded before the switch was on (no ``chat`` kept) of a creator with a group:
+        none (where she said them is not known; ``said_key`` says so once in the log).  ``held``: the takeover ran out
+        by the clock, so the job's draft waits for a person (``takeover_tell.END``); a person's switch back asked for
+        it and it goes like any message of hers.  Returns how many lines the job has, 0 for no job."""
+        deal_id = int(deal["id"])
+        lines = takeover_tell.unanswered(self._store.backlog(deal_id))
+        if not lines:
+            return 0
+        if (any("chat" not in (ev.get("detail") or {}) for ev in lines)
+                and self.boss_groups.party_has_group(party["id"])):
+            if said_key not in self._ends_said:
+                self._ends_said.add(said_key)
+                logger.info("PRM: 人工接管提醒: deal %d: her lines from before the switch was on may be in a group; they "
+                            "go with her next message", deal_id)
+            return 0
+        chat, mine = takeover_tell.of_chat(lines, party["wxid"])
+        newest = max(float(ev["at"]) for ev in mine)
+        if any(p.get("job_id") is not None for p in self._store.sent_since(chat, newest)):
+            return 0                                   # (a person sent her a reply since: answered)
+        row = None
+        if chat != party["wxid"]:
+            row = self.boss_groups.linked(chat)
+            if row is None or int(row.get("party_id") or 0) != int(party["id"]):
+                logger.info("PRM: 人工接管提醒: deal %d: her lines are in a group no longer linked to her; not drafted",
+                            deal_id)
+                return 0
+        side = any(HER_SIDE_MARK in str((ev.get("detail") or {}).get("text") or "") for ev in mine)
+        self._submit(party, chat, None, (), max(map(takeover_tell.written, mine)), 0.0, False, now, group=row,
+                     side=side, recorded=tuple(mine), held_end=held)
+        return len(mine)
+
     def sweep_owed_steps(self) -> int:
         """The 专属佣金 (and 专属链接) steps owed (the step came up while a person had the deal, or the creator was off
         the list): asked for once the deal is back in copilot mode (the takeover ran out, an operator
@@ -8664,7 +9924,8 @@ class PrmService:
                     self._store.set_notice(deal["id"], "step", f"{owed['head']}：{why}", now)
                 continue
             with self._chain_lock:                     # (the chain does not ask another meanwhile)
-                stale = owed_out_of_date(owed, link_wish(deal.get("slots")))
+                # (a 建链接 step: the run says whether links are wanted, not the deal: sent again as it was)
+                stale = "" if self.link_cmd.owns(owed.get("note")) else owed_out_of_date(owed, link_wish(deal.get("slots")))
                 if self._store.drop_notices(deal["id"], lambda n: n["key"] == "step", now):
                     if stale:
                         # a link step whose note asks for a prefix she has given since (or another one), or links
@@ -8741,7 +10002,8 @@ class PrmService:
                 text = (f"查聚水潭寄样单的状态（{len(orders)} 张，另看手动建的单）" if orders
                         else "查聚水潭寄样单的状态（手动建的单）")
                 _, job_id = self._relay.submit(SAMPLE_SYNC_CHAT, SAMPLE_SYNC_CHAT, text, kind=PRM,
-                                               meta={"op": SAMPLE_OP, "orders": orders, "mine": True}, fresh=True,
+                                               meta={"op": SAMPLE_OP, "orders": orders, "mine": True,
+                                                     **({"items": True} if self._ship_each else {})}, fresh=True,
                                                input_closed=True)
         except Exception:
             logger.exception("PRM: the sample orders' status could not be asked for")
@@ -8888,6 +10150,8 @@ class PrmService:
                 self._hand_sample(number, info, index, baseline, now)
             except Exception:                          # one order's trouble does not stop the others
                 logger.exception("PRM: hand-made sample order %s could not be applied", number)
+            if self.tasks.on and not baseline:         # (PRM_TASKS: an order made by hand closes her task, 4.2)
+                self.tasks.hand_order(number, info, index, now)
         if baseline:
             self._store.set_meta_value(HAND_BASELINE, now)
         gone = self._store.purge_hand_samples(now - HAND_KEEP_DAYS * 86400)
@@ -8904,16 +10168,18 @@ class PrmService:
         HAND_WAYBILL_WAIT_SEC from its send time (the shipping notice needs one); when the waybill comes after all, it
         is acted on then (a line seen to already comes back with the waybill).  Only part of it went out
         (``platforms.sample_split``): nothing yet, a line after PRM_SAMPLE_WAYBILL_DAYS (``_hand_split``); acted on
-        once the rest has waybills too (or 聚水潭 says it is signed for)."""
+        once the rest left too (or 聚水潭 says it is signed for).  A waybill counts once its package left (2026-11-28,
+        ``platforms.sample_ships``: a waybill and a send time): an order with its labels only printed (「已出单号、还没
+        发出」) waits like one not sent, whatever 聚水潭's status, and is never 「发了货没给运单号」."""
         if self._store.sample_order(number) is not None:
             return                                     # the bot's own order: its sync has it
         applied = info.get("applied_at")
         if applied is not None and now - float(applied) > SAMPLE_GIVE_UP_DAYS * 86400:
             return
         daren = info.get("daren") or {}
-        ships = info.get("ships") or []
+        ships, labels = platforms.sample_ships(info)   # (``ships``: the ones that left)
         ship = ships[0] if ships else None
-        shipped = ship is not None or info.get("status") in ("SENT", "SIGNED")
+        shipped = ship is not None or (not labels and info.get("status") in ("SENT", "SIGNED"))
         split = platforms.sample_split(info)
         row = self._store.hand_sample(number)
         if row is None:
@@ -8924,6 +10190,8 @@ class PrmService:
             row = self._store.hand_sample(number)
             if row is None or row["state"] != "waiting":
                 return
+        if self._hand_each(number, row, info, daren, index, applied, now):
+            return                                     # (PRM_SHIP_EACH_PACKAGE: told one batch at a time)
         late_bill = row["state"] == "listed" and not row["waybill"] and ship is not None   # "没给运单号", then one came
         if row["state"] == HAND_SPLIT and split is None:
             late_bill = True                           # its line said only part went out; the rest has now
@@ -8947,7 +10215,7 @@ class PrmService:
             logger.info("PRM: hand-made sample order %s sent without a waybill: the 待审批 page says so", number)
             return
         if split is not None:
-            self._hand_split(number, row, ships, split, fields, now)
+            self._hand_split(number, row, ships, split, fields, now, labels)
             return
         fields.update(carrier=ship["carrier"], waybill=ship["waybill"],
                       sent_at=ship.get("sent_at") or info.get("sent_at") or row["sent_at"] or now)
@@ -8962,11 +10230,93 @@ class PrmService:
         if state == "filled" and info.get("status") == "SIGNED":
             self._hand_signed(number, self._store.hand_sample(number) or {}, info, now)   # signed at first sight
 
-    def _hand_split(self, number: str, row: dict, ships: list, split: tuple, fields: dict, now: float) -> None:
-        """A hand-made order only part of which went out (``platforms.sample_split``, ``(out, of)``): nothing goes
-        into her deal and no line is shown yet; when the first package went is kept (``sent_at``: its time in
-        聚水潭, else now); PRM_SAMPLE_WAYBILL_DAYS after it a 「待审批」 line (``HAND_SPLIT``, the first waybill, ``why``
-        says how many went and to look in 聚水潭) until 「知道了」; the rest going out later still acts on it."""
+    def _hand_each(self, number: str, row: dict, info: dict, daren: dict, index: dict, applied, now: float) -> bool:
+        """PRM_SHIP_EACH_PACKAGE, one of ours made by hand split into packages: True when it is told one batch at a time
+        (the switch on and only part of it out, or a batch of it told already: ``parcels.view``), else False: as before.
+        Its first batch out places it as a whole order's waybill is placed (``_hand_place``: her deal, a waybill typed
+        there already, or a 「待审批」 line saying why not) and is told (``_each_tell``: into her deal, one notice;
+        none when 聚水潭 said 已签收 before); later batches go into the same deal and are told however far the deal went;
+        PRM_SAMPLE_WAYBILL_DAYS after the first package the ones still in the warehouse are a 「待审批」 line
+        (``_hand_split``, ``told``) until 「知道了」 or the last left (a line acknowledged before the switch went on does not
+        come back).  A package whose waybill her deal holds already is never told again (``_each_tell``: a person typed
+        it, or the bot stopped between writing it and this row).  签收后问一句 (``_hand_signed``) only once
+        ``parcels.signed_due``, or once a person marked her deal 已签收 (then noted as not to be asked: ``_hand_signed``).
+        Her deal's notes of the order
+        (``EACH_NOTE``): waybills the answer could not carry, a waybill changed after its notice went out.  What was told
+        is the row's ``parcels``."""
+        st = parcels.state(row.get("parcels"))
+        if not (self._ship_each or st):
+            return False
+        status = info.get("status") or ""
+        each = parcels.view(info, status)
+        if each is None or (not st and not (each["out"] and each["rest"])):
+            return False
+        placed = bool(st) and row.get("deal_id") is not None
+        if not placed and (st or row["state"] not in ("waiting", HAND_SPLIT)):
+            return False                               # (seen shipped at the first read, a line already: as before)
+        fields = {"status": status}
+        new, moved = parcels.fresh(each, st)
+        if not placed:
+            kept: dict = {}
+
+            def tell(deal: dict) -> str:
+                kept["st"], why = self._each_tell(deal, number, each, {}, new, moved, now, first=True, hand=True,
+                                                  quiet=status == "SIGNED")
+                return why
+
+            state, why, party, deal = self._hand_place(number, info, daren, new, index, applied, now, tell=tell)
+            told = kept.get("st") or (parcels.next_state({}, new, moved, now=now) if state == "filled" else {})
+            ship = new[0]
+            self._store.update_hand_sample(number, now, state=state, why=why,
+                                           party_id=party["id"] if party else None,
+                                           deal_id=deal["id"] if deal else None, carrier=ship["carrier"],
+                                           waybill=ship["waybill"], parcels=told,
+                                           sent_at=ship.get("sent_at") or info.get("sent_at") or row["sent_at"] or now,
+                                           **({"dismissed_at": None} if state == "listed" and not (
+                                               row["state"] == HAND_SPLIT and row.get("dismissed_at")) else {}),
+                                           **fields)
+            logger.info("PRM: hand-made sample order %s: its first batch out (%s): %s", number, ship["waybill"],
+                        f"into deal {deal['id']}" if state == "filled" else "listed on 待审批")
+            if state != "filled":
+                return True
+        elif new or moved:
+            deal = self._store.deal(int(row["deal_id"]))
+            if deal is None or deal.get("purged_at"):
+                return True
+            told, _ = self._each_tell(deal, number, each, st, new, moved, now, first=False, hand=True)
+            if told is not None:
+                self._store.update_hand_sample(number, now, parcels=told, **fields)
+        row = self._store.hand_sample(number) or row
+        if each["split"] is not None:
+            self._hand_split(number, row, each["out"], each["split"], fields, now, each["labels"], told=True)
+        elif row["state"] == HAND_SPLIT or row["why"]:
+            self._store.update_hand_sample(number, now, state="filled", why="", **fields)   # (the last left: no line)
+        row = self._store.hand_sample(number) or row
+        st = parcels.state(row.get("parcels"))
+        deal = self._store.deal(int(row["deal_id"])) if row.get("deal_id") else None
+        if deal is not None:
+            self._store.set_notice(deal["id"], f"{EACH_NOTE}{number}", "；".join(
+                n for n in (parcels.cut_note(number, each), parcels.swapped_note(number, st)) if n), now)
+        if status == "SIGNED":
+            if (deal is not None and deal["stage"] in deals.BEFORE_DELIVERY
+                    and not parcels.signed_due(each, now=now, wait_sec=self._sign_days * 86400)):
+                if st and not st.get("held"):          # (not yet: when it was first said, as the bot's own EACH_HELD)
+                    self._store.update_hand_sample(number, now, parcels={**st, "held": now})
+            else:
+                if st.get("held") and parcels.hats_signed(each):
+                    info = {**info, "signed_at": now}  # (every hat signed for only now: the signature is now)
+                self._hand_signed(number, row, info, now)
+        return True
+
+    def _hand_split(self, number: str, row: dict, ships: list, split: tuple, fields: dict, now: float,
+                    labels: tuple = (), told: bool = False) -> None:
+        """A hand-made order only part of which went out (``platforms.sample_split``, ``(out, of)``; ``ships``: the
+        waybills that left, ``labels``: the ones only printed, 2026-11-28): nothing goes into her deal and no line is
+        shown yet; when the first package went is kept (``sent_at``: its time in 聚水潭, else now);
+        PRM_SAMPLE_WAYBILL_DAYS after it a 「待审批」 line (``HAND_SPLIT``, the first waybill, ``why`` says how many went
+        and to look in 聚水潭) until 「知道了」; the rest going out later still acts on it.  ``told``
+        (PRM_SHIP_EACH_PACKAGE, ``_hand_each``: its batches went into her deal and were told): the line says no word of
+        typing a waybill in."""
         out, of = split
         went = row["sent_at"] or ships[0].get("sent_at") or now
         if now - float(went) < self._waybill_days * 86400:
@@ -8974,11 +10324,12 @@ class PrmService:
                 self._store.update_hand_sample(number, now, sent_at=went, **fields)
             return
         bills = "、".join(f"{s['carrier'] or '快递'} {s['waybill']}" for s in ships)
-        why = (f"拆成了 {of} 个包裹，{int((now - float(went)) // 86400)} 天了只发出 {out} 个（{bills}），另外的还没有运单号："
-               "请到聚水潭寄样管理看一下；要先给达人发货通知，就在她的合作单上填运单号")
+        why = (f"拆成了 {of} 个包裹，{int((now - float(went)) // 86400)} 天了只发出 {out} 个（{bills}），{rest_text(labels)}："
+               "请到聚水潭寄样管理看一下" + ("" if told else "；要先给达人发货通知，就在她的合作单上填运单号"))
         if row["state"] == HAND_SPLIT and row["why"] == why and fields.get("status") == row["status"]:
             return                                     # nothing new to say (the line keeps its place)
-        first = row["state"] != HAND_SPLIT
+        # (a line seen to before PRM_SHIP_EACH_PACKAGE placed the order stays seen to: review 2026-12-01)
+        first = row["state"] != HAND_SPLIT and not (told and row.get("dismissed_at"))
         self._store.update_hand_sample(number, now, state=HAND_SPLIT, why=why, carrier=ships[0]["carrier"],
                                        waybill=ships[0]["waybill"], sent_at=went,
                                        **({"dismissed_at": None} if first else {}), **fields)
@@ -8987,14 +10338,15 @@ class PrmService:
                         number, out, of, self._waybill_days)
 
     def _hand_place(self, number: str, info: dict, daren: dict, ships: list, index: dict, applied,
-                    now: float) -> tuple:
+                    now: float, tell: Optional[Callable[[dict], str]] = None) -> tuple:
         """Where a shipped hand-made order's waybill goes: ``(state, why, party, deal)``.  Her platform account
         (``_hand_index``) fits exactly one registered creator whose deal is still before the sample is signed for
         (``deals.BEFORE_DELIVERY``): into her deal the console's way (``deal_action`` ``shipment``, actor system,
         ``review``: the shipping notice waits for a person, naming every package's waybill; none when 聚水潭 says
         signed for already), or nothing when the deal has this waybill since the order was made; a different one
         there, the deal past the sample, two creators or none: a line (``listed``) saying so.  Never marks the deal
-        已签收, never a 专属佣金."""
+        已签收, never a 专属佣金.  ``tell`` (PRM_SHIP_EACH_PACKAGE, ``_hand_each``): what goes into her deal instead of the
+        whole order's waybill (its first batch, told so; it answers why not, "" when it went in)."""
         ship = ships[0]
         platform, account = daren.get("platform") or "", str(daren.get("platform_no") or "")
         wxids = set(index.get("keys", {}).get((platform, account.lower()), ())) if account else set()
@@ -9007,12 +10359,21 @@ class PrmService:
         if deal["stage"] not in deals.BEFORE_DELIVERY:
             return "listed", f"{party['name']} 的合作单已经过了寄样这一步，系统没有填", party, deal
         made = float(applied) if applied is not None else 0.0     # (when 聚水潭 did not say: any shipment of hers)
-        current = self._sample_shipment_of(deal["id"], made)
+        current = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
         if current is not None:
             if current["waybill"] == ship["waybill"]:
+                if tell is not None:                   # (PRM_SHIP_EACH_PACKAGE: the others of its first batch still go in)
+                    why = tell(deal)
+                    if why:
+                        return "listed", f"运单号没能填进 {party['name']} 的合作单（{why[:80]}）", party, deal
                 return "filled", "", party, deal          # typed in already: nothing more
             return ("listed", f"{party['name']} 的合作单上填的是 {current['carrier']} {current['waybill']}，对不上，"
                               "系统没有改", party, deal)
+        if tell is not None:                           # (PRM_SHIP_EACH_PACKAGE: its first batch)
+            why = tell(deal)
+            if why:
+                return "listed", f"运单号没能填进 {party['name']} 的合作单（{why[:80]}）", party, deal
+            return "filled", "", party, deal
         result = self.deal_action("shipment", {"deal_id": deal["id"], "carrier": ship["carrier"] or "快递",
                                                "waybill": ship["waybill"]},
                                   actor="system", review=True, notice=info.get("status") != "SIGNED",
@@ -9073,7 +10434,9 @@ class PrmService:
         - a waybill the deal has none of since the order was made is filled in the console's way (``deal_action``
           ``shipment``, actor system): 已寄出 and a shipping notice from the template that always waits for a person
           (none when 聚水潭 says it is signed for already); a waybill an operator typed that is not 聚水潭's is kept,
-          the deal says so;
+          the deal says so.  Only a package that left counts (2026-11-28, ``platforms.sample_ships``: a waybill and a
+          send time, or signed for): a label only printed (``SAMPLE_LABELS``) is shown, never filled in, and an order
+          with one left and one only printed waits like one sent in part;
         - 已签收 marks the deal 已签收 the console's way (``shipment_status``; ``stage`` when the deal has no
           shipment of this order): the 专属佣金 chain starts, a step owed while a person has the deal or the creator
           is off the list, as ever;
@@ -9095,27 +10458,39 @@ class PrmService:
         applied = dict(row["applied"])
         before, rank = SAMPLE_RANK.get(row["status"], 0), SAMPLE_RANK.get(info["status"], 0)
         status = info["status"] if info["status"] and rank >= before else row["status"]
-        ships = info["ships"]
-        ship = ships[0] if ships else None
+        # the packages that left (2026-11-28: a waybill and a send time, or signed for) and the labels only printed
+        out, labels = platforms.sample_ships({**info, "status": status})
+        ship = out[0] if out else None
         split = platforms.sample_split({**info, "status": status})     # only part of it went out: wait for the rest
+        # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01): a split order told one batch at a time (``_each_view``:
+        # a package out counts whatever 聚水潭's status; its batches ``_each_round``, 已签收 only once ``parcels.signed_due``)
+        each = self._each_view(applied, info, status)
+        if each is not None:
+            out, labels, split = each["out"], each["labels"], each["split"]
+            ship = out[0] if out else None
         # (the 合作单 page's 进度表, 2026-11-16: how many of its packages went out while only part did; shown, not acted on)
         if split is not None:
             applied[SAMPLE_PACKAGES] = list(split)
         else:
             applied.pop(SAMPLE_PACKAGES, None)
+        if labels and status != "DELETED":             # (进度表: 已出单号、还没发出, shown, never a shipping notice)
+            applied[SAMPLE_LABELS] = [{"carrier": s["carrier"], "waybill": s["waybill"]} for s in labels]
+        else:
+            applied.pop(SAMPLE_LABELS, None)
         made = float(row["made_at"])
         fields = {"status": status, "checked_at": now, "misses": 0, "reason": info["reason"]}
         if ship:
             fields.update(carrier=ship["carrier"], waybill=ship["waybill"])
             if row["waybill"] != ship["waybill"] or row["sent_at"] is None:
-                fields["sent_at"] = ship["sent_at"] or info["sent_at"] or now
-        elif row["sent_at"] is None and (info["sent_at"] or status == "SENT"):
+                fields["sent_at"] = ship.get("sent_at") or info["sent_at"] or now
+        elif not labels and row["sent_at"] is None and (info["sent_at"] or status == "SENT"):
             fields["sent_at"] = info["sent_at"] or now     # sent without a waybill (SAMPLE_ASK): 聚水潭's own time
         if status == "SIGNED":
             fields["signed_at"] = info["signed_at"] or row["signed_at"] or now
         if info["status"] and rank > before:
             self._store.add_event(deal["id"], row["party_id"], "sample_status", {
-                "order": number, "status": info["status"], **({"waybill": ship["waybill"]} if ship else {}),
+                "order": number, "status": info["status"],
+                **({"waybill": ship["waybill"]} if ship else {"label": labels[0]["waybill"]} if labels else {}),
                 **({"reason": info["reason"]} if info["reason"] else {})}, actor="system", now=now)
         newest = self._chain_order(deal["id"])
         latest = newest is not None and newest["id"] == row["packet_id"]
@@ -9135,8 +10510,12 @@ class PrmService:
             applied["dead"] = f"REJECTED|{info['reason']}"
         if ship:
             # the deal's shipment of this order (the newest one since it was made): the sync's own, or one an operator typed
-            current = self._sample_shipment_of(deal["id"], made)
-            if current is not None and current["waybill"] == ship["waybill"]:
+            current = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
+            if each is not None and (latest or parcels.state(applied.get(parcels.STATE))):
+                # (PRM_SHIP_EACH_PACKAGE: the batches that left since the last; an order begun so goes on, 加寄 or not)
+                notes += self._each_round(number, deal, applied, each, made, now, latest=latest)
+                deal = self._store.deal(deal["id"]) or deal
+            elif current is not None and current["waybill"] == ship["waybill"]:
                 applied["waybill"] = ship["waybill"]
             elif current is not None and current["id"] != applied.get("shipment"):
                 notes.append(f"聚水潭寄样单 {number} 的运单号是 {ship['carrier'] or '快递'} {ship['waybill']}，合作单上填的是 "
@@ -9145,19 +10524,27 @@ class PrmService:
                 notes.append(f"聚水潭寄样单 {number} 有了运单号 {ship['carrier'] or '快递'} {ship['waybill']}，但它不是这张合作单"
                              "最新的寄样单，系统没有填进合作单")
             elif deal["stage"] in deals.BEFORE_DELIVERY and split is not None:
-                notes.append(self._split_note(number, ships, split, applied, now))
+                notes.append(self._split_note(number, out, split, applied, now, labels))
             elif deal["stage"] in deals.BEFORE_DELIVERY:
-                filled = self._sample_shipment(deal, number, ships, signed=status == "SIGNED")
+                filled = self._sample_shipment(deal, number, out, signed=status == "SIGNED")
                 if filled is not None:
                     applied.update(waybill=ship["waybill"], shipment=filled["id"])
                     applied.pop("split_since", None)
                     deal = self._store.deal(deal["id"]) or deal
-            if len(ships) > 1:
-                notes.append(f"聚水潭寄样单 {number} 有 {len(ships)} 个运单号（"
-                             + "、".join(f"{s['carrier']} {s['waybill']}".strip() for s in ships)
+            if len(out) > 1 and split is None and each is None:
+                notes.append(f"聚水潭寄样单 {number} 有 {len(out)} 个运单号（"
+                             + "、".join(f"{s['carrier']} {s['waybill']}".strip() for s in out)
                              + f"），合作单上记的是 {ship['waybill']}")
         ask = ""
-        if status == "SIGNED":
+        # (PRM_SHIP_EACH_PACKAGE: 聚水潭 says 已签收 before it counts for the deal, ``parcels.signed_due``: not yet; a person
+        # who marked the deal 已签收, or moved it on, ends it)
+        held = (each is not None and status == "SIGNED" and deal["stage"] in deals.BEFORE_DELIVERY
+                and not parcels.signed_due(each, now=now, wait_sec=self._sign_days * 86400))
+        if held:
+            applied.setdefault(EACH_HELD, now)
+        elif status == "SIGNED":
+            if applied.pop(EACH_HELD, None) is not None and each is not None and parcels.hats_signed(each):
+                fields["signed_at"] = now              # (every hat signed for only now: the signature is now)
             fields["done"] = "signed"
             notes = []                                 # signed for: what was missing or did not match is moot now
             if latest and deal["stage"] in deals.BEFORE_DELIVERY:
@@ -9171,22 +10558,28 @@ class PrmService:
                     self._signed_seen(number, deal, int(row["party_id"]), fields["signed_at"], hand=False, now=now,
                                       skip=_moved_on(deal))
         elif latest and deal["stage"] in deals.BEFORE_DELIVERY:
-            late, ask = self._sample_late(number, status, ship, row, deal, made, fields, now)
+            late, ask = self._sample_late(number, status, ship, row, deal, made, fields, now, labels)
             notes += late
         self._store.update_sample_order(number, now, applied=applied, **fields)
         self._store.set_notice(deal["id"], f"sample:{number}", "；".join(notes), now)
         self._store.set_notice(deal["id"], f"{SAMPLE_ASK}{number}", ask, now)
 
     def _sample_late(self, number: str, status: str, ship, row: dict, deal: dict, made: float, fields: dict,
-                     now: float) -> tuple:
+                     now: float, labels: tuple = ()) -> tuple:
         """The deal's reminders for an order not signed for, and its ask for the waybill: ``(notes, ask)``.  Not sent
-        (no waybill, none typed in either) PRM_SAMPLE_WAYBILL_DAYS after it was made; sent in 聚水潭 without a waybill
-        and none typed in: ``ask`` (``SAMPLE_ASK``); sent PRM_SAMPLE_SIGN_DAYS ago (聚水潭's time when it gave no
-        waybill) and not signed for."""
-        typed = self._sample_shipment_of(deal["id"], made)
+        (no waybill, none typed in either) PRM_SAMPLE_WAYBILL_DAYS after it was made; its labels only printed then
+        (``labels``, 2026-11-28: 「已出单号、还没发出」) say so, never the ask; sent in 聚水潭 without a waybill and none
+        typed in: ``ask`` (``SAMPLE_ASK``); sent PRM_SAMPLE_SIGN_DAYS ago (when its package left; 聚水潭's time of the
+        order when it gave no waybill) and not signed for."""
+        typed = self._sample_shipment_of(deal["id"], made, skip=self._each_bills(deal["id"], but=number))
         went = fields.get("sent_at") or row.get("sent_at")
         ask = ""
         if ship is None and typed is None:
+            if labels:                                 # the label printed, nothing left yet: not 「已发货没给运单号」
+                if now - made >= self._waybill_days * 86400:
+                    return [f"聚水潭寄样单 {number} 建好 {int((now - made) // 86400)} 天了：{labels_text(labels)}，"
+                            "请到聚水潭寄样管理看一下"], ""
+                return [], ""
             if not went:
                 if now - made >= self._waybill_days * 86400:
                     state = platforms.SAMPLE_STATES.get(status, status or "状态不明")
@@ -9202,12 +10595,15 @@ class PrmService:
             return [f"聚水潭寄样单 {number} 发货 {int((now - sent) // 86400)} 天了还没签收（{which}）：请查一下物流"], ask
         return [], ask
 
-    def _split_note(self, number: str, ships: list, split: tuple, applied: dict, now: float) -> str:
-        """What the deal says of an order only part of which went out (``platforms.sample_split``, ``(out, of)``):
-        nothing goes into the deal and no shipping notice is drafted until every package has a waybill; when the
-        first was seen so is kept in the order's ``applied`` (``split_since``, so a restart keeps the count); from
-        PRM_SAMPLE_WAYBILL_DAYS after it the note asks for a look in 聚水潭 (a waybill typed on the deal still sends a
-        notice the console's way)."""
+    def _split_note(self, number: str, ships: list, split: tuple, applied: dict, now: float, labels: tuple = (),
+                    told: bool = False) -> str:
+        """What the deal says of an order only part of which went out (``platforms.sample_split``, ``(out, of)``;
+        ``ships``: the waybills that left, ``labels``: the ones only printed, 2026-11-28): nothing goes into the deal
+        and no shipping notice is drafted until every package left; when the first was seen so is kept in the order's
+        ``applied`` (``split_since``, so a restart keeps the count); from PRM_SAMPLE_WAYBILL_DAYS after it the note
+        asks for a look in 聚水潭 (a waybill typed on the deal still sends a notice the console's way).  ``told``
+        (PRM_SHIP_EACH_PACKAGE: each batch is told as it leaves): nothing to say before those days, and then no word of
+        typing a waybill in ("" when nothing is to be said)."""
         out, of = split
         since = _float(applied.get("split_since"))
         if since is None:
@@ -9215,12 +10611,148 @@ class PrmService:
         bills = "、".join(f"{s['carrier'] or '快递'} {s['waybill']}" for s in ships)
         if now - since >= self._waybill_days * 86400:
             return (f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，{int((now - since) // 86400)} 天了只发出 {out} 个（{bills}），"
-                    "另外的还没有运单号：请到聚水潭寄样管理看一下；要先给达人发货通知，就在合作单上填运单号")
-        return f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，先发了 {out} 个（{bills}）：等全部发出，系统再给达人发货通知"
+                    f"{rest_text(labels)}：请到聚水潭寄样管理看一下"
+                    + ("" if told else "；要先给达人发货通知，就在合作单上填运单号"))
+        if told:
+            return ""
+        printed = f"，{labels_text(labels)}" if labels else ""
+        return (f"聚水潭寄样单 {number} 拆成了 {of} 个包裹，先发了 {out} 个（{bills}）{printed}："
+                "等全部发出，系统再给达人发货通知")
 
-    def _sample_shipment_of(self, deal_id: int, made: float) -> Optional[dict]:
-        """The deal's newest shipment since the order was made (one of an earlier order is not this one's)."""
-        return next((s for s in self._store.shipments(deal_id) if float(s["created_at"]) >= made - 1), None)
+    # ── 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py) ──────────────
+
+    def _each_view(self, applied: dict, info: dict, status: str) -> Optional[dict]:
+        """A bot's own order told one batch at a time (``parcels.view``): the switch on and only part of it out (聚水潭
+        may call it 已签收 with a package still in the warehouse), or a batch of it told already (an order started so goes
+        on so, the switch turned off since too); else None: as before (one package, every package out at once, nothing
+        out yet, deleted, a worker without the package counts)."""
+        told = parcels.state(applied.get(parcels.STATE))
+        if not (self._ship_each or told):
+            return None
+        each = parcels.view(info, status)
+        if each is None or (not told and not (each["out"] and each["rest"])):
+            return None
+        return each
+
+    def _each_round(self, number: str, deal: dict, applied: dict, each: dict, made: float, now: float,
+                    latest: bool = True) -> list:
+        """The bot's own order told one batch at a time (``_each_view``): the packages that left since the last batch
+        (``parcels.fresh``) are told (``_each_tell``: into the deal, one notice): the first batch, only of the deal's
+        newest order, makes the deal 已寄出 the console's way while it waits for the sample (``deals.BEFORE_DELIVERY``, as
+        a whole order); a later one goes in however far the deal went, also when a newer order (加寄) came since (review
+        2026-12-01 #7: she was told 「剩下 N 顶仓库在安排」).  A waybill on the deal already (a person typed it: the
+        console's notice; written before a stop) is told already; before anything was told, one a person typed that is
+        none of the order's (another order's told packages aside): the deal says so and nothing is told.  What was told is
+        ``applied[parcels.STATE]``.  The deal's notes of the order: from PRM_SAMPLE_WAYBILL_DAYS after the first package,
+        the ones still in the warehouse (``_split_note``, ``told``); waybills the answer could not carry
+        (``parcels.cut_note``); a waybill changed after its notice went out (``parcels.swapped_note``)."""
+        st = parcels.state(applied.get(parcels.STATE))
+        others = self._each_bills(deal["id"], but=number)
+        typed = [s for s in self._store.shipments(deal["id"])
+                 if float(s["created_at"]) >= made - 1 and s["id"] not in st.get("rows", [])
+                 and s["waybill"] not in others]
+        known = {s["waybill"] for s in each["out"] + each["labels"]}
+        odd = next((s for s in typed if s["waybill"] not in known), None)
+        if odd is not None and latest and not st:
+            ship = each["out"][0]
+            return [f"聚水潭寄样单 {number} 的运单号是 {ship['carrier'] or '快递'} {ship['waybill']}，合作单上填的是 "
+                    f"{odd['carrier']} {odd['waybill']}：对不上，系统没有改，请核对"]
+        if not (st or (latest and (typed or deal["stage"] in deals.BEFORE_DELIVERY))):
+            return []                                  # (nothing of it in the deal, the deal past the sample: as before)
+        new, moved = parcels.fresh(each, st)
+        if new or moved:
+            told, _ = self._each_tell(deal, number, each, st, new, moved, now,
+                                      first=not st and not any(s["waybill"] in known for s in typed),
+                                      quiet=not st and each["status"] == "SIGNED")
+            if told is not None:
+                applied[parcels.STATE] = st = told
+        notes = [n for n in (parcels.cut_note(number, each), parcels.swapped_note(number, st)) if n]
+        if each["split"] is None:
+            applied.pop("split_since", None)
+            return notes
+        note = self._split_note(number, each["out"], each["split"], applied, now, each["labels"], told=True)
+        return ([note] if note else []) + notes
+
+    def _each_tell(self, deal: dict, number: str, each: dict, st: dict, new: list, moved: list, now: float, *,
+                   first: bool, quiet: bool = False, hand: bool = False) -> tuple:
+        """One batch of a split order (PRM_SHIP_EACH_PACKAGE): the packages that left since the last (``new``) into her
+        deal (``deals.add_packages``; ``first``: the deal goes to 已寄出 the console's way) and one shipping notice for
+        them that waits for a person (``parcels.notice_text``: its waybills, how many hats and which when ``parcels.hats``
+        knows, how many are still to come; the last says everything is out), aimed where the bot's shipping notice goes
+        (``_aim``: her group with PRM_LOGISTICS_GROUP).  A package whose waybill her deal holds already is told already
+        (a person typed it, the console's notice; or it went in before a stop): never in again, never a second notice
+        (review 2026-12-01 #2, #3), and the deal is 已寄出 already.  ``quiet`` (聚水潭 said 已签收 before anything of it was
+        told): their waybills only, no notice (as a whole order signed for at first sight).  ``moved`` (``(ship, old)``: a
+        waybill 聚水潭 changed under one ERP order, review #8): the new one goes into the deal; a notice of the old one
+        still waiting is drafted again with the new number (``deals.swap_package``), one sent already is a note for a
+        person (``parcels.swapped_note``).  ``(state, error)``: the order's state now (``parcels.next_state``), or None
+        and why nothing could go in (tried again next round)."""
+        on_deal = {s["waybill"] for s in self._store.shipments(deal["id"])}
+        mine = [s for s in new if s["waybill"] not in on_deal]
+        first = first and len(mine) == len(new)
+        # (a package a person told in this batch counts as a batch of its own: what is told now comes after it)
+        batch = int(st.get("batches") or 0) + (1 if new else 0) + (1 if mine and len(mine) < len(new) else 0)
+        last = each["rest"] == 0
+        said = parcels.hats(each, st, new)
+        rows, packet_id = [], None
+        note = {"source": "jst", "order": number, **({"hand": True} if hand else {}), deals.PACKAGE: batch}
+        if mine:
+            pairs = [(s["carrier"] or "快递", s["waybill"]) for s in mine]
+            text = None if quiet else parcels.notice_text(batch, last, pairs, said if len(mine) == len(new) else None)
+            try:
+                rows, packet_id = deals.add_packages(self._store, deal["id"], pairs, text, now=now, first=first,
+                                                     note=note, batch=batch, last=last)
+            except deals.DealError as e:
+                logger.warning("PRM: sample order %s: batch %d of its packages could not go into deal %d (%s)", number,
+                               batch, deal["id"], e)
+                return None, str(e)
+        swapped, again = [], []
+        for ship, old in moved:
+            out = deals.swap_package(self._store, deal["id"], number, old, ship["carrier"] or "快递", ship["waybill"],
+                                     now=now, note=note)
+            if out.get("row"):
+                rows.append(out["row"])
+            if out.get("packet"):
+                again.append(out["packet"])
+            elif out.get("sent"):
+                swapped.append({"old": old, "new": ship["waybill"], "carrier": ship["carrier"] or "快递"})
+        told = parcels.next_state(st, new, moved, rows=[r["id"] for r in rows], sent=said["sent"],
+                                  clean=said["clean"], done=last, now=now, swapped=swapped)
+        told["batches"] = batch if new else told["batches"]
+        for one in ([packet_id] if packet_id is not None else []) + again:
+            self._aim(self._store.packet(int(one)))    # (老板拉的群, PRM_LOGISTICS_GROUP: where the notice goes)
+        if new or moved:
+            logger.info("PRM: sample order %s: batch %d (%d package(s)%s%s) into deal %d%s", number, batch, len(new),
+                        ", the last" if last else "", f", {len(moved)} waybill(s) changed" if moved else "",
+                        deal["id"], f"; shipping notice #{packet_id} waits for a person" if packet_id else "; no notice")
+        self._wake.set()
+        return told, ""
+
+    def _each_bills(self, deal_id: int, but: str = "") -> set:
+        """PRM_SHIP_EACH_PACKAGE: the waybills the deal's orders told package by package (``parcels.state``: the bot's own
+        and ours made by hand), but ``but``'s: another order's later packages are not this order's (review 2026-12-01: a
+        加寄 order, a second hand-made one, a reply naming an earlier batch's waybill).  Empty when none was told so."""
+        out: set = set()
+        for row in self._store.sample_orders(deal_id=deal_id):
+            if row["order_no"] != but:
+                out.update(parcels.state((row.get("applied") or {}).get(parcels.STATE)).get("bills") or [])
+        for row in self._store.hand_samples(limit=500):
+            if row.get("deal_id") == deal_id and row["order_no"] != but:
+                out.update(parcels.state(row.get("parcels")).get("bills") or [])
+        return out
+
+    def _each_known(self, packet: dict) -> list:
+        """A reply the model wrote under the kind shipping_notice may name any waybill an order of the deal told package
+        by package (review 2026-12-01: 「第一个包裹到哪了」); the bot's own notices: none more ([])."""
+        if deals.own_notice(packet) or not packet.get("deal_id"):
+            return []
+        return sorted(self._each_bills(int(packet["deal_id"])))
+
+    def _sample_shipment_of(self, deal_id: int, made: float, skip=()) -> Optional[dict]:
+        """The deal's newest shipment since the order was made (one of an earlier order is not this one's; ``skip``: the
+        waybills another order told package by package, PRM_SHIP_EACH_PACKAGE)."""
+        return next((s for s in self._store.shipments(deal_id)
+                     if float(s["created_at"]) >= made - 1 and s["waybill"] not in skip), None)
 
     def _sample_shipment(self, deal: dict, number: str, ships: list, *, signed: bool) -> Optional[dict]:
         """The order's waybill into the deal the console's way (``deal_action`` ``shipment``, actor system): the
@@ -9283,6 +10815,7 @@ class PrmService:
         """One of ours made by hand, its waybill in her deal (``filled``: ``row``'s deal and party), signed for in 聚水潭:
         noted like the bot's own (``_signed_seen``), skipped when the deal is past the sample already (a person marked
         it, or moved it on).  The deal itself is never marked 已签收 (hand-made orders: as before)."""
+        self.followup_daily.hand_signed(number, row, info, now)   # (PRM_FOLLOWUP_DAILY: its signature kept there)
         if not self._signed_hello or not row.get("deal_id") or self._store.signed_hello(number) is not None:
             return
         deal = self._store.deal(int(row["deal_id"]))
@@ -9370,8 +10903,10 @@ class PrmService:
         """The draft job of one 签收后问一句 (``meta.signed``: the order and its signature, MM-DD HH:MM; told what we sent
         her, ``meta.sent``, what an operator wrote to her by hand, ``meta.history``, her 三方群's and the deal's 起草备注,
         ``meta.note``; in the night window or 自动模式 ``meta.night``: its draft goes by those rules, ``_night_judge``),
-        to her private chat or the 老板拉的群 she is reached in (``_reach``); returns its id."""
-        chat, group, reach = self._reaching(party, made=True, deal=deal)   # (PRM_REACH_LAST_SPOKE: where her side spoke)
+        to her private chat or the 老板拉的群 she is reached in (``_reach``; PRM_LOGISTICS_GROUP: her group first); returns
+        its id."""
+        chat, group, reach = self._reaching(party, made=True, deal=deal,   # (PRM_REACH_LAST_SPOKE: where her side spoke)
+                                            logistics=True)                # (PRM_LOGISTICS_GROUP: a 物流消息, her group)
         signed = {"order": row["order_no"], "at": time.strftime("%m-%d %H:%M", time.localtime(float(row["signed_at"])))}
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], SIGNED: signed}
         if group is not None:
@@ -10199,7 +11734,11 @@ class PrmService:
         creator_ids_notice(self._store, deal_id, now)
 
     def _waybill(self, packet: dict) -> str:
-        """The system's record: the deal's latest waybill (a notice of an earlier one is refused)."""
+        """The system's record: the deal's latest waybill (a notice of an earlier one is refused); a batch's notice of a
+        split order (PRM_SHIP_EACH_PACKAGE, ``meta.package``): its own package's (``deals.package_waybill``)."""
+        own = deals.package_waybill(self._store, packet)
+        if own:
+            return own
         shipment = self._store.latest_shipment(packet["deal_id"])
         return shipment["waybill"] if shipment else ""
 
@@ -10209,6 +11748,7 @@ class PrmService:
                         group_of=self.three_party.deal_out, photo_check=self._draft_context,
                         reach_of=self._reach_out if self._reach_last_spoke else None,
                         site_tier_of=self.sample_site.tier_out(), friend_add_notes=self.friend_adds.auto_notes(),
+                        task_stop=self.tasks.stop_text if self.tasks.on else None,
                         extra={
             "mac_online": relay.get("mac_online", False),
             "worker_kinds": relay.get("worker_kinds", []),
@@ -10250,7 +11790,19 @@ class PrmService:
             except Exception:
                 logger.exception("PRM: the acks after the boss's asks failed; tried again next round")
         self.register_found()                          # PRM_AUTO_REGISTER: the new friends the scan queued
+        if self._card_waits:                           # PRM_CARD_WAYBILL: a courier card's picture that came late
+            try:
+                self.sweep_card_waits()
+            except Exception:
+                logger.exception("PRM: looking again for the pictures of cards failed; tried again next round")
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
+        self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
+        self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
+        self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
+        self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
+        self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
+        self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
+        self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
             self.friend_add_wechat.sweep()
         except Exception:
@@ -10271,9 +11823,11 @@ class PrmService:
             logger.exception("PRM: telling the admin's chat of the drafts failed; tried again next round")
         self.send_holding_replies()
         self.sweep_owed_steps()
+        self.link_cmd.sweep()                          # 建链接: a step that brought no preview (PRM_WECHAT_COMMANDS)
         self.sweep_deliveries()
         self.sweep_sample_status()
         self.sweep_signed_hellos()                     # PRM_SIGNED_HELLO: the 签收后问一句 owed (inside its hours)
+        self.followup_daily.sweep()                    # PRM_FOLLOWUP_DAILY: the morning's 到样跟进 list (once a day)
         self.sweep_buyin()
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
@@ -10346,6 +11900,8 @@ class PrmService:
             if not self._store.move(packet["id"], (APPROVED,), SENDING):
                 continue                               # another round took it
             if self._closed_now(self._store.packet(packet["id"]), now):
+                continue
+            if self.followup_daily.held_back(self._store.packet(packet["id"])):   # (到样跟进: her side wrote since)
                 continue
             # (老板拉的群: one the bot started; re-review 2026-11-11 N1, N3: where it goes is where it was approved for,
             # else back to 待审批)
@@ -10502,10 +12058,13 @@ class PrmService:
         final = packet["final_text"] if packet["final_text"] is not None else packet["text"]
         text = pii.unmask(final, tokens)
         problem = ""
-        if pii.unknown_tokens(final, tokens):
+        if group_only(packet["chat_id"]):              # (never her id as a private chat: her groups, or nowhere)
+            problem = GROUP_ONLY_TEXT
+        elif pii.unknown_tokens(final, tokens):
             problem = "草稿里有对不上的占位符（号码可能已按规定清除）"
         elif packet["kind"] == "shipping_notice" and not gates.waybill_ok(final, self._waybill(packet),
-                                                                          _more_waybills(packet),
+                                                                          _allowed_waybills(packet)
+                                                                          + self._each_known(packet),
                                                                           own=deals.own_notice(packet)):
             problem = "发货通知里的单号和系统记录对不上"
         # The text as PRM_REPLY_PARTS messages (``reply_parts``), each noted before it goes, a typing pause apart; a part
@@ -10580,6 +12139,17 @@ class PrmService:
         # The backend says the keystrokes went through; seeing the line in WeChat confirms it
         # (often already, before the send returned).
         self._store.mark_sent(packet["id"], now)
+        if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise of ours, or the answer to one)
+            self.owed_tell.sent(packet, final, now)
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND: the draft that asks her account went out)
+            self.account_find.sent(packet, final, now)
+        if self.tasks.on and not is_boss_dm(packet):   # (PRM_TASKS: what we sent is a task's context)
+            sent_party = self._store.party(packet["party_id"])
+            if sent_party is not None:
+                self.tasks.heard(sent_party, final, now, chat_id=packet["chat_id"], ours=True)
+        if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
+            for part in parts:
+                self.boss_dm.sent_here(packet["chat_id"], part, now)
         if group:
             # 老板拉的群: the group's lines its job was told are answered (by number: one kept later stays, whenever it was
             # written, review 2026-10-31)
@@ -10601,7 +12171,8 @@ class PrmService:
         vain, ``_still_waits``): failed with ``problem`` (a platform draft's: its action was verified, the reply is for a
         person to send), a group's deal says so (GROUP_UNSENT), its kind's gate looked at.  Returns 0 (nothing sent)."""
         if packet.get("tool", MESSAGE_TOOL) != MESSAGE_TOOL:
-            problem = f"平台动作已经核验成功，但回复没发出去：{problem}；请在微信里手动发给达人"
+            problem = (f"平台动作已经核验成功，但回复没发出去：{problem}；请在微信里手动发给"
+                       f"{'老板' if is_boss_dm(packet) else '达人'}")
         self._store.move(packet["id"], (SENDING,), FAILED, outcome="failed", sent_at=now, error=problem)
         logger.warning("PRM: packet %d failed: %s", packet["id"], problem)
         if (packet.get("meta") or {}).get("channel") == GROUP_CHANNEL:   # 老板拉的群: easy to miss there; the deal says so
@@ -10635,8 +12206,9 @@ class PrmService:
         补发货盘 or a 签收后问一句 with no line of hers in its job (we started it: her last line may be an unanswered 「好滴」).
         In the 下班时段 (``_night_active``) it says PRM_NIGHT_HOLDING_TEXT; 自动模式 by day (``_auto_by_day``: no
         「明早」) AUTO_HOLDING_TEXT.  A creator with a 老板拉的群 (she writes there and in private): a round is the draft's
-        own chat's lines (``last_by_chat``): her line in the group starts no round in her private chat."""
-        if self._send is None or self._holding_sec <= 0:
+        own chat's lines (``last_by_chat``): her line in the group starts no round in her private chat.
+        不发托底回复 (PRM_NO_HOLDING on): none at all, by day, in the window and in 自动模式 alike."""
+        if self._send is None or self._holding_sec <= 0 or self._no_holding:
             return 0
         now = self._clock()
         sent, done = 0, set()
@@ -10644,8 +12216,9 @@ class PrmService:
         for packet in reversed(self._store.packets((PENDING,), limit=200)):
             if packet["job_id"] is None or packet["deal_id"] in done:
                 continue
-            if (packet.get("meta") or {}).get("lane") == LANE_SYSTEM or is_buyin(packet):
-                continue                               # (a 百应 draft: she wrote in 百应, no WeChat 「稍等」 for it)
+            if (packet.get("meta") or {}).get("lane") == LANE_SYSTEM or is_buyin(packet) or is_boss_dm(packet):
+                continue                               # (a 百应 draft: she wrote in 百应, no WeChat 「稍等」 for it; a
+                #                                         boss's private ask: no line of hers to hold, PRM_BOSS_DM)
             if packet["kind"] == "complaint":
                 continue                               # 投诉一律等运营（gates.night_reason）：不自动发「稍等」
             if (packet.get("meta") or {}).get("channel") == GROUP_CHANNEL or (
@@ -10653,6 +12226,8 @@ class PrmService:
                 continue                               # 老板拉的群: no 「稍等」 in a group (the boss reads it too)
             if self.boss_groups.hook_unconfirmed(str(packet.get("chat_id") or "")):
                 continue                               # (PRM_GROUPS_AUTO_ALL: nothing by itself before a person confirms)
+            if (packet.get("meta") or {}).get(takeover_tell.LINES):
+                continue                               # (人工接管提醒: her lines of a takeover, drafted late: none)
             if self._opening_auto_sec and "auto_at" in (packet.get("meta") or {}) and not packet["needs_attention"]:
                 continue                               # our first line goes out by itself soon (send_due_openings)
             if now - float(packet["created_at"]) < self._holding_sec:
@@ -10703,6 +12278,8 @@ class PrmService:
             self._store.update_deal(deal["id"], now, holding_round=round_at)
             self._store.add_event(deal["id"], deal["party_id"], "holding_reply",
                                   {"text": text, "packet": packet["id"]}, actor="system", now=now)
+            if self.owed_tell.on:                      # (PRM_OWED_TELL: the bot promised to come back)
+                self.owed_tell.holding(deal, packet, text, now)
             sent += 1
             logger.info("PRM: draft %d waited %d min; holding reply sent", packet["id"], self._holding_sec // 60)
         return sent
@@ -10793,6 +12370,8 @@ class PrmService:
             self._store.add_event(deal["id"], party_id, "holding_reply",
                                   {"text": text, "chat": chat, "job": int(owed["job"]), BOSS_ASK: True},
                                   actor="system", now=now)
+            if self.owed_tell.on:                      # (PRM_OWED_TELL: the bot promised to come back)
+                self.owed_tell.ack(deal, chat, text, owed["job"], now)
             item = {"at": _clock_text(now), "kind": "holding", "what": "sent", "where": "group",
                     "text": self._mask(party_id, self.boss_groups.hide(text), now)[:OUTBOUND_CHARS]}
             told = self._relay.store.edit_pending_meta(
@@ -10871,6 +12450,12 @@ class PrmService:
         if kept.get("accounts") or kept.get("conflict"):   # (PRM_BOSS_PREMISE: her accounts a boss's records named)
             counts["premise"] = len(kept.get("accounts") or {})
             self._store.update_deal(deal["id"], now, premise={k: kept[k] for k in ("kept", "read") if k in kept})
+        found = self.account_find.purge(deal["id"])     # (PRM_ACCOUNT_FIND: the names, typed numbers, questions kept)
+        if found:
+            counts["account_find"] = found
+        scrubbed = self.tasks.purge(deal["id"])         # (PRM_TASKS: the lines kept, the tasks' fields and accounts)
+        if scrubbed:
+            counts["tasks"] = scrubbed
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})
@@ -11222,6 +12807,46 @@ def reads_only(data: Optional[dict]) -> bool:
     return platforms.plan_from_samples((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
 
 
+def plan_writes(data: Optional[dict]) -> set:
+    """What a 专属 draft's approval (``ONCE_ACTIONS``; ``data`` the packet's ``platform``) may write for its creator:
+    ``{"plan"}`` (it opens its product for her: a 百应 strategy, a 渠道品, a 千帆 plan; a 口令 whose run makes the plan, or
+    whose run is not known), ``{"coupons"}`` (the 口令's 直播价券 of a plan she has, 2026-11-25: no plan), both, or none
+    (``reads_only``, or her plan's coupons all there: only read)."""
+    action = (data or {}).get("action") or {}
+    if not platforms.plan_from_samples(action):
+        return {"plan"}
+    run = ((data or {}).get("preview") or {}).get("run") or {}
+    steps = list(run.get("steps") or [])
+    out = set()
+    if not steps or "create" in steps:
+        out.add("plan")
+    if "coupons" in steps and ((run.get("coupons") or {}).get("make")):
+        out.add("coupons")
+    return out
+
+
+def coupons_unsure(data: Optional[dict]) -> bool:
+    """Could this 口令 draft's execution have left a 直播价券 nobody saw (``data`` its packet's ``platform``): its
+    ``coupons`` step sent a create and ended not known (``platforms.COUPON_UNSURE``), or it has no such step and the
+    record does not say it stopped before (its plan or 口令 step not done)?"""
+    steps = [s for s in ((data or {}).get("execution") or {}).get("steps") or [] if isinstance(s, dict)]
+    step = next((s for s in steps if s.get("name") == "coupons"), None)
+    if step is not None:
+        return bool(step.get("execute")) and step.get("outcome") in platforms.COUPON_UNSURE
+    return not any(s.get("name") in ("create", "code") and s.get("outcome") not in (platforms.VERIFIED, "NO_CHANGE_NEEDED")
+                   for s in steps)
+
+
+def plan_coupon_text(outcome: str, why: str, created: dict) -> str:
+    """Why a 口令's reply did not go although its 口令 was read: her 直播价券 are not all verified (2026-11-25): which plan,
+    that no item gets a second coupon, what to do now."""
+    name = f"「{created['plan_name']}」" if created.get("plan_name") else ""
+    return (f"定向计划{name}的口令读到了，但直播价券没有全部核验成功（{outcome}：{platforms.outcome_text(outcome)}"
+            + (f"：{why}" if why else "") + "），回复没有自动发出。已经有券的款不会再建第二张：结果不明的先到千帆「买手专属券」"
+            "按款核对；她再说直播价没有、或者重新起草时，系统只补还没有券的款。口令在千帆「商品合作 › 定向计划」里这个计划上，"
+            "可以先复制给她")[:500]
+
+
 def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False) -> str:
     """Why a 口令's reply did not go although the plan was made, or may have been (its id known): which plan, and that
     nobody makes a second one (a create is not idempotent).  ``reads``: only the code of a plan she has was to be read
@@ -11269,8 +12894,26 @@ def order_items(action: dict) -> list:
     return ids
 
 
-# The results of an execution that wrote nothing on the platform, when no step of it wrote either.
-NOT_WRITTEN = ("FAILED", "STATE_CONFLICT", "NOT_RUN")
+# What an execution left on the platform (``platforms.written_state``, 2026-12-01: in the module the assistant tool on
+# this PC loads too, so both read a draft's result the same way); kept under these names here.
+NOT_WRITTEN = platforms.NOT_WRITTEN
+
+
+def version_changed(packet: dict, version: Optional[str]) -> str:
+    """Why a console decision for ``version`` of a draft's content does not act (VERSION_CHANGED), "" when it may: the
+    card showed another content than the draft has now (``draft_version``); a request with no version at all (a page
+    loaded before 2026-12-01) only for a draft whose content changed since it was made (prepared again, previewed
+    again: ``platform.previews``)."""
+    data = packet.get("platform") if isinstance(packet.get("platform"), dict) else {}
+    task = (packet.get("meta") or {}).get("task")
+    redo = task.get("redo") if isinstance(task, dict) else None
+    previews = int(data.get("previews") or 0)
+    # (prepared again: its last new content is the refill's own preview, ``redo.n``; previewed again after it: that)
+    why = ("重新准备了" if isinstance(redo, dict) and int(redo.get("n") or 0) == previews else
+           "重新预览了" if previews else "内容改了")
+    if version is None:
+        return VERSION_CHANGED.format(why=why) if previews > 0 else ""
+    return "" if str(version) == draft_version(packet) else VERSION_CHANGED.format(why=why)
 
 
 def _same_json(a, b) -> bool:
@@ -11281,20 +12924,7 @@ def _same_json(a, b) -> bool:
     return dump(a) == dump(b)
 
 
-def written_state(execution: Optional[dict], packet_outcome: str = "") -> str:
-    """What an execution (its record) left on the platform: "verified" (VERIFIED_SUCCESS); "not_done"
-    (FAILED, STATE_CONFLICT or NOT_RUN, and no step of it that ran with --execute wrote: the platform
-    refused, nothing was sent, nothing ran); else "uncertain": it may be there (ACCEPTED_UNVERIFIED,
-    INDETERMINATE, UNKNOWN, PARTIAL, OBSERVED_DESIRED_STATE …, or a step that wrote before a later one
-    failed: a 渠道品 made, its binding refused).  No record at all is NOT_RUN only for a job that never
-    reached the Mac (``platform_not_run``)."""
-    execution = execution or {}
-    outcome = execution.get("outcome") or ("NOT_RUN" if packet_outcome == "platform_not_run" else "UNKNOWN")
-    if outcome == platforms.VERIFIED:
-        return "verified"
-    wrote = any(isinstance(step, dict) and step.get("execute") and step.get("outcome") not in NOT_WRITTEN
-                for step in execution.get("steps") or [])
-    return "not_done" if outcome in NOT_WRITTEN and not wrote else "uncertain"
+written_state = platforms.written_state
 
 
 def platform_state(packet: dict) -> str:

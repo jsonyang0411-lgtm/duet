@@ -527,10 +527,12 @@ def test_has_private_chat_is_never_a_group_this_account_or_wechats_own_chats(tmp
     listed = tmp_path / "data" / "private_chat_names.json"
     listed.parent.mkdir(exist_ok=True)
     listed.write_text(json.dumps({"gh_0123456789ab": "品牌公众号", "filehelper": "文件传输助手", ME_SENDER: OWN_NAME,
-                                  GROUP: GROUP_NAME}, ensure_ascii=False), encoding="utf-8")
+                                  GROUP: GROUP_NAME, "16888500000005059@openim": "企业微信的小美"},
+                                 ensure_ascii=False), encoding="utf-8")
     run = Run(tmp_path, db, groups=("*",)).start()
     assert run.backend._chat_names[GROUP] == GROUP_NAME                  # (a chat read, under its name)
-    for chat in (GROUP, ME, ME_SENDER, "gh_0123456789ab", "filehelper", "", None):
+    for chat in (GROUP, ME, ME_SENDER, "gh_0123456789ab", "filehelper", "", None,
+                 "16888500000005059@openim"):                           # (a 企业微信 contact: never a private chat)
         assert run.backend.has_private_chat(chat) is False
 
 

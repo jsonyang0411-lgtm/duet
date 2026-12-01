@@ -54,6 +54,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from ..wechat.new_friends import is_wecom
 from .boss_groups import IGNORED, LINKED, OFFER_SEC, PENDING, PICK_HOW
 
 logger = logging.getLogger(__name__)
@@ -79,8 +80,11 @@ def _key(name) -> str:
 
 def _nameless(wxid) -> str:
     """A member WeChat gives no name for, as the admin's chat lists it: never her whole wxid (integrated review
-    2026-11-10 B-L7), 「（没有名字）…<last 4>」 (the console's card has the rest)."""
+    2026-11-10 B-L7), 「（没有名字）…<last 4>」 (the console's card has the rest); a 企业微信 contact's by the last 4 of
+    its digits (``is_wecom``: its id ends in 「@openim」, which would say nothing)."""
     wxid = str(wxid or "").strip()
+    if is_wecom(wxid):
+        wxid = wxid.split("@")[0]
     return MEMBER_NO_NAME + (wxid if len(wxid) <= 4 else "…" + wxid[-4:])
 
 

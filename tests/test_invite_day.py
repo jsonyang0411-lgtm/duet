@@ -1577,3 +1577,205 @@ def test_a_search_whose_filters_changed_starts_again_from_page_1_and_its_own_pag
     fewer = [paged_queries(("q1", 2))[0], *changed[1:]]          # (only its --pages: the same search)
     paged_day(env, 2, paged_config(env, 12, queries=fewer))
     assert searches(env) == [("q1", "9", "2"), ("q2", "5", "4"), ("q3", "9", "4")]
+
+
+# ── find.named: the creators the operator names (2026-11-25) ─────────────────
+# Every 抖音号 below is made up.
+
+from test_creator_invite import TOOL, boss, lookups, status_calls  # noqa: E402
+
+NAMED_WHY = "运营点名要发（find.named）"
+
+EVERY_PICK_RULE = [
+    ({"flags": ["帽子占比 60%：可能自己做帽子，发之前看一眼她的橱窗"]}, None, {}),
+    ({"brand_top_share": None}, {"brandTop": [{"name": "牌甲", "ratio": 0.6}], "secondCategoryTop": [{"name": "帽子配饰", "ratio": 0.9}]}, {}),
+    ({"brand_top_share": 60.0, "category_goods": "美妆/服饰内衣"}, None, {}),
+    ({"category_goods": "珠宝文玩"}, None, {}),
+    ({"nickname": "某某女鞋馆"}, None, {}),
+    ({"level": 1}, None, {}),
+    ({"level": 2, "avg_price": 199.0}, None, {}),
+    ({"level": 2, "avg_price": 250.0, "sales30d": "25万~50万"}, None, {}),
+    ({"fans": 9999}, None, {}),
+    ({"fans": 20000, "sales30d": "无数据"}, None, {}),
+    ({"level": 4, "fans_crowd": "Z世代"}, None, {}),
+    ({"female_share": 79.9}, None, {}),
+    ({"avg_price": 149.0}, None, {}),
+    ({"source": "聚水潭", "avg_price": 250.0, "fans": 400000}, None, {}),
+    ({"source": "聚水潭", "avg_price": 200.0, "fans": 299999}, None, {}),
+    ({"brand_top": "某某牌", "brand_top_share": 95.0}, None, {}),
+    ({"nickname": "林知夏Summer", "brand_top": "林知夏", "brand_top_share": 45.0}, None, {"own_label_min": 40}),
+    ({"nickname": "某某服饰商贸"}, None, {}),
+    ({"brand_top": None, "brand_top_share": None}, None, {}),
+    ({"level": 2, "avg_price": 260.0, "sales30d": "50万~75万"}, None, {}),
+    ({"fans": 1500000}, None, {}), ({"level": 5}, None, {}), ({"avg_price": 600.0}, None, {}),
+]
+
+
+@pytest.mark.parametrize("over, portraits, picks", EVERY_PICK_RULE, ids=[
+    "own-hats", "one-brand-accessories", "one-brand-not-clothing", "no-clothing", "shoe-name", "lv1", "lv2-cheap", "lv2-small-sales",
+    "fans-under-10k", "fans-10-30k-no-sales", "crowd", "female", "price", "jst-price", "jst-fans", "b-one-brand", "a-own-label",
+    "c-company", "d-brand-unknown", "e-lv2", "f-late-fans", "f-late-lv5", "f-late-price"])
+def test_a_named_one_is_sent_whatever_pick_rule_would_keep_her_out_hold_her_or_send_her_last(over, portraits, picks):
+    c = pc("dy_name01", **over)
+    p = {"dy_name01": portraits} if portraits else {}
+    assert tool.decide(c, {**PICKS, **picks}, p) != ("send", "", ""), "the rule bites when she is not named"
+    assert tool.decide(c, {**PICKS, **picks}, p, named={"dy_name01"}) == ("send", "named", NAMED_WHY)
+
+
+def test_named_ones_go_first_in_the_days_order_and_the_ledger_and_drop_ids_still_hold():
+    old = plan_of("P20261118-1000-aaaa", pc("dy_o_lv4", level=4, avg_price=320.0), pc("Dy_Twin", nickname="旧清单里的她"),
+                  at=NOW - timedelta(days=1))
+    new = plan_of("P20261119-0930-bbbb", pc("dy_n_lv3"), pc("dy_boss_late", fans=1500000), pc("dy_boss_out", female_share=50.0),
+                  pc("dy_twin", nickname="点名的她"), pc("dy_boss_led"), pc("dy_boss_drop"), pc("dy_plain_late", fans=1500000))
+    named = frozenset(a.casefold() for a in ("dy_boss_late", "dy_boss_out", "DY_TWIN", "dy_boss_led", "dy_boss_drop"))
+    picked = tool.pick_day([old, new], {"DY_BOSS_LED"}, PICKS, {}, drop_ids={"DY_BOSS_DROP"}, named=named)
+    assert picked["order"] == ["Dy_Twin", "dy_boss_late", "dy_boss_out", "dy_o_lv4", "dy_n_lv3", "dy_plain_late"], \
+        "the named ones first (the earlier plan's row of one written twice), never last; then the others as before"
+    d = picked["decisions"]
+    assert "dy_twin" not in d and (d["Dy_Twin"]["plan_id"], d["Dy_Twin"]["rule"], d["Dy_Twin"]["named"]) == ("P20261118-1000-aaaa", "named", True)
+    assert (d["dy_boss_late"]["decision"], d["dy_boss_late"]["why"]) == ("send", NAMED_WHY) and d["dy_plain_late"]["decision"] == "late"
+    assert (d["dy_boss_led"]["decision"], d["dy_boss_led"]["rule"]) == ("out", "ledger"), "the ledger, in any case"
+    assert (d["dy_boss_drop"]["decision"], d["dy_boss_drop"]["rule"]) == ("out", "drop_ids"), "rules.drop_ids, in any case"
+    assert "named" not in d["dy_n_lv3"]
+    assert tool.pick_day([old, new], set(), PICKS, {}) == tool.pick_day([old, new], set(), PICKS, {}, named=frozenset()), "none named: as before"
+
+
+def named_day_config(env, named, top=None, **day):  # noqa: F811
+    return env.write_config(find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}],
+                                  "dy_queries": [SQUARE], "dy_lookup_max": 200, "named": list(named)},
+                            wait_between=[15, 15], plan_max_age_days=3, day={"count": 50, **day}, **(top or {}))
+
+
+def named_day_scenario(names, named, **over):
+    """``day_scenario`` (the 抖音 route) plus the named ones' look-ups: 70 % women (the picks want 80) and LV2 at 199 a
+    piece (the picks keep LV2 under 200 out), no brand list (the picks would hold her)."""
+    s = day_scenario(names, **over)
+    s["lookup"].update({named[0]: boss(named[0], 90000, sex="女性 70.00%"), named[1]: boss(named[1], 90000, level=2, avg=199.0)})
+    return s
+
+
+def test_the_day_sends_the_named_ones_first_whatever_the_picks_and_each_one_as_every_card(env):  # noqa: F811
+    names, named = ids(3), ["dy_boss_1", "dy_boss_2"]
+    env.scenario(named_day_scenario(names, named))
+    clock = Clock(DAY.replace(hour=10))
+    code, out = day_now(env, clock, config=named_day_config(env, named, send=True))
+    assert code == 0, out
+    assert executed(env) == named + names and out["stopped"] == "今天能发的都发了"
+    picks = day_state(env)["picks"]
+    for a in named:
+        assert (picks[a]["decision"], picks[a]["rule"], picks[a]["why"], picks[a]["named"]) == ("send", "named", NAMED_WHY, True), a
+    events = [(r.get("event"), r.get("aweme_id")) for r in tool.Ledger(env.tmp / "ledger").records()]
+    for a in named:
+        assert events.index(("attempt", a)) < events.index(("result", a)), "the attempt line before the send, as every card"
+    previews = [c["args"] for c in env.calls() if c["args"][:2] == ["buyin", "author-invite"] and "--execute" not in c["args"]]
+    assert previews[0][2] == "--aweme-id=dy_boss_1", "a preview first, bound to the execution, as every card"
+    # the next day: she got her card, so she is neither looked up nor read again
+    fresh(env)
+    clock.now = DAY.replace(hour=10) + timedelta(days=1)
+    code, out = day_now(env, clock, config=named_day_config(env, named, send=True))
+    assert code == 0 and not set(named) & set(lookups(env)) and not set(named) & {a for ids_ in status_calls(env) for a in ids_}
+
+
+@pytest.mark.parametrize("case", ["rolling", "daily-cap", "weekly", "hours", "stop-76", "stop-77"])
+def test_for_the_named_ones_the_caps_the_hours_and_the_stops_still_hold(env, case):  # noqa: F811
+    names, named = ids(2), ["dy_boss_1", "dy_boss_2"]
+    over = {"exits": {"dy_boss_1:preview": int(case[-2:])}} if case.startswith("stop") else {}
+    env.scenario(named_day_scenario(names, named, **over))
+    clock = Clock(DAY.replace(hour=20, minute=30) if case == "hours" else DAY.replace(hour=10))
+    if case == "weekly":
+        led = tool.Ledger(env.tmp / "ledger")
+        led.append({"event": "attempt", "attempt": "w1", "aweme_id": "dy_week01", "plan_id": "Pold", "at": "2026-11-17T09:00:00+08:00"})
+        led.append({"event": "result", "attempt": "w1", "aweme_id": "dy_week01", "sent": True, "at": "2026-11-17T09:00:01+08:00"})
+    day = {"rolling": {"rolling_cap": 1}}.get(case, {})
+    top = {"daily-cap": {"daily_cap": 1}, "weekly": {"weekly_cap": 1}}.get(case)
+    code, out = day_now(env, clock, config=named_day_config(env, named, top=top, send=True, **day))
+    sent = executed(env)
+    if case in ("rolling", "daily-cap"):
+        assert code == 0 and sent == ["dy_boss_1"] and out["stopped"] == "滚动 24 小时里已经 1 张（上限 1），到 20:00 腾不出位置", out
+    elif case == "weekly":
+        assert sent == [] and out["stopped"].startswith("我们自己的每周上限 1 到了") and day_state(env)["ended"]["kind"] == "stopped"
+    elif case == "hours":
+        assert code == 0 and sent == [] and out["stopped"].startswith("清单出来的时候已经过了今天的发卡时段")
+        assert not [c for c in env.calls() if c["args"][:2] == ["buyin", "author-invite"]]
+    else:
+        assert code == int(case[-2:]) and sent == [] and day_state(env)["ended"]["kind"] == "stopped", out
+
+
+def test_the_days_report_and_its_wechat_text_say_who_was_named_with_the_last_4_only(env, monkeypatch):  # noqa: F811
+    texts = told_texts(monkeypatch)
+    names, named = ids(2), ["dy_boss_1", "dy_boss_2", "dy_boss_led", "dy_boss_talk"]
+    led = tool.Ledger(env.tmp / "ledger")
+    led.append({"event": "attempt", "attempt": "l1", "aweme_id": "DY_BOSS_LED", "plan_id": "Pold", "at": "2026-11-10T10:00:00+08:00"})
+    env.scenario(named_day_scenario(names, named, status={"dy_boss_talk": 2}))
+    clock = Clock(DAY)
+    code, out = day_now(env, clock, "--relay-config", "x", config=named_day_config(env, named))
+    assert code == 0 and out["picks"]["send"] == 4, out
+    line = [l for l in report_md(env).splitlines() if l.startswith("- 运营点名")]
+    assert line == ["- 运营点名（find.named：清单和挑人的规则不看、排在最前、不占 --count；台账、rules.drop_ids、按钮、上限照旧）："
+                    "点名 4 位，进清单 2 位；没进的 2 位：…_led：台账里已经邀约过（或不知道上次发出去没有）；"
+                    "…talk：平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)（以后不再查她）"]
+    wechat = [l for l in texts[-1].splitlines() if l.startswith("· 点名")]
+    assert wechat == ["· 点名 4 位，进清单 2 位；没进：…_led：台账里已经邀约过（或不知道上次发出去没有）；…talk：平台状态不是「邀约带货」：继续沟通 · 待回复"], \
+        "each reason cut to 24 characters"
+    for a in named:
+        assert a.casefold() not in texts[-1].casefold() and a.casefold() not in line[0].casefold(), a
+    assert day_state(env)["plan"]["named"]["listed"] == 2
+    # more than six not listed: six named, the rest 「见日报」
+    many = [f"dy_gone{i:02d}" for i in range(8)]
+    env.scenario(day_scenario([], status={a: 2 for a in many}))
+    fresh(env)
+    clock.now = DAY + timedelta(days=1)
+    code, out = day_now(env, clock, "--relay-config", "x", config=named_day_config(env, many))
+    wechat = [l for l in texts[-1].splitlines() if l.startswith("· 点名")][0]
+    assert wechat.startswith("· 点名 8 位，进清单 0 位；没进：…ne00：") and wechat.endswith("；另 2 位见日报") and wechat.count("…ne") == 6
+
+
+def test_a_rate_limited_search_on_a_sending_day_with_named_ones_sends_them_and_waits_for_no_retry(env, monkeypatch):  # noqa: F811
+    texts = told_texts(monkeypatch)
+    names, named = ids(3), ["dy_boss_1", "dy_boss_2"]
+    s = walled(names)
+    s["lookup"].update({a: boss(a, 90000) for a in named})
+    env.scenario(s)
+    clock = Clock(TEN)
+    code, out = day_now(env, clock, "--relay-config", "x", config=named_day_config(env, named, send=True, rate_limit_retry_min=30))
+    assert code == 0 and executed(env) == named, out
+    state = day_state(env)
+    assert "rate_retry" not in state and state["ended"]["kind"] == "done"
+    assert "抖音达人广场第 1 组搜索被限流" in report_md(env)
+    assert "· 点名 2 位，进清单 2 位（抖音达人广场的搜索被限流：这份清单只有点名的和已经读到的人）" in texts[-1].splitlines()
+    # find.dy_page_budget on: the first search rate-limited, the named ones make the list, no search page moves on
+    env2, named = env.tmp / "home2", ["dy_boss_3", "dy_boss_4"]          # (the first two got their cards above)
+    s = paged_scenario(square_walls={"1": [76, DY_RATE]})
+    s["lookup"].update({a: boss(a, 90000) for a in named})
+    env.scenario(s)
+    fresh(env)
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}], "dy_queries": PAGED,
+                                 "dy_lookup_max": 200, "dy_page_budget": 10, "named": named},
+                           wait_between=[15, 15], plan_max_age_days=3, day={"count": 50}, home=str(env2))
+    code, out = day_now(env, Clock(TEN), config=cfg)
+    assert code == 0 and out["plan_id"], out
+    plan = json.loads((env2 / "plans" / f"plan-{out['plan_id']}.json").read_text(encoding="utf-8"))
+    assert [c["aweme_id"] for c in plan["creators"]] == named and plan["douyin"]["pages"]["stopped"]["group"] == 1
+    cursor = json.loads((env2 / "day" / tool.DY_CURSOR_FILE).read_text(encoding="utf-8"))
+    assert set(cursor["next"].values()) == {1} and cursor["turn"] == tool.dy_key(PAGED[0]["args"]), "the same pages next time"
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python")
+def test_named_ones_run_on_the_macs_python_3_9(env):  # noqa: F811
+    names, named = ids(2), ["dy_boss_1", "dy_boss_2", "dy_boss_talk"]
+    env.scenario(named_day_scenario(names, named, status={"dy_boss_talk": 2}))
+    cfg = named_day_config(env, named, send=True)
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "plan", "--config", cfg, "--count", "1", "--out-dir", str(env.tmp / "p39"),
+                           "--ledger-dir", str(env.tmp / "l39")], capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    assert [c["aweme_id"] for c in plan["creators"]] == ["dy_boss_1", "dy_boss_2", names[0]] and out["named"] == {"asked": 3, "listed": 2}
+    assert "点名 3 位，进清单 2 位" in Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert set(json.loads((env.tmp / "l39" / "named-final.json").read_text(encoding="utf-8"))["creators"]) == {"dy_boss_talk"}
+    env.log.unlink()
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", cfg, "--no-send", "--ledger-dir", str(env.tmp / "ledger")],
+                          capture_output=True, text=True, timeout=120, env={**os.environ})
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["picks"]["send"] == 4 and not executed(env) and "点名 3 位，进清单 2 位" in Path(out["report"]).read_text(encoding="utf-8")

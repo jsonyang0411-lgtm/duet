@@ -14,8 +14,9 @@ script that reads the WeChat window).
   JOB_SEC (``budget``).  It never raises.  Without the Windows recognizer (the Mac, the tests) it reads nothing unless
   a reader is given (``ocr``: the tests inject one).  The same picture (the sha256 of the file) is not read twice
   within CACHE_SEC.  Its log lines say sizes, counts and seconds, never a word of a picture.
-- ``record_notes``: the lines said after a forwarded 聊天记录's line about its pictures (RECORD_READ / RECORD_ABSENT),
-  at most RECORD_PICTURES of them, RECORD_NOTES_CHARS in all.
+- ``record_notes``: the lines said after a forwarded 聊天记录's line about its pictures (RECORD_READ / RECORD_ABSENT /
+  RECORD_UNPROVEN: 2026-11-26, files are here but none proven to be it; ``absence`` reads which from the backend's
+  answer), at most RECORD_PICTURES of them, RECORD_NOTES_CHARS in all.
 
 src/prm/service.py masks the words like hers (her numbers as her 〈手机N〉 tokens, a labelled 微信号 masked, the bosses'
 names hidden where her words are) before they go anywhere, and puts them in the job: 「[图片]（图里的字：…）」 after her
@@ -65,6 +66,9 @@ RECORD_NOTES_CHARS = 800         # what a record's notes add, at most (line brea
 RECORD_NOTE_HEAD = "（聊天记录里第 "                            # every note of a record starts so (``notes_room``)
 RECORD_READ = RECORD_NOTE_HEAD + "{n} 条的图，" + MARK + "{text}）"
 RECORD_ABSENT = RECORD_NOTE_HEAD + "{n} 条的图这台电脑上还没有，读不了）"
+# 2026-11-26: files that may be it are on this PC, none proven to be it (src/wechat/record_pictures.py ``unproven``)
+RECORD_UNPROVEN = RECORD_NOTE_HEAD + "{n} 条的图这台电脑上有文件，可是认不准是哪个，读不了）"
+UNPROVEN = "unproven"            # ``record_notes``' ``find``: its ``absent`` for such a picture (``absence``)
 RECORD_MIN_WORDS = 10            # less room left than this for a picture's words: no more notes
 PICTURE = "[图片]"                # a picture item's words in a record (src/wechat/chat_record.py ``_item_words``)
 PICTURE_NAME = "图片-"            # the relay's name of a picture file (src/relay/attachments.py ``resolve``; never the
@@ -303,6 +307,18 @@ class PictureText:
         return Result(text, how, took, "", box.get("size"))
 
 
+def absence(path, diag):
+    """``record_notes``' ``find``'s second value from the backend's ``record_picture`` answer ``(path, diag)``: False
+    when a file was found or the record has no such picture (no ``diag``); UNPROVEN when files that may be it are on
+    this PC and none is proven (the diag's ``unproven``; a file proven but unreadable, ``found``, is not that); else
+    True (not on this PC)."""
+    if path or diag is None:
+        return False
+    if isinstance(diag, dict) and diag.get("unproven") is True and not diag.get("found"):
+        return UNPROVEN
+    return True
+
+
 def record_places(items: list) -> list:
     """The places of a forwarded 聊天记录's pictures that are looked at (``record_notes``, and PRM_RECORD_PICTURES'
     files: src/prm/record_files.py): each picture item's number in ``items`` (1, 2 …, as the record's line lists them
@@ -314,12 +330,14 @@ def record_places(items: list) -> list:
 def record_notes(items: list, find: Callable, read: Callable, mask: Callable) -> list:
     """The notes said after a forwarded 聊天记录's line about its pictures, each a line of its own: RECORD_READ for a
     picture whose words were read, RECORD_ABSENT for one whose file this PC does not have yet (WeChat downloads a
-    record's pictures only when someone opens them), nothing for one read with no words in it.  ``items``: the
+    record's pictures only when someone opens them), RECORD_UNPROVEN for one of which files are here but none proven to
+    be it (WeChat stored it at another size), nothing for one read with no words in it.  ``items``: the
     record's (src/wechat/chat_record.py ``parse``: one per message in it, in order, a picture's words PICTURE: its
     number is its place there, as the record's line lists them, and the backend's ``pic``); the first RECORD_PICTURES
     pictures are looked at.  ``find(place)``: ``(path, absent)`` (a file proven to be it; or none, ``absent`` True when
-    the record has that picture but its file is not here); ``read(path)``: its words; ``mask(text)``: masked as her
-    words are.  At most RECORD_NOTES_CHARS together (line breaks counted): a picture's words cut to fit (``cut``)."""
+    the record has that picture but its file is not here, UNPROVEN when files that may be it are: ``absence``);
+    ``read(path)``: its words; ``mask(text)``: masked as her words are.  At most RECORD_NOTES_CHARS together (line
+    breaks counted): a picture's words cut to fit (``cut``)."""
     places = record_places(items)
     notes: list = []
     left = RECORD_NOTES_CHARS
@@ -334,7 +352,7 @@ def record_notes(items: list, find: Callable, read: Callable, mask: Callable) ->
                 continue
             note = RECORD_READ.format(n=place, text=cut(mask(words), room))
         elif absent:
-            note = RECORD_ABSENT.format(n=place)
+            note = (RECORD_UNPROVEN if absent == UNPROVEN else RECORD_ABSENT).format(n=place)
             if len(note) + 1 > left:
                 break
         else:

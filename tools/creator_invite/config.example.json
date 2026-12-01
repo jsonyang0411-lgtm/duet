@@ -19,6 +19,7 @@
   ],
   "min_stock": 0,
   "_说明_dy_page_budget": "find.dy_page_budget：day 出的一份清单里抖音达人广场那几组搜索（find.dy_queries）一共最多读几页，每组接着上次读到的页往下读（<home>/day/dy-cursor.json；要抖音命令行有 authors-square --page-from）；0 = 关，每组照写的 --pages 从第 1 页读；要用就写 1 到 200",
+  "_说明_named": "find.named：运营点名要发的抖音号（老板给的达人，最多 50 个，重复的、只差大小写的算一个）。每份清单在搜索之前按抖音号查她们（先查百应按钮、再 jst lookup），清单和挑人的规则都不看、排在最前、不占 --count，day 最先发；台账（发过卡的不再发）、rules.drop_ids、她的按钮、24 小时和每周上限、发卡时段、76 / 77 / 79 照旧。按钮不是「邀约带货」、已经在聚水潭我的达人里的记进台账目录的 named-final.json、以后不再查",
   "find": {
     "goods_category": "1000003461",
     "price_min": 150,
@@ -27,7 +28,8 @@
       {"fans_min": 5000, "fans_max": 200000, "pages": 2},
       {"fans_min": 200000, "pages": 1}
     ],
-    "dy_page_budget": 0
+    "dy_page_budget": 0,
+    "named": []
   },
   "rules": {
     "small_fans_min": 5000,

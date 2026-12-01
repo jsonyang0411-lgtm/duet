@@ -25,12 +25,22 @@ answered in one short line, 「<她>：<what happened>」 or the refusal the act
   「备注 <达人> 清空」 clears it; 「备注 <达人> 撤销」 puts back the note this command replaced last (in memory,
   UNDO_SEC, once); 「备注 <达人>」 shows it;
 - 「接管 <达人>」 / 「副驾驶 <达人>」 (or 「恢复副驾驶 <达人>」): ``mode`` human (PRM_TAKEOVER_MIN, the console's 人工接管) /
-  copilot (its 恢复副驾驶; already copilot: nothing done);
+  copilot (its 恢复副驾驶; already copilot: nothing done; PRM_TAKEOVER_TELL on and her lines of the takeover unanswered:
+  they are drafted at once, the answer says so in one more clause, TAKEOVER_LINES_TEXT);
 - 「合作单 <达人>」: read only: the stage and the mode, the waybill and her latest sample order, where her drafts go and
   where what the bot starts itself goes and why (the sends' own decision, ``PrmService._reaching``: PRM_REACH_LAST_SPOKE
   may send it to the group where her side last spoke), a group of hers the scan linked that nobody confirmed (how to:
   「确认接群 <群名>」), what of hers waits in 「待审批」 or is being written, whether a 起草备注 is set;
-- 「指令」: these commands (the admin's 「帮助」 names them in one line, ``HELP_LINE``).
+- 「建链接 <达人> [编码 / 货盘序号 …] [【前缀】] [抖音|小红书]」 (2026-12-01, src/prm/link_cmd.py): a run of its own, product
+  by product her 专属佣金 and then its 专属链接 (抖音), or her 口令 plan (小红书), each step one draft job of the system lane
+  (the worker previews it, nothing is written before 「执行 N」); the products and the prefix: typed after her name, else
+  her 起草备注's (read conservatively: asked when not plain), else her newest sample order the bot knows; a run or
+  something of hers under way: nothing new, the answer says where it is;
+- 「不用提醒 <达人>」 (2026-11-25; only while PRM_OWED_TELL is on too, src/prm/owed_tell.py: else it is no command and
+  goes where it went before): the rounds of 说了「稍等」以后没下文时提醒 open for her deal are settled
+  (``OwedTell.dismiss``), nothing else is changed or sent;
+- 「指令」: these commands (the admin's 「帮助」 names them in one line, ``HELP_LINE``; 「不用提醒」 is listed only while
+  PRM_OWED_TELL is on, ``OWED_HELP``).
 
 Nothing here sends anything to a creator by itself: each command only makes what the console's button makes (a draft
 job, a note, a stage or a mode change), and a draft it brings waits or goes by the same rules as one clicked in the
@@ -90,6 +100,7 @@ from ..relay.service import MAX_AGE_SEC
 from . import contact, deals, platforms
 from .result import MESSAGE_KINDS
 from .store import COPILOT, HUMAN, MODES, PENDING, SHIPMENT_STATES, STAGES
+from .link_cmd import readings as link_readings
 from .wechat_review import admin_problem
 
 logger = logging.getLogger(__name__)
@@ -111,8 +122,11 @@ ECHO_CHARS = 30                      # what the admin typed, as an answer repeat
 HANDCARDS, HUOPAN, OPENING, SIGN, NOTE, TAKEOVER, BACK, STATUS = (
     "handcards", "huopan", "opening", "sign", "note", "takeover", "copilot", "status")
 SITE_LINK = "site_link"              # 「选款链接」: the deal action of src/prm/sample_site.py (its LINK)
+OWED_DONE = "owed_done"              # 「不用提醒」: 说了「稍等」以后没下文时提醒's rounds settled (PRM_OWED_TELL on only)
+LINKS = "links"                      # 「建链接」: her 专属佣金 / 专属链接 or 口令 step (src/prm/link_cmd.py)
 VERBS = {"做手卡": HANDCARDS, "补发货盘": HUOPAN, "写开场白": OPENING, "签收": SIGN, "备注": NOTE, "接管": TAKEOVER,
-         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK}
+         "副驾驶": BACK, "恢复副驾驶": BACK, "合作单": STATUS, "选款链接": SITE_LINK, "不用提醒": OWED_DONE,
+         "建链接": LINKS}
 HELP_WORDS = ("指令",)
 CLEAR_WORDS = ("清空",)
 UNDO_WORDS = ("撤销",)
@@ -143,6 +157,8 @@ HELP_TEXT = (
     "补发货盘 名字 — 写一份补发货盘的草稿，进「待审批」等你看\n"
     "选款链接 名字 — 给她建一个选款网站的链接，带链接的那句话进「待审批」等你看（要先打开选款网站）\n"
     "写开场白 名字 — 写一份开场白，进「待审批」等你看\n"
+    "建链接 名字 [编码…] [【前缀】] — 抖音：开专属佣金、建专属链接，一款一款来；小红书：建口令计划。款和前缀照你写的，"
+    "没写照起草备注，都没写按她最近的寄样单；每一步预览好了等你回「执行」才建\n"
     "签收 名字 — 合作单标「已签收」（和控制台「更新物流 → 已签收」一样）\n"
     "备注 名字 文字 — 换掉她的起草备注（「备注 名字 清空」清掉，「备注 名字 撤销」放回刚才换掉的，「备注 名字」看现在的）\n"
     "接管 名字 / 副驾驶 名字 — 人工接管 / 恢复副驾驶\n"
@@ -150,10 +166,15 @@ HELP_TEXT = (
     "接群、确认接群、不接群这些群的指令和别的管理命令：发「帮助」看\n"
     "要交给 Claude 的话前面加 cc"
 )
+# 「指令」's line for 「不用提醒」, after 「合作单 名字」's, only while PRM_OWED_TELL is on (``DealCommands._help``)
+OWED_HELP = "不用提醒 名字 — 她「在等我们的下文」的提醒这一轮不再说（她那边什么都不发）\n"
+OWED_DONE_TEXT = "不再提醒她在等下文的事了（{count} 件）：她那边什么都没发"
+OWED_NONE_TEXT = "现在没有她在等下文的提醒"
 # One line for the admin's 「帮助」 (src/admin.py ``help_text``: among its commands) while the switch is on, and the
 # relay's help (src/bot.py; CLAUDE_RELAY_ONLY), whose lines are written without the indent (merge 2026-11-11)
-HELP_LINE = "\n  做手卡 / 补发货盘 / 选款链接 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 + 名字   合作单指令（发「指令」看用法）"
-RELAY_LINE = "\n做手卡 / 补发货盘 / 选款链接 / 写开场白 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 名字（合作单指令：发「指令」看用法）"
+HELP_LINE = ("\n  做手卡 / 补发货盘 / 选款链接 / 写开场白 / 建链接 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 + 名字   合作单指令"
+             "（发「指令」看用法）")
+RELAY_LINE = "\n做手卡 / 补发货盘 / 选款链接 / 写开场白 / 建链接 / 签收 / 备注 / 接管 / 副驾驶 / 合作单 名字（合作单指令：发「指令」看用法）"
 VOICE_TEXT = "合作单指令要打字发（语音不算，免得听错）：比如「{example}」"
 QUOTE_TEXT = "引用的消息不算合作单指令：不引用，直接打字发「{example}」"
 OTHER_TEXT = "只认打字发的合作单指令：比如「{example}」"
@@ -167,6 +188,9 @@ NO_UNDO_TEXT = f"没有能撤销的起草备注（只能撤销 {UNDO_SEC // 3600
 # 「备注 名字 <words that ask or hesitate>」 (the blank form): nothing written; {name} the name as typed (masked)
 QUESTION_TEXT = "这句像是在问话，没改备注：要写成备注请用冒号「备注 {name}：…」"
 QUESTION_CC = "；要问 Claude 请在前面加 cc"
+# 「副驾驶 名字」 while her lines of the takeover were unanswered (PRM_TAKEOVER_TELL on, PrmService._switched_back): the
+# answer's last clause, only when a job was made (else the answer is as before)
+TAKEOVER_LINES_TEXT = "；她接管期间说的 {count} 句这就起草"
 
 
 @dataclass(frozen=True)
@@ -183,6 +207,7 @@ class Typed:
     word: str = ""                   # the word as typed (「恢复副驾驶」, 「副驾驶」 …): what the answers repeat
     readings: tuple = ()
     asking: bool = False
+    refs: tuple = ()                 # 建链接: the codes / 货盘 numbers / platform word typed after her name
 
 
 @dataclass
@@ -285,6 +310,12 @@ def parse(text) -> Optional[Typed]:
     m = _VERB.fullmatch(bare)
     if m is None or VERBS[m.group(1)] == NOTE:
         return None
+    if VERBS[m.group(1)] == LINKS:
+        # (建链接: the words after her name that are codes are her products: every reading, the longest name first;
+        # ``DealCommands._links_reading`` takes the longest that matches a creator, else the name without them)
+        read = link_readings(m.group(2))
+        name, refs = read[-1]
+        return Typed(LINKS, name, None, more, m.group(1), read, refs=refs)
     return Typed(VERBS[m.group(1)], m.group(2).strip(), None, more, m.group(1))
 
 
@@ -375,6 +406,8 @@ class DealCommands:
         typed = parse(content)
         if typed is not None and typed.verb == NOTE and typed.asking and not self._note_named(typed):
             typed = None                               # (a question naming nobody: no command, it goes on)
+        if typed is not None and typed.verb == OWED_DONE and not self._owed_on():
+            typed = None                               # (「不用提醒」 is a command only while PRM_OWED_TELL is on)
         if typed is None:
             match = _CHOICE.fullmatch(_ended(content.strip()) or "") if "\n" not in content.strip() else None
             asked = self._asked
@@ -393,6 +426,17 @@ class DealCommands:
             return lambda: self._refusal(how, example)
         return run
 
+    def _owed_on(self) -> bool:
+        """Is 说了「稍等」以后没下文时提醒 on (PRM_OWED_TELL, ``OwedTell.on``)?  「不用提醒」 is a command only then."""
+        return bool(getattr(getattr(self._service, "owed_tell", None), "on", False))
+
+    def _help(self) -> str:
+        """「指令」's answer: HELP_TEXT, with OWED_HELP after 「合作单 名字」's line while PRM_OWED_TELL is on."""
+        if not self._owed_on():
+            return HELP_TEXT
+        head, sep, rest = HELP_TEXT.partition("\n接群")
+        return head + "\n" + OWED_HELP.rstrip("\n") + sep + rest
+
     def _how(self, msg: Optional[dict]) -> Optional[str]:
         """What kind of message of the admin's ``msg`` is (``message_how``)."""
         return message_how(msg, self._admin, self._service.store)
@@ -410,7 +454,8 @@ class DealCommands:
         """The command as an answer repeats it: the word and the name (masked), never a note's words."""
         if typed.verb == "help":
             return typed.word
-        return f"{typed.word} {_echo(typed.name)}" + (" …" if typed.verb == NOTE and typed.text is not None else "")
+        return f"{typed.word} {_echo(typed.name)}" + (" …" if (typed.verb == NOTE and typed.text is not None)
+                                                      or (typed.verb == LINKS and typed.refs) else "")
 
     @staticmethod
     def _refusal(how: str, example: str) -> str:
@@ -435,10 +480,12 @@ class DealCommands:
         if typed.more:
             return MORE_TEXT
         if typed.verb == "help":
-            return HELP_TEXT
+            return self._help()
         if self._asked is not None and not self._asked["done"]:
             self._asked["closed"] = True
         found = None
+        if typed.verb == LINKS:
+            typed = self._links_reading(typed)
         if typed.verb == NOTE:
             typed, found, by_colon = self._note_reading(typed)
             if found is not None and found.live and typed.asking and not by_colon and typed.text is not None:
@@ -496,6 +543,17 @@ class DealCommands:
         name, words, found, by_colon = best
         return replace(typed, name=name, text=words), found, by_colon
 
+    def _links_reading(self, typed: Typed) -> Typed:
+        """建链接: the reading whose name is a creator's (``link_cmd.readings``: the longest name first): her whole name,
+        else a piece of a live one, else a stopped creator's or a cleaned deal's whole name (refused so); none: the name
+        without the codes (``parse``'s)."""
+        names = [(name, refs) for name, refs in typed.readings if NAME_MIN <= len(_key(name)) <= NAME_MAX]
+        for test in (lambda f: f.whole, lambda f: f.live, lambda f: f.dead_whole):
+            for name, refs in names:
+                if test(self._find(name)):
+                    return replace(typed, name=name, refs=tuple(refs))
+        return typed
+
     def _dead(self, typed: Typed, rows: list) -> str:
         """The name matches only a stopped creator or a cleaned deal: said so, the console's."""
         asked = _echo(typed.name)
@@ -545,7 +603,8 @@ class DealCommands:
         if typed.verb == NOTE and typed.text is None:
             return "看备注"
         return {HANDCARDS: "做手卡", HUOPAN: "补发货盘", OPENING: "写开场白", SIGN: "标签收", NOTE: "改备注",
-                TAKEOVER: "人工接管", BACK: "恢复副驾驶", STATUS: "看合作单", SITE_LINK: "发选款链接"}.get(typed.verb, "")
+                TAKEOVER: "人工接管", BACK: "恢复副驾驶", STATUS: "看合作单", SITE_LINK: "发选款链接",
+                LINKS: "建链接"}.get(typed.verb, "")
 
     def _choose(self, number: int) -> str:
         """「选 N」: the open list's N-th deal, the command run once."""
@@ -601,6 +660,18 @@ class DealCommands:
                 found.keys.setdefault(k, (party, deal))
         return found
 
+    def finds(self, name: str, party_id) -> bool:
+        """Would a command typed with ``name`` reach this creator (人工接管期间她说话时提醒管理员 offers 「副驾驶 <name>」 only
+        then, src/prm/takeover_tell.py)?  The switch on, NAME_MIN to NAME_MAX characters, and her live deal among the ones
+        it matches as ``_run`` takes them: her whole 称呼, or a piece of it with no stopped creator's whole name in the way
+        (listed, 「选 N」).  A name shown masked (a number in it) finds nobody: False."""
+        if not self.on or not NAME_MIN <= len(_key(name)) <= NAME_MAX:
+            return False
+        found = self._find(name)
+        if found.whole:
+            return any(int(p["id"]) == int(party_id) for p, _ in found.whole)
+        return not found.dead_whole and any(int(p["id"]) == int(party_id) for p, _ in found.piece)
+
     def _shown(self, party: dict, deal: dict) -> str:
         """Her 称呼 as the admin's chat shows it (``WechatReview._name_of``: her platform ids by their last characters,
         numbers masked, one line, 20 characters at most)."""
@@ -617,7 +688,7 @@ class DealCommands:
         who = self._shown(party, deal)
         handler = {HANDCARDS: self._handcards, HUOPAN: self._huopan, OPENING: self._opening, SIGN: self._sign,
                    NOTE: self._note, TAKEOVER: self._takeover, BACK: self._back, STATUS: self._status,
-                   SITE_LINK: self._site_link}[typed.verb]
+                   SITE_LINK: self._site_link, OWED_DONE: self._owed_done, LINKS: self._links}[typed.verb]
         answer = handler(typed, party, deal)
         if typed.verb == STATUS:
             logger.info("PRM: 合作单指令 status: deal %d shown in WeChat", deal["id"])
@@ -671,6 +742,21 @@ class DealCommands:
         if not out.get("ok"):
             return self._refused(party, deal, out, "派写开场白")
         return "已派写开场白的任务，写好会进「待审批」，要你看过才发"
+
+    def _links(self, typed: Typed, party: dict, deal: dict) -> str:
+        """「建链接」: her 专属佣金 / 专属链接 (抖音) or 口令 (小红书) step, as the chain asks for one (``LinkCommand.ask``,
+        src/prm/link_cmd.py); nothing is written to a platform before 「执行 N」.  One line: what is prepared and from
+        which products, or why nothing was (something of hers under way: its draft's number)."""
+        out = self._service.link_cmd.ask(deal["id"], list(typed.refs), actor=ACTOR)
+        logger.info("PRM: 合作单指令 建链接: deal %d: %s", deal["id"], out.get("code") or "")
+        return self._hide(party, deal, str(out.get("text") or ERROR_TEXT))
+
+    def _owed_done(self, typed: Typed, party: dict, deal: dict) -> str:
+        """「不用提醒」: 说了「稍等」以后没下文时提醒's rounds of her deal settled (``OwedTell.dismiss``); nothing else is
+        changed, nothing sent to her."""
+        count = self._service.owed_tell.dismiss(deal["id"])
+        logger.info("PRM: 合作单指令 不用提醒: deal %d: %d round(s) settled", deal["id"], count)
+        return OWED_DONE_TEXT.format(count=count) if count else OWED_NONE_TEXT
 
     def _has_samples(self, deal: dict) -> bool:
         """A sample order of her deal: one the 聚水潭 sync keeps, or a verified one the bot made (``sample_items``)."""
@@ -769,7 +855,11 @@ class DealCommands:
         out = self._action("mode", {"deal_id": deal["id"], "mode": COPILOT})
         if not out.get("ok"):
             return self._refused(party, deal, out, "恢复副驾驶")
-        return "恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿"
+        said = "恢复副驾驶了：她的消息照常起草，接管期间双方说的话会带进下一份草稿"
+        lines = out.get("takeover_lines")             # (人工接管期间她说话时提醒管理员: her unanswered lines, drafted now)
+        if isinstance(lines, int) and not isinstance(lines, bool) and lines > 0:
+            said += TAKEOVER_LINES_TEXT.format(count=lines)
+        return said
 
     def _status(self, typed: Typed, party: dict, deal: dict) -> str:
         """「合作单」: read only (nothing changes, nothing recorded).  Drafts by their numbers as the review's notices
@@ -790,9 +880,12 @@ class DealCommands:
                           + (f"（共 {len(ships)} 个运单号）" if len(ships) > 1 else ""))
         orders = store.sample_orders(deal_id=deal["id"])
         if orders:
-            row = orders[-1]
-            state = platforms.SAMPLE_STATES.get(str(row.get("status") or ""), "") or "还没同步到"
-            sample.append(f"寄样单 {_tail(row['order_no'])} {state}")
+            from .service import sample_out                   # (the service imports this module)
+            shown = sample_out(orders[-1]) or {}
+            state = shown.get("status_label") or "还没同步到"   # (2026-11-28: 已出单号、还没发出 with the label's tail)
+            if shown.get("label"):
+                state += f"（{shown.get('carrier') or '快递'} {_tail(shown.get('waybill'))}）"
+            sample.append(f"寄样单 {_tail(orders[-1]['order_no'])} {state}")
         if sample:
             lines.append("寄样：" + "；".join(sample))
         lines.append("回复：" + self._where(party, deal))

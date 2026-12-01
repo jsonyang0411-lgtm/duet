@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react'
 import { ArrowClockwise, PaperPlaneRight, PencilSimple, X, Paperclip, WarningCircle, Eye, EyeSlash, Flag, Lightning, CheckCircle, Copy, ChatsCircle, Robot, HandPalm, UsersThree, DeviceMobile } from '@phosphor-icons/react'
 import { useToast } from '../store/toast'
 import { fmtClock } from '../lib/relay'
-import { usePrm, PACKET_STATES, decide, revealNumbers, setupProblems, buyinNotes, buyinFriendAddLine, fmtSize, VERDICT_TAGS, outcomeTag, executePlatform, repreview, ackPlatform, dealAction, nightStatus, copyBuyin, buyinSent, setAutoMode, replyPartCount, inGroup, bossGroupNotes, handSampleSeen, handSampleLine, wechatReviewNote, photoConfirm, photoUnconfirm } from '../lib/prm'
+import { usePrm, PACKET_STATES, decide, revealNumbers, setupProblems, buyinNotes, buyinFriendAddLine, fmtSize, VERDICT_TAGS, outcomeTag, executePlatform, repreview, versionChanged, ackPlatform, dealAction, nightStatus, copyBuyin, buyinSent, setAutoMode, replyPartCount, inGroup, bossGroupNotes, handSampleSeen, handSampleLine, wechatReviewNote, photoConfirm, photoUnconfirm } from '../lib/prm'
 import { PageHead, Card, Note, Banner, Empty, Confirm, TextArea } from './ui'
 import { FriendAddList } from './FriendAddCard'
 
@@ -203,6 +203,14 @@ function wechatTitle(p) {
   if (p.platform && !p.wechat_execute) return `${at}：这一份微信里不能执行（在微信里只能回 2 不发），要在这里「批准并执行」`
   return `${at}：在微信里${p.platform ? '引用通知回「执行」/ 2' : '回 1 / 2 / 改'} 也行，和这里点是同一个决定`
 }
+
+// A sample order whose reply is empty, with no file (2026-11-28, the user: 「批准并执行」 with no words makes the order
+// and sends her nothing): its card and the execute dialog say nothing goes to her. ``text``: the words it runs with
+// (undefined: the draft's own, as approved when it has run: ``final_text``).
+const EMPTY_REPLY = '（回复是空的：执行成功以后什么都不发给她）'
+// (white space and invisible marks only: nothing, as the server's ``platforms.blank_reply`` says, 2026-12-01)
+const saysNothing = (p, text) => p.platform?.name === 'jst.sample_order' && !p.attachments?.length
+  && !String((text === undefined ? (p.final_text ?? p.text) : text) || '').replace(/[\s\u200b-\u200f\u2060-\u2064\ufeff]+/g, '')
 
 /** A draft the 下班时段 window (or 自动模式 by day: ``auto_mode``) sent by itself. */
 function NightTag({ p }) {
@@ -489,15 +497,19 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
   const [executing, setExecuting] = useState(null)   // the text to execute with (null = no dialog)
   const [sending, setSending] = useState(null)       // 老板拉的群: the send that asks first ({action, text}; null = no dialog)
   const [textOnly, setTextOnly] = useState(null)     // 直播手卡 out of date: the edited words that go without the cards
+  const [seen, setSeen] = useState(null)            // the content (``version``) the open edit box / dialog was for
   const pf = p.platform
   const group = inGroup(p)                           // it goes out in the boss's group, where he sees it
   const waiting = p.status !== 'pending'
+  const look = () => setSeen(p.version)              // (2026-12-01: what the admin is looking at when a box opens)
   const act = async (action, body) => {
     setBusy(true)
+    // a decision on the content says which content it was for: the one an open box was opened on, else the card's now
+    const version = ['send', 'edit', 'execute'].includes(action) ? (seen ?? p.version) : undefined
     try {
-      if (action === 'execute') await executePlatform(p.id, body)
+      if (action === 'execute') await executePlatform(p.id, body, version)
       else if (action === 'repreview') await repreview(p.id)
-      else await decide(p.id, action, body)
+      else await decide(p.id, action, body, version)
       toast.ok({ drop: '这条不发了', execute: '已批准，Mac 正在平台上执行', repreview: '已请 Mac 重新预览',
         redraft: '在重新起草：写好的新草稿会换掉这一份' }[action]
         || (group ? '已确认，正在发到群里' : '已确认，正在发送'))
@@ -506,11 +518,26 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
       setExecuting(null)
       setSending(null)
       setTextOnly(null)
+      setSeen(null)
       onDone()
-    } catch (e) { toast.err(e.message) } finally { setBusy(false) }
+    } catch (e) {
+      toast.err(e.message)
+      if (versionChanged(e)) {                       // (its content changed meanwhile: nothing of the old one stays open)
+        setEditing(false)
+        setExecuting(null)
+        setSending(null)
+        setTextOnly(null)
+        setSeen(null)
+        onDone()
+      }
+    } finally { setBusy(false) }
   }
   // 发送 / 确认发送: a draft for the boss's group asks first; any other draft goes at once, as it always did.
-  const send = (action, body) => (group ? setSending({ action, text: body }) : act(action, body))
+  const send = (action, body) => {
+    if (!group) return act(action, body)
+    if (seen === null) look()
+    return setSending({ action, text: body })
+  }
   const [label, kind] = PACKET_STATES[p.status] || [p.status, 'pend']
   const slots = Object.entries(p.slots || {})
   const parts = replyPartCount(editing ? text : p.text, replyParts)   // PRM_REPLY_PARTS: a blank line starts the next message
@@ -552,7 +579,7 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
         {kept != null && !editing && <div className="f-hint prm-kept-edit">上次「改了再执行」没排进 Mac 的任务队列，改过的回复还留着：点「改了再执行」接着用；直接点「批准并执行」发的是下面的原稿</div>}
         {editing
           ? <TextArea value={text} onChange={setText} rows={5} aria-label="修改要发的内容" />
-          : <div className="prm-text" style={{ whiteSpace: 'pre-wrap' }}>{p.text || <span className="dim">（只发附件，没有文字）</span>}</div>}
+          : <div className="prm-text" style={{ whiteSpace: 'pre-wrap' }}>{p.text || <span className="dim">{saysNothing(p, p.text) ? EMPTY_REPLY : '（只发附件，没有文字）'}</span>}</div>}
         {replyParts > 1 && (editing || parts > 1) && (
           <div className="f-hint prm-parts">{parts > 1 ? `会分 ${parts} 条发` : '整段一条发'}（空一行就是分开发，最多 {replyParts} 条）</div>
         )}
@@ -565,7 +592,7 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
         )}
         {p.handcards && <HandcardsNote p={p} />}
         {p.status === 'executing' && (
-          <Note kind="warn">平台执行中（Mac 任务 #{pf?.job_id ?? '—'}）：核验成功后自动把回复发给达人；没核验成功就不发，在页面上方标红。
+          <Note kind="warn">平台执行中（Mac 任务 #{pf?.job_id ?? '—'}）：{saysNothing(p) ? '回复是空的，核验成功后什么都不发给达人' : '核验成功后自动把回复发给达人'}；没核验成功就不发，在页面上方标红。
             {pf?.lost_at ? ` Mac 从 ${fmtClock(pf.lost_at)} 起失联，等它回来；30 分钟还没回来就算结果未知。` : ''}</Note>
         )}
         {!waiting && pf && (
@@ -573,12 +600,12 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
             {editing ? (
               <>
                 <button type="button" className="btn primary" disabled={busy || !canSend || !pf.can_execute || cardsExpired(p)} onClick={() => setExecuting(text)}><Lightning />确认并执行</button>
-                <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setText(kept ?? p.text) }}>取消修改</button>
+                <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setSeen(null); setText(kept ?? p.text) }}>取消修改</button>
               </>
             ) : (
               <>
-                <button type="button" className="btn primary" disabled={busy || !canSend || !pf.can_execute || cardsExpired(p)} onClick={() => setExecuting(undefined)}><Lightning />批准并执行</button>
-                <button type="button" className="btn" disabled={busy || !pf.can_execute || cardsExpired(p)} onClick={() => setEditing(true)}><PencilSimple />改了再执行</button>
+                <button type="button" className="btn primary" disabled={busy || !canSend || !pf.can_execute || cardsExpired(p)} onClick={() => { look(); setExecuting(undefined) }}><Lightning />批准并执行</button>
+                <button type="button" className="btn" disabled={busy || !pf.can_execute || cardsExpired(p)} onClick={() => { look(); setText(kept ?? p.text); setEditing(true) }}><PencilSimple />改了再执行</button>
                 <button type="button" className="btn" disabled={busy || pf.previewing || !pf.params.length} onClick={() => act('repreview')}><ArrowClockwise />重新预览</button>
                 <button type="button" className="btn ghost" disabled={busy} onClick={() => setDropping(true)}><X />不发</button>
               </>
@@ -593,12 +620,12 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
             {editing ? (
               <>
                 <button type="button" className="btn primary" disabled={busy || !canSend} onClick={() => (cardsExpired(p) ? setTextOnly(text) : send('edit', text))}><PaperPlaneRight />确认发送</button>
-                <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setText(p.text) }}>取消修改</button>
+                <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setSeen(null); setText(p.text) }}>取消修改</button>
               </>
             ) : (
               <>
                 <button type="button" className="btn primary" disabled={busy || !canSend || cardsFailed(p) || cardsExpired(p)} onClick={() => send('send')}><PaperPlaneRight />发送</button>
-                <button type="button" className="btn" disabled={busy} onClick={() => setEditing(true)}><PencilSimple />改了再发</button>
+                <button type="button" className="btn" disabled={busy} onClick={() => { look(); setEditing(true) }}><PencilSimple />改了再发</button>
                 <button type="button" className="btn ghost" disabled={busy} onClick={() => setDropping(true)}><X />不发</button>
               </>
             )}
@@ -616,7 +643,7 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
       )}
       {sending && (
         <Confirm title={`#${p.id} 发到群里？`} confirmLabel="发到群里" cancelLabel="再想想" busy={busy}
-          onConfirm={() => act(sending.action, sending.text)} onCancel={() => setSending(null)}>
+          onConfirm={() => act(sending.action, sending.text)} onCancel={() => { setSending(null); if (!editing) setSeen(null) }}>
           {p.group_manual ? `这条回复会发在群「${p.group_name || '（没有群名）'}」里，不是她的私聊：群里的人都看得到。`
             : `这条回复会发在老板拉的群「${p.group_name || '（没有群名）'}」里，不是她的私聊：老板和群里的人都看得到。`}{reachWhy(p)}{parts > 1 ? `会分 ${parts} 条发。` : ''}
         </Confirm>
@@ -629,12 +656,14 @@ function DraftCard({ p, canSend, replyParts = 1, macOnline = true, onDone }) {
       )}
       {executing !== null && pf && (
         <Confirm title={`批准并执行 #${p.id}？`} confirmLabel="执行" cancelLabel="再想想" busy={busy}
-          onConfirm={() => act('execute', executing)} onCancel={() => setExecuting(null)}>
+          onConfirm={() => act('execute', executing)} onCancel={() => { setExecuting(null); if (!editing) setSeen(null) }}>
           <div className="stack" style={{ gap: 6 }}>
             <div>这会在平台上真实写入：<b>{pf.label}</b>。{pf.effect}</div>
             {pf.caveat && <div className="f-err">{pf.caveat}</div>}
             {pf.params.map((x) => <div key={x.label} className="f-hint">{x.label}：<span className="mono">{x.value}</span></div>)}
-            <div>只执行一次，不会自动重试；平台读回核验成功（VERIFIED_SUCCESS）才把回复发给达人，否则不发，并在这一页上方标红。</div>
+            <div>{saysNothing(p, executing === undefined ? p.text : executing)
+              ? '只执行一次，不会自动重试；回复是空的：平台读回核验成功（VERIFIED_SUCCESS）以后什么都不发给达人，没核验成功就在这一页上方标红。'
+              : '只执行一次，不会自动重试；平台读回核验成功（VERIFIED_SUCCESS）才把回复发给达人，否则不发，并在这一页上方标红。'}</div>
             {group && <div>{p.group_manual ? `回复发在群「${p.group_name || '（没有群名）'}」里，不是她的私聊：群里的人都看得到。`
               : `回复发在老板拉的群「${p.group_name || '（没有群名）'}」里，不是她的私聊：老板和群里的人都看得到。`}{reachWhy(p)}</div>}
           </div>
@@ -762,6 +791,7 @@ function RecentCard({ d, onDone }) {
               const shown = p.final_text ?? p.text
               const confirmed = p.outcome === 'sent_confirmed'
               const buyin = p.channel === 'buyin'
+              const quiet = p.status === 'sent' && p.outcome === 'nothing_sent'   // (made on the platform, no word to her)
               return (
                 <tr key={p.id}>
                   <td className="num">#{p.id}</td>
@@ -772,6 +802,8 @@ function RecentCard({ d, onDone }) {
                   <td>
                     {buyin && p.status === 'sent' ? (
                       <span className="tag ok" title="运营在百应里手动发的（机器人没有发）">已在百应手动发{p.edited ? ' · 改过' : ''}</span>
+                    ) : quiet ? (
+                      <span className="tag ok prm-quiet" title="平台上核验成功；回复是空的，没给达人发消息">已执行 · 没发消息</span>
                     ) : (
                       <span className={`tag ${kind}`} title={p.status === 'sent' ? (confirmed ? '在微信里看到了这条' : '按键已发出，还没在微信里看到') : undefined}>
                         {label}{p.status === 'sent' ? (confirmed ? ' · 已确认' : ' · 未确认') : ''}{p.edited ? ' · 改过' : ''}
@@ -790,7 +822,7 @@ function RecentCard({ d, onDone }) {
                   <td className="ellipsis" style={{ maxWidth: 360 }} title={shown}>{shown || '—'}</td>
                   <td className="num">{fmtClock(p.sent_at || p.decided_at || p.created_at)}</td>
                   <td>
-                    {p.status === 'sent' && !p.wrong && !buyin && (
+                    {p.status === 'sent' && !p.wrong && !buyin && !quiet && (
                       <button type="button" className="btn sm ghost" onClick={() => setAsking(p)}><Flag />标为发错了</button>
                     )}
                   </td>

@@ -216,3 +216,99 @@ def test_a_sample_order_after_one_whose_result_is_not_known_asks_to_look_in_jush
     finally:
         b.prm.stop()
         b.relay.stop()
+
+
+# ── 2026-12-01: a sample order made by hand (the assistant tool, the 聚水潭 page) counts as a second one ───────────
+
+def _hand(b, clock, number, *, account="test_daren_01", ago=3600, tie=None, status="INIT"):
+    """One of our hand-made orders as the bot's 聚水潭 sync keeps it (hand_samples), applied ``ago`` seconds before now;
+    ``tie``: the packet whose deal it is already tied to."""
+    store = b.prm.store
+    store.add_hand_sample(number, platform="DY", account=account, nickname="测试达人", applied_at=clock.now - ago,
+                          status=status, state="waiting", now=clock.now)
+    if tie is not None:
+        store.update_hand_sample(number, clock.now, party_id=tie["party_id"], deal_id=tie["deal_id"])
+
+
+def test_a_sample_order_made_by_hand_lately_is_a_second_one(clock, tmp_path):
+    """Review of the assistant tool (2026-12-01) #2: an order made an hour ago by hand (the assistant on this PC, or the
+    聚水潭 page), as the sync keeps it, tied to her deal: the bot's draft of a sample order for her used to run unasked
+    and make a second one.  It is refused once with the second-order wording; the draft itself is red on 待审批 with
+    what to look at, and its 「我已处理」 lets it run; one made by hand after that asks again."""
+    from test_prm import Bot
+
+    b = Bot(clock, tmp_path)
+    b.prm.register(CREATOR, "小美", "测试达人")
+    try:
+        packet = ordered(b, clock)
+        _hand(b, clock, "YP2611090000555", tie=packet)
+        out = b.prm.decide(packet["id"], "execute")
+        assert out == {"ok": False, "error": (
+            "这位达人 7 天内有手动建的寄样单 YP2611090000555（不是机器人建的：店里电脑上的助手，或者有人在聚水潭页面建的）："
+            f"确定要再建一张，先在「待审批」最上面 #{packet['id']} 的红色提醒上点「我已处理」，再回来批准这一份；"
+            "不用再建，点这一份的「不发」")}
+        assert alerts(b) == {packet["id"]: (
+            f"#{packet['id']} 要给她建寄样单，可她 7 天内已经有手动建的寄样单 YP2611090000555（不是机器人建的：店里电脑上的"
+            "助手，或者有人在聚水潭页面建的）：先到聚水潭寄样管理看一下。确定要再寄（补寄、多寄），点这里的「我已处理」，"
+            f"再去批准 #{packet['id']}；不用再建，点 #{packet['id']} 的「不发」")}
+        assert b.prm.store.packet(packet["id"])["status"] == "pending"
+        assert b.prm.decide(packet["id"], "execute")["ok"] is False                 # (not said yet)
+        assert b.prm.decide(packet["id"], "ack") == {"ok": True, "released": packet["id"]}
+        assert alerts(b) == {}
+        clock.now += 60
+        _hand(b, clock, "YP2611090000556", tie=packet, ago=10)                       # (another one, after the 「我已处理」)
+        out = b.prm.decide(packet["id"], "execute")
+        assert out["ok"] is False and "YP2611090000556" in out["error"] and "YP2611090000555" not in out["error"]
+        assert b.prm.decide(packet["id"], "ack")["ok"]
+        out = b.prm.decide(packet["id"], "execute")
+        assert out["ok"] and out["status"] == "executing", out
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+
+
+def test_a_hand_made_order_is_hers_by_her_account_before_it_is_tied_to_her_deal(clock, tmp_path):
+    """Not tied to her deal yet (the sync ties a hand-made order only once it ships): hers by its platform account, one
+    of her accounts (an operator's link of her 抖音号; the draft's own creator_account); another creator's, one older
+    than SECOND_ORDER_DAYS, a cancelled one (DELETED): no question, as before."""
+    from test_prm import Bot
+
+    b = Bot(clock, tmp_path)
+    b.prm.register(CREATOR, "小美", "测试达人")
+    try:
+        packet = ordered(b, clock)
+        store = b.prm.store
+        _hand(b, clock, "YP2611090000601", account="someone_else_9")
+        _hand(b, clock, "YP2611090000602", ago=(SECOND_ORDER_DAYS + 1) * 86400)
+        _hand(b, clock, "YP2611090000603", status="DELETED")
+        _hand(b, clock, "YP2611090000604")                                     # (hers, but nothing says so yet)
+        assert b.prm._second_order(store.packet(packet["id"])) == ("", [])
+        store.add_creator_link(packet["party_id"], "Test_Daren_01", platform="dy", source="register")
+        why, others = b.prm._second_order(store.packet(packet["id"]))
+        assert "YP2611090000604" in why and others[-1]["id"] == packet["id"], why          # (her link, any case)
+        assert all(n not in why for n in ("YP2611090000601", "YP2611090000602", "YP2611090000603"))
+        assert b.prm.decide(packet["id"], "execute")["ok"] is False
+    finally:
+        b.prm.stop()
+        b.relay.stop()
+
+
+def test_a_hand_made_order_matches_the_accounts_the_draft_itself_names(clock, tmp_path):
+    """A draft that names her 抖音号 itself (creator_account), nothing else known of her: a hand-made order of that
+    account is hers."""
+    from test_prm import Bot
+    from test_prm_platform_flow import drafted
+
+    b = Bot(clock, tmp_path)
+    b.prm.register(CREATOR, "小美", "测试达人")
+    try:
+        action = {**SAMPLE, "creator_account": "test_daren_77"}
+        action.pop("creator_uid")
+        packet = drafted(b, preview=block(action, run={"steps": ["create"]}))
+        b.prm.store.token_for(packet["party_id"], "phone", "手机", "139" "0000" "1111", clock.now)   # (made up)
+        _hand(b, clock, "YP2611090000701", account="TEST_DAREN_77")
+        why, _ = b.prm._second_order(b.prm.store.packet(packet["id"]))
+        assert "YP2611090000701" in why
+    finally:
+        b.prm.stop()
+        b.relay.stop()

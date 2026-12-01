@@ -4304,6 +4304,101 @@ def test_对过图_for_a_draft_no_longer_waiting_or_with_nothing_held_says_so(pd
     assert asked.startswith(f"#{plain['id']} 改成：『对过图了，颜色没问题的』")       # (her reply's words, as ever)
 
 
+# ── 2026-11-28: more held hats than one held hats' sheet takes (the Mac's MAX_HELD_ROWS: nine hats, two of them only a
+# fact, the admin counted seven): several held sheets, 「对图单-<任务>-扣着的-2.jpg」 the second, each hat with its ``part``
+
+def parted_held_row(code, part, row, why="颜色没把握"):
+    """A row of the second (or first) of several held hats' sheets as the Mac's preview says it (``_held_sheets``)."""
+    return {"label": "对图（扣着的那几顶）",
+            "value": f"{code}：扣着（{why}）；扣着的第 {part} 张对图单第 {row} 行，左边是她这次发的 图片-1.jpg，右边是这个编码自己的图"}
+
+
+def parted_order(desk, parts=(1, 2), *, hats=True, third_held=True) -> dict:
+    """Three hats held: two on the first held hats' sheet, one on the second; the Mac sends back the held sheets of
+    ``parts`` (one that did not get to the bot is not among them).  ``hats``: the Mac's ``photo_hats`` (else the bot reads
+    the facts, as from an older worker).  ``third_held`` False: the second sheet's hat is one an operator confirmed (not
+    held: the held hats are all on the first sheet)."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    desk.clock.now += SETTLE_SEC + 1
+    job = desk.relay.next_job(0, ("prm",))
+    files = []
+    for part in parts:
+        name = f"对图单-{job['id']}-扣着的{'' if part == 1 else f'-{part}'}.jpg"
+        body = f"\xff\xd8 held sheet {part} of job {job['id']}".encode()
+        sent = desk.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+        files.append({"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]})
+    facts = [parted_held_row(CODE, 1, 1, why="同款别的颜色（她的图最像的是驼色）"), parted_held_row(CODE_2, 1, 2),
+             parted_held_row(CODE_3, 2, 1) if third_held else {
+                 "label": "对图（扣着的那几顶）", "value": f"{CODE_3}：运营在控制台点了「对过图了」；扣着的第 2 张对图单第 1 行，"
+                                                    "左边是她这次发的 图片-1.jpg，右边是这个编码自己的图"}]
+    marks = [{"code": CODE, "sheet": "held", "row": 1, "no_photo": False, "why": "同款别的颜色（她的图最像的是驼色）"},
+             {"code": CODE_2, "sheet": "held", "row": 2, "no_photo": False, "why": "颜色没把握"},
+             {"code": CODE_3, "sheet": "held", "row": 1, "part": 2, "no_photo": False, "why": "颜色没把握"}][
+        :3 if third_held else 2]
+    held = [CODE, CODE_2, CODE_3] if third_held else [CODE, CODE_2]
+    preview = {**jst_block(), "verdict": "blocked", "facts": facts,
+               "problems": [hold(CODE), hold(CODE_2, "均码粉色"), hold(CODE_3, "均码黑色")][:len(held)], "run": {}}
+    body = reply_draft(text="寄样单建好啦，单号 {寄样单号}～", message_kind="money", platform=preview, draft_context=GATED,
+                       photo_held=held, operator_files=files, **({"photo_hats": marks} if hats else {}),
+                       **({} if third_held else {"photo_confirmed": [CODE_3]}))
+    desk.relay.finish(job["id"], {"ok": True, "text": json.dumps(body, ensure_ascii=False), "duration_s": 3})
+    desk.relay.tick()
+    packet = desk.prm.store.packet_for_job(job["id"])
+    desk.review.sweep()
+    return desk.prm.store.packet(packet["id"])
+
+
+@pytest.mark.parametrize("hats", [True, False])
+def test_hats_on_a_second_held_sheet_are_numbered_with_it_and_confirmed_the_same(pdesk, hats):
+    """The notice says which held sheet and which row of it each hat is on (「「扣着的」第 2 张对图单第 1 行」), both
+    held sheets follow it in their order, and 「对过图 3」 quoting it confirms the hat on the second one; the bot reads
+    the same rows from an older worker's words."""
+    packet = parted_order(pdesk, hats=hats)
+    number, job = packet["id"], packet["job_id"]
+    assert [(h["code"], h["sheet"], h.get("part", 1), h["row"]) for h in draft_context.held_hats(packet)] == [
+        (CODE, "held", 1, 1), (CODE_2, "held", 1, 2), (CODE_3, "held", 2, 1)]
+    lines = notice_of(pdesk, number)
+    assert lines[-5:-1] == [
+        "有 3 顶帽子扣着（没对上图），对上了才能建这张寄样单：",
+        f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+        f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）",
+        f"第 3 顶 {CODE_3}（颜色没把握；「扣着的」第 2 张对图单第 1 行）"]
+    assert [path.rsplit("/", 1)[-1] for kind, chat, path in pdesk.order if kind == "file"] == [
+        f"对图单-{job}-扣着的.jpg", f"对图单-{job}-扣着的-2.jpg"]
+    assert pdesk.admin("对过图 3", quote=head(pdesk, number)).startswith(f"#{number} 已确认第 3 顶 {CODE_3}（{UNDO}）")
+    assert confirmed_codes(pdesk) == [CODE_3] and pdesk.executions() == []
+
+
+def test_a_hat_on_a_held_sheet_that_never_reached_the_bot_is_the_consoles(pdesk):
+    """The second held sheet did not get to the bot: the hat on it is on no sheet the admin has, 「对过图 3」 sends him
+    to the console; the first sheet's hats are confirmed in WeChat as ever."""
+    packet = parted_order(pdesk, parts=(1,))
+    number = packet["id"]
+    lines = notice_of(pdesk, number)
+    assert lines[-4:-1] == [f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+                            f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）",
+                            f"第 3 顶 {CODE_3}（颜色没把握；对图单上没有这一顶，要到控制台确认）"]
+    assert CONSOLE in pdesk.admin("对过图 3", quote=head(pdesk, number)) and confirmed_codes(pdesk) == []
+    assert pdesk.admin("对过图 2", quote=head(pdesk, number)).startswith(f"#{number} 已确认第 2 顶 {CODE_2}")
+
+
+@pytest.mark.parametrize("hats", [True, False])
+def test_two_held_sheets_name_the_sheet_also_when_the_held_hats_are_all_on_the_first(pdesk, hats):
+    """Review 2026-12-01: the held hats all on the first sheet, the second only a confirmed hat's row: both sheets go,
+    each with its own row 1, so the notice says 「「扣着的」第 1 张对图单第 N 行」, never 「那张」 (``several_held``)."""
+    packet = parted_order(pdesk, hats=hats, third_held=False)
+    number, job = packet["id"], packet["job_id"]
+    assert draft_context.several_held(packet) and not draft_context.several_held(
+        {"meta": {draft_context.OPERATOR_FILES: [packet["meta"][draft_context.OPERATOR_FILES][0]]}}, [])
+    assert notice_of(pdesk, number)[-4:-1] == [
+        "有 2 顶帽子扣着（没对上图），对上了才能建这张寄样单：",
+        f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+        f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）"]
+    assert [path.rsplit("/", 1)[-1] for kind, chat, path in pdesk.order if kind == "file"] == [
+        f"对图单-{job}-扣着的.jpg", f"对图单-{job}-扣着的-2.jpg"]
+
+
 def test_with_the_photo_switch_off_对过图_confirms_nothing(clock, tmp_path):
     """PRM_DRAFT_CONTEXT off (the console has no 「对过图了」 then): a held sample order's notice numbers nothing and the
     answer only hears why it does not run."""
@@ -4535,3 +4630,195 @@ def test_a_long_wait_line_wechat_does_not_take_is_tried_again_and_a_plain_draft_
     assert pdesk.prm.decide(number, "drop")["ok"]
     pdesk.clock.now += 3600
     assert pdesk.review.sweep() == 0
+
+
+# ── 2026-11-28: the 「做事」 stage's orders are told in a few lines; an empty reply makes the order and says nothing ────
+
+# SAMPLE as src/prm/tasks.py tells it (made up): 4 pieces (FSH-BLK-02 twice), the hats on one line, what the notice
+# checks against the preview (2026-12-01: ``hats``, ``hat_lines``, ``left``)
+TASK_HEAD = "小美的寄样单：4 顶 · 抖音 …0002 · 顺丰 · 杭州"
+TASK_LINES = ["HAT-RED-01：红色；FSH-GRY-02：灰色；FSH-BLK-02：黑色 × 2"]
+TASK_CHECK = {"hats": ["HAT-RED-01", "FSH-GRY-02", "FSH-BLK-02"], "hat_lines": 1, "left": 0}
+# What 聚水潭's preview of SAMPLE says it makes (its JSON, as ``jst sample-create`` prints it: ``goods[].skus[]``)
+SAMPLE_GOODS = {"command": "sample-create", "outcome": "PREVIEW", "goods": [
+    {"productId": DY_ITEM, "skus": [{"itemCode": "HAT-RED-01", "shopSkuId": DY_SKU, "qty": 1}]},
+    {"productId": DY_ITEM2, "skus": [{"itemCode": "FSH-GRY-02", "shopSkuId": DY_SKU2, "qty": 1},
+                                     {"itemCode": "FSH-BLK-02", "shopSkuId": DY_SKU2B, "qty": 2}]}]}
+
+
+def task_block(goods=SAMPLE_GOODS):
+    """``jst_block`` with its preview step's JSON saying what the order makes (``goods``; None: the old "{}")."""
+    block = jst_block()
+    if goods is not None:
+        block["steps"][0]["raw"] = json.dumps(goods, ensure_ascii=False)
+    return block
+
+
+def task_waiting(desk, *, text="寄样单建好啦，单号 {寄样单号}～", group=False, files=None, task=None,
+                 goods=SAMPLE_GOODS) -> dict:
+    """A sample order the 「做事」 stage prepared, waiting and told: ``meta.task`` with ``head``, ``lines`` and what it
+    checks (``task``: another one, an older bot's with ``points``).  The Mac's draft stands in for the task's own
+    packet: the notice reads the packet only."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    packet = desk.mac(text=text, message_kind="money", platform=task_block(goods))
+    meta = {"task": task or {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES), **TASK_CHECK},
+            **({"channel": "group", "group_name": "小美合作群"} if group else {}),
+            **({"operator_files": files} if files is not None else {})}
+    desk.prm.store.aim_packet(packet["id"], GROUP if group else CREATOR, meta)
+    desk.review.sweep()
+    return desk.prm.store.packet(packet["id"])
+
+
+def test_a_task_stage_order_is_told_in_a_few_lines_and_执行_quoting_it_runs_it(desk):
+    """Its compact notice (src/prm/tasks.py writes the head and the lines): 「#N 草稿」 first, the hats, the reply, the
+    commands; none of the preview's own lines (the console has them), and still listed whole as far as WeChat goes:
+    its stamp is the preview's, 「执行」 quoting it runs the order."""
+    packet = task_waiting(desk)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines == [f"#{number} 草稿 · {TASK_HEAD}", f"· {TASK_LINES[0]}",
+                     "· 建好以后发给她：「寄样单建好啦，单号 {寄样单号}～」",
+                     f"回「执行 {number}」建单（或者引用这条回「执行」）｜2 不发"]
+    for private in ("13900001111", "测试路", "西湖区", "xm_test01", DY_UID, "平台动作", "售价"):
+        assert private not in "\n".join(lines), private
+    assert desk.prm.store.wechat_review(number)["preview"] == wr.preview_stamp(packet["platform"]["preview"])
+    assert desk.admin("执行", quote=head(desk, number)) == (
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（核验成功才把回复发给她）")
+    assert desk.prm.store.packet(number)["status"] == "executing"
+
+
+def test_a_task_stage_order_for_her_group_says_so_in_one_line_and_its_empty_reply_says_nothing_goes(desk):
+    packet = task_waiting(desk, text="", group=True)
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines == [f"#{number} 草稿 · {TASK_HEAD}", f"· {TASK_LINES[0]}", "· 建好以后什么都不发给她（回复是空的）",
+                     "· 发在群「小美合作群」里，不是她的私聊", "引用这条回「执行」建单（群里的一定要引用）｜2 不发"]
+    assert desk.admin(f"执行 {number}") == f"#{number} 是发在群「小美合作群」里的，请引用那条通知回「执行」确认"
+    assert desk.admin("执行", quote=head(desk, number)) == (
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（回复是空的：做完了什么都不发给她）")
+    mac_runs(desk, record(sample_order_no=JST_ORDER))
+    desk.prm.tick()
+    assert desk.to(GROUP) == [] and desk.to(CREATOR) == []
+    assert desk.told()[-1] == (f"#{number} 已执行：聚水潭 · 达人寄样单（平台核验成功；寄样单号 {JST_ORDER}）；"
+                               "回复是空的，什么都没发给她")
+
+
+def test_a_task_stage_orders_picture_that_cannot_come_is_said_in_one_line_and_runs_nothing_from_here(desk):
+    folder = desk.relay.files_dir / "outfiles" / "job-1"
+    folder.mkdir(parents=True)
+    gone = folder / "对图单-1.jpg"                                     # (not on this PC)
+    packet = task_waiting(desk, files=[{"name": "对图单-1.jpg", "path": str(gone), "why": "并排对比"}])
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert "· 要看的图 1 张：对图单-1.jpg" in lines and lines[-1] == f"{PICTURES_MISSING}；不要的话回 2"
+    assert desk.prm.store.wechat_review(number)["pictures_ok"] == 0
+    assert desk.admin("执行", quote=head(desk, number)) == f"#{number} {PICTURES_MISSING}"
+    assert desk.prm.store.packet(number)["status"] == "pending"
+
+
+def test_a_task_stage_draft_of_an_older_bot_is_told_as_it_was(desk):
+    """A draft an older bot made (``meta.task.points``, no ``lines``) keeps the notice of before: its head and points,
+    then the draft notice with the platform lines."""
+    packet = task_waiting(desk, task={"id": 7, "head": "小美的寄样单准备好了：回「执行 {n}」就建单",
+                                      "points": ["寄 3 顶（3 顶对图有把握，0 顶要你看一眼）："]})
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert lines[0] == f"#{number} 草稿 · 小美的寄样单准备好了：回「执行 {number}」就建单"
+    assert lines[1:3] == ["· 寄 3 顶（3 顶对图有把握，0 顶要你看一眼）：", "发到她的私聊：建好以后才发下面这句"]
+    assert "平台动作：聚水潭 · 达人寄样单（预览通过，可以批准执行）" in lines
+
+
+def test_a_sample_order_with_an_empty_reply_says_nothing_goes_to_her_and_执行_makes_it_quietly(desk):
+    """Any sample order (2026-11-28): an empty reply may go with 「执行」; its notice says nothing goes to her, the answer
+    to 「执行」 and the line when it is done say so too; nothing goes to her chat."""
+    packet = platform_waiting(desk, text="")
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert "草稿：（回复是空的：执行成功以后什么都不发给她）" in lines
+    assert "引用这条回「执行」在平台上执行（回复是空的：核验成功以后什么都不发给她）｜2 不发" in lines
+    assert desk.admin(f"执行 {number}") == (                            # (not quoting it: her private chat's)
+        f"#{number} 已批准执行：Mac 正在平台上执行，做完了告诉你结果（回复是空的：做完了什么都不发给她）")
+    mac_runs(desk, record(sample_order_no=JST_ORDER))
+    desk.prm.tick()
+    assert desk.to(CREATOR) == []
+    done = f"已执行：聚水潭 · 达人寄样单（平台核验成功；寄样单号 {JST_ORDER}）；回复是空的，什么都没发给她"
+    assert desk.told()[-1] == f"#{number} {done}"
+    assert desk.admin(f"执行 {number} 了吗") == f"#{number}（小美）{done}"
+    assert desk.prm.store.packet(number)["outcome"] == "nothing_sent"
+
+
+def test_an_empty_reply_of_another_platform_draft_keeps_its_notice(desk):
+    """Only a sample order's empty reply says so (2026-11-28); a 专属佣金's empty one (several products: the last one
+    says something) is told as before."""
+    packet = platform_waiting(desk, block(DESIGNATED), text="")
+    lines = notice_of(desk, packet["id"])
+    assert "草稿：（只发附件，没有文字）" in lines
+    assert "引用这条回「执行」在平台上执行（核验成功才把上面的回复发给她）｜2 不发" in lines
+    assert not any("回复是空的" in line for line in lines)
+
+
+# ── 2026-12-01 (review of f93a683): a compact notice lets 「执行」 run only while it names every hat of the order ─────
+
+def test_a_long_compact_notice_drops_other_lines_first_and_a_hat_line_takes_执行_with_it(desk):
+    """The reviewer's case: to stay under the send limit the notice dropped its SECOND HAT LINE and still let 「执行」 run.
+    Lines that are no hats go first (「其余的见控制台」, 「执行」 still runs); once a hat line would have to go, the
+    notice says the hats are not all listed (HATS_CUT) and nothing runs from WeChat."""
+    long = "寄样单建好啦" + "～" * 1340
+    colour = "颜色是照她的图认的，HAT-RED-01 寄了 1/9 色：要加颜色回「任务 7 加 编码」"
+    packet = task_waiting(desk, text=long, task={"id": 7, "head": TASK_HEAD, "lines": [*TASK_LINES, colour],
+                                                 **TASK_CHECK})
+    lines = notice_of(desk, packet["id"])
+    assert f"· {TASK_LINES[0]}" in lines and f"· {colour}" not in lines and "· 其余的见控制台" in lines
+    assert lines[-1] == f"回「执行 {packet['id']}」建单（或者引用这条回「执行」）｜2 不发"
+    assert desk.prm.store.wechat_review(packet["id"])["preview"] == wr.preview_stamp(packet["platform"]["preview"])
+    two = ["HAT-RED-01：红色；FSH-GRY-02：灰色", "FSH-BLK-02：黑色 × 2"]
+    long = "寄样单建好啦" + "～" * 1368                  # (both hat lines: 1504 characters; one: under the limit)
+    packet = task_waiting(desk, text=long, task={"id": 8, "head": TASK_HEAD, "lines": two,
+                                                 **{**TASK_CHECK, "hat_lines": 2}})
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert f"· {two[0]}" in lines and f"· {two[1]}" not in lines and "· 其余的见控制台" in lines
+    assert lines[-1] == wr.HATS_CUT and desk.prm.store.wechat_review(number)["preview"] == ""
+    desk.admin("执行", quote=head(desk, number))
+    assert desk.prm.store.packet(number)["status"] == "pending"
+
+
+def test_a_compact_notice_names_its_group_as_the_rest_of_the_chat_does(desk):
+    """The reviewer's case: a group named with a phone number went whole into the where-line."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    packet = desk.mac(text="", message_kind="money", platform=task_block())
+    desk.prm.store.aim_packet(packet["id"], GROUP, {"task": {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES),
+                                                             **TASK_CHECK},
+                                                    "channel": "group", "group_name": "小美13812345678合作群"})
+    desk.review.sweep()
+    lines = notice_of(desk, packet["id"])
+    assert "13812345678" not in "\n".join(lines)
+    assert any(line.startswith("· 发在群「小美") and line.endswith("合作群」里，不是她的私聊") for line in lines)
+
+
+def test_a_task_stage_order_of_an_older_draft_without_its_check_runs_nothing_from_here(desk):
+    """``meta.task.lines`` without what the notice checks (a draft from before 2026-12-01), or a preview whose JSON says
+    nothing of the goods: 「执行」 is the console's (ORDER_UNKNOWN)."""
+    packet = task_waiting(desk, task={"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES)})
+    assert notice_of(desk, packet["id"])[-1] == wr.ORDER_UNKNOWN
+    packet = task_waiting(desk, goods=None)
+    assert notice_of(desk, packet["id"])[-1] == wr.ORDER_UNKNOWN
+    assert desk.prm.store.wechat_review(packet["id"])["preview"] == ""
+
+
+def test_the_compact_notice_names_the_sheet_whenever_the_draft_has_two_held_sheets():
+    """Merge of 2026-12-01 (``several_held`` is the rule for both kinds of notice): the 「做事」 notice's compact line of
+    held hats says which 「扣着的」 sheet also when its held hats are all on the first (the second sheet carries only
+    confirmed or admin-given rows and has a row 1 of its own); one held sheet keeps the short words."""
+    hats = [{"code": CODE, "confirmed": False, "ok": True, "no_photo": False, "sheet": draft_context.HELD_SHEET,
+             "row": 1, "part": 1},
+            {"code": CODE_2, "confirmed": False, "ok": True, "no_photo": False, "sheet": draft_context.HELD_SHEET,
+             "row": 2, "part": 1}]
+    two, _ = wr.WechatReview._task_hats(hats, {}, below=True, several=True)
+    assert f"第 1 顶 {CODE}（「扣着的」第 1 张第 1 行）" in two and f"第 2 顶 {CODE_2}（「扣着的」第 1 张第 2 行）" in two
+    one, _ = wr.WechatReview._task_hats(hats, {}, below=True, several=False)
+    assert f"第 1 顶 {CODE}（「扣着的」第 1 行）" in one and "张" not in one
+    assert wr.WechatReview._task_hats(hats, {}, below=True) == wr.WechatReview._task_hats(hats, {}, below=True,
+                                                                                         several=False)

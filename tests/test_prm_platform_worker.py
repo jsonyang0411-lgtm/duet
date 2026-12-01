@@ -239,7 +239,7 @@ def test_a_newer_mac_puts_no_channel_link_into_a_draft_for_an_older_bot(worker, 
     /relay/health; to a bot without it the worker hands no dy.channel_goods (such a bot would keep the reply with
     {链接} and let it be sent as it is): no CLI runs, the reply goes too when it says {链接}, and the draft says why."""
     client = worker.RelayClient(bot.url, TOKEN)
-    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
+    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
     action = {"action": "dy.channel_goods", "item_id": DY_ITEM2, "creator_platform_id": DY_UID, "title_prefix": "小美专属"}
     mac.claude.answers(platform_action=action, reply_draft="您的专属链接：{链接}", intent="要专属链接", reason="kb/合作政策.md")
     monkeypatch.setattr(worker.RelayClient, "bot_features", lambda self, **kw: features)
@@ -281,14 +281,14 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
             raise TimeoutError("timed out")
         return real(timeout=timeout)
     monkeypatch.setattr(client, "_health_answer", flaky)
-    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
     assert calls == [worker.FEATURES_TIMEOUT_SEC] * worker.FEATURES_TRIES and pauses == list(worker.FEATURES_PAUSES_SEC)
 
     def down(timeout=15):
         raise TimeoutError("timed out")
     monkeypatch.setattr(client, "_health_answer", down)
     # the last answer stands in
-    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
     client.features_seen = (time.monotonic() - worker.FEATURES_KEEP_SEC - 1, [platforms.CHANNEL_FEATURE])
     with pytest.raises(TimeoutError):
         client.bot_features(pause=lambda s: None)
@@ -297,7 +297,7 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
     monkeypatch.setattr(client, "_health_answer", real)
     client.features_seen = None
     assert client.bot_kinds() == ["admin", "prm"]
-    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
 
 
 @pytest.mark.parametrize("kept", [None, [], ["dy.channel_goods:0"]], ids=["older", "nothing", "another-convention"])

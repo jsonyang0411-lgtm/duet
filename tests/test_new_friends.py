@@ -243,8 +243,8 @@ def test_a_chat_of_hangul_fillers_is_not_a_new_friend(tmp_path, db, backend, clo
 
 def test_groups_official_accounts_wecom_wechat_chats_and_self_are_never_read(tmp_path, db, backend, clock):
     service = started(tmp_path, backend, clock)
-    for chat in ("room1@chatroom", "gh_abcdef123456", "wangzong@openim", "filehelper", "weixin",
-                 "brandsessionholder", "@placeholder_foldgroup", ME_SENDER, ME):
+    for chat in ("room1@chatroom", "gh_abcdef123456", "wangzong@openim", "16888500000005059@openim", "filehelper",
+                 "weixin", "brandsessionholder", "@placeholder_foldgroup", ME_SENDER, ME):
         accepted_on_pc(db, chat, "谁", clock.now)
     accepted_on_pc(db, NEW, "阿花", clock.now)
     accepted_on_pc(db, "brandon_88", "布兰登", clock.now + 1)       # a person whose custom id starts with brand
@@ -983,7 +983,7 @@ def test_the_admin_cc_users_and_anyone_with_a_party_are_never_registered_or_star
     assert sum("the admin or a cc user" in line for line in said) == 2
     assert any("stopped: an operator's 停用 stays" in line for line in said)
     # nor a group, an official account or one of WeChat's own chats, were one ever handed over
-    for wxid in ("room1@chatroom", "gh_abcdef123456", "filehelper", "wangzong@openim"):
+    for wxid in ("room1@chatroom", "gh_abcdef123456", "filehelper", "wangzong@openim", "16888500000005059@openim"):
         bot.prm.new_friend_found({"wxid": wxid, "name": "谁", "how": MANUAL})
     assert bot.prm.register_found() == 0 and len(bot.prm.store.parties(include_inactive=True)) == 2
 

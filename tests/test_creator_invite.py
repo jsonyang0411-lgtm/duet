@@ -68,6 +68,8 @@ FAKE_NODE = textwrap.dedent("""\
     if args[:1] == ["lookup"]:
         code = exits.get("lookup")
         if code: sys.stderr.write("[NOT_LOGGED_IN] 登录失效\\n"); sys.exit(code)
+        fail = scenario.get("lookup_fail", {}).get(opt["no"])     # this one 抖音号's look-up ends with [exit code, words]
+        if fail: sys.stderr.write(fail[1] + "\\n"); sys.exit(fail[0])
         daren = scenario.get("lookup", {}).get(opt["no"])
         out({"platform": "DY", "no": opt["no"], "found": daren is not None, **({"daren": daren} if daren is not None else {})})
     if args[:2] == ["buyin", "authors-square"]:
@@ -112,6 +114,9 @@ FAKE_NODE = textwrap.dedent("""\
         fail = scenario.get("status_fail_first")              # the first N status calls fail: {"n", "code", "said"}
         if fail and n < fail["n"]:
             sys.stderr.write(fail.get("said", "[UPSTREAM] 页面改版了") + "\\n"); sys.exit(fail.get("code", 1))
+        late = scenario.get("status_fail_from")               # the status calls from the n-th (0 = the first) on fail
+        if late and n >= late["n"]:
+            sys.stderr.write(late["said"] + "\\n"); sys.exit(late["code"])
         omit = scenario.get("status_omit_first") or {}        # the first N answers leave these out: {"n", "ids"}
         creators = []
         for a in opt["aweme-id"].split(","):
@@ -1533,3 +1538,410 @@ def test_the_tool_runs_on_the_macs_python_3_9(env):
     plan = json.loads(Path(json.loads(done.stdout)["files"]["json"]).read_text(encoding="utf-8"))
     assert "dy_sq_new" in {c["aweme_id"] for c in plan["creators"]} and plan["douyin"]["status_out"] == 1
     assert "--no=dy_sq_talked" not in [a for c in env.calls() for a in c["args"]]
+
+
+# ── find.named: the creators the operator names (2026-11-25) ─────────────────
+# The boss hands the operator strong sellers by 抖音号, most of whom no search of the tool finds.  Every 抖音号 below is
+# made up.
+
+DY_RATE_WORDS = "[RISK_CONTROL] authors-square page 1: rate-limit — the platform said: 访问过于频繁，请稍后再试"
+DY_VERIFY_WORDS = "[RISK_CONTROL] authors-square page 1: verification — the answer carries the verification header x-vc-bdturing-parameters"
+JST_RATE_WORDS = "[RISK] /api/market/daren/search 被限流（[10001]请求太频繁啦）：停下"
+NAMED_LINE = ("- 运营点名（find.named：清单和挑人的规则不看、排在最前、不占 --count；台账、rules.drop_ids、按钮、上限照旧）："
+              "点名 {asked} 位，进清单 {listed} 位")
+
+
+def boss(aweme, fans=80000, **over):
+    """A named creator as 聚水潭's ``lookup`` answers for her (``row``), not in my creators yet."""
+    return {**row(aweme, fans, **over), "added": False}
+
+
+def plan_named(env, named, *, count=30, ledger="ledger", find=None, **config):
+    """``plan`` with find.named: (exit code, stdout, the plan, its Markdown)."""
+    code, out = plan_now(env, count=count, ledger=ledger, config={"find": {**tool.DEFAULT_FIND, "named": list(named), **(find or {})},
+                                                                  **config})
+    if code != 0 or not isinstance(out, dict):
+        return code, out, None, ""
+    plan = json.loads(Path(out["files"]["json"]).read_text(encoding="utf-8"))
+    return code, out, plan, Path(out["files"]["md"]).read_text(encoding="utf-8")
+
+
+def named_md_line(md):
+    lines = [l for l in md.splitlines() if l.startswith("- 运营点名（find.named")]
+    assert len(lines) == 1, md
+    return lines[0]
+
+
+def portraits_asked(env):
+    return [a.split("=", 1)[1] for c in env.calls() if c["args"][:2] == ["buyin", "author-portrait"] for a in c["args"] if a.startswith("--aweme-id=")]
+
+
+def test_the_named_list_is_checked(env):
+    def load(**find):
+        return tool.load_config(env.write_config(find={**tool.DEFAULT_FIND, **find}))
+    assert "named" not in load()["find"], "not written: not in the settings a plan records"
+    assert load(named=[])["find"]["named"] == []
+    assert load(named=["Dy_Boss01", "dy_boss02", "dy_boss01", "DY_BOSS02", "dy_boss03"])["find"]["named"] == \
+        ["Dy_Boss01", "dy_boss02", "dy_boss03"], "duplicates and case-only duplicates collapse, the first spelling kept"
+    fifty = [f"dy_n{i:03d}" for i in range(50)]
+    assert load(named=fifty + [a.upper() for a in fifty])["find"]["named"] == fifty, "50 once the duplicates are gone"
+    with pytest.raises(tool.ToolError) as e:
+        load(named=fifty + ["dy_n050"])
+    assert e.value.exit_code == tool.EXIT_USAGE and str(e.value) == "配置 find.named 最多写 50 个抖音号（现在 51 个，重复的不算）"
+    for bad in ("dy_boss01", None, {"dy_boss01": 1}, [1], ["dy_ok01", None], 3):
+        with pytest.raises(tool.ToolError) as e:
+            load(named=bad)
+        assert e.value.exit_code == tool.EXIT_USAGE and str(e.value) == "配置 find.named 要是抖音号的列表（运营点名要发的达人，一个一个写）", bad
+    with pytest.raises(tool.ToolError) as e:
+        load(named=["dy_ok01", "bad id!", "x"])
+    assert e.value.exit_code == tool.EXIT_USAGE and str(e.value) == "配置 find.named 要是抖音号的列表（这些不像抖音号：bad id!、x）"
+    code, out, _, _ = plan_named(env, ["bad id!"])
+    assert code == tool.EXIT_USAGE and env.calls() == [], "refused before any request"
+    raw = json.loads((tool.TOOL_DIR / "config.example.json").read_text(encoding="utf-8"))
+    assert raw["find"]["named"] == [], "the example has it, empty"
+    assert tool.load_config(env.write_config(find=raw["find"]))["find"]["named"] == []
+
+
+def test_a_named_creator_the_searches_never_find_is_looked_up_first_listed_first_and_takes_no_place_of_the_count(env, tmp_path):
+    named = ["dy_boss_a", "dy_boss_b", "dy_boss_c"]
+    env.scenario(scenario(
+        square=[{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000}], portrait={},
+        lookup={"dy_sq_new": boss("dy_sq_new", 40000, avg=228.0),
+                "dy_boss_a": boss("dy_boss_a", 3000, sex="男性 61.00%"),                       # 39 % women and under 5000 fans
+                "dy_boss_b": boss("dy_boss_b", 760000, level=5, live_min=10000000, avg=999.0),  # 专场型 (not wanted), 999 a piece
+                "dy_boss_c": boss("dy_boss_c", 50000, hat="95.0%")}))                          # 疑似同行自播号
+    seen = tmp_path / "seen.txt"
+    seen.write_text("dy_boss_a\n", encoding="utf-8")                  # an earlier list saw her: looked up all the same
+    code, out, plan, md = plan_named(env, named, count=2, rules={"categories": ["small", "mid"]},
+                                     find={"dy_queries": [SQUARE], "dy_lookup_max": 0, "dy_skip_file": str(seen)})
+    assert code == 0, out
+    calls = [c["args"] for c in env.calls()]
+    assert not any("--execute" in c for c in calls)
+    assert calls[:4] == [
+        ["buyin", "author-invite-status", "--aweme-id=dy_boss_a,dy_boss_b,dy_boss_c", "--pause-ms=3000",
+         "--expect-shop-id=9100000000000001", "--no-open"],
+        ["lookup", "--platform=DY", "--no=dy_boss_a", "--expect-uid=900001"],
+        ["lookup", "--platform=DY", "--no=dy_boss_b", "--expect-uid=900001"],
+        ["lookup", "--platform=DY", "--no=dy_boss_c", "--expect-uid=900001"]], \
+        "before any search: their buttons in one batch (the 抖音 route's read), then one 聚水潭 look-up each"
+    assert [c[0] for c in calls[4:6]] == ["find", "find"] and calls[6][:2] == ["buyin", "authors-square"]
+    assert all(c["wrapper"] == ("paced-dy.mjs" if c["args"][0] == "buyin" else "paced-jst.mjs") for c in env.calls()), "the same pacing"
+    assert lookups(env) == named, "dy_lookup_max 0 is the searches' budget: the named ones do not use it up, nor does the skip file stop them"
+    assert not set(named) & set(portraits_asked(env)), "no brand concentration asked for them: no brand rule is theirs"
+    ids = [c["aweme_id"] for c in plan["creators"]]
+    assert ids[:3] == named and len(ids) == 5, "first, in find.named's order; --count 2 is the searched part"
+    by = {c["aweme_id"]: c for c in plan["creators"]}
+    for a in named:
+        assert (by[a]["named"], by[a]["source"], by[a]["status"], by[a]["button"]) == (True, "点名", 1, "邀约带货 (status 1)"), a
+        assert by[a]["flags"][0] == "运营点名（find.named）：清单的规则不看"
+    assert by["dy_boss_a"]["flags"][1:] == ["清单的规则本来不要她：女性粉丝 39.0%（低于 60.0%）"] and by["dy_boss_a"]["category"] == "small"
+    assert by["dy_boss_b"]["flags"][1:] == ["清单的规则本来不要她：大主播/专场型：这阵子不发（配置 rules.categories）"]
+    assert by["dy_boss_b"]["category"] == "big" and by["dy_boss_b"]["content"] == plan["templates"]["big"]
+    assert by["dy_boss_c"]["flags"][1:] == ["清单的规则本来不要她：疑似同行自播号（帽子占比 95.0% ≥ 90.0%）",
+                                            "帽子占比 95.0%：可能自己做帽子，发之前看一眼她的橱窗"]
+    assert not [c for c in plan["creators"][3:] if c.get("named")] and "named" not in plan["creators"][3]
+    assert plan["named"] == {"asked": 3, "listed": 3, "looked_up": 3, "status_checked": 3, "out": []}
+    assert (plan["douyin"]["looked_up"], plan["douyin"]["not_looked_up"], plan["douyin"]["found"]) == (0, 1, 1)
+    assert plan["settings"]["find"]["named"] == named and out["named"] == {"asked": 3, "listed": 3}
+    assert named_md_line(md) == NAMED_LINE.format(asked=3, listed=3)
+    assert "| 点名 | dy_boss_a |" in md
+    # run (by hand) sends them first too, also with send_order mixed; a ledger line in another case keeps one out
+    tool.Ledger(env.tmp / "ledger").append({"event": "attempt", "attempt": "c1", "aweme_id": "DY_BOSS_C", "plan_id": "Pold"})
+    env.log.unlink()
+    code, done, _ = env.main(["run", "--config", env.write_config(send_order="mixed"), "--plan", out["files"]["json"], "--confirm",
+                              plan["plan_id"], "--ledger-dir", str(env.tmp / "ledger")])
+    assert code == 0, done
+    assert [x["aweme_id"] for x in done["sent"]][:2] == ["dy_boss_a", "dy_boss_b"] and len(done["sent"]) == 4
+    assert {x["aweme_id"]: x["why"] for x in done["skipped"]}["dy_boss_c"].startswith("台账里已经发过")
+
+
+def test_a_named_creator_the_searches_also_find_is_one_row(env):
+    env.scenario(scenario(
+        square=[{"awemeId": "dy_sq_new", "nickname": "广场新人", "fansNum": 40000}, {"awemeId": "dy_small_a", "nickname": "x", "fansNum": 1}],
+        lookup={"dy_small_a": boss("dy_small_a", 30000, avg=190.0), "DY_SQ_NEW": boss("DY_SQ_NEW", 40000, avg=228.0)}))
+    code, out, plan, md = plan_named(env, ["dy_small_a", "DY_SQ_NEW"], find={"dy_queries": [SQUARE]})
+    assert code == 0, out
+    assert lookups(env) == ["dy_small_a", "DY_SQ_NEW"], "looked up once each, as named; the square's rows of them not again"
+    asked = [a for ids in status_calls(env) for a in ids]
+    assert status_calls(env)[0] == ["dy_small_a", "DY_SQ_NEW"] and asked.count("dy_small_a") == 1 and "dy_sq_new" not in asked
+    rows = plan["creators"] + plan["spare"] + plan["excluded"]
+    assert [c["aweme_id"] for c in rows if c["aweme_id"].casefold() in ("dy_small_a", "dy_sq_new")] == ["dy_small_a", "DY_SQ_NEW"]
+    assert [(c["aweme_id"], c["source"]) for c in plan["creators"][:2]] == [("dy_small_a", "点名"), ("DY_SQ_NEW", "点名")]
+    assert (plan["douyin"]["found"], plan["douyin"]["new"], plan["douyin"]["both"], plan["douyin"]["looked_up"]) == (2, 0, 0, 0)
+
+
+def test_named_ones_the_ledger_drop_ids_their_button_or_jushuitan_keep_off_say_why_with_the_last_4_only(env):
+    named = ["dy_n_led", "dy_n_drop", "dy_n_talk", "dy_n_ghost", "dy_n_unknown", "dy_n_mine", "dy_n_err", "dy_n_ok"]
+    led = tool.Ledger(env.tmp / "ledger")
+    led.append({"event": "attempt", "attempt": "a1", "aweme_id": "DY_N_LED", "plan_id": "Pold"})       # (another case: the same one)
+    env.scenario(scenario(status={"dy_talking": 2, "dy_n_talk": 2}, missing=["dy_ghost", "dy_n_ghost"],
+                          lookup={"dy_n_ghost": boss("dy_n_ghost"), "dy_n_mine": {**row("dy_n_mine", 80000), "added": True},
+                                  "dy_n_err": boss("dy_n_err"), "dy_n_ok": boss("dy_n_ok")},
+                          lookup_fail={"dy_n_err": [1, "[UPSTREAM] dy_n_err: 页面改版了"]}))
+    code, out, plan, md = plan_named(env, named, rules={"drop_ids": ["DY_N_DROP"]})
+    assert code == 0, out
+    assert status_calls(env)[0] == ["dy_n_talk", "dy_n_ghost", "dy_n_unknown", "dy_n_mine", "dy_n_err", "dy_n_ok"], \
+        "the ledger's and drop_ids' (compared without case) are not even read"
+    assert lookups(env) == ["dy_n_ghost", "dy_n_unknown", "dy_n_mine", "dy_n_err", "dy_n_ok"], "not 邀约带货: no look-up"
+    assert [c["aweme_id"] for c in plan["creators"] if c.get("named")] == ["dy_n_ok"]
+    gone = {c["aweme_id"]: c for c in plan["excluded"] if c.get("named")}
+    assert {a: (c["reason"], c["final"], c["source"]) for a, c in gone.items()} == {
+        "dy_n_led": ("台账里已经邀约过（或不知道上次发出去没有）", False, "点名"),
+        "dy_n_drop": ("手动排除（配置 rules.drop_ids）", False, "点名"),
+        "dy_n_talk": ("平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)", True, "点名"),
+        "dy_n_ghost": ("百应搜不到这个抖音号（the creator search answered 0 row(s)）", False, "点名"),
+        "dy_n_unknown": ("聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进", False, "点名"),
+        "dy_n_mine": ("已经在聚水潭「我的达人」里（有人在跟），不进", True, "点名"),
+        "dy_n_err": ("聚水潭查这个号出错（退出码 1）：[UPSTREAM] dy_n_err: 页面改版了", False, "点名")}
+    assert gone["dy_n_talk"]["status"] == 2
+    assert plan["named"]["out"] == [
+        {"tail": "…_led", "nickname": "", "reason": "台账里已经邀约过（或不知道上次发出去没有）", "next": ""},
+        {"tail": "…drop", "nickname": "", "reason": "手动排除（配置 rules.drop_ids）", "next": ""},
+        {"tail": "…talk", "nickname": "", "reason": "平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)", "next": "不再查"},
+        {"tail": "…host", "nickname": "测试达人ost", "reason": "百应搜不到这个抖音号（the creator search answered 0 row(s)）", "next": "再查"},
+        {"tail": "…nown", "nickname": "", "reason": "聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进", "next": "再查"},
+        {"tail": "…mine", "nickname": "", "reason": "已经在聚水潭「我的达人」里（有人在跟），不进", "next": "不再查"},
+        {"tail": "…_err", "nickname": "", "reason": "聚水潭查这个号出错（退出码 1）：[UPSTREAM] …_err: 页面改版了", "next": "再查"}], \
+        "the command line's words with her 抖音号 in them: by its last 4 as well"
+    assert (plan["named"]["asked"], plan["named"]["listed"]) == (8, 1)
+    line = named_md_line(md)
+    assert line == NAMED_LINE.format(asked=8, listed=1) + (
+        "；没进的 7 位：…_led：台账里已经邀约过（或不知道上次发出去没有）；…drop：手动排除（配置 rules.drop_ids）；"
+        "…talk：平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)（以后不再查她）；"
+        "测试达人ost（…host）：百应搜不到这个抖音号（the creator search answered 0 row(s)）（下次出清单再查）；"
+        "…nown：聚水潭查不到这个号：没有粉丝画像和带货数据，规则筛不了，不进（下次出清单再查）；"
+        "…mine：已经在聚水潭「我的达人」里（有人在跟），不进（以后不再查她）；"
+        "…_err：聚水潭查这个号出错（退出码 1）：[UPSTREAM] …_err: 页面改版了（下次出清单再查）")
+    for a in named:
+        assert a.casefold() not in line.casefold(), a
+    final = json.loads((env.tmp / "ledger" / "named-final.json").read_text(encoding="utf-8"))
+    assert set(final["creators"]) == {"dy_n_talk", "dy_n_mine"} and final["creators"]["dy_n_talk"]["status"] == 2
+    assert final["creators"]["dy_n_mine"]["plan_id"] == plan["plan_id"]
+    assert stat.S_IMODE(os.stat(env.tmp / "ledger" / "named-final.json").st_mode) == 0o600
+
+
+def test_a_named_one_goes_on_the_list_whatever_rule_of_the_list_would_keep_her_off(env):
+    cases = {
+        "dy_r_suspect": ({"hat": "95.0%"}, "疑似同行自播号（帽子占比 95.0% ≥ 90.0%）"),
+        "dy_r_female": ({"sex": "男性 61.00%"}, "女性粉丝 39.0%（低于 60.0%）"),
+        "dy_r_fanprice": ({"price": "客单价50-100元 28.39%"}, "粉丝客单价 50-100元（低于 100 元）：她的粉丝平时一单花得少"),
+        "dy_r_shop": ({"nick": "小美女装（官方）"}, "名字像店铺 / 品牌号（「女装」）：多半专门带自己的牌子"),
+        "dy_r_lv1": ({"level": 1}, "带货等级 LV1（低于 LV2）：卖得少，骗样风险高"),
+        "dy_r_hidden": ({"level": 2, "hidden": True}, "近 30 天销售额不公开、带货等级只有 LV2：骗样风险高"),
+        "dy_r_low": ({"live_min": 5000}, "近 30 天销售额只有 5000起（低于 10000 元）：骗样风险高"),
+        "dy_r_tiny": ({"fans": 3000}, "粉丝不到 5000"),
+        "dy_r_big": ({"fans": 760000, "level": 5, "live_min": 10000000}, "大主播/专场型：这阵子不发（配置 rules.categories）"),
+        "dy_r_price": ({"avg": 999.0}, None),                       # the price range of the searches' look-ups
+        "dy_r_brand": ({}, None),                                    # 95 % one brand (single_brand_max): never asked
+    }
+    lookup = {}
+    for i, (a, (over, _)) in enumerate(cases.items()):
+        over = {"nick": f"点名{i}号", **over}                          # (two alike would be a 店铺矩阵号: another rule)
+        lookup[a] = boss(a, over.pop("fans", 80000), **over)
+    env.scenario(scenario(creators=[], lookup=lookup, portrait={"dy_r_brand": portrait("测试自家牌", 0.95)}))
+    code, out, plan, md = plan_named(env, list(cases), rules={"categories": ["small", "mid"], "fans_price_min": 100})
+    assert code == 0, out
+    assert [c["aweme_id"] for c in plan["creators"]] == list(cases) and not plan["excluded"]
+    for c in plan["creators"]:
+        why = cases[c["aweme_id"]][1]
+        want = ["运营点名（find.named）：清单的规则不看", *([f"清单的规则本来不要她：{why}"] if why else [])]
+        assert c["flags"][:len(want)] == want and len([f for f in c["flags"] if f.startswith("清单的规则本来")]) == len(want) - 1, c
+        assert tool.BRAND_UNKNOWN not in c["flags"]
+    assert not portraits_asked(env) and plan["brand"]["asked"] == 0
+
+
+def test_a_rate_limited_search_with_named_ones_still_makes_a_list_of_them(env):
+    base = {"lookup": {"dy_boss_a": boss("dy_boss_a")}, "square": [{"awemeId": "dy_sq_new", "nickname": "x", "fansNum": 1}]}
+    # 抖音's search is rate-limited: the 聚水潭 rows read before it and the named one make the list
+    env.scenario(scenario(**base, exits={"square": 76}, said={"square": DY_RATE_WORDS}))
+    code, out, plan, md = plan_named(env, ["dy_boss_a"], find={"dy_queries": [SQUARE]})
+    assert code == 0, out
+    assert plan["creators"][0]["aweme_id"] == "dy_boss_a" and {"dy_small_a", "dy_mid_a"} <= {c["aweme_id"] for c in plan["creators"]}
+    assert plan["notes"][0] == ("抖音达人广场第 1 组搜索被限流（[RISK_CONTROL] authors-square page 1: rate-limit — the platform said: "
+                                "访问过于频繁，请稍后再试）：后面的组这次不搜，用点名的达人和已经读到的人出清单")
+    assert lookups(env) == ["dy_boss_a"] and f"**{plan['notes'][0]}**" in md
+    # 聚水潭's search is rate-limited (its exit 76, or its ``stopped``): no 抖音 search after it; the named one alone
+    for over in ({"exits": {"find": 76}, "said": {"find": JST_RATE_WORDS}}, {"find_stopped": "第 2 页被限流，已停下：[10001]请求太频繁"}):
+        env.log.unlink()
+        env.scenario(scenario(**base, **over))
+        code, out, plan, _ = plan_named(env, ["dy_boss_a"], find={"dy_queries": [SQUARE]})
+        assert code == 0, (over, out)
+        assert [c["aweme_id"] for c in plan["creators"]] == ["dy_boss_a"] and plan["notes"][0].startswith("聚水潭找达人被限流（")
+        assert not [c for c in env.calls() if c["args"][:2] == ["buyin", "authors-square"]], over
+    # the buttons of the list are rate-limited after the named ones' were read: the list keeps them
+    env.log.unlink()
+    Path(str(env.log) + ".status-calls").unlink()
+    env.scenario(scenario(**base, status_fail_from={"n": 1, "code": 76, "said": "[RISK_CONTROL] author-invite-status: rate-limit — 访问过于频繁"}))
+    code, out, plan, _ = plan_named(env, ["dy_boss_a"])
+    assert code == 0, out
+    assert [c["aweme_id"] for c in plan["creators"]] == ["dy_boss_a"] and plan["notes"][0].startswith("进清单前查百应按钮时平台限流（")
+    assert plan["not_checked"] > 0
+    # the searches find nobody: the named ones alone
+    env.log.unlink()
+    env.scenario(scenario(**{**base, "square": []}, creators=[]))
+    code, out, plan, _ = plan_named(env, ["dy_boss_a"], find={"dy_queries": [SQUARE]})
+    assert code == 0 and [c["aweme_id"] for c in plan["creators"]] == ["dy_boss_a"], out
+    # as before: no named one, every named one kept off, a verification, a button read rate-limited before any is listed
+    for named, over, find in (([], {"exits": {"square": 76}, "said": {"square": DY_RATE_WORDS}}, {"dy_queries": [SQUARE]}),
+                              ([], {"exits": {"find": 76}, "said": {"find": JST_RATE_WORDS}}, {}),
+                              (["dy_n_led"], {"exits": {"square": 76}, "said": {"square": DY_RATE_WORDS}}, {"dy_queries": [SQUARE]}),
+                              (["dy_boss_a"], {"exits": {"square": 76}, "said": {"square": DY_VERIFY_WORDS}}, {"dy_queries": [SQUARE]}),
+                              (["dy_boss_a"], {"status_fail_from": {"n": 0, "code": 76, "said": "[RISK_CONTROL] x: rate-limit — y"}}, {})):
+        env.log.unlink()
+        if Path(str(env.log) + ".status-calls").exists():
+            Path(str(env.log) + ".status-calls").unlink()
+        led = tool.Ledger(env.tmp / "ledger")
+        if "dy_n_led" not in led.never_again():
+            led.append({"event": "attempt", "attempt": "l1", "aweme_id": "dy_n_led", "plan_id": "Pold"})
+        env.scenario(scenario(**base, **over))
+        code, out, plan, _ = plan_named(env, named, find=find)
+        assert code == 76 and plan is None, (named, over)
+
+
+def test_a_named_one_is_not_looked_up_again_after_her_card_or_a_final_reason_but_again_after_a_passing_one(env):
+    named = ["dy_n_talk", "dy_n_mine", "dy_n_err", "dy_n_unk", "dy_n_ok"]
+    lookup = {"dy_n_mine": {**row("dy_n_mine", 80000), "added": True}, "dy_n_err": boss("dy_n_err"), "dy_n_ok": boss("dy_n_ok")}
+    env.scenario(scenario(creators=[], status={"dy_n_talk": 3}, lookup=lookup, lookup_fail={"dy_n_err": [1, "[UPSTREAM] 页面改版了"]}))
+    code, out, plan, _ = plan_named(env, named)
+    assert code == 0 and [c["aweme_id"] for c in plan["creators"]] == ["dy_n_ok"], out
+    final = env.tmp / "ledger" / "named-final.json"
+    before = final.read_bytes()
+    assert set(json.loads(before)["creators"]) == {"dy_n_talk", "dy_n_mine"}
+    led = tool.Ledger(env.tmp / "ledger")                      # her card went out
+    led.append({"event": "attempt", "attempt": "o1", "aweme_id": "dy_n_ok", "plan_id": plan["plan_id"]})
+    led.append({"event": "result", "attempt": "o1", "aweme_id": "dy_n_ok", "sent": True, "outcome": "VERIFIED_SUCCESS"})
+    # the next plan: only the passing ones are asked again
+    env.log.unlink()
+    code, out, plan2, md = plan_named(env, named)
+    assert code == 0, out
+    assert status_calls(env) == [["dy_n_err", "dy_n_unk"]] and lookups(env) == ["dy_n_err", "dy_n_unk"]
+    gone = {c["aweme_id"]: c for c in plan2["excluded"] if c.get("named")}
+    assert gone["dy_n_talk"]["reason"] == f"以前的清单 {plan['plan_id']} 查过：平台状态不是「邀约带货」：继续沟通 · 待回复 (status 2)；不再查"
+    assert (gone["dy_n_talk"]["status"], gone["dy_n_talk"]["final"], gone["dy_n_talk"]["remembered"]) == (3, True, True)
+    assert gone["dy_n_mine"]["reason"] == f"以前的清单 {plan['plan_id']} 查过：已经在聚水潭「我的达人」里（有人在跟），不进；不再查"
+    assert gone["dy_n_ok"]["reason"] == "台账里已经邀约过（或不知道上次发出去没有）"
+    assert final.read_bytes() == before, "nothing new to remember: the file is not written again"
+    assert "（以后不再查她）" not in named_md_line(md) and named_md_line(md).count("不再查") == 2
+    # a 聚水潭 rate limit at a named one's look-up: the ones not looked up wait for the next plan, nothing more is asked
+    env.log.unlink()
+    env.scenario(scenario(creators=[], status={"dy_n_talk": 3}, lookup=lookup, square=[{"awemeId": "dy_sq_new", "nickname": "x", "fansNum": 1}],
+                          lookup_fail={"dy_n_err": [76, "[RISK] 被限流（[10001]请求太频繁啦）"]}))
+    code, out, plan3, md = plan_named(env, named, find={"dy_queries": [SQUARE]})
+    assert code == 0, out
+    assert lookups(env) == ["dy_n_err"], "no look-up after the wall, for the named nor for the searches' ones"
+    gone = {c["aweme_id"]: c for c in plan3["excluded"] if c.get("named")}
+    assert (gone["dy_n_unk"]["reason"], gone["dy_n_unk"]["final"]) == ("聚水潭限流，这次没查：下次出清单再查", False)
+    assert gone["dy_n_err"]["reason"] == "聚水潭限流，这次没查：下次出清单再查"
+    assert plan3["douyin"]["stopped"].startswith("聚水潭查点名的达人时已经限流") and plan3["douyin"]["not_looked_up"] == 1
+    assert plan3["notes"][0].startswith("点名的达人：聚水潭按抖音号查到第 1 位时限流（[RISK] 被限流")
+    env.log.unlink()
+    env.scenario(scenario(creators=[], status={"dy_n_talk": 3}, lookup=lookup))
+    code, out, _, _ = plan_named(env, named)
+    assert code == 0 and lookups(env) == ["dy_n_err", "dy_n_unk"], "asked again by the next plan"
+    # a file that cannot be read: she is looked up once more (nothing is sent for it)
+    final.write_text("{broken", encoding="utf-8")
+    env.log.unlink()
+    code, out, _, _ = plan_named(env, named)
+    assert code == 0 and lookups(env) == ["dy_n_mine", "dy_n_err", "dy_n_unk"] and ["dy_n_talk", "dy_n_mine", "dy_n_err", "dy_n_unk"] in status_calls(env)
+
+
+# A plan without find.named is the plan of before it existed (f7f2b01, the commit this feature started from): the same
+# plan JSON, Markdown, CSV, commands, the same run and the same day run.
+
+BASE_COMMIT = "f7f2b01"
+
+
+def tool_before_named(tmp_path):
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_COMMIT}:tools/creator_invite/invite.py"], capture_output=True,
+                              text=True, encoding="utf-8", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0 or "def build_plan" not in done.stdout:
+        pytest.skip(f"git cannot show {BASE_COMMIT}'s invite.py here")
+    path = tmp_path / "before-named" / "tools" / "creator_invite" / "invite.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(done.stdout, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("creator_invite_before_named", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_plan_a_run_and_a_day_without_find_named_are_byte_for_byte_as_before(env, monkeypatch, capsys):
+    old = tool_before_named(env.tmp)
+    monkeypatch.setattr(tool.secrets, "token_hex", lambda n: "beef")             # (the same plan id from both)
+    seen = env.tmp / "seen.txt"
+    seen.write_text("dy_sq_seen\n", encoding="utf-8")
+    square = [{"awemeId": a, "nickname": n, "fansNum": 30000, **x} for a, n, x in (
+        ("dy_sq_a", "甲", {}), ("dy_sq_b", "小鹿（日常穿搭）", {}), ("dy_sq_seen", "看过", {}), ("dy_sq_c", "小鹿·通勤", {}),
+        ("dy_sq_talk", "乙", {"imStatus": 2}), ("dy_sq_crm", "丙", {"imStatus": 1, "inCrm": True}), ("dy_sq_d", "丁", {}),
+        ("dy_small_a", "两边都有", {}), ("dy_sq_cheap", "戊", {}), ("dy_sq_led", "己", {}))]
+    lookup = {a["awemeId"]: boss(a["awemeId"], 30000 + i) for i, a in enumerate(square)}
+    lookup["dy_sq_c"] = boss("dy_sq_c", 30000, nick="小鹿·通勤")
+    lookup["dy_sq_cheap"] = boss("dy_sq_cheap", 30000, avg=59.0)
+    env.scenario(scenario(square=square, lookup=lookup, status={"dy_talking": 2, "dy_sq_d": 2},
+                          portrait={"dy_small_a": portrait("测试牌子甲", 0.3), "dy_mid_a": portrait("测试自家牌", 0.93)}))
+    find = {**tool.DEFAULT_FIND, "dy_queries": [SQUARE], "dy_skip_file": str(seen)}
+
+    def call(module, argv, clock=NOW):
+        out = []
+
+        class W:
+            def write(self, s):
+                out.append(s)
+        code = module.main(argv, sleep=lambda s: None, uniform=lambda a, b: a, clock=lambda: clock, stdout=W(), runner=subprocess.run)
+        return code, "".join(out)
+
+    def both(name):
+        for p in (env.log, Path(str(env.log) + ".status-calls")):
+            if p.exists():
+                p.unlink()
+        root = env.tmp / name
+        led = tool.Ledger(root / "ledger")
+        led.append({"event": "attempt", "attempt": "a1", "aweme_id": "dy_sq_led", "plan_id": "Pold", "at": "2026-10-27T10:00:00+08:00"})
+        led.append({"event": "result", "attempt": "a1", "aweme_id": "dy_sq_led", "sent": True, "outcome": "VERIFIED_SUCCESS",
+                    "at": "2026-10-27T10:00:01+08:00"})
+        return root
+
+    def plan_and_run(module, name):
+        root = both(name)
+        cfg = env.write_config(find=find, send_order="mixed", rules={"fans_price_min": 0}, home=str(root / "home"))
+        code, text = call(module, ["plan", "--config", cfg, "--count", "6", "--out-dir", str(root / "plans"), "--ledger-dir", str(root / "ledger")])
+        assert code == 0, text
+        files = json.loads(text)["files"]
+        planned = [(c["wrapper"], c["args"], c["gap"]) for c in env.calls()]
+        env.log.unlink()
+        code, ran = call(module, ["run", "--config", cfg, "--plan", files["json"], "--confirm", json.loads(text)["plan_id"],
+                                  "--ledger-dir", str(root / "ledger")])
+        assert code == 0, ran
+        lines = [{k: v for k, v in r.items() if k != "at"} for r in tool.Ledger(root / "ledger").records()]
+        return {"stdout": text.replace(str(root), "<root>"), "json": Path(files["json"]).read_text(encoding="utf-8"),
+                "md": Path(files["md"]).read_text(encoding="utf-8").replace(str(root), "<root>"), "csv": Path(files["csv"]).read_text(encoding="utf-8"),
+                "calls": planned, "run": ran.replace(str(root), "<root>"), "run_calls": [(c["wrapper"], c["args"]) for c in env.calls()],
+                "ledger": lines, "named_file": (root / "ledger" / "named-final.json").exists()}
+
+    before, now = plan_and_run(old, "before"), plan_and_run(tool, "now")
+    assert before["named_file"] is False and now["named_file"] is False
+    for key in before:
+        assert now[key] == before[key], key
+    assert len(json.loads(before["json"])["creators"]) == 6 and json.loads(before["run"])["sent"]
+
+    def day(module, name):
+        root = both(name)
+        cfg = env.write_config(find={**find, "queries": [{"fans_min": 5000, "fans_max": 200000, "pages": 2}]}, home=str(root / "home"),
+                               day={"count": 6})
+        capsys.readouterr()
+        code, text = call(module, ["day", "--config", cfg, "--ledger-dir", str(root / "ledger")], clock=NOW.replace(hour=9))
+        err = capsys.readouterr().err
+        state = json.loads((root / "home" / "day" / f"day-{NOW:%Y%m%d}.json").read_text(encoding="utf-8"))
+        state.pop("updated_at")
+        return {"code": code, "stdout": text.replace(str(root), "<root>"), "err": err.replace(str(root), "<root>"),
+                "state": json.dumps(state, ensure_ascii=False).replace(str(root), "<root>"),
+                "report": (root / "home" / "day" / f"report-{NOW:%Y%m%d}.md").read_text(encoding="utf-8"),
+                "calls": [(c["wrapper"], c["args"]) for c in env.calls()]}
+
+    before, now = day(old, "day-before"), day(tool, "day-now")
+    for key in before:
+        assert now[key] == before[key], key
+    assert before["code"] == 0 and "[日报]" in before["err"]

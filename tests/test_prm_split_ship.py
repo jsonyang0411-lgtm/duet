@@ -17,7 +17,7 @@ from test_prm import CREATOR, Bot, Clock
 from test_prm_hand_samples import H2, H3, a_round, deal, lines, ours
 from test_prm_hand_samples import notices as hand_notices
 from test_prm_platform_flow import system_jobs
-from test_prm_sample_sync import (DAY, WAYBILL, FileBot, attention, info, made, next_round, round_says,
+from test_prm_sample_sync import (DAY, EPOCH, LEFT, WAYBILL, FileBot, attention, info, made, next_round, round_says,
                                   shipping_notices, syncing)
 
 from platform_fakes import JST_ORDER, JST_SHOP_DY, JST_SHOP_XHS, JST_UID, FakeNode, jst_sample_row, jst_samples, rule
@@ -33,13 +33,13 @@ BOTH_TEXT = f"老师您好～样品已经寄出啦（分 2 个包裹）：顺丰
 
 def part(status="SENT", out=1, of=2, **kw):
     """The bot's own order as the Mac answers it: ``of`` packages, ``out`` of them with a waybill (the first one's
-    WAYBILL; more waybills with ``more``)."""
-    return {**info(status, WAYBILL, **kw), "packages": of, "unshipped": of - out}
+    WAYBILL, it left at LEFT; more waybills with ``more``), the others none yet."""
+    return {**info(status, WAYBILL, **kw), "packages": of, "unshipped": of - out, "labelled": 0}
 
 
 def whole(status="SENT", **kw):
-    """Every package out: WAYBILL and ZTO."""
-    return {**info(status, WAYBILL, more=[("中通", ZTO)], **kw), "packages": 2, "unshipped": 0}
+    """Every package out: WAYBILL and ZTO (both left at LEFT)."""
+    return {**info(status, WAYBILL, more=[("中通", ZTO)], **kw), "packages": 2, "unshipped": 0, "labelled": 0}
 
 
 # ── the Mac: how many packages, how many without a waybill ─────────────────
@@ -61,26 +61,36 @@ def test_the_mac_counts_the_packages_and_the_ones_without_a_waybill(node, jcfg):
                 rule(["samples"], jst_samples(jst_sample_row(JST_ORDER, "WAITING_SEND", waybills=half)))])
     out = platforms.sample_statuses(jcfg, [JST_ORDER], sleep=lambda s: None, mine=True)
     for got in (out["orders"][JST_ORDER], out["mine"][H2]):
-        assert (got["packages"], got["unshipped"]) == (2, 1)
+        assert (got["packages"], got["unshipped"], got["labelled"]) == (2, 1, 0)
         assert [s["waybill"] for s in got["ships"]] == ["ZT0000000001"]
     checked = platforms.check_sample_result(json.loads(json.dumps(out)), [JST_ORDER])
     for got in (checked["orders"][JST_ORDER], checked["mine"][H2]):
-        assert (got["packages"], got["unshipped"]) == (2, 1)
+        assert (got["packages"], got["unshipped"], got["labelled"]) == (2, 1, 0)
         assert platforms.sample_split(got) == (1, 2)
 
 
 def test_packages_that_share_a_waybill_and_odd_rows_are_counted_as_they_are():
+    """Two packages under one waybill count as having one; it left when the first of them did (2026-11-28: a waybill
+    without any send time is only its label printed)."""
     shared = jst_sample_row(JST_ORDER, "SENT", waybills=[("中通", "ZT0000000001", None), ("中通", "ZT0000000001", None)])
     got = platforms.sample_info(shared)
-    assert (got["packages"], got["unshipped"], len(got["ships"])) == (2, 0, 1)
-    assert platforms.sample_split(got) is None                               # every package has a waybill
+    assert (got["packages"], got["unshipped"], got["labelled"], len(got["ships"])) == (2, 0, 2, 1)
+    assert platforms.sample_split(got) is None                               # every package has a waybill, none left
+    assert platforms.sample_ships(got) == ([], got["ships"])
+    one_left = jst_sample_row(JST_ORDER, "SENT", waybills=[("中通", "ZT0000000001", None),
+                                                           ("中通", "ZT0000000001", "2026-11-06 18:00:00")])
+    got = platforms.sample_info(one_left)
+    assert (got["packages"], got["unshipped"], got["labelled"]) == (2, 0, 0)  # the parcel left: both its packages
+    assert got["ships"] == [{"carrier": "中通", "waybill": "ZT0000000001",
+                             "sent_at": platforms.jst_time("2026-11-06 18:00:00")}]
     odd = {**shared, "erpOrders": [{"logisticsNo": "bad bill"}, "not a dict", {"logisticsNo": "ZT0000000001"}]}
     got = platforms.sample_info(odd)
-    assert (got["packages"], got["unshipped"]) == (2, 1)                     # a waybill that is none counts as none
+    assert (got["packages"], got["unshipped"], got["labelled"]) == (2, 1, 1)  # a waybill that is none counts as none
     none = platforms.sample_info({**shared, "erpOrders": None})
-    assert (none["packages"], none["unshipped"], none["ships"]) == (0, 0, [])
+    assert (none["packages"], none["unshipped"], none["labelled"], none["ships"]) == (0, 0, 0, [])
     many = platforms.sample_info({**shared, "erpOrders": [{"logisticsNo": None}] * 80})
-    assert (many["packages"], many["unshipped"]) == (platforms.SAMPLE_PACKAGES_MAX, platforms.SAMPLE_PACKAGES_MAX)
+    assert (many["packages"], many["unshipped"], many["labelled"]) == (platforms.SAMPLE_PACKAGES_MAX,
+                                                                       platforms.SAMPLE_PACKAGES_MAX, 0)
 
 
 @pytest.mark.parametrize("counts", [{}, {"packages": "2", "unshipped": 1}, {"packages": True, "unshipped": 1},
@@ -89,12 +99,12 @@ def test_packages_that_share_a_waybill_and_odd_rows_are_counted_as_they_are():
 def test_an_old_worker_or_counts_that_make_no_sense_take_the_order_whole(counts):
     value = {"op": "sample_status", "orders": {JST_ORDER: {"status": "SENT", "ships": [{"waybill": WAYBILL}], **counts}}}
     got = platforms.check_sample_result(value, [JST_ORDER])["orders"][JST_ORDER]
-    assert (got["packages"], got["unshipped"]) == (None, None)
+    assert (got["packages"], got["unshipped"], got["labelled"]) == (None, None, None)
     assert platforms.sample_split(got) is None
 
 
 def test_only_an_order_partly_out_is_split():
-    ship = [{"carrier": "中通", "waybill": WAYBILL, "sent_at": None}]
+    ship = [{"carrier": "中通", "waybill": WAYBILL, "sent_at": LEFT}]                # (it left: 2026-11-28)
     assert platforms.sample_split({"status": "SENT", "ships": ship, "packages": 3, "unshipped": 1}) == (2, 3)
     assert platforms.sample_split({"status": "WAITING_SEND", "ships": ship, "packages": 2, "unshipped": 1}) == (1, 2)
     assert platforms.sample_split({"status": "SIGNED", "ships": ship, "packages": 2, "unshipped": 1}) is None
@@ -103,6 +113,10 @@ def test_only_an_order_partly_out_is_split():
     assert platforms.sample_split({"status": "SENT", "ships": ship, "packages": 2, "unshipped": 0}) is None
     assert platforms.sample_split({"status": "SENT", "ships": ship, "packages": 1, "unshipped": 1}) is None
     assert platforms.sample_split(None) is None
+    # its only waybill printed and not left yet (2026-11-28): nothing went out, no split either (the label waits)
+    printed = [{"carrier": "中通", "waybill": WAYBILL, "sent_at": None}]
+    assert platforms.sample_split({"status": "SENT", "ships": printed, "packages": 3, "unshipped": 1}) is None
+    assert platforms.sample_split({"status": "WAITING_SEND", "ships": printed, "packages": 2, "unshipped": 1}) is None
 
 
 def test_the_counts_run_on_the_macs_system_python(tmp_path):
@@ -115,14 +129,17 @@ def test_the_counts_run_on_the_macs_system_python(tmp_path):
         f"spec = importlib.util.spec_from_file_location('p', {str(ROOT / 'src/prm/platforms.py')!r})\n"
         "p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)\n"
         "row = {'orderNo': 'YP2611060000001', 'status': 'WAITING_SEND', 'erpOrders': [\n"
-        "    {'logisticsCompany': 'ZTO', 'logisticsNo': 'ZT0000000001', 'sendTime': None},\n"
+        "    {'logisticsCompany': 'ZTO', 'logisticsNo': 'ZT0000000001', 'sendTime': '2026-11-06 18:00:00'},\n"
+        "    {'logisticsCompany': 'ZTO', 'logisticsNo': 'ZT0000000002', 'sendTime': None},\n"
         "    {'logisticsCompany': 'ZTO', 'logisticsNo': None, 'sendTime': None}]}\n"
         "info = p.sample_info(row)\n"
         "out = p.sample_result(['YP2611060000001'], orders={info.pop('order_no'): info})\n"
         "got = p.check_sample_result(json.loads(json.dumps(out)), ['YP2611060000001'])\n"
         "o = got['orders']['YP2611060000001']\n"
-        "assert (o['packages'], o['unshipped']) == (2, 1), o\n"
-        "assert p.sample_split(o) == (1, 2), o\n"
+        "assert (o['packages'], o['unshipped'], o['labelled']) == (3, 1, 1), o\n"
+        "assert p.sample_split(o) == (1, 3), o\n"
+        # (2026-11-28: the second one's label printed only, not out)
+        "assert [[s['waybill'] for s in x] for x in p.sample_ships(o)] == [['ZT0000000001'], ['ZT0000000002']], o\n"
         "print('ok')\n", encoding="utf-8")
     done = subprocess.run([python, str(script)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
@@ -144,7 +161,7 @@ def test_the_shipping_notice_names_every_package():
 
 @pytest.fixture
 def clock():
-    return Clock()
+    return Clock(EPOCH)     # (a real date: the first package's send time, LEFT, counts the waybill days of ours by hand)
 
 
 @pytest.fixture
@@ -292,20 +309,21 @@ def hbot(clock, tmp_path):
 
 
 def hpart(account="test_daren_01", out=1, of=2, status="SENT"):
-    return {**ours(status, "SF0000000002", account=account), "packages": of, "unshipped": of - out}
+    """Ours made by hand: ``of`` packages, ``out`` of them left (the first one's at LEFT), the others no waybill yet."""
+    return {**ours(status, "SF0000000002", account=account), "packages": of, "unshipped": of - out, "labelled": 0}
 
 
 def hwhole(account="test_daren_01", status="SENT"):
     h = ours(status, "SF0000000002", account=account)
-    return {**h, "ships": h["ships"] + [{"carrier": "中通", "waybill": ZTO, "sent_at": None}], "packages": 2,
-            "unshipped": 0}
+    return {**h, "ships": h["ships"] + [{"carrier": "中通", "waybill": ZTO, "sent_at": LEFT}], "packages": 2,
+            "unshipped": 0, "labelled": 0}
 
 
 def test_a_hand_made_order_out_in_part_shows_nothing_until_the_rest_then_fills_her_deal_once(hbot, clock):
     a_round(hbot, clock, {H2: ours("WAITING_SEND")})                             # the first read: the baseline
     a_round(hbot, clock, {H2: hpart()})
     row = hbot.prm.store.hand_sample(H2)
-    assert row["state"] == "waiting" and row["sent_at"] == clock.now and row["waybill"] == ""
+    assert row["state"] == "waiting" and row["sent_at"] == LEFT and row["waybill"] == ""   # (the first one's send time)
     assert deal(hbot)["stage"] == "talk" and hand_notices(hbot) == [] and lines(hbot) == [] and hbot.texts == []
     a_round(hbot, clock, {H2: hwhole()})
     d = deal(hbot)

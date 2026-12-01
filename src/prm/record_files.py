@@ -45,6 +45,9 @@ WHO = {"her": HER, "side": SIDE, "boss": BOSS, "us": US}
 HERS = (HER, SIDE)                 # the items whose pictures count as her photos for a sample order (the worker's)
 # who forwarded the record the job answers
 BY_HER, BY_SIDE, BY_BOSS, BY_PRIVATE = "她", "她那边", "老板", "老板私聊"
+# ... 老板私聊交代的事 (PRM_BOSS_DM, src/prm/boss_dm.py BY_RECORD / BY_OWN): what he handed over with an ask in his private
+# chat (a record's pictures, his own): the worker counts them for a sample order's photo check (he vouches for them)
+BY_DM, BY_DM_OWN = "老板私聊交代", "老板私聊交代图"
 ENTRY_KEYS = ("name", "place", "who", "by", "at")
 
 

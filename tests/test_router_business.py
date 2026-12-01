@@ -163,6 +163,87 @@ class TheBossGroupIsTheOneException(GatewayCase):
         assert self.relay.store.list_jobs(limit=1000) == []
 
 
+class TheBossPrivateChatStaysSilent(GatewayCase):
+    """老板私聊交代的事 (PRM_BOSS_DM, 2026-11-25): the boss's private chat with this account is read by PRM's sender thread
+    with the read-only reader (``chat_lines``), never through the route.  Whatever he sends there (a cc line, the
+    admin's commands, a review answer, a picture, a 聊天记录, the ask's line) the route ends in silence and makes no
+    relay job, the switch on or off; with it on the sweep makes exactly one draft job of his ask and says one ack in his
+    chat; another person's private chat with material and a line makes nothing; the edge (Mac) side has none of it."""
+
+    HER = "wxid_creator01"
+    MESSAGES = [
+        dict(content="cc 跑一下测试"), dict(content="同意好友"), dict(content="1"), dict(content="执行"),
+        dict(content="发 1"), dict(content="帮助"), dict(content="[图片]", msg_type=3), dict(content="[文件]", msg_type=49),
+        dict(content="按图给她建寄样单"),
+    ]
+
+    def dm_gateway(self, on=True, edge=False, **more):
+        from test_prm_boss_dm import CARD, DmBackend, line, record_of
+        from test_prm_boss_groups import BOSS, BOSS_ID
+
+        router = self.gateway()
+        self.sent = []
+        cfg = SimpleNamespace(**{"admin_wxid": ADMIN, "claude_relay_wxids": [], "prm_copilot": "on",
+                                 "prm_group_with": BOSS, "prm_boss_dm": "on" if on else "off",
+                                 **({"wechat_backend": "edge"} if edge else {}), **more})
+        self.now = [float(NOW)]
+        self.prm = PrmService(cfg, self.relay, store=PrmStore(":memory:"), clock=lambda: self.now[0],
+                              send=lambda chat, text: self.sent.append((chat, text)) or True)
+        self.backend = DmBackend()
+        self.prm.boss_groups.attach(self.backend)
+        router._prm = self.prm
+        self.boss_id = BOSS_ID
+        self.prm.boss_dm.sweep(self.now[0])                     # (the baseline)
+        t = self.now[0] + 60
+        self.backend.private[BOSS_ID] = [record_of(t), line(t + 20, "image", "[图片]"),
+                                         line(t + 40, "text", "按图给她建寄样单 小红书号：xiaomei_01")]
+        self.backend.private["wxid_stranger"] = [record_of(t, sender="wxid_stranger"),
+                                                 line(t + 40, "text", "照图建单 小红书号：xiaomei_02",
+                                                      sender="wxid_stranger")]
+        self.now[0] = t + 60
+        return router
+
+    def test_his_private_lines_never_get_a_reply_or_a_task_and_his_ask_is_one_silent_job(self):
+        for on in (False, True):
+            router = self.dm_gateway(on=on)
+            for i, fields in enumerate(self.MESSAGES):
+                for who in (self.boss_id, "wxid_stranger"):
+                    msg = private_msg(f"p{on}{who}{i}", sender_id=who, sender_name="老板测试", **fields)
+                    assert router.handle(msg) is None, (who, fields)
+                    assert self.trace.notes["ended_by"] == "silence", (who, fields)
+            assert self.relay.store.list_jobs(limit=1000) == []
+            for _ in range(5):
+                self.now[0] += 60
+                self.prm.boss_dm.sweep(self.now[0])
+            jobs = self.relay.store.list_jobs(limit=1000)
+            if not on:
+                assert jobs == [] and self.sent == [] and self.backend.peeks == []
+                continue
+            [job] = jobs
+            assert job["kind"] == "prm" and job["chat_id"] == self.boss_id and json.loads(job["meta"])["boss_dm"]
+            assert self.sent == [(self.boss_id, "好的老板")]               # (the ack; nothing to anybody else)
+            assert {chat for chat, _, _ in self.backend.peeks} == {self.boss_id}
+
+    def test_a_creator_forwarding_a_record_in_her_chat_is_her_draft_as_before(self):
+        router = self.dm_gateway()
+        self.prm.register(self.HER, "小美", "")
+        msg = private_msg("h1", "[文件]", sender_id=self.HER, sender_name="小美", msg_type=49,
+                          special={"type": "record", "title": "群聊的聊天记录",
+                                   "record": {"title": "群聊的聊天记录", "count": 1, "partial": False,
+                                              "items": [{"name": "小美", "text": "就要这顶", "ids": []}]}})
+        assert router.handle(msg) is None and self.trace.notes["ended_by"] == "prm"
+        [job] = [j for j in self.relay.store.list_jobs(limit=1000) if j["chat_id"] == self.HER]
+        assert "boss_dm" not in json.loads(job["meta"]) and "〔老板私聊交代〕" not in job["text"]
+
+    def test_the_edge_side_and_the_admin_as_the_boss_read_nothing(self):
+        for kw in ({"edge": True}, {"admin_wxid": "wxid_boss01"}):
+            self.dm_gateway(**kw)
+            for _ in range(5):
+                self.now[0] += 60
+                self.prm.boss_dm.sweep(self.now[0])
+            assert self.backend.peeks == [] and self.sent == [] and self.relay.store.list_jobs(limit=1000) == []
+
+
 class HerThreePartyGroupIsReadOnly(GatewayCase):
     """三方群里的话 (2026-11-02): her own 三方群 (the group 「拉三方群」 made) is read only.  Every line there, the boss's,
     hers, the admin's (an @, a cc, his commands, a join line, a picture, a voice) ends in the copilot's step silently and

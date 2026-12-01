@@ -17,12 +17,15 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Optional
 
+from . import profile_links
+
 # appmsg (type 49) kinds that are neither a file (6) nor a reply (57)
 APPMSG_LABELS = {
     "1": "消息", "3": "音乐", "4": "链接", "5": "链接", "8": "表情", "19": "聊天记录", "24": "笔记",
     "33": "小程序", "36": "小程序", "51": "视频号", "63": "直播", "2000": "转账", "2001": "红包",
 }
 _NO_TITLE = {"2000", "2001", "8"}             # 转账 / 红包 / 表情: the title says nothing useful
+LINK_KINDS = ("4", "5")                       # a shared link: a creator's profile one is told as such (``profile_of``)
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
 SYSTEM_TYPE = 10000
 SYSTEM_TYPES = (SYSTEM_TYPE, 10002)          # WeChat's own lines (10002: the sysmsg XML of older versions)
@@ -92,6 +95,18 @@ def _url(msg: dict) -> str:
     special = msg.get("special") if isinstance(msg.get("special"), dict) else {}
     url = "".join(str(special.get("url") or "").split())
     return url[:500] if url.lower().startswith(("http://", "https://")) else ""
+
+
+def profile_of(msg: dict) -> Optional[dict]:
+    """A plain shared link (an appmsg of kind LINK_KINDS) that is a creator's profile link of 小红书 or 抖音
+    (src/edge/profile_links.py ``classify``: by ``special.url``): its platform, title and a 小红书 user id; None for
+    any other message."""
+    if msg_type_of(msg) != APPMSG_TYPE or str(msg.get("file_name") or "").strip() or is_reply(msg):
+        return None
+    special = msg.get("special") if isinstance(msg.get("special"), dict) else {}
+    if str(special.get("type") or "") not in LINK_KINDS:
+        return None
+    return profile_links.classify(_url(msg), _title(msg))
 
 
 def record_of(msg: dict) -> Optional[dict]:
@@ -170,6 +185,9 @@ def message_text(msg: dict) -> str:
         label = APPMSG_LABELS.get(kind, "消息")
         if kind in _NO_TITLE:
             return f"[{label}]"
+        profile = profile_of(msg)
+        if profile is not None:             # (a creator's profile link: its platform and title, never its address)
+            return profile_links.line(profile)
         return " ".join(t for t in (f"[{label}]", _title(msg), _url(msg)) if t)
     return content if content and not content.startswith("[消息类型") else f"[消息类型:{msg_type}]"
 

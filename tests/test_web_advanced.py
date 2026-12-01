@@ -403,6 +403,37 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASKS": "on", "PRM_BOSS_ASK_ACK": ""}, {}), {})
         self.assertEqual(adv.validate_updates({"PRM_BOSS_ASK_ACK": "收到老师，马上弄"}, {}), {})
 
+    def test_boss_dm_and_its_ack_are_shown_right_before_the_boss_premise_off_by_default(self):
+        """PRM_BOSS_DM and PRM_BOSS_DM_ACK (老板私聊交代的事, 2026-11-25): an on/off switch (off) and its ack (「好的老板」,
+        empty allowed), Windows only, right before PRM_BOSS_PREMISE (which keeps its place before PRM_BOSS_ASKS); the
+        switch needs the copilot, the ack the switch; the help says what is read, what is said, where the reply goes;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        at = keys.index("PRM_BOSS_DM")
+        self.assertEqual(keys[at:at + 4], ["PRM_BOSS_DM", "PRM_BOSS_DM_ACK", "PRM_BOSS_PREMISE", "PRM_BOSS_ASKS"])
+        dm, ack = prm["fields"][at], prm["fields"][at + 1]
+        self.assertEqual((dm["type"], dm["value"], dm["label"]), ("onoff", "off", "老板在私聊里交代的事也起草（回复发给老板）"))
+        self.assertEqual((ack["type"], ack["value"], ack["label"]), ("text", "好的老板", "老板私聊交代以后先回他的一句"))
+        self.assertEqual((dm["platform"], ack["platform"]), (adv.WCDB_ONLY, adv.WCDB_ONLY))
+        self.assertEqual([r["key"] for r in dm["requires"]], ["PRM_COPILOT"])
+        self.assertEqual([r["key"] for r in ack["requires"]], ["PRM_BOSS_DM"])
+        self.assertTrue(ack["empty_ok"])
+        for said in ("按 wxid 认", "前 15 分钟到后 5 分钟", "只有话没有材料", "发在老板的私聊里", "一律等你看过再发",
+                     "管理员的微信里说一句", "寄样已安排", "48 小时", "不建 cc 任务", "管理员 wxid 就是老板的时候不看"):
+            self.assertIn(said, dm["help"])
+        self.assertEqual(adv.normalize("PRM_BOSS_DM", "yes"), "on")
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_BOSS_DM": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_BOSS_DM"], body)
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_BOSS_DM_ACK": "好" * 31}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_BOSS_DM_ACK"], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_DM": "on", "PRM_BOSS_DM_ACK": ""}, {}), {})
+
     def test_boss_premise_is_shown_right_before_the_boss_asks_off_by_default(self):
         """PRM_BOSS_PREMISE (老板私聊转来的聊天记录也算前提, 2026-11-23): an on/off switch, off by default, Windows only, used
         with the copilot on; right before PRM_BOSS_ASKS (PRM_BOSS_ASKS, PRM_BOSS_ASK_ACK and PRM_AUTO_MODE_GROUPS keep
@@ -495,6 +526,125 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_GROUP_KEEP_COPILOT": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_GROUP_KEEP_COPILOT", "yes"), "on")
 
+    def test_takeover_tell_follows_the_takeover_time_and_the_group_switches_off_by_default(self):
+        """PRM_TAKEOVER_TELL (人工接管期间她说话时提醒管理员, 2026-11-24): an on/off switch after PRM_TAKEOVER_MIN and
+        PRM_GROUP_KEEP_COPILOT (right after PRM_GROUP_SETTLE_SEC: those three stay one after another), off by default,
+        Windows only, used with the copilot on; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_KEEP_COPILOT"), keys.index("PRM_TAKEOVER_MIN") + 1)
+        self.assertEqual(keys.index("PRM_GROUP_SETTLE_SEC"), keys.index("PRM_GROUP_KEEP_COPILOT") + 1)
+        self.assertEqual(keys.index("PRM_TAKEOVER_TELL"), keys.index("PRM_GROUP_SETTLE_SEC") + 1)
+        field = prm["fields"][keys.index("PRM_TAKEOVER_TELL")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "人工接管期间她说话时提醒管理员"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("不带她的原话", "一次接管只说一次", "管理员 wxid", "恢复副驾驶"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_TAKEOVER_TELL": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_TAKEOVER_TELL"], body)
+        self.assertEqual(adv.validate_updates({"PRM_TAKEOVER_TELL": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_TAKEOVER_TELL", "yes"), "on")
+
+    def test_boss_at_tell_and_its_minutes_follow_the_takeover_tell_off_by_default(self):
+        """PRM_BOSS_AT_TELL (老板在群里 @ 我们没人管时提醒管理员, 2026-11-25): an on/off switch right after PRM_TAKEOVER_TELL,
+        off by default, Windows only, used with the copilot on; PRM_BOSS_AT_TELL_MIN right after it (int 2-120, default 10,
+        used with the switch on); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_BOSS_AT_TELL"), keys.index("PRM_TAKEOVER_TELL") + 1)
+        self.assertEqual(keys.index("PRM_BOSS_AT_TELL_MIN"), keys.index("PRM_BOSS_AT_TELL") + 1)
+        field = prm["fields"][keys.index("PRM_BOSS_AT_TELL")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "老板在群里 @ 我们没人管时提醒管理员"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "好的稍等", "从不发给老板和达人", "半小时"):
+            self.assertIn(said, field["help"])
+        minutes = prm["fields"][keys.index("PRM_BOSS_AT_TELL_MIN")]
+        self.assertEqual((minutes["type"], minutes["value"], minutes["min"], minutes["max"]), ("int", "10", 2, 120))
+        self.assertEqual([r["key"] for r in minutes["requires"]], ["PRM_COPILOT", "PRM_BOSS_AT_TELL"])
+        for key, bad in (("PRM_BOSS_AT_TELL", "maybe"), ("PRM_BOSS_AT_TELL_MIN", "1"), ("PRM_BOSS_AT_TELL_MIN", "121")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_BOSS_AT_TELL": "on", "PRM_BOSS_AT_TELL_MIN": "30"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_BOSS_AT_TELL", "yes"), "on")
+
+    def test_owed_tell_and_its_two_minutes_follow_the_boss_at_tell_off_by_default(self):
+        """PRM_OWED_TELL (说了「稍等」以后没下文时提醒管理员, 2026-11-25): an on/off switch right after PRM_BOSS_AT_TELL_MIN,
+        off by default, Windows only, used with the copilot on; PRM_OWED_TELL_MIN (int 5-240, default 20) and
+        PRM_OWED_TELL_AGAIN_MIN (int, 0 or 30-720, default 120) right after it, used with the switch on; a bad value is
+        refused on its own field (1-29 for the second by the config's own check)."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_OWED_TELL"), keys.index("PRM_BOSS_AT_TELL_MIN") + 1)
+        self.assertEqual(keys.index("PRM_OWED_TELL_MIN"), keys.index("PRM_OWED_TELL") + 1)
+        self.assertEqual(keys.index("PRM_OWED_TELL_AGAIN_MIN"), keys.index("PRM_OWED_TELL_MIN") + 1)
+        field = prm["fields"][keys.index("PRM_OWED_TELL")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "说了「稍等」以后没下文时提醒管理员"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("管理员 wxid", "从不发给达人和老板", "这段时间不提醒", "不用提醒 名字", "草稿只按字面算"):
+            self.assertIn(said, field["help"])
+        minutes = prm["fields"][keys.index("PRM_OWED_TELL_MIN")]
+        self.assertEqual((minutes["type"], minutes["value"], minutes["min"], minutes["max"]), ("int", "20", 5, 240))
+        again = prm["fields"][keys.index("PRM_OWED_TELL_AGAIN_MIN")]
+        self.assertEqual((again["type"], again["value"], again["min"], again["max"]), ("int", "120", 0, 720))
+        quiet = prm["fields"][keys.index("PRM_OWED_TELL_QUIET")]
+        self.assertEqual(keys.index("PRM_OWED_TELL_QUIET"), keys.index("PRM_OWED_TELL_AGAIN_MIN") + 1)
+        self.assertEqual((quiet["type"], quiet["value"], quiet.get("empty_ok")), ("text", "23:00-08:00", True))
+        self.assertIn("下班时段自动回复", quiet["help"])
+        self.assertEqual(adv.normalize("PRM_OWED_TELL_QUIET", ""), "")          # (set empty: never held)
+        self.assertEqual(adv.normalize("PRM_OWED_TELL_QUIET", None), "23:00-08:00")
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL_QUIET": ""}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL_QUIET": "22:30-07:30"}, {}), {})
+        for f in (minutes, again, quiet):
+            self.assertEqual([r["key"] for r in f["requires"]], ["PRM_COPILOT", "PRM_OWED_TELL"])
+        for key, bad in (("PRM_OWED_TELL", "maybe"), ("PRM_OWED_TELL_MIN", "4"), ("PRM_OWED_TELL_MIN", "241"),
+                         ("PRM_OWED_TELL_AGAIN_MIN", "10"), ("PRM_OWED_TELL_AGAIN_MIN", "721"),
+                         ("PRM_OWED_TELL_QUIET", "25:00-08:00"), ("PRM_OWED_TELL_QUIET", "23:00")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_OWED_TELL": "on", "PRM_OWED_TELL_MIN": "5",
+                                               "PRM_OWED_TELL_AGAIN_MIN": "0"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_OWED_TELL", "yes"), "on")
+
+    def test_account_find_follows_the_owed_tell_quiet_hours_off_by_default(self):
+        """PRM_ACCOUNT_FIND (达人的平台号自己找, 2026-11-26): an on/off switch right after PRM_OWED_TELL_QUIET, off by
+        default, Windows only, used with the copilot on; its help names the two answers and that nothing goes to her;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_ACCOUNT_FIND"), keys.index("PRM_OWED_TELL_QUIET") + 1)
+        field = prm["fields"][keys.index("PRM_ACCOUNT_FIND")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "达人的平台号机器人自己找"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("是这个号 编号", "不是这个号 编号", "管理员 wxid", "什么都不会发给达人或群", "最后 4 位"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_ACCOUNT_FIND": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_ACCOUNT_FIND"], body)
+        self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_FIND": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_ACCOUNT_FIND", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is
@@ -541,6 +691,109 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_RECORD_PICTURES"], body)
         self.assertEqual(adv.validate_updates({"PRM_RECORD_PICTURES": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_RECORD_PICTURES", "yes"), "on")
+
+    def test_card_waybill_is_shown_right_after_the_record_pictures_off_by_default(self):
+        """PRM_CARD_WAYBILL (读快递小程序卡片上的运单号, 2026-11-27): an on/off switch right after PRM_RECORD_PICTURES, off by
+        default, Windows only, used with the copilot on; the help says what the line becomes, that only the card's own
+        picture is read and what the drafting model is told; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_RECORD_PICTURES") + 1)
+        field = prm["fields"][keys.index("PRM_CARD_WAYBILL")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "读快递小程序卡片上的运单号"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "（卡片上的运单号：SF…）", "不截屏", "（卡片上的字：…）",
+                     "（卡片上的运单号：没读到）", "waerrpage", "不要再请她发", "jst.return_order", "8 秒",
+                     "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_CARD_WAYBILL": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_CARD_WAYBILL"], body)
+        self.assertEqual(adv.validate_updates({"PRM_CARD_WAYBILL": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_CARD_WAYBILL", "yes"), "on")
+
+    def test_ship_each_package_is_shown_right_after_the_card_waybill_off_by_default(self):
+        """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人, 2026-12-01): an on/off switch right after PRM_CARD_WAYBILL, off by
+        default, used with the copilot on; the help says it needs the 聚水潭 sync, what a batch's notice says, that a
+        label only printed never counts, and what happens to 已签收; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_SHIP_EACH_PACKAGE"), keys.index("PRM_CARD_WAYBILL") + 1)
+        field = prm["fields"][keys.index("PRM_SHIP_EACH_PACKAGE")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "分包的单号一包一包告诉达人"))
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("PRM_SAMPLE_SYNC_MIN", "只打了面单的不算", "还剩几顶", "最后一批说都发出了", "同一包从不说两次",
+                     "先不标已签收", "关着（默认）时和以前一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_SHIP_EACH_PACKAGE": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_SHIP_EACH_PACKAGE"], body)
+        self.assertEqual(adv.validate_updates({"PRM_SHIP_EACH_PACKAGE": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_SHIP_EACH_PACKAGE", "yes"), "on")
+
+    def test_task_words_is_shown_right_after_the_task_stage_off_by_default(self):
+        """PRM_TASK_WORDS (「做事」：管理员说大白话改任务, 2026-12-01): an on/off switch right after PRM_TASKS, off by default,
+        Windows only, used with the copilot on and PRM_TASKS not off (shadow or on); the help says how to quote, that
+        nothing changes before 「确认」, that a bare 1 is no confirmation, what is out of date; a bad value is refused on
+        its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_TASK_WORDS"), keys.index("PRM_TASKS") + 1)
+        field = prm["fields"][keys.index("PRM_TASK_WORDS")]
+        self.assertEqual((field["type"], field["value"]), ("onoff", "off"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT", "PRM_TASKS"])
+        self.assertEqual(field["requires"][1].get("not"), "off")
+        for said in ("引用「任务 T」那条通知", "「#N 草稿」通知", "我理解为", "回「确认」", "回 1 不算确认", "10 分钟",
+                     "DeepSeek 不能编编码", "关着（默认）时和以前一模一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_TASK_WORDS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_TASK_WORDS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_TASK_WORDS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_TASK_WORDS", "yes"), "on")
+
+    def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
+        """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,
+        Windows only, used with the copilot on; its time right after it (09:30, needs the switch); the help says what is
+        listed, how to answer, what the bot cannot see and that nothing goes to her by itself; a bad value is refused on
+        its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_FOLLOWUP_DAILY"), keys.index("PRM_SHIP_EACH_PACKAGE") + 1)
+        self.assertEqual(keys.index("PRM_FOLLOWUP_DAILY_AT"), keys.index("PRM_FOLLOWUP_DAILY") + 1)
+        field = prm["fields"][keys.index("PRM_FOLLOWUP_DAILY")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "每天早上发到样跟进名单"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("没说收到", "收到了没下文", "快到 45 天", "到 45 天", "跟进 1 3", "跟进 2 改 你的话", "跟进 2 不用",
+                     "看不到她开没开播", "不回就什么都不发", "管理员 wxid", "关着（默认）时和以前一样",
+                     "「改」后面空一格或者加冒号", "请引用那份名单再回", "单独回数字不算", "签收后问一句发的地方"):
+            self.assertIn(said, field["help"])
+        when = prm["fields"][keys.index("PRM_FOLLOWUP_DAILY_AT")]
+        self.assertEqual((when["type"], when["value"]), ("text", "09:30"))
+        self.assertEqual([r["key"] for r in when["requires"]], ["PRM_COPILOT", "PRM_FOLLOWUP_DAILY"])
+        self.assertEqual(adv.normalize("PRM_FOLLOWUP_DAILY_AT", ""), "09:30")
+        for key, bad in (("PRM_FOLLOWUP_DAILY", "maybe"), ("PRM_FOLLOWUP_DAILY_AT", "12:30"),
+                         ("PRM_FOLLOWUP_DAILY_AT", "4:00"), ("PRM_FOLLOWUP_DAILY_AT", "早上")):
+            status, body = _request("/api/advanced", "POST", {"values": {key: bad}})
+            self.assertFalse(body["ok"])
+            self.assertEqual(list(body["errors"]), [key], body)
+        self.assertEqual(adv.validate_updates({"PRM_FOLLOWUP_DAILY": "on", "PRM_FOLLOWUP_DAILY_AT": "08:00"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_FOLLOWUP_DAILY", "yes"), "on")
 
     def test_sample_site_tiers_is_shown_after_the_handcards_off_by_default(self):
         """PRM_SAMPLE_SITE_TIERS (选款链接按档位定能选几顶, 2026-11-18): an on/off switch right after PRM_HANDCARDS, off by
