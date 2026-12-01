@@ -31,10 +31,11 @@ answered in one short line, 「<她>：<what happened>」 or the refusal the act
   where what the bot starts itself goes and why (the sends' own decision, ``PrmService._reaching``: PRM_REACH_LAST_SPOKE
   may send it to the group where her side last spoke), a group of hers the scan linked that nobody confirmed (how to:
   「确认接群 <群名>」), what of hers waits in 「待审批」 or is being written, whether a 起草备注 is set;
-- 「建链接 <达人> [编码 / 货盘序号 …] [抖音|小红书]」 (2026-12-01, src/prm/link_cmd.py): her 专属佣金 and 专属链接 (抖音)
-  or her 口令 plan (小红书) asked for as the chain asks for a step (one draft job of the system lane: the worker previews
-  it, nothing is written before 「执行 N」); the products: the codes typed after her name, else her 起草备注's, else
-  her newest sample order the bot knows; something of hers under way: nothing new, the answer names it;
+- 「建链接 <达人> [编码 / 货盘序号 …] [【前缀】] [抖音|小红书]」 (2026-12-01, src/prm/link_cmd.py): a run of its own, product
+  by product her 专属佣金 and then its 专属链接 (抖音), or her 口令 plan (小红书), each step one draft job of the system lane
+  (the worker previews it, nothing is written before 「执行 N」); the products and the prefix: typed after her name, else
+  her 起草备注's (read conservatively: asked when not plain), else her newest sample order the bot knows; a run or
+  something of hers under way: nothing new, the answer says where it is;
 - 「不用提醒 <达人>」 (2026-11-25; only while PRM_OWED_TELL is on too, src/prm/owed_tell.py: else it is no command and
   goes where it went before): the rounds of 说了「稍等」以后没下文时提醒 open for her deal are settled
   (``OwedTell.dismiss``), nothing else is changed or sent;
@@ -156,8 +157,8 @@ HELP_TEXT = (
     "补发货盘 名字 — 写一份补发货盘的草稿，进「待审批」等你看\n"
     "选款链接 名字 — 给她建一个选款网站的链接，带链接的那句话进「待审批」等你看（要先打开选款网站）\n"
     "写开场白 名字 — 写一份开场白，进「待审批」等你看\n"
-    "建链接 名字 — 抖音：开专属佣金、建专属链接；小红书：建口令计划。款和前缀照起草备注写的（名字后面写了编码就照编码，"
-    "都没写就按她最近的寄样单），预览好了等你回「执行」才建\n"
+    "建链接 名字 [编码…] [【前缀】] — 抖音：开专属佣金、建专属链接，一款一款来；小红书：建口令计划。款和前缀照你写的，"
+    "没写照起草备注，都没写按她最近的寄样单；每一步预览好了等你回「执行」才建\n"
     "签收 名字 — 合作单标「已签收」（和控制台「更新物流 → 已签收」一样）\n"
     "备注 名字 文字 — 换掉她的起草备注（「备注 名字 清空」清掉，「备注 名字 撤销」放回刚才换掉的，「备注 名字」看现在的）\n"
     "接管 名字 / 副驾驶 名字 — 人工接管 / 恢复副驾驶\n"

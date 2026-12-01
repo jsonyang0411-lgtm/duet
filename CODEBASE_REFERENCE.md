@@ -2196,23 +2196,20 @@ worker（`tools/claude_relay/worker.py`）里接上的：`_load_sample_site()` �
 
 ### 2.59 `src/prm/link_cmd.py`（建链接：微信里让机器人开专属佣金、建专属链接 / 口令计划，合作单指令之一，2026-12-01）
 
-店主 2026-12-01：「要加一条微信指令（或控制台按钮），比如「建链接 名字」，照起草备注里写的款和前缀出预览，你回「执行」才建。」（11-30 机构要链接，她那边没再说能起草的话，链接是在别的电脑上手建的。）跟着 `PRM_WECHAT_COMMANDS` 开关；不另设开关（不打字什么都不做）。只派链条那种一步（系统那一路的草稿任务），不另开执行的路。
+店主 2026-12-01：「要加一条微信指令（或控制台按钮），比如「建链接 名字」，照起草备注里写的款和前缀出预览，你回「执行」才建。」跟着 `PRM_WECHAT_COMMANDS`；不另设开关。同日按评审（e718542 的八条）改成「一轮」：一次指令是它自己的一串步骤，记在 prm_meta 的 `link_run:<合作单>`，不写合作单的「专属链接前缀」、不交给链条的那一轮。
 
 | 函数 / 常量 | 说明 | 返回 |
 |---|---|---|
-| `ref_of(token)` | 名字后面的一个词：`("code", "A7…")`（款式编码 / SKU 编码，大小写、全角都认）、`("item", "…")`（12–20 位数字：抖店商品 ID）、`("huopan", "02")`（「02」「3号」「货盘7」）、`("platform", "dy" \| "xhs")`（「抖音」「抖店」「小红书」）；别的是 None（名字的一部分） | `tuple \| None` |
-| `readings(rest)` | 「建链接 <rest>」的每种读法，名字最长的在前：名字后面连着的都是编码的那几个词才算编码（「、」「，」「/」空白隔开），名字至少留第一个词；`DealCommands._links_reading` 取对得上达人的最长名字 | `tuple` |
-| `note_refs(note)` / `note_prefix(note)` | 起草备注里点名的款：A7 编码和带「货盘」的序号（光秃秃的数字从不算：「3 顶」、UID）；前缀：先找「【…专属】」，再找带「前缀」的那一句，按合作单「专属链接前缀」那一栏的读法（`_link_read`）读，「【小美专属】不要了」不算，超过 12 个字符的照写（Mac 改短或问她） | `list` / `str` |
-| `LinkCommand.ask(deal_id, refs, actor)` | 见下面「建链接」；`{"ok", "code", "text"}`（`text` 是回给管理员的那句，名字由 `DealCommands._do` 加在前面） | `dict` |
-| `LinkCommand._platform` / `_uid` / `_xhs_no` | 平台：打了「抖音」/「小红书」照它，不然她最新那张寄样单的店，不然机器人只知道哪个号就是哪个，两个都知道就问；抖音要 UID：起草备注的「UID …」、机器人建的抖店寄样单的（链条的）、合作单关联的、达人名单的、老板转来的（`PRM_BOSS_PREMISE`）；小红书要小红书号：起草备注、核验过的小红书寄样单、关联、达人名单、填进她合作单的手动建的单、老板转来的 | `tuple` |
-| `LinkCommand._newest_order` | 机器人知道的她最新的寄样单：机器人建的（聚水潭核验过，商品按 ID）或者运单号进了她合作单的手动建的（`hand_samples`），按时间取新的 | `dict \| None` |
-| `LinkCommand._busy` | 她的这类草稿在等 / 在平台上执行（专属佣金、专属链接、口令，哪一路的都算；系统那一路的任何草稿）、她系统那一路的任务在写（`_step_job`）、欠着一步（`step` 提醒）：回那一句，什么都不派 | `dict \| None` |
-| `LinkCommand._wish` / `_write_wish` | 合作单「专属链接前缀」那一栏从此说要链接（起草备注的前缀；合作单本来就要链接就不动；都没有写「要」），只在真派了一步（或者欠着）时写：链条靠它在专属佣金开好以后派链接 | `str` / — |
-| `LinkCommand._round` | 她最新的单就是链条这一轮的单：重开一轮（`chain.since` = 现在，和再标一次签收一样）、`_chain_next(why=ROUND_WHY)`：链条自己的那一步；`PRM_COMMISSION_AFTER=delivered` 而合作单不在已签收：什么都不派（`NOT_SIGNED_TEXT`） | `dict \| None` |
-| `LinkCommand._step` | `_step_blocked`（人工接管、暂停、发不到她）→ `_owe_step`（链条欠一步的样子，提醒的开头「管理员在微信里发了「建链接」」，回到副驾驶 `sweep_owed_steps` 派）；不然 `_dispatch_step`；合作单记一条 `link_cmd`（`platform`、`source`、`count`、`job` 或 `owed`、`slot`、`round`，actor admin，没有号码） | `dict` |
-| `LinkCommand.sweep()` | 发送线程每一轮（最多 60 秒一次）：两天内的 `link_cmd` 任务结束了而没带回要的平台动作（任务失败 / 失联、草稿用不了、草稿没带专属佣金 / 链接 / 口令的动作：多半是 worker 旧了、动作被机器人的检查去掉）：管理员私聊一句（`FAILED_LINE` / `NO_ACTION_LINE`），每个任务一次（prm_meta `link_cmd_told`），微信没收下下一轮再试、最多 6 次；带回了动作的什么都不说（照常的草稿通知） | `int` |
+| `ref_of(token)` / `readings(rest)` | 名字后面的词：`code`（A7…）、`item`（18–20 位抖店商品 ID：16 位的 UID 不算）、`huopan`（1–99，0 / 00 不算）、`prefix`（【…】）、`platform`；读法名字最长的在前，名字后面连着的都是这些才算 | `tuple` |
+| `read_note(note)` | 起草备注照保守的读法：`refs`、`found`（回答列出来的）、`prefix`、`prefixes`、`ref_doubts`（那一句里有 `NEGATIONS`、货盘后面像日期版本数量 `_NOT_NUMBER`、0 或三位数）、`prefix_doubts`（两个前缀、写了又收回或改了 `RETRACT`、那句说不要了）；有疑问就不猜 | `dict` |
+| `LinkCommand.ask(deal_id, refs, actor)` | 先 `advance`；这一轮还在做 → `IN_RUN_TEXT`；上一轮停了 → 回答前面加 `LAST_TEXT`（只说一次）；`_platform`（打的字 > 打了编码 / 备注有款而知道 UID → 抖音 > 最新寄样单的店 > 只知道哪个号）；起草备注的 UID 是别的达人的（`_uid_elsewhere`：寄样单、关联、达人名单）→ `FOREIGN_UID_TEXT`；`_busy`；`_xhs` / `_dy` | `{"ok", "code", "text"}` |
+| `LinkCommand._dy` | 款：打的 > 起草备注（有 `ref_doubts` 就 `NOTE_DOUBT_TEXT`）> 她最新的抖店寄样单（`_newest_order(deal, "dy")`：机器人建的按商品 ID、手动建的要 `PRM_DRAFT_CONTEXT`）；前缀：打的【…】 > 起草备注的（有 `prefix_doubts` 问；和她说过的不一样 `PREFIX_CLASH_TEXT`）> 她说过的（合作单那一栏，只读）> 没有；机器人建的单都开好建好了 → `ALL_DONE_TEXT`；建一轮（`_new_run`、`_start`） | `dict` |
+| `LinkCommand._start` / `advance` / `_look` / `_next` / `_dispatch` | 一轮记一条 `link_cmd` 事件（编码、来源、几款，没有号码），`advance`（在链条的锁里）：看这一步（`_adopt` 跟着机器人自己再派的那份任务：说明里同一个〔建链接 轮·步〕），核验成功 → 这一款往下（专属佣金 → 链接 → 下一款；口令 → 做完），「不发」、标红、没填动作、任务失败、过时 → `_end`，都做完 → `_finish`（`link_cmd_end` 事件，然后 `_chain_go` 让链条照它自己的规矩走）；`_dispatch`：人工接管、发不到她、她别的一步在办（`_under_way`）就等着（发送线程再派），不然 `_dispatch_step`（链接那一步带这一轮的前缀） | — |
+| `LinkCommand.after_platform` / `decided` / `drafted` / `owns` | 钩子：`PrmService._after_platform`（这一轮的步骤的平台结果给这一轮，从不给 `_chain_next`）、`_chain_decided`（「不发」）、`on_result` 最后（草稿回来）、`sweep_owed_steps`（有记号的欠着的步照原样再派，不按合作单的链接愿望改写） | `bool` |
+| `LinkCommand.asked(job, meta, draft)` | `on_result` 里：这一步要的款和草稿填的商品：`(line, doubt)`；`line`「你要的 <编码>：<商品名>」进草稿的 `meta.link_asked`（微信里审批草稿的通知照写，`wechat_review._notice`）；商品 ID 知道的照 ID 比，编码的照 Mac 在动作 `note` 里写的「对应：<编码> → <商品 ID>」比（`MAPPING`），没写、写了别的编码、填了别的商品、这一轮别的款已经对上这个商品 → 要注意 | `tuple` |
+| `LinkCommand.sweep()` | 发送线程每 60 秒：每一轮 `advance`，记录里排着的话告诉管理员（`_tell_admin`，没收下下一轮再试、最多 6 次）：`FAILED_LINE`（号码只留后 4 位：`masked`；错误里说不认识这个动作 / 参数才说 worker 旧了）、`REFUSED_MARK` 的 `REFUSED_LINE`、`NO_ACTION_LINE`（Mac 的原话）、`STALE_LINE`（过时的不叫回「不发 N」）；没前缀问她的、机器人自己欠着再派的什么都不说；结束 7 天以后、合作单清理了，记录删掉 | `int` |
 
-调用：`DealCommands._links` → `LinkCommand.ask` → `_platform` / `_busy` → `_xhs` 或 `_dy`（→ `_round` → `PrmService._chain` / `_chain_next`；或 `_step` → `PrmService._step_blocked` / `_owe_step` / `_dispatch_step`）；之后照旧：`on_result`（系统那一路）→ 待审批、`wechat_review` 的通知 → 「执行 N」→ `_after_platform`（专属佣金核验成功 → 这一款的专属链接那一步；有一轮时 `_chain_next`）；`PrmService.tick` → `LinkCommand.sweep`。
+调用：`DealCommands._links` → `LinkCommand.ask` → `_start` → `advance` → `PrmService._dispatch_step`；`PrmService.on_result`（`asked`、`drafted`）、`_after_platform`（`after_platform`）、`_chain_decided`（`decided`）、`sweep_owed_steps`（`owns`）、`tick`（`sweep`）；`wechat_review._notice` 照 `meta.link_asked` 多一行。
 
 ## 3. 模块间关系图
 
@@ -5516,7 +5513,7 @@ N = 30 时最多 30 × 300 字（约 9 000 字）；平常一条二三十个字�
 | 文件 | 改了什么 |
 |---|---|
 | `src/prm/admin_commands.py`（新） | `parse`（一句话是不是指令）、`DealCommands`（找人、列表和「选 N」、每个指令、回答、读晚了、可以撤销的备注）；2026-12-01 多「建链接」（`LINKS`、`Typed.refs`、`_links_reading`、`_links`） |
-| `src/prm/link_cmd.py`（新，2026-12-01） | 「建链接」：`LinkCommand`（§2.59）；`service.py` 的 `__init__` 建 `self.link_cmd`，`tick` 在 `sweep_owed_steps` 后面调 `link_cmd.sweep()` |
+| `src/prm/link_cmd.py`（新，2026-12-01） | 「建链接」：`LinkCommand`（§2.59）；`service.py` 的 `__init__` 建 `self.link_cmd`，`tick` 在 `sweep_owed_steps` 后面调 `link_cmd.sweep()`，`on_result` / `_after_platform` / `_chain_decided` / `sweep_owed_steps` 各一个钩子；`wechat_review._notice` 照 `meta.link_asked` 多一行 |
 | `src/prm/service.py` | `__init__` 建 `self.deal_commands`；`ask_opening` / `ask_huopan` / `ask_handcards` 多 `actor`（事件的 actor；`meta.*.by` 照旧 `console`）；`actor` 是 `admin` 的开场白任务带 `meta.opening.held`（`OPENING_HELD`）、不带 `opening_auto`，`_opening_auto` 不管它；`deal_action` 把 `actor` 交给它们，「运营改的」看 `OPERATOR_ACTORS`（`console`、`admin`） |
 | `src/admin.py` | `set_deal_commands`；`handle(content, msg=None)` / `_command(content, msg=None)`：先问 `DealCommands.admin_command`（在「接群」之前）；「帮助」多一行；`redaction(content, msg=None)`（决策记录留什么） |
 | `src/routing/steps.py` | `admin_command` 一步先问 `redaction`、是合作单指令就 `ctx.trace.redact`，再把消息一起交给 `handle`（`msg=msg`） |
@@ -5530,7 +5527,7 @@ N = 30 时最多 30 × 300 字（约 9 000 字）；平常一条二三十个字�
 | `做手卡 <达人>` | `deal_action("handcards", {deal_id})`：不勾商品 = 她最近一张寄样单的款（控制台「做手卡」不勾时一样） | 「她：已派做手卡的任务（按她最近一张寄样单 …XXXX 的 K 款），做好会进「待审批」，要你看过才发」（没有机器人建的抖店寄样单：「…她没有机器人建的抖店寄样单：Mac 按案卷里她选的款做…」）；不行：「她：没派做手卡：<原因>」。草稿一律等人（`_ask_handcards`：门槛、下班时段、自动模式都不发；测试里断言了） |
 | `补发货盘 <达人>` | `deal_action("huopan")` | 「她：已派补发货盘的任务，写好会进「待审批」，要你看过才发」；不行：「她：没派补发货盘：<原因>」 |
 | `选款链接 <达人>`（2026-11-13） | `deal_action("site_link", {deal_id})` → `SampleSite.ask_link`（要 `PRM_SAMPLE_SITE_MIN` 不是 0；见功能「选款网站」） | 「她：已派发选款链接的任务，带链接的那句话会进「待审批」，要你看过才发」（`PRM_SAMPLE_SITE_TIERS` 开着时第二行是答复的 `say`：「按档位：她是…；链接最多选 N 顶…」）；不行：「她：没派发选款链接：<原因>」（按档位不发的原因也在这里） |
-| `建链接 <达人> [编码 / 货盘序号 / 抖店商品 ID …] [抖音\|小红书]`（2026-12-01） | `PrmService.link_cmd.ask`（`src/prm/link_cmd.py`，§2.59）：照链条派一步（系统那一路的草稿任务，Mac 只读预览），不另开执行的路 | 「她：准备开专属佣金、建专属链接（抖音 UID …0002）：按「起草备注」（2 个编码），前缀【小美专属】，一次一款；预览好了微信里发通知，回「执行 N」才在平台上建」（款从哪来：「你给的编码」/「起草备注」/「她最近的寄样单」…XXXX 的 K 款；小红书：「准备小红书口令计划（小红书号 …ab12）：按「她最近的寄样单」（聚水潭里她发出去过的全部款，几款看预览）；…」）；在等：「已经有一份在等：#12（指定达人专属佣金），先处理它：没再起草」；缺什么一句话、什么都不派（见下面「建链接」） |
+| `建链接 <达人> [编码 / 货盘序号 / 抖店商品 ID …] [【前缀】] [抖音\|小红书]`（2026-12-01） | `PrmService.link_cmd.ask`（`src/prm/link_cmd.py`，§2.59）：一次指令一轮，一款一款派链条那种一步（系统那一路的草稿任务，Mac 只读预览），每一步等「执行」，不另开执行的路 | 「她：准备开专属佣金、建专属链接（抖音 UID …0002）：按「起草备注」：A7260727023、A7260801001C-F，前缀【小美专属】（起草备注写的），一次一款（先开专属佣金、再建链接）；预览好了微信里发通知，回「执行 N」才在平台上建」（「按「你给的编码」：…」「按「她最近的寄样单」…0001：商品 …0101」；小红书：「准备小红书口令计划（小红书号 …ab12）：…」）；在做：「这次的建链接还在做（第 1/2 款：#12 在待审批）：没再起草」；看不准、缺什么：一句话、什么都不派（见下面「建链接」） |
 | `写开场白 <达人>` | `deal_action("opening")`，actor `admin`：任务 `meta.opening.held`，`PRM_OPENING_AUTO_MIN`、下班时段、自动模式都不让它自己发（2026-11-11 定下的；控制台点的照旧） | 「她：已派写开场白的任务，写好会进「待审批」，要你看过才发」；开着微信里审批草稿时草稿照常发通知（没有 `auto_at`） |
 | `签收 <达人>` | 一个运单号：`deal_action("shipment_status", {status: "delivered"})`（控制台「更新物流 → 已签收」）；没有运单号：合作单在寄样阶段（`SAMPLE_STAGES`：收集收件信息、待寄出、已寄出、运输中、物流异常）或者有寄样单时 `deal_action("stage", {stage: "delivered"})`（「改阶段 → 已签收」）；签收以后该派的（专属佣金那一路）照控制台一样派，草稿等批准 | 「她：标成「已签收」了（顺丰 …7890）；签收以后该做的（比如专属佣金）和控制台点「已签收」一样起草，在「待审批」里等你批」/「她：合作单没有运单号，阶段改成了「已签收」；…」；两个以上运单号：「她：没标：她的合作单有 N 个运单号，不知道签收的是哪个：请到控制台她的合作单里「更新物流」」；阶段过了已签收：「她：没标：合作单已经是「…」了，标签收会把阶段改回「已签收」：要改请到控制台」；已经是已签收：「她：合作单本来就是「已签收」，没再标：要重新标请到控制台」；没有运单号也没有寄样单、阶段不是寄样阶段：「她：没标：合作单是「意向沟通」，没有运单号也没有寄样单：要标签收请到控制台」 |
 | `备注 <达人> <文字>` / `备注 <达人>：<文字>` | `deal_action("draft_note", {text})`：整段换掉（和控制台保存一样） | 「她：起草备注换好了。原来：… 现在：…」（原来有字时加「（「备注 名字 撤销」能放回原来的）」）/「…本来就是这样，没改」；超长：「她：没改起草备注：起草备注最多 300 个字（现在 N 个）」 |
@@ -5576,20 +5573,19 @@ N = 30 时最多 30 × 300 字（约 9 000 字）；平常一条二三十个字�
 #### 建链接（2026-12-01，`src/prm/link_cmd.py`，测试 `tests/test_prm_link_cmd.py`）
 
 ```
-建链接 名字 [编码…] [抖音|小红书]
-  ├── 合作单「结案」→ CLOSED_TEXT；平台和号（_platform）：缺 UID / 小红书号 / 两个号都有 → 一句话，什么都不派、什么都不写
-  ├── 她的这类草稿在等 / 在执行、系统那一路的任务在写、欠着一步 → 那一句（草稿编号照通知写），什么都不派
-  ├── 小红书：xhs.direct_plan 的 items_from（她的小红书号；商品由 worker 按她发出去过的小红书寄样单挑、有在跑的计划只读口令）
-  │       └── 打了编码 → XHS_CODES_TEXT（一位达人一个计划，不能指定款）
-  └── 抖音：款 = 打的编码 → 起草备注里的编码 → 她最新的寄样单（机器人建的：商品 ID；手动建的：PRM_DRAFT_CONTEXT 开着时 Mac 照 <sample_status> 认，关着 → HAND_UNKNOWN_TEXT）→ 都没有 NO_PRODUCTS_TEXT
-          ├── 合作单「专属链接前缀」：起草备注的前缀 / 原来的 / 「要」（链条靠它在专属佣金开好以后派链接）
-          ├── 她最新的单有链条的一轮 → 重开一轮、_chain_next（链条自己的说明，开头 ROUND_WHY）
-          └── 不然自己一步：机器人建的单按记录挑第一款（专属佣金没开 → 开它；开了、链接没建 → 建链接；都好了 → ALL_DONE_TEXT）；
-              编码：Mac 只按编码在 kb/products.md 里找（货盘序号先查 kb 的货盘表），对不上的不填、要注意
-人工接管 / 暂停 / 发不到她 → _owe_step（欠着，回到副驾驶自动派）；系统那一路：她的回复草稿和它互不顶替；链条以后再来时开好的、建好的按记录跳过，_opened_before 照旧挡第二次批准
+建链接 名字 [编码…] [【前缀】] [抖音|小红书]
+  ├── 这一轮还在做 → 做到第几款、在等什么；上一轮停了 → 回答前面说停在哪（一次）
+  ├── 结案 / 缺 UID / 缺小红书号 / 两个号 / 起草备注的 UID 是别的达人的 → 一句话，什么都不派、什么都不写
+  ├── 她的这类草稿在等 / 在执行、系统那一路的任务在写、欠着一步 → 那一句（草稿编号照通知写）
+  ├── 小红书：xhs.direct_plan 的 items_from（打了编码 → XHS_CODES_TEXT）
+  └── 抖音：款 = 打的 → 起草备注的（看不准就列出读到的、问）→ 她最新的抖店寄样单（手动建的要 PRM_DRAFT_CONTEXT）→ 都没有 NO_PRODUCTS_TEXT
+          前缀 = 打的【…】→ 起草备注的（两个、收回、和她说过的不一样 → 问）→ 她说过的 → 没有（Mac 照案卷或问她）
+          一轮：每一款 专属佣金 →（核验成功）专属链接 → 下一款；每一步一份系统那一路的草稿，等「执行」
+          「不发」/ 标红 / 没填动作 / 任务失败 → 这一轮停；都做完 → done；记录在 prm_meta 的 link_run:<合作单>
+人工接管 / 暂停 / 发不到她 → 这一轮等着（发送线程再派）；机器人自己欠着再派的 → 跟着记号；合作单的「专属链接前缀」从不写，链条的那一轮从不接手这一轮的步骤
 ```
 
-日志和合作单记录只有合作单编号、来源、几款、任务号；回给管理员的话里 UID / 小红书号只留后 4 位。
+这条指令写进合作单的只有事件（`link_cmd`、`link_cmd_end`，没有号码）和它自己那一轮的记录（prm_meta，结束 7 天以后删）；`_dispatch_step` 照旧记 `next_step`。回给管理员的话里 UID / 小红书号只留后 4 位，日志只有合作单编号、轮次、任务号和几款。
 
 #### 日志和决策记录
 
