@@ -158,6 +158,8 @@ from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
 from .owed_tell import OwedTell
+from . import followup_daily
+from .followup_daily import FollowupDaily
 from . import account_find
 from .account_find import AccountFind
 from . import tasks as task_stage
@@ -1006,6 +1008,7 @@ EVENT_NAMES = {
     "photo_confirm": "对过图了", "photo_unconfirm": "撤销「对过图了」",
     OUTDATED_EDIT: "过时的草稿照运营在微信里改的话发出",
     PREMISE_EVENT: "老板转来的聊天记录里记下她的平台号",
+    followup_daily.EVENT: followup_daily.EVENT_NAME,
 }
 # 三方群 (src/prm/three_party.py): the console's deal actions (「拉三方群」, 「先试一下」, 「建好了」, 「没建成」) and how the
 # deal's record names each step
@@ -2296,6 +2299,9 @@ class PrmService:
         # back (the bot's holding reply or ack, a draft that promises, a line by hand) with no real answer there
         # PRM_OWED_TELL_MIN minutes later: one line to the admin's chat (the sender thread), a second one later
         self.owed_tell = OwedTell(self, config, clock=clock)
+        # 到样跟进名单 (PRM_FOLLOWUP_DAILY, default off; src/prm/followup_daily.py): every morning one list in the admin's
+        # chat of the creators holding samples who went quiet, each with a line; 「跟进 1 3」 sends those (the sender thread)
+        self.followup_daily = FollowupDaily(self, config, clock=clock)
         # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
         # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
         # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
@@ -5548,9 +5554,11 @@ class PrmService:
         return max(groups, key=lambda row: latest(row["chat"]))
 
     def _is_logistics(self, packet: dict) -> bool:
-        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice) or a 签收后问一句."""
+        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice), a 签收后问一句, or a
+        line of the 到样跟进 list (it goes where the 签收后问一句 goes)."""
         return ((packet.get("job_id") is None and packet.get("kind") == "shipping_notice")
-                or bool((packet.get("meta") or {}).get(SIGNED)))
+                or bool((packet.get("meta") or {}).get(SIGNED))
+                or bool((packet.get("meta") or {}).get(followup_daily.META)))
 
     def _spoke(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
         """PRM_REACH_LAST_SPOKE: the linked group she is still in (``BossGroups.reach_groups``: one the bot drafts in,
@@ -5707,6 +5715,8 @@ class PrmService:
         Mac's own words are kept in ``meta.drafted`` and put back with the next decision (``decide``: ``edited`` and the
         gates' count still compare what was sent with what the Mac wrote).  The night window's and 自动模式's words of
         that approval (``night_held``, ``auto_mode``) go: a person decides now."""
+        if self.followup_daily.retargeted(packet, chat, group):   # (到样跟进: dropped, the admin told, never 待审批)
+            return None
         name = str((group or {}).get("name") or "")
         where = f"群「{name or '（没有群名）'}」" if group is not None else "她的私聊"
         hold = f"发送对象变了：现在会发到{where}，请再看一眼"
@@ -10649,6 +10659,7 @@ class PrmService:
         """One of ours made by hand, its waybill in her deal (``filled``: ``row``'s deal and party), signed for in 聚水潭:
         noted like the bot's own (``_signed_seen``), skipped when the deal is past the sample already (a person marked
         it, or moved it on).  The deal itself is never marked 已签收 (hand-made orders: as before)."""
+        self.followup_daily.hand_signed(number, row, info, now)   # (PRM_FOLLOWUP_DAILY: its signature kept there)
         if not self._signed_hello or not row.get("deal_id") or self._store.signed_hello(number) is not None:
             return
         deal = self._store.deal(int(row["deal_id"]))
@@ -11660,6 +11671,7 @@ class PrmService:
         self.sweep_deliveries()
         self.sweep_sample_status()
         self.sweep_signed_hellos()                     # PRM_SIGNED_HELLO: the 签收后问一句 owed (inside its hours)
+        self.followup_daily.sweep()                    # PRM_FOLLOWUP_DAILY: the morning's 到样跟进 list (once a day)
         self.sweep_buyin()
         self.sweep_buyin_held()
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
@@ -11732,6 +11744,8 @@ class PrmService:
             if not self._store.move(packet["id"], (APPROVED,), SENDING):
                 continue                               # another round took it
             if self._closed_now(self._store.packet(packet["id"]), now):
+                continue
+            if self.followup_daily.held_back(self._store.packet(packet["id"])):   # (到样跟进: her side wrote since)
                 continue
             # (老板拉的群: one the bot started; re-review 2026-11-11 N1, N3: where it goes is where it was approved for,
             # else back to 待审批)

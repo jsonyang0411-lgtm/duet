@@ -1038,6 +1038,31 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_ship_each_package": "maybe"})
         self.assertIn("PRM_SHIP_EACH_PACKAGE must be off or on", str(ctx.exception))
 
+    def test_followup_daily_is_off_by_default_its_time_a_morning_one(self):
+        """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): off by default, the usual yes / no spellings, anything else
+        refused; PRM_FOLLOWUP_DAILY_AT 09:30 by default (empty too), HH:MM from 05:00 to 11:59 only (a config object
+        without them: off, 09:30: tests/test_prm_followup_daily.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        config = BotConfig()
+        self.assertEqual((config.prm_followup_daily, config.prm_followup_daily_at), ("off", "09:30"))
+        for env, want in (({}, ("off", "09:30")), ({"PRM_FOLLOWUP_DAILY": "on"}, ("on", "09:30")),
+                          ({"PRM_FOLLOWUP_DAILY": "yes", "PRM_FOLLOWUP_DAILY_AT": " 08:15 "}, ("on", "08:15")),
+                          ({"PRM_FOLLOWUP_DAILY": "0", "PRM_FOLLOWUP_DAILY_AT": ""}, ("off", "09:30"))):
+            with patch.dict(os.environ, env, clear=True):
+                loaded = load_config()
+                self.assertEqual((loaded.prm_followup_daily, loaded.prm_followup_daily_at), want, env)
+        for good in ({"prm_followup_daily": "on"}, {"prm_followup_daily": "off"}, {"prm_followup_daily_at": "05:00"},
+                     {"prm_followup_daily_at": "11:59"}, {"prm_followup_daily_at": "7:30"}, {"prm_followup_daily_at": ""}):
+            _validate_config(good)
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_followup_daily": "maybe"})
+        self.assertIn("PRM_FOLLOWUP_DAILY must be off or on", str(ctx.exception))
+        for bad in ("04:59", "12:00", "18:00", "09:60", "9", "09:30-10:00", "nine"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_followup_daily_at": bad})
+            self.assertIn("PRM_FOLLOWUP_DAILY_AT must be HH:MM between 05:00 and 11:59", str(ctx.exception))
+
     def test_group_keep_copilot_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUP_KEEP_COPILOT (群里亲手回话不转人工接管), 2026-11-17: off by default, the usual yes / no spellings, anything
         else refused."""

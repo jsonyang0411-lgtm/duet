@@ -535,6 +535,10 @@ class Bot:
         task_answers = getattr(prm, "tasks", None)
         if task_answers is not None and task_answers.on:
             admin_handler.set_task_answers(task_answers)
+        # 到样跟进名单 (src/prm/followup_daily.py, PRM_FOLLOWUP_DAILY): 跟进 1 3 / 跟进 2 改 … / 跟进 2 不用; off: not handed over
+        followup = getattr(prm, "followup_daily", None)
+        if followup is not None and followup.on:
+            admin_handler.set_followup_answers(followup)
 
     @staticmethod
     def _wire_send_confirm(config, backend, prm):

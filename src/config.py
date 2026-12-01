@@ -430,6 +430,16 @@ class BotConfig:
     # night window or 自动模式 the night's rules judge it, like a reply draft's.  "off" (the default): nothing of it.
     prm_signed_hello: str = "off"
     prm_signed_hello_hours: str = "10:00-20:00"
+    # 到样跟进名单 (src/prm/followup_daily.py, 2026-12-01, the owner 2026-11-28: 「每天早上在微信里给你到样跟进名单（没说收到、
+    # 没开播），附起草好的话」): "on": once a day at PRM_FOLLOWUP_DAILY_AT (this PC's clock, 05:00-11:59; a bot off then: once
+    # when it comes up that morning, never after noon) the admin's own chat gets one list, built from the bot's own store
+    # (no model, no platform): the creators whose samples were signed for (or went out 5 days ago with no signed state)
+    # and who went quiet (没说收到 / 收到了没下文 / 快到 45 天 / 到 45 天: the return), at most 8, each with a fixed line;
+    # 「跟进 1 3」 sends those lines through the normal send path, 「跟进 2 改 <你的话>」 the admin's own words, 「跟进 2
+    # 不用」 lists her no more for those samples.  Nothing goes to a creator by itself.  Not on the Mac's edge side; only
+    # with an admin's own chat.  "off" (the default): nothing of it.
+    prm_followup_daily: str = "off"
+    prm_followup_daily_at: str = "09:30"
     # 直播手卡 (2026-11-09, the user: the bot makes the cards itself, a person still looks first): every WeChat draft job
     # tells the Mac it may make cards when she asks for them (``meta.handcards_ok``; the Mac's handcards.json and the
     # skill live-handcard make them, src/prm/handcards.py), and each deal has 「做手卡」.  A draft with cards always waits
@@ -969,6 +979,14 @@ def _validate_config(kwargs: dict) -> None:
             night_window(hello_hours)
         except ValueError:
             errors.append(f"PRM_SIGNED_HELLO_HOURS must be HH:MM-HH:MM (like 10:00-20:00), got {hello_hours}")
+    if kwargs.get("prm_followup_daily", "off") not in ("off", "on"):
+        errors.append(f"PRM_FOLLOWUP_DAILY must be off or on, got {kwargs.get('prm_followup_daily')}")
+    daily_at = str(kwargs.get("prm_followup_daily_at", "09:30") or "").strip()
+    if daily_at:                                       # (empty: the default, 09:30)
+        hm = re.fullmatch(r"(\d{1,2}):(\d{2})", daily_at)
+        if not hm or int(hm.group(2)) > 59 or not (5 * 60 <= int(hm.group(1)) * 60 + int(hm.group(2)) < 12 * 60):
+            errors.append("PRM_FOLLOWUP_DAILY_AT must be HH:MM between 05:00 and 11:59 (the list goes in the morning), "
+                          f"got {daily_at}")
     buyin_min = int(kwargs.get("prm_buyin_sync_min", 0))
     if not (buyin_min == 0 or 5 <= buyin_min <= 1440):
         errors.append(f"PRM_BUYIN_SYNC_MIN must be 0 (off) or between 5 and 1440, got {kwargs.get('prm_buyin_sync_min')}")
@@ -1289,6 +1307,8 @@ def load_config() -> BotConfig:
         "prm_ship_each_package": _parse_switch(os.getenv("PRM_SHIP_EACH_PACKAGE", "off")),
         "prm_signed_hello": _parse_switch(os.getenv("PRM_SIGNED_HELLO", "off")),
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
+        "prm_followup_daily": _parse_switch(os.getenv("PRM_FOLLOWUP_DAILY", "off")),
+        "prm_followup_daily_at": os.getenv("PRM_FOLLOWUP_DAILY_AT", "").strip() or "09:30",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
         "prm_draft_context": _parse_switch(os.getenv("PRM_DRAFT_CONTEXT", "off")),
         "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
