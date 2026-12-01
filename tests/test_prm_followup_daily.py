@@ -577,6 +577,24 @@ def test_a_line_that_does_not_go_out_is_told_once(bot):
     assert told == ["到样跟进 12-02 第 1 位（小美）那句没发出去：文字没发出去"]
     bot.prm.tick()
     assert len([t for c, t in bot.texts if c == ADMIN and t.startswith("到样跟进 12-02 第")]) == 1
+    assert "1. 小美 · 签收 4 天，没说收到\n" in say(bot, "跟进")       # (no 「（已发）」: it never went)
+    assert say(bot, "跟进 1") == "1. 小美：发到她的私聊"   # (it never reached her: the same list may send it again)
+    bot.prm.tick()
+    assert sent_to(bot)[-1] == fd.LINES[fd.NOT_CONFIRMED] and "没说收到（已发）" in say(bot, "跟进")
+    morning(bot, at(9, 30, day=5))
+    assert not [t for t in lists(bot) if t.startswith("到样跟进 12-05")]   # (sent now: not drafted again for it)
+
+
+def test_a_line_that_never_reached_her_may_be_listed_again(bot):
+    holder(bot)
+    morning(bot)
+    bot.send_ok = False
+    say(bot, "跟进 1")
+    bot.prm.send_approved()
+    bot.send_ok = True
+    bot.prm.tick()
+    morning(bot, at(9, 30, day=5))
+    assert lists(bot)[-1].split("\n")[:2] == ["到样跟进 12-05（1 位）", "1. 小美 · 签收 7 天，没说收到"]
 
 
 def test_which_list_the_numbers_are_of(bot):

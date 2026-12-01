@@ -153,6 +153,7 @@ OWN_WORDS = "（你写的话）"
 NOT_SENT = "{n}. {name}：没发，{why}"
 NO_SUCH = "{n}：这份名单没有第 {n} 位（只有 1–{count}）"
 DONE_ALREADY = "{n}. {name}：{at} 已经发过了"
+WAITS_ALREADY = "{n}. {name}：那句（#{number}）发送对象变了，退回「待审批」了，请在那里处理"
 MUTED_ALREADY = "{n}. {name}：已经回过「不用」，这批样品不再列"
 MUTED = "{n}. {name}：这批样品不再列进名单（她那边什么都没发）"
 WHY_WROTE = "她 {at} 说话了，她的话照常起草"
@@ -473,7 +474,8 @@ class FollowupDaily:
 
     def _tell_failed(self, now: float) -> int:
         """A line approved from a list that did not go out (failed, sent back to 待审批 by a changed target) is told in one
-        line, once (TELL_TRIES while WeChat does not take it)."""
+        line, once (TELL_TRIES while WeChat does not take it).  One that ended without reaching her (failed, expired,
+        dropped) no longer counts as sent for its state: a later list may draft it again."""
         store = self._service.store
         with self._lock:
             todo = [(lst["day"], dict(e)) for lst in self._load()["lists"] for e in lst["entries"]
@@ -511,10 +513,16 @@ class FollowupDaily:
             else:
                 told = True
             with self._lock:
+                state = self._load()
                 kept = self._entry(day, entry["n"])
                 if kept is not None and isinstance(kept.get("done"), dict):
                     kept["done"]["told"] = True
-                    self._save()
+                if packet is not None and packet["status"] not in (SENT, PENDING):
+                    # (it never reached her: a later list may draft this state's line for her again)
+                    mark = state["deals"].get(str(int(entry["deal"])))
+                    if isinstance(mark, dict) and _num(mark.get("batch")) == float(entry["batch"]):
+                        (mark.get("sent") or {}).pop(entry["state"], None)
+                self._save()
         return 0
 
     def _entry(self, day: str, n: int) -> Optional[dict]:
@@ -732,7 +740,7 @@ class FollowupDaily:
         rows = [HEAD.format(day=mmdd(lst["day"]), count=len(entries))]
         for e in entries:
             done = e.get("done") if isinstance(e.get("done"), dict) else {}
-            tag = DONE_TAG if done.get("packet") else MUTED_TAG if done.get("muted") else ""
+            tag = DONE_TAG if self._live(done) is not None else MUTED_TAG if done.get("muted") else ""
             rows.append(ROW.format(n=e["n"], name=self._name(e), label=e["label"]) + tag)
             rows.append(LINE_ROW.format(line=e["line"]))
         if int(lst.get("more") or 0):
@@ -821,17 +829,38 @@ class FollowupDaily:
         body = "\n".join(replies)
         return f"{prefix}\n{body}" if prefix else body
 
+    def _live(self, done: dict) -> Optional[dict]:
+        """The draft a line of the list was approved as while it went or may still go (approved, being sent, sent, sent
+        back to 待审批); None for none, or for one that ended without reaching her (failed, expired, dropped: the line
+        may be sent again)."""
+        if not isinstance(done, dict) or not done.get("packet"):
+            return None
+        packet = self._service.store.packet(int(done["packet"]))
+        return packet if packet is not None and packet["status"] in (APPROVED, SENDING, SENT, PENDING) else None
+
+    def _already(self, entry: dict, name: str, done: dict) -> str:
+        """What a second answer for an entry says ("" when it may act): sent (or going), back in 待审批, muted."""
+        live = self._live(done)
+        if live is not None and live["status"] == PENDING:
+            return WAITS_ALREADY.format(n=entry["n"], name=name, number=live["id"])
+        if live is not None:
+            return DONE_ALREADY.format(n=entry["n"], name=name, at=hm(done["at"]))
+        if done.get("muted"):
+            return MUTED_ALREADY.format(n=entry["n"], name=name)
+        return ""
+
     def _mute(self, lst: dict, entry: dict, now: float) -> str:
         """「跟进 N 不用」: she is listed no more for this batch; nothing goes to her."""
         name = self._name(entry)
         with self._lock:
+            kept = self._entry(lst["day"], entry["n"])
+            done = dict(kept.get("done")) if kept is not None and isinstance(kept.get("done"), dict) else {}
+        already = self._already(entry, name, done)
+        if already:
+            return already
+        with self._lock:
             state = self._load()
             kept = self._entry(lst["day"], entry["n"])
-            done = kept.get("done") if kept is not None and isinstance(kept.get("done"), dict) else {}
-            if done.get("packet"):
-                return DONE_ALREADY.format(n=entry["n"], name=name, at=hm(done["at"]))
-            if done.get("muted"):
-                return MUTED_ALREADY.format(n=entry["n"], name=name)
             self._mark(state, entry["deal"], entry["batch"])["muted"] = True
             if kept is not None:
                 kept["done"] = {"muted": True, "at": now}
@@ -848,11 +877,10 @@ class FollowupDaily:
         with svc._handle_lock:                         # (her new line, a redraft: one at a time with this)
             with self._lock:
                 kept = self._entry(lst["day"], entry["n"])
-                done = kept.get("done") if kept is not None and isinstance(kept.get("done"), dict) else {}
-            if done.get("packet"):
-                return DONE_ALREADY.format(n=entry["n"], name=name, at=hm(done["at"]))
-            if done.get("muted"):
-                return MUTED_ALREADY.format(n=entry["n"], name=name)
+                done = dict(kept.get("done")) if kept is not None and isinstance(kept.get("done"), dict) else {}
+            already = self._already(entry, name, done)
+            if already:
+                return already
             now = self._clock()
             why, party, deal, reach = self._guard(lst, entry, now)
             if why:
