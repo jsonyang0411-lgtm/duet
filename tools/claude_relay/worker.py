@@ -402,6 +402,27 @@ def _load_task_stage():
 
 task_stage = _load_task_stage()
 
+# 「大脑」试运行 (the bot's PRM_PLAN ``shadow``, 2026-12-01): one DeepSeek request that reads her whole state and proposes
+# a reply and at most three actions, executing nothing (tools/claude_relay/plan_stage.py, loaded by path; its rules
+# plan_rules.md beside it, read at each job).  The request goes through task_stage.ask (``do_plan_job``).
+PLAN_STAGE_FILE = Path(__file__).resolve().parent / "plan_stage.py"
+PLAN_RULES_FILE = PLAN_STAGE_FILE.parent / "plan_rules.md"     # (plan_stage.RULES_FILE; a test keeps them)
+
+
+def _load_plan_stage():
+    """tools/claude_relay/plan_stage.py next to this file, or None (then a plan job answers ``off``)."""
+    try:
+        spec = importlib.util.spec_from_file_location("webot_plan_stage", str(PLAN_STAGE_FILE))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as e:                               # a copy of this file without its neighbour
+        logging.getLogger("claude_relay.worker").warning("plan stage off: %s not loaded (%s)", PLAN_STAGE_FILE, e)
+        return None
+
+
+plan_stage = _load_plan_stage()
+
 PRM_TOOLS = "Read,Edit,Write,Glob,Grep"
 PRM_DENIED_TOOLS = "Bash,WebFetch,WebSearch,Task,NotebookEdit"
 PRM_WRITE_TOOLS = ("Edit", "Write")
@@ -919,6 +940,9 @@ class RelayClient:
                 "X-Relay-Default": json.dumps(str(settings.get("default_project") or "")),   # ASCII-safe
                 "X-Relay-Kinds": ",".join(worker_kinds(settings, kinds)),
             }
+            ops = worker_ops(settings, kinds)
+            if ops:                                      # (contract amendment 2: the bot asks only who announced)
+                headers["X-Relay-Ops"] = ",".join(ops)
         status, data = self._call("GET", f"/relay/next?wait={wait}", timeout=wait + 15, headers=headers)
         return data if status == 200 else None
 
@@ -1678,6 +1702,14 @@ def worker_kinds(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     if "prm" in kinds and prm_workspace_dir(settings)[0] is None:
         kinds.remove("prm")
     return kinds
+
+
+def worker_ops(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
+    """The prm ops this worker announces with every GET /relay/next (``X-Relay-Ops``, lower case, comma-separated;
+    2026-12-01, the plan contract's amendment 2): ``plan`` when it serves prm jobs and plan_stage.py is loaded, else
+    nothing (an older worker sends no such header, and the bot then never hands it a plan job, which it would run as
+    an ordinary draft)."""
+    return [PLAN_OP] if plan_stage is not None and "prm" in worker_kinds(settings, allowed) else []
 
 
 def claude_settings_path() -> Path:
@@ -4007,12 +4039,17 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     try:
         party_id = int(meta.get("party_id"))
     except (TypeError, ValueError):
+        if meta.get("op") == PLAN_OP:            # (「大脑」's job always names her: one that does not is not asked)
+            log.warning("#%s plan not run: no party id in the job", job["id"])
+            return plan_answer(plan_problem("old", PLAN_NO_PARTY), time.monotonic())
         return {"ok": False, "text": "", "error": "任务里没有达人编号", "duration_s": 0}
     # whose case files these are (2026-11-19): another bot database's job touches nothing here (an older bot's job
     # carries no identity: nothing is checked)
     refused = prm_db_check(workspace, job, meta)
     if refused:
         return {"ok": False, "text": "", "error": refused, "duration_s": 0}
+    if meta.get("op") == PLAN_OP:                # 「大脑」试运行: a plan proposed (one DeepSeek request, nothing run)
+        return do_plan_job(settings, job, client, meta)
     if meta.get("op") == "purge":
         return purge_case_file(workspace, party_id)
     if meta.get("op") in ("platform_execute", "platform_preview"):
@@ -5189,6 +5226,108 @@ def do_task_words_job(settings: dict, job: dict, client: RelayClient, meta: dict
              len(result["unclear"]))
     return {"ok": True, "text": json.dumps({"version": 1, "op": TASK_WORDS_OP, "task": task_id, **result},
                                            ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+# 「大脑」试运行 (the bot's PRM_PLAN ``shadow``, 2026-12-01): ``meta = {"op": "plan", "party_id", "plan": <request>}``
+# answered with the contract's JSON (plan_stage.PLAN_OP / PLAN_V, the bot's; a test keeps them).  The model is
+# config.json's optional ``plan: {"model": "<name>"}``, else the provider's drafting model (``prm_provider.model``, not
+# its small one: the deciding step is where a stronger model pays), its Claude Code 「[1m]」 mark taken off.
+PLAN_OP, PLAN_V = "plan", 1
+PLAN_NOT_READY = "这台电脑的 worker 做不了「大脑」："
+PLAN_NO_PARTY = "任务里没有达人编号：机器人和这台电脑的 worker 版本对不上，这一次没有问模型"
+_MODEL_MARK = re.compile(r"\[[^\[\]]*\]$")             # Claude Code's 「deepseek-…[1m]」: no part of DeepSeek's name
+
+
+def plan_problem(code: str, text: str) -> dict:
+    """The contract's problem answer (``plan_stage.problem``'s shape; here too for a worker without that module)."""
+    return {"op": PLAN_OP, "v": PLAN_V, "problem": text, "code": code}
+
+
+def plan_answer(answer: dict, started: float) -> dict:
+    """A plan job's result: the contract's JSON as the text, as the other no-draft prm ops give theirs (a problem too:
+    the job is done, its answer says why there is no plan)."""
+    return {"ok": True, "text": json.dumps(answer, ensure_ascii=False),
+            "duration_s": round(time.monotonic() - started, 1)}
+
+
+def plan_settings(settings: dict) -> tuple:
+    """``(asker, "")`` for 「大脑」's request (``{"host", "model", "key", "label", "source"}``: the provider's DeepSeek,
+    as 「认事」 asks it, with the deciding model), or ``(None, why)``: plan_stage.py / task_stage.py not loaded,
+    ``prm_provider`` off or not usable, its host not api.deepseek.com, ``plan.model`` no model name, no key.  ``why``
+    names files and settings, never the key."""
+    if plan_stage is None:
+        return None, f"{PLAN_STAGE_FILE} 没加载"
+    if task_stage is None:
+        return None, f"{TASK_STAGE_FILE} 没加载（请求走它）"
+    provider, why = provider_settings(settings)
+    if provider is None:
+        return None, (f"prm_provider 没配好（{why}）" if why else
+                      "prm_provider 没打开（「大脑」用备用起草模型的 DeepSeek 和它的密钥）")
+    host = (urllib.parse.urlsplit(provider["base_url"]).hostname or "").lower()
+    if host != "api.deepseek.com":
+        return None, f"prm_provider.base_url 的主机是 {host or '（没有）'}，不是 api.deepseek.com"
+    cfg = settings.get("plan") if isinstance(settings.get("plan"), dict) else {}
+    given = cfg.get("model")
+    if given is not None and not isinstance(given, str):
+        return None, "config.json 的 plan.model 要写模型名（一串字）"
+    name, source = ((given.strip(), "plan.model") if isinstance(given, str) and given.strip()
+                    else (provider["model"], "prm_provider.model"))
+    if not _PROVIDER_MODEL.match(name):
+        return None, f"config.json 的 {source} 不像模型名（「{_short(name, 80)}」）"
+    key, why = provider_key(provider)
+    if key is None:
+        return None, why
+    return {"host": host, "model": _MODEL_MARK.sub("", name), "key": key, "label": provider["label"],
+            "source": source}, ""
+
+
+def plan_check_line(settings: dict) -> str:
+    """``--check``'s line on 「大脑」's jobs (never the key)."""
+    head = "plan (PRM_PLAN 大脑, op plan): "
+    asker, why = plan_settings(settings)
+    if asker is None:
+        return head + f"not available: {why}"
+    rules, why = plan_stage.read_rules(PLAN_RULES_FILE)
+    if rules is None:
+        return head + f"not available: {why}"
+    return (head + f"available: {asker['label']} {asker['model']} (from {asker['source']}) at "
+            f"https://{asker['host']}/chat/completions (key file found); rules {PLAN_RULES_FILE} ({len(rules)} chars); "
+            "proposes a reply and actions, executes nothing")
+
+
+def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "plan"`` (the bot's PRM_PLAN ``shadow``, 2026-12-01), after ``prm_db_check`` (the job names her):
+    ONE DeepSeek request (``plan_stage.decide`` through ``task_stage.ask``) over the bot's masked request
+    (``meta.plan``: her new lines, the chat before, her state, the tools this bot offers) and the rules file
+    (PLAN_RULES_FILE, read now), read strictly into the contract's answer: a plan (a reply and at most three proposed
+    actions) or a problem (``off``: this worker is not set up for it, nothing asked; ``old``, ``model``, ``parse``).
+    No platform command, no Claude run, no file of hers fetched, no case file touched.  The log has counts, tools and
+    codes, never words."""
+    started = time.monotonic()
+    asker, why = plan_settings(settings)
+    rules = None
+    if asker is not None:
+        rules, why = plan_stage.read_rules(PLAN_RULES_FILE)
+    if asker is None or rules is None:
+        log.warning("#%s plan not run: %s", job["id"], why)
+        return plan_answer(plan_problem("off", PLAN_NOT_READY + why), started)
+    try:
+        client.heartbeat(int(job["id"]), {"steps": 0, "doing": "想下一步", "plan": ""})
+    except Exception:
+        pass
+    request = meta.get("plan")
+    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask)
+    lines = request.get("lines") if isinstance(request, dict) else None
+    if "plan" in answer:
+        plan = answer["plan"]
+        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s", job["id"], meta.get("party_id"),
+                 len(lines) if isinstance(lines, list) else 0,
+                 ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
+                 ", asks the admin" if plan["ask_admin"] else "")
+    else:
+        log.warning("#%s plan (party %s): no plan, %s: %s", job["id"], meta.get("party_id"), answer["code"],
+                    answer["problem"])
+    return plan_answer(answer, started)
 
 
 def do_login_check_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
@@ -6657,6 +6796,7 @@ def main(argv: list[str] | None = None) -> int:
         print(provider_line(settings))
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
+        print(plan_check_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()
