@@ -21,8 +21,8 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().with_name("assist.py")
 SHELLS = ("Bash", "PowerShell")
-READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "products", "sheet", "preview",
-         "preview-again", "template")
+READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "products", "sheet",
+         "preview", "preview-again", "template")
 WRITES = ("create", "create-again", "settle")
 INTERPRETERS = ("python", "python3", "py", "python.exe", "python3.exe", "py.exe")
 # whatever touches the bot's own files, its worker, the platform CLIs, or stops a program (any case, anywhere)
