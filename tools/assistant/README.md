@@ -10,6 +10,8 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | 命令 | 做什么 | 写不写 |
 |---|---|---|
 | `doctor [--offline] [--config 文件]` | 配置、各平台命令行、子账号核对、店铺和快递、商品目录多旧、帽子图库、机器人的数据库、执行台账；不带 `--offline` 再各读一行看登录 | 只读 |
+| `chats [字 …] [--limit N]` | 这个微信号最近的聊天（机器人的「读聊天」：`GET /relay/chats`，经 `tools/claude_relay/peek.py` 的客户端；只读）：`ref  群聊/私聊  时间  名字`，夹在两行标记中间，没有 wxid | 只写自己的文件夹 |
+| `chat 名字\|ref [--last N] [--before 时间戳] [--no-images]` | 一个聊天最近的话（`GET /relay/chat`，最多 200 条，旧的在前；什么都不记成已读）：时间、谁（这个号的是「我们」）、话，转发的聊天记录一条一行；夹在带这次编号的两行标记中间；手机号换成〈手机1〉（`pii.mask`），带标签的微信号打码（`contact.mask_contacts`），这次的号码记在 `chatreads/<编号>.json`（0600，一天）；图片（和聊天记录里的图）存进工作目录的 `图片/<ref>-<时间>/NN.jpg`（不在工作目录里跑就存进助手的文件夹），路径写在那条下面；更早的怎么读 | 只写自己的文件夹和那个图片文件夹 |
 | `orders [--creator X] [--limit N] [--json]` | `jst samples --mine`：我们子账号在公司最新 100 张里的寄样单，机器人 `<sample_status>` 的说法（只打了面单的「已出单号、还没发出」）；`--creator` 只认一模一样的号或昵称，只对上名字的一部分时列出那几个昵称、请人认 | 只读 |
 | `order YP… [--json]` | 一张单：状态、几个包裹、每个运单号发没发出、帽子 | 只读 |
 | `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码） | 只读 |
@@ -31,6 +33,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 执行：`platforms.execute`，`ledger=worker.platform_ledger()`：同一个执行台账；批准号由这张单本身算（检查过的动作的哈希：她、帽子、收件、快递；`create-again` 再加上预览时她已有的那几张单），同一张单不管预览几次只建一次。上一次确定什么都没写（`written_state` 是 not_done，或者 `settle … not-made`）才用下一个批准号再试。
 - 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
 - 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`。
+- 读聊天：`tools/claude_relay/peek.py`（按路径加载）的 `load_settings`（worker 的 `config.json` 的 `relay_url`、`token` / `token_file`）、`Bot`（`check`：`/relay/health` 要有 `chat_peek:1`；`json`；429 等一会儿再问）、`picture` / `record_picture` / `record_rows`；号码的打法是机器人交给自己起草模型的那一套：`src/prm/pii.py` 的 `mask`（〈手机1〉）和 `src/prm/contact.py` 的 `mask_contacts`（按路径加载，放在一个自己的包 `webot_assistant_prm` 里）。机器人说不（开关关着或旧版、名单外、同名、没有这个聊天、连不上、token 不对）各一句话，从不叫人改机器人的 `.env`。
 
 ## 建单的两把锁
 
@@ -45,7 +48,8 @@ python -X utf8 tools/assistant/assist.py <命令> …
    5. 执行台账：这张单的批准号已经用过（建好了、结果不确定、开始了没结束）：不建；确定什么都没写的才用下一个。
    6. 说「开始建（只发一次，不重试）…」，记下「started」，`platforms.execute`。
    等锁最多 `create_lock_wait_sec`（默认 45 秒，远小于 Claude Code 一条命令的 2 分钟默认时限）：等不到就「机器人那边正在用平台…过一分钟照原样再跑这一条 create，不要重新预览」，什么都没建。预览那一边每一步各拿一次锁、马上放开（平台预览、读聚水潭、对图单各一次）。
-3. **对图单**：单子里写了她的图的那几顶，对图单做不成（图不在、图库出错）就不给指纹；没写图的编码算老板 / 店主亲口给的，预览里列出来。
+3. **号码占位符**：寄样单收件的 `phone` 可以写读聊天给的〈手机N〉，单子里再写 `"from_chat": "<这次读的编号>"`；预览、建单时从 `chatreads/<编号>.json` 换回真号码（预览照旧打码显示），读的记录没了（超过一天）、编号不对、那次读没有这个占位符：不建，说重新读一次聊天。别处的占位符（别的字段、别的单子）一律不建。
+4. **对图单**：单子里写了她的图的那几顶，对图单做不成（图不在、图库出错）就不给指纹；没写图的编码算老板 / 店主亲口给的，预览里列出来。
 
 结果：核验通过的说「建好了」；有单号而审核没做成（PARTIAL）的说「单已经建好（YP…），审核没做成：请店主到聚水潭点「审核通过」；不要再建一张」；什么都没写的说原因；别的（不确定）说「不要再建一张，先到聚水潭核对」和 `settle` 的两种写法。说了「开始建」以后出了任何 Python 异常（或者 Ctrl+C）：「可能已经建了」和 `settle` 的写法（退出码 2）。
 
@@ -54,7 +58,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 从不打印 `config.json` / `.env` 的内容、token、cookie。
 - 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
 - 只读的命令只写助手自己的文件夹（`~/.claude-relay/assistant/`：`previews/`、`sheets/`、`made.jsonl`、`specs.json`、`reads.json`；`sheets_dir` 可以改到工作目录里）和那把共用的锁文件。
-- 每次启动先清旧的：预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
+- 每次启动先清旧的：读聊天的号码记录（`chatreads/`）1 天、读聊天存的图片文件夹（`chatpics.json` 记着的，只删 `NN.jpg` 这样的文件，空了再删文件夹）7 天、预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
 - 10 分钟里最多跑 `reads_per_10min`（默认 30）次平台命令（每一次 `platforms.run_cli` 记在 `reads.json`）：多了只读的命令说「先停一下」（建单不受它管）。
 
 ## 设置
