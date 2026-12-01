@@ -100,11 +100,11 @@ def test_the_owners_sentence_is_one_request_and_every_operation_is_checked_into_
     with the model's why, quoting the admin's own words."""
     ds.answers["words"] = OWNER_OPS
     out = worker.task_stage.understand(ASKER, owner_meta(), cat, couriers=["ZTO", "SF"])
-    assert out == {"ok": True, "why": "", "changes": [
-        {"verb": "code", "no": 1, "codes": [{"code": f"{BERET}A-F", "colour": "白色"}], "title": "测试贝雷帽"},
-        {"verb": "code", "no": 2, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡"}], "title": "测试贝雷帽"},
-        {"verb": "code", "no": 3, "codes": [{"code": f"{BERET}C-F", "colour": "黑色"}], "title": "测试贝雷帽"},
-        {"verb": "code", "no": 8, "codes": [{"code": f"{BUCKET}D-F", "colour": "米色"}]}],
+    assert out == {"ok": True, "why": "", "cut": 0, "unclear_cut": 0, "changes": [
+        {"verb": "code", "no": 1, "codes": [{"code": f"{BERET}A-F", "colour": "白色", "title": "测试贝雷帽"}]},
+        {"verb": "code", "no": 2, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡", "title": "测试贝雷帽"}]},
+        {"verb": "code", "no": 3, "codes": [{"code": f"{BERET}C-F", "colour": "黑色", "title": "测试贝雷帽"}]},
+        {"verb": "code", "no": 8, "codes": [{"code": f"{BUCKET}D-F", "colour": "米色", "title": "测试渔夫帽 夏季"}]}],
         "unclear": [{"said": "地址改成公司", "why": "这里改不了地址"}]}
     [req] = ds.of("words")
     body = req["body"]
@@ -131,14 +131,14 @@ def test_a_style_named_in_words_that_matches_several_is_never_guessed(worker):  
     meta = owner_meta()
     meta["pictures"].append({"no": 4, "hats": []})
     assert resolved(worker, [{"op": "picture", "no": 4, "style": "贝雷帽", "colours": ["黑"]}], meta)[0] == [
-        {"verb": "code", "no": 4, "codes": [{"code": f"{BERET}C-F", "colour": "黑色"}], "title": "测试贝雷帽"}]
+        {"verb": "code", "no": 4, "codes": [{"code": f"{BERET}C-F", "colour": "黑色", "title": "测试贝雷帽"}]}]
     meta = {**owner_meta(), "pictures": [{"no": 4, "hats": []}], "titles": {}}
     assert resolved(worker, [{"op": "picture", "no": 4, "style": "贝雷帽", "colours": ["黑"]}], meta) == (
         [], [{"said": "", "why": f"「贝雷帽」对上了好几款（{BERET}、{BERET_2}）：写编码或者候选字母"}])
     assert resolved(worker, [{"op": "picture", "no": 4, "style": "羊毛贝雷帽", "colours": ["黑"]}], meta)[0] == []
     one = resolved(worker, [{"op": "picture", "no": 4, "style": "贝雷帽 羊毛", "colours": ["黑"]}], meta)
-    assert one[0] == [{"verb": "code", "no": 4, "codes": [{"code": f"{BERET_2}A-F", "colour": "黑色"}],
-                       "title": "测试贝雷帽 羊毛"}]
+    assert one[0] == [{"verb": "code", "no": 4, "codes": [{"code": f"{BERET_2}A-F", "colour": "黑色",
+                                                           "title": "测试贝雷帽 羊毛"}]}]
     assert resolved(worker, [{"op": "picture", "no": 4, "style": "草帽", "colours": ["黑"]}], meta)[1] == [
         {"said": "", "why": "店里找不到「草帽」这一款：写编码或者候选字母"}]
 
@@ -151,11 +151,11 @@ def test_the_model_never_gives_a_code_and_each_check_names_what_failed(worker): 
         ([{"op": "picture", "no": 9, "style": "a", "colours": ["白"]}], "没有第 9 张图", ""),
         ([{"op": "pick", "no": 1, "mark": "z"}], "第 1 张图没有候选 z", ""),
         ([{"op": "picture", "no": 1, "style": "a", "colours": ["金色"]}],
-         f"{BERET} 没有「金色」这个颜色（有：白色、咖啡、黑色）", ""),
+         f"{BERET} 没有叫「金色」的颜色（有：白色、咖啡、黑色）", ""),
         ([{"op": "picture", "no": 1, "style": "b", "colours": ["驼"]}], "驼色有 2 个编码（尺码不一样）：写编码", ""),
         ([{"op": "add", "style": "第 7 张", "colours": ["黑"]}], f"{BUCKET}C-F 已经在单里了", ""),
         ([{"op": "remove", "code": f"{BERET}A-F"}], f"单里没有 {BERET}A-F", ""),
-        ([{"op": "remove", "colours": ["白"]}], "单里没有「白」的帽子", ""),
+        ([{"op": "remove", "colours": ["白"]}], "单里没有叫「白」的帽子（有：黑色）", ""),
         ([{"op": "courier", "name": "京东"}], "这台电脑寄样没配京东", ""),
         ([{"op": "courier", "name": "联邦"}], "快递「联邦」认不出", ""),
         ([{"op": "picture", "no": 7, "style": "", "colours": ["黑"]}], "第 7 张图本来就是这样", ""),
@@ -179,21 +179,25 @@ def test_each_operation_of_the_vocabulary_becomes_its_change(worker):  # noqa: F
     assert unclear == []
     assert changes == [
         {"verb": "mark", "no": 1, "mark": "a", "title": "测试贝雷帽"},
-        {"verb": "code", "no": 2, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡"}, {"code": f"{BERET}C-F",
-                                                                                         "colour": "黑色"}],
-         "title": "测试贝雷帽"},
-        {"verb": "code", "no": 7, "codes": [{"code": f"{BUCKET}D-F", "colour": "米色"}]},
-        {"verb": "add", "codes": [{"code": f"{BUCKET}D-F", "colour": "米色"}], "note": "第 7 张图那款"},
+        {"verb": "code", "no": 2, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡", "title": "测试贝雷帽"},
+                                            {"code": f"{BERET}C-F", "colour": "黑色", "title": "测试贝雷帽"}]},
+        {"verb": "code", "no": 7, "codes": [{"code": f"{BUCKET}D-F", "colour": "米色", "title": "测试渔夫帽 夏季"}]},
+        {"verb": "add", "codes": [{"code": f"{BUCKET}D-F", "colour": "米色", "title": "测试渔夫帽 夏季"}],
+         "note": "第 7 张图那款"},
         {"verb": "drop", "no": 3},
         {"verb": "courier", "courier": "SF"},
-        {"verb": "code", "no": 3, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡"}], "title": "测试贝雷帽"},
+        {"verb": "code", "no": 3, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡", "title": "测试贝雷帽"}]},
         {"verb": "again"}]                                 # (picture 3 twice: the bot keeps the last, ``_checked``)
     with_code = resolved(worker, [{"op": "picture", "no": 3, "style": "a", "codes": [f"{BERET}B-F"]}],
                          said=f"第三张是 {BERET}B-F")
-    assert with_code[0] == [{"verb": "code", "no": 3, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡"}],
-                             "title": "测试贝雷帽"}]
+    assert with_code[0] == [{"verb": "code", "no": 3, "codes": [{"code": f"{BERET}B-F", "colour": "咖啡",
+                                                                 "title": "测试贝雷帽"}]}]
     removed = resolved(worker, [{"op": "remove", "colours": ["黑色"]}, {"op": "stop"}])
-    assert removed == ([{"verb": "remove", "codes": [{"code": f"{BUCKET}C-F", "colour": "黑色"}]}, {"verb": "stop"}], [])
+    assert removed == ([{"verb": "remove", "codes": [{"code": f"{BUCKET}C-F", "colour": "黑色", "title": "测试渔夫帽 夏季"}]},
+                        {"verb": "stop"}], [])
+    also = resolved(worker, [{"op": "picture_add", "no": 7, "style": "", "colours": ["米色"]}])
+    assert also == ([{"verb": "also", "no": 7, "codes": [{"code": f"{BUCKET}D-F", "colour": "米色",
+                                                          "title": "测试渔夫帽 夏季"}]}], [])
 
 
 def test_the_right_shops_codes_only(worker):  # noqa: F811
@@ -202,7 +206,7 @@ def test_the_right_shops_codes_only(worker):  # noqa: F811
     assert resolved(worker, [{"op": "picture", "no": 1, "style": "a", "colours": ["白"]}], meta)[1] == [
         {"said": "", "why": f"店里没在卖 {BERET}"}]
     assert resolved(worker, [{"op": "picture", "no": 1, "style": "b", "colours": ["驼"]}], meta)[0] == [
-        {"verb": "code", "no": 1, "codes": [{"code": f"{TOP_HAT}A-F", "colour": "驼色"}], "title": "测试礼帽"}]
+        {"verb": "code", "no": 1, "codes": [{"code": f"{TOP_HAT}A-F", "colour": "驼色", "title": "测试礼帽"}]}]
 
 
 def test_what_the_model_answers_is_read_to_shape_and_a_failure_is_never_a_guess(worker, ds, cat):  # noqa: F811
@@ -215,10 +219,127 @@ def test_what_the_model_answers_is_read_to_shape_and_a_failure_is_never_a_guess(
     assert read["cannot"] == [{"said": "地址", "why": ""}]
     for answer, why in ((500, "HTTP 500"), ("不是 JSON", "答复读不懂"), ({"tasks": []}, "答复读不懂")):
         ds.answers["words"] = answer
-        assert t.understand(ASKER, owner_meta(), cat) == {"ok": False, "changes": [], "unclear": [], "why": why}
+        assert t.understand(ASKER, owner_meta(), cat) == {"ok": False, "changes": [], "unclear": [], "cut": 0,
+                                                          "unclear_cut": 0, "why": why}
     ds.answers["words"] = {"ops": [], "cannot": [{"said": "她不是本人", "why": "看不懂"}]}
     assert t.understand(ASKER, owner_meta(said="帮我看看第三张"), cat)["unclear"] == [{"said": "", "why": "看不懂"}]
-    assert t.understand(ASKER, owner_meta(said=""), cat) == {"ok": True, "changes": [], "unclear": [], "why": "没有话"}
+    assert t.understand(ASKER, owner_meta(said=""), cat) == {"ok": True, "changes": [], "unclear": [], "cut": 0,
+                                                             "unclear_cut": 0, "why": "没有话"}
+
+
+# ── review of c7d7fe9 (2026-12-01): what its proving tests showed, and the right behaviour now ────────────────
+
+def test_more_than_twelve_changes_or_ten_unclear_are_cut_with_a_word(worker, ds, cat):  # noqa: F811
+    """Fourteen pictures each given a colour: the worker keeps twelve and says how many more there were (``cut``), the
+    same for the not-understood items (``unclear_cut``); the bot carries the counts into its message (CUT_LINE,
+    UNCLEAR_MORE): nothing is cut without a word (review #7)."""
+    meta = {**owner_meta(said="1 到 14 张都是黑色"),
+            "pictures": [{"no": n, "hats": [], "choices": {"a": BERET}} for n in range(1, 15)]}
+    ds.answers["words"] = {"ops": [{"op": "picture", "no": n, "style": "a", "colours": ["黑"]} for n in range(1, 15)],
+                           "cannot": [{"said": "", "why": f"第 {k} 件事改不了"} for k in range(1, 13)]}
+    out = worker.task_stage.understand(ASKER, meta, cat)
+    assert len(out["changes"]) == 12 and out["cut"] == 2
+    assert len(out["unclear"]) == 10 and out["unclear_cut"] == 2
+    changes, unclear, cut, more = tw.TaskWords._checked(None, out, {"pics": list(range(1, 15)), "marks": {}, "order": []})
+    assert len(changes) == 12 and cut == 2
+    assert len(unclear) == tw.UNCLEAR_MAX and more == 10 - tw.UNCLEAR_MAX + 2
+    rows = tw.render(4, changes, unclear, cut=cut, more=more).split("\n")
+    assert tw.CUT_LINE.format(n=2, most=12) in rows and tw.UNCLEAR_MORE.format(n=6) in rows
+    assert rows[1] == f"1. 第 1 张图：寄 {BERET}C-F 黑色「测试贝雷帽」"
+
+
+def test_a_code_the_model_writes_as_the_style_is_refused_unless_the_admin_typed_it(worker):  # noqa: F811
+    """Picture 4 is unsure between two berets (a, b) and the admin said only 「贝雷帽」: the model writing a style code it
+    saw in the view is refused like the words are (review #4); a code the admin typed himself is taken.  The prompt
+    says so."""
+    meta = {**owner_meta(said="第 4 张是贝雷帽，黑色"),
+            "pictures": [{"no": 4, "hats": [], "choices": {"a": BERET, "b": BERET_2}, "unsure": True}]}
+    said = "第 4 张是贝雷帽，黑色"
+    words = resolved(worker, [{"op": "picture", "no": 4, "style": "贝雷帽", "colours": ["黑"]}], meta, said=said)
+    assert words[0] == [] and "对上了好几款" in words[1][0]["why"]
+    for style in (BERET_2, f"{BERET_2}A-F"):
+        assert resolved(worker, [{"op": "picture", "no": 4, "style": style, "colours": ["黑"]}], meta, said=said) == (
+            [], [{"said": "", "why": f"「{style}」不是你写的编码：说款名或者候选字母"}])
+    assert resolved(worker, [{"op": "picture", "no": 4, "style": BERET, "colours": []}], meta, said=said)[0] == []
+    typed = resolved(worker, [{"op": "picture", "no": 4, "style": BERET_2, "colours": ["黑"]}], meta,
+                     said=f"第 4 张是 {BERET_2.lower()} 黑色")
+    assert typed == ([{"verb": "code", "no": 4, "codes": [{"code": f"{BERET_2}A-F", "colour": "黑色",
+                                                           "title": "测试贝雷帽 羊毛"}]}], [])
+    assert "上面列出来的编码不要写进 style" in worker.task_stage.WORDS_PROMPT
+    assert "运营原话里一字不差写了编码" in worker.task_stage.WORDS_PROMPT
+
+
+def test_a_picture_of_two_styles_is_no_style_reference_and_every_line_shows_its_title(worker):  # noqa: F811
+    """Picture 7 sends a white beret and a black bucket hat: 「和第 7 张同款」 names neither (unclear, naming both,
+    review #3); a line with a note still shows the hat's short title."""
+    meta = {**owner_meta(),
+            "pictures": [{"no": 4, "hats": []},
+                         {"no": 7, "hats": [{"code": f"{BERET}A-F", "colour": "白色", "style": BERET},
+                                            {"code": f"{BUCKET}C-F", "colour": "黑色", "style": BUCKET}]}]}
+    assert resolved(worker, [{"op": "picture", "no": 4, "style": "第 7 张", "colours": ["黑"]}], meta) == (
+        [], [{"said": "", "why": f"第 7 张图有 2 款（{BERET}、{BUCKET}）：说是哪一款"}])
+    assert resolved(worker, [{"op": "picture", "no": 7, "style": "", "colours": ["米色"]}], meta)[1][0]["why"].startswith(
+        "第 7 张图有 2 款")
+    one = {**owner_meta(), "pictures": [{"no": 4, "hats": []},
+                                        {"no": 7, "hats": [{"code": f"{BUCKET}C-F", "colour": "黑色", "style": BUCKET}]}]}
+    changes, unclear = resolved(worker, [{"op": "picture", "no": 4, "style": "第 7 张", "colours": ["米色"]}], one)
+    assert unclear == [] and changes == [{"verb": "code", "no": 4, "note": "第 7 张图那款", "codes": [
+        {"code": f"{BUCKET}D-F", "colour": "米色", "title": "测试渔夫帽 夏季"}]}]
+    assert tw.render(4, changes, []).split("\n")[1] == f"1. 第 4 张图：寄 {BUCKET}D-F 米色「测试渔夫帽 夏季」（第 7 张图那款）"
+
+
+def test_removing_by_colour_names_the_colour_exactly(worker):  # noqa: F811
+    """「白」 never removes the 米白 hat (review #9): only a colour of the order's that is exactly the word, one hat; else
+    unclear, saying the colours there are."""
+    meta = {**owner_meta(), "pictures": [{"no": 1, "hats": [{"code": f"{BERET}A-F", "colour": "米白", "style": BERET}]},
+                                         {"no": 7, "hats": [{"code": f"{BUCKET}C-F", "colour": "黑色",
+                                                             "style": BUCKET}]}]}
+    assert resolved(worker, [{"op": "remove", "colours": ["白色"]}], meta) == (
+        [], [{"said": "", "why": "单里没有叫「白色」的帽子（有：米白、黑色）"}])
+    assert resolved(worker, [{"op": "remove", "colours": ["米白"]}], meta) == (
+        [{"verb": "remove", "codes": [{"code": f"{BERET}A-F", "colour": "米白", "title": "测试贝雷帽"}]}], [])
+    two = {**meta, "pictures": [*meta["pictures"], {"no": 8, "hats": [{"code": f"{BERET_2}A-F", "colour": "黑色",
+                                                                        "style": BERET_2}]}]}
+    assert resolved(worker, [{"op": "remove", "colours": ["黑"]}], two) == (
+        [], [{"said": "", "why": "单里有 2 顶「黑」的：写编码"}])
+
+
+def test_a_merged_listings_title_names_none_of_its_styles(worker):  # noqa: F811
+    """A listing that sells SKUs of two styles (a merged link) gives its title to neither (review #6): 「渔夫帽」 for a
+    picture whose own candidates are the beret and the top hat is the shop's one bucket hat, not the beret."""
+    t = worker.task_stage
+    cat = catalog()
+    cat["platforms"]["dy"]["items"].append(
+        {"id": "3700000000000000009", "title": "【测试专属】贝雷帽渔夫帽合集", "price": "220.00",
+         "skus": [{"id": "1700000000000091", "code": f"{BERET}C-F", "name": "黑色贝雷帽", "price": "220.00"},
+                  {"id": "1700000000000092", "code": f"{BUCKET}C-F", "name": "黑色渔夫帽", "price": "220.00"}]})
+    catalogue = t.Catalog(cat, SKUS, ())
+    meta = {**owner_meta(), "pictures": [{"no": 4, "hats": [], "choices": {"a": BERET, "b": TOP_HAT}}]}
+    assert "【测试专属】贝雷帽渔夫帽合集" not in t._style_titles(catalogue, meta).get(BERET, set())
+    assert resolved(worker, [{"op": "picture", "no": 4, "style": "渔夫帽", "colours": ["黑"]}], meta, catalogue) == (
+        [{"verb": "code", "no": 4, "codes": [{"code": f"{BUCKET}C-F", "colour": "黑色", "title": "测试渔夫帽 夏季"}]}], [])
+
+
+def test_the_view_shows_the_admins_answers_not_yet_prepared(worker):  # noqa: F811
+    """What the bot sends is the task as it will be (review #5c): the picture he gave codes (「运营回过的」), the style he
+    picked, the hats he added, the codes he took out, the courier he asked for; a picture whose style he picked but
+    whose colour is not settled takes no 「再加」 yet."""
+    t = worker.task_stage
+    meta = {**owner_meta(courier="SF"), "courier_answered": True, "removed": [f"{BUCKET}C-F"],
+            "pictures": [{"no": 1, "hats": [], "pick": BERET, "answered": True, "choices": {"a": BERET, "b": TOP_HAT}},
+                         {"no": 2, "hats": [{"code": f"{BERET}B-F", "colour": "", "style": BERET}], "answered": True},
+                         {"no": 7, "hats": []}],
+            "extra": [{"code": f"{BUCKET}D-F", "colour": "", "style": BUCKET, "answered": True}]}
+    view = t.words_view(meta, t.Catalog(catalog(), SKUS, ()))
+    assert f"- 第 1 张图：寄 {BERET}「测试贝雷帽」那款，颜色还没定（运营回过的）" in view
+    assert f"- 第 2 张图：现在寄 {BERET}B-F（款 {BERET}「测试贝雷帽」）（运营回过的）" in view
+    assert "- 第 7 张图：单里没有它" in view
+    assert f"- 不跟图的：{BUCKET}D-F（运营回过的）" in view
+    assert f"- 运营去掉过的：{BUCKET}C-F" in view and "- 快递：顺丰（运营回过的）" in view
+    assert resolved(worker, [{"op": "picture_add", "no": 1, "style": "", "colours": ["黑"]}], meta) == (
+        [], [{"said": "", "why": "第 1 张图刚挑了款、颜色还没定：等准备好了再加"}])
+    assert resolved(worker, [{"op": "remove", "code": f"{BUCKET}C-F"}], meta) == (
+        [], [{"said": "", "why": f"{BUCKET}C-F 已经去掉了"}])
 
 
 # ── the worker's job ─────────────────────────────────────────────────────────────────────────────────────────
@@ -312,10 +433,10 @@ def test_end_to_end_the_owners_sentence_is_understood_shown_and_applied_once_con
         run_one(worker, bot, s)
         text = told(bot, "我理解为")
         assert text == (f"任务 {task_id} 我理解为：\n"
-                        f"1. 第 1 张图：{BERET}A-F 白色（测试贝雷帽）\n"
-                        f"2. 第 2 张图：{BERET}B-F 咖啡\n"
-                        f"3. 第 3 张图：{BERET}C-F 黑色\n"
-                        f"4. 第 8 张图：{BUCKET}D-F 米色\n"
+                        f"1. 第 1 张图：寄 {BERET}A-F 白色「测试贝雷帽」\n"
+                        f"2. 第 2 张图：寄 {BERET}B-F 咖啡「测试贝雷帽」\n"
+                        f"3. 第 3 张图：寄 {BERET}C-F 黑色「测试贝雷帽」\n"
+                        f"4. 第 8 张图：寄 {BUCKET}D-F 米色「测试渔夫帽 夏季」\n"
                         "没看懂：「地址改成公司」（这里改不了地址）\n"
                         "引用这条回「确认」就照这样改、重新准备｜不回就不改")
         [req] = ds.of("words")
@@ -382,6 +503,8 @@ def test_the_words_part_runs_on_the_system_python(tmp_path):
         "assert [c['codes'][0]['code'] for c in changes] == ['A7269902001A-F', 'A7269902001B-F', 'A7269902001C-F', "
         "'A7269902007D-F'], changes\n"
         "assert '\\u7b2c 8 \\u5f20\\u56fe' in t.words_view(meta, cat)\n"
+        "assert t.check_words({'ops': [{'op': 'again'}] * 45, 'cannot': []})['ops_cut'] == 5\n"
+        "assert t.words_colour({'\\u7c73\\u767d': ['x']}, '\\u767d') is None\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)

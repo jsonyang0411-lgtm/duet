@@ -2572,8 +2572,10 @@ class Tasks:
         such notice.  ``shadow``: 「执行」 on it answers TRIAL_EXECUTE.  2026-12-01: quoting the ready order's own draft
         notice (「#N 草稿 · …」 of an order a task prepared), a courier alone (「顺丰」) is that task's answer
         (``_draft_quoted``); any other word there stays the draft's.  PRM_TASK_WORDS (src/prm/task_words.py): quoting one
-        of its 「我理解为」 lines, 「确认」 applies it (before the fixed answers: a bare 「1」 there is never a pick); words
-        no fixed answer takes are understood (``is_command``: the admin handler's, such a line never is), else as before."""
+        of its 「我理解为」 lines, the reply is that line's alone (before the fixed answers: 「确认」 applies it, 「不对」 drops
+        it, anything else, a bare 「1」 too, is one line saying so: never a pick, never new words); words quoting a 「任务 T」
+        notice that no fixed answer takes are understood (``is_command``: the admin handler's, such a line never is), else
+        as before."""
         if not self.on:
             return None
         quote = _QUOTE_PREFIX.sub("", str((msg or {}).get("quoted_content") or "")).strip()
@@ -3059,7 +3061,11 @@ class Tasks:
         """BossGroups' ``told_hook``: a line owed left the queue (``went``: the admin's chat took it).  A 「任务 T」 notice
         with pictures (PICS_STATE): they go now, right after it (``_send_pictures``); its line dropped (never taken, or no
         admin's chat): they are deleted.  Any other line: nothing.  It may run under the BossGroups lock (a scan's
-        ``_auto_tell``): it takes ``_pics_lock`` alone, never the Tasks lock (PICS_STATE).  Never raises."""
+        ``_auto_tell``): it takes ``_pics_lock`` alone, never the Tasks lock (PICS_STATE).  Never raises.  PRM_TASK_WORDS:
+        an understanding's line (「任务 T 我理解为：」) is confirmable from when it reached the chat, never when it did not
+        (``TaskWords.told``: its own lock alone, too)."""
+        if self.words.on:
+            self.words.told(key, went)
         try:
             with self._pics_lock:
                 entry = self._pics().get(str(key)) if self.on else None

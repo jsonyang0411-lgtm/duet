@@ -1973,21 +1973,27 @@ def ready_draft(block: dict, files: list, marks: dict, intent: str) -> dict:
 # ── 2026-12-01: the admin's own words (the bot's PRM_TASK_WORDS, src/prm/task_words.py) ──────────────────────────
 # The owner: 「在微信里说话就能改…DeepSeek 把这句话翻成具体改动，先回你「我理解为……」…规矩和安全检查照旧在代码里。」
 # ONE request translates the admin's sentence into operations of a fixed vocabulary (WORDS_OPS: the things the fixed answers
-# do), and the code checks every one against the task the bot sent (its pictures by number, their hats and lettered
-# candidates, the hats tied to no picture) and the catalogue before it leaves here (``resolve_words``): a picture it has, a
-# letter that picture was offered, a style named in words that matches exactly one style (the picture's own and its
-# candidates first, the task's, then the whole catalogue: several are never guessed between), a colour the style is
-# sold in (``Catalog.colour_by_word``), one code for it in the right shop, a code the admin typed himself that is a real
-# SKU, a hat added that the order does not have, one removed that it has, a courier this PC has.  The model never gives a
-# code: the codes here are the task's, the admin's own typing, or the catalogue's for a style and colour found here.
+# do), and the code checks every one against the task the bot sent (its pictures by number as they will be once the
+# admin's answers given so far are prepared: their hats, a style he picked, the lettered candidates; the hats tied to no
+# picture; the codes he took out) and the catalogue before it leaves here (``resolve_words``): a picture it has, a letter
+# that picture was offered, a style named in words that matches exactly one style (the picture's own and its candidates
+# first, the task's, then the whole catalogue: several are never guessed between; a listing that sells two styles names
+# neither), a picture 「第K张」 names only when it is one style, a code only when the admin typed it, a colour the style is
+# sold in under exactly that name (「白」 is never 米白), one code for it in the right shop, a hat added that the order does
+# not have, one removed that it has, a courier this PC has.  The model never gives a code: the codes here are the task's,
+# the admin's own typing, or the catalogue's for a style and colour found here; each carries its listing's short title.
 # Whatever else the sentence asks (an address, a price, a message to her…) comes back as ``unclear`` with a short why.
+# 2026-12-01 (review of c7d7fe9): a picture's hats are replaced (「是」「换成」: ``picture``) or added to (「再加」「还要」:
+# ``picture_add``, verb ``also``); what is cut is counted (``cut``, ``unclear_cut``), never dropped without a word.
 
 WORDS_OP = "task_words"             # (the bot's task_words.WORDS_OP; a test keeps them in step)
 WORDS_TOKENS = 900
 WORDS_CHARS = 300                   # (the bot's task_words.WORDS_CHARS)
-WORDS_MAX = 12                      # changes at most (the bot's CHANGES_MAX)
-WORDS_OPS = ("picture", "colour", "pick", "add", "remove", "courier", "again", "stop", "nothing")
-CANNOT_MAX = 5
+WORDS_MAX = 12                      # changes at most (the bot's CHANGES_MAX); more: ``cut`` says how many
+UNCLEAR_KEPT = 10                   # not-understood items sent back at most; more: ``unclear_cut``
+WORDS_OPS = ("picture", "picture_add", "colour", "pick", "add", "remove", "courier", "again", "stop", "nothing")
+OPS_READ = 40                       # ops of one answer read at most (more: counted in ``ops_cut``)
+CANNOT_MAX = 20                     # cannot items read at most (more: counted in ``cannot_cut``)
 _FILLER = re.compile(r"同一款|同款|一样的|这一款|这款|那一款|那款|的款|款式|款|的帽子|帽子的|的")
 _LETTER_REF = re.compile(r"^(?:候选)?\s*([a-zA-Z])\s*(?:款|那款|那个)?$")
 _PICTURE_REF = re.compile(r"第?\s*(\d{1,2})\s*(?:张|号图|个图)")
@@ -1998,18 +2004,20 @@ WORDS_PROMPT = """你在帮帽子店的运营改一张给达人的寄样单。�
 
 运营说的：「{said}」
 
-这张单现在是这样（图按编号；「候选」是机器人认不准那张图时给的几款，字母是它们的记号）：
+这张单现在是这样（图按编号；「候选」是机器人认不准那张图时给的几款，字母是它们的记号；「运营回过的」是他已经答过、还没重新准备的）：
 {view}
 
 能用的改动（一项一个 JSON 对象，只能用这些）：
-- {{"op": "picture", "no": 图号, "style": "款", "colours": ["颜色"], "codes": []}}：第 N 张图寄这一款的这几个颜色。style 写编码、候选字母、「第K张」（和第 K 张图同一款）或者运营原话里的款名；没说款就写空字符串（就是这张图现在的那一款）。colours 照运营原话写颜色（「白」「咖啡」「米色」）。codes 只放运营原话里一字不差写出来的编码。
+- {{"op": "picture", "no": 图号, "style": "款", "colours": ["颜色"], "codes": []}}：第 N 张图就寄这些，原来的不寄了（运营说「第 N 张是…」「换成…」「改成…」）。
+- {{"op": "picture_add", "no": 图号, "style": "款", "colours": ["颜色"], "codes": []}}：第 N 张图再加这些，原来的照寄（运营说「再加」「还要」「也要」「多寄一顶」）。
 - {{"op": "pick", "no": 图号, "mark": "a"}}：第 N 张图就是候选 a 那一款（运营没说颜色时用这个）
-- {{"op": "add", "style": "款", "colours": ["颜色"], "codes": []}}：再加几顶，不跟哪张图（「再加一顶」；说了是第几张图的就用 picture）
+- {{"op": "add", "style": "款", "colours": ["颜色"], "codes": []}}：再加几顶，不跟哪张图（说了是第几张图的就用 picture_add）
 - {{"op": "remove", "no": 图号}}：这张图的都不寄；{{"op": "remove", "code": "编码"}} 或 {{"op": "remove", "style": "款", "colours": ["颜色"]}}：不寄单里的这一顶
 - {{"op": "courier", "name": "顺丰"}}：改快递
 - {{"op": "again"}}：重新准备一次（比如运营说图都点开了、再认一次）
 - {{"op": "stop"}}：这件事不办了
 
+style 只能写：候选字母（「a」）、「第K张」（和第 K 张图同一款）、空字符串（这张图现在的那一款）、或者运营原话里说的款名（照抄）。上面列出来的编码不要写进 style；只有运营原话里一字不差写了编码，才写那个编码。colours 照运营原话写颜色（「白」「咖啡」「米色」）。codes 只放运营原话里一字不差写出来的编码。
 不属于上面这些的（改地址、改电话、改价格、改件数、给她发消息、建链接、改备注、查物流……）和看不懂的，一项一个写进 cannot：{{"said": "运营原话里的那几个字（照抄，不超过20字）", "why": "为什么这里改不了（不超过12字）"}}。
 同一张图只写一项；几张图是同一款就每张图各写一项。
 
@@ -2027,13 +2035,14 @@ def _int(value) -> Optional[int]:
 
 
 def check_words(obj) -> Optional[dict]:
-    """The model's answer as the code reads it: ``{"ops": [...], "cannot": [...]}``, each op of WORDS_OPS with its
-    fields cut to shape (a 「colour」 op is a picture's colour: ``colours``), anything else left out; None when it is no
-    such object."""
+    """The model's answer as the code reads it: ``{"ops": [...], "cannot": [...], "ops_cut", "cannot_cut"}``, each op of
+    WORDS_OPS with its fields cut to shape (a 「colour」 op is a picture's colour: ``colours``), anything else left out;
+    OPS_READ ops and CANNOT_MAX cannot items read, how many more there were counted (never dropped without a word); None
+    when it is no such object."""
     if not isinstance(obj, dict) or not isinstance(obj.get("ops"), list):
         return None
     ops = []
-    for o in obj["ops"][:40]:
+    for o in obj["ops"][:OPS_READ]:
         if not isinstance(o, dict) or o.get("op") not in WORDS_OPS:
             continue
         colours = o.get("colours")
@@ -2048,42 +2057,54 @@ def check_words(obj) -> Optional[dict]:
                     "name": _s(o.get("name"), 10)})
     cannot = [{"said": _s(c.get("said"), 30), "why": _s(c.get("why"), 24)} for c in obj.get("cannot") or []
               if isinstance(c, dict)] if isinstance(obj.get("cannot"), list) else []
-    return {"ops": ops, "cannot": [c for c in cannot if c["said"] or c["why"]][:CANNOT_MAX]}
+    cannot = [c for c in cannot if c["said"] or c["why"]]
+    return {"ops": ops, "cannot": cannot[:CANNOT_MAX], "ops_cut": max(0, len(obj["ops"]) - OPS_READ),
+            "cannot_cut": max(0, len(cannot) - CANNOT_MAX)}
+
+
+def _hat_of(h) -> Optional[dict]:
+    code = str((h or {}).get("code") or "").upper() if isinstance(h, dict) else ""
+    if not CODE.match(code):
+        return None
+    return {"code": code, "colour": _s(h.get("colour"), 10), "style": _s(h.get("style"), 20) or style_of(code)}
 
 
 def _pictures_of(meta: dict) -> dict:
     """The bot's pictures (``meta.pictures``) by number: ``{no: {"hats": [{"code", "colour", "style"}], "choices":
-    {letter: style}, "style", "why", "dropped"}}``, each one's style its hats' (or the hat it is the same one as)."""
+    {letter: style}, "styles": [its hats' styles, or the one the admin picked], "pick", "why", "dropped", "same",
+    "answered"}}``; ``style`` is its one style ("" for none or several)."""
     out = {}
     for p in meta.get("pictures") or []:
         if not isinstance(p, dict) or _int(p.get("no")) is None:
             continue
-        hats = [{"code": str(h.get("code") or "").upper(), "colour": _s(h.get("colour"), 10),
-                 "style": _s(h.get("style"), 20) or style_of(h.get("code"))}
-                for h in p.get("hats") or [] if isinstance(h, dict) and CODE.match(str(h.get("code") or "").upper())]
+        hats = [h for h in (_hat_of(x) for x in p.get("hats") or []) if h]
         choices = {str(m).lower(): str(s) for m, s in (p.get("choices") or {}).items()
                    if re.fullmatch(r"[a-zA-Z]", str(m)) and isinstance(s, str) and s} \
             if isinstance(p.get("choices"), dict) else {}
-        style = hats[0]["style"] if hats else _s(p.get("style"), 20)
-        out[_int(p["no"])] = {"hats": hats, "choices": choices, "style": style, "why": _s(p.get("why"), 40),
-                              "dropped": p.get("dropped") is True, "same": _s(p.get("same"), 30).upper()}
+        pick = _s(p.get("pick"), 20)
+        styles = list(dict.fromkeys(h["style"] for h in hats)) or ([pick] if pick else []) or \
+            ([_s(p.get("style"), 20)] if _s(p.get("style"), 20) else [])
+        out[_int(p["no"])] = {"hats": hats, "choices": choices, "styles": styles,
+                              "style": styles[0] if len(styles) == 1 else "", "pick": pick,
+                              "why": _s(p.get("why"), 40), "dropped": p.get("dropped") is True,
+                              "same": _s(p.get("same"), 30).upper(), "answered": p.get("answered") is True}
     return out
 
 
 def _extra_of(meta: dict) -> list:
-    return [{"code": str(h.get("code") or "").upper(), "colour": _s(h.get("colour"), 10),
-             "style": _s(h.get("style"), 20) or style_of(h.get("code"))}
-            for h in meta.get("extra") or [] if isinstance(h, dict) and CODE.match(str(h.get("code") or "").upper())]
+    return [{**h, "answered": x.get("answered") is True} for x in meta.get("extra") or []
+            for h in [_hat_of(x)] if h]
 
 
 def _style_titles(cat: "Catalog", meta: dict) -> dict:
-    """{style: {titles}}: every listing title of each style the catalogue sells, and the titles the bot knows."""
+    """{style: {titles}}: every listing title of each style the catalogue sells (a listing that sells several styles, a
+    merged link, names none of them), and the titles the bot knows."""
     out: dict = {}
     for (_shop, _id), it in cat.items.items():
-        for s in it.get("skus") or []:
-            st = style_of(s.get("code")) if isinstance(s, dict) else ""
-            if st and it.get("title"):
-                out.setdefault(st, set()).add(str(it["title"]))
+        styles = {style_of(s.get("code")) for s in it.get("skus") or [] if isinstance(s, dict)}
+        styles.discard("")
+        if len(styles) == 1 and it.get("title"):
+            out.setdefault(styles.pop(), set()).add(str(it["title"]))
     for st, title in (meta.get("titles") or {}).items() if isinstance(meta.get("titles"), dict) else ():
         if isinstance(title, str) and title.strip():
             out.setdefault(str(st), set()).add(title)
@@ -2096,46 +2117,71 @@ def _short_title(style: str, titles: dict) -> str:
 
 
 def words_view(meta: dict, cat: "Catalog") -> str:
-    """The task as the prompt shows it: each picture by its number (what it sends now, its candidates by letter, or that
-    the order has nothing of it), the hats tied to no picture, the courier.  Codes and titles only: nothing of hers."""
+    """The task as the prompt shows it, as it will be once the admin's answers given so far are prepared: each picture by
+    its number (what it sends, the style he picked, its candidates by letter, that it is the same hat as another, that
+    the order has nothing of it; 「运营回过的」 where he answered), the hats tied to no picture, the codes he took out,
+    the courier.  Codes and titles only: nothing of hers."""
     titles = _style_titles(cat, meta)
     rows = []
     for no, p in sorted(_pictures_of(meta).items()):
+        said = "（运营回过的）" if p["answered"] else ""
         if p["dropped"]:
             rows.append(f"- 第 {no} 张图：运营说过这张不寄")
             continue
         if p["hats"]:
-            rows.append(f"- 第 {no} 张图：现在寄 " + "、".join(f"{h['code']} {h['colour']}".strip() for h in p["hats"])
-                        + f"（款 {p['style']}「{_short_title(p['style'], titles)}」）")
+            rows.append(f"- 第 {no} 张图：现在寄 " + "、".join(
+                f"{h['code']} {h['colour']}".strip() + f"（款 {h['style']}「{_short_title(h['style'], titles)}」）"
+                for h in p["hats"]) + said)
+        elif p["pick"]:
+            rows.append(f"- 第 {no} 张图：寄 {p['pick']}「{_short_title(p['pick'], titles)}」那款，颜色还没定" + said)
         elif p["same"]:
             rows.append(f"- 第 {no} 张图：和单里的 {p['same']} 是同一顶，没有单独寄")
-        if p["choices"]:
-            rows.append(f"- 第 {no} 张图：" + ("" if p["hats"] else "认不准，") + "候选 " + "，".join(
+        if p["choices"] and not p["hats"] and not p["pick"]:
+            rows.append(f"- 第 {no} 张图：认不准，候选 " + "，".join(
                 f"{m} = {s}「{_short_title(s, titles)}」" for m, s in sorted(p["choices"].items())))
-        elif not p["hats"] and not p["same"]:
+        elif p["choices"]:
+            rows.append(f"- 第 {no} 张图的候选：" + "，".join(
+                f"{m} = {s}「{_short_title(s, titles)}」" for m, s in sorted(p["choices"].items())))
+        elif not p["hats"] and not p["pick"] and not p["same"]:
             rows.append(f"- 第 {no} 张图：单里没有它" + (f"（{p['why']}）" if p["why"] else ""))
     extra = _extra_of(meta)
     if extra:
-        rows.append("- 不跟图的：" + "、".join(f"{h['code']} {h['colour']}".strip() for h in extra))
+        rows.append("- 不跟图的：" + "、".join(f"{h['code']} {h['colour']}".strip() + ("（运营回过的）" if h["answered"]
+                                                                                      else "") for h in extra))
+    removed = [str(c).upper() for c in meta.get("removed") or [] if CODE.match(str(c).upper())]
+    if removed:
+        rows.append("- 运营去掉过的：" + "、".join(removed))
     if meta.get("courier"):
-        rows.append(f"- 快递：{courier_word(str(meta['courier']).upper())}")
+        rows.append(f"- 快递：{courier_word(str(meta['courier']).upper())}" + ("（运营回过的）" if meta.get("courier_answered")
+                                                                              else ""))
     return "\n".join(rows) or "- （还没有图，也还没有帽子）"
 
 
-def _style_for(phrase: str, no: Optional[int], pics: dict, meta: dict, cat: "Catalog", titles: dict) -> tuple:
+def _one_style(no: int, p: dict) -> tuple:
+    """``(style, why)`` of picture ``no`` as a reference (its own style, 「第K张」): its one style, or why none (none yet,
+    several: named)."""
+    if len(p["styles"]) > 1:
+        return "", f"第 {no} 张图有 {len(p['styles'])} 款（{'、'.join(p['styles'][:3])}）：说是哪一款"
+    if not p["styles"]:
+        return "", f"第 {no} 张图还没定是哪一款"
+    return p["styles"][0], ""
+
+
+def _style_for(phrase: str, no: Optional[int], pics: dict, meta: dict, cat: "Catalog", titles: dict,
+               typed_styles: set = frozenset()) -> tuple:
     """The style a phrase of the model's names, for picture ``no`` (None: an added hat): ``(style, note, why)``, ``why``
-    saying why none (never a guess).  Empty: the picture's own style (an added hat: the order's one style); a letter: that
-    picture's candidate; 「第K张」: picture K's style; a code: its style when the shop sells it or the task has it; words:
-    the styles whose listing titles hold them, the picture's own and its candidates first, then the task's, then the
-    catalogue's (several at a level: not guessed), else the one title the catalogue's bigrams find."""
+    saying why none (never a guess).  Empty: the picture's own one style (an added hat: the order's one style); a letter:
+    that picture's candidate; 「第K张」: picture K's one style; a code: only one the admin typed (``typed_styles``) that
+    the shop sells or the task has; words: the styles whose listing titles hold them, the picture's own and its
+    candidates first, then the task's, then the catalogue's (several at a level: not guessed), else the one title the
+    catalogue's bigrams find."""
     phrase = " ".join(str(phrase or "").split())
-    task_styles = [s for p in pics.values() for s in [p["style"], *p["choices"].values()] if s]
+    task_styles = [s for p in pics.values() for s in [*p["styles"], *p["choices"].values()] if s]
     task_styles += [h["style"] for h in _extra_of(meta) if h["style"]]
     if not phrase:
         if no is not None:
-            if pics[no]["style"]:
-                return pics[no]["style"], "", ""
-            return "", "", f"第 {no} 张图还没定是哪一款：说款名或者候选字母"
+            style, why = _one_style(no, pics[no])
+            return (style, "", "") if style else ("", "", why + ("：说款名或者候选字母" if "说" not in why else ""))
         order = list(dict.fromkeys(h["style"] for p in pics.values() for h in p["hats"]))
         order += [h["style"] for h in _extra_of(meta) if h["style"] not in order]
         return (order[0], "", "") if len(order) == 1 else ("", "", "没说加哪一款")
@@ -2150,19 +2196,20 @@ def _style_for(phrase: str, no: Optional[int], pics: dict, meta: dict, cat: "Cat
         k = int(ref.group(1))
         if k not in pics:
             return "", "", f"没有第 {k} 张图"
-        if not pics[k]["style"]:
-            return "", "", f"第 {k} 张图还没定是哪一款"
-        return pics[k]["style"], f"第 {k} 张图那款", ""
+        style, why = _one_style(k, pics[k])
+        return (style, f"第 {k} 张图那款", "") if style else ("", "", why)
     code = _CODE_REF.search(unicodedata.normalize("NFKC", phrase).upper())
     if code:
         style = code.group(0)                        # (A7 and its digits: the style of any of its codes)
+        if style not in typed_styles:
+            return "", "", f"「{phrase}」不是你写的编码：说款名或者候选字母"
         if cat.sells(style) or style in task_styles:
             return style, "", ""
         return "", "", f"店里没有 {code.group(0)} 这一款"
     words = _norm(_FILLER.sub("", phrase)).replace("ace7cn", "") or _norm(phrase)
     if len(words) < 2:
         return "", "", f"「{phrase}」是哪一款没看懂"
-    own = [s for s in ([pics[no]["style"], *pics[no]["choices"].values()] if no is not None else []) if s]
+    own = [s for s in ([*pics[no]["styles"], *pics[no]["choices"].values()] if no is not None else []) if s]
     every = sorted({style_of(c) for c in cat.by_code} - {""})
     for level in (own, task_styles, every):
         hits = list(dict.fromkeys(s for s in level if any(words in _norm(t) for t in titles.get(s) or ())))
@@ -2178,10 +2225,19 @@ def _style_for(phrase: str, no: Optional[int], pics: dict, meta: dict, cat: "Cat
     return "", "", f"店里找不到「{phrase}」这一款：写编码或者候选字母"
 
 
-def _codes_for(style: str, op: dict, typed: set, order: dict, cat: "Catalog", shop: Optional[str]) -> tuple:
+def words_colour(options: dict, word: str) -> Optional[str]:
+    """The colour name of ``options`` (``{name: codes}``) the admin's word names: exactly that name, 「色」 or not, and
+    only one (2026-12-01, review of c7d7fe9: 「白」 is never 米白, 「棕」 never 咖啡); None otherwise."""
+    w = _norm(word).replace("色", "")
+    hits = [c for c in options if w and _norm(c).replace("色", "") == w]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _codes_for(style: str, op: dict, typed: set, order: dict, cat: "Catalog", shop: Optional[str],
+               titles: dict) -> tuple:
     """The hats an op names in ``style``: the codes the admin typed himself (each a real SKU of the shop, or one the order
-    has) and one code a colour word (``Catalog.colour_by_word``: the style must sell it in the shop, one code for it).
-    ``([{"code", "colour"}], why)``."""
+    has) and one code a colour word names (``words_colour``: the style sells exactly that colour in the shop, one code for
+    it).  ``([{"code", "colour", "title"}], why)``."""
     out = []
     for code in op["codes"]:
         if code not in typed:
@@ -2196,9 +2252,9 @@ def _codes_for(style: str, op: dict, typed: set, order: dict, cat: "Catalog", sh
         options = cat.style_colours(style, shop) if style else {}
         if not options:
             return [], f"店里没在卖 {style}" if style else "没说是哪一款"
-        name = cat.colour_by_word(style, word, shop)
+        name = words_colour(options, word)
         if name is None:
-            return [], f"{style} 没有「{word}」这个颜色（有：{'、'.join(list(options)[:6])}）"
+            return [], f"{style} 没有叫「{word}」的颜色（有：{'、'.join(list(options)[:6])}）"
         codes = options[name]
         if len(codes) != 1:
             return [], f"{name}有 {len(codes)} 个编码（尺码不一样）：写编码"
@@ -2207,25 +2263,32 @@ def _codes_for(style: str, op: dict, typed: set, order: dict, cat: "Catalog", sh
     for h in out:
         if h["code"] not in seen:
             seen.add(h["code"])
-            kept.append(h)
+            kept.append({**h, "title": _short_title(style_of(h["code"]), titles)})
     return kept, ""
 
 
 def resolve_words(ops: list, meta: dict, cat: "Catalog", couriers=(), said: str = "") -> tuple:
     """The model's ops checked and turned into the bot's changes (src/prm/task_words.py ``VERBS``): ``(changes,
-    unclear)``.  Each change carries codes the task has, the admin typed, or this code found in the catalogue (never the
-    model's); an op that fails a check is one ``unclear`` with its why."""
+    unclear)``, every change there is (``understand`` cuts them to WORDS_MAX and counts the rest).  Each change carries
+    codes the task has, the admin typed, or this code found in the catalogue (never the model's), each with its listing's
+    short title; an op that fails a check is one ``unclear`` with its why."""
     pics = _pictures_of(meta)
     titles = _style_titles(cat, meta)
     shop = SHOP_OF.get(str(meta.get("platform") or "").upper())
     order = {h["code"]: h["colour"] for p in pics.values() for h in p["hats"]}
     order.update({h["code"]: h["colour"] for h in _extra_of(meta)})
-    typed = {c.upper() for c in _TYPED_CODE.findall(unicodedata.normalize("NFKC", str(said or "")).upper())}
+    removed = {str(c).upper() for c in meta.get("removed") or []}
+    text = unicodedata.normalize("NFKC", str(said or "")).upper()
+    typed = {c.upper() for c in _TYPED_CODE.findall(text)}
+    typed_styles = set(_CODE_REF.findall(text))
     allowed = [str(c).upper() for c in couriers or []]
     changes, unclear, added = [], [], set()
 
     def no_good(why: str) -> None:
         unclear.append({"said": "", "why": why[:60]})
+
+    def titled(hats: list) -> list:
+        return [{**h, "title": h.get("title") or _short_title(style_of(h["code"]), titles)} for h in hats]
 
     for op in ops:
         kind, no = op["op"], op["no"]
@@ -2245,8 +2308,8 @@ def resolve_words(ops: list, meta: dict, cat: "Catalog", couriers=(), said: str 
             else:
                 changes.append({"verb": "courier", "courier": code})
             continue
-        if kind in ("picture", "colour", "pick") or (kind == "remove" and no is not None and not op["code"]
-                                                       and not op["colours"]):
+        if kind in ("picture", "picture_add", "colour", "pick") or (kind == "remove" and no is not None
+                                                                     and not op["code"] and not op["colours"]):
             if no is None or no not in pics:
                 no_good(f"没有第 {no} 张图" if no is not None else "没说第几张图")
                 continue
@@ -2264,42 +2327,50 @@ def resolve_words(ops: list, meta: dict, cat: "Catalog", couriers=(), said: str 
             if op["code"]:
                 code = op["code"]
                 if code not in order:
-                    no_good(f"单里没有 {code}")
+                    no_good(f"{code} 已经去掉了" if code in removed else f"单里没有 {code}")
                     continue
-                changes.append({"verb": "remove", "codes": [{"code": code, "colour": order[code]}]})
+                changes.append({"verb": "remove", "codes": titled([{"code": code, "colour": order[code]}])})
                 continue
-            style, _, why = _style_for(op["style"], None, pics, meta, cat, titles) if op["style"] else ("", "", "")
+            style, _, why = (_style_for(op["style"], None, pics, meta, cat, titles, typed_styles) if op["style"]
+                             else ("", "", ""))
             if why:
                 no_good(why)
                 continue
             hats = []
             for word in op["colours"]:
                 w = _norm(word).replace("色", "")
-                hit = [c for c, colour in order.items() if w and w in _norm(colour)
+                hit = [c for c, colour in order.items() if w and _norm(colour).replace("色", "") == w
                        and (not style or style_of(c) == style)]
                 if len(hit) != 1:
-                    no_good(f"单里有 {len(hit)} 顶「{word}」的：写编码" if hit else f"单里没有「{word}」的帽子")
+                    there = "、".join(sorted({colour for colour in order.values() if colour}))[:40]
+                    no_good(f"单里有 {len(hit)} 顶「{word}」的：写编码" if hit else
+                            f"单里没有叫「{word}」的帽子" + (f"（有：{there}）" if there else ""))
                     hats = []
                     break
                 hats.append({"code": hit[0], "colour": order[hit[0]]})
             if hats:
-                changes.append({"verb": "remove", "codes": hats})
+                changes.append({"verb": "remove", "codes": titled(hats)})
             elif not op["colours"]:
                 no_good("没说去掉哪一顶")
             continue
-        # a picture's hats ("picture", "colour") or hats added ("add"); codes and no style: the codes' own style
+        # a picture's hats ("picture", "colour": replaced; "picture_add": added to) or hats added ("add"); codes and no
+        # style: the codes' own style
         if not op["style"] and op["codes"] and CODE.match(op["codes"][0]):
             style, note, why = style_of(op["codes"][0]), "", ""
         else:
-            style, note, why = _style_for(op["style"], no if kind != "add" else None, pics, meta, cat, titles)
+            style, note, why = _style_for(op["style"], no if kind != "add" else None, pics, meta, cat, titles,
+                                          typed_styles)
         if why:
             no_good(why)
             continue
-        hats, why = _codes_for(style, op, typed, order, cat, shop)
+        hats, why = _codes_for(style, op, typed, order, cat, shop, titles)
         if why:
             no_good(why)
             continue
-        if kind == "add":
+        if kind in ("add", "picture_add"):
+            if kind == "picture_add" and pics[no]["pick"] and not pics[no]["hats"]:
+                no_good(f"第 {no} 张图刚挑了款、颜色还没定：等准备好了再加")
+                continue
             fresh = [h for h in hats if h["code"] not in order and h["code"] not in added]
             for h in hats:
                 if h not in fresh:
@@ -2308,8 +2379,10 @@ def resolve_words(ops: list, meta: dict, cat: "Catalog", couriers=(), said: str 
                 no_good("没说加哪个颜色")
             if fresh:
                 added.update(h["code"] for h in fresh)
-                changes.append({"verb": "add", "codes": fresh, **({"note": note} if note else {}),
-                                **({"title": _short_title(style, titles)} if not note else {})})
+                if kind == "add":
+                    changes.append({"verb": "add", "codes": fresh, **({"note": note} if note else {})})
+                else:
+                    changes.append({"verb": "also", "no": no, "codes": fresh})
             continue
         if not hats:
             mark = next((m for m, s in pics[no]["choices"].items() if s == style), "")
@@ -2322,24 +2395,28 @@ def resolve_words(ops: list, meta: dict, cat: "Catalog", couriers=(), said: str 
             no_good(f"第 {no} 张图本来就是这样")
             continue
         changes.append({"verb": "code", "no": no, "codes": hats,
-                        **({"title": _short_title(style, titles)} if style != pics[no]["style"] else {}),
-                        **({"note": note} if note and style != pics[no]["style"] else {})})
-    return changes[:WORDS_MAX], unclear
+                        **({"note": note} if note and style not in pics[no]["styles"] else {})})
+    return changes, unclear
 
 
 def understand(asker: dict, meta: dict, cat: "Catalog", couriers=()) -> dict:
     """The admin's words (``meta.said``) translated once (WORDS_PROMPT over ``words_view``), checked
-    (``resolve_words``): ``{"ok", "changes", "unclear", "why"}``.  The model's 「cannot」 are unclear too, their quoted
-    words kept only when they are the admin's own.  Unreadable, a timeout, an HTTP error: ``ok`` False, nothing
-    (never a guessed change)."""
+    (``resolve_words``): ``{"ok", "changes", "unclear", "cut", "unclear_cut", "why"}``: WORDS_MAX changes at most and
+    how many more (``cut``), UNCLEAR_KEPT not-understood items and how many more (``unclear_cut``): nothing goes without
+    a word.  The model's 「cannot」 come first, their quoted words kept only when they are the admin's own.  Unreadable, a
+    timeout, an HTTP error: ``ok`` False, nothing (never a guessed change)."""
     said = " ".join(str(meta.get("said") or "").split())[:WORDS_CHARS]
     if not said:
-        return {"ok": True, "changes": [], "unclear": [], "why": "没有话"}
+        return {"ok": True, "changes": [], "unclear": [], "cut": 0, "unclear_cut": 0, "why": "没有话"}
     value, why = judged(asker, WORDS_PROMPT.format(said=said, view=words_view(meta, cat)), check_words, WORDS_TOKENS)
     if value is None:
-        return {"ok": False, "changes": [], "unclear": [], "why": why}
+        return {"ok": False, "changes": [], "unclear": [], "cut": 0, "unclear_cut": 0, "why": why}
     changes, unclear = resolve_words(value["ops"], meta, cat, couriers, said)
+    cannot = []
     for c in value["cannot"]:
         quoted = c["said"] if c["said"] and _flat(c["said"]) and _flat(c["said"]) in _flat(said) else ""
-        unclear.append({"said": quoted, "why": c["why"] or "这里改不了"})
-    return {"ok": True, "changes": changes, "unclear": unclear[:8], "why": ""}
+        cannot.append({"said": quoted, "why": c["why"] or "这里改不了"})
+    unclear = cannot + unclear
+    return {"ok": True, "changes": changes[:WORDS_MAX], "unclear": unclear[:UNCLEAR_KEPT],
+            "cut": max(0, len(changes) - WORDS_MAX) + value["ops_cut"],
+            "unclear_cut": max(0, len(unclear) - UNCLEAR_KEPT) + value["cannot_cut"], "why": ""}
