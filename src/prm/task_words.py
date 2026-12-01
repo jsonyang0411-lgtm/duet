@@ -150,6 +150,8 @@ PIC_NEW = "第 {no} 张图：寄 {hats}"
 PIC_SWAP = "第 {no} 张图：换成 {hats}（原来的 {was} 不寄了）"
 PIC_SWAP_KEEP = "第 {no} 张图：寄 {hats}（原来的 {was} 照寄）"
 PIC_ADD = "第 {no} 张图：加 {hats}（原来的 {was} 照寄）"
+# (a hat of the order still held for a look that 「加」 / 「寄」 keeps: confirming makes it one he gave, checked by him)
+WAS_HELD = "（原来那顶还没对过图：确认就算你看过了）"
 PIC_MARK = "第 {no} 张图：候选 {mark}，{style}{title}（颜色照规矩定）"
 PIC_DROP = "第 {no} 张图的都不寄了"
 WAS_PICK = "你挑的 {style} 那款"
@@ -593,7 +595,10 @@ class TaskWords:
             pictures.append(entry)
             now[str(no)] = {"codes": [h["code"] for h in entry["hats"]], "colours": {h["code"]: h["colour"] for h in
                                                                                       entry["hats"]},
-                            "pick": entry.get("pick", "")}
+                            "pick": entry.get("pick", ""),
+                            # (its hats of the order still held for a look: kept by 「加」 they become his, ``WAS_HELD``)
+                            "held": [] if entry.get("answered") else sorted(
+                                str(i["code"]).upper() for i in items if i.get("no") == no and i.get("held"))}
         in_pictures = {h["code"] for p in pictures for h in p["hats"]}
         extra = [hat(str(i["code"]).upper(), str(i.get("style") or "")) for i in items if i.get("no") not in nos
                  and str(i["code"]).upper() not in in_pictures]
@@ -1090,7 +1095,8 @@ def _was_text(was: dict, keep: Optional[set] = None) -> str:
 
 def change_line(change: dict, was: Optional[dict] = None) -> str:
     """One numbered line of an understanding, in plain words with the codes and their short titles; a picture's line
-    says what becomes of what it sends now (``was``: ``{"codes", "colours", "pick"}``): 寄 (it sends nothing yet), 换成
+    says what becomes of what it sends now (``was``: ``{"codes", "colours", "pick", "held"}``; a hat kept that was still
+    held for a look is said so, ``WAS_HELD``: the fixed answer it becomes makes it his own): 寄 (it sends nothing yet), 换成
     (「原来的 … 不寄了」), 加 (「原来的 … 照寄」); an added hat where it comes from (``note``)."""
     was = was or {}
     verb = change["verb"]
@@ -1099,16 +1105,18 @@ def change_line(change: dict, was: Optional[dict] = None) -> str:
     if verb in ("code", "also"):
         no, new = change["no"], {h["code"] for h in hats}
         old = set(was.get("codes") or [])
+        held = WAS_HELD if set(was.get("held") or []) & old else ""
         if verb == "also":
             if old or was.get("pick"):
-                return PIC_ADD.format(no=no, hats=_hats_text(hats), was=_was_text(was)) + note
+                return PIC_ADD.format(no=no, hats=_hats_text(hats), was=_was_text(was)) + held + note
             return PIC_NEW.format(no=no, hats=_hats_text(hats)) + note
         if not old and not was.get("pick"):
             return PIC_NEW.format(no=no, hats=_hats_text(hats)) + note
         gone = old - new
         if gone or was.get("pick") and not old:
             return PIC_SWAP.format(no=no, hats=_hats_text(hats), was=_was_text(was, gone if old else None)) + note
-        return PIC_SWAP_KEEP.format(no=no, hats=_hats_text(hats), was=_was_text(was)) + note
+        return PIC_SWAP_KEEP.format(no=no, hats=_hats_text(hats), was=_was_text(was)) + (
+            WAS_HELD if set(was.get("held") or []) & old & new else "") + note
     if verb == "mark":
         line = PIC_MARK.format(no=change["no"], mark=change["mark"], style=change.get("style") or "",
                                title=f"「{change['title']}」" if change.get("title") else "")

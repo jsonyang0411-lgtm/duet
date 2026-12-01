@@ -1048,3 +1048,19 @@ def test_the_help_names_it_once_when_on(clock, tmp_path):
         assert b.prm.tasks.help_line == ts.HELP_LINE + tw.HELP_LINE
     finally:
         stop(b)
+
+
+def test_a_kept_hat_still_held_for_a_look_is_said_so_in_the_line():
+    """Merge of 2026-12-01: 「第 7 张再加个米色」 becomes the fixed answer 「任务 T 7 原来的 新的」, which makes the hat the
+    picture had one the admin gave (checked by him).  When that hat was still held for a look, the line he confirms
+    says so; one not held, or a swap that drops it, says nothing of it."""
+    add = {"verb": "also", "no": 7, "codes": [{"code": "A7269902007D-F", "colour": "米色", "title": "测试水桶帽"}]}
+    was = {"codes": ["A7269902007C-F"], "colours": {"A7269902007C-F": "黑色"}, "pick": "", "held": ["A7269902007C-F"]}
+    line = tw.change_line(add, was)
+    assert line.startswith("第 7 张图：加 A7269902007D-F 米色") and "照寄" in line and line.endswith(tw.WAS_HELD)
+    assert tw.WAS_HELD not in tw.change_line(add, {**was, "held": []})
+    swap = {"verb": "code", "no": 7, "codes": add["codes"]}
+    assert tw.WAS_HELD not in tw.change_line(swap, was) and "不寄了" in tw.change_line(swap, was)
+    keep = {"verb": "code", "no": 7, "codes": [{"code": "A7269902007C-F", "colour": "黑色", "title": "测试水桶帽"},
+                                                *add["codes"]]}
+    assert tw.change_line(keep, was).endswith(tw.WAS_HELD)
