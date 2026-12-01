@@ -165,7 +165,7 @@ from .boss_groups import ALL_HOOK_HELD, CHANNEL as GROUP_CHANNEL, REACH_LAST_SPO
 from .store import (APPROVED, BUYIN_TOOL, COPILOT, DROPPED, EXECUTING, FAILED, MESSAGE_TOOL, NO_REPLY, PENDING, SENDING,
                     SENT, SUPERSEDED, PrmStore, name_waiting)
 from .store import NOTHING_SENT
-from .tasks import HELD_REASON as TASK_HELD_REASON, reply_line
+from .tasks import HELD_REASON as TASK_HELD_REASON, order_codes, reply_line
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +238,11 @@ PREVIEW_WAIT_TEXT = "重新预览等了 10 分钟还没结果（Mac 可能不在
 # ... a platform draft being previewed again: nothing runs from the notice told before; the new preview is told in a
 # fresh one (``WechatReview._shown``)
 PREVIEWING_STOP = "正在重新预览，微信里先不能执行：好了再发一条通知，看那一条再回；不要的话回 2"
+# A 「做事」 order's compact notice lets 「执行」 run only when it names every hat of the order its preview makes
+# (2026-12-01, ``_task_notice``): else its last line is one of these
+HATS_CUT = "帽子没列全：到控制台看了再「批准并执行」；不要的话回 2"
+ORDER_DIFFERS = "通知里的帽子和要建的单对不上：到控制台看了再「批准并执行」；不要的话回 2"
+ORDER_UNKNOWN = "要建的单核对不了（预览里没有聚水潭的商品明细）：到控制台看了再「批准并执行」；不要的话回 2"
 PHOTO_QUOTE = "要确认对过图：请引用那条列着「第 1 顶 …」的草稿通知回「对过图 1」（不引用不算）"
 PHOTO_QUOTED_ELSEWHERE = "你引用的不是草稿通知：要确认对过图，请引用那条列着「第 1 顶 …」的草稿通知回「对过图 1」"
 PHOTO_HOW = "对上了就引用这条通知回「对过图 1」这样（几顶就写「对过图 1 2」），后面别带「…」「.」「？」"
@@ -1351,6 +1356,11 @@ class WechatReview:
         if status == SENT:
             return f"#{number} 已执行：{self._done(row, execution)}，回复已发出"
         state = self._state(execution, outcome)
+        if state == "verified" and self._says_nothing(self._store.packet(number) or {}):
+            # (a sample order made with its reply emptied whose job was cancelled on the way: nothing was to go to her,
+            # 2026-12-01)
+            return f"#{number} 已执行：{self._done(row, execution)}；回复是空的，本来就什么都不发给她（执行任务中途被取消了，" \
+                   "请到聚水潭核对一下这张单）"
         if state == "verified":                          # (the console's words without their own head and tail)
             why = error.removeprefix(VERIFIED_SEND_HEAD).removesuffix(VERIFIED_SEND_TAIL) or "发送出错"
             why = self._hide(row, why)
@@ -1378,6 +1388,9 @@ class WechatReview:
             what = self._done(row, execution)
         else:
             what = f"{platforms.label(row.get('tool'))}：{platforms.outcome_text(result)}（{result}）"
+        if self._says_nothing(self._store.packet(number) or {}):
+            # (a sample order whose reply was empty: nothing was to go to her, 2026-12-01)
+            return f"#{number} 平台的结果晚到了：{what}；回复是空的，本来就什么都不发给她"
         return f"#{number} 平台的结果晚到了：{what}；回复没有自动发，需要的话请在微信里手动回 {name}"
 
     def notification_text(self, packet: dict) -> str:
@@ -1575,8 +1588,10 @@ class WechatReview:
         """``_notice`` of a sample order the 「做事」 stage prepared (PRM_TASKS on: ``meta.task`` with ``head`` and
         ``lines``; 2026-11-28, the user: 「一下子发这么大一段文字过来，我看的特别不方便」: a 9-hat order's notice ran to
         45 lines, was cut, and 「执行」 was refused for it).  A few short lines, never cut, and listing the order whole as
-        far as WeChat goes: its stamp lets 「执行」 run (``preview_stamp``, as a whole notice's), everything else (the
-        preview's lines, who asked, the receiver) is the console's.  「#N 草稿 · <head>」 first (a quote and the bare
+        far as WeChat goes: its stamp lets 「执行」 run (``preview_stamp``, as a whole notice's) only while it names every
+        hat of the order its preview makes (2026-12-01: ``order_codes`` against ``meta.task.hats``, no hat left over or
+        dropped for room; else HATS_CUT / ORDER_DIFFERS / ORDER_UNKNOWN), everything else (the preview's lines, who
+        asked, the receiver) is the console's.  「#N 草稿 · <head>」 first (a quote and the bare
         1 / 2 know it by that, ``_HEAD``; a fresh notice's number right after 草稿, ``_AGAIN``), what changed (a fresh
         notice) or which draft it replaced, the task's lines (``Tasks._ready_lines``: the hats by style, the colour line,
         how her account was found, 「这是加寄」), the held hats it numbers for 「对过图 1」 with their sheet rows
@@ -1598,6 +1613,10 @@ class WechatReview:
         elif task.get("replaced"):
             lines.append(f"上一条 #{task['replaced']} 作废了（重新准备过）")
         facts = [str(x).strip() for x in task.get("lines") or [] if str(x or "").strip()]
+        # (2026-12-01: how many of the lines are the hats', for 「执行」 runs from here only while every hat is named)
+        hat_count = task.get("hat_lines")
+        hat_count = (hat_count if isinstance(hat_count, int) and not isinstance(hat_count, bool)
+                     and 0 <= hat_count <= len(facts) else None)
         reason, reason_cut = "", False
         if packet.get("needs_attention") and packet.get("reason"):
             reason = " ".join(self._reason(packet, ids, addresses).split())
@@ -1606,7 +1625,7 @@ class WechatReview:
                      if reason and str(packet.get("reason") or "").strip() != TASK_HELD_REASON else "")
         text = str(packet.get("text") or "")
         count = self._parts(text) if self._parts is not None and text.strip() else 1
-        said = reply_line(text)
+        said = reply_line(text, len(packet.get("attachments") or []))
         if count > 1:
             said = said.replace("建好以后发给她", f"建好以后分 {count} 条发给她", 1)
         legend = pii.legend(text, pii.display(self._store.token_rows(packet["party_id"])))
@@ -1614,7 +1633,10 @@ class WechatReview:
                    if legend else "")
         where = ""
         if group:
-            where = (f"发在群「{meta.get('group_name') or '群'}」里，不是她的私聊"
+            # (a group's name as the rest of this chat shows names: a phone in it masked, 2026-12-01)
+            shown_name = self.shown(meta.get("group_name") or "群", self._store.party(packet["party_id"]),
+                                    packet.get("deal_id"))
+            where = (f"发在群「{shown_name}」里，不是她的私聊"
                      + ("（她那边最近在这个群里说话）" if meta.get("reach") == REACH_LAST_SPOKE else ""))
         unnamed = self._unnamed_line(packet) if group else ""
         files = [str(a.get("name") or "文件") for a in packet.get("attachments") or []]
@@ -1657,26 +1679,32 @@ class WechatReview:
             problem = _cut(self._masked("", problem, ids, addresses)[1], 60) if problem else ""
             stop = ("预览没通过" + (f"（{problem}）" if problem else "")
                     + "，微信里不能执行：请到控制台处理（「重新预览」）；不要的话回 2")
-        stamp = preview_stamp(preview) if runnable and not photo and not reason_cut else ""
+        # (2026-12-01, review of f93a683: the hats it names are the order the preview makes, every one of them, or
+        # 「执行」 is the console's: ``order_codes``, ``meta.task.hats`` / ``hat_lines`` / ``left``)
+        order = order_codes(preview)
+        listed = task.get("hats") if isinstance(task.get("hats"), list) else None
+        check = (ORDER_UNKNOWN if order is None or listed is None or hat_count is None else
+                 ORDER_DIFFERS if {str(c).upper() for c in listed} != set(order) else "")
+        runs = runnable and not photo and not reason_cut
         made = "建单并审核" if "audit" in ((preview.get("run") or {}).get("steps") or []) else "建单"
-        if stamp and not missing:
-            end = (f"引用这条回「执行」{made}（群里的一定要引用）｜2 不发" if group
-                   else f"回「执行 {number}」{made}（或者引用这条回「执行」）｜2 不发")
-        elif stamp:
-            end = f"{PICTURES_MISSING}；不要的话回 2"
-        else:
-            end = stop
+        go = (f"引用这条回「执行」{made}（群里的一定要引用）｜2 不发" if group
+              else f"回「执行 {number}」{made}（或者引用这条回「执行」）｜2 不发")
         rest = [held, attention, said, numbers, where, unnamed, attached, seen]
 
-        def written(shown: list) -> str:
+        def written(shown: list) -> tuple:
+            cut = int(task.get("left") or 0) > 0 or (hat_count is not None and len(shown) < hat_count)
+            listing = (HATS_CUT if cut else check) if runs else ""
+            stamped = preview_stamp(preview) if runs and not listing else ""
+            end = (go if stamped and not missing else f"{PICTURES_MISSING}；不要的话回 2" if stamped
+                   else listing or stop)
             points = [*shown, "其余的见控制台" if len(shown) < len(facts) else "", *rest]
-            return "\n".join([*lines, *(f"· {p}" for p in points if p), end])
+            return "\n".join([*lines, *(f"· {p}" for p in points if p), end]), stamped
 
         kept = list(facts)
-        notice = written(kept)
+        notice, stamp = written(kept)
         while len(notice) > NOTICE_CHARS and len(kept) > 1:
-            kept = kept[:-1]                               # (never cut by the send limit: the rest is the console's)
-            notice = written(kept)
+            kept = kept[:-1]                               # (never cut by the send limit: the rest is the console's;
+            notice, stamp = written(kept)                  # a hat line gone takes 「执行」 with it, HATS_CUT)
         if len(notice) > NOTICE_CHARS:
             # (a reply too long to show whole: nothing of it runs from here, no hat is numbered)
             stamp, hats = "", []
@@ -2849,7 +2877,7 @@ class WechatReview:
         as before."""
         if text is None:
             text = packet.get("final_text") if packet.get("final_text") is not None else packet.get("text")
-        return packet.get("tool") == SAMPLE_TOOL and not str(text or "").strip() and not packet.get("attachments")
+        return packet.get("tool") == SAMPLE_TOOL and platforms.blank_reply(text) and not packet.get("attachments")
 
     @staticmethod
     def _group(packet: dict) -> bool:

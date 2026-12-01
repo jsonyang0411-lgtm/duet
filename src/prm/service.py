@@ -1051,6 +1051,14 @@ HUOPAN = "huopan"
 # notice of one the Mac did not make (``handcards``).
 HANDCARDS = "handcards"
 SAMPLE_TOOL = "jst.sample_order"
+# A sample order approved with its reply emptied (2026-11-28): made, she is told nothing.  What its red results say
+# (2026-12-01): verified while its job was cancelled, or a result that came late; a draft job hears it was made and that
+# she was told nothing (``_outbound``: the worker's 「运营没发这份草稿，达人没看到」, QUIET_OUTBOUND first)
+QUIET_CANCELLED = ("平台上已经核验成功（寄样单建好了），但执行任务中途被取消了；回复是空的，本来就什么都不发给她："
+                   "请到聚水潭核对一下这张单")
+QUIET_LATE = "回复是空的，本来就什么都不发给她：请到聚水潭核对一下这张单"
+QUIET_OUTBOUND = "（这张寄样单已经建好了；运营让机器人什么都不跟她说，下面这句没发给她）"
+QUIET_WRONG = "这一份没给她发消息（寄样单建好了，回复是空的），没有可以标为发错了的"
 # A second sample order for one deal (review 2026-11-10 A-L5: 接群 gives her a private and a group lane, each may have one
 # waiting, and both ran): approving one while another of the deal runs, was verified within this many days or waits in
 # 待审批 too is refused once, until an operator says 「我已处理」 on that one (``_second_order``; a 补寄 stays possible)
@@ -1337,6 +1345,13 @@ def event_out(ev: dict) -> dict:
             "actor": ev.get("actor", ""), "at": ev["at"], "detail": detail}
 
 
+def quiet_order(packet: dict) -> bool:
+    """Is it a sample order whose reply (as approved, else as drafted) says nothing, with no file: made, nothing goes to
+    her (2026-11-28)?"""
+    final = packet.get("final_text") if packet.get("final_text") is not None else packet.get("text")
+    return packet.get("tool") == SAMPLE_TOOL and platforms.blank_reply(final) and not packet.get("attachments")
+
+
 def platform_out(p: dict) -> Optional[dict]:
     """A packet's platform action for the console (None for a plain reply): what it will do,
     the Mac's preview, the execution and whether it can be approved now.  A 百应 draft is none."""
@@ -1412,7 +1427,7 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
              group_of: Callable[[dict], dict] = group_state_out, photo_check: bool = False,
              reach_of: Optional[Callable[[dict, dict], Optional[dict]]] = None,
              site_tier_of: Optional[Callable[[dict], dict]] = None,
-             friend_add_notes: Optional[dict] = None) -> dict:
+             friend_add_notes: Optional[dict] = None, task_stop: Optional[Callable[[dict], str]] = None) -> dict:
     """What the console shows (GET /api/prm); also built from the database when the bot is stopped.
     Numbers appear only masked (``legend``); the full ones need ``reveal``.  ``night_alerts``: the deals' notices
     of holding lines the night window (``auto``: 自动模式 by day) sent (``NIGHT_NOTICE``), each until 「已处理」
@@ -1428,7 +1443,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
     ``site_tier_of(party)`` (the running bot's, with PRM_SAMPLE_SITE_TIERS on: ``SampleSite.tier_out``): her 档位 and how
     many hats a 选款链接 of hers may carry, or why none, a deal's ``site_tier`` (never from the stopped console).
     ``friend_add_notes`` (the running bot's ``FriendAdds.auto_notes``, 自动加): each 加微信 record waiting for the bot's
-    own add and why it waits; None (the stopped console): what the database says (``friend_adds.auto_line``)."""
+    own add and why it waits; None (the stopped console): what the database says (``friend_adds.auto_line``).
+    ``task_stop(packet)`` (the running bot's with PRM_TASKS on: ``Tasks.stop_text``): why a 「做事」 order cannot run now,
+    its 「批准并执行」 off and why (2026-12-01)."""
     now = time.time() if now is None else now
     parties = {p["id"]: p for p in store.parties(include_inactive=True)}
     newest = {}
@@ -1505,6 +1522,10 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
         if photo_check and not by_site and platform and platform["can_execute"] and draft_context.unchecked(p):
             platform = {**platform, "can_execute": False,
                         "problems": [*platform["problems"], draft_context.unchecked_reason(p)]}
+        if task_stop is not None and platform and platform["can_execute"] and p["status"] == PENDING:
+            why = task_stop(p)                         # (「做事」: its task is prepared again, 2026-12-01)
+            if why:
+                platform = {**platform, "can_execute": False, "problems": [*platform["problems"], why]}
         return {
             "id": p["id"], "deal_id": p["deal_id"], "party_id": p["party_id"],
             "party_name": party.get("name", "?"), "job_id": p["job_id"], "status": p["status"],
@@ -5762,7 +5783,10 @@ class PrmService:
             final = p["final_text"] if p.get("final_text") is not None else p["text"]
             at = float(p.get("sent_at") or p.get("decided_at") or 0)
             item = {"at": at, "kind": p["kind"], **place(p)}
-            if p["status"] == SENT:
+            if p["status"] == SENT and p.get("outcome") == NOTHING_SENT:
+                # (a sample order made with its reply emptied: she was told nothing, its draft was not sent, 2026-12-01)
+                item.update(what="dropped", draft=QUIET_OUTBOUND + str(p["text"] or ""))
+            elif p["status"] == SENT:
                 item.update(what="sent", text=final)
                 files = [str(a.get("name") or "") for a in p.get("attachments") or [] if a.get("name")]
                 if files:
@@ -8485,6 +8509,8 @@ class PrmService:
         if action in ("copy", "manual_sent"):
             return {"ok": False, "error": "只有百应私信的草稿能复制、标为已在百应发了"}
         if action == "wrong":
+            if packet.get("outcome") == NOTHING_SENT:
+                return {"ok": False, "error": QUIET_WRONG}     # (nothing went to her: 2026-12-01)
             if not self._store.mark_wrong(packet["id"]):
                 return {"ok": False, "error": "只有已发出的消息能标为发错了（或已经标过）"}
             self._store.set_gate(packet["kind"], gates.REVIEW, now, reset=True)
@@ -8819,6 +8845,11 @@ class PrmService:
             return {"ok": False, "error": f"预览没通过，不能执行：{why}"}
         if data.get("previewing"):
             return {"ok": False, "error": PREVIEWING, "code": "previewing"}
+        # 「做事」这一段 (2026-12-01): an order whose task is being prepared again (the admin changed its hats, she said
+        # more), whose newer preparation asks something, or whose task has a newer order or is over, never runs
+        stop = self.tasks.execute_stop(packet) if self.tasks.on else ""
+        if stop:
+            return {"ok": False, "error": stop, "code": "task_again"}
         # 选款网站的单 (src/prm/sample_site.py): she picked our own codes in our own catalogue, there is no picture of
         # hers to tell a hat from: none of the photo checks below applies (no mark, no 对图单, no held hat)
         by_site = site_picked(packet)
@@ -8860,6 +8891,8 @@ class PrmService:
                 self._ask_recheck(packet, unsure, now)
             return {"ok": False, "error": opened}
         final = packet["text"] if text is None else str(text).strip()
+        if platforms.blank_reply(final):
+            final = ""                                 # (white space and invisible marks: nothing to send, 2026-12-01)
         if cards_expired(packet, now):
             return {"ok": False, "error": handcards.EXPIRED_TEXT}
         if cards_failed(packet) and final == packet["text"]:
@@ -9300,7 +9333,8 @@ class PrmService:
                 record["late"] = True
                 self._store.set_platform(packet["id"], {**executed, "acked_at": None}, (FAILED,))
                 self._store.set_notice(packet["deal_id"], f"platform:{packet['id']}", (
-                    f"#{packet['id']} 平台动作的结果晚到了：{platforms.outcome_text(outcome)}；回复没有自动发，请运营处理"), now)
+                    f"#{packet['id']} 平台动作的结果晚到了：{platforms.outcome_text(outcome)}；"
+                    + (QUIET_LATE if quiet_order(packet) else "回复没有自动发，请运营处理")), now)
                 self._after_platform(packet["id"], record, now, late=True)
             return
         event = {"packet": packet["id"], "action": action.get("action"), "outcome": outcome,
@@ -9331,7 +9365,8 @@ class PrmService:
             final, missing = platforms.fill_reply(
                 packet["final_text"] if packet["final_text"] is not None else packet["text"], action,
                 record.get("created"))
-            if not missing and action.get("action") == SAMPLE_TOOL and not final.strip() and not packet["attachments"]:
+            if not missing and action.get("action") == SAMPLE_TOOL and platforms.blank_reply(final) \
+                    and not packet["attachments"]:
                 # 「批准并执行」 with an empty reply (2026-11-28, the user: make and audit the order, send her nothing):
                 # done here, never handed to the sender (nothing to send, nowhere to aim it, nothing read back)
                 if self._store.move(packet["id"], (EXECUTING,), SENT, final_text=final, decided_at=now, sent_at=now,
@@ -9361,6 +9396,10 @@ class PrmService:
         if outcome == platforms.VERIFIED and missing:
             error = (f"平台上已经核验成功，但回复里的 {'、'.join(missing)} 平台没有给出，回复没有自动发出；"
                      "请核对后自己回达人")
+        elif outcome == platforms.VERIFIED and quiet_order(packet):
+            # (verified, the job cancelled on the way, a sample order whose reply was empty: nothing was to go to her,
+            # 2026-12-01)
+            error = QUIET_CANCELLED
         elif outcome == platforms.VERIFIED:        # verified, but the job was cancelled on the way
             error = "平台上已经核验成功，但执行任务中途被取消了，回复没有自动发出；请核对后自己回达人"
         elif outcome == "NOT_RUN" and written_state(record, packet.get("outcome", "")) == "not_done":
@@ -11211,6 +11250,7 @@ class PrmService:
                         group_of=self.three_party.deal_out, photo_check=self._draft_context,
                         reach_of=self._reach_out if self._reach_last_spoke else None,
                         site_tier_of=self.sample_site.tier_out(), friend_add_notes=self.friend_adds.auto_notes(),
+                        task_stop=self.tasks.stop_text if self.tasks.on else None,
                         extra={
             "mac_online": relay.get("mac_online", False),
             "worker_kinds": relay.get("worker_kinds", []),

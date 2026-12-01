@@ -4634,18 +4634,35 @@ def test_a_long_wait_line_wechat_does_not_take_is_tried_again_and_a_plain_draft_
 
 # ── 2026-11-28: the 「做事」 stage's orders are told in a few lines; an empty reply makes the order and says nothing ────
 
-TASK_HEAD = "小美的寄样单：3 顶 · 抖音 …0002 · 顺丰 · 杭州"        # (made up, as src/prm/tasks.py writes them)
-TASK_LINES = ["A7269901001：A-F 红色；A7269901002：A-F 灰色、B-F 黑色"]
+# SAMPLE as src/prm/tasks.py tells it (made up): 4 pieces (FSH-BLK-02 twice), the hats on one line, what the notice
+# checks against the preview (2026-12-01: ``hats``, ``hat_lines``, ``left``)
+TASK_HEAD = "小美的寄样单：4 顶 · 抖音 …0002 · 顺丰 · 杭州"
+TASK_LINES = ["HAT-RED-01：红色；FSH-GRY-02：灰色；FSH-BLK-02：黑色 × 2"]
+TASK_CHECK = {"hats": ["HAT-RED-01", "FSH-GRY-02", "FSH-BLK-02"], "hat_lines": 1, "left": 0}
+# What 聚水潭's preview of SAMPLE says it makes (its JSON, as ``jst sample-create`` prints it: ``goods[].skus[]``)
+SAMPLE_GOODS = {"command": "sample-create", "outcome": "PREVIEW", "goods": [
+    {"productId": DY_ITEM, "skus": [{"itemCode": "HAT-RED-01", "shopSkuId": DY_SKU, "qty": 1}]},
+    {"productId": DY_ITEM2, "skus": [{"itemCode": "FSH-GRY-02", "shopSkuId": DY_SKU2, "qty": 1},
+                                     {"itemCode": "FSH-BLK-02", "shopSkuId": DY_SKU2B, "qty": 2}]}]}
 
 
-def task_waiting(desk, *, text="寄样单建好啦，单号 {寄样单号}～", group=False, files=None, task=None) -> dict:
-    """A sample order the 「做事」 stage prepared, waiting and told: ``meta.task`` with ``head`` and ``lines`` (``task``:
-    another one, an older bot's with ``points``).  The Mac's draft stands in for the task's own packet: the notice
-    reads the packet only."""
+def task_block(goods=SAMPLE_GOODS):
+    """``jst_block`` with its preview step's JSON saying what the order makes (``goods``; None: the old "{}")."""
+    block = jst_block()
+    if goods is not None:
+        block["steps"][0]["raw"] = json.dumps(goods, ensure_ascii=False)
+    return block
+
+
+def task_waiting(desk, *, text="寄样单建好啦，单号 {寄样单号}～", group=False, files=None, task=None,
+                 goods=SAMPLE_GOODS) -> dict:
+    """A sample order the 「做事」 stage prepared, waiting and told: ``meta.task`` with ``head``, ``lines`` and what it
+    checks (``task``: another one, an older bot's with ``points``).  The Mac's draft stands in for the task's own
+    packet: the notice reads the packet only."""
     desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
     desk.her("好的，寄吧")
-    packet = desk.mac(text=text, message_kind="money", platform=jst_block())
-    meta = {"task": task or {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES)},
+    packet = desk.mac(text=text, message_kind="money", platform=task_block(goods))
+    meta = {"task": task or {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES), **TASK_CHECK},
             **({"channel": "group", "group_name": "小美合作群"} if group else {}),
             **({"operator_files": files} if files is not None else {})}
     desk.prm.store.aim_packet(packet["id"], GROUP if group else CREATOR, meta)
@@ -4739,3 +4756,53 @@ def test_an_empty_reply_of_another_platform_draft_keeps_its_notice(desk):
     assert "草稿：（只发附件，没有文字）" in lines
     assert "引用这条回「执行」在平台上执行（核验成功才把上面的回复发给她）｜2 不发" in lines
     assert not any("回复是空的" in line for line in lines)
+
+
+# ── 2026-12-01 (review of f93a683): a compact notice lets 「执行」 run only while it names every hat of the order ─────
+
+def test_a_long_compact_notice_drops_other_lines_first_and_a_hat_line_takes_执行_with_it(desk):
+    """The reviewer's case: to stay under the send limit the notice dropped its SECOND HAT LINE and still let 「执行」 run.
+    Lines that are no hats go first (「其余的见控制台」, 「执行」 still runs); once a hat line would have to go, the
+    notice says the hats are not all listed (HATS_CUT) and nothing runs from WeChat."""
+    long = "寄样单建好啦" + "～" * 1340
+    colour = "颜色是照她的图认的，HAT-RED-01 寄了 1/9 色：要加颜色回「任务 7 加 编码」"
+    packet = task_waiting(desk, text=long, task={"id": 7, "head": TASK_HEAD, "lines": [*TASK_LINES, colour],
+                                                 **TASK_CHECK})
+    lines = notice_of(desk, packet["id"])
+    assert f"· {TASK_LINES[0]}" in lines and f"· {colour}" not in lines and "· 其余的见控制台" in lines
+    assert lines[-1] == f"回「执行 {packet['id']}」建单（或者引用这条回「执行」）｜2 不发"
+    assert desk.prm.store.wechat_review(packet["id"])["preview"] == wr.preview_stamp(packet["platform"]["preview"])
+    two = ["HAT-RED-01：红色；FSH-GRY-02：灰色", "FSH-BLK-02：黑色 × 2"]
+    long = "寄样单建好啦" + "～" * 1368                  # (both hat lines: 1504 characters; one: under the limit)
+    packet = task_waiting(desk, text=long, task={"id": 8, "head": TASK_HEAD, "lines": two,
+                                                 **{**TASK_CHECK, "hat_lines": 2}})
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    assert f"· {two[0]}" in lines and f"· {two[1]}" not in lines and "· 其余的见控制台" in lines
+    assert lines[-1] == wr.HATS_CUT and desk.prm.store.wechat_review(number)["preview"] == ""
+    desk.admin("执行", quote=head(desk, number))
+    assert desk.prm.store.packet(number)["status"] == "pending"
+
+
+def test_a_compact_notice_names_its_group_as_the_rest_of_the_chat_does(desk):
+    """The reviewer's case: a group named with a phone number went whole into the where-line."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    packet = desk.mac(text="", message_kind="money", platform=task_block())
+    desk.prm.store.aim_packet(packet["id"], GROUP, {"task": {"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES),
+                                                             **TASK_CHECK},
+                                                    "channel": "group", "group_name": "小美13812345678合作群"})
+    desk.review.sweep()
+    lines = notice_of(desk, packet["id"])
+    assert "13812345678" not in "\n".join(lines)
+    assert any(line.startswith("· 发在群「小美") and line.endswith("合作群」里，不是她的私聊") for line in lines)
+
+
+def test_a_task_stage_order_of_an_older_draft_without_its_check_runs_nothing_from_here(desk):
+    """``meta.task.lines`` without what the notice checks (a draft from before 2026-12-01), or a preview whose JSON says
+    nothing of the goods: 「执行」 is the console's (ORDER_UNKNOWN)."""
+    packet = task_waiting(desk, task={"id": 7, "head": TASK_HEAD, "lines": list(TASK_LINES)})
+    assert notice_of(desk, packet["id"])[-1] == wr.ORDER_UNKNOWN
+    packet = task_waiting(desk, goods=None)
+    assert notice_of(desk, packet["id"])[-1] == wr.ORDER_UNKNOWN
+    assert desk.prm.store.wechat_review(packet["id"])["preview"] == ""

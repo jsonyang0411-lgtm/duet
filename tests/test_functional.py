@@ -899,7 +899,8 @@ class TestPrmPages:
     def test_review_page_runs_a_sample_order_with_an_empty_reply_and_sends_her_nothing(self, page, prm):
         """「改了再执行」 with every word taken out (2026-11-28, the user: make and audit the order, send her nothing): the
         dialog says nothing goes to her, the order runs, the card says so while it runs; verified, nothing is sent and
-        「最近处理过的」 says 已执行 · 没发消息 (no 「标为发错了」: nothing went out)."""
+        「最近处理过的」 says 已执行 · 没发消息 (no 「标为发错了」: nothing went out).  Its words: a zero-width space only,
+        which is nothing to send (2026-12-01)."""
         import json as _json
         from platform_fakes import DY_ITEM2, DY_SKU2
         from src.prm import platforms
@@ -928,7 +929,8 @@ class TestPrmPages:
         card.wait_for()
         assert "谢谢老师～已经给老师安排上啦" in card.inner_text()
         card.locator("button:has-text('改了再执行')").click()
-        card.locator("textarea[aria-label='修改要发的内容']").fill("")
+        # (a zero-width space left behind is no word either: the dialog and the server agree, 2026-12-01)
+        card.locator("textarea[aria-label='修改要发的内容']").fill("\u200b")
         card.locator("button:has-text('确认并执行')").click()
         dialog = page.locator("[role=dialog]")
         assert "回复是空的：平台读回核验成功（VERIFIED_SUCCESS）以后什么都不发给达人" in dialog.inner_text()

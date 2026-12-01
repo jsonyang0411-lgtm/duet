@@ -208,8 +208,9 @@ function wechatTitle(p) {
 // and sends her nothing): its card and the execute dialog say nothing goes to her. ``text``: the words it runs with
 // (undefined: the draft's own, as approved when it has run: ``final_text``).
 const EMPTY_REPLY = '（回复是空的：执行成功以后什么都不发给她）'
+// (white space and invisible marks only: nothing, as the server's ``platforms.blank_reply`` says, 2026-12-01)
 const saysNothing = (p, text) => p.platform?.name === 'jst.sample_order' && !p.attachments?.length
-  && !String((text === undefined ? (p.final_text ?? p.text) : text) || '').trim()
+  && !String((text === undefined ? (p.final_text ?? p.text) : text) || '').replace(/[\s\u200b-\u200f\u2060-\u2064\ufeff]+/g, '')
 
 /** A draft the 下班时段 window (or 自动模式 by day: ``auto_mode``) sent by itself. */
 function NightTag({ p }) {
