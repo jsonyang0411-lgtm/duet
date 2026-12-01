@@ -15,7 +15,11 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     GET  /relay/next?wait=25           a job, or 204 after ``wait`` seconds without one
                                        (headers X-Relay-Projects: JSON list of aliases, X-Relay-Default;
                                        X-Relay-Kinds: "admin,prm" = the job kinds this worker does,
-                                       without it only admin jobs; the job says its "kind" and "meta")
+                                       without it only admin jobs; the job says its "kind" and "meta";
+                                       X-Relay-Ops: "plan" = the prm ops this worker knows beyond the
+                                       drafts (2026-12-01, src/prm/plan.py asks only while one announced
+                                       "plan"; letters, digits, _ only, 20 names at most; anything else
+                                       ignored; a worker that sends none announces nothing))
     POST /relay/jobs/<id>/outfiles?name=<file name>   the bytes of a file a running prm job sends
                                        back (Content-Length, at most 100 MB, 9 per job)
                                        -> {"id", "size", "sha256"}  (404: not a running prm job)
@@ -84,6 +88,21 @@ def worker_kinds(header: str | None) -> tuple[str, ...]:
         return (ADMIN,)
     kinds = tuple(dict.fromkeys(k.strip() for k in header.split(",") if k.strip() in KINDS))
     return kinds or (ADMIN,)
+
+
+_OP_NAME = re.compile(r"[A-Za-z0-9_]{1,40}")
+OPS_MAX = 20                # op names one header may announce (more: the header is ignored)
+
+
+def worker_ops(header: str | None) -> tuple[str, ...]:
+    """The prm ops a worker announces (X-Relay-Ops, 2026-12-01: ``plan``), lower case, each once; none for no header,
+    and for a malformed one (a name not of letters, digits and ``_``, more than OPS_MAX names): ignored whole."""
+    if not header or not str(header).strip():
+        return ()
+    names = [n.strip() for n in str(header).split(",")]
+    if len(names) > OPS_MAX or not all(_OP_NAME.fullmatch(n) for n in names):
+        return ()
+    return tuple(dict.fromkeys(n.lower() for n in names))
 
 
 class _RelayHandler(BaseHTTPRequestHandler):
@@ -197,7 +216,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             except ValueError:
                 wait = 25.0
             kinds = worker_kinds(self.headers.get("X-Relay-Kinds"))
-            self.relay.note_worker(None, kinds=kinds, address=self.client_address[0])
+            self.relay.note_worker(None, kinds=kinds, address=self.client_address[0],
+                                   ops=worker_ops(self.headers.get("X-Relay-Ops")))
             projects = self.headers.get("X-Relay-Projects")
             if projects is not None:
                 try:

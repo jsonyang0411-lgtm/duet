@@ -283,6 +283,22 @@ GROUPS: list[dict] = [
                      "关着（默认）时和以前一模一样。改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"},
                           {"key": "PRM_TASKS", "not": "off", "text": "「说了「稍等」以后机器人把事办到只差「执行」」开着（试运行或开）时才用"}]},
+            # 大脑试运行 (src/prm/plan.py; 2026-12-01)
+            {"key": "PRM_PLAN", "type": "enum", "options": ["off", "shadow"], "default": "off",
+             "labels": {"off": "关", "shadow": "试运行（只给你看，什么都不做）"},
+             "refused": {"on": "PRM_PLAN 这一版只有 off 和 shadow（试运行）"},
+             "label": "大脑试运行：一个地方看她的全部情况，说该回什么、该做什么", "platform": WCDB_ONLY,
+             "help": "以前她的一句话分给三个地方各自判断（起草的模型、「做事」判断要不要寄样、找平台号的规则），没有一个地方"
+                     "看得到她的全部情况。打开「试运行」以后：她（或她那边的人、老板在群里交代的话）每说完一轮，机器人把这几句和"
+                     "合作单上知道的东西（阶段、寄样单和状态、在办的「做事」任务、等你批的草稿、专属佣金 / 专属链接、口令、退样单、"
+                     "货盘 / 手卡 / 选款链接什么时候发过、起草备注，号码都打码）交给 Windows 上的 worker 的「大脑」，它说该回她什么、"
+                     "该做哪几件事（寄样单、专属链接、口令、退样单、发货盘 / 手卡 / 选款链接、找她的平台号）。它的话只记下来，"
+                     "十分钟后和现在的流程实际做了什么比一比；两边不一样、而且有一边要做事时，在管理员微信里发一条"
+                     "「（试运行）大脑看 … 这几句：…」（同一位达人 30 分钟最多一条，一小时最多 6 条）。"
+                     "它什么都不执行、不发给达人、不进待审批，现在的流程一点都不变。人工接管、暂停时也看，只记不做。"
+                     "这一版只有试运行（没有「开」）。关着（默认）时和以前一模一样。"
+                     "改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             # 群还没有群名 (PrmService._waits_for_name; 2026-11-21)
             {"key": "PRM_GROUP_NAME_WAIT_HOURS", "type": "int", "min": 0, "max": 72, "default": "0",
              "label": "没有群名的群：批准的草稿等多久", "unit": "小时", "platform": WCDB_ONLY,
@@ -759,6 +775,9 @@ def check_value(key: str, value) -> str:
     if kind == "bool":
         return "" if text.lower() in ("true", "false") else "只能是 true 或 false"
     if kind == "enum":
+        refused = (field.get("refused") or {}).get(text.lower())   # (PRM_PLAN 「on」: its own sentence, 2026-12-01)
+        if refused:
+            return refused
         return "" if text.lower() in field["options"] else "只能是 " + " / ".join(field["options"])
     if kind in ("int", "float"):
         if not (_INT if kind == "int" else _FLOAT).fullmatch(text):

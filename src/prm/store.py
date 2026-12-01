@@ -503,6 +503,27 @@ CREATE TABLE IF NOT EXISTS tasks (
     close_why TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS tasks_deal ON tasks(deal_id, state);
+-- 大脑试运行 (PRM_PLAN shadow, 2026-12-01, src/prm/plan.py): one request to the worker's deciding step (op ``plan``) for a
+-- burst of her lines, what it answered (``plan``) and what the existing flows did with the same lines (``old``, filled
+-- some minutes later; ``verdict`` same / differs).  The owner's assistant reads it (read-only).  Made even with the switch
+-- off (an old database gets it on open), never a row then.
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party_id INTEGER NOT NULL,
+    deal_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'asked',
+    created_at REAL NOT NULL,
+    planned_at REAL,
+    job_id TEXT NOT NULL DEFAULT '',
+    lines TEXT NOT NULL DEFAULT '[]',
+    plan TEXT NOT NULL DEFAULT '{}',
+    problem TEXT NOT NULL DEFAULT '',
+    old TEXT NOT NULL DEFAULT '{}',
+    verdict TEXT NOT NULL DEFAULT '',
+    told_at REAL
+);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -1943,6 +1964,99 @@ class PrmStore:
                 "UPDATE tasks SET lines = '[]', fields = '{}', account = '{}', items = '[]', updated_at = ?"
                 " WHERE deal_id = ? AND (lines != '[]' OR fields != '{}' OR account != '{}' OR items != '[]')",
                 (now, int(deal_id)))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 大脑试运行 (PRM_PLAN, src/prm/plan.py) ─────────────────────────────
+
+    PLAN_JSON = {"lines": [], "plan": {}, "old": {}}
+    PLAN_FIELDS = ("state", "planned_at", "job_id", "lines", "plan", "problem", "old", "verdict", "told_at")
+
+    @classmethod
+    def _plan_view(cls, row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        for key, empty in cls.PLAN_JSON.items():
+            out[key] = _loads(out.get(key), empty)
+        return out
+
+    def add_plan(self, *, party_id: int, deal_id: int, chat_id: str, mode: str, lines: list,
+                 now: Optional[float] = None) -> int:
+        """A new request (state ``asked``); returns its id (the request's ``plan_id``)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO plans (party_id, deal_id, chat_id, mode, state, created_at, lines) VALUES (?, ?, ?, ?, 'asked',"
+                " ?, ?)", (int(party_id), int(deal_id), str(chat_id), str(mode), now, json.dumps(lines, ensure_ascii=False)))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def plan_row(self, plan_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM plans WHERE id = ?", (int(plan_id),)).fetchone()
+        return self._plan_view(row)
+
+    def plan_rows(self, states: tuple = (), *, deal_id: Optional[int] = None, verdict: Optional[str] = None,
+                  before: Optional[float] = None, limit: int = 500) -> list[dict]:
+        """Plans, the oldest first: of these ``states``, of one deal, with this ``verdict``, created before ``before``."""
+        sql, where, args = "SELECT * FROM plans", [], []
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if deal_id is not None:
+            where.append("deal_id = ?")
+            args.append(int(deal_id))
+        if verdict is not None:
+            where.append("verdict = ?")
+            args.append(str(verdict))
+        if before is not None:
+            where.append("created_at < ?")
+            args.append(float(before))
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id LIMIT ?", (*args, int(limit))).fetchall()
+        return [self._plan_view(r) for r in rows]
+
+    def update_plan(self, plan_id: int, **fields) -> Optional[dict]:
+        """Write some of a plan's ``PLAN_FIELDS`` (the JSON ones as Python values); returns the row."""
+        unknown = set(fields) - set(self.PLAN_FIELDS)
+        if unknown:
+            raise ValueError(f"not a plan field: {sorted(unknown)}")
+        if not fields:
+            return self.plan_row(plan_id)
+        values = {k: (json.dumps(v, ensure_ascii=False) if k in self.PLAN_JSON else v) for k, v in fields.items()}
+        names = sorted(values)
+        with self._lock:
+            self._conn.execute(f"UPDATE plans SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                               (*[values[n] for n in names], int(plan_id)))
+            self._conn.commit()
+        return self.plan_row(plan_id)
+
+    def plans_told(self, since: float, party_id: Optional[int] = None) -> int:
+        """How many plans the owner was told of at ``since`` or later (of one creator, when given)."""
+        sql, args = "SELECT COUNT(*) FROM plans WHERE told_at IS NOT NULL AND told_at >= ?", [float(since)]
+        if party_id is not None:
+            sql += " AND party_id = ?"
+            args.append(int(party_id))
+        with self._lock:
+            return int(self._conn.execute(sql, args).fetchone()[0])
+
+    def scrub_plans(self, deal_id: int) -> int:
+        """8.2 clean-up of a deal: its plans keep their states, times, ``old`` and verdicts; their lines, the plan and
+        the problem go.  Returns how many rows held something."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE plans SET lines = '[]', plan = '{}', problem = '' WHERE deal_id = ?"
+                " AND (lines != '[]' OR plan != '{}' OR problem != '')", (int(deal_id),))
+            self._conn.commit()
+            return cur.rowcount
+
+    def delete_plans(self, before: float) -> int:
+        """Forget the plans created before ``before``; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM plans WHERE created_at < ?", (float(before),))
             self._conn.commit()
             return cur.rowcount
 

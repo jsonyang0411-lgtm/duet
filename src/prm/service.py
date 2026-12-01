@@ -164,6 +164,8 @@ from . import account_find
 from .account_find import AccountFind
 from . import tasks as task_stage
 from .tasks import Tasks
+from . import plan as plan_stage
+from .plan import Plan
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -2315,6 +2317,10 @@ class PrmService:
         if self.tasks.on:
             self.wechat_review.task_answers = self.tasks      # (a quoted 「任务 T」 notice: its answers, never a draft's)
             self.boss_groups.told_hook = self.tasks.told      # (... and its 对图单 right after it, 2026-11-28)
+        # 大脑试运行 (PRM_PLAN off / shadow, default off; src/prm/plan.py, 2026-12-01): each burst of her lines also goes,
+        # with what the bot knows of her deal, to ONE deciding step on the worker; its plan is only recorded (``plans``)
+        # and compared with what the existing flows did; off: nothing of it at run time
+        self.plan = Plan(self, config, clock=clock)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -5105,6 +5111,8 @@ class PrmService:
         if recorded:
             if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
                 self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
+            if self.plan.on and not late:              # (PRM_PLAN: a person has the deal: the plan is only recorded)
+                self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)
             return
         files: tuple = ()
         words: dict = {}
@@ -5136,6 +5144,8 @@ class PrmService:
                 self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
                              ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
                              boss_ack=boss_ack, record=pictures, words=words)
+        if self.plan.on and not late:                  # (PRM_PLAN: her line as the draft got it, after it: no new
+            self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)   # placeholder of the trial's)
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 
@@ -6403,6 +6413,8 @@ class PrmService:
         if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP, task_stage.WORDS_OP):   # 「做事」: a judgement, a
             # preparation, the admin's words understood (PRM_TASK_WORDS)
             return self.tasks.on_result(job, meta)
+        if meta.get("op") == plan_stage.PLAN_OP:       # 大脑试运行: a plan, recorded only (never a draft, never a word)
+            return self.plan.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)
         try:
@@ -11701,6 +11713,7 @@ class PrmService:
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
         self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
+        self.plan.sweep()                              # PRM_PLAN: a request a burst, the plans compared (and told)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
         try:                                           # 加微信在微信里: link the sure ones, ask about the others (when due)
@@ -12317,6 +12330,10 @@ class PrmService:
             self.sweep_cards()
         except Exception:
             logger.exception("PRM: the 直播手卡 files could not be cleaned up; tried again later")
+        try:                                       # 大脑试运行: its rows after plan.KEEP_DAYS (whatever the switch says)
+            self.plan.purge_old(now)
+        except Exception:
+            logger.exception("PRM: 大脑试运行: the old plans could not be deleted; tried again later")
         for deal in self._store.deals_to_purge(now, self._retention_days):
             try:
                 self.purge(deal, now)
@@ -12354,6 +12371,9 @@ class PrmService:
         scrubbed = self.tasks.purge(deal["id"])         # (PRM_TASKS: the lines kept, the tasks' fields and accounts)
         if scrubbed:
             counts["tasks"] = scrubbed
+        # (PRM_PLAN: its rows' lines, plans and problems, her lines waiting; not in ``counts``: the purge's record of
+        # the deal stays as it is without the trial, its own log line says it)
+        self.plan.purge(deal["id"])
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})
