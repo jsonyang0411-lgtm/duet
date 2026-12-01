@@ -5545,9 +5545,11 @@ class PrmService:
         return max(groups, key=lambda row: latest(row["chat"]))
 
     def _is_logistics(self, packet: dict) -> bool:
-        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice) or a 签收后问一句."""
+        """物流消息 (PRM_LOGISTICS_GROUP): the bot's own shipping notice (no job, kind shipping_notice), a 签收后问一句, or a
+        line of the 到样跟进 list (it goes where the 签收后问一句 goes)."""
         return ((packet.get("job_id") is None and packet.get("kind") == "shipping_notice")
-                or bool((packet.get("meta") or {}).get(SIGNED)))
+                or bool((packet.get("meta") or {}).get(SIGNED))
+                or bool((packet.get("meta") or {}).get(followup_daily.META)))
 
     def _spoke(self, party: dict, deal: Optional[dict] = None) -> Optional[dict]:
         """PRM_REACH_LAST_SPOKE: the linked group she is still in (``BossGroups.reach_groups``: one the bot drafts in,
@@ -5704,6 +5706,8 @@ class PrmService:
         Mac's own words are kept in ``meta.drafted`` and put back with the next decision (``decide``: ``edited`` and the
         gates' count still compare what was sent with what the Mac wrote).  The night window's and 自动模式's words of
         that approval (``night_held``, ``auto_mode``) go: a person decides now."""
+        if self.followup_daily.retargeted(packet, chat, group):   # (到样跟进: dropped, the admin told, never 待审批)
+            return None
         name = str((group or {}).get("name") or "")
         where = f"群「{name or '（没有群名）'}」" if group is not None else "她的私聊"
         hold = f"发送对象变了：现在会发到{where}，请再看一眼"
@@ -11690,6 +11694,8 @@ class PrmService:
             if not self._store.move(packet["id"], (APPROVED,), SENDING):
                 continue                               # another round took it
             if self._closed_now(self._store.packet(packet["id"]), now):
+                continue
+            if self.followup_daily.held_back(self._store.packet(packet["id"])):   # (到样跟进: her side wrote since)
                 continue
             # (老板拉的群: one the bot started; re-review 2026-11-11 N1, N3: where it goes is where it was approved for,
             # else back to 待审批)

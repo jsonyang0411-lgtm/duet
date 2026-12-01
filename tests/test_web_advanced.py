@@ -755,7 +755,8 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
         self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
         for said in ("没说收到", "收到了没下文", "快到 45 天", "到 45 天", "跟进 1 3", "跟进 2 改 你的话", "跟进 2 不用",
-                     "看不到她开没开播", "不回就什么都不发", "管理员 wxid", "关着（默认）时和以前一样"):
+                     "看不到她开没开播", "不回就什么都不发", "管理员 wxid", "关着（默认）时和以前一样",
+                     "「改」后面空一格或者加冒号", "请引用那份名单再回", "单独回数字不算", "签收后问一句发的地方"):
             self.assertIn(said, field["help"])
         when = prm["fields"][keys.index("PRM_FOLLOWUP_DAILY_AT")]
         self.assertEqual((when["type"], when["value"]), ("text", "09:30"))

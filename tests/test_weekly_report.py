@@ -613,6 +613,10 @@ def test_drafts_unchanged_edited_dropped_automatic_and_the_share_per_kind(world)
     packet(st, d, p, IN, kind="other", tool="jst.sample_order", text="好的", platform={"action": {}})
     packet(st, d, p, IN, kind="other", meta={"channel": "group", "huopan": True}, edited=True)
     packet(st, d, p, IN, kind="other", tool="buyin.reply", status=SENT)                  # (百应: apart)
+    packet(st, d, p, IN, kind="greeting", status=SENT, route="followup",                 # (到样跟进: no draft)
+           meta={"source": "system", "followup": {"list": 1, "n": 1, "state": "not_confirmed"}})
+    packet(st, d, p, IN, kind="greeting", status=SENT, route="followup", edited=True,
+           meta={"source": "system", "followup": {"list": 1, "n": 2, "state": "quiet", "edited": True}})
     packet(st, d, p, BEFORE, kind="greeting")                                             # (another week)
     sections, _ = build(world, sections=["drafts"])
     s = section(sections, "drafts")
@@ -2618,6 +2622,8 @@ def test_the_bots_words_the_report_copies_are_still_the_bots():
     from src.prm import friend_adds, gates, platforms, sample_site, service, store
     assert (weekly.ROUTE_AUTO, weekly.ROUTE_NIGHT, weekly.ROUTE_REVIEW) == (gates.AUTO, gates.NIGHT, gates.REVIEW)
     assert weekly.ROUTE_OPENING == service.OPENING_ROUTE and weekly.META_AUTO_MODE == service.AUTO_MODE
+    from src.prm import followup_daily
+    assert weekly.ROUTE_FOLLOWUP == followup_daily.ROUTE
     assert weekly.GROUP_CHANNEL == service.GROUP_CHANNEL and weekly.LANE_SYSTEM == store.LANE_SYSTEM
     assert [k for k, _ in weekly.DRAFT_TAGS] == [service.OPENING, service.HUOPAN, service.HANDCARDS, service.SIGNED,
                                                  sample_site.LINK]

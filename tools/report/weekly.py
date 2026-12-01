@@ -106,6 +106,7 @@ NUMBERS = (("top", 1, 50), ("cli_lock_wait_seconds", 1, 3600), ("dy_max_pages", 
 # bot's package pulls in the whole service.  tests/test_weekly_report.py checks they are the same.
 ROUTE_AUTO, ROUTE_NIGHT, ROUTE_REVIEW = "auto", "night", "review"       # gates.AUTO / NIGHT / REVIEW
 ROUTE_OPENING = "opening"                                               # service.OPENING_ROUTE
+ROUTE_FOLLOWUP = "followup"                                             # followup_daily.ROUTE (到样跟进名单's lines)
 META_AUTO_MODE = "auto_mode"                                            # service.AUTO_MODE (a packet's meta)
 META_CHANNEL, GROUP_CHANNEL = "channel", "group"                        # service.GROUP_CHANNEL
 META_LANE, LANE_SYSTEM = "lane", "system"                               # store.LANE_SYSTEM
@@ -2249,7 +2250,8 @@ def section_drafts(ctx: Ctx) -> Section:
     p = ctx.period
     rows = ctx.rows("SELECT * FROM action_packets WHERE created_at >= ? AND created_at < ?", (p.t0, p.t1))
     buyin = [r for r in rows if r["tool"] == "buyin.reply"]
-    rows = [r for r in rows if r["tool"] != "buyin.reply"]
+    # (到样跟进名单's lines: the admin's 「跟进 N」 in WeChat, no draft of the Mac's: no part of these numbers)
+    rows = [r for r in rows if r["tool"] != "buyin.reply" and r.get("route") != ROUTE_FOLLOWUP]
     kinds = message_kinds()
     outcomes = Counter(draft_outcome(r) for r in rows)
     autos = sum(v for k, v in outcomes.items() if k.startswith("auto_"))
