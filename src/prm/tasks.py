@@ -232,6 +232,9 @@ NOTHING_ASKED = "任务 {task} 现在没有在问哪张图：要寄哪顶就回�
 NO_CHOICE = "任务 {task} 第 {no} 张图没有候选可挑：要寄哪顶就回「任务 {task} {no} 编码」"
 BAD_MARK = "任务 {task} 第 {no} 张图没有 {mark}：可以回 {marks}，或者回编码「任务 {task} {no} 编码」"
 TWICE_MARK = "任务 {task} 第 {no} 张图写了两次：一张图只挑一个"
+NOTICE_UNKNOWN = "任务 {task}：认不出你引用的是哪一条通知，请写上图号，比如「3 a」"
+NOTICES_KEPT = 6                      # the pictures questions a task remembers (``fields.notices``: a lone 「a」 quoting one)
+PICK_EXCLUDED = "她说过不要 {styles}，你挑了它，照寄（不寄就回「任务 {task} 去掉 编码」）"
 # The couriers a sample order names, by their usual names (the worker's task_stage.COURIERS: a test keeps them in step);
 # which of them this PC's 聚水潭 may use is its config's ``jst_logistics`` (the worker's answer ``couriers``)
 COURIER_CODES = {"顺丰": "SF", "中通": "ZTO", "圆通": "YTO", "申通": "STO", "韵达": "YUNDA", "极兔": "JTSD", "京东": "JD",
@@ -239,12 +242,22 @@ COURIER_CODES = {"顺丰": "SF", "中通": "ZTO", "圆通": "YTO", "申通": "ST
 COURIER_MISSING = ("任务 {task}：这台电脑寄样只配了{have}，用不了{want}（要用得先在 worker 的 config.json 里 "
                    "platforms.jst_logistics 加上 {code}）")
 COURIER_NOT_HERE = "你要的{want}这台电脑寄样用不了（只配了{have}），这一单是{got}"
+# (the couriers this PC has not known, or the one he wants among them and still not on the order: never a made-up list;
+# review of b737566 #6)
+COURIER_UNCHANGED = "你要的{want}没改成，这一单还是{got}：这台电脑的 worker 可能是旧的，或者没配{want}"
 HER_COURIER = "她说要{want}，这台电脑寄样只配了{have}，这一单是{got}"
+HER_COURIER_UNKNOWN = "她说要{want}，这一单是{got}（这台电脑寄样没配{want}）"
+COURIER_TRY = "（这台电脑能不能发{name}，准备好了会说）"
+AGAIN_SAME_COURIER = ("任务 {task} 重新准备好了，可快递没改成{want}（还是{got}）：{why}；#{n} 还是原来的单，照那条通知回「执行」"
+                      "就能建")
 URGENT = "她那边说要加急：要改顺丰就回「任务 {task} 顺丰」"
 URGENT_NO_SF = "她那边说要加急：这台电脑寄样只配了{have}，换不了顺丰"
 PICK_COLOUR = {"named": "她说的颜色", "all": "齐色", "chip": "颜色照截图", "grid": "颜色照拼图", "index": "颜色照图认的"}
 _URGENT = re.compile(r"急|尽快|赶时间|越快越好")
-_NOT_URGENT = re.compile(r"(?:不用|不太|不是很|没那么|没有那么|不怎么|也不|不|别|甭|勿)\s*着?急|不赶")
+# (a negation up to a few characters before 急: 「不急」「不着急」「不用加急」「不要着急哈」「不需要加急的」「没那么急」; a question
+# 「能不能加急」「可不可以加急」 is no negation: taken out first; review of b737566 #7)
+_ASKING = re.compile(r"能不能|可不可以|可以不可以|行不行|好不好|是不是|要不要")
+_NOT_URGENT = re.compile(r"(?:不|别|甭|勿|没|无须|无需)[^，。！？,.!?、；;\s急]{0,4}急|不赶")
 _NOTE_TAIL = re.compile(r"（(?:图里的字|聊天记录里第).*$")
 _COURIER_NAMES = "|".join(sorted(COURIER_CODES, key=len, reverse=True))
 _COURIER = rf"(?:改成|改用|换成|改|换|发|走|用)?\s*({_COURIER_NAMES})(?:快递)?"
@@ -252,7 +265,6 @@ _PAIR = r"[1-9]\d?\s*[A-Za-z](?![A-Za-z0-9])"
 _PAIRS = rf"({_PAIR}(?:[\s、,，;；]*{_PAIR})*)"
 _STYLE_OK = re.compile(r"^[A-Za-z0-9]{4,24}$")
 _DRAFT_HEAD = re.compile(r"^\s*[#＃](\d{1,9})\s*草稿")
-_ASKED_LINE = re.compile(r"^\s*·?\s*第\s*(\d{1,2})\s*顶：她的第\s*\d{1,2}\s*张图.*?(?<![A-Za-z0-9])[a-z] 像 ", re.M)
 _NUM = r"(\d{1,6})"
 # A hat's code as the worker's task_stage.CODE takes it (the style A7…, its colour letter, an optional size: A7260727023C-F;
 # typed in any case, kept in upper case), one or several (2026-11-27: a picture of a style with 13 colours, the owner
@@ -705,7 +717,10 @@ class Tasks:
             counted = {**base, "cut": int(base.get("cut") or 0) + cut} if cut else base   # (lines trimmed: counted)
             marked = self._again_fields(fresh, counted, "boss" if all(x["who"] == "boss" for x in theirs) else "her",
                                         now)
-            again = {"fields": marked} if marked is not base else {}
+            # (review of b737566: a line of hers that prepares it again counts as an answer does: the preparation in
+            # flight was given less than there is, it is cancelled and its result never applied, ``fields.gen``)
+            again = {"fields": {**marked, "gen": int(marked.get("gen") or 0) + 1}}
+            self._cancel_prep(self._load(), task["id"], now)
         store.update_task(task["id"], now, lines=lines, **({"state": "open"} if theirs and prepare else {}), **again)
         if theirs and prepare:
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "lines": len(theirs)},
@@ -966,8 +981,9 @@ class Tasks:
             if not known or (isinstance(seen, list) and not set(known) - set(seen)):
                 continue
             self._set_due(state, task["id"], now)
-            store.update_task(task["id"], now, state="open",
-                              fields=self._again_fields(task, self._forget_given(task["fields"] or {}), "known", now))
+            woke = self._again_fields(task, self._forget_given(task["fields"] or {}), "known", now)
+            self._cancel_prep(state, task["id"], now)
+            store.update_task(task["id"], now, state="open", fields={**woke, "gen": int(woke.get("gen") or 0) + 1})
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "account": "known"},
                             actor="system", now=now)
             logger.info("PRM: 「做事」: task %d: an account of hers is known now; prepared again", task["id"])
@@ -1342,8 +1358,11 @@ class Tasks:
                     base = current.get("fields") or {}
                     marked = self._again_fields(current, base, "boss" if all(x.get("who") == "boss" for x in batch
                                                                              if x.get("who") != "us") else "her", now)
+                    # (her lines make it prepare again: a preparation in flight was given less, it is cancelled and its
+                    # result never applied, ``fields.gen``; review of b737566)
+                    self._cancel_prep(self._load(), live["id"], now)
                     self._service.store.update_task(live["id"], now, state="open",
-                                                    **({"fields": marked} if marked is not base else {}))
+                                                    fields={**marked, "gen": int(marked.get("gen") or 0) + 1})
                 self._save()
                 return live["id"]
             first = min(float(x["at"]) for x in batch)
@@ -1401,6 +1420,12 @@ class Tasks:
         store = self._service.store
         task = store.task(int(mine["task"]))
         if task is None or task["state"] not in LIVE:
+            self._drop_files(job["id"])
+            return
+        if (status != "done" and mine.get("gen") is not None
+                and int((task.get("fields") or {}).get("gen") or 0) != int(mine["gen"])):
+            # (it failed while the admin answered, or she said more: the preparation that set due follows; never an
+            # attempt counted for it, nor its due put off: review of b737566 #3)
             self._drop_files(job["id"])
             return
         if status != "done":
@@ -1483,22 +1508,57 @@ class Tasks:
             logger.info("PRM: 「做事」: task %d: the admin answered while job #%s prepared it; its result dropped, the "
                         "next one has every answer", task["id"], job.get("id"))
             return
-        self._confirm_picks(task, items, now)
         task = store.task(task["id"])
         party = store.party(task["party_id"]) or {}
         if account.get("source") == "admin" and account.get("account"):
             self._link(task, party, account, now)
         draft = answer.get("draft") if isinstance(answer.get("draft"), dict) else None
+        # (review of b737566 #3: what follows applies the result; each of its final writes checks again, under
+        # ``_lock``, that no answer came meanwhile (``_current``): one that did leaves the result unused)
         if draft is not None and not gaps:
             if self.shadow:                            # (a trial order's 对图单 go right after its notice, 2026-11-28)
                 self._trial_sheets[int(job["id"])] = self._job_sheets(job, draft.get("operator_files"))
             try:
-                self._ready(task, party, draft, job, now)
+                self._ready(task, party, draft, job, now, gen=gen)
             finally:                                   # (not told: deleted, her photo is on them)
                 self._drop_pictures(self._trial_sheets.pop(int(job["id"]), []))
             return
         # (the 对图单 of its question about her pictures, 2026-11-28: kept for that notice; any other file goes)
-        self._gaps(task, party, gaps, now, sheets=self._job_sheets(job, answer.get(SHEETS_KEY)))
+        self._gaps(task, party, gaps, now, sheets=self._job_sheets(job, answer.get(SHEETS_KEY)), gen=gen)
+
+    def _current(self, task_id: int, gen, now: float) -> Optional[dict]:
+        """Under ``_lock``, right before a preparation's result is written (review of b737566 #3: an answer of the admin's,
+        or a line of hers, landing while a result was applied was swallowed, the draft runnable without it): the task as
+        it is now, or None when the result must not be applied: the task is over, its answers moved since the
+        preparation was given them (``fields.gen``: the preparation they set due follows), or the order it had was
+        dropped meanwhile (「不发」: the task ends as for a ready order's, ``_end_dropped``)."""
+        task = self._service.store.task(int(task_id))
+        if task is None or task["state"] not in LIVE:
+            return None
+        if gen is not None and int((task.get("fields") or {}).get("gen") or 0) != int(gen):
+            logger.info("PRM: 「做事」: task %d: its answers moved while a result was used; that result is not applied",
+                        task["id"])
+            return None
+        if self._dropped_order(task):
+            self._end_dropped(task, now)
+            return None
+        return task
+
+    def _dropped_order(self, task: dict) -> bool:
+        """Was the order the task made (not its question to her) dropped (「不发」)?"""
+        if not task.get("packet_id"):
+            return False
+        packet = self._service.store.packet(int(task["packet_id"]))
+        return (packet is not None and packet["status"] == DROPPED and packet.get("tool") == "jst.sample_order"
+                and not (packet.get("meta") or {}).get(ASK_KEY))
+
+    def _end_dropped(self, task: dict, now: float) -> None:
+        """The admin dropped the task's order while it was being prepared again (review of b737566): the preparation in
+        flight is cancelled and the task ends as it does for a 「不发」 on a ready order (``dropped``); no new draft."""
+        with self._lock:
+            self._cancel_prep(self._load(), task["id"], now)
+            self._save()
+        self._close(task, "dropped", now, why="不发")
 
     def _took(self, fields: dict, answer: dict, account: dict, items: list, gaps: list, sold: dict, couriers) -> None:
         """What a preparation's answer leaves on its task's ``fields`` (in place; under ``_lock``): the fields, notes, the
@@ -1570,18 +1630,6 @@ class Tasks:
         _keep(fields, "marks", table)
         _keep(fields, "offered", offered)
         return out
-
-    def _confirm_picks(self, task: dict, items: list, now: float) -> None:
-        """A candidate the admin picked whose colour is certain (she named it, 齐色: the worker's ``picked_codes``) is his
-        own hat: confirmed for the deal's photo gate as a code he gave (``confirm_photo`` with no draft), so a new
-        preview of the order lets it go as this one did; only a code of a style he picked (``answered.styles``)."""
-        picked = {str(v).upper() for v in (((task.get("fields") or {}).get("answered") or {}).get("styles") or {}).values()
-                  if isinstance(v, str)}
-        for item in items:
-            code = str(item.get("code") or "").upper()
-            if (item.get("how") == PICK_HOW and not item.get("held") and re.fullmatch(_HAT, code)
-                    and any(code.startswith(style) for style in picked)):
-                self._service.store.confirm_photo(task["deal_id"], code, None, now)
 
     def _link(self, task: dict, party: dict, account: dict, now: float) -> None:
         """An account the admin picked (or gave, checked in 聚水潭) is hers: a creator link (SOURCE), so the next task
@@ -1793,35 +1841,57 @@ class Tasks:
         and what the notice checks the order against (2026-12-01, ``meta.task``): ``hats`` the codes its hat lines name,
         ``hat_lines`` how many of the lines are the hats', ``left`` the hats not listed."""
         hats, codes, left = self._hats_compact(task, qty)
-        lines = [*hats, *(x for x in (self._colour_point(task), self._courier_point(task, action),
+        lines = [*hats, *(x for x in (self._colour_point(task), self._pick_point(task), self._courier_point(task, action),
                                       self._account_line(task), self._extra_point(task, now)) if x)]
         return lines, {"hats": codes, "hat_lines": len(hats), "left": left}
 
+    def _pick_point(self, task: dict) -> str:
+        """A style the admin picked by its letter that she had said she does not want (the worker's ``excluded``): his
+        pick stands, the notice says so and how to take it out (review of b737566); "" for none."""
+        styles = list(dict.fromkeys(str(i.get("style") or "") for i in task["items"] if isinstance(i, dict)
+                                    and i.get("how") == PICK_HOW and i.get("excluded") and i.get("style")))
+        return PICK_EXCLUDED.format(styles="、".join(styles[:3]), task=task["id"]) if styles else ""
+
+    @staticmethod
+    def _courier_known(fields: dict) -> list:
+        """The couriers this PC's sample orders may use, as its worker said them (``fields.couriers``); [] when not known
+        (an older worker): then nothing is said of them (review of b737566 #6)."""
+        return [str(c).upper() for c in fields.get("couriers") or [] if isinstance(c, str)]
+
     def _courier_point(self, task: dict, action: Optional[dict]) -> str:
         """One short line about the courier, the head saying which one the order has (2026-12-01): the admin's
-        (「任务 T 顺丰」) this PC cannot use (COURIER_NOT_HERE); hers that it cannot (HER_COURIER); her side asked to hurry
-        (加急 / 急 / 尽快, not 「不急」) and named no courier: how to make it 顺丰 (URGENT; URGENT_NO_SF when this PC has
-        none), the courier staying the default: the bot never upgrades it by itself.  "" otherwise."""
+        (「任务 T 顺丰」) not on the order: this PC has not got it (COURIER_NOT_HERE, its worker's list) or, not known why,
+        it was not changed (COURIER_UNCHANGED: never a made-up list); hers not on it (HER_COURIER, HER_COURIER_UNKNOWN);
+        her side asked to hurry (加急 / 急 / 尽快, never 「不急」「不用加急」) and named no courier: how to make it 顺丰
+        (URGENT; URGENT_NO_SF when this PC's list has none), the courier staying the default: the bot never upgrades it
+        by itself.  "" otherwise."""
         got = str((action or {}).get("logistics") or "").upper()
         if not got:
             return ""
         fields = task.get("fields") or {}
-        known = [str(c).upper() for c in fields.get("couriers") or [] if isinstance(c, str)]
-        have = "、".join(dict.fromkeys(_courier(c) for c in known)) or _courier(got)
+        known = self._courier_known(fields)
+        have = "、".join(dict.fromkeys(_courier(c) for c in known))
         want = str((fields.get("answered") or {}).get("courier") or "").upper()
         if want:
-            return "" if want == got else COURIER_NOT_HERE.format(want=_courier(want), have=have, got=_courier(got))
+            if want == got:
+                return ""
+            if known and want not in known:
+                return COURIER_NOT_HERE.format(want=_courier(want), have=have, got=_courier(got))
+            return COURIER_UNCHANGED.format(want=_courier(want), got=_courier(got))
         said = str(((fields.get("extracted") or {}).get("courier")) or "")
         hers = next((code for name, code in COURIER_CODES.items() if name.casefold() in said.casefold()), "")
         if hers:
-            return "" if hers == got else HER_COURIER.format(want=_courier(hers), have=have, got=_courier(got))
+            if hers == got:
+                return ""
+            return (HER_COURIER.format(want=_courier(hers), have=have, got=_courier(got)) if known
+                    else HER_COURIER_UNKNOWN.format(want=_courier(hers), got=_courier(got)))
         if got == "SF":
             return ""
         theirs = [_NOTE_TAIL.sub("", str(x.get("text") or "")) for x in task.get("lines") or []
                   if x.get("who") in ("her", "her_side") and float(x.get("at") or 0) >= float(task["window_from"])]
         if any(name.casefold() in t.casefold() for t in theirs for name in COURIER_CODES):
             return ""                                  # (she named one: the worker's reading of it stands)
-        if not any(_URGENT.search(_NOT_URGENT.sub("", t)) for t in theirs):
+        if not any(_URGENT.search(_NOT_URGENT.sub("", _ASKING.sub("", t))) for t in theirs):
             return ""
         return URGENT_NO_SF.format(have=have) if known and "SF" not in known else URGENT.format(task=task["id"])
 
@@ -1845,9 +1915,11 @@ class Tasks:
         name = self._service.wechat_review.shown(meta.get("group_name") or "群", party, task["deal_id"])
         return f"发在群「{name}」里，不是她的私聊"
 
-    def _ready(self, task: dict, party: dict, draft: dict, job: dict, now: float) -> None:
+    def _ready(self, task: dict, party: dict, draft: dict, job: dict, now: float, gen=None) -> None:
         """A previewed order: ``on``: a draft of the bot's own in 待审批 (job_id None: no reply lane), the task ``ready``;
-        ``shadow``: one trial notice, no draft, its sheets sent right after it (2026-11-28: ``_tell``), then deleted."""
+        ``shadow``: one trial notice, no draft, its sheets sent right after it (2026-11-28: ``_tell``), then deleted.
+        The draft and the task's state are written in one step under ``_lock`` with ``_current`` (review of b737566 #3:
+        never over an answer that came meanwhile, never the mark that answer set taken off); what is told goes after."""
         from . import draft_context, platforms
         from .result import DraftError, parse_draft
         svc, store = self._service, self._service.store
@@ -1856,21 +1928,21 @@ class Tasks:
         except DraftError as e:
             logger.warning("PRM: 「做事」: task %d: the prepared draft cannot be read (%s)", task["id"], e.code)
             self._drop_files(job["id"])
-            self._preview_failed(task, f"Mac 交回的草稿格式不对（{e.code}）", now)
+            self._preview_failed(task, f"Mac 交回的草稿格式不对（{e.code}）", now, gen)
             return
         block = parsed.platform or {}
         action = block.get("action")
         if not isinstance(action, dict) or action.get("action") != "jst.sample_order":
             self._drop_files(job["id"])
             self._preview_failed(task, "；".join(block.get("problems") or []) or parsed.platform_refused or
-                                 "没有寄样单", now)
+                                 "没有寄样单", now, gen)
             return
         ready = block.get("verdict") == "ready"
         photo = bool(parsed.photo_held) or not ready and any("对图" in str(p) for p in block.get("problems") or [])
         if not ready and not photo:
             self._drop_files(job["id"])
             self._preview_failed(task, "；".join(block.get("problems") or [])[:120] or
-                                 platforms.VERDICTS.get(block.get("verdict"), "没通过"), now)
+                                 platforms.VERDICTS.get(block.get("verdict"), "没通过"), now, gen)
             return
         # (the compact notice, 2026-11-28: the head and the task's lines, the rest in the console)
         head = self._ready_head(task, self._name(task, party), action)
@@ -1881,37 +1953,16 @@ class Tasks:
             text = _lines(f"{TRIAL}任务 {task['id']} {head}",
                           [*lines, self._held_line(task), f"聚水潭预览：{verdict}",
                            *self._note_points(task, NOTES_SHOWN, NOTE_CHARS)], [TRIAL_READY])
-            store.update_task(task["id"], now, state="ready", attempts=0)
+            with self._lock:
+                if self._current(task["id"], gen, now) is None:
+                    return                             # (its sheets: deleted by ``_prepared``)
+                store.update_task(task["id"], now, state="ready", attempts=0)
             if self._tell_once(task, "ready", text, now, files=self._trial_sheets.pop(int(job["id"]), [])):
                 # (the same order again: no second notice; its 对图单 go right after it, 2026-11-28)
                 store.update_task(task["id"], now, notice_at=now)
                 store.add_event(task["deal_id"], task["party_id"], "task_ready",
                                 {"task": task["id"], "trial": True, "verdict": block.get("verdict")}, actor="system",
                                 now=now)
-            return
-        old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
-        mark = self._again_done(task["id"], now)       # (this preparation's result is in, 2026-12-01)
-        if old is not None and old["status"] in (APPROVED, EXECUTING, SENDING, SENT):
-            # (approved meanwhile: that order is under way; a second one is never prepared, 4.3).  One that differs from
-            # it is never dropped without a word (2026-12-01: the admin changed its hats, the old order was made)
-            self._drop_files(job["id"])
-            store.update_task(task["id"], now, state="executing" if old["status"] != SENT else "ready")
-            if not _same((old.get("platform") or {}).get("action"), action):
-                self._tell(f"task:{task['id']}:gone:{old['id']}", AGAIN_GONE.format(
-                    task=task["id"], n=old["id"], note=self._change_note({**task, "packet_id": old["id"]})))
-                logger.warning("PRM: 「做事」: task %d prepared again to another order, but packet %d is being made "
-                               "already; the admin is told", task["id"], old["id"])
-            return
-        if (old is not None and old["status"] == PENDING and not (old.get("meta") or {}).get(ASK_KEY)
-                and _same((old.get("platform") or {}).get("action"), action)):
-            # (her later lines changed nothing of the order: the draft that waits stays, no second notice; the admin
-            # who changed something, or tried 「执行」 meanwhile, hears it may run: AGAIN_SAME)
-            self._drop_files(job["id"])
-            store.update_task(task["id"], now, state="ready", attempts=0)
-            if mark.get("admin") or mark.get("tried"):
-                self._tell(f"task:{task['id']}:same:{int(now)}", AGAIN_SAME.format(task=task["id"], n=old["id"]))
-            logger.info("PRM: 「做事」: task %d prepared again: the same order, packet %d still waits", task["id"],
-                        old["id"])
             return
         _, sheets, extra = draft_context.take_operator_files(svc._relay.store.operator_files(job["id"]),
                                                              parsed.operator_files, [])
@@ -1920,7 +1971,9 @@ class Tasks:
         colours = {str(i["code"]): " ".join(str(i.get("colour_name") or "").split())[:10] for i in task["items"]
                    if isinstance(i, dict) and i.get("code") and i.get("held") and str(i.get("colour_name") or "").strip()}
         packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "lines": lines, **check,
-                                    **({"colours": colours} if colours else {})}, **self._group_meta(task)}
+                                    **({"colours": colours} if colours else {}),
+                                    **({"picked": self._picked_codes(task)} if self._picked_codes(task) else {})},
+                       **self._group_meta(task)}
         if sheets:
             packet_meta[draft_context.OPERATOR_FILES] = sheets
         if parsed.gated:
@@ -1935,6 +1988,64 @@ class Tasks:
         attention = not ready or bool((task["fields"] or {}).get("caution"))
         reason = (task["fields"] or {}).get("caution") or ("" if ready else HELD_REASON)
         chat = task["chat_id"] or party["wxid"]
+        new_sheets = [f.get("path") for f in sheets if isinstance(f, dict)]
+        tells: list = []
+        with self._lock:
+            fresh = self._current(task["id"], gen, now)
+            if fresh is None:
+                draft_context.delete_files(new_sheets)
+                return
+            task = fresh
+            old = store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+            mark = self._again_done(task["id"], now)   # (this preparation's result is in, 2026-12-01)
+            done = self._apply_ready(task, old, parsed, action, block, packet_meta, attention, reason, chat, mark,
+                                     head, lines, new_sheets, now, tells)
+        for key, text in tells:
+            self._tell(key, text)
+        if done:
+            logger.info("PRM: 「做事」: task %d ready: packet %s (%s)", task["id"], done, block.get("verdict"))
+
+    def _apply_ready(self, task: dict, old: Optional[dict], parsed, action: dict, block: dict, packet_meta: dict,
+                     attention: bool, reason: str, chat: str, mark: dict, head: str, lines: list, new_sheets: list,
+                     now: float, tells: list) -> Optional[int]:
+        """``_ready``'s writes, under ``_lock`` (nothing here takes another lock than the store's): the order under way
+        already (AGAIN_GONE), the same order (AGAIN_SAME, or the courier he asked for not on it: AGAIN_SAME_COURIER), the
+        waiting order refilled on its number (``_refill``), or a new draft.  ``tells``: ``(key, text)`` to say after the
+        lock.  Returns the draft's number when one waits now."""
+        from . import draft_context
+        svc, store = self._service, self._service.store
+        if old is not None and old["status"] in (APPROVED, EXECUTING, SENDING, SENT):
+            # (approved meanwhile: that order is under way; a second one is never prepared, 4.3).  One that differs from
+            # it is never dropped without a word (2026-12-01: the admin changed its hats, the old order was made)
+            draft_context.delete_files(new_sheets)
+            store.update_task(task["id"], now, state="executing" if old["status"] != SENT else "ready")
+            if not _same((old.get("platform") or {}).get("action"), action):
+                tells.append((f"task:{task['id']}:gone:{old['id']}", AGAIN_GONE.format(
+                    task=task["id"], n=old["id"], note=self._change_note({**task, "packet_id": old["id"]}))))
+                logger.warning("PRM: 「做事」: task %d prepared again to another order, but packet %d is being made "
+                               "already; the admin is told", task["id"], old["id"])
+            return None
+        if (old is not None and old["status"] == PENDING and not (old.get("meta") or {}).get(ASK_KEY)
+                and _same((old.get("platform") or {}).get("action"), action)):
+            # (her later lines changed nothing of the order: the draft that waits stays, no second notice; the admin
+            # who changed something, or tried 「执行」 meanwhile, hears it may run: AGAIN_SAME; the courier he asked for
+            # and did not get is said whoever asked, review of b737566 #6)
+            draft_context.delete_files(new_sheets)
+            store.update_task(task["id"], now, state="ready", attempts=0)
+            fields = task.get("fields") or {}
+            want = str((fields.get("answered") or {}).get("courier") or "").upper()
+            got = str(action.get("logistics") or "").upper()
+            known = self._courier_known(fields)
+            if want and got and want != got:
+                why = (f"这台电脑寄样只配了{'、'.join(dict.fromkeys(_courier(c) for c in known))}"
+                       if known and want not in known else f"这台电脑的 worker 可能是旧的，或者没配{_courier(want)}")
+                tells.append((f"task:{task['id']}:same:{int(now)}", AGAIN_SAME_COURIER.format(
+                    task=task["id"], want=_courier(want), got=_courier(got), why=why, n=old["id"])))
+            elif mark.get("admin") or mark.get("tried"):
+                tells.append((f"task:{task['id']}:same:{int(now)}", AGAIN_SAME.format(task=task["id"], n=old["id"])))
+            logger.info("PRM: 「做事」: task %d prepared again: the same order, packet %d still waits", task["id"],
+                        old["id"])
+            return int(old["id"])
         if (old is not None and old["status"] == PENDING and not (old.get("meta") or {}).get(ASK_KEY)
                 and old.get("tool") == "jst.sample_order" and str(old.get("chat_id") or "") == str(chat)):
             # (2026-12-01, r2: the order the admin was told keeps its number: the same draft, the new order, a new
@@ -1945,21 +2056,18 @@ class Tasks:
                 store.add_event(task["deal_id"], task["party_id"], "task_ready",
                                 {"task": task["id"], "packet": old["id"], "verdict": block.get("verdict"), "again": True},
                                 actor="system", now=now)
-                logger.info("PRM: 「做事」: task %d prepared again: packet %d keeps its number (%s)", task["id"],
-                            old["id"], block.get("verdict"))
-                if not svc.wechat_review.ready:
-                    self._tell(f"task:{task['id']}:ready:{old['id']}:{previews}",
-                               _lines(f"#{old['id']} 重新准备过了：{head}",
-                                      [*lines, self._held_line(task), reply_line(parsed.reply_draft),
-                                       self._group_line(task)], [CONSOLE_READY.format(n=old["id"])]))
-                return
+                if not self._told_in_wechat(old):
+                    # (no WeChat notice tells it: the review is off, or the draft is older than its cutoff and stays the
+                    # console's: one line says it was prepared again, always; review of b737566)
+                    tells.append((f"task:{task['id']}:ready:{old['id']}:{previews}",
+                                  _lines(f"#{old['id']} 重新准备过了：{head}",
+                                         [*lines, self._held_line(task), reply_line(parsed.reply_draft),
+                                          self._group_line(task)], [CONSOLE_READY.format(n=old["id"])])))
+                return int(old["id"])
             fresh = store.packet(old["id"])            # (decided meanwhile: as an order decided before this, or anew)
             if fresh is not None and fresh["status"] in (APPROVED, EXECUTING, SENDING, SENT):
-                draft_context.delete_files([f.get("path") for f in sheets if isinstance(f, dict)])
-                store.update_task(task["id"], now, state="executing" if fresh["status"] != SENT else "ready")
-                self._tell(f"task:{task['id']}:gone:{fresh['id']}", AGAIN_GONE.format(
-                    task=task["id"], n=fresh["id"], note=self._change_note({**task, "packet_id": fresh["id"]})))
-                return
+                return self._apply_ready(task, fresh, parsed, action, block, packet_meta, attention, reason, chat,
+                                         mark, head, lines, new_sheets, now, tells)
             old = fresh
         # (a new draft: none waited, the one that waited was her question, or it went elsewhere: superseded as before)
         replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
@@ -1975,11 +2083,35 @@ class Tasks:
         store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "packet": packet_id,
                                                                           "verdict": block.get("verdict")},
                         actor="system", now=now)
-        logger.info("PRM: 「做事」: task %d ready: packet %d (%s)", task["id"], packet_id, block.get("verdict"))
         if not svc.wechat_review.ready:
-            self._tell(f"task:{task['id']}:ready:{packet_id}",
-                       _lines(f"#{packet_id} {head}", [*lines, self._held_line(task), reply_line(parsed.reply_draft),
-                                                       self._group_line(task)], [CONSOLE_READY.format(n=packet_id)]))
+            tells.append((f"task:{task['id']}:ready:{packet_id}",
+                          _lines(f"#{packet_id} {head}", [*lines, self._held_line(task), reply_line(parsed.reply_draft),
+                                                          self._group_line(task)], [CONSOLE_READY.format(n=packet_id)])))
+        return int(packet_id)
+
+    def _told_in_wechat(self, packet: dict) -> bool:
+        """Is this waiting draft told in the admin's WeChat (微信里审批草稿 on, and it has a notice there or will get its
+        first: made after the review's cutoff)?  A refill of one that is not gets a line of its own."""
+        review = self._service.wechat_review
+        if not review.ready:
+            return False
+        try:
+            return (self._service.store.wechat_review(int(packet["id"])) is not None
+                    or float(packet.get("created_at") or 0) >= float(review._cutoff()))
+        except Exception:
+            logger.exception("PRM: 「做事」: whether draft %s is told in WeChat could not be read", packet.get("id"))
+            return False
+
+    def _picked_codes(self, task: dict) -> list:
+        """The hats the admin's letter picks let go in this order (``PICK_HOW``, not held: the colour her picture shows
+        of the style he picked; only a code of a style he did pick, ``answered.styles``): kept with the draft
+        (``meta.task.picked``, draft_context ``picked_of``), never a confirmation of the deal's (review of b737566 #5)."""
+        styles = {str(v).upper() for v in (((task.get("fields") or {}).get("answered") or {}).get("styles") or {}).values()
+                  if isinstance(v, str)}
+        return list(dict.fromkeys(
+            str(i["code"]).upper() for i in task["items"] if isinstance(i, dict) and i.get("how") == PICK_HOW
+            and not i.get("held") and re.fullmatch(_HAT, str(i.get("code") or ""))
+            and any(str(i["code"]).upper().startswith(s) for s in styles)))
 
     # (the packet's meta a preparation writes: a refilled draft gets these anew, keeps any other key of its own)
     REFILLED = (PACKET_KEY, "operator_files", "draft_context", "photo_held", "photo_confirmed", "photo_hats",
@@ -2060,10 +2192,15 @@ class Tasks:
         self._tell(f"task:{task['id']}:{what}:{int(now)}", text, files=files, task=task)
         return True
 
-    def _preview_failed(self, task: dict, why: str, now: float) -> None:
-        attempts = int(task["attempts"]) + 1
+    def _preview_failed(self, task: dict, why: str, now: float, gen=None) -> None:
         store = self._service.store
-        store.update_task(task["id"], now, attempts=attempts, state="waiting_admin")
+        with self._lock:                               # (never over an answer that came meanwhile: ``_current``)
+            fresh = self._current(task["id"], gen, now)
+            if fresh is None:
+                return
+            task = fresh
+            attempts = int(task["attempts"]) + 1
+            store.update_task(task["id"], now, attempts=attempts, state="waiting_admin")
         if attempts >= MAX_ATTEMPTS:
             self._end(task, "preview", now, why=why[:80])
             return
@@ -2075,18 +2212,23 @@ class Tasks:
     def _trial(self) -> str:
         return TRIAL if self.shadow else ""
 
-    def _gaps(self, task: dict, party: dict, gaps: list, now: float, sheets=()) -> None:
+    def _gaps(self, task: dict, party: dict, gaps: list, now: float, sheets=(), gen=None) -> None:
         """What is missing: a question to the admin (ADMIN_GAPS, one notice), or one to her (HER_GAPS: ``on``, not in a
         takeover: an ordinary draft to her chat, pending; else the admin is told).  ``sheets``: the 对图单 the worker made
         for the question about her pictures (``SHEETS_KEY``): they go right after that notice (2026-11-28), with any
-        other notice they are deleted."""
+        other notice they are deleted.  The task's state is written under ``_lock`` with ``_current`` (review of
+        b737566 #3); the question about her pictures is remembered with the pictures it asks about (``_remember``)."""
         svc, store = self._service, self._service.store
         admin = [g for g in gaps if g in ADMIN_GAPS]
         her = [g for g in gaps if g in HER_GAPS]
         state = "waiting_admin" if admin else "waiting_creator" if her else "waiting_admin"
-        store.update_task(task["id"], now, state=state)
-        store.add_event(task["deal_id"], task["party_id"], "task_gap", {"task": task["id"], "gaps": gaps},
-                        actor="system", now=now)
+        with self._lock:
+            if self._current(task["id"], gen, now) is None:
+                self._drop_pictures(sheets)
+                return
+            store.update_task(task["id"], now, state=state)
+            store.add_event(task["deal_id"], task["party_id"], "task_gap", {"task": task["id"], "gaps": gaps},
+                            actor="system", now=now)
         task = store.task(task["id"])
         if admin:
             if admin == ["account"] and self._account_busy(task):
@@ -2098,6 +2240,8 @@ class Tasks:
             files = list(sheets) if admin[0] == "pictures" else []
             if not files:
                 self._drop_pictures(sheets)
+            if admin[0] == "pictures":
+                self._remember(task["id"], text, now)
             if self._tell_once(task, admin[0], text, now, files=files):
                 store.update_task(task["id"], now, notice_at=now)
             return
@@ -2107,13 +2251,31 @@ class Tasks:
             deal = store.deal(task["deal_id"])
             in_takeover = deal is not None and svc._mode(deal, now) != "copilot"
             if self.mode == "on" and ask and not in_takeover:
-                self._ask_her(task, party, ask, her[0], now)
+                with self._lock:
+                    if self._current(task["id"], gen, now) is not None:
+                        self._ask_her(task, party, ask, her[0], now)
             else:
                 self._tell_once(task, her[0], _lines(
                     f"{self._trial()}任务 {task['id']} {self._name(task, party)}要寄样，还差{GAP_WORDS[her[0]]}"
                     "（要她答）", [self._asked_point(task), "她在人工接管：要问她请你直接在微信里问" if in_takeover else
                                   f"正式开着时会起草一句问她：「{ask}」" if ask else ""],
                     [f"回「任务 {task['id']} 不办」：这件事不办了"]), now)
+
+    def _remember(self, task_id: int, text: str, now: float) -> None:
+        """The question about her pictures as told (its words, no white space) and the pictures it offers letters for
+        (``fields.offered``): a lone 「a」 quoting it is resolved by what it asked, never by the quote's own words (review
+        of b737566: a quote WeChat cut could show one of two pictures).  The newest NOTICES_KEPT."""
+        with self._lock:
+            task = self._service.store.task(int(task_id))
+            if task is None:
+                return
+            fields = dict(task.get("fields") or {})
+            offered = fields.get("offered") if isinstance(fields.get("offered"), dict) else {}
+            pics = sorted(int(k) for k in offered if str(k).isdigit())
+            flat = _flat(text)[:2000]
+            kept = [n for n in fields.get("notices") or [] if isinstance(n, dict) and n.get("text") != flat]
+            fields["notices"] = [*kept, {"text": flat, "pics": pics}][-NOTICES_KEPT:]
+            self._service.store.update_task(task["id"], now, fields=fields)
 
     def _account_busy(self, task: dict) -> bool:
         finder = getattr(self._service, "account_find", None)
@@ -2254,6 +2416,11 @@ class Tasks:
         order ready for 「执行」, is over).  ``shadow``: a trial order nobody can execute is over END_SEC after its
         notice (quietly: her next request, weeks later, is a task of its own and not this one's lines again)."""
         store = self._service.store
+        for task in store.tasks(("open", "preparing", "waiting_admin"), kind="sample_order", limit=200):
+            # (its order dropped while it was being prepared again: over, as for a ready order's 「不发」; the
+            # preparation in flight cancelled, no new draft from it: review of b737566)
+            if self._dropped_order(task):
+                self._end_dropped(task, now)
         for task in store.tasks(("ready", "executing", "waiting_creator"), limit=200):
             if not task.get("packet_id"):
                 if self.shadow and task["state"] == "ready" and now - float(task["updated_at"]) >= END_SEC:
@@ -2618,8 +2785,8 @@ class Tasks:
         picture): ``[(picture, letter, style)]``, or the one line that refuses it (nothing changed).  A letter means what
         it meant in the notice it answers: every letter a picture was offered keeps its style for the task's life
         (``fields.marks``, ``_marked``), so an older notice's letter never picks another style; one never offered is
-        refused with the newest question's letters.  「a」 alone: the picture of the notice it quotes (its lines with
-        letters), else of the newest question, when there is exactly one."""
+        refused with the newest question's letters.  「a」 alone (only ever quoting): the picture the quoted question
+        asked about as the bot told it (``_quoted_pictures``), when it asked about exactly one."""
         n = task["id"]
         table = fields.get("marks") if isinstance(fields.get("marks"), dict) else {}
         offered = fields.get("offered") if isinstance(fields.get("offered"), dict) else {}
@@ -2628,8 +2795,9 @@ class Tasks:
         out, seen = [], set()
         for no, letter in pairs:
             if not no:
-                asked = sorted({int(x) for x in _ASKED_LINE.findall(quote or "")}) or sorted(
-                    int(k) for k in offered if str(k).isdigit())
+                asked = self._quoted_pictures(fields, quote)
+                if asked is None:
+                    return NOTICE_UNKNOWN.format(task=n)
                 if len(asked) != 1:
                     return (WHICH_PICTURE.format(task=n, count=len(asked), example=f"{asked[0]} {letter}") if asked
                             else NOTHING_ASKED.format(task=n))
@@ -2645,6 +2813,19 @@ class Tasks:
                 return BAD_MARK.format(task=n, no=no, mark=letter, marks="、".join(letters))
             out.append((int(no), letter, str(options[letter])))
         return out
+
+    @staticmethod
+    def _quoted_pictures(fields: dict, quote: str) -> Optional[list]:
+        """The pictures the question a quote is of asked about with letters, as the bot remembered that question when
+        it told it (``_remember``): the notice whose words the quote's are the start of (WeChat may cut a quote) or
+        start with (it may carry the line about its pictures); None when no remembered question is it, or several that
+        asked about other pictures are (a quote too short to tell)."""
+        q = _flat(quote)
+        if not q:
+            return None
+        hits = {tuple(n.get("pics") or []) for n in fields.get("notices") or [] if isinstance(n, dict)
+                and isinstance(n.get("text"), str) and n["text"] and (n["text"].startswith(q) or q.startswith(n["text"]))}
+        return list(hits.pop()) if len(hits) == 1 else None
 
     @staticmethod
     def _picked(task: dict, answered: dict, picked: list) -> str:
@@ -2666,10 +2847,13 @@ class Tasks:
     def _courier_answer(self, task: dict, fields: dict, answered: dict, code: str):
         """「任务 T 顺丰」 (2026-12-01): the task's courier from now on (``answered.courier``: it wins over her words and
         stays), checked against the couriers this PC may use when its worker said them (``fields.couriers``:
-        COURIER_MISSING, nothing changed).  ``(reply, prepare again)``: again when an order waits or is being prepared;
-        the courier it has already, or no order yet (a question waits): kept, nothing prepared."""
+        COURIER_MISSING, nothing changed; not said, an older worker: tried, COURIER_TRY, the result says).  ``(reply,
+        prepare again)``: again when an order waits or a preparation is settling, queued or running (review of b737566
+        #2: whatever it was given is not what he wants now, it is cancelled and prepared again); the courier the waiting
+        order has already with nothing in flight, or no order yet (a question waits): kept, nothing prepared.  Under
+        ``_lock``."""
         n, name = task["id"], _courier(code)
-        known = [str(c).upper() for c in fields.get("couriers") or [] if isinstance(c, str)]
+        known = self._courier_known(fields)
         if not code or (known and code not in known):
             return COURIER_MISSING.format(task=n, have="、".join(dict.fromkeys(_courier(c) for c in known)),
                                           want=name, code=code or "?")
@@ -2678,11 +2862,15 @@ class Tasks:
         waiting = (packet is not None and packet["status"] == PENDING and not (packet.get("meta") or {}).get(ASK_KEY))
         current = str((((packet or {}).get("platform") or {}).get("action") or {}).get("logistics") or "").upper() \
             if waiting else ""
-        if current == code:
+        state = self._load()
+        flight = (str(n) in state["due"] or int((state.get("prep") or {}).get("task") or 0) == n
+                  or task["state"] in ("open", "preparing"))
+        tryout = "" if known else COURIER_TRY.format(name=name)
+        if current == code and not flight:
             return f"好的，任务 {n} 就用{name}（现在这一单已经是{name}）", False
-        if not waiting and task["state"] not in ("open", "preparing", "ready"):
-            return f"好的，任务 {n} 建单时用{name}", False
-        return f"好的，任务 {n} 改发{name}", True
+        if not waiting and not flight and task["state"] != "ready":
+            return f"好的，任务 {n} 建单时用{name}{tryout}", False
+        return f"好的，任务 {n} 改发{name}{tryout}", True
 
     def _hats_answered(self, task: dict, answered: dict, verb: str, args: tuple, now: float) -> str:
         """The admin's hats (2026-11-27), kept in ``answered`` for every next preparation, the last answer winning:
@@ -2997,6 +3185,11 @@ class Tasks:
             state = self._load() if self.on else {"spot": None, "prep": None, "pause": 0}
             return {"mode": self.mode, "spot": (state.get("spot") or {}).get("id"),
                     "prep": (state.get("prep") or {}).get("id"), "pause": state.get("pause") or 0}
+
+
+def _flat(text) -> str:
+    """Words with no white space (a quote and the notice it is of compared: WeChat may change line breaks)."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")))
 
 
 def _lines(head: str, points=(), answers=()) -> str:

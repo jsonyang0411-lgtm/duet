@@ -576,6 +576,20 @@ def preview_stamp(preview) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+def draft_version(packet: dict) -> str:
+    """Which content of a draft a console card shows (2026-12-01, review of b737566 #1: a 「做事」 order keeps its number
+    when it is prepared again, so a card opened before that would approve another order): its words, its files, its
+    platform action, its preview and how many new previews of it ended.  The console sends it back with every decision
+    that acts on the content (``PrmService.decide`` ``version``); another one than the draft's now is refused."""
+    data = packet.get("platform") if isinstance(packet.get("platform"), dict) else {}
+    blob = json.dumps({"t": str(packet.get("text") or ""),
+                       "a": [str(a.get("path") or a.get("name") or "") for a in packet.get("attachments") or []
+                             if isinstance(a, dict)],
+                       "p": data.get("action"), "s": preview_stamp(data.get("preview")) if data.get("preview") else "",
+                       "n": int(data.get("previews") or 0)}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class Said:
     """What a message of the admin says, before anything is looked up (``read``)."""

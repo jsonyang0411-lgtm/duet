@@ -1418,7 +1418,11 @@ def _prm_packet(data: dict) -> dict:
     if _prm is None:
         return {"ok": False, "error": "机器人没有运行（或没打开达人副驾驶），现在不能处理草稿"}
     text = data.get("text")
-    return _prm.decide(packet_id, str(data.get("action") or ""), None if text is None else str(text))
+    # (``version``: the content the card showed, its ``version`` in /api/prm; 2026-12-01: a decision for another one is
+    # refused, ``code`` version_changed, the card reloads)
+    version = data.get("version")
+    return _prm.decide(packet_id, str(data.get("action") or ""), None if text is None else str(text),
+                       version=None if version is None else str(version), console=True)
 
 
 def _stop_bot():

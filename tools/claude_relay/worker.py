@@ -5122,8 +5122,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         given = task_stage.admin_pictures(meta.get("answered"), photos, out["items"])
         if context is not None:                          # (the admin's hats: her picture N on their held rows, 11-28)
             context.given = given
-            # (2026-12-01: a candidate he picked whose colour she named, or 齐色, is his own hat, as a code he gave: the
-            # gate lets it go, the bot confirms it for the deal with the answer; any other colour is held for a look)
+            # (2026-12-01: a candidate he picked, in the colour her picture shows of it, goes as a photo-sure match's
+            # would: this job's gate lets it go, the bot keeps it with this draft only; any other colour is held)
             picked = task_stage.picked_codes(out["items"])
             if picked:
                 context.confirmed = list(dict.fromkeys([*context.confirmed, *picked]))

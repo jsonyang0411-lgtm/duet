@@ -2048,42 +2048,82 @@ def test_each_candidate_gets_a_letter_and_a_letter_never_names_another_style(wor
     assert [r["label"] for r in rows] == ["第 1 张图：a 像 A7269901002「测试药盒帽二」", "第 1 张图：b 也像 A7269901001「测试药盒帽」"]
 
 
-def test_a_picked_candidate_is_its_style_and_its_colour_comes_by_the_rules(worker):  # noqa: F811
-    """「任务 T 1 b」 (the bot sends ``answered.styles``): picture 1's hat is that style; its colour: the one she named
-    or 齐色 (the admin's own: not held, his for the photo gate), else the photo's (the index's best of that style for her
-    picture: held, said in a note); a style the shop does not sell is asked again with why; a picture not here keeps
-    the pick (no photo's colour: hers, or the colour gap)."""
+def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker):  # noqa: F811
+    """「任务 T 1 b」 (the bot sends ``answered.styles``): picture 1's hat is that style; its colours by the rules of any
+    hat, held exactly as a photo-sure match's (review of b737566 #5): the colour her picture shows of that style (the
+    index's best colour of it for her picture) goes, any other (one she named, 齐色's others) is held for 「对过图」; only
+    the ones that go are ``picked_codes`` (this job's gate, this draft).  A style the shop does not sell is asked again
+    with why and takes no style a word of hers would name; a picture not here keeps the pick (no colour a photo
+    showed: held)."""
     t = worker.task_stage
 
     def hats(out):
         return [(i["no"], i["code"], i["how"], i["colour"], i["held"]) for i in out["items"]]
 
-    out = _prepared(worker, {"styles": {"1": "A7269901001"}}, photos=UNSURE_PIC,
-                    said={"colours": [{"colour": "米白", "of": ""}]})
-    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "named", False)] and out["unresolved"] == [] and out["gaps"] == []
-    assert t.picked_codes(out["items"]) == [CODE_A]
-    assert t.admin_pictures({"styles": {"1": "A7269901001"}}, UNSURE_PIC, out["items"]) == {
-        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "01" * 32}}
-    out = _prepared(worker, {"styles": {"1": "A7269901001"}}, photos=UNSURE_PIC, all_colours=True)
-    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "all", False), (1, CODE_B, t.PICK_HOW, "all", False)]
-    out = _prepared(worker, {"styles": {"1": "A7269901001"}}, photos=UNSURE_PIC)
-    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", True)] and t.picked_codes(out["items"]) == []
-    assert "第 1 张图：你挑的 A7269901001，颜色照图（咖啡），要你看一眼" in out["notes"]
-    assert t.admin_pictures({"styles": {"1": "A7269901001"}}, UNSURE_PIC, out["items"]) == {}
-    out = _prepared(worker, {"styles": {"1": "A7269901099"}}, photos=UNSURE_PIC)
+    picked = {"styles": {"1": "A7269901001"}}
+    out = _prepared(worker, picked, photos=UNSURE_PIC, said={"colours": [{"colour": "米白", "of": ""}]})
+    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "named", True)] and out["unresolved"] == [] and out["gaps"] == []
+    assert "第 1 张图：你挑的 A7269901001，米白她的图上看不出来，要你看一眼" in out["notes"]
+    assert t.picked_codes(out["items"]) == [] and t.admin_pictures(picked, UNSURE_PIC, out["items"]) == {}
+    out = _prepared(worker, picked, photos=UNSURE_PIC, said={"colours": [{"colour": "咖啡", "of": ""}]})
+    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "named", False)] and t.picked_codes(out["items"]) == [CODE_B]
+    assert t.admin_pictures(picked, UNSURE_PIC, out["items"]) == {
+        CODE_B: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "01" * 32}}
+    out = _prepared(worker, picked, photos=UNSURE_PIC, all_colours=True)
+    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "all", True), (1, CODE_B, t.PICK_HOW, "all", False)]
+    out = _prepared(worker, picked, photos=UNSURE_PIC)
+    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)] and t.picked_codes(out["items"]) == [CODE_B]
+    out = _prepared(worker, {"styles": {"1": "A7269901099"}}, photos=UNSURE_PIC, said={"picks_text": [
+        {"ref": "A7269901099", "colour": ""}]})
     assert out["items"] == [] and out["unresolved"] == [
         {"no": 1, "picture": "图片-1.jpg", "top": [], "why": "你挑的 A7269901099 在抖音店里没在卖"}]
     assert out["gaps"] == ["pictures"]
     out = _prepared(worker, {"styles": {"5": "A7269901001"}}, photos=UNSURE_PIC[:0],
                     said={"colours": [{"colour": "米白", "of": ""}]})
-    assert hats(out) == [(5, CODE_A, t.PICK_HOW, "named", False)]
+    assert hats(out) == [(5, CODE_A, t.PICK_HOW, "named", True)]           # (no picture of it here: nothing it showed)
     assert "第 5 张图不在这台电脑上：你挑的款照寄" in out["notes"]
     # (a code he gives for the picture wins over a pick of it: the bot keeps one of the two, and so does the worker)
     out = _prepared(worker, {"codes": {"1": [CODE_C]}, "styles": {"1": "A7269901001"}}, photos=UNSURE_PIC)
     assert hats(out) == [(1, CODE_C, "你给的编码", "admin", False)]
+    # (a style she said she does not want that he picked: his pick stands, marked so for the notice)
+    out = _prepared(worker, picked, photos=UNSURE_PIC, said={"exclude": ["A7269901001"]})
+    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)] and out["items"][0]["excluded"] is True
+    assert "A7269901001：她说过不要这款，你挑了它，照寄" in out["notes"]
     # (the letters: the bot's table goes in, each candidate of an unsure picture comes back with one)
     out = _prepared(worker, None, photos=UNSURE_PIC, marks={"1": {"a": "A7269901002"}})
     assert [(x["style"], x["mark"]) for x in out["unresolved"][0]["top"]] == [("A7269901001", "b"), ("A7269901002", "a")]
+
+
+def test_a_letter_holds_a_colour_her_photo_never_showed_as_a_photo_match_does(worker):  # noqa: F811
+    """The reviewer's case (b737566 #5): her picture shows style 1 in 咖啡, she typed 米白 with no picture to it.  The
+    photo-sure match holds 米白 for a look; the letter for the same style does the same now, and 齐色 holds the colours
+    the picture did not show, picked or matched alike."""
+    t = worker.task_stage
+    photo = [{"name": "图片-1.jpg", "hats": [hat(STYLE_1, "测试药盒帽", 1.25, ("咖啡", CODE_B, 2.0)),
+                                             hat(STYLE_2, "测试药盒帽二", 1.24, ("粉色", CODE_C, 9.0))]}]
+    said = {"colours": [{"colour": "米白", "of": ""}]}
+
+    def run(answered, sure, **kw):
+        real = t.extract
+        t.extract = lambda asker, ls: (extract(REC, **kw), True)
+        try:
+            return t.prepare({"lines": [{"at": 1, "who": "her", "text": "老师要米白的"}],
+                              "answered": answered, "deal_accounts": [
+                {"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}]},
+                asker={"host": "h", "model": "m", "key": "k"},
+                find=lambda s: {"searches": [{**x, "candidates": [], "stopped": None} for x in s]},
+                photos=photo, sure=lambda e: sure, sure_codes=lambda e: [CODE_B] if sure else [],
+                pick=None, picture_url=None, cat=catalogue(worker), couriers=["ZTO"])
+        finally:
+            t.extract = real
+
+    matched, picked = run(None, True, **said), run({"styles": {"1": "A7269901001"}}, False, **said)
+    assert [(i["code"], i["held"]) for i in matched["items"]] == [(CODE_A, True)]
+    assert [(i["code"], i["held"]) for i in picked["items"]] == [(CODE_A, True)] and t.picked_codes(picked["items"]) == []
+    matched, picked = run(None, True, all_colours=True), run({"styles": {"1": "A7269901001"}}, False, all_colours=True)
+    assert {(i["code"], i["held"]) for i in matched["items"]} == {(CODE_A, True), (CODE_B, False)}
+    assert {(i["code"], i["held"]) for i in picked["items"]} == {(CODE_A, True), (CODE_B, False)}
+    assert t.picked_codes(picked["items"]) == [CODE_B]
 
 
 def test_the_admins_courier_wins_over_hers_and_one_this_pc_lacks_is_said(worker):  # noqa: F811
@@ -2098,13 +2138,14 @@ def test_the_admins_courier_wins_over_hers_and_one_this_pc_lacks_is_said(worker)
     assert out["action"]["logistics"] == "SF"
 
 
-@pytest.mark.parametrize("colour", ["", "米白"])
+@pytest.mark.parametrize("colour", ["", "米白", "咖啡"])
 def test_a_letter_answered_in_wechat_reaches_the_order_by_its_style_with_the_admins_courier(worker, stage,  # noqa: F811
                                                                                           colour):
     """End to end: the picture the index and the model could not tell is asked about with letters (the notice and its
-    sheet alike); the admin answers 「任务 T 1 b」 and 「任务 T 顺丰」; the next preparation sends that style, its colour
-    the photo's (held for a look) or the one she named (his: let go by the photo gate, confirmed for the deal), by 顺丰,
-    and the answer says this PC's couriers."""
+    sheet alike); the admin answers 「任务 T 1 b」 and 「任务 T 顺丰」; the next preparation sends that style by 顺丰, and the
+    answer says this PC's couriers.  Its colour: the one her picture shows of the style (none named, or she named that
+    one) goes, let go by this job's photo gate and kept with the draft only (``meta.task.picked``: no confirmation of the
+    deal's); another one she named (咖啡) is held for 「对过图」 (review of b737566 #5)."""
     st = stage
     unsure = [hat(STYLE_2, "测试药盒帽二", 1.19, ("粉色", CODE_C, 2.0)),
               hat(STYLE_1, "测试药盒帽", 1.185, ("米白", CODE_A, 2.0))]
@@ -2142,15 +2183,19 @@ def test_a_letter_answered_in_wechat_reaches_the_order_by_its_style_with_the_adm
     [task] = st.bot.prm.store.tasks()
     assert task["state"] == "ready", (task["state"], task["gaps"])
     [item] = task["items"]
-    assert (item["no"], item["code"], item["how"], item["held"]) == (1, CODE_A, ts.PICK_HOW, not colour)
+    code, held = (CODE_B, True) if colour == "咖啡" else (CODE_A, False)
+    assert (item["no"], item["code"], item["how"], item["held"]) == (1, code, ts.PICK_HOW, held)
     packet = st.bot.prm.store.packet(task["packet_id"])
     assert packet["platform"]["action"]["logistics"] == "SF"
-    assert packet["platform"]["action"]["items"] == [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}]
-    confirmed = {r["code"] for r in st.bot.prm.store.photo_confirmations(task["deal_id"])}
-    if colour:                                         # (she named it: his own hat, never held for a look)
-        assert CODE_A in confirmed and CODE_A not in (packet["meta"].get("photo_held") or [])
+    assert packet["platform"]["action"]["items"] == [{"item_id": DY_ITEM2, "skus": [
+        {"sku_id": DY_SKU2B if held else DY_SKU2, "qty": 1}]}]
+    assert st.bot.prm.store.photo_confirmations(task["deal_id"]) == []     # (never the deal's)
+    if not held:                                       # (the colour her picture shows: goes, this order's only)
+        assert code not in (packet["meta"].get("photo_held") or []) and packet["meta"]["task"]["picked"] == [code]
         assert packet["platform"]["preview"]["verdict"] == "ready"
-        assert packet["meta"]["photo_given"][CODE_A]["no"] == 1
-    else:                                              # (the photo's colour: held, its colour said)
-        assert CODE_A not in confirmed and CODE_A in packet["meta"]["photo_held"]
-        assert "（你挑的款，颜色照图认的）" in packet["meta"]["task"]["lines"][0]
+        assert packet["meta"]["photo_given"][code]["no"] == 1
+        from src.prm import draft_context as bot_dc
+        assert bot_dc.picked_of(packet) == [code] and bot_dc.withdrawn(packet, {}) == []   # (its own pick: never 「撤销了…」)
+    else:                                              # (one her picture did not show: held for a look, said)
+        assert code in packet["meta"]["photo_held"] and "picked" not in packet["meta"]["task"]
+        assert "（你挑的款，她说的颜色）" in packet["meta"]["task"]["lines"][0]

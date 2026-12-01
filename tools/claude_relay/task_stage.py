@@ -116,14 +116,14 @@ STALE_HOURS = 48
 TEXT_GUESS = "按截图上的价格和颜色猜的"
 # 2026-12-01 (r2): the admin answers an unsure picture with a candidate's letter (「任务 T 3 a」).  Each candidate of each
 # unsure picture has a letter (``mark_candidates``; the bot's ``meta.marks`` keeps every letter a picture was ever
-# offered, so a letter never names another style later); the sheet says them as the notice does.  A picked candidate is
-# a style (``answered.styles``): its hat is ``PICK_HOW``, its colour by the rules of any hat (``colours_for``); only a
-# colour she named or 齐色 (SURE_COLOURS) makes it the admin's own hat (not held, confirmed for the photo gate:
-# ``picked_codes``), any other colour (the photo's, a chip's, a grid's) holds it for a look
+# offered, so a letter never names another style later); the sheet says them as the notice does.  A picked candidate
+# fixes the STYLE only (``answered.styles``; review of b737566 #5): its hat is ``PICK_HOW``, its colours by the rules of
+# any hat (``colours_for``) and held exactly as a photo-sure match's are: the colour her picture shows of that style (the
+# index's best colour of it for her picture) goes, any other (one she named, 齐色's others, a chip's) is held for
+# 「对过图」.  The ones that go are this order's only (``picked_codes``: let go by this job's gate, kept on the draft by
+# the bot; never a confirmation of the deal's)
 PICK_HOW = "你挑的款"
 MARKS = "abcdefghijklmnopqrstuvwxyz"
-SURE_COLOURS = ("named", "all")
-COLOUR_HOW = {"index": "图", "grid": "拼图", "chip": "截图上选的"}     # (a picked style's colour that holds it: its note)
 
 # ── the prompts (proto/steps.py, the ones the replay measured; the brand is the configured one or none) ───────────
 
@@ -1461,7 +1461,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         """A picture's hat (the index's, a pick's, a screenshot's, the admin's picked style) in the order: its colours
         by the rules (``colours_for``), each a hat of its own, the very hat of an earlier picture once."""
         style = family_style(hat.get("family"))
-        if style not in styles:
+        new_style = style not in styles
+        if new_style:
             styles.append(style)                     # (another picture of a style already in: its own colour, 2026-11-28)
         if how != TEXT_HOW:
             chip = chip_colour(page, style, shop or None, cat)       # (the chip's colour wins over the photo's)
@@ -1482,7 +1483,10 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         codes, chow = colours_for(style, shop or None, mine, bool(fields.get("all_colours")), grid, index_code, cat,
                                   asker, notes, chip=chip)
         if how == PICK_HOW and chow == "no_sku":
-            # (the admin picked a style her shop does not sell: asked again, never left out without a word)
+            # (the admin picked a style her shop does not sell: asked again with why, never in the order, and never a
+            # style taken that a style she named in words would then not be; review of b737566)
+            if new_style:
+                styles.remove(style)
             unresolved.append({"no": hat_no, "picture": picture, "top": [],
                                "why": f"你挑的 {style} 在{'小红书' if shop == 'xhs' else '抖音' if shop else ''}店里没在卖"})
             return
@@ -1490,13 +1494,19 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             items.append({"no": hat_no, "code": None, "style": style, "how": how, "held": True, "colour": chow,
                           "picture": picture})
             return
-        if how == PICK_HOW:
-            # (the style is the admin's; the colour is certain only when she named it or asked 齐色: else held, said)
-            held = chow not in SURE_COLOURS
-            if held:
-                notes.append(f"第 {hat_no} 张图：你挑的 {style}，颜色照{COLOUR_HOW.get(chow, '图')}"
-                             f"（{'、'.join(cat.colour.get(c, c) for c in codes[:3])}），要你看一眼")
-        sure_set = set(sure_codes(entry)) if how == "对图有把握" else set()
+        if how == "对图有把握":
+            sure_set = set(sure_codes(entry))
+        elif how == PICK_HOW:
+            # (the admin's style, held as a photo-sure match's: the colour her picture shows of it goes, any other is
+            # held for a look; review of b737566 #5)
+            first = (hat.get("colours") or [{}])[0].get("codes") or []
+            sure_set = {str(c).upper() for c in first if c}
+            unseen = [c for c in codes if c not in sure_set]
+            if unseen:
+                notes.append(f"第 {hat_no} 张图：你挑的 {style}，"
+                             f"{'、'.join(cat.colour.get(c, c) for c in unseen[:3])}她的图上看不出来，要你看一眼")
+        else:
+            sure_set = set()
         fresh = [code for code in codes if all(i.get("code") != code for i in items)]
         for had in (i for i in items if i.get("code") in codes and i.get("code") not in fresh):
             had.setdefault("also", []).append(hat_no)     # (the very hat an earlier picture put in: once in the order,
@@ -1504,7 +1514,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             notes.append(f"第 {hat_no} 张图和前面的图是同一顶（{codes[0]}），寄一顶")
         for code in fresh:
             items.append({"no": hat_no, "code": code, "style": style, "how": how, "colour": chow,
-                          "held": held if how == PICK_HOW else held or code not in sure_set, "picture": picture,
+                          "held": held or code not in sure_set, "picture": picture,
                           **({"guess": TEXT_GUESS} if how == TEXT_HOW else {})})   # (a sheet's words for it, 12-01)
 
     for entry in photos:
@@ -1526,7 +1536,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             # (the admin picked one of its candidates: its style, the index's colours of that style for her picture)
             style = chosen[hat_no]
             hat = next((h for h in entry.get("hats") or [] if family_style(h.get("family")).upper() == style), None)
-            put(hat_no, entry, picture, hat or {"family": style}, PICK_HOW, True, "", shop_page(entry.get("words")))
+            put(hat_no, entry, picture, hat or {"family": style}, PICK_HOW, False, "", shop_page(entry.get("words")))
             continue
         if entry.get("error"):
             # (the index did not match it, or the bot left it out of the job: asked about, never left out; 2026-11-28)
@@ -1580,7 +1590,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     for no in sorted(k for k in chosen if k not in numbered and k not in given and k not in drop):
         # (a candidate the admin picked for a picture that is not here now: its style all the same, no photo's colour)
         notes.append(f"第 {no} 张图不在这台电脑上：你挑的款照寄")
-        put(no, {}, "", {"family": chosen[no]}, PICK_HOW, True, "", None)
+        put(no, {}, "", {"family": chosen[no]}, PICK_HOW, False, "", None)
     # D7 / M3: styles named in the words
     excluded = set()
     for ref in fields.get("exclude") or []:
@@ -1621,13 +1631,22 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     have = {i.get("code") for i in items}
     for code in sorted(removed & have):
         notes.append(f"{code}：你说去掉")
-    # (a style she said she does not want goes; never a hat the admin named; never one the admin removed)
-    for style in dict.fromkeys(i["style"] for i in items if i["style"] in excluded
-                               and i.get("colour") not in ("admin", "added")):
-        nos = sorted({int(n) for i in items if i["style"] == style and i.get("colour") not in ("admin", "added")
+    # (a style she said she does not want goes; never a hat the admin named; never one the admin removed.  A style he
+    # picked by its letter stays his and is marked ``excluded``: the ready notice says she did not want it, review of
+    # b737566)
+    def admins(i) -> bool:
+        return i.get("colour") in ("admin", "added") or i.get("how") == PICK_HOW
+
+    for style in dict.fromkeys(i["style"] for i in items if i["style"] in excluded and not admins(i)):
+        nos = sorted({int(n) for i in items if i["style"] == style and not admins(i)
                       for n in [i.get("no"), *(i.get("also") or [])] if n})
         notes.append(f"{style}：她说不要这款，不寄" + (f"（第 {'、'.join(map(str, nos))} 张图）" if nos else ""))
-    items = [i for i in items if (i["style"] not in excluded or i.get("colour") in ("admin", "added"))
+    for i in items:
+        if i["style"] in excluded and i.get("how") == PICK_HOW:
+            i["excluded"] = True
+    for style in dict.fromkeys(i["style"] for i in items if i.get("excluded")):
+        notes.append(f"{style}：她说过不要这款，你挑了它，照寄")
+    items = [i for i in items if (i["style"] not in excluded or admins(i))
              and not (i.get("code") and i["code"] in removed)]
     for item in items:                               # (each hat's colour as the shop names it: the notice says it)
         if item.get("code"):
@@ -1757,8 +1776,9 @@ def mark_candidates(unresolved: list, table) -> None:
 
 
 def picked_codes(items) -> list:
-    """The hats of the candidates the admin picked whose colour is certain (``PICK_HOW``, not held: she named it, 齐色):
-    his own, as a code he gave (the photo gate lets them go, the bot confirms them for the deal)."""
+    """The hats of the candidates the admin picked that go without a look (``PICK_HOW``, not held: the colour her picture
+    shows of the style he picked): this job's photo gate lets them go, the bot keeps them with the draft (its
+    ``meta.task.picked``) for that order only, never as a confirmation of the deal's (review of b737566 #5)."""
     return list(dict.fromkeys(str(i["code"]).upper() for i in items or [] if isinstance(i, dict)
                               and i.get("how") == PICK_HOW and not i.get("held") and CODE.match(str(i.get("code") or ""))))
 
