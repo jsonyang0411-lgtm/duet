@@ -1,0 +1,1140 @@
+"""The assistant's command line (tools/assistant/assist.py) and its work folder kit (tools/assistant/workfolder/).
+
+Everything runs against the fakes the platform tests use: a fake ``node`` answering like the 聚水潭 / 抖音 / 小红书 CLIs
+(tests/platform_fakes.py), the fake ``hat_match.py`` of the draft-context tests, a real PrmStore for the bot's database.
+Every creator, account, order, phone and address here is made up.  What these tests cannot show: a real 聚水潭 answer, the
+real hat index, Claude Code reading the work folder's settings (安装.md has the checks on the PC).
+"""
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from platform_fakes import (DY_ITEM2, DY_SKU2, DY_SKU2B, DY_UID, JST_SHOP_DY, JST_UID, FakeNode, jst_done, jst_mine,
+                            jst_preview, jst_sample_row, jst_samples, rule)
+from test_prm_draft_context_worker import CODE_A, CODE_B, CODE_C, FAKE_HAT, coded_catalog
+
+from src.prm.store import PrmStore
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools" / "assistant" / "assist.py"
+KIT = ROOT / "tools" / "assistant" / "workfolder"
+HOOK = ROOT / "tools" / "assistant" / "assist_hook.py"
+ACCOUNT = "test_daren_01"                    # her 抖音号 (platform_fakes' made-up one: jst_preview's daren)
+PHONE = "139" "0000" "1111"                  # made up (written in parts: no phone-like run in the source)
+STREET = "测试大道 88 号 9 栋 901"            # made up
+MADE = "YP2612010000123"                     # the order the fake CLI makes
+SOMEONE = "someone_else_9"                   # another creator's 抖音号 (made up)
+TOKEN = "SECRET-relay-token-0000"
+RECEIVER = {"name": "测试收件人", "phone": PHONE, "province": "广东省", "city": "佛山市", "district": "南海区",
+            "address": STREET}
+
+
+def spec(**changes) -> dict:
+    out = {"creator_platform": "dy", "creator_account": ACCOUNT, "shop": "dy",
+           "hats": [{"code": CODE_A, "photo": "图片/1.jpg"}, CODE_B], "receiver": dict(RECEIVER)}
+    out.update(changes)
+    return out
+
+
+def her_row(order, status="WAITING_SEND", *, applied=None, account=ACCOUNT, waybills=(), platform="DY"):
+    """One row of `jst samples --mine` for her (jst_sample_row's shape), applied ``applied`` (epoch, now by default)."""
+    row = jst_sample_row(order, status, waybills=waybills)
+    row["applyTime"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() if applied is None else applied))
+    row["daren"] = {**row["daren"], "platformNo": account, "platform": platform}
+    row["platform"] = platform
+    return row
+
+
+@pytest.fixture
+def tool(monkeypatch):
+    spec_ = importlib.util.spec_from_file_location("assistant_tool_under_test", TOOL)
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    monkeypatch.setattr(module, "GAP_SEC", 0)
+    monkeypatch.setattr(module, "EMPTY_RETRY_SEC", 0)
+    monkeypatch.setattr(module.platforms, "FIND_GAP_SEC", 0)
+    monkeypatch.setattr(module.platforms, "LOGIN_GAP_SEC", 0)
+    return module
+
+
+@pytest.fixture
+def pc(tool, tmp_path, monkeypatch):
+    """A computer set up as the PC is: the worker's config.json (a token in it), the business folder with the catalogue,
+    the hat index, the bot's database (one creator with her 抖音号 linked), assistant.json."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(tool.worker, "HOME_DIR", home)
+    node = FakeNode(tmp_path / "mac", monkeypatch)
+    ws = tmp_path / "biz"
+    (ws / "kb").mkdir(parents=True)
+    (ws / "kb" / "products.json").write_text(json.dumps(coded_catalog(), ensure_ascii=False), encoding="utf-8")
+    (ws / "图片").mkdir()
+    (ws / "图片" / "1.jpg").write_bytes(b"\xff\xd8\xff her picture")
+    index = tmp_path / "hat-index"
+    index.mkdir()
+    (index / "hat_match.py").write_text(FAKE_HAT, encoding="utf-8")
+    (index / "answers.json").write_text(json.dumps({"match": {}}), encoding="utf-8")
+    db = tmp_path / "bot" / "data" / "prm.db"
+    store = PrmStore(db)
+    party = store.add_party("wxid_test_her", "测试达人")
+    store.add_creator_link(party["id"], ACCOUNT, platform="dy", source="register")
+    deal = store.deal_of(party["id"])
+    (ws / ".prm_db").write_text(store.db_identity()["id"] + "\n", encoding="utf-8")
+    store.close()
+    config = {"relay_url": "http://127.0.0.1:9", "token": TOKEN, "prm_workspace": str(ws),
+              **node.settings(jst_expect_uid=JST_UID, jst_shops={"dy": JST_SHOP_DY}, jst_logistics=["ZTO", "SF"]),
+              "draft_context": {"hat_index": str(index), "hat_python": sys.executable}}
+    (home / "config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    (home / "assistant.json").write_text(json.dumps({"bot_db": str(db), "lock_wait_sec": 1, "create_lock_wait_sec": 1}),
+                                         encoding="utf-8")
+    monkeypatch.chdir(ws)
+    node.rules(base_rules())
+    return SimpleNamespace(home=home, node=node, ws=ws, db=db, party=party, deal=deal, index=index, tmp=tmp_path)
+
+
+def base_rules(*mine_rows, made=MADE, company=None) -> list:
+    """The fake CLIs' answers: the preview and the write of a sample order, its audit and read-back, our sub-account's
+    list (``mine_rows``), the company's newest orders (``company``: every sub-account's, `samples` without --mine;
+    another creator's order by default, so the list is not empty)."""
+    company = [her_row("YP2611300000901", "INIT", account=SOMEONE)] if company is None else company
+    return [rule(["sample-create"], jst_preview(), execute=False),
+            rule(["sample-create"], jst_done(order=made), execute=True),
+            rule(["sample-audit"], {"outcome": "VERIFIED_SUCCESS", "orderNo": made, "status": "WAITING_SEND",
+                                    "note": "审核通过"}, execute=True),
+            rule(["samples", f"--order-no={made}"], jst_samples(her_row(made, "WAITING_SEND"))),
+            rule(["samples", "--mine"], jst_mine(*mine_rows)),
+            rule(["samples", "--page=1"], jst_samples(*company))]
+
+
+def creates(pc) -> list:
+    return [a for a in executes(pc) if "sample-create" in a]
+
+
+def run(tool, capsys, *argv) -> tuple:
+    code = tool.main(list(argv))
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def write_spec(pc, name="寄样单.json", **changes) -> str:
+    path = pc.ws / name
+    path.write_text(json.dumps(spec(**changes), ensure_ascii=False), encoding="utf-8")
+    return name
+
+
+def fingerprint(text: str) -> str:
+    m = re.search(r"指纹：([0-9a-f]{12})", text)
+    assert m, text
+    return m.group(1)
+
+
+def executes(pc) -> list:
+    return [c["argv"] for c in pc.node.calls() if "--execute" in c["argv"]]
+
+
+def add_draft(pc, status, *, tool_name="jst.sample_order", decided=None, execution=None, account=ACCOUNT, party=None):
+    store = PrmStore(pc.db)
+    try:
+        party_id = party if party is not None else pc.party["id"]
+        deal = store.deal_of(party_id)
+        action = {"action": tool_name, "shop": "dy", "creator_platform": "dy", "creator_account": account,
+                  "items": [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}]}
+        data = {"action": action, "preview": {"verdict": "ready"}}
+        if execution is not None:
+            data["execution"] = execution
+        return store.add_packet(deal_id=deal["id"], party_id=party_id, job_id=7, chat_id="wxid_test_her", kind="other",
+                                text="好的", attachments=[], intent="", slots={}, stage_proposal="",
+                                needs_attention=False, reason="", status=status, tool=tool_name, platform=data,
+                                decided_at=decided)
+    finally:
+        store.close()
+
+
+def no_secret(text: str) -> None:
+    assert TOKEN not in text and PHONE not in text and STREET not in text and ACCOUNT not in text
+
+
+# ── read-only commands ─────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_template_needs_no_computer(tool, capsys, tmp_path, monkeypatch):
+    """template prints the made-up shapes of an order file, and needs no config.json at all."""
+    monkeypatch.setattr(tool.worker, "HOME_DIR", tmp_path / "nowhere")
+    code, out = run(tool, capsys, "template", "sample")
+    data = json.loads(out)
+    assert code == 0 and data["hats"][1] == "A7260000000B-F" and data["receiver"]["phone"] == "11 位手机号"
+    for kind in ("return", "commission", "link", "koulin"):
+        assert json.loads(run(tool, capsys, "template", kind)[1])["action"]
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_doctor_says_what_works_and_never_the_config(tool, pc, capsys):
+    """doctor (offline): each part in a line, the token and the config's content never printed, the bot's database read
+    only; without bot_db it says create cannot work."""
+    code, out = run(tool, capsys, "doctor", "--offline")
+    assert code == 0, out
+    assert "config.json：在" in out and "内容不显示" in out and TOKEN not in out
+    assert "聚水潭命令行：在" in out and "子账号核对：设了" in out and "ZTO、SF（第一个是默认）" in out
+    assert "商品目录：" in out and "帽子图库（对图单）：能用" in out
+    assert "机器人的数据库：能读（只读打开；合作单 1 张，在等批准的寄样单草稿 0 份）" in out
+    assert "结论：能查单、查商品、预览。" in out
+    (pc.home / "assistant.json").write_text("{}", encoding="utf-8")
+    code, out = run(tool, capsys, "doctor", "--offline")
+    assert "assistant.json 里没写 bot_db" in out and "建单要先把机器人的数据库弄好" in out
+    assert pc.node.calls() == []
+
+
+def test_doctor_online_reads_one_row_of_each_platform(tool, pc, capsys):
+    """doctor reads 聚水潭 (one row of ours), 抖店 and 千帆 (the bot's login check): read-only, under the lock; a login
+    that lapsed (77) is said in the bot's words."""
+    pc.node.rules([rule(["samples", "--mine"], jst_mine()), rule(["fxg", "products"], {}, exit=77,
+                                                                 stderr="[NOT_LOGGED_IN] login\n"),
+                   rule(["items", "--tab=shelf"], {"rows": []})])
+    code, out = run(tool, capsys, "doctor")
+    assert "聚水潭：读得到" in out and "抖店：读不到（平台没登录或登录失效（退出码 77）" in out and "小红书千帆：读得到" in out
+    assert executes(pc) == [] and (pc.home / "platform" / "cli.lock").exists()
+
+
+def test_orders_are_ours_newest_first_ids_by_their_tail(tool, pc, capsys):
+    """orders: one `samples --mine` (no --raw, the sub-account checked), the bot's own words of each order, a label only
+    printed is 「已出单号、还没发出」, her 抖音号 only by its last 4; --creator keeps hers."""
+    rows = [her_row("YP2611200000001", "SENT", applied=time.time() - 3 * 86400,
+                    waybills=[("中通", "ZT0000000001", "2026-11-21 18:00:00")]),
+            her_row("YP2611300000002", "WAITING_SEND", waybills=[("中通", "ZT0000000002", None)]),
+            her_row("YP2611250000003", "SIGNED", account="someone_else_9", applied=time.time() - 86400)]
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(*rows))])
+    code, out = run(tool, capsys, "orders")
+    assert code == 0, out
+    assert out.index("YP2611300000002") < out.index("YP2611250000003") < out.index("YP2611200000001")
+    assert "ZT0000000002（已出单号、还没发出）" in out and "抖音 …n_01 测试达人" in out
+    assert ACCOUNT not in out and "someone_else_9" not in out
+    argv = pc.node.calls()[0]["argv"]
+    assert "--mine" in argv and f"--expect-uid={JST_UID}" in argv and "--raw" not in argv
+    code, out = run(tool, capsys, "orders", "--creator", ACCOUNT)
+    assert "YP2611300000002" in out and "YP2611250000003" not in out
+
+
+def test_orders_for_a_creator_are_exact_matches_or_a_list_to_ask(tool, pc, capsys):
+    """orders --creator (review 2026-12-01 #10): her exact account or her whole nickname; a part of a nickname lists the
+    nicknames that have it and asks, never shows their orders as hers."""
+    rows = [her_row("YP2611300000002", "WAITING_SEND"),
+            {**her_row("YP2611250000003", "SIGNED", account=SOMEONE), "daren": {"darenId": "D2", "platform": "DY",
+                                                                               "platformNo": SOMEONE,
+                                                                               "nickName": "测试达人二号"}}]
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(*rows))])
+    code, out = run(tool, capsys, "orders", "--creator", "测试达人")
+    assert code == 0 and "YP2611300000002" in out and "YP2611250000003" not in out
+    code, out = run(tool, capsys, "orders", "--creator", "测试")
+    assert code == 1 and "没有昵称或号码正好是「测试」的单" in out and "测试达人、测试达人二号" in out
+    assert "YP2611" not in out
+
+
+def test_an_empty_answer_is_never_read_as_none(tool, pc, capsys):
+    """聚水潭's empty answer when called too fast: asked once more, then said, never 「没有寄样单」."""
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(others=0))])
+    code, out = run(tool, capsys, "orders")
+    assert code == 1 and "不能当成「一张都没有」" in out and len(pc.node.calls()) == 2
+
+
+def test_one_order_with_its_packages(tool, pc, capsys):
+    """order YP…: status, packages, the waybill that left with its time, the one only printed, the hats."""
+    row = her_row("YP2611300000009", "WAITING_SEND", waybills=[("中通", "ZT0000000011", "2026-11-30 18:05:00"),
+                                                               ("中通", "ZT0000000012", None)])
+    pc.node.rules([rule(["samples", "--order-no=YP2611300000009"], jst_samples(row))])
+    code, out = run(tool, capsys, "order", "yp2611300000009")
+    assert code == 0, out
+    assert "拆成 2 个包裹，已发出 1 个" in out and "ZT0000000011（11-30 18:05 发出）" in out
+    assert "ZT0000000012（已出单号、还没发出）" in out and "不要跟达人说寄出了" in out
+    assert "T100-RED-M" in out
+    assert run(tool, capsys, "order", "12345")[0] == 1
+
+
+def test_find_creator_exact_matches_only(tool, pc, capsys):
+    """find-creator: the bot's own `jst find` (exact nicknames only), each platform under the lock; numbers by their last
+    4 unless --full (the UID always by its last 4)."""
+    rows = {"rows": [{"nickName": "测试小美", "platformNo": "xm_test_8899", "uid": "77000000001234", "fansNum": 5200,
+                      "level": 3, "sales30d": {"label": "1w-2.5w"}, "added": False},
+                     {"nickName": "测试小美呀", "platformNo": "other_0001", "uid": "77000000009999"}]}
+    pc.node.rules([rule(["find", "--platform=DY"], rows), rule(["find", "--platform=XHS"], {"rows": []})])
+    code, out = run(tool, capsys, "find-creator", "测试小美")
+    assert code == 0, out
+    assert "抖音 按名字「测试小美」：找到 1 个" in out and "抖音号 …8899" in out and "UID …1234" in out
+    assert "other_0001" not in out and "xm_test_8899" not in out and "小红书 按名字「测试小美」：没找到" in out
+    code, out = run(tool, capsys, "find-creator", "测试小美", "--platform", "DY", "--full")
+    assert "抖音号 xm_test_8899" in out and "77000000001234" not in out
+    assert all("--execute" not in c["argv"] for c in pc.node.calls())
+
+
+def test_products_by_code_style_and_words_never_stock(tool, pc, capsys):
+    """products: by an item code (exact), its style (the code's start), words of the title; prices with the 9 折 live
+    price, never stock."""
+    code, out = run(tool, capsys, "products", CODE_A.lower())
+    assert code == 0, out
+    assert f"编码 {CODE_A}" in out and "←" in out and "（直播价 9 折 198）" in out and "库存" in out.split("\n")[0]
+    style = run(tool, capsys, "products", CODE_A[:9])[1]
+    assert CODE_A in style and CODE_B in style
+    words = run(tool, capsys, "products", "贝雷帽 秋冬")[1]
+    assert "测试贝雷帽 秋冬羊毛款" in words and "按标题找到" in words
+    assert run(tool, capsys, "products", "没有这种帽子")[0] == 1
+    assert "可用" not in out and "没货" not in out
+
+
+def test_sheet_is_hat_match_sheet_and_says_when_the_index_is_missing(tool, pc, capsys):
+    """sheet: hat_match.py sheet <her picture>=<code> --json --out <the tool's folder> (models offline); without the
+    index or the picture it says so and makes nothing."""
+    code, out = run(tool, capsys, "sheet", f"图片/1.jpg={CODE_A.lower()}")
+    assert code == 0, out
+    assert "对图单：" in out and str(pc.home / "assistant" / "sheets") in out and "第 1 行 " + CODE_A in out
+    call = json.loads((pc.index / "calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert call["args"][0] == "sheet" and call["args"][1].endswith(f"1.jpg={CODE_A}") and call["offline"] == "1"
+    assert run(tool, capsys, "sheet", "图片/2.jpg=" + CODE_A)[1].count("这几张图找不到") == 1
+    (pc.index / "hat_match.py").unlink()
+    code, out = run(tool, capsys, "sheet", f"图片/1.jpg={CODE_A}")
+    assert code == 1 and "没有帽子图库" in out
+
+
+def test_read_commands_never_write(tool, pc, capsys, monkeypatch):
+    """Every read-only command, a preview too: no CLI call with --execute, no ledger entry, the bot's database byte for
+    byte as it was, nothing written outside the tool's own folder but the shared lock file.  And for real (review
+    2026-12-01 #13): every connection the tool opens on the bot's database refuses a write (a writable one would fail
+    this test, not only one that happened not to write)."""
+    real, opened = tool.bot_db_open, []
+
+    def probing(env):
+        db, why = real(env)
+        if db is not None:
+            try:
+                db.execute("CREATE TABLE probe_write (a)")
+                opened.append("wrote")
+            except sqlite3.OperationalError as e:
+                opened.append("refused" if "readonly" in str(e) or "read-only" in str(e) else str(e))
+        return db, why
+
+    monkeypatch.setattr(tool, "bot_db_open", probing)
+    before = hashlib.sha256(pc.db.read_bytes()).hexdigest()
+    ws_before = sorted(p.relative_to(pc.ws) for p in pc.ws.rglob("*"))
+    name = write_spec(pc)
+    for argv in (("doctor",), ("orders",), ("order", MADE), ("find-creator", "测试达人"), ("products", CODE_A),
+                 ("sheet", f"图片/1.jpg={CODE_A}"), ("preview", name), ("template", "sample")):
+        run(tool, capsys, *argv)
+    assert executes(pc) == []
+    assert not (pc.home / "platform" / "ledger").exists()
+    assert hashlib.sha256(pc.db.read_bytes()).hexdigest() == before
+    written = sorted(str(p.relative_to(pc.home)) for p in pc.home.rglob("*") if p.is_file())
+    assert all(w.startswith("assistant") or w in ("config.json", "assistant.json", os.path.join("platform", "cli.lock"))
+               for w in written), written
+    assert sorted(p.relative_to(pc.ws) for p in pc.ws.rglob("*")) == sorted([*ws_before, Path(name)])
+    assert opened and set(opened) == {"refused"}, opened
+
+
+def test_a_writable_connection_would_be_caught(tool, pc):
+    """The probe above tells the two apart: the same write through an ordinary connection goes through."""
+    db = sqlite3.connect(str(pc.db))
+    db.execute("CREATE TABLE probe_write (a)")
+    db.rollback()
+    db.close()
+    ro, _ = tool.bot_db_open(tool.load())
+    with pytest.raises(sqlite3.OperationalError):
+        ro.execute("CREATE TABLE probe_write (a)")
+    ro.close()
+
+
+# ── preview ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_preview_is_the_bots_preview_with_a_sheet_and_a_fingerprint(tool, pc, capsys):
+    """preview: the spec's hats by code into the bot's jst.sample_order, platforms.preview of it (no --execute, the
+    phone not in the CLI's order file, 「建好以后接着审核」), the sheet of the hats with her picture, the hats without one
+    named, 聚水潭's own recent orders for her read; a fingerprint and the exact create command."""
+    name = write_spec(pc)
+    code, out = run(tool, capsys, "preview", name)
+    assert code == 0, out
+    create = [c for c in pc.node.calls() if "sample-create" in c["argv"]]
+    assert len(create) == 1 and "--execute" not in create[0]["argv"]
+    assert create[0]["spec"]["receiver"]["phone"] is None and create[0]["spec_mode"] == "0o600"
+    assert create[0]["spec"]["daren"] == {"platform": "DY", "account": ACCOUNT}
+    assert [g["sku"] for g in create[0]["spec"]["goods"]] == [DY_SKU2, DY_SKU2B]
+    assert "帽子 2 顶" in out and CODE_A in out and f"测* 139****1111 广东省 佛山市 南海区 {STREET[:6]}…（{len(STREET)} 字）" in out
+    assert "快递：ZTO" in out and "建好以后接着审核通过" in out and "预览通过，可以批准执行" in out
+    assert "对图单：" in out and f"没有她的图对过的编码：{CODE_B}" in out
+    fp = fingerprint(out)
+    assert f"assist.py create {name} --yes-i-read-this {fp}" in out
+    record = json.loads((pc.home / "assistant" / "previews" / f"{fp}.json").read_text(encoding="utf-8"))
+    assert record["can_make"] and record["run"] == {"steps": ["create", "audit"]}
+    assert oct((pc.home / "assistant" / "previews" / f"{fp}.json").stat().st_mode & 0o777) == "0o600"
+    assert PHONE not in json.dumps(record) and STREET not in json.dumps(record)
+    no_secret(out)
+
+
+def test_preview_refuses_what_is_not_an_order(tool, pc, capsys):
+    """A hat by a code not in the shop's catalogue, a code twice, no platform account (never an offline order), extra
+    keys: refused before anything runs."""
+    cases = [({"hats": ["A7999999999Z-F"]}, "不在抖店的商品目录里"), ({"hats": [CODE_A, CODE_A.lower()]}, "写了两次"),
+             ({"creator_account": ""}, "不建线下单"), ({"creator_platform": "offline"}, "不建线下单"),
+             ({"nickname": "小美"}, "不认识这些项"), ({"hats": [CODE_C], "shop": "xhs"}, "不在小红书店的商品目录里")]
+    raw = pc.ws / "机器人写法.json"
+    raw.write_text(json.dumps({"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy",
+                               "creator_account": ACCOUNT, "items": [{"item_id": DY_ITEM2, "skus": [
+                                   {"sku_id": DY_SKU2, "qty": 1}]}], "receiver": RECEIVER}), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", raw.name)
+    assert code == 1 and "照助手的写法写" in out
+    for changes, said in cases:
+        name = write_spec(pc, **changes)
+        code, out = run(tool, capsys, "preview", name)
+        assert code == 1 and said in out, (changes, out)
+    assert pc.node.calls() == []
+
+
+def test_her_pictures_named_without_a_sheet_give_no_fingerprint(tool, pc, capsys):
+    """A spec that names her picture for a hat whose sheet cannot be made (the picture is not there, the index fails):
+    no fingerprint (every hat with a picture is checked on a sheet before it is made); the hat named without a picture
+    is the owner's code, said so."""
+    code, out = run(tool, capsys, "preview", write_spec(pc, hats=[{"code": CODE_A, "photo": "图片/没有.jpg"}, CODE_B]))
+    assert "对图单没做成" in out and "不能建" in out and "指纹" not in out
+    code, out = run(tool, capsys, "preview", write_spec(pc, hats=[CODE_A, CODE_B]))
+    assert "指纹" in out and f"没有她的图对过的编码：{CODE_A}、{CODE_B}" in out
+
+
+def test_a_code_with_two_skus_asks_which(tool, pc, capsys, tmp_path):
+    """The same item code on two SKUs of one shop (小红书店's 48 小时 / 7 天 pairs): the tool asks for sku_id, never
+    picks one."""
+    cat = coded_catalog()
+    cat["platforms"]["dy"]["items"][2]["skus"][0]["code"] = CODE_A
+    (pc.ws / "kb" / "products.json").write_text(json.dumps(cat, ensure_ascii=False), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", write_spec(pc, hats=[CODE_A]))
+    assert code == 1 and "有 2 个 SKU" in out and "sku_id" in out
+    code, out = run(tool, capsys, "preview", write_spec(pc, hats=[{"code": CODE_A, "sku_id": DY_SKU2}]))
+    assert code == 0, out
+
+
+def test_a_blocked_preview_gives_no_fingerprint(tool, pc, capsys):
+    """聚水潭 says no (寄过这个商品 …): the bot's words, no fingerprint, nothing to create."""
+    from platform_fakes import jst_blocked
+    pc.node.rules([rule(["sample-create"], jst_blocked("这位达人寄过这个商品"), execute=False)])
+    code, out = run(tool, capsys, "preview", write_spec(pc))
+    assert code == 1 and "平台或工具拦下了" in out and "这位达人寄过这个商品" in out and "指纹" not in out
+
+
+def test_other_actions_are_previewed_only(tool, pc, capsys):
+    """A 专属佣金 (or any action but the sample and return orders): the same preview, no fingerprint, create refuses."""
+    from platform_fakes import dy_designated_preview
+    pc.node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False)])
+    path = pc.ws / "佣金.json"
+    path.write_text(json.dumps({"action": "dy.designated_commission", "item_id": DY_ITEM2,
+                                "creator_platform_id": DY_UID, "commission_rate": 25}), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", "佣金.json")
+    assert "助手只能预览" in out and "指纹" not in out and DY_UID not in out
+    code, out = run(tool, capsys, "create", "佣金.json", "--yes-i-read-this", "0" * 12)
+    assert code == 1 and "助手只能预览，不能建" in out and executes(pc) == []
+
+
+# ── create ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_create_makes_audits_and_reads_back_through_the_bots_execution(tool, pc, capsys):
+    """create with the preview's fingerprint: the bot's platforms.execute under the CLI lock (one sample-create
+    --execute with the real phone, then sample-audit --execute), the ledger entry (its receiver cut to province and
+    city), the read-back, the platform log; the output masks the phone and the address."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 0, out
+    made = executes(pc)
+    assert [a[1] for a in made] == ["sample-create", "sample-audit"] and f"--order-no={MADE}" in made[1]
+    execute_call = [c for c in pc.node.calls() if "--execute" in c["argv"] and "sample-create" in c["argv"]][0]
+    assert execute_call["spec"]["receiver"]["phone"] == PHONE
+    assert f"寄样单号：{MADE}" in out and "读回：聚水潭现在写着「待发货" in out and "写入成功，读回核验通过" in out
+    ledger = list((pc.home / "platform" / "ledger").glob("*.json"))
+    assert len(ledger) == 1
+    kept = ledger[0].read_text(encoding="utf-8")
+    assert PHONE not in kept and STREET not in kept and json.loads(kept)["record"]["outcome"] == "VERIFIED_SUCCESS"
+    assert list((pc.home / "logs" / "platform").glob(f"*-jobassistant-{fp}.json"))
+    no_secret(out)
+
+
+def test_create_is_locked_by_the_fingerprint(tool, pc, capsys, monkeypatch):
+    """No --yes-i-read-this: it prints what it would make and stops; a wrong or unknown fingerprint, a preview older
+    than preview_minutes, a spec changed after its preview: refused, nothing run."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    code, out = run(tool, capsys, "create", name)
+    assert code == 1 and "要建的寄样单" in out and "没有 --yes-i-read-this" in out
+    assert "没有这个指纹的预览" in run(tool, capsys, "create", name, "--yes-i-read-this", "0" * 12)[1]
+    assert "12 个字母数字" in run(tool, capsys, "create", name, "--yes-i-read-this", "abc")[1]
+    write_spec(pc, receiver={**RECEIVER, "address": "测试大道 99 号"})
+    assert "单子在预览以后改过了" in run(tool, capsys, "create", name, "--yes-i-read-this", fp)[1]
+    write_spec(pc)
+    later = time.time() + 31 * 60
+    monkeypatch.setattr(tool.time, "time", lambda: later)
+    assert "超过 30 分钟了" in run(tool, capsys, "create", name, "--yes-i-read-this", fp)[1]
+    assert executes(pc) == []
+
+
+def test_the_same_spec_twice_makes_one_order(tool, pc, capsys, monkeypatch):
+    """The same order twice: a second preview says she has one now and gives no fingerprint (points to preview-again);
+    and the approval key is the order's own (review 2026-12-01 #4): two previews of one order, both created, are one
+    write, even past the tool's own record (made.jsonl gone) and with 聚水潭 not showing it yet."""
+    name = write_spec(pc)
+    fp1 = fingerprint(run(tool, capsys, "preview", name)[1])
+    fp2 = fingerprint(run(tool, capsys, "preview", name)[1])          # another window previews the same order
+    assert fp1 != fp2
+    assert run(tool, capsys, "create", name, "--yes-i-read-this", fp1)[0] == 0
+    code, out = run(tool, capsys, "preview", name)
+    assert "7 天内她已经有" in out and "助手 " in out and MADE in out and "preview-again" in out and "指纹" not in out
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp2)
+    assert code == 1 and "7 天内她已经有寄样单" in out and len(creates(pc)) == 1
+    (pc.home / "assistant" / "made.jsonl").unlink()                    # past the tool's own record
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp2)
+    assert code == 1 and "一模一样的单（同样的帽子、收件）已经建过了" in out and len(creates(pc)) == 1
+    assert len(list((pc.home / "platform" / "ledger").glob("*.json"))) == 1
+
+
+def test_a_second_create_is_checked_in_the_lock_after_the_first_wrote(tool, pc, capsys, monkeypatch):
+    """Review 2026-12-01 #1 (the reviewer's interleaving): two windows previewed the same creator; window 2's create
+    waits for cli.lock while window 1 writes and its result is not known (聚水潭's list does not show it yet).  Every
+    check runs again inside the lock: window 2 sees window 1's attempt and writes nothing."""
+    name = write_spec(pc)
+    fp1 = fingerprint(run(tool, capsys, "preview", name)[1])
+    other = write_spec(pc, "寄样单2.json", hats=[CODE_B])               # another order for her (another key)
+    fp2 = fingerprint(run(tool, capsys, "preview", other)[1])
+    pc.node.rules([rule(["sample-create"], None, execute=True, exit=1, stderr="write request may have reached\n"),
+                   *base_rules()])
+    real, first = tool.locked, {}
+
+    def locked(env, work, *args, **kwargs):
+        if not first:                                    # window 1 has the lock and runs while window 2 waits
+            first["started"] = True
+            first["out"] = run(tool, capsys, "create", name, "--yes-i-read-this", fp1)
+        return real(env, work, *args, **kwargs)
+
+    monkeypatch.setattr(tool, "locked", locked)
+    code2, out2 = run(tool, capsys, "create", other, "--yes-i-read-this", fp2)
+    code1, out1 = first["out"]
+    assert "发出了，结果未知" in out1 and "不要再建一张" in out1
+    assert code2 == 1 and "不建：" in out2 and "结果不确定" in out2 and "开始建" not in out2
+    assert len(creates(pc)) == 1
+
+
+def test_a_create_waits_briefly_for_the_lock_then_says_run_it_again(tool, pc, capsys):
+    """The worker holds cli.lock: create waits create_lock_wait_sec (well under Claude Code's 2 minutes), writes nothing,
+    records nothing, and says to run the same create again in a minute (not a new preview); it then goes through."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    with tool.platforms.CliLock(pc.home / "platform" / "cli.lock", wait=1):
+        code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "过一分钟照原样再跑这一条 create" in out and "不要重新预览" in out and "开始建" not in out
+    assert executes(pc) == [] and not (pc.home / "assistant" / "made.jsonl").exists()
+    assert tool.CREATE_LOCK_WAIT_SEC < 120
+    assert run(tool, capsys, "create", name, "--yes-i-read-this", fp)[0] == 0 and len(creates(pc)) == 1
+
+
+def test_create_again_is_its_own_command_for_her_second_order(tool, pc, capsys):
+    """She has an order within 7 days: preview gives no fingerprint; preview-again lists her orders and gives a
+    create-again fingerprint (create refuses it, create-again refuses a create one); her order's status moving on is no
+    reason to refuse (review #11: order numbers, not lines), a new order of hers after the preview is."""
+    hers = her_row("YP2612010000777", "INIT", applied=time.time() - 86400)
+    name = write_spec(pc)
+    fp_create = fingerprint(run(tool, capsys, "preview", name)[1])      # (聚水潭 had none of hers yet)
+    code, out = run(tool, capsys, "preview-again", name)
+    assert "不是「再寄一张」" in out and "指纹" not in out
+    pc.node.rules(base_rules(company=[hers]))
+    out = run(tool, capsys, "preview", name)[1]
+    assert "YP2612010000777" in out and "指纹" not in out and "preview-again" in out
+    code, out = run(tool, capsys, "preview-again", name)
+    assert code == 0 and "再寄一张的预览" in out and "YP2612010000777" in out
+    fp = fingerprint(out)
+    assert f"assist.py create-again {name} --yes-i-read-this {fp}" in out
+    assert "preview-again 给的" in run(tool, capsys, "create", name, "--yes-i-read-this", fp)[1]
+    assert "preview 给的" in run(tool, capsys, "create-again", name, "--yes-i-read-this", fp_create)[1]
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp_create)
+    assert code == 1 and "用 preview-again 预览、create-again 建" in out
+    pc.node.rules(base_rules(company=[{**hers, "status": "WAITING_SEND"}, her_row("YP2612010000778", "INIT")]))
+    code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp)
+    assert code == 1 and "预览以后她又多了寄样单" in out and "YP2612010000778" in out and executes(pc) == []
+    pc.node.rules(base_rules(company=[{**hers, "status": "WAITING_SEND"}]))
+    code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp)
+    assert code == 0, out
+    assert len(creates(pc)) == 1
+
+
+def test_create_takes_no_loosening_flag_and_no_abbreviation(tool, pc, capsys):
+    """create has no --also-recent any more, and no option is taken by its start (allow_abbrev=False: `--yes` is not
+    --yes-i-read-this); --config only for doctor (review #3, #6)."""
+    name = write_spec(pc)
+    for argv in (("create", name, "--yes-i-read-this", "0" * 12, "--also-recent"), ("create", name, "--yes", "0" * 12),
+                 ("--config", "x.json", "preview", name), ("preview", name, "--config", "x.json"),
+                 ("create", name, "--config", "x.json", "--yes-i-read-this", "0" * 12), ("orders", "--cre", "x")):
+        with pytest.raises(SystemExit):
+            tool.main(list(argv))
+    capsys.readouterr()
+    other = pc.tmp / "其他.json"
+    other.write_text((pc.home / "config.json").read_text(encoding="utf-8"), encoding="utf-8")
+    code, out = run(tool, capsys, "doctor", "--offline", "--config", str(other))
+    assert f"config.json：在（{other}" in out and TOKEN not in out
+
+
+@pytest.mark.parametrize("status,said", [("pending", "在「待审批」里等着"), ("executing", "正在执行"),
+                                         ("approved", "给她建过寄样单"), ("failed", "结果不确定")])
+def test_create_refuses_while_the_bot_has_her_sample_order(tool, pc, capsys, status, said):
+    """The bot's database (read only), read again inside the lock: a draft of her sample order waiting in 待审批 or
+    running, one whose result is not known: refused; one made within 7 days: her second order, only by create-again."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    execution = {"outcome": "INDETERMINATE", "steps": [{"execute": True, "outcome": "INDETERMINATE"}]}
+    add_draft(pc, status, decided=time.time() - 3600, execution=execution if status == "failed" else None)
+    before = hashlib.sha256(pc.db.read_bytes()).hexdigest()
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and said in out and "开始建" not in out, out
+    if status == "approved":
+        assert "preview-again" in out
+        fp2 = fingerprint(run(tool, capsys, "preview-again", name)[1])
+        code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp2)
+        assert code == 0, out
+    else:
+        assert executes(pc) == []
+    assert hashlib.sha256(pc.db.read_bytes()).hexdigest() == before
+
+
+def test_a_bot_draft_that_ended_already_run_blocks(tool, pc, capsys):
+    """Review 2026-12-01 #8: the bot reads an ALREADY_RUN execution as not known (it may be on the platform); the tool
+    uses the bot's own function (platforms.written_state, service.written_state is it) and refuses too."""
+    from src.prm.service import written_state
+    execution = {"outcome": "ALREADY_RUN", "steps": []}
+    assert written_state(execution) == "uncertain" == tool.platforms.written_state(execution)
+    add_draft(pc, "failed", decided=time.time() - 3600, execution=execution)
+    out = run(tool, capsys, "preview", write_spec(pc))[1]
+    assert "结果不确定" in out and "指纹" not in out and executes(pc) == []
+
+
+def test_a_sample_order_the_bots_tasks_prepare_for_her_holds_it(tool, pc, capsys):
+    """「做事」 (PRM_TASKS) preparing a sample order for her (a live task of her deal): no fingerprint, the answer that
+    closes it said; the tool's list of live states is the bot's own."""
+    from src.prm import tasks as bot_tasks
+    assert tuple(tool.TASK_LIVE) == tuple(bot_tasks.LIVE)
+    store = PrmStore(pc.db)
+    task = store.add_task(deal_id=pc.deal["id"], party_id=pc.party["id"], kind="sample_order", opened_by="her",
+                          chat_id="wxid_test_her", window_from=time.time() - 600)
+    store.close()
+    code, out = run(tool, capsys, "preview", write_spec(pc))
+    assert f"任务 {task} 不办" in out and "指纹" not in out
+
+
+def test_her_draft_is_found_by_her_account_in_the_draft_too(tool, pc, capsys):
+    """A draft of another registered creator's deal that names her account is hers too; another account is not."""
+    store = PrmStore(pc.db)
+    other = store.add_party("wxid_test_other", "测试别人")["id"]
+    store.close()
+    add_draft(pc, "pending", account="someone_else_9", party=other)
+    name = write_spec(pc)
+    assert "指纹" in run(tool, capsys, "preview", name)[1]
+    add_draft(pc, "pending", account=ACCOUNT.upper(), party=other)
+    code, out = run(tool, capsys, "preview", name)
+    assert "不能建" in out and "指纹" not in out
+
+
+def test_create_refuses_a_recent_order_in_jushuitan_and_a_hand_made_one(tool, pc, capsys):
+    """聚水潭's own list right before the write (the company's newest orders, every sub-account's: an order for her made
+    after the preview, by anyone) and the bot's hand_samples within 7 days: refused; an order of hers 30 days old, or
+    another creator's, is no reason."""
+    name = write_spec(pc)
+    old = her_row("YP2610010000001", "SIGNED", applied=time.time() - 30 * 86400)
+    pc.node.rules(base_rules(company=[her_row("YP2611300000901", "INIT", account=SOMEONE), old]))
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    pc.node.rules(base_rules(company=[her_row("YP2612010000777", "INIT"), old]))
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "YP2612010000777" in out and executes(pc) == []
+    company = [c for c in pc.node.calls() if "samples" in c["argv"] and "--page=1" in c["argv"]]
+    assert company and all("--mine" not in c["argv"] and "--raw" not in c["argv"] for c in company)
+    store = PrmStore(pc.db)
+    store.add_hand_sample("YP2612010000888", platform="DY", account=ACCOUNT, nickname="测试达人",
+                          applied_at=time.time() - 86400, status="WAITING_SEND", state="waiting")
+    store.close()
+    pc.node.rules(base_rules())
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "手动建的寄样单 YP2612010000888" in out
+
+
+def test_the_company_list_must_reach_back_seven_days(tool, pc, capsys):
+    """`jst samples` cannot ask by creator: the tool reads the company's newest orders page by page (3 at most) until they
+    reach back 7 days; a first page empty twice, or 3 full pages still within the 7 days: refused, never 「none of
+    hers」."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    recent = [her_row(f"YP26120100{n:05d}", "INIT", account=SOMEONE) for n in range(3)]
+    pc.node.rules([*base_rules()[:5], rule(["samples", "--page=1"], jst_samples(*recent, has_next=True)),
+                   rule(["samples", "--page=2"], jst_samples(*recent, has_next=True)),
+                   rule(["samples", "--page=3"], jst_samples(*recent, has_next=True))])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "超过 300 张" in out and executes(pc) == []
+    pc.node.rules([*base_rules()[:5], rule(["samples", "--page=1"], jst_samples())])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "看不出她最近有没有单" in out and executes(pc) == []
+    assert len([c for c in pc.node.calls() if "--page=1" in c["argv"]]) >= 3
+
+
+def test_create_needs_the_bots_database(tool, pc, capsys):
+    """No bot_db, a file that is not there, another database than the case files' (.prm_db), no .prm_db at all or an
+    empty one (review #3), an older copy of the live one (its creators fewer than the case files): refused."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    (pc.ws / ".prm_db").write_text("0" * 32, encoding="utf-8")
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "不是机器人在用的数据库" in out
+    for marker in (None, ""):
+        if marker is None:
+            (pc.ws / ".prm_db").unlink()
+        else:
+            (pc.ws / ".prm_db").write_text(marker, encoding="utf-8")
+        code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+        assert code == 1 and "没有 .prm_db" in out, out
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(pc.tmp / "nope.db")}), encoding="utf-8")
+    assert "没有这个文件" in run(tool, capsys, "create", name, "--yes-i-read-this", fp)[1]
+    assert executes(pc) == []
+
+
+def test_an_older_copy_of_the_bots_database_is_refused(tool, pc, capsys):
+    """A copy of the bot's database (same id) taken before a creator was added: the case files are numbered past it
+    (the worker's own PRM_DB_BEYOND check): not the database the bot uses."""
+    stale = pc.tmp / "old" / "prm.db"
+    stale.parent.mkdir()
+    shutil.copy(pc.db, stale)
+    store = PrmStore(pc.db)
+    newer = store.add_party("wxid_test_newer", "测试新人")["id"]
+    store.close()
+    (pc.ws / "deals").mkdir()
+    (pc.ws / "deals" / f"{newer}.md").write_text("# 测试\n", encoding="utf-8")
+    assert "指纹" in run(tool, capsys, "preview", write_spec(pc))[1]
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(stale)}), encoding="utf-8")
+    out = run(tool, capsys, "preview", write_spec(pc))[1]
+    assert "比业务资料目录里的案卷少" in out and "指纹" not in out
+
+
+def test_a_locked_bot_database_refuses(tool, pc, capsys):
+    """The bot holding an exclusive lock on prm.db: the tool cannot read it and refuses (fail closed)."""
+    holder = sqlite3.connect(str(pc.db), timeout=1)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        out = run(tool, capsys, "preview", write_spec(pc))[1]
+    finally:
+        holder.rollback()
+        holder.close()
+    assert "指纹" not in out and "机器人的数据库" in out
+
+
+def test_an_empty_receiver_is_refused_before_anything_runs(tool, pc, capsys):
+    """Review #11 (R8): a receiver with an empty field, or none, is refused in preview and create (no traceback, no
+    fingerprint, nothing run)."""
+    for receiver in ({}, {**RECEIVER, "district": " "}, "广东省"):
+        name = write_spec(pc, receiver=receiver)
+        code, out = run(tool, capsys, "preview", name)
+        assert code == 1 and "receiver" in out and "Traceback" not in out and "指纹" not in out, out
+        code, out = run(tool, capsys, "create", name, "--yes-i-read-this", "0" * 12)
+        assert code == 1 and "receiver" in out
+    assert pc.node.calls() == []
+
+
+def test_an_unknown_result_blocks_until_it_is_settled(tool, pc, capsys):
+    """The CLI gives no result (cut off): INDETERMINATE, 「不要再建一张」 and how to settle it; her next preview is
+    refused until the owner looked: `settle <ref> not-made` frees her (the same order then gets the next approval key),
+    `settle <ref> made YP…` (checked in 聚水潭: the order is there and hers) counts it as her order."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    pc.node.rules([rule(["sample-create"], None, execute=True, exit=1, stderr="write request may have reached\n"),
+                   *base_rules()])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and "发出了，结果未知" in out and "不要再建一张" in out
+    ref = re.search(r"settle ([0-9a-f]{8}) made", out).group(1)
+    pc.node.rules(base_rules())
+    out = run(tool, capsys, "preview", name)[1]
+    assert "结果不确定" in out and f"编号 {ref}" in out and "指纹" not in out
+    pc.node.rules([rule(["samples", "--order-no=YP2611300000901"],
+                        jst_samples(her_row("YP2611300000901", "INIT", account=SOMEONE))), *base_rules()])
+    assert "不是她的单" in run(tool, capsys, "settle", ref, "made", "YP2611300000901")[1]
+    pc.node.rules(base_rules())
+    code, out = run(tool, capsys, "settle", ref, "not-made")
+    assert code == 0 and f"编号 {ref} 没建成" in out
+    assert "不是结果不确定的那种" in run(tool, capsys, "settle", ref, "not-made")[1]
+    fp2 = fingerprint(run(tool, capsys, "preview", name)[1])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp2)
+    assert code == 0, out
+    assert len(list((pc.home / "platform" / "ledger").glob("*.json"))) == 2
+    assert executes(pc)[-2][1] == "sample-create" and len(creates(pc)) == 2
+
+
+def test_settle_made_counts_the_order_as_hers(tool, pc, capsys):
+    """settle … made YP…: checked in 聚水潭 (her order), then her second order within 7 days."""
+    tool.remember({"at": time.time(), "fp": "0" * 12, "key": "ab" * 16, "kind": "jst.sample_order",
+                   "ids": [tool.id_hash(ACCOUNT)], "started": True})
+    pc.node.rules([rule(["samples", "--order-no=YP2612010000555"], jst_samples(her_row("YP2612010000555", "INIT"))),
+                   *base_rules()])
+    code, out = run(tool, capsys, "settle", "abababab", "made", "YP2612010000555")
+    assert code == 0 and "建好了，单号 YP2612010000555" in out
+    out = run(tool, capsys, "preview", write_spec(pc))[1]
+    assert "YP2612010000555" in out and "指纹" not in out and "preview-again" in out
+
+
+def test_a_create_stopped_in_the_middle_blocks_the_next_one(tool, pc, capsys):
+    """The tool writes 「started」 before the write and the outcome after it: one stopped in between (no outcome
+    written) blocks her next create as one not known, until settled."""
+    tool.remember({"at": time.time(), "fp": "0" * 12, "key": "1" * 32, "kind": "jst.sample_order",
+                   "ids": [tool.id_hash(ACCOUNT)], "started": True})
+    code, out = run(tool, capsys, "preview", write_spec(pc))
+    assert "没写下结果" in out and "settle 11111111 not-made" in out and "指纹" not in out
+    made = (pc.home / "assistant" / "made.jsonl").read_text(encoding="utf-8")
+    assert ACCOUNT not in made.casefold()
+
+
+def test_an_error_after_it_said_started_says_it_may_be_made(tool, pc, capsys, monkeypatch):
+    """A Python error (or Ctrl+C) once 「开始建」 was said: 「可能已经建了」, settle's two forms, exit code 2; the next
+    preview for her is refused.  Before that: 「什么都没建」."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(tool.platforms, "execute", broken)
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 2 and "开始建" in out and "可能已经建了" in out and "not-made" in out
+    assert "指纹" not in run(tool, capsys, "preview", name)[1]
+    monkeypatch.setattr(tool, "bot_checks", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    code, out = run(tool, capsys, "preview", write_spec(pc, "其他.json", hats=[CODE_B]))
+    assert code == 1 and "什么都没建" in out and "可能已经建了" not in out
+
+
+def test_an_order_made_and_not_audited_is_said_as_it_is(tool, pc, capsys):
+    """The order is made, its audit refused (PARTIAL / FAILED): 「单已经建好（YP…），审核没做成…不要再建一张」; it counts
+    as her order (no second one without create-again)."""
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    pc.node.rules([rule(["sample-audit"], {"outcome": "FAILED", "orderNo": MADE, "note": "审核失败"}, execute=True,
+                        exit=1, stderr="[REFUSED] audit\n"), *base_rules()])
+    code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
+    assert code == 1 and f"寄样单 {MADE} 已经建好，审核没做成" in out and "不要再建一张" in out, out
+    out = run(tool, capsys, "preview", name)[1]
+    assert MADE in out and "指纹" not in out
+
+
+def test_reads_are_limited_across_runs(tool, pc, capsys):
+    """reads_per_10min platform commands in 10 minutes (reads.json in the tool's folder), then the read commands say
+    「先停一下」 and run nothing."""
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(pc.db), "lock_wait_sec": 1,
+                                                        "reads_per_10min": 5}), encoding="utf-8")
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(her_row("YP2611300000002")))])
+    for _ in range(5):
+        assert run(tool, capsys, "orders")[0] == 0
+    code, out = run(tool, capsys, "orders")
+    assert code == 1 and "最近 10 分钟助手已经读了 5 次平台" in out and len(pc.node.calls()) == 5
+
+
+def test_the_tools_own_files_have_lifetimes(tool, pc, capsys):
+    """At every start: a preview record a day old, a sheet folder 7 days old, a made.jsonl line 30 days old, an order
+    file the tool was given (in a 寄样单 folder) 7 days after its last change: deleted; nothing else."""
+    old = time.time() - 8 * 86400
+    folder = pc.home / "assistant"
+    (folder / "previews").mkdir(parents=True)
+    (folder / "previews" / "0123456789ab.json").write_text("{}", encoding="utf-8")
+    os.utime(folder / "previews" / "0123456789ab.json", (old, old))
+    sheet = folder / "sheets" / "20261120-101010"
+    sheet.mkdir(parents=True)
+    (sheet / "sheet.jpg").write_bytes(b"x")
+    os.utime(sheet, (old, old))
+    keep = folder / "sheets" / "我的"
+    keep.mkdir()
+    (folder / "made.jsonl").write_text(json.dumps({"at": time.time() - 31 * 86400, "key": "a" * 32}) + "\n"
+                                       + json.dumps({"at": time.time(), "key": "b" * 32}) + "\n", encoding="utf-8")
+    specs = pc.ws / "寄样单"
+    specs.mkdir()
+    (specs / "旧.json").write_text(json.dumps(spec()), encoding="utf-8")
+    (specs / "新.json").write_text(json.dumps(spec()), encoding="utf-8")
+    run(tool, capsys, "preview", "寄样单/旧.json")
+    run(tool, capsys, "preview", "寄样单/新.json")
+    (pc.ws / "别处.json").write_text("{}", encoding="utf-8")
+    os.utime(specs / "旧.json", (old, old))
+    os.utime(pc.ws / "别处.json", (old, old))
+    run(tool, capsys, "products", CODE_A)
+    assert not (folder / "previews" / "0123456789ab.json").exists() and not sheet.exists() and keep.exists()
+    assert not (specs / "旧.json").exists() and (specs / "新.json").exists() and (pc.ws / "别处.json").exists()
+    lines = (folder / "made.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and "b" * 32 in lines[0]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python here")
+def test_the_tool_runs_on_the_system_python_39(tmp_path):
+    """macOS's /usr/bin/python3 (3.9, as the worker's floor): template and doctor --offline run, isolated (-I), with an
+    empty ~/.claude-relay; the config's absence is said, never a traceback."""
+    env = {**os.environ, "CLAUDE_RELAY_HOME": str(tmp_path / "home")}
+    import subprocess
+    done = subprocess.run(["/usr/bin/python3", "-I", "-X", "utf8", str(TOOL), "template", "sample"], capture_output=True,
+                          text=True, encoding="utf-8", env=env, timeout=60)
+    assert done.returncode == 0 and json.loads(done.stdout)["shop"] == "dy", done.stderr
+    done = subprocess.run(["/usr/bin/python3", "-I", "-X", "utf8", str(TOOL), "doctor", "--offline"], capture_output=True,
+                          text=True, encoding="utf-8", env=env, timeout=60)
+    assert done.returncode == 1 and "config.json：读不了" in done.stdout and "Traceback" not in done.stderr
+
+
+def test_a_return_order_is_made_the_same_way(tool, pc, capsys):
+    """退样单 (jst.return_order): its own preview (her sample orders read by her number), the fingerprint, one
+    return-create --execute and the read-back, through the same ledger."""
+    from platform_fakes import RET_NO, RET_WAYBILL, ret_done, ret_list, ret_preview, ret_row, ret_sample_row
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(ret_sample_row())),
+                   rule(["return-create"], ret_preview(RET_WAYBILL), execute=False),
+                   rule(["return-create"], ret_done(), execute=True),
+                   rule(["returns"], ret_list(ret_row()))])
+    path = pc.ws / "退样.json"
+    path.write_text(json.dumps({"action": "jst.return_order", "creator_platform_id": RET_NO,
+                                "waybills": [RET_WAYBILL]}), encoding="utf-8")
+    out = run(tool, capsys, "preview", "退样.json")[1]
+    fp = fingerprint(out)
+    code, out = run(tool, capsys, "create", "退样.json", "--yes-i-read-this", fp)
+    assert code == 0, out
+    assert [a[1] for a in executes(pc)] == ["return-create"] and "退样单号" in out and RET_NO not in out
+
+
+def test_the_lock_held_by_the_worker_is_waited_for_then_refused(tool, pc, capsys):
+    """While the worker holds cli.lock the tool waits (lock_wait_sec, one line) and then says so; nothing ran."""
+    with tool.platforms.CliLock(pc.home / "platform" / "cli.lock", wait=1):
+        code, out = run(tool, capsys, "orders")
+    assert code == 1 and "机器人那边有平台命令在跑" in out and "平台命令锁一直被占着" in out
+    assert pc.node.calls() == []
+
+
+# ── Windows (simulated, as tests/test_worker_windows.py) ───────────────────────────────────────────────────────────
+
+def test_on_windows_the_lock_is_the_workers_msvcrt_lock(tool, pc, capsys, monkeypatch):
+    """With oscompat as on Windows (msvcrt's byte lock, no fcntl) the tool takes the same cli.lock the worker does, and
+    a second holder keeps it out.  Cannot prove: Windows' own msvcrt.locking (windows-worker.md checks it)."""
+    from test_worker_windows import FakeMsvcrt
+    oscompat = tool.platforms.oscompat
+    fake = FakeMsvcrt()
+    monkeypatch.setattr(oscompat, "fcntl", None)
+    monkeypatch.setattr(oscompat, "msvcrt", fake)
+    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+    monkeypatch.setattr(oscompat, "new_group", lambda: {"start_new_session": True})   # (the fake CLI runs on this Mac)
+    pc.node.rules([rule(["samples", "--mine"], jst_mine())])
+    assert run(tool, capsys, "orders")[0] == 0 and fake.calls
+    with tool.worker._cli_lock():
+        code, out = run(tool, capsys, "orders")
+    assert code == 1 and "平台命令锁一直被占着" in out
+
+
+def test_a_gbk_console_is_switched_to_utf8(tool, monkeypatch):
+    """A Windows console without ``-X utf8`` is GBK: stdout is reconfigured to UTF-8 (「⚠」 and the Chinese print);
+    a UTF-8 one is left alone."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="gbk")
+    monkeypatch.setattr(sys, "stdout", stream)
+    tool.utf8_output()
+    print("预览 ⚠", file=stream)
+    stream.flush()
+    assert raw.getvalue().decode("utf-8").startswith("预览 ⚠")
+
+
+def test_windows_paths_in_the_printed_command_and_the_database(tool, pc, capsys, monkeypatch):
+    """The create command the preview prints uses forward slashes (what the work folder's permission rules match), and
+    a database path with spaces and Chinese opens read only as a file: URI."""
+    target = pc.tmp / "机器人 数据" / "prm.db"
+    target.parent.mkdir()
+    target.write_bytes(pc.db.read_bytes())
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(target)}, ensure_ascii=False), encoding="utf-8")
+    out = run(tool, capsys, "preview", write_spec(pc))[1]
+    line = [l for l in out.splitlines() if "--yes-i-read-this" in l][0]
+    assert "\\" not in line and line.strip().startswith("python -X utf8 ") and "/tools/assistant/assist.py create" in line
+
+
+# ── the work folder kit ────────────────────────────────────────────────────────────────────────────────────────────
+
+SETTINGS = KIT / ".claude" / "settings.json"
+TOOL_CMD = "python -X utf8 C:/webot-win-worker/tools/assistant/assist.py"
+READS = ("doctor", "orders --creator x", "order YP2611010000001", "find-creator 小美", "products A72",
+         "sheet 图片/1.jpg=A7", "preview 寄样单/x.json", "preview-again 寄样单/x.json", "template sample")
+WRITES = ("create 寄样单/x.json --yes-i-read-this 0123456789ab", "create-again 寄样单/x.json --yes-i-read-this 0123456789ab",
+          "settle 0123abcd made YP2611010000001", "settle 0123abcd not-made")
+
+
+def _matches(rule_text: str, command: str) -> bool:
+    """A Bash / PowerShell rule's specifier against one command as Claude Code matches it (permissions.md: ``*`` is any
+    text; a trailing `` *`` also matches the bare command)."""
+    pattern = rule_text
+    if pattern.endswith(" *") and pattern.count("*") == 1 and command == pattern[:-2]:
+        return True
+    return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("*")), command, re.S) is not None
+
+
+def _parts(command: str) -> list:
+    """A compound command as Claude Code checks it (permissions.md: each part of `&&`, `||`, `;`, `|` on its own)."""
+    return [p.strip() for p in re.split(r"&&|\|\||;|\|", command) if p.strip()]
+
+
+def _decision(command: str, tool_name: str, rules=None) -> str:
+    """deny > ask > allow over every part; a part no rule allows is a prompt ("ask")."""
+    rules = rules or {k: _rules(k, tool_name) for k in ("allow", "ask", "deny")}
+    out = "allow"
+    for part in _parts(command):
+        if any(_matches(r, part) for r in rules["deny"]):
+            return "deny"
+        if any(_matches(r, part) for r in rules["ask"]) or not any(_matches(r, part) for r in rules["allow"]):
+            out = "ask"
+    return out
+
+
+def _rules(kind: str, tool_name: str) -> list:
+    data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    return [r[len(tool_name) + 1:-1] for r in data["permissions"][kind] if r.startswith(tool_name + "(")]
+
+
+@pytest.mark.parametrize("tool_name", ["Bash", "PowerShell"])
+def test_the_settings_let_reads_run_and_always_ask_for_writes(tool_name):
+    """settings.json (matched as permissions.md documents it): every read command runs without a prompt, create,
+    create-again and settle always ask (no allow rule matches them), and (review 2026-12-01 #5, #6, #13) compound
+    commands, other interpreter spellings, --config, CLAUDE_RELAY_HOME, a file of the two writable folders run as a
+    script, the platform CLIs, the worker, pushing and killing: never allowed (deny, or at least a prompt)."""
+    for command in READS:
+        assert _decision(f"{TOOL_CMD} {command}", tool_name) == "allow", command
+    for command in WRITES:
+        assert _decision(f"{TOOL_CMD} {command}", tool_name) == "ask", command
+        assert not any(_matches(r, f"{TOOL_CMD} {command}") for r in _rules("allow", tool_name))
+    assert _decision(f"{TOOL_CMD} orders --yes-i-read-this 0123456789ab", tool_name) == "ask"
+    for bad in ("node bin/jst.mjs sample-create --execute", "git push origin main", "taskkill /F /IM webot.exe",
+                "python -X utf8 C:/webot-win-worker/tools/claude_relay/worker.py --sync-products",
+                f"{TOOL_CMD} doctor --config C:/Users/x/config.json", f"{TOOL_CMD} preview 寄样单/x.json --config c.json",
+                f"CLAUDE_RELAY_HOME=C:/x {TOOL_CMD} orders", "py -c print(1)", "python3 寄样单/x.json",
+                "python -m http.server", "pythonw 记录/a.md", "python 寄样单/x.json", "python -X utf8 记录/a.md",
+                "./寄样单/a.json", "cmd /c 寄样单\\a.bat", "powershell -File 记录/a.ps1", "bash 寄样单/x.json",
+                "type C:/Users/x/.claude-relay/assistant.json"):
+        assert _decision(bad, tool_name) == "deny", bad
+    for prompt in (f"{TOOL_CMD} orders && python 寄样单/x.json", f"{TOOL_CMD} orders; dir",
+                   f"{TOOL_CMD} orders | more", "python C:/temp/x.py", "dir"):
+        assert _decision(prompt, tool_name) in ("ask", "deny"), prompt
+
+
+def test_the_settings_narrow_edits_reads_timeouts_and_add_the_hook():
+    """Edit only `寄样单/*.json` and `记录/*.md` in the work folder; reads and writes outside it blocked; no bypass or
+    auto mode; commands get 15 minutes and are never moved to the background (a create is never stopped or left
+    running unseen: review #1, #10); the PreToolUse hook on both shells, blocking when it fails."""
+    data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    perms = data["permissions"]
+    assert [r for r in perms["allow"] if r.startswith("Edit(")] == ["Edit(/寄样单/*.json)", "Edit(/记录/*.md)"]
+    assert perms["defaultMode"] == "default" and perms["disableBypassPermissionsMode"] == "disable"
+    assert perms["blockReadsOutsideWorkingDirectories"] is True and perms["blockWritesOutsideWorkingDirectories"] is True
+    assert data["disableAutoMode"] == "disable"
+    assert data["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "900000", "BASH_MAX_TIMEOUT_MS": "900000",
+                           "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+    assert {"Read(//**/assistant.json)", "Read(~/.claude-relay/**)", "Edit(/.claude/**)", "Edit(/CLAUDE.md)"} <= set(
+        perms["deny"])
+    (entry,) = data["hooks"]["PreToolUse"]
+    (hook,) = entry["hooks"]
+    assert entry["matcher"] == "Bash|PowerShell" and hook["type"] == "command" and hook["onFailure"] == "block"
+    assert hook["command"] == "python -X utf8 C:/webot-win-worker/tools/assistant/assist_hook.py"
+
+
+def test_the_user_settings_snippet_keeps_the_key_rules():
+    """安装.md §4.5: the snippet for the Windows user's own settings (any scope's deny / ask win over the work folder's
+    allow) is valid JSON with the write prompts and the key denies."""
+    text = (KIT / "安装.md").read_text(encoding="utf-8")
+    block = text[text.index("## 4.5"):]
+    snippet = json.loads(block[block.index("```json") + 7:block.index("```", block.index("```json") + 7)])
+    rules = {k: [r[5:-1] for r in snippet["permissions"][k] if r.startswith("Bash(")] for k in ("ask", "deny")}
+    rules["allow"] = [f"python -X utf8 C:/webot-win-worker/tools/assistant/assist.py {w} *" for w in
+                      ("create", "settle", "doctor", "orders")]                     # (an allow written anywhere)
+    for command in WRITES:
+        assert _decision(f"{TOOL_CMD} {command}", "Bash", rules) == "ask", command
+    for bad in (f"{TOOL_CMD} doctor --config x.json", "type C:/Users/x/.claude-relay/config.json",
+                "node C:/x/bin/jst.mjs samples", f"CLAUDE_RELAY_HOME=C:/x {TOOL_CMD} orders"):
+        assert _decision(bad, "Bash", rules) == "deny", bad
+    assert "allow" not in snippet["permissions"]
+
+
+def _hook():
+    spec_ = importlib.util.spec_from_file_location("assistant_hook_under_test", HOOK)
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    return module
+
+
+def test_the_hook_asks_for_every_write_and_refuses_what_is_not_the_one_form(monkeypatch):
+    """assist_hook.py (the work folder's PreToolUse hook): never allows; the writes and any --yes ask; a write sent to
+    the background or given less than 10 minutes, a compound command, another script, an unknown command, the bot's
+    files, an interpreter started elsewhere: denied; anything else is left to the settings (no output)."""
+    hook = _hook()
+    monkeypatch.setattr(hook, "TOOL", Path("C:/webot-win-worker/tools/assistant/assist.py"))
+    for command in READS:
+        assert hook.decide("Bash", f"{TOOL_CMD} {command}") == (None, ""), command
+    for command in WRITES:
+        for tool_cmd in (TOOL_CMD, "py -X utf8 C:\\webot-win-worker\\tools\\assistant\\assist.py",
+                         "python.exe -X utf8 /c/webot-win-worker/tools/assistant/assist.py"):
+            decision, reason = hook.decide("PowerShell", f"{tool_cmd} {command}")
+            assert decision == "ask" and "「允许」" in reason, (tool_cmd, command)
+    assert hook.decide("Bash", f"{TOOL_CMD} orders --yes-i-read-this 0123456789ab")[0] == "ask"
+    write = f"{TOOL_CMD} {WRITES[0]}"
+    assert hook.decide("Bash", write, {"run_in_background": True})[0] == "deny"
+    assert hook.decide("Bash", write, {"timeout": 120000})[0] == "deny"
+    assert hook.decide("Bash", write, {"timeout": 900000})[0] == "ask"
+    for bad in (f"{TOOL_CMD} orders && dir", f"{TOOL_CMD} orders; python x.py", f"{TOOL_CMD} orders | more",
+                f"{TOOL_CMD} orders > 记录/x.md", f"{TOOL_CMD} $(echo create)", f"{TOOL_CMD} delete x",
+                f"{TOOL_CMD} doctor --config x.json", f"CLAUDE_RELAY_HOME=C:/x {TOOL_CMD} orders",
+                "python -X utf8 寄样单/assist.py orders", "python -X utf8 C:/temp/assist.py create x",
+                "python -X utf8 寄样单/x.json", "python 记录/a.md", "py -c print(1)", "node x.js",
+                "powershell -c Get-Process", "cmd /c dir", "C:\\Python39\\python.exe x.py", "bash -c ls",
+                "type %USERPROFILE%\\.claude-relay\\config.json", "copy C:\\webot\\dist\\data\\prm.db 记录\\",
+                "taskkill /IM webot.exe", f"{TOOL_CMD}"):
+        assert hook.decide("Bash", bad)[0] == "deny", bad
+    for fine in ("dir 图片", "cat 记录/笔记.md", "ls 寄样单"):
+        assert hook.decide("Bash", fine) == (None, ""), fine
+    assert hook.decide("Read", "C:/x/.env") == (None, "")
+
+
+def test_the_hook_speaks_claude_codes_json_and_fails_closed(monkeypatch, capsys):
+    """main(): the PreToolUse input on stdin (tool_name, tool_input.command), the hookSpecificOutput JSON on stdout
+    (ASCII-escaped: a GBK console cannot spoil it); nothing for a command it leaves to the settings; input it cannot
+    read is a deny."""
+    hook = _hook()
+    monkeypatch.setattr(hook, "TOOL", Path("C:/webot-win-worker/tools/assistant/assist.py"))
+    for stdin, want in ((json.dumps({"tool_name": "Bash", "tool_input": {"command": f"{TOOL_CMD} {WRITES[0]}"}}), "ask"),
+                        (json.dumps({"tool_name": "Bash", "tool_input": {"command": "node x.mjs"}}), "deny"),
+                        ("not json", "deny"),
+                        (json.dumps({"tool_name": "Bash", "tool_input": {"command": f"{TOOL_CMD} orders"}}), None)):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        assert hook.main() == 0
+        out = capsys.readouterr().out
+        if want is None:
+            assert out == ""
+        else:
+            data = json.loads(out)["hookSpecificOutput"]
+            assert data["hookEventName"] == "PreToolUse" and data["permissionDecision"] == want
+            assert out.isascii() and data["permissionDecisionReason"]
+
+
+def test_the_kit_names_only_commands_the_tool_has():
+    """Every `assist.py <command>` the work folder's texts and the README name is one of the tool's commands; no
+    --also-recent left; the texts have no phone number at all (the return address lives only on the PC:
+    rules/退样地址.txt, not in the repository) and no YP order number."""
+    names = set(_commands())
+    texts = {p: p.read_text(encoding="utf-8") for p in [*KIT.rglob("*.md"), ROOT / "tools" / "assistant" / "README.md"]}
+    assert {"CLAUDE.md", "说明.md", "安装.md"} <= {p.name for p in texts}
+    for path, text in texts.items():
+        for m in re.finditer(r"assist\.py ([a-z-]+)", text):
+            assert m.group(1) in names, (path, m.group(0))
+        assert not re.search(r"YP\d{6,}", text), path
+        assert not re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", text), path
+        assert "--also-recent" not in text, path
+    assert not (KIT / "rules" / "退样地址.txt").exists()
+    for name in ("寄样.md", "对图.md", "填表.md", "口令和专属链接.md", "退样.md", "话术.md"):
+        assert (KIT / "rules" / name).is_file()
+    assert "N 顶" not in (KIT / "rules" / "话术.md").read_text(encoding="utf-8")
+
+
+def _commands() -> list:
+    spec_ = importlib.util.spec_from_file_location("assistant_tool_commands", TOOL)
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    return list(module.COMMANDS)

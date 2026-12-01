@@ -80,6 +80,8 @@ data/group_members.json
 
 # Claude Code
 .claude/
+# (the assistant's work folder kit ships its permission settings: tools/assistant/workfolder/安装.md)
+!tools/assistant/workfolder/.claude/
 
 # WeChat runtime binaries (not tracked in git)
 src/wechat/bin/
