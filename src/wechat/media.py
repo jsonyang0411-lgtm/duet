@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import logging
 import os
@@ -143,8 +144,28 @@ def packed_names(value: Any) -> list[str]:
     return names[:PACKED_NAMES_MAX]
 
 
+# 读聊天 (src/relay/peek.py, 2026-12-01 review of the assistant's chat reads): a picture looked up for a read is
+# claimed in a space of its own (``claims_apart``): the reads see the bot's claims and their own, the bot never sees
+# theirs (a read of the later pictures of a same-second burst used to take the earlier ones' files for the bot's own
+# later lookups).
+_APART: dict[tuple[str, str], str] = {}
+_SPACE = threading.local()
+
+
+@contextlib.contextmanager
+def claims_apart():
+    """Within it (this thread), ``locate_recent_image_file`` reads the bot's claims and writes its own apart."""
+    _SPACE.apart = getattr(_SPACE, "apart", 0) + 1
+    try:
+        yield
+    finally:
+        _SPACE.apart -= 1
+
+
 def _claimed(chat_id: str, stem: str) -> str:
     with _CLAIMS_LOCK:
+        if getattr(_SPACE, "apart", 0):
+            return _CLAIMS.get((chat_id, stem), "") or _APART.get((chat_id, stem), "")
         return _CLAIMS.get((chat_id, stem), "")
 
 
@@ -154,19 +175,21 @@ def _claim(chat_id: str, stem: str, owner: str, sure: bool = False) -> None:
     if not owner or not stem:
         return
     with _CLAIMS_LOCK:
+        claims = _APART if getattr(_SPACE, "apart", 0) else _CLAIMS
         if sure:
-            _CLAIMS[(chat_id, stem)] = owner
+            claims[(chat_id, stem)] = owner
         else:
-            _CLAIMS.setdefault((chat_id, stem), owner)
-        if len(_CLAIMS) > CLAIMS_MAX:
-            for key in list(_CLAIMS)[:CLAIMS_MAX // 8]:
-                del _CLAIMS[key]
+            claims.setdefault((chat_id, stem), owner)
+        if len(claims) > CLAIMS_MAX:
+            for key in list(claims)[:CLAIMS_MAX // 8]:
+                del claims[key]
 
 
 def forget_claims() -> None:
     """Forget which picture is whose, and that names work (a test starts clean)."""
     with _CLAIMS_LOCK:
         _CLAIMS.clear()
+        _APART.clear()
         _NAMES_WORK[0] = False
 
 
