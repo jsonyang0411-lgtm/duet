@@ -4304,6 +4304,79 @@ def test_对过图_for_a_draft_no_longer_waiting_or_with_nothing_held_says_so(pd
     assert asked.startswith(f"#{plain['id']} 改成：『对过图了，颜色没问题的』")       # (her reply's words, as ever)
 
 
+# ── 2026-11-28: more held hats than one held hats' sheet takes (the Mac's MAX_HELD_ROWS: nine hats, two of them only a
+# fact, the admin counted seven): several held sheets, 「对图单-<任务>-扣着的-2.jpg」 the second, each hat with its ``part``
+
+def parted_held_row(code, part, row, why="颜色没把握"):
+    """A row of the second (or first) of several held hats' sheets as the Mac's preview says it (``_held_sheets``)."""
+    return {"label": "对图（扣着的那几顶）",
+            "value": f"{code}：扣着（{why}）；扣着的第 {part} 张对图单第 {row} 行，左边是她这次发的 图片-1.jpg，右边是这个编码自己的图"}
+
+
+def parted_order(desk, parts=(1, 2), *, hats=True) -> dict:
+    """Three hats held: two on the first held hats' sheet, one on the second; the Mac sends back the held sheets of
+    ``parts`` (one that did not get to the bot is not among them).  ``hats``: the Mac's ``photo_hats`` (else the bot reads
+    the facts, as from an older worker)."""
+    desk.prm.store.token_for(1, "phone", "手机", "13900001111", desk.clock.now)
+    desk.her("好的，寄吧")
+    desk.clock.now += SETTLE_SEC + 1
+    job = desk.relay.next_job(0, ("prm",))
+    files = []
+    for part in parts:
+        name = f"对图单-{job['id']}-扣着的{'' if part == 1 else f'-{part}'}.jpg"
+        body = f"\xff\xd8 held sheet {part} of job {job['id']}".encode()
+        sent = desk.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+        files.append({"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]})
+    facts = [parted_held_row(CODE, 1, 1, why="同款别的颜色（她的图最像的是驼色）"), parted_held_row(CODE_2, 1, 2),
+             parted_held_row(CODE_3, 2, 1)]
+    marks = [{"code": CODE, "sheet": "held", "row": 1, "no_photo": False, "why": "同款别的颜色（她的图最像的是驼色）"},
+             {"code": CODE_2, "sheet": "held", "row": 2, "no_photo": False, "why": "颜色没把握"},
+             {"code": CODE_3, "sheet": "held", "row": 1, "part": 2, "no_photo": False, "why": "颜色没把握"}]
+    preview = {**jst_block(), "verdict": "blocked", "facts": facts,
+               "problems": [hold(CODE), hold(CODE_2, "均码粉色"), hold(CODE_3, "均码黑色")], "run": {}}
+    body = reply_draft(text="寄样单建好啦，单号 {寄样单号}～", message_kind="money", platform=preview, draft_context=GATED,
+                       photo_held=[CODE, CODE_2, CODE_3], operator_files=files, **({"photo_hats": marks} if hats else {}))
+    desk.relay.finish(job["id"], {"ok": True, "text": json.dumps(body, ensure_ascii=False), "duration_s": 3})
+    desk.relay.tick()
+    packet = desk.prm.store.packet_for_job(job["id"])
+    desk.review.sweep()
+    return desk.prm.store.packet(packet["id"])
+
+
+@pytest.mark.parametrize("hats", [True, False])
+def test_hats_on_a_second_held_sheet_are_numbered_with_it_and_confirmed_the_same(pdesk, hats):
+    """The notice says which held sheet and which row of it each hat is on (「「扣着的」第 2 张对图单第 1 行」), both
+    held sheets follow it in their order, and 「对过图 3」 quoting it confirms the hat on the second one; the bot reads
+    the same rows from an older worker's words."""
+    packet = parted_order(pdesk, hats=hats)
+    number, job = packet["id"], packet["job_id"]
+    assert [(h["code"], h["sheet"], h.get("part", 1), h["row"]) for h in draft_context.held_hats(packet)] == [
+        (CODE, "held", 1, 1), (CODE_2, "held", 1, 2), (CODE_3, "held", 2, 1)]
+    lines = notice_of(pdesk, number)
+    assert lines[-5:-1] == [
+        "有 3 顶帽子扣着（没对上图），对上了才能建这张寄样单：",
+        f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+        f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）",
+        f"第 3 顶 {CODE_3}（颜色没把握；「扣着的」第 2 张对图单第 1 行）"]
+    assert [path.rsplit("/", 1)[-1] for kind, chat, path in pdesk.order if kind == "file"] == [
+        f"对图单-{job}-扣着的.jpg", f"对图单-{job}-扣着的-2.jpg"]
+    assert pdesk.admin("对过图 3", quote=head(pdesk, number)).startswith(f"#{number} 已确认第 3 顶 {CODE_3}（{UNDO}）")
+    assert confirmed_codes(pdesk) == [CODE_3] and pdesk.executions() == []
+
+
+def test_a_hat_on_a_held_sheet_that_never_reached_the_bot_is_the_consoles(pdesk):
+    """The second held sheet did not get to the bot: the hat on it is on no sheet the admin has, 「对过图 3」 sends him
+    to the console; the first sheet's hats are confirmed in WeChat as ever."""
+    packet = parted_order(pdesk, parts=(1,))
+    number = packet["id"]
+    lines = notice_of(pdesk, number)
+    assert lines[-4:-1] == [f"第 1 顶 {CODE}（同款别的颜色（她的图最像的是驼色）；「扣着的」第 1 张对图单第 1 行）",
+                            f"第 2 顶 {CODE_2}（颜色没把握；「扣着的」第 1 张对图单第 2 行）",
+                            f"第 3 顶 {CODE_3}（颜色没把握；对图单上没有这一顶，要到控制台确认）"]
+    assert CONSOLE in pdesk.admin("对过图 3", quote=head(pdesk, number)) and confirmed_codes(pdesk) == []
+    assert pdesk.admin("对过图 2", quote=head(pdesk, number)).startswith(f"#{number} 已确认第 2 顶 {CODE_2}")
+
+
 def test_with_the_photo_switch_off_对过图_confirms_nothing(clock, tmp_path):
     """PRM_DRAFT_CONTEXT off (the console has no 「对过图了」 then): a held sample order's notice numbers nothing and the
     answer only hears why it does not run."""

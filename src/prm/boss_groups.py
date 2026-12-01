@@ -738,6 +738,10 @@ class BossGroups:
         # becomes that member: the same deal), ``landed(party, row)`` once a group lands on her deal (her 寄样已安排)
         self.adopt_hook: Optional[Callable[[str, str, str], Optional[dict]]] = None
         self.landed_hook: Optional[Callable[[dict, dict], None]] = None
+        # 「做事」 (PRM_TASKS, src/prm/tasks.py ``Tasks.told``; None while it is off): ``told(key, went)`` once a line owed
+        # (``owe``) left the queue, ``went`` True when the admin's chat took it: a 「任务 T」 notice's pictures go right
+        # after it (2026-11-28), and are dropped with a line dropped
+        self.told_hook: Optional[Callable[[str, bool], None]] = None
         # 老板拉的群里机器人自己选人 (``rehook``): why the member a deal hangs on cannot be changed now ("" = it can:
         # PrmService._hook_busy, her private chat has a draft on its way) and what is told the registered wxids changed
         self._hook_busy = hook_busy
@@ -3780,6 +3784,11 @@ class BossGroups:
                 self._auto_save(kept)
             self._auto_tries.pop(("tell", chat), None)
             sent += int(went is True)
+            if self.told_hook is not None:     # (what goes right after the line: 「做事」's pictures; never in the lock)
+                try:
+                    self.told_hook(str(chat), went is True)
+                except Exception:
+                    logger.exception("PRM: %s: what goes after its line could not be sent", self._owed_shown(chat))
         return sent
 
     # ── clean-ups (PrmService.purge / purge_due) ─────────────────────────

@@ -1756,10 +1756,16 @@ class WechatReview:
         pictures = self._pictures(packet, log=False) if pictures is None else pictures
         went = bool(pictures) and all(p["ok"] for p in pictures)
         names = [Path(p["path"]).name for p in pictures if not p["card"]]
-        there = {draft_context.HELD_SHEET: went and sum(map(draft_context.is_held_sheet, names)) == 1,
-                 draft_context.PAIR_SHEET: went and sum(map(draft_context.is_pair_sheet, names)) == 1}
+        parts = [draft_context.held_part(n) for n in names]      # (which held hats' sheet each is: 2026-11-28, several)
+        pair = went and sum(map(draft_context.is_pair_sheet, names)) == 1
+
+        def there(hat: dict) -> bool:
+            if hat["sheet"] == draft_context.HELD_SHEET:
+                return went and parts.count(int(hat.get("part") or 1)) == 1
+            return pair if hat["sheet"] == draft_context.PAIR_SHEET else False
+
         confirmed = self._confirmed(packet)
-        out = [{**h, "ok": bool(h["sheet"]) and h["row"] > 0 and there[h["sheet"]] and not h["no_photo"],
+        out = [{**h, "ok": bool(h["sheet"]) and h["row"] > 0 and there(h) and not h["no_photo"],
                 "confirmed": h["code"] in confirmed} for h in hats]
         return out if any(h["ok"] and not h["confirmed"] for h in out) else []
 
@@ -1771,13 +1777,15 @@ class WechatReview:
         waiting = [h for h in hats if not h["confirmed"]]
         able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
         lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建这张寄样单："]
+        several = any(int(h.get("part") or 1) > 1 for h in hats)      # (more than one held hats' sheet, 2026-11-28)
         for i, hat in enumerate(hats, 1):
             why = _cut(_mask_ids(hat["why"], ids), HAT_WHY_CHARS)
             if hat["confirmed"]:
                 note = "已确认"
             elif hat["ok"]:
-                note = why + ("；「扣着的」那张对图单第 " if hat["sheet"] == draft_context.HELD_SHEET
-                              else "；对图单第 ") + f"{hat['row']} 行"
+                held = (f"；「扣着的」第 {int(hat.get('part') or 1)} 张对图单第 " if several
+                        else "；「扣着的」那张对图单第 ")
+                note = why + (held if hat["sheet"] == draft_context.HELD_SHEET else "；对图单第 ") + f"{hat['row']} 行"
             else:
                 note = why + ("；没有这个编码的图" if hat["no_photo"] else "；对图单上没有这一顶") + "，要到控制台确认"
             lines.append(f"第 {i} 顶 {hat['code']}（{note}）")

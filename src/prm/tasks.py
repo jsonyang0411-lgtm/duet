@@ -60,7 +60,14 @@ worker's half is tools/claude_relay/task_stage.py (worker.py ``do_task_spot_job`
      (picture j's hats are exactly these) / 「任务 T 加 编码 [编码 …]」 (hats tied to no picture) / 「任务 T 去掉 编码」 /
      「任务 T 去掉 j」 / 「任务 T 好了」, or the second half of these quoting the notice (``admin_command``, ``quoted``).
      The hat answers (``_hats_answered``) are kept for every next preparation and may come at any time, also once an
-     order is ready (it is prepared again; one being made is not changed).
+     order is ready (it is prepared again; one being made is not changed).  The question about her pictures
+     (``pictures``) carries the worker's 对图单 (2026-11-28, the answer's SHEETS_KEY: each picture of hers next to the
+     shop's photo of every hat the notice names for it, labelled as the notice says them): they go right after the
+     notice (BossGroups ``told_hook`` → ``told``; one WeChat did not take again later, as a draft notice's pictures go;
+     ``PICS`` in STATE), then they are deleted; so do a trial order's sheets after its trial notice (``shadow``, kept
+     from ``_drop_files`` for it: ``_trial_sheets``).  The worker shows a hat the admin named for picture N next to
+     picture N on the held hats' sheet, one he added next to no picture of hers, and kept with the draft
+     (``photo_given``) so does its new preview.
    - receiver / colour (she answers): ``on``: one ordinary draft to her chat with the one question (pending: a person
      sends it); in a takeover, or in ``shadow``, the admin is told instead.
    - the account gap and PRM_ACCOUNT_FIND (least duplication): while 达人的平台号自己找 has a question open or a look-up
@@ -231,6 +238,18 @@ CONSOLE_READY = "在控制台「待审批」里看对图单、批准并执行 #{
 TRIAL_READY = "试运行：不建单、不进待审批，回「执行」也不执行；请照常手动建单，这条只是用来和人建的单比一比"
 ITEMS_KEPT = 40                       # hats a task row keeps of a preparation's answer
 WAKE_SEC = 60                         # a task waiting for her account looks this often for one known from elsewhere
+# The pictures with a notice (2026-11-28: the question about her pictures came as words only, the admin on the phone could
+# check nothing; 「他微信转发命令给我的时候，对图单也带上」): the 对图单 a preparation sent back (the worker's answer
+# ``sheets``: her pictures next to the hats the notice names; a trial order's sheets) go right after its 「任务 T」 notice
+# (BossGroups ``told_hook`` → ``told``), each one WeChat did not take again later, as a draft notice's pictures go
+# (wechat_review RETRY_SEC / SEND_TRIES), kept in STATE (``PICS``) across a restart, deleted once sent or given up
+SHEETS_KEY = "sheets"
+PICS = "pics"
+PICS_STALE_SEC = 3 * 3600             # pictures whose notice never left the queue (a lost round): deleted after this
+PICTURES_LINE = "（后面附 {n} 张对图单：{what}）"
+PICTURES_NONE = "（对图单发不过来：{why}）"
+PICTURES_LATE = "{trial}任务 {task} 的对图单补发过来了（在上面）"
+PICTURES_FAILED = "{trial}任务 {task} 的对图单没发过来（微信几次都没收下）：照上面通知里的话回就行"
 # The shapes the worker's task_stage.typed_accounts takes (2026-11-27; a test keeps them in step): 「小红书号 / 抖音号 /
 # UID：…」 anywhere in a line, or a line that is nothing but an account-like token; never a phone.  A line of this kind
 # joined to a task waiting for her account prepares it again whatever the spot says (``heard``)
@@ -395,8 +414,13 @@ class Tasks:
         self._last = 0.0
         self._woke = 0.0                               # (the last look for an account known from elsewhere, WAKE_SEC)
         self._said: set = set()
+        # (a trial order's 对图单 while its preparation's answer is handled: job id -> ``[{"name", "path", "why"}]``,
+        # never deleted by ``_drop_files`` there, they go with its notice; 2026-11-28)
+        self._trial_sheets: dict = {}
         if service.store.meta_value(STATE) and not self.on:
-            service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
+            self._drop_pictures([f for e in self._load()[PICS].values() for f in e.get("files") or []])
+            service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes, its sheets too)
+            self._state = None
 
     @property
     def shadow(self) -> bool:
@@ -413,17 +437,21 @@ class Tasks:
             raw = {}
         raw = raw if isinstance(raw, dict) else {}
         deals = raw.get("deals") if isinstance(raw.get("deals"), dict) else {}
+        pics = raw.get(PICS) if isinstance(raw.get(PICS), dict) else {}
         self._state = {"deals": {str(k): v for k, v in deals.items() if str(k).isdigit() and isinstance(v, dict)},
                        "spot": raw.get("spot") if isinstance(raw.get("spot"), dict) else None,
                        "prep": raw.get("prep") if isinstance(raw.get("prep"), dict) else None,
                        "due": {str(k): float(v) for k, v in (raw.get("due") or {}).items()
                                if str(k).isdigit() and isinstance(v, (int, float))},
-                       "pause": float(raw.get("pause") or 0), "next": int(raw.get("next") or 1)}
+                       "pause": float(raw.get("pause") or 0), "next": int(raw.get("next") or 1),
+                       PICS: {str(k): v for k, v in pics.items() if isinstance(v, dict)
+                              and isinstance(v.get("files"), list)}}
         return self._state
 
     def _save(self) -> None:
         state = self._state or {}
-        empty = not state.get("deals") and not state.get("spot") and not state.get("prep") and not state.get("due")
+        empty = (not state.get("deals") and not state.get("spot") and not state.get("prep") and not state.get("due")
+                 and not state.get(PICS))
         self._service.store.set_meta_value(STATE, "" if empty and not state.get("pause") else
                                            json.dumps(state, ensure_ascii=False, sort_keys=True))
 
@@ -547,6 +575,7 @@ class Tasks:
                 self._save()
             self._follow(now)
             self._end_waiting(now)
+            self._pictures_due(now)                    # (a notice's pictures WeChat did not take: again when due)
         except Exception:
             logger.exception("PRM: 「做事」: the round failed; again in %d s", ROUND_SEC)
 
@@ -1030,9 +1059,30 @@ class Tasks:
     def _drop_files(self, job_id) -> None:
         try:
             from . import draft_context
-            draft_context.delete_files([f["path"] for f in self._service._relay.store.operator_files(int(job_id))])
+            kept = {f.get("path") for f in self._trial_sheets.get(int(job_id)) or []}    # (they go with its notice)
+            draft_context.delete_files([f["path"] for f in self._service._relay.store.operator_files(int(job_id))
+                                        if f["path"] not in kept])
         except Exception:
             logger.exception("PRM: 「做事」: the sheets of job #%s could not be deleted", job_id)
+
+    def _job_sheets(self, job: dict, named) -> list:
+        """The 对图单 a preparation's job sent back on the operator-only channel, as a notice sends them after it:
+        ``[{"name", "path", "why"}]`` (their reasons from the answer's ``named``: its ``sheets``, or a draft's
+        ``operator_files``), at most MAX_OPERATOR_FILES; the job's other files, and all of them when it names none,
+        deleted (her photo is on them)."""
+        from . import draft_context
+        try:
+            rows = self._service._relay.store.operator_files(int(job["id"]))
+        except Exception:
+            logger.exception("PRM: 「做事」: the sheets of job #%s could not be read", job.get("id"))
+            return []
+        entries = draft_context.operator_entries(named)
+        if not entries:
+            draft_context.delete_files([r.get("path") for r in rows])
+            return []
+        _, keep, drop = draft_context.take_operator_files(rows, entries, [])
+        draft_context.delete_files(drop)
+        return keep
 
     # ── a preparation's answer ────────────────────────────────────────────
 
@@ -1075,10 +1125,15 @@ class Tasks:
             self._link(task, party, account, now)
         draft = answer.get("draft") if isinstance(answer.get("draft"), dict) else None
         if draft is not None and not gaps:
-            self._ready(task, party, draft, job, now)
+            if self.shadow:                            # (a trial order's 对图单 go right after its notice, 2026-11-28)
+                self._trial_sheets[int(job["id"])] = self._job_sheets(job, draft.get("operator_files"))
+            try:
+                self._ready(task, party, draft, job, now)
+            finally:                                   # (not told: deleted, her photo is on them)
+                self._drop_pictures(self._trial_sheets.pop(int(job["id"]), []))
             return
-        self._drop_files(job["id"])
-        self._gaps(task, party, gaps, now)
+        # (the 对图单 of its question about her pictures, 2026-11-28: kept for that notice; any other file goes)
+        self._gaps(task, party, gaps, now, sheets=self._job_sheets(job, answer.get(SHEETS_KEY)))
 
     def _link(self, task: dict, party: dict, account: dict, now: float) -> None:
         """An account the admin picked (or gave, checked in 聚水潭) is hers: a creator link (SOURCE), so the next task
@@ -1304,7 +1359,7 @@ class Tasks:
 
     def _ready(self, task: dict, party: dict, draft: dict, job: dict, now: float) -> None:
         """A previewed order: ``on``: a draft of the bot's own in 待审批 (job_id None: no reply lane), the task ``ready``;
-        ``shadow``: one trial notice, no draft, its sheets deleted."""
+        ``shadow``: one trial notice, no draft, its sheets sent right after it (2026-11-28: ``_tell``), then deleted."""
         from . import draft_context, platforms
         from .result import DraftError, parse_draft
         svc, store = self._service, self._service.store
@@ -1339,7 +1394,8 @@ class Tasks:
                           [*lines, self._held_line(task), f"聚水潭预览：{verdict}",
                            *self._note_points(task, NOTES_SHOWN, NOTE_CHARS)], [TRIAL_READY])
             store.update_task(task["id"], now, state="ready", attempts=0)
-            if self._tell_once(task, "ready", text, now):    # (prepared again to the same order: no second notice)
+            if self._tell_once(task, "ready", text, now, files=self._trial_sheets.pop(int(job["id"]), [])):
+                # (the same order again: no second notice; its 对图单 go right after it, 2026-11-28)
                 store.update_task(task["id"], now, notice_at=now)
                 store.add_event(task["deal_id"], task["party_id"], "task_ready",
                                 {"task": task["id"], "trial": True, "verdict": block.get("verdict")}, actor="system",
@@ -1381,6 +1437,7 @@ class Tasks:
                     packet_meta[key] = list(codes)
             if parsed.photo_held and parsed.photo_hats is not None:
                 packet_meta[draft_context.PHOTO_HATS] = list(parsed.photo_hats)
+        packet_meta.update(self._given_meta(draft))    # (the admin's hats' pictures: a new preview shows them again)
         packet_id = store.add_packet(
             deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
             kind="other", text=parsed.reply_draft, attachments=[], intent=parsed.intent, slots={}, stage_proposal="",
@@ -1397,6 +1454,15 @@ class Tasks:
                        _lines(f"#{packet_id} {head}", [*lines, self._held_line(task), reply_line(parsed.reply_draft),
                                                        self._group_line(task)], [CONSOLE_READY.format(n=packet_id)]))
 
+    @staticmethod
+    def _given_meta(draft: dict) -> dict:
+        """The draft's ``photo_given`` (the Mac's: the hats the admin named, each with the picture of hers he named it
+        for, 2026-11-28) as the packet keeps it (``draft_context.given_of``): ``PrmService._repreview`` sends it with a new
+        preview, whose held hats' sheet shows those pictures again; {} for none."""
+        from . import draft_context
+        given = draft_context.given_of((draft or {}).get(draft_context.PHOTO_GIVEN))
+        return {draft_context.PHOTO_GIVEN: given} if given else {}
+
     def _group_meta(self, task: dict) -> dict:
         """A draft for her group goes as the group's drafts go (``channel``, the group's name for the console and the
         notice); her private chat's: nothing."""
@@ -1411,11 +1477,13 @@ class Tasks:
         """The worker's notes of a preparation as a notice shows them (they quote her words: ``_quote``)."""
         return [self._quote(n, task, limit=limit) for n in ((task.get("fields") or {}).get("notes") or [])[:most]]
 
-    def _tell_once(self, task: dict, what: str, text: str, now: float) -> bool:
+    def _tell_once(self, task: dict, what: str, text: str, now: float, files=()) -> bool:
         """A notice about a task (``what``: ready, a gap's name) goes to the admin unless these very words were the last
         ones told about it: every line of hers about the same thing prepares again, and a preparation that changed
-        nothing says nothing twice.  True when it was queued."""
+        nothing says nothing twice.  ``files``: the 对图单 that go right after it (``_tell``; not told: deleted).  True
+        when it was queued."""
         if not text:
+            self._drop_pictures(files)
             return False
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
         with self._lock:
@@ -1423,10 +1491,15 @@ class Tasks:
             fields = dict(fresh.get("fields") or {})
             told = dict(fields.get("told") or {})
             if told.get(what) == digest:
-                return False
-            fields["told"] = {**told, what: digest}
-            self._service.store.update_task(task["id"], now, fields=fields)
-        self._tell(f"task:{task['id']}:{what}:{int(now)}", text)
+                again = True
+            else:
+                again = False
+                fields["told"] = {**told, what: digest}
+                self._service.store.update_task(task["id"], now, fields=fields)
+        if again:
+            self._drop_pictures(files)                 # (the admin has the sheets of these very words already)
+            return False
+        self._tell(f"task:{task['id']}:{what}:{int(now)}", text, files=files, task=task)
         return True
 
     def _preview_failed(self, task: dict, why: str, now: float) -> None:
@@ -1444,9 +1517,11 @@ class Tasks:
     def _trial(self) -> str:
         return TRIAL if self.shadow else ""
 
-    def _gaps(self, task: dict, party: dict, gaps: list, now: float) -> None:
+    def _gaps(self, task: dict, party: dict, gaps: list, now: float, sheets=()) -> None:
         """What is missing: a question to the admin (ADMIN_GAPS, one notice), or one to her (HER_GAPS: ``on``, not in a
-        takeover: an ordinary draft to her chat, pending; else the admin is told)."""
+        takeover: an ordinary draft to her chat, pending; else the admin is told).  ``sheets``: the 对图单 the worker made
+        for the question about her pictures (``SHEETS_KEY``): they go right after that notice (2026-11-28), with any
+        other notice they are deleted."""
         svc, store = self._service, self._service.store
         admin = [g for g in gaps if g in ADMIN_GAPS]
         her = [g for g in gaps if g in HER_GAPS]
@@ -1457,13 +1532,18 @@ class Tasks:
         task = store.task(task["id"])
         if admin:
             if admin == ["account"] and self._account_busy(task):
+                self._drop_pictures(sheets)
                 logger.info("PRM: 「做事」: task %d waits for 达人的平台号自己找's question (no question of its own)",
                             task["id"])
                 return
             text = self._gap_text(task, party, admin[0])
-            if self._tell_once(task, admin[0], text, now):
+            files = list(sheets) if admin[0] == "pictures" else []
+            if not files:
+                self._drop_pictures(sheets)
+            if self._tell_once(task, admin[0], text, now, files=files):
                 store.update_task(task["id"], now, notice_at=now)
             return
+        self._drop_pictures(sheets)
         if her:
             ask = str((task.get("fields") or {}).get("ask_her") or "")
             deal = store.deal(task["deal_id"])
@@ -1967,10 +2047,155 @@ class Tasks:
 
     # ── the admin's chat ──────────────────────────────────────────────────
 
-    def _tell(self, key: str, text: str) -> None:
+    def _tell(self, key: str, text: str, files=(), task: Optional[dict] = None) -> None:
+        """One notice to the admin's chat (BossGroups ``owe``, TAG).  ``files``: 对图单 (``[{"name", "path", "why"}]``)
+        that go right after it (``told``), the notice saying so (PICTURES_LINE); only a picture among the relay's files
+        that is on this PC and small enough (wechat_review's checks) goes, the notice says when none can (PICTURES_NONE);
+        the rest are deleted."""
+        files = [f for f in files or [] if isinstance(f, dict) and f.get("path")]
         if not text or not self._service.admin_chat_ok():
+            self._drop_pictures(files)
             return
+        if files:
+            text = self._with_pictures(key, text, files, task)
         self._service.boss_groups.owe(key, text, TAG)
+
+    # ── a notice's pictures (2026-11-28) ──────────────────────────────────
+
+    def _with_pictures(self, key: str, text: str, files: list, task: Optional[dict]) -> str:
+        """``text`` with its line about the pictures, the ones that can go kept for ``told`` (``PICS``: the notice's
+        key, its task, the files, how many went, the tries); the others deleted."""
+        svc = self._service
+        review = svc.wechat_review
+        able = [f for f in files if review._relay_picture(f["path"]) and review._sendable(f["path"])]
+        self._drop_pictures([f for f in files if f not in able])
+        if getattr(svc, "_send_file", None) is None or not able:
+            self._drop_pictures(able)
+            why = "这台电脑发不了图" if getattr(svc, "_send_file", None) is None else "图不在这台电脑上"
+            return f"{text}\n{PICTURES_NONE.format(why=why)}"
+        whys = list(dict.fromkeys(_cut_why(f.get("why")) for f in able))
+        with self._lock:
+            state = self._load()
+            state[PICS][key] = {"task": int((task or {}).get("id") or 0), "deal": int((task or {}).get("deal_id") or 0),
+                                "trial": self.shadow, "files": [{k: str(f.get(k) or "") for k in ("name", "path", "why")}
+                                                                for f in able],
+                                "at": self._clock(), "told": False, "sent": 0, "tries": 0, "next": 0.0}
+            self._save()
+        return f"{text}\n{PICTURES_LINE.format(n=len(able), what='；'.join(w for w in whys if w) or '她的图和店里的图并排')}"
+
+    def told(self, key: str, went: bool) -> None:
+        """BossGroups' ``told_hook``: a line owed left the queue (``went``: the admin's chat took it).  A 「任务 T」 notice
+        with pictures (``PICS``): they go now, right after it (``_send_pictures``); its line dropped (never taken, or no
+        admin's chat): they are deleted.  Any other line: nothing.  Never raises."""
+        try:
+            with self._lock:
+                entry = self._load()[PICS].get(str(key)) if self.on else None
+                if entry is None:
+                    return
+                if not went:
+                    self._load()[PICS].pop(str(key), None)
+                    self._save()
+                else:
+                    entry["told"] = True
+                    self._save()
+            if not went:
+                self._drop_pictures(entry.get("files") or [])
+                logger.info("PRM: 「做事」: task %s: its notice did not go; its %d sheet(s) deleted", entry.get("task"),
+                            len(entry.get("files") or []))
+                return
+            self._send_pictures(str(key), self._clock())
+        except Exception:
+            logger.exception("PRM: 「做事」: the pictures after a notice failed")
+
+    def _send_pictures(self, key: str, now: float) -> None:
+        """The pictures of a notice that went, in order, from the first not sent yet: all went: deleted, and when an
+        earlier try had failed one line says they came (PICTURES_LATE); one WeChat did not take: tried again 10 s later,
+        doubling, at most 2 minutes apart (wechat_review RETRY_SEC), SEND_TRIES times, then given up with one line
+        (PICTURES_FAILED); no admin's chat any more: deleted."""
+        from .wechat_review import RETRY_SEC, SEND_TRIES
+        with self._lock:
+            entry = self._load()[PICS].get(key)
+            files = list((entry or {}).get("files") or [])
+            first = int((entry or {}).get("sent") or 0)
+        if entry is None:
+            return
+        for n, picture in enumerate(files[first:], first):
+            went = self._picture_to_admin(picture["path"])
+            if went is True:
+                with self._lock:
+                    current = self._load()[PICS].get(key)
+                    if current is not None:
+                        current["sent"] = n + 1
+                        self._save()
+                continue
+            with self._lock:
+                current = self._load()[PICS].get(key)
+                tries = int((current or {}).get("tries") or 0) + 1
+                done = went is None or tries >= SEND_TRIES
+                if current is not None and not done:
+                    current.update(tries=tries, next=now + min(RETRY_SEC[0] * 2 ** (tries - 1), RETRY_SEC[1]))
+                else:
+                    self._load()[PICS].pop(key, None)
+                self._save()
+            if done:
+                self._drop_pictures(files)
+                logger.warning("PRM: 「做事」: task %s: its sheet(s) did not reach the admin's chat%s; given up",
+                               entry.get("task"), "" if went is None else f" after {tries} tries")
+                if went is False:
+                    self._tell(f"task:{entry.get('task')}:pictures:{int(now)}",
+                               PICTURES_FAILED.format(trial=TRIAL if entry.get("trial") else "", task=entry.get("task")))
+            else:
+                logger.warning("PRM: 「做事」: task %s: a sheet was not taken by the admin's chat (try %d)",
+                               entry.get("task"), tries)
+            return
+        with self._lock:
+            self._load()[PICS].pop(key, None)
+            self._save()
+        self._drop_pictures(files)
+        logger.info("PRM: 「做事」: task %s: %d sheet(s) sent after its notice", entry.get("task"), len(files))
+        if int(entry.get("tries") or 0) > 0:
+            self._tell(f"task:{entry.get('task')}:pictures:{int(now)}",
+                       PICTURES_LATE.format(trial=TRIAL if entry.get("trial") else "", task=entry.get("task")))
+
+    def _pictures_due(self, now: float) -> None:
+        """The sweep's part: a notice's pictures WeChat did not take, again when due (``_send_pictures``); pictures whose
+        notice never left the queue in PICS_STALE_SEC (a round lost): deleted."""
+        with self._lock:
+            pics = dict(self._load()[PICS])
+        for key, entry in pics.items():
+            if entry.get("told") and now >= float(entry.get("next") or 0):
+                self._send_pictures(key, now)
+            elif not entry.get("told") and now - float(entry.get("at") or now) >= PICS_STALE_SEC:
+                with self._lock:
+                    self._load()[PICS].pop(key, None)
+                    self._save()
+                self._drop_pictures(entry.get("files") or [])
+                logger.info("PRM: 「做事」: task %s: its notice never went; its sheet(s) deleted", entry.get("task"))
+
+    def _picture_to_admin(self, path: str) -> Optional[bool]:
+        """One picture to the admin's chat (the service's file sender): True when it went, False when WeChat did not take
+        it now, None when there is no admin's chat or no file sender any more."""
+        svc = self._service
+        sender = getattr(svc, "_send_file", None)
+        if sender is None or not svc.admin_chat_ok():
+            return None
+        try:
+            return bool(sender(svc.wechat_review.admin, str(path)))
+        except Exception:
+            logger.exception("PRM: 「做事」: a sheet could not be sent to the admin's chat")
+            return False
+
+    @staticmethod
+    def _drop_pictures(files) -> None:
+        """Delete these 对图单 (her photo is on them); a list of ``{"path"}`` or of paths."""
+        paths = [f.get("path") if isinstance(f, dict) else f for f in files or []]
+        if not any(paths):
+            return
+        try:
+            from . import draft_context
+            draft_context.delete_files([p for p in paths if p])
+        except Exception:
+            logger.exception("PRM: 「做事」: a sheet could not be deleted")
 
     def _executing_text(self, task: dict, line: dict) -> str:
         party = self._service.store.party(task["party_id"]) or {}
@@ -1983,11 +2208,17 @@ class Tasks:
     def purge(self, deal_id: int) -> int:
         """8.2 clean-up of a deal: its lines kept here and its tasks' lines, fields, account and items."""
         dropped = self._service.store.scrub_tasks(int(deal_id), self._clock())
+        files: list = []
         if self._service.store.meta_value(STATE):
             with self._lock:
-                if self._load()["deals"].pop(str(int(deal_id)), None) is not None:
+                state = self._load()
+                gone = [k for k, e in state[PICS].items() if int(e.get("deal") or 0) == int(deal_id)]
+                files = [f for k in gone for f in state[PICS].pop(k).get("files") or []]   # (her photo is on them)
+                if state["deals"].pop(str(int(deal_id)), None) is not None:
                     dropped += 1
+                if gone or dropped:
                     self._save()
+        self._drop_pictures(files)
         return dropped
 
     def status(self) -> dict:
@@ -2000,6 +2231,13 @@ class Tasks:
 def _lines(head: str, points=(), answers=()) -> str:
     from .service import notice_lines                  # (the service imports this module)
     return notice_lines(head, points, answers)
+
+
+def _cut_why(why) -> str:
+    """A sheet's reason as a notice's pictures line names it: up to its first 「；」 (「只给运营看…」 is said by the line
+    itself), at most 40 characters."""
+    text = " ".join(str(why or "").split()).split("；")[0]
+    return text if len(text) <= 40 else text[:39] + "…"
 
 
 def _codes_of(value) -> list:

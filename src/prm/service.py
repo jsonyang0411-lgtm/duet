@@ -2263,6 +2263,7 @@ class PrmService:
         self.tasks = Tasks(self, config, clock=clock)
         if self.tasks.on:
             self.wechat_review.task_answers = self.tasks      # (a quoted 「任务 T」 notice: its answers, never a draft's)
+            self.boss_groups.told_hook = self.tasks.told      # (... and its 对图单 right after it, 2026-11-28)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -9130,6 +9131,9 @@ class PrmService:
             # 「做事」 (PRM_TASKS, 2026-11-27): an order a task prepared is audited right after it is made (the owner's
             # rule for every sample order; the plan ("create", "audit") a 选款网站 order has): its new preview plans it again
             meta["audit"] = True
+            given = draft_context.given_of((packet.get("meta") or {}).get(draft_context.PHOTO_GIVEN))
+            if given:                                  # (2026-11-28: the admin's hats next to his pictures again)
+                meta[draft_context.PHOTO_GIVEN] = given
         try:
             _, job_id = self._relay.submit(packet["chat_id"], packet["chat_id"], "", kind=PRM, meta=meta,
                                            fresh=True, input_closed=True)

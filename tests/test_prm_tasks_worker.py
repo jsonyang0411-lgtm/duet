@@ -133,15 +133,24 @@ def make_bot(tmp_path, mode="on", **extra):
         claude_relay="on", claude_relay_token=TOKEN, claude_relay_host="127.0.0.1", claude_relay_port=0,
         claude_relay_prefix="cc", claude_relay_wxids=[], claude_relay_db=":memory:", claude_relay_max_chars=1500,
         admin_wxid=ADMIN, prm_copilot="on", prm_db=":memory:", prm_tasks=mode, prm_draft_context="on", **extra)
-    texts = []
+    texts, order = [], []                          # (``order``: what the bot sent, texts and files, in its order)
+
+    def send(chat, text):
+        texts.append((chat, text))
+        order.append(("text", chat, text))
+        return True
+
+    def send_file(chat, path):
+        order.append(("file", chat, Path(path).name))
+        return True
+
     relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), files_dir=tmp_path / "relay",
                         send=lambda c, t: texts.append((c, t)) or True)
-    prm = PrmService(cfg, relay, store=PrmStore(":memory:"), send=lambda c, t: texts.append((c, t)) or True,
-                     send_file=lambda c, p: True)
+    prm = PrmService(cfg, relay, store=PrmStore(":memory:"), send=send, send_file=send_file)
     prm.register(CREATOR, "小美")
     relay.start()
     host, port = relay.address
-    return types.SimpleNamespace(relay=relay, prm=prm, url=f"http://{host}:{port}", texts=texts)
+    return types.SimpleNamespace(relay=relay, prm=prm, url=f"http://{host}:{port}", texts=texts, order=order)
 
 
 @pytest.fixture
@@ -1076,6 +1085,257 @@ def test_the_bot_reads_a_typed_account_as_the_worker_does(worker):  # noqa: F811
     for text in samples:
         worker_says = bool(worker.task_stage.typed_accounts([{"at": 1, "who": "her", "text": text}]))
         assert ts.typed_account(text) is worker_says, text
+
+
+# ── 2026-11-28: the admin's pictures on the held sheet, no hat lost to the 6-row cap, pictures with the question ─────
+
+CODE_D = "A7269901002B-F"                          # a second colour of CODE_C's style (made up, as the others)
+DY_SKU3B = "3100000000000000205"
+BERET = hat("ACE7CN202699010009", "测试贝雷帽", 1.19, ("黑色", "A7269901009A-M", 9.0))      # (a style the shop does not sell)
+PINK = hat(STYLE_2, "测试药盒帽二", 1.185, ("粉色", CODE_C, 9.0))
+UNSURE_1, UNSURE_2 = [BERET, PINK], [PINK, {**BERET, "score": 1.18}]                    # (the hat 1 style ranked by neither)
+UNSURE_3 = [hat(STYLE_1, "测试药盒帽", 1.19, ("咖啡", CODE_B, 9.0), ("驼色", CODE_A, 12.0)), PINK]
+SURE_4 = [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0), ("黑色", CODE_D, 14.0)),
+          hat("ACE7CN202699010009", "测试贝雷帽", 1.05, ("黑色", "A7269901009A-M", 9.0))]
+
+
+def four_hats(st):
+    """The shop sells a second colour of CODE_C's style too (黑色, CODE_D)."""
+    c = coded_catalog()
+    c["platforms"]["dy"]["items"][2]["skus"].append({"id": DY_SKU3B, "name": "均码黑色", "price": "300.00", "code": CODE_D})
+    (st.workspace / "kb" / "products.json").write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+    skus = {**SKUS, "A7269901002": [*SKUS["A7269901002"], {"code": CODE_D, "colour": "颜色:黑色"}]}
+    (st.hats.dir / "skus.json").write_text(json.dumps(skus, ensure_ascii=False), encoding="utf-8")
+
+
+def hat_runs(st):
+    """The fake hat_match.py's sheet runs, oldest first: each run's rows as (the left picture's file name, code), and
+    its labels (None: none passed)."""
+    log = st.hats.dir / "calls.jsonl"
+    runs = [json.loads(x)["args"] for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return [([(Path(p).name, code) for p, _, code in (a.rpartition("=") for a in args[1:args.index("--json")])],
+             json.loads(args[args.index("--labels") + 1]) if "--labels" in args else None)
+            for args in runs if args[0] == "sheet"]
+
+
+def test_the_admins_hats_show_his_pictures_every_hat_gets_a_row_and_the_question_carries_its_sheet(  # noqa: F811
+        worker, stage, monkeypatch):
+    """The 2026-11-28 case, made small.  Her pictures came in one burst, all named 「图片-1.jpg」 (the worker saves them as
+    图片-1.jpg, 图片-1-2.jpg …); the index is unsure of the first three, the style of the first two (米白, 咖啡) ranked only
+    by picture 3's, and sure of the fourth.  (C) The question about her pictures carries its sheets: each picture next to
+    the shop's photo of each hat the notice names for it, labelled the notice's way, right after the 「任务 T」 notice
+    (then deleted here).  The admin answers 「任务 T 1 A」「任务 T 2 B」「任务 T 去掉 3」「任务 T 加 D」.  (A) Picture 1 is next
+    to A, picture 2 next to B (before: picture 3 next to both, the one whose ranking has the code), D next to no picture of
+    hers; the index's own hat keeps its picture.  (B) More rows than one sheet takes (MAX_HELD_ROWS made 2 here): a
+    second held sheet, every hat on one, never 「放不下了」.  A new preview of the order shows the same pictures (the
+    draft's ``photo_given``, kept by the bot and sent back)."""
+    st = stage
+    dc = worker.draft_context
+    monkeypatch.setattr(dc, "MAX_HELD_ROWS", 2)
+    four_hats(st)
+    st.hats.answers(match={"图片-1.jpg": UNSURE_1, "图片-1-2.jpg": UNSURE_2, "图片-1-3.jpg": UNSURE_3,
+                           "图片-1-4.jpg": SURE_4})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC))
+    says(st.bot, "老师这几顶都要")
+    for n in range(4):                              # (four pictures, one name: WeChat's 「图片-1.jpg」 each)
+        path = Path(str(st.bot.relay._files_dir)) / f"in-{time.time_ns()}-图片-1.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xd8\xff her picture %d" % n)
+        st.bot.prm.tasks.heard(st.party, "[图片]", time.time(), chat_id=CREATOR,
+                               files=(("图片-1.jpg", str(path), path.stat().st_size),))
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert [g["name"] for g in task["gaps"]] == ["pictures"]
+    [prep] = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]
+    # (C) the question's sheets: pictures 1–3, each next to the hats the notice names for it, in its words
+    assert hat_runs(st) == [
+        ([("图片-1.jpg", CODE_C), ("图片-1-2.jpg", CODE_C)],
+         ["第 1 张图：像 A7269901002「测试药盒帽二」", "第 2 张图：像 A7269901002「测试药盒帽二」"]),
+        ([("图片-1-3.jpg", CODE_B), ("图片-1-3.jpg", CODE_C)],
+         ["第 3 张图：像 A7269901001「测试药盒帽」", "第 3 张图：也像 A7269901002「测试药盒帽二」"])]
+    [notice] = [t for t in admin_lines(st.bot) if "认不准" in t]
+    assert notice.splitlines()[0] == f"任务 {task['id']} 小美要寄 4 顶，3 顶我认不准，别的都准备好了"
+    assert "· 第 3 顶：她的第 3 张图，像 A7269901001「测试药盒帽」，也像 A7269901002「测试药盒帽二」" in notice.splitlines()
+    assert notice.splitlines()[-1] == "（后面附 2 张对图单：她的图和店里的图并排，每一行写着第几张图、像哪一款）"
+    sent = [(kind, value) for kind, chat, value in st.bot.order if chat == ADMIN]
+    at = sent.index(("text", notice))
+    assert sent[at + 1:] == [("file", f"对图单-{prep['id']}-认款.jpg"), ("file", f"对图单-{prep['id']}-认款-2.jpg")]
+    rows = st.bot.relay.store.operator_files(prep["id"])
+    assert len(rows) == 2 and not any(Path(r["path"]).exists() for r in rows)       # (sent: deleted, her photo on them)
+    # the admin answers: picture 1 is A, picture 2 is B, picture 3 not sent, D added (tied to no picture)
+    for said in (f"任务 {task['id']} 1 {CODE_A}", f"任务 {task['id']} 2 {CODE_B}", f"任务 {task['id']} 去掉 3",
+                 f"任务 {task['id']} 加 {CODE_D}"):
+        st.bot.prm.tasks.admin_command(said, None)()
+    settle(st.bot)
+    run(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert task["state"] == "ready", task["gaps"]
+    packet = st.bot.prm.store.packet(task["packet_id"])
+    job = max(j["id"] for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP)      # (the newest preparation)
+    # (before: picture 3, whose ranking has both codes, on the left of both)
+    memory = dc.load_memory(worker.HOME_DIR, st.party["id"], st.workspace, time.time())
+    assert {dc.candidate_of(c, memory)["entry"]["name"] for c in (CODE_A, CODE_B)} == {"图片-1-3.jpg"}
+    # (A) + (B): the index's sure hat on the side-by-side sheet; the admin's on two held sheets, each next to his picture
+    held_runs = [([("图片-1.jpg", CODE_A), ("图片-1-2.jpg", CODE_B)], ["你给的编码（第 1 张图）", "你给的编码（第 2 张图）"]),
+                 ([(dc.NO_PICTURE_FILE, CODE_D)], ["你加的（不跟图）：左边没有她的图"])]
+    assert hat_runs(st)[2:] == [([("图片-1-4.jpg", CODE_C)], None), *held_runs]
+    assert [f["name"] for f in packet["meta"]["operator_files"]] == [
+        f"对图单-{job}.jpg", f"对图单-{job}-扣着的.jpg", f"对图单-{job}-扣着的-2.jpg"]
+    preview = packet["platform"]["preview"]
+    assert [f["value"] for f in preview["facts"] if f["label"] == dc.HELD_LABEL] == [
+        f"{CODE_A}：你给的编码（第 1 张图）；扣着的第 1 张对图单第 1 行，左边是她这次发的 图片-1.jpg，右边是这个编码自己的图",
+        f"{CODE_B}：你给的编码（第 2 张图）；扣着的第 1 张对图单第 2 行，左边是她这次发的 图片-1-2.jpg，右边是这个编码自己的图",
+        f"{CODE_D}：你加的（不跟图）；扣着的第 2 张对图单第 1 行，左边没有她的图，右边是这个编码自己的图"]
+    assert f"{CODE_A}：你给的编码（第 1 张图），没有图对" in [f["value"] for f in preview["facts"]]
+    assert not any("放不下" in f["value"] for f in preview["facts"]) and preview["verdict"] == "ready"
+    assert packet["meta"]["photo_given"] == {
+        CODE_A: {"no": 1, "rel": f"inbox/job-{job}/图片-1.jpg"}, CODE_B: {"no": 2, "rel": f"inbox/job-{job}/图片-1-2.jpg"},
+        CODE_D: {"no": 0, "rel": ""}}
+    # a new preview of it shows the same pictures (her remembered ones)
+    assert st.bot.prm._repreview(packet, time.time())["ok"]
+    [again] = [j for j in st.bot.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+    assert job_meta(again)["photo_given"] == packet["meta"]["photo_given"]
+    run_one(worker, st.bot, st.s)
+    assert hat_runs(st)[5:] == [([("图片-1-4.jpg", CODE_C)], None), *held_runs]
+    assert len(st.bot.prm.store.packet(packet["id"])["meta"]["operator_files"]) == 3
+
+
+def test_the_task_numbers_her_pictures_as_the_admin_does(worker):  # noqa: F811
+    """The admin's 「任务 T N 编码」 is the N-th picture of hers the task numbered (``prepare``'s 「第 N 张图」: a picture
+    the index could not read and a forwarded 聊天记录's are not counted), by its place in the job's inbox; 「加」 is no
+    picture; a removed code is none; a picture N that is not here gives no place."""
+    t = worker.task_stage
+    photos = [{"name": "图片-1.jpg", "rel": "inbox/job-9/图片-1.jpg", "hats": []},
+              {"name": "图片-1-2.jpg", "rel": "inbox/job-9/图片-1-2.jpg", "hats": [], "error": "OSError"},
+              {"name": "聊天记录图-3-ab12cd.jpg", "rel": "inbox/job-9/聊天记录图-3-ab12cd.jpg", "hats": [],
+               "record": {"place": "3", "who": "她", "by": "她"}},
+              {"name": "图片-1-3.jpg", "rel": "inbox/job-9/图片-1-3.jpg", "hats": []}]
+    assert {n: e["name"] for n, e in t.picture_numbers(photos).items()} == {1: "图片-1.jpg", 2: "图片-1-3.jpg"}
+    answered = {"codes": {"2": [CODE_B, CODE_A.lower()], "1": CODE_A, "7": [CODE_C], "x": [CODE_D]},
+                "added": [CODE_D, CODE_B], "removed": [CODE_C]}
+    assert t.admin_pictures(answered, photos) == {
+        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, CODE_B: {"no": 2, "rel": "inbox/job-9/图片-1-3.jpg"},
+        CODE_D: {"no": 0, "rel": ""}}
+    assert t.admin_pictures({"codes": {"3": [CODE_A]}}, photos) == {CODE_A: {"no": 3, "rel": ""}}
+    assert t.admin_pictures(None, photos) == {} and t.admin_pictures({"codes": "x"}, []) == {}
+    # (prepare numbers them so: the admin's code for picture N is the picture prepare counts N, whichever it is)
+    pictures = [{"name": "图片-1.jpg", "hats": []}, {"name": "图片-1-2.jpg", "hats": [], "error": "x"},
+                {"name": "聊天记录图-2-ab12cd.jpg", "hats": [], "record": {"place": "2", "who": "她", "by": "她"}},
+                {"name": "图片-2.jpg", "hats": [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))]}]
+    out = _prepared(worker, {"codes": {"1": [CODE_A], "2": [CODE_C]}}, photos=pictures)
+    numbers = t.picture_numbers(pictures)
+    assert [(i["no"], i["picture"]) for i in out["items"] if i["code"] in (CODE_A, CODE_C)] == [
+        (n, numbers[n]["name"]) for n in (1, 2)] == [(1, "图片-1.jpg"), (2, "图片-2.jpg")]
+    # (an entry that carries its own number, its place among the job's pictures, is that number)
+    placed = [{"name": "a.jpg", "rel": "inbox/a.jpg", "no": 1}, {"name": "b.jpg", "rel": "inbox/b.jpg", "no": 2,
+                                                                   "error": "x"},
+              {"name": "c.jpg", "rel": "inbox/c.jpg", "no": 3}, {"name": "d.jpg", "rel": "inbox/d.jpg"}]
+    assert {n: e["name"] for n, e in t.picture_numbers(placed).items()} == {1: "a.jpg", 3: "c.jpg", 4: "d.jpg"}
+    assert t.admin_pictures({"codes": {"2": [CODE_A], "3": [CODE_B]}}, placed) == {
+        CODE_A: {"no": 2, "rel": ""}, CODE_B: {"no": 3, "rel": "inbox/c.jpg"}}
+    # what the bot sends back with a new preview: only what the worker wrote
+    assert t.given_of({CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, "nope": {"no": 1, "rel": ""},
+                       CODE_B: {"no": 1, "rel": "../x.jpg"}, CODE_C: {"no": True, "rel": ""},
+                       CODE_D: {"no": 0, "rel": ""}, "A7269901003A-F": {"no": 2, "rel": "inbox/a/../b.jpg"}}) == {
+        CODE_A: {"no": 1, "rel": "inbox/job-9/图片-1.jpg"}, CODE_D: {"no": 0, "rel": ""}}
+    assert t.given_of("x") == {} and t.given_of(None) == {}
+
+
+def test_the_question_rows_follow_the_notice(worker):  # noqa: F811
+    """Each picture the task could not tell next to each hat the notice names for it (「像」 the first, 「也像」 the
+    others, its own best colour's code, else the first the shop sells of that style), then each hat it chose from a
+    picture that the notice says 要你看一眼 (never the admin's); a candidate with no code is left out; 80 characters."""
+    t = worker.task_stage
+    cat = catalogue(worker)
+    pic1 = {"name": "图片-1.jpg", "rel": "inbox/job-9/图片-1.jpg", "hats": [
+        {"family": STYLE_2, "name": "测试药盒帽二", "colours": [{"codes": [CODE_C]}]},
+        {"family": STYLE_1, "name": "测试药盒帽", "colours": []}]}
+    pic2 = {"name": "图片-1-2.jpg", "rel": "inbox/job-9/图片-1-2.jpg", "hats": []}
+    prepared = {"account": {"platform": "DY"}, "unresolved": [
+        {"no": 1, "picture": "图片-1.jpg", "top": [{"style": "A7269901002", "name": "测试药盒帽二"},
+                                                  {"style": "A7269901001", "name": "测试药盒帽"},
+                                                  {"style": "A7269901099", "name": "店里没有的款" * 3}]},
+        {"no": 5, "picture": "图片-9.jpg", "top": [{"style": "A7269901002", "name": "x"}]}],
+        "items": [{"no": 2, "code": CODE_B, "held": True, "colour_name": "咖啡", "how": "模型比图两次一致"},
+                  {"no": 2, "code": CODE_A, "held": False},
+                  {"no": 1, "code": CODE_C, "held": True, "colour": "admin"},
+                  {"no": 0, "code": CODE_C, "held": True},
+                  {"no": 2, "code": CODE_C, "held": True, "missing": True}]}
+    rows = t.question_rows(prepared, [pic1, pic2], cat)
+    assert [(r["entry"]["name"], r["code"], r["label"]) for r in rows] == [
+        ("图片-1.jpg", CODE_C, "第 1 张图：像 A7269901002「测试药盒帽二」"),
+        ("图片-1.jpg", CODE_A, "第 1 张图：也像 A7269901001「测试药盒帽」"),     # (no colour of its own: the shop's first)
+        ("图片-1-2.jpg", CODE_B, f"第 2 张图：{CODE_B} 咖啡（要你看一眼）")]
+    assert all(len(r["label"]) <= 80 for r in t.question_rows({**prepared, "unresolved": [
+        {"no": 1, "top": [{"style": "A7269901002", "name": "长" * 200}]}]}, [pic1], cat))
+    # only the question about her pictures gets the sheet: the gap the bot tells first (src/prm/tasks.py ``_gaps``)
+    order = ("account", "boss_word", "receiver", "picture_lost", "pictures", "colour", "items")   # (prepare's order)
+    import itertools
+    for n in range(len(order) + 1):
+        for gaps in itertools.combinations(order, n):
+            admin = [g for g in gaps if g in ts.ADMIN_GAPS]
+            assert t.asks_pictures(gaps) is bool(admin and admin[0] == "pictures"), gaps
+
+
+def test_the_no_picture_square_and_the_sheet_names_both_sides_read(worker, tmp_path):  # noqa: F811
+    """The left side of a row with no picture of hers: a grey crossed square, a PNG any picture reader opens (written
+    without Pillow).  The sheets' limits and names are the same on both sides."""
+    from PIL import Image
+    from src.prm import draft_context as bot_draft_context
+    from src.relay.service import MAX_OPERATOR_FILES
+    dc = worker.draft_context
+    path = dc._blank_picture(tmp_path / "home")
+    assert path is not None and path.name == dc.NO_PICTURE_FILE and dc._blank_picture(tmp_path / "home") == path
+    with Image.open(path) as im:
+        assert im.size == (360, 360) and im.convert("RGB").getpixel((180, 30)) == (243, 243, 243)
+        assert im.convert("RGB").getpixel((180, 180)) == (185, 185, 185)          # (the cross)
+    assert dc.OPERATOR_FILES_MAX == MAX_OPERATOR_FILES == bot_draft_context.MAX_OPERATOR_FILES
+    assert worker.PHOTO_GIVEN == bot_draft_context.PHOTO_GIVEN
+    names = [worker.held_sheet_name(12, part) for part in (1, 2, 3)]
+    assert names == ["对图单-12-扣着的.jpg", "对图单-12-扣着的-2.jpg", "对图单-12-扣着的-3.jpg"]
+    assert [bot_draft_context.held_part(n) for n in names] == [1, 2, 3]
+    assert all(bot_draft_context.is_held_sheet(n) for n in names)
+    question = worker.QUESTION_SHEET_NAME.format(job=12, part="")
+    assert bot_draft_context.held_part(question) == 0 and question.startswith(bot_draft_context.SHEET_PREFIX)
+    assert [len(p) for p in dc._parts(list(range(13)), 4)] == [6, 6, 1]
+    assert [len(p) for p in dc._parts(list(range(30)), 3)] == [10, 10, 10]   # (past the files a job sends: longer)
+    assert dc._parts([], 4) == []
+
+
+def test_the_pictures_steps_run_on_the_system_python(tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, sys, pathlib\n"
+        f"spec = importlib.util.spec_from_file_location('t', {str(ROOT / 'tools/claude_relay/task_stage.py')!a})\n"
+        "t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)\n"
+        f"spec = importlib.util.spec_from_file_location('d', {str(ROOT / 'tools/claude_relay/draft_context.py')!a})\n"
+        "d = importlib.util.module_from_spec(spec); sys.modules['d'] = d; spec.loader.exec_module(d)\n"
+        "photos = [{'name': 'a.jpg', 'rel': 'inbox/job-1/a.jpg', 'hats': [{'family': 'ACE7CN202699010002', "
+        "'colours': [{'codes': ['A7269901002A-F']}]}]}]\n"
+        "assert t.admin_pictures({'codes': {'1': ['A7269901002A-F']}, 'added': ['A7269901002B-F']}, photos) == {"
+        "'A7269901002A-F': {'no': 1, 'rel': 'inbox/job-1/a.jpg'}, 'A7269901002B-F': {'no': 0, 'rel': ''}}\n"
+        "rows = t.question_rows({'unresolved': [{'no': 1, 'top': [{'style': 'A7269901002', 'name': 'x'}]}]}, photos)\n"
+        "assert [(r['code'], r['label']) for r in rows] == [('A7269901002A-F', '\\u7b2c 1 \\u5f20\\u56fe\\uff1a\\u50cf "
+        "A7269901002\\u300cx\\u300d')], rows\n"
+        "assert t.asks_pictures(['pictures']) and not t.asks_pictures(['account', 'pictures'])\n"
+        "assert t.given_of({'A7269901002A-F': {'no': 1, 'rel': 'inbox/a.jpg'}}) == {'A7269901002A-F': {'no': 1, "
+        "'rel': 'inbox/a.jpg'}}\n"
+        "home = pathlib.Path(sys.argv[1])\n"
+        "p = d._blank_picture(home)\n"
+        "assert p is not None and p.read_bytes()[:8] == b'\\x89PNG\\r\\n\\x1a\\n'\n"
+        "assert [len(x) for x in d._parts(list(range(7)))] == [6, 1]\n"
+        "c = d._given_candidate({'no': 0, 'rel': ''}, photos)\n"
+        "assert c['entry'] is None and d._held_label('X', c, '', {}).endswith(d.NO_HER_PICTURE)\n"
+        "print('ok', sys.version_info[:2])\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    run_ = subprocess.run([python, "-I", str(script), str(tmp_path / "home")], capture_output=True, text=True,
+                          timeout=60, cwd=tmp_path, env=env)
+    assert run_.returncode == 0, run_.stderr
+    assert run_.stdout.startswith("ok")
 
 
 def test_the_new_steps_run_on_the_system_python(tmp_path):
