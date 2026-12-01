@@ -16,7 +16,7 @@ import pytest
 from test_prm import CREATOR, Bot, Clock
 from test_prm_console_api import call, running  # noqa: F401  (the running console's fixture)
 from test_prm_platform_flow import system_jobs
-from test_prm_sample_sync import EPOCH, HOUR, DAY, asked_in, next_round, syncing, verified_order
+from test_prm_sample_sync import EPOCH, HOUR, DAY, LEFT, asked_in, next_round, syncing, verified_order
 
 from platform_fakes import JST_ORDER, JST_SHOP_DY, JST_SHOP_XHS, JST_UID, FakeNode, jst_sample_row, jst_samples, rule
 from src.prm import platforms
@@ -112,7 +112,8 @@ def test_the_bot_keeps_only_what_fits_of_ours():
     checked = platforms.check_sample_result(value, [JST_ORDER])
     assert sorted(checked["mine"]) == [H1, H2]
     h1, h2 = checked["mine"][H1], checked["mine"][H2]
-    assert h1["ships"] == [{"carrier": "顺丰 速运", "waybill": "SF0000000001", "sent_at": None}]
+    # (no send time said at all, as no worker of ours answers: the rule before 2026-11-28, its waybill counts as out)
+    assert h1["ships"] == [{"carrier": "顺丰 速运", "waybill": "SF0000000001"}] and platforms.ship_out(h1["ships"][0])
     assert h1["daren"] == {"platform": "", "platform_no": "", "nickname": "7"} and h1["applied_at"] == 1793872800.0
     assert h2["status"] == "" and h2["applied_at"] is None and h2["daren"]["platform"] == "XHS"
     assert h2["daren"]["platform_no"] == "5000000001"
@@ -142,6 +143,8 @@ def test_the_mine_read_runs_on_the_macs_system_python(tmp_path):
         "h = got['mine']['YP2611050000001']\n"
         "assert h['daren'] == {'platform': 'XHS', 'platform_no': '5000000001', 'nickname': 'x'}, got\n"
         "assert h['ships'][0]['waybill'] == 'ZT0000000001' and h['applied_at'] == 1793780589.0, got\n"
+        # (2026-11-28: no sendTime, only the label printed: not out)
+        "assert h['labelled'] == 1 and p.sample_ships(h)[0] == [] and p.sample_split(h) is None, got\n"
         "print('ok')\n", encoding="utf-8")
     done = subprocess.run([python, str(script)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
@@ -166,9 +169,12 @@ def bot(clock, tmp_path):
 
 
 def ours(status="WAITING_SEND", waybill=None, *, account="test_daren_01", platform="DY", nickname="测试达人",
-         carrier="顺丰速运_电商", applied=EPOCH, sent=None, signed=None):
-    """One of our hand-made orders as the Mac's ``mine`` gives it."""
-    return {"status": status, "ships": [{"carrier": carrier, "waybill": waybill, "sent_at": sent}] if waybill else [],
+         carrier="顺丰速运_电商", applied=EPOCH, sent=None, signed=None, label=False):
+    """One of our hand-made orders as the Mac's ``mine`` gives it: ``waybill``'s package left at ``sent`` (LEFT when it
+    is not said: 2026-11-28, only a package 聚水潭 gives a send time counts as out), or ``label``: only its label printed
+    (no send time, 「已出单号、还没发出」)."""
+    left = None if label else LEFT if sent is None else sent
+    return {"status": status, "ships": [{"carrier": carrier, "waybill": waybill, "sent_at": left}] if waybill else [],
             "sent_at": sent, "signed_at": signed, "reason": "", "applied_at": applied,
             "daren": {"platform": platform, "platform_no": account, "nickname": nickname}}
 

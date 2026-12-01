@@ -839,9 +839,12 @@ class DealCommands:
                           + (f"（共 {len(ships)} 个运单号）" if len(ships) > 1 else ""))
         orders = store.sample_orders(deal_id=deal["id"])
         if orders:
-            row = orders[-1]
-            state = platforms.SAMPLE_STATES.get(str(row.get("status") or ""), "") or "还没同步到"
-            sample.append(f"寄样单 {_tail(row['order_no'])} {state}")
+            from .service import sample_out                   # (the service imports this module)
+            shown = sample_out(orders[-1]) or {}
+            state = shown.get("status_label") or "还没同步到"   # (2026-11-28: 已出单号、还没发出 with the label's tail)
+            if shown.get("label"):
+                state += f"（{shown.get('carrier') or '快递'} {_tail(shown.get('waybill'))}）"
+            sample.append(f"寄样单 {_tail(orders[-1]['order_no'])} {state}")
         if sample:
             lines.append("寄样：" + "；".join(sample))
         lines.append("回复：" + self._where(party, deal))

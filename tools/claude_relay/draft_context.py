@@ -171,6 +171,7 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 SHOP_NAMES = {"dy": "抖店", "xhs": "小红书"}
 STATUS_WORDS = {"INIT": "待审核（单建好了，还没审）", "WAITING_SEND": "待发货（审过了，等仓库发）", "SENT": "已发货",
                 "SIGNED": "已签收", "DELETED": "已取消（删除了）"}
+LABEL_WORDS = "已出单号、还没发出"   # a waybill without a send time (platforms.LABEL_WORDS, 2026-11-28): printed, not left
 EXIT_WORDS = {77: "聚水潭登录失效了", 76: "聚水潭要验证或限流了", 79: f"调试 Chrome 里登录的不是{_HERE['this']}的聚水潭子账号",
               2: "聚水潭命令行不认这些参数（jushuitan-engineering 太旧？）"}
 TOOL_NAMES = {"jst": "聚水潭命令", "hat": "帽子图库"}
@@ -811,8 +812,11 @@ def _order_lines(entry: dict) -> list:
     status = entry.get("status") or ""
     head = f"- {entry['order_no']}：{STATUS_WORDS.get(status) or (('状态 ' + status) if status else '状态不明')}"
     packages, unshipped = _count(entry.get("packages")), _count(entry.get("unshipped"))
-    if packages and unshipped and unshipped < packages and status not in ("SIGNED", "DELETED"):
-        head += f"，拆成 {packages} 个包裹，已发出 {packages - unshipped} 个，其余的仓库还在安排"
+    # (2026-11-28: a package with a waybill and no send time has only its label printed, it did not leave)
+    printed = _count(entry.get("labelled")) or 0
+    left = (packages or 0) - (unshipped or 0) - printed
+    if packages and 0 < left < packages and status not in ("SIGNED", "DELETED"):
+        head += f"，拆成 {packages} 个包裹，已发出 {left} 个，其余的仓库还在安排"
     times = [f"{word} {_when(entry.get(key))}" for word, key in (("申请", "applied_at"), ("发出", "sent_at"),
                                                                  ("签收", "signed_at")) if _when(entry.get(key))]
     if times:
@@ -833,8 +837,15 @@ def _order_lines(entry: dict) -> list:
     if items:
         more = len(entry.get("items") or []) - len(items)
         lines.append("  商品：" + "；".join(items) + (f"；还有 {more} 项" if more > 0 else ""))
-    ships = [f"{s.get('carrier') or '快递'} {s['waybill']}" + (f"（{_when(s.get('sent_at'))} 发出）" if _when(s.get("sent_at"))
-                                                            else "") for s in entry.get("ships") or []]
+    ships = []
+    for s in entry.get("ships") or []:
+        when = _when(s.get("sent_at"))
+        ships.append(f"{s.get('carrier') or '快递'} {s['waybill']}" + (
+            f"（{when} 发出）" if when else
+            # (2026-11-28: 聚水潭 gives the waybill when the label is printed; the package leaves hours later, the label may
+            # even be withdrawn: never said to have gone out)
+            f"（{LABEL_WORDS}）" if "sent_at" in s and s["sent_at"] is None and status not in ("SIGNED", "DELETED")
+            else ""))
     if ships:
         lines.append("  快递：" + "；".join(ships))
     return lines
