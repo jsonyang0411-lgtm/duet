@@ -25,9 +25,10 @@ With the switch on:
    - DUE 「到 45 天」: ELAPSED_DUE days or more since the signature (estimated when there is none) and no sign of
      selling for us (``_signs``); the line proposes the return (kb §6: 顺丰到付), marked 「到 45 天了：提议退样」;
    - NEAR 「快到 45 天」: ELAPSED_NEAR days or more, no sign;
-   - NOT_CONFIRMED 「没说收到」: she wrote nothing since the samples arrived (the signature; with no signed state the
-     estimated arrival, sent + ESTIMATE_DAYS);
-   - QUIET 「收到了没下文」: she wrote after they arrived, then nothing for QUIET_DAYS, and no sign.
+   - NOT_CONFIRMED 「没说收到」: she wrote nothing about them as far as the bot can tell: no line of hers since HEARD_SEC
+     before the signature (a person marks 已签收 right after she says she got them), or with no signed state since
+     HEARD_SEC after they went out;
+   - QUIET 「收到了没下文」: she wrote since then, then nothing for QUIET_DAYS, and no sign.
    The signs the bot can see (``_signs``): a 专属链接 (dy.channel_goods) or a 口令 (xhs.direct_plan) verified since the
    batch went out, a 直播手卡 sent since, a live date the drafting model wrote into the deal's information (a slot
    named 直播 / 开播 / 上播 with a value that is no 待定).  What it cannot see: whether she went live or sold anything
@@ -44,7 +45,8 @@ With the switch on:
    phone number, no address, no id beyond what the name shows.  Sent to the admin's own chat (``PrmService._tell_admin``)
    RETRY_SEC apart until WeChat takes it, TRIES times at most; marks (``shown``) only once it went.
 6. The answers (``admin_command``; src/admin.py hands them over while the switch is on): typed in the admin's own chat
-   (quoting the list too: a quoted list's numbers are that list's, and one that is not the newest does nothing):
+   (quoting the list too: a quoted list's numbers are that list's, and one that is not the newest does nothing; quoting
+   it, 「1 3」「2 改 …」「2 不用」 without the word do the same):
    「跟进 1 3」 sends those lines, 「跟进 2 改 <你的话>」 sends the admin's words instead, 「跟进 2 不用」 lists her no more for
    this batch, 「跟进」 shows the newest list again.  Unquoted, the numbers are the newest list's, or the one before when
    the line was written before the newest went (WeChat's time on this PC's clock); a list is answered KEEP_DAYS at most.
@@ -93,6 +95,8 @@ SIGNED_DAYS = 3                         # 没说收到: signed this many days ag
 SHIPPED_DAYS = 5                        # no signed state: out this many days counts as arrived (express: 1-4 days)
 ESTIMATE_DAYS = 3                       # ... its arrival and its 45 days count from sent + this (the weekly report's)
 QUIET_DAYS = 5                          # 收到了没下文: she wrote after they arrived, then nothing this many days
+HEARD_SEC = 86400                       # her lines count as about the samples from this long before the signature (a
+#                                         person marks 已签收 after she said so), or this long after they went out (none)
 ELAPSED_NEAR, ELAPSED_DUE = 35, 45      # 快到 45 天 / 到 45 天 (the boss, 2026-11-24: 45 days, then the samples come back)
 RECENT_SEC = 48 * 3600                  # her side wrote this recently: not listed
 AGAIN_DAYS = 3                          # shown: not again for this many days unless her state changed
@@ -189,6 +193,7 @@ _ENDING = re.compile(r"[！!～~]*。?[！!～~]*$")       # a command's ending 
 _UNSURE_END = "。.…．｡？?"
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
 _VOICE = re.compile(r"^\[语音\]\s*(.*)$", re.S)
+_BARE = re.compile(r"^[0-9０-９]")                     # (an answer quoting the list may leave 「跟进」 out)
 _QUOTED_HEAD = re.compile(r"^到样跟进 (\d{2}-\d{2})（")
 _LIVE_SLOT = re.compile(r"直播|开播|上播")
 _NO_DATE = re.compile(r"未定|待定|没定|不定|不确定|还没|不知道|暂无|没有|无$|^无")
@@ -597,11 +602,11 @@ class FollowupDaily:
         if signed is None:
             if now - sent < SHIPPED_DAYS * DAY:
                 return None
-            arrived = sent + ESTIMATE_DAYS * DAY
+            arrived, heard = sent + ESTIMATE_DAYS * DAY, sent + HEARD_SEC
         else:
             if now - signed < SIGNED_DAYS * DAY:
                 return None
-            arrived = signed
+            arrived, heard = signed, signed - HEARD_SEC
         mark = state["deals"].get(str(int(deal["id"])))
         if not isinstance(mark, dict) or _num(mark.get("batch")) != float(sent):
             mark = {}
@@ -619,7 +624,7 @@ class FollowupDaily:
             kind = DUE
         elif not signs and elapsed >= ELAPSED_NEAR * DAY:
             kind = NEAR
-        elif last is None or last < arrived:
+        elif last is None or last < heard:
             kind = NOT_CONFIRMED
         elif not signs and now - last >= QUIET_DAYS * DAY:
             kind = QUIET
@@ -749,14 +754,16 @@ class FollowupDaily:
         if how == "voice":                              # (「[语音] 跟进 1」: heard, maybe wrong; never acted on)
             heard = _VOICE.match(str(text or "").strip())
             text = heard.group(1) if heard else text
-        parsed = parse(text)
-        if parsed is None:
-            return None
         quoted = None
         if how == "quote":
             head = _QUOTED_HEAD.match(_QUOTE_PREFIX.sub("", str((msg or {}).get("quoted_content") or "")).strip())
             quoted = head.group(1) if head else None
             how = ""                                    # (a whole 「跟进 …」 quoting another message: typed text)
+        parsed = parse(text)
+        if parsed is None and quoted is not None and _BARE.match(str(text or "").strip()):
+            parsed = parse(f"跟进 {str(text).strip()}")  # (quoting the list: 「1 3」「2 改 …」「2 不用」 are its answer)
+        if parsed is None:
+            return None
         if how:
             return lambda: TYPE_TEXT
         if parsed["more"]:

@@ -269,6 +269,16 @@ def test_the_newest_batch_counts_and_an_earlier_signature_is_not_hers(bot):
     assert "1. 小美 · 寄出 6 天，没有签收信息，没说收到" in lists(bot)[0]
 
 
+def test_her_line_just_before_a_person_marked_the_signature_counts(bot):
+    # (a person marks 已签收 right after she says 「收到啦」: no 「样品您收到了吗」 for her; 5 days quiet: 没下文)
+    holder(bot, sent=9, signed=6, wrote=6.05)
+    morning(bot)
+    assert "1. 小美 · 签收 6 天，她 6 天没下文" in lists(bot)[0]
+    holder(bot, OTHER, "小红", sent=9, signed=None, wrote=7.5, waybill="ZT1000000002")   # (no signed state: a day after)
+    morning(bot, at(9, 30, day=3))
+    assert "1. 小红 · 寄出 10 天，没有签收信息，她 8 天没下文" in lists(bot)[1]
+
+
 def test_after_the_signed_hello_went_the_line_is_another(bot):
     deal = holder(bot)
     store = bot.prm.store
@@ -281,7 +291,7 @@ def test_after_the_signed_hello_went_the_line_is_another(bot):
 
 
 def test_two_lines_of_ours_since_hers_unanswered_are_said(bot):
-    deal = holder(bot, sent=12, signed=10, wrote=11)
+    deal = holder(bot, sent=12, signed=10, wrote=11.5)
     store = bot.prm.store
     store.add_event(deal["id"], deal["party_id"], "operator_message", {"text": "老师样品寄出啦", "at": T - 9 * DAY},
                     actor="operator", now=T - 9 * DAY)
@@ -633,9 +643,13 @@ def test_the_bots_own_order_signed_for_in_jushuitan(clock, tmp_path):
         for job in [j for j in b.relay.store.list_jobs(100) if "system_note" in (j.get("meta") or "")]:
             b.relay.store.cancel(job["id"])              # (the 专属佣金 step the signature asked for, as ever)
         b.texts.clear()
-        days = int((at(9, 30, day=5) - signed) // DAY)
-        morning(b, at(9, 30, day=5))
-        assert f"1. 小美 · 签收 {days} 天，没说收到" in lists(b)[0]
+        # (her request for the samples came hours before 聚水潭's signature here: a line that may be about them, so 没下文
+        # once she is quiet 5 days, never 没说收到)
+        last = b.prm.store.deal_of(b.prm.store.party_by_wxid(CREATOR)["id"])["last_message_at"]
+        when = at(9, 30, day=7)
+        morning(b, when)
+        days, quiet = int((when - signed) // DAY), int((when - last) // DAY)
+        assert f"1. 小美 · 签收 {days} 天，她 {quiet} 天没下文" in lists(b)[0]
     finally:
         stop(b)
 
@@ -679,8 +693,10 @@ def test_through_the_route_with_the_review_on(clock, tmp_path):
         d.prm.tick()
         [listed] = [t for c, t in d.sent if c == ADMIN and t.startswith("到样跟进 ")]
         assert d.router._admin.is_command("跟进 1") and fd.HELP_LINE in d.admin("帮助")
-        # quoting the list
+        # quoting the list (「跟进」 may be left out then; never without the quote)
+        assert d.admin("1 不用", quote="管理员说的别的话") is None and d.admin("1") is None
         assert d.admin("跟进 1", quote=listed) == "1. 小美：发到她的私聊"
+        assert d.admin("1", quote=listed).endswith("已经发过了")
         d.prm.tick()
         assert (CREATOR, fd.LINES[fd.NOT_CONFIRMED]) in d.sent
         # a draft told to the admin's chat meanwhile: 「跟进 …」 is still ours, a bare 1 still the review's
