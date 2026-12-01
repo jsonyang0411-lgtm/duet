@@ -91,6 +91,8 @@ def _old_worker():
                                 text=True, timeout=30, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return None
+    # duet 这边加了达人资料那句说明（ensure_creator_profile），旧版补上同一句再比
+    source = source.replace('就是任务里说的案卷；别的达人的案卷不能碰），', '就是任务里说的案卷；旁边同一个编号的「-达人资料.md」是系统写的档位、主播类型，只读；别的达人的不能碰），')
     module = types.ModuleType("old_worker_card_base")
     module.__file__ = str(ROOT / "tools/claude_relay/worker.py")
     sys.modules["old_worker_card_base"] = module
