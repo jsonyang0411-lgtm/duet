@@ -1053,6 +1053,14 @@ class WechatReview:
         """The fresh notice's first words: what is new since the latest notice of the draft (``seen`` against now; a
         new preview that ended since: ``_shown``)."""
         old, new = _seen_of(row.get("seen")), _seen_of(attention_seen(packet))
+        redo = ((packet.get("meta") or {}).get("task") or {}).get("redo") if isinstance(
+            (packet.get("meta") or {}).get("task"), dict) else None
+        if (isinstance(redo, dict) and self._shown_changed(row, packet)
+                and redo.get("n") == self._json(packet.get("platform")).get("previews")):
+            # (「做事」, 2026-12-01: its task was prepared again and this draft, its number kept, is the new order: that
+            # is the change, its 要注意 and preview with it)
+            why = " ".join(str(redo.get("why") or "").split())[:20]
+            return f"重新准备过了{f'（{why}）' if why else ''}，下面是新的单"
         bits = []
         if new.get("t") and new.get("t") != old.get("t"):
             # (PrmService._retarget: approved for one chat, it would go to another now; merge 2026-11-11)

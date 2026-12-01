@@ -103,14 +103,14 @@ def answer_spot(b, tasks=None, ok=True):
     return job
 
 
-def preview_block(verdict="ready", held=False, codes=None):
+def preview_block(verdict="ready", held=False, codes=None, logistics="ZTO"):
     """A previewed jst.sample_order as the worker sends it back: its action (one SKU per hat, ``codes`` ``{code: qty}``
     or a list of codes, CODE_A alone by default) and the 聚水潭 preview step whose own JSON (``goods[].skus[]``:
     ``itemCode``, ``qty``) says what the order makes (2026-12-01: the ready notice checks its hats against it)."""
     codes = dict.fromkeys(codes, 1) if isinstance(codes, (list, tuple)) else dict(codes or {CODE_A: 1})
     skus = [{"sku_id": DY_SKU2 if n == 0 else f"41000000000000{n:05d}", "qty": q} for n, q in enumerate(codes.values())]
     action = platforms.check_action({"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy",
-                                     "creator_account": ACCOUNT, "logistics": "ZTO",
+                                     "creator_account": ACCOUNT, "logistics": logistics,
                                      "items": [{"item_id": DY_ITEM2, "skus": skus}],
                                      "receiver": {k: REC[k] for k in platforms.RECEIVER_KEYS}},
                                     limits=platforms.FORM_LIMITS)
@@ -128,18 +128,20 @@ def preview_block(verdict="ready", held=False, codes=None):
 
 
 def prepared(job, *, gaps=(), draft_block=None, account="deal", items=None, candidates=(), unresolved=(),
-             receiver=REC, ask_her="", searched=(), offline="", lost=0):
+             receiver=REC, ask_her="", searched=(), offline="", lost=0, couriers=None, courier=""):
     acct = {"platform": "DY", "account": ACCOUNT, "uid": "", "source": account} if account else None
     answer = {"version": 1, "op": ts.PREPARE_OP, "task": job["meta"]["task"]["id"],
               "fields": {"receiver": receiver, "same_address": False, "colours": [], "all_colours": False,
-                         "picks_text": [], "exclude": [], "accounts": [], "offline": {}, "courier": "", "count": None},
+                         "picks_text": [], "exclude": [], "accounts": [], "offline": {}, "courier": courier,
+                         "count": None},
               "extracted": True, "account": acct, "candidates": list(candidates), "account_why": "",
               "searched": list(searched),
               "items": items if items is not None else [{"no": 1, "code": CODE_A, "style": "A7269901001",
                                                          "how": "对图有把握", "colour": "index", "held": False,
                                                          "picture": "图片-1.jpg", "colour_name": "米白"}],
               "unresolved": list(unresolved), "lost": lost, "gaps": list(gaps), "notes": [], "receiver_missing": [],
-              "ask_her": ask_her, "offline": offline, "titles": {}, "draft": None}
+              "ask_her": ask_her, "offline": offline, "titles": {}, "draft": None,
+              **({"couriers": list(couriers)} if couriers is not None else {})}     # (a worker of 2026-12-01 on)
     if draft_block is not None:
         answer["draft"] = {"intent": "「做事」任务", "slots": {}, "stage_proposal": "", "message_kind": "other",
                            "reply_draft": "谢谢老师～已经给老师安排上啦，审核后尽快安排寄出，寄出后第一时间把物流单号发您～",
@@ -149,7 +151,7 @@ def prepared(job, *, gaps=(), draft_block=None, account="deal", items=None, cand
 
 
 def answer_prepare(b, **kw):
-    tick(b)
+    tick(b, ts.ANSWER_SETTLE_SEC + 1)              # (2026-12-01: past an answer's settle time too)
     job = take(b, ts.PREPARE_OP)
     b.finish(job["id"], text=json.dumps(prepared(job, **kw), ensure_ascii=False))
     return job
@@ -468,23 +470,38 @@ def test_a_thanks_never_prepares_a_ready_order_again_and_the_same_order_keeps_it
         stop(b)
 
 
-def test_her_later_line_prepares_again_and_the_new_draft_supersedes_the_old(clock, tmp_path):
+def test_her_later_line_prepares_again_and_the_order_keeps_its_number(clock, tmp_path):
+    """Her later line changes the order (another address): the draft that waits keeps its number (2026-12-01, r2; before:
+    「上一条 #N 作废了」 and a new number): the same packet takes the new order and preview, it is told again on its
+    number (「第 2 次通知」, what changed first), and 「执行」 quoting the older notice runs nothing."""
     b = make(clock, tmp_path, prm_wechat_review="on")
     try:
         task = ready(b)
-        old = task["packet_id"]
+        number = task["packet_id"]
+        tick(b, 5)
+        [first] = [t for t in admin(b) if t.startswith(f"#{number} 草稿")]
         her(b, "地址改成 某某路200号")
         answer_spot(b)
         moved = preview_block()
         moved["action"] = {**moved["action"], "receiver": {**moved["action"]["receiver"], "address": "某某路200号"}}
         answer_prepare(b, draft_block=moved)
-        new = b.prm.store.task(task["id"])
-        assert new["packet_id"] != old
-        assert b.prm.store.packet(old)["status"] == "superseded"
-        assert b.prm.store.packet(new["packet_id"])["meta"]["task"]["replaced"] == old
+        row = b.prm.store.task(task["id"])
+        packet = b.prm.store.packet(number)
+        assert (row["packet_id"], row["state"], packet["status"]) == (number, "ready", "pending")
+        assert packet["platform"]["action"]["receiver"]["address"] == "某某路200号"
+        assert packet["platform"]["previews"] == 1 and "replaced" not in packet["meta"]["task"]
+        assert packet["meta"]["task"]["redo"] == {"n": 1, "why": "她那边后来又说了话"}
+        assert [p["id"] for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == [number]
+        events = [e for e in b.prm.store.events(task["deal_id"], kinds=("task_ready",))]
+        assert any(e["detail"].get("again") is True and e["detail"]["packet"] == number for e in events)
         tick(b, 5)
-        [notice] = [t for t in admin(b) if t.startswith(f"#{new['packet_id']}")]
-        assert notice.splitlines()[1] == f"上一条 #{old} 作废了（重新准备过）"
+        [again] = [t for t in admin(b) if t.startswith(f"#{number} 草稿（第 2 次通知）")]
+        assert again.splitlines()[1] == (f"上一条 #{number} 的通知以后有变化：重新准备过了（她那边后来又说了话），下面是新的单。"
+                                         "上一条作废了，请看这一条再回")
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "执行", first))
+        assert matched and reply == f"#{number} {wr.STALE_TEXT}" and b.prm.store.packet(number)["status"] == "pending"
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "执行", again))
+        assert matched and b.prm.store.packet(number)["status"] == "executing", reply
     finally:
         stop(b)
 
@@ -577,8 +594,7 @@ def test_the_account_gap_lists_the_candidates_and_task_t_1_links_her_and_prepare
         assert reply.startswith(f"好的，任务 {task['id']} 用第 1 位（抖音号 …8821）")
         [link] = [l for l in b.prm.store.creator_links(task["party_id"]) if l["source"] == ts.SOURCE]
         assert (link["account"], link["uid"], link["confirmed_by"]) == ("dy_mei_8821", "5100000000000088", "admin")
-        tick(b)
-        prep = take(b, ts.PREPARE_OP)
+        prep = next_prep(b)
         assert prep["meta"]["answered"]["candidate"]["account"] == "dy_mei_8821"
         assert any(a["account"] == "dy_mei_8821" for a in prep["meta"]["deal_accounts"])
     finally:
@@ -592,8 +608,10 @@ def test_a_number_the_admin_types_is_checked_by_the_next_preparation(clock, tmp_
         answer_prepare(b, gaps=["account"], account=None)
         msg = {**b.msg(f"任务 {task['id']} 小红书 xm_test_0427", chat=ADMIN), "sender_id": ADMIN}
         assert b.prm.tasks.admin_command(msg["content"], msg)() == (
-            f"好的，任务 {task['id']} 用小红书 …0427：我在聚水潭核一下再预览")
+            f"好的，任务 {task['id']} 用小红书 …0427（我在聚水潭核一下）" + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
         tick(b)
+        assert pending_preps(b) == []                   # (2026-12-01: more answers may come within the settle time)
+        tick(b, ts.ANSWER_SETTLE_SEC)
         prep = take(b, ts.PREPARE_OP)
         assert prep["meta"]["answered"]["account"] == {"kind": "xhs", "no": "xm_test_0427"}
     finally:
@@ -642,10 +660,11 @@ def test_unsure_hats_get_a_question_and_the_admin_names_a_code_or_drops_one(cloc
         assert line.splitlines()[0] == f"任务 {task['id']} 小美要寄 1 顶，1 顶我认不准，别的都准备好了"
         assert "· 第 1 顶：她的第 1 张图，像 A7269901002「测试药盒帽二」，也像 A7269901001「测试药盒帽」" in line
         quoted = {**b.msg("1 A7269901002A-F", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
-        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F，再准备一次"
+        assert b.prm.tasks.quoted(quoted) == (f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F"
+                                              + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
         assert [r["code"] for r in b.prm.store.photo_confirmations(task["deal_id"])] == ["A7269901002A-F"]
-        assert b.prm.tasks.admin_command(f"任务 {task['id']} 去掉 2", None)() == f"好的，任务 {task['id']} 第 2 顶不寄了，再准备一次"
-        tick(b)
+        assert b.prm.tasks.admin_command(f"任务 {task['id']} 去掉 2", None)() == f"好的，任务 {task['id']} 第 2 顶不寄了"
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
         prep = take(b, ts.PREPARE_OP)
         assert prep["meta"]["answered"] == {"codes": {"1": ["A7269901002A-F"]}, "drop": [2]}   # (a list since 11-27)
     finally:
@@ -965,7 +984,7 @@ def test_shadow_the_same_trial_order_is_told_once_and_is_over_two_days_later_qui
         task = ready(b)
         ready_lines = lambda: ready_notices(b)
         assert len(ready_lines()) == 1
-        her(b, "老师麻烦尽快寄哈")
+        her(b, "老师麻烦帮忙寄哈")                       # (2026-12-01: 「尽快」 here would add the 加急 line)
         answer_spot(b)
         answer_prepare(b, draft_block=preview_block())
         assert len(ready_lines()) == 1 and b.prm.store.task(task["id"])["state"] == "ready"
@@ -1233,16 +1252,16 @@ def test_the_admin_sets_a_pictures_colours_adds_and_removes_hats_and_the_next_pr
         assert f"回「任务 {n} 1 编码」：第 1 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）" in line
         assert f"回「任务 {n} 加 编码」：再加一顶（不跟图）" in line
         assert say(b, f"任务 {n} 1 {HAT_A} {HAT_B} {HAT_C} {HAT_D}") == (
-            f"好的，任务 {n} 第 1 张图寄这 4 顶：{HAT_A}、{HAT_B}、{HAT_C}、{HAT_D}，再准备一次")
+            f"好的，任务 {n} 第 1 张图寄这 4 顶：{HAT_A}、{HAT_B}、{HAT_C}、{HAT_D}"
+            + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))            # (2026-12-01: the settle time said once)
         quoted = {**b.msg(f"加 {HAT_E}", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}   # (quoting it)
-        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {n} 加上 {HAT_E}（不跟图），再准备一次"
-        assert say(b, f"任务 {n} 去掉 {HAT_B}") == f"好的，任务 {n} 不寄 {HAT_B} 了，再准备一次"
+        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {n} 加上 {HAT_E}（不跟图）"
+        assert say(b, f"任务 {n} 去掉 {HAT_B}") == f"好的，任务 {n} 不寄 {HAT_B} 了"
         assert b.prm.tasks.quoted({**quoted, "content": "加 编码"}) == ts.QUOTED_HELP.format(task=n)
         assert say(b, f"任务 {n} 加 " + " ".join(f"A72699010{i:02d}A-F" for i in range(21))) == (
             f"任务 {n}：一次最多给 20 个编码，分几次发")                      # (nothing changed by it)
         assert {r["code"] for r in b.prm.store.photo_confirmations(task["deal_id"])} == {HAT_A, HAT_B, HAT_C, HAT_D, HAT_E}
-        tick(b)
-        prep = take(b, ts.PREPARE_OP)
+        prep = next_prep(b)
         assert prep["meta"]["answered"] == {"codes": {"1": [HAT_A, HAT_C, HAT_D]}, "added": [HAT_E],
                                             "removed": [HAT_B]}
         items = [hat_item(HAT_A, "米白"), hat_item(HAT_C, "黑色"), hat_item(HAT_D, "灰色"),
@@ -1263,13 +1282,13 @@ def test_the_admin_sets_a_pictures_colours_adds_and_removes_hats_and_the_next_pr
         assert "· A7269901002：A-F 粉色（你加的）" in ready_line and "！" not in ready_line
         assert "运营在控制台点了" not in ready_line and "对图：" not in ready_line
         # the last answer wins: a code removed comes back when it is given again; 「去掉 1」 drops picture 1's codes too
-        assert say(b, f"任务 {n} 去掉 {HAT_E}") == f"好的，任务 {n} 不寄 {HAT_E} 了，再准备一次"
+        assert say(b, f"任务 {n} 去掉 {HAT_E}") == (f"好的，任务 {n} 不寄 {HAT_E} 了"
+                                                 + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
         assert say(b, f"任务 {n} 去掉 A7269901009Z-F") == (
-            f"好的，任务 {n} 不寄 A7269901009Z-F 了（上次准备的单里本来就没有它），再准备一次")
-        assert say(b, f"任务 {n} 去掉 1") == f"好的，任务 {n} 第 1 顶不寄了，再准备一次"
-        assert say(b, f"任务 {n} 1 {HAT_B}") == f"好的，任务 {n} 第 1 顶用 {HAT_B}，再准备一次"
-        tick(b)
-        prep = take(b, ts.PREPARE_OP)
+            f"好的，任务 {n} 不寄 A7269901009Z-F 了（上次准备的单里本来就没有它）")
+        assert say(b, f"任务 {n} 去掉 1") == f"好的，任务 {n} 第 1 顶不寄了"
+        assert say(b, f"任务 {n} 1 {HAT_B}") == f"好的，任务 {n} 第 1 顶用 {HAT_B}"
+        prep = next_prep(b)
         assert prep["meta"]["answered"] == {"codes": {"1": [HAT_B]}, "removed": [HAT_E, "A7269901009Z-F"]}
     finally:
         stop(b)
@@ -1496,10 +1515,11 @@ def test_a_whole_task_answer_typed_while_quoting_the_ready_notice_or_a_task_noti
         msg = {**b.msg(f"任务 {n} 加 {HAT_E}", chat=ADMIN, msg_type=49), "sender_id": ADMIN, "quoted_content": notice}
         is_command = lambda line: b.prm.tasks.admin_command(line, None) is not None
         assert b.prm.wechat_review.answer(msg, is_command=is_command)[0] is False      # (never the draft's answer)
-        assert b.prm.tasks.admin_command(msg["content"], msg)() == f"好的，任务 {n} 加上 {HAT_E}（不跟图），再准备一次"
+        assert b.prm.tasks.admin_command(msg["content"], msg)() == (f"好的，任务 {n} 加上 {HAT_E}（不跟图）"
+                                                                    + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
         assert b.prm.store.task(n)["fields"]["answered"] == {"added": [HAT_E]}
         gap = {**msg, "content": f"任务 {n} 去掉 {HAT_E}", "quoted_content": f"任务 {n} 小美要寄样，只差她的平台号"}
-        assert b.prm.tasks.quoted(gap) == f"好的，任务 {n} 不寄 {HAT_E} 了（上次准备的单里本来就没有它），再准备一次"
+        assert b.prm.tasks.quoted(gap) == f"好的，任务 {n} 不寄 {HAT_E} 了（上次准备的单里本来就没有它）"
     finally:
         stop(b)
 
@@ -1515,8 +1535,7 @@ def test_an_account_from_elsewhere_beats_a_number_the_admin_gave_that_found_nobo
             n = task["id"]
             answer_prepare(b, gaps=["account"], account=None)
             assert say(b, f"任务 {n} 小红书 xm_typo_0001").startswith("好的")
-            tick(b)
-            job = take(b, ts.PREPARE_OP)
+            job = next_prep(b)
             answer = prepared(job, gaps=["account"], account=None)
             answer.update(account_why="你给的号在聚水潭里没查到", account_how="admin", find_stopped=later == "stopped")
             b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
@@ -1576,7 +1595,7 @@ def order_of(b) -> list:
 def question(b, names=("对图单-{job}-认款.jpg",), gaps=("pictures",)):
     """A preparation whose question is about her pictures (one she sent the index could not tell), its sheets sent
     back: the job and the sheets' files."""
-    tick(b)
+    tick(b, ts.ANSWER_SETTLE_SEC + 1)
     job = take(b, ts.PREPARE_OP)
     named = with_sheets(b, job, [n.format(job=job["id"]) for n in names])
     answer = {**prepared(job, gaps=list(gaps), items=[], unresolved=UNSURE,
@@ -1605,7 +1624,8 @@ def test_the_question_about_her_pictures_carries_its_sheets_right_after_its_noti
         assert not any(p.exists() for p in paths) and pics(b) == {}            # (sent: deleted, her photo on them)
         # the admin's answer quoting the notice works as ever (the pictures line is the notice's own)
         quoted = {**b.msg("1 A7269901002A-F", chat=ADMIN), "sender_id": ADMIN, "quoted_content": line}
-        assert b.prm.tasks.quoted(quoted) == f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F，再准备一次"
+        assert b.prm.tasks.quoted(quoted) == (f"好的，任务 {task['id']} 第 1 顶用 A7269901002A-F"
+                                              + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
     finally:
         stop(b)
 
@@ -2533,12 +2553,13 @@ def test_an_order_whose_hats_the_admin_changed_never_runs_until_its_new_preparat
     """The reviewer's case: the ready draft waits and was told; 「任务 T 去掉 编码」; quoting the old notice + 「执行」 made
     the OLD order (the removed hat in it) and the new preparation was dropped without a word.  Now every way to run it
     says why not, a restart keeps it so (the mark is the task's own row), and the new preparation's order (without the
-    hat) replaces the old draft with a notice of its own."""
+    hat) is that draft's, its number kept (2026-12-01, r2), told again on its number (「第 2 次通知」)."""
     b = make(clock, tmp_path, prm_wechat_review="on")
     try:
         task, number, notice = ready_told(b)
         n = task["id"]
-        assert say(b, f"任务 {n} 去掉 {CODE_B}") == f"好的，任务 {n} 不寄 {CODE_B} 了，再准备一次"
+        assert say(b, f"任务 {n} 去掉 {CODE_B}") == (f"好的，任务 {n} 不寄 {CODE_B} 了"
+                                                 + ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC))
         why = f"任务 {n} 在重新准备（你刚改了帽子），等新的通知再回"
         refused_everywhere(b, number, why)
         b.prm.set_auto_mode(True)                       # (自动模式 never runs a platform action either)
@@ -2549,21 +2570,26 @@ def test_an_order_whose_hats_the_admin_changed_never_runs_until_its_new_preparat
         b.finish(prep["id"], text=json.dumps(prepared(prep, draft_block=preview_block(codes=[CODE_A]),
                                                       items=[TWO_HATS[0]]), ensure_ascii=False))
         row = b.prm.store.task(n)
-        assert row["state"] == "ready" and row["packet_id"] != number and ts.AGAIN_KEY not in row["fields"]
-        assert b.prm.store.packet(number)["status"] == "superseded"
+        assert row["state"] == "ready" and row["packet_id"] == number and ts.AGAIN_KEY not in row["fields"]
+        assert b.prm.store.packet(number)["status"] == "pending"
+        assert [p["id"] for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == [number]
         tick(b, 5)
-        [fresh] = [t for t in admin(b) if t.startswith(f"#{row['packet_id']} 草稿")]
-        assert fresh.splitlines()[1] == f"上一条 #{number} 作废了（重新准备过）" and CODE_B[-3:] not in fresh.splitlines()[2]
+        [fresh] = [t for t in admin(b) if t.startswith(f"#{number} 草稿（第 2 次通知）")]
+        assert fresh.splitlines()[1] == (f"上一条 #{number} 的通知以后有变化：重新准备过了（你刚改了帽子），下面是新的单。"
+                                         "上一条作废了，请看这一条再回")
+        assert CODE_B[-3:] not in fresh.splitlines()[2]
         matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "执行", notice))
-        assert matched and b.prm.store.packet(number)["status"] == "superseded", reply     # (the old one: never)
+        assert matched and reply == f"#{number} {wr.STALE_TEXT}", reply         # (the old notice: never)
+        assert b.prm.store.packet(number)["status"] == "pending"
         matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "执行", fresh))
-        assert matched and b.prm.store.packet(row["packet_id"])["status"] == "executing", reply
+        assert matched and b.prm.store.packet(number)["status"] == "executing", reply
+        assert b.prm.store.packet(number)["platform"]["action"]["items"][0]["skus"] == [{"sku_id": DY_SKU2, "qty": 1}]
     finally:
         stop(b)
 
 
 def next_prep(b):
-    tick(b)
+    tick(b, ts.ANSWER_SETTLE_SEC + 1)              # (2026-12-01: the admin's answers settle first)
     return take(b, ts.PREPARE_OP)
 
 
@@ -2813,5 +2839,362 @@ def test_a_picture_not_on_this_pc_is_named_with_its_number_while_the_others_are_
         assert "· 第 2 顶：她的第 2 张图，没到这台电脑上：在电脑微信里点开它（聊天记录里的要点开那份记录），再回「任务" in line
         assert "· 第 3 顶：她的第 3 张图，认不准（没来得及比），像 A7269901001「测试药盒帽」" in line
         assert f"回「任务 {task['id']} 好了」：没到电脑上的那几张你在电脑微信里点开过了，我再认一次" in line.splitlines()
+    finally:
+        stop(b)
+
+
+# ── 2026-12-01 (r2, the owner: 「好复杂」): a candidate's letter, answers that settle, the draft keeps its number, the
+# admin's courier ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+STYLE_X, STYLE_Y, STYLE_Z, STYLE_W = "A7269902001", "A7269902002", "A7269902003", "A7269902004"
+SOON = ts.AGAIN_SOON.format(sec=ts.ANSWER_SETTLE_SEC)
+
+
+def top(*pairs):
+    """A picture's candidates as the worker of 2026-12-01 sends them: ``(letter, style, name)`` each."""
+    return [{"style": s, "name": name, **({"mark": m} if m else {})} for m, s, name in pairs]
+
+
+THREE = top(("a", STYLE_X, "测试贝雷帽"), ("b", STYLE_Y, "测试渔夫帽"), ("c", STYLE_Z, "测试礼帽"))
+
+
+def asked(b, unresolved, items=()):
+    """A preparation that asks about her pictures (``unresolved``): the task, its question notice."""
+    task = opened(b)
+    answer_prepare(b, gaps=["pictures"], items=list(items), unresolved=unresolved)
+    [line] = [t for t in admin(b) if "认不准" in t]
+    return task, line
+
+
+def test_the_letter_and_courier_answers_parse_only_their_shapes():
+    assert ts.parse_answer("任务 4 3 a") == ("mark", 4, (("3", "a"),))
+    assert ts.parse_answer("任务 4 1 b 3 A") == ("mark", 4, (("1", "b"), ("3", "a")))
+    assert ts.parse_answer("任务4 1b、3a。") == ("mark", 4, (("1", "b"), ("3", "a")))
+    assert ts.parse_bare("3 a") == ("mark", (("3", "a"),)) and ts.parse_bare("1 b，3 c！") == (
+        "mark", (("1", "b"), ("3", "c")))
+    assert ts.parse_bare("a") == ts.parse_bare("Ａ") == ("mark", (("", "a"),))     # (the one picture asked about)
+    for said, code in (("顺丰", "SF"), ("改顺丰", "SF"), ("中通快递", "ZTO"), ("发圆通", "YTO"), ("ems", "EMS"), ("邮政", "EMS"),
+                       ("换成京东", "JD"), ("极兔", "JTSD"), ("德邦", "DBL")):
+        assert ts.parse_answer(f"任务 4 {said}") == ("courier", 4, (code,)), said
+        assert ts.parse_bare(said) == ("courier", (code,)), said
+    for no in ("任务 4 3 ab", "任务 4 a", "任务 4 3 a？", "任务 4 3 a…", "任务 4 0 a", "任务 4 顺丰吗",
+               "任务 4 顺丰？", "任务 4 发顺丰吧", "任务 4 3 A7269901001A-F a", "任务 4 3 a\n谢谢", "任务 4 联邦"):
+        assert ts.parse_answer(no) is None, no
+    for no in ("ab", "a…", "a？", "3 a 谢谢", "顺丰吗", "0 a", "a b", "顺丰 3 a"):
+        assert ts.parse_bare(no) is None, no
+
+
+def test_an_unsure_pictures_candidates_have_letters_and_a_letter_picks_its_style(clock, tmp_path):
+    """The question names each candidate with its letter (as the worker's sheet does); 「任务 T 3 a」, quoting it 「3 a」
+    or just 「a」 (it asks about one picture) picks that candidate's style, kept for the next preparation; a letter or a
+    picture that names nothing is refused with one line, nothing changed."""
+    b = make(clock, tmp_path)
+    try:
+        task, line = asked(b, [{"no": 3, "picture": "图片-3.jpg", "top": THREE}])
+        n = task["id"]
+        rows = line.splitlines()
+        assert (f"· 第 3 顶：她的第 3 张图，a 像 {STYLE_X}「测试贝雷帽」，b 也像 {STYLE_Y}「测试渔夫帽」，"
+                f"c 也像 {STYLE_Z}「测试礼帽」") in rows
+        assert rows.index(f"回「任务 {n} 3 a」：第 3 张图就是 a 那款（引用这条只回「a」也行）") < rows.index(
+            f"回「任务 {n} 3 编码」：第 3 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）")
+        for typed, refused in ((f"任务 {n} 3 e", f"任务 {n} 第 3 张图没有 e：可以回 a、b、c，或者回编码「任务 {n} 3 编码」"),
+                               (f"任务 {n} 5 a", f"任务 {n} 第 5 张图没有候选可挑：要寄哪顶就回「任务 {n} 5 编码」"),
+                               (f"任务 {n} 3 a 3 b", f"任务 {n} 第 3 张图写了两次：一张图只挑一个")):
+            assert say(b, typed) == refused, typed
+        assert "answered" not in b.prm.store.task(n)["fields"] and pending_preps(b) == []
+        assert b.prm.tasks.quoted(quoting(b, "a", line)) == f"好的，任务 {n} 第 3 张图是 a：{STYLE_X}" + SOON
+        assert b.prm.tasks.quoted(quoting(b, "3 b", line)) == f"好的，任务 {n} 第 3 张图是 b：{STYLE_Y}"
+        assert b.prm.store.task(n)["fields"]["answered"] == {"styles": {"3": STYLE_Y}}      # (the last answer wins)
+        assert say(b, f"任务 {n} 3 c") == f"好的，任务 {n} 第 3 张图是 c：{STYLE_Z}"
+        prep = next_prep(b)
+        assert prep["meta"]["answered"] == {"styles": {"3": STYLE_Z}}
+        assert prep["meta"]["marks"] == {"3": {"a": STYLE_X, "b": STYLE_Y, "c": STYLE_Z}}
+        # (a code given for that picture afterwards wins over the letter, and the other way round)
+        assert say(b, f"任务 {n} 3 {STYLE_X}A-F").startswith(f"好的，任务 {n} 第 3 顶用 {STYLE_X}A-F")
+        assert b.prm.store.task(n)["fields"]["answered"] == {"codes": {"3": [f"{STYLE_X}A-F"]}}
+        say(b, f"任务 {n} 3 a")
+        assert b.prm.store.task(n)["fields"]["answered"] == {"styles": {"3": STYLE_X}}
+    finally:
+        stop(b)
+
+
+def test_several_pictures_in_one_answer_and_an_old_letter_never_picks_another_style(clock, tmp_path):
+    """Two pictures asked about: 「任务 T 1 a 3 b」 (quoting: 「1 a 3 b」), a lone 「a」 asks which picture.  Prepared
+    again, picture 3 is offered another candidate: the worker keeps 「a」 for the style it named and gives the new one a
+    letter never used for that picture, so 「3 b」 from the older notice still picks what it picked there; a letter never
+    offered is refused with the newest question's letters.  A worker whose letters do not fit what was offered: that
+    picture has none (codes only), the letters of before stand."""
+    b = make(clock, tmp_path)
+    try:
+        two = top(("a", STYLE_X, "测试贝雷帽"), ("b", STYLE_Y, "测试渔夫帽"))
+        task, line = asked(b, [{"no": 1, "picture": "图片-1.jpg", "top": two},
+                               {"no": 3, "picture": "图片-3.jpg", "top": two}])
+        n = task["id"]
+        assert (f"回「任务 {n} 1 a 3 a」：第 1 张图是 a、第 3 张图是 a（引用这条回「1 a 3 a」也行）") in line.splitlines()
+        assert b.prm.tasks.quoted(quoting(b, "a", line)) == f"任务 {n} 问了 2 张图：写上图号，比如「1 a」"
+        her(b, "老师这两顶都要哈")                       # (prepared again: picture 3 now offered W first, X kept as a)
+        answer_spot(b)
+        answer_prepare(b, gaps=["pictures"], items=[], unresolved=[
+            {"no": 1, "picture": "图片-1.jpg", "top": two},
+            {"no": 3, "picture": "图片-3.jpg", "top": top(("c", STYLE_W, "测试草帽"), ("a", STYLE_X, "测试贝雷帽"))}])
+        [newest] = [t for t in admin(b) if "认不准" in t and "测试草帽" in t]
+        assert f"· 第 3 顶：她的第 3 张图，c 像 {STYLE_W}「测试草帽」，a 也像 {STYLE_X}「测试贝雷帽」" in newest.splitlines()
+        assert say(b, f"任务 {n} 3 d") == f"任务 {n} 第 3 张图没有 d：可以回 c、a，或者回编码「任务 {n} 3 编码」"
+        # (the older notice's 「3 b」, quoted or typed: still the style it offered there)
+        assert b.prm.tasks.quoted(quoting(b, "1 a 3 b", line)) == (
+            f"好的，任务 {n} 第 1 张图是 a：{STYLE_X}，第 3 张图是 b：{STYLE_Y}" + SOON)
+        fields = b.prm.store.task(n)["fields"]
+        assert fields["answered"] == {"styles": {"1": STYLE_X, "3": STYLE_Y}}
+        assert fields["marks"]["3"] == {"a": STYLE_X, "b": STYLE_Y, "c": STYLE_W}
+        assert fields["offered"] == {"1": ["a", "b"], "3": ["c", "a"]}
+        # a worker that names another style with a letter of before: no letters for that picture, the table stands
+        prep = next_prep(b)
+        b.finish(prep["id"], text=json.dumps(prepared(prep, gaps=["pictures"], items=[], unresolved=[
+            {"no": 3, "picture": "图片-3.jpg", "top": top(("b", STYLE_Z, "测试礼帽"))}]), ensure_ascii=False))
+        fields = b.prm.store.task(n)["fields"]
+        assert fields["marks"]["3"] == {"a": STYLE_X, "b": STYLE_Y, "c": STYLE_W} and "offered" not in fields
+        assert fields["unresolved"][0]["top"] == [{"style": STYLE_Z, "name": "测试礼帽"}]
+        [last] = [t for t in admin(b) if "认不准" in t][-1:]
+        assert f"· 第 3 顶：她的第 3 张图，像 {STYLE_Z}「测试礼帽」" in last.splitlines()
+        assert not any(r.startswith(f"回「任务 {n} 3 ") and "那款" in r for r in last.splitlines())
+    finally:
+        stop(b)
+
+
+def test_an_older_workers_question_has_no_letters_and_only_codes_are_taken(clock, tmp_path):
+    """A worker from before (no ``mark``): the question is as it was, word for word; a letter is refused (NO_MARKS),
+    quoted or typed; a code works as ever."""
+    b = make(clock, tmp_path)
+    try:
+        task, line = asked(b, [{"no": 1, "picture": "图片-1.jpg", "top": [
+            {"style": "A7269901002", "name": "测试药盒帽二"}, {"style": "A7269901001", "name": "测试药盒帽"}]}])
+        n = task["id"]
+        assert line.splitlines()[1:3] == [
+            "· 第 1 顶：她的第 1 张图，像 A7269901002「测试药盒帽二」，也像 A7269901001「测试药盒帽」",
+            f"回「任务 {n} 1 编码」：第 1 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）"]
+        refused = f"任务 {n} 的通知没有 a、b 这样的候选可挑：请回编码，比如「任务 {n} 3 编码」"
+        assert say(b, f"任务 {n} 1 a") == refused and b.prm.tasks.quoted(quoting(b, "a", line)) == refused
+        assert "marks" not in b.prm.store.task(n)["fields"]
+        assert say(b, f"任务 {n} 1 A7269901002A-F").startswith(f"好的，任务 {n} 第 1 顶用 A7269901002A-F")
+    finally:
+        stop(b)
+
+
+def test_a_picked_candidate_is_the_admins_when_she_named_its_colour_else_held_with_its_colour_said(clock, tmp_path):
+    """The colour of a picked candidate comes by the rules of any hat: she named it (or 齐色): the hat is his, confirmed
+    for the photo gate; the photo's colour (the index's for her picture): held, the notice saying which colour was taken
+    and that he picked the style."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task, line = asked(b, [{"no": 1, "picture": "图片-1.jpg", "top": THREE},
+                               {"no": 3, "picture": "图片-3.jpg", "top": THREE}])
+        n = task["id"]
+        say(b, f"任务 {n} 1 a 3 b")
+        her(b, ADDRESS_LINE)
+        prep = next_prep(b)
+        items = [hat_item(f"{STYLE_X}A-F", "米白", how=ts.PICK_HOW, colour="named", style=STYLE_X),
+                 hat_item(f"{STYLE_Y}B-F", "黑色", no=3, how=ts.PICK_HOW, colour="index", held=True, style=STYLE_Y),
+                 hat_item(f"{STYLE_Z}A-F", "卡其", no=3, how=ts.PICK_HOW, colour="named", style=STYLE_Z)]
+        b.finish(prep["id"], text=json.dumps(prepared(prep, items=items, draft_block=preview_block(
+            codes=[i["code"] for i in items])), ensure_ascii=False))
+        tick(b, 5)
+        confirmed = {r["code"] for r in b.prm.store.photo_confirmations(task["deal_id"])}
+        assert f"{STYLE_X}A-F" in confirmed and f"{STYLE_Y}B-F" not in confirmed
+        assert f"{STYLE_Z}A-F" not in confirmed                       # (a style he never picked: never his)
+        [ready_line] = ready_notices(b)
+        assert f"· {STYLE_X}：A-F 米白（你挑的款，她说的颜色）" in ready_line.splitlines()[1]
+        assert f"{STYLE_Y}：B-F 黑色（你挑的款，颜色照图认的）" in ready_line
+    finally:
+        stop(b)
+
+
+def test_answers_close_together_prepare_once_and_the_wait_is_said_once(clock, tmp_path):
+    """The real case (2026-12-01, made up): 「任务 4 1 编码」 「任务 4 2 编码」 「任务 4 3 编码」 「任务 4 加 编码」 within a
+    minute were four preparations, two drafts, four 「好的…再准备一次」.  Now each answer is understood in its own short
+    line, the first one says the wait once, and ANSWER_SETTLE_SEC after the LAST one the task is prepared once with all
+    of them; 「好了」 prepares at once."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task, _ = asked(b, [{"no": k, "picture": f"图片-{k}.jpg", "top": THREE} for k in (1, 2, 3)])
+        n = task["id"]
+        replies = []
+        for k, said in enumerate((f"任务 {n} 1 {STYLE_X}A-F", f"任务 {n} 2 {STYLE_Y}A-F", f"任务 {n} 3 {STYLE_Z}A-F",
+                                  f"任务 {n} 加 {STYLE_W}A-F")):
+            replies.append(say(b, said))
+            tick(b, 15)                                  # (15 s apart: each within the last one's settle time)
+            assert pending_preps(b) == [], k
+        assert replies == [f"好的，任务 {n} 第 1 顶用 {STYLE_X}A-F" + SOON, f"好的，任务 {n} 第 2 顶用 {STYLE_Y}A-F",
+                           f"好的，任务 {n} 第 3 顶用 {STYLE_Z}A-F", f"好的，任务 {n} 加上 {STYLE_W}A-F（不跟图）"]
+        tick(b, ts.ANSWER_SETTLE_SEC)
+        [prep] = pending_preps(b)
+        assert job_meta(prep)["answered"] == {"codes": {"1": [f"{STYLE_X}A-F"], "2": [f"{STYLE_Y}A-F"],
+                                                        "3": [f"{STYLE_Z}A-F"]}, "added": [f"{STYLE_W}A-F"]}
+        tick(b, 60)
+        assert len(pending_preps(b)) == 1                # (one preparation, one draft to come)
+        # 「好了」 after an answer: prepared at once, nothing waits for the settle time
+        b2 = make(clock, tmp_path / "ok")
+        try:
+            t2, _ = asked(b2, [{"no": 1, "picture": "图片-1.jpg", "top": THREE}])
+            assert say(b2, f"任务 {t2['id']} 1 a").endswith(SOON)
+            assert say(b2, f"任务 {t2['id']} 好了") == f"好的，任务 {t2['id']} 我再认一次图"
+            tick(b2, 6)
+            assert len(pending_preps(b2)) == 1
+        finally:
+            stop(b2)
+    finally:
+        stop(b)
+
+
+def test_an_answer_while_its_preparation_runs_cancels_it_and_a_result_of_older_answers_is_dropped(clock, tmp_path):
+    """A preparation of the task that is queued or running when the admin answers again is cancelled (the worker sees
+    it at its next heartbeat); whatever it still answers makes no draft; one whose answer was read while the admin
+    answered (``fields.gen``) is dropped too.  The next one has every answer; one draft."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task, _ = asked(b, [{"no": k, "picture": f"图片-{k}.jpg", "top": THREE} for k in (1, 2)])
+        n = task["id"]
+        say(b, f"任务 {n} 1 a")
+        old = next_prep(b)                               # (taken: running)
+        assert old["meta"]["answered"] == {"styles": {"1": STYLE_X}}
+        assert say(b, f"任务 {n} 2 b") == f"好的，任务 {n} 第 2 张图是 b：{STYLE_Y}" + SOON
+        assert b.relay.store.get(old["id"])["cancel_requested"]
+        b.finish(old["id"], text=json.dumps(prepared(old, draft_block=preview_block()), ensure_ascii=False))
+        assert [p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+        new = next_prep(b)
+        assert new["meta"]["answered"] == {"styles": {"1": STYLE_X, "2": STYLE_Y}}
+        # (the race: its answer taken off the queue while the admin answered: its result is of older answers)
+        say(b, f"任务 {n} 1 c")
+        stale = b.prm.store.task(n)
+        b.prm.tasks._prepared(stale, prepared(new, draft_block=preview_block()), new, b.clock.now,
+                              gen=new["meta"]["prm_gen"] if "prm_gen" in job_meta(new) else 0)
+        assert [p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"] == []
+        last = next_prep(b)
+        b.finish(last["id"], text=json.dumps(prepared(last, draft_block=preview_block()), ensure_ascii=False))
+        assert len([p for p in b.prm.store.packets() if p["tool"] == "jst.sample_order"]) == 1
+    finally:
+        stop(b)
+
+
+def test_her_line_joins_the_admins_answers_and_never_cuts_their_settle_time_short(clock, tmp_path):
+    b = make(clock, tmp_path)
+    try:
+        task, _ = asked(b, [{"no": 1, "picture": "图片-1.jpg", "top": THREE}])
+        say(b, f"任务 {task['id']} 1 a")
+        due = b.prm.tasks._load()["due"][str(task["id"])]
+        her(b, "老师这顶也行")
+        answer_spot(b)
+        assert b.prm.tasks._load()["due"][str(task["id"])] >= due and pending_preps(b) == []
+        prep = next_prep(b)
+        assert "老师这顶也行" in [x["text"] for x in prep["meta"]["lines"]]
+    finally:
+        stop(b)
+
+
+def test_the_admin_sets_the_courier_and_the_waiting_order_keeps_its_number(clock, tmp_path):
+    """「任务 T 顺丰」: the task's courier from now on (it wins over hers), prepared again under the settle rules, the
+    order waiting keeps its number and is told again (「第 2 次通知」, its head 顺丰); asked again: nothing to prepare.
+    Quoting the ready draft's own notice, 「中通」 alone is that task's answer.  A courier this PC does not have (its
+    worker says which: ``couriers``) is refused, nothing changed."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        answer_prepare(b, draft_block=preview_block(), couriers=["ZTO", "SF"])
+        number = b.prm.store.task(task["id"])["packet_id"]
+        n = task["id"]
+        tick(b, 5)
+        [first] = [t for t in admin(b) if t.startswith(f"#{number} 草稿")]
+        assert " · 中通 · " in first.splitlines()[0]
+        assert say(b, f"任务 {n} 京东") == (f"任务 {n}：这台电脑寄样只配了中通、顺丰，用不了京东（要用得先在 worker 的 "
+                                            "config.json 里 platforms.jst_logistics 加上 JD）")
+        assert say(b, f"任务 {n} 顺丰") == f"好的，任务 {n} 改发顺丰" + SOON
+        refused_everywhere(b, number, f"任务 {n} 在重新准备（你刚改了快递），等新的通知再回")
+        prep = next_prep(b)
+        assert prep["meta"]["answered"] == {"courier": "SF"}
+        b.finish(prep["id"], text=json.dumps(prepared(prep, draft_block=preview_block(logistics="SF"),
+                                                      couriers=["ZTO", "SF"]), ensure_ascii=False))
+        assert b.prm.store.task(n)["packet_id"] == number
+        tick(b, 5)
+        [again] = [t for t in admin(b) if t.startswith(f"#{number} 草稿（第 2 次通知）")]
+        assert " · 顺丰 · " in again.splitlines()[0]
+        assert again.splitlines()[1].startswith(f"上一条 #{number} 的通知以后有变化：重新准备过了（你刚改了快递）")
+        assert say(b, f"任务 {n} 顺丰") == f"好的，任务 {n} 就用顺丰（现在这一单已经是顺丰）"
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
+        assert pending_preps(b) == [] and b.prm.store.task(n)["state"] == "ready"
+        assert b.prm.tasks.quoted(quoting(b, "中通", again)) == f"好的，任务 {n} 改发中通" + SOON
+        assert b.prm.store.task(n)["fields"]["answered"] == {"courier": "ZTO"}
+        # (any other word quoting the draft notice is the draft's, as ever)
+        assert b.prm.tasks.quoted(quoting(b, "1", again)) is None
+    finally:
+        stop(b)
+
+
+def test_the_ready_notice_says_one_line_about_hurry_and_a_courier_it_could_not_use(clock, tmp_path):
+    """Her side asked to hurry (加急 / 急 / 尽快) and named no courier: one line with the answer to give, the courier
+    stays the default (never upgraded by the bot); 「不急」 is none; this PC with no 顺丰 says so; her own courier or the
+    admin's this PC cannot use: said; the courier she or he set and the order has: nothing."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        n = task["id"]
+        row = b.prm.store.task(n)
+        zto, sf = {"logistics": "ZTO"}, {"logistics": "SF"}
+
+        def line(said=(), action=zto, **fields):
+            lines = [{"at": row["window_from"] + 60, "who": "her", "text": t} for t in said]
+            return b.prm.tasks._courier_point({**row, "lines": lines, "fields": {**row["fields"], **fields}}, action)
+
+        for words in (["老师能加急吗"], ["麻烦尽快寄"], ["有点急哈"], ["急用，明天拍"]):
+            assert line(words) == f"她那边说要加急：要改顺丰就回「任务 {n} 顺丰」", words
+        for words in (["不急不急"], ["不着急哈"], ["老师能寄吗"], ["[图片]（图里的字：加急 顺丰包邮）"], ["加急，发顺丰"]):
+            assert line(words) == "", words
+        assert line(["加急"], sf) == ""
+        assert line(["加急"], couriers=["ZTO"]) == "她那边说要加急：这台电脑寄样只配了中通，换不了顺丰"
+        assert line(["发顺丰哈"], extracted={"courier": "顺丰"}, couriers=["ZTO"]) == (
+            "她说要顺丰，这台电脑寄样只配了中通，这一单是中通")
+        assert line(["发顺丰哈"], sf, extracted={"courier": "顺丰"}) == ""
+        assert line([], answered={"courier": "SF"}, couriers=["ZTO"]) == "你要的顺丰这台电脑寄样用不了（只配了中通），这一单是中通"
+        assert line(["加急"], sf, answered={"courier": "SF"}) == ""
+        # (the ready notice carries it, the head the default courier)
+        her(b, "老师麻烦加急哈")
+        her(b, ADDRESS_LINE)
+        answer_prepare(b, draft_block=preview_block())
+        [ready_line] = ready_notices(b)
+        assert " · 中通 · " in ready_line.splitlines()[0]
+        assert f"· 她那边说要加急：要改顺丰就回「任务 {n} 顺丰」" in ready_line.splitlines()
+    finally:
+        stop(b)
+
+
+def test_a_kept_number_deletes_its_old_sheets_and_forgets_a_new_preview_of_the_old_order(clock, tmp_path):
+    """The draft keeps its number: the sheets of the old order are deleted (her photo is on them), the new ones kept;
+    a new preview of the old order still on its way never lands on the new one; without 微信里审批草稿 one console line
+    says it was prepared again, on its number."""
+    b = make(clock, tmp_path)
+    try:
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block())
+        answer["draft"]["operator_files"] = [held_sheet(b, job)]
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        number = b.prm.store.task(task["id"])["packet_id"]
+        [old_sheet] = [Path(f["path"]) for f in b.prm.store.packet(number)["meta"]["operator_files"]]
+        assert old_sheet.exists()
+        assert b.prm._repreview(b.prm.store.packet(number), b.clock.now)["ok"]      # (a new preview on its way)
+        late = take(b, "platform_preview")             # (the Mac is on it)
+        say(b, f"任务 {task['id']} 加 {CODE_B}")
+        prep = next_prep(b)
+        answer = prepared(prep, draft_block=preview_block(codes=[CODE_A, CODE_B]), items=list(TWO_HATS))
+        answer["draft"]["operator_files"] = [held_sheet(b, prep)]
+        b.finish(prep["id"], text=json.dumps(answer, ensure_ascii=False))
+        packet = b.prm.store.packet(number)
+        [new_sheet] = [Path(f["path"]) for f in packet["meta"]["operator_files"]]
+        assert new_sheet.exists() and not old_sheet.exists()
+        assert not packet["platform"].get("previewing") and not packet["platform"].get("preview_key")
+        b.finish(late["id"], text=json.dumps(preview_block(), ensure_ascii=False))
+        assert len(b.prm.store.packet(number)["platform"]["action"]["items"][0]["skus"]) == 2      # (never the late one)
+        assert [t for t in admin(b) if t.startswith(f"#{number} 重新准备过了：小美的寄样单：2 顶")]
     finally:
         stop(b)

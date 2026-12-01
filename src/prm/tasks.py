@@ -207,9 +207,52 @@ SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "
 END_REASONS = {"timeout_her": "48 小时没等到她的收件信息", "timeout_admin": "48 小时没等到你的回答",
                "preview": "平台预览一直不过：{why}", "worker": "Windows 上的 worker 一直没准备好：{why}",
                "lost": "她的图在电脑上打不开"}
-HELP_LINE = ("\n  任务 <编号> 1 / 任务 <编号> 小红书 <号码> / 任务 <编号> 1 <编码…> / 任务 <编号> 加 <编码…> / "
-             "任务 <编号> 不办 …   机器人在准备的「任务」缺的那一样（谁的号、哪几款哪几个颜色、去掉哪一顶）")
-RELAY_LINE = "\n任务 编号 …（机器人在准备的事缺的那一样：号、款、颜色、不办）"
+HELP_LINE = ("\n  任务 <编号> 1 / 任务 <编号> 小红书 <号码> / 任务 <编号> 3 a / 任务 <编号> 1 <编码…> / 任务 <编号> 加 <编码…> / "
+             "任务 <编号> 顺丰 / 任务 <编号> 不办 …   机器人在准备的「任务」缺的那一样（谁的号、哪几款哪几个颜色、去掉哪一顶、"
+             "快递）")
+RELAY_LINE = "\n任务 编号 …（机器人在准备的事缺的那一样：号、款、颜色、快递、不办）"
+# 2026-12-01 (r2, the owner: 「好复杂」).  (1) An unsure picture's candidates have letters (the worker's
+# task_stage.mark_candidates: a letter a picture was offered never names another style later; ``fields.marks`` keeps them
+# all, ``fields.offered`` the newest question's): 「任务 T 3 a」, several 「任务 T 1 b 3 a」, quoting the question 「3 a」, or
+# only 「a」 when it asks about one picture.  A letter picks a STYLE (``answered.styles``): its colour comes by the rules of
+# any hat (she named it, 齐色, the screenshot's chip, a grid, the photo: PICK_HOW); only a colour she named or 齐色 makes it
+# the admin's own (confirmed for the photo gate when the answer comes, ``_prepared``), any other one holds it for a look
+# with its colour said; none at all: the colour gap, as any hat's.  (2) Answers close together prepare once: each sets
+# the task due ANSWER_SETTLE_SEC later (``_settle``; 「好了」 at once), a preparation of the task in flight is cancelled
+# (``_cancel_prep``) and one whose answers changed meanwhile is dropped (``fields.gen``); a waiting order keeps its number
+# (``_refill``: the same packet, a new preview, 微信里审批草稿's 「第 N 次通知」).  (3) 「任务 T 顺丰」 sets the courier
+# (``answered.courier``), the couriers this PC has (the worker's ``couriers``, ``fields.couriers``) checked
+PICK_HOW = "你挑的款"                  # (task_stage.PICK_HOW: a test keeps them in step)
+MARK_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+ANSWER_SETTLE_SEC = 25
+AGAIN_SOON = "。还要改的接着发，{sec} 秒内没有新的我就一起重新准备"
+NO_MARKS = "任务 {task} 的通知没有 a、b 这样的候选可挑：请回编码，比如「任务 {task} 3 编码」"
+WHICH_PICTURE = "任务 {task} 问了 {count} 张图：写上图号，比如「{example}」"
+NOTHING_ASKED = "任务 {task} 现在没有在问哪张图：要寄哪顶就回「任务 {task} 图号 编码」"
+NO_CHOICE = "任务 {task} 第 {no} 张图没有候选可挑：要寄哪顶就回「任务 {task} {no} 编码」"
+BAD_MARK = "任务 {task} 第 {no} 张图没有 {mark}：可以回 {marks}，或者回编码「任务 {task} {no} 编码」"
+TWICE_MARK = "任务 {task} 第 {no} 张图写了两次：一张图只挑一个"
+# The couriers a sample order names, by their usual names (the worker's task_stage.COURIERS: a test keeps them in step);
+# which of them this PC's 聚水潭 may use is its config's ``jst_logistics`` (the worker's answer ``couriers``)
+COURIER_CODES = {"顺丰": "SF", "中通": "ZTO", "圆通": "YTO", "申通": "STO", "韵达": "YUNDA", "极兔": "JTSD", "京东": "JD",
+                 "邮政": "EMS", "EMS": "EMS", "德邦": "DBL"}
+COURIER_MISSING = ("任务 {task}：这台电脑寄样只配了{have}，用不了{want}（要用得先在 worker 的 config.json 里 "
+                   "platforms.jst_logistics 加上 {code}）")
+COURIER_NOT_HERE = "你要的{want}这台电脑寄样用不了（只配了{have}），这一单是{got}"
+HER_COURIER = "她说要{want}，这台电脑寄样只配了{have}，这一单是{got}"
+URGENT = "她那边说要加急：要改顺丰就回「任务 {task} 顺丰」"
+URGENT_NO_SF = "她那边说要加急：这台电脑寄样只配了{have}，换不了顺丰"
+PICK_COLOUR = {"named": "她说的颜色", "all": "齐色", "chip": "颜色照截图", "grid": "颜色照拼图", "index": "颜色照图认的"}
+_URGENT = re.compile(r"急|尽快|赶时间|越快越好")
+_NOT_URGENT = re.compile(r"(?:不用|不太|不是很|没那么|没有那么|不怎么|也不|不|别|甭|勿)\s*着?急|不赶")
+_NOTE_TAIL = re.compile(r"（(?:图里的字|聊天记录里第).*$")
+_COURIER_NAMES = "|".join(sorted(COURIER_CODES, key=len, reverse=True))
+_COURIER = rf"(?:改成|改用|换成|改|换|发|走|用)?\s*({_COURIER_NAMES})(?:快递)?"
+_PAIR = r"[1-9]\d?\s*[A-Za-z](?![A-Za-z0-9])"
+_PAIRS = rf"({_PAIR}(?:[\s、,，;；]*{_PAIR})*)"
+_STYLE_OK = re.compile(r"^[A-Za-z0-9]{4,24}$")
+_DRAFT_HEAD = re.compile(r"^\s*[#＃](\d{1,9})\s*草稿")
+_ASKED_LINE = re.compile(r"^\s*·?\s*第\s*(\d{1,2})\s*顶：她的第\s*\d{1,2}\s*张图.*?(?<![A-Za-z0-9])[a-z] 像 ", re.M)
 _NUM = r"(\d{1,6})"
 # A hat's code as the worker's task_stage.CODE takes it (the style A7…, its colour letter, an optional size: A7260727023C-F;
 # typed in any case, kept in upper case), one or several (2026-11-27: a picture of a style with 13 colours, the owner
@@ -227,6 +270,8 @@ _ANSWERS = (
     ("remove", re.compile(rf"^任务\s*{_NUM}\s+去掉\s*{_HATS}$", re.I)),
     ("add", re.compile(rf"^任务\s*{_NUM}\s+加\s*{_HATS}$", re.I)),
     ("code", re.compile(rf"^任务\s*{_NUM}\s+([1-9]\d?)\s+{_HATS}$", re.I)),
+    ("mark", re.compile(rf"^任务\s*{_NUM}\s+{_PAIRS}$")),                    # (2026-12-01: 「任务 T 3 a」, 「任务 T 1 b 3 a」)
+    ("courier", re.compile(rf"^任务\s*{_NUM}\s+{_COURIER}$", re.I)),          # (2026-12-01: 「任务 T 顺丰」)
 )
 _QUOTED_HEAD = re.compile(rf"^\s*(?:{re.escape(TRIAL)})?任务\s*{_NUM}\s")
 _BARE = (
@@ -237,9 +282,12 @@ _BARE = (
     ("remove", re.compile(rf"^去掉\s*{_HATS}$", re.I)),
     ("add", re.compile(rf"^加\s*{_HATS}$", re.I)),
     ("code", re.compile(rf"^([1-9]\d?)\s+{_HATS}$", re.I)),
+    ("mark", re.compile(rf"^{_PAIRS}$")),
+    ("mark", re.compile(r"^([A-Za-z])$")),                                   # (the one picture the question asks about)
+    ("courier", re.compile(rf"^{_COURIER}$", re.I)),
 )
-QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如「1」「小红书 号码」「1 编码」「加 编码」「去掉 2」「去掉 编码」"
-               "「不办」「好了」")
+QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如「1」「小红书 号码」「3 a」「1 编码」「加 编码」「去掉 2」「去掉 编码」"
+               "「顺丰」「不办」「好了」")
 # How a hat of a prepared order was chosen, as a notice says it (the worker's ``how`` of its style; ``colour`` of its colour)
 HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "模型比图", "你给的编码": "你给的编码", "你加的": "你加的",
              "货盘序号或款名": "她说的款", "款名对标题（模型两次一致）": "她说的款名"}
@@ -315,6 +363,8 @@ _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's
 # and CHIP, as a notice says them; a test keeps them in step)
 HOW_WORDS["截图上的价格"] = "按截图上的价格和颜色猜的"           # (a guess the admin looks at, 2026-12-01)
 COLOUR_WORDS["chip"] = "截图上选的颜色"
+HOW_WORDS[PICK_HOW] = PICK_HOW                                  # (a candidate the admin picked, 2026-12-01 r2)
+AGAIN_WHY["courier"] = "你刚改了快递"
 
 
 def mode_of(config) -> str:
@@ -456,7 +506,16 @@ def parse_bare(text) -> Optional[tuple]:
 
 
 def _hat_args(verb: str, groups: tuple) -> tuple:
-    """The arguments of an answer: of HAT_VERBS the codes of its last group one by one (upper case, each once)."""
+    """The arguments of an answer: of HAT_VERBS the codes of its last group one by one (upper case, each once); of
+    ``mark`` its pairs ``(picture, letter)`` (lower case; the one letter alone: picture ""); of ``courier`` its code."""
+    if verb == "mark":
+        text = str(groups[-1] or "")
+        if re.fullmatch(r"[A-Za-z]", text):
+            return (("", text.lower()),)
+        return tuple((no, letter.lower()) for no, letter in re.findall(r"([1-9]\d?)\s*([A-Za-z])", text))
+    if verb == "courier":
+        name = str(groups[-1] or "")
+        return (COURIER_CODES.get(name) or COURIER_CODES.get(name.upper(), ""),)
     if verb not in HAT_VERBS:
         return tuple(groups)
     codes = tuple(dict.fromkeys(c.upper() for c in re.findall(_HAT, str(groups[-1] or ""), re.I)))
@@ -546,11 +605,16 @@ class Tasks:
                        "prep": raw.get("prep") if isinstance(raw.get("prep"), dict) else None,
                        "due": {str(k): float(v) for k, v in (raw.get("due") or {}).items()
                                if str(k).isdigit() and isinstance(v, (int, float))},
+                       # (the admin's answers settling, 2026-12-01: task -> "soon" (said once) / "now" (「好了」))
+                       "batch": {str(k): str(v) for k, v in (raw.get("batch") or {}).items()
+                                 if str(k).isdigit() and v in ("soon", "now")},
                        "pause": float(raw.get("pause") or 0), "next": int(raw.get("next") or 1)}
         return self._state
 
     def _save(self) -> None:
         state = self._state or {}
+        if not state.get("batch"):
+            state.pop("batch", None)                   # (nothing settling: the state as it was written before)
         empty = not state.get("deals") and not state.get("spot") and not state.get("prep") and not state.get("due")
         self._service.store.set_meta_value(STATE, "" if empty and not state.get("pause") else
                                            json.dumps(state, ensure_ascii=False, sort_keys=True))
@@ -646,7 +710,16 @@ class Tasks:
         if theirs and prepare:
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "lines": len(theirs)},
                             actor="system", now=now)
-            self._load()["due"][str(task["id"])] = now + SETTLE_SEC
+            self._set_due(self._load(), task["id"], now + SETTLE_SEC)
+
+    @staticmethod
+    def _set_due(state: dict, task_id, at: float) -> None:
+        """The task prepared again at ``at``; never sooner while the admin's answers settle (``_settle``, 2026-12-01: her
+        line joins them, it never cuts the admin short)."""
+        key = str(int(task_id))
+        if key in (state.get("batch") or {}) and float(state["due"].get(key) or 0) > at:
+            return
+        state["due"][key] = at
 
     @staticmethod
     def _task_line(x: dict) -> dict:
@@ -892,7 +965,7 @@ class Tasks:
             seen = (task.get("fields") or {}).get("known")
             if not known or (isinstance(seen, list) and not set(known) - set(seen)):
                 continue
-            state["due"][str(task["id"])] = now
+            self._set_due(state, task["id"], now)
             store.update_task(task["id"], now, state="open",
                               fields=self._again_fields(task, self._forget_given(task["fields"] or {}), "known", now))
             store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "account": "known"},
@@ -973,16 +1046,21 @@ class Tasks:
             task = self._service.store.task(task_id)
             if task is None or task["state"] not in ("open", "preparing", "waiting_admin", "waiting_creator", "ready"):
                 state["due"].pop(str(task_id), None)
+                state.setdefault("batch", {}).pop(str(task_id), None)
                 continue
             if task["kind"] not in PREPARED:
                 state["due"].pop(str(task_id), None)
+                state.setdefault("batch", {}).pop(str(task_id), None)
                 continue
             meta, files = self._prepare_meta(task, now)
             _, job_id = self._service._relay.submit(PREPARE_CHAT, PREPARE_CHAT, f"准备任务 {task_id}", kind="prm",
                                                     meta=meta, files=tuple(tuple(f) for f in files), fresh=True,
                                                     input_closed=True)
             state["due"].pop(str(task_id), None)
-            state["prep"] = {"id": int(job_id), "task": task_id, "at": now}
+            state.setdefault("batch", {}).pop(str(task_id), None)       # (the admin's answers settled: in this one)
+            # (``gen``: the admin's answers it was given; one coming while it runs makes its result outdated, 12-01)
+            state["prep"] = {"id": int(job_id), "task": task_id, "at": now,
+                             "gen": int((task["fields"] or {}).get("gen") or 0)}
             # (what it was told of her accounts: a new one known later prepares it again, ``_wake_accounts``; the newest
             # line it was given: a judgement of lines no newer prepares nothing again, ``spotted``)
             fields = {**(task["fields"] or {}), "known": self._known(meta["deal_accounts"],
@@ -1041,7 +1119,9 @@ class Tasks:
                 "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
                 "answered": answered, "same_address_ok": self._had_order(task["deal_id"]),
                 "draft_context": context, **({"brand": self._brand} if self._brand else {}),
-                **({"looked": looked} if isinstance(looked, dict) else {})}
+                **({"looked": looked} if isinstance(looked, dict) else {}),
+                # (every letter each picture's candidates were offered under: the worker keeps them, 2026-12-01)
+                **({"marks": fields["marks"]} if isinstance(fields.get("marks"), dict) and fields["marks"] else {})}
         creator = svc._creator_ids(task["deal_id"])
         if creator:
             meta["creator"] = creator
@@ -1257,7 +1337,7 @@ class Tasks:
                 upto = int((live.get("fields") or {}).get("upto") or 0)
                 fresh = any(int(x.get("n") or 0) > upto for x in batch if x.get("who") != "us")
                 if live["state"] != "executing" and fresh:
-                    self._load()["due"][str(live["id"])] = now + SETTLE_SEC
+                    self._set_due(self._load(), live["id"], now + SETTLE_SEC)
                     current = self._service.store.task(live["id"]) or live     # (its draft held meanwhile: 2026-12-01)
                     base = current.get("fields") or {}
                     marked = self._again_fields(current, base, "boss" if all(x.get("who") == "boss" for x in batch
@@ -1348,7 +1428,7 @@ class Tasks:
             self._drop_files(job["id"])
             self._prep_failed(task["id"], "Windows 交回的结果读不懂", now)
             return
-        self._prepared(task, answer, job, now)
+        self._prepared(task, answer, job, now, gen=mine.get("gen"))
 
     def _drop_files(self, job_id) -> None:
         try:
@@ -1380,42 +1460,30 @@ class Tasks:
 
     # ── a preparation's answer ────────────────────────────────────────────
 
-    def _prepared(self, task: dict, answer: dict, job: dict, now: float) -> None:
+    def _prepared(self, task: dict, answer: dict, job: dict, now: float, gen=None) -> None:
         store = self._service.store
         account = answer.get("account") if isinstance(answer.get("account"), dict) else {}
         items = [i for i in answer.get("items") or [] if isinstance(i, dict)][:ITEMS_KEPT]
         gaps = [g for g in answer.get("gaps") or [] if g in GAP_WORDS]
         sold = answer.get("sold") if isinstance(answer.get("sold"), dict) else {}
+        couriers = answer.get("couriers")
         with self._lock:                               # (an answer of the admin's writes ``fields`` too: one at a time)
             task = store.task(task["id"]) or task
             fields = dict(task["fields"] or {})
-            fields.update(extracted=dict(answer.get("fields") or {}) if isinstance(answer.get("fields"), dict) else {},
-                          notes=[str(n)[:120] for n in answer.get("notes") or []][:20],
-                          unresolved=[u for u in answer.get("unresolved") or [] if isinstance(u, dict)][:UNRESOLVED_KEPT],
-                          candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
-                          account_why=str(answer.get("account_why") or "")[:80],
-                          # (where the look-up for her account stopped, and whether it stopped at a wall: ``_forget_given``)
-                          account_how=str(answer.get("account_how") or "")[:10],
-                          find_stopped=answer.get("find_stopped") is True,
-                          searched=[str(s)[:40] for s in answer.get("searched") or []][:12],
-                          lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
-                          ask_her=str(answer.get("ask_her") or "")[:120],
-                          # (2026-12-01: why the preparation is not certain, the 要注意 of its draft: lines of theirs
-                          # that had to go, ``kept_lines``; "" when none)
-                          caution=" ".join(str(answer.get("caution") or "").split())[:120],
-                          titles={str(k): str(v)[:30] for k, v in (answer.get("titles") or {}).items()} if isinstance(
-                              answer.get("titles"), dict) else {},
-                          # (how many colours the shop sells of each style: a notice says 「寄了 4/13 色」)
-                          sold={str(k)[:20]: v for k, v in list(sold.items())[:20]
-                                if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 200})
-            if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
-                # (the names looked up and what they found: the next preparations of this task do not ask 聚水潭 the same
-                # again, ``_prepare_meta``; a look-up that stopped at a wall or a login is no finding)
-                fields["looked"] = {"names": fields["searched"], "candidates": fields["candidates"],
-                                    "why": fields["account_why"]}
-            store.update_task(task["id"], now, fields=fields, account=account, items=items,
-                              gaps=[{"name": g, "who": "admin" if g in ADMIN_GAPS else "her", "asked_at": None}
-                                    for g in gaps])
+            outdated = gen is not None and int(fields.get("gen") or 0) != int(gen)
+            if not outdated:
+                self._took(fields, answer, account, items, gaps, sold, couriers)
+                store.update_task(task["id"], now, fields=fields, account=account, items=items,
+                                  gaps=[{"name": g, "who": "admin" if g in ADMIN_GAPS else "her", "asked_at": None}
+                                        for g in gaps])
+        if outdated:
+            # (2026-12-01: the admin answered again while it ran: its result is of the answers before, never a draft of
+            # them; the preparation his answer set due follows with all of them)
+            self._drop_files(job["id"])
+            logger.info("PRM: 「做事」: task %d: the admin answered while job #%s prepared it; its result dropped, the "
+                        "next one has every answer", task["id"], job.get("id"))
+            return
+        self._confirm_picks(task, items, now)
         task = store.task(task["id"])
         party = store.party(task["party_id"]) or {}
         if account.get("source") == "admin" and account.get("account"):
@@ -1431,6 +1499,89 @@ class Tasks:
             return
         # (the 对图单 of its question about her pictures, 2026-11-28: kept for that notice; any other file goes)
         self._gaps(task, party, gaps, now, sheets=self._job_sheets(job, answer.get(SHEETS_KEY)))
+
+    def _took(self, fields: dict, answer: dict, account: dict, items: list, gaps: list, sold: dict, couriers) -> None:
+        """What a preparation's answer leaves on its task's ``fields`` (in place; under ``_lock``): the fields, notes, the
+        pictures it could not tell (their candidates' letters kept, ``_marked``), the look-up, the couriers this PC may
+        use (``couriers``, 2026-12-01: 「任务 T 顺丰」 is checked against them)."""
+        fields.update(extracted=dict(answer.get("fields") or {}) if isinstance(answer.get("fields"), dict) else {},
+                      notes=[str(n)[:120] for n in answer.get("notes") or []][:20],
+                      unresolved=self._marked(fields, [u for u in answer.get("unresolved") or []
+                                                       if isinstance(u, dict)][:UNRESOLVED_KEPT]),
+                      candidates=[c for c in answer.get("candidates") or [] if isinstance(c, dict)][:5],
+                      account_why=str(answer.get("account_why") or "")[:80],
+                      # (where the look-up for her account stopped, and whether it stopped at a wall: ``_forget_given``)
+                      account_how=str(answer.get("account_how") or "")[:10],
+                      find_stopped=answer.get("find_stopped") is True,
+                      searched=[str(s)[:40] for s in answer.get("searched") or []][:12],
+                      lost=int(answer.get("lost") or 0), offline=str(answer.get("offline") or "")[:60],
+                      ask_her=str(answer.get("ask_her") or "")[:120],
+                      # (2026-12-01: why the preparation is not certain, the 要注意 of its draft: lines of theirs that
+                      # had to go, ``kept_lines``; "" when none)
+                      caution=" ".join(str(answer.get("caution") or "").split())[:120],
+                      titles={str(k): str(v)[:30] for k, v in (answer.get("titles") or {}).items()} if isinstance(
+                          answer.get("titles"), dict) else {},
+                      # (how many colours the shop sells of each style: a notice says 「寄了 4/13 色」)
+                      sold={str(k)[:20]: v for k, v in list(sold.items())[:20]
+                            if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 200})
+        if isinstance(couriers, list):                 # (an older worker says nothing of them: not known, as before)
+            fields["couriers"] = [str(c).upper() for c in couriers if isinstance(c, str) and c.strip()][:10]
+        if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
+            # (the names looked up and what they found: the next preparations of this task do not ask 聚水潭 the same
+            # again, ``_prepare_meta``; a look-up that stopped at a wall or a login is no finding)
+            fields["looked"] = {"names": fields["searched"], "candidates": fields["candidates"],
+                                "why": fields["account_why"]}
+
+    def _marked(self, fields: dict, unresolved: list) -> list:
+        """The pictures a preparation could not tell, their candidates' letters (the worker's ``top[].mark``) checked
+        against every letter each picture was offered before (``fields.marks``, ``{"N": {letter: style}}``: a letter
+        names one style for the task's life; ``fields.offered``: the letters of the newest question, by picture).  A
+        picture whose letters are not one each a-z, or name another style than before, has none (its notice line says
+        codes only); an older worker's: none, as before.  Returns ``unresolved``; ``fields`` written in place."""
+        table = {str(k): {str(m): str(s) for m, s in v.items()} for k, v in (fields.get("marks") or {}).items()
+                 if isinstance(v, dict)} if isinstance(fields.get("marks"), dict) else {}
+        offered, out = {}, []
+        for u in unresolved:
+            top = [t for t in u.get("top") or [] if isinstance(t, dict)]
+            letters = [t.get("mark") for t in top]
+            no = u.get("no")
+            key = str(no) if isinstance(no, int) and not isinstance(no, bool) and no > 0 else ""
+            if not top or not any(letters):
+                out.append(u)
+                continue
+            merged = dict(table.get(key) or {})
+            ok = (bool(key) and len(set(letters)) == len(letters)
+                  and all(isinstance(m, str) and len(m) == 1 and m in MARK_LETTERS for m in letters)
+                  and all(_STYLE_OK.match(str(t.get("style") or "")) for t in top))
+            for letter, t in zip(letters, top) if ok else ():
+                style = str(t["style"])
+                if merged.get(letter, style) != style or any(s == style and m != letter for m, s in merged.items()):
+                    ok = False
+                    break
+                merged[letter] = style
+            if not ok:
+                logger.warning("PRM: 「做事」: the letters of a picture's candidates did not fit (picture %s): codes only",
+                               key or "?")
+                out.append({**u, "top": [{k: v for k, v in t.items() if k != "mark"} for t in top]})
+                continue
+            table[key] = merged
+            offered[key] = letters
+            out.append(u)
+        _keep(fields, "marks", table)
+        _keep(fields, "offered", offered)
+        return out
+
+    def _confirm_picks(self, task: dict, items: list, now: float) -> None:
+        """A candidate the admin picked whose colour is certain (she named it, 齐色: the worker's ``picked_codes``) is his
+        own hat: confirmed for the deal's photo gate as a code he gave (``confirm_photo`` with no draft), so a new
+        preview of the order lets it go as this one did; only a code of a style he picked (``answered.styles``)."""
+        picked = {str(v).upper() for v in (((task.get("fields") or {}).get("answered") or {}).get("styles") or {}).values()
+                  if isinstance(v, str)}
+        for item in items:
+            code = str(item.get("code") or "").upper()
+            if (item.get("how") == PICK_HOW and not item.get("held") and re.fullmatch(_HAT, code)
+                    and any(code.startswith(style) for style in picked)):
+                self._service.store.confirm_photo(task["deal_id"], code, None, now)
 
     def _link(self, task: dict, party: dict, account: dict, now: float) -> None:
         """An account the admin picked (or gave, checked in 聚水潭) is hers: a creator link (SOURCE), so the next task
@@ -1635,16 +1786,44 @@ class Tasks:
         at = self._recent_order(task["deal_id"], EXTRA_DAYS, now)
         return f"注意：她 {hm(at)[:5]} 已经寄过一单，这是加寄" if at else ""
 
-    def _ready_lines(self, task: dict, now: float, qty: Optional[dict] = None) -> tuple:
+    def _ready_lines(self, task: dict, now: float, qty: Optional[dict] = None, action: Optional[dict] = None) -> tuple:
         """A ready notice's lines from the task (``meta.task.lines``; wechat_review adds the held hats, the reply, where
-        it goes and the commands): the hats (``_hats_compact``), the colour line (``_colour_point``), how her account was
-        found (``_account_line``), 「这是加寄」 (``_extra_point``); and what the notice checks the order against
-        (2026-12-01, ``meta.task``): ``hats`` the codes its hat lines name, ``hat_lines`` how many of the lines are the
-        hats', ``left`` the hats not listed."""
+        it goes and the commands): the hats (``_hats_compact``), the colour line (``_colour_point``), the courier line
+        (``_courier_point``, 2026-12-01), how her account was found (``_account_line``), 「这是加寄」 (``_extra_point``);
+        and what the notice checks the order against (2026-12-01, ``meta.task``): ``hats`` the codes its hat lines name,
+        ``hat_lines`` how many of the lines are the hats', ``left`` the hats not listed."""
         hats, codes, left = self._hats_compact(task, qty)
-        lines = [*hats, *(x for x in (self._colour_point(task), self._account_line(task), self._extra_point(task, now))
-                          if x)]
+        lines = [*hats, *(x for x in (self._colour_point(task), self._courier_point(task, action),
+                                      self._account_line(task), self._extra_point(task, now)) if x)]
         return lines, {"hats": codes, "hat_lines": len(hats), "left": left}
+
+    def _courier_point(self, task: dict, action: Optional[dict]) -> str:
+        """One short line about the courier, the head saying which one the order has (2026-12-01): the admin's
+        (「任务 T 顺丰」) this PC cannot use (COURIER_NOT_HERE); hers that it cannot (HER_COURIER); her side asked to hurry
+        (加急 / 急 / 尽快, not 「不急」) and named no courier: how to make it 顺丰 (URGENT; URGENT_NO_SF when this PC has
+        none), the courier staying the default: the bot never upgrades it by itself.  "" otherwise."""
+        got = str((action or {}).get("logistics") or "").upper()
+        if not got:
+            return ""
+        fields = task.get("fields") or {}
+        known = [str(c).upper() for c in fields.get("couriers") or [] if isinstance(c, str)]
+        have = "、".join(dict.fromkeys(_courier(c) for c in known)) or _courier(got)
+        want = str((fields.get("answered") or {}).get("courier") or "").upper()
+        if want:
+            return "" if want == got else COURIER_NOT_HERE.format(want=_courier(want), have=have, got=_courier(got))
+        said = str(((fields.get("extracted") or {}).get("courier")) or "")
+        hers = next((code for name, code in COURIER_CODES.items() if name.casefold() in said.casefold()), "")
+        if hers:
+            return "" if hers == got else HER_COURIER.format(want=_courier(hers), have=have, got=_courier(got))
+        if got == "SF":
+            return ""
+        theirs = [_NOTE_TAIL.sub("", str(x.get("text") or "")) for x in task.get("lines") or []
+                  if x.get("who") in ("her", "her_side") and float(x.get("at") or 0) >= float(task["window_from"])]
+        if any(name.casefold() in t.casefold() for t in theirs for name in COURIER_CODES):
+            return ""                                  # (she named one: the worker's reading of it stands)
+        if not any(_URGENT.search(_NOT_URGENT.sub("", t)) for t in theirs):
+            return ""
+        return URGENT_NO_SF.format(have=have) if known and "SF" not in known else URGENT.format(task=task["id"])
 
     def _held_line(self, task: dict) -> str:
         """The hats a ready order holds for a look, as a notice with no numbered hats names them (the trial one, the
@@ -1695,7 +1874,7 @@ class Tasks:
             return
         # (the compact notice, 2026-11-28: the head and the task's lines, the rest in the console)
         head = self._ready_head(task, self._name(task, party), action)
-        lines, check = self._ready_lines(task, now, order_codes(block))
+        lines, check = self._ready_lines(task, now, order_codes(block), action)
         if self.shadow:
             self._drop_files(job["id"])
             verdict = "预览通过" if ready else "预览扣着要对图的帽子"
@@ -1737,15 +1916,11 @@ class Tasks:
         _, sheets, extra = draft_context.take_operator_files(svc._relay.store.operator_files(job["id"]),
                                                              parsed.operator_files, [])
         draft_context.delete_files(extra)
-        replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
-                                                                                decided_at=now)
         # (``colours``: the colour of each held hat, for the line of the held hats the notification numbers)
         colours = {str(i["code"]): " ".join(str(i.get("colour_name") or "").split())[:10] for i in task["items"]
                    if isinstance(i, dict) and i.get("code") and i.get("held") and str(i.get("colour_name") or "").strip()}
         packet_meta = {PACKET_KEY: {"id": task["id"], "head": head, "lines": lines, **check,
-                                    **({"colours": colours} if colours else {}),
-                                    **({"replaced": old["id"]} if replaced and not (old.get("meta") or {}).get(ASK_KEY)
-                                       else {})}, **self._group_meta(task)}
+                                    **({"colours": colours} if colours else {})}, **self._group_meta(task)}
         if sheets:
             packet_meta[draft_context.OPERATOR_FILES] = sheets
         if parsed.gated:
@@ -1757,13 +1932,45 @@ class Tasks:
             if parsed.photo_held and parsed.photo_hats is not None:
                 packet_meta[draft_context.PHOTO_HATS] = list(parsed.photo_hats)
         packet_meta.update(self._given_meta(draft))    # (the admin's hats' pictures: a new preview shows them again)
+        attention = not ready or bool((task["fields"] or {}).get("caution"))
+        reason = (task["fields"] or {}).get("caution") or ("" if ready else HELD_REASON)
+        chat = task["chat_id"] or party["wxid"]
+        if (old is not None and old["status"] == PENDING and not (old.get("meta") or {}).get(ASK_KEY)
+                and old.get("tool") == "jst.sample_order" and str(old.get("chat_id") or "") == str(chat)):
+            # (2026-12-01, r2: the order the admin was told keeps its number: the same draft, the new order, a new
+            # preview; 微信里审批草稿 tells it again on that number, 「第 N 次通知」, and refuses the older notice)
+            previews = self._refill(task, old, parsed, action, block, packet_meta, attention, reason, mark)
+            if previews:
+                store.update_task(task["id"], now, state="ready", packet_id=old["id"], notice_at=now, attempts=0)
+                store.add_event(task["deal_id"], task["party_id"], "task_ready",
+                                {"task": task["id"], "packet": old["id"], "verdict": block.get("verdict"), "again": True},
+                                actor="system", now=now)
+                logger.info("PRM: 「做事」: task %d prepared again: packet %d keeps its number (%s)", task["id"],
+                            old["id"], block.get("verdict"))
+                if not svc.wechat_review.ready:
+                    self._tell(f"task:{task['id']}:ready:{old['id']}:{previews}",
+                               _lines(f"#{old['id']} 重新准备过了：{head}",
+                                      [*lines, self._held_line(task), reply_line(parsed.reply_draft),
+                                       self._group_line(task)], [CONSOLE_READY.format(n=old["id"])]))
+                return
+            fresh = store.packet(old["id"])            # (decided meanwhile: as an order decided before this, or anew)
+            if fresh is not None and fresh["status"] in (APPROVED, EXECUTING, SENDING, SENT):
+                draft_context.delete_files([f.get("path") for f in sheets if isinstance(f, dict)])
+                store.update_task(task["id"], now, state="executing" if fresh["status"] != SENT else "ready")
+                self._tell(f"task:{task['id']}:gone:{fresh['id']}", AGAIN_GONE.format(
+                    task=task["id"], n=fresh["id"], note=self._change_note({**task, "packet_id": fresh["id"]})))
+                return
+            old = fresh
+        # (a new draft: none waited, the one that waited was her question, or it went elsewhere: superseded as before)
+        replaced = old is not None and old["status"] == PENDING and store.move(old["id"], (PENDING,), SUPERSEDED,
+                                                                                decided_at=now)
+        if replaced and not (old.get("meta") or {}).get(ASK_KEY):
+            packet_meta[PACKET_KEY]["replaced"] = old["id"]
         packet_id = store.add_packet(
-            deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=task["chat_id"] or party["wxid"],
+            deal_id=task["deal_id"], party_id=task["party_id"], job_id=None, chat_id=chat,
             kind="other", text=parsed.reply_draft, attachments=[], intent=parsed.intent, slots={}, stage_proposal="",
-            needs_attention=not ready or bool((task["fields"] or {}).get("caution")),
-            reason=(task["fields"] or {}).get("caution") or ("" if ready else HELD_REASON),
-            status=PENDING, route="review", meta=packet_meta, tool="jst.sample_order",
-            platform={"action": action, "preview": block}, now=now)
+            needs_attention=attention, reason=reason, status=PENDING, route="review", meta=packet_meta,
+            tool="jst.sample_order", platform={"action": action, "preview": block}, now=now)
         store.update_task(task["id"], now, state="ready", packet_id=packet_id, notice_at=now, attempts=0)
         store.add_event(task["deal_id"], task["party_id"], "task_ready", {"task": task["id"], "packet": packet_id,
                                                                           "verdict": block.get("verdict")},
@@ -1773,6 +1980,37 @@ class Tasks:
             self._tell(f"task:{task['id']}:ready:{packet_id}",
                        _lines(f"#{packet_id} {head}", [*lines, self._held_line(task), reply_line(parsed.reply_draft),
                                                        self._group_line(task)], [CONSOLE_READY.format(n=packet_id)]))
+
+    # (the packet's meta a preparation writes: a refilled draft gets these anew, keeps any other key of its own)
+    REFILLED = (PACKET_KEY, "operator_files", "draft_context", "photo_held", "photo_confirmed", "photo_hats",
+                "photo_given", "channel", "group_name", "group_manual")
+
+    def _refill(self, task: dict, old: dict, parsed, action: dict, block: dict, packet_meta: dict, attention: bool,
+                reason: str, mark: dict) -> int:
+        """The waiting order ``old`` takes the new preparation's order in place (2026-12-01, r2: 「上一条 #N 作废了」 plus
+        a new number for every change was hard to follow): in ONE step while it still waits, its words, its action and
+        preview (``previews`` one more: what 微信里审批草稿 shows is new, ``_shown``, so the draft is told again on its
+        number, 「第 N 次通知」, and every answer to an older notice of it is stale), its sheets and photo marks
+        (REFILLED; any other key of its meta kept), its 要注意; a new preview of the old order still on its way is
+        forgotten (``preview_key``: its answer never lands on this one).  ``meta.task.redo``: which preview it is and why
+        (the AGAIN mark's ``why``: the fresh notice says 「重新准备过了（…）」).  Its old sheets are deleted.  Returns the
+        new ``previews`` (0: it did not wait any more, nothing changed)."""
+        from . import draft_context
+        data = {k: v for k, v in (old.get("platform") or {}).items()
+                if k not in ("action", "preview", "previewing", "preview_key")}
+        previews = int(data.get("previews") or 0) + 1
+        why = AGAIN_WHY.get(str((mark or {}).get("why") or ""), "")
+        meta = {k: v for k, v in (old.get("meta") or {}).items() if k not in self.REFILLED}
+        meta.update(packet_meta)
+        meta[PACKET_KEY] = {**packet_meta[PACKET_KEY], "redo": {"n": previews, **({"why": why} if why else {})}}
+        if not self._service.store.refill_packet(
+                old["id"], (PENDING,), text=parsed.reply_draft, intent=parsed.intent,
+                platform={**data, "action": action, "preview": block, "previews": previews}, meta=meta,
+                needs_attention=attention, reason=reason):
+            return 0
+        kept = {f.get("path") for f in packet_meta.get(draft_context.OPERATOR_FILES) or [] if isinstance(f, dict)}
+        draft_context.delete_files([f["path"] for f in draft_context.files_of(old) if f["path"] not in kept])
+        return previews
 
     @staticmethod
     def _given_meta(draft: dict) -> dict:
@@ -1936,20 +2174,36 @@ class Tasks:
         if gap == "pictures":
             unresolved = fields.get("unresolved") or []
             points = self._hat_lines(task)             # (the hats it is sure of: code, colour, how; 2026-11-27)
+            marked = []                                # (pictures whose candidates have letters: (no, first letter))
             for u in unresolved:
-                top = u.get("top") or []
+                top = [t for t in u.get("top") or [] if isinstance(t, dict)][:3]
                 why = " ".join(str(u.get("why") or "").split())[:60]
-                if top:                                # (2026-12-01: why too, when there is one: 没来得及比, the price)
+                letters = [str(t.get("mark") or "") for t in top]
+                if top and all(letters):               # (2026-12-01, r2: 「a 像 …，b 也像 …」, answered 「任务 T 3 a」)
+                    marked.append((u.get("no"), letters[0]))
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，" + (f"{why}，" if why else "")
-                                  + "像 " + "，也像 ".join(f"{t.get('style')}「{t.get('name')}」" for t in top[:3]))
+                                  + "，".join(f"{m} {'像' if k == 0 else '也像'} {t.get('style')}「{t.get('name')}」"
+                                             for k, (m, t) in enumerate(zip(letters, top))))
+                elif top:                              # (2026-12-01: why too, when there is one: 没来得及比, the price)
+                    points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，" + (f"{why}，" if why else "")
+                                  + "像 " + "，也像 ".join(f"{t.get('style')}「{t.get('name')}」" for t in top))
                 else:                                  # (2026-11-28: one the index did not match, or left out: why)
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，" + (why or "图库里没有像的"))
             points.append(self._colour_point(task))
             j = next((u.get("no") for u in unresolved), 1)
             lost = any(u.get("lost") for u in unresolved)    # (2026-12-01: a picture not on this PC, by its number)
+            picks = []
+            if len(marked) == 1:
+                (k, m), = marked
+                picks = [f"回「任务 {n} {k} {m}」：第 {k} 张图就是 {m} 那款（引用这条只回「{m}」也行）"]
+            elif marked:
+                said = " ".join(f"{k} {m}" for k, m in marked[:2])
+                picks = [f"回「任务 {n} {said}」：第 {marked[0][0]} 张图是 {marked[0][1]}、第 {marked[1][0]} 张图是 "
+                         f"{marked[1][1]}（引用这条回「{said}」也行）"]
             return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
                           "别的都准备好了", points,
-                          [f"回「任务 {n} {j} 编码」：第 {j} 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）",
+                          [*picks,
+                           f"回「任务 {n} {j} 编码」：第 {j} 张图寄这个编码（几个颜色写几个编码，空格隔开；一张图发一条）",
                            f"回「任务 {n} 加 编码」：再加一顶（不跟图）",
                            f"回「任务 {n} 去掉 {j}」：这张图的都不寄",
                            *([f"回「任务 {n} 好了」：没到电脑上的那几张你在电脑微信里点开过了，我再认一次"] if lost else []),
@@ -2040,6 +2294,7 @@ class Tasks:
                         "task_end", {"task": task["id"], "state": state}, actor="system", now=now)
         with self._lock:
             self._load()["due"].pop(str(task["id"]), None)
+            self._load().setdefault("batch", {}).pop(str(task["id"]), None)
             self._save()
         logger.info("PRM: 「做事」: task %d %s", task["id"], state)
 
@@ -2134,13 +2389,15 @@ class Tasks:
 
     def quoted(self, msg: dict) -> Optional[str]:
         """An answer quoting a 「任务 T」 notice (or, ``shadow``, the trial one): its reply, or None when the quote is no
-        such notice.  ``shadow``: 「执行」 on it answers TRIAL_EXECUTE."""
+        such notice.  ``shadow``: 「执行」 on it answers TRIAL_EXECUTE.  2026-12-01: quoting the ready order's own draft
+        notice (「#N 草稿 · …」 of an order a task prepared), a courier alone (「顺丰」) is that task's answer
+        (``_draft_quoted``); any other word there stays the draft's."""
         if not self.on:
             return None
         quote = _QUOTE_PREFIX.sub("", str((msg or {}).get("quoted_content") or "")).strip()
         m = _QUOTED_HEAD.match(quote)
         if not m:
-            return None
+            return self._draft_quoted(msg, quote)
         content = str((msg or {}).get("content") or "")
         bare = parse_bare(content)
         whole = parse_answer(content) if bare is None else None
@@ -2151,7 +2408,24 @@ class Tasks:
         old = self._too_old(msg, task_id)
         if old:
             return old
-        return self._run(lambda: self._answer(task_id, verb, args))
+        return self._run(lambda: self._answer(task_id, verb, args, quote=quote if bare is not None else ""))
+
+    def _draft_quoted(self, msg: dict, quote: str) -> Optional[str]:
+        """A courier alone (「顺丰」 / 「中通」 …) quoting the draft notice of an order a task prepared: that task's
+        「任务 T 顺丰」; None for anything else (the draft's own answers, wechat_review)."""
+        d = _DRAFT_HEAD.match(quote)
+        bare = parse_bare(str((msg or {}).get("content") or "")) if d else None
+        if bare is None or bare[0] != "courier":
+            return None
+        packet = self._service.store.packet(int(d.group(1)))
+        mine = ((packet or {}).get("meta") or {}).get(PACKET_KEY)
+        if not isinstance(mine, dict) or mine.get("ask") or not isinstance(mine.get("id"), int):
+            return None
+        task_id = int(mine["id"])
+        old = self._too_old(msg, task_id)
+        if old:
+            return old
+        return self._run(lambda: self._answer(task_id, "courier", bare[1]))
 
     def _too_old(self, msg: Optional[dict], task_id: int) -> str:
         """An answer WeChat handed over long after it was written (a re-login, a restart: ``admin_commands.message_age``,
@@ -2206,7 +2480,7 @@ class Tasks:
         if packet is not None and packet["status"] == PENDING:
             self._service.decide(packet["id"], "drop")
 
-    def _answer(self, task_id: int, verb: str, args: tuple) -> str:
+    def _answer(self, task_id: int, verb: str, args: tuple, quote: str = "") -> str:
         store, now = self._service.store, self._clock()
         task = store.task(task_id)
         if task is None:
@@ -2239,7 +2513,7 @@ class Tasks:
                 return closed
             fields = dict(task["fields"] or {})
             answered = dict(fields.get("answered") or {})
-            reply = ""
+            reply, again = "", True
             if verb == "word":                         # 「好了」
                 self._recollect(task, now)
                 reply = f"好的，任务 {task_id} 我再认一次图"
@@ -2252,7 +2526,7 @@ class Tasks:
                 answered.pop("account", None)
                 c = cands[n - 1]
                 reply = (f"好的，任务 {task_id} 用第 {n} 位（{ACCOUNT_LABELS.get(c.get('platform'), '')}号 "
-                         f"{tail(c.get('account') or c.get('uid'))}），记到她的合作单上，再准备一次")
+                         f"{tail(c.get('account') or c.get('uid'))}），记到她的合作单上")
                 if c.get("account"):
                     self._link(task, party, {**c, "source": "admin"}, now)
             elif verb == "given":
@@ -2260,33 +2534,163 @@ class Tasks:
                 kind = "uid" if label.lower() == "uid" else "xhs" if label == "小红书" else "douyin"
                 answered["account"] = {"kind": kind, "no": number}
                 answered.pop("candidate", None)
-                reply = f"好的，任务 {task_id} 用{label} {tail(number)}：我在聚水潭核一下再预览"
+                reply = f"好的，任务 {task_id} 用{label} {tail(number)}（我在聚水潭核一下）"
             elif verb == "drop":
                 j = int(args[0])
                 answered["drop"] = sorted(set(answered.get("drop") or []) | {j})
                 _keep(answered, "codes", {k: v for k, v in (answered.get("codes") or {}).items() if str(k) != str(j)})
-                reply = f"好的，任务 {task_id} 第 {j} 顶不寄了，再准备一次"
+                _keep(answered, "styles", {k: v for k, v in (answered.get("styles") or {}).items() if str(k) != str(j)})
+                reply = f"好的，任务 {task_id} 第 {j} 顶不寄了"
+            elif verb == "mark":
+                picked = self._marks_of(task, fields, args, quote)
+                if isinstance(picked, str):
+                    return picked                      # (a letter that names nothing: nothing changed)
+                reply = self._picked(task, answered, picked)
+            elif verb == "courier":
+                said = self._courier_answer(task, fields, answered, args[0])
+                if isinstance(said, str):
+                    return said                        # (a courier this PC does not have: nothing changed)
+                reply, again = said
             elif verb in HAT_VERBS:
                 reply = self._hats_answered(task, answered, verb, args, now)
-            # (its order waiting: not run until this preparation's result is in, 2026-12-01)
-            fields = self._again_fields(task, fields, "hats" if verb in HAT_VERBS or verb == "drop" else "pictures"
-                                        if verb == "word" else "account", now, admin=True)
             fields["answered"] = answered
+            if not again:                              # (kept for the next preparation; nothing to prepare now)
+                store.update_task(task_id, now, fields=fields)
+                return reply
+            # (its order waiting: not run until this preparation's result is in, 2026-12-01)
+            fields = self._again_fields(task, fields, "hats" if verb in (*HAT_VERBS, "drop", "mark") else "pictures"
+                                        if verb == "word" else "courier" if verb == "courier" else "account", now,
+                                        admin=True)
+            # (``gen``: a preparation of the answers before this one is outdated, its result never a draft, 12-01)
+            fields["gen"] = int(fields.get("gen") or 0) + 1
             fields.pop("told", None)                   # (the admin answered: what the next preparation finds is told,
             #                                            the same words as before too: never 「我核一下」 and then silence)
             store.update_task(task_id, now, fields=fields, state="open")
-            self._load()["due"][str(task_id)] = now
+            reply += self._settle(task_id, now, at_once=verb == "word")
             self._save()
         store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task_id, "admin": verb},
                         actor="admin", now=now)
         return reply
 
+    def _settle(self, task_id: int, now: float, at_once: bool = False) -> str:
+        """The admin answered (2026-12-01, r2: four answers in a minute were four preparations and two drafts): the
+        task is prepared ANSWER_SETTLE_SEC after his LAST answer, every answer in it (「好了」: at once); a preparation of
+        it already queued or running is cancelled (``_cancel_prep``: its result would be of the answers before).  What
+        the reply adds: the first answer of a batch says it once (AGAIN_SOON), the others nothing.  Under ``_lock``."""
+        state = self._load()
+        key = str(int(task_id))
+        self._cancel_prep(state, task_id, now)
+        batch = state.setdefault("batch", {})
+        said = batch.get(key)
+        if at_once or said == "now":
+            state["due"][key] = now
+            batch[key] = "now"
+            return ""
+        state["due"][key] = now + ANSWER_SETTLE_SEC
+        batch[key] = "soon"
+        return "" if said else AGAIN_SOON.format(sec=ANSWER_SETTLE_SEC)
+
+    def _cancel_prep(self, state: dict, task_id: int, now: float) -> None:
+        """The task's preparation that is queued or running, cancelled (2026-12-01): a queued one at once, a running one
+        asked to stop (the worker stops at its next heartbeat); its answer, if one still comes, is no one's
+        (``_on_prepare``: ``prep`` is not it) and its sheets go.  Under ``_lock``."""
+        prep = state.get("prep")
+        if not prep or int(prep.get("task") or 0) != int(task_id):
+            return
+        state["prep"] = None
+        try:
+            what = self._service._relay.store.cancel(int(prep["id"]), now)
+        except Exception:
+            logger.exception("PRM: 「做事」: job #%s could not be cancelled", prep.get("id"))
+            what = ""
+        if what == "cancelled":                        # (cancelled while queued: no answer will come, ``_forget``)
+            try:
+                self._service._relay.store.replace_meta(int(prep["id"]), {"op": PREPARE_OP,
+                                                                          "summary": {"cancelled": True}})
+            except Exception:
+                logger.exception("PRM: 「做事」: what job #%s held could not be cut", prep.get("id"))
+        self._drop_files(prep["id"])
+        logger.info("PRM: 「做事」: task %d: the admin answered again; job #%s cancelled (%s), prepared again with every "
+                    "answer", task_id, prep.get("id"), what or "?")
+
+    def _marks_of(self, task: dict, fields: dict, pairs: tuple, quote: str):
+        """The candidates an answer's letters name (「任务 T 3 a」, 「1 b 3 a」, 「a」 quoting a question about one
+        picture): ``[(picture, letter, style)]``, or the one line that refuses it (nothing changed).  A letter means what
+        it meant in the notice it answers: every letter a picture was offered keeps its style for the task's life
+        (``fields.marks``, ``_marked``), so an older notice's letter never picks another style; one never offered is
+        refused with the newest question's letters.  「a」 alone: the picture of the notice it quotes (its lines with
+        letters), else of the newest question, when there is exactly one."""
+        n = task["id"]
+        table = fields.get("marks") if isinstance(fields.get("marks"), dict) else {}
+        offered = fields.get("offered") if isinstance(fields.get("offered"), dict) else {}
+        if not table:
+            return NO_MARKS.format(task=n)
+        out, seen = [], set()
+        for no, letter in pairs:
+            if not no:
+                asked = sorted({int(x) for x in _ASKED_LINE.findall(quote or "")}) or sorted(
+                    int(k) for k in offered if str(k).isdigit())
+                if len(asked) != 1:
+                    return (WHICH_PICTURE.format(task=n, count=len(asked), example=f"{asked[0]} {letter}") if asked
+                            else NOTHING_ASKED.format(task=n))
+                no = str(asked[0])
+            if no in seen:
+                return TWICE_MARK.format(task=n, no=no)
+            seen.add(no)
+            options = table.get(str(no)) if isinstance(table.get(str(no)), dict) else {}
+            if not options:
+                return NO_CHOICE.format(task=n, no=no)
+            if letter not in options:
+                letters = [m for m in offered.get(str(no)) or sorted(options) if m in options]
+                return BAD_MARK.format(task=n, no=no, mark=letter, marks="、".join(letters))
+            out.append((int(no), letter, str(options[letter])))
+        return out
+
+    @staticmethod
+    def _picked(task: dict, answered: dict, picked: list) -> str:
+        """The candidates the admin picked: picture N's hat is that style (``answered.styles``; the next preparation
+        gives it its colour by the rules), the last answer winning over a code given or a 「去掉」 of that picture.
+        Under ``_lock``; the reply."""
+        styles = {str(k): v for k, v in (answered.get("styles") or {}).items() if str(k).isdigit()}
+        codes = {str(k): v for k, v in (answered.get("codes") or {}).items()}
+        drop = list(answered.get("drop") or [])
+        for no, _, style in picked:
+            styles[str(no)] = style
+            codes.pop(str(no), None)
+            drop = [x for x in drop if x != no]
+        _keep(answered, "styles", styles)
+        _keep(answered, "codes", codes)
+        _keep(answered, "drop", drop)
+        return f"好的，任务 {task['id']} " + "，".join(f"第 {no} 张图是 {letter}：{style}" for no, letter, style in picked)
+
+    def _courier_answer(self, task: dict, fields: dict, answered: dict, code: str):
+        """「任务 T 顺丰」 (2026-12-01): the task's courier from now on (``answered.courier``: it wins over her words and
+        stays), checked against the couriers this PC may use when its worker said them (``fields.couriers``:
+        COURIER_MISSING, nothing changed).  ``(reply, prepare again)``: again when an order waits or is being prepared;
+        the courier it has already, or no order yet (a question waits): kept, nothing prepared."""
+        n, name = task["id"], _courier(code)
+        known = [str(c).upper() for c in fields.get("couriers") or [] if isinstance(c, str)]
+        if not code or (known and code not in known):
+            return COURIER_MISSING.format(task=n, have="、".join(dict.fromkeys(_courier(c) for c in known)),
+                                          want=name, code=code or "?")
+        answered["courier"] = code
+        packet = self._service.store.packet(int(task["packet_id"])) if task.get("packet_id") else None
+        waiting = (packet is not None and packet["status"] == PENDING and not (packet.get("meta") or {}).get(ASK_KEY))
+        current = str((((packet or {}).get("platform") or {}).get("action") or {}).get("logistics") or "").upper() \
+            if waiting else ""
+        if current == code:
+            return f"好的，任务 {n} 就用{name}（现在这一单已经是{name}）", False
+        if not waiting and task["state"] not in ("open", "preparing", "ready"):
+            return f"好的，任务 {n} 建单时用{name}", False
+        return f"好的，任务 {n} 改发{name}", True
+
     def _hats_answered(self, task: dict, answered: dict, verb: str, args: tuple, now: float) -> str:
         """The admin's hats (2026-11-27), kept in ``answered`` for every next preparation, the last answer winning:
         ``code`` (「任务 T N 编码 …」: picture N's hats are exactly these codes, ``codes[N]``; the picture no longer
-        dropped), ``add`` (「任务 T 加 编码 …」: hats tied to no picture, ``added``), ``remove`` (「任务 T 去掉 编码」:
-        never this hat, ``removed``; given or added before, it goes there too).  A code given or added is confirmed for the
-        deal's photo gate (a person named it, as ever); none of them is held by the worker.  Under ``_lock``; the reply."""
+        dropped, nor a candidate picked for it), ``add`` (「任务 T 加 编码 …」: hats tied to no picture, ``added``),
+        ``remove`` (「任务 T 去掉 编码」: never this hat, ``removed``; given or added before, it goes there too).  A code
+        given or added is confirmed for the deal's photo gate (a person named it, as ever); none of them is held by the
+        worker.  Under ``_lock``; the reply."""
         n = task["id"]
         codes = list(args[1:] if verb == "code" else args)
         given = {str(k): _codes_of(v) for k, v in (answered.get("codes") or {}).items() if str(k).isdigit()}
@@ -2297,7 +2701,7 @@ class Tasks:
             given = {k: [c for c in v if c not in codes] for k, v in given.items()}
             had = {str(i.get("code")) for i in task["items"] if isinstance(i, dict) and i.get("code")}
             reply = (f"好的，任务 {n} 不寄 {'、'.join(codes)} 了" + (
-                "（上次准备的单里本来就没有它）" if had and not set(codes) & had else "") + "，再准备一次")
+                "（上次准备的单里本来就没有它）" if had and not set(codes) & had else ""))
         else:
             removed = [c for c in removed if c not in codes]
             for code in codes:                         # (a person named it: the photo gate takes it)
@@ -2306,11 +2710,12 @@ class Tasks:
                 j = int(args[0])
                 given[str(j)] = codes
                 _keep(answered, "drop", [x for x in answered.get("drop") or [] if x != j])
-                reply = (f"好的，任务 {n} 第 {j} 顶用 {codes[0]}，再准备一次" if len(codes) == 1 else
-                         f"好的，任务 {n} 第 {j} 张图寄这 {len(codes)} 顶：{'、'.join(codes)}，再准备一次")
+                _keep(answered, "styles", {k: v for k, v in (answered.get("styles") or {}).items() if str(k) != str(j)})
+                reply = (f"好的，任务 {n} 第 {j} 顶用 {codes[0]}" if len(codes) == 1 else
+                         f"好的，任务 {n} 第 {j} 张图寄这 {len(codes)} 顶：{'、'.join(codes)}")
             else:
                 added = list(dict.fromkeys([*added, *codes]))[-ANSWERED_MAX:]
-                reply = f"好的，任务 {n} 加上 {'、'.join(codes)}（不跟图），再准备一次"
+                reply = f"好的，任务 {n} 加上 {'、'.join(codes)}（不跟图）"
         _keep(answered, "codes", {k: v for k, v in given.items() if v})
         _keep(answered, "added", added)
         _keep(answered, "removed", removed)
@@ -2623,8 +3028,8 @@ def _keep(answered: dict, key: str, value) -> None:
 
 
 def _courier(code) -> str:
-    return {"ZTO": "中通", "SF": "顺丰", "YTO": "圆通", "STO": "申通", "YUNDA": "韵达", "JD": "京东", "EMS": "邮政"}.get(
-        str(code or "").upper(), str(code or "") or "照这台电脑配的")
+    return {"ZTO": "中通", "SF": "顺丰", "YTO": "圆通", "STO": "申通", "YUNDA": "韵达", "JD": "京东", "EMS": "邮政",
+            "JTSD": "极兔", "DBL": "德邦"}.get(str(code or "").upper(), str(code or "") or "照这台电脑配的")
 
 
 def reply_line(text, files: int = 0) -> str:
@@ -2665,6 +3070,9 @@ def _style_segment(style: str, hats: list, qty: Optional[dict] = None) -> str:
             word += "（没在卖，不寄）"
         elif not whole and str(item.get("how") or "") in ADMIN_HOWS:
             word += f"（{ADMIN_HOWS[str(item['how'])]}）"
+        elif str(item.get("how") or "") == PICK_HOW:     # (a candidate the admin picked: how its colour came, 12-01)
+            colour = PICK_COLOUR.get(str(item.get("colour") or ""), "")
+            word += f"（{PICK_HOW}{'，' + colour if colour else ''}）"
         words.append(word)
     return f"{style}：{'、'.join(words)}" + (f"（{whole}）" if whole else "")
 
