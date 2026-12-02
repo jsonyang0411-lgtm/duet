@@ -231,6 +231,7 @@ from .account_find import TAG as ACCOUNT_FIND_TAG, switch_on as account_find_swi
 from .account_card import TAG as ACCOUNT_CARD_TAG, switch_on as account_card_switch
 from .tasks import TAG as TASKS_TAG, mode_of as tasks_mode
 from .plan import TAG as PLAN_TAG, mode_of as plan_mode
+from .staff_chat import TAG as STAFF_TAG, switch_on as staff_switch
 from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -951,10 +952,11 @@ class BossGroups:
                 {ACCOUNT_FIND_TAG} if account_find_switch(config) else set()) | (
                 {ACCOUNT_CARD_TAG} if account_card_switch(config) else set()) | (
                 {TASKS_TAG} if tasks_mode(config) != "off" else set()) | (
-                {PLAN_TAG} if plan_mode(config) != "off" else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
+                {PLAN_TAG} if plan_mode(config) != "off" else set()) | (
+                {STAFF_TAG} if staff_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
             #                                              她说话时提醒管理员; 老板私聊交代; 老板在群里 @ 我们没人管时提醒;
             #                                              说了「稍等」以后没下文时提醒; 达人的平台号自己找; 达人资料卡; 大脑试运行;
-            #                                              群还没有群名: no switch)
+            #                                              对接人的私聊; 群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 

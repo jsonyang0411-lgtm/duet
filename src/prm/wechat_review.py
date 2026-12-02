@@ -1442,9 +1442,15 @@ class WechatReview:
         if platform and task is not None and task.get("head") and isinstance(task.get("lines"), list):
             # 「做事」这一段 (PRM_TASKS on): a sample order it prepared, its compact notice (2026-11-28)
             return self._task_notice(packet, task, ids, addresses, log=log, again=again)
+        # (对接人的私聊, PRM_STAFF_CHAT: its reply goes to her side's 对接人's private chat, never hers)
+        staff = meta.get("staff_chat") if isinstance(meta.get("staff_chat"), dict) else None
         lines = [f"#{number} 草稿{which} · {name} · "
                  + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group
-                    else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None else "私聊")]
+                    else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None
+                    else "对接人的私聊" if staff is not None else "私聊")]
+        if staff is not None:
+            lines.append(f"（发到她那边的对接人「{self.shown(staff.get('name') or '对接人')}」的私聊，不是达人本人："
+                         "这份草稿一律等你看过再发）")
         if task is not None and task.get("head"):
             # 「做事」这一段, a draft of a bot from before 2026-11-28 (``meta.task.points``): its first line and points (who
             # asked, her platform account by its last characters, the hats, the receiver's province and city, the

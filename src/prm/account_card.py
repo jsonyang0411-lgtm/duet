@@ -110,6 +110,7 @@ HER, SIDE, BOSS, US = "她", "她那边", "老板", "我们"
 FROM_ORDER, FROM_LINK, FROM_LIST, FROM_OWNER = "寄样单", "合作单上关联的", "达人名单", "你确认过的"
 FROM_FOUND, FROM_JST, FROM_BOSS_RECORD, FROM_PICTURE = "聚水潭查到的", "聚水潭的寄样单上的", "老板转来的聊天记录里的", "图上认出来的"
 CHAT_FROM = {(HER, PRIVATE): "她在私聊里发的", (HER, GROUP): "她在群里发的", (SIDE, GROUP): "她那边在群里发的",
+             (SIDE, PRIVATE): "她那边的对接人在私聊里发的",    # (对接人的私聊, PRM_STAFF_CHAT: a 对接人's private chat)
              (BOSS, GROUP): "老板在群里发的", (US, GROUP): "我们在群里发的", (US, PRIVATE): "我们在私聊里发的"}
 IN_RECORD, ON_PICTURE = "（聊天记录里）", "（图上认出来的）"
 STATE_WORDS = {CONFIRMED: "你确认过", CHECKED: "聚水潭查到", HEARD: "聊天里说过、还没核"}

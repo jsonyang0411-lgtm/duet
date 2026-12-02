@@ -255,11 +255,12 @@ def _asks(worker, monkeypatch, s, kinds):  # noqa: F811
 
 
 def test_a_worker_serving_prm_jobs_announces_the_plan_op_and_no_other_does(worker, tmp_path, ws, monkeypatch):  # noqa
+    """(2026-12-02: with it the op ``route`` of 对接人的私聊, the bot's PRM_STAFF_CHAT: plan_stage.py has both)"""
     s = mac(tmp_path, ws)
     prm = _asks(worker, monkeypatch, s, ("prm",))
-    assert prm["X-Relay-Ops"] == "plan" and prm["X-Relay-Kinds"] == "prm"
+    assert prm["X-Relay-Ops"] == "plan,route" and prm["X-Relay-Kinds"] == "prm"
     both = _asks(worker, monkeypatch, s, ("admin", "prm"))
-    assert both["X-Relay-Ops"] == "plan" and both["X-Relay-Kinds"] == "admin,prm"
+    assert both["X-Relay-Ops"] == "plan,route" and both["X-Relay-Kinds"] == "admin,prm"
     admin = _asks(worker, monkeypatch, s, ("admin",))                    # (an admin-only worker: no such header)
     assert "X-Relay-Ops" not in admin and admin["X-Relay-Kinds"] == "admin"
     nowhere = _asks(worker, monkeypatch, {**s, "prm_workspace": ""}, ("admin", "prm"))   # (no usable workspace)

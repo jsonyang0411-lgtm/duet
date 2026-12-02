@@ -964,6 +964,22 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_group_anchor": "maybe"})
         self.assertIn("PRM_GROUP_ANCHOR must be off or on", str(ctx.exception))
 
+    def test_staff_chat_is_off_by_default_and_only_off_or_on(self):
+        """PRM_STAFF_CHAT (对接人的私聊), 2026-12-02: off by default, the usual yes / no spellings, anything else refused (on
+        without PRM_GROUP_HER_SIDE is not refused: it only does nothing)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_staff_chat, "off")
+        name = "PRM_STAFF_CHAT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_staff_chat, want, env)
+        _validate_config({"prm_staff_chat": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_staff_chat": "maybe"})
+        self.assertIn("PRM_STAFF_CHAT must be off or on", str(ctx.exception))
+
     def test_groups_auto_all_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手), 2026-11-18: off by default, the usual yes / no spellings, anything
         else refused (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE is not refused: it only does nothing, the

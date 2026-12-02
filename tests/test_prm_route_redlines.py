@@ -21,7 +21,7 @@ import pytest
 
 from router_support import ADMIN, BOT, TraceSpy
 from test_prm import CREATOR, draft
-from test_prm_catchup import GROUP, ME, FakeWeChat, World, text_lines
+from test_prm_catchup import GROUP, ME, STRANGER as STRANGER_ID, FakeWeChat, World, text_lines
 
 from src.admin import RELAY_HELP, AdminCommandHandler
 from src.config import BotConfig, _validate_config, load_config
@@ -300,6 +300,47 @@ def test_in_a_group_linked_by_hand_only_her_lines_become_draft_jobs(world, on):
     assert job["kind"] == "prm" and job["chat_id"] == GROUP and text_lines(job) == ["好的"]
     meta = json.loads(job["meta"])
     assert meta["channel"] == "group" and meta["group"]["manual"] is True and len(world.sent) == 3
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["PRM_STAFF_CHAT off", "PRM_STAFF_CHAT on"])
+def test_a_strangers_private_chat_stays_unanswered_unless_she_is_a_contact_and_even_then_nothing_is_said(world, on):
+    """对接人的私聊 (PRM_STAFF_CHAT, 2026-12-02): the real WCDB backend reads a private chat only when PRM says so.  Her 商务
+    is of her side in the group the admin linked (PRM_GROUP_HER_SIDE): with the switch on her private chat is read (the
+    backend's filter, ``private_wxids``) and whatever she writes there (a cc task, the admin's friend commands, a
+    business line) is kept silently for her burst: no answer, no relay task, no draft yet.  A stranger in no linked group
+    stays unanswered and unread, the switch on or off; with it off her 商务's chat is a stranger's too."""
+    from test_group_link import LinkBackend
+
+    side = "wxid_side07"
+    world.wechat.sessions[side] = "测试商务"
+    run = world.run(prm_boss_groups="off", prm_group_with="老板测试", prm_group_her_side="on",
+                    prm_staff_chat="on" if on else "off")
+    world.register()
+    fake = LinkBackend(own=ME, friends=(side, STRANGER_ID))
+    fake.groups[GROUP] = {"name": "测试群", "members": [ME, CREATOR, side]}
+    fake.active[GROUP] = world.clock.now
+    run.prm.boss_groups.attach(fake)
+    run.router._admin.set_group_links(run.prm.group_links)
+    for text in ("接群", "接群 1", "是 1"):                            # in the admin's own chat
+        world.clock.now += 10
+        world.wechat.say(ADMIN, ADMIN, text, world.clock.now)
+        run.poll()
+    assert run.prm.is_party_group(GROUP) and len(world.sent) == 3
+    run.prm.staff_chat.refresh()
+    assert (side in run.prm.private_wxids()) is on and STRANGER_ID not in run.prm.private_wxids()
+    run.backend._last_session_refresh = 0.0
+    run.backend._refresh_private_chats_if_due()                       # (the backend reads what PRM says now)
+    for who in (side, STRANGER_ID):
+        for text in ("cc 帮我查一下订单", "同意好友", "老师，小美这边想寄样"):
+            world.clock.now += 10
+            world.wechat.say(who, who, text, world.clock.now)
+            run.poll()
+    assert len(world.sent) == 3                                       # (only the admin's three answers)
+    assert [job for job in world.jobs() if job["text"]] == []         # (no cc task, no draft yet)
+    kept = json.loads(run.prm.store.meta_value("staff_chat") or "{}").get("chats") or {}
+    assert set(kept) == ({side} if on else set()) and STRANGER_ID not in json.dumps(kept)
+    assert [str(x["msg"]["content"]) for x in kept.get(side, {}).get("lines") or []] == (
+        ["cc 帮我查一下订单", "同意好友", "老师，小美这边想寄样"] if on else [])
 
 
 # ── PRM_WECHAT_REVIEW (微信里审批草稿): the admin answers a draft in the admin's own chat ──────────

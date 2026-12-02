@@ -868,6 +868,7 @@ class Plan:
         own = svc._own_wxid()
         words = {recent_chat.US: "我们", recent_chat.HER: "她", HER_SIDE: "她那边", MEMBER: "群成员",
                  svc.boss_groups.call: "老板"}
+        staff = self._staff(party, chat)               # (对接人的私聊: anybody but us there is her side's)
         out = []
         for line in got["lines"]:
             if not isinstance(line, dict) or not line.get("who") or line.get("kind") == "system":
@@ -878,7 +879,7 @@ class Plan:
                 continue
             if not at or at >= float(until) or now - svc._local(at) > recent_chat.MAX_AGE_SEC:
                 continue
-            who, _ = svc._chat_role(line, party, row, group, own)
+            who, _ = svc._chat_role(line, party, row, group, own, **({"staff": True} if staff else {}))
             if who not in words:
                 continue
             text = " ".join(str(line.get("text") or "").split())
@@ -907,6 +908,9 @@ class Plan:
                   ("sent", lambda: self._sent(deal)),
                   ("note", lambda: cut(mask(deal.get("draft_note") or ""), NOTE_CHARS) or None),
                   ("group", lambda: self._group(deal, chat) if chat.endswith("@chatroom") else None),
+                  # (对接人的私聊, PRM_STAFF_CHAT: the private chat of one of her side's people, not hers: the reply
+                  # goes to that 对接人; no such key elsewhere)
+                  ("staff_chat", lambda: True if self._staff(party, chat) else None),
                   ("last_ours", lambda: self._last_ours(deal, mask)))
         out: dict = {}
         for key, build in pieces:
@@ -919,6 +923,14 @@ class Plan:
             if value is not None:
                 out[key] = value
         return out
+
+    def _staff(self, party: dict, chat: str) -> bool:
+        """对接人的私聊 (PRM_STAFF_CHAT on): is ``chat`` a private chat that is not her own (a 对接人's, ``_take`` routed
+        her burst there)?"""
+        staff = getattr(self._service, "staff_chat", None)
+        chat = str(chat or "")
+        return bool(staff is not None and staff.on and chat and not chat.endswith("@chatroom")
+                    and chat != str(party.get("wxid") or ""))
 
     @staticmethod
     def _mode(deal: dict, now: float) -> str:

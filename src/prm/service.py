@@ -171,6 +171,8 @@ from . import tasks as task_stage
 from .tasks import Tasks
 from . import plan as plan_stage
 from .plan import Plan
+from . import staff_chat as staff_stage
+from .staff_chat import StaffChat
 from ..wechat.new_friends import is_me
 from .store import (
     APPROVED, BUYIN_TOOL, COPILOT, DRAFT_NOTES, DROPPED, EXECUTING, FAILED, HUMAN, LANE_BUYIN, LANE_REPLY, LANE_SYSTEM,
@@ -1247,7 +1249,7 @@ BOSS_ASK_ACK_GAP_SEC = 600
 BOSS_ASK_ACK_LATE_SEC = 120
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
 SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD,
-               BOSS_ASK_HELD, takeover_tell.END_HELD, plan_stage.LOW_HELD)
+               BOSS_ASK_HELD, takeover_tell.END_HELD, plan_stage.LOW_HELD, staff_stage.HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -1628,6 +1630,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
             "auto_at": p["meta"].get("auto_at") if isinstance(p["meta"].get("auto_at"), (int, float)) else None,
             "auto_held": str(p["meta"].get("auto_held") or ""),
             **({"group_manual": True} if p["meta"].get("group_manual") else {}),   # 接手任何合作群: no 老板 need be there
+            # (对接人的私聊, PRM_STAFF_CHAT: its reply goes to her side's 对接人's private chat, who she is)
+            **({"staff_chat": {"name": str((p["meta"].get(staff_stage.META) or {}).get("name") or "对接人")}}
+               if isinstance(p["meta"].get(staff_stage.META), dict) else {}),
             **({"hold": str(p["meta"]["hold"])} if p["meta"].get("hold") else {}),   # (review 2026-11-11 #1, #2)
             # ... PRM_REACH_LAST_SPOKE: one the bot started goes to the group because her side last spoke there
             **({"reach": p["meta"]["reach"]} if p["meta"].get("channel") == GROUP_CHANNEL
@@ -2376,6 +2381,10 @@ class PrmService:
         # with what the bot knows of her deal, to ONE deciding step on the worker; its plan is only recorded (``plans``)
         # and compared with what the existing flows did; off: nothing of it at run time
         self.plan = Plan(self, config, clock=clock)
+        # 对接人的私聊 (PRM_STAFF_CHAT, default off; src/prm/staff_chat.py, 2026-12-02): the private chat of somebody of a
+        # creator's side in a linked group is one more chat of that creator's deal: each burst there routed to ONE deal,
+        # its drafts always waiting for a person; off: nothing of it at run time
+        self.staff_chat = StaffChat(self, config, clock=clock)
         if self.boss_dm.on:
             self.boss_groups.adopt_hook = self.boss_dm.adopt
             self.boss_groups.landed_hook = self.boss_dm.landed
@@ -2728,8 +2737,10 @@ class PrmService:
         own = self._own_wxid()
         hidden = group or self.boss_groups.masks(party)
 
+        staff = self.staff_chat.on and not group and chat != party["wxid"]    # (对接人的私聊)
+
         def role(line: dict) -> tuple:
-            return self._chat_role(line, party, row, group, own)
+            return self._chat_role(line, party, row, group, own, staff=staff)
 
         def whose(sender: str, who: str) -> str:
             return self._quote_whose(sender, who, party, row, own)
@@ -2748,7 +2759,7 @@ class PrmService:
         except Exception:
             return ""
 
-    def _chat_role(self, line: dict, party: dict, row: dict, group: bool, own: str) -> tuple:
+    def _chat_role(self, line: dict, party: dict, row: dict, group: bool, own: str, staff: bool = False) -> tuple:
         """``(who, hers)`` of a line of her chat (``chat_lines`` with ``senders``): ``us`` for this account's (its sender is
         ``own``: ``is_me``; a line without a sender, by the reader's 「me」), ``her`` for hers (in her private chat anybody
         else's too); in a group (``row``: its kept row) 她那边 for her side's other people (PRM_GROUP_HER_SIDE,
@@ -2757,6 +2768,8 @@ class PrmService:
         sender = str(line.get("sender") or "")
         if is_me(sender, own) if sender else line.get("who") == "me":
             return recent_chat.US, False
+        if staff and not group:
+            return GROUP_HER_SIDE, True                # (对接人的私聊: anybody but us there is her side's 对接人)
         if not group or sender == party["wxid"]:
             return recent_chat.HER, True
         name = str(line.get("who") or "")
@@ -4002,6 +4015,8 @@ class PrmService:
         takeover that ran out left unanswered (PRM_TAKEOVER_TELL, ``meta.takeover_end``: ``takeover_tell.END_HELD``;
         the operator may have left them on purpose)."""
         chat = str(chat_id or "")
+        if isinstance(meta, dict) and isinstance(meta.get(staff_stage.META), dict):
+            return staff_stage.HELD                    # (对接人的私聊: a person decides, whatever else is on)
         if isinstance(meta, dict) and meta.get(takeover_tell.END) is True:
             return takeover_tell.END_HELD              # (人工接管到期补起草的: a person decides, whatever the chat)
         if isinstance(meta, dict) and plan_stage.low(meta):
@@ -4073,7 +4088,9 @@ class PrmService:
         Mac's edge side: the list Windows reads): not one who lives in groups only (``group_only``: a 企业微信 contact, a
         placeholder of 老板私聊交代的事).  Such a chat is never read, a line in it is nobody's here, a line of ours there
         takes nothing over."""
-        return {w for w in self._store.active_wxids() if not group_only(w)}
+        out = {w for w in self._store.active_wxids() if not group_only(w)}
+        staff = getattr(self, "staff_chat", None)       # (PRM_STAFF_CHAT: a 对接人's private chat is read too)
+        return out | staff.readable() if staff is not None else out
 
     def is_party_chat(self, chat_id: str) -> bool:
         """Is this private chat a registered creator's? (the WeChat backend reads such chats; never one of a creator who
@@ -4101,6 +4118,9 @@ class PrmService:
         if chat_id not in self._wxids:
             return False
         party = self._store.party_by_wxid(chat_id)
+        if self.staff_chat.takes(chat_id, party):
+            # 对接人的私聊 (PRM_STAFF_CHAT): her lines are a burst to route to one of the deals she carries first
+            return self.staff_chat.heard(msg, party)
         if party is None:
             return False
         if is_friend_notice(msg):
@@ -5284,6 +5304,9 @@ class PrmService:
             late = False                   # Windows' queue never replays history: drafted as it always was
         at = sent_at or now
         hidden = group is not None or self.boss_groups.masks(party)
+        # (对接人的私聊, PRM_STAFF_CHAT: a routed burst of a 对接人's private chat, ``StaffChat._apply``: her side's lines of
+        # this deal written in that chat, as a linked group's are)
+        staff = self.staff_chat.on and group is None and chat_id != party["wxid"] and not made_up(chat_id)
         # (PRM_CARD_WAYBILL: a card's line with its waybills, read here, outside the lock: its picture may be read too;
         # not there yet: its job waits a while for it, ``_hold_card`` below)
         card = self._card_line(msg, party, hidden, now)
@@ -5294,10 +5317,10 @@ class PrmService:
             line = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party, group)))
         else:
             line = message_text(msg)
-        quoted = self._quote_line(msg, party, group, side, now, hidden)     # (PRM_DRAFT_RECENT_CHAT: what she quotes)
-        if quoted:
+        quoted = self._quote_line(msg, party, {} if staff and group is None else group, side, now, hidden)
+        if quoted:                                     # (PRM_DRAFT_RECENT_CHAT: what she quotes)
             line += "\n" + quoted
-        if side and group is not None:
+        if side and (group is not None or staff):
             line = HER_SIDE_MARK + line
         if boss and group is not None:
             line = BOSS_ASK_MARK + line
@@ -5522,6 +5545,10 @@ class PrmService:
         if group is not None:
             meta["channel"] = GROUP_CHANNEL            # 老板拉的群: the Mac writes for the group, its packet goes there
             meta["group"] = self.boss_groups.job_group(chat_id)
+        elif self.staff_chat.on and chat_id != party["wxid"] and not made_up(chat_id):
+            # 对接人的私聊 (PRM_STAFF_CHAT): the words come from her side's 对接人 in her private chat with us; the reply goes
+            # there and always waits for a person (``_hand_hold``: no ``meta.night``; ``on_result``)
+            meta[staff_stage.META] = {"v": 1}
         if boss_ask:
             meta[BOSS_ASK] = {"at": at, **({"record": True} if boss_record else {})}   # (PRM_BOSS_ASKS: the worker's
             # line for it, ``on_result``'s hold)
@@ -6138,7 +6165,8 @@ class PrmService:
         if not group and (chat_id not in self._wxids or is_friend_notice(msg)):
             return                                         # (a friend notice is WeChat's, not an operator's)
         party = self._group_party(chat_id) if group else self._store.party_by_wxid(chat_id)
-        if party is None:
+        staff = not group and self.staff_chat.takes(chat_id, party)    # (PRM_STAFF_CHAT: a 对接人's chat)
+        if party is None and not staff:
             return
         now = self._clock()
         sent_at = float(msg.get("timestamp", 0) or 0)
@@ -6153,7 +6181,11 @@ class PrmService:
             late = False                                   # Windows' queue never replays history
         line = system_line(msg)
         if line is not None:                               # 「你撤回了一条消息」…: WeChat's, no takeover
-            self._system_line(msg, party, line, own=True)
+            if party is not None:
+                self._system_line(msg, party, line, own=True)
+            return
+        if staff:                                          # (对接人的私聊: no takeover of any deal, ``own_line``)
+            self.staff_chat.own_line(msg, party)
             return
         with self._handle_lock:
             self._own_line(msg, party, chat_id, now, sent_at, late)
@@ -6637,6 +6669,8 @@ class PrmService:
             return self.tasks.on_result(job, meta)
         if meta.get("op") == plan_stage.PLAN_OP:       # 大脑试运行: a plan, recorded only (never a draft, never a word)
             return self.plan.on_result(job, meta)
+        if meta.get("op") == staff_stage.ROUTE_OP:     # 对接人的私聊: which deal a burst is for (never a draft)
+            return self.staff_chat.on_result(job, meta)
         if meta.get("op") == ALERT_LOGIN_OP:            # 掉线提醒: do 抖店 / 千帆 still answer; no creator, no draft
             return self.alerts.on_login(job, meta)
         try:
@@ -6882,6 +6916,14 @@ class PrmService:
         # the Mac's ``hold`` (a picture job the 备用起草模型 drafted, 2026-11-18): the same, its own reason on the card
         if draft.hold and not hand_held:
             hand_held = draft.hold
+        # 对接人的私聊 (PRM_STAFF_CHAT): every draft of a 对接人's private chat waits for a person, whatever the gates, the
+        # 下班时段, 自动模式 or PRM_AUTO_MODE_GROUPS say, its own reason on the card (a job made so, or its chat that is no
+        # chat of its party's own: ``StaffChat.is_staff_packet``)
+        staff_job = lane == LANE_REPLY and self.staff_chat.is_staff_packet(
+            {"meta": {k: meta[k] for k in (staff_stage.META,) if k in meta}, "chat_id": job.get("chat_id"),
+             "party_id": party_id})
+        if staff_job:
+            hand_held = staff_stage.HELD
         if draft.platform is not None:
             # A platform write: always a person's decision (8.1's gates do not apply).
             state = (SUPERSEDED if mode != COPILOT or handed_on or (newer is not None and newer["id"] > job["id"])
@@ -6989,6 +7031,8 @@ class PrmService:
             packet_meta["night_held"] = night_held[:200]
         if (hand_held in SHOWN_HOLDS or (draft.hold and hand_held == draft.hold)) and state == PENDING:
             packet_meta["hold"] = hand_held[:200]       # (review 2026-11-11 #1, #2: why it waits, by day too)
+        if staff_job:
+            packet_meta[staff_stage.META] = {"name": self.staff_chat.name_of(str(job.get("chat_id") or ""))}
         if unheard and state == PENDING:
             packet_meta["hold"] = KEPT_UNHEARD_HELD     # (why it waits; with lines of hers drafted again at once below)
         if edits and state == PENDING:
@@ -7493,6 +7537,8 @@ class PrmService:
         party = self._store.party_by_wxid(chat_id)
         if party is None:
             return 0
+        if self.staff_chat.new_friend(chat_id, party, messages or []):
+            return 0                                   # (对接人的私聊: no 开场白, her lines a burst to route)
         picked = [m for m in messages or [] if not m.get("is_group", False) and not is_friend_notice(m)
                   and system_line(m) is None]
         if not picked and not opening:
@@ -11942,6 +11988,7 @@ class PrmService:
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
         self.account_card.sweep()                      # PRM_ACCOUNT_CARD: read back, 聚水潭's own, a check, a question
         self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
+        self.staff_chat.sweep()                        # PRM_STAFF_CHAT: a 对接人's burst routed to one deal (or told)
         self.plan.sweep()                              # PRM_PLAN: a request a burst, the plans compared (and told)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
         self.sweep_takeover_ends()                     # ... and a takeover that ran out with them unanswered: drafted
@@ -12041,6 +12088,8 @@ class PrmService:
                 continue
             if not self._store.move(packet["id"], (APPROVED,), SENDING):
                 continue                               # another round took it
+            if self._staff_held_back(self._store.packet(packet["id"])):
+                continue                               # (对接人的私聊: never sent by itself)
             if self._closed_now(self._store.packet(packet["id"]), now):
                 continue
             if self.followup_daily.held_back(self._store.packet(packet["id"])):   # (到样跟进: her side wrote since)
@@ -12052,8 +12101,26 @@ class PrmService:
                     and not self._closed_now(aimed, now)                 # (re-aimed: only to a group drafted in now)
                     and not self._held_by_hand_group(aimed)              # (... and by itself not into one by hand)
                     and not self._waits_for_name(aimed)):                # (... nor into one WeChat gives no name)
-                sent += self._deliver(aimed)
+                went = self._deliver(aimed)
+                sent += went
+                if went and self.staff_chat.on:
+                    self.staff_chat.sent(aimed)        # (对接人的私聊: the chat was last about this deal)
         return sent
+
+    def _staff_held_back(self, packet: Optional[dict]) -> bool:
+        """对接人的私聊 (PRM_STAFF_CHAT): a reply for a 对接人's private chat (``StaffChat.is_staff_packet``) that no person
+        approved (its route is not 「review」: a gate, the 下班时段, 自动模式, 开场白自动发) goes back to 待审批 with its
+        reason, nothing sent.  True then.  A person's 「发送」 (the console, WeChat's 1, 「改 + 你的话」, a platform
+        draft's 「执行」) keeps the route 「review」."""
+        if packet is None or not self.staff_chat.is_staff_packet(packet) or packet.get("route") == gates.REVIEW:
+            return False
+        meta = {**{k: v for k, v in (packet.get("meta") or {}).items() if k not in ("auto_at", "night_held",
+                                                                                    AUTO_MODE)},
+                "hold": staff_stage.HELD}
+        if self._store.move(packet["id"], (APPROVED, SENDING), PENDING, decided_at=None, route=gates.REVIEW, meta=meta):
+            logger.warning("PRM: packet %d is for a 对接人's private chat and no person approved it (%s); back to 待审批",
+                           packet["id"], packet.get("route"))
+        return True
 
     def _waits_for_name(self, packet: dict) -> bool:
         """群还没有群名 (PRM_GROUP_NAME_WAIT_HOURS, 2026-11-21), ``send_approved`` right before ``_deliver``: a reply for a
@@ -12195,6 +12262,8 @@ class PrmService:
             self._store.move(packet["id"], (SENDING, APPROVED), PENDING, decided_at=None)
             logger.warning("PRM: packet %d is a 百应 draft: the bot does not send it (an operator does, in 百应)",
                            packet["id"])
+            return 0
+        if self._staff_held_back(packet):              # (对接人的私聊: the second guard, as the 百应 one)
             return 0
         tokens = self._store.tokens(packet["party_id"])
         final = packet["final_text"] if packet["final_text"] is not None else packet["text"]
@@ -12368,6 +12437,8 @@ class PrmService:
                 continue                               # (PRM_GROUPS_AUTO_ALL: nothing by itself before a person confirms)
             if (packet.get("meta") or {}).get(takeover_tell.LINES):
                 continue                               # (人工接管提醒: her lines of a takeover, drafted late: none)
+            if self.staff_chat.is_staff_packet(packet):
+                continue                               # (对接人的私聊: nothing is ever said there by the bot itself)
             if self._opening_auto_sec and "auto_at" in (packet.get("meta") or {}) and not packet["needs_attention"]:
                 continue                               # our first line goes out by itself soon (send_due_openings)
             if now - float(packet["created_at"]) < self._holding_sec:

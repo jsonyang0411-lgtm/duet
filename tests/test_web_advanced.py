@@ -223,9 +223,9 @@ class AdvancedPostTests(_TempEnv):
         # PRM_LINKED_GROUPS_AUTO, and 2026-11-11's group switches)
         keys = [f["key"] for f in prm["fields"]]
         at = keys.index("PRM_BOSS_GROUPS")
-        self.assertEqual(keys[at:at + 7], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
+        self.assertEqual(keys[at:at + 8], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
                                            "PRM_BOSS_GROUP_PICK", "PRM_GROUP_OPERATORS", "PRM_GROUP_ANCHOR",
-                                           "PRM_LINKED_GROUPS_AUTO"])
+                                           "PRM_STAFF_CHAT", "PRM_LINKED_GROUPS_AUTO"])
         for key, value in (("PRM_BOSS_GROUP_MAX", "2"), ("PRM_BOSS_GROUP_MAX", "21"), ("PRM_BOSS_GROUPS", "maybe"),
                            ("PRM_BOSS_CALL", "一二三四五六七八九十一")):
             status, body = _request("/api/advanced", "POST", {"values": {key: value}})
@@ -246,7 +246,7 @@ class AdvancedPostTests(_TempEnv):
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        field = prm["fields"][keys.index("PRM_GROUP_ANCHOR") + 1]
+        field = prm["fields"][keys.index("PRM_STAFF_CHAT") + 1]
         self.assertEqual((field["key"], field["type"], field["value"]), ("PRM_LINKED_GROUPS_AUTO", "onoff", "off"))
         self.assertEqual(field["requires"][0]["key"], "PRM_COPILOT")
         self.assertIn("一律等你看过再发", field["help"])
@@ -397,6 +397,29 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_GROUP_ANCHOR"], body)
         self.assertEqual(adv.validate_updates({"PRM_GROUP_ANCHOR": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_GROUP_ANCHOR", "yes"), "on")
+
+    def test_staff_chat_is_shown_right_after_the_group_anchor_off_by_default(self):
+        """PRM_STAFF_CHAT (对接人的私聊, 2026-12-02): an on/off switch right after PRM_GROUP_ANCHOR, off by default, Windows
+        only, used with PRM_GROUP_HER_SIDE on (对接人 are of her side by its rule); a bad value is refused on its own
+        field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_STAFF_CHAT"), keys.index("PRM_GROUP_ANCHOR") + 1)
+        field = prm["fields"][keys.index("PRM_STAFF_CHAT")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "对接人的私聊"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([(r["key"], r["is"]) for r in field["requires"]], [("PRM_GROUP_HER_SIDE", "on")])
+        for said in ("对接人", "分给", "什么都不起草", "（对接人）", "一律等你看过再发", "也不回「稍等」",
+                     "不在任何接手的群里的人的私聊不读", "改完要重启机器人"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_STAFF_CHAT": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_STAFF_CHAT"], body)
+        self.assertEqual(adv.validate_updates({"PRM_STAFF_CHAT": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_STAFF_CHAT", "yes"), "on")
 
     def test_auto_mode_groups_is_shown_right_before_the_groups_review_off_by_default(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人, 2026-11-23): an on/off switch right before PRM_GROUPS_REVIEW

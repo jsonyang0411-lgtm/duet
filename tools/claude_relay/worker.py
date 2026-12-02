@@ -1712,7 +1712,10 @@ def worker_ops(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     2026-12-01, the plan contract's amendment 2): ``plan`` when it serves prm jobs and plan_stage.py is loaded, else
     nothing (an older worker sends no such header, and the bot then never hands it a plan job, which it would run as
     an ordinary draft)."""
-    return [PLAN_OP] if plan_stage is not None and "prm" in worker_kinds(settings, allowed) else []
+    if plan_stage is None or "prm" not in worker_kinds(settings, allowed):
+        return []
+    # (对接人的私聊, the bot's PRM_STAFF_CHAT, 2026-12-02: ``route`` when plan_stage.py has it)
+    return [PLAN_OP, *([plan_stage.ROUTE_OP] if hasattr(plan_stage, "route_decide") else [])]
 
 
 def claude_settings_path() -> Path:
@@ -3428,6 +3431,23 @@ HAND_REPLY_LINE = (
     "不要再说稍等；她的话运营都已经回完了，reply_draft 就空着，在 reason 里写为什么。")
 
 
+# 对接人的私聊 (the bot's PRM_STAFF_CHAT, 2026-12-02): the job's words come from her side's 对接人 (an agency's 运营 /
+# 商务) in her private chat with us; the bot routed them to this creator; the reply goes to that chat (``meta.staff_chat``,
+# a dict; without it the prompt is as before).  The operator's line by hand there keeps no takeover (``hand_reply``).
+STAFF_CHAT_KEY = "staff_chat"
+STAFF_CHAT_LINE = (
+    "这一份的话是她那边的对接人（机构的运营 / 商务，不是达人本人）在和我们的私聊里说的，机器人认定说的是这位达人的事："
+    "<creator_message> 里标着「〔她那边的人〕」的就是对接人的话。回复发到这位对接人的私聊，只有对接人看得到：称呼用「老师」、对她说，"
+    "不要当成在和达人本人聊；她顺带说到的别的达人的事不在这一份里，不要回、不要办。")
+STAFF_HAND_REPLY_LINE = HAND_REPLY_LINE.replace("在群里亲手回她", "在和对接人的私聊里亲手回她那边")
+
+
+def staff_chat_line(meta: dict) -> str:
+    """STAFF_CHAT_LINE when the job is a 对接人's private chat's (``meta.staff_chat`` a dict), else "" (the prompt as
+    before)."""
+    return STAFF_CHAT_LINE if isinstance((meta or {}).get(STAFF_CHAT_KEY), dict) else ""
+
+
 def hand_reply_line(meta: dict) -> str:
     """The prompt's sentence after the history block when an operator answered her by hand in the group with the copilot
     on (``meta.hand_reply``, HAND_REPLY_LINE), instead of 「人工接管结束了，…」.  "" without it, or with one that is not
@@ -3445,7 +3465,7 @@ def hand_reply_line(meta: dict) -> str:
         when = time.strftime("%H:%M", time.localtime(at))
     except (OverflowError, OSError, ValueError):           # (an int too big for a float, a year past this Mac's)
         return ""
-    return HAND_REPLY_LINE.format(at=when)
+    return (STAFF_HAND_REPLY_LINE if staff_chat_line(meta) else HAND_REPLY_LINE).format(at=when)
 
 
 # 认出图片里的字给起草用 (the bot's PRM_PICTURE_TEXT on Windows, 2026-11-23): the bot read the words in her picture (or in a
@@ -3723,6 +3743,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     if meta.get("channel") == "buyin":
         return buyin_prompt(job, party_id, name, case_rel, invite=invite)
+    staff = staff_chat_line(meta)                        # (the bot's PRM_STAFF_CHAT: a 对接人's private chat)
+    if staff:
+        lines.append(staff)
     dm = boss_dm_line(meta)                              # (the bot's PRM_BOSS_DM: a boss's ask in his private chat)
     if dm:
         lines.append(dm)
@@ -4118,6 +4141,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_task_prepare_job(settings, job, client, meta)
     if meta.get("op") == TASK_WORDS_OP:          # ... the admin's own words understood (one DeepSeek request)
         return do_task_words_job(settings, job, client, meta)
+    if meta.get("op") == ROUTE_OP:               # 对接人的私聊: which creator a burst is about (one DeepSeek request)
+        return do_route_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
     if workspace is None:
         log.warning("#%s prm job not run: %s", job["id"], problem)
@@ -5433,6 +5458,42 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     else:
         log.warning("#%s plan (party %s): no plan, %s: %s", job["id"], meta.get("party_id"), answer["code"],
                     answer["problem"])
+    return plan_answer(answer, started)
+
+
+# 对接人的私聊 (the bot's PRM_STAFF_CHAT, 2026-12-02): ``meta = {"op": "route", "route": <request>}`` (no creator: the job
+# names none) answered with plan_stage's route contract (ROUTE_OP / ROUTE_V; a test keeps the bot's in step).
+ROUTE_OP = "route"
+
+
+def route_problem(code: str, text: str) -> dict:
+    """The route contract's problem answer (``plan_stage.route_problem``'s shape; here too without that module)."""
+    return {"op": ROUTE_OP, "v": 1, "problem": text, "code": code}
+
+
+def do_route_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "route"`` (the bot's PRM_STAFF_CHAT): ONE DeepSeek request through 「大脑」's asker (``plan_settings``:
+    the same model and key; ``task_stage.ask``: temperature 0, thinking disabled) over the bot's masked request
+    (``meta.route``: her lines, the chat's last lines, one line a candidate), read strictly by
+    ``plan_stage.route_decide`` into ``{"about", "new", "why"}`` or a problem (``off``: not set up here, nothing asked).
+    No platform command, no Claude run, no case file.  The log has counts and codes, never words."""
+    started = time.monotonic()
+    asker, why = plan_settings(settings)
+    if asker is None or not hasattr(plan_stage, "route_decide"):
+        log.warning("#%s route not run: %s", job["id"], why or "plan_stage.py has no route")
+        return plan_answer(route_problem("off", PLAN_NOT_READY + (why or "plan_stage.py 太旧")), started)
+    try:
+        client.heartbeat(int(job["id"]), {"steps": 0, "doing": "分是哪位达人", "plan": ""})
+    except Exception:
+        pass
+    request = meta.get("route")
+    answer = plan_stage.route_decide(asker, request, ask=task_stage.ask)
+    cands = request.get("candidates") if isinstance(request, dict) else None
+    if "route" in answer:
+        log.info("#%s route (%d candidate(s)): about %s%s", job["id"], len(cands) if isinstance(cands, list) else 0,
+                 answer["route"]["about"], ", a new creator" if answer["route"]["new"] else "")
+    else:
+        log.warning("#%s route: no answer, %s", job["id"], answer.get("code"))
     return plan_answer(answer, started)
 
 

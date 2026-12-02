@@ -608,6 +608,17 @@ GROUPS: list[dict] = [
              "requires": [{"key": "PRM_BOSS_GROUPS", "is": "on", "text": "接手老板拉的群打开时才用"},
                           {"key": "PRM_BOSS_GROUP_PICK", "is": "on", "text": "「老板拉的群里机器人自己选人」打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 对接人的私聊 (src/prm/staff_chat.py; 2026-12-02, phase 2 of 「合作单跟着达人走」)
+            {"key": "PRM_STAFF_CHAT", "type": "onoff", "default": "off", "label": "对接人的私聊",
+             "platform": WCDB_ONLY,
+             "help": "机构的运营、商务（对接人）在好几位达人的群里，也会在私聊里替其中一位说话：介绍达人、要寄样、发平台号、催包裹。"
+                     "打开以后，机器人接手的群里她那边的人的私聊也读，当成那位达人合作单的又一个聊天：她带好几位时，每一段话先分给"
+                     "其中一位（只有一位就是她；话里有哪位的称呼就是哪位；30 分钟内这个私聊刚说过哪位、又没提别人就还是那位；不然问一下"
+                     "Windows 上的 worker），再照那位达人她那边的话起草。分不出是哪位、或者像是在介绍一位新达人时什么都不起草、哪张合作单"
+                     "都不记，微信里告诉管理员一行「（对接人）…请你回她」。这个私聊里的草稿一律等你看过再发（门槛、下班时段、自动模式"
+                     "都不会自动发，也不回「稍等」），回复发到对接人的私聊；机器人自己起的消息照旧发到达人自己的私聊或群里。"
+                     "不在任何接手的群里的人的私聊不读。改完要重启机器人。",
+             "requires": [{"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
             # 接手任何合作群 (「接群」, src/prm/group_link.py; decision 2026-11-10)
             {"key": "PRM_LINKED_GROUPS_AUTO", "type": "onoff", "default": "off", "label": "手动接的群也自动发",
              "platform": WCDB_ONLY,
