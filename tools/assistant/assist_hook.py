@@ -21,7 +21,7 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().with_name("assist.py")
 SHELLS = ("Bash", "PowerShell")
-READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "products", "sheet",
+READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "card", "products", "sheet",
          "preview", "preview-again", "template")
 WRITES = ("create", "create-again", "settle")
 INTERPRETERS = ("python", "python3", "py", "python.exe", "python3.exe", "py.exe")

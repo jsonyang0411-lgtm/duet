@@ -14,8 +14,10 @@
   plans [--days N] [--name 字] [--differs]   「大脑」试运行（PRM_PLAN=shadow）记下的计划（机器人数据库的 plans 表，只读）：
                           她的话、大脑会怎么回、会做什么、要问什么，现在的流程做了什么、一不一样；--rules 印大脑的规矩
                           （tools/claude_relay/plan_rules.md，机器人和这个窗口照同一份）
+  card 名字 [--id N] [--full]   她的「资料卡」（机器人数据库的 creator_facts、creator_links 和她的寄样单，只读）：机器人认定的号，
+                          资料卡上记下的号（你确认过 / 聚水潭查到 / 聊天里说过、还没核，在哪儿、哪天、谁说的），你说过不对的几个
   order YP…               一张寄样单：状态、包裹、快递和运单号（只打了面单的写「已出单号、还没发出」）、帽子
-  find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的）
+  find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
   sheet 图=编码 …          对图单（hat_match.py sheet：她的图、店里这一款的模特图、这个颜色的图并排）
   preview 单子.json        预览（和机器人一样：platforms.preview，不带 --execute），寄样单还查重、出对图单
@@ -559,6 +561,7 @@ def cmd_doctor(env: dict, args) -> int:
     if db is None:
         say(f"机器人的数据库：{why}（建不了单：不知道机器人有没有在给同一位达人建单）")
         say("大脑试运行：看不了（机器人的数据库读不了，见上一行）")
+        say("资料卡：看不了（机器人的数据库读不了，见上一行）")
     else:
         try:
             deals = db.execute("SELECT COUNT(*) FROM deals").fetchone()[0]
@@ -566,6 +569,7 @@ def cmd_doctor(env: dict, args) -> int:
                                  (SAMPLE,)).fetchone()[0]
             say(f"机器人的数据库：能读（只读打开；合作单 {deals} 张，在等批准的寄样单草稿 {waiting} 份）")
             say(plans_doctor(db))
+            say(card_doctor(db))
         finally:
             db.close()
     say(chat_doctor(env))
@@ -628,7 +632,8 @@ def cmd_orders(env: dict, args) -> int:
                             if len(want) >= 2 and want.casefold() in str(e["daren"].get("nickname") or "").casefold()})
             if close:
                 say(f"没有昵称或号码正好是「{want}」的单。名字里有「{want}」的有：{'、'.join(close[:8])}。"
-                    "问店主是哪一位，再用她的抖音号 / 小红书号（或者完整的昵称）查。")
+                    "问店主是哪一位，再用她的抖音号 / 小红书号（或者完整的昵称）查。",
+                    *([] if args.json else card_offer(env, want)))
                 return 1
         entries = exact
     entries.sort(key=lambda e: -(e.get("applied_at") or 0))
@@ -638,7 +643,8 @@ def cmd_orders(env: dict, args) -> int:
         return 0
     say(f"聚水潭（{time.strftime('%m-%d %H:%M')} 读的）：{draft_context.WINDOW}。")
     if not shown:
-        say("这里面没有" + (f"「{args.creator}」的" if args.creator else "我们的") + "寄样单（没有不等于没寄：更早的单查单号）。")
+        say("这里面没有" + (f"「{args.creator}」的" if args.creator else "我们的") + "寄样单（没有不等于没寄：更早的单查单号）。",
+            *(card_offer(env, args.creator.strip()) if args.creator else []))
         return 0
     say(f"一共 {len(entries)} 张，新的在前" + (f"，列了 {len(shown)} 张：" if len(shown) < len(entries) else "："))
     for entry in shown:
@@ -721,7 +727,8 @@ def cmd_returns(env: dict, args) -> int:
                             if len(want) >= 2 and want.casefold() in str(r.get("daren") or "").casefold()})
             if close:
                 say(f"没有昵称或号码正好是「{want}」的退样单。名字里有「{want}」的有：{'、'.join(close[:8])}。"
-                    "问店主是哪一位，再用她的抖音号 / 小红书号（或者完整的昵称）查。")
+                    "问店主是哪一位，再用她的抖音号 / 小红书号（或者完整的昵称）查。",
+                    *([] if args.json else card_offer(env, want)))
                 return 1
         rows = exact
     rows.sort(key=lambda r: str(r.get("applyTime") or ""), reverse=True)
@@ -731,7 +738,8 @@ def cmd_returns(env: dict, args) -> int:
     said = f"退回单号 {lid} 的" if lid else (f"「{args.creator}」的" if args.creator else "")
     say(f"聚水潭退样管理（{time.strftime('%m-%d %H:%M')} 读的，最近 250 张里）：")
     if not rows:
-        say(f"没有{said}退样单。" + ("（她寄回了却没有退样单：照 rules/退样.md 建一张，先 preview 给店主看）" if lid else ""))
+        say(f"没有{said}退样单。" + ("（她寄回了却没有退样单：照 rules/退样.md 建一张，先 preview 给店主看）" if lid else ""),
+            *(card_offer(env, args.creator.strip()) if args.creator and not lid else []))
         return 0
     shown = rows[:max(1, args.limit)]
     say(f"{said}退样单一共 {len(rows)} 张，新的在前" + (f"，列了 {len(shown)} 张：" if len(shown) < len(rows) else "："))
@@ -753,6 +761,8 @@ def cmd_find(env: dict, args) -> int:
         raise Refused("号码只有字母、数字、下划线、点、横线")
     if by != "name" and not args.full:
         hide(text)
+    if by == "name" and not args.json:                    # (her card first: what the bot already has of her)
+        say(*card_offer(env, text))
     reads_left(env)
     searches = platforms.find_searches([{"platform": p, "query": text, "by": by} for p in platforms_wanted])
     lock = cli_lock(env)
@@ -1654,13 +1664,16 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
         raise Refused("这台电脑没有商品目录（kb/products.json）：先同步商品目录")
     platform = str(spec.get("creator_platform") or "").strip().lower()
     if platform not in ("dy", "xhs"):
-        raise Refused("creator_platform 写她在哪个平台带货：dy（抖音）或 xhs（小红书）。不知道就先问她，不建线下单")
+        raise Refused("creator_platform 写她在哪个平台带货：dy（抖音）或 xhs（小红书）。不知道就先看她的资料卡"
+                      "（card <她的名字>），资料卡上也没有再问她，不建线下单")
     shop = str(spec.get("shop") or platform).strip().lower()
     if shop not in ("dy", "xhs"):
         raise Refused("shop 是 dy（抖店的商品）或 xhs（小红书店的商品）")
     given = [k for k in ("creator_account", "creator_uid") if str(spec.get(k) or "").strip()]
     if len(given) != 1:
-        raise Refused("她的号写一个：creator_account（抖音号 / 小红书号）或 creator_uid（UID）。没有就先问她要，不建线下单")
+        raise Refused("她的号写一个：creator_account（抖音号 / 小红书号）或 creator_uid（UID）。没有就先看她的资料卡"
+                      "（card <她的名字>：「可以直接用」「你确认过」「聚水潭查到」的号店主认了就能写），资料卡上也没有再问她要，"
+                      "不建线下单")
     receiver = chat_numbers(spec, receiver_of(spec.get("receiver")))
     items, rows = hats_to_items(catalog, shop, spec.get("hats"))
     action = {"action": SAMPLE, "shop": shop, "creator_platform": platform, "items": items,
@@ -2145,6 +2158,415 @@ def cmd_plans(env: dict, args) -> int:
         say(*plan_block(p))
     say(PLANS_END.format(read=read))
     return 0
+
+
+# ── commands: card (her 「资料卡」: the platform accounts the bot knows of her; card contract v1, read only) ─────────
+
+CARD_TABLE = "creator_facts"              # the bot writes it (PRM_ACCOUNT_CARD); this tool only reads it
+CARD_KINDS = {"dy_no": "抖音号", "dy_uid": "抖音 UID", "xhs_no": "小红书号"}
+CARD_KIND_PLATFORM = {"dy_no": "dy", "dy_uid": "dy", "xhs_no": "xhs"}
+CARD_LEVELS = ("confirmed", "checked", "heard")      # best first; ``rejected`` only counted
+CARD_STATES = {"confirmed": "你确认过", "checked": "聚水潭查到", "heard": "聊天里说过、还没核"}
+CARD_WHO = {"她": "她说的", "她那边": "她那边的人说的", "老板": "老板说的", "我们": "我们说的"}
+CARD_LINK_SOURCES = {"register": "登记达人时填的", "friend_add": "加百应达人微信时关联的",
+                     "account_find": "机器人在聚水潭找到、你确认过的", "task": "「做事」里你给的"}
+CARD_NO_TABLE = "机器人还没有「资料卡」的记录：PRM_ACCOUNT_CARD 没开，或者机器人还没更新"
+CARD_NOTHING = "机器人没有记下她的平台号"
+CARD_RECORD = "号 {name} 抖音号 <号码>"             # the bot's WeChat command that writes a fact (the recorder's)
+CARD_PICK = "号 {name} 1"                           # the owner's answer to the bot's question on two versions
+CARD_OFFER_MAX = 6
+CARD_FULL_HINT = "（号码只显示最后 4 位；要写进单子时，店主认了再加 --full 看完整的抖音号 / 小红书号，UID 照旧只显示最后 4 位）"
+
+
+def _at(value) -> float:
+    """A time column as a number (0 when it is not one: a row never stops the card)."""
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def card_table(db) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (CARD_TABLE,)).fetchone() \
+        is not None
+
+
+def card_parties(db, text: str) -> list:
+    """The bot's creators (``parties``) the owner means by ``text``: the one whose whole name it is (spaces and case
+    aside), else every one whose name has it, as ``[{"id", "name", "active"}]``, oldest first."""
+    want = " ".join(str(text or "").split()).casefold()
+    rows = [{"id": r["id"], "name": " ".join(str(r["name"] or "").split()), "active": bool(r["active"])}
+            for r in db.execute("SELECT id, name, active FROM parties ORDER BY id")]
+    exact = [r for r in rows if r["name"].casefold() == want]
+    return exact or [r for r in rows if want and want in r["name"].casefold()]
+
+
+def _order_account(execution: dict) -> str:
+    """Her 抖音号 / 小红书号 in a sample order's own CLI answer (``daren.platformNo`` of a step's ``raw``: the bot's
+    ``service._platform_no``)."""
+    for step in execution.get("steps") if isinstance(execution.get("steps"), list) else []:
+        raw = step.get("raw") if isinstance(step, dict) else None
+        data = platforms.parse_json(raw) if isinstance(raw, str) and "platformNo" in raw else None
+        daren = data.get("daren") if isinstance(data, dict) and isinstance(data.get("daren"), dict) else {}
+        if daren.get("platformNo"):
+            return str(daren["platformNo"])
+    return ""
+
+
+def card_trusted(db, party_id: int) -> list:
+    """What the bot trusts beside the card (the contract: never copied into ``creator_facts``), in the contract's order:
+    the accounts on her verified sample orders (the bot's own drafts that ``bot_checks`` reads; as
+    ``service.sample_creator_ids``), her ``creator_links`` (a 百应 conversation id is no UID: left out, as
+    ``PrmService._creator_ids``), the hand-made orders the bot put into her deal (``hand_samples``).  One entry per
+    account (a 号 and its UID one), ``[{"platform", "no", "uid", "from": [words], "at"}]``, newest first."""
+    entries: list = []
+
+    def add(platform, no, uid, said, at):
+        no, uid = str(no or "").strip(), str(uid or "").strip()
+        no = no if no and platforms.creator_account_ok(no) else ""
+        uid = uid if uid and platforms.creator_account_ok(uid) else ""
+        if platform not in ("dy", "xhs") or not (no or uid):
+            return
+        for e in entries:
+            if e["platform"] == platform and ((no and e["no"] and e["no"].casefold() == no.casefold())
+                                              or (not (no and e["no"]) and uid and e["uid"] == uid)):
+                e["no"], e["uid"] = e["no"] or no, e["uid"] or uid
+                if said not in e["from"]:
+                    e["from"].append(said)
+                e["at"] = max(e["at"], _at(at))
+                return
+        entries.append({"platform": platform, "no": no, "uid": uid, "from": [said], "at": _at(at)})
+
+    for row in db.execute("SELECT platform, created_at, decided_at FROM action_packets WHERE party_id = ? AND tool = ? "
+                          "AND status IN ('approved', 'sending', 'sent', 'failed') ORDER BY id DESC", (party_id, SAMPLE)):
+        data = _platform_json(row["platform"])
+        action = data.get("action") if isinstance(data.get("action"), dict) else {}
+        execution = data.get("execution") if isinstance(data.get("execution"), dict) else {}
+        if execution.get("outcome") != platforms.VERIFIED:
+            continue
+        created = execution.get("created") if isinstance(execution.get("created"), dict) else {}
+        made = str(created.get("sample_order_no") or "")
+        add(str(action.get("creator_platform") or ""),
+            created.get("creator_account") or action.get("creator_account") or _order_account(execution),
+            created.get("creator_uid") or action.get("creator_uid"),
+            f"寄样单 {made} 上的（机器人建的，核验过）" if made else "机器人建的寄样单上的（核验过）",
+            row["decided_at"] or row["created_at"])
+    for row in db.execute("SELECT platform, account, uid, uid_source, source, created_at FROM creator_links "
+                          "WHERE party_id = ? ORDER BY created_at DESC", (party_id,)):
+        how = CARD_LINK_SOURCES.get(str(row["source"] or ""))
+        add(str(row["platform"] or ""), row["account"], "" if row["uid_source"] == "buyin_im" else row["uid"],
+            f"合作单上关联的（{how}）" if how else "合作单上关联的", row["created_at"])
+    try:
+        for row in db.execute("SELECT order_no, platform, account, applied_at FROM hand_samples WHERE party_id = ? "
+                              "AND upper(status) != 'DELETED' ORDER BY applied_at DESC", (party_id,)):
+            add({"DY": "dy", "XHS": "xhs"}.get(str(row["platform"] or "").upper(), ""), row["account"], "",
+                f"手动建的寄样单 {row['order_no']} 上的（聚水潭里的）", row["applied_at"])
+    except sqlite3.OperationalError:                   # (a database from before the hand-made orders)
+        pass
+    entries.sort(key=lambda e: -e["at"])
+    return entries
+
+
+def card_detail(raw) -> dict:
+    """A fact's ``detail`` (the contract's JSON), {} when it does not parse or is not an object."""
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def card_facts(db, party_id: int) -> tuple:
+    """``(facts, rejected)``: her ``creator_facts`` rows of the three kinds that are not ``rejected``, best first
+    (confirmed, checked, heard; the newest said first inside one level), and how many she has that the owner said are
+    not hers.  A ``detail`` that does not parse is {} (shown without it)."""
+    facts, rejected = [], 0
+    for row in db.execute(f"SELECT id, kind, value, state, source, who, chat_id, said_at, noted_at, detail FROM "
+                          f"{CARD_TABLE} WHERE party_id = ?", (party_id,)):
+        value, state = " ".join(str(row["value"] or "").split()), str(row["state"] or "")
+        if row["kind"] not in CARD_KINDS or not value:
+            continue
+        if state == "rejected":
+            rejected += 1
+            continue
+        if state not in CARD_LEVELS:
+            continue
+        facts.append({"id": row["id"], "kind": row["kind"], "value": value, "state": state,
+                      "source": str(row["source"] or ""), "who": str(row["who"] or ""),
+                      "chat_id": str(row["chat_id"] or ""), "said_at": row["said_at"], "noted_at": row["noted_at"],
+                      "detail": card_detail(row["detail"])})
+    facts.sort(key=lambda f: (CARD_LEVELS.index(f["state"]), -_at(f["said_at"]), -_at(f["noted_at"]), -int(f["id"])))
+    return facts, rejected
+
+
+def card_groups(db) -> dict:
+    """The groups the bot knows by name (``boss_groups``: the ones it took over, linked by hand, scanned)."""
+    try:
+        return {str(r["chat"]): " ".join(str(r["name"] or "").split()) for r in db.execute("SELECT chat, name FROM "
+                                                                                            "boss_groups")}
+    except sqlite3.Error:
+        return {}
+
+
+def card_where(fact: dict, groups: dict, names) -> str:
+    """Where a fact was said, in the owner's words: 私聊 / 群「…」 / 老板私聊转来的记录 / 图上认出来的 / 聚水潭的寄样单
+    …尾号 / 你在微信里告诉机器人的; a forwarded record and a picture said after it."""
+    chat = fact["chat_id"]
+    place = (f"群{names.show(groups[chat])}" if groups.get(chat) else "群里") if chat.endswith("@chatroom") else \
+        ("私聊" if chat else "")
+    detail, source = fact["detail"], fact["source"]
+    tail_ = str(detail.get("order_tail") or "").strip()[-TAIL:]
+    if source == "jst":
+        return "聚水潭的寄样单" + (f" …{tail_}" if tail_ else "")
+    if source == "admin":
+        return "你在微信里告诉机器人的"
+    where = {"private": "私聊", "group": place if place.startswith("群") else "群里",
+             "boss_dm": "老板私聊转来的记录"}.get(source)
+    if source == "picture":
+        where = (f"{place}里的" if place else "") + "图上认出来的（可能有错字）"
+    elif detail.get("picture") is True:
+        where = (where or place or "") + "（图上认出来的，可能有错字）"
+    if detail.get("record") is True and source != "boss_dm":
+        where = (where or place or "") + "（聊天记录里）"
+    return where or place or "不知道在哪儿说的"
+
+
+def card_two(trusted: list, facts: list) -> list:
+    """The kinds with two (or more) ``heard`` numbers and nothing better of that kind (no confirmed or checked fact, no
+    number of the trusted places): the bot is waiting for the owner's word (the contract's ``conflict``)."""
+    out = []
+    for kind in CARD_KINDS:
+        heard = list(dict.fromkeys(f["value"] for f in facts if f["kind"] == kind and f["state"] == "heard"))
+        heard = [v for n, v in enumerate(heard) if v.casefold() not in {h.casefold() for h in heard[:n]}]
+        if len(heard) < 2:
+            continue
+        platform = CARD_KIND_PLATFORM[kind]
+        better = [f for f in facts if f["state"] != "heard" and (f["kind"] == kind or (
+            kind == "dy_uid" and f["kind"] == "dy_no" and str(f["detail"].get("uid") or "").strip()))]
+        better += [e for e in trusted if e["platform"] == platform and (e["uid"] if kind == "dy_uid" else e["no"])]
+        if not better:
+            out.append({"kind": kind, "values": heard})
+    return out
+
+
+def card_of(db, party_id: int) -> dict:
+    """Her card as data: ``table`` (creator_facts there), ``trusted``, ``facts``, ``rejected``, ``two``."""
+    trusted = card_trusted(db, party_id)
+    table = card_table(db)
+    facts, rejected = card_facts(db, party_id) if table else ([], 0)
+    return {"table": table, "trusted": trusted, "facts": facts, "rejected": rejected, "two": card_two(trusted, facts),
+            "groups": card_groups(db) if facts else {}}
+
+
+def card_number(kind: str, value: str, full: bool) -> str:
+    """A number as the neighbour look-ups show it: its last 4, a 号 whole with ``--full`` (never a UID)."""
+    return value if full and kind != "dy_uid" else tail(value)
+
+
+def _card_hide(card: dict, full: bool) -> None:
+    """Every number of the card shown by its tail from now on (``clean``); with ``--full`` the 号 left whole."""
+    for e in card["trusted"]:
+        hide(e["uid"], *(() if full else (e["no"],)))
+    for f in card["facts"]:
+        hide(str(f["detail"].get("uid") or ""), *(() if full and f["kind"] != "dy_uid" else (f["value"],)))
+    for two in card["two"]:
+        hide(*(() if full and two["kind"] != "dy_uid" else two["values"]))
+
+
+def card_entry_line(e: dict, full: bool) -> str:
+    kind = "抖音号" if e["platform"] == "dy" else "小红书号"
+    if e["no"]:
+        head = f"{kind} {card_number('dy_no', e['no'], full)}" + (f"（UID {tail(e['uid'])}）" if e["uid"] else "")
+    else:
+        head = f"{'抖音' if e['platform'] == 'dy' else '小红书'} UID {tail(e['uid'])}"
+    return f"  · {head}：{'；'.join(e['from'])}"
+
+
+def card_fact_line(f: dict, groups: dict, names, full: bool) -> str:
+    detail = f["detail"]
+    extra = []
+    if str(detail.get("uid") or "").strip() and f["kind"] != "dy_uid":
+        extra.append(f"UID {tail(detail['uid'])}")
+    nickname = " ".join(str(detail.get("nickname") or "").split())[:30]
+    if nickname:
+        extra.append(f"聚水潭里叫{names.show(nickname)}")
+    found = detail.get("found")
+    if isinstance(found, int) and not isinstance(found, bool) and f["state"] == "heard":
+        extra.append("聚水潭按这个号没查到" if found == 0 else f"聚水潭按这个号查到 {found} 位，认不准" if found > 1 else "")
+    state = CARD_STATES[f["state"]] + (f"（{'，'.join(x for x in extra if x)}）" if any(extra) else "")
+    parts = [f"{CARD_KINDS[f['kind']]} {card_number(f['kind'], f['value'], full)}：{state}",
+             card_where(f, groups, names), when(f["said_at"]), CARD_WHO.get(f["who"], "")]
+    return "  · " + " · ".join(p for p in parts if p)
+
+
+def card_lines(party: dict, card: dict, names, full: bool) -> list:
+    """Her card for the screen: the trusted places, the card's facts best first, the rejected count, two versions,
+    nothing known (what to do), the table not there."""
+    shown = names.show(party["name"])
+    call = shown[1:-1]
+    out = [f"{shown}的资料卡" + ("（这位达人停用了）" if not party["active"] else "") + "（机器人记下的平台号，只读）："]
+    if card["trusted"]:
+        out.append("机器人认定的（她的寄样单、合作单上关联的；可以直接用）：")
+        out += [card_entry_line(e, full) for e in card["trusted"]]
+    else:
+        out.append("机器人认定的：没有（合作单上没关联号，也没有核验过的寄样单）")
+    if not card["table"]:
+        out.append(CARD_NO_TABLE)
+    elif card["facts"]:
+        out.append("资料卡上记下的（好的在前，同一种里新的在前）：")
+        out += [card_fact_line(f, card["groups"], names, full) for f in card["facts"]]
+    elif card["trusted"]:
+        out.append("资料卡上没有别的号。")
+    if card["rejected"]:
+        out.append(f"另有 {card['rejected']} 个你说过不对的。")
+    for two in card["two"]:
+        shown_values = "、".join(card_number(two["kind"], v, full) for v in two["values"])
+        out.append(f"{CARD_KINDS[two['kind']]}有 {len(two['values'])} 个说法（{shown_values}），都是聊天里说的、还没核："
+                   f"机器人在等你一句话，照它在微信里问的那条回「{CARD_PICK.format(name=call)}」这样的（数字是它那条里的第几个）。")
+    if not card["trusted"] and not card["facts"]:
+        out.append(f"{CARD_NOTHING}。" + (
+            f"店主知道的话，在微信里给机器人发「{CARD_RECORD.format(name=call)}」，机器人记在她的资料卡上（助手自己不记）；"
+            if card["table"] else "") + "不知道就先读她的聊天找（chats / chat），或者 find-creator 按名字在聚水潭找。")
+    if not full and (card["trusted"] or card["facts"]):
+        out.append(CARD_FULL_HINT)
+    return out
+
+
+def card_json(party: dict, card: dict, names) -> dict:
+    shown = names.show(party["name"])
+    facts = [{"kind": f["kind"], "kind_words": CARD_KINDS[f["kind"]], "value": f["value"], "state": f["state"],
+              "state_words": CARD_STATES[f["state"]], "where": card_where(f, card["groups"], names),
+              "said_at": f["said_at"], "time": when(f["said_at"]), "who": f["who"],
+              "uid": str(f["detail"].get("uid") or ""), "nickname": str(f["detail"].get("nickname") or "")[:30]}
+             for f in card["facts"]]
+    return {"creator": {"id": party["id"], "name": shown[1:-1], "active": party["active"]}, "table": card["table"],
+            "trusted": [{k: e[k] for k in ("platform", "no", "uid", "from")} for e in card["trusted"]],
+            "facts": facts, "rejected": card["rejected"], "two_versions": card["two"],
+            "nothing": not card["trusted"] and not card["facts"]}
+
+
+def card_matches(parties: list, text: str, names) -> list:
+    """Several creators (or none) for ``text``: the lines that list them and ask (the look-ups' way)."""
+    if not parties:
+        return [f"机器人的达人名单里没有名字里有{quoted(' '.join(text.split()))}的达人（名字照机器人「合作单」里的写，也可以只写几个字）。"]
+    listed = "、".join(f"{names.show(p['name'])}（#{p['id']}" + ("，停用了" if not p["active"] else "") + "）"
+                       for p in parties[:12])
+    more = f" 等 {len(parties)} 位" if len(parties) > 12 else ""
+    return [f"名字里有{quoted(' '.join(text.split()))}的达人有 {len(parties)} 位：{listed}{more}。问店主是哪一位，"
+            "再用她完整的名字查（两位同名的：card --id <编号>，编号是名字后面的 #几）。"]
+
+
+def cmd_card(env: dict, args) -> int:
+    """Her 「资料卡」 (card contract v1): what the bot trusts beside the card, then the card's facts (``creator_facts``),
+    from the bot's database opened read only (``bot_db_open``); several creators of that name: listed, nothing more."""
+    text = " ".join(args.name or [])
+    if not text.strip() and args.id is None:
+        raise Refused("写她名字里的字：card <名字>（同名的两位：card --id <编号>）")
+    db, why = bot_db_open(env)
+    if db is None:
+        raise Refused(f"机器人的数据库：{why}")
+    try:
+        if args.id is not None:
+            row = db.execute("SELECT id, name, active FROM parties WHERE id = ?", (args.id,)).fetchone()
+            parties = [{"id": row["id"], "name": " ".join(str(row["name"] or "").split()),
+                        "active": bool(row["active"])}] if row else []
+            if not parties:
+                raise Refused(f"机器人的达人名单里没有编号 #{args.id}")
+        else:
+            parties = card_parties(db, text)
+        card = card_of(db, parties[0]["id"]) if len(parties) == 1 else None
+    except sqlite3.Error as e:
+        raise Refused(f"机器人的数据库读不了（{type(e).__name__}）") from None
+    finally:
+        db.close()
+    names = Names(env)
+    if card is None:
+        if args.json:
+            show_json({"matches": [{"id": p["id"], "name": names.show(p["name"])[1:-1], "active": p["active"]}
+                                   for p in parties]})
+        else:
+            say(*card_matches(parties, text, names))
+        return 1
+    _card_hide(card, args.full)
+    if args.json:
+        show_json(card_json(parties[0], card, names))
+        return 0
+    say(*card_lines(parties[0], card, names, args.full))
+    return 0
+
+
+def card_known(card: dict) -> list:
+    """Her accounts, best first, one line each for an offer: ``[(kind, number, usable, words)]`` (usable: a trusted
+    place, confirmed, checked)."""
+    out, seen = [], set()
+
+    def put(kind, number, usable, words):
+        key = (kind, number.casefold())
+        if number and key not in seen:
+            seen.add(key)
+            out.append((kind, number, usable, words))
+
+    for e in card["trusted"]:
+        put("dy_no" if e["platform"] == "dy" else "xhs_no", e["no"], True, "机器人认定的")
+        put("dy_uid", e["uid"] if e["platform"] == "dy" else "", True, "机器人认定的")
+    for f in card["facts"]:
+        put(f["kind"], f["value"], f["state"] != "heard", CARD_STATES[f["state"]])
+        if f["state"] != "heard" and f["kind"] == "dy_no":
+            put("dy_uid", str(f["detail"].get("uid") or "").strip(), True, CARD_STATES[f["state"]])
+    return out
+
+
+def card_offer(env: dict, text: str) -> list:
+    """Before a look-up asks for her account (find-creator by her name; orders / returns --creator with a name that
+    matched nothing): what her card holds, if ``text`` is one creator of the bot's — the trusted places, confirmed and
+    checked as the accounts to use, a heard one 「聊天里说过、还没核」; several creators: one line pointing at ``card``.
+    [] when there is nothing to offer or the database cannot be read (the look-up goes on as before)."""
+    if not " ".join(str(text or "").split()):
+        return []
+    db, _ = bot_db_open(env)
+    if db is None:
+        return []
+    try:
+        parties = card_parties(db, text)
+        card = card_of(db, parties[0]["id"]) if len(parties) == 1 else None
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+    if not parties:
+        return []
+    if card is None:
+        return [f"机器人的资料卡：名字里有{quoted(' '.join(text.split()))}的达人有 {len(parties)} 位，"
+                "card <她完整的名字> 看她记下的号。"]
+    known = card_known(card)
+    if not known:
+        return []
+    _card_hide(card, False)
+    call = Names(env).show(parties[0]["name"])
+    lines = [f"机器人的资料卡里{call}记着这些号（card {call[1:-1]} 看全，--full 看完整号码）："]
+    for kind, number, usable, words in known[:CARD_OFFER_MAX]:
+        lines.append(f"  · {CARD_KINDS[kind]} {tail(number)}：" + (f"可以用（{words}）" if usable else
+                                                                  "聊天里说过、还没核（先给店主认）"))
+    if len(known) > CARD_OFFER_MAX:
+        lines.append(f"  ……还有 {len(known) - CARD_OFFER_MAX} 个（card 看全）")
+    return lines
+
+
+def card_doctor(db) -> str:
+    """doctor's line on the card: the table there or not, how many creators have an account on it (not rejected), when
+    the newest fact was noted (never a name or a number)."""
+    try:
+        if not card_table(db):
+            return "资料卡：没有记录（PRM_ACCOUNT_CARD 没开，或者机器人还没更新）"
+        kinds = ",".join("?" * len(CARD_KINDS))
+        count = db.execute(f"SELECT COUNT(DISTINCT party_id) FROM {CARD_TABLE} WHERE state != 'rejected' AND kind IN "
+                           f"({kinds})", tuple(CARD_KINDS)).fetchone()[0]
+        newest = db.execute(f"SELECT MAX(noted_at) FROM {CARD_TABLE}").fetchone()[0]
+    except sqlite3.Error as e:
+        return f"资料卡：读不了（{type(e).__name__}）"
+    if newest is None:
+        return "资料卡：有记录表，还没记下一个号"
+    return f"资料卡：{count} 位达人记着平台号，最新的一条是 {when(newest)} 记下的（看：card <名字>）"
 
 
 # ── the tool's own record (made.jsonl): started, outcome, settled ────────────────────────────────────────────────
@@ -2687,6 +3109,11 @@ def parser() -> argparse.ArgumentParser:
     pl.add_argument("--limit", type=int, default=PLANS_LIMIT_DEFAULT, help="最多列几个（新的在前）")
     pl.add_argument("--rules", action="store_true", help="看大脑的规矩（tools/claude_relay/plan_rules.md）")
     pl.add_argument("--json", action="store_true")
+    cd = add("card", "她的资料卡（机器人的数据库，只读）：机器人记下的她的抖音号 / 抖音 UID / 小红书号，在哪儿说的、核没核")
+    cd.add_argument("name", nargs="*", metavar="名字", help="她名字里的字（机器人「合作单」里的名字；有空格也行）")
+    cd.add_argument("--id", type=int, default=None, help="两位同名时：名字后面的 #几")
+    cd.add_argument("--full", action="store_true", help="显示完整的抖音号 / 小红书号（UID 照旧只显示最后 4 位）")
+    cd.add_argument("--json", action="store_true")
     pr = add("products", "查商品目录")
     pr.add_argument("query")
     pr.add_argument("--shop", choices=("dy", "xhs", "tb"), default="")
@@ -2712,7 +3139,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
-            "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "plans": cmd_plans,
+            "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "plans": cmd_plans, "card": cmd_card,
             "products": cmd_products, "sheet": cmd_sheet, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,

@@ -12,11 +12,12 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | `doctor [--offline] [--config 文件]` | 配置、各平台命令行、子账号核对、店铺和快递、商品目录多旧、帽子图库、机器人的数据库、执行台账；不带 `--offline` 再各读一行看登录 | 只读 |
 | `chats [字 …] [--limit N]` | 这个微信号最近的聊天（机器人的「读聊天」：`GET /relay/chats`，经 `tools/claude_relay/peek.py` 的客户端；只读）：`ref  群聊/私聊  时间  名字`，夹在两行标记中间，没有 wxid | 只写自己的文件夹 |
 | `chat 名字\|ref [--last N] [--before 时间戳] [--no-images]` | 一个聊天最近的话（`GET /relay/chat`，最多 200 条，旧的在前；什么都不记成已读）：时间、谁说的（这个号的是 `我们`、微信自己的 `（微信）`，别人的名字一律在「」里）、话，转发的聊天记录一条一行；夹在带这次编号的两行标记中间；老板的名字换成 `PRM_BOSS_CALL`、`PRM_GROUP_OURS` 的名字换成「我们的同事」（机器人的 .env 和它数据库里认出的老板名字）；手机号是助手那一张号码表里的占位符（〈手机3〉：哪次读都是同一个号码，`numbers.json`），最后几行写每个占位符的号码是谁发的、在哪个聊天里；聊天里本来就有的「〈手机1〉」写成「[原文:手机1]」；证件号打码、不记；带标签的微信号打码；图片（和聊天记录里的图）存进工作目录的 `图片/<ref>-<时间>/NN.jpg`，路径写在那条下面；机器人中途不回答了：后面的图不再取 | 只写自己的文件夹和那个图片文件夹 |
-| `returns [--creator X] [--waybill 运单号] [--limit N] [--json]` | 聚水潭「退样管理」（`jst returns`，`--lid` 按运单号；只读，读最近 250 张）：退样单号、状态（机器人的说法：`platforms.RETURN_STATES`）、谁的（号只写最后 4 位）、退回单号、哪天建的、仓库收到的商品、售后单；`--creator` 只认一模一样的号或昵称；一张都没有时说照 rules/退样.md 建 | 只读 |
+| `returns [--creator X] [--waybill 运单号] [--limit N] [--json]` | 聚水潭「退样管理」（`jst returns`，`--lid` 按运单号；只读，读最近 250 张）：退样单号、状态（机器人的说法：`platforms.RETURN_STATES`）、谁的（号只写最后 4 位）、退回单号、哪天建的、仓库收到的商品、售后单；`--creator` 只认一模一样的号或昵称（按名字一张都没对上时再印她资料卡上的号）；一张都没有时说照 rules/退样.md 建 | 只读 |
 | `plans [--days N] [--name 字] [--differs] [--limit N] [--json] [--rules]` | 机器人「大脑」试运行（`PRM_PLAN=shadow`）记在它数据库 `plans` 表里的计划（经 `bot_db_open` 只读打开，名字从 `parties`）：第一行今天（`--days N`：从 N-1 天前的半夜起，最多 30）几个、一样 / 不一样 / 还没比 / 没出成各几个；一个计划一段，新的在前（`--limit`，默认 30），夹在带这次编号的两行标记中间：时间、谁、私聊 / 群、她的话（每句截到 60 字，最多最近 8 句，占位符照存的印）、大脑 / 会回 / 会做（机器人通知的说法）/ 要问你 / 把握、现在的流程（`old`）、对比；JSON 读不出的一条只写「（这一条读不出）」；没有这张表一句话、退出码 0；`--differs` 只列不一样的；`--rules` 原样印 `tools/claude_relay/plan_rules.md`（机器人的「大脑」读的同一份；工作目录的窗口读不到文件夹外面） | 只读 |
-| `orders [--creator X] [--limit N] [--json]` | `jst samples --mine`：我们子账号在公司最新 100 张里的寄样单，机器人 `<sample_status>` 的说法（只打了面单的「已出单号、还没发出」）；`--creator` 只认一模一样的号或昵称，只对上名字的一部分时列出那几个昵称、请人认 | 只读 |
+| `card 名字 [--id N] [--full] [--json]` | 机器人给达人记的「资料卡」（`PRM_ACCOUNT_CARD`，约定 v1：它数据库的 `creator_facts`，经 `bot_db_open` 只读打开，名字从 `parties`）：先是机器人认定的（她核验过的寄样单上的号：`action_packets` 里的 `jst.sample_order`；`creator_links`，百应会话编号不当 UID；放进她合作单的手动建的单 `hand_samples`），一个号一行；再是资料卡上不是 `rejected` 的，好的在前（你确认过 / 聚水潭查到 / 聊天里说过、还没核，同一种里新说的在前）：种类、号（最后 4 位，`--full` 放开抖音号 / 小红书号，UID 照旧 4 位）、聚水潭查到的 UID 和昵称（`detail`）、在哪儿（私聊 / 群「…」（`boss_groups` 的群名）/ 老板私聊转来的记录 / 图上认出来的 / 聚水潭的寄样单 …尾号 / 你在微信里告诉机器人的）、哪天、谁说的；说过不对的只数个数；同一种两个以上聊天里的说法、没有更好的：一行说机器人在等店主回「号 <名字> 1」；什么都没有：「机器人没有记下她的平台号」和机器人的「号 <名字> 抖音号 <号码>」（助手自己从不写）；没有这张表一句话、退出码 0、机器人认定的照印；`detail` 读不出的不带它；名字整个对上的那一位，不然名字里有这几个字的：几位就列出来、退出码 1（同名的用 `--id`） | 只读 |
+| `orders [--creator X] [--limit N] [--json]` | `jst samples --mine`：我们子账号在公司最新 100 张里的寄样单，机器人 `<sample_status>` 的说法（只打了面单的「已出单号、还没发出」）；`--creator` 只认一模一样的号或昵称，只对上名字的一部分时列出那几个昵称、请人认；一张都没对上时再印她资料卡上的号（`card_offer`） | 只读 |
 | `order YP… [--json]` | 一张单：状态、几个包裹、每个运单号发没发出、帽子 | 只读 |
-| `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码） | 只读 |
+| `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码）；按名字找时先印她资料卡上的号（`card_offer`：机器人认定的、你确认过、聚水潭查到的「可以用」，聊天里说过的「还没核」），再照旧去聚水潭找 | 只读 |
 | `products 编码\|款号\|字 [--shop dy\|xhs\|tb]` | 商品目录（`kb/products.json`）：编码、颜色、每家店的价和 9 折直播价，从不说库存 | 只读 |
 | `sheet 图=编码 …` | `hat_match.py sheet`（她的图、店里这一款的模特图、这个颜色的图） | 只写自己的文件夹 |
 | `preview 单子.json [--json]` | 寄样单（`hats` 按编码）或机器人的任何平台动作：`platforms.preview`（不带 `--execute`），寄样单还出对图单、查重；能建的给一个指纹（她 7 天内已经有寄样单时不给，指到 `preview-again`） | 只写自己的文件夹 |
@@ -58,7 +59,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 ## 屏幕上看得到什么
 
 - 从不打印 `config.json` / `.env` 的内容、token、cookie。
-- 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
+- 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full`、`card --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
 - 只读的命令只写助手自己的文件夹（`~/.claude-relay/assistant/`：`previews/`、`sheets/`、`made.jsonl`、`specs.json`、`reads.json`；`sheets_dir` 可以改到工作目录里）和那把共用的锁文件。
 - 每次启动先清旧的：号码表里最后一次读到以后超过 24 小时的占位符（`numbers.json`：只有手机号和在哪儿见过的，计数从不往回退）、以前版本的 `chatreads/`、写到一半留下的 `.part`、读聊天存的图片文件夹（`chatpics.json` 记着的，只删 `NN.jpg` 这样的文件，空了再删文件夹）7 天、预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
 - 10 分钟里最多跑 `reads_per_10min`（默认 30）次平台命令（每一次 `platforms.run_cli` 记在 `reads.json`）：多了只读的命令说「先停一下」（建单不受它管）。
