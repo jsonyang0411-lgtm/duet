@@ -136,7 +136,13 @@ LIVE = ("open", "preparing", "ready", "waiting_admin", "waiting_creator", "execu
 EVENTS = ("task_open", "task_line", "task_gap", "task_ready", "task_done", "task_end")
 SEEN_EVENT = "task_seen"              # a kind phase 1 does not prepare, spotted (counted in the trial week)
 WHO = {"her": "她", "her_side": "她那边的人", "boss": "老板", "us": "我们"}
-OPENED_BY = {"her": "her", "her_side": "her_side", "boss": "boss_at", "boss_record": "boss_record", "boss_dm": "boss_dm"}
+OPENED_BY = {"her": "her", "her_side": "her_side", "boss": "boss_at", "boss_record": "boss_record", "boss_dm": "boss_dm",
+             "plan": "plan"}
+# 大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02): a line of hers the plan answers is held from 认事 (``heard``'s
+# ``planned``: the item's PLAN_MARK) until the plan settles it (``plan_done``); one held longer than this goes to 认事 as
+# ever (never a line nobody judges)
+PLAN_MARK = "plan"
+PLAN_HOLD_SEC = 15 * 60
 ROUND_SEC = 5
 SETTLE_SEC = 8.0                      # the drafting job's (PrmService SETTLE_SEC): a burst is one judgement
 CONTEXT_LINES, CONTEXT_SEC = 12, 6 * 3600
@@ -646,13 +652,15 @@ class Tasks:
     # ── her lines (PrmService._take, _missed, _own_line, sent drafts) ─────
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False, boss: bool = False,
-              files: tuple = (), msg: Optional[dict] = None, ours: bool = False, lost: int = 0) -> None:
+              files: tuple = (), msg: Optional[dict] = None, ours: bool = False, lost: int = 0,
+              planned: bool = False) -> None:
         """A line in a chat of hers the bot reads (drafted or not): kept masked for the next judgement (``ours``: a
         line of ours, context only, never judged) and joined to a live task of her deal (which prepares again; one
         executing gets one admin line, 4.3).  ``lost``: how many pictures of the message did not reach this PC (the
         caller knows: a picture message the relay brought no file for, a record's pictures not here; 2026-12-01, the words
-        were read for it and a relay problem's words were not: such a picture had no number and no count).  Never
-        raises."""
+        were read for it and a relay problem's words were not: such a picture had no number and no count).  ``planned``
+        (大脑, PRM_PLAN=on): the plan answers this line: no 认事 for it until the plan settles it (``plan_done``; a live
+        task hears it exactly as ever).  Never raises."""
         if not self.on:
             return
         try:
@@ -677,6 +685,8 @@ class Tasks:
                         "lost": lost, "spotted": ours}
                 if kept_msg:
                     item["msg"] = kept_msg
+                if planned and not ours:
+                    item[PLAN_MARK] = True             # (大脑: 认事 waits for the plan, ``plan_done``)
                 entry = self._entry(deal["id"])
                 lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_SEC]
                 entry["lines"] = kept_lines(lines + [item], LINES_CHARS, LINES_KEPT)[0]
@@ -1057,7 +1067,9 @@ class Tasks:
             for x in fresh:
                 if now - float(x.get("heard") or 0) > SPOT_STALE_SEC:
                     x["spotted"] = True                # (too old to judge: a worker was away)
-            fresh = [x for x in fresh if not x.get("spotted")]
+                if x.get(PLAN_MARK) and now - float(x.get("heard") or 0) >= PLAN_HOLD_SEC:
+                    x.pop(PLAN_MARK, None)             # (大脑: held too long for the plan: judged as ever)
+            fresh = [x for x in fresh if not x.get("spotted") and not x.get(PLAN_MARK)]
             if not fresh or now - max(float(x.get("heard") or 0) for x in fresh) < SETTLE_SEC:
                 continue
             first = min(float(x.get("heard") or 0) for x in fresh)
@@ -1299,7 +1311,7 @@ class Tasks:
             entry["tries"], entry["wait"] = tries, now + SPOT_RETRY_SEC
             return True
         for x in entry.get("lines") or []:
-            if not x.get("spotted") and int(x.get("n") or 0) <= int(mine.get("upto") or 0):
+            if not x.get("spotted") and not x.get(PLAN_MARK) and int(x.get("n") or 0) <= int(mine.get("upto") or 0):
                 x["spotted"] = True
         entry.pop("tries", None)
         entry.pop("wait", None)
@@ -1339,7 +1351,8 @@ class Tasks:
                             mine["deal"], SPOT_RETRY_SEC)
                 self._save()
                 return
-            batch = [x for x in entry["lines"] if not x.get("spotted") and int(x["n"]) <= int(mine["upto"])]
+            batch = [x for x in entry["lines"] if not x.get("spotted") and not x.get(PLAN_MARK)
+                     and int(x["n"]) <= int(mine["upto"])]
             for x in batch:
                 x["spotted"] = True
             entry.pop("tries", None)
@@ -1359,19 +1372,22 @@ class Tasks:
         if tasks:
             logger.info("PRM: 「做事」: job #%d: deal %d: %s", job["id"], deal["id"], ", ".join(t["kind"] for t in tasks))
 
-    def spotted(self, deal: dict, t: dict, batch: list, now: float, by_draft: bool = False) -> Optional[int]:
+    def spotted(self, deal: dict, t: dict, batch: list, now: float, by_draft: bool = False,
+                by_plan: bool = False) -> Optional[int]:
         """One spotted kind of a batch: a sample order (past the receipt guard) opens or joins her task; any other kind is
-        one deal event.  Returns the task's id."""
+        one deal event.  Returns the task's id.  ``by_plan`` (大脑, PRM_PLAN=on, ``plan_done``): the deciding step that saw
+        her whole state said so: the guards against 认事's misreadings (a receipt, a question about an order placed) are
+        not asked, the task's ``opened_by`` is ``plan``."""
         store = self._service.store
         kind = str(t.get("kind") or "")
+        by = "plan" if by_plan else "draft" if by_draft else "spot"
         if kind not in PREPARED:
-            store.add_event(deal["id"], deal["party_id"], SEEN_EVENT, {"kind": kind, "by": "draft" if by_draft else
-                                                                        "spot"}, actor="system", now=now)
+            store.add_event(deal["id"], deal["party_id"], SEEN_EVENT, {"kind": kind, "by": by}, actor="system", now=now)
             return None
-        if self._recent_order(deal["id"], RECEIPT_DAYS, now) is not None and receipt(batch):
+        if not by_plan and self._recent_order(deal["id"], RECEIPT_DAYS, now) is not None and receipt(batch):
             logger.info("PRM: 「做事」: deal %d: a receipt of shipped samples, not a request (the guard)", deal["id"])
             return None
-        if order_question(batch) and self._live(deal["id"], kind) is None:
+        if not by_plan and order_question(batch) and self._live(deal["id"], kind) is None:
             logger.info("PRM: 「做事」: deal %d: a question about an order placed already (shipping, an expedite), not a "
                         "sample request (the guard)", deal["id"])
             return None
@@ -1404,13 +1420,12 @@ class Tasks:
             who = next((x["who"] for x in batch if x["who"] != "us"), "her")
             chat = next((x["chat"] for x in batch if x["who"] != "us"), "")
             task_id = store.add_task(deal_id=deal["id"], party_id=deal["party_id"], kind=kind,
-                                     opened_by=OPENED_BY.get(who, "her"), chat_id=chat, window_from=window,
-                                     lines=lines, now=now)
+                                     opened_by=OPENED_BY["plan"] if by_plan else OPENED_BY.get(who, "her"), chat_id=chat,
+                                     window_from=window, lines=lines, now=now)
             fields = {"asked": {"who": who, "at": first, "quote": str(t.get("quote") or "")[:20]},
                       **({"cut": cut} if cut else {})}
             store.update_task(task_id, now, fields=fields)
-            store.add_event(deal["id"], deal["party_id"], "task_open", {"task": task_id, "kind": kind,
-                                                                        "by": "draft" if by_draft else "spot"},
+            store.add_event(deal["id"], deal["party_id"], "task_open", {"task": task_id, "kind": kind, "by": by},
                             actor="system", now=now)
             self._load()["due"][str(task_id)] = now
             self._save()
@@ -1438,6 +1453,59 @@ class Tasks:
                              by_draft=True)
         except Exception:
             logger.exception("PRM: 「做事」: a draft's task could not be read")
+
+    # ── 大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02) ──────────────────
+
+    def plan_done(self, deal_id, until: float, *, bound: bool, sample: Optional[str] = None,
+                  now: Optional[float] = None) -> Optional[int]:
+        """The lines of her deal the plan answers (``heard``'s ``planned``; heard at ``until`` or before) are settled.
+        ``bound`` False (the plan failed or did not answer in time, no worker knows the op, a person had her deal): they
+        go to 认事 as ever (only their mark goes).  ``bound`` True (the plan answered): they count as judged (no 认事 for
+        them); ``sample`` (the plan's ``sample_order``, its ``what``): her task is opened or joined as ``spotted`` does
+        (``by_plan``).  Returns the task's id (None: none).  Never raises."""
+        if not self.on:
+            return None
+        now = self._clock() if now is None else now
+        try:
+            with self._lock:
+                entry = self._load()["deals"].get(str(int(deal_id)))
+                held = [x for x in (entry or {}).get("lines") or []
+                        if x.get(PLAN_MARK) and float(x.get("heard") or 0) <= float(until)]
+                for x in held:
+                    x.pop(PLAN_MARK, None)
+                    if bound:
+                        x["spotted"] = True
+                if held:
+                    self._save()
+                batch = [x for x in held if x.get("who") != "us"]
+                if bound and sample is not None and not batch:
+                    batch = [x for x in (entry or {}).get("lines") or []     # (lines heard in a takeover, say)
+                             if x.get("who") != "us" and now - float(x.get("heard") or 0) < CONTEXT_SEC][-6:]
+            if not bound or sample is None:
+                return None
+            deal = self._service.store.deal(int(deal_id))
+            if deal is None or not batch:
+                logger.info("PRM: 「做事」: deal %s: the plan's sample order has no line of hers to open a task with",
+                            deal_id)
+                return None
+            return self.spotted(deal, {"kind": "sample_order", "quote": str(sample or "")[:20]}, batch, now,
+                                by_plan=True)
+        except Exception:
+            logger.exception("PRM: 「做事」: the plan's lines of deal %s could not be settled", deal_id)
+            return None
+
+    def unplan_all(self) -> int:
+        """PRM_PLAN no longer ``on``: every line held for a plan goes to 认事 as ever.  How many."""
+        if not self.on:
+            return 0
+        with self._lock:
+            state = self._load()
+            held = [x for e in state["deals"].values() for x in e.get("lines") or [] if x.get(PLAN_MARK)]
+            for x in held:
+                x.pop(PLAN_MARK, None)
+            if held:
+                self._save()
+        return len(held)
 
     def _on_prepare(self, job: dict, status: str, meta: dict) -> None:
         now = self._clock()

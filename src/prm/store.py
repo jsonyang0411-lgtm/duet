@@ -506,7 +506,8 @@ CREATE INDEX IF NOT EXISTS tasks_deal ON tasks(deal_id, state);
 -- 大脑试运行 (PRM_PLAN shadow, 2026-12-01, src/prm/plan.py): one request to the worker's deciding step (op ``plan``) for a
 -- burst of her lines, what it answered (``plan``) and what the existing flows did with the same lines (``old``, filled
 -- some minutes later; ``verdict`` same / differs).  The owner's assistant reads it (read-only).  Made even with the switch
--- off (an old database gets it on open), never a row then.
+-- off (an old database gets it on open), never a row then.  Mode ``on`` (2026-12-02): no ``old`` / ``verdict``; ``done``
+-- says what the plan started and how each start ended (an old database gets the column on open).
 CREATE TABLE IF NOT EXISTS plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     party_id INTEGER NOT NULL,
@@ -522,7 +523,8 @@ CREATE TABLE IF NOT EXISTS plans (
     problem TEXT NOT NULL DEFAULT '',
     old TEXT NOT NULL DEFAULT '{}',
     verdict TEXT NOT NULL DEFAULT '',
-    told_at REAL
+    told_at REAL,
+    done TEXT NOT NULL DEFAULT '{}'
 );
 -- 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, 2026-12-02, src/prm/account_card.py): what the bot heard, checked or was told
 -- of a creator's platform accounts, one row a number (kind dy_no 抖音号 | dy_uid 抖音 UID | xhs_no 小红书号; the number
@@ -617,6 +619,9 @@ _ADDED_COLUMNS = (
     # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): what was told of a hand-made order
     # split into packages (its batches: the waybills and ERP orders told, the items' sent counts then); "{}" when none
     ("hand_samples", "parcels", "TEXT NOT NULL DEFAULT '{}'"),
+    # 大脑正式版 (PRM_PLAN=on, 2026-12-02, src/prm/plan.py): what a plan of mode ``on`` started and how each start ended
+    # (``{"task", "link", "find", "asked", "draft", "fallback"}``); "{}" for every row of shadow (and one not settled yet)
+    ("plans", "done", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 # What the creators wrote, or our side's own words, waiting for the next draft job.
@@ -1992,8 +1997,8 @@ class PrmStore:
 
     # ── 大脑试运行 (PRM_PLAN, src/prm/plan.py) ─────────────────────────────
 
-    PLAN_JSON = {"lines": [], "plan": {}, "old": {}}
-    PLAN_FIELDS = ("state", "planned_at", "job_id", "lines", "plan", "problem", "old", "verdict", "told_at")
+    PLAN_JSON = {"lines": [], "plan": {}, "old": {}, "done": {}}
+    PLAN_FIELDS = ("state", "planned_at", "job_id", "lines", "plan", "problem", "old", "verdict", "told_at", "done")
 
     @classmethod
     def _plan_view(cls, row) -> Optional[dict]:
@@ -2021,9 +2026,19 @@ class PrmStore:
         return self._plan_view(row)
 
     def plan_rows(self, states: tuple = (), *, deal_id: Optional[int] = None, verdict: Optional[str] = None,
-                  before: Optional[float] = None, limit: int = 500) -> list[dict]:
-        """Plans, the oldest first: of these ``states``, of one deal, with this ``verdict``, created before ``before``."""
+                  before: Optional[float] = None, limit: int = 500, mode: Optional[str] = None,
+                  other_than: Optional[str] = None, undone: bool = False) -> list[dict]:
+        """Plans, the oldest first: of these ``states``, of one deal, with this ``verdict``, created before ``before``, of
+        this ``mode`` (or of any but ``other_than``), not settled yet (``undone``: ``done`` empty)."""
         sql, where, args = "SELECT * FROM plans", [], []
+        if mode is not None:
+            where.append("mode = ?")
+            args.append(str(mode))
+        if other_than is not None:
+            where.append("mode != ?")
+            args.append(str(other_than))
+        if undone:
+            where.append("done = '{}'")
         if states:
             where.append(f"state IN ({', '.join('?' * len(states))})")
             args += list(states)
@@ -2042,8 +2057,9 @@ class PrmStore:
             rows = self._conn.execute(sql + " ORDER BY id LIMIT ?", (*args, int(limit))).fetchall()
         return [self._plan_view(r) for r in rows]
 
-    def update_plan(self, plan_id: int, **fields) -> Optional[dict]:
-        """Write some of a plan's ``PLAN_FIELDS`` (the JSON ones as Python values); returns the row."""
+    def update_plan(self, plan_id: int, only_state: Optional[str] = None, **fields) -> Optional[dict]:
+        """Write some of a plan's ``PLAN_FIELDS`` (the JSON ones as Python values); returns the row.  ``only_state``:
+        only while the row is in that state (None returned when it is not: somebody else moved it first)."""
         unknown = set(fields) - set(self.PLAN_FIELDS)
         if unknown:
             raise ValueError(f"not a plan field: {sorted(unknown)}")
@@ -2052,9 +2068,13 @@ class PrmStore:
         values = {k: (json.dumps(v, ensure_ascii=False) if k in self.PLAN_JSON else v) for k, v in fields.items()}
         names = sorted(values)
         with self._lock:
-            self._conn.execute(f"UPDATE plans SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
-                               (*[values[n] for n in names], int(plan_id)))
+            cur = self._conn.execute(f"UPDATE plans SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?"
+                                     + (" AND state = ?" if only_state is not None else ""),
+                                     (*[values[n] for n in names], int(plan_id),
+                                      *([str(only_state)] if only_state is not None else [])))
             self._conn.commit()
+            if only_state is not None and cur.rowcount != 1:
+                return None
         return self.plan_row(plan_id)
 
     def plans_told(self, since: float, party_id: Optional[int] = None) -> int:

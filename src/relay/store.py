@@ -23,8 +23,11 @@ back to WeChat on its own).  A worker only gets the kinds it says it can do
 ``meta`` is what the worker needs besides the text (JSON; for ``prm`` the
 creator's party id).  ``ready_at`` holds a job back a little: a creator's
 messages that come in quick succession are added to it (``append_pending``)
-instead of becoming jobs of their own.  ``relay_outfiles`` are the files a
-``prm`` job's worker sends back (pictures from the material folder).
+instead of becoming jobs of their own.  ``held_until`` holds one back for
+longer whatever ``ready_at`` says (src/prm's 大脑, PRM_PLAN=on: a creator's
+draft job waits for her burst's plan; ``hold`` / ``release``).
+``relay_outfiles`` are the files a ``prm`` job's worker sends back (pictures
+from the material folder).
 
 The router thread adds jobs, the HTTP threads hand them out and take the
 results, the delivery thread marks them sent: one connection, one lock.  A
@@ -154,6 +157,9 @@ _ADDED_COLUMNS = (
     ("relay_jobs", "kind", "TEXT NOT NULL DEFAULT 'admin'"),
     ("relay_jobs", "meta", "TEXT NOT NULL DEFAULT '{}'"),
     ("relay_jobs", "ready_at", "REAL"),
+    # src/prm's 大脑 (PRM_PLAN=on, 2026-12-02): a draft job held for its burst's plan (``hold`` / ``release``); NULL:
+    # not held.  ``append_pending`` never touches it (her later line re-times ``ready_at``, never the hold)
+    ("relay_jobs", "held_until", "REAL"),
 )
 
 
@@ -318,6 +324,42 @@ class RelayStore:
                                    (text, float(ready_at), row["id"]))
             self._conn.commit()
             return int(row["id"])
+
+    def hold(self, job_id: int, until: float) -> bool:
+        """src/prm's 大脑 (PRM_PLAN=on, 2026-12-02): a job no worker has taken yet is not handed out before ``until``,
+        whatever its ``ready_at`` says (a later line joining it re-times ``ready_at`` only), until ``release``; the hold
+        only ever later here.  ``until`` is the last resort: the bot releases it sooner.  True when held; False when a
+        worker took it first (or it is gone)."""
+        with self._tx():
+            cur = self._conn.execute(
+                "UPDATE relay_jobs SET held_until = MAX(COALESCE(held_until, 0), ?) WHERE id = ? AND status = 'pending'",
+                (float(until), int(job_id)))
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def release(self, job_id: int, edit: Optional[Callable[[dict], Optional[dict]]] = None) -> bool:
+        """A held job (``hold``) may be handed out again; its meta becomes ``edit(its meta)`` in the same step (None:
+        left as it is).  True when it was still queued; False when a worker took it first (or it is gone)."""
+        with self._tx():
+            row = self._conn.execute("SELECT meta FROM relay_jobs WHERE id = ? AND status = 'pending'",
+                                     (int(job_id),)).fetchone()
+            if row is None:
+                return False
+            new = edit(_meta_of(row["meta"])) if edit is not None else None
+            if new is None:
+                self._conn.execute("UPDATE relay_jobs SET held_until = NULL WHERE id = ?", (int(job_id),))
+            else:
+                self._conn.execute("UPDATE relay_jobs SET held_until = NULL, meta = ? WHERE id = ?",
+                                   (json.dumps(new, ensure_ascii=False), int(job_id)))
+            self._conn.commit()
+            return True
+
+    def held(self) -> list[int]:
+        """The queued jobs held now (``hold``), oldest first."""
+        with self._tx():
+            rows = self._conn.execute("SELECT id FROM relay_jobs WHERE held_until IS NOT NULL AND status = 'pending'"
+                                      " ORDER BY id").fetchall()
+        return [int(r["id"]) for r in rows]
 
     def get(self, job_id: int) -> Optional[dict]:
         with self._tx():
@@ -769,7 +811,8 @@ class RelayStore:
             row = self._conn.execute(
                 "SELECT * FROM relay_jobs WHERE status = 'pending' AND kind IN"
                 f" ({', '.join('?' * len(kinds))}) AND (ready_at IS NULL OR ready_at <= ?)"
-                " ORDER BY id LIMIT 1", (*kinds, now),
+                " AND (held_until IS NULL OR held_until <= ?)"
+                " ORDER BY id LIMIT 1", (*kinds, now, now),
             ).fetchone()
             if row is None:
                 return None

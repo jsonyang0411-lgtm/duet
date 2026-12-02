@@ -838,10 +838,11 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_TASK_WORDS": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_TASK_WORDS", "yes"), "on")
 
-    def test_plan_is_shown_right_after_the_task_words_off_by_default_and_on_refused(self):
-        """PRM_PLAN (大脑试运行, 2026-12-01): an enum (off / shadow) right after PRM_TASK_WORDS, off by default, Windows
-        only, used with the copilot on; the help says it only records and compares, what goes to the admin, that nothing
-        is executed or sent to her; 「on」 is refused on its own field with the trial's sentence, word for word."""
+    def test_plan_is_shown_right_after_the_task_words_off_by_default_shadow_and_on(self):
+        """PRM_PLAN (大脑试运行, 2026-12-01; 「开」 大脑正式版, 2026-12-02): an enum (off / shadow / on) right after
+        PRM_TASK_WORDS, off by default, Windows only, used with the copilot on; the help says what the trial does (records
+        and compares, nothing executed or sent) and what 「开」 does (the plan first, its draft and starts follow it, every
+        write still behind 「执行」, the old flows when it cannot answer); no value of it is refused but the unknown."""
         from src.web import advanced_config as adv
 
         groups = _request("/api/advanced")[1]["groups"]
@@ -849,18 +850,23 @@ class AdvancedPostTests(_TempEnv):
         keys = [f["key"] for f in prm["fields"]]
         self.assertEqual(keys.index("PRM_PLAN"), keys.index("PRM_TASK_WORDS") + 1)
         field = prm["fields"][keys.index("PRM_PLAN")]
-        self.assertEqual((field["type"], field["value"], field["options"]), ("enum", "off", ["off", "shadow"]))
+        self.assertEqual((field["type"], field["value"], field["options"]), ("enum", "off", ["off", "shadow", "on"]))
+        self.assertEqual(field["labels"]["on"], "开（大脑先定，草稿和要做的事跟着它）")
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
         self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        self.assertNotIn("refused", field)
         for said in ("试运行", "只记下来", "十分钟后", "（试运行）大脑看", "30 分钟最多一条", "一小时最多 6 条",
-                     "什么都不执行、不发给达人", "没有「开」", "关着（默认）时和以前一模一样", "worker 也要更新"):
+                     "什么都不执行、不发给达人", "关着（默认）时和以前一模一样", "worker 也要更新",
+                     "打开「开」以后：大脑先定", "最多 40 秒", "「（大脑）…」", "照旧先预览、等你回「执行」",
+                     "照老办法走，连着 3 次", "deepseek-v4-pro"):
             self.assertIn(said, field["help"])
-        status, body = _request("/api/advanced", "POST", {"values": {"PRM_PLAN": "on"}})
-        self.assertFalse(body["ok"])
-        self.assertEqual(body["errors"], {"PRM_PLAN": "PRM_PLAN 这一版只有 off 和 shadow（试运行）"}, body)
-        self.assertEqual(adv.check_value("PRM_PLAN", "maybe"), "只能是 off / shadow")
+        self.assertNotIn("没有「开」", field["help"])
+        self.assertEqual(adv.check_value("PRM_PLAN", "on"), "")
+        self.assertEqual(adv.check_value("PRM_PLAN", "maybe"), "只能是 off / shadow / on")
         self.assertEqual(adv.validate_updates({"PRM_PLAN": "shadow"}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_PLAN": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_PLAN", "Shadow"), "shadow")
+        self.assertEqual(adv.normalize("PRM_PLAN", "ON"), "on")
 
     def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,

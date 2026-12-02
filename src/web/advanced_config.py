@@ -306,11 +306,10 @@ GROUPS: list[dict] = [
                      "关着（默认）时和以前一模一样。改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"},
                           {"key": "PRM_TASKS", "not": "off", "text": "「说了「稍等」以后机器人把事办到只差「执行」」开着（试运行或开）时才用"}]},
-            # 大脑试运行 (src/prm/plan.py; 2026-12-01)
-            {"key": "PRM_PLAN", "type": "enum", "options": ["off", "shadow"], "default": "off",
-             "labels": {"off": "关", "shadow": "试运行（只给你看，什么都不做）"},
-             "refused": {"on": "PRM_PLAN 这一版只有 off 和 shadow（试运行）"},
-             "label": "大脑试运行：一个地方看她的全部情况，说该回什么、该做什么", "platform": WCDB_ONLY,
+            # 大脑试运行 (src/prm/plan.py; 2026-12-01); 「开」 大脑正式版 (2026-12-02)
+            {"key": "PRM_PLAN", "type": "enum", "options": ["off", "shadow", "on"], "default": "off",
+             "labels": {"off": "关", "shadow": "试运行（只给你看，什么都不做）", "on": "开（大脑先定，草稿和要做的事跟着它）"},
+             "label": "大脑：一个地方看她的全部情况，说该回什么、该做什么", "platform": WCDB_ONLY,
              "help": "以前她的一句话分给三个地方各自判断（起草的模型、「做事」判断要不要寄样、找平台号的规则），没有一个地方"
                      "看得到她的全部情况。打开「试运行」以后：她（或她那边的人、老板在群里交代的话）每说完一轮，机器人把这几句和"
                      "合作单上知道的东西（阶段、寄样单和状态、在办的「做事」任务、等你批的草稿、专属佣金 / 专属链接、口令、退样单、"
@@ -319,7 +318,13 @@ GROUPS: list[dict] = [
                      "十分钟后和现在的流程实际做了什么比一比；两边不一样、而且有一边要做事时，在管理员微信里发一条"
                      "「（试运行）大脑看 … 这几句：…」（同一位达人 30 分钟最多一条，一小时最多 6 条）。"
                      "它什么都不执行、不发给达人、不进待审批，现在的流程一点都不变。人工接管、暂停时也看，只记不做。"
-                     "这一版只有试运行（没有「开」）。关着（默认）时和以前一模一样。"
+                     "打开「开」以后：大脑先定，后面的都跟着它。她这一轮的草稿等大脑答完（最多 40 秒）才写，照大脑说的写；"
+                     "大脑说要寄样，机器人自己开「做事」的寄样任务（不再另外判断一次）；要专属链接，机器人自己起「建链接」；"
+                     "要找她的平台号，马上去找；要问你的、没把握的，在你微信里发一条「（大脑）…」，没把握时草稿等你看过再发。"
+                     "要写进平台的照旧先预览、等你回「执行」，发给她的话照旧走审批和自动发送的规矩。"
+                     "大脑答不上来（worker 没有大脑、出错、40 秒没答）就照老办法走，连着 3 次在你微信里说一声。"
+                     "大脑最好用最强的模型（config.json 的 plan.model，比如 deepseek-v4-pro）。"
+                     "关着（默认）时和以前一模一样。"
                      "改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             # 群还没有群名 (PrmService._waits_for_name; 2026-11-21)
@@ -810,7 +815,7 @@ def check_value(key: str, value) -> str:
     if kind == "bool":
         return "" if text.lower() in ("true", "false") else "只能是 true 或 false"
     if kind == "enum":
-        refused = (field.get("refused") or {}).get(text.lower())   # (PRM_PLAN 「on」: its own sentence, 2026-12-01)
+        refused = (field.get("refused") or {}).get(text.lower())   # (a value a field refuses with its own sentence)
         if refused:
             return refused
         return "" if text.lower() in field["options"] else "只能是 " + " / ".join(field["options"])

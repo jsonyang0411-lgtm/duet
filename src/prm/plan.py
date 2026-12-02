@@ -53,6 +53,34 @@ assistant reads ``plans`` read-only.  The contract the three share is fixed (nam
    ways).  Clean-up: the deal's 8.2 purge clears a plan's ``lines``, ``plan``, ``problem`` (``purge``); rows older than
    KEEP_DAYS go in the hourly purge (``purge_old``); started with the switch off, rows still ``asked`` are ``dropped``
    and their jobs cancelled.  The log holds ids, counts and kinds, never a name or words.
+
+7. ``on`` (大脑正式版, 2026-12-02; the owner: 「别再搞这些试运行了，太慢了」; the contract v2, briefs/plan-on-contract.md):
+   the same request, but FIRST, and what it answers binds what follows.
+   - The order (a held draft job, not a chain): the draft job her line went into (``PrmService._submit``'s, queued or
+     joined) is held in the relay (``RelayStore.hold``: a ``held_until`` no later line of hers re-times; ``heard``'s
+     ``job``) until her burst's plan answered (``_settle``: released with ``meta.plan``, DRAFT_V), failed, or did not
+     answer in PLAN_WAIT_SEC from the ask (``_wait_due``; while the plan's job waits for a worker busy with another prm
+     job the wait goes on, WAIT_SEC at most: her draft could not be written sooner either).  Lines she writes while
+     her plan is in flight join the held job and the next request; the job is released with every plan that answered
+     for it (``combined``).  The lines a group's takeover hands to ``_take`` (``meta.link_first``) are planned the same
+     way (``hears`` / ``binds``), read late or not.
+   - What the bot starts (``_settle``, sure ``high``, the deal in 副驾驶, her request not made in a takeover):
+     ``sample_order`` → 「做事」 opens or joins her task with the burst's lines (``Tasks.plan_done``: ``opened_by``
+     plan; 认事 is never asked about lines the plan answered, ``heard``'s ``planned``; PRM_TASKS off: the admin is told
+     instead); ``exclusive_link`` → 「建链接」's own start (``LinkCommand.ask``, the plan's 【prefix】 and the codes its
+     ``what`` names, 抖音), its answer in the admin's line; ``find_account`` → the account finder looks now
+     (``AccountFind.look_now``); ``ask_admin`` → the admin's line.  ``sure`` low: nothing started, the draft waits for a
+     person (LOW_HELD, ``PrmService._hand_hold``), the admin's line says what it read and would do.  Every start ends in
+     the existing preview and 「执行」; nothing is sent to her by any new path.
+   - The admin's line (one a plan, TAG_WORD first, ``_tells_due``): waits for the burst's draft (its number) at most
+     TELL_WAIT_SEC; v1's caps (TELL_PARTY_SEC, TELL_HOUR_MAX), only with an admin's own chat.
+   - A person has her deal (人工接管, 暂停), she is inactive: as ``shadow`` (recorded, nothing started or told).
+   - The fallback (the plan failed, no worker announces the op or the requests are paused, no answer in time): the burst
+     goes exactly as with the switch off (the job released without a plan of its own, 认事 judges the lines, the finder by
+     its rules); one log line; after DOWN_AFTER in a row DOWN_TEXT to the admin (once an hour), UP_TEXT once it answers.
+   - The record: ``plans.mode`` 'on', ``done`` (what was started and how each start ended, the draft's number, the
+     fallback), never compared (no ``old`` / ``verdict``, no trial line).  Switched to ``shadow`` / ``off``: every held
+     job is released, every line held from 认事 goes to it.
 """
 
 from __future__ import annotations
@@ -68,8 +96,8 @@ from . import card_use, contact, pii, retention
 logger = logging.getLogger(__name__)
 
 SWITCH = "prm_plan"                   # the config's field (PRM_PLAN)
-MODES = ("off", "shadow")
-ON_REFUSED = "PRM_PLAN 这一版只有 off 和 shadow（试运行）"   # (src/config.py says it word for word)
+SHADOW, ON = "shadow", "on"
+MODES = ("off", SHADOW, ON)
 PLAN_OP, PLAN_V = "plan", 1
 PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
 STATE = "plan"                        # prm_meta: the lines waiting, the jobs in flight, the rows to compare, the pause
@@ -144,21 +172,92 @@ SAMPLES_MAX, DRAFTS_MAX, ITEMS_MAX = 5, 8, 8
 NOTE_CHARS, OURS_CHARS, TITLE_CHARS = 300, 60, 20
 TAIL = 4
 _WARNED: set = set()
+# ── on (大脑正式版, 2026-12-02): the names of the contract v2 ──
+PLAN_WAIT_SEC = 40                    # her draft waits for her burst's plan at most this long after it was asked
+DRAFT_V = 2                           # the draft job's ``meta.plan`` (``draft_meta``)
+HOLD_SLACK_SEC = 2 * ROUND_SEC + 5    # the relay's own last resort for a held job, past the plan's deadline
+TELL_WAIT_SEC = 300                   # the admin's line waits this long for the burst's draft (its number)
+WATCH_SEC = 3600                      # a released job's draft is looked for this long (``done.draft``)
+DOWN_AFTER, DOWN_EVERY_SEC = 3, 3600  # fallbacks in a row before the admin hears it, and at most once this long
+ACTOR = "plan"                        # the deal events of what it starts (「建链接」's run)
+FALLBACKS = ("timeout", "failed", "no_worker")
+ON_KEYS = ("asked", "tell", "watch", "down")    # prm_meta keys only ``on`` writes (and the parties' ``hold``)
+# ... a job of the bot's own (a step of the chain or 「建链接」, a 补发货盘, 做手卡, 签收后问一句, 选款链接, a no-model op) her line
+# joined is never held nor given ``meta.plan``: the worker takes out of a bound draft every platform action its plan does
+# not name (the worker side, 2026-12-02), a step's own action included
+NOT_HELD = ("system_note", "op", "step", "huopan", "handcards", "signed", "site_link")
+# Every line of the brain in the admin's own chat starts with TAG_WORD (tests pin each)
+TAG_WORD = "（大脑）"
+ON_HEAD = TAG_WORD + "{name}：{read}"
+ON_LOW = "· 没把握，什么都没开，草稿等你看过再发"
+ON_LOW_WOULD = "；它本来会做：{actions}"
+ON_LINK = "· 专属链接{what}：{answer}"
+ON_SAMPLE_OFF = "· 她要寄样：{what}（「做事」关着，寄样单要人建）"
+ON_TASK = "· 开了寄样任务 T{task}"
+ON_ASK = "· 要问你：{ask}"
+ON_DRAFT = "· 草稿 #{id} 在等你看"
+DOWN_TEXT = TAG_WORD + "大脑这会儿答不上来，先按老办法"
+UP_TEXT = TAG_WORD + "大脑又答得上来了，照它办"
+LOW_HELD = "大脑没把握：这份草稿等你看过再发"    # (a draft's hold, PrmService._hand_hold: its card says it)
+# ... the problem of an ``on`` row that fell back
+TIMEOUT_PROBLEM = "{sec} 秒没答，先按老办法"
+NO_WORKER_PROBLEM = "没有 worker 认大脑（X-Relay-Ops 里没有 plan），先按老办法"
+PAUSED_PROBLEM = "worker 这会儿答不了大脑（停一小时），先按老办法"
+TAKEN_PROBLEM = "草稿没等大脑就被 worker 拿走了，先按老办法"
 
 
 def mode_of(config) -> str:
-    """PRM_PLAN as this bot runs it: off / shadow.  Off: a config object without it, a value that is not shadow (``on`` is
-    not built: the config refuses it), the copilot off, the Mac's edge side."""
+    """PRM_PLAN as this bot runs it: off / shadow / on.  Off: a config object without it, a value that is none of them,
+    the copilot off, the Mac's edge side."""
     value = str(getattr(config, SWITCH, "off") or "off").strip().lower()
-    if value != "shadow":
+    if value not in (SHADOW, ON):
         if value not in ("off", "") and value not in _WARNED:
             _WARNED.add(value)
-            logger.warning("PRM: 大脑试运行: PRM_PLAN=%s is not built: off (%s)", value, "off / shadow")
+            logger.warning("PRM: 大脑试运行: PRM_PLAN=%s is not a mode: off (%s)", value, " / ".join(MODES))
         return "off"
     if (str(getattr(config, "prm_copilot", "on") or "on").strip().lower() == "off"
             or str(getattr(config, "wechat_backend", "") or "") == "edge"):
         return "off"
-    return "shadow"
+    return value
+
+
+def draft_meta(plan_id: int, plan: dict) -> dict:
+    """A draft job's ``meta.plan`` (the contract v2) of one plan as ``read_answer`` gave it."""
+    return {"v": DRAFT_V, "plan_id": int(plan_id), "read": str(plan.get("read") or ""),
+            "actions": [{"tool": a.get("tool"), "args": dict(a.get("args") or {}), "why": str(a.get("why") or "")}
+                        for a in plan.get("actions") or [] if isinstance(a, dict)],
+            "ask_admin": str(plan.get("ask_admin") or ""), "sure": "low" if plan.get("sure") == "low" else "high",
+            "reply": str(plan.get("reply") or "")}
+
+
+def bound_plan(meta) -> Optional[dict]:
+    """The ``meta.plan`` a draft job carries (DRAFT_V), or None (none: a job of the switch off or shadow, or one released
+    without a plan: the old flows)."""
+    plan = meta.get("plan") if isinstance(meta, dict) else None
+    return plan if isinstance(plan, dict) and plan.get("v") == DRAFT_V else None
+
+
+def low(meta) -> bool:
+    """Does a draft job carry a plan that is not sure (its draft waits for a person: LOW_HELD)?"""
+    plan = bound_plan(meta)
+    return plan is not None and plan.get("sure") == "low"
+
+
+def combined(metas: list) -> dict:
+    """The ``meta.plan`` of a job several plans answered for (her lines kept coming while one was asked), newest last:
+    the newest's words, its actions first and then the older ones' other tools (at most ACTIONS_MAX), its question for
+    the admin (else the newest one asked), ``low`` when any was."""
+    metas = [m for m in metas if isinstance(m, dict)]
+    newest = metas[-1]
+    actions, have = [], set()
+    for m in reversed(metas):
+        for a in m.get("actions") or []:
+            if isinstance(a, dict) and a.get("tool") not in have:
+                have.add(a.get("tool"))
+                actions.append(a)
+    ask = next((str(m.get("ask_admin")) for m in reversed(metas) if m.get("ask_admin")), "")
+    return {**newest, "actions": actions[:ACTIONS_MAX], "ask_admin": ask,
+            "sure": "low" if any(m.get("sure") == "low" for m in metas) else "high"}
 
 
 def tail(value) -> str:
@@ -339,6 +438,18 @@ class Plan:
         self._unannounced_at = 0.0                     # (when the log last said no worker announced the op)
         if not self.on:
             self._switched_off()
+        if self.mode != ON:
+            self._unhold()
+
+    def binds(self, late: bool, at_link: bool = False) -> bool:
+        """``on``: does her burst's plan come first for this line (PrmService._take: a line read on time, or one that
+        waited at a group's takeover, ``at_link``, read late or not)?  Its 认事 then waits for the plan."""
+        return self.mode == ON and (not late or bool(at_link))
+
+    def hears(self, late: bool, at_link: bool = False) -> bool:
+        """Is this line of hers heard (``heard``)?  A line read on time (v1); ``on``: also one that waited at a group's
+        takeover."""
+        return self.on and (not late or (self.mode == ON and bool(at_link)))
 
     # ── the state (prm_meta) ──────────────────────────────────────────────
 
@@ -355,15 +466,52 @@ class Plan:
         self._state = {"parties": {str(k): v for k, v in parties.items() if str(k).isdigit() and isinstance(v, dict)},
                        "rows": {str(k): v for k, v in rows.items() if str(k).isdigit() and isinstance(v, dict)},
                        "pause": float(raw.get("pause") or 0)}
+        for key in ON_KEYS:                            # (``on``'s own: kept only while there is something in them)
+            if isinstance(raw.get(key), dict) and raw[key]:
+                self._state[key] = raw[key]
         return self._state
 
     def _save(self) -> None:
         state = self._state or {}
-        for key in [k for k, e in state.get("parties", {}).items() if not e.get("lines") and not e.get("job")]:
+        for key in [k for k, e in state.get("parties", {}).items()
+                    if not e.get("lines") and not e.get("job") and not e.get("hold")]:
             del state["parties"][key]
-        empty = not state.get("parties") and not state.get("rows") and not state.get("pause")
+        for key in [k for k in ON_KEYS if k in state and not state[k]]:
+            del state[key]
+        empty = (not state.get("parties") and not state.get("rows") and not state.get("pause")
+                 and not any(state.get(k) for k in ON_KEYS))
         self._service.store.set_meta_value(STATE, "" if empty else json.dumps(state, ensure_ascii=False,
                                                                               sort_keys=True))
+
+    def _on(self, key: str) -> dict:
+        """(under ``_lock``) One of ``on``'s own parts of the state (ON_KEYS), made when missing."""
+        return self._load().setdefault(key, {})
+
+    def _unhold(self) -> None:
+        """Not ``on`` (started so, or switched since): every draft job an earlier ``on`` run held is released as it is (no
+        plan of its own: the old flows), every line held from 认事 goes to it, ``on``'s own state goes.  Nothing at all
+        when there is nothing of it."""
+        try:
+            relay = self._service._relay.store
+            held = relay.held() if callable(getattr(relay, "held", None)) else []
+            for job_id in held:
+                relay.release(job_id)
+            tasks = getattr(self._service, "tasks", None)
+            freed = tasks.unplan_all() if tasks is not None else 0
+            with self._lock:
+                state = self._load() if self._service.store.meta_value(STATE) else None
+                dropped = bool(state) and (any(k in state for k in ON_KEYS)
+                                           or any("hold" in e for e in state["parties"].values()))
+                if dropped:
+                    for key in ON_KEYS:
+                        state.pop(key, None)
+                    for entry in state["parties"].values():
+                        entry.pop("hold", None)
+                    self._save()
+            if held or freed or dropped:
+                logger.info("PRM: 大脑: not on: %d held draft job(s) released, %d line(s) back to 认事", len(held), freed)
+        except Exception:
+            logger.exception("PRM: 大脑: what an earlier run held could not be released")
 
     def _switched_off(self) -> None:
         """Started with the switch off: what an earlier run kept goes, its rows still ``asked`` are ``dropped`` and their
@@ -399,10 +547,11 @@ class Plan:
     # ── her lines (PrmService._take) ──────────────────────────────────────
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False,
-              boss: bool = False) -> None:
+              boss: bool = False, job: Optional[tuple] = None) -> None:
         """A line of hers (her side's: ``side``; a boss's ask: ``boss``) the bot read on time in a chat of hers, after
-        the draft path had it (drafted, or recorded for a person): kept masked for the next request of hers.  Never
-        raises."""
+        the draft path had it (drafted, or recorded for a person): kept masked for the next request of hers.  ``job``
+        (``on``: ``PrmService._submit``'s ``(how, job id)``): the draft job the line went into, held while her burst's
+        plan is asked (``_hold``).  Never raises."""
         if not self.on:
             return
         try:
@@ -423,9 +572,29 @@ class Plan:
                 entry["lines"] = [*(entry.get("lines") or []),
                                   {"at": float(at or now), "heard": now, "who": who, "text": text,
                                    "chat": str(chat_id or party["wxid"])}][-KEPT_MAX:]
+                if self.mode == ON and job:
+                    self._hold(entry, job, str(chat_id or party["wxid"]), now)
                 self._save()
         except Exception:
             logger.exception("PRM: 大脑试运行: a line of party %s could not be kept", (party or {}).get("id"))
+
+    def _hold(self, entry: dict, job: tuple, chat: str, now: float) -> None:
+        """(under ``_lock``) ``on``: the draft job her line went into (queued, or joined while no worker took it) waits for
+        her burst's plan; the relay's own last resort (``held_until``) is the plan's deadline and HOLD_SLACK_SEC more.
+        A line that became a follow-up of a job being written: nothing to hold."""
+        from ..relay.service import job_meta
+        how, job_id = job
+        if how not in ("queued", "merged") or not int(job_id or 0):
+            return
+        relay = self._service._relay.store
+        meta = job_meta(relay.get(int(job_id)) or {})
+        if any(meta.get(key) for key in NOT_HELD):
+            return                                     # (a job of the bot's own her line joined: never bound by a plan)
+        until = now + self._settle(chat) + ROUND_SEC + PLAN_WAIT_SEC + HOLD_SLACK_SEC
+        if relay.hold(int(job_id), until):
+            hold = entry.setdefault("hold", {"jobs": {}, "plans": [], "ids": []})
+            hold["jobs"][str(int(job_id))] = chat
+            logger.info("PRM: 大脑: draft job #%d waits for the plan", int(job_id))
 
     @staticmethod
     def _marks() -> tuple:
@@ -479,6 +648,14 @@ class Plan:
         if self._last and now - self._last < ROUND_SEC:
             return
         self._last = now
+        if self.mode == ON:
+            for step in (self._expire, self._wait_due, self._ask_due_on, self._settle_rows, self._watch_due,
+                         self._tells_due):
+                try:
+                    step(now)
+                except Exception:
+                    logger.exception("PRM: 大脑: a part of the round failed; again in %d s", ROUND_SEC)
+            return
         try:
             self._expire(now)
             self._ask_due(now)
@@ -613,6 +790,7 @@ class Plan:
         if not party or ("active" in party and not party.get("active")):
             return None
         deal = store.deal_of(party_id, now)
+        upto = max(float(x.get("heard") or now) for x in lines)       # (``on``: the newest line this request answers)
         lines = sorted(lines, key=lambda x: (float(x.get("at") or 0), float(x.get("heard") or 0)))[-LINES_MAX:]
         told = [{"at": float(x["at"]), "who": x["who"] if x.get("who") in WHO_LINES else "她",
                  "text": cut(x["text"], LINE_CHARS)} for x in lines]
@@ -621,14 +799,25 @@ class Plan:
                                  now=now)
         request = self._request(plan_id, party, deal, chat, told, now)
         with self._lock:                               # (before the job: its answer may come at once)
-            self._load()["rows"][str(plan_id)] = {
-                "from": min(float(x.get("heard") or now) for x in lines),
-                "manual": (request.get("state") or {}).get("mode") == "manual"}
+            if self.mode == ON:                        # (no comparison: what ``_settle`` needs instead)
+                self._on("asked")[str(plan_id)] = {
+                    "party": int(party_id), "deal": int(deal["id"]), "job": 0, "at": now, "upto": upto,
+                    "manual": (request.get("state") or {}).get("mode") in ("manual", "paused")}
+            else:
+                self._load()["rows"][str(plan_id)] = {
+                    "from": min(float(x.get("heard") or now) for x in lines),
+                    "manual": (request.get("state") or {}).get("mode") == "manual"}
             self._save()
         _, job_id = self._service._relay.submit(CHAT, CHAT, JOB_TEXT, kind="prm",
                                                 meta={"op": PLAN_OP, "party_id": int(party_id), "plan": request},
                                                 fresh=True, input_closed=True)
         store.update_plan(plan_id, job_id=str(job_id))
+        if self.mode == ON:
+            with self._lock:
+                info = self._on("asked").get(str(plan_id))
+                if info is not None:
+                    info["job"] = int(job_id)
+                self._save()
         logger.info("PRM: 大脑试运行: job #%d asks plan %d for party %d (%d line(s), %d state key(s))", job_id, plan_id,
                     party_id, len(told), len(request.get("state") or {}))
         return {"id": int(job_id), "plan": int(plan_id), "at": now}
@@ -958,6 +1147,14 @@ class Plan:
                 self._answer(job, meta, status)
             except Exception:
                 logger.exception("PRM: 大脑试运行: the answer of job #%s could not be used", job.get("id"))
+        if self.mode == ON:
+            try:                                       # (at once: her draft waits for it)
+                request = meta.get("plan") if isinstance(meta.get("plan"), dict) else {}
+                row = self._service.store.plan_row(int(request.get("plan_id") or 0))
+                if row is not None:
+                    self._settle_row(row, self._clock())
+            except Exception:
+                logger.exception("PRM: 大脑: the answer of job #%s could not be followed", job.get("id"))
         self._forget(job, meta)
         return True
 
@@ -1014,8 +1211,9 @@ class Plan:
             state = self._load()
             fresh = now >= float(state.get("pause") or 0)
             state["pause"] = now + PAUSE_SEC
-            for entry in state["parties"].values():
-                entry["lines"] = []                    # (what waits now is not asked when the pause ends)
+            if self.mode != ON:                        # (``on``: what waits falls back to the old flows, ``_ask_due_on``)
+                for entry in state["parties"].values():
+                    entry["lines"] = []                # (what waits now is not asked when the pause ends)
             self._save()
         if fresh:
             logger.warning("PRM: 大脑试运行: the worker cannot plan (%s); no request for %d s", why, PAUSE_SEC)
@@ -1040,11 +1238,438 @@ class Plan:
         except Exception:
             logger.exception("PRM: 大脑试运行: what job #%s held could not be cut to a summary", job.get("id"))
 
+    # ── on: the plan first, what follows bound by it ──────────────────────
+
+    def _ask_due_on(self, now: float) -> None:
+        """``on``: as ``_ask_due``, but a settled burst that cannot be asked (no worker announces the op, the requests are
+        paused) is never just dropped: it falls back to the old flows at once, recorded (``_fall_now``)."""
+        due, fall = [], []
+        announced = self.announced()
+        with self._lock:
+            state = self._load()
+            paused = now < float(state.get("pause") or 0)
+            changed = False
+            for key, entry in state["parties"].items():
+                lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < STALE_SEC]
+                if lines != entry.get("lines"):
+                    entry["lines"], changed = lines, True
+                if not lines or entry.get("job"):
+                    continue
+                newest = max(lines, key=lambda x: float(x.get("heard") or 0))
+                if now - float(newest.get("heard") or 0) < self._settle(newest.get("chat")):
+                    continue
+                entry["lines"], changed = [], True
+                if paused or not announced:
+                    fall.append((int(key), lines, "failed" if paused else "no_worker"))
+                    continue
+                entry["job"] = {"id": 0, "plan": 0, "at": now}             # (taken: later lines wait)
+                due.append((int(key), lines))
+            if changed:
+                self._save()
+        for party_id, lines, why in fall:
+            try:
+                self._fall_now(party_id, lines, why, now)
+            except Exception:
+                logger.exception("PRM: 大脑: the burst of party %d could not fall back", party_id)
+        for party_id, lines in due:
+            asked = None
+            try:
+                asked = self._ask(party_id, lines, now)
+            except Exception:
+                logger.exception("PRM: 大脑: the request of party %d could not be made", party_id)
+            with self._lock:
+                entry = self._load()["parties"].setdefault(str(party_id), {"lines": [], "job": None})
+                entry["job"] = asked
+                self._save()
+            if asked is None:                          # (inactive now, or the request failed: the old flows)
+                try:
+                    self._fall_now(party_id, lines, "failed", now)
+                except Exception:
+                    logger.exception("PRM: 大脑: the burst of party %d could not fall back", party_id)
+                continue
+            self._keep_held(party_id, now + PLAN_WAIT_SEC + HOLD_SLACK_SEC)
+
+    def _fall_now(self, party_id: int, lines: list, why: str, now: float) -> None:
+        """A burst nobody can plan now (``why``: no_worker / failed): its row (``failed``, ``done.fallback``), the draft
+        job released as it is, its lines to 认事, the fallback counted.  An inactive creator's: released, nothing more."""
+        store = self._service.store
+        party = store.party(party_id)
+        upto = max(float(x.get("heard") or now) for x in lines)
+        if not party or ("active" in party and not party.get("active")):
+            self._release(party_id, 0, None, now)
+            deal = store.deal_of(party_id, now) if party else None
+            if deal is not None:
+                self._service.tasks.plan_done(deal["id"], upto, bound=False, now=now)
+            return
+        deal = store.deal_of(party_id, now)
+        lines = sorted(lines, key=lambda x: (float(x.get("at") or 0), float(x.get("heard") or 0)))[-LINES_MAX:]
+        told = [{"at": float(x["at"]), "who": x["who"] if x.get("who") in WHO_LINES else "她",
+                 "text": cut(x["text"], LINE_CHARS)} for x in lines]
+        plan_id = store.add_plan(party_id=party_id, deal_id=deal["id"], chat_id=str(lines[-1].get("chat") or party["wxid"]),
+                                 mode=ON, lines=told, now=now)
+        store.update_plan(plan_id, state="failed", problem=NO_WORKER_PROBLEM if why == "no_worker" else PAUSED_PROBLEM,
+                          done=self._skeleton(why))
+        self._service.tasks.plan_done(deal["id"], upto, bound=False, now=now)
+        self._release(party_id, plan_id, None, now)
+        self._fell_back(why, plan_id, now)
+
+    @staticmethod
+    def _skeleton(fallback: str = "") -> dict:
+        return {"task": None, "link": None, "find": False, "asked": False, "draft": None, "fallback": fallback}
+
+    def _done(self, plan_id: int, **fields) -> None:
+        """Some of a settled row's ``done`` written (what is there kept: the draft's number may come meanwhile)."""
+        store = self._service.store
+        row = store.plan_row(int(plan_id))
+        if row is None:
+            return
+        done = dict(row.get("done") or self._skeleton())
+        done.update(fields)
+        store.update_plan(int(plan_id), done=done)
+
+    def _busy(self, job_id: int) -> bool:
+        """Is a worker busy with another prm job now (the plan's job could not be taken sooner)?"""
+        try:
+            return any(j.get("kind") == "prm" and int(j["id"]) != int(job_id)
+                       for j in self._service._relay.store.running())
+        except Exception:
+            return False
+
+    def _keep_held(self, party_id: int, until: float) -> None:
+        """Her held draft jobs wait at least until ``until`` (the relay's last resort; the bot releases them sooner)."""
+        with self._lock:
+            hold = (self._load()["parties"].get(str(int(party_id))) or {}).get("hold") or {}
+            jobs = [int(j) for j in hold.get("jobs") or {}]
+        for job_id in jobs:
+            self._service._relay.store.hold(job_id, until)
+
+    def _taken_without(self, party_id: int) -> bool:
+        """Was a held draft job of hers taken by a worker without its release (the relay's own deadline passed: the bot
+        was slow)?  One cancelled meanwhile just leaves the hold."""
+        relay = self._service._relay.store
+        with self._lock:
+            hold = (self._load()["parties"].get(str(int(party_id))) or {}).get("hold") or {}
+            jobs = list(hold.get("jobs") or {})
+        taken, gone = False, []
+        for key in jobs:
+            row = relay.get(int(key))
+            if row is None or row.get("status") == "cancelled":
+                gone.append(key)
+            elif row.get("status") != "pending":
+                taken = True
+        if gone:
+            with self._lock:
+                hold = (self._load()["parties"].get(str(int(party_id))) or {}).get("hold")
+                for key in gone:
+                    (hold or {}).get("jobs", {}).pop(key, None)
+                self._save()
+        return taken
+
+    def _wait_due(self, now: float) -> None:
+        """``on``: a plan in flight that did not answer PLAN_WAIT_SEC after it was asked (after a worker took it, when it
+        waited for a worker busy with another prm job: no more than WAIT_SEC in all), or one whose draft job a worker took
+        without it: ``failed``, its job cancelled, the burst falls back (``_settle_row``)."""
+        store, relay = self._service.store, self._service._relay.store
+        with self._lock:
+            asked = {k: dict(v) for k, v in self._on("asked").items()}
+        for key, info in asked.items():
+            row = store.plan_row(int(key))
+            if row is None or (row["state"] != "asked" and row.get("done")):
+                with self._lock:                       # (gone, or settled already: nothing to wait for)
+                    self._on("asked").pop(key, None)
+                    self._save()
+                continue
+            if row["state"] == "asked" and not int(info.get("job") or 0) and now - float(info.get("at") or now) > WAIT_SEC:
+                store.update_plan(int(key), only_state="asked", state="dropped")    # (its job was never queued: the
+                with self._lock:                                                     # burst fell back, ``_ask_due_on``)
+                    self._on("asked").pop(key, None)
+                    self._save()
+                continue
+            if row["state"] != "asked" or not int(info.get("job") or 0):
+                continue
+            job = relay.get(int(info["job"]))
+            pending = job is not None and job.get("status") == "pending"
+            taken = float(job["claimed_at"]) if job and not pending and job.get("claimed_at") else None
+            deadline = (taken if taken is not None else float(info.get("at") or now)) + PLAN_WAIT_SEC
+            # (a worker busy with another prm job: her draft could not be written sooner either; never past v1's own
+            # WAIT_SEC, ``_expire``)
+            waits = (pending and self._busy(int(info["job"]))
+                     and now - float(info.get("at") or now) < WAIT_SEC - 2 * ROUND_SEC)
+            if self._taken_without(int(info["party"])):
+                problem = TAKEN_PROBLEM
+            elif now >= deadline and not waits:
+                problem = TIMEOUT_PROBLEM.format(sec=PLAN_WAIT_SEC)
+            else:
+                self._keep_held(int(info["party"]), max(deadline, now) + HOLD_SLACK_SEC)
+                continue
+            if store.update_plan(int(key), only_state="asked", state="failed", problem=problem) is None:
+                continue                               # (its answer came this moment: ``on_result`` settles it)
+            with self._lock:
+                mine = self._on("asked").get(key)
+                if mine is not None:
+                    mine["why"] = "timeout"
+                entry = self._load()["parties"].get(str(int(info["party"])))
+                if entry and isinstance(entry.get("job"), dict) and int(entry["job"].get("id") or 0) == int(info["job"]):
+                    entry["job"] = None
+                self._save()
+            self._cancel(int(info["job"]), row, now)
+            logger.warning("PRM: 大脑: plan %s (job #%s) did not answer in time", key, info["job"])
+            self._settle_row(store.plan_row(int(key)), now)
+
+    def _settle_rows(self, now: float) -> None:
+        """``on``: every row answered, failed or timed out and not settled yet (a restart in between, a job v1's
+        ``_expire`` failed)."""
+        for row in self._service.store.plan_rows(("planned", "failed"), mode=ON, undone=True, limit=50):
+            self._settle_row(row, now)
+
+    def _binding(self, info: dict, party: Optional[dict], deal: Optional[dict], now: float) -> bool:
+        """Does the plan bind (start things, carry the draft)?  Not when a person has her deal (asked in a takeover or
+        paused, or one now), nor for an inactive creator: as ``shadow``."""
+        if not party or not deal or ("active" in party and not party.get("active")) or info.get("manual"):
+            return False
+        return self._mode(deal, now) == "copilot"
+
+    def _settle_row(self, row: Optional[dict], now: float) -> None:
+        """``on``: a row answered (``planned``) or not (``failed``): the 认事 lines and her held draft job settled, what
+        lives outside the draft started (sure high), the admin's line queued, the fallback counted, ``done`` written.
+        Once a row (``done`` written first: a restart never starts it twice)."""
+        if row is None or row["mode"] != ON or row["state"] not in ("planned", "failed") or row.get("done"):
+            return
+        svc, store = self._service, self._service.store
+        with self._lock:
+            info = self._on("asked").pop(str(row["id"]), None) or {}
+            self._save()
+        party, deal = store.party(row["party_id"]), store.deal(row["deal_id"])
+        plan = row.get("plan") or {}
+        bound = row["state"] == "planned" and self._binding(info, party, deal, now)
+        done = self._skeleton("" if row["state"] == "planned" else
+                              info.get("why") if info.get("why") in FALLBACKS else "failed")
+        store.update_plan(row["id"], done=done)
+        upto = float(info.get("upto") or row["created_at"])
+        sure = bound and plan.get("sure") != "low"
+        actions = {a.get("tool"): a for a in plan.get("actions") or [] if isinstance(a, dict)} if sure else {}
+        sample = actions.get("sample_order")
+        what = str(((sample or {}).get("args") or {}).get("what") or "")
+        task_id = svc.tasks.plan_done(row["deal_id"], upto, bound=bound,
+                                      sample=what if sample is not None and svc.tasks.on else None, now=now)
+        if task_id:
+            done["task"] = int(task_id)
+        jobs = self._release(row["party_id"], row["id"], draft_meta(row["id"], plan) if bound else None, now)
+        tell, ask = [], False
+        if bound:
+            mask = self._masker(party, deal)
+            if not sure:
+                acted = [action_text({**a, "args": {k: mask(v) if isinstance(v, str) else v
+                                                    for k, v in (a.get("args") or {}).items()}})
+                         for a in plan.get("actions") or [] if isinstance(a, dict)]
+                tell.append(ON_LOW + (ON_LOW_WOULD.format(actions="、".join(acted)) if acted else ""))
+            if sample is not None and not svc.tasks.on:
+                tell.append(ON_SAMPLE_OFF.format(what=mask(what) or "没说哪几款"))
+            if "exclusive_link" in actions:
+                done["link"], said = self._start_link(row, party, deal, actions["exclusive_link"])
+                link_what = mask(str((actions["exclusive_link"].get("args") or {}).get("what") or ""))
+                tell.append(ON_LINK.format(what=f"（{link_what}）" if link_what else "", answer=said))
+            if "find_account" in actions:
+                done["find"] = bool(svc.account_find.look_now(row["deal_id"], now=now)) if svc.account_find.on else False
+            if plan.get("ask_admin"):
+                tell.append(ON_ASK.format(ask=mask(plan["ask_admin"])))
+                ask = True
+            if tell and done["task"]:
+                tell.insert(0, ON_TASK.format(task=done["task"]))
+        if tell:
+            name = svc.wechat_review.creator_name(party, row["deal_id"])
+            with self._lock:
+                self._on("tell")[str(row["id"])] = {
+                    "at": now, "jobs": jobs, "deal": int(row["deal_id"]), "ask": ask,
+                    "lines": [ON_HEAD.format(name=name, read=mask(plan.get("read"))), *tell]}
+                self._save()
+        self._done(row["id"], **{k: v for k, v in done.items() if k != "draft"})
+        if done["fallback"]:
+            self._fell_back(done["fallback"], row["id"], now)
+        elif bound:
+            self._answered(now)
+        logger.info("PRM: 大脑: plan %d settled: %s (task %s, link %s, find %s, %d job(s))", row["id"],
+                    "bound" if bound else done["fallback"] or "recorded only", done["task"],
+                    "started" if done["link"] == "started" else "refused" if done["link"] else "-", done["find"],
+                    len(jobs))
+        if tell:
+            self._tells_due(now)
+
+    def _release(self, party_id: int, plan_id: int, meta: Optional[dict], now: float) -> list:
+        """Her held draft jobs, once the plan of ``plan_id`` settled (``meta``: its ``meta.plan``, None when it does not
+        bind): released with every plan that answered for them (``combined``), or as they are (none: the old flows).
+        While later lines of hers wait for the next request the jobs stay held (that plan answers for them too).
+        Returns the jobs' ids (released or still held: the admin's line waits for their draft)."""
+        with self._lock:
+            entry = self._load()["parties"].get(str(int(party_id)))
+            hold = (entry or {}).get("hold")
+            if not hold:
+                return []
+            if plan_id:
+                hold["ids"] = [*(hold.get("ids") or []), int(plan_id)]
+            if meta:
+                hold["plans"] = [*(hold.get("plans") or []), meta]
+            jobs = [int(j) for j in hold.get("jobs") or {}]
+            if entry.get("lines") or entry.get("job"):
+                self._save()
+                return jobs
+            plans, ids = list(hold.get("plans") or []), list(hold.get("ids") or [])
+            entry.pop("hold", None)
+            self._save()
+        relay = self._service._relay.store
+        released = []
+        for job_id in jobs:
+            if relay.release(job_id, (lambda m: self._amended(m, plans)) if plans else None):
+                released.append(job_id)
+                logger.info("PRM: 大脑: draft job #%d released (%s)", job_id,
+                            "with its plan" if plans else "no plan of its own: the old flows")
+        if released and ids:
+            with self._lock:
+                watch = self._on("watch")
+                for job_id in released:
+                    watch[str(job_id)] = {"plans": ids, "at": now}
+                self._save()
+        return jobs
+
+    @staticmethod
+    def _amended(meta: dict, plans: list) -> dict:
+        """A held draft job's meta as it is released: ``plan`` (every plan that answered for it, the one it may carry
+        already first); a plan that is not sure: no ``night`` (the Mac writes as by day: its draft waits for a person)."""
+        prior = bound_plan(meta)
+        merged = combined(([prior] if prior else []) + list(plans))
+        out = {k: v for k, v in meta.items() if not (k == "night" and merged["sure"] == "low")}
+        out["plan"] = merged
+        return out
+
+    def _start_link(self, row: dict, party: dict, deal: dict, action: dict) -> tuple:
+        """``exclusive_link``: what the admin's 「建链接 <名字> …」 starts (``LinkCommand.ask``, actor ACTOR): her 抖音 link,
+        the codes and 抖店 ids the plan's ``what`` names, its 【prefix】.  ``(done.link, the answer as the admin's chat
+        shows it)``: "started", or the refusal (at most 80 characters)."""
+        from .link_cmd import _SPLIT, ref_of
+        svc = self._service
+        args = action.get("args") or {}
+        refs = [m.group(0) for m in _SPLIT.finditer(str(args.get("what") or ""))
+                if (ref_of(m.group(0)) or ("",))[0] in ("code", "item")]
+        prefix = str(args.get("prefix") or "").strip()
+        if prefix and (ref_of(prefix) or ("",))[0] == "prefix":
+            refs.append(prefix)
+        refs.append("抖音")
+        try:
+            out = svc.link_cmd.ask(row["deal_id"], refs, actor=ACTOR)
+        except Exception:
+            logger.exception("PRM: 大脑: plan %d: 「建链接」 could not be started", row["id"])
+            out = {"ok": False, "text": "出错了（详见日志），没起草"}
+        said = svc.wechat_review._hide({"party_id": party["id"], "deal_id": deal["id"], "meta": {}},
+                                       str(out.get("text") or ""))
+        said = " ".join(said.split())
+        return ("started" if out.get("ok") else cut(said, 80)), said
+
+    def _watch_due(self, now: float) -> None:
+        """The draft of a released job came (``done.draft``: its number), or never will (its job ended without one, or
+        WATCH_SEC passed)."""
+        store = self._service.store
+        with self._lock:
+            watch = {k: dict(v) for k, v in self._on("watch").items()}
+        for key, w in watch.items():
+            packet = store.packet_for_job(int(key))
+            if packet is not None:
+                for plan_id in w.get("plans") or []:
+                    row = store.plan_row(int(plan_id))
+                    if row is not None and row.get("done") and row["done"].get("draft") is None:
+                        self._done(int(plan_id), draft=int(packet["id"]))
+            elif not self._ended(int(key)) and now - float(w.get("at") or now) < WATCH_SEC:
+                continue
+            with self._lock:
+                self._on("watch").pop(key, None)
+                self._save()
+
+    def _tells_due(self, now: float) -> None:
+        """The admin's line of a settled plan, once the burst's draft is there (its number) or TELL_WAIT_SEC passed, or
+        at once when no draft job of the burst waits (then the number of a draft of hers waiting, if any)."""
+        from .store import PENDING
+        store = self._service.store
+        with self._lock:
+            tells = {k: dict(v) for k, v in self._on("tell").items()}
+        for key, t in tells.items():
+            jobs = [int(j) for j in t.get("jobs") or []]
+            packets = [p for p in (store.packet_for_job(j) for j in jobs) if p is not None]
+            if (not packets and jobs and now - float(t.get("at") or now) < TELL_WAIT_SEC
+                    and not all(self._ended(j) for j in jobs)):
+                continue
+            with self._lock:
+                self._on("tell").pop(key, None)
+                self._save()
+            waiting = [p for p in packets if p["status"] == PENDING]
+            number = waiting[-1]["id"] if waiting else None if jobs else self._waiting_draft(int(t.get("deal") or 0))
+            try:
+                self._tell_on(int(key), t, number, now)
+            except Exception:
+                logger.exception("PRM: 大脑: the admin's line of plan %s could not be queued", key)
+
+    def _waiting_draft(self, deal_id: int) -> Optional[int]:
+        """The newest reply draft of hers waiting in 待审批 (no 百应 one, no boss's private one), or None."""
+        from .service import is_boss_dm, is_buyin
+        from .store import PENDING
+        drafts = [p for p in self._service.store.deal_packets(int(deal_id), statuses=(PENDING,))
+                  if not is_buyin(p) and not is_boss_dm(p)]
+        return max((int(p["id"]) for p in drafts), default=None)
+
+    def _tell_on(self, plan_id: int, t: dict, number: Optional[int], now: float) -> None:
+        """One line of the brain about one plan in the admin's own chat (v1's caps: TELL_PARTY_SEC a creator,
+        TELL_HOUR_MAX an hour; none without an admin's own chat: it stays untold)."""
+        svc = self._service
+        store = svc.store
+        row = store.plan_row(plan_id)
+        if row is None:
+            return
+        if not svc.admin_chat_ok():
+            return
+        if store.plans_told(now - TELL_PARTY_SEC, party_id=row["party_id"]):
+            logger.info("PRM: 大脑: plan %d not told (party %d was told within %d s)", plan_id, row["party_id"],
+                        TELL_PARTY_SEC)
+            return
+        if store.plans_told(now - 3600) >= TELL_HOUR_MAX:
+            logger.info("PRM: 大脑: plan %d not told (%d lines this hour)", plan_id, TELL_HOUR_MAX)
+            return
+        text = "\n".join([*(t.get("lines") or []), *([ON_DRAFT.format(id=number)] if number else [])])
+        store.update_plan(plan_id, told_at=now)
+        if t.get("ask"):
+            self._done(plan_id, asked=True)
+        svc.boss_groups.owe(f"plan:{plan_id}", text, TAG)
+        logger.info("PRM: 大脑: plan %d told to the admin%s", plan_id, f" (draft #{number})" if number else "")
+
+    def _fell_back(self, why: str, plan_id: int, now: float) -> None:
+        """One fallback (one log line); DOWN_AFTER in a row: DOWN_TEXT to the admin, at most once a DOWN_EVERY_SEC."""
+        logger.warning("PRM: 大脑: plan %d: %s; the old flows go on", plan_id, why)
+        with self._lock:
+            down = self._on("down")
+            down["n"] = int(down.get("n") or 0) + 1
+            tell = (down["n"] >= DOWN_AFTER and now - float(down.get("told") or 0) >= DOWN_EVERY_SEC
+                    and self._service.admin_chat_ok())
+            if tell:
+                down["told"], down["said"] = now, True
+            self._save()
+        if tell:
+            self._service.boss_groups.owe(f"plan:down:{int(now)}", DOWN_TEXT, TAG)
+
+    def _answered(self, now: float) -> None:
+        """It answered: the fallbacks in a row start again; when the admin heard it could not, UP_TEXT once."""
+        with self._lock:
+            down = self._on("down")
+            said = bool(down.get("said"))
+            told = float(down.get("told") or 0)
+            down.clear()
+            if told and now - told < DOWN_EVERY_SEC:
+                down["told"] = told                    # (the next DOWN_TEXT no sooner than its hour)
+            self._save()
+        if said and self._service.admin_chat_ok():
+            self._service.boss_groups.owe(f"plan:up:{int(now)}", UP_TEXT, TAG)
+
     # ── the comparison and the owner's line ───────────────────────────────
 
     def _compare_due(self, now: float) -> None:
         store = self._service.store
-        for row in store.plan_rows(("planned",), verdict="", before=now - COMPARE_SEC, limit=50):
+        for row in store.plan_rows(("planned",), verdict="", before=now - COMPARE_SEC, limit=50, other_than=ON):
             with self._lock:
                 info = self._load()["rows"].pop(str(row["id"]), None) or {}
                 self._save()
@@ -1165,6 +1790,13 @@ class Plan:
                         entry["lines"] = []
                         dropped += 1
                         self._save()
+                    tells = self._load().get("tell") or {}           # (``on``: an admin's line not told yet)
+                    gone = [k for k, t in tells.items() if int(t.get("deal") or 0) == int(deal_id)]
+                    for key in gone:
+                        del tells[key]
+                    if gone:
+                        dropped += len(gone)
+                        self._save()
         if dropped:
             logger.info("PRM: 大脑试运行: deal %d: %d plan(s) cleared", deal_id, dropped)
         return dropped
@@ -1182,4 +1814,6 @@ class Plan:
             state = self._load() if self.on else {"parties": {}, "pause": 0}
             return {"mode": self.mode, "waiting": sum(len(e.get("lines") or []) for e in state["parties"].values()),
                     "in_flight": sum(1 for e in state["parties"].values() if e.get("job")),
-                    "pause": state.get("pause") or 0}
+                    "pause": state.get("pause") or 0,
+                    **({"held": sum(len((e.get("hold") or {}).get("jobs") or {}) for e in state["parties"].values())}
+                       if self.mode == ON else {})}

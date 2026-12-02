@@ -106,6 +106,7 @@ WAIT_SEC = 600                       # a job nobody answered this long is cancel
 NOTED_DAYS = 7                       # a deal drafted for is looked at this long after its latest draft job
 IDLE_SEC = 600                       # a deal with nothing to look up is looked at again this long after (or a new job)
 NOTICE_MAX = 5                       # candidates of one question
+SOON = "soon"                        # a deal's entry: the plan asked it to be looked up (``look_now``): first next round
 QUESTION_DAYS = 60                   # an answered (or unanswered) question is forgotten after this long
 NAMES_KEPT = 5                       # names of profile links kept a deal
 TAIL = 4
@@ -700,13 +701,16 @@ class AccountFind:
                     return None
                 if now < float(state.get("pause") or 0) or now - float(state.get("queued_at") or 0) < GAP_SEC:
                     return None
-                order = sorted(state["deals"].items(), key=lambda kv: float(kv[1].get("noted") or 0))
+                # (大脑, ``look_now``: a deal the plan asked to look up goes first)
+                order = sorted(state["deals"].items(), key=lambda kv: (0 if kv[1].get(SOON) else 1,
+                                                                       float(kv[1].get("noted") or 0)))
                 idle = False
                 for deal_id, entry in order:
-                    if (float(entry.get("idle") or 0) >= float(entry.get("noted") or 0)
+                    if (not entry.get(SOON) and float(entry.get("idle") or 0) >= float(entry.get("noted") or 0)
                             and now - float(entry["idle"]) < IDLE_SEC):
                         continue                       # (nothing to look up a moment ago, no job of hers since)
                     due = self._due(deal_id, entry, now)
+                    entry.pop(SOON, None)
                     if due is not None:
                         entry.pop("idle", None)
                         return self._queue(state, int(deal_id), due, now)
@@ -717,6 +721,41 @@ class AccountFind:
         except Exception:
             logger.exception("PRM: 找平台号: the round failed; again in %d s", ROUND_SEC)
         return None
+
+    def look_now(self, deal_id, now: Optional[float] = None) -> bool:
+        """大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02): the deciding step says her account is to be found: her deal is
+        looked at now, not at its own next occasion: one look-up queued at once when nothing holds it (a job in flight,
+        a stop that holds for all, GAP_SEC since the last), else her deal goes first at the next round (``SOON``).  The
+        same rules decide what is looked up (``_due``: her account known, no usable name, every name looked up lately:
+        nothing).  True when a look-up was queued or will be; False when there is nothing to look up (or the switch is
+        off, there is no admin's own chat to ask).  Never raises."""
+        if not self.on:
+            return False
+        now = self._clock() if now is None else now
+        try:
+            if not self._service.admin_chat_ok():
+                return False
+            with self._lock:
+                state = self._load()
+                entry = self._entry(deal_id)
+                entry["noted"] = now
+                entry.pop("idle", None)
+                due = self._due(str(int(deal_id)), entry, now)
+                if due is None:
+                    entry.pop(SOON, None)
+                    self._save()
+                    return False
+                if (state.get("job") or now < float(state.get("pause") or 0)
+                        or now - float(state.get("queued_at") or 0) < GAP_SEC):
+                    entry[SOON] = now
+                    self._save()
+                    return True
+                entry.pop(SOON, None)
+                self._queue(state, int(deal_id), due, now)
+                return True
+        except Exception:
+            logger.exception("PRM: 找平台号: deal %s could not be looked up now", deal_id)
+            return False
 
     def _forget(self, state: dict, now: float) -> None:
         for key in [k for k, e in state["deals"].items()
