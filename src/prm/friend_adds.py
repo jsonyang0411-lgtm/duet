@@ -87,6 +87,7 @@ import time
 from typing import Callable, Optional
 
 from . import contact, gates
+from .anchor import made_up
 from .contact import KINDS, LABELS, PHONE, WECHAT, ContactError, masked_contact, parse_contact, parse_contacts
 from .platforms import creator_account_ok
 
@@ -187,6 +188,9 @@ AUTO_LEFT_HEAD = "机器人没有自动加，要你处理"
 AUTO_REVEALED = "运营看过完整号码（可能在手机上加了）：这一条不再自动加，要加就点「添加该达人微信」"
 AUTO_SURE = "已经有一位新好友确定是她：不用再发申请，确认是她就行"
 AUTO_CONSOLE = "控制台「待审批 › 加微信」"
+# (``link``: a registered creator whose wxid is no WeChat id, 合作单挂在群上's anchor or 老板私聊交代的事's placeholder: the
+# console lists her among the chats to choose; she is no chat a new friend can be)
+NO_CHAT_WHY = "这位达人的合作单挂在群上（或者是从老板私聊登记的），不是一个微信私聊：请选她通过申请以后的那个私聊"
 
 
 class FriendAddError(ValueError):
@@ -1085,6 +1089,8 @@ class FriendAdds:
             wxid = str(wxid or "").strip()
             if not wxid:
                 raise FriendAddError("要选是哪个聊天（她的 wxid）")
+            if made_up(wxid):                  # (合作单挂在群上 / 老板私聊交代的事: no WeChat chat behind such a wxid)
+                raise FriendAddError(NO_CHAT_WHY)
             party, before, link_new = None, None, False
             if record["link_on_accept"]:
                 if self._register is None:

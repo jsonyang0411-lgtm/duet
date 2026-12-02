@@ -852,9 +852,10 @@ class Plan:
         ``chat_lines`` with ``senders``), whatever PRM_DRAFT_RECENT_CHAT says; None where there is no such reader."""
         from . import recent_chat
         from .boss_groups import HER_SIDE, MEMBER
+        from .anchor import made_up
         svc = self._service
         read = getattr(svc.boss_groups.backend, "chat_lines", None)
-        if not callable(read):
+        if not callable(read) or made_up(chat):        # (合作单挂在群上: an anchor is no chat: never read)
             return None
         try:
             got = read(chat, last=min(recent_chat.READ_MAX, RECENT_MAX + recent_chat.READ_MARGIN), senders=True)

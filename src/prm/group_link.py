@@ -55,7 +55,8 @@ import time
 from typing import Callable, Optional
 
 from ..wechat.new_friends import is_wecom
-from .boss_groups import IGNORED, LINKED, OFFER_SEC, PENDING, PICK_HOW
+from .anchor import is_anchor
+from .boss_groups import IGNORED, LINKED, OFFER_SEC, PENDING, PICK_GROUP, PICK_HOW
 
 logger = logging.getLogger(__name__)
 
@@ -268,13 +269,18 @@ class GroupLinks:
         party = store.party(int(row.get("party_id") or 0)) if row.get("party_id") else None
         if offer is None or party is None:
             return f"群「{shown}」已经接手了；她那边的人现在读不出来，要改挂稍后再发「接群 {shown}」"
-        hook = next((m.get("name") for m in row.get("members") or [] if m.get("wxid") == party["wxid"]), "")
-        hook = hook or _nameless(party["wxid"])
         how = PICK_HOW.get(str(row.get("picked") or ""), "")
         unsure = bg.unconfirmed(chat)
         what = "机器人自己接的群（群里没有登记过的达人）" if bg.by_scan(chat) else "机器人自己接手的老板拉的群"
+        if is_anchor(party["wxid"]):                   # (合作单挂在群上: no member: the group itself, never its anchor)
+            where = f"挂在群上（{PICK_HOW[PICK_GROUP]}）"
+        else:
+            hook = next((m.get("name") for m in row.get("members") or [] if m.get("wxid") == party["wxid"]), "")
+            if str(row.get("picked") or "") == PICK_GROUP:
+                how = "原来挂在群上，改挂过"          # (a person moved it from the group to her)
+            where = f"挂在「{hook or _nameless(party['wxid'])}」身上（{how}）"
         head = (f"群「{shown}」是{what}（{'还没确认' if unsure else '确认过了'}）：合作单「{party['name']}」"
-                f"（{row.get('deal_id')} 号）挂在「{hook}」身上（{how}）")
+                f"（{row.get('deal_id')} 号）{where}")
         members = offer["members"]
         if not members:
             bg.withdraw(chat)

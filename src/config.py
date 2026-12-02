@@ -565,6 +565,13 @@ class BotConfig:
     # spoke), a group without the boss too while prm_groups_auto_all is on, and an operator's lines in a linked group of
     # another deal are drafted as her side's.  "off" (the default): such a group waits for 「是她」, as before.
     prm_group_operators: str = "off"
+    # 合作单挂在群上 (2026-12-02; the owner: 「合作单跟着达人走，不跟着微信联系人走」): "on" (with prm_boss_groups,
+    # prm_boss_group_pick and prm_group_her_side on): a new group's deal hangs on the member the group's name names, or the
+    # one person there who is no party yet, else on the group itself (the party's wxid the group's anchor, no WeChat id:
+    # nothing is sent, read or looked up under it; whatever the bot starts goes to that group), taken at once; everybody
+    # of her side there speaks for that creator, registered people of other deals too; registered people refuse it only
+    # when the group's name names their own deal.  "off" (the default): as before (the anchors made stay).
+    prm_group_anchor: str = "off"
     # What the Mac is told the boss is called (1-10 characters): the boss's names (PRM_GROUP_WITH) never leave this PC;
     # a group job says this instead (its ``meta.group.boss``, and in the group's name and the lines it is told).
     prm_boss_call: str = "老板"
@@ -1098,6 +1105,9 @@ def _validate_config(kwargs: dict) -> None:
     # (on without PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK or PRM_GROUP_HER_SIDE it only does nothing, as the pick does)
     if kwargs.get("prm_group_operators", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_OPERATORS must be off or on, got {kwargs.get('prm_group_operators')}")
+    # (on without PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK or PRM_GROUP_HER_SIDE it only does nothing, as the pick does)
+    if kwargs.get("prm_group_anchor", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUP_ANCHOR must be off or on, got {kwargs.get('prm_group_anchor')}")
     boss_call = " ".join(str(kwargs.get("prm_boss_call", "老板") or "").split())
     if not 1 <= len(boss_call) <= 10:
         errors.append(f"PRM_BOSS_CALL must be 1 to 10 characters, got {len(boss_call)}")
@@ -1394,6 +1404,7 @@ def load_config() -> BotConfig:
         "prm_boss_group_max": int(os.getenv("PRM_BOSS_GROUP_MAX", "6")),
         "prm_boss_group_pick": _parse_switch(os.getenv("PRM_BOSS_GROUP_PICK", "off")),
         "prm_group_operators": _parse_switch(os.getenv("PRM_GROUP_OPERATORS", "off")),
+        "prm_group_anchor": _parse_switch(os.getenv("PRM_GROUP_ANCHOR", "off")),
         "prm_boss_call": " ".join(os.getenv("PRM_BOSS_CALL", "").split()) or "老板",
         "prm_linked_groups_auto": _parse_switch(os.getenv("PRM_LINKED_GROUPS_AUTO", "off")),
         "prm_groups_wechat_pick": _parse_switch(os.getenv("PRM_GROUPS_WECHAT_PICK", "off")),

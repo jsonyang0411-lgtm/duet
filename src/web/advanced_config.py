@@ -595,6 +595,19 @@ GROUPS: list[dict] = [
              "requires": [{"key": "PRM_BOSS_GROUPS", "is": "on", "text": "接手老板拉的群打开时才用"},
                           {"key": "PRM_BOSS_GROUP_PICK", "is": "on", "text": "「老板拉的群里机器人自己选人」打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 合作单挂在群上 (src/prm/anchor.py, src/prm/boss_groups.py ``_anchor_one``; 2026-12-02)
+            {"key": "PRM_GROUP_ANCHOR", "type": "onoff", "default": "off", "label": "合作单挂在群上",
+             "platform": WCDB_ONLY,
+             "help": "机构的运营、商务常常在好几位达人的群里，达人本人反而不在群里。打开以后，机器人自己接的新群：群名里的名字"
+                     "恰好是群里一个人的，合作单挂在她身上；群里除了老板和我们只有一个没登记过的人，挂在她身上；别的一律挂在群上"
+                     "（合作单叫群名里的那个名字），马上接，不用等谁先说话。挂在群上的群里，除了我们、老板和我们自己的人，每个人说的话"
+                     "都当这位达人那边的话起草，登记过的别的达人、运营也一样；机器人自己起的消息（发货通知、专属链接等）发到这个群里，"
+                     "从不发私聊。群里有登记过的人、群名又正好是她的合作单的名字时，照旧等你选。群名里只剩品牌这类字时等你选，"
+                     "群改了名会再看。之后群名里的那个人进了群，合作单自己改挂到她身上；要挂到某个人身上就回「接群 群名」再回「是 编号」。"
+                     "确认以前这个群的草稿一律等你看，微信里会告诉管理员一声。改完要重启机器人。",
+             "requires": [{"key": "PRM_BOSS_GROUPS", "is": "on", "text": "接手老板拉的群打开时才用"},
+                          {"key": "PRM_BOSS_GROUP_PICK", "is": "on", "text": "「老板拉的群里机器人自己选人」打开时才用"},
+                          {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
             # 接手任何合作群 (「接群」, src/prm/group_link.py; decision 2026-11-10)
             {"key": "PRM_LINKED_GROUPS_AUTO", "type": "onoff", "default": "off", "label": "手动接的群也自动发",
              "platform": WCDB_ONLY,

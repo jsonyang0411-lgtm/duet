@@ -79,6 +79,7 @@ from typing import Callable, Optional
 from ..edge import text as edge_text
 from . import account_find, card_waybill, contact, picture_text, platforms, premise
 from . import tasks as task_stage
+from .anchor import is_anchor, made_up
 from .link_cmd import _CODE as HAT_CODE
 
 logger = logging.getLogger(__name__)
@@ -689,7 +690,8 @@ class AccountCard:
         if first:
             state["first"] = now
             for pid, party in active.items():
-                put(str(party["wxid"]), "private", pid)
+                if not made_up(party["wxid"]):     # (合作单挂在群上 / 老板私聊交代的事: no private chat to read back)
+                    put(str(party["wxid"]), "private", pid)
             for pid in active:
                 chat = str((store.deal_of(pid, now).get("three_party") or {}).get("chat") or "")
                 if chat.endswith("@chatroom"):
@@ -863,7 +865,8 @@ class AccountCard:
     def who_of(self, sender: str, name: str, party: dict, row: dict, *, own_line: bool = False) -> str:
         """Who wrote a line in a group of hers, for the card: 她, 我们 (this account, the admin, a cc user, PRM_GROUP_OURS'
         people), 老板 (``BossGroups.who``), 她那边 (anybody else), "" for nobody's (WeChat's own, another registered
-        creator: her words are never this one's)."""
+        creator: her words are never this one's; but in a group whose deal hangs on the group, 合作单挂在群上, she is of
+        this creator's side there)."""
         svc = self._service
         sender = str(sender or "")
         if own_line or (sender and self._is_me(sender, svc._own_wxid())) or sender in svc._reserved:
@@ -878,8 +881,8 @@ class AccountCard:
             return BOSS
         if said == OURS:
             return US
-        if svc.store.party_by_wxid(sender, include_inactive=True) is not None:
-            return ""
+        if svc.store.party_by_wxid(sender, include_inactive=True) is not None and not is_anchor(party.get("wxid")):
+            return ""                          # (合作单挂在群上: in a group that is her deal's, everybody there is her side)
         return SIDE
 
     # ── 聚水潭's own ──────────────────────────────────────────────────────

@@ -133,6 +133,8 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
                           RECORD_LINE_CHARS,
                           REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _hashes as wxid_hashes, _num,
                           told_lines)
+from .boss_groups import ANCHOR_MOVED_NOTICE, ANCHOR_STUCK_NOTICE, PICK_GROUP, REHOOK_TITLE
+from .anchor import is_anchor, made_up
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
 from .group_link import GroupLinks, _why_core as waiting_core
 from .friend_add_wechat import FriendAddWechat
@@ -402,9 +404,11 @@ WXID_SHAPE_WHY = "wxid 只能是字母开头的字母、数字、下划线或短
 def group_only(wxid) -> bool:
     """A creator who lives in groups only: no private chat of hers with this account is read, nothing is sent to one,
     whatever the bot starts goes to a group of hers or nowhere (``_reaching``).  The creator 老板私聊交代的事 registered
-    with a placeholder wxid (``boss_dm.is_placeholder``: she has no chat with us yet), and a 企业微信 contact (her id
-    digits and 「@openim」, ``new_friends.is_wecom``: a member of a group, never a private chat the bot reads)."""
-    return boss_dm.is_placeholder(wxid) or is_wecom(wxid)
+    with a placeholder wxid (``boss_dm.is_placeholder``: she has no chat with us yet), the creator of a group whose deal
+    hangs on the group (合作单挂在群上, PRM_GROUP_ANCHOR: her wxid the group's anchor; both are ``anchor.made_up``: no
+    WeChat id at all), and a 企业微信 contact (her id digits and 「@openim」, ``new_friends.is_wecom``: a member of a group,
+    never a private chat the bot reads)."""
+    return made_up(wxid) or is_wecom(wxid)
 
 
 def check_wxid(wxid: str, reserved: set) -> str:
@@ -1356,7 +1360,9 @@ def event_out(ev: dict) -> dict:
                    "：运营改挂了合作单" if detail.get("how") == "rehook" else ""))
     elif ev["kind"] == BOSS_EVENT and detail.get("picked") and detail.get("rehooked"):
         name = ("合作单改挂在群里她那边的另一个人身上" + (f"（{detail['name']}）" if detail.get("name") else "")
-                + ("：原来挂的那个人退群了" if detail.get("rehooked") == REHOOK_LEFT else "：运营改的"))
+                + ("：原来挂的那个人退群了" if detail.get("rehooked") == REHOOK_LEFT else
+                   # (合作单挂在群上: the deal hung on the group, the one the group's name names came in)
+                   "：原来挂在群上，群名里的那个人进群了" if detail.get("rehooked") == REHOOK_TITLE else "：运营改的"))
     elif ev["kind"] == BOSS_EVENT and detail.get("picked") and not detail.get("gone"):
         name = ("老板拉群介绍" + (f"（{detail['name']}）" if detail.get("name") else "")
                 + f"：机器人自己选人接手（{PICK_HOW.get(str(detail['picked']), '群里不止一个人可能是她')}）"
@@ -2701,9 +2707,10 @@ class PrmService:
         """The chat's last PRM_DRAFT_RECENT_CHAT lines for a draft job (``recent_chat.build``), read by the reader of
         读聊天 (the backend's ``chat_lines`` with ``senders``: read-only, nothing marked seen); her numbers masked like her
         words (``_mask``), the bosses' names hidden where her words are (a group, ``BossGroups.masks``).  [] when the
-        backend has no such reader (the Mac's edge backend), cannot read the chat now, or there is nothing to tell."""
+        backend has no such reader (the Mac's edge backend), cannot read the chat now, or there is nothing to tell; never
+        read under a wxid that is no chat (an anchor, a placeholder: ``anchor.made_up``)."""
         read = getattr(self.boss_groups.backend, "chat_lines", None)
-        if not callable(read):
+        if not callable(read) or made_up(chat):
             return []
         try:
             got = read(chat, last=min(recent_chat.READ_MAX, self._recent_n + recent_chat.READ_MARGIN), senders=True)
@@ -4486,7 +4493,7 @@ class PrmService:
         group = f"群「{name}」" if name else NO_GROUP_NAME
         size = f"（{info['size']} 人）" if info.get("size") else ""
         pick = f"回「接群 {name}」" if exact else "发「接群」从单子里选它"
-        if kind in (PICKED_NOTICE, REHOOKED_NOTICE, ALL_NOTICE):
+        if kind in (PICKED_NOTICE, REHOOKED_NOTICE, ALL_NOTICE, ANCHOR_MOVED_NOTICE, ANCHOR_STUCK_NOTICE):
             return self._picked_notice(kind, info, name, exact, group, size)
         if kind == CARD_NOTICE:                        # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK; ``info["why"]``)
             why = waiting_core(review.shown(info.get("why") or ""))
@@ -4559,15 +4566,41 @@ class PrmService:
         (how many of her side, never their names; how its drafts go once confirmed); ``info["maybe"]`` (rule C): a
         老板拉的群 the card was not sure was new.  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): ``info["operators"]``, each
         member taken for an operator another deal hangs on, one line each (her name and that deal's 称呼 masked as the
-        rest)."""
+        rest).  合作单挂在群上 (PRM_GROUP_ANCHOR): ``info["how"]`` PICK_GROUP, the deal hangs on the group (nobody there
+        carries the name the group's name gives her: everybody of her side speaks for this creator; how to say it is
+        wrong, how to hang it on a person; ``info["side"]``: each registered member of another deal there, one line each);
+        ANCHOR_MOVED_NOTICE, the scan moved such a deal to the member the group's name names who came in;
+        ANCHOR_STUCK_NOTICE, it could not (she is in the 达人名单 already: ``info["who"]``, ``info["other"]``)."""
         review = self.wechat_review
         party, out = info.get("party") or {}, info.get("out") or {}
-        call = review.creator_name(party, out.get("deal_id")) if party.get("id") else "她"
+        call = review.creator_name(party, out.get("deal_id") or info.get("deal_id")) if party.get("id") else "她"
         deal = f"合作单「{call}」（{out.get('deal_id')} 号" + ("，新开的" if out.get("registered") else "") + "）"
         why = PICK_HOW.get(str(info.get("how") or ""), "")
         sure = f"对的话回「确认接群 {name}」" if exact else "对的话到控制台她的合作单上点「是她的群」"
         change = f"挂错了人回「接群 {name}」改挂" if exact else "挂错了人到控制台「合作单」页顶上「老板拉的群」里改挂"
         undo = (f"不是合作群就回「不接群 {name}」" if exact else "不是合作群就到控制台她的合作单上点这个群的「不接了」")
+        if kind == ANCHOR_STUCK_NOTICE:                # (合作单挂在群上, rule 4: she is a party already: not merged)
+            other = info.get("other") or {}
+            who = review.shown(info.get("who") or "", party) or "（没有名字）"
+            theirs = (f"挂着另一张合作单「{review.creator_name(other, self._store.deal_of(int(other['id']))['id'])}」"
+                      if other.get("id") and other.get("active") else "停用过")
+            return notice_lines(f"{group}{size}：群名里的「{who}」进群了，合作单没改挂",
+                                [f"合作单「{call}」（{info.get('deal_id')} 号）照旧挂在群上：「{who}」已经在达人名单里（{theirs}），"
+                                 "机器人不替你合并", "群里她那边的人说的话照旧都起草"],
+                                [f"要把这个群接到她自己的合作单上：先回「不接群 {name}」，再回「接群 {name}」选她" if exact else
+                                 "要把这个群接到她自己的合作单上：到控制台她的合作单上点这个群的「不接了」，再发「接群」选她"])
+        if kind == ANCHOR_MOVED_NOTICE:                # (合作单挂在群上, rule 4: the one the group's name names came in)
+            now_ = review.shown(out.get("now") or "", party) or "（没有名字）"
+            unsure = self.boss_groups.unconfirmed(str(info.get("chat") or ""))
+            return notice_lines(f"{group}{size}：{deal}原来挂在群上，群名里的「{now_}」进群了",
+                                [f"改挂在「{now_}」身上（{why}）", f"群里她那边的人说的话照旧都起草；私聊只算「{now_}」的"],
+                                [sure if unsure else "", change, undo])
+        anchored = info.get("how") == PICK_GROUP       # (合作单挂在群上: the deal hangs on the group itself)
+        if anchored:
+            change = (f"要挂在群里某个人身上就回「接群 {name}」，再回「是 编号」" if exact else
+                      "要挂在群里某个人身上就到控制台「合作单」页顶上「老板拉的群」里改挂" if kind != ALL_NOTICE else
+                      "要挂在群里某个人身上就到控制台她的合作单上点这个群的「不接了」，再发「接群」选那个人")
+            undo = f"不对就回「不接群 {name}」" if exact else "不对就到控制台她的合作单上点这个群的「不接了」"
         if kind == REHOOKED_NOTICE:
             was = review.shown(out.get("was") or "", party) or "原来挂的那个人"
             now_ = review.shown(out.get("now") or "", party) or "（没有名字）"
@@ -4582,6 +4615,7 @@ class PrmService:
             # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): the scan took a group with no registered creator in it; how
             # its drafts go once confirmed is PRM_LINKED_GROUPS_AUTO's (PRM_GROUPS_REVIEW: they all wait)
             head = f"已自动接{group}{size}：" + ("群里登记过的只有挂着别的合作单的运营" if info.get("operators")
+                                                else "群里登记过的人都挂着别的合作单" if info.get("side")
                                                 else "群里没有登记过的达人")   # (PRM_GROUP_OPERATORS: hers)
             go = ("在「待审批」里等你看（「群里的话都先审」开着；确认以后自动模式开着时照自动模式发）"
                   if self._groups_review and self._linked_groups_auto and self._auto_mode_groups else
@@ -4589,13 +4623,17 @@ class PrmService:
                   "在「待审批」里等你看（「群里的话都先审」开着）" if self._groups_review else
                   "确认以后照门槛、下班时段、自动模式发（「手动接的群也自动发」开着）" if self._linked_groups_auto else
                   "在「待审批」里等你看")
-            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草），{go}；私聊只算「{hook}」的"
-            if not exact:
+            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草），{go}" + (
+                "" if anchored else f"；私聊只算「{hook}」的")
+            if not exact and not anchored:
                 change = "挂错了人就到控制台她的合作单上点这个群的「不接了」，再发「接群」选对的人"
         else:
             head = f"已自动接手老板拉的{group}{size}"
-            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草）；私聊只算「{hook}」的"
-        bits = [f"{deal}，挂在「{hook}」身上（{why}）"]
+            said = f"她那边 {side} 个人在群里说的话都起草（我们自己、老板说的不起草）" + (
+                "" if anchored else f"；私聊只算「{hook}」的")
+        # (合作单挂在群上: no member is she: the deal hangs on the group, everybody of her side speaks for this creator)
+        bits = [f"{deal}挂在群上：群里没人叫「{call}」，她那边每个人说的话都算这位达人的" if anchored else
+                f"{deal}，挂在「{hook}」身上（{why}）"]
         if info.get("maybe"):                          # (rule C: a 老板拉的群 the card was not sure of)
             bits.append("拿不准是不是新拉的群（可能是以前就有的群），机器人照样接手了")
         same = [s for s in info.get("same") or [] if isinstance(s, dict)]
@@ -4610,6 +4648,14 @@ class PrmService:
             who = review.shown(op.get("name") or "", them) or "（没有名字）"
             bits.append(f"「{who}」挂着另一张合作单「{review.creator_name(them, theirs['id'])}」（{theirs['id']} 号），"
                         "机器人当她是运营：她在这个群里说的话也起草，私聊照旧算那张合作单的")
+        for one in info.get("side") or []:            # (合作单挂在群上: a registered member of another deal is her side)
+            them = one.get("party") if isinstance(one, dict) and isinstance(one.get("party"), dict) else None
+            if them is None or not them.get("id"):
+                continue
+            theirs = self._store.deal_of(int(them["id"]))
+            who = review.shown(one.get("name") or "", them) or "（没有名字）"
+            bits.append(f"「{who}」挂着另一张合作单「{review.creator_name(them, theirs['id'])}」（{theirs['id']} 号）：在这个群里"
+                        "算她那边的人，说的话也起草，私聊照旧算那张合作单的")
         caught = out.get("caught") or {}
         if not caught.get("read"):
             bits.append("群里之前的话这次读不出来：从现在起她那边说的话照常起草")
@@ -4655,7 +4701,8 @@ class PrmService:
         side_ids = self.boss_groups.side_ids(row, party)
         if callable(read):
             try:
-                lines = read(chat, since, voices=(party["wxid"], *sorted(side_ids)))
+                # (合作单挂在群上: an anchor is nobody's id: never handed to the backend, ``anchor.made_up``)
+                lines = read(chat, since, voices=tuple(w for w in (party["wxid"], *sorted(side_ids)) if not made_up(w)))
             except Exception:
                 logger.warning("PRM: group %s…: what was said there could not be read", chat[:8], exc_info=True)
         if lines is None:
@@ -7987,10 +8034,13 @@ class PrmService:
         is queued or being written (it would go to somebody the deal no longer hangs on)."""
         wxid = str(party.get("wxid") or "")
         deal = self._store.deal_of(int(party["id"]), self._clock())
+        group = is_anchor(wxid)                # (合作单挂在群上: what the bot started itself, not aimed at her group yet)
         if any(p["chat_id"] == wxid for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
-            return "合作单现在挂着的那个人的私聊里有草稿在等：先在「待审批」里处理掉，再改挂"
+            return ("合作单上有一份机器人自己起的草稿在等（还没定发到哪个群）：先在「待审批」里处理掉，再改挂" if group else
+                    "合作单现在挂着的那个人的私聊里有草稿在等：先在「待审批」里处理掉，再改挂")
         if self._relay.store.latest_open(wxid) is not None:
-            return "合作单现在挂着的那个人的私聊里有一份草稿正在写：写好、处理掉以后再改挂"
+            return ("合作单上有一份任务正在做：做好、处理掉以后再改挂" if group else
+                    "合作单现在挂着的那个人的私聊里有一份草稿正在写：写好、处理掉以后再改挂")
         return ""
 
     def set_active(self, party_id: int, active: bool) -> Optional[dict]:
@@ -9968,6 +10018,8 @@ class PrmService:
                             "go with her next message", deal_id)
             return 0
         chat, mine = takeover_tell.of_chat(lines, party["wxid"])
+        if made_up(chat):
+            return 0                                   # (合作单挂在群上: no group of hers left to draft in: none under it)
         newest = max(float(ev["at"]) for ev in mine)
         if any(p.get("job_id") is not None for p in self._store.sent_since(chat, newest)):
             return 0                                   # (a person sent her a reply since: answered)

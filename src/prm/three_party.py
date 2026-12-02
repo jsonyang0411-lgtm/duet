@@ -29,6 +29,8 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from .anchor import made_up
+
 logger = logging.getLogger(__name__)
 
 CREATING, CREATED, UNSURE, FAILED = "creating", "created", "unsure", "failed"
@@ -46,6 +48,9 @@ FIND_LOOKS = 10                        # after 「完成」 the database is look
 FIND_STEP_SEC = 2.0                    # this far apart
 WHY_CHARS = 300
 WATCH_BACK_SEC = 300                   # a group just made is read from shortly before (its first lines)
+# A creator whose wxid is no WeChat id (合作单挂在群上: the deal hangs on her group; 老板私聊交代的事: registered from the
+# boss's private chat, ``anchor.made_up``): there is nobody to search in 「发起群聊」, nothing is asked of the backend
+NO_CONTACT_WHY = "她还没有能在微信里找到的私聊（合作单挂在群上，或者是从老板私聊登记的）：拉不了三方群"
 _SPLIT = re.compile(r"[,，、;；]")
 _SEPARATORS = " ×xX*·-—_|／/"
 
@@ -260,6 +265,10 @@ class ThreeParty:
             return {"ok": False, "error": "这位达人的三方群已经建好了"}
         if not dry_run and state == UNSURE:
             return {"ok": False, "error": "上次不确定建没建成：先在微信里看一眼，点「建好了」或「没建成」"}
+        if made_up(party.get("wxid")):
+            # (合作单挂在群上 / 老板私聊交代的事: her wxid is no WeChat id: nobody to search in 「发起群聊」, never asked of
+            # the backend)
+            return {"ok": False, "error": NO_CONTACT_WHY}
         paused = self._paused_why()
         if paused:
             return {"ok": False, "error": f"微信提示过操作太频繁，加好友和拉群都先停着（{paused}）：管理员发「自动同意好友 开」以后再拉"}
