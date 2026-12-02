@@ -659,10 +659,10 @@ def test_known_merges_every_source_best_first_pairs_and_says_conflict(clock, tmp
          "said_at": t - 50, "conflict": False}]
     assert card(b).uid(p) == "5100000000000001"
     assert card(b).text(p) == [
-        f"小红书号 …0003：你确认过（你确认过的，{day(t)}）",
+        f"小红书号 …0003：你确认过（{day(t)}）",
         f"抖音号 …0001（UID …0001）：你确认过（合作单上关联的，{day(t)}）",
         "小红书号 …0002：你确认过（达人名单）",
-        f"抖音号 …0004（UID …0004）：聚水潭查到（聚水潭查到的，{day(t)}）",
+        f"抖音号 …0004（UID …0004）：聚水潭查到（{day(t)}）",
         f"抖音号 …0006：聊天里说过、还没核（她在私聊里发的，{day(t)}）",
         f"抖音 UID …0005：聊天里说过、还没核（老板转来的聊天记录里的，{day(t)}）"]
 
@@ -754,8 +754,8 @@ def test_the_card_and_the_owners_number_in_wechat(clock, tmp_path, made):
     fact = facts(b)[(ac.DY_NO, DY)]
     assert (fact["state"], fact["source"], fact["who"], fact["chat_id"]) == ("confirmed", "admin", "", "")
     assert command(b, "资料卡 小美") == ("小美的资料卡：\n"                          # (two numbers he gave: not paired)
-                                       f"抖音号 …0001：你确认过（你确认过的，{day(b.clock.now)}）\n"
-                                       f"抖音 UID …0011：你确认过（你确认过的，{day(b.clock.now)}）")
+                                       f"抖音号 …0001：你确认过（{day(b.clock.now)}）\n"
+                                       f"抖音 UID …0011：你确认过（{day(b.clock.now)}）")
     # (checked in 聚水潭 like the others, its state kept)
     sweep(b)
     answer(b, {"DY": [frow(DY, "小美", uid=UID, platform="DY")]})

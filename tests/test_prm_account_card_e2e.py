@@ -208,7 +208,7 @@ def test_two_uids_in_two_places_are_asked_once_used_by_nobody_until_the_owner_pi
     answer(b, {"DY": []})
     sweep(b)
     day = lambda at: time.strftime("%m-%d", time.localtime(at))  # noqa: E731
-    question = ("小美的抖音 UID有两个说法，机器人先不用：\n"
+    question = ("小美的抖音 UID 有两个说法，机器人先不用：\n"
                 f"1. …{UID[-4:]}（{day(first)} 她那边在群里发的）\n"
                 f"2. …{UID2[-4:]}（{day(second)} 她在私聊里发的）\n"
                 "回「号 小美 1」就用第 1 个｜都不对回「号 小美 不对」")
@@ -228,7 +228,7 @@ def test_two_uids_in_two_places_are_asked_once_used_by_nobody_until_the_owner_pi
     assert admin(b, f"建链接 小美 {CODE}") == f"小美：{lc.NO_UID_CLASH_TEXT}"
     assert step_notes(b) == []
     # the owner picks the first: the run uses it, and says where it has it from
-    assert admin(b, "号 小美 1") == f"好的，小美的抖音 UID用第 1 个：…{UID[-4:]}，另外的不用了"
+    assert admin(b, "号 小美 1") == f"好的，小美的抖音 UID 用第 1 个：…{UID[-4:]}，另外的不用了"
     answered = admin(b, f"建链接 小美 {CODE}")
     assert answered.startswith(f"小美：准备开专属佣金、建专属链接（抖音 UID …{UID[-4:]}（你确认过的））：")
     assert f"达人的抖音 UID 是 {UID}（你确认过的），creator_platform_id 就填它。" in step_notes(b)[0]
@@ -244,7 +244,7 @@ def test_the_admins_card_and_the_assistants_card_say_the_same_and_the_file_is_un
     checked(b)
     shown = admin(b, "资料卡 小美")
     day = time.strftime("%m-%d", time.localtime(b.prm.account_card.known(b.her["id"])[0]["said_at"]))
-    assert shown == f"小美的资料卡：\n抖音号 …{DY[-4:]}（UID …{UID[-4:]}）：聚水潭查到（聚水潭查到的，{day}）"
+    assert shown == f"小美的资料卡：\n抖音号 …{DY[-4:]}（UID …{UID[-4:]}）：聚水潭查到（{day}）"
     # the assistant on this PC: its own config, the business folder's marker of this very database
     home = tmp_path / "home"
     home.mkdir()

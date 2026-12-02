@@ -146,6 +146,11 @@ _NOTE = re.compile(r"（(" + re.escape(picture_text.RECORD_NOTE_HEAD[1:]) + r"\d
                    + re.escape(picture_text.MARK) + r"(.*)）\s*$")
 
 ASK_HEAD = "{who}的{label}有两个说法，机器人先不用："
+
+
+def _spaced(label: str) -> str:
+    """A kind's label before Chinese words: 「抖音 UID 有两个说法」 (a space after a Latin letter), 「抖音号有两个说法」."""
+    return label + (" " if label and label[-1].isascii() else "")
 ASK_POINT = "{n}. {tail}（{day} {said}）"
 ASK_ANSWER = "回「号 {name} 1」就用第 1 个｜都不对回「号 {name} 不对」"
 EMPTY_CARD = "（没有记下她的平台号）"
@@ -357,8 +362,10 @@ class AccountCard:
                 what = f"抖音号 {tail(e['no'])}" + (f"（UID {tail(e['uid'])}）" if e["uid"] else "")
             else:
                 what = f"抖音 UID {tail(e['uid'])}"
-            day = _day(e["said_at"])
-            line = f"{what}：{STATE_WORDS[e['state']]}（{e['from']}{'，' + day if day else ''}）"
+            day, state = _day(e["said_at"]), STATE_WORDS[e["state"]]
+            said = "" if e["from"] == state + "的" else e["from"]      # (「聚水潭查到（聚水潭查到的…）」: said once)
+            inner = "，".join(x for x in (said, day) if x)
+            line = f"{what}：{state}" + (f"（{inner}）" if inner else "")
             if e["conflict"]:
                 line += "；有两个说法，机器人先不用"
             lines.append(line)
@@ -1158,7 +1165,7 @@ class AccountCard:
         """The question (fixed wording): her name, the kind, each number by its last characters with its day and where
         it is from, how to answer."""
         name = self._name(party)
-        rows = [ASK_HEAD.format(who=name, label=KIND_LABELS[kind])]
+        rows = [ASK_HEAD.format(who=name, label=_spaced(KIND_LABELS[kind]))]
         for n, fact in enumerate(facts, 1):
             rows.append(ASK_POINT.format(n=n, tail=tail(fact["value"]), day=_day(fact["said_at"]),
                                          said=self._from(fact)))
@@ -1306,7 +1313,7 @@ class AccountCard:
         if not asked:
             return f"{who}现在没有要你选的平台号（发「资料卡 {who}」看她记下的号）"
         kind, values = asked["kind"], [str(v) for v in asked.get("values") or []]
-        label = KIND_LABELS.get(kind, "平台号")
+        label = _spaced(KIND_LABELS.get(kind, "平台号"))
         if n is not None and not 1 <= n <= len(values):
             return f"没有第 {n} 个：回「号 {who} 1」到「号 {who} {len(values)}」，都不对回「号 {who} 不对」"
         now = self._clock()
@@ -1323,7 +1330,7 @@ class AccountCard:
         logger.info("PRM: 资料卡: party %d: the admin %s", party["id"],
                     f"picks {kind} {tail(values[n - 1])}" if n else f"refuses the {len(values)} {kind}")
         if n is None:
-            return f"好的，{who}的这 {len(values)} 个{label}都不用了，以后也不再记"
+            return f"好的，{who}的这 {len(values)} 个{label.rstrip()}都不用了，以后也不再记"
         return f"好的，{who}的{label}用第 {n} 个：{tail(values[n - 1])}，另外的不用了"
 
     # ── clean-up, status ──────────────────────────────────────────────────

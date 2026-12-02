@@ -411,7 +411,7 @@ def test_the_card_commands_never_cross_the_other_commands(clock, tmp_path, monke
             ("号 小美 1", ["card"], "好的，小美的抖音号用第 1 个：…0001，另外的不用了"),
             ("号 小美 不对", ["card"], "小美现在没有要你选的平台号"),
             ("号 小美 小红书号 xhs_mei_0003", ["card"], "好的，小美的小红书号记成 …0003（你确认的）"),
-            ("资料卡 小美", ["card"], "小美的资料卡：\n抖音号 …0001：你确认过（你确认过的，"),
+            ("资料卡 小美", ["card"], "小美的资料卡：\n抖音号 …0001：你确认过（"),
             ("合作单 小美", ["deal"], "小美（合作单 "),
         ]
         for line, want, said in cases:
