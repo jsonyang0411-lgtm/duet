@@ -363,7 +363,8 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual([r["key"] for r in field["requires"]],
                          ["PRM_BOSS_GROUPS", "PRM_BOSS_GROUP_PICK", "PRM_GROUP_HER_SIDE"])
         self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
-        for said in ("第一个说话的人", "没关联平台号", "开一张新的合作单", "确认以前这个群的草稿一律等你看", "照旧等你选"):
+        for said in ("第一个说话的人", "之后没人改挂过", "开一张新的合作单", "没有老板的群也一样", "确认以前这个群的草稿一律等你看",
+                     "接群 群名", "照旧等你选"):
             self.assertIn(said, field["help"])
         status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_OPERATORS": "maybe"}})
         self.assertFalse(body["ok"])

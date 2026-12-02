@@ -558,12 +558,12 @@ class BotConfig:
     prm_boss_group_pick: str = "off"
     # 运营拉的新群机器人自己接 (src/prm/boss_groups.py ``operator_hook``, 2026-12-02; real use: an agency's operator the pick
     # had hung a deal on pulled a second group for another creator, and it waited for 「是她」): "on" (with
-    # prm_boss_groups, prm_boss_group_pick and prm_group_her_side on): a registered creator the pick hung a deal on as
-    # the first of her side to speak, with no platform account and no verified sample order of the bot, is taken for an
-    # agency's operator: a 老板拉的群 whose only registered people are such operators is taken over as a new deal of a new
-    # party (the member the group's name names, else the first of the others to speak, else the first of the others
-    # in the member list once an operator spoke), and an operator's lines in a linked group of another deal are drafted
-    # as her side's.  "off" (the default): such a group waits for 「是她」, as before.
+    # prm_boss_groups, prm_boss_group_pick and prm_group_her_side on): a registered creator the scan hung a deal on as
+    # the first of her side to speak (nobody moved it since) is taken for an agency's operator: a 老板拉的群 whose only
+    # registered people are such operators is taken over as a new deal of a new party (the member the group's name
+    # names, else the first of the others to speak, else the first of the others in the member list once an operator
+    # spoke), a group without the boss too while prm_groups_auto_all is on, and an operator's lines in a linked group of
+    # another deal are drafted as her side's.  "off" (the default): such a group waits for 「是她」, as before.
     prm_group_operators: str = "off"
     # What the Mac is told the boss is called (1-10 characters): the boss's names (PRM_GROUP_WITH) never leave this PC;
     # a group job says this instead (its ``meta.group.boss``, and in the group's name and the lines it is told).

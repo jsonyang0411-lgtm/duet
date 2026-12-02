@@ -171,13 +171,16 @@ PrmService decides with ``group_named`` before a group draft is sent (PRM_GROUP_
 运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, default off; counts only with the pick running: ``operators_on``;
 2026-12-02, real use: the pick had hung a deal on an agency's operator as the first of her side to speak; she then
 pulled a second group for another creator of the agency, and the scan left it to the owner with PICK_REGISTERED_WHY).  A
-registered creator the bot itself hung a deal on as the first of her side to speak, nothing saying she is a creator
-herself, is an operator hook (``operator_hook``, its rule and reasons there).  A 老板拉的群 whose only registered people
+registered creator the scan itself hung a deal on as the first of her side to speak, nobody having moved it since,
+is an operator hook (``operator_hook``, its rule, reasons and trade-off there).  A 老板拉的群 whose only registered people
 are such operators is taken by the pick as a new deal of a new party (``_pick_one``, ``_beside``: the one the group's
 name names, else the first of the others to speak, else, when only operators spoke, the first of the others in the
-member list, PICK_BESIDE); nobody else of her side there: it waits on the card (OPERATORS_WHY) and is looked at again.
-An operator hook is of her side in every linked group of another deal (``her_side``): her lines there are drafted
-(HER_SIDE_MARK); her own group and her private chat stay her deal's.
+member list, PICK_BESIDE); nobody else of her side there: it waits on the card (OPERATORS_WHY) and is looked at again
+(with the switch off again it shows PICK_REGISTERED_WHY).  With 没有登记达人的群也自己接手 running a group without the
+boss whose only registered people are such operators is taken by the auto scan as one with no registered creator
+(``_auto_group``, ``_all_group`` with ``ops``: the same order, PICK_BESIDE when only operators spoke); with it off, as
+before.  An operator hook is of her side in every linked group of another deal (``her_side``): her lines there are
+drafted (HER_SIDE_MARK); her own group and her private chat stay her deal's.
 """
 
 from __future__ import annotations
@@ -362,7 +365,7 @@ PICKED_NOTICE, REHOOKED_NOTICE = "picked", "rehooked"           # ``notice``'s k
 # the first of her side to speak pulled a second group for another creator of the agency, and the scan left it with
 # PICK_REGISTERED_WHY, every further group of hers too; the owner's premise of 2026-11-18: everybody in a group who is
 # not us, the boss or the admin is the creator's side).  An "operator hook" (``operator_hook``) is a registered creator
-# the bot itself hung a deal on that way and nothing says is a creator herself.  A 老板拉的群 whose only registered people
+# the scan itself hung a deal on that way, nobody having moved it since.  A 老板拉的群 whose only registered people
 # are such operators is taken by the pick as a new deal of a new party (``_beside``); her lines are her side's in every
 # linked group of another deal (``her_side``).  OPERATOR_PICKS: the ways of choosing that make one; OPERATORS_WHY: the
 # group has nobody else of her side to hang a new deal on (the card asks; the pick looks at it again, one may come in)
@@ -652,11 +655,14 @@ def boss_groups_out(store, *, enabled: bool, why_not: str = "", boss=(), reserve
     (``picked_out``: whom the deal hangs on and why, the others of her side, each a 「改挂」 on the card); no key with
     it off.  没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL with PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE, ``auto_all``):
     ``auto_all`` True (the groups it takes count in ``manual_linked``); no key with it off.  运营拉的新群机器人自己接
-    (PRM_GROUP_OPERATORS with the pick running, ``operators``): ``operators`` True; no key with it off."""
+    (PRM_GROUP_OPERATORS with the pick running, ``operators``): ``operators`` True; no key with it off, and a group
+    that waits with OPERATORS_WHY shows PICK_REGISTERED_WHY again (the reason without it)."""
     rows = store.boss_groups() if store is not None and enabled else []
     rows = [r for r in rows if not r.get("manual")]
 
     def why_of(r: dict, people: list) -> str:
+        if r["why"] == OPERATORS_WHY and not operators:
+            return PICK_REGISTERED_WHY         # (运营拉的新群机器人自己接 off now: the reason of before, never a stale one)
         if r["why"] or not pick or len(people) < 2:
             return r["why"]
         registered = any(store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people)
@@ -1204,8 +1210,8 @@ class BossGroups:
 
     def operator_hook(self, wxid) -> Optional[dict]:
         """运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS on, ``operators_on``; else None): the registered creator with this
-        wxid when she is an "operator hook": an agency's operator the bot itself hung a deal on, nothing saying she is a
-        creator herself.  None otherwise.  All of these, for the reasons each gives:
+        wxid when she is an "operator hook": somebody the bot itself hung a deal on as the first of her side to speak,
+        taken for an agency's operator.  None otherwise.  All of these, for the reasons each gives:
 
         - an active party: a creator a person stopped (停用) is never one (as before, the console asks);
         - a linked group of hers whose deal the scan hung on her as the first of her side to speak there (its row's
@@ -1218,12 +1224,15 @@ class BossGroups:
           and nobody moved the deal since (no ``rehooked`` record: the card's 「改挂」 or 「接群」+「是 N」 is a person's
           word for that member; the scan's own move after the hook left chose by other rules).  A person's 「是她」,
           「接群」+「是 N」, a console registration, a creator the boss's private chat registered (PRM_BOSS_DM, adopted:
-          ``new`` false): a person's word, never one;
-        - nothing says she is a creator herself: no platform account linked to her party (``creator_links``: 「是这个号
-          N」, 登记达人's 抖音号, 加微信's link, the 「做事」 task's link…), no sample order the bot built on her deal that
-          was verified for an account (jst.sample_order, VERIFIED_SUCCESS, with the creator's account or UID).
+          ``new`` false): a person's word, never one.
 
-        Read from prm.db each time (no cache: a link or an order made a minute ago counts at once)."""
+        Nothing of her deal counts against it (2026-12-02, the coordinator: no ``creator_links`` row, no verified sample
+        order, no 达人资料卡 or premise account is asked for): those say who the creator of the deal is, never who the
+        member it hangs on is, and every healthy deal gets an account sooner or later (「是这个号 N」 links one to the
+        hook's party), so an operator would stop being one and her next group would wait again.  The trade-off: a real
+        creator who happened to be the first speaker of her own group counts as one too; a second group with her is then
+        a new deal, unconfirmed (every draft waits), that a person moves (「接群 <群名>」 + 「是 N」, 「改挂」) or drops
+        (「不接群 <群名>」).  Read from prm.db each time (a person's re-hook counts at once)."""
         if not self.operators_on:
             return None
         wxid = str(wxid or "").strip()
@@ -1231,32 +1240,17 @@ class BossGroups:
         if party is None:
             return None
         pid = int(party["id"])
-        rows = [r for r in self._store.boss_groups((LINKED,)) if int(r.get("party_id") or 0) == pid
-                and str(r.get("picked") or "") in OPERATOR_PICKS and r.get("manual") in (None, 0, False, AUTO)]
-        if not rows or self._store.creator_links(pid):
-            return None
-        hooked = False
-        for row in rows:
+        for row in self._store.boss_groups((LINKED,)):
+            if (int(row.get("party_id") or 0) != pid or str(row.get("picked") or "") not in OPERATOR_PICKS
+                    or row.get("manual") not in (None, 0, False, AUTO)):
+                continue
             records = [ev for ev in reversed(self._store.events(int(row.get("deal_id") or 0), limit=None,
                                                                  kinds=(EVENT,)))
                        if str((ev.get("detail") or {}).get("chat") or "") == row["chat"]]
             if (records and records[0]["detail"].get("new") is True and records[0].get("actor") == "system"
                     and not any("rehooked" in (ev.get("detail") or {}) for ev in records)):
-                hooked = True
-                break
-        if not hooked:
-            return None
-        from .platforms import VERIFIED            # (a leaf module; imported here as the service imports it too)
-        for deal_id in {int(r.get("deal_id") or 0) for r in rows}:
-            for packet in self._store.deal_packets(deal_id, tools=("jst.sample_order",)):
-                data = packet.get("platform") or {}
-                action, execution = data.get("action") or {}, data.get("execution") or {}
-                created = execution.get("created") or {}
-                if execution.get("outcome") == VERIFIED and any(
-                        str(v or "").strip() for v in (action.get("creator_account"), action.get("creator_uid"),
-                                                       created.get("creator_account"), created.get("creator_uid"))):
-                    return None
-        return party
+                return party
+        return None
 
     def side_ids(self, row: dict, party: dict) -> set:
         """The members of her linked group who are of her side (``her_side``, by the row's members as last read)."""
@@ -2415,8 +2409,8 @@ class BossGroups:
     def _operators_of(self, registered: list) -> list:
         """运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): the members of a group who are registered (``registered``: active or
         stopped, among the ones who may be her), each with her party, when every one of them is an operator another
-        deal hangs on (``operator_hook``: active, chosen by the scan as a first speaker, nothing says she is a
-        creator); [] when one of them is not (a stopped creator, a creator a person registered…: as before) or the
+        deal hangs on (``operator_hook``: active, registered by the scan as a first speaker, never moved by a
+        person); [] when one of them is not (a stopped creator, a creator a person registered…: as before) or the
         switch is off."""
         out = []
         for member in registered:
@@ -2572,7 +2566,8 @@ class BossGroups:
         (PICK_OFF_WHY) or on without PRM_GROUP_HER_SIDE (PICK_SIDE_WHY), or waiting for one of her side to speak
         (PICK_WAIT_WHY; 没有登记达人的群也自己接手 on, a group not certainly new with several of them: MAYBE_PICK_WHY).
         运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): registered people who are all operators other deals hang on are no
-        reason (PICK_WAIT_WHY), unless nobody else of her side is there (OPERATORS_WHY)."""
+        reason (PICK_WAIT_WHY), unless nobody else of her side is there (OPERATORS_WHY); with the switch off again a
+        group kept with OPERATORS_WHY says PICK_REGISTERED_WHY, the reason without it."""
         row = row or {}
         if row.get("why") == MAYBE_WHY and self.all_on and self.pick_on and not self._unknown and not self._ours_unknown:
             ids, never = self._not_her(row)
@@ -2580,6 +2575,8 @@ class BossGroups:
             if len(people) > 1 and not any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None
                                            for m in people):
                 return MAYBE_PICK_WHY          # (rule C: taken once one of them speaks)
+        if row.get("why") == OPERATORS_WHY and not self.operators_on:
+            return PICK_REGISTERED_WHY         # (运营拉的新群机器人自己接 off now: the reason of before, never a stale one)
         if row.get("why"):
             return str(row["why"])
         if self._unknown:
@@ -3560,8 +3557,15 @@ class BossGroups:
         if self.all_on:
             # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): nobody she may be is a party at all (active, stopped or
             # cleaned up): the scan takes it itself (``_all_group``), and never says 「…还没接」 of it
-            if not any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people):
+            registered = [m for m in people if self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None]
+            if not registered:
                 return self._all_group(kept, group, offer, people, held, now, budget, active)
+            # (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS: the only registered ones are operators other deals hang on:
+            # no registered creator of this group; the others of her side are the ones it may hang a new deal on)
+            ops = self._operators_of(registered)
+            if ops and len(ops) < len(people):
+                return self._all_group(kept, group, offer, [m for m in people if m not in registered], held, now,
+                                       budget, active, ops=ops)
             self._all_wait.pop(chat, None)
         if len(creators) > 1:
             # (PRM_GROUPS_AUTO_ALL: the one of them a person treated as a creator, else the one the group's name has)
@@ -3716,7 +3720,7 @@ class BossGroups:
         return (hits[0], ALL_TITLE_WHY) if len(hits) == 1 else None
 
     def _all_group(self, kept: dict, group: dict, offer: dict, people: list, held: bool, now: float,
-                   budget: Optional[dict], active: Optional[set] = None) -> str:
+                   budget: Optional[dict], active: Optional[set] = None, ops=()) -> str:
         """Rule A: a group of the scan's list with at most PRM_BOSS_GROUP_MAX members and nobody she may be a party at
         all is taken by the scan itself: "linked", LATER (this scan's takeovers, ALL_TAKE_MAX, or its reads are used
         up: at the next one) or "" (it waits, ``_all_wait`` says why; or it is not one to take).  Never one waiting on
@@ -3733,7 +3737,11 @@ class BossGroups:
         ``auto`` and ``picked``: unconfirmed until a person confirms it, the catch-up of what was said lately, no
         开场白), the admin told once (ALL_NOTICE).  A link that fails is tried at AUTO_LINK_TRIES scans a run.  The
         member registered joins ``active`` (the scan's registered creators: another group of hers this very scan is one
-        with a registered creator in it)."""
+        with a registered creator in it).  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, ``ops``: the operators other deals
+        hang on there, ``_operators_of``; ``people`` the others of her side, no party at all): her lines count as her
+        side's (one of them spoke there), the deal never hangs on her (her name is taken out of the group's name too),
+        and when only operators spoke the first of the others in the member list is the hook (PICK_BESIDE); the
+        admin's line says who is taken for an operator."""
         chat = offer["chat"]
         if held or self._auto_tries.get(("link", chat), 0) >= AUTO_LINK_TRIES:
             self._all_wait.pop(chat, None)
@@ -3766,15 +3774,19 @@ class BossGroups:
             # once this run, ``_auto_scan``'s ``all_read``)
             self._all_wait[chat] = ALL_FIRST_WHY
             return LATER
-        spoke = self._all_speaker(chat, people, last_at, since, now, budget)
+        spoke = self._all_speaker(chat, [*people, *ops], last_at, since, now, budget)
         if spoke is LATER:
             return LATER
         if not spoke:
             self._all_wait[chat] = ALL_QUIET_WHY
             return ""
-        her, how = self._all_hook(offer["name"], offer["boss"], offer["all"], people, spoke,
-                                  self._elsewhere(chat, budget))
-        drop = self._drop_words({"boss": offer["boss"]}, offer["all"])
+        names = [o["name"] for o in ops]
+        mine = [m for m in spoke if m in people]       # (the operators' lines count as her side's: never her hook)
+        her, how = self._all_hook(offer["name"], offer["boss"], offer["all"], people, mine,
+                                  self._elsewhere(chat, budget), also=names)
+        if her is None:                                # (only operators spoke: the first of the others there)
+            her, how = people[0], PICK_BESIDE
+        drop = self._drop_words({"boss": offer["boss"]}, offer["all"]) + names
         call = title_call(title_parts(offer["name"], drop)) or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK)
         out = self._link_offer(offer, her, "system", auto=True, picked=how, call=call,
                                why=f"{ALL_WHY}（{PICK_HOW[how]}）")
@@ -3796,7 +3808,10 @@ class BossGroups:
                     "party %d", chat[:8], how, len(people), party.get("id") or 0)
         self._auto_owe(kept, "", chat, ALL_NOTICE,
                        {**offer, "party": party, "out": out, "how": how, "hook": str(her.get("name") or ""),
-                        "others": len(people) - 1, "same": [{"id": p["id"], "name": p["name"]} for p in same]}, now)
+                        "others": len(people) + len(ops) - 1,
+                        "same": [{"id": p["id"], "name": p["name"]} for p in same],
+                        **({"operators": [{"name": o["name"], "party": o["party"]} for o in ops]} if ops else {})},
+                       now)
         return "linked"
 
     def _all_speaker(self, chat: str, people: list, last_at: Optional[float], since: float, now: float,
@@ -3834,15 +3849,17 @@ class BossGroups:
             self._all_read[chat] = {"last_at": last_at, "fails": 0, "retry_at": float("inf")}
         return spoke
 
-    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: dict) -> tuple:
+    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: dict,
+                  also=()) -> tuple:
         """Rule A: whom of ``people`` (her side) the deal of a group with no registered creator hangs on: ``(member,
         how)``, or ``(None, "")`` (nobody spoke).  The one whose name the group's name has (PICK_TITLE, exactly one, as
         ``_choose``); else the first of ``speakers`` (their order of speaking) when nobody of her side is in fewer other
         groups the scan keeps than she is (``elsewhere``: wxid -> how many other groups, none = 0; PICK_FIRST, as before
         when nobody is shared, or all alike); else the first speaker who is in the fewest (PICK_OWN_FIRST); else the
         first of ``people`` (the member list) who is in the fewest, though she did not speak (PICK_OWN).  ``members``:
-        everybody in the group but us (the words a group's name is cleaned of, ``_drop_words``)."""
-        drop = self._drop_words({"boss": boss or []}, members or [])
+        everybody in the group but us (the words a group's name is cleaned of, ``_drop_words``; ``also``: more of them,
+        PRM_GROUP_OPERATORS' operators)."""
+        drop = self._drop_words({"boss": boss or []}, members or []) + list(also)
         parts = title_parts(name, drop)
         hits = [m for m in people if title_has(parts, m.get("name"), drop)]
         if len(hits) == 1:

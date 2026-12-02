@@ -157,7 +157,7 @@ from .takeover_tell import TakeoverTell
 from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
-from .owed_tell import OwedTell, promise_words
+from .owed_tell import _PROMISES as PROMISES, OwedTell, promise_words
 from . import followup_daily
 from .followup_daily import FollowupDaily
 from . import account_find
@@ -593,20 +593,42 @@ def ack_only(text: str) -> bool:
 
 # 接群 / a takeover's catch-up (``_link_catch_up``, 2026-12-02; real use: the owner typed a bare 「好的」 right after an
 # operator's sample request in a group, the catch-up took it for our answer, and the request was never drafted): a line
-# of ours this short that only acknowledges answers nothing (``bare_ack``)
+# of ours this short that only says we got it, or that we are on it, answers nothing (``bare_ack``).  OWN_ACK_WORDS are
+# those words (the coordinator's list, 2026-12-02); a word that answers a yes/no question (可以 / 行 / 没问题 / 对 / 是 /
+# 是的 / 不行 / 不可以 / 有 / 没有 / 能 / 不能) is in none of them: such a line is an answer, ours as before
 OWN_ACK_CHARS = 6
+OWN_ACK_WORDS = tuple(sorted(("好", "好的", "好滴", "好哒", "好嘞", "收到", "嗯", "嗯嗯", "ok", "okk", "稍等", "马上",
+                              "在的", "来了", "了解", "明白"), key=len, reverse=True))
+
+
+def _only_words(rest: str, words) -> bool:
+    """Is ``rest`` nothing but ``words`` one after the other ("" too)?  The longest word first, as ``ack_only``."""
+    while rest:
+        word = next((w for w in words if rest.startswith(w)), None)
+        if word is None:
+            return False
+        rest = rest[len(word):]
+    return True
 
 
 def bare_ack(text) -> bool:
     """Is a line of ours only an acknowledgement, no answer to her side's lines before it (``_link_catch_up``)?  At most
-    OWN_ACK_CHARS characters once punctuation, emoji and WeChat's sticker tags are left out (``_ACK_NOISE``,
-    ``_ACK_TAGS``), and nothing but ``ack_only``'s words (「好的」「收到」「嗯嗯」「好的～」「👌」) or words that promise to
-    come back (``owed_tell.promise_words``: 「稍等」「好的稍等」「我看一下」).  A picture, a link, anything longer: an
-    answer, as before."""
+    OWN_ACK_CHARS characters once punctuation, emoji, particles (哈 / 呀…) and WeChat's sticker tags are left out
+    (``_ACK_NOISE``, ``_ACK_TAGS``), and then nothing but OWN_ACK_WORDS (「好的」「收到」「嗯嗯」「好的稍等」「稍等哈」「在的」;
+    a sticker or an emoji alone too), or words that promise to come back (``owed_tell.promise_words``: 「我看一下」「稍等
+    我问下」) with nothing but OWN_ACK_WORDS besides them.  A word that answers (「可以」「行」「没问题」「对」「是的」「有」
+    「能」 and their 不 / 没: 「可以，稍等」 too), a picture, a link, anything longer: an answer, as before."""
     text = str(text or "")
-    if not text.strip() or len(_ACK_NOISE.sub("", _ACK_TAGS.sub("", text))) > OWN_ACK_CHARS:
+    if not text.strip():
         return False
-    return ack_only(text) or promise_words(text)
+    core = _ACK_NOISE.sub("", _ACK_TAGS.sub("", text)).lower()
+    if len(core) > OWN_ACK_CHARS:
+        return False
+    if _only_words(core, OWN_ACK_WORDS):
+        return True
+    if not promise_words(text):
+        return False
+    return _only_words(PROMISES.sub("", core).replace("您", "").replace("你", ""), OWN_ACK_WORDS)
 
 
 def _norm(text: str) -> str:
@@ -4557,7 +4579,8 @@ class PrmService:
         if kind == ALL_NOTICE:
             # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): the scan took a group with no registered creator in it; how
             # its drafts go once confirmed is PRM_LINKED_GROUPS_AUTO's (PRM_GROUPS_REVIEW: they all wait)
-            head = f"已自动接{group}{size}：群里没有登记过的达人"
+            head = f"已自动接{group}{size}：" + ("群里登记过的只有挂着别的合作单的运营" if info.get("operators")
+                                                else "群里没有登记过的达人")   # (PRM_GROUP_OPERATORS: hers)
             go = ("在「待审批」里等你看（「群里的话都先审」开着；确认以后自动模式开着时照自动模式发）"
                   if self._groups_review and self._linked_groups_auto and self._auto_mode_groups else
                   # (PRM_AUTO_MODE_GROUPS, 2026-11-23: 自动模式 lifts that hold once the group is confirmed)
@@ -4695,8 +4718,9 @@ class PrmService:
 
     def _answers_nothing(self, msg: dict) -> bool:
         """``_link_catch_up`` (2026-12-02, no switch: a fix): is a line of ours in the group no answer to her side's
-        lines before it?  A bare acknowledgement (``bare_ack``: 「好的」「收到」「好的稍等」「嗯嗯」…), or one of the bot's holding
-        replies typed by hand (PRM_HOLDING_TEXT, PRM_NIGHT_HOLDING_TEXT, AUTO_HOLDING_TEXT: they promise an answer)."""
+        lines before it?  A bare acknowledgement (``bare_ack``: 「好的」「收到」「好的稍等」「嗯嗯」…; never 「可以」「行」「有」),
+        or one of the bot's holding replies typed by hand (PRM_HOLDING_TEXT, PRM_NIGHT_HOLDING_TEXT, AUTO_HOLDING_TEXT:
+        they promise an answer)."""
         said = message_text(msg)
         return bare_ack(said) or _norm(said) in {_norm(t) for t in (self._holding_text, self._night_holding_text,
                                                                    AUTO_HOLDING_TEXT)}

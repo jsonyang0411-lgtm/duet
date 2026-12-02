@@ -11,9 +11,11 @@ With the switch on: 阿花 is an operator hook (the scan registered her as a fir
 so the second group is taken by itself as a new deal of a new party, her request drafted as her side's (it waits: our
 「好的」 answered nothing, rule 4, no switch).  A third group with no name in its title where only she spoke hangs on the
 first of the others in the member list (PICK_BESIDE); a group of only her waits for a person and is taken once one of
-the new creator's side comes in; a real creator in the group (an account, a verified sample order, a person's
-registration, a stopped one, a person's re-hook, a hook by the title) is today's refusal.  Off: the scan and the
-console's state are 73bfe31's (git) byte for byte.
+the new creator's side comes in; a creator a person registered, a stopped one, a person's re-hook or a hook by the
+title in the group is today's refusal (an account or a verified sample order on the operator's deal is not: they say
+who that deal's creator is).  With PRM_GROUPS_AUTO_ALL on, a group without the boss the same way (the auto scan).
+Off: the scan and the console's state are 73bfe31's (git) byte for byte.  Our bare 「好的」 answers nothing; 「可以」
+「有」「没问题」 and the like still answer her.
 
 The backend is the pick tests' fake; the relay, the PRM service and the admin handler are real.  Every name, id and
 number is made up.
@@ -114,10 +116,11 @@ def test_the_first_speaker_the_scan_registered_is_an_operator_hook(bot):
         assert bot.prm.boss_groups.operator_hook(nobody) is None, nobody
 
 
-@pytest.mark.parametrize("why", ["link", "order", "person", "stopped", "rehooked", "title"])
+@pytest.mark.parametrize("why", ["person", "stopped", "rehooked", "title"])
 def test_a_real_creator_in_the_new_group_is_todays_refusal(clock, tmp_path, why):
-    """Anything that says the registered one is a creator herself (or no operator of the scan's choosing) leaves the
-    new group waiting for a person, as before: PICK_REGISTERED_WHY, nobody registered, nothing drafted."""
+    """A creator a person registered, a stopped one, a deal a person moved onto her, a hook the group's name gave: no
+    operator of the scan's choosing; the new group waits for a person, as before: PICK_REGISTERED_WHY, nobody
+    registered, nothing drafted."""
     b = make(clock, tmp_path)
     try:
         if why == "rehooked":              # (阿草 spoke first; a person moved the deal onto 阿花: 「接群」 + 「是 N」)
@@ -126,16 +129,7 @@ def test_a_real_creator_in_the_new_group_is_todays_refusal(clock, tmp_path, why)
         else:
             first_group(b, title=f"{BRAND}&阿花" if why == "title" else TITLE1)
         her = b.prm.store.party_by_wxid(OP)
-        deal = b.prm.store.deal_of(her["id"])
-        if why == "link":
-            b.prm.store.add_creator_link(her["id"], "testdy0001", source="console", now=clock.now)
-        elif why == "order":
-            b.prm.store.add_packet(deal_id=deal["id"], party_id=her["id"], job_id=None, chat_id=PG1, kind="sample",
-                                   text="已安排", attachments=[], intent="", slots={}, stage_proposal="",
-                                   needs_attention=False, reason="", status="sent", tool="jst.sample_order",
-                                   platform={"action": {"creator_platform": "dy", "creator_account": "testdy0001"},
-                                             "execution": {"outcome": "VERIFIED_SUCCESS"}}, now=clock.now)
-        elif why == "person":
+        if why == "person":
             b.prm.register(AG2, "测试达人", "运营登记的")
         elif why == "stopped":
             b.prm.set_active(her["id"], False)
@@ -149,6 +143,32 @@ def test_a_real_creator_in_the_new_group_is_todays_refusal(clock, tmp_path, why)
         assert not any(TITLE2 in t for t in told(b))
     finally:
         stop(b)
+
+
+def account_and_order(b, party):
+    """Her deal gets an account (the owner's 「是这个号 N」 writes ``creator_links`` for the hook's party) and a verified
+    sample order of the bot for that account: what every healthy deal gets sooner or later."""
+    deal = b.prm.store.deal_of(party["id"])
+    b.prm.store.add_creator_link(party["id"], "testdy0001", source="account_find", now=b.clock.now,
+                                 confirmed_by="admin")
+    b.prm.store.add_packet(deal_id=deal["id"], party_id=party["id"], job_id=None, chat_id=PG1, kind="sample",
+                           text="已安排", attachments=[], intent="", slots={}, stage_proposal="", needs_attention=False,
+                           reason="", status="sent", tool="jst.sample_order",
+                           platform={"action": {"creator_platform": "dy", "creator_account": "testdy0001"},
+                                     "execution": {"outcome": "VERIFIED_SUCCESS"}}, now=b.clock.now)
+
+
+def test_an_account_and_a_verified_sample_order_on_her_deal_never_stop_her_being_an_operator(bot):
+    """They say who the creator of 小美's deal is, not who 阿花 is: she is still an operator, and her next group is still
+    taken by itself."""
+    xiaomei = first_group(bot)
+    account_and_order(bot, xiaomei)
+    assert bot.prm.boss_groups.operator_hook(OP)["id"] == xiaomei["id"]
+    assert second_group(bot) == 1
+    lili = party_of(bot, PG2)
+    assert (lili["wxid"], lili["name"], bot.prm.store.boss_group(PG2)["picked"]) == (LILI, "小丽", bg.PICK_TITLE)
+    assert job_of(bot, PG2)["text"].endswith(bg.HER_SIDE_MARK + ASK)
+    assert OP in bot.prm.boss_groups.side_ids(bot.prm.store.boss_group(PG2), lili)
 
 
 # ── rule 2: the real case, end to end ─────────────────────────────────────────
@@ -280,19 +300,24 @@ def test_her_lines_in_another_deals_group_are_her_sides_and_in_her_own_group_her
     assert json.loads(job_of(bot, OP)["meta"])["party_id"] == xiaomei["id"]
 
 
-def test_a_real_creator_is_never_her_side_in_another_group(bot):
+def test_a_creator_a_person_registered_or_moved_onto_is_never_her_side_in_another_group(bot):
     first_group(bot)
     second_group(bot)
     lili = party_of(bot, PG2)
-    bot.prm.store.add_creator_link(bot.prm.store.party_by_wxid(OP)["id"], "testdy0002", source="console",
-                                   now=bot.clock.now)
-    assert OP not in bot.prm.boss_groups.side_ids(bot.prm.store.boss_group(PG2), lili)
+    row = bot.prm.store.boss_group(PG2)
+    assert bot.prm.boss_groups.side_ids(row, lili) == {OP, AG1, AG2}
+    bot.prm.register(AG2, "测试达人", "运营登记的")                 # (a person's word: a creator, never her side)
+    assert bot.prm.boss_groups.side_ids(row, lili) == {OP, AG1}
+    assert bot.prm.boss_groups.rehook(PG1, AG1, actor="admin")["ok"]   # (小美's deal moved by a person: 阿草's now)
+    # (阿花 is no party at all now: her side as anybody's; 阿草 hangs a deal a person chose for her: never)
+    assert bot.prm.boss_groups.operator_hook(AG1) is None and bot.prm.boss_groups.side_ids(row, lili) == {OP}
 
 
 # ── rule 4: a bare acknowledgement of ours does not answer her ────────────────
 
-@pytest.mark.parametrize("ours", ["好的", "收到", "好的稍等", "稍等", "嗯嗯", "好的👌", "好的～", "OK", "[强]",
-                                  "收到，我确认一下马上回您"])
+@pytest.mark.parametrize("ours", ["好", "好的", "好滴", "好哒", "好嘞", "收到", "嗯", "嗯嗯", "ok", "OK", "okk", "稍等",
+                                  "好的稍等", "稍等哈", "马上", "在的", "来了", "了解", "明白", "好的👌", "好的～", "[强]",
+                                  "我看一下", "收到，我确认一下马上回您"])
 def test_after_a_bare_ack_of_ours_her_sides_lines_still_wait_at_jie_qun(clock, tmp_path, ours):
     b = link_setup(clock, tmp_path, prm_group_her_side="on")
     try:
@@ -309,7 +334,9 @@ def test_after_a_bare_ack_of_ours_her_sides_lines_still_wait_at_jie_qun(clock, t
         b.relay.stop()
 
 
-@pytest.mark.parametrize("ours", ["有的，我这就安排两顶寄过去", "[图片]", "好的，马上安排", "可以的明天发"])
+@pytest.mark.parametrize("ours", ["可以", "行", "没问题", "对", "是", "是的", "不行", "不可以", "有", "没有", "能", "不能",
+                                  "可以，稍等", "好的，可以", "有的，我这就安排两顶寄过去", "[图片]", "好的，马上安排",
+                                  "谢谢"])
 def test_a_real_answer_of_ours_still_answers_her(clock, tmp_path, ours):
     b = link_setup(clock, tmp_path, prm_group_her_side="on")
     try:
@@ -325,10 +352,15 @@ def test_a_real_answer_of_ours_still_answers_her(clock, tmp_path, ours):
 
 
 def test_what_a_bare_ack_is():
-    for yes in ("好的", "收到", "好的稍等", "稍等哈", "嗯嗯", "好的👌", "好嘞～", "ok", "👍", "我看一下"):
+    """Only pure acknowledgements and holding phrases (and promises to come back with nothing else); a word that
+    answers a yes / no question is an answer, alone or with an acknowledgement."""
+    for yes in ("好", "好的", "好滴", "好哒", "好嘞", "收到", "嗯", "嗯嗯", "ok", "OKK", "稍等", "好的稍等", "稍等哈", "马上",
+                "在的", "来了", "了解", "明白", "好的👌", "好嘞～", "👍", "[强]", "收到！", "嗯嗯好的", "我看一下",
+                "稍等我问下", "好的我看看"):
         assert bare_ack(yes), yes
-    for no in ("", "  ", "好的，马上安排", "有的，我这就安排两顶", "[图片]", "https://v.douyin.com/abc/", "可以的明天发",
-               "收到，我确认一下马上回您"):
+    for no in ("可以", "行", "没问题", "对", "是", "是的", "不行", "不可以", "有", "没有", "能", "不能", "可以，稍等",
+               "好的可以", "嗯，有的", "", "  ", "好的，马上安排", "有的，我这就安排两顶", "[图片]",
+               "https://v.douyin.com/abc/", "可以的明天发", "谢谢", "收到，我确认一下马上回您"):
         assert not bare_ack(no), no
 
 
@@ -360,6 +392,114 @@ def test_the_waiting_lines_reach_the_task_stage_with_their_pictures_as_live_line
     finally:
         b.prm.stop()
         b.relay.stop()
+
+
+# ── groups without the boss: the auto scans (PRM_GROUPS_AUTO_LINK / PRM_GROUPS_AUTO_ALL) ──────────────
+
+NB = "600000005@chatroom"              # a group 阿花 pulled without the boss
+TITLE5 = f"{BRAND}&娜娜"
+
+
+def auto_bot(clock, tmp_path, all_=True, on=True):
+    return make(clock, tmp_path, on=on, prm_groups_auto_link="on", prm_groups_auto_all="on" if all_ else "off")
+
+
+def no_boss_group(b, name=TITLE5, members=(ME, OP, NANA, AG2), lines=((OP, "这是娜娜，想要寄样"),)):
+    """阿花 pulls a group without the boss (阿花, 娜娜穿搭, 阿木, us) and speaks; the auto scan a minute later: its answer.
+    (The auto scan ran once before: its baseline.)"""
+    b.prm.boss_groups.auto_scan()
+    b.clock.now += bg.BOSS_SCAN_SEC + 1
+    t = b.clock.now
+    b.backend.groups[NB] = {"name": name, "members": list(members)}
+    for n, (sender, text) in enumerate(lines, 1):
+        b.backend.say(NB, sender, text, t + n)
+    b.backend.active[NB] = t + len(lines) + 1
+    b.clock.now += bg.BOSS_SCAN_SEC + 1
+    return b.prm.boss_groups.auto_scan()
+
+
+def test_without_the_boss_an_operators_group_is_taken_as_one_with_no_registered_creator(clock, tmp_path):
+    """PRM_GROUPS_AUTO_ALL on: 阿花 is no registered creator of this group; the scan takes it as such a group: a new
+    party hung on the one the title names, unconfirmed, her line drafted as her side's (it waits); the admin's line
+    says who is taken for an operator."""
+    b = auto_bot(clock, tmp_path)
+    try:
+        xiaomei = first_group(b)
+        before = told(b)
+        assert no_boss_group(b)["linked"] == 1
+        row = b.prm.store.boss_group(NB)
+        nana = party_of(b, NB)
+        assert (row["manual"], row["picked"], nana["wxid"], nana["name"]) == (bg.AUTO, bg.PICK_TITLE, NANA, "娜娜")
+        assert nana["id"] != xiaomei["id"] and b.prm.store.party_by_wxid(OP)["id"] == xiaomei["id"]
+        assert b.prm.boss_groups.unconfirmed(NB)
+        assert job_of(b, NB)["text"].endswith(bg.HER_SIDE_MARK + "这是娜娜，想要寄样")
+        [notice] = told(b)[len(before):]
+        assert notice.startswith(f"已自动接群「{TITLE5}」（4 人）：群里登记过的只有挂着别的合作单的运营\n"
+                                 f"· 合作单「娜娜」（{b.prm.store.deal_of(nana['id'])['id']} 号，新开的），"
+                                 "挂在「娜娜穿搭」身上（群名里有她的名字）\n· 她那边 3 个人在群里说的话都起草")
+        assert (f"\n· 「机构运营-阿花」挂着另一张合作单「小美」（{b.prm.store.deal_of(xiaomei['id'])['id']} 号），"
+                "机器人当她是运营：她在这个群里说的话也起草，私聊照旧算那张合作单的\n") in notice
+    finally:
+        stop(b)
+
+
+def test_without_the_boss_and_no_name_in_the_title_only_the_operator_spoke_it_hangs_beside_her(clock, tmp_path):
+    b = auto_bot(clock, tmp_path)
+    try:
+        first_group(b)
+        assert no_boss_group(b, name=f"{BRAND}合作群")["linked"] == 1
+        assert (party_of(b, NB)["wxid"], b.prm.store.boss_group(NB)["picked"]) == (NANA, bg.PICK_BESIDE)
+        assert "（运营拉的群，合作单先挂在她那边的一个人身上）" in told(b)[-1]
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("off", ["auto_all", "operators"])
+def test_without_the_boss_it_is_todays_with_auto_all_or_the_switch_off(clock, tmp_path, off):
+    """PRM_GROUPS_AUTO_ALL off (or PRM_GROUP_OPERATORS off): as today: 阿花 is the one registered creator there and she
+    has a linked group already: not linked, the admin told once that it is not."""
+    b = auto_bot(clock, tmp_path, all_=off != "auto_all", on=off != "operators")
+    try:
+        first_group(b)
+        parties = len(b.prm.store.parties(include_inactive=True))
+        before = told(b)
+        assert no_boss_group(b)["linked"] == 0
+        assert not b.prm.boss_groups.is_linked(NB) and len(b.prm.store.parties(include_inactive=True)) == parties
+        [line] = told(b)[len(before):]
+        assert "已经有接手的群，没自动接" in line
+    finally:
+        stop(b)
+
+
+def test_the_operator_alone_without_the_boss_is_todays(clock, tmp_path):
+    b = auto_bot(clock, tmp_path)
+    try:
+        first_group(b)
+        assert no_boss_group(b, members=(ME, OP))["linked"] == 0 and not b.prm.boss_groups.is_linked(NB)
+    finally:
+        stop(b)
+
+
+# ── a group kept with OPERATORS_WHY once the switch is off again ───────────────
+
+def test_switched_off_again_a_group_waiting_for_its_operator_shows_the_reason_of_before(bot):
+    from test_prm_boss_group_pick import wire
+    from test_prm_boss_groups import restart
+
+    first_group(bot)
+    assert boss_makes(bot, members=(ME, BOSS_ID, OP), name=TITLE4, chat=PG4, lines=[(OP, "稍等我拉人")]) == 0
+    assert bot.prm.store.boss_group(PG4)["why"] == bg.OPERATORS_WHY
+    bot.prm._config.prm_group_operators = "off"
+    restart(bot, bot.backend)
+    wire(bot)
+    row = bot.prm.store.boss_group(PG4)
+    assert row["why"] == bg.OPERATORS_WHY                               # (kept: the switch may come back on)
+    assert bot.prm.boss_groups.waiting_why(row) == bg.PICK_REGISTERED_WHY
+    [pending] = [p for p in bot.prm.snapshot()["boss_groups"]["pending"] if p["chat"] == PG4]
+    assert pending["why"] == bg.PICK_REGISTERED_WHY
+    assert bot.say(f"接群 {TITLE4}") == (f"群「{TITLE4}」是老板拉的群，还没接手：{bg.PICK_REGISTERED_WHY}。要现在接就到"
+                                       "控制台「合作单」页顶上的「老板拉的群」卡片里点她的「是她」")
+    assert "operators" not in bot.prm.snapshot()["boss_groups"]
 
 
 # ── the switch off: 73bfe31's, byte for byte ──────────────────────────────────
