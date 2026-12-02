@@ -858,9 +858,10 @@ class AdvancedPostTests(_TempEnv):
         for said in ("试运行", "只记下来", "十分钟后", "（试运行）大脑看", "30 分钟最多一条", "一小时最多 6 条",
                      "什么都不执行、不发给达人", "关着（默认）时和以前一模一样", "worker 也要更新",
                      "打开「开」以后：大脑先定", "最多 40 秒", "「（大脑）…」", "照旧先预览、等你回「执行」",
-                     "照老办法走，连着 3 次", "deepseek-v4-pro"):
+                     "照老办法走，连着 3 次", "plan.model（空着就是 prm_provider.model）"):
             self.assertIn(said, field["help"])
         self.assertNotIn("没有「开」", field["help"])
+        self.assertNotIn("v4-pro", field["help"])                    # (the owner 2026-12-02: 「不要用 pro」)
         self.assertEqual(adv.check_value("PRM_PLAN", "on"), "")
         self.assertEqual(adv.check_value("PRM_PLAN", "maybe"), "只能是 off / shadow / on")
         self.assertEqual(adv.validate_updates({"PRM_PLAN": "shadow"}, {}), {})

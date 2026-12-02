@@ -107,6 +107,9 @@ NOTED_DAYS = 7                       # a deal drafted for is looked at this long
 IDLE_SEC = 600                       # a deal with nothing to look up is looked at again this long after (or a new job)
 NOTICE_MAX = 5                       # candidates of one question
 SOON = "soon"                        # a deal's entry: the plan asked it to be looked up (``look_now``): first next round
+HELD = "held"                        # a deal's entry: profile links waiting for her burst's plan (``heard``'s ``planned``)
+HELD_KEPT = 20                       # ... at most this many lines' of them
+PLAN_HOLD_SEC = 15 * 60              # ... kept as ever when no plan settled them this long after they were heard
 QUESTION_DAYS = 60                   # an answered (or unanswered) question is forgotten after this long
 NAMES_KEPT = 5                       # names of profile links kept a deal
 TAIL = 4
@@ -422,11 +425,14 @@ class AccountFind:
 
     # ── her lines (PrmService._take) ──────────────────────────────────────
 
-    def heard(self, msg: dict, party: dict, line: str, *, side: bool = False, boss: bool = False) -> None:
+    def heard(self, msg: dict, party: dict, line: str, *, side: bool = False, boss: bool = False,
+              planned: bool = False) -> None:
         """A line of hers (or her side's) in a chat the bot drafts for: the accounts she typed (``premise.accounts_in``)
         kept with their source (``typed``; only while the bot knows none of hers), the profile links in it (a plain
         shared link, or the link items of a 聊天记录: their platform, title, a 小红书 user id) and her WeChat name kept
-        as names to search by.  A boss's line: nothing.  Never raises."""
+        as names to search by.  A boss's line: nothing.  ``planned`` (大脑, PRM_PLAN=on, 2026-12-02): her burst's plan
+        decides whether the profile links of this line are hers to search by: they wait (``HELD``) until the plan
+        settles them (``plan_done``); her typed numbers and her WeChat name as ever.  Never raises."""
         if not self.on or boss:
             return
         try:
@@ -451,24 +457,14 @@ class AccountFind:
             asks: list = []                            # (PRM_LINK_RESOLVE: short links to ask, with their name)
             with self._lock:
                 entry = self._entry(deal["id"])
-                names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
-                for p, url in profiles:
-                    name = usable_name(profile_links.title_name(p.get("title")))
-                    same = [n for n in names if name and platforms.find_key(n.get("name")) == platforms.find_key(name)]
-                    if name and not same:
-                        names.append({"name": name, "platform": str(p.get("platform") or ""), "at": now,
-                                      **({"id": p["id"]} if p.get("id") else {})})
-                    elif p.get("id") and same:
-                        self._name_id(same[0], p["id"])
-                    elif p.get("id"):
-                        self._add_id(entry, p["id"], now)    # (an id without a usable name)
-                    if (self.resolver is not None and url and p.get("short")
-                            and p.get("platform") == profile_links.XHS):
-                        asks.append((url, name))
-                entry["names"] = names[-NAMES_KEPT:]
-                for pid in pasted:
-                    self._add_id(entry, pid, now)
-                asks += [(url, "") for url in shorts]
+                if planned and (profiles or pasted or shorts):
+                    # (大脑: whether these links are hers to search by is the plan's to say, ``plan_done``)
+                    entry[HELD] = [*(entry.get(HELD) or []), {
+                        "heard": now, "pasted": list(pasted), "shorts": list(shorts),
+                        "profiles": [{**{k: p.get(k) for k in ("title", "platform", "id", "short")}, "url": url or ""}
+                                     for p, url in profiles]}][-HELD_KEPT:]
+                else:
+                    asks = self._keep_links(entry, profiles, pasted, shorts, now)
                 if shown:
                     entry["shown"] = shown
                 typed = dict(entry.get("typed") or {})
@@ -487,16 +483,98 @@ class AccountFind:
                                 {"kind": kind, "tail": tail(typed[kind]["no"]), "side": bool(side)}, actor="system",
                                 now=now)
             if new or profiles or pasted:
-                logger.info("PRM: 找平台号: deal %d: %d account(s) typed, %d profile link(s) in her line", deal["id"],
-                            len(new), len(profiles) + len(pasted))
-            for url, name in asks:                     # (PRM_LINK_RESOLVE: known now, or queued for the thread)
-                got = self.resolver.ask(url, (int(deal["id"]), name))
-                if got:
-                    self._resolved((int(deal["id"]), name), got)
-            if asks:
-                self.resolver.pump()
+                logger.info("PRM: 找平台号: deal %d: %d account(s) typed, %d profile link(s) in her line%s", deal["id"],
+                            len(new), len(profiles) + len(pasted),
+                            " (waiting for the plan)" if planned and (profiles or pasted or shorts) else "")
+            self._ask_links(int(deal["id"]), asks)
         except Exception:
             logger.exception("PRM: 找平台号: her line could not be looked at")
+
+    def _keep_links(self, entry: dict, profiles: list, pasted: list, shorts: list, now: float) -> list:
+        """(under ``_lock``) The profile links of a line of hers kept on her deal as names (and ids) to search her by;
+        returns the short links to ask where they go (PRM_LINK_RESOLVE)."""
+        asks: list = []
+        names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
+        for p, url in profiles:
+            name = usable_name(profile_links.title_name(p.get("title")))
+            same = [n for n in names if name and platforms.find_key(n.get("name")) == platforms.find_key(name)]
+            if name and not same:
+                names.append({"name": name, "platform": str(p.get("platform") or ""), "at": now,
+                              **({"id": p["id"]} if p.get("id") else {})})
+            elif p.get("id") and same:
+                self._name_id(same[0], p["id"])
+            elif p.get("id"):
+                self._add_id(entry, p["id"], now)    # (an id without a usable name)
+            if (self.resolver is not None and url and p.get("short")
+                    and p.get("platform") == profile_links.XHS):
+                asks.append((url, name))
+        entry["names"] = names[-NAMES_KEPT:]
+        for pid in pasted:
+            self._add_id(entry, pid, now)
+        asks += [(url, "") for url in shorts]
+        return asks
+
+    def _ask_links(self, deal_id: int, asks: list) -> None:
+        for url, name in asks:                         # (PRM_LINK_RESOLVE: known now, or queued for the thread)
+            got = self.resolver.ask(url, (int(deal_id), name))
+            if got:
+                self._resolved((int(deal_id), name), got)
+        if asks:
+            self.resolver.pump()
+
+    # ── 大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02) ──────────────────
+
+    def plan_done(self, deal_id, until: Optional[float] = None, *, keep: bool, now: Optional[float] = None) -> int:
+        """The profile links of her lines the plan answered (``heard``'s ``planned``; heard at ``until`` or before, every
+        one when None) are settled: ``keep`` (the plan starts something that needs her account, or it did not bind:
+        failed, no answer in time, a person had her deal) — kept as ``heard`` keeps them today; else dropped (the
+        real case 2026-12-02: 「这个达人可以合作啵」 with ANOTHER creator's profile: never searched as hers, never asked
+        「哪个是她的」).  How many lines' links.  Never raises."""
+        if not self.on:
+            return 0
+        now = self._clock() if now is None else now
+        try:
+            asks: list = []
+            with self._lock:
+                entry = self._entry(deal_id, make=False)
+                held = [h for h in (entry or {}).get(HELD) or [] if isinstance(h, dict)]
+                due = [h for h in held if until is None or float(h.get("heard") or 0) <= float(until)]
+                if not due:
+                    return 0
+                entry[HELD] = [h for h in held if h not in due]
+                if not entry[HELD]:
+                    entry.pop(HELD, None)
+                if keep:
+                    for h in due:
+                        profiles = [({k: p.get(k) for k in ("title", "platform", "id", "short")}, p.get("url") or "")
+                                    for p in h.get("profiles") or [] if isinstance(p, dict)]
+                        asks += self._keep_links(entry, profiles, list(h.get("pasted") or []),
+                                                 list(h.get("shorts") or []) if self.resolver is not None else [],
+                                                 float(h.get("heard") or now))
+                self._save()
+            logger.info("PRM: 找平台号: deal %s: the profile links of %d line(s) %s (the plan)", deal_id, len(due),
+                        "kept" if keep else "dropped: not hers to search by")
+            self._ask_links(int(deal_id), asks)
+            return len(due)
+        except Exception:
+            logger.exception("PRM: 找平台号: the plan's profile links of deal %s could not be settled", deal_id)
+            return 0
+
+    def unplan_all(self, older: Optional[float] = None) -> int:
+        """Every profile link waiting for a plan (``older``: only those heard before then: PLAN_HOLD_SEC passed) is kept
+        as ``heard`` keeps it today (PRM_PLAN no longer ``on``, or a plan that never settled them).  How many deals."""
+        if not self.on:
+            return 0
+        with self._lock:
+            deals = [k for k, e in self._load()["deals"].items()
+                     if any(isinstance(h, dict) and (older is None or float(h.get("heard") or 0) < older)
+                            for h in e.get(HELD) or [])]
+        for key in deals:
+            if older is None:
+                self.plan_done(int(key), None, keep=True)
+            else:
+                self.plan_done(int(key), older, keep=True)
+        return len(deals)
 
     # ── the ids of her profile links (主页链接里的编号认号, 2026-12-02) ─────────
 
@@ -680,6 +758,7 @@ class AccountFind:
             return None
         self._last = now
         try:
+            self.unplan_all(older=now - PLAN_HOLD_SEC)   # (大脑: links no plan settled in time: kept as ever)
             if not self._service.admin_chat_ok():
                 if "admin" not in self._said:
                     self._said.add("admin")

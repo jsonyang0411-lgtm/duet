@@ -486,8 +486,12 @@ def test_a_link_request_with_her_uid_known_starts_the_run_and_its_step_waits_for
         [row] = rows(b)
         assert row["done"]["link"] == "started"
         [line] = brain_lines(b)
-        assert line.splitlines()[1].startswith(f"· 专属链接（贝雷帽 {CODE}）：准备开专属佣金、建专属链接（抖音 UID …0077）")
-        assert UID not in line and lc.FOLLOW_CONSOLE in line
+        assert line.splitlines()[1] == (f"· 专属链接（贝雷帽 {CODE}）：准备开专属佣金、建专属链接（抖音 UID …0077）："
+                                        f"按「大脑从她的话里读到的编码」：{CODE}，前缀【小美专属】（大脑从她的话里读到的），"
+                                        f"一次一款（先开专属佣金、再建链接）；{lc.FOLLOW_CONSOLE}")
+        assert UID not in line and "你给的编码" not in line and "你写的" not in line
+        assert step["meta"]["system_note"].startswith(
+            "机器人的「大脑」读了她这一轮的话，她在要专属链接：要给这位达人开专属佣金、建专属链接（抖音）")
         assert took["other"] and all(j["meta"].get("op") != "platform_execute" for j in jobs(b))   # (only a preview)
     finally:
         stop(b)
@@ -802,5 +806,127 @@ def test_no_admins_own_chat_no_line(clock, tmp_path):
         bound(b, plan={"ask_admin": "要接这位新达人吗"})
         tick(b, 1)
         assert b.texts == [] and rows(b)[0]["told_at"] is None
+    finally:
+        stop(b)
+
+
+# ── the account finder follows the plan (her profile links: hers to search by?) ────────────────────────────────
+
+PROFILE_ID = "65a1b2c3d4e5f60718293a4c"                  # a made-up 小红书 user id
+PROFILE_URL = f"https://www.xiaohongshu.com/user/profile/{PROFILE_ID}?xhsshare=WeixinSession"
+PROFILE_TITLE = "测试花花的小红书主页"
+
+
+def shared(b, title=PROFILE_TITLE, url=PROFILE_URL):
+    """Her plain shared link (an appmsg; its address in ``special.url``), as test_prm_account_find writes it."""
+    her_msg = b.msg("[文件]", msg_type=49, special={"kind": "appmsg", "type": "5", "title": title, "url": url})
+    b.prm.handle(her_msg)
+
+
+def finder(b):
+    return b.prm.account_find._entry(deal(b)["id"])
+
+
+def searched(b):
+    from src.prm import account_find as af
+    return [s["query"] for j in jobs(b, af.OP) for s in j["meta"].get("searches") or []]
+
+
+def test_a_profile_link_of_another_creator_is_dropped_when_the_plan_only_asks_the_admin(clock, tmp_path):
+    """The real case (2026-12-02): she shares ANOTHER creator's profile, 「这个达人可以合作啵」; the plan asks the admin
+    and starts nothing that needs her account: the link's name and id are never kept for her deal, the finder never
+    searches by it nor asks 「哪个是她的」 about it.  Her typed number of the same burst is kept at once, as ever."""
+    b = make(clock, tmp_path, prm_account_find="on")
+    try:
+        shared(b)
+        her(b, "这个达人可以合作啵，我的小红书号 xm_test_5566")
+        entry = finder(b)
+        assert entry.get("names") in (None, []) and entry["held"][0]["profiles"][0]["id"] == PROFILE_ID
+        assert entry["typed"]["xhs"]["no"] == "xm_test_5566"                        # (her number: at once)
+        bound(b, plan={"read": "她介绍一位别的达人", "ask_admin": "她在介绍一位新达人，要接吗"})
+        entry = finder(b)
+        assert "held" not in entry and entry.get("names") in (None, []) and not entry.get("ids")
+        for _ in range(3):
+            b.prm.account_find._last = 0.0
+            tick(b, 60)
+        assert "测试花花" not in searched(b)
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("plan, why", [
+    ({"actions": [FIND]}, "find_account"),
+    ({"actions": [SAMPLE]}, "sample_order"),
+    ({"actions": [LINK]}, "exclusive_link"),
+])
+def test_a_profile_link_is_kept_when_the_plan_starts_something_that_needs_her_account(clock, tmp_path, plan, why):
+    b = make(clock, tmp_path, prm_account_find="on")
+    try:
+        shared(b)
+        bound(b, plan=plan)
+        [name] = finder(b)["names"]
+        assert (name["name"], name["id"]) == ("测试花花", PROFILE_ID) and "held" not in finder(b), why
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("how", ["failed", "low", "person", "shadow"])
+def test_a_profile_link_is_kept_as_ever_when_the_plan_does_not_bind_and_dropped_when_it_is_not_sure(clock, tmp_path,
+                                                                                                  how):
+    """Not bound (the plan failed, a person has her deal) or the switch in shadow: the finder ends as the same lines
+    leave it with PRM_PLAN off; a plan that is not sure starts nothing: the link is dropped."""
+    def run(mode):
+        b = make(Clock(clock.now), tmp_path / mode, mode=mode, prm_account_find="on")
+        try:
+            if how == "person":
+                b.prm.deal_action("mode", {"deal_id": deal(b)["id"], "mode": "human"})
+            shared(b)
+            if how == "failed":
+                tick(b)
+                for job in work(b, keep_plans=True)["plans"]:
+                    b.finish(job["id"], text=json.dumps({"op": "plan", "v": 1, "problem": "模型没答上来",
+                                                         "code": "model"}, ensure_ascii=False))
+            else:
+                bound(b, plan={"sure": "low", "actions": [FIND]} if how == "low" else {"actions": []})
+            entry = finder(b)
+            return [n["name"] for n in entry.get("names") or []], "held" in entry
+        finally:
+            stop(b)
+
+    off = run("off")
+    mine = run("shadow" if how == "shadow" else "on")
+    assert off[1] is False and mine[1] is False
+    assert mine[0] == ([] if how == "low" else off[0])
+    assert off[0] == ([] if how == "person" else ["测试花花"])          # (a takeover's link is forgotten, as ever)
+
+
+def test_a_profile_link_no_plan_settled_is_kept_after_a_while_and_switching_off_keeps_them(clock, tmp_path):
+    from src.prm import account_find as af
+    b = make(clock, tmp_path, prm_account_find="on")
+    try:
+        b.no_worker = True                                     # (no request: the burst falls back, kept)
+        shared(b)
+        b.prm.account_find._last = 0.0
+        tick(b)
+        assert [n["name"] for n in finder(b)["names"]] == ["测试花花"]
+        b.no_worker = False
+        shared(b, title="测试草草的小红书主页", url=PROFILE_URL.replace("4c?", "4d?"))
+        assert finder(b)["held"]
+        b.prm.plan.mode = "off"                                # (a plan that never comes: no request at all)
+        b.prm.account_find._last = 0.0
+        b.clock.now += af.PLAN_HOLD_SEC + 1
+        b.prm.account_find.sweep()
+        assert [n["name"] for n in finder(b)["names"]] == ["测试花花", "测试草草"] and "held" not in finder(b)
+    finally:
+        stop(b)
+
+
+def test_switched_away_from_on_the_links_waiting_for_a_plan_are_kept(clock, tmp_path):
+    b = make(clock, tmp_path, prm_account_find="on")
+    try:
+        shared(b)
+        assert finder(b)["held"]
+        restarted(b, prm_plan="shadow")
+        assert [n["name"] for n in finder(b)["names"]] == ["测试花花"] and "held" not in finder(b)
     finally:
         stop(b)

@@ -5401,25 +5401,6 @@ def plan_check_line(settings: dict) -> str:
             "proposes a reply and actions, executes nothing")
 
 
-def plan_model_warning(settings: dict, kinds: tuple = ALL_KINDS) -> str:
-    """``--check``'s WARNING (contract v2 point 8; "" when none): this worker announces the plan op (``worker_ops``)
-    and its deciding step runs on the provider's small model, or on the default one, because no ``plan.model`` is
-    set.  ``on`` is meant for the strongest model the account has (``plan_stage.STRONG_MODEL``); the exit code stays."""
-    if PLAN_OP not in worker_ops(settings, kinds):
-        return ""
-    asker, _ = plan_settings(settings)
-    provider, _ = provider_settings(settings)
-    if asker is None or provider is None or asker["source"] == "plan.model":
-        return ""
-    small = {_MODEL_MARK.sub("", provider["small_model"]), _MODEL_MARK.sub("", PROVIDER_DEFAULTS["model"])}
-    if asker["model"] not in small:
-        return ""
-    strong = plan_stage.STRONG_MODEL
-    return (f"plan: the deciding step (PRM_PLAN 大脑) runs on {asker['model']}, the small / default model, and no "
-            f"plan.model is set; PRM_PLAN=on is meant for the strongest model the account has: put "
-            f"\"plan\": {{\"model\": \"{strong}\"}} in config.json")
-
-
 def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
     """``meta.op == "plan"`` (the bot's PRM_PLAN ``shadow``, 2026-12-01), after ``prm_db_check`` (the job names her):
     ONE DeepSeek request (``plan_stage.decide`` through ``task_stage.ask``) over the bot's masked request
@@ -6922,9 +6903,6 @@ def main(argv: list[str] | None = None) -> int:
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
         print(plan_check_line(settings))
-        small = plan_model_warning(settings, kinds)      # (PRM_PLAN on wants the strongest model: one line, exit as is)
-        if small:
-            print(f"  WARNING: {small}")
         try:
             healthy = client.health()
             offered = client.bot_kinds()

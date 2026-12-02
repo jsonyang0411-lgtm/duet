@@ -68,8 +68,10 @@ assistant reads ``plans`` read-only.  The contract the three share is fixed (nam
      ``sample_order`` → 「做事」 opens or joins her task with the burst's lines (``Tasks.plan_done``: ``opened_by``
      plan; 认事 is never asked about lines the plan answered, ``heard``'s ``planned``; PRM_TASKS off: the admin is told
      instead); ``exclusive_link`` → 「建链接」's own start (``LinkCommand.ask``, the plan's 【prefix】 and the codes its
-     ``what`` names, 抖音), its answer in the admin's line; ``find_account`` → the account finder looks now
-     (``AccountFind.look_now``); ``ask_admin`` → the admin's line.  ``sure`` low: nothing started, the draft waits for a
+     ``what`` names, 抖音, ``by`` plan: its words say the brain started it), its answer in the admin's line;
+     ``find_account`` → the account finder looks now (``AccountFind.look_now``); ``ask_admin`` → the admin's line.  The
+     profile links of the burst (``AccountFind.heard``'s ``planned``) are kept for her deal only when it starts one of
+     NEEDS_ACCOUNT (``AccountFind.plan_done``; not bound: kept as ever).  ``sure`` low: nothing started, the draft waits for a
      person (LOW_HELD, ``PrmService._hand_hold``), the admin's line says what it read and would do.  Every start ends in
      the existing preview and 「执行」; nothing is sent to her by any new path.
    - The admin's line (one a plan, TAG_WORD first, ``_tells_due``): waits for the burst's draft (its number) at most
@@ -186,6 +188,10 @@ ON_KEYS = ("asked", "tell", "watch", "down")    # prm_meta keys only ``on`` writ
 # joined is never held nor given ``meta.plan``: the worker takes out of a bound draft every platform action its plan does
 # not name (the worker side, 2026-12-02), a step's own action included
 NOT_HELD = ("system_note", "op", "step", "huopan", "handcards", "signed", "site_link")
+# ... the profile links shared in a burst the plan answered are kept for her deal (the account finder searches by them)
+# only when the plan starts one of these (each needs her account); else they are dropped (2026-12-02: 「这个达人可以合作啵」
+# with ANOTHER creator's profile: the finder asked 「哪个是她的」 about that creator).  Not bound: kept as ever
+NEEDS_ACCOUNT = ("find_account", "sample_order", "xhs_code", "exclusive_link", "return_order")
 # Every line of the brain in the admin's own chat starts with TAG_WORD (tests pin each)
 TAG_WORD = "（大脑）"
 ON_HEAD = TAG_WORD + "{name}：{read}"
@@ -498,6 +504,8 @@ class Plan:
                 relay.release(job_id)
             tasks = getattr(self._service, "tasks", None)
             freed = tasks.unplan_all() if tasks is not None else 0
+            finder = getattr(self._service, "account_find", None)
+            freed += finder.unplan_all() if finder is not None else 0
             with self._lock:
                 state = self._load() if self._service.store.meta_value(STATE) else None
                 dropped = bool(state) and (any(k in state for k in ON_KEYS)
@@ -1300,6 +1308,7 @@ class Plan:
             deal = store.deal_of(party_id, now) if party else None
             if deal is not None:
                 self._service.tasks.plan_done(deal["id"], upto, bound=False, now=now)
+                self._service.account_find.plan_done(deal["id"], upto, keep=True, now=now)
             return
         deal = store.deal_of(party_id, now)
         lines = sorted(lines, key=lambda x: (float(x.get("at") or 0), float(x.get("heard") or 0)))[-LINES_MAX:]
@@ -1310,6 +1319,7 @@ class Plan:
         store.update_plan(plan_id, state="failed", problem=NO_WORKER_PROBLEM if why == "no_worker" else PAUSED_PROBLEM,
                           done=self._skeleton(why))
         self._service.tasks.plan_done(deal["id"], upto, bound=False, now=now)
+        self._service.account_find.plan_done(deal["id"], upto, keep=True, now=now)
         self._release(party_id, plan_id, None, now)
         self._fell_back(why, plan_id, now)
 
@@ -1454,6 +1464,8 @@ class Plan:
                                       sample=what if sample is not None and svc.tasks.on else None, now=now)
         if task_id:
             done["task"] = int(task_id)
+        svc.account_find.plan_done(row["deal_id"], upto, now=now,     # (her profile links: hers to search by?)
+                                   keep=not bound or any(tool in actions for tool in NEEDS_ACCOUNT))
         jobs = self._release(row["party_id"], row["id"], draft_meta(row["id"], plan) if bound else None, now)
         tell, ask = [], False
         if bound:
@@ -1555,7 +1567,7 @@ class Plan:
             refs.append(prefix)
         refs.append("抖音")
         try:
-            out = svc.link_cmd.ask(row["deal_id"], refs, actor=ACTOR)
+            out = svc.link_cmd.ask(row["deal_id"], refs, actor=ACTOR, by=ACTOR)
         except Exception:
             logger.exception("PRM: 大脑: plan %d: 「建链接」 could not be started", row["id"])
             out = {"ok": False, "text": "出错了（详见日志），没起草"}

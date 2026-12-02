@@ -5254,8 +5254,11 @@ class PrmService:
             line = HER_SIDE_MARK + line
         if boss and group is not None:
             line = BOSS_ASK_MARK + line
+        # (PRM_PLAN=on: her burst's plan comes first: 认事 waits for it, her draft job is held for it, the profile links in
+        # her line wait for it to say whether they are hers to search by; plan.binds.  A line read too late to draft: no)
+        planned = self.plan.binds(late, at_link) and not (late and age > self._catchup_sec)
         if self.account_find.on:                       # (PRM_ACCOUNT_FIND: an account she typed, a profile link, her name)
-            self.account_find.heard(msg, party, line, side=side, boss=boss)
+            self.account_find.heard(msg, party, line, side=side, boss=boss, **({"planned": True} if planned else {}))
         if self.account_card.on and not boss:          # (PRM_ACCOUNT_CARD: a number in her words; a boss's line was
             self._card_heard(party, msg, chat_id, account_card.SIDE if side else account_card.HER)   # heard already)
         if late and age > self._catchup_sec:
@@ -5273,8 +5276,6 @@ class PrmService:
             if self.plan.hears(late, at_link):         # (PRM_PLAN: a person has the deal: the plan is only recorded)
                 self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)
             return
-        # (PRM_PLAN=on: her burst's plan comes first: 认事 waits for it, her draft job is held for it; plan.binds)
-        planned = self.plan.binds(late, at_link)
         files: tuple = ()
         words: dict = {}
         note = ""

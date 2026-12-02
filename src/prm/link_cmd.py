@@ -309,6 +309,14 @@ REFUSED_MARK = "平台动作没过机器人这边的检查"
 # ── what a step's draft is told (``meta.system_note``) ────────────────────
 
 HEAD = "运营在微信里发了「建链接」，要给这位达人{what}（没等她开口：这一次没有她的新消息）。"
+# 大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02): a run the deciding step started (``ask``'s ``by``): its steps are told
+# the brain read her asking for it (her burst has its own reply draft), its answer names the codes as the brain's
+BY_PLAN = "plan"
+PLAN_HEAD = ("机器人的「大脑」读了她这一轮的话，她在要{asked}：要给这位达人{what}（她这一轮的话另有一份回复草稿回她，"
+             "这一份只管这一步）。")
+PLAN_ASKED = {"dy": "专属链接", "xhs": "口令"}
+PLAN_CODES = "大脑从她的话里读到的编码"         # (SOURCE_WORDS[TYPED] of a run the brain started)
+PLAN_PREFIX_FROM = "大脑从她的话里读到的"       # (the 【prefix】 the brain read, instead of 「你写的」)
 RESOLVE = ("商品只按编码在 kb/products.md 里找（SKU 后面写的「编码」；A7 开头、后面没有颜色字母的是一整款；货盘序号先按 kb/ 里"
            "「货盘（11-16 版）的序号」那张表找到是哪一款；一串数字的是抖店商品 ID，照目录核对），只认抖店的商品，不要按标题、名字猜；"
            "编码对不上、或者一个编码对上两个抖店商品的，不填平台动作，在 reason 里写出来并把 needs_attention 设为 true。")
@@ -386,10 +394,12 @@ class LinkCommand:
 
     # ── the command ──────────────────────────────────────────────────────
 
-    def ask(self, deal_id, refs=(), actor: str = "admin") -> dict:
+    def ask(self, deal_id, refs=(), actor: str = "admin", by: str = "") -> dict:
         """「建链接」 for her deal: ``{"ok", "text", "code"}`` (``text``: the admin's answer after her name; ``code``
         prepared, waiting (the first step waits: a takeover, another step of hers), done, in_run, or why nothing was
-        made)."""
+        made).  ``by`` BY_PLAN (大脑, PRM_PLAN=on): the deciding step started it from her words, its ``refs`` the codes
+        and 【prefix】 it read: the steps' notes and the answer say so (PLAN_HEAD, PLAN_CODES, PLAN_PREFIX_FROM); ""
+        (the admin's command): today's words, byte for byte."""
         s = self._service
         store = s.store
         now = self._clock()
@@ -406,12 +416,12 @@ class LinkCommand:
         if said_before:
             last["said"] = True
             self._save(last)
-        out = self._ask(deal, party, list(refs or ()), now, actor)
+        out = self._ask(deal, party, list(refs or ()), now, actor, by)
         if said_before:
             out["text"] = said_before + out["text"]
         return out
 
-    def _ask(self, deal: dict, party: dict, refs: list, now: float, actor: str) -> dict:
+    def _ask(self, deal: dict, party: dict, refs: list, now: float, actor: str, by: str = "") -> dict:
         s = self._service
         if deal.get("stage") in CLOSED:
             return self._no("closed", CLOSED_TEXT)
@@ -443,9 +453,9 @@ class LinkCommand:
             if busy:
                 return busy
             if platform == "xhs":
-                return self._xhs(deal, party, note, products or typed_prefixes, now, actor)
+                return self._xhs(deal, party, note, products or typed_prefixes, now, actor, by)
             return self._dy(deal, party, note, read, products, typed_prefixes[0] if typed_prefixes else "", now,
-                            actor)
+                            actor, by)
 
     @staticmethod
     def _no(code: str, text: str) -> dict:
@@ -682,12 +692,12 @@ class LinkCommand:
 
     # 小红书
 
-    def _xhs(self, deal: dict, party: dict, note: str, named: list, now: float, actor: str) -> dict:
+    def _xhs(self, deal: dict, party: dict, note: str, named: list, now: float, actor: str, by: str = "") -> dict:
         if named:
             return self._no("xhs_codes", XHS_CODES_TEXT)
         number, where = self._xhs_no(deal, party, note)
         run = self._new_run(deal, party, "xhs", SAMPLES, [], now, xhs=number, xhs_from=where,
-                            unused=bool(read_note(note)["refs"]))
+                            unused=bool(read_note(note)["refs"]), **({"by": by} if by else {}))
         shown = tail(number) + (f"（{where}）" if self._xhs_carded(deal, party, note) else "")
         what = f"准备小红书口令计划（小红书号 {shown}）：按「{SOURCE_WORDS[SAMPLES]}」（聚水潭里她发出去过的全部款，几款看预览）"
         return self._start(run, deal, party, what, now, actor)
@@ -695,7 +705,7 @@ class LinkCommand:
     # 抖音
 
     def _dy(self, deal: dict, party: dict, note: str, read: dict, typed: list, typed_prefix: str, now: float,
-            actor: str) -> dict:
+            actor: str, by: str = "") -> dict:
         from .service import link_wish                     # (the service imports this module)
         uid, where = self._uid(deal, party, note)
         refs, source, order = list(typed), TYPED if typed else "", None
@@ -715,7 +725,7 @@ class LinkCommand:
         hers = link_wish(deal.get("slots")) or {}
         hers_prefix = hers.get("prefix") or hers.get("long") or ""
         if typed_prefix:
-            prefix, prefix_from = self._prefix_value(typed_prefix), "你写的"
+            prefix, prefix_from = self._prefix_value(typed_prefix), PLAN_PREFIX_FROM if by == BY_PLAN else "你写的"
             if not prefix:
                 return self._no("prefix", f"前缀{typed_prefix}不能用（要写成「【某某专属】」，不带联系方式）：没起草")
         elif read["prefix_doubts"]:
@@ -745,7 +755,7 @@ class LinkCommand:
                 if entry["item"]:
                     self._phase_known(deal, entry)
         run = self._new_run(deal, party, "dy", source, entries, now, uid=uid, uid_from=where, prefix=prefix,
-                            prefix_from=prefix_from, order=(order or {}).get("number", ""))
+                            prefix_from=prefix_from, order=(order or {}).get("number", ""), **({"by": by} if by else {}))
         if source == ORDER:
             listing = f"{tail(order['number'])}：" + "、".join(e["label"] for e in entries)
             done = sum(1 for e in entries if e["phase"] == DONE)
@@ -756,7 +766,8 @@ class LinkCommand:
             listing = "：" + "、".join(e["label"] for e in entries)
         prefix_words = (f"前缀{prefix}（{prefix_from}）" if prefix else "前缀还不知道（Mac 照案卷，或者问她）")
         shown = tail(uid) + (f"（{where}）" if self._carded(deal, party, note) else "")   # (PRM_ACCOUNT_CARD: from where)
-        what = (f"准备开专属佣金、建专属链接（抖音 UID {shown}）：按「{SOURCE_WORDS[source]}」{listing}，{prefix_words}，"
+        words = PLAN_CODES if by == BY_PLAN and source == TYPED else SOURCE_WORDS[source]
+        what = (f"准备开专属佣金、建专属链接（抖音 UID {shown}）：按「{words}」{listing}，{prefix_words}，"
                 "一次一款（先开专属佣金、再建链接）")
         return self._start(run, deal, party, what, now, actor)
 
@@ -1088,8 +1099,10 @@ class LinkCommand:
     def _note(self, run: dict, deal: dict, target: dict, entry: dict) -> str:
         """What the step's draft is told."""
         from .service import LINK_ACTION, link_prefix_hint
+        head = (lambda what: PLAN_HEAD.format(asked=PLAN_ASKED[run["platform"]], what=what)) \
+            if run.get("by") == BY_PLAN else (lambda what: HEAD.format(what=what))
         if run["platform"] == "xhs":
-            return (HEAD.format(what="建小红书定向计划、发口令")
+            return (head("建小红书定向计划、发口令")
                     + f"照 xhs.direct_plan 的 ① 写法填平台动作：creator_platform_id = 她的小红书号 {run['xhs']}（{run['xhs_from']}），"
                     "items_from = \"samples\"，别的都不填：系统按她在聚水潭发出去过的小红书寄样单挑出全部商品放进一个计划，"
                     "她已经有在跑的计划就不新建、只读出口令。reply_draft 写执行成功以后发给她的话：口令写 {口令}、款数写 {款数}，"
@@ -1099,7 +1112,7 @@ class LinkCommand:
         if run.get("prefix") and platforms.title_length(run["prefix"]) > platforms.TITLE_PREFIX_MAX:
             links = {"prefix": "", "long": run["prefix"], "said": run["prefix"]}
         hint = link_prefix_hint(links)
-        lines = [HEAD.format(what="开专属佣金、建专属链接（抖音）")]
+        lines = [head("开专属佣金、建专属链接（抖音）")]
         if run["source"] == ORDER:
             lines.append(f"要建的是她最近的寄样单 {run.get('order')}（机器人建的、聚水潭里核验过）上的商品（按顺序）："
                          f"{'、'.join(e['item'] for e in run['refs'])}。")
@@ -1108,7 +1121,8 @@ class LinkCommand:
             lines.append(f"要建的是她最近的寄样单 {run.get('order')}（手动建的）上的款：照 <sample_status> 里这张单的商品编码。"
                          + (f"这一次已经弄完的：{'、'.join(done)}。" if done else "") + RESOLVE)
         else:
-            lines.append(f"要建的是{'运营给的编码' if run['source'] == TYPED else '起草备注里写的款'}（按顺序）："
+            typed = PLAN_CODES if run.get("by") == BY_PLAN else "运营给的编码"
+            lines.append(f"要建的是{typed if run['source'] == TYPED else '起草备注里写的款'}（按顺序）："
                          f"{'、'.join(e['label'] for e in run['refs'])}。" + RESOLVE)
         lines.append(f"达人的抖音 UID 是 {run['uid']}（{run['uid_from']}），creator_platform_id 就填它。")
         lines.append(self._record(deal))

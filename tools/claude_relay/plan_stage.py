@@ -491,7 +491,6 @@ def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, tim
 
 DRAFT_PLAN_KEY = "plan"                 # the draft job's meta key (the bot's; a test keeps them in step)
 DRAFT_PLAN_V = 2                        # (the request and the answer stay PLAN_V 1)
-STRONG_MODEL = "deepseek-v4-pro"        # what ``on`` is meant to run on (the README, config.example.json, --check)
 
 # Where each tool lives.  The bot starts these itself, each through its existing pipeline (preview + 「执行」):
 # 「建链接」 for exclusive_link, the account finder for find_account, 「做事」 for sample_order when PRM_TASKS is on

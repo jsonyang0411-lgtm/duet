@@ -323,7 +323,7 @@ GROUPS: list[dict] = [
                      "要找她的平台号，马上去找；要问你的、没把握的，在你微信里发一条「（大脑）…」，没把握时草稿等你看过再发。"
                      "要写进平台的照旧先预览、等你回「执行」，发给她的话照旧走审批和自动发送的规矩。"
                      "大脑答不上来（worker 没有大脑、出错、40 秒没答）就照老办法走，连着 3 次在你微信里说一声。"
-                     "大脑最好用最强的模型（config.json 的 plan.model，比如 deepseek-v4-pro）。"
+                     "大脑用的模型是 Windows 上 worker 的 config.json 里的 plan.model（空着就是 prm_provider.model）。"
                      "关着（默认）时和以前一模一样。"
                      "改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},

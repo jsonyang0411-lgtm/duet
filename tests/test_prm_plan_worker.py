@@ -287,9 +287,9 @@ def test_the_model_is_plan_model_or_the_providers_drafting_one_never_the_small_o
     s = mac(tmp_path, ws)
     s["prm_provider"].update(model="deepseek-big", small_model="deepseek-small")
     run_plan(worker, s, plan_meta())
-    run_plan(worker, {**s, "plan": {"model": "deepseek-v4-pro[1m]"}}, plan_meta())
+    run_plan(worker, {**s, "plan": {"model": "deepseek-other[1m]"}}, plan_meta())
     run_plan(worker, {**s, "plan": {"model": "  "}}, plan_meta())
-    assert [r["body"]["model"] for r in ds.of("plan")] == ["deepseek-big", "deepseek-v4-pro", "deepseek-big"]
+    assert [r["body"]["model"] for r in ds.of("plan")] == ["deepseek-big", "deepseek-other", "deepseek-big"]
 
 
 # ── the answer, strictly ────────────────────────────────────────────────────────────────────────────────────────
@@ -498,7 +498,7 @@ def test_the_check_line_says_whether_plan_jobs_can_run(worker, tmp_path, ws):  #
                     f"({len(worker.PLAN_RULES_FILE.read_text(encoding='utf-8').strip())} chars); proposes a reply and "
                     "actions, executes nothing")
     assert KEY not in line
-    assert "deepseek-v4-pro (from plan.model)" in worker.plan_check_line({**s, "plan": {"model": "deepseek-v4-pro"}})
+    assert "deepseek-other (from plan.model)" in worker.plan_check_line({**s, "plan": {"model": "deepseek-other"}})
     source = (ROOT / "tools/claude_relay/worker.py").read_text(encoding="utf-8")
     assert "        print(tasks_check_line(settings))\n        print(plan_check_line(settings))\n" in source
 

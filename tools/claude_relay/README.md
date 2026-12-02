@@ -642,13 +642,13 @@ worker（`do_account_find_job` → `platforms.daren_find`）每个查询在平�
 
 达人说了一阵话，机器人先问一次「大脑」：一个不用起草模型的任务（`meta.op` `plan`，带 `party_id`，答复是 JSON）。worker（`do_plan_job` → `tools/claude_relay/plan_stage.py`，按路径加载）把机器人打过码的请求（她这几句、前面的聊天、她现在的情况、这个机器人能做的事）和规则文件 `tools/claude_relay/plan_rules.md`（店里电脑上的助手 `plans --rules` 读的也是这一份）发一次 DeepSeek（`chat/completions`、temperature 0、thinking disabled、不走代理，密钥只在 Authorization 头里），答复严格读成「她在要什么、回她什么、最多 3 件要办的事、要问管理员的一句、把握高 / 低」，读不懂就是问题、从不猜。worker 能接这种任务时在 `GET /relay/next` 带 `X-Relay-Ops: plan`。
 
-**用哪个模型**：config.json 的 `plan.model`；没写就用 `prm_provider.model`（模型名后面 Claude Code 的「[1m]」去掉）。`shadow` 只记下来比；**`on` 是真的照它办**（下面），要用这个账号最强的模型：
+**用哪个模型**：config.json 的 `plan.model`；空着（或者不写）就是 `prm_provider.model`（模型名后面 Claude Code 的「[1m]」去掉）：
 
 ```json
-"plan": {"model": "deepseek-v4-pro"}
+"plan": {"model": ""}
 ```
 
-`--check` 的 `plan (PRM_PLAN 大脑, op plan): …` 那一行写着用的是哪个模型（从哪个设置来）；这台 worker 会接 `plan` 任务、却没写 `plan.model`、用的又是小模型（`prm_provider.small_model`）或默认的 `deepseek-flash` 时，下面多一行 `WARNING: plan: …`（退出码不变）。
+`shadow` 只记下来比；**`on` 是真的照它办**（下面）。`--check` 的 `plan (PRM_PLAN 大脑, op plan): …` 那一行写着用的是哪个模型（从哪个设置来）。
 
 **`on`：草稿照大脑的办**（机器人那边：先问大脑、再放出同一批话的草稿任务）。草稿任务带 `meta.plan` = `{"v": 2, "plan_id", "read", "actions": [{"tool", "args", "why"}], "ask_admin", "sure", "reply"}`（`v` 是 2，请求和答复照旧是第 1 版）：
 

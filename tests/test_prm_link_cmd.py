@@ -266,6 +266,44 @@ def test_the_typed_codes_and_prefix_win_over_the_note(desk):
     assert link_events(desk)[0]["source"] == "typed" and run_of(desk)["prefix"] == "【美美专属】"
 
 
+def test_a_run_the_brain_started_says_so_in_its_answer_and_its_steps_notes(desk):
+    """大脑 (PRM_PLAN=on, src/prm/plan.py, 2026-12-02): the deciding step starts 「建链接」 from her words (``by`` plan):
+    the codes and 【prefix】 are the ones it read (never 「你给的编码」「你写的」), every step's note says the brain read
+    her asking for it (never 「运营在微信里发了「建链接」」, never 「没等她开口」); the run's own way is the command's."""
+    note(desk, f"UID {DY_UID}")
+    out = desk.prm.link_cmd.ask(the_deal(desk)["id"], [CODE1, "【小美专属】", "抖音"], actor="plan", by=lc.BY_PLAN)
+    assert out["ok"] and out["code"] == "prepared"
+    assert out["text"] == (f"准备开专属佣金、建专属链接（抖音 UID …{DY_UID[-4:]}）：按「大脑从她的话里读到的编码」：{CODE1}，"
+                           f"前缀【小美专属】（大脑从她的话里读到的），一次一款（先开专属佣金、再建链接）；{FOLLOW}")
+    [job] = step_jobs(desk)
+    text = note_of(job)
+    assert text.startswith("机器人的「大脑」读了她这一轮的话，她在要专属链接：要给这位达人开专属佣金、建专属链接（抖音）"
+                           "（她这一轮的话另有一份回复草稿回她，这一份只管这一步）。"
+                           f"要建的是大脑从她的话里读到的编码（按顺序）：{CODE1}。")
+    assert "运营在微信里发了" not in text and "没等她开口" not in text
+    assert run_of(desk)["by"] == lc.BY_PLAN and link_events(desk)[0]["source"] == "typed"
+    [started] = desk.prm.store.events(the_deal(desk)["id"], limit=None, kinds=(lc.EVENT,))
+    assert started["actor"] == "plan"
+    # its next step (from the platform's result) is told the same way
+    _, commission = mac_drafts(desk, block(mapped(DESIGNATED, CODE1)), text="老师，专属佣金开好啦～")
+    execute(desk, commission)
+    mac_runs(desk, record())
+    desk.prm.tick()
+    assert note_of(step_jobs(desk)[0]).startswith("机器人的「大脑」读了她这一轮的话，她在要专属链接：")
+
+
+def test_a_run_the_brain_started_without_codes_names_her_sample_orders_styles(desk):
+    """No code in her words: the run takes her newest sample order as the command does, and says so."""
+    verified_order(desk.prm)
+    out = desk.prm.link_cmd.ask(the_deal(desk)["id"], ["抖音"], actor="plan", by=lc.BY_PLAN)
+    assert out["ok"] and out["text"] == (
+        f"准备开专属佣金、建专属链接（抖音 UID …{DY_UID[-4:]}）：按「她最近的寄样单」…{JST_ORDER[-4:]}：商品 …{DY_ITEM[-4:]}，"
+        f"前缀还不知道（Mac 照案卷，或者问她），一次一款（先开专属佣金、再建链接）；{FOLLOW}")
+    text = note_of(step_jobs(desk)[0])
+    assert text.startswith("机器人的「大脑」读了她这一轮的话，她在要专属链接：要给这位达人开专属佣金、建专属链接（抖音）")
+    assert f"要建的是她最近的寄样单 {JST_ORDER}（机器人建的、聚水潭里核验过）上的商品（按顺序）：{DY_ITEM}。" in text
+
+
 def test_without_a_prefix_the_mac_asks_her_and_the_deal_is_not_written(desk):
     note(desk, f"开 {CODE1}，UID {DY_UID}")
     assert "，前缀还不知道（Mac 照案卷，或者问她），一次一款" in desk.admin("建链接 小美")

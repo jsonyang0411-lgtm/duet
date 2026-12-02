@@ -51,7 +51,7 @@
     "model_pick": false
   },
   "plan": {
-    "model": "deepseek-v4-pro"
+    "model": ""
   },
   "prm_provider": {
     "enabled": false,

@@ -107,7 +107,7 @@ def answer(**over):
 def test_the_names_are_the_contracts(worker):  # noqa: F811
     p = worker.plan_stage
     assert worker.PLAN_DRAFT_KEY == p.DRAFT_PLAN_KEY == "plan" and p.DRAFT_PLAN_V == 2 and p.PLAN_V == 1
-    assert p.STRONG_MODEL == "deepseek-v4-pro"
+    assert not hasattr(p, "STRONG_MODEL")                                # (the owner 2026-12-02: 「不要用 pro」)
     assert worker.TASK_NOTE_KEY == bot_tasks.NOTE_KEY == "task_note"     # (PRM_TASKS on: 「做事」 prepares the order)
     assert p.ACTION_OF == {"sample_order": "jst.sample_order", "xhs_code": "xhs.direct_plan",
                            "return_order": "jst.return_order"}
@@ -425,6 +425,28 @@ def test_the_rules_file_has_the_five_rules_each_with_its_case(worker):  # noqa: 
     assert "什么都不执行" in rules and "PRM_PLAN=on" in rules
 
 
+def test_the_rules_say_what_sure_means_and_that_what_is_missing_is_not_unsure(worker):  # noqa: F811
+    """The real model on eleven reconstructed cases (2026-12-02): with 「拿不准就写 low」 it answered the day's case
+    (pictures + receiver + 「辛苦安排寄样」) sample_order with sure low, and a 口令 request xhs_code with low: in ``on``
+    low starts nothing.  The wording that got all eleven × 3 right, word for word."""
+    rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8")
+    assert "拿不准就写 sure" not in rules and "别的都写 low" not in rules and "要用到的东西情况里都有" not in rules
+    first = rules.split("## 先记住", 1)[1].split("\n## ", 1)[0] if "## 先记住" in rules else rules
+    assert ('- 看不懂她要什么、或者该不该办要人来定，就写 sure "low"，再在 ask_admin 里问管理员一句。宁可问，不要猜。\n'
+            '  办这件事还缺东西（哪几款、什么颜色、她的平台号、收件信息）不算拿不准：照提 actions，缺的由后面的步骤去认、去问。\n'
+            ) in first
+    sure = rules.split("## sure 怎么写\n", 1)[1].split("\n## ", 1)[0]
+    assert sure.rstrip("\n").split("\n") == [
+        '- sure 只说一件事：你提的这几件事（actions）该不该办，你有没有把握。sure 写 "low" 时机器人这一次什么都不去办。',
+        '- high：她要什么很清楚，该办哪几件事也清楚，也没有上面写了「sure 写 low」的情形。',
+        '  办这件事还缺的东西不算拿不准：寄样单由「做事」去认图、认款、查她的号，缺了会问；专属链接、口令、退样单都先出预览，',
+        '  老板或运营点了「执行」才做。她那边发了图说要寄样，你看不出图上是哪一款，照样提 sample_order、sure 写 "high"。',
+        '- low：看不懂她要什么；该不该办要人来定（她自己要加寄、换款，投诉，要我们破例）；上面写了「sure 写 low」的情形。',
+        '- 不要为了「请运营确认一下」把 sure 写成 "low"，也不要为这个写 ask_admin：预览就是给人确认的。',
+        '  ask_admin 只写要人来定、要人去做的事（催仓库、定给不给加寄、认一位新达人）。']
+    assert "办这件事还缺的东西不算拿不准" in sure and "不算拿不准：照提 actions" in first
+
+
 def test_the_deciding_prompt_gives_the_new_rules_what_they_need(worker):  # noqa: F811
     """Who spoke (她 / 她那边 / 老板), pictures with the words read off them, the group's kind: all in the request
     already (nothing added of ours); the head no longer says it is only a proposal."""
@@ -448,30 +470,14 @@ def _provider(tmp_path, **over):
             "config_dir": str(tmp_path / "claude-deepseek"), **over}
 
 
-WARNING = ("plan: the deciding step (PRM_PLAN 大脑) runs on deepseek-flash, the small / default model, and no plan.model "
-           "is set; PRM_PLAN=on is meant for the strongest model the account has: put \"plan\": {\"model\": "
-           "\"deepseek-v4-pro\"} in config.json")
-
-
-def test_the_warning_when_the_deciding_step_runs_on_the_small_or_default_model(worker, tmp_path, workspace):  # noqa
-    s = {"prm_workspace": str(workspace), "prm_provider": _provider(tmp_path)}
-    assert worker.plan_model_warning(s, ("prm",)) == WARNING                 # (the default: flash, flash)
-    assert worker.plan_model_warning({**s, "plan": {"model": "deepseek-v4-pro"}}, ("prm",)) == ""
-    assert worker.plan_model_warning({**s, "plan": {"model": "deepseek-flash"}}, ("prm",)) == ""   # (said on purpose)
-    big = {**s, "prm_provider": _provider(tmp_path, model="deepseek-big", small_model="deepseek-small")}
-    assert worker.plan_model_warning(big, ("prm",)) == ""
-    same = {**s, "prm_provider": _provider(tmp_path, model="deepseek-small[1m]", small_model="deepseek-small")}
-    assert worker.plan_model_warning(same, ("prm",)) == WARNING.replace("deepseek-flash", "deepseek-small")
-    assert worker.plan_model_warning(s, ("admin",)) == ""                    # (the op is not announced)
-    assert worker.plan_model_warning({**s, "prm_workspace": ""}, ("prm",)) == ""
-    assert worker.plan_model_warning({"prm_workspace": str(workspace)}, ("prm",)) == ""   # (no provider: not available)
-
-
-def test_check_says_the_model_and_warns_in_one_line_with_the_exit_code_as_it_was(worker, bot, fake_claude, tmp_path,  # noqa
-                                                                                  workspace, capsys, monkeypatch):
+def test_check_says_the_model_and_where_it_comes_from_and_warns_about_none(worker, bot, fake_claude, tmp_path,  # noqa
+                                                                             workspace, capsys, monkeypatch):
+    """The owner (2026-12-02): 「不要用 pro，现在最强的是 4.1 flash」: ``--check`` says which model the deciding step runs on
+    and from which setting, and never warns about the small / default model; the exit code as it was."""
     monkeypatch.delenv("RELAY_URL", raising=False)
     monkeypatch.delenv("RELAY_TOKEN", raising=False)
     cfg = tmp_path / "config.json"
+    assert not hasattr(worker, "plan_model_warning")
 
     def checked(**extra):
         s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace), prm_provider=_provider(tmp_path),
@@ -482,23 +488,24 @@ def test_check_says_the_model_and_warns_in_one_line_with_the_exit_code_as_it_was
         assert KEY not in out
         rows = out.splitlines()
         at = next(n for n, r in enumerate(rows) if r.startswith("plan (PRM_PLAN 大脑, op plan): "))
-        return code, rows[at], rows[at + 1]
+        return code, rows[at], rows[at + 1], out
 
-    code, line, after = checked()
-    assert code == 0 and "available: DeepSeek deepseek-flash (from prm_provider.model)" in line
-    assert after == f"  WARNING: {WARNING}"
-    code, line, after = checked(plan={"model": "deepseek-v4-pro"})
-    assert code == 0 and "available: DeepSeek deepseek-v4-pro (from plan.model)" in line and "WARNING" not in after
+    for extra, said in (({}, "deepseek-flash (from prm_provider.model)"),
+                        ({"plan": {"model": ""}}, "deepseek-flash (from prm_provider.model)"),
+                        ({"plan": {"model": "deepseek-other"}}, "deepseek-other (from plan.model)")):
+        code, line, after, out = checked(**extra)
+        assert code == 0 and f"available: DeepSeek {said}" in line, line
+        assert "WARNING" not in after and "plan.model is set" not in out and "strongest" not in out
 
 
-def test_the_docs_say_on_is_meant_for_the_strongest_model():
+def test_the_docs_name_plan_model_without_recommending_a_model():
     example = json.loads((ROOT / "tools/claude_relay/config.example.json").read_text(encoding="utf-8"))
-    assert example["plan"] == {"model": "deepseek-v4-pro"}
+    assert example["plan"] == {"model": ""}
     readme = (ROOT / "tools/claude_relay/README.md").read_text(encoding="utf-8")
-    assert '"plan": {"model": "deepseek-v4-pro"}' in readme and "PRM_PLAN" in readme
+    section = readme.split("### 「大脑」", 1)[1].split("\n### ", 1)[0]
+    assert '"plan": {"model": ""}' in section and "空着（或者不写）就是 `prm_provider.model`" in section
+    assert "v4-pro" not in section and "最强" not in section and "WARNING" not in section
 
-
-# ── without the key: fa1f841's worker, byte for byte ────────────────────────────────────────────────────────────
 
 def _base_worker(home):
     """worker.py of fa1f841 (git), its neighbours read where they are now; None when git cannot give it."""
