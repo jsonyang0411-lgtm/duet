@@ -522,7 +522,7 @@ class StaffChat:
             job = entry.get("job") if isinstance(entry.get("job"), dict) else None
             route = entry.get("route") if isinstance(entry.get("route"), dict) else None
         if route is not None and lines:
-            self._apply(chat, int(route["deal"]), str(route.get("how") or ""), now)
+            self._apply(chat, int(route["deal"]), str(route.get("how") or ""), now, upto=route.get("n"))
             return
         if job is not None:
             if now - float(job.get("at") or now) >= ROUTE_WAIT_SEC:
@@ -564,9 +564,9 @@ class StaffChat:
                 deal, how = sticky, "sticky"
         if deal is not None:
             with self._lock:
-                self._load()["chats"][chat]["route"] = {"deal": deal["deal"], "how": how}
+                self._load()["chats"][chat]["route"] = {"deal": deal["deal"], "how": how, "n": len(lines)}
                 self._save()
-            self._apply(chat, deal["deal"], how, now)
+            self._apply(chat, deal["deal"], how, now, upto=len(lines))
             return
         self._ask(chat, cands, lines, now)
 
@@ -735,7 +735,8 @@ class StaffChat:
             with self._lock:
                 entry = self._chat(self._load(), chat)
                 entry["job"] = None
-                entry["route"] = {"deal": deal, "how": "op"}
+                # (the lines asked about: a line she wrote meanwhile is the next burst's, routed on its own)
+                entry["route"] = {"deal": deal, "how": "op", "n": int(asked.get("n") or 0) or None}
                 self._save()
             logger.info("PRM: 对接人的私聊: job #%d: the burst of %s… is deal %d's", job["id"], chat[:6], deal)
             wake = getattr(self._service, "_wake", None)
@@ -765,7 +766,8 @@ class StaffChat:
             logger.exception("PRM: 对接人的私聊: job #%s could not be cancelled", job.get("id"))
         with self._lock:
             entry = self._chat(self._load(), chat)
-            lines = list(entry.get("lines") or [])
+            n = int(job.get("n") or 0) or len(entry.get("lines") or [])
+            lines = list(entry.get("lines") or [])[:n]    # (the lines asked about; later ones: the next burst)
             entry["job"] = None
             self._save()
         store = self._service.store
@@ -783,7 +785,7 @@ class StaffChat:
                  "text": mask_text(self._line_of(x.get("msg") or {}), hide)[:LINE_CHARS]} for x in lines]
         with self._lock:
             entry = self._chat(self._load(), chat)
-            entry["lines"] = []
+            entry["lines"] = list(entry.get("lines") or [])[len(lines):]
             entry["kept"] = [*(entry.get("kept") or []), *[k for k in kept if k["text"]]][-RECENT_MAX:]
             told = float(entry.get("told") or 0)
             tell = now - told >= STICKY_SEC
@@ -835,9 +837,10 @@ class StaffChat:
                 return True
         return False
 
-    def _apply(self, chat: str, deal_id: int, how: str, now: float) -> None:
+    def _apply(self, chat: str, deal_id: int, how: str, now: float, upto=None) -> None:
         """The routed burst goes to ``PrmService._take``, line by line (each one off the state once handed on: a restart
-        in between goes on with the rest, the decision kept)."""
+        in between goes on with the rest, the decision kept); ``upto``: the lines the decision was about (a line she wrote
+        while the worker was asked is the next burst's), all when None."""
         svc = self._service
         store = svc.store
         deal = store.deal(int(deal_id))
@@ -857,10 +860,11 @@ class StaffChat:
         own = store.party_by_wxid(chat)
         mine = own is not None and int(own["id"]) == int(party_d["id"])
         handed = 0
+        left = int(upto) if isinstance(upto, int) and not isinstance(upto, bool) and upto > 0 else None
         while True:
             with self._lock:
                 entry = self._chat(self._load(), chat)
-                if not entry.get("lines"):
+                if not entry.get("lines") or (left is not None and handed >= left):
                     entry.pop("route", None)
                     entry["last"] = {"deal": int(deal_id), "at": now}
                     self._save()
@@ -879,6 +883,9 @@ class StaffChat:
                 entry = self._chat(self._load(), chat)
                 if entry.get("lines") and entry["lines"][0] == item:
                     entry["lines"] = entry["lines"][1:]
+                    route = entry.get("route")
+                    if isinstance(route, dict) and isinstance(route.get("n"), int) and route["n"] > 0:
+                        route["n"] -= 1                # (a restart in between: the rest of the decision's lines)
                 hide = svc.boss_groups.hide
                 text = mask_text(self._line_of(msg), hide)[:LINE_CHARS]
                 if text:

@@ -342,6 +342,25 @@ def test_two_names_in_a_burst_ask_the_worker_and_its_answer_routes_it(clock, tmp
         stop(b)
 
 
+def test_a_line_written_while_the_worker_is_asked_is_the_next_burst(clock, tmp_path):
+    b = staffed(clock, tmp_path)
+    try:
+        b.prm.handle(pmsg(b, "可可和朵朵的样品都寄了吗", chat=OP2))
+        tick(b)
+        [asked] = routes(b)
+        b.prm.handle(pmsg(b, "露露那边也问一下", chat=OP2))
+        answer_route(b, about=1)                                   # (朵朵: the first candidate)
+        tick(b)
+        [job] = drafts_in(b, OP2)
+        assert job["meta"]["deal_id"] == deal_id(b, G4) and "露露那边也问一下" not in job["text"]
+        write(b, job)
+        tick(b)                                                    # (the later line: routed on its own, by its name)
+        assert drafts_in(b, OP2)[0]["meta"]["deal_id"] == deal_id(b, G1)
+        assert "露露那边也问一下" in drafts_in(b, OP2)[0]["text"] and len(routes(b)) == 1
+    finally:
+        stop(b)
+
+
 def test_sticky_within_thirty_minutes_unless_another_is_named_and_not_after(clock, tmp_path):
     b = staffed(clock, tmp_path)
     try:
