@@ -1358,7 +1358,7 @@ def test_plans_options_differs_name_days_limit_and_json(tool, pc, capsys):
     code, out = run(tool, capsys, "plans", "--json")
     data = json.loads(out)
     assert code == 0 and data["count"] == 5 and data["days"] == 1
-    assert data["summary"] == {"same": 1, "differs": 2, "not_compared": 1, "failed": 1}
+    assert data["summary"] == {"same": 1, "differs": 2, "not_compared": 1, "failed": 1, "on": 0}
     assert [p["id"] for p in data["plans"]] == [day[k] for k in ("failed", "asked", "link", "differs", "same")]
     differs = data["plans"][3]
     assert differs["who"] == "测试达人" and differs["where"] == "群" and differs["said"] == "不一样"
@@ -1393,8 +1393,21 @@ def with_done(pc):
     db = sqlite3.connect(str(pc.db))
     try:
         db.executescript(PLANS_DDL)
-        db.execute("ALTER TABLE plans ADD COLUMN done TEXT NOT NULL DEFAULT '{}'")
+        if "done" not in [r[1] for r in db.execute("PRAGMA table_info(plans)")]:   # (the merged bot's store makes it)
+            db.execute("ALTER TABLE plans ADD COLUMN done TEXT NOT NULL DEFAULT '{}'")
         db.commit()
+    finally:
+        db.close()
+
+
+def without_done(pc):
+    """The bot's ``plans`` as a bot from before PRM_PLAN=on kept it: no ``done`` column (the store of this tree makes
+    the column when it opens the database: taken away again, after every use of ``PrmStore``)."""
+    db = sqlite3.connect(str(pc.db))
+    try:
+        if "done" in [r[1] for r in db.execute("PRAGMA table_info(plans)")]:
+            db.execute("ALTER TABLE plans DROP COLUMN done")
+            db.commit()
     finally:
         db.close()
 
@@ -1516,6 +1529,7 @@ def test_plans_of_mode_on_whose_done_does_not_parse_are_said_never_half_shown(to
 def test_plans_of_an_older_database_without_done_are_as_before(tool, pc, capsys):
     """No ``done`` column (a bot from before PRM_PLAN=on): no 大脑办的, no ``mode`` / ``done`` / ``on`` in --json."""
     a_day(pc)
+    without_done(pc)
     data = json.loads(run(tool, capsys, "plans", "--json")[1])
     assert data["summary"] == {"same": 1, "differs": 2, "not_compared": 1, "failed": 1}
     assert all("mode" not in p and "done" not in p for p in data["plans"])
