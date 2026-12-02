@@ -4,7 +4,8 @@
 
     python -X utf8 tools/assistant/assist.py <命令> …
 
-只读的命令（只写助手自己的文件夹：~/.claude-relay/assistant/，那把共用的平台命令锁文件，和 chat 存的图片）：
+只读的命令（只写助手自己的文件夹：~/.claude-relay/assistant/，那把共用的平台命令锁文件，和 chat、match、cut 存进工作目录
+图片/ 的图）：
   doctor                  这台电脑能做什么（配置、各平台命令行、登录、商品目录、帽子图库、机器人的数据库、读聊天）
   chats [字]               这个微信号最近的聊天（机器人的「读聊天」：GET /relay/chats，只读）：ref、群聊 / 私聊、时间、名字
   chat 名字|ref            一个聊天最近的话（GET /relay/chat，只读，什么都不记成已读），旧的在前；手机号换成助手号码表里的
@@ -20,6 +21,11 @@
   find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
   sheet 图=编码 …          对图单（hat_match.py sheet：她的图、店里这一款的模特图、这个颜色的图并排）
+  match 图 …               看图认款（hat_match.py match --no-stock，本地、不碰平台）：每张图最像的几款、编码和颜色、
+                          「有把握 / 没把握」（和机器人的 worker 同一套门槛：draft_context.verdict），截图里的商品小图一格一格认；
+                          只是候选，每一顶还要 sheet、店主看过；最多 12 张，图要在工作目录里
+  cut 图 左,上,右,下 [--grid 列x行]   把工作目录 图片/ 里一张图的一块（宽、高的几分之几）切下来、再平分成几格，
+                          存成同一个文件夹里的 <原名>-切-<n>.jpg（原图不动）
   preview 单子.json        预览（和机器人一样：platforms.preview，不带 --execute），寄样单还查重、出对图单
   preview-again 单子.json  她 7 天内已经有寄样单、老板 / 店主明说要再寄一张时的预览：列出她已经有的单
   template 种类            单子的样子（sample / return / commission / link / koulin）
@@ -46,6 +52,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -371,7 +378,8 @@ def note_read() -> None:
 def counted_runs() -> None:
     """Every platform command the tool runs (``platforms.run_cli``: 聚水潭, 抖店, 千帆, hat_match) is written down in
     reads.json (the last 10 minutes only), so ``reads_left`` can see a loop of read commands; a chat read
-    (``chats`` / ``chat``) is too (``note_read``)."""
+    (``chats`` / ``chat``) is too (``note_read``).  ``match`` (local: the hat index with --no-stock, no platform) runs
+    the one it wraps (``_assistant_real``), not counted."""
     if getattr(platforms.run_cli, "_assistant_counted", False):
         return
     real = platforms.run_cli
@@ -381,6 +389,7 @@ def counted_runs() -> None:
         return real(*args, **kwargs)
 
     run_cli._assistant_counted = True
+    run_cli._assistant_real = real
     platforms.run_cli = run_cli
 
 
@@ -555,8 +564,11 @@ def cmd_doctor(env: dict, args) -> int:
         say("帽子图库：worker 的 draft_context 模块没加载")
     else:
         opts = draft_context.options(env["settings"])
-        problem = draft_context.tool_problem(opts)
-        say("帽子图库（对图单）：" + (problem or f"能用（{opts['hat_index']}）"))
+        problem = draft_context.tool_problem(opts)       # (hat_match.py there, its Python there: nothing is run)
+        say("帽子图库（对图单 sheet、看图认款 match）：" + (f"{problem}：sheet、match 都用不了" if problem
+                                                        else f"能用（{opts['hat_index']}）"))
+    say("切图（cut）：" + ("能用（跑助手的 Python 有 Pillow）" if has_pillow()
+                          else "用不了：跑助手的 Python 没有 Pillow（装电脑的人在这个 Python 里装上 pillow）"))
     db, why = bot_db_open(env)
     if db is None:
         say(f"机器人的数据库：{why}（建不了单：不知道机器人有没有在给同一位达人建单）")
@@ -820,7 +832,9 @@ INDENT = "    "
 OURS_CALL = "我们的同事"                  # a name of PRM_GROUP_OURS as the model reads it
 _PHONE_TOKEN = re.compile(r"^〈手机(\d+)〉$")
 _PICS_FOLDER = re.compile(r"^(?:[0-9a-f]{12}|chat)-\d{8}-\d{6}(?:-\d+)?$")
-_PICTURE_FILE = re.compile(r"^\d{2,3}\.(?:jpg|png|gif|webp|bmp|bin)$")
+_PICTURE_FILE = re.compile(r"^\d{2,3}(?:-切-\d{1,2})?\.(?:jpg|png|gif|webp|bmp|bin)$")   # (and its `cut` pieces)
+_MATCH_FOLDER = re.compile(r"^认款-\d{8}-\d{6}(?:-\d+)?$")                               # `match`'s --out (图片/)
+_MATCH_FILE = re.compile(r"^(?:match|cell)-[0-9A-Za-z_.-]+(?:-切-\d{1,2})?\.(?:jpg|jpeg|png)$")
 _DIGITS = "0-9０-９"
 _LOOSE_PHONE = re.compile(rf"(?<![{_DIGITS}A-Za-z])[1１][3-9３-９][{_DIGITS}](?:[\s.·．\-－]?[{_DIGITS}]){{8}}"
                           rf"(?![{_DIGITS}A-Za-z])")
@@ -1152,8 +1166,10 @@ def note_pictures(folder: Path) -> None:
 
 def prune_chat_files(now: float) -> None:
     """The placeholders past their life (numbers.json); the picture folders chat reads made, CHAT_PICTURES_KEEP_DAYS
-    after (their pictures NN.ext, and the folder when nothing else is in it; a folder not of that shape never touched);
-    an earlier version's records of a read (chatreads/); a .part left by a write cut off."""
+    after (their pictures NN.ext and the pieces `cut` made of them, NN-切-N.jpg, and the folder when nothing else is
+    in it; a folder not of that shape never touched); the same for `match`'s folders (认款-<time>: the index's
+    match-*.jpg / cell-*.png, and their pieces); an earlier version's records of a read (chatreads/); a .part left by
+    a write cut off."""
     folder = scratch()
     for path in list((folder / "chatreads").glob("*.json")) if (folder / "chatreads").is_dir() else []:
         try:
@@ -1175,7 +1191,9 @@ def prune_chat_files(now: float) -> None:
             left = {}
             for text, at in made.items():
                 pics = Path(text)
-                if not isinstance(at, (int, float)) or not _PICS_FOLDER.match(pics.name):
+                files = (_PICTURE_FILE if _PICS_FOLDER.match(pics.name) else
+                         _MATCH_FILE if _MATCH_FOLDER.match(pics.name) else None)
+                if not isinstance(at, (int, float)) or files is None:
                     continue
                 if now - at < CHAT_PICTURES_KEEP_DAYS * 86400:
                     left[text] = at
@@ -1183,7 +1201,7 @@ def prune_chat_files(now: float) -> None:
                 try:
                     if pics.is_dir() and not pics.is_symlink():
                         for inner in pics.iterdir():
-                            if inner.is_file() and not inner.is_symlink() and _PICTURE_FILE.match(inner.name):
+                            if inner.is_file() and not inner.is_symlink() and files.match(inner.name):
                                 inner.unlink()
                         if not any(pics.iterdir()):
                             pics.rmdir()
@@ -1550,6 +1568,370 @@ def cmd_sheet(env: dict, args) -> int:
             say(f"  {code}：" + ("；".join(f"{SHOP_NAMES[s]} 商品 {i} 的 SKU {k}（{n}）" for s, i, k, n in places[:4])
                                 if places else "商品目录里没有这个编码"))
     return 1 if problem else 0
+
+
+# ── commands: match (which styles a picture shows, by the picture), cut (a box of a picture, in pieces) ─────────────
+# The owner 2026-12-02, watching the window find a group's seven screenshots' hats by their titles (`products <字>`):
+# 「按标题找我们以前已经犯过错误了，找得特别不准确」.  The candidates come from the picture: the hat index's `match` (the
+# worker's own run: --no-stock, models offline; its verdicts by draft_context.verdict / cell_verdict, the worker's
+# thresholds of config.json's draft_context), and a screenshot's cells are cut out by the window (it looks at the
+# picture, gives the box as fractions) when the index's own cells are not the ones she marked.
+
+MATCH_MAX = 12                            # pictures one `match` takes
+MATCH_TOP = 5                             # hats asked of the index for each (--top)
+MATCH_SHOWN = 3                           # candidates printed for a picture, or a cell
+MATCH_COLOURS_SHOWN = 6                   # (the worker's draft_context.COLOURS_KEPT)
+MATCH_PER_TIMEOUT = 4                     # the worker's match_timeout_sec for every this many pictures of a run
+MATCH_TIMEOUT_MAX = 900                   # (Claude Code gives a command 15 minutes here: workfolder settings.json)
+MATCH_PREFIX = "认款"                     # 图片/认款-<time>/: the index's crops and candidate sheets (pruned in 7 days)
+MATCH_SAME = "和店里这一款自己的图是同一张"
+MATCH_NOTE = ("  → 只是按图找的候选：每一顶还要 sheet 出对图单、店主看过说「对」才算；"
+              "截图上的标题、聊天里说的款名、聚水潭的商品名只拿来核对，不拿来定编码")
+CUT_MIN = 0.05                            # a box at least this much of the width and of the height
+CUT_GRID_MAX = 4                          # columns and rows of --grid, at most
+CUT_MIN_PX = 20                           # a piece at least this many pixels each way
+CUT_MARK = "-切-"                         # <原名>-切-<n>.jpg beside the picture
+CUT_QUALITY = 92
+NO_PILLOW = ("这台电脑跑助手的 Python 没有 Pillow（图像库）：切不了图。请店主把要的那几格各存一张图（微信里右键「另存为」），"
+             "或者找装电脑的人在这个 Python 里装上 pillow")
+_GRID = re.compile(r"^\s*([1-9])\s*[xX×*]\s*([1-9])\s*$")
+
+
+def has_pillow() -> bool:
+    """Is Pillow there for ``cut`` (looked up, not imported)?"""
+    try:
+        return importlib.util.find_spec("PIL") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def work_folder() -> Path:
+    """The work folder the tool runs in (CLAUDE.md's: one with 图片/), resolved; ``Refused`` anywhere else."""
+    here = Path.cwd()
+    if not (here / WORK_PICTURES).is_dir():
+        raise Refused(f"要在工作目录里跑（{here} 里没有「{WORK_PICTURES}」文件夹）")
+    return here.resolve()
+
+
+def picture_kind(path: Path) -> str:
+    """An image's type by its first bytes ("" for anything else): JPEG, PNG, GIF, BMP, WebP."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        return ""
+    for magic, ext in peek.MAGIC:
+        if head.startswith(magic):
+            return ext
+    return ".webp" if head[:4] == b"RIFF" and head[8:12] == b"WEBP" else ""
+
+
+def picture_in(work: Path, given: str, inside: Path, where: str) -> tuple:
+    """``(resolved path, "")`` of a picture given on the command line (relative to the work folder, or whole), or
+    ``(None, why)``: not there, not inside ``inside`` once its links are followed (``where`` says which), no file, no
+    image."""
+    path = Path(given)
+    try:
+        real = (path if path.is_absolute() else work / path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None, "找不到这张图"
+    try:
+        real.relative_to(inside)
+    except ValueError:
+        return None, f"不在{where}里"
+    if not real.is_file():
+        return None, "不是一个文件"
+    if not picture_kind(real):
+        return None, "不是图片（认得的是 jpg、png、gif、bmp、webp）"
+    return real, ""
+
+
+def shown_path(work: Path, path) -> str:
+    """A file as the window uses it: relative to the work folder with ``/`` ("" for none)."""
+    if not path:
+        return ""
+    try:
+        return Path(path).resolve().relative_to(work).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return Path(path).as_posix()
+
+
+def match_folder(work: Path) -> Path:
+    """A new 图片/认款-<time>/ for the index's --out, written down for ``prune_chat_files`` (7 days)."""
+    root = work / WORK_PICTURES
+    stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+    while True:
+        folder = root / (f"{MATCH_PREFIX}-{stamp}" + (f"-{n}" if n > 1 else ""))
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            n += 1
+    note_pictures(folder)
+    return folder.resolve()
+
+
+def run_match(env: dict, opts: dict, pictures: list, out: Path) -> tuple:
+    """``hat_match.py match <pictures…> --top MATCH_TOP --no-stock --json --out <out>`` as ``sheet`` runs its own: the
+    index's Python, models offline (``draft_context._tool_env``), under the platform CLI lock, the worker's
+    ``match_timeout_sec`` (for every MATCH_PER_TIMEOUT pictures).  Local, no platform: not counted as a read.
+    ``(photos | None, problem)``."""
+    argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "match", *(str(p) for p in pictures),
+            "--top", str(MATCH_TOP), "--no-stock", "--json", "--out", str(out)]
+    cfg = env["cfg"]
+    tool_env = draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None)
+    timeout = min(float(MATCH_TIMEOUT_MAX),
+                  float(opts["match_timeout_sec"]) * math.ceil(len(pictures) / MATCH_PER_TIMEOUT))
+    runner = getattr(platforms.run_cli, "_assistant_real", platforms.run_cli)
+    try:
+        run = locked(env, lambda: runner(argv, opts["hat_index"], timeout=timeout, env=tool_env, interruptible=True))
+    except Refused as e:
+        return None, str(e)
+    data = platforms.parse_json(run.stdout)
+    photos = data.get("photos") if isinstance(data, dict) and isinstance(data.get("photos"), list) else None
+    if run.exit_code == 0 and photos is not None and len(photos) == len(pictures):
+        return photos, ""
+    if run.stopped == "timeout":
+        return None, f"帽子图库超时了（{int(timeout)} 秒）：图多就分几次认"
+    if getattr(run, "error", None):
+        return None, f"帽子图库起不来（{run.error}）"
+    return None, f"帽子图库出错（退出码 {run.exit_code}）"
+
+
+def match_candidates(hats: list, opts: dict) -> list:
+    """The best MATCH_SHOWN hats of a ranking (``draft_context.trimmed``'s shape): rank, style, the shop's name, score,
+    ``near`` ("tie": the first one's score; "near": closer to it than the worker's ``photo_min_margin``, which makes
+    the verdict 「没把握（最像的两款分数差不多）」), and the colours best first with their item codes."""
+    out = []
+    top = hats[0].get("score") if hats else None
+    for rank, hat in enumerate(hats[:MATCH_SHOWN], 1):
+        score, near = hat.get("score"), ""
+        if rank > 1 and top is not None and score is not None:
+            near = "tie" if score >= top else "near" if top - score < opts["photo_min_margin"] else ""
+        out.append({"rank": rank, "family": hat.get("family") or "", "name": hat.get("name") or "", "score": score,
+                    "near": near, "colours": [{"colour": c.get("colour") or "", "codes": c.get("codes") or [],
+                                               "de": c.get("de"), "own": bool(c.get("own"))}
+                                              for c in (hat.get("colours") or [])[:MATCH_COLOURS_SHOWN]]})
+    return out
+
+
+def match_cell(work: Path, cell: dict, opts: dict) -> dict:
+    """One small product picture of a screenshot (``draft_context.trimmed_cells``: its crop only from the --out
+    folder): its crop relative to the work folder, ``same`` (the index's exact-photo check: then its verdict is sure
+    and that hat its one candidate), else the verdict of its own ranking (``draft_context.verdict``)."""
+    hats = cell.get("hats") or []
+    same = cell.get("same")
+    out = {"n": cell.get("n"), "crop": shown_path(work, cell.get("crop")), "same": None}
+    if same:
+        hat = next((h for h in hats if h.get("family") == same["family"]), None)
+        name = (hat or {}).get("name") or (draft_context.index_families(opts).get(same["family"]) or {}).get("name")
+        out.update(same={"family": same["family"], "name": name or ""}, verdict=f"有把握（{MATCH_SAME}）",
+                   candidates=match_candidates([hat], opts) if hat is not None else [])
+    else:
+        out.update(verdict=draft_context.cell_verdict(cell, opts), candidates=match_candidates(hats, opts))
+    return out
+
+
+def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict) -> dict:
+    result = []
+    for n, (path, answer) in enumerate(zip(pictures, photos), 1):
+        entry = {"n": n, "picture": shown_path(work, path)}
+        if not isinstance(answer, dict) or answer.get("error"):
+            why = answer.get("error") if isinstance(answer, dict) else ""
+            entry["error"] = " ".join(str(why or "").split())[:120] or "没有回答"
+            result.append(entry)
+            continue
+        hats = draft_context.trimmed(answer.get("hats"), MATCH_TOP)
+        entry.update(verdict=draft_context.verdict(hats, opts), candidates=match_candidates(hats, opts),
+                     sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
+        cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
+        if cells:
+            entry["cells"] = [match_cell(work, cell, opts) for cell in cells]
+        result.append(entry)
+    return {"pictures": result, "note": MATCH_NOTE.strip(" →")}
+
+
+def verdict_words(verdict: str) -> str:
+    if verdict == draft_context.SURE or verdict.startswith("有把握（"):
+        return verdict + ("：是下面第 1 款" if verdict == draft_context.SURE else "")
+    if verdict.startswith("款有把握"):
+        return verdict + "：款是下面第 1 款，颜色要店主看"
+    return verdict + "：下面几款都只是像，要店主认"
+
+
+def colour_words(c: dict) -> str:
+    codes = "/".join(c["codes"]) or "（没有编码）"
+    how = ("（没有这个颜色自己的图，颜色没比）" if not c["own"] else "（颜色没比）" if c["de"] is None
+           else f"（色差 {c['de']:.0f}）")
+    return f"{c['colour'] or '?'} {codes}{how}"
+
+
+def candidate_lines(cands: list, indent: str) -> list:
+    lines = []
+    for c in cands:
+        score = f"{c['score']:.3f}" if isinstance(c.get("score"), (int, float)) else "?"
+        near = {"tie": "（和第 1 款分数一样）", "near": "（和第 1 款分数差不多）"}.get(c["near"], "")
+        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}")
+        if c["colours"]:
+            lines.append(f"{indent}   颜色（最像她图上的在前）：" + "；".join(colour_words(x) for x in c["colours"]))
+    return lines
+
+
+def match_lines(result: dict) -> list:
+    lines = ["看图认款（帽子图库按图找最像的款：分数越高越像，色差越小颜色越像；只是候选）："]
+    for p in result["pictures"]:
+        head = f"第 {p['n']} 张 {p['picture']}"
+        if p.get("error"):
+            lines.append(f"{head}：图库读不出这张图（{p['error']}）")
+            continue
+        if p.get("cells"):
+            lines.append(f"{head}：是一张截图，图库在里面找到 {len(p['cells'])} 张商品小图，一张一张认"
+                         "（顺序是从上到下、从左到右；不是她要的那几格就用 cut 自己切）：")
+            for c in p["cells"]:
+                crop = c["crop"] or "（小图没存下）"
+                said = f"有把握（{MATCH_SAME}）：款 {c['same']['family']}「{c['same']['name']}」" if c["same"] \
+                    else verdict_words(c["verdict"])
+                lines.append(f"  第 {c['n']} 格 {crop}：{said}")
+                lines += candidate_lines(c["candidates"], "    ")
+            whole = "；".join(f"{c['rank']}. 款 {c['family']}「{c['name']}」" for c in p["candidates"])
+            lines.append(f"  整张截图当一张图认（不准，只作参考）：{whole or '图库里没有像的帽子'}")
+        else:
+            lines.append(f"{head}：{verdict_words(p['verdict'])}")
+            lines += candidate_lines(p["candidates"], "  ")
+        if p.get("sheet"):
+            lines.append(f"  候选并排图：{p['sheet']}（她的图和最像的几款放在一起，可以打开看）")
+        lines.append(MATCH_NOTE)
+    return lines
+
+
+def cmd_match(env: dict, args) -> int:
+    work = work_folder()
+    if len(args.pictures) > MATCH_MAX:
+        raise Refused(f"一次最多认 {MATCH_MAX} 张图（这次 {len(args.pictures)} 张）：分几次认")
+    pictures, bad = [], []
+    for given in args.pictures:
+        path, why = picture_in(work, given, work, "工作目录")
+        if path is None:
+            bad.append(f"「{given}」{why}，不认")
+        else:
+            pictures.append(path)
+    if bad:
+        say(*bad, "什么都没认：把上面几张改对（路径照 chat 印的、或者 图片/ 里的文件名）或者去掉，再跑一次")
+        return 1
+    if platforms is None or draft_context is None:
+        raise Refused("看图认款没做成：worker 的模块没加载（src/prm/platforms.py、draft_context）")
+    opts = draft_context.options(env["settings"])
+    problem = draft_context.tool_problem(opts)
+    if problem:
+        raise Refused(f"看图认款没做成：{problem}。请店主找装电脑的人修好图库；这之前只能请店主自己认款")
+    out = match_folder(work)
+    photos, problem = run_match(env, opts, pictures, out)
+    if problem:
+        try:
+            out.rmdir()                                     # (only when the index left nothing in it)
+        except OSError:
+            pass
+        raise Refused(f"看图认款没做成：{problem}")
+    result = match_result(work, out, pictures, photos, opts)
+    if args.json:
+        show_json(result)
+    else:
+        say(*match_lines(result))
+    return 0
+
+
+def parse_box(text: str) -> tuple:
+    """``左,上,右,下``: four fractions of the width and height, 0 ≤ 左 < 右 ≤ 1, 0 ≤ 上 < 下 ≤ 1, at least CUT_MIN each
+    way; ``Refused`` with how to write it otherwise."""
+    shape = (f"「{text}」要写成 左,上,右,下 四个 0 到 1 的数（占图的宽、高的几分之几，"
+             "比如 0,0,0.5,0.5 是左上那四分之一）")
+    try:
+        values = [float(part) for part in re.split(r"[,，]", str(text or "").strip())]
+    except ValueError:
+        raise Refused(shape) from None
+    if len(values) != 4 or not all(math.isfinite(v) for v in values):
+        raise Refused(shape)
+    left, top, right, bottom = values
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+        raise Refused(f"「{text}」不对：要 0 ≤ 左 < 右 ≤ 1、0 ≤ 上 < 下 ≤ 1（四个数依次是左、上、右、下）")
+    if right - left < CUT_MIN - 1e-9 or bottom - top < CUT_MIN - 1e-9:
+        raise Refused(f"「{text}」框太小了：宽、高都至少要 {CUT_MIN:g}（图的二十分之一）")
+    return left, top, right, bottom
+
+
+def parse_grid(text: str) -> tuple:
+    m = _GRID.match(str(text or ""))
+    if not m or not all(1 <= int(g) <= CUT_GRID_MAX for g in m.groups()):
+        raise Refused(f"--grid 要写成 列x行，各 1 到 {CUT_GRID_MAX}（比如 2x2、3x1）")
+    return int(m.group(1)), int(m.group(2))
+
+
+def _flat(image):
+    """An image as RGB for a JPEG: what is transparent on white (a screenshot's PNG)."""
+    from PIL import Image
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        out = Image.new("RGB", rgba.size, "white")
+        out.paste(rgba, mask=rgba.split()[-1])
+        return out
+    return image.convert("RGB")
+
+
+def cmd_cut(env: dict, args) -> int:
+    """The box of a picture in 图片/ (as a viewer shows it: its EXIF turn applied), split evenly into ``--grid`` pieces,
+    each saved beside it as <原名>-切-<n>.jpg (n in reading order; a rerun overwrites them, and drops pieces of an
+    earlier cut it does not make again); the picture itself is never written."""
+    work = work_folder()
+    box = parse_box(args.box)
+    cols, rows = parse_grid(args.grid)
+    path, why = picture_in(work, args.picture, (work / WORK_PICTURES).resolve(), f"工作目录的「{WORK_PICTURES}」文件夹")
+    if path is None:
+        raise Refused(f"「{args.picture}」{why}，不切" + (f"（只切工作目录 {WORK_PICTURES}/ 里的图）" if why.startswith("不在")
+                                                     else ""))
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise Refused(NO_PILLOW) from None
+    try:
+        with Image.open(path) as opened:
+            image = _flat(ImageOps.exif_transpose(opened))
+    except Exception as e:                                 # (Pillow cannot read it: whatever it raises)
+        raise Refused(f"「{args.picture}」打不开（{type(e).__name__}），不切") from None
+    width, height = image.size
+    left, top = round(box[0] * width), round(box[1] * height)
+    right, bottom = round(box[2] * width), round(box[3] * height)
+    pieces = []
+    for row in range(rows):
+        for col in range(cols):
+            x0, x1 = left + round((right - left) * col / cols), left + round((right - left) * (col + 1) / cols)
+            y0, y1 = top + round((bottom - top) * row / rows), top + round((bottom - top) * (row + 1) / rows)
+            if x1 - x0 < CUT_MIN_PX or y1 - y0 < CUT_MIN_PX:
+                raise Refused(f"切出来的每一块太小了（{x1 - x0}×{y1 - y0} 像素，至少 {CUT_MIN_PX}）：框大一点或者格子少一点")
+            pieces.append((row + 1, col + 1, (x0, y0, x1, y1)))
+    lines = []
+    for n, (row, col, area) in enumerate(pieces, 1):
+        dest = path.with_name(f"{path.stem}{CUT_MARK}{n}.jpg")
+        if dest == path:                                   # (never: the name has 「-切-」 added)
+            raise Refused("切出来的图会和原图同名：不切")
+        part = dest.with_name(dest.name + ".part")
+        try:
+            image.crop(area).save(str(part), "JPEG", quality=CUT_QUALITY)
+            os.replace(str(part), str(dest))
+        finally:
+            if part.exists():
+                part.unlink()
+        place = "整个框" if len(pieces) == 1 else f"第 {row} 行第 {col} 列"
+        lines.append(f"  {shown_path(work, dest)}：{place}（{area[2] - area[0]}×{area[3] - area[1]} 像素）")
+    mine = re.compile(re.escape(path.stem + CUT_MARK) + r"(\d{1,2})\.jpg$")
+    for other in path.parent.iterdir():                    # (pieces of an earlier cut of it that this one did not make)
+        m = mine.match(other.name)
+        if m and int(m.group(1)) > len(pieces) and other.is_file() and not other.is_symlink():
+            other.unlink()
+    grid = f"，分成 {cols} 列 {rows} 行" if len(pieces) > 1 else ""
+    say(f"切好了：{shown_path(work, path)}（{width}×{height} 像素）左 {box[0]:g}、上 {box[1]:g}、右 {box[2]:g}、"
+        f"下 {box[3]:g} 这一块{grid}，{len(pieces)} 张：", *lines,
+        "（先看一眼切出来的图，切歪了就改数字再切；对了再 match 这几张认款，每一张配它自己的编码出 sheet）")
+    return 0
 
 
 # ── the order file (a spec) → the bot's action ───────────────────────────────────────────────────────────────────
@@ -3129,6 +3511,13 @@ def parser() -> argparse.ArgumentParser:
     pr.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
     s.add_argument("pairs", nargs="+", help="她的图=编码")
+    m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
+    m.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（chat 印的路径，或者 图片/ 里的文件）")
+    m.add_argument("--json", action="store_true")
+    ct = add("cut", "把 图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg")
+    ct.add_argument("picture", metavar="图")
+    ct.add_argument("box", metavar="左,上,右,下", help="四个 0 到 1 的数：占图的宽、高的几分之几")
+    ct.add_argument("--grid", default="1x1", metavar="列x行", help=f"把这一块平分成几格（各 1 到 {CUT_GRID_MAX}）")
     for name, help_ in (("preview", "预览一份单子（只读）"), ("preview-again", "她 7 天内已经有寄样单、要再寄一张时的预览（只读）")):
         v = add(name, help_)
         v.add_argument("spec")
@@ -3148,7 +3537,7 @@ def parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
             "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "plans": cmd_plans, "card": cmd_card,
-            "products": cmd_products, "sheet": cmd_sheet, "preview": cmd_preview,
+            "products": cmd_products, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,
             "template": cmd_template}

@@ -22,7 +22,7 @@ from pathlib import Path
 TOOL = Path(__file__).resolve().with_name("assist.py")
 SHELLS = ("Bash", "PowerShell")
 READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "card", "products", "sheet",
-         "preview", "preview-again", "template")
+         "match", "cut", "preview", "preview-again", "template")         # (cut writes only pictures in 图片/)
 WRITES = ("create", "create-again", "settle")
 INTERPRETERS = ("python", "python3", "py", "python.exe", "python3.exe", "py.exe")
 # whatever touches the bot's own files, its worker, the platform CLIs, or stops a program (any case, anywhere)

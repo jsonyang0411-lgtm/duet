@@ -20,6 +20,8 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码）；按名字找时先印她资料卡上的号（`card_offer`：机器人认定的、你确认过、聚水潭查到的「可以用」，聊天里说过的「还没核」），再照旧去聚水潭找 | 只读 |
 | `products 编码\|款号\|字 [--shop dy\|xhs\|tb]` | 商品目录（`kb/products.json`）：编码、颜色、每家店的价和 9 折直播价，从不说库存 | 只读 |
 | `sheet 图=编码 …` | `hat_match.py sheet`（她的图、店里这一款的模特图、这个颜色的图） | 只写自己的文件夹 |
+| `match 图 … [--json]` | 看图认款（2026-12-02；店主：「按标题找我们以前已经犯过错误了，找得特别不准确」）：`hat_match.py match <图…> --top 5 --no-stock --json --out 图片/认款-<时间>/`，照 `sheet` 的跑法（图库的 Python、模型离线、平台命令锁、worker 的 `match_timeout_sec`，每 4 张一份、最多 900 秒），本地、不碰平台、不算进读平台的次数；每张图最多 3 款：名次、款号、店里的叫法、分数（和第 1 款分数一样 / 差不多的标出来）、颜色（最像的在前）和编码；判断是 worker 的 `draft_context.verdict` / `cell_verdict`，门槛是 `config.json` 的 `draft_context`（`photo_min_score`、`photo_min_margin`、`colour_max_de`、`colour_min_gap`）；截图的商品小图（`cells`）一格一行，小图路径相对工作目录、只认 `--out` 里的，`same` 写「和店里这一款自己的图是同一张」；「候选并排图」（图库的 match 图）；每张最后一行说只是候选、还要 `sheet` 和店主的眼睛；最多 12 张，不在、不在工作目录里、不是图片的一张一行、什么都不认；图库没有 / 出错 / 超时一行、退出码 1 | 只写 `图片/认款-<时间>/` |
+| `cut 图 左,上,右,下 [--grid 列x行]` | 把 `图片/` 里一张图的一块（四个 0–1 的数：宽、高的几分之几；0 ≤ 左 < 右 ≤ 1、0 ≤ 上 < 下 ≤ 1、宽高至少 0.05）切下来，`--grid`（各 1–4）平分，存成原图旁边的 `<原名>-切-<n>.jpg`（从左到右、从上到下；原图从不写，再切一次盖掉自己的块、去掉上次多出来的块），一块一行：路径、第几行第几列、多大；要 Pillow（没有就一句话） | 只写 `图片/` |
 | `preview 单子.json [--json]` | 寄样单（`hats` 按编码）或机器人的任何平台动作：`platforms.preview`（不带 `--execute`），寄样单还出对图单、查重；能建的给一个指纹（她 7 天内已经有寄样单时不给，指到 `preview-again`） | 只写自己的文件夹 |
 | `preview-again 单子.json [--json]` | 她 7 天内已经有寄样单、老板 / 店主明说再寄一张：同样的预览，列出她已有的单，给 `create-again` 的指纹（指纹记着这几张单：之后她又多了单就不建） | 只写自己的文件夹 |
 | `create 单子.json --yes-i-read-this 指纹` | 只有寄样单（建好接着审核、读回）和退样单；没有放宽的参数 | 写平台 |
@@ -35,7 +37,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 预览：`platforms.preview`（寄样单带 `context["audit"]`：批准是「建好接着审核」）；电话在预览里是〈手机1〉（「预览不带电话」）。
 - 执行：`platforms.execute`，`ledger=worker.platform_ledger()`：同一个执行台账；批准号由这张单本身算（检查过的动作的哈希：她、帽子、收件、快递；`create-again` 再加上预览时她已有的那几张单），同一张单不管预览几次只建一次。上一次确定什么都没写（`written_state` 是 not_done，或者 `settle … not-made`）才用下一个批准号再试。
 - 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
-- 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`。
+- 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`；看图认款（`match`）：`draft_context.trimmed` / `trimmed_cells` / `_crop_of` / `verdict` / `cell_verdict` / `index_families`（import 来用，不抄一份：门槛和机器人的 worker 一样跟着 `config.json` 走）。
 - 读聊天：`tools/claude_relay/peek.py`（按路径加载）的 `load_settings`（worker 的 `config.json` 的 `relay_url`、`token` / `token_file`）、`Bot`（`check`：`/relay/health` 要有 `chat_peek:1`；`json`；429 等一会儿再问）、`picture` / `record_picture` / `record_rows`；号码的打法是机器人交给自己起草模型的那一套：`src/prm/pii.py` 的 `mask`（〈手机1〉）和 `src/prm/contact.py` 的 `mask_contacts`（按路径加载，放在一个自己的包 `webot_assistant_prm` 里）。机器人说不（开关关着或旧版、名单外、同名、没有这个聊天、连不上、token 不对）各一句话，从不叫人改机器人的 `.env`。
 
 ## 建单的两把锁
@@ -61,8 +63,8 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 从不打印 `config.json` / `.env` 的内容、token、cookie。
 - 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full`、`card --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
 - 只读的命令只写助手自己的文件夹（`~/.claude-relay/assistant/`：`previews/`、`sheets/`、`made.jsonl`、`specs.json`、`reads.json`；`sheets_dir` 可以改到工作目录里）和那把共用的锁文件。
-- 每次启动先清旧的：号码表里最后一次读到以后超过 24 小时的占位符（`numbers.json`：只有手机号和在哪儿见过的，计数从不往回退）、以前版本的 `chatreads/`、写到一半留下的 `.part`、读聊天存的图片文件夹（`chatpics.json` 记着的，只删 `NN.jpg` 这样的文件，空了再删文件夹）7 天、预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
-- 10 分钟里最多跑 `reads_per_10min`（默认 30）次平台命令（每一次 `platforms.run_cli` 记在 `reads.json`）：多了只读的命令说「先停一下」（建单不受它管）。
+- 每次启动先清旧的：号码表里最后一次读到以后超过 24 小时的占位符（`numbers.json`：只有手机号和在哪儿见过的，计数从不往回退）、以前版本的 `chatreads/`、写到一半留下的 `.part`、读聊天存的图片文件夹（`chatpics.json` 记着的，只删 `NN.jpg` 这样的文件和从它们切出来的 `NN-切-N.jpg`，空了再删文件夹）7 天、`match` 的 `图片/认款-<时间>/`（也记在 `chatpics.json`，只删图库写的 `match-*.jpg` / `cell-*.png` 和从它们切出来的块）7 天、预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
+- 10 分钟里最多跑 `reads_per_10min`（默认 30）次平台命令（每一次 `platforms.run_cli` 记在 `reads.json`）：多了只读的命令说「先停一下」（建单不受它管；`match` 只跑本地的图库，不算）。
 
 ## 设置
 
@@ -72,4 +74,4 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 - 线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人。
 - 写机构的 Excel / 在线表、读淘宝、现读链接上的最新标题和价。
-- 测试：`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。
+- 测试：`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；看图认款和切图在 `tests/test_assistant_match.py`，真的 Pillow 图；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。
