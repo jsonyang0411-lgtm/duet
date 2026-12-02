@@ -1938,3 +1938,27 @@ def test_card_runs_on_the_system_python_39(pc):
                               timeout=120, env=env, cwd=str(pc.ws))
         out = done.stdout.decode("utf-8")
         assert want in out and "Traceback" not in done.stderr.decode("utf-8"), (args, out, done.stderr.decode("utf-8"))
+
+
+def test_card_names_a_group_by_the_bots_name_else_the_name_the_fact_was_noted_with(tool, pc, capsys):
+    """Contract amendment 1 (``detail.chat_name``): a fact heard in a group is 群「<boss_groups' name>」 when the bot has
+    the group there (it wins over the noted name), else 群「<detail.chat_name>」 (a three-party group made by 「拉三方群」),
+    else 「群里」 as before; --json passes the key through."""
+    party = xiaomei(pc, linked=False, order=False)
+    name_group(pc, XM_GROUP, "测试小美合作群")
+    now = time.time()
+    add_fact(pc, party, "dy_no", "xm_grp_1101", source="group", chat=XM_GROUP, said=now - 100,
+             detail={"chat_name": "测试小美旧群名"})
+    add_fact(pc, party, "dy_no", "xm_grp_2202", source="group", chat="test_three_03@chatroom", said=now - 200,
+             detail={"chat_name": "测试小美&ACE7CN 三方群"})
+    add_fact(pc, party, "dy_no", "xm_grp_3303", source="group", chat="test_unknown_04@chatroom", said=now - 300)
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0, out
+    rows = out.splitlines()
+    assert f"  · 抖音号 …1101：聊天里说过、还没核 · 群「测试小美合作群」 · {hm(now - 100)} · 她说的" in rows
+    assert f"  · 抖音号 …2202：聊天里说过、还没核 · 群「测试小美&ACE7CN 三方群」 · {hm(now - 200)} · 她说的" in rows
+    assert f"  · 抖音号 …3303：聊天里说过、还没核 · 群里 · {hm(now - 300)} · 她说的" in rows
+    assert "测试小美旧群名" not in out and "@chatroom" not in out
+    facts = json.loads(run(tool, capsys, "card", "测试小美", "--json")[1])["facts"]
+    assert [(f["chat_name"], f["where"]) for f in facts] == [
+        ("测试小美旧群名", "群「测试小美合作群」"), ("测试小美&ACE7CN 三方群", "群「测试小美&ACE7CN 三方群」"), ("", "群里")]

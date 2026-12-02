@@ -2308,13 +2308,20 @@ def card_groups(db) -> dict:
         return {}
 
 
+def card_chat_name(detail: dict) -> str:
+    """The group's name the fact was noted with (contract amendment 1: ``detail.chat_name``, one line, at most 40
+    characters), "" when there is none."""
+    value = detail.get("chat_name")
+    return " ".join(value.split())[:40] if isinstance(value, str) else ""
+
+
 def card_where(fact: dict, groups: dict, names) -> str:
     """Where a fact was said, in the owner's words: 私聊 / 群「…」 / 老板私聊转来的记录 / 图上认出来的 / 聚水潭的寄样单
     …尾号 / 你在微信里告诉机器人的; a forwarded record and a picture said after it."""
-    chat = fact["chat_id"]
-    place = (f"群{names.show(groups[chat])}" if groups.get(chat) else "群里") if chat.endswith("@chatroom") else \
-        ("私聊" if chat else "")
-    detail, source = fact["detail"], fact["source"]
+    chat, detail, source = fact["chat_id"], fact["detail"], fact["source"]
+    named = groups.get(chat) or card_chat_name(detail)    # (boss_groups first; else the name the fact was noted with)
+    place = (f"群{names.show(named)}" if named else "群里") if chat.endswith("@chatroom") or (
+        not chat and source == "group") else ("私聊" if chat else "")
     tail_ = str(detail.get("order_tail") or "").strip()[-TAIL:]
     if source == "jst":
         return "聚水潭的寄样单" + (f" …{tail_}" if tail_ else "")
@@ -2437,7 +2444,8 @@ def card_json(party: dict, card: dict, names) -> dict:
     facts = [{"kind": f["kind"], "kind_words": CARD_KINDS[f["kind"]], "value": f["value"], "state": f["state"],
               "state_words": CARD_STATES[f["state"]], "where": card_where(f, card["groups"], names),
               "said_at": f["said_at"], "time": when(f["said_at"]), "who": f["who"],
-              "uid": str(f["detail"].get("uid") or ""), "nickname": str(f["detail"].get("nickname") or "")[:30]}
+              "uid": str(f["detail"].get("uid") or ""), "nickname": str(f["detail"].get("nickname") or "")[:30],
+              "chat_name": names.hide(card_chat_name(f["detail"]))}
              for f in card["facts"]]
     return {"creator": {"id": party["id"], "name": shown[1:-1], "active": party["active"]}, "table": card["table"],
             "trusted": [{k: e[k] for k in ("platform", "no", "uid", "from")} for e in card["trusted"]],
