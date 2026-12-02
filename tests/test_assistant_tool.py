@@ -1541,6 +1541,16 @@ XM_ORDER = "YP2611250000123"                 # the bot's verified sample order f
 XM_GROUP = "test_xm_group_02@chatroom"       # her group (made up)
 
 
+
+def no_card_table(pc):
+    """A bot from before the card (or one whose PRM_ACCOUNT_CARD was never on): the table is not there.  (The bot's
+    own store makes ``creator_facts`` whenever it opens the database, so a test of the missing table takes it away
+    after every use of ``PrmStore``.)"""
+    db = sqlite3.connect(str(pc.db))
+    db.execute("DROP TABLE IF EXISTS creator_facts")
+    db.commit()
+    db.close()
+
 def card_table(pc) -> None:
     db = sqlite3.connect(str(pc.db))
     try:
@@ -1741,6 +1751,7 @@ def test_card_without_the_table_still_shows_what_the_bot_trusts(tool, pc, capsys
     """No ``creator_facts`` (PRM_ACCOUNT_CARD never on, a bot not updated): one sentence, exit 0, and the part the bot
     trusts beside it is still printed; with nothing there either: what to do without the bot's 「号」 command."""
     xiaomei(pc)
+    no_card_table(pc)
     code, out = run(tool, capsys, "card", "测试小美")
     assert code == 0, out
     assert out.splitlines()[:4] == [
@@ -1752,6 +1763,7 @@ def test_card_without_the_table_still_shows_what_the_bot_trusts(tool, pc, capsys
     store = PrmStore(pc.db)
     store.add_party("wxid_test_none", "测试空白达人")
     store.close()
+    no_card_table(pc)
     rows = run(tool, capsys, "card", "测试空白")[1].splitlines()
     assert rows[2:] == [tool.CARD_NO_TABLE, "机器人没有记下她的平台号。不知道就先读她的聊天找（chats / chat），或者 find-creator "
                                             "按名字在聚水潭找。"]
@@ -1864,6 +1876,7 @@ def test_the_lookups_that_ask_for_her_account_offer_the_card_first(tool, pc, cap
 def test_doctor_says_how_many_creators_have_an_account_on_the_card(tool, pc, capsys):
     """doctor's 「资料卡」 line: the table not there; there and empty; how many creators have an account on it that is
     not rejected, and when the newest fact was noted; the database not to be had: said so.  Never a name or a number."""
+    no_card_table(pc)
     assert "资料卡：没有记录（PRM_ACCOUNT_CARD 没开，或者机器人还没更新）" in run(tool, capsys, "doctor", "--offline")[1]
     card_table(pc)
     assert "资料卡：有记录表，还没记下一个号" in run(tool, capsys, "doctor", "--offline")[1].splitlines()

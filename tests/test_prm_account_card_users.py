@@ -79,6 +79,13 @@ class FakeCard:
     def text(self, party_id):
         return []
 
+    def __getattr__(self, name):
+        """The recorder's side of the card (``heard``, ``sweep``, ``purge``, ``mine``, ``on_result`` …: the service
+        calls them where it hears a line and each round): nothing here, these tests are of the users of the reader."""
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return lambda *args, **kwargs: None
+
 
 def card_of(prm, *items, wxid=CREATOR, on=True):
     party = prm.store.party_by_wxid(wxid, include_inactive=True)
