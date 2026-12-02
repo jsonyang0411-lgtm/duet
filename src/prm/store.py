@@ -524,6 +524,29 @@ CREATE TABLE IF NOT EXISTS plans (
     verdict TEXT NOT NULL DEFAULT '',
     told_at REAL
 );
+-- 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, 2026-12-02, src/prm/account_card.py): what the bot heard, checked or was told
+-- of a creator's platform accounts, one row a number (kind dy_no 抖音号 | dy_uid 抖音 UID | xhs_no 小红书号; the number
+-- as written, compared without case).  state heard (said in a chat of hers, not checked) | checked (聚水潭 knows exactly
+-- this number, or it stands on one of her sample orders) | confirmed (the owner said so) | rejected (the owner said it
+-- is not hers: kept so it is never noted or asked again).  source private | group | boss_dm | picture | jst | admin;
+-- who 她 | 她那边 | 老板 | 我们 | ''; said_at the line's own time (jst / admin: when noted); detail JSON (uid, nickname,
+-- order_tail, picture, record, checked_at, found, shared).  The trusted places (her verified sample orders, creator_links,
+-- the 达人名单, deals.premise) are never copied here: the card's reader merges them in.  Made even with the switch off
+-- (an old database gets it on open), never a row then; the deal's 8.2 clean-up deletes her rows.
+CREATE TABLE IF NOT EXISTS creator_facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'heard',
+    source TEXT NOT NULL,
+    who TEXT NOT NULL DEFAULT '',
+    chat_id TEXT NOT NULL DEFAULT '',
+    said_at REAL NOT NULL,
+    noted_at REAL NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (party_id, kind, value)
+);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -2059,6 +2082,100 @@ class PrmStore:
             cur = self._conn.execute("DELETE FROM plans WHERE created_at < ?", (float(before),))
             self._conn.commit()
             return cur.rowcount
+
+    # ── 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, src/prm/account_card.py) ─────────
+
+    FACT_FIELDS = ("state", "source", "who", "chat_id", "said_at", "detail")
+
+    @staticmethod
+    def _fact_view(row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        out["detail"] = _loads(out.get("detail"), {})
+        return out
+
+    def facts(self, party_id: Optional[int] = None, *, kind: Optional[str] = None, value: Optional[str] = None,
+              states: tuple = ()) -> list[dict]:
+        """The card's rows, oldest first: of one creator, of one ``kind``, of one number (any case), in these
+        ``states``."""
+        sql, where, args = "SELECT * FROM creator_facts", [], []
+        if party_id is not None:
+            where.append("party_id = ?")
+            args.append(int(party_id))
+        if kind is not None:
+            where.append("kind = ?")
+            args.append(str(kind))
+        if value is not None:
+            where.append("LOWER(value) = LOWER(?)")
+            args.append(str(value))
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+        return [self._fact_view(r) for r in rows]
+
+    def fact(self, party_id: int, kind: str, value: str) -> Optional[dict]:
+        """Her row of this number (any case), or None."""
+        found = self.facts(int(party_id), kind=kind, value=value)
+        return found[0] if found else None
+
+    def add_fact(self, party_id: int, kind: str, value: str, *, state: str, source: str, who: str = "",
+                 chat_id: str = "", said_at: float, detail: Optional[dict] = None,
+                 now: Optional[float] = None) -> Optional[int]:
+        """A new row (none of this number for her yet: the caller looked); its id, None when one came meanwhile."""
+        now = time.time() if now is None else now
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    "INSERT INTO creator_facts (party_id, kind, value, state, source, who, chat_id, said_at, noted_at,"
+                    " detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (int(party_id), str(kind), str(value), str(state), str(source), str(who or ""), str(chat_id or ""),
+                     float(said_at), float(now), json.dumps(detail or {}, ensure_ascii=False, sort_keys=True)))
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                return None
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def update_fact(self, fact_id: int, **fields) -> None:
+        """Write some of a row's ``FACT_FIELDS`` (``detail`` as a dict)."""
+        unknown = set(fields) - set(self.FACT_FIELDS)
+        if unknown:
+            raise ValueError(f"not a fact field: {sorted(unknown)}")
+        if not fields:
+            return
+        if "detail" in fields:
+            fields["detail"] = json.dumps(fields["detail"] or {}, ensure_ascii=False, sort_keys=True)
+        names = sorted(fields)
+        with self._lock:
+            self._conn.execute(f"UPDATE creator_facts SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                               (*[fields[n] for n in names], int(fact_id)))
+            self._conn.commit()
+
+    def delete_facts(self, party_id: int) -> int:
+        """8.2 clean-up: every row of hers; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM creator_facts WHERE party_id = ?", (int(party_id),))
+            self._conn.commit()
+            return cur.rowcount
+
+    def order_numbers(self) -> set:
+        """Every waybill and sample order number the bot keeps (shipments, its sample orders, our hand-made ones): never
+        a platform account (达人资料卡)."""
+        sql = ("SELECT waybill FROM shipments UNION SELECT order_no FROM sample_orders UNION SELECT waybill FROM"
+               " sample_orders UNION SELECT order_no FROM hand_samples UNION SELECT waybill FROM hand_samples")
+        with self._lock:
+            return {str(r[0]).strip() for r in self._conn.execute(sql).fetchall() if str(r[0] or "").strip()}
+
+    def party_deals(self, party_id: int) -> list[dict]:
+        """A creator's deals, oldest first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM deals WHERE party_id = ? ORDER BY id", (int(party_id),)).fetchall()
+        return [deal_view(dict(r)) for r in rows]
 
     # ── 签收后问一句 (PRM_SIGNED_HELLO, src/prm/service.py) ──────────────────
 

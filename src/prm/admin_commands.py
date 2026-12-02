@@ -431,11 +431,17 @@ class DealCommands:
         return bool(getattr(getattr(self._service, "owed_tell", None), "on", False))
 
     def _help(self) -> str:
-        """「指令」's answer: HELP_TEXT, with OWED_HELP after 「合作单 名字」's line while PRM_OWED_TELL is on."""
-        if not self._owed_on():
+        """「指令」's answer: HELP_TEXT, with OWED_HELP after 「合作单 名字」's line while PRM_OWED_TELL is on, and 达人资料卡's
+        lines (src/prm/account_card.py COMMANDS_TEXT) after them while PRM_ACCOUNT_CARD is on."""
+        extra = OWED_HELP if self._owed_on() else ""
+        card = getattr(self._service, "account_card", None)
+        if getattr(card, "on", False):
+            from .account_card import COMMANDS_TEXT
+            extra += COMMANDS_TEXT
+        if not extra:
             return HELP_TEXT
         head, sep, rest = HELP_TEXT.partition("\n接群")
-        return head + "\n" + OWED_HELP.rstrip("\n") + sep + rest
+        return head + "\n" + extra.rstrip("\n") + sep + rest
 
     def _how(self, msg: Optional[dict]) -> Optional[str]:
         """What kind of message of the admin's ``msg`` is (``message_how``)."""

@@ -162,6 +162,8 @@ from . import followup_daily
 from .followup_daily import FollowupDaily
 from . import account_find
 from .account_find import AccountFind
+from . import account_card
+from .account_card import AccountCard
 from . import tasks as task_stage
 from .tasks import Tasks
 from . import plan as plan_stage
@@ -2306,6 +2308,12 @@ class PrmService:
         # 到样跟进名单 (PRM_FOLLOWUP_DAILY, default off; src/prm/followup_daily.py): every morning one list in the admin's
         # chat of the creators holding samples who went quiet, each with a line; 「跟进 1 3」 sends those (the sender thread)
         self.followup_daily = FollowupDaily(self, config, clock=clock)
+        # 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, default off; src/prm/account_card.py, 2026-12-02): every platform account said
+        # in a chat of hers (her private chat, her groups, what a boss forwards privately), read back once from history,
+        # on her sample orders, or given by the owner, kept in ``creator_facts`` and checked in 聚水潭 (the sender thread);
+        # its reader (``on`` / ``known`` / ``uid`` / ``text``) is what every user of her account asks; off: nothing of it
+        # (before 达人的平台号自己找 and 「做事」: they read it; it needs neither)
+        self.account_card = AccountCard(self, config, clock=clock)
         # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
         # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
         # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
@@ -3034,6 +3042,56 @@ class PrmService:
             return [], []
         return record_files.attach(new, record_files.JOB_FILES - len(self._relay.store.files(int(job["id"]))))
 
+    # ── 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, src/prm/account_card.py) ─────────────────────────────────────────
+
+    def _card_heard(self, party: dict, msg: dict, chat_id: str, who: str, *, notes: str = "",
+                    typed: bool = True) -> None:
+        """PRM_ACCOUNT_CARD: a line of a chat of hers handed to her card (``AccountCard.heard``), by ``who`` (她 / 她那边 /
+        老板 / 我们; "": nobody's, nothing): its own words or the items of a forwarded 聊天记录 (``account_card.said_of``;
+        not with ``typed`` False) and the words PRM_PICTURE_TEXT read off its pictures (``notes``: the line's notes,
+        masked; put back with her placeholders first: an 18-digit UID may look like an ID number), with the message's
+        own time.  Never raises."""
+        if not who:
+            return
+        try:
+            said = account_card.said_of(msg) if typed else []
+            if notes:
+                said += account_card.notes_of(pii.unmask(notes, self._store.tokens(party["id"])))
+            if not said:
+                return
+            written = float(msg.get("timestamp", 0) or 0) or self._clock()
+            self.account_card.heard(party, said, chat_id=chat_id, who=who, at=written,
+                                    chat_name=str(msg.get("group_name") or ""))
+        except Exception:
+            logger.exception("PRM: 资料卡: a line of party %d could not be handed to her card", party["id"])
+
+    def _card_boss(self, party: dict, boss: str, at: float, said: list) -> None:
+        """PRM_ACCOUNT_CARD: what a boss sent this account privately about her (a record PRM_BOSS_PREMISE takes; an ask of
+        PRM_BOSS_DM: his lines, records, pictures' words), heard as 老板's, source boss_dm, his chat.  Never raises."""
+        try:
+            self.account_card.heard(party, said, chat_id=boss, who=account_card.BOSS, at=at,
+                                    source=account_card.BOSS_DM)
+        except Exception:
+            logger.exception("PRM: 资料卡: what a boss sent about party %d could not be handed to her card", party["id"])
+
+    def _card_boss_dm(self, party: dict, boss: str, ask: dict, records: list, pictures: list, found_files: list,
+                      words_of: Callable, now: float) -> None:
+        """PRM_ACCOUNT_CARD for a boss's ask of PRM_BOSS_DM whose creator is known: his lines, each record's typed words
+        (and the words read off its pictures), his own pictures' words, each with its own time.  Never raises."""
+        try:
+            for m in ask.get("lines") or []:
+                self._card_boss(party, boss, float(m.get("at") or 0) or now, [(str(m.get("text") or ""), {})])
+            for m, record in records:
+                self._card_boss(party, boss, float(m.get("at") or 0) or now,
+                                [(w, {"record": True}) for w in premise.typed_words(record)]
+                                + [(words_of(path), {"record": True, "picture": True})
+                                   for r, _, _, path in found_files if r is record])
+            for m, path in pictures:
+                if path:
+                    self._card_boss(party, boss, float(m.get("at") or 0) or now, [(words_of(path), {"picture": True})])
+        except Exception:
+            logger.exception("PRM: 资料卡: a boss's ask about party %d could not be handed to her card", party["id"])
+
     # ── 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py) ──────────────────────────────────────
 
     def _premise_at_link(self, party: dict, row: dict) -> None:
@@ -3115,6 +3173,10 @@ class PrmService:
                     stored["kept"] = premise.remember(stored.get("kept"), k)
                     kept += 1
                 if take:
+                    if self.account_card.on:           # (PRM_ACCOUNT_CARD: a number of hers he forwarded privately)
+                        self._card_boss(party, boss, float(line.get("at") or 0) or now,
+                                        [(w, {"record": True}) for w in premise.typed_words(record)]
+                                        + [(w, {"record": True, "picture": True}) for w in words])
                     accounts, doubt = premise.of_record(premise.typed_words(record), words)
                     was = dict(stored.get("accounts") or {})
                     stored, new, clashed = premise.merge(stored, accounts, doubt, now)
@@ -3458,6 +3520,8 @@ class PrmService:
         account belongs to (``found`` empty: nothing goes on her deal; the records' people as that group has them,
         ``meta.boss_dm.linked``; PRM_TASKS hears it, ``_boss_dm_heard``)."""
         deal = self._store.deal_of(party["id"], now)
+        if self.account_card.on:                       # (PRM_ACCOUNT_CARD: what of hers the boss sent privately)
+            self._card_boss_dm(party, boss, ask, records, pictures, found_files, words_of, now)
         if found:
             before = deal.get("premise") or {}
             stored, new, clashed = premise.merge(before, found, (), now)
@@ -4046,7 +4110,8 @@ class PrmService:
             return True
         said = (self._card_line(msg, party, True, now)       # (PRM_CARD_WAYBILL: a card's waybills; her line's too)
                 or message_text(self.boss_groups.record_msg(msg, party, row)))   # (a 聊天记录: no boss's name in it)
-        said += self._record_notes(msg, party, True, now)    # (PRM_PICTURE_TEXT: what the pictures in a 聊天记录 say)
+        notes = self._record_notes(msg, party, True, now)    # (PRM_PICTURE_TEXT: what the pictures in a 聊天记录 say)
+        said += notes
         if self._three_party_lines(row, chat_id, party):
             sender = str(msg.get("sender_id") or "")
             said_by = self.boss_groups.who(row, sender, str(msg.get("sender_name") or ""))
@@ -4059,6 +4124,10 @@ class PrmService:
                 and self.boss_groups.her_side(row, party, speaker, str(msg.get("sender_name") or "")))
         if speaker != party["wxid"] and not side:
             who = self.boss_groups.who(row, str(msg.get("sender_id") or ""), str(msg.get("sender_name") or ""))
+            if self.account_card.on:                   # (PRM_ACCOUNT_CARD: the boss's, ours, her side's (whatever
+                self._card_heard(party, msg, chat_id,  # PRM_GROUP_HER_SIDE says) numbers there, before all)
+                                 self.account_card.who_of(speaker, str(msg.get("sender_name") or ""), party, row,
+                                                          own_line=bool(msg.get("is_own"))), notes=notes)
             # (PRM_BOSS_ASKS: a 聊天记录 the boss forwards into the group is his ask too, no @ needed: ``_record_ask``)
             record_ask = self._boss_asks and who == BOSS_WHO and self._record_ask(msg, now)
             # (PRM_RECORD_PICTURES: the pictures of the record he hands over stay with its line: the 开场白 that answers
@@ -4873,6 +4942,9 @@ class PrmService:
                else "us" if said_by == GROUP_US else "member")     # (us: one of ours, PRM_GROUP_OURS)
         said = (self._card_line(msg, party, True, now)      # (PRM_CARD_WAYBILL: a card's waybills)
                 or message_text(self.boss_groups.record_msg(msg, party)))
+        if self.account_card.on:                       # (PRM_ACCOUNT_CARD: a number said in her 三方群, by anybody)
+            self._card_heard(party, msg, chat_id, self.account_card.who_of(sender, str(msg.get("sender_name") or ""),
+                                                                           party, {}))
         self._group_line(party, chat_id, who, said, self._local(written) if written else now, now)
         logger.info("PRM: a line in party %d's 三方群 %s… kept for her private drafts (read only, not answered)",
                     party["id"], chat_id[:8])
@@ -4890,6 +4962,8 @@ class PrmService:
             return
         now = self._clock()
         written = float(msg.get("timestamp", 0) or 0)
+        if self.account_card.on:                       # (PRM_ACCOUNT_CARD: an operator types her number there)
+            self._card_heard(party, msg, chat_id, account_card.US)
         self._group_line(party, chat_id, "us", message_text(self.boss_groups.record_msg(msg, party)),
                          self._local(written) if written else now, now)
         logger.info("PRM: our own line in party %d's 三方群 %s… kept for her private drafts (no takeover)",
@@ -5099,6 +5173,8 @@ class PrmService:
             line = BOSS_ASK_MARK + line
         if self.account_find.on:                       # (PRM_ACCOUNT_FIND: an account she typed, a profile link, her name)
             self.account_find.heard(msg, party, line, side=side, boss=boss)
+        if self.account_card.on and not boss:          # (PRM_ACCOUNT_CARD: a number in her words; a boss's line was
+            self._card_heard(party, msg, chat_id, account_card.SIDE if side else account_card.HER)   # heard already)
         if late and age > self._catchup_sec:
             with self._handle_lock:
                 self._missed(party, self._store.deal_of(party["id"], now), line, at, now, chat_id=chat_id, side=side)
@@ -5116,6 +5192,7 @@ class PrmService:
             return
         files: tuple = ()
         words: dict = {}
+        note = ""
         kind = attachment_kind(msg)
         # (PRM_PICTURE_TEXT: one time limit for the words of her picture and of a 聊天记录's pictures, read here, outside
         # the lock, on the thread that hands the message on)
@@ -5130,7 +5207,11 @@ class PrmService:
             else:
                 note, words = self._picture_words(kind, files, party, hidden, now, budget)    # (PRM_PICTURE_TEXT)
                 line += note
-        line += self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
+        notes = self._record_notes(msg, party, hidden, now, budget)                     # (PRM_PICTURE_TEXT)
+        line += notes
+        if self.account_card.on and not boss and (note or notes):   # (PRM_ACCOUNT_CARD: a number read off a picture)
+            self._card_heard(party, msg, chat_id, account_card.SIDE if side else account_card.HER, notes=note + notes,
+                             typed=False)
         # (PRM_RECORD_PICTURES: the files of a 聊天记录's pictures, found and copied here, outside the lock)
         pictures = self._record_pictures_of(msg, party, group, record_files.BY_BOSS if boss else record_files.BY_SIDE
                                             if side else record_files.BY_HER, now) if self._record_pictures else []
@@ -5955,6 +6036,8 @@ class PrmService:
             said = self.boss_groups.hide(message_text(self.boss_groups.record_msg(msg, party)))
         else:
             said = message_text(msg)
+        if self.account_card.on:                       # (PRM_ACCOUNT_CARD: an operator types her number, by hand)
+            self._card_heard(party, msg, chat_id, account_card.US)
         if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise by hand, or the answer to one)
             self.owed_tell.own_line(party, deal, chat_id, said, self._local(sent_at) if sent_at else now, late, now)
         if self.tasks.on:                              # (PRM_TASKS: our words are a task's context; never a close, 4.2)
@@ -6408,6 +6491,8 @@ class PrmService:
             return self.sample_site.on_lookup(job, meta)
         if meta.get("op") == SITE_PULL_OP:              # 选款网站: the creators' new submissions, no creator, no draft
             return self.sample_site.on_pull(job, meta)
+        if meta.get("op") == account_find.OP and self.account_card.mine(job):
+            return self.account_card.on_result(job, meta)   # 达人资料卡: a number heard, checked in 聚水潭 (same op)
         if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
             return self.account_find.on_result(job, meta)
         if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP, task_stage.WORDS_OP):   # 「做事」: a judgement, a
@@ -11712,6 +11797,7 @@ class PrmService:
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
+        self.account_card.sweep()                      # PRM_ACCOUNT_CARD: read back, 聚水潭's own, a check, a question
         self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
         self.plan.sweep()                              # PRM_PLAN: a request a burst, the plans compared (and told)
         self.boss_dm.sweep()                           # PRM_BOSS_DM: the bosses' private asks (its admin lines: below)
@@ -12368,6 +12454,9 @@ class PrmService:
         found = self.account_find.purge(deal["id"])     # (PRM_ACCOUNT_FIND: the names, typed numbers, questions kept)
         if found:
             counts["account_find"] = found
+        carded = self.account_card.purge(deal)         # (PRM_ACCOUNT_CARD: her card's numbers, what is kept of her)
+        if carded:
+            counts["account_card"] = carded
         scrubbed = self.tasks.purge(deal["id"])         # (PRM_TASKS: the lines kept, the tasks' fields and accounts)
         if scrubbed:
             counts["tasks"] = scrubbed

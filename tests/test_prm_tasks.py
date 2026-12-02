@@ -202,7 +202,8 @@ def test_the_switch_reads_off_shadow_on_and_stays_off_without_its_needs():
 def test_the_setting_is_an_enum_right_after_the_account_find_one():
     from src.web import advanced_config as adv
     keys = [f["key"] for g in adv.GROUPS for f in g["fields"]]
-    assert keys.index("PRM_TASKS") == keys.index("PRM_ACCOUNT_FIND") + 1
+    # (2026-12-02: 达人资料卡's PRM_ACCOUNT_CARD sits between them, right after PRM_ACCOUNT_FIND)
+    assert keys.index("PRM_TASKS") == keys.index("PRM_ACCOUNT_CARD") + 1 == keys.index("PRM_ACCOUNT_FIND") + 2
     field = adv.FIELDS["PRM_TASKS"]
     assert (field["type"], field["options"], field["default"]) == ("enum", ["off", "shadow", "on"], "off")
     assert field["platform"] == adv.WCDB_ONLY

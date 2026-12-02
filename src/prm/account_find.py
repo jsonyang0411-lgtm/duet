@@ -140,6 +140,31 @@ def tail(value) -> str:
     return value if len(value) <= TAIL else "…" + value[-TAIL:]
 
 
+def queue_find(relay, chat: str, searches: list) -> int:
+    """One look-up job (OP, no model; ``chat``: its own chat id, no WeChat chat, no creator): ``meta`` is ``{"op",
+    "searches"}`` and nothing else of her (the worker's ``do_account_find_job``).  Also 达人资料卡's check of a number
+    heard (src/prm/account_card.py, its own CHAT).  Returns the job's id."""
+    _, job_id = relay.submit(chat, chat, "找达人的平台号", kind="prm", meta={"op": OP, "searches": searches}, fresh=True,
+                             input_closed=True)
+    return int(job_id)
+
+
+def read_find(job: dict, searches: list) -> tuple:
+    """The worker's answer to a look-up job that ended: ``(result, "")`` (``platforms.check_find_result``: each search's
+    exact matches or its stop), or ``(None, verdict)`` when there is none to read ("old_worker": a worker without the op,
+    its 「达人编号」 complaint; else "error": unreadable, failed, lost, cancelled)."""
+    status = job["status"]
+    if status == "done":
+        try:
+            return platforms.check_find_result(json.loads(job.get("result_text") or ""), searches), ""
+        except (ValueError, TypeError, platforms.ActionError):
+            why = "worker 交回的结果读不出来"
+    else:
+        from .service import _job_error           # (the service imports this module)
+        why = {"lost": "worker 失联了", "cancelled": "任务被取消了"}.get(status) or _job_error(job)
+    return None, ("old_worker" if "达人编号" in why else "error")
+
+
 def usable_name(name) -> str:
     """A name to search 聚水潭 by (``platforms.find_query``: a 「抖音-」-style prefix off), "" for none: under two
     characters, a generic word (GENERIC_NAMES), a placeholder the bot gave, a masked number, no letter at all (digits,
@@ -529,9 +554,7 @@ class AccountFind:
             del state["questions"][key]
 
     def _queue(self, state: dict, deal_id: int, due: dict, now: float) -> int:
-        _, job_id = self._service._relay.submit(CHAT, CHAT, "找达人的平台号", kind="prm",
-                                                meta={"op": OP, "searches": due["searches"]}, fresh=True,
-                                                input_closed=True)
+        job_id = queue_find(self._service._relay, CHAT, due["searches"])
         state["job"] = {"id": int(job_id), "deal": deal_id, "key": due["key"], "how": due["how"],
                         "searches": due["searches"], "at": now}
         state["queued_at"] = now
@@ -567,17 +590,8 @@ class AccountFind:
             if not mine or int(mine.get("id") or 0) != int(job["id"]):
                 return True
             state["job"] = None
-            result, why = None, ""
-            if status == "done":
-                try:
-                    result = platforms.check_find_result(json.loads(job.get("result_text") or ""), mine["searches"])
-                except (ValueError, TypeError, platforms.ActionError):
-                    why = "worker 交回的结果读不出来"
-            else:
-                from .service import _job_error           # (the service imports this module)
-                why = {"lost": "worker 失联了", "cancelled": "任务被取消了"}.get(status) or _job_error(job)
+            result, verdict = read_find(job, mine["searches"])
             if result is None:
-                verdict = "old_worker" if "达人编号" in why else "error"
                 self._stopped(state, mine, verdict, now)
                 self._save()
                 logger.warning("PRM: 找平台号: job #%d found nothing (%s); tried again in %d s", job["id"], verdict,
