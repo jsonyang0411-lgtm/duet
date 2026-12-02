@@ -645,6 +645,29 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_FIND": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_ACCOUNT_FIND", "yes"), "on")
 
+    def test_account_card_follows_the_account_find_off_by_default(self):
+        """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): an on/off switch right after PRM_ACCOUNT_FIND, off by default,
+        Windows only, used with the copilot on; its help names the commands, that nothing goes to her and the last 4;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_ACCOUNT_CARD"), keys.index("PRM_ACCOUNT_FIND") + 1)
+        field = prm["fields"][keys.index("PRM_ACCOUNT_CARD")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "达人资料卡：记下她发过的平台号"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("号 名字 1", "号 名字 不对", "资料卡 名字", "号 名字 抖音号 号码", "管理员 wxid", "什么都不会发给达人或群",
+                     "最后 4 位", "90 天"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_ACCOUNT_CARD": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_ACCOUNT_CARD"], body)
+        self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_CARD": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_ACCOUNT_CARD", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is
