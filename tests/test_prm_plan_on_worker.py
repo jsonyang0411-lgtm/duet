@@ -466,6 +466,21 @@ def test_the_rules_leave_questions_about_the_shop_to_the_knowledge_base_and_answ
     assert "她问店里是不是自然流" in block and "大脑想的回复" not in block     # (no reference: the writer answers by kb/)
 
 
+def test_the_rules_say_a_share_of_her_own_post_is_her_showing_it(worker):  # noqa: F811
+    """The brain's first evening on real messages (2026-12-02): the day after her 专属链接 were made a creator sent
+    the share text of her own 抖音 post and nothing else; the brain read 「没有明确说要办什么」, sure low, asked the
+    admin, and the draft was a holding line.  The wording that read it right three times out of three on the real
+    model (a short line of praise, sure high, nothing asked), kept a share WITH a request to the request, and kept
+    the eleven reconstructed cases right."""
+    rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8")
+    reply = rules.split("## 回她的话怎么写（reply）\n", 1)[1].split("\n## ", 1)[0]
+    assert ('- 她发来自己的作品（抖音、小红书的分享：「复制打开抖音，看看【她的作品】…」「发布了一篇小红书笔记…」，后面带一串口令和链接），\n'
+            '  别的什么都没说：是视频、笔记发出来了，给我们看一眼。不用办事，actions 不提，不用问管理员，sure 写 "high"；\n'
+            '  reply 回一句看到了、夸一句的短话（比如「老师视频看到了，拍得很好看～」）。分享里的那串口令、数字不是她的号，也不是单号。\n'
+            '  她分享的同时还说了别的（问有没有同款、要投流、要链接…）：那多半不是来交作业的，照她说的那件事办，\n'
+            '  reply 里不要写「视频看到了」「拍得很好看」这类夸视频的话。\n') in reply
+
+
 def test_the_deciding_prompt_gives_the_new_rules_what_they_need(worker):  # noqa: F811
     """Who spoke (她 / 她那边 / 老板), pictures with the words read off them, the group's kind: all in the request
     already (nothing added of ours); the head no longer says it is only a proposal."""
