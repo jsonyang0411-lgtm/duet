@@ -162,6 +162,8 @@ from . import followup_daily
 from .followup_daily import FollowupDaily
 from . import account_find
 from .account_find import AccountFind
+from . import card_use
+from .account_card import AccountCard
 from . import tasks as task_stage
 from .tasks import Tasks
 from . import plan as plan_stage
@@ -2306,6 +2308,8 @@ class PrmService:
         # 到样跟进名单 (PRM_FOLLOWUP_DAILY, default off; src/prm/followup_daily.py): every morning one list in the admin's
         # chat of the creators holding samples who went quiet, each with a line; 「跟进 1 3」 sends those (the sender thread)
         self.followup_daily = FollowupDaily(self, config, clock=clock)
+        # 达人资料卡 (PRM_ACCOUNT_CARD, default off; src/prm/account_card.py the reader, src/prm/card_use.py its users)
+        self.account_card = AccountCard(self, config, clock=clock)
         # 达人的平台号自己找 (PRM_ACCOUNT_FIND, default off; src/prm/account_find.py): a creator drafted for whose account the
         # bot does not know is looked up in 聚水潭 by the name she goes by (a job without the model, the sender thread) and
         # the admin asked ONE question in WeChat (「是这个号 N」 / 「不是这个号 N」: Bot._wire_friend_adds hands them over)
@@ -2514,7 +2518,8 @@ class PrmService:
         (worker.parts_line); ``_deliver`` sends them so.  With PRM_HANDCARDS ``meta.handcards_ok``: the Mac may make 直播手卡
         when she asks for them (worker.handcards_rule).  With PRM_DRAFT_CONTEXT on, ``meta.draft_context`` too
         (``_draft_context_meta``).  With PRM_BOSS_PREMISE on and accounts of hers kept from what a boss forwarded,
-        ``meta.premise_accounts`` (``_premise_told``; worker.premise_line).  The same dict."""
+        ``meta.premise_accounts`` (``_premise_told``; worker.premise_line).  With PRM_ACCOUNT_CARD on and an entry on her
+        card, ``meta.card_accounts`` (``card_use.job_accounts``; worker.card_line).  The same dict."""
         if self._reply_parts > 1:
             meta["reply_parts"] = self._reply_parts
         if self._handcards:
@@ -2529,7 +2534,21 @@ class PrmService:
             self.account_find.job_meta(meta)
         if self.tasks.mode == "on":                    # (PRM_TASKS on: the answer's optional ``task``, PRM_TASK_NOTE)
             meta[task_stage.NOTE_KEY] = True
+        card = card_use.entries(self, self._card_party(meta))
+        if card:                                       # (PRM_ACCOUNT_CARD: her accounts on her card, never asked again)
+            meta[card_use.KEY] = card_use.job_accounts(card)
         return meta
+
+    def _card_party(self, meta: dict):
+        """PRM_ACCOUNT_CARD: the party a draft job is of (its ``party_id``, else its deal's); None when off."""
+        if card_use.reader(self) is None:
+            return None
+        if meta.get("party_id") is not None:
+            return meta["party_id"]
+        try:
+            return (self._store.deal(int(meta.get("deal_id"))) or {}).get("party_id")
+        except (TypeError, ValueError):
+            return None
 
     def _draft_context_meta(self, deal_id) -> dict:
         """PRM_DRAFT_CONTEXT: ``meta.draft_context`` of a draft job of the deal (``draft_context.job_context``: the
@@ -2548,6 +2567,9 @@ class PrmService:
                                  if a["kind"] in ("xhs", "douyin")]
                 if self.account_find.on:               # (PRM_ACCOUNT_FIND: a number she typed, not verified yet)
                     accounts += self.account_find.typed_accounts(deal["id"])
+                card = card_use.entries(self, party["id"])
+                if card:                               # (PRM_ACCOUNT_CARD: her card's checked / confirmed 号, no conflict)
+                    accounts += card_use.draft_accounts(card)
                 accounts = draft_context.unambiguous(accounts, self._hand_index()["keys"], party["wxid"])
                 return draft_context.job_context(self._store, deal["id"], accounts)
         except Exception:

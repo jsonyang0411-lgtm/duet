@@ -42,6 +42,10 @@ linked to no account.  This module looks it up and asks the admin ONE question; 
    (``job_meta``: ``typed``), looked up by that number (``by`` no / uid) and put to the admin with the same question,
    saying it was typed in the chat.  A refused one is no longer told.
 
+With the 达人资料卡 on (PRM_ACCOUNT_CARD, src/prm/card_use.py, 2026-12-02): no ``wanted`` while her card holds any
+entry (its own line says what may be asked), no new by-name search on a platform it has a usable entry for; a question
+already open stays.
+
 Switch off: nothing kept, looked up, asked or added to a job (a state kept by an earlier run is dropped at the start,
 and its lines queued for the admin's chat with it).  The admin's chat and the log never hold an account whole
 (``tail``: its last TAIL characters), nor her name in the log.
@@ -59,7 +63,7 @@ from typing import Callable, Optional
 
 from ..edge import profile_links
 from ..edge import text as edge_text
-from . import platforms, premise
+from . import card_use, platforms, premise
 
 logger = logging.getLogger(__name__)
 
@@ -309,7 +313,9 @@ class AccountFind:
             if typed and not found:
                 info["typed"] = [{"kind": k, "no": typed[k]["no"]} for k in KINDS if k in typed]
             if (wanted and not found and not typed and not any(isinstance(meta.get(k), dict) for k in NO_ASK_KEYS)
-                    and not self.known(deal, party)):
+                    and not self.known(deal, party)
+                    # (PRM_ACCOUNT_CARD: her card says something of her: its own line says what may be asked, 2026-12-02)
+                    and not card_use.entries(self._service, party["id"])):
                 info["wanted"] = True
             if info:
                 meta[META] = info
@@ -462,10 +468,16 @@ class AccountFind:
                                       "by": KIND_BY[kind]}], "key": key, "how": {"typed": kind}}
         if typed:
             return None                                # (a number she typed: no search by name)
+        # (PRM_ACCOUNT_CARD, 2026-12-02: no new search by name on a platform her card has a usable entry for)
+        card = card_use.covered(card_use.entries(self._service, party["id"]) or [])
+        wanted = [p for p in platforms.FIND_PLATFORMS if LINK_PLATFORM.get(p) not in card]
+        if not wanted:
+            return None
         for source, name in self.names(deal, party, entry):
-            key = "name:" + platforms.find_key(name)
+            key = "name:" + platforms.find_key(name) + ("" if len(wanted) == len(platforms.FIND_PLATFORMS)
+                                                         else ":" + "+".join(wanted))
             if free(key):
-                return {"searches": [{"platform": p, "query": name, "by": "name"} for p in platforms.FIND_PLATFORMS],
+                return {"searches": [{"platform": p, "query": name, "by": "name"} for p in wanted],
                         "key": key, "how": {"from": source, "name": name}}
         return None
 

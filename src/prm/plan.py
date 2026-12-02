@@ -63,7 +63,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from . import contact, pii, retention
+from . import card_use, contact, pii, retention
 
 logger = logging.getLogger(__name__)
 
@@ -733,8 +733,13 @@ class Plan:
         return STAGES.get(str(deal.get("stage") or ""), str(deal.get("stage") or ""))
 
     def _accounts(self, party: dict, deal: dict) -> list:
-        """Her platform accounts the bot knows, by their last 4, and where it has each from."""
+        """Her platform accounts the bot knows, by their last 4, and where it has each from.  PRM_ACCOUNT_CARD on: her card
+        as ``known()`` gives it (best first: the 号, else the UID, by its last 4; its ``from``), nothing gathered here."""
         from .service import sample_creator_ids
+        card = card_use.entries(self._service, party["id"])
+        if card is not None:
+            return [{"platform": e["platform"], "tail": tail(e["no"] or e["uid"]), "from": e["from"]}
+                    for e in card[:card_use.MAX]]
         svc, out, seen = self._service, [], set()
 
         def add(platform: str, account, source: str) -> None:

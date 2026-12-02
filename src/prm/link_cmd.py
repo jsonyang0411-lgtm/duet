@@ -23,7 +23,8 @@ every product is opened and built (the bot's record: products already opened / b
 says where the last one stopped.  A restart reads the record and goes on from the jobs and packets.
 
 - 抖音: her UID (``_uid``: the 起草备注's 「UID …」 (refused when the bot knows it as another creator's), her verified 抖店
-  sample order's, a link's, the 达人名单's, a boss's forwarded record's); the products (``_products``): the ones typed
+  sample order's, a link's, the 达人名单's, a boss's forwarded record's; then her 资料卡's, PRM_ACCOUNT_CARD, the answer
+  saying where it is from, refused as the note's; a card with her 抖音号 and no UID yet says so); the products (``_products``): the ones typed
   after her name, else the ones her 起草备注 names (``read_note``: read conservatively; a negation near a code, a number
   after 货盘 that reads as a date, a version or a count, two prefixes or one taken back: nothing is guessed, the answer
   says what was read and asks for them typed), else her newest sample order the bot knows (one it made: its products by
@@ -33,7 +34,7 @@ says where the last one stopped.  A restart reads the record and goes on from th
   no mapping is 要注意.  The prefix: typed 【…】, else the note's, else the deal's own (her words), else the Mac's case
   file or her (two different ones: asked).
 - 小红书: her 口令 plan, xhs.direct_plan's ``items_from`` shape (the worker takes her sample orders' products by code, reuses
-  a plan she has, reads the 口令 back); her 小红书号 needed; no products can be named.
+  a plan she has, reads the 口令 back); her 小红书号 needed (her 资料卡's last, as the UID); no products can be named.
 
 Her ids appear in the admin's chat by their last TAIL characters only; the log has deal ids and counts.
 """
@@ -47,7 +48,7 @@ import time
 import unicodedata
 from typing import Callable, Optional
 
-from . import contact, platforms, premise
+from . import card_use, contact, platforms, premise
 from .store import (APPROVED, DROPPED, EXECUTING, FAILED, LANE_SYSTEM, NO_REPLY, PENDING, SENDING, SENT, SUPERSEDED)
 
 logger = logging.getLogger(__name__)
@@ -263,6 +264,11 @@ NO_UID_TEXT = ("不知道她的抖音 UID（开专属佣金、绑专属链接要
 NO_XHS_TEXT = ("不知道她的小红书号（建口令计划要它）{known}，没起草：用「备注 名字：小红书号 …」写进起草备注"
                "（或者在达人名单里填上）再发「建链接 名字」")
 FOREIGN_UID_TEXT = "备注里的 UID {uid} 机器人记在另一位达人名下，没起草：核对后再发"
+# PRM_ACCOUNT_CARD (2026-12-02): her card holds a 抖音号 but no UID yet (the owner is not sent to type it); a UID off her
+# card the bot knows as another creator's
+NO_UID_CARD_TEXT = ("不知道她的抖音 UID（开专属佣金、绑专属链接要它）：记着她的抖音号 {no}，UID 还没查到，没起草："
+                    "查到以后再发「建链接 名字」")
+FOREIGN_CARD_UID_TEXT = "机器人记着的 UID {uid}（{said}）记在另一位达人名下，没起草：核对后再发"
 NO_PRODUCTS_TEXT = ("不知道建哪几款，没起草：她没有机器人知道的抖店寄样单，起草备注里也没写款的编码。发「建链接 名字 编码…」"
                     "（A7 开头的编码、货盘序号），或者用「备注 名字：…」写上款的编码再发")
 HAND_UNKNOWN_TEXT = ("她最近的寄样单 {order} 是手动建的，机器人不知道上面是哪几款，没起草：发「建链接 名字 编码…」，"
@@ -426,6 +432,8 @@ class LinkCommand:
             uid, where = self._uid(deal, party, note)
             if where == "起草备注里写的" and self._uid_elsewhere(uid, party):
                 return self._no("foreign_uid", FOREIGN_UID_TEXT.format(uid=tail(uid)))
+            if self._carded(deal, party, note) and self._uid_elsewhere(uid, party):
+                return self._no("foreign_uid", FOREIGN_CARD_UID_TEXT.format(uid=tail(uid), said=where))
         with s._chain_lock:
             busy = self._busy(deal, party, platform)
             if busy:
@@ -447,9 +455,24 @@ class LinkCommand:
     # her accounts
 
     def _uid(self, deal: dict, party: dict, note: str) -> tuple:
-        """Her 抖音 UID and where it came from (``(uid, words)``; ``("", "")`` none): the 起草备注's 「UID …」 (the admin's
-        own word), her verified 抖店 sample order's (the chain's), a link's (not a 百应 conversation id), the 达人名单's, a
-        boss's forwarded record's (PRM_BOSS_PREMISE)."""
+        """Her 抖音 UID and where it came from (``(uid, words)``; ``("", "")`` none): her deal's (``_deal_uid``), else
+        her card's (PRM_ACCOUNT_CARD: ``account_card.uid``, its entry's ``from``; none of a platform in conflict)."""
+        uid, where = self._deal_uid(deal, party, note)
+        if uid:
+            return uid, where
+        uid, where = card_use.card_uid(self._service, party["id"], "dy")
+        return (uid, where) if _UID.match(uid) else ("", "")
+
+    def _carded(self, deal: dict, party: dict, note: str) -> bool:
+        """Is her 抖音 UID her card's (her deal knows none)?  False while PRM_ACCOUNT_CARD is off (nothing read)."""
+        if card_use.reader(self._service) is None:
+            return False
+        return not self._deal_uid(deal, party, note)[0] and bool(self._uid(deal, party, note)[0])
+
+    def _deal_uid(self, deal: dict, party: dict, note: str) -> tuple:
+        """Her 抖音 UID as her deal knows it: the 起草备注's 「UID …」 (the admin's own word), her verified 抖店 sample
+        order's (the chain's), a link's (not a 百应 conversation id), the 达人名单's, a boss's forwarded record's
+        (PRM_BOSS_PREMISE)."""
         s = self._service
         for value in premise.accounts_in(note).get("uid") or []:
             if _UID.match(value):
@@ -488,9 +511,10 @@ class LinkCommand:
         return any(isinstance(r, dict) and str(r.get("wxid") or "") != str(party.get("wxid") or "")
                    and str(r.get("platform_uid") or "").strip() == uid for r in rows)
 
-    def _xhs_no(self, deal: dict, party: dict, note: str) -> tuple:
+    def _xhs_no(self, deal: dict, party: dict, note: str, card: bool = True) -> tuple:
         """Her 小红书号 and where it came from: the 起草备注's 「小红书号 …」, her verified 小红书 sample order's, a link's, the
-        达人名单's, a hand-made order synced into her deal, a boss's forwarded record's."""
+        达人名单's, a hand-made order synced into her deal, a boss's forwarded record's; then (``card``) her card's
+        (PRM_ACCOUNT_CARD: its entry's ``from``; none of a platform in conflict)."""
         s = self._service
         ok = lambda v: bool(v) and platforms.creator_account_ok(v) and not _HEX24.match(v)     # noqa: E731
         for value in premise.accounts_in(note).get("xhs") or []:
@@ -515,7 +539,14 @@ class LinkCommand:
         for account in s._premise_told(deal["id"]) if getattr(s, "_premise_on", False) else []:
             if account.get("kind") == "xhs" and ok(str(account.get("no") or "")):
                 return str(account["no"]), "老板转来的聊天记录里的"
-        return "", ""
+        number, where = card_use.card_no(s, party["id"], "xhs") if card else ("", "")
+        return (number, where) if ok(number) else ("", "")
+
+    def _xhs_carded(self, deal: dict, party: dict, note: str) -> bool:
+        """Is her 小红书号 her card's (her deal knows none)?  False while PRM_ACCOUNT_CARD is off (nothing read)."""
+        if card_use.reader(self._service) is None:
+            return False
+        return not self._xhs_no(deal, party, note, card=False)[0] and bool(self._xhs_no(deal, party, note)[0])
 
     def _douyin_no(self, deal: dict, party: dict, note: str) -> str:
         """Her 抖音号 (only for saying that the UID is what is missing)."""
@@ -591,10 +622,15 @@ class LinkCommand:
             if uid and xhs:
                 return "", BOTH_TEXT
             platform = "dy" if uid else "xhs" if xhs else ""
+        carded, _ = card_use.card_no(self._service, party["id"], "dy", without_uid=True)
         if not platform:
+            if carded:                                 # (PRM_ACCOUNT_CARD: her 抖音号 is on her card, its UID not yet)
+                return "", NO_UID_CARD_TEXT.format(no=tail(carded))
             douyin = self._douyin_no(deal, party, note)
             return "", NO_UID_TEXT.format(known=f"（只知道她的抖音号 {tail(douyin)}）") if douyin else NO_ACCOUNT_TEXT
         if platform == "dy" and not uid:
+            if carded:
+                return "", NO_UID_CARD_TEXT.format(no=tail(carded))
             douyin = self._douyin_no(deal, party, note)
             return "", NO_UID_TEXT.format(known=f"（只知道她的抖音号 {tail(douyin)}）" if douyin else "")
         if platform == "xhs" and not xhs:
@@ -642,7 +678,8 @@ class LinkCommand:
         number, where = self._xhs_no(deal, party, note)
         run = self._new_run(deal, party, "xhs", SAMPLES, [], now, xhs=number, xhs_from=where,
                             unused=bool(read_note(note)["refs"]))
-        what = f"准备小红书口令计划（小红书号 {tail(number)}）：按「{SOURCE_WORDS[SAMPLES]}」（聚水潭里她发出去过的全部款，几款看预览）"
+        shown = tail(number) + (f"（{where}）" if self._xhs_carded(deal, party, note) else "")
+        what = f"准备小红书口令计划（小红书号 {shown}）：按「{SOURCE_WORDS[SAMPLES]}」（聚水潭里她发出去过的全部款，几款看预览）"
         return self._start(run, deal, party, what, now, actor)
 
     # 抖音
@@ -708,7 +745,8 @@ class LinkCommand:
         else:
             listing = "：" + "、".join(e["label"] for e in entries)
         prefix_words = (f"前缀{prefix}（{prefix_from}）" if prefix else "前缀还不知道（Mac 照案卷，或者问她）")
-        what = (f"准备开专属佣金、建专属链接（抖音 UID {tail(uid)}）：按「{SOURCE_WORDS[source]}」{listing}，{prefix_words}，"
+        shown = tail(uid) + (f"（{where}）" if self._carded(deal, party, note) else "")   # (PRM_ACCOUNT_CARD: from where)
+        what = (f"准备开专属佣金、建专属链接（抖音 UID {shown}）：按「{SOURCE_WORDS[source]}」{listing}，{prefix_words}，"
                 "一次一款（先开专属佣金、再建链接）")
         return self._start(run, deal, party, what, now, actor)
 
