@@ -50,6 +50,9 @@
   "draft_context": {
     "model_pick": false
   },
+  "plan": {
+    "model": "deepseek-v4-pro"
+  },
   "prm_provider": {
     "enabled": false,
     "label": "DeepSeek",

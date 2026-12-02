@@ -12,8 +12,9 @@
                           〈手机N〉（单子的 phone 照写，建单时换回号码；最后几行说是谁发的），图片存进工作目录的 图片/<ref>-<时间>/
   orders [--creator X]    我们这个子账号最近的寄样单（聚水潭公司最新 100 张里的）；--creator 只认一模一样的号或昵称
   returns [--creator X] [--waybill 运单号]   聚水潭退样管理里的退样单（jst returns，只读）：单号、状态、谁的、退回单号、仓库收到的
-  plans [--days N] [--name 字] [--differs]   「大脑」试运行（PRM_PLAN=shadow）记下的计划（机器人数据库的 plans 表，只读）：
-                          她的话、大脑会怎么回、会做什么、要问什么，现在的流程做了什么、一不一样；--rules 印大脑的规矩
+  plans [--days N] [--name 字] [--differs]   「大脑」记下的计划（机器人数据库的 plans 表，只读）：她的话、大脑会怎么回、
+                          会做什么、要问什么；试运行（PRM_PLAN=shadow）的：现在的流程做了什么、一不一样；正式开着
+                          （PRM_PLAN=on）的：机器人照它办了什么（「办了：…」）；--rules 印大脑的规矩
                           （tools/claude_relay/plan_rules.md，机器人和这个窗口照同一份）
   card 名字 [--id N] [--full]   她的「资料卡」（机器人数据库的 creator_facts、creator_links 和她的寄样单，只读）：机器人认定的号，
                           资料卡上记下的号（你确认过 / 聚水潭查到 / 聊天里说过、还没核，在哪儿、哪天、谁说的），你说过不对的几个
@@ -2268,7 +2269,7 @@ def label(kind: str) -> str:
     return {SAMPLE: "寄样单", RETURN: "退样单"}.get(kind, platforms.label(kind) if platforms is not None else kind)
 
 
-# ── commands: plans (the 「大脑」 trial's record in the bot's database, read only; plan contract v1) ─────────────────
+# ── commands: plans (the 「大脑」's record in the bot's database, read only; plan contracts v1 and v2) ─────────────────
 
 PLANS_TABLE = "plans"                     # the bot writes it (PRM_PLAN=shadow); this tool only reads it
 PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
@@ -2292,6 +2293,14 @@ PLAN_DRAFTS = {SAMPLE: "寄样单", RETURN: "退样单", "dy.designated_commissi
                "xhs.direct_plan": "口令", "xhs.channel_item": "小红书渠道品", "dy.creator_invite": "邀约卡片"}
 PLAN_ASSETS = {"huopan": "货盘", "handcards": "手卡", "site_link": "选款链接", "files": "文件"}   # old.draft.assets
 # ("" or no key, an older row: words only)
+# 正式版 (PRM_PLAN=on, contract v2, 2026-12-02): rows of mode ``on`` carry ``done`` (JSON: what the plan started and how
+# each start ended), no ``old`` / ``verdict``; a database without the column (an older bot): every row as before
+PLAN_ON = "on"
+PLAN_DONE_COLUMN = "done"
+PLAN_ON_WORD = "大脑办的"                  # the summary's word of a row of mode ``on`` (never 一样 / 不一样)
+PLAN_FALLBACKS = {"timeout": "超时", "failed": "出错", "no_worker": "worker 不在"}
+PLAN_DONE_NONE = "还没记下"
+PLAN_LINK_CHARS = 80
 
 
 def material(value, limit: int = 0) -> str:
@@ -2312,6 +2321,11 @@ def plans_since(days: int, now: float) -> float:
 def plans_table(db) -> bool:
     return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (PLANS_TABLE,)).fetchone() \
         is not None
+
+
+def plans_have_done(db) -> bool:
+    """Does the bot's ``plans`` have the v2 column ``done`` (a bot with PRM_PLAN=on)?  Without it: as before."""
+    return any(row[1] == PLAN_DONE_COLUMN for row in db.execute(f"PRAGMA table_info({PLANS_TABLE})"))
 
 
 def _is_text(value) -> bool:
@@ -2336,29 +2350,80 @@ def _plan_shape(lines, plan, old, state: str) -> bool:
     return True
 
 
+def _done_of(text):
+    """A row's ``done`` (contract v2) as a dict: {} for none (NULL, empty, ``{}``, ``null``), None when it does not
+    parse into an object."""
+    try:
+        done = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return None
+    return {} if done is None else done if isinstance(done, dict) else None
+
+
 def plan_of(row, names) -> dict:
     """One row of ``plans`` as the tool shows it: ``readable`` False when a JSON column does not parse (or is not the
-    contract's shape)."""
+    contract's shape; a row of mode ``on``: its ``done`` too).  A row read with the v2 columns has ``mode`` and
+    ``done`` (``with_done``); one without them is as before."""
     out = {"id": row["id"], "at": row["created_at"], "name": " ".join(str(row["name"] or "").split()),
            "shown": names.show(row["name"]) if row["name"] else f"（达人 #{row['party_id']} 不在名单里）",
            "where": "群" if str(row["chat_id"] or "").endswith("@chatroom") else "私聊",
            "state": str(row["state"] or ""), "verdict": str(row["verdict"] or ""),
            "problem": material(row["problem"], PLAN_TEXT_CHARS), "readable": False,
            "lines": [], "plan": {}, "old": {}}
+    with_done = PLAN_DONE_COLUMN in row.keys()
+    if with_done:
+        out.update(with_done=True, mode=str(row["mode"] or ""), done=_done_of(row[PLAN_DONE_COLUMN]))
     try:
         lines, plan, old = (json.loads(row[k] or d) for k, d in (("lines", "[]"), ("plan", "{}"), ("old", "{}")))
     except (TypeError, ValueError):
         return out
+    if with_done and out["mode"] == PLAN_ON and out["done"] is None:
+        return out                                       # (never half a row: its ``done`` does not parse)
     if _plan_shape(lines, plan, old, out["state"]):
         out.update(readable=True, lines=lines, plan=plan, old=old)
     return out
 
 
 def plan_bucket(p: dict) -> str:
-    """The summary's word of a plan: 没出成 (failed / dropped), else its verdict (一样 / 不一样), else 还没比."""
+    """The summary's word of a plan: 没出成 (failed / dropped), else 大脑办的 (a row of mode ``on``: never compared),
+    else its verdict (一样 / 不一样), else 还没比."""
     if p["state"] in PLAN_FAILED:
         return "没出成"
+    if p.get("mode") == PLAN_ON:
+        return PLAN_ON_WORD
     return PLAN_VERDICTS.get(p["verdict"], "还没比")
+
+
+def _number(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def plan_done_words(done) -> str:
+    """What a plan of mode ``on`` started and how each start ended (contract v2 ``done``), in plain words: the sample
+    task's number, 「建链接：开始了 / <为什么没开始>」, 「去找她的平台号了」, 「问了你一句」, the waiting draft's number; a
+    fallback: 「没答上来，按老办法办的（超时 / 出错 / worker 不在）」.  Nothing recorded yet: 还没记下."""
+    if not isinstance(done, dict) or not done:
+        return PLAN_DONE_NONE
+    draft = _number(done.get("draft"))
+    tail = [f"草稿 #{draft}"] if draft is not None else []
+    fallback = done.get("fallback")
+    if isinstance(fallback, str) and fallback.strip():
+        said = PLAN_FALLBACKS.get(fallback.strip())
+        return "，".join(["没答上来，按老办法办的" + (f"（{said}）" if said else "")] + tail)
+    parts = []
+    task = _number(done.get("task"))
+    if task is not None:
+        parts.append(f"开了寄样任务 T{task}")
+    link = done.get("link")
+    if link == "started":
+        parts.append("建链接：开始了")
+    elif isinstance(link, str) and link.strip():
+        parts.append(f"建链接：{material(link, PLAN_LINK_CHARS)}")
+    if done.get("find") is True:
+        parts.append("去找她的平台号了")
+    if done.get("asked") is True:
+        parts.append("问了你一句")
+    return "，".join(parts + tail) or "什么都没开"
 
 
 def plan_action_words(action: dict) -> str:
@@ -2437,6 +2502,9 @@ def plan_block(p: dict) -> list:
             out.append(f"  要问你：{ask}")
         sure = {"high": "高", "low": "低"}.get(plan.get("sure"), "没说")
         out.append(f"  把握：{sure}")
+    if p.get("mode") == PLAN_ON:                         # (正式版: what was started, no comparison)
+        out.append(f"  办了：{plan_done_words(p.get('done'))}")
+        return out
     out.append(f"  现在的流程：{plan_old_words(p['old'])}")
     if p["state"] not in PLAN_FAILED:
         out.append(f"  对比：{plan_bucket(p)}")
@@ -2444,9 +2512,12 @@ def plan_block(p: dict) -> list:
 
 
 def plan_json(p: dict) -> dict:
-    return {"id": p["id"], "at": p["at"], "time": when(p["at"]), "who": p["shown"][1:-1] if p["shown"].startswith("「")
-            else p["shown"], "where": p["where"], "state": p["state"], "verdict": p["verdict"], "said": plan_bucket(p),
-            "readable": p["readable"], "lines": p["lines"], "plan": p["plan"], "problem": p["problem"], "old": p["old"]}
+    out = {"id": p["id"], "at": p["at"], "time": when(p["at"]), "who": p["shown"][1:-1] if p["shown"].startswith("「")
+           else p["shown"], "where": p["where"], "state": p["state"], "verdict": p["verdict"], "said": plan_bucket(p),
+           "readable": p["readable"], "lines": p["lines"], "plan": p["plan"], "problem": p["problem"], "old": p["old"]}
+    if p.get("with_done"):                               # (a bot with PRM_PLAN=on: its mode and what it started)
+        out.update(mode=p["mode"], done=p["done"])
+    return out
 
 
 def show_plan_rules() -> int:
@@ -2499,9 +2570,11 @@ def cmd_plans(env: dict, args) -> int:
         if not plans_table(db):
             say(PLANS_NONE)
             return 0
+        has_done = plans_have_done(db)                     # (contract v2: PRM_PLAN=on's record)
+        extra = ", p.mode, p.done" if has_done else ""
         rows = db.execute(
-            f"SELECT p.id, p.party_id, p.chat_id, p.state, p.created_at, p.lines, p.plan, p.problem, p.old, p.verdict, "
-            f"pa.name AS name FROM {PLANS_TABLE} p LEFT JOIN parties pa ON pa.id = p.party_id "
+            f"SELECT p.id, p.party_id, p.chat_id, p.state, p.created_at, p.lines, p.plan, p.problem, p.old, p.verdict"
+            f"{extra}, pa.name AS name FROM {PLANS_TABLE} p LEFT JOIN parties pa ON pa.id = p.party_id "
             "WHERE p.created_at >= ? ORDER BY p.created_at DESC, p.id DESC", (since,)).fetchall()
     except sqlite3.Error as e:
         raise Refused(f"机器人的数据库读不了（{type(e).__name__}）") from None
@@ -2511,13 +2584,17 @@ def cmd_plans(env: dict, args) -> int:
     plans = [plan_of(r, names) for r in rows]
     if want:
         plans = [p for p in plans if want.casefold() in p["name"].casefold()]
-    counts = {w: sum(1 for p in plans if plan_bucket(p) == w) for w in ("一样", "不一样", "还没比", "没出成")}
+    done = sum(1 for p in plans if plan_bucket(p) == PLAN_ON_WORD)
+    words = ((PLAN_ON_WORD,) if done else ()) + ("一样", "不一样", "还没比", "没出成")   # (no 大脑办的: as before)
+    counts = {w: sum(1 for p in plans if plan_bucket(p) == w) for w in words}
     picked = [p for p in plans if plan_bucket(p) == "不一样"] if args.differs else plans
     shown = picked[:args.limit]
     if args.json:
-        show_json({"since": since, "days": args.days, "name": want, "count": len(plans),
-                   "summary": {"same": counts["一样"], "differs": counts["不一样"], "not_compared": counts["还没比"],
-                               "failed": counts["没出成"]},
+        summary = {"same": counts["一样"], "differs": counts["不一样"], "not_compared": counts["还没比"],
+                   "failed": counts["没出成"]}
+        if has_done:
+            summary["on"] = done
+        show_json({"since": since, "days": args.days, "name": want, "count": len(plans), "summary": summary,
                    "plans": [plan_json(p) for p in shown]})
         return 0
     span = "今天" if args.days == 1 else f"最近 {args.days} 天（{time.strftime('%m-%d', time.localtime(since))} 起）"
@@ -3492,7 +3569,8 @@ def parser() -> argparse.ArgumentParser:
     ch.add_argument("--last", type=int, default=CHAT_LAST_DEFAULT, help=f"读几条（1–{CHAT_LAST_MAX}）")
     ch.add_argument("--before", type=float, default=None, help="只读这个时间戳以前的（翻更早的）")
     ch.add_argument("--no-images", action="store_true", help="不存图片")
-    pl = add("plans", "「大脑」试运行记下的计划（机器人的数据库，只读）：会怎么回、会做什么、和现在的流程一不一样")
+    pl = add("plans", "「大脑」记下的计划（机器人的数据库，只读）：会怎么回、会做什么；试运行的和现在的流程一不一样，"
+                       "正式开着的机器人照它办了什么")
     pl.add_argument("--days", type=int, default=1, help=f"看几天（1 是今天，从半夜 0 点起；最多 {PLANS_DAYS_MAX}）")
     pl.add_argument("--name", default="", help="只看名字里有这几个字的达人")
     pl.add_argument("--differs", action="store_true", help="只看和现在的流程不一样的")

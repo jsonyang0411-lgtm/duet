@@ -407,6 +407,9 @@ task_stage = _load_task_stage()
 # plan_rules.md beside it, read at each job).  The request goes through task_stage.ask (``do_plan_job``).
 PLAN_STAGE_FILE = Path(__file__).resolve().parent / "plan_stage.py"
 PLAN_RULES_FILE = PLAN_STAGE_FILE.parent / "plan_rules.md"     # (plan_stage.RULES_FILE; a test keeps them)
+# 「大脑」正式版 (the bot's PRM_PLAN ``on``, 2026-12-02): a draft job's ``meta.plan`` (``{"v": 2, …}``) is the plan the
+# draft follows (``plan_line``, ``do_prm_job``); plan_stage.DRAFT_PLAN_KEY, here too for a worker without that module
+PLAN_DRAFT_KEY = "plan"
 
 
 def _load_plan_stage():
@@ -3660,6 +3663,30 @@ def card_line(meta: dict) -> str:
     return CARD_HEAD + "；".join(said) + "。" + (CARD_CONFLICT if conflict else CARD_USE)
 
 
+# 「大脑」正式版 (the bot's PRM_PLAN ``on``, contract v2, 2026-12-02): the draft job of a burst the plan answered carries
+# the plan (``meta.plan``, ``{"v": 2, …}``; plan_stage.DRAFT_PLAN_KEY, a test keeps them in step).  ONE block of it
+# before her words, after every line of what the bot knows of her and the Mac's context (``plan_stage.draft_block``);
+# after the model answered the draft is held to it in code (``do_prm_job`` → ``plan_stage.enforce``).  No such key, a
+# key of another shape, a worker without plan_stage.py: the prompt and the result as before, byte for byte.
+def draft_plan_of(meta: dict) -> tuple:
+    """``(plan, "")`` of a draft job's ``meta.plan`` (``plan_stage.draft_plan``), ``(None, "")`` without the key (or a
+    百应 draft: no plan is ever one's), ``(None, why)`` for one of another shape or a worker without plan_stage.py."""
+    if not isinstance(meta, dict) or PLAN_DRAFT_KEY not in meta or meta.get("channel") == "buyin":
+        return None, ""
+    if plan_stage is None:
+        return None, "plan_stage.py not loaded"
+    return plan_stage.draft_plan(meta)
+
+
+def plan_line(meta: dict, cards: bool = False) -> str:
+    """The prompt's block of the plan (``plan_stage.draft_block``; ``cards``: the job offers 直播手卡, its 【直播手卡】
+    rule; 「做事」 prepares a sample order when the job carries ``meta.task_note``); "" without a usable plan."""
+    plan, _ = draft_plan_of(meta)
+    if plan is None:
+        return ""
+    return plan_stage.draft_block(plan, tasks_on=meta.get(TASK_NOTE_KEY) is True, cards=cards)
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
                record_note: str = "") -> str:
@@ -3688,7 +3715,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     out), before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
-    before ``picture_note`` ("" for none: the prompt as before)."""
+    before ``picture_note`` ("" for none: the prompt as before).  The plan the bot's 「大脑」 decided for this burst (its
+    PRM_PLAN on: ``meta.plan``, ``plan_line``) is ONE block after ``mac_context``, right before her message (no such key,
+    or one of another shape: the prompt as before)."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -3803,6 +3832,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
         lines.append(card)
     if mac_context:
         lines.append(mac_context)
+    planned = plan_line(meta, cards=bool(card_rule))     # (the bot's PRM_PLAN on: what this burst is to get)
+    if planned:
+        lines.append(planned)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):
         lines.append(creator_block(text))
     lines.append("先读案卷和 kb/ 里相关的内容，更新案卷，然后给出结构化结果。")
@@ -4113,6 +4145,17 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     if isinstance(meta.get("site_order"), dict):     # her choice on the site as a sample order's draft, no model
         return do_site_order_job(settings, job, client, workspace, meta, party_id)
     buyin = meta.get("channel") == "buyin"
+    # 「大脑」正式版 (the bot's PRM_PLAN on): the plan this draft follows; one of another shape is none (one log line,
+    # ids only: the prompt and the result as without it)
+    plan, odd = draft_plan_of(meta)
+    plan_id = (meta.get(PLAN_DRAFT_KEY) or {}).get("plan_id") if isinstance(meta.get(PLAN_DRAFT_KEY), dict) else None
+    plan_id = plan_id if isinstance(plan_id, int) and not isinstance(plan_id, bool) else "?"
+    if odd:
+        log.warning("#%s the draft's plan (plan %s) is not used: %s", job["id"], plan_id, odd)
+    elif plan is not None:
+        log.info("#%s the draft follows plan %s: %s, sure %s%s", job["id"], plan_id,
+                 ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
+                 ", asks the admin" if plan["ask_admin"] else "")
     cards_cfg, cards_why = handcards_settings() if not buyin else (None, "百应私信不能附图")
     if isinstance(meta.get("handcards"), dict) and cards_cfg is None:
         # 「做手卡」 on a Mac that cannot make cards: said at once (the bot's notice says how to go on), no model run
@@ -4240,6 +4283,15 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             # (one that names no product is none: a plain reply goes its usual way)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
+        if plan is not None:
+            # 「大脑」正式版: held to the plan before anything is sent back, made or previewed: what it does not allow
+            # is taken out, what it requires and the draft lacks is flagged (never made up); one reason line
+            request, said, done = plan_stage.enforce(draft, request, plan, tasks_on=meta.get(TASK_NOTE_KEY) is True)
+            if said:
+                draft["needs_attention"] = True
+                draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)
+            if done:
+                log.info("#%s held to plan %s: %s", job["id"], plan_id, "; ".join(done))
         named = [str(rel).strip() for rel in draft.get("attachments_to_send") or [] if str(rel).strip()]
         sent, missing = [], []
         # A 百应 private message carries no files (an operator copies its words into 百应): nothing goes back,
@@ -5347,6 +5399,25 @@ def plan_check_line(settings: dict) -> str:
     return (head + f"available: {asker['label']} {asker['model']} (from {asker['source']}) at "
             f"https://{asker['host']}/chat/completions (key file found); rules {PLAN_RULES_FILE} ({len(rules)} chars); "
             "proposes a reply and actions, executes nothing")
+
+
+def plan_model_warning(settings: dict, kinds: tuple = ALL_KINDS) -> str:
+    """``--check``'s WARNING (contract v2 point 8; "" when none): this worker announces the plan op (``worker_ops``)
+    and its deciding step runs on the provider's small model, or on the default one, because no ``plan.model`` is
+    set.  ``on`` is meant for the strongest model the account has (``plan_stage.STRONG_MODEL``); the exit code stays."""
+    if PLAN_OP not in worker_ops(settings, kinds):
+        return ""
+    asker, _ = plan_settings(settings)
+    provider, _ = provider_settings(settings)
+    if asker is None or provider is None or asker["source"] == "plan.model":
+        return ""
+    small = {_MODEL_MARK.sub("", provider["small_model"]), _MODEL_MARK.sub("", PROVIDER_DEFAULTS["model"])}
+    if asker["model"] not in small:
+        return ""
+    strong = plan_stage.STRONG_MODEL
+    return (f"plan: the deciding step (PRM_PLAN 大脑) runs on {asker['model']}, the small / default model, and no "
+            f"plan.model is set; PRM_PLAN=on is meant for the strongest model the account has: put "
+            f"\"plan\": {{\"model\": \"{strong}\"}} in config.json")
 
 
 def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
@@ -6851,6 +6922,9 @@ def main(argv: list[str] | None = None) -> int:
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
         print(plan_check_line(settings))
+        small = plan_model_warning(settings, kinds)      # (PRM_PLAN on wants the strongest model: one line, exit as is)
+        if small:
+            print(f"  WARNING: {small}")
         try:
             healthy = client.health()
             offered = client.bot_kinds()

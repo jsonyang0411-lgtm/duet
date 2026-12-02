@@ -1386,6 +1386,142 @@ def test_plans_say_what_a_draft_sends_besides_words(tool):
     assert tool.plan_old_words(old) == "开了寄样任务 T8，草稿 #9 带手卡，问了她的平台号"
 
 
+# ── plans of PRM_PLAN=on (the plan contract v2, 2026-12-02): what the plan started, never compared ─────────────────
+
+def with_done(pc):
+    """The bot's ``plans`` as a bot with PRM_PLAN=on keeps it: the v2 column ``done`` (JSON) added."""
+    db = sqlite3.connect(str(pc.db))
+    try:
+        db.executescript(PLANS_DDL)
+        db.execute("ALTER TABLE plans ADD COLUMN done TEXT NOT NULL DEFAULT '{}'")
+        db.commit()
+    finally:
+        db.close()
+
+
+def add_on(pc, *, at, done, state="planned", plan=None, problem="", raw_done=None, party=None) -> int:
+    """One row of mode ``on`` (no ``old``, no ``verdict``; ``done`` what the plan started)."""
+    plan = (SAMPLE_PLAN if state == "planned" else {}) if plan is None else plan
+    db = sqlite3.connect(str(pc.db))
+    try:
+        cur = db.execute("INSERT INTO plans (party_id, deal_id, chat_id, mode, state, created_at, planned_at, job_id, lines,"
+                         " plan, problem, done) VALUES (?, ?, 'wxid_test_her', 'on', ?, ?, ?, '', ?, ?, ?, ?)",
+                         (pc.party["id"] if party is None else party, pc.deal["id"], state, at,
+                          None if state == "asked" else at + 20,
+                          json.dumps([{"at": 1764547200, "who": "她", "text": "老师，这三顶我都想试试"}], ensure_ascii=False),
+                          json.dumps(plan, ensure_ascii=False), problem,
+                          raw_done if raw_done is not None else json.dumps(done, ensure_ascii=False)))
+        db.commit()
+        return cur.lastrowid
+    finally:
+        db.close()
+
+
+LINK_PLAN = {"read": "她要黑色贝雷帽的专属链接", "reply": "好的老师，链接这边在安排",
+             "actions": [{"tool": "exclusive_link", "args": {"what": "黑色贝雷帽", "prefix": ""}, "why": "她要链接"},
+                         {"tool": "find_account", "args": {"platform": "dy"}, "why": "还不知道她的抖音号"}],
+             "ask_admin": "她要的前缀是什么", "sure": "high"}
+REFUSED = "她的抖音 UID 机器人这里没有：先在起草备注里写上 UID，或者回「是这个号」"
+
+
+def test_plans_of_mode_on_say_what_was_started_and_are_never_compared(tool, pc, capsys):
+    """A bot with PRM_PLAN=on: its rows show 「办了：…」 from ``done`` (the task's number, 建链接 started or why not, the
+    account looked for, the admin asked, the draft's number; a fallback: 没答上来，按老办法办的（超时 / 出错 / worker
+    不在）), never 「现在的流程」 / 「对比」; the summary counts them as 大脑办的 first; --differs skips them; --json carries
+    ``mode`` and ``done``; the shadow rows next to them word for word as before; the database byte for byte."""
+    day = a_day(pc)
+    m = day["m"]
+    before = run(tool, capsys, "plans")[1]
+    with_done(pc)
+    assert plan_blocks(run(tool, capsys, "plans")[1]) == plan_blocks(before)          # (the marker ids aside: as before)
+    on = {"task": add_on(pc, at=m + 400, done={"task": 12, "link": None, "find": False, "asked": False, "draft": 41,
+                                              "fallback": ""}),
+          "link": add_on(pc, at=m + 410, plan=LINK_PLAN, done={"task": None, "link": "started", "find": True,
+                                                               "asked": True, "draft": 42, "fallback": ""}),
+          "refused": add_on(pc, at=m + 420, plan=LINK_PLAN, done={"task": None, "link": REFUSED, "find": False,
+                                                                  "asked": False, "draft": None, "fallback": ""}),
+          "fallback": add_on(pc, at=m + 430, state="failed", problem="大脑这次没答上来",
+                             done={"task": None, "link": None, "find": False, "asked": False, "draft": 43,
+                                   "fallback": "timeout"}),
+          "asked": add_on(pc, at=m + 440, state="asked", done={})}
+    hash_before = hashlib.sha256(pc.db.read_bytes()).hexdigest()
+    code, out = run(tool, capsys, "plans")
+    assert code == 0, out
+    head, blocks = plan_blocks(out)
+    assert head == ["今天大脑的计划 10 个：大脑办的 4，一样 1，不一样 2，还没比 1，没出成 2。", "新的在前："]
+    by_id = {b[0].split()[0]: b for b in blocks}
+    assert by_id[f"#{on['task']}"] == [f"#{on['task']} {hm(m + 400)} 「测试达人」 私聊", "  她：老师，这三顶我都想试试",
+                                       "  大脑：她要寄她点的这三顶", "  会回：好的老师，我这边给您安排",
+                                       "  会做：寄样单（她点的三顶，图1-3，顺丰）", "  把握：高", "  办了：开了寄样任务 T12，草稿 #41"]
+    assert by_id[f"#{on['link']}"][3:] == ["  会回：好的老师，链接这边在安排", "  会做：专属链接（黑色贝雷帽）；找她的平台号（抖音）",
+                                           "  要问你：她要的前缀是什么", "  把握：高",
+                                           "  办了：建链接：开始了，去找她的平台号了，问了你一句，草稿 #42"]
+    assert by_id[f"#{on['refused']}"][-1] == f"  办了：建链接：{REFUSED}"
+    assert by_id[f"#{on['fallback']}"][1:] == ["  她：老师，这三顶我都想试试", "  没出成：大脑这次没答上来",
+                                               "  办了：没答上来，按老办法办的（超时），草稿 #43"]
+    assert by_id[f"#{on['asked']}"][1:] == ["  她：老师，这三顶我都想试试", "  大脑还没回", "  办了：还没记下"]
+    for key in on:
+        assert not [r for r in by_id[f"#{on[key]}"] if r.startswith(("  现在的流程", "  对比"))], key
+    assert by_id[f"#{day['same']}"][-2:] == ["  现在的流程：开了寄样任务 T7", "  对比：一样"]     # (shadow rows as before)
+    # --differs: only the shadow rows that differ
+    head, blocks = plan_blocks(run(tool, capsys, "plans", "--differs")[1])
+    assert head[1] == "只列不一样的 2 个，新的在前：" and [b[0].split()[0] for b in blocks] == [f"#{day['link']}",
+                                                                                     f"#{day['differs']}"]
+    data = json.loads(run(tool, capsys, "plans", "--json")[1])
+    assert data["summary"] == {"same": 1, "differs": 2, "not_compared": 1, "failed": 2, "on": 4}
+    rows = {p["id"]: p for p in data["plans"]}
+    assert rows[on["link"]]["mode"] == "on" and rows[on["link"]]["said"] == "大脑办的"
+    assert rows[on["link"]]["done"] == {"task": None, "link": "started", "find": True, "asked": True, "draft": 42,
+                                        "fallback": ""}
+    assert rows[day["same"]]["mode"] == "shadow" and rows[day["same"]]["done"] == {}
+    assert "wxid_test_her" not in out and hashlib.sha256(pc.db.read_bytes()).hexdigest() == hash_before
+
+
+def test_what_a_plan_started_in_words(tool):
+    words = tool.plan_done_words
+    assert [words(d) for d in (None, {}, [], "x")] == ["还没记下"] * 4
+    assert words({"task": None, "link": None, "find": False, "asked": False, "draft": None, "fallback": ""}) == "什么都没开"
+    assert words({"task": 3}) == "开了寄样任务 T3" and words({"task": True, "draft": "7"}) == "什么都没开"
+    assert words({"link": "started"}) == "建链接：开始了" and words({"link": "  "}) == "什么都没开"
+    assert words({"link": "长" * 100}) == "建链接：" + "长" * 79 + "…"
+    assert words({"link": "两\n行"}) == "建链接：两 行"
+    assert words({"find": True, "asked": True}) == "去找她的平台号了，问了你一句"
+    assert words({"find": "yes", "asked": 1}) == "什么都没开"                          # (only true counts)
+    for fallback, said in (("timeout", "超时"), ("failed", "出错"), ("no_worker", "worker 不在")):
+        assert words({"fallback": fallback, "task": 9}) == f"没答上来，按老办法办的（{said}）"   # (nothing else then)
+    assert words({"fallback": "later", "draft": 5}) == "没答上来，按老办法办的，草稿 #5"      # (an unknown one: not guessed)
+    assert tool._done_of(None) == {} and tool._done_of("") == {} and tool._done_of("null") == {}
+    assert tool._done_of("[]") is None and tool._done_of("{不是") is None
+
+
+def test_plans_of_mode_on_whose_done_does_not_parse_are_said_never_half_shown(tool, pc, capsys):
+    m = midnight()
+    with_done(pc)
+    bad = [add_on(pc, at=m + 10, done=None, raw_done="{不是 JSON"), add_on(pc, at=m + 20, done=None, raw_done="[1]")]
+    good = add_on(pc, at=m + 30, done=None, raw_done="null")
+    shadow = add_plan(pc, at=m + 40, verdict="same", old=old_of(task="sample_order", task_id=7))
+    db = sqlite3.connect(str(pc.db))
+    db.execute("UPDATE plans SET done = '{不是' WHERE id = ?", (shadow,))       # (a shadow row's done: never read)
+    db.commit()
+    db.close()
+    code, out = run(tool, capsys, "plans")
+    assert code == 0 and "Traceback" not in out
+    head, blocks = plan_blocks(out)
+    assert head[0] == "今天大脑的计划 4 个：大脑办的 3，一样 1，不一样 0，还没比 0，没出成 0。"
+    by_id = {b[0].split()[0]: b[1:] for b in blocks}
+    assert by_id[f"#{bad[0]}"] == by_id[f"#{bad[1]}"] == ["  （这一条读不出）"]
+    assert by_id[f"#{good}"][-1] == "  办了：还没记下" and by_id[f"#{shadow}"][-1] == "  对比：一样"
+
+
+def test_plans_of_an_older_database_without_done_are_as_before(tool, pc, capsys):
+    """No ``done`` column (a bot from before PRM_PLAN=on): no 大脑办的, no ``mode`` / ``done`` / ``on`` in --json."""
+    a_day(pc)
+    data = json.loads(run(tool, capsys, "plans", "--json")[1])
+    assert data["summary"] == {"same": 1, "differs": 2, "not_compared": 1, "failed": 1}
+    assert all("mode" not in p and "done" not in p for p in data["plans"])
+    assert "大脑办的" not in run(tool, capsys, "plans")[1]
+
+
 def test_plans_rows_that_do_not_parse_are_said_never_a_traceback(tool, pc, capsys):
     """A row whose JSON columns do not parse, or are not the contract's shape (lines not a list, actions not a list, a
     planned row with no plan, old not an object): 「（这一条读不出）」 under its head line, counted, never half a plan
