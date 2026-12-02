@@ -145,10 +145,11 @@ def restarted(b, **changes):
 def test_the_contracts_names_are_pinned():
     assert pl.PLAN_OP == "plan" and pl.PLAN_V == 1
     assert pl.PLAN_TOOLS == ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
-    assert pl.ON_REFUSED == "PRM_PLAN 这一版只有 off 和 shadow（试运行）"
+    assert pl.MODES == ("off", "shadow", "on") and not hasattr(pl, "ON_REFUSED")    # (2026-12-02: 「on」 built)
+    assert (pl.PLAN_WAIT_SEC, pl.DRAFT_V) == (40, 2)
 
 
-def test_the_switch_reads_off_and_shadow_and_refuses_on():
+def test_the_switch_reads_off_shadow_and_on():
     import os
     from unittest.mock import patch
     from src.config import BotConfig, _validate_config, load_config
@@ -158,14 +159,20 @@ def test_the_switch_reads_off_and_shadow_and_refuses_on():
         with patch.dict(os.environ, env, clear=True):
             assert load_config().prm_plan == want, env
     _validate_config({"prm_plan": "shadow"})
+    _validate_config({"prm_plan": "on"})                                    # (2026-12-02: 「on」 built)
+    with patch.dict(os.environ, {"PRM_PLAN": "on"}, clear=True):
+        assert load_config().prm_plan == "on"
     with pytest.raises(RuntimeError) as ctx:
-        _validate_config({"prm_plan": "on"})
-    assert "PRM_PLAN 这一版只有 off 和 shadow（试运行）" in str(ctx.value)
+        _validate_config({"prm_plan": "maybe"})
+    assert "PRM_PLAN must be off, shadow or on, got maybe" in str(ctx.value)
     on = dict(prm_plan="shadow")
     assert pl.mode_of(types.SimpleNamespace(**on)) == "shadow"
     assert pl.mode_of(types.SimpleNamespace(**{**on, "wechat_backend": "edge"})) == "off"
     assert pl.mode_of(types.SimpleNamespace(**{**on, "prm_copilot": "off"})) == "off"
-    assert pl.mode_of(types.SimpleNamespace(prm_plan="on")) == "off"
+    assert pl.mode_of(types.SimpleNamespace(prm_plan="on")) == "on"
+    assert pl.mode_of(types.SimpleNamespace(prm_plan="on", wechat_backend="edge")) == "off"
+    assert pl.mode_of(types.SimpleNamespace(prm_plan="on", prm_copilot="off")) == "off"
+    assert pl.mode_of(types.SimpleNamespace(prm_plan="maybe")) == "off"
     assert pl.mode_of(types.SimpleNamespace()) == "off"
 
 

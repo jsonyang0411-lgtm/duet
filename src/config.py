@@ -759,8 +759,12 @@ class BotConfig:
     # 退样单, what went to her, masked), to ONE deciding step on the worker (``plan``) that says what it would reply and do;
     # the plan is only recorded (table ``plans``), compared ten minutes later with what the existing flows did, and where
     # the two disagree one line goes to the admin's own chat (「（试运行）大脑看 …」, at most one a creator per 30 minutes
-    # and six an hour).  Nothing is ever started, sent to her or changed in the existing flows.  "on" is not built (the
-    # config refuses it).  "off" (the default): nothing of it.  Windows copilot only, never on the Mac's edge side.
+    # and six an hour).  Nothing is ever started, sent to her or changed in the existing flows.  "on" (大脑正式版,
+    # 2026-12-02; the owner: 「别再搞这些试运行了」): the plan comes FIRST and binds what follows: the draft job of the same
+    # lines waits for it (at most PLAN_WAIT_SEC) and carries it (``meta.plan``), the bot starts what lives outside the
+    # draft through the existing pipelines (「做事」's sample task, 「建链接」, the account finder, a question to the
+    # admin), every write still behind the existing preview and 「执行」; no answer: the old flows, as with "off".
+    # "off" (the default): nothing of it.  Windows copilot only, never on the Mac's edge side.
     prm_plan: str = "off"
     # 群还没有群名 (PrmService._waits_for_name, 2026-11-21; real use 2026-11-20: the boss made a group with no name, the bot
     # reaches a chat only by its name in WeChat's search, every approved draft for it failed): an approved draft for a
@@ -1172,10 +1176,9 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_TASKS must be off, shadow or on, got {kwargs.get('prm_tasks')}")
     if kwargs.get("prm_task_words", "off") not in ("off", "on"):
         errors.append(f"PRM_TASK_WORDS must be off or on, got {kwargs.get('prm_task_words')}")
-    if kwargs.get("prm_plan", "off") not in ("off", "shadow"):
-        # (2026-12-01: 「on」 is not built; the trial's sentence, word for word, src/prm/plan.py ON_REFUSED)
-        errors.append("PRM_PLAN 这一版只有 off 和 shadow（试运行）" + (
-            "" if kwargs.get("prm_plan") == "on" else f"，got {kwargs.get('prm_plan')}"))
+    if kwargs.get("prm_plan", "off") not in ("off", "shadow", "on"):
+        # (2026-12-02: 「on」 built, 大脑正式版: src/prm/plan.py)
+        errors.append(f"PRM_PLAN must be off, shadow or on, got {kwargs.get('prm_plan')}")
     if not (0 <= int(kwargs.get("prm_group_settle_sec", 0)) <= 300):
         errors.append(f"PRM_GROUP_SETTLE_SEC must be between 0 (off) and 300 seconds, got "
                       f"{kwargs.get('prm_group_settle_sec')}")

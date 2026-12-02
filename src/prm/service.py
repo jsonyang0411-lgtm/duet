@@ -1243,7 +1243,7 @@ BOSS_ASK_ACK_GAP_SEC = 600
 BOSS_ASK_ACK_LATE_SEC = 120
 # ... the hold reasons a draft's card shows by day too (``meta.hold``; the others are said as before)
 SHOWN_HOLDS = (AUTO_UNCONFIRMED_HELD, HER_SIDE_HELD, PICK_UNCONFIRMED_HELD, GROUPS_REVIEW_HELD, ALL_HOOK_HELD,
-               BOSS_ASK_HELD, takeover_tell.END_HELD)
+               BOSS_ASK_HELD, takeover_tell.END_HELD, plan_stage.LOW_HELD)
 GROUP_CONFIRM = "group_confirm"            # the deal action of the console's 「是她的群」 ({chat})
 # ... and in the lines it sends the admin's chat (``_auto_link_notice``), a group nobody named
 NO_GROUP_NAME = "一个没有群名的群"
@@ -3997,6 +3997,8 @@ class PrmService:
         chat = str(chat_id or "")
         if isinstance(meta, dict) and meta.get(takeover_tell.END) is True:
             return takeover_tell.END_HELD              # (人工接管到期补起草的: a person decides, whatever the chat)
+        if isinstance(meta, dict) and plan_stage.low(meta):
+            return plan_stage.LOW_HELD                 # (PRM_PLAN=on: the plan of her burst is not sure, whatever the chat)
         if self._groups_review and chat.endswith("@chatroom") and not self._auto_lifts(auto_on):
             return GROUPS_REVIEW_HELD
         if not chat.endswith("@chatroom"):
@@ -5268,9 +5270,11 @@ class PrmService:
         if recorded:
             if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
                 self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
-            if self.plan.on and not late:              # (PRM_PLAN: a person has the deal: the plan is only recorded)
+            if self.plan.hears(late, at_link):         # (PRM_PLAN: a person has the deal: the plan is only recorded)
                 self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)
             return
+        # (PRM_PLAN=on: her burst's plan comes first: 认事 waits for it, her draft job is held for it; plan.binds)
+        planned = self.plan.binds(late, at_link)
         files: tuple = ()
         words: dict = {}
         note = ""
@@ -5299,15 +5303,18 @@ class PrmService:
         self._premise_lazy(party, now)                 # (PRM_BOSS_PREMISE: the accounts a boss's records name, outside
         if self.tasks.on:                              # (PRM_TASKS: the line as the draft gets it, her pictures too)
             mine, lost = self._task_files(kind, files)
-            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
+            self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost,
+                             **({"planned": True} if planned else {}))
+        took = None
         with self._handle_lock:                        # the lock: his chat may be read, its pictures too)
             if not self._recorded_for_a_person(party, line, at, now, chat_id=chat_id, side=side, boss=boss,
                                                late=late):   # (a person may have it now)
-                self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link, side=side,
-                             ids=recent_chat.message_ids(msg), boss_ask=boss, boss_record=boss_record,
-                             boss_ack=boss_ack, record=pictures, words=words)
-        if self.plan.on and not late:                  # (PRM_PLAN: her line as the draft got it, after it: no new
-            self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)   # placeholder of the trial's)
+                took = self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link,
+                                    side=side, ids=recent_chat.message_ids(msg), boss_ask=boss,
+                                    boss_record=boss_record, boss_ack=boss_ack, record=pictures, words=words)
+        if self.plan.hears(late, at_link):             # (PRM_PLAN: her line as the draft got it, after it: no new
+            self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
+                            **({"job": took} if planned else {}))
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 
@@ -5403,9 +5410,9 @@ class PrmService:
                 at_link: bool = False, side: bool = False, unheard: tuple = (), ids: tuple = (),
                 boss_ask: bool = False, boss_record: bool = False, boss_ack: bool = True,
                 record: Optional[list] = None, words: Optional[dict] = None, recorded: tuple = (),
-                held_end: bool = False) -> None:
+                held_end: bool = False) -> tuple:
         """The draft job of a creator's message (under ``_handle_lock``): the waiting drafts are
-        out of date, the deal hears of the message, the job is made or joined.  ``recorded`` (人工接管期间她说话时提醒管理员,
+        out of date, the deal hears of the message, the job is made or joined (returned: ``(how, job id)``).  ``recorded`` (人工接管期间她说话时提醒管理员,
         ``sweep_takeover_ends``; ``line`` None): the events of her lines recorded while a person had the deal, whose
         takeover ran out unanswered: their texts (masked and stamped when recorded) are the job's text, the rest of the
         backlog its ``meta.history``, a job of its own (as her next message's would have been, with her line in it;
@@ -5639,6 +5646,7 @@ class PrmService:
                     f"; {len(backlog)} recorded line(s) told (a takeover, or read too late)" if backlog else "",
                     f"; the lines of {len(carried)} draft job(s) that gave no draft go along" if carried else "",
                     f"; the lines of {len(outdated)} draft(s) not sent go along" if outdated else "")
+        return how, job_id                             # (PRM_PLAN=on: the job her line went into, held for her plan)
 
     def _outdated(self, waiting: list, now: float) -> list:
         """The Mac's reply drafts of ``waiting`` (the deal's drafts in 待审批 a moment ago) that a message of hers
@@ -6602,8 +6610,9 @@ class PrmService:
         if meta.get("op") in PLATFORM_OPS:
             return self._on_platform_job(job, meta, now)
         if (status == "done" and self.tasks.mode == "on" and not meta.get("op")
-                and isinstance(meta.get(task_stage.NOTE_KEY), bool)):
-            self.tasks.drafted(job, meta)              # (PRM_TASKS on: the answer's ``task`` is a second vote)
+                and isinstance(meta.get(task_stage.NOTE_KEY), bool) and plan_stage.bound_plan(meta) is None):
+            self.tasks.drafted(job, meta)              # (PRM_TASKS on: the answer's ``task`` is a second vote; never
+            #                                            for a draft its burst's plan bound: PRM_PLAN=on decided)
         if meta.get("op") == "purge":                       # the Mac's case file was cleaned (or not)
             if status in ("done", "failed", "lost"):
                 # (a failed one says why: the worker refused another bot database's clean-up, say)

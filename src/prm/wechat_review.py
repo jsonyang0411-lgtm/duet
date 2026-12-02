@@ -1477,6 +1477,10 @@ class WechatReview:
         if meta.get("hold") == OUTDATED_EDIT_HELD:
             # (the admin's own words for an out-of-date draft went out while this one was being written: ``send_outdated``)
             lines.append(f"（{OUTDATED_EDIT_HELD}）")
+        from .plan import LOW_HELD as PLAN_LOW_HELD    # (src/prm/plan.py imports this module's helpers at run time)
+        if meta.get("hold") == PLAN_LOW_HELD and not meta.get("boss_ask"):
+            # (PRM_PLAN=on: the plan of her burst was not sure: why it waits whatever the gates say)
+            lines.append(f"（{PLAN_LOW_HELD}）")
         if meta.get("boss_ask") and meta.get("hold") not in (ALL_HOOK_HELD, OUTDATED_EDIT_HELD):
             # (PRM_BOSS_ASKS: a draft of the boss's @ of us in the group; why it waits, when a hold says so)
             lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板转进群的聊天记录交代的事）"
