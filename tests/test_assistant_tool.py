@@ -354,12 +354,14 @@ def test_read_commands_never_write(tool, pc, capsys, monkeypatch):
 
     monkeypatch.setattr(tool, "bot_db_open", probing)
     add_plan(pc)                                           # (the 「大脑」 trial's record there: `plans` reads it)
+    add_fact(pc, pc.party["id"], "xhs_no", "xhs_never_0001")  # (her card's: `card` and the look-ups' offer read it)
     before = hashlib.sha256(pc.db.read_bytes()).hexdigest()
     ws_before = sorted(p.relative_to(pc.ws) for p in pc.ws.rglob("*"))
     name = write_spec(pc)
     for argv in (("doctor",), ("orders",), ("order", MADE), ("find-creator", "测试达人"), ("products", CODE_A),
                  ("sheet", f"图片/1.jpg={CODE_A}"), ("preview", name), ("template", "sample"), ("plans",),
-                 ("plans", "--json"), ("plans", "--rules")):
+                 ("plans", "--json"), ("plans", "--rules"), ("card", "测试达人"), ("card", "测试", "--json"),
+                 ("card", "测试达人", "--full"), ("orders", "--creator", "测试达人")):
         run(tool, capsys, *argv)
     assert executes(pc) == []
     assert not (pc.home / "platform" / "ledger").exists()
@@ -990,7 +992,8 @@ SETTINGS = KIT / ".claude" / "settings.json"
 TOOL_CMD = "python -X utf8 C:/webot-win-worker/tools/assistant/assist.py"
 READS = ("doctor", "orders --creator x", "order YP2611010000001", "find-creator 小美", "products A72",
          "sheet 图片/1.jpg=A7", "preview 寄样单/x.json", "preview-again 寄样单/x.json", "template sample", "plans",
-         "plans --differs --days 7", "plans --name 小美", "plans --rules")
+         "plans --differs --days 7", "plans --name 小美", "plans --rules", "card 小美", "card 小美 --full",
+         "card --id 3")
 WRITES = ("create 寄样单/x.json --yes-i-read-this 0123456789ab", "create-again 寄样单/x.json --yes-i-read-this 0123456789ab",
           "settle 0123abcd made YP2611010000001", "settle 0123abcd not-made")
 
@@ -1507,3 +1510,455 @@ def test_plans_run_on_the_system_python_39(pc):
     done = subprocess.run(["/usr/bin/python3", "-I", "-X", "utf8", str(TOOL), "doctor", "--offline"],
                           capture_output=True, timeout=120, env=env, cwd=str(pc.ws))
     assert "大脑试运行：最近 24 小时" in done.stdout.decode("utf-8")
+
+
+# ── card: her 「资料卡」 (PRM_ACCOUNT_CARD, the card contract v1), read only ───────────────────────────────────────────
+
+CARD_DDL = """
+CREATE TABLE IF NOT EXISTS creator_facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'heard',
+    source TEXT NOT NULL,
+    who TEXT NOT NULL DEFAULT '',
+    chat_id TEXT NOT NULL DEFAULT '',
+    said_at REAL NOT NULL,
+    noted_at REAL NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (party_id, kind, value)
+);
+"""
+XM_NO = "xm_test_8899"                       # 测试小美's 抖音号 (made up), linked and on her sample order
+XM_UID = "77000000001234"                    # its UID (made up)
+XM_XHS = "xhs_test_5566"                     # her 小红书号 (made up), the owner confirmed it
+XM_HEARD_UID = "88000000007788"              # a 抖音 UID her side wrote in her group (made up)
+XM_OLD = "xm_old_4455"                       # an 抖音号 in the boss's forwarded record (made up)
+XM_PIC = "xm_pic_3344"                       # one read off a picture in her private chat (made up)
+XM_WRONG = "xm_wrong_0000"                   # the owner said it is not hers (made up)
+XM_ORDER = "YP2611250000123"                 # the bot's verified sample order for her (made up)
+XM_GROUP = "test_xm_group_02@chatroom"       # her group (made up)
+
+
+def card_table(pc) -> None:
+    db = sqlite3.connect(str(pc.db))
+    try:
+        db.executescript(CARD_DDL)
+    finally:
+        db.close()
+
+
+def add_fact(pc, party, kind, value, *, state="heard", source="private", who="她", chat="", said=None, noted=None,
+             detail=None, raw_detail=None) -> int:
+    """One row of the contract's ``creator_facts`` (made here as the recorder makes it), through an ordinary connection
+    (the bot's side); ``raw_detail``: the column as it is (JSON that does not parse)."""
+    card_table(pc)
+    said = time.time() if said is None else said
+    db = sqlite3.connect(str(pc.db))
+    try:
+        cur = db.execute("INSERT INTO creator_facts (party_id, kind, value, state, source, who, chat_id, said_at, "
+                         "noted_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (party, kind, value, state, source, who, chat, said, said + 60 if noted is None else noted,
+                          raw_detail if raw_detail is not None else json.dumps(detail or {}, ensure_ascii=False)))
+        db.commit()
+        return cur.lastrowid
+    finally:
+        db.close()
+
+
+def xiaomei(pc, *, linked=True, order=True, name="测试小美", wxid="wxid_test_xm") -> int:
+    """测试小美 (made up): registered; her 抖音号 linked (with its UID, 聚水潭 found it and the admin confirmed) and on a
+    sample order the bot made and verified; her group known to the bot by its name."""
+    store = PrmStore(pc.db)
+    try:
+        party = store.add_party(wxid, name)["id"]
+        if linked:
+            store.add_creator_link(party, XM_NO, platform="dy", uid=XM_UID, uid_source="jst_find",
+                                   source="account_find", confirmed_by="admin", now=time.time() - 20 * 86400)
+        if order:
+            deal = store.deal_of(party)
+            action = {"action": "jst.sample_order", "shop": "dy", "creator_platform": "dy", "creator_account": XM_NO,
+                      "items": [{"item_id": DY_ITEM2, "skus": [{"sku_id": DY_SKU2, "qty": 1}]}]}
+            data = {"action": action, "preview": {"verdict": "ready"},
+                    "execution": {"outcome": "VERIFIED_SUCCESS", "created": {"sample_order_no": XM_ORDER,
+                                                                             "creator_account": XM_NO,
+                                                                             "creator_uid": XM_UID}}}
+            store.add_packet(deal_id=deal["id"], party_id=party, job_id=9, chat_id=wxid, kind="other", text="好的",
+                             attachments=[], intent="", slots={}, stage_proposal="", needs_attention=False, reason="",
+                             status="sent", tool="jst.sample_order", platform=data, decided_at=time.time() - 8 * 86400)
+        return party
+    finally:
+        store.close()
+
+
+def name_group(pc, chat, name) -> None:
+    db = sqlite3.connect(str(pc.db))
+    try:
+        db.execute("INSERT INTO boss_groups (chat, name, found_at, state, updated_at) VALUES (?, ?, ?, 'linked', ?)",
+                   (chat, name, time.time(), time.time()))
+        db.commit()
+    finally:
+        db.close()
+
+
+def a_card(pc) -> dict:
+    """测试小美's card, a mix: the owner confirmed her 小红书号; 聚水潭 checked her 抖音号 on a sample order (UID and its
+    nickname in ``detail``); her side wrote a 抖音 UID in her group; the boss's forwarded record had an older 抖音号; a
+    picture in her private chat had another; one the owner said is not hers."""
+    party = xiaomei(pc)
+    name_group(pc, XM_GROUP, "测试小美合作群")
+    now = time.time()
+    at = {"confirmed": now - 4 * 86400, "checked": now - 7 * 86400, "group": now - 12 * 86400,
+          "boss": now - 15 * 86400, "picture": now - 3 * 86400, "wrong": now - 2 * 86400}
+    add_fact(pc, party, "xhs_no", XM_XHS, state="confirmed", source="admin", who="", said=at["confirmed"])
+    add_fact(pc, party, "dy_no", XM_NO, state="checked", source="jst", who="", said=at["checked"],
+             detail={"uid": XM_UID, "nickname": "测试小美", "order_tail": XM_ORDER[-4:], "checked_at": now - 86400,
+                     "found": 1})
+    add_fact(pc, party, "dy_uid", XM_HEARD_UID, source="group", who="她那边", chat=XM_GROUP, said=at["group"])
+    add_fact(pc, party, "dy_no", XM_OLD, source="boss_dm", who="老板", chat="wxid_test_boss", said=at["boss"],
+             detail={"record": True})
+    add_fact(pc, party, "dy_no", XM_PIC, source="picture", who="她", chat="wxid_test_xm", said=at["picture"],
+             detail={"picture": True, "found": 0})
+    add_fact(pc, party, "dy_no", XM_WRONG, state="rejected", source="private", who="她", chat="wxid_test_xm",
+             said=at["wrong"])
+    return {"party": party, **at}
+
+
+def test_card_shows_what_the_bot_trusts_then_the_card_best_first(tool, pc, capsys):
+    """card <part of her name>: first what the bot trusts beside the table (her creator_links, her verified sample
+    order: one line an account), then her facts best first (confirmed, checked, heard; the newest said first inside a
+    level): the kind in Chinese, the number by its last 4, the state in plain words, a checked 号's UID and 聚水潭's
+    nickname, where (群「…」 by the bot's name of the group, 老板私聊转来的记录, a picture, 聚水潭的寄样单 …尾号), when,
+    who; the rejected one only counted.  No wxid, no chat id, no whole number; the bot's database byte for byte."""
+    card = a_card(pc)
+    before = hashlib.sha256(pc.db.read_bytes()).hexdigest()
+    code, out = run(tool, capsys, "card", "小美")
+    assert code == 0, out
+    assert out.splitlines() == [
+        "「测试小美」的资料卡（机器人记下的平台号，只读）：",
+        "机器人认定的（她的寄样单、合作单上关联的；可以直接用）：",
+        f"  · 抖音号 …8899（UID …1234）：寄样单 {XM_ORDER} 上的（机器人建的，核验过）；合作单上关联的（机器人在聚水潭找到、你确认过的）",
+        "资料卡上记下的（好的在前，同一种里新的在前）：",
+        f"  · 小红书号 …5566：你确认过 · 你在微信里告诉机器人的 · {hm(card['confirmed'])}",
+        f"  · 抖音号 …8899：聚水潭查到（UID …1234，聚水潭里叫「测试小美」） · 聚水潭的寄样单 …0123 · {hm(card['checked'])}",
+        f"  · 抖音号 …3344：聊天里说过、还没核（聚水潭按这个号没查到） · 私聊里的图上认出来的（可能有错字） · {hm(card['picture'])} · 她说的",
+        f"  · 抖音 UID …7788：聊天里说过、还没核 · 群「测试小美合作群」 · {hm(card['group'])} · 她那边的人说的",
+        f"  · 抖音号 …4455：聊天里说过、还没核 · 老板私聊转来的记录 · {hm(card['boss'])} · 老板说的",
+        "另有 1 个你说过不对的。",
+        tool.CARD_FULL_HINT]
+    for secret in (XM_NO, XM_UID, XM_XHS, XM_HEARD_UID, XM_OLD, XM_PIC, XM_WRONG, "wrong", XM_GROUP, "wxid_test"):
+        assert secret not in out, secret
+    assert hashlib.sha256(pc.db.read_bytes()).hexdigest() == before
+    assert pc.node.calls() == []
+
+
+def test_card_two_heard_versions_wait_for_the_owners_word(tool, pc, capsys):
+    """Two heard numbers of one kind and nothing better of that kind: a line says there are two versions and that the
+    bot is waiting for the owner's word (「号 <名字> 1」 in WeChat, the bot's question); a checked one of that kind, or
+    one the bot trusts (her link, her sample order), settles it: no such line; other kinds are not touched."""
+    party = xiaomei(pc, linked=False, order=False)
+    now = time.time()
+    add_fact(pc, party, "dy_no", "xm_one_1111", source="private", said=now - 3600)
+    add_fact(pc, party, "dy_no", "XM_ONE_1111", source="group", chat=XM_GROUP, said=now - 7200)   # (the same, any case)
+    add_fact(pc, party, "dy_no", "xm_two_2222", source="boss_dm", who="老板", said=now - 86400)
+    add_fact(pc, party, "xhs_no", XM_XHS, source="private", said=now - 600)
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0, out
+    rows = out.splitlines()
+    assert "机器人认定的：没有（合作单上没关联号，也没有核验过的寄样单）" in rows
+    assert ("抖音号有 2 个说法（…1111、…2222），都是聊天里说的、还没核：机器人在等你一句话，照它在微信里问的那条回"
+            "「号 测试小美 1」这样的（数字是它那条里的第几个）。") in rows
+    assert out.count("个说法") == 1 and "xm_one" not in out and "xm_two" not in out
+    checked = add_fact(pc, party, "dy_no", "xm_two_2222x", state="checked", source="jst", who="", said=now - 99)
+    assert "个说法" not in run(tool, capsys, "card", "测试小美")[1]
+    db = sqlite3.connect(str(pc.db))
+    db.execute("DELETE FROM creator_facts WHERE id = ?", (checked,))
+    db.commit()
+    db.close()
+    assert "抖音号有 2 个说法" in run(tool, capsys, "card", "测试小美")[1]
+    store = PrmStore(pc.db)
+    store.add_creator_link(party, "xm_linked_3333", platform="dy", source="register")
+    store.close()
+    assert "个说法" not in run(tool, capsys, "card", "测试小美")[1]
+    add_fact(pc, party, "dy_uid", "88000000000001", source="private", said=now - 50)
+    add_fact(pc, party, "dy_uid", "88000000000002", source="private", said=now - 40)
+    out = run(tool, capsys, "card", "测试小美")[1]
+    assert "抖音 UID有 2 个说法（…0002、…0001）" in out and "抖音号有" not in out
+
+
+def test_card_with_nothing_known_says_what_to_do(tool, pc, capsys):
+    """Nothing known (no link, no verified order, no fact that is not rejected): 「机器人没有记下她的平台号」 and what to
+    do: the bot's WeChat command that records one (the window never writes the bot's database), her chats,
+    find-creator; the rejected ones still counted; no --full hint (no number to show)."""
+    party = xiaomei(pc, linked=False, order=False)
+    card_table(pc)
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0 and out.splitlines() == [
+        "「测试小美」的资料卡（机器人记下的平台号，只读）：", "机器人认定的：没有（合作单上没关联号，也没有核验过的寄样单）",
+        "机器人没有记下她的平台号。店主知道的话，在微信里给机器人发「号 测试小美 抖音号 <号码>」，机器人记在她的资料卡上（助手自己不记）；"
+        "不知道就先读她的聊天找（chats / chat），或者 find-creator 按名字在聚水潭找。"], out
+    add_fact(pc, party, "dy_no", XM_WRONG, state="rejected", source="private")
+    rows = run(tool, capsys, "card", "测试小美")[1].splitlines()
+    assert rows[2] == "另有 1 个你说过不对的。" and rows[3].startswith("机器人没有记下她的平台号。") and len(rows) == 4
+    data = json.loads(run(tool, capsys, "card", "测试小美", "--json")[1])
+    assert data["nothing"] is True and data["rejected"] == 1 and data["facts"] == [] and data["trusted"] == []
+
+
+def test_card_lists_several_creators_and_stops(tool, pc, capsys):
+    """The creator by a part of her name, as the look-ups find one: her whole name picks her even when others have it
+    in theirs; a part that several names have lists them (with their 编号, a stopped one said so) and stops (exit 1),
+    nothing of any card shown; two of one name: card --id; none: said (exit 1); no name: refused."""
+    a_card(pc)
+    store = PrmStore(pc.db)
+    other = store.add_party("wxid_test_xm2", "测试小美二号")["id"]
+    store.add_creator_link(other, "xm_second_6666", platform="dy", source="register")
+    twin = store.add_party("wxid_test_xm3", "测试小美")["id"]
+    store.update_party(twin, active=False)                                # (stopped: still listed, said so)
+    store.close()
+    code, out = run(tool, capsys, "card", "小美")
+    assert code == 1 and "…8899" not in out and "…6666" not in out, out
+    assert out.startswith("名字里有「小美」的达人有 3 位：「测试小美」（#") and "「测试小美二号」（#" in out
+    assert f"「测试小美」（#{twin}，停用了）" in out
+    assert "问店主是哪一位，再用她完整的名字查（两位同名的：card --id <编号>，编号是名字后面的 #几）。" in out
+    code, out = run(tool, capsys, "card", "测试小美二号")
+    assert code == 0 and "抖音号 …6666：合作单上关联的（登记达人时填的）" in out and "…8899" not in out
+    code, out = run(tool, capsys, "card", "测试", "小美")                      # (the words joined with one space)
+    assert code == 1 and out.startswith("机器人的达人名单里没有名字里有「测试 小美」的达人")
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 1 and out.startswith("名字里有「测试小美」的达人有 2 位：") and "二号" not in out
+    code, out = run(tool, capsys, "card", "--id", str(twin))
+    assert code == 0 and out.startswith("「测试小美」的资料卡（这位达人停用了）") and "机器人没有记下她的平台号" in out
+    data = json.loads(run(tool, capsys, "card", "小美", "--json")[1])
+    assert [m["name"] for m in data["matches"]] == ["测试小美", "测试小美二号", "测试小美"]
+    assert run(tool, capsys, "card", "没有这个人") == (1, "机器人的达人名单里没有名字里有「没有这个人」的达人（名字照机器人「合作单」"
+                                                     "里的写，也可以只写几个字）。\n")
+    assert run(tool, capsys, "card", "--id", "999") == (1, "机器人的达人名单里没有编号 #999\n")
+    assert run(tool, capsys, "card")[0] == 1 and "card <名字>" in run(tool, capsys, "card")[1]
+
+
+def test_card_without_the_table_still_shows_what_the_bot_trusts(tool, pc, capsys):
+    """No ``creator_facts`` (PRM_ACCOUNT_CARD never on, a bot not updated): one sentence, exit 0, and the part the bot
+    trusts beside it is still printed; with nothing there either: what to do without the bot's 「号」 command."""
+    xiaomei(pc)
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0, out
+    assert out.splitlines()[:4] == [
+        "「测试小美」的资料卡（机器人记下的平台号，只读）：", "机器人认定的（她的寄样单、合作单上关联的；可以直接用）：",
+        f"  · 抖音号 …8899（UID …1234）：寄样单 {XM_ORDER} 上的（机器人建的，核验过）；合作单上关联的（机器人在聚水潭找到、你确认过的）",
+        "机器人还没有「资料卡」的记录：PRM_ACCOUNT_CARD 没开，或者机器人还没更新"]
+    code, out = run(tool, capsys, "card", "测试达人")                         # (the PC's own creator: her link only)
+    assert code == 0 and "抖音号 …n_01：合作单上关联的（登记达人时填的）" in out and tool.CARD_NO_TABLE in out
+    store = PrmStore(pc.db)
+    store.add_party("wxid_test_none", "测试空白达人")
+    store.close()
+    rows = run(tool, capsys, "card", "测试空白")[1].splitlines()
+    assert rows[2:] == [tool.CARD_NO_TABLE, "机器人没有记下她的平台号。不知道就先读她的聊天找（chats / chat），或者 find-creator "
+                                            "按名字在聚水潭找。"]
+
+
+def test_card_rows_whose_detail_does_not_parse_are_shown_without_it(tool, pc, capsys):
+    """A ``detail`` that is not JSON, not an object, or holds odd values: the row shown without its detail, never a
+    traceback; a time that is no number: shown without it; a kind or a state the card does not know (a later step's)
+    is left out; a hand-made order the bot put
+    into her deal counts as a trusted place, a 百应 conversation id on a link is never shown as her UID."""
+    party = xiaomei(pc, linked=False, order=False)
+    now = time.time()
+    for n, raw in enumerate(('{"uid": ', "[1, 2]", "null", '"text"', '{"uid": 5, "nickname": ["x"], "found": "1"}')):
+        add_fact(pc, party, "dy_no", f"xm_raw_000{n}", state="checked", source="jst", who="", said=now - n,
+                 raw_detail=raw)
+    add_fact(pc, party, "phone", "x" * 11, source="private", said=now)
+    add_fact(pc, party, "dy_no", "xm_state_9999", state="maybe", source="private", said=now)
+    db = sqlite3.connect(str(pc.db))
+    db.execute("INSERT INTO hand_samples (order_no, platform, account, applied_at, status, party_id, state, created_at, "
+               "updated_at) VALUES ('YP2611200000777', 'DY', 'xm_hand_5151', ?, 'SENT', ?, 'filled', ?, ?)",
+               (now - 86400, party, now, now))
+    db.execute("INSERT INTO creator_links (party_id, platform, account, uid, uid_source, source, created_at) VALUES "
+               "(?, 'dy', 'xm_buyin_6161', '7000000000000009', 'buyin_im', 'friend_add', ?)", (party, now - 2 * 86400))
+    db.execute("INSERT INTO creator_facts (party_id, kind, value, state, source, who, chat_id, said_at, noted_at) VALUES "
+               "(?, 'dy_no', 'xm_time_0505', 'heard', 'private', '她', 'wxid_test_xm', 'soon', 'later')", (party,))
+    db.commit()
+    db.close()
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0 and "Traceback" not in out and "出错" not in out, out
+    rows = out.splitlines()
+    assert [r for r in rows if "xm_raw" in r or "…000" in r] == [
+        f"  · 抖音号 …000{n}：聚水潭查到 · 聚水潭的寄样单 · {hm(now - n)}" for n in range(4)] + [
+        f"  · 抖音号 …0004：聚水潭查到（UID 5，聚水潭里叫「['x']」） · 聚水潭的寄样单 · {hm(now - 4)}"]
+    assert "…9999" not in out and "xxxx" not in out
+    assert rows[-2] == "  · 抖音号 …0505：聊天里说过、还没核 · 私聊 · 她说的"                   # (a time that is no number)
+    assert "  · 抖音号 …5151：手动建的寄样单 YP2611200000777 上的（聚水潭里的）" in rows
+    assert "  · 抖音号 …6161：合作单上关联的（加百应达人微信时关联的）" in rows and "…0009" not in out
+
+
+def test_card_full_and_json(tool, pc, capsys):
+    """--full: every 抖音号 / 小红书号 whole (her trusted ones and the card's), every UID still by its last 4 (as
+    find-creator --full); --json: the same card as data (numbers by their tail unless --full), no chat id."""
+    card = a_card(pc)
+    code, out = run(tool, capsys, "card", "小美", "--full")
+    assert code == 0, out
+    for whole in (XM_NO, XM_XHS, XM_OLD, XM_PIC):
+        assert whole in out, whole
+    assert XM_UID not in out and XM_HEARD_UID not in out and "…1234" in out and "…7788" in out
+    assert XM_WRONG not in out and tool.CARD_FULL_HINT not in out
+    data = json.loads(run(tool, capsys, "card", "小美", "--json")[1])
+    assert data["creator"]["name"] == "测试小美" and data["table"] is True and data["rejected"] == 1
+    assert data["nothing"] is False and data["two_versions"] == []
+    assert data["trusted"] == [{"platform": "dy", "no": "…8899", "uid": "…1234",
+                                "from": [f"寄样单 {XM_ORDER} 上的（机器人建的，核验过）", "合作单上关联的（机器人在聚水潭找到、你确认过的）"]}]
+    assert [(f["kind"], f["value"], f["state"]) for f in data["facts"]] == [
+        ("xhs_no", "…5566", "confirmed"), ("dy_no", "…8899", "checked"), ("dy_no", "…3344", "heard"),
+        ("dy_uid", "…7788", "heard"), ("dy_no", "…4455", "heard")]
+    assert data["facts"][1]["uid"] == "…1234" and data["facts"][1]["nickname"] == "测试小美"
+    assert data["facts"][3]["where"] == "群「测试小美合作群」" and data["facts"][3]["time"] == hm(card["group"])
+    raw = run(tool, capsys, "card", "小美", "--json", "--full")[1]
+    assert XM_NO in raw and XM_UID not in raw and XM_GROUP not in raw
+
+
+def test_the_lookups_that_ask_for_her_account_offer_the_card_first(tool, pc, capsys):
+    """Where the tool asks for her account, her card comes first (one helper, ``card_offer``, the same reading as
+    card): find-creator by her name prints it before 聚水潭 is asked (the search still runs); orders / returns
+    --creator with a name that matched nothing (none at all, or only names that have it) offer it after their own
+    words; trusted, confirmed and checked numbers as the ones to use, a heard one 「聊天里说过、还没核」; several
+    creators of that name: one line to card; --json and an exact match: as before; a sample order file without her
+    account or platform points at card.  Nothing a preview or a create checks changes."""
+    a_card(pc)
+    offer = ["机器人的资料卡里「测试小美」记着这些号（card 测试小美 看全，--full 看完整号码）：",
+             "  · 抖音号 …8899：可以用（机器人认定的）", "  · 抖音 UID …1234：可以用（机器人认定的）",
+             "  · 小红书号 …5566：可以用（你确认过）", "  · 抖音号 …3344：聊天里说过、还没核（先给店主认）",
+             "  · 抖音 UID …7788：聊天里说过、还没核（先给店主认）", "  · 抖音号 …4455：聊天里说过、还没核（先给店主认）"]
+    pc.node.rules([rule(["find", "--platform=DY"], {"rows": []}), rule(["find", "--platform=XHS"], {"rows": []}),
+                   rule(["samples", "--mine"], jst_mine(her_row("YP2611300000002", "WAITING_SEND"))),
+                   rule(["returns"], {"rows": [], "total": 0})])
+    code, out = run(tool, capsys, "find-creator", "测试小美")
+    rows = out.splitlines()
+    assert code == 0 and rows[:len(offer)] == offer, out
+    assert rows[len(offer)].startswith("抖音 按名字「测试小美」：没找到") and len(pc.node.calls()) == 2
+    for secret in (XM_NO, XM_UID, XM_XHS, XM_PIC):
+        assert secret not in out
+    code, out = run(tool, capsys, "orders", "--creator", "测试小美")
+    assert code == 0 and out.splitlines()[-len(offer):] == offer and "这里面没有「测试小美」的寄样单" in out
+    code, out = run(tool, capsys, "returns", "--creator", "测试小美")
+    assert code == 0 and out.splitlines()[-len(offer):] == offer and "没有「测试小美」的退样单" in out
+    assert json.loads(run(tool, capsys, "orders", "--creator", "测试小美", "--json")[1])["count"] == 0
+    code, out = run(tool, capsys, "orders", "--creator", ACCOUNT)                   # (her account: found, as before)
+    assert "YP2611300000002" in out and "资料卡" not in out
+    nick = {**her_row("YP2611300000003", "SIGNED", account=SOMEONE),
+            "daren": {"darenId": "D2", "platform": "DY", "platformNo": SOMEONE, "nickName": "测试小美呀"}}
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(nick))])
+    code, out = run(tool, capsys, "orders", "--creator", "测试小美")
+    assert code == 1 and "名字里有「测试小美」的有：测试小美呀" in out and out.splitlines()[-len(offer):] == offer
+    store = PrmStore(pc.db)
+    store.add_party("wxid_test_xm2", "测试小美二号")
+    store.close()
+    code, out = run(tool, capsys, "find-creator", "小美")
+    assert out.splitlines()[0] == "机器人的资料卡：名字里有「小美」的达人有 2 位，card <她完整的名字> 看她记下的号。"
+    code, out = run(tool, capsys, "find-creator", "没有这个人")
+    assert out.startswith("抖音 按名字「没有这个人」") and "资料卡" not in out
+    for changes in ({"creator_account": ""}, {"creator_platform": "offline"}):
+        code, out = run(tool, capsys, "preview", write_spec(pc, **changes))
+        assert code == 1 and "先看她的资料卡（card <她的名字>" in out and "不建线下单" in out, changes
+    assert executes(pc) == []
+
+
+def test_doctor_says_how_many_creators_have_an_account_on_the_card(tool, pc, capsys):
+    """doctor's 「资料卡」 line: the table not there; there and empty; how many creators have an account on it that is
+    not rejected, and when the newest fact was noted; the database not to be had: said so.  Never a name or a number."""
+    assert "资料卡：没有记录（PRM_ACCOUNT_CARD 没开，或者机器人还没更新）" in run(tool, capsys, "doctor", "--offline")[1]
+    card_table(pc)
+    assert "资料卡：有记录表，还没记下一个号" in run(tool, capsys, "doctor", "--offline")[1].splitlines()
+    card = a_card(pc)
+    store = PrmStore(pc.db)
+    only_wrong = store.add_party("wxid_test_wrong", "测试只有错号")["id"]
+    store.close()
+    add_fact(pc, only_wrong, "dy_no", "xm_nope_1212", state="rejected", said=card["wrong"] + 3600)
+    code, out = run(tool, capsys, "doctor", "--offline")
+    newest = card["wrong"] + 3600 + 60
+    assert f"资料卡：1 位达人记着平台号，最新的一条是 {hm(newest)} 记下的（看：card <名字>）" in out.splitlines(), out
+    for secret in ("测试小美", "测试只有错号", "8899", "5566", "1212", "wxid_test"):
+        assert secret not in out, secret
+    (pc.home / "assistant.json").write_text("{}", encoding="utf-8")
+    assert "资料卡：看不了（机器人的数据库读不了，见上一行）" in run(tool, capsys, "doctor", "--offline")[1]
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(pc.db)}), encoding="utf-8")
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0 and "…8899" in out
+    (pc.home / "assistant.json").write_text("{}", encoding="utf-8")
+    assert run(tool, capsys, "card", "测试小美") == (1, "机器人的数据库：assistant.json 里没写 bot_db（机器人的 data\\prm.db）\n")
+
+
+def test_card_is_a_lookup_for_the_settings_and_the_hook(monkeypatch):
+    """card runs without a prompt in both shells (an allow line each, nothing of it in ask or deny) and the hook lets
+    it through; joined to another command, with --yes, run another way: as every other command of the tool."""
+    perms = json.loads(SETTINGS.read_text(encoding="utf-8"))["permissions"]
+    hook = _hook()
+    monkeypatch.setattr(hook, "TOOL", Path("C:/webot-win-worker/tools/assistant/assist.py"))
+    assert "card" in hook.READS and "card" not in hook.WRITES
+    assert not [r for r in perms["ask"] + perms["deny"] if "card" in r]
+    for shell in ("Bash", "PowerShell"):
+        assert f"{shell}({TOOL_CMD} card *)" in perms["allow"]
+        for command in ("card 小美", "card 测试 小美", "card 小美 --full", "card --id 12", "card 小美 --json"):
+            assert _decision(f"{TOOL_CMD} {command}", shell) == "allow", (shell, command)
+            assert hook.decide(shell, f"{TOOL_CMD} {command}") == (None, ""), (shell, command)
+    for bad in (f"{TOOL_CMD} card 小美 && dir", f"{TOOL_CMD} card 小美; python x.py", "python -X utf8 寄样单/assist.py card x"):
+        assert hook.decide("Bash", bad)[0] == "deny", bad
+        assert _decision(bad, "Bash") != "allow", bad
+    for bad in (f"{TOOL_CMD} card 小美 > 记录/x.md", f"{TOOL_CMD} card $(cat x)", f"{TOOL_CMD} card 小美&ACE7CN"):
+        assert hook.decide("Bash", bad)[0] == "deny", bad              # (the hook: the one plain form only)
+    asked = f"{TOOL_CMD} card 小美 --yes"
+    assert hook.decide("Bash", asked)[0] == "ask" and _decision(asked, "Bash") == "ask"
+
+
+def test_the_kit_says_how_to_ask_for_the_card_and_that_the_window_never_writes_it():
+    """CLAUDE.md: how the owner asks (「看 <名字> 的资料卡」「她的抖音号是多少」「她的号在哪儿发过」) and which command
+    answers; the window's own rule: card before asking the owner or reading her chats for an account; an account the
+    owner tells it goes to the bot by the WeChat line he sends, never written by the window; 说明.md the asks; 安装.md a
+    section for a PC that has the folder, with the two allow lines as settings.json has them."""
+    text = (KIT / "CLAUDE.md").read_text(encoding="utf-8")
+    for words in ("看 小美 的资料卡", "她的抖音号是多少", "她的号在哪儿发过", "assist.py card <她名字里的字>", "card <她的名字> --full",
+                  "号 <名字> 抖音号 <号码>", "先 `card <她的名字>`", "你自己从不写机器人的数据库", "机器人还没有「资料卡」的记录"):
+        assert words in text, words
+    guide = (KIT / "说明.md").read_text(encoding="utf-8")
+    assert "看 小美 的资料卡" in guide and "号 小美 抖音号" in guide
+    setup = (KIT / "安装.md").read_text(encoding="utf-8")
+    part = setup[setup.index("### 已经装过的电脑：加上看达人的资料卡"):]
+    allow = [r for r in json.loads(SETTINGS.read_text(encoding="utf-8"))["permissions"]["allow"] if " card " in r]
+    assert len(allow) == 2 and all(f'"{r}",' in part for r in allow)
+    assert "资料卡：" in setup[setup.index("## 5. 跑一次 doctor"):setup.index("## 6.")]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python here")
+def test_card_runs_on_the_system_python_39(pc):
+    """macOS's /usr/bin/python3 (3.9), isolated: card over the invented mix, card --json, doctor --offline."""
+    import subprocess
+    a_card(pc)
+    env = {**os.environ, "CLAUDE_RELAY_HOME": str(pc.home)}
+    for args, want in ((("card", "小美"), "抖音 UID …7788：聊天里说过、还没核"), (("card", "小美", "--json"), '"rejected": 1'),
+                       (("doctor", "--offline"), "资料卡：1 位达人记着平台号")):
+        done = subprocess.run(["/usr/bin/python3", "-I", "-X", "utf8", str(TOOL), *args], capture_output=True,
+                              timeout=120, env=env, cwd=str(pc.ws))
+        out = done.stdout.decode("utf-8")
+        assert want in out and "Traceback" not in done.stderr.decode("utf-8"), (args, out, done.stderr.decode("utf-8"))
+
+
+def test_card_names_a_group_by_the_bots_name_else_the_name_the_fact_was_noted_with(tool, pc, capsys):
+    """Contract amendment 1 (``detail.chat_name``): a fact heard in a group is 群「<boss_groups' name>」 when the bot has
+    the group there (it wins over the noted name), else 群「<detail.chat_name>」 (a three-party group made by 「拉三方群」),
+    else 「群里」 as before; --json passes the key through."""
+    party = xiaomei(pc, linked=False, order=False)
+    name_group(pc, XM_GROUP, "测试小美合作群")
+    now = time.time()
+    add_fact(pc, party, "dy_no", "xm_grp_1101", source="group", chat=XM_GROUP, said=now - 100,
+             detail={"chat_name": "测试小美旧群名"})
+    add_fact(pc, party, "dy_no", "xm_grp_2202", source="group", chat="test_three_03@chatroom", said=now - 200,
+             detail={"chat_name": "测试小美&ACE7CN 三方群"})
+    add_fact(pc, party, "dy_no", "xm_grp_3303", source="group", chat="test_unknown_04@chatroom", said=now - 300)
+    code, out = run(tool, capsys, "card", "测试小美")
+    assert code == 0, out
+    rows = out.splitlines()
+    assert f"  · 抖音号 …1101：聊天里说过、还没核 · 群「测试小美合作群」 · {hm(now - 100)} · 她说的" in rows
+    assert f"  · 抖音号 …2202：聊天里说过、还没核 · 群「测试小美&ACE7CN 三方群」 · {hm(now - 200)} · 她说的" in rows
+    assert f"  · 抖音号 …3303：聊天里说过、还没核 · 群里 · {hm(now - 300)} · 她说的" in rows
+    assert "测试小美旧群名" not in out and "@chatroom" not in out
+    facts = json.loads(run(tool, capsys, "card", "测试小美", "--json")[1])["facts"]
+    assert [(f["chat_name"], f["where"]) for f in facts] == [
+        ("测试小美旧群名", "群「测试小美合作群」"), ("测试小美&ACE7CN 三方群", "群「测试小美&ACE7CN 三方群」"), ("", "群里")]
