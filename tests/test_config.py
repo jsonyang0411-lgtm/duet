@@ -1194,6 +1194,30 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", prm_copilot="off")))
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
 
+    def test_link_resolve_is_off_by_default_on_or_off_and_only_on_the_wcdb_backend(self):
+        """PRM_LINK_RESOLVE (主页短链接认号, 2026-12-02; part of PRM_ACCOUNT_FIND): off by default, on / off (yes / 1 read
+        as on), anything else refused; only on the WCDB backend (src/prm/link_resolve.py ``switch_on``), and nothing of it
+        without PRM_ACCOUNT_FIND (src/prm/account_find.py makes no resolver then)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.link_resolve import switch_on
+
+        self.assertEqual(BotConfig().prm_link_resolve, "off")
+        for env, want in (({}, "off"), ({"PRM_LINK_RESOLVE": "on"}, "on"), ({"PRM_LINK_RESOLVE": "yes"}, "on"),
+                          ({"PRM_LINK_RESOLVE": "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_link_resolve, want, env)
+        _validate_config({"prm_link_resolve": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_link_resolve": "maybe"})
+        self.assertIn("PRM_LINK_RESOLVE must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_link_resolve="on")))
+        self.assertTrue(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="wcdb")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="mac")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
     def test_account_card_is_off_by_default_on_or_off_and_never_on_the_edge_side(self):
         """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): off by default, on / off (yes / 1 read as on), anything else
         refused; never on the Mac's edge side, nor without the copilot (src/prm/account_card.py ``switch_on``)."""
