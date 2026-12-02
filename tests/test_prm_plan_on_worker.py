@@ -447,6 +447,24 @@ def test_the_rules_say_what_sure_means_and_that_what_is_missing_is_not_unsure(wo
     assert "办这件事还缺的东西不算拿不准" in sure and "不算拿不准：照提 actions" in first
 
 
+def test_the_rules_leave_questions_about_the_shop_to_the_knowledge_base_and_answer_small_talk(worker):  # noqa: F811
+    """The real model on a real chat's words (2026-12-02; 「都挺好看」「难选」「咱家自然流？」): small talk it answered
+    well, but asked 「咱家自然流？」 it once made the answer up (「我们这边主要是自然流」: the deciding step never sees
+    kb/), and with a milder wording its reply (the draft writer's reference, BLOCK_REPLY) skipped the question.  The
+    wording that never answered a question about the shop itself in twelve runs, and kept the eleven cases right:
+    an empty reply leaves the whole answer to the draft writer, who has kb/ (no kb answer: its draft waits)."""
+    rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8")
+    reply = rules.split("## 回她的话怎么写（reply）\n", 1)[1].split("\n## ", 1)[0]
+    assert ('- 她问店里的情况（是不是自然流、投不投流、在哪发货、几天到、能不能开票、佣金多少这一类）：答案在知识库里，\n'
+            '  你看不到知识库，自己答就是编的。read 里写清她问了什么，reply 整个写空字符串（她同时还闲聊了别的也一样，一个字都不写）：'
+            '起草的人会照知识库答，\n'
+            '  知识库没有就等运营看。不要为这个写 ask_admin，也不要因为这个把 sure 写成 "low"。\n'
+            '- 闲聊（夸好看、说难选、说累了、发个表情）：像运营自己那样接一句短话就行，不提要办的事，不催她。\n') in reply
+    block = worker.plan_stage.draft_block({"read": "她问店里是不是自然流", "reply": "", "actions": [], "ask_admin": "",
+                                           "sure": "high"})
+    assert "她问店里是不是自然流" in block and "大脑想的回复" not in block     # (no reference: the writer answers by kb/)
+
+
 def test_the_deciding_prompt_gives_the_new_rules_what_they_need(worker):  # noqa: F811
     """Who spoke (她 / 她那边 / 老板), pictures with the words read off them, the group's kind: all in the request
     already (nothing added of ours); the head no longer says it is only a proposal."""
