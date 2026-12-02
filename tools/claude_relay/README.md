@@ -656,6 +656,14 @@ worker（`do_account_find_job` → `platforms.daren_find`）每个查询在平�
 - 模型答完以后在代码里照它核（`plan_stage.enforce`，在传文件、做手卡、预览之前）：大脑没让的平台动作、货盘文件（路径里有「货盘」）、手卡请求去掉（只回一句接住的话时所有文件都去掉；她的「做事」那一票是寄样而大脑没说寄样的，也去掉），大脑要的口令 / 退样单 / 货盘 / 手卡 / 选款链接草稿里没有的写出来，从不替它补；有一样就 `needs_attention`，`reason` 最前面一行「大脑定的这一次怎么办：去掉了…；大脑要…，草稿里没有」。日志只有编号和种类。
 - `meta.plan` 不是这个样子（不是对象、`v` 不是 2、没有 `read`、不认识的 tool、超过 3 件、`sure` 不是 high / low…）：当没有这个键，提示和结果一字不差，日志一行（只有编号）。没有这个键：提示、`--json-schema`、系统说明、结果和以前一字不差。旧 worker 不认 `meta.plan`：草稿照旧写，机器人照样去办它那几件。
 
+### 对接人的私聊（Windows 的 `PRM_STAFF_CHAT`，默认关；2026-12-02）
+
+机构的运营、商务（对接人）在机器人接手的群里是她那边的人，私聊里也替她带的某一位达人说话。机器人先把她的一段话分给其中一位达人（只有一位、话里有哪位的称呼、30 分钟内刚说过哪位都不问 worker），分不出时排一个不用起草模型的任务（`meta.op` `route`，聊天编号 `prm:route`，**没有** `party_id`）：`meta.route` = `{"v": 1, "lines": [{"at", "text"}], "recent": [{"at", "who": "她" | "我们", "text"}], "candidates": [{"n", "line"}]}`（她的话打过码：电话是〈手机〉、地址只到省市、8 位以上的数字只留后 4 位；每位达人一行机器人写的：称呼、阶段、寄样到哪了、群里最后说了什么，最多 120 字）。
+
+worker（`do_route_job` → `plan_stage.route_decide`）用「大脑」的那个模型和密钥（`plan_settings`）发一次 DeepSeek（temperature 0、thinking disabled、`max_tokens` 200、不走代理，密钥只在 Authorization 头里；提示写在 `plan_stage.py` 里、测试逐字钉住），答复严格读成 `{"op": "route", "v": 1, "route": {"about": <编号 | 0>, "new": true | false, "why"}}`（`new` 是 true 时 `about` 就是 0），别的样子是 `problem`（`parse` / `model` / `old` / `off`），从不猜。worker 能接这种任务时 `X-Relay-Ops` 是 `plan,route`。不跑 claude、不下载文件、不碰案卷。日志只有几位候选和编号。
+
+分到那位达人的那段话照她那边的话起草：草稿任务带 `meta.staff_chat`（`{"v": 1}`），提示在合作单那一行后面多**一行**（`STAFF_CHAT_LINE`：这几句是对接人在和我们的私聊里说的、说的是这位达人的事、回复发到对接人的私聊、她顺带说的别的达人的事不在这一份里）；运营在那个私聊里亲手回过话（`meta.hand_reply`）时那一句说「在和对接人的私聊里」。「大脑」的请求在她的情况里多一行（`state.staff_chat` 是 true：`STAFF_STATE_LINE`），规则文件多一条。没有这些键时提示一字不差；旧 worker 不认 `route`（不在 `X-Relay-Ops` 里），机器人就不问、照「分不出」告诉管理员。
+
 ### 两端的版本
 
 旧版 worker 不会说自己能做 prm 任务（请求里没有 `X-Relay-Kinds`），机器人就不会把 prm 任务交给它：达人的话永远不会被当成 cc 任务执行。升级时先升级 Mac 端，再在 Windows 上打开 `PRM_COPILOT`。
