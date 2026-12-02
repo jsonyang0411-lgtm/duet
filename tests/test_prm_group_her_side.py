@@ -232,7 +232,8 @@ def test_at_jie_qun_her_sides_unanswered_lines_wait_for_an_answer_too(bot):
     t = bot.clock.now
     say = bot.backend.say
     say(GROUP, BD, "我是小美的助理，以后对接找我", t - 3000)
-    say(GROUP, ME, "好的～", t - 2900)
+    # (a real answer of ours: a bare 「好的～」 answers nothing since 2026-12-02, tests/test_prm_group_operators.py)
+    say(GROUP, ME, "好的～有事随时找我", t - 2900)
     say(GROUP, CREATOR, "样品收到啦", t - 900)
     say(GROUP, BD, ASK, t - 800)
     answer = linked(bot, member=1)
@@ -242,7 +243,7 @@ def test_at_jie_qun_her_sides_unanswered_lines_wait_for_an_answer_too(bot):
     assert job["text"].split("\n") == [f"[{stamp(t - 900)}] 样品收到啦", f"[{stamp(t - 800)}] {MARK}{ASK}"]
     assert meta["link_first"] is True                                 # its draft always waits
     assert [(x["who"], x["text"]) for x in meta["group"]["lines"]] == [
-        (bg.HER_SIDE, "我是小美的助理，以后对接找我"), ("我们", "好的～")]
+        (bg.HER_SIDE, "我是小美的助理，以后对接找我"), ("我们", "好的～有事随时找我")]
     assert "测试商务" not in job["meta"]
 
 

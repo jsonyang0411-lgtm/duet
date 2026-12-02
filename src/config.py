@@ -556,6 +556,15 @@ class BotConfig:
     # speaks; the deal's 称呼 comes from the group's name.  Every draft there (and of that member's private chat) waits
     # for a person until one confirms; the admin is told once in WeChat.  "off" (the default): the console's 「是她」.
     prm_boss_group_pick: str = "off"
+    # 运营拉的新群机器人自己接 (src/prm/boss_groups.py ``operator_hook``, 2026-12-02; real use: an agency's operator the pick
+    # had hung a deal on pulled a second group for another creator, and it waited for 「是她」): "on" (with
+    # prm_boss_groups, prm_boss_group_pick and prm_group_her_side on): a registered creator the scan hung a deal on as
+    # the first of her side to speak (nobody moved it since) is taken for an agency's operator: a 老板拉的群 whose only
+    # registered people are such operators is taken over as a new deal of a new party (the member the group's name
+    # names, else the first of the others to speak, else the first of the others in the member list once an operator
+    # spoke), a group without the boss too while prm_groups_auto_all is on, and an operator's lines in a linked group of
+    # another deal are drafted as her side's.  "off" (the default): such a group waits for 「是她」, as before.
+    prm_group_operators: str = "off"
     # What the Mac is told the boss is called (1-10 characters): the boss's names (PRM_GROUP_WITH) never leave this PC;
     # a group job says this instead (its ``meta.group.boss``, and in the group's name and the lines it is told).
     prm_boss_call: str = "老板"
@@ -1082,6 +1091,9 @@ def _validate_config(kwargs: dict) -> None:
     # (on without PRM_BOSS_GROUPS or PRM_GROUP_HER_SIDE it only does nothing: the console and 「接群」 say why)
     if kwargs.get("prm_boss_group_pick", "off") not in ("off", "on"):
         errors.append(f"PRM_BOSS_GROUP_PICK must be off or on, got {kwargs.get('prm_boss_group_pick')}")
+    # (on without PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK or PRM_GROUP_HER_SIDE it only does nothing, as the pick does)
+    if kwargs.get("prm_group_operators", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUP_OPERATORS must be off or on, got {kwargs.get('prm_group_operators')}")
     boss_call = " ".join(str(kwargs.get("prm_boss_call", "老板") or "").split())
     if not 1 <= len(boss_call) <= 10:
         errors.append(f"PRM_BOSS_CALL must be 1 to 10 characters, got {len(boss_call)}")
@@ -1378,6 +1390,7 @@ def load_config() -> BotConfig:
         "prm_boss_groups": _parse_switch(os.getenv("PRM_BOSS_GROUPS", "off")),
         "prm_boss_group_max": int(os.getenv("PRM_BOSS_GROUP_MAX", "6")),
         "prm_boss_group_pick": _parse_switch(os.getenv("PRM_BOSS_GROUP_PICK", "off")),
+        "prm_group_operators": _parse_switch(os.getenv("PRM_GROUP_OPERATORS", "off")),
         "prm_boss_call": " ".join(os.getenv("PRM_BOSS_CALL", "").split()) or "老板",
         "prm_linked_groups_auto": _parse_switch(os.getenv("PRM_LINKED_GROUPS_AUTO", "off")),
         "prm_groups_wechat_pick": _parse_switch(os.getenv("PRM_GROUPS_WECHAT_PICK", "off")),
