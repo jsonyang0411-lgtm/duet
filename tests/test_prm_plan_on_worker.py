@@ -418,9 +418,10 @@ def test_the_rules_file_has_the_five_rules_each_with_its_case(worker):  # noqa: 
                   "不是她自己的号：不为它提 find_account",                               # 3. another creator's profile
                   "ask_admin 写「她在介绍一位新达人」",
                   "是她们自己买的货的订单号，不是运单号：actions 写 []",                   # 4. order numbers, no waybills
-                  "群里的机构运营（「她那边」）替这个群的达人说话"):                       # 5. an agency operator speaks for her
+                  "群里的机构运营（「她那边」）替这个群的达人说话",                       # 5. an agency operator speaks for her
+                  "reply 是回给那位对接人的"):                                            # 6. 对接人的私聊 (PRM_STAFF_CHAT)
         assert words in section, words
-    assert section.count("（出过的事：") == 5
+    assert section.count("（出过的事：") == 6
     assert "一位机构运营" in section and "一位达人" in section
     assert "什么都不执行" in rules and "PRM_PLAN=on" in rules
 

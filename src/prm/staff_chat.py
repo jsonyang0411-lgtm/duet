@@ -329,8 +329,8 @@ class StaffChat:
         self._contacts = found
         readable = set()
         for wxid in found:
-            if store.party_by_wxid(wxid) is not None:
-                continue                           # (a party's chat is read as hers already)
+            if store.party_by_wxid(wxid, include_inactive=True) is not None:
+                continue                           # (a party's chat is read as hers already; a stopped one: never)
             try:
                 if groups.knows_private(wxid) is True:
                     readable.add(wxid)

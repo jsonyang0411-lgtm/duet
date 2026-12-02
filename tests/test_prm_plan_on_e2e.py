@@ -217,7 +217,7 @@ def test_the_real_case_an_operators_new_group_with_pictures_the_receiver_and_a_s
         w.start(prm_plan="on")
         s = mac(w, tmp_path, fake_claude, node)
         announce(worker, w, s)
-        assert w.relay.worker_ops() == ["plan"]
+        assert w.relay.worker_ops() == ["plan", "route"]   # (route: 对接人的私聊, PRM_STAFF_CHAT)
         t = w.clock.now
         w.backend.groups[go.PG2] = {"name": go.TITLE2, "members": [ME, BOSS_ID, go.OP, go.AG1, go.AG2, go.LILI],
                                     "joined_at": t, "history_complete": True, "created_at": t}

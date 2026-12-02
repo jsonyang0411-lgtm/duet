@@ -173,7 +173,7 @@ def test_the_whole_path_from_her_lines_to_the_owners_line(worker, model, fake_cl
     reached her, and every other line sent is what the same conversation with PRM_PLAN=off sends."""
     start = time.time()
     b, seen = conversation(worker, fake_claude, tmp_path / "shadow", "shadow", start)
-    assert seen["ops"] == ["plan"]                       # (the worker's GET /relay/next said so)
+    assert seen["ops"] == ["plan", "route"]              # (the worker's GET /relay/next said so; route: PRM_STAFF_CHAT)
     assert seen["drafts"] == ["done"]                    # (her draft job, as always)
     [job] = seen["plan_jobs"]
     meta = job["meta"]
@@ -213,7 +213,7 @@ def test_the_whole_path_from_her_lines_to_the_owners_line(worker, model, fake_cl
     # nothing went to her, and everything else sent is the same conversation's with PRM_PLAN=off
     assert [c for c, _ in b.texts if c != ADMIN] == [] and b.files == []
     off, off_seen = conversation(worker, fake_claude, tmp_path / "off", "off", start)
-    assert off_seen["ops"] == ["plan"] and off_seen["plan_jobs"] == [] and off_seen["rows"] == []
+    assert off_seen["ops"] == ["plan", "route"] and off_seen["plan_jobs"] == [] and off_seen["rows"] == []
     assert [x for x in b.texts if not x[1].startswith(TRIAL_HEAD)] == off.texts
     assert b.files == off.files
     assert any(c == ADMIN and "草稿" in t for c, t in off.texts)      # (the existing flow's own notice: in both)

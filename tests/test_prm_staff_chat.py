@@ -18,6 +18,7 @@ side).  Every name, id and number is made up.
 """
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -282,6 +283,20 @@ def test_a_party_of_nobody_elses_side_is_no_contact_her_chat_is_her_own_deals(cl
         b.prm.handle(pmsg(b, "私聊问一下"))
         job = b.relay.store.latest_open(OP1, drafts_only=True, system=False)
         assert json.loads(job["meta"])["party_id"] == lulu(b)["id"] and sc.META not in json.loads(job["meta"])
+    finally:
+        stop(b)
+
+
+def test_a_creator_a_person_stopped_is_never_read_as_a_contact(clock, tmp_path):
+    """小乙 registered and stopped (停用) by a person: of her side in the anchored groups all the same, but her private chat
+    is not read for this feature (the person's 停用 stands)."""
+    b = staffed(clock, tmp_path)
+    try:
+        party = b.prm.register(OP2, "机构商务-小乙", "")
+        b.prm.set_active(party["id"], False)
+        b.prm.staff_chat.refresh()
+        assert OP2 in b.prm.staff_chat.contacts() and OP2 not in b.prm.private_wxids()
+        assert b.prm.handle(pmsg(b, "朵朵这边想寄样", chat=OP2)) is False
     finally:
         stop(b)
 
@@ -796,3 +811,28 @@ def test_on_with_nobody_a_contact_is_as_today(clock, tmp_path):
     clock.now = start
     on = run(True, tmp_path / "on")
     assert on == off and on["handled"] == [True, False] and STRANGER not in on["wxids"]
+
+
+def test_the_words_are_pinned(clock, tmp_path):
+    """The hold of this feature's drafts and the admin's two lines, word for word (names masked as the group notices
+    show them; the creators' 称呼 as the admin's chat shows them; never a wxid)."""
+    assert sc.HELD == "对接人的私聊：回复发到她那边对接人的私聊（不是达人本人），这份草稿一律等你看过再发"
+    assert sc.TAG_WORD == "（对接人）" and sc.OWN_LINE_WHY == "运营在对接人的私聊里亲手回了"
+    assert (sc.STICKY_SEC, sc.ROUTE_WAIT_SEC) == (1800, 40)
+    b = staffed(clock, tmp_path)
+    try:
+        b.prm.handle(pmsg(b, "在吗", chat=OP2))
+        tick(b)
+        answer_route(b, about=0)
+        tick(b)
+        [line] = staff_lines(b)
+        assert re.fullmatch(r"（对接人）机构商务-小乙 在私聊里发了 1 句（最新一句 \d\d:\d\d），机器人分不出说的是哪位达人"
+                            r"（她带的：朵朵、可可、露露），什么都没起草。请你回她", line), line
+        b.clock.now += sc.STICKY_SEC + 1
+        b.prm.handle(pmsg(b, "这个达人可以合作吗", chat=OP2))
+        tick(b)
+        answer_route(b, new=True)
+        tick(b)
+        assert staff_lines(b)[-1].endswith("像是在介绍一位新达人（她带的：朵朵、可可、露露），什么都没起草。请你回她")
+    finally:
+        stop(b)
