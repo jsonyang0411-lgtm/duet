@@ -3619,7 +3619,9 @@ def account_find_lines(meta: dict) -> list:
 # place she is talked about (``meta.card_accounts``: [{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" |
 # "checked" | "heard", "from", "conflict"}], best first, full numbers; CARD_KEY is the bot's src/prm/card_use.py KEY: a
 # test keeps them in step).  ONE line before her words; while it is there no line asks her for an account
-# (ACCOUNT_WANTED_LINE).  A bot without the switch, or with it off, sends no such key: the prompt as before.
+# (ACCOUNT_WANTED_LINE) and the line of a boss's forwarded accounts is not there either (``premise_line``: her card has
+# them, heard; that line says 「先用它」 where the card's may say 「先不要用」).  A bot without the switch, or with it off,
+# sends no such key: the prompt as before.
 CARD_KEY = "card_accounts"
 CARD_HEAD = "机器人记着她的平台号："
 CARD_USE = "要用平台号时先用这里的，不要再问她要；这里没有的平台才问。"
@@ -3681,7 +3683,7 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
     likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
     right after that, then 达人的平台号自己找's (``account_find_lines``) and her 资料卡's line (its PRM_ACCOUNT_CARD:
-    ``card_line``; with it there, the line that asks her for an account is left out), before
+    ``card_line``; with it there, the line that asks her for an account and ``premise_line`` are left out), before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before)."""
@@ -3786,10 +3788,11 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     absent = record_absent_line(job)                     # (a record's picture not on the bot's PC: never ask for it)
     if absent:
         lines.append(absent)
-    named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
+    card = card_line(meta)                               # (the bot's PRM_ACCOUNT_CARD: her card; she is not asked)
+    # (the bot's PRM_BOSS_PREMISE: her accounts on the deal; her card has them, heard: with its line, not this one)
+    named = "" if card else premise_line(meta)
     if named:
         lines.append(named)
-    card = card_line(meta)                               # (the bot's PRM_ACCOUNT_CARD: her card; she is not asked)
     lines += [line for line in account_find_lines(meta)  # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
               if not (card and line == ACCOUNT_WANTED_LINE)]
     if card:

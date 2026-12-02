@@ -75,32 +75,60 @@ def test_each_variant_is_one_line_word_for_word_before_her_words(worker, items, 
     assert sum(1 for x in lines if x.startswith(HEAD)) == 1
 
 
+PREMISE_ACCOUNTS = [{"kind": "xhs", "no": "xm_premise_01", "source": "text"}]
+PREMISE_LINE = ("合作单上记着她的平台号（老板转来的聊天记录里的，图上认出来的可能有错字）：小红书号 xm_premise_01。"
+                "要用平台号时先用它，不要再问她；平台预览说找不到这个号时再问她。")
+
+
 def test_its_place_after_the_other_account_lines_before_the_macs_context_and_her_words(worker):  # noqa: F811
     from src.prm import premise
-    job = job_with(**{premise.KEY: [{"kind": "xhs", "no": "xm_premise_01", "source": "text"}],
-                      af.META: {"found": [{"kind": "douyin", "no": DY_NO, "uid": DY_UID}]},
+    job = job_with(**{premise.KEY: PREMISE_ACCOUNTS, af.META: {"found": [{"kind": "douyin", "no": DY_NO, "uid": DY_UID}]},
                       card_use.KEY: shaped(CHECKED_DY)})
     lines = prompt(worker, job, mac_context="<sample_status>\n没有\n</sample_status>").split("\n")
-    premise_at = next(i for i, x in enumerate(lines) if x.startswith("合作单上记着她的平台号（老板转来的"))
     found_at = next(i for i, x in enumerate(lines) if x.startswith("合作单上记着她的平台号（机器人在聚水潭里"))
     card_at = lines.index(LINES[1][1])
-    assert premise_at < found_at < card_at < lines.index("<sample_status>") < lines.index("<creator_message>")
+    assert found_at < card_at < lines.index("<sample_status>") < lines.index("<creator_message>")
+    assert PREMISE_LINE not in lines                                    # (the card has a boss's forwarded accounts)
     # in a 老板拉的群's job the same, once
     group = prompt(worker, group_job(**{card_use.KEY: shaped(GROUP_UID)})).split("\n")
     assert group.count(LINES[2][1]) == 1 and group.index(LINES[2][1]) < group.index("<creator_message>")
 
 
 def test_with_the_line_there_she_is_never_asked_for_an_account(worker):  # noqa: F811
-    asks = job_with(**{af.META: {"wanted": True}})
-    assert worker.ACCOUNT_WANTED_LINE in prompt(worker, asks)
+    from src.prm import premise
+    asks = job_with(**{af.META: {"wanted": True}, premise.KEY: PREMISE_ACCOUNTS})
+    assert worker.ACCOUNT_WANTED_LINE in prompt(worker, asks) and PREMISE_LINE in prompt(worker, asks)
     for items in ([GROUP_UID], CLASH, [LISTED_XHS]):
-        said = prompt(worker, job_with(**{af.META: {"wanted": True}, card_use.KEY: shaped(*items)}))
-        assert worker.ACCOUNT_WANTED_LINE not in said and said.count(HEAD) == 1
-        # nothing else of the prompt moves: the job without wanted gives the very same
+        said = prompt(worker, job_with(**{af.META: {"wanted": True}, premise.KEY: PREMISE_ACCOUNTS,
+                                          card_use.KEY: shaped(*items)}))
+        assert worker.ACCOUNT_WANTED_LINE not in said and PREMISE_LINE not in said and said.count(HEAD) == 1
+        assert "合作单上记着她的平台号（老板转来的" not in said
+        # nothing else of the prompt moves: the job without wanted and a boss's accounts gives the very same
         assert said == prompt(worker, job_with(**{card_use.KEY: shaped(*items)}))
-    # a card key with nothing usable in it: the wanted line as before
-    odd = job_with(**{af.META: {"wanted": True}, card_use.KEY: [{"platform": "dy", "no": "bad id!", "state": "heard"}]})
+    # a card key with nothing usable in it: the wanted line and a boss's accounts' line as before
+    odd = job_with(**{af.META: {"wanted": True}, premise.KEY: PREMISE_ACCOUNTS,
+                      card_use.KEY: [{"platform": "dy", "no": "bad id!", "state": "heard"}]})
     assert prompt(worker, odd) == prompt(worker, asks)
+
+
+def test_with_the_card_no_premise_line_without_it_the_premise_line_is_ba412b8s(worker):  # noqa: F811
+    """One account line, not two: the card's line takes a boss's forwarded accounts' place (its 「先用它」 would clash
+    with the card's 「先不要用」); without the card's line that line is word for word ba412b8's, where it was."""
+    from src.prm import premise
+    job = job_with(**{premise.KEY: PREMISE_ACCOUNTS})
+    plain = prompt(worker, job).split("\n")
+    assert plain.count(PREMISE_LINE) == 1 and plain.index(PREMISE_LINE) < plain.index("<creator_message>")
+    old = _base_worker()
+    if old is not None:
+        for told in (job, job_with(**{premise.KEY: PREMISE_ACCOUNTS, card_use.KEY: None}),
+                     job_with(**{premise.KEY: PREMISE_ACCOUNTS, card_use.KEY: [{"platform": "dy", "no": "bad id!"}]}),
+                     group_job(**{premise.KEY: PREMISE_ACCOUNTS})):
+            assert prompt(worker, told) == prompt(old, {**told, "meta": {k: v for k, v in told["meta"].items()
+                                                                         if k != card_use.KEY}})
+    for items, line in LINES:
+        carded = prompt(worker, job_with(**{premise.KEY: PREMISE_ACCOUNTS, card_use.KEY: shaped(*items)})).split("\n")
+        assert PREMISE_LINE not in carded and carded.count(line) == 1
+        assert carded == prompt(worker, job_with(**{card_use.KEY: shaped(*items)})).split("\n")
 
 
 @pytest.mark.parametrize("odd", [None, True, 1, "x", {}, [], [1], [None], [{}],
@@ -312,7 +340,7 @@ def test_the_line_and_the_numbers_work_on_the_macs_own_python(tmp_path):
     if not os.path.exists(python):
         pytest.skip("no system python3")
     items, line = LINES[7]
-    asks = job_with(**{af.META: {"wanted": True}, card_use.KEY: shaped(*items)})
+    asks = job_with(**{af.META: {"wanted": True}, "premise_accounts": PREMISE_ACCOUNTS, card_use.KEY: shaped(*items)})
     script = tmp_path / "smoke.py"
     # (long UTF-8 source lines break Python 3.9's reader: the values go in as ASCII escapes, ``!a``)
     script.write_text(
@@ -322,7 +350,7 @@ def test_the_line_and_the_numbers_work_on_the_macs_own_python(tmp_path):
         f"assert w.card_line({ {card_use.KEY: shaped(*items)}!a}) == {line!a}\n"
         f"assert w.card_line({ {card_use.KEY: shaped(*LINES[2][0])}!a}) == {LINES[2][1]!a}\n"
         f"p = w.prm_prompt({asks!a}, 1, {'小美'!a}, 'deals/1.md', [], []).split('\\n')\n"
-        f"assert p.count({line!a}) == 1 and w.ACCOUNT_WANTED_LINE not in p\n"
+        f"assert p.count({line!a}) == 1 and w.ACCOUNT_WANTED_LINE not in p and {PREMISE_LINE!a} not in p\n"
         "assert w.card_line({'card_accounts': [{'platform': 'dy', 'no': 'bad id!', 'state': 'heard'}]}) == ''\n"
         f"assert w.task_stage.card_numbers({shaped(GROUP_UID)!a})[0]['kind'] == 'uid'\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
