@@ -465,6 +465,36 @@ def premise_numbers(value) -> list:
     return out[:3]
 
 
+# The bot's ``meta.card_accounts`` (its PRM_ACCOUNT_CARD, 2026-12-02; CARD_KEY is the bot's src/prm/card_use.py KEY: a test
+# keeps them in step): her card's usable entries, best first, ``[{"platform": "dy" | "xhs", "no", "uid", "state", "from",
+# "conflict"}]``.  A job without it (an older bot, the switch off): nothing of it.
+CARD_KEY = "card_accounts"
+
+
+def card_numbers(value) -> list:
+    """Her card's entries (``meta.card_accounts``) as D2's numbers, checked in 聚水潭 like the ones she typed, right after
+    them: ``[{"kind": "uid" | "douyin" | "xhs", "no", "from": "card", "said": <where the bot has it from>}]``: a 抖音
+    entry by its UID when it has one (else its 抖音号), a 小红书 one by its 小红书号; none of a platform in conflict,
+    each of its shape (never a phone), once, in the card's order, at most 3."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict) or item.get("conflict") is True:
+            continue
+        platform = item.get("platform")
+        uid, no = str(item.get("uid") or "").strip(), str(item.get("no") or "").strip()
+        if platform == "dy" and _PREMISE_NO["uid"].match(uid):
+            kind, no = "uid", uid
+        elif platform in ("dy", "xhs") and no:
+            kind = "douyin" if platform == "dy" else "xhs"
+        else:
+            continue
+        if (_PREMISE_NO[kind].match(no) and not _PHONE.match(no) and no.strip(".-_")
+                and no.casefold() not in {x["no"].casefold() for x in out}):
+            out.append({"kind": kind, "no": no, "from": "card",
+                        "said": " ".join(str(item.get("from") or "").split())[:30]})
+    return out[:3]
+
+
 # ── the catalogue: codes, styles, colours, 货盘 numbers (no model) ─────────────────────────────────────────────
 
 CODE = re.compile(r"^(A7\d+?)([A-Z])(?:-([A-Z0-9]+))?$")
@@ -1250,7 +1280,8 @@ def _cand(c: dict) -> dict:
 def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict:
     """D3: ``{"account": {"platform", "account", "uid", "source", "name"} | None, "candidates": [...], "how", "why",
     "searched": [names]}``.  In order, stopping at the first that answers: the admin's answer (checked in 聚水潭 by its
-    number: one match only), the accounts on her deal (one platform), the numbers typed in the chat (D2), each name
+    number: one match only), the accounts on her deal (one platform), the numbers typed in the chat (D2; then her card's,
+    ``card_numbers``, then a boss's forwarded ones: the bot says where it has them from), each name
     (exact nicknames only, ``platforms.find_matches``).  Several: no account, the candidates for the admin.  A look-up
     that stopped (login, risk wall …): no account, ``why`` says so (``stopped`` True).  Never "no account": nothing found
     is the gap.  ``meta.looked`` (the bot's: ``{"names", "candidates", "why"}`` of this task's earlier preparations that
@@ -1292,10 +1323,12 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     before = [n for n in looked.get("names") or [] if isinstance(n, str) and n.strip()]
     kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))]
     searched = list(before)
-    # (each number's group with where it came from: she typed it, or a boss's forwarded record named it, ``from``)
-    typed = list(zip(account_searches(numbers, []), [n.get("from") or "typed" for n in numbers]))
-    by_name = [(g, "name") for g in account_searches([], [n for n in names if n not in before])]
-    for group, source in [*typed, (None, ""), *by_name]:
+    # (each number's group with where it came from: she typed it, a boss's forwarded record named it, her card holds it
+    # (``said``: where the bot has it from), ``from``)
+    typed = [(g, n.get("from") or "typed", str(n.get("said") or ""))
+             for g, n in zip(account_searches(numbers, []), numbers)]
+    by_name = [(g, "name", "") for g in account_searches([], [n for n in names if n not in before])]
+    for group, source, said in [*typed, (None, "", ""), *by_name]:
         if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
             if kept:                                 # the candidates an earlier look-up found are the question that stands
                 return {"account": None, "candidates": kept[:5], "how": "name", "why": str(looked.get("why") or "")[:80],
@@ -1310,12 +1343,14 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
                     "searched": searched, "stopped": True}
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
-            return {"account": {**_cand(c), "source": source, **({"name": query} if source == "name" else {})},
+            return {"account": {**_cand(c), "source": source, **({"name": query} if source == "name" else {}),
+                                **({"said": said} if source == "card" and said else {})},
                     "candidates": [], "how": group[0]["by"], "why": "", "searched": searched}
         if got["candidates"]:
             return {"account": None, "candidates": got["candidates"], "how": group[0]["by"],
                     "why": f"按「{query}」查到 {len(got['candidates'])} 位" if source == "name" else
-                    "老板转来的号对上了几位" if source == "premise" else "她打的号对上了几位", "searched": searched}
+                    "老板转来的号对上了几位" if source == "premise" else
+                    "机器人记着的号对上了几位" if source == "card" else "她打的号对上了几位", "searched": searched}
     return {"account": None, "candidates": [], "how": "none", "why": "没查到", "searched": searched}
 
 
@@ -1363,7 +1398,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     """D1–D10 of a sample order (no preview: the worker does D11 with the existing preview and photo gate).
 
     ``meta``: the bot's job (``lines``, ``pictures`` lost count, ``deal_accounts``, ``names``, ``answered``,
-    ``same_address_ok``, ``premise_accounts``); ``photos``: draft_context's entries of this task's pictures
+    ``same_address_ok``, ``premise_accounts``, ``card_accounts``); ``photos``: draft_context's entries of this task's pictures
     (``match_photos``); ``sure`` / ``sure_codes``: draft_context's verdict and its codes; ``pick(entry)``: the model pick of
     one entry whose hats were cut to the ones the shop sells (``draft_context.pick_picture``: two shuffled orders;
     ``(pick, why)``); ``picture_url`` (entry -> a data URL, M5).  The admin's answers (2026-11-27): ``answered.codes``
@@ -1398,6 +1433,9 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         notes.append("收件：她说照原来的地址：用聚水潭里她名下的地址")
     # D2 + D3 (the accounts a boss's forwarded records named after hers: checked in 聚水潭 the same way)
     numbers = typed_accounts(lines)
+    # (her card's numbers, the bot's PRM_ACCOUNT_CARD: after the ones typed in this task, before any name)
+    numbers += [n for n in card_numbers(meta.get(CARD_KEY))
+                if n["no"].casefold() not in {x["no"].casefold() for x in numbers}]
     numbers += [n for n in premise_numbers(meta.get("premise_accounts"))
                 if n["no"].casefold() not in {x["no"].casefold() for x in numbers}]
     names = [n for _, n in profile_names(lines)]

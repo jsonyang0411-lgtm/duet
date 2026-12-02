@@ -112,6 +112,7 @@ import unicodedata
 import uuid
 from typing import Callable, Optional
 
+from . import card_use
 from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
 from .task_words import WORDS_OP, TaskWords
 from .task_words import HELP_LINE as WORDS_HELP
@@ -205,7 +206,9 @@ ADMIN_GAPS = ("account", "pictures", "picture_lost", "items", "boss_word")
 HER_GAPS = ("receiver", "colour")
 ACCOUNT_LABELS = {"XHS": "小红书", "DY": "抖音"}
 SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "她的主页链接", "admin": "你给的、在聚水潭核过",
-                "name": "按「{name}」在聚水潭查到", "premise": "老板转来的聊天记录里的、在聚水潭核过"}
+                "name": "按「{name}」在聚水潭查到", "premise": "老板转来的聊天记录里的、在聚水潭核过",
+                # (PRM_ACCOUNT_CARD: a number off her card; the notice says where the bot has it from, ``said``)
+                "card": "{said}、在聚水潭核过"}
 END_REASONS = {"timeout_her": "48 小时没等到她的收件信息", "timeout_admin": "48 小时没等到你的回答",
                "preview": "平台预览一直不过：{why}", "worker": "Windows 上的 worker 一直没准备好：{why}",
                "lost": "她的图在电脑上打不开"}
@@ -983,7 +986,7 @@ class Tasks:
             deal, party = store.deal(task["deal_id"]), store.party(task["party_id"]) or {}
             if deal is None or not party:
                 continue
-            known = self._known(self._deal_accounts(deal, party), self._premise_accounts(task["deal_id"]))
+            known = self._known(self._deal_accounts(deal, party), *self._told_accounts(task))
             seen = (task.get("fields") or {}).get("known")
             if not known or (isinstance(seen, list) and not set(known) - set(seen)):
                 continue
@@ -1007,14 +1010,27 @@ class Tasks:
         return {**fields, "answered": {k: v for k, v in answered.items() if k != "account"}}
 
     @staticmethod
-    def _known(deal_accounts: list, premise: list) -> list:
-        """What a preparation is told of her accounts (``meta.deal_accounts``, ``meta.premise_accounts``) as short hashes,
-        each once, sorted: kept on the task (``fields.known``) to see a new one come (never an account as it is)."""
+    def _known(deal_accounts: list, premise: list, card: Optional[list] = None) -> list:
+        """What a preparation is told of her accounts (``meta.deal_accounts``, ``meta.premise_accounts``, PRM_ACCOUNT_CARD's
+        ``meta.card_accounts``) as short hashes, each once, sorted: kept on the task (``fields.known``) to see a new one
+        come (never an account as it is)."""
         keys = [f"{a.get('platform')}:{str(a.get('account') or '').casefold()}:{a.get('uid') or ''}"
                 for a in deal_accounts or [] if isinstance(a, dict)]
         keys += [f"premise:{a.get('kind')}:{str(a.get('no') or '').casefold()}" for a in premise or []
                  if isinstance(a, dict)]
+        keys += [f"card:{a.get('platform')}:{str(a.get('no') or '').casefold()}:{a.get('uid') or ''}" for a in card or []
+                 if isinstance(a, dict)]
         return sorted({hashlib.sha1(k.encode("utf-8")).hexdigest()[:12] for k in keys})
+
+    def _told_accounts(self, task: dict) -> tuple:
+        """``(premise, card)``: what a preparation of the task is told of her accounts besides the trusted ones.  The
+        switch PRM_ACCOUNT_CARD off: PRM_BOSS_PREMISE's (``_premise_accounts``), no card.  On: her card's usable
+        entries in its order (``card_use``: a boss's forwarded accounts are on it), and no premise list of its own (an
+        entry of a platform in conflict is no number to check)."""
+        card = card_use.entries(self._service, task["party_id"])
+        if card is None:
+            return self._premise_accounts(task["deal_id"]), None
+        return [], card_use.job_accounts(card_use.usable(card))
 
     def _premise_accounts(self, deal_id) -> list:
         """PRM_BOSS_PREMISE on: her accounts named in what a boss forwarded and not known from a verified source
@@ -1087,7 +1103,8 @@ class Tasks:
             # (what it was told of her accounts: a new one known later prepares it again, ``_wake_accounts``; the newest
             # line it was given: a judgement of lines no newer prepares nothing again, ``spotted``)
             fields = {**(task["fields"] or {}), "known": self._known(meta["deal_accounts"],
-                                                                      meta.get("premise_accounts") or []),
+                                                                      meta.get("premise_accounts") or [],
+                                                                      meta.get(card_use.KEY)),
                       "upto": max((int(x.get("n") or 0) for x in task["lines"]), default=0)}
             self._service.store.update_task(task_id, now, state="preparing", fields=fields)
             logger.info("PRM: 「做事」: job #%d prepares task %d (%d line(s), %d file(s))", job_id, task_id,
@@ -1148,9 +1165,11 @@ class Tasks:
         creator = svc._creator_ids(task["deal_id"])
         if creator:
             meta["creator"] = creator
-        premise = self._premise_accounts(task["deal_id"])
+        premise, card = self._told_accounts(task)
         if premise:                                    # (PRM_BOSS_PREMISE: checked in 聚水潭 like a number she typed)
             meta["premise_accounts"] = premise
+        if card:                                       # (PRM_ACCOUNT_CARD: her card's numbers, checked the same way
+            meta[card_use.KEY] = card                  # after the ones typed in the task, before any name)
         return meta, files
 
     def _deal_accounts(self, deal: Optional[dict], party: dict) -> list:
@@ -1839,7 +1858,9 @@ class Tasks:
             how = how.format(name=self._service.wechat_review.shown(str(acct.get("name") or ""),
                                                                     self._service.store.party(task["party_id"]),
                                                                     task["deal_id"]))
-        if source in ("name", "typed", "premise") and acct.get("fans") is not None:
+        if source == "card":                           # (PRM_ACCOUNT_CARD: 「这个号：她在群里发的、在聚水潭核过」)
+            how = how.format(said=" ".join(str(acct.get("said") or "").split())[:30] or "机器人记着的")
+        if source in ("name", "typed", "premise", "card") and acct.get("fans") is not None:
             how += f"，粉丝 {acct['fans']}"
         return f"这个号：{how}"
 
@@ -2249,6 +2270,11 @@ class Tasks:
                 logger.info("PRM: 「做事」: task %d waits for 达人的平台号自己找's question (no question of its own)",
                             task["id"])
                 return
+            if admin == ["account"] and self._card_untried(task):
+                self._drop_pictures(sheets)
+                logger.info("PRM: 「做事」: task %d: her card holds an account its preparation was not told; prepared "
+                            "again (``_wake_accounts``), nobody asked", task["id"])
+                return
             text = self._gap_text(task, party, admin[0])
             files = list(sheets) if admin[0] == "pictures" else []
             if not files:
@@ -2289,6 +2315,18 @@ class Tasks:
             kept = [n for n in fields.get("notices") or [] if isinstance(n, dict) and n.get("text") != flat]
             fields["notices"] = [*kept, {"text": flat, "pics": pics}][-NOTICES_KEPT:]
             self._service.store.update_task(task["id"], now, fields=fields)
+
+    def _card_untried(self, task: dict) -> bool:
+        """PRM_ACCOUNT_CARD on: does her card hold a usable account the task's last preparation was not told (it came
+        while that ran)?  Then the admin is not asked for her account: ``_wake_accounts`` prepares it again with it."""
+        if not card_use.usable(card_use.entries(self._service, task["party_id"]) or []):
+            return False
+        store = self._service.store
+        deal, party = store.deal(task["deal_id"]), store.party(task["party_id"]) or {}
+        seen = (task.get("fields") or {}).get("known")
+        if deal is None or not party or not isinstance(seen, list):
+            return False
+        return bool(set(self._known(self._deal_accounts(deal, party), *self._told_accounts(task))) - set(seen))
 
     def _account_busy(self, task: dict) -> bool:
         finder = getattr(self._service, "account_find", None)

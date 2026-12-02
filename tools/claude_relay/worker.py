@@ -3615,6 +3615,48 @@ def account_find_lines(meta: dict) -> list:
     return []
 
 
+# 达人资料卡 · 平台号 (the bot's PRM_ACCOUNT_CARD, 2026-12-02): her platform accounts the bot keeps on her card, from every
+# place she is talked about (``meta.card_accounts``: [{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" |
+# "checked" | "heard", "from", "conflict"}], best first, full numbers; CARD_KEY is the bot's src/prm/card_use.py KEY: a
+# test keeps them in step).  ONE line before her words; while it is there no line asks her for an account
+# (ACCOUNT_WANTED_LINE).  A bot without the switch, or with it off, sends no such key: the prompt as before.
+CARD_KEY = "card_accounts"
+CARD_HEAD = "机器人记着她的平台号："
+CARD_USE = "要用平台号时先用这里的，不要再问她要；这里没有的平台才问。"
+CARD_CONFLICT = "有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。"
+CARD_HEARD = "聊天里说过、还没核"
+CARD_STATES = ("confirmed", "checked", "heard")
+CARD_MAX = 6
+
+
+def card_line(meta: dict) -> str:
+    """The prompt's line of her card (``meta.card_accounts``): each entry 「抖音号 …（UID …）」 / 「抖音 UID …」 /
+    「小红书号 …」 with where the bot has it from (a ``heard`` one adds CARD_HEARD), 「；」 between them; CARD_USE at the end,
+    CARD_CONFLICT instead when any entry's sayings disagree.  Only entries of their shape (a platform, a state, a 号 or a
+    UID of its shape); "" for none (the prompt as before)."""
+    items = meta.get(CARD_KEY) if isinstance(meta, dict) else None
+    if not isinstance(items, list):
+        return ""
+    said, conflict = [], False
+    for item in items[:CARD_MAX]:
+        if not isinstance(item, dict) or item.get("platform") not in ("dy", "xhs") or item.get("state") not in CARD_STATES:
+            continue
+        no, uid = item.get("no"), item.get("uid")
+        no = no.strip() if isinstance(no, str) and _ACCOUNT_NO.match(no.strip()) else ""
+        uid = uid.strip() if isinstance(uid, str) and _ACCOUNT_UID.match(uid.strip()) else ""
+        if not no and not uid:
+            continue
+        platform = "抖音" if item["platform"] == "dy" else "小红书"
+        label = f"{platform}号 {no}" + (f"（UID {uid}）" if uid else "") if no else f"{platform} UID {uid}"
+        where = _untagged(" ".join(str(item.get("from") or "").split()))[:30]
+        why = "，".join(x for x in (where, CARD_HEARD if item["state"] == "heard" else "") if x)
+        said.append(label + (f"（{why}）" if why else ""))
+        conflict = conflict or item.get("conflict") is True
+    if not said:
+        return ""
+    return CARD_HEAD + "；".join(said) + "。" + (CARD_CONFLICT if conflict else CARD_USE)
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
                record_note: str = "") -> str:
@@ -3638,7 +3680,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise), a forwarded
     聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
     likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
-    right after that, before
+    right after that, then 达人的平台号自己找's (``account_find_lines``) and her 资料卡's line (its PRM_ACCOUNT_CARD:
+    ``card_line``; with it there, the line that asks her for an account is left out), before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before)."""
@@ -3746,7 +3789,11 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
     if named:
         lines.append(named)
-    lines += account_find_lines(meta)                    # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
+    card = card_line(meta)                               # (the bot's PRM_ACCOUNT_CARD: her card; she is not asked)
+    lines += [line for line in account_find_lines(meta)  # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
+              if not (card and line == ACCOUNT_WANTED_LINE)]
+    if card:
+        lines.append(card)
     if mac_context:
         lines.append(mac_context)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):
