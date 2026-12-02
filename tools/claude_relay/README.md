@@ -638,6 +638,24 @@ worker（`do_account_find_job` → `platforms.daren_find`）每个查询在平�
 
 机器人把她在各处说过的平台号记在她的资料卡上。开着时她的草稿任务（她的消息、开场白、补发货盘、做手卡、签收后问一句、开专属佣金那一步；百应草稿没有）带 `meta.card_accounts` = `[{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" | "checked" | "heard", "from", "conflict"}]`（最多 6 条，好的在前，完整号码）。worker 在平台号自己找那几行后面、Mac 的上下文和 <creator_message> 前面加**一行**（`card_line`）：「机器人记着她的平台号：抖音号 …（UID …）（寄样单）；抖音 UID …（她在群里发的，聊天里说过、还没核）；小红书号 …（达人名单）。要用平台号时先用这里的，不要再问她要；这里没有的平台才问。」（`heard` 的在来源后面加「，聊天里说过、还没核」；有一条 `conflict` 时结尾换成「有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。」）；有这一行时不加 `ACCOUNT_WANTED_LINE`，也不加老板转来的号那一行（`premise_line`）和她打的号那一行（`ACCOUNT_TYPED_LINE`）：卡上有它们。「做事」的准备任务带同一个键（只有能用的条目）：`task_stage.card_numbers` 把它们排在她这次打的号之后、老板转来的号和名字之前在聚水潭核（抖音有 UID 用 UID），查到的 `account.source` 是 `card`、`account.said` 是来源（机器人的通知写「这个号：她在群里发的、在聚水潭核过」），对上几位时 `why` 是「机器人记着的号对上了几位」。没有这个键、空的、写错的：提示和准备都一字不差；旧 worker 只是不加这一行。
 
+### 「大脑」（Windows 的 `PRM_PLAN`，off / shadow / on，默认 off；2026-12-01 试运行，2026-12-02 正式版）
+
+达人说了一阵话，机器人先问一次「大脑」：一个不用起草模型的任务（`meta.op` `plan`，带 `party_id`，答复是 JSON）。worker（`do_plan_job` → `tools/claude_relay/plan_stage.py`，按路径加载）把机器人打过码的请求（她这几句、前面的聊天、她现在的情况、这个机器人能做的事）和规则文件 `tools/claude_relay/plan_rules.md`（店里电脑上的助手 `plans --rules` 读的也是这一份）发一次 DeepSeek（`chat/completions`、temperature 0、thinking disabled、不走代理，密钥只在 Authorization 头里），答复严格读成「她在要什么、回她什么、最多 3 件要办的事、要问管理员的一句、把握高 / 低」，读不懂就是问题、从不猜。worker 能接这种任务时在 `GET /relay/next` 带 `X-Relay-Ops: plan`。
+
+**用哪个模型**：config.json 的 `plan.model`；没写就用 `prm_provider.model`（模型名后面 Claude Code 的「[1m]」去掉）。`shadow` 只记下来比；**`on` 是真的照它办**（下面），要用这个账号最强的模型：
+
+```json
+"plan": {"model": "deepseek-v4-pro"}
+```
+
+`--check` 的 `plan (PRM_PLAN 大脑, op plan): …` 那一行写着用的是哪个模型（从哪个设置来）；这台 worker 会接 `plan` 任务、却没写 `plan.model`、用的又是小模型（`prm_provider.small_model`）或默认的 `deepseek-flash` 时，下面多一行 `WARNING: plan: …`（退出码不变）。
+
+**`on`：草稿照大脑的办**（机器人那边：先问大脑、再放出同一批话的草稿任务）。草稿任务带 `meta.plan` = `{"v": 2, "plan_id", "read", "actions": [{"tool", "args", "why"}], "ask_admin", "sure", "reply"}`（`v` 是 2，请求和答复照旧是第 1 版）：
+
+- 提示里多**一块**（`plan_line` → `plan_stage.draft_block`），在机器人知道的她的那些行、Mac 的上下文之后，`<creator_message>` 之前：她在要什么；机器人自己去办的（`sample_order` 在机器人开着「做事」（任务带 `meta.task_note`）时由「做事」准备，`exclusive_link` 照「建链接」办，`find_account` 由找号的去找）；这份草稿要带的（`xhs_code` → `xhs.direct_plan`，`return_order` → `jst.return_order`，`send_assets` → 货盘图 / 直播手卡，没开「做事」时 `sample_order` 也可以是草稿自己的 `jst.sample_order`；选款链接草稿发不了，标要注意）；这份草稿要做的和不能做的：要寄样只回一句「在安排了」（不提货盘、不写数字、不再问她说过的），大脑没让办的事不办也不答应，`ask_admin` 不空或 `sure` 是 low 时只回一句接住的话（不填平台动作、不附文件、不做手卡）。
+- 模型答完以后在代码里照它核（`plan_stage.enforce`，在传文件、做手卡、预览之前）：大脑没让的平台动作、货盘文件（路径里有「货盘」）、手卡请求去掉（只回一句接住的话时所有文件都去掉；她的「做事」那一票是寄样而大脑没说寄样的，也去掉），大脑要的口令 / 退样单 / 货盘 / 手卡 / 选款链接草稿里没有的写出来，从不替它补；有一样就 `needs_attention`，`reason` 最前面一行「大脑定的这一次怎么办：去掉了…；大脑要…，草稿里没有」。日志只有编号和种类。
+- `meta.plan` 不是这个样子（不是对象、`v` 不是 2、没有 `read`、不认识的 tool、超过 3 件、`sure` 不是 high / low…）：当没有这个键，提示和结果一字不差，日志一行（只有编号）。没有这个键：提示、`--json-schema`、系统说明、结果和以前一字不差。旧 worker 不认 `meta.plan`：草稿照旧写，机器人照样去办它那几件。
+
 ### 两端的版本
 
 旧版 worker 不会说自己能做 prm 任务（请求里没有 `X-Relay-Kinds`），机器人就不会把 prm 任务交给它：达人的话永远不会被当成 cc 任务执行。升级时先升级 Mac 端，再在 Windows 上打开 `PRM_COPILOT`。
