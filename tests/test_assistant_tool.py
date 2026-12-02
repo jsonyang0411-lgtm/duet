@@ -186,7 +186,7 @@ def test_doctor_says_what_works_and_never_the_config(tool, pc, capsys):
     assert code == 0, out
     assert "config.json：在" in out and "内容不显示" in out and TOKEN not in out
     assert "聚水潭命令行：在" in out and "子账号核对：设了" in out and "ZTO、SF（第一个是默认）" in out
-    assert "商品目录：" in out and "帽子图库（对图单）：能用" in out
+    assert "商品目录：" in out and "帽子图库（对图单 sheet、看图认款 match）：能用" in out and "切图（cut）：能用" in out
     assert "机器人的数据库：能读（只读打开；合作单 1 张，在等批准的寄样单草稿 0 份）" in out
     assert "结论：能查单、查商品、预览。" in out
     (pc.home / "assistant.json").write_text("{}", encoding="utf-8")
@@ -993,7 +993,8 @@ TOOL_CMD = "python -X utf8 C:/webot-win-worker/tools/assistant/assist.py"
 READS = ("doctor", "orders --creator x", "order YP2611010000001", "find-creator 小美", "products A72",
          "sheet 图片/1.jpg=A7", "preview 寄样单/x.json", "preview-again 寄样单/x.json", "template sample", "plans",
          "plans --differs --days 7", "plans --name 小美", "plans --rules", "card 小美", "card 小美 --full",
-         "card --id 3")
+         "card --id 3", "match 图片/1.jpg 图片/0a1b2c3d4e5f-20261202-101010/02.jpg", "match 图片/1.jpg --json",
+         "cut 图片/截图.jpg 0,0.1,1,0.6", "cut 图片/截图.jpg 0.05,0.2,0.95,0.55 --grid 3x1")
 WRITES = ("create 寄样单/x.json --yes-i-read-this 0123456789ab", "create-again 寄样单/x.json --yes-i-read-this 0123456789ab",
           "settle 0123abcd made YP2611010000001", "settle 0123abcd not-made")
 
