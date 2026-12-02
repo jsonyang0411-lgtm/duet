@@ -394,11 +394,19 @@ def test_her_xhs_number_off_the_card_starts_her_plan(desk):
     assert f"creator_platform_id = 她的小红书号 {XHS_NO}（达人名单）" in LC.note_of(job)
 
 
-def test_two_sayings_of_her_uid_are_not_used(desk):
+def test_two_sayings_of_her_uid_are_not_used_and_the_owner_is_told_to_settle_them(desk):
+    """Neither is used, and the answer never sends the owner to type a UID into the 起草备注 (merge 2026-12-02): it
+    names the card's own ways, 「号 名字 编号」 / 「号 名字 UID 号码」; two sayings of her 抖音号 the same."""
     card_of(desk.prm, entry("dy", uid=DY_UID, conflict=True), entry("dy", uid="5100000000000099", said="她在私聊里发的",
                                                                     conflict=True))
-    assert desk.admin(f"建链接 小美 {LC.CODE1}") == f"{LC.WHO}：{lc.NO_UID_TEXT.format(known='')}"
-    assert LC.step_jobs(desk) == []
+    assert desk.admin(f"建链接 小美 {LC.CODE1}") == f"{LC.WHO}：{lc.NO_UID_CLASH_TEXT}"
+    assert desk.admin("建链接 小美") == f"{LC.WHO}：{lc.NO_UID_CLASH_TEXT}"
+    assert "备注" not in lc.NO_UID_CLASH_TEXT and "号 名字 编号" in lc.NO_UID_CLASH_TEXT
+    card_of(desk.prm, *CLASH)
+    assert desk.admin(f"建链接 小美 {LC.CODE1}") == f"{LC.WHO}：{lc.NO_UID_CLASH_TEXT}"
+    card_of(desk.prm, *CLASH, LISTED_XHS)                         # (her 小红书号 usable: her plan, as ever)
+    assert desk.admin("建链接 小美").startswith(f"{LC.WHO}：准备小红书口令计划（小红书号 …0042（达人名单））")
+    assert len(LC.step_jobs(desk)) == 1
 
 
 def test_a_uid_off_the_card_the_bot_knows_as_another_creators_is_refused(desk):

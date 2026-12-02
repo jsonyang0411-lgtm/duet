@@ -3571,6 +3571,7 @@ ACCOUNT_TYPED_LINE = ("她（或她那边的人）在聊天里打过平台号：
 ACCOUNT_WANTED_LINE = ("合作单上还没有她的小红书号或抖音号（机器人按她的名字在聚水潭里没找到）。这条消息要我们做具体的事（寄样、口令、"
                        "链接）时，回复里顺便问一次她的小红书号或抖音号：称呼「老师」「您」，不用感叹号，一句话；只是闲聊、没有要我们做的事时"
                        "不问，开场白里不问。")
+_ACCOUNT_TYPED_HEAD = ACCOUNT_TYPED_LINE.split("{accounts}")[0]
 _ACCOUNT_LABELS = {"xhs": "小红书号", "douyin": "抖音号"}
 _ACCOUNT_NO = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")
 _ACCOUNT_UID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
@@ -3619,9 +3620,9 @@ def account_find_lines(meta: dict) -> list:
 # place she is talked about (``meta.card_accounts``: [{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" |
 # "checked" | "heard", "from", "conflict"}], best first, full numbers; CARD_KEY is the bot's src/prm/card_use.py KEY: a
 # test keeps them in step).  ONE line before her words; while it is there no line asks her for an account
-# (ACCOUNT_WANTED_LINE) and the line of a boss's forwarded accounts is not there either (``premise_line``: her card has
-# them, heard; that line says 「先用它」 where the card's may say 「先不要用」).  A bot without the switch, or with it off,
-# sends no such key: the prompt as before.
+# (ACCOUNT_WANTED_LINE), and neither the line of a boss's forwarded accounts (``premise_line``) nor that of the numbers
+# she typed (ACCOUNT_TYPED_LINE) is there: her card has them, heard, and their 「先用它」 would clash with the card's
+# 「先不要用」.  A bot without the switch, or with it off, sends no such key: the prompt as before.
 CARD_KEY = "card_accounts"
 CARD_HEAD = "机器人记着她的平台号："
 CARD_USE = "要用平台号时先用这里的，不要再问她要；这里没有的平台才问。"
@@ -3683,7 +3684,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
     likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
     right after that, then 达人的平台号自己找's (``account_find_lines``) and her 资料卡's line (its PRM_ACCOUNT_CARD:
-    ``card_line``; with it there, the line that asks her for an account and ``premise_line`` are left out), before
+    ``card_line``; with it there, the line that asks her for an account, the typed line and ``premise_line`` are left
+    out), before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before)."""
@@ -3793,8 +3795,10 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     named = "" if card else premise_line(meta)
     if named:
         lines.append(named)
-    lines += [line for line in account_find_lines(meta)  # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
-              if not (card and line == ACCOUNT_WANTED_LINE)]
+    # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once; with her card's line neither the ask nor what she typed,
+    # which her card has, heard: the typed line's 「先用它」 would clash with the card's 「先不要用」)
+    lines += [line for line in account_find_lines(meta)
+              if not (card and (line == ACCOUNT_WANTED_LINE or line.startswith(_ACCOUNT_TYPED_HEAD)))]
     if card:
         lines.append(card)
     if mac_context:

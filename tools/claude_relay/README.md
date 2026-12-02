@@ -636,7 +636,7 @@ worker（`do_account_find_job` → `platforms.daren_find`）每个查询在平�
 
 ### 达人资料卡 · 平台号（Windows 的 `PRM_ACCOUNT_CARD`，默认关；2026-12-02）
 
-机器人把她在各处说过的平台号记在她的资料卡上。开着时她的草稿任务（她的消息、开场白、补发货盘、做手卡、签收后问一句、开专属佣金那一步；百应草稿没有）带 `meta.card_accounts` = `[{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" | "checked" | "heard", "from", "conflict"}]`（最多 6 条，好的在前，完整号码）。worker 在平台号自己找那几行后面、Mac 的上下文和 <creator_message> 前面加**一行**（`card_line`）：「机器人记着她的平台号：抖音号 …（UID …）（寄样单）；抖音 UID …（她在群里发的，聊天里说过、还没核）；小红书号 …（达人名单）。要用平台号时先用这里的，不要再问她要；这里没有的平台才问。」（`heard` 的在来源后面加「，聊天里说过、还没核」；有一条 `conflict` 时结尾换成「有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。」）；有这一行时不加 `ACCOUNT_WANTED_LINE`，也不加老板转来的号那一行（`premise_line`：卡上有它们）。「做事」的准备任务带同一个键（只有能用的条目）：`task_stage.card_numbers` 把它们排在她这次打的号之后、老板转来的号和名字之前在聚水潭核（抖音有 UID 用 UID），查到的 `account.source` 是 `card`、`account.said` 是来源（机器人的通知写「这个号：她在群里发的、在聚水潭核过」），对上几位时 `why` 是「机器人记着的号对上了几位」。没有这个键、空的、写错的：提示和准备都一字不差；旧 worker 只是不加这一行。
+机器人把她在各处说过的平台号记在她的资料卡上。开着时她的草稿任务（她的消息、开场白、补发货盘、做手卡、签收后问一句、开专属佣金那一步；百应草稿没有）带 `meta.card_accounts` = `[{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" | "checked" | "heard", "from", "conflict"}]`（最多 6 条，好的在前，完整号码）。worker 在平台号自己找那几行后面、Mac 的上下文和 <creator_message> 前面加**一行**（`card_line`）：「机器人记着她的平台号：抖音号 …（UID …）（寄样单）；抖音 UID …（她在群里发的，聊天里说过、还没核）；小红书号 …（达人名单）。要用平台号时先用这里的，不要再问她要；这里没有的平台才问。」（`heard` 的在来源后面加「，聊天里说过、还没核」；有一条 `conflict` 时结尾换成「有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。」）；有这一行时不加 `ACCOUNT_WANTED_LINE`，也不加老板转来的号那一行（`premise_line`）和她打的号那一行（`ACCOUNT_TYPED_LINE`）：卡上有它们。「做事」的准备任务带同一个键（只有能用的条目）：`task_stage.card_numbers` 把它们排在她这次打的号之后、老板转来的号和名字之前在聚水潭核（抖音有 UID 用 UID），查到的 `account.source` 是 `card`、`account.said` 是来源（机器人的通知写「这个号：她在群里发的、在聚水潭核过」），对上几位时 `why` 是「机器人记着的号对上了几位」。没有这个键、空的、写错的：提示和准备都一字不差；旧 worker 只是不加这一行。
 
 ### 两端的版本
 

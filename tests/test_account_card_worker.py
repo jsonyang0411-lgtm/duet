@@ -111,6 +111,20 @@ def test_with_the_line_there_she_is_never_asked_for_an_account(worker):  # noqa:
     assert prompt(worker, odd) == prompt(worker, asks)
 
 
+def test_with_the_card_no_typed_line_and_the_found_line_stays(worker):  # noqa: F811
+    """A number she typed is on her card (heard): with the card's line the typed line (「先用它」) is not there, even when
+    the card says not to use two sayings; an account the admin confirmed (``found``: no clash, confirmed) stays."""
+    typed = {af.META: {"typed": [{"kind": "uid", "no": DY_UID}]}}
+    head = "她（或她那边的人）在聊天里打过平台号："
+    assert head in prompt(worker, job_with(**typed))
+    for items in ([GROUP_UID], CLASH):
+        said = prompt(worker, job_with(**typed, **{card_use.KEY: shaped(*items)}))
+        assert head not in said and said == prompt(worker, job_with(**{card_use.KEY: shaped(*items)}))
+    found = {af.META: {"found": [{"kind": "douyin", "no": DY_NO, "uid": DY_UID}]}}
+    said = prompt(worker, job_with(**found, **{card_use.KEY: shaped(CHECKED_DY)}))
+    assert said.count("合作单上记着她的平台号（机器人在聚水潭里按她的名字找到、运营确认过是她的）") == 1
+
+
 def test_with_the_card_no_premise_line_without_it_the_premise_line_is_ba412b8s(worker):  # noqa: F811
     """One account line, not two: the card's line takes a boss's forwarded accounts' place (its 「先用它」 would clash
     with the card's 「先不要用」); without the card's line that line is word for word ba412b8's, where it was."""

@@ -24,7 +24,8 @@ says where the last one stopped.  A restart reads the record and goes on from th
 
 - 抖音: her UID (``_uid``: the 起草备注's 「UID …」 (refused when the bot knows it as another creator's), her verified 抖店
   sample order's, a link's, the 达人名单's, a boss's forwarded record's; then her 资料卡's, PRM_ACCOUNT_CARD, the answer
-  saying where it is from, refused as the note's; a card with her 抖音号 and no UID yet says so); the products (``_products``): the ones typed
+  saying where it is from, refused as the note's; a card with her 抖音号 and no UID yet says so, one with two sayings
+  of her 抖音 account says the owner settles them first); the products (``_products``): the ones typed
   after her name, else the ones her 起草备注 names (``read_note``: read conservatively; a negation near a code, a number
   after 货盘 that reads as a date, a version or a count, two prefixes or one taken back: nothing is guessed, the answer
   says what was read and asks for them typed), else her newest sample order the bot knows (one it made: its products by
@@ -269,6 +270,9 @@ FOREIGN_UID_TEXT = "备注里的 UID {uid} 机器人记在另一位达人名下�
 NO_UID_CARD_TEXT = ("不知道她的抖音 UID（开专属佣金、绑专属链接要它）：记着她的抖音号 {no}，UID 还没查到，没起草："
                     "查到以后再发「建链接 名字」")
 FOREIGN_CARD_UID_TEXT = "机器人记着的 UID {uid}（{said}）记在另一位达人名下，没起草：核对后再发"
+# ... and her card holds two sayings of her 抖音号 / UID (the owner is asked which, never sent to type one into the note)
+NO_UID_CLASH_TEXT = ("她的抖音号 / 抖音 UID 资料卡上记着两个说法，机器人先不用，没起草：先定是哪个（回机器人问的「号 名字 编号」，"
+                     "或者发「号 名字 UID 号码」），再发「建链接 名字」")
 NO_PRODUCTS_TEXT = ("不知道建哪几款，没起草：她没有机器人知道的抖店寄样单，起草备注里也没写款的编码。发「建链接 名字 编码…」"
                     "（A7 开头的编码、货盘序号），或者用「备注 名字：…」写上款的编码再发")
 HAND_UNKNOWN_TEXT = ("她最近的寄样单 {order} 是手动建的，机器人不知道上面是哪几款，没起草：发「建链接 名字 编码…」，"
@@ -623,12 +627,18 @@ class LinkCommand:
                 return "", BOTH_TEXT
             platform = "dy" if uid else "xhs" if xhs else ""
         carded, _ = card_use.card_no(self._service, party["id"], "dy", without_uid=True)
+        # (PRM_ACCOUNT_CARD: two sayings of her 抖音 account on her card: the owner settles them, 「号 名字 …」)
+        clash = any(e["platform"] == "dy" and e["conflict"] for e in card_use.entries(self._service, party["id"]) or [])
         if not platform:
+            if clash:
+                return "", NO_UID_CLASH_TEXT
             if carded:                                 # (PRM_ACCOUNT_CARD: her 抖音号 is on her card, its UID not yet)
                 return "", NO_UID_CARD_TEXT.format(no=tail(carded))
             douyin = self._douyin_no(deal, party, note)
             return "", NO_UID_TEXT.format(known=f"（只知道她的抖音号 {tail(douyin)}）") if douyin else NO_ACCOUNT_TEXT
         if platform == "dy" and not uid:
+            if clash:
+                return "", NO_UID_CLASH_TEXT
             if carded:
                 return "", NO_UID_CARD_TEXT.format(no=tail(carded))
             douyin = self._douyin_no(deal, party, note)
