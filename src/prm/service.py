@@ -157,7 +157,7 @@ from .takeover_tell import TakeoverTell
 from . import boss_dm
 from .boss_dm import BossDm
 from .boss_at_tell import BossAtTell
-from .owed_tell import OwedTell
+from .owed_tell import OwedTell, promise_words
 from . import followup_daily
 from .followup_daily import FollowupDaily
 from . import account_find
@@ -589,6 +589,24 @@ def ack_only(text: str) -> bool:
                 return False
             rest = rest[len(word):]
     return True
+
+
+# 接群 / a takeover's catch-up (``_link_catch_up``, 2026-12-02; real use: the owner typed a bare 「好的」 right after an
+# operator's sample request in a group, the catch-up took it for our answer, and the request was never drafted): a line
+# of ours this short that only acknowledges answers nothing (``bare_ack``)
+OWN_ACK_CHARS = 6
+
+
+def bare_ack(text) -> bool:
+    """Is a line of ours only an acknowledgement, no answer to her side's lines before it (``_link_catch_up``)?  At most
+    OWN_ACK_CHARS characters once punctuation, emoji and WeChat's sticker tags are left out (``_ACK_NOISE``,
+    ``_ACK_TAGS``), and nothing but ``ack_only``'s words (「好的」「收到」「嗯嗯」「好的～」「👌」) or words that promise to
+    come back (``owed_tell.promise_words``: 「稍等」「好的稍等」「我看一下」).  A picture, a link, anything longer: an
+    answer, as before."""
+    text = str(text or "")
+    if not text.strip() or len(_ACK_NOISE.sub("", _ACK_TAGS.sub("", text))) > OWN_ACK_CHARS:
+        return False
+    return ack_only(text) or promise_words(text)
 
 
 def _norm(text: str) -> str:
@@ -4515,7 +4533,9 @@ class PrmService:
         that member's private chat counts, what was read of the group, and how to confirm, move it or drop it.
         没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): ALL_NOTICE, a group with no registered creator the scan took
         (how many of her side, never their names; how its drafts go once confirmed); ``info["maybe"]`` (rule C): a
-        老板拉的群 the card was not sure was new."""
+        老板拉的群 the card was not sure was new.  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): ``info["operators"]``, each
+        member taken for an operator another deal hangs on, one line each (her name and that deal's 称呼 masked as the
+        rest)."""
         review = self.wechat_review
         party, out = info.get("party") or {}, info.get("out") or {}
         call = review.creator_name(party, out.get("deal_id")) if party.get("id") else "她"
@@ -4557,6 +4577,14 @@ class PrmService:
         if same:
             bits.append(f"另有合作单也叫「{call}」（" + "、".join(f"{s['id']} 号" for s in same) + "），没合并，两边分开记")
         bits.append(said)
+        for op in info.get("operators") or []:        # (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS)
+            them = op.get("party") if isinstance(op, dict) and isinstance(op.get("party"), dict) else None
+            if them is None or not them.get("id"):
+                continue
+            theirs = self._store.deal_of(int(them["id"]))
+            who = review.shown(op.get("name") or "", them) or "（没有名字）"
+            bits.append(f"「{who}」挂着另一张合作单「{review.creator_name(them, theirs['id'])}」（{theirs['id']} 号），"
+                        "机器人当她是运营：她在这个群里说的话也起草，私聊照旧算那张合作单的")
         caught = out.get("caught") or {}
         if not caught.get("read"):
             bits.append("群里之前的话这次读不出来：从现在起她那边说的话照常起草")
@@ -4585,7 +4613,8 @@ class PrmService:
         hers do), the newest GROUP_LINES_KEPT; ``meta.group.lines``) and is kept on her deal for her private
         drafts (``_group_line``: the lines it has not kept yet, her own 三方群 having been read before; only a group
         that is her deal's 三方群, ``_three_party_lines``).  No 开场白: the talk is going on.  Her lines after our last
-        one there (none of ours: all of hers) are lines waiting for an
+        one there (none of ours: all of hers; a bare 「好的」「收到」「稍等」 of ours, ``_answers_nothing``, is no answer,
+        2026-12-02) are lines waiting for an
         answer: the newest LINK_TAIL of them go to one draft job, as if she wrote them now (``_take``: ``meta.link_first``,
         its draft always waits for a person, PRM_LINKED_GROUPS_AUTO or not; a person having her deal records them), the
         rest are context.  WeChat's own lines
@@ -4625,7 +4654,8 @@ class PrmService:
                 continue
             sender = str(msg.get("sender_id") or "")
             if msg.get("is_own"):
-                ours_at = max(ours_at, written)
+                if not self._answers_nothing(msg):     # (a bare 「好的」 of ours answers nothing: 2026-12-02)
+                    ours_at = max(ours_at, written)
                 items.append((msg, written, "us"))
             elif sender == party["wxid"]:
                 items.append((msg, written, "creator"))
@@ -4633,8 +4663,8 @@ class PrmService:
                 items.append((msg, written, "side"))
             else:
                 who = self.boss_groups.who(row, sender, str(msg.get("sender_name") or ""))
-                if who == GROUP_US:            # (one of our own people, PRM_GROUP_OURS: ours, it answers her too)
-                    ours_at = max(ours_at, written)
+                if who == GROUP_US and not self._answers_nothing(msg):   # (one of our own people, PRM_GROUP_OURS:
+                    ours_at = max(ours_at, written)                      # ours, it answers her too)
                 items.append((msg, written, "boss" if who == BOSS_WHO else "us" if who == GROUP_US else "member"))
         waiting = [msg for msg, written, who in items if who in ("creator", "side") and written > ours_at]
         tail = {id(msg) for msg in waiting[-LINK_TAIL:]}
@@ -4662,6 +4692,14 @@ class PrmService:
                     len(items), told, len(tail), f" -> job #{job['id']}" if job else "")
         return {"read": True, "since": (newest + 1) if newest is not None else since, "context": told,
                 "waiting": len(tail), "job": int(job["id"]) if job else None, "held": held}
+
+    def _answers_nothing(self, msg: dict) -> bool:
+        """``_link_catch_up`` (2026-12-02, no switch: a fix): is a line of ours in the group no answer to her side's
+        lines before it?  A bare acknowledgement (``bare_ack``: 「好的」「收到」「好的稍等」「嗯嗯」…), or one of the bot's holding
+        replies typed by hand (PRM_HOLDING_TEXT, PRM_NIGHT_HOLDING_TEXT, AUTO_HOLDING_TEXT: they promise an answer)."""
+        said = message_text(msg)
+        return bare_ack(said) or _norm(said) in {_norm(t) for t in (self._holding_text, self._night_holding_text,
+                                                                   AUTO_HOLDING_TEXT)}
 
     def _three_party_lines(self, row: dict, chat: str, party: dict) -> bool:
         """Are a linked group's lines kept on her deal (``_group_line``: her private drafts are told them,

@@ -219,11 +219,12 @@ class AdvancedPostTests(_TempEnv):
         for key in ("PRM_BOSS_GROUP_MAX", "PRM_BOSS_CALL"):
             self.assertEqual(fields[key]["requires"][0]["key"], "PRM_BOSS_GROUPS")
         prm = next(g for g in groups if g["id"] == "prm")
-        # (after them: PRM_BOSS_GROUP_PICK (2026-11-13), PRM_LINKED_GROUPS_AUTO, and 2026-11-11's group switches)
+        # (after them: PRM_BOSS_GROUP_PICK (2026-11-13), PRM_GROUP_OPERATORS (2026-12-02), PRM_LINKED_GROUPS_AUTO, and
+        # 2026-11-11's group switches)
         keys = [f["key"] for f in prm["fields"]]
         at = keys.index("PRM_BOSS_GROUPS")
-        self.assertEqual(keys[at:at + 5], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
-                                           "PRM_BOSS_GROUP_PICK", "PRM_LINKED_GROUPS_AUTO"])
+        self.assertEqual(keys[at:at + 6], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
+                                           "PRM_BOSS_GROUP_PICK", "PRM_GROUP_OPERATORS", "PRM_LINKED_GROUPS_AUTO"])
         for key, value in (("PRM_BOSS_GROUP_MAX", "2"), ("PRM_BOSS_GROUP_MAX", "21"), ("PRM_BOSS_GROUPS", "maybe"),
                            ("PRM_BOSS_CALL", "一二三四五六七八九十一")):
             status, body = _request("/api/advanced", "POST", {"values": {key: value}})
@@ -237,13 +238,14 @@ class AdvancedPostTests(_TempEnv):
         """PRM_LINKED_GROUPS_AUTO (接手任何合作群, decision 2026-11-10): an on/off switch after the 老板拉的群 settings, off by
         default (a group linked by hand: its drafts always wait for a person), used with the copilot on, not with
         PRM_BOSS_GROUPS (a link by hand works whatever that says); a bad value is refused on its own field.  (The two
-        switches of 2026-11-11 come after it; PRM_BOSS_GROUP_PICK of 2026-11-13, one of the boss groups', before it.)"""
+        switches of 2026-11-11 come after it; PRM_BOSS_GROUP_PICK of 2026-11-13 and PRM_GROUP_OPERATORS of 2026-12-02,
+        the boss groups', before it.)"""
         from src.web import advanced_config as adv
 
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        field = prm["fields"][keys.index("PRM_BOSS_GROUP_PICK") + 1]
+        field = prm["fields"][keys.index("PRM_GROUP_OPERATORS") + 1]
         self.assertEqual((field["key"], field["type"], field["value"]), ("PRM_LINKED_GROUPS_AUTO", "onoff", "off"))
         self.assertEqual(field["requires"][0]["key"], "PRM_COPILOT")
         self.assertIn("一律等你看过再发", field["help"])
@@ -344,6 +346,30 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(list(body["errors"]), [key], body)
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
+
+    def test_group_operators_is_shown_right_after_the_pick_off_by_default(self):
+        """PRM_GROUP_OPERATORS (运营拉的新群机器人自己接, 2026-12-02): an on/off switch right after PRM_BOSS_GROUP_PICK,
+        off by default, Windows only like the pick, used with PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and
+        PRM_GROUP_HER_SIDE on; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_OPERATORS"), keys.index("PRM_BOSS_GROUP_PICK") + 1)
+        field = prm["fields"][keys.index("PRM_GROUP_OPERATORS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "运营拉的新群机器人自己接"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]],
+                         ["PRM_BOSS_GROUPS", "PRM_BOSS_GROUP_PICK", "PRM_GROUP_HER_SIDE"])
+        self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
+        for said in ("第一个说话的人", "没关联平台号", "开一张新的合作单", "确认以前这个群的草稿一律等你看", "照旧等你选"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_OPERATORS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_OPERATORS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_OPERATORS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUP_OPERATORS", "yes"), "on")
 
     def test_auto_mode_groups_is_shown_right_before_the_groups_review_off_by_default(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人, 2026-11-23): an on/off switch right before PRM_GROUPS_REVIEW

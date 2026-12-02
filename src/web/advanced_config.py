@@ -567,6 +567,17 @@ GROUPS: list[dict] = [
                      "照旧等你点「是她」。要「群里她那边的人说话也起草」一起开。改完要重启机器人。",
              "requires": [{"key": "PRM_BOSS_GROUPS", "is": "on", "text": "接手老板拉的群打开时才用"},
                           {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
+            # 运营拉的新群机器人自己接 (src/prm/boss_groups.py ``operator_hook``; 2026-12-02)
+            {"key": "PRM_GROUP_OPERATORS", "type": "onoff", "default": "off", "label": "运营拉的新群机器人自己接",
+             "platform": WCDB_ONLY,
+             "help": "机构的运营常给好几位达人各拉一个群。机器人自己选人时挂在「第一个说话的人」身上的那位，要是没关联平台号、"
+                     "也没有机器人建成的寄样单，就当她是机构的运营：她再拉的老板群（群里登记过的只有这样的运营）机器人照样自己接，"
+                     "开一张新的合作单，挂在群名里有名字的那个人身上，不然挂在别人里第一个说话的人身上，只有运营说过话就挂在别人里的"
+                     "第一位；运营在别的接手的群里说的话也当她那边的人起草。确认以前这个群的草稿一律等你看，微信里会告诉管理员是谁被当成"
+                     "运营。群里只有运营、没有别人时照旧等你选。改完要重启机器人。",
+             "requires": [{"key": "PRM_BOSS_GROUPS", "is": "on", "text": "接手老板拉的群打开时才用"},
+                          {"key": "PRM_BOSS_GROUP_PICK", "is": "on", "text": "「老板拉的群里机器人自己选人」打开时才用"},
+                          {"key": "PRM_GROUP_HER_SIDE", "is": "on", "text": "「群里她那边的人说话也起草」打开时才用"}]},
             # 接手任何合作群 (「接群」, src/prm/group_link.py; decision 2026-11-10)
             {"key": "PRM_LINKED_GROUPS_AUTO", "type": "onoff", "default": "off", "label": "手动接的群也自动发",
              "platform": WCDB_ONLY,
