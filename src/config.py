@@ -709,6 +709,13 @@ class BotConfig:
     # verified) and looked up the same way.  Not on the Mac's edge side; only with an admin's own chat; nothing ever sent
     # to a creator or a group.  "off" (the default): nothing of it.
     prm_account_find: str = "off"
+    # 主页短链接认号 (src/prm/link_resolve.py, 2026-12-02; part of 达人的平台号自己找: only with PRM_ACCOUNT_FIND on, on the
+    # WCDB backend): "on": a 小红书 short link (xhslink.com) she or her side shares (a link card, a link of a forwarded
+    # 聊天记录, an address in her words) is asked where it goes (one request a hop, its redirect never followed by itself,
+    # at most 3 hops, 5 s each, only 小红书's hosts, https, at most 12 an hour, each address once), to learn the profile's
+    # user id; the candidate of 聚水潭 whose UID is that id is the profile's account.  Nothing of an address is kept or
+    # logged.  "off" (the default): not one request, nothing of it.
+    prm_link_resolve: str = "off"
     # 达人资料卡 · 平台号 (src/prm/account_card.py, 2026-12-02; the owner: her ID was sent long before, in the boss's
     # private chat, a group or her private chat, and the bot asked her for it again): "on": every 抖音号 / 抖音 UID /
     # 小红书号 said in a chat of hers (her private chat, her groups, what a boss forwards privately; also read back once
@@ -1145,6 +1152,8 @@ def _validate_config(kwargs: dict) -> None:
                           f"never held), got {quiet}")
     if kwargs.get("prm_account_find", "off") not in ("off", "on"):
         errors.append(f"PRM_ACCOUNT_FIND must be off or on, got {kwargs.get('prm_account_find')}")
+    if kwargs.get("prm_link_resolve", "off") not in ("off", "on"):
+        errors.append(f"PRM_LINK_RESOLVE must be off or on, got {kwargs.get('prm_link_resolve')}")
     if kwargs.get("prm_account_card", "off") not in ("off", "on"):
         errors.append(f"PRM_ACCOUNT_CARD must be off or on, got {kwargs.get('prm_account_card')}")
     if kwargs.get("prm_tasks", "off") not in ("off", "shadow", "on"):
@@ -1395,6 +1404,7 @@ def load_config() -> BotConfig:
         "prm_owed_tell_again_min": int(os.getenv("PRM_OWED_TELL_AGAIN_MIN", "120")),
         "prm_owed_tell_quiet": os.getenv("PRM_OWED_TELL_QUIET", "23:00-08:00").strip(),   # (set empty: never held)
         "prm_account_find": _parse_switch(os.getenv("PRM_ACCOUNT_FIND", "off")),
+        "prm_link_resolve": _parse_switch(os.getenv("PRM_LINK_RESOLVE", "off")),
         "prm_account_card": _parse_switch(os.getenv("PRM_ACCOUNT_CARD", "off")),
         "prm_tasks": _parse_tasks(os.getenv("PRM_TASKS", "off")),
         "prm_task_words": _parse_switch(os.getenv("PRM_TASK_WORDS", "off")),

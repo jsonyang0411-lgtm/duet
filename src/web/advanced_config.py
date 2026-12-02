@@ -250,6 +250,17 @@ GROUPS: list[dict] = [
                      "4 位。什么都不会发给达人或群。要先在「中转代理」页的设置里填「管理员 wxid」，worker 要能跑聚水潭的命令行。"
                      "关着（默认）时和以前一样。改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
+            # 主页短链接认号 (src/prm/link_resolve.py; 2026-12-02; part of PRM_ACCOUNT_FIND)
+            {"key": "PRM_LINK_RESOLVE", "type": "onoff", "default": "off", "label": "小红书短链接问一下是谁的主页",
+             "platform": WCDB_ONLY,
+             "help": "达人或她那边的人分享的小红书主页常常是短链接（xhslink.com），机器人只看得到标题里的名字，按名字在聚水潭里"
+                     "常常找到好几个同名的号。打开以后：这样的短链接（链接卡片、聊天记录里的链接、她打的字里贴的地址），机器人在后台"
+                     "问一下它跳到哪里（只问小红书自己的网址，一次最多跳 3 下、每下 5 秒，一小时最多 12 个，同一个地址只问一次，"
+                     "从不打开主页本身），是主页就记下主页里的编号：聚水潭里编号对上的那个号就是这个主页的号，问你的时候排在最前、"
+                     "写明「主页链接里的编号对上了」，同名的别的小红书号不再问你。地址不存、不写进日志。抖音的短链接不问"
+                     "（聚水潭认不出它跳到的编号）。关着（默认）时一个请求都不发。改完要重启机器人。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"},
+                          {"key": "PRM_ACCOUNT_FIND", "is": "on", "text": "「达人的平台号机器人自己找」打开时才用"}]},
             # 达人资料卡 · 平台号 (src/prm/account_card.py; 2026-12-02)
             {"key": "PRM_ACCOUNT_CARD", "type": "onoff", "default": "off", "label": "达人资料卡：记下她发过的平台号",
              "platform": WCDB_ONLY,

@@ -46,6 +46,24 @@ With the 达人资料卡 on (PRM_ACCOUNT_CARD, src/prm/card_use.py, 2026-12-02):
 entry (its own line says what may be asked), no new by-name search on a platform it has a usable entry for; a question
 already open stays.
 
+5. 主页链接里的编号认号 (2026-12-02; the owner: a profile an agency shared found five same-name accounts, and he had to open
+   it by hand to tell which): a profile link's 小红书 user id (24 hex, lower case: a full profile address, a 小红书 mini
+   program card, src/edge/profile_links.py; a full profile address pasted in her words; a short link's, when
+   PRM_LINK_RESOLVE asks it where it goes, src/prm/link_resolve.py) is kept with the name it came with (``names``'
+   ``id`` / ``ids``), or without one (``ids``: a pasted address, a title of no usable name).  聚水潭's ``uid`` of a 小红书
+   row is that id: a 小红书 candidate whose UID is one of them (any case) is "the link's account" (``_linked``).
+   - A search by a name that came from such a link with an id (``_by_link``): one candidate the link's account → the
+     other 小红书 candidates of that search are other people: never asked about, nor kept as asked or refused; none of
+     them the link's account and every one's UID of the id's shape → none is asked about (same-name strangers), the rest
+     as if they had not been found (``wanted`` and the other rules as for nothing found).  Its 抖音 candidates as before.
+   - A search by another name of hers: the link's account is marked and asked about first; nobody is left out.
+   - The question (``ask_text``) says the link proves which ACCOUNT the profile is (HEAD_LINK / HEAD_LINK_OTHER), lists
+     it first, the rest under OTHERS_HEAD; never that it is hers (the profile may be another creator she introduces):
+     the bot still asks, and never links by itself.  A question whose name came from a profile link she shared (with or
+     without an id) offers the 「她介绍的别的达人」 answer (NO_LINK, NO_ONE_SHARED, NO_MANY_SHARED); every question ends
+     with FANS_NOTE (the figures are 聚水潭's, the profile may show others now).
+   A 小红书 mini program card none of this recognises: one diagnostic line, shapes only (``profile_links.card_shape``).
+
 Switch off: nothing kept, looked up, asked or added to a job (a state kept by an earlier run is dropped at the start,
 and its lines queued for the admin's chat with it).  The admin's chat and the log never hold an account whole
 (``tail``: its last TAIL characters), nor her name in the log.
@@ -63,7 +81,7 @@ from typing import Callable, Optional
 
 from ..edge import profile_links
 from ..edge import text as edge_text
-from . import card_use, platforms, premise
+from . import card_use, link_resolve, platforms, premise
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +138,19 @@ YES_ONE = "是她的号就回「是这个号 {n}」：记到她的合作单上�
 NO_ONE = "不是就回「不是这个号 {n}」：以后不再问这个号"
 YES_MANY = "是哪个就回「是这个号 编号」，比如「是这个号 {n}」：记到她的合作单上（两个平台的号都是她的就分开回）"
 NO_MANY = "都不是就回「不是这个号 {nums}」：以后不再问这几个号"
+# 主页链接里的编号认号 (2026-12-02): a candidate whose UID is the user id of a profile link of hers (``_link_ids``)
+HEAD_LINK = "{who}的平台号机器人还不知道：她分享的主页「{name}」就是聚水潭里的{this}（主页链接里的编号对上了）："
+HEAD_LINK_OTHER = "{who}的平台号机器人还不知道：{how}在聚水潭里找到 {n} 个号，{this}就是她分享的主页（主页链接里的编号对上了）："
+OTHERS_HEAD = "同名的{label}还有 {n} 个（链接证明不了，只是同名）："
+YES_LINK = "是她自己的号就回「是这个号 {n}」：记到她的合作单上"
+NO_LINK = "主页是她介绍的别的达人、不是她自己的号：回「不是这个号 {nums}」，以后不再问{these}"
+# ... a question whose name came from a profile link she shared (with or without an id): she may be introducing another
+YES_ONE_SHARED = "是她自己的号就回「是这个号 {n}」：记到她的合作单上，以后寄样单、口令直接用"
+NO_ONE_SHARED = "不是她自己的号（主页是她介绍的别的达人，或者只是同名）就回「不是这个号 {n}」：以后不再问这个号"
+YES_MANY_SHARED = "是她自己的号就回「是这个号 编号」，比如「是这个号 {n}」：记到她的合作单上（两个平台的号都是她的就分开回）"
+NO_MANY_SHARED = "都不是她自己的号（主页是她介绍的别的达人，或者只是同名）就回「不是这个号 {nums}」：以后不再问这几个号"
+# the last line of every question: the figures are 聚水潭's
+FANS_NOTE = "粉丝数和等级是聚水潭库里记的，可能和主页上现在显示的不一样"
 HELP_LINE = "\n  是这个号 <编号> / 不是这个号 <编号>   机器人在聚水潭里找到的平台号是不是她的（是 = 记到她的合作单上）"
 RELAY_LINE = "\n是这个号 编号 / 不是这个号 编号（机器人在聚水潭里找到的平台号是不是她的）"
 VOICE_TEXT = "「是这个号」「不是这个号」要打字发（语音不算，免得听错）：比如「{example}」"
@@ -245,6 +276,10 @@ class AccountFind:
         self._state: Optional[dict] = None
         self._last = 0.0
         self._said: set = set()
+        self._shapes: list = []                    # (the unrecognised mini program cards logged: their message ids)
+        # 主页短链接认号 (PRM_LINK_RESOLVE, src/prm/link_resolve.py): a 小红书 short link asked where it goes; off: None
+        self.resolver = (link_resolve.Resolver(self._resolved, clock=clock)
+                         if self.on and link_resolve.switch_on(config) else None)
         store = service.store
         if store.meta_value(STATE) and not self.on:
             store.set_meta_value(STATE, "")            # (switched off: what an earlier run kept goes)
@@ -397,25 +432,42 @@ class AccountFind:
             store = self._service.store
             now = self._clock()
             deal = store.deal_of(party["id"], now)
-            profiles = []
+            profiles = []                              # (profile, the short link's address when it is one of 小红书)
             plain = edge_text.profile_of(msg)
             if plain is not None:
-                profiles.append(plain)
+                profiles.append((plain, edge_text._url(msg)))
+            else:
+                self._card_shape(msg)
             record = edge_text.record_of(msg)
             for item in (record or {}).get("items") or []:
                 if isinstance(item, dict) and isinstance(item.get("profile"), dict):
-                    profiles.append(item["profile"])
+                    profiles.append((item["profile"], profile_links.short_url(item["profile"].get("ref"))))
+            words = str(msg.get("content") or "") if edge_text.msg_type_of(msg) == 1 else ""
+            pasted = profile_links.profile_ids_in(words)                      # (full profile addresses in her words)
+            shorts = profile_links.short_links_in(words) if self.resolver is not None else []
             accounts = premise.accounts_in(line) if not self.known(deal, party) else {}
             shown = "" if side else " ".join(str(msg.get("sender_name") or "").split())[:40]
+            asks: list = []                            # (PRM_LINK_RESOLVE: short links to ask, with their name)
             with self._lock:
                 entry = self._entry(deal["id"])
                 names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
-                for p in profiles:
+                for p, url in profiles:
                     name = usable_name(profile_links.title_name(p.get("title")))
-                    if name and all(platforms.find_key(n.get("name")) != platforms.find_key(name) for n in names):
+                    same = [n for n in names if name and platforms.find_key(n.get("name")) == platforms.find_key(name)]
+                    if name and not same:
                         names.append({"name": name, "platform": str(p.get("platform") or ""), "at": now,
                                       **({"id": p["id"]} if p.get("id") else {})})
+                    elif p.get("id") and same:
+                        self._name_id(same[0], p["id"])
+                    elif p.get("id"):
+                        self._add_id(entry, p["id"], now)    # (an id without a usable name)
+                    if (self.resolver is not None and url and p.get("short")
+                            and p.get("platform") == profile_links.XHS):
+                        asks.append((url, name))
                 entry["names"] = names[-NAMES_KEPT:]
+                for pid in pasted:
+                    self._add_id(entry, pid, now)
+                asks += [(url, "") for url in shorts]
                 if shown:
                     entry["shown"] = shown
                 typed = dict(entry.get("typed") or {})
@@ -433,11 +485,118 @@ class AccountFind:
                 store.add_event(deal["id"], party["id"], TYPED_EVENT,
                                 {"kind": kind, "tail": tail(typed[kind]["no"]), "side": bool(side)}, actor="system",
                                 now=now)
-            if new or profiles:
+            if new or profiles or pasted:
                 logger.info("PRM: 找平台号: deal %d: %d account(s) typed, %d profile link(s) in her line", deal["id"],
-                            len(new), len(profiles))
+                            len(new), len(profiles) + len(pasted))
+            for url, name in asks:                     # (PRM_LINK_RESOLVE: known now, or queued for the thread)
+                got = self.resolver.ask(url, (int(deal["id"]), name))
+                if got:
+                    self._resolved((int(deal["id"]), name), got)
+            if asks:
+                self.resolver.pump()
         except Exception:
             logger.exception("PRM: 找平台号: her line could not be looked at")
+
+    # ── the ids of her profile links (主页链接里的编号认号, 2026-12-02) ─────────
+
+    @staticmethod
+    def _item_ids(item: dict) -> list:
+        """The user ids a name of hers came with (``id``, then ``ids``), lower case."""
+        out = [str(item.get("id") or "").lower()] + [str(i or "").lower() for i in item.get("ids") or []]
+        return [i for i in dict.fromkeys(out) if profile_links.XHS_USER_ID.match(i)]
+
+    def _name_id(self, item: dict, pid: str) -> None:
+        """Another user id for a name of hers (the first is ``id``, the rest ``ids``)."""
+        pid = str(pid or "").lower()
+        if not profile_links.XHS_USER_ID.match(pid) or pid in self._item_ids(item):
+            return
+        if not item.get("id"):
+            item["id"] = pid
+        else:
+            item["ids"] = [*(item.get("ids") or []), pid][-NAMES_KEPT:]
+
+    def _add_id(self, entry: dict, pid: str, now: float) -> None:
+        """A user id of a profile link of hers without a usable name (``ids``), unless she has it already."""
+        pid = str(pid or "").lower()
+        if not profile_links.XHS_USER_ID.match(pid) or pid in self._link_ids(entry):
+            return
+        entry["ids"] = [*[i for i in entry.get("ids") or [] if isinstance(i, dict)], {"id": pid, "at": now}
+                        ][-NAMES_KEPT:]
+
+    def _link_ids(self, entry: dict) -> set:
+        """Every user id of her profile links (with a name or without), lower case."""
+        out = set()
+        for item in (entry or {}).get("names") or []:
+            if isinstance(item, dict):
+                out.update(self._item_ids(item))
+        for item in (entry or {}).get("ids") or []:
+            if isinstance(item, dict) and profile_links.XHS_USER_ID.match(str(item.get("id") or "").lower()):
+                out.add(str(item["id"]).lower())
+        return out
+
+    @staticmethod
+    def _link_names(entry: dict, name) -> list:
+        """Her profile links' names that are ``name`` (``find_key``)."""
+        key = platforms.find_key(name)
+        return [n for n in (entry or {}).get("names") or []
+                if isinstance(n, dict) and key and platforms.find_key(n.get("name")) == key]
+
+    @staticmethod
+    def _linked(c: dict, ids: set) -> bool:
+        """Is this candidate the account of a profile link of hers (a 小红书 one whose UID is one of ``ids``)?"""
+        return c.get("platform") == "XHS" and bool(ids) and str(c.get("uid") or "").strip().lower() in ids
+
+    def _resolved(self, token, pid) -> None:
+        """PRM_LINK_RESOLVE (src/prm/link_resolve.py, its thread): a short link of hers (``token``: her deal, the name it
+        came with or "") is a profile with this user id: kept with that name, else without one.  Never raises."""
+        try:
+            deal_id, name = token
+            with self._lock:
+                entry = self._entry(deal_id)
+                same = self._link_names(entry, name) if name else []
+                if same:
+                    self._name_id(same[0], pid)
+                else:
+                    self._add_id(entry, pid, self._clock())
+                self._save()
+            logger.info("PRM: 找平台号: deal %d: a short link of hers is a profile: its id kept", int(deal_id))
+        except Exception:
+            logger.exception("PRM: 找平台号: a short link's id could not be kept")
+
+    def _card_shape(self, msg: dict) -> None:
+        """A 小红书-or-not mini program card (appmsg 33 / 36) not recognised as a profile: ONE diagnostic line of its shape
+        (``profile_links.card_shape``: no title, name, id nor query value), once a message."""
+        if edge_text.msg_type_of(msg) != edge_text.APPMSG_TYPE or edge_text.is_reply(msg):
+            return
+        special = msg.get("special") if isinstance(msg.get("special"), dict) else {}
+        if str(special.get("type") or "") not in edge_text.MINI_KINDS:
+            return
+        key = str(msg.get("message_id") or "") or str(id(msg))
+        if key in self._shapes:
+            return
+        self._shapes = [*self._shapes, key][-50:]
+        logger.info("PRM: 找平台号: a mini program card (kind %s) is no profile the bot knows: %s",
+                    str(special.get("type")), profile_links.card_shape(special))
+
+    def _by_link(self, entry: dict, how: dict, candidates: list) -> tuple:
+        """``(candidates, how many set aside)``: a search by a name that came from a profile link of hers with an id:
+        one 小红书 candidate the link's account → the other 小红书 ones set aside; none of them and every one's UID of the
+        id's shape → all set aside (same-name strangers).  Any other search: as they are."""
+        if how.get("typed") or not how.get("name"):
+            return candidates, 0
+        own = set()
+        for item in self._link_names(entry, how["name"]):
+            own.update(self._item_ids(item))
+        xhs = [c for c in candidates if c.get("platform") == "XHS"]
+        if not own or not xhs:
+            return candidates, 0
+        ids = self._link_ids(entry)
+        linked = [c for c in xhs if self._linked(c, ids)]
+        if not linked and not all(profile_links.XHS_USER_ID.match(str(c.get("uid") or "").strip().lower())
+                                  for c in xhs):
+            return candidates, 0
+        out = [c for c in candidates if c.get("platform") != "XHS" or any(c is x for x in linked)]
+        return out, len(candidates) - len(out)
 
     # ── the sweep (PrmService.tick) ───────────────────────────────────────
 
@@ -513,6 +672,8 @@ class AccountFind:
         was queued.  Never raises."""
         if not self.on:
             return None
+        if self.resolver is not None:                  # (PRM_LINK_RESOLVE: short links the hour held back; no request
+            self.resolver.pump()                       # here, only its thread started)
         now = self._clock() if now is None else now
         if self._last and now - self._last < ROUND_SEC:
             return None
@@ -617,6 +778,11 @@ class AccountFind:
                 entry.setdefault("looked", {})[mine["key"]] = now
                 entry.get("retry", {}).pop(mine["key"], None)
             candidates = [c for s in result["searches"] for c in s["candidates"]]
+            # (主页链接里的编号认号: same-name 小红书 accounts the profile link's id proves to be other people: never asked)
+            candidates, aside = self._by_link(entry, mine["how"], candidates)
+            if aside:
+                logger.info("PRM: 找平台号: job #%d: %d same-name 小红书 account(s) set aside by her profile link's id",
+                            job["id"], aside)
             asked = self._ask(state, mine, candidates, now)
             if asked:
                 entry.pop("wanted", None)              # (a question is open: the admin first, she is not asked meanwhile)
@@ -664,6 +830,9 @@ class AccountFind:
                    for l in links):
                 continue
             fresh.append(c)
+        ids = self._link_ids(entry)
+        if ids:                                        # (the account of a profile link of hers first)
+            fresh.sort(key=lambda c: not self._linked(c, ids))
         fresh = fresh[:NOTICE_MAX]
         if not fresh:
             return 0
@@ -673,7 +842,8 @@ class AccountFind:
             state["next"] = n + 1
             numbers.append(n)
             state["questions"][str(n)] = {"deal": deal["id"], "c": c, "state": "open", "at": now,
-                                          "first": None, "how": job["how"]}
+                                          "first": None, "how": job["how"],
+                                          **({"link": True} if self._linked(c, ids) else {})}
         for n in numbers:
             state["questions"][str(n)]["first"] = numbers[0]
         entry["asked"] = [*(entry.get("asked") or []), *(self._key(c) for c in fresh)][-200:]
@@ -709,20 +879,45 @@ class AccountFind:
         who = self._who(deal, party)
         points = [candidate_line(n, c) for n, c in numbered]
         first = numbered[0][0]
+        nums = " ".join(str(n) for n, _ in numbered)
+        entry = self._entry(deal["id"], make=False) or {}
         if how.get("typed"):
             kind = how["typed"]
-            typed = ((self._entry(deal["id"]) or {}).get("typed") or {}).get(kind) or {}
+            typed = (entry.get("typed") or {}).get(kind) or {}
             head = HEAD_TYPED.format(who=who, label=KIND_LABELS.get(kind, "平台号"), tail=tail(typed.get("no")))
+            shared, linked = False, []
         else:
             name = self._service.wechat_review.shown(str(how.get("name") or ""), party, deal["id"])
             said = {FROM_TITLE: f"按群名里她的名字「{name}」", FROM_LINK: f"按她分享的主页的名字「{name}」"}.get(
                 how.get("from"), f"按她的微信名「{name}」")
             head = (HEAD_ONE if len(numbered) == 1 else HEAD_MANY).format(who=who, how=said, n=len(numbered))
+            # (主页链接里的编号认号: the name came from a profile link she shared; the account of one of her links)
+            shared = how.get("from") == FROM_LINK or bool(self._link_names(entry, how.get("name")))
+            ids = self._link_ids(entry)
+            linked = [(n, c) for n, c in numbered if self._linked(c, ids)]
+        these = "这个号" if len(numbered) == 1 else "这几个号"
+        if linked:
+            others = [(n, c) for n, c in numbered if all(n != m for m, _ in linked)]
+            this = "这个号" if len(linked) == 1 else f"这 {len(linked)} 个号"
+            if shared:
+                head = HEAD_LINK.format(who=who, name=name, this=this)
+            else:
+                head = HEAD_LINK_OTHER.format(who=who, how=said, n=len(numbered), this=this)
+            text = notice_lines(head, [candidate_line(n, c) for n, c in linked])
+            if others:
+                platforms_of = {c.get("platform") for _, c in others}
+                label = f"{PLATFORM_LABELS.get(platforms_of.pop(), '')}号" if len(platforms_of) == 1 else "号"
+                text += "\n" + notice_lines(OTHERS_HEAD.format(label=label, n=len(others)),
+                                            [candidate_line(n, c) for n, c in others])
+            return text + "\n" + notice_lines(YES_LINK.format(n=linked[0][0]),
+                                              answers=(NO_LINK.format(nums=nums, these=these), FANS_NOTE))
         if len(numbered) == 1:
-            answers = (YES_ONE.format(n=first), NO_ONE.format(n=first))
+            answers = ((YES_ONE_SHARED, NO_ONE_SHARED) if shared else (YES_ONE, NO_ONE))
+            answers = (answers[0].format(n=first), answers[1].format(n=first))
         else:
-            answers = (YES_MANY.format(n=first), NO_MANY.format(nums=" ".join(str(n) for n, _ in numbered)))
-        return notice_lines(head, points, answers)
+            answers = ((YES_MANY_SHARED, NO_MANY_SHARED) if shared else (YES_MANY, NO_MANY))
+            answers = (answers[0].format(n=first), answers[1].format(nums=nums))
+        return notice_lines(head, points, (*answers, FANS_NOTE))
 
     # ── the admin's answers (src/admin.py ``_command``) ───────────────────
 
@@ -806,7 +1001,8 @@ class AccountFind:
         store.add_event(deal["id"], party["id"], EVENT,
                         {"platform": platform, "tail": tail(c["account"]), "uid_tail": tail(c.get("uid")),
                          "question": int(n), "typed": bool(q["how"].get("typed")),
-                         "from": str(q["how"].get("from") or "")}, actor=ACTOR, now=now)
+                         "from": str(q["how"].get("from") or ""), **({"link": True} if q.get("link") else {})},
+                        actor=ACTOR, now=now)
         q["state"], q["answered_at"] = "yes", now
         entry = self._entry(deal["id"])
         entry.pop("wanted", None)

@@ -645,8 +645,33 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_FIND": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_ACCOUNT_FIND", "yes"), "on")
 
-    def test_account_card_follows_the_account_find_off_by_default(self):
-        """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): an on/off switch right after PRM_ACCOUNT_FIND, off by default,
+    def test_link_resolve_follows_the_account_find_off_by_default(self):
+        """PRM_LINK_RESOLVE (主页短链接认号, 2026-12-02): an on/off switch right after PRM_ACCOUNT_FIND, off by default,
+        Windows only, used with the copilot and PRM_ACCOUNT_FIND on; its help says what is asked, the limits, that no
+        address is kept and that nothing is asked while off; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_LINK_RESOLVE"), keys.index("PRM_ACCOUNT_FIND") + 1)
+        field = prm["fields"][keys.index("PRM_LINK_RESOLVE")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "小红书短链接问一下是谁的主页"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT", "PRM_ACCOUNT_FIND"])
+        for said in ("xhslink.com", "3 下", "5 秒", "一小时最多 12 个", "只问一次", "从不打开主页本身", "编号对上了",
+                     "地址不存、不写进日志", "抖音的短链接不问", "一个请求都不发"):
+            self.assertIn(said, field["help"])
+        self.assertNotIn("！", field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_LINK_RESOLVE": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_LINK_RESOLVE"], body)
+        self.assertEqual(adv.validate_updates({"PRM_LINK_RESOLVE": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_LINK_RESOLVE", "yes"), "on")
+
+    def test_account_card_follows_the_link_resolve_off_by_default(self):
+        """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): an on/off switch right after PRM_LINK_RESOLVE (which follows
+        PRM_ACCOUNT_FIND), off by default,
         Windows only, used with the copilot on; its help names the commands, that nothing goes to her and the last 4;
         a bad value is refused on its own field."""
         from src.web import advanced_config as adv
@@ -654,7 +679,7 @@ class AdvancedPostTests(_TempEnv):
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        self.assertEqual(keys.index("PRM_ACCOUNT_CARD"), keys.index("PRM_ACCOUNT_FIND") + 1)
+        self.assertEqual(keys.index("PRM_ACCOUNT_CARD"), keys.index("PRM_LINK_RESOLVE") + 1)
         field = prm["fields"][keys.index("PRM_ACCOUNT_CARD")]
         self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "达人资料卡：记下她发过的平台号"))
         self.assertEqual(field["platform"], adv.WCDB_ONLY)

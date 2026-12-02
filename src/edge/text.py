@@ -26,6 +26,7 @@ APPMSG_LABELS = {
 }
 _NO_TITLE = {"2000", "2001", "8"}             # 转账 / 红包 / 表情: the title says nothing useful
 LINK_KINDS = ("4", "5")                       # a shared link: a creator's profile one is told as such (``profile_of``)
+MINI_KINDS = ("33", "36")                     # a mini program card: a 小红书 profile one too (``profile_of``, 2026-12-02)
 _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
 SYSTEM_TYPE = 10000
 SYSTEM_TYPES = (SYSTEM_TYPE, 10002)          # WeChat's own lines (10002: the sysmsg XML of older versions)
@@ -99,12 +100,16 @@ def _url(msg: dict) -> str:
 
 def profile_of(msg: dict) -> Optional[dict]:
     """A plain shared link (an appmsg of kind LINK_KINDS) that is a creator's profile link of 小红书 or 抖音
-    (src/edge/profile_links.py ``classify``: by ``special.url``): its platform, title and a 小红书 user id; None for
-    any other message."""
+    (src/edge/profile_links.py ``classify``: by ``special.url``): its platform, title and a 小红书 user id; a 小红书
+    mini program card (MINI_KINDS) that is a creator's profile (``profile_links.mini_card``: by ``special.card``, its
+    names and page path, 2026-12-02): the same and ``mini``; None for any other message."""
     if msg_type_of(msg) != APPMSG_TYPE or str(msg.get("file_name") or "").strip() or is_reply(msg):
         return None
     special = msg.get("special") if isinstance(msg.get("special"), dict) else {}
-    if str(special.get("type") or "") not in LINK_KINDS:
+    kind = str(special.get("type") or "")
+    if kind in MINI_KINDS:
+        return profile_links.mini_card(special.get("card"), _url(msg), _title(msg))
+    if kind not in LINK_KINDS:
         return None
     return profile_links.classify(_url(msg), _title(msg))
 
