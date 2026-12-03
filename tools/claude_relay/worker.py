@@ -2107,13 +2107,61 @@ def prm_platforms(settings: dict):
     return cfg if cfg["enabled"] else None
 
 
-def prm_system_note(settings: dict, task: bool = False) -> str:
+# 万能工具 (2026-12-03, src/prm/generic.py): config.json ``platforms.generic`` — ``reads`` puts the read server
+# (platform_read.py) in the draft's --mcp-config and READ_NOTE in its system note; ``families`` puts ``cli.run`` in its
+# schema and the write note, only while the bot announces ``generic.FEATURE``.  Off: the command as before, byte for byte.
+PLATFORM_READ_FILE = Path(__file__).resolve().parent / "platform_read.py"
+READ_HELD = "起草时查了平台（万能工具的只读查询）：这一份等运营看过再发"
+OLDER_BOT_GENERIC_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识万能工具的这一类平台操作（cli.run 的 {family}）：这一份的平台动作没给它，"
+                          "回复里有占位符的也去掉了。先更新 Windows 上的机器人；这一份请人工处理")
+UNASKED_GENERIC_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识万能工具（cli.run）：这一份的平台动作没给它，"
+                        "回复里有占位符的也去掉了；这一份请人工处理")
+
+
+def generic_settings(settings: dict):
+    """``platforms.generic`` of config.json (``generic.settings_of``), or None (no platform module, or nothing set)."""
+    if platforms is None:
+        return None
+    gen = platforms.generic.settings_of(settings)
+    return gen if gen["reads"] or gen["families"] or gen["problems"] else None
+
+
+def generic_context(settings: dict, client, job: dict, workspace, buyin: bool = False) -> dict | None:
+    """What a draft job gets of 万能工具: ``{"reads": the read server's environment or None, "families": the families
+    on, when the bot announces cli.run}``; None when neither (the command as before)."""
+    gen = generic_settings(settings)
+    if gen is None or buyin or prm_platforms(settings) is None:
+        return None
+    reads = None
+    if gen["reads"]:
+        reads = {"CLAUDE_RELAY_HOME": str(HOME_DIR), "PRM_READ_JOB": str(int(job["id"])),
+                 "PRM_READ_CONFIG": str(settings.get("config_path") or HOME_DIR / "config.json"),
+                 "PRM_WORKSPACE": str(workspace)}
+    families: tuple = ()
+    if gen["families"]:
+        try:
+            features = client.bot_features(require=platforms.generic.FEATURE)
+        except Exception as e:                           # (not knowing is never a yes: no cli.run this time)
+            log.warning("the bot's features could not be asked for (cli.run not offered): %s", e)
+            features = None
+        if features is not None and platforms.generic.FEATURE in features:
+            families = tuple(gen["families"])
+    if reads is None and not families:
+        return None
+    return {"reads": reads, "families": families}
+
+
+def prm_system_note(settings: dict, task: bool = False, generic: dict | None = None) -> str:
     """The prm system note; with platform CLIs, how to name a platform action too; with the 口令's 直播价券 on
     (``coupons_on``), how they go (PRM_COUPON_NOTE); with ``task`` (the bot's PRM_TASKS on: the job's ``meta.task_note``)
     PRM_TASK_NOTE after them (the optional ``task`` field of the answer).  Without ``task``: as before, byte for byte."""
     if prm_platforms(settings) is None:
         return PRM_SYSTEM_NOTE
-    return (PRM_SYSTEM_NOTE + PRM_PLATFORM_NOTE + (PRM_COUPON_NOTE if coupons_on(settings) else "")
+    extra = ""
+    if generic:                                          # (万能工具: only with a switch on)
+        extra = ((platforms.generic.READ_NOTE if generic.get("reads") else "")
+                 + (platforms.generic.write_note(generic["families"]) if generic.get("families") else ""))
+    return (PRM_SYSTEM_NOTE + PRM_PLATFORM_NOTE + (PRM_COUPON_NOTE if coupons_on(settings) else "") + extra
             + (PRM_TASK_NOTE if task else ""))
 
 
@@ -2134,7 +2182,7 @@ def coupons_ready(settings: dict, client, raw_action) -> bool:
     return older_bot(client, raw_action, coupons=True) == ""
 
 
-def prm_schema(cards: bool = False, task: bool = False) -> dict:
+def prm_schema(cards: bool = False, task: bool = False, families=()) -> dict:
     """The answer's JSON schema for a prm job: PRM_SCHEMA, with 直播手卡's ``handcards`` only for a job whose prompt has
     the 【直播手卡】 rule (``cards``): any other job's answer is exactly as before PRM_HANDCARDS; with ``task`` (the bot's
     PRM_TASKS on) the optional ``task`` field (TASK_FIELD_SCHEMA, never required: an answer without it is as good)."""
@@ -2143,11 +2191,14 @@ def prm_schema(cards: bool = False, task: bool = False) -> dict:
         schema = {**schema, "properties": {**schema["properties"], "handcards": handcards.REQUEST_SCHEMA}}
     if task:
         schema = {**schema, "properties": {**schema["properties"], "task": TASK_FIELD_SCHEMA}}
+    if families and platforms is not None:               # (万能工具: cli.run, only for a bot that announces it)
+        schema = {**schema, "properties": {**schema["properties"], "platform_action": platforms.generic.action_schema(
+            platforms.ACTION_SCHEMA, families)}}
     return schema
 
 
 def prm_claude_command(settings: dict, cards: bool = False, provider: dict | None = None,
-                       task: bool = False) -> list[str]:
+                       task: bool = False, generic: dict | None = None) -> list[str]:
     """claude for a prm job: the restricted tool set, no settings/MCP/commands from this Mac,
     nothing saved, the guard hook, and the answer as JSON (``prm_schema``: ``cards`` adds 直播手卡's
     request).  ``extra_args`` are NOT added (they could give tools back).  ``provider`` (``provider_settings``: the
@@ -2155,18 +2206,26 @@ def prm_claude_command(settings: dict, cards: bool = False, provider: dict | Non
     Claude's prices: of another model it means nothing); without it the command is as before."""
     if provider is not None:
         return prm_claude_command({**settings, "prm_max_budget_usd": 0, "max_budget_usd": 0,
-                                   "prm_model": provider["model"]}, cards=cards, task=task)
+                                   "prm_model": provider["model"]}, cards=cards, task=task, generic=generic)
+    reads = (generic or {}).get("reads")
+    servers = {}
+    if reads:                                            # 万能工具: the read server, its two tools only
+        servers[platforms.generic.SERVER] = {"command": sys.executable,
+                                             "args": ["-I", "-X", "utf8", str(PLATFORM_READ_FILE)], "env": dict(reads)}
     cmd = [
         find_claude(settings.get("claude_bin", "")), "-p", "--output-format", "stream-json", "--verbose",
         "--input-format", "stream-json",
         "--restricted", "--tools", PRM_TOOLS, "--disallowedTools", PRM_DENIED_TOOLS,
-        "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
+        "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
         "--disable-slash-commands", "--no-session-persistence",
         "--permission-mode", "acceptEdits", "--permission-prompts", "none",
         "--settings", prm_hook_settings(),
-        "--append-system-prompt", prm_system_note(settings, task=task),
-        "--json-schema", json.dumps(prm_schema(cards, task=task), ensure_ascii=False),
+        "--append-system-prompt", prm_system_note(settings, task=task, generic=generic),
+        "--json-schema", json.dumps(prm_schema(cards, task=task, families=(generic or {}).get("families") or ()),
+                                    ensure_ascii=False),
     ]
+    if reads:
+        cmd += ["--allowedTools", ",".join(platforms.generic.TOOL_NAMES)]
     budget = float(settings.get("prm_max_budget_usd") or 0) or float(settings.get("max_budget_usd") or 0)
     if budget > 0:
         cmd += ["--max-budget-usd", str(budget)]
@@ -2703,6 +2762,15 @@ def prune_draft_context() -> None:
         log.warning("draft context files not cut down: %s", e)
 
 
+def prune_generic_reads() -> None:
+    """万能工具: the read logs of jobs older than 7 days (``generic.prune_reads``); never raises."""
+    try:
+        if platforms is not None:
+            platforms.generic.prune_reads(HOME_DIR)
+    except Exception as e:
+        log.warning("the platform read logs could not be pruned: %s", e)
+
+
 def prune_mac_files(settings: dict) -> None:
     """What this Mac keeps for 7 days goes when it is older: the cards' folders (``prune_handcards``), PRM_DRAFT_CONTEXT's
     sheets and photo memory (``prune_draft_context``), her pictures in inbox/ and the prm logs (``prune_prm_files``).
@@ -2711,6 +2779,7 @@ def prune_mac_files(settings: dict) -> None:
     only a creator's job pruned the draft context's files and her pictures."""
     prune_handcards()
     prune_draft_context()
+    prune_generic_reads()
     try:
         workspace = prm_workspace_dir(settings)[0]
     except Exception as e:                               # (an odd prm_workspace: the job says why)
@@ -4342,6 +4411,10 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
     env_extra = {"PRM_WORKSPACE": str(workspace), "PRM_PARTY_ID": str(party_id), "PRM_JOB_ID": str(int(job["id"]))}
+    # 万能工具 (platforms.generic): its reads (the read server, the guard told: READ_ENV) and cli.run; off: nothing
+    gctx = generic_context(settings, client, job, workspace, buyin=buyin)
+    if gctx and gctx.get("reads"):
+        env_extra[platforms.generic.READ_ENV] = "1"
     dropped: tuple = ()
     if provider is None:
         proxy = proxy_env()
@@ -4353,7 +4426,7 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         env_extra.update(added)
     run = run_claude({**settings, "timeout_min": timeout}, task, workspace, client, stopper, None,
                      cmd=prm_claude_command(settings, cards=bool(card_rule), provider=provider,
-                                            task=meta.get(TASK_NOTE_KEY) is True), wrap=prm_followup,
+                                            task=meta.get(TASK_NOTE_KEY) is True, generic=gctx), wrap=prm_followup,
                      env_extra=env_extra, env_drop=dropped,
                      review=handcards_review if card_rule else None)
     run = _without_key(run, key)
@@ -4445,6 +4518,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             draft["needs_attention"] = True
             draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)
             draft["hold"] = said
+        if gctx and gctx.get("reads") and platforms.generic.reads_used(HOME_DIR, int(job["id"])):
+            # 万能工具: it read the platform while drafting: it waits for a person, whatever else would send it
+            draft["hold"] = "；".join(h for h in (str(draft.get("hold") or ""), READ_HELD) if h)[:200]
+            log.info("#%s the draft read the platform (%d reads): it waits for a person", job["id"],
+                     platforms.generic.reads_used(HOME_DIR, int(job["id"])))
         if buyin:
             pass                                         # no preview: the bot drops a 百应 draft's action unrun
         elif draft.get("platform_action") is not None:
@@ -4458,7 +4536,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             else:
                 try:
                     draft["platform"] = platform_preview(settings, workspace, raw, client, int(job["id"]), party_id,
-                                                         creator=meta.get("creator"), coupons=coupons)
+                                                         creator=meta.get("creator"), coupons=coupons,
+                                                         generic=generic_preview_context(raw, meta, int(job["id"])))
                 except Exception as e:                   # never lose the draft over its preview
                     log.exception("#%s platform preview failed", job["id"])
                     draft["platform"] = preview_failed(raw, f"Mac 上预览出错：{e}")
@@ -4672,8 +4751,18 @@ def invite_context(settings: dict, creator=None) -> dict:
             "douyin_ids": [str(d) for d in ids if isinstance(d, str)][:5] if isinstance(ids, list) else []}
 
 
+def generic_preview_context(raw_action, meta: dict, job_id: int, sources=None) -> dict | None:
+    """What a ``cli.run``'s preview needs (万能工具): this job's reads (the provenance log), the ids the bot gave
+    (``generic.context_ids``), a new preview's earlier sources (the bot's); None for any other action."""
+    if platforms is None or not isinstance(raw_action, dict) or raw_action.get("action") != platforms.generic.CLI_RUN:
+        return None
+    return {"reads": platforms.generic.log_entries(HOME_DIR, job_id) if job_id else [],
+            "known": sorted(platforms.generic.context_ids(meta)), "sources": sources or []}
+
+
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
-                     party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False) -> dict:
+                     party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False,
+                     generic: dict | None = None) -> dict:
     """The Mac's verdict on a draft's platform action (the bot gets it as ``platform``).  ``creator``: the job's
     ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单, and the orders 「做事」 prepares: 2026-11-27): the
     sample order's approval also audits it (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this
@@ -4692,7 +4781,7 @@ def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayC
                                       context={"party_id": party_id, "job_id": job_id,
                                                **({"audit": True} if audit else {}),
                                                **({"coupons": True} if coupons else {}),
-                                               **invite_context(settings, creator)})
+                                               **invite_context(settings, creator), **(generic or {})})
     except (TimeoutError, platforms.Cancelled) as e:
         block = platforms.failed_preview(raw_action, cfg, str(e))
     except Exception as e:                               # never lose the draft over a preview
@@ -4767,7 +4856,10 @@ def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
     day the bot restarts while a draft is in flight, review M4)."""
     if not isinstance(raw_action, dict) or platforms is None:
         return ""
-    if raw_action.get("action") == "dy.channel_goods":
+    if raw_action.get("action") == platforms.generic.CLI_RUN:        # 万能工具: the bot must know this family
+        need = platforms.generic.family_feature(str(raw_action.get("family") or "")[:40])
+        older, unasked = OLDER_BOT_GENERIC_NOTE.format(family=str(raw_action.get("family") or "")[:40]), UNASKED_GENERIC_NOTE
+    elif raw_action.get("action") == "dy.channel_goods":
         need, older, unasked = platforms.CHANNEL_FEATURE, OLDER_BOT_NOTE, UNASKED_BOT_NOTE
     elif platforms.plan_from_samples(raw_action) and (coupons or raw_action.get("coupon_discount") not in (None, "")):
         need, older, unasked = platforms.PLAN_COUPON_FEATURE, OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE
@@ -5052,7 +5144,8 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
         block = platform_preview(settings, workspace, meta.get("action"), client, int(job["id"]),
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
                                  audit=(by_site and site_audit(settings)) or task_audit,
-                                 coupons=coupons_ready(settings, client, meta.get("action")))
+                                 coupons=coupons_ready(settings, client, meta.get("action")),
+                                 generic=generic_preview_context(meta.get("action"), meta, 0, meta.get("sources")))
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
         # (a 选款网站 order is never checked by photo: there is no picture of hers to match, the codes are ours)
@@ -6262,6 +6355,25 @@ def _job_number(value):
     return number if number > 0 else None
 
 
+def platform_read_guard(tool: str, args: dict, environ=None):
+    """万能工具's two read tools (``generic.TOOL_NAMES``): "" to let one through, why not, None for any other tool.
+    Only for a job the worker started with the reads on (``generic.READ_ENV``), the view and its args checked again as
+    the read server checks them (defence in depth)."""
+    if platforms is None or tool not in platforms.generic.TOOL_NAMES:
+        return None
+    env = os.environ if environ is None else environ
+    if env.get(platforms.generic.READ_ENV) != "1":
+        return "这个任务没开平台查询"
+    try:
+        if tool == platforms.generic.TOOL_NAMES[0]:
+            platforms.generic.check_read(args.get("view"), args.get("args"))
+        else:
+            platforms.generic.help_allowed(args.get("cli"), args.get("command"))
+    except Exception as e:
+        return f"平台查询不放行：{e}"
+    return ""
+
+
 def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
     """The guard's verdict on one hook event: "" = let it through, else why it is refused.
 
@@ -6283,6 +6395,9 @@ def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
     args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if tool in PRM_ALWAYS_ALLOWED:
         return ""
+    read = platform_read_guard(tool, args)             # (万能工具's two read tools: None for any other)
+    if read is not None:
+        return read
     if not workspace:
         return "没有业务资料目录，什么都不能做"
     root = os.path.realpath(workspace)
@@ -6440,6 +6555,9 @@ def prm_guard_windows(event: dict, workspace: str, party_id=None, job_id=None, *
     args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if tool in PRM_ALWAYS_ALLOWED:
         return ""
+    read = platform_read_guard(tool, args)             # (万能工具's two read tools: None for any other)
+    if read is not None:
+        return read
     if not workspace:
         return "没有业务资料目录，什么都不能做"
     if win_path_problem(workspace):
@@ -6932,6 +7050,9 @@ def on_start(settings: dict, kinds: tuple) -> None:
     else:
         handcards_settings()                             # (says it: ``say_handcards``)
     model_picker(settings)                               # (模型比图 on and not usable: one WARNING line says why)
+    gen = generic_settings(settings)
+    for said in (gen or {}).get("problems") or []:       # (万能工具: a wrong value of platforms.generic, its key only)
+        log.warning("%s", said)
 
 
 def setup_logging(name: str = "worker.log") -> None:
@@ -7008,6 +7129,10 @@ def main(argv: list[str] | None = None) -> int:
             if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
                 print(reserved_check_line(cfg))
                 for said in cfg.get("reserved_problems") or []:
+                    print(f"  WARNING: {said}")
+            if cfg.get("generic"):                                     # (万能工具: on, or a wrong value)
+                print(platforms.generic.check_line(cfg["generic"]))
+                for said in cfg["generic"].get("problems") or []:
                     print(f"  WARNING: {said}")
         hours = _sync_hours(settings.get("products_sync_hours")) or 0    # (what load_settings took)
         night = "%02d:00-%02d:00" % PRODUCTS_SYNC_NIGHT

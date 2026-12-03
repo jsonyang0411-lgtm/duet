@@ -454,18 +454,21 @@ def _free_text(value, code: str, what: str, limit: int) -> str:
     return text
 
 
-def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] = None) -> dict:
+def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] = None, families=None) -> dict:
     """The action as it will be run: ``{"action": name, <its parameters, normalised>}``.
 
     ``raw`` is what the draft says.  Unknown actions and parameters, missing ones, a wrong
     type, an id that is not one, a number out of range (the platform's own and
     ``limits``) are refused with ``ActionError``.  With ``catalog`` (``load_catalog``)
     the item must be one of the platform's listed products, and SKUs and prices are
-    held to it; without it only the form is checked (the bot does that).
+    held to it; without it only the form is checked (the bot does that).  ``families`` (万能工具, 2026-12-03: the
+    ``cli.run`` families on, ``generic.check_run``): without them a ``cli.run`` is no action (as before).
     """
     if not isinstance(raw, dict):
         raise _err("not_object", "平台动作要是一个对象")
     name = raw.get("action")
+    if name == generic.CLI_RUN and families:
+        return generic.check_run(raw, catalog=catalog, limits=limits, families=families)
     if name not in ACTIONS:
         raise _err("unknown_action", f"不认识的平台动作：{str(name)[:40]}")
     spec = ACTIONS[name]
@@ -1047,6 +1050,8 @@ def reply_fields(action, run=None) -> dict:
     {口令}, {款数} and {直播价} only with xhs.direct_plan's 口令 shape (``plan_from_samples``: nothing else reads a code or
     a coupon back); with ``run`` (the preview's: what an approval runs) {直播价} only when it makes the coupons."""
     name = action.get("action") if isinstance(action, dict) else action
+    if name == generic.CLI_RUN:                 # (万能工具: by its read-backs)
+        return generic.reply_fields(action) if isinstance(action, dict) else {}
     fields = dict(REPLY_FIELDS.get(name, {}))
     if name == "xhs.direct_plan" and not plan_from_samples(action):
         for key in (CODE, COUNT, LIVE):
@@ -1086,7 +1091,8 @@ def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     out = []
     name = (action or {}).get("action")
     sampled = plan_from_samples(action)
-    if blank_reply(text) and (name not in QUIET_ACTIONS or sampled):
+    quiet = name in QUIET_ACTIONS or (name == generic.CLI_RUN and (action or {}).get("family") in generic.QUIET_FAMILIES)
+    if blank_reply(text) and (not quiet or sampled):
         out.append("回复是空的：执行成功以后要发给达人的话要写上")
     fields = reply_fields(action or name, run)
     others = sorted({m.group(0) for m in _BRACED.finditer(text)} - set(fields))
@@ -1139,6 +1145,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
     """``[{"label", "value"}]``: the action's parameters for a person (the console)."""
     if not action:
         return []
+    if action.get("action") == generic.CLI_RUN:         # (万能工具: its preview's facts say the rest)
+        return generic.describe(action)
     out = []
     for key, value in action.items():
         if key in ("action", "convention") or (key == "item_id" and "items" in action):    # (a sample order lists its products)
@@ -1193,6 +1201,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
 
 
 def label(name: str) -> str:
+    if name == generic.CLI_RUN:
+        return generic.LABEL
     return (ACTIONS.get(name) or {}).get("label", name)
 
 
@@ -1357,6 +1367,10 @@ def config(settings: dict) -> dict:
         out["missing"].update({p: "找不到 node（在 platforms.node_bin 里写上它的路径）" for p in out["dirs"]})
         out["dirs"] = {}
     out["enabled"] = bool(out["dirs"])
+    # 万能工具 (2026-12-03, ``platforms.generic``): its reads and families; off (missing, empty, wrong): no key at all
+    gen = generic.settings_of(settings)
+    if gen["reads"] or gen["families"] or gen["problems"]:
+        out["generic"] = gen
     return out
 
 
@@ -2796,8 +2810,9 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
     --execute.  Returns the ``platform`` block: ``verdict`` (``ready`` = an operator may
     approve it), ``problems``, ``facts``, ``steps`` (each command, its exit code and JSON),
     ``run`` (what an approval executes), the catalogue entry."""
+    families = (cfg.get("generic") or {}).get("families") or ()
     try:
-        action = check_action(raw, catalog=catalog, limits=cfg.get("limits"))
+        action = check_action(raw, catalog=catalog, limits=cfg.get("limits"), families=families)
     except ActionError as e:
         block = _new_block(raw, None)
         block["verdict"] = "invalid"
@@ -2805,6 +2820,8 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
         return block
     block = _new_block(raw, action)
     name = action["action"]
+    if name == generic.CLI_RUN:                 # 万能工具 (2026-12-03): its own preview (generic.preview)
+        return _preview_generic(action, cfg, catalog, heartbeat, block, context or {})
     platform = ACTIONS[name]["platform"]
     entry = catalog_item(catalog, catalog_platform(action), action.get("item_id") or "") or {}   # (口令: no item)
     block["catalog"] = {"synced_at": (catalog or {}).get("synced_at"), "title": _clip(entry.get("title", ""), 120)}
@@ -2846,8 +2863,34 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
     return block
 
 
+def _preview_generic(action: dict, cfg: dict, catalog, heartbeat, block: dict, context: dict) -> dict:
+    """``preview`` of a ``cli.run``: the catalogue first, then ``generic.preview``; the verdict the worst step's, a ready
+    one held to ``check_plan`` as any other."""
+    block["catalog"] = {"synced_at": (catalog or {}).get("synced_at"), "title": ""}
+    if catalog is None:
+        block["verdict"] = "invalid"
+        block["problems"].append("这台 Mac 还没有商品目录：先运行 python3 tools/claude_relay/worker.py --sync-products")
+        return block
+    generic.preview(action, cfg, catalog, _runner(cfg, heartbeat), block, context)
+    verdict = "ready" if block["steps"] else "error"
+    for step in block["steps"]:
+        verdict = _worse_verdict(verdict, step.get("verdict") or "error")
+        block["problems"].extend(p for p in step.get("problems") or [] if p not in block["problems"])
+    if verdict == "ready":
+        try:
+            check_plan(action, block["run"])
+        except ActionError as e:
+            verdict = "error"
+            block["problems"].append(f"预览给出的执行步骤不对：{e}")
+    block["verdict"] = verdict
+    block["problems"] = block["problems"][:20]
+    return block
+
+
 def check_plan(action: dict, plan) -> dict:
     """What an approval runs (the preview's ``run``), held to ``PLANS`` and its own formats."""
+    if action.get("action") == generic.CLI_RUN:
+        return generic.check_plan(action, plan)
     if not isinstance(plan, dict):
         raise _err("bad_plan", "批准里没有执行步骤")
     steps = tuple(plan.get("steps") or ())
@@ -3014,6 +3057,9 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
     right before that: a job cancelled by then is NOT_RUN, its key not taken; once the first
     write is under way nothing stops it.  Returns the record; ``outcome`` is VERIFIED_SUCCESS
     only when every step was and the reply has what it needs (the link)."""
+    if isinstance(raw, dict) and raw.get("action") == generic.CLI_RUN:     # 万能工具: its own run (generic.execute)
+        return generic.execute(raw, cfg, plan=plan, key=key, ledger=ledger, catalog=catalog,
+                               run_one=_runner(cfg, heartbeat), context=context, cancelled=cancelled)
     out = record("NOT_RUN")
     out["key"] = str(key)
     try:
@@ -3385,7 +3431,7 @@ def _steps(value) -> list:
     return out
 
 
-def check_block(block) -> dict:
+def check_block(block, families=None) -> dict:
     """The Mac's preview of an action (a draft's ``platform``), checked and cut to size.
     ``ActionError`` when it is not one; ``ActionRefused`` (its ``code`` the check's) when its
     action does not pass ``check_action`` (the form, ``FORM_LIMITS``), or a ready 专属链接 carries no agreement
@@ -3395,7 +3441,7 @@ def check_block(block) -> dict:
     action = None
     if block.get("action") is not None:
         try:
-            action = check_action(block["action"], limits=FORM_LIMITS)
+            action = check_action(block["action"], limits=FORM_LIMITS, families=families)
         except ActionError as e:
             raise ActionRefused(e.code, str(e)) from None
     verdict = block["verdict"]
@@ -7590,3 +7636,32 @@ def check_login_result(value) -> dict:
     found = value.get("platforms") if isinstance(value.get("platforms"), dict) else {}
     return {"platforms": {p: stop(found[p].get("stopped")) for p in LOGIN_PLATFORMS if isinstance(found.get(p), dict)},
             "stopped": stop(value.get("stopped"))}
+
+
+# ── 万能工具 (src/prm/generic.py, 2026-12-03): the reads and the generic write ``cli.run`` ───────────────────────────
+
+def _load_generic():
+    """src/prm/generic.py: as src.prm.generic in the bot, by its path next to this file when the worker (or the read
+    server) loaded this one by its path (a module of its own for each platforms module: its ``P`` is this one)."""
+    try:
+        from . import generic as module
+    except ImportError:
+        spec = importlib.util.spec_from_file_location("webot_prm_generic", str(Path(__file__).resolve().parent / "generic.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    module.P = _ThisModule()
+    return module
+
+
+class _ThisModule:
+    """This module's names, read when used (a test's monkeypatch of one of them is seen): what generic.py calls ``P``
+    (the worker execs this file without putting it in ``sys.modules``)."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+generic = _load_generic()
