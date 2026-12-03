@@ -2272,7 +2272,8 @@ def label(kind: str) -> str:
 # ── commands: plans (the 「大脑」's record in the bot's database, read only; plan contracts v1 and v2) ─────────────────
 
 PLANS_TABLE = "plans"                     # the bot writes it (PRM_PLAN=shadow); this tool only reads it
-PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
+PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
+              "platform_other")             # (万能工具, 2026-12-03: offered by the bot only with PRM_PLATFORM_GENERIC)
 PLAN_RULES = ROOT / "tools" / "claude_relay" / "plan_rules.md"   # the deciding step's rules (the worker's): one file
 PLANS_DAYS_MAX = 30
 PLANS_LIMIT_DEFAULT, PLANS_LIMIT_MAX = 30, 200
@@ -2447,6 +2448,8 @@ def plan_action_words(action: dict) -> str:
     if tool_ == "find_account":
         where = PLAN_PLATFORMS.get(args.get("platform"), "")
         return f"找她的平台号（{where}）" if where else "找她的平台号"
+    if tool_ == "platform_other":
+        return f"别的平台操作（{what}）" if what else "别的平台操作"
     return material(tool_, 30) or "（读不出的一件事）"
 
 

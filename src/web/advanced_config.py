@@ -327,6 +327,18 @@ GROUPS: list[dict] = [
                      "关着（默认）时和以前一模一样。"
                      "改完要重启机器人；Windows 上的 worker 也要更新、重启一次。",
              "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
+            # 万能工具 (src/prm/generic.py; 2026-12-03)
+            {"key": "PRM_PLATFORM_GENERIC", "type": "onoff", "default": "off",
+             "label": "万能工具：起草的模型自己查平台、自己拼一个平台操作（照样先预览、等你「执行」）", "platform": WCDB_ONLY,
+             "help": "现成的平台动作（寄样单、专属佣金、专属链接、口令、退样单）每一个都只认一种来路：比如口令只认她寄样单上的款，"
+                     "她自己买的款要口令就做不了，只能人在电脑上手动建。打开以后，起草的模型可以自己拼一个平台操作（cli.run）："
+                     "这一版能做三类——小红书新建定向计划（口令）、往她在跑的计划里加款、抖音指定达人专属佣金。规矩在代码里："
+                     "佣金不超过上限（25%）、商品必须在商品目录里、独享款拦下、她的号必须是起草时在平台上查到的或者机器人给过的、"
+                     "一次只做一件写；照样先预览（小红书是只读演练），预览以后平台变了就不执行，只有你「执行」了才真的写，"
+                     "核验成功才把回复发给她。Windows 上 worker 的 config.json 也要写 platforms.generic（families 写开哪几类；"
+                     "reads 打开起草时自己查平台：查过平台的草稿一律等你看过再发）。关着（默认）时和以前一模一样。"
+                     "改完要重启机器人；worker 也要更新、重启一次。",
+             "requires": [{"key": "PRM_COPILOT", "is": "on", "text": "达人副驾驶打开时才用"}]},
             # 群还没有群名 (PrmService._waits_for_name; 2026-11-21)
             {"key": "PRM_GROUP_NAME_WAIT_HOURS", "type": "int", "min": 0, "max": 72, "default": "0",
              "label": "没有群名的群：批准的草稿等多久", "unit": "小时", "platform": WCDB_ONLY,

@@ -2033,6 +2033,12 @@ class PrmService:
         # an older bot)
         if hasattr(relay, "keeps_hold"):
             relay.keeps_hold = True
+        # 万能工具 (PRM_PLATFORM_GENERIC, 2026-12-03, src/prm/generic.py): this bot knows ``cli.run`` of every family
+        # (``self._generic``) and says so (``cli.run:1`` and one feature a family); off (the default): None, nothing said
+        self._generic = (platforms.generic.FAMILIES if str(getattr(config, "prm_platform_generic", "off") or "off")
+                         .strip().lower() == "on" else None)
+        if self._generic and isinstance(features, list):
+            features.extend(f for f in platforms.generic.features(self._generic) if f not in features)
         self._store = store if store is not None else PrmStore(config.prm_db)
         # ... and who is a registered creator: a worker-side tool's text (CLAUDE_RELAY_NOTIFY) never goes to her chat,
         # even when ADMIN_WXID is hers (ClaudeRelay.notify_problem)
@@ -3800,7 +3806,7 @@ class PrmService:
         if self._store.packet_for_job(job["id"]) is not None:
             return True
         try:
-            draft = parse_draft(job.get("result_text") or "")
+            draft = parse_draft(job.get("result_text") or "", generic=self._generic)
         except DraftError as e:
             self._drop_job_sheets(job["id"])
             self._store.set_notice(deal_id, key, f"#{job['id']} 老板私聊交代的草稿格式不对（{e.code}）", now,
@@ -3808,7 +3814,7 @@ class PrmService:
             self.boss_dm.told_failed(int(job["id"]), f"格式不对：{e.code}")
             return True
         self._store.drop_notices(deal_id, lambda n: n["key"] == key, now)    # (lost, then answered after all)
-        self._boss_dm_packet(job, meta, deal, self._mask_draft(party_id, draft, now), now)
+        self._boss_dm_packet(job, meta, deal, self._generic_provenance(self._mask_draft(party_id, draft, now), meta), now)
         return True
 
     def _boss_dm_packet(self, job: dict, meta: dict, deal: dict, draft, now: float) -> int:
@@ -6739,7 +6745,7 @@ class PrmService:
         if self._store.packet_for_job(job["id"]) is not None:
             return True                                # already drafted (a repeated delivery)
         try:
-            draft = parse_draft(job.get("result_text") or "")
+            draft = parse_draft(job.get("result_text") or "", generic=self._generic)
         except DraftError as e:
             self._drop_job_sheets(job["id"])
             if closed:
@@ -6751,6 +6757,7 @@ class PrmService:
             logger.warning("PRM: job #%d answer unusable: %s", job["id"], e)
             return True
         draft = self._mask_draft(party_id, draft, now)
+        draft = self._generic_provenance(draft, meta)  # (万能工具: every creator id of a cli.run accounted for)
         if isinstance(meta.get(SITE_LINK), dict) and not site_has_link(draft.reply_draft):
             # 选款链接 answered without a link (an older Mac worker lets the model write: nothing to send her)
             self._drop_job_sheets(job["id"])
@@ -9182,6 +9189,21 @@ class PrmService:
 
     # ── platform actions (platforms.py; the CLIs run on the Mac) ───────────
 
+    def _generic_provenance(self, draft, meta: dict):
+        """万能工具: a ready ``cli.run`` whose creator id came neither from a read of its job (the Mac's ``sources``) nor
+        from what this bot told the job (``generic.context_ids``) is blocked (``generic.NO_SOURCE``); else as it is."""
+        block = draft.platform
+        if (block is None or (block.get("action") or {}).get("action") != platforms.generic.CLI_RUN
+                or block.get("verdict") != "ready"):
+            return draft
+        problem = platforms.generic.provenance_problem(block["action"], block.get("run") or {},
+                                                       platforms.generic.context_ids(meta))
+        if not problem:
+            return draft
+        logger.warning("PRM: a cli.run draft names a creator id nobody read or gave: blocked")
+        return dataclasses.replace(draft, platform={**block, "verdict": "blocked",
+                                                    "problems": [*(block.get("problems") or []), problem][:20]})
+
     def _approve_execute(self, packet: dict, text: Optional[str], now: float, *, stamp: Optional[str] = None) -> dict:
         """批准并执行: the action goes to the Mac once (an approval key), the reply waits for
         its read-back.  The checks of a reply (length, placeholders, can it be sent) come
@@ -9357,20 +9379,38 @@ class PrmService:
         name = action.get("action")
         if name == SAMPLE_TOOL:
             return self._second_order(packet)
-        mine = plan_writes(data) if name in ONCE_ACTIONS else set()
+        generic_ = platforms.generic
+        if name == generic_.CLI_RUN:
+            # 万能工具 (2026-12-03): matched against the fixed action it stands for and other cli.run of it, both ways
+            canonical = generic_.targets(action, data.get("preview"))[0]
+            mine = {"plan"} if canonical else set()
+            tools = (canonical, generic_.CLI_RUN)
+        else:
+            mine = plan_writes(data) if name in ONCE_ACTIONS else set()
+            tools = (name, generic_.CLI_RUN) if self._generic else (name,)
         if not mine:
             return "", []                        # (the 口令 of a plan she has, nothing to make: nothing is written)
         item, creators = action_target(action, data)
-        what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
-                else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
+        if name == generic_.CLI_RUN:
+            what = f"同一款给这位达人的「{generic_.FAMILY_TABLE[action['family']]['label']}」"
+        else:
+            what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
+                    else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
         unsure = []
-        for other in self._store.deal_packets(packet["deal_id"], tools=(name,),
+        for other in self._store.deal_packets(packet["deal_id"], tools=tools,
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
             theirs = other["platform"] or {}
-            their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
-            shared = mine & plan_writes(theirs)
-            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or not shared:
+            if other["id"] == packet["id"]:
                 continue
+            if generic_.CLI_RUN in (name, (theirs.get("action") or {}).get("action")):
+                if not generic_.same_target(once_target(data), once_target(theirs)):
+                    continue
+                shared = {"plan"}
+            else:
+                their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
+                shared = mine & plan_writes(theirs)
+                if their_item != item or not (creators & their_creators) or not shared:
+                    continue
             state = platform_state(other)
             if state == "running":
                 at = float(theirs.get("approved_at") or other.get("decided_at") or other["created_at"])
@@ -9561,6 +9601,9 @@ class PrmService:
         packet = self._store.packet(packet["id"]) or packet
         meta = {"op": "platform_preview", "party_id": packet["party_id"], "deal_id": packet["deal_id"],
                 "packet_id": packet["id"], "action": action, "preview_key": key}
+        if action.get("action") == platforms.generic.CLI_RUN:
+            # 万能工具: where each creator id came from, as the first preview found it (the new one has no reads of its own)
+            meta["sources"] = (((data.get("preview") or {}).get("run") or {}).get("sources") or [])
         creator = self._creator_ids(packet["deal_id"])
         if creator:
             meta["creator"] = creator
@@ -9655,7 +9698,7 @@ class PrmService:
             block, refused = None, ""
             if status == "done":
                 try:
-                    block = platforms.check_block(json.loads(job.get("result_text") or ""))
+                    block = platforms.check_block(json.loads(job.get("result_text") or ""), families=self._generic)
                 except platforms.ActionRefused as e:
                     refused = f"新预览的动作没过机器人这边的检查（{e}）"
                 except (ValueError, platforms.ActionError):
@@ -9669,7 +9712,7 @@ class PrmService:
                 why = refused or {"lost": "Mac 失联了", "cancelled": "任务被取消了"}.get(status) or _job_error(job)
                 preview = {**(data.get("preview") or {}), "problems": [f"重新预览没做成：{why}"[:200]]}
                 try:
-                    block = platforms.check_block(preview)
+                    block = platforms.check_block(preview, families=self._generic)
                 except platforms.ActionError:
                     block = None
             if block:                                # (its receiver as the stored one: placeholders)
@@ -9848,6 +9891,10 @@ class PrmService:
         elif action.get("action") == platforms.RETURN_ACTION:
             # 退样单: whether it may be there, and never to make a second one unchecked
             error = return_text(outcome, why, action, written_state(record, packet.get("outcome", "")))
+        elif action.get("action") == platforms.generic.CLI_RUN:
+            # 万能工具: which family, where to look on the platform, never a second one unchecked
+            error = platforms.generic.red_text(action, outcome, why, record.get("created") or {},
+                                               written_state(record, packet.get("outcome", "")))
         else:
             maybe = (action.get("action") in ONCE_ACTIONS
                      and written_state(record, packet.get("outcome", "")) == "uncertain")
@@ -13092,6 +13139,19 @@ def return_text(outcome: str, why: str, action: dict, state: str) -> str:
     return (f"退样单可能已经建了（{outcome}：{platforms.outcome_text(outcome)}" + (f"：{why}" if why else "")
             + f"），回复没有自动发出。不要再建一张：到聚水潭「退样管理」按退回单号 {waybills} 查，有了就自己回她，"
             "没有就在那里手动建；系统不会重试")[:500]
+
+
+def once_target(data: Optional[dict]) -> tuple:
+    """``(action it stands for, products, her ids)`` of a 专属 draft's platform data, a ``cli.run`` and a fixed one alike
+    (万能工具's once-only check, ``generic.same_target``): a 口令's products are its run's items."""
+    action = (data or {}).get("action") or {}
+    if action.get("action") == platforms.generic.CLI_RUN:
+        return platforms.generic.targets(action, (data or {}).get("preview"))
+    item, creators = action_target(action, data)
+    items = {item} - {""}
+    run = (((data or {}).get("preview") or {}).get("run") or {})
+    items |= {str(i.get("item_id")) for i in run.get("items") or [] if isinstance(i, dict) and i.get("item_id")}
+    return action.get("action") or "", items, {str(c).lower() for c in creators}
 
 
 def action_target(action: dict, data: Optional[dict] = None) -> tuple:

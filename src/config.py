@@ -768,6 +768,11 @@ class BotConfig:
     # changes then go through the fixed answers' own path.  Ten minutes, another answer, a new preparation: out of date.
     # "off" (the default): such words get the help line as before.
     prm_task_words: str = "off"
+    # 万能工具 (src/prm/generic.py, 2026-12-03; the owner: 「能用什么工具直接去用，不要被我们的自动化流程给限死」): "on": this
+    # bot takes a draft's ``cli.run`` (one platform write the draft model composes itself: a 小红书 定向计划 / 加款, an 抖音
+    # 指定达人专属佣金), held to the families' rules in code, always previewed, run only after 「执行」; it announces
+    # ``cli.run:1`` and each family it knows to the workers.  "off" (the default): such an action is refused as before.
+    prm_platform_generic: str = "off"
     # 大脑试运行 (src/prm/plan.py, 2026-12-01; the owner: 「我们没有一个大脑去控制我们做的这些工具」): "shadow": every burst of
     # her lines (her side's while PRM_GROUP_HER_SIDE makes them hers, a boss's ask in a group the bot drafts in) is also
     # sent, with what the bot knows of her deal (orders, the open 「做事」 task, drafts waiting, 专属佣金 / 专属链接, 口令,
@@ -1197,6 +1202,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_TASKS must be off, shadow or on, got {kwargs.get('prm_tasks')}")
     if kwargs.get("prm_task_words", "off") not in ("off", "on"):
         errors.append(f"PRM_TASK_WORDS must be off or on, got {kwargs.get('prm_task_words')}")
+    if kwargs.get("prm_platform_generic", "off") not in ("off", "on"):
+        errors.append(f"PRM_PLATFORM_GENERIC must be off or on, got {kwargs.get('prm_platform_generic')}")
     if kwargs.get("prm_plan", "off") not in ("off", "shadow", "on"):
         # (2026-12-02: 「on」 built, 大脑正式版: src/prm/plan.py)
         errors.append(f"PRM_PLAN must be off, shadow or on, got {kwargs.get('prm_plan')}")
@@ -1447,6 +1454,7 @@ def load_config() -> BotConfig:
         "prm_account_card": _parse_switch(os.getenv("PRM_ACCOUNT_CARD", "off")),
         "prm_tasks": _parse_tasks(os.getenv("PRM_TASKS", "off")),
         "prm_task_words": _parse_switch(os.getenv("PRM_TASK_WORDS", "off")),
+        "prm_platform_generic": _parse_switch(os.getenv("PRM_PLATFORM_GENERIC", "off")),
         "prm_plan": _parse_tasks(os.getenv("PRM_PLAN", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),

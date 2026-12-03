@@ -39,7 +39,9 @@ from typing import Callable, Optional
 
 PLAN_OP = "plan"
 PLAN_V = 1
-PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
+PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
+              "platform_other")
+GENERIC_TOOL = "platform_other"         # 万能工具 (the bot's PRM_PLATFORM_GENERIC): offered only while it is on
 # Each tool's ``args``: the only keys kept (anything else of the model's is dropped)
 PLAN_ARGS = {
     "sample_order": ("what", "courier"),
@@ -48,6 +50,7 @@ PLAN_ARGS = {
     "return_order": ("waybills",),
     "send_assets": ("which",),
     "find_account": ("platform",),
+    GENERIC_TOOL: ("what",),
 }
 ARG_CHARS = {"what": 60, "courier": 10, "prefix": 20}     # the string keys, cut to these
 WAYBILLS_MAX, WAYBILL_CHARS = 5, 40                      # return_order's ``waybills``: a list of short strings
@@ -91,6 +94,8 @@ TOOL_LINES = {
     "send_assets": ('send_assets（发货盘、直播手卡或选款链接）：{"which": "huopan（货盘）、handcards（直播手卡）、'
                     'site_link（选款链接），三选一"}'),
     "find_account": 'find_account（找她的平台号）：{"platform": "dy（抖音）或 xhs（小红书）；不知道哪个平台写空字符串"}',
+    GENERIC_TOOL: ('platform_other（别的平台操作：平台上要办、上面几样都不是的事，比如她没寄样、自己买的款要口令）：'
+                   '{"what": "要办什么，不超过 60 字"}'),
 }
 ANSWER_HEAD = "【怎么回答】只输出一个 JSON 对象，不要别的文字，也不要 Markdown："
 ANSWER_SHAPE = ('{"read": "一句话：她这几句在要什么，不超过 60 字", '
@@ -328,7 +333,7 @@ def plan_prompt(request, rules: str, now: Optional[float] = None) -> str:
         return ""
     brand = req["brand"]
     parts = [HEAD.format(brand=f"帽子品牌 {brand} 的" if brand else "一个帽子品牌的"),
-             "【规则】\n" + str(rules or "").strip()[:RULES_MAX]]
+             "【规则】\n" + rules_for(rules, req["tools"]).strip()[:RULES_MAX]]
     facts = state_lines(req["state"], req["where"], now)
     parts.append(STATE_HEAD + "\n" + "\n".join(f"- {f}" for f in facts))
     parts.append(WHO_LINE)
@@ -457,6 +462,15 @@ def _sibling_ask() -> Callable:
     return _TASK_STAGE.ask
 
 
+def rules_for(rules, tools) -> str:
+    """The rules file as this request's prompt has it: its line of GENERIC_TOOL only while the bot offers that tool
+    (万能工具 off: the rules as before, byte for byte)."""
+    text = str(rules or "")
+    if GENERIC_TOOL in (tools or ()):
+        return text
+    return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(f"- {GENERIC_TOOL}"))
+
+
 def rules_path() -> Path:
     """RULES_FILE next to this file (the worker reads it at each job: an edit counts from the next one)."""
     return Path(__file__).resolve().parent / RULES_FILE
@@ -501,7 +515,10 @@ DRAFT_PLAN_V = 2                        # (the request and the answer stay PLAN_
 # Where each tool lives.  The bot starts these itself, each through its existing pipeline (preview + 「执行」):
 # 「建链接」 for exclusive_link, the account finder for find_account, 「做事」 for sample_order when PRM_TASKS is on
 # (the draft job's ``meta.task_note``).  The others live inside the draft: its platform action or its attachments.
-ACTION_OF = {"sample_order": "jst.sample_order", "xhs_code": "xhs.direct_plan", "return_order": "jst.return_order"}
+ACTION_OF = {"sample_order": "jst.sample_order", "xhs_code": "xhs.direct_plan", "return_order": "jst.return_order",
+             GENERIC_TOOL: "cli.run"}
+# 万能工具: a platform_other of the plan also lets the draft carry the fixed action that can do it (「现成的动作能办的用现成的」)
+OTHER_FIXED = ("xhs.direct_plan", "dy.designated_commission")
 REQUIRED = ("xhs_code", "return_order")                  # the draft MUST carry these (a sample order: may)
 LINK_ACTIONS = ("dy.designated_commission", "dy.channel_goods")
 ACTION_WORDS = {"jst.sample_order": "寄样单", "xhs.direct_plan": "小红书口令", "jst.return_order": "退样单",
@@ -534,6 +551,7 @@ IN_CARDS = "直播手卡：填 handcards（照【直播手卡】那一段）"
 IN_NO_CARDS = "直播手卡：这一份做不了手卡，needs_attention 设为 true，reason 写「大脑要发直播手卡，这一份做不了」"
 IN_SITE = ("选款链接：草稿发不了，needs_attention 设为 true，reason 写「大脑要发选款链接：请在控制台点「发选款链接」」")
 IN_ASSETS = "货盘、直播手卡或选款链接（大脑没说哪一样）：照她的话和 kb/ 定"
+IN_OTHER = "平台上要办的事（{what}）：先查清楚她的号、商品、她现在的计划，再填 cli.run；现成的动作能办的用现成的"
 RULE_SAMPLE = "回复只写一句短短的接住的话，说样品在安排了（照 kb/ 的说法）：不写寄几顶、不写任何数字，不再问她已经说过的事"
 RULE_SAMPLE_NO_HUOPAN = "，不发货盘、也不提货盘"      # (unless the plan sends the 货盘 too)
 RULE_SAMPLE_TASKS = "不填 jst.sample_order：寄样单由「做事」准备"
@@ -660,7 +678,8 @@ def layout(plan: dict, tasks_on: bool = False) -> dict:
         if a["tool"] == "send_assets":
             kinds.update(_assets_of(a))
     return {"hold": hold, "outside": outside, "inside": inside,
-            "actions": set(ACTION_OF[a["tool"]] for a in inside if a["tool"] in ACTION_OF),
+            "actions": set(ACTION_OF[a["tool"]] for a in inside if a["tool"] in ACTION_OF)
+            | (set(OTHER_FIXED) if any(a["tool"] == GENERIC_TOOL for a in inside) else set()),
             "required": [a["tool"] for a in inside if a["tool"] in REQUIRED],
             "assets": assets, "needs": needs, "kinds": kinds}
 
@@ -696,6 +715,8 @@ def _inside_words(action: dict, cards: bool) -> str:
         return IN_CODE.format(what=_what(action))
     if tool == "return_order":
         return IN_RETURN.format(what=_what(action))
+    if tool == GENERIC_TOOL:
+        return IN_OTHER.format(what=_what(action))
     which = action["args"].get("which")
     if which == "huopan":
         return IN_HUOPAN

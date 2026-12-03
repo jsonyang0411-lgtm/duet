@@ -144,7 +144,9 @@ def restarted(b, **changes):
 
 def test_the_contracts_names_are_pinned():
     assert pl.PLAN_OP == "plan" and pl.PLAN_V == 1
-    assert pl.PLAN_TOOLS == ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
+    assert pl.PLAN_TOOLS == ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
+                             "platform_other")
+    assert pl.GENERIC_TOOL == "platform_other" and pl.ARGS[pl.GENERIC_TOOL] == ("what",)
     assert pl.MODES == ("off", "shadow", "on") and not hasattr(pl, "ON_REFUSED")    # (2026-12-02: 「on」 built)
     assert (pl.PLAN_WAIT_SEC, pl.DRAFT_V) == (40, 2)
 
@@ -311,7 +313,8 @@ def test_one_request_a_burst_with_her_lines_masked_and_always_her_party_id(clock
         request = meta["plan"]
         [row] = rows(b)
         assert request["v"] == 1 and request["plan_id"] == row["id"] and request["where"] == "private"
-        assert request["tools"] == list(pl.PLAN_TOOLS) and request["brand"] == ""
+        # (万能工具 off: its tool is not offered, the request as before)
+        assert request["tools"] == [t for t in pl.PLAN_TOOLS if t != pl.GENERIC_TOOL] and request["brand"] == ""
         assert [x["who"] for x in request["lines"]] == ["她", "她"]
         assert request["lines"][0]["at"] == at
         said = json.dumps(request, ensure_ascii=False)

@@ -153,10 +153,11 @@ def test_the_contracts_names_and_limits_are_pinned(worker):  # noqa: F811
     p = worker.plan_stage
     assert (p.PLAN_OP, p.PLAN_V) == ("plan", 1) == (worker.PLAN_OP, worker.PLAN_V)
     assert p.PLAN_TOOLS == ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets",
-                            "find_account")
+                            "find_account", "platform_other")
     assert p.PLAN_ARGS == {"sample_order": ("what", "courier"), "exclusive_link": ("what", "prefix"),
                            "xhs_code": ("what",), "return_order": ("waybills",), "send_assets": ("which",),
-                           "find_account": ("platform",)}
+                           "find_account": ("platform",), "platform_other": ("what",)}
+    assert p.ACTION_OF["platform_other"] == "cli.run"
     assert (p.READ_CHARS, p.REPLY_CHARS, p.WHY_CHARS, p.ASK_ADMIN_CHARS, p.PLAN_ACTIONS) == (60, 200, 40, 80, 3)
     assert p.ARG_CHARS["what"] == 60 and (p.WAYBILLS_MAX, p.ASSETS, p.PLATFORMS) == (
         5, ("huopan", "handcards", "site_link"), ("dy", "xhs", ""))
@@ -184,7 +185,9 @@ def test_one_request_with_the_rules_her_state_the_chat_and_the_tools(worker, ds,
     assert req["auth"] == f"Bearer {KEY}" and KEY not in req["text"] and KEY not in json.dumps(body)
     text = req["text"]
     rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8").strip()
-    assert "【规则】\n" + rules in text
+    # (万能工具 off: the rules' line of its tool is not in the prompt, every other byte of the file is)
+    off = "\n".join(line for line in rules.split("\n") if not line.startswith("- platform_other"))
+    assert "【规则】\n" + off in text and "platform_other" not in text and off != rules
     assert text.startswith("你在帮帽子品牌 某品牌 的商务团队看微信")
     state = text.split("【她现在的情况】", 1)[1].split("\n\n", 1)[0]
     assert state.split("\n")[1:] == STATE_LINES                     # (one fact a line, in this order)
@@ -535,7 +538,7 @@ def test_the_plan_stage_runs_on_the_system_python(tmp_path):
         "rules, why = p.read_rules()\n"
         "assert rules and not why, why\n"
         "text = p.plan_prompt(req, rules)\n"
-        "assert rules in text and '\\u5468\\u672b\\u8981\\u7528' in text and '- xhs_code\\uff08' not in text\n"
+        "assert p.rules_for(rules, req['tools']) in text and '\\u5468\\u672b\\u8981\\u7528' in text and '- xhs_code\\uff08' not in text\n"
         "assert '- sample_order\\uff08' in text\n"
         "assert p.read_answer(good, req)['plan']['sure'] == 'high'\n"
         "assert p.read_answer('```json\\n' + good + '\\n```', req)['plan']['sure'] == 'high'\n"

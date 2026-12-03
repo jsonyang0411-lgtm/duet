@@ -110,7 +110,7 @@ def test_the_names_are_the_contracts(worker):  # noqa: F811
     assert not hasattr(p, "STRONG_MODEL")                                # (the owner 2026-12-02: 「不要用 pro」)
     assert worker.TASK_NOTE_KEY == bot_tasks.NOTE_KEY == "task_note"     # (PRM_TASKS on: 「做事」 prepares the order)
     assert p.ACTION_OF == {"sample_order": "jst.sample_order", "xhs_code": "xhs.direct_plan",
-                           "return_order": "jst.return_order"}
+                           "return_order": "jst.return_order", "platform_other": "cli.run"}    # (万能工具, 2026-12-03)
     assert set(p.ACTION_WORDS) == set(worker.platforms.ACTION_NAMES)      # (every platform action has its words)
 
 

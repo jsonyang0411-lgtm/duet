@@ -20,7 +20,8 @@
   "prm_timeout_min": 10,
   "prm_max_budget_usd": 0,
   "platforms": {
-    "reserved": []
+    "reserved": [],
+    "generic": {}
   },
   "products_sync_hours": 0,
   "invite_day_hour": 0,

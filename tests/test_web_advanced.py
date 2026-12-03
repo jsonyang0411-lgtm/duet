@@ -918,6 +918,29 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.normalize("PRM_PLAN", "Shadow"), "shadow")
         self.assertEqual(adv.normalize("PRM_PLAN", "ON"), "on")
 
+    def test_platform_generic_is_shown_right_after_the_plan_off_by_default(self):
+        """PRM_PLATFORM_GENERIC (万能工具, 2026-12-03): an on/off switch right after PRM_PLAN, off by default, Windows only,
+        used with the copilot on; the help says the three families, that every write is previewed and waits for 「执行」,
+        that the worker needs platforms.generic; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_PLATFORM_GENERIC"), keys.index("PRM_PLAN") + 1)
+        field = prm["fields"][keys.index("PRM_PLATFORM_GENERIC")]
+        self.assertEqual((field["type"], field["value"]), ("onoff", "off"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("小红书新建定向计划", "往她在跑的计划里加", "抖音指定达人专属佣金", "先预览", "「执行」",
+                     "platforms.generic", "关着（默认）时和以前一模一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_PLATFORM_GENERIC": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_PLATFORM_GENERIC"], body)
+        self.assertEqual(adv.validate_updates({"PRM_PLATFORM_GENERIC": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_PLATFORM_GENERIC", "yes"), "on")
+
     def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,
         Windows only, used with the copilot on; its time right after it (09:30, needs the switch); the help says what is

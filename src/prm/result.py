@@ -155,8 +155,9 @@ def _missing_files(entries: list) -> list:
     return out
 
 
-def parse_draft(raw: str) -> Draft:
-    """The draft in ``raw`` (one JSON object, perhaps in a ``` fence), checked field by field."""
+def parse_draft(raw: str, generic=None) -> Draft:
+    """The draft in ``raw`` (one JSON object, perhaps in a ``` fence), checked field by field.  ``generic``: the
+    万能工具 families this bot takes (PRM_PLATFORM_GENERIC; None: a ``cli.run`` is refused as before)."""
     body = _FENCE.sub("", str(raw or "").strip())
     try:
         data = json.loads(body)
@@ -193,7 +194,7 @@ def parse_draft(raw: str) -> Draft:
     platform, refused = None, ""
     if data.get("platform") is not None:
         try:
-            platform = platforms.check_block(data["platform"])
+            platform = platforms.check_block(data["platform"], families=generic)
         except platforms.ActionRefused as e:
             refused = str(e)[:200]                       # the reply is still a draft; the action goes
         except platforms.ActionError as e:

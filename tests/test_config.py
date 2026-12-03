@@ -1104,6 +1104,21 @@ class BossGroupsConfigTests(unittest.TestCase):
             _validate_config({"prm_task_words": "maybe"})
         self.assertIn("PRM_TASK_WORDS must be off or on", str(ctx.exception))
 
+    def test_platform_generic_is_off_by_default_and_takes_on_or_off_only(self):
+        """PRM_PLATFORM_GENERIC (万能工具, 2026-12-03): off by default, the usual yes / no spellings, anything else refused
+        (tests/test_prm_platform_generic_flow.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_platform_generic, "off")
+        for env, want in (({}, "off"), ({"PRM_PLATFORM_GENERIC": "on"}, "on"), ({"PRM_PLATFORM_GENERIC": "yes"}, "on"),
+                          ({"PRM_PLATFORM_GENERIC": "0"}, "off"), ({"PRM_PLATFORM_GENERIC": ""}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_platform_generic, want, env)
+        _validate_config({"prm_platform_generic": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_platform_generic": "maybe"})
+        self.assertIn("PRM_PLATFORM_GENERIC must be off or on", str(ctx.exception))
+
     def test_plan_is_off_by_default_takes_shadow_and_on(self):
         """PRM_PLAN (大脑试运行, 2026-12-01; 「on」 大脑正式版, 2026-12-02): off by default, shadow the trial, on the binding
         plan; anything else refused (tests/test_prm_plan.py, tests/test_prm_plan_on.py)."""

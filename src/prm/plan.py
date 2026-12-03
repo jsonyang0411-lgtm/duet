@@ -101,7 +101,10 @@ SWITCH = "prm_plan"                   # the config's field (PRM_PLAN)
 SHADOW, ON = "shadow", "on"
 MODES = ("off", SHADOW, ON)
 PLAN_OP, PLAN_V = "plan", 1
-PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account")
+PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
+              "platform_other")
+# 万能工具 (PRM_PLATFORM_GENERIC, 2026-12-03): the 7th tool, offered to the worker only while that switch is on (``_tools``)
+GENERIC_TOOL = "platform_other"
 STATE = "plan"                        # prm_meta: the lines waiting, the jobs in flight, the rows to compare, the pause
 TAG = "plan"                          # BossGroups ``owe``: this feature's lines (kept while it is on)
 CHAT = "prm:plan"                     # the jobs' chat id: no WeChat chat, never a draft's
@@ -129,11 +132,13 @@ PAUSE_CODES = ("old", "off")
 READ_CHARS, REPLY_MAX, WHY_CHARS, ASK_CHARS, WHAT_CHARS, ARG_CHARS = 60, 200, 40, 80, 60, 40
 ACTIONS_MAX, WAYBILLS_MAX = 3, 5
 ARGS = {"sample_order": ("what", "courier"), "exclusive_link": ("what", "prefix"), "xhs_code": ("what",),
-        "return_order": ("waybills",), "send_assets": ("which",), "find_account": ("platform",)}
+        "return_order": ("waybills",), "send_assets": ("which",), "find_account": ("platform",),
+        GENERIC_TOOL: ("what",)}
 ASSETS = ("huopan", "handcards", "site_link")
 # What a tool of the plan is among the existing flows' doings (``_old_tools``): a platform action's name -> the tool
 TOOL_OF = {"jst.sample_order": "sample_order", "dy.designated_commission": "exclusive_link",
-           "dy.channel_goods": "exclusive_link", "xhs.direct_plan": "xhs_code", "jst.return_order": "return_order"}
+           "dy.channel_goods": "exclusive_link", "xhs.direct_plan": "xhs_code", "jst.return_order": "return_order",
+           "cli.run": GENERIC_TOOL}
 # The owner's line (``tell_text``)
 TELL_HEAD = "（试运行）大脑看 {name} 这几句：{read}"
 TELL_REPLY = "· 它会回：「{reply}」"
@@ -144,10 +149,10 @@ TELL_ASK = "· 要问你：{ask}"
 TELL_NOW = "· 现在的流程：{now}"
 TELL_END = "这条只是给你看，什么都没做"
 ACTION_WORDS = {"sample_order": "寄样单", "exclusive_link": "专属链接", "xhs_code": "口令", "return_order": "退样单",
-                "find_account": "找她的平台号"}
+                "find_account": "找她的平台号", GENERIC_TOOL: "别的平台操作"}
 ASSET_WORDS = {"huopan": "发货盘", "handcards": "发手卡", "site_link": "发选款链接"}
 DRAFT_ACTION_WORDS = {"jst.sample_order": "寄样单", "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接",
-                      "xhs.direct_plan": "口令", "jst.return_order": "退样单"}
+                      "xhs.direct_plan": "口令", "jst.return_order": "退样单", "cli.run": "万能工具"}
 DRAFT_ASSET_WORDS = {"huopan": "货盘", "handcards": "手卡", "site_link": "选款链接", "files": "文件"}
 NOW_TASK = "开了寄样任务 T{task}"
 NOW_DRAFT = "草稿 #{id} 带{what}"
@@ -843,7 +848,7 @@ class Plan:
         except Exception:
             logger.warning("PRM: 大脑试运行: plan %d: the chat's lines could not be read (party %d)", plan_id, party["id"])
         out["state"] = self._state_of(plan_id, party, deal, chat, now, mask)
-        out["tools"] = list(PLAN_TOOLS)
+        out["tools"] = [t for t in PLAN_TOOLS if t != GENERIC_TOOL or getattr(self._service, "_generic", None)]
         out["brand"] = self._brand
         return out
 
