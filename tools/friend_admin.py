@@ -17,6 +17,19 @@ Usage:
     # searches and ticks each contact, reads them back, closes WITHOUT 完成.  Stop the bot first: both use the window.
     # Every picture it read is kept in data/group-try/<time>/ on this PC (they show names: never sent anywhere).
     python tools/friend_admin.py --group-try "老板的备注" "达人的聊天名"
+
+    # 窗口里点开没下载的图 (PRM_OPEN_PICTURES), a try: opens the chat (its name typed into WeChat's search, its title read
+    # back), finds the newest forwarded 聊天记录 (or picture) of it on the screen, opens its viewer, waits a moment and
+    # closes it.  Nothing is typed into the chat, nothing sent.  <chat>: a chat id (wxid_… / …@chatroom) or the chat's
+    # exact name.  Stop the bot first.  The pictures of each step: data/open-try/<time>/ on this PC (they show the chat).
+    python tools/friend_admin.py --open-try "达人的聊天名"
+    python tools/friend_admin.py --open-try "达人的聊天名" --what picture
+
+    # 新群自动起名 (PRM_GROUP_AUTO_NAME), a try: opens the group with no name from the session list, its 「聊天信息」,
+    # clicks 「群聊名称」 and closes WITHOUT typing.  「list」: the groups with no name, numbered (no names printed).
+    # The pictures of each step: data/name-try/<time>/ on this PC.
+    python tools/friend_admin.py --name-try list
+    python tools/friend_admin.py --name-try 1
 """
 
 from __future__ import annotations
@@ -51,11 +64,21 @@ def main() -> None:
     parser.add_argument("--status", action="store_true", help="Check WeChat window and OCR state")
     parser.add_argument("--group-try", nargs="+", metavar="NAME",
                         help="Dry run of 「发起群聊」 with these contacts (their names in this account): no group is made")
+    parser.add_argument("--open-try", metavar="CHAT",
+                        help="Try PRM_OPEN_PICTURES: open the chat's newest 聊天记录 (or picture) in its viewer and close it")
+    parser.add_argument("--what", choices=("record", "picture"), default="record",
+                        help="--open-try: a forwarded 聊天记录 (the default) or a picture message")
+    parser.add_argument("--name-try", metavar="GROUP",
+                        help="Try PRM_GROUP_AUTO_NAME up to the 群聊名称 field, nothing typed: 「list」, a number of it, or "
+                             "a group id")
+    parser.add_argument("--bot-dir", default="", help="--open-try / --name-try: the bot's folder (its .env, data\\)")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
     print(f"DPI awareness of this process: {_dpi_like_the_bot()}")       # before anything looks at a window
+    if args.open_try or args.name_try:
+        sys.exit(_chore_try(args))
     win_ctrl = WeChatWindowController()
     ocr_engine = WindowsOcrEngine(window=win_ctrl) if WindowsOcrEngine else None
     kept = None
@@ -127,6 +150,90 @@ def main() -> None:
 
 
 PICTURES_KEPT = 5                 # --group-try keeps the pictures of this many runs (data/group-try/<time>/)
+TRY_WAIT_SEC = 3.0                # --open-try: the viewer stays open this long
+TRY_GROUP_NAME = "试一下起名"     # --name-try: the name checked (never typed)
+
+
+def _chore_try(args, backend=None, engine=None, out=print) -> int:
+    """--open-try / --name-try (src/wechat/chat_chores.py through the backend's ``open_record_pictures`` /
+    ``open_chat_picture`` / ``name_group``): the bot's backend over WeChat's database (tools/record_picture_probe.py
+    ``open_backend``, read-only), window chores made like the bot's (this tool's OCR engine keeping each picture it read in
+    data/open-try|name-try/<time>/, the last PICTURES_KEPT runs), the friend manager's log at DEBUG (each step's rows,
+    shapes only).  Prints the steps and the result, never a name; exit code 0 when it went through, 1 when it stopped,
+    2 when the bot's data cannot be read."""
+    from src.wechat.chat_chores import ChatChores
+
+    if backend is None:
+        sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+        from record_picture_probe import Stop, bot_dir_of, open_backend
+        try:
+            backend, _ = open_backend(bot_dir_of(PROJECT_ROOT, args.bot_dir))
+        except Stop as stop:
+            out(str(stop))
+            return 2
+    for name in ("src.wechat.friend_manager", "src.wechat.chat_chores"):
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    kind = "open-try" if args.open_try else "name-try"
+    if engine is None:
+        engine = WindowsOcrEngine(window=backend.window_controller) if WindowsOcrEngine else None
+    kept = _KeepPictures(engine, _pictures_folder(PROJECT_ROOT / "data" / kind)) if engine is not None else None
+    manager = FriendManager(window_controller=backend.window_controller, ocr_engine=kept,
+                            ui_lock=backend.window_lock, chat_names=backend.chat_names)
+    backend.set_window_chores(ChatChores.from_manager(manager))
+    if args.open_try:
+        res = _open_try(backend, args.open_try.strip(), args.what, out)
+    else:
+        res = _name_try(backend, args.name_try.strip(), out)
+    if res is None:
+        return 1
+    for n, step in enumerate(res.get("steps") or [], 1):
+        out(f"  step {n}: {step}")
+    if kept is not None and kept.count:
+        out(f"Pictures of each step ({kept.count} read; they show the chat: keep them on this PC): {kept.folder}")
+    out(f"Result: ok={bool(res.get('ok'))}, reason={res.get('reason') or '?'} | {res.get('message') or ''}")
+    return 0 if res.get("ok") else 1
+
+
+def _open_try(backend, chat: str, what: str, out) -> dict | None:
+    """--open-try: the chat (an id, or its exact name in the session list), its newest 聊天记录 / picture."""
+    if not (chat.endswith("@chatroom") or chat.startswith("wxid_")):
+        found = [c for c in backend.recent_chats(limit=0, query=chat) or []
+                 if "".join(str(c.get("name") or "").split()).casefold() == "".join(chat.split()).casefold()]
+        if len(found) != 1:
+            out(f"FAIL {len(found)} chat(s) of the session list have this name exactly: give its id")
+            return None
+        chat = found[0]["chat"]
+    read = backend.chat_lines(chat, 60) or {}
+    lines = [ln for ln in read.get("lines") or [] if ln.get("kind") == ("record" if what == "record" else "image")]
+    if not lines:
+        out(f"FAIL no {'forwarded 聊天记录' if what == 'record' else 'picture'} among the chat's latest 60 lines")
+        return None
+    target = lines[-1]
+    out(f"Trying to open the newest {'聊天记录' if what == 'record' else 'picture'} of chat …{chat[-8:]} "
+        f"({time.strftime('%m-%d %H:%M', time.localtime(target.get('at') or 0))}); it is closed after "
+        f"{TRY_WAIT_SEC:.0f} s, nothing is typed into the chat...")
+    opener = backend.open_record_pictures if what == "record" else backend.open_chat_picture
+    return opener(chat, str(target.get("id") or ""), lambda: False, wait=TRY_WAIT_SEC)
+
+
+def _name_try(backend, which: str, out) -> dict | None:
+    """--name-try: ``list`` prints the groups with no name (numbered, the id's last 8 characters and how many are in
+    it); a number picks one of that list, else ``which`` is a group id."""
+    groups = [g for g in backend.recent_groups(limit=0) or [] if not g.get("name")]
+    if which == "list":
+        out(f"{len(groups)} group(s) with no name, newest first:")
+        for n, group in enumerate(groups, 1):
+            out(f"  {n}. …{group['chat'][-8:]} ({group.get('size') or '?'} members)")
+        return {"ok": True, "reason": "listed", "message": "run --name-try N with one of these numbers"}
+    if which.isdigit():
+        if not 1 <= int(which) <= len(groups):
+            out("FAIL no such number: run --name-try list")
+            return None
+        chat = groups[int(which) - 1]["chat"]
+    else:
+        chat = which
+    out(f"Trying to name group …{chat[-8:]} up to the 群聊名称 field; nothing is typed, nothing changed...")
+    return backend.name_group(chat, TRY_GROUP_NAME, dry_run=True)
 
 
 def _pictures_folder(root: Path | None = None, now: float | None = None) -> Path:

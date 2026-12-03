@@ -469,6 +469,13 @@ class BotConfig:
     # look at them and its hat index matches them (src/prm/record_files.py).  Windows only.  "off" (the default):
     # nothing of it, the jobs as before.
     prm_record_pictures: str = "off"
+    # 窗口里点开没下载的图 (2026-12-03, PRM_OPEN_PICTURES; src/prm/open_pictures.py, src/wechat/chat_chores.py): a picture the
+    # bot needs for a draft job, a 「做事」 task or a forwarded 聊天记录's pictures whose file WeChat has not downloaded is
+    # opened in the WeChat window by the bot itself (a record: its card, the record's viewer; a picture: found in the chat
+    # by its own thumbnail, the picture's viewer), under the window lock, every step checked by OCR / window title, then
+    # looked for again; only for the chats it drafts for, 2 tries a picture, one opening every 20 s, 12 an hour.  Windows
+    # only.  "off" (the default): nothing of it, every job as before.
+    prm_open_pictures: str = "off"
     # 卡片上的运单号 (2026-11-27, PRM_CARD_WAYBILL): the line of a link or mini program card a creator shares (a courier's:
     # 「您的好友分享了一条快递信息」) says its waybills, 「[小程序·顺丰速运+] …（卡片上的运单号：SF…）」: out of the card's XML, else
     # read off the card's own picture on this PC (Windows.Media.Ocr; only a file proven to be that message's), with the
@@ -788,6 +795,15 @@ class BotConfig:
     # before.  Out of date, 「不发」 or the group closed meanwhile: as a waiting draft.  0 (the default): as before, the send
     # is tried and fails at once.  0-72.
     prm_group_name_wait_hours: int = 0
+    # 新群自动起名 (2026-12-03, PRM_GROUP_AUTO_NAME; src/prm/group_auto_name.py, src/wechat/chat_chores.py): a group the bot
+    # drafts in that WeChat gives no name is named by the bot through the WeChat window (opened from the session list by
+    # the name WeChat makes of its members, its info panel's 「群聊名称」), PRM_GROUP_NAME_TEMPLATE filled in; it counts once
+    # WeChat's database says so (the admin told 「已给新群起名「…」」); one try a group a day; WeChat refusing: the admin's
+    # line about a group with no name as before.  Windows only.  "off" (the default): nothing of it.
+    prm_group_auto_name: str = "off"
+    # ... the name: {品牌} PRM_FRIEND_ADD_BRAND, {称呼} her name on the deal (numbers and ids taken out); 16 characters at
+    # most filled in (her name cut).  {称呼} once, {品牌} at most once, at most 10 other characters.
+    prm_group_name_template: str = "{品牌}&{称呼}"
     # 我们自己的人 (src/prm/boss_groups.py, 2026-11-11): the names of our own people (colleagues) in creators' groups, by
     # their names in this account's contacts (their 备注), comma-separated, at most 10 (this PC's .env only, never the
     # repo), resolved as PRM_GROUP_WITH's bosses are: never "who is she" (the scan, 接群, the boss scan), never her side
@@ -833,6 +849,15 @@ class BotConfig:
     # At most this many requests accepted automatically a day (WeChat holds back accounts that take on
     # friends in bulk); a risk prompt (「操作过于频繁」) pauses it until the admin switches it on again.
     auto_accept_daily_max: int = 50
+
+
+def _group_name_template_ok(template: str) -> bool:
+    """PRM_GROUP_NAME_TEMPLATE (新群自动起名): {称呼} once, {品牌} at most once, no other brace, at most 10 other
+    characters, no line break."""
+    template = template.strip()
+    rest = template.replace("{称呼}", "").replace("{品牌}", "")
+    return (template.count("{称呼}") == 1 and template.count("{品牌}") <= 1 and "{" not in rest and "}" not in rest
+            and len(rest) <= 10 and "\n" not in template)
 
 
 def _validate_config(kwargs: dict) -> None:
@@ -1030,6 +1055,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_PICTURE_TEXT must be off or on, got {kwargs.get('prm_picture_text')}")
     if kwargs.get("prm_record_pictures", "off") not in ("off", "on"):
         errors.append(f"PRM_RECORD_PICTURES must be off or on, got {kwargs.get('prm_record_pictures')}")
+    if kwargs.get("prm_open_pictures", "off") not in ("off", "on"):
+        errors.append(f"PRM_OPEN_PICTURES must be off or on, got {kwargs.get('prm_open_pictures')}")
     if kwargs.get("prm_card_waybill", "off") not in ("off", "on"):
         errors.append(f"PRM_CARD_WAYBILL must be off or on, got {kwargs.get('prm_card_waybill')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
@@ -1206,6 +1233,10 @@ def _validate_config(kwargs: dict) -> None:
     if not (0 <= int(kwargs.get("prm_group_name_wait_hours", 0)) <= 72):
         errors.append(f"PRM_GROUP_NAME_WAIT_HOURS must be between 0 (off) and 72 hours, got "
                       f"{kwargs.get('prm_group_name_wait_hours')}")
+    if kwargs.get("prm_group_auto_name", "off") not in ("off", "on"):
+        errors.append(f"PRM_GROUP_AUTO_NAME must be off or on, got {kwargs.get('prm_group_auto_name')}")
+    if not _group_name_template_ok(str(kwargs.get("prm_group_name_template", "") or "").strip() or "{品牌}&{称呼}"):
+        errors.append("PRM_GROUP_NAME_TEMPLATE must hold {称呼} once, {品牌} at most once and at most 10 other characters")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):
         errors.append(f"PRM_EDGE must be off or on, got {prm_edge}")
@@ -1393,6 +1424,7 @@ def load_config() -> BotConfig:
         "prm_draft_recent_chat": int(os.getenv("PRM_DRAFT_RECENT_CHAT", "0")),
         "prm_picture_text": _parse_switch(os.getenv("PRM_PICTURE_TEXT", "off")),
         "prm_record_pictures": _parse_switch(os.getenv("PRM_RECORD_PICTURES", "off")),
+        "prm_open_pictures": _parse_switch(os.getenv("PRM_OPEN_PICTURES", "off")),
         "prm_card_waybill": _parse_switch(os.getenv("PRM_CARD_WAYBILL", "off")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),
@@ -1449,6 +1481,8 @@ def load_config() -> BotConfig:
         "prm_task_words": _parse_switch(os.getenv("PRM_TASK_WORDS", "off")),
         "prm_plan": _parse_tasks(os.getenv("PRM_PLAN", "off")),
         "prm_group_name_wait_hours": int(os.getenv("PRM_GROUP_NAME_WAIT_HOURS", "0")),
+        "prm_group_auto_name": _parse_switch(os.getenv("PRM_GROUP_AUTO_NAME", "off")),
+        "prm_group_name_template": os.getenv("PRM_GROUP_NAME_TEMPLATE", "").strip() or "{品牌}&{称呼}",
         "prm_group_ours": os.getenv("PRM_GROUP_OURS", "").strip(),
         "prm_edge": _parse_switch(os.getenv("PRM_EDGE", "off")),
         "prm_edge_token": os.getenv("PRM_EDGE_TOKEN", "").strip(),
