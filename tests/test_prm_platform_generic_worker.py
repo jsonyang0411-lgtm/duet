@@ -44,9 +44,14 @@ FAKE_CLAUDE = textwrap.dedent("""\
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "platform_read", "arguments":
                     {"view": "xhs.find_buyer", "args": {"who": os.environ["FAKE_WHO"]}}}}]
-        run = subprocess.run([s["command"], *s["args"]], input="\\n".join(json.dumps(m) for m in msgs),
-                             capture_output=True, text=True, env={**os.environ, **s["env"]})
-        read = [json.loads(line) for line in run.stdout.splitlines()][-1]["result"]
+        p = subprocess.Popen([s["command"], *s["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             env={**os.environ, **s["env"]})
+        for m in msgs:
+            p.stdin.write(json.dumps(m) + "\\n")
+            p.stdin.flush()
+            read = json.loads(p.stdout.readline())["result"]
+        p.stdin.close()
+        p.wait()
     with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"args": args, "prompt": prompt, "read": read}, ensure_ascii=False) + "\\n")
     draft = json.load(open(os.environ["FAKE_CLAUDE_DRAFT"], encoding="utf-8"))
@@ -251,3 +256,12 @@ def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_one
     rules, _ = worker.plan_stage.read_rules()
     old_rules, _ = plan_old.read_rules()
     assert worker.plan_stage.plan_prompt(req, rules, now=1.0) == plan_old.plan_prompt(req, old_rules, now=1.0)
+
+
+def test_the_rules_say_seven_things_only_when_the_seventh_is_offered(worker):  # noqa: F811
+    p = worker.plan_stage
+    rules, _ = p.read_rules()
+    on = p.rules_for(rules, ["sample_order", "platform_other"])
+    off = p.rules_for(rules, ["sample_order"])
+    assert "## 七件事各是做什么的" in on and "- platform_other" in on and "## 六件事" not in on
+    assert "## 六件事各是做什么的" in off and "platform_other" not in off

@@ -43,7 +43,7 @@ def env(tmp_path, node):
     config.write_text(json.dumps(node.settings(jst_expect_uid=JST_UID, dy_expect_shop_id=SHOP,
                                                generic={"reads": True})), encoding="utf-8")
     return {**os.environ, "CLAUDE_RELAY_HOME": str(home), "PRM_READ_JOB": str(JOB), "PRM_READ_CONFIG": str(config),
-            "PRM_WORKSPACE": str(ws)}
+            "PRM_WORKSPACE": str(ws), "PRM_READ_KNOWN": f"{XHS_BUYER.lower()},5100000000000002"}
 
 
 def serve(env, *calls):
@@ -53,10 +53,20 @@ def serve(env, *calls):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
     msgs += [{"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": name, "arguments": args}}
              for n, (name, args) in enumerate(calls)]
-    run = subprocess.run([sys.executable, "-I", "-X", "utf8", str(SERVER)], input="\n".join(json.dumps(m) for m in msgs),
-                         capture_output=True, text=True, env=env, timeout=120)
-    assert run.returncode == 0, run.stderr
-    answers = {a["id"]: a for a in map(json.loads, run.stdout.splitlines())}
+    proc = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(SERVER)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    answers = {}
+    try:
+        for m in msgs:                                    # (one at a time, as Claude Code asks; stdin stays open)
+            proc.stdin.write(json.dumps(m) + "\n")
+            proc.stdin.flush()
+            if "id" in m:
+                answer = json.loads(proc.stdout.readline())
+                answers[answer["id"]] = answer
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=60)
+    assert proc.returncode == 0, proc.stderr.read()
     return answers, [answers[10 + n]["result"] for n in range(len(calls))]
 
 
@@ -166,16 +176,16 @@ def test_a_busy_lock_and_the_ten_minute_rate_say_so(node, tmp_path):
     gen = cfg["generic"]
 
     @contextlib.contextmanager
-    def busy():
+    def busy(wait):
         raise TimeoutError("busy")
         yield
 
     node.rules([rule(["direct-plans", "--all"], xhs_groups())])
     text, error = generic.do_read("xhs.plans", {"buyer_id": XHS_BUYER}, cfg=cfg, gen=gen, home=tmp_path, job_id=5,
-                                  lock=busy())
+                                  lock=busy, known=[XHS_BUYER])
     assert error and "过一会儿再查" in text and not node.calls()
     answers = [generic.do_read("xhs.plans", {"buyer_id": XHS_BUYER}, cfg=cfg, gen=gen, home=tmp_path, job_id=6,
-                               lock=contextlib.nullcontext()) for _ in range(3)]
+                               lock=lambda wait: contextlib.nullcontext(), known=[XHS_BUYER]) for _ in range(3)]
     assert [e for _, e in answers] == [False, False, True] and "10 分钟" in answers[2][0]
 
 
@@ -257,3 +267,176 @@ def test_each_curated_view_is_a_read_in_its_cli(view):
     else:                                                 # (小红书: no write registered for the command)
         text = (commands / f"{spec['command'][0]}.mjs").read_text(encoding="utf-8")
         assert "WRITE_IDS" not in text and "runWriteCommand" not in text, view
+
+
+# ── review of 216dc7b: the read CLI never outlives its server, the shared cool-down, the deadline, the day run ────
+
+def _alive(path) -> bool:
+    return subprocess.run(["pgrep", "-f", str(path)], capture_output=True).returncode == 0
+
+
+def _start_slow_read(env, node):
+    import time
+    node.rules([rule(["find"], {"rows": []}, sleep=30)])
+    proc = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(SERVER)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "platform_read", "arguments": {
+                "view": "jst.find", "args": {"platform": "DY", "query": "测试达人"}}}}]
+    for m in msgs:
+        proc.stdin.write(json.dumps(m) + "\n")
+        proc.stdin.flush()
+    proc.stdout.readline()
+    deadline = time.time() + 20
+    while not node.calls() and time.time() < deadline:
+        time.sleep(0.1)
+    assert node.calls() and _alive(node.path)
+    return proc
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGHUP", "stdin"])
+def test_a_stopped_server_stops_its_cli_first(env, node, how):
+    import signal
+    import time
+    proc = _start_slow_read(env, node)
+    if how == "stdin":
+        proc.stdin.close()
+    else:
+        proc.send_signal(getattr(signal, how))
+    proc.wait(timeout=20)
+    deadline = time.time() + 10
+    while _alive(node.path) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not _alive(node.path)
+    lock = platforms.CliLock(Path(env["CLAUDE_RELAY_HOME"]) / "platform" / "cli.lock", wait=1)
+    with lock:                                            # (free again: nothing runs)
+        pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
+def test_the_lock_stays_held_while_an_orphaned_cli_runs(env, node):
+    import signal
+    import time
+    proc = _start_slow_read(env, node)
+    try:
+        proc.send_signal(signal.SIGKILL)                  # (nothing of the server runs any more)
+        proc.wait(timeout=10)
+        time.sleep(0.3)
+        assert _alive(node.path)
+        with pytest.raises(TimeoutError):                 # (the CLI holds the lock's descriptor itself)
+            with platforms.CliLock(Path(env["CLAUDE_RELAY_HOME"]) / "platform" / "cli.lock", wait=0.5):
+                pass
+    finally:
+        subprocess.run(["pkill", "-f", str(node.path)])
+
+
+def test_a_wall_cools_the_cli_down_for_every_job(node, tmp_path):
+    cfg = cfg_of(node)
+    node.rules([rule(["find"], None, exit=77, stderr="[NOT_LOGGED_IN]\n")])
+    args = {"platform": "DY", "query": "测试达人"}
+    text, error = generic.do_read("jst.find", args, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=1,
+                                  lock=lambda wait: contextlib.nullcontext())
+    assert error and "77" in text
+    text, error = generic.do_read("jst.find", args, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=2,
+                                  lock=lambda wait: contextlib.nullcontext())
+    assert error and "一小时" in text and len(node.calls()) == 1                 # (another job: not asked again)
+    text, error = generic.do_read("catalog", {"platform": "xhs"}, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=2,
+                                  lock=lambda wait: contextlib.nullcontext(), catalog=xhs_catalog())
+    assert not error                                       # (the local catalogue is no CLI)
+    assert generic.READS_PER_10MIN == 12 and generic.COOLDOWN_SEC == 3600
+
+
+def test_no_reads_past_the_deadline_while_the_day_runs_or_past_the_budget_inside_the_lock(node, tmp_path):
+    import time
+    cfg = cfg_of(node)
+    node.rules([rule(["find"], {"rows": []})])
+    args = {"platform": "DY", "query": "测试达人"}
+    free = lambda wait: contextlib.nullcontext()          # noqa: E731
+    text, error = generic.do_read("jst.find", args, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=3, lock=free,
+                                  deadline=time.time() - 1)
+    assert error and text == generic.LATE and not node.calls()
+    day = tmp_path / "day" / "day.lock"
+    day.parent.mkdir()
+    holder = platforms.oscompat.open_lock(day)
+    assert platforms.oscompat.try_lock(holder)
+    try:
+        text, error = generic.do_read("jst.find", args, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=3,
+                                      lock=free, day_lock=day)
+        assert error and text == generic.DAY_BUSY and not node.calls()
+    finally:
+        holder.close()
+
+    @contextlib.contextmanager
+    def crowded(wait):                                    # (another call of the job read 8 times meanwhile)
+        for _ in range(generic.READS_PER_JOB):
+            generic.log_write(tmp_path, 4, {"view": "catalog", "ids": []})
+        yield None
+    text, error = generic.do_read("jst.find", args, cfg=cfg, gen=cfg["generic"], home=tmp_path, job_id=4, lock=crowded)
+    assert error and "最多查" in text and not node.calls()
+
+
+def test_a_creator_argument_must_be_one_of_hers_and_a_return_shows_only_hers(node, tmp_path):
+    cfg = cfg_of(node)
+    free = lambda wait: contextlib.nullcontext()          # noqa: E731
+    text, error = generic.do_read("xhs.plans", {"buyer_id": XHS_BUYER}, cfg=cfg, gen=cfg["generic"], home=tmp_path,
+                                  job_id=5, lock=free)
+    assert error and "不是机器人给过的她的号" in text and not node.calls()
+    generic.log_write(tmp_path, 5, {"view": "xhs.find_buyer", "ids": [XHS_BUYER],
+                                    "who": {XHS_BUYER: {"nick": "测试买手", "kind": "buyer"}}})
+    node.rules([rule(["direct-plans", "--all"], xhs_groups()),
+                rule(["returns"], {"rows": [
+                    {"orderNo": "TY001", "status": "INIT", "platformNo": "test_ret_01", "logisticsLid": "SF0000000000123",
+                     "daren": {"nickName": "测试退样达人", "phone": "13800000000", "id": "D7001"}},
+                    {"orderNo": "TY002", "status": "INIT", "platformNo": "someone_else_01",
+                     "logisticsLid": "SF0000000000123", "daren": "别人"}]})])
+    text, error = generic.do_read("xhs.plans", {"buyer_id": XHS_BUYER}, cfg=cfg, gen=cfg["generic"], home=tmp_path,
+                                  job_id=5, lock=free)
+    assert not error                                       # (found by this job's own find)
+    text, error = generic.do_read("jst.returns", {"waybills": ["SF0000000000123"]}, cfg=cfg, gen=cfg["generic"],
+                                  home=tmp_path, job_id=6, lock=free, known=["test_ret_01"])
+    rows = json.loads(text)["returns"]
+    assert [r["orderNo"] for r in rows] == ["TY001"] and rows[0]["daren"] == "测试退样达人"
+    assert "13800000000" not in text and "D7001" not in text and "别人" not in text
+
+
+def test_no_key_or_token_reaches_a_cli(env, node, tmp_path):
+    spy = tmp_path / "spy-node"
+    seen = tmp_path / "env-seen.json"
+    spy.write_text(f"#!{sys.executable}\nimport json, os\njson.dump(sorted(os.environ), open({str(seen)!r}, 'w'))\n"
+                   "print('help')\n", encoding="utf-8")
+    spy.chmod(0o755)
+    config = Path(env["PRM_READ_CONFIG"])
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["platforms"]["node_bin"] = str(spy)
+    settings["platforms"]["env"] = {"XHS_SITE_TOKEN": "configured"}        # (config.json's own: kept)
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    env = {**env, "ANTHROPIC_AUTH_TOKEN": "sk-test", "ANTHROPIC_API_KEY": "k", "DEEPSEEK_KEY": "k", "SOME_TOKEN": "t",
+           "CLAUDE_CODE_OAUTH_TOKEN": "t", "PATH": os.environ.get("PATH", "")}
+    _, (answer,) = serve(env, (generic.HELP_TOOL, {"cli": "jst", "command": "find"}))
+    assert not answer["isError"]
+    keys = json.loads(seen.read_text())
+    assert not [k for k in keys if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "DEEPSEEK"))] and "SOME_TOKEN" not in keys
+    assert "XHS_SITE_TOKEN" in keys and "PATH" in keys
+    cfg = platforms.config({"platforms": {"env": {"A_KEY": "1"}}})
+    clean = generic.read_env({**cfg, "node": None})
+    assert "A_KEY" in clean and not any(generic.SECRET_ENV.search(k) for k in clean if k != "A_KEY")
+
+
+def test_the_worker_hands_the_server_its_basics_deadline_known_ids_and_the_day_lock(worker, tmp_path, monkeypatch):  # noqa: F811
+    import time
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-test")
+    invite = tmp_path / "invite.json"
+    invite.write_text(json.dumps({"home": str(tmp_path / "inv")}), encoding="utf-8")
+    s = {"platforms": {"node_bin": sys.executable, "xhs": str(tmp_path), "generic": {"reads": True}},
+         "invite_day_config": str(invite), "prm_timeout_min": 10}
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "xhs.mjs").write_text("//", encoding="utf-8")
+    job = {"id": 9, "meta": {"creator": {"douyin_ids": ["Test_Dy_01"], "uid": "5100000000000002"}}}
+    ctx = worker.generic_context(s, None, job, tmp_path)
+    reads = ctx["reads"]
+    assert reads["PATH"] and reads["TEMP"] == str(tmp_path) and "ANTHROPIC_AUTH_TOKEN" not in reads
+    assert set(reads["PRM_READ_KNOWN"].split(",")) == {"test_dy_01", "5100000000000002"}
+    assert reads["PRM_READ_DAY_LOCK"] == str(tmp_path / "inv" / "day" / "day.lock")
+    assert time.time() + 9 * 60 - 120 < int(reads["PRM_READ_DEADLINE"]) <= time.time() + 10 * 60

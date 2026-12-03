@@ -30,7 +30,9 @@ ADD = {"action": "cli.run", "family": "xhs.plan_item_add", "argv": [f"--group-id
        "then": [{"read": "xhs.plan_code"}], "about": "往她在跑的计划里加一款"}
 DESIGNATED = {"action": "cli.run", "family": "dy.designated", "argv": [f"--id={DY_ITEM}", f"--uid={DY_UID}", "--to=20"],
               "about": "给她开这一款的专属佣金"}
-READS = [{"view": "xhs.find_buyer", "ids": [XHS_BUYER], "who": {XHS_BUYER: {"nick": "测试买手", "fans": 12000}}}]
+READS = [{"view": "xhs.find_buyer", "ids": [XHS_BUYER],
+          "who": {XHS_BUYER: {"nick": "测试买手", "fans": 12000, "kind": "buyer"}}}]
+DY_READS = [{"view": "jst.lookup", "ids": [DY_UID], "who": {DY_UID: {"nick": "测试抖音达人", "fans": 3000, "kind": "uid"}}}]
 SHOP = "4000000000000001"
 
 
@@ -161,7 +163,8 @@ def test_a_new_plan_is_dry_run_and_its_card_says_whom_and_what(node, cfg):
     run = out["run"]
     assert run["steps"] == ["write", "readback"] and run["commands"] == [{"cli": "xhs", "argv": CREATE["argv"]}]
     assert len(run["would_write"]) == 64 and run["recipes"] == ["xhs.plan_code"]
-    assert run["sources"] == [{"id": XHS_BUYER, "from": "read", "view": "xhs.find_buyer", "nick": "测试买手", "fans": 12000}]
+    assert run["sources"] == [{"id": XHS_BUYER, "from": "read", "view": "xhs.find_buyer", "nick": "测试买手", "fans": 12000,
+                               "kind": "buyer"}]
     (dry,) = argvs(node, "tools/dry-execute.mjs")
     assert dry == ["tools/dry-execute.mjs", "direct-plan", "--action=create", *CREATE["argv"]]
     assert not argvs(node, "--execute")
@@ -192,8 +195,14 @@ def test_a_creator_id_nobody_read_or_gave_is_blocked(node, cfg):
     node.rules(xhs_rules())
     out = preview(cfg, reads=[])
     assert out["verdict"] == "blocked" and generic.NO_SOURCE in out["problems"] and not node.calls()
-    out = preview(cfg, reads=[], known=[XHS_BUYER.lower()])                  # (the bot gave it)
-    assert out["verdict"] == "ready" and out["run"]["sources"][0]["from"] == "context"
+    out = preview(cfg, reads=[], known=[XHS_BUYER.lower()])                  # (the bot gave it: no nickname read)
+    assert out["verdict"] == "blocked" and generic.NO_NICK in out["problems"]
+    # only an identity field of the right read vouches: the id as any other token of an answer, or as a 聚水潭 uid, not
+    for reads in ([{"view": "xhs.plans", "ids": [XHS_BUYER], "who": {}}],
+                  [{"view": "jst.find", "ids": [XHS_BUYER], "who": {XHS_BUYER: {"nick": "x", "kind": "uid"}}}],
+                  [{"view": "xhs.find_buyer", "ids": [XHS_BUYER], "who": {XHS_BUYER: {"nick": "", "kind": "buyer"}}}]):
+        out = preview(cfg, reads=reads)
+        assert out["verdict"] == "blocked" and generic.NO_SOURCE in out["problems"], reads
 
 
 def test_a_flag_of_25_and_a_body_of_30_is_blocked(node, cfg):
@@ -235,7 +244,7 @@ def test_adding_items_needs_her_live_plan(node, cfg):
 
 def test_the_commission_preview_appends_the_shop_and_the_fixed_end_and_says_it_wrote_nothing(node, cfg):
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview())])
-    out = preview(cfg, DESIGNATED, reads=[], known=[DY_UID])
+    out = preview(cfg, DESIGNATED, reads=DY_READS)
     assert out["verdict"] == "ready", texts(out)
     (call,) = node.calls()
     assert call["argv"] == ["bin/dy.mjs", "buyin", "promotion-strategy-create-designated", *DESIGNATED["argv"],
@@ -244,10 +253,10 @@ def test_the_commission_preview_appends_the_shop_and_the_fixed_end_and_says_it_w
     said = dy_designated_preview()
     said["executed"], said["platformWrites"] = True, 1
     node.rules([rule(["promotion-strategy-create-designated"], said)])
-    out = preview(cfg, DESIGNATED, reads=[], known=[DY_UID])
+    out = preview(cfg, DESIGNATED, reads=DY_READS)
     assert out["verdict"] == "error" and "executed" in texts(out)
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(unlocated=True))])
-    assert "万能工具不建推广" in texts(preview(cfg, DESIGNATED, reads=[], known=[DY_UID]))
+    assert "万能工具不建推广" in texts(preview(cfg, DESIGNATED, reads=DY_READS))
 
 
 def test_without_the_dry_run_tool_nothing_is_approvable(node, cfg):
@@ -332,7 +341,7 @@ def test_a_job_cancelled_before_the_claim_writes_nothing(node, cfg, tmp_path):
 def test_the_commission_runs_with_the_identity_flag_and_its_fixed_end(node, cfg, tmp_path):
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False),
                 rule(["promotion-strategy-create-designated"], dy_designated_done(), execute=True)])
-    run = ready_run(node, cfg, DESIGNATED, reads=[], known=[DY_UID])
+    run = ready_run(node, cfg, DESIGNATED, reads=DY_READS)
     out = execute(cfg, tmp_path, run, raw=DESIGNATED)
     assert out["outcome"] == "VERIFIED_SUCCESS", out
     (write,) = argvs(node, "--execute")
@@ -399,3 +408,40 @@ def test_the_worker_side_runs_on_the_macs_python_3_9():
     assert out.returncode == 0, out.stderr
     assert out.stdout.split()[:4] == ["xhs.plan_create", "['write',", "'readback']", "Ab12"]
     assert "13800000000" not in out.stdout and "'phone'" not in out.stdout
+
+
+# ── review of 216dc7b ─────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_platforms_own_lines_are_kept_with_ids_by_their_last_digits(node, cfg):
+    said = dy_designated_preview(addable=False)
+    said["creators"]["check"]["verdicts"][0]["reminder"] = "达人已在其他策略中，提交后会迁到新策略"
+    node.rules([rule(["promotion-strategy-create-designated"], said)])
+    out = preview(cfg, DESIGNATED, reads=DY_READS)
+    shown = [{k: st[k] for k in ("facts", "problems")} for st in out["steps"]]   # (the exact argv: the console's command)
+    text = json.dumps(shown + out["facts"] + out["problems"], ensure_ascii=False)
+    assert out["verdict"] == "blocked" and "达人已在其他策略中" in text and "迁到新策略" in text
+    assert DY_UID not in text and DY_UID[-4:] in text and "低佣金规则" in text
+    made = xhs_plan_made(NAME, [XHS_ITEM, XHS_ITEM2], "INDETERMINATE")
+    made["state"] = {"warnings": ["买手可能看不到这个计划"]}
+    node.rules([rule(["direct-plans", "--all", "--raw"], xhs_groups()),
+                rule(["tools/dry-execute.mjs", "direct-plan"], made, stderr=DRY_STDERR)])
+    out = preview(cfg)
+    labels = {f["label"]: f["value"] for f in out["facts"]}
+    assert out["verdict"] == "ready" and labels["页面提示"] == "买手可能看不到这个计划" and "长期有效" in labels["有效期"]
+    assert out["facts"][-1]["label"] == "模型写的说明"
+
+
+@pytest.mark.parametrize("change", ["two-rows", "two-refused", "none-refused"])
+def test_the_dry_run_must_be_exactly_one_refused_write(node, cfg, change):
+    made = xhs_plan_made(NAME, [XHS_ITEM, XHS_ITEM2], "INDETERMINATE")
+    stderr = DRY_STDERR
+    if change == "two-rows":
+        made["items"].append(dict(made["items"][0]))
+    elif change == "two-refused":
+        stderr = DRY_STDERR.replace("writes refused: 1", "writes refused: 2")
+    else:
+        stderr = ""
+    node.rules([rule(["direct-plans", "--all", "--raw"], xhs_groups()),
+                rule(["tools/dry-execute.mjs", "direct-plan"], made, stderr=stderr)])
+    out = preview(cfg)
+    assert out["verdict"] == "error" and "不是正好一个写" in texts(out)

@@ -462,12 +462,15 @@ def _sibling_ask() -> Callable:
     return _TASK_STAGE.ask
 
 
+SIX_HEAD, SEVEN_HEAD = "## 六件事各是做什么的", "## 七件事各是做什么的"
+
+
 def rules_for(rules, tools) -> str:
     """The rules file as this request's prompt has it: its line of GENERIC_TOOL only while the bot offers that tool
     (万能工具 off: the rules as before, byte for byte)."""
     text = str(rules or "")
     if GENERIC_TOOL in (tools or ()):
-        return text
+        return text.replace(SIX_HEAD, SEVEN_HEAD, 1)        # (its own line is there: seven of them)
     return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(f"- {GENERIC_TOOL}"))
 
 

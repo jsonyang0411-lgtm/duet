@@ -1425,7 +1425,7 @@ def stop_running(grace: float = 3.0) -> int:
 
 def _signal_group(proc: subprocess.Popen, how: str) -> None:
     try:
-        oscompat.signal_group(proc, how)
+        _signal_of(proc)(proc, how)
     except (OSError, ProcessLookupError):
         pass
 
@@ -1435,7 +1435,7 @@ def _stop(proc: subprocess.Popen) -> None:
     at once: no clean interrupt there, ``oscompat.signal_group``)."""
     for how in ("interrupt", "kill"):
         try:
-            oscompat.signal_group(proc, how)
+            _signal_of(proc)(proc, how)
         except (OSError, ProcessLookupError):
             return
         try:
@@ -1445,23 +1445,32 @@ def _stop(proc: subprocess.Popen) -> None:
             continue
 
 
+def _signal_of(proc):
+    """How a running CLI is signalled: its own group (``run_cli``'s default), or itself alone (``new_group`` False)."""
+    return oscompat.signal_group if getattr(proc, "webot_own_group", True) else oscompat.signal_child
+
+
 def run_cli(argv: list, cwd, *, timeout: float, env: Optional[dict] = None,
             heartbeat: Optional[Callable[[], bool]] = None, every: float = 30.0,
-            interruptible: bool = False) -> CliRun:
+            interruptible: bool = False, new_group: bool = True, pass_fds: tuple = ()) -> CliRun:
     """Run one CLI command (an argv list, no shell) to its end.
 
     ``heartbeat()`` is called every ``every`` seconds meanwhile (the relay job stays
     alive); it returns True when the job is cancelled, and only an ``interruptible`` run
     (a preview: it only reads) is stopped for that.  A write is stopped only at
-    ``timeout`` (then its outcome is unknown: the CLI may have sent it).
+    ``timeout`` (then its outcome is unknown: the CLI may have sent it).  ``new_group`` False (万能工具's reads): the
+    command stays in this process's group (a stop of the group this process is in stops it too) and is signalled
+    alone; ``pass_fds``: descriptors it inherits (the CLI lock's: held until the command exits).
     """
     started = time.monotonic()
     try:
         proc = subprocess.Popen([str(a) for a in argv], cwd=str(cwd), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                                **oscompat.new_group())
+                                **(oscompat.new_group() if new_group else {}),
+                                **({"pass_fds": tuple(pass_fds)} if pass_fds else {}))
     except OSError as e:
         return CliRun(argv, None, "", "", 0.0, error=f"启动不了：{e}")
+    proc.webot_own_group = new_group
     with _RUNNING_LOCK:
         _RUNNING.add(proc)
     try:

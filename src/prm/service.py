@@ -9189,6 +9189,15 @@ class PrmService:
 
     # ── platform actions (platforms.py; the CLIs run on the Mac) ───────────
 
+    def _generic_known(self, packet: dict) -> set:
+        """The ids this bot gave the job that drafted ``packet`` (its relay job's meta: ``generic.context_ids``)."""
+        try:
+            job = self._relay.store.get(int(packet.get("job_id"))) if packet.get("job_id") else None
+            meta = json.loads(job["meta"]) if job and isinstance(job.get("meta"), str) else (job or {}).get("meta")
+        except Exception:
+            meta = None
+        return platforms.generic.context_ids(meta if isinstance(meta, dict) else {})
+
     def _generic_provenance(self, draft, meta: dict):
         """万能工具: a ready ``cli.run`` whose creator id came neither from a read of its job (the Mac's ``sources``) nor
         from what this bot told the job (``generic.context_ids``) is blocked (``generic.NO_SOURCE``); else as it is."""
@@ -9221,6 +9230,8 @@ class PrmService:
         action, preview = data.get("action"), data.get("preview") or {}
         if stamp is not None and preview_stamp(preview) != stamp:
             return {"ok": False, "error": PREVIEW_CHANGED, "code": "preview_changed"}
+        if (action or {}).get("action") == platforms.generic.CLI_RUN and not self._generic:
+            return {"ok": False, "error": GENERIC_OFF}
         if not action or preview.get("verdict") != "ready":
             why = "；".join(preview.get("problems") or []) or platforms.VERDICTS.get(preview.get("verdict"), "")
             return {"ok": False, "error": f"预览没通过，不能执行：{why}"}
@@ -9602,8 +9613,9 @@ class PrmService:
         meta = {"op": "platform_preview", "party_id": packet["party_id"], "deal_id": packet["deal_id"],
                 "packet_id": packet["id"], "action": action, "preview_key": key}
         if action.get("action") == platforms.generic.CLI_RUN:
-            # 万能工具: where each creator id came from, as the first preview found it (the new one has no reads of its own)
-            meta["sources"] = (((data.get("preview") or {}).get("run") or {}).get("sources") or [])
+            # 万能工具: the drafting job (the Mac reads its reads again, kept 7 days) and the ids this bot gave it
+            meta["draft_job"] = packet.get("job_id")
+            meta["known"] = sorted(self._generic_known(packet))
         creator = self._creator_ids(packet["deal_id"])
         if creator:
             meta["creator"] = creator
@@ -9715,6 +9727,13 @@ class PrmService:
                     block = platforms.check_block(preview, families=self._generic)
                 except platforms.ActionError:
                     block = None
+            if block and (block.get("action") or {}).get("action") == platforms.generic.CLI_RUN and block.get("verdict") \
+                    == "ready":
+                # 万能工具: a new preview is held to where its creator ids came from as the first one was
+                problem = platforms.generic.provenance_problem(block["action"], block.get("run") or {},
+                                                               self._generic_known(packet))
+                if problem:
+                    block = {**block, "verdict": "blocked", "problems": [*(block.get("problems") or []), problem][:20]}
             if block:                                # (its receiver as the stored one: placeholders)
                 block = {**block, "action": masked_action(block.get("action"), self._masker(packet["party_id"], now))}
             # ``previews``: how many new previews of this draft ended (微信里审批草稿 tells a draft told there again after
@@ -13048,6 +13067,7 @@ def step_word(meta: Optional[dict]) -> str:
     """What a step job of the chain drafts, for a person: 建专属链接 (``meta.step.action``) or 开专属佣金."""
     step = (meta or {}).get("step") if isinstance((meta or {}).get("step"), dict) else {}
     return "建专属链接" if step.get("action") == LINK_ACTION else "开专属佣金"
+GENERIC_OFF = "万能工具（PRM_PLATFORM_GENERIC）已经关了：这一份平台操作不能执行，要做请在平台上手动做"
 # A creator's 专属 actions: one per product and creator (a second would open a second 百应 strategy,
 # 千帆 plan or channel product); ``PrmService._opened_before`` refuses another approval.
 ONCE_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "dy.channel_goods")

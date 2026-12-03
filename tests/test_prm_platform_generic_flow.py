@@ -23,12 +23,13 @@ COMMISSION = {"action": "cli.run", "family": "dy.designated", "argv": [f"--id={D
               "about": "给她开这一款的专属佣金"}
 
 
-def run_of(raw, source="read"):
+def run_of(raw, source="read", nick="测试买手"):
     spec = generic.FAMILY_TABLE[raw["family"]]
-    ident = XHS_BUYER if raw["family"] == "xhs.plan_create" else DY_UID
+    ident, kind = (XHS_BUYER, "buyer") if raw["family"] == "xhs.plan_create" else (DY_UID, "uid")
     return {"steps": ["write", "readback"] if raw.get("then") else ["write"],
             "commands": [{"cli": spec["cli"], "argv": raw["argv"]}], "would_write": "a" * 64,
-            "recipes": [t["read"] for t in raw.get("then") or []], "sources": [{"id": ident, "from": source}]}
+            "recipes": [t["read"] for t in raw.get("then") or []],
+            "sources": [{"id": ident, "from": source, "kind": kind, **({"nick": nick} if nick else {})}]}
 
 
 def gblock(raw=CREATE, verdict="ready", run=None):
@@ -115,6 +116,12 @@ def test_a_creator_id_the_bot_never_gave_from_context_is_blocked(bot):
     assert not bot.prm.decide(packet["id"], "execute")["ok"]
     packet = drafted(bot, gblock(COMMISSION, run={**run_of(COMMISSION), "sources": []}), reply="好的老师～")
     assert packet["platform"]["preview"]["verdict"] == "blocked"
+    packet = drafted(bot, gblock(COMMISSION, run=run_of(COMMISSION, nick="")), reply="好的老师～")      # (no nickname)
+    assert generic.NO_NICK in packet["platform"]["preview"]["problems"]
+    wrong = run_of(COMMISSION)
+    wrong["sources"][0]["kind"] = "account"                                    # (a 号, not a UID, vouched for it)
+    packet = drafted(bot, gblock(COMMISSION, run=wrong), reply="好的老师～")
+    assert packet["platform"]["preview"]["verdict"] == "blocked"
 
 
 def test_a_red_result_names_the_family_and_where_to_look(bot):
@@ -146,12 +153,42 @@ def test_once_only_both_ways_the_other_way_round(bot):
     assert not out["ok"] and "开过了" in out["error"]
 
 
-def test_a_new_preview_carries_where_the_creator_id_came_from(bot):
-    packet = drafted(bot, gblock(), reply="老师，口令是 {口令}～")
+def test_a_new_preview_reads_the_drafting_jobs_reads_and_is_held_to_them(bot):
+    packet = drafted(bot, gblock(verdict="blocked", run={}), reply="老师，口令是 {口令}～")     # (its first one did not pass)
     out = bot.prm.decide(packet["id"], "repreview")
     assert out["ok"], out
     job = bot.relay.store.get(out["job"])
-    assert json.loads(job["meta"])["sources"] == [{"id": XHS_BUYER, "from": "read"}]
+    meta = json.loads(job["meta"])
+    assert meta["draft_job"] == packet["job_id"] and isinstance(meta["known"], list) and "sources" not in meta
+    # the Mac answers ready, naming a buyer nobody read: the bot blocks it as it would the first preview
+    job = bot.relay.next_job(0, ("prm",))
+    bad = gblock(run={**run_of(CREATE), "sources": []})
+    assert bot.relay.finish(job["id"], {"ok": True, "text": json.dumps(bad), "duration_s": 1})
+    bot.relay.tick()
+    preview = bot.prm.store.packet(packet["id"])["platform"]["preview"]
+    assert preview["verdict"] == "blocked" and generic.NO_SOURCE in preview["problems"]
+    assert not bot.prm.decide(packet["id"], "execute")["ok"]
+
+
+def test_a_stored_cli_run_is_not_run_once_the_switch_is_off(bot, clock, tmp_path):
+    packet = drafted(bot, gblock(), reply="老师，口令是 {口令}～")
+    later = make(clock, tmp_path / "later", on=False)
+    try:
+        later.prm._store = bot.prm.store                  # (the same database, the bot restarted with the switch off)
+        out = later.prm.decide(packet["id"], "execute", stamp=preview_stamp(packet["platform"]["preview"]))
+        assert not out["ok"] and out["error"] == __import__("src.prm.service", fromlist=["x"]).GENERIC_OFF
+        assert bot.prm.store.packet(packet["id"])["status"] == "pending"
+    finally:
+        later.prm.stop()
+        later.relay.stop()
+
+
+def test_the_models_about_comes_last_labelled_and_masked():
+    raw = {**CREATE, "about": "给 13800000000 的买手 5e9a8b7c6d5e4f3a2b1c0d9e 开计划"}
+    action = platforms.check_action(raw, families=generic.FAMILIES)
+    assert "13800000000" not in action["about"] and "5e9a8b7c6d5e4f3a2b1c0d9e" not in action["about"]
+    assert "…0d9e" in action["about"] and generic.mask_text(action["about"]) == action["about"]
+    assert [d["label"] for d in platforms.describe(action)] == ["类别"]
 
 
 def test_the_wechat_notice_lists_a_cli_run_whole_and_shows_only_the_last_digits(bot):
@@ -174,7 +211,8 @@ def test_the_wechat_notice_lists_a_cli_run_whole_and_shows_only_the_last_digits(
     packet = drafted(bot, preview, reply="老师，口令是 {口令}～")
     lines, whole = bot.prm.wechat_review._platform_lines(packet)
     assert whole and lines[0].startswith(f"平台动作：{generic.LABEL}（预览通过")
+    assert lines[1].startswith("· 类别：") and lines[-1] == "· 模型写的说明：她自己买的两款要口令：新建定向计划"
     text = "\n".join(lines)
-    assert "要做的事：她自己买的两款要口令" in text and "请核对是不是她" in text and "撤不回" in text
+    assert "请核对是不是她" in text and "撤不回" in text
     assert XHS_BUYER not in text and XHS_ITEM not in text and XHS_BUYER[-4:] in text
     assert len(lines) <= 10

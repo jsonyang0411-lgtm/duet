@@ -60,7 +60,9 @@ def features(families=FAMILIES) -> list:
 
 READS_PER_JOB = 8
 READ_TIMEOUT_SEC = 90.0
-READS_PER_10MIN = 30
+READS_PER_10MIN = 12
+COOLDOWN_SEC = 3600                          # a CLI that answered 76 / 77 / 79 is not read again for this long (any job)
+DEADLINE_MARGIN_SEC = 90                     # the reads end this long before the drafting job's own timeout
 READ_LOCK_WAIT_SEC = 60.0
 ANSWER_CHARS = 7000
 READ_KEEP_DAYS = 7
@@ -345,7 +347,7 @@ def check_run(raw: dict, *, catalog=None, limits=None, families=()) -> dict:
             raise _err("bad_then", "then 的读回写了两次")
         reads.append(entry["read"])
     out["then"] = [{"read": r} for r in reads]
-    out["about"] = _one_line(raw.get("about"), "about（一句话说要做什么）", ABOUT_MAX)
+    out["about"] = mask_text(_one_line(raw.get("about"), "about（一句话说要做什么）", ABOUT_MAX))
     return P._with_note(out, raw)
 
 
@@ -391,6 +393,8 @@ def _sources(value) -> list:
                 item["fans"] = entry["fans"]
             if isinstance(entry.get("view"), str) and entry["view"] in VIEWS:
                 item["view"] = entry["view"]
+            if entry.get("kind") in KINDS:
+                item["kind"] = entry["kind"]
             out.append(item)
     return out
 
@@ -403,18 +407,30 @@ def creator_ids(action: dict) -> list:
 
 
 def provenance_problem(action: dict, run: dict, known) -> str:
-    """The bot's check of a ready preview: every creator id of the argv came from a read of the drafting job (the
-    worker's ``sources``) or from what the bot told it (``known``: ``context_ids``); "" when so."""
+    """The bot's check of a ready preview: every creator id of the argv came from an identity field of a read of the
+    drafting job (the worker's ``sources``: the family's kind of id, with the platform's nickname for it), or from what
+    the bot told it (``known``: ``context_ids``) with a nickname read for it; "" when so."""
     known = {str(k).lower() for k in known or ()}
     sources = {s["id"].lower(): s for s in _sources((run or {}).get("sources"))}
-    for ident in creator_ids(action):
-        src = sources.get(ident.lower())
-        if src is None or (src["from"] == "context" and ident.lower() not in known):
+    spec = FAMILY_TABLE.get(action.get("family"), {})
+    kinds = {f: FLAG_KINDS.get(f, ()) for f in spec.get("creators", ())}
+    flags = _parse_argv(action["argv"], spec) if spec else {}
+    for flag, allowed in kinds.items():
+        src = sources.get(str(flags.get(flag) or "").strip().lower())
+        if src is None or src.get("kind") not in allowed:
             return NO_SOURCE
+        if src["from"] == "context" and src["id"].lower() not in known:
+            return NO_SOURCE
+        if not src.get("nick"):
+            return NO_NICK
     return ""
 
 
 NO_SOURCE = "这个号是哪里来的：起草时没查到（平台上没读到，机器人也没给过），不能用"
+NO_NICK = "平台上没读到这个号的昵称：先用 xhs.find_buyer / jst.lookup 查到她（卡片上要写她的昵称给运营核对）"
+KINDS = ("buyer", "uid", "account")
+# Which identity field of which read vouches for a creator flag (``who_in``'s kinds)
+FLAG_KINDS = {"--buyer-id": ("buyer",), "--uid": ("uid",)}
 
 
 def context_ids(meta) -> set:
@@ -475,10 +491,20 @@ def reply_fields(action: dict) -> dict:
 
 
 def describe(action: dict) -> list:
-    """The console's lines of a ``cli.run`` (its preview's facts say the rest; the exact argv is the step's command)."""
+    """The console's line of a ``cli.run``: its family (the code's words; the preview's facts say the rest, the model's
+    ``about`` last of them, masked: ``render``; the exact argv is the step's command)."""
     spec = FAMILY_TABLE.get(action.get("family"), {})
-    return [{"label": "要做的事", "value": str(action.get("about") or "")},
-            {"label": "类别", "value": f"{spec.get('label', action.get('family'))}（{action.get('family')}）"}]
+    return [{"label": "类别", "value": f"{spec.get('label', action.get('family'))}（{action.get('family')}）"}]
+
+
+_LONG_ID = re.compile(r"(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]*\d)[0-9A-Za-z_]{8,64}(?![0-9A-Za-z_])")
+
+
+def mask_text(text) -> str:
+    """The model's words for a person: a phone the token, any id-like token (8 characters or more with a digit) only
+    its last 4 (「…1234」).  Running it again changes nothing."""
+    text = _PHONE.sub(PHONE_TOKEN, str(text or ""))
+    return _LONG_ID.sub(lambda m: "…" + m.group(0)[-4:], text)
 
 
 def red_text(action: dict, outcome: str, why: str, created: dict, state: str) -> str:
@@ -681,9 +707,21 @@ def p_samples(data, args) -> dict:
 
 
 def p_returns(data, args) -> dict:
+    """Her 退样单 of these waybills only (its 号 one of hers: ``_hers``), the creator by nickname only."""
     rows = data.get("rows") if isinstance(data, dict) and isinstance(data.get("rows"), list) else []
-    return {"returns": [P._return_row_view(r) for r in rows if isinstance(r, dict)
-                        and set(P._return_lids(r)) & set(args["waybills"])][:5]}
+    hers = args.get("_hers") or set()
+    out = []
+    for r in rows:
+        if not isinstance(r, dict) or not set(P._return_lids(r)) & set(args["waybills"]):
+            continue
+        if str(r.get("platformNo") or "").strip().lower() not in hers:
+            continue                                     # (another creator's: never shown)
+        view = P._return_row_view(r)
+        daren = r.get("daren")
+        view["daren"] = P._clip((daren.get("nickName") or daren.get("nickname") or "") if isinstance(daren, dict)
+                                else daren or "", 30)
+        out.append(view)
+    return {"returns": out[:5]}
 
 
 VIEWS = {
@@ -830,18 +868,20 @@ def ids_in(value, out=None) -> list:
 
 
 def who_in(view: str, answer: dict) -> dict:
-    """``{id: {"nick", "fans"}}`` a read found (shown on the owner's card: 「请核对是不是她」)."""
+    """``{id: {"nick", "fans", "kind"}}``: the identity fields a read found (``kind``: buyer — 千帆's userId of a
+    xhs.find_buyer; uid / account — 聚水潭's of a jst.find / jst.lookup), the nickname shown on the owner's card
+    (「请核对是不是她」).  Nothing else an answer holds ever vouches for a creator flag (``FLAG_KINDS``)."""
     out = {}
     if view == "xhs.find_buyer":
         for b in answer.get("buyers") or []:
             if b.get("user_id"):
-                out[b["user_id"]] = {"nick": b.get("nick") or "", "fans": b.get("fans")}
+                out[b["user_id"]] = {"nick": b.get("nick") or "", "fans": b.get("fans"), "kind": "buyer"}
     elif view in ("jst.find", "jst.lookup"):
         rows = answer.get("candidates") or ([answer["daren"]] if answer.get("daren") else [])
         for c in rows:
             for key in ("uid", "account"):
                 if c.get(key):
-                    out[c[key]] = {"nick": c.get("nickname") or "", "fans": c.get("fans")}
+                    out[c[key]] = {"nick": c.get("nickname") or "", "fans": c.get("fans"), "kind": key}
     return out
 
 
@@ -888,15 +928,15 @@ def reads_used(home, job_id) -> int:
 
 
 def log_ids(entries) -> dict:
-    """``{id lower: {"view", "nick", "fans"}}`` of every id the job's answers held."""
+    """``{id lower: {"view", "nick", "fans", "kind"}}`` of the identity fields the job's reads found (``who_in``): a
+    creator flag is vouched for only by these, never by any other token of an answer."""
     out = {}
     for e in entries:
         who = e.get("who") if isinstance(e.get("who"), dict) else {}
-        for ident in e.get("ids") or []:
-            key = str(ident).lower()
-            info = who.get(ident) if isinstance(who.get(ident), dict) else {}
-            if key not in out or info:
-                out[key] = {"view": e.get("view"), **({"nick": info.get("nick"), "fans": info.get("fans")} if info else {})}
+        for ident, info in who.items():
+            if isinstance(info, dict) and info.get("kind") in KINDS and info.get("nick"):
+                out[str(ident).lower()] = {"view": e.get("view"), "nick": info.get("nick"), "fans": info.get("fans"),
+                                           "kind": info["kind"]}
     return out
 
 
@@ -936,22 +976,106 @@ STOPPED = {76: "平台要验证码或限流（退出码 76）", 77: "平台没�
 BUSY = "另一个平台命令在跑，等了 {sec} 秒还没轮到：过一会儿再查（或者先不查，照已经知道的起草）"
 
 
+DAY_BUSY = "批量邀约（invite.py day）正在用平台命令行：这会儿不查平台，照已经知道的起草"
+COOLDOWN = "{cli}刚才停在{why}：一小时里谁都不再查它（{until} 以后再查），照已经知道的起草，needs_attention 设为 true"
+LATE = "这个任务快到时限了：不再查平台，照已经知道的起草"
+NOT_HERS = "{what} 不是机器人给过的她的号，也不是这个任务查到的：只能查她的（先用 xhs.find_buyer / jst.find / jst.lookup 找到她）"
+# The views whose argument names a creator: allowed only for one of hers (the job's context, or this job's own finds)
+OWN_ARGS = {"xhs.plans": "buyer_id", "dy.channel_goods": "uid", "jst.samples": "account", "xhs.coupons": "nick"}
+
+
+def _cooldown_path(home) -> Path:
+    return reads_dir(home) / "cooldown.json"
+
+
+def cooldown_of(home, cli: str, now: float) -> tuple:
+    """``(until, why)`` of a CLI's cool-down after a 76 / 77 / 79 (any job's): every job's reads of it wait."""
+    try:
+        data = json.loads(_cooldown_path(home).read_text(encoding="utf-8"))
+        entry = data.get(cli) if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        entry = None
+    if isinstance(entry, dict) and isinstance(entry.get("until"), (int, float)) and entry["until"] > now:
+        return float(entry["until"]), str(entry.get("why") or "")
+    return 0.0, ""
+
+
+def _cool_down(home, cli: str, why: str, now: float) -> None:
+    path = _cooldown_path(home)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    data[cli] = {"until": now + COOLDOWN_SEC, "why": why}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def day_running(day_lock) -> bool:
+    """Is the batch invite's day run (``invite.py day``) running: its ``day.lock`` held by another process?"""
+    if not day_lock or not Path(day_lock).exists():
+        return False
+    try:
+        handle = P.oscompat.open_lock(Path(day_lock))
+    except OSError:
+        return False
+    try:
+        return not P.oscompat.try_lock(handle)
+    except Exception:
+        return False
+    finally:
+        handle.close()
+
+
+def _hers(view: str, args: dict, known, entries: list) -> str:
+    """"" when a view's creator argument is one of hers (``known``: the job's context; or found by this job's reads)."""
+    key = OWN_ARGS.get(view)
+    if not key:
+        return ""
+    value = str(args.get(key) or "").strip().lower()
+    found = log_ids(entries)
+    nicks = {str(i.get("nick") or "").strip().lower() for i in found.values() if i.get("nick")}
+    ok = value in {str(k).lower() for k in known or ()} or value in found or (key == "nick" and value in nicks)
+    return "" if ok else NOT_HERS.format(what=key)
+
+
 def do_read(view, args, *, cfg: dict, gen: dict, home, job_id, catalog=None, lock=None, run_one=None,
-            now=time.time) -> tuple:
-    """One read for the drafting model: ``(text, is_error)``.  The view and its args checked; this job's budget, a stop
-    of an earlier read of it (76 / 77 / 79), the global rate; the CLI under the shared lock (``lock``: a context
-    manager; busy: BUSY), never --execute; the answer projected (``safe``, ``fit``) and logged (argv, ids, who)."""
+            now=time.time, known=(), deadline: Optional[float] = None, day_lock=None) -> tuple:
+    """One read for the drafting model: ``(text, is_error)``.  The view and its args checked (a creator argument only
+    one of hers); a CLI cooling down after any job's 76 / 77 / 79, the job's deadline, the batch invite's day run, this
+    job's budget and an earlier stop of it, the global rate; the CLI under the shared lock (``lock(wait)``: a context
+    manager, held by the CLI too until it exits; busy: BUSY; the budget looked at again inside), never --execute; the
+    answer projected (``safe``, ``fit``; a 退样单 only hers) and logged (argv, ids, who)."""
     try:
         view, args = check_read(view, args)
     except Exception as e:
         return f"查不了：{e}", True
-    entries = log_entries(home, job_id)
-    stop = next((e["stop"] for e in entries if e.get("stop")), None)
-    if stop:
-        return f"这个任务的平台查询已经停了：{stop}。不要再查，照已经知道的起草（needs_attention 设为 true）", True
-    if sum(1 for e in entries if e.get("view")) >= READS_PER_JOB:
-        return f"这个任务最多查 {READS_PER_JOB} 次，已经查满了：照已经知道的起草", True
     spec = VIEWS[view]
+    if deadline is not None and now() > deadline:
+        return LATE, True
+    if spec["cli"]:
+        until, why = cooldown_of(home, spec["cli"], now())
+        if until:
+            return COOLDOWN.format(cli=P.PLATFORMS.get(spec["cli"], spec["cli"]), why=why,
+                                   until=time.strftime("%H:%M", time.localtime(until))), True
+        if day_running(day_lock):
+            return DAY_BUSY, True
+    entries = log_entries(home, job_id)
+
+    def spent(rows) -> str:
+        stop = next((e["stop"] for e in rows if e.get("stop")), None)
+        if stop:
+            return f"这个任务的平台查询已经停了：{stop}。不要再查，照已经知道的起草（needs_attention 设为 true）"
+        if sum(1 for e in rows if e.get("view")) >= READS_PER_JOB:
+            return f"这个任务最多查 {READS_PER_JOB} 次，已经查满了：照已经知道的起草"
+        return ""
+
+    if spent(entries):
+        return spent(entries), True
+    mine = _hers(view, args, known, entries)
+    if mine:
+        return mine, True
     if not spec["cli"]:                                    # (the local catalogue: no CLI, no lock)
         answer = safe(catalog_answer(catalog, args))
         log_write(home, job_id, {"at": now(), "view": view, "argv": [], "ids": ids_in(answer)[:200]})
@@ -959,29 +1083,52 @@ def do_read(view, args, *, cfg: dict, gen: dict, home, job_id, catalog=None, loc
     if spec["cli"] not in (cfg.get("dirs") or {}):
         return f"这台电脑没配{P.PLATFORMS.get(spec['cli'], spec['cli'])}的命令行：查不了", True
     argv = read_argv(cfg, view, args)
+    left = (deadline - now()) if deadline is not None else None
+    wait = READ_LOCK_WAIT_SEC if left is None else max(1.0, min(READ_LOCK_WAIT_SEC, left - 5))
+    timeout = READ_TIMEOUT_SEC if left is None else max(5.0, min(READ_TIMEOUT_SEC, left))
     try:
-        with lock:
+        with lock(wait) as held:
+            rows = log_entries(home, job_id)            # (again, inside the lock: two calls at once count both)
+            if spent(rows):
+                return spent(rows), True
             if not _rate_take(home, int(gen.get("reads_per_10min") or READS_PER_10MIN), now()):
                 return "这 10 分钟里平台查得太多了：过一会儿再查（或者照已经知道的起草）", True
-            run = (run_one or _run)(cfg, spec["cli"], argv)
+            run = (run_one or _run)(cfg, spec["cli"], argv, timeout, held)
+            if run.exit_code in STOPPED:
+                log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": [],
+                                         "stop": STOPPED[run.exit_code]})
+                _cool_down(home, spec["cli"], STOPPED[run.exit_code], now())
+                return f"{STOPPED[run.exit_code]}：一小时里不再查它。照已经知道的起草，needs_attention 设为 true", True
+            data = P.parse_json(run.stdout)
+            if run.exit_code != 0 or data is None or run.error or run.stopped:
+                log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": [], "failed": True})
+                return "没查成：" + P._clip(P._exit_problem(run), 200), True
+            allowed = {str(k).lower() for k in known or ()} | set(log_ids(rows))
+            answer = safe(spec["project"](data, {**args, "_hers": allowed}))
+            log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": ids_in(answer)[:200],
+                                     "who": who_in(view, answer)})
     except TimeoutError:
-        return BUSY.format(sec=int(READ_LOCK_WAIT_SEC)), True
-    if run.exit_code in STOPPED:
-        log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": [], "stop": STOPPED[run.exit_code]})
-        return f"{STOPPED[run.exit_code]}：这个任务不再查平台。照已经知道的起草，needs_attention 设为 true", True
-    data = P.parse_json(run.stdout)
-    if run.exit_code != 0 or data is None or run.error or run.stopped:
-        log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": [], "failed": True})
-        return "没查成：" + P._clip(P._exit_problem(run), 200), True
-    answer = safe(spec["project"](data, args))
-    text = fit(answer)
-    log_write(home, job_id, {"at": now(), "view": view, "argv": argv[1:], "ids": ids_in(answer)[:200],
-                             "who": who_in(view, answer)})
-    return text, False
+        return BUSY.format(sec=int(wait)), True
+    return fit(answer), False
 
 
-def _run(cfg: dict, cli: str, argv: list):
-    return P.run_cli(argv, cfg["dirs"][cli], timeout=READ_TIMEOUT_SEC, env=P.cli_env(cfg), interruptible=True)
+SECRET_ENV = re.compile(r"^(ANTHROPIC_|CLAUDE_CODE_|OPENAI_|DEEPSEEK_)|(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASS)$", re.I)
+
+
+def read_env(cfg: dict) -> dict:
+    """The CLIs' environment for a read (``cli_env``) without any key or token of this process's (the drafting model's
+    provider key reaches the read server through Claude Code): only ``platforms.env`` of config.json may set one."""
+    own = set((cfg.get("env") or {}).keys())
+    return {k: v for k, v in P.cli_env(cfg).items() if k in own or not SECRET_ENV.search(k)}
+
+
+def _run(cfg: dict, cli: str, argv: list, timeout: float = READ_TIMEOUT_SEC, held=None):
+    """A read's CLI: in this process's group (a stop of the drafting claude's group stops it too) and, on POSIX, with
+    the CLI lock's descriptor (the lock stays held until the CLI exits, whatever happens to this server)."""
+    fd = getattr(getattr(held, "handle", None), "fileno", None)
+    fds = (fd(),) if fd is not None and not P.oscompat.IS_WINDOWS else ()
+    return P.run_cli(argv, cfg["dirs"][cli], timeout=timeout, env=read_env(cfg), interruptible=True,
+                     new_group=False, pass_fds=fds)
 
 
 def do_help(cli, command, *, cfg: dict, run_one=None) -> tuple:
@@ -993,8 +1140,8 @@ def do_help(cli, command, *, cfg: dict, run_one=None) -> tuple:
     if cli not in (cfg.get("dirs") or {}):
         return f"这台电脑没配 {cli} 的命令行", True
     argv = [cfg["node"], P.CLI_FILES[cli], *words, "--help"]
-    run = (run_one or (lambda c, a: P.run_cli(a, cfg["dirs"][c], timeout=HELP_TIMEOUT_SEC, env=P.cli_env(cfg),
-                                               interruptible=True)))(cli, argv)
+    run = (run_one or (lambda c, a: P.run_cli(a, cfg["dirs"][c], timeout=HELP_TIMEOUT_SEC, env=read_env(cfg),
+                                               interruptible=True, new_group=False)))(cli, argv)
     text = (run.stdout or run.stderr or "").strip()
     return (text[:ANSWER_CHARS] or "（没有输出）"), run.exit_code not in (0, None) and not text
 
@@ -1069,9 +1216,15 @@ def _xhs_preview(cfg, run_one, block, action, spec) -> tuple:
         rec["problems"].append(P._exit_problem(run) if run.exit_code or run.error or run.stopped else "演练没有输出结果")
         return None, rec
     body, verdict = None, "ready"
+    if len(rows) != 1 or not refused or int(refused.group(1)) != 1:
+        # (ONE write: exactly one row, exactly one write the dry run refused to send)
+        rec["verdict"] = "error"
+        rec["problems"].append(f"演练里不是正好一个写（{len(rows)} 行、拦下 {refused.group(1) if refused else 0} 个写）："
+                               "核对不了，不能批准")
+        return None, rec
     for row in rows:
         outcome = row.get("outcome")
-        if outcome == "INDETERMINATE" and refused and int(refused.group(1)) >= 1:
+        if outcome == "INDETERMINATE":
             req = row.get("request") if isinstance(row.get("request"), dict) else {}
             body = req.get("body") if isinstance(req.get("body"), dict) else body
             continue
@@ -1083,8 +1236,21 @@ def _xhs_preview(cfg, run_one, block, action, spec) -> tuple:
     if verdict == "ready" and body is None:
         verdict = "error"
         rec["problems"].append("演练没给出要写的内容（request.body）：核对不了，不能批准")
+    state = data.get("state") if isinstance(data, dict) else None             # (the page's own words, as the fixed
+    for warning in (state or {}).get("warnings") or [] if isinstance(state, dict) else []:   # action shows them)
+        rec["facts"].append(P._fact("页面提示", warning))
+    window = data.get("window") if isinstance(data, dict) else None
+    if isinstance(window, dict):
+        rec["facts"].append(P._fact("有效期", f"{window.get('start')} 起，{window.get('end')}"))
+    _mask_step(rec)
     rec["verdict"] = verdict
     return body, rec
+
+
+def _mask_step(rec: dict) -> None:
+    """A step's facts and problems as the owner sees them: ids by their last 4 (``mask_text``)."""
+    rec["facts"] = [P._fact(mask_text(f.get("label")), mask_text(f.get("value"))) for f in rec["facts"]]
+    rec["problems"] = [mask_text(p) for p in rec["problems"]]
 
 
 def _dy_preview(cfg, run_one, block, action, spec) -> tuple:
@@ -1101,11 +1267,16 @@ def _dy_preview(cfg, run_one, block, action, spec) -> tuple:
         return None, rec
     rec["verdict"] = P._preview_verdict(run, data, rows, rec)
     if isinstance(data, dict):
-        P._dy_facts("designated", data, rec, {})
+        P._dy_facts("designated", data, rec, {})       # (策略变更提醒, 不能加 and why, 低佣金规则: kept)
         if data.get("executed") is not False or data.get("platformWrites") not in (0, None):
             rec["verdict"] = "error"
             rec["problems"].append("预览说它写了平台（executed / platformWrites 不是 false / 0）：先到百应看一眼")
     if rec["verdict"] != "ready":
+        _mask_step(rec)
+        return None, rec
+    if len(rows) != 1:
+        rec["verdict"] = "error"
+        rec["problems"].append(f"预览里不是正好一个商品（{len(rows)} 行）：核对不了，不能批准")
         return None, rec
     row = rows[0]
     m = re.search(r"fixed commission (\d+)%", str(row.get("detail") or ""))
@@ -1113,7 +1284,7 @@ def _dy_preview(cfg, run_one, block, action, spec) -> tuple:
     uids = sorted(str(v.get("uid")) for v in verdicts if isinstance(v, dict) and v.get("uid"))
     desc = {"product": str(row.get("targetId") or ""), "rate": m.group(1) if m else None, "uids": uids,
             "end": "long" if "长期有效" in str(row.get("detail") or "") or "ends never" in str(row.get("detail") or "") else None}
-    rec["facts"] = []
+    _mask_step(rec)
     return desc, rec
 
 
@@ -1207,6 +1378,7 @@ def render(action: dict, got: dict, sources: list, cfg: dict, catalog, reads: li
     views = list(dict.fromkeys(e.get("view") for e in reads if e.get("view")))
     if views:
         lines.append(P._fact("起草时查了", "、".join(VIEWS[v]["about"].split("：")[0] + "·" + v for v in views if v in VIEWS)[:300]))
+    lines.append(P._fact("模型写的说明", mask_text(action.get("about"))))     # (the model's words: last, masked)
     return lines
 
 
@@ -1225,16 +1397,18 @@ def preview(action: dict, cfg: dict, catalog, run_one, block: dict, context: dic
         block["steps"].append(P._reserved_step(held))
         return
     sources = []
-    for ident in creator_ids(action):
-        key = ident.lower()
-        if key in found:
-            sources.append({"id": ident, "from": "read", **{k: v for k, v in found[key].items() if v is not None}})
-        elif key in known:
-            sources.append({"id": ident, "from": "context"})
-        elif key in given:
-            sources.append(given[key])
+    flags = _parse_argv(action["argv"], spec)
+    for flag in spec["creators"]:
+        ident = str(flags[flag]).strip()
+        key, allowed = ident.lower(), FLAG_KINDS.get(flag, ())
+        src = found.get(key) if (found.get(key) or {}).get("kind") in allowed else None
+        if src is not None:
+            sources.append({"id": ident, "from": "read", **{k: v for k, v in src.items() if v is not None}})
+        elif (given.get(key) or {}).get("kind") in allowed and given[key].get("nick"):
+            sources.append(given[key])                   # (the execution: the approval's, the bot checked them)
         else:
-            block["steps"].append(_plain_step("provenance", "核对：这个号是哪里来的", "blocked", [NO_SOURCE]))
+            why = NO_NICK if key in known else NO_SOURCE
+            block["steps"].append(_plain_step("provenance", "核对：这个号是哪里来的", "blocked", [why]))
             return
     extra = {}
     if family == "xhs.plan_create":
@@ -1244,7 +1418,7 @@ def preview(action: dict, cfg: dict, catalog, run_one, block: dict, context: dic
         buyers, why = _guard_xhs_group(cfg, run_one, block, got["group_id"])
         if why:
             return
-        hers = [b for b in buyers if b.lower() in found or b.lower() in given]
+        hers = [b for b in buyers if (found.get(b.lower()) or given.get(b.lower()) or {}).get("kind") == "buyer"]
         if len(buyers) != 1 or not hers:
             block["steps"][-1]["verdict"] = "blocked"
             block["steps"][-1]["problems"].append(
@@ -1253,7 +1427,7 @@ def preview(action: dict, cfg: dict, catalog, run_one, block: dict, context: dic
         extra["buyer_id"] = hers[0]
         src = found.get(hers[0].lower()) or given.get(hers[0].lower()) or {}
         sources.append({"id": hers[0], "from": "read",
-                        **{k: v for k, v in src.items() if k in ("nick", "fans", "view") and v is not None}})
+                        **{k: v for k, v in src.items() if k in ("nick", "fans", "view", "kind") and v is not None}})
     body, rec = (_dy_preview if spec["cli"] == "dy" else _xhs_preview)(cfg, run_one, block, action, spec)
     if body is None:
         return
@@ -1264,6 +1438,8 @@ def preview(action: dict, cfg: dict, catalog, run_one, block: dict, context: dic
         rec["problems"].append(problem)
         return
     recipes = recipes_of(action)
+    block["facts"].extend(rec["facts"])                  # (the platform's own lines first, the model's words last)
+    rec["facts"] = []
     block["run"] = {"steps": ["write", "readback"] if recipes else ["write"],
                     "commands": [{"cli": spec["cli"], "argv": list(action["argv"])}],
                     "would_write": digest(canonical), "recipes": recipes, "sources": sources, **extra}

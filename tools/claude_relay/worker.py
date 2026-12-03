@@ -2118,6 +2118,25 @@ UNASKED_GENERIC_NOTE = ("这个 worker 连着几次都问不到 Windows 上的�
                         "回复里有占位符的也去掉了；这一份请人工处理")
 
 
+READ_SERVER_ENV = ("PATH", "HOME", "SystemRoot", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+                   "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
+                   "all_proxy", "no_proxy", "LANG", "LC_ALL")
+
+
+def invite_day_lock(settings: dict) -> Path:
+    """The batch invite's day lock (``invite.py``'s ``<home>/day/day.lock``: its config's ``home``, else its default):
+    while a day run holds it the drafting model reads nothing (the day drives the same browser tabs)."""
+    home = None
+    try:
+        raw = json.loads(Path(os.path.expanduser(str(settings.get("invite_day_config") or ""))).read_text(
+            encoding="utf-8-sig"))
+        home = raw.get("home") if isinstance(raw, dict) and isinstance(raw.get("home"), str) and raw["home"] else None
+    except (OSError, ValueError):
+        home = None
+    base = Path(os.path.expanduser(home)) if home else Path.home() / ".claude-relay" / "platform" / "creator-invites"
+    return base / "day" / "day.lock"
+
+
 def generic_settings(settings: dict):
     """``platforms.generic`` of config.json (``generic.settings_of``), or None (no platform module, or nothing set)."""
     if platforms is None:
@@ -2134,9 +2153,17 @@ def generic_context(settings: dict, client, job: dict, workspace, buyin: bool = 
         return None
     reads = None
     if gen["reads"]:
-        reads = {"CLAUDE_RELAY_HOME": str(HOME_DIR), "PRM_READ_JOB": str(int(job["id"])),
+        meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+        timeout = float(settings.get("prm_timeout_min") or 10) * 60
+        # (Claude Code hands its own environment to the server too; these are given anyway, so that it works either way:
+        # never a key or a token, the server drops any it gets: generic.read_env)
+        basics = {k: os.environ[k] for k in READ_SERVER_ENV if os.environ.get(k)}
+        reads = {**basics, "CLAUDE_RELAY_HOME": str(HOME_DIR), "PRM_READ_JOB": str(int(job["id"])),
                  "PRM_READ_CONFIG": str(settings.get("config_path") or HOME_DIR / "config.json"),
-                 "PRM_WORKSPACE": str(workspace)}
+                 "PRM_WORKSPACE": str(workspace),
+                 "PRM_READ_KNOWN": ",".join(sorted(platforms.generic.context_ids(meta)))[:2000],
+                 "PRM_READ_DEADLINE": str(int(time.time() + max(60.0, timeout - platforms.generic.DEADLINE_MARGIN_SEC))),
+                 "PRM_READ_DAY_LOCK": str(invite_day_lock(settings))}
     families: tuple = ()
     if gen["families"]:
         try:
@@ -4751,13 +4778,16 @@ def invite_context(settings: dict, creator=None) -> dict:
             "douyin_ids": [str(d) for d in ids if isinstance(d, str)][:5] if isinstance(ids, list) else []}
 
 
-def generic_preview_context(raw_action, meta: dict, job_id: int, sources=None) -> dict | None:
-    """What a ``cli.run``'s preview needs (万能工具): this job's reads (the provenance log), the ids the bot gave
-    (``generic.context_ids``), a new preview's earlier sources (the bot's); None for any other action."""
+def generic_preview_context(raw_action, meta: dict, job_id: int) -> dict | None:
+    """What a ``cli.run``'s preview needs (万能工具): the drafting job's reads (its provenance log: this job's, or for a
+    new preview the bot's ``meta.draft_job``, kept 7 days), the ids the bot gave (``generic.context_ids``, a new
+    preview's ``meta.known``); None for any other action.  Nothing the job says of where an id came from is taken."""
     if platforms is None or not isinstance(raw_action, dict) or raw_action.get("action") != platforms.generic.CLI_RUN:
         return None
-    return {"reads": platforms.generic.log_entries(HOME_DIR, job_id) if job_id else [],
-            "known": sorted(platforms.generic.context_ids(meta)), "sources": sources or []}
+    known = set(platforms.generic.context_ids(meta))
+    known |= {str(k).lower() for k in meta.get("known") or [] if isinstance(k, str)} if isinstance(meta.get("known"),
+                                                                                                   list) else set()
+    return {"reads": platforms.generic.log_entries(HOME_DIR, job_id) if job_id else [], "known": sorted(known)}
 
 
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
@@ -5145,7 +5175,9 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
                                  audit=(by_site and site_audit(settings)) or task_audit,
                                  coupons=coupons_ready(settings, client, meta.get("action")),
-                                 generic=generic_preview_context(meta.get("action"), meta, 0, meta.get("sources")))
+                                 generic=generic_preview_context(meta.get("action"), meta,
+                                                                 int(meta.get("draft_job") or 0)
+                                                                 if str(meta.get("draft_job") or "").isdigit() else 0))
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
         # (a 选款网站 order is never checked by photo: there is no picture of hers to match, the codes are ours)
