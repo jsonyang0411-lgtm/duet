@@ -1056,12 +1056,13 @@ def test_the_settings_let_reads_run_and_always_ask_for_writes(tool_name):
 
 
 def test_the_settings_narrow_edits_reads_timeouts_and_add_the_hook():
-    """Edit only `寄样单/*.json` and `记录/*.md` in the work folder; reads and writes outside it blocked; no bypass or
+    """Edit only `寄样单/*.json`, `记录/*.md` and (2026-12-03, the online sheets' plans) `填表/*.json` in the work folder; reads and writes outside it blocked; no bypass or
     auto mode; commands get 15 minutes and are never moved to the background (a create is never stopped or left
     running unseen: review #1, #10); the PreToolUse hook on both shells, blocking when it fails."""
     data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     perms = data["permissions"]
-    assert [r for r in perms["allow"] if r.startswith("Edit(")] == ["Edit(/寄样单/*.json)", "Edit(/记录/*.md)"]
+    assert [r for r in perms["allow"] if r.startswith("Edit(")] == ["Edit(/寄样单/*.json)", "Edit(/记录/*.md)",
+                                                                    "Edit(/填表/*.json)"]
     assert perms["defaultMode"] == "default" and perms["disableBypassPermissionsMode"] == "disable"
     assert perms["blockReadsOutsideWorkingDirectories"] is True and perms["blockWritesOutsideWorkingDirectories"] is True
     assert data["disableAutoMode"] == "disable"

@@ -28,6 +28,9 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | `create-again 单子.json --yes-i-read-this 指纹` | 只认 `preview-again` 的指纹 | 写平台 |
 | `settle 编号 made YP… \| settle 编号 not-made` | 结果不确定（或者「开始建」以后停了）的那一次：店主到聚水潭看过以后记下；`made` 先读聚水潭核对这张单在、是她的 | 只写自己的记录 |
 | `template sample\|return\|commission\|link\|koulin` | 单子的样子（编的值） | 不写 |
+| `doc info\|read\|check-empty\|verify <链接> …` | 机构的腾讯文档在线表（`tdocs.py`，照 Mac 的 `td_sheet.py`）：子表；这几行读得出什么、哪些被遮住（`*******`：空的和别人填的都这样读，「读不出」不等于「空」）；`check-empty` 有内容是退出码 1；`verify --plan` 逐格核对 | 只读 |
+| `doc fill <链接> --plan 填表/x.json` | 演练：每一行每一格写什么（列字母、表头的名字、值、文字 / 数字、现在是什么）、这一行另外被遮住的列、样式；别家的行（品牌列是别的牌子）、品牌列空着 / 读不出而别的格子已经有字的行整份不写（退出码 2）；能写时给一个 12 位指纹（`assistant/docs/<指纹>.json`：文件、子表、plan 的哈希、那几行现在的样子的哈希，不存格子里的字）和那条 `--write` 命令。金山文档（kdocs / wps）的链接：「金山文档写不了：我把每一格列出来，你粘贴」和每一行一段 Tab 隔开的字，不连网 | 只写自己的文件夹 |
+| `doc fill <链接> --plan … --write --page-checked --fingerprint <指纹>` | 写（见下面「写在线表」） | 写机构的在线表 |
 
 ## 它用的是机器人自己的东西
 
@@ -58,6 +61,27 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 结果：核验通过的说「建好了」；有单号而审核没做成（PARTIAL）的说「单已经建好（YP…），审核没做成：请店主到聚水潭点「审核通过」；不要再建一张」；什么都没写的说原因；别的（不确定）说「不要再建一张，先到聚水潭核对」和 `settle` 的两种写法。说了「开始建」以后出了任何 Python 异常（或者 Ctrl+C）：「可能已经建了」和 `settle` 的写法（退出码 2）。
 
+## 写在线表（`doc`，2026-12-03）
+
+店主 2026-12-03：「加」（像 Mac 上那样：每一格先预览、他说「写」、写、读回）。连的是腾讯文档的 MCP 服务（`https://docs.qq.com/openapi/mcp`），
+`tdocs.py` 只用标准库：streamable HTTP（POST JSON-RPC；`Accept: application/json, text/event-stream`；答复是 JSON 或者 SSE 的 `data:` 行；
+`initialize` → `notifications/initialized`，带着服务给的 `Mcp-Session-Id` 和谈好的 `MCP-Protocol-Version`；会话被忘了（404）重新 initialize 一次），
+`tools/call` 的 `content[].text` 照 td_sheet 的 `_parse_json` 读。`Authorization` 是 token 文件里的那一行（`~/.claude-relay/tencent-docs.token`，
+`assistant.json` 的 `tdocs_token_file` 可以改），从不打印、不进报错（报错里出现也换成 `<token>`）和记录；没有这个文件而 `mcporter` 在 PATH 上时走 mcporter（Mac 的连法）。
+没有 token、token 不对（401 / 403）、答复不是 JSON：一句话，退出码 4。
+
+- 只用六个工具：`sheet.get_sheet_info`、`sheet.get_cell_data`、`sheet.set_range_value`、`sheet.insert_image`、`sheet.set_link`、`sheet.set_cell_style`；
+  别的在代码里拒绝；写的四个只在 `--write` 里、只碰 plan 里的格子（`Connector.allow`）；`set_cell_style` 五项一次给全（没给的会被重置）。
+- 两把锁：Claude Code 的弹框（`doc fill … --write` 在 `ask` 里；钩子对带 `--write` 的 `doc fill` 一律 ask，别的 `doc` 带 `--write` 拒绝，放到后台、时限不到 10 分钟的拒绝）；
+  这个工具自己：`--page-checked`（有人在页面上看过那几行：被遮住的格子只有页面看得出空没空）、演练的指纹（`preview_minutes` 分钟内、同一张表同一个子表、plan 一个字没改，
+  用过一次就没了），然后在 `assistant/doc.lock` 里再读一次那几行：检查照样过（别家的行、已经有别人的字）、而且和演练时读到的一模一样，才写。
+- 一行一行写（值一次 `set_range_value`、链接、图片、样式），每行读回逐格核对（我们写的格子读回是原样），第一行不对就停（退出码 3，后面的行不写）；
+  写完再读一次上下的行，plan 以外变了的说一句。
+- 图片：plan 里的图要在工作目录里，Pillow 缩成最长边 420 像素的 JPEG、400 KB 以下再 `insert_image`；没有 Pillow：一句话，不插。
+- 记录：`assistant/docs.jsonl`（0600，30 天）：文件 ID、子表、哪几行、几格、`started` / `done` / `stopped`，从不记格子里的字。
+- `tdocs.py` 也能单独跑只读的几条（给装电脑的人核对 token）：`python3 tdocs.py --token-file <文件> info|read|check-empty <链接> …`、`tools`。
+- 退出码照 td_sheet：0 正常；1 核对不一致 / check-empty 有内容；2 拒绝（一格没写）；3 写到一半停下；4 连接。
+
 ## 屏幕上看得到什么
 
 - 从不打印 `config.json` / `.env` 的内容、token、cookie。
@@ -68,10 +92,10 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 ## 设置
 
-`~/.claude-relay/assistant.json`（和 worker 的 `config.json` 放在一起；`CLAUDE_RELAY_HOME` 和 worker 一样）：`bot_db`（建单必须）、`preview_minutes`（5–240）、`lock_wait_sec`（1–300，默认 60）、`create_lock_wait_sec`（1–90，默认 45）、`reads_per_10min`（5–200，默认 30）、`sheets_dir`。只有 `doctor --config` 能另给一个 `config.json`。
+`~/.claude-relay/assistant.json`（和 worker 的 `config.json` 放在一起；`CLAUDE_RELAY_HOME` 和 worker 一样）：`bot_db`（建单必须）、`preview_minutes`（5–240；`doc fill` 的指纹也照它）、`lock_wait_sec`（1–300，默认 60）、`create_lock_wait_sec`（1–90，默认 45）、`reads_per_10min`（5–200，默认 30）、`sheets_dir`、`tdocs_token_file`（默认 `~/.claude-relay/tencent-docs.token`）、`tdocs_url`（默认腾讯文档的；测试指到假服务）、`tdocs_timeout_sec`（5–300，默认 60）、`doc_lock_wait_sec`（1–90，默认 20）。只有 `doctor --config` 能另给一个 `config.json`；`doc` 不要 `config.json`。
 
 ## 没做的
 
 - 线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人。
-- 写机构的 Excel / 在线表、读淘宝、现读链接上的最新标题和价。
-- 测试：`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；看图认款和切图在 `tests/test_assistant_match.py`，真的 Pillow 图；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。
+- 写机构的 Excel、金山文档（只给粘贴的字）；读淘宝、现读链接上的最新标题和价。
+- 测试：`tests/test_assistant_doc.py`（`doc`：127.0.0.1 上的假腾讯文档 MCP 服务，JSON 和 SSE、会话、报错、被遮住的格子；系统 Python 3.9 冒烟），`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；看图认款和切图在 `tests/test_assistant_match.py`，真的 Pillow 图；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。

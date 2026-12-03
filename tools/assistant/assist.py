@@ -30,11 +30,17 @@
   preview 单子.json        预览（和机器人一样：platforms.preview，不带 --execute），寄样单还查重、出对图单
   preview-again 单子.json  她 7 天内已经有寄样单、老板 / 店主明说要再寄一张时的预览：列出她已经有的单
   template 种类            单子的样子（sample / return / commission / link / koulin）
+  doc info|read|check-empty|verify <链接> …   机构的腾讯文档在线表（tdocs.py：只用六个工具，直接连腾讯文档的 MCP 服务）：
+                          子表、这几行读得出什么（被遮住的 ******* 不等于空）、按 plan 核对
+  doc fill <链接> --plan 填表/x.json   演练：每一格写什么（列、表头、值、现在是什么）和一个指纹，什么都不写；
+                          金山文档的链接：一行一段 Tab 隔开的字给人粘贴
 
 写的命令（Claude Code 的权限设置和 assist_hook.py 让它每次都先问人）：
   create 单子.json --yes-i-read-this <指纹>         照刚预览过、没改过的单子建寄样单（建好接着审核、读回）或退样单
   create-again 单子.json --yes-i-read-this <指纹>   preview-again 预览过的、她的第二张寄样单
   settle <编号> made YP… | settle <编号> not-made   结果不确定的那一次，店主到聚水潭看过以后记下建没建成
+  doc fill <链接> --plan … --write --page-checked --fingerprint <指纹>   照演练过、没改过的 plan 写进在线表：在锁里再读一次
+                          那几行（和演练时一样才写），一行一行写、读回核对，第一行不对就停
 
 它和 worker 用同一套东西：tools/claude_relay/worker.py（按路径加载）里的平台模块 src/prm/platforms.py（命令行在哪、检查、
 预览、执行、执行台账、``written_state``）、平台命令锁（~/.claude-relay/platform/cli.lock）、tools/claude_relay/draft_context.py
@@ -107,6 +113,7 @@ def _prm(name: str):
 pii = _prm("pii")                         # phone / ID numbers: masked, or placeholders (〈手机1〉) as the bot does
 contact = _prm("contact")                 # a labelled 微信号 masked (contact.mask_contacts), as the bot does
 peek = _load("webot_assistant_peek", PEEK_FILE)   # the relay's read-only chat routes (tools/claude_relay/peek.py)
+tdocs = _load("webot_assistant_tdocs", Path(__file__).resolve().with_name("tdocs.py"))   # 腾讯文档 online sheets
 
 # ── settings ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -306,15 +313,17 @@ def prune(env: dict, now: float) -> None:
                     path.rmdir()
             except OSError:
                 pass
-    made = folder / MADE_FILE
-    lines = _read_lines(made)
-    kept = [line for line in lines if (_entry(line) or {}).get("at", 0) >= now - MADE_KEEP_DAYS * 86400]
-    if len(kept) != len(lines):
-        part = made.with_name(made.name + ".part")
-        fd = os.open(str(part), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("".join(line + "\n" for line in kept))
-        os.replace(str(part), str(made))
+    for path in (folder / DOC_DRY_RUNS).glob("*.json"):
+        _unlink_if_older(path, now - PREVIEW_KEEP_SEC)
+    for made in (folder / MADE_FILE, folder / DOC_LOG):
+        lines = _read_lines(made)
+        kept = [line for line in lines if (_entry(line) or {}).get("at", 0) >= now - MADE_KEEP_DAYS * 86400]
+        if len(kept) != len(lines):
+            part = made.with_name(made.name + ".part")
+            fd = os.open(str(part), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("".join(line + "\n" for line in kept))
+            os.replace(str(part), str(made))
     specs_file = folder / SPECS_FILE
     specs, _ = read_json(specs_file)
     if specs:
@@ -586,6 +595,8 @@ def cmd_doctor(env: dict, args) -> int:
         finally:
             db.close()
     say(chat_doctor(env))
+    token_file, url, timeout = doc_settings(env)
+    say(tdocs.token_line(token_file, url=url, online=not args.offline, timeout=min(timeout, 20)))
     say(f"执行台账：{worker.platform_ledger()}（和机器人的 worker 是同一个）")
     say(f"助手的临时文件夹：{scratch()}")
     if not args.offline and cfg["dirs"]:
@@ -3528,6 +3539,201 @@ def cmd_template(env: dict, args) -> int:
     return 0
 
 
+# ── commands: doc (an agency's 腾讯文档 online sheet; tdocs.py) ──────────────────────────────────────────────────────
+
+DOC_DRY_RUNS = "docs"                     # in the tool's folder: one record per dry run (its fingerprint), a day
+DOC_LOG = "docs.jsonl"                    # what was written where: file, sheet, rows, cell count, outcome (no value)
+DOC_LOCK = "doc.lock"                     # one write into an online sheet at a time (this computer)
+DOC_LOCK_WAIT_SEC = 20
+DOC_PLAN_FOLDER = "填表"                  # the work folder's plans (CLAUDE.md; Edit(/填表/*.json))
+
+
+def doc_settings(env: dict) -> tuple:
+    """``(token file, MCP url, timeout)``: assistant.json's ``tdocs_token_file`` / ``tdocs_url`` / ``tdocs_timeout_sec``,
+    else ~/.claude-relay/tencent-docs.token and 腾讯文档's own endpoint."""
+    mine = env.get("mine") or {}
+    given = mine.get("tdocs_token_file")
+    token = Path(os.path.expanduser(given)) if isinstance(given, str) and given.strip() else home() / tdocs.TOKEN_FILE
+    url = mine.get("tdocs_url")
+    url = url.strip() if isinstance(url, str) and re.match(r"^https?://\S+$", url.strip()) else tdocs.ENDPOINT
+    return token, url, number(mine, "tdocs_timeout_sec", tdocs.TIMEOUT_SEC, 5, 300)
+
+
+def doc_connector(env: dict, file_id: str):
+    token, url, timeout = doc_settings(env)
+    return tdocs.Connector(file_id, tdocs.transport(token, url=url, timeout=timeout))
+
+
+def doc_remember(entry: dict) -> None:
+    path = scratch() / DOC_LOG
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": time.time(), **entry}, ensure_ascii=False) + "\n")
+
+
+def doc_record(fp: str) -> Optional[dict]:
+    data, _ = read_json(scratch() / DOC_DRY_RUNS / f"{fp}.json")
+    return data
+
+
+def doc_command(link: str, plan: str, fp: str) -> str:
+    return (f"python -X utf8 {Path(__file__).resolve().as_posix()} doc fill \"{link}\" --plan {plan.replace(chr(92), '/')} "
+            f"--write --page-checked --fingerprint {fp}")
+
+
+def cmd_doc(env: dict, args) -> int:
+    """``doc …``: td_sheet's exit codes (0 fine; 1 a difference, or rows not empty; 2 refused, nothing written; 3 stopped
+    in the middle; 4 the connection)."""
+    try:
+        return _doc(env, args)
+    except (tdocs.Refused, Refused) as e:
+        say(f"拒绝：{e}")
+        return tdocs.EXIT_REFUSED
+    except tdocs.Stopped as e:
+        say(f"停下：{e}")
+        return tdocs.EXIT_STOPPED
+    except tdocs.ConnectorError as e:
+        say(f"连接器出错：{e}")
+        return tdocs.EXIT_CONNECTOR
+
+
+def _doc(env: dict, args) -> int:
+    kind, file_id, tab = tdocs.parse_link(args.link)
+    if args.tab:
+        if not re.match(r"^[A-Za-z0-9_-]{1,40}$", args.tab):
+            raise Refused("--tab 是子表 ID（字母数字，doc info 列出来的那一个）")
+        tab = args.tab
+    if kind == "kdocs":
+        if args.doc != "fill":
+            raise Refused(f"{tdocs.KDOCS_WORDS}：金山文档的表助手不读也不写（doc fill --plan 给每一行一段粘贴的字）")
+        plan = tdocs.load_plan(args.plan, work_folder())
+        say(*tdocs.paste_lines(plan))
+        return tdocs.EXIT_OK
+    if args.doc == "info":
+        say(*tdocs.info_lines(doc_connector(env, file_id), tab))
+        return tdocs.EXIT_OK
+    if args.doc in ("read", "check-empty"):
+        conn = doc_connector(env, file_id)
+        conn.use_sheet(tab)
+        if args.doc == "read":
+            say(*tdocs.read_lines(conn, args.rows, args.header_row, args.brand_col, args.brand))
+            return tdocs.EXIT_OK
+        lines, code = tdocs.check_empty_lines(conn, args.rows, args.header_row, args.brand_col, args.brand)
+        say(*lines)
+        return code
+    work = work_folder()
+    if args.doc == "verify":
+        plan = tdocs.load_plan(args.plan, work)
+        conn = doc_connector(env, file_id)
+        conn.use_sheet(tab)
+        lines, code = tdocs.verify_lines(conn, plan)
+        say(*lines)
+        return code
+    if args.write:
+        return doc_write(env, args, file_id, tab, work)
+    if args.page_checked or args.fingerprint:
+        raise Refused("--page-checked、--fingerprint 只跟 --write 一起用：演练不带它们")
+    plan = tdocs.load_plan(args.plan, work)
+    if args.skip_pictures:
+        for row in plan.rows:
+            row.pictures = {}
+    tdocs.prepare_pictures(plan)
+    conn = doc_connector(env, file_id)
+    result = tdocs.dry_run(conn, plan, tab)
+    say("演练（什么都没写）：", *result["lines"])
+    say(*[f"提醒：{w}" for w in result["warnings"]])
+    if not result["ok"]:
+        say(*[f"不写：{p}" for p in result["problems"]])
+        raise Refused(f"有 {len(result['problems'])} 处检查不过，整份 plan 一格都没写；改好 plan 再演练")
+    now = time.time()
+    record = {"v": 1, "at": now, "file": file_id, "sheet": conn.sheet_id, "plan": tdocs.plan_digest(plan),
+              "state": result["state"], "rows": [r.page_row for r in plan.rows], "cells": tdocs.cell_count(plan),
+              "skip_pictures": bool(args.skip_pictures)}
+    record["fp"] = tdocs.digest(record)[:12]
+    folder = scratch() / DOC_DRY_RUNS
+    folder.mkdir(parents=True, exist_ok=True)
+    write_private(folder / f"{record['fp']}.json", record)
+    minutes = int(number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240))
+    rows = "、".join(str(r) for r in record["rows"])
+    look = (f"第 {'、'.join(map(str, result['masked']))} 行有被遮住的格子（接口读成 *******：可能空着，也可能是别人填的）。" if result["masked"]
+            else "")
+    command = doc_command(tdocs.canonical(file_id, conn.sheet_id), args.plan, record["fp"])
+    if args.skip_pictures:
+        command += " --skip-pictures"
+    say("", f"指纹：{record['fp']}（{minutes} 分钟内、plan 不改、这几行不变才有效）",
+        f"写之前：{look}请店主在页面上看第 {rows} 行（空格子是空白，别人填过的是 * * * * * * *），或者把这几行截图发给你看；",
+        "确实空着（或者就是我们的）、他看过上面每一格、亲口说「写」，再运行（电脑还会再问一次）：")
+    print(f"  {command}", flush=True)                     # (as it is: never through ``clean``)
+    return tdocs.EXIT_OK
+
+
+def doc_write(env: dict, args, file_id: str, tab: Optional[str], work: Path) -> int:
+    """The write: page checked, the dry run's fingerprint (fresh, the same plan, the same file), then in the lock the
+    rows read again (the same as at the dry run, every check passed) before anything is written (tdocs.write)."""
+    if not args.page_checked:
+        raise Refused("真写要加 --page-checked：先请店主在页面上看过要写的这几行确实空着（或者就是我们的）："
+                      "被遮住的格子接口读不出。一格都没写")
+    fp = str(args.fingerprint or "").strip().lower()
+    if not fp:
+        raise Refused("真写要带演练给的指纹（--fingerprint <指纹>）：先演练（不带 --write），给店主看过每一格")
+    if not _FP.match(fp):
+        raise Refused("指纹是演练最后给的那 12 个字母数字")
+    plan = tdocs.load_plan(args.plan, work)
+    if args.skip_pictures:
+        for row in plan.rows:
+            row.pictures = {}
+    record = doc_record(fp)
+    if record is None:
+        raise Refused("没有这个指纹的演练（抄错了，或者是一天以前的）：重新演练，再给店主看")
+    minutes = number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240)
+    if time.time() - float(record.get("at") or 0) > minutes * 60:
+        raise Refused(f"这份演练是 {when(record.get('at'))} 的，超过 {int(minutes)} 分钟了：重新演练，再请店主看一眼页面")
+    if record.get("file") != file_id or (tab and record.get("sheet") != tab):
+        raise Refused("这个指纹是另一张表（或另一个子表）的演练：照演练最后给的那条命令跑")
+    if record.get("plan") != tdocs.plan_digest(plan) or bool(record.get("skip_pictures")) != bool(args.skip_pictures):
+        raise Refused("plan 在演练以后改过了（或者不是演练的那一份）：重新演练，再给店主看")
+    tdocs.prepare_pictures(plan)
+    conn = doc_connector(env, file_id)
+    entry = {"file": file_id, "sheet": record.get("sheet"), "rows": record.get("rows") or [],
+             "cells": tdocs.cell_count(plan), "fp": fp}
+    state = {"started": False}
+
+    def started():
+        state["started"] = True
+        try:
+            (scratch() / DOC_DRY_RUNS / f"{fp}.json").unlink()      # (one dry run, one write)
+        except OSError:
+            pass
+        doc_remember({**entry, "outcome": "started"})
+        say("", "开始写（一行一行写，每行读回核对）…")
+
+    if platforms is None:
+        raise Refused("平台模块没加载（src/prm/platforms.py）：没有锁，不写")
+    lock = platforms.CliLock(scratch() / DOC_LOCK, wait=number(env["mine"], "doc_lock_wait_sec", DOC_LOCK_WAIT_SEC, 1, 90))
+    try:
+        lock.__enter__()
+    except TimeoutError:
+        raise Refused("另一个窗口正在写腾讯文档：什么都没写。过一会儿照原样再跑这一条") from None
+    except OSError as e:
+        raise Refused(f"拿不到写表的锁（{type(e).__name__}）：什么都没写") from None
+    try:
+        done = tdocs.write(conn, plan, record.get("sheet"), record.get("state"), say, started)
+    except tdocs.Stopped:
+        doc_remember({**entry, "outcome": "stopped"})
+        raise
+    except BaseException as e:
+        if not state["started"]:
+            raise
+        doc_remember({**entry, "outcome": "stopped"})
+        raise tdocs.Stopped(f"写到一半停了（{type(e).__name__}）：可能写了一部分。不要再写；先 doc verify 看这几行现在什么样") \
+            from None
+    finally:
+        lock.__exit__(None, None, None)
+    doc_remember({**entry, "outcome": "done", "done": done})
+    say(f"写完：{len(done)} 行都读回核对过。图片和样式读回看不出，请店主在页面上看一眼。")
+    return tdocs.EXIT_OK
+
+
 # ── main ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def parser() -> argparse.ArgumentParser:
@@ -3610,6 +3816,26 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("order_no", nargs="?", default="", metavar="YP单号")
     t = add("template", "单子的样子")
     t.add_argument("kind", choices=sorted(TEMPLATES))
+    dc = add("doc", "机构的腾讯文档在线表：看、演练、照演练写（写要人点「允许」）")
+    ds = dc.add_subparsers(dest="doc", required=True)
+    for name, help_ in (("info", "列出子表"), ("read", "这几行读得出什么、哪些被遮住"),
+                        ("check-empty", "这几行是不是空的（被遮住的证明不了）"), ("fill", "按 plan 演练；--write 才写"),
+                        ("verify", "读回 plan 里的行逐格核对")):
+        x = ds.add_parser(name, help=help_, allow_abbrev=False)
+        x.add_argument("link", metavar="链接", help="https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>（& 和它后面的去掉）")
+        x.add_argument("--tab", default="", help="子表 ID（链接里没带 ?tab= 时）")
+        if name in ("read", "check-empty"):
+            x.add_argument("--rows", required=True, help="页面上的行号，从 1 数：6-11 或 6")
+            x.add_argument("--header-row", type=int, default=1, help="表头在页面第几行（只用来显示列名）")
+            x.add_argument("--brand-col", default=None, help="品牌列：列字母（D）；不写就找表头里带「品牌」的那一列")
+            x.add_argument("--brand", default="ACE7CN")
+        if name in ("fill", "verify"):
+            x.add_argument("--plan", required=True, help=f"工作目录里的 plan（{DOC_PLAN_FOLDER}/<名字>.json）")
+        if name == "fill":
+            x.add_argument("--write", action="store_true", help="真写（店主看过演练、看过页面、说了「写」）")
+            x.add_argument("--page-checked", action="store_true", help="店主已经在页面上看过要写的行")
+            x.add_argument("--fingerprint", default="", metavar="指纹", help="演练给的指纹")
+            x.add_argument("--skip-pictures", action="store_true", help="这次不插图片（图片已经插过）")
     return p
 
 
@@ -3618,7 +3844,7 @@ COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "fin
             "products": cmd_products, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,
-            "template": cmd_template}
+            "template": cmd_template, "doc": cmd_doc}
 
 
 def utf8_output() -> None:
@@ -3645,7 +3871,7 @@ def main(argv: Optional[list] = None) -> int:
         if args.command == "template":
             return cmd_template({}, args)
         env = load(getattr(args, "config", "") or None)
-        if args.command != "doctor" and env["config_why"]:
+        if args.command not in ("doctor", "doc") and env["config_why"]:   # (doc: only assistant.json and the token)
             raise Refused(f"config.json 读不了（{env['config_why']}）：先跑 doctor")
         try:
             prune(env, time.time())
