@@ -825,7 +825,7 @@ class AdvancedPostTests(_TempEnv):
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_RECORD_PICTURES") + 1)
+        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_OPEN_PICTURES") + 1)   # (2026-12-03)
         field = prm["fields"][keys.index("PRM_CARD_WAYBILL")]
         self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "读快递小程序卡片上的运单号"))
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
@@ -839,6 +839,55 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_CARD_WAYBILL"], body)
         self.assertEqual(adv.validate_updates({"PRM_CARD_WAYBILL": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_CARD_WAYBILL", "yes"), "on")
+
+    def test_open_pictures_is_shown_right_after_the_record_pictures_off_by_default(self):
+        """PRM_OPEN_PICTURES (没下载的图，机器人自己在微信里点开, 2026-12-03): an on/off switch right after PRM_RECORD_PICTURES,
+        off by default, Windows only, used with the copilot on; the help says what is opened, for whom, how often, and
+        that nothing is typed into a chat; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_OPEN_PICTURES"), keys.index("PRM_RECORD_PICTURES") + 1)
+        field = prm["fields"][keys.index("PRM_OPEN_PICTURES")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "没下载的图，机器人自己在微信里点开"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "聊天记录", "缩略图", "从不在聊天框里打字", "最多点 2 次", "20 秒",
+                     "12 次", "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_OPEN_PICTURES": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_OPEN_PICTURES"], body)
+        self.assertEqual(adv.validate_updates({"PRM_OPEN_PICTURES": "on"}, {}), {})
+
+    def test_group_auto_name_and_its_template_follow_the_name_wait(self):
+        """PRM_GROUP_AUTO_NAME and PRM_GROUP_NAME_TEMPLATE (新群自动起名, 2026-12-03) right after PRM_GROUP_NAME_WAIT_HOURS:
+        off by default, Windows only; the template 「{品牌}&{称呼}」, used with the switch on; a template without {称呼}
+        is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        at = keys.index("PRM_GROUP_NAME_WAIT_HOURS")
+        self.assertEqual(keys[at + 1:at + 3], ["PRM_GROUP_AUTO_NAME", "PRM_GROUP_NAME_TEMPLATE"])
+        switch, template = prm["fields"][at + 1], prm["fields"][at + 2]
+        self.assertEqual((switch["type"], switch["value"], switch["platform"]), ("onoff", "off", adv.WCDB_ONLY))
+        self.assertEqual((template["type"], template["value"]), ("text", "{品牌}&{称呼}"))
+        self.assertEqual([r["key"] for r in template["requires"]], ["PRM_GROUP_AUTO_NAME"])
+        for said in ("每个群每天最多试一次", "只有群主能改", "已经有群名的群从不改", "已给新群起名", "关着（默认）时和以前一样"):
+            self.assertIn(said, switch["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_AUTO_NAME": "on",
+                                                                    "PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_NAME_TEMPLATE"], body)
+        # (the switch off: a template it does not use is no reason to refuse anything, review 2026-12-03 #11)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_AUTO_NAME": "on", "PRM_GROUP_NAME_TEMPLATE": "{称呼}合作群"},
+                                              {}), {})
 
     def test_ship_each_package_is_shown_right_after_the_card_waybill_off_by_default(self):
         """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人, 2026-12-01): an on/off switch right after PRM_CARD_WAYBILL, off by

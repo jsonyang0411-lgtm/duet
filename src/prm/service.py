@@ -134,6 +134,7 @@ from .boss_groups import (ALL_HOOK_HELD, ALL_NOTICE, ASK_NOTICE, AUTO as GROUP_A
                           REHOOK_LEFT, REHOOKED_NOTICE, US as GROUP_US, BossGroups, _hashes as wxid_hashes, _num,
                           told_lines)
 from .boss_groups import ANCHOR_MOVED_NOTICE, ANCHOR_STUCK_NOTICE, PICK_GROUP, REHOOK_TITLE
+from .boss_groups import AUTONAMED_NOTICE
 from .anchor import is_anchor, made_up
 from .friend_adds import OPEN as FRIEND_ADD_OPEN, STATES as FRIEND_ADD_STATES, FriendAdds, friend_adds_out
 from .group_link import GroupLinks, _why_core as waiting_core
@@ -168,6 +169,7 @@ from . import account_card
 from . import card_use
 from .account_card import AccountCard
 from . import tasks as task_stage
+from .open_pictures import PictureOpening
 from .tasks import Tasks
 from . import plan as plan_stage
 from .plan import Plan
@@ -2237,7 +2239,7 @@ class PrmService:
         # look at a time
         self._premise_on = str(getattr(config, "prm_boss_premise", "off") or "off").strip().lower() == "on"
         self._premise_due: dict = {}
-        self._premise_lock = threading.Lock()
+        self._premise_lock = threading.RLock()        # (an RLock: PRM_OPEN_PICTURES asks whether this thread holds it)
         # 老板拉的群 (PRM_BOSS_GROUPS, default off; src/prm/boss_groups.py): the groups a boss made with a creator and us,
         # found and taken over by the sender thread (``tick``); her lines there are drafted (``_group_message``).
         # Bot._start_prm attaches the backend.
@@ -2251,6 +2253,11 @@ class PrmService:
         # 接手任何合作群 (src/prm/group_link.py, 2026-11-09): the admin's 「接群」 commands (Bot._wire_friend_adds hands
         # them over from src/admin.py); a group linked by hand works whatever PRM_BOSS_GROUPS says
         self.group_links = GroupLinks(self, config, clock=clock)
+        # 窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py; off, the default, a config object without it,
+        # the Mac's edge side: off): a picture this bot needs that WeChat has not downloaded is opened in the window by
+        # the backend (``_held_of``, ``_record_find`` …), only for the chats it drafts for (``_may_open``)
+        self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
+                                            blocked=self._window_blocked, store=self._store, clock=clock)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -2896,7 +2903,7 @@ class PrmService:
             if self._record_pictures:                  # (PRM_RECORD_PICTURES: the job's files look for it too: once)
                 return self._record_find(look, chat, message_id, place, now)
             try:
-                path, diag = look(chat, message_id, place)
+                path, diag = self.open_pictures.wrap_record(look)(chat, message_id, place)
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", chat[:8], exc_info=True)
                 return None, False
@@ -3064,7 +3071,9 @@ class PrmService:
         """``(path, absent)`` of the picture at ``place`` of the 聊天记录 ``message_id`` of ``chat`` (the backend's
         ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here, or
         picture_text.UNPROVEN: files that may be it are here, none proven: ``picture_text.absence``), the answer
-        kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  Never raises."""
+        kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  PRM_OPEN_PICTURES: one absent is
+        opened in the window and looked for again (``PictureOpening.wrap_record``).  Never raises."""
+        look = self.open_pictures.wrap_record(look)
         key = (str(chat), str(message_id), str(place))
         with self._picture_lock:
             kept = self._record_found.get(key)
@@ -3528,7 +3537,7 @@ class PrmService:
 
         def find(place: str) -> tuple:
             try:
-                path, diag = look(boss, message_id, place)
+                path, diag = self.open_pictures.wrap_record(look)(boss, message_id, place)
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", boss[:8], exc_info=True)
                 missing.append(place)
@@ -4702,7 +4711,7 @@ class PrmService:
         answer it suggests names the group only when the name is one the 「接群」 commands would find (not empty, not
         changed by the masking); else it points at the list or the console.  群还没有群名: NONAME_NOTICE / NAMED_NOTICE
         (``_noname_notice``)."""
-        if kind in (NONAME_NOTICE, NAMED_NOTICE):
+        if kind in (NONAME_NOTICE, NAMED_NOTICE, AUTONAMED_NOTICE):
             return self._noname_notice(kind, info)
         review = self.wechat_review
         party = info.get("party")
@@ -4759,6 +4768,9 @@ class PrmService:
         what = {0: "老板拉的群", GROUP_AUTO: "机器人自动接的群"}.get(int(info.get("manual") or 0), "接手的群")
         people = [p for p in (review.shown(m, party) for m in info.get("members") or []) if p]
         shown = "、".join(people[:NONAME_PEOPLE]) + (f"等 {len(people)} 人" if len(people) > NONAME_PEOPLE else "")
+        if kind == AUTONAMED_NOTICE:                   # (新群自动起名, PRM_GROUP_AUTO_NAME: read back from the database)
+            return (f"已给新群起名「{review.shown(info.get('name') or '', party)}」（{what}"
+                    + (f"，群里有：{shown}" if shown else "") + "）：草稿可以发进去了")
         hours = self._name_wait_sec // 3600
         after = f"草稿批准以后先等着，群一有名字就自动发出去（{hours} 小时内）" if hours else "草稿发不进去"
         brand = " ".join(str(getattr(self._config, "prm_friend_add_brand", "") or "").split()) or "店名"
@@ -5554,7 +5566,7 @@ class PrmService:
         # the lock, on the thread that hands the message on)
         budget = self.picture_text.budget() if self.picture_text is not None else None
         if kind:
-            collected, problems = self._relay.collect([Held(kind, msg, now)])
+            collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
             files = tuple(collected)
             if problems:
                 line += "（" + "；".join(problems) + "）"
@@ -5626,7 +5638,7 @@ class PrmService:
         kind = attachment_kind(msg)
         if kind:
             try:
-                collected, problems = self._relay.collect([Held(kind, msg, now)])
+                collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
                 files = tuple(collected)
                 if problems or not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
@@ -5639,6 +5651,45 @@ class PrmService:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
         mine, lost = self._task_files(kind, files)
         self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
+
+    def _held_of(self, kind: str, msg: dict, now: float) -> Held:
+        """The relay's ``Held`` of a message's picture or file for a job of PRM's.  PRM_OPEN_PICTURES on and a picture: a
+        copy of the message that carries ``_open_picture`` (src/relay/attachments.py ``resolve``: a picture whose file is
+        not found is opened in the WeChat window, ``PictureOpening.picture``, and looked for again); else as before."""
+        if kind != "image" or not self.open_pictures.on:
+            return Held(kind, msg, now)
+        chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
+        opener = self.open_pictures
+        return Held(kind, {**msg, "_open_picture": lambda present: opener.picture(chat, message_id, present)}, now)
+
+    def _window_blocked(self) -> bool:
+        """PRM_OPEN_PICTURES: may this thread NOT drive the WeChat window now (reviews 2026-12-03 #6, #7)?  It holds
+        BossGroups' lock (the premise hook runs under it) or the premise lock (``_premise_lazy`` holds it while it
+        looks; ``_premise_at_link`` waits on it under BossGroups' lock), or it is the WCDB poll thread (a watched group's
+        lines, a new friend's catch-up are handed on there: the polling must not stop for a window chore)."""
+        if self.boss_groups.lock_held():
+            return True
+        owned = getattr(self._premise_lock, "_is_owned", None)
+        try:
+            if callable(owned) and owned():
+                return True
+            poll = getattr(self.boss_groups.backend, "on_poll_thread", None)
+            return bool(callable(poll) and poll())
+        except Exception:
+            return True
+
+    def _may_open(self, chat: str) -> bool:
+        """PRM_OPEN_PICTURES: is ``chat`` one the bot drafts for, where it may open a picture in the window: a group it
+        drafts in (``linked_chats``), a registered creator's private chat (in use), the private chat of a boss
+        (PRM_GROUP_WITH, as last read) while PRM_BOSS_PREMISE is on."""
+        chat = str(chat or "").strip()
+        if not chat:
+            return False
+        if chat.endswith("@chatroom"):
+            return chat in self.boss_groups.linked_chats()
+        if self._store.party_by_wxid(chat) is not None:
+            return True
+        return bool(self._premise_on and chat in set(getattr(self.boss_groups, "_bosses", {}) or {}))
 
     @staticmethod
     def _task_files(kind: str, files: tuple) -> tuple:
@@ -7781,7 +7832,7 @@ class PrmService:
             files: tuple = ()
             kind = attachment_kind(msg)
             if kind:
-                collected, problems = self._relay.collect([Held(kind, msg, now)])
+                collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
                 files = tuple(collected)
                 if problems:
                     line += "（" + "；".join(problems) + "）"
@@ -12261,6 +12312,11 @@ class PrmService:
             self._wake.clear()
 
     def tick(self) -> None:
+        if self.open_pictures.on:                      # PRM_OPEN_PICTURES: the openings put off under BossGroups' lock
+            try:
+                self.open_pictures.run_deferred()
+            except Exception:
+                logger.exception("PRM: 窗口里点开图: the openings put off failed; tried again next round")
         if self._acks_owed:                            # PRM_BOSS_ASKS: the ack after a boss's ask, first (it is owed now)
             try:
                 self.send_boss_ask_acks()

@@ -226,6 +226,7 @@ from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
 from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
+from .group_auto_name import NAMED as AUTO_NAMED, TYPED as AUTO_TYPED, GroupAutoName
 from .owed_tell import TAG as OWED_TAG, switch_on as owed_switch
 from .account_find import TAG as ACCOUNT_FIND_TAG, switch_on as account_find_switch
 from .account_card import TAG as ACCOUNT_CARD_TAG, switch_on as account_card_switch
@@ -463,6 +464,9 @@ ALL_TITLE_WHY = "群里有几位登记过的达人，群名里只有她的名字
 NONAME_TAG = "noname"
 NONAME_STATE = "groups_noname"
 NONAME_NOTICE, NAMED_NOTICE = "noname", "named"               # ``notice``'s kinds of it
+# 新群自动起名 (PRM_GROUP_AUTO_NAME, src/prm/group_auto_name.py, 2026-12-03): the bot named such a group itself and
+# WeChat's database has the name: this line instead of NONAME_NOTICE / NAMED_NOTICE (``_noname_notices``)
+AUTONAMED_NOTICE = "autonamed"
 # (the backend's own words for a send to such a group, src/wechat/wcdb_backend.py GROUP_NO_NAME: a draft that waited for
 # the name in vain fails with them, PrmService._still_waits)
 NO_NAME_WHY = ("机器人不知道这个群在微信里叫什么（群还没有群名，或者还没读到），没法在微信里找到它，没有发：请手动发，"
@@ -873,6 +877,9 @@ class BossGroups:
                         "PRM_GROUP_HER_SIDE on: not used")
         self._card_kept: Optional[dict] = None    # CARD_STATE, read once a run
         self._noname_at = 0.0                     # 群还没有群名: when the groups' names were last looked at (``sweep``)
+        # 新群自动起名 (PRM_GROUP_AUTO_NAME; off, the default: ``on`` False, nothing of it): ``_noname_notices`` has it
+        # name such a group once a day and reads the name back
+        self.auto_name = GroupAutoName(store, config, lambda: self._backend, clock=clock, blocked=self.lock_held)
         self._told_at = 0.0                       # when the lines owed were last sent (``_auto_tell``; ``sweep``)
         self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())
         self._pick_seen: dict[str, Optional[float]] = {}
@@ -1867,7 +1874,13 @@ class BossGroups:
             row = self._store.boss_group(chat)
             if name is None or row is None or row["state"] != LINKED or not self.group_read(chat):
                 continue
-            if not name and chat not in kept["told"]:
+            auto = self._auto_named(chat, row, name) if self.auto_name.on else None
+            if auto == "wait":
+                continue                       # (新群自动起名: typed, its read-back waits; no line meanwhile)
+            if auto == AUTO_NAMED:
+                kind, mark = AUTONAMED_NOTICE, "named"
+                kept["told"].setdefault(chat, now)
+            elif not name and chat not in kept["told"]:
                 kind, mark = NONAME_NOTICE, "told"
             elif name and chat in kept["told"] and chat not in kept["named"]:
                 kind, mark = NAMED_NOTICE, "named"
@@ -1884,13 +1897,40 @@ class BossGroups:
             queued += 1
             logger.info("PRM: group %s…: %s; the admin's chat is told once", chat[:8],
                         "WeChat gives it no name, its drafts cannot be sent" if kind == NONAME_NOTICE
-                        else "WeChat gives it a name now")
+                        else "the bot named it" if kind == AUTONAMED_NOTICE else "WeChat gives it a name now")
         if queued:
             there = {r["chat"] for r in self._store.boss_groups()}
             self._store.set_meta_value(NONAME_STATE, json.dumps(
                 {key: {c: at for c, at in found.items() if c in there} for key, found in kept.items()},
                 ensure_ascii=False, sort_keys=True))
         return queued
+
+    def lock_held(self) -> bool:
+        """Does THIS thread hold BossGroups' lock (a scan, a pick, a link: the premise hook runs under it)?  The window
+        chores (窗口里点开没下载的图, 新群自动起名) never drive the WeChat window, nor wait for its lock, while it does: a
+        send holding the window lock must never wait on this one.  True when it cannot be told (the safe side)."""
+        owned = getattr(self._lock, "_is_owned", None)
+        try:
+            return bool(owned()) if callable(owned) else False
+        except Exception:
+            return True
+
+    def _auto_named(self, chat: str, row: dict, name: str) -> Optional[str]:
+        """新群自动起名 (PRM_GROUP_AUTO_NAME on) for a group ``_noname_notices`` looks at: AUTO_NAMED once the name the bot
+        typed is WeChat's (``GroupAutoName.read_back``), "wait" while it may still come, or when the bot typed it just
+        now (``try_name``: once a day, a group with no name, after her name on the deal); None otherwise (the lines as
+        before: the read-back failed, the try did not work or was not made)."""
+        verdict = self.auto_name.read_back(chat, name)
+        if verdict == AUTO_NAMED:
+            return AUTO_NAMED
+        if verdict is None and self.auto_name.typed(chat):
+            return "wait"
+        if name or verdict is not None:
+            return None
+        party = self._store.party(int(row["party_id"])) if row.get("party_id") else None
+        if party is None:
+            return None
+        return "wait" if self.auto_name.try_name(chat, str(party.get("name") or "")) == AUTO_TYPED else None
 
     def _tell_owed(self, now: float) -> int:
         """The lines owed that no scan sent (another feature's, ``owe``; a scan that does not run, its switch off): at most
