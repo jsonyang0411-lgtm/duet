@@ -112,6 +112,7 @@ import unicodedata
 import uuid
 from typing import Callable, Optional
 
+from ..edge import text as edge_text
 from . import card_use
 from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
 from .task_words import WORDS_OP, TaskWords
@@ -285,6 +286,10 @@ _HATS = rf"({_HAT}(?:[ 、,;/]+{_HAT})*)"
 HAT_VERBS = ("code", "add", "remove")  # the answers whose last part is codes (``_hat_args``: one argument a code)
 CODES_MAX = 20                        # codes one answer may give (more: said, nothing changed)
 ANSWERED_MAX = 30                     # codes the admin added / removed a task keeps (the newest)
+# 「任务 T 货盘 01 04」 (2026-12-03): the 货盘 numbers her screenshot of our 货盘 circled, as the admin reads them (「1号、4号」
+# too): each a style of the kb's 货盘 table (the worker's Catalog.huopan), its colours by the rules; at most HUOPAN_MAX
+_HUOPAN_NOS = r"((?:[0-9]{1,2}\s*号?)(?:\s*[\s、,，和]\s*[0-9]{1,2}\s*号?)*)"
+HUOPAN_MAX = 24
 _ANSWERS = (
     ("pick", re.compile(rf"^任务\s*{_NUM}\s+(\d{{1,2}})$")),
     ("given", re.compile(rf"^任务\s*{_NUM}\s+(小红书|抖音|UID|uid)\s*([A-Za-z0-9_.\-]{{4,40}})$")),
@@ -295,6 +300,7 @@ _ANSWERS = (
     ("code", re.compile(rf"^任务\s*{_NUM}\s+([1-9]\d?)\s+{_HATS}$", re.I)),
     ("mark", re.compile(rf"^任务\s*{_NUM}\s+{_PAIRS}$")),                    # (2026-12-01: 「任务 T 3 a」, 「任务 T 1 b 3 a」)
     ("courier", re.compile(rf"^任务\s*{_NUM}\s+{_COURIER}$", re.I)),          # (2026-12-01: 「任务 T 顺丰」)
+    ("huopan", re.compile(rf"^任务\s*{_NUM}\s+货盘\s*{_HUOPAN_NOS}$")),       # (2026-12-03: 「任务 T 货盘 01 04」)
 )
 _QUOTED_HEAD = re.compile(rf"^\s*(?:{re.escape(TRIAL)})?任务\s*{_NUM}\s")
 _BARE = (
@@ -308,6 +314,7 @@ _BARE = (
     ("mark", re.compile(rf"^{_PAIRS}$")),
     ("mark", re.compile(r"^([A-Za-z])$")),                                   # (the one picture the question asks about)
     ("courier", re.compile(rf"^{_COURIER}$", re.I)),
+    ("huopan", re.compile(rf"^货盘\s*{_HUOPAN_NOS}$")),
 )
 QUOTED_HELP = ("引用「任务 {task}」这条通知时只回后半截：比如「1」「小红书 号码」「3 a」「1 编码」「加 编码」「去掉 2」「去掉 编码」"
                "「顺丰」「不办」「好了」")
@@ -329,6 +336,7 @@ TRIAL_READY = "试运行：不建单、不进待审批，回「执行」也不�
 # A ready notice lists every hat of the order or lets nothing run from WeChat (2026-12-01): up to COMPACT_HATS hats, on
 # lines of about COMPACT_WIDE_CHARS (more hats: 「……还有 N 顶」, the notice's 「执行」 is the console's)
 COMPACT_HATS = 24
+PICTURES_SAID_CHARS = 240             # the line about pictures that are no hat (``_pictures_point``, 2026-12-03)
 COMPACT_WIDE_CHARS = 120
 # 重新准备 while the task's draft waits (2026-12-01, review of f93a683: 「任务 T 去掉 编码」, then 「执行」 quoting the old notice
 # made the old order, and the new preparation was dropped without a word): ``fields[AGAIN_KEY]`` = {"packet", "at",
@@ -388,6 +396,7 @@ HOW_WORDS["截图上的价格"] = "按截图上的价格和颜色猜的"        
 COLOUR_WORDS["chip"] = "截图上选的颜色"
 HOW_WORDS[PICK_HOW] = PICK_HOW                                  # (a candidate the admin picked, 2026-12-01 r2)
 AGAIN_WHY["courier"] = "你刚改了快递"
+AGAIN_WHY["ours"] = "我们刚回了她的图"                           # (a quote of ours on her picture, 2026-12-03)
 
 
 def mode_of(config) -> str:
@@ -462,8 +471,8 @@ def kept_lines(lines: list, chars: Optional[int] = None, most: Optional[int] = N
         for x in list(kept):
             if total <= chars and len(kept) <= most:
                 return kept, cut
-            if which == "us" and x.get("who") != "us":
-                continue
+            if which == "us" and (x.get("who") != "us" or x.get("quoted")):
+                continue                               # (a picture of ours she quoted stays: 2026-12-03)
             if which == "chatter" and (x.get("who") == "us" or has_pictures(x) or int(x.get("n") or 0) <= used
                                        or id(x) in newest):
                 continue
@@ -477,7 +486,11 @@ def kept_lines(lines: list, chars: Optional[int] = None, most: Optional[int] = N
 
 def picture_count(x: dict) -> int:
     """How many pictures of hers a line holds: its picture files (PICTURE_SUFFIXES) and the ones that did not reach this
-    PC (``lost``: told as data by whoever knew the message brought no file, never read off the words)."""
+    PC (``lost``: told as data by whoever knew the message brought no file, never read off the words).  A line of ours
+    (2026-12-03: the pictures we send are kept with it) only once a line of hers quoted it (``quoted``): then its pictures
+    are the task's too (she may take one: 「这款也可以」); never before."""
+    if x.get("who") == "us" and not x.get("quoted"):
+        return 0
     files = [f for f in x.get("files") or [] if isinstance(f, list) and len(f) == 3
              and str(f[0]).lower().endswith(PICTURE_SUFFIXES)]
     return len(files) + max(0, int(x.get("lost") or 0))
@@ -539,6 +552,8 @@ def _hat_args(verb: str, groups: tuple) -> tuple:
     if verb == "courier":
         name = str(groups[-1] or "")
         return (COURIER_CODES.get(name) or COURIER_CODES.get(name.upper(), ""),)
+    if verb == "huopan":                       # (the 货盘 numbers, two digits each, each once: 2026-12-03)
+        return tuple(dict.fromkeys(f"{int(x):02d}" for x in re.findall(r"[0-9]{1,2}", str(groups[-1] or ""))))
     if verb not in HAT_VERBS:
         return tuple(groups)
     codes = tuple(dict.fromkeys(c.upper() for c in re.findall(_HAT, str(groups[-1] or ""), re.I)))
@@ -653,14 +668,18 @@ class Tasks:
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False, boss: bool = False,
               files: tuple = (), msg: Optional[dict] = None, ours: bool = False, lost: int = 0,
-              planned: bool = False) -> None:
+              planned: bool = False, huopan: bool = False) -> None:
         """A line in a chat of hers the bot reads (drafted or not): kept masked for the next judgement (``ours``: a
         line of ours, context only, never judged) and joined to a live task of her deal (which prepares again; one
         executing gets one admin line, 4.3).  ``lost``: how many pictures of the message did not reach this PC (the
         caller knows: a picture message the relay brought no file for, a record's pictures not here; 2026-12-01, the words
         were read for it and a relay problem's words were not: such a picture had no number and no count).  ``planned``
         (大脑, PRM_PLAN=on): the plan answers this line: no 认事 for it until the plan settles it (``plan_done``; a live
-        task hears it exactly as ever).  Never raises."""
+        task hears it exactly as ever).  2026-12-03: a line of ours keeps its pictures (``files``: one we sent by hand,
+        the bot's own; ``huopan``: the bot's 货盘 picture), counted only once quoted; a line that quotes a picture
+        (``msg``: WeChat's 引用) is tied to the line it quotes (``_quoted_line``): hers quoting ours makes our picture the
+        task's (``quoted``), ours quoting hers says what we answered of it, and a live task prepares again.  Never
+        raises."""
         if not self.on:
             return
         try:
@@ -687,10 +706,23 @@ class Tasks:
                     item["msg"] = kept_msg
                 if planned and not ours:
                     item[PLAN_MARK] = True             # (大脑: 认事 waits for the plan, ``plan_done``)
+                if huopan and ours:
+                    item["huopan"] = True              # (the bot's 货盘 picture, 2026-12-03)
+                sid = str((msg or {}).get("server_id") or "").strip() if isinstance(msg, dict) else ""
+                if sid:
+                    item["sid"] = sid
                 entry = self._entry(deal["id"])
                 lines = [x for x in entry.get("lines") or [] if now - float(x.get("heard") or 0) < LINES_SEC]
-                entry["lines"] = kept_lines(lines + [item], LINES_CHARS, LINES_KEPT)[0]
                 live = self._live(deal["id"], "sample_order")
+                target = self._quoted_line(lines, item, msg, ours, str(party.get("wxid") or ""))
+                if target is not None:                 # (a 引用 of a picture: 2026-12-03)
+                    item["quote"] = int(target["n"])
+                    if target["who"] == "us":
+                        target["quoted"] = True
+                        for x in (live or {}).get("lines") or []:
+                            if int(x.get("n") or 0) == int(target["n"]):
+                                x["quoted"] = True
+                entry["lines"] = kept_lines(lines + [item], LINES_CHARS, LINES_KEPT)[0]
                 if live is not None:
                     # (her answer to the one question asked of her prepares at once; any other line only when the next
                     # judgement says it is about the same thing: a 「谢谢」 never prepares a ready order again.  A line of
@@ -706,9 +738,60 @@ class Tasks:
                     self._join(live, [item], now, prepare=live["state"] == "waiting_creator" or account)
                     if account:
                         logger.info("PRM: 「做事」: task %d: a line with an account of hers; prepared again", live["id"])
+                    elif target is not None and live["state"] != "waiting_creator":
+                        self._quote_prepares(live["id"], now, "ours" if ours else "her")
                 self._save()
         except Exception:
             logger.exception("PRM: 「做事」: a line could not be kept")
+
+    def _quoted_line(self, lines: list, item: dict, msg: Optional[dict], ours: bool, her: str = "") -> Optional[dict]:
+        """The line (of ``lines``, older than ``item``, in its chat) whose picture ``item`` quotes (WeChat's 引用 of a
+        picture, ``msg``; 2026-12-03): hers (her side's) quoting a picture of ours, or ours quoting one of hers (a quote
+        of one's own side's picture says nothing).  By WeChat's server id of the quoted line when a kept line has it, else
+        the newest line of that side with a picture; None for any other line."""
+        if not isinstance(msg, dict):
+            return None
+        try:
+            kind, _ = edge_text.quote_parts(msg)
+        except Exception:
+            return None
+        if kind != "image":
+            return None
+        sender = edge_text.quote_sender(msg)
+        own = str(self._service._own_wxid() or "") if hasattr(self._service, "_own_wxid") else ""
+        if sender and own and (sender == own or own.startswith(sender) or sender.startswith(own)):
+            side = "us"
+        elif sender and (own or sender == her):
+            side = "theirs"
+        else:                                          # (not known who: the other side of whoever quotes)
+            side = "theirs" if ours else "us"
+        if (side == "us") == ours:
+            return None
+
+        def pictured(x: dict) -> bool:
+            files = [f for f in x.get("files") or [] if isinstance(f, list) and len(f) == 3
+                     and str(f[0]).lower().endswith(PICTURE_SUFFIXES)]
+            if side == "us":
+                return x.get("who") == "us" and bool(files)
+            return x.get("who") in ("her", "her_side") and bool(files or int(x.get("lost") or 0))
+
+        found = [x for x in lines if x.get("chat") == item["chat"] and int(x.get("n") or 0) < item["n"] and pictured(x)]
+        wanted = str(msg.get("quoted_server_id") or "").strip()
+        exact = next((x for x in reversed(found) if wanted and x.get("sid") == wanted), None)
+        return exact if exact is not None else (found[-1] if found else None)
+
+    def _quote_prepares(self, task_id: int, now: float, why: str) -> None:
+        """A quote that settles a picture of the live task (hers taking ours, ours refusing hers; 2026-12-03): it prepares
+        again, as a line of hers does (``_join``).  Under ``_lock``."""
+        store = self._service.store
+        task = store.task(task_id)
+        if task is None or task["state"] == "executing" or task["state"] not in LIVE:
+            return
+        base = task.get("fields") or {}
+        marked = self._again_fields(task, base, why, now)
+        self._cancel_prep(self._load(), task_id, now)
+        store.update_task(task_id, now, state="open", fields={**marked, "gen": int(marked.get("gen") or 0) + 1})
+        self._set_due(self._load(), task_id, now + SETTLE_SEC)
 
     def _join(self, task: dict, items: list, now: float, prepare: bool = True) -> None:
         """Lines joined to a live task: kept on it (up to the newest), and (``prepare``) it prepares again from D1 (a
@@ -757,7 +840,8 @@ class Tasks:
 
     @staticmethod
     def _task_line(x: dict) -> dict:
-        return {k: x[k] for k in ("n", "at", "who", "text", "chat", "files", "lost", "msg", "pics") if k in x}
+        return {k: x[k] for k in ("n", "at", "who", "text", "chat", "files", "lost", "msg", "pics", "sid", "quote",
+                                  "quoted", "huopan") if k in x}
 
     def _live(self, deal_id, kind: str) -> Optional[dict]:
         rows = self._service.store.tasks(LIVE, deal_id=int(deal_id), kind=kind, limit=1)
@@ -1142,7 +1226,10 @@ class Tasks:
         files, brought, left, pictures = [], [], 0, []
         for i, x in enumerate(lines):
             n, k, pics = 0, 0, list(x.get("pics") or [])
-            for f in x.get("files") or []:
+            # (2026-12-03: a line of ours brings its pictures only once she quoted it, marked ``ours``; the bot's 货盘
+            # picture ``huopan`` too)
+            flags = {"ours": True, **({"huopan": True} if x.get("huopan") else {})} if x.get("who") == "us" else {}
+            for f in (x.get("files") or []) if x.get("who") != "us" or x.get("quoted") else ():
                 if not (isinstance(f, list) and len(f) == 3):
                     continue
                 picture = str(f[0]).lower().endswith(PICTURE_SUFFIXES)
@@ -1150,20 +1237,23 @@ class Tasks:
                     files.append(f)
                     n += 1
                     if picture and k < len(pics):
-                        pictures.append({"no": pics[k], "line": i, "file": len(files) - 1})
+                        pictures.append({"no": pics[k], "line": i, "file": len(files) - 1, **flags})
                 elif picture:
                     left += 1
                     if k < len(pics):
-                        pictures.append({"no": pics[k], "line": i, "left": True})
+                        pictures.append({"no": pics[k], "line": i, "left": True, **flags})
                 k += picture
-            pictures += [{"no": p, "line": i, "lost": True} for p in pics[k:]]
+            pictures += [{"no": p, "line": i, "lost": True, **flags} for p in pics[k:]]
             brought.append(n)
+        # (a line that quotes a picture: the numbers of the pictures of the line it quotes, 2026-12-03)
+        pics_of = {int(x.get("n") or 0): list(x.get("pics") or []) for x in numbered}
         context = svc._draft_context_meta(task["deal_id"])
         answered = fields.get("answered") or {}
         looked = fields.get("looked")
         meta = {"op": PREPARE_OP,
                 "task": {"id": task["id"], "party": task["party_id"], "deal": task["deal_id"], "kind": task["kind"]},
-                "lines": [{"at": x["at"], "who": x["who"], "text": x["text"], **({"files": n} if n else {})}
+                "lines": [{"at": x["at"], "who": x["who"], "text": x["text"], **({"files": n} if n else {}),
+                           **({"quotes": pics_of[int(x["quote"])]} if pics_of.get(int(x.get("quote") or 0)) else {})}
                           for x, n in zip(lines, brought)],
                 **({"left_out": left} if left else {}), **({"pictures": pictures} if pictures else {}),
                 **({"cut": cut} if cut else {}),
@@ -1684,6 +1774,11 @@ class Tasks:
                       # (how many colours the shop sells of each style: a notice says 「寄了 4/13 色」)
                       sold={str(k)[:20]: v for k, v in list(sold.items())[:20]
                             if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 200})
+        # (2026-12-03: the pictures that are no hat of the order and why, and ours she took: ``_pictures_point``)
+        fields["pictures_said"] = [
+            {"no": int(p["no"]), "text": " ".join(str(p.get("text") or "").split())[:80], "kept": p.get("kept") is True}
+            for p in answer.get("picture_notes") or [] if isinstance(p, dict) and isinstance(p.get("no"), int)
+            and not isinstance(p.get("no"), bool) and str(p.get("text") or "").strip()][:20]
         if isinstance(couriers, list):                 # (an older worker says nothing of them: not known, as before)
             fields["couriers"] = [str(c).upper() for c in couriers if isinstance(c, str) and c.strip()][:10]
         if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
@@ -1825,6 +1920,8 @@ class Tasks:
             why.append(HOW_WORDS.get(how, how[:12]))
         if COLOUR_WORDS.get(str(first.get("colour") or "")):
             why.append(COLOUR_WORDS[str(first["colour"])])
+        if first.get("ours"):
+            why.append("我们发的图，她说要")
         if first.get("missing"):
             why.append("店里没在卖，不寄")
         elif first.get("held"):
@@ -1943,9 +2040,19 @@ class Tasks:
         and what the notice checks the order against (2026-12-01, ``meta.task``): ``hats`` the codes its hat lines name,
         ``hat_lines`` how many of the lines are the hats', ``left`` the hats not listed."""
         hats, codes, left = self._hats_compact(task, qty)
-        lines = [*hats, *(x for x in (self._colour_point(task), self._pick_point(task), self._courier_point(task, action),
-                                      self._account_line(task), self._extra_point(task, now)) if x)]
+        lines = [*hats, *(x for x in (self._pictures_point(task), self._colour_point(task), self._pick_point(task),
+                                      self._courier_point(task, action), self._account_line(task),
+                                      self._extra_point(task, now)) if x)]
         return lines, {"hats": codes, "hat_lines": len(hats), "left": left}
+
+    def _pictures_point(self, task: dict, limit: int = PICTURES_SAID_CHARS) -> str:
+        """The pictures of the task that are no hat of the order, and why (2026-12-03: our 货盘 screenshot, her account
+        screenshot, a 独享款, one we refused, one of ours she did not take), and ours she took: 「图：第 3 张是独享款的截图：
+        …；第 5 张是她的账号截图（…），不是帽子…」, her words in it as a notice quotes them (``_quote``); "" for none."""
+        said = [p for p in (task.get("fields") or {}).get("pictures_said") or [] if isinstance(p, dict)]
+        if not said:
+            return ""
+        return self._quote("图：" + "；".join(f"第 {p.get('no')} 张{p.get('text')}" for p in said), task, limit=limit)
 
     def _pick_point(self, task: dict) -> str:
         """A style the admin picked by its letter that she had said she does not want (the worker's ``excluded``): his
@@ -2456,11 +2563,20 @@ class Tasks:
             unresolved = fields.get("unresolved") or []
             points = self._hat_lines(task)             # (the hats it is sure of: code, colour, how; 2026-11-27)
             marked = []                                # (pictures whose candidates have letters: (no, first letter))
+            huopan = []                                # (our 货盘 screenshots: the numbers they show, 2026-12-03)
             for u in unresolved:
                 top = [t for t in u.get("top") or [] if isinstance(t, dict)][:3]
                 why = " ".join(str(u.get("why") or "").split())[:60]
                 letters = [str(t.get("mark") or "") for t in top]
-                if top and all(letters):               # (2026-12-01, r2: 「a 像 …，b 也像 …」, answered 「任务 T 3 a」)
+                shown = [h for h in u.get("huopan") or []
+                         if isinstance(h, dict) and re.fullmatch(r"\d{2}", str(h.get("no")))]
+                if shown or u.get("huopan") == []:
+                    huopan.append(shown)
+                    seen = "、".join(f"{h['no']}" + (f"「{' '.join(str(h.get('name') or '').split())[:10]}」"
+                                                      if h.get("name") else "") for h in shown[:12])
+                    points.append(f"她的第 {u.get('no')} 张图是我们发的货盘截图"
+                                  + (f"（截图里有 {seen}）" if seen else "") + "，她圈的是哪几款我认不准")
+                elif top and all(letters):               # (2026-12-01, r2: 「a 像 …，b 也像 …」, answered 「任务 T 3 a」)
                     marked.append((u.get("no"), letters[0]))
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，" + (f"{why}，" if why else "")
                                   + "，".join(f"{m} {'像' if k == 0 else '也像'} {t.get('style')}「{t.get('name')}」"
@@ -2471,6 +2587,7 @@ class Tasks:
                 else:                                  # (2026-11-28: one the index did not match, or left out: why)
                     points.append(f"第 {u.get('no')} 顶：她的第 {u.get('no')} 张图，" + (why or "图库里没有像的"))
             points.append(self._colour_point(task))
+            points.append(self._pictures_point(task))
             j = next((u.get("no") for u in unresolved), 1)
             lost = any(u.get("lost") for u in unresolved)    # (2026-12-01: a picture not on this PC, by its number)
             picks = []
@@ -2481,6 +2598,10 @@ class Tasks:
                 said = " ".join(f"{k} {m}" for k, m in marked[:2])
                 picks = [f"回「任务 {n} {said}」：第 {marked[0][0]} 张图是 {marked[0][1]}、第 {marked[1][0]} 张图是 "
                          f"{marked[1][1]}（引用这条回「{said}」也行）"]
+            if huopan:                                 # (「任务 T 货盘 01 04」: the styles of those numbers)
+                example = " ".join(h["no"] for h in huopan[0][:2]) or "01 04"
+                picks.insert(0, f"回「任务 {n} 货盘 {example}」：寄货盘上她圈的这几款（照你看到的写序号；颜色照她说的，"
+                                "没说就问她）")
             return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
                           "别的都准备好了", points,
                           [*picks,
@@ -2499,7 +2620,7 @@ class Tasks:
         if gap == "items":
             return _lines(f"{trial}任务 {n} {name}要寄样，我不知道寄哪几款", [
                 self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
-                *self._note_points(task, 2)],
+                self._pictures_point(task), *self._note_points(task, 0 if self._pictures_point(task) else 2)],
                 [f"回「任务 {n} 加 编码」：寄这几个编码（几个颜色写几个编码，空格隔开）", stop])
         if gap == "boss_word":
             why = str(fields.get("offline") or "")
@@ -2858,14 +2979,20 @@ class Tasks:
                 reply, again = said
             elif verb in HAT_VERBS:
                 reply = self._hats_answered(task, answered, verb, args, now)
+            elif verb == "huopan":
+                nos = [x for x in args if x != "00"]
+                if not nos or len(nos) > HUOPAN_MAX:
+                    return f"任务 {task_id}：货盘的序号写两位数，空格隔开，比如「任务 {task_id} 货盘 01 04」"
+                answered["huopan"] = nos               # (the last answer wins: the whole list again)
+                reply = f"好的，任务 {task_id} 寄货盘上的 {'、'.join(nos)}（颜色照她说的，没说就问她）"
             fields["answered"] = answered
             if not again:                              # (kept for the next preparation; nothing to prepare now)
                 store.update_task(task_id, now, fields=fields)
                 return reply
             # (its order waiting: not run until this preparation's result is in, 2026-12-01)
-            fields = self._again_fields(task, fields, "hats" if verb in (*HAT_VERBS, "drop", "mark") else "pictures"
-                                        if verb == "word" else "courier" if verb == "courier" else "account", now,
-                                        admin=True)
+            fields = self._again_fields(task, fields, "hats" if verb in (*HAT_VERBS, "drop", "mark", "huopan")
+                                        else "pictures" if verb == "word" else "courier" if verb == "courier"
+                                        else "account", now, admin=True)
             # (``gen``: a preparation of the answers before this one is outdated, its result never a draft, 12-01)
             fields["gen"] = int(fields.get("gen") or 0) + 1
             fields.pop("told", None)                   # (the admin answered: what the next preparation finds is told,

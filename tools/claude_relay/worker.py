@@ -5696,12 +5696,22 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cfg = platforms.config(settings)
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
+    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace))
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
+    table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
+    places = task_stage.picture_places(rels, meta.get("lines"), table)
+    # (2026-12-03: a picture whose words say it is our 货盘 or her account screenshot is no hat: never sent to the hat
+    # index (nor kept in her photo memory as one of her hats); ``prepare`` says what it is by its words)
+    not_hats = [r for r, p in places.items()
+                if task_stage.huopan_shot(p.get("words"), cat) or task_stage.account_shot(p.get("words"))]
     context = None
     if draft_context is not None and isinstance(meta.get("draft_context"), dict):
         try:
             context = draft_context.build(platforms, cfg, opts, workspace=workspace, job=job,
                                           meta={"party_id": party_id, "draft_context": meta["draft_context"]},
-                                          got=got, home=HOME_DIR, beat=beat, scrub=scrub_case, catalog=catalog)
+                                          got=[g for g in got if g not in not_hats], home=HOME_DIR, beat=beat,
+                                          scrub=scrub_case, catalog=catalog)
         except Exception:
             log.exception("#%s task prepare: her pictures were not matched", job_id)
     photos = [e for e in ((context.photos if context is not None else {}) or {}).get("photos") or [] if e.get("now")]
@@ -5709,10 +5719,7 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     # one not fetched or not matched, and the ones the bot could not fit in the job, asked about by their numbers:
     # task_stage.place_photos.  2026-12-01: the numbers are the bot's, ``meta.pictures``, kept for the task's life; the
     # pictures not on that PC are entries of their own: task_stage.absent_pictures)
-    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
-    rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
-    table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
-    photos = task_stage.place_photos(photos, task_stage.picture_places(rels, meta.get("lines"), table),
+    photos = task_stage.place_photos(photos, places,
                                      [r for r in rels if r.rsplit("/", 1)[-1] in failed], meta.get("left_out"),
                                      len(files), task_stage.absent_pictures(table, task_id, len(files))
                                      if table is not None else None)
@@ -5750,7 +5757,6 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     sure = (lambda e: not e.get("error") and draft_context.verdict(e.get("hats") or [], opts) == draft_context.SURE) \
         if draft_context is not None else (lambda e: False)
     sure_codes = (lambda e: draft_context.sure_codes(e, opts)) if draft_context is not None else (lambda e: [])
-    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace))
     out = task_stage.prepare({**meta, "lost": int(meta.get("lost") or 0) + len(failed)}, asker=asker, find=find,
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),

@@ -5652,6 +5652,18 @@ class PrmService:
         mine, lost = self._task_files(kind, files)
         self.tasks.heard(party, line, at, chat_id=chat_id, side=side, boss=boss, files=mine, msg=msg, lost=lost)
 
+    def _own_picture_heard(self, party: dict, msg: dict, said: str, at: float, chat_id: str) -> None:
+        """PRM_TASKS (2026-12-03): a picture an operator sent by hand, its file fetched (never by opening the window: a
+        plain look-up) and kept with our line for the task stage; one not found is our line all the same."""
+        files: tuple = ()
+        try:
+            collected, problems = self._relay.collect([Held("image", msg, self._clock())])
+            files = tuple(collected) if not problems else ()
+        except Exception:
+            logger.exception("PRM: 「做事」: a picture of ours in party %d's chat could not be fetched", party["id"])
+        mine, _ = self._task_files("image", files)
+        self.tasks.heard(party, said, at, chat_id=chat_id, ours=True, files=mine, msg=msg)
+
     def _held_of(self, kind: str, msg: dict, now: float) -> Held:
         """The relay's ``Held`` of a message's picture or file for a job of PRM's.  PRM_OPEN_PICTURES on and a picture: a
         copy of the message that carries ``_open_picture`` (src/relay/attachments.py ``resolve``: a picture whose file is
@@ -6438,11 +6450,16 @@ class PrmService:
         if staff:                                          # (对接人的私聊: no takeover of any deal, ``own_line``)
             self.staff_chat.own_line(msg, party)
             return
+        owed: list = []
         with self._handle_lock:
-            self._own_line(msg, party, chat_id, now, sent_at, late)
+            self._own_line(msg, party, chat_id, now, sent_at, late, owed=owed)
+        for heard in owed:                             # (PRM_TASKS: a picture of ours by hand, fetched outside the lock)
+            heard()
 
-    def _own_line(self, msg: dict, party: dict, chat_id: str, now: float, sent_at: float, late: bool) -> None:
-        """``on_own_message`` for a creator's chat (under ``_handle_lock``)."""
+    def _own_line(self, msg: dict, party: dict, chat_id: str, now: float, sent_at: float, late: bool,
+                  owed: Optional[list] = None) -> None:
+        """``on_own_message`` for a creator's chat (under ``_handle_lock``).  ``owed``: what is done after the lock
+        (PRM_TASKS, 2026-12-03: a picture an operator sent by hand is fetched for the task stage there)."""
         matched, packet_id = self._match_own(chat_id, msg, now)
         if msg.get("edge_seen") and not matched:
             return                                         # 我们发的读回来了，只是这次运行没记着它
@@ -6461,7 +6478,13 @@ class PrmService:
         if self.owed_tell.on:                          # (PRM_OWED_TELL: a promise by hand, or the answer to one)
             self.owed_tell.own_line(party, deal, chat_id, said, self._local(sent_at) if sent_at else now, late, now)
         if self.tasks.on:                              # (PRM_TASKS: our words are a task's context; never a close, 4.2)
-            self.tasks.heard(party, said, self._local(sent_at) if sent_at else now, chat_id=chat_id, ours=True)
+            written = self._local(sent_at) if sent_at else now
+            if attachment_kind(msg) == "image" and owed is not None:
+                # (2026-12-03: our picture by hand is kept with its line (she may take it, 「这款也可以」 quoting it);
+                # its file fetched after the lock, as hers is)
+                owed.append(lambda: self._own_picture_heard(party, msg, said, written, chat_id))
+            else:
+                self.tasks.heard(party, said, written, chat_id=chat_id, ours=True, msg=msg)
         text = self._mask(party["id"], f"[{_clock_text(sent_at or now)}] {said}", now)
         if self._group_keep_copilot and chat_id != party["wxid"]:
             self._kept_line(party, deal, chat_id, text, sent_at or now, now)    # (PRM_GROUP_KEEP_COPILOT: no takeover)
@@ -12709,7 +12732,14 @@ class PrmService:
         if self.tasks.on and not is_boss_dm(packet):   # (PRM_TASKS: what we sent is a task's context)
             sent_party = self._store.party(packet["party_id"])
             if sent_party is not None:
-                self.tasks.heard(sent_party, final, now, chat_id=packet["chat_id"], ours=True)
+                # (2026-12-03: its pictures too, kept with the line: she may take one quoting it; the 货盘 picture said)
+                shown = [a for a in files if isinstance(a, dict) and str(a.get("path") or "").lower().endswith(
+                    task_stage.PICTURE_SUFFIXES) and Path(str(a.get("path") or "")).is_file()]
+                pictures = tuple((str(a.get("name") or Path(str(a["path"])).name), str(a["path"]),
+                                  int(a.get("size") or 0)) for a in shown)
+                self.tasks.heard(sent_party, final or ("[图片]" if pictures else ""), now, chat_id=packet["chat_id"],
+                                 ours=True, files=pictures,
+                                 huopan=any("货盘" in str(a.get("name") or "") for a in shown))
         if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
             for part in parts:
                 self.boss_dm.sent_here(packet["chat_id"], part, now)
