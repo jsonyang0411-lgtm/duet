@@ -11,7 +11,8 @@ from WeChat's database (BossGroups ``group_named``): only that name there counts
 - The name (``title_for``): PRM_GROUP_NAME_TEMPLATE (default 「{品牌}&{称呼}」), {品牌} PRM_FRIEND_ADD_BRAND, {称呼} the
   deal's party's name cleaned (``clean_call``: no phone numbers, no masked number, no ids, no 「抖音-」 prefix), at most
   NAME_MAX characters in all (her name cut); no name left: nothing is tried.
-- One try a group a day (prm_meta STATE, a restart between too; this PC's day).  WeChat refusing (only the owner may
+- One try a group a day, TRIES_MAX in all (prm_meta STATE, a restart between too; this PC's day).  No brand set while the
+  template has {品牌}: not named (the group would carry her private chat's name).  WeChat refusing (only the owner may
   rename: a toast, or no change in the database after READ_BACK_SEC), the window not recognised, anything else: the
   admin's line about a group with no name, as before, unchanged.
 - Never a group that has a name (the backend refuses it too: ``has_name``), never on the Mac's edge side.
@@ -35,6 +36,7 @@ STATE = "groups_auto_name"         # prm_meta: {chat: {"day", "at", "state", "na
 DEFAULT_TEMPLATE = "{品牌}&{称呼}"
 NAME_MAX = 16                      # the group's name filled in, at most
 CALL_MIN = 1                       # her name keeps at least this many characters
+TRIES_MAX = 2                      # tries a group at most (one a day): WeChat refusing, it is left to a person
 READ_BACK_SEC = 180                # a name typed is in WeChat's database within this long, or it did not take
 TYPED, NAMED, FAILED = "typed", "named", "failed"
 KEPT_DAYS = 30                     # a group's state is forgotten after this long
@@ -71,15 +73,15 @@ def title_for(template: str, brand: str, call: str) -> str:
     template = str(template or "").strip() or DEFAULT_TEMPLATE
     call = clean_call(call)
     brand = " ".join(str(brand or "").split())
-    if not call or template.count("{称呼}") != 1:
-        return ""
+    if not call or template.count("{称呼}") != 1 or ("{品牌}" in template and not brand):
+        return ""                                  # (no brand: the group would be named as her private chat is)
     filled = template.replace("{品牌}", brand)
     room = NAME_MAX - len(filled.replace("{称呼}", ""))
     if room < CALL_MIN:
         return ""
     out = filled.replace("{称呼}", call[:room].rstrip(_EDGE_MARKS) or call[:room])
     out = " ".join(out.split()).strip(_EDGE_MARKS)
-    return out if any(ch.isalnum() for ch in out) else ""
+    return out if any(ch.isalnum() for ch in out) and out != call else ""
 
 
 class GroupAutoName:
@@ -135,13 +137,15 @@ class GroupAutoName:
         now = self._clock()
         state = self._state()
         entry = state.get(chat) or {}
-        if entry.get("day") == self._day(now) or entry.get("state") == TYPED:
-            return ""
+        if (entry.get("day") == self._day(now) or entry.get("state") in (TYPED, NAMED)
+                or int(entry.get("tries") or 0) >= TRIES_MAX):
+            return ""                              # (TRIES_MAX days tried: left to a person, review 2026-12-03 #11)
         name = self.name_for(call)
         if not name:
             logger.info("PRM: 新群自动起名: group %s…: her name leaves nothing to name it by; not tried", chat[:8])
             return ""
-        state[chat] = {"day": self._day(now), "at": now, "state": FAILED, "name": name}
+        tries = int(entry.get("tries") or 0) + 1
+        state[chat] = {"day": self._day(now), "at": now, "state": FAILED, "name": name, "tries": tries}
         self._save(state, now)                     # (written first: a stop in the window's middle is today's try)
         try:
             out = method(chat, name) or {}
@@ -150,7 +154,8 @@ class GroupAutoName:
             out = {}
         ok = bool(out.get("ok")) and out.get("reason") == "typed"
         state = self._state()
-        state[chat] = {"day": self._day(now), "at": self._clock(), "state": TYPED if ok else FAILED, "name": name}
+        state[chat] = {"day": self._day(now), "at": self._clock(), "state": TYPED if ok else FAILED, "name": name,
+                       "tries": tries}
         self._save(state, self._clock())
         logger.info("PRM: 新群自动起名: group %s…: %s (%s)", chat[:8],
                     "the name typed in WeChat, read back next" if ok else "not named", out.get("reason") or "?")

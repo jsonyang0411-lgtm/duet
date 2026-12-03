@@ -880,9 +880,12 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual([r["key"] for r in template["requires"]], ["PRM_GROUP_AUTO_NAME"])
         for said in ("每个群每天最多试一次", "只有群主能改", "已经有群名的群从不改", "已给新群起名", "关着（默认）时和以前一样"):
             self.assertIn(said, switch["help"])
-        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}})
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_AUTO_NAME": "on",
+                                                                    "PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}})
         self.assertFalse(body["ok"])
         self.assertEqual(list(body["errors"]), ["PRM_GROUP_NAME_TEMPLATE"], body)
+        # (the switch off: a template it does not use is no reason to refuse anything, review 2026-12-03 #11)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}, {}), {})
         self.assertEqual(adv.validate_updates({"PRM_GROUP_AUTO_NAME": "on", "PRM_GROUP_NAME_TEMPLATE": "{称呼}合作群"},
                                               {}), {})
 

@@ -1235,7 +1235,10 @@ def _validate_config(kwargs: dict) -> None:
                       f"{kwargs.get('prm_group_name_wait_hours')}")
     if kwargs.get("prm_group_auto_name", "off") not in ("off", "on"):
         errors.append(f"PRM_GROUP_AUTO_NAME must be off or on, got {kwargs.get('prm_group_auto_name')}")
-    if not _group_name_template_ok(str(kwargs.get("prm_group_name_template", "") or "").strip() or "{品牌}&{称呼}"):
+    # (only while the switch is on: a typo in an unused template never stops the bot, review 2026-12-03 #11)
+    if (kwargs.get("prm_group_auto_name", "off") == "on"
+            and not _group_name_template_ok(str(kwargs.get("prm_group_name_template", "") or "").strip()
+                                            or "{品牌}&{称呼}")):
         errors.append("PRM_GROUP_NAME_TEMPLATE must hold {称呼} once, {品牌} at most once and at most 10 other characters")
     prm_edge = kwargs.get("prm_edge", "off")
     if prm_edge not in ("off", "on"):

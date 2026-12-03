@@ -13,11 +13,13 @@ this on, the bot opens them itself when it needs one and its file is not on disk
   (FIRST_WAIT_SEC, nothing touched), then opens it (the backend's ``open_chat_picture``: ``open_picture``) and the
   caller looks again.
 
-Never while this thread holds BossGroups' lock (``blocked``: BossGroups ``lock_held``; the premise hook,
-PrmService._premise_at_link, reads a boss's private chat under it): a send holds the window lock, and the window chore
-must never wait for it under another lock.  Such an opening is put off (``deferred``) and made by PRM's sender thread
-outside every lock (``run_deferred``, PrmService.tick); the record is read again by the next draft job of hers
-(``_premise_lazy``: a record with a picture missing is not marked read).
+Never while this thread holds BossGroups' lock or the premise lock, nor on the WCDB poll thread (``blocked``:
+PrmService ``_window_blocked``; reviews 2026-12-03): a send holds the window lock, and the window chore must never wait
+for it under another lock, nor stop the polling for its seconds.  A record's opening asked so is put off and made by
+PRM's sender thread outside every lock (``run_deferred``, PrmService.tick); the record is read again by the next look
+at it (``_premise_lazy``: a record with a picture missing is not marked read; 「任务 T 好了」).  A picture's is dropped
+(nobody would collect it).  The tries are kept in prm_meta (a restart does not give them back); an answer of the
+backend before the window was touched (NOT_TOUCHED: no chores, no name, not found) counts no try.
 
 Only for the chats the bot drafts for (``may``: PrmService ``_may_open``: a registered creator's private chat, a group
 it drafts in, the boss's private chat while PRM_BOSS_PREMISE is on), at most TRIES window openings a picture (a record:
@@ -29,6 +31,7 @@ count; never a name or a word.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -45,7 +48,13 @@ PER_HOUR = 12                   # openings an hour at most
 FIRST_WAIT_SEC = 3.0            # the usual wait: a picture just written may still be coming down (nothing touched)
 FIRST_WAIT_EVERY = 0.5
 KEYS_KEPT = 500                 # pictures remembered (their tries)
-DEFERRED_MAX = 8                # openings put off (BossGroups' lock held) kept for the sender thread
+DEFERRED_MAX = 8                # openings put off (blocked) kept for the sender thread
+TRIES_STATE = "open_pictures_tries"   # prm_meta: {"<kind> <chat> <message id>": [tries, when]} (a restart keeps them)
+TRIES_KEPT_SEC = 7 * 86400
+# What the backend answers before the window is touched (its cheap preconditions): such an answer is no try and no
+# opening (review 2026-12-03 #8: they are given back)
+NOT_TOUCHED = ("no_chores", "no_name", "not_found", "invalid", "stopped", "no_window", "unsupported", "no_ocr",
+               "no_windows")
 
 
 def switch_on(config) -> bool:
@@ -56,12 +65,14 @@ def switch_on(config) -> bool:
 
 class PictureOpening:
     """When and how often the window may be opened for a picture (the module's docstring).  ``backend()``: the WeChat
-    backend now (BossGroups ``backend``); ``may(chat)``: is it a chat the bot drafts for.  ``clock`` / ``sleep`` are
-    seams for tests (``monotonic`` the rate limit's clock)."""
+    backend now (BossGroups ``backend``); ``may(chat)``: is it a chat the bot drafts for; ``blocked()``: may this thread
+    not drive the window now (BossGroups' lock or the premise lock held, the WCDB poll thread: PrmService
+    ``_window_blocked``); ``store``: PRM's (its prm_meta keeps the tries across a restart).  ``clock`` (this PC's,
+    for the kept tries), ``monotonic`` (the rate limit's) and ``sleep`` are seams for tests."""
 
     def __init__(self, config, backend: Callable[[], object], may: Callable[[str], bool], *,
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                 blocked: Callable[[], bool] = lambda: False):
+                 blocked: Callable[[], bool] = lambda: False, store=None, clock: Callable[[], float] = time.time):
         self.on = switch_on(config)
         self._backend = backend
         self._may = may
@@ -69,27 +80,77 @@ class PictureOpening:
         self._deferred: dict = {}
         self._monotonic = monotonic
         self._sleep = sleep
+        self._store = store
+        self._clock = clock
         self._lock = threading.Lock()
-        self._tries: dict = {}
+        self._tries: dict = self._load_tries() if self.on else {}
         self._opened: deque = deque()
 
-    def _allowed(self, key: tuple) -> str:
-        """"" when the window may be opened for ``key`` now (and it is counted), else why not."""
+    # ── the tries, kept in prm_meta ───────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _key_text(key: tuple) -> str:
+        return " ".join(str(k) for k in key)
+
+    def _load_tries(self) -> dict:
+        if self._store is None:
+            return {}
+        try:
+            raw = json.loads(self._store.meta_value(TRIES_STATE) or "{}")
+        except Exception:
+            return {}
+        now = self._clock()
+        return {str(k): [int(v[0]), float(v[1])] for k, v in (raw.items() if isinstance(raw, dict) else ())
+                if isinstance(v, list) and len(v) == 2 and now - float(v[1] or 0) < TRIES_KEPT_SEC}
+
+    def _save_tries(self) -> None:
+        if self._store is None:
+            return
+        try:
+            self._store.set_meta_value(TRIES_STATE, json.dumps(self._tries, ensure_ascii=False, sort_keys=True))
+        except Exception:
+            logger.warning("PRM: 窗口里点开图: the tries could not be kept", exc_info=True)
+
+    def _why_not(self, key: tuple) -> str:
+        """"" when the window may be opened for ``key`` now, else why not (nothing counted)."""
         with self._lock:
             now = self._monotonic()
             while self._opened and now - self._opened[0] >= 3600:
                 self._opened.popleft()
-            if self._tries.get(key, 0) >= TRIES:
+            if (self._tries.get(self._key_text(key)) or [0])[0] >= TRIES:
                 return "tried enough"
             if self._opened and now - self._opened[-1] < GAP_SEC:
                 return "another opening a moment ago"
             if len(self._opened) >= PER_HOUR:
                 return "enough openings this hour"
-            self._tries[key] = self._tries.get(key, 0) + 1
+            return ""
+
+    def _allowed(self, key: tuple) -> str:
+        """"" when the window may be opened for ``key`` now (and it is counted, and kept), else why not."""
+        why = self._why_not(key)
+        if why:
+            return why
+        with self._lock:
+            text = self._key_text(key)
+            self._tries[text] = [(self._tries.get(text) or [0])[0] + 1, self._clock()]
             while len(self._tries) > KEYS_KEPT:
                 self._tries.pop(next(iter(self._tries)))
-            self._opened.append(now)
-            return ""
+            self._opened.append(self._monotonic())
+            self._save_tries()
+        return ""
+
+    def _give_back(self, key: tuple) -> None:
+        """The backend answered before touching the window (NOT_TOUCHED): no try, no opening."""
+        with self._lock:
+            text = self._key_text(key)
+            tries = (self._tries.get(text) or [0])[0]
+            if tries <= 1:
+                self._tries.pop(text, None)
+            else:
+                self._tries[text][0] = tries - 1
+            if self._opened:
+                self._opened.pop()
+            self._save_tries()
 
     def _gate(self, chat: str, what: str) -> Optional[Callable]:
         """The backend's method ``what`` when the window may be opened for this chat at all, else None."""
@@ -107,48 +168,68 @@ class PictureOpening:
         return method
 
     def _put_off(self, key: tuple, present: Callable[[], bool]) -> bool:
-        """``_blocked`` (this thread holds BossGroups' lock): the opening ``key`` is kept for ``run_deferred``; False."""
-        if not self._blocked():
+        """``_blocked`` (this thread may not drive the window now): a record's opening is kept for ``run_deferred`` (the
+        next look at it, the premise's or 「任务 T 好了」, finds its pictures); a picture's is dropped (review 2026-12-03
+        #8: nobody would collect it: the job goes as it is).  True when put off."""
+        try:
+            blocked = bool(self._blocked())
+        except Exception:
+            blocked = True
+        if not blocked:
             return False
-        with self._lock:
-            if key not in self._deferred and len(self._deferred) < DEFERRED_MAX:
-                self._deferred[key] = present
-        logger.info("PRM: 窗口里点开图: %s of %s… is opened later (BossGroups' lock is held here)",
-                    "a 聊天记录" if key[0] == "record" else "a picture", key[1][:8])
+        if key[0] == "record":
+            with self._lock:
+                if key not in self._deferred and len(self._deferred) < DEFERRED_MAX:
+                    self._deferred[key] = present
+            logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is opened later (the window may not be driven here)",
+                        key[1][:8])
+        else:
+            logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (the window may not be driven here)",
+                        key[1][:8])
         return True
 
     def run_deferred(self) -> int:
-        """The openings put off under BossGroups' lock, made now (PrmService.tick: PRM's sender thread, outside every
-        lock), each as ``record`` / ``picture`` would (the limits count); how many were made.  Never raises."""
+        """The records' openings put off (``_put_off``), made now (PrmService.tick: PRM's sender thread, outside every
+        lock), each as ``record`` would (the limits count; one not allowed now is kept for a later round); how many
+        were made.  Never raises."""
         with self._lock:
             owed, self._deferred = self._deferred, {}
         done = 0
-        for (kind, chat, message_id), present in owed.items():
-            if kind == "record":
-                done += int(self.record(chat, message_id, present))
-            else:
-                done += int(self.picture(chat, message_id, present))
+        for key, present in owed.items():
+            _, chat, message_id = key
+            why = self._why_not(key)
+            if why == "another opening a moment ago" or why == "enough openings this hour":
+                with self._lock:
+                    self._deferred.setdefault(key, present)
+                continue
+            done += int(self.record(chat, message_id, present))
         return done
 
     def record(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
         """The forwarded 聊天记录 ``message_id`` of ``chat`` opened in the window (once for all its pictures, TRIES at
-        most) until ``present()``: True when it says so afterwards.  Under BossGroups' lock: put off
-        (``run_deferred``), False.  Never raises."""
+        most) until ``present()``: True when it says so afterwards.  Blocked here: put off (``run_deferred``), False.
+        Never raises."""
+        key = ("record", chat, message_id)
         method = self._gate(chat, "open_record_pictures")
-        if method is None or self._put_off(("record", chat, message_id), present):
+        if method is None or self._put_off(key, present):
             return False
-        why = self._allowed(("record", chat, message_id))
+        why = self._allowed(key)
         if why:
             logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is not opened (%s)", chat[:8], why)
             return False
-        return self._run(method, chat, message_id, present, "a 聊天记录")
+        return self._run(method, key, present, "a 聊天记录")
 
     def picture(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
-        """The picture message ``message_id`` of ``chat``: the usual wait first (FIRST_WAIT_SEC, ``present()`` asked,
-        nothing touched), then opened in the window (TRIES at most) until ``present()``: True when it says so.
-        Never raises."""
+        """The picture message ``message_id`` of ``chat``: may it be opened at all (the limits asked first, review
+        2026-12-03 #8), the usual wait (FIRST_WAIT_SEC, ``present()`` asked, nothing touched), then opened in the window
+        (TRIES at most) until ``present()``: True when it says so.  Never raises."""
+        key = ("picture", chat, message_id)
         method = self._gate(chat, "open_chat_picture")
-        if method is None or self._put_off(("picture", chat, message_id), present):
+        if method is None or self._put_off(key, present):
+            return False
+        why = self._why_not(key)
+        if why:
+            logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
             return False
         looks = int(FIRST_WAIT_SEC / FIRST_WAIT_EVERY) + 1
         for look in range(looks):
@@ -159,18 +240,23 @@ class PictureOpening:
                 return False
             if look + 1 < looks:
                 self._sleep(FIRST_WAIT_EVERY)
-        why = self._allowed(("picture", chat, message_id))
+        why = self._allowed(key)
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
             return False
-        return self._run(method, chat, message_id, present, "a picture")
+        return self._run(method, key, present, "a picture")
 
-    @staticmethod
-    def _run(method: Callable, chat: str, message_id: str, present: Callable[[], bool], what: str) -> bool:
+    def _run(self, method: Callable, key: tuple, present: Callable[[], bool], what: str) -> bool:
+        _, chat, message_id = key
         try:
             out = method(chat, message_id, present) or {}
         except Exception:
             logger.exception("PRM: 窗口里点开图: %s of %s… could not be opened", what, chat[:8])
+            return False
+        if out.get("reason") in NOT_TOUCHED:
+            self._give_back(key)
+            logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
+                        out.get("reason"))
             return False
         ok = bool(out.get("ok"))
         logger.info("PRM: 窗口里点开图: %s of %s… opened in the window: %s (%s)", what, chat[:8],     # (one line a

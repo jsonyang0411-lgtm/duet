@@ -330,19 +330,90 @@ def test_the_premise_paths_opening_waits_until_bossgroups_lock_is_let_go(clock, 
     assert whole is True and words == ["订单 已签收"]
 
 
-def test_an_opening_asked_under_the_lock_is_kept_once_and_counted_when_made():
+def test_a_record_asked_under_a_lock_is_opened_later_and_a_picture_is_dropped():
+    """Review 2026-12-03 #6-#8: blocked (a lock held, the poll thread), a record's opening is kept for the sender
+    thread's round, a picture's dropped (nobody would collect it); limits not allowing it now keep it for later."""
     groups_lock = __import__("threading").RLock()
-    window = Window()
+    window = Window(brings=False)
+    mono = Mono()
     o = PictureOpening(SimpleNamespace(prm_open_pictures="on"), lambda: window, lambda chat: True,
-                       monotonic=Mono(), sleep=lambda s: None, blocked=lambda: groups_lock._is_owned())
+                       monotonic=mono, sleep=lambda s: None, blocked=lambda: groups_lock._is_owned())
     with groups_lock:
         assert o.picture("wxid_her01", "m1", lambda: False) is False
-        assert o.picture("wxid_her01", "m1", lambda: False) is False
         assert o.record("wxid_her01", "r1", lambda: False) is False
-    assert window.calls == [] and len(o._deferred) == 2
-    assert o.run_deferred() == 0                                    # (made: the file never came)
-    assert window.calls == [("picture", "wxid_her01", "m1")]       # (the record: 20 s not over yet)
-    assert o._deferred == {} and o.run_deferred() == 0
+        assert o.record("wxid_her01", "r1", lambda: False) is False
+        assert o.record("wxid_her01", "r2", lambda: False) is False
+    assert window.calls == [] and sorted(k[2] for k in o._deferred) == ["r1", "r2"]
+    assert o.run_deferred() == 0
+    assert window.calls == [("record", "wxid_her01", "r1")]        # (r2: 20 s not over: kept for a later round)
+    assert [k[2] for k in o._deferred] == ["r2"]
+    mono.now += op.GAP_SEC
+    o.run_deferred()
+    assert window.calls[-1] == ("record", "wxid_her01", "r2") and o._deferred == {}
+
+
+def test_the_limits_are_asked_before_the_usual_wait():
+    """Review 2026-12-03 #8: a picture that may not be opened now does not cost the 3 s wait."""
+    o, window, mono = opening(backend=Window(brings=False))
+    o.picture("wxid_her01", "m1", lambda: False)
+    waits = []
+    o._sleep = waits.append
+    assert o.picture("wxid_her01", "m2", lambda: False) is False          # (20 s not over)
+    assert waits == [] and len(window.calls) == 1
+
+
+def test_an_answer_before_the_window_was_touched_counts_no_try():
+    """Review 2026-12-03 #8: no chores, no name, not found: no try, no opening counted."""
+    class Refusing(Window):
+        def open_chat_picture(self, chat, message_id, present):
+            self.calls.append(("picture", chat, message_id))
+            return {"ok": False, "reason": "no_name"}
+    o, window, mono = opening(backend=Refusing())
+    for _ in range(4):
+        assert o.picture("wxid_her01", "m1", lambda: False) is False
+    assert len(window.calls) == 4 and o._tries == {} and len(o._opened) == 0
+
+
+def test_the_tries_are_kept_across_a_restart(tmp_path):
+    from src.prm.store import PrmStore
+    store = PrmStore(str(tmp_path / "prm.db"))
+    cfg = SimpleNamespace(prm_open_pictures="on")
+    window = Window(brings=False)
+    first = PictureOpening(cfg, lambda: window, lambda chat: True, monotonic=Mono(), sleep=lambda s: None, store=store,
+                           clock=lambda: 1_764_720_000.0)
+    first.picture("wxid_her01", "m1", lambda: False)
+    first._opened.clear()
+    first.picture("wxid_her01", "m1", lambda: False)
+    again = PictureOpening(cfg, lambda: window, lambda chat: True, monotonic=Mono(), sleep=lambda s: None, store=store,
+                           clock=lambda: 1_764_720_000.0 + 3600)
+    assert again.picture("wxid_her01", "m1", lambda: False) is False      # (tried twice before the restart)
+    assert len(window.calls) == 2
+    later = PictureOpening(cfg, lambda: window, lambda chat: True, monotonic=Mono(), sleep=lambda s: None, store=store,
+                           clock=lambda: 1_764_720_000.0 + op.TRIES_KEPT_SEC + 1)
+    later.picture("wxid_her01", "m1", lambda: False)                      # (forgotten after a week)
+    assert len(window.calls) == 3
+
+
+def test_never_on_the_poll_thread_nor_under_the_premise_lock(clock, tmp_path, stop):
+    b = bot_with(clock, tmp_path, prm_open_pictures="on")
+    stop(b)
+    assert b.prm._window_blocked() is False
+    with b.prm._premise_lock:
+        assert b.prm._window_blocked() is True
+    with b.prm.boss_groups._lock:
+        assert b.prm._window_blocked() is True
+    b.prm.boss_groups.attach(SimpleNamespace(on_poll_thread=lambda: True))
+    assert b.prm._window_blocked() is True
+    b.prm.boss_groups.attach(SimpleNamespace(on_poll_thread=lambda: False))
+    assert b.prm._window_blocked() is False
+
+
+def test_a_stopped_creators_chat_is_never_opened(clock, tmp_path, stop):
+    b = bot_with(clock, tmp_path, prm_open_pictures="on")
+    stop(b)
+    party = b.prm.store.party_by_wxid(CREATOR)
+    b.prm.store.update_party(party["id"], active=False)
+    assert b.prm._may_open(CREATOR) is False
 
 
 # ── the polls are quiet (review 2026-12-03) ──────────────────────────────────────────────────────────────────────

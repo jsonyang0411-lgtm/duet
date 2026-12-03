@@ -1105,11 +1105,12 @@ class BossGroupsConfigTests(unittest.TestCase):
                 got = load_config()
                 self.assertEqual((got.prm_group_auto_name, got.prm_group_name_template), want, env)
         for good in ("{品牌}&{称呼}", "{称呼}", "{称呼}合作群", "{品牌}·{称呼}专属群", ""):
-            _validate_config({"prm_group_name_template": good})
+            _validate_config({"prm_group_auto_name": "on", "prm_group_name_template": good})
         for bad in ("{品牌}", "{称呼}{称呼}", "{品牌}{品牌}{称呼}", "{称呼}{昵称}", "{称呼}这是一个很长很长的后缀啊"):
             with self.assertRaises(RuntimeError) as ctx:
-                _validate_config({"prm_group_name_template": bad})
+                _validate_config({"prm_group_auto_name": "on", "prm_group_name_template": bad})
             self.assertIn("PRM_GROUP_NAME_TEMPLATE must hold {称呼} once", str(ctx.exception))
+            _validate_config({"prm_group_name_template": bad})       # (the switch off: a typo never stops the bot)
         with self.assertRaises(RuntimeError) as ctx:
             _validate_config({"prm_group_auto_name": "maybe"})
         self.assertIn("PRM_GROUP_AUTO_NAME must be off or on", str(ctx.exception))

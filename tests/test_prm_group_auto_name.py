@@ -65,7 +65,9 @@ def test_her_name_is_cleaned_of_numbers_ids_and_a_platform_prefix():
 
 def test_the_template_is_filled_and_cut_to_16_characters():
     assert title_for("", BRAND, "小美") == "测试帽子&小美"
-    assert title_for("{品牌}&{称呼}", "", "小美") == "小美"                       # (no brand: no 「&」 alone)
+    assert title_for("{品牌}&{称呼}", "", "小美") == ""          # (no brand: the name would be her chat's: review #11)
+    assert title_for("{称呼}", BRAND, "小美") == ""              # (her chat's name again)
+    assert title_for("&{称呼}", BRAND, "小美") == ""             # (the marks dropped: her chat's name again)
     assert title_for("{称呼}合作群", BRAND, "小美") == "小美合作群"
     assert len(title_for("", BRAND, "一个非常非常长的达人名字啊啊啊")) == gan.NAME_MAX
     assert title_for("", BRAND, "一个非常非常长的达人名字啊啊啊") == "测试帽子&一个非常非常长的达人名"
@@ -268,5 +270,34 @@ def test_a_group_is_never_named_while_bossgroups_lock_is_held(clock, tmp_path):
         assert backend.named == [] and r.prm.store.meta_value(gan.STATE) is None
         r.round()
         assert held == [False] and len(backend.named) == 1
+    finally:
+        r.stop()
+
+
+def test_a_group_wechat_keeps_refusing_is_tried_on_two_days_and_then_left_to_a_person(clock, tmp_path):
+    """Review 2026-12-03 #11: no daily tries for ever (only the owner may rename: it never works)."""
+    backend = Naming(answer={"ok": False, "reason": "refused"})
+    r = rig_with(clock, tmp_path, backend)
+    try:
+        for _ in range(4):
+            r.round()
+            clock.now += 86400
+        assert len(backend.named) == gan.TRIES_MAX
+        assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]      # (the admin's line, once, as before)
+        assert json.loads(r.prm.store.meta_value(gan.STATE))[GROUP]["tries"] == gan.TRIES_MAX
+    finally:
+        r.stop()
+
+
+def test_without_a_brand_the_group_is_not_named(clock, tmp_path):
+    """Review 2026-12-03 #11: 「&小美」 → 「小美」 would be her private chat's name (a send would find two chats)."""
+    backend = Naming()
+    r = Rig(clock, tmp_path, backend=backend, prm_group_auto_name="on")
+    try:
+        r.cfg.prm_friend_add_brand = ""
+        r.prm.boss_groups.auto_name._brand = ""
+        r.round()
+        assert backend.named == []
+        assert r.admin_lines() and r.admin_lines()[0].startswith("老板拉的群（群里有：老板、小美）还没有群名")
     finally:
         r.stop()

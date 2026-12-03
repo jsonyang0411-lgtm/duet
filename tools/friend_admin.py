@@ -154,15 +154,33 @@ TRY_WAIT_SEC = 3.0                # --open-try: the viewer stays open this long
 TRY_GROUP_NAME = "试一下起名"     # --name-try: the name checked (never typed)
 
 
-def _chore_try(args, backend=None, engine=None, out=print) -> int:
+STATUS_URL = "http://127.0.0.1:7327/api/status"   # the bot's console (src/web/server.py)
+
+
+def _bot_running(url: str = STATUS_URL) -> bool:
+    """Is the bot running on this PC (its console answers /api/status and says ``running``)?  A try drives the same
+    window and reads the same database: never while it runs (review 2026-12-03 #11).  Not answering: not running."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=2) as answer:
+            return bool(json.loads(answer.read().decode("utf-8") or "{}").get("running"))
+    except Exception:
+        return False
+
+
+def _chore_try(args, backend=None, engine=None, out=print, running=None) -> int:
     """--open-try / --name-try (src/wechat/chat_chores.py through the backend's ``open_record_pictures`` /
     ``open_chat_picture`` / ``name_group``): the bot's backend over WeChat's database (tools/record_picture_probe.py
     ``open_backend``, read-only), window chores made like the bot's (this tool's OCR engine keeping each picture it read in
     data/open-try|name-try/<time>/, the last PICTURES_KEPT runs), the friend manager's log at DEBUG (each step's rows,
     shapes only).  Prints the steps and the result, never a name; exit code 0 when it went through, 1 when it stopped,
-    2 when the bot's data cannot be read."""
+    2 when the bot's data cannot be read or the bot is running (``_bot_running``: refused before anything)."""
     from src.wechat.chat_chores import ChatChores
 
+    if (running or _bot_running)():
+        out("FAIL the bot is running on this PC: stop it first (both drive the same WeChat window)")
+        return 2
     if backend is None:
         sys.path.insert(0, str(PROJECT_ROOT / "tools"))
         from record_picture_probe import Stop, bot_dir_of, open_backend
@@ -209,7 +227,8 @@ def _open_try(backend, chat: str, what: str, out) -> dict | None:
         out(f"FAIL no {'forwarded 聊天记录' if what == 'record' else 'picture'} among the chat's latest 60 lines")
         return None
     target = lines[-1]
-    out(f"Trying to open the newest {'聊天记录' if what == 'record' else 'picture'} of chat …{chat[-8:]} "
+    out(f"Trying to open the newest {'聊天记录' if what == 'record' else 'picture'} of the "
+        f"{'group' if chat.endswith('@chatroom') else 'private chat'} "
         f"({time.strftime('%m-%d %H:%M', time.localtime(target.get('at') or 0))}); it is closed after "
         f"{TRY_WAIT_SEC:.0f} s, nothing is typed into the chat...")
     opener = backend.open_record_pictures if what == "record" else backend.open_chat_picture

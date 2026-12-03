@@ -50,6 +50,8 @@ class ChoresTestCase(DialogTestCase):
         self.closed = []
         chores._close_window = lambda h: self.closed.append(h) or self.desktop.windows.pop(h, None)
         chores._is_window_visible = lambda h: h in self.desktop.windows
+        self.posted = []
+        chores._post_close = lambda h: self.posted.append(h) or self.desktop.windows.pop(h, None)
         return chores
 
     def typed(self):
@@ -168,6 +170,7 @@ class OpenRecordTests(ChoresTestCase):
         return result, present
 
     def screens(self, *more):
+        """The chat opened, the conversation with the card (read twice: once more right before the click)."""
         return [[SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT), *card(), *more]]
 
     def test_the_newest_card_is_clicked_the_viewer_waited_on_and_closed(self):
@@ -176,16 +179,24 @@ class OpenRecordTests(ChoresTestCase):
         self.assertEqual((result["ok"], result["reason"]), (True, "opened"), result)
         self.assertSearchOnly()
         self.assertEqual(self.window.pasted, [CHAT])                     # the chat's name, nothing else
-        self.assertEqual(self.clicks, [self.at(card()[0])])                   # the lower (newest) card's title
+        self.assertEqual(self.clicks, [self.at(card()[0])])               # the lower (newest) card's title
         self.assertEqual(self.closed, [VIEWER])
-        self.assertEqual(len(self.typed()), 4)                            # nothing typed after the search
-        self.assertNotIn(CHAT, " ".join(result["steps"]))
+        self.assertEqual(self.typed()[4:], [("key", VK_ESCAPE)])          # nothing typed after the search but the Esc
+        self.assertNotIn(CHAT, " ".join(result["steps"]))                 # at the end (the leftovers rule)
+        self.assertEqual(self.ocr.captures, 3)                            # (the card read again right before the click)
+
+    def test_a_card_that_moved_before_the_click_is_not_clicked(self):
+        """Review 2026-12-03 #4: the screen read again right before the click must show the card at the same spot."""
+        moved = [SEARCH, title_row(CHAT), *card(y=0.30)]
+        result, _ = self.open([[SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT), *card()], moved])
+        self.assertEqual(result["reason"], "moved")
+        self.assertEqual(self.clicks, [])
 
     def test_a_viewer_titled_by_the_record_or_plainly_weixin_showing_it_is_recognised(self):
         result, _ = self.open(self.screens(), viewer_title=TITLE)
         self.assertTrue(result["ok"], result)
         self.setUp()
-        screens = self.screens() + [[row(TITLE, 0.1, 0.02, 0.6, 0.06)]]   # (what the plain 「微信」 window shows)
+        screens = self.screens() + [self.screens()[1], [row(TITLE, 0.1, 0.02, 0.6, 0.06)]]   # (the plain 「微信」 one)
         result, _ = self.open(screens, viewer_title="微信")
         self.assertTrue(result["ok"], result)
         self.assertEqual(self.closed, [VIEWER])
@@ -216,16 +227,18 @@ class OpenRecordTests(ChoresTestCase):
         self.assertEqual(result["reason"], "not_newest")
         self.assertEqual(self.clicks, [])
 
-    def test_a_window_that_opens_and_is_not_the_viewer_is_closed_and_the_chore_ends(self):
+    def test_a_window_that_opens_and_is_not_the_viewer_is_left_alone_and_the_chore_ends(self):
+        """Review 2026-12-03 #5: a new window the chore does not recognise (a call's) is never closed."""
         result, present = self.open(self.screens(), viewer_title="其他窗口")
         self.assertEqual(result["reason"], "unknown_window")
-        self.assertEqual(self.closed, [VIEWER])
+        self.assertEqual((self.closed, self.posted), ([], []))
+        self.assertIn(VIEWER, self.desktop.windows)
         self.assertEqual(len(self.clicks), 1)
 
     def test_a_chat_in_a_window_of_its_own_is_never_taken_for_the_viewer_nor_closed(self):
         result, _ = self.open(self.screens(), viewer_title=CHAT)
         self.assertEqual(result["reason"], "unknown_window")
-        self.assertEqual(self.closed, [])
+        self.assertEqual((self.closed, self.posted), ([], []))
 
     def test_no_viewer_at_all_is_left_with_esc(self):
         result, _ = self.open(self.screens(), opens=False, present=Present(always=False))
@@ -237,6 +250,26 @@ class OpenRecordTests(ChoresTestCase):
         self.assertEqual((result["ok"], result["reason"]), (False, "not_downloaded"))
         self.assertEqual(self.closed, [VIEWER])
         self.assertGreater(present.asked, 5)
+
+    def test_a_viewer_left_open_by_an_error_is_closed_by_wm_close_and_esc_goes_to_the_main_window(self):
+        """Review 2026-12-03 #1: whatever ends the chore (here the file check raising past the waits: an error), the
+        viewer it opened is not left for the next send's search to type into."""
+        chores = self.make_chores(*self.screens())
+        chores._close_window = lambda h: (_ for _ in ()).throw(RuntimeError("the window broke"))
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="聊天记录", rect=(200, 100, 800, 700))]
+        result = self.run_win32(lambda: chores.open_record(CHAT, TITLE, Present(always=False)))
+        self.assertEqual(result["reason"], "error")
+        self.assertEqual(self.posted, [VIEWER])
+        self.assertNotIn(VIEWER, self.desktop.windows)
+        self.assertEqual(self.typed()[-1], ("key", VK_ESCAPE))
+        self.assertIn("1 window(s) of the chore closed", result["steps"][-1])
+
+    def test_a_window_that_was_open_before_the_chore_is_never_closed(self):
+        self.desktop.add(OTHER_WINDOW, title="聊天记录", rect=(200, 100, 800, 700))     # (the operator's, already open)
+        result, _ = self.open(self.screens())
+        self.assertTrue(result["ok"], result)
+        self.assertIn(OTHER_WINDOW, self.desktop.windows)
+        self.assertNotIn(OTHER_WINDOW, self.closed + self.posted)
 
     def test_nothing_is_typed_or_clicked_while_wechat_is_not_in_front(self):
         self.window.front = 777
@@ -264,11 +297,10 @@ class OpenPictureTests(ChoresTestCase):
         self.thumb = Path(self.tmp.name) / "thumb.png"
         pattern((160, 120)).save(self.thumb)
 
-    def open(self, image, *, thumb=True, present=None, opens=True):
-        rows = [SEARCH, title_row(CHAT)]
-        chores = self.make_chores(rows, image=image)
+    def open(self, image, *, thumb=True, present=None, opens=True, title="图片查看", screens=None):
+        chores = self.make_chores(*(screens or [[SEARCH, title_row(CHAT)]]), image=image)
         if opens:
-            self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="", rect=(100, 50, 900, 750))]
+            self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title=title, rect=(100, 50, 900, 750))]
         present = present or Present(self.desktop)
         return self.run_win32(lambda: chores.open_picture(CHAT, present, lambda: str(self.thumb) if thumb else None))
 
@@ -280,7 +312,28 @@ class OpenPictureTests(ChoresTestCase):
         x, y = self.clicks[0]
         self.assertTrue(500 <= x <= 620 and 400 <= y <= 490, self.clicks)
         self.assertEqual(self.closed, [VIEWER])
-        self.assertEqual(len(self.typed()), 4)
+        self.assertEqual(self.typed()[4:], [("key", VK_ESCAPE)])
+
+    def test_a_viewer_titled_plainly_weixin_counts_unless_it_shows_a_call(self):
+        """Review 2026-12-03 #5: never by its size alone; a plain 「微信」 window of the dialogs' class showing none of a
+        call's words is the viewer, one showing 「接听」 is not (and is never closed: a call is not declined)."""
+        image = window_picture((pattern((120, 90)), (500, 400)))
+        result = self.open(image, title="微信", screens=[[SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT)],
+                                                        [SEARCH, title_row(CHAT)], []])
+        self.assertTrue(result["ok"], result)
+        self.setUp()
+        call = [row("语音通话", 0.3, 0.3, 0.6, 0.35), row("接听", 0.4, 0.8, 0.5, 0.85)]
+        result = self.open(image, title="微信", present=Present(always=False),
+                           screens=[[SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT)], call])
+        self.assertEqual(result["reason"], "unknown_window")
+        self.assertIn(VIEWER, self.desktop.windows)
+        self.assertEqual((self.closed, self.posted), ([], []))
+        self.assertEqual(self.ocr.captures, 4)                            # (the call's window read once: cached)
+
+    def test_a_window_of_any_other_title_is_no_viewer_whatever_its_size(self):
+        result = self.open(window_picture((pattern((120, 90)), (500, 400))), title="", present=Present(always=False))
+        self.assertEqual(result["reason"], "unknown_window")
+        self.assertEqual((self.closed, self.posted), ([], []))
 
     def test_no_thumbnail_on_this_pc_clicks_nothing(self):
         result = self.open(window_picture((pattern((120, 90)), (500, 400))), thumb=False)
@@ -297,12 +350,21 @@ class OpenPictureTests(ChoresTestCase):
         self.assertEqual(result["reason"], "not_visible")
         self.assertEqual(self.clicks, [])
 
-    def test_a_small_window_that_opens_is_no_viewer_and_is_closed(self):
-        chores = self.make_chores([SEARCH, title_row(CHAT)], image=window_picture((pattern((120, 90)), (500, 400))))
-        self.desktop.on_click = [lambda: self.desktop.add(OTHER_WINDOW, title="", rect=(100, 100, 150, 150))]
+    def test_a_picture_that_moved_before_the_click_is_not_clicked(self):
+        """Review 2026-12-03 #4: the picture found again in the picture read right before the click, at the same spot."""
+        shown = pattern((120, 90))
+        first, later = window_picture((shown, (500, 400))), window_picture((shown, (500, 250)))
+        chores = self.make_chores([SEARCH, title_row(CHAT)], image=first)
+        real = self.ocr.capture
+
+        def capture(hwnd=None):
+            if self.ocr.captures >= 2:
+                self.ocr.last_image = later                                # (a new message pushed it up)
+            return real(hwnd)
+        self.ocr.capture = capture
         result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
-        self.assertEqual(result["reason"], "unknown_window")
-        self.assertEqual(self.closed, [OTHER_WINDOW])
+        self.assertEqual(result["reason"], "moved")
+        self.assertEqual(self.clicks, [])
 
 
 # ── 2. naming a group ────────────────────────────────────────────────────────────────────────────────────────────
@@ -310,7 +372,8 @@ class OpenPictureTests(ChoresTestCase):
 LABEL = row("群聊名称", 0.75, 0.40, 0.85, 0.43)
 VALUE = row(AUTO, 0.75, 0.44, 0.95, 0.47)
 PANEL = [row("老板测试", 0.75, 0.15, 0.82, 0.18), row("小美测试", 0.84, 0.15, 0.91, 0.18), LABEL, VALUE]
-OPENED = [SEARCH, row(AUTO, 0.06, 0.20, 0.24, 0.23), title_row(AUTO + "(3)")]
+MORE = row("…", 0.94, 0.02, 0.96, 0.06)
+OPENED = [SEARCH, row(AUTO, 0.06, 0.20, 0.24, 0.23), title_row(AUTO + "(3)"), MORE]
 
 
 class NameGroupTests(ChoresTestCase):
@@ -324,8 +387,11 @@ class NameGroupTests(ChoresTestCase):
                                                                                          rect=(300, 200, 700, 500))]
         return self.run_win32(lambda: chores.name_group(MEMBERS, count, NEW_NAME, others=others, dry_run=dry_run))
 
-    def flow(self, typed_rows=None, after=None):
-        return [self.session(), OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL],
+    def flow(self, typed_rows=None, after=None, panel=None):
+        """The session list (read twice: once more right before the click), the group opened, its panel (read, then
+        read in the field's window), what was typed, after the confirmation."""
+        panel = panel if panel is not None else [*OPENED, *PANEL]
+        return [self.session(), self.session(), OPENED, panel, panel,
                 typed_rows if typed_rows is not None else [*OPENED, *PANEL, row(NEW_NAME, 0.75, 0.44, 0.92, 0.47)],
                 after if after is not None else [*OPENED, *PANEL]]
 
@@ -333,27 +399,35 @@ class NameGroupTests(ChoresTestCase):
         result = self.name(self.flow())
         self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
         self.assertEqual(self.clicks[0], self.at(row(AUTO, 0.06, 0.20, 0.24, 0.23)))  # the session row
-        self.assertEqual(self.clicks[1], (1000 - chat_chores.MORE_FROM_RIGHT, int(0.04 * 800)))   # 「…」 by its place
+        self.assertEqual(self.clicks[1], self.at(MORE))                               # 「…」 where it was read
         self.assertEqual(self.clicks[2], self.at(VALUE))                              # 群聊名称's value
         self.assertEqual(self.window.pasted, [NEW_NAME])
         self.assertEqual(self.typed(), [("combo", CTRL, 0x31), ("combo", CTRL, KEY_A), ("combo", CTRL, KEY_V),
-                                        ("key", VK_RETURN), ("key", VK_ESCAPE)])
+                                        ("key", VK_RETURN), ("key", VK_ESCAPE), ("key", VK_ESCAPE)])
         self.assertTrue(all(e[-1] == HWND for e in self.events if e[0] in ("key", "combo")))
         self.assertNotIn(AUTO, " ".join(result["steps"]))
 
-    def test_the_more_button_read_by_ocr_is_clicked_where_it_was_read(self):
-        more = row("…", 0.94, 0.02, 0.96, 0.06)
+    def test_the_more_button_not_read_is_never_clicked_by_its_place(self):
+        """Review 2026-12-03 #3: no click near the window's own buttons on a guess."""
         screens = self.flow()
-        screens[1] = [*OPENED, more]
+        screens[2] = OPENED[:3]
         result = self.name(screens)
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(self.clicks[1], self.at(more))
+        self.assertEqual(result["reason"], "no_more_button")
+        self.assertEqual(len(self.clicks), 1)                                           # the session row only
+        self.assertEqual(self.window.pasted, [])
+
+    def test_a_session_row_that_moved_before_the_click_is_not_clicked(self):
+        screens = self.flow()
+        screens[1] = [SEARCH, row(AUTO, 0.06, 0.30, 0.24, 0.33)]
+        result = self.name(screens)
+        self.assertEqual(result["reason"], "moved")
+        self.assertEqual(self.clicks, [])
 
     def test_a_try_goes_up_to_the_field_and_types_nothing(self):
         result = self.name(self.flow(), dry_run=True)
         self.assertEqual((result["ok"], result["reason"], result["dry_run"]), (True, "tried", True), result)
         self.assertEqual(self.window.pasted, [])
-        self.assertEqual(self.typed(), [("combo", CTRL, 0x31), ("key", VK_ESCAPE), ("key", VK_ESCAPE)])
+        self.assertEqual(self.typed(), [("combo", CTRL, 0x31)] + [("key", VK_ESCAPE)] * 3)
 
     def test_no_row_or_two_rows_or_a_row_another_unnamed_group_fits_is_never_clicked(self):
         result = self.name([[SEARCH, row("测试群", 0.06, 0.12, 0.2, 0.15)]])
@@ -374,26 +448,50 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual(self.clicks, [])
 
     def test_a_chat_whose_title_or_member_count_is_not_the_groups_is_left_with_esc(self):
-        result = self.name([self.session(), [*OPENED[:2], title_row(AUTO + "(4)")]])
+        result = self.name([self.session(), self.session(), [*OPENED[:2], title_row(AUTO + "(4)"), MORE]])
         self.assertEqual(result["reason"], "wrong_chat")
         self.assertEqual(len(self.clicks), 1)
         self.assertEqual(self.typed()[-1], ("key", VK_ESCAPE))
         self.setUp()
-        result = self.name([self.session(), [*OPENED[:2], title_row("别的群(3)")]])
+        result = self.name([self.session(), self.session(), [*OPENED[:2], title_row("别的群(3)"), MORE]])
         self.assertEqual(result["reason"], "wrong_chat")
 
     def test_a_panel_without_its_label_or_the_groups_members_is_not_used(self):
-        result = self.name([self.session(), OPENED, [*OPENED, row("老板测试", 0.75, 0.15, 0.82, 0.18)]])
+        result = self.name(self.flow(panel=[*OPENED, row("老板测试", 0.75, 0.15, 0.82, 0.18)]))
         self.assertEqual(result["reason"], "no_panel")
         self.assertEqual(len(self.clicks), 2)                                           # the row and 「…」, no more
         self.setUp()
-        result = self.name([self.session(), OPENED, [*OPENED, LABEL, VALUE, row("别人测试", 0.75, 0.15, 0.82, 0.18)]])
+        result = self.name(self.flow(panel=[*OPENED, LABEL, VALUE, row("别人测试", 0.75, 0.15, 0.82, 0.18)]))
         self.assertEqual(result["reason"], "no_panel")
         self.assertEqual(self.window.pasted, [])
 
+    def test_the_next_row_of_the_panel_or_a_name_shown_is_never_taken_for_the_field(self):
+        """Review 2026-12-03 #2: 「群公告」 under 群聊名称 is no value; a name shown there is not renamed; 「未命名」 is."""
+        notice = row("群公告", 0.75, 0.44, 0.85, 0.47)
+        result = self.name(self.flow(panel=[*OPENED, *PANEL[:3], notice]))
+        self.assertEqual(result["reason"], "no_field")
+        self.assertEqual(len(self.clicks), 2)
+        self.setUp()
+        named = row("老板起的群名", 0.75, 0.44, 0.95, 0.47)
+        result = self.name(self.flow(panel=[*OPENED, *PANEL[:3], named]))
+        self.assertEqual(result["reason"], "has_name")
+        self.assertEqual(len(self.clicks), 2)
+        self.setUp()
+        unnamed = row("未命名", 0.75, 0.44, 0.85, 0.47)
+        result = self.name(self.flow(panel=[*OPENED, *PANEL[:3], unnamed]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.clicks[2], self.at(unnamed))
+
+    def test_a_name_read_back_with_something_more_is_not_confirmed(self):
+        """Review 2026-12-03 #2: the field must read the name exactly (not 「…群名老板测试、小美测试」 appended)."""
+        appended = [*OPENED, *PANEL[:3], row(NEW_NAME + AUTO, 0.75, 0.44, 0.99, 0.47)]
+        result = self.name(self.flow(typed_rows=appended))
+        self.assertEqual(result["reason"], "not_typed")
+        self.assertNotIn(("key", VK_RETURN), self.typed())
+
     def test_wechat_refusing_the_rename_types_nothing(self):
         refused = [*OPENED, *PANEL, row("仅群主或管理员可以修改群名称", 0.4, 0.5, 0.7, 0.53)]
-        result = self.name([self.session(), OPENED, [*OPENED, *PANEL], refused])
+        result = self.name([self.session(), self.session(), OPENED, [*OPENED, *PANEL], refused])
         self.assertEqual(result["reason"], "refused")
         self.assertEqual(self.window.pasted, [])
         self.assertNotIn(("key", VK_RETURN), self.typed())
@@ -403,8 +501,19 @@ class NameGroupTests(ChoresTestCase):
         result = self.name(self.flow(typed_rows=elsewhere))
         self.assertEqual(result["reason"], "typed_elsewhere")
         self.assertNotIn(("key", VK_RETURN), self.typed())
-        self.assertEqual(self.typed()[-4:], [("combo", CTRL, KEY_A), ("key", VK_BACK), ("key", VK_ESCAPE),
-                                             ("key", VK_ESCAPE)])
+        self.assertEqual(self.typed()[-5:], [("combo", CTRL, KEY_A), ("key", VK_BACK), ("key", VK_ESCAPE),
+                                             ("key", VK_ESCAPE), ("key", VK_ESCAPE)])
+
+    def test_a_window_appearing_while_typing_into_the_panel_stops_it(self):
+        """Review 2026-12-03 #1: a window that appeared after the click on the field (not the name's dialog): keys may
+        go there, so nothing is typed, and it is not closed."""
+        chores = self.make_chores(*self.flow())
+        self.desktop.on_click = [lambda: None, lambda: None,
+                                 lambda: self.desktop.add(OTHER_WINDOW, title="别的", rect=(300, 200, 700, 500))]
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual(result["reason"], "unknown_window")
+        self.assertEqual(self.window.pasted, [])
+        self.assertIn(OTHER_WINDOW, self.desktop.windows)
 
     def test_a_name_not_read_back_after_typing_is_cancelled(self):
         result = self.name(self.flow(typed_rows=[*OPENED, *PANEL]))
@@ -418,12 +527,25 @@ class NameGroupTests(ChoresTestCase):
     def test_a_dialog_for_the_name_gets_the_paste_and_its_ok_button(self):
         dialog_rows = [row("修改群聊名称", 0.1, 0.05, 0.5, 0.12), row("确定", 0.6, 0.8, 0.75, 0.9)]
         typed = [*dialog_rows, row(NEW_NAME, 0.1, 0.4, 0.6, 0.45)]
-        result = self.name([self.session(), OPENED, [*OPENED, *PANEL], dialog_rows, typed, []], dialog="修改群聊名称")
+        result = self.name([self.session(), self.session(), OPENED, [*OPENED, *PANEL], dialog_rows, typed, []],
+                           dialog="修改群聊名称")
         self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
         keys = [e for e in self.events if e[0] in ("key", "combo")]
         self.assertIn(("combo", CTRL, KEY_V, "front", DIALOG), keys)
         self.assertEqual(self.clicks[-1], self.at(dialog_rows[1], (300, 200, 700, 500)))   # 确定
         self.assertNotIn(("key", VK_RETURN, "front", HWND), keys)
+
+    def test_a_dialog_that_comes_a_moment_late_is_still_found(self):
+        """Review 2026-12-03 #1: the dialog is looked for a while, not once."""
+        dialog_rows = [row("修改群聊名称", 0.1, 0.05, 0.5, 0.12), row("确定", 0.6, 0.8, 0.75, 0.9)]
+        typed = [*dialog_rows, row(NEW_NAME, 0.1, 0.4, 0.6, 0.45)]
+        chores = self.make_chores(self.session(), self.session(), OPENED, [*OPENED, *PANEL], dialog_rows, typed, [])
+        slept = []
+        chores._sleep = lambda s: slept.append(s) or (len(slept) == 8 and self.desktop.add(
+            DIALOG, title="修改群聊名称", rect=(300, 200, 700, 500)))
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        self.assertIn(("combo", CTRL, KEY_V, "front", DIALOG), [e for e in self.events if e[0] == "combo"])
 
     def test_bad_arguments_touch_nothing(self):
         chores = self.make_chores([])
@@ -474,14 +596,28 @@ def test_the_backend_names_a_group_with_no_name_only(backend):
     backend.set_window_chores(chores)
     members = [{"wxid": "wxid_boss01", "name": "老板测试"}, {"wxid": "wxid_her01", "name": "小美测试"},
                {"wxid": "wxid_me01", "name": "商务号测试"}]
+    people = {OTHER: [{"wxid": "x", "name": "别人测试"}, {"wxid": "y", "name": "小美测试"},
+                      {"wxid": "wxid_boss01", "name": "老板测试"}],
+              "far@chatroom": [{"wxid": "z", "name": "别人测试"}, {"wxid": "y", "name": "小美测试"}]}
+    unnamed = [{"chat": OTHER, "name": ""}, {"chat": "far@chatroom", "name": ""},
+               {"chat": "named@chatroom", "name": "测试群"}]
     with patch.object(backend, "_display_names", return_value={}), \
-         patch.object(backend, "group_members", side_effect=lambda chat: members if chat == GROUP
-                      else [{"wxid": "x", "name": "别人测试"}, {"wxid": "y", "name": "小美测试"}]), \
-         patch.object(backend, "recent_groups", return_value=[{"chat": OTHER, "name": ""},
-                                                              {"chat": "named@chatroom", "name": "测试群"}]):
+         patch.object(backend, "group_members", side_effect=lambda chat: members if chat == GROUP else people[chat]), \
+         patch.object(backend, "recent_groups", return_value=unnamed):
         assert backend.name_group(GROUP, NEW_NAME, dry_run=True)["ok"] is True
+    # (every group with no name is looked at, review 2026-12-03 #10; only the ones sharing two names or more with
+    # this one could show the same row)
     assert chores.calls == [("name", ["老板测试", "小美测试", "商务号测试"], 3, NEW_NAME,
-                             {"others": [["别人测试", "小美测试"]], "dry_run": True})]
+                             {"others": [["别人测试", "小美测试", "老板测试"]], "dry_run": True})]
+    with patch.object(backend, "_display_names", return_value={}), \
+         patch.object(backend, "group_members", side_effect=lambda chat: members if chat == GROUP else None), \
+         patch.object(backend, "recent_groups", return_value=unnamed):
+        assert backend.name_group(GROUP, NEW_NAME)["reason"] == "unreadable"   # (another one's members not read)
+    many = [{"chat": f"g{n}@chatroom", "name": ""} for n in range(201)]
+    with patch.object(backend, "_display_names", return_value={}), \
+         patch.object(backend, "group_members", return_value=members), \
+         patch.object(backend, "recent_groups", return_value=many):
+        assert backend.name_group(GROUP, NEW_NAME)["reason"] == "too_many"
     with patch.object(backend, "_display_names", return_value={GROUP: "已经有名字"}):
         assert backend.name_group(GROUP, NEW_NAME)["reason"] == "has_name"
     with patch.object(backend, "_display_names", return_value=None):
@@ -526,6 +662,26 @@ def test_the_backend_opens_a_picture_with_its_own_thumbnail(backend):
     assert chores.calls == [("picture", CHAT, "/tmp/thumb.jpg", {})]
     with patch.object(backend, "_peek_message", return_value=({"msg_type": 1}, {})):
         assert backend.open_chat_picture("wxid_her01", "m2", lambda: False)["reason"] == "not_found"
+
+
+def test_the_backend_knows_its_poll_thread_and_a_refusal_never_carries_the_chats_name(backend):
+    """Review 2026-12-03 #6: ``on_poll_thread`` (PRM never drives the window from there); #11: the namesake refusal's
+    words hold the chat's name: they are never handed on."""
+    import threading
+    assert backend.on_poll_thread() is False
+    backend._poll_ident = threading.get_ident()
+    assert backend.on_poll_thread() is True
+    seen = []
+    other = threading.Thread(target=lambda: seen.append(backend.on_poll_thread()))
+    other.start()
+    other.join()
+    assert seen == [False]
+    chores = FakeChores()
+    backend.set_window_chores(chores)
+    backend._chat_names.update({"wxid_her01": CHAT, "wxid_her02": CHAT})            # (two chats of that name)
+    with patch.object(backend, "_peek_message", return_value=({"msg_type": 3}, {})):
+        out = backend.open_chat_picture("wxid_her01", "m2", lambda: False)
+    assert out["reason"] == "no_name" and CHAT not in out["message"] and chores.calls == []
 
 
 # ── tools/friend_admin.py --open-try / --name-try ────────────────────────────────────────────────────────────────
@@ -578,10 +734,11 @@ class ToolBackend:
         return {"ok": True, "reason": "tried", "message": "试过了", "steps": ["the panel"]}
 
 
-def run_tool(tool, backend, **args):
+def run_tool(tool, backend, running=False, **args):
     out = []
     values = {"open_try": None, "name_try": None, "what": "record", "bot_dir": "", **args}
-    code = tool._chore_try(SimpleNamespace(**values), backend=backend, engine=None, out=out.append)
+    code = tool._chore_try(SimpleNamespace(**values), backend=backend, engine=None, out=out.append,
+                           running=lambda: running)
     return code, "\n".join(out)
 
 
@@ -595,6 +752,48 @@ def test_an_open_try_opens_the_newest_record_by_the_chats_name_and_prints_no_nam
     assert code == 1 and backend.calls[-1] == ("picture", "wxid_her01", "p1", tool.TRY_WAIT_SEC)
     code, out = run_tool(tool, backend, open_try="别人测试")
     assert code == 1 and "give its id" in out
+
+
+def test_a_try_is_refused_while_the_bot_is_running(tool):
+    """Review 2026-12-03 #11: both drive the same window: nothing is opened, the backend is never asked."""
+    backend = ToolBackend()
+    for args in ({"open_try": CHAT}, {"name_try": "1"}):
+        code, out = run_tool(tool, backend, running=True, **args)
+        assert code == 2 and "the bot is running" in out and backend.calls == [] and backend.chores is None
+
+
+def test_the_bots_status_says_whether_it_runs(tool):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Status(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"running": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Status)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    try:
+        assert tool._bot_running(f"http://127.0.0.1:{server.server_port}/api/status") is True
+    finally:
+        server.server_close()
+    assert tool._bot_running(f"http://127.0.0.1:{server.server_port}/api/status") is False   # (nobody answers)
+
+
+def test_an_open_try_never_prints_the_chats_name_nor_its_id(tool):
+    backend = ToolBackend()
+    backend.open_record_pictures = lambda chat, mid, present, wait=None: {
+        "ok": False, "reason": "no_name", "message": "这个聊天在微信里没有能搜到的名字（没有名字，或者和别的聊天重名），没有打开",
+        "steps": []}
+    code, out = run_tool(tool, backend, open_try=CHAT)
+    assert code == 1 and CHAT not in out and "her01" not in out and "the private chat" in out
 
 
 def test_a_name_try_lists_the_groups_with_no_name_and_tries_one_by_its_number_as_a_dry_run(tool):

@@ -54,7 +54,7 @@ PEEK_LAST_MAX = 200
 PEEK_TEXT_CHARS = 10000
 PEEK_PICTURE_MAX_BYTES = 20 * 1024 * 1024
 PEEK_PICTURES_KEEP = 500        # verified (message, picture of its 聊天记录) -> file answers remembered (record_picture)
-GROUP_OTHERS_MAX = 12            # 给群起名: the other groups with no name whose members are told the window chore
+GROUP_OTHERS_MAX = 200           # 给群起名: more groups with no name than this: not named (each one is compared)
 # an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
 PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
@@ -861,6 +861,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
         self._start_workers()
         self._running = True
+        self._poll_ident = threading.get_ident()      # (on_poll_thread: no window chore runs here)
         consecutive_errors = 0
 
         # Import once to avoid per-iteration overhead
@@ -2805,6 +2806,12 @@ class WcdbBackend(AbstractWeChatBackend):
         """The window chores (``ChatChores``) these methods hand their work to; None: none."""
         self._window_chores = chores
 
+    def on_poll_thread(self) -> bool:
+        """Is this the poll loop's thread (``start``)?  A watched group's lines and a new friend's catch-up are handed on
+        there; a window chore never runs on it (review 2026-12-03 #6: the polling would stop for its seconds):
+        PRM_OPEN_PICTURES puts an opening asked there off (src/prm/open_pictures.py ``blocked``)."""
+        return getattr(self, "_poll_ident", None) == threading.get_ident()
+
     def _chore_target(self, chat: str) -> tuple:
         """``(name, None)`` to open this chat by in WeChat's search, or ``("", result)`` why not (``_window_target``'s
         refusals: no name, a namesake).  A chat not read by this run goes by the name WeChat's database gives it."""
@@ -2812,8 +2819,9 @@ class WcdbBackend(AbstractWeChatBackend):
         if not self._chat_names.get(chat):
             fallback = str((self._display_names([chat]) or {}).get(chat) or "")
         name, refused = self._window_target(chat, fallback)
-        if refused is not None:
-            return "", {"ok": False, "reason": "no_name", "message": str(getattr(refused, "reason", "") or "")}
+        if refused is not None:                    # (its words may hold the chat's name: never handed on)
+            return "", {"ok": False, "reason": "no_name",
+                        "message": "这个聊天在微信里没有能搜到的名字（没有名字，或者和别的聊天重名），没有打开"}
         return name, None
 
     def _newest_record_titled(self, chat: str, title: str) -> str:
@@ -2906,12 +2914,18 @@ class WcdbBackend(AbstractWeChatBackend):
             members = self.group_members(chat)
             if not members:
                 return {"ok": False, "reason": "unreadable", "message": "群成员读不了"}
+            mine = {_name_key(str(m.get("name") or "")) for m in members if m.get("name")}
+            unnamed = [g for g in self.recent_groups(limit=0, skip={chat}, sizes=False) or [] if not g.get("name")]
+            if len(unnamed) > GROUP_OTHERS_MAX:
+                return {"ok": False, "reason": "too_many", "message": "没名字的群太多，分不清，不起名"}
             others = []
-            for group in self.recent_groups(limit=0, skip={chat}, sizes=False) or []:
-                if group.get("name") or len(others) >= GROUP_OTHERS_MAX:
-                    continue
-                people = self.group_members(group["chat"]) or []
-                others.append([str(m.get("name") or "") for m in people if m.get("name")])
+            for group in unnamed:                       # (every one: review 2026-12-03 #10)
+                people = self.group_members(group["chat"])
+                if people is None:
+                    return {"ok": False, "reason": "unreadable", "message": "别的没名字的群的成员读不了"}
+                names = [str(m.get("name") or "") for m in people if m.get("name")]
+                if len({_name_key(n) for n in names} & mine) >= 2:     # (fewer in common: no row can fit both)
+                    others.append(names)
         except Exception:
             logger.warning("给群起名: the group %s… could not be looked up", chat[:8], exc_info=True)
             return {"ok": False, "reason": "error", "message": ""}

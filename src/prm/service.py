@@ -2214,7 +2214,7 @@ class PrmService:
         # look at a time
         self._premise_on = str(getattr(config, "prm_boss_premise", "off") or "off").strip().lower() == "on"
         self._premise_due: dict = {}
-        self._premise_lock = threading.Lock()
+        self._premise_lock = threading.RLock()        # (an RLock: PRM_OPEN_PICTURES asks whether this thread holds it)
         # 老板拉的群 (PRM_BOSS_GROUPS, default off; src/prm/boss_groups.py): the groups a boss made with a creator and us,
         # found and taken over by the sender thread (``tick``); her lines there are drafted (``_group_message``).
         # Bot._start_prm attaches the backend.
@@ -2232,7 +2232,7 @@ class PrmService:
         # the Mac's edge side: off): a picture this bot needs that WeChat has not downloaded is opened in the window by
         # the backend (``_held_of``, ``_record_find`` …), only for the chats it drafts for (``_may_open``)
         self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
-                                            blocked=self.boss_groups.lock_held)
+                                            blocked=self._window_blocked, store=self._store, clock=clock)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -5461,6 +5461,22 @@ class PrmService:
         chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
         opener = self.open_pictures
         return Held(kind, {**msg, "_open_picture": lambda present: opener.picture(chat, message_id, present)}, now)
+
+    def _window_blocked(self) -> bool:
+        """PRM_OPEN_PICTURES: may this thread NOT drive the WeChat window now (reviews 2026-12-03 #6, #7)?  It holds
+        BossGroups' lock (the premise hook runs under it) or the premise lock (``_premise_lazy`` holds it while it
+        looks; ``_premise_at_link`` waits on it under BossGroups' lock), or it is the WCDB poll thread (a watched group's
+        lines, a new friend's catch-up are handed on there: the polling must not stop for a window chore)."""
+        if self.boss_groups.lock_held():
+            return True
+        owned = getattr(self._premise_lock, "_is_owned", None)
+        try:
+            if callable(owned) and owned():
+                return True
+            poll = getattr(self.boss_groups.backend, "on_poll_thread", None)
+            return bool(callable(poll) and poll())
+        except Exception:
+            return True
 
     def _may_open(self, chat: str) -> bool:
         """PRM_OPEN_PICTURES: is ``chat`` one the bot drafts for, where it may open a picture in the window: a group it

@@ -36,8 +36,7 @@ chore given up, and a log line per step with shapes only (never a name, never a 
      least two, a last one cut off by 「…」 a beginning of one) — and that no other group with no name could show too
      (``others``: their members); none or more: nothing clicked;
    - the row clicked; the chat's title read back: that name with the group's member count 「(N)」, else Esc;
-   - the chat's 「…」 (its info) clicked: the row OCR reads as 「…」 on the title's line, else the place WeChat 4 has it
-     (MORE_FROM_RIGHT of the window's right edge, on the title's line: no text to read, as the (+) of 「发起群聊」); the
+   - the chat's 「…」 (its info) clicked where OCR reads it on the title's line (not read: nothing is clicked); the
      panel that opens recognised: 「群聊名称」 read, and at least two of the group's members' names (the panel lists
      them): another group's panel never matches; else Esc;
    - 「群聊名称」's value clicked; a dialog that opens (NAME_DIALOG_TITLES, or a plain 「微信」 one showing 群聊名称)
@@ -49,6 +48,15 @@ chore given up, and a log line per step with shapes only (never a name, never a 
      the panel's field: Enter); a refusal after it read; the panel closed (Esc).
    It counts as named only when WeChat's database says so (the caller reads ``group_name`` back).
 
+Review 2026-12-03 (d1225ed..b64a40e): whatever way a chore ends, the windows it opened and recognised (a viewer, the name
+dialog) are closed by WM_CLOSE and Esc goes to the main window (``_leftovers``: a window left open would be taken by the
+next send's search); a window it did not recognise is never closed (a call); the picture's viewer is recognised by
+title / class / OCR (VIEWER_TITLES, CALL_WORDS), never by its size alone; the screen is read again right before each
+click and the thing clicked must be at the same spot (``_click_again``); the 「…」 is clicked only where it is read;
+群聊名称's value must be no other row of the panel (PANEL_LABELS) and show no name (NO_NAME_VALUES / the members'
+names); the name typed must read back as the field's whole text; a window that appears while typing into the panel stops
+it; with SEND_QUIET the quiet session begins before WeChat is activated (``_ui_session``).
+
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
 
@@ -57,12 +65,13 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Callable, Iterable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterable, Iterator, Optional
 
 from . import friend_manager as fm
-from .friend_manager import (DIALOG_CLASS, GENERIC_DIALOG_TITLES, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE, FriendManager,
-                             _Abort, _centre, _clean_text, _is_search_placeholder, _label_text, _name_key,
-                             _picker_shapes, _risk_line, _shape)
+from .friend_manager import (DIALOG_CLASS, GENERIC_DIALOG_TITLES, SAME_SPOT, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE,
+                             FriendManager, _Abort, _centre, _clean_text, _is_search_placeholder, _label_text,
+                             _name_key, _picker_shapes, _risk_line, _safe_ensure_default_desktop, _shape, _still_there)
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +91,16 @@ RECORD_WORD = "聊天记录"            # a record card's foot, and what its vie
 CARD_REACH = 0.35                  # a card's 「聊天记录」 is at most this far (of the window's height) below its title
 CUT_MARKS = ("...", "…", "..", "。。。")
 MORE_TEXTS = ("...", "…", "···", "•••", "⋯", "..", "。。。", "·· ·")
-MORE_FROM_RIGHT = 40               # WeChat 4's 「…」 of a chat: this many pixels (at 100 %) left of the window's right
 NAME_LABELS = ("群聊名称",)
+# The other rows of WeChat's group info panel (2026-12-03 review #2): never taken for 群聊名称's value, never clicked
+PANEL_LABELS = ("群聊名称", "群公告", "备注", "我在本群的昵称", "群管理", "群二维码", "显示群成员昵称", "消息免打扰",
+                "置顶聊天", "保存到通讯录", "折叠该群聊", "查找聊天内容", "清空聊天记录", "退出群聊", "删除并退出", "投诉",
+                "群聊邀请确认", "群成员", "添加", "移出", "查看全部群成员", "聊天信息")
+NO_NAME_VALUES = ("未命名", "未命名群聊", "")     # what 群聊名称 may show for a group nobody named (or its members' names)
+# The picture viewer (2026-12-03 review #5): only a window titled so, or titled plainly 「微信」 that shows none of the words
+# of a call (a voice / video call window is never taken for it, nor closed); its real title not read on the PC yet
+VIEWER_TITLES = ("图片查看", "图片查看器", "图片和视频", "图片", "Image Viewer", "Photo Viewer")
+CALL_WORDS = ("接听", "挂断", "拒绝", "语音通话", "视频通话", "通话中", "邀请你", "等待对方接受", "静音", "免提")
 NAME_DIALOG_TITLES = ("修改群聊名称", "群聊名称", "修改群名称", "编辑群聊名称", "修改群名")
 NAME_CONFIRM = ("确定", "保存", "完成")
 NAME_REACH = 0.08                  # 群聊名称's value: a row at most this far below the label (of the window's height)
@@ -102,6 +119,10 @@ ASPECT_SLACK = 0.20                # a block's width / height within this of the
 BLOCK_MIN_PX = 24                  # a block at least this wide and high (an icon, a letter is no picture)
 BACKGROUND_TOLERANCE = 12          # a pixel this close to the pane's colour is background
 SCAN_STEP = 2                      # the pane is looked at every this many pixels
+
+
+class _Stopped(Exception):
+    """The bot stopped while the chore waited for the user's pause (SEND_QUIET): nothing was done."""
 
 
 class _Stop(Exception):
@@ -353,21 +374,67 @@ class ChatChores(FriendManager):
 
     # ── the session every chore runs in ────────────────────────────────────────────────────────────────────────
 
+    @contextmanager
+    def _ui_session(self) -> Iterator[Optional[int]]:
+        """The friend manager's window session, with SEND_QUIET's quiet session begun first, under the window lock and
+        after the user's pause (review 2026-12-03 #9: the activation then takes the key-free path, as a send's does):
+        ``_quiet_begin`` before the window is looked for, ``_quiet_end`` after it was put back.  The bot stopping while
+        it waited: _Stopped (nothing is done)."""
+        _safe_ensure_default_desktop()
+        with self._ui_lock:
+            if getattr(self, "_idle_gate", None) is not None:
+                try:
+                    self._idle_gate.wait()
+                except Exception:
+                    pass
+            quiet = self._quiet_begin()
+            if quiet is False:
+                raise _Stopped()
+            try:
+                window = self._window
+                hwnd = window.find_hwnd(force=True) if window is not None else None
+                if not hwnd:
+                    logger.warning("Window chores: the WeChat window was not found")
+                    yield None
+                    return
+                snapshot = window._capture_window_state(hwnd)
+                previous = self._foreground_window()
+                try:
+                    if window._activate_for_send(hwnd):
+                        yield hwnd
+                    else:
+                        logger.warning("Window chores: WeChat could not be brought to the front")
+                        yield None
+                finally:
+                    try:
+                        window._restore_window_state(snapshot, hwnd)
+                    except Exception as e:
+                        logger.warning("Window chores: the WeChat window could not be put back: %s", e)
+                    self._return_focus(previous)
+            finally:
+                self._quiet_end(quiet)
+
     def _chore(self, what: str, run: Callable[[int, list], dict]) -> dict:
+        """One chore in the window session.  WeChat's windows are listed first; whatever way the chore ends (done, a
+        stop, an _Abort, an error), the windows it opened and recognised as its own that are still there are closed
+        (``_leftovers``: a viewer or a name dialog left open would be taken by the next send's search for the chat), and
+        Esc goes to the main window when it is in front."""
         steps: list = []
         if self._ocr is None:
             return _result(False, "no_ocr", "需要屏幕识别（OCR），当前不可用", steps=steps)
         if not _windows():
             return _result(False, "unsupported", "只在 Windows 的微信上做", steps=steps)
+        self._mine: set = set()
+        self._viewer_seen: dict = {}
         try:
             with self._ui_session() as hwnd:
                 if hwnd is None:
                     return _result(False, "no_window", "未找到微信主窗口或无法切到前台", steps=steps)
                 if not self._is_wechat4(hwnd):
                     return _result(False, "unsupported", "这台电脑的微信不是 4.0 的界面", steps=steps)
-                quiet = self._quiet_begin()
-                if quiet is False:
-                    return _result(False, "stopped", "机器人在停，什么都没做", steps=steps)
+                start = self._window_snapshot(hwnd)
+                if start is None:
+                    return _result(False, "no_windows", "列不出微信的窗口，什么都没做", steps=steps)
                 try:
                     out = run(hwnd, steps)
                 except _Stop as stop:
@@ -377,19 +444,52 @@ class ChatChores(FriendManager):
                     logger.warning("Window chores: %s stopped: %s (steps: %s)", what, e, ", ".join(steps))
                     return _result(False, "aborted", f"微信窗口状态异常，已中止：{e}", steps=steps)
                 finally:
-                    self._quiet_end(quiet)
+                    self._leftovers(hwnd, start, steps)
                 logger.info("Window chores: %s: %s (steps: %s)", what, out.get("reason"), ", ".join(steps))
                 return {**out, "steps": steps}
+        except _Stopped:
+            return _result(False, "stopped", "机器人在停，什么都没做", steps=steps)
         except Exception:
             logger.exception("Window chores: %s failed (steps: %s)", what, ", ".join(steps))
             return _result(False, "error", "出错了，已中止（详见日志）", steps=steps)
 
+    def _leftovers(self, hwnd: int, start: set, steps: list) -> None:
+        """At the end of every chore (review 2026-12-03 #1, #5): each window of WeChat's that was not there at its start
+        and that the chore recognised as its own (a viewer, a name dialog: ``_mine``) still there is closed by
+        WM_CLOSE (``_post_close``: no focus needed, no key); a new window it did not recognise (a call, anything else)
+        is never closed, only counted in the log; then Esc to the main window when it is in front.  Never raises."""
+        try:
+            fresh = [h for h in self._process_windows(hwnd) if h not in start]
+        except Exception:
+            fresh = []
+        closed = [h for h in fresh if h in self._mine]
+        for h in closed:
+            self._post_close(h)
+        others = len(fresh) - len(closed)
+        if closed or others:
+            steps.append(f"at the end: {len(closed)} window(s) of the chore closed, {others} other new window(s) "
+                         "left alone")
+        try:
+            if self._window._foreground_matches(hwnd):
+                self._key(hwnd, VK_ESCAPE, exact=True)
+        except Exception:
+            pass
+
+    def _post_close(self, h: int) -> None:
+        """WM_CLOSE posted to a window (no focus, no key).  Never raises."""
+        try:
+            import win32con
+            import win32gui
+            win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+        except Exception as e:
+            logger.warning("Window chores: a window could not be closed: %s", type(e).__name__)
+
     def _quiet_begin(self):
         """SEND_QUIET on (the window controller's ``_quiet``): what a send does around its typing, done around a chore
         too (``_begin_quiet``: the user's clipboard saved, the chat's name and the group's name pasted out of the
-        clipboard's history; ``_end_quiet`` after it: the clipboard written back once WeChat used it, the focus given
-        back).  The session; None when SEND_QUIET is off (the clipboard left as the friend manager leaves it); False when
-        the bot stopped while waiting for the user's pause (nothing is done)."""
+        clipboard's history, the activation without the Alt key; ``_end_quiet`` after it: the clipboard written back
+        once WeChat used it, the focus given back).  The session; None when SEND_QUIET is off (the clipboard left as the
+        friend manager leaves it); False when the bot stopped while waiting for the user's pause (nothing is done)."""
         window = self._window
         if getattr(window, "_quiet", None) is None or not callable(getattr(window, "_begin_quiet", None)):
             return None
@@ -453,11 +553,12 @@ class ChatChores(FriendManager):
         self._step(steps, "the chat opened by the search and its title read back", rows)
         return hwnd
 
-    def _new_window(self, hwnd: int, before: Optional[set], recognise: Callable[[int, str], bool],
+    def _new_window(self, hwnd: int, before: set, recognise: Callable[[int, str], bool],
                     steps: list, what: str) -> Optional[int]:
         """The window a click opened: a window of WeChat's that was not there before (``before``), looked for
-        WINDOW_LOOKS times; the first one ``recognise(h, title)`` takes.  New windows it does not take (titled like a
-        chat: never) are closed and _Stop; none at all: None."""
+        WINDOW_LOOKS times; the first one ``recognise(h, title)`` takes (it is the chore's own from then on: ``_mine``).
+        New windows it does not take are never closed (a call's window is no viewer: review 2026-12-03 #5): _Stop,
+        nothing more is done; none at all: None."""
         import win32gui
 
         fresh: list = []
@@ -469,6 +570,7 @@ class ChatChores(FriendManager):
                 except Exception:
                     continue
                 if not self._is_chat_title(title) and recognise(h, title):
+                    self._mine.add(h)
                     self._step(steps, f"{what} opened (title {self._title_kind(title)})")
                     return h
             if look + 1 < WINDOW_LOOKS:
@@ -482,10 +584,8 @@ class ChatChores(FriendManager):
                                      f"{self._title_kind(str(win32gui.GetWindowText(h) or ''))}")
                 except Exception:
                     described.append("(could not be looked at)")
-                if not self._is_chat_title(str(win32gui.GetWindowText(h) or "").strip()):
-                    self._close_window(h)
-            self._step(steps, f"{len(fresh)} window(s) opened that are not {what}: closed ({'; '.join(described)})")
-            raise _Stop("unknown_window", f"点了以后出现的窗口认不出是{'查看器' if 'viewer' in what else what}，已关掉")
+            self._step(steps, f"{len(fresh)} window(s) opened that are not {what}, left alone ({'; '.join(described)})")
+            raise _Stop("unknown_window", "点了以后出现的窗口认不出是什么，没有动它，已停下")
         return None
 
     def _big_enough(self, h: int) -> bool:
@@ -495,6 +595,41 @@ class ChatChores(FriendManager):
         except Exception:
             return False
         return r - l >= WINDOW_MIN_PX and b - t >= WINDOW_MIN_PX
+
+    def _seen_once(self, h: int, judge: Callable[[], bool]) -> bool:
+        """``judge()`` for a window, asked once a chore (review 2026-12-03 #11: an OCR of the same window each look)."""
+        if h not in self._viewer_seen:
+            self._viewer_seen[h] = bool(judge())
+        return self._viewer_seen[h]
+
+    def _picture_viewer(self, h: int, title: str) -> bool:
+        """The picture's viewer: titled one of VIEWER_TITLES, or plainly 「微信」 / 「Weixin」, of the dialogs' class, big
+        enough, showing none of a call's words (CALL_WORDS; a call's window is never taken for it)."""
+        if title in VIEWER_TITLES:
+            return True
+        if title not in GENERIC_DIALOG_TITLES or not self._big_enough(h):
+            return False
+        try:
+            import win32gui
+            if win32gui.GetClassName(h) != DIALOG_CLASS:
+                return False
+        except Exception:
+            return False
+        return self._seen_once(h, lambda: not any(any(w in _clean_text(r.get("t", "")) for w in CALL_WORDS)
+                                                  for r in self._capture_ocr(h)))
+
+    def _click_again(self, hwnd: int, row: dict, rows_now: Callable[[list], list], steps: list, what: str) -> None:
+        """Right before a click (review 2026-12-03 #4): the window read once more; ``rows_now(rows)`` must still give a
+        row at the same spot (``_still_there``-like: SAME_SPOT), else Esc and _Stop (the screen moved); then the click."""
+        rows = self._capture_ocr(hwnd)
+        cx, cy = _centre(row)
+        again = [r for r in rows_now(rows)
+                 if abs(_centre(r)[0] - cx) < SAME_SPOT and abs(_centre(r)[1] - cy) < SAME_SPOT]
+        if not again:
+            self._step(steps, f"{what}: not at the same place when read again: not clicked", rows)
+            self._dismiss_quietly(hwnd)
+            raise _Stop("moved", "要点的东西在屏幕上挪了，什么都没点")
+        self._click_row(hwnd, row, exact=True)
 
     # ── 1. opening a picture ───────────────────────────────────────────────────────────────────────────────────
 
@@ -529,7 +664,7 @@ class ChatChores(FriendManager):
         if before is None:
             self._dismiss_quietly(hwnd)
             raise _Stop("no_windows", "列不出微信的窗口，什么都没点")
-        self._click_row(hwnd, card, exact=True)
+        self._click_again(hwnd, card, lambda now: record_cards(now, title)[-1:], steps, "the record's card")
         self._step(steps, "the newest card of the record clicked")
         title_key = _name_key(title)
 
@@ -537,7 +672,7 @@ class ChatChores(FriendManager):
             if RECORD_WORD in shown or (title_key and _name_key(shown) == title_key):
                 return True
             if shown in GENERIC_DIALOG_TITLES and self._big_enough(h):
-                return any(_name_key(r.get("t")) == title_key for r in self._capture_ocr(h))
+                return self._seen_once(h, lambda: any(_name_key(r.get("t")) == title_key for r in self._capture_ocr(h)))
             return False
 
         viewer = self._new_window(hwnd, before, is_viewer, steps, "the record's viewer")
@@ -599,9 +734,14 @@ class ChatChores(FriendManager):
         if before is None:
             self._dismiss_quietly(hwnd)
             raise _Stop("no_windows", "列不出微信的窗口，什么都没点")
-        self._click_row(hwnd, box, exact=True)
+
+        def found_again(now: list) -> list:              # (the picture of this capture: the same box again)
+            again, _ = find_picture(getattr(self._ocr, "last_image", None), now, picture)
+            return [again] if again is not None else []
+
+        self._click_again(hwnd, box, found_again, steps, "the picture")
         self._step(steps, "the picture clicked")
-        viewer = self._new_window(hwnd, before, lambda h, shown: self._big_enough(h), steps, "the picture's viewer")
+        viewer = self._new_window(hwnd, before, self._picture_viewer, steps, "the picture's viewer")
         if viewer is None:
             self._dismiss_quietly(hwnd)
             got = self._wait(present, 1.0)
@@ -648,17 +788,23 @@ class ChatChores(FriendManager):
         if not edge:
             self._step(steps, "the session list was not read (no search box)", rows)
             raise _Stop("no_list", "没认出微信的聊天列表，什么都没点")
-        listed = [r for r in rows if float(r.get("x1", 1.0)) <= min(LIST_X1_MAX, edge + 0.02)
-                  and float(r.get("y0", 0.0)) > 0.06 and not _is_search_placeholder(r.get("t", ""))]
-        fits = [r for r in listed if auto_name_fits(r.get("t", ""), members)]
-        alike = [r for r in fits if any(auto_name_fits(r.get("t", ""), group) for group in others)]
+
+        def fitting(read: list) -> tuple:
+            listed = [r for r in read if float(r.get("x1", 1.0)) <= min(LIST_X1_MAX, edge + 0.02)
+                      and float(r.get("y0", 0.0)) > 0.06 and not _is_search_placeholder(r.get("t", ""))]
+            fits = [r for r in listed if auto_name_fits(r.get("t", ""), members)]
+            alike = [r for r in fits if any(auto_name_fits(r.get("t", ""), group) for group in others)]
+            return listed, fits, alike
+
+        listed, fits, alike = fitting(rows)
         self._step(steps, f"session list read: {len(listed)} row(s), {len(fits)} fit the group, {len(alike)} fit "
                           "another group with no name too", rows)
         if alike or len(fits) > 1:
             raise _Stop("ambiguous", "聊天列表里不止一个没名字的群像它，分不清，什么都没点")
         if not fits:
             raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群，什么都没点")
-        self._click_row(hwnd, fits[0], exact=True)
+        self._click_again(hwnd, fits[0], lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]], steps,
+                          "the group's row")
         self._sleep(0.4)
         rows = self._capture_ocr(hwnd)
         title, title_rows = header_title(rows)
@@ -675,27 +821,25 @@ class ChatChores(FriendManager):
         return self._rename(hwnd, target, label, rows, name, seen, dry_run, steps)
 
     def _open_panel(self, hwnd: int, rows: list, title_rows: list, steps: list) -> None:
-        """The chat's 「…」 clicked: the row OCR reads as it on the title's line right of the title, else WeChat 4's place
-        for it (MORE_FROM_RIGHT pixels from the window's right edge, on the title's line)."""
+        """The chat's 「…」 clicked where OCR reads it on the title's line right of the title; not read: nothing is clicked
+        (review 2026-12-03 #3: never a place near the window's own buttons), Esc and _Stop."""
         line = title_rows[0]
         cy = _centre(line)[1]
         more = [r for r in rows if _clean_text(r.get("t", "")) in MORE_TEXTS and abs(_centre(r)[1] - cy) < 0.03
                 and float(r["x0"]) > float(title_rows[-1]["x1"])]
-        if more:
-            self._click_row(hwnd, max(more, key=lambda r: float(r["x0"])), exact=True)
-            self._step(steps, "the chat's 「…」 clicked where it was read")
-        else:
-            left, top, right, bottom = self._rect_of(hwnd)
-            x = right - int(MORE_FROM_RIGHT * fm._get_window_scale(hwnd))
-            y = top + int(cy * max(1, bottom - top))
-            self._click_at(hwnd, x, y)
-            self._step(steps, "the chat's 「…」 clicked by its place (not read)")
+        if not more:
+            self._step(steps, "the chat's 「…」 was not read: nothing clicked", rows)
+            self._dismiss_quietly(hwnd)
+            raise _Stop("no_more_button", "没认出聊天右上角的「…」，什么都没点")
+        self._click_row(hwnd, max(more, key=lambda r: float(r["x0"])), exact=True)
+        self._step(steps, "the chat's 「…」 clicked where it was read")
         self._sleep(0.6)
 
     def _read_panel(self, hwnd: int, members: list, steps: list) -> tuple:
         """The info panel: ``(the row of 群聊名称's value to click, the label, rows)``; it must read 「群聊名称」 and at
-        least PANEL_MEMBERS_MIN of the members' names (all of them when fewer) right of the conversation; else Esc and
-        _Stop."""
+        least PANEL_MEMBERS_MIN of the members' names (all of them when fewer) right of the conversation, and a value
+        for it that is not another of the panel's labels (PANEL_LABELS) and says no name was given (NO_NAME_VALUES,
+        or the members' names joined: ``auto_name_fits``; review 2026-12-03 #2); else Esc and _Stop."""
         rows = self._capture_ocr(hwnd)
         labels = [r for r in rows if _label_text(r) in NAME_LABELS]
         label = max(labels, key=lambda r: float(r.get("x0", 0.0))) if labels else None
@@ -717,24 +861,44 @@ class ChatChores(FriendManager):
                   and float(r["x0"]) > float(label["x1"])]
         value = min(below, key=lambda r: float(r["y0"])) if below else (min(beside, key=lambda r: float(r["x0"]))
                                                                           if beside else None)
-        return value or label, label, rows
+        shown = " ".join(str((value or {}).get("t", "")).split())
+        if value is None or _label_text(value) in PANEL_LABELS:
+            self._step(steps, "群聊名称's value was not read (nothing, or another row of the panel)")
+            self._dismiss_quietly(hwnd)
+            raise _Stop("no_field", "没认出「群聊名称」那一栏，什么都没改")
+        if _clean_text(shown) not in NO_NAME_VALUES and not auto_name_fits(shown, members):
+            self._step(steps, f"群聊名称 shows a name ({_shape(shown)}): not renamed")
+            self._dismiss_quietly(hwnd)
+            raise _Stop("has_name", "「群聊名称」那一栏已经有名字了，不改")
+        return value, label, rows
 
     def _rename(self, hwnd, target, label, rows, name, seen, dry_run, steps) -> dict:
         seen = seen | {_clean_text(r.get("t", "")) for r in rows}
         before = self._window_snapshot(hwnd)
+        if before is None:
+            self._dismiss_quietly(hwnd)
+            raise _Stop("no_windows", "列不出微信的窗口，什么都没点")
         self._click_row(hwnd, target, exact=True)
-        self._step(steps, "群聊名称 clicked" + (" (its value)" if target is not label else ""))
+        self._step(steps, "群聊名称's value clicked")
         self._sleep(0.5)
         dialog = None
-        if before is not None:
+        for look in range(fm.DIALOG_LOOKS):            # (a dialog may take a moment: review 2026-12-03 #1)
             dialog = self._find_new_dialog(hwnd, before, NAME_DIALOG_TITLES)
             if dialog is None:
                 plain = self._find_new_dialog(hwnd, before, GENERIC_DIALOG_TITLES, cls=DIALOG_CLASS)
-                if plain is not None and any(_label_text(r) in NAME_LABELS for r in self._capture_ocr(plain)):
+                if plain is not None and self._seen_once(plain, lambda: any(_label_text(r) in NAME_LABELS
+                                                                            for r in self._capture_ocr(plain))):
                     dialog = plain
-        where = dialog or hwnd
+            if dialog is not None or look + 1 == fm.DIALOG_LOOKS:
+                break
+            self._sleep(0.1)
         if dialog is not None:
+            self._mine.add(dialog)
             self._focus_window(dialog)
+        elif self._new_windows(hwnd, before, 0):
+            self._step(steps, "a window opened that is not the name's dialog: left alone, nothing typed")
+            raise _Stop("unknown_window", "点了「群聊名称」以后出现的窗口认不出是什么，没有动它，什么都没改")
+        where = dialog or hwnd
         rows = self._capture_ocr(where)
         refused = _refusal(rows, seen) or _risk_line(rows, seen)
         self._step(steps, "a dialog for the name opened" if dialog else "the name's field in the panel", rows)
@@ -747,15 +911,17 @@ class ChatChores(FriendManager):
             self._step(steps, "a try: closed without typing")
             return _result(True, "tried", "试过了：认出了这个群、打开了「群聊名称」，没有输入，什么都没改",
                            dry_run=True, field="dialog" if dialog else "panel")
+        self._still_alone(dialog, hwnd, before, steps)
         self._combo(where, VK_CONTROL, VK_A, exact=True)
         self._sleep(0.05)
         self._paste(where, name, exact=True)
         self._sleep(0.4)
         rows = self._capture_ocr(where)
         key = _name_key(name)
-        typed = [r for r in rows if key and key in _name_key(r.get("t"))]
+        typed = [r for r in rows if key and _name_key(r.get("t")) == key]          # (the field's whole text: review #2)
         if dialog is None:
-            in_box = [r for r in typed if float(r.get("y0", 0.0)) >= INPUT_Y0 and float(r["x1"]) < float(label["x0"])]
+            in_box = [r for r in rows if key and key in _name_key(r.get("t")) and float(r.get("y0", 0.0)) >= INPUT_Y0
+                      and float(r["x1"]) < float(label["x0"])]
             near = [r for r in typed if r not in in_box and float(r["x0"]) >= float(label["x0"]) - 0.05
                     and float(label["y0"]) - 0.02 <= float(r["y0"]) <= float(label["y1"]) + NAME_REACH + 0.04]
         else:
@@ -767,6 +933,7 @@ class ChatChores(FriendManager):
             self._close_dialog(dialog, hwnd)
             raise _Stop("typed_elsewhere" if in_box else "not_typed",
                         "群名没输进「群聊名称」（已清掉，什么都没发、没改）" if in_box else "输入以后没读到群名，已取消，什么都没改")
+        self._still_alone(dialog, hwnd, before, steps, typed=True, where=where)
         if dialog is not None:
             confirm = [r for r in rows if _label_text(r) in NAME_CONFIRM]
             if confirm:
@@ -787,6 +954,19 @@ class ChatChores(FriendManager):
             raise _Stop("refused", "微信不让改群名（可能只有群主能改）")
         self._step(steps, "the panel closed")
         return _result(True, "typed", "群名输进去并确认了（要等微信数据库里有了才算）")
+
+    def _still_alone(self, dialog: Optional[int], hwnd: int, before: set, steps: list, typed: bool = False,
+                     where: Optional[int] = None) -> None:
+        """Typing into the panel's own field (no dialog): a window that appeared since the click (``before``) means the
+        keys may go elsewhere (review 2026-12-03 #1): what was typed is cleared (``typed``), Esc, _Stop."""
+        if dialog is not None or not self._new_windows(hwnd, before, 0):
+            return
+        if typed and where is not None:
+            self._combo(where, VK_CONTROL, VK_A, exact=True)
+            self._key(where, VK_BACK, exact=True)
+        self._dismiss_quietly(hwnd)
+        self._step(steps, "a window opened while typing into the panel: stopped")
+        raise _Stop("unknown_window", "输入群名的时候冒出了别的窗口，已停下，什么都没改")
 
     def _close_dialog(self, dialog: Optional[int], hwnd: int) -> None:
         """Cancel the name's field (Esc) or close its dialog, then the panel (Esc)."""
