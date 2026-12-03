@@ -509,7 +509,9 @@ def _every_place(service_class, tmp_path, card=None) -> list:
         out.append(prm._reply_meta({**meta, "opening": {"by": "console"}}))
         out.append(prm._draft_context_meta(deal["id"]))
         out.append(prm.plan._accounts(party, deal))
-        out.append(prm.link_cmd.ask(deal["id"], [LC.CODE1]))
+        # (「抖音」 written out: since 点名的款的口令 (2026-12-03) a bare code for a creator whose only known 号 is a
+        # 小红书号 goes to 小红书; this test is about the card, so the 抖音 route is asked for by name)
+        out.append(prm.link_cmd.ask(deal["id"], ["抖音", LC.CODE1]))
         out.append(prm.link_cmd.ask(deal["id"], ["小红书"]))
     out.append(prm.account_find._due(str(d2["id"]), prm.account_find._entry(d2["id"]), c.now))
     task_id = store.add_task(deal_id=d1["id"], party_id=first["id"], kind="sample_order", opened_by="她",

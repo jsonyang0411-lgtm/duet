@@ -743,7 +743,7 @@ VIEWS = {
     "dy.strategies": {"cli": "dy", "command": ("buyin", "promotion-strategy-state"), "args": {"item_id": r_digits},
                       "required": ("item_id",), "build": lambda a: [f"--product={a['item_id']}"],
                       "project": p_rows(("strategyId", "status", "statusName", "kind", "kindName", "ratio", "cosRatio",
-                                         "startTime", "endTime")),
+                                         "commission", "startTime", "endTime")),   # (the real answer: commission.ratio)
                       "about": "百应：一个商品的佣金策略（生效中、待生效…）"},
     "dy.channel_goods": {"cli": "dy", "command": ("fxg", "channel-goods-list"),
                          "args": {"item_id": r_digits, "uid": r_digits}, "required": ("item_id", "uid"),
