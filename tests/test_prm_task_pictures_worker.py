@@ -94,7 +94,7 @@ def test_a_reserved_listings_screenshot_is_known_by_its_title_and_a_near_tie_is_
     cat = catalogue(worker)
     keep, others = t.reserved_listings(cat, kept(worker), [ACCOUNT])
     assert [k["title"] for k in keep] == ["测试鸭舌帽"] and len(others) == 6
-    line = f"{BURST_STYLES[6]}A-F 是独享款（{NOTE}），不能寄给她"
+    line = f"{BURST_STYLES[6]} 是独享款（{NOTE}），不能寄给她"
     assert t.reserved_shot(RESERVED_WORDS, keep, others) == line
     assert t.reserved_shot("测试鸭舌帽", keep, others) == line                   # (the whole title, no price)
     assert t.reserved_shot("测试贝雷帽 / ¥399", keep, others) == ""
@@ -154,7 +154,7 @@ def test_a_reserved_screenshot_is_said_never_replaced_and_never_a_candidate(work
         seen.append([h["family"] for h in entry["hats"]])
         return {"picks": [{"family": entry["hats"][0]["family"]}] * 2}, ""
 
-    line = f"{BURST_STYLES[6]}A-F 是独享款（{NOTE}），不能寄给她"
+    line = f"{BURST_STYLES[6]} 是独享款（{NOTE}），不能寄给她"
     look_alikes = [bhat(5, 1.16, "A"), bhat(2, 1.15, "A"), bhat(3, 1.14, "B")]
     out = run(worker, [{"name": "图片-1.jpg", "no": 1, "hats": look_alikes, "words": RESERVED_WORDS, "sure": False},
                        {"name": "图片-2.jpg", "no": 2, "hats": [bhat(6, 1.17, "A"), bhat(1, 1.16, "A"),
@@ -205,7 +205,7 @@ def test_our_picture_she_took_is_a_hat_and_the_ones_she_did_not_are_said(worker)
 
 def test_her_picture_we_refused_quoting_it_is_not_sent(worker):  # noqa: F811
     t = worker.task_stage
-    line = f"{BURST_STYLES[6]}A-F 是独享款（{NOTE}），不能寄给她"
+    line = f"{BURST_STYLES[6]} 是独享款（{NOTE}），不能寄给她"
     photos = [{"name": "图片-1.jpg", "no": 1, "hats": [bhat(5, 1.3, "A")]},
               {"name": "图片-2.jpg", "no": 2, "hats": [bhat(1, 1.3, "A")], "words": RESERVED_WORDS}]
     out = run(worker, photos, [{"at": 3, "who": "us", "text": "这款这期安排不了哈", "quotes": [2]}],
@@ -222,7 +222,7 @@ def test_the_real_case_end_to_end_of_prepare(worker):  # noqa: F811
     """The 12-03 timeline: 1 our 货盘 screenshot (no numbers typed), 2 the 独享款's listing screenshot (refused by us
     quoting it), 3 our listing picture she took quoting it, 4 her 抖音 settings screenshot."""
     t = worker.task_stage
-    line = f"{BURST_STYLES[6]}A-F 是独享款（{NOTE}），不能寄给她"
+    line = f"{BURST_STYLES[6]} 是独享款（{NOTE}），不能寄给她"
     photos = [{"name": "图片-1.jpg", "no": 1, "hats": [bhat(2, 1.16, "A"), bhat(3, 1.15, "A")], "words": HUOPAN_WORDS,
                "sure": False},
               {"name": "图片-2.jpg", "no": 2, "hats": [bhat(5, 1.16, "A"), bhat(3, 1.15, "B")], "words": RESERVED_WORDS,

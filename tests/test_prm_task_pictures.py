@@ -203,7 +203,7 @@ def test_the_notices_say_what_each_picture_is(clock, tmp_path):
         [task] = b.prm.store.tasks()
         n = task["id"]
         job = prepare_job(b)
-        notes = [{"no": 2, "text": "我们回了她「这款这期安排不了哈」：不寄（A7269902006A-F 是独享款（12-03 老板：暂时独享），"
+        notes = [{"no": 2, "text": "我们回了她「这款这期安排不了哈」：不寄（A7269902006 是独享款（12-03 老板：暂时独享），"
                                    "不能寄给她）", "kept": False},
                  {"no": 4, "text": "是她的账号截图（抖音号 …x_99、UID …1234），不是帽子：号交给找号那一步", "kept": False},
                  {"no": 3, "text": "是我们发的图，她说「这款也可以」：照寄", "kept": True}]
@@ -215,7 +215,7 @@ def test_the_notices_say_what_each_picture_is(clock, tmp_path):
         rows = line.split("\n")
         assert rows[0] == f"任务 {n} 小美要寄 2 顶，1 顶我认不准，别的都准备好了"
         assert "· 她的第 1 张图是我们发的货盘截图（截图里有 01「贝雷帽」、02「药盒帽」、04「毛线帽」），她圈的是哪几款我认不准" in rows
-        assert ("· 图：第 2 张我们回了她「这款这期安排不了哈」：不寄（A7269902006A-F 是独享款（12-03 老板：暂时独享），不能寄给她）；"
+        assert ("· 图：第 2 张我们回了她「这款这期安排不了哈」：不寄（A7269902006 是独享款（12-03 老板：暂时独享），不能寄给她）；"
                 "第 4 张是她的账号截图（抖音号 …x_99、UID …1234），不是帽子：号交给找号那一步；第 3 张是我们发的图，"
                 "她说「这款也可以」：照寄") in rows
         assert f"回「任务 {n} 货盘 01 02」：寄货盘上她圈的这几款（照你看到的写序号；颜色照她说的，没说就问她）" in rows

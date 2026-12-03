@@ -874,7 +874,10 @@ def reserved_listings(cat: "Catalog", reserved: Optional[Callable], ids: list) -
         if lines and all(lines):
             prices = {price_of(s.get("price")) for s in it.get("skus") or [] if isinstance(s, dict)}
             prices = {p for p in prices | {price_of(it.get("price"))} if p is not None}
-            kept.append({"title": title, "line": lines[0], "prices": prices, "grams": _grams(title)})
+            styles = {style_of(c) for c in codes}
+            # (said by its style when the entry keeps the whole style: a screenshot shows one colour, the lock is all)
+            line = (reserved("", styles.pop(), item_id, ids) if len(styles) == 1 else "") or lines[0]
+            kept.append({"title": title, "line": line, "prices": prices, "grams": _grams(title)})
         elif title:
             others.append(_grams(title))
     return kept, others
