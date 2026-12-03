@@ -515,6 +515,7 @@ def test_the_kit_says_candidates_come_from_the_picture():
     assert "按图本身认帽子" in (KIT / "说明.md").read_text(encoding="utf-8")
     install = (KIT / "安装.md").read_text(encoding="utf-8")
     section = install[install.index("### 已经装过的电脑：加上看图认款"):]
+    section = section[:section.find("\n### ", 1)] if "\n### " in section else section   # (up to the next update's section)
     lines = re.findall(r'^\s*"((?:Bash|PowerShell)\(.*\))",$', section, re.M)
     assert lines == NEW_ALLOW
     assert "rules\\对图.md" in section and "帽子图库（对图单 sheet、看图认款 match）：能用" in section

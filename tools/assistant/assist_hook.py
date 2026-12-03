@@ -3,8 +3,8 @@
 PreToolUse 钩子；说明：同目录 README.md「权限」）。
 
 它只做两件事，从不放行（不输出 allow：放不放行照权限设置的 allow / ask / deny）：
-- 助手的写命令（create、create-again、settle），和带着 ``--yes-i-read-this`` 的任何一条：一律要人点「允许」（ask），
-  哪怕有人在别的设置里把它写进了 allow；
+- 助手的写命令（create、create-again、settle、``doc fill … --write``），和带着 ``--yes-i-read-this`` 的任何一条：一律要人点
+  「允许」（ask），哪怕有人在别的设置里把它写进了 allow；
 - 不像「照抄的那一种」的助手命令（和别的命令连在一起、换了解释器的写法、换了脚本、不认识的子命令），
   碰机器人的配置、数据库、worker、平台命令行的命令，起解释器（python -c、node、powershell -c …）的命令：拒绝（deny）。
 
@@ -22,12 +22,13 @@ from pathlib import Path
 TOOL = Path(__file__).resolve().with_name("assist.py")
 SHELLS = ("Bash", "PowerShell")
 READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "card", "products", "sheet",
-         "match", "cut", "preview", "preview-again", "template")         # (cut writes only pictures in 图片/)
+         "match", "cut", "preview", "preview-again", "template", "doc")  # (cut writes only pictures in 图片/)
 WRITES = ("create", "create-again", "settle")
+DOC = ("info", "read", "check-empty", "fill", "verify")                 # doc <these>; only `doc fill … --write` writes
 INTERPRETERS = ("python", "python3", "py", "python.exe", "python3.exe", "py.exe")
 # whatever touches the bot's own files, its worker, the platform CLIs, or stops a program (any case, anywhere)
 NEVER = (".claude-relay", "claude_relay_home", "--config", "config.json", ".env", "prm.db", "assistant.json",
-         "worker.py", ".mjs", "taskkill", "stop-process", "webot.exe", "schtasks", "assist_hook")
+         "worker.py", ".mjs", "taskkill", "stop-process", "webot.exe", "schtasks", "assist_hook", ".token")
 # a program that runs code given to it (at the start of a word: `python -c`, `node x.js`, `powershell -c` …)
 RUNNERS = re.compile(r"(?:^|[\s;&|(`'\"/\\])(?:python[0-9.]*w?|py|pythonw|node|deno|bun|pwsh|powershell|bash|sh|zsh|"
                      r"cmd|wscript|cscript|mshta|rundll32|regsvr32|perl|ruby|php|java|javaw)(?:\.exe)?(?=$|[\s;&|)`'\"])",
@@ -53,10 +54,10 @@ def decide(name: str, command: str, tool_input: dict = None) -> tuple:
     if "assist.py" in low:
         decision, reason = tool_command(text)
         if decision == "ask" and tool_input.get("run_in_background"):
-            return "deny", "店里助手的设置：建单的命令不放到后台跑：去掉后台，原样再跑一次，等它出结果"
+            return "deny", "店里助手的设置：建单、写表的命令不放到后台跑：去掉后台，原样再跑一次，等它出结果"
         limit = tool_input.get("timeout")
         if decision == "ask" and isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit < WAIT_MS:
-            return "deny", "店里助手的设置：建单的命令不设时限（建到一半被停掉最糟）：不带 timeout，原样再跑一次"
+            return "deny", "店里助手的设置：建单、写表的命令不设时限（做到一半被停掉最糟）：不带 timeout，原样再跑一次"
         return decision, reason
     if RUNNERS.search(text):
         return "deny", "店里助手的设置：不起解释器（python、node、powershell、cmd、bash …）；助手命令照 CLAUDE.md 第 4 节原样抄"
@@ -84,6 +85,14 @@ def tool_command(text: str) -> tuple:
             or words[1] != "-X" or words[2].casefold() != "utf8" or not same_file(words[3]):
         return "deny", "店里助手的设置：助手命令照 CLAUDE.md 第 4 节原样抄（python -X utf8 C:/webot-win-worker/tools/assistant/assist.py <命令> …）"
     sub = words[4]
+    if sub == "doc":
+        if len(words) < 6 or words[5] not in DOC:
+            return "deny", "店里助手的 doc 只有 " + "、".join(DOC)
+        if any(w.casefold().startswith("--write") for w in words[6:]):
+            if words[5] != "fill":
+                return "deny", "店里助手的设置：只有 doc fill 能写"
+            return "ask", ("这一条（doc fill --write）会写进机构的腾讯文档：店主看过演练的每一格、在页面上看过那几行、"
+                           "亲口说了「写」才点「允许」")
     if sub in WRITES:
         return "ask", (f"这一条（{sub}）会在聚水潭里建单、或者记下建单的结果：店主看过预览、亲口说了「建」才点「允许」")
     if sub not in READS:
