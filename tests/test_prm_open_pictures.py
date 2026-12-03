@@ -284,3 +284,92 @@ def test_off_a_records_picture_not_downloaded_stays_so(clock, tmp_path, stop):
     assert backend.opened == []
     assert lines_of(job)[-1] == "（聊天记录里第 4 条的图这台电脑上还没有，读不了）"
     assert TITLE in job["text"]
+
+
+# ── never under BossGroups' lock (review 2026-12-03) ─────────────────────────────────────────────────────────────
+
+class LockWatch(OpenablePictures):
+    """A backend whose window chore says whether BossGroups' lock was held while it ran: by this thread
+    (``lock_held``), or by anyone (another thread cannot take it)."""
+
+    def __init__(self, groups, *a, **kw):
+        super().__init__(*a, **kw)
+        self.groups, self.held = groups, []
+
+    def open_record_pictures(self, chat, message_id, present):
+        import threading
+        free = []
+        t = threading.Thread(target=lambda: free.append(self.groups._lock.acquire(timeout=0)
+                                                         and (self.groups._lock.release() or True)))
+        t.start()
+        t.join()
+        self.held.append((self.groups.lock_held(), not free[0]))
+        return super().open_record_pictures(chat, message_id, present)
+
+
+def test_the_premise_paths_opening_waits_until_bossgroups_lock_is_let_go(clock, tmp_path, stop):
+    """PRM_BOSS_PREMISE reads a boss's private chat under BossGroups' lock (``_premise_at_link``): an absent picture of a
+    record he forwarded is not opened there (a send holding the window lock must never wait on that lock); the opening is
+    put off, PRM's sender thread makes it outside every lock (``tick``), and the next look finds the picture."""
+    b = bot_with(clock, tmp_path, Ocr(["订单 已签收"]), prm_open_pictures="on")
+    stop(b)
+    backend = LockWatch(b.prm.boss_groups, {}, absent={"2"}, later={"2": picture(tmp_path, "r2.png")})
+    b.prm.boss_groups.attach(backend)
+    b.prm.boss_groups._bosses = {"wxid_boss01": "老板测试"}
+    b.prm._premise_on = True
+    record = as_message(record_xml(SHE_FORWARDS))["special"]["record"]
+    party = b.prm.store.party_by_wxid(CREATOR)
+    with b.prm.boss_groups._lock:                                   # (as the premise hook runs)
+        notes, words, whole = b.prm._premise_pictures("wxid_boss01", {"id": "rec9"}, record, party, clock.now, None)
+    assert backend.opened == [] and whole is False and any("还没有" in n for n in notes)
+    assert b.prm.open_pictures._deferred                            # (put off, not lost)
+    b.prm.tick()                                                    # (PRM's sender thread: outside every lock)
+    assert backend.opened == [("wxid_boss01", "rec9")]
+    assert backend.held == [(False, False)]                         # (nobody held the lock while the window ran)
+    notes, words, whole = b.prm._premise_pictures("wxid_boss01", {"id": "rec9"}, record, party, clock.now, None)
+    assert whole is True and words == ["订单 已签收"]
+
+
+def test_an_opening_asked_under_the_lock_is_kept_once_and_counted_when_made():
+    groups_lock = __import__("threading").RLock()
+    window = Window()
+    o = PictureOpening(SimpleNamespace(prm_open_pictures="on"), lambda: window, lambda chat: True,
+                       monotonic=Mono(), sleep=lambda s: None, blocked=lambda: groups_lock._is_owned())
+    with groups_lock:
+        assert o.picture("wxid_her01", "m1", lambda: False) is False
+        assert o.picture("wxid_her01", "m1", lambda: False) is False
+        assert o.record("wxid_her01", "r1", lambda: False) is False
+    assert window.calls == [] and len(o._deferred) == 2
+    assert o.run_deferred() == 0                                    # (made: the file never came)
+    assert window.calls == [("picture", "wxid_her01", "m1")]       # (the record: 20 s not over yet)
+    assert o._deferred == {} and o.run_deferred() == 0
+
+
+# ── the polls are quiet (review 2026-12-03) ──────────────────────────────────────────────────────────────────────
+
+def test_waiting_for_a_pictures_file_logs_no_line_a_poll(tmp_path, caplog):
+    import logging
+    from src.wechat import media
+
+    caplog.set_level(logging.DEBUG, logger="src.wechat.media")
+    asked = []
+
+    def opener(present):
+        for _ in range(6):
+            asked.append(present())
+        return False
+
+    cfg = SimpleNamespace(wechat_data_dir=str(tmp_path), image_vision_lookback_sec=900)
+    msg = {"msg_type": 3, "chat_id": "wxid_her01", "message_id": "m1", "timestamp": 1_764_720_000,
+           "_open_picture": opener}
+    resolve(cfg, Held("image", msg, 0), 1)
+    assert asked == [False] * 6
+    info = [r for r in caplog.records if r.getMessage().startswith("No picture found") and r.levelno == logging.INFO]
+    debug = [r for r in caplog.records if r.getMessage().startswith("No picture found") and r.levelno == logging.DEBUG]
+    assert len(info) == 1 and len(debug) == 6                       # (the lookup before; the polls at DEBUG)
+    caplog.clear()
+    with media.quietly():
+        media.locate_recent_image_file(wechat_data_dir=str(tmp_path), timestamp=1_764_720_000)
+    media.locate_recent_image_file(wechat_data_dir=str(tmp_path), timestamp=1_764_720_000)
+    assert [r.levelno for r in caplog.records if r.getMessage().startswith("No picture found")] == \
+        [logging.DEBUG, logging.INFO]

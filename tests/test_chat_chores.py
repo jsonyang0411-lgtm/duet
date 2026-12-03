@@ -641,3 +641,43 @@ def test_the_bot_gives_the_backend_window_chores_only_with_a_switch_on():
     bot._friend_mgr = manager
     bot._wire_window_chores(config, backend, prm=None)                   # (no PRM)
     assert backend.chores == "untouched"
+
+
+# ── SEND_QUIET: the clipboard kept around a chore as around a send (review 2026-12-03) ─────────────────────────────
+
+class QuietTests(ChoresTestCase):
+    def quiet_window(self, begins=True):
+        log = []
+        self.window._quiet = object()
+        self.window._begin_quiet = lambda: log.append(("begin", len(self.events))) or ("session" if begins else None)
+        self.window._end_quiet = lambda session: log.append(("end", len(self.events), session))
+        return log
+
+    def test_with_send_quiet_a_chore_runs_in_the_quiet_session_the_send_path_uses(self):
+        log = self.quiet_window()
+        chores = self.make_chores([SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT), *card()])
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="聊天记录", rect=(200, 100, 800, 700))]
+        result = self.run_win32(lambda: chores.open_record(CHAT, TITLE, Present(self.desktop)))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(log[0], ("begin", 0))                          # (before the first key)
+        self.assertEqual(log[1][0::2], ("end", "session"))
+        self.assertEqual(log[1][1], len(self.events))                   # (after the last one)
+
+    def test_a_chore_that_stops_ends_the_quiet_session_too(self):
+        log = self.quiet_window()
+        chores = self.make_chores([SEARCH, title_row("别的聊天")])
+        result = self.run_win32(lambda: chores.open_record(CHAT, TITLE, Present(always=False)))
+        self.assertEqual(result["reason"], "wrong_chat")
+        self.assertEqual([e[0] for e in log], ["begin", "end"])
+
+    def test_the_bot_stopping_while_it_waits_for_the_users_pause_does_nothing(self):
+        log = self.quiet_window(begins=False)
+        chores = self.make_chores([SEARCH, title_row(CHAT)])
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual(result["reason"], "stopped")
+        self.assertEqual((self.keys, self.clicks, [e[0] for e in log]), ([], [], ["begin"]))
+
+    def test_without_send_quiet_no_session_is_begun(self):
+        chores = self.make_chores([SEARCH, title_row(CHAT)])
+        self.window._begin_quiet = lambda: self.fail("SEND_QUIET is off")
+        self.run_win32(lambda: chores.open_record(CHAT, TITLE, Present(always=True)))

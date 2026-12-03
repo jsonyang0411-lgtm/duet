@@ -162,6 +162,24 @@ def claims_apart():
         _SPACE.apart -= 1
 
 
+@contextlib.contextmanager
+def quietly():
+    """Within it (this thread), a lookup that finds nothing says so at DEBUG instead of INFO (「No picture found…」, a
+    file not decoded): the polls of 窗口里点开没下载的图 (PRM_OPEN_PICTURES) while the window waits for a picture's file,
+    once a second, would write a line each (one line a wait is the caller's, src/prm/open_pictures.py).  A picture
+    found is said as ever."""
+    _SPACE.quiet = getattr(_SPACE, "quiet", 0) + 1
+    try:
+        yield
+    finally:
+        _SPACE.quiet -= 1
+
+
+def _say(*args) -> None:
+    """``logger.info``, or ``logger.debug`` within ``quietly``."""
+    (logger.debug if getattr(_SPACE, "quiet", 0) else logger.info)(*args)
+
+
 def _claimed(chat_id: str, stem: str) -> str:
     with _CLAIMS_LOCK:
         if getattr(_SPACE, "apart", 0):
@@ -455,7 +473,7 @@ def locate_recent_image_file(
         problems.insert(0, "only the picture the message names is tried")
     elif len(candidates) < len(groups):
         problems.append(f"{len(groups) - len(candidates)} picture(s) left alone: they are other messages'")
-    logger.info("No picture found in %s for %s (message time %d, window %d s): %d file(s) fit%s", where,
+    _say("No picture found in %s for %s (message time %d, window %d s): %d file(s) fit%s", where,
                 chat_id or "an unknown chat", target_ts, lookback_sec, len(pictures),
                 "; " + "; ".join(problems[:4]) if problems else "")
     return ""
@@ -518,7 +536,7 @@ def decode_wechat_dat_image(path: Path, cache_dir: Path) -> Path | None:
             if picture:
                 decoded, ext = picture, "jpg"
         if not ext:
-            logger.info("WeChat 4 picture %s (V%d) not decoded: %s", path.name, dat_version(raw), _dat_problem(decoded))
+            _say("WeChat 4 picture %s (V%d) not decoded: %s", path.name, dat_version(raw), _dat_problem(decoded))
             return None
     elif direct_ext:
         decoded = raw

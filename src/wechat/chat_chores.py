@@ -365,6 +365,9 @@ class ChatChores(FriendManager):
                     return _result(False, "no_window", "未找到微信主窗口或无法切到前台", steps=steps)
                 if not self._is_wechat4(hwnd):
                     return _result(False, "unsupported", "这台电脑的微信不是 4.0 的界面", steps=steps)
+                quiet = self._quiet_begin()
+                if quiet is False:
+                    return _result(False, "stopped", "机器人在停，什么都没做", steps=steps)
                 try:
                     out = run(hwnd, steps)
                 except _Stop as stop:
@@ -373,11 +376,36 @@ class ChatChores(FriendManager):
                 except _Abort as e:
                     logger.warning("Window chores: %s stopped: %s (steps: %s)", what, e, ", ".join(steps))
                     return _result(False, "aborted", f"微信窗口状态异常，已中止：{e}", steps=steps)
+                finally:
+                    self._quiet_end(quiet)
                 logger.info("Window chores: %s: %s (steps: %s)", what, out.get("reason"), ", ".join(steps))
                 return {**out, "steps": steps}
         except Exception:
             logger.exception("Window chores: %s failed (steps: %s)", what, ", ".join(steps))
             return _result(False, "error", "出错了，已中止（详见日志）", steps=steps)
+
+    def _quiet_begin(self):
+        """SEND_QUIET on (the window controller's ``_quiet``): what a send does around its typing, done around a chore
+        too (``_begin_quiet``: the user's clipboard saved, the chat's name and the group's name pasted out of the
+        clipboard's history; ``_end_quiet`` after it: the clipboard written back once WeChat used it, the focus given
+        back).  The session; None when SEND_QUIET is off (the clipboard left as the friend manager leaves it); False when
+        the bot stopped while waiting for the user's pause (nothing is done)."""
+        window = self._window
+        if getattr(window, "_quiet", None) is None or not callable(getattr(window, "_begin_quiet", None)):
+            return None
+        try:
+            return window._begin_quiet() or False
+        except Exception:
+            logger.warning("Window chores: the quiet session could not begin; the clipboard is not kept", exc_info=True)
+            return None
+
+    def _quiet_end(self, session) -> None:
+        if not session:
+            return
+        try:
+            self._window._end_quiet(session)
+        except Exception:
+            logger.warning("Window chores: the quiet session could not end", exc_info=True)
 
     def _step(self, steps: list, text: str, rows: Optional[list] = None) -> None:
         steps.append(text)

@@ -251,3 +251,22 @@ def test_the_try_writes_today_down_before_the_window_is_touched(tmp_path):
     assert seen == [gan.FAILED]
     assert namer.try_name(GROUP, "小美") == ""                               # (today's try is made)
     assert namer.try_name("wxid_her01", "小美") == ""                         # (not a group)
+
+
+def test_a_group_is_never_named_while_bossgroups_lock_is_held(clock, tmp_path):
+    """(review 2026-12-03) The window is never driven under BossGroups' lock: asked under it, nothing is tried or written
+    down; the next round (outside it) names the group."""
+    backend = Naming()
+    r = rig_with(clock, tmp_path, backend)
+    try:
+        groups = r.prm.boss_groups
+        held = []
+        real = backend.name_group
+        backend.name_group = lambda chat, name, dry_run=False: held.append(groups.lock_held()) or real(chat, name)
+        with groups._lock:
+            assert groups.auto_name.try_name(GROUP, "小美") == ""
+        assert backend.named == [] and r.prm.store.meta_value(gan.STATE) is None
+        r.round()
+        assert held == [False] and len(backend.named) == 1
+    finally:
+        r.stop()

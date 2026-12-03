@@ -2231,7 +2231,8 @@ class PrmService:
         # 窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py; off, the default, a config object without it,
         # the Mac's edge side: off): a picture this bot needs that WeChat has not downloaded is opened in the window by
         # the backend (``_held_of``, ``_record_find`` …), only for the chats it drafts for (``_may_open``)
-        self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open)
+        self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
+                                            blocked=self.boss_groups.lock_held)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -12004,6 +12005,11 @@ class PrmService:
             self._wake.clear()
 
     def tick(self) -> None:
+        if self.open_pictures.on:                      # PRM_OPEN_PICTURES: the openings put off under BossGroups' lock
+            try:
+                self.open_pictures.run_deferred()
+            except Exception:
+                logger.exception("PRM: 窗口里点开图: the openings put off failed; tried again next round")
         if self._acks_owed:                            # PRM_BOSS_ASKS: the ack after a boss's ask, first (it is owed now)
             try:
                 self.send_boss_ask_acks()

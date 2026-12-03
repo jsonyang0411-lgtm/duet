@@ -84,9 +84,14 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
             # 窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py): PRM put this on a picture of a chat it
             # drafts for; it waits the usual moment, opens the picture in the WeChat window and says whether its file
             # came: then it is looked for once more (no thumbnail, as above).  Absent (off): as before.
+            from ..wechat.media import quietly
             lookup = picture_lookup(config)
+
+            def present() -> bool:                    # (asked once a second while the window waits: quietly)
+                with quietly():
+                    return bool(find_recent_image_path(lookup, [held.msg]))
             try:
-                if opener(lambda: bool(find_recent_image_path(lookup, [held.msg]))):
+                if opener(present):
                     path = find_recent_image_path(lookup, [held.msg])
             except Exception:
                 logger.warning("Relay picture %d: opening it in the WeChat window failed", number, exc_info=True)

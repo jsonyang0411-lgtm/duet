@@ -879,7 +879,7 @@ class BossGroups:
         self._noname_at = 0.0                     # 群还没有群名: when the groups' names were last looked at (``sweep``)
         # 新群自动起名 (PRM_GROUP_AUTO_NAME; off, the default: ``on`` False, nothing of it): ``_noname_notices`` has it
         # name such a group once a day and reads the name back
-        self.auto_name = GroupAutoName(store, config, lambda: self._backend, clock=clock)
+        self.auto_name = GroupAutoName(store, config, lambda: self._backend, clock=clock, blocked=self.lock_held)
         self._told_at = 0.0                       # when the lines owed were last sent (``_auto_tell``; ``sweep``)
         self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())
         self._pick_seen: dict[str, Optional[float]] = {}
@@ -1904,6 +1904,16 @@ class BossGroups:
                 {key: {c: at for c, at in found.items() if c in there} for key, found in kept.items()},
                 ensure_ascii=False, sort_keys=True))
         return queued
+
+    def lock_held(self) -> bool:
+        """Does THIS thread hold BossGroups' lock (a scan, a pick, a link: the premise hook runs under it)?  The window
+        chores (窗口里点开没下载的图, 新群自动起名) never drive the WeChat window, nor wait for its lock, while it does: a
+        send holding the window lock must never wait on this one.  True when it cannot be told (the safe side)."""
+        owned = getattr(self._lock, "_is_owned", None)
+        try:
+            return bool(owned()) if callable(owned) else False
+        except Exception:
+            return True
 
     def _auto_named(self, chat: str, row: dict, name: str) -> Optional[str]:
         """新群自动起名 (PRM_GROUP_AUTO_NAME on) for a group ``_noname_notices`` looks at: AUTO_NAMED once the name the bot

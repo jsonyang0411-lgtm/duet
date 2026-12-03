@@ -86,8 +86,10 @@ class GroupAutoName:
     """One try a day at naming a group with no name, and its read-back (the module's docstring).  ``backend()``: the
     WeChat backend now; ``store``: PRM's (its prm_meta keeps STATE); ``clock``: this PC's."""
 
-    def __init__(self, store, config, backend: Callable[[], object], *, clock: Callable[[], float] = time.time):
+    def __init__(self, store, config, backend: Callable[[], object], *, clock: Callable[[], float] = time.time,
+                 blocked: Callable[[], bool] = lambda: False):
         self.on = switch_on(config)
+        self._blocked = blocked                    # (BossGroups ``lock_held``: never drive the window under its lock)
         self._store = store
         self._backend = backend
         self._clock = clock
@@ -126,6 +128,9 @@ class GroupAutoName:
             return ""
         method = getattr(self._backend(), "name_group", None)
         if not callable(method):
+            return ""
+        if self._blocked():
+            logger.info("PRM: 新群自动起名: group %s…: not now (BossGroups' lock is held); the next round", chat[:8])
             return ""
         now = self._clock()
         state = self._state()
